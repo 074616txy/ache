@@ -2714,8 +2714,10 @@ fn gen_bin(idx: int) {
     }
     if (op == "+=" || op == "-=" || op == "*=" || op == "/=") &&
        nkind[a] == "index" {
-        // the array and index evaluate exactly once, in order,
-        // before the right side
+        // the array, index, and current element evaluate exactly
+        // once, in order, before the right side: reading the
+        // element inside the arithmetic would leave its order
+        // against the right side up to the C compiler
         let arr = nchild[a]
         w("({ AcheArray* _a = ")
         gen_expr(arr)
@@ -2723,21 +2725,25 @@ fn gen_bin(idx: int) {
         gen_expr(nnext[arr])
         w("; ")
         if infer(a) == 3 {
-            w("const char* _v = ache_strcat(" +
-              "(const char*)(uintptr_t)ache_arr_get(_a, _i), ")
+            w("const char* _o = " +
+              "(const char*)(uintptr_t)ache_arr_get(_a, _i); " +
+              "const char* _v = ache_strcat(_o, ")
             gen_expr(b)
             w("); ache_arr_set(_a, _i, (int64_t)(uintptr_t)_v); _v; })")
         } else if infer(a) == 0 && op != "/=" {
-            w("int64_t _v = (int64_t)((uint64_t)" +
-              "(ache_arr_get(_a, _i)) " + slice(op, 0, 1) + " (uint64_t)(")
+            w("int64_t _o = ache_arr_get(_a, _i); " +
+              "int64_t _v = (int64_t)((uint64_t)(_o) " + slice(op, 0, 1) +
+              " (uint64_t)(")
             gen_expr(b)
             w(")); ache_arr_set(_a, _i, _v); _v; })")
         } else if infer(a) == 0 && op == "/=" {
-            w("int64_t _v = ache_div(ache_arr_get(_a, _i), ")
+            w("int64_t _o = ache_arr_get(_a, _i); " +
+              "int64_t _v = ache_div(_o, ")
             gen_expr(b)
             w("); ache_arr_set(_a, _i, _v); _v; })")
         } else {
-            w("int64_t _v = (ache_arr_get(_a, _i) " + slice(op, 0, 1) + " ")
+            w("int64_t _o = ache_arr_get(_a, _i); " +
+              "int64_t _v = (_o " + slice(op, 0, 1) + " ")
             gen_expr(b)
             w("); ache_arr_set(_a, _i, _v); _v; })")
         }

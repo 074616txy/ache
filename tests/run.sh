@@ -383,4 +383,12 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-cmpfield /tmp/ache-cmpfield.c
 ab
 yz" ] || { echo "FAIL compound field assignment"; exit 1; }
 emit_diff /tmp/ache-cmpfield.ache
+# an indexed compound target is also read before the right side runs,
+# even when the right side rewrites that same element
+printf 'let mut xs = [10, 20]\nlet mut ss = ["a", "b"]\nfn bump() -> int { xs[0] = 99 return 1 }\nfn bumps() -> string { ss[0] = "z" return "b" }\nfn main() { xs[0] += bump() print(xs[0]) ss[0] += bumps() print(ss[0]) }\n' > /tmp/ache-cmpread.ache
+./seed/ache emit-c /tmp/ache-cmpread.ache > /tmp/ache-cmpread.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-cmpread /tmp/ache-cmpread.c
+[ "$(/tmp/ache-cmpread)" = "11
+ab" ] || { echo "FAIL compound index read order"; exit 1; }
+emit_diff /tmp/ache-cmpread.ache
 echo "ALL TESTS PASS"

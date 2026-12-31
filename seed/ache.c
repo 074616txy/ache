@@ -640,27 +640,33 @@ static void gen_expr(int idx) {
                 printf("); ache_arr_set(_a, _i, _v); })");
             } else if (nd->n==2 && nd->s[1]=='=' && strchr("+-*/", nd->s[0]) &&
                        nodes[a].kind==N_INDEX) {
-                /* the array and index evaluate exactly once, in order,
-                   before the right side */
+                /* the array, index, and current element evaluate exactly
+                   once, in order, before the right side: reading the
+                   element inside the arithmetic would leave its order
+                   against the right side up to the C compiler */
                 int arr = nodes[a].child, ix = nodes[arr].next;
                 printf("({ AcheArray* _a = "); gen_expr(arr);
                 printf("; int64_t _i = "); gen_expr(ix); printf("; ");
                 if (infer(a)==TY_STR) {
-                    printf("const char* _v = ache_strcat("
-                           "(const char*)(uintptr_t)ache_arr_get(_a, _i), ");
+                    printf("const char* _o = "
+                           "(const char*)(uintptr_t)ache_arr_get(_a, _i); "
+                           "const char* _v = ache_strcat(_o, ");
                     gen_expr(b);
                     printf("); ache_arr_set(_a, _i, (int64_t)(uintptr_t)_v); _v; })");
                 } else if (infer(a)==TY_INT && strchr("+-*", nd->s[0])) {
-                    printf("int64_t _v = (int64_t)((uint64_t)"
-                           "(ache_arr_get(_a, _i)) %c (uint64_t)(", nd->s[0]);
+                    printf("int64_t _o = ache_arr_get(_a, _i); "
+                           "int64_t _v = (int64_t)((uint64_t)(_o) %c (uint64_t)(",
+                           nd->s[0]);
                     gen_expr(b);
                     printf(")); ache_arr_set(_a, _i, _v); _v; })");
                 } else if (infer(a)==TY_INT && nd->s[0]=='/') {
-                    printf("int64_t _v = ache_div(ache_arr_get(_a, _i), ");
+                    printf("int64_t _o = ache_arr_get(_a, _i); "
+                           "int64_t _v = ache_div(_o, ");
                     gen_expr(b);
                     printf("); ache_arr_set(_a, _i, _v); _v; })");
                 } else {
-                    printf("int64_t _v = (ache_arr_get(_a, _i) %c ", nd->s[0]);
+                    printf("int64_t _o = ache_arr_get(_a, _i); "
+                           "int64_t _v = (_o %c ", nd->s[0]);
                     gen_expr(b);
                     printf("); ache_arr_set(_a, _i, _v); _v; })");
                 }
