@@ -19,7 +19,7 @@
 // write_all loop the trap stubs share, and byte-loop
 // memcpy/memset/memcmp, strlen, arena strcat, strcmp,
 // print_str, bounds-checked byte_at, arena slice, chr, str
-// and parse_int),
+// parse_int and starts_with),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -1427,6 +1427,35 @@ fn emit_parse_int(trap_invalid: int, trap_range: int) {
     emit_ret()
 }
 
+// starts_with(s, p): the seed runtime's
+// strncmp(s, p, strlen(p)) == 0, as strlen plus memcmp.
+// The two agree because strings hold no NUL byte: when s
+// is shorter than p, memcmp reaches s's terminator against
+// a nonzero prefix byte and differs there, never reading
+// past it. Three pushes preserve rbx/r12/r13 and keep rsp
+// 16-aligned at the inner calls.
+fn emit_starts_with(strlen_fn: int, memcmp_fn: int) {
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_mov_rr(rbx, rdi)
+    emit_mov_rr(r12, rsi)
+    emit_mov_rr(rdi, r12)
+    emit_call(strlen_fn)
+    emit_mov_rr(r13, rax)
+    emit_mov_rr(rdi, rbx)
+    emit_mov_rr(rsi, r12)
+    emit_mov_rr(rdx, r13)
+    emit_call(memcmp_fn)
+    emit_test_rr(rax, rax)
+    emit_mov_imm32(rax, 0)
+    emit_setcc(4, rax)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -1483,6 +1512,7 @@ fn build_code() {
     let num_b = label_new()
     let num_c = label_new()
     let num_d = label_new()
+    let starts_with_fn = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
     emit_lea_rip(rsi, msg)
@@ -2117,6 +2147,28 @@ fn build_code() {
     emit_call(parse_int_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_fn)
+    // starts_with: a true prefix, a near miss, the empty
+    // prefix, and a prefix longer than the string
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_d)
+    emit_call(starts_with_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_b)
+    emit_call(starts_with_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_empty)
+    emit_call(starts_with_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_d)
+    emit_lea_rip(rsi, str_a)
+    emit_call(starts_with_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -2273,6 +2325,8 @@ fn build_code() {
     emit_trap_stub(msg_parse_invalid, 27, write_fn)
     label_define(trap_parse_range)
     emit_trap_stub(msg_parse_range, 32, write_fn)
+    label_define(starts_with_fn)
+    emit_starts_with(strlen_fn, memcmp_fn)
     label_define(msg)
     // "hello\n"
     emit_u8(104)

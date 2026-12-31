@@ -2104,7 +2104,7 @@ check_diff /tmp/ache-longarm.ache
 # high byte read back unsigned, str zero/negative/
 # INT64_MIN and the exact strlen of str(-1), parse_int
 # plain/whitespace-sign/plus/INT64_MIN and a str round
-# trip);
+# trip, starts_with prefix/near-miss/empty/too-long);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2228,7 +2228,11 @@ z
 -7
 8
 -9223372036854775808
--99" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+-99
+1
+0
+1
+0" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     # trap runtime: sed variants that divide by zero, overflow
     # INT64_MIN / -1, shift by 64, allocate a negative size and
     # read one byte past a string, slice past its end,
