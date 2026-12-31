@@ -1594,6 +1594,36 @@ reject "trim_chars int cutset" 'fn main() { print(trim_chars("a", 1)) }'
 check_diff /tmp/ache-reject.ache
 reject "trim_chars redefinition" 'fn trim_chars(s: string, c: string) -> string { return s } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# pad_left/pad_right: byte width, pad string cycles and truncates;
+# already-wide and negative widths pass through, an empty pad traps
+# only when padding is needed, huge widths trap instead of wrapping
+printf 'fn main() { print(pad_left("42", 5, "0")) print(pad_right("ab", 5, "xy")) print(pad_left("hello", 3, "0")) print(pad_right("hi", -1, "x")) print(pad_left("hi", 2, "")) print(pad_left("", 3, "ab")) }\n' > /tmp/ache-pad.ache
+./seed/ache emit-c /tmp/ache-pad.ache > /tmp/ache-pad.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-pad /tmp/ache-pad.c
+[ "$(/tmp/ache-pad)" = "00042
+abxyx
+hello
+hi
+hi
+aba" ] || { echo "FAIL pad"; exit 1; }
+check_diff /tmp/ache-pad.ache
+emit_diff /tmp/ache-pad.ache
+printf 'fn main() { print(pad_left("a", 5, "")) }\n' > /tmp/ache-pad-empty.ache
+./seed/ache emit-c /tmp/ache-pad-empty.ache > /tmp/ache-pad-empty.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-pad-empty /tmp/ache-pad-empty.c
+rc=0; /tmp/ache-pad-empty > /dev/null 2> /tmp/ache-pad-empty.err || rc=$?
+[ $rc -eq 1 ] && grep -q "pad_left: empty pad" /tmp/ache-pad-empty.err || { echo "FAIL pad empty rc=$rc"; exit 1; }
+printf 'fn main() { print(pad_right("a", 9223372036854775807, "x")) }\n' > /tmp/ache-pad-big.ache
+./seed/ache emit-c /tmp/ache-pad-big.ache > /tmp/ache-pad-big.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-pad-big /tmp/ache-pad-big.c
+rc=0; /tmp/ache-pad-big > /dev/null 2> /tmp/ache-pad-big.err || rc=$?
+[ $rc -eq 1 ] && grep -q "pad_right: result too large" /tmp/ache-pad-big.err || { echo "FAIL pad big rc=$rc"; exit 1; }
+reject "pad_left arity" 'fn main() { print(pad_left("a", 5)) }'
+check_diff /tmp/ache-reject.ache
+reject "pad_right string width" 'fn main() { print(pad_right("a", "5", "x")) }'
+check_diff /tmp/ache-reject.ache
+reject "pad_left redefinition" 'fn pad_left(s: string, w: int, p: string) -> string { return s } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # hex integer literals: 0x/0X, underscores between digits, value
 # capped at int64 max like decimal; match patterns key by value,
 # so 0x10 duplicates 16 and -0x0 duplicates 0

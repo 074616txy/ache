@@ -707,6 +707,8 @@ static int infer(int idx) {
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"index_of",8)) return TY_INT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) return TY_STR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"trim_chars",10)) return TY_STR;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"pad_left",8)) return TY_STR;
+                if (nodes[f].n==9 && !strncmp(nodes[f].s,"pad_right",9)) return TY_STR;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"upper",5)) return TY_STR;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"lower",5)) return TY_STR;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"path_join",9)) return TY_STR;
@@ -1071,6 +1073,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"repeat",6)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) ||
                         (nodes[f].n==10 && !strncmp(nodes[f].s,"trim_chars",10)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"pad_left",8)) ||
+                        (nodes[f].n==9 && !strncmp(nodes[f].s,"pad_right",9)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"upper",5)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"lower",5)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"map_keys",8)) ||
@@ -2048,7 +2052,7 @@ static void check_expr(int idx) {
                     {"ends_with",2,{TY_STR,TY_STR,0}},
                     {"replace",3,{TY_STR,TY_STR,TY_STR}},
                     {"repeat",2,{TY_STR,TY_INT,0}},
-                    {"trim",1,{TY_STR,0,0}}, {"trim_chars",2,{TY_STR,TY_STR,0}}, {"fields",1,{TY_STR,0,0}},
+                    {"trim",1,{TY_STR,0,0}}, {"trim_chars",2,{TY_STR,TY_STR,0}}, {"pad_left",3,{TY_STR,TY_INT,TY_STR}}, {"pad_right",3,{TY_STR,TY_INT,TY_STR}}, {"fields",1,{TY_STR,0,0}},
                     {"upper",1,{TY_STR,0,0}}, {"lower",1,{TY_STR,0,0}},
                     {"env_get",1,{TY_STR,0,0}}, {"env_has",1,{TY_STR,0,0}},
                     {"append_file",2,{TY_STR,TY_STR,0}},
@@ -2254,7 +2258,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "print","len","push","read_file","write_file","arg","arg_count",
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
-        "starts_with","contains","index_of","ends_with","replace","repeat","trim","trim_chars","upper","lower","map_keys","parse_float","str_float","fields",
+        "starts_with","contains","index_of","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","sort_strings","reverse","list_dir",
@@ -2940,6 +2944,25 @@ static void gen_program(int prog) {
            "  while (n && strchr(cut, s[n-1])) n--;\n"
            "  char* r = malloc(n + 1); memcpy(r, s, n); r[n] = 0; return r;\n"
            "}\n"
+           "/* pad_left/pad_right pad to a byte width, cycling the pad\n"
+           "   string and truncating it; already-wide strings pass through.\n"
+           "   An empty pad traps only when padding is actually needed. */\n"
+           "static __attribute__((unused)) const char* ache_pad(const char* s, int64_t w, const char* pad, int left, const char* who) {\n"
+           "  size_t sl = strlen(s);\n"
+           "  if (w <= (int64_t)sl) return s;\n"
+           "  size_t pl = strlen(pad);\n"
+           "  if (!pl) { fprintf(stderr, \"%%s: empty pad\\n\", who); exit(1); }\n"
+           "  if ((uint64_t)w > SIZE_MAX / 4) { fprintf(stderr, \"%%s: result too large\\n\", who); exit(1); }\n"
+           "  size_t need = (size_t)w - sl;\n"
+           "  char* r = malloc(need + sl + 1);\n"
+           "  if (!r) { fprintf(stderr, \"%%s: result too large\\n\", who); exit(1); }\n"
+           "  if (left) { for (size_t i = 0; i < need; i++) r[i] = pad[i %% pl]; memcpy(r + need, s, sl); }\n"
+           "  else { memcpy(r, s, sl); for (size_t i = 0; i < need; i++) r[sl + i] = pad[i %% pl]; }\n"
+           "  r[need + sl] = 0;\n"
+           "  return r;\n"
+           "}\n"
+           "static __attribute__((unused)) const char* ache_pad_left(const char* s, int64_t w, const char* pad) { return ache_pad(s, w, pad, 1, \"pad_left\"); }\n"
+           "static __attribute__((unused)) const char* ache_pad_right(const char* s, int64_t w, const char* pad) { return ache_pad(s, w, pad, 0, \"pad_right\"); }\n"
            "/* upper/lower fold ASCII letters only; every other byte,\n"
            "   including UTF-8 sequences, passes through unchanged. */\n"
            "static __attribute__((unused)) const char* ache_case(const char* s, int up) {\n"

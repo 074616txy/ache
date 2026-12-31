@@ -977,7 +977,8 @@ fn builtin_ret(name: string) -> int {
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
        name == "chr" || name == "str" || name == "join" ||
-       name == "trim" || name == "trim_chars" || name == "upper" ||
+       name == "trim" || name == "trim_chars" || name == "pad_left" ||
+       name == "pad_right" || name == "upper" ||
        name == "lower" || name == "replace" || name == "repeat" || name == "str_float" || name == "env_get" ||
        name == "read_line" || name == "read_stdin" ||
        name == "path_join" || name == "path_dir" || name == "path_base" ||
@@ -1317,7 +1318,8 @@ fn is_reserved(name: string) -> bool {
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
                  "chr", "str", "parse_int", "starts_with", "contains", "index_of", "ends_with",
-                 "replace", "repeat", "trim", "trim_chars", "upper", "lower",
+                 "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
+                 "upper", "lower",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
@@ -1570,7 +1572,8 @@ fn builtin_arity(name: string) -> int {
        name == "rename_file" {
         return 2
     }
-    if name == "slice" || name == "map_set" || name == "replace" {
+    if name == "slice" || name == "map_set" || name == "replace" ||
+       name == "pad_left" || name == "pad_right" {
         return 3
     }
     if name == "arg_count" || name == "map_new" ||
@@ -1613,6 +1616,12 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "contains" || name == "ends_with" || name == "index_of" ||
        name == "trim_chars" || name == "replace" ||
        name == "path_join" || name == "rename_file" {
+        return 3
+    }
+    if name == "pad_left" || name == "pad_right" {
+        if ai == 1 {
+            return 0
+        }
         return 3
     }
     if name == "byte_at" || name == "slice" || name == "repeat" {
