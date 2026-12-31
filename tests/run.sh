@@ -2101,7 +2101,8 @@ check_diff /tmp/ache-longarm.ache
 # side, strcmp equal/less/greater/prefix/empty, print_str
 # of a word and of the empty string, byte_at first/last,
 # slice middle/empty-at-end/whole, chr letters and a
-# high byte read back unsigned);
+# high byte read back unsigned, str zero/negative/
+# INT64_MIN and the exact strlen of str(-1));
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2216,7 +2217,11 @@ ch
 ache
 A
 z
-200" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+200
+0
+-42
+-9223372036854775808
+2" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     # trap runtime: sed variants that divide by zero, overflow
     # INT64_MIN / -1, shift by 64, allocate a negative size and
     # read one byte past a string, slice past its end and

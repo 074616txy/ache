@@ -18,7 +18,8 @@
 // a mmap bump arena with an out-of-memory trap, and a
 // write_all loop the trap stubs share, and byte-loop
 // memcpy/memset/memcmp, strlen, arena strcat, strcmp,
-// print_str, bounds-checked byte_at, arena slice and chr),
+// print_str, bounds-checked byte_at, arena slice, chr and
+// str),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -1268,6 +1269,66 @@ fn emit_chr(alloc_fn: int, trap_range: int) {
     emit_ret()
 }
 
+// str(n): the decimal spelling as a fresh arena string, the
+// seed runtime's snprintf("%lld") without libc. Digits are
+// built backwards in a 32-byte stack buffer from the
+// terminator, like print_int; negating INT64_MIN wraps to
+// the right unsigned magnitude, so the unsigned div loop
+// spells it correctly. The exact length (sign and
+// terminator included) is then allocated and copied, so
+// the result is an ordinary arena string. Three pushes
+// preserve rbx/r12/r13 and keep rsp 16-aligned at the
+// inner calls.
+fn emit_str(alloc_fn: int, memcpy_fn: int) {
+    let positive = label_new()
+    let digits = label_new()
+    let copy = label_new()
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_sub_rsp(32)
+    emit_mov_rr(rax, rdi)
+    emit_xor_rr(r12, r12)
+    emit_test_rr(rax, rax)
+    emit_jcc(13, positive)
+    emit_neg_rr(rax)
+    emit_mov_imm32(r12, 1)
+    label_define(positive)
+    emit_lea_mem(rsi, rsp, 32)
+    emit_dec_rr(rsi)
+    emit_mov_byte_mem_imm(rsi, 0)
+    label_define(digits)
+    emit_xor_rr(rdx, rdx)
+    emit_mov_imm32(rcx, 10)
+    emit_div_rr(rcx)
+    emit_add_imm8(rdx, 48)
+    emit_dec_rr(rsi)
+    emit_mov_byte_mem_reg(rsi, rdx)
+    emit_test_rr(rax, rax)
+    emit_jcc(5, digits)
+    emit_test_rr(r12, r12)
+    emit_jcc(4, copy)
+    emit_dec_rr(rsi)
+    emit_mov_byte_mem_imm(rsi, 45)
+    label_define(copy)
+    emit_mov_rr(rbx, rsi)
+    emit_lea_mem(r13, rsp, 32)
+    emit_sub_rr(r13, rbx)
+    emit_mov_rr(rdi, r13)
+    emit_call(alloc_fn)
+    emit_mov_rr(r12, rax)
+    emit_mov_rr(rdi, rax)
+    emit_mov_rr(rsi, rbx)
+    emit_mov_rr(rdx, r13)
+    emit_call(memcpy_fn)
+    emit_mov_rr(rax, r12)
+    emit_add_rsp(32)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -1314,6 +1375,7 @@ fn build_code() {
     let chr_fn = label_new()
     let trap_chr_range = label_new()
     let msg_chr_range = label_new()
+    let str_fn = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
     emit_lea_rip(rsi, msg)
@@ -1902,6 +1964,26 @@ fn build_code() {
     emit_call(byte_at_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_fn)
+    // str: zero, a negative, INT64_MIN, then the strlen of
+    // str(-1) to prove the copy is exact, sign included
+    emit_mov_imm32(rdi, 0)
+    emit_call(str_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_str_fn)
+    emit_mov_imm(rdi, -42)
+    emit_call(str_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_str_fn)
+    emit_mov_imm64(rdi, 0, 0x80000000)
+    emit_call(str_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_str_fn)
+    emit_mov_imm(rdi, -1)
+    emit_call(str_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(strlen_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -2050,6 +2132,8 @@ fn build_code() {
     emit_chr(alloc_fn, trap_chr_range)
     label_define(trap_chr_range)
     emit_trap_stub(msg_chr_range, 17, write_fn)
+    label_define(str_fn)
+    emit_str(alloc_fn, memcpy_fn)
     label_define(msg)
     // "hello\n"
     emit_u8(104)
