@@ -1030,6 +1030,45 @@ last-no-newline
 0" ] || { echo "FAIL read_line EOF"; exit 1; }
 rc=0; printf 'a\0b\n' | /tmp/ache-stdin > /dev/null 2>&1 || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL read_line NUL rc=$rc"; exit 1; }
+# On a terminal, Ctrl-D ends one read_line; it must not poison later
+# reads (EOF flag cleared). Needs a pty, so drive it with python3
+# when available: lengths must come out 4, 0, 4.
+if command -v python3 > /dev/null 2>&1; then
+printf 'fn main() { print(len(read_line())) print(len(read_line())) print(len(read_line())) }\n' > /tmp/ache-tty.ache
+./seed/ache emit-c /tmp/ache-tty.ache > /tmp/ache-tty.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-tty /tmp/ache-tty.c
+python3 - <<'PYEOF' || { echo "FAIL read_line tty EOF not cleared"; exit 1; }
+import os, pty, select, sys, termios, time
+m, s = pty.openpty()
+attrs = termios.tcgetattr(s)
+attrs[3] &= ~termios.ECHO
+termios.tcsetattr(s, termios.TCSANOW, attrs)
+pid = os.fork()
+if pid == 0:
+    os.setsid()
+    os.dup2(s, 0); os.dup2(s, 1); os.dup2(s, 2)
+    os.close(m); os.close(s)
+    os.execv("/tmp/ache-tty", ["/tmp/ache-tty"])
+os.close(s)
+out = b""
+def drain():
+    global out
+    end = time.time() + 5
+    while time.time() < end:
+        r, _, _ = select.select([m], [], [], 0.1)
+        if r:
+            try: data = os.read(m, 4096)
+            except OSError: break
+            if not data: break
+            out += data
+            end = time.time() + 0.3
+os.write(m, b"one\n"); drain()
+os.write(m, b"\x04"); drain()
+os.write(m, b"two\n"); drain()
+_, status = os.waitpid(pid, 0)
+sys.exit(0 if out == b"4\r\n0\r\n4\r\n" and os.waitstatus_to_exitcode(status) == 0 else 1)
+PYEOF
+fi
 check_diff /tmp/ache-stdin.ache
 emit_diff /tmp/ache-stdin.ache
 reject "read_line arity" 'fn main() { print(read_line(1)) }'
