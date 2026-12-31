@@ -642,6 +642,15 @@ printf 'fn f() -> int { let later = 2 return later }\nfn g(p: int) -> int { let 
 expect_fail 1 "init frame hides uninitialized global" ./seed/ache check /tmp/ache-initframe2.ache 2>/dev/null
 check_diff /tmp/ache-initframe2.ache
 emit_diff /tmp/ache-initframe2.ache
+# a lambda reachable from a global initializer is rejected as
+# unsupported, not misreported by the initializer walk: its
+# parameter shadowing a later global is a binder, not a use
+# before initialization
+printf 'fn g() -> int { let f = |later| later + 1 return f(5) }\nlet a = g()\nlet later = 10\nfn main() { print(a) }\n' > /tmp/ache-initlambda.ache
+rc=0; ./seed/ache check /tmp/ache-initlambda.ache 2> /tmp/ache-initlambda.err || rc=$?
+[ $rc -eq 1 ] && grep -q "lambda not supported yet" /tmp/ache-initlambda.err || { echo "FAIL init lambda diagnostic rc=$rc"; cat /tmp/ache-initlambda.err; exit 1; }
+check_diff /tmp/ache-initlambda.ache
+emit_diff /tmp/ache-initlambda.ache
 # pack must not write a module the reader calls corrupt: a left-deep
 # chain in the window past the reader's AST depth limit (but under
 # the checker's) is refused, and an existing output is left alone

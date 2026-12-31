@@ -2854,6 +2854,13 @@ fn init_walk(idx: int) {
         init_scope_push(ntext[idx])
         init_walk(child_at(idx, 1))
         init_nscope = saved
+    } else if kind == "lambda" {
+        // Lambdas are not supported yet and check_expr rejects them
+        // without checking the body (its parameters are untyped
+        // binders); walking it here would report a parameter
+        // shadowing a later global as used-before-initialization
+        // and hide the real diagnostic. Revisit when function
+        // values land: the body then needs its parameters in scope.
     } else if kind == "param" || kind == "int" || kind == "float" ||
               kind == "string" || kind == "bool" || kind == "nil" ||
               kind == "break" || kind == "continue" {

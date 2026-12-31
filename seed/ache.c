@@ -2722,6 +2722,15 @@ static void init_walk(int idx) {
             init_nscope = saved;
             break;
         }
+        case N_LAMBDA:
+            /* Lambdas are not supported yet and check_expr rejects
+               them without checking the body (its parameters are
+               untyped binders); walking it here would report a
+               parameter shadowing a later global as
+               used-before-initialization and hide the real
+               diagnostic. Revisit when function values land: the
+               body then needs its parameters in scope. */
+            break;
         case N_PARAM: case N_INT: case N_FLOAT: case N_STRING:
         case N_BOOL: case N_NIL: case N_BREAK: case N_CONTINUE:
             break;
