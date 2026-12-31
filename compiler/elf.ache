@@ -5,7 +5,9 @@
 //   2. an ELF64 writer: header + one PT_LOAD segment around that
 //      code, written out with write_bytes.
 // The program encoded below is still a fixed demo (write "hello\n",
-// then print fib(10) through a native print_int runtime),
+// print fib(10) through a native print_int runtime, then print a
+// row of arithmetic results: imul, signed idiv quotient/remainder,
+// shifts by cl, bitwise ops, and INT64_MIN via a mov imm64),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -303,6 +305,58 @@ fn emit_mov_byte_mem_reg(ptr: int, src: int) {
     emit_modrm(0, src, ptr)
 }
 
+// mov r64, imm64: the only way to materialize a full-width
+// constant (mov imm32 zero-extends, so INT64_MIN needs this)
+fn emit_mov_imm64(reg: int, lo: int, hi: int) {
+    emit_rex(true, false, false, reg >= 8)
+    emit_u8(0xB8 + (reg & 7))
+    emit_u32(lo)
+    emit_u32(hi)
+}
+
+// imul r64, r64 (signed multiply, low 64 bits)
+fn emit_imul_rr(dst: int, src: int) {
+    emit_rex(true, dst >= 8, false, src >= 8)
+    emit_u8(0x0F)
+    emit_u8(0xAF)
+    emit_modrm(3, dst, src)
+}
+
+// cqo: sign-extend rax into rdx:rax, the idiv setup
+fn emit_cqo() {
+    emit_rex(true, false, false, false)
+    emit_u8(0x99)
+}
+
+// idiv r64: signed rdx:rax / reg, quotient rax, remainder rdx
+// (remainder takes the dividend's sign, matching C and Ache)
+fn emit_idiv_rr(reg: int) {
+    emit_rex(true, false, false, reg >= 8)
+    emit_u8(0xF7)
+    emit_modrm(3, 7, reg)
+}
+
+// and/or r64, r64 (xor is emit_xor_rr above)
+fn emit_and_rr(dst: int, src: int) {
+    emit_rex(true, src >= 8, false, dst >= 8)
+    emit_u8(0x21)
+    emit_modrm(3, src, dst)
+}
+
+fn emit_or_rr(dst: int, src: int) {
+    emit_rex(true, src >= 8, false, dst >= 8)
+    emit_u8(0x09)
+    emit_modrm(3, src, dst)
+}
+
+// shift r64 by cl: kind 4 = shl, 5 = shr (logical), 7 = sar
+// (arithmetic). The count in rcx is masked to 6 bits by hardware.
+fn emit_shift_cl(kind: int, reg: int) {
+    emit_rex(true, false, false, reg >= 8)
+    emit_u8(0xD3)
+    emit_modrm(3, kind, reg)
+}
+
 fn emit_leave() {
     emit_u8(0xC9)
 }
@@ -326,6 +380,54 @@ fn build_code() {
     emit_mov_imm32(rdi, 10)
     emit_call(fib_fn)
     emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    // arithmetic row, each result printed on its own line:
+    // 7 * 6 = 42
+    emit_mov_imm32(rax, 7)
+    emit_mov_imm32(rcx, 6)
+    emit_imul_rr(rax, rcx)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    // -17 / 5 = -3 and -17 % 5 = -2 (truncation toward zero)
+    emit_mov_imm32(rax, 0)
+    emit_mov_imm32(rcx, 17)
+    emit_sub_rr(rax, rcx)
+    emit_cqo()
+    emit_mov_imm32(rcx, 5)
+    emit_idiv_rr(rcx)
+    emit_push(rdx)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_pop(rdi)
+    emit_call(print_fn)
+    // 1 << 10 = 1024, then arithmetic >> 2 = 256, logical >> 4 = 16
+    emit_mov_imm32(rax, 1)
+    emit_mov_imm32(rcx, 10)
+    emit_shift_cl(4, rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rax, 1024)
+    emit_mov_imm32(rcx, 2)
+    emit_shift_cl(7, rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rax, 256)
+    emit_mov_imm32(rcx, 4)
+    emit_shift_cl(5, rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    // (0xCC & 0x0F) | 0x30 ^ 0xFF = 12 | 48 ^ 255 = 195
+    emit_mov_imm32(rax, 0xCC)
+    emit_mov_imm32(rcx, 0x0F)
+    emit_and_rr(rax, rcx)
+    emit_mov_imm32(rcx, 0x30)
+    emit_or_rr(rax, rcx)
+    emit_mov_imm32(rcx, 0xFF)
+    emit_xor_rr(rax, rcx)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    // INT64_MIN, materialized with mov imm64
+    emit_mov_imm64(rdi, 0, 0x80000000)
     emit_call(print_fn)
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
