@@ -1422,6 +1422,37 @@ static char *pattern_key(int pat) {
     free(dig);
     return key;
 }
+/* Open-addressing string set for duplicate match arms: checking
+   each arm against every previous arm is quadratic (8000 arms took
+   ~3s), and pattern_key was recomputed for every pair. Keys are
+   kept, not freed: the set owns them for the life of the match. */
+typedef struct { char **slots; int cap, count; } StrSet;
+static uint64_t str_hash(const char *s) {
+    uint64_t h = 14695981039346656037ULL;
+    for (; *s; s++) { h ^= (unsigned char)*s; h *= 1099511628211ULL; }
+    return h;
+}
+/* Returns 1 if key was already present; otherwise inserts it. */
+static int strset_add(StrSet *set, char *key) {
+    if ((set->count + 1) * 2 >= set->cap) {
+        int cap = set->cap ? set->cap * 2 : 64;
+        char **slots = calloc(cap, sizeof(char *));
+        if (!slots) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+        for (int i = 0; i < set->cap; i++) if (set->slots[i]) {
+            size_t j = str_hash(set->slots[i]) & (cap - 1);
+            while (slots[j]) j = (j + 1) & (cap - 1);
+            slots[j] = set->slots[i];
+        }
+        free(set->slots); set->slots = slots; set->cap = cap;
+    }
+    size_t j = str_hash(key) & (set->cap - 1);
+    while (set->slots[j]) {
+        if (!strcmp(set->slots[j], key)) return 1;
+        j = (j + 1) & (set->cap - 1);
+    }
+    set->slots[j] = key; set->count++;
+    return 0;
+}
 static int check_depth;
 static void check_expr(int idx) {
     if (++check_depth > 512) {
@@ -1508,6 +1539,7 @@ static void check_expr(int idx) {
             size_t enn = 0; const char *en = 0;
             if (sty == TY_ENUM) en = expr_type_name(nd->child, &enn);
             int narms = 0, has_wild = 0, arm_ty = TY_UNKNOWN;
+            StrSet seen = {0, 0, 0};
             size_t arm_tn_n = 0; const char *arm_tn = 0;
             for (int arm = nodes[nd->child].next; arm >= 0; arm = nodes[arm].next) {
                 narms++;
@@ -1529,14 +1561,11 @@ static void check_expr(int idx) {
                         check_die("pattern is a variant of a different enum:", nodes[pf].s, nodes[pf].n);
                     int tag = variant_tag(nodes[base].s, nodes[base].n, nodes[pf].s, nodes[pf].n);
                     if (tag < 0) check_die("unknown variant", nodes[pf].s, nodes[pf].n);
-                    for (int prev = nodes[nd->child].next; prev >= 0 && prev != arm; prev = nodes[prev].next) {
-                        int pp = nodes[prev].child;
-                        int ppf = nodes[pp].kind == N_CALL ? nodes[pp].child : pp;
-                        if (nodes[ppf].kind == N_FIELD &&
-                            variant_tag(nodes[nodes[ppf].child].s, nodes[nodes[ppf].child].n,
-                                        nodes[ppf].s, nodes[ppf].n) == tag)
-                            check_die("duplicate match arm for variant", nodes[pf].s, nodes[pf].n);
-                    }
+                    char *vkey = malloc(24);
+                    if (!vkey) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+                    snprintf(vkey, 24, "v:%d", tag);
+                    if (strset_add(&seen, vkey))
+                        check_die("duplicate match arm for variant", nodes[pf].s, nodes[pf].n);
                     int pt = variant_payload(nodes[base].s, nodes[base].n, nodes[pf].s, nodes[pf].n);
                     if (nodes[pat].kind == N_CALL) {
                         if (pt == TY_VOID)
@@ -1561,14 +1590,8 @@ static void check_expr(int idx) {
                     int pt = infer(pat);
                     if (sty != TY_UNKNOWN && pt != sty)
                         check_die("match pattern type does not match subject in", "match", 5);
-                    char *key = pattern_key(pat);
-                    for (int prev = nodes[nd->child].next; prev >= 0 && prev != arm; prev = nodes[prev].next) {
-                        char *pk = pattern_key(nodes[prev].child);
-                        int dup = !strcmp(pk, key);
-                        free(pk);
-                        if (dup) { free(key); check_die("duplicate match arm in", "match", 5); }
-                    }
-                    free(key);
+                    if (strset_add(&seen, pattern_key(pat)))
+                        check_die("duplicate match arm in", "match", 5);
                 }
                 check_expr(body);
                 int bt = infer(body);

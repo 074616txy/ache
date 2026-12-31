@@ -506,6 +506,14 @@ for dup in 'match 1 { 01 => "a", 1 => "b", _ => "c" }' \
     check_diff /tmp/ache-duppat.ache
     emit_diff /tmp/ache-duppat.ache
 done
+# duplicate-arm checking is a hash set, not a scan of previous arms:
+# 8000 arms check in milliseconds, and a duplicate at the very end
+# is still caught, seed and Ache alike
+awk 'BEGIN { printf "fn main() { print(match 1 { "; for (i = 0; i < 8000; i++) printf "%d => %d, ", i, i; printf "_ => 0 }) }\n" }' > /tmp/ache-bigmatch.ache
+check_diff /tmp/ache-bigmatch.ache
+awk 'BEGIN { printf "fn main() { print(match 1 { "; for (i = 0; i < 8000; i++) printf "%d => %d, ", i, i; printf "42 => 0, _ => 0 }) }\n" }' > /tmp/ache-bigmatchdup.ache
+check_diff /tmp/ache-bigmatchdup.ache
+emit_diff /tmp/ache-bigmatchdup.ache
 # trim builtin: strips space, tab, newline and carriage return
 printf 'fn main() { print("[" + trim("  hi there \\t\\n") + "]") print("[" + trim("\\r\\n\\t ") + "]") print("[" + trim("x") + "]") print(len(trim("  a b  "))) }\n' > /tmp/ache-trim.ache
 ./seed/ache emit-c /tmp/ache-trim.ache > /tmp/ache-trim.c

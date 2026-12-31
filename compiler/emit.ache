@@ -1779,6 +1779,7 @@ fn check_expr_inner(idx: int) {
         let mut has_wild = false
         let mut arm_ty = 5
         let mut arm_tn = ""
+        let mut seen = map_new()
         let mut arm = nnext[nchild[idx]]
         while arm >= 0 {
             narms += 1
@@ -1809,19 +1810,12 @@ fn check_expr_inner(idx: int) {
                 if tag < 0 {
                     check_die("unknown variant", ntext[pf])
                 }
-                let mut prev = nnext[nchild[idx]]
-                while prev >= 0 && prev != arm {
-                    let pp = nchild[prev]
-                    let mut ppf = pp
-                    if nkind[pp] == "call" {
-                        ppf = nchild[pp]
-                    }
-                    if nkind[ppf] == "field" &&
-                       variant_tag(ntext[nchild[ppf]], ntext[ppf]) == tag {
-                        check_die("duplicate match arm for variant", ntext[pf])
-                    }
-                    prev = nnext[prev]
+                // hash set, not a scan of previous arms: duplicate
+                // checking must stay near-linear in the arm count
+                if map_has(seen, "v:" + str(tag)) {
+                    check_die("duplicate match arm for variant", ntext[pf])
                 }
+                map_set(seen, "v:" + str(tag), 1)
                 let pt = variant_payload(ntext[base], ntext[pf])
                 if nkind[pat] == "call" {
                     if pt == 4 {
@@ -1859,13 +1853,10 @@ fn check_expr_inner(idx: int) {
                               "match")
                 }
                 let key = pattern_key(pat)
-                let mut prev = nnext[nchild[idx]]
-                while prev >= 0 && prev != arm {
-                    if pattern_key(nchild[prev]) == key {
-                        check_die("duplicate match arm in", "match")
-                    }
-                    prev = nnext[prev]
+                if map_has(seen, key) {
+                    check_die("duplicate match arm in", "match")
                 }
+                map_set(seen, key, 1)
             }
             check_expr(body)
             let bt = infer(body)
