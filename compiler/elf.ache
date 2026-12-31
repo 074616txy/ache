@@ -12,7 +12,8 @@
 // generic [ptr + disp32] addressing, and indexed
 // [base + index * scale + disp32] addressing, not and inc, generic lea and byte stores
 // with displacement, and a fixup addend into the message, and a rip-relative
-// qword load of a rodata constant, and constant shifts),
+// qword load of a rodata constant, constant shifts, and imul
+// by immediate),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -416,6 +417,23 @@ fn emit_imul_rr(dst: int, src: int) {
     emit_modrm(3, dst, src)
 }
 
+// imul r64, r64, imm8 (sign-extended): scaling by a small
+// constant without loading it into a register first
+fn emit_imul_imm8(dst: int, src: int, imm: int) {
+    emit_rex(true, dst >= 8, false, src >= 8)
+    emit_u8(0x6B)
+    emit_modrm(3, dst, src)
+    emit_u8(imm)
+}
+
+// imul r64, r64, imm32 (sign-extended): same, wider constant
+fn emit_imul_imm32(dst: int, src: int, imm: int) {
+    emit_rex(true, dst >= 8, false, src >= 8)
+    emit_u8(0x69)
+    emit_modrm(3, dst, src)
+    emit_u32(imm)
+}
+
 // cqo: sign-extend rax into rdx:rax, the idiv setup
 fn emit_cqo() {
     emit_rex(true, false, false, false)
@@ -752,6 +770,16 @@ fn build_code() {
     emit_call(print_fn)
     emit_mov_imm32(rax, 1000)
     emit_shift_imm8(5, rax, 3)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    // imul by immediate: 13 * -3 = -39 (imm8 form),
+    // 7 * 100000 = 700000 (imm32 form)
+    emit_mov_imm32(rcx, 13)
+    emit_imul_imm8(rax, rcx, -3)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rcx, 7)
+    emit_imul_imm32(rax, rcx, 100000)
     emit_mov_rr(rdi, rax)
     emit_call(print_fn)
     emit_leave()
