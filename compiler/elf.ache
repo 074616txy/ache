@@ -10,7 +10,8 @@
 // shifts by cl, bitwise ops, INT64_MIN via a mov imm64, and
 // cmp-imm8/setcc booleans, an imm32 add, movzx byte loads,
 // generic [ptr + disp32] addressing, and indexed
-// [base + index * scale + disp32] addressing, not and inc),
+// [base + index * scale + disp32] addressing, not and inc, generic lea and byte stores
+// with displacement),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -253,12 +254,21 @@ fn emit_call(label: int) {
     emit_rel32(label)
 }
 
+// lea r64, [ptr + disp32]; an rsp/r12 base needs the SIB byte,
+// same addressing as the generic load/store
+fn emit_lea_mem(reg: int, ptr: int, disp: int) {
+    emit_rex(true, reg >= 8, false, ptr >= 8)
+    emit_u8(0x8D)
+    emit_modrm(2, reg, ptr)
+    if (ptr & 7) == 4 {
+        emit_u8(0x24)
+    }
+    emit_u32(disp)
+}
+
 // lea r64, [rbp + disp32]
 fn emit_lea_rbp(reg: int, disp: int) {
-    emit_rex(true, reg >= 8, false, false)
-    emit_u8(0x8D)
-    emit_modrm(2, reg, rbp)
-    emit_u32(disp)
+    emit_lea_mem(reg, rbp, disp)
 }
 
 // xor r64, r64
@@ -324,6 +334,36 @@ fn emit_mov_byte_mem_reg(ptr: int, src: int) {
     }
     emit_u8(0x88)
     emit_modrm(0, src, ptr)
+}
+
+
+// mov byte [ptr + disp32], imm8: building a string buffer at a
+// fixed offset from its base, no pointer walk needed
+fn emit_mov_byte_store_mem_imm(ptr: int, disp: int, imm: int) {
+    if ptr >= 8 {
+        emit_rex(false, false, false, true)
+    }
+    emit_u8(0xC6)
+    emit_modrm(2, 0, ptr)
+    if (ptr & 7) == 4 {
+        emit_u8(0x24)
+    }
+    emit_u32(disp)
+    emit_u8(imm)
+}
+
+// mov byte [ptr + disp32], src-low-byte; same REX rule as the
+// no-displacement form
+fn emit_mov_byte_store_mem_reg(ptr: int, disp: int, src: int) {
+    if src >= 4 || ptr >= 8 {
+        emit_rex(false, src >= 8, false, ptr >= 8)
+    }
+    emit_u8(0x88)
+    emit_modrm(2, src, ptr)
+    if (ptr & 7) == 4 {
+        emit_u8(0x24)
+    }
+    emit_u32(disp)
 }
 
 // mov r64, imm64: the only way to materialize a full-width
@@ -634,6 +674,18 @@ fn build_code() {
     emit_mov_imm32(rax, 41)
     emit_inc_rr(rax)
     emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    // generic lea through rsp (rbp-48 + 32 = the rbp-16 buffer),
+    // then byte stores with displacement: 'B' by immediate at
+    // +1, 'C' from a register at +2, read back with movzx. The
+    // buffer pointer lives in rbx because print_fn clobbers rcx.
+    emit_lea_mem(rbx, rsp, 32)
+    emit_mov_byte_store_mem_imm(rbx, 1, 66)
+    emit_mov_imm32(rax, 67)
+    emit_mov_byte_store_mem_reg(rbx, 2, rax)
+    emit_movzx_byte_mem(rdi, rbx, 1)
+    emit_call(print_fn)
+    emit_movzx_byte_mem(rdi, rbx, 2)
     emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
