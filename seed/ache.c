@@ -710,6 +710,8 @@ static int infer(int idx) {
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"path_base",9)) return TY_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"path_ext",8)) return TY_STR;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"path_stem",9)) return TY_STR;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"to_bytes",8)) return TY_ARR;
+                if (nodes[f].n==10 && !strncmp(nodes[f].s,"from_bytes",10)) return TY_STR;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"ends_with",9)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) return TY_STR;
@@ -1074,7 +1076,9 @@ static void gen_expr(int idx) {
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"path_dir",8)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"path_base",9)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"path_ext",8)) ||
-                        (nodes[f].n==9 && !strncmp(nodes[f].s,"path_stem",9)))) {
+                        (nodes[f].n==9 && !strncmp(nodes[f].s,"path_stem",9)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"to_bytes",8)) ||
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"from_bytes",10)))) {
                 int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
                 gen_arg_refs(nodes[f].next, seq);
@@ -2021,7 +2025,8 @@ static void check_expr(int idx) {
                     {"sleep_ms",1,{TY_INT,0,0}}, {"list_dir",1,{TY_STR,0,0}},
                     {"path_join",2,{TY_STR,TY_STR,0}}, {"path_dir",1,{TY_STR,0,0}},
                     {"path_base",1,{TY_STR,0,0}}, {"path_ext",1,{TY_STR,0,0}},
-                    {"path_stem",1,{TY_STR,0,0}},
+                    {"path_stem",1,{TY_STR,0,0}}, {"to_bytes",1,{TY_STR,0,0}},
+                    {"from_bytes",1,{TY_ARR,0,0}},
                     {0,0,{0,0,0}}
                 };
                 int bi = -1;
@@ -2206,7 +2211,8 @@ static int is_builtin_name(const char *s, size_t n) {
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","sort_strings","reverse","list_dir",
-        "path_join","path_dir","path_base","path_ext","path_stem",0
+        "path_join","path_dir","path_base","path_ext","path_stem",
+        "to_bytes","from_bytes",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -3017,6 +3023,27 @@ static void gen_program(int prog) {
            "  }\n"
            "  if (ok && n && fwrite(buf, 1, n, f) != n) ok = 0;\n"
            "  return fclose(f) == 0 && ok;\n"
+           "}\n"
+           "/* to_bytes/from_bytes convert between a string and its byte array,\n"
+           "   the in-memory counterpart of write_bytes: to_bytes is O(n) where\n"
+           "   byte_at in a loop re-measures the string. A string cannot hold\n"
+           "   NUL, so from_bytes traps on 0 like chr, and on values outside\n"
+           "   1..255 generally; write_bytes is the way to emit a 0 byte. */\n"
+           "static __attribute__((unused)) AcheArray* ache_to_bytes(const char* s) {\n"
+           "  size_t n = strlen(s);\n"
+           "  AcheArray* a = malloc(sizeof(AcheArray));\n"
+           "  a->cap = n > 4 ? (int64_t)n : 4; a->len = (int64_t)n;\n"
+           "  a->data = malloc(sizeof(int64_t) * (size_t)a->cap);\n"
+           "  for (size_t i = 0; i < n; i++) a->data[i] = (unsigned char)s[i];\n"
+           "  return a;\n"
+           "}\n"
+           "static __attribute__((unused)) const char* ache_from_bytes(AcheArray* bytes) {\n"
+           "  for (int64_t i = 0; i < bytes->len; i++)\n"
+           "    if (bytes->data[i] < 1 || bytes->data[i] > 255) { fprintf(stderr, \"from_bytes: byte out of range\\n\"); exit(1); }\n"
+           "  char* r = malloc((size_t)bytes->len + 1);\n"
+           "  for (int64_t i = 0; i < bytes->len; i++) r[i] = (char)bytes->data[i];\n"
+           "  r[bytes->len] = 0;\n"
+           "  return r;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_make_executable(const char* path) {\n"
            "  struct stat st;\n"

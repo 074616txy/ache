@@ -1166,6 +1166,36 @@ reject "path_stem type" 'fn main() { print(path_stem(1)) }'
 check_diff /tmp/ache-reject.ache
 reject "path_ext redefinition" 'fn path_ext(p: string) -> string { return p } fn main() { print(1) }'
 check_diff /tmp/ache-reject.ache
+# to_bytes/from_bytes: string <-> byte array roundtrip, empty string,
+# high bytes, and a pushed byte; from_bytes traps on 0 (a string
+# cannot hold NUL, like chr) and on values outside 1..255.
+printf 'fn main() { let bs = to_bytes("Hi") print(len(bs)) print(bs[0]) print(bs[1]) print(from_bytes(bs)) print(len(to_bytes(""))) print("[" + from_bytes([]) + "]") let hi = to_bytes(chr(200) + chr(255)) print(hi[0]) print(hi[1]) print(len(from_bytes(hi))) let mut grown = to_bytes("A") push(grown, 66) print(from_bytes(grown)) }\n' > /tmp/ache-tobytes.ache
+./seed/ache emit-c /tmp/ache-tobytes.ache > /tmp/ache-tobytes.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-tobytes /tmp/ache-tobytes.c
+[ "$(/tmp/ache-tobytes)" = "2
+72
+105
+Hi
+0
+[]
+200
+255
+2
+AB" ] || { echo "FAIL to_bytes/from_bytes"; exit 1; }
+check_diff /tmp/ache-tobytes.ache
+emit_diff /tmp/ache-tobytes.ache
+for bad in 'fn main() { print(from_bytes([65, 0, 66])) }' 'fn main() { print(from_bytes([256])) }' 'fn main() { print(from_bytes([-1])) }'; do
+    printf '%s\n' "$bad" > /tmp/ache-tobytesbad.ache
+    ./seed/ache emit-c /tmp/ache-tobytesbad.ache > /tmp/ache-tobytesbad.c
+    cc -O2 -Wall -Wextra -Werror -o /tmp/ache-tobytesbad /tmp/ache-tobytesbad.c
+    if /tmp/ache-tobytesbad 2>/dev/null; then echo "FAIL from_bytes trap: $bad"; exit 1; fi
+done
+reject "to_bytes arity" 'fn main() { print(len(to_bytes("a", "b"))) }'
+check_diff /tmp/ache-reject.ache
+reject "from_bytes type" 'fn main() { print(from_bytes("ab")) }'
+check_diff /tmp/ache-reject.ache
+reject "to_bytes redefinition" 'fn to_bytes(s: string) -> int { return 1 } fn main() { print(1) }'
+check_diff /tmp/ache-reject.ache
 # now_ms is wall-clock epoch ms; monotonic_ms never goes backwards;
 # sleep_ms waits at least roughly the requested time (lower bound
 # only, scheduling may overshoot) and traps on a negative duration.

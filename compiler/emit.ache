@@ -982,8 +982,12 @@ fn builtin_ret(name: string) -> int {
        name == "trim" || name == "replace" || name == "str_float" || name == "env_get" ||
        name == "read_line" || name == "read_stdin" ||
        name == "path_join" || name == "path_dir" || name == "path_base" ||
-       name == "path_ext" || name == "path_stem" {
+       name == "path_ext" || name == "path_stem" ||
+       name == "from_bytes" {
         return 3
+    }
+    if name == "to_bytes" {
+        return 6
     }
     if name == "parse_float" {
         return 1
@@ -1308,7 +1312,8 @@ fn is_reserved(name: string) -> bool {
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
                  "sleep_ms", "abs", "min", "max", "sort_strings",
                  "reverse", "list_dir", "path_join", "path_dir",
-                 "path_base", "path_ext", "path_stem"]
+                 "path_base", "path_ext", "path_stem", "to_bytes",
+                 "from_bytes"]
     for n in names {
         if n == name {
             return true
@@ -1530,7 +1535,8 @@ fn builtin_arity(name: string) -> int {
        name == "map_keys" || name == "fields" || name == "env_get" ||
        name == "env_has" || name == "make_executable" || name == "sleep_ms" ||
        name == "list_dir" || name == "path_dir" || name == "path_base" ||
-       name == "path_ext" || name == "path_stem" {
+       name == "path_ext" || name == "path_stem" ||
+       name == "to_bytes" || name == "from_bytes" {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
@@ -1559,8 +1565,11 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "parse_float" || name == "fields" || name == "env_get" ||
        name == "env_has" || name == "make_executable" || name == "list_dir" ||
        name == "path_dir" || name == "path_base" || name == "path_ext" ||
-       name == "path_stem" {
+       name == "path_stem" || name == "to_bytes" {
         return 3
+    }
+    if name == "from_bytes" {
+        return 6
     }
     if name == "arg" || name == "exit" || name == "chr" || name == "str" ||
        name == "sleep_ms" {
@@ -3443,7 +3452,8 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "write_bytes" || name == "make_executable" ||
            name == "sort_strings" || name == "reverse" || name == "list_dir" ||
            name == "path_join" || name == "path_dir" || name == "path_base" ||
-           name == "path_ext" || name == "path_stem"
+           name == "path_ext" || name == "path_stem" ||
+           name == "to_bytes" || name == "from_bytes"
 }
 
 fn gen_call(idx: int) {
@@ -4551,6 +4561,27 @@ fn emit_prelude() {
     w("  }\n")
     w("  if (ok && n && fwrite(buf, 1, n, f) != n) ok = 0;\n")
     w("  return fclose(f) == 0 && ok;\n")
+    w("}\n")
+    w("/* to_bytes/from_bytes convert between a string and its byte array,\n")
+    w("   the in-memory counterpart of write_bytes: to_bytes is O(n) where\n")
+    w("   byte_at in a loop re-measures the string. A string cannot hold\n")
+    w("   NUL, so from_bytes traps on 0 like chr, and on values outside\n")
+    w("   1..255 generally; write_bytes is the way to emit a 0 byte. */\n")
+    w("static __attribute__((unused)) AcheArray* ache_to_bytes(const char* s) {\n")
+    w("  size_t n = strlen(s);\n")
+    w("  AcheArray* a = malloc(sizeof(AcheArray));\n")
+    w("  a->cap = n > 4 ? (int64_t)n : 4; a->len = (int64_t)n;\n")
+    w("  a->data = malloc(sizeof(int64_t) * (size_t)a->cap);\n")
+    w("  for (size_t i = 0; i < n; i++) a->data[i] = (unsigned char)s[i];\n")
+    w("  return a;\n")
+    w("}\n")
+    w("static __attribute__((unused)) const char* ache_from_bytes(AcheArray* bytes) {\n")
+    w("  for (int64_t i = 0; i < bytes->len; i++)\n")
+    w("    if (bytes->data[i] < 1 || bytes->data[i] > 255) { fprintf(stderr, \"from_bytes: byte out of range\\n\"); exit(1); }\n")
+    w("  char* r = malloc((size_t)bytes->len + 1);\n")
+    w("  for (int64_t i = 0; i < bytes->len; i++) r[i] = (char)bytes->data[i];\n")
+    w("  r[bytes->len] = 0;\n")
+    w("  return r;\n")
     w("}\n")
     w("static __attribute__((unused)) bool ache_make_executable(const char* path) {\n")
     w("  struct stat st;\n")
