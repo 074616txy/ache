@@ -914,18 +914,26 @@ fn emit_write_all() {
 // negative size, an overflowing bump, or mmap refusing --
 // jumps to the trap stub: "out of memory", exit 1, the seed
 // runtime's contract. Result in rax, 16-byte aligned (chunk
-// bases are page-aligned and every size is rounded up to 16);
-// rbx/r12 are preserved, everything else caller-saved is fair
-// game (syscall itself clobbers rcx and r11).
+// bases are page-aligned and every size is rounded up to 16,
+// with a zero size still taking a 16-byte slot: the bump
+// pointer starts at zero, so a zero-size fast path would hand
+// back a null pointer, and at a chunk end it would hand back
+// the one-past-the-end address); rbx/r12 are preserved and
+// everything else caller-saved is fair game (syscall itself
+// clobbers rcx and r11).
 
 fn emit_arena_alloc(state: int, off: int, trap_oom: int) {
     let slow = label_new()
     let chunk_ok = label_new()
     let done = label_new()
+    let nonzero = label_new()
     emit_push(rbx)
     emit_push(r12)
     emit_test_rr(rdi, rdi)
     emit_jcc(8, trap_oom)
+    emit_jcc(5, nonzero)
+    emit_mov_imm32(rdi, 16)
+    label_define(nonzero)
     emit_add_imm8(rdi, 15)
     emit_alu_imm32(4, rdi, -16)
     emit_mov_rr(rbx, rdi)
@@ -1456,14 +1464,28 @@ fn build_code() {
     emit_call(shr_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_fn)
-    // arena: allocate 24 bytes, fill three qwords, allocate 8
-    // more and print the distance (24 rounded up to 32 proves
-    // the alignment), then the sum through both pointers, a
-    // fresh allocation reading back zero, and a 2 MB request
-    // that takes the oversized-chunk path, its last byte
-    // written and read back. Pointers live in rbx/r12 across
-    // the print calls (callee-saved there, preserved by the
-    // allocator itself).
+    // arena: a zero-size allocation first (it must still hand
+    // back a writable slot, not the zero bump pointer, and a
+    // second one sits 16 bytes later), then allocate 24 bytes,
+    // fill three qwords, allocate 8 more and print the
+    // distance (24 rounded up to 32 proves the alignment),
+    // then the sum through both pointers, a fresh allocation
+    // reading back zero, and a 2 MB request that takes the
+    // oversized-chunk path, its last byte written and read
+    // back. Pointers live in rbx/r12 across the print calls
+    // (callee-saved there, preserved by the allocator itself).
+    emit_mov_imm32(rdi, 0)
+    emit_call(alloc_fn)
+    emit_mov_rr(rbx, rax)
+    emit_mov_imm32(rax, 77)
+    emit_mov_store_mem(rbx, 0, rax)
+    emit_mov_load_mem(rdi, rbx, 0)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 0)
+    emit_call(alloc_fn)
+    emit_mov_rr(rdi, rax)
+    emit_sub_rr(rdi, rbx)
+    emit_call(print_fn)
     emit_mov_imm32(rdi, 24) // arena alloc
     emit_call(alloc_fn)
     emit_mov_rr(rbx, rax)

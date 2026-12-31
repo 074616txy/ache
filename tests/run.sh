@@ -2089,6 +2089,7 @@ check_diff /tmp/ache-longarm.ache
 # slot, callee-saved rbx/r12 sentinels restored, and checked
 # div/mod/shift through the trap runtime, a BSS slot
 # that starts zero with no file bytes, and a mmap bump arena:
+# a zero-size allocation still taking a writable 16-byte slot,
 # 16-byte alignment, zero-filled fresh memory, an oversized
 # request taking its own chunk, and write_all looping over
 # short writes, returning -EBADF for a bad descriptor, and
@@ -2168,6 +2169,8 @@ if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
 0
 -9223372036854775808
 -16
+77
+16
 32
 1110
 0
