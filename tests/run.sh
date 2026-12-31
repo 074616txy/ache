@@ -287,6 +287,17 @@ done
 printf 'fn main() { print(0x1F + 1_000) print(1.5e3) print("a\\nb") }\n' > /tmp/ache-lits.ache
 ./seed/ache pack /tmp/ache-lits.ache /tmp/ache-lits.acheb > /dev/null
 ./seed/ache info /tmp/ache-lits.acheb > /dev/null
+# a struct field always carries its type ident (enum variants
+# and fn params may have none): a field param with no type
+# child is not a tree pack could write
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\005\276\233\141\055\001\022\365\342\027\243\003\011\024\105\000\177\002\001\123\001\170\000\000\001\001\000\001\031\000\001\001\001\001\003\000\001\001\002\000\000\000\000\000\000\000\000\000\003' > /tmp/ache-structnotype.acheb
+for cmd in info dump; do
+    rc=0; ./seed/ache $cmd /tmp/ache-structnotype.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "bad node shape (struct)" /tmp/ache-corrupt.err || { echo "FAIL structnotype $cmd rc=$rc"; exit 1; }
+done
+printf 'struct P { x: int }\nenum E { A, B(int) }\nfn f(a: int, b: int) -> int { return b }\nfn main() { print(f(1, 2)) }\n' > /tmp/ache-shapes.ache
+./seed/ache pack /tmp/ache-shapes.ache /tmp/ache-shapes.acheb > /dev/null
+./seed/ache info /tmp/ache-shapes.acheb > /dev/null
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header

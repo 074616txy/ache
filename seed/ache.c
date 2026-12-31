@@ -4796,7 +4796,12 @@ static int read_ast_depth(Reader *r, int depth) {
                 bad = last ? !expr
                            : ck != N_PARAM || nodes[c].child >= 0 || arrow;
                 break;
-            case N_STRUCT: case N_ENUM:
+            case N_STRUCT:
+                /* struct fields always carry their type ident;
+                   enum variants and fn params may have none */
+                bad = ck != N_PARAM || arrow ||
+                      nodes[c].child < 0; break;
+            case N_ENUM:
                 bad = ck != N_PARAM || arrow; break;
             case N_MATCH: bad = i == 0 ? !expr : ck != N_ARM; break;
             default: bad = !expr; break; /* let/return/expr/call/field/
