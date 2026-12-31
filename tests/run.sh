@@ -386,6 +386,19 @@ check_diff() {
     diff /tmp/ache-seed.err /tmp/ache-self.err
 }
 for f in examples/*.ache compiler/*.ache; do check_diff "$f"; done
+# diverging bodies satisfy definite return: while-true with no
+# escaping break, exit(...), and an if whose taken branch returns
+printf 'fn f() -> int { while true { return 1 } } fn main() { print(f()) }\n' > /tmp/ache-div1.ache
+printf 'fn f() -> int { exit(1) } fn main() { print(f()) }\n' > /tmp/ache-div2.ache
+printf 'fn f() -> int { if true { return 1 } } fn main() { print(f()) }\n' > /tmp/ache-div3.ache
+printf 'fn f() -> int { if false { print(1) } else { return 2 } } fn main() { print(f()) }\n' > /tmp/ache-div4.ache
+printf 'fn f() -> int { while true { for i in 0..3 { break } return 1 } } fn main() { print(f()) }\n' > /tmp/ache-div5.ache
+printf 'fn f() -> int { while true { break } } fn main() { print(f()) }\n' > /tmp/ache-div6.ache
+printf 'fn f() -> int { if false { return 1 } } fn main() { print(f()) }\n' > /tmp/ache-div7.ache
+for n in 1 2 3 4 5 6 7; do check_diff /tmp/ache-div$n.ache; done
+for n in 1 2 3 4 5; do ./seed/ache check /tmp/ache-div$n.ache > /dev/null || { echo "FAIL diverging body $n rejected"; exit 1; }; done
+expect_fail 1 "while-true break accepted as returning" ./seed/ache check /tmp/ache-div6.ache 2>/dev/null
+expect_fail 1 "if-false return accepted as returning" ./seed/ache check /tmp/ache-div7.ache 2>/dev/null
 printf 'fn main() { print(nope) }\n' > /tmp/ache-neg1.ache
 printf 'fn f(a: int) -> int { return a }\nfn main() { print(f("s")) }\n' > /tmp/ache-neg2.ache
 printf 'fn main() { let xs = [1, "a"] }\n' > /tmp/ache-neg3.ache

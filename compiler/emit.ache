@@ -2695,21 +2695,60 @@ fn check_expr_inner(idx: int) {
     exit(1)
 }
 
+fn is_lit_bool(idx: int, want: string) -> bool {
+    return idx >= 0 && nkind[idx] == "bool" && ntext[idx] == want
+}
+
+fn has_own_break(idx: int) -> bool {
+    let mut c = nchild[idx]
+    while c >= 0 {
+        if nkind[c] == "break" {
+            return true
+        }
+        if nkind[c] != "while" && nkind[c] != "for" && nkind[c] != "lambda" {
+            if has_own_break(c) {
+                return true
+            }
+        }
+        c = nnext[c]
+    }
+    return false
+}
+
 fn stmt_returns(idx: int) -> bool {
     if nkind[idx] == "return" {
         return true
     }
+    if nkind[idx] == "expr" {
+        let call = nchild[idx]
+        if call >= 0 && nkind[call] == "call" {
+            let callee = nchild[call]
+            if callee >= 0 && nkind[callee] == "ident" && ntext[callee] == "exit" {
+                return true
+            }
+        }
+        return false
+    }
+    if nkind[idx] == "while" {
+        return is_lit_bool(child_at(idx, 0), "true") && !has_own_break(child_at(idx, 1))
+    }
     if nkind[idx] == "if" {
         let els = child_at(idx, 2)
+        let then_ok = block_returns(child_at(idx, 1))
+        if is_lit_bool(child_at(idx, 0), "true") {
+            return then_ok
+        }
         if els < 0 {
             return false
         }
-        let then_ok = block_returns(child_at(idx, 1))
         let mut else_ok = false
         if nkind[els] == "if" {
             else_ok = stmt_returns(els)
         } else {
             else_ok = block_returns(els)
+        }
+        if is_lit_bool(child_at(idx, 0), "false") {
+            return else_ok
         }
         return then_ok && else_ok
     }

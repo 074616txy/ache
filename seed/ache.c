@@ -2685,13 +2685,49 @@ static int is_builtin_name(const char *s, size_t n) {
     return 0;
 }
 static int block_returns(int idx);
+/* A literal true/false condition, spelled as the parser stores it. */
+static int is_lit_bool(int idx, const char *want) {
+    size_t n = strlen(want);
+    return idx >= 0 && nodes[idx].kind == N_BOOL &&
+           nodes[idx].n == n && !strncmp(nodes[idx].s, want, n);
+}
+/* Does this subtree hold a break aimed at the loop around it?
+   A nested loop or lambda shields its own breaks. */
+static int has_own_break(int idx) {
+    for (int c = nodes[idx].child; c >= 0; c = nodes[c].next) {
+        if (nodes[c].kind == N_BREAK) return 1;
+        if (nodes[c].kind == N_WHILE || nodes[c].kind == N_FOR ||
+            nodes[c].kind == N_LAMBDA) continue;
+        if (has_own_break(c)) return 1;
+    }
+    return 0;
+}
+/* Statements that never fall through count as returning: a
+   return, an exit(...) call (exit is a reserved builtin name,
+   so the callee cannot be shadowed), a while-true loop no
+   break escapes, and an if whose taken branch returns. */
 static int stmt_returns(int idx) {
     if (nodes[idx].kind == N_RETURN) return 1;
+    if (nodes[idx].kind == N_EXPR) {
+        int call = nodes[idx].child;
+        if (call >= 0 && nodes[call].kind == N_CALL) {
+            int callee = nodes[call].child;
+            if (callee >= 0 && nodes[callee].kind == N_IDENT &&
+                nodes[callee].n == 4 && !strncmp(nodes[callee].s, "exit", 4))
+                return 1;
+        }
+        return 0;
+    }
+    if (nodes[idx].kind == N_WHILE)
+        return is_lit_bool(child_at(idx, 0), "true") &&
+               !has_own_break(child_at(idx, 1));
     if (nodes[idx].kind == N_IF) {
         int els = child_at(idx, 2);
-        if (els < 0) return 0;
         int then_ok = block_returns(child_at(idx, 1));
+        if (is_lit_bool(child_at(idx, 0), "true")) return then_ok;
+        if (els < 0) return 0;
         int else_ok = nodes[els].kind == N_IF ? stmt_returns(els) : block_returns(els);
+        if (is_lit_bool(child_at(idx, 0), "false")) return else_ok;
         return then_ok && else_ok;
     }
     return 0;
