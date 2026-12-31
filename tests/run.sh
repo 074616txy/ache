@@ -625,4 +625,19 @@ k11
 abcd" ] || { echo "FAIL argument evaluation order"; exit 1; }
 check_diff /tmp/ache-argorder.ache
 emit_diff /tmp/ache-argorder.ache
+# binary operands evaluate left to right too; && and || still
+# short-circuit, so the right side of a decided || never runs
+printf 'let mut n = 0\nlet mut x = 10\nfn next() -> int { n = n + 1 return n }\nfn bump() -> int { x = 99 return 1 }\nfn word() -> string { n = n + 1 return str(n) }\nfn main() { print(x + bump()) print(next() * 10 + next()) print(word() + word()) print(next() < next()) print(x == bump()) print(next() / next()) print(true || bump() == 1) print(x) }\n' > /tmp/ache-binorder.ache
+./seed/ache emit-c /tmp/ache-binorder.ache > /tmp/ache-binorder.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-binorder /tmp/ache-binorder.c
+[ "$(/tmp/ache-binorder)" = "11
+12
+34
+1
+0
+0
+1
+99" ] || { echo "FAIL binary operand evaluation order"; exit 1; }
+check_diff /tmp/ache-binorder.ache
+emit_diff /tmp/ache-binorder.ache
 echo "ALL TESTS PASS"

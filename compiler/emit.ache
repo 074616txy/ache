@@ -2714,7 +2714,7 @@ fn gen_expr(idx: int) {
         return
     }
     if kind == "bin" {
-        gen_bin(idx)
+        gen_bin(idx, "", "")
         return
     }
     if kind == "call" {
@@ -2918,34 +2918,53 @@ fn gen_match(idx: int) {
     w("_r; })")
 }
 
-fn gen_bin(idx: int) {
+fn gen_operand(idx: int, temp: string) {
+    if temp != "" {
+        w(temp)
+    } else {
+        gen_expr(idx)
+    }
+}
+
+fn gen_bin(idx: int, lt: string, rt: string) {
     let op = ntext[idx]
     let a = nchild[idx]
     let b = nnext[a]
     if op == ".." {
         cg_die("range outside for", idx)
     }
+    // short-circuit and assignment forms sequence themselves;
+    // every other operator evaluates its operands left to right
+    // into temporaries when the order is observable
+    if lt == "" && args_need_seq(a) && op != "=" && op != "+=" &&
+       op != "-=" && op != "*=" && op != "/=" && op != "&&" &&
+       op != "||" {
+        gen_arg_temps(a)
+        gen_bin(idx, "_a0", "_a1")
+        w("; })")
+        return
+    }
     if op == "+" && infer(idx) == 3 {
         w("ache_strcat(")
-        gen_expr(a)
+        gen_operand(a, lt)
         w(", ")
-        gen_expr(b)
+        gen_operand(b, rt)
         w(")")
         return
     }
     if op == "==" && infer(a) == 3 {
         w("(strcmp(")
-        gen_expr(a)
+        gen_operand(a, lt)
         w(", ")
-        gen_expr(b)
+        gen_operand(b, rt)
         w(") == 0)")
         return
     }
     if op == "!=" && infer(a) == 3 {
         w("(strcmp(")
-        gen_expr(a)
+        gen_operand(a, lt)
         w(", ")
-        gen_expr(b)
+        gen_operand(b, rt)
         w(") != 0)")
         return
     }
@@ -2954,11 +2973,11 @@ fn gen_bin(idx: int) {
         // right side runs: left-to-right, like every other
         // evaluation order in the language
         w("({ const char* _v = ")
-        gen_expr(a)
+        gen_operand(a, lt)
         w("; _v = ache_strcat(_v, ")
-        gen_expr(b)
+        gen_operand(b, rt)
         w("); ")
-        gen_expr(a)
+        gen_operand(a, lt)
         w(" = _v; _v; })")
         return
     }
@@ -2969,7 +2988,7 @@ fn gen_bin(idx: int) {
         w("; int64_t _i = ")
         gen_expr(nnext[arr])
         w("; int64_t _v = (int64_t)(uintptr_t)(")
-        gen_expr(b)
+        gen_operand(b, rt)
         // an assignment expression yields the stored value,
         // like the compound form below
         if infer(a) == 3 {
@@ -2996,65 +3015,65 @@ fn gen_bin(idx: int) {
             w("const char* _o = " +
               "(const char*)(uintptr_t)ache_arr_get(_a, _i); " +
               "const char* _v = ache_strcat(_o, ")
-            gen_expr(b)
+            gen_operand(b, rt)
             w("); ache_arr_set(_a, _i, (int64_t)(uintptr_t)_v); _v; })")
         } else if infer(a) == 0 && op != "/=" {
             w("int64_t _o = ache_arr_get(_a, _i); " +
               "int64_t _v = (int64_t)((uint64_t)(_o) " + slice(op, 0, 1) +
               " (uint64_t)(")
-            gen_expr(b)
+            gen_operand(b, rt)
             w(")); ache_arr_set(_a, _i, _v); _v; })")
         } else if infer(a) == 0 && op == "/=" {
             w("int64_t _o = ache_arr_get(_a, _i); " +
               "int64_t _v = ache_div(_o, ")
-            gen_expr(b)
+            gen_operand(b, rt)
             w("); ache_arr_set(_a, _i, _v); _v; })")
         } else {
             w("int64_t _o = ache_arr_get(_a, _i); " +
               "int64_t _v = (_o " + slice(op, 0, 1) + " ")
-            gen_expr(b)
+            gen_operand(b, rt)
             w("); ache_arr_set(_a, _i, _v); _v; })")
         }
         return
     }
     if (op == "+=" || op == "-=" || op == "*=") && infer(a) == 0 {
         w("({ int64_t _v = ")
-        gen_expr(a)
+        gen_operand(a, lt)
         w("; _v = (int64_t)((uint64_t)(_v) " + slice(op, 0, 1) +
           " (uint64_t)(")
-        gen_expr(b)
+        gen_operand(b, rt)
         w(")); ")
-        gen_expr(a)
+        gen_operand(a, lt)
         w(" = _v; _v; })")
         return
     }
     if op == "/=" && infer(a) == 0 {
         w("({ int64_t _v = ")
-        gen_expr(a)
+        gen_operand(a, lt)
         w("; _v = ache_div(_v, ")
-        gen_expr(b)
+        gen_operand(b, rt)
         w("); ")
-        gen_expr(a)
+        gen_operand(a, lt)
         w(" = _v; _v; })")
         return
     }
     if (op == "+=" || op == "-=" || op == "*=" || op == "/=") &&
        infer(a) == 1 {
         w("({ double _v = ")
-        gen_expr(a)
+        gen_operand(a, lt)
         w("; _v = _v " + slice(op, 0, 1) + " ")
-        gen_expr(b)
+        gen_operand(b, rt)
         w("; ")
-        gen_expr(a)
+        gen_operand(a, lt)
         w(" = _v; _v; })")
         return
     }
     if infer(a) == 0 && infer(b) == 0 &&
        (op == "+" || op == "-" || op == "*") {
         w("((int64_t)((uint64_t)(")
-        gen_expr(a)
+        gen_operand(a, lt)
         w(") " + op + " (uint64_t)(")
-        gen_expr(b)
+        gen_operand(b, rt)
         w(")))")
         return
     }
@@ -3064,9 +3083,9 @@ fn gen_bin(idx: int) {
         } else {
             w("ache_mod(")
         }
-        gen_expr(a)
+        gen_operand(a, lt)
         w(", ")
-        gen_expr(b)
+        gen_operand(b, rt)
         w(")")
         return
     }
@@ -3076,16 +3095,16 @@ fn gen_bin(idx: int) {
         } else {
             w("ache_shr(")
         }
-        gen_expr(a)
+        gen_operand(a, lt)
         w(", ")
-        gen_expr(b)
+        gen_operand(b, rt)
         w(")")
         return
     }
     w("(")
-    gen_expr(a)
+    gen_operand(a, lt)
     w(" " + op + " ")
-    gen_expr(b)
+    gen_operand(b, rt)
     w(")")
 }
 

@@ -716,6 +716,116 @@ static void gen_arg_refs(int first, int seq) {
         first_arg = 0;
     }
 }
+static void gen_operand(int idx, const char *temp) {
+    if (temp) printf("%s", temp);
+    else gen_expr(idx);
+}
+static void gen_bin(int idx, const char *lt, const char *rt) {
+    Node *nd = &nodes[idx];
+    int a = nd->child, b = nodes[a].next;
+    if (nd->n==2 && !strncmp(nd->s,"..",2)) cg_die("range outside for", idx);
+    /* short-circuit and assignment forms sequence themselves;
+       every other operator evaluates its operands left to
+       right into temporaries when the order is observable */
+    if (!lt && args_need_seq(a) &&
+        !((nd->n==1 && nd->s[0]=='=') ||
+          (nd->n==2 && nd->s[1]=='=' && strchr("+-*/", nd->s[0])) ||
+          (nd->n==2 && (!strncmp(nd->s,"&&",2) ||
+                       !strncmp(nd->s,"||",2))))) {
+        gen_arg_temps(a);
+        gen_bin(idx, "_a0", "_a1");
+        printf("; })");
+        return;
+    }
+    if (nd->n==1 && nd->s[0]=='+' && infer(idx)==TY_STR) {
+        printf("ache_strcat("); gen_operand(a, lt); printf(", "); gen_operand(b, rt); printf(")");
+    } else if (nd->n==2 && !strncmp(nd->s,"==",2) && infer(a)==TY_STR) {
+        printf("(strcmp("); gen_operand(a, lt); printf(", "); gen_operand(b, rt); printf(") == 0)");
+    } else if (nd->n==2 && !strncmp(nd->s,"!=",2) && infer(a)==TY_STR) {
+        printf("(strcmp("); gen_operand(a, lt); printf(", "); gen_operand(b, rt); printf(") != 0)");
+    } else if (nd->n==2 && !strncmp(nd->s,"+=",2) && infer(a)==TY_STR &&
+               nodes[a].kind!=N_INDEX) {
+        /* compound assignment reads the target once, before the
+           right side runs: left-to-right, like every other
+           evaluation order in the language */
+        printf("({ const char* _v = "); gen_operand(a, lt);
+        printf("; _v = ache_strcat(_v, "); gen_operand(b, rt);
+        printf("); "); gen_operand(a, lt); printf(" = _v; _v; })");
+    } else if (nd->n==1 && nd->s[0]=='=' && nodes[a].kind==N_INDEX) {
+        int arr = nodes[a].child, ix = nodes[arr].next;
+        printf("({ AcheArray* _a = "); gen_expr(arr);
+        printf("; int64_t _i = "); gen_expr(ix);
+        printf("; int64_t _v = (int64_t)(uintptr_t)("); gen_operand(b, rt);
+        /* an assignment expression yields the stored value,
+           like the compound form below */
+        if (infer(a)==TY_STR)
+            printf("); ache_arr_set(_a, _i, _v); "
+                   "(const char*)(uintptr_t)_v; })");
+        else
+            printf("); ache_arr_set(_a, _i, _v); _v; })");
+    } else if (nd->n==2 && nd->s[1]=='=' && strchr("+-*/", nd->s[0]) &&
+               nodes[a].kind==N_INDEX) {
+        /* the array, index, and current element evaluate exactly
+           once, in order, before the right side: reading the
+           element inside the arithmetic would leave its order
+           against the right side up to the C compiler */
+        int arr = nodes[a].child, ix = nodes[arr].next;
+        printf("({ AcheArray* _a = "); gen_expr(arr);
+        printf("; int64_t _i = "); gen_expr(ix); printf("; ");
+        if (infer(a)==TY_STR) {
+            printf("const char* _o = "
+                   "(const char*)(uintptr_t)ache_arr_get(_a, _i); "
+                   "const char* _v = ache_strcat(_o, ");
+            gen_operand(b, rt);
+            printf("); ache_arr_set(_a, _i, (int64_t)(uintptr_t)_v); _v; })");
+        } else if (infer(a)==TY_INT && strchr("+-*", nd->s[0])) {
+            printf("int64_t _o = ache_arr_get(_a, _i); "
+                   "int64_t _v = (int64_t)((uint64_t)(_o) %c (uint64_t)(",
+                   nd->s[0]);
+            gen_operand(b, rt);
+            printf(")); ache_arr_set(_a, _i, _v); _v; })");
+        } else if (infer(a)==TY_INT && nd->s[0]=='/') {
+            printf("int64_t _o = ache_arr_get(_a, _i); "
+                   "int64_t _v = ache_div(_o, ");
+            gen_operand(b, rt);
+            printf("); ache_arr_set(_a, _i, _v); _v; })");
+        } else {
+            printf("int64_t _o = ache_arr_get(_a, _i); "
+                   "int64_t _v = (_o %c ", nd->s[0]);
+            gen_operand(b, rt);
+            printf("); ache_arr_set(_a, _i, _v); _v; })");
+        }
+    } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_INT &&
+               strchr("+-*", nd->s[0])) {
+        printf("({ int64_t _v = "); gen_operand(a, lt);
+        printf("; _v = (int64_t)((uint64_t)(_v) %c (uint64_t)(", nd->s[0]);
+        gen_operand(b, rt); printf(")); "); gen_operand(a, lt); printf(" = _v; _v; })");
+    } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_INT &&
+               nd->s[0]=='/') {
+        printf("({ int64_t _v = "); gen_operand(a, lt);
+        printf("; _v = ache_div(_v, "); gen_operand(b, rt);
+        printf("); "); gen_operand(a, lt); printf(" = _v; _v; })");
+    } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_FLOAT &&
+               strchr("+-*/", nd->s[0])) {
+        printf("({ double _v = "); gen_operand(a, lt);
+        printf("; _v = _v %c ", nd->s[0]); gen_operand(b, rt);
+        printf("; "); gen_operand(a, lt); printf(" = _v; _v; })");
+    } else if (infer(a) == TY_INT && infer(b) == TY_INT && nd->n==1 &&
+               strchr("+-*", nd->s[0])) {
+        printf("((int64_t)((uint64_t)("); gen_operand(a, lt);
+        printf(") %c (uint64_t)(", nd->s[0]); gen_operand(b, rt); printf(")))");
+    } else if (infer(a) == TY_INT && infer(b) == TY_INT && nd->n==1 &&
+               (nd->s[0]=='/' || nd->s[0]=='%')) {
+        printf("ache_%s(", nd->s[0]=='/' ? "div" : "mod");
+        gen_operand(a, lt); printf(", "); gen_operand(b, rt); printf(")");
+    } else if (nd->n==2 && (!strncmp(nd->s,"<<",2) || !strncmp(nd->s,">>",2))) {
+        printf("ache_%s(", nd->s[0]=='<' ? "shl" : "shr");
+        gen_operand(a, lt); printf(", "); gen_operand(b, rt); printf(")");
+    } else {
+        printf("("); gen_operand(a, lt);
+        printf(" %.*s ", (int)nd->n, nd->s); gen_operand(b, rt); printf(")");
+    }
+}
 static void gen_expr(int idx) {
     Node *nd = &nodes[idx];
     switch (nd->kind) {
@@ -746,99 +856,7 @@ static void gen_expr(int idx) {
                 printf("(%.*s", (int)nd->n, nd->s); gen_expr(nd->child); printf(")");
             }
             break;
-        case N_BIN: {
-            int a = nd->child, b = nodes[a].next;
-            if (nd->n==2 && !strncmp(nd->s,"..",2)) cg_die("range outside for", idx);
-            if (nd->n==1 && nd->s[0]=='+' && infer(idx)==TY_STR) {
-                printf("ache_strcat("); gen_expr(a); printf(", "); gen_expr(b); printf(")");
-            } else if (nd->n==2 && !strncmp(nd->s,"==",2) && infer(a)==TY_STR) {
-                printf("(strcmp("); gen_expr(a); printf(", "); gen_expr(b); printf(") == 0)");
-            } else if (nd->n==2 && !strncmp(nd->s,"!=",2) && infer(a)==TY_STR) {
-                printf("(strcmp("); gen_expr(a); printf(", "); gen_expr(b); printf(") != 0)");
-            } else if (nd->n==2 && !strncmp(nd->s,"+=",2) && infer(a)==TY_STR &&
-                       nodes[a].kind!=N_INDEX) {
-                /* compound assignment reads the target once, before the
-                   right side runs: left-to-right, like every other
-                   evaluation order in the language */
-                printf("({ const char* _v = "); gen_expr(a);
-                printf("; _v = ache_strcat(_v, "); gen_expr(b);
-                printf("); "); gen_expr(a); printf(" = _v; _v; })");
-            } else if (nd->n==1 && nd->s[0]=='=' && nodes[a].kind==N_INDEX) {
-                int arr = nodes[a].child, ix = nodes[arr].next;
-                printf("({ AcheArray* _a = "); gen_expr(arr);
-                printf("; int64_t _i = "); gen_expr(ix);
-                printf("; int64_t _v = (int64_t)(uintptr_t)("); gen_expr(b);
-                /* an assignment expression yields the stored value,
-                   like the compound form below */
-                if (infer(a)==TY_STR)
-                    printf("); ache_arr_set(_a, _i, _v); "
-                           "(const char*)(uintptr_t)_v; })");
-                else
-                    printf("); ache_arr_set(_a, _i, _v); _v; })");
-            } else if (nd->n==2 && nd->s[1]=='=' && strchr("+-*/", nd->s[0]) &&
-                       nodes[a].kind==N_INDEX) {
-                /* the array, index, and current element evaluate exactly
-                   once, in order, before the right side: reading the
-                   element inside the arithmetic would leave its order
-                   against the right side up to the C compiler */
-                int arr = nodes[a].child, ix = nodes[arr].next;
-                printf("({ AcheArray* _a = "); gen_expr(arr);
-                printf("; int64_t _i = "); gen_expr(ix); printf("; ");
-                if (infer(a)==TY_STR) {
-                    printf("const char* _o = "
-                           "(const char*)(uintptr_t)ache_arr_get(_a, _i); "
-                           "const char* _v = ache_strcat(_o, ");
-                    gen_expr(b);
-                    printf("); ache_arr_set(_a, _i, (int64_t)(uintptr_t)_v); _v; })");
-                } else if (infer(a)==TY_INT && strchr("+-*", nd->s[0])) {
-                    printf("int64_t _o = ache_arr_get(_a, _i); "
-                           "int64_t _v = (int64_t)((uint64_t)(_o) %c (uint64_t)(",
-                           nd->s[0]);
-                    gen_expr(b);
-                    printf(")); ache_arr_set(_a, _i, _v); _v; })");
-                } else if (infer(a)==TY_INT && nd->s[0]=='/') {
-                    printf("int64_t _o = ache_arr_get(_a, _i); "
-                           "int64_t _v = ache_div(_o, ");
-                    gen_expr(b);
-                    printf("); ache_arr_set(_a, _i, _v); _v; })");
-                } else {
-                    printf("int64_t _o = ache_arr_get(_a, _i); "
-                           "int64_t _v = (_o %c ", nd->s[0]);
-                    gen_expr(b);
-                    printf("); ache_arr_set(_a, _i, _v); _v; })");
-                }
-            } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_INT &&
-                       strchr("+-*", nd->s[0])) {
-                printf("({ int64_t _v = "); gen_expr(a);
-                printf("; _v = (int64_t)((uint64_t)(_v) %c (uint64_t)(", nd->s[0]);
-                gen_expr(b); printf(")); "); gen_expr(a); printf(" = _v; _v; })");
-            } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_INT &&
-                       nd->s[0]=='/') {
-                printf("({ int64_t _v = "); gen_expr(a);
-                printf("; _v = ache_div(_v, "); gen_expr(b);
-                printf("); "); gen_expr(a); printf(" = _v; _v; })");
-            } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_FLOAT &&
-                       strchr("+-*/", nd->s[0])) {
-                printf("({ double _v = "); gen_expr(a);
-                printf("; _v = _v %c ", nd->s[0]); gen_expr(b);
-                printf("; "); gen_expr(a); printf(" = _v; _v; })");
-            } else if (infer(a) == TY_INT && infer(b) == TY_INT && nd->n==1 &&
-                       strchr("+-*", nd->s[0])) {
-                printf("((int64_t)((uint64_t)("); gen_expr(a);
-                printf(") %c (uint64_t)(", nd->s[0]); gen_expr(b); printf(")))");
-            } else if (infer(a) == TY_INT && infer(b) == TY_INT && nd->n==1 &&
-                       (nd->s[0]=='/' || nd->s[0]=='%')) {
-                printf("ache_%s(", nd->s[0]=='/' ? "div" : "mod");
-                gen_expr(a); printf(", "); gen_expr(b); printf(")");
-            } else if (nd->n==2 && (!strncmp(nd->s,"<<",2) || !strncmp(nd->s,">>",2))) {
-                printf("ache_%s(", nd->s[0]=='<' ? "shl" : "shr");
-                gen_expr(a); printf(", "); gen_expr(b); printf(")");
-            } else {
-                printf("("); gen_expr(a);
-                printf(" %.*s ", (int)nd->n, nd->s); gen_expr(b); printf(")");
-            }
-            break;
-        }
+        case N_BIN: gen_bin(idx, 0, 0); break;
         case N_CALL: {
             int f = nd->child;
             if (nodes[f].kind == N_IDENT && nodes[f].n==5 && !strncmp(nodes[f].s,"print",5)) {
