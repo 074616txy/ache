@@ -10,7 +10,7 @@
 // shifts by cl, bitwise ops, INT64_MIN via a mov imm64, and
 // cmp-imm8/setcc booleans, an imm32 add, movzx byte loads,
 // generic [ptr + disp32] addressing, and indexed
-// [base + index * scale + disp32] addressing),
+// [base + index * scale + disp32] addressing, not and inc),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -469,6 +469,22 @@ fn emit_movzx_byte_indexed(reg: int, base: int, index: int, scale: int, disp: in
     emit_u32(disp)
 }
 
+
+// not r64: bitwise complement, the ~ operator
+fn emit_not_rr(reg: int) {
+    emit_rex(true, false, false, reg >= 8)
+    emit_u8(0xF7)
+    emit_modrm(3, 2, reg)
+}
+
+// inc r64: loop counters and pointer walks. Unlike add imm8 it
+// leaves CF untouched, which callers after a cmp must know.
+fn emit_inc_rr(reg: int) {
+    emit_rex(true, false, false, reg >= 8)
+    emit_u8(0xFF)
+    emit_modrm(3, 0, reg)
+}
+
 fn emit_leave() {
     emit_u8(0xC9)
 }
@@ -609,6 +625,15 @@ fn build_code() {
     emit_lea_rip(rcx, msg)
     emit_mov_imm32(rdx, 1)
     emit_movzx_byte_indexed(rdi, rcx, rdx, 0, 0)
+    emit_call(print_fn)
+    // ~5 = -6, then inc from 41 to 42
+    emit_mov_imm32(rax, 5)
+    emit_not_rr(rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rax, 41)
+    emit_inc_rr(rax)
+    emit_mov_rr(rdi, rax)
     emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
