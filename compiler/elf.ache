@@ -110,6 +110,16 @@ fn emit_u64(v: int) {
     emit_u32(v >> 32)
 }
 
+// raw bytes of a string literal into the code array, for
+// read-only data pools (messages today, string literals later)
+fn emit_bytes(s: string) {
+    let mut i = 0
+    while i < len(s) {
+        emit_u8(byte_at(s, i))
+        i += 1
+    }
+}
+
 fn emit_rex(w: bool, r: bool, x: bool, b: bool) {
     let mut v = 0x40
     if w { v += 8 }
@@ -755,6 +765,81 @@ fn emit_add_rsp(imm: int) {
     emit_alu_imm32(0, rsp, imm)
 }
 
+// ---- trap runtime ----
+//
+// Checked arithmetic with the seed runtime's exact contract:
+// division by zero, division overflow (INT64_MIN / -1) and a
+// shift count outside 0..63 print their message to stderr and
+// exit 1, never a hardware fault. INT64_MIN % -1 is 0, not a
+// trap, matching ache_mod. Each checked helper takes its
+// operands in rdi/rsi, returns in rax and clobbers rcx/rdx;
+// trap labels point at stubs from emit_trap_stub, which never
+// return. The shift count check is unsigned (cmp + ja): a
+// negative count is a huge unsigned value, so one compare
+// covers both ends of the range.
+
+fn emit_trap_stub(msg: int, n: int) {
+    emit_mov_imm32(rax, 1)
+    emit_mov_imm32(rdi, 2)
+    emit_lea_rip(rsi, msg)
+    emit_mov_imm32(rdx, n)
+    emit_syscall()
+    emit_mov_imm32(rdi, 1)
+    emit_mov_imm32(rax, 60)
+    emit_syscall()
+}
+
+// rax = rdi / rsi, trapping on a zero divisor and on
+// INT64_MIN / -1 (the quotient would overflow idiv)
+fn emit_div_checked(trap_zero: int, trap_ovf: int) {
+    let ok = label_new()
+    emit_test_rr(rsi, rsi)
+    emit_jcc(4, trap_zero)
+    emit_cmp_imm8(rsi, -1)
+    emit_jcc(5, ok)
+    emit_mov_imm64(rcx, 0, 0x80000000)
+    emit_cmp_rr(rdi, rcx)
+    emit_jcc(4, trap_ovf)
+    label_define(ok)
+    emit_mov_rr(rax, rdi)
+    emit_cqo()
+    emit_idiv_rr(rsi)
+    emit_ret()
+}
+
+// rax = rdi % rsi; INT64_MIN % -1 returns 0 without idiv
+fn emit_mod_checked(trap_zero: int) {
+    let zero = label_new()
+    let ok = label_new()
+    emit_test_rr(rsi, rsi)
+    emit_jcc(4, trap_zero)
+    emit_cmp_imm8(rsi, -1)
+    emit_jcc(5, ok)
+    emit_mov_imm64(rcx, 0, 0x80000000)
+    emit_cmp_rr(rdi, rcx)
+    emit_jcc(5, ok)
+    label_define(zero)
+    emit_xor_rr(rax, rax)
+    emit_ret()
+    label_define(ok)
+    emit_mov_rr(rax, rdi)
+    emit_cqo()
+    emit_idiv_rr(rsi)
+    emit_mov_rr(rax, rdx)
+    emit_ret()
+}
+
+// rax = rdi shifted by rsi (kind 4 = shl, 7 = sar), trapping
+// when the count is outside 0..63 instead of masking it
+fn emit_shift_checked(kind: int, trap_range: int) {
+    emit_cmp_imm8(rsi, 63)
+    emit_jcc(7, trap_range)
+    emit_mov_rr(rcx, rsi)
+    emit_mov_rr(rax, rdi)
+    emit_shift_cl(kind, rax)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -764,6 +849,16 @@ fn build_code() {
     let quad = label_new()
     let global_slot = label_new()
     let sum7_fn = label_new()
+    let div_fn = label_new()
+    let mod_fn = label_new()
+    let shl_fn = label_new()
+    let shr_fn = label_new()
+    let trap_zero = label_new()
+    let trap_ovf = label_new()
+    let trap_range = label_new()
+    let msg_div_zero = label_new()
+    let msg_div_ovf = label_new()
+    let msg_shift = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
     emit_lea_rip(rsi, msg)
@@ -1036,6 +1131,35 @@ fn build_code() {
     emit_call(print_fn)
     emit_mov_imm(rdi, -5000000000)
     emit_call(print_fn)
+    // checked arithmetic through the trap runtime: 100 / 7,
+    // 100 % 7, INT64_MIN % -1 (zero, not a trap), 1 << 63 and
+    // -256 >> 4, all without touching the trap stubs
+    emit_mov_imm32(rdi, 100)
+    emit_mov_imm32(rsi, 7) // checked divisor
+    emit_call(div_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 100)
+    emit_mov_imm32(rsi, 7)
+    emit_call(mod_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm64(rdi, 0, 0x80000000)
+    emit_mov_imm(rsi, -1)
+    emit_call(mod_fn) // checked mod edge
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 1)
+    emit_mov_imm32(rsi, 63) // checked shift count
+    emit_call(shl_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 256)
+    emit_neg_rr(rdi)
+    emit_mov_imm32(rsi, 4)
+    emit_call(shr_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -1136,6 +1260,22 @@ fn build_code() {
     emit_mov_imm32(rdi, 1)
     emit_syscall()
     emit_epilogue()
+    // checked arithmetic entry points and their trap stubs;
+    // the messages match the seed runtime byte for byte
+    label_define(div_fn)
+    emit_div_checked(trap_zero, trap_ovf)
+    label_define(mod_fn)
+    emit_mod_checked(trap_zero)
+    label_define(shl_fn)
+    emit_shift_checked(4, trap_range)
+    label_define(shr_fn)
+    emit_shift_checked(7, trap_range)
+    label_define(trap_zero)
+    emit_trap_stub(msg_div_zero, 17)
+    label_define(trap_ovf)
+    emit_trap_stub(msg_div_ovf, 18)
+    label_define(trap_range)
+    emit_trap_stub(msg_shift, 25)
     label_define(msg)
     // "hello\n"
     emit_u8(104)
@@ -1146,6 +1286,12 @@ fn build_code() {
     emit_u8(10)
     label_define(quad)
     emit_u64(987654321)
+    label_define(msg_div_zero)
+    emit_bytes("division by zero\n")
+    label_define(msg_div_ovf)
+    emit_bytes("division overflow\n")
+    label_define(msg_shift)
+    emit_bytes("shift count out of range\n")
     // Writable data starts on the next page boundary after the
     // code: pad with zeros (unmapped file bytes between the
     // two segments), then the global slot with its initial

@@ -2063,7 +2063,8 @@ check_diff /tmp/ache-longarm.ache
 # stores through r12/r13/rsp pointers, and a seven-argument
 # call through the frame/calling-convention layer: six register
 # arguments spilled to slots, one stack argument past a pad
-# slot, callee-saved rbx/r12 sentinels restored);
+# slot, callee-saved rbx/r12 sentinels restored, and checked
+# div/mod/shift through the trap runtime);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2127,6 +2128,25 @@ if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
 2000
 -123456789
 5000000000
--5000000000" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+-5000000000
+14
+2
+0
+-9223372036854775808
+-16" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+    # trap runtime: sed variants that divide by zero, overflow
+    # INT64_MIN / -1 and shift by 64 must print the seed
+    # runtime's message to stderr and exit 1, not fault
+    sed 's/emit_mov_imm32(rsi, 7) \/\/ checked divisor/emit_mov_imm32(rsi, 0) \/\/ checked divisor/' compiler/elf.ache > /tmp/ache-elf-trap0.ache
+    sed 's/emit_call(mod_fn) \/\/ checked mod edge/emit_call(div_fn) \/\/ checked mod edge/' compiler/elf.ache > /tmp/ache-elf-trap1.ache
+    sed 's/emit_mov_imm32(rsi, 63) \/\/ checked shift count/emit_mov_imm32(rsi, 64) \/\/ checked shift count/' compiler/elf.ache > /tmp/ache-elf-trap2.ache
+    for spec in "trap0 division by zero" "trap1 division overflow" "trap2 shift count out of range"; do
+        set -- $spec; name=$1; shift; want="$*"
+        ./seed/ache emit-c /tmp/ache-elf-$name.ache > /tmp/ache-elf-$name.c
+        cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf-$name /tmp/ache-elf-$name.c
+        /tmp/ache-elf-$name /tmp/ache-elf-$name.bin
+        rc=0; /tmp/ache-elf-$name.bin > /dev/null 2> /tmp/ache-elf-$name.err || rc=$?
+        [ $rc -eq 1 ] && [ "$(cat /tmp/ache-elf-$name.err)" = "$want" ] || { echo "FAIL elf $name rc=$rc err=$(cat /tmp/ache-elf-$name.err)"; exit 1; }
+    done
 fi
 echo "ALL TESTS PASS"
