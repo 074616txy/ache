@@ -606,6 +606,7 @@ static int infer(int idx) {
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"str",3)) return TY_STR;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"split",5)) return TY_ARR_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"map_keys",8)) return TY_ARR_STR;
+                if (nodes[f].n==6 && !strncmp(nodes[f].s,"fields",6)) return TY_ARR_STR;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) return TY_STR;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"push",4)) return TY_VOID;
                 if (is_struct(nodes[f].s, nodes[f].n)) return TY_STRUCT;
@@ -908,7 +909,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) ||
-                        (nodes[f].n==8 && !strncmp(nodes[f].s,"map_keys",8)))) {
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"map_keys",8)) ||
+                        (nodes[f].n==6 && !strncmp(nodes[f].s,"fields",6)))) {
                 int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
                 gen_arg_refs(nodes[f].next, seq);
@@ -1730,7 +1732,7 @@ static void check_expr(int idx) {
                     {"parse_int",1,{TY_STR,0,0}}, {"parse_float",1,{TY_STR,0,0}},
                     {"str_float",1,{TY_FLOAT,0,0}},
                     {"starts_with",2,{TY_STR,TY_STR,0}}, {"contains",2,{TY_STR,TY_STR,0}},
-                    {"trim",1,{TY_STR,0,0}},
+                    {"trim",1,{TY_STR,0,0}}, {"fields",1,{TY_STR,0,0}},
                     {0,0,{0,0,0}}
                 };
                 int bi = -1;
@@ -1860,7 +1862,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "print","len","push","read_file","write_file","arg","arg_count",
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
-        "starts_with","contains","trim","map_keys","parse_float","str_float",0
+        "starts_with","contains","trim","map_keys","parse_float","str_float","fields",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -2320,6 +2322,20 @@ static void gen_program(int prog) {
            "    if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n"
            "    a->data[a->len++] = (int64_t)(uintptr_t)part;\n"
            "    if (!q) break;\n    p = q + sl; }\n"
+           "  return a;\n"
+           "}\n"
+           "static __attribute__((unused)) AcheArray* ache_fields(const char* s) {\n"
+           "  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n"
+           "  const char* p = s;\n"
+           "  for (;;) { while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n"
+           "    if (!*p) break;\n"
+           "    const char* q = p;\n"
+           "    while (*q && *q != ' ' && *q != '\\t' && *q != '\\n' && *q != '\\r') q++;\n"
+           "    size_t n = (size_t)(q - p);\n"
+           "    char* part = malloc(n + 1); memcpy(part, p, n); part[n] = 0;\n"
+           "    if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n"
+           "    a->data[a->len++] = (int64_t)(uintptr_t)part;\n"
+           "    p = q; }\n"
            "  return a;\n"
            "}\n"
            "static int ache_key_cmp(const void* a, const void* b) {\n"

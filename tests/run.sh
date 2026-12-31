@@ -692,4 +692,24 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-assignarg /tmp/ache-assignarg.c
 59" ] || { echo "FAIL struct assignment argument"; exit 1; }
 check_diff /tmp/ache-assignarg.ache
 emit_diff /tmp/ache-assignarg.ache
+# fields builtin: split on any run of whitespace, no empty pieces
+printf '%s\n' 'fn main() { print(join(fields("  alpha  beta\tgamma\n delta  "), ",")) print(len(fields(""))) print(len(fields("   \t\n "))) print(join(fields("solo"), ",")) let mut ws = fields("a b") push(ws, "c") print(join(ws, "-")) }' > /tmp/ache-fields.ache
+./seed/ache emit-c /tmp/ache-fields.ache > /tmp/ache-fields.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-fields /tmp/ache-fields.c
+[ "$(/tmp/ache-fields)" = "alpha,beta,gamma,delta
+0
+0
+solo
+a-b-c" ] || { echo "FAIL fields builtin"; exit 1; }
+check_diff /tmp/ache-fields.ache
+emit_diff /tmp/ache-fields.ache
+printf 'fn main() { print(fields(1)) }\n' > /tmp/ache-fieldsty.ache
+if ./seed/ache check /tmp/ache-fieldsty.ache 2>/dev/null; then echo "FAIL fields(int) accepted"; exit 1; fi
+check_diff /tmp/ache-fieldsty.ache
+printf 'fn main() { print(fields("a", "b")) }\n' > /tmp/ache-fieldsarity.ache
+if ./seed/ache check /tmp/ache-fieldsarity.ache 2>/dev/null; then echo "FAIL fields arity accepted"; exit 1; fi
+check_diff /tmp/ache-fieldsarity.ache
+printf 'fn fields(s: string) -> int { return 1 }\nfn main() { print(fields("a")) }\n' > /tmp/ache-fieldsreserved.ache
+if ./seed/ache check /tmp/ache-fieldsreserved.ache 2>/dev/null; then echo "FAIL fields redefinition accepted"; exit 1; fi
+check_diff /tmp/ache-fieldsreserved.ache
 echo "ALL TESTS PASS"
