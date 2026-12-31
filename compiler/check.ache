@@ -904,26 +904,15 @@ fn infer(idx: int) -> int {
     }
     if kind == "field" {
         let base = nchild[idx]
-        if nkind[base] == "ident" && is_enum(ntext[base]) {
+        // Owner type from the base expression as a whole (variable,
+        // constructor, function call, nested field, match): picking the
+        // first same-named field of any struct miscompiles. A local may
+        // shadow an enum name.
+        if nkind[base] == "ident" && is_enum(ntext[base]) &&
+           lookup_mutable(ntext[base]) < 0 {
             return 10
         }
-        let mut sn = ""
-        if nkind[base] == "ident" {
-            let mut i = nsyms
-            let mut found = false
-            while i >= 1 && !found {
-                if sym_name[i] == ntext[base] {
-                    sn = sym_tname[i]
-                    found = true
-                }
-                i -= 1
-            }
-        } else if nkind[base] == "call" {
-            let f = nchild[base]
-            if is_struct(ntext[f]) {
-                sn = ntext[f]
-            }
-        }
+        let sn = expr_type_name(base)
         let mut i = 1
         while i < len(fld_name) {
             if fld_name[i] == ntext[idx] &&
@@ -1096,7 +1085,8 @@ fn expr_type_name(idx: int) -> string {
     }
     if kind == "field" {
         let base = nchild[idx]
-        if nkind[base] == "ident" && is_enum(ntext[base]) {
+        if nkind[base] == "ident" && is_enum(ntext[base]) &&
+           lookup_mutable(ntext[base]) < 0 {
             return ntext[base]
         }
         let owner = expr_type_name(base)

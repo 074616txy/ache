@@ -213,4 +213,17 @@ printf 'fn main() { print(1) return }\n' > /tmp/ache-retbare.ache
 ./seed/ache emit-c /tmp/ache-retbare.ache > /tmp/ache-retbare.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-retbare /tmp/ache-retbare.c
 /tmp/ache-retbare > /dev/null || { echo "FAIL bare return in main"; exit 1; }
+# field type comes from the owner struct, not the first same-named field;
+# a local may shadow an enum name
+printf 'struct Other { v: int } struct Inner { v: string } struct Outer { inner: Inner } fn f() -> Inner { return Inner("s") } fn main() { let o = Outer(Inner("t")) print(o.inner.v) print(f().v) }\n' > /tmp/ache-fieldowner.ache
+./seed/ache emit-c /tmp/ache-fieldowner.ache > /tmp/ache-fieldowner.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-fieldowner /tmp/ache-fieldowner.c
+[ "$(/tmp/ache-fieldowner)" = "t
+s" ] || { echo "FAIL field owner type"; exit 1; }
+printf 'struct Q { x: int } struct P { x: string } fn f() -> P { return P("s") } fn g(v: int) -> int { return v } fn main() { print(g(f().x)) }\n' > /tmp/ache-fieldowner-neg.ache
+check_diff /tmp/ache-fieldowner-neg.ache
+printf 'struct P { x: int } enum E { A, B } fn main() { let E = P(7) print(E.x) }\n' > /tmp/ache-enumshadow.ache
+./seed/ache emit-c /tmp/ache-enumshadow.ache > /tmp/ache-enumshadow.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-enumshadow /tmp/ache-enumshadow.c
+[ "$(/tmp/ache-enumshadow)" = "7" ] || { echo "FAIL enum name shadowed by local"; exit 1; }
 echo "ALL TESTS PASS"

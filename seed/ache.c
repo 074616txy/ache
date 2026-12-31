@@ -461,6 +461,8 @@ static void cg_die(const char *what, int idx) {
             what, node_names[nodes[idx].kind], (int)nodes[idx].n, nodes[idx].s);
     exit(1);
 }
+static const char *expr_type_name(int idx, size_t *out_n);
+static int lookup_mutable(const char *s, size_t n);
 static int infer(int idx) {
     Node *nd = &nodes[idx];
     switch (nd->kind) {
@@ -507,20 +509,16 @@ static int infer(int idx) {
             return t;
         }
         case N_FIELD: {
+            /* Owner type from the base expression as a whole (variable,
+               constructor, function call, nested field, match): picking
+               the first same-named field of any struct miscompiles. A
+               local may shadow an enum name. */
             if (nodes[nd->child].kind == N_IDENT &&
-                is_enum(nodes[nd->child].s, nodes[nd->child].n)) return TY_ENUM;
-            const char *sn = 0; size_t snn = 0;
-            int base = nd->child;
-            if (nodes[base].kind == N_IDENT) {
-                for (int i = nsyms - 1; i >= 0; i--)
-                    if (syms[i].n == nodes[base].n &&
-                        !strncmp(syms[i].name, nodes[base].s, nodes[base].n)) {
-                        sn = syms[i].tname; snn = syms[i].tn; break;
-                    }
-            } else if (nodes[base].kind == N_CALL) {
-                int f = nodes[base].child;
-                if (is_struct(nodes[f].s, nodes[f].n)) { sn = nodes[f].s; snn = nodes[f].n; }
-            }
+                is_enum(nodes[nd->child].s, nodes[nd->child].n) &&
+                lookup_mutable(nodes[nd->child].s, nodes[nd->child].n) < 0)
+                return TY_ENUM;
+            size_t snn = 0;
+            const char *sn = expr_type_name(nd->child, &snn);
             for (int i = 0; i < nfield_syms; i++)
                 if (field_syms[i].n == nd->n &&
                     !strncmp(field_syms[i].name, nd->s, nd->n) &&
@@ -769,7 +767,8 @@ static void gen_expr(int idx) {
         }
         case N_FIELD: {
             if (nodes[nd->child].kind == N_IDENT &&
-                is_enum(nodes[nd->child].s, nodes[nd->child].n)) {
+                is_enum(nodes[nd->child].s, nodes[nd->child].n) &&
+                lookup_mutable(nodes[nd->child].s, nodes[nd->child].n) < 0) {
                 printf("((ache_u_%.*s){%d, {.i = 0}})",
                        (int)nodes[nd->child].n, nodes[nd->child].s,
                        variant_tag(nodes[nd->child].s, nodes[nd->child].n, nd->s, nd->n));
@@ -1104,7 +1103,8 @@ static const char *expr_type_name(int idx, size_t *out_n) {
     }
     if (nd->kind == N_FIELD) {
         int base = nd->child;
-        if (nodes[base].kind == N_IDENT && is_enum(nodes[base].s, nodes[base].n)) {
+        if (nodes[base].kind == N_IDENT && is_enum(nodes[base].s, nodes[base].n) &&
+            lookup_mutable(nodes[base].s, nodes[base].n) < 0) {
             *out_n = nodes[base].n; return nodes[base].s;
         }
         size_t bn; const char *owner = expr_type_name(base, &bn);
