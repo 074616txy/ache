@@ -1817,6 +1817,30 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-floatbound /tmp/ache-floatbound.c
 4.94066e-324" ] || { echo "FAIL float boundary literals"; exit 1; }
 check_diff /tmp/ache-floatbound.ache
 emit_diff /tmp/ache-floatbound.ache
+# exponent float literals: 1e3, 1.5e-3, 2E+2; a zero mantissa
+# stays zero however large the exponent digits, and range checks
+# apply to exponent form exactly as to plain form
+printf 'fn main() { print(1e3) print(1.5e-3) print(2E+2) print(0e-999) print(0.0e999) print(str_float(1.7976931348623157e308)) print(str_float(5e-324)) print(1_0e1_0) }\n' > /tmp/ache-floatexp.ache
+./seed/ache emit-c /tmp/ache-floatexp.ache > /tmp/ache-floatexp.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-floatexp /tmp/ache-floatexp.c
+[ "$(/tmp/ache-floatexp)" = "1000
+0.0015
+200
+0
+0
+1.7976931348623157e+308
+5e-324
+1e+11" ] || { echo "FAIL exponent float literals"; /tmp/ache-floatexp; exit 1; }
+check_diff /tmp/ache-floatexp.ache
+emit_diff /tmp/ache-floatexp.ache
+reject "float bare exponent" 'fn main() { print(1e) }'
+check_diff /tmp/ache-reject.ache
+reject "float exponent sign only" 'fn main() { print(1.5e+) }'
+check_diff /tmp/ache-reject.ache
+reject "float exponent overflow" 'fn main() { print(1e999) }'
+check_diff /tmp/ache-reject.ache
+reject "float exponent underflow" 'fn main() { print(1e-999) }'
+check_diff /tmp/ache-reject.ache
 check_diff /tmp/ache-reject.ache
 reject "hex duplicate arm" 'fn main() { let x = 16 print(match x { 0x10 => 1, 16 => 2, _ => 3 }) }'
 check_diff /tmp/ache-reject.ache

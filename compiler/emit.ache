@@ -134,6 +134,27 @@ fn lex_all(src: string) {
                         col += 1
                     }
                 }
+                // exponent: e/E, optional sign, at least one digit;
+                // a bare e stays an identifier, so 1e and 1e+ are
+                // parse errors, never a silently truncated float
+                if i < n && (byte_at(src, i) == 101 ||
+                             byte_at(src, i) == 69) {
+                    let mut j = i + 1
+                    if j < n && (byte_at(src, j) == 43 ||
+                                 byte_at(src, j) == 45) {
+                        j += 1
+                    }
+                    if j < n && is_digit(byte_at(src, j)) {
+                        is_float = true
+                        col += j - i
+                        i = j
+                        while i < n && (is_digit(byte_at(src, i)) ||
+                                        byte_at(src, i) == 95) {
+                            i += 1
+                            col += 1
+                        }
+                    }
+                }
             }
             if is_float {
                 push_tok("FLOAT", line, scol, slice(src, start, i))
@@ -2095,10 +2116,14 @@ fn check_expr_inner(idx: int) {
         let text = ntext[idx]
         let mut parts = [""]
         let mut nonzero = false
+        let mut in_exp = false
         let mut i = 0
         while i < len(text) {
             let c = byte_at(text, i)
-            if c >= 49 && c <= 57 {
+            if c == 101 || c == 69 {
+                in_exp = true
+            }
+            if !in_exp && c >= 49 && c <= 57 {
                 nonzero = true
             }
             if c != 95 {

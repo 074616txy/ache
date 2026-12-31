@@ -78,6 +78,18 @@ static void lex_all(void) {
             } else {
                 while (isdigit(peek()) || peek()=='_') adv();
                 if (peek()=='.' && isdigit(peek2())) { fl=1; adv(); while (isdigit(peek())) adv(); }
+                /* exponent: e/E, optional sign, at least one digit;
+                   a bare e stays an identifier, so 1e and 1e+ are
+                   parse errors, never a truncated float */
+                if (peek()=='e' || peek()=='E') {
+                    size_t j = pos + 1;
+                    if (j < srclen && (src[j]=='+' || src[j]=='-')) j++;
+                    if (j < srclen && isdigit((unsigned char)src[j])) {
+                        fl = 1;
+                        while (pos < j) adv();
+                        while (isdigit(peek()) || peek()=='_') adv();
+                    }
+                }
             }
             push_tok(fl ? T_FLOAT : T_INT, l, cc, src+start, pos-start);
         } else if (c=='"') {
@@ -1755,9 +1767,10 @@ static void check_expr(int idx) {
                for inf/NaN and 0 for every finite v. */
             char *buf = aalloc(nd->n + 1);
             size_t m = 0;
-            int nonzero = 0;
+            int nonzero = 0, in_exp = 0;
             for (size_t i = 0; i < nd->n; i++) {
-                if (nd->s[i] >= '1' && nd->s[i] <= '9') nonzero = 1;
+                if (nd->s[i] == 'e' || nd->s[i] == 'E') in_exp = 1;
+                if (!in_exp && nd->s[i] >= '1' && nd->s[i] <= '9') nonzero = 1;
                 if (nd->s[i] != '_') buf[m++] = nd->s[i];
             }
             buf[m] = 0;
