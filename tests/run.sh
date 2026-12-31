@@ -1699,6 +1699,28 @@ reject "ceil arity" 'fn main() { print(ceil(1.0, 2.0)) }'
 check_diff /tmp/ache-reject.ache
 reject "floor redefinition" 'fn floor(x: float) -> float { return x } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# sqrt is correctly rounded without libm (integer root of the
+# scaled mantissa): exact on perfect squares, -0 stays -0, a
+# negative input is nan, inf and subnormal inputs round right
+printf 'fn main() { print(sqrt(2.0)) print(sqrt(4.0)) print(sqrt(0.25)) print(sqrt(0.0)) print(sqrt(-0.0)) print(is_nan(sqrt(-1.0))) print(sqrt(parse_float("inf"))) print(sqrt(1e308)) print(sqrt(parse_float("5e-324"))) print(sqrt(152399025.0)) }\n' > /tmp/ache-sqrt.ache
+./seed/ache emit-c /tmp/ache-sqrt.ache > /tmp/ache-sqrt.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-sqrt /tmp/ache-sqrt.c
+[ "$(/tmp/ache-sqrt)" = "1.41421
+2
+0.5
+0
+-0
+1
+inf
+1e+154
+2.22276e-162
+12345" ] || { echo "FAIL sqrt"; /tmp/ache-sqrt; exit 1; }
+check_diff /tmp/ache-sqrt.ache
+emit_diff /tmp/ache-sqrt.ache
+reject "sqrt int arg" 'fn main() { print(sqrt(4)) }'
+check_diff /tmp/ache-reject.ache
+reject "sqrt redefinition" 'fn sqrt(x: float) -> float { return x } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # len/byte_at/slice share a one-entry string-length cache:
 # alternating strings must never see each other's length, and
 # bounds traps stay exact
