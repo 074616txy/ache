@@ -14,17 +14,22 @@
 // with displacement, and a fixup addend into the message, and a rip-relative
 // qword load of a rodata constant, constant shifts, and imul
 // by immediate, indirect call/jmp through a register, and
-// indexed lea),
+// indexed lea, and a writable global slot in its own RW page),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
 //
-// Layout: ELF header (64 bytes) + two program headers (56 bytes
-// each), then code and message in a single read+execute PT_LOAD
-// segment, plus a PT_GNU_STACK header marking the stack
-// non-executable
-// based at 0x400000. No section table, no interpreter, no
-// relocations in the file: all fixups are resolved before writing.
+// Layout: ELF header (64 bytes) + three program headers (56
+// bytes each), then code and message in a read+execute PT_LOAD
+// segment based at 0x400000, a page-aligned read+write PT_LOAD
+// segment holding writable data (globals), and a PT_GNU_STACK
+// header marking the stack non-executable. Writable data gets
+// its own page so no page is both writable and executable.
+// No section table, no interpreter, no relocations in the
+// file: all fixups are resolved before writing. Because both
+// segments map file offset N at 0x400000 + N, a label is just
+// a code-array offset and rip-relative fixups work unchanged
+// across the two segments.
 
 let mut bytes = []
 let mut code = []
@@ -32,6 +37,12 @@ let mut labels = []
 let mut fix_pos = []
 let mut fix_label = []
 let mut fix_addend = []
+// Set by build_code for the ELF writer: code length before the
+// data-page padding, the file offset of the RW page, and the
+// writable data length in bytes.
+let mut rx_len = 0
+let mut data_page = 0
+let mut data_len = 0
 
 // Register numbers (x86 encoding order).
 let rax = 0
@@ -180,6 +191,20 @@ fn emit_mov_load_rip_add(reg: int, label: int, addend: int) {
 // mov r64, [rip + label]
 fn emit_mov_load_rip(reg: int, label: int) {
     emit_mov_load_rip_add(reg, label, 0)
+}
+
+// mov [rip + label + addend], r64: store to a global slot in
+// the writable data page, the mirror of the rip-relative load
+fn emit_mov_store_rip_add(reg: int, label: int, addend: int) {
+    emit_rex(true, reg >= 8, false, false)
+    emit_u8(0x89)
+    emit_modrm(0, reg, 5)
+    emit_rel32_add(label, addend)
+}
+
+// mov [rip + label], r64
+fn emit_mov_store_rip(reg: int, label: int) {
+    emit_mov_store_rip_add(reg, label, 0)
 }
 
 fn emit_syscall() {
@@ -635,6 +660,7 @@ fn build_code() {
     let fib_fn = label_new()
     let print_fn = label_new()
     let quad = label_new()
+    let global_slot = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
     emit_lea_rip(rsi, msg)
@@ -840,6 +866,16 @@ fn build_code() {
     emit_lea_indexed(rdi, rcx, rdx, 3, 8)
     emit_mov_load_mem(rdi, rdi, 0)
     emit_call(print_fn)
+    // writable global slot: print its initial value (1111),
+    // store 4242 through the rip-relative store, print it back.
+    // The slot lives in the RW page, so this also proves the
+    // data segment is writable while the code page is not.
+    emit_mov_load_rip(rdi, global_slot)
+    emit_call(print_fn)
+    emit_mov_imm32(rax, 4242)
+    emit_mov_store_rip(rax, global_slot)
+    emit_mov_load_rip(rdi, global_slot)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -931,14 +967,26 @@ fn build_code() {
     emit_u8(10)
     label_define(quad)
     emit_u64(987654321)
+    // Writable data starts on the next page boundary after the
+    // code: pad with zeros (unmapped file bytes between the
+    // two segments), then the global slot with its initial
+    // value. The header is 232 bytes, so code offset
+    // data_page - 232 sits at file offset data_page.
+    rx_len = len(code)
+    data_page = ((232 + rx_len + 4095) / 4096) * 4096
+    while 232 + len(code) < data_page {
+        emit_u8(0)
+    }
+    label_define(global_slot)
+    emit_u64(1111)
+    data_len = len(code) - (data_page - 232)
 }
 
 // ---- ELF writer ----
 
 fn build() {
     let base = 0x400000
-    let header_size = 176
-    let file_size = header_size + len(code)
+    let header_size = 232
     // e_ident: magic, 64-bit, little-endian, version, System V
     push_u8(0x7F)
     push_u8(69)
@@ -958,18 +1006,28 @@ fn build() {
     push_u32(0)
     push_u16(64)
     push_u16(56)
-    push_u16(2)
+    push_u16(3)
     push_u16(0)
     push_u16(0)
     push_u16(0)
-    // PT_LOAD, read+execute, whole file
+    // PT_LOAD, read+execute: header + code + read-only data
     push_u32(1)
     push_u32(5)
     push_u64(0)
     push_u64(base)
     push_u64(base)
-    push_u64(file_size)
-    push_u64(file_size)
+    push_u64(header_size + rx_len)
+    push_u64(header_size + rx_len)
+    push_u64(0x1000)
+    // PT_LOAD, read+write: the writable data page, mapped at
+    // base + its file offset like the code segment
+    push_u32(1)
+    push_u32(6)
+    push_u64(data_page)
+    push_u64(base + data_page)
+    push_u64(base + data_page)
+    push_u64(data_len)
+    push_u64(data_len)
     push_u64(0x1000)
     // PT_GNU_STACK, read+write, no execute
     push_u32(0x6474E551)

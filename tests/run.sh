@@ -1105,7 +1105,8 @@ check_diff /tmp/ache-reject.ache
 # and a fixup addend into the message pool, and a rip-relative
 # qword load of a rodata constant, constant shifts, and
 # imul by immediate, and indirect call/jmp through a
-# register, and indexed lea);
+# register, indexed lea, and a writable global slot in its
+# own RW page, stored and loaded rip-relative);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -1113,7 +1114,7 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf /tmp/ache-elf.c
 /tmp/ache-elf /tmp/ache-hello
 /tmp/ache-elf /tmp/ache-hello2
 cmp /tmp/ache-hello /tmp/ache-hello2
-[ "$(wc -c < /tmp/ache-hello)" -eq 1280 ] || { echo "FAIL elf size"; exit 1; }
+[ "$(wc -c < /tmp/ache-hello)" -eq 4104 ] || { echo "FAIL elf size"; exit 1; }
 if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
     rc=0; out=$(/tmp/ache-hello) || rc=$?
     [ "$out" = "hello
@@ -1150,6 +1151,8 @@ if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
 700000
 21
 77
-30" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+30
+1111
+4242" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
 fi
 echo "ALL TESTS PASS"
