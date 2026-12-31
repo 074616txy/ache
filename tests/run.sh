@@ -2095,7 +2095,8 @@ check_diff /tmp/ache-longarm.ache
 # short writes, returning -EBADF for a bad descriptor, and
 # memcpy/memset/memcmp byte loops: destination returned
 # unchanged, bytes read back across both halves of the buffer,
-# memcmp equal/less/greater/prefix/empty, and strlen/strcat:
+# memcmp equal/less/greater/prefix/empty, negative lengths as
+# no-ops, and strlen/strcat:
 # arena-built "ache native" written at its strlen, empty left
 # side);
 # output is deterministic.
@@ -2186,6 +2187,9 @@ write_all ok
 -1
 1
 0
+0
+65
+65
 0
 4
 0

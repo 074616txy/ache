@@ -993,10 +993,12 @@ fn emit_arena_alloc(state: int, off: int, trap_oom: int) {
 // growth and map keys will build on. Arguments in rdi/rsi/rdx,
 // memcpy/memset return the destination in rax, memcmp returns
 // the difference of the first differing unsigned bytes (zero
-// when the first n bytes match, including n = 0). Only
-// caller-saved registers are touched. Overlap is undefined
-// for memcpy, exactly as in C; memmove can come when a caller
-// needs it.
+// when the first n bytes match). Lengths here are signed, so
+// n <= 0 is a no-op (memcmp: zero), the same guard write_all
+// uses: a negative length must never turn into a huge
+// unsigned copy. Only caller-saved registers are touched.
+// Overlap is undefined for memcpy, exactly as in C; memmove
+// can come when a caller needs it.
 
 fn emit_memcpy() {
     let loop_top = label_new()
@@ -1004,7 +1006,7 @@ fn emit_memcpy() {
     emit_mov_rr(r8, rdi)
     label_define(loop_top)
     emit_test_rr(rdx, rdx)
-    emit_jcc(4, done)
+    emit_jcc(14, done)
     emit_movzx_byte_mem(rax, rsi, 0)
     emit_mov_byte_mem_reg(rdi, rax)
     emit_inc_rr(rdi)
@@ -1022,7 +1024,7 @@ fn emit_memset() {
     emit_mov_rr(r8, rdi)
     label_define(loop_top)
     emit_test_rr(rdx, rdx)
-    emit_jcc(4, done)
+    emit_jcc(14, done)
     emit_mov_byte_mem_reg(rdi, rsi)
     emit_inc_rr(rdi)
     emit_dec_rr(rdx)
@@ -1038,7 +1040,7 @@ fn emit_memcmp() {
     let done = label_new()
     label_define(loop_top)
     emit_test_rr(rdx, rdx)
-    emit_jcc(4, done)
+    emit_jcc(14, done)
     emit_movzx_byte_mem(rax, rdi, 0)
     emit_movzx_byte_mem(rcx, rsi, 0)
     emit_cmp_rr(rax, rcx)
@@ -1535,8 +1537,10 @@ fn build_code() {
     emit_call(print_fn)
     // memory runtime: memset four 'A's into an arena buffer,
     // memcpy "hello" after them, read bytes back from both
-    // halves, then memcmp equal/less/greater/prefix/empty.
-    // Both fill calls must return the destination unchanged.
+    // halves, then memcmp equal/less/greater/prefix/empty,
+    // and negative lengths as no-ops (the buffer's first byte
+    // stays 'A', memcmp returns zero). Both fill calls must
+    // return the destination unchanged.
     emit_mov_imm32(rdi, 16)
     emit_call(alloc_fn)
     emit_mov_rr(rbx, rax)
@@ -1588,6 +1592,24 @@ fn build_code() {
     emit_lea_rip(rdi, str_a)
     emit_lea_rip(rsi, str_b)
     emit_mov_imm32(rdx, 0)
+    emit_call(memcmp_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_rr(rdi, rbx)
+    emit_mov_imm32(rsi, 66)
+    emit_mov_imm(rdx, -1)
+    emit_call(memset_fn)
+    emit_movzx_byte_mem(rdi, rbx, 0)
+    emit_call(print_fn)
+    emit_mov_rr(rdi, rbx)
+    emit_lea_rip(rsi, str_b)
+    emit_mov_imm(rdx, -1)
+    emit_call(memcpy_fn)
+    emit_movzx_byte_mem(rdi, rbx, 0)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_b)
+    emit_mov_imm(rdx, -1)
     emit_call(memcmp_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_fn)
