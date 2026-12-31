@@ -112,6 +112,23 @@ printf 'enum S { A } enum C { R } struct P { s: S } fn main() { let p = P(C.R) }
 printf 'fn main() { p.x = 1 }\n' > /tmp/ache-neg29.ache
 printf 'fn f(a0: int, a1: int, a2: int, a3: int, a4: int, a5: int, a6: int, a7: int, a8: int, a9: int, a10: int, a11: int, a12: int, a13: int, a14: int, a15: int, a16: int, a17: int, a18: int, a19: int) -> int { return a19 } fn main() { print(f(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19)) }\n' > /tmp/ache-manyparams.ache
 { printf 'fn main() { print(1'; i=0; while [ $i -lt 600 ]; do printf '+1'; i=$((i+1)); done; printf ') }\n'; } > /tmp/ache-deep.ache
+printf 'enum E { A(int), B } fn main() { let e = E.B print(match e { E.A(v) => v }) }\n' > /tmp/ache-neg30.ache
+printf 'fn main() { print(match 1 { 1 => 10, _ => "s" }) }\n' > /tmp/ache-neg31.ache
+printf 'fn main() { print(match 1 { _ => 1, 1 => 2 }) }\n' > /tmp/ache-neg32.ache
+printf 'struct P { x: int } struct P { y: int } fn main() { print(1) }\n' > /tmp/ache-neg33.ache
+printf 'struct P { x: int, x: string } fn main() { print(1) }\n' > /tmp/ache-neg34.ache
+printf 'enum E { A, A } fn main() { print(1) }\n' > /tmp/ache-neg35.ache
+printf 'fn f() -> int { let x = 1 } fn main() { print(f()) }\n' > /tmp/ache-neg36.ache
+printf 'fn f(a) -> int { return a } fn main() { print(f(1)) }\n' > /tmp/ache-neg37.ache
+printf 'fn main() -> string { return "s" }\n' > /tmp/ache-neg38.ache
+printf 'struct P { x: int } enum E { A(P) } fn main() { print(1) }\n' > /tmp/ache-neg39.ache
+printf 'struct P { x: int } fn P() -> int { return 1 } fn main() { print(1) }\n' > /tmp/ache-neg40.ache
+printf 'fn main() { print(match [1] { _ => 1 }) }\n' > /tmp/ache-neg41.ache
+printf 'fn main() { print(match 1 { }) }\n' > /tmp/ache-neg42.ache
+printf 'enum E { A, B } fn main() { let e = E.A print(match e { E.A => 1, E.A => 2, _ => 0 }) }\n' > /tmp/ache-neg43.ache
+printf 'fn main() { print(match 1 { x => x, _ => 0 }) }\n' > /tmp/ache-neg44.ache
+printf 'fn main() { print(match 1 { "a" => 1, _ => 0 }) }\n' > /tmp/ache-neg45.ache
+printf 'fn main() { print(match 1 { 1 => 1, 1 => 2, _ => 0 }) }\n' > /tmp/ache-neg46.ache
 for f in /tmp/ache-neg1.ache /tmp/ache-neg2.ache /tmp/ache-neg3.ache \
          /tmp/ache-neg4.ache /tmp/ache-neg5.ache /tmp/ache-neg6.ache \
          /tmp/ache-neg7.ache /tmp/ache-neg8.ache /tmp/ache-neg9.ache \
@@ -122,7 +139,13 @@ for f in /tmp/ache-neg1.ache /tmp/ache-neg2.ache /tmp/ache-neg3.ache \
          /tmp/ache-neg22.ache /tmp/ache-neg23.ache /tmp/ache-neg24.ache \
          /tmp/ache-neg25.ache /tmp/ache-neg26.ache /tmp/ache-neg27.ache \
          /tmp/ache-neg28.ache /tmp/ache-neg29.ache \
-         /tmp/ache-manyparams.ache /tmp/ache-deep.ache; do check_diff "$f"; done
+         /tmp/ache-manyparams.ache /tmp/ache-deep.ache /tmp/ache-neg30.ache \
+         /tmp/ache-neg31.ache /tmp/ache-neg32.ache /tmp/ache-neg33.ache \
+         /tmp/ache-neg34.ache /tmp/ache-neg35.ache /tmp/ache-neg36.ache \
+         /tmp/ache-neg37.ache /tmp/ache-neg38.ache /tmp/ache-neg39.ache \
+         /tmp/ache-neg40.ache /tmp/ache-neg41.ache /tmp/ache-neg42.ache \
+         /tmp/ache-neg43.ache /tmp/ache-neg44.ache /tmp/ache-neg45.ache \
+         /tmp/ache-neg46.ache; do check_diff "$f"; done
 # review regressions: programs the checker must reject
 reject() {
     printf '%s\n' "$2" > /tmp/ache-reject.ache
