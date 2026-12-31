@@ -14,7 +14,8 @@
 // with displacement, and a fixup addend into the message, and a rip-relative
 // qword load of a rodata constant, constant shifts, and imul
 // by immediate, indirect call/jmp through a register, and
-// indexed lea, and a writable global slot in its own RW page),
+// indexed lea, a writable global slot in its own RW page, and
+// a mmap bump arena with an out-of-memory trap),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -841,6 +842,86 @@ fn emit_shift_checked(kind: int, trap_range: int) {
     emit_ret()
 }
 
+// ---- arena runtime ----
+//
+// Bump allocation over mmap chunks, the native mirror of the
+// seed runtime's arena: memory is never freed, so every byte
+// handed out is still the zero page the kernel mapped --
+// allocations are zero-filled for free, which array/map/string
+// headers will rely on. State is two BSS slots at the label
+// and offset passed in: the bump pointer, then the end
+// of the current chunk, at a byte offset into a BSS table so
+// the pair can sit alongside other globals (both start zero,
+// so the first call
+// always takes the slow path). A request that does not fit
+// abandons the rest of the chunk and maps a fresh one of
+// max(size, 1 MiB) rounded up to whole pages. Failure -- a
+// negative size, an overflowing bump, or mmap refusing --
+// jumps to the trap stub: "out of memory", exit 1, the seed
+// runtime's contract. Result in rax, 16-byte aligned (chunk
+// bases are page-aligned and every size is rounded up to 16);
+// rbx/r12 are preserved, everything else caller-saved is fair
+// game (syscall itself clobbers rcx and r11).
+
+fn emit_arena_alloc(state: int, off: int, trap_oom: int) {
+    let slow = label_new()
+    let chunk_ok = label_new()
+    let done = label_new()
+    emit_push(rbx)
+    emit_push(r12)
+    emit_test_rr(rdi, rdi)
+    emit_jcc(8, trap_oom)
+    emit_add_imm8(rdi, 15)
+    emit_alu_imm32(4, rdi, -16)
+    emit_mov_rr(rbx, rdi)
+    // fast path: rax = cur, rcx = cur + size, fits if
+    // cur <= rcx <= end (the first compare catches a bump
+    // that wrapped past the top of the address space)
+    emit_mov_load_rip_add(rax, state, off)
+    emit_mov_rr(rcx, rax)
+    emit_add_rr(rcx, rbx)
+    emit_cmp_rr(rcx, rax)
+    emit_jcc(2, trap_oom)
+    emit_mov_load_rip_add(rdx, state, off + 8)
+    emit_cmp_rr(rcx, rdx)
+    emit_jcc(7, slow)
+    emit_mov_store_rip_add(rcx, state, off)
+    emit_jmp(done)
+    label_define(slow)
+    // chunk = max(size, 1 MiB), rounded up to whole pages
+    emit_mov_rr(r12, rbx)
+    emit_alu_imm32(7, r12, 1048576)
+    emit_jcc(3, chunk_ok)
+    emit_mov_imm32(r12, 1048576)
+    label_define(chunk_ok)
+    emit_alu_imm32(0, r12, 4095)
+    emit_alu_imm32(4, r12, -4096)
+    // mmap(NULL, chunk, PROT_READ|PROT_WRITE,
+    //      MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)
+    emit_mov_imm32(rax, 9)
+    emit_xor_rr(rdi, rdi)
+    emit_mov_rr(rsi, r12)
+    emit_mov_imm32(rdx, 3)
+    emit_mov_imm32(r10, 0x22)
+    emit_mov_imm(r8, -1)
+    emit_xor_rr(r9, r9)
+    emit_syscall()
+    // the kernel reports failure as -errno in [-4095, -1],
+    // which unsigned-compares at or above -4095
+    emit_alu_imm32(7, rax, -4095)
+    emit_jcc(3, trap_oom)
+    emit_mov_rr(rcx, rax)
+    emit_add_rr(rcx, rbx)
+    emit_mov_store_rip_add(rcx, state, off)
+    emit_mov_rr(rcx, rax)
+    emit_add_rr(rcx, r12)
+    emit_mov_store_rip_add(rcx, state, off + 8)
+    label_define(done)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -861,6 +942,9 @@ fn build_code() {
     let msg_div_zero = label_new()
     let msg_div_ovf = label_new()
     let msg_shift = label_new()
+    let alloc_fn = label_new()
+    let trap_oom = label_new()
+    let msg_oom = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
     emit_lea_rip(rsi, msg)
@@ -1170,6 +1254,49 @@ fn build_code() {
     emit_call(shr_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_fn)
+    // arena: allocate 24 bytes, fill three qwords, allocate 8
+    // more and print the distance (24 rounded up to 32 proves
+    // the alignment), then the sum through both pointers, a
+    // fresh allocation reading back zero, and a 2 MB request
+    // that takes the oversized-chunk path, its last byte
+    // written and read back. Pointers live in rbx/r12 across
+    // the print calls (callee-saved there, preserved by the
+    // allocator itself).
+    emit_mov_imm32(rdi, 24) // arena alloc
+    emit_call(alloc_fn)
+    emit_mov_rr(rbx, rax)
+    emit_mov_imm32(rax, 111)
+    emit_mov_store_mem(rbx, 0, rax)
+    emit_mov_imm32(rax, 222)
+    emit_mov_store_mem(rbx, 8, rax)
+    emit_mov_imm32(rax, 333)
+    emit_mov_store_mem(rbx, 16, rax)
+    emit_mov_imm32(rdi, 8)
+    emit_call(alloc_fn)
+    emit_mov_rr(r12, rax)
+    emit_mov_imm32(rax, 444)
+    emit_mov_store_mem(r12, 0, rax)
+    emit_mov_rr(rdi, r12)
+    emit_sub_rr(rdi, rbx)
+    emit_call(print_fn)
+    emit_mov_load_mem(rdi, rbx, 0)
+    emit_mov_load_mem(rax, rbx, 8)
+    emit_add_rr(rdi, rax)
+    emit_mov_load_mem(rax, rbx, 16)
+    emit_add_rr(rdi, rax)
+    emit_mov_load_mem(rax, r12, 0)
+    emit_add_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 16)
+    emit_call(alloc_fn)
+    emit_mov_load_mem(rdi, rax, 0)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 2000000)
+    emit_call(alloc_fn)
+    emit_mov_rr(rbx, rax)
+    emit_mov_byte_store_mem_imm(rbx, 1999999, 65)
+    emit_movzx_byte_mem(rdi, rbx, 1999999)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -1286,6 +1413,10 @@ fn build_code() {
     emit_trap_stub(msg_div_ovf, 18)
     label_define(trap_range)
     emit_trap_stub(msg_shift, 25)
+    label_define(alloc_fn)
+    emit_arena_alloc(bss_slot, 8, trap_oom)
+    label_define(trap_oom)
+    emit_trap_stub(msg_oom, 14)
     label_define(msg)
     // "hello\n"
     emit_u8(104)
@@ -1302,6 +1433,8 @@ fn build_code() {
     emit_bytes("division overflow\n")
     label_define(msg_shift)
     emit_bytes("shift count out of range\n")
+    label_define(msg_oom)
+    emit_bytes("out of memory\n")
     // Writable data starts on the next page boundary after the
     // code: pad with zeros (unmapped file bytes between the
     // two segments), then the global slot with its initial
@@ -1320,7 +1453,9 @@ fn build_code() {
     // the writer extends memsz past filesz and the kernel
     // zero-fills the gap
     label_define(bss_slot)
-    bss_len = 8
+    // the arena state follows the demo BSS slot at +8: bump
+    // pointer and chunk end, both zero until first use
+    bss_len = 24
 }
 
 // ---- ELF writer ----
