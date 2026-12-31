@@ -1549,6 +1549,13 @@ reject "last_index_of int arg" 'fn main() { print(last_index_of("a", 1)) }'
 check_diff /tmp/ache-reject.ache
 reject "last_index_of redefinition" 'fn last_index_of(a: string, b: string) -> int { return 0 } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# repetitive text must stay linear (KMP): rescanning from every
+# start compares ~10^12 bytes here and blows the timeout
+printf 'fn main() { let s = repeat("a", 4000000) print(last_index_of(s, repeat("a", 2000000) + "b")) print(last_index_of(s, repeat("a", 2000000))) }\n' > /tmp/ache-lio-big.ache
+./seed/ache emit-c /tmp/ache-lio-big.ache > /tmp/ache-lio-big.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-lio-big /tmp/ache-lio-big.c
+[ "$($TO /tmp/ache-lio-big)" = "-1
+2000000" ] || { echo "FAIL last_index_of repetitive"; exit 1; }
 # count: non-overlapping occurrences left to right (like replace);
 # an empty needle matches at every position, len(s) + 1 in all,
 # mirroring index_of at 0 and last_index_of at len(s)
