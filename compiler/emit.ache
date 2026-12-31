@@ -995,7 +995,8 @@ fn builtin_ret(name: string) -> int {
     if name == "write_file" || name == "map_has" || name == "contains" ||
        name == "starts_with" || name == "ends_with" || name == "env_has" ||
        name == "append_file" || name == "write_bytes" ||
-       name == "make_executable" {
+       name == "make_executable" || name == "file_exists" ||
+       name == "is_dir" {
         return 2
     }
     if name == "print" || name == "eprint" || name == "exit" ||
@@ -1313,7 +1314,7 @@ fn is_reserved(name: string) -> bool {
                  "sleep_ms", "abs", "min", "max", "sort_strings",
                  "reverse", "list_dir", "path_join", "path_dir",
                  "path_base", "path_ext", "path_stem", "to_bytes",
-                 "from_bytes"]
+                 "from_bytes", "file_exists", "is_dir"]
     for n in names {
         if n == name {
             return true
@@ -1536,7 +1537,8 @@ fn builtin_arity(name: string) -> int {
        name == "env_has" || name == "make_executable" || name == "sleep_ms" ||
        name == "list_dir" || name == "path_dir" || name == "path_base" ||
        name == "path_ext" || name == "path_stem" ||
-       name == "to_bytes" || name == "from_bytes" {
+       name == "to_bytes" || name == "from_bytes" ||
+       name == "file_exists" || name == "is_dir" {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
@@ -1565,7 +1567,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "parse_float" || name == "fields" || name == "env_get" ||
        name == "env_has" || name == "make_executable" || name == "list_dir" ||
        name == "path_dir" || name == "path_base" || name == "path_ext" ||
-       name == "path_stem" || name == "to_bytes" {
+       name == "path_stem" || name == "to_bytes" ||
+       name == "file_exists" || name == "is_dir" {
         return 3
     }
     if name == "from_bytes" {
@@ -3453,7 +3456,8 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "sort_strings" || name == "reverse" || name == "list_dir" ||
            name == "path_join" || name == "path_dir" || name == "path_base" ||
            name == "path_ext" || name == "path_stem" ||
-           name == "to_bytes" || name == "from_bytes"
+           name == "to_bytes" || name == "from_bytes" ||
+           name == "file_exists" || name == "is_dir"
 }
 
 fn gen_call(idx: int) {
@@ -4582,6 +4586,18 @@ fn emit_prelude() {
     w("  for (int64_t i = 0; i < bytes->len; i++) r[i] = (char)bytes->data[i];\n")
     w("  r[bytes->len] = 0;\n")
     w("  return r;\n")
+    w("}\n")
+    w("/* file_exists is true for any filesystem entry (a directory too),\n")
+    w("   is_dir only for directories; both follow symlinks, so a broken\n")
+    w("   symlink is neither. A missing path is false, never a trap: these\n")
+    w("   are the probe a program makes before read_file or list_dir. */\n")
+    w("static __attribute__((unused)) bool ache_file_exists(const char* path) {\n")
+    w("  struct stat st;\n")
+    w("  return stat(path, &st) == 0;\n")
+    w("}\n")
+    w("static __attribute__((unused)) bool ache_is_dir(const char* path) {\n")
+    w("  struct stat st;\n")
+    w("  return stat(path, &st) == 0 && S_ISDIR(st.st_mode);\n")
     w("}\n")
     w("static __attribute__((unused)) bool ache_make_executable(const char* path) {\n")
     w("  struct stat st;\n")

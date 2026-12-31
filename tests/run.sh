@@ -1196,6 +1196,26 @@ reject "from_bytes type" 'fn main() { print(from_bytes("ab")) }'
 check_diff /tmp/ache-reject.ache
 reject "to_bytes redefinition" 'fn to_bytes(s: string) -> int { return 1 } fn main() { print(1) }'
 check_diff /tmp/ache-reject.ache
+# file_exists/is_dir: stat-based probes, false (never a trap) for a
+# missing path; a directory exists and is_dir, a file exists only.
+mkdir -p /tmp/ache-probe-dir
+printf 'x' > /tmp/ache-probe-dir/f.txt
+printf 'fn main() { print(file_exists("/tmp/ache-probe-dir/f.txt")) print(is_dir("/tmp/ache-probe-dir/f.txt")) print(file_exists("/tmp/ache-probe-dir")) print(is_dir("/tmp/ache-probe-dir")) print(file_exists("/tmp/ache-no-such-path-xyz")) print(is_dir("/tmp/ache-no-such-path-xyz")) print(file_exists("")) }\n' > /tmp/ache-probe.ache
+./seed/ache emit-c /tmp/ache-probe.ache > /tmp/ache-probe.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-probe /tmp/ache-probe.c
+[ "$(/tmp/ache-probe)" = "1
+0
+1
+1
+0
+0
+0" ] || { echo "FAIL file_exists/is_dir"; exit 1; }
+check_diff /tmp/ache-probe.ache
+emit_diff /tmp/ache-probe.ache
+reject "is_dir type" 'fn main() { print(is_dir(1)) }'
+check_diff /tmp/ache-reject.ache
+reject "file_exists redefinition" 'fn file_exists(p: string) -> bool { return true } fn main() { print(1) }'
+check_diff /tmp/ache-reject.ache
 # now_ms is wall-clock epoch ms; monotonic_ms never goes backwards;
 # sleep_ms waits at least roughly the requested time (lower bound
 # only, scheduling may overshoot) and traps on a negative duration.
