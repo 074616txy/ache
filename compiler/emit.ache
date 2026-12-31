@@ -2719,7 +2719,13 @@ fn check_program(prog: int) {
                 check_die("duplicate global", ntext[c])
             }
             push(g_name, ntext[c])
-            push(g_ty, infer(nchild[c]))
+            // Placeholder type (5 = unknown): infer recurses without
+            // a depth budget, and a left-deep initializer chain
+            // (1+1+1+...) is parsed iteratively, so inferring here
+            // would overflow the stack before check_expr's depth
+            // guard runs. The real type is recorded below, after
+            // check_expr accepts the initializer.
+            push(g_ty, 5)
             push(g_mut, nflag[c])
             let mut tname = ""
             let init = nchild[c]
