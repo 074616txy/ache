@@ -844,6 +844,7 @@ fn var_find(owner: string, name: string) -> int {
 
 let mut check_node = -1
 let mut loop_depth = 0
+let mut range_ok = 0
 let mut cur_ret_ty = 5
 let mut cur_ret_name = ""
 let mut check_depth = 0
@@ -1221,6 +1222,62 @@ fn register_structs(prog: int) {
         }
         c = nnext[c]
     }
+    // A struct cannot contain itself by value, directly or through
+    // other types. Kahn over the same graph codegen sorts, so check
+    // rejects exactly what emit-c would.
+    let total = len(st_name) - 1
+    let mut indeg = [0]
+    let mut head = [0]
+    let mut i = 0
+    while i < total {
+        push(indeg, 0)
+        push(head, -1)
+        i += 1
+    }
+    let mut eto = [0]
+    let mut enext = [0]
+    let mut fi = 1
+    while fi < len(fld_name) {
+        if fld_ty[fi] == 7 || fld_ty[fi] == 10 {
+            let owner = st_find(fld_owner[fi])
+            let dep = st_find(fld_aux[fi])
+            if owner > 0 && dep > 0 {
+                push(eto, owner)
+                push(enext, head[dep])
+                head[dep] = len(eto) - 1
+                indeg[owner] += 1
+            }
+        }
+        fi += 1
+    }
+    let mut queue = [0]
+    i = 1
+    while i <= total {
+        if indeg[i] == 0 {
+            push(queue, i)
+        }
+        i += 1
+    }
+    let mut qh = 1
+    let mut done = 0
+    while qh < len(queue) {
+        let d = queue[qh]
+        qh += 1
+        done += 1
+        let mut e = head[d]
+        while e > 0 {
+            indeg[eto[e]] -= 1
+            if indeg[eto[e]] == 0 {
+                push(queue, eto[e])
+            }
+            e = enext[e]
+        }
+    }
+    if done < total {
+        eprint("error: cyclic type definition (a struct cannot " +
+               "contain itself by value)")
+        exit(1)
+    }
 }
 
 fn fn_arity(name: string) -> int {
@@ -1377,7 +1434,9 @@ fn check_stmt(idx: int) {
         check_block(child_at(idx, 1))
         loop_depth -= 1
     } else if kind == "for" {
+        range_ok = 1
         check_expr(child_at(idx, 0))
+        range_ok = 0
         let it = child_at(idx, 0)
         let tt = infer(it)
         let is_range = nkind[it] == "bin" && ntext[it] == ".."
@@ -2135,6 +2194,12 @@ fn check_expr_inner(idx: int) {
                                      "assignment type mismatch with")
             }
         } else {
+            if op == ".." {
+                if range_ok == 0 {
+                    check_die("range outside for:", op)
+                }
+                range_ok = 0
+            }
             check_expr(a)
             check_expr(b)
             let ta = infer(a)

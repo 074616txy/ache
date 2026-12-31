@@ -247,6 +247,11 @@ printf 'fn main() { print(len(nil)) }\n' > /tmp/ache-neg54.ache
 printf 'fn main() { let mut s = "a" s += nil print(s) }\n' > /tmp/ache-neg55.ache
 printf 'fn main() { let xs = ["a", nil] print(xs[0]) }\n' > /tmp/ache-neg56.ache
 printf 'fn f() -> string { return nil } fn main() { print(f()) }\n' > /tmp/ache-neg57.ache
+# a range is only a for iterable; a struct cannot contain itself
+printf 'fn main() { let x = 1..5 print(x) }\n' > /tmp/ache-neg58.ache
+printf 'fn main() { for i in (1..3)..9 { print(i) } }\n' > /tmp/ache-neg59.ache
+printf 'struct A { a: A } fn main() { print(1) }\n' > /tmp/ache-neg60.ache
+printf 'struct A { b: B } struct B { a: A } fn main() { print(1) }\n' > /tmp/ache-neg61.ache
 for f in /tmp/ache-neg1.ache /tmp/ache-neg2.ache /tmp/ache-neg3.ache \
          /tmp/ache-neg4.ache /tmp/ache-neg5.ache /tmp/ache-neg6.ache \
          /tmp/ache-neg7.ache /tmp/ache-neg8.ache /tmp/ache-neg9.ache \
@@ -266,7 +271,8 @@ for f in /tmp/ache-neg1.ache /tmp/ache-neg2.ache /tmp/ache-neg3.ache \
          /tmp/ache-neg46.ache /tmp/ache-neg47.ache /tmp/ache-neg48.ache /tmp/ache-neg49.ache \
          /tmp/ache-neg50.ache /tmp/ache-neg51.ache /tmp/ache-neg52.ache \
          /tmp/ache-neg53.ache /tmp/ache-neg54.ache /tmp/ache-neg55.ache \
-         /tmp/ache-neg56.ache /tmp/ache-neg57.ache; do check_diff "$f"; done
+         /tmp/ache-neg56.ache /tmp/ache-neg57.ache /tmp/ache-neg58.ache /tmp/ache-neg59.ache \
+         /tmp/ache-neg60.ache /tmp/ache-neg61.ache; do check_diff "$f"; done
 # review regressions: programs the checker must reject
 reject() {
     printf '%s\n' "$2" > /tmp/ache-reject.ache

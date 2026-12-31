@@ -1330,6 +1330,7 @@ static size_t **fn_param_nlens;
 static int *fn_ret_tys;
 static int fn_tys_cap;
 static int check_loop_depth;
+static int check_range_ok; /* a range is only legal as a for iterable */
 static int cur_ret_ty;
 static const char *cur_ret_tname; static size_t cur_ret_tn;
 static SymIndex check_fn_idx = {0, 0, 0, IDX_NAME};
@@ -1373,7 +1374,9 @@ static void check_stmt(int idx) {
             check_loop_depth++; check_block(child_at(idx,1)); check_loop_depth--;
             break;
         case N_FOR: {
+            check_range_ok = 1;
             check_expr(child_at(idx,0));
+            check_range_ok = 0;
             { int it = child_at(idx,0), tt = infer(it);
               int is_range = nodes[it].kind == N_BIN && nodes[it].n==2 &&
                              !strncmp(nodes[it].s, "..", 2);
@@ -1816,6 +1819,11 @@ static void check_expr(int idx) {
                     check_same_type_name(b, want, wn, "assignment type mismatch with");
                 }
             } else {
+                if (nd->n==2 && !strncmp(nd->s, "..", 2)) {
+                    if (!check_range_ok)
+                        check_die("range outside for:", nd->s, nd->n);
+                    check_range_ok = 0; /* bounds may not nest a range */
+                }
                 check_expr(a); check_expr(b);
                 int ta = infer(a), tb = infer(b);
                 int known = ta != TY_UNKNOWN && tb != TY_UNKNOWN;
@@ -2062,6 +2070,53 @@ static void register_structs(int prog) {
             variant_syms[nvariant_syms-1].tname = nodes[c].s;
             variant_syms[nvariant_syms-1].tn = nodes[c].n;
             variant_syms[nvariant_syms-1].mut = tag;
+        }
+    }
+    /* A struct cannot contain itself by value, directly or through
+       other types. Kahn over the same graph codegen topologically
+       sorts, so check rejects exactly what emit-c would. */
+    {
+        int total = nstruct_syms;
+        int *indeg = calloc(total ? total : 1, sizeof(int));
+        int *head = malloc(sizeof(int) * (total ? total : 1));
+        int *queue = malloc(sizeof(int) * (total ? total : 1));
+        int nedges = 0;
+        for (int i = 0; i < total; i++) head[i] = -1;
+        for (int i = 0; i < nfield_syms; i++) {
+            int ty = field_syms[i].ty;
+            if (ty == TY_STRUCT || ty == TY_ENUM) nedges++;
+        }
+        int *eto = malloc(sizeof(int) * (nedges ? nedges : 1));
+        int *enext = malloc(sizeof(int) * (nedges ? nedges : 1));
+        if (!indeg || !head || !queue || !eto || !enext) {
+            fprintf(stderr, "error: out of memory\n"); exit(1);
+        }
+        int ei = 0;
+        for (int i = 0; i < nfield_syms; i++) {
+            int ty = field_syms[i].ty;
+            if (ty != TY_STRUCT && ty != TY_ENUM) continue;
+            int owner = sym_index_find(&struct_idx, struct_syms,
+                                       nstruct_syms, 0, 0,
+                                       field_syms[i].tname, field_syms[i].tn);
+            int dep = sym_index_find(&struct_idx, struct_syms,
+                                     nstruct_syms, 0, 0,
+                                     field_syms[i].aux, field_syms[i].auxn);
+            if (owner < 0 || dep < 0) continue;
+            eto[ei] = owner; enext[ei] = head[dep]; head[dep] = ei++;
+            indeg[owner]++;
+        }
+        int qh = 0, qt = 0, done = 0;
+        for (int i = 0; i < total; i++)
+            if (!indeg[i]) queue[qt++] = i;
+        while (qh < qt) {
+            int d = queue[qh++]; done++;
+            for (int e = head[d]; e >= 0; e = enext[e])
+                if (--indeg[eto[e]] == 0) queue[qt++] = eto[e];
+        }
+        free(indeg); free(head); free(queue); free(eto); free(enext);
+        if (done < total) {
+            fprintf(stderr, "error: cyclic type definition (a struct cannot contain itself by value)\n");
+            exit(1);
         }
     }
 }
