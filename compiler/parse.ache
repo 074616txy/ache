@@ -236,10 +236,21 @@ fn add_child(parent: int, child: int) {
     nlast[parent] = child
 }
 
-fn dump(idx: int, depth: int) {
+fn dump_check(idx: int, depth: int) {
     if depth > 512 {
         eprint("error: nesting too deep")
         exit(1)
+    }
+    let mut c = nchild[idx]
+    while c >= 0 {
+        dump_check(c, depth + 1)
+        c = nnext[c]
+    }
+}
+
+fn dump(idx: int, depth: int) {
+    if depth == 0 {
+        dump_check(idx, 0)
     }
     let mut indent = ""
     for i in 0..depth {

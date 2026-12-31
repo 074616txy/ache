@@ -115,8 +115,17 @@ static void add_child(int parent, int child) {
     else nodes[nodes[parent].last].next = child;
     nodes[parent].last = child;
 }
-static void dump(int idx, int depth) {
+/* Iterative chains (a.b.b..., 1+1+..., x???) build a deep tree
+   without deep parsing. Validate the whole tree before printing
+   any of it: a failed dump leaves stdout empty, like emit-c.
+   The check itself stops descending past the limit. */
+static void dump_check(int idx, int depth) {
     if (depth > 512) { fprintf(stderr, "error: nesting too deep\n"); exit(1); }
+    for (int c = nodes[idx].child; c >= 0; c = nodes[c].next)
+        dump_check(c, depth + 1);
+}
+static void dump(int idx, int depth) {
+    if (depth == 0) dump_check(idx, 0);
     Node *nd = &nodes[idx];
     for (int i=0;i<depth;i++) printf("  ");
     printf("(%s", node_names[nd->kind]);

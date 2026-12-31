@@ -469,7 +469,14 @@ deep_reject() {
 { printf 'fn main() { '
   i=0; while [ $i -lt 300 ]; do printf 'if true { '; i=$((i+1)); done; printf 'print(1)'
   i=0; while [ $i -lt 300 ]; do printf ' }'; i=$((i+1)); done; printf ' }\n'; } > /tmp/ache-deepblock.ache
+{ printf 'struct P { x: int }\nfn main() { let p = P(1) print(p'
+  i=0; while [ $i -lt 600 ]; do printf '.x'; i=$((i+1)); done; printf ') }\n'; } > /tmp/ache-deepfield.ache
+{ printf 'fn main() { print(1'
+  i=0; while [ $i -lt 600 ]; do printf '+1'; i=$((i+1)); done; printf ') }\n'; } > /tmp/ache-deepbin.ache
+{ printf 'fn main() { print(1'
+  i=0; while [ $i -lt 600 ]; do printf '?'; i=$((i+1)); done; printf ') }\n'; } > /tmp/ache-deeptry.ache
 for f in /tmp/ache-deepcall.ache /tmp/ache-deeparray.ache \
+         /tmp/ache-deepfield.ache /tmp/ache-deepbin.ache /tmp/ache-deeptry.ache \
          /tmp/ache-deepindex.ache /tmp/ache-deepmatch.ache \
          /tmp/ache-deeplambda.ache /tmp/ache-deepassign.ache \
          /tmp/ache-deepelseif.ache /tmp/ache-deepblock.ache; do
