@@ -2098,7 +2098,8 @@ check_diff /tmp/ache-longarm.ache
 # memcmp equal/less/greater/prefix/empty, negative lengths as
 # no-ops, and strlen/strcat/strcmp:
 # arena-built "ache native" written at its strlen, empty left
-# side, strcmp equal/less/greater/prefix/empty);
+# side, strcmp equal/less/greater/prefix/empty, print_str
+# of a word and of the empty string);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2202,7 +2203,10 @@ ache native
 1
 -101
 101
--97" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+-97
+ache
+
+7" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     # trap runtime: sed variants that divide by zero, overflow
     # INT64_MIN / -1, shift by 64 and allocate a negative size
     # must print the seed

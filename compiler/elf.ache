@@ -17,7 +17,8 @@
 // indexed lea, a writable global slot in its own RW page, and
 // a mmap bump arena with an out-of-memory trap, and a
 // write_all loop the trap stubs share, and byte-loop
-// memcpy/memset/memcmp, strlen, arena strcat and strcmp),
+// memcpy/memset/memcmp, strlen, arena strcat, strcmp and
+// print_str),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -1150,6 +1151,31 @@ fn emit_strcmp() {
     emit_ret()
 }
 
+// print_str(s): the string and a newline to stdout, through
+// strlen and write_all -- print(string) in the seed runtime.
+// The newline byte lives on the stack, so no rodata label is
+// needed. rbx is preserved; the single push also keeps rsp
+// 16-aligned at the inner calls. Write errors are ignored,
+// exactly as print_int ignores them.
+fn emit_print_str(strlen_fn: int, write_fn: int) {
+    emit_push(rbx)
+    emit_mov_rr(rbx, rdi)
+    emit_call(strlen_fn)
+    emit_mov_rr(rdx, rax)
+    emit_mov_imm32(rdi, 1)
+    emit_mov_rr(rsi, rbx)
+    emit_call(write_fn)
+    emit_sub_rsp(16)
+    emit_mov_byte_store_mem_imm(rsp, 0, 10)
+    emit_mov_imm32(rdi, 1)
+    emit_mov_rr(rsi, rsp)
+    emit_mov_imm32(rdx, 1)
+    emit_call(write_fn)
+    emit_add_rsp(16)
+    emit_pop(rbx)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -1185,6 +1211,7 @@ fn build_code() {
     let str_c = label_new()
     let str_empty = label_new()
     let strcmp_fn = label_new()
+    let print_str_fn = label_new()
     let str_d = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
@@ -1715,6 +1742,14 @@ fn build_code() {
     emit_call(strcmp_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_fn)
+    // print_str: a word, then the empty string (a blank line),
+    // then an int to prove the stack is back where it was
+    emit_lea_rip(rdi, str_a)
+    emit_call(print_str_fn)
+    emit_lea_rip(rdi, str_empty)
+    emit_call(print_str_fn)
+    emit_mov_imm32(rdi, 7)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -1849,6 +1884,8 @@ fn build_code() {
     emit_strcat(strlen_fn, alloc_fn, memcpy_fn)
     label_define(strcmp_fn)
     emit_strcmp()
+    label_define(print_str_fn)
+    emit_print_str(strlen_fn, write_fn)
     label_define(msg)
     // "hello\n"
     emit_u8(104)
