@@ -75,9 +75,9 @@ fn push_u64(v: int) {
     push_u32(v >> 32)
 }
 
-fn push_zeros(count: int) {
+fn push_zeros(n: int) {
     let mut i = 0
-    while i < count {
+    while i < n {
         push_u8(0)
         i += 1
     }

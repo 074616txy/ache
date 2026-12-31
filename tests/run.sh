@@ -1549,6 +1549,29 @@ reject "last_index_of int arg" 'fn main() { print(last_index_of("a", 1)) }'
 check_diff /tmp/ache-reject.ache
 reject "last_index_of redefinition" 'fn last_index_of(a: string, b: string) -> int { return 0 } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# count: non-overlapping occurrences left to right (like replace);
+# an empty needle matches at every position, len(s) + 1 in all,
+# mirroring index_of at 0 and last_index_of at len(s)
+printf 'fn main() { print(count("hello world hello", "hello")) print(count("aaaa", "aa")) print(count("aaa", "aa")) print(count("hello", "z")) print(count("hello", "")) print(count("", "")) print(count("", "a")) print(count("abcabcabc", "abc")) print(count("a,b,c", ",")) }\n' > /tmp/ache-count.ache
+./seed/ache emit-c /tmp/ache-count.ache > /tmp/ache-count.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-count /tmp/ache-count.c
+[ "$(/tmp/ache-count)" = "2
+2
+1
+0
+6
+1
+0
+3
+2" ] || { echo "FAIL count"; exit 1; }
+check_diff /tmp/ache-count.ache
+emit_diff /tmp/ache-count.ache
+reject "count arity" 'fn main() { print(count("a")) }'
+check_diff /tmp/ache-reject.ache
+reject "count int arg" 'fn main() { print(count("a", 1)) }'
+check_diff /tmp/ache-reject.ache
+reject "count redefinition" 'fn count(a: string, b: string) -> int { return 0 } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # upper/lower fold ASCII only; digits, punctuation and non-ASCII
 # bytes pass through, the input string is not mutated
 printf 'fn main() { let s = "Hello, World! 123" print(upper(s)) print(lower(s)) print(s) print(upper("")) print(lower("ABC xyz")) print(upper("a-z A-Z")) }\n' > /tmp/ache-case.ache
