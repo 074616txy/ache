@@ -997,7 +997,19 @@ static void gen_expr(int idx) {
             if (nd->kind == N_INT) printf("LL");
             break;
         }
-        case N_STRING: case N_BOOL:
+        case N_STRING: {
+            /* A raw CR byte is legal in an Ache string but would
+               break the C literal; emit it as the \r escape.
+               Escape sequences in the token are two ordinary
+               bytes here and pass through untouched. */
+            size_t i;
+            for (i = 0; i < nd->n; i++) {
+                if (nd->s[i] == '\r') printf("\\r");
+                else putchar((unsigned char)nd->s[i]);
+            }
+            break;
+        }
+        case N_BOOL:
             printf("%.*s", (int)nd->n, nd->s); break;
         case N_IDENT: {
             int li = local_find(nd->s, nd->n);

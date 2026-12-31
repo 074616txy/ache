@@ -3040,8 +3040,30 @@ fn gen_expr(idx: int) {
         }
         return
     }
-    if kind == "string" || kind == "bool" {
+    if kind == "bool" {
         w(text)
+        return
+    }
+    if kind == "string" {
+        // A raw CR byte is legal in an Ache string but would
+        // break the C literal; emit it as the \r escape. The
+        // fast path keeps long literals out of the chr-by-chr
+        // rebuild below.
+        if index_of(text, "\r") < 0 {
+            w(text)
+            return
+        }
+        let mut out = ""
+        let mut i = 0
+        while i < len(text) {
+            if byte_at(text, i) == 13 {
+                out += "\\r"
+            } else {
+                out += chr(byte_at(text, i))
+            }
+            i += 1
+        }
+        w(out)
         return
     }
     if kind == "ident" {

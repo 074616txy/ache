@@ -1699,6 +1699,16 @@ if [ -w /dev/full ]; then
         [ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-full.err || { echo "FAIL stdout /dev/full: $args rc=$rc"; exit 1; }
     done
 fi
+# a raw CR byte inside a string is legal and keeps its value;
+# codegen escapes it so the C literal stays valid under -Werror
+printf 'fn main() { print(len("a\rb")) print("a\rb" == "a\\rb") print(match "x\ry" { "x\\ry" => 7, _ => 0 }) }\n' > /tmp/ache-rawcr.ache
+./seed/ache emit-c /tmp/ache-rawcr.ache > /tmp/ache-rawcr.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-rawcr /tmp/ache-rawcr.c
+[ "$(/tmp/ache-rawcr)" = "3
+1
+7" ] || { echo "FAIL raw CR string"; exit 1; }
+check_diff /tmp/ache-rawcr.ache
+emit_diff /tmp/ache-rawcr.ache
 # native backend: compiler/elf.ache encodes x86-64 itself (labels
 # with rel32 fixups), lays out an ELF64 executable around the code
 # (no cc/as/ld) and writes it with write_bytes. The demo program
