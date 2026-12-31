@@ -192,7 +192,12 @@ static int parse_primary(void) {
         expect_op("{");
         while (!is_op("}")) {
             int arm = new_node(N_ARM, 0, 0);
-            add_child(arm, parse_postfix()); /* pattern */
+            if (is_op("-")) { /* negative literal pattern */
+                Token *t = cur(); tp++;
+                int pat = new_node(N_UN, t->s, t->n);
+                add_child(pat, parse_postfix());
+                add_child(arm, pat);
+            } else add_child(arm, parse_postfix()); /* pattern */
             expect_op("=>");
             add_child(arm, parse_expr());
             add_child(node, arm);
@@ -1234,6 +1239,50 @@ static void check_mutable_place(int a0, const char *immut_msg,
     if (lookup_mutable(nodes[base].s, nodes[base].n) == 0)
         check_die(immut_msg, nodes[base].s, nodes[base].n);
 }
+/* Canonical key for a literal match pattern, so duplicates are
+   caught by value, not spelling: 01, 1_0 and 10 collide, as do
+   1.50 and 1.5, and -0 is 0. Floats compare as decimal text, so
+   two spellings that round to the same double but differ as
+   decimals are not caught. Caller frees. */
+static char *pattern_key(int pat) {
+    int neg = 0, lit = pat;
+    if (nodes[lit].kind == N_UN && nodes[lit].n == 1 && nodes[lit].s[0] == '-') {
+        neg = 1; lit = nodes[lit].child;
+    }
+    const char *s = nodes[lit].s;
+    size_t n = nodes[lit].n;
+    char *key = malloc(n + 8);
+    if (!key) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+    if (nodes[lit].kind != N_INT && nodes[lit].kind != N_FLOAT) {
+        snprintf(key, n + 8, "%d:%.*s", nodes[lit].kind, (int)n, s);
+        return key;
+    }
+    /* digits with underscores removed, split at the decimal point */
+    char *dig = malloc(n + 1);
+    if (!dig) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+    size_t dn = 0, dot = (size_t)-1;
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] == '_') continue;
+        if (s[i] == '.') dot = dn;
+        dig[dn++] = s[i];
+    }
+    dig[dn] = 0;
+    size_t ip_end = dot == (size_t)-1 ? dn : dot;
+    size_t ip = 0;
+    while (ip < ip_end && dig[ip] == '0') ip++;
+    size_t fp = dot == (size_t)-1 ? dn : dot + 1, fp_end = dn;
+    while (fp_end > fp && dig[fp_end - 1] == '0') fp_end--;
+    int zero = ip == ip_end && fp == fp_end;
+    if (nodes[lit].kind == N_INT)
+        snprintf(key, n + 8, "i:%s%.*s", neg && !zero ? "-" : "",
+                 zero ? 1 : (int)(ip_end - ip), zero ? "0" : dig + ip);
+    else
+        snprintf(key, n + 8, "f:%s%.*s.%.*s", neg && !zero ? "-" : "",
+                 (int)(ip_end - ip), dig + ip,
+                 (int)(fp_end - fp), dig + fp);
+    free(dig);
+    return key;
+}
 static int check_depth;
 static void check_expr(int idx) {
     if (++check_depth > 512) {
@@ -1365,13 +1414,14 @@ static void check_expr(int idx) {
                     int pt = infer(pat);
                     if (sty != TY_UNKNOWN && pt != sty)
                         check_die("match pattern type does not match subject in", "match", 5);
+                    char *key = pattern_key(pat);
                     for (int prev = nodes[nd->child].next; prev >= 0 && prev != arm; prev = nodes[prev].next) {
-                        int pp = nodes[prev].child;
-                        if (nodes[pp].kind == nodes[pat].kind &&
-                            nodes[pp].n == nodes[pat].n &&
-                            !strncmp(nodes[pp].s, nodes[pat].s, nodes[pat].n))
-                            check_die("duplicate match arm in", "match", 5);
+                        char *pk = pattern_key(nodes[prev].child);
+                        int dup = !strcmp(pk, key);
+                        free(pk);
+                        if (dup) { free(key); check_die("duplicate match arm in", "match", 5); }
                     }
+                    free(key);
                 }
                 check_expr(body);
                 int bt = infer(body);

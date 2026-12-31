@@ -307,7 +307,14 @@ fn parse_primary() -> int {
         expect_op("{")
         while !is_op("}") {
             let arm = new_node("arm", "")
-            add_child(arm, parse_postfix())
+            if is_op("-") {
+                tp += 1
+                let pat = new_node("un", "-")
+                add_child(pat, parse_postfix())
+                add_child(arm, pat)
+            } else {
+                add_child(arm, parse_postfix())
+            }
             expect_op("=>")
             add_child(arm, parse_expr())
             add_child(node, arm)
@@ -1577,6 +1584,66 @@ fn check_call(idx: int) {
     }
 }
 
+// Canonical key for a literal match pattern, so duplicates are
+// caught by value, not spelling: 01, 1_0 and 10 collide, as do
+// 1.50 and 1.5, and -0 is 0. Floats compare as decimal text, so
+// two spellings that round to the same double but differ as
+// decimals are not caught.
+fn pattern_key(pat: int) -> string {
+    let mut neg = false
+    let mut lit = pat
+    if nkind[lit] == "un" && ntext[lit] == "-" {
+        neg = true
+        lit = nchild[lit]
+    }
+    let text = ntext[lit]
+    if nkind[lit] != "int" && nkind[lit] != "float" {
+        return nkind[lit] + ":" + text
+    }
+    let mut dig = ""
+    let mut dot = -1
+    let mut i = 0
+    while i < len(text) {
+        let c = byte_at(text, i)
+        if c != 95 {
+            if c == 46 {
+                dot = len(dig)
+            }
+            dig = dig + chr(c)
+        }
+        i += 1
+    }
+    let mut ip_end = len(dig)
+    if dot >= 0 {
+        ip_end = dot
+    }
+    let mut ip = 0
+    while ip < ip_end && byte_at(dig, ip) == 48 {
+        ip += 1
+    }
+    let mut fp = len(dig)
+    if dot >= 0 {
+        fp = dot + 1
+    }
+    let mut fp_end = len(dig)
+    while fp_end > fp && byte_at(dig, fp_end - 1) == 48 {
+        fp_end -= 1
+    }
+    let zero = ip == ip_end && fp == fp_end
+    let mut sign = ""
+    if neg && !zero {
+        sign = "-"
+    }
+    if nkind[lit] == "int" {
+        if zero {
+            return "i:0"
+        }
+        return "i:" + sign + slice(dig, ip, ip_end)
+    }
+    return "f:" + sign + slice(dig, ip, ip_end) + "." +
+           slice(dig, fp, fp_end)
+}
+
 fn check_expr(idx: int) {
     check_depth += 1
     if check_depth > 512 {
@@ -1769,10 +1836,10 @@ fn check_expr_inner(idx: int) {
                     check_die("match pattern type does not match subject in",
                               "match")
                 }
+                let key = pattern_key(pat)
                 let mut prev = nnext[nchild[idx]]
                 while prev >= 0 && prev != arm {
-                    let pp = nchild[prev]
-                    if nkind[pp] == nkind[pat] && ntext[pp] == ntext[pat] {
+                    if pattern_key(nchild[prev]) == key {
                         check_die("duplicate match arm in", "match")
                     }
                     prev = nnext[prev]

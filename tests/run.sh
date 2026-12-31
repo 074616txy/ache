@@ -432,6 +432,29 @@ emit_diff /tmp/ache-assignidx.ache
 printf 'enum E { A, B } fn main() { let mut e = E.A print(e = E.B) }\n' > /tmp/ache-assignenum.ache
 if ./seed/ache check /tmp/ache-assignenum.ache 2>/dev/null; then echo "FAIL print enum assignment accepted"; exit 1; fi
 check_diff /tmp/ache-assignenum.ache
+# negative literal patterns work, and duplicate arms are caught by
+# value, not spelling: 01 is 1, 1_0 is 10, -0 is 0, 1.50 is 1.5
+printf 'fn main() { let x = 0 - 2 print(match x { -2 => "neg2", -1 => "neg1", 0 => "zero", _ => "other" }) let f = 0.0 - 1.5 print(match f { -1.5 => "negf", 1.5 => "posf", _ => "other" }) print(match 3 { 01 => "a", 2 => "b", _ => "c" }) }\n' > /tmp/ache-negpat.ache
+./seed/ache emit-c /tmp/ache-negpat.ache > /tmp/ache-negpat.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-negpat /tmp/ache-negpat.c
+[ "$(/tmp/ache-negpat)" = "neg2
+negf
+c" ] || { echo "FAIL negative match pattern"; exit 1; }
+./seed/ache parse /tmp/ache-negpat.ache > /tmp/ache-seed.ast
+/tmp/ache-parse /tmp/ache-negpat.ache > /tmp/ache-self.ast
+diff /tmp/ache-seed.ast /tmp/ache-self.ast
+check_diff /tmp/ache-negpat.ache
+emit_diff /tmp/ache-negpat.ache
+for dup in 'match 1 { 01 => "a", 1 => "b", _ => "c" }' \
+           'match 10 { 1_0 => "a", 10 => "b", _ => "c" }' \
+           'match 0 { -0 => "a", 0 => "b", _ => "c" }' \
+           'match 1.5 { 1.50 => "a", 1.5 => "b", _ => "c" }' \
+           'match 0 - 1 { -1 => "a", -01 => "b", _ => "c" }'; do
+    printf 'fn main() { print(%s) }\n' "$dup" > /tmp/ache-duppat.ache
+    if ./seed/ache check /tmp/ache-duppat.ache 2>/dev/null; then echo "FAIL duplicate pattern accepted: $dup"; exit 1; fi
+    check_diff /tmp/ache-duppat.ache
+    emit_diff /tmp/ache-duppat.ache
+done
 # deep nesting is a clean error in every recursive construct, never a
 # crash: call arguments, array literals, index, match, lambda,
 # assignment chains, else-if chains and blocks all count against the

@@ -343,7 +343,14 @@ fn parse_primary() -> int {
         expect_op("{")
         while !is_op("}") {
             let arm = new_node("arm", "")
-            add_child(arm, parse_postfix())
+            if is_op("-") {
+                tp += 1
+                let pat = new_node("un", "-")
+                add_child(pat, parse_postfix())
+                add_child(arm, pat)
+            } else {
+                add_child(arm, parse_postfix())
+            }
             expect_op("=>")
             add_child(arm, parse_expr())
             add_child(node, arm)
