@@ -652,6 +652,75 @@ fn emit_ret() {
     emit_u8(0xC3)
 }
 
+
+// ---- calling convention and frames ----
+//
+// System V AMD64, the subset the code generator will emit:
+// integer/pointer arguments in rdi, rsi, rdx, rcx, r8, r9, the
+// rest on the stack right-to-left; result in rax; rbx, rbp and
+// r12-r15 callee-saved, everything else caller-saved. A frame is
+// push rbp; mov rbp, rsp; sub rsp, frame_bytes(n_slots), where
+// slot i lives at [rbp - 8*(i+1)] and stack argument i (i >= 6)
+// at [rbp + 16 + 8*(i-6)] -- past the saved rbp and the return
+// address. frame_bytes rounds up to a multiple of 16: entry rsp
+// is 8 mod 16 (return address pushed), push rbp makes it 0, and
+// a 16-multiple frame keeps rsp 0 mod 16 at every call site,
+// which is the alignment the ABI requires before a call. A
+// caller pushing an odd number of stack arguments must push one
+// pad slot first to restore that alignment, and clean up both
+// with add rsp after the call.
+
+fn arg_reg(i: int) -> int {
+    if i == 0 { return rdi }
+    if i == 1 { return rsi }
+    if i == 2 { return rdx }
+    if i == 3 { return rcx }
+    if i == 4 { return r8 }
+    if i == 5 { return r9 }
+    return -1
+}
+
+fn frame_bytes(n_slots: int) -> int {
+    return ((n_slots * 8 + 15) / 16) * 16
+}
+
+fn slot_disp(i: int) -> int {
+    return -(i + 1) * 8
+}
+
+fn stack_arg_disp(i: int) -> int {
+    return 16 + (i - 6) * 8
+}
+
+fn emit_prologue(n_slots: int) {
+    emit_push(rbp)
+    emit_mov_rr(rbp, rsp)
+    let b = frame_bytes(n_slots)
+    if b > 0 {
+        emit_sub_rsp(b)
+    }
+}
+
+fn emit_epilogue() {
+    emit_leave()
+    emit_ret()
+}
+
+// Spill the first n register arguments (n <= 6) into slots
+// 0..n-1, the stack-machine shape: every parameter gets a home
+// slot so later calls cannot clobber it.
+fn emit_spill_args(n: int) {
+    let mut i = 0
+    while i < n && i < 6 {
+        emit_mov_store_rbp(slot_disp(i), arg_reg(i))
+        i += 1
+    }
+}
+
+fn emit_add_rsp(imm: int) {
+    emit_alu_imm32(0, rsp, imm)
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -660,6 +729,7 @@ fn build_code() {
     let print_fn = label_new()
     let quad = label_new()
     let global_slot = label_new()
+    let sum7_fn = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
     emit_lea_rip(rsi, msg)
@@ -751,9 +821,7 @@ fn build_code() {
     // generic [ptr + disp32] addressing: 111 through a computed
     // pointer, 222 through rsp (the SIB form), then byte 'A'
     // read back with movzx through a pointer
-    emit_push(rbp)
-    emit_mov_rr(rbp, rsp)
-    emit_sub_rsp(48)
+    emit_prologue(6)
     emit_mov_imm32(rax, 111)
     emit_mov_store_rbp(-8, rax)
     emit_lea_rbp(rcx, -16)
@@ -899,6 +967,32 @@ fn build_code() {
     emit_pop(rax)
     emit_pop(r13)
     emit_pop(r12)
+    // calling convention: sum7 takes six register arguments
+    // (10..60 through arg_reg) and a seventh on the stack (70).
+    // One stack argument is odd, so a pad slot goes down first
+    // to keep rsp 16-aligned at the call; both are cleaned up
+    // with add rsp. rbx and r12 hold sentinels across the call:
+    // sum7 uses both as scratch but must restore them
+    // (callee-saved), so they print back unchanged.
+    emit_mov_imm32(rbx, 1000)
+    emit_mov_imm32(r12, 2000)
+    let arg_vals = [10, 20, 30, 40, 50, 60]
+    let mut ai = 0
+    while ai < 6 {
+        emit_mov_imm32(arg_reg(ai), arg_vals[ai])
+        ai += 1
+    }
+    emit_push(rax)
+    emit_mov_imm32(rax, 70)
+    emit_push(rax)
+    emit_call(sum7_fn)
+    emit_add_rsp(16)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_rr(rdi, rbx)
+    emit_call(print_fn)
+    emit_mov_rr(rdi, r12)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -910,10 +1004,8 @@ fn build_code() {
     let base = label_new()
     let done = label_new()
     label_define(fib_fn)
-    emit_push(rbp)
-    emit_mov_rr(rbp, rsp)
-    emit_sub_rsp(16)
-    emit_mov_store_rbp(-8, rdi)
+    emit_prologue(2)
+    emit_spill_args(1)
     emit_mov_load_rbp(rax, -8)
     emit_mov_imm32(rcx, 2)
     emit_cmp_rr(rax, rcx)
@@ -933,8 +1025,32 @@ fn build_code() {
     label_define(base)
     emit_mov_load_rbp(rax, -8)
     label_define(done)
-    emit_leave()
-    emit_ret()
+    emit_epilogue()
+    // sum7(a,b,c,d,e,f,g): spill the six register arguments to
+    // slots, add them up in rbx, add the stack argument g from
+    // [rbp+16] through r12, return the total in rax. rbx and
+    // r12 are callee-saved, so they are pushed after the
+    // prologue (slot and stack-argument displacements are
+    // rbp-relative and unaffected) and popped before the
+    // epilogue.
+    label_define(sum7_fn)
+    emit_prologue(6)
+    emit_spill_args(6)
+    emit_push(rbx)
+    emit_push(r12)
+    emit_mov_load_rbp(rbx, slot_disp(0))
+    let mut si = 1
+    while si < 6 {
+        emit_mov_load_rbp(rcx, slot_disp(si))
+        emit_add_rr(rbx, rcx)
+        si += 1
+    }
+    emit_mov_load_rbp(r12, stack_arg_disp(6))
+    emit_mov_rr(rax, rbx)
+    emit_add_rr(rax, r12)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_epilogue()
     // print_int(n): decimal conversion into a stack buffer,
     // written backwards from the newline. The sign is a slot;
     // negating INT64_MIN wraps to the right unsigned magnitude,
@@ -943,9 +1059,7 @@ fn build_code() {
     let digits = label_new()
     let write_out = label_new()
     label_define(print_fn)
-    emit_push(rbp)
-    emit_mov_rr(rbp, rsp)
-    emit_sub_rsp(48)
+    emit_prologue(6)
     emit_mov_rr(rax, rdi)
     emit_mov_imm32(rcx, 0)
     emit_mov_store_rbp(-8, rcx)
@@ -978,8 +1092,7 @@ fn build_code() {
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
     emit_syscall()
-    emit_leave()
-    emit_ret()
+    emit_epilogue()
     label_define(msg)
     // "hello\n"
     emit_u8(104)

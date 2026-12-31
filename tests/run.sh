@@ -2012,7 +2012,10 @@ check_diff /tmp/ache-longarm.ache
 # imul by immediate, and indirect call/jmp through a
 # register, indexed lea, and a writable global slot in its
 # own RW page, stored and loaded rip-relative, and byte
-# stores through r12/r13/rsp pointers);
+# stores through r12/r13/rsp pointers, and a seven-argument
+# call through the frame/calling-convention layer: six register
+# arguments spilled to slots, one stack argument past a pad
+# slot, callee-saved rbx/r12 sentinels restored);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2062,6 +2065,9 @@ if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
 4242
 68
 69
-70" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+70
+280
+1000
+2000" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
 fi
 echo "ALL TESTS PASS"
