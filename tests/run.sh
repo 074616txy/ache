@@ -997,6 +997,12 @@ apple=7
 banana=2
 cherry=1
 0" ] || { echo "FAIL map_keys builtin"; exit 1; }
+# the map hash is seeded per process, so precomputed colliding keys
+# cannot force quadratic probing; observable behavior must not depend
+# on the seed, and ACHE_HASH_SEED pins it for reproducibility
+grep -q 'getentropy(&seed' /tmp/ache-mapkeys.c || { echo "FAIL map hash seed missing"; exit 1; }
+[ "$(ACHE_HASH_SEED=1 /tmp/ache-mapkeys)" = "$(ACHE_HASH_SEED=999999 /tmp/ache-mapkeys)" ] || { echo "FAIL map behavior depends on hash seed"; exit 1; }
+[ "$(/tmp/ache-mapkeys)" = "$(/tmp/ache-mapkeys)" ] || { echo "FAIL map behavior unstable across runs"; exit 1; }
 check_diff /tmp/ache-mapkeys.ache
 emit_diff /tmp/ache-mapkeys.ache
 printf 'fn main() { print(map_keys(1)) }\n' > /tmp/ache-mapkeysty.ache
