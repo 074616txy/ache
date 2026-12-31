@@ -23,7 +23,7 @@
 // class predicates, upper, lower, trim, index_of,
 // contains, last_index_of, count, repeat, trim_chars,
 // pad_left, pad_right, replace, the path helpers, the
-// stat probes and the filesystem mutations),
+// stat probes, the filesystem mutations and the clocks),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -3027,6 +3027,79 @@ fn emit_fs_op(kind: int) {
     }
 }
 
+// now_ms() / monotonic_ms(): the seed runtime's
+// clock_gettime pair, one emitter shared at emit time by
+// clock id (0 realtime, 1 monotonic; only realtime also
+// checks the lower bound, since monotonic seconds never
+// go negative). The timespec lives on the stack; the
+// result is sec * 1000 + nsec / 1000000, trapping with
+// the seed's messages when the clock fails or the
+// seconds would overflow the millisecond result. The
+// bounds are (INT64_MAX - 999) / 1000 and its realtime
+// mirror (INT64_MIN + 999) / 1000, truncated toward zero
+// as in C.
+fn emit_clock_ms(clock: int, trap_fail: int, trap_range: int) {
+    emit_sub_rsp(16)
+    emit_mov_imm32(rdi, clock)
+    emit_lea_mem(rsi, rsp, 0)
+    emit_mov_imm32(rax, 228)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(5, trap_fail)
+    emit_mov_load_mem(rax, rsp, 0)
+    emit_mov_imm(rcx, 9223372036854774)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(15, trap_range)
+    if clock == 0 {
+        emit_mov_imm(rcx, -9223372036854774)
+        emit_cmp_rr(rax, rcx)
+        emit_jcc(12, trap_range)
+    }
+    emit_mov_load_mem(rax, rsp, 8)
+    emit_xor_rr(rdx, rdx)
+    emit_mov_imm32(rcx, 1000000)
+    emit_div_rr(rcx)
+    emit_mov_rr(rcx, rax)
+    emit_mov_load_mem(rax, rsp, 0)
+    emit_imul_imm32(rax, rax, 1000)
+    emit_add_rr(rax, rcx)
+    emit_add_rsp(16)
+    emit_ret()
+}
+
+// sleep_ms(ms): the seed runtime's nanosleep loop. A
+// negative duration traps before anything else; the
+// request and remaining timespecs are the same stack
+// slot, so an EINTR retry sleeps exactly what is left,
+// and any other failure traps. Returns nothing.
+fn emit_sleep_ms(trap_neg: int, trap_fail: int) {
+    let loop_top = label_new()
+    let done = label_new()
+    emit_cmp_imm8(rdi, 0)
+    emit_jcc(12, trap_neg)
+    emit_sub_rsp(16)
+    emit_mov_rr(rax, rdi)
+    emit_cqo()
+    emit_mov_imm32(rcx, 1000)
+    emit_idiv_rr(rcx)
+    emit_mov_store_mem(rsp, 0, rax)
+    emit_imul_imm32(rdx, rdx, 1000000)
+    emit_mov_store_mem(rsp, 8, rdx)
+    label_define(loop_top)
+    emit_lea_mem(rdi, rsp, 0)
+    emit_mov_rr(rsi, rdi)
+    emit_mov_imm32(rax, 35)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(4, done)
+    emit_cmp_imm8(rax, -4)
+    emit_jcc(4, loop_top)
+    emit_jmp(trap_fail)
+    label_define(done)
+    emit_add_rsp(16)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -3144,6 +3217,21 @@ fn build_code() {
     let str_demo_file = label_new()
     let str_demo_moved = label_new()
     let str_missing_child = label_new()
+    let now_ms_fn = label_new()
+    let monotonic_ms_fn = label_new()
+    let sleep_ms_fn = label_new()
+    let trap_now_fail = label_new()
+    let trap_now_range = label_new()
+    let trap_mono_fail = label_new()
+    let trap_mono_range = label_new()
+    let trap_sleep_neg = label_new()
+    let trap_sleep_fail = label_new()
+    let msg_now_fail = label_new()
+    let msg_now_range = label_new()
+    let msg_mono_fail = label_new()
+    let msg_mono_range = label_new()
+    let msg_sleep_neg = label_new()
+    let msg_sleep_fail = label_new()
     let str_y = label_new()
     let str_z = label_new()
     let str_q = label_new()
@@ -4677,6 +4765,29 @@ fn build_code() {
     emit_call(rename_file_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_fn)
+    // clocks: both readings are positive, and a short
+    // sleep moves the monotonic clock forward
+    emit_call(now_ms_fn)
+    emit_cmp_imm8(rax, 0)
+    emit_mov_imm32(rdi, 0)
+    emit_setcc(15, rdi)
+    emit_call(print_fn)
+    emit_call(monotonic_ms_fn)
+    emit_cmp_imm8(rax, 0)
+    emit_mov_imm32(rdi, 0)
+    emit_setcc(15, rdi)
+    emit_call(print_fn)
+    emit_call(monotonic_ms_fn)
+    emit_push(rax)
+    emit_mov_imm32(rdi, 3) // sleep demo
+    emit_call(sleep_ms_fn)
+    emit_call(monotonic_ms_fn)
+    emit_pop(rcx)
+    emit_sub_rr(rax, rcx)
+    emit_cmp_imm8(rax, 1)
+    emit_mov_imm32(rdi, 0)
+    emit_setcc(13, rdi)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -4905,6 +5016,24 @@ fn build_code() {
     emit_fs_op(2)
     label_define(make_executable_fn)
     emit_fs_op(3)
+    label_define(now_ms_fn)
+    emit_clock_ms(0, trap_now_fail, trap_now_range)
+    label_define(trap_now_fail)
+    emit_trap_stub(msg_now_fail, 21, write_fn)
+    label_define(trap_now_range)
+    emit_trap_stub(msg_now_range, 21, write_fn)
+    label_define(monotonic_ms_fn)
+    emit_clock_ms(1, trap_mono_fail, trap_mono_range)
+    label_define(trap_mono_fail)
+    emit_trap_stub(msg_mono_fail, 27, write_fn)
+    label_define(trap_mono_range)
+    emit_trap_stub(msg_mono_range, 27, write_fn)
+    label_define(sleep_ms_fn)
+    emit_sleep_ms(trap_sleep_neg, trap_sleep_fail)
+    label_define(trap_sleep_neg)
+    emit_trap_stub(msg_sleep_neg, 28, write_fn)
+    label_define(trap_sleep_fail)
+    emit_trap_stub(msg_sleep_fail, 23, write_fn)
     label_define(msg)
     // "hello\n"
     emit_u8(104)
@@ -5062,6 +5191,18 @@ fn build_code() {
     label_define(str_missing_child)
     emit_bytes("/ache-no-such-path/x")
     emit_u8(0)
+    label_define(msg_now_fail)
+    emit_bytes("now_ms: clock failed\n")
+    label_define(msg_now_range)
+    emit_bytes("now_ms: out of range\n")
+    label_define(msg_mono_fail)
+    emit_bytes("monotonic_ms: clock failed\n")
+    label_define(msg_mono_range)
+    emit_bytes("monotonic_ms: out of range\n")
+    label_define(msg_sleep_neg)
+    emit_bytes("sleep_ms: negative duration\n")
+    label_define(msg_sleep_fail)
+    emit_bytes("sleep_ms: sleep failed\n")
     label_define(msg_repeat_large)
     emit_bytes("repeat: result too large\n")
     label_define(msg_parse_invalid)

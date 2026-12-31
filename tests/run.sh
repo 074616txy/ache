@@ -2188,7 +2188,9 @@ check_diff /tmp/ache-longarm.ache
 # filesystem mutations: mkdir once then again, the
 # directory refusing remove/rename but taking
 # make_executable, missing parent/source false, and a
-# created file renaming and removing once each);
+# created file renaming and removing once each, clocks:
+# both readings positive and a short sleep moving the
+# monotonic clock forward);
 # output is deterministic once the demo directory the
 # program leaves behind is removed before the run.
 # Executing the result needs Linux x86_64; building it does not.
@@ -2205,7 +2207,7 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf-dup /tmp/ache-elf-dup.c
 rm -f /tmp/ache-dup-out
 if /tmp/ache-elf-dup /tmp/ache-dup-out 2>/dev/null; then echo "FAIL duplicate label accepted"; exit 1; fi
 [ ! -e /tmp/ache-dup-out ] || { echo "FAIL duplicate label wrote output"; exit 1; }
-[ "$(wc -c < /tmp/ache-hello)" -eq 16392 ] || { echo "FAIL elf size"; exit 1; }
+[ "$(wc -c < /tmp/ache-hello)" -eq 20488 ] || { echo "FAIL elf size"; exit 1; }
 if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
     rmdir /tmp/ache-native-demo-dir 2>/dev/null || true
     rm -f /tmp/ache-native-demo-file /tmp/ache-native-demo-moved
@@ -2479,15 +2481,18 @@ b
 1
 1
 0
-0" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+0
+1
+1
+1" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     # trap runtime: sed variants that divide by zero, overflow
     # INT64_MIN / -1, shift by 64, allocate a negative size and
     # read one byte past a string, slice past its end,
     # chr the terminator, parse a spoiled number, parse
     # one past INT64_MIN, repeat past a shrunk size
     # limit, pad with an empty pad, pad past the width
-    # limit and replace past a shrunk size limit
-    # must print the seed
+    # limit, replace past a shrunk size limit and sleep
+    # for a negative duration must print the seed
     # runtime's message to stderr and exit 1, not fault
     sed 's/emit_mov_imm32(rsi, 7) \/\/ checked divisor/emit_mov_imm32(rsi, 0) \/\/ checked divisor/' compiler/elf.ache > /tmp/ache-elf-trap0.ache
     sed 's/emit_call(mod_fn) \/\/ checked mod edge/emit_call(div_fn) \/\/ checked mod edge/' compiler/elf.ache > /tmp/ache-elf-trap1.ache
@@ -2502,7 +2507,8 @@ b
     sed 's/emit_lea_rip(rdx, str_r) \/\/ pad_left pad/emit_lea_rip(rdx, str_empty) \/\/ pad_left pad/' compiler/elf.ache > /tmp/ache-elf-trap10.ache
     sed 's/emit_mov_imm32(rsi, 7) \/\/ pad_left width/emit_mov_imm(rsi, 4611686018427387904) \/\/ pad_left width/' compiler/elf.ache > /tmp/ache-elf-trap11.ache
     sed 's/emit_mov_imm64(rax, 0xFFFFFFFF, 0xFFFFFFFF) \/\/ replace bound/emit_mov_imm64(rax, 5, 0) \/\/ replace bound/' compiler/elf.ache > /tmp/ache-elf-trap12.ache
-    for spec in "trap0 division by zero" "trap1 division overflow" "trap2 shift count out of range" "trap3 out of memory" "trap4 byte index out of bounds" "trap5 slice out of bounds" "trap6 chr out of range" "trap7 parse_int: invalid integer" "trap8 parse_int: integer out of range" "trap9 repeat: result too large" "trap10 pad_left: empty pad" "trap11 pad_left: result too large" "trap12 replace: result too large"; do
+    sed 's/emit_mov_imm32(rdi, 3) \/\/ sleep demo/emit_mov_imm(rdi, -1) \/\/ sleep demo/' compiler/elf.ache > /tmp/ache-elf-trap13.ache
+    for spec in "trap0 division by zero" "trap1 division overflow" "trap2 shift count out of range" "trap3 out of memory" "trap4 byte index out of bounds" "trap5 slice out of bounds" "trap6 chr out of range" "trap7 parse_int: invalid integer" "trap8 parse_int: integer out of range" "trap9 repeat: result too large" "trap10 pad_left: empty pad" "trap11 pad_left: result too large" "trap12 replace: result too large" "trap13 sleep_ms: negative duration"; do
         set -- $spec; name=$1; shift; want="$*"
         ./seed/ache emit-c /tmp/ache-elf-$name.ache > /tmp/ache-elf-$name.c
         cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf-$name /tmp/ache-elf-$name.c
