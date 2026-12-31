@@ -2125,7 +2125,9 @@ check_diff /tmp/ache-longarm.ache
 # from/growing/deleting/empty/whole-string/KMP-fallback/
 # mid-string, path_join seam/absolute/empty-a/
 # trailing-slashes/root/empty-b/both-empty, path_dir/
-# path_base trailing-slash/bare/root/doubled/empty);
+# path_base trailing-slash/bare/root/doubled/empty,
+# path_ext/path_stem dot-kept/leading-dots/dir-dot/
+# trailing-dot/root/empty);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2370,7 +2372,23 @@ b
 0
 0
 ache
-a" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+a
+.gz
+b.tar
+0
+.gitignore
+.txt
+.hidden
+.
+b
+0
+c
+0
+..
+0
+b
+0
+0" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     # trap runtime: sed variants that divide by zero, overflow
     # INT64_MIN / -1, shift by 64, allocate a negative size and
     # read one byte past a string, slice past its end,
