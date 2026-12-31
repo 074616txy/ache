@@ -1384,6 +1384,43 @@ last-no-newline
 0" ] || { echo "FAIL read_line EOF"; exit 1; }
 rc=0; printf 'a\0b\n' | /tmp/ache-stdin > /dev/null 2>&1 || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL read_line NUL rc=$rc"; exit 1; }
+# /dev/stdin, /dev/stdout, /dev/stderr name the standard streams:
+# read_file("/dev/stdin") continues where read_line stopped instead
+# of skipping its buffer, and write_file("/dev/stdout") interleaves
+# with print instead of overwriting it when redirected. The wrong
+# direction is refused: writing /dev/stdin must not truncate the
+# input file, reading /dev/stdout is an IO error.
+printf 'fn main() { let a = read_line() print(a) let rest = read_file("/dev/stdin") print(len(rest)) print(rest) }\n' > /tmp/ache-alias-in.ache
+./seed/ache emit-c /tmp/ache-alias-in.ache > /tmp/ache-alias-in.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-alias-in /tmp/ache-alias-in.c
+[ "$(printf 'line1\nrest-here\n' | /tmp/ache-alias-in)" = "line1
+
+10
+rest-here" ] || { echo "FAIL read_file /dev/stdin after read_line"; exit 1; }
+printf 'fn main() { print("first") print(write_file("/dev/stdout", "second\\n")) print(append_file("/dev/stderr", "to-err\\n")) print(write_bytes("/dev/stdout", [116, 104, 105, 114, 100, 10])) print("fourth") }\n' > /tmp/ache-alias-out.ache
+./seed/ache emit-c /tmp/ache-alias-out.ache > /tmp/ache-alias-out.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-alias-out /tmp/ache-alias-out.c
+/tmp/ache-alias-out > /tmp/ache-alias-out.txt 2> /tmp/ache-alias-err.txt
+[ "$(cat /tmp/ache-alias-out.txt)" = "first
+second
+1
+1
+third
+1
+fourth" ] || { echo "FAIL write_file /dev/stdout interleave"; cat /tmp/ache-alias-out.txt; exit 1; }
+[ "$(cat /tmp/ache-alias-err.txt)" = "to-err" ] || { echo "FAIL append_file /dev/stderr"; exit 1; }
+printf 'keep-me\n' > /tmp/ache-alias-keep.txt
+printf 'fn main() { print(write_file("/dev/stdin", "boom")) print(append_file("/dev/stdin", "boom")) print(write_bytes("/dev/stdin", [66])) }\n' > /tmp/ache-alias-wrong.ache
+./seed/ache emit-c /tmp/ache-alias-wrong.ache > /tmp/ache-alias-wrong.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-alias-wrong /tmp/ache-alias-wrong.c
+[ "$(/tmp/ache-alias-wrong < /tmp/ache-alias-keep.txt)" = "0
+0
+0" ] || { echo "FAIL write /dev/stdin refused"; exit 1; }
+[ "$(cat /tmp/ache-alias-keep.txt)" = "keep-me" ] || { echo "FAIL write /dev/stdin truncated input"; exit 1; }
+printf 'fn main() { print(read_file("/dev/stdout")) }\n' > /tmp/ache-alias-rdout.ache
+./seed/ache emit-c /tmp/ache-alias-rdout.ache > /tmp/ache-alias-rdout.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-alias-rdout /tmp/ache-alias-rdout.c
+expect_fail 2 "read_file /dev/stdout" /tmp/ache-alias-rdout > /tmp/ache-alias-rdout.txt 2>/dev/null
 # On a terminal, Ctrl-D ends one read_line; it must not poison later
 # reads (EOF flag cleared). Needs a pty, so drive it with python3
 # when available: lengths must come out 4, 0, 4.
