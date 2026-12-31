@@ -120,10 +120,15 @@ fn lex_all(src: string) {
             let mut closed = false
             while i < n && !closed {
                 if byte_at(src, i) == 92 {
-                    i += 1
-                    col += 1
-                }
-                if i < n {
+                    // escape: the next byte is part of the string,
+                    // even when it is a quote
+                    if i + 1 < n {
+                        i += 2
+                        col += 2
+                    } else {
+                        i = n
+                    }
+                } else {
                     if byte_at(src, i) == 34 {
                         closed = true
                     }

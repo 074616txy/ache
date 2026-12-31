@@ -58,6 +58,10 @@ for f in examples/*.ache compiler/*.ache; do
     diff /tmp/ache-seed.ast /tmp/ache-self.ast
 done
 if /tmp/ache-parse /tmp/ache-bad3.ache 2>/dev/null; then echo "FAIL ache parser accepted bad syntax"; exit 1; fi
+printf 'fn main() { print("a\\"b\\\\c") }\n' > /tmp/ache-esc.ache
+./seed/ache parse /tmp/ache-esc.ache > /tmp/ache-seed.ast
+/tmp/ache-parse /tmp/ache-esc.ache > /tmp/ache-self.ast
+diff /tmp/ache-seed.ast /tmp/ache-self.ast
 # check command: accepts runnable programs, rejects name errors
 for f in examples/arrays.ache examples/enums.ache examples/fib.ache \
          examples/globals.ache examples/io.ache examples/maps.ache \
