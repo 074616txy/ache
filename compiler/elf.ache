@@ -17,7 +17,7 @@
 // indexed lea, a writable global slot in its own RW page, and
 // a mmap bump arena with an out-of-memory trap, and a
 // write_all loop the trap stubs share, and byte-loop
-// memcpy/memset/memcmp, strlen and arena strcat),
+// memcpy/memset/memcmp, strlen, arena strcat and strcmp),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -1123,6 +1123,33 @@ fn emit_strcat(strlen_fn: int, alloc_fn: int, memcpy_fn: int) {
     emit_ret()
 }
 
+// strcmp(a, b): difference of the first differing unsigned
+// bytes, zero when both strings end together. A prefix sorts
+// before its extension because the terminator (0) differs from
+// the next byte. Only caller-saved registers are touched; this
+// is the primitive string equality and ordering will call.
+fn emit_strcmp() {
+    let loop_top = label_new()
+    let diff = label_new()
+    let done = label_new()
+    label_define(loop_top)
+    emit_movzx_byte_mem(rax, rdi, 0)
+    emit_movzx_byte_mem(rcx, rsi, 0)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(5, diff)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, done)
+    emit_inc_rr(rdi)
+    emit_inc_rr(rsi)
+    emit_jmp(loop_top)
+    label_define(diff)
+    emit_sub_rr(rax, rcx)
+    emit_ret()
+    label_define(done)
+    emit_xor_rr(rax, rax)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -1157,6 +1184,8 @@ fn build_code() {
     let strcat_fn = label_new()
     let str_c = label_new()
     let str_empty = label_new()
+    let strcmp_fn = label_new()
+    let str_d = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
     emit_lea_rip(rsi, msg)
@@ -1653,6 +1682,39 @@ fn build_code() {
     emit_call(print_fn)
     emit_movzx_byte_mem(rdi, rbx, 0)
     emit_call(print_fn)
+    // strcmp: equal, less, greater, prefix both ways (the
+    // terminator against 'e' = 101), and empty against a word
+    // (0 against 'a' = 97)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_a)
+    emit_call(strcmp_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_b)
+    emit_call(strcmp_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_b)
+    emit_lea_rip(rsi, str_a)
+    emit_call(strcmp_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_d)
+    emit_lea_rip(rsi, str_a)
+    emit_call(strcmp_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_d)
+    emit_call(strcmp_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_empty)
+    emit_lea_rip(rsi, str_a)
+    emit_call(strcmp_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -1785,6 +1847,8 @@ fn build_code() {
     emit_strlen()
     label_define(strcat_fn)
     emit_strcat(strlen_fn, alloc_fn, memcpy_fn)
+    label_define(strcmp_fn)
+    emit_strcmp()
     label_define(msg)
     // "hello\n"
     emit_u8(104)
@@ -1815,6 +1879,9 @@ fn build_code() {
     emit_bytes(" native")
     emit_u8(0)
     label_define(str_empty)
+    emit_u8(0)
+    label_define(str_d)
+    emit_bytes("ach")
     emit_u8(0)
     // Writable data starts on the next page boundary after the
     // code: pad with zeros (unmapped file bytes between the
