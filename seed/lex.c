@@ -60,7 +60,7 @@ int main(int argc, char **argv) {
     }
     fclose(f); buf[sz] = 0; src = buf; len = sz;
     if (memchr(buf, 0, sz)) {
-        fprintf(stderr, "error: source contains a NUL byte\n");
+        fprintf(stderr, "error: NUL byte in source\n");
         return 1;
     }
 
