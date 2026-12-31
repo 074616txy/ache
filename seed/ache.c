@@ -4537,7 +4537,7 @@ static uint64_t rvarint(Reader *r) {
     }
 }
 static StrEnt *loaded_strs; static int nloaded_strs, nseen_strs;
-static int read_ast_depth(Reader *r, int depth) {
+static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
     if (depth > ACHE_MODULE_MAX_AST_DEPTH) { fprintf(stderr, "corrupt .acheb: nesting too deep\n"); exit(1); }
     if (r->at >= r->len) { fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1); }
     int kind = r->p[r->at++];
@@ -4665,7 +4665,12 @@ static int read_ast_depth(Reader *r, int depth) {
        underscores) and/or an exponent, and a string is the raw
        quoted token with only the lexer's escapes and no raw
        newline. An int reading "abc", a float reading "1", or a
-       string without quotes is not pack output. */
+       string without quotes is not pack output. The value must
+       also fit the range the checker enforces before pack runs:
+       an int magnitude up to int_lim (INT64_MAX, or 2^63 for the
+       direct child of a unary minus, where it spells INT64_MIN),
+       and a float that neither overflows to inf nor underflows
+       a nonzero literal to zero. */
     if (kind == N_INT || kind == N_FLOAT || kind == N_STRING) {
         int ok = 0;
         if (kind == N_STRING) {
@@ -4721,6 +4726,36 @@ static int read_ast_depth(Reader *r, int depth) {
             ok = ok && i == n &&
                  (kind == N_INT ? !frac && !expo : frac || expo);
         }
+        if (ok && kind == N_INT) {
+            int hex = n > 2 && text[0] == '0' &&
+                      (text[1] == 'x' || text[1] == 'X');
+            uint64_t base = hex ? 16 : 10, v = 0;
+            for (size_t i = hex ? 2 : 0; ok && i < n; i++) {
+                if (text[i] == '_') continue;
+                int d = !hex ? text[i] - '0' :
+                        text[i] >= 'a' ? text[i] - 'a' + 10 :
+                        text[i] >= 'A' ? text[i] - 'A' + 10 :
+                        text[i] - '0';
+                ok = v < int_lim / base ||
+                     (v == int_lim / base &&
+                      (uint64_t)d <= int_lim % base);
+                v = v * base + (uint64_t)d;
+            }
+        }
+        if (ok && kind == N_FLOAT) {
+            char *buf = aalloc(n + 1);
+            size_t m = 0;
+            int nonzero = 0, in_exp = 0;
+            for (size_t i = 0; i < n; i++) {
+                if (text[i] == 'e' || text[i] == 'E') in_exp = 1;
+                if (!in_exp && text[i] >= '1' && text[i] <= '9')
+                    nonzero = 1;
+                if (text[i] != '_') buf[m++] = text[i];
+            }
+            buf[m] = 0;
+            double v = strtod(buf, NULL);
+            ok = v - v == 0 && (v != 0 || !nonzero);
+        }
         if (!ok) {
             fprintf(stderr, "corrupt .acheb: bad node text (%s)\n",
                     node_names[kind]);
@@ -4732,7 +4767,12 @@ static int read_ast_depth(Reader *r, int depth) {
     nodes[node].line = (int)line;
     nodes[node].col = (int)col;
     uint64_t kids = rvarint(r);
-    for (uint64_t i = 0; i < kids; i++) add_child(node, read_ast_depth(r, depth + 1));
+    /* Only a unary minus hands its child the wider int limit,
+       exactly as the checker grants it. */
+    uint64_t child_lim = kind == N_UN && n == 1 && text[0] == '-'
+        ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX;
+    for (uint64_t i = 0; i < kids; i++)
+        add_child(node, read_ast_depth(r, depth + 1, child_lim));
     /* Child count and child kinds are fixed by the grammar too:
        a bin with no operands, a fn with no body block, a leaf
        carrying a child, or a block at program level is not a
@@ -4996,7 +5036,7 @@ static int load_module(const char *path, int dump_ast) {
     {
         Reader r = {buf + secs[1].off, (size_t)secs[1].len, 0};
         nseen_strs = 0;
-        root = read_ast_depth(&r, 0);
+        root = read_ast_depth(&r, 0, (uint64_t)INT64_MAX);
         if (r.at != r.len) {
             fprintf(stderr, "corrupt .acheb: AST section has trailing bytes\n");
             return 1;
