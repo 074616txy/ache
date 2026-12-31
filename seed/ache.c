@@ -693,6 +693,8 @@ static int infer(int idx) {
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)) return TY_BOOL;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) return TY_STR;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) return TY_BOOL;
+                if (nodes[f].n==9 && !strncmp(nodes[f].s,"ends_with",9)) return TY_BOOL;
+                if (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) return TY_STR;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"parse_int",9)) return TY_INT;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"parse_float",11)) return TY_FLOAT;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"str_float",9)) return TY_STR;
@@ -1010,6 +1012,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"str_float",9)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)) ||
+                        (nodes[f].n==9 && !strncmp(nodes[f].s,"ends_with",9)) ||
+                        (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"map_keys",8)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"fields",6)) ||
@@ -1875,6 +1879,8 @@ static void check_expr(int idx) {
                     {"parse_int",1,{TY_STR,0,0}}, {"parse_float",1,{TY_STR,0,0}},
                     {"str_float",1,{TY_FLOAT,0,0}},
                     {"starts_with",2,{TY_STR,TY_STR,0}}, {"contains",2,{TY_STR,TY_STR,0}},
+                    {"ends_with",2,{TY_STR,TY_STR,0}},
+                    {"replace",3,{TY_STR,TY_STR,TY_STR}},
                     {"trim",1,{TY_STR,0,0}}, {"fields",1,{TY_STR,0,0}},
                     {"env_get",1,{TY_STR,0,0}}, {"env_has",1,{TY_STR,0,0}},
                     {"append_file",2,{TY_STR,TY_STR,0}},
@@ -2014,7 +2020,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "print","len","push","read_file","write_file","arg","arg_count",
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
-        "starts_with","contains","trim","map_keys","parse_float","str_float","fields",
+        "starts_with","contains","ends_with","replace","trim","map_keys","parse_float","str_float","fields",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable",0
     };
@@ -2598,6 +2604,28 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) bool ache_starts_with(const char* s, const char* p) { return !strncmp(s, p, strlen(p)); }\n"
            "static __attribute__((unused)) bool ache_contains(const char* s, const char* p) { return strstr(s, p) != 0; }\n"
+           "static __attribute__((unused)) bool ache_ends_with(const char* s, const char* p) {\n"
+           "  size_t n = strlen(s), m = strlen(p);\n"
+           "  return m <= n && !memcmp(s + n - m, p, m);\n"
+           "}\n"
+           /* replace is non-overlapping, left to right; an empty needle
+              is a no-op (like split), not Python-style insertion. */
+           "static __attribute__((unused)) const char* ache_replace(const char* s, const char* from, const char* to) {\n"
+           "  size_t fl = strlen(from);\n"
+           "  if (!fl) return s;\n"
+           "  size_t tl = strlen(to), sl = strlen(s), count = 0;\n"
+           "  for (const char* p = s; (p = strstr(p, from)) != 0; p += fl) count++;\n"
+           "  if (tl > fl && count > (SIZE_MAX - sl - 1) / (tl - fl)) { fprintf(stderr, \"replace: result too large\\n\"); exit(1); }\n"
+           "  char* r = malloc(sl - count * fl + count * tl + 1);\n"
+           "  char* o = r; const char* p = s; const char* hit;\n"
+           "  while ((hit = strstr(p, from)) != 0) {\n"
+           "    memcpy(o, p, hit - p); o += hit - p;\n"
+           "    memcpy(o, to, tl); o += tl;\n"
+           "    p = hit + fl;\n"
+           "  }\n"
+           "  strcpy(o, p);\n"
+           "  return r;\n"
+           "}\n"
            "static __attribute__((unused)) const char* ache_trim(const char* s) {\n"
            "  while (*s == ' ' || *s == '\\t' || *s == '\\n' || *s == '\\r') s++;\n"
            "  size_t n = strlen(s);\n"

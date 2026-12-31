@@ -945,7 +945,7 @@ fn builtin_ret(name: string) -> int {
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
        name == "chr" || name == "str" || name == "join" ||
-       name == "trim" || name == "str_float" || name == "env_get" ||
+       name == "trim" || name == "replace" || name == "str_float" || name == "env_get" ||
        name == "read_line" || name == "read_stdin" {
         return 3
     }
@@ -953,7 +953,7 @@ fn builtin_ret(name: string) -> int {
         return 1
     }
     if name == "write_file" || name == "map_has" || name == "contains" ||
-       name == "starts_with" || name == "env_has" ||
+       name == "starts_with" || name == "ends_with" || name == "env_has" ||
        name == "append_file" || name == "write_bytes" ||
        name == "make_executable" {
         return 2
@@ -1203,7 +1203,8 @@ fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains", "trim",
+                 "chr", "str", "parse_int", "starts_with", "contains", "ends_with",
+                 "replace", "trim",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
                  "write_bytes", "make_executable"]
@@ -1422,10 +1423,10 @@ fn builtin_arity(name: string) -> int {
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "join" || name == "split" ||
-       name == "starts_with" || name == "contains" {
+       name == "starts_with" || name == "contains" || name == "ends_with" {
         return 2
     }
-    if name == "slice" || name == "map_set" {
+    if name == "slice" || name == "map_set" || name == "replace" {
         return 3
     }
     if name == "arg_count" || name == "map_new" ||
@@ -1455,7 +1456,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         return 8
     }
     if name == "write_file" || name == "append_file" || name == "split" || name == "starts_with" ||
-       name == "contains" {
+       name == "contains" || name == "ends_with" || name == "replace" {
         return 3
     }
     if name == "byte_at" || name == "slice" {
@@ -3194,7 +3195,7 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "join" || name == "split" || name == "chr" ||
            name == "str" || name == "parse_int" ||
            name == "starts_with" || name == "contains" ||
-           name == "trim" || name == "map_keys" ||
+           name == "ends_with" || name == "replace" || name == "trim" || name == "map_keys" ||
            name == "parse_float" || name == "str_float" || name == "fields" ||
            name == "env_get" || name == "env_has" || name == "append_file" ||
            name == "sort" || name == "read_line" || name == "read_stdin" ||
@@ -4063,6 +4064,26 @@ fn emit_prelude() {
     w("}\n")
     w("static __attribute__((unused)) bool ache_starts_with(const char* s, const char* p) { return !strncmp(s, p, strlen(p)); }\n")
     w("static __attribute__((unused)) bool ache_contains(const char* s, const char* p) { return strstr(s, p) != 0; }\n")
+    w("static __attribute__((unused)) bool ache_ends_with(const char* s, const char* p) {\n")
+    w("  size_t n = strlen(s), m = strlen(p);\n")
+    w("  return m <= n && !memcmp(s + n - m, p, m);\n")
+    w("}\n")
+    w("static __attribute__((unused)) const char* ache_replace(const char* s, const char* from, const char* to) {\n")
+    w("  size_t fl = strlen(from);\n")
+    w("  if (!fl) return s;\n")
+    w("  size_t tl = strlen(to), sl = strlen(s), count = 0;\n")
+    w("  for (const char* p = s; (p = strstr(p, from)) != 0; p += fl) count++;\n")
+    w("  if (tl > fl && count > (SIZE_MAX - sl - 1) / (tl - fl)) { fprintf(stderr, \"replace: result too large\\n\"); exit(1); }\n")
+    w("  char* r = malloc(sl - count * fl + count * tl + 1);\n")
+    w("  char* o = r; const char* p = s; const char* hit;\n")
+    w("  while ((hit = strstr(p, from)) != 0) {\n")
+    w("    memcpy(o, p, hit - p); o += hit - p;\n")
+    w("    memcpy(o, to, tl); o += tl;\n")
+    w("    p = hit + fl;\n")
+    w("  }\n")
+    w("  strcpy(o, p);\n")
+    w("  return r;\n")
+    w("}\n")
     w("static __attribute__((unused)) const char* ache_trim(const char* s) {\n")
     w("  while (*s == ' ' || *s == '\\t' || *s == '\\n' || *s == '\\r') s++;\n")
     w("  size_t n = strlen(s);\n")

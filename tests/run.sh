@@ -1007,4 +1007,38 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-globalshadow /tmp/ache-globalshadow.c
 100" ] || { echo "FAIL global shadowing"; exit 1; }
 check_diff /tmp/ache-globalshadow.ache
 emit_diff /tmp/ache-globalshadow.ache
+# ends_with completes the string predicate trio; an empty suffix
+# matches, a longer suffix does not, comparison is case-sensitive.
+# replace is non-overlapping left to right; an empty needle is a
+# no-op, deleting and growing replacements both work
+printf 'fn main() { print(ends_with("hello.ache", ".ache")) print(ends_with("hello", "")) print(ends_with("hi", "hello")) print(ends_with("hello", "hello")) print(ends_with("", "")) print(ends_with("Hello", "hello")) print(replace("aaa", "aa", "b")) print(replace("abc", "", "x")) print(replace("abc", "z", "x")) print(replace("a-b-c", "-", "")) print(replace("aaa", "a", "bb")) print(len(replace("hello world", "o", "0"))) print(replace("abab", "ab", "ba")) }\n' > /tmp/ache-strpred.ache
+./seed/ache emit-c /tmp/ache-strpred.ache > /tmp/ache-strpred.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-strpred /tmp/ache-strpred.c
+[ "$(/tmp/ache-strpred)" = "1
+1
+0
+1
+1
+0
+ba
+abc
+abc
+abc
+bbbbbb
+11
+baba" ] || { echo "FAIL ends_with/replace"; exit 1; }
+check_diff /tmp/ache-strpred.ache
+emit_diff /tmp/ache-strpred.ache
+reject "ends_with arity" 'fn main() { print(ends_with("a")) }'
+check_diff /tmp/ache-reject.ache
+reject "ends_with int arg" 'fn main() { print(ends_with("a", 1)) }'
+check_diff /tmp/ache-reject.ache
+reject "ends_with redefinition" 'fn ends_with(a: string, b: string) -> bool { return true } fn main() { }'
+check_diff /tmp/ache-reject.ache
+reject "replace arity" 'fn main() { print(replace("a", "b")) }'
+check_diff /tmp/ache-reject.ache
+reject "replace int arg" 'fn main() { print(replace("a", "b", 1)) }'
+check_diff /tmp/ache-reject.ache
+reject "replace redefinition" 'fn replace(a: string, b: string, c: string) -> string { return a } fn main() { }'
+check_diff /tmp/ache-reject.ache
 echo "ALL TESTS PASS"
