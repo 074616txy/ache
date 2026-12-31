@@ -600,6 +600,8 @@ static int infer(int idx) {
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) return TY_STR;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"parse_int",9)) return TY_INT;
+                if (nodes[f].n==11 && !strncmp(nodes[f].s,"parse_float",11)) return TY_FLOAT;
+                if (nodes[f].n==9 && !strncmp(nodes[f].s,"str_float",9)) return TY_STR;
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"chr",3)) return TY_STR;
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"str",3)) return TY_STR;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"split",5)) return TY_ARR_STR;
@@ -899,6 +901,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==3 && !strncmp(nodes[f].s,"chr",3)) ||
                         (nodes[f].n==3 && !strncmp(nodes[f].s,"str",3)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"parse_int",9)) ||
+                        (nodes[f].n==11 && !strncmp(nodes[f].s,"parse_float",11)) ||
+                        (nodes[f].n==9 && !strncmp(nodes[f].s,"str_float",9)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) ||
@@ -1717,7 +1721,8 @@ static void check_expr(int idx) {
                     {"map_set",3,{TY_MAP,TY_STR,TY_INT}},
                     {"join",2,{TY_ARR_STR,TY_STR,0}}, {"split",2,{TY_STR,TY_STR,0}},
                     {"chr",1,{TY_INT,0,0}}, {"str",1,{TY_INT,0,0}},
-                    {"parse_int",1,{TY_STR,0,0}},
+                    {"parse_int",1,{TY_STR,0,0}}, {"parse_float",1,{TY_STR,0,0}},
+                    {"str_float",1,{TY_FLOAT,0,0}},
                     {"starts_with",2,{TY_STR,TY_STR,0}}, {"contains",2,{TY_STR,TY_STR,0}},
                     {"trim",1,{TY_STR,0,0}},
                     {0,0,{0,0,0}}
@@ -1849,7 +1854,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "print","len","push","read_file","write_file","arg","arg_count",
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
-        "starts_with","contains","trim","map_keys",0
+        "starts_with","contains","trim","map_keys","parse_float","str_float",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -2326,6 +2331,81 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) const char* ache_str(int64_t v) { char* r = malloc(32); snprintf(r, 32, \"%%lld\", (long long)v); return r; }\n"
            "static __attribute__((unused)) int64_t ache_parse_int(const char* s) { return strtoll(s, 0, 10); }\n"
+           "static __attribute__((unused)) const char* ache_str_float(double x) {\n"
+           "  char* r = malloc(64);\n"
+           "  if (x != x) { strcpy(r, \"nan\"); return r; }\n"
+           "  if (x > 1.7976931348623157e308) { strcpy(r, \"inf\"); return r; }\n"
+           "  if (x < -1.7976931348623157e308) { strcpy(r, \"-inf\"); return r; }\n"
+           "  if (x == 0) { strcpy(r, 1.0 / x < 0 ? \"-0.0\" : \"0.0\"); return r; }\n"
+           "  char buf[64];\n"
+           "  for (int p = 1; p <= 17; p++) {\n"
+           "    snprintf(buf, sizeof buf, \"%%.*e\", p - 1, x);\n"
+           "    if (strtod(buf, 0) == x) break;\n"
+           "  }\n"
+           "  const char* s = buf;\n"
+           "  int neg = 0;\n"
+           "  if (*s == '-') { neg = 1; s++; }\n"
+           "  char dig[24]; int nd = 0;\n"
+           "  dig[nd++] = *s++;\n"
+           "  if (*s == '.') { s++; while (*s >= '0' && *s <= '9') dig[nd++] = *s++; }\n"
+           "  while (nd > 1 && dig[nd-1] == '0') nd--;\n"
+           "  dig[nd] = 0;\n"
+           "  int e = atoi(s + 1);\n"
+           "  char* o = r;\n"
+           "  if (neg) *o++ = '-';\n"
+           "  if (e >= -4 && e < 16) {\n"
+           "    if (e >= nd - 1) {\n"
+           "      memcpy(o, dig, nd); o += nd;\n"
+           "      for (int i = 0; i < e - (nd - 1); i++) *o++ = '0';\n"
+           "      *o++ = '.'; *o++ = '0';\n"
+           "    } else if (e >= 0) {\n"
+           "      memcpy(o, dig, e + 1); o += e + 1;\n"
+           "      *o++ = '.';\n"
+           "      memcpy(o, dig + e + 1, nd - e - 1); o += nd - e - 1;\n"
+           "    } else {\n"
+           "      *o++ = '0'; *o++ = '.';\n"
+           "      for (int i = 0; i < -e - 1; i++) *o++ = '0';\n"
+           "      memcpy(o, dig, nd); o += nd;\n"
+           "    }\n"
+           "  } else {\n"
+           "    *o++ = dig[0];\n"
+           "    if (nd > 1) { *o++ = '.'; memcpy(o, dig + 1, nd - 1); o += nd - 1; }\n"
+           "    o += sprintf(o, \"e%%+03d\", e);\n"
+           "  }\n"
+           "  *o = 0;\n"
+           "  return r;\n"
+           "}\n"
+           "static __attribute__((unused)) double ache_parse_float(const char* s) {\n"
+           "  const char* p = s;\n"
+           "  while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n"
+           "  const char* q = p;\n"
+           "  while (*q) q++;\n"
+           "  while (q > p && (q[-1] == ' ' || q[-1] == '\\t' || q[-1] == '\\n' || q[-1] == '\\r')) q--;\n"
+           "  uint64_t bits = 0x7ff8000000000000ULL;\n"
+           "  double nan_v;\n"
+           "  memcpy(&nan_v, &bits, 8);\n"
+           "  if (q - p == 3 && !strncmp(p, \"inf\", 3)) { bits = 0x7ff0000000000000ULL; memcpy(&nan_v, &bits, 8); return nan_v; }\n"
+           "  if (q - p == 4 && !strncmp(p, \"-inf\", 4)) { bits = 0xfff0000000000000ULL; memcpy(&nan_v, &bits, 8); return nan_v; }\n"
+           "  if (q - p == 3 && !strncmp(p, \"nan\", 3)) return nan_v;\n"
+           "  const char* t = p;\n"
+           "  if (t < q && (*t == '+' || *t == '-')) t++;\n"
+           "  int ndig = 0;\n"
+           "  while (t < q && *t >= '0' && *t <= '9') { t++; ndig++; }\n"
+           "  if (t < q && *t == '.') {\n"
+           "    t++;\n"
+           "    while (t < q && *t >= '0' && *t <= '9') { t++; ndig++; }\n"
+           "  }\n"
+           "  if (!ndig) return nan_v;\n"
+           "  if (t < q && (*t == 'e' || *t == 'E')) {\n"
+           "    t++;\n"
+           "    if (t < q && (*t == '+' || *t == '-')) t++;\n"
+           "    int edig = 0;\n"
+           "    while (t < q && *t >= '0' && *t <= '9') { t++; edig++; }\n"
+           "    if (!edig) return nan_v;\n"
+           "  }\n"
+           "  if (t != q) return nan_v;\n"
+           "  return strtod(s, 0);\n"
+           "}\n"
            "static __attribute__((unused)) bool ache_starts_with(const char* s, const char* p) { return !strncmp(s, p, strlen(p)); }\n"
            "static __attribute__((unused)) bool ache_contains(const char* s, const char* p) { return strstr(s, p) != 0; }\n"
            "static __attribute__((unused)) const char* ache_trim(const char* s) {\n"

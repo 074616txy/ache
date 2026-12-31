@@ -640,4 +640,39 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-binorder /tmp/ache-binorder.c
 99" ] || { echo "FAIL binary operand evaluation order"; exit 1; }
 check_diff /tmp/ache-binorder.ache
 emit_diff /tmp/ache-binorder.ache
+# str_float is the shortest string that parses back to the same
+# float; parse_float is strict (no hex, no underscores, no partial
+# parses) and reports bad input as NaN, detectable with x != x
+printf 'fn main() { print(str_float(0.1)) print(str_float(1.5)) print(str_float(100.0)) print(str_float(0.0001)) print(str_float(0.00001)) print(str_float(123456789.25)) print(parse_float("2.5") + parse_float(" .5e2 ")) print(str_float(parse_float("1e16"))) print(str_float(parse_float("-0.0"))) print(str_float(parse_float("inf"))) print(str_float(parse_float("-inf"))) print(str_float(parse_float("nan"))) let a = parse_float("1_0") print(a != a) let b = parse_float("0x10") print(b != b) let c = parse_float("1e") print(c != c) let d = parse_float("") print(d != d) print(str_float(parse_float("1e999"))) print(parse_float(str_float(0.1)) == 0.1) }\n' > /tmp/ache-floats.ache
+./seed/ache emit-c /tmp/ache-floats.ache > /tmp/ache-floats.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-floats /tmp/ache-floats.c
+[ "$(/tmp/ache-floats)" = "0.1
+1.5
+100.0
+0.0001
+1e-05
+123456789.25
+52.5
+1e+16
+-0.0
+inf
+-inf
+nan
+1
+1
+1
+1
+inf
+1" ] || { echo "FAIL str_float/parse_float"; exit 1; }
+check_diff /tmp/ache-floats.ache
+emit_diff /tmp/ache-floats.ache
+printf 'fn main() { print(str_float(1)) }\n' > /tmp/ache-strfloatty.ache
+if ./seed/ache check /tmp/ache-strfloatty.ache 2>/dev/null; then echo "FAIL str_float(int) accepted"; exit 1; fi
+check_diff /tmp/ache-strfloatty.ache
+printf 'fn main() { print(parse_float(1.5)) }\n' > /tmp/ache-parsefloatty.ache
+if ./seed/ache check /tmp/ache-parsefloatty.ache 2>/dev/null; then echo "FAIL parse_float(float) accepted"; exit 1; fi
+check_diff /tmp/ache-parsefloatty.ache
+printf 'fn main() { print(parse_float("1", "2")) }\n' > /tmp/ache-parsefloatarity.ache
+if ./seed/ache check /tmp/ache-parsefloatarity.ache 2>/dev/null; then echo "FAIL parse_float arity accepted"; exit 1; fi
+check_diff /tmp/ache-parsefloatarity.ache
 echo "ALL TESTS PASS"

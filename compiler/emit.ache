@@ -881,8 +881,11 @@ fn builtin_ret(name: string) -> int {
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
        name == "chr" || name == "str" || name == "join" ||
-       name == "trim" {
+       name == "trim" || name == "str_float" {
         return 3
+    }
+    if name == "parse_float" {
+        return 1
     }
     if name == "write_file" || name == "map_has" || name == "contains" ||
        name == "starts_with" {
@@ -1142,7 +1145,7 @@ fn is_reserved(name: string) -> bool {
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
                  "chr", "str", "parse_int", "starts_with", "contains", "trim",
-                 "map_keys"]
+                 "map_keys", "parse_float", "str_float"]
     for n in names {
         if n == name {
             return true
@@ -1333,6 +1336,7 @@ fn builtin_arity(name: string) -> int {
     if name == "read_file" || name == "arg" || name == "exit" ||
        name == "eprint" || name == "map_len" || name == "chr" ||
        name == "str" || name == "parse_int" || name == "trim" ||
+       name == "parse_float" || name == "str_float" ||
        name == "map_keys" {
         return 1
     }
@@ -1355,11 +1359,15 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     if name == "eprint" {
         return -1
     }
-    if name == "read_file" || name == "parse_int" || name == "trim" {
+    if name == "read_file" || name == "parse_int" || name == "trim" ||
+       name == "parse_float" {
         return 3
     }
     if name == "arg" || name == "exit" || name == "chr" || name == "str" {
         return 0
+    }
+    if name == "str_float" {
+        return 1
     }
     if name == "map_len" || name == "map_keys" {
         return 8
@@ -3116,7 +3124,8 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "join" || name == "split" || name == "chr" ||
            name == "str" || name == "parse_int" ||
            name == "starts_with" || name == "contains" ||
-           name == "trim" || name == "map_keys"
+           name == "trim" || name == "map_keys" ||
+           name == "parse_float" || name == "str_float"
 }
 
 fn gen_call(idx: int) {
@@ -3797,6 +3806,81 @@ fn emit_prelude() {
     w("}\n")
     w("static __attribute__((unused)) const char* ache_str(int64_t v) { char* r = malloc(32); snprintf(r, 32, \"%lld\", (long long)v); return r; }\n")
     w("static __attribute__((unused)) int64_t ache_parse_int(const char* s) { return strtoll(s, 0, 10); }\n")
+    w("static __attribute__((unused)) const char* ache_str_float(double x) {\n")
+    w("  char* r = malloc(64);\n")
+    w("  if (x != x) { strcpy(r, \"nan\"); return r; }\n")
+    w("  if (x > 1.7976931348623157e308) { strcpy(r, \"inf\"); return r; }\n")
+    w("  if (x < -1.7976931348623157e308) { strcpy(r, \"-inf\"); return r; }\n")
+    w("  if (x == 0) { strcpy(r, 1.0 / x < 0 ? \"-0.0\" : \"0.0\"); return r; }\n")
+    w("  char buf[64];\n")
+    w("  for (int p = 1; p <= 17; p++) {\n")
+    w("    snprintf(buf, sizeof buf, \"%.*e\", p - 1, x);\n")
+    w("    if (strtod(buf, 0) == x) break;\n")
+    w("  }\n")
+    w("  const char* s = buf;\n")
+    w("  int neg = 0;\n")
+    w("  if (*s == '-') { neg = 1; s++; }\n")
+    w("  char dig[24]; int nd = 0;\n")
+    w("  dig[nd++] = *s++;\n")
+    w("  if (*s == '.') { s++; while (*s >= '0' && *s <= '9') dig[nd++] = *s++; }\n")
+    w("  while (nd > 1 && dig[nd-1] == '0') nd--;\n")
+    w("  dig[nd] = 0;\n")
+    w("  int e = atoi(s + 1);\n")
+    w("  char* o = r;\n")
+    w("  if (neg) *o++ = '-';\n")
+    w("  if (e >= -4 && e < 16) {\n")
+    w("    if (e >= nd - 1) {\n")
+    w("      memcpy(o, dig, nd); o += nd;\n")
+    w("      for (int i = 0; i < e - (nd - 1); i++) *o++ = '0';\n")
+    w("      *o++ = '.'; *o++ = '0';\n")
+    w("    } else if (e >= 0) {\n")
+    w("      memcpy(o, dig, e + 1); o += e + 1;\n")
+    w("      *o++ = '.';\n")
+    w("      memcpy(o, dig + e + 1, nd - e - 1); o += nd - e - 1;\n")
+    w("    } else {\n")
+    w("      *o++ = '0'; *o++ = '.';\n")
+    w("      for (int i = 0; i < -e - 1; i++) *o++ = '0';\n")
+    w("      memcpy(o, dig, nd); o += nd;\n")
+    w("    }\n")
+    w("  } else {\n")
+    w("    *o++ = dig[0];\n")
+    w("    if (nd > 1) { *o++ = '.'; memcpy(o, dig + 1, nd - 1); o += nd - 1; }\n")
+    w("    o += sprintf(o, \"e%+03d\", e);\n")
+    w("  }\n")
+    w("  *o = 0;\n")
+    w("  return r;\n")
+    w("}\n")
+    w("static __attribute__((unused)) double ache_parse_float(const char* s) {\n")
+    w("  const char* p = s;\n")
+    w("  while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n")
+    w("  const char* q = p;\n")
+    w("  while (*q) q++;\n")
+    w("  while (q > p && (q[-1] == ' ' || q[-1] == '\\t' || q[-1] == '\\n' || q[-1] == '\\r')) q--;\n")
+    w("  uint64_t bits = 0x7ff8000000000000ULL;\n")
+    w("  double nan_v;\n")
+    w("  memcpy(&nan_v, &bits, 8);\n")
+    w("  if (q - p == 3 && !strncmp(p, \"inf\", 3)) { bits = 0x7ff0000000000000ULL; memcpy(&nan_v, &bits, 8); return nan_v; }\n")
+    w("  if (q - p == 4 && !strncmp(p, \"-inf\", 4)) { bits = 0xfff0000000000000ULL; memcpy(&nan_v, &bits, 8); return nan_v; }\n")
+    w("  if (q - p == 3 && !strncmp(p, \"nan\", 3)) return nan_v;\n")
+    w("  const char* t = p;\n")
+    w("  if (t < q && (*t == '+' || *t == '-')) t++;\n")
+    w("  int ndig = 0;\n")
+    w("  while (t < q && *t >= '0' && *t <= '9') { t++; ndig++; }\n")
+    w("  if (t < q && *t == '.') {\n")
+    w("    t++;\n")
+    w("    while (t < q && *t >= '0' && *t <= '9') { t++; ndig++; }\n")
+    w("  }\n")
+    w("  if (!ndig) return nan_v;\n")
+    w("  if (t < q && (*t == 'e' || *t == 'E')) {\n")
+    w("    t++;\n")
+    w("    if (t < q && (*t == '+' || *t == '-')) t++;\n")
+    w("    int edig = 0;\n")
+    w("    while (t < q && *t >= '0' && *t <= '9') { t++; edig++; }\n")
+    w("    if (!edig) return nan_v;\n")
+    w("  }\n")
+    w("  if (t != q) return nan_v;\n")
+    w("  return strtod(s, 0);\n")
+    w("}\n")
     w("static __attribute__((unused)) bool ache_starts_with(const char* s, const char* p) { return !strncmp(s, p, strlen(p)); }\n")
     w("static __attribute__((unused)) bool ache_contains(const char* s, const char* p) { return strstr(s, p) != 0; }\n")
     w("static __attribute__((unused)) const char* ache_trim(const char* s) {\n")
