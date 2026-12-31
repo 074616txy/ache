@@ -2280,6 +2280,18 @@ static void register_structs(int prog) {
                     (int)nodes[c].n, nodes[c].s);
             exit(1);
         }
+        /* A primitive type name in an annotation always means the
+           primitive (type_of_name checks it first), so a struct or
+           enum with that name could never be named as a type and
+           diagnostics would point at the wrong type. */
+        if ((nodes[c].n==3 && !strncmp(nodes[c].s,"int",3)) ||
+            (nodes[c].n==5 && !strncmp(nodes[c].s,"float",5)) ||
+            (nodes[c].n==4 && !strncmp(nodes[c].s,"bool",4)) ||
+            (nodes[c].n==6 && !strncmp(nodes[c].s,"string",6))) {
+            fprintf(stderr, "error: reserved type name '%.*s'\n",
+                    (int)nodes[c].n, nodes[c].s);
+            exit(1);
+        }
         if (sym_index_find(&struct_idx, struct_syms, nstruct_syms,
                            0, 0, nodes[c].s, nodes[c].n) >= 0) {
             fprintf(stderr, "error: duplicate type '%.*s'\n", (int)nodes[c].n, nodes[c].s);

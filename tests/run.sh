@@ -1310,6 +1310,16 @@ check_diff /tmp/ache-reject.ache
 # through field access, so an enum name may be a builtin.
 reject "struct shadows builtin" 'struct len { x: int } fn main() { print(1) }'
 check_diff /tmp/ache-reject.ache
+# A primitive type name always means the primitive in an annotation,
+# so no struct or enum may take one either.
+reject "struct named int" 'struct int { x: int } fn main() { print(1) }'
+check_diff /tmp/ache-reject.ache
+reject "enum named string" 'enum string { A } fn main() { print(1) }'
+check_diff /tmp/ache-reject.ache
+reject "struct named bool" 'struct bool { x: int } fn main() { print(1) }'
+check_diff /tmp/ache-reject.ache
+reject "enum named float" 'enum float { A B } fn main() { print(1) }'
+check_diff /tmp/ache-reject.ache
 printf 'enum len { A(int), B } fn main() { let e = len.A(7) print(match e { len.A(v) => v, len.B => 0 }) }\n' > /tmp/ache-enum-builtin.ache
 check_diff /tmp/ache-enum-builtin.ache
 emit_diff /tmp/ache-enum-builtin.ache
