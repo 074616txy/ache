@@ -7,7 +7,8 @@
 // The program encoded below is still a fixed demo (write "hello\n",
 // print fib(10) through a native print_int runtime, then print a
 // row of arithmetic results: imul, signed idiv quotient/remainder,
-// shifts by cl, bitwise ops, and INT64_MIN via a mov imm64),
+// shifts by cl, bitwise ops, INT64_MIN via a mov imm64, and
+// cmp-imm8/setcc booleans),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -357,6 +358,26 @@ fn emit_shift_cl(kind: int, reg: int) {
     emit_modrm(3, kind, reg)
 }
 
+// cmp r64, imm8 (sign-extended): flags from reg - imm
+fn emit_cmp_imm8(reg: int, imm: int) {
+    emit_rex(true, false, false, reg >= 8)
+    emit_u8(0x83)
+    emit_modrm(3, 7, reg)
+    emit_u8(imm)
+}
+
+// setcc low byte of reg from the flags (same cc codes as jcc);
+// the caller zeroes the register first, setcc writes one byte.
+// A REX prefix is required when reg is rsp..rdi or extended.
+fn emit_setcc(cc: int, reg: int) {
+    if reg >= 4 {
+        emit_rex(false, false, false, reg >= 8)
+    }
+    emit_u8(0x0F)
+    emit_u8(0x90 + (cc & 0xF))
+    emit_modrm(3, 0, reg)
+}
+
 fn emit_leave() {
     emit_u8(0xC9)
 }
@@ -428,6 +449,28 @@ fn build_code() {
     emit_call(print_fn)
     // INT64_MIN, materialized with mov imm64
     emit_mov_imm64(rdi, 0, 0x80000000)
+    emit_call(print_fn)
+    // booleans materialize as 0/1: 3 < 5, 5 == 5, 5 != 5, -1 < 0
+    emit_mov_imm32(rax, 3)
+    emit_cmp_imm8(rax, 5)
+    emit_mov_imm32(rdi, 0)
+    emit_setcc(12, rdi)
+    emit_call(print_fn)
+    emit_mov_imm32(rax, 5)
+    emit_cmp_imm8(rax, 5)
+    emit_mov_imm32(rdi, 0)
+    emit_setcc(4, rdi)
+    emit_call(print_fn)
+    emit_mov_imm32(rax, 5)
+    emit_cmp_imm8(rax, 5)
+    emit_mov_imm32(rdi, 0)
+    emit_setcc(5, rdi)
+    emit_call(print_fn)
+    emit_xor_rr(rax, rax)
+    emit_dec_rr(rax)
+    emit_cmp_imm8(rax, 0)
+    emit_mov_imm32(rdi, 0)
+    emit_setcc(12, rdi)
     emit_call(print_fn)
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
