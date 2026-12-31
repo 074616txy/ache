@@ -4599,7 +4599,7 @@ fn build_code() {
     label_define(replace_fn)
     emit_replace(strlen_fn, alloc_fn, memcpy_fn, trap_replace_large)
     label_define(trap_replace_large)
-    emit_trap_stub(msg_replace_large, 25, write_fn)
+    emit_trap_stub(msg_replace_large, 26, write_fn)
     label_define(path_join_fn)
     emit_path_join(strlen_fn, alloc_fn, memcpy_fn)
     label_define(path_dir_fn)
