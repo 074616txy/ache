@@ -4452,6 +4452,7 @@ fn emit_prelude() {
     w("  if (n <= 0 || !sl) return \"\";\n")
     w("  if ((uint64_t)n > (SIZE_MAX / 2 - 1) / sl) { fprintf(stderr, \"repeat: result too large\\n\"); exit(1); }\n")
     w("  char* r = malloc(sl * (size_t)n + 1);\n")
+    w("  if (!r) { fprintf(stderr, \"repeat: result too large\\n\"); exit(1); }\n")
     w("  for (int64_t i = 0; i < n; i++) memcpy(r + sl * (size_t)i, s, sl);\n")
     w("  r[sl * (size_t)n] = 0;\n")
     w("  return r;\n")

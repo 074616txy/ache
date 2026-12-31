@@ -2919,6 +2919,7 @@ static void gen_program(int prog) {
            "  if (n <= 0 || !sl) return \"\";\n"
            "  if ((uint64_t)n > (SIZE_MAX / 2 - 1) / sl) { fprintf(stderr, \"repeat: result too large\\n\"); exit(1); }\n"
            "  char* r = malloc(sl * (size_t)n + 1);\n"
+           "  if (!r) { fprintf(stderr, \"repeat: result too large\\n\"); exit(1); }\n"
            "  for (int64_t i = 0; i < n; i++) memcpy(r + sl * (size_t)i, s, sl);\n"
            "  r[sl * (size_t)n] = 0;\n"
            "  return r;\n"

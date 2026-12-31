@@ -1564,6 +1564,13 @@ printf 'fn main() { print(repeat("ab", 9223372036854775807)) }\n' > /tmp/ache-re
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-repeat-big /tmp/ache-repeat-big.c
 rc=0; /tmp/ache-repeat-big > /dev/null 2> /tmp/ache-repeat-big.err || rc=$?
 [ $rc -eq 1 ] && grep -q "repeat: result too large" /tmp/ache-repeat-big.err || { echo "FAIL repeat overflow rc=$rc"; exit 1; }
+# a count under the size cap but far beyond allocatable memory
+# must trap the same way, not write through a null malloc result
+printf 'fn main() { print(repeat("a", 4000000000000000000)) }\n' > /tmp/ache-repeat-oom.ache
+./seed/ache emit-c /tmp/ache-repeat-oom.ache > /tmp/ache-repeat-oom.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-repeat-oom /tmp/ache-repeat-oom.c
+rc=0; /tmp/ache-repeat-oom > /dev/null 2> /tmp/ache-repeat-oom.err || rc=$?
+[ $rc -eq 1 ] && grep -q "repeat: result too large" /tmp/ache-repeat-oom.err || { echo "FAIL repeat oom rc=$rc"; exit 1; }
 reject "repeat arity" 'fn main() { print(repeat("a")) }'
 check_diff /tmp/ache-reject.ache
 reject "repeat string count" 'fn main() { print(repeat("a", "b")) }'
