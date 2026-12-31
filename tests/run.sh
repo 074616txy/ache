@@ -187,7 +187,7 @@ done
 # entry is referenced: pack collects the table from the tree,
 # so a jump ahead or a leftover entry is not its output
 printf '\211\101\103\110\105\015\012\032\005\000\003\002\005\072\123\354\367\001\006\163\316\212\072\003\011\070\044\016\221\002\001\141\001\142\000\000\001\001\002\000\000\000\000\000\000\000\000\000\001' > /tmp/ache-strorder.acheb
-printf '\211\101\103\110\105\015\012\032\005\000\003\002\005\072\123\354\367\001\014\045\055\140\313\003\011\202\165\007\010\002\001\141\001\142\000\000\001\001\000\001\022\000\001\001\001\000\000\000\000\000\000\000\000\000\002' > /tmp/ache-unrefstr.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\005\072\123\354\367\001\022\165\300\242\111\003\011\024\105\000\177\002\001\141\001\142\000\000\001\001\000\001\005\000\001\001\001\001\022\000\001\001\001\000\000\000\000\000\000\000\000\000\003' > /tmp/ache-unrefstr.acheb
 for cmd in info dump; do
     rc=0; ./seed/ache $cmd /tmp/ache-strorder.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
     [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "out of first-appearance order" /tmp/ache-corrupt.err || { echo "FAIL strorder $cmd rc=$rc"; exit 1; }
@@ -232,6 +232,23 @@ printf '\211\101\103\110\105\015\012\032\005\000\003\002\001\215\357\002\322\001
 for cmd in info dump; do
     rc=0; ./seed/ache $cmd /tmp/ache-nestedprog.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
     [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "nested program node" /tmp/ache-corrupt.err || { echo "FAIL nestedprog $cmd rc=$rc"; exit 1; }
+done
+# child count and child kinds are fixed by the grammar: a bin
+# with no operands, a fn with no body, a let with two
+# initializers, a block at program level, a use of a literal,
+# and a leaf carrying a child are not trees pack could write
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\005\361\062\033\353\001\022\126\121\233\026\003\011\024\105\000\177\002\001\170\001\053\000\000\001\001\000\001\005\000\001\001\001\001\016\000\001\001\002\000\000\000\000\000\000\000\000\000\003' > /tmp/ache-binshape.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\006\276\306\162\021\001\014\276\057\266\310\003\011\202\165\007\010\001\004\155\141\151\156\000\000\001\001\000\001\002\000\001\001\001\000\000\000\000\000\000\000\000\000\002' > /tmp/ache-fnshape.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\007\113\065\243\342\001\030\055\273\340\044\003\011\267\320\144\341\003\001\170\001\061\001\062\000\000\001\001\000\001\005\000\001\001\001\002\023\000\001\001\002\000\023\000\001\001\003\000\000\000\000\000\000\000\000\000\004' > /tmp/ache-letshape.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\001\215\357\002\322\001\014\342\375\364\007\003\011\202\165\007\010\000\000\000\001\001\000\001\004\000\001\001\000\000\000\000\000\000\000\000\000\000\002' > /tmp/ache-progshape.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\003\136\202\106\266\001\022\061\050\122\115\003\011\024\105\000\177\001\001\061\000\000\001\001\000\001\001\000\001\001\000\001\023\000\001\001\001\000\000\000\000\000\000\000\000\000\003' > /tmp/ache-useshape.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\007\123\255\255\003\001\030\362\017\001\364\003\011\267\320\144\341\003\001\170\001\061\001\171\000\000\001\001\000\001\005\000\001\001\001\001\023\000\001\001\002\001\022\000\001\001\003\000\000\000\000\000\000\000\000\000\004' > /tmp/ache-intshape.acheb
+for spec in "binshape bin" "fnshape fn" "letshape let" "progshape program" "useshape use" "intshape int"; do
+    set -- $spec
+    for cmd in info dump; do
+        rc=0; ./seed/ache $cmd /tmp/ache-$1.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+        [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "bad node shape ($2)" /tmp/ache-corrupt.err || { echo "FAIL $1 $cmd rc=$rc"; exit 1; }
+    done
 done
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike

@@ -4635,6 +4635,71 @@ static int read_ast_depth(Reader *r, int depth) {
     nodes[node].col = (int)col;
     uint64_t kids = rvarint(r);
     for (uint64_t i = 0; i < kids; i++) add_child(node, read_ast_depth(r, depth + 1));
+    /* Child count and child kinds are fixed by the grammar too:
+       a bin with no operands, a fn with no body block, a leaf
+       carrying a child, or a block at program level is not a
+       tree pack could have written. Check the shape the parser
+       produces for this kind, slot by slot. */
+    {
+        static const int min_kids[] = {
+            [N_PROGRAM]=0,[N_USE]=1,[N_FN]=1,[N_PARAM]=0,[N_BLOCK]=0,
+            [N_LET]=1,[N_IF]=2,[N_FOR]=2,[N_WHILE]=2,[N_RETURN]=0,
+            [N_EXPR]=1,[N_CALL]=1,[N_FIELD]=1,[N_INDEX]=2,[N_BIN]=2,
+            [N_UN]=1,[N_TRY]=1,[N_LAMBDA]=1,[N_IDENT]=0,[N_INT]=0,
+            [N_FLOAT]=0,[N_STRING]=0,[N_BOOL]=0,[N_NIL]=0,[N_ARRAY]=0,
+            [N_STRUCT]=0,[N_ENUM]=0,[N_MATCH]=1,[N_ARM]=2,
+            [N_BREAK]=0,[N_CONTINUE]=0 };
+        static const int max_kids[] = {
+            [N_PROGRAM]=-1,[N_USE]=-1,[N_FN]=-1,[N_PARAM]=1,[N_BLOCK]=-1,
+            [N_LET]=1,[N_IF]=3,[N_FOR]=2,[N_WHILE]=2,[N_RETURN]=1,
+            [N_EXPR]=1,[N_CALL]=-1,[N_FIELD]=1,[N_INDEX]=2,[N_BIN]=2,
+            [N_UN]=1,[N_TRY]=1,[N_LAMBDA]=-1,[N_IDENT]=0,[N_INT]=0,
+            [N_FLOAT]=0,[N_STRING]=0,[N_BOOL]=0,[N_NIL]=0,[N_ARRAY]=-1,
+            [N_STRUCT]=-1,[N_ENUM]=-1,[N_MATCH]=-1,[N_ARM]=2,
+            [N_BREAK]=0,[N_CONTINUE]=0 };
+        int bad = kids < (uint64_t)min_kids[kind] ||
+                  (max_kids[kind] >= 0 && kids > (uint64_t)max_kids[kind]);
+        int i = 0;
+        for (int c = nodes[node].child; c >= 0 && !bad; c = nodes[c].next, i++) {
+            int ck = nodes[c].kind;
+            int expr = ck == N_CALL || ck == N_FIELD || ck == N_INDEX ||
+                       ck == N_BIN || ck == N_UN || ck == N_TRY ||
+                       ck == N_LAMBDA || ck == N_IDENT || ck == N_INT ||
+                       ck == N_FLOAT || ck == N_STRING || ck == N_BOOL ||
+                       ck == N_NIL || ck == N_ARRAY || ck == N_MATCH;
+            int last = (uint64_t)(i + 1) == kids;
+            switch (kind) {
+            case N_PROGRAM:
+                bad = !(ck == N_USE || ck == N_FN || ck == N_STRUCT ||
+                        ck == N_ENUM || ck == N_LET); break;
+            case N_USE: case N_PARAM: bad = ck != N_IDENT; break;
+            case N_FN: bad = last ? ck != N_BLOCK : ck != N_PARAM; break;
+            case N_BLOCK:
+                bad = !(ck == N_LET || ck == N_IF || ck == N_FOR ||
+                        ck == N_WHILE || ck == N_RETURN || ck == N_EXPR ||
+                        ck == N_BREAK || ck == N_CONTINUE); break;
+            case N_IF:
+                bad = i == 0 ? !expr : i == 1 ? ck != N_BLOCK
+                                              : !(ck == N_BLOCK || ck == N_IF);
+                break;
+            case N_FOR: case N_WHILE:
+                bad = i == 0 ? !expr : ck != N_BLOCK; break;
+            case N_LAMBDA:
+                /* lambda params carry no type child */
+                bad = last ? !expr : ck != N_PARAM || nodes[c].child >= 0;
+                break;
+            case N_STRUCT: case N_ENUM: bad = ck != N_PARAM; break;
+            case N_MATCH: bad = i == 0 ? !expr : ck != N_ARM; break;
+            default: bad = !expr; break; /* let/return/expr/call/field/
+                                            index/bin/un/try/array/arm */
+            }
+        }
+        if (bad) {
+            fprintf(stderr, "corrupt .acheb: bad node shape (%s)\n",
+                    node_names[kind]);
+            exit(1);
+        }
+    }
     return node;
 }
 /* Read a whole file by looping, so pipes, /proc and other

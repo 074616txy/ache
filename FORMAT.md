@@ -25,8 +25,10 @@ Section types:
   signed 32-bit int; text is present exactly on the kinds that
   carry a token (names, operators, literals) and absent on
   structural kinds; bool, nil, try, bin and un text is one of
-  the fixed spellings the parser produces. Readers reject
-  anything else.
+  the fixed spellings the parser produces; child count and
+  child kinds match the grammar for the node's kind (a bin has
+  two expression children, a fn ends in a body block, a leaf
+  has none, and so on). Readers reject anything else.
 - `2` strings: count varint, then each length varint + bytes,
   in first-appearance order. Entries are non-empty, unique and
   NUL-free,
