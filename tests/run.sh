@@ -204,6 +204,21 @@ for cmd in info dump; do
     rc=0; ./seed/ache $cmd /tmp/ache-notext.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
     [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "bad node text (ident)" /tmp/ache-corrupt.err || { echo "FAIL notext $cmd rc=$rc"; exit 1; }
 done
+# fixed-text kinds carry only the spellings the parser produces:
+# a bool reading "yes", a nil or try with other text, and bin/un
+# operators outside the grammar are not pack output
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\005\370\235\121\143\001\014\063\157\361\120\003\011\202\165\007\010\001\003\171\145\163\000\000\001\001\000\001\026\000\001\001\001\000\000\000\000\000\000\000\000\000\002' > /tmp/ache-boolyes.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\003\152\173\106\271\001\014\226\274\255\233\003\011\202\165\007\010\001\001\170\000\000\001\001\000\001\027\000\001\001\001\000\000\000\000\000\000\000\000\000\002' > /tmp/ache-nilx.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\003\152\173\106\271\001\014\056\214\250\206\003\011\202\165\007\010\001\001\170\000\000\001\001\000\001\020\000\001\001\001\000\000\000\000\000\000\000\000\000\002' > /tmp/ache-tryx.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\004\202\142\331\034\001\014\305\357\164\277\003\011\202\165\007\010\001\002\100\100\000\000\001\001\000\001\016\000\001\001\001\000\000\000\000\000\000\000\000\000\002' > /tmp/ache-binop.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\003\364\303\104\221\001\014\140\074\050\164\003\011\202\165\007\010\001\001\100\000\000\001\001\000\001\017\000\001\001\001\000\000\000\000\000\000\000\000\000\002' > /tmp/ache-unop.acheb
+for spec in "boolyes bool" "nilx nil" "tryx try" "binop bin" "unop un"; do
+    set -- $spec
+    for cmd in info dump; do
+        rc=0; ./seed/ache $cmd /tmp/ache-$1.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+        [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "bad node text ($2)" /tmp/ache-corrupt.err || { echo "FAIL $1 $cmd rc=$rc"; exit 1; }
+    done
+done
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header

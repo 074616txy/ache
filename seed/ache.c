@@ -4506,6 +4506,33 @@ static int read_ast_depth(Reader *r, int depth) {
             exit(1);
         }
     }
+    /* Some kinds carry one of a fixed set of texts: the bool and
+       nil keywords, the try markers, and the operator spellings
+       the parser can produce. Anything else (a bool reading
+       "yes", a bin op "@@") is not pack's output either. */
+    {
+        static const char *const fixed[][26] = {
+            [N_BIN] = {"*","/","%","+","-","<<",">>","..","<",">",
+                       "<=",">=","==","!=","&","^","|","&&","||",
+                       "=","+=","-=","*=","/=","%=",0},
+            [N_UN] = {"-","!","~",0},
+            [N_TRY] = {"?","?.",0},
+            [N_BOOL] = {"true","false",0},
+            [N_NIL] = {"nil",0},
+        };
+        if (kind == N_BIN || kind == N_UN || kind == N_TRY ||
+            kind == N_BOOL || kind == N_NIL) {
+            int ok = 0;
+            for (int i = 0; fixed[kind][i]; i++)
+                if (strlen(fixed[kind][i]) == n &&
+                    !strncmp(fixed[kind][i], text, n)) { ok = 1; break; }
+            if (!ok) {
+                fprintf(stderr, "corrupt .acheb: bad node text (%s)\n",
+                        node_names[kind]);
+                exit(1);
+            }
+        }
+    }
     int node = new_node(kind, text, n);
     nodes[node].flag = (int)flag;
     nodes[node].line = (int)line;

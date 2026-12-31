@@ -23,7 +23,9 @@ Section types:
   `let` (the mut bit); line and col are 1-based and fit in a
   signed 32-bit int; text is present exactly on the kinds that
   carry a token (names, operators, literals) and absent on
-  structural kinds. Readers reject anything else.
+  structural kinds; bool, nil, try, bin and un text is one of
+  the fixed spellings the parser produces. Readers reject
+  anything else.
 - `2` strings: count varint, then each length varint + bytes,
   in first-appearance order. Entries are non-empty and unique,
   every entry is referenced by the AST, and first references
