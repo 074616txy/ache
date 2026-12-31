@@ -219,6 +219,13 @@ for spec in "boolyes bool" "nilx nil" "tryx try" "binop bin" "unop un"; do
         [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "bad node text ($2)" /tmp/ache-corrupt.err || { echo "FAIL $1 $cmd rc=$rc"; exit 1; }
     done
 done
+# no string table entry contains a NUL byte: the lexer rejects
+# NUL anywhere in source, so pack never interns one
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\005\040\320\136\003\001\014\235\035\145\326\003\011\202\165\007\010\001\003\141\000\142\000\000\001\001\000\001\025\000\001\001\001\000\000\000\000\000\000\000\000\000\002' > /tmp/ache-nulstr.acheb
+for cmd in info dump; do
+    rc=0; ./seed/ache $cmd /tmp/ache-nulstr.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "NUL byte in string table" /tmp/ache-corrupt.err || { echo "FAIL nulstr $cmd rc=$rc"; exit 1; }
+done
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header

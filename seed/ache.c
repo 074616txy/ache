@@ -4671,6 +4671,13 @@ static int load_module(const char *path, int dump_ast) {
             if (n > r.len - r.at) {
                 fprintf(stderr, "corrupt .acheb: string overrun\n"); return 1;
             }
+            /* Source text never contains a NUL byte (the lexer
+               rejects it anywhere, string literals included), so
+               no interned entry can either. */
+            if (memchr(r.p + r.at, 0, (size_t)n)) {
+                fprintf(stderr, "corrupt .acheb: NUL byte in string table\n");
+                return 1;
+            }
             if (intern((const char *)r.p + r.at, (size_t)n) != (int)s + 1) {
                 fprintf(stderr, "corrupt .acheb: duplicate string in table\n");
                 return 1;

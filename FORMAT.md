@@ -27,7 +27,8 @@ Section types:
   the fixed spellings the parser produces. Readers reject
   anything else.
 - `2` strings: count varint, then each length varint + bytes,
-  in first-appearance order. Entries are non-empty and unique,
+  in first-appearance order. Entries are non-empty, unique and
+  NUL-free,
   every entry is referenced by the AST, and first references
   follow table order; readers reject an empty, duplicated, or
   unreferenced entry, an out-of-order first reference, and a
