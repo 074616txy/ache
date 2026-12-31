@@ -101,13 +101,28 @@ printf 'fn main() { if 1 { print(1) } }\n' > /tmp/ache-neg17.ache
 printf 'fn main() { while "s" { break } }\n' > /tmp/ache-neg18.ache
 printf 'fn main() { for x in 5 { print(x) } }\n' > /tmp/ache-neg19.ache
 printf 'enum S { A } enum C { R } fn f() -> S { return C.R } fn main() { print(1) }\n' > /tmp/ache-neg20.ache
+printf 'enum E { A(int), B } fn main() { let e = E.A("s") }\n' > /tmp/ache-neg21.ache
+printf 'enum E { A(int), B } fn main() { let e = E.B() }\n' > /tmp/ache-neg22.ache
+printf 'fn f() -> int { return 1 } fn main() { let f = 2 print(f()) }\n' > /tmp/ache-neg23.ache
+printf 'fn main() { print(!1) }\n' > /tmp/ache-neg24.ache
+printf 'fn main() { let x = 1 print(x.y) }\n' > /tmp/ache-neg25.ache
+printf 'fn main() { let mut b = true b += true }\n' > /tmp/ache-neg26.ache
+printf 'fn main() { eprint([1, 2]) }\n' > /tmp/ache-neg27.ache
+printf 'enum S { A } enum C { R } struct P { s: S } fn main() { let p = P(C.R) }\n' > /tmp/ache-neg28.ache
+printf 'fn main() { p.x = 1 }\n' > /tmp/ache-neg29.ache
+printf 'fn f(a0: int, a1: int, a2: int, a3: int, a4: int, a5: int, a6: int, a7: int, a8: int, a9: int, a10: int, a11: int, a12: int, a13: int, a14: int, a15: int, a16: int, a17: int, a18: int, a19: int) -> int { return a19 } fn main() { print(f(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19)) }\n' > /tmp/ache-manyparams.ache
+{ printf 'fn main() { print(1'; i=0; while [ $i -lt 600 ]; do printf '+1'; i=$((i+1)); done; printf ') }\n'; } > /tmp/ache-deep.ache
 for f in /tmp/ache-neg1.ache /tmp/ache-neg2.ache /tmp/ache-neg3.ache \
          /tmp/ache-neg4.ache /tmp/ache-neg5.ache /tmp/ache-neg6.ache \
          /tmp/ache-neg7.ache /tmp/ache-neg8.ache /tmp/ache-neg9.ache \
          /tmp/ache-neg10.ache /tmp/ache-neg11.ache /tmp/ache-neg12.ache \
          /tmp/ache-neg13.ache /tmp/ache-neg14.ache /tmp/ache-neg15.ache \
          /tmp/ache-neg16.ache /tmp/ache-neg17.ache /tmp/ache-neg18.ache \
-         /tmp/ache-neg19.ache /tmp/ache-neg20.ache; do check_diff "$f"; done
+         /tmp/ache-neg19.ache /tmp/ache-neg20.ache /tmp/ache-neg21.ache \
+         /tmp/ache-neg22.ache /tmp/ache-neg23.ache /tmp/ache-neg24.ache \
+         /tmp/ache-neg25.ache /tmp/ache-neg26.ache /tmp/ache-neg27.ache \
+         /tmp/ache-neg28.ache /tmp/ache-neg29.ache \
+         /tmp/ache-manyparams.ache /tmp/ache-deep.ache; do check_diff "$f"; done
 # review regressions: programs the checker must reject
 reject() {
     printf '%s\n' "$2" > /tmp/ache-reject.ache
