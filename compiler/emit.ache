@@ -809,6 +809,7 @@ let mut sym_ty = [0]
 let mut sym_tname = [""]
 let mut sym_mut = [0]
 let mut sym_id = [0]
+let mut sym_prev = [0]
 let mut nsyms = 0
 
 let mut g_name = [""]
@@ -854,6 +855,18 @@ let mut fld_idx = map_new()
 let mut fld_name_idx = map_new()
 let mut fld_owner_idx = map_new()
 let mut var_idx = map_new()
+// Local scope index: name -> innermost (1-based) position,
+// 0 = absent, so looking up a local stays near-constant as a
+// function grows (scanning the scope backwards per reference
+// made checking quadratic). Locals are a stack: declarations
+// push, leaving a block truncates to the saved count.
+// sym_prev[i] is the position the index held for that name
+// before entry i was pushed, so truncation restores it and
+// an outer declaration of the same name (shadowing) becomes
+// visible again. Every push goes through sym_add and every
+// pop through locals_truncate; nsyms is never assigned
+// directly.
+let mut sym_idx = map_new()
 
 fn global_find(name: string) -> int {
     if map_has(g_idx, name) {
@@ -917,7 +930,22 @@ fn check_die(msg: string, name: string) {
     exit(1)
 }
 
+fn local_find(name: string) -> int {
+    if map_has(sym_idx, name) {
+        return map_get(sym_idx, name)
+    }
+    return 0
+}
+
+fn locals_truncate(saved: int) {
+    while nsyms > saved {
+        map_set(sym_idx, sym_name[nsyms], sym_prev[nsyms])
+        nsyms -= 1
+    }
+}
+
 fn sym_add(name: string, ty: int, tname: string, mut_flag: int) {
+    let prev = local_find(name)
     nsyms += 1
     if nsyms == len(sym_name) {
         push(sym_name, name)
@@ -925,22 +953,22 @@ fn sym_add(name: string, ty: int, tname: string, mut_flag: int) {
         push(sym_tname, tname)
         push(sym_mut, mut_flag)
         push(sym_id, 0)
+        push(sym_prev, prev)
     } else {
         sym_name[nsyms] = name
         sym_ty[nsyms] = ty
         sym_tname[nsyms] = tname
         sym_mut[nsyms] = mut_flag
         sym_id[nsyms] = 0
+        sym_prev[nsyms] = prev
     }
+    map_set(sym_idx, name, nsyms)
 }
 
 fn sym_find_ty(name: string) -> int {
-    let mut i = nsyms
-    while i >= 1 {
-        if sym_name[i] == name {
-            return sym_ty[i]
-        }
-        i -= 1
+    let li = local_find(name)
+    if li > 0 {
+        return sym_ty[li]
     }
     let gi = global_lookup(name)
     if gi > 0 {
@@ -950,12 +978,9 @@ fn sym_find_ty(name: string) -> int {
 }
 
 fn lookup_mutable(name: string) -> int {
-    let mut i = nsyms
-    while i >= 1 {
-        if sym_name[i] == name {
-            return sym_mut[i]
-        }
-        i -= 1
+    let li = local_find(name)
+    if li > 0 {
+        return sym_mut[li]
     }
     let gi = global_lookup(name)
     if gi > 0 {
@@ -1159,7 +1184,7 @@ fn infer(idx: int) -> int {
         }
         let t = infer(body)
         if bound {
-            nsyms -= 1
+            locals_truncate(nsyms - 1)
         }
         return t
     }
@@ -1430,12 +1455,9 @@ fn is_reserved(name: string) -> bool {
 fn expr_type_name(idx: int) -> string {
     let kind = nkind[idx]
     if kind == "ident" {
-        let mut i = nsyms
-        while i >= 1 {
-            if sym_name[i] == ntext[idx] {
-                return sym_tname[i]
-            }
-            i -= 1
+        let li = local_find(ntext[idx])
+        if li > 0 {
+            return sym_tname[li]
         }
         let gi = global_lookup(ntext[idx])
         if gi > 0 {
@@ -1593,7 +1615,7 @@ fn check_stmt(idx: int) {
         loop_depth += 1
         check_block(child_at(idx, 1))
         loop_depth -= 1
-        nsyms = saved
+        locals_truncate(saved)
     } else if kind == "return" {
         if nchild[idx] >= 0 {
             check_expr(nchild[idx])
@@ -1629,7 +1651,7 @@ fn check_block(idx: int) {
         check_stmt(c)
         c = nnext[c]
     }
-    nsyms = saved
+    locals_truncate(saved)
 }
 
 fn is_assign_op(op: string) -> bool {
@@ -2165,22 +2187,14 @@ fn pattern_key(pat: int) -> string {
             return "i:0"
         }
         if sig > 16 || (sig == 16 && byte_at(text, i) > 55) {
-            let mut key = "i:big:"
+            // Slice/replace/lower in bulk: chr-by-chr += is
+            // quadratic time and retained memory on a long arm.
+            let mut sign = ""
             if neg {
-                key += "-"
+                sign = "-"
             }
-            j = i
-            while j < len(text) {
-                let mut c = byte_at(text, j)
-                if c != 95 {
-                    if c >= 65 && c <= 70 {
-                        c += 32
-                    }
-                    key += chr(c)
-                }
-                j += 1
-            }
-            return key
+            return "i:big:" + sign +
+                   lower(replace(slice(text, i, len(text)), "_", ""))
         }
         let mut v = 0
         j = i
@@ -2210,19 +2224,11 @@ fn pattern_key(pat: int) -> string {
         }
         return "f:" + str_float(v)
     }
-    let mut dig = ""
-    let mut dot = -1
-    let mut i = 0
-    while i < len(text) {
-        let c = byte_at(text, i)
-        if c != 95 {
-            if c == 46 {
-                dot = len(dig)
-            }
-            dig = dig + chr(c)
-        }
-        i += 1
-    }
+    // Underscores removed in bulk: building dig chr by chr with
+    // + is quadratic time and retained memory on a long arm
+    // (200k leading zeros never finished).
+    let dig = replace(text, "_", "")
+    let dot = index_of(dig, ".")
     let mut ip_end = len(dig)
     if dot >= 0 {
         ip_end = dot
@@ -2506,7 +2512,7 @@ fn check_expr_inner(idx: int) {
                 check_same_type_name(body, arm_tn,
                                      "match arms have different types in")
             }
-            nsyms = saved
+            locals_truncate(saved)
             arm = nnext[arm]
         }
         if narms == 0 {
@@ -2887,7 +2893,7 @@ fn check_global_init_reach(prog: int, init: int, gi: int) {
 
 fn check_program(prog: int) {
     globals_visible = 0
-    nsyms = 0
+    locals_truncate(0)
     let mut c = nchild[prog]
     while c >= 0 {
         if nkind[c] == "let" {
@@ -2973,6 +2979,11 @@ fn check_program(prog: int) {
             let mut ret = 4
             let mut ret_name = ""
             push(fn_param_start, len(fn_params))
+            // Duplicate parameters via a hash set, not a rescan of
+            // the previous parameters per parameter (quadratic).
+            // Names are inserted in source order, so the first
+            // duplicate reported is the same one the scan found.
+            let mut seen_params = map_new()
             let mut p = nchild[c]
             while p >= 0 {
                 if nkind[p] == "param" {
@@ -2986,14 +2997,10 @@ fn check_program(prog: int) {
                         ret = type_of_name(ntext[nchild[p]])
                         ret_name = ntext[nchild[p]]
                     } else {
-                        let mut q = nchild[c]
-                        while q >= 0 && q != p {
-                            if nkind[q] == "param" && ntext[q] != "->" &&
-                               ntext[q] == ntext[p] {
-                                check_die("duplicate parameter", ntext[p])
-                            }
-                            q = nnext[q]
+                        if map_has(seen_params, ntext[p]) {
+                            check_die("duplicate parameter", ntext[p])
                         }
+                        map_set(seen_params, ntext[p], 1)
                         let mut pt = 5
                         let mut ptname = ""
                         if nchild[p] >= 0 {
@@ -3045,7 +3052,7 @@ fn check_program(prog: int) {
             if fn_arity(ntext[c]) >= 0 {
                 check_die("global name collides with function", ntext[c])
             }
-            nsyms = 0
+            locals_truncate(0)
             globals_visible = gi - 1
             check_expr(nchild[c])
             if infer(nchild[c]) == 4 {
@@ -3064,7 +3071,7 @@ fn check_program(prog: int) {
     c = nchild[prog]
     while c >= 0 {
         if nkind[c] == "fn" {
-            nsyms = 0
+            locals_truncate(0)
             globals_visible = len(g_name) - 1
             cur_ret_ty = 5
             cur_ret_name = ""
@@ -3099,7 +3106,7 @@ fn check_program(prog: int) {
         }
         c = nnext[c]
     }
-    nsyms = 0
+    locals_truncate(0)
 }
 
 // Code generator written in Ache. Output is accumulated in chunks
@@ -3157,13 +3164,9 @@ fn c_type(ty: int) -> string {
 // A declaration that shadows an earlier name gets a unique C id;
 // the sequence never resets, matching the seed.
 fn shadow_id(name: string) -> int {
-    let mut i = 1
-    while i <= nsyms {
-        if sym_name[i] == name {
-            gen_name_seq += 1
-            return gen_name_seq
-        }
-        i += 1
+    if local_find(name) > 0 {
+        gen_name_seq += 1
+        return gen_name_seq
     }
     if global_lookup(name) > 0 {
         gen_name_seq += 1
@@ -3186,7 +3189,7 @@ fn w_sym_name(name: string, id: int) {
 }
 
 fn reset_locals() {
-    nsyms = 0
+    locals_truncate(0)
     globals_visible = len(g_name) - 1
 }
 
@@ -3346,14 +3349,10 @@ fn gen_expr(idx: int) {
                 i += 1
             }
         }
-        let mut out = ""
-        while i < len(text) {
-            if byte_at(text, i) != 95 {
-                out += chr(byte_at(text, i))
-            }
-            i += 1
-        }
-        w(out)
+        // Underscores removed in bulk: rebuilding chr by chr
+        // with += is quadratic time and retained memory on a
+        // long literal (200k float zeros never finished).
+        w(replace(slice(text, i, len(text)), "_", ""))
         if kind == "int" {
             w("LL")
         }
@@ -3397,14 +3396,9 @@ fn gen_expr(idx: int) {
     }
     if kind == "ident" {
         let mut id = 0
-        let mut i = nsyms
-        while i >= 1 {
-            if sym_name[i] == text {
-                id = sym_id[i]
-                i = 0
-            } else {
-                i -= 1
-            }
+        let li = local_find(text)
+        if li > 0 {
+            id = sym_id[li]
         }
         w_sym_name(text, id)
         return
@@ -3622,7 +3616,7 @@ fn gen_match(idx: int) {
         gen_expr(body)
         w("; } ")
         if bound {
-            nsyms -= 1
+            locals_truncate(nsyms - 1)
         }
         first = false
         arm = nnext[arm]
@@ -4247,9 +4241,9 @@ fn gen_for(idx: int) {
             gen_stmt(c)
             c = nnext[c]
         }
-        nsyms = saved2
+        locals_truncate(saved2)
         w("} }\n")
-        nsyms = saved
+        locals_truncate(saved)
         return
     }
     if nkind[range] != "bin" || ntext[range] != ".." {
@@ -4273,7 +4267,7 @@ fn gen_for(idx: int) {
     w("++) ")
     gen_block(child_at(idx, 1))
     w("}\n")
-    nsyms = saved
+    locals_truncate(saved)
 }
 
 // Type definitions in dependency order: a struct field may name a
@@ -4462,7 +4456,7 @@ fn gen_block(idx: int) {
         c = nnext[c]
     }
     w("}\n")
-    nsyms = saved
+    locals_truncate(saved)
 }
 
 fn w_fn_header(c: int) {

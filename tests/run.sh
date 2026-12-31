@@ -2018,6 +2018,50 @@ $TO ./seed/ache check /tmp/ache-manyglobals.ache > /dev/null
 $TO ./seed/ache emit-c /tmp/ache-manyglobals.ache > /dev/null
 check_diff /tmp/ache-manyglobals.ache
 emit_diff /tmp/ache-manyglobals.ache
+# local lookup is hash-indexed, not a backwards scope scan per
+# reference: 20000 locals referenced in declaration order (the
+# worst case for a scan, which quadruples per doubling) check and
+# emit well inside the timeout
+awk 'BEGIN { print "fn main() {";
+             for (i = 0; i < 20000; i++) printf "let v%d = %d\n", i, i;
+             for (i = 0; i < 20000; i++) printf "print(v%d)\n", i;
+             print "}" }' > /tmp/ache-manylocals.ache
+$TO ./seed/ache check /tmp/ache-manylocals.ache > /dev/null
+$TO ./seed/ache emit-c /tmp/ache-manylocals.ache > /dev/null
+check_diff /tmp/ache-manylocals.ache
+emit_diff /tmp/ache-manylocals.ache
+# duplicate parameters are a hash set, not a rescan of the previous
+# parameters per parameter: 20000 parameters stay fast, and a
+# duplicate hiding at the end is still caught
+awk 'BEGIN { printf "fn f(";
+             for (i = 0; i < 20000; i++) printf "%sp%d: int", (i ? ", " : ""), i;
+             print ") -> int { return p0 }";
+             print "fn main() { print(1) }" }' > /tmp/ache-manyparams.ache
+$TO ./seed/ache check /tmp/ache-manyparams.ache > /dev/null
+check_diff /tmp/ache-manyparams.ache
+awk 'BEGIN { printf "fn f(";
+             for (i = 0; i < 20000; i++) printf "%sp%d: int", (i ? ", " : ""), i;
+             print ", p0: int) -> int { return p0 }";
+             print "fn main() { print(1) }" }' > /tmp/ache-manyparams-dup.ache
+rc=0; ./seed/ache check /tmp/ache-manyparams-dup.ache > /dev/null 2>&1 || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL duplicate param among many rc=$rc"; exit 1; }
+check_diff /tmp/ache-manyparams-dup.ache
+# a match arm spelled with 200k leading zeros must not send the
+# self-hosted pattern_key quadratic (chr-by-chr concat retained
+# every prefix and never finished); it still duplicates 1
+{ printf 'fn main() { print(match 1 { '; head -c 200000 /dev/zero | tr '\0' '0'; printf '1 => 1, _ => 0 }) }\n'; } > /tmp/ache-patzeros.ache
+check_diff /tmp/ache-patzeros.ache
+emit_diff /tmp/ache-patzeros.ache
+{ printf 'fn main() { print(match 1 { '; head -c 200000 /dev/zero | tr '\0' '0'; printf '1 => 1, 1 => 2, _ => 0 }) }\n'; } > /tmp/ache-patzeros-dup.ache
+rc=0; ./seed/ache check /tmp/ache-patzeros-dup.ache > /dev/null 2>&1 || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL duplicate leading-zero arm rc=$rc"; exit 1; }
+check_diff /tmp/ache-patzeros-dup.ache
+# long numeric literals emit in bulk, not chr by chr: 200k float
+# zeros and 200k hex leading zeros stay well inside the timeout
+{ printf 'fn main() { print(1.'; head -c 200000 /dev/zero | tr '\0' '0'; printf ') }\n'; } > /tmp/ache-floatzeros.ache
+emit_diff /tmp/ache-floatzeros.ache
+{ printf 'fn main() { print(0x'; head -c 200000 /dev/zero | tr '\0' '0'; printf '1) }\n'; } > /tmp/ache-hexzeros.ache
+emit_diff /tmp/ache-hexzeros.ache
 printf 'struct P { x: int }\nlet mut counter = 1\nlet p = P(7)\nlet doubled = counter + p.x\nfn bump() -> int { counter += 1 return counter }\nfn main() { print(doubled) print(bump()) let counter = 100 print(counter) if true { let p = P(9) print(p.x) } print(p.x) print(counter) }\n' > /tmp/ache-globalshadow.ache
 ./seed/ache emit-c /tmp/ache-globalshadow.ache > /tmp/ache-globalshadow.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-globalshadow /tmp/ache-globalshadow.c
