@@ -1335,9 +1335,13 @@ reject "struct named bool" 'struct bool { x: int } fn main() { print(1) }'
 check_diff /tmp/ache-reject.ache
 reject "enum named float" 'enum float { A B } fn main() { print(1) }'
 check_diff /tmp/ache-reject.ache
-printf 'enum len { A(int), B } fn main() { let e = len.A(7) print(match e { len.A(v) => v, len.B => 0 }) }\n' > /tmp/ache-enum-builtin.ache
+printf 'enum len { A(int), B } fn main() { let e = len.A(7) print(match e { len.A(v) => v, len.B => 0 }) print(len("abc")) }\n' > /tmp/ache-enum-builtin.ache
 check_diff /tmp/ache-enum-builtin.ache
 emit_diff /tmp/ache-enum-builtin.ache
+./seed/ache emit-c /tmp/ache-enum-builtin.ache > /tmp/ache-enum-builtin.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-enum-builtin /tmp/ache-enum-builtin.c
+[ "$(/tmp/ache-enum-builtin)" = "7
+3" ] || { echo "FAIL enum named like a builtin"; exit 1; }
 # mkdir/remove_file: single level, false (never a trap) when the
 # directory exists, the parent is missing, the path is missing, or
 # remove_file is aimed at a directory; a symlink is unlinked itself,
