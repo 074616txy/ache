@@ -1525,6 +1525,27 @@ reject "index_of int arg" 'fn main() { print(index_of("a", 1)) }'
 check_diff /tmp/ache-reject.ache
 reject "index_of redefinition" 'fn index_of(a: string, b: string) -> int { return 0 } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# upper/lower fold ASCII only; digits, punctuation and non-ASCII
+# bytes pass through, the input string is not mutated
+printf 'fn main() { let s = "Hello, World! 123" print(upper(s)) print(lower(s)) print(s) print(upper("")) print(lower("ABC xyz")) print(upper("a-z A-Z")) }\n' > /tmp/ache-case.ache
+./seed/ache emit-c /tmp/ache-case.ache > /tmp/ache-case.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-case /tmp/ache-case.c
+[ "$(/tmp/ache-case)" = "HELLO, WORLD! 123
+hello, world! 123
+Hello, World! 123
+
+abc xyz
+A-Z A-Z" ] || { echo "FAIL upper/lower"; exit 1; }
+check_diff /tmp/ache-case.ache
+emit_diff /tmp/ache-case.ache
+reject "upper arity" 'fn main() { print(upper()) }'
+check_diff /tmp/ache-reject.ache
+reject "lower int arg" 'fn main() { print(lower(1)) }'
+check_diff /tmp/ache-reject.ache
+reject "upper redefinition" 'fn upper(s: string) -> string { return s } fn main() { }'
+check_diff /tmp/ache-reject.ache
+reject "lower redefinition" 'fn lower(s: string) -> string { return s } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # hex integer literals: 0x/0X, underscores between digits, value
 # capped at int64 max like decimal; match patterns key by value,
 # so 0x10 duplicates 16 and -0x0 duplicates 0

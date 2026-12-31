@@ -980,7 +980,8 @@ fn builtin_ret(name: string) -> int {
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
        name == "chr" || name == "str" || name == "join" ||
-       name == "trim" || name == "replace" || name == "str_float" || name == "env_get" ||
+       name == "trim" || name == "upper" || name == "lower" ||
+       name == "replace" || name == "str_float" || name == "env_get" ||
        name == "read_line" || name == "read_stdin" ||
        name == "path_join" || name == "path_dir" || name == "path_base" ||
        name == "path_ext" || name == "path_stem" ||
@@ -1319,7 +1320,7 @@ fn is_reserved(name: string) -> bool {
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
                  "chr", "str", "parse_int", "starts_with", "contains", "index_of", "ends_with",
-                 "replace", "trim",
+                 "replace", "trim", "upper", "lower",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
@@ -1553,6 +1554,7 @@ fn builtin_arity(name: string) -> int {
     if name == "read_file" || name == "arg" || name == "exit" ||
        name == "eprint" || name == "map_len" || name == "chr" ||
        name == "str" || name == "parse_int" || name == "trim" ||
+       name == "upper" || name == "lower" ||
        name == "parse_float" || name == "str_float" ||
        name == "map_keys" || name == "fields" || name == "env_get" ||
        name == "env_has" || name == "make_executable" || name == "sleep_ms" ||
@@ -1586,6 +1588,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         return -1
     }
     if name == "read_file" || name == "parse_int" || name == "trim" ||
+       name == "upper" || name == "lower" ||
        name == "parse_float" || name == "fields" || name == "env_get" ||
        name == "env_has" || name == "make_executable" || name == "list_dir" ||
        name == "path_dir" || name == "path_base" || name == "path_ext" ||
@@ -3477,7 +3480,8 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "join" || name == "split" || name == "chr" ||
            name == "str" || name == "parse_int" ||
            name == "starts_with" || name == "contains" || name == "index_of" ||
-           name == "ends_with" || name == "replace" || name == "trim" || name == "map_keys" ||
+           name == "ends_with" || name == "replace" || name == "trim" ||
+           name == "upper" || name == "lower" || name == "map_keys" ||
            name == "parse_float" || name == "str_float" || name == "fields" ||
            name == "env_get" || name == "env_has" || name == "append_file" ||
            name == "sort" || name == "read_line" || name == "read_stdin" ||
@@ -4447,6 +4451,22 @@ fn emit_prelude() {
     w("  while (n && (s[n-1] == ' ' || s[n-1] == '\\t' || s[n-1] == '\\n' || s[n-1] == '\\r')) n--;\n")
     w("  char* r = malloc(n + 1); memcpy(r, s, n); r[n] = 0; return r;\n")
     w("}\n")
+    w("/* upper/lower fold ASCII letters only; every other byte,\n")
+    w("   including UTF-8 sequences, passes through unchanged. */\n")
+    w("static __attribute__((unused)) const char* ache_case(const char* s, int up) {\n")
+    w("  size_t n = strlen(s);\n")
+    w("  char* r = malloc(n + 1);\n")
+    w("  for (size_t i = 0; i < n; i++) {\n")
+    w("    char c = s[i];\n")
+    w("    if (up && c >= 'a' && c <= 'z') c -= 'a' - 'A';\n")
+    w("    if (!up && c >= 'A' && c <= 'Z') c += 'a' - 'A';\n")
+    w("    r[i] = c;\n")
+    w("  }\n")
+    w("  r[n] = 0;\n")
+    w("  return r;\n")
+    w("}\n")
+    w("static __attribute__((unused)) const char* ache_upper(const char* s) { return ache_case(s, 1); }\n")
+    w("static __attribute__((unused)) const char* ache_lower(const char* s) { return ache_case(s, 0); }\n")
     w("/* Path helpers are pure string operations on '/' only: no \".\" or\n")
     w("   \"..\" normalization, and path_join is not a sandbox -- an absolute\n")
     w("   second argument replaces the first, like Python. path_dir of a\n")
