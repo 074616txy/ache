@@ -21,7 +21,9 @@ Section types:
   (0 = none, else string index + 1), child_count varint, children.
   The root is a program node; flag is 0 or 1, and 1 only on a
   `let` (the mut bit); line and col are 1-based and fit in a
-  signed 32-bit int. Readers reject anything else.
+  signed 32-bit int; text is present exactly on the kinds that
+  carry a token (names, operators, literals) and absent on
+  structural kinds. Readers reject anything else.
 - `2` strings: count varint, then each length varint + bytes,
   in first-appearance order. Entries are non-empty and unique,
   every entry is referenced by the AST, and first references

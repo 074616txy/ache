@@ -4488,6 +4488,24 @@ static int read_ast_depth(Reader *r, int depth) {
         if (tid == (uint64_t)nseen_strs + 1) nseen_strs++;
         text = loaded_strs[tid-1].s; n = loaded_strs[tid-1].n;
     }
+    /* Text presence is fixed by kind: names, operators and
+       literals always carry their token text; structural nodes
+       never do. A program root with text, or an ident without,
+       is not a tree pack could have written. */
+    {
+        int wants_text =
+            kind == N_FN || kind == N_PARAM || kind == N_LET ||
+            kind == N_FOR || kind == N_FIELD || kind == N_BIN ||
+            kind == N_UN || kind == N_TRY || kind == N_IDENT ||
+            kind == N_INT || kind == N_FLOAT || kind == N_STRING ||
+            kind == N_BOOL || kind == N_NIL || kind == N_STRUCT ||
+            kind == N_ENUM;
+        if (wants_text != (tid != 0)) {
+            fprintf(stderr, "corrupt .acheb: bad node text (%s)\n",
+                    node_names[kind]);
+            exit(1);
+        }
+    }
     int node = new_node(kind, text, n);
     nodes[node].flag = (int)flag;
     nodes[node].line = (int)line;
