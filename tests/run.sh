@@ -487,6 +487,28 @@ done
   i=0; while [ $i -lt 300 ]; do echo '    print(f(1))'; i=$((i+1)); done; echo '}'; } > /tmp/ache-shallowcalls.ache
 ./seed/ache check /tmp/ache-shallowcalls.ache > /dev/null
 check_diff /tmp/ache-shallowcalls.ache
+# CLI validation comes before any file access: an unknown command is
+# reported as such even when the named file would not lex, a known
+# command with the wrong arity is a usage error, and IO failures are
+# exit 2 for every command including info/dump
+rc=0; ./seed/ache bogus /tmp/ache-badesc.ache > /dev/null 2> /tmp/ache-cli.err || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL unknown command rc=$rc"; exit 1; }
+grep -q "unknown command bogus" /tmp/ache-cli.err || { echo "FAIL unknown command message"; exit 1; }
+if grep -q "invalid escape" /tmp/ache-cli.err; then echo "FAIL unknown command lexed file first"; exit 1; fi
+rc=0; ./seed/ache pack examples/fib.ache > /dev/null 2> /tmp/ache-cli.err || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL pack arity rc=$rc"; exit 1; }
+grep -q "^usage:" /tmp/ache-cli.err || { echo "FAIL pack arity message"; exit 1; }
+rc=0; ./seed/ache check examples/fib.ache extra > /dev/null 2>&1 || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL extra argument rc=$rc"; exit 1; }
+for cmd in lex parse check emit-c info dump; do
+    rc=0; ./seed/ache $cmd /tmp/ache-no-such-file > /dev/null 2>&1 || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL $cmd missing file rc=$rc"; exit 1; }
+done
+./seed/ache --help > /tmp/ache-cli.out 2> /tmp/ache-cli.err || { echo "FAIL --help rc"; exit 1; }
+grep -q "^usage:" /tmp/ache-cli.out || { echo "FAIL --help output"; exit 1; }
+[ ! -s /tmp/ache-cli.err ] || { echo "FAIL --help wrote stderr"; exit 1; }
+rc=0; ./seed/ache > /dev/null 2>&1 || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL no arguments rc=$rc"; exit 1; }
 # pack refuses outputs that would destroy data: the input itself, a
 # symlink, a directory; a pre-existing "<out>.tmp" file is not ours
 # to truncate either

@@ -2570,7 +2570,7 @@ static unsigned char *read_whole_file(const char *path, size_t *out_len) {
 static int load_module(const char *path, int dump_ast) {
     size_t sz;
     unsigned char *buf = read_whole_file(path, &sz);
-    if (!buf) { perror(path); return 1; }
+    if (!buf) { perror(path); return 2; } /* IO errors are 2, like every command */
     static const unsigned char magic[8] = {0x89,'A','C','H','E',0x0D,0x0A,0x1A};
     if (sz < 16 || memcmp(buf, magic, 8)) {
         fprintf(stderr, "%s: not an ache module (bad magic)\n", path); return 1;
@@ -2674,6 +2674,33 @@ int main(int argc, char **argv) {
         puts(buf);
         return 0;
     }
+    /* Validate the command and its arity before touching any file:
+       a typo'd command must not be masked by a lex error in the
+       file it happened to name. Exit 2 is usage/IO, 1 is a source
+       or module error. */
+    {
+        static const char *usage =
+            "usage: ache lex|parse|check|emit-c <file> | pack <in> <out.acheb> | info|dump <file.acheb>\n";
+        if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
+            printf("%s", usage); return 0;
+        }
+        int is_pack = argc >= 2 && !strcmp(argv[1], "pack");
+        int is_file = argc >= 2 && (!strcmp(argv[1], "lex") ||
+            !strcmp(argv[1], "parse") || !strcmp(argv[1], "check") ||
+            !strcmp(argv[1], "emit-c") || !strcmp(argv[1], "info") ||
+            !strcmp(argv[1], "dump"));
+        if (!is_pack && !is_file) {
+            if (argc < 2) { fprintf(stderr, "%s", usage); return 2; }
+            fprintf(stderr, "unknown command ");
+            for (const char *p = argv[1]; *p; p++)
+                fputc(*p >= 32 && *p < 127 ? *p : '?', stderr);
+            fprintf(stderr, "\n%s", usage);
+            return 2;
+        }
+        if ((is_pack && argc != 4) || (is_file && argc != 3)) {
+            fprintf(stderr, "%s", usage); return 2;
+        }
+    }
     if (argc == 4 && !strcmp(argv[1], "pack")) {
         /* Refuse outputs that would destroy something: the input
            itself (same path, hard link or symlink to it), a symlink
@@ -2707,7 +2734,6 @@ int main(int argc, char **argv) {
     }
     if (argc == 3 && !strcmp(argv[1], "info")) return load_module(argv[2], 0);
     if (argc == 3 && !strcmp(argv[1], "dump")) return load_module(argv[2], 1);
-    if (argc != 3) { fprintf(stderr, "usage: ache lex|parse|check|emit-c <file> | pack <in> <out.acheb> | info|dump <file.acheb>\n"); return 2; }
     size_t sz;
     char *buf = (char *)read_whole_file(argv[2], &sz);
     if (!buf) { perror(argv[2]); return 2; }
