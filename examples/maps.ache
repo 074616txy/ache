@@ -1,0 +1,16 @@
+fn main() {
+    let mut counts = map_new()
+    let words = ["ache", "blood", "ache", "ache", "blood"]
+    for i in 0..len(words) {
+        print(words[i])
+    }
+    map_set(counts, "ache", 3)
+    map_set(counts, "blood", 2)
+    print(map_get(counts, "ache"))
+    print(map_has(counts, "rust"))
+    print(map_len(counts))
+    for i in 0..100 {
+        map_set(counts, "k" + slice("0123456789", i % 10, i % 10 + 1), i)
+    }
+    print(map_len(counts))
+}

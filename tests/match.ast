@@ -1,0 +1,29 @@
+(program
+  (fn grade
+    (param score
+      (ident int)
+    )
+    (param ->
+      (ident string)
+    )
+    (block
+      (return
+        (match
+          (ident score)
+          (arm
+            (int 100)
+            (string "perfect")
+          )
+          (arm
+            (int 0)
+            (string "zero")
+          )
+          (arm
+            (ident _)
+            (string "somewhere in between")
+          )
+        )
+      )
+    )
+  )
+)

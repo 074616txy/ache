@@ -1,0 +1,97 @@
+(program
+  (use
+    (ident http)
+    (ident json)
+  )
+  (fn main
+    (block
+      (let users
+        (try
+          (call
+            (field json
+              (try
+                (call
+                  (field get
+                    (ident http)
+                  )
+                  (string "https://api.example.com/users")
+                )
+              )
+            )
+          )
+        )
+      )
+      (let adults
+        (call
+          (field filter
+            (ident users)
+          )
+          (lambda
+            (param u)
+            (bin >=
+              (field age
+                (ident u)
+              )
+              (int 18)
+            )
+          )
+        )
+      )
+      (expr
+        (call
+          (ident print)
+          (call
+            (field join
+              (call
+                (field map
+                  (ident adults)
+                )
+                (lambda
+                  (param u)
+                  (field name
+                    (ident u)
+                  )
+                )
+              )
+            )
+            (string ", ")
+          )
+        )
+      )
+      (for i
+        (bin ..
+          (int 0)
+          (int 10)
+        )
+        (block
+          (if
+            (bin &&
+              (bin ==
+                (bin %
+                  (ident i)
+                  (int 2)
+                )
+                (int 0)
+              )
+              (bin !=
+                (ident i)
+                (int 0)
+              )
+            )
+            (block
+              (expr
+                (call
+                  (ident print)
+                  (bin *
+                    (ident i)
+                    (float 1.5)
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+)

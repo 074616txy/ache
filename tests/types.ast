@@ -1,0 +1,60 @@
+(program
+  (struct User
+    (param name
+      (ident string)
+    )
+    (param age
+      (ident int)
+    )
+  )
+  (enum Shape
+    (param Circle
+      (ident float)
+    )
+    (param Square
+      (ident float)
+    )
+    (param Point)
+  )
+  (fn describe
+    (param s
+      (ident Shape)
+    )
+    (param ->
+      (ident string)
+    )
+    (block
+      (if
+        (bin ==
+          (ident s)
+          (field Point
+            (ident Shape)
+          )
+        )
+        (block
+          (return
+            (string "point")
+          )
+        )
+        (if
+          (bin ==
+            (ident s)
+            (field Circle
+              (ident Shape)
+            )
+          )
+          (block
+            (return
+              (string "circle")
+            )
+          )
+          (block
+            (return
+              (string "other")
+            )
+          )
+        )
+      )
+    )
+  )
+)

@@ -1,0 +1,30 @@
+enum Shape {
+    Circle(float),
+    Square(float),
+    Point
+}
+
+fn area(s: Shape) -> float {
+    return match s {
+        Shape.Circle(r) => 3.0 * r * r,
+        Shape.Square(side) => side * side,
+        Shape.Point => 0.0
+    }
+}
+
+fn grade(score: int) -> string {
+    return match score {
+        100 => "perfect",
+        0 => "zero",
+        _ => "somewhere in between"
+    }
+}
+
+fn main() {
+    let c = Shape.Circle(2.0)
+    print(area(c))
+    print(area(Shape.Square(3.0)))
+    print(area(Shape.Point))
+    print(grade(100))
+    print(grade(55))
+}

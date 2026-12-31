@@ -1,0 +1,7 @@
+fn grade(score: int) -> string {
+    return match score {
+        100 => "perfect",
+        0 => "zero",
+        _ => "somewhere in between"
+    }
+}
