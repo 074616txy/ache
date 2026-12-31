@@ -1665,6 +1665,40 @@ reject "is_inf arity" 'fn main() { print(is_inf(1.0, 2.0)) }'
 check_diff /tmp/ache-reject.ache
 reject "is_finite redefinition" 'fn is_finite(x: float) -> bool { return true } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# floor/ceil round without libm: signed zero survives (ceil of a
+# negative fraction is -0), values at and past 2^52 are already
+# integral and pass through, nan/inf pass through, subnormals round
+# to the nearest integer on their side of zero
+printf 'fn main() { print(floor(1.5)) print(floor(-1.5)) print(ceil(1.5)) print(ceil(-1.5)) print(floor(-0.5)) print(ceil(-0.5)) print(floor(0.5)) print(ceil(0.5)) print(floor(-0.0)) print(ceil(-0.0)) print(floor(2.0)) print(ceil(-2.0)) print(floor(4503599627370495.5)) print(ceil(-4503599627370495.5)) print(floor(parse_float("1e308"))) print(is_nan(floor(0.0 / 0.0))) print(is_inf(ceil(parse_float("inf")))) print(floor(parse_float("5e-324"))) print(ceil(parse_float("-5e-324"))) }\n' > /tmp/ache-floorceil.ache
+./seed/ache emit-c /tmp/ache-floorceil.ache > /tmp/ache-floorceil.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-floorceil /tmp/ache-floorceil.c
+[ "$(/tmp/ache-floorceil)" = "1
+-2
+2
+-1
+-1
+-0
+0
+1
+-0
+-0
+2
+-2
+4.5036e+15
+-4.5036e+15
+1e+308
+1
+1
+0
+-0" ] || { echo "FAIL floor/ceil"; /tmp/ache-floorceil; exit 1; }
+check_diff /tmp/ache-floorceil.ache
+emit_diff /tmp/ache-floorceil.ache
+reject "floor int arg" 'fn main() { print(floor(1)) }'
+check_diff /tmp/ache-reject.ache
+reject "ceil arity" 'fn main() { print(ceil(1.0, 2.0)) }'
+check_diff /tmp/ache-reject.ache
+reject "floor redefinition" 'fn floor(x: float) -> float { return x } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # len/byte_at/slice share a one-entry string-length cache:
 # alternating strings must never see each other's length, and
 # bounds traps stay exact

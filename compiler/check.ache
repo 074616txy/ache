@@ -1006,7 +1006,7 @@ fn builtin_ret(name: string) -> int {
     if name == "to_bytes" {
         return 6
     }
-    if name == "parse_float" {
+    if name == "parse_float" || name == "floor" || name == "ceil" {
         return 1
     }
     if name == "write_file" || name == "map_has" || name == "contains" ||
@@ -1336,7 +1336,7 @@ fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "ends_with",
+                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "ends_with",
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "upper", "lower",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
@@ -1582,7 +1582,8 @@ fn builtin_arity(name: string) -> int {
        name == "file_exists" || name == "is_dir" || name == "is_file" ||
        name == "file_size" || name == "mkdir" || name == "remove_file" ||
        name == "is_digit" || name == "is_alpha" || name == "is_space" ||
-       name == "is_nan" || name == "is_inf" || name == "is_finite" {
+       name == "is_nan" || name == "is_inf" || name == "is_finite" ||
+       name == "floor" || name == "ceil" {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
@@ -1631,7 +1632,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         return 0
     }
     if name == "str_float" || name == "is_nan" || name == "is_inf" ||
-       name == "is_finite" {
+       name == "is_finite" || name == "floor" || name == "ceil" {
         return 1
     }
     if name == "map_len" || name == "map_keys" {
