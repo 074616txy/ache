@@ -1667,6 +1667,49 @@ reject "remove_at arity" 'fn main() { let mut xs = [1] print(remove_at(xs)) }'
 check_diff /tmp/ache-reject.ache
 reject "remove_at redefinition" 'fn remove_at(xs: int, i: int) -> int { return i } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# insert puts a value at index i (0..len) in either array kind,
+# shifting the tail right and growing past capacity; i == len
+# appends and anything past it traps. Mutable place, like push.
+printf 'fn main() { let mut xs = [10, 30] insert(xs, 1, 20) insert(xs, 0, 0) insert(xs, len(xs), 40) print(len(xs)) print(xs[0] + xs[1] + xs[2] + xs[3] + xs[4]) let mut ys = [1] let mut i = 0 while i < 20 { insert(ys, 0, i) i = i + 1 } print(len(ys)) print(ys[0]) print(ys[20]) let mut ws = ["a", "c"] insert(ws, 1, "b") print(join(ws, "|")) let mut zs = [5, 6, 7] insert(zs, 1, pop(zs)) print(zs[0] + zs[1] + zs[2]) print(len(zs)) }\n' > /tmp/ache-insert.ache
+./seed/ache emit-c /tmp/ache-insert.ache > /tmp/ache-insert.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-insert /tmp/ache-insert.c
+[ "$(/tmp/ache-insert)" = "5
+100
+21
+19
+1
+a|b|c
+18
+3" ] || { echo "FAIL insert"; /tmp/ache-insert; exit 1; }
+check_diff /tmp/ache-insert.ache
+emit_diff /tmp/ache-insert.ache
+printf 'fn main() { let mut xs = [1, 2] insert(xs, 3, 9) }\n' > /tmp/ache-insert-oob.ache
+./seed/ache emit-c /tmp/ache-insert-oob.ache > /tmp/ache-insert-oob.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-insert-oob /tmp/ache-insert-oob.c
+if /tmp/ache-insert-oob > /dev/null 2> /tmp/ache-insert-oob.err; then echo "FAIL insert oob ran"; exit 1; fi
+grep -q "index out of bounds: 3 (len 2)" /tmp/ache-insert-oob.err || { echo "FAIL insert oob message"; exit 1; }
+emit_diff /tmp/ache-insert-oob.ache
+printf 'fn main() { let mut xs = [1, 2] insert(xs, 0 - 1, 9) }\n' > /tmp/ache-insert-neg.ache
+./seed/ache emit-c /tmp/ache-insert-neg.ache > /tmp/ache-insert-neg.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-insert-neg /tmp/ache-insert-neg.c
+if /tmp/ache-insert-neg > /dev/null 2>&1; then echo "FAIL insert negative ran"; exit 1; fi
+emit_diff /tmp/ache-insert-neg.ache
+reject "insert immutable" 'fn main() { let xs = [1, 2] insert(xs, 0, 9) }'
+check_diff /tmp/ache-reject.ache
+reject "insert string" 'fn main() { let mut s = "ab" insert(s, 0, 9) }'
+check_diff /tmp/ache-reject.ache
+reject "insert index type" 'fn main() { let mut xs = [1] insert(xs, "0", 9) }'
+check_diff /tmp/ache-reject.ache
+reject "insert value type" 'fn main() { let mut xs = [1] insert(xs, 0, "9") }'
+check_diff /tmp/ache-reject.ache
+reject "insert string value type" 'fn main() { let mut ws = ["a"] insert(ws, 0, 9) }'
+check_diff /tmp/ache-reject.ache
+reject "insert arity" 'fn main() { let mut xs = [1] insert(xs, 0) }'
+check_diff /tmp/ache-reject.ache
+reject "insert is void" 'fn main() { let mut xs = [1] print(insert(xs, 0, 9)) }'
+check_diff /tmp/ache-reject.ache
+reject "insert redefinition" 'fn insert(xs: int, i: int, v: int) { } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # top-level symbol lookup is hash-indexed, not a scan per reference:
 # 4000 functions called in reverse definition order (the worst case
 # for a linear scan) check and emit well inside the timeout, and a
