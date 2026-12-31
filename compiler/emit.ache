@@ -998,7 +998,8 @@ fn builtin_ret(name: string) -> int {
        name == "is_dir" || name == "is_file" || name == "mkdir" ||
        name == "remove_file" ||
        name == "rename_file" || name == "is_digit" ||
-       name == "is_alpha" || name == "is_space" {
+       name == "is_alpha" || name == "is_space" ||
+       name == "is_nan" || name == "is_inf" || name == "is_finite" {
         return 2
     }
     if name == "print" || name == "eprint" || name == "exit" ||
@@ -1317,7 +1318,7 @@ fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "count", "is_digit", "is_alpha", "is_space", "ends_with",
+                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "ends_with",
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "upper", "lower",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
@@ -1562,7 +1563,8 @@ fn builtin_arity(name: string) -> int {
        name == "to_bytes" || name == "from_bytes" ||
        name == "file_exists" || name == "is_dir" || name == "is_file" ||
        name == "file_size" || name == "mkdir" || name == "remove_file" ||
-       name == "is_digit" || name == "is_alpha" || name == "is_space" {
+       name == "is_digit" || name == "is_alpha" || name == "is_space" ||
+       name == "is_nan" || name == "is_inf" || name == "is_finite" {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
@@ -1610,7 +1612,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "is_space" {
         return 0
     }
-    if name == "str_float" {
+    if name == "str_float" || name == "is_nan" || name == "is_inf" ||
+       name == "is_finite" {
         return 1
     }
     if name == "map_len" || name == "map_keys" {
@@ -3594,6 +3597,7 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "starts_with" || name == "contains" || name == "index_of" ||
            name == "last_index_of" || name == "count" ||
            name == "is_digit" || name == "is_alpha" || name == "is_space" ||
+           name == "is_nan" || name == "is_inf" || name == "is_finite" ||
            name == "ends_with" || name == "replace" || name == "repeat" ||
            name == "trim_chars" || name == "pad_left" ||
            name == "pad_right" || name == "trim" ||
@@ -4658,6 +4662,9 @@ fn emit_prelude() {
     w("static __attribute__((unused)) bool ache_is_digit(int64_t c) { return c >= 48 && c <= 57; }\n")
     w("static __attribute__((unused)) bool ache_is_alpha(int64_t c) { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122); }\n")
     w("static __attribute__((unused)) bool ache_is_space(int64_t c) { return c == 32 || c == 9 || c == 10 || c == 13; }\n")
+    w("static __attribute__((unused)) bool ache_is_nan(double x) { return x != x; }\n")
+    w("static __attribute__((unused)) bool ache_is_inf(double x) { return x != 0 && x * 2 == x; }\n")
+    w("static __attribute__((unused)) bool ache_is_finite(double x) { return x - x == 0; }\n")
     w("static __attribute__((unused)) const char* ache_upper(const char* s) { return ache_case(s, 1); }\n")
     w("static __attribute__((unused)) const char* ache_lower(const char* s) { return ache_case(s, 0); }\n")
     w("/* Path helpers are pure string operations on '/' only: no \".\" or\n")

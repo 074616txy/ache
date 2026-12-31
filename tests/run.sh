@@ -1639,6 +1639,32 @@ reject "is_alpha arity" 'fn main() { print(is_alpha(65, 66)) }'
 check_diff /tmp/ache-reject.ache
 reject "is_space redefinition" 'fn is_space(c: int) -> bool { return true } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# is_nan/is_inf/is_finite classify floats without libm: exactly one
+# of is_nan, is_inf, is_finite holds for any value, including the
+# largest finite literal and both zeros
+printf 'fn main() { let nan = 0.0 / 0.0 let inf = parse_float("inf") print(is_nan(nan)) print(is_nan(1.5)) print(is_nan(inf)) print(is_inf(inf)) print(is_inf(-inf)) print(is_inf(parse_float("1.7976931348623157e308"))) print(is_inf(0.0)) print(is_finite(1.5)) print(is_finite(-0.0)) print(is_finite(inf)) print(is_finite(nan)) print(is_finite(parse_float("5e-324"))) }\n' > /tmp/ache-floatclass.ache
+./seed/ache emit-c /tmp/ache-floatclass.ache > /tmp/ache-floatclass.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-floatclass /tmp/ache-floatclass.c
+[ "$(/tmp/ache-floatclass)" = "1
+0
+0
+1
+1
+0
+0
+1
+1
+0
+0
+1" ] || { echo "FAIL float classification"; /tmp/ache-floatclass; exit 1; }
+check_diff /tmp/ache-floatclass.ache
+emit_diff /tmp/ache-floatclass.ache
+reject "is_nan int arg" 'fn main() { print(is_nan(1)) }'
+check_diff /tmp/ache-reject.ache
+reject "is_inf arity" 'fn main() { print(is_inf(1.0, 2.0)) }'
+check_diff /tmp/ache-reject.ache
+reject "is_finite redefinition" 'fn is_finite(x: float) -> bool { return true } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # upper/lower fold ASCII only; digits, punctuation and non-ASCII
 # bytes pass through, the input string is not mutated
 printf 'fn main() { let s = "Hello, World! 123" print(upper(s)) print(lower(s)) print(s) print(upper("")) print(lower("ABC xyz")) print(upper("a-z A-Z")) }\n' > /tmp/ache-case.ache
