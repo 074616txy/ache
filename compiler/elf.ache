@@ -21,7 +21,8 @@
 // print_str, bounds-checked byte_at, arena slice, chr, str
 // parse_int, starts_with, ends_with and the character
 // class predicates, upper, lower, trim, index_of,
-// contains, last_index_of, count, repeat, trim_chars,
+// index_of_from, contains, last_index_of, count, repeat,
+// trim_chars,
 // pad_left, pad_right, replace, the path helpers, the
 // stat probes, the filesystem mutations and the clocks),
 // but every byte of it goes through the encoder, and addresses are
@@ -1809,6 +1810,40 @@ fn emit_contains(index_of_fn: int) {
     emit_ret()
 }
 
+// index_of_from(s, p, start): the seed runtime's first
+// hit at or after start, or -1; an empty needle matches
+// at start. start must lie in 0..len(s), trapping with
+// the seed runtime's message outside it: the unsigned
+// compare against len catches a negative start as a huge
+// value, like slice. The search itself is index_of on
+// s + start, with start added back to a hit; -1 stays
+// -1. Three pushes preserve rbx/r12/r13 and keep rsp
+// 16-aligned at the inner calls.
+fn emit_index_of_from(strlen_fn: int, index_of_fn: int, trap_oob: int) {
+    let done = label_new()
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_mov_rr(rbx, rdi)
+    emit_mov_rr(r12, rsi)
+    emit_mov_rr(r13, rdx)
+    emit_call(strlen_fn)
+    emit_cmp_rr(r13, rax)
+    emit_jcc(7, trap_oob)
+    emit_mov_rr(rdi, rbx)
+    emit_add_rr(rdi, r13)
+    emit_mov_rr(rsi, r12)
+    emit_call(index_of_fn)
+    emit_test_rr(rax, rax)
+    emit_jcc(12, done)
+    emit_add_rr(rax, r13)
+    label_define(done)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
 // last_index_of(s, p): the seed runtime's KMP scan
 // keeping the last hit, or -1; an empty needle matches
 // at the end (strlen(s)), mirroring index_of at 0.
@@ -3165,6 +3200,9 @@ fn build_code() {
     let lower_fn = label_new()
     let trim_fn = label_new()
     let index_of_fn = label_new()
+    let index_of_from_fn = label_new()
+    let trap_index_from_oob = label_new()
+    let msg_index_from_oob = label_new()
     let contains_fn = label_new()
     let last_index_of_fn = label_new()
     let count_fn = label_new()
@@ -4104,6 +4142,59 @@ fn build_code() {
     emit_call(index_of_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_fn)
+    // index_of_from: a hit at the start offset and the
+    // next overlapping one, a start past the last hit, a
+    // mid-string hit, an empty needle at start and at
+    // the end, a needle starting at the end, and the
+    // empty string with an empty needle
+    emit_lea_rip(rdi, str_m)
+    emit_lea_rip(rsi, str_o)
+    emit_mov_imm32(rdx, 0)
+    emit_call(index_of_from_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_m)
+    emit_lea_rip(rsi, str_o)
+    emit_mov_imm32(rdx, 1)
+    emit_call(index_of_from_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_m)
+    emit_lea_rip(rsi, str_o)
+    emit_mov_imm32(rdx, 2)
+    emit_call(index_of_from_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_e)
+    emit_mov_imm32(rdx, 1) // index_of_from start
+    emit_call(index_of_from_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_empty)
+    emit_mov_imm32(rdx, 2)
+    emit_call(index_of_from_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_empty)
+    emit_mov_imm32(rdx, 4)
+    emit_call(index_of_from_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_e)
+    emit_mov_imm32(rdx, 4)
+    emit_call(index_of_from_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_empty)
+    emit_lea_rip(rsi, str_empty)
+    emit_mov_imm32(rdx, 0)
+    emit_call(index_of_from_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
     // contains: a hit at offset 0, a miss, the empty
     // needle in the empty string and in a string, and a
     // needle in the empty string
@@ -4962,6 +5053,10 @@ fn build_code() {
     emit_trim(strlen_fn, alloc_fn, memcpy_fn)
     label_define(index_of_fn)
     emit_index_of(strlen_fn, alloc_fn)
+    label_define(index_of_from_fn)
+    emit_index_of_from(strlen_fn, index_of_fn, trap_index_from_oob)
+    label_define(trap_index_from_oob)
+    emit_trap_stub(msg_index_from_oob, 28, write_fn)
     label_define(contains_fn)
     emit_contains(index_of_fn)
     label_define(last_index_of_fn)
@@ -5129,6 +5224,8 @@ fn build_code() {
     label_define(str_s)
     emit_bytes("ch")
     emit_u8(0)
+    label_define(msg_index_from_oob)
+    emit_bytes("index_of_from out of bounds\n")
     label_define(msg_replace_large)
     emit_bytes("replace: result too large\n")
     label_define(str_t)

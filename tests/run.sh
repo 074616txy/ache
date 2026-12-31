@@ -1715,6 +1715,43 @@ reject "last_index_of int arg" 'fn main() { print(last_index_of("a", 1)) }'
 check_diff /tmp/ache-reject.ache
 reject "last_index_of redefinition" 'fn last_index_of(a: string, b: string) -> int { return 0 } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# index_of_from: first hit at or after start, -1 when absent;
+# an empty needle matches at start (mirroring index_of at 0),
+# and start at len(s) is valid while past it traps like slice
+printf 'fn main() { print(index_of_from("abcabc", "bc", 0)) print(index_of_from("abcabc", "bc", 2)) print(index_of_from("abcabc", "bc", 5)) print(index_of_from("hello", "", 3)) print(index_of_from("hello", "", 5)) print(index_of_from("hello", "o", 5)) print(index_of_from("", "", 0)) print(index_of_from("aaa", "aa", 1)) print(index_of_from("aaa", "aa", 2)) }\n' > /tmp/ache-indexfrom.ache
+./seed/ache emit-c /tmp/ache-indexfrom.ache > /tmp/ache-indexfrom.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-indexfrom /tmp/ache-indexfrom.c
+[ "$(/tmp/ache-indexfrom)" = "1
+4
+-1
+3
+5
+-1
+0
+1
+-1" ] || { echo "FAIL index_of_from"; exit 1; }
+check_diff /tmp/ache-indexfrom.ache
+emit_diff /tmp/ache-indexfrom.ache
+printf 'fn main() { print(index_of_from("hello", "l", len("hello") + 1)) }\n' > /tmp/ache-indexfrom-oob.ache
+./seed/ache emit-c /tmp/ache-indexfrom-oob.ache > /tmp/ache-indexfrom-oob.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-indexfrom-oob /tmp/ache-indexfrom-oob.c
+if /tmp/ache-indexfrom-oob > /dev/null 2> /tmp/ache-indexfrom-oob.err; then echo "FAIL index_of_from past end ran"; exit 1; fi
+grep -q "index_of_from out of bounds" /tmp/ache-indexfrom-oob.err || { echo "FAIL index_of_from past end message"; exit 1; }
+emit_diff /tmp/ache-indexfrom-oob.ache
+printf 'fn main() { print(index_of_from("hello", "l", 0 - len("hello"))) }\n' > /tmp/ache-indexfrom-neg.ache
+./seed/ache emit-c /tmp/ache-indexfrom-neg.ache > /tmp/ache-indexfrom-neg.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-indexfrom-neg /tmp/ache-indexfrom-neg.c
+if /tmp/ache-indexfrom-neg > /dev/null 2> /tmp/ache-indexfrom-neg.err; then echo "FAIL index_of_from negative ran"; exit 1; fi
+grep -q "index_of_from out of bounds" /tmp/ache-indexfrom-neg.err || { echo "FAIL index_of_from negative message"; exit 1; }
+emit_diff /tmp/ache-indexfrom-neg.ache
+reject "index_of_from arity" 'fn main() { print(index_of_from("a", "b")) }'
+check_diff /tmp/ache-reject.ache
+reject "index_of_from int arg" 'fn main() { print(index_of_from("a", 1, 0)) }'
+check_diff /tmp/ache-reject.ache
+reject "index_of_from string start" 'fn main() { print(index_of_from("a", "b", "c")) }'
+check_diff /tmp/ache-reject.ache
+reject "index_of_from redefinition" 'fn index_of_from(a: string, b: string, c: int) -> int { return 0 } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # repetitive text must stay linear (KMP): rescanning from every
 # start compares ~10^12 bytes here and blows the timeout
 printf 'fn main() { let s = repeat("a", 4000000) print(last_index_of(s, repeat("a", 2000000) + "b")) print(last_index_of(s, repeat("a", 2000000))) }\n' > /tmp/ache-lio-big.ache
@@ -2222,7 +2259,9 @@ check_diff /tmp/ache-longarm.ache
 # the inner space, not trimming vertical tab / form feed,
 # and all-space trimming to empty, index_of plain and
 # empty-needle hits, empty-string and too-long misses,
-# KMP fallback hits and a partial-match miss, contains
+# KMP fallback hits and a partial-match miss,
+# index_of_from hits at/after start, empty needle at
+# start and at the end, and misses, contains
 # hit-at-zero/miss/empty-needle, last_index_of plain/
 # overlapping/last-of-several hits, empty needle at the
 # end, and misses, count non-overlapping/empty-needle/
@@ -2419,6 +2458,14 @@ ache native
 2
 -1
 0
+0
+1
+-1
+1
+2
+4
+-1
+0
 1
 0
 1
@@ -2547,8 +2594,9 @@ b
     # chr the terminator, parse a spoiled number, parse
     # one past INT64_MIN, repeat past a shrunk size
     # limit, pad with an empty pad, pad past the width
-    # limit, replace past a shrunk size limit and sleep
-    # for a negative duration must print the seed
+    # limit, replace past a shrunk size limit, sleep
+    # for a negative duration and search from past the
+    # end of a string must print the seed
     # runtime's message to stderr and exit 1, not fault
     sed 's/emit_mov_imm32(rsi, 7) \/\/ checked divisor/emit_mov_imm32(rsi, 0) \/\/ checked divisor/' compiler/elf.ache > /tmp/ache-elf-trap0.ache
     sed 's/emit_call(mod_fn) \/\/ checked mod edge/emit_call(div_fn) \/\/ checked mod edge/' compiler/elf.ache > /tmp/ache-elf-trap1.ache
@@ -2564,7 +2612,8 @@ b
     sed 's/emit_mov_imm32(rsi, 7) \/\/ pad_left width/emit_mov_imm(rsi, 4611686018427387904) \/\/ pad_left width/' compiler/elf.ache > /tmp/ache-elf-trap11.ache
     sed 's/emit_mov_imm64(rax, 0xFFFFFFFF, 0xFFFFFFFF) \/\/ replace bound/emit_mov_imm64(rax, 5, 0) \/\/ replace bound/' compiler/elf.ache > /tmp/ache-elf-trap12.ache
     sed 's/emit_mov_imm32(rdi, 3) \/\/ sleep demo/emit_mov_imm(rdi, -1) \/\/ sleep demo/' compiler/elf.ache > /tmp/ache-elf-trap13.ache
-    for spec in "trap0 division by zero" "trap1 division overflow" "trap2 shift count out of range" "trap3 out of memory" "trap4 byte index out of bounds" "trap5 slice out of bounds" "trap6 chr out of range" "trap7 parse_int: invalid integer" "trap8 parse_int: integer out of range" "trap9 repeat: result too large" "trap10 pad_left: empty pad" "trap11 pad_left: result too large" "trap12 replace: result too large" "trap13 sleep_ms: negative duration"; do
+    sed 's/emit_mov_imm32(rdx, 1) \/\/ index_of_from start/emit_mov_imm32(rdx, 5) \/\/ index_of_from start/' compiler/elf.ache > /tmp/ache-elf-trap14.ache
+    for spec in "trap0 division by zero" "trap1 division overflow" "trap2 shift count out of range" "trap3 out of memory" "trap4 byte index out of bounds" "trap5 slice out of bounds" "trap6 chr out of range" "trap7 parse_int: invalid integer" "trap8 parse_int: integer out of range" "trap9 repeat: result too large" "trap10 pad_left: empty pad" "trap11 pad_left: result too large" "trap12 replace: result too large" "trap13 sleep_ms: negative duration" "trap14 index_of_from out of bounds"; do
         set -- $spec; name=$1; shift; want="$*"
         ./seed/ache emit-c /tmp/ache-elf-$name.ache > /tmp/ache-elf-$name.c
         cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf-$name /tmp/ache-elf-$name.c
