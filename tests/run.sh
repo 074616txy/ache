@@ -244,4 +244,10 @@ printf 'enum E { A, B } fn main() { for E in 0..match E.B { E.A => 1, E.B => 2 }
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-forshadow /tmp/ache-forshadow.c
 [ "$(/tmp/ache-forshadow)" = "0
 1" ] || { echo "FAIL loop variable shadows enum in bound"; exit 1; }
+# emitter written in Ache: runtime prelude must match the seed byte for byte
+./seed/ache emit-c compiler/emit.ache > /tmp/ache-emit.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-emit /tmp/ache-emit.c
+/tmp/ache-emit examples/fib.ache > /tmp/ache-prelude.out
+./seed/ache emit-c examples/fib.ache > /tmp/ache-fib-full.c
+head -n "$(wc -l < /tmp/ache-prelude.out)" /tmp/ache-fib-full.c | diff - /tmp/ache-prelude.out
 echo "ALL TESTS PASS"
