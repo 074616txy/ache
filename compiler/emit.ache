@@ -2817,7 +2817,225 @@ fn gen_stmt(idx: int) {
         }
         return
     }
+    if kind == "let" {
+        let mut ty = infer(nchild[idx])
+        if ty == 5 {
+            ty = 0
+        }
+        let tn = expr_type_name(nchild[idx])
+        let id = shadow_id(ntext[idx])
+        if ty == 7 || ty == 10 {
+            if tn == "" {
+                cg_die("struct value without known type", idx)
+            }
+            w("ache_u_" + tn + " ")
+        } else {
+            w(c_type(ty) + " ")
+        }
+        w_sym_name(ntext[idx], id)
+        w(" = ")
+        // The new name is not in scope in its own initializer:
+        // let E = E.B reads the enum, not the variable. Register
+        // it only after generating the initializer.
+        gen_expr(nchild[idx])
+        sym_add(ntext[idx], ty, tn, 0)
+        sym_id[nsyms] = id
+        w("; (void)")
+        w_sym_name(ntext[idx], id)
+        w(";\n")
+        return
+    }
+    if kind == "if" {
+        w("if (")
+        gen_expr(child_at(idx, 0))
+        w(") ")
+        gen_block(child_at(idx, 1))
+        let els = child_at(idx, 2)
+        if els >= 0 {
+            w("else ")
+            if nkind[els] == "if" {
+                gen_stmt(els)
+            } else {
+                gen_block(els)
+            }
+        }
+        return
+    }
+    if kind == "while" {
+        w("while (")
+        gen_expr(child_at(idx, 0))
+        w(") ")
+        gen_block(child_at(idx, 1))
+        return
+    }
+    if kind == "for" {
+        gen_for(idx)
+        return
+    }
     cg_die("statement", idx)
+}
+
+
+fn gen_for(idx: int) {
+    let range = child_at(idx, 0)
+    if infer(range) == 6 || infer(range) == 9 {
+        let saved = nsyms
+        let mut elem = 0
+        if infer(range) == 9 {
+            elem = 3
+        }
+        let id = shadow_id(ntext[idx])
+        w("{ AcheArray* _a = ")
+        gen_expr(range)
+        sym_add(ntext[idx], elem, "", 0)
+        sym_id[nsyms] = id
+        w(";\n")
+        if elem == 3 {
+            w("for (int64_t _i = 0; _i < _a->len; _i++) { const char* ")
+        } else {
+            w("for (int64_t _i = 0; _i < _a->len; _i++) { int64_t ")
+        }
+        w_sym_name(ntext[idx], id)
+        if elem == 3 {
+            w(" = (const char*)(uintptr_t)_a->data[_i]; (void)")
+        } else {
+            w(" = _a->data[_i]; (void)")
+        }
+        w_sym_name(ntext[idx], id)
+        w(";\n")
+        let blk = child_at(idx, 1)
+        let saved2 = nsyms
+        let mut c = nchild[blk]
+        while c >= 0 {
+            gen_stmt(c)
+            c = nnext[c]
+        }
+        nsyms = saved2
+        w("} }\n")
+        nsyms = saved
+        return
+    }
+    if nkind[range] != "bin" || ntext[range] != ".." {
+        cg_die("for over non-range", idx)
+    }
+    let saved = nsyms
+    let id = shadow_id(ntext[idx])
+    w("{ int64_t _end = ")
+    gen_expr(nnext[nchild[range]])
+    w(";\nfor (int64_t ")
+    w_sym_name(ntext[idx], id)
+    w(" = ")
+    gen_expr(nchild[range])
+    sym_add(ntext[idx], 0, "", 0)
+    sym_id[nsyms] = id
+    w("; ")
+    w_sym_name(ntext[idx], id)
+    w(" < _end; ")
+    w_sym_name(ntext[idx], id)
+    w("++) ")
+    gen_block(child_at(idx, 1))
+    w("}\n")
+    nsyms = saved
+}
+
+// Type definitions in dependency order: a struct field may name a
+// struct/enum declared later. A cycle (by-value self reference) has
+// no C representation and is an error.
+fn gen_typedefs(prog: int) {
+    let mut total = 0
+    let mut c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "struct" || nkind[c] == "enum" {
+            total += 1
+        }
+        c = nnext[c]
+    }
+    let mut emitted = [0]
+    while len(emitted) < total {
+        push(emitted, 0)
+    }
+    let mut done = 0
+    while done < total {
+        let mut progress = false
+        let mut ti = 0
+        c = nchild[prog]
+        while c >= 0 {
+            if nkind[c] != "struct" && nkind[c] != "enum" {
+                c = nnext[c]
+                continue
+            }
+            if emitted[ti] != 0 {
+                ti += 1
+                c = nnext[c]
+                continue
+            }
+            let mut ready = true
+            if nkind[c] == "struct" {
+                let mut f = nchild[c]
+                while f >= 0 && ready {
+                    let t = nchild[f]
+                    let ty = type_of_name(ntext[t])
+                    if ty == 7 || ty == 10 {
+                        let mut tj = 0
+                        let mut found = 0
+                        let mut d = nchild[prog]
+                        while d >= 0 {
+                            if nkind[d] == "struct" || nkind[d] == "enum" {
+                                if ntext[d] == ntext[t] {
+                                    found = emitted[tj]
+                                    d = -2
+                                } else {
+                                    tj += 1
+                                    d = nnext[d]
+                                }
+                            } else {
+                                d = nnext[d]
+                            }
+                        }
+                        if found == 0 {
+                            ready = false
+                        }
+                    }
+                    f = nnext[f]
+                }
+            }
+            if !ready {
+                ti += 1
+                c = nnext[c]
+                continue
+            }
+            if nkind[c] == "enum" {
+                w("typedef struct { int64_t tag; union { int64_t i; " +
+                  "double f; const char* s; } v; } ache_u_" +
+                  ntext[c] + ";\n")
+            } else {
+                w("typedef struct {\n")
+                let mut f = nchild[c]
+                while f >= 0 {
+                    let ty = type_of_name(ntext[nchild[f]])
+                    if ty == 7 || ty == 10 {
+                        w("  ache_u_" + ntext[nchild[f]] + " ache_u_" +
+                          ntext[f] + ";\n")
+                    } else {
+                        w("  " + c_type(ty) + " ache_u_" + ntext[f] +
+                          ";\n")
+                    }
+                    f = nnext[f]
+                }
+                w("} ache_u_" + ntext[c] + ";\n")
+            }
+            emitted[ti] = 1
+            done += 1
+            progress = true
+            ti += 1
+            c = nnext[c]
+        }
+        if !progress {
+            eprint("error: cyclic type definition (a struct cannot " +
+                   "contain itself by value)")
+            exit(1)
+        }
+    }
 }
 
 fn gen_block(idx: int) {
@@ -2855,13 +3073,28 @@ fn param_ty(p: int) -> int {
 
 fn gen_program(prog: int) {
     emit_prelude()
-    // Type definitions and globals land in the next step; fail loudly
-    // rather than emit C that cannot compile.
+    gen_typedefs(prog)
+    seed_globals_gen()
+    // Global declarations; initializers run at the top of main, in
+    // source order: array, map and string-concat initializers are
+    // not C constant expressions.
     let mut c = nchild[prog]
     while c >= 0 {
-        if nkind[c] == "struct" || nkind[c] == "enum" ||
-           nkind[c] == "let" {
-            cg_die("top-level declaration", c)
+        if nkind[c] == "let" {
+            let ty = infer(nchild[c])
+            let mut tn = ""
+            let mut i = 1
+            while i < len(g_name) {
+                if g_name[i] == ntext[c] {
+                    tn = g_tname[i]
+                }
+                i += 1
+            }
+            if (ty == 7 || ty == 10) && tn != "" {
+                w("ache_u_" + tn + " ache_v_" + ntext[c] + ";\n")
+            } else {
+                w(c_type(ty) + " ache_v_" + ntext[c] + ";\n")
+            }
         }
         c = nnext[c]
     }
@@ -2894,7 +3127,8 @@ fn gen_program(prog: int) {
     // Definitions, in source order.
     c = nchild[prog]
     while c >= 0 {
-        if nkind[c] == "use" {
+        if nkind[c] == "use" || nkind[c] == "struct" ||
+           nkind[c] == "enum" || nkind[c] == "let" {
             c = nnext[c]
             continue
         }
@@ -2935,6 +3169,15 @@ fn gen_program(prog: int) {
         w(") ")
         if ntext[c] == "main" {
             w("{ ache_argc = argc; ache_argv = argv;\n")
+            let mut g = nchild[prog]
+            while g >= 0 {
+                if nkind[g] == "let" {
+                    w("ache_v_" + ntext[g] + " = ")
+                    gen_expr(nchild[g])
+                    w(";\n")
+                }
+                g = nnext[g]
+            }
             gen_in_main = 1
         }
         gen_block(block)
