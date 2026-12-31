@@ -2128,6 +2128,15 @@ static void register_structs(int prog) {
        order, so the first duplicate reported is unchanged. */
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_STRUCT && nodes[c].kind != N_ENUM) continue;
+        /* A struct is constructed by calling its name, and a call to a
+           builtin name always dispatches to the builtin, so such a
+           struct could never be constructed. An enum is constructed
+           through field access (E.A), so its name may be a builtin. */
+        if (nodes[c].kind == N_STRUCT && is_builtin_name(nodes[c].s, nodes[c].n)) {
+            fprintf(stderr, "error: reserved builtin name '%.*s'\n",
+                    (int)nodes[c].n, nodes[c].s);
+            exit(1);
+        }
         if (sym_index_find(&struct_idx, struct_syms, nstruct_syms,
                            0, 0, nodes[c].s, nodes[c].n) >= 0) {
             fprintf(stderr, "error: duplicate type '%.*s'\n", (int)nodes[c].n, nodes[c].s);

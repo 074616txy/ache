@@ -1160,6 +1160,15 @@ fn register_structs(prog: int) {
     let mut c = nchild[prog]
     while c >= 0 {
         if nkind[c] == "struct" || nkind[c] == "enum" {
+            // A struct is constructed by calling its name, and a call
+            // to a builtin name always dispatches to the builtin, so
+            // such a struct could never be constructed. An enum is
+            // constructed through field access (E.A), so its name
+            // may be a builtin.
+            if nkind[c] == "struct" && is_reserved(ntext[c]) {
+                eprint("error: reserved builtin name '" + ntext[c] + "'")
+                exit(1)
+            }
             if st_find(ntext[c]) > 0 {
                 eprint("error: duplicate type '" + ntext[c] + "'")
                 exit(1)

@@ -1274,6 +1274,14 @@ reject "for shadows builtin" 'fn main() { for print in 0..2 { print(print) } }'
 check_diff /tmp/ache-reject.ache
 reject "match bind shadows builtin" 'enum E { A(int), B } fn main() { let e = E.A(1) print(match e { E.A(str) => str, E.B => 0 }) }'
 check_diff /tmp/ache-reject.ache
+# A struct is constructed by calling its name, so a struct named like
+# a builtin could never be constructed; an enum is constructed
+# through field access, so an enum name may be a builtin.
+reject "struct shadows builtin" 'struct len { x: int } fn main() { print(1) }'
+check_diff /tmp/ache-reject.ache
+printf 'enum len { A(int), B } fn main() { let e = len.A(7) print(match e { len.A(v) => v, len.B => 0 }) }\n' > /tmp/ache-enum-builtin.ache
+check_diff /tmp/ache-enum-builtin.ache
+emit_diff /tmp/ache-enum-builtin.ache
 # mkdir/remove_file: single level, false (never a trap) when the
 # directory exists, the parent is missing, the path is missing, or
 # remove_file is aimed at a directory; a symlink is unlinked itself,
