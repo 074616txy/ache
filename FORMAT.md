@@ -8,7 +8,7 @@ recognized by its magic bytes, never by file name.
 
 Magic (8 bytes): `89 41 43 48 45 0D 0A 1A`
 
-Then: version u8 (= 3), flags u8, section_count varint.
+Then: version u8 (= 4), flags u8, section_count varint.
 
 Section table entry: type u8, length varint, crc32 u32.
 Sections follow the table back to back, in table order.
@@ -17,7 +17,7 @@ Varints are unsigned LEB128. Fixed integers are little-endian.
 
 Section types:
 
-- `1` AST: preorder nodes. Each node is kind u8, flag varint, text_id varint
+- `1` AST: preorder nodes. Each node is kind u8, flag varint, line varint, col varint, text_id varint
   (0 = none, else string index + 1), child_count varint, children.
 - `2` strings: count varint, then each length varint + bytes,
   in first-appearance order.

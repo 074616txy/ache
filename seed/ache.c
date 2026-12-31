@@ -86,11 +86,14 @@ static const char *node_names[] = {
     "expr","call","field","index","bin","un","try","lambda","ident","int",
     "float","string","bool","nil","array","struct","enum","match","arm","break","continue"
 };
-typedef struct { int kind, child, next, last, flag; const char *s; size_t n; } Node;
+typedef struct { int kind, child, next, last, flag, line, col; const char *s; size_t n; } Node;
 static Node *nodes; static int nnodes, nodes_cap;
+static int tp;
 static int new_node(int kind, const char *s, size_t n) {
     if (nnodes == nodes_cap) { nodes_cap = nodes_cap*2 + 256; nodes = realloc(nodes, nodes_cap*sizeof(Node)); }
-    nodes[nnodes] = (Node){kind, -1, -1, -1, 0, s, n};
+    int line = toks && tp < ntoks ? toks[tp].line : 0;
+    int col = toks && tp < ntoks ? toks[tp].col : 0;
+    nodes[nnodes] = (Node){kind, -1, -1, -1, 0, line, col, s, n};
     return nnodes++;
 }
 static void add_child(int parent, int child) {
@@ -111,7 +114,6 @@ static void dump(int idx, int depth) {
 }
 
 /* ---------- parser: recursive descent ---------- */
-static int tp;
 static Token *cur(void) { return &toks[tp]; }
 static int is_op(const char *op) {
     return cur()->kind == T_OP && cur()->n == strlen(op) && !strncmp(cur()->s, op, cur()->n);
@@ -354,7 +356,16 @@ static int parse_program(void) {
                 if (is_op(",")) tp++;
             }
             tp++; add_child(prog, node);
-        } else die("use, fn, struct or enum");
+        } else if (is_kw("let")) {
+            tp++; int mut = 0;
+            if (is_kw("mut")) { tp++; mut = 1; }
+            Token *name = expect_ident();
+            int node = new_node(N_LET, name->s, name->n);
+            nodes[node].flag = mut;
+            expect_op("="); add_child(node, parse_expr());
+            if (is_op(";")) tp++;
+            add_child(prog, node);
+        } else die("use, fn, struct, enum or let");
     }
     return prog;
 }
@@ -377,6 +388,17 @@ static const char *c_type(int ty) {
 }
 typedef struct { const char *name; size_t n; int ty; const char *tname; size_t tn; int mut; } Sym;
 static Sym *syms; static int nsyms, syms_cap;
+static void sym_add(Sym **tab, int *n, int *cap, const char *s, size_t len, int ty);
+static Sym *global_syms; static int nglobal_syms, global_syms_cap;
+static void seed_globals(void) {
+    nsyms = 0;
+    for (int i = 0; i < nglobal_syms; i++) {
+        sym_add(&syms, &nsyms, &syms_cap, global_syms[i].name, global_syms[i].n, global_syms[i].ty);
+        syms[nsyms-1].mut = global_syms[i].mut;
+        syms[nsyms-1].tname = global_syms[i].tname;
+        syms[nsyms-1].tn = global_syms[i].tn;
+    }
+}
 static Sym *fn_syms; static int nfn_syms, fn_syms_cap;
 static void sym_add(Sym **tab, int *n, int *cap, const char *s, size_t len, int ty) {
     if (*n == *cap) {
@@ -501,6 +523,12 @@ static int infer(int idx) {
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_has",7)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_get",7)) return TY_INT;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_new",7)) return TY_MAP;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)) return TY_BOOL;
+                if (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) return TY_BOOL;
+                if (nodes[f].n==9 && !strncmp(nodes[f].s,"parse_int",9)) return TY_INT;
+                if (nodes[f].n==3 && !strncmp(nodes[f].s,"chr",3)) return TY_STR;
+                if (nodes[f].n==5 && !strncmp(nodes[f].s,"split",5)) return TY_ARR_STR;
+                if (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) return TY_STR;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"push",4)) return TY_VOID;
                 if (is_struct(nodes[f].s, nodes[f].n)) return TY_STRUCT;
                 return sym_find(fn_syms, nfn_syms, nodes[f].s, nodes[f].n);
@@ -572,7 +600,13 @@ static void gen_expr(int idx) {
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_get",7)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_has",7)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_set",7)) ||
-                        (nodes[f].n==7 && !strncmp(nodes[f].s,"map_len",7)))) {
+                        (nodes[f].n==7 && !strncmp(nodes[f].s,"map_len",7)) ||
+                        (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) ||
+                        (nodes[f].n==5 && !strncmp(nodes[f].s,"split",5)) ||
+                        (nodes[f].n==3 && !strncmp(nodes[f].s,"chr",3)) ||
+                        (nodes[f].n==9 && !strncmp(nodes[f].s,"parse_int",9)) ||
+                        (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)))) {
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
                 int first = 1;
                 for (int a = nodes[f].next; a >= 0; a = nodes[a].next) {
@@ -814,8 +848,12 @@ static void gen_block(int idx) {
 }
 
 /* ---------- check: names, scope, mutability, arity ---------- */
+static int check_node = -1;
 static void check_die(const char *msg, const char *s, size_t n) {
-    fprintf(stderr, "error: %s '%.*s'\n", msg, (int)n, s);
+    if (check_node >= 0 && nodes[check_node].line)
+        fprintf(stderr, "error %d:%d: %s '%.*s'\n",
+                nodes[check_node].line, nodes[check_node].col, msg, (int)n, s);
+    else fprintf(stderr, "error: %s '%.*s'\n", msg, (int)n, s);
     exit(1);
 }
 static Sym *check_fns; static int ncheck_fns, check_fns_cap;
@@ -839,6 +877,7 @@ static int lookup_mutable(const char *s, size_t n) {
 static void check_expr(int idx);
 static void check_block(int idx);
 static void check_stmt(int idx) {
+    check_node = idx;
     Node *nd = &nodes[idx];
     switch (nd->kind) {
         case N_LET:
@@ -905,6 +944,7 @@ static void check_block(int idx) {
     nsyms = saved;
 }
 static void check_expr(int idx) {
+    check_node = idx;
     Node *nd = &nodes[idx];
     switch (nd->kind) {
         case N_INT: case N_FLOAT: case N_STRING: case N_BOOL: case N_NIL: break;
@@ -1058,6 +1098,14 @@ static void check_expr(int idx) {
                 if (nargs != 3) check_die("wrong argument count for", name, n);
             } else if (n==9 && !strncmp(name,"arg_count",9)) {
                 if (nargs != 0) check_die("wrong argument count for", name, n);
+            } else if ((n==4 && !strncmp(name,"join",4)) ||
+                       (n==5 && !strncmp(name,"split",5)) ||
+                       (n==11 && !strncmp(name,"starts_with",11)) ||
+                       (n==8 && !strncmp(name,"contains",8))) {
+                if (nargs != 2) check_die("wrong argument count for", name, n);
+            } else if ((n==3 && !strncmp(name,"chr",3)) ||
+                       (n==9 && !strncmp(name,"parse_int",9))) {
+                if (nargs != 1) check_die("wrong argument count for", name, n);
             } else if (is_struct(name, n)) {
                 if (struct_arity(name, n) != nargs)
                     check_die("wrong field count for", name, n);
@@ -1114,6 +1162,13 @@ static void register_structs(int prog) {
 }
 static void check_program(int prog) {
     ncheck_fns = 0;
+    nglobal_syms = 0;
+    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
+        if (nodes[c].kind != N_LET) continue;
+        sym_add(&global_syms, &nglobal_syms, &global_syms_cap,
+                nodes[c].s, nodes[c].n, infer(nodes[c].child));
+        global_syms[nglobal_syms-1].mut = nodes[c].flag;
+    }
     int mains = 0;
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind == N_USE) {
@@ -1174,7 +1229,7 @@ static void check_program(int prog) {
     if (mains != 1) { fprintf(stderr, "error: program needs exactly one main\n"); exit(1); }
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_FN) continue;
-        nsyms = 0;
+        seed_globals();
         cur_ret_ty = TY_UNKNOWN;
         for (int i = 0; i < ncheck_fns; i++)
             if (check_fns[i].n==nodes[c].n && !strncmp(check_fns[i].name, nodes[c].s, nodes[c].n))
@@ -1280,6 +1335,29 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) int64_t ache_map_len(AcheMap* m) { return m->len; }\n"
            "typedef struct { int64_t *data; int64_t len, cap; } AcheArray;\n"
+           "static __attribute__((unused)) const char* ache_join(AcheArray* a, const char* sep) {\n"
+           "  size_t total = 1, sl = strlen(sep);\n"
+           "  for (int64_t i = 0; i < a->len; i++) total += strlen((const char*)(uintptr_t)a->data[i]) + sl;\n"
+           "  char* r = malloc(total); r[0] = 0;\n"
+           "  for (int64_t i = 0; i < a->len; i++) { if (i) strcat(r, sep); strcat(r, (const char*)(uintptr_t)a->data[i]); }\n"
+           "  return r;\n"
+           "}\n"
+           "static __attribute__((unused)) AcheArray* ache_split(const char* s, const char* sep) {\n"
+           "  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n"
+           "  if (!s[0]) return a;\n"
+           "  size_t sl = strlen(sep); const char* p = s;\n"
+           "  for (;;) { const char* q = sl ? strstr(p, sep) : 0;\n"
+           "    size_t n = q ? (size_t)(q - p) : strlen(p);\n"
+           "    char* part = malloc(n + 1); memcpy(part, p, n); part[n] = 0;\n"
+           "    if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n"
+           "    a->data[a->len++] = (int64_t)(uintptr_t)part;\n"
+           "    if (!q) break;\n    p = q + sl; }\n"
+           "  return a;\n"
+           "}\n"
+           "static __attribute__((unused)) const char* ache_chr(int64_t c) { char* r = malloc(2); r[0] = (char)c; r[1] = 0; return r; }\n"
+           "static __attribute__((unused)) int64_t ache_parse_int(const char* s) { return strtoll(s, 0, 10); }\n"
+           "static __attribute__((unused)) bool ache_starts_with(const char* s, const char* p) { return !strncmp(s, p, strlen(p)); }\n"
+           "static __attribute__((unused)) bool ache_contains(const char* s, const char* p) { return strstr(s, p) != 0; }\n"
            "static __attribute__((unused)) AcheArray* ache_arr_of(int n, ...) {\n"
            "  AcheArray* a = malloc(sizeof(AcheArray));\n"
            "  a->cap = n > 4 ? n : 4; a->len = n;\n"
@@ -1323,6 +1401,14 @@ static void gen_program(int prog) {
         printf("typedef struct { int64_t tag; union { int64_t i; double f; const char* s; } v; } ache_u_%.*s;\n",
                (int)nodes[c].n, nodes[c].s);
     }
+    seed_globals();
+    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
+        if (nodes[c].kind != N_LET) continue;
+        printf("%s ache_u_%.*s = ", c_type(infer(nodes[c].child)),
+               (int)nodes[c].n, nodes[c].s);
+        gen_expr(nodes[c].child);
+        printf(";\n");
+    }
     /* prototypes */
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_FN) continue;
@@ -1353,9 +1439,10 @@ static void gen_program(int prog) {
         printf(");\n");
     }
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
-        if (nodes[c].kind == N_USE || nodes[c].kind == N_STRUCT || nodes[c].kind == N_ENUM) continue;
+        if (nodes[c].kind == N_USE || nodes[c].kind == N_STRUCT || nodes[c].kind == N_ENUM ||
+            nodes[c].kind == N_LET) continue;
         if (nodes[c].kind != N_FN) cg_die("top-level declaration", c);
-        nsyms = 0;
+        seed_globals();
         int ret = sym_find(fn_syms, nfn_syms, nodes[c].s, nodes[c].n);
         int is_main = nodes[c].n==4 && !strncmp(nodes[c].s,"main",4);
         if (is_main) printf("int main(int argc, char** argv");
@@ -1440,14 +1527,42 @@ static void bvarint(Bytes *b, uint64_t v) {
 /* string interning */
 typedef struct { const char *s; size_t n; } StrEnt;
 static StrEnt *strtab; static int nstrtab, strtab_cap;
+static int *intern_tab; static int intern_cap;
+static uint64_t fnv(const char *s, size_t n) {
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
+    return h;
+}
 static int intern(const char *s, size_t n) {
-    for (int i = 0; i < nstrtab; i++)
-        if (strtab[i].n == n && !strncmp(strtab[i].s, s, n)) return i + 1;
+    if (!intern_tab) {
+        intern_cap = 1024;
+        intern_tab = calloc(intern_cap, sizeof(int));
+    }
+    if ((nstrtab + 1) * 10 > intern_cap * 7) {
+        int ocap = intern_cap; int *otab = intern_tab;
+        intern_cap *= 2;
+        intern_tab = calloc(intern_cap, sizeof(int));
+        for (int i = 0; i < ocap; i++) if (otab[i]) {
+            int id = otab[i] - 1;
+            uint64_t h = fnv(strtab[id].s, strtab[id].n) & (intern_cap - 1);
+            while (intern_tab[h]) h = (h + 1) & (intern_cap - 1);
+            intern_tab[h] = id + 1;
+        }
+        free(otab);
+    }
+    uint64_t h = fnv(s, n) & (intern_cap - 1);
+    while (intern_tab[h]) {
+        int id = intern_tab[h] - 1;
+        if (strtab[id].n == n && !strncmp(strtab[id].s, s, n)) return id + 1;
+        h = (h + 1) & (intern_cap - 1);
+    }
     if (nstrtab == strtab_cap) {
         strtab_cap = strtab_cap*2 + 64;
         strtab = realloc(strtab, strtab_cap * sizeof(StrEnt));
+        if (!strtab) exit(1);
     }
     strtab[nstrtab] = (StrEnt){s, n};
+    intern_tab[h] = nstrtab + 1;
     return ++nstrtab;
 }
 static void collect_strings(int idx) {
@@ -1459,6 +1574,8 @@ static void write_ast(Bytes *b, int idx) {
     unsigned char kind = (unsigned char)nd->kind;
     bput(b, &kind, 1);
     bvarint(b, (uint64_t)nd->flag);
+    bvarint(b, (uint64_t)nd->line);
+    bvarint(b, (uint64_t)nd->col);
     bvarint(b, nd->n ? (uint64_t)intern(nd->s, nd->n) : 0);
     uint64_t kids = 0;
     for (int c = nd->child; c >= 0; c = nodes[c].next) kids++;
@@ -1487,7 +1604,7 @@ static int pack_module(int prog, const char *out_path) {
     Bytes out = {0};
     static const unsigned char magic[8] = {0x89,'A','C','H','E',0x0D,0x0A,0x1A};
     bput(&out, magic, 8);
-    unsigned char ver = 3, flags = 0;
+    unsigned char ver = 4, flags = 0;
     bput(&out, &ver, 1); bput(&out, &flags, 1); bvarint(&out, 3);
     for (int i = 0; i < 3; i++) {
         unsigned char t = (unsigned char)types[i];
@@ -1529,6 +1646,8 @@ static int read_ast_depth(Reader *r, int depth) {
     int kind = r->p[r->at++];
     if (kind > N_CONTINUE) { fprintf(stderr, "corrupt .acheb: bad node kind %d\n", kind); exit(1); }
     uint64_t flag = rvarint(r);
+    uint64_t line = rvarint(r);
+    uint64_t col = rvarint(r);
     uint64_t tid = rvarint(r);
     const char *text = 0; size_t n = 0;
     if (tid) {
@@ -1539,6 +1658,8 @@ static int read_ast_depth(Reader *r, int depth) {
     }
     int node = new_node(kind, text, n);
     nodes[node].flag = (int)flag;
+    nodes[node].line = (int)line;
+    nodes[node].col = (int)col;
     uint64_t kids = rvarint(r);
     for (uint64_t i = 0; i < kids; i++) add_child(node, read_ast_depth(r, depth + 1));
     return node;
@@ -1558,7 +1679,7 @@ static int load_module(const char *path, int dump_ast) {
     if (buf[9] != 0) {
         fprintf(stderr, "%s: unknown module flags %d\n", path, buf[9]); return 1;
     }
-    if (version != 3) {
+    if (version != 4) {
         fprintf(stderr, "%s: unsupported module version %d\n", path, version); return 1;
     }
     Reader hr = {buf, (size_t)sz, 10};

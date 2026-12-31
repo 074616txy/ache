@@ -1,0 +1,14 @@
+fn main() {
+    let parts = split("ache,is,here", ",")
+    print(len(parts))
+    print(join(parts, " "))
+    print(chr(65) + chr(66))
+    print(parse_int("42") + 1)
+    print(starts_with("ache-lang", "ache"))
+    print(contains("ache-lang", "lang"))
+    let mut out = split("", ",")
+    for i in 0..5 {
+        push(out, chr(97 + i))
+    }
+    print(join(out, "-"))
+}

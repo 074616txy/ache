@@ -1,0 +1,14 @@
+let mut counter = 0
+let name = "ache"
+
+fn bump() -> int {
+    counter += 1
+    return counter
+}
+
+fn main() {
+    print(name)
+    print(bump())
+    print(bump())
+    print(counter)
+}
