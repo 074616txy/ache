@@ -1965,7 +1965,7 @@ fn init_walk(idx: int) {
         return
     }
     init_depth += 1
-    if init_depth > 512 {
+    if init_depth > 4096 { // call chains count here, not just nesting
         eprint("error: expression nesting too deep")
         exit(1)
     }

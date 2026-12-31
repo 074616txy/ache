@@ -1657,7 +1657,7 @@ static void init_walk_fn(int fn) {
 }
 static void init_walk(int idx) {
     if (idx < 0) return;
-    if (++init_depth > 512) {
+    if (++init_depth > 4096) { /* call chains count here, not just nesting */
         fprintf(stderr, "error: expression nesting too deep\n");
         exit(1);
     }

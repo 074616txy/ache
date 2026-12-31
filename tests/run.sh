@@ -250,4 +250,8 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-emit /tmp/ache-emit.c
 /tmp/ache-emit examples/fib.ache > /tmp/ache-prelude.out
 ./seed/ache emit-c examples/fib.ache > /tmp/ache-fib-full.c
 head -n "$(wc -l < /tmp/ache-prelude.out)" /tmp/ache-fib-full.c | diff - /tmp/ache-prelude.out
+# a long call chain from a global initializer is not deep nesting
+{ i=0; while [ $i -lt 199 ]; do echo "fn f$i() -> int { return f$((i+1))() }"; i=$((i+1)); done
+  echo 'fn f199() -> int { return 42 }'; echo 'let a = f0()'; echo 'fn main() { print(a) }'; } > /tmp/ache-chain.ache
+check_diff /tmp/ache-chain.ache
 echo "ALL TESTS PASS"
