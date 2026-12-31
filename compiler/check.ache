@@ -1064,7 +1064,7 @@ fn builtin_ret(name: string) -> int {
         return 2
     }
     if name == "print" || name == "eprint" || name == "exit" ||
-       name == "map_set" || name == "push" || name == "insert" || name == "clear" || name == "truncate" || name == "sort" || name == "sleep_ms" ||
+       name == "map_set" || name == "push" || name == "insert" || name == "clear" || name == "truncate" || name == "swap" || name == "sort" || name == "sleep_ms" ||
        name == "sort_strings" || name == "reverse" {
         return 4
     }
@@ -1398,7 +1398,7 @@ fn fn_arity(name: string) -> int {
 }
 
 fn is_reserved(name: string) -> bool {
-    let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "read_file", "write_file", "arg",
+    let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
                  "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
@@ -1900,6 +1900,25 @@ fn check_call(idx: int) {
         let it = infer(nnext[a0])
         if it != 0 && it != 5 {
             check_die("truncate length needs int:", name)
+        }
+    } else if name == "swap" {
+        if nargs != 3 {
+            check_die("wrong argument count for", name)
+        }
+        let a0 = nnext[f]
+        check_mutable_place(a0, "cannot swap in immutable",
+                            "invalid swap target:", name)
+        let t = infer(a0)
+        if t != 6 && t != 9 && t != 5 {
+            check_die("swap needs an array:", name)
+        }
+        let it = infer(nnext[a0])
+        if it != 0 && it != 5 {
+            check_die("swap index needs int:", name)
+        }
+        let jt = infer(nnext[nnext[a0]])
+        if jt != 0 && jt != 5 {
+            check_die("swap index needs int:", name)
         }
     } else if name == "sort" {
         if nargs != 1 {

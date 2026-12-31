@@ -973,7 +973,7 @@ emit_diff /tmp/ache-join.ache
 # right, never in the C compiler's order: a read before a side
 # effect sees the old value, nested calls keep their order, and
 # map_set stores the value under the key evaluated before it
-printf 'struct P { x: int, y: int }\nlet mut n = 0\nlet mut x = 10\nlet mut xs = [10, 20]\nfn next() -> int { n = n + 1 return n }\nfn pair(a: int, b: int) -> int { return a * 10 + b }\nfn bump() -> int { x = 99 return 1 }\nfn swap() -> int { xs = [99, 99] return 0 }\nfn key() -> string { n = n + 1 return "k" + str(n) }\nfn main() { print(pair(next(), next())) let ys = [next(), next(), next()] print(ys[0] * 100 + ys[1] * 10 + ys[2]) print(pair(x, bump())) print(x) let p = P(next(), next()) print(p.x * 10 + p.y) print(pair(pair(next(), next()), next())) print(xs[swap()]) let mut m = map_new() map_set(m, key(), next()) print(join(map_keys(m), ",")) print(map_get(m, "k11")) print(slice("abcdef", next() - 13, next() - 10)) }\n' > /tmp/ache-argorder.ache
+printf 'struct P { x: int, y: int }\nlet mut n = 0\nlet mut x = 10\nlet mut xs = [10, 20]\nfn next() -> int { n = n + 1 return n }\nfn pair(a: int, b: int) -> int { return a * 10 + b }\nfn bump() -> int { x = 99 return 1 }\nfn reseat() -> int { xs = [99, 99] return 0 }\nfn key() -> string { n = n + 1 return "k" + str(n) }\nfn main() { print(pair(next(), next())) let ys = [next(), next(), next()] print(ys[0] * 100 + ys[1] * 10 + ys[2]) print(pair(x, bump())) print(x) let p = P(next(), next()) print(p.x * 10 + p.y) print(pair(pair(next(), next()), next())) print(xs[reseat()]) let mut m = map_new() map_set(m, key(), next()) print(join(map_keys(m), ",")) print(map_get(m, "k11")) print(slice("abcdef", next() - 13, next() - 10)) }\n' > /tmp/ache-argorder.ache
 ./seed/ache emit-c /tmp/ache-argorder.ache > /tmp/ache-argorder.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-argorder /tmp/ache-argorder.c
 [ "$(/tmp/ache-argorder)" = "12
@@ -1889,6 +1889,43 @@ check_diff /tmp/ache-reject.ache
 reject "truncate is void" 'fn main() { let mut xs = [1] print(truncate(xs, 0)) }'
 check_diff /tmp/ache-reject.ache
 reject "truncate redefinition" 'fn truncate(xs: int, n: int) { } fn main() { }'
+check_diff /tmp/ache-reject.ache
+# swap exchanges two elements of either array kind; either
+# index outside 0..len traps and i == j is a no-op. Mutable place.
+printf 'fn main() { let mut xs = [10, 20, 30] swap(xs, 0, 2) print(xs[0]) print(xs[2]) swap(xs, 1, 1) print(xs[1]) let mut ws = ["a", "b", "c"] swap(ws, 0, 1) print(join(ws, "|")) let mut zs = [10, 20, 30, 40] swap(zs, 0, pop(zs) - 38) print(zs[0]) print(zs[2]) print(len(zs)) }\n' > /tmp/ache-swap.ache
+./seed/ache emit-c /tmp/ache-swap.ache > /tmp/ache-swap.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-swap /tmp/ache-swap.c
+[ "$(/tmp/ache-swap)" = "30
+10
+20
+b|a|c
+30
+10
+3" ] || { echo "FAIL swap"; /tmp/ache-swap; exit 1; }
+check_diff /tmp/ache-swap.ache
+emit_diff /tmp/ache-swap.ache
+printf 'fn main() { let mut xs = [1, 2] swap(xs, 0, 2) }\n' > /tmp/ache-swap-oob.ache
+./seed/ache emit-c /tmp/ache-swap-oob.ache > /tmp/ache-swap-oob.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-swap-oob /tmp/ache-swap-oob.c
+if /tmp/ache-swap-oob > /dev/null 2> /tmp/ache-swap-oob.err; then echo "FAIL swap oob ran"; exit 1; fi
+grep -q "index out of bounds: 2 (len 2)" /tmp/ache-swap-oob.err || { echo "FAIL swap oob message"; exit 1; }
+emit_diff /tmp/ache-swap-oob.ache
+printf 'fn main() { let mut xs = [1, 2] swap(xs, 0 - 1, 1) }\n' > /tmp/ache-swap-neg.ache
+./seed/ache emit-c /tmp/ache-swap-neg.ache > /tmp/ache-swap-neg.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-swap-neg /tmp/ache-swap-neg.c
+if /tmp/ache-swap-neg > /dev/null 2>&1; then echo "FAIL swap negative ran"; exit 1; fi
+emit_diff /tmp/ache-swap-neg.ache
+reject "swap immutable" 'fn main() { let xs = [1, 2] swap(xs, 0, 1) }'
+check_diff /tmp/ache-reject.ache
+reject "swap string" 'fn main() { let mut s = "ab" swap(s, 0, 1) }'
+check_diff /tmp/ache-reject.ache
+reject "swap index type" 'fn main() { let mut xs = [1] swap(xs, 0, "1") }'
+check_diff /tmp/ache-reject.ache
+reject "swap arity" 'fn main() { let mut xs = [1] swap(xs, 0) }'
+check_diff /tmp/ache-reject.ache
+reject "swap is void" 'fn main() { let mut xs = [1] print(swap(xs, 0, 0)) }'
+check_diff /tmp/ache-reject.ache
+reject "swap redefinition" 'fn swap(xs: int, i: int, j: int) { } fn main() { }'
 check_diff /tmp/ache-reject.ache
 # top-level symbol lookup is hash-indexed, not a scan per reference:
 # 4000 functions called in reverse definition order (the worst case
