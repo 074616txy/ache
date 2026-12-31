@@ -800,4 +800,23 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-forsnap /tmp/ache-forsnap.c
 9" ] || { echo "FAIL for length snapshot"; exit 1; }
 check_diff /tmp/ache-forsnap.ache
 emit_diff /tmp/ache-forsnap.ache
+# env_get/env_has: missing reads as "" without trapping; env_has
+# distinguishes missing from set-but-empty
+printf 'fn main() { print(env_get("ACHE_TEST_SET")) print(env_has("ACHE_TEST_SET")) print(len(env_get("ACHE_TEST_EMPTY"))) print(env_has("ACHE_TEST_EMPTY")) print(len(env_get("ACHE_TEST_MISSING_XYZ"))) print(env_has("ACHE_TEST_MISSING_XYZ")) }\n' > /tmp/ache-env.ache
+./seed/ache emit-c /tmp/ache-env.ache > /tmp/ache-env.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-env /tmp/ache-env.c
+[ "$(ACHE_TEST_SET=hello ACHE_TEST_EMPTY= /tmp/ache-env)" = "hello
+1
+0
+1
+0
+0" ] || { echo "FAIL env builtins"; exit 1; }
+check_diff /tmp/ache-env.ache
+emit_diff /tmp/ache-env.ache
+reject "env_get int arg" 'fn main() { print(env_get(1)) }'
+check_diff /tmp/ache-reject.ache
+reject "env_has arity" 'fn main() { print(env_has("A", "B")) }'
+check_diff /tmp/ache-reject.ache
+reject "env_get redefinition" 'fn env_get(s: string) -> string { return s } fn main() { print(env_get("A")) }'
+check_diff /tmp/ache-reject.ache
 echo "ALL TESTS PASS"
