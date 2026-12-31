@@ -409,6 +409,21 @@ printf 'fn f(n: int) -> int { if n == 0 { return 0 } return f(n - 1) + 1 }\nfn m
 ./seed/ache emit-c /tmp/ache-deep.ache > /tmp/ache-deep.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-deep /tmp/ache-deep.c
 [ "$(/tmp/ache-deep)" = "10000" ] || { echo "FAIL moderate recursion"; exit 1; }
+# out of memory is its own diagnostic: every prelude allocation is
+# checked, so a failed malloc/realloc/calloc exits 1 with "out of
+# memory" instead of segfaulting into the stack-overflow handler.
+# ulimit -v is only enforced on Linux; elsewhere skip the run (the
+# routing greps still pin all three wrappers into the prelude).
+printf 'fn main() { let mut s = "x" let mut i = 0 while i < 40 { s = s + s i = i + 1 } print(len(s)) }\n' > /tmp/ache-oom.ache
+./seed/ache emit-c /tmp/ache-oom.ache > /tmp/ache-oom.c
+grep -qx '#define malloc ache_xmalloc' /tmp/ache-oom.c || { echo "FAIL malloc not routed to checked wrapper"; exit 1; }
+grep -qx '#define calloc ache_xcalloc' /tmp/ache-oom.c || { echo "FAIL calloc not routed to checked wrapper"; exit 1; }
+grep -qx '#define realloc ache_xrealloc' /tmp/ache-oom.c || { echo "FAIL realloc not routed to checked wrapper"; exit 1; }
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-oom /tmp/ache-oom.c
+if [ "$(uname -s)" = "Linux" ]; then
+    rc=0; err=$( (ulimit -v 65536; exec $TO /tmp/ache-oom) 2>&1 >/dev/null ) || rc=$?
+    [ $rc -eq 1 ] && [ "$err" = "out of memory" ] || { echo "FAIL oom rc=$rc err=$err"; exit 1; }
+fi
 # read_file loops instead of fseek/ftell: pipes and /proc work,
 # a directory is an error, not an empty string
 printf 'fn main() { print(read_file("/dev/stdin")) }\n' > /tmp/ache-rfpipe.ache
@@ -1866,12 +1881,14 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-repeat-big /tmp/ache-repeat-big.c
 rc=0; /tmp/ache-repeat-big > /dev/null 2> /tmp/ache-repeat-big.err || rc=$?
 [ $rc -eq 1 ] && grep -q "repeat: result too large" /tmp/ache-repeat-big.err || { echo "FAIL repeat overflow rc=$rc"; exit 1; }
 # a count under the size cap but far beyond allocatable memory
-# must trap the same way, not write through a null malloc result
+# must trap as out of memory (the checked allocator), not write
+# through a null malloc result; "result too large" is only the
+# size-cap trap above, matching the native backend's two traps
 printf 'fn main() { print(repeat("a", 4000000000000000000)) }\n' > /tmp/ache-repeat-oom.ache
 ./seed/ache emit-c /tmp/ache-repeat-oom.ache > /tmp/ache-repeat-oom.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-repeat-oom /tmp/ache-repeat-oom.c
 rc=0; /tmp/ache-repeat-oom > /dev/null 2> /tmp/ache-repeat-oom.err || rc=$?
-[ $rc -eq 1 ] && grep -q "repeat: result too large" /tmp/ache-repeat-oom.err || { echo "FAIL repeat oom rc=$rc"; exit 1; }
+[ $rc -eq 1 ] && grep -qx "out of memory" /tmp/ache-repeat-oom.err || { echo "FAIL repeat oom rc=$rc"; exit 1; }
 reject "repeat arity" 'fn main() { print(repeat("a")) }'
 check_diff /tmp/ache-reject.ache
 reject "repeat string count" 'fn main() { print(repeat("a", "b")) }'
