@@ -1418,6 +1418,16 @@ third
 1
 fourth" ] || { echo "FAIL write_file /dev/stdout interleave"; cat /tmp/ache-alias-out.txt; exit 1; }
 [ "$(cat /tmp/ache-alias-err.txt)" = "to-err" ] || { echo "FAIL append_file /dev/stderr"; exit 1; }
+# writing /dev/stderr flushes stdout first (like eprint), so the
+# two keep program order when redirected to one file
+printf 'fn main() { print("first") print(write_file("/dev/stderr", "second\\n")) print("third") }\n' > /tmp/ache-alias-order.ache
+./seed/ache emit-c /tmp/ache-alias-order.ache > /tmp/ache-alias-order.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-alias-order /tmp/ache-alias-order.c
+/tmp/ache-alias-order > /tmp/ache-alias-order.txt 2>&1
+[ "$(cat /tmp/ache-alias-order.txt)" = "first
+second
+1
+third" ] || { echo "FAIL write_file /dev/stderr order"; cat /tmp/ache-alias-order.txt; exit 1; }
 printf 'keep-me\n' > /tmp/ache-alias-keep.txt
 printf 'fn main() { print(write_file("/dev/stdin", "boom")) print(append_file("/dev/stdin", "boom")) print(write_bytes("/dev/stdin", [66])) }\n' > /tmp/ache-alias-wrong.ache
 ./seed/ache emit-c /tmp/ache-alias-wrong.ache > /tmp/ache-alias-wrong.c
