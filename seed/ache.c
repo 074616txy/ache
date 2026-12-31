@@ -721,6 +721,9 @@ static int infer(int idx) {
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"sort",4)) return TY_VOID;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"read_line",9)) return TY_STR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"read_stdin",10)) return TY_STR;
+                if (nodes[f].n==6 && !strncmp(nodes[f].s,"now_ms",6)) return TY_INT;
+                if (nodes[f].n==12 && !strncmp(nodes[f].s,"monotonic_ms",12)) return TY_INT;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"sleep_ms",8)) return TY_VOID;
                 if (is_struct(nodes[f].s, nodes[f].n)) return TY_STRUCT;
                 { int fi = sym_index_find(&fn_idx, fn_syms, nfn_syms, 0, 0,
                                           nodes[f].s, nodes[f].n);
@@ -1038,7 +1041,10 @@ static void gen_expr(int idx) {
                         (nodes[f].n==15 && !strncmp(nodes[f].s,"make_executable",15)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"sort",4)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"read_line",9)) ||
-                        (nodes[f].n==10 && !strncmp(nodes[f].s,"read_stdin",10)))) {
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"read_stdin",10)) ||
+                        (nodes[f].n==6 && !strncmp(nodes[f].s,"now_ms",6)) ||
+                        (nodes[f].n==12 && !strncmp(nodes[f].s,"monotonic_ms",12)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"sleep_ms",8)))) {
                 int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
                 gen_arg_refs(nodes[f].next, seq);
@@ -1945,6 +1951,8 @@ static void check_expr(int idx) {
                     {"write_bytes",2,{TY_STR,TY_ARR,0}},
                     {"make_executable",1,{TY_STR,0,0}},
                     {"read_line",0,{0,0,0}}, {"read_stdin",0,{0,0,0}},
+                    {"now_ms",0,{0,0,0}}, {"monotonic_ms",0,{0,0,0}},
+                    {"sleep_ms",1,{TY_INT,0,0}},
                     {0,0,{0,0,0}}
                 };
                 int bi = -1;
@@ -2127,7 +2135,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "map_set","map_len","join","split","chr","str","parse_int",
         "starts_with","contains","ends_with","replace","trim","map_keys","parse_float","str_float","fields",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
-        "write_bytes","make_executable",0
+        "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -2469,6 +2477,7 @@ static void gen_program(int prog) {
     check_program(prog); /* also registers fn return types for infer() */
     printf("#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdarg.h>\n"
            "#include <string.h>\n#include <stdlib.h>\n#include <sys/stat.h>\n"
+           "#include <time.h>\n#include <errno.h>\n"
            "static int ache_argc; static char **ache_argv;\n"
            "static __attribute__((unused)) int64_t ache_arg_count(void) { return ache_argc; }\n"
            "static __attribute__((unused)) const char* ache_arg(int64_t i) {\n"
@@ -2833,6 +2842,26 @@ static void gen_program(int prog) {
            "  if (ferror(stdin)) { fprintf(stderr, \"read_stdin: cannot read stdin\\n\"); exit(1); }\n"
            "  buf[len] = 0;\n"
            "  return buf;\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_now_ms(void) {\n"
+           "  struct timespec ts;\n"
+           "  if (clock_gettime(CLOCK_REALTIME, &ts) != 0) { fprintf(stderr, \"now_ms: clock failed\\n\"); exit(1); }\n"
+           "  if (ts.tv_sec > (INT64_MAX - 999) / 1000 || ts.tv_sec < (INT64_MIN + 999) / 1000) { fprintf(stderr, \"now_ms: out of range\\n\"); exit(1); }\n"
+           "  return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_monotonic_ms(void) {\n"
+           "  struct timespec ts;\n"
+           "  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) { fprintf(stderr, \"monotonic_ms: clock failed\\n\"); exit(1); }\n"
+           "  if (ts.tv_sec > (INT64_MAX - 999) / 1000) { fprintf(stderr, \"monotonic_ms: out of range\\n\"); exit(1); }\n"
+           "  return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;\n"
+           "}\n"
+           "static __attribute__((unused)) void ache_sleep_ms(int64_t ms) {\n"
+           "  if (ms < 0) { fprintf(stderr, \"sleep_ms: negative duration\\n\"); exit(1); }\n"
+           "  struct timespec req;\n"
+           "  req.tv_sec = (time_t)(ms / 1000); req.tv_nsec = (long)(ms %% 1000) * 1000000L;\n"
+           "  while (nanosleep(&req, &req) != 0) {\n"
+           "    if (errno != EINTR) { fprintf(stderr, \"sleep_ms: sleep failed\\n\"); exit(1); }\n"
+           "  }\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {\n"
            "  size_t la=strlen(a), lb=strlen(b);\n"

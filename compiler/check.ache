@@ -970,7 +970,8 @@ fn child_at(idx: int, k: int) -> int {
 
 fn builtin_ret(name: string) -> int {
     if name == "len" || name == "arg_count" || name == "byte_at" ||
-       name == "map_len" || name == "map_get" || name == "parse_int" {
+       name == "map_len" || name == "map_get" || name == "parse_int" ||
+       name == "now_ms" || name == "monotonic_ms" {
         return 0
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
@@ -989,7 +990,7 @@ fn builtin_ret(name: string) -> int {
         return 2
     }
     if name == "print" || name == "eprint" || name == "exit" ||
-       name == "map_set" || name == "push" || name == "sort" {
+       name == "map_set" || name == "push" || name == "sort" || name == "sleep_ms" {
         return 4
     }
     if name == "map_new" {
@@ -1293,7 +1294,8 @@ fn is_reserved(name: string) -> bool {
                  "replace", "trim",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
-                 "write_bytes", "make_executable"]
+                 "write_bytes", "make_executable", "now_ms", "monotonic_ms",
+                 "sleep_ms"]
     for n in names {
         if n == name {
             return true
@@ -1506,7 +1508,7 @@ fn builtin_arity(name: string) -> int {
        name == "str" || name == "parse_int" || name == "trim" ||
        name == "parse_float" || name == "str_float" ||
        name == "map_keys" || name == "fields" || name == "env_get" ||
-       name == "env_has" || name == "make_executable" {
+       name == "env_has" || name == "make_executable" || name == "sleep_ms" {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
@@ -1518,7 +1520,8 @@ fn builtin_arity(name: string) -> int {
         return 3
     }
     if name == "arg_count" || name == "map_new" ||
-       name == "read_line" || name == "read_stdin" {
+       name == "read_line" || name == "read_stdin" || name == "now_ms" ||
+       name == "monotonic_ms" {
         return 0
     }
     return -1
@@ -1534,7 +1537,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "env_has" || name == "make_executable" {
         return 3
     }
-    if name == "arg" || name == "exit" || name == "chr" || name == "str" {
+    if name == "arg" || name == "exit" || name == "chr" || name == "str" ||
+       name == "sleep_ms" {
         return 0
     }
     if name == "str_float" {

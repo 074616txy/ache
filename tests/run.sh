@@ -1022,6 +1022,30 @@ reject "read_stdin arity" 'fn main() { print(read_stdin("x")) }'
 check_diff /tmp/ache-reject.ache
 reject "read_line redefinition" 'fn read_line() -> string { return "" } fn main() { print(read_line()) }'
 check_diff /tmp/ache-reject.ache
+# now_ms is wall-clock epoch ms; monotonic_ms never goes backwards;
+# sleep_ms waits at least roughly the requested time (lower bound
+# only, scheduling may overshoot) and traps on a negative duration.
+printf 'fn main() { print(now_ms() > 1700000000000) let a = monotonic_ms() sleep_ms(20) let b = monotonic_ms() print(b >= a) print(b - a >= 10) }\n' > /tmp/ache-time.ache
+./seed/ache emit-c /tmp/ache-time.ache > /tmp/ache-time.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-time /tmp/ache-time.c
+[ "$(/tmp/ache-time)" = "1
+1
+1" ] || { echo "FAIL time builtins"; exit 1; }
+check_diff /tmp/ache-time.ache
+emit_diff /tmp/ache-time.ache
+printf 'fn main() { sleep_ms(-1) }\n' > /tmp/ache-sleepneg.ache
+./seed/ache emit-c /tmp/ache-sleepneg.ache > /tmp/ache-sleepneg.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-sleepneg /tmp/ache-sleepneg.c
+rc=0; /tmp/ache-sleepneg > /dev/null 2>&1 || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL sleep_ms negative rc=$rc"; exit 1; }
+reject "now_ms arity" 'fn main() { print(now_ms(1)) }'
+check_diff /tmp/ache-reject.ache
+reject "sleep_ms type" 'fn main() { sleep_ms("x") }'
+check_diff /tmp/ache-reject.ache
+reject "sleep_ms is void" 'fn main() { print(sleep_ms(0)) }'
+check_diff /tmp/ache-reject.ache
+reject "monotonic_ms redefinition" 'fn monotonic_ms() -> int { return 0 } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # top-level symbol lookup is hash-indexed, not a scan per reference:
 # 4000 functions called in reverse definition order (the worst case
 # for a linear scan) check and emit well inside the timeout, and a
