@@ -4659,6 +4659,74 @@ static int read_ast_depth(Reader *r, int depth) {
             }
         }
     }
+    /* Literal texts are the lexer's token spellings: an int is
+       decimal digits/underscores or 0x hex with at least one hex
+       digit, a float adds a fraction (digits only, no
+       underscores) and/or an exponent, and a string is the raw
+       quoted token with only the lexer's escapes and no raw
+       newline. An int reading "abc", a float reading "1", or a
+       string without quotes is not pack output. */
+    if (kind == N_INT || kind == N_FLOAT || kind == N_STRING) {
+        int ok = 0;
+        if (kind == N_STRING) {
+            ok = n >= 2 && text[0] == '"' && text[n-1] == '"';
+            for (size_t i = 1; ok && i + 1 < n; i++) {
+                unsigned char c = (unsigned char)text[i];
+                if (c == '\\') {
+                    /* the escape pair sits inside the quotes:
+                       a final \" is an escaped quote, not a
+                       closing one, so the string never ends */
+                    unsigned char e = (unsigned char)text[i+1];
+                    ok = i + 2 < n &&
+                         (e == 'n' || e == 't' || e == 'r' ||
+                          e == '\\' || e == '"');
+                    i++;
+                } else ok = c != '"' && c != '\n';
+            }
+        } else if (n >= 2 && text[0] == '0' &&
+                   (text[1] == 'x' || text[1] == 'X')) {
+            int digits = 0;
+            ok = kind == N_INT;
+            for (size_t i = 2; ok && i < n; i++) {
+                unsigned char c = (unsigned char)text[i];
+                int hex = (c >= '0' && c <= '9') ||
+                          (c >= 'a' && c <= 'f') ||
+                          (c >= 'A' && c <= 'F');
+                if (hex) digits++;
+                ok = hex || c == '_';
+            }
+            ok = ok && digits > 0;
+        } else {
+            size_t i = 0;
+            int frac = 0, expo = 0;
+            ok = n > 0 && text[0] >= '0' && text[0] <= '9';
+            while (ok && i < n &&
+                   ((text[i] >= '0' && text[i] <= '9') || text[i] == '_'))
+                i++;
+            if (ok && i < n && text[i] == '.') {
+                frac = 1; i++;
+                size_t first = i;
+                while (i < n && text[i] >= '0' && text[i] <= '9') i++;
+                ok = i > first;
+            }
+            if (ok && i < n && (text[i] == 'e' || text[i] == 'E')) {
+                expo = 1; i++;
+                if (i < n && (text[i] == '+' || text[i] == '-')) i++;
+                ok = i < n && text[i] >= '0' && text[i] <= '9';
+                while (ok && i < n &&
+                       ((text[i] >= '0' && text[i] <= '9') ||
+                        text[i] == '_'))
+                    i++;
+            }
+            ok = ok && i == n &&
+                 (kind == N_INT ? !frac && !expo : frac || expo);
+        }
+        if (!ok) {
+            fprintf(stderr, "corrupt .acheb: bad node text (%s)\n",
+                    node_names[kind]);
+            exit(1);
+        }
+    }
     int node = new_node(kind, text, n);
     nodes[node].flag = (int)flag;
     nodes[node].line = (int)line;

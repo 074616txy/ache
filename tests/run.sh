@@ -267,6 +267,26 @@ for spec in "badname bad node text (fn)" "kwname bad node text (fn)" "arrowstruc
         [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -qF "$*" /tmp/ache-corrupt.err || { echo "FAIL $name $cmd rc=$rc"; exit 1; }
     done
 done
+# literal texts are the lexer's token spellings: an int reading
+# "abc" or "0x_" (no hex digit), a float reading "1" or "1e+",
+# and a string without quotes or ending in an escaped quote are
+# not pack output; real hex/underscore/float/escape spellings are
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\012\374\273\225\015\001\036\037\037\244\122\003\011\041\340\143\226\002\004\155\141\151\156\003\141\142\143\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\012\000\001\001\000\001\023\000\001\001\002\000\000\000\000\000\000\000\000\000\005' > /tmp/ache-intabc.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\012\047\171\251\377\001\036\037\037\244\122\003\011\041\340\143\226\002\004\155\141\151\156\003\060\170\137\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\012\000\001\001\000\001\023\000\001\001\002\000\000\000\000\000\000\000\000\000\005' > /tmp/ache-inthexempty.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\010\246\321\322\217\001\036\247\057\241\117\003\011\041\340\143\226\002\004\155\141\151\156\001\061\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\012\000\001\001\000\001\024\000\001\001\002\000\000\000\000\000\000\000\000\000\005' > /tmp/ache-floatint.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\012\051\312\157\126\001\036\247\057\241\117\003\011\041\340\143\226\002\004\155\141\151\156\003\061\145\053\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\012\000\001\001\000\001\024\000\001\001\002\000\000\000\000\000\000\000\000\000\005' > /tmp/ache-floatexpempty.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\017\257\076\126\153\001\036\002\374\375\204\003\011\041\340\143\226\002\004\155\141\151\156\010\156\157\161\165\157\164\145\163\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\012\000\001\001\000\001\025\000\001\001\002\000\000\000\000\000\000\000\000\000\005' > /tmp/ache-strnoq.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\012\036\342\127\077\001\036\002\374\375\204\003\011\041\340\143\226\002\004\155\141\151\156\003\042\134\042\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\012\000\001\001\000\001\025\000\001\001\002\000\000\000\000\000\000\000\000\000\005' > /tmp/ache-strunterm.acheb
+for spec in "intabc int" "inthexempty int" "floatint float" "floatexpempty float" "strnoq string" "strunterm string"; do
+    set -- $spec
+    for cmd in info dump; do
+        rc=0; ./seed/ache $cmd /tmp/ache-$1.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+        [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "bad node text ($2)" /tmp/ache-corrupt.err || { echo "FAIL $1 $cmd rc=$rc"; exit 1; }
+    done
+done
+printf 'fn main() { print(0x1F + 1_000) print(1.5e3) print("a\\nb") }\n' > /tmp/ache-lits.ache
+./seed/ache pack /tmp/ache-lits.ache /tmp/ache-lits.acheb > /dev/null
+./seed/ache info /tmp/ache-lits.acheb > /dev/null
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header
