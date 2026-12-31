@@ -20,7 +20,7 @@
 // memcpy/memset/memcmp, strlen, arena strcat, strcmp,
 // print_str, bounds-checked byte_at, arena slice, chr, str
 // parse_int, starts_with, ends_with and the character
-// class predicates, upper and lower),
+// class predicates, upper, lower and trim),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -1601,6 +1601,77 @@ fn emit_case(strlen_fn: int, alloc_fn: int, up: bool) {
     emit_ret()
 }
 
+// trim(s): the seed runtime's ache_trim -- skip the
+// leading bytes in {32, 9, 10, 13}, then shrink the
+// length from the end over the same set, and copy what
+// is left into a fresh arena string. Vertical tab and
+// form feed are not trimmed, matching is_space. The
+// leading scan stops at the terminator because 0 is not
+// in the set, so an all-space string trims to empty
+// without a separate check. Three pushes preserve
+// rbx/r12/r13 and keep rsp 16-aligned at the inner calls.
+fn emit_trim(strlen_fn: int, alloc_fn: int, memcpy_fn: int) {
+    let lead = label_new()
+    let lead_adv = label_new()
+    let trail = label_new()
+    let trail_dec = label_new()
+    let measure = label_new()
+    let copy = label_new()
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_mov_rr(rbx, rdi)
+    label_define(lead)
+    emit_movzx_byte_mem(rcx, rbx, 0)
+    emit_cmp_imm8(rcx, 32)
+    emit_jcc(4, lead_adv)
+    emit_cmp_imm8(rcx, 9)
+    emit_jcc(4, lead_adv)
+    emit_cmp_imm8(rcx, 10)
+    emit_jcc(4, lead_adv)
+    emit_cmp_imm8(rcx, 13)
+    emit_jcc(5, measure)
+    label_define(lead_adv)
+    emit_inc_rr(rbx)
+    emit_jmp(lead)
+    label_define(measure)
+    emit_mov_rr(rdi, rbx)
+    emit_call(strlen_fn)
+    emit_mov_rr(r12, rax)
+    label_define(trail)
+    emit_test_rr(r12, r12)
+    emit_jcc(4, copy)
+    emit_lea_indexed(rcx, rbx, r12, 0, -1)
+    emit_movzx_byte_mem(rcx, rcx, 0)
+    emit_cmp_imm8(rcx, 32)
+    emit_jcc(4, trail_dec)
+    emit_cmp_imm8(rcx, 9)
+    emit_jcc(4, trail_dec)
+    emit_cmp_imm8(rcx, 10)
+    emit_jcc(4, trail_dec)
+    emit_cmp_imm8(rcx, 13)
+    emit_jcc(5, copy)
+    label_define(trail_dec)
+    emit_dec_rr(r12)
+    emit_jmp(trail)
+    label_define(copy)
+    emit_mov_rr(rdi, r12)
+    emit_add_imm8(rdi, 1)
+    emit_call(alloc_fn)
+    emit_mov_rr(r13, rax)
+    emit_mov_rr(rdi, r13)
+    emit_mov_rr(rsi, rbx)
+    emit_mov_rr(rdx, r12)
+    emit_call(memcpy_fn)
+    emit_lea_indexed(rcx, r13, r12, 0, 0)
+    emit_mov_byte_mem_imm(rcx, 0)
+    emit_mov_rr(rax, r13)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -1664,7 +1735,11 @@ fn build_code() {
     let is_space_fn = label_new()
     let upper_fn = label_new()
     let lower_fn = label_new()
+    let trim_fn = label_new()
     let str_f = label_new()
+    let str_g = label_new()
+    let str_h = label_new()
+    let str_i = label_new()
     let str_e = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
@@ -2452,6 +2527,26 @@ fn build_code() {
     emit_call(upper_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_str_fn)
+    // trim: every space byte on both ends with the inner
+    // space kept, vertical tab / form feed not trimmed
+    // (length 6), and an all-space string trimming to
+    // length 0
+    emit_lea_rip(rdi, str_g)
+    emit_call(trim_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_str_fn)
+    emit_lea_rip(rdi, str_h)
+    emit_call(trim_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(strlen_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_i)
+    emit_call(trim_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(strlen_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -2622,6 +2717,8 @@ fn build_code() {
     emit_case(strlen_fn, alloc_fn, true)
     label_define(lower_fn)
     emit_case(strlen_fn, alloc_fn, false)
+    label_define(trim_fn)
+    emit_trim(strlen_fn, alloc_fn, memcpy_fn)
     label_define(msg)
     // "hello\n"
     emit_u8(104)
@@ -2667,6 +2764,17 @@ fn build_code() {
     emit_u8(0)
     label_define(str_f)
     emit_bytes("aBc9zZ")
+    emit_u8(0)
+    label_define(str_g)
+    emit_bytes(" \t ache native \r\n")
+    emit_u8(0)
+    label_define(str_h)
+    emit_u8(11)
+    emit_bytes("ache")
+    emit_u8(12)
+    emit_u8(0)
+    label_define(str_i)
+    emit_bytes(" \t \n")
     emit_u8(0)
     label_define(msg_parse_invalid)
     emit_bytes("parse_int: invalid integer\n")
