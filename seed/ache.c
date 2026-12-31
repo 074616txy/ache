@@ -619,6 +619,8 @@ static int infer(int idx) {
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) return TY_STR;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"push",4)) return TY_VOID;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"sort",4)) return TY_VOID;
+                if (nodes[f].n==9 && !strncmp(nodes[f].s,"read_line",9)) return TY_STR;
+                if (nodes[f].n==10 && !strncmp(nodes[f].s,"read_stdin",10)) return TY_STR;
                 if (is_struct(nodes[f].s, nodes[f].n)) return TY_STRUCT;
                 return sym_find(fn_syms, nfn_syms, nodes[f].s, nodes[f].n);
             }
@@ -931,7 +933,9 @@ static void gen_expr(int idx) {
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"env_get",7)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"env_has",7)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"append_file",11)) ||
-                        (nodes[f].n==4 && !strncmp(nodes[f].s,"sort",4)))) {
+                        (nodes[f].n==4 && !strncmp(nodes[f].s,"sort",4)) ||
+                        (nodes[f].n==9 && !strncmp(nodes[f].s,"read_line",9)) ||
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"read_stdin",10)))) {
                 int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
                 gen_arg_refs(nodes[f].next, seq);
@@ -1800,6 +1804,7 @@ static void check_expr(int idx) {
                     {"trim",1,{TY_STR,0,0}}, {"fields",1,{TY_STR,0,0}},
                     {"env_get",1,{TY_STR,0,0}}, {"env_has",1,{TY_STR,0,0}},
                     {"append_file",2,{TY_STR,TY_STR,0}},
+                    {"read_line",0,{0,0,0}}, {"read_stdin",0,{0,0,0}},
                     {0,0,{0,0,0}}
                 };
                 int bi = -1;
@@ -1930,7 +1935,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
         "starts_with","contains","trim","map_keys","parse_float","str_float","fields",
-        "env_get","env_has","append_file","sort",0
+        "env_get","env_has","append_file","sort","read_line","read_stdin",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -2549,6 +2554,34 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) void ache_sort(AcheArray* a) {\n"
            "  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_int64);\n"
+           "}\n"
+           "static __attribute__((unused)) const char* ache_read_line(void) {\n"
+           "  size_t cap = 64, len = 0;\n"
+           "  char* buf = malloc(cap);\n"
+           "  int c;\n"
+           "  while ((c = getchar()) != EOF) {\n"
+           "    if (c == 0) { fprintf(stderr, \"read_line: NUL byte in input\\n\"); exit(1); }\n"
+           "    if (len + 2 > cap) { cap *= 2; buf = realloc(buf, cap); }\n"
+           "    buf[len++] = (char)c;\n"
+           "    if (c == '\\n') break;\n"
+           "  }\n"
+           "  if (c == EOF && ferror(stdin)) { fprintf(stderr, \"read_line: cannot read stdin\\n\"); exit(1); }\n"
+           "  buf[len] = 0;\n"
+           "  return buf;\n"
+           "}\n"
+           "static __attribute__((unused)) const char* ache_read_stdin(void) {\n"
+           "  size_t cap = 4096, len = 0;\n"
+           "  char* buf = malloc(cap);\n"
+           "  for (;;) {\n"
+           "    if (len + 4097 > cap) { while (len + 4097 > cap) cap *= 2; buf = realloc(buf, cap); }\n"
+           "    size_t n = fread(buf + len, 1, 4096, stdin);\n"
+           "    if (memchr(buf + len, 0, n)) { fprintf(stderr, \"read_stdin: NUL byte in input\\n\"); exit(1); }\n"
+           "    len += n;\n"
+           "    if (n < 4096) break;\n"
+           "  }\n"
+           "  if (ferror(stdin)) { fprintf(stderr, \"read_stdin: cannot read stdin\\n\"); exit(1); }\n"
+           "  buf[len] = 0;\n"
+           "  return buf;\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {\n"
            "  size_t la=strlen(a), lb=strlen(b);\n"

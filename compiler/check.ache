@@ -878,7 +878,8 @@ fn builtin_ret(name: string) -> int {
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
        name == "chr" || name == "str" || name == "join" ||
-       name == "trim" || name == "str_float" || name == "env_get" {
+       name == "trim" || name == "str_float" || name == "env_get" ||
+       name == "read_line" || name == "read_stdin" {
         return 3
     }
     if name == "parse_float" {
@@ -1144,7 +1145,7 @@ fn is_reserved(name: string) -> bool {
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
                  "chr", "str", "parse_int", "starts_with", "contains", "trim",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
-                 "env_has", "append_file", "sort"]
+                 "env_has", "append_file", "sort", "read_line", "read_stdin"]
     for n in names {
         if n == name {
             return true
@@ -1368,7 +1369,8 @@ fn builtin_arity(name: string) -> int {
     if name == "slice" || name == "map_set" {
         return 3
     }
-    if name == "arg_count" || name == "map_new" {
+    if name == "arg_count" || name == "map_new" ||
+       name == "read_line" || name == "read_stdin" {
         return 0
     }
     return -1

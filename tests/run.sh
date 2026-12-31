@@ -883,4 +883,32 @@ reject "sort redefinition" 'fn sort(xs: int) { } fn main() { }'
 check_diff /tmp/ache-reject.ache
 reject "sort is void" 'fn main() { let mut xs = [2, 1] print(sort(xs)) }'
 check_diff /tmp/ache-reject.ache
+# read_line keeps the trailing newline so an empty line ("\n") is
+# distinct from EOF (""); read_stdin takes the rest. NUL traps.
+printf 'fn main() { let a = read_line() print(len(a)) print(a) let b = read_line() print(len(b)) let c = read_stdin() print(len(c)) print(c) print(len(read_line())) }\n' > /tmp/ache-stdin.ache
+./seed/ache emit-c /tmp/ache-stdin.ache > /tmp/ache-stdin.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-stdin /tmp/ache-stdin.c
+[ "$(printf 'hello\n\nlast-no-newline' | /tmp/ache-stdin)" = "6
+hello
+
+1
+15
+last-no-newline
+0" ] || { echo "FAIL read_line/read_stdin"; exit 1; }
+[ "$(printf '' | /tmp/ache-stdin)" = "0
+
+0
+0
+
+0" ] || { echo "FAIL read_line EOF"; exit 1; }
+rc=0; printf 'a\0b\n' | /tmp/ache-stdin > /dev/null 2>&1 || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL read_line NUL rc=$rc"; exit 1; }
+check_diff /tmp/ache-stdin.ache
+emit_diff /tmp/ache-stdin.ache
+reject "read_line arity" 'fn main() { print(read_line(1)) }'
+check_diff /tmp/ache-reject.ache
+reject "read_stdin arity" 'fn main() { print(read_stdin("x")) }'
+check_diff /tmp/ache-reject.ache
+reject "read_line redefinition" 'fn read_line() -> string { return "" } fn main() { print(read_line()) }'
+check_diff /tmp/ache-reject.ache
 echo "ALL TESTS PASS"

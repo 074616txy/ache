@@ -881,7 +881,8 @@ fn builtin_ret(name: string) -> int {
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
        name == "chr" || name == "str" || name == "join" ||
-       name == "trim" || name == "str_float" || name == "env_get" {
+       name == "trim" || name == "str_float" || name == "env_get" ||
+       name == "read_line" || name == "read_stdin" {
         return 3
     }
     if name == "parse_float" {
@@ -1147,7 +1148,7 @@ fn is_reserved(name: string) -> bool {
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
                  "chr", "str", "parse_int", "starts_with", "contains", "trim",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
-                 "env_has", "append_file", "sort"]
+                 "env_has", "append_file", "sort", "read_line", "read_stdin"]
     for n in names {
         if n == name {
             return true
@@ -1371,7 +1372,8 @@ fn builtin_arity(name: string) -> int {
     if name == "slice" || name == "map_set" {
         return 3
     }
-    if name == "arg_count" || name == "map_new" {
+    if name == "arg_count" || name == "map_new" ||
+       name == "read_line" || name == "read_stdin" {
         return 0
     }
     return -1
@@ -3178,7 +3180,7 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "trim" || name == "map_keys" ||
            name == "parse_float" || name == "str_float" || name == "fields" ||
            name == "env_get" || name == "env_has" || name == "append_file" ||
-           name == "sort"
+           name == "sort" || name == "read_line" || name == "read_stdin"
 }
 
 fn gen_call(idx: int) {
@@ -4028,6 +4030,34 @@ fn emit_prelude() {
     w("}\n")
     w("static __attribute__((unused)) void ache_sort(AcheArray* a) {\n")
     w("  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_int64);\n")
+    w("}\n")
+    w("static __attribute__((unused)) const char* ache_read_line(void) {\n")
+    w("  size_t cap = 64, len = 0;\n")
+    w("  char* buf = malloc(cap);\n")
+    w("  int c;\n")
+    w("  while ((c = getchar()) != EOF) {\n")
+    w("    if (c == 0) { fprintf(stderr, \"read_line: NUL byte in input\\n\"); exit(1); }\n")
+    w("    if (len + 2 > cap) { cap *= 2; buf = realloc(buf, cap); }\n")
+    w("    buf[len++] = (char)c;\n")
+    w("    if (c == '\\n') break;\n")
+    w("  }\n")
+    w("  if (c == EOF && ferror(stdin)) { fprintf(stderr, \"read_line: cannot read stdin\\n\"); exit(1); }\n")
+    w("  buf[len] = 0;\n")
+    w("  return buf;\n")
+    w("}\n")
+    w("static __attribute__((unused)) const char* ache_read_stdin(void) {\n")
+    w("  size_t cap = 4096, len = 0;\n")
+    w("  char* buf = malloc(cap);\n")
+    w("  for (;;) {\n")
+    w("    if (len + 4097 > cap) { while (len + 4097 > cap) cap *= 2; buf = realloc(buf, cap); }\n")
+    w("    size_t n = fread(buf + len, 1, 4096, stdin);\n")
+    w("    if (memchr(buf + len, 0, n)) { fprintf(stderr, \"read_stdin: NUL byte in input\\n\"); exit(1); }\n")
+    w("    len += n;\n")
+    w("    if (n < 4096) break;\n")
+    w("  }\n")
+    w("  if (ferror(stdin)) { fprintf(stderr, \"read_stdin: cannot read stdin\\n\"); exit(1); }\n")
+    w("  buf[len] = 0;\n")
+    w("  return buf;\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {\n")
     w("  size_t la=strlen(a), lb=strlen(b);\n")
