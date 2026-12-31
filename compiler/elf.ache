@@ -21,7 +21,7 @@
 // print_str, bounds-checked byte_at, arena slice, chr, str
 // parse_int, starts_with, ends_with and the character
 // class predicates, upper, lower, trim, index_of,
-// contains, last_index_of and count),
+// contains, last_index_of, count and repeat),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -1980,6 +1980,75 @@ fn emit_count(strlen_fn: int, index_of_fn: int) {
     emit_ret()
 }
 
+// repeat(s, n): the seed runtime's arena copy of s
+// n times; n <= 0 or an empty s returns the empty
+// string. The seed guards the product with
+// n > (SIZE_MAX / 2 - 1) / sl, i.e. sl * n capped at
+// 2^63 - 2, trapping "repeat: result too large"; the
+// same bound here is INT64_MAX - 1 divided by sl
+// (unsigned div, sl > 0 by then), so the allocation
+// size sl * n + 1 can never wrap. Five pushes keep
+// rsp 16-aligned at the inner calls.
+fn emit_repeat(strlen_fn: int, alloc_fn: int, memcpy_fn: int, trap_too_large: int, empty_str: int) {
+    let empty_result = label_new()
+    let copy_loop = label_new()
+    let finish = label_new()
+    let done = label_new()
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_push(r14)
+    emit_push(r15)
+    emit_mov_rr(rbx, rdi)
+    emit_mov_rr(r12, rsi)
+    emit_mov_rr(rdi, rbx)
+    emit_call(strlen_fn)
+    emit_mov_rr(r13, rax)
+    emit_test_rr(r13, r13)
+    emit_jcc(4, empty_result)
+    emit_test_rr(r12, r12)
+    emit_jcc(14, empty_result)
+    emit_mov_imm64(rax, 0xFFFFFFFE, 0x7FFFFFFF)
+    emit_xor_rr(rdx, rdx)
+    emit_div_rr(r13)
+    emit_cmp_rr(r12, rax)
+    emit_jcc(15, trap_too_large)
+    emit_mov_rr(rax, r13)
+    emit_imul_rr(rax, r12)
+    emit_mov_rr(rdi, rax)
+    emit_add_imm8(rdi, 1)
+    emit_call(alloc_fn)
+    emit_mov_rr(r14, rax)
+    emit_xor_rr(r15, r15)
+    label_define(copy_loop)
+    emit_cmp_rr(r15, r12)
+    emit_jcc(13, finish)
+    emit_mov_rr(rax, r15)
+    emit_imul_rr(rax, r13)
+    emit_lea_indexed(rdi, r14, rax, 0, 0)
+    emit_mov_rr(rsi, rbx)
+    emit_mov_rr(rdx, r13)
+    emit_call(memcpy_fn)
+    emit_inc_rr(r15)
+    emit_jmp(copy_loop)
+    label_define(finish)
+    emit_mov_rr(rax, r12)
+    emit_imul_rr(rax, r13)
+    emit_lea_indexed(rcx, r14, rax, 0, 0)
+    emit_mov_byte_mem_imm(rcx, 0)
+    emit_mov_rr(rax, r14)
+    emit_jmp(done)
+    label_define(empty_result)
+    emit_lea_rip(rax, empty_str)
+    label_define(done)
+    emit_pop(r15)
+    emit_pop(r14)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -2048,6 +2117,9 @@ fn build_code() {
     let contains_fn = label_new()
     let last_index_of_fn = label_new()
     let count_fn = label_new()
+    let repeat_fn = label_new()
+    let trap_repeat_large = label_new()
+    let msg_repeat_large = label_new()
     let str_f = label_new()
     let str_g = label_new()
     let str_h = label_new()
@@ -3039,6 +3111,50 @@ fn build_code() {
     emit_call(count_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_fn)
+    // repeat: three copies with the exact length, one
+    // copy, five single bytes, and the empty result for
+    // zero, negative and empty-string inputs
+    emit_lea_rip(rdi, str_d)
+    emit_mov_imm32(rsi, 3)
+    emit_call(repeat_fn)
+    emit_mov_rr(rbx, rax)
+    emit_mov_rr(rdi, rbx)
+    emit_call(print_str_fn)
+    emit_mov_rr(rdi, rbx)
+    emit_call(strlen_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_mov_imm32(rsi, 1)
+    emit_call(repeat_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_str_fn)
+    emit_lea_rip(rdi, str_p)
+    emit_mov_imm32(rsi, 5)
+    emit_call(repeat_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_str_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_mov_imm32(rsi, 0)
+    emit_call(repeat_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(strlen_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_mov_imm(rsi, -2)
+    emit_call(repeat_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(strlen_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_empty)
+    emit_mov_imm32(rsi, 5)
+    emit_call(repeat_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(strlen_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -3219,6 +3335,10 @@ fn build_code() {
     emit_last_index_of(strlen_fn, alloc_fn)
     label_define(count_fn)
     emit_count(strlen_fn, index_of_fn)
+    label_define(repeat_fn)
+    emit_repeat(strlen_fn, alloc_fn, memcpy_fn, trap_repeat_large, str_empty)
+    label_define(trap_repeat_large)
+    emit_trap_stub(msg_repeat_large, 25, write_fn)
     label_define(msg)
     // "hello\n"
     emit_u8(104)
@@ -3297,6 +3417,8 @@ fn build_code() {
     label_define(str_p)
     emit_bytes("a")
     emit_u8(0)
+    label_define(msg_repeat_large)
+    emit_bytes("repeat: result too large\n")
     label_define(msg_parse_invalid)
     emit_bytes("parse_int: invalid integer\n")
     label_define(msg_parse_range)
