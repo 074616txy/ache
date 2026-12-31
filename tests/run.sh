@@ -117,6 +117,18 @@ for bad in '@' '$' '#' '`' '\\'; do
     [ ! -s /tmp/ache-seed.out ] && [ ! -s /tmp/ache-self.out ] || { echo "FAIL bad char stdout not empty: $bad"; exit 1; }
     diff /tmp/ache-seed.err /tmp/ache-self.err
 done
+# a NUL byte anywhere (comment, string, identifier) is a lex error,
+# never silent truncation: read_file must fail like the seed lexer
+for nulsrc in '// hi\0there\nfn main() {}\n' \
+              'fn main() { print("a\0b") }\n' \
+              'fn ma\0in() {}\n'; do
+    printf "$nulsrc" > /tmp/ache-nul.ache
+    se=0; ./seed/ache lex /tmp/ache-nul.ache > /tmp/ache-seed.out 2> /tmp/ache-seed.err || se=$?
+    ee=0; /tmp/ache-lex /tmp/ache-nul.ache > /tmp/ache-self.out 2> /tmp/ache-self.err || ee=$?
+    [ $se -eq 1 ] && [ $ee -eq 1 ] || { echo "FAIL NUL exit ($se/$ee)"; exit 1; }
+    [ ! -s /tmp/ache-seed.out ] && [ ! -s /tmp/ache-self.out ] || { echo "FAIL NUL stdout not empty"; exit 1; }
+    diff /tmp/ache-seed.err /tmp/ache-self.err
+done
 printf 'fn main() { print("a\\tb\\rc") }\n' > /tmp/ache-escapes.ache
 ./seed/ache emit-c /tmp/ache-escapes.ache > /tmp/ache-escapes.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-escapes /tmp/ache-escapes.c

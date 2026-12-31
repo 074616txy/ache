@@ -2278,7 +2278,11 @@ static void gen_program(int prog) {
            "      break;\n"
            "    }\n"
            "  }\n"
-           "  fclose(f); buf[n] = 0; return buf;\n"
+           /* strings cannot hold NUL: fail like the seed lexer
+              instead of silently truncating at the first NUL */
+           "  fclose(f);\n"
+           "  if (memchr(buf, 0, n)) { fprintf(stderr, \"error: NUL byte in source\\n\"); exit(1); }\n"
+           "  buf[n] = 0; return buf;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_write_file(const char* path, const char* data) {\n"
            "  FILE* f = fopen(path, \"wb\");\n"

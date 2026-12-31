@@ -3758,7 +3758,11 @@ fn emit_prelude() {
     w("      break;\n")
     w("    }\n")
     w("  }\n")
-    w("  fclose(f); buf[n] = 0; return buf;\n")
+    // strings cannot hold NUL: fail like the seed lexer
+    // instead of silently truncating at the first NUL
+    w("  fclose(f);\n")
+    w("  if (memchr(buf, 0, n)) { fprintf(stderr, \"error: NUL byte in source\\n\"); exit(1); }\n")
+    w("  buf[n] = 0; return buf;\n")
     w("}\n")
     w("static __attribute__((unused)) bool ache_write_file(const char* path, const char* data) {\n")
     w("  FILE* f = fopen(path, \"wb\");\n")
