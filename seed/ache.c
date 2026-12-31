@@ -12,6 +12,7 @@
 #include <signal.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <time.h>
 
 /* Every allocation in the seed is checked, same rule as the
    generated prelude: an unchecked NULL segfaults on first write
@@ -552,10 +553,40 @@ static void sym_add(Sym **tab, int *n, int *cap, const char *s, size_t len, int 
    Every push goes through local_add and every pop through
    locals_truncate; nsyms is never assigned directly. */
 static int *local_buckets; static int local_buckets_cap;
+/* Internal hash tables are seeded per process like the runtime map:
+   a crafted source must not be able to precompute colliding names
+   and force quadratic probing in the compiler itself. The fmix64
+   finish also spreads FNV's weak low bits, which are the bits the
+   power-of-two bucket mask actually uses. fnv1a64 (the module meta
+   hash) is a format constant and deliberately not seeded. */
+static uint64_t hash_seed(void) {
+    static uint64_t seed; static int ready;
+    if (!ready) {
+        ready = 1;
+        const char *e = getenv("ACHE_HASH_SEED");
+        if (e && *e) seed = strtoull(e, 0, 0);
+        else {
+            FILE *f = fopen("/dev/urandom", "rb");
+            if (f) {
+                if (fread(&seed, 1, sizeof seed, f) != sizeof seed) seed = 0;
+                fclose(f);
+            }
+            if (!seed)
+                seed = (uint64_t)time(0) * 0x9e3779b97f4a7c15ULL
+                     ^ (uint64_t)getpid() << 32 ^ (uintptr_t)&seed;
+        }
+    }
+    return seed;
+}
+static uint64_t hash_finish(uint64_t h) {
+    h ^= h >> 33; h *= 0xff51afd7ed558ccdULL;
+    h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ULL;
+    h ^= h >> 33; return h;
+}
 static uint64_t local_hash(const char *s, size_t n) {
-    uint64_t h = 14695981039346656037ULL;
+    uint64_t h = 14695981039346656037ULL ^ hash_seed();
     for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
-    return h;
+    return hash_finish(h);
 }
 static void local_add(const char *s, size_t n, int ty) {
     if (local_buckets_cap < 2 * (nsyms + 1)) {
@@ -607,13 +638,13 @@ enum { IDX_NAME, IDX_OWNER, IDX_OWNER_NAME };
 typedef struct { int *slots; int cap, built, mode; } SymIndex;
 static uint64_t sym_key_hash(const char *owner, size_t on,
                              const char *name, size_t n, int mode) {
-    uint64_t h = 14695981039346656037ULL;
+    uint64_t h = 14695981039346656037ULL ^ hash_seed();
     if (mode != IDX_NAME)
         for (size_t i = 0; i < on; i++) { h ^= (unsigned char)owner[i]; h *= 1099511628211ULL; }
     if (mode == IDX_OWNER_NAME) { h ^= 0xff; h *= 1099511628211ULL; }
     if (mode != IDX_OWNER)
         for (size_t i = 0; i < n; i++) { h ^= (unsigned char)name[i]; h *= 1099511628211ULL; }
-    return h;
+    return hash_finish(h);
 }
 static int sym_key_eq(Sym *e, const char *owner, size_t on,
                       const char *name, size_t n, int mode) {
@@ -1887,9 +1918,9 @@ static char *pattern_key(int pat) {
    kept, not freed: the set owns them for the life of the match. */
 typedef struct { char **slots; int cap, count; } StrSet;
 static uint64_t str_hash(const char *s) {
-    uint64_t h = 14695981039346656037ULL;
+    uint64_t h = 14695981039346656037ULL ^ hash_seed();
     for (; *s; s++) { h ^= (unsigned char)*s; h *= 1099511628211ULL; }
-    return h;
+    return hash_finish(h);
 }
 /* Returns 1 if key was already present; otherwise inserts it. */
 static int strset_add(StrSet *set, char *key) {
@@ -3208,8 +3239,11 @@ static void gen_program(int prog) {
            "    ready = 1;\n"
            "    const char* e = getenv(\"ACHE_HASH_SEED\");\n"
            "    if (e && *e) seed = strtoull(e, 0, 0);\n"
-           "    else if (getentropy(&seed, sizeof seed))\n"
-           "      seed = (uint64_t)time(0) * 0x9e3779b97f4a7c15ULL ^ (uint64_t)getpid() << 32 ^ (uintptr_t)&seed;\n"
+           "    else {\n"
+           "      FILE* f = fopen(\"/dev/urandom\", \"rb\");\n"
+           "      if (f) { if (fread(&seed, 1, sizeof seed, f) != sizeof seed) seed = 0; fclose(f); }\n"
+           "      if (!seed) seed = (uint64_t)time(0) * 0x9e3779b97f4a7c15ULL ^ (uint64_t)getpid() << 32 ^ (uintptr_t)&seed;\n"
+           "    }\n"
            "  }\n"
            "  return seed;\n"
            "}\n"
@@ -4227,9 +4261,9 @@ typedef struct { const char *s; size_t n; } StrEnt;
 static StrEnt *strtab; static int nstrtab, strtab_cap;
 static int *intern_tab; static int intern_cap;
 static uint64_t fnv(const char *s, size_t n) {
-    uint64_t h = 14695981039346656037ULL;
+    uint64_t h = 14695981039346656037ULL ^ hash_seed();
     for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
-    return h;
+    return hash_finish(h);
 }
 static int intern(const char *s, size_t n) {
     if (!intern_tab) {
