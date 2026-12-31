@@ -15,7 +15,8 @@
 // qword load of a rodata constant, constant shifts, and imul
 // by immediate, indirect call/jmp through a register, and
 // indexed lea, a writable global slot in its own RW page, and
-// a mmap bump arena with an out-of-memory trap),
+// a mmap bump arena with an out-of-memory trap, and a
+// write_all loop the trap stubs share),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -780,12 +781,11 @@ fn emit_add_rsp(imm: int) {
 // negative count is a huge unsigned value, so one compare
 // covers both ends of the range.
 
-fn emit_trap_stub(msg: int, n: int) {
-    emit_mov_imm32(rax, 1)
+fn emit_trap_stub(msg: int, n: int, write_fn: int) {
     emit_mov_imm32(rdi, 2)
     emit_lea_rip(rsi, msg)
     emit_mov_imm32(rdx, n)
-    emit_syscall()
+    emit_call(write_fn)
     emit_mov_imm32(rdi, 1)
     emit_mov_imm32(rax, 60)
     emit_syscall()
@@ -839,6 +839,60 @@ fn emit_shift_checked(kind: int, trap_range: int) {
     emit_mov_rr(rcx, rsi)
     emit_mov_rr(rax, rdi)
     emit_shift_cl(kind, rax)
+    emit_ret()
+}
+
+// ---- write runtime ----
+//
+// write_all(fd, ptr, len): loop over the write syscall until
+// every byte is out, retrying on EINTR; a short write just
+// advances the pointer. Returns 0, or the negative errno the
+// kernel reported (a zero return for a nonzero length, which
+// should not happen, becomes -EIO instead of spinning). This
+// is the one output path the runtime will use -- print, trap
+// messages -- so partial writes to pipes and terminals can
+// never silently truncate. It touches no alignment-sensitive
+// instruction, so trap stubs may call it from whatever stack
+// state the faulting check left behind. rbx/r12/r13 hold the
+// loop state and are preserved.
+
+fn emit_write_all() {
+    let loop_top = label_new()
+    let fail = label_new()
+    let done = label_new()
+    let ok = label_new()
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_mov_rr(rbx, rdi)
+    emit_mov_rr(r12, rsi)
+    emit_mov_rr(r13, rdx)
+    label_define(loop_top)
+    emit_test_rr(r13, r13)
+    emit_jcc(14, ok)
+    emit_mov_imm32(rax, 1)
+    emit_mov_rr(rdi, rbx)
+    emit_mov_rr(rsi, r12)
+    emit_mov_rr(rdx, r13)
+    emit_syscall()
+    emit_cmp_imm8(rax, -4)
+    emit_jcc(4, loop_top)
+    emit_test_rr(rax, rax)
+    emit_jcc(14, fail)
+    emit_add_rr(r12, rax)
+    emit_sub_rr(r13, rax)
+    emit_jmp(loop_top)
+    label_define(fail)
+    emit_test_rr(rax, rax)
+    emit_jcc(5, done)
+    emit_mov_imm(rax, -5)
+    emit_jmp(done)
+    label_define(ok)
+    emit_xor_rr(rax, rax)
+    label_define(done)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
     emit_ret()
 }
 
@@ -944,6 +998,8 @@ fn build_code() {
     let msg_shift = label_new()
     let alloc_fn = label_new()
     let trap_oom = label_new()
+    let write_fn = label_new()
+    let msg_write = label_new()
     let msg_oom = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
@@ -1297,6 +1353,18 @@ fn build_code() {
     emit_mov_byte_store_mem_imm(rbx, 1999999, 65)
     emit_movzx_byte_mem(rdi, rbx, 1999999)
     emit_call(print_fn)
+    // write_all: a whole line to stdout in one call, then a
+    // bad descriptor returning -EBADF instead of trapping
+    emit_mov_imm32(rdi, 1)
+    emit_lea_rip(rsi, msg_write)
+    emit_mov_imm32(rdx, 13)
+    emit_call(write_fn)
+    emit_mov_imm32(rdi, 999)
+    emit_lea_rip(rsi, msg_write)
+    emit_mov_imm32(rdx, 1)
+    emit_call(write_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -1408,15 +1476,17 @@ fn build_code() {
     label_define(shr_fn)
     emit_shift_checked(7, trap_range)
     label_define(trap_zero)
-    emit_trap_stub(msg_div_zero, 17)
+    emit_trap_stub(msg_div_zero, 17, write_fn)
     label_define(trap_ovf)
-    emit_trap_stub(msg_div_ovf, 18)
+    emit_trap_stub(msg_div_ovf, 18, write_fn)
     label_define(trap_range)
-    emit_trap_stub(msg_shift, 25)
+    emit_trap_stub(msg_shift, 25, write_fn)
+    label_define(write_fn)
+    emit_write_all()
     label_define(alloc_fn)
     emit_arena_alloc(bss_slot, 8, trap_oom)
     label_define(trap_oom)
-    emit_trap_stub(msg_oom, 14)
+    emit_trap_stub(msg_oom, 14, write_fn)
     label_define(msg)
     // "hello\n"
     emit_u8(104)
@@ -1435,6 +1505,8 @@ fn build_code() {
     emit_bytes("shift count out of range\n")
     label_define(msg_oom)
     emit_bytes("out of memory\n")
+    label_define(msg_write)
+    emit_bytes("write_all ok\n")
     // Writable data starts on the next page boundary after the
     // code: pad with zeros (unmapped file bytes between the
     // two segments), then the global slot with its initial

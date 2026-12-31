@@ -2090,7 +2090,8 @@ check_diff /tmp/ache-longarm.ache
 # div/mod/shift through the trap runtime, a BSS slot
 # that starts zero with no file bytes, and a mmap bump arena:
 # 16-byte alignment, zero-filled fresh memory, an oversized
-# request taking its own chunk);
+# request taking its own chunk, and write_all looping over
+# short writes, returning -EBADF for a bad descriptor);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2165,7 +2166,9 @@ if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
 32
 1110
 0
-65" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+65
+write_all ok
+-9" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     # trap runtime: sed variants that divide by zero, overflow
     # INT64_MIN / -1, shift by 64 and allocate a negative size
     # must print the seed
