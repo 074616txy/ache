@@ -8,7 +8,7 @@
 // print fib(10) through a native print_int runtime, then print a
 // row of arithmetic results: imul, signed idiv quotient/remainder,
 // shifts by cl, bitwise ops, INT64_MIN via a mov imm64, and
-// cmp-imm8/setcc booleans),
+// cmp-imm8/setcc booleans, an imm32 add, and a movzx byte load),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -378,6 +378,26 @@ fn emit_setcc(cc: int, reg: int) {
     emit_modrm(3, 0, reg)
 }
 
+// ALU r64, imm32 (sign-extended): kind 0 = add, 1 = or, 4 = and,
+// 5 = sub, 6 = xor, 7 = cmp. The imm8 form above only reaches
+// -128..127; frame sizes and constants past that need this.
+fn emit_alu_imm32(kind: int, reg: int, imm: int) {
+    emit_rex(true, false, false, reg >= 8)
+    emit_u8(0x81)
+    emit_modrm(3, kind, reg)
+    emit_u32(imm)
+}
+
+// movzx r64, byte [rip + label]: zero-extended byte load from
+// read-only data, the shape string byte_at will take
+fn emit_movzx_byte_rip(reg: int, label: int) {
+    emit_rex(true, reg >= 8, false, false)
+    emit_u8(0x0F)
+    emit_u8(0xB6)
+    emit_modrm(0, reg, 5)
+    emit_rel32(label)
+}
+
 fn emit_leave() {
     emit_u8(0xC9)
 }
@@ -471,6 +491,14 @@ fn build_code() {
     emit_cmp_imm8(rax, 0)
     emit_mov_imm32(rdi, 0)
     emit_setcc(12, rdi)
+    emit_call(print_fn)
+    // 1000 + 234 = 1234 via the imm32 ALU form, then the first
+    // byte of the message ('h' = 104) via movzx from rodata
+    emit_mov_imm32(rax, 1000)
+    emit_alu_imm32(0, rax, 234)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_movzx_byte_rip(rdi, msg)
     emit_call(print_fn)
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
