@@ -16,7 +16,8 @@
 // by immediate, indirect call/jmp through a register, and
 // indexed lea, a writable global slot in its own RW page, and
 // a mmap bump arena with an out-of-memory trap, and a
-// write_all loop the trap stubs share),
+// write_all loop the trap stubs share, and byte-loop
+// memcpy/memset/memcmp),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -976,6 +977,76 @@ fn emit_arena_alloc(state: int, off: int, trap_oom: int) {
     emit_ret()
 }
 
+// ---- memory runtime ----
+//
+// memcpy/memset/memcmp with the C contract, byte loops for
+// now: correctness first, word-at-a-time later if profiling
+// ever points here. These are the primitives strcat, array
+// growth and map keys will build on. Arguments in rdi/rsi/rdx,
+// memcpy/memset return the destination in rax, memcmp returns
+// the difference of the first differing unsigned bytes (zero
+// when the first n bytes match, including n = 0). Only
+// caller-saved registers are touched. Overlap is undefined
+// for memcpy, exactly as in C; memmove can come when a caller
+// needs it.
+
+fn emit_memcpy() {
+    let loop_top = label_new()
+    let done = label_new()
+    emit_mov_rr(r8, rdi)
+    label_define(loop_top)
+    emit_test_rr(rdx, rdx)
+    emit_jcc(4, done)
+    emit_movzx_byte_mem(rax, rsi, 0)
+    emit_mov_byte_mem_reg(rdi, rax)
+    emit_inc_rr(rdi)
+    emit_inc_rr(rsi)
+    emit_dec_rr(rdx)
+    emit_jmp(loop_top)
+    label_define(done)
+    emit_mov_rr(rax, r8)
+    emit_ret()
+}
+
+fn emit_memset() {
+    let loop_top = label_new()
+    let done = label_new()
+    emit_mov_rr(r8, rdi)
+    label_define(loop_top)
+    emit_test_rr(rdx, rdx)
+    emit_jcc(4, done)
+    emit_mov_byte_mem_reg(rdi, rsi)
+    emit_inc_rr(rdi)
+    emit_dec_rr(rdx)
+    emit_jmp(loop_top)
+    label_define(done)
+    emit_mov_rr(rax, r8)
+    emit_ret()
+}
+
+fn emit_memcmp() {
+    let loop_top = label_new()
+    let diff = label_new()
+    let done = label_new()
+    label_define(loop_top)
+    emit_test_rr(rdx, rdx)
+    emit_jcc(4, done)
+    emit_movzx_byte_mem(rax, rdi, 0)
+    emit_movzx_byte_mem(rcx, rsi, 0)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(5, diff)
+    emit_inc_rr(rdi)
+    emit_inc_rr(rsi)
+    emit_dec_rr(rdx)
+    emit_jmp(loop_top)
+    label_define(diff)
+    emit_sub_rr(rax, rcx)
+    emit_ret()
+    label_define(done)
+    emit_xor_rr(rax, rax)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -1001,6 +1072,11 @@ fn build_code() {
     let write_fn = label_new()
     let msg_write = label_new()
     let msg_oom = label_new()
+    let memcpy_fn = label_new()
+    let memset_fn = label_new()
+    let memcmp_fn = label_new()
+    let str_a = label_new()
+    let str_b = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
     emit_lea_rip(rsi, msg)
@@ -1365,6 +1441,64 @@ fn build_code() {
     emit_call(write_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_fn)
+    // memory runtime: memset four 'A's into an arena buffer,
+    // memcpy "hello" after them, read bytes back from both
+    // halves, then memcmp equal/less/greater/prefix/empty.
+    // Both fill calls must return the destination unchanged.
+    emit_mov_imm32(rdi, 16)
+    emit_call(alloc_fn)
+    emit_mov_rr(rbx, rax)
+    emit_mov_rr(rdi, rbx)
+    emit_mov_imm32(rsi, 65)
+    emit_mov_imm32(rdx, 4)
+    emit_call(memset_fn)
+    emit_sub_rr(rax, rbx)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_mem(rdi, rbx, 4)
+    emit_lea_rip(rsi, msg)
+    emit_mov_imm32(rdx, 5)
+    emit_call(memcpy_fn)
+    emit_lea_mem(rcx, rbx, 4)
+    emit_sub_rr(rax, rcx)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_movzx_byte_mem(rdi, rbx, 0)
+    emit_call(print_fn)
+    emit_movzx_byte_mem(rdi, rbx, 4)
+    emit_call(print_fn)
+    emit_movzx_byte_mem(rdi, rbx, 8)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_a)
+    emit_mov_imm32(rdx, 4)
+    emit_call(memcmp_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_b)
+    emit_mov_imm32(rdx, 4)
+    emit_call(memcmp_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_b)
+    emit_lea_rip(rsi, str_a)
+    emit_mov_imm32(rdx, 4)
+    emit_call(memcmp_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_b)
+    emit_mov_imm32(rdx, 3)
+    emit_call(memcmp_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_b)
+    emit_mov_imm32(rdx, 0)
+    emit_call(memcmp_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -1487,6 +1621,12 @@ fn build_code() {
     emit_arena_alloc(bss_slot, 8, trap_oom)
     label_define(trap_oom)
     emit_trap_stub(msg_oom, 14, write_fn)
+    label_define(memcpy_fn)
+    emit_memcpy()
+    label_define(memset_fn)
+    emit_memset()
+    label_define(memcmp_fn)
+    emit_memcmp()
     label_define(msg)
     // "hello\n"
     emit_u8(104)
@@ -1507,6 +1647,10 @@ fn build_code() {
     emit_bytes("out of memory\n")
     label_define(msg_write)
     emit_bytes("write_all ok\n")
+    label_define(str_a)
+    emit_bytes("ache")
+    label_define(str_b)
+    emit_bytes("achf")
     // Writable data starts on the next page boundary after the
     // code: pad with zeros (unmapped file bytes between the
     // two segments), then the global slot with its initial

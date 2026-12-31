@@ -2091,7 +2091,10 @@ check_diff /tmp/ache-longarm.ache
 # that starts zero with no file bytes, and a mmap bump arena:
 # 16-byte alignment, zero-filled fresh memory, an oversized
 # request taking its own chunk, and write_all looping over
-# short writes, returning -EBADF for a bad descriptor);
+# short writes, returning -EBADF for a bad descriptor, and
+# memcpy/memset/memcmp byte loops: destination returned
+# unchanged, bytes read back across both halves of the buffer,
+# memcmp equal/less/greater/prefix/empty);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2168,7 +2171,17 @@ if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
 0
 65
 write_all ok
--9" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+-9
+0
+0
+65
+104
+111
+0
+-1
+1
+0
+0" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     # trap runtime: sed variants that divide by zero, overflow
     # INT64_MIN / -1, shift by 64 and allocate a negative size
     # must print the seed
