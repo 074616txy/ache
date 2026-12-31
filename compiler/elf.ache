@@ -11,7 +11,8 @@
 // cmp-imm8/setcc booleans, an imm32 add, movzx byte loads,
 // generic [ptr + disp32] addressing, and indexed
 // [base + index * scale + disp32] addressing, not and inc, generic lea and byte stores
-// with displacement, and a fixup addend into the message),
+// with displacement, and a fixup addend into the message, and a rip-relative
+// qword load of a rodata constant),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -80,6 +81,11 @@ fn emit_u32(v: int) {
     emit_u8(v >> 8)
     emit_u8(v >> 16)
     emit_u8(v >> 24)
+}
+
+fn emit_u64(v: int) {
+    emit_u32(v)
+    emit_u32(v >> 32)
 }
 
 fn emit_rex(w: bool, r: bool, x: bool, b: bool) {
@@ -158,6 +164,20 @@ fn emit_lea_rip_add(reg: int, label: int, addend: int) {
 // lea r64, [rip + label]
 fn emit_lea_rip(reg: int, label: int) {
     emit_lea_rip_add(reg, label, 0)
+}
+
+// mov r64, [rip + label + addend]: read a rodata constant or a
+// global slot without materializing its address first
+fn emit_mov_load_rip_add(reg: int, label: int, addend: int) {
+    emit_rex(true, reg >= 8, false, false)
+    emit_u8(0x8B)
+    emit_modrm(0, reg, 5)
+    emit_rel32_add(label, addend)
+}
+
+// mov r64, [rip + label]
+fn emit_mov_load_rip(reg: int, label: int) {
+    emit_mov_load_rip_add(reg, label, 0)
 }
 
 fn emit_syscall() {
@@ -552,6 +572,7 @@ fn build_code() {
     let msg = label_new()
     let fib_fn = label_new()
     let print_fn = label_new()
+    let quad = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
     emit_lea_rip(rsi, msg)
@@ -705,6 +726,9 @@ fn build_code() {
     emit_lea_rip_add(rcx, msg, 2)
     emit_movzx_byte_mem(rdi, rcx, 0)
     emit_call(print_fn)
+    // rip-relative qword load of a rodata constant
+    emit_mov_load_rip(rdi, quad)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -794,6 +818,8 @@ fn build_code() {
     emit_u8(108)
     emit_u8(111)
     emit_u8(10)
+    label_define(quad)
+    emit_u64(987654321)
 }
 
 // ---- ELF writer ----
