@@ -2521,6 +2521,26 @@ if [ -w /dev/full ]; then
     [ $rc -eq 3 ] || { echo "FAIL exit(3) not kept rc=$rc"; exit 1; }
 fi
 /tmp/ache-wfull > /dev/null 2>/dev/null || { echo "FAIL generated program normal exit"; exit 1; }
+# a closed pipe is the same IO error, not a SIGPIPE death (141)
+# with no diagnostic: seed CLI, generated program and the
+# standalone seed lexer all ignore SIGPIPE and report exit 2.
+# pipefail (set at the top) makes rc the failing side's status.
+rc=0; ./seed/ache emit-c compiler/emit.ache 2> /tmp/ache-pipe.err | head -c 10 > /dev/null || rc=$?
+[ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL seed closed pipe rc=$rc"; exit 1; }
+printf 'fn main() { for i in 0..20000 { print("0123456789") } }\n' > /tmp/ache-spam.ache
+./seed/ache emit-c /tmp/ache-spam.ache > /tmp/ache-spam.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-spam /tmp/ache-spam.c
+rc=0; /tmp/ache-spam 2> /tmp/ache-pipe.err | head -c 10 > /dev/null || rc=$?
+[ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL generated closed pipe rc=$rc"; exit 1; }
+# (a generated file, not compiler/emit.ache: the standalone
+# lexer predates ^ and cannot tokenize the emitter at all)
+{ i=0; while [ $i -lt 5000 ]; do printf 'fn f%d() { print(12345) }\n' $i; i=$((i+1)); done; } > /tmp/ache-biglex.ache
+rc=0; /tmp/ache-seedlex /tmp/ache-biglex.ache 2> /tmp/ache-pipe.err | head -c 10 > /dev/null || rc=$?
+[ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL seed lex closed pipe rc=$rc"; exit 1; }
+if [ -w /dev/full ]; then
+    rc=0; /tmp/ache-seedlex examples/hello.ache > /dev/full 2> /tmp/ache-pipe.err || rc=$?
+    [ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL seed lex /dev/full rc=$rc"; exit 1; }
+fi
 # a raw CR byte inside a string is legal and keeps its value;
 # codegen escapes it so the C literal stays valid under -Werror
 printf 'fn main() { print(len("a\rb")) print("a\rb" == "a\\rb") print(match "x\ry" { "x\\ry" => 7, _ => 0 }) }\n' > /tmp/ache-rawcr.ache

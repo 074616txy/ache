@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <errno.h>
+#include <signal.h>
 
 static const char *src;
 static size_t pos, len;
@@ -44,6 +46,9 @@ static void emit(const char *kind, int l, int c, const char *s, size_t n) {
 }
 
 int main(int argc, char **argv) {
+    /* A closed pipe is an IO error (exit 2 below), not a
+       SIGPIPE death with no diagnostic. */
+    signal(SIGPIPE, SIG_IGN);
     if (argc != 2) { fprintf(stderr, "usage: lex <file>\n"); return 2; }
     FILE *f = fopen(argv[1], "rb");
     if (!f) { perror(argv[1]); return 2; }
@@ -110,5 +115,12 @@ int main(int argc, char **argv) {
         }
     }
     printf("EOF %d:%d\n", line, col);
+    /* Output that could not be delivered (full disk, closed
+       pipe) is not success: same rule as ache.c finish_stdout. */
+    if (fflush(stdout) != 0 || ferror(stdout)) {
+        fprintf(stderr, "stdout: write failed: %s\n",
+                strerror(errno ? errno : EIO));
+        return 2;
+    }
     return 0;
 }

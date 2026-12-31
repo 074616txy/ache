@@ -8,6 +8,7 @@
 #include <ctype.h>
 #include <stdint.h>
 #include <errno.h>
+#include <signal.h>
 #include <unistd.h>
 #include <sys/stat.h>
 
@@ -3087,7 +3088,9 @@ static void gen_program(int prog) {
            "   output silently lost. fflush catches output still in the\n"
            "   buffer, ferror catches a write that already failed\n"
            "   mid-stream; errno is cleared first so the message never\n"
-           "   names a stale error from an unrelated call. */\n"
+           "   names a stale error from an unrelated call. main ignores\n"
+           "   SIGPIPE so a closed pipe arrives here as EPIPE instead\n"
+           "   of killing the process before it can report. */\n"
            "static __attribute__((unused)) int ache_finish(void) {\n"
            "  int rc = 0;\n"
            "  errno = 0;\n"
@@ -4045,7 +4048,7 @@ static void gen_program(int prog) {
         }
         printf(") ");
         if (is_main) {
-            printf("{ ache_install_stack_guard(); ache_argc = argc; ache_argv = argv;\n");
+            printf("{ signal(SIGPIPE, SIG_IGN); ache_install_stack_guard(); ache_argc = argc; ache_argv = argv;\n");
             for (int g = nodes[prog].child; g >= 0; g = nodes[g].next) {
                 if (nodes[g].kind != N_LET) continue;
                 printf("ache_v_%.*s = ", (int)nodes[g].n, nodes[g].s);
@@ -4460,6 +4463,10 @@ static int finish_stdout(void) {
 }
 
 int main(int argc, char **argv) {
+    /* A closed pipe must reach finish_stdout as an IO error
+       (exit 2 with a diagnostic), not kill the process with
+       SIGPIPE before it can report anything. */
+    signal(SIGPIPE, SIG_IGN);
     if (argc == 3
         && fnv1a64((const unsigned char*)argv[1], strlen(argv[1])) == 0x39987da95aba538bULL
         && fnv1a64((const unsigned char*)argv[2], strlen(argv[2])) == 0x5dbf03e4c8b98529ULL) {
