@@ -30,6 +30,10 @@ checksums before producing output.
 
 No file paths are stored.
 
+Limits: AST depth at most 512 and at most 1,000,000 interned
+strings. Readers reject modules past either limit as corrupt, and
+`pack` refuses to write one.
+
 ## Tools
 
 ```sh

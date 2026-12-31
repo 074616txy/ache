@@ -4080,7 +4080,11 @@ static void gen_program(int prog) {
    children. Strings: count varint, then each length varint + bytes,
    in first-appearance order. Meta: source FNV-1a 64 hash (u64),
    node count varint. No file paths: same source produces identical
-   bytes on any machine. */
+   bytes on any machine. Reader limits, enforced on pack too so a
+   packed module is never one the reader calls corrupt: AST depth
+   at most 512, at most 1,000,000 interned strings. */
+#define ACHE_MODULE_MAX_AST_DEPTH 512
+#define ACHE_MODULE_MAX_STRINGS 1000000
 static uint32_t crc32_of(const unsigned char *p, size_t n) {
     uint32_t crc = 0xFFFFFFFFu;
     for (size_t i = 0; i < n; i++) {
@@ -4176,9 +4180,25 @@ static int count_nodes(int idx) {
     for (int c = nodes[idx].child; c >= 0; c = nodes[c].next) n += count_nodes(c);
     return n;
 }
+static int ast_too_deep(int idx, int depth) {
+    if (depth > ACHE_MODULE_MAX_AST_DEPTH) return 1;
+    for (int c = nodes[idx].child; c >= 0; c = nodes[c].next)
+        if (ast_too_deep(c, depth + 1)) return 1;
+    return 0;
+}
 static int pack_module(int prog, const char *out_path) {
+    if (ast_too_deep(prog, 0)) {
+        fprintf(stderr, "pack: nesting too deep for .acheb (limit %d)\n",
+                ACHE_MODULE_MAX_AST_DEPTH);
+        return 1;
+    }
     nstrtab = 0;
     collect_strings(prog);
+    if (nstrtab > ACHE_MODULE_MAX_STRINGS) {
+        fprintf(stderr, "pack: too many strings for .acheb (limit %d)\n",
+                ACHE_MODULE_MAX_STRINGS);
+        return 1;
+    }
     Bytes strs = {0}, ast = {0}, meta = {0};
     bvarint(&strs, (uint64_t)nstrtab);
     for (int i = 0; i < nstrtab; i++) {
@@ -4259,7 +4279,7 @@ static uint64_t rvarint(Reader *r) {
 }
 static StrEnt *loaded_strs; static int nloaded_strs;
 static int read_ast_depth(Reader *r, int depth) {
-    if (depth > 512) { fprintf(stderr, "corrupt .acheb: nesting too deep\n"); exit(1); }
+    if (depth > ACHE_MODULE_MAX_AST_DEPTH) { fprintf(stderr, "corrupt .acheb: nesting too deep\n"); exit(1); }
     if (r->at >= r->len) { fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1); }
     int kind = r->p[r->at++];
     if (kind > N_CONTINUE) { fprintf(stderr, "corrupt .acheb: bad node kind %d\n", kind); exit(1); }
@@ -4389,7 +4409,7 @@ static int load_module(const char *path, int dump_ast) {
     {
         Reader r = {buf + secs[0].off, (size_t)secs[0].len, 0};
         uint64_t nstr = rvarint(&r);
-        if (nstr > 1000000) { fprintf(stderr, "corrupt .acheb: string count\n"); return 1; }
+        if (nstr > ACHE_MODULE_MAX_STRINGS) { fprintf(stderr, "corrupt .acheb: string count\n"); return 1; }
         nloaded_strs = (int)nstr;
         loaded_strs = aalloc(sizeof(StrEnt) * (nloaded_strs + 1));
         for (int s = 0; s < nloaded_strs; s++) {

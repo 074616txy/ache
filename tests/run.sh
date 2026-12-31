@@ -642,6 +642,13 @@ printf 'fn f() -> int { let later = 2 return later }\nfn g(p: int) -> int { let 
 expect_fail 1 "init frame hides uninitialized global" ./seed/ache check /tmp/ache-initframe2.ache 2>/dev/null
 check_diff /tmp/ache-initframe2.ache
 emit_diff /tmp/ache-initframe2.ache
+# pack must not write a module the reader calls corrupt: a left-deep
+# chain in the window past the reader's AST depth limit (but under
+# the checker's) is refused, and an existing output is left alone
+{ printf 'fn main() { print(1'; i=1; while [ $i -lt 510 ]; do printf '+1'; i=$((i+1)); done; printf ') }\n'; } > /tmp/ache-packdeep.ache
+printf 'sentinel\n' > /tmp/ache-packdeep.acheb
+expect_fail 1 "pack wrote a too-deep module" ./seed/ache pack /tmp/ache-packdeep.ache /tmp/ache-packdeep.acheb 2>/dev/null
+[ "$(cat /tmp/ache-packdeep.acheb)" = "sentinel" ] || { echo "FAIL pack clobbered output on refusal"; exit 1; }
 # typedefs emit in dependency order, in the repeated-scan order: a
 # type whose dependency is declared after it waits a round, so B and
 # C (independent) precede A even though A is declared first. A long
