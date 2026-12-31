@@ -393,6 +393,21 @@ printf 'fn main() { map_set(map_new(), "k", 1) }\n' > /tmp/ache-mapsettemp.ache
 if ./seed/ache check /tmp/ache-mapsettemp.ache 2>/dev/null; then echo "FAIL map_set on temporary accepted"; exit 1; fi
 check_diff /tmp/ache-mapsettemp.ache
 emit_diff /tmp/ache-mapsettemp.ache
+# ? and ?. parse (so the tokens keep their meaning reserved) but
+# Option/Result are not in yet: check rejects them with a directed
+# message instead of passing and dying in codegen
+printf 'fn f() -> int { return 1 }\nfn main() { print(f()?) }\n' > /tmp/ache-tryop.ache
+if ./seed/ache check /tmp/ache-tryop.ache 2>/dev/null; then echo "FAIL ? accepted by check"; exit 1; fi
+check_diff /tmp/ache-tryop.ache
+emit_diff /tmp/ache-tryop.ache
+printf 'struct P { x: int }\nfn main() { let p = P(1) print(p?.x) }\n' > /tmp/ache-optchain.ache
+./seed/ache parse /tmp/ache-optchain.ache > /tmp/ache-seed.ast
+/tmp/ache-parse /tmp/ache-optchain.ache > /tmp/ache-self.ast
+diff /tmp/ache-seed.ast /tmp/ache-self.ast
+grep -qF '(try ?.' /tmp/ache-seed.ast || { echo "FAIL ?. not kept on try node"; exit 1; }
+if ./seed/ache check /tmp/ache-optchain.ache 2>/dev/null; then echo "FAIL ?. accepted by check"; exit 1; fi
+check_diff /tmp/ache-optchain.ache
+emit_diff /tmp/ache-optchain.ache
 # compound assignment evaluates its target exactly once, before the
 # right side: the index function runs once and the element it named
 # is the element updated

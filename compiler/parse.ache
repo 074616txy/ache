@@ -415,7 +415,7 @@ fn parse_postfix() -> int {
             let field = expect_ident()
             let node = new_node("field", field)
             if opt {
-                let tr = new_node("try", "")
+                let tr = new_node("try", "?.")
                 add_child(tr, e)
                 e = tr
             }
@@ -436,7 +436,7 @@ fn parse_postfix() -> int {
             e = node
         } else if is_op("?") {
             tp += 1
-            let node = new_node("try", "")
+            let node = new_node("try", "?")
             add_child(node, e)
             e = node
         } else {

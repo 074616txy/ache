@@ -237,7 +237,7 @@ static int parse_postfix(void) {
             int opt = is_op("?."); tp++;
             Token *f = expect_ident();
             int node = new_node(N_FIELD, f->s, f->n);
-            if (opt) { int tr = new_node(N_TRY, 0, 0); add_child(tr, e); e = tr; }
+            if (opt) { int tr = new_node(N_TRY, "?.", 2); add_child(tr, e); e = tr; }
             add_child(node, e); e = node;
         } else if (is_op("[")) {
             depth_enter();
@@ -245,7 +245,7 @@ static int parse_postfix(void) {
             add_child(node, e); add_child(node, parse_expr());
             expect_op("]"); parse_depth--; e = node;
         } else if (is_op("?")) {
-            tp++; int node = new_node(N_TRY, 0, 0); add_child(node, e); e = node;
+            tp++; int node = new_node(N_TRY, "?", 1); add_child(node, e); e = node;
         } else break;
     }
     return e;
@@ -1465,7 +1465,15 @@ static void check_expr(int idx) {
             }
             break;
         }
-        case N_TRY: check_expr(nd->child); break;
+        case N_TRY: /* parsed, but Option/Result are not in yet: fail
+                    here with a directed message, not later in
+                    codegen as an unsupported expression. The child
+                    is checked first so errors inside it win. */
+            check_expr(nd->child);
+            check_node = idx;
+            check_die("operator not supported yet:",
+                      nd->n ? nd->s : "?", nd->n ? nd->n : 1);
+            break;
         case N_FIELD:
             if (nodes[nd->child].kind == N_IDENT &&
                 is_enum(nodes[nd->child].s, nodes[nd->child].n) &&

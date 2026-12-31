@@ -6,10 +6,10 @@
   (fn main
     (block
       (let users
-        (try
+        (try ?
           (call
             (field json
-              (try
+              (try ?.
                 (call
                   (field get
                     (ident http)

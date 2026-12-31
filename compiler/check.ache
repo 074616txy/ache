@@ -379,7 +379,7 @@ fn parse_postfix() -> int {
             let field = expect_ident()
             let node = new_node("field", field)
             if opt {
-                let tr = new_node("try", "")
+                let tr = new_node("try", "?.")
                 add_child(tr, e)
                 e = tr
             }
@@ -400,7 +400,7 @@ fn parse_postfix() -> int {
             e = node
         } else if is_op("?") {
             tp += 1
-            let node = new_node("try", "")
+            let node = new_node("try", "?")
             add_child(node, e)
             e = node
         } else {
@@ -1720,7 +1720,12 @@ fn check_expr_inner(idx: int) {
         return
     }
     if kind == "try" {
+        // parsed, but Option/Result are not in yet: fail here with
+        // a directed message, not later in codegen; the child is
+        // checked first so errors inside it win
         check_expr(nchild[idx])
+        check_node = idx
+        check_die("operator not supported yet:", ntext[idx])
         return
     }
     if kind == "field" {
