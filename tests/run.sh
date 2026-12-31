@@ -46,6 +46,13 @@ if ./seed/ache info /tmp/ache-fake.acheb 2>/dev/null; then echo "FAIL text accep
 printf 'fn main() { print(1) }\n' > /tmp/ache-fnv.ache
 ./seed/ache pack /tmp/ache-fnv.ache /tmp/ache-fnv.acheb > /dev/null
 ./seed/ache info /tmp/ache-fnv.acheb | grep -q "source fnv1a64: 04b8b83fb22573fe" || { echo "FAIL meta hash is not standard FNV-1a"; exit 1; }
+# a string table past one arena chunk: loading must not move earlier
+# allocations out from under the pointers already handed out
+{ printf 'fn main() { let a = "'; head -c 70000 /dev/zero | tr '\0' x; printf '"; let b = "tail"; print(len(a) + len(b)) }\n'; } > /tmp/ache-bigstr.ache
+./seed/ache pack /tmp/ache-bigstr.ache /tmp/ache-bigstr.acheb > /dev/null
+./seed/ache info /tmp/ache-bigstr.acheb > /dev/null
+./seed/ache dump /tmp/ache-bigstr.acheb > /tmp/ache-bigstr.dump
+./seed/ache parse /tmp/ache-bigstr.ache | diff - /tmp/ache-bigstr.dump
 # corrupt modules fail cleanly with exit 1, never crash: section
 # lengths that wrap past 2^64, a section count aliasing through
 # 32 bits, and a varint with bits beyond 64

@@ -11,14 +11,20 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
-/* ---------- arena: one bump allocator, freed all at once ---------- */
+/* ---------- arena: bump allocator over chunks that never move ----------
+   Chunks are never reallocated or freed: pointers handed out stay
+   valid for the life of the process. Growing by realloc would move
+   the block and leave every earlier pointer dangling (load_module
+   keeps a table of string pointers across later allocations). */
 static char *arena; static size_t arena_used, arena_cap;
 static void *aalloc(size_t n) {
     n = (n + 15) & ~(size_t)15;
     if (arena_used + n > arena_cap) {
-        arena_cap = (arena_used + n) * 2 + 65536;
-        arena = realloc(arena, arena_cap);
+        size_t cap = arena_cap * 2 + 65536;
+        if (cap < n) cap = n;
+        arena = malloc(cap);
         if (!arena) { fprintf(stderr, "out of memory\n"); exit(1); }
+        arena_cap = cap; arena_used = 0;
     }
     void *p = arena + arena_used; arena_used += n; return p;
 }
