@@ -715,6 +715,14 @@ for f in /tmp/ache-deepcall.ache /tmp/ache-deeparray.ache \
          /tmp/ache-deepelseif.ache /tmp/ache-deepblock.ache; do
     deep_reject "$f"
 done
+# a left-deep chain in a global initializer is parsed iteratively,
+# so it reaches check with a very deep tree: registration must not
+# infer() it before check_expr's depth guard runs (that overflowed
+# the C stack at ~150k terms). Clean rejection, seed and self alike.
+{ printf 'let g = 1'; awk 'BEGIN { for (i = 0; i < 200000; i++) printf "+1" }'
+  printf '\nfn main() { print(g) }\n'; } > /tmp/ache-deepglobal.ache
+check_diff /tmp/ache-deepglobal.ache
+emit_diff /tmp/ache-deepglobal.ache
 # many shallow calls in sequence do not accumulate nesting
 { echo 'fn f(x: int) -> int { return x }'; echo 'fn main() {'
   i=0; while [ $i -lt 300 ]; do echo '    print(f(1))'; i=$((i+1)); done; echo '}'; } > /tmp/ache-shallowcalls.ache

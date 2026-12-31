@@ -2574,8 +2574,15 @@ static void check_program(int prog) {
         if (sym_index_find(&global_idx, global_syms, nglobal_syms,
                            0, 0, nodes[c].s, nodes[c].n) >= 0)
             check_die("duplicate global", nodes[c].s, nodes[c].n);
+        /* Placeholder type: infer() recurses without a depth budget,
+           and a left-deep initializer chain (1+1+1+...) is parsed
+           iteratively, so inferring here would overflow the C stack
+           before check_expr's depth guard ever runs. The real type
+           is recorded below, after check_expr accepts the
+           initializer; earlier globals are already filled in by
+           then, which is all a later initializer may reference. */
         sym_add(&global_syms, &nglobal_syms, &global_syms_cap,
-                nodes[c].s, nodes[c].n, infer(nodes[c].child));
+                nodes[c].s, nodes[c].n, TY_UNKNOWN);
         global_syms[nglobal_syms-1].mut = nodes[c].flag;
         int init = nodes[c].child;
         if (nodes[init].kind == N_CALL && nodes[nodes[init].child].kind == N_IDENT &&
