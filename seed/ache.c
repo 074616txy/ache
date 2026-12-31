@@ -376,7 +376,7 @@ static int parse_program(void) {
 /* ---------- codegen: Ache core subset -> C ----------
    Types: int (int64), float (double), bool, string (const char*).
    Anything outside the subset is a hard error, never silent bad code. */
-enum { TY_INT, TY_FLOAT, TY_BOOL, TY_STR, TY_VOID, TY_UNKNOWN, TY_ARR, TY_STRUCT, TY_MAP, TY_ARR_STR, TY_ENUM };
+enum { TY_INT, TY_FLOAT, TY_BOOL, TY_STR, TY_VOID, TY_UNKNOWN, TY_ARR, TY_STRUCT, TY_MAP, TY_ARR_STR, TY_ENUM, TY_NIL };
 static const char *c_type(int ty) {
     switch (ty) {
         case TY_FLOAT: return "double";
@@ -470,6 +470,7 @@ static int infer(int idx) {
         case N_FLOAT: return TY_FLOAT;
         case N_STRING: return TY_STR;
         case N_BOOL: return TY_BOOL;
+        case N_NIL: return TY_NIL;
         case N_IDENT: return sym_find(syms, nsyms, nd->s, nd->n);
         case N_UN: return nd->s[0]=='!' ? TY_BOOL : infer(nd->child);
         case N_BIN: {
@@ -602,7 +603,7 @@ static void gen_expr(int idx) {
             print_sym_name(nd->s, nd->n, id);
             break;
         }
-        case N_NIL: printf("0"); break;
+        case N_NIL: cg_die("nil value", idx); break;
         case N_UN:
             if (nd->n==1 && nd->s[0]=='-' && infer(nd->child) == TY_INT) {
                 printf("((int64_t)(0 - (uint64_t)("); gen_expr(nd->child); printf(")))");
@@ -1163,7 +1164,12 @@ static void check_expr(int idx) {
             }
             break;
         }
-        case N_FLOAT: case N_STRING: case N_BOOL: case N_NIL: break;
+        case N_FLOAT: case N_STRING: case N_BOOL: break;
+        case N_NIL:
+            /* No nullable types yet: nil must not slip through as
+               TY_UNKNOWN, which every check exempts. */
+            check_die("nil is not a usable value yet:", "nil", 3);
+            break;
         case N_IDENT:
             if (lookup_mutable(nd->s, nd->n) < 0)
                 check_die("undefined name", nd->s, nd->n);

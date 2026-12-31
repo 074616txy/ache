@@ -652,7 +652,7 @@ fn parse_program() -> int {
 
 // ---------- checker ----------
 // Type tags: 0 int, 1 float, 2 bool, 3 string, 4 void, 5 unknown,
-// 6 array, 7 struct, 8 map, 9 string array, 10 enum.
+// 6 array, 7 struct, 8 map, 9 string array, 10 enum, 11 nil.
 
 let mut sym_name = [""]
 let mut sym_ty = [0]
@@ -853,6 +853,9 @@ fn infer(idx: int) -> int {
     }
     if kind == "bool" {
         return 2
+    }
+    if kind == "nil" {
+        return 11
     }
     if kind == "ident" {
         return sym_find_ty(ntext[idx])
@@ -1533,8 +1536,13 @@ fn check_expr_inner(idx: int) {
         }
         return
     }
-    if kind == "float" || kind == "string" || kind == "bool" ||
-       kind == "nil" {
+    if kind == "float" || kind == "string" || kind == "bool" {
+        return
+    }
+    if kind == "nil" {
+        // No nullable types yet: nil must not slip through as
+        // unknown (5), which every check exempts.
+        check_die("nil is not a usable value yet:", "nil")
         return
     }
     if kind == "ident" {
@@ -2444,7 +2452,7 @@ fn gen_expr(idx: int) {
         return
     }
     if kind == "nil" {
-        w("0")
+        cg_die("nil value", idx)
         return
     }
     if kind == "un" {

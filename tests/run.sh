@@ -140,6 +140,15 @@ printf 'fn main() { print(match 1 { 1 => 1, 1 => 2, _ => 0 }) }\n' > /tmp/ache-n
 printf 'fn f() -> int { return b }\nlet a = f()\nlet b = 42\nfn main() { print(a) }\n' > /tmp/ache-neg47.ache
 printf 'fn f(b: int) -> int { return b }\nlet a = f(7)\nlet b = 42\nfn main() { print(a) }\n' > /tmp/ache-neg48.ache
 printf 'fn g() -> int { return b }\nfn f() -> int { return g() }\nlet a = f()\nlet b = 42\nfn main() { print(a) }\n' > /tmp/ache-neg49.ache
+# nil has no type yet: every context must reject it, seed and Ache alike
+printf 'fn f(s: string) -> string { return s } fn main() { print(len(f(nil))) }\n' > /tmp/ache-neg50.ache
+printf 'fn main() { let x = nil print(x) }\n' > /tmp/ache-neg51.ache
+printf 'let x = nil fn main() { print(x) }\n' > /tmp/ache-neg52.ache
+printf 'fn main() { print(nil) }\n' > /tmp/ache-neg53.ache
+printf 'fn main() { print(len(nil)) }\n' > /tmp/ache-neg54.ache
+printf 'fn main() { let mut s = "a" s += nil print(s) }\n' > /tmp/ache-neg55.ache
+printf 'fn main() { let xs = ["a", nil] print(xs[0]) }\n' > /tmp/ache-neg56.ache
+printf 'fn f() -> string { return nil } fn main() { print(f()) }\n' > /tmp/ache-neg57.ache
 for f in /tmp/ache-neg1.ache /tmp/ache-neg2.ache /tmp/ache-neg3.ache \
          /tmp/ache-neg4.ache /tmp/ache-neg5.ache /tmp/ache-neg6.ache \
          /tmp/ache-neg7.ache /tmp/ache-neg8.ache /tmp/ache-neg9.ache \
@@ -156,7 +165,10 @@ for f in /tmp/ache-neg1.ache /tmp/ache-neg2.ache /tmp/ache-neg3.ache \
          /tmp/ache-neg37.ache /tmp/ache-neg38.ache /tmp/ache-neg39.ache \
          /tmp/ache-neg40.ache /tmp/ache-neg41.ache /tmp/ache-neg42.ache \
          /tmp/ache-neg43.ache /tmp/ache-neg44.ache /tmp/ache-neg45.ache \
-         /tmp/ache-neg46.ache /tmp/ache-neg47.ache /tmp/ache-neg48.ache /tmp/ache-neg49.ache; do check_diff "$f"; done
+         /tmp/ache-neg46.ache /tmp/ache-neg47.ache /tmp/ache-neg48.ache /tmp/ache-neg49.ache \
+         /tmp/ache-neg50.ache /tmp/ache-neg51.ache /tmp/ache-neg52.ache \
+         /tmp/ache-neg53.ache /tmp/ache-neg54.ache /tmp/ache-neg55.ache \
+         /tmp/ache-neg56.ache /tmp/ache-neg57.ache; do check_diff "$f"; done
 # review regressions: programs the checker must reject
 reject() {
     printf '%s\n' "$2" > /tmp/ache-reject.ache
@@ -184,6 +196,8 @@ reject "missing return" 'fn f() -> int { let x = 1 } fn main() { print(f()) }'
 reject "reserved builtin" 'fn map_new() -> int { return 1 } fn main() { print(1) }'
 reject "duplicate global" 'let x = 1 let x = 2 fn main() { print(x) }'
 reject "global forward reference" 'let a = b let b = 1 fn main() { print(a) }'
+reject "nil argument" 'fn f(s: string) -> string { return s } fn main() { print(f(nil)) }'
+reject "nil binding" 'fn main() { let x = nil print(x) }'
 reject "int literal range" 'fn main() { print(99999999999999999999999) }'
 # shadowing initializer reads the outer binding
 printf 'fn main() { let x = 10 if true { let x = x + 1 print(x) } }\n' > /tmp/ache-shadow.ache
@@ -265,6 +279,7 @@ printf 'fn f() { return print(1) } fn main() { f() return print(2) }\n' > /tmp/a
 emit_diff /tmp/ache-emit2.ache
 for f in examples/*.ache compiler/*.ache; do emit_diff "$f"; done
 emit_diff /tmp/ache-cyclic.ache
+emit_diff /tmp/ache-neg50.ache
 # stage 2: the Ache-written emitter, compiled from its own output,
 # emits byte-identical C for itself again
 /tmp/ache-emit compiler/emit.ache > /tmp/ache-stage2.c
