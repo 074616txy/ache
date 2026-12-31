@@ -973,7 +973,9 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
         printf("; _v = _v %c ", nd->s[0]); gen_operand(b, rt);
         printf("; "); gen_operand(a, lt); printf(" = _v; _v; })");
     } else if (infer(a) == TY_INT && infer(b) == TY_INT && nd->n==1 &&
-               strchr("+-*", nd->s[0])) {
+               strchr("+-*^", nd->s[0])) {
+        /* the uint64 casts also keep a literal xor like 2 ^ 1 from
+           tripping gcc -Wxor-used-as-pow in the generated C */
         printf("((int64_t)((uint64_t)("); gen_operand(a, lt);
         printf(") %c (uint64_t)(", nd->s[0]); gen_operand(b, rt); printf(")))");
     } else if (infer(a) == TY_INT && infer(b) == TY_INT && nd->n==1 &&

@@ -795,6 +795,18 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-binorder /tmp/ache-binorder.c
 99" ] || { echo "FAIL binary operand evaluation order"; exit 1; }
 check_diff /tmp/ache-binorder.ache
 emit_diff /tmp/ache-binorder.ache
+# a literal xor must compile under -Werror: bare 2LL ^ 1LL in the
+# generated C trips gcc -Wxor-used-as-pow
+printf 'let g = 2 ^ 1\nlet mut n = 0\nfn next() -> int { n = n + 1 return n }\nfn main() { print(2 ^ 1) print(5 ^ 3) print(g) print(-5 ^ 3) print(next() ^ next()) }\n' > /tmp/ache-xorlit.ache
+./seed/ache emit-c /tmp/ache-xorlit.ache > /tmp/ache-xorlit.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-xorlit /tmp/ache-xorlit.c
+[ "$(/tmp/ache-xorlit)" = "3
+6
+3
+-8
+3" ] || { echo "FAIL literal xor"; exit 1; }
+check_diff /tmp/ache-xorlit.ache
+emit_diff /tmp/ache-xorlit.ache
 # str_float is the shortest string that parses back to the same
 # float; parse_float is strict (no hex, no underscores, no partial
 # parses) and reports bad input as NaN, detectable with x != x

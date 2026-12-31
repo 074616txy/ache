@@ -3514,8 +3514,10 @@ fn gen_bin(idx: int, lt: string, rt: string) {
         w(" = _v; _v; })")
         return
     }
+    // the uint64 casts also keep a literal xor like 2 ^ 1 from
+    // tripping gcc -Wxor-used-as-pow in the generated C
     if infer(a) == 0 && infer(b) == 0 &&
-       (op == "+" || op == "-" || op == "*") {
+       (op == "+" || op == "-" || op == "*" || op == "^") {
         w("((int64_t)((uint64_t)(")
         gen_operand(a, lt)
         w(") " + op + " (uint64_t)(")
