@@ -790,6 +790,29 @@ inf
 1" ] || { echo "FAIL str_float/parse_float"; exit 1; }
 check_diff /tmp/ache-floats.ache
 emit_diff /tmp/ache-floats.ache
+# parse_int is strict like parse_float: surrounding whitespace and a
+# sign are fine, anything else traps instead of silently returning a
+# partial or saturated value; parse_float accepts +inf like -inf
+printf 'fn main() { print(parse_int("42")) print(parse_int(" -7 ")) print(parse_int("+8")) print(parse_int("9223372036854775807")) print(parse_int("-9223372036854775808")) print(parse_int("00012")) print(str_float(parse_float("+inf"))) }\n' > /tmp/ache-parseint.ache
+./seed/ache emit-c /tmp/ache-parseint.ache > /tmp/ache-parseint.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-parseint /tmp/ache-parseint.c
+[ "$(/tmp/ache-parseint)" = "42
+-7
+8
+9223372036854775807
+-9223372036854775808
+12
+inf" ] || { echo "FAIL parse_int valid"; exit 1; }
+check_diff /tmp/ache-parseint.ache
+emit_diff /tmp/ache-parseint.ache
+for bad_int in '' 'abc' '42abc' '0x10' '1_0' '4 2' '-' '+' '9223372036854775808' '-9223372036854775809' '99999999999999999999999'; do
+    printf 'fn main() { print(parse_int("%s")) }\n' "$bad_int" > /tmp/ache-parseint.ache
+    ./seed/ache emit-c /tmp/ache-parseint.ache > /tmp/ache-parseint.c
+    cc -O2 -Wall -Wextra -Werror -o /tmp/ache-parseint /tmp/ache-parseint.c
+    rc=0; err=$(/tmp/ache-parseint 2>&1 >/dev/null) || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL parse_int($bad_int) rc=$rc"; exit 1; }
+    case "$err" in "parse_int: "*) ;; *) echo "FAIL parse_int($bad_int) err=$err"; exit 1;; esac
+done
 printf 'fn main() { print(str_float(1)) }\n' > /tmp/ache-strfloatty.ache
 if ./seed/ache check /tmp/ache-strfloatty.ache 2>/dev/null; then echo "FAIL str_float(int) accepted"; exit 1; fi
 check_diff /tmp/ache-strfloatty.ache
