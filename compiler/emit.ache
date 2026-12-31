@@ -4056,7 +4056,13 @@ fn gen_call(idx: int) {
         } else if ty == 1 {
             fmt = "%g"
         }
-        w("fprintf(stderr, \"" + fmt + "\\n\", ")
+        let mut ety = "long long"
+        if ty == 3 {
+            ety = "const char*"
+        } else if ty == 1 {
+            ety = "double"
+        }
+        w("({ " + ety + " _ache_eprint_v = ")
         if ty != 3 && ty != 1 {
             w("(long long)(")
         }
@@ -4064,7 +4070,7 @@ fn gen_call(idx: int) {
         if ty != 3 && ty != 1 {
             w(")")
         }
-        w(")")
+        w("; fflush(stdout); fprintf(stderr, \"" + fmt + "\\n\", _ache_eprint_v); })")
         return
     }
     if nkind[f] == "field" {

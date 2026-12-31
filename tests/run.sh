@@ -1148,6 +1148,18 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-floatpow2 /tmp/ache-floatpow2.c
 5.858190679279809e-244
 1" ] || { echo "FAIL str_float power of two"; /tmp/ache-floatpow2; exit 1; }
 emit_diff /tmp/ache-floatpow2.ache
+# print and eprint keep their order when both streams land in
+# one file: stdout is fully buffered there, stderr is not, so
+# eprint flushes stdout before writing
+printf 'fn main() { print("out1") eprint("err1") print("out2") eprint(42) }\n' > /tmp/ache-eprintorder.ache
+./seed/ache emit-c /tmp/ache-eprintorder.ache > /tmp/ache-eprintorder.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-eprintorder /tmp/ache-eprintorder.c
+/tmp/ache-eprintorder > /tmp/ache-eprintorder.out 2>&1
+[ "$(cat /tmp/ache-eprintorder.out)" = "out1
+err1
+out2
+42" ] || { echo "FAIL print/eprint order"; cat /tmp/ache-eprintorder.out; exit 1; }
+emit_diff /tmp/ache-eprintorder.ache
 # parse_int is strict like parse_float: surrounding whitespace and a
 # sign are fine, anything else traps instead of silently returning a
 # partial or saturated value; parse_float accepts +inf like -inf

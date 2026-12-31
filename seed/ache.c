@@ -1316,11 +1316,14 @@ static void gen_expr(int idx) {
                 int arg = nodes[f].next;
                 int ty = infer(arg);
                 const char *fmt = ty==TY_STR ? "%s" : ty==TY_FLOAT ? "%g" : "%lld";
-                printf("fprintf(stderr, \"%s\\n\", ", fmt);
+                const char *ety = ty==TY_STR ? "const char*" : ty==TY_FLOAT ? "double" : "long long";
+                /* flush stdout first so print/eprint keep their
+                   order when both streams land in one file */
+                printf("({ %s _ache_eprint_v = ", ety);
                 if (ty!=TY_STR && ty!=TY_FLOAT) printf("(long long)(");
                 gen_expr(arg);
                 if (ty!=TY_STR && ty!=TY_FLOAT) printf(")");
-                printf(")");
+                printf("; fflush(stdout); fprintf(stderr, \"%s\\n\", _ache_eprint_v); })", fmt);
             } else if (nodes[f].kind == N_FIELD) {
                 int pt = variant_payload(nodes[nodes[f].child].s, nodes[nodes[f].child].n, nodes[f].s, nodes[f].n);
                 const char *field = pt==TY_FLOAT ? "f" : pt==TY_STR ? "s" : "i";
