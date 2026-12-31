@@ -312,6 +312,14 @@ reject "nil binding" 'fn main() { let x = nil print(x) }'
 reject "int literal range" 'fn main() { print(99999999999999999999999) }'
 reject "different enum comparison" 'enum S { A } enum C { A } fn main() { print(S.A == C.A) }'
 reject "struct comparison" 'struct P { x: int } fn main() { print(P(1) == P(1)) }'
+reject "bool match one arm" 'fn main() { print(match true { true => 1 }) }'
+# bool match with both arms is exhaustive without a wildcard
+printf 'fn main() { print(match true { true => "yes", false => "no" }) print(match false { false => "no", true => "yes" }) }\n' > /tmp/ache-boolmatch.ache
+check_diff /tmp/ache-boolmatch.ache
+./seed/ache emit-c /tmp/ache-boolmatch.ache > /tmp/ache-boolmatch.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-boolmatch /tmp/ache-boolmatch.c
+[ "$(/tmp/ache-boolmatch)" = "yes
+no" ] || { echo "FAIL bool match exhaustive"; exit 1; }
 # shadowing initializer reads the outer binding
 printf 'fn main() { let x = 10 if true { let x = x + 1 print(x) } }\n' > /tmp/ache-shadow.ache
 ./seed/ache emit-c /tmp/ache-shadow.ache > /tmp/ache-shadow.c
@@ -450,6 +458,7 @@ emit_diff /tmp/ache-shadowcoll3.ache
 printf 'fn main() { let mut xs = [1] match 1 { 1 => push(xs, 42), _ => push(xs, 0) } print(xs[0]) }\n' > /tmp/ache-voidarm.ache
 check_diff /tmp/ache-voidarm.ache
 emit_diff /tmp/ache-voidarm.ache
+emit_diff /tmp/ache-boolmatch.ache
 check_diff /tmp/ache-badesc.ache
 emit_diff /tmp/ache-badesc.ache
 emit_diff /tmp/ache-escapes.ache

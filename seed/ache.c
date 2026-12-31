@@ -1939,7 +1939,10 @@ static void check_expr(int idx) {
                     int total = si >= 0 ? struct_syms[si].mut : 0;
                     if (narms < total)
                         check_die("match is not exhaustive, missing variants of", en, enn);
-                } else if (sty != TY_UNKNOWN)
+                } else if (sty != TY_UNKNOWN &&
+                           !(sty == TY_BOOL && narms == 2))
+                    /* bool has two values; duplicate arms are
+                       already rejected, so two arms cover both */
                     check_die("match is not exhaustive, add a _ arm in", "match", 5);
             }
             break;

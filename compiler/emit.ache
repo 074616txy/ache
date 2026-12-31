@@ -2341,7 +2341,9 @@ fn check_expr_inner(idx: int) {
                     check_die("match is not exhaustive, missing variants of",
                               en)
                 }
-            } else if sty != 5 {
+            } else if sty != 5 && !(sty == 2 && narms == 2) {
+                // bool has two values; duplicate arms are already
+                // rejected, so two arms cover both
                 check_die("match is not exhaustive, add a _ arm in", "match")
             }
         }
