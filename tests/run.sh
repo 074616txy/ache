@@ -71,6 +71,12 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-strings /tmp/ache-strings.c
 ./seed/ache emit-c examples/enums.ache > /tmp/ache-enums.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-enums /tmp/ache-enums.c
 /tmp/ache-enums | diff - tests/enums.expected
+./seed/ache emit-c examples/match.ache > /tmp/ache-match.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-match /tmp/ache-match.c
+/tmp/ache-match | diff - tests/match.expected
+./seed/ache emit-c examples/types.ache > /tmp/ache-types.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-types /tmp/ache-types.c
+/tmp/ache-types | diff - tests/types.expected
 ./seed/ache pack examples/fib.ache /tmp/ache-fib.acheb > /dev/null
 ./seed/ache info /tmp/ache-fib.acheb > /dev/null
 ./seed/ache dump /tmp/ache-fib.acheb > /tmp/ache-dump.txt
@@ -253,7 +259,8 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-escapes /tmp/ache-escapes.c
 # check command: accepts runnable programs, rejects name errors
 for f in examples/arrays.ache examples/enums.ache examples/fib.ache \
          examples/globals.ache examples/io.ache examples/maps.ache \
-         examples/strings.ache examples/structs.ache \
+         examples/match.ache examples/strings.ache examples/structs.ache \
+         examples/types.ache \
          compiler/lex.ache compiler/parse.ache; do
     ./seed/ache check "$f" > /dev/null
 done

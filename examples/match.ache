@@ -5,3 +5,9 @@ fn grade(score: int) -> string {
         _ => "somewhere in between"
     }
 }
+
+fn main() {
+    print(grade(100))
+    print(grade(0))
+    print(grade(55))
+}
