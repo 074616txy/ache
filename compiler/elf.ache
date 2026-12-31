@@ -20,7 +20,7 @@
 // memcpy/memset/memcmp, strlen, arena strcat, strcmp,
 // print_str, bounds-checked byte_at, arena slice, chr, str
 // parse_int, starts_with, ends_with and the character
-// class predicates),
+// class predicates, upper and lower),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -1549,6 +1549,58 @@ fn emit_is_space() {
     emit_ret()
 }
 
+// upper(s) / lower(s): the seed runtime's shared
+// ache_case, folding ASCII letters only into a fresh
+// arena string; every other byte, including UTF-8
+// sequences, passes through unchanged and the input is
+// not modified. The range test is the predicates' one
+// unsigned compare, (c - base) <= 25, so high bytes stay
+// out. Three pushes preserve rbx/r12/r13 and keep rsp
+// 16-aligned at the inner calls; after allocation both
+// strings are walked by pointer to the terminator.
+fn emit_case(strlen_fn: int, alloc_fn: int, up: bool) {
+    let loop_top = label_new()
+    let store = label_new()
+    let finish = label_new()
+    let mut base = 65
+    let mut delta = 32
+    if up {
+        base = 97
+        delta = -32
+    }
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_mov_rr(rbx, rdi)
+    emit_call(strlen_fn)
+    emit_mov_rr(rdi, rax)
+    emit_add_imm8(rdi, 1)
+    emit_call(alloc_fn)
+    emit_mov_rr(r12, rax)
+    emit_mov_rr(r13, rax)
+    label_define(loop_top)
+    emit_movzx_byte_mem(rdx, rbx, 0)
+    emit_test_rr(rdx, rdx)
+    emit_jcc(4, finish)
+    emit_mov_rr(rax, rdx)
+    emit_add_imm8(rax, 0 - base)
+    emit_cmp_imm8(rax, 25)
+    emit_jcc(7, store)
+    emit_add_imm8(rdx, delta)
+    label_define(store)
+    emit_mov_byte_mem_reg(r13, rdx)
+    emit_inc_rr(rbx)
+    emit_inc_rr(r13)
+    emit_jmp(loop_top)
+    label_define(finish)
+    emit_mov_byte_mem_imm(r13, 0)
+    emit_mov_rr(rax, r12)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -1610,6 +1662,9 @@ fn build_code() {
     let is_digit_fn = label_new()
     let is_alpha_fn = label_new()
     let is_space_fn = label_new()
+    let upper_fn = label_new()
+    let lower_fn = label_new()
+    let str_f = label_new()
     let str_e = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
@@ -2381,6 +2436,22 @@ fn build_code() {
     emit_call(is_space_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_fn)
+    // upper/lower: mixed case with a digit, the input
+    // printed again unchanged, and the empty string
+    emit_lea_rip(rdi, str_f)
+    emit_call(upper_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_str_fn)
+    emit_lea_rip(rdi, str_f)
+    emit_call(lower_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_str_fn)
+    emit_lea_rip(rdi, str_f)
+    emit_call(print_str_fn)
+    emit_lea_rip(rdi, str_empty)
+    emit_call(upper_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_str_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -2547,6 +2618,10 @@ fn build_code() {
     emit_is_alpha()
     label_define(is_space_fn)
     emit_is_space()
+    label_define(upper_fn)
+    emit_case(strlen_fn, alloc_fn, true)
+    label_define(lower_fn)
+    emit_case(strlen_fn, alloc_fn, false)
     label_define(msg)
     // "hello\n"
     emit_u8(104)
@@ -2589,6 +2664,9 @@ fn build_code() {
     emit_u8(0)
     label_define(str_e)
     emit_bytes("che")
+    emit_u8(0)
+    label_define(str_f)
+    emit_bytes("aBc9zZ")
     emit_u8(0)
     label_define(msg_parse_invalid)
     emit_bytes("parse_int: invalid integer\n")
