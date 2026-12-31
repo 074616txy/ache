@@ -1,8 +1,21 @@
 let mut counter = 0
 let name = "ache"
+let mut seen = [0]
+let mut labels = [""]
+let mut counts = map_new()
+
+struct Point {
+    x: int,
+    y: int
+}
+
+let origin = Point(3, 4)
 
 fn bump() -> int {
     counter += 1
+    push(seen, counter)
+    push(labels, "n" + str(counter))
+    map_set(counts, "bumps", counter)
     return counter
 }
 
@@ -11,4 +24,9 @@ fn main() {
     print(bump())
     print(bump())
     print(counter)
+    print(len(seen))
+    print(seen[1] + seen[2])
+    print(labels[2])
+    print(map_get(counts, "bumps"))
+    print(origin.x + origin.y)
 }

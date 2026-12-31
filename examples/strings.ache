@@ -11,4 +11,10 @@ fn main() {
         push(out, chr(97 + i))
     }
     print(join(out, "-"))
+    let mut built = "a"
+    built += "che"
+    out[0] = "z"
+    out[1] += "!"
+    print(built)
+    print(out[0] + out[1])
 }

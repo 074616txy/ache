@@ -207,7 +207,7 @@ static int parse_unary(void) {
         if (++parse_depth > 256) { fprintf(stderr, "error: nesting too deep\n"); exit(1); }
         Token *t = cur(); tp++;
         int node = new_node(N_UN, t->s, t->n);
-        add_child(node, parse_unary()); return node;
+        add_child(node, parse_unary()); parse_depth--; return node;
     }
     return parse_postfix();
 }
@@ -527,6 +527,7 @@ static int infer(int idx) {
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"parse_int",9)) return TY_INT;
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"chr",3)) return TY_STR;
+                if (nodes[f].n==3 && !strncmp(nodes[f].s,"str",3)) return TY_STR;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"split",5)) return TY_ARR_STR;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) return TY_STR;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"push",4)) return TY_VOID;
@@ -558,10 +559,32 @@ static void gen_expr(int idx) {
                 printf("(strcmp("); gen_expr(a); printf(", "); gen_expr(b); printf(") == 0)");
             } else if (nd->n==2 && !strncmp(nd->s,"!=",2) && infer(a)==TY_STR) {
                 printf("(strcmp("); gen_expr(a); printf(", "); gen_expr(b); printf(") != 0)");
+            } else if (nd->n==2 && !strncmp(nd->s,"+=",2) && infer(a)==TY_STR &&
+                       nodes[a].kind!=N_INDEX) {
+                printf("("); gen_expr(a); printf(" = ache_strcat(");
+                gen_expr(a); printf(", "); gen_expr(b); printf("))");
             } else if (nd->n==1 && nd->s[0]=='=' && nodes[a].kind==N_INDEX) {
                 printf("ache_arr_set("); gen_expr(nodes[a].child);
                 printf(", "); gen_expr(nodes[nodes[a].child].next);
-                printf(", "); gen_expr(b); printf(")");
+                printf(", ");
+                if (infer(b)==TY_STR) printf("(int64_t)(uintptr_t)(");
+                gen_expr(b);
+                if (infer(b)==TY_STR) printf(")");
+                printf(")");
+            } else if (nd->n==2 && nd->s[1]=='=' && strchr("+-*/", nd->s[0]) &&
+                       nodes[a].kind==N_INDEX) {
+                /* xs[i] op= v  ->  ache_arr_set(xs, i, ache_arr_get(xs, i) op v) */
+                int arr = nodes[a].child, ix = nodes[arr].next;
+                printf("ache_arr_set("); gen_expr(arr);
+                printf(", "); gen_expr(ix); printf(", ");
+                if (infer(a)==TY_STR) {
+                    printf("(int64_t)(uintptr_t)ache_strcat(");
+                    gen_expr(a); printf(", "); gen_expr(b); printf(")");
+                } else {
+                    printf("("); gen_expr(a);
+                    printf(" %c ", nd->s[0]); gen_expr(b); printf(")");
+                }
+                printf(")");
             } else {
                 printf("("); gen_expr(a);
                 printf(" %.*s ", (int)nd->n, nd->s); gen_expr(b); printf(")");
@@ -604,6 +627,7 @@ static void gen_expr(int idx) {
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"split",5)) ||
                         (nodes[f].n==3 && !strncmp(nodes[f].s,"chr",3)) ||
+                        (nodes[f].n==3 && !strncmp(nodes[f].s,"str",3)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"parse_int",9)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)))) {
@@ -1037,11 +1061,11 @@ static void check_expr(int idx) {
             }
             if (is_assign) {
                 check_expr(b);
-                if (nd->n==1 && nd->s[0]=='=') {
-                    int ta = infer(a), tb = infer(b);
-                    if (ta != TY_UNKNOWN && tb != TY_UNKNOWN && ta != tb)
-                        check_die("assignment type mismatch with", nd->s, nd->n);
-                }
+                int ta = infer(a), tb = infer(b);
+                if (ta != TY_UNKNOWN && tb != TY_UNKNOWN && ta != tb)
+                    check_die("assignment type mismatch with", nd->s, nd->n);
+                if (ta == TY_STR && nd->n==2 && nd->s[0] != '+')
+                    check_die("only += works on strings, not", nd->s, nd->n);
             }
             break;
         }
@@ -1104,6 +1128,7 @@ static void check_expr(int idx) {
                        (n==8 && !strncmp(name,"contains",8))) {
                 if (nargs != 2) check_die("wrong argument count for", name, n);
             } else if ((n==3 && !strncmp(name,"chr",3)) ||
+                       (n==3 && !strncmp(name,"str",3)) ||
                        (n==9 && !strncmp(name,"parse_int",9))) {
                 if (nargs != 1) check_die("wrong argument count for", name, n);
             } else if (is_struct(name, n)) {
@@ -1168,6 +1193,21 @@ static void check_program(int prog) {
         sym_add(&global_syms, &nglobal_syms, &global_syms_cap,
                 nodes[c].s, nodes[c].n, infer(nodes[c].child));
         global_syms[nglobal_syms-1].mut = nodes[c].flag;
+        int init = nodes[c].child;
+        if (nodes[init].kind == N_CALL && nodes[nodes[init].child].kind == N_IDENT &&
+            is_struct(nodes[nodes[init].child].s, nodes[nodes[init].child].n)) {
+            global_syms[nglobal_syms-1].tname = nodes[nodes[init].child].s;
+            global_syms[nglobal_syms-1].tn = nodes[nodes[init].child].n;
+        } else if ((nodes[init].kind == N_FIELD ||
+                    (nodes[init].kind == N_CALL &&
+                     nodes[nodes[init].child].kind == N_FIELD))) {
+            int base = nodes[init].kind == N_FIELD ? nodes[init].child
+                                                   : nodes[nodes[init].child].child;
+            if (nodes[base].kind == N_IDENT && is_enum(nodes[base].s, nodes[base].n)) {
+                global_syms[nglobal_syms-1].tname = nodes[base].s;
+                global_syms[nglobal_syms-1].tn = nodes[base].n;
+            }
+        }
     }
     int mains = 0;
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
@@ -1355,6 +1395,7 @@ static void gen_program(int prog) {
            "  return a;\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_chr(int64_t c) { char* r = malloc(2); r[0] = (char)c; r[1] = 0; return r; }\n"
+           "static __attribute__((unused)) const char* ache_str(int64_t v) { char* r = malloc(32); snprintf(r, 32, \"%%lld\", (long long)v); return r; }\n"
            "static __attribute__((unused)) int64_t ache_parse_int(const char* s) { return strtoll(s, 0, 10); }\n"
            "static __attribute__((unused)) bool ache_starts_with(const char* s, const char* p) { return !strncmp(s, p, strlen(p)); }\n"
            "static __attribute__((unused)) bool ache_contains(const char* s, const char* p) { return strstr(s, p) != 0; }\n"
@@ -1402,12 +1443,23 @@ static void gen_program(int prog) {
                (int)nodes[c].n, nodes[c].s);
     }
     seed_globals();
+    /* Initializers run at the top of main, in source order: array, map
+       and string-concat initializers are not C constant expressions. */
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_LET) continue;
-        printf("%s ache_u_%.*s = ", c_type(infer(nodes[c].child)),
-               (int)nodes[c].n, nodes[c].s);
-        gen_expr(nodes[c].child);
-        printf(";\n");
+        int ty = infer(nodes[c].child);
+        const char *tn = 0; size_t tnn = 0;
+        for (int i = 0; i < nglobal_syms; i++)
+            if (global_syms[i].n == nodes[c].n &&
+                !strncmp(global_syms[i].name, nodes[c].s, nodes[c].n)) {
+                tn = global_syms[i].tname; tnn = global_syms[i].tn;
+            }
+        if ((ty == TY_STRUCT || ty == TY_ENUM) && tn)
+            printf("ache_u_%.*s ache_u_%.*s;\n", (int)tnn, tn,
+                   (int)nodes[c].n, nodes[c].s);
+        else
+            printf("%s ache_u_%.*s;\n", c_type(ty),
+                   (int)nodes[c].n, nodes[c].s);
     }
     /* prototypes */
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
@@ -1474,7 +1526,15 @@ static void gen_program(int prog) {
             first = 0;
         }
         printf(") ");
-        if (is_main) printf("{ ache_argc = argc; ache_argv = argv;\n");
+        if (is_main) {
+            printf("{ ache_argc = argc; ache_argv = argv;\n");
+            for (int g = nodes[prog].child; g >= 0; g = nodes[g].next) {
+                if (nodes[g].kind != N_LET) continue;
+                printf("ache_u_%.*s = ", (int)nodes[g].n, nodes[g].s);
+                gen_expr(nodes[g].child);
+                printf(";\n");
+            }
+        }
         gen_block(block);
         if (is_main) printf("}\n");
         if (is_main) printf("/* main returns via fallthrough */\n");
