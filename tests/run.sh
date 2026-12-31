@@ -2181,7 +2181,10 @@ check_diff /tmp/ache-longarm.ache
 # trailing-slashes/root/empty-b/both-empty, path_dir/
 # path_base trailing-slash/bare/root/doubled/empty,
 # path_ext/path_stem dot-kept/leading-dots/dir-dot/
-# trailing-dot/root/empty);
+# trailing-dot/root/empty, stat probes: root exists and
+# is a dir with size -1, a regular file is no dir and has
+# positive size, a device is neither dir nor file, a
+# missing path and the empty string are false and -1);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2442,7 +2445,20 @@ c
 0
 b
 0
-0" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+0
+1
+0
+0
+1
+0
+0
+1
+0
+0
+-1
+-1
+-1
+1" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     # trap runtime: sed variants that divide by zero, overflow
     # INT64_MIN / -1, shift by 64, allocate a negative size and
     # read one byte past a string, slice past its end,

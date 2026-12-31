@@ -21,7 +21,9 @@
 // print_str, bounds-checked byte_at, arena slice, chr, str
 // parse_int, starts_with, ends_with and the character
 // class predicates, upper, lower, trim, index_of,
-// contains, last_index_of, count and repeat),
+// contains, last_index_of, count, repeat, trim_chars,
+// pad_left, pad_right, replace, the path helpers and the
+// stat probes),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -2900,6 +2902,59 @@ fn emit_path_ext_stem(strlen_fn: int, slice_fn: int, stem: bool) {
     emit_ret()
 }
 
+// file_exists(p) / is_dir(p) / is_file(p) / file_size(p):
+// the seed runtime's stat probes, one emitter shared at
+// emit time by kind (0 exists, 1 dir, 2 file, 3 size).
+// stat follows symlinks, so a broken symlink is none of
+// them, and a fifo or device is neither dir nor file; a
+// missing path is false (or -1 for size), never a trap:
+// these are the probe a program makes before read_file or
+// list_dir. The 144-byte struct stat lives on the stack;
+// st_mode is the 32-bit field at +24 (the qword load also
+// pulls st_uid into the high half, which the S_IFMT mask
+// drops) and st_size the qword at +48. No calls, so stack
+// alignment does not matter; the syscall clobbers rcx/r11
+// as always, and rsi is spent on the buffer address.
+fn emit_stat_probe(kind: int) {
+    let fail = label_new()
+    let done = label_new()
+    emit_sub_rsp(144)
+    emit_lea_mem(rsi, rsp, 0)
+    emit_mov_imm32(rax, 4)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(5, fail)
+    if kind == 0 {
+        emit_mov_imm32(rax, 1)
+    } else {
+        emit_mov_load_mem(rax, rsp, 24)
+        emit_alu_imm32(4, rax, 0xF000)
+        if kind == 3 {
+            emit_alu_imm32(7, rax, 0x8000)
+            emit_jcc(5, fail)
+            emit_mov_load_mem(rax, rsp, 48)
+        } else {
+            if kind == 1 {
+                emit_alu_imm32(7, rax, 0x4000)
+            } else {
+                emit_alu_imm32(7, rax, 0x8000)
+            }
+            emit_mov_imm32(rax, 0)
+            emit_setcc(4, rax)
+        }
+    }
+    emit_jmp(done)
+    label_define(fail)
+    if kind == 3 {
+        emit_mov_imm(rax, -1)
+    } else {
+        emit_mov_imm32(rax, 0)
+    }
+    label_define(done)
+    emit_add_rsp(144)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -3002,6 +3057,13 @@ fn build_code() {
     let str_trail_dot = label_new()
     let str_dir_dot = label_new()
     let str_dotdot = label_new()
+    let file_exists_fn = label_new()
+    let is_dir_fn = label_new()
+    let is_file_fn = label_new()
+    let file_size_fn = label_new()
+    let str_passwd = label_new()
+    let str_devnull = label_new()
+    let str_missing = label_new()
     let str_y = label_new()
     let str_z = label_new()
     let str_q = label_new()
@@ -4398,6 +4460,65 @@ fn build_code() {
     emit_call(strlen_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_fn)
+    // stat probes: root exists and is a dir, not a file,
+    // with size -1; a regular file exists, is no dir, and
+    // has positive size; a device exists but is neither
+    // dir nor file; a missing path and the empty string
+    // are false and -1, never a trap
+    emit_lea_rip(rdi, str_w)
+    emit_call(file_exists_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_missing)
+    emit_call(file_exists_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_empty)
+    emit_call(file_exists_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_w)
+    emit_call(is_dir_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_passwd)
+    emit_call(is_dir_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_missing)
+    emit_call(is_dir_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_passwd)
+    emit_call(is_file_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_w)
+    emit_call(is_file_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_devnull)
+    emit_call(is_file_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_w)
+    emit_call(file_size_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_missing)
+    emit_call(file_size_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_devnull)
+    emit_call(file_size_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_passwd)
+    emit_call(file_size_fn)
+    emit_cmp_imm8(rax, 0)
+    emit_mov_imm32(rdi, 0)
+    emit_setcc(15, rdi)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -4610,6 +4731,14 @@ fn build_code() {
     emit_path_ext_stem(strlen_fn, slice_fn, false)
     label_define(path_stem_fn)
     emit_path_ext_stem(strlen_fn, slice_fn, true)
+    label_define(file_exists_fn)
+    emit_stat_probe(0)
+    label_define(is_dir_fn)
+    emit_stat_probe(1)
+    label_define(is_file_fn)
+    emit_stat_probe(2)
+    label_define(file_size_fn)
+    emit_stat_probe(3)
     label_define(msg)
     // "hello\n"
     emit_u8(104)
@@ -4745,6 +4874,15 @@ fn build_code() {
     emit_u8(0)
     label_define(str_dotdot)
     emit_bytes("..")
+    emit_u8(0)
+    label_define(str_passwd)
+    emit_bytes("/etc/passwd")
+    emit_u8(0)
+    label_define(str_devnull)
+    emit_bytes("/dev/null")
+    emit_u8(0)
+    label_define(str_missing)
+    emit_bytes("/ache-no-such-path")
     emit_u8(0)
     label_define(msg_repeat_large)
     emit_bytes("repeat: result too large\n")
