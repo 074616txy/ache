@@ -1,5 +1,12 @@
 // Ache lexer, written in Ache.
 // Emits one token per line: KIND line:col text
+// Tokens are buffered and printed only after the whole file lexes,
+// so a lex error leaves stdout empty, exactly like the seed.
+
+let mut tkind = [""]
+let mut ttext = [""]
+let mut tline = [0]
+let mut tcol = [0]
 
 fn is_alpha(c: int) -> bool {
     return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
@@ -22,7 +29,10 @@ fn is_keyword(w: string) -> bool {
 }
 
 fn emit(kind: string, line: int, col: int, text: string) {
-    print(kind + " " + str(line) + ":" + str(col) + " " + text)
+    push(tkind, kind)
+    push(ttext, text)
+    push(tline, line)
+    push(tcol, col)
 }
 
 fn main() {
@@ -35,9 +45,15 @@ fn main() {
     let mut i = 0
     let mut line = 1
     let mut col = 1
+    if n >= 3 && byte_at(src, 0) == 239 && byte_at(src, 1) == 187 && byte_at(src, 2) == 191 {
+        i = 3
+    }
     while i < n {
         let c = byte_at(src, i)
-        if c == 10 {
+        if c == 0 {
+            eprint("error: NUL byte in source")
+            exit(1)
+        } else if c == 10 {
             i += 1
             line += 1
             col = 1
@@ -140,12 +156,21 @@ fn main() {
                 emit("OP", line, scol, two)
                 i += 2
                 col += 2
-            } else {
+            } else if contains("(){}[],:;.=<>+-*/%!?|&^~", chr(c)) {
                 emit("OP", line, scol, chr(c))
                 i += 1
                 col += 1
+            } else {
+                eprint("error " + str(line) + ":" + str(scol) +
+                       " unexpected character '" + chr(c) + "'")
+                exit(1)
             }
         }
     }
-    print("EOF " + str(line) + ":" + str(col) + " ")
+    emit("EOF", line, col, "")
+    let mut k = 1
+    while k < len(tkind) {
+        print(tkind[k] + " " + str(tline[k]) + ":" + str(tcol[k]) + " " + ttext[k])
+        k += 1
+    }
 }

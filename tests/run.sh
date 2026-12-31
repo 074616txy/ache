@@ -98,6 +98,20 @@ printf 'fn main() { print("a\\qb") }\n' > /tmp/ache-badesc.ache
 if ./seed/ache lex /tmp/ache-badesc.ache > /dev/null 2>&1; then echo "FAIL seed lexer accepted bad escape"; exit 1; fi
 if /tmp/ache-lex /tmp/ache-badesc.ache > /dev/null 2>&1; then echo "FAIL ache lexer accepted bad escape"; exit 1; fi
 if /tmp/ache-parse /tmp/ache-badesc.ache > /dev/null 2>&1; then echo "FAIL ache parser accepted bad escape"; exit 1; fi
+# a UTF-8 BOM is skipped, and characters outside the operator whitelist
+# are lex errors: seed and Ache lexer agree on stdout, stderr and exit
+printf '\357\273\277fn main() { print(1) }\n' > /tmp/ache-bom.ache
+./seed/ache lex /tmp/ache-bom.ache > /tmp/ache-seed.tokens
+/tmp/ache-lex /tmp/ache-bom.ache > /tmp/ache-self.tokens
+diff /tmp/ache-seed.tokens /tmp/ache-self.tokens
+for bad in '@' '$' '#' '`' '\\'; do
+    printf 'fn main() { print(%s) }\n' "$bad" > /tmp/ache-badchar.ache
+    se=0; ./seed/ache lex /tmp/ache-badchar.ache > /tmp/ache-seed.out 2> /tmp/ache-seed.err || se=$?
+    ee=0; /tmp/ache-lex /tmp/ache-badchar.ache > /tmp/ache-self.out 2> /tmp/ache-self.err || ee=$?
+    [ $se -eq 1 ] && [ $ee -eq 1 ] || { echo "FAIL bad char exit: $bad ($se/$ee)"; exit 1; }
+    [ ! -s /tmp/ache-seed.out ] && [ ! -s /tmp/ache-self.out ] || { echo "FAIL bad char stdout not empty: $bad"; exit 1; }
+    diff /tmp/ache-seed.err /tmp/ache-self.err
+done
 printf 'fn main() { print("a\\tb\\rc") }\n' > /tmp/ache-escapes.ache
 ./seed/ache emit-c /tmp/ache-escapes.ache > /tmp/ache-escapes.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-escapes /tmp/ache-escapes.c
