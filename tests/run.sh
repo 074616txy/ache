@@ -1859,6 +1859,20 @@ reject "float exponent overflow" 'fn main() { print(1e999) }'
 check_diff /tmp/ache-reject.ache
 reject "float exponent underflow" 'fn main() { print(1e-999) }'
 check_diff /tmp/ache-reject.ache
+# float match arms key by value: exponent and plain spellings of
+# one value duplicate, and -0e5 duplicates 0.0
+reject "exponent duplicate arm" 'fn main() { print(match 1000.0 { 1e3 => 1, 1000.0 => 2, _ => 3 }) }'
+check_diff /tmp/ache-reject.ache
+reject "exponent case duplicate arm" 'fn main() { print(match 1000.0 { 1E3 => 1, 1e3 => 2, _ => 3 }) }'
+check_diff /tmp/ache-reject.ache
+reject "negative zero exponent arm" 'fn main() { print(match 0.0 { -0e5 => 1, 0.0 => 2, _ => 3 }) }'
+check_diff /tmp/ache-reject.ache
+printf 'fn main() { print(match 1.5e3 { 1e3 => 1, 1.5e3 => 2, _ => 3 }) }\n' > /tmp/ache-exparm.ache
+./seed/ache emit-c /tmp/ache-exparm.ache > /tmp/ache-exparm.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-exparm /tmp/ache-exparm.c
+[ "$(/tmp/ache-exparm)" = "2" ] || { echo "FAIL exponent match arm"; exit 1; }
+check_diff /tmp/ache-exparm.ache
+emit_diff /tmp/ache-exparm.ache
 check_diff /tmp/ache-reject.ache
 reject "hex duplicate arm" 'fn main() { let x = 16 print(match x { 0x10 => 1, 16 => 2, _ => 3 }) }'
 check_diff /tmp/ache-reject.ache

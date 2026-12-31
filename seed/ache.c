@@ -1623,7 +1623,7 @@ static char *pattern_key(int pat) {
     }
     const char *s = nodes[lit].s;
     size_t n = nodes[lit].n;
-    char *key = malloc(n + 8);
+    char *key = malloc(n + 32);
     if (!key) { fprintf(stderr, "error: out of memory\n"); exit(1); }
     if (nodes[lit].kind == N_STRING) {
         /* Key by decoded value: a raw tab and the \t escape are
@@ -1673,6 +1673,25 @@ static char *pattern_key(int pat) {
                  (unsigned long long)v);
         return key;
     }
+    if (nodes[lit].kind == N_FLOAT) {
+        /* Key by value, not text: 1e3, 1000.0 and 1.0e3 are the
+           same arm, and -0e5 duplicates 0.0. Zero is
+           canonicalized across signs. */
+        char *buf = malloc(n + 1);
+        if (!buf) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+        size_t m = 0;
+        for (size_t i = 0; i < n; i++)
+            if (s[i] != '_') buf[m++] = s[i];
+        buf[m] = 0;
+        double v = strtod(buf, NULL);
+        free(buf);
+        if (neg) v = -v;
+        if (v == 0) { snprintf(key, n + 32, "f:0"); return key; }
+        uint64_t bits;
+        memcpy(&bits, &v, sizeof bits);
+        snprintf(key, n + 32, "f:%llu", (unsigned long long)bits);
+        return key;
+    }
     /* digits with underscores removed, split at the decimal point */
     char *dig = malloc(n + 1);
     if (!dig) { fprintf(stderr, "error: out of memory\n"); exit(1); }
@@ -1689,13 +1708,8 @@ static char *pattern_key(int pat) {
     size_t fp = dot == (size_t)-1 ? dn : dot + 1, fp_end = dn;
     while (fp_end > fp && dig[fp_end - 1] == '0') fp_end--;
     int zero = ip == ip_end && fp == fp_end;
-    if (nodes[lit].kind == N_INT)
-        snprintf(key, n + 8, "i:%s%.*s", neg && !zero ? "-" : "",
-                 zero ? 1 : (int)(ip_end - ip), zero ? "0" : dig + ip);
-    else
-        snprintf(key, n + 8, "f:%s%.*s.%.*s", neg && !zero ? "-" : "",
-                 (int)(ip_end - ip), dig + ip,
-                 (int)(fp_end - fp), dig + fp);
+    snprintf(key, n + 8, "i:%s%.*s", neg && !zero ? "-" : "",
+             zero ? 1 : (int)(ip_end - ip), zero ? "0" : dig + ip);
     free(dig);
     return key;
 }
