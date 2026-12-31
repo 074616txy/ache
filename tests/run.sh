@@ -1665,6 +1665,24 @@ reject "is_inf arity" 'fn main() { print(is_inf(1.0, 2.0)) }'
 check_diff /tmp/ache-reject.ache
 reject "is_finite redefinition" 'fn is_finite(x: float) -> bool { return true } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# len/byte_at/slice share a one-entry string-length cache:
+# alternating strings must never see each other's length, and
+# bounds traps stay exact
+printf 'fn main() { let a = "hello" let b = "hi" let mut i = 0 let mut sum = 0 while i < 1000 { sum += len(a) + len(b) + byte_at(a, 4) + byte_at(b, 1) i += 1 } print(sum) print(slice(a, 1, 3)) print(slice(b, 0, 2)) print(len("")) print(len(a + b)) }\n' > /tmp/ache-strlencache.ache
+./seed/ache emit-c /tmp/ache-strlencache.ache > /tmp/ache-strlencache.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-strlencache /tmp/ache-strlencache.c
+[ "$(/tmp/ache-strlencache)" = "223000
+el
+hi
+0
+7" ] || { echo "FAIL string length cache"; /tmp/ache-strlencache; exit 1; }
+check_diff /tmp/ache-strlencache.ache
+emit_diff /tmp/ache-strlencache.ache
+printf 'fn main() { let a = "hello" print(len(a)) print(byte_at(a, 5)) }\n' > /tmp/ache-byteoob.ache
+./seed/ache emit-c /tmp/ache-byteoob.ache > /tmp/ache-byteoob.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-byteoob /tmp/ache-byteoob.c
+rc=0; /tmp/ache-byteoob > /dev/null 2>&1 || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL byte_at bounds after cache rc=$rc"; exit 1; }
 # upper/lower fold ASCII only; digits, punctuation and non-ASCII
 # bytes pass through, the input string is not mutated
 printf 'fn main() { let s = "Hello, World! 123" print(upper(s)) print(lower(s)) print(s) print(upper("")) print(lower("ABC xyz")) print(upper("a-z A-Z")) }\n' > /tmp/ache-case.ache

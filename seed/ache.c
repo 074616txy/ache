@@ -1061,7 +1061,7 @@ static void gen_expr(int idx) {
                 printf(")");
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==3 && !strncmp(nodes[f].s,"len",3)) {
                 int arg = nodes[f].next;
-                if (infer(arg) == TY_STR) { printf("((int64_t)strlen("); gen_expr(arg); printf("))"); }
+                if (infer(arg) == TY_STR) { printf("ache_str_len("); gen_expr(arg); printf(")"); }
                 else { printf("ache_arr_len("); gen_expr(arg); printf(")"); }
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==4 && !strncmp(nodes[f].s,"push",4)) {
                 int a = nodes[f].next, b = nodes[a].next;
@@ -2767,12 +2767,22 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) bool ache_env_has(const char* name) {\n"
            "  return getenv(name) != NULL;\n"
            "}\n"
+           "/* Strings are immutable and never freed, so a one-entry\n"
+           "   length cache is sound; the s[n] check keeps it honest\n"
+           "   even if an address were ever reused. Without it, a\n"
+           "   byte_at loop over one string is quadratic (strlen per\n"
+           "   call) -- the self-hosted lexer hit exactly that. */\n"
+           "static __attribute__((unused)) int64_t ache_str_len(const char* s) {\n"
+           "  static const char* cs; static int64_t cn;\n"
+           "  if (s == cs && s[cn] == 0 && (cn == 0 || s[cn - 1] != 0)) return cn;\n"
+           "  cs = s; cn = (int64_t)strlen(s); return cn;\n"
+           "}\n"
            "static __attribute__((unused)) int64_t ache_byte_at(const char* s, int64_t i) {\n"
-           "  if (i < 0 || i >= (int64_t)strlen(s)) { fprintf(stderr, \"byte index out of bounds\\n\"); exit(1); }\n"
+           "  if (i < 0 || i >= ache_str_len(s)) { fprintf(stderr, \"byte index out of bounds\\n\"); exit(1); }\n"
            "  return (unsigned char)s[i];\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_slice(const char* s, int64_t a, int64_t b) {\n"
-           "  int64_t n = strlen(s);\n"
+           "  int64_t n = ache_str_len(s);\n"
            "  if (a < 0 || b < a || b > n) { fprintf(stderr, \"slice out of bounds\\n\"); exit(1); }\n"
            "  char* r = malloc(b - a + 1); memcpy(r, s + a, b - a); r[b - a] = 0; return r;\n"
            "}\n"
