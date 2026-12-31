@@ -1245,6 +1245,41 @@ reject "mkdir type" 'fn main() { print(mkdir(1)) }'
 check_diff /tmp/ache-reject.ache
 reject "remove_file redefinition" 'fn remove_file(p: string) -> bool { return true } fn main() { print(1) }'
 check_diff /tmp/ache-reject.ache
+# rename_file: moves a file, atomically replaces an existing
+# destination file, refuses a directory source or destination, and
+# moves a symlink itself (even a broken one) without following it.
+# Missing source and empty paths are false, never a trap.
+rm -rf /tmp/ache-rename /tmp/ache-rename-link /tmp/ache-rename-broken
+mkdir -p /tmp/ache-rename/sub
+printf 'old' > /tmp/ache-rename/a.txt
+printf 'victim' > /tmp/ache-rename/b.txt
+ln -s /tmp/ache-rename/b.txt /tmp/ache-rename-link
+ln -s /tmp/ache-rename/no-such-target /tmp/ache-rename-broken
+printf 'fn main() { print(rename_file("/tmp/ache-rename/a.txt", "/tmp/ache-rename/b.txt")) print(read_file("/tmp/ache-rename/b.txt")) print(file_exists("/tmp/ache-rename/a.txt")) print(rename_file("/tmp/ache-rename/sub", "/tmp/ache-rename/sub2")) print(is_dir("/tmp/ache-rename/sub")) print(rename_file("/tmp/ache-rename/b.txt", "/tmp/ache-rename/sub")) print(rename_file("/tmp/ache-rename-link", "/tmp/ache-rename/link2")) print(read_file("/tmp/ache-rename/link2")) print(rename_file("/tmp/ache-rename-broken", "/tmp/ache-rename/broken2")) print(remove_file("/tmp/ache-rename/broken2")) print(rename_file("/tmp/ache-rename/missing.txt", "/tmp/ache-rename/c.txt")) print(rename_file("", "/tmp/ache-rename/c.txt")) print(rename_file("/tmp/ache-rename/b.txt", "")) }\n' > /tmp/ache-rename.ache
+./seed/ache emit-c /tmp/ache-rename.ache > /tmp/ache-rename.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-rename-bin /tmp/ache-rename.c
+[ "$(/tmp/ache-rename-bin)" = "1
+old
+0
+0
+1
+0
+1
+old
+1
+1
+0
+0
+0" ] || { echo "FAIL rename_file"; exit 1; }
+[ -L /tmp/ache-rename/link2 ] && [ ! -e /tmp/ache-rename-link ] || { echo "FAIL rename_file symlink state"; exit 1; }
+check_diff /tmp/ache-rename.ache
+emit_diff /tmp/ache-rename.ache
+reject "rename_file type" 'fn main() { print(rename_file("a", 1)) }'
+check_diff /tmp/ache-reject.ache
+reject "rename_file arity" 'fn main() { print(rename_file("a")) }'
+check_diff /tmp/ache-reject.ache
+reject "rename_file redefinition" 'fn rename_file(a: string, b: string) -> bool { return true } fn main() { print(1) }'
+check_diff /tmp/ache-reject.ache
 # now_ms is wall-clock epoch ms; monotonic_ms never goes backwards;
 # sleep_ms waits at least roughly the requested time (lower bound
 # only, scheduling may overshoot) and traps on a negative duration.

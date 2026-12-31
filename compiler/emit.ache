@@ -996,7 +996,8 @@ fn builtin_ret(name: string) -> int {
        name == "starts_with" || name == "ends_with" || name == "env_has" ||
        name == "append_file" || name == "write_bytes" ||
        name == "make_executable" || name == "file_exists" ||
-       name == "is_dir" || name == "mkdir" || name == "remove_file" {
+       name == "is_dir" || name == "mkdir" || name == "remove_file" ||
+       name == "rename_file" {
         return 2
     }
     if name == "print" || name == "eprint" || name == "exit" ||
@@ -1314,7 +1315,8 @@ fn is_reserved(name: string) -> bool {
                  "sleep_ms", "abs", "min", "max", "sort_strings",
                  "reverse", "list_dir", "path_join", "path_dir",
                  "path_base", "path_ext", "path_stem", "to_bytes",
-                 "from_bytes", "file_exists", "is_dir", "mkdir", "remove_file"]
+                 "from_bytes", "file_exists", "is_dir", "mkdir", "remove_file",
+                 "rename_file"]
     for n in names {
         if n == name {
             return true
@@ -1545,7 +1547,7 @@ fn builtin_arity(name: string) -> int {
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "join" || name == "split" ||
        name == "starts_with" || name == "contains" || name == "ends_with" ||
-       name == "path_join" {
+       name == "path_join" || name == "rename_file" {
         return 2
     }
     if name == "slice" || name == "map_set" || name == "replace" {
@@ -1588,7 +1590,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     }
     if name == "write_file" || name == "append_file" || name == "split" || name == "starts_with" ||
        name == "contains" || name == "ends_with" || name == "replace" ||
-       name == "path_join" {
+       name == "path_join" || name == "rename_file" {
         return 3
     }
     if name == "byte_at" || name == "slice" {
@@ -3460,7 +3462,7 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "path_ext" || name == "path_stem" ||
            name == "to_bytes" || name == "from_bytes" ||
            name == "file_exists" || name == "is_dir" || name == "mkdir" ||
-           name == "remove_file"
+           name == "remove_file" || name == "rename_file"
 }
 
 fn gen_call(idx: int) {
@@ -4611,6 +4613,18 @@ fn emit_prelude() {
     w("}\n")
     w("static __attribute__((unused)) bool ache_remove_file(const char* path) {\n")
     w("  return unlink(path) == 0;\n")
+    w("}\n")
+    w("/* rename_file moves a file or a symlink itself (the target is\n")
+    w("   not followed, a broken symlink moves too) and refuses a\n")
+    w("   directory source; the check is best-effort under a racing\n")
+    w("   swap. An existing destination file or symlink is replaced,\n")
+    w("   a destination directory is false, and crossing filesystems\n")
+    w("   is false with no copy fallback. False on any failure,\n")
+    w("   never a trap, like write_file. */\n")
+    w("static __attribute__((unused)) bool ache_rename_file(const char* from, const char* to) {\n")
+    w("  struct stat st;\n")
+    w("  if (lstat(from, &st) != 0 || S_ISDIR(st.st_mode)) return false;\n")
+    w("  return rename(from, to) == 0;\n")
     w("}\n")
     w("static __attribute__((unused)) bool ache_make_executable(const char* path) {\n")
     w("  struct stat st;\n")

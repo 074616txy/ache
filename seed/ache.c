@@ -716,6 +716,7 @@ static int infer(int idx) {
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"is_dir",6)) return TY_BOOL;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"mkdir",5)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) return TY_BOOL;
+                if (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"ends_with",9)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) return TY_STR;
@@ -1086,7 +1087,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"file_exists",11)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"is_dir",6)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"mkdir",5)) ||
-                        (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)))) {
+                        (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) ||
+                        (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)))) {
                 int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
                 gen_arg_refs(nodes[f].next, seq);
@@ -2037,6 +2039,7 @@ static void check_expr(int idx) {
                     {"from_bytes",1,{TY_ARR,0,0}}, {"file_exists",1,{TY_STR,0,0}},
                     {"is_dir",1,{TY_STR,0,0}}, {"mkdir",1,{TY_STR,0,0}},
                     {"remove_file",1,{TY_STR,0,0}},
+                    {"rename_file",2,{TY_STR,TY_STR,0}},
                     {0,0,{0,0,0}}
                 };
                 int bi = -1;
@@ -2222,7 +2225,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","sort_strings","reverse","list_dir",
         "path_join","path_dir","path_base","path_ext","path_stem",
-        "to_bytes","from_bytes","file_exists","is_dir","mkdir","remove_file",0
+        "to_bytes","from_bytes","file_exists","is_dir","mkdir","remove_file","rename_file",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -3076,6 +3079,18 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) bool ache_remove_file(const char* path) {\n"
            "  return unlink(path) == 0;\n"
+           "}\n"
+           "/* rename_file moves a file or a symlink itself (the target is\n"
+           "   not followed, a broken symlink moves too) and refuses a\n"
+           "   directory source; the check is best-effort under a racing\n"
+           "   swap. An existing destination file or symlink is replaced,\n"
+           "   a destination directory is false, and crossing filesystems\n"
+           "   is false with no copy fallback. False on any failure,\n"
+           "   never a trap, like write_file. */\n"
+           "static __attribute__((unused)) bool ache_rename_file(const char* from, const char* to) {\n"
+           "  struct stat st;\n"
+           "  if (lstat(from, &st) != 0 || S_ISDIR(st.st_mode)) return false;\n"
+           "  return rename(from, to) == 0;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_make_executable(const char* path) {\n"
            "  struct stat st;\n"
