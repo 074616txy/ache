@@ -35,10 +35,34 @@ int main(int argc, char **argv) {
     if (argc != 2) { fprintf(stderr, "usage: lex <file>\n"); return 2; }
     FILE *f = fopen(argv[1], "rb");
     if (!f) { perror(argv[1]); return 2; }
-    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
-    char *buf = malloc(sz + 1);
-    if (fread(buf, 1, sz, f) != (size_t)sz) { fprintf(stderr, "read error\n"); return 2; }
+    /* Read by looping, not fseek/ftell: pipes and other
+       non-seekable inputs have no size to seek to (ftell fails
+       with -1, which used to become malloc(0) followed by a
+       SIZE_MAX fread), and a directory is a read error, not an
+       empty file. Same approach as read_whole_file in ache.c. */
+    size_t cap = 65536, sz = 0;
+    char *buf = malloc(cap);
+    if (!buf) { fclose(f); fprintf(stderr, "out of memory\n"); return 2; }
+    for (;;) {
+        if (sz + 32769 > cap) {
+            cap *= 2;
+            char *nb = realloc(buf, cap);
+            if (!nb) { free(buf); fclose(f);
+                       fprintf(stderr, "out of memory\n"); return 2; }
+            buf = nb;
+        }
+        size_t r = fread(buf + sz, 1, 32768, f);
+        sz += r;
+        if (r < 32768) {
+            if (ferror(f)) { perror(argv[1]); free(buf); fclose(f); return 2; }
+            break;
+        }
+    }
     fclose(f); buf[sz] = 0; src = buf; len = sz;
+    if (memchr(buf, 0, sz)) {
+        fprintf(stderr, "error: source contains a NUL byte\n");
+        return 1;
+    }
 
     while (peek()) {
         int c = peek();
