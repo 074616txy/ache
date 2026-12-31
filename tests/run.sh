@@ -41,6 +41,20 @@ cp /tmp/ache-fib.acheb /tmp/ache-renamed.txt
 ./seed/ache info /tmp/ache-renamed.txt > /dev/null
 cp examples/fib.ache /tmp/ache-fake.acheb
 if ./seed/ache info /tmp/ache-fake.acheb 2>/dev/null; then echo "FAIL text accepted as module"; exit 1; fi
+# corrupt modules fail cleanly with exit 1, never crash: section
+# lengths that wrap past 2^64, a section count aliasing through
+# 32 bits, and a varint with bits beyond 64
+printf '\211\101\103\110\105\015\012\032\004\000\002\001\340\377\377\377\377\377\377\377\377\001\000\000\000\000\003\040\000\000\000\000' > /tmp/ache-wrap.acheb
+rc=0; ./seed/ache info /tmp/ache-wrap.acheb 2>/dev/null || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL wrap section info rc=$rc"; exit 1; }
+rc=0; ./seed/ache dump /tmp/ache-wrap.acheb 2>/dev/null || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL wrap section dump rc=$rc"; exit 1; }
+printf '\211\101\103\110\105\015\012\032\004\000\201\200\200\200\020\000' > /tmp/ache-nsecalias.acheb
+rc=0; ./seed/ache info /tmp/ache-nsecalias.acheb 2>/dev/null || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL nsec alias rc=$rc"; exit 1; }
+printf '\211\101\103\110\105\015\012\032\004\000\001\001\377\377\377\377\377\377\377\377\377\177\000\000\000\000' > /tmp/ache-varintovf.acheb
+rc=0; ./seed/ache info /tmp/ache-varintovf.acheb 2>/dev/null || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL varint overflow rc=$rc"; exit 1; }
 # many shallow unary ops must not trip the nesting limit
 { echo 'fn main() {'; i=0; while [ $i -lt 300 ]; do echo '    print(-1)'; i=$((i+1)); done; echo '}'; } > /tmp/ache-unary.ache
 ./seed/ache parse /tmp/ache-unary.ache > /dev/null

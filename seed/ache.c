@@ -2396,6 +2396,9 @@ static uint64_t rvarint(Reader *r) {
     for (;;) {
         if (r->at >= r->len) { fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1); }
         unsigned char c = r->p[r->at++];
+        if (shift == 63 && (c & 0x7F) > 1) {
+            fprintf(stderr, "corrupt .acheb: varint overflow\n"); exit(1);
+        }
         v |= (uint64_t)(c & 0x7F) << shift;
         if (!(c & 0x80)) return v;
         shift += 7;
@@ -2474,8 +2477,9 @@ static int load_module(const char *path, int dump_ast) {
         fprintf(stderr, "%s: unsupported module version %d\n", path, version); return 1;
     }
     Reader hr = {buf, sz, 10};
-    uint32_t nsec = (uint32_t)rvarint(&hr);
-    if (nsec > 64) { fprintf(stderr, "corrupt .acheb: too many sections\n"); return 1; }
+    uint64_t nsec64 = rvarint(&hr);
+    if (nsec64 > 64) { fprintf(stderr, "corrupt .acheb: too many sections\n"); return 1; }
+    uint32_t nsec = (uint32_t)nsec64;
     struct { uint32_t type; uint64_t off, len; uint32_t crc; } secs[64];
     for (uint32_t i = 0; i < nsec; i++) {
         if (hr.at >= hr.len) { fprintf(stderr, "corrupt .acheb: table truncated\n"); return 1; }
@@ -2491,10 +2495,12 @@ static int load_module(const char *path, int dump_ast) {
             fprintf(stderr, "corrupt .acheb: unknown section type %u\n", secs[i].type);
             return 1;
         }
-        secs[i].off = off; off += secs[i].len;
-        if (off > (uint64_t)sz) {
+        secs[i].off = off;
+        /* Subtraction form: off + len can wrap past 2^64 and pass. */
+        if (secs[i].len > (uint64_t)sz - off) {
             fprintf(stderr, "corrupt .acheb: section out of bounds\n"); return 1;
         }
+        off += secs[i].len;
     }
     if (off != (uint64_t)sz) {
         fprintf(stderr, "corrupt .acheb: trailing bytes\n"); return 1;
@@ -2506,11 +2512,11 @@ static int load_module(const char *path, int dump_ast) {
             uint32_t type = secs[i].type;
             uint64_t off = secs[i].off, len = secs[i].len;
             uint32_t crc = secs[i].crc;
-            if (off + len > (uint64_t)sz) {
+            if (off > (uint64_t)sz || len > (uint64_t)sz - off) {
                 fprintf(stderr, "corrupt .acheb: section %u out of bounds\n", i); return 1;
             }
             if (pass == 0) {
-                uint32_t actual = crc32_of(buf + off, len);
+                uint32_t actual = crc32_of(buf + off, (size_t)len);
                 if (!dump_ast)
                     printf("  section %u type=%u offset=%llu length=%llu crc32=%08x %s\n",
                            i, type, (unsigned long long)off,
