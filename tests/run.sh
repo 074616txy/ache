@@ -596,4 +596,14 @@ a-b
 9" ] || { echo "FAIL match array/map result"; exit 1; }
 check_diff /tmp/ache-matcharr.ache
 emit_diff /tmp/ache-matcharr.ache
+# join copies at an offset, never rescans the accumulated string
+printf 'fn main() { let mut parts = split("", ",") for i in 0..1000 { push(parts, "ab") } let s = join(parts, "-") print(len(s)) print(slice(s, 0, 8)) print(slice(s, len(s) - 5, len(s))) print(join(split("", ","), "-") == "") }\n' > /tmp/ache-join.ache
+./seed/ache emit-c /tmp/ache-join.ache > /tmp/ache-join.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-join /tmp/ache-join.c
+[ "$(/tmp/ache-join)" = "2999
+ab-ab-ab
+ab-ab
+true" ] || { echo "FAIL join builtin"; exit 1; }
+check_diff /tmp/ache-join.ache
+emit_diff /tmp/ache-join.ache
 echo "ALL TESTS PASS"
