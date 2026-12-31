@@ -97,12 +97,17 @@ printf 'let x = 1 let x = 2 fn main() { print(x) }\n' > /tmp/ache-neg13.ache
 printf 'let print = 1 fn main() { print(1) }\n' > /tmp/ache-neg14.ache
 printf 'fn f() -> int { return 1 } let f = 2 fn main() { print(f) }\n' > /tmp/ache-neg15.ache
 printf 'let x = nope fn main() { print(x) }\n' > /tmp/ache-neg16.ache
+printf 'fn main() { if 1 { print(1) } }\n' > /tmp/ache-neg17.ache
+printf 'fn main() { while "s" { break } }\n' > /tmp/ache-neg18.ache
+printf 'fn main() { for x in 5 { print(x) } }\n' > /tmp/ache-neg19.ache
+printf 'enum S { A } enum C { R } fn f() -> S { return C.R } fn main() { print(1) }\n' > /tmp/ache-neg20.ache
 for f in /tmp/ache-neg1.ache /tmp/ache-neg2.ache /tmp/ache-neg3.ache \
          /tmp/ache-neg4.ache /tmp/ache-neg5.ache /tmp/ache-neg6.ache \
          /tmp/ache-neg7.ache /tmp/ache-neg8.ache /tmp/ache-neg9.ache \
          /tmp/ache-neg10.ache /tmp/ache-neg11.ache /tmp/ache-neg12.ache \
          /tmp/ache-neg13.ache /tmp/ache-neg14.ache /tmp/ache-neg15.ache \
-         /tmp/ache-neg16.ache; do check_diff "$f"; done
+         /tmp/ache-neg16.ache /tmp/ache-neg17.ache /tmp/ache-neg18.ache \
+         /tmp/ache-neg19.ache /tmp/ache-neg20.ache; do check_diff "$f"; done
 # review regressions: programs the checker must reject
 reject() {
     printf '%s\n' "$2" > /tmp/ache-reject.ache
