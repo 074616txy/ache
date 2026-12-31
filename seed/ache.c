@@ -490,6 +490,11 @@ static int infer(int idx) {
                 !strncmp(nd->s,"<=",2)||!strncmp(nd->s,">=",2)||
                 (nd->n==1 && (nd->s[0]=='<'||nd->s[0]=='>'))) return TY_BOOL;
             int a = infer(nd->child), b = infer(nodes[nd->child].next);
+            /* an assignment expression has the type of its target;
+               the checker already requires both sides to agree */
+            if ((nd->n==1 && nd->s[0]=='=') ||
+                (nd->n==2 && nd->s[1]=='=' && strchr("+-*/", nd->s[0])))
+                return a;
             if (nd->n==1 && nd->s[0]=='+' && (a==TY_STR || b==TY_STR)) return TY_STR;
             if ((nd->n==2 && (!strncmp(nd->s,"<<",2) || !strncmp(nd->s,">>",2))) ||
                 (nd->n==1 && strchr("&|^%", nd->s[0]))) return TY_INT;

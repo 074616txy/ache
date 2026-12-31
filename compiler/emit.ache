@@ -879,6 +879,12 @@ fn infer(idx: int) -> int {
         }
         let a = infer(nchild[idx])
         let b = infer(nnext[nchild[idx]])
+        // an assignment expression has the type of its target;
+        // the checker already requires both sides to agree
+        if op == "=" || op == "+=" || op == "-=" || op == "*=" ||
+           op == "/=" {
+            return a
+        }
         if op == "+" && (a == 3 || b == 3) {
             return 3
         }

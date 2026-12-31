@@ -404,4 +404,19 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-cmpread /tmp/ache-cmpread.c
 [ "$(/tmp/ache-cmpread)" = "11
 ab" ] || { echo "FAIL compound index read order"; exit 1; }
 emit_diff /tmp/ache-cmpread.ache
+# an assignment expression has the type of its target, not always int
+printf 'enum E { A(string), B }\nfn main() { let mut s = "a" print(s = "b") print(s += "c") let mut f = 1.5 print(f = 2.5) let mut b = true print(b = false) let mut xs = [1, 2] print(xs[1] += 10) let e = E.A(s = "z") print(match e { E.A(v) => v, E.B => "x" }) }\n' > /tmp/ache-assigntype.ache
+./seed/ache emit-c /tmp/ache-assigntype.ache > /tmp/ache-assigntype.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-assigntype /tmp/ache-assigntype.c
+[ "$(/tmp/ache-assigntype)" = "b
+bc
+2.5
+0
+12
+z" ] || { echo "FAIL assignment expression type"; exit 1; }
+check_diff /tmp/ache-assigntype.ache
+emit_diff /tmp/ache-assigntype.ache
+printf 'enum E { A, B } fn main() { let mut e = E.A print(e = E.B) }\n' > /tmp/ache-assignenum.ache
+if ./seed/ache check /tmp/ache-assignenum.ache 2>/dev/null; then echo "FAIL print enum assignment accepted"; exit 1; fi
+check_diff /tmp/ache-assignenum.ache
 echo "ALL TESTS PASS"
