@@ -5,6 +5,16 @@ set -eo pipefail
 # where it is absent (stock macOS) the checks simply run unwrapped.
 TO=""
 command -v timeout > /dev/null 2>&1 && TO="timeout 30"
+# A negative test passes only on the exact expected exit code:
+# 1 is a source/module error or a runtime trap, 2 is usage/IO.
+# Anything else -- a crash (128+signal), timeout's 124, a missing
+# binary's 127 -- is a failure, not a rejection. Callers keep their
+# own redirections; they apply to the command run here.
+expect_fail() {
+    want=$1; label=$2; shift 2
+    rc=0; $TO "$@" || rc=$?
+    if [ $rc -ne "$want" ]; then echo "FAIL $label (rc=$rc, want $want)"; exit 1; fi
+}
 cc -O2 -Wall -Wextra -Werror -o seed/ache seed/ache.c
 # Sync guard: the builtin name set is written three times (seed
 # is_builtin_name, is_reserved in check.ache and emit.ache). Adding a
@@ -44,9 +54,9 @@ rc=0; /tmp/ache-seedlex /tmp/ache-lexnul.ache > /dev/null 2>&1 || rc=$?
 ./seed/ache parse examples/types.ache | diff - tests/types.ast
 ./seed/ache parse examples/match.ache | diff - tests/match.ast
 printf 'let x = "unterminated\n' > /tmp/ache-bad.ache
-if ./seed/ache lex /tmp/ache-bad.ache 2>/dev/null; then echo "FAIL bad string"; exit 1; fi
+expect_fail 1 "bad string" ./seed/ache lex /tmp/ache-bad.ache 2>/dev/null
 printf 'fn main( { }\n' > /tmp/ache-bad3.ache
-if ./seed/ache parse /tmp/ache-bad3.ache 2>/dev/null; then echo "FAIL bad syntax"; exit 1; fi
+expect_fail 1 "bad syntax" ./seed/ache parse /tmp/ache-bad3.ache 2>/dev/null
 ./seed/ache emit-c examples/fib.ache > /tmp/ache-fib.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-fib /tmp/ache-fib.c
 /tmp/ache-fib | diff - tests/fib.expected
@@ -78,7 +88,7 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-enums /tmp/ache-enums.c
 cp /tmp/ache-fib.acheb /tmp/ache-renamed.txt
 ./seed/ache info /tmp/ache-renamed.txt > /dev/null
 cp examples/fib.ache /tmp/ache-fake.acheb
-if ./seed/ache info /tmp/ache-fake.acheb 2>/dev/null; then echo "FAIL text accepted as module"; exit 1; fi
+expect_fail 1 "text accepted as module" ./seed/ache info /tmp/ache-fake.acheb 2>/dev/null
 # the meta hash is standard FNV-1a 64, so outside tools can verify it:
 # fnv1a64("fn main() { print(1) }\n") = 04b8b83fb22573fe
 printf 'fn main() { print(1) }\n' > /tmp/ache-fnv.ache
@@ -156,21 +166,21 @@ for f in examples/*.ache compiler/*.ache; do
     /tmp/ache-parse "$f" > /tmp/ache-self.ast
     diff /tmp/ache-seed.ast /tmp/ache-self.ast
 done
-if /tmp/ache-parse /tmp/ache-bad3.ache 2>/dev/null; then echo "FAIL ache parser accepted bad syntax"; exit 1; fi
+expect_fail 1 "ache parser accepted bad syntax" /tmp/ache-parse /tmp/ache-bad3.ache 2>/dev/null
 printf 'fn main() { print("a\\"b\\\\c") }\n' > /tmp/ache-esc.ache
 ./seed/ache parse /tmp/ache-esc.ache > /tmp/ache-seed.ast
 /tmp/ache-parse /tmp/ache-esc.ache > /tmp/ache-self.ast
 diff /tmp/ache-seed.ast /tmp/ache-self.ast
 # a raw newline inside a string is unterminated, in seed and Ache alike
 printf 'fn main() { print("a\nb") }\n' > /tmp/ache-rawnl.ache
-if /tmp/ache-parse /tmp/ache-rawnl.ache 2>/dev/null; then echo "FAIL ache parser accepted raw newline in string"; exit 1; fi
-if /tmp/ache-lex /tmp/ache-rawnl.ache > /dev/null 2>&1; then echo "FAIL ache lexer accepted raw newline in string"; exit 1; fi
+expect_fail 1 "ache parser accepted raw newline in string" /tmp/ache-parse /tmp/ache-rawnl.ache 2>/dev/null
+expect_fail 1 "ache lexer accepted raw newline in string" /tmp/ache-lex /tmp/ache-rawnl.ache > /dev/null 2>&1
 # only \n \t \r \\ \" are valid escapes: anything else is a lex error
 # in seed and Ache alike, never passed through to the generated C
 printf 'fn main() { print("a\\qb") }\n' > /tmp/ache-badesc.ache
-if ./seed/ache lex /tmp/ache-badesc.ache > /dev/null 2>&1; then echo "FAIL seed lexer accepted bad escape"; exit 1; fi
-if /tmp/ache-lex /tmp/ache-badesc.ache > /dev/null 2>&1; then echo "FAIL ache lexer accepted bad escape"; exit 1; fi
-if /tmp/ache-parse /tmp/ache-badesc.ache > /dev/null 2>&1; then echo "FAIL ache parser accepted bad escape"; exit 1; fi
+expect_fail 1 "seed lexer accepted bad escape" ./seed/ache lex /tmp/ache-badesc.ache > /dev/null 2>&1
+expect_fail 1 "ache lexer accepted bad escape" /tmp/ache-lex /tmp/ache-badesc.ache > /dev/null 2>&1
+expect_fail 1 "ache parser accepted bad escape" /tmp/ache-parse /tmp/ache-badesc.ache > /dev/null 2>&1
 # a UTF-8 BOM is skipped, and characters outside the operator whitelist
 # are lex errors: seed and Ache lexer agree on stdout, stderr and exit
 printf '\357\273\277fn main() { print(1) }\n' > /tmp/ache-bom.ache
@@ -258,9 +268,9 @@ for f in examples/arrays.ache examples/enums.ache examples/fib.ache \
     ./seed/ache check "$f" > /dev/null
 done
 printf 'fn main() { print(nope) }\n' > /tmp/ache-undef.ache
-if ./seed/ache check /tmp/ache-undef.ache 2>/dev/null; then echo "FAIL undefined name accepted"; exit 1; fi
+expect_fail 1 "undefined name accepted" ./seed/ache check /tmp/ache-undef.ache 2>/dev/null
 printf 'fn main() { let x = 1\n x = 2 }\n' > /tmp/ache-immut.ache
-if ./seed/ache check /tmp/ache-immut.ache 2>/dev/null; then echo "FAIL immutable assignment accepted"; exit 1; fi
+expect_fail 1 "immutable assignment accepted" ./seed/ache check /tmp/ache-immut.ache 2>/dev/null
 # checker written in Ache must match the seed check command exactly:
 # stdout, stderr and exit code, on every source file and on bad programs
 ./seed/ache emit-c compiler/check.ache > /tmp/ache-check.c
@@ -269,6 +279,10 @@ check_diff() {
     se=0; $TO ./seed/ache check "$1" > /tmp/ache-seed.out 2> /tmp/ache-seed.err || se=$?
     ee=0; $TO /tmp/ache-check "$1" > /tmp/ache-self.out 2> /tmp/ache-self.err || ee=$?
     if [ $se -ne $ee ]; then echo "FAIL check exit differs: $1"; exit 1; fi
+    # Equal is not enough: both sides crashing, hanging or missing
+    # identically must not pass. Fixtures exist, so 2 (usage/IO) is
+    # a harness error here too; only 0 (accept) and 1 (reject) pass.
+    [ $se -le 1 ] || { echo "FAIL check exit not clean: $1 (rc=$se)"; exit 1; }
     diff /tmp/ache-seed.out /tmp/ache-self.out
     diff /tmp/ache-seed.err /tmp/ache-self.err
 }
@@ -429,7 +443,7 @@ check_diff /tmp/ache-exprstmt.ache
 printf 'fn main() { 1 / 0 print(1) }\n' > /tmp/ache-exprtrap.ache
 ./seed/ache emit-c /tmp/ache-exprtrap.ache > /tmp/ache-exprtrap.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-exprtrap /tmp/ache-exprtrap.c
-if /tmp/ache-exprtrap > /tmp/ache-exprtrap.out 2> /tmp/ache-exprtrap.err; then echo "FAIL expression statement trap ran"; exit 1; fi
+expect_fail 1 "expression statement trap ran" /tmp/ache-exprtrap > /tmp/ache-exprtrap.out 2> /tmp/ache-exprtrap.err
 grep -q "division by zero" /tmp/ache-exprtrap.err || { echo "FAIL expression statement trap message"; exit 1; }
 # shadowing initializer reads the outer binding
 printf 'fn main() { let x = 10 if true { let x = x + 1 print(x) } }\n' > /tmp/ache-shadow.ache
@@ -451,15 +465,13 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-shadowcoll3 /tmp/ache-shadowcoll3.c
 [ "$(/tmp/ache-shadowcoll3)" = "12" ] || { echo "FAIL shadow collision reverse order"; exit 1; }
 # emit-c failure leaves stdout empty
 printf 'struct Node { next: Node }\nfn main() { print(1) }\n' > /tmp/ache-cyclic.ache
-if ./seed/ache emit-c /tmp/ache-cyclic.ache > /tmp/ache-cyclic.out 2>/dev/null; then
-    echo "FAIL cyclic struct accepted"; exit 1
-fi
+expect_fail 1 "cyclic struct accepted" ./seed/ache emit-c /tmp/ache-cyclic.ache > /tmp/ache-cyclic.out 2>/dev/null
 [ ! -s /tmp/ache-cyclic.out ] || { echo "FAIL emit-c wrote partial output"; exit 1; }
 # runtime traps: missing map key and out-of-range chr compile clean and trap
 printf 'fn main() { let mut m = map_new() print(map_get(m, "nope")) }\n' > /tmp/ache-mapmiss.ache
 ./seed/ache emit-c /tmp/ache-mapmiss.ache > /tmp/ache-mapmiss.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-mapmiss /tmp/ache-mapmiss.c
-if /tmp/ache-mapmiss 2>/dev/null; then echo "FAIL map_get missing key"; exit 1; fi
+expect_fail 1 "map_get missing key" /tmp/ache-mapmiss 2>/dev/null
 # chr(0) traps too: strings cannot hold NUL, so it must not silently
 # become the empty string (same rule as read_file/read_line above).
 for bad_chr in 0 256 -1; do
@@ -520,18 +532,16 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-rfproc /tmp/ache-rfproc.c
 printf 'fn main() { print(len(read_file("/tmp"))) }\n' > /tmp/ache-rfdir.ache
 ./seed/ache emit-c /tmp/ache-rfdir.ache > /tmp/ache-rfdir.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-rfdir /tmp/ache-rfdir.c
-if /tmp/ache-rfdir 2>/dev/null; then echo "FAIL read_file directory"; exit 1; fi
+expect_fail 1 "read_file directory" /tmp/ache-rfdir 2>/dev/null
 printf 'fn main() { print(1) }\n' | ./seed/ache check /dev/stdin > /dev/null || { echo "FAIL seed check pipe"; exit 1; }
-if ./seed/ache check /tmp 2>/dev/null; then echo "FAIL seed check directory"; exit 1; fi
+expect_fail 2 "seed check directory" ./seed/ache check /tmp 2>/dev/null
 # leading-zero literals are decimal, unused params compile, print is void
 printf 'fn f(a: int) -> int { return 010 } fn main() { print(f(2)) }\n' > /tmp/ache-octal.ache
 ./seed/ache emit-c /tmp/ache-octal.ache > /tmp/ache-octal.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-octal /tmp/ache-octal.c
 [ "$(/tmp/ache-octal)" = "10" ] || { echo "FAIL leading zero literal"; exit 1; }
 printf 'fn main() { let x = print(1) print(x) }\n' > /tmp/ache-printvoid.ache
-if ./seed/ache check /tmp/ache-printvoid.ache 2>/dev/null; then
-    echo "FAIL print bound as value"; exit 1
-fi
+expect_fail 1 "print bound as value" ./seed/ache check /tmp/ache-printvoid.ache 2>/dev/null
 # returning a void call is a statement; bare/void return in main exits 0
 printf 'fn f() { return print(1) } fn main() { f() return print(2) }\n' > /tmp/ache-retvoid.ache
 ./seed/ache emit-c /tmp/ache-retvoid.ache > /tmp/ache-retvoid.c
@@ -574,6 +584,10 @@ emit_diff() {
     se=0; $TO ./seed/ache emit-c "$1" > /tmp/ache-seed.c 2> /tmp/ache-seed.err || se=$?
     ee=0; $TO /tmp/ache-emit "$1" > /tmp/ache-self.c 2> /tmp/ache-self.err || ee=$?
     if [ $se -ne $ee ]; then echo "FAIL emit exit differs: $1"; exit 1; fi
+    # Equal is not enough: both sides crashing, hanging or missing
+    # identically must not pass. Fixtures exist, so 2 (usage/IO) is
+    # a harness error here too; only 0 (accept) and 1 (reject) pass.
+    [ $se -le 1 ] || { echo "FAIL emit exit not clean: $1 (rc=$se)"; exit 1; }
     diff /tmp/ache-seed.c /tmp/ache-self.c
     diff /tmp/ache-seed.err /tmp/ache-self.err
 }
@@ -633,22 +647,22 @@ emit_diff /tmp/ache-rangeorder.ache
 # push/map_set mutate through their first argument: a temporary target
 # would silently discard the mutation, so it is an error
 printf 'fn main() { push([1, 2], 3) }\n' > /tmp/ache-pushtemp.ache
-if ./seed/ache check /tmp/ache-pushtemp.ache 2>/dev/null; then echo "FAIL push to temporary accepted"; exit 1; fi
+expect_fail 1 "push to temporary accepted" ./seed/ache check /tmp/ache-pushtemp.ache 2>/dev/null
 check_diff /tmp/ache-pushtemp.ache
 emit_diff /tmp/ache-pushtemp.ache
 printf 'fn main() { push(split("a,b", ","), "c") }\n' > /tmp/ache-pushsplit.ache
-if ./seed/ache check /tmp/ache-pushsplit.ache 2>/dev/null; then echo "FAIL push to call result accepted"; exit 1; fi
+expect_fail 1 "push to call result accepted" ./seed/ache check /tmp/ache-pushsplit.ache 2>/dev/null
 check_diff /tmp/ache-pushsplit.ache
 emit_diff /tmp/ache-pushsplit.ache
 printf 'fn main() { map_set(map_new(), "k", 1) }\n' > /tmp/ache-mapsettemp.ache
-if ./seed/ache check /tmp/ache-mapsettemp.ache 2>/dev/null; then echo "FAIL map_set on temporary accepted"; exit 1; fi
+expect_fail 1 "map_set on temporary accepted" ./seed/ache check /tmp/ache-mapsettemp.ache 2>/dev/null
 check_diff /tmp/ache-mapsettemp.ache
 emit_diff /tmp/ache-mapsettemp.ache
 # ? and ?. parse (so the tokens keep their meaning reserved) but
 # Option/Result are not in yet: check rejects them with a directed
 # message instead of passing and dying in codegen
 printf 'fn f() -> int { return 1 }\nfn main() { print(f()?) }\n' > /tmp/ache-tryop.ache
-if ./seed/ache check /tmp/ache-tryop.ache 2>/dev/null; then echo "FAIL ? accepted by check"; exit 1; fi
+expect_fail 1 "? accepted by check" ./seed/ache check /tmp/ache-tryop.ache 2>/dev/null
 check_diff /tmp/ache-tryop.ache
 emit_diff /tmp/ache-tryop.ache
 printf 'struct P { x: int }\nfn main() { let p = P(1) print(p?.x) }\n' > /tmp/ache-optchain.ache
@@ -656,7 +670,7 @@ printf 'struct P { x: int }\nfn main() { let p = P(1) print(p?.x) }\n' > /tmp/ac
 /tmp/ache-parse /tmp/ache-optchain.ache > /tmp/ache-self.ast
 diff /tmp/ache-seed.ast /tmp/ache-self.ast
 grep -qF '(try ?.' /tmp/ache-seed.ast || { echo "FAIL ?. not kept on try node"; exit 1; }
-if ./seed/ache check /tmp/ache-optchain.ache 2>/dev/null; then echo "FAIL ?. accepted by check"; exit 1; fi
+expect_fail 1 "?. accepted by check" ./seed/ache check /tmp/ache-optchain.ache 2>/dev/null
 check_diff /tmp/ache-optchain.ache
 emit_diff /tmp/ache-optchain.ache
 # compound assignment evaluates its target exactly once, before the
@@ -742,7 +756,7 @@ y" ] || { echo "FAIL indexed assignment expression value"; exit 1; }
 check_diff /tmp/ache-assignidx.ache
 emit_diff /tmp/ache-assignidx.ache
 printf 'enum E { A, B } fn main() { let mut e = E.A print(e = E.B) }\n' > /tmp/ache-assignenum.ache
-if ./seed/ache check /tmp/ache-assignenum.ache 2>/dev/null; then echo "FAIL print enum assignment accepted"; exit 1; fi
+expect_fail 1 "print enum assignment accepted" ./seed/ache check /tmp/ache-assignenum.ache 2>/dev/null
 check_diff /tmp/ache-assignenum.ache
 # negative literal patterns work, and duplicate arms are caught by
 # value, not spelling: 01 is 1, 1_0 is 10, -0 is 0, 1.50 is 1.5
@@ -763,7 +777,7 @@ for dup in 'match 1 { 01 => "a", 1 => "b", _ => "c" }' \
            'match 1.5 { 1.50 => "a", 1.5 => "b", _ => "c" }' \
            'match 0 - 1 { -1 => "a", -01 => "b", _ => "c" }'; do
     printf 'fn main() { print(%s) }\n' "$dup" > /tmp/ache-duppat.ache
-    if ./seed/ache check /tmp/ache-duppat.ache 2>/dev/null; then echo "FAIL duplicate pattern accepted: $dup"; exit 1; fi
+    expect_fail 1 "duplicate pattern accepted: $dup" ./seed/ache check /tmp/ache-duppat.ache 2>/dev/null
     check_diff /tmp/ache-duppat.ache
     emit_diff /tmp/ache-duppat.ache
 done
@@ -786,10 +800,10 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-trim /tmp/ache-trim.c
 check_diff /tmp/ache-trim.ache
 emit_diff /tmp/ache-trim.ache
 printf 'fn main() { print(trim(1)) }\n' > /tmp/ache-trimty.ache
-if ./seed/ache check /tmp/ache-trimty.ache 2>/dev/null; then echo "FAIL trim(int) accepted"; exit 1; fi
+expect_fail 1 "trim(int) accepted" ./seed/ache check /tmp/ache-trimty.ache 2>/dev/null
 check_diff /tmp/ache-trimty.ache
 printf 'fn main() { print(trim("a", "b")) }\n' > /tmp/ache-trimarity.ache
-if ./seed/ache check /tmp/ache-trimarity.ache 2>/dev/null; then echo "FAIL trim arity accepted"; exit 1; fi
+expect_fail 1 "trim arity accepted" ./seed/ache check /tmp/ache-trimarity.ache 2>/dev/null
 check_diff /tmp/ache-trimarity.ache
 # deep nesting is a clean error in every recursive construct, never a
 # crash: call arguments, array literals, index, match, lambda,
@@ -894,13 +908,13 @@ rc=0; ./seed/ache > /dev/null 2>&1 || rc=$?
 # symlink, a directory; a pre-existing "<out>.tmp" file is not ours
 # to truncate either
 cp examples/fib.ache /tmp/ache-packself.ache
-if ./seed/ache pack /tmp/ache-packself.ache /tmp/ache-packself.ache 2>/dev/null; then echo "FAIL pack onto input accepted"; exit 1; fi
+expect_fail 2 "pack onto input accepted" ./seed/ache pack /tmp/ache-packself.ache /tmp/ache-packself.ache 2>/dev/null
 diff examples/fib.ache /tmp/ache-packself.ache
 printf 'keep me\n' > /tmp/ache-packtarget.txt
 ln -sf /tmp/ache-packtarget.txt /tmp/ache-packlink.acheb
-if ./seed/ache pack examples/fib.ache /tmp/ache-packlink.acheb 2>/dev/null; then echo "FAIL pack onto symlink accepted"; exit 1; fi
+expect_fail 2 "pack onto symlink accepted" ./seed/ache pack examples/fib.ache /tmp/ache-packlink.acheb 2>/dev/null
 [ "$(cat /tmp/ache-packtarget.txt)" = "keep me" ] || { echo "FAIL pack symlink target changed"; exit 1; }
-if ./seed/ache pack examples/fib.ache /tmp 2>/dev/null; then echo "FAIL pack onto directory accepted"; exit 1; fi
+expect_fail 2 "pack onto directory accepted" ./seed/ache pack examples/fib.ache /tmp 2>/dev/null
 printf 'not yours\n' > /tmp/ache-packtmp.acheb.tmp
 ./seed/ache pack examples/fib.ache /tmp/ache-packtmp.acheb > /dev/null
 [ "$(cat /tmp/ache-packtmp.acheb.tmp)" = "not yours" ] || { echo "FAIL pack clobbered .tmp file"; exit 1; }
@@ -921,10 +935,10 @@ cherry=1
 check_diff /tmp/ache-mapkeys.ache
 emit_diff /tmp/ache-mapkeys.ache
 printf 'fn main() { print(map_keys(1)) }\n' > /tmp/ache-mapkeysty.ache
-if ./seed/ache check /tmp/ache-mapkeysty.ache 2>/dev/null; then echo "FAIL map_keys(int) accepted"; exit 1; fi
+expect_fail 1 "map_keys(int) accepted" ./seed/ache check /tmp/ache-mapkeysty.ache 2>/dev/null
 check_diff /tmp/ache-mapkeysty.ache
 printf 'fn main() { let mut m = map_new() print(map_keys(m, m)) }\n' > /tmp/ache-mapkeysarity.ache
-if ./seed/ache check /tmp/ache-mapkeysarity.ache 2>/dev/null; then echo "FAIL map_keys arity accepted"; exit 1; fi
+expect_fail 1 "map_keys arity accepted" ./seed/ache check /tmp/ache-mapkeysarity.ache 2>/dev/null
 check_diff /tmp/ache-mapkeysarity.ache
 # map growth across many doublings, then updating every existing key:
 # updates must not lose entries or grow the map, and the old tables
@@ -1082,13 +1096,13 @@ for bad_int in '' 'abc' '42abc' '0x10' '1_0' '4 2' '-' '+' '9223372036854775808'
     case "$err" in "parse_int: "*) ;; *) echo "FAIL parse_int($bad_int) err=$err"; exit 1;; esac
 done
 printf 'fn main() { print(str_float(1)) }\n' > /tmp/ache-strfloatty.ache
-if ./seed/ache check /tmp/ache-strfloatty.ache 2>/dev/null; then echo "FAIL str_float(int) accepted"; exit 1; fi
+expect_fail 1 "str_float(int) accepted" ./seed/ache check /tmp/ache-strfloatty.ache 2>/dev/null
 check_diff /tmp/ache-strfloatty.ache
 printf 'fn main() { print(parse_float(1.5)) }\n' > /tmp/ache-parsefloatty.ache
-if ./seed/ache check /tmp/ache-parsefloatty.ache 2>/dev/null; then echo "FAIL parse_float(float) accepted"; exit 1; fi
+expect_fail 1 "parse_float(float) accepted" ./seed/ache check /tmp/ache-parsefloatty.ache 2>/dev/null
 check_diff /tmp/ache-parsefloatty.ache
 printf 'fn main() { print(parse_float("1", "2")) }\n' > /tmp/ache-parsefloatarity.ache
-if ./seed/ache check /tmp/ache-parsefloatarity.ache 2>/dev/null; then echo "FAIL parse_float arity accepted"; exit 1; fi
+expect_fail 1 "parse_float arity accepted" ./seed/ache check /tmp/ache-parsefloatarity.ache 2>/dev/null
 check_diff /tmp/ache-parsefloatarity.ache
 # a trapping literal operand still sequences: the left trap fires
 # before the right side runs, and a struct assignment expression
@@ -1096,7 +1110,7 @@ check_diff /tmp/ache-parsefloatarity.ache
 printf 'fn t(n: int) -> int { print(n) return n }\nfn add2(a: int, b: int) -> int { return a + b }\nfn main() { print(add2(1 / 0, t(2))) }\n' > /tmp/ache-traporder.ache
 ./seed/ache emit-c /tmp/ache-traporder.ache > /tmp/ache-traporder.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-traporder /tmp/ache-traporder.c
-if /tmp/ache-traporder > /tmp/ache-traporder.out 2> /tmp/ache-traporder.err; then echo "FAIL trap order ran"; exit 1; fi
+expect_fail 1 "trap order ran" /tmp/ache-traporder > /tmp/ache-traporder.out 2> /tmp/ache-traporder.err
 [ ! -s /tmp/ache-traporder.out ] || { echo "FAIL right side ran before left trap"; exit 1; }
 grep -q "division by zero" /tmp/ache-traporder.err || { echo "FAIL trap order message"; exit 1; }
 emit_diff /tmp/ache-traporder.ache
@@ -1119,13 +1133,13 @@ a-b-c" ] || { echo "FAIL fields builtin"; exit 1; }
 check_diff /tmp/ache-fields.ache
 emit_diff /tmp/ache-fields.ache
 printf 'fn main() { print(fields(1)) }\n' > /tmp/ache-fieldsty.ache
-if ./seed/ache check /tmp/ache-fieldsty.ache 2>/dev/null; then echo "FAIL fields(int) accepted"; exit 1; fi
+expect_fail 1 "fields(int) accepted" ./seed/ache check /tmp/ache-fieldsty.ache 2>/dev/null
 check_diff /tmp/ache-fieldsty.ache
 printf 'fn main() { print(fields("a", "b")) }\n' > /tmp/ache-fieldsarity.ache
-if ./seed/ache check /tmp/ache-fieldsarity.ache 2>/dev/null; then echo "FAIL fields arity accepted"; exit 1; fi
+expect_fail 1 "fields arity accepted" ./seed/ache check /tmp/ache-fieldsarity.ache 2>/dev/null
 check_diff /tmp/ache-fieldsarity.ache
 printf 'fn fields(s: string) -> int { return 1 }\nfn main() { print(fields("a")) }\n' > /tmp/ache-fieldsreserved.ache
-if ./seed/ache check /tmp/ache-fieldsreserved.ache 2>/dev/null; then echo "FAIL fields redefinition accepted"; exit 1; fi
+expect_fail 1 "fields redefinition accepted" ./seed/ache check /tmp/ache-fieldsreserved.ache 2>/dev/null
 check_diff /tmp/ache-fieldsreserved.ache
 # for over an array snapshots the length at entry: pushing inside the
 # body does not extend the iteration (and cannot make it endless)
@@ -1425,7 +1439,7 @@ for bad in 'fn main() { print(from_bytes([65, 0, 66])) }' 'fn main() { print(fro
     printf '%s\n' "$bad" > /tmp/ache-tobytesbad.ache
     ./seed/ache emit-c /tmp/ache-tobytesbad.ache > /tmp/ache-tobytesbad.c
     cc -O2 -Wall -Wextra -Werror -o /tmp/ache-tobytesbad /tmp/ache-tobytesbad.c
-    if /tmp/ache-tobytesbad 2>/dev/null; then echo "FAIL from_bytes trap: $bad"; exit 1; fi
+    expect_fail 1 "from_bytes trap: $bad" /tmp/ache-tobytesbad 2>/dev/null
 done
 reject "to_bytes arity" 'fn main() { print(len(to_bytes("a", "b"))) }'
 check_diff /tmp/ache-reject.ache
@@ -2355,11 +2369,11 @@ reject "hex out of range" 'fn main() { print(0x8000000000000000) }'
 # change the value; rounding to the largest finite double or to a
 # subnormal stays legal
 { printf 'fn main() { print('; head -c 400 /dev/zero | tr '\0' 9; printf '.0) }\n'; } > /tmp/ache-floatbig.ache
-if ./seed/ache check /tmp/ache-floatbig.ache 2>/dev/null; then echo "FAIL float overflow accepted"; exit 1; fi
+expect_fail 1 "float overflow accepted" ./seed/ache check /tmp/ache-floatbig.ache 2>/dev/null
 check_diff /tmp/ache-floatbig.ache
 emit_diff /tmp/ache-floatbig.ache
 { printf 'fn main() { print(0.'; head -c 400 /dev/zero | tr '\0' 0; printf '1) }\n'; } > /tmp/ache-floattiny.ache
-if ./seed/ache check /tmp/ache-floattiny.ache 2>/dev/null; then echo "FAIL float underflow accepted"; exit 1; fi
+expect_fail 1 "float underflow accepted" ./seed/ache check /tmp/ache-floattiny.ache 2>/dev/null
 check_diff /tmp/ache-floattiny.ache
 emit_diff /tmp/ache-floattiny.ache
 { printf 'fn main() { print(17976931348623157'; head -c 292 /dev/zero | tr '\0' 0; printf '.0) print(0.'; head -c 323 /dev/zero | tr '\0' 0; printf '5) }\n'; } > /tmp/ache-floatbound.ache
@@ -2592,7 +2606,7 @@ sed 's/label_define(msg)/label_define(msg)\n    label_define(msg)/' compiler/elf
 ./seed/ache emit-c /tmp/ache-elf-dup.ache > /tmp/ache-elf-dup.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf-dup /tmp/ache-elf-dup.c
 rm -f /tmp/ache-dup-out
-if /tmp/ache-elf-dup /tmp/ache-dup-out 2>/dev/null; then echo "FAIL duplicate label accepted"; exit 1; fi
+expect_fail 1 "duplicate label accepted" /tmp/ache-elf-dup /tmp/ache-dup-out 2>/dev/null
 [ ! -e /tmp/ache-dup-out ] || { echo "FAIL duplicate label wrote output"; exit 1; }
 [ "$(wc -c < /tmp/ache-hello)" -eq 20488 ] || { echo "FAIL elf size"; exit 1; }
 if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
