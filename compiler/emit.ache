@@ -2729,6 +2729,7 @@ let mut init_visited = [0]
 let mut init_nvisited = 0
 let mut init_scope = [""]
 let mut init_nscope = 0
+let mut init_frame_base = 0 // scope entries at or below this belong to callers
 
 fn init_scope_push(name: string) {
     init_nscope += 1
@@ -2740,7 +2741,7 @@ fn init_scope_push(name: string) {
 }
 
 fn init_in_scope(name: string) -> bool {
-    let mut i = 1
+    let mut i = init_frame_base + 1
     while i <= init_nscope {
         if init_scope[i] == name {
             return true
@@ -2765,7 +2766,8 @@ fn init_walk_fn(fn_idx: int) {
         init_visited[init_nvisited] = fn_idx
     }
     let saved = init_nscope
-    init_nscope = 0
+    let saved_base = init_frame_base
+    init_frame_base = saved
     let mut p = nchild[fn_idx]
     while p >= 0 {
         if nkind[p] == "param" && ntext[p] != "->" {
@@ -2781,6 +2783,7 @@ fn init_walk_fn(fn_idx: int) {
         p = nnext[p]
     }
     init_nscope = saved
+    init_frame_base = saved_base
 }
 
 fn init_walk(idx: int) {
@@ -2871,6 +2874,7 @@ fn check_global_init_reach(prog: int, init: int, gi: int) {
     init_depth = 0
     init_nvisited = 0
     init_nscope = 0
+    init_frame_base = 0
     init_walk(init)
 }
 

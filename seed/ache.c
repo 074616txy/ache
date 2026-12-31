@@ -2614,6 +2614,7 @@ static int *init_visited, init_nvisited, init_visited_cap;
 static const char **init_scope;
 static size_t *init_scope_n;
 static int init_nscope, init_scope_cap;
+static int init_frame_base; /* scope entries below this belong to callers */
 static void init_scope_push(const char *s, size_t n) {
     if (init_nscope == init_scope_cap) {
         init_scope_cap = init_scope_cap ? init_scope_cap * 2 : 64;
@@ -2626,7 +2627,7 @@ static void init_scope_push(const char *s, size_t n) {
     init_nscope++;
 }
 static int init_in_scope(const char *s, size_t n) {
-    for (int i = 0; i < init_nscope; i++)
+    for (int i = init_frame_base; i < init_nscope; i++)
         if (init_scope_n[i] == n && !strncmp(init_scope[i], s, n)) return 1;
     return 0;
 }
@@ -2641,7 +2642,8 @@ static void init_walk_fn(int fn) {
     }
     init_visited[init_nvisited++] = fn;
     int saved = init_nscope;
-    init_nscope = 0;
+    int saved_base = init_frame_base;
+    init_frame_base = saved;
     for (int p = nodes[fn].child; p >= 0; p = nodes[p].next)
         if (nodes[p].kind == N_PARAM &&
             !(nodes[p].n == 2 && !strncmp(nodes[p].s, "->", 2)))
@@ -2649,6 +2651,7 @@ static void init_walk_fn(int fn) {
     for (int p = nodes[fn].child; p >= 0; p = nodes[p].next)
         if (nodes[p].kind == N_BLOCK) init_walk(p);
     init_nscope = saved;
+    init_frame_base = saved_base;
 }
 static void init_walk(int idx) {
     if (idx < 0) return;
@@ -2734,6 +2737,7 @@ static void check_global_init_reach(int prog, int init, int gi) {
     init_depth = 0;
     init_nvisited = 0;
     init_nscope = 0;
+    init_frame_base = 0;
     init_walk(init);
 }
 static void check_program(int prog) {

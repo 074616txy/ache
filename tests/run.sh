@@ -630,6 +630,18 @@ diff /tmp/ache-stage2.c /tmp/ache-stage3.c
   echo 'fn f199() -> int { return 42 }'; echo 'let a = f0()'; echo 'fn main() { print(a) }'; } > /tmp/ache-chain.ache
 check_diff /tmp/ache-chain.ache
 emit_diff /tmp/ache-chain.ache
+# the initializer walk stacks scopes per call frame: a callee's locals
+# must not overwrite the caller's, or a parameter shadowing a later
+# global is forgotten (false error) and a callee local named like a
+# later global hides a real use-before-initialization (missed error)
+printf 'fn f() -> int { let q = 2 return q }\nfn g(later: int) -> int { let t = f() return later + t }\nlet a = g(5)\nlet later = 10\nfn main() { print(a) }\n' > /tmp/ache-initframe1.ache
+./seed/ache check /tmp/ache-initframe1.ache > /dev/null || { echo "FAIL init frame shadow"; exit 1; }
+check_diff /tmp/ache-initframe1.ache
+emit_diff /tmp/ache-initframe1.ache
+printf 'fn f() -> int { let later = 2 return later }\nfn g(p: int) -> int { let t = f() return later + t + p }\nlet a = g(1)\nlet later = 10\nfn main() { print(a) }\n' > /tmp/ache-initframe2.ache
+expect_fail 1 "init frame hides uninitialized global" ./seed/ache check /tmp/ache-initframe2.ache 2>/dev/null
+check_diff /tmp/ache-initframe2.ache
+emit_diff /tmp/ache-initframe2.ache
 # typedefs emit in dependency order, in the repeated-scan order: a
 # type whose dependency is declared after it waits a round, so B and
 # C (independent) precede A even though A is declared first. A long
