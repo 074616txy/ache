@@ -2442,6 +2442,12 @@ fn check_expr_inner(idx: int) {
                 }
                 map_set(seen, "v:" + str(tag), 1)
                 let pt = variant_payload(ntext[base], ntext[pf])
+                if nkind[pat] != "call" && pt != 4 {
+                    // a bare payload variant would silently drop
+                    // the payload; (_) says so explicitly
+                    check_die("variant takes a payload, match it with parentheses:",
+                              ntext[pf])
+                }
                 if nkind[pat] == "call" {
                     if pt == 4 {
                         check_die("variant takes no payload, match it without parentheses:",

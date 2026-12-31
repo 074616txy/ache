@@ -425,6 +425,13 @@ check_diff /tmp/ache-lambda.ache
 # a bad call target still checks its arguments first
 printf 'fn main() { print((1)(nope)) }\n' > /tmp/ache-badcallee.ache
 check_diff /tmp/ache-badcallee.ache
+# a bare payload variant pattern would silently drop the payload;
+# (_) is the explicit spelling, in seed and self-hosted checker alike
+printf 'enum E { A(int), B } fn main() { let e = E.A(7) print(match e { E.A => 1, E.B => 2 }) }\n' > /tmp/ache-barepat.ache
+check_diff /tmp/ache-barepat.ache
+reject "bare payload pattern" 'enum E { A(int), B } fn main() { let e = E.A(7) print(match e { E.A => 1, E.B => 2 }) }'
+printf 'enum E { A(int), B } fn main() { let e = E.A(7) print(match e { E.A(_) => 1, E.B => 2 }) }\n' > /tmp/ache-wildpat.ache
+check_diff /tmp/ache-wildpat.ache
 # bool match with both arms is exhaustive without a wildcard
 printf 'fn main() { print(match true { true => "yes", false => "no" }) print(match false { false => "no", true => "yes" }) }\n' > /tmp/ache-boolmatch.ache
 check_diff /tmp/ache-boolmatch.ache

@@ -2000,6 +2000,10 @@ static void check_expr(int idx) {
                     if (strset_add(&seen, vkey))
                         check_die("duplicate match arm for variant", nodes[pf].s, nodes[pf].n);
                     int pt = variant_payload(nodes[base].s, nodes[base].n, nodes[pf].s, nodes[pf].n);
+                    if (nodes[pat].kind != N_CALL && pt != TY_VOID)
+                        /* a bare payload variant would silently drop
+                           the payload; (_) says so explicitly */
+                        check_die("variant takes a payload, match it with parentheses:", nodes[pf].s, nodes[pf].n);
                     if (nodes[pat].kind == N_CALL) {
                         if (pt == TY_VOID)
                             check_die("variant takes no payload, match it without parentheses:", nodes[pf].s, nodes[pf].n);
