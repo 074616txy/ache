@@ -724,6 +724,11 @@ static int infer(int idx) {
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"now_ms",6)) return TY_INT;
                 if (nodes[f].n==12 && !strncmp(nodes[f].s,"monotonic_ms",12)) return TY_INT;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"sleep_ms",8)) return TY_VOID;
+                if ((nodes[f].n==3 && (!strncmp(nodes[f].s,"abs",3) ||
+                                       !strncmp(nodes[f].s,"min",3) ||
+                                       !strncmp(nodes[f].s,"max",3))) &&
+                    nodes[f].next >= 0)
+                    return infer(nodes[f].next);
                 if (is_struct(nodes[f].s, nodes[f].n)) return TY_STRUCT;
                 { int fi = sym_index_find(&fn_idx, fn_syms, nfn_syms, 0, 0,
                                           nodes[f].s, nodes[f].n);
@@ -1006,6 +1011,15 @@ static void gen_expr(int idx) {
                 printf("ache_arr_push(");
                 if (seq) printf("_a0, (int64_t)(uintptr_t)(_a1))");
                 else { gen_expr(a); printf(", (int64_t)(uintptr_t)("); gen_expr(b); printf("))"); }
+                if (seq) printf("; })");
+            } else if (nodes[f].kind == N_IDENT && nodes[f].n==3 &&
+                       (!strncmp(nodes[f].s,"abs",3) || !strncmp(nodes[f].s,"min",3) ||
+                        !strncmp(nodes[f].s,"max",3))) {
+                int seq = gen_arg_temps(nodes[f].next);
+                printf("ache_%.*s_%s(", (int)nodes[f].n, nodes[f].s,
+                       infer(nodes[f].next) == TY_FLOAT ? "float" : "int");
+                gen_arg_refs(nodes[f].next, seq);
+                printf(")");
                 if (seq) printf("; })");
             } else if (nodes[f].kind == N_IDENT &&
                        ((nodes[f].n==9 && !strncmp(nodes[f].s,"read_file",9)) ||
@@ -1928,6 +1942,20 @@ static void check_expr(int idx) {
                 int t = infer(a0);
                 if (t!=TY_ARR && t!=TY_UNKNOWN)
                     check_die("sort needs an int array:", name, n);
+            } else if (n==3 && !strncmp(name,"abs",3)) {
+                if (nargs != 1) check_die("wrong argument count for", name, n);
+                int t = infer(nodes[f].next);
+                if (t!=TY_INT && t!=TY_FLOAT && t!=TY_UNKNOWN)
+                    check_die("abs needs a number:", name, n);
+            } else if (n==3 && (!strncmp(name,"min",3) || !strncmp(name,"max",3))) {
+                if (nargs != 2) check_die("wrong argument count for", name, n);
+                int a0 = nodes[f].next;
+                int ta = infer(a0), tb = infer(nodes[a0].next);
+                if ((ta!=TY_INT && ta!=TY_FLOAT && ta!=TY_UNKNOWN) ||
+                    (tb!=TY_INT && tb!=TY_FLOAT && tb!=TY_UNKNOWN))
+                    check_die("needs number operands:", name, n);
+                if (ta!=TY_UNKNOWN && tb!=TY_UNKNOWN && ta!=tb)
+                    check_die("needs matching number types:", name, n);
             } else if (is_builtin_name(name, n)) {
                 static const struct { const char *name; int nargs; int tys[3]; } builtins[] = {
                     {"read_file",1,{TY_STR,0,0}}, {"write_file",2,{TY_STR,TY_STR,0}},
@@ -2135,7 +2163,8 @@ static int is_builtin_name(const char *s, size_t n) {
         "map_set","map_len","join","split","chr","str","parse_int",
         "starts_with","contains","ends_with","replace","trim","map_keys","parse_float","str_float","fields",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
-        "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",0
+        "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
+        "abs","min","max",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -2862,6 +2891,25 @@ static void gen_program(int prog) {
            "  while (nanosleep(&req, &req) != 0) {\n"
            "    if (errno != EINTR) { fprintf(stderr, \"sleep_ms: sleep failed\\n\"); exit(1); }\n"
            "  }\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_abs_int(int64_t x) {\n"
+           "  if (x == INT64_MIN) { fprintf(stderr, \"abs: overflow\\n\"); exit(1); }\n"
+           "  return x < 0 ? -x : x;\n"
+           "}\n"
+           "static __attribute__((unused)) double ache_abs_float(double x) {\n"
+           "  return x < 0 || (x == 0 && 1 / x < 0) ? -x : x;\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_min_int(int64_t a, int64_t b) { return a < b ? a : b; }\n"
+           "static __attribute__((unused)) int64_t ache_max_int(int64_t a, int64_t b) { return a > b ? a : b; }\n"
+           "static __attribute__((unused)) double ache_min_float(double a, double b) {\n"
+           "  if (a != a) return a;\n"
+           "  if (b != b) return b;\n"
+           "  return a < b ? a : b;\n"
+           "}\n"
+           "static __attribute__((unused)) double ache_max_float(double a, double b) {\n"
+           "  if (a != a) return a;\n"
+           "  if (b != b) return b;\n"
+           "  return a > b ? a : b;\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {\n"
            "  size_t la=strlen(a), lb=strlen(b);\n"

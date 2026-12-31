@@ -1046,6 +1046,40 @@ reject "sleep_ms is void" 'fn main() { print(sleep_ms(0)) }'
 check_diff /tmp/ache-reject.ache
 reject "monotonic_ms redefinition" 'fn monotonic_ms() -> int { return 0 } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# abs/min/max are polymorphic over int and float: the result type is
+# the argument type, float NaN propagates, abs(INT64_MIN) traps
+# instead of wrapping, and abs(-0.0) is +0.0.
+printf 'fn main() { print(abs(-7)) print(abs(7)) print(abs(-2.5)) print(abs(-0.0)) print(min(3, 9)) print(max(3, 9)) print(min(2.5, 1.5)) print(max(2.5, 1.5)) let nan = 0.0 / 0.0 print(min(nan, 1.0) != min(nan, 1.0)) print(max(1.0, nan) != max(1.0, nan)) print(abs(nan) != abs(nan)) }\n' > /tmp/ache-absminmax.ache
+./seed/ache emit-c /tmp/ache-absminmax.ache > /tmp/ache-absminmax.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-absminmax /tmp/ache-absminmax.c
+[ "$(/tmp/ache-absminmax)" = "7
+7
+2.5
+0
+3
+9
+1.5
+2.5
+1
+1
+1" ] || { echo "FAIL abs/min/max"; /tmp/ache-absminmax; exit 1; }
+check_diff /tmp/ache-absminmax.ache
+emit_diff /tmp/ache-absminmax.ache
+printf 'fn main() { print(abs(-9223372036854775807 - 1)) }\n' > /tmp/ache-absmin.ache
+./seed/ache emit-c /tmp/ache-absmin.ache > /tmp/ache-absmin.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-absmin /tmp/ache-absmin.c
+rc=0; /tmp/ache-absmin > /dev/null 2>&1 || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL abs INT64_MIN rc=$rc"; exit 1; }
+reject "abs string" 'fn main() { print(abs("x")) }'
+check_diff /tmp/ache-reject.ache
+reject "abs arity" 'fn main() { print(abs(1, 2)) }'
+check_diff /tmp/ache-reject.ache
+reject "min mixed types" 'fn main() { print(min(1, 2.0)) }'
+check_diff /tmp/ache-reject.ache
+reject "max string" 'fn main() { print(max("a", "b")) }'
+check_diff /tmp/ache-reject.ache
+reject "abs redefinition" 'fn abs(x: int) -> int { return x } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # top-level symbol lookup is hash-indexed, not a scan per reference:
 # 4000 functions called in reverse definition order (the worst case
 # for a linear scan) check and emit well inside the timeout, and a

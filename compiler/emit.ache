@@ -1120,6 +1120,10 @@ fn infer(idx: int) -> int {
     if kind == "call" {
         let f = nchild[idx]
         if nkind[f] == "ident" {
+            if (ntext[f] == "abs" || ntext[f] == "min" ||
+                ntext[f] == "max") && nnext[f] >= 0 {
+                return infer(nnext[f])
+            }
             let r = builtin_ret(ntext[f])
             if r >= 0 {
                 return r
@@ -1298,7 +1302,7 @@ fn is_reserved(name: string) -> bool {
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
-                 "sleep_ms"]
+                 "sleep_ms", "abs", "min", "max"]
     for n in names {
         if n == name {
             return true
@@ -1681,6 +1685,28 @@ fn check_call(idx: int) {
         let t = infer(a0)
         if t != 6 && t != 5 {
             check_die("sort needs an int array:", name)
+        }
+    } else if name == "abs" {
+        if nargs != 1 {
+            check_die("wrong argument count for", name)
+        }
+        let t = infer(nnext[f])
+        if t != 0 && t != 1 && t != 5 {
+            check_die("abs needs a number:", name)
+        }
+    } else if name == "min" || name == "max" {
+        if nargs != 2 {
+            check_die("wrong argument count for", name)
+        }
+        let a0 = nnext[f]
+        let ta = infer(a0)
+        let tb = infer(nnext[a0])
+        if (ta != 0 && ta != 1 && ta != 5) ||
+           (tb != 0 && tb != 1 && tb != 5) {
+            check_die("needs number operands:", name)
+        }
+        if ta != 5 && tb != 5 && ta != tb {
+            check_die("needs matching number types:", name)
         }
     } else if is_reserved(name) {
         let want_n = builtin_arity(name)
@@ -3433,6 +3459,21 @@ fn gen_call(idx: int) {
         }
         return
     }
+    if nkind[f] == "ident" && (ntext[f] == "abs" || ntext[f] == "min" ||
+                                ntext[f] == "max") {
+        let seq = gen_arg_temps(nnext[f])
+        let mut suffix = "int"
+        if infer(nnext[f]) == 1 {
+            suffix = "float"
+        }
+        w("ache_" + ntext[f] + "_" + suffix + "(")
+        gen_arg_refs(nnext[f], seq)
+        w(")")
+        if seq {
+            w("; })")
+        }
+        return
+    }
     if nkind[f] == "ident" && is_passthrough_builtin(ntext[f]) {
         let seq = gen_arg_temps(nnext[f])
         w("ache_" + ntext[f] + "(")
@@ -4381,6 +4422,25 @@ fn emit_prelude() {
     w("  while (nanosleep(&req, &req) != 0) {\n")
     w("    if (errno != EINTR) { fprintf(stderr, \"sleep_ms: sleep failed\\n\"); exit(1); }\n")
     w("  }\n")
+    w("}\n")
+    w("static __attribute__((unused)) int64_t ache_abs_int(int64_t x) {\n")
+    w("  if (x == INT64_MIN) { fprintf(stderr, \"abs: overflow\\n\"); exit(1); }\n")
+    w("  return x < 0 ? -x : x;\n")
+    w("}\n")
+    w("static __attribute__((unused)) double ache_abs_float(double x) {\n")
+    w("  return x < 0 || (x == 0 && 1 / x < 0) ? -x : x;\n")
+    w("}\n")
+    w("static __attribute__((unused)) int64_t ache_min_int(int64_t a, int64_t b) { return a < b ? a : b; }\n")
+    w("static __attribute__((unused)) int64_t ache_max_int(int64_t a, int64_t b) { return a > b ? a : b; }\n")
+    w("static __attribute__((unused)) double ache_min_float(double a, double b) {\n")
+    w("  if (a != a) return a;\n")
+    w("  if (b != b) return b;\n")
+    w("  return a < b ? a : b;\n")
+    w("}\n")
+    w("static __attribute__((unused)) double ache_max_float(double a, double b) {\n")
+    w("  if (a != a) return a;\n")
+    w("  if (b != b) return b;\n")
+    w("  return a > b ? a : b;\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {\n")
     w("  size_t la=strlen(a), lb=strlen(b);\n")
