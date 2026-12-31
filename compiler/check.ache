@@ -993,7 +993,7 @@ fn builtin_ret(name: string) -> int {
        name == "starts_with" || name == "ends_with" || name == "env_has" ||
        name == "append_file" || name == "write_bytes" ||
        name == "make_executable" || name == "file_exists" ||
-       name == "is_dir" {
+       name == "is_dir" || name == "mkdir" || name == "remove_file" {
         return 2
     }
     if name == "print" || name == "eprint" || name == "exit" ||
@@ -1311,7 +1311,7 @@ fn is_reserved(name: string) -> bool {
                  "sleep_ms", "abs", "min", "max", "sort_strings",
                  "reverse", "list_dir", "path_join", "path_dir",
                  "path_base", "path_ext", "path_stem", "to_bytes",
-                 "from_bytes", "file_exists", "is_dir"]
+                 "from_bytes", "file_exists", "is_dir", "mkdir", "remove_file"]
     for n in names {
         if n == name {
             return true
@@ -1535,7 +1535,8 @@ fn builtin_arity(name: string) -> int {
        name == "list_dir" || name == "path_dir" || name == "path_base" ||
        name == "path_ext" || name == "path_stem" ||
        name == "to_bytes" || name == "from_bytes" ||
-       name == "file_exists" || name == "is_dir" {
+       name == "file_exists" || name == "is_dir" || name == "mkdir" ||
+       name == "remove_file" {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
@@ -1565,7 +1566,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "env_has" || name == "make_executable" || name == "list_dir" ||
        name == "path_dir" || name == "path_base" || name == "path_ext" ||
        name == "path_stem" || name == "to_bytes" ||
-       name == "file_exists" || name == "is_dir" {
+       name == "file_exists" || name == "is_dir" || name == "mkdir" ||
+       name == "remove_file" {
         return 3
     }
     if name == "from_bytes" {

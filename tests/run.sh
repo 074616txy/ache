@@ -1216,6 +1216,35 @@ reject "is_dir type" 'fn main() { print(is_dir(1)) }'
 check_diff /tmp/ache-reject.ache
 reject "file_exists redefinition" 'fn file_exists(p: string) -> bool { return true } fn main() { print(1) }'
 check_diff /tmp/ache-reject.ache
+# mkdir/remove_file: single level, false (never a trap) when the
+# directory exists, the parent is missing, the path is missing, or
+# remove_file is aimed at a directory; a symlink is unlinked itself,
+# its target stays.
+rm -rf /tmp/ache-fsops /tmp/ache-fsops-link
+printf 'keep' > /tmp/ache-fsops-target.txt
+ln -s /tmp/ache-fsops-target.txt /tmp/ache-fsops-link
+printf 'fn main() { print(mkdir("/tmp/ache-fsops")) print(mkdir("/tmp/ache-fsops")) print(mkdir("/tmp/ache-fsops/a/b")) print(is_dir("/tmp/ache-fsops")) print(write_file("/tmp/ache-fsops/f.txt", "x")) print(remove_file("/tmp/ache-fsops")) print(remove_file("/tmp/ache-fsops/f.txt")) print(remove_file("/tmp/ache-fsops/f.txt")) print(remove_file("/tmp/ache-fsops-link")) print(read_file("/tmp/ache-fsops-target.txt")) print(mkdir("")) print(remove_file("")) }\n' > /tmp/ache-fsops.ache
+./seed/ache emit-c /tmp/ache-fsops.ache > /tmp/ache-fsops.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-fsops-bin /tmp/ache-fsops.c
+[ "$(/tmp/ache-fsops-bin)" = "1
+0
+0
+1
+1
+0
+1
+0
+1
+keep
+0
+0" ] || { echo "FAIL mkdir/remove_file"; exit 1; }
+[ -d /tmp/ache-fsops ] && [ ! -e /tmp/ache-fsops-link ] || { echo "FAIL mkdir/remove_file state"; exit 1; }
+check_diff /tmp/ache-fsops.ache
+emit_diff /tmp/ache-fsops.ache
+reject "mkdir type" 'fn main() { print(mkdir(1)) }'
+check_diff /tmp/ache-reject.ache
+reject "remove_file redefinition" 'fn remove_file(p: string) -> bool { return true } fn main() { print(1) }'
+check_diff /tmp/ache-reject.ache
 # now_ms is wall-clock epoch ms; monotonic_ms never goes backwards;
 # sleep_ms waits at least roughly the requested time (lower bound
 # only, scheduling may overshoot) and traps on a negative duration.
