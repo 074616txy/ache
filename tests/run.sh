@@ -2779,19 +2779,35 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-wfull3 /tmp/ache-wfull3.c
 printf 'fn main() { print("x") exit(3) }\n' > /tmp/ache-wfull4.ache
 ./seed/ache emit-c /tmp/ache-wfull4.ache > /tmp/ache-wfull4.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-wfull4 /tmp/ache-wfull4.c
+# a valued return from main, and any exit code the OS reports
+# as 0 (256), take the same delivery check as exit(0)
+printf 'fn main() -> int { print("x") return 0 }\n' > /tmp/ache-wfull5.ache
+./seed/ache emit-c /tmp/ache-wfull5.ache > /tmp/ache-wfull5.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-wfull5 /tmp/ache-wfull5.c
+emit_diff /tmp/ache-wfull5.ache
+printf 'fn main() { print("x") exit(256) }\n' > /tmp/ache-wfull6.ache
+./seed/ache emit-c /tmp/ache-wfull6.ache > /tmp/ache-wfull6.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-wfull6 /tmp/ache-wfull6.c
+emit_diff /tmp/ache-wfull6.ache
+printf 'fn main() -> int { print("x") return 256 }\n' > /tmp/ache-wfull7.ache
+./seed/ache emit-c /tmp/ache-wfull7.ache > /tmp/ache-wfull7.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-wfull7 /tmp/ache-wfull7.c
+emit_diff /tmp/ache-wfull7.ache
 if [ -w /dev/full ]; then
     rc=0; /tmp/ache-wfull > /dev/full 2> /tmp/ache-full.err || rc=$?
     [ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-full.err || { echo "FAIL generated stdout /dev/full rc=$rc"; exit 1; }
     rc=0; /tmp/ache-wfull 2> /dev/full > /dev/null || rc=$?
     [ $rc -eq 2 ] || { echo "FAIL generated stderr /dev/full rc=$rc"; exit 1; }
-    for prog in /tmp/ache-wfull2 /tmp/ache-wfull3; do
+    for prog in /tmp/ache-wfull2 /tmp/ache-wfull3 /tmp/ache-wfull5 /tmp/ache-wfull6 /tmp/ache-wfull7; do
         rc=0; $prog > /dev/full 2>/dev/null || rc=$?
         [ $rc -eq 2 ] || { echo "FAIL $prog /dev/full rc=$rc"; exit 1; }
     done
     rc=0; /tmp/ache-wfull4 > /dev/full 2>/dev/null || rc=$?
     [ $rc -eq 3 ] || { echo "FAIL exit(3) not kept rc=$rc"; exit 1; }
 fi
-/tmp/ache-wfull > /dev/null 2>/dev/null || { echo "FAIL generated program normal exit"; exit 1; }
+for prog in /tmp/ache-wfull /tmp/ache-wfull5 /tmp/ache-wfull6 /tmp/ache-wfull7; do
+    $prog > /dev/null 2>/dev/null || { echo "FAIL $prog normal exit"; exit 1; }
+done
 # a closed pipe is the same IO error, not a SIGPIPE death (141)
 # with no diagnostic: seed CLI, generated program and the
 # standalone seed lexer all ignore SIGPIPE and report exit 2.

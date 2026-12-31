@@ -1541,6 +1541,12 @@ static void gen_stmt(int idx) {
                 printf("; return%s;\n", gen_in_main ? " ache_finish()" : "");
             } else if (nd->child < 0) {
                 printf("return%s;\n", gen_in_main ? " ache_finish()" : "");
+            } else if (gen_in_main) {
+                /* A valued return from main is an exit code like
+                   any other: 0 (or 256, which the OS also reports
+                   as 0) must not skip the output-delivery check. */
+                printf("return ache_finish_code(");
+                gen_expr(nd->child); printf(");\n");
             } else {
                 printf("return "); gen_expr(nd->child); printf(";\n");
             }
@@ -3237,9 +3243,17 @@ static void gen_program(int prog) {
            "  if (fflush(stderr) != 0 || ferror(stderr)) rc = 2;\n"
            "  return rc;\n"
            "}\n"
+           "/* An exit code whose low byte is 0 is reported to the\n"
+           "   parent as success, however it was spelled (0, 256,\n"
+           "   4294967296): it goes through ache_finish so a failed\n"
+           "   flush turns it into 2. A nonzero code is kept as-is. */\n"
+           "static __attribute__((unused)) int ache_finish_code(int64_t code) {\n"
+           "  int c = (int)code;\n"
+           "  if ((c & 0xFF) == 0) { int f = ache_finish(); if (f) return f; }\n"
+           "  return c;\n"
+           "}\n"
            "static __attribute__((unused)) void ache_exit(int64_t code) {\n"
-           "  if (code == 0) code = ache_finish();\n"
-           "  exit((int)code);\n"
+           "  exit(ache_finish_code(code));\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_div(int64_t a, int64_t b) {\n"
            "  if (!b) { fprintf(stderr, \"division by zero\\n\"); exit(1); }\n"
