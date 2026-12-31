@@ -712,4 +712,21 @@ check_diff /tmp/ache-fieldsarity.ache
 printf 'fn fields(s: string) -> int { return 1 }\nfn main() { print(fields("a")) }\n' > /tmp/ache-fieldsreserved.ache
 if ./seed/ache check /tmp/ache-fieldsreserved.ache 2>/dev/null; then echo "FAIL fields redefinition accepted"; exit 1; fi
 check_diff /tmp/ache-fieldsreserved.ache
+# for over an array snapshots the length at entry: pushing inside the
+# body does not extend the iteration (and cannot make it endless)
+printf 'fn main() { let mut xs = [1, 2, 3] let mut n = 0 for x in xs { n += 1 push(xs, 9) } print(n) print(len(xs)) let mut ws = ["a", "b"] let mut m = 0 for w in ws { m += 1 push(ws, "z") } print(m) print(len(ws)) for x in xs { print(x) } }\n' > /tmp/ache-forsnap.ache
+./seed/ache emit-c /tmp/ache-forsnap.ache > /tmp/ache-forsnap.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-forsnap /tmp/ache-forsnap.c
+[ "$(/tmp/ache-forsnap)" = "3
+6
+2
+4
+1
+2
+3
+9
+9
+9" ] || { echo "FAIL for length snapshot"; exit 1; }
+check_diff /tmp/ache-forsnap.ache
+emit_diff /tmp/ache-forsnap.ache
 echo "ALL TESTS PASS"

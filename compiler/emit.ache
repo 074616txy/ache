@@ -3369,11 +3369,11 @@ fn gen_for(idx: int) {
         gen_expr(range)
         sym_add(ntext[idx], elem, "", 0)
         sym_id[nsyms] = id
-        w(";\n")
+        w("; int64_t _n = _a->len;\n")
         if elem == 3 {
-            w("for (int64_t _i = 0; _i < _a->len; _i++) { const char* ")
+            w("for (int64_t _i = 0; _i < _n; _i++) { const char* ")
         } else {
-            w("for (int64_t _i = 0; _i < _a->len; _i++) { int64_t ")
+            w("for (int64_t _i = 0; _i < _n; _i++) { int64_t ")
         }
         w_sym_name(ntext[idx], id)
         if elem == 3 {

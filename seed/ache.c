@@ -1133,11 +1133,11 @@ static void gen_stmt(int idx) {
                 gen_expr(range);
                 sym_add(&syms, &nsyms, &syms_cap, nd->s, nd->n, elem);
                 syms[nsyms-1].id = id;
-                printf(";\n");
+                printf("; int64_t _n = _a->len;\n");
                 if (elem == TY_STR)
-                    printf("for (int64_t _i = 0; _i < _a->len; _i++) { const char* ");
+                    printf("for (int64_t _i = 0; _i < _n; _i++) { const char* ");
                 else
-                    printf("for (int64_t _i = 0; _i < _a->len; _i++) { int64_t ");
+                    printf("for (int64_t _i = 0; _i < _n; _i++) { int64_t ");
                 print_sym_name(nd->s, nd->n, id);
                 if (elem == TY_STR)
                     printf(" = (const char*)(uintptr_t)_a->data[_i]; (void)");
