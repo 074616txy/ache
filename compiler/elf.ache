@@ -44,6 +44,7 @@ let mut label_error = false
 let mut rx_len = 0
 let mut data_page = 0
 let mut data_len = 0
+let mut bss_len = 0
 
 // Register numbers (x86 encoding order).
 let rax = 0
@@ -848,6 +849,7 @@ fn build_code() {
     let print_fn = label_new()
     let quad = label_new()
     let global_slot = label_new()
+    let bss_slot = label_new()
     let sum7_fn = label_new()
     let div_fn = label_new()
     let mod_fn = label_new()
@@ -1071,6 +1073,14 @@ fn build_code() {
     emit_mov_imm32(rax, 4242)
     emit_mov_store_rip(rax, global_slot)
     emit_mov_load_rip(rdi, global_slot)
+    emit_call(print_fn)
+    // BSS slot: no bytes in the file (memsz past filesz), so it
+    // starts zero; store 777 and print it back
+    emit_mov_load_rip(rdi, bss_slot)
+    emit_call(print_fn)
+    emit_mov_imm32(rax, 777)
+    emit_mov_store_rip(rax, bss_slot)
+    emit_mov_load_rip(rdi, bss_slot)
     emit_call(print_fn)
     // byte stores through extended and stack pointers: 'D' via
     // r12 (immediate), 'E' via r13 (register), 'F' via rsp.
@@ -1305,6 +1315,12 @@ fn build_code() {
     label_define(global_slot)
     emit_u64(1111)
     data_len = len(code) - (data_page - 232)
+    // BSS follows the file-backed data: the label sits at the
+    // end of the code array but no bytes are emitted for it;
+    // the writer extends memsz past filesz and the kernel
+    // zero-fills the gap
+    label_define(bss_slot)
+    bss_len = 8
 }
 
 // ---- ELF writer ----
@@ -1345,14 +1361,15 @@ fn build() {
     push_u64(header_size + rx_len)
     push_u64(0x1000)
     // PT_LOAD, read+write: the writable data page, mapped at
-    // base + its file offset like the code segment
+    // base + its file offset like the code segment; memsz
+    // runs bss_len past filesz for zero-initialized globals
     push_u32(1)
     push_u32(6)
     push_u64(data_page)
     push_u64(base + data_page)
     push_u64(base + data_page)
     push_u64(data_len)
-    push_u64(data_len)
+    push_u64(data_len + bss_len)
     push_u64(0x1000)
     // PT_GNU_STACK, read+write, no execute
     push_u32(0x6474E551)

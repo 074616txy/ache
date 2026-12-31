@@ -2064,7 +2064,8 @@ check_diff /tmp/ache-longarm.ache
 # call through the frame/calling-convention layer: six register
 # arguments spilled to slots, one stack argument past a pad
 # slot, callee-saved rbx/r12 sentinels restored, and checked
-# div/mod/shift through the trap runtime);
+# div/mod/shift through the trap runtime, and a BSS slot
+# that starts zero with no file bytes);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2120,6 +2121,8 @@ if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
 30
 1111
 4242
+0
+777
 68
 69
 70
