@@ -342,4 +342,14 @@ diff /tmp/ache-stage2.c /tmp/ache-stage3.c
 { i=0; while [ $i -lt 199 ]; do echo "fn f$i() -> int { return f$((i+1))() }"; i=$((i+1)); done
   echo 'fn f199() -> int { return 42 }'; echo 'let a = f0()'; echo 'fn main() { print(a) }'; } > /tmp/ache-chain.ache
 check_diff /tmp/ache-chain.ache
+# range bounds evaluate left to right: the lower bound is read before
+# the upper bound's side effects run
+printf 'let mut x = 0\nfn hi() -> int { x = 5 return 3 }\nfn main() { for i in x..hi() { print(i) } print(x) }\n' > /tmp/ache-rangeorder.ache
+./seed/ache emit-c /tmp/ache-rangeorder.ache > /tmp/ache-rangeorder.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-rangeorder /tmp/ache-rangeorder.c
+[ "$(/tmp/ache-rangeorder)" = "0
+1
+2
+5" ] || { echo "FAIL range bound order"; exit 1; }
+emit_diff /tmp/ache-rangeorder.ache
 echo "ALL TESTS PASS"

@@ -3063,12 +3063,13 @@ fn gen_for(idx: int) {
     }
     let saved = nsyms
     let id = shadow_id(ntext[idx])
-    w("{ int64_t _end = ")
+    w("{ int64_t _lo = ")
+    gen_expr(nchild[range])
+    w("; int64_t _end = ")
     gen_expr(nnext[nchild[range]])
     w(";\nfor (int64_t ")
     w_sym_name(ntext[idx], id)
-    w(" = ")
-    gen_expr(nchild[range])
+    w(" = _lo")
     sym_add(ntext[idx], 0, "", 0)
     sym_id[nsyms] = id
     w("; ")

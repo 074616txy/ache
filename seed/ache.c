@@ -958,12 +958,13 @@ static void gen_stmt(int idx) {
                 cg_die("for over non-range", idx);
             int saved = nsyms;
             int id = shadow_id(nd->s, nd->n);
-            printf("{ int64_t _end = ");
+            printf("{ int64_t _lo = ");
+            gen_expr(nodes[range].child);
+            printf("; int64_t _end = ");
             gen_expr(nodes[nodes[range].child].next);
             printf(";\nfor (int64_t ");
             print_sym_name(nd->s, nd->n, id);
-            printf(" = ");
-            gen_expr(nodes[range].child);
+            printf(" = _lo");
             sym_add(&syms, &nsyms, &syms_cap, nd->s, nd->n, TY_INT);
             syms[nsyms-1].id = id;
             printf("; "); print_sym_name(nd->s, nd->n, id);
