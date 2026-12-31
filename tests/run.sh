@@ -117,6 +117,14 @@ for cmd in info dump; do
     rc=0; ./seed/ache $cmd /tmp/ache-badcount.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
     [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "node count mismatch" /tmp/ache-corrupt.err || { echo "FAIL node count $cmd rc=$rc"; exit 1; }
 done
+# varints must be canonical (shortest form): a section count of 3
+# spelled 0x83 0x00 is corrupt for info and dump alike
+# rebuild with the extra byte inserted after the header
+{ head -c 10 /tmp/ache-fib.acheb; printf '\203\000'; tail -c +12 /tmp/ache-fib.acheb; } > /tmp/ache-padvarint.acheb
+for cmd in info dump; do
+    rc=0; ./seed/ache $cmd /tmp/ache-padvarint.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && [ -s /tmp/ache-corrupt.err ] || { echo "FAIL padvarint $cmd rc=$rc"; exit 1; }
+done
 # many shallow unary ops must not trip the nesting limit
 { echo 'fn main() {'; i=0; while [ $i -lt 300 ]; do echo '    print(-1)'; i=$((i+1)); done; echo '}'; } > /tmp/ache-unary.ache
 ./seed/ache parse /tmp/ache-unary.ache > /dev/null
