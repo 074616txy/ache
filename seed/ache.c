@@ -2491,7 +2491,7 @@ static void gen_program(int prog) {
            "  return a >> b;\n"
            "}\n"
            "typedef struct { const char** keys; int64_t* vals; int64_t len, cap; } AcheMap;\n"
-           "static uint64_t ache_hash(const char* s) { uint64_t h = 14695981039346656037ULL; while (*s) { h ^= (unsigned char)*s++; h *= 1099511628211ULL; } return h; }\n"
+           "static uint64_t ache_hash(const char* s) { uint64_t h = 14695981039346656037ULL; while (*s) { h ^= (unsigned char)*s++; h *= 1099511628211ULL; } h ^= h >> 33; h *= 0xff51afd7ed558ccdULL; h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ULL; h ^= h >> 33; return h; }\n"
            "static __attribute__((unused)) AcheMap* ache_map_new(void) {\n"
            "  AcheMap* m = malloc(sizeof(AcheMap)); m->cap = 16; m->len = 0;\n"
            "  m->keys = calloc(m->cap, sizeof(char*)); m->vals = calloc(m->cap, sizeof(int64_t));\n"
