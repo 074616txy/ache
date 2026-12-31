@@ -318,6 +318,16 @@ done
 printf 'struct P { x: int }\nenum E { A, B(int) }\nfn f(a: int, b: int) -> int { return b }\nfn main() { print(f(1, 2)) }\n' > /tmp/ache-shapes.ache
 ./seed/ache pack /tmp/ache-shapes.ache /tmp/ache-shapes.acheb > /dev/null
 ./seed/ache info /tmp/ache-shapes.acheb > /dev/null
+# "?." only ever sits inside a field node (a?.b): a bare try
+# "?." as a let initializer is not pack output, while the
+# field-wrapped form loads
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\010\140\354\136\151\001\030\002\335\237\203\003\011\267\320\144\341\003\001\170\002\077\056\001\141\000\000\001\001\000\001\005\000\001\001\001\001\020\000\001\001\002\001\022\000\001\001\003\000\000\000\000\000\000\000\000\000\004' > /tmp/ache-trydotbare.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\012\175\103\021\242\001\036\224\064\045\140\003\011\041\340\143\226\004\001\170\001\142\002\077\056\001\141\000\000\001\001\000\001\005\000\001\001\001\001\014\000\001\001\002\001\020\000\001\001\003\001\022\000\001\001\004\000\000\000\000\000\000\000\000\000\005' > /tmp/ache-trydotfield.acheb
+for cmd in info dump; do
+    rc=0; ./seed/ache $cmd /tmp/ache-trydotbare.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "bad node shape (let)" /tmp/ache-corrupt.err || { echo "FAIL trydotbare $cmd rc=$rc"; exit 1; }
+done
+./seed/ache info /tmp/ache-trydotfield.acheb > /dev/null
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header
