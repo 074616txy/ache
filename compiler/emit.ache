@@ -277,6 +277,11 @@ fn parse_primary() -> int {
         return e
     }
     if is_op("[") {
+        parse_depth += 1
+        if parse_depth > 256 {
+            eprint("error: nesting too deep")
+            exit(1)
+        }
         tp += 1
         let arr = new_node("array", "")
         if !is_op("]") {
@@ -287,9 +292,15 @@ fn parse_primary() -> int {
             }
         }
         expect_op("]")
+        parse_depth -= 1
         return arr
     }
     if is_kw("match") {
+        parse_depth += 1
+        if parse_depth > 256 {
+            eprint("error: nesting too deep")
+            exit(1)
+        }
         tp += 1
         let node = new_node("match", "")
         add_child(node, parse_expr())
@@ -305,9 +316,15 @@ fn parse_primary() -> int {
             }
         }
         tp += 1
+        parse_depth -= 1
         return node
     }
     if is_op("|") {
+        parse_depth += 1
+        if parse_depth > 256 {
+            eprint("error: nesting too deep")
+            exit(1)
+        }
         tp += 1
         let lam = new_node("lambda", "")
         if !is_op("|") {
@@ -319,6 +336,7 @@ fn parse_primary() -> int {
         }
         expect_op("|")
         add_child(lam, parse_expr())
+        parse_depth -= 1
         return lam
     }
     die("expression")
@@ -330,6 +348,11 @@ fn parse_postfix() -> int {
     let mut done = false
     while !done {
         if is_op("(") {
+            parse_depth += 1
+            if parse_depth > 256 {
+                eprint("error: nesting too deep")
+                exit(1)
+            }
             tp += 1
             let call = new_node("call", "")
             add_child(call, e)
@@ -341,6 +364,7 @@ fn parse_postfix() -> int {
                 }
             }
             expect_op(")")
+            parse_depth -= 1
             e = call
         } else if is_op(".") || is_op("?.") {
             let opt = is_op("?.")
@@ -355,11 +379,17 @@ fn parse_postfix() -> int {
             add_child(node, e)
             e = node
         } else if is_op("[") {
+            parse_depth += 1
+            if parse_depth > 256 {
+                eprint("error: nesting too deep")
+                exit(1)
+            }
             tp += 1
             let node = new_node("index", "")
             add_child(node, e)
             add_child(node, parse_expr())
             expect_op("]")
+            parse_depth -= 1
             e = node
         } else if is_op("?") {
             tp += 1
@@ -443,11 +473,17 @@ fn parse_level(level: int) -> int {
 fn parse_expr() -> int {
     let e = parse_level(10)
     if is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") {
+        parse_depth += 1
+        if parse_depth > 256 {
+            eprint("error: nesting too deep")
+            exit(1)
+        }
         let op = cur_text()
         tp += 1
         let node = new_node("bin", op)
         add_child(node, e)
         add_child(node, parse_expr())
+        parse_depth -= 1
         return node
     }
     return e
@@ -479,7 +515,13 @@ fn parse_stmt() -> int {
         if is_kw("else") {
             tp += 1
             if is_kw("if") {
+                parse_depth += 1
+                if parse_depth > 256 {
+                    eprint("error: nesting too deep")
+                    exit(1)
+                }
                 add_child(node, parse_stmt())
+                parse_depth -= 1
             } else {
                 add_child(node, parse_block())
             }
@@ -539,6 +581,11 @@ fn parse_stmt() -> int {
 }
 
 fn parse_block() -> int {
+    parse_depth += 1
+    if parse_depth > 256 {
+        eprint("error: nesting too deep")
+        exit(1)
+    }
     expect_op("{")
     let node = new_node("block", "")
     while !is_op("}") {
@@ -548,6 +595,7 @@ fn parse_block() -> int {
         add_child(node, parse_stmt())
     }
     tp += 1
+    parse_depth -= 1
     return node
 }
 

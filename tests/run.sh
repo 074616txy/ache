@@ -432,6 +432,54 @@ emit_diff /tmp/ache-assignidx.ache
 printf 'enum E { A, B } fn main() { let mut e = E.A print(e = E.B) }\n' > /tmp/ache-assignenum.ache
 if ./seed/ache check /tmp/ache-assignenum.ache 2>/dev/null; then echo "FAIL print enum assignment accepted"; exit 1; fi
 check_diff /tmp/ache-assignenum.ache
+# deep nesting is a clean error in every recursive construct, never a
+# crash: call arguments, array literals, index, match, lambda,
+# assignment chains, else-if chains and blocks all count against the
+# same budget, in the seed and the Ache-written front ends alike
+deep_reject() {
+    rc=0; ./seed/ache parse "$1" > /tmp/ache-deep.out 2> /tmp/ache-deep.err || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL deep parse rc=$rc: $1"; exit 1; }
+    [ ! -s /tmp/ache-deep.out ] || { echo "FAIL deep parse wrote output: $1"; exit 1; }
+    grep -q "nesting too deep" /tmp/ache-deep.err || { echo "FAIL deep parse message: $1"; exit 1; }
+    rc=0; /tmp/ache-parse "$1" > /tmp/ache-deep.out 2> /tmp/ache-deep.err || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL deep ache-parse rc=$rc: $1"; exit 1; }
+    [ ! -s /tmp/ache-deep.out ] || { echo "FAIL deep ache-parse wrote output: $1"; exit 1; }
+    check_diff "$1"
+    emit_diff "$1"
+}
+{ printf 'fn f(x: int) -> int { return x }\nfn main() { print('
+  i=0; while [ $i -lt 300 ]; do printf 'f('; i=$((i+1)); done; printf '1'
+  i=0; while [ $i -lt 300 ]; do printf ')'; i=$((i+1)); done; printf ') }\n'; } > /tmp/ache-deepcall.ache
+{ printf 'fn main() { let x = '
+  i=0; while [ $i -lt 300 ]; do printf '['; i=$((i+1)); done; printf '1'
+  i=0; while [ $i -lt 300 ]; do printf ']'; i=$((i+1)); done; printf ' print(1) }\n'; } > /tmp/ache-deeparray.ache
+{ printf 'fn main() { let mut xs = [1] print('
+  i=0; while [ $i -lt 300 ]; do printf 'xs['; i=$((i+1)); done; printf '0'
+  i=0; while [ $i -lt 300 ]; do printf ']'; i=$((i+1)); done; printf ') }\n'; } > /tmp/ache-deepindex.ache
+{ printf 'fn main() { print('
+  i=0; while [ $i -lt 300 ]; do printf 'match 1 { _ => '; i=$((i+1)); done; printf '1'
+  i=0; while [ $i -lt 300 ]; do printf ' }'; i=$((i+1)); done; printf ') }\n'; } > /tmp/ache-deepmatch.ache
+{ printf 'fn main() { let f = '
+  i=0; while [ $i -lt 300 ]; do printf '|x| '; i=$((i+1)); done; printf 'x print(1) }\n'; } > /tmp/ache-deeplambda.ache
+{ printf 'fn main() { let mut a = 0 '
+  i=0; while [ $i -lt 300 ]; do printf 'a = '; i=$((i+1)); done; printf '1 print(a) }\n'; } > /tmp/ache-deepassign.ache
+{ printf 'fn main() { '
+  i=0; while [ $i -lt 300 ]; do printf 'if false { print(0) } else '; i=$((i+1)); done
+  printf '{ print(1) } }\n'; } > /tmp/ache-deepelseif.ache
+{ printf 'fn main() { '
+  i=0; while [ $i -lt 300 ]; do printf 'if true { '; i=$((i+1)); done; printf 'print(1)'
+  i=0; while [ $i -lt 300 ]; do printf ' }'; i=$((i+1)); done; printf ' }\n'; } > /tmp/ache-deepblock.ache
+for f in /tmp/ache-deepcall.ache /tmp/ache-deeparray.ache \
+         /tmp/ache-deepindex.ache /tmp/ache-deepmatch.ache \
+         /tmp/ache-deeplambda.ache /tmp/ache-deepassign.ache \
+         /tmp/ache-deepelseif.ache /tmp/ache-deepblock.ache; do
+    deep_reject "$f"
+done
+# many shallow calls in sequence do not accumulate nesting
+{ echo 'fn f(x: int) -> int { return x }'; echo 'fn main() {'
+  i=0; while [ $i -lt 300 ]; do echo '    print(f(1))'; i=$((i+1)); done; echo '}'; } > /tmp/ache-shallowcalls.ache
+./seed/ache check /tmp/ache-shallowcalls.ache > /dev/null
+check_diff /tmp/ache-shallowcalls.ache
 # pack refuses outputs that would destroy data: the input itself, a
 # symlink, a directory; a pre-existing "<out>.tmp" file is not ours
 # to truncate either
