@@ -363,4 +363,24 @@ check_diff /tmp/ache-pushsplit.ache
 printf 'fn main() { map_set(map_new(), "k", 1) }\n' > /tmp/ache-mapsettemp.ache
 if ./seed/ache check /tmp/ache-mapsettemp.ache 2>/dev/null; then echo "FAIL map_set on temporary accepted"; exit 1; fi
 check_diff /tmp/ache-mapsettemp.ache
+# compound assignment evaluates its target exactly once, before the
+# right side: the index function runs once and the element it named
+# is the element updated
+printf 'let mut n = 0\nfn idx() -> int { n = n + 1 return n }\nfn main() { let mut xs = [10, 20, 30] xs[idx()] += 100 print(xs[0]) print(xs[1]) print(xs[2]) print(n) }\n' > /tmp/ache-cmpidx.ache
+./seed/ache emit-c /tmp/ache-cmpidx.ache > /tmp/ache-cmpidx.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-cmpidx /tmp/ache-cmpidx.c
+[ "$(/tmp/ache-cmpidx)" = "10
+120
+30
+1" ] || { echo "FAIL compound index assignment"; exit 1; }
+emit_diff /tmp/ache-cmpidx.ache
+# the target is read before the right side runs, for fields too
+printf 'struct G { s: int, f: float, t: string }\nlet mut g = G(10, 1.5, "a")\nfn bump() -> int { g.s = 99 return 1 }\nfn main() { g.s += bump() print(g.s) g.f += 2.5 print(g.f) g.t += "b" print(g.t) let mut ss = ["x", "y"] ss[1] += "z" print(ss[1]) }\n' > /tmp/ache-cmpfield.ache
+./seed/ache emit-c /tmp/ache-cmpfield.ache > /tmp/ache-cmpfield.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-cmpfield /tmp/ache-cmpfield.c
+[ "$(/tmp/ache-cmpfield)" = "11
+4
+ab
+yz" ] || { echo "FAIL compound field assignment"; exit 1; }
+emit_diff /tmp/ache-cmpfield.ache
 echo "ALL TESTS PASS"

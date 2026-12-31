@@ -2689,81 +2689,90 @@ fn gen_bin(idx: int) {
         return
     }
     if op == "+=" && infer(a) == 3 && nkind[a] != "index" {
-        w("(")
+        // compound assignment reads the target once, before the
+        // right side runs: left-to-right, like every other
+        // evaluation order in the language
+        w("({ const char* _v = ")
         gen_expr(a)
-        w(" = ache_strcat(")
-        gen_expr(a)
-        w(", ")
+        w("; _v = ache_strcat(_v, ")
         gen_expr(b)
-        w("))")
+        w("); ")
+        gen_expr(a)
+        w(" = _v; _v; })")
         return
     }
     if op == "=" && nkind[a] == "index" {
         let arr = nchild[a]
-        w("ache_arr_set(")
+        w("({ AcheArray* _a = ")
         gen_expr(arr)
-        w(", ")
+        w("; int64_t _i = ")
         gen_expr(nnext[arr])
-        w(", (int64_t)(uintptr_t)(")
+        w("; int64_t _v = (int64_t)(uintptr_t)(")
         gen_expr(b)
-        w("))")
+        w("); ache_arr_set(_a, _i, _v); })")
         return
     }
     if (op == "+=" || op == "-=" || op == "*=" || op == "/=") &&
        nkind[a] == "index" {
-        // xs[i] op= v  ->  ache_arr_set(xs, i, ache_arr_get(xs, i) op v)
+        // the array and index evaluate exactly once, in order,
+        // before the right side
         let arr = nchild[a]
-        w("ache_arr_set(")
+        w("({ AcheArray* _a = ")
         gen_expr(arr)
-        w(", ")
+        w("; int64_t _i = ")
         gen_expr(nnext[arr])
-        w(", ")
+        w("; ")
         if infer(a) == 3 {
-            w("(int64_t)(uintptr_t)ache_strcat(")
-            gen_expr(a)
-            w(", ")
+            w("const char* _v = ache_strcat(" +
+              "(const char*)(uintptr_t)ache_arr_get(_a, _i), ")
             gen_expr(b)
-            w(")")
+            w("); ache_arr_set(_a, _i, (int64_t)(uintptr_t)_v); _v; })")
         } else if infer(a) == 0 && op != "/=" {
-            w("(int64_t)((uint64_t)(")
-            gen_expr(a)
-            w(") " + slice(op, 0, 1) + " (uint64_t)(")
+            w("int64_t _v = (int64_t)((uint64_t)" +
+              "(ache_arr_get(_a, _i)) " + slice(op, 0, 1) + " (uint64_t)(")
             gen_expr(b)
-            w("))")
+            w(")); ache_arr_set(_a, _i, _v); _v; })")
         } else if infer(a) == 0 && op == "/=" {
-            w("ache_div(")
-            gen_expr(a)
-            w(", ")
+            w("int64_t _v = ache_div(ache_arr_get(_a, _i), ")
             gen_expr(b)
-            w(")")
+            w("); ache_arr_set(_a, _i, _v); _v; })")
         } else {
-            w("(")
-            gen_expr(a)
-            w(" " + slice(op, 0, 1) + " ")
+            w("int64_t _v = (ache_arr_get(_a, _i) " + slice(op, 0, 1) + " ")
             gen_expr(b)
-            w(")")
+            w("); ache_arr_set(_a, _i, _v); _v; })")
         }
-        w(")")
         return
     }
     if (op == "+=" || op == "-=" || op == "*=") && infer(a) == 0 {
-        w("(")
+        w("({ int64_t _v = ")
         gen_expr(a)
-        w(" = (int64_t)((uint64_t)(")
-        gen_expr(a)
-        w(") " + slice(op, 0, 1) + " (uint64_t)(")
+        w("; _v = (int64_t)((uint64_t)(_v) " + slice(op, 0, 1) +
+          " (uint64_t)(")
         gen_expr(b)
-        w(")))")
+        w(")); ")
+        gen_expr(a)
+        w(" = _v; _v; })")
         return
     }
     if op == "/=" && infer(a) == 0 {
-        w("(")
+        w("({ int64_t _v = ")
         gen_expr(a)
-        w(" = ache_div(")
-        gen_expr(a)
-        w(", ")
+        w("; _v = ache_div(_v, ")
         gen_expr(b)
-        w("))")
+        w("); ")
+        gen_expr(a)
+        w(" = _v; _v; })")
+        return
+    }
+    if (op == "+=" || op == "-=" || op == "*=" || op == "/=") &&
+       infer(a) == 1 {
+        w("({ double _v = ")
+        gen_expr(a)
+        w("; _v = _v " + slice(op, 0, 1) + " ")
+        gen_expr(b)
+        w("; ")
+        gen_expr(a)
+        w(" = _v; _v; })")
         return
     }
     if infer(a) == 0 && infer(b) == 0 &&

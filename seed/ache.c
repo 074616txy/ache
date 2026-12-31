@@ -626,41 +626,59 @@ static void gen_expr(int idx) {
                 printf("(strcmp("); gen_expr(a); printf(", "); gen_expr(b); printf(") != 0)");
             } else if (nd->n==2 && !strncmp(nd->s,"+=",2) && infer(a)==TY_STR &&
                        nodes[a].kind!=N_INDEX) {
-                printf("("); gen_expr(a); printf(" = ache_strcat(");
-                gen_expr(a); printf(", "); gen_expr(b); printf("))");
+                /* compound assignment reads the target once, before the
+                   right side runs: left-to-right, like every other
+                   evaluation order in the language */
+                printf("({ const char* _v = "); gen_expr(a);
+                printf("; _v = ache_strcat(_v, "); gen_expr(b);
+                printf("); "); gen_expr(a); printf(" = _v; _v; })");
             } else if (nd->n==1 && nd->s[0]=='=' && nodes[a].kind==N_INDEX) {
-                printf("ache_arr_set("); gen_expr(nodes[a].child);
-                printf(", "); gen_expr(nodes[nodes[a].child].next);
-                printf(", (int64_t)(uintptr_t)("); gen_expr(b); printf("))");
+                int arr = nodes[a].child, ix = nodes[arr].next;
+                printf("({ AcheArray* _a = "); gen_expr(arr);
+                printf("; int64_t _i = "); gen_expr(ix);
+                printf("; int64_t _v = (int64_t)(uintptr_t)("); gen_expr(b);
+                printf("); ache_arr_set(_a, _i, _v); })");
             } else if (nd->n==2 && nd->s[1]=='=' && strchr("+-*/", nd->s[0]) &&
                        nodes[a].kind==N_INDEX) {
-                /* xs[i] op= v  ->  ache_arr_set(xs, i, ache_arr_get(xs, i) op v) */
+                /* the array and index evaluate exactly once, in order,
+                   before the right side */
                 int arr = nodes[a].child, ix = nodes[arr].next;
-                printf("ache_arr_set("); gen_expr(arr);
-                printf(", "); gen_expr(ix); printf(", ");
+                printf("({ AcheArray* _a = "); gen_expr(arr);
+                printf("; int64_t _i = "); gen_expr(ix); printf("; ");
                 if (infer(a)==TY_STR) {
-                    printf("(int64_t)(uintptr_t)ache_strcat(");
-                    gen_expr(a); printf(", "); gen_expr(b); printf(")");
+                    printf("const char* _v = ache_strcat("
+                           "(const char*)(uintptr_t)ache_arr_get(_a, _i), ");
+                    gen_expr(b);
+                    printf("); ache_arr_set(_a, _i, (int64_t)(uintptr_t)_v); _v; })");
                 } else if (infer(a)==TY_INT && strchr("+-*", nd->s[0])) {
-                    printf("(int64_t)((uint64_t)("); gen_expr(a);
-                    printf(") %c (uint64_t)(", nd->s[0]); gen_expr(b); printf("))");
+                    printf("int64_t _v = (int64_t)((uint64_t)"
+                           "(ache_arr_get(_a, _i)) %c (uint64_t)(", nd->s[0]);
+                    gen_expr(b);
+                    printf(")); ache_arr_set(_a, _i, _v); _v; })");
                 } else if (infer(a)==TY_INT && nd->s[0]=='/') {
-                    printf("ache_div("); gen_expr(a);
-                    printf(", "); gen_expr(b); printf(")");
+                    printf("int64_t _v = ache_div(ache_arr_get(_a, _i), ");
+                    gen_expr(b);
+                    printf("); ache_arr_set(_a, _i, _v); _v; })");
                 } else {
-                    printf("("); gen_expr(a);
-                    printf(" %c ", nd->s[0]); gen_expr(b); printf(")");
+                    printf("int64_t _v = (ache_arr_get(_a, _i) %c ", nd->s[0]);
+                    gen_expr(b);
+                    printf("); ache_arr_set(_a, _i, _v); _v; })");
                 }
-                printf(")");
             } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_INT &&
                        strchr("+-*", nd->s[0])) {
-                printf("("); gen_expr(a); printf(" = (int64_t)((uint64_t)(");
-                gen_expr(a); printf(") %c (uint64_t)(", nd->s[0]);
-                gen_expr(b); printf(")))");
+                printf("({ int64_t _v = "); gen_expr(a);
+                printf("; _v = (int64_t)((uint64_t)(_v) %c (uint64_t)(", nd->s[0]);
+                gen_expr(b); printf(")); "); gen_expr(a); printf(" = _v; _v; })");
             } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_INT &&
                        nd->s[0]=='/') {
-                printf("("); gen_expr(a); printf(" = ache_div(");
-                gen_expr(a); printf(", "); gen_expr(b); printf("))");
+                printf("({ int64_t _v = "); gen_expr(a);
+                printf("; _v = ache_div(_v, "); gen_expr(b);
+                printf("); "); gen_expr(a); printf(" = _v; _v; })");
+            } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_FLOAT &&
+                       strchr("+-*/", nd->s[0])) {
+                printf("({ double _v = "); gen_expr(a);
+                printf("; _v = _v %c ", nd->s[0]); gen_expr(b);
+                printf("; "); gen_expr(a); printf(" = _v; _v; })");
             } else if (infer(a) == TY_INT && infer(b) == TY_INT && nd->n==1 &&
                        strchr("+-*", nd->s[0])) {
                 printf("((int64_t)((uint64_t)("); gen_expr(a);
