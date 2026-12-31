@@ -263,10 +263,14 @@ printf 'fn add(a: int, b: int) -> int { return a + b }\nfn greet(name: string) -
 emit_diff /tmp/ache-emit1.ache
 printf 'fn f() { return print(1) } fn main() { f() return print(2) }\n' > /tmp/ache-emit2.ache
 emit_diff /tmp/ache-emit2.ache
-for f in examples/arrays.ache examples/fib.ache examples/globals.ache \
-         examples/io.ache examples/maps.ache examples/strings.ache \
-         examples/structs.ache; do emit_diff "$f"; done
+for f in examples/*.ache compiler/*.ache; do emit_diff "$f"; done
 emit_diff /tmp/ache-cyclic.ache
+# stage 2: the Ache-written emitter, compiled from its own output,
+# emits byte-identical C for itself again
+/tmp/ache-emit compiler/emit.ache > /tmp/ache-stage2.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-emit2 /tmp/ache-stage2.c
+/tmp/ache-emit2 compiler/emit.ache > /tmp/ache-stage3.c
+diff /tmp/ache-stage2.c /tmp/ache-stage3.c
 # a long call chain from a global initializer is not deep nesting
 { i=0; while [ $i -lt 199 ]; do echo "fn f$i() -> int { return f$((i+1))() }"; i=$((i+1)); done
   echo 'fn f199() -> int { return 42 }'; echo 'let a = f0()'; echo 'fn main() { print(a) }'; } > /tmp/ache-chain.ache

@@ -2514,7 +2514,132 @@ fn gen_expr(idx: int) {
         }
         return
     }
+    if kind == "match" {
+        gen_match(idx)
+        return
+    }
     cg_die("expression", idx)
+}
+
+
+fn gen_match(idx: int) {
+    let subj = nchild[idx]
+    let ty = infer(idx)
+    w("({ ")
+    if ty == 3 {
+        w("const char* _r = 0; ")
+    } else if ty == 1 {
+        w("double _r = 0; ")
+    } else if ty == 2 {
+        w("bool _r = false; ")
+    } else if ty == 7 || ty == 10 {
+        let rt = expr_type_name(idx)
+        if rt == "" {
+            cg_die("match result without known type", idx)
+        }
+        w("ache_u_" + rt + " _r = {0}; ")
+    } else {
+        w("int64_t _r = 0; ")
+    }
+    let sty = infer(subj)
+    if sty == 10 {
+        let en = expr_type_name(subj)
+        if en == "" {
+            cg_die("match on enum without known type", idx)
+        }
+        w("ache_u_" + en + " _m = ")
+        gen_expr(subj)
+        w("; ")
+    } else if sty == 3 {
+        w("const char* _m = ")
+        gen_expr(subj)
+        w("; ")
+    } else if sty == 1 {
+        w("double _m = ")
+        gen_expr(subj)
+        w("; ")
+    } else if sty == 2 {
+        w("bool _m = ")
+        gen_expr(subj)
+        w("; ")
+    } else {
+        w("int64_t _m = ")
+        gen_expr(subj)
+        w("; ")
+    }
+    w("(void)_m; ")
+    let mut first = true
+    let mut arm = nnext[subj]
+    while arm >= 0 {
+        let pat = nchild[arm]
+        let body = nnext[pat]
+        let wild = nkind[pat] == "ident" && ntext[pat] == "_"
+        if !first {
+            w("else ")
+        }
+        if !wild {
+            w("if (")
+            if nkind[pat] == "field" || nkind[pat] == "call" {
+                let mut pf = pat
+                if nkind[pat] == "call" {
+                    pf = nchild[pat]
+                }
+                w("_m.tag == " +
+                  str(variant_tag(ntext[nchild[pf]], ntext[pf])))
+            } else if sty == 3 {
+                w("strcmp(_m, ")
+                gen_expr(pat)
+                w(") == 0")
+            } else {
+                w("_m == ")
+                gen_expr(pat)
+            }
+            w(") ")
+        }
+        w("{ ")
+        let mut bound = false
+        if nkind[pat] == "call" {
+            let pf = nchild[pat]
+            let bind = nnext[pf]
+            if bind >= 0 && nkind[bind] == "ident" &&
+               ntext[bind] != "_" && nkind[pf] == "field" {
+                let pt = variant_payload(ntext[nchild[pf]], ntext[pf])
+                let id = shadow_id(ntext[bind])
+                sym_add(ntext[bind], pt, "", 0)
+                sym_id[nsyms] = id
+                bound = true
+                if pt == 1 {
+                    w("double ")
+                } else if pt == 3 {
+                    w("const char* ")
+                } else if pt == 2 {
+                    w("bool ")
+                } else {
+                    w("int64_t ")
+                }
+                w_sym_name(ntext[bind], id)
+                if pt == 1 {
+                    w(" = _m.v.f; ")
+                } else if pt == 3 {
+                    w(" = _m.v.s; ")
+                } else {
+                    w(" = _m.v.i; ")
+                }
+                w("(void)")
+                w_sym_name(ntext[bind], id)
+                w("; ")
+            }
+        }
+        w("_r = ")
+        gen_expr(body)
+        w("; } ")
+        if bound {
+            nsyms -= 1
+        }
+        first = false
+        arm = nnext[arm]
+    }
+    w("_r; })")
 }
 
 fn gen_bin(idx: int) {
