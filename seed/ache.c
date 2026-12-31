@@ -4471,6 +4471,7 @@ static int load_module(const char *path, int dump_ast) {
         return 1;
     }
     if (!dump_ast) {
+        printf("  module version: %d\n", version);
         for (uint32_t i = 0; i < nsec; i++)
             printf("  section %u type=%u offset=%llu length=%llu crc32=%08x ok\n",
                    i, secs[i].type, (unsigned long long)secs[i].off,

@@ -94,6 +94,7 @@ expect_fail 1 "text accepted as module" ./seed/ache info /tmp/ache-fake.acheb 2>
 printf 'fn main() { print(1) }\n' > /tmp/ache-fnv.ache
 ./seed/ache pack /tmp/ache-fnv.ache /tmp/ache-fnv.acheb > /dev/null
 ./seed/ache info /tmp/ache-fnv.acheb | grep -q "source fnv1a64: 04b8b83fb22573fe" || { echo "FAIL meta hash is not standard FNV-1a"; exit 1; }
+./seed/ache info /tmp/ache-fnv.acheb | grep -q "^  module version: 5$" || { echo "FAIL info module version"; exit 1; }
 # a string table past one arena chunk: loading must not move earlier
 # allocations out from under the pointers already handed out
 { printf 'fn main() { let a = "'; head -c 70000 /dev/zero | tr '\0' x; printf '"; let b = "tail"; print(len(a) + len(b)) }\n'; } > /tmp/ache-bigstr.ache
