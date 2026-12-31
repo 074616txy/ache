@@ -1546,6 +1546,30 @@ reject "upper redefinition" 'fn upper(s: string) -> string { return s } fn main(
 check_diff /tmp/ache-reject.ache
 reject "lower redefinition" 'fn lower(s: string) -> string { return s } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# repeat: zero or negative count and an empty string give "",
+# an unallocatable result traps instead of wrapping the size
+printf 'fn main() { print(repeat("ab", 3)) print(repeat("x", 1)) print(len(repeat("ab", 0))) print(len(repeat("ab", -2))) print(len(repeat("", 5))) print(repeat("-", 5)) }\n' > /tmp/ache-repeat.ache
+./seed/ache emit-c /tmp/ache-repeat.ache > /tmp/ache-repeat.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-repeat /tmp/ache-repeat.c
+[ "$(/tmp/ache-repeat)" = "ababab
+x
+0
+0
+0
+-----" ] || { echo "FAIL repeat"; exit 1; }
+check_diff /tmp/ache-repeat.ache
+emit_diff /tmp/ache-repeat.ache
+printf 'fn main() { print(repeat("ab", 9223372036854775807)) }\n' > /tmp/ache-repeat-big.ache
+./seed/ache emit-c /tmp/ache-repeat-big.ache > /tmp/ache-repeat-big.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-repeat-big /tmp/ache-repeat-big.c
+rc=0; /tmp/ache-repeat-big > /dev/null 2> /tmp/ache-repeat-big.err || rc=$?
+[ $rc -eq 1 ] && grep -q "repeat: result too large" /tmp/ache-repeat-big.err || { echo "FAIL repeat overflow rc=$rc"; exit 1; }
+reject "repeat arity" 'fn main() { print(repeat("a")) }'
+check_diff /tmp/ache-reject.ache
+reject "repeat string count" 'fn main() { print(repeat("a", "b")) }'
+check_diff /tmp/ache-reject.ache
+reject "repeat redefinition" 'fn repeat(s: string, n: int) -> string { return s } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # hex integer literals: 0x/0X, underscores between digits, value
 # capped at int64 max like decimal; match patterns key by value,
 # so 0x10 duplicates 16 and -0x0 duplicates 0
