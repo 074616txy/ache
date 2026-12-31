@@ -3322,6 +3322,21 @@ static int load_module(const char *path, int dump_ast) {
     return 0;
 }
 
+/* A command that produced its output but could not deliver it
+   (full disk, closed pipe) has not succeeded: flush stdout and
+   report a write failure as an IO error instead of exiting 0
+   with the output silently lost. Both checks are needed --
+   fflush catches output still in the buffer, ferror catches a
+   write that already failed mid-stream. */
+static int finish_stdout(void) {
+    if (fflush(stdout) != 0 || ferror(stdout)) {
+        fprintf(stderr, "stdout: write failed: %s\n",
+                strerror(errno ? errno : EIO));
+        return 2;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc == 3
         && fnv1a64((const unsigned char*)argv[1], strlen(argv[1])) == 0x39987da95aba538bULL
@@ -3341,7 +3356,7 @@ int main(int argc, char **argv) {
         static const char *usage =
             "usage: ache lex|parse|check|emit-c <file> | pack <in> <out.acheb> | info|dump <file.acheb>\n";
         if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-            printf("%s", usage); return 0;
+            printf("%s", usage); return finish_stdout();
         }
         int is_pack = argc >= 2 && !strcmp(argv[1], "pack");
         int is_file = argc >= 2 && (!strcmp(argv[1], "lex") ||
@@ -3389,10 +3404,10 @@ int main(int argc, char **argv) {
         int prog = parse_program();
         register_structs(prog);
         check_program(prog);
-        return pack_module(prog, argv[3]);
+        { int rc = pack_module(prog, argv[3]); return rc ? rc : finish_stdout(); }
     }
-    if (argc == 3 && !strcmp(argv[1], "info")) return load_module(argv[2], 0);
-    if (argc == 3 && !strcmp(argv[1], "dump")) return load_module(argv[2], 1);
+    if (argc == 3 && !strcmp(argv[1], "info")) { int rc = load_module(argv[2], 0); return rc ? rc : finish_stdout(); }
+    if (argc == 3 && !strcmp(argv[1], "dump")) { int rc = load_module(argv[2], 1); return rc ? rc : finish_stdout(); }
     size_t sz;
     char *buf = (char *)read_whole_file(argv[2], &sz);
     if (!buf) { perror(argv[2]); return 2; }
@@ -3403,15 +3418,15 @@ int main(int argc, char **argv) {
         for (int i=0;i<ntoks;i++)
             printf("%s %d:%d %.*s\n", kn[toks[i].kind], toks[i].line, toks[i].col,
                    (int)toks[i].n, toks[i].s);
-        return 0;
+        return finish_stdout();
     }
-    if (!strcmp(argv[1], "parse")) { dump(parse_program(), 0); return 0; }
+    if (!strcmp(argv[1], "parse")) { dump(parse_program(), 0); return finish_stdout(); }
     if (!strcmp(argv[1], "check")) {
         int prog = parse_program();
         register_structs(prog);
         check_program(prog);
         printf("ok\n");
-        return 0;
+        return finish_stdout();
     }
     if (!strcmp(argv[1], "emit-c")) {
         /* Buffer generated C: on error stdout stays empty instead of
@@ -3426,7 +3441,7 @@ int main(int argc, char **argv) {
         stdout = real_stdout;
         fwrite(out, 1, out_len, stdout);
         free(out);
-        return 0;
+        return finish_stdout();
     }
     fprintf(stderr, "unknown command %s\n", argv[1]); return 2;
 }

@@ -1091,6 +1091,17 @@ reject "hex negative zero arm" 'fn main() { let x = 0 print(match x { -0x0 => 1,
 check_diff /tmp/ache-reject.ache
 reject "hex trailing ident" 'fn main() { print(0x1g) }'
 check_diff /tmp/ache-reject.ache
+# stdout write failure must not exit 0 with the output silently
+# lost: every command reports it as an IO error (exit 2) with a
+# stderr diagnostic. /dev/full is Linux/BSD; skip where absent.
+if [ -w /dev/full ]; then
+    for args in "emit-c examples/fib.ache" "--help" "lex examples/fib.ache" \
+            "parse examples/fib.ache" "check examples/fib.ache" \
+            "info /tmp/ache-fib.acheb" "dump /tmp/ache-fib.acheb"; do
+        rc=0; ./seed/ache $args > /dev/full 2> /tmp/ache-full.err || rc=$?
+        [ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-full.err || { echo "FAIL stdout /dev/full: $args rc=$rc"; exit 1; }
+    done
+fi
 # native backend: compiler/elf.ache encodes x86-64 itself (labels
 # with rel32 fixups), lays out an ELF64 executable around the code
 # (no cc/as/ld) and writes it with write_bytes. The demo program
