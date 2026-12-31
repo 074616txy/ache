@@ -3268,56 +3268,78 @@ static int load_module(const char *path, int dump_ast) {
     if (off != (uint64_t)sz) {
         fprintf(stderr, "corrupt .acheb: trailing bytes\n"); return 1;
     }
-    /* pass 1: verify + load strings; pass 2: AST */
-    const unsigned char *ast_p = 0; size_t ast_len = 0;
-    for (int pass = 0; pass < 2; pass++) {
-        for (uint32_t i = 0; i < nsec; i++) {
-            uint32_t type = secs[i].type;
-            uint64_t off = secs[i].off, len = secs[i].len;
-            uint32_t crc = secs[i].crc;
-            if (off > (uint64_t)sz || len > (uint64_t)sz - off) {
-                fprintf(stderr, "corrupt .acheb: section %u out of bounds\n", i); return 1;
-            }
-            if (pass == 0) {
-                uint32_t actual = crc32_of(buf + off, (size_t)len);
-                if (!dump_ast)
-                    printf("  section %u type=%u offset=%llu length=%llu crc32=%08x %s\n",
-                           i, type, (unsigned long long)off,
-                           (unsigned long long)len, crc,
-                           actual==crc ? "ok" : "MISMATCH");
-                if (actual != crc) return 1;
-                if (type == 2) {
-                    Reader r = {buf + off, (size_t)len, 0};
-                    uint64_t nstr = rvarint(&r);
-                    if (nstr > 1000000) { fprintf(stderr, "corrupt .acheb: string count\n"); return 1; }
-                    nloaded_strs = (int)nstr;
-                    loaded_strs = aalloc(sizeof(StrEnt) * (nloaded_strs + 1));
-                    for (int s = 0; s < nloaded_strs; s++) {
-                        uint64_t n = rvarint(&r);
-                        if (n > r.len - r.at) {
-                            fprintf(stderr, "corrupt .acheb: string overrun\n"); return 1;
-                        }
-                        char *text = aalloc(n + 1);
-                        memcpy(text, r.p + r.at, n); text[n] = 0; r.at += n;
-                        loaded_strs[s] = (StrEnt){text, (size_t)n};
-                    }
-                }
-                if (type == 1) {
-                    if (ast_p) { fprintf(stderr, "corrupt .acheb: duplicate AST section\n"); return 1; }
-                    ast_p = buf + off; ast_len = (size_t)len;
-                }
-                if (type == 3 && !dump_ast && len >= 8) {
-                    uint64_t hash = 0;
-                    for (int k=0;k<8;k++) hash |= (uint64_t)buf[off+k]<<(8*k);
-                    printf("  source fnv1a64: %016llx\n", (unsigned long long)hash);
-                }
-            }
+    /* Canonical form: pack writes exactly strings, AST, meta, in
+       that order. Anything else -- a flipped type byte (the type
+       is not CRC-covered), a duplicated, missing, or reordered
+       section -- is corrupt, however good its CRCs are. One
+       source, one module representation. */
+    if (nsec != 3 || secs[0].type != 2 || secs[1].type != 1 || secs[2].type != 3) {
+        fprintf(stderr, "corrupt .acheb: sections are not strings/AST/meta\n");
+        return 1;
+    }
+    /* Verify everything before printing anything: a corrupt
+       module must leave stdout empty and say why on stderr,
+       for info exactly as for dump. */
+    for (uint32_t i = 0; i < nsec; i++) {
+        uint32_t actual = crc32_of(buf + secs[i].off, (size_t)secs[i].len);
+        if (actual != secs[i].crc) {
+            fprintf(stderr,
+                    "corrupt .acheb: section %u type=%u crc32 mismatch "
+                    "(stored %08x, actual %08x)\n",
+                    i, secs[i].type, secs[i].crc, actual);
+            return 1;
         }
     }
-    if (dump_ast) {
-        if (!ast_p) { fprintf(stderr, "corrupt .acheb: no AST section\n"); return 1; }
-        Reader r = {ast_p, ast_len, 0};
-        dump(read_ast_depth(&r, 0), 0);
+    /* Load the string table, consuming its section exactly. */
+    {
+        Reader r = {buf + secs[0].off, (size_t)secs[0].len, 0};
+        uint64_t nstr = rvarint(&r);
+        if (nstr > 1000000) { fprintf(stderr, "corrupt .acheb: string count\n"); return 1; }
+        nloaded_strs = (int)nstr;
+        loaded_strs = aalloc(sizeof(StrEnt) * (nloaded_strs + 1));
+        for (int s = 0; s < nloaded_strs; s++) {
+            uint64_t n = rvarint(&r);
+            if (n > r.len - r.at) {
+                fprintf(stderr, "corrupt .acheb: string overrun\n"); return 1;
+            }
+            char *text = aalloc(n + 1);
+            memcpy(text, r.p + r.at, n); text[n] = 0; r.at += n;
+            loaded_strs[s] = (StrEnt){text, (size_t)n};
+        }
+        if (r.at != r.len) {
+            fprintf(stderr, "corrupt .acheb: strings section has trailing bytes\n");
+            return 1;
+        }
+    }
+    /* Meta is exactly a u64 source hash and a node-count varint. */
+    uint64_t source_hash = 0;
+    {
+        if (secs[2].len < 9) {
+            fprintf(stderr, "corrupt .acheb: meta section too short\n"); return 1;
+        }
+        for (int k = 0; k < 8; k++)
+            source_hash |= (uint64_t)buf[secs[2].off + k] << (8 * k);
+        Reader r = {buf + secs[2].off + 8, (size_t)secs[2].len - 8, 0};
+        (void)rvarint(&r); /* node count */
+        if (r.at != r.len) {
+            fprintf(stderr, "corrupt .acheb: meta section has trailing bytes\n");
+            return 1;
+        }
+    }
+    if (!dump_ast) {
+        for (uint32_t i = 0; i < nsec; i++)
+            printf("  section %u type=%u offset=%llu length=%llu crc32=%08x ok\n",
+                   i, secs[i].type, (unsigned long long)secs[i].off,
+                   (unsigned long long)secs[i].len, secs[i].crc);
+        printf("  source fnv1a64: %016llx\n", (unsigned long long)source_hash);
+    } else {
+        Reader r = {buf + secs[1].off, (size_t)secs[1].len, 0};
+        int root = read_ast_depth(&r, 0);
+        if (r.at != r.len) {
+            fprintf(stderr, "corrupt .acheb: AST section has trailing bytes\n");
+            return 1;
+        }
+        dump(root, 0);
     }
     return 0;
 }

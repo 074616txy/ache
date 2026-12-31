@@ -23,6 +23,11 @@ Section types:
   in first-appearance order.
 - `3` meta: source FNV-1a 64 hash (u64), node count varint.
 
+A valid module has exactly three sections -- strings, AST,
+meta, in that order -- each consumed exactly, with no trailing
+bytes anywhere. Readers reject any other shape, and verify all
+checksums before producing output.
+
 No file paths are stored.
 
 ## Tools

@@ -90,6 +90,19 @@ rc=0; ./seed/ache info /tmp/ache-nsecalias.acheb 2>/dev/null || rc=$?
 printf '\211\101\103\110\105\015\012\032\004\000\001\001\377\377\377\377\377\377\377\377\377\177\000\000\000\000' > /tmp/ache-varintovf.acheb
 rc=0; ./seed/ache info /tmp/ache-varintovf.acheb 2>/dev/null || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL varint overflow rc=$rc"; exit 1; }
+# canonical form + diagnostics: a flipped section type byte (not
+# CRC-covered) and a CRC mismatch both fail with exit 1, empty
+# stdout, and a stderr diagnostic, for info exactly as for dump
+cp /tmp/ache-fib.acheb /tmp/ache-typeflip.acheb
+printf '\003' | dd of=/tmp/ache-typeflip.acheb bs=1 seek=11 conv=notrunc 2>/dev/null
+cp /tmp/ache-fib.acheb /tmp/ache-crcflip.acheb
+printf '\377' | dd of=/tmp/ache-crcflip.acheb bs=1 seek=$(($(wc -c < /tmp/ache-crcflip.acheb) - 1)) conv=notrunc 2>/dev/null
+for f in /tmp/ache-typeflip.acheb /tmp/ache-crcflip.acheb; do
+    for cmd in info dump; do
+        rc=0; ./seed/ache $cmd $f > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+        [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && [ -s /tmp/ache-corrupt.err ] || { echo "FAIL corrupt module $cmd $f rc=$rc"; exit 1; }
+    done
+done
 # many shallow unary ops must not trip the nesting limit
 { echo 'fn main() {'; i=0; while [ $i -lt 300 ]; do echo '    print(-1)'; i=$((i+1)); done; echo '}'; } > /tmp/ache-unary.ache
 ./seed/ache parse /tmp/ache-unary.ache > /dev/null
