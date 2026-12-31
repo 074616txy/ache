@@ -89,16 +89,30 @@ fn main() {
             let scol = col
             i += 1
             col += 1
-            while i < n && byte_at(src, i) != 34 {
-                if byte_at(src, i) == 92 {
+            let mut closed = false
+            while i < n && !closed {
+                if byte_at(src, i) == 10 {
+                    i = n
+                } else if byte_at(src, i) == 92 {
+                    if i + 1 < n && byte_at(src, i + 1) != 10 {
+                        i += 2
+                        col += 2
+                    } else {
+                        i = n
+                    }
+                } else {
+                    if byte_at(src, i) == 34 {
+                        closed = true
+                    }
                     i += 1
                     col += 1
                 }
-                i += 1
-                col += 1
             }
-            i += 1
-            col += 1
+            if !closed {
+                eprint("error " + str(line) + ":" + str(scol) +
+                       " unterminated string")
+                exit(1)
+            }
             emit("STRING", line, scol, slice(src, start, i))
         } else {
             let scol = col

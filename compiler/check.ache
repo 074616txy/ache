@@ -119,10 +119,13 @@ fn lex_all(src: string) {
             col += 1
             let mut closed = false
             while i < n && !closed {
-                if byte_at(src, i) == 92 {
+                if byte_at(src, i) == 10 {
+                    // a raw newline ends the string: unterminated
+                    i = n
+                } else if byte_at(src, i) == 92 {
                     // escape: the next byte is part of the string,
-                    // even when it is a quote
-                    if i + 1 < n {
+                    // even when it is a quote, but not a newline
+                    if i + 1 < n && byte_at(src, i + 1) != 10 {
                         i += 2
                         col += 2
                     } else {

@@ -62,6 +62,10 @@ printf 'fn main() { print("a\\"b\\\\c") }\n' > /tmp/ache-esc.ache
 ./seed/ache parse /tmp/ache-esc.ache > /tmp/ache-seed.ast
 /tmp/ache-parse /tmp/ache-esc.ache > /tmp/ache-self.ast
 diff /tmp/ache-seed.ast /tmp/ache-self.ast
+# a raw newline inside a string is unterminated, in seed and Ache alike
+printf 'fn main() { print("a\nb") }\n' > /tmp/ache-rawnl.ache
+if /tmp/ache-parse /tmp/ache-rawnl.ache 2>/dev/null; then echo "FAIL ache parser accepted raw newline in string"; exit 1; fi
+if /tmp/ache-lex /tmp/ache-rawnl.ache > /dev/null 2>&1; then echo "FAIL ache lexer accepted raw newline in string"; exit 1; fi
 # check command: accepts runnable programs, rejects name errors
 for f in examples/arrays.ache examples/enums.ache examples/fib.ache \
          examples/globals.ache examples/io.ache examples/maps.ache \
