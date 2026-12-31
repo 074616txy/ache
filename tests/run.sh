@@ -2036,6 +2036,36 @@ if [ -w /dev/full ]; then
         [ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-full.err || { echo "FAIL stdout /dev/full: $args rc=$rc"; exit 1; }
     done
 fi
+# generated programs follow the same rule on every exit path:
+# fallthrough, return print(...), and exit(0) report a stdout or
+# stderr write failure as exit 2; an explicit nonzero exit code
+# is kept as-is
+printf 'fn main() { print("hello") eprint("oops") }\n' > /tmp/ache-wfull.ache
+./seed/ache emit-c /tmp/ache-wfull.ache > /tmp/ache-wfull.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-wfull /tmp/ache-wfull.c
+emit_diff /tmp/ache-wfull.ache
+printf 'fn main() { print("x") return print("y") }\n' > /tmp/ache-wfull2.ache
+./seed/ache emit-c /tmp/ache-wfull2.ache > /tmp/ache-wfull2.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-wfull2 /tmp/ache-wfull2.c
+printf 'fn main() { print("x") exit(0) }\n' > /tmp/ache-wfull3.ache
+./seed/ache emit-c /tmp/ache-wfull3.ache > /tmp/ache-wfull3.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-wfull3 /tmp/ache-wfull3.c
+printf 'fn main() { print("x") exit(3) }\n' > /tmp/ache-wfull4.ache
+./seed/ache emit-c /tmp/ache-wfull4.ache > /tmp/ache-wfull4.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-wfull4 /tmp/ache-wfull4.c
+if [ -w /dev/full ]; then
+    rc=0; /tmp/ache-wfull > /dev/full 2> /tmp/ache-full.err || rc=$?
+    [ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-full.err || { echo "FAIL generated stdout /dev/full rc=$rc"; exit 1; }
+    rc=0; /tmp/ache-wfull 2> /dev/full > /dev/null || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL generated stderr /dev/full rc=$rc"; exit 1; }
+    for prog in /tmp/ache-wfull2 /tmp/ache-wfull3; do
+        rc=0; $prog > /dev/full 2>/dev/null || rc=$?
+        [ $rc -eq 2 ] || { echo "FAIL $prog /dev/full rc=$rc"; exit 1; }
+    done
+    rc=0; /tmp/ache-wfull4 > /dev/full 2>/dev/null || rc=$?
+    [ $rc -eq 3 ] || { echo "FAIL exit(3) not kept rc=$rc"; exit 1; }
+fi
+/tmp/ache-wfull > /dev/null 2>/dev/null || { echo "FAIL generated program normal exit"; exit 1; }
 # a raw CR byte inside a string is legal and keeps its value;
 # codegen escapes it so the C literal stays valid under -Werror
 printf 'fn main() { print(len("a\rb")) print("a\rb" == "a\\rb") print(match "x\ry" { "x\\ry" => 7, _ => 0 }) }\n' > /tmp/ache-rawcr.ache

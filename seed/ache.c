@@ -1352,9 +1352,9 @@ static void gen_stmt(int idx) {
                main must still return an int exit code. */
             if (nd->child >= 0 && infer(nd->child) == TY_VOID) {
                 gen_expr(nd->child);
-                printf("; return%s;\n", gen_in_main ? " 0" : "");
+                printf("; return%s;\n", gen_in_main ? " ache_finish()" : "");
             } else if (nd->child < 0) {
-                printf("return%s;\n", gen_in_main ? " 0" : "");
+                printf("return%s;\n", gen_in_main ? " ache_finish()" : "");
             } else {
                 printf("return "); gen_expr(nd->child); printf(";\n");
             }
@@ -2863,7 +2863,28 @@ static void gen_program(int prog) {
            "  if (a < 0 || b < a || b > n) { fprintf(stderr, \"slice out of bounds\\n\"); exit(1); }\n"
            "  char* r = malloc(b - a + 1); memcpy(r, s + a, b - a); r[b - a] = 0; return r;\n"
            "}\n"
-           "static __attribute__((unused)) void ache_exit(int64_t code) { exit((int)code); }\n"
+           "/* A program that produced output but could not deliver it\n"
+           "   (full disk, closed pipe) has not succeeded: main returns\n"
+           "   through ache_finish, which flushes both streams and\n"
+           "   reports a write failure as exit 2 instead of 0 with the\n"
+           "   output silently lost. fflush catches output still in the\n"
+           "   buffer, ferror catches a write that already failed\n"
+           "   mid-stream; errno is cleared first so the message never\n"
+           "   names a stale error from an unrelated call. */\n"
+           "static __attribute__((unused)) int ache_finish(void) {\n"
+           "  int rc = 0;\n"
+           "  errno = 0;\n"
+           "  if (fflush(stdout) != 0 || ferror(stdout)) {\n"
+           "    fprintf(stderr, \"stdout: write failed: %%s\\n\", strerror(errno ? errno : EIO));\n"
+           "    rc = 2;\n"
+           "  }\n"
+           "  if (fflush(stderr) != 0 || ferror(stderr)) rc = 2;\n"
+           "  return rc;\n"
+           "}\n"
+           "static __attribute__((unused)) void ache_exit(int64_t code) {\n"
+           "  if (code == 0) code = ache_finish();\n"
+           "  exit((int)code);\n"
+           "}\n"
            "static __attribute__((unused)) int64_t ache_div(int64_t a, int64_t b) {\n"
            "  if (!b) { fprintf(stderr, \"division by zero\\n\"); exit(1); }\n"
            "  if (a == INT64_MIN && b == -1) { fprintf(stderr, \"division overflow\\n\"); exit(1); }\n"
@@ -3762,8 +3783,7 @@ static void gen_program(int prog) {
         gen_in_main = is_main;
         gen_block(block);
         gen_in_main = 0;
-        if (is_main) printf("}\n");
-        if (is_main) printf("/* main returns via fallthrough */\n");
+        if (is_main) printf("return ache_finish(); }\n");
     }
 }
 

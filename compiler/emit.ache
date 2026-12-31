@@ -3852,13 +3852,13 @@ fn gen_stmt(idx: int) {
         if nchild[idx] >= 0 && infer(nchild[idx]) == 4 {
             gen_expr(nchild[idx])
             if gen_in_main != 0 {
-                w("; return 0;\n")
+                w("; return ache_finish();\n")
             } else {
                 w("; return;\n")
             }
         } else if nchild[idx] < 0 {
             if gen_in_main != 0 {
-                w("return 0;\n")
+                w("return ache_finish();\n")
             } else {
                 w("return;\n")
             }
@@ -4310,8 +4310,7 @@ fn gen_program(prog: int) {
         gen_block(block)
         gen_in_main = 0
         if ntext[c] == "main" {
-            w("}\n")
-            w("/* main returns via fallthrough */\n")
+            w("return ache_finish(); }\n")
         }
         c = nnext[c]
     }
@@ -4440,7 +4439,28 @@ fn emit_prelude() {
     w("  if (a < 0 || b < a || b > n) { fprintf(stderr, \"slice out of bounds\\n\"); exit(1); }\n")
     w("  char* r = malloc(b - a + 1); memcpy(r, s + a, b - a); r[b - a] = 0; return r;\n")
     w("}\n")
-    w("static __attribute__((unused)) void ache_exit(int64_t code) { exit((int)code); }\n")
+    w("/* A program that produced output but could not deliver it\n")
+    w("   (full disk, closed pipe) has not succeeded: main returns\n")
+    w("   through ache_finish, which flushes both streams and\n")
+    w("   reports a write failure as exit 2 instead of 0 with the\n")
+    w("   output silently lost. fflush catches output still in the\n")
+    w("   buffer, ferror catches a write that already failed\n")
+    w("   mid-stream; errno is cleared first so the message never\n")
+    w("   names a stale error from an unrelated call. */\n")
+    w("static __attribute__((unused)) int ache_finish(void) {\n")
+    w("  int rc = 0;\n")
+    w("  errno = 0;\n")
+    w("  if (fflush(stdout) != 0 || ferror(stdout)) {\n")
+    w("    fprintf(stderr, \"stdout: write failed: %s\\n\", strerror(errno ? errno : EIO));\n")
+    w("    rc = 2;\n")
+    w("  }\n")
+    w("  if (fflush(stderr) != 0 || ferror(stderr)) rc = 2;\n")
+    w("  return rc;\n")
+    w("}\n")
+    w("static __attribute__((unused)) void ache_exit(int64_t code) {\n")
+    w("  if (code == 0) code = ache_finish();\n")
+    w("  exit((int)code);\n")
+    w("}\n")
     w("static __attribute__((unused)) int64_t ache_div(int64_t a, int64_t b) {\n")
     w("  if (!b) { fprintf(stderr, \"division by zero\\n\"); exit(1); }\n")
     w("  if (a == INT64_MIN && b == -1) { fprintf(stderr, \"division overflow\\n\"); exit(1); }\n")
