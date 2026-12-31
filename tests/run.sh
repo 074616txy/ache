@@ -2118,7 +2118,10 @@ check_diff /tmp/ache-longarm.ache
 # end, and misses, count non-overlapping/empty-needle/
 # miss/every-byte, repeat copies/identity/empty
 # results, trim_chars both-ends/longer-cut/empty-cut/
-# all-cut/empty);
+# all-cut/empty, pad_left/pad_right cycling pad
+# truncated mid-cycle, already-wide pass-through,
+# empty pad tolerated unneeded, empty string, one-byte
+# pad);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2322,13 +2325,21 @@ b
 a
 ache
 0
-0" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+0
+xyxache
+achexyx
+ache
+ache
+aaa
+acheaa
+aaaaache" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     # trap runtime: sed variants that divide by zero, overflow
     # INT64_MIN / -1, shift by 64, allocate a negative size and
     # read one byte past a string, slice past its end,
     # chr the terminator, parse a spoiled number, parse
-    # one past INT64_MIN and repeat past a shrunk size
-    # limit
+    # one past INT64_MIN, repeat past a shrunk size
+    # limit, pad with an empty pad and pad past the
+    # width limit
     # must print the seed
     # runtime's message to stderr and exit 1, not fault
     sed 's/emit_mov_imm32(rsi, 7) \/\/ checked divisor/emit_mov_imm32(rsi, 0) \/\/ checked divisor/' compiler/elf.ache > /tmp/ache-elf-trap0.ache
@@ -2341,7 +2352,9 @@ ache
     sed 's/emit_bytes("123456")/emit_bytes("12x456")/' compiler/elf.ache > /tmp/ache-elf-trap7.ache
     sed 's/emit_bytes("-9223372036854775808")/emit_bytes("-9223372036854775809")/' compiler/elf.ache > /tmp/ache-elf-trap8.ache
     sed 's/emit_mov_imm64(rax, 0xFFFFFFFE, 0x7FFFFFFF)/emit_mov_imm64(rax, 5, 0)/' compiler/elf.ache > /tmp/ache-elf-trap9.ache
-    for spec in "trap0 division by zero" "trap1 division overflow" "trap2 shift count out of range" "trap3 out of memory" "trap4 byte index out of bounds" "trap5 slice out of bounds" "trap6 chr out of range" "trap7 parse_int: invalid integer" "trap8 parse_int: integer out of range" "trap9 repeat: result too large"; do
+    sed 's/emit_lea_rip(rdx, str_r) \/\/ pad_left pad/emit_lea_rip(rdx, str_empty) \/\/ pad_left pad/' compiler/elf.ache > /tmp/ache-elf-trap10.ache
+    sed 's/emit_mov_imm32(rsi, 7) \/\/ pad_left width/emit_mov_imm(rsi, 4611686018427387904) \/\/ pad_left width/' compiler/elf.ache > /tmp/ache-elf-trap11.ache
+    for spec in "trap0 division by zero" "trap1 division overflow" "trap2 shift count out of range" "trap3 out of memory" "trap4 byte index out of bounds" "trap5 slice out of bounds" "trap6 chr out of range" "trap7 parse_int: invalid integer" "trap8 parse_int: integer out of range" "trap9 repeat: result too large" "trap10 pad_left: empty pad" "trap11 pad_left: result too large"; do
         set -- $spec; name=$1; shift; want="$*"
         ./seed/ache emit-c /tmp/ache-elf-$name.ache > /tmp/ache-elf-$name.c
         cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf-$name /tmp/ache-elf-$name.c
