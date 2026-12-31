@@ -1041,4 +1041,44 @@ reject "replace int arg" 'fn main() { print(replace("a", "b", 1)) }'
 check_diff /tmp/ache-reject.ache
 reject "replace redefinition" 'fn replace(a: string, b: string, c: string) -> string { return a } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# hex integer literals: 0x/0X, underscores between digits, value
+# capped at int64 max like decimal; match patterns key by value,
+# so 0x10 duplicates 16 and -0x0 duplicates 0
+printf 'fn main() { print(0xFF) print(0X10) print(0xdead_beef) print(0x0) print(-0xA) print(0x7FFFFFFFFFFFFFFF) print(0xCC & 0x0F) let x = 0x2A print(match x { 0x2a => 1, _ => 0 }) }\n' > /tmp/ache-hex.ache
+./seed/ache emit-c /tmp/ache-hex.ache > /tmp/ache-hex.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-hex /tmp/ache-hex.c
+[ "$(/tmp/ache-hex)" = "255
+16
+3735928559
+0
+-10
+9223372036854775807
+12
+1" ] || { echo "FAIL hex literals"; exit 1; }
+./seed/ache lex /tmp/ache-hex.ache > /tmp/ache-seed.tokens
+/tmp/ache-lex /tmp/ache-hex.ache > /tmp/ache-self.tokens
+diff /tmp/ache-seed.tokens /tmp/ache-self.tokens
+./seed/ache parse /tmp/ache-hex.ache > /tmp/ache-seed.ast
+/tmp/ache-parse /tmp/ache-hex.ache > /tmp/ache-self.ast
+diff /tmp/ache-seed.ast /tmp/ache-self.ast
+check_diff /tmp/ache-hex.ache
+emit_diff /tmp/ache-hex.ache
+printf 'fn main() { print(0x) }\n' > /tmp/ache-badhex.ache
+se=0; ./seed/ache lex /tmp/ache-badhex.ache > /tmp/ache-seed.out 2> /tmp/ache-seed.err || se=$?
+ee=0; /tmp/ache-lex /tmp/ache-badhex.ache > /tmp/ache-self.out 2> /tmp/ache-self.err || ee=$?
+[ $se -eq 1 ] && [ $ee -eq 1 ] || { echo "FAIL bad hex exit ($se/$ee)"; exit 1; }
+[ ! -s /tmp/ache-seed.out ] && [ ! -s /tmp/ache-self.out ] || { echo "FAIL bad hex stdout not empty"; exit 1; }
+diff /tmp/ache-seed.err /tmp/ache-self.err
+check_diff /tmp/ache-badhex.ache
+emit_diff /tmp/ache-badhex.ache
+reject "hex underscore only" 'fn main() { print(0x_) }'
+check_diff /tmp/ache-reject.ache
+reject "hex out of range" 'fn main() { print(0x8000000000000000) }'
+check_diff /tmp/ache-reject.ache
+reject "hex duplicate arm" 'fn main() { let x = 16 print(match x { 0x10 => 1, 16 => 2, _ => 3 }) }'
+check_diff /tmp/ache-reject.ache
+reject "hex negative zero arm" 'fn main() { let x = 0 print(match x { -0x0 => 1, 0 => 2, _ => 3 }) }'
+check_diff /tmp/ache-reject.ache
+reject "hex trailing ident" 'fn main() { print(0x1g) }'
+check_diff /tmp/ache-reject.ache
 echo "ALL TESTS PASS"

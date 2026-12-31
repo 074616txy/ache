@@ -16,6 +16,10 @@ fn is_digit(c: int) -> bool {
     return c >= 48 && c <= 57
 }
 
+fn is_hex_digit(c: int) -> bool {
+    return is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
 fn is_keyword(w: string) -> bool {
     let kws = ["fn", "let", "mut", "if", "else", "while", "for", "in",
                "return", "use", "struct", "enum", "match", "true",
@@ -82,17 +86,37 @@ fn main() {
             let start = i
             let scol = col
             let mut is_float = false
-            while i < n && (is_digit(byte_at(src, i)) || byte_at(src, i) == 95) {
-                i += 1
-                col += 1
-            }
-            if i + 1 < n && byte_at(src, i) == 46 && is_digit(byte_at(src, i + 1)) {
-                is_float = true
-                i += 1
-                col += 1
-                while i < n && is_digit(byte_at(src, i)) {
+            if c == 48 && i + 1 < n &&
+               (byte_at(src, i + 1) == 120 || byte_at(src, i + 1) == 88) {
+                i += 2
+                col += 2
+                let mut digits = 0
+                while i < n && (is_hex_digit(byte_at(src, i)) ||
+                                byte_at(src, i) == 95) {
+                    if byte_at(src, i) != 95 {
+                        digits += 1
+                    }
                     i += 1
                     col += 1
+                }
+                if digits == 0 {
+                    eprint("error " + str(line) + ":" + str(scol) +
+                           " invalid hex literal")
+                    exit(1)
+                }
+            } else {
+                while i < n && (is_digit(byte_at(src, i)) || byte_at(src, i) == 95) {
+                    i += 1
+                    col += 1
+                }
+                if i + 1 < n && byte_at(src, i) == 46 && is_digit(byte_at(src, i + 1)) {
+                    is_float = true
+                    i += 1
+                    col += 1
+                    while i < n && is_digit(byte_at(src, i)) {
+                        i += 1
+                        col += 1
+                    }
                 }
             }
             if is_float {

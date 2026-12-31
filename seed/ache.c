@@ -64,8 +64,21 @@ static void lex_all(void) {
             push_tok(kw ? T_KW : T_IDENT, l, cc, src+start, pos-start);
         } else if (isdigit(c)) {
             int fl = 0;
-            while (isdigit(peek()) || peek()=='_') adv();
-            if (peek()=='.' && isdigit(peek2())) { fl=1; adv(); while (isdigit(peek())) adv(); }
+            if (c=='0' && (peek2()=='x' || peek2()=='X')) {
+                adv(); adv();
+                int digits = 0;
+                while (isxdigit(peek()) || peek()=='_') {
+                    if (peek() != '_') digits++;
+                    adv();
+                }
+                if (!digits) {
+                    fprintf(stderr, "error %d:%d invalid hex literal\n", l, cc);
+                    exit(1);
+                }
+            } else {
+                while (isdigit(peek()) || peek()=='_') adv();
+                if (peek()=='.' && isdigit(peek2())) { fl=1; adv(); while (isdigit(peek())) adv(); }
+            }
             push_tok(fl ? T_FLOAT : T_INT, l, cc, src+start, pos-start);
         } else if (c=='"') {
             adv();
@@ -943,7 +956,8 @@ static void gen_expr(int idx) {
     switch (nd->kind) {
         case N_INT: case N_FLOAT: {
             size_t i = 0;
-            if (nd->kind == N_INT)
+            if (nd->kind == N_INT &&
+                !(nd->n > 2 && nd->s[0]=='0' && (nd->s[1]=='x' || nd->s[1]=='X')))
                 while (i + 1 < nd->n && nd->s[i] == '0') i++;
             for (; i < nd->n; i++)
                 if (nd->s[i] != '_') putchar(nd->s[i]);
@@ -1492,6 +1506,35 @@ static char *pattern_key(int pat) {
         snprintf(key, n + 8, "%d:%.*s", nodes[lit].kind, (int)n, s);
         return key;
     }
+    if (nodes[lit].kind == N_INT && n > 2 && s[0] == '0' &&
+        (s[1] == 'x' || s[1] == 'X')) {
+        /* Hex patterns key by value, so 0x10 duplicates 16. A value
+           past int64 (the range check rejects it) keys by normalized
+           hex text, which cannot collide with a decimal key. */
+        size_t i = 2;
+        while (i < n && (s[i] == '_' || s[i] == '0')) i++;
+        size_t sig = 0;
+        for (size_t j = i; j < n; j++) if (s[j] != '_') sig++;
+        if (sig == 0) { snprintf(key, n + 8, "i:0"); return key; }
+        if (sig > 16 || (sig == 16 && s[i] > '7')) {
+            char *o = key;
+            o += sprintf(o, "i:big:%s", neg ? "-" : "");
+            for (size_t j = i; j < n; j++)
+                if (s[j] != '_') *o++ = (char)tolower((unsigned char)s[j]);
+            *o = 0;
+            return key;
+        }
+        uint64_t v = 0;
+        for (size_t j = i; j < n; j++) {
+            if (s[j] == '_') continue;
+            int d = s[j] >= 'a' ? s[j] - 'a' + 10 :
+                    s[j] >= 'A' ? s[j] - 'A' + 10 : s[j] - '0';
+            v = v * 16 + (uint64_t)d;
+        }
+        snprintf(key, n + 8, "i:%s%llu", neg ? "-" : "",
+                 (unsigned long long)v);
+        return key;
+    }
     /* digits with underscores removed, split at the decimal point */
     char *dig = malloc(n + 1);
     if (!dig) { fprintf(stderr, "error: out of memory\n"); exit(1); }
@@ -1559,13 +1602,20 @@ static void check_expr(int idx) {
     switch (nd->kind) {
         case N_INT: {
             uint64_t v = 0;
-            for (size_t i = 0; i < nd->n; i++) {
+            int hex = nd->n > 2 && nd->s[0] == '0' &&
+                      (nd->s[1] == 'x' || nd->s[1] == 'X');
+            uint64_t base = hex ? 16 : 10;
+            for (size_t i = hex ? 2 : 0; i < nd->n; i++) {
                 if (nd->s[i] == '_') continue;
-                int d = nd->s[i] - '0';
-                if (v > (uint64_t)INT64_MAX / 10 ||
-                    (v == (uint64_t)INT64_MAX / 10 && d > INT64_MAX % 10))
+                int d = !hex ? nd->s[i] - '0' :
+                        nd->s[i] >= 'a' ? nd->s[i] - 'a' + 10 :
+                        nd->s[i] >= 'A' ? nd->s[i] - 'A' + 10 :
+                        nd->s[i] - '0';
+                if (v > (uint64_t)INT64_MAX / base ||
+                    (v == (uint64_t)INT64_MAX / base &&
+                     (uint64_t)d > (uint64_t)INT64_MAX % base))
                     check_die("integer literal out of range:", nd->s, nd->n);
-                v = v * 10 + d;
+                v = v * base + (uint64_t)d;
             }
             break;
         }

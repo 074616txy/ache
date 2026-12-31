@@ -28,6 +28,20 @@ fn is_digit(c: int) -> bool {
     return c >= 48 && c <= 57
 }
 
+fn is_hex_digit(c: int) -> bool {
+    return is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+fn hex_value(c: int) -> int {
+    if c >= 97 {
+        return c - 87
+    }
+    if c >= 65 {
+        return c - 55
+    }
+    return c - 48
+}
+
 fn is_keyword(w: string) -> bool {
     let kws = ["fn", "let", "mut", "if", "else", "while", "for", "in",
                "return", "use", "struct", "enum", "match", "true",
@@ -94,17 +108,35 @@ fn lex_all(src: string) {
             let start = i
             let scol = col
             let mut is_float = false
-            while i < n && (is_digit(byte_at(src, i)) || byte_at(src, i) == 95) {
-                i += 1
-                col += 1
-            }
-            if i + 1 < n && byte_at(src, i) == 46 && is_digit(byte_at(src, i + 1)) {
-                is_float = true
-                i += 1
-                col += 1
-                while i < n && is_digit(byte_at(src, i)) {
+            if c == 48 && i + 1 < n &&
+               (byte_at(src, i + 1) == 120 || byte_at(src, i + 1) == 88) {
+                i += 2
+                col += 2
+                let mut digits = 0
+                while i < n && (is_hex_digit(byte_at(src, i)) ||
+                                byte_at(src, i) == 95) {
+                    if byte_at(src, i) != 95 {
+                        digits += 1
+                    }
                     i += 1
                     col += 1
+                }
+                if digits == 0 {
+                    lex_error(line, scol, "invalid hex literal")
+                }
+            } else {
+                while i < n && (is_digit(byte_at(src, i)) || byte_at(src, i) == 95) {
+                    i += 1
+                    col += 1
+                }
+                if i + 1 < n && byte_at(src, i) == 46 && is_digit(byte_at(src, i + 1)) {
+                    is_float = true
+                    i += 1
+                    col += 1
+                    while i < n && is_digit(byte_at(src, i)) {
+                        i += 1
+                        col += 1
+                    }
                 }
             }
             if is_float {
@@ -1686,6 +1718,59 @@ fn pattern_key(pat: int) -> string {
     if nkind[lit] != "int" && nkind[lit] != "float" {
         return nkind[lit] + ":" + text
     }
+    if nkind[lit] == "int" && len(text) > 2 && byte_at(text, 0) == 48 &&
+       (byte_at(text, 1) == 120 || byte_at(text, 1) == 88) {
+        // Hex patterns key by value, so 0x10 duplicates 16. A value
+        // past int64 (the range check rejects it) keys by normalized
+        // hex text, which cannot collide with a decimal key.
+        let mut i = 2
+        while i < len(text) &&
+              (byte_at(text, i) == 95 || byte_at(text, i) == 48) {
+            i += 1
+        }
+        let mut sig = 0
+        let mut j = i
+        while j < len(text) {
+            if byte_at(text, j) != 95 {
+                sig += 1
+            }
+            j += 1
+        }
+        if sig == 0 {
+            return "i:0"
+        }
+        if sig > 16 || (sig == 16 && byte_at(text, i) > 55) {
+            let mut key = "i:big:"
+            if neg {
+                key += "-"
+            }
+            j = i
+            while j < len(text) {
+                let mut c = byte_at(text, j)
+                if c != 95 {
+                    if c >= 65 && c <= 70 {
+                        c += 32
+                    }
+                    key += chr(c)
+                }
+                j += 1
+            }
+            return key
+        }
+        let mut v = 0
+        j = i
+        while j < len(text) {
+            let c = byte_at(text, j)
+            if c != 95 {
+                v = v * 16 + hex_value(c)
+            }
+            j += 1
+        }
+        if neg {
+            return "i:-" + str(v)
+        }
+        return "i:" + str(v)
+    }
     let mut dig = ""
     let mut dot = -1
     let mut i = 0
@@ -1744,17 +1829,31 @@ fn check_expr_inner(idx: int) {
     check_node = idx
     let kind = nkind[idx]
     if kind == "int" {
-        let mut v = 0
+        let text = ntext[idx]
+        let mut hex = false
         let mut i = 0
-        while i < len(ntext[idx]) {
-            let c = byte_at(ntext[idx], i)
+        if len(text) > 2 && byte_at(text, 0) == 48 &&
+           (byte_at(text, 1) == 120 || byte_at(text, 1) == 88) {
+            hex = true
+            i = 2
+        }
+        let mut v = 0
+        while i < len(text) {
+            let c = byte_at(text, i)
             if c != 95 {
-                let d = c - 48
-                if v > 922337203685477580 ||
-                   (v == 922337203685477580 && d > 7) {
-                    check_die("integer literal out of range:", ntext[idx])
+                if hex {
+                    if v > 576460752303423487 {
+                        check_die("integer literal out of range:", text)
+                    }
+                    v = v * 16 + hex_value(c)
+                } else {
+                    let d = c - 48
+                    if v > 922337203685477580 ||
+                       (v == 922337203685477580 && d > 7) {
+                        check_die("integer literal out of range:", text)
+                    }
+                    v = v * 10 + d
                 }
-                v = v * 10 + d
             }
             i += 1
         }
