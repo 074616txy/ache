@@ -1232,6 +1232,23 @@ fn check_same_type_name(expr: int, want: string, what: string) {
     }
 }
 
+// push/map_set mutate through their first argument, so it must be a
+// place rooted at a mutable variable; mutating a temporary (a literal,
+// a call result) would be silently discarded
+fn check_mutable_place(a0: int, immut_msg: string, place_msg: string,
+                       name: string) {
+    let mut base = a0
+    while nkind[base] == "field" || nkind[base] == "index" {
+        base = nchild[base]
+    }
+    if nkind[base] != "ident" {
+        check_die(place_msg, name)
+    }
+    if lookup_mutable(ntext[base]) == 0 {
+        check_die(immut_msg, ntext[base])
+    }
+}
+
 fn check_stmt(idx: int) {
     check_node = idx
     let kind = nkind[idx]
@@ -1476,9 +1493,8 @@ fn check_call(idx: int) {
             check_die("wrong argument count for", name)
         }
         let a0 = nnext[f]
-        if nkind[a0] == "ident" && lookup_mutable(ntext[a0]) == 0 {
-            check_die("cannot push to immutable", ntext[a0])
-        }
+        check_mutable_place(a0, "cannot push to immutable",
+                            "invalid push target:", name)
         let t = infer(a0)
         if t != 6 && t != 9 && t != 5 {
             check_die("push needs an array:", name)
@@ -1517,9 +1533,8 @@ fn check_call(idx: int) {
         }
         if name == "map_set" {
             let a0 = nnext[f]
-            if nkind[a0] == "ident" && lookup_mutable(ntext[a0]) == 0 {
-                check_die("cannot map_set on immutable", ntext[a0])
-            }
+            check_mutable_place(a0, "cannot map_set on immutable",
+                                "invalid map_set target:", name)
         }
     } else if is_struct(name) {
         if struct_arity(name) != nargs {

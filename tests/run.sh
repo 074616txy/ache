@@ -384,12 +384,15 @@ emit_diff /tmp/ache-rangeorder.ache
 printf 'fn main() { push([1, 2], 3) }\n' > /tmp/ache-pushtemp.ache
 if ./seed/ache check /tmp/ache-pushtemp.ache 2>/dev/null; then echo "FAIL push to temporary accepted"; exit 1; fi
 check_diff /tmp/ache-pushtemp.ache
+emit_diff /tmp/ache-pushtemp.ache
 printf 'fn main() { push(split("a,b", ","), "c") }\n' > /tmp/ache-pushsplit.ache
 if ./seed/ache check /tmp/ache-pushsplit.ache 2>/dev/null; then echo "FAIL push to call result accepted"; exit 1; fi
 check_diff /tmp/ache-pushsplit.ache
+emit_diff /tmp/ache-pushsplit.ache
 printf 'fn main() { map_set(map_new(), "k", 1) }\n' > /tmp/ache-mapsettemp.ache
 if ./seed/ache check /tmp/ache-mapsettemp.ache 2>/dev/null; then echo "FAIL map_set on temporary accepted"; exit 1; fi
 check_diff /tmp/ache-mapsettemp.ache
+emit_diff /tmp/ache-mapsettemp.ache
 # compound assignment evaluates its target exactly once, before the
 # right side: the index function runs once and the element it named
 # is the element updated
