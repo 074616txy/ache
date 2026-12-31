@@ -1,0 +1,133 @@
+// Ache ELF writer, written in Ache.
+// First slice of the native backend: a pure constructor layer that
+// lays out an ELF64 executable in a byte array and writes it with
+// write_bytes. No cc, no as, no ld. The code blob is fixed for now
+// (write "hello\n", exit 42); the encoder and label/patch layers
+// will feed this same layout code later.
+//
+// Layout: ELF header (64 bytes) + one program header (56 bytes),
+// then code and message in a single read+execute PT_LOAD segment
+// based at 0x400000. No section table, no interpreter, no
+// relocations: the only address baked in is the entry point, and
+// the message is reached RIP-relative.
+
+let mut bytes = []
+
+fn push_u8(v: int) {
+    push(bytes, v & 0xFF)
+}
+
+fn push_u16(v: int) {
+    push_u8(v)
+    push_u8(v >> 8)
+}
+
+fn push_u32(v: int) {
+    push_u16(v)
+    push_u16(v >> 16)
+}
+
+fn push_u64(v: int) {
+    push_u32(v)
+    push_u32(v >> 32)
+}
+
+fn push_zeros(count: int) {
+    let mut i = 0
+    while i < count {
+        push_u8(0)
+        i += 1
+    }
+}
+
+// The fixed code blob, 36 bytes:
+//   mov eax, 1          ; write
+//   mov edi, 1          ; stdout
+//   lea rsi, [rip+19]   ; message, right after the code
+//   mov edx, 6          ; "hello\n"
+//   syscall
+//   mov eax, 60         ; exit
+//   mov edi, 42
+//   syscall
+fn push_code() {
+    push_u8(0xB8)
+    push_u32(1)
+    push_u8(0xBF)
+    push_u32(1)
+    push_u8(0x48)
+    push_u8(0x8D)
+    push_u8(0x35)
+    push_u32(19)
+    push_u8(0xBA)
+    push_u32(6)
+    push_u8(0x0F)
+    push_u8(0x05)
+    push_u8(0xB8)
+    push_u32(60)
+    push_u8(0xBF)
+    push_u32(42)
+    push_u8(0x0F)
+    push_u8(0x05)
+    // "hello\n"
+    push_u8(104)
+    push_u8(101)
+    push_u8(108)
+    push_u8(108)
+    push_u8(111)
+    push_u8(10)
+}
+
+fn build() {
+    let base = 0x400000
+    let header_size = 120
+    let file_size = header_size + 42
+    // e_ident: magic, 64-bit, little-endian, version, System V
+    push_u8(0x7F)
+    push_u8(69)
+    push_u8(76)
+    push_u8(70)
+    push_u8(2)
+    push_u8(1)
+    push_u8(1)
+    push_u8(0)
+    push_zeros(8)
+    push_u16(2)
+    push_u16(0x3E)
+    push_u32(1)
+    push_u64(base + header_size)
+    push_u64(64)
+    push_u64(0)
+    push_u32(0)
+    push_u16(64)
+    push_u16(56)
+    push_u16(1)
+    push_u16(0)
+    push_u16(0)
+    push_u16(0)
+    // PT_LOAD, read+execute, whole file
+    push_u32(1)
+    push_u32(5)
+    push_u64(0)
+    push_u64(base)
+    push_u64(base)
+    push_u64(file_size)
+    push_u64(file_size)
+    push_u64(0x1000)
+    push_code()
+}
+
+fn main() {
+    if arg_count() < 2 {
+        eprint("usage: elf <output>")
+        exit(2)
+    }
+    build()
+    if !write_bytes(arg(1), bytes) {
+        eprint("error: cannot write " + arg(1))
+        exit(1)
+    }
+    if !make_executable(arg(1)) {
+        eprint("error: cannot make executable " + arg(1))
+        exit(1)
+    }
+}

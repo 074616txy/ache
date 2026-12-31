@@ -1081,4 +1081,18 @@ reject "hex negative zero arm" 'fn main() { let x = 0 print(match x { -0x0 => 1,
 check_diff /tmp/ache-reject.ache
 reject "hex trailing ident" 'fn main() { print(0x1g) }'
 check_diff /tmp/ache-reject.ache
+# native backend, first slice: compiler/elf.ache lays out an ELF64
+# executable itself (no cc/as/ld) and writes it with write_bytes.
+# The fixed blob prints hello and exits 42; output is deterministic.
+# Executing the result needs Linux x86_64; building it does not.
+./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf /tmp/ache-elf.c
+/tmp/ache-elf /tmp/ache-hello
+/tmp/ache-elf /tmp/ache-hello2
+cmp /tmp/ache-hello /tmp/ache-hello2
+[ "$(wc -c < /tmp/ache-hello)" -eq 162 ] || { echo "FAIL elf size"; exit 1; }
+if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
+    rc=0; out=$(/tmp/ache-hello) || rc=$?
+    [ "$out" = "hello" ] && [ $rc -eq 42 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+fi
 echo "ALL TESTS PASS"
