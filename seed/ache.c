@@ -465,29 +465,102 @@ static int sym_find(Sym *tab, int n, const char *s, size_t len) {
         if (tab[i].n == len && !strncmp(tab[i].name, s, len)) return tab[i].ty;
     return TY_UNKNOWN;
 }
+/* Hash index over a top-level symbol table, so looking up a function,
+   type, field, variant or global stays near-constant as programs grow
+   (a linear scan per call made checking quadratic: 8000 functions took
+   over a second). The index stores table positions, never copies, so
+   fields filled in after registration (a global's real type) are read
+   live. Entries are added incrementally as the table grows; the first
+   entry with a key wins, matching the old scans (duplicates are
+   rejected during registration anyway). Tables are reset where their
+   counts are reset. Keys are the name alone, the owner (tname) alone,
+   or owner+name for fields and variants, which are scoped to their
+   declaring type. */
+enum { IDX_NAME, IDX_OWNER, IDX_OWNER_NAME };
+typedef struct { int *slots; int cap, built, mode; } SymIndex;
+static uint64_t sym_key_hash(const char *owner, size_t on,
+                             const char *name, size_t n, int mode) {
+    uint64_t h = 14695981039346656037ULL;
+    if (mode != IDX_NAME)
+        for (size_t i = 0; i < on; i++) { h ^= (unsigned char)owner[i]; h *= 1099511628211ULL; }
+    if (mode == IDX_OWNER_NAME) { h ^= 0xff; h *= 1099511628211ULL; }
+    if (mode != IDX_OWNER)
+        for (size_t i = 0; i < n; i++) { h ^= (unsigned char)name[i]; h *= 1099511628211ULL; }
+    return h;
+}
+static int sym_key_eq(Sym *e, const char *owner, size_t on,
+                      const char *name, size_t n, int mode) {
+    if (mode != IDX_NAME &&
+        (e->tn != on || !e->tname || strncmp(e->tname, owner, on))) return 0;
+    if (mode != IDX_OWNER &&
+        (e->n != n || strncmp(e->name, name, n))) return 0;
+    return 1;
+}
+static void sym_index_reset(SymIndex *ix) {
+    if (ix->slots) memset(ix->slots, 0, ix->cap * sizeof(int));
+    ix->built = 0;
+}
+static void sym_index_ensure(SymIndex *ix, Sym *tab, int n) {
+    if (n < ix->built) sym_index_reset(ix);
+    if (ix->cap < 2 * (n + 1)) {
+        int cap = ix->cap ? ix->cap : 64;
+        while (cap < 2 * (n + 1)) cap *= 2;
+        int *slots = calloc(cap, sizeof(int));
+        if (!slots) { fprintf(stderr, "out of memory\n"); exit(1); }
+        for (int i = 0; i < ix->cap; i++) if (ix->slots[i]) {
+            Sym *e = &tab[ix->slots[i] - 1];
+            size_t j = sym_key_hash(e->tname, e->tn, e->name, e->n, ix->mode) & (cap - 1);
+            while (slots[j]) j = (j + 1) & (cap - 1);
+            slots[j] = ix->slots[i];
+        }
+        free(ix->slots); ix->slots = slots; ix->cap = cap;
+    }
+    for (; ix->built < n; ix->built++) {
+        Sym *e = &tab[ix->built];
+        size_t j = sym_key_hash(e->tname, e->tn, e->name, e->n, ix->mode) & (ix->cap - 1);
+        while (ix->slots[j]) {
+            if (sym_key_eq(&tab[ix->slots[j] - 1], e->tname, e->tn,
+                           e->name, e->n, ix->mode)) break;
+            j = (j + 1) & (ix->cap - 1);
+        }
+        if (!ix->slots[j]) ix->slots[j] = ix->built + 1;
+    }
+}
+/* Position of the first entry with this key, or -1. */
+static int sym_index_find(SymIndex *ix, Sym *tab, int n,
+                          const char *owner, size_t on,
+                          const char *name, size_t nn) {
+    sym_index_ensure(ix, tab, n);
+    size_t j = sym_key_hash(owner, on, name, nn, ix->mode) & (ix->cap - 1);
+    while (ix->slots[j]) {
+        int i = ix->slots[j] - 1;
+        if (sym_key_eq(&tab[i], owner, on, name, nn, ix->mode)) return i;
+        j = (j + 1) & (ix->cap - 1);
+    }
+    return -1;
+}
 static Sym *struct_syms; static int nstruct_syms, struct_syms_cap;
 static Sym *field_syms; static int nfield_syms, field_syms_cap;
 static Sym *variant_syms; static int nvariant_syms, variant_syms_cap;
+static SymIndex struct_idx = {0, 0, 0, IDX_NAME};
+static SymIndex field_idx = {0, 0, 0, IDX_OWNER_NAME};
+static SymIndex field_name_idx = {0, 0, 0, IDX_NAME};
+static SymIndex field_owner_idx = {0, 0, 0, IDX_OWNER};
+static SymIndex variant_idx = {0, 0, 0, IDX_OWNER_NAME};
+static SymIndex global_idx = {0, 0, 0, IDX_NAME};
+static SymIndex fn_idx = {0, 0, 0, IDX_NAME};
 /* Variants are scoped to their enum: A.X and B.X are different variants. */
 static int variant_tag(const char *en, size_t enn, const char *s, size_t n) {
-    for (int i = 0; i < nvariant_syms; i++)
-        if (variant_syms[i].n == n && !strncmp(variant_syms[i].name, s, n) &&
-            variant_syms[i].tn == enn && !strncmp(variant_syms[i].tname, en, enn))
-            return variant_syms[i].mut;
-    return -1;
+    int i = sym_index_find(&variant_idx, variant_syms, nvariant_syms, en, enn, s, n);
+    return i >= 0 ? variant_syms[i].mut : -1;
 }
 static int variant_payload(const char *en, size_t enn, const char *s, size_t n) {
-    for (int i = 0; i < nvariant_syms; i++)
-        if (variant_syms[i].n == n && !strncmp(variant_syms[i].name, s, n) &&
-            variant_syms[i].tn == enn && !strncmp(variant_syms[i].tname, en, enn))
-            return variant_syms[i].ty;
-    return TY_UNKNOWN;
+    int i = sym_index_find(&variant_idx, variant_syms, nvariant_syms, en, enn, s, n);
+    return i >= 0 ? variant_syms[i].ty : TY_UNKNOWN;
 }
 static int struct_arity(const char *s, size_t n) {
-    for (int i = 0; i < nstruct_syms; i++)
-        if (struct_syms[i].n == n && !strncmp(struct_syms[i].name, s, n))
-            return struct_syms[i].ty;
-    return -1;
+    int i = sym_index_find(&struct_idx, struct_syms, nstruct_syms, 0, 0, s, n);
+    return i >= 0 ? struct_syms[i].ty : -1;
 }
 static int is_struct(const char *s, size_t n) { return struct_arity(s, n) >= 0; }
 static int is_enum(const char *s, size_t n) { return struct_arity(s, n) == -2; }
@@ -574,13 +647,11 @@ static int infer(int idx) {
                 return TY_ENUM;
             size_t snn = 0;
             const char *sn = expr_type_name(nd->child, &snn);
-            for (int i = 0; i < nfield_syms; i++)
-                if (field_syms[i].n == nd->n &&
-                    !strncmp(field_syms[i].name, nd->s, nd->n) &&
-                    (!sn || (field_syms[i].tn == snn &&
-                             !strncmp(field_syms[i].tname, sn, snn))))
-                    return field_syms[i].ty;
-            return TY_INT;
+            int fi = sn ? sym_index_find(&field_idx, field_syms, nfield_syms,
+                                         sn, snn, nd->s, nd->n)
+                        : sym_index_find(&field_name_idx, field_syms,
+                                         nfield_syms, 0, 0, nd->s, nd->n);
+            return fi >= 0 ? field_syms[fi].ty : TY_INT;
         }
         case N_INDEX:
             return infer(nd->child) == TY_ARR_STR ? TY_STR : TY_INT;
@@ -622,7 +693,9 @@ static int infer(int idx) {
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"read_line",9)) return TY_STR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"read_stdin",10)) return TY_STR;
                 if (is_struct(nodes[f].s, nodes[f].n)) return TY_STRUCT;
-                return sym_find(fn_syms, nfn_syms, nodes[f].s, nodes[f].n);
+                { int fi = sym_index_find(&fn_idx, fn_syms, nfn_syms, 0, 0,
+                                          nodes[f].s, nodes[f].n);
+                  return fi >= 0 ? fn_syms[fi].ty : TY_UNKNOWN; }
             }
             if (nodes[f].kind == N_FIELD) return TY_ENUM;
             return TY_UNKNOWN;
@@ -1229,11 +1302,10 @@ static int fn_tys_cap;
 static int check_loop_depth;
 static int cur_ret_ty;
 static const char *cur_ret_tname; static size_t cur_ret_tn;
+static SymIndex check_fn_idx = {0, 0, 0, IDX_NAME};
 static int fn_arity(const char *s, size_t n) {
-    for (int i = 0; i < ncheck_fns; i++)
-        if (check_fns[i].n == n && !strncmp(check_fns[i].name, s, n))
-            return check_fns[i].ty;
-    return -1;
+    int i = sym_index_find(&check_fn_idx, check_fns, ncheck_fns, 0, 0, s, n);
+    return i >= 0 ? check_fns[i].ty : -1;
 }
 static int lookup_mutable(const char *s, size_t n) {
     for (int i = nsyms - 1; i >= 0; i--)
@@ -1337,12 +1409,10 @@ static const char *expr_type_name(int idx, size_t *out_n) {
         }
         size_t bn; const char *owner = expr_type_name(base, &bn);
         if (!owner) return 0;
-        for (int i = 0; i < nfield_syms; i++)
-            if (field_syms[i].n == nd->n && !strncmp(field_syms[i].name, nd->s, nd->n) &&
-                field_syms[i].tn == bn && !strncmp(field_syms[i].tname, owner, bn)) {
-                *out_n = field_syms[i].auxn; return field_syms[i].aux;
-            }
-        return 0;
+        int fi = sym_index_find(&field_idx, field_syms, nfield_syms,
+                                owner, bn, nd->s, nd->n);
+        if (fi < 0) return 0;
+        *out_n = field_syms[fi].auxn; return field_syms[fi].aux;
     }
     if (nd->kind == N_CALL) {
         int f = nd->child;
@@ -1353,11 +1423,9 @@ static const char *expr_type_name(int idx, size_t *out_n) {
         }
         if (nodes[f].kind == N_IDENT) {
             if (is_struct(nodes[f].s, nodes[f].n)) { *out_n = nodes[f].n; return nodes[f].s; }
-            for (int i = 0; i < ncheck_fns; i++)
-                if (check_fns[i].n == nodes[f].n &&
-                    !strncmp(check_fns[i].name, nodes[f].s, nodes[f].n)) {
-                    *out_n = check_fns[i].tn; return check_fns[i].tname;
-                }
+            int fi = sym_index_find(&check_fn_idx, check_fns, ncheck_fns,
+                                    0, 0, nodes[f].s, nodes[f].n);
+            if (fi >= 0) { *out_n = check_fns[fi].tn; return check_fns[fi].tname; }
         }
         return 0;
     }
@@ -1531,15 +1599,10 @@ static void check_expr(int idx) {
                 if (bt != TY_STRUCT && bt != TY_UNKNOWN)
                     check_die("field access on non-struct value:", nd->s, nd->n);
                 size_t on; const char *owner = expr_type_name(nd->child, &on);
-                if (owner) {
-                    int found = 0;
-                    for (int i = 0; i < nfield_syms; i++)
-                        if (field_syms[i].n == nd->n &&
-                            !strncmp(field_syms[i].name, nd->s, nd->n) &&
-                            field_syms[i].tn == on &&
-                            !strncmp(field_syms[i].tname, owner, on)) found = 1;
-                    if (!found) check_die("struct has no field", nd->s, nd->n);
-                }
+                if (owner &&
+                    sym_index_find(&field_idx, field_syms, nfield_syms,
+                                   owner, on, nd->s, nd->n) < 0)
+                    check_die("struct has no field", nd->s, nd->n);
             }
             break;
         case N_MATCH: {
@@ -1622,10 +1685,9 @@ static void check_expr(int idx) {
             if (!narms) check_die("match needs at least one arm in", "match", 5);
             if (!has_wild) {
                 if (sty == TY_ENUM && en) {
-                    int total = 0;
-                    for (int i = 0; i < nvariant_syms; i++)
-                        if (variant_syms[i].tn == enn &&
-                            !strncmp(variant_syms[i].tname, en, enn)) total++;
+                    int si = sym_index_find(&struct_idx, struct_syms,
+                                            nstruct_syms, 0, 0, en, enn);
+                    int total = si >= 0 ? struct_syms[si].mut : 0;
                     if (narms < total)
                         check_die("match is not exhaustive, missing variants of", en, enn);
                 } else if (sty != TY_UNKNOWN)
@@ -1831,15 +1893,14 @@ static void check_expr(int idx) {
             } else if (is_struct(name, n)) {
                 if (struct_arity(name, n) != nargs)
                     check_die("wrong field count for", name, n);
+                int first_fi = sym_index_find(&field_owner_idx, field_syms,
+                                              nfield_syms, name, n, 0, 0);
                 int ai = 0;
                 for (int a = nodes[f].next; a >= 0; a = nodes[a].next, ai++) {
-                    int fi = -1, seen = 0;
-                    for (int i = 0; i < nfield_syms; i++)
-                        if (field_syms[i].tn == n && !strncmp(field_syms[i].tname, name, n)) {
-                            if (seen == ai) { fi = i; break; }
-                            seen++;
-                        }
-                    if (fi < 0) break;
+                    int fi = first_fi + ai;
+                    if (first_fi < 0 || fi >= nfield_syms ||
+                        field_syms[fi].tn != n ||
+                        strncmp(field_syms[fi].tname, name, n)) break;
                     int t = infer(a);
                     if (t != TY_UNKNOWN && t != field_syms[fi].ty)
                         check_die("field type mismatch in construction of", name, n);
@@ -1853,9 +1914,8 @@ static void check_expr(int idx) {
                 int ar = fn_arity(name, n);
                 if (ar < 0) check_die("undefined function", name, n);
                 if (ar != nargs) check_die("wrong argument count for", name, n);
-                int fi = -1;
-                for (int i = 0; i < ncheck_fns; i++)
-                    if (check_fns[i].n==n && !strncmp(check_fns[i].name, name, n)) fi = i;
+                int fi = sym_index_find(&check_fn_idx, check_fns, ncheck_fns,
+                                        0, 0, name, n);
                 int ai = 0;
                 for (int a = nodes[f].next; a >= 0; a = nodes[a].next, ai++) {
                     int t = infer(a), pt = fn_param_tys[fi][ai];
@@ -1875,33 +1935,39 @@ static void check_expr(int idx) {
 }
 static void register_structs(int prog) {
     nstruct_syms = 0; nfield_syms = 0; nvariant_syms = 0;
+    sym_index_reset(&struct_idx); sym_index_reset(&field_idx);
+    sym_index_reset(&field_name_idx); sym_index_reset(&field_owner_idx);
+    sym_index_reset(&variant_idx);
+    /* Type names first, so fields and payloads can reference types
+       declared later in the file. Duplicate checks run in declaration
+       order, so the first duplicate reported is unchanged. */
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_STRUCT && nodes[c].kind != N_ENUM) continue;
-        for (int d = nodes[prog].child; d >= 0 && d != c; d = nodes[d].next)
-            if ((nodes[d].kind == N_STRUCT || nodes[d].kind == N_ENUM) &&
-                nodes[d].n == nodes[c].n && !strncmp(nodes[d].s, nodes[c].s, nodes[c].n)) {
-                fprintf(stderr, "error: duplicate type '%.*s'\n", (int)nodes[c].n, nodes[c].s);
+        if (sym_index_find(&struct_idx, struct_syms, nstruct_syms,
+                           0, 0, nodes[c].s, nodes[c].n) >= 0) {
+            fprintf(stderr, "error: duplicate type '%.*s'\n", (int)nodes[c].n, nodes[c].s);
+            exit(1);
+        }
+        StrSet members = {0, 0, 0};
+        int nmembers = 0;
+        for (int p = nodes[c].child; p >= 0; p = nodes[p].next, nmembers++) {
+            char *key = malloc(nodes[p].n + 1);
+            if (!key) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+            memcpy(key, nodes[p].s, nodes[p].n); key[nodes[p].n] = 0;
+            if (strset_add(&members, key)) {
+                fprintf(stderr, "error: duplicate %s '%.*s' in '%.*s'\n",
+                        nodes[c].kind == N_STRUCT ? "field" : "variant",
+                        (int)nodes[p].n, nodes[p].s, (int)nodes[c].n, nodes[c].s);
                 exit(1);
             }
-        for (int p = nodes[c].child; p >= 0; p = nodes[p].next)
-            for (int q = nodes[c].child; q >= 0 && q != p; q = nodes[q].next)
-                if (nodes[q].n == nodes[p].n && !strncmp(nodes[q].s, nodes[p].s, nodes[p].n)) {
-                    fprintf(stderr, "error: duplicate %s '%.*s' in '%.*s'\n",
-                            nodes[c].kind == N_STRUCT ? "field" : "variant",
-                            (int)nodes[p].n, nodes[p].s, (int)nodes[c].n, nodes[c].s);
-                    exit(1);
-                }
-    }
-    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
-        if (nodes[c].kind == N_STRUCT) {
-            int nfields = 0;
-            for (int p = nodes[c].child; p >= 0; p = nodes[p].next) nfields++;
-            sym_add(&struct_syms, &nstruct_syms, &struct_syms_cap,
-                    nodes[c].s, nodes[c].n, nfields);
-        } else if (nodes[c].kind == N_ENUM) {
-            sym_add(&struct_syms, &nstruct_syms, &struct_syms_cap,
-                    nodes[c].s, nodes[c].n, -2);
         }
+        for (int i = 0; i < members.cap; i++) free(members.slots[i]);
+        free(members.slots);
+        sym_add(&struct_syms, &nstruct_syms, &struct_syms_cap,
+                nodes[c].s, nodes[c].n,
+                nodes[c].kind == N_STRUCT ? nmembers : -2);
+        if (nodes[c].kind == N_ENUM)
+            struct_syms[nstruct_syms-1].mut = nmembers;
     }
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_STRUCT) continue;
@@ -2012,13 +2078,12 @@ static void init_walk(int idx) {
     Node *nd = &nodes[idx];
     switch (nd->kind) {
         case N_IDENT: {
-            for (int i = init_current; i < nglobal_syms; i++)
-                if (global_syms[i].n == nd->n &&
-                    !strncmp(global_syms[i].name, nd->s, nd->n) &&
-                    !init_in_scope(nd->s, nd->n)) {
-                    check_node = idx;
-                    check_die("global used before initialization", nd->s, nd->n);
-                }
+            int gi = sym_index_find(&global_idx, global_syms, nglobal_syms,
+                                    0, 0, nd->s, nd->n);
+            if (gi >= init_current && gi >= 0 && !init_in_scope(nd->s, nd->n)) {
+                check_node = idx;
+                check_die("global used before initialization", nd->s, nd->n);
+            }
             break;
         }
         case N_CALL: {
@@ -2028,12 +2093,9 @@ static void init_walk(int idx) {
             if (nodes[f].kind == N_IDENT &&
                 !is_builtin_name(nodes[f].s, nodes[f].n) &&
                 !is_struct(nodes[f].s, nodes[f].n)) {
-                for (int c = nodes[init_prog].child; c >= 0; c = nodes[c].next)
-                    if (nodes[c].kind == N_FN && nodes[c].n == nodes[f].n &&
-                        !strncmp(nodes[c].s, nodes[f].s, nodes[f].n)) {
-                        init_walk_fn(c);
-                        break;
-                    }
+                int fi = sym_index_find(&check_fn_idx, check_fns, ncheck_fns,
+                                        0, 0, nodes[f].s, nodes[f].n);
+                if (fi >= 0) init_walk_fn(check_fns[fi].id);
             } else if (nodes[f].kind != N_IDENT && nodes[f].kind != N_FIELD) {
                 init_walk(f);
             }
@@ -2097,12 +2159,14 @@ static void check_program(int prog) {
     ncheck_fns = 0;
     nfn_syms = 0;
     nglobal_syms = 0;
+    sym_index_reset(&check_fn_idx);
+    sym_index_reset(&fn_idx);
+    sym_index_reset(&global_idx);
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_LET) continue;
-        for (int i = 0; i < nglobal_syms; i++)
-            if (global_syms[i].n == nodes[c].n &&
-                !strncmp(global_syms[i].name, nodes[c].s, nodes[c].n))
-                check_die("duplicate global", nodes[c].s, nodes[c].n);
+        if (sym_index_find(&global_idx, global_syms, nglobal_syms,
+                           0, 0, nodes[c].s, nodes[c].n) >= 0)
+            check_die("duplicate global", nodes[c].s, nodes[c].n);
         sym_add(&global_syms, &nglobal_syms, &global_syms_cap,
                 nodes[c].s, nodes[c].n, infer(nodes[c].child));
         global_syms[nglobal_syms-1].mut = nodes[c].flag;
@@ -2198,6 +2262,7 @@ static void check_program(int prog) {
             fn_ret_tys[ncheck_fns] != TY_VOID && fn_ret_tys[ncheck_fns] != TY_INT)
             check_die("main must return int or nothing, not", nodes[c].s, nodes[c].n);
         sym_add(&check_fns, &ncheck_fns, &check_fns_cap, nodes[c].s, nodes[c].n, ar);
+        check_fns[ncheck_fns-1].id = c; /* declaration node, for init_walk */
         /* Register the return type where infer() looks, before any body
            is checked, so call sites see the real type (void included). */
         sym_add(&fn_syms, &nfn_syms, &fn_syms_cap, nodes[c].s, nodes[c].n,
@@ -2251,11 +2316,12 @@ static void check_program(int prog) {
         if (nodes[c].kind != N_FN) continue;
         seed_globals();
         cur_ret_ty = TY_UNKNOWN; cur_ret_tname = 0; cur_ret_tn = 0;
-        for (int i = 0; i < ncheck_fns; i++)
-            if (check_fns[i].n==nodes[c].n && !strncmp(check_fns[i].name, nodes[c].s, nodes[c].n)) {
-                cur_ret_ty = fn_ret_tys[i];
-                cur_ret_tname = check_fns[i].tname; cur_ret_tn = check_fns[i].tn;
-            }
+        { int fi = sym_index_find(&check_fn_idx, check_fns, ncheck_fns,
+                                  0, 0, nodes[c].s, nodes[c].n);
+          if (fi >= 0) {
+              cur_ret_ty = fn_ret_tys[fi];
+              cur_ret_tname = check_fns[fi].tname; cur_ret_tn = check_fns[fi].tn;
+          } }
         for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
             if (nodes[p].kind == N_BLOCK) {
                 check_block(p);
@@ -2669,11 +2735,9 @@ static void gen_program(int prog) {
         if (nodes[c].kind != N_LET) continue;
         int ty = infer(nodes[c].child);
         const char *tn = 0; size_t tnn = 0;
-        for (int i = 0; i < nglobal_syms; i++)
-            if (global_syms[i].n == nodes[c].n &&
-                !strncmp(global_syms[i].name, nodes[c].s, nodes[c].n)) {
-                tn = global_syms[i].tname; tnn = global_syms[i].tn;
-            }
+        { int gi = sym_index_find(&global_idx, global_syms, nglobal_syms,
+                                  0, 0, nodes[c].s, nodes[c].n);
+          if (gi >= 0) { tn = global_syms[gi].tname; tnn = global_syms[gi].tn; } }
         if ((ty == TY_STRUCT || ty == TY_ENUM) && tn)
             printf("ache_u_%.*s ache_v_%.*s;\n", (int)tnn, tn,
                    (int)nodes[c].n, nodes[c].s);
@@ -2684,15 +2748,14 @@ static void gen_program(int prog) {
     /* prototypes */
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_FN) continue;
-        int ret = sym_find(fn_syms, nfn_syms, nodes[c].s, nodes[c].n);
+        int fidx = sym_index_find(&fn_idx, fn_syms, nfn_syms, 0, 0,
+                                  nodes[c].s, nodes[c].n);
+        int ret = fidx >= 0 ? fn_syms[fidx].ty : TY_UNKNOWN;
         int is_main = nodes[c].n==4 && !strncmp(nodes[c].s,"main",4);
         if (is_main) printf("int main(int argc, char** argv");
         else if (ret == TY_STRUCT || ret == TY_ENUM) {
-            const char *tn = 0; size_t tnn = 0;
-            for (int i = 0; i < nfn_syms; i++)
-                if (fn_syms[i].n == nodes[c].n && !strncmp(fn_syms[i].name, nodes[c].s, nodes[c].n)) {
-                    tn = fn_syms[i].tname; tnn = fn_syms[i].tn;
-                }
+            const char *tn = fidx >= 0 ? fn_syms[fidx].tname : 0;
+            size_t tnn = fidx >= 0 ? fn_syms[fidx].tn : 0;
             printf("ache_u_%.*s ache_u_%.*s(", (int)tnn, tn, (int)nodes[c].n, nodes[c].s);
         }
         else printf("%s ache_u_%.*s(", c_type(ret), (int)nodes[c].n, nodes[c].s);
@@ -2715,15 +2778,14 @@ static void gen_program(int prog) {
             nodes[c].kind == N_LET) continue;
         if (nodes[c].kind != N_FN) cg_die("top-level declaration", c);
         seed_globals();
-        int ret = sym_find(fn_syms, nfn_syms, nodes[c].s, nodes[c].n);
+        int fidx = sym_index_find(&fn_idx, fn_syms, nfn_syms, 0, 0,
+                                  nodes[c].s, nodes[c].n);
+        int ret = fidx >= 0 ? fn_syms[fidx].ty : TY_UNKNOWN;
         int is_main = nodes[c].n==4 && !strncmp(nodes[c].s,"main",4);
         if (is_main) printf("int main(int argc, char** argv");
         else if (ret == TY_STRUCT || ret == TY_ENUM) {
-            const char *tn = 0; size_t tnn = 0;
-            for (int i = 0; i < nfn_syms; i++)
-                if (fn_syms[i].n == nodes[c].n && !strncmp(fn_syms[i].name, nodes[c].s, nodes[c].n)) {
-                    tn = fn_syms[i].tname; tnn = fn_syms[i].tn;
-                }
+            const char *tn = fidx >= 0 ? fn_syms[fidx].tname : 0;
+            size_t tnn = fidx >= 0 ? fn_syms[fidx].tn : 0;
             printf("ache_u_%.*s ache_u_%.*s(", (int)tnn, tn, (int)nodes[c].n, nodes[c].s);
         }
         else printf("%s ache_u_%.*s(", c_type(ret), (int)nodes[c].n, nodes[c].s);

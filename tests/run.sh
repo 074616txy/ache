@@ -911,4 +911,17 @@ reject "read_stdin arity" 'fn main() { print(read_stdin("x")) }'
 check_diff /tmp/ache-reject.ache
 reject "read_line redefinition" 'fn read_line() -> string { return "" } fn main() { print(read_line()) }'
 check_diff /tmp/ache-reject.ache
+# top-level symbol lookup is hash-indexed, not a scan per reference:
+# 4000 functions called in reverse definition order (the worst case
+# for a linear scan) check and emit well inside the timeout, and a
+# duplicate hiding at the end is still caught
+awk 'BEGIN { for (i = 0; i < 4000; i++) printf "fn f%d(x: int) -> int { return x + %d }\n", i, i;
+             print "fn main() {";
+             for (i = 3999; i >= 0; i--) printf "print(f%d(1))\n", i;
+             print "}" }' > /tmp/ache-manyfns.ache
+$TO ./seed/ache check /tmp/ache-manyfns.ache > /dev/null
+$TO ./seed/ache emit-c /tmp/ache-manyfns.ache > /dev/null
+{ cat /tmp/ache-manyfns.ache; echo 'fn f0(x: int) -> int { return x }'; } > /tmp/ache-manyfns-dup.ache
+rc=0; ./seed/ache check /tmp/ache-manyfns-dup.ache > /dev/null 2>&1 || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL duplicate fn among many rc=$rc"; exit 1; }
 echo "ALL TESTS PASS"
