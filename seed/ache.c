@@ -4111,7 +4111,7 @@ static int load_module(const char *path, int dump_ast) {
         }
     }
     /* Meta is exactly a u64 source hash and a node-count varint. */
-    uint64_t source_hash = 0;
+    uint64_t source_hash = 0, meta_nodes = 0;
     {
         if (secs[2].len < 9) {
             fprintf(stderr, "corrupt .acheb: meta section too short\n"); return 1;
@@ -4119,11 +4119,30 @@ static int load_module(const char *path, int dump_ast) {
         for (int k = 0; k < 8; k++)
             source_hash |= (uint64_t)buf[secs[2].off + k] << (8 * k);
         Reader r = {buf + secs[2].off + 8, (size_t)secs[2].len - 8, 0};
-        (void)rvarint(&r); /* node count */
+        meta_nodes = rvarint(&r); /* node count, checked below */
         if (r.at != r.len) {
             fprintf(stderr, "corrupt .acheb: meta section has trailing bytes\n");
             return 1;
         }
+    }
+    /* Parse the AST for info exactly as for dump, before printing
+       anything: a module whose AST is corrupt, or whose meta node
+       count disagrees with the tree, is corrupt however good its
+       CRCs are. */
+    int root;
+    {
+        Reader r = {buf + secs[1].off, (size_t)secs[1].len, 0};
+        root = read_ast_depth(&r, 0);
+        if (r.at != r.len) {
+            fprintf(stderr, "corrupt .acheb: AST section has trailing bytes\n");
+            return 1;
+        }
+    }
+    if ((uint64_t)count_nodes(root) != meta_nodes) {
+        fprintf(stderr, "corrupt .acheb: node count mismatch "
+                        "(meta %llu, actual %d)\n",
+                (unsigned long long)meta_nodes, count_nodes(root));
+        return 1;
     }
     if (!dump_ast) {
         for (uint32_t i = 0; i < nsec; i++)
@@ -4132,12 +4151,6 @@ static int load_module(const char *path, int dump_ast) {
                    (unsigned long long)secs[i].len, secs[i].crc);
         printf("  source fnv1a64: %016llx\n", (unsigned long long)source_hash);
     } else {
-        Reader r = {buf + secs[1].off, (size_t)secs[1].len, 0};
-        int root = read_ast_depth(&r, 0);
-        if (r.at != r.len) {
-            fprintf(stderr, "corrupt .acheb: AST section has trailing bytes\n");
-            return 1;
-        }
         dump(root, 0);
     }
     return 0;

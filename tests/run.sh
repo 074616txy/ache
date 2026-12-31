@@ -103,6 +103,20 @@ for f in /tmp/ache-typeflip.acheb /tmp/ache-crcflip.acheb; do
         [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && [ -s /tmp/ache-corrupt.err ] || { echo "FAIL corrupt module $cmd $f rc=$rc"; exit 1; }
     done
 done
+# CRC-correct but semantically corrupt modules: a bad AST node
+# kind (250) and a meta node count (999) that disagrees with the
+# tree (1 node) must fail for info exactly as for dump, with the
+# specific diagnostic (not a CRC error). Tiny hand-built modules:
+# strings=[00], AST=[kind 0 0 0 0 0], meta=hash0+count, CRCs
+# precomputed into the section table.
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\001\215\357\002\322\001\006\334\233\313\005\003\011\070\044\016\221\000\372\000\000\000\000\000\000\000\000\000\000\000\000\000\001' > /tmp/ache-badkind.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\001\215\357\002\322\001\006\243\241\302\261\003\012\376\230\321\154\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\347\007' > /tmp/ache-badcount.acheb
+for cmd in info dump; do
+    rc=0; ./seed/ache $cmd /tmp/ache-badkind.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "bad node kind 250" /tmp/ache-corrupt.err || { echo "FAIL bad node kind $cmd rc=$rc"; exit 1; }
+    rc=0; ./seed/ache $cmd /tmp/ache-badcount.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "node count mismatch" /tmp/ache-corrupt.err || { echo "FAIL node count $cmd rc=$rc"; exit 1; }
+done
 # many shallow unary ops must not trip the nesting limit
 { echo 'fn main() {'; i=0; while [ $i -lt 300 ]; do echo '    print(-1)'; i=$((i+1)); done; echo '}'; } > /tmp/ache-unary.ache
 ./seed/ache parse /tmp/ache-unary.ache > /dev/null
