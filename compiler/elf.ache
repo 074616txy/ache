@@ -17,8 +17,8 @@
 // indexed lea, a writable global slot in its own RW page, and
 // a mmap bump arena with an out-of-memory trap, and a
 // write_all loop the trap stubs share, and byte-loop
-// memcpy/memset/memcmp, strlen, arena strcat, strcmp and
-// print_str),
+// memcpy/memset/memcmp, strlen, arena strcat, strcmp,
+// print_str and bounds-checked byte_at),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -1176,6 +1176,28 @@ fn emit_print_str(strlen_fn: int, write_fn: int) {
     emit_ret()
 }
 
+// byte_at(s, i): the unsigned byte at i, trapping with the
+// seed runtime's message when i is outside 0..len-1. The
+// range check is unsigned (cmp + jae): a negative i is a
+// huge unsigned value, so one compare covers both ends,
+// like the shift check. rbx holds s across the strlen call
+// and i waits in a stack slot; the single push plus the
+// 16-byte frame keep rsp 16-aligned at the call.
+fn emit_byte_at(strlen_fn: int, trap_oob: int) {
+    emit_push(rbx)
+    emit_mov_rr(rbx, rdi)
+    emit_sub_rsp(16)
+    emit_mov_store_mem(rsp, 0, rsi)
+    emit_call(strlen_fn)
+    emit_mov_load_mem(rcx, rsp, 0)
+    emit_cmp_rr(rcx, rax)
+    emit_jcc(3, trap_oob)
+    emit_movzx_byte_indexed(rax, rbx, rcx, 0, 0)
+    emit_add_rsp(16)
+    emit_pop(rbx)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -1213,6 +1235,9 @@ fn build_code() {
     let strcmp_fn = label_new()
     let print_str_fn = label_new()
     let str_d = label_new()
+    let byte_at_fn = label_new()
+    let trap_byte_oob = label_new()
+    let msg_byte_oob = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
     emit_lea_rip(rsi, msg)
@@ -1750,6 +1775,18 @@ fn build_code() {
     emit_call(print_str_fn)
     emit_mov_imm32(rdi, 7)
     emit_call(print_fn)
+    // byte_at: first and last byte of "ache" (97, 101); the
+    // trap variant moves the last index one past the end
+    emit_lea_rip(rdi, str_a)
+    emit_mov_imm32(rsi, 0)
+    emit_call(byte_at_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_mov_imm32(rsi, 3) // byte_at last
+    emit_call(byte_at_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -1886,6 +1923,10 @@ fn build_code() {
     emit_strcmp()
     label_define(print_str_fn)
     emit_print_str(strlen_fn, write_fn)
+    label_define(byte_at_fn)
+    emit_byte_at(strlen_fn, trap_byte_oob)
+    label_define(trap_byte_oob)
+    emit_trap_stub(msg_byte_oob, 25, write_fn)
     label_define(msg)
     // "hello\n"
     emit_u8(104)
@@ -1906,6 +1947,8 @@ fn build_code() {
     emit_bytes("out of memory\n")
     label_define(msg_write)
     emit_bytes("write_all ok\n")
+    label_define(msg_byte_oob)
+    emit_bytes("byte index out of bounds\n")
     label_define(str_a)
     emit_bytes("ache")
     emit_u8(0)

@@ -2099,7 +2099,7 @@ check_diff /tmp/ache-longarm.ache
 # no-ops, and strlen/strcat/strcmp:
 # arena-built "ache native" written at its strlen, empty left
 # side, strcmp equal/less/greater/prefix/empty, print_str
-# of a word and of the empty string);
+# of a word and of the empty string, byte_at first/last);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2115,7 +2115,7 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf-dup /tmp/ache-elf-dup.c
 rm -f /tmp/ache-dup-out
 if /tmp/ache-elf-dup /tmp/ache-dup-out 2>/dev/null; then echo "FAIL duplicate label accepted"; exit 1; fi
 [ ! -e /tmp/ache-dup-out ] || { echo "FAIL duplicate label wrote output"; exit 1; }
-[ "$(wc -c < /tmp/ache-hello)" -eq 4104 ] || { echo "FAIL elf size"; exit 1; }
+[ "$(wc -c < /tmp/ache-hello)" -eq 8200 ] || { echo "FAIL elf size"; exit 1; }
 if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
     rc=0; out=$(/tmp/ache-hello) || rc=$?
     [ "$out" = "hello
@@ -2206,16 +2206,20 @@ ache native
 -97
 ache
 
-7" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+7
+97
+101" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     # trap runtime: sed variants that divide by zero, overflow
-    # INT64_MIN / -1, shift by 64 and allocate a negative size
+    # INT64_MIN / -1, shift by 64, allocate a negative size and
+    # read one byte past a string
     # must print the seed
     # runtime's message to stderr and exit 1, not fault
     sed 's/emit_mov_imm32(rsi, 7) \/\/ checked divisor/emit_mov_imm32(rsi, 0) \/\/ checked divisor/' compiler/elf.ache > /tmp/ache-elf-trap0.ache
     sed 's/emit_call(mod_fn) \/\/ checked mod edge/emit_call(div_fn) \/\/ checked mod edge/' compiler/elf.ache > /tmp/ache-elf-trap1.ache
     sed 's/emit_mov_imm32(rsi, 63) \/\/ checked shift count/emit_mov_imm32(rsi, 64) \/\/ checked shift count/' compiler/elf.ache > /tmp/ache-elf-trap2.ache
     sed 's/emit_mov_imm32(rdi, 24) \/\/ arena alloc/emit_mov_imm(rdi, -1) \/\/ arena alloc/' compiler/elf.ache > /tmp/ache-elf-trap3.ache
-    for spec in "trap0 division by zero" "trap1 division overflow" "trap2 shift count out of range" "trap3 out of memory"; do
+    sed 's/emit_mov_imm32(rsi, 3) \/\/ byte_at last/emit_mov_imm32(rsi, 4) \/\/ byte_at last/' compiler/elf.ache > /tmp/ache-elf-trap4.ache
+    for spec in "trap0 division by zero" "trap1 division overflow" "trap2 shift count out of range" "trap3 out of memory" "trap4 byte index out of bounds"; do
         set -- $spec; name=$1; shift; want="$*"
         ./seed/ache emit-c /tmp/ache-elf-$name.ache > /tmp/ache-elf-$name.c
         cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf-$name /tmp/ache-elf-$name.c
