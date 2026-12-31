@@ -1612,6 +1612,141 @@ static int block_returns(int idx) {
         if (stmt_returns(c)) return 1;
     return 0;
 }
+/* Global initializers run in source order, so a function called from an
+   initializer must not touch a global that is not initialized yet
+   (index >= init_current), directly or through further calls. Locals,
+   parameters, loop variables and match binders shadow globals. */
+static int init_prog, init_current, init_depth;
+static int *init_visited, init_nvisited, init_visited_cap;
+static const char **init_scope;
+static size_t *init_scope_n;
+static int init_nscope, init_scope_cap;
+static void init_scope_push(const char *s, size_t n) {
+    if (init_nscope == init_scope_cap) {
+        init_scope_cap = init_scope_cap ? init_scope_cap * 2 : 64;
+        init_scope = realloc(init_scope, sizeof(char*) * init_scope_cap);
+        init_scope_n = realloc(init_scope_n, sizeof(size_t) * init_scope_cap);
+        if (!init_scope || !init_scope_n) exit(1);
+    }
+    init_scope[init_nscope] = s;
+    init_scope_n[init_nscope] = n;
+    init_nscope++;
+}
+static int init_in_scope(const char *s, size_t n) {
+    for (int i = 0; i < init_nscope; i++)
+        if (init_scope_n[i] == n && !strncmp(init_scope[i], s, n)) return 1;
+    return 0;
+}
+static void init_walk(int idx);
+static void init_walk_fn(int fn) {
+    for (int i = 0; i < init_nvisited; i++)
+        if (init_visited[i] == fn) return;
+    if (init_nvisited == init_visited_cap) {
+        init_visited_cap = init_visited_cap ? init_visited_cap * 2 : 64;
+        init_visited = realloc(init_visited, sizeof(int) * init_visited_cap);
+        if (!init_visited) exit(1);
+    }
+    init_visited[init_nvisited++] = fn;
+    int saved = init_nscope;
+    init_nscope = 0;
+    for (int p = nodes[fn].child; p >= 0; p = nodes[p].next)
+        if (nodes[p].kind == N_PARAM &&
+            !(nodes[p].n == 2 && !strncmp(nodes[p].s, "->", 2)))
+            init_scope_push(nodes[p].s, nodes[p].n);
+    for (int p = nodes[fn].child; p >= 0; p = nodes[p].next)
+        if (nodes[p].kind == N_BLOCK) init_walk(p);
+    init_nscope = saved;
+}
+static void init_walk(int idx) {
+    if (idx < 0) return;
+    if (++init_depth > 512) {
+        fprintf(stderr, "error: expression nesting too deep\n");
+        exit(1);
+    }
+    Node *nd = &nodes[idx];
+    switch (nd->kind) {
+        case N_IDENT: {
+            for (int i = init_current; i < nglobal_syms; i++)
+                if (global_syms[i].n == nd->n &&
+                    !strncmp(global_syms[i].name, nd->s, nd->n) &&
+                    !init_in_scope(nd->s, nd->n)) {
+                    check_node = idx;
+                    check_die("global used before initialization", nd->s, nd->n);
+                }
+            break;
+        }
+        case N_CALL: {
+            int f = nd->child;
+            for (int a = nodes[f].next; a >= 0; a = nodes[a].next)
+                init_walk(a);
+            if (nodes[f].kind == N_IDENT &&
+                !is_builtin_name(nodes[f].s, nodes[f].n) &&
+                !is_struct(nodes[f].s, nodes[f].n)) {
+                for (int c = nodes[init_prog].child; c >= 0; c = nodes[c].next)
+                    if (nodes[c].kind == N_FN && nodes[c].n == nodes[f].n &&
+                        !strncmp(nodes[c].s, nodes[f].s, nodes[f].n)) {
+                        init_walk_fn(c);
+                        break;
+                    }
+            } else if (nodes[f].kind != N_IDENT && nodes[f].kind != N_FIELD) {
+                init_walk(f);
+            }
+            break;
+        }
+        case N_FIELD:
+            init_walk(nd->child);
+            break;
+        case N_MATCH: {
+            init_walk(nd->child);
+            for (int arm = nodes[nd->child].next; arm >= 0; arm = nodes[arm].next) {
+                int pat = nodes[arm].child, body = nodes[pat].next;
+                int saved = init_nscope;
+                if (nodes[pat].kind == N_CALL) {
+                    int bind = nodes[nodes[pat].child].next;
+                    if (bind >= 0 && nodes[bind].kind == N_IDENT &&
+                        !(nodes[bind].n == 1 && nodes[bind].s[0] == '_'))
+                        init_scope_push(nodes[bind].s, nodes[bind].n);
+                }
+                init_walk(body);
+                init_nscope = saved;
+            }
+            break;
+        }
+        case N_LET:
+            init_walk(nd->child);
+            init_scope_push(nd->s, nd->n);
+            break;
+        case N_BLOCK: {
+            int saved = init_nscope;
+            for (int c = nd->child; c >= 0; c = nodes[c].next) init_walk(c);
+            init_nscope = saved;
+            break;
+        }
+        case N_FOR: {
+            int saved = init_nscope;
+            init_walk(child_at(idx, 0));
+            init_scope_push(nd->s, nd->n);
+            init_walk(child_at(idx, 1));
+            init_nscope = saved;
+            break;
+        }
+        case N_PARAM: case N_INT: case N_FLOAT: case N_STRING:
+        case N_BOOL: case N_NIL: case N_BREAK: case N_CONTINUE:
+            break;
+        default:
+            for (int c = nd->child; c >= 0; c = nodes[c].next) init_walk(c);
+            break;
+    }
+    init_depth--;
+}
+static void check_global_init_reach(int prog, int init, int gi) {
+    init_prog = prog;
+    init_current = gi;
+    init_depth = 0;
+    init_nvisited = 0;
+    init_nscope = 0;
+    init_walk(init);
+}
 static void check_program(int prog) {
     ncheck_fns = 0;
     nfn_syms = 0;
@@ -1759,6 +1894,7 @@ static void check_program(int prog) {
             check_expr(nodes[c].child);
             if (infer(nodes[c].child) == TY_VOID)
                 check_die("cannot bind a void value to", nodes[c].s, nodes[c].n);
+            check_global_init_reach(prog, nodes[c].child, gi);
             global_syms[gi].ty = infer(nodes[c].child);
             size_t tnn; const char *tn = expr_type_name(nodes[c].child, &tnn);
             if (tn) { global_syms[gi].tname = tn; global_syms[gi].tn = tnn; }

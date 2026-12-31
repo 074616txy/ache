@@ -129,6 +129,9 @@ printf 'enum E { A, B } fn main() { let e = E.A print(match e { E.A => 1, E.A =>
 printf 'fn main() { print(match 1 { x => x, _ => 0 }) }\n' > /tmp/ache-neg44.ache
 printf 'fn main() { print(match 1 { "a" => 1, _ => 0 }) }\n' > /tmp/ache-neg45.ache
 printf 'fn main() { print(match 1 { 1 => 1, 1 => 2, _ => 0 }) }\n' > /tmp/ache-neg46.ache
+printf 'fn f() -> int { return b }\nlet a = f()\nlet b = 42\nfn main() { print(a) }\n' > /tmp/ache-neg47.ache
+printf 'fn f(b: int) -> int { return b }\nlet a = f(7)\nlet b = 42\nfn main() { print(a) }\n' > /tmp/ache-neg48.ache
+printf 'fn g() -> int { return b }\nfn f() -> int { return g() }\nlet a = f()\nlet b = 42\nfn main() { print(a) }\n' > /tmp/ache-neg49.ache
 for f in /tmp/ache-neg1.ache /tmp/ache-neg2.ache /tmp/ache-neg3.ache \
          /tmp/ache-neg4.ache /tmp/ache-neg5.ache /tmp/ache-neg6.ache \
          /tmp/ache-neg7.ache /tmp/ache-neg8.ache /tmp/ache-neg9.ache \
@@ -145,7 +148,7 @@ for f in /tmp/ache-neg1.ache /tmp/ache-neg2.ache /tmp/ache-neg3.ache \
          /tmp/ache-neg37.ache /tmp/ache-neg38.ache /tmp/ache-neg39.ache \
          /tmp/ache-neg40.ache /tmp/ache-neg41.ache /tmp/ache-neg42.ache \
          /tmp/ache-neg43.ache /tmp/ache-neg44.ache /tmp/ache-neg45.ache \
-         /tmp/ache-neg46.ache; do check_diff "$f"; done
+         /tmp/ache-neg46.ache /tmp/ache-neg47.ache /tmp/ache-neg48.ache /tmp/ache-neg49.ache; do check_diff "$f"; done
 # review regressions: programs the checker must reject
 reject() {
     printf '%s\n' "$2" > /tmp/ache-reject.ache
