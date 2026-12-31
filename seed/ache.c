@@ -597,6 +597,7 @@ static int infer(int idx) {
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"write_file",10)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"env_get",7)) return TY_STR;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"env_has",7)) return TY_BOOL;
+                if (nodes[f].n==11 && !strncmp(nodes[f].s,"append_file",11)) return TY_BOOL;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"eprint",6)) return TY_VOID;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"exit",4)) return TY_VOID;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_len",7)) return TY_INT;
@@ -927,7 +928,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"map_keys",8)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"fields",6)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"env_get",7)) ||
-                        (nodes[f].n==7 && !strncmp(nodes[f].s,"env_has",7)))) {
+                        (nodes[f].n==7 && !strncmp(nodes[f].s,"env_has",7)) ||
+                        (nodes[f].n==11 && !strncmp(nodes[f].s,"append_file",11)))) {
                 int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
                 gen_arg_refs(nodes[f].next, seq);
@@ -1787,6 +1789,7 @@ static void check_expr(int idx) {
                     {"starts_with",2,{TY_STR,TY_STR,0}}, {"contains",2,{TY_STR,TY_STR,0}},
                     {"trim",1,{TY_STR,0,0}}, {"fields",1,{TY_STR,0,0}},
                     {"env_get",1,{TY_STR,0,0}}, {"env_has",1,{TY_STR,0,0}},
+                    {"append_file",2,{TY_STR,TY_STR,0}},
                     {0,0,{0,0,0}}
                 };
                 int bi = -1;
@@ -1917,7 +1920,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
         "starts_with","contains","trim","map_keys","parse_float","str_float","fields",
-        "env_get","env_has",0
+        "env_get","env_has","append_file",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -2292,6 +2295,13 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) bool ache_write_file(const char* path, const char* data) {\n"
            "  FILE* f = fopen(path, \"wb\");\n"
+           "  if (!f) return false;\n"
+           "  size_t n = strlen(data);\n"
+           "  int ok = fwrite(data, 1, n, f) == n;\n"
+           "  return fclose(f) == 0 && ok;\n"
+           "}\n"
+           "static __attribute__((unused)) bool ache_append_file(const char* path, const char* data) {\n"
+           "  FILE* f = fopen(path, \"ab\");\n"
            "  if (!f) return false;\n"
            "  size_t n = strlen(data);\n"
            "  int ok = fwrite(data, 1, n, f) == n;\n"

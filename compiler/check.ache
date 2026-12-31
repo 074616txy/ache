@@ -885,7 +885,8 @@ fn builtin_ret(name: string) -> int {
         return 1
     }
     if name == "write_file" || name == "map_has" || name == "contains" ||
-       name == "starts_with" || name == "env_has" {
+       name == "starts_with" || name == "env_has" ||
+       name == "append_file" {
         return 2
     }
     if name == "print" || name == "eprint" || name == "exit" ||
@@ -1143,7 +1144,7 @@ fn is_reserved(name: string) -> bool {
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
                  "chr", "str", "parse_int", "starts_with", "contains", "trim",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
-                 "env_has"]
+                 "env_has", "append_file"]
     for n in names {
         if n == name {
             return true
@@ -1359,7 +1360,7 @@ fn builtin_arity(name: string) -> int {
        name == "env_has" {
         return 1
     }
-    if name == "write_file" || name == "byte_at" || name == "map_get" ||
+    if name == "write_file" || name == "append_file" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "join" || name == "split" ||
        name == "starts_with" || name == "contains" {
         return 2
@@ -1392,7 +1393,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     if name == "map_len" || name == "map_keys" {
         return 8
     }
-    if name == "write_file" || name == "split" || name == "starts_with" ||
+    if name == "write_file" || name == "append_file" || name == "split" || name == "starts_with" ||
        name == "contains" {
         return 3
     }

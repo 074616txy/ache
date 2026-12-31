@@ -819,4 +819,25 @@ reject "env_has arity" 'fn main() { print(env_has("A", "B")) }'
 check_diff /tmp/ache-reject.ache
 reject "env_get redefinition" 'fn env_get(s: string) -> string { return s } fn main() { print(env_get("A")) }'
 check_diff /tmp/ache-reject.ache
+# append_file: creates, then appends without truncating; failure is
+# false, not a trap (same contract as write_file)
+printf 'fn main() { print(write_file("/tmp/ache-append.txt", "one\\n")) print(append_file("/tmp/ache-append.txt", "two\\n")) print(append_file("/tmp/ache-append.txt", "three\\n")) print(read_file("/tmp/ache-append.txt")) print(append_file("/tmp/ache-no-such-dir/x.txt", "x")) }\n' > /tmp/ache-append.ache
+./seed/ache emit-c /tmp/ache-append.ache > /tmp/ache-append.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-append /tmp/ache-append.c
+[ "$(/tmp/ache-append)" = "1
+1
+1
+one
+two
+three
+
+0" ] || { echo "FAIL append_file builtin"; exit 1; }
+check_diff /tmp/ache-append.ache
+emit_diff /tmp/ache-append.ache
+reject "append_file int arg" 'fn main() { print(append_file("/tmp/x", 1)) }'
+check_diff /tmp/ache-reject.ache
+reject "append_file arity" 'fn main() { print(append_file("/tmp/x")) }'
+check_diff /tmp/ache-reject.ache
+reject "append_file redefinition" 'fn append_file(p: string, d: string) -> bool { return true } fn main() { print(append_file("a", "b")) }'
+check_diff /tmp/ache-reject.ache
 echo "ALL TESTS PASS"

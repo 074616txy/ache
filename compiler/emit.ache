@@ -888,7 +888,8 @@ fn builtin_ret(name: string) -> int {
         return 1
     }
     if name == "write_file" || name == "map_has" || name == "contains" ||
-       name == "starts_with" || name == "env_has" {
+       name == "starts_with" || name == "env_has" ||
+       name == "append_file" {
         return 2
     }
     if name == "print" || name == "eprint" || name == "exit" ||
@@ -1146,7 +1147,7 @@ fn is_reserved(name: string) -> bool {
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
                  "chr", "str", "parse_int", "starts_with", "contains", "trim",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
-                 "env_has"]
+                 "env_has", "append_file"]
     for n in names {
         if n == name {
             return true
@@ -1362,7 +1363,7 @@ fn builtin_arity(name: string) -> int {
        name == "env_has" {
         return 1
     }
-    if name == "write_file" || name == "byte_at" || name == "map_get" ||
+    if name == "write_file" || name == "append_file" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "join" || name == "split" ||
        name == "starts_with" || name == "contains" {
         return 2
@@ -1395,7 +1396,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     if name == "map_len" || name == "map_keys" {
         return 8
     }
-    if name == "write_file" || name == "split" || name == "starts_with" ||
+    if name == "write_file" || name == "append_file" || name == "split" || name == "starts_with" ||
        name == "contains" {
         return 3
     }
@@ -3165,7 +3166,7 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "starts_with" || name == "contains" ||
            name == "trim" || name == "map_keys" ||
            name == "parse_float" || name == "str_float" || name == "fields" ||
-           name == "env_get" || name == "env_has"
+           name == "env_get" || name == "env_has" || name == "append_file"
 }
 
 fn gen_call(idx: int) {
@@ -3770,6 +3771,13 @@ fn emit_prelude() {
     w("}\n")
     w("static __attribute__((unused)) bool ache_write_file(const char* path, const char* data) {\n")
     w("  FILE* f = fopen(path, \"wb\");\n")
+    w("  if (!f) return false;\n")
+    w("  size_t n = strlen(data);\n")
+    w("  int ok = fwrite(data, 1, n, f) == n;\n")
+    w("  return fclose(f) == 0 && ok;\n")
+    w("}\n")
+    w("static __attribute__((unused)) bool ache_append_file(const char* path, const char* data) {\n")
+    w("  FILE* f = fopen(path, \"ab\");\n")
     w("  if (!f) return false;\n")
     w("  size_t n = strlen(data);\n")
     w("  int ok = fwrite(data, 1, n, f) == n;\n")
