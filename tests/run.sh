@@ -1709,6 +1709,22 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-rawcr /tmp/ache-rawcr.c
 7" ] || { echo "FAIL raw CR string"; exit 1; }
 check_diff /tmp/ache-rawcr.ache
 emit_diff /tmp/ache-rawcr.ache
+# string match arms duplicate by decoded value: a raw tab and
+# the \t escape (likewise raw CR and \r) are the same arm
+printf 'fn main() { print(match "a\tb" { "a\\tb" => 1, "a\tb" => 2, _ => 0 }) }\n' > /tmp/ache-dupstr.ache
+rc=0; ./seed/ache check /tmp/ache-dupstr.ache 2>/dev/null || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL duplicate string arm tab rc=$rc"; exit 1; }
+check_diff /tmp/ache-dupstr.ache
+printf 'fn main() { print(match "a\rb" { "a\\rb" => 1, "a\rb" => 2, _ => 0 }) }\n' > /tmp/ache-dupstr2.ache
+rc=0; ./seed/ache check /tmp/ache-dupstr2.ache 2>/dev/null || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL duplicate string arm CR rc=$rc"; exit 1; }
+check_diff /tmp/ache-dupstr2.ache
+printf 'fn main() { print(match "a\tb" { "a\\tb" => 1, "a\\rc" => 2, _ => 0 }) }\n' > /tmp/ache-nodupstr.ache
+./seed/ache emit-c /tmp/ache-nodupstr.ache > /tmp/ache-nodupstr.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-nodupstr /tmp/ache-nodupstr.c
+[ "$(/tmp/ache-nodupstr)" = "1" ] || { echo "FAIL distinct string arms"; exit 1; }
+check_diff /tmp/ache-nodupstr.ache
+emit_diff /tmp/ache-nodupstr.ache
 # native backend: compiler/elf.ache encodes x86-64 itself (labels
 # with rel32 fixups), lays out an ELF64 executable around the code
 # (no cc/as/ld) and writes it with write_bytes. The demo program

@@ -1900,6 +1900,35 @@ fn pattern_key(pat: int) -> string {
         lit = nchild[lit]
     }
     let text = ntext[lit]
+    if nkind[lit] == "string" {
+        // Key by decoded value: a raw tab and the \t escape are
+        // the same string, so their arms duplicate.
+        if index_of(text, "\\") < 0 {
+            return "string:" + slice(text, 1, len(text) - 1)
+        }
+        let mut key = "string:"
+        let mut i = 1
+        while i + 1 < len(text) {
+            let c = byte_at(text, i)
+            if c == 92 && i + 2 < len(text) {
+                let e = byte_at(text, i + 1)
+                if e == 110 {
+                    key += "\n"
+                } else if e == 116 {
+                    key += "\t"
+                } else if e == 114 {
+                    key += "\r"
+                } else {
+                    key += chr(e)
+                }
+                i += 2
+            } else {
+                key += chr(c)
+                i += 1
+            }
+        }
+        return key
+    }
     if nkind[lit] != "int" && nkind[lit] != "float" {
         return nkind[lit] + ":" + text
     }

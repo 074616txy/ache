@@ -1597,6 +1597,21 @@ static char *pattern_key(int pat) {
     size_t n = nodes[lit].n;
     char *key = malloc(n + 8);
     if (!key) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+    if (nodes[lit].kind == N_STRING) {
+        /* Key by decoded value: a raw tab and the \t escape are
+           the same string, so their arms duplicate. */
+        char *o = key;
+        o += sprintf(o, "%d:", nodes[lit].kind);
+        for (size_t i = 1; i + 1 < n; i++) {
+            if (s[i] == '\\' && i + 2 < n) {
+                i++;
+                *o++ = s[i] == 'n' ? '\n' : s[i] == 't' ? '\t' :
+                       s[i] == 'r' ? '\r' : s[i];
+            } else *o++ = s[i];
+        }
+        *o = 0;
+        return key;
+    }
     if (nodes[lit].kind != N_INT && nodes[lit].kind != N_FLOAT) {
         snprintf(key, n + 8, "%d:%.*s", nodes[lit].kind, (int)n, s);
         return key;
