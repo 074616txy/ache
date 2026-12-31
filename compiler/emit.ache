@@ -993,7 +993,8 @@ fn builtin_ret(name: string) -> int {
         return 2
     }
     if name == "print" || name == "eprint" || name == "exit" ||
-       name == "map_set" || name == "push" || name == "sort" || name == "sleep_ms" {
+       name == "map_set" || name == "push" || name == "sort" || name == "sleep_ms" ||
+       name == "sort_strings" || name == "reverse" {
         return 4
     }
     if name == "map_new" {
@@ -1302,7 +1303,8 @@ fn is_reserved(name: string) -> bool {
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
-                 "sleep_ms", "abs", "min", "max"]
+                 "sleep_ms", "abs", "min", "max", "sort_strings",
+                 "reverse"]
     for n in names {
         if n == name {
             return true
@@ -1685,6 +1687,28 @@ fn check_call(idx: int) {
         let t = infer(a0)
         if t != 6 && t != 5 {
             check_die("sort needs an int array:", name)
+        }
+    } else if name == "sort_strings" {
+        if nargs != 1 {
+            check_die("wrong argument count for", name)
+        }
+        let a0 = nnext[f]
+        check_mutable_place(a0, "cannot sort_strings immutable",
+                            "invalid sort_strings target:", name)
+        let t = infer(a0)
+        if t != 9 && t != 5 {
+            check_die("sort_strings needs a string array:", name)
+        }
+    } else if name == "reverse" {
+        if nargs != 1 {
+            check_die("wrong argument count for", name)
+        }
+        let a0 = nnext[f]
+        check_mutable_place(a0, "cannot reverse immutable",
+                            "invalid reverse target:", name)
+        let t = infer(a0)
+        if t != 6 && t != 9 && t != 5 {
+            check_die("reverse needs an array:", name)
         }
     } else if name == "abs" {
         if nargs != 1 {
@@ -3399,7 +3423,8 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "env_get" || name == "env_has" || name == "append_file" ||
            name == "sort" || name == "read_line" || name == "read_stdin" ||
            name == "now_ms" || name == "monotonic_ms" || name == "sleep_ms" ||
-           name == "write_bytes" || name == "make_executable"
+           name == "write_bytes" || name == "make_executable" ||
+           name == "sort_strings" || name == "reverse"
 }
 
 fn gen_call(idx: int) {
@@ -4350,6 +4375,19 @@ fn emit_prelude() {
     w("}\n")
     w("static __attribute__((unused)) void ache_sort(AcheArray* a) {\n")
     w("  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_int64);\n")
+    w("}\n")
+    w("static __attribute__((unused)) int ache_cmp_str(const void* pa, const void* pb) {\n")
+    w("  const char* a = (const char*)(uintptr_t)*(const int64_t*)pa;\n")
+    w("  const char* b = (const char*)(uintptr_t)*(const int64_t*)pb;\n")
+    w("  return strcmp(a, b);\n")
+    w("}\n")
+    w("static __attribute__((unused)) void ache_sort_strings(AcheArray* a) {\n")
+    w("  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_str);\n")
+    w("}\n")
+    w("static __attribute__((unused)) void ache_reverse(AcheArray* a) {\n")
+    w("  for (int64_t i = 0, j = a->len - 1; i < j; i++, j--) {\n")
+    w("    int64_t t = a->data[i]; a->data[i] = a->data[j]; a->data[j] = t;\n")
+    w("  }\n")
     w("}\n")
     // write_bytes is how a program emits binary output (an ELF
     // image, say): strings cannot hold NUL, an int array can.

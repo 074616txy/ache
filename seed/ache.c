@@ -719,6 +719,8 @@ static int infer(int idx) {
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) return TY_STR;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"push",4)) return TY_VOID;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"sort",4)) return TY_VOID;
+                if (nodes[f].n==12 && !strncmp(nodes[f].s,"sort_strings",12)) return TY_VOID;
+                if (nodes[f].n==7 && !strncmp(nodes[f].s,"reverse",7)) return TY_VOID;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"read_line",9)) return TY_STR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"read_stdin",10)) return TY_STR;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"now_ms",6)) return TY_INT;
@@ -1058,7 +1060,9 @@ static void gen_expr(int idx) {
                         (nodes[f].n==10 && !strncmp(nodes[f].s,"read_stdin",10)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"now_ms",6)) ||
                         (nodes[f].n==12 && !strncmp(nodes[f].s,"monotonic_ms",12)) ||
-                        (nodes[f].n==8 && !strncmp(nodes[f].s,"sleep_ms",8)))) {
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"sleep_ms",8)) ||
+                        (nodes[f].n==12 && !strncmp(nodes[f].s,"sort_strings",12)) ||
+                        (nodes[f].n==7 && !strncmp(nodes[f].s,"reverse",7)))) {
                 int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
                 gen_arg_refs(nodes[f].next, seq);
@@ -1942,6 +1946,22 @@ static void check_expr(int idx) {
                 int t = infer(a0);
                 if (t!=TY_ARR && t!=TY_UNKNOWN)
                     check_die("sort needs an int array:", name, n);
+            } else if (n==12 && !strncmp(name,"sort_strings",12)) {
+                if (nargs != 1) check_die("wrong argument count for", name, n);
+                int a0 = nodes[f].next;
+                check_mutable_place(a0, "cannot sort_strings immutable",
+                                    "invalid sort_strings target:", name, n);
+                int t = infer(a0);
+                if (t!=TY_ARR_STR && t!=TY_UNKNOWN)
+                    check_die("sort_strings needs a string array:", name, n);
+            } else if (n==7 && !strncmp(name,"reverse",7)) {
+                if (nargs != 1) check_die("wrong argument count for", name, n);
+                int a0 = nodes[f].next;
+                check_mutable_place(a0, "cannot reverse immutable",
+                                    "invalid reverse target:", name, n);
+                int t = infer(a0);
+                if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
+                    check_die("reverse needs an array:", name, n);
             } else if (n==3 && !strncmp(name,"abs",3)) {
                 if (nargs != 1) check_die("wrong argument count for", name, n);
                 int t = infer(nodes[f].next);
@@ -2164,7 +2184,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "starts_with","contains","ends_with","replace","trim","map_keys","parse_float","str_float","fields",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
-        "abs","min","max",0
+        "abs","min","max","sort_strings","reverse",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -2819,6 +2839,19 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) void ache_sort(AcheArray* a) {\n"
            "  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_int64);\n"
+           "}\n"
+           "static __attribute__((unused)) int ache_cmp_str(const void* pa, const void* pb) {\n"
+           "  const char* a = (const char*)(uintptr_t)*(const int64_t*)pa;\n"
+           "  const char* b = (const char*)(uintptr_t)*(const int64_t*)pb;\n"
+           "  return strcmp(a, b);\n"
+           "}\n"
+           "static __attribute__((unused)) void ache_sort_strings(AcheArray* a) {\n"
+           "  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_str);\n"
+           "}\n"
+           "static __attribute__((unused)) void ache_reverse(AcheArray* a) {\n"
+           "  for (int64_t i = 0, j = a->len - 1; i < j; i++, j--) {\n"
+           "    int64_t t = a->data[i]; a->data[i] = a->data[j]; a->data[j] = t;\n"
+           "  }\n"
            "}\n"
            /* write_bytes is how a program emits binary output (an ELF
               image, say): strings cannot hold NUL, an int array can.

@@ -1080,6 +1080,34 @@ reject "max string" 'fn main() { print(max("a", "b")) }'
 check_diff /tmp/ache-reject.ache
 reject "abs redefinition" 'fn abs(x: int) -> int { return x } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# sort_strings sorts a string array in place in byte order;
+# reverse reverses either array kind in place. Both need a mutable
+# place, like sort.
+printf 'fn main() { let mut ws = ["pear", "Apple", "apple", "pear", ""] sort_strings(ws) print(join(ws, "|")) let mut one = ["x"] sort_strings(one) print(join(one, "|")) let mut xs = [1, 2, 3, 4] reverse(xs) print(xs[0]) print(xs[3]) let mut ys = [1, 2, 3] reverse(ys) print(ys[0]) print(ys[1]) print(ys[2]) reverse(ws) print(join(ws, "|")) }\n' > /tmp/ache-sortrev.ache
+./seed/ache emit-c /tmp/ache-sortrev.ache > /tmp/ache-sortrev.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-sortrev /tmp/ache-sortrev.c
+[ "$(/tmp/ache-sortrev)" = "|Apple|apple|pear|pear
+x
+4
+1
+3
+2
+1
+pear|pear|apple|Apple|" ] || { echo "FAIL sort_strings/reverse"; /tmp/ache-sortrev; exit 1; }
+check_diff /tmp/ache-sortrev.ache
+emit_diff /tmp/ache-sortrev.ache
+reject "sort_strings int array" 'fn main() { let mut xs = [2, 1] sort_strings(xs) }'
+check_diff /tmp/ache-reject.ache
+reject "sort_strings immutable" 'fn main() { let ws = ["b", "a"] sort_strings(ws) }'
+check_diff /tmp/ache-reject.ache
+reject "reverse immutable" 'fn main() { let xs = [1, 2] reverse(xs) }'
+check_diff /tmp/ache-reject.ache
+reject "reverse string" 'fn main() { let mut s = "ab" reverse(s) }'
+check_diff /tmp/ache-reject.ache
+reject "reverse is void" 'fn main() { let mut xs = [1] print(reverse(xs)) }'
+check_diff /tmp/ache-reject.ache
+reject "sort_strings redefinition" 'fn sort_strings(xs: int) { } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # top-level symbol lookup is hash-indexed, not a scan per reference:
 # 4000 functions called in reverse definition order (the worst case
 # for a linear scan) check and emit well inside the timeout, and a
