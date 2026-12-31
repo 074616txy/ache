@@ -1137,6 +1137,17 @@ inf
 1" ] || { echo "FAIL str_float/parse_float"; exit 1; }
 check_diff /tmp/ache-floats.ache
 emit_diff /tmp/ache-floats.ache
+# powers of two have an asymmetric round-trip interval: the
+# nearest 16-digit decimal misses it, the neighbour one last-digit
+# step away lands inside, so 17 digits would not be shortest
+printf 'fn main() { print(str_float(7.120236347223045e-307)) print(str_float(-7.120236347223045e-307)) print(str_float(5.858190679279809e-244)) print(parse_float(str_float(7.120236347223045e-307)) == 7.120236347223045e-307) }\n' > /tmp/ache-floatpow2.ache
+./seed/ache emit-c /tmp/ache-floatpow2.ache > /tmp/ache-floatpow2.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-floatpow2 /tmp/ache-floatpow2.c
+[ "$(/tmp/ache-floatpow2)" = "7.120236347223045e-307
+-7.120236347223045e-307
+5.858190679279809e-244
+1" ] || { echo "FAIL str_float power of two"; /tmp/ache-floatpow2; exit 1; }
+emit_diff /tmp/ache-floatpow2.ache
 # parse_int is strict like parse_float: surrounding whitespace and a
 # sign are fine, anything else traps instead of silently returning a
 # partial or saturated value; parse_float accepts +inf like -inf
