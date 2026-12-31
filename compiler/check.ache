@@ -997,7 +997,8 @@ fn builtin_ret(name: string) -> int {
     if name == "map_new" {
         return 8
     }
-    if name == "split" || name == "map_keys" || name == "fields" {
+    if name == "split" || name == "map_keys" || name == "fields" ||
+       name == "list_dir" {
         return 9
     }
     return -1
@@ -1301,7 +1302,7 @@ fn is_reserved(name: string) -> bool {
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
                  "sleep_ms", "abs", "min", "max", "sort_strings",
-                 "reverse"]
+                 "reverse", "list_dir"]
     for n in names {
         if n == name {
             return true
@@ -1521,7 +1522,8 @@ fn builtin_arity(name: string) -> int {
        name == "str" || name == "parse_int" || name == "trim" ||
        name == "parse_float" || name == "str_float" ||
        name == "map_keys" || name == "fields" || name == "env_get" ||
-       name == "env_has" || name == "make_executable" || name == "sleep_ms" {
+       name == "env_has" || name == "make_executable" || name == "sleep_ms" ||
+       name == "list_dir" {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
@@ -1547,7 +1549,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     }
     if name == "read_file" || name == "parse_int" || name == "trim" ||
        name == "parse_float" || name == "fields" || name == "env_get" ||
-       name == "env_has" || name == "make_executable" {
+       name == "env_has" || name == "make_executable" || name == "list_dir" {
         return 3
     }
     if name == "arg" || name == "exit" || name == "chr" || name == "str" ||

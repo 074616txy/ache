@@ -1038,6 +1038,29 @@ reject "read_stdin arity" 'fn main() { print(read_stdin("x")) }'
 check_diff /tmp/ache-reject.ache
 reject "read_line redefinition" 'fn read_line() -> string { return "" } fn main() { print(read_line()) }'
 check_diff /tmp/ache-reject.ache
+# list_dir: names sorted bytewise, dotfiles in, "." and ".." out,
+# empty directory is an empty array, a missing one traps.
+rm -rf /tmp/ache-dirtest && mkdir -p /tmp/ache-dirtest/sub
+touch /tmp/ache-dirtest/b.txt /tmp/ache-dirtest/a.txt /tmp/ache-dirtest/.hidden
+printf 'fn main() { print(join(list_dir("/tmp/ache-dirtest"), ",")) print(len(list_dir("/tmp/ache-dirtest/sub"))) }\n' > /tmp/ache-listdir.ache
+./seed/ache emit-c /tmp/ache-listdir.ache > /tmp/ache-listdir.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-listdir /tmp/ache-listdir.c
+[ "$(/tmp/ache-listdir)" = ".hidden,a.txt,b.txt,sub
+0" ] || { echo "FAIL list_dir"; exit 1; }
+printf 'fn main() { print(len(list_dir("/tmp/ache-no-such-dir-xyz"))) }\n' > /tmp/ache-listdir.ache
+./seed/ache emit-c /tmp/ache-listdir.ache > /tmp/ache-listdir.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-listdir /tmp/ache-listdir.c
+rc=0; err=$(/tmp/ache-listdir 2>&1 >/dev/null) || rc=$?
+[ $rc -eq 1 ] && [ "$err" = "cannot open directory /tmp/ache-no-such-dir-xyz" ] || { echo "FAIL list_dir missing rc=$rc err=$err"; exit 1; }
+printf 'fn main() { print(join(list_dir("/tmp/ache-dirtest"), ",")) }\n' > /tmp/ache-listdir.ache
+check_diff /tmp/ache-listdir.ache
+emit_diff /tmp/ache-listdir.ache
+reject "list_dir arity" 'fn main() { print(len(list_dir())) }'
+check_diff /tmp/ache-reject.ache
+reject "list_dir type" 'fn main() { print(len(list_dir(1))) }'
+check_diff /tmp/ache-reject.ache
+reject "list_dir redefinition" 'fn list_dir(p: string) -> int { return 0 } fn main() { print(1) }'
+check_diff /tmp/ache-reject.ache
 # now_ms is wall-clock epoch ms; monotonic_ms never goes backwards;
 # sleep_ms waits at least roughly the requested time (lower bound
 # only, scheduling may overshoot) and traps on a negative duration.

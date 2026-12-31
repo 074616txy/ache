@@ -1000,7 +1000,8 @@ fn builtin_ret(name: string) -> int {
     if name == "map_new" {
         return 8
     }
-    if name == "split" || name == "map_keys" || name == "fields" {
+    if name == "split" || name == "map_keys" || name == "fields" ||
+       name == "list_dir" {
         return 9
     }
     return -1
@@ -1304,7 +1305,7 @@ fn is_reserved(name: string) -> bool {
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
                  "sleep_ms", "abs", "min", "max", "sort_strings",
-                 "reverse"]
+                 "reverse", "list_dir"]
     for n in names {
         if n == name {
             return true
@@ -1524,7 +1525,8 @@ fn builtin_arity(name: string) -> int {
        name == "str" || name == "parse_int" || name == "trim" ||
        name == "parse_float" || name == "str_float" ||
        name == "map_keys" || name == "fields" || name == "env_get" ||
-       name == "env_has" || name == "make_executable" || name == "sleep_ms" {
+       name == "env_has" || name == "make_executable" || name == "sleep_ms" ||
+       name == "list_dir" {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
@@ -1550,7 +1552,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     }
     if name == "read_file" || name == "parse_int" || name == "trim" ||
        name == "parse_float" || name == "fields" || name == "env_get" ||
-       name == "env_has" || name == "make_executable" {
+       name == "env_has" || name == "make_executable" || name == "list_dir" {
         return 3
     }
     if name == "arg" || name == "exit" || name == "chr" || name == "str" ||
@@ -3431,7 +3433,7 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "sort" || name == "read_line" || name == "read_stdin" ||
            name == "now_ms" || name == "monotonic_ms" || name == "sleep_ms" ||
            name == "write_bytes" || name == "make_executable" ||
-           name == "sort_strings" || name == "reverse"
+           name == "sort_strings" || name == "reverse" || name == "list_dir"
 }
 
 fn gen_call(idx: int) {
@@ -4073,6 +4075,7 @@ fn emit_prelude() {
     w("#include <time.h>\n#include <errno.h>\n")
     w("#include <signal.h>\n")
     w("#include <unistd.h>\n")
+    w("#include <dirent.h>\n")
     w("/* Deep recursion must fail with a diagnostic, not a bare SIGSEGV.\n")
     w("   The handler runs on an alternate stack because the main stack is\n")
     w("   exhausted by definition when it fires; write/_exit are the only\n")
@@ -4422,6 +4425,29 @@ fn emit_prelude() {
     w("  for (int64_t i = 0, j = a->len - 1; i < j; i++, j--) {\n")
     w("    int64_t t = a->data[i]; a->data[i] = a->data[j]; a->data[j] = t;\n")
     w("  }\n")
+    w("}\n")
+    w("/* list_dir returns entry names sorted bytewise, dotfiles included,\n")
+    w("   \".\" and \"..\" excluded; a missing or unreadable directory traps,\n")
+    w("   like read_file, instead of looking like an empty one. */\n")
+    w("static __attribute__((unused)) AcheArray* ache_list_dir(const char* path) {\n")
+    w("  DIR* d = opendir(path);\n")
+    w("  if (!d) { fprintf(stderr, \"cannot open directory %s\\n\", path); exit(1); }\n")
+    w("  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n")
+    w("  struct dirent* e;\n")
+    w("  errno = 0;\n")
+    w("  while ((e = readdir(d)) != NULL) {\n")
+    w("    if (strcmp(e->d_name, \".\") && strcmp(e->d_name, \"..\")) {\n")
+    w("      size_t n = strlen(e->d_name);\n")
+    w("      char* name = malloc(n + 1); memcpy(name, e->d_name, n + 1);\n")
+    w("      if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n")
+    w("      a->data[a->len++] = (int64_t)(uintptr_t)name;\n")
+    w("    }\n")
+    w("    errno = 0;\n")
+    w("  }\n")
+    w("  if (errno != 0) { fprintf(stderr, \"cannot read directory %s\\n\", path); closedir(d); exit(1); }\n")
+    w("  closedir(d);\n")
+    w("  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_str);\n")
+    w("  return a;\n")
     w("}\n")
     // write_bytes is how a program emits binary output (an ELF
     // image, say): strings cannot hold NUL, an int array can.

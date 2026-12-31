@@ -714,6 +714,7 @@ static int infer(int idx) {
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"chr",3)) return TY_STR;
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"str",3)) return TY_STR;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"split",5)) return TY_ARR_STR;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"list_dir",8)) return TY_ARR_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"map_keys",8)) return TY_ARR_STR;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"fields",6)) return TY_ARR_STR;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) return TY_STR;
@@ -1062,7 +1063,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==12 && !strncmp(nodes[f].s,"monotonic_ms",12)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"sleep_ms",8)) ||
                         (nodes[f].n==12 && !strncmp(nodes[f].s,"sort_strings",12)) ||
-                        (nodes[f].n==7 && !strncmp(nodes[f].s,"reverse",7)))) {
+                        (nodes[f].n==7 && !strncmp(nodes[f].s,"reverse",7)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"list_dir",8)))) {
                 int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
                 gen_arg_refs(nodes[f].next, seq);
@@ -2006,7 +2008,7 @@ static void check_expr(int idx) {
                     {"make_executable",1,{TY_STR,0,0}},
                     {"read_line",0,{0,0,0}}, {"read_stdin",0,{0,0,0}},
                     {"now_ms",0,{0,0,0}}, {"monotonic_ms",0,{0,0,0}},
-                    {"sleep_ms",1,{TY_INT,0,0}},
+                    {"sleep_ms",1,{TY_INT,0,0}}, {"list_dir",1,{TY_STR,0,0}},
                     {0,0,{0,0,0}}
                 };
                 int bi = -1;
@@ -2190,7 +2192,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "starts_with","contains","ends_with","replace","trim","map_keys","parse_float","str_float","fields",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
-        "abs","min","max","sort_strings","reverse",0
+        "abs","min","max","sort_strings","reverse","list_dir",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -2534,7 +2536,7 @@ static void gen_program(int prog) {
            "#include <string.h>\n#include <stdlib.h>\n#include <sys/stat.h>\n"
            "#include <time.h>\n#include <errno.h>\n"
            "#include <signal.h>\n"
-           "#include <unistd.h>\n"
+           "#include <unistd.h>\n#include <dirent.h>\n"
            "/* Deep recursion must fail with a diagnostic, not a bare SIGSEGV.\n"
            "   The handler runs on an alternate stack because the main stack is\n"
            "   exhausted by definition when it fires; write/_exit are the only\n"
@@ -2885,6 +2887,29 @@ static void gen_program(int prog) {
            "  for (int64_t i = 0, j = a->len - 1; i < j; i++, j--) {\n"
            "    int64_t t = a->data[i]; a->data[i] = a->data[j]; a->data[j] = t;\n"
            "  }\n"
+           "}\n"
+           "/* list_dir returns entry names sorted bytewise, dotfiles included,\n"
+           "   \".\" and \"..\" excluded; a missing or unreadable directory traps,\n"
+           "   like read_file, instead of looking like an empty one. */\n"
+           "static __attribute__((unused)) AcheArray* ache_list_dir(const char* path) {\n"
+           "  DIR* d = opendir(path);\n"
+           "  if (!d) { fprintf(stderr, \"cannot open directory %%s\\n\", path); exit(1); }\n"
+           "  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n"
+           "  struct dirent* e;\n"
+           "  errno = 0;\n"
+           "  while ((e = readdir(d)) != NULL) {\n"
+           "    if (strcmp(e->d_name, \".\") && strcmp(e->d_name, \"..\")) {\n"
+           "      size_t n = strlen(e->d_name);\n"
+           "      char* name = malloc(n + 1); memcpy(name, e->d_name, n + 1);\n"
+           "      if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n"
+           "      a->data[a->len++] = (int64_t)(uintptr_t)name;\n"
+           "    }\n"
+           "    errno = 0;\n"
+           "  }\n"
+           "  if (errno != 0) { fprintf(stderr, \"cannot read directory %%s\\n\", path); closedir(d); exit(1); }\n"
+           "  closedir(d);\n"
+           "  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_str);\n"
+           "  return a;\n"
            "}\n"
            /* write_bytes is how a program emits binary output (an ELF
               image, say): strings cannot hold NUL, an int array can.
