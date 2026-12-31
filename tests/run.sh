@@ -1099,7 +1099,8 @@ check_diff /tmp/ache-reject.ache
 # arithmetic row (imul, signed idiv quotient/remainder, shifts by
 # cl, and/or/xor, INT64_MIN via mov imm64, cmp-imm8/setcc
 # booleans, an imm32 add, movzx byte loads, generic
-# [ptr + disp32] addressing incl. the rsp SIB form);
+# [ptr + disp32] addressing incl. the rsp SIB form, indexed
+# [base + index * scale + disp32] array load/store and byte load);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -1107,7 +1108,7 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf /tmp/ache-elf.c
 /tmp/ache-elf /tmp/ache-hello
 /tmp/ache-elf /tmp/ache-hello2
 cmp /tmp/ache-hello /tmp/ache-hello2
-[ "$(wc -c < /tmp/ache-hello)" -eq 877 ] || { echo "FAIL elf size"; exit 1; }
+[ "$(wc -c < /tmp/ache-hello)" -eq 982 ] || { echo "FAIL elf size"; exit 1; }
 if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
     rc=0; out=$(/tmp/ache-hello) || rc=$?
     [ "$out" = "hello
@@ -1128,6 +1129,8 @@ if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
 104
 111
 222
-65" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+65
+20
+101" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
 fi
 echo "ALL TESTS PASS"

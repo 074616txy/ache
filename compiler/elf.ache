@@ -9,7 +9,8 @@
 // row of arithmetic results: imul, signed idiv quotient/remainder,
 // shifts by cl, bitwise ops, INT64_MIN via a mov imm64, and
 // cmp-imm8/setcc booleans, an imm32 add, movzx byte loads,
-// and generic [ptr + disp32] addressing),
+// generic [ptr + disp32] addressing, and indexed
+// [base + index * scale + disp32] addressing),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -430,6 +431,44 @@ fn emit_movzx_byte_mem(reg: int, ptr: int, disp: int) {
     emit_u32(disp)
 }
 
+
+// SIB byte for indexed addressing: scale is 0..3 (x1, x2, x4, x8).
+// An index of rsp (4) would encode "no index", so callers must
+// never pass it; r12 as index is fine because REX.X distinguishes
+// it. A base of rbp/r13 is fine because disp32 is always emitted.
+fn emit_sib(scale: int, index: int, base: int) {
+    emit_u8(((scale & 3) << 6) | ((index & 7) << 3) | (base & 7))
+}
+
+// mov r64, [base + index * scale + disp32]: array element load
+fn emit_mov_load_indexed(reg: int, base: int, index: int, scale: int, disp: int) {
+    emit_rex(true, reg >= 8, index >= 8, base >= 8)
+    emit_u8(0x8B)
+    emit_modrm(2, reg, 4)
+    emit_sib(scale, index, base)
+    emit_u32(disp)
+}
+
+// mov [base + index * scale + disp32], r64: array element store
+fn emit_mov_store_indexed(base: int, index: int, scale: int, disp: int, reg: int) {
+    emit_rex(true, reg >= 8, index >= 8, base >= 8)
+    emit_u8(0x89)
+    emit_modrm(2, reg, 4)
+    emit_sib(scale, index, base)
+    emit_u32(disp)
+}
+
+// movzx r64, byte [base + index * scale + disp32]: string byte
+// load at a computed index
+fn emit_movzx_byte_indexed(reg: int, base: int, index: int, scale: int, disp: int) {
+    emit_rex(true, reg >= 8, index >= 8, base >= 8)
+    emit_u8(0x0F)
+    emit_u8(0xB6)
+    emit_modrm(2, reg, 4)
+    emit_sib(scale, index, base)
+    emit_u32(disp)
+}
+
 fn emit_leave() {
     emit_u8(0xC9)
 }
@@ -537,7 +576,7 @@ fn build_code() {
     // read back with movzx through a pointer
     emit_push(rbp)
     emit_mov_rr(rbp, rsp)
-    emit_sub_rsp(16)
+    emit_sub_rsp(48)
     emit_mov_imm32(rax, 111)
     emit_mov_store_rbp(-8, rax)
     emit_lea_rbp(rcx, -16)
@@ -550,6 +589,26 @@ fn build_code() {
     emit_lea_rbp(rcx, -16)
     emit_mov_byte_mem_imm(rcx, 65)
     emit_movzx_byte_mem(rdi, rcx, 0)
+    emit_call(print_fn)
+    // indexed addressing: store 10/20/30 as an array at rbp-40,
+    // load element 1 back (20), then byte 1 of the message
+    // ('e' = 101) through a scaled byte load
+    emit_lea_rbp(rcx, -40)
+    emit_mov_imm32(rdx, 0)
+    emit_mov_imm32(rax, 10)
+    emit_mov_store_indexed(rcx, rdx, 3, 0, rax)
+    emit_mov_imm32(rdx, 1)
+    emit_mov_imm32(rax, 20)
+    emit_mov_store_indexed(rcx, rdx, 3, 0, rax)
+    emit_mov_imm32(rdx, 2)
+    emit_mov_imm32(rax, 30)
+    emit_mov_store_indexed(rcx, rdx, 3, 0, rax)
+    emit_mov_imm32(rdx, 1)
+    emit_mov_load_indexed(rdi, rcx, rdx, 3, 0)
+    emit_call(print_fn)
+    emit_lea_rip(rcx, msg)
+    emit_mov_imm32(rdx, 1)
+    emit_movzx_byte_indexed(rdi, rcx, rdx, 0, 0)
     emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
