@@ -218,6 +218,19 @@ printf 'fn main() { let x = 10 if true { let x = x + 1 print(x) } }\n' > /tmp/ac
 ./seed/ache emit-c /tmp/ache-shadow.ache > /tmp/ache-shadow.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-shadow /tmp/ache-shadow.c
 [ "$(/tmp/ache-shadow)" = "11" ] || { echo "FAIL shadow initializer"; exit 1; }
+# a shadowing declaration must not collide with a literal x_1 name
+printf 'enum E { A(int), B }\nlet mut x = 100\nlet mut x_1 = 200\nfn main() { print(match E.A(7) { E.A(x) => x + x_1, E.B => 0 }) }\n' > /tmp/ache-shadowcoll1.ache
+./seed/ache emit-c /tmp/ache-shadowcoll1.ache > /tmp/ache-shadowcoll1.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-shadowcoll1 /tmp/ache-shadowcoll1.c
+[ "$(/tmp/ache-shadowcoll1)" = "207" ] || { echo "FAIL shadow collision match binder"; exit 1; }
+printf 'fn main() { let x_1 = 10 let x = 1 if true { let x = 2 print(x + x_1) } }\n' > /tmp/ache-shadowcoll2.ache
+./seed/ache emit-c /tmp/ache-shadowcoll2.ache > /tmp/ache-shadowcoll2.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-shadowcoll2 /tmp/ache-shadowcoll2.c
+[ "$(/tmp/ache-shadowcoll2)" = "12" ] || { echo "FAIL shadow collision local"; exit 1; }
+printf 'fn main() { let x = 1 if true { let x = 2 let x_1 = 10 print(x + x_1) } }\n' > /tmp/ache-shadowcoll3.ache
+./seed/ache emit-c /tmp/ache-shadowcoll3.ache > /tmp/ache-shadowcoll3.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-shadowcoll3 /tmp/ache-shadowcoll3.c
+[ "$(/tmp/ache-shadowcoll3)" = "12" ] || { echo "FAIL shadow collision reverse order"; exit 1; }
 # emit-c failure leaves stdout empty
 printf 'struct Node { next: Node }\nfn main() { print(1) }\n' > /tmp/ache-cyclic.ache
 if ./seed/ache emit-c /tmp/ache-cyclic.ache > /tmp/ache-cyclic.out 2>/dev/null; then
@@ -311,6 +324,9 @@ emit_diff /tmp/ache-emit2.ache
 for f in examples/*.ache compiler/*.ache; do emit_diff "$f"; done
 emit_diff /tmp/ache-cyclic.ache
 emit_diff /tmp/ache-neg50.ache
+emit_diff /tmp/ache-shadowcoll1.ache
+emit_diff /tmp/ache-shadowcoll2.ache
+emit_diff /tmp/ache-shadowcoll3.ache
 # stage 2: the Ache-written emitter, compiled from its own output,
 # emits byte-identical C for itself again
 /tmp/ache-emit compiler/emit.ache > /tmp/ache-stage2.c

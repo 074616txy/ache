@@ -578,9 +578,12 @@ static int shadow_id(const char *name, size_t n) {
 }
 static void print_sym_name(const char *name, size_t n, int id) {
     /* Variables get their own prefix: a local may share a type's name
-       (let E = E.A), and in C a variable hides the typedef. */
-    printf("ache_v_%.*s", (int)n, name);
-    if (id) printf("_%d", id);
+       (let E = E.A), and in C a variable hides the typedef. A
+       shadowing declaration puts its id before the name
+       (ache_v_1_x): identifiers never start with a digit, so this
+       can never collide with a literal name like x_1. */
+    if (id) printf("ache_v_%d_%.*s", id, (int)n, name);
+    else printf("ache_v_%.*s", (int)n, name);
 }
 static void gen_expr(int idx) {
     Node *nd = &nodes[idx];

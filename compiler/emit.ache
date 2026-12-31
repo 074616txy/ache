@@ -2343,7 +2343,7 @@ fn c_type(ty: int) -> string {
     return "int64_t"
 }
 
-// A declaration that shadows an earlier name gets a unique C suffix;
+// A declaration that shadows an earlier name gets a unique C id;
 // the sequence never resets, matching the seed.
 fn shadow_id(name: string) -> int {
     let mut i = 1
@@ -2358,11 +2358,15 @@ fn shadow_id(name: string) -> int {
 }
 
 // Variables get their own prefix: a local may share a type's name
-// (let E = E.A), and in C a variable hides the typedef.
+// (let E = E.A), and in C a variable hides the typedef. A shadowing
+// declaration puts its id before the name (ache_v_1_x): identifiers
+// never start with a digit, so this can never collide with a
+// literal name like x_1.
 fn w_sym_name(name: string, id: int) {
-    w("ache_v_" + name)
     if id != 0 {
-        w("_" + str(id))
+        w("ache_v_" + str(id) + "_" + name)
+    } else {
+        w("ache_v_" + name)
     }
 }
 
