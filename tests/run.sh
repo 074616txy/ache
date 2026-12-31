@@ -328,6 +328,20 @@ for cmd in info dump; do
     [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "bad node shape (let)" /tmp/ache-corrupt.err || { echo "FAIL trydotbare $cmd rc=$rc"; exit 1; }
 done
 ./seed/ache info /tmp/ache-trydotfield.acheb > /dev/null
+# a range ".." is only ever a for iterable: a bare range as a
+# let initializer and a range nested in another range's bound
+# are not pack output, while the for form loads
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\017\267\366\277\144\001\052\226\072\376\213\003\011\015\201\155\170\005\004\155\141\151\156\001\170\002\056\056\001\061\001\063\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\005\000\001\001\002\001\016\000\001\001\003\002\023\000\001\001\004\000\023\000\001\001\005\000\000\000\000\000\000\000\000\000\007' > /tmp/ache-rangelet.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\021\226\164\275\127\001\074\273\373\151\212\003\011\260\375\334\006\006\004\155\141\151\156\001\151\002\056\056\001\060\001\063\001\065\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\007\000\001\001\002\002\016\000\001\001\003\002\016\000\001\001\003\002\023\000\001\001\004\000\023\000\001\001\005\000\023\000\001\001\006\000\004\000\001\001\000\000\000\000\000\000\000\000\000\000\012' > /tmp/ache-rangenested.acheb
+for cmd in info dump; do
+    rc=0; ./seed/ache $cmd /tmp/ache-rangelet.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "bad node shape (let)" /tmp/ache-corrupt.err || { echo "FAIL rangelet $cmd rc=$rc"; exit 1; }
+    rc=0; ./seed/ache $cmd /tmp/ache-rangenested.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "bad node shape (bin)" /tmp/ache-corrupt.err || { echo "FAIL rangenested $cmd rc=$rc"; exit 1; }
+done
+printf 'fn main() { for i in 0..3 { print(i) } }\n' > /tmp/ache-rangefor.ache
+./seed/ache pack /tmp/ache-rangefor.ache /tmp/ache-rangefor.acheb > /dev/null
+./seed/ache info /tmp/ache-rangefor.acheb > /dev/null
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header

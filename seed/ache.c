@@ -4813,6 +4813,10 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
                not a tree the parser produces */
             int trydot = ck == N_TRY && nodes[c].n == 2 &&
                          nodes[c].s[0] == '?' && nodes[c].s[1] == '.';
+            /* a range ".." is only ever a for iterable, and its
+               bounds may not nest another range */
+            int range = ck == N_BIN && nodes[c].n == 2 &&
+                        nodes[c].s[0] == '.' && nodes[c].s[1] == '.';
             switch (kind) {
             case N_PROGRAM:
                 bad = !(ck == N_USE || ck == N_FN || ck == N_STRUCT ||
@@ -4853,6 +4857,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
                                             index/bin/un/try/array/arm */
             }
             if (trydot && kind != N_FIELD) bad = 1;
+            if (range && !(kind == N_FOR && i == 0)) bad = 1;
         }
         if (bad) {
             fprintf(stderr, "corrupt .acheb: bad node shape (%s)\n",

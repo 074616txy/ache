@@ -29,8 +29,9 @@ Section types:
   child kinds match the grammar for the node's kind (a bin has
   two expression children, a fn ends in a body block, a leaf
   has none, and so on); a try spelled `?.` only ever appears
-  as the receiver child of a field node. Readers reject
-  anything else.
+  as the receiver child of a field node, and a range `..`
+  only ever as a for iterable (its bounds nest no range).
+  Readers reject anything else.
 - `2` strings: count varint, then each length varint + bytes,
   in first-appearance order. Entries are non-empty, unique and
   NUL-free,
