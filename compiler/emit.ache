@@ -1,6 +1,6 @@
-// Ache checker, written in Ache.
-// Lexes, parses, and checks names, scope, mutability, arity and types
-// with the same diagnostics as the seed check command.
+// Ache code generator, written in Ache.
+// Lexes, parses, and checks like the checker, then emits the same C
+// as the seed emit-c command, byte for byte.
 // Nodes and tokens live in parallel global arrays, linked by index.
 
 let mut tkind = [""]
