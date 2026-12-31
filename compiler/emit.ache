@@ -980,7 +980,8 @@ fn builtin_ret(name: string) -> int {
     if name == "read_file" || name == "arg" || name == "slice" ||
        name == "chr" || name == "str" || name == "join" ||
        name == "trim" || name == "replace" || name == "str_float" || name == "env_get" ||
-       name == "read_line" || name == "read_stdin" {
+       name == "read_line" || name == "read_stdin" ||
+       name == "path_join" || name == "path_dir" || name == "path_base" {
         return 3
     }
     if name == "parse_float" {
@@ -1305,7 +1306,8 @@ fn is_reserved(name: string) -> bool {
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
                  "sleep_ms", "abs", "min", "max", "sort_strings",
-                 "reverse", "list_dir"]
+                 "reverse", "list_dir", "path_join", "path_dir",
+                 "path_base"]
     for n in names {
         if n == name {
             return true
@@ -1526,12 +1528,13 @@ fn builtin_arity(name: string) -> int {
        name == "parse_float" || name == "str_float" ||
        name == "map_keys" || name == "fields" || name == "env_get" ||
        name == "env_has" || name == "make_executable" || name == "sleep_ms" ||
-       name == "list_dir" {
+       name == "list_dir" || name == "path_dir" || name == "path_base" {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "join" || name == "split" ||
-       name == "starts_with" || name == "contains" || name == "ends_with" {
+       name == "starts_with" || name == "contains" || name == "ends_with" ||
+       name == "path_join" {
         return 2
     }
     if name == "slice" || name == "map_set" || name == "replace" {
@@ -1552,7 +1555,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     }
     if name == "read_file" || name == "parse_int" || name == "trim" ||
        name == "parse_float" || name == "fields" || name == "env_get" ||
-       name == "env_has" || name == "make_executable" || name == "list_dir" {
+       name == "env_has" || name == "make_executable" || name == "list_dir" ||
+       name == "path_dir" || name == "path_base" {
         return 3
     }
     if name == "arg" || name == "exit" || name == "chr" || name == "str" ||
@@ -1566,7 +1570,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         return 8
     }
     if name == "write_file" || name == "append_file" || name == "split" || name == "starts_with" ||
-       name == "contains" || name == "ends_with" || name == "replace" {
+       name == "contains" || name == "ends_with" || name == "replace" ||
+       name == "path_join" {
         return 3
     }
     if name == "byte_at" || name == "slice" {
@@ -3433,7 +3438,8 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "sort" || name == "read_line" || name == "read_stdin" ||
            name == "now_ms" || name == "monotonic_ms" || name == "sleep_ms" ||
            name == "write_bytes" || name == "make_executable" ||
-           name == "sort_strings" || name == "reverse" || name == "list_dir"
+           name == "sort_strings" || name == "reverse" || name == "list_dir" ||
+           name == "path_join" || name == "path_dir" || name == "path_base"
 }
 
 fn gen_call(idx: int) {
@@ -4384,6 +4390,47 @@ fn emit_prelude() {
     w("  size_t n = strlen(s);\n")
     w("  while (n && (s[n-1] == ' ' || s[n-1] == '\\t' || s[n-1] == '\\n' || s[n-1] == '\\r')) n--;\n")
     w("  char* r = malloc(n + 1); memcpy(r, s, n); r[n] = 0; return r;\n")
+    w("}\n")
+    w("/* Path helpers are pure string operations on '/' only: no \".\" or\n")
+    w("   \"..\" normalization, and path_join is not a sandbox -- an absolute\n")
+    w("   second argument replaces the first, like Python. path_dir of a\n")
+    w("   bare name is \"\", of \"/x\" is \"/\"; path_base of \"/\" or \"\" is \"\". */\n")
+    w("static __attribute__((unused)) const char* ache_path_dup(const char* s, size_t n) {\n")
+    w("  char* r = malloc(n + 1); memcpy(r, s, n); r[n] = 0; return r;\n")
+    w("}\n")
+    w("static __attribute__((unused)) const char* ache_path_join(const char* a, const char* b) {\n")
+    w("  if (b[0] == '/') return b;\n")
+    w("  size_t an = strlen(a);\n")
+    w("  while (an > 1 && a[an-1] == '/') an--;\n")
+    w("  if (!an) return b;\n")
+    w("  if (!b[0]) return ache_path_dup(a, an);\n")
+    w("  size_t bn = strlen(b);\n")
+    w("  int slash = a[an-1] != '/';\n")
+    w("  char* r = malloc(an + slash + bn + 1);\n")
+    w("  memcpy(r, a, an);\n")
+    w("  if (slash) r[an] = '/';\n")
+    w("  memcpy(r + an + slash, b, bn + 1);\n")
+    w("  return r;\n")
+    w("}\n")
+    w("static __attribute__((unused)) const char* ache_path_dir(const char* p) {\n")
+    w("  size_t n = strlen(p);\n")
+    w("  while (n && p[n-1] == '/') n--;\n")
+    w("  if (!n) return p[0] == '/' ? \"/\" : \"\";\n")
+    w("  size_t i = n;\n")
+    w("  while (i && p[i-1] != '/') i--;\n")
+    w("  if (!i) return \"\";\n")
+    w("  size_t d = i - 1;\n")
+    w("  while (d > 1 && p[d-1] == '/') d--;\n")
+    w("  if (!d) return \"/\";\n")
+    w("  return ache_path_dup(p, d);\n")
+    w("}\n")
+    w("static __attribute__((unused)) const char* ache_path_base(const char* p) {\n")
+    w("  size_t n = strlen(p);\n")
+    w("  while (n && p[n-1] == '/') n--;\n")
+    w("  if (!n) return \"\";\n")
+    w("  size_t i = n;\n")
+    w("  while (i && p[i-1] != '/') i--;\n")
+    w("  return ache_path_dup(p + i, n - i);\n")
     w("}\n")
     w("static __attribute__((unused)) AcheArray* ache_arr_of(int n, ...) {\n")
     w("  AcheArray* a = malloc(sizeof(AcheArray));\n")

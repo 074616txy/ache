@@ -1100,6 +1100,37 @@ reject "list_dir type" 'fn main() { print(len(list_dir(1))) }'
 check_diff /tmp/ache-reject.ache
 reject "list_dir redefinition" 'fn list_dir(p: string) -> int { return 0 } fn main() { print(1) }'
 check_diff /tmp/ache-reject.ache
+# path_join/path_dir/path_base: pure '/' string ops, no "." or ".."
+# normalization, join is not a sandbox (absolute second arg wins).
+printf 'fn main() { print("[" + path_join("a", "b") + "]") print("[" + path_join("a//", "b") + "]") print("[" + path_join("/", "b") + "]") print("[" + path_join("a", "/b") + "]") print("[" + path_join("", "b") + "]") print("[" + path_join("a", "") + "]") print("[" + path_join("", "") + "]") print("[" + path_dir("a/b.txt") + "]") print("[" + path_dir("b.txt") + "]") print("[" + path_dir("/b.txt") + "]") print("[" + path_dir("a/b/") + "]") print("[" + path_dir("a//b") + "]") print("[" + path_dir("/") + "]") print("[" + path_dir("") + "]") print("[" + path_base("a/b.txt") + "]") print("[" + path_base("a/b/") + "]") print("[" + path_base("/") + "]") print("[" + path_base("") + "]") }\n' > /tmp/ache-path.ache
+./seed/ache emit-c /tmp/ache-path.ache > /tmp/ache-path.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-path /tmp/ache-path.c
+[ "$(/tmp/ache-path)" = "[a/b]
+[a/b]
+[/b]
+[/b]
+[b]
+[a]
+[]
+[a]
+[]
+[/]
+[a]
+[a]
+[/]
+[]
+[b.txt]
+[b]
+[]
+[]" ] || { echo "FAIL path helpers"; exit 1; }
+check_diff /tmp/ache-path.ache
+emit_diff /tmp/ache-path.ache
+reject "path_join arity" 'fn main() { print(path_join("a")) }'
+check_diff /tmp/ache-reject.ache
+reject "path_dir type" 'fn main() { print(path_dir(1)) }'
+check_diff /tmp/ache-reject.ache
+reject "path_base redefinition" 'fn path_base(p: string) -> string { return p } fn main() { print(1) }'
+check_diff /tmp/ache-reject.ache
 # now_ms is wall-clock epoch ms; monotonic_ms never goes backwards;
 # sleep_ms waits at least roughly the requested time (lower bound
 # only, scheduling may overshoot) and traps on a negative duration.

@@ -705,6 +705,9 @@ static int infer(int idx) {
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_new",7)) return TY_MAP;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)) return TY_BOOL;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) return TY_STR;
+                if (nodes[f].n==9 && !strncmp(nodes[f].s,"path_join",9)) return TY_STR;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"path_dir",8)) return TY_STR;
+                if (nodes[f].n==9 && !strncmp(nodes[f].s,"path_base",9)) return TY_STR;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"ends_with",9)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) return TY_STR;
@@ -1064,7 +1067,10 @@ static void gen_expr(int idx) {
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"sleep_ms",8)) ||
                         (nodes[f].n==12 && !strncmp(nodes[f].s,"sort_strings",12)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"reverse",7)) ||
-                        (nodes[f].n==8 && !strncmp(nodes[f].s,"list_dir",8)))) {
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"list_dir",8)) ||
+                        (nodes[f].n==9 && !strncmp(nodes[f].s,"path_join",9)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"path_dir",8)) ||
+                        (nodes[f].n==9 && !strncmp(nodes[f].s,"path_base",9)))) {
                 int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
                 gen_arg_refs(nodes[f].next, seq);
@@ -2009,6 +2015,8 @@ static void check_expr(int idx) {
                     {"read_line",0,{0,0,0}}, {"read_stdin",0,{0,0,0}},
                     {"now_ms",0,{0,0,0}}, {"monotonic_ms",0,{0,0,0}},
                     {"sleep_ms",1,{TY_INT,0,0}}, {"list_dir",1,{TY_STR,0,0}},
+                    {"path_join",2,{TY_STR,TY_STR,0}}, {"path_dir",1,{TY_STR,0,0}},
+                    {"path_base",1,{TY_STR,0,0}},
                     {0,0,{0,0,0}}
                 };
                 int bi = -1;
@@ -2192,7 +2200,8 @@ static int is_builtin_name(const char *s, size_t n) {
         "starts_with","contains","ends_with","replace","trim","map_keys","parse_float","str_float","fields",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
-        "abs","min","max","sort_strings","reverse","list_dir",0
+        "abs","min","max","sort_strings","reverse","list_dir",
+        "path_join","path_dir","path_base",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -2846,6 +2855,47 @@ static void gen_program(int prog) {
            "  size_t n = strlen(s);\n"
            "  while (n && (s[n-1] == ' ' || s[n-1] == '\\t' || s[n-1] == '\\n' || s[n-1] == '\\r')) n--;\n"
            "  char* r = malloc(n + 1); memcpy(r, s, n); r[n] = 0; return r;\n"
+           "}\n"
+           "/* Path helpers are pure string operations on '/' only: no \".\" or\n"
+           "   \"..\" normalization, and path_join is not a sandbox -- an absolute\n"
+           "   second argument replaces the first, like Python. path_dir of a\n"
+           "   bare name is \"\", of \"/x\" is \"/\"; path_base of \"/\" or \"\" is \"\". */\n"
+           "static __attribute__((unused)) const char* ache_path_dup(const char* s, size_t n) {\n"
+           "  char* r = malloc(n + 1); memcpy(r, s, n); r[n] = 0; return r;\n"
+           "}\n"
+           "static __attribute__((unused)) const char* ache_path_join(const char* a, const char* b) {\n"
+           "  if (b[0] == '/') return b;\n"
+           "  size_t an = strlen(a);\n"
+           "  while (an > 1 && a[an-1] == '/') an--;\n"
+           "  if (!an) return b;\n"
+           "  if (!b[0]) return ache_path_dup(a, an);\n"
+           "  size_t bn = strlen(b);\n"
+           "  int slash = a[an-1] != '/';\n"
+           "  char* r = malloc(an + slash + bn + 1);\n"
+           "  memcpy(r, a, an);\n"
+           "  if (slash) r[an] = '/';\n"
+           "  memcpy(r + an + slash, b, bn + 1);\n"
+           "  return r;\n"
+           "}\n"
+           "static __attribute__((unused)) const char* ache_path_dir(const char* p) {\n"
+           "  size_t n = strlen(p);\n"
+           "  while (n && p[n-1] == '/') n--;\n"
+           "  if (!n) return p[0] == '/' ? \"/\" : \"\";\n"
+           "  size_t i = n;\n"
+           "  while (i && p[i-1] != '/') i--;\n"
+           "  if (!i) return \"\";\n"
+           "  size_t d = i - 1;\n"
+           "  while (d > 1 && p[d-1] == '/') d--;\n"
+           "  if (!d) return \"/\";\n"
+           "  return ache_path_dup(p, d);\n"
+           "}\n"
+           "static __attribute__((unused)) const char* ache_path_base(const char* p) {\n"
+           "  size_t n = strlen(p);\n"
+           "  while (n && p[n-1] == '/') n--;\n"
+           "  if (!n) return \"\";\n"
+           "  size_t i = n;\n"
+           "  while (i && p[i-1] != '/') i--;\n"
+           "  return ache_path_dup(p + i, n - i);\n"
            "}\n"
            "static __attribute__((unused)) AcheArray* ache_arr_of(int n, ...) {\n"
            "  AcheArray* a = malloc(sizeof(AcheArray));\n"
