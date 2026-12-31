@@ -1577,6 +1577,23 @@ reject "repeat string count" 'fn main() { print(repeat("a", "b")) }'
 check_diff /tmp/ache-reject.ache
 reject "repeat redefinition" 'fn repeat(s: string, n: int) -> string { return s } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# trim_chars: byte cutset from both ends; empty cutset is the
+# identity, an all-cutset string trims to ""
+printf 'fn main() { print(trim_chars("xxhelloxy", "xy")) print(trim_chars("  hi  ", "")) print(len(trim_chars("aaa", "a"))) print(trim_chars("abca", "ac")) print(trim_chars("", "x")) }\n' > /tmp/ache-trimchars.ache
+./seed/ache emit-c /tmp/ache-trimchars.ache > /tmp/ache-trimchars.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-trimchars /tmp/ache-trimchars.c
+[ "$(/tmp/ache-trimchars)" = "hello
+  hi  
+0
+b" ] || { echo "FAIL trim_chars"; exit 1; }
+check_diff /tmp/ache-trimchars.ache
+emit_diff /tmp/ache-trimchars.ache
+reject "trim_chars arity" 'fn main() { print(trim_chars("a")) }'
+check_diff /tmp/ache-reject.ache
+reject "trim_chars int cutset" 'fn main() { print(trim_chars("a", 1)) }'
+check_diff /tmp/ache-reject.ache
+reject "trim_chars redefinition" 'fn trim_chars(s: string, c: string) -> string { return s } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # hex integer literals: 0x/0X, underscores between digits, value
 # capped at int64 max like decimal; match patterns key by value,
 # so 0x10 duplicates 16 and -0x0 duplicates 0

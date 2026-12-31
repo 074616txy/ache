@@ -977,8 +977,8 @@ fn builtin_ret(name: string) -> int {
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
        name == "chr" || name == "str" || name == "join" ||
-       name == "trim" || name == "upper" || name == "lower" ||
-       name == "replace" || name == "repeat" || name == "str_float" || name == "env_get" ||
+       name == "trim" || name == "trim_chars" || name == "upper" ||
+       name == "lower" || name == "replace" || name == "repeat" || name == "str_float" || name == "env_get" ||
        name == "read_line" || name == "read_stdin" ||
        name == "path_join" || name == "path_dir" || name == "path_base" ||
        name == "path_ext" || name == "path_stem" ||
@@ -1317,7 +1317,7 @@ fn is_reserved(name: string) -> bool {
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
                  "chr", "str", "parse_int", "starts_with", "contains", "index_of", "ends_with",
-                 "replace", "repeat", "trim", "upper", "lower",
+                 "replace", "repeat", "trim", "trim_chars", "upper", "lower",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
@@ -1565,7 +1565,8 @@ fn builtin_arity(name: string) -> int {
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "join" || name == "split" ||
        name == "starts_with" || name == "contains" || name == "ends_with" ||
-       name == "index_of" || name == "repeat" || name == "path_join" ||
+       name == "index_of" || name == "repeat" || name == "trim_chars" ||
+       name == "path_join" ||
        name == "rename_file" {
         return 2
     }
@@ -1610,7 +1611,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     }
     if name == "write_file" || name == "append_file" || name == "split" || name == "starts_with" ||
        name == "contains" || name == "ends_with" || name == "index_of" ||
-       name == "replace" ||
+       name == "trim_chars" || name == "replace" ||
        name == "path_join" || name == "rename_file" {
         return 3
     }
