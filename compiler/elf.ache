@@ -890,9 +890,13 @@ fn build_code() {
     emit_mov_byte_mem_reg(r13, rax)
     emit_movzx_byte_mem(rdi, r13, 0)
     emit_call(print_fn)
+    // scratch slot for the rsp store: [rsp] itself currently
+    // holds the saved r13, whose low byte must survive the pop
+    emit_push(rax)
     emit_mov_byte_mem_imm(rsp, 70)
     emit_movzx_byte_mem(rdi, rsp, 0)
     emit_call(print_fn)
+    emit_pop(rax)
     emit_pop(r13)
     emit_pop(r12)
     emit_leave()
