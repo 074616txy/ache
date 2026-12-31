@@ -1,5 +1,10 @@
-#!/bin/sh
-set -e
+#!/bin/bash
+# pipefail: a crashing producer must not hide behind a succeeding diff.
+set -eo pipefail
+# A hang is a failure, not a slow pass. timeout is GNU coreutils;
+# where it is absent (stock macOS) the checks simply run unwrapped.
+TO=""
+command -v timeout > /dev/null 2>&1 && TO="timeout 30"
 cc -O2 -Wall -Wextra -Werror -o seed/ache seed/ache.c
 ./seed/ache lex examples/hello.ache | diff - tests/hello.tokens
 ./seed/ache parse examples/hello.ache | diff - tests/hello.ast
@@ -132,8 +137,8 @@ if ./seed/ache check /tmp/ache-immut.ache 2>/dev/null; then echo "FAIL immutable
 ./seed/ache emit-c compiler/check.ache > /tmp/ache-check.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-check /tmp/ache-check.c
 check_diff() {
-    se=0; ./seed/ache check "$1" > /tmp/ache-seed.out 2> /tmp/ache-seed.err || se=$?
-    ee=0; /tmp/ache-check "$1" > /tmp/ache-self.out 2> /tmp/ache-self.err || ee=$?
+    se=0; $TO ./seed/ache check "$1" > /tmp/ache-seed.out 2> /tmp/ache-seed.err || se=$?
+    ee=0; $TO /tmp/ache-check "$1" > /tmp/ache-self.out 2> /tmp/ache-self.err || ee=$?
     if [ $se -ne $ee ]; then echo "FAIL check exit differs: $1"; exit 1; fi
     diff /tmp/ache-seed.out /tmp/ache-self.out
     diff /tmp/ache-seed.err /tmp/ache-self.err
@@ -222,9 +227,9 @@ for f in /tmp/ache-neg1.ache /tmp/ache-neg2.ache /tmp/ache-neg3.ache \
 # review regressions: programs the checker must reject
 reject() {
     printf '%s\n' "$2" > /tmp/ache-reject.ache
-    if ./seed/ache check /tmp/ache-reject.ache 2>/dev/null; then
-        echo "FAIL accepted: $1"; exit 1
-    fi
+    # Exactly rc 1: a crash (139) or hang (124) is not a rejection.
+    rc=0; $TO ./seed/ache check /tmp/ache-reject.ache 2>/dev/null || rc=$?
+    if [ $rc -ne 1 ]; then echo "FAIL reject rc=$rc: $1"; exit 1; fi
 }
 reject "variant without payload" 'enum E { A(int), B } fn main() { let e = E.A() }'
 reject "bare payload variant" 'enum E { A(int), B } fn main() { let e = E.A }'
@@ -351,8 +356,8 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-forshadow /tmp/ache-forshadow.c
 ./seed/ache emit-c compiler/emit.ache > /tmp/ache-emit.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-emit /tmp/ache-emit.c
 emit_diff() {
-    se=0; ./seed/ache emit-c "$1" > /tmp/ache-seed.c 2> /tmp/ache-seed.err || se=$?
-    ee=0; /tmp/ache-emit "$1" > /tmp/ache-self.c 2> /tmp/ache-self.err || ee=$?
+    se=0; $TO ./seed/ache emit-c "$1" > /tmp/ache-seed.c 2> /tmp/ache-seed.err || se=$?
+    ee=0; $TO /tmp/ache-emit "$1" > /tmp/ache-self.c 2> /tmp/ache-self.err || ee=$?
     if [ $se -ne $ee ]; then echo "FAIL emit exit differs: $1"; exit 1; fi
     diff /tmp/ache-seed.c /tmp/ache-self.c
     diff /tmp/ache-seed.err /tmp/ache-self.err
