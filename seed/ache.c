@@ -4629,6 +4629,36 @@ static int read_ast_depth(Reader *r, int depth) {
             }
         }
     }
+    /* Name texts are identifiers the lexer could have produced:
+       [A-Za-z_][A-Za-z0-9_]* and not a keyword. The one
+       exception is a param reading "->", the fn return-type
+       marker; where that may sit is checked with the parent
+       shape below. A fn named "else" or "ab d" is not pack
+       output, however good the CRCs are. */
+    if (kind == N_FN || kind == N_PARAM || kind == N_LET ||
+        kind == N_FOR || kind == N_FIELD || kind == N_IDENT ||
+        kind == N_STRUCT || kind == N_ENUM) {
+        int arrow = kind == N_PARAM && n == 2 &&
+                    text[0] == '-' && text[1] == '>';
+        if (!arrow) {
+            int ok = n > 0;
+            for (size_t i = 0; ok && i < n; i++) {
+                unsigned char c = (unsigned char)text[i];
+                int alpha = (c >= 'a' && c <= 'z') ||
+                            (c >= 'A' && c <= 'Z') || c == '_';
+                int digit = c >= '0' && c <= '9';
+                ok = i == 0 ? alpha : alpha || digit;
+            }
+            for (int i = 0; ok && keywords[i]; i++)
+                if (strlen(keywords[i]) == n &&
+                    !strncmp(keywords[i], text, n)) ok = 0;
+            if (!ok) {
+                fprintf(stderr, "corrupt .acheb: bad node text (%s)\n",
+                        node_names[kind]);
+                exit(1);
+            }
+        }
+    }
     int node = new_node(kind, text, n);
     nodes[node].flag = (int)flag;
     nodes[node].line = (int)line;
@@ -4668,12 +4698,21 @@ static int read_ast_depth(Reader *r, int depth) {
                        ck == N_FLOAT || ck == N_STRING || ck == N_BOOL ||
                        ck == N_NIL || ck == N_ARRAY || ck == N_MATCH;
             int last = (uint64_t)(i + 1) == kids;
+            int arrow = ck == N_PARAM && nodes[c].n == 2 &&
+                        nodes[c].s[0] == '-' && nodes[c].s[1] == '>';
             switch (kind) {
             case N_PROGRAM:
                 bad = !(ck == N_USE || ck == N_FN || ck == N_STRUCT ||
                         ck == N_ENUM || ck == N_LET); break;
             case N_USE: case N_PARAM: bad = ck != N_IDENT; break;
-            case N_FN: bad = last ? ck != N_BLOCK : ck != N_PARAM; break;
+            case N_FN:
+                /* the "->" return marker sits just before the
+                   body and always carries its type ident */
+                bad = last ? ck != N_BLOCK
+                           : ck != N_PARAM ||
+                             (arrow && ((uint64_t)(i + 2) != kids ||
+                                        nodes[c].child < 0));
+                break;
             case N_BLOCK:
                 bad = !(ck == N_LET || ck == N_IF || ck == N_FOR ||
                         ck == N_WHILE || ck == N_RETURN || ck == N_EXPR ||
@@ -4686,9 +4725,11 @@ static int read_ast_depth(Reader *r, int depth) {
                 bad = i == 0 ? !expr : ck != N_BLOCK; break;
             case N_LAMBDA:
                 /* lambda params carry no type child */
-                bad = last ? !expr : ck != N_PARAM || nodes[c].child >= 0;
+                bad = last ? !expr
+                           : ck != N_PARAM || nodes[c].child >= 0 || arrow;
                 break;
-            case N_STRUCT: case N_ENUM: bad = ck != N_PARAM; break;
+            case N_STRUCT: case N_ENUM:
+                bad = ck != N_PARAM || arrow; break;
             case N_MATCH: bad = i == 0 ? !expr : ck != N_ARM; break;
             default: bad = !expr; break; /* let/return/expr/call/field/
                                             index/bin/un/try/array/arm */

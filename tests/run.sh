@@ -250,6 +250,23 @@ for spec in "binshape bin" "fnshape fn" "letshape let" "progshape program" "uses
         [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "bad node shape ($2)" /tmp/ache-corrupt.err || { echo "FAIL $1 $cmd rc=$rc"; exit 1; }
     done
 done
+# name texts are identifiers the lexer could have produced,
+# never keywords; the param reading "->" is only the fn
+# return-type marker, just before the body, carrying its type:
+# a fn named "ab d" or "else", a struct field named "->", an
+# early "->" param, and a "->" with no type are not pack output
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\006\015\332\214\230\001\022\075\371\256\361\003\011\024\105\000\177\001\004\141\142\040\144\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\000\000\000\000\000\000\000\000\000\003' > /tmp/ache-badname.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\006\121\136\341\373\001\022\075\371\256\361\003\011\024\105\000\177\001\004\145\154\163\145\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\000\000\000\000\000\000\000\000\000\003' > /tmp/ache-kwname.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\012\170\236\166\017\001\030\034\307\103\312\003\011\267\320\144\341\003\001\123\002\055\076\003\151\156\164\000\000\001\001\000\001\031\000\001\001\001\001\003\000\001\001\002\001\022\000\001\001\003\000\000\000\000\000\000\000\000\000\004' > /tmp/ache-arrowstruct.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\017\311\201\067\063\001\044\341\247\356\027\003\011\233\261\152\017\004\004\155\141\151\156\002\055\076\003\151\156\164\001\170\000\000\001\001\000\001\002\000\001\001\001\003\003\000\001\001\002\001\022\000\001\001\003\000\003\000\001\001\004\000\004\000\001\001\000\000\000\000\000\000\000\000\000\000\006' > /tmp/ache-arrowearly.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\011\056\305\150\310\001\030\125\075\050\374\003\011\267\320\144\341\002\004\155\141\151\156\002\055\076\000\000\001\001\000\001\002\000\001\001\001\002\003\000\001\001\002\000\004\000\001\001\000\000\000\000\000\000\000\000\000\000\004' > /tmp/ache-arrownotype.acheb
+for spec in "badname bad node text (fn)" "kwname bad node text (fn)" "arrowstruct bad node shape (struct)" "arrowearly bad node shape (fn)" "arrownotype bad node shape (fn)"; do
+    set -- $spec; name=$1; shift
+    for cmd in info dump; do
+        rc=0; ./seed/ache $cmd /tmp/ache-$name.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+        [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -qF "$*" /tmp/ache-corrupt.err || { echo "FAIL $name $cmd rc=$rc"; exit 1; }
+    done
+done
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header
