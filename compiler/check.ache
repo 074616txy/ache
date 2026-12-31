@@ -971,7 +971,8 @@ fn child_at(idx: int, k: int) -> int {
 fn builtin_ret(name: string) -> int {
     if name == "len" || name == "arg_count" || name == "byte_at" ||
        name == "map_len" || name == "map_get" || name == "parse_int" ||
-       name == "now_ms" || name == "monotonic_ms" || name == "file_size" {
+       name == "now_ms" || name == "monotonic_ms" || name == "file_size" ||
+       name == "index_of" {
         return 0
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
@@ -1314,7 +1315,7 @@ fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains", "ends_with",
+                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "ends_with",
                  "replace", "trim",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
@@ -1562,7 +1563,7 @@ fn builtin_arity(name: string) -> int {
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "join" || name == "split" ||
        name == "starts_with" || name == "contains" || name == "ends_with" ||
-       name == "path_join" || name == "rename_file" {
+       name == "index_of" || name == "path_join" || name == "rename_file" {
         return 2
     }
     if name == "slice" || name == "map_set" || name == "replace" {
@@ -1604,7 +1605,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         return 8
     }
     if name == "write_file" || name == "append_file" || name == "split" || name == "starts_with" ||
-       name == "contains" || name == "ends_with" || name == "replace" ||
+       name == "contains" || name == "ends_with" || name == "index_of" ||
+       name == "replace" ||
        name == "path_join" || name == "rename_file" {
         return 3
     }

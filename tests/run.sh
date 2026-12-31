@@ -1503,6 +1503,28 @@ reject "replace int arg" 'fn main() { print(replace("a", "b", 1)) }'
 check_diff /tmp/ache-reject.ache
 reject "replace redefinition" 'fn replace(a: string, b: string, c: string) -> string { return a } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# index_of: byte index of the first hit (consistent with byte_at
+# and slice), -1 when absent, 0 for an empty needle like contains
+printf 'fn main() { print(index_of("hello world", "world")) print(index_of("hello", "z")) print(index_of("hello", "")) print(index_of("", "")) print(index_of("", "a")) print(index_of("aaa", "aa")) print(index_of("abcabc", "bc")) print(index_of("hello", "hello!")) print(slice("hello world", index_of("hello world", "world"), 11)) }\n' > /tmp/ache-indexof.ache
+./seed/ache emit-c /tmp/ache-indexof.ache > /tmp/ache-indexof.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-indexof /tmp/ache-indexof.c
+[ "$(/tmp/ache-indexof)" = "6
+-1
+0
+0
+-1
+0
+1
+-1
+world" ] || { echo "FAIL index_of"; exit 1; }
+check_diff /tmp/ache-indexof.ache
+emit_diff /tmp/ache-indexof.ache
+reject "index_of arity" 'fn main() { print(index_of("a")) }'
+check_diff /tmp/ache-reject.ache
+reject "index_of int arg" 'fn main() { print(index_of("a", 1)) }'
+check_diff /tmp/ache-reject.ache
+reject "index_of redefinition" 'fn index_of(a: string, b: string) -> int { return 0 } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # hex integer literals: 0x/0X, underscores between digits, value
 # capped at int64 max like decimal; match patterns key by value,
 # so 0x10 duplicates 16 and -0x0 duplicates 0
