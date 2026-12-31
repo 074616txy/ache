@@ -508,7 +508,7 @@ static const char *c_type(int ty) {
         default: return "int64_t";
     }
 }
-typedef struct { const char *name; size_t n; int ty; const char *tname; size_t tn; int mut; const char *aux; size_t auxn; int id; } Sym;
+typedef struct { const char *name; size_t n; int ty; const char *tname; size_t tn; int mut; const char *aux; size_t auxn; int id; int next; } Sym;
 static Sym *syms; static int nsyms, syms_cap;
 static void sym_add(Sym **tab, int *n, int *cap, const char *s, size_t len, int ty);
 static Sym *global_syms; static int nglobal_syms, global_syms_cap;
@@ -520,8 +520,9 @@ static Sym *global_syms; static int nglobal_syms, global_syms_cap;
    checked in source order: an initializer may only name earlier
    globals. Everywhere else all globals are visible. */
 static int globals_visible;
+static void locals_truncate(int saved);
 static void reset_locals(void) {
-    nsyms = 0;
+    locals_truncate(0);
     globals_visible = nglobal_syms;
 }
 static Sym *fn_syms; static int nfn_syms, fn_syms_cap;
@@ -531,7 +532,63 @@ static void sym_add(Sym **tab, int *n, int *cap, const char *s, size_t len, int 
         *tab = realloc(*tab, *cap * sizeof(Sym));
         if (!*tab) { fprintf(stderr, "out of memory\n"); exit(1); }
     }
-    (*tab)[*n] = (Sym){s, len, ty, 0, 0, 0, 0, 0, 0}; (*n)++;
+    (*tab)[*n] = (Sym){s, len, ty, 0, 0, 0, 0, 0, 0, 0}; (*n)++;
+}
+/* Hash index over the local scope, so looking up a local stays
+   near-constant as a function grows (scanning the scope backwards
+   per reference made checking quadratic: 8000 locals referenced in
+   order took ~0.37s, quadrupling per doubling). Locals are a stack:
+   declarations push, leaving a block truncates back to the saved
+   count. Each entry chains through its bucket (next, 1-based, 0 =
+   end) with the newest entry at the head, so the first name match
+   on the chain is the innermost declaration -- the same entry the
+   old backwards scan found, shadowing included. Truncation pops in
+   reverse declaration order, and the entry being popped is always
+   its bucket's head (anything added to that bucket later has
+   already been popped), so restoring the head from next unlinks it
+   and an outer declaration of the same name becomes visible again.
+   Every push goes through local_add and every pop through
+   locals_truncate; nsyms is never assigned directly. */
+static int *local_buckets; static int local_buckets_cap;
+static uint64_t local_hash(const char *s, size_t n) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
+    return h;
+}
+static void local_add(const char *s, size_t n, int ty) {
+    if (local_buckets_cap < 2 * (nsyms + 1)) {
+        int cap = local_buckets_cap ? local_buckets_cap : 64;
+        while (cap < 2 * (nsyms + 1)) cap *= 2;
+        int *buckets = calloc(cap, sizeof(int));
+        if (!buckets) { fprintf(stderr, "out of memory\n"); exit(1); }
+        for (int i = 0; i < nsyms; i++) {
+            size_t j = local_hash(syms[i].name, syms[i].n) & (cap - 1);
+            syms[i].next = buckets[j];
+            buckets[j] = i + 1;
+        }
+        free(local_buckets); local_buckets = buckets; local_buckets_cap = cap;
+    }
+    sym_add(&syms, &nsyms, &syms_cap, s, n, ty);
+    size_t j = local_hash(s, n) & (local_buckets_cap - 1);
+    syms[nsyms - 1].next = local_buckets[j];
+    local_buckets[j] = nsyms;
+}
+static void locals_truncate(int saved) {
+    while (nsyms > saved) {
+        nsyms--;
+        size_t j = local_hash(syms[nsyms].name, syms[nsyms].n) &
+                   (local_buckets_cap - 1);
+        local_buckets[j] = syms[nsyms].next;
+    }
+}
+/* Position of the innermost local with this name, or -1. */
+static int local_find(const char *s, size_t n) {
+    if (!local_buckets_cap) return -1;
+    size_t j = local_hash(s, n) & (local_buckets_cap - 1);
+    for (int i = local_buckets[j]; i; i = syms[i - 1].next)
+        if (syms[i - 1].n == n && !strncmp(syms[i - 1].name, s, n))
+            return i - 1;
+    return -1;
 }
 /* Hash index over a top-level symbol table, so looking up a function,
    type, field, variant or global stays near-constant as programs grow
@@ -621,11 +678,6 @@ static int global_lookup(const char *s, size_t n) {
     int gi = sym_index_find(&global_idx, global_syms, nglobal_syms, 0, 0, s, n);
     return gi >= 0 && gi < globals_visible ? gi : -1;
 }
-static int local_find(const char *s, size_t n) {
-    for (int i = nsyms - 1; i >= 0; i--)
-        if (syms[i].n == n && !strncmp(syms[i].name, s, n)) return i;
-    return -1;
-}
 /* Variants are scoped to their enum: A.X and B.X are different variants. */
 static int variant_tag(const char *en, size_t enn, const char *s, size_t n) {
     int i = sym_index_find(&variant_idx, variant_syms, nvariant_syms, en, enn, s, n);
@@ -710,14 +762,14 @@ static int infer(int idx) {
                     !(nodes[bind].n==1 && nodes[bind].s[0]=='_') &&
                     nodes[pf].kind == N_FIELD) {
                     int base = nodes[pf].child;
-                    sym_add(&syms, &nsyms, &syms_cap, nodes[bind].s, nodes[bind].n,
+                    local_add(nodes[bind].s, nodes[bind].n,
                             variant_payload(nodes[base].s, nodes[base].n,
                                             nodes[pf].s, nodes[pf].n));
                     bound = 1;
                 }
             }
             int t = infer(body);
-            if (bound) nsyms--;
+            if (bound) locals_truncate(nsyms - 1);
             return t;
         }
         case N_FIELD: {
@@ -1363,7 +1415,7 @@ static void gen_expr(int idx) {
                         !(nodes[bind].n==1 && nodes[bind].s[0]=='_')) {
                         int pt = variant_payload(nodes[nodes[pf].child].s, nodes[nodes[pf].child].n, nodes[pf].s, nodes[pf].n);
                         int id = shadow_id(nodes[bind].s, nodes[bind].n);
-                        sym_add(&syms, &nsyms, &syms_cap, nodes[bind].s, nodes[bind].n, pt);
+                        local_add(nodes[bind].s, nodes[bind].n, pt);
                         syms[nsyms-1].id = id;
                         bound = 1;
                         if (pt == TY_FLOAT) printf("double ");
@@ -1379,7 +1431,7 @@ static void gen_expr(int idx) {
                     }
                 }
                 printf("_r = "); gen_expr(body); printf("; } ");
-                if (bound) nsyms--;
+                if (bound) locals_truncate(nsyms - 1);
                 first = 0;
             }
             printf("_r; })");
@@ -1419,7 +1471,7 @@ static void gen_stmt(int idx) {
                let E = E.B reads the enum, not the variable. Register
                it only after generating the initializer. */
             gen_expr(nd->child);
-            sym_add(&syms, &nsyms, &syms_cap, nd->s, nd->n, ty);
+            local_add(nd->s, nd->n, ty);
             syms[nsyms-1].id = id;
             syms[nsyms-1].tname = tn; syms[nsyms-1].tn = tnn;
             printf("; (void)"); print_sym_name(nd->s, nd->n, id); printf(";\n");
@@ -1467,7 +1519,7 @@ static void gen_stmt(int idx) {
                 int id = shadow_id(nd->s, nd->n);
                 printf("{ AcheArray* _a = ");
                 gen_expr(range);
-                sym_add(&syms, &nsyms, &syms_cap, nd->s, nd->n, elem);
+                local_add(nd->s, nd->n, elem);
                 syms[nsyms-1].id = id;
                 printf("; int64_t _n = _a->len;\n");
                 if (elem == TY_STR)
@@ -1484,9 +1536,9 @@ static void gen_stmt(int idx) {
                 int blk = child_at(idx,1);
                 int saved2 = nsyms;
                 for (int c = nodes[blk].child; c >= 0; c = nodes[c].next) gen_stmt(c);
-                nsyms = saved2;
+                locals_truncate(saved2);
                 printf("} }\n");
-                nsyms = saved;
+                locals_truncate(saved);
                 break;
             }
             if (nodes[range].kind != N_BIN || strncmp(nodes[range].s,"..",2))
@@ -1500,14 +1552,14 @@ static void gen_stmt(int idx) {
             printf(";\nfor (int64_t ");
             print_sym_name(nd->s, nd->n, id);
             printf(" = _lo");
-            sym_add(&syms, &nsyms, &syms_cap, nd->s, nd->n, TY_INT);
+            local_add(nd->s, nd->n, TY_INT);
             syms[nsyms-1].id = id;
             printf("; "); print_sym_name(nd->s, nd->n, id);
             printf(" < _end; "); print_sym_name(nd->s, nd->n, id);
             printf("++) ");
             gen_block(child_at(idx,1));
             printf("}\n");
-            nsyms = saved;
+            locals_truncate(saved);
             break;
         }
         default: cg_die("statement", idx);
@@ -1518,7 +1570,7 @@ static void gen_block(int idx) {
     printf("{\n");
     for (int c = nodes[idx].child; c >= 0; c = nodes[c].next) gen_stmt(c);
     printf("}\n");
-    nsyms = saved;
+    locals_truncate(saved);
 }
 
 /* ---------- check: names, scope, mutability, arity ---------- */
@@ -1567,7 +1619,7 @@ static void check_stmt(int idx) {
             if (infer(nd->child) == TY_VOID)
                 check_die("cannot bind a void value to", nd->s, nd->n);
             { size_t tnn; const char *tn = expr_type_name(nd->child, &tnn);
-              sym_add(&syms, &nsyms, &syms_cap, nd->s, nd->n, infer(nd->child));
+              local_add(nd->s, nd->n, infer(nd->child));
               syms[nsyms-1].mut = nd->flag ? 1 : 0;
               syms[nsyms-1].tname = tn; syms[nsyms-1].tn = tnn; }
             break;
@@ -1609,10 +1661,10 @@ static void check_stmt(int idx) {
             if (is_builtin_name(nd->s, nd->n))
                 check_die("reserved builtin name", nd->s, nd->n);
             int saved = nsyms;
-            sym_add(&syms, &nsyms, &syms_cap, nd->s, nd->n,
+            local_add(nd->s, nd->n,
                     infer(child_at(idx,0)) == TY_ARR_STR ? TY_STR : TY_INT);
             check_loop_depth++; check_block(child_at(idx,1)); check_loop_depth--;
-            nsyms = saved;
+            locals_truncate(saved);
             break;
         }
         case N_RETURN:
@@ -1640,7 +1692,7 @@ static void check_stmt(int idx) {
 static void check_block(int idx) {
     int saved = nsyms;
     for (int c = nodes[idx].child; c >= 0; c = nodes[c].next) check_stmt(c);
-    nsyms = saved;
+    locals_truncate(saved);
 }
 /* Name of the struct/enum type of an expression, or NULL. Identity
    matters: a Color is not a Shape even though both are TY_ENUM. */
@@ -1999,7 +2051,7 @@ static void check_expr(int idx) {
                         if (!(nodes[bind].n==1 && nodes[bind].s[0]=='_')) {
                             if (is_builtin_name(nodes[bind].s, nodes[bind].n))
                                 check_die("reserved builtin name", nodes[bind].s, nodes[bind].n);
-                            sym_add(&syms, &nsyms, &syms_cap, nodes[bind].s, nodes[bind].n, pt);
+                            local_add(nodes[bind].s, nodes[bind].n, pt);
                         }
                     }
                 } else {
@@ -2030,7 +2082,7 @@ static void check_expr(int idx) {
                 else if (bt == TY_STRUCT || bt == TY_ENUM)
                     check_same_type_name(body, arm_tn, arm_tn_n,
                                          "match arms have different types in");
-                nsyms = saved;
+                locals_truncate(saved);
             }
             if (!narms) check_die("match needs at least one arm in", "match", 5);
             if (!has_wild) {
@@ -2710,7 +2762,7 @@ static void check_program(int prog) {
     sym_index_reset(&check_fn_idx);
     sym_index_reset(&fn_idx);
     sym_index_reset(&global_idx);
-    nsyms = 0;
+    locals_truncate(0);
     globals_visible = 0;
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_LET) continue;
@@ -2793,6 +2845,14 @@ static void check_program(int prog) {
         if (!fn_param_tys[ncheck_fns] || !fn_param_names[ncheck_fns] ||
             !fn_param_nlens[ncheck_fns]) exit(1);
         fn_ret_tys[ncheck_fns] = TY_VOID;
+        /* Duplicate parameters via a hash set, not a rescan of the
+           previous parameters per parameter (quadratic: 8000
+           parameters took ~0.12s, quadrupling per doubling). Names
+           are inserted in source order, so the first duplicate
+           reported is the same one the scan found. The set owns
+           the name copies for the life of the program, like the
+           match-arm set. */
+        StrSet seen_params = {0, 0, 0};
         for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
             if (nodes[p].kind != N_PARAM) continue;
             if (nodes[p].child < 0)
@@ -2802,12 +2862,12 @@ static void check_program(int prog) {
             if (nodes[p].n==2 && !strncmp(nodes[p].s,"->",2))
                 fn_ret_tys[ncheck_fns] = type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n);
             else {
-                for (int q = nodes[c].child; q >= 0 && q != p; q = nodes[q].next)
-                    if (nodes[q].kind == N_PARAM &&
-                        !(nodes[q].n==2 && !strncmp(nodes[q].s,"->",2)) &&
-                        nodes[q].n == nodes[p].n &&
-                        !strncmp(nodes[q].s, nodes[p].s, nodes[p].n))
-                        check_die("duplicate parameter", nodes[p].s, nodes[p].n);
+                char *pname = malloc(nodes[p].n + 1);
+                if (!pname) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+                memcpy(pname, nodes[p].s, nodes[p].n);
+                pname[nodes[p].n] = 0;
+                if (strset_add(&seen_params, pname))
+                    check_die("duplicate parameter", nodes[p].s, nodes[p].n);
                 fn_param_tys[ncheck_fns][ar] =
                     type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n);
                 fn_param_names[ncheck_fns][ar] = nodes[nodes[p].child].s;
@@ -2851,7 +2911,7 @@ static void check_program(int prog) {
                 check_die("global name collides with type", nodes[c].s, nodes[c].n);
             if (fn_arity(nodes[c].s, nodes[c].n) >= 0)
                 check_die("global name collides with function", nodes[c].s, nodes[c].n);
-            nsyms = 0;
+            locals_truncate(0);
             globals_visible = gi;
             check_expr(nodes[c].child);
             if (infer(nodes[c].child) == TY_VOID)
@@ -2883,7 +2943,7 @@ static void check_program(int prog) {
             else if (nodes[p].kind==N_PARAM && !(nodes[p].n==2 && !strncmp(nodes[p].s,"->",2))) {
                 if (is_builtin_name(nodes[p].s, nodes[p].n))
                     check_die("reserved builtin name", nodes[p].s, nodes[p].n);
-                sym_add(&syms, &nsyms, &syms_cap, nodes[p].s, nodes[p].n,
+                local_add(nodes[p].s, nodes[p].n,
                         nodes[p].child >= 0 ? type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n) : TY_UNKNOWN);
                 if (nodes[p].child >= 0) {
                     syms[nsyms-1].tname = nodes[nodes[p].child].s;
@@ -2892,7 +2952,7 @@ static void check_program(int prog) {
             }
         }
     }
-    nsyms = 0;
+    locals_truncate(0);
 }
 
 static void gen_program(int prog) {
@@ -3987,7 +4047,7 @@ static void gen_program(int prog) {
             int ty = nodes[p].child >= 0 ?
                 type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n) : TY_INT;
             int id = shadow_id(nodes[p].s, nodes[p].n);
-            sym_add(&syms, &nsyms, &syms_cap, nodes[p].s, nodes[p].n, ty);
+            local_add(nodes[p].s, nodes[p].n, ty);
             syms[nsyms-1].id = id;
             if ((ty == TY_STRUCT || ty == TY_ENUM) && nodes[p].child >= 0) {
                 syms[nsyms-1].tname = nodes[nodes[p].child].s;
