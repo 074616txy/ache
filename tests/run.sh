@@ -2113,7 +2113,9 @@ check_diff /tmp/ache-longarm.ache
 # and all-space trimming to empty, index_of plain and
 # empty-needle hits, empty-string and too-long misses,
 # KMP fallback hits and a partial-match miss, contains
-# hit-at-zero/miss/empty-needle);
+# hit-at-zero/miss/empty-needle, last_index_of plain/
+# overlapping/last-of-several hits, empty needle at the
+# end, and misses);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2129,7 +2131,7 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf-dup /tmp/ache-elf-dup.c
 rm -f /tmp/ache-dup-out
 if /tmp/ache-elf-dup /tmp/ache-dup-out 2>/dev/null; then echo "FAIL duplicate label accepted"; exit 1; fi
 [ ! -e /tmp/ache-dup-out ] || { echo "FAIL duplicate label wrote output"; exit 1; }
-[ "$(wc -c < /tmp/ache-hello)" -eq 8200 ] || { echo "FAIL elf size"; exit 1; }
+[ "$(wc -c < /tmp/ache-hello)" -eq 12296 ] || { echo "FAIL elf size"; exit 1; }
 if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
     rc=0; out=$(/tmp/ache-hello) || rc=$?
     [ "$out" = "hello
