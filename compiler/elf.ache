@@ -17,7 +17,7 @@
 // indexed lea, a writable global slot in its own RW page, and
 // a mmap bump arena with an out-of-memory trap, and a
 // write_all loop the trap stubs share, and byte-loop
-// memcpy/memset/memcmp),
+// memcpy/memset/memcmp, strlen and arena strcat),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -1047,6 +1047,72 @@ fn emit_memcmp() {
     emit_ret()
 }
 
+// ---- string runtime ----
+//
+// Strings are NUL-terminated byte strings, the seed runtime's
+// representation, so strlen is a scan and strcat allocates
+// na + nb + 1 from the arena, copies both halves with memcpy
+// and writes the terminator. The result is never freed, like
+// every arena allocation. strcat preserves rbx/r12-r15 (five
+// pushes also keep rsp 16-aligned at its inner calls) and
+// takes the three runtime labels it calls, since labels are
+// resolved by the builder, not the emitter.
+
+fn emit_strlen() {
+    let loop_top = label_new()
+    let done = label_new()
+    emit_xor_rr(rax, rax)
+    label_define(loop_top)
+    emit_movzx_byte_indexed(rcx, rdi, rax, 0, 0)
+    emit_test_rr(rcx, rcx)
+    emit_jcc(4, done)
+    emit_inc_rr(rax)
+    emit_jmp(loop_top)
+    label_define(done)
+    emit_ret()
+}
+
+fn emit_strcat(strlen_fn: int, alloc_fn: int, memcpy_fn: int) {
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_push(r14)
+    emit_push(r15)
+    emit_mov_rr(rbx, rdi)
+    emit_mov_rr(r12, rsi)
+    emit_mov_rr(rdi, rbx)
+    emit_call(strlen_fn)
+    emit_mov_rr(r13, rax)
+    emit_mov_rr(rdi, r12)
+    emit_call(strlen_fn)
+    emit_mov_rr(r14, rax)
+    emit_mov_rr(rdi, r13)
+    emit_add_rr(rdi, r14)
+    emit_add_imm8(rdi, 1)
+    emit_call(alloc_fn)
+    emit_mov_rr(r15, rax)
+    emit_mov_rr(rdi, r15)
+    emit_mov_rr(rsi, rbx)
+    emit_mov_rr(rdx, r13)
+    emit_call(memcpy_fn)
+    emit_mov_rr(rdi, r15)
+    emit_add_rr(rdi, r13)
+    emit_mov_rr(rsi, r12)
+    emit_mov_rr(rdx, r14)
+    emit_call(memcpy_fn)
+    emit_mov_rr(rcx, r15)
+    emit_add_rr(rcx, r13)
+    emit_add_rr(rcx, r14)
+    emit_mov_byte_mem_imm(rcx, 0)
+    emit_mov_rr(rax, r15)
+    emit_pop(r15)
+    emit_pop(r14)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -1077,6 +1143,10 @@ fn build_code() {
     let memcmp_fn = label_new()
     let str_a = label_new()
     let str_b = label_new()
+    let strlen_fn = label_new()
+    let strcat_fn = label_new()
+    let str_c = label_new()
+    let str_empty = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
     emit_lea_rip(rsi, msg)
@@ -1499,6 +1569,46 @@ fn build_code() {
     emit_call(memcmp_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_fn)
+    // string runtime: strlen of a word and of the empty
+    // string, strcat building "ache native" in the arena and
+    // written out through write_all at its strlen, then
+    // strcat with an empty left side
+    emit_lea_rip(rdi, str_a)
+    emit_call(strlen_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_empty)
+    emit_call(strlen_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_c)
+    emit_call(strcat_fn)
+    emit_mov_rr(rbx, rax)
+    emit_mov_rr(rdi, rbx)
+    emit_call(strlen_fn)
+    emit_mov_rr(rdx, rax)
+    emit_mov_imm32(rdi, 1)
+    emit_mov_rr(rsi, rbx)
+    emit_call(write_fn)
+    emit_mov_imm32(rdi, 1)
+    emit_lea_rip_add(rsi, msg, 5)
+    emit_mov_imm32(rdx, 1)
+    emit_call(write_fn)
+    emit_mov_rr(rdi, rbx)
+    emit_call(strlen_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_empty)
+    emit_lea_rip(rsi, str_a)
+    emit_call(strcat_fn)
+    emit_mov_rr(rbx, rax)
+    emit_mov_rr(rdi, rbx)
+    emit_call(strlen_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_movzx_byte_mem(rdi, rbx, 0)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -1627,6 +1737,10 @@ fn build_code() {
     emit_memset()
     label_define(memcmp_fn)
     emit_memcmp()
+    label_define(strlen_fn)
+    emit_strlen()
+    label_define(strcat_fn)
+    emit_strcat(strlen_fn, alloc_fn, memcpy_fn)
     label_define(msg)
     // "hello\n"
     emit_u8(104)
@@ -1649,8 +1763,15 @@ fn build_code() {
     emit_bytes("write_all ok\n")
     label_define(str_a)
     emit_bytes("ache")
+    emit_u8(0)
     label_define(str_b)
     emit_bytes("achf")
+    emit_u8(0)
+    label_define(str_c)
+    emit_bytes(" native")
+    emit_u8(0)
+    label_define(str_empty)
+    emit_u8(0)
     // Writable data starts on the next page boundary after the
     // code: pad with zeros (unmapped file bytes between the
     // two segments), then the global slot with its initial

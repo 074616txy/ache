@@ -2094,7 +2094,9 @@ check_diff /tmp/ache-longarm.ache
 # short writes, returning -EBADF for a bad descriptor, and
 # memcpy/memset/memcmp byte loops: destination returned
 # unchanged, bytes read back across both halves of the buffer,
-# memcmp equal/less/greater/prefix/empty);
+# memcmp equal/less/greater/prefix/empty, and strlen/strcat:
+# arena-built "ache native" written at its strlen, empty left
+# side);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2181,7 +2183,13 @@ write_all ok
 -1
 1
 0
-0" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+0
+4
+0
+ache native
+11
+4
+97" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     # trap runtime: sed variants that divide by zero, overflow
     # INT64_MIN / -1, shift by 64 and allocate a negative size
     # must print the seed
