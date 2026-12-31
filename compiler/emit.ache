@@ -2676,6 +2676,10 @@ fn gen_match(idx: int) {
         w("double _r = 0; ")
     } else if ty == 2 {
         w("bool _r = false; ")
+    } else if ty == 6 || ty == 9 {
+        w("AcheArray* _r = 0; ")
+    } else if ty == 8 {
+        w("AcheMap* _r = 0; ")
     } else if ty == 7 || ty == 10 {
         let rt = expr_type_name(idx)
         if rt == "" {

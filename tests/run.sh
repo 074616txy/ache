@@ -586,4 +586,14 @@ check_diff /tmp/ache-mapkeysty.ache
 printf 'fn main() { let mut m = map_new() print(map_keys(m, m)) }\n' > /tmp/ache-mapkeysarity.ache
 if ./seed/ache check /tmp/ache-mapkeysarity.ache 2>/dev/null; then echo "FAIL map_keys arity accepted"; exit 1; fi
 check_diff /tmp/ache-mapkeysarity.ache
+# match arms may return arrays and maps, not only scalars
+printf 'fn main() { let x = 2 let ys = match x { 1 => [10, 20], _ => [30, 40, 50] } print(len(ys)) print(ys[2]) let ss = match x { 2 => ["a", "b"], _ => ["c"] } print(join(ss, "-")) let mut m = match x { 2 => map_new(), _ => map_new() } map_set(m, "k", 9) print(map_get(m, "k")) }\n' > /tmp/ache-matcharr.ache
+./seed/ache emit-c /tmp/ache-matcharr.ache > /tmp/ache-matcharr.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-matcharr /tmp/ache-matcharr.c
+[ "$(/tmp/ache-matcharr)" = "3
+50
+a-b
+9" ] || { echo "FAIL match array/map result"; exit 1; }
+check_diff /tmp/ache-matcharr.ache
+emit_diff /tmp/ache-matcharr.ache
 echo "ALL TESTS PASS"

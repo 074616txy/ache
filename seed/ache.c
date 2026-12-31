@@ -872,6 +872,8 @@ static void gen_expr(int idx) {
             if (ty == TY_STR) printf("const char* _r = 0; ");
             else if (ty == TY_FLOAT) printf("double _r = 0; ");
             else if (ty == TY_BOOL) printf("bool _r = false; ");
+            else if (ty == TY_ARR || ty == TY_ARR_STR) printf("AcheArray* _r = 0; ");
+            else if (ty == TY_MAP) printf("AcheMap* _r = 0; ");
             else if (ty == TY_STRUCT || ty == TY_ENUM) {
                 size_t rn; const char *rt = expr_type_name(idx, &rn);
                 if (!rt) cg_die("match result without known type", idx);
