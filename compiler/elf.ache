@@ -11,7 +11,7 @@
 // cmp-imm8/setcc booleans, an imm32 add, movzx byte loads,
 // generic [ptr + disp32] addressing, and indexed
 // [base + index * scale + disp32] addressing, not and inc, generic lea and byte stores
-// with displacement),
+// with displacement, and a fixup addend into the message),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -28,6 +28,7 @@ let mut code = []
 let mut labels = []
 let mut fix_pos = []
 let mut fix_label = []
+let mut fix_addend = []
 
 // Register numbers (x86 encoding order).
 let rax = 0
@@ -106,10 +107,17 @@ fn label_define(id: int) {
     labels[id] = len(code)
 }
 
-fn emit_rel32(label: int) {
+// The addend lets one label anchor a whole pool or table:
+// [label + offset] fixups resolve against the same definition.
+fn emit_rel32_add(label: int, addend: int) {
     push(fix_pos, len(code))
     push(fix_label, label)
+    push(fix_addend, addend)
     emit_u32(0)
+}
+
+fn emit_rel32(label: int) {
+    emit_rel32_add(label, 0)
 }
 
 fn patch_labels() -> bool {
@@ -119,7 +127,7 @@ fn patch_labels() -> bool {
         if target < 0 {
             return false
         }
-        let disp = target - (fix_pos[i] + 4)
+        let disp = target + fix_addend[i] - (fix_pos[i] + 4)
         let mut j = 0
         while j < 4 {
             code[fix_pos[i] + j] = (disp >> (j * 8)) & 0xFF
@@ -139,12 +147,17 @@ fn emit_mov_imm32(reg: int, imm: int) {
     emit_u32(imm)
 }
 
-// lea r64, [rip + label]
-fn emit_lea_rip(reg: int, label: int) {
+// lea r64, [rip + label + addend]
+fn emit_lea_rip_add(reg: int, label: int, addend: int) {
     emit_rex(true, reg >= 8, false, false)
     emit_u8(0x8D)
     emit_modrm(0, reg, 5)
-    emit_rel32(label)
+    emit_rel32_add(label, addend)
+}
+
+// lea r64, [rip + label]
+fn emit_lea_rip(reg: int, label: int) {
+    emit_lea_rip_add(reg, label, 0)
 }
 
 fn emit_syscall() {
@@ -686,6 +699,11 @@ fn build_code() {
     emit_movzx_byte_mem(rdi, rbx, 1)
     emit_call(print_fn)
     emit_movzx_byte_mem(rdi, rbx, 2)
+    emit_call(print_fn)
+    // fixup addend: lea msg + 2 points at the first 'l' (108),
+    // one label anchoring offsets into the same pool
+    emit_lea_rip_add(rcx, msg, 2)
+    emit_movzx_byte_mem(rdi, rcx, 0)
     emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
