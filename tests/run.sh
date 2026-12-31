@@ -25,6 +25,21 @@ for f in seed/ache.c compiler/check.ache compiler/emit.ache; do
 done > /tmp/ache-init-depth.txt
 [ "$(sort -u /tmp/ache-init-depth.txt | wc -l)" -eq 1 ] && [ "$(wc -l < /tmp/ache-init-depth.txt)" -eq 3 ] || { echo "FAIL init_depth limit drift"; cat /tmp/ache-init-depth.txt; exit 1; }
 ./seed/ache lex examples/hello.ache | diff - tests/hello.tokens
+# the standalone seed lexer reads by looping like ache.c: a pipe has
+# no seekable size (ftell -1 used to become malloc(0) + SIZE_MAX
+# fread), a directory is a read error, and a NUL byte is rejected
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-seedlex seed/lex.c
+/tmp/ache-seedlex examples/hello.ache > /tmp/ache-seedlex.tokens
+grep -q '^EOF ' /tmp/ache-seedlex.tokens || { echo "FAIL seed lex hello"; exit 1; }
+rm -f /tmp/ache-lexfifo; mkfifo /tmp/ache-lexfifo
+printf 'fn main() { print(1) }\n' > /tmp/ache-lexfifo &
+/tmp/ache-seedlex /tmp/ache-lexfifo > /tmp/ache-seedlex-pipe.tokens
+grep -q '^EOF ' /tmp/ache-seedlex-pipe.tokens || { echo "FAIL seed lex pipe"; exit 1; }
+rc=0; /tmp/ache-seedlex examples > /dev/null 2>&1 || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL seed lex directory rc=$rc"; exit 1; }
+printf 'fn main() {}\0garbage\n' > /tmp/ache-lexnul.ache
+rc=0; /tmp/ache-seedlex /tmp/ache-lexnul.ache > /dev/null 2>&1 || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL seed lex NUL rc=$rc"; exit 1; }
 ./seed/ache parse examples/hello.ache | diff - tests/hello.ast
 ./seed/ache parse examples/types.ache | diff - tests/types.ast
 ./seed/ache parse examples/match.ache | diff - tests/match.ast
