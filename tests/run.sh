@@ -1401,6 +1401,19 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-absminmax /tmp/ache-absminmax.c
 1" ] || { echo "FAIL abs/min/max"; /tmp/ache-absminmax; exit 1; }
 check_diff /tmp/ache-absminmax.ache
 emit_diff /tmp/ache-absminmax.ache
+# float min/max keep the signed zero: -0.0 is the minimum and 0.0
+# the maximum of the two zeros, in either argument order
+printf 'fn main() { print(str_float(min(-0.0, 0.0))) print(str_float(min(0.0, -0.0))) print(str_float(max(-0.0, 0.0))) print(str_float(max(0.0, -0.0))) print(str_float(min(-0.0, -0.0))) print(str_float(max(0.0, 0.0))) }\n' > /tmp/ache-minmaxzero.ache
+./seed/ache emit-c /tmp/ache-minmaxzero.ache > /tmp/ache-minmaxzero.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-minmaxzero /tmp/ache-minmaxzero.c
+[ "$(/tmp/ache-minmaxzero)" = "-0.0
+-0.0
+0.0
+0.0
+-0.0
+0.0" ] || { echo "FAIL min/max signed zero"; /tmp/ache-minmaxzero; exit 1; }
+check_diff /tmp/ache-minmaxzero.ache
+emit_diff /tmp/ache-minmaxzero.ache
 printf 'fn main() { print(abs(-9223372036854775807 - 1)) }\n' > /tmp/ache-absmin.ache
 ./seed/ache emit-c /tmp/ache-absmin.ache > /tmp/ache-absmin.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-absmin /tmp/ache-absmin.c
