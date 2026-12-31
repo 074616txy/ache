@@ -570,6 +570,7 @@ static const char *expr_type_name(int idx, size_t *out_n);
 static void check_same_type_name(int expr, const char *want, size_t want_n, const char *what);
 static int gen_name_seq;
 static int gen_skip_sym = -1;
+static int gen_in_main;
 static int shadow_id(const char *name, size_t n) {
     for (int i = 0; i < nsyms; i++)
         if (syms[i].n == n && !strncmp(syms[i].name, name, n))
@@ -893,9 +894,18 @@ static void gen_stmt(int idx) {
         case N_BREAK: printf("break;\n"); break;
         case N_CONTINUE: printf("continue;\n"); break;
         case N_RETURN:
-            printf("return");
-            if (nd->child >= 0) { printf(" "); gen_expr(nd->child); }
-            printf(";\n"); break;
+            /* A void return value (return print(1)) is a statement, not a
+               C return value: printf returns int in C. Bare return in
+               main must still return an int exit code. */
+            if (nd->child >= 0 && infer(nd->child) == TY_VOID) {
+                gen_expr(nd->child);
+                printf("; return%s;\n", gen_in_main ? " 0" : "");
+            } else if (nd->child < 0) {
+                printf("return%s;\n", gen_in_main ? " 0" : "");
+            } else {
+                printf("return "); gen_expr(nd->child); printf(";\n");
+            }
+            break;
         case N_IF: {
             printf("if ("); gen_expr(child_at(idx,0)); printf(") ");
             gen_block(child_at(idx,1));
@@ -2076,7 +2086,9 @@ static void gen_program(int prog) {
                 printf(";\n");
             }
         }
+        gen_in_main = is_main;
         gen_block(block);
+        gen_in_main = 0;
         if (is_main) printf("}\n");
         if (is_main) printf("/* main returns via fallthrough */\n");
     }

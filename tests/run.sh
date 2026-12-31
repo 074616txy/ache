@@ -203,4 +203,14 @@ printf 'fn main() { let x = print(1) print(x) }\n' > /tmp/ache-printvoid.ache
 if ./seed/ache check /tmp/ache-printvoid.ache 2>/dev/null; then
     echo "FAIL print bound as value"; exit 1
 fi
+# returning a void call is a statement; bare/void return in main exits 0
+printf 'fn f() { return print(1) } fn main() { f() return print(2) }\n' > /tmp/ache-retvoid.ache
+./seed/ache emit-c /tmp/ache-retvoid.ache > /tmp/ache-retvoid.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-retvoid /tmp/ache-retvoid.c
+[ "$(/tmp/ache-retvoid)" = "1
+2" ] || { echo "FAIL return void call"; exit 1; }
+printf 'fn main() { print(1) return }\n' > /tmp/ache-retbare.ache
+./seed/ache emit-c /tmp/ache-retbare.ache > /tmp/ache-retbare.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-retbare /tmp/ache-retbare.c
+/tmp/ache-retbare > /dev/null || { echo "FAIL bare return in main"; exit 1; }
 echo "ALL TESTS PASS"
