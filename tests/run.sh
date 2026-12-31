@@ -539,7 +539,18 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-rfproc /tmp/ache-rfproc.c
 printf 'fn main() { print(len(read_file("/tmp"))) }\n' > /tmp/ache-rfdir.ache
 ./seed/ache emit-c /tmp/ache-rfdir.ache > /tmp/ache-rfdir.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-rfdir /tmp/ache-rfdir.c
-expect_fail 1 "read_file directory" /tmp/ache-rfdir 2>/dev/null
+expect_fail 2 "read_file directory" /tmp/ache-rfdir 2>/dev/null
+# IO failures exit 2 everywhere: a generated program trapping in
+# read_file/list_dir/read_line/read_stdin, the seed CLI, and the
+# self-hosted tools (which read their input through read_file)
+# must agree, or scripts cannot tell a missing file from a
+# source error. NUL input stays 1: that is bad content, not IO.
+printf 'fn main() { print(read_file("/tmp/ache-no-such-file-xyz")) }\n' > /tmp/ache-rfmiss.ache
+./seed/ache emit-c /tmp/ache-rfmiss.ache > /tmp/ache-rfmiss.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-rfmiss /tmp/ache-rfmiss.c
+expect_fail 2 "read_file missing" /tmp/ache-rfmiss 2>/dev/null
+expect_fail 2 "seed lex missing" ./seed/ache lex /tmp/ache-no-such-file-xyz 2>/dev/null
+expect_fail 2 "self-hosted lex missing" /tmp/ache-lex /tmp/ache-no-such-file-xyz 2>/dev/null
 printf 'fn main() { print(1) }\n' | ./seed/ache check /dev/stdin > /dev/null || { echo "FAIL seed check pipe"; exit 1; }
 expect_fail 2 "seed check directory" ./seed/ache check /tmp 2>/dev/null
 # leading-zero literals are decimal, unused params compile, print is void
@@ -1385,7 +1396,7 @@ printf 'fn main() { print(len(list_dir("/tmp/ache-no-such-dir-xyz"))) }\n' > /tm
 ./seed/ache emit-c /tmp/ache-listdir.ache > /tmp/ache-listdir.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-listdir /tmp/ache-listdir.c
 rc=0; err=$(/tmp/ache-listdir 2>&1 >/dev/null) || rc=$?
-[ $rc -eq 1 ] && [ "$err" = "cannot open directory /tmp/ache-no-such-dir-xyz" ] || { echo "FAIL list_dir missing rc=$rc err=$err"; exit 1; }
+[ $rc -eq 2 ] && [ "$err" = "cannot open directory /tmp/ache-no-such-dir-xyz" ] || { echo "FAIL list_dir missing rc=$rc err=$err"; exit 1; }
 printf 'fn main() { print(join(list_dir("/tmp/ache-dirtest"), ",")) }\n' > /tmp/ache-listdir.ache
 check_diff /tmp/ache-listdir.ache
 emit_diff /tmp/ache-listdir.ache

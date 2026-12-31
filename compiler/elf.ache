@@ -5418,10 +5418,10 @@ fn main() {
     build()
     if !write_bytes(arg(1), bytes) {
         eprint("error: cannot write " + arg(1))
-        exit(1)
+        exit(2)
     }
     if !make_executable(arg(1)) {
         eprint("error: cannot make executable " + arg(1))
-        exit(1)
+        exit(2)
     }
 }
