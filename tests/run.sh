@@ -419,6 +419,17 @@ diff /tmp/ache-stage2.c /tmp/ache-stage3.c
   echo 'fn f199() -> int { return 42 }'; echo 'let a = f0()'; echo 'fn main() { print(a) }'; } > /tmp/ache-chain.ache
 check_diff /tmp/ache-chain.ache
 emit_diff /tmp/ache-chain.ache
+# typedefs emit in dependency order, in the repeated-scan order: a
+# type whose dependency is declared after it waits a round, so B and
+# C (independent) precede A even though A is declared first. A long
+# reverse dependency chain must stay near-linear, not cubic.
+printf 'struct A { x: C }\nstruct B { x: int }\nstruct C { x: int }\nfn main() { print(1) }\n' > /tmp/ache-typedef-order.ache
+emit_diff /tmp/ache-typedef-order.ache
+{ i=0; while [ $i -lt 399 ]; do echo "struct S$i { x: S$((i+1)) }"; i=$((i+1)); done
+  echo 'struct S399 { x: int }'; echo 'fn main() { print(1) }'; } > /tmp/ache-revtypes.ache
+emit_diff /tmp/ache-revtypes.ache
+printf 'struct A { x: B }\nstruct B { x: A }\nfn main() { print(1) }\n' > /tmp/ache-cyclic2.ache
+emit_diff /tmp/ache-cyclic2.ache
 # range bounds evaluate left to right: the lower bound is read before
 # the upper bound's side effects run
 printf 'let mut x = 0\nfn hi() -> int { x = 5 return 3 }\nfn main() { for i in x..hi() { print(i) } print(x) }\n' > /tmp/ache-rangeorder.ache

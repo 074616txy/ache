@@ -2659,78 +2659,124 @@ static void gen_program(int prog) {
            "}\n");
     /* Type definitions in dependency order: a struct field may name a
        struct/enum declared later. A cycle (by-value self reference) has
-       no C representation and is an error. */
+       no C representation and is an error. The order is the one a
+       repeated left-to-right scan would produce -- a type lands in
+       scan round max over its dependencies of (their round, plus one
+       when the dependency is declared after it, since that scan has
+       already passed it) -- computed with Kahn's algorithm over field
+       edges instead: rescanning every type per round, with a linear
+       name search per field, was cubic on a reverse dependency chain.
+       struct_syms is in declaration order, so a dependency's symbol
+       index is its type index here. */
     {
-        int total = 0, done = 0;
+        int total = 0;
         for (int c = nodes[prog].child; c >= 0; c = nodes[c].next)
             if (nodes[c].kind == N_STRUCT || nodes[c].kind == N_ENUM) total++;
-        int *emitted = calloc(total ? total : 1, sizeof(int));
-        while (done < total) {
-            int progress = 0, ti = 0;
-            for (int c = nodes[prog].child; c >= 0; c = nodes[c].next, ti++) {
-                if (nodes[c].kind != N_STRUCT && nodes[c].kind != N_ENUM) { ti--; continue; }
-                if (emitted[ti]) continue;
-                int ready = 1;
-                if (nodes[c].kind == N_STRUCT)
-                    for (int f = nodes[c].child; f >= 0 && ready; f = nodes[f].next) {
-                        int t = nodes[f].child;
-                        int ty = type_of_name(nodes[t].s, nodes[t].n);
-                        if (ty != TY_STRUCT && ty != TY_ENUM) continue;
-                        int tj = 0, found = 0;
-                        for (int d = nodes[prog].child; d >= 0; d = nodes[d].next, tj++) {
-                            if (nodes[d].kind != N_STRUCT && nodes[d].kind != N_ENUM) { tj--; continue; }
-                            if (nodes[d].n == nodes[t].n &&
-                                !strncmp(nodes[d].s, nodes[t].s, nodes[t].n)) {
-                                found = emitted[tj]; break;
-                            }
-                        }
-                        if (!found) ready = 0;
-                    }
-                if (!ready) continue;
-                if (nodes[c].kind == N_ENUM) {
-                    printf("typedef struct { int64_t tag; union { int64_t i; double f; const char* s; } v; } ache_u_%.*s;\n",
-                           (int)nodes[c].n, nodes[c].s);
-                    /* enum equality: same tag, and equal payloads.
-                       A float payload compares with ==, so NaN is
-                       unequal to itself, like float equality. */
-                    printf("static __attribute__((unused)) int ache_eq_%.*s(ache_u_%.*s a, ache_u_%.*s b) {\n",
-                           (int)nodes[c].n, nodes[c].s,
-                           (int)nodes[c].n, nodes[c].s,
-                           (int)nodes[c].n, nodes[c].s);
-                    printf("  if (a.tag != b.tag) return 0;\n  switch (a.tag) {\n");
-                    int tag = 0;
-                    for (int p = nodes[c].child; p >= 0; p = nodes[p].next, tag++) {
-                        if (nodes[p].child < 0) continue;
-                        int pt = type_of_name(nodes[nodes[p].child].s,
-                                              nodes[nodes[p].child].n);
-                        if (pt == TY_STR)
-                            printf("    case %d: return strcmp(a.v.s, b.v.s) == 0;\n", tag);
-                        else if (pt == TY_FLOAT)
-                            printf("    case %d: return a.v.f == b.v.f;\n", tag);
-                        else
-                            printf("    case %d: return a.v.i == b.v.i;\n", tag);
-                    }
-                    printf("    default: return 1;\n  }\n}\n");
-                } else {
-                    printf("typedef struct {\n");
-                    for (int f = nodes[c].child; f >= 0; f = nodes[f].next) {
-                        int ty = type_of_name(nodes[nodes[f].child].s, nodes[nodes[f].child].n);
-                        if (ty == TY_STRUCT || ty == TY_ENUM)
-                            printf("  ache_u_%.*s ache_u_%.*s;\n", (int)nodes[nodes[f].child].n,
-                                   nodes[nodes[f].child].s, (int)nodes[f].n, nodes[f].s);
-                        else
-                            printf("  %s ache_u_%.*s;\n", c_type(ty), (int)nodes[f].n, nodes[f].s);
-                    }
-                    printf("} ache_u_%.*s;\n", (int)nodes[c].n, nodes[c].s);
-                }
-                emitted[ti] = 1; done++; progress = 1;
-            }
-            if (!progress) {
-                fprintf(stderr, "error: cyclic type definition (a struct cannot contain itself by value)\n");
-                exit(1);
+        int cap = total ? total : 1;
+        int *tnodes = malloc(sizeof(int) * cap);
+        int *indeg = calloc(cap, sizeof(int));
+        int *round = calloc(cap, sizeof(int));
+        int *head = malloc(sizeof(int) * cap);
+        int *queue = malloc(sizeof(int) * cap);
+        int *order = malloc(sizeof(int) * cap);
+        int *pos = calloc(cap + 1, sizeof(int));
+        if (!tnodes || !indeg || !round || !head || !queue || !order || !pos) {
+            fprintf(stderr, "error: out of memory\n"); exit(1);
+        }
+        for (int i = 0; i < total; i++) head[i] = -1;
+        int ti = 0, nedges = 0;
+        for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
+            if (nodes[c].kind != N_STRUCT && nodes[c].kind != N_ENUM) continue;
+            tnodes[ti++] = c;
+            if (nodes[c].kind != N_STRUCT) continue;
+            for (int f = nodes[c].child; f >= 0; f = nodes[f].next) {
+                int t = nodes[f].child;
+                int ty = type_of_name(nodes[t].s, nodes[t].n);
+                if (ty == TY_STRUCT || ty == TY_ENUM) nedges++;
             }
         }
-        free(emitted);
+        int *eto = malloc(sizeof(int) * (nedges ? nedges : 1));
+        int *enext = malloc(sizeof(int) * (nedges ? nedges : 1));
+        if (!eto || !enext) {
+            fprintf(stderr, "error: out of memory\n"); exit(1);
+        }
+        int ei = 0;
+        for (int i = 0; i < total; i++) {
+            int c = tnodes[i];
+            if (nodes[c].kind != N_STRUCT) continue;
+            for (int f = nodes[c].child; f >= 0; f = nodes[f].next) {
+                int t = nodes[f].child;
+                int ty = type_of_name(nodes[t].s, nodes[t].n);
+                if (ty != TY_STRUCT && ty != TY_ENUM) continue;
+                int dep = sym_index_find(&struct_idx, struct_syms,
+                                         nstruct_syms, 0, 0,
+                                         nodes[t].s, nodes[t].n);
+                if (dep < 0) continue; /* unreachable: ty came from the table */
+                eto[ei] = i; enext[ei] = head[dep]; head[dep] = ei++;
+                indeg[i]++;
+            }
+        }
+        int qh = 0, qt = 0, done = 0;
+        for (int i = 0; i < total; i++)
+            if (!indeg[i]) queue[qt++] = i;
+        while (qh < qt) {
+            int d = queue[qh++]; done++;
+            for (int e = head[d]; e >= 0; e = enext[e]) {
+                int u = eto[e];
+                int cand = round[d] + (d > u ? 1 : 0);
+                if (cand > round[u]) round[u] = cand;
+                if (--indeg[u] == 0) queue[qt++] = u;
+            }
+        }
+        if (done < total) {
+            fprintf(stderr, "error: cyclic type definition (a struct cannot contain itself by value)\n");
+            exit(1);
+        }
+        /* counting sort by round, stable in source order */
+        for (int i = 0; i < total; i++) pos[round[i] + 1]++;
+        for (int i = 0; i < total; i++) pos[i + 1] += pos[i];
+        for (int i = 0; i < total; i++) order[pos[round[i]]++] = i;
+        for (int oi = 0; oi < total; oi++) {
+            int c = tnodes[order[oi]];
+            if (nodes[c].kind == N_ENUM) {
+                printf("typedef struct { int64_t tag; union { int64_t i; double f; const char* s; } v; } ache_u_%.*s;\n",
+                       (int)nodes[c].n, nodes[c].s);
+                /* enum equality: same tag, and equal payloads.
+                   A float payload compares with ==, so NaN is
+                   unequal to itself, like float equality. */
+                printf("static __attribute__((unused)) int ache_eq_%.*s(ache_u_%.*s a, ache_u_%.*s b) {\n",
+                       (int)nodes[c].n, nodes[c].s,
+                       (int)nodes[c].n, nodes[c].s,
+                       (int)nodes[c].n, nodes[c].s);
+                printf("  if (a.tag != b.tag) return 0;\n  switch (a.tag) {\n");
+                int tag = 0;
+                for (int p = nodes[c].child; p >= 0; p = nodes[p].next, tag++) {
+                    if (nodes[p].child < 0) continue;
+                    int pt = type_of_name(nodes[nodes[p].child].s,
+                                          nodes[nodes[p].child].n);
+                    if (pt == TY_STR)
+                        printf("    case %d: return strcmp(a.v.s, b.v.s) == 0;\n", tag);
+                    else if (pt == TY_FLOAT)
+                        printf("    case %d: return a.v.f == b.v.f;\n", tag);
+                    else
+                        printf("    case %d: return a.v.i == b.v.i;\n", tag);
+                }
+                printf("    default: return 1;\n  }\n}\n");
+            } else {
+                printf("typedef struct {\n");
+                for (int f = nodes[c].child; f >= 0; f = nodes[f].next) {
+                    int ty = type_of_name(nodes[nodes[f].child].s, nodes[nodes[f].child].n);
+                    if (ty == TY_STRUCT || ty == TY_ENUM)
+                        printf("  ache_u_%.*s ache_u_%.*s;\n", (int)nodes[nodes[f].child].n,
+                               nodes[nodes[f].child].s, (int)nodes[f].n, nodes[f].s);
+                    else
+                        printf("  %s ache_u_%.*s;\n", c_type(ty), (int)nodes[f].n, nodes[f].s);
+                }
+                printf("} ache_u_%.*s;\n", (int)nodes[c].n, nodes[c].s);
+            }
+        }
+        free(tnodes); free(indeg); free(round); free(head);
+        free(queue); free(order); free(pos); free(eto); free(enext);
     }
     reset_locals();
     /* Initializers run at the top of main, in source order: array, map

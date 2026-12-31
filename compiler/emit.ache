@@ -3482,125 +3482,175 @@ fn gen_for(idx: int) {
 // struct/enum declared later. A cycle (by-value self reference) has
 // no C representation and is an error.
 fn gen_typedefs(prog: int) {
-    let mut total = 0
+    // Type definitions in dependency order: a struct field may name a
+    // struct/enum declared later. A cycle (by-value self reference)
+    // has no C representation and is an error. The order is the one a
+    // repeated left-to-right scan would produce -- a type lands in
+    // scan round max over its dependencies of (their round, plus one
+    // when the dependency is declared after it, since that scan has
+    // already passed it) -- computed with Kahn's algorithm over field
+    // edges instead: rescanning every type per round, with a linear
+    // name search per field, was cubic on a reverse dependency chain.
+    // st_name is in declaration order, so a dependency's st_find
+    // position minus one is its type index here.
+    let mut tnodes = []
     let mut c = nchild[prog]
     while c >= 0 {
         if nkind[c] == "struct" || nkind[c] == "enum" {
-            total += 1
+            push(tnodes, c)
         }
         c = nnext[c]
     }
-    let mut emitted = [0]
-    while len(emitted) < total {
-        push(emitted, 0)
+    let total = len(tnodes)
+    let mut indeg = []
+    let mut rounds = []
+    let mut head = []
+    let mut i = 0
+    while i < total {
+        push(indeg, 0)
+        push(rounds, 0)
+        push(head, -1)
+        i += 1
     }
-    let mut done = 0
-    while done < total {
-        let mut progress = false
-        let mut ti = 0
-        c = nchild[prog]
-        while c >= 0 {
-            if nkind[c] != "struct" && nkind[c] != "enum" {
-                c = nnext[c]
-                continue
-            }
-            if emitted[ti] != 0 {
-                ti += 1
-                c = nnext[c]
-                continue
-            }
-            let mut ready = true
-            if nkind[c] == "struct" {
-                let mut f = nchild[c]
-                while f >= 0 && ready {
-                    let t = nchild[f]
-                    let ty = type_of_name(ntext[t])
-                    if ty == 7 || ty == 10 {
-                        let mut tj = 0
-                        let mut found = 0
-                        let mut d = nchild[prog]
-                        while d >= 0 {
-                            if nkind[d] == "struct" || nkind[d] == "enum" {
-                                if ntext[d] == ntext[t] {
-                                    found = emitted[tj]
-                                    d = -2
-                                } else {
-                                    tj += 1
-                                    d = nnext[d]
-                                }
-                            } else {
-                                d = nnext[d]
-                            }
-                        }
-                        if found == 0 {
-                            ready = false
-                        }
+    let mut eto = []
+    let mut enext = []
+    i = 0
+    while i < total {
+        c = tnodes[i]
+        if nkind[c] == "struct" {
+            let mut f = nchild[c]
+            while f >= 0 {
+                let t = nchild[f]
+                let ty = type_of_name(ntext[t])
+                if ty == 7 || ty == 10 {
+                    let dep = st_find(ntext[t]) - 1
+                    if dep >= 0 {
+                        push(eto, i)
+                        push(enext, head[dep])
+                        head[dep] = len(eto) - 1
+                        indeg[i] += 1
                     }
-                    f = nnext[f]
                 }
+                f = nnext[f]
             }
-            if !ready {
-                ti += 1
-                c = nnext[c]
-                continue
-            }
-            if nkind[c] == "enum" {
-                w("typedef struct { int64_t tag; union { int64_t i; " +
-                  "double f; const char* s; } v; } ache_u_" +
-                  ntext[c] + ";\n")
-                // enum equality: same tag, and equal payloads.
-                // A float payload compares with ==, so NaN is
-                // unequal to itself, like float equality.
-                w("static __attribute__((unused)) int ache_eq_" +
-                  ntext[c] + "(ache_u_" + ntext[c] + " a, ache_u_" +
-                  ntext[c] + " b) {\n")
-                w("  if (a.tag != b.tag) return 0;\n  switch (a.tag) {\n")
-                let mut tag = 0
-                let mut p = nchild[c]
-                while p >= 0 {
-                    if nchild[p] >= 0 {
-                        let pt = type_of_name(ntext[nchild[p]])
-                        if pt == 3 {
-                            w("    case " + str(tag) +
-                              ": return strcmp(a.v.s, b.v.s) == 0;\n")
-                        } else if pt == 1 {
-                            w("    case " + str(tag) +
-                              ": return a.v.f == b.v.f;\n")
-                        } else {
-                            w("    case " + str(tag) +
-                              ": return a.v.i == b.v.i;\n")
-                        }
-                    }
-                    tag += 1
-                    p = nnext[p]
-                }
-                w("    default: return 1;\n  }\n}\n")
-            } else {
-                w("typedef struct {\n")
-                let mut f = nchild[c]
-                while f >= 0 {
-                    let ty = type_of_name(ntext[nchild[f]])
-                    if ty == 7 || ty == 10 {
-                        w("  ache_u_" + ntext[nchild[f]] + " ache_u_" +
-                          ntext[f] + ";\n")
-                    } else {
-                        w("  " + c_type(ty) + " ache_u_" + ntext[f] +
-                          ";\n")
-                    }
-                    f = nnext[f]
-                }
-                w("} ache_u_" + ntext[c] + ";\n")
-            }
-            emitted[ti] = 1
-            done += 1
-            progress = true
-            ti += 1
-            c = nnext[c]
         }
-        if !progress {
-            eprint("error: cyclic type definition (a struct cannot " +
-                   "contain itself by value)")
-            exit(1)
+        i += 1
+    }
+    let mut queue = []
+    i = 0
+    while i < total {
+        if indeg[i] == 0 {
+            push(queue, i)
+        }
+        i += 1
+    }
+    let mut qh = 0
+    let mut done = 0
+    while qh < len(queue) {
+        let d = queue[qh]
+        qh += 1
+        done += 1
+        let mut e = head[d]
+        while e >= 0 {
+            let u = eto[e]
+            let mut cand = rounds[d]
+            if d > u {
+                cand += 1
+            }
+            if cand > rounds[u] {
+                rounds[u] = cand
+            }
+            indeg[u] -= 1
+            if indeg[u] == 0 {
+                push(queue, u)
+            }
+            e = enext[e]
+        }
+    }
+    if done < total {
+        eprint("error: cyclic type definition (a struct cannot " +
+               "contain itself by value)")
+        exit(1)
+    }
+    // counting sort by round, stable in source order
+    let mut pos = []
+    i = 0
+    while i <= total {
+        push(pos, 0)
+        i += 1
+    }
+    i = 0
+    while i < total {
+        pos[rounds[i] + 1] += 1
+        i += 1
+    }
+    i = 0
+    while i < total {
+        pos[i + 1] += pos[i]
+        i += 1
+    }
+    let mut order = []
+    i = 0
+    while i < total {
+        push(order, 0)
+        i += 1
+    }
+    i = 0
+    while i < total {
+        order[pos[rounds[i]]] = i
+        pos[rounds[i]] += 1
+        i += 1
+    }
+    let mut oi = 0
+    while oi < total {
+        c = tnodes[order[oi]]
+        oi += 1
+        if nkind[c] == "enum" {
+            w("typedef struct { int64_t tag; union { int64_t i; " +
+              "double f; const char* s; } v; } ache_u_" +
+              ntext[c] + ";\n")
+            // enum equality: same tag, and equal payloads.
+            // A float payload compares with ==, so NaN is
+            // unequal to itself, like float equality.
+            w("static __attribute__((unused)) int ache_eq_" +
+              ntext[c] + "(ache_u_" + ntext[c] + " a, ache_u_" +
+              ntext[c] + " b) {\n")
+            w("  if (a.tag != b.tag) return 0;\n  switch (a.tag) {\n")
+            let mut tag = 0
+            let mut p = nchild[c]
+            while p >= 0 {
+                if nchild[p] >= 0 {
+                    let pt = type_of_name(ntext[nchild[p]])
+                    if pt == 3 {
+                        w("    case " + str(tag) +
+                          ": return strcmp(a.v.s, b.v.s) == 0;\n")
+                    } else if pt == 1 {
+                        w("    case " + str(tag) +
+                          ": return a.v.f == b.v.f;\n")
+                    } else {
+                        w("    case " + str(tag) +
+                          ": return a.v.i == b.v.i;\n")
+                    }
+                }
+                tag += 1
+                p = nnext[p]
+            }
+            w("    default: return 1;\n  }\n}\n")
+        } else {
+            w("typedef struct {\n")
+            let mut f = nchild[c]
+            while f >= 0 {
+                let ty = type_of_name(ntext[nchild[f]])
+                if ty == 7 || ty == 10 {
+                    w("  ache_u_" + ntext[nchild[f]] + " ache_u_" +
+                      ntext[f] + ";\n")
+                } else {
+                    w("  " + c_type(ty) + " ache_u_" + ntext[f] +
+                      ";\n")
+                }
+                f = nnext[f]
+            }
+            w("} ache_u_" + ntext[c] + ";\n")
         }
     }
 }
