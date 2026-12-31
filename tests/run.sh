@@ -1789,6 +1789,18 @@ printf 'fn main() { let s = repeat("a", 4000000) print(last_index_of(s, repeat("
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-lio-big /tmp/ache-lio-big.c
 [ "$($TO /tmp/ache-lio-big)" = "-1
 2000000" ] || { echo "FAIL last_index_of repetitive"; exit 1; }
+# the memchr skip between partial matches: a first byte that never
+# occurs, one that stops occurring after the last hit, and partial
+# matches that fall back to j == 0 mid-scan
+printf 'fn main() { print(last_index_of("hello world", "zebra")) print(last_index_of("abcxxxxxx", "abc")) print(last_index_of("ababa", "aba")) print(last_index_of("aaaaabaaaaa", "aaab")) print(last_index_of("xyz", "y")) }\n' > /tmp/ache-lio-skip.ache
+./seed/ache emit-c /tmp/ache-lio-skip.ache > /tmp/ache-lio-skip.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-lio-skip /tmp/ache-lio-skip.c
+[ "$(/tmp/ache-lio-skip)" = "-1
+0
+2
+2
+1" ] || { echo "FAIL last_index_of skip"; /tmp/ache-lio-skip; exit 1; }
+emit_diff /tmp/ache-lio-skip.ache
 # count: non-overlapping occurrences left to right (like replace);
 # an empty needle matches at every position, len(s) + 1 in all,
 # mirroring index_of at 0 and last_index_of at len(s)
