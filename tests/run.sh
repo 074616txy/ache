@@ -2117,7 +2117,8 @@ check_diff /tmp/ache-longarm.ache
 # overlapping/last-of-several hits, empty needle at the
 # end, and misses, count non-overlapping/empty-needle/
 # miss/every-byte, repeat copies/identity/empty
-# results);
+# results, trim_chars both-ends/longer-cut/empty-cut/
+# all-cut/empty);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2314,6 +2315,12 @@ achachach
 ache
 aaaaa
 0
+0
+0
+ache
+b
+a
+ache
 0
 0" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     # trap runtime: sed variants that divide by zero, overflow
