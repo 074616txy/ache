@@ -19,7 +19,8 @@
 // write_all loop the trap stubs share, and byte-loop
 // memcpy/memset/memcmp, strlen, arena strcat, strcmp,
 // print_str, bounds-checked byte_at, arena slice, chr, str
-// parse_int, starts_with and ends_with),
+// parse_int, starts_with, ends_with and the character
+// class predicates),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -1497,6 +1498,57 @@ fn emit_ends_with(strlen_fn: int, memcmp_fn: int) {
     emit_ret()
 }
 
+// is_digit(c): the seed runtime's 48 <= c <= 57 as one
+// unsigned range test: c - 48 <= 9. Values below 48 wrap
+// to huge unsigned results, and no wrapped value lands in
+// 0..9, so negative and oversized inputs are false too.
+fn emit_is_digit() {
+    emit_add_imm8(rdi, -48)
+    emit_cmp_imm8(rdi, 9)
+    emit_mov_imm32(rax, 0)
+    emit_setcc(6, rax)
+    emit_ret()
+}
+
+// is_alpha(c): the seed runtime's two ranges folded by
+// setting bit 5, which maps A-Z onto a-z, then one
+// unsigned range test: (c | 32) - 97 <= 25. The only
+// inputs landing in 97..122 after the fold are the two
+// letter ranges themselves; punctuation between them
+// (91..96) folds to 123..126 and stays out.
+fn emit_is_alpha() {
+    emit_alu_imm32(1, rdi, 32)
+    emit_add_imm8(rdi, -97)
+    emit_cmp_imm8(rdi, 25)
+    emit_mov_imm32(rax, 0)
+    emit_setcc(6, rax)
+    emit_ret()
+}
+
+// is_space(c): the seed runtime's exact set {32, 9, 10,
+// 13} -- vertical tab (11) and form feed (12) are not
+// space in Ache, so this is four equality tests ORed
+// together rather than a whitespace range or bitmask
+// that might quietly admit them.
+fn emit_is_space() {
+    emit_mov_imm32(rax, 0)
+    emit_cmp_imm8(rdi, 32)
+    emit_setcc(4, rax)
+    emit_cmp_imm8(rdi, 9)
+    emit_mov_imm32(rcx, 0)
+    emit_setcc(4, rcx)
+    emit_or_rr(rax, rcx)
+    emit_cmp_imm8(rdi, 10)
+    emit_mov_imm32(rcx, 0)
+    emit_setcc(4, rcx)
+    emit_or_rr(rax, rcx)
+    emit_cmp_imm8(rdi, 13)
+    emit_mov_imm32(rcx, 0)
+    emit_setcc(4, rcx)
+    emit_or_rr(rax, rcx)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -1555,6 +1607,9 @@ fn build_code() {
     let num_d = label_new()
     let starts_with_fn = label_new()
     let ends_with_fn = label_new()
+    let is_digit_fn = label_new()
+    let is_alpha_fn = label_new()
+    let is_space_fn = label_new()
     let str_e = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
@@ -2240,6 +2295,92 @@ fn build_code() {
     emit_call(ends_with_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_fn)
+    // is_digit: both ends of the range, one step outside
+    // each end, and a negative value
+    emit_mov_imm32(rdi, 48)
+    emit_call(is_digit_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 57)
+    emit_call(is_digit_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 47)
+    emit_call(is_digit_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 58)
+    emit_call(is_digit_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm(rdi, -1)
+    emit_call(is_digit_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    // is_alpha: both ends of both letter ranges and the
+    // punctuation just outside each end
+    emit_mov_imm32(rdi, 64)
+    emit_call(is_alpha_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 65)
+    emit_call(is_alpha_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 90)
+    emit_call(is_alpha_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 91)
+    emit_call(is_alpha_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 96)
+    emit_call(is_alpha_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 97)
+    emit_call(is_alpha_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 122)
+    emit_call(is_alpha_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 123)
+    emit_call(is_alpha_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    // is_space: the four space bytes, then vertical tab,
+    // form feed and a letter, which are not space
+    emit_mov_imm32(rdi, 32)
+    emit_call(is_space_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 9)
+    emit_call(is_space_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 10)
+    emit_call(is_space_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 13)
+    emit_call(is_space_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 11)
+    emit_call(is_space_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 12)
+    emit_call(is_space_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 65)
+    emit_call(is_space_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -2400,6 +2541,12 @@ fn build_code() {
     emit_starts_with(strlen_fn, memcmp_fn)
     label_define(ends_with_fn)
     emit_ends_with(strlen_fn, memcmp_fn)
+    label_define(is_digit_fn)
+    emit_is_digit()
+    label_define(is_alpha_fn)
+    emit_is_alpha()
+    label_define(is_space_fn)
+    emit_is_space()
     label_define(msg)
     // "hello\n"
     emit_u8(104)

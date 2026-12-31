@@ -2105,7 +2105,9 @@ check_diff /tmp/ache-longarm.ache
 # INT64_MIN and the exact strlen of str(-1), parse_int
 # plain/whitespace-sign/plus/INT64_MIN and a str round
 # trip, starts_with prefix/near-miss/empty/too-long,
-# ends_with suffix/whole/prefix-not-suffix/empty/too-long);
+# ends_with suffix/whole/prefix-not-suffix/empty/too-long,
+# is_digit/is_alpha range ends and outsides, is_space exact
+# set with vertical tab and form feed excluded);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2238,6 +2240,26 @@ z
 1
 0
 1
+0
+1
+1
+0
+0
+0
+0
+1
+1
+0
+0
+1
+1
+0
+1
+1
+1
+1
+0
+0
 0" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     # trap runtime: sed variants that divide by zero, overflow
     # INT64_MIN / -1, shift by 64, allocate a negative size and
