@@ -1289,6 +1289,8 @@ static void check_expr(int idx) {
                 }
                 check_expr(body);
                 int bt = infer(body);
+                if (bt == TY_VOID)
+                    check_die("match arm cannot be void in", "match", 5);
                 if (arm_ty == TY_UNKNOWN) {
                     arm_ty = bt;
                     arm_tn = expr_type_name(body, &arm_tn_n);

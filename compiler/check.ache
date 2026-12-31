@@ -1706,6 +1706,9 @@ fn check_expr_inner(idx: int) {
             }
             check_expr(body)
             let bt = infer(body)
+            if bt == 4 {
+                check_die("match arm cannot be void in", "match")
+            }
             if arm_ty == 5 {
                 arm_ty = bt
                 arm_tn = expr_type_name(body)

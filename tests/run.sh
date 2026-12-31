@@ -210,6 +210,8 @@ reject "missing return" 'fn f() -> int { let x = 1 } fn main() { print(f()) }'
 reject "reserved builtin" 'fn map_new() -> int { return 1 } fn main() { print(1) }'
 reject "duplicate global" 'let x = 1 let x = 2 fn main() { print(x) }'
 reject "global forward reference" 'let a = b let b = 1 fn main() { print(a) }'
+reject "void match arm" 'fn main() { let mut xs = [1] match 1 { 1 => push(xs, 42), _ => push(xs, 0) } print(xs[0]) }'
+reject "print match arm" 'fn main() { match 1 { 1 => print(42), _ => print(0) } }'
 reject "nil argument" 'fn f(s: string) -> string { return s } fn main() { print(f(nil)) }'
 reject "nil binding" 'fn main() { let x = nil print(x) }'
 reject "int literal range" 'fn main() { print(99999999999999999999999) }'
@@ -327,6 +329,9 @@ emit_diff /tmp/ache-neg50.ache
 emit_diff /tmp/ache-shadowcoll1.ache
 emit_diff /tmp/ache-shadowcoll2.ache
 emit_diff /tmp/ache-shadowcoll3.ache
+printf 'fn main() { let mut xs = [1] match 1 { 1 => push(xs, 42), _ => push(xs, 0) } print(xs[0]) }\n' > /tmp/ache-voidarm.ache
+check_diff /tmp/ache-voidarm.ache
+emit_diff /tmp/ache-voidarm.ache
 # stage 2: the Ache-written emitter, compiled from its own output,
 # emits byte-identical C for itself again
 /tmp/ache-emit compiler/emit.ache > /tmp/ache-stage2.c
