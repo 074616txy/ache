@@ -850,4 +850,37 @@ reject "append_file arity" 'fn main() { print(append_file("/tmp/x")) }'
 check_diff /tmp/ache-reject.ache
 reject "append_file redefinition" 'fn append_file(p: string, d: string) -> bool { return true } fn main() { print(append_file("a", "b")) }'
 check_diff /tmp/ache-reject.ache
+# sort: int array in place, ascending; duplicates, negatives and
+# near-int64 extremes (comparator must not subtract); empty and
+# single-element arrays are no-ops; aliases see the sorted order
+printf 'fn main() { let mut xs = [5, -1, 3, 3, 0, 9223372036854775807 - 1, -9223372036854775807] sort(xs) for x in xs { print(x) } let mut empty = [] sort(empty) print(len(empty)) let mut one = [42] sort(one) print(one[0]) let mut ys = [3, 1, 2] let zs = ys sort(ys) print(zs[0]) print(zs[2]) }\n' > /tmp/ache-sort.ache
+./seed/ache emit-c /tmp/ache-sort.ache > /tmp/ache-sort.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-sort /tmp/ache-sort.c
+[ "$(/tmp/ache-sort)" = "-9223372036854775807
+-1
+0
+3
+3
+5
+9223372036854775806
+0
+42
+1
+3" ] || { echo "FAIL sort builtin"; exit 1; }
+check_diff /tmp/ache-sort.ache
+emit_diff /tmp/ache-sort.ache
+reject "sort string array" 'fn main() { let mut xs = ["b", "a"] sort(xs) }'
+check_diff /tmp/ache-reject.ache
+reject "sort immutable" 'fn main() { let xs = [2, 1] sort(xs) }'
+check_diff /tmp/ache-reject.ache
+reject "sort temporary" 'fn main() { sort([2, 1]) }'
+check_diff /tmp/ache-reject.ache
+reject "sort arity" 'fn main() { let mut xs = [2, 1] sort(xs, xs) }'
+check_diff /tmp/ache-reject.ache
+reject "sort int arg" 'fn main() { let mut x = 1 sort(x) }'
+check_diff /tmp/ache-reject.ache
+reject "sort redefinition" 'fn sort(xs: int) { } fn main() { }'
+check_diff /tmp/ache-reject.ache
+reject "sort is void" 'fn main() { let mut xs = [2, 1] print(sort(xs)) }'
+check_diff /tmp/ache-reject.ache
 echo "ALL TESTS PASS"

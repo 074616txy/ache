@@ -893,7 +893,7 @@ fn builtin_ret(name: string) -> int {
         return 2
     }
     if name == "print" || name == "eprint" || name == "exit" ||
-       name == "map_set" || name == "push" {
+       name == "map_set" || name == "push" || name == "sort" {
         return 4
     }
     if name == "map_new" {
@@ -1147,7 +1147,7 @@ fn is_reserved(name: string) -> bool {
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
                  "chr", "str", "parse_int", "starts_with", "contains", "trim",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
-                 "env_has", "append_file"]
+                 "env_has", "append_file", "sort"]
     for n in names {
         if n == name {
             return true
@@ -1234,7 +1234,7 @@ fn check_same_type_name(expr: int, want: string, what: string) {
     }
 }
 
-// push/map_set mutate through their first argument, so it must be a
+// push/map_set/sort mutate through their first argument, so it must be a
 // place rooted at a mutable variable; mutating a temporary (a literal,
 // a call result) would be silently discarded
 fn check_mutable_place(a0: int, immut_msg: string, place_msg: string,
@@ -1510,6 +1510,17 @@ fn check_call(idx: int) {
         }
         if vt != want && vt != 5 {
             check_die("push value type mismatch:", name)
+        }
+    } else if name == "sort" {
+        if nargs != 1 {
+            check_die("wrong argument count for", name)
+        }
+        let a0 = nnext[f]
+        check_mutable_place(a0, "cannot sort immutable",
+                            "invalid sort target:", name)
+        let t = infer(a0)
+        if t != 6 && t != 5 {
+            check_die("sort needs an int array:", name)
         }
     } else if is_reserved(name) {
         let want_n = builtin_arity(name)
@@ -3166,7 +3177,8 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "starts_with" || name == "contains" ||
            name == "trim" || name == "map_keys" ||
            name == "parse_float" || name == "str_float" || name == "fields" ||
-           name == "env_get" || name == "env_has" || name == "append_file"
+           name == "env_get" || name == "env_has" || name == "append_file" ||
+           name == "sort"
 }
 
 fn gen_call(idx: int) {
@@ -4009,6 +4021,13 @@ fn emit_prelude() {
     w("static __attribute__((unused)) void ache_arr_set(AcheArray* a, int64_t i, int64_t v) {\n")
     w("  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds\\n\"); exit(1); }\n")
     w("  a->data[i] = v;\n")
+    w("}\n")
+    w("static __attribute__((unused)) int ache_cmp_int64(const void* pa, const void* pb) {\n")
+    w("  int64_t a = *(const int64_t*)pa, b = *(const int64_t*)pb;\n")
+    w("  return (a > b) - (a < b);\n")
+    w("}\n")
+    w("static __attribute__((unused)) void ache_sort(AcheArray* a) {\n")
+    w("  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_int64);\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {\n")
     w("  size_t la=strlen(a), lb=strlen(b);\n")

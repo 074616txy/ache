@@ -618,6 +618,7 @@ static int infer(int idx) {
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"fields",6)) return TY_ARR_STR;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) return TY_STR;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"push",4)) return TY_VOID;
+                if (nodes[f].n==4 && !strncmp(nodes[f].s,"sort",4)) return TY_VOID;
                 if (is_struct(nodes[f].s, nodes[f].n)) return TY_STRUCT;
                 return sym_find(fn_syms, nfn_syms, nodes[f].s, nodes[f].n);
             }
@@ -929,7 +930,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"fields",6)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"env_get",7)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"env_has",7)) ||
-                        (nodes[f].n==11 && !strncmp(nodes[f].s,"append_file",11)))) {
+                        (nodes[f].n==11 && !strncmp(nodes[f].s,"append_file",11)) ||
+                        (nodes[f].n==4 && !strncmp(nodes[f].s,"sort",4)))) {
                 int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
                 gen_arg_refs(nodes[f].next, seq);
@@ -1371,7 +1373,7 @@ static void check_same_type_name(int expr, const char *want, size_t want_n, cons
     if (got && (gn != want_n || strncmp(got, want, want_n)))
         check_die(what, got, gn);
 }
-/* push/map_set mutate through their first argument, so it must be a
+/* push/map_set/sort mutate through their first argument, so it must be a
    place rooted at a mutable variable; mutating a temporary (a literal,
    a call result) would be silently discarded */
 static void check_mutable_place(int a0, const char *immut_msg,
@@ -1772,6 +1774,14 @@ static void check_expr(int idx) {
                 int want = t==TY_ARR_STR ? TY_STR : TY_INT;
                 if (vt!=want && vt!=TY_UNKNOWN)
                     check_die("push value type mismatch:", name, n);
+            } else if (n==4 && !strncmp(name,"sort",4)) {
+                if (nargs != 1) check_die("wrong argument count for", name, n);
+                int a0 = nodes[f].next;
+                check_mutable_place(a0, "cannot sort immutable",
+                                    "invalid sort target:", name, n);
+                int t = infer(a0);
+                if (t!=TY_ARR && t!=TY_UNKNOWN)
+                    check_die("sort needs an int array:", name, n);
             } else if (is_builtin_name(name, n)) {
                 static const struct { const char *name; int nargs; int tys[3]; } builtins[] = {
                     {"read_file",1,{TY_STR,0,0}}, {"write_file",2,{TY_STR,TY_STR,0}},
@@ -1920,7 +1930,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
         "starts_with","contains","trim","map_keys","parse_float","str_float","fields",
-        "env_get","env_has","append_file",0
+        "env_get","env_has","append_file","sort",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -2532,6 +2542,13 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) void ache_arr_set(AcheArray* a, int64_t i, int64_t v) {\n"
            "  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds\\n\"); exit(1); }\n"
            "  a->data[i] = v;\n"
+           "}\n"
+           "static __attribute__((unused)) int ache_cmp_int64(const void* pa, const void* pb) {\n"
+           "  int64_t a = *(const int64_t*)pa, b = *(const int64_t*)pb;\n"
+           "  return (a > b) - (a < b);\n"
+           "}\n"
+           "static __attribute__((unused)) void ache_sort(AcheArray* a) {\n"
+           "  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_int64);\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {\n"
            "  size_t la=strlen(a), lb=strlen(b);\n"
