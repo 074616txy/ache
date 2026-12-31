@@ -225,6 +225,8 @@ reject "print match arm" 'fn main() { match 1 { 1 => print(42), _ => print(0) } 
 reject "nil argument" 'fn f(s: string) -> string { return s } fn main() { print(f(nil)) }'
 reject "nil binding" 'fn main() { let x = nil print(x) }'
 reject "int literal range" 'fn main() { print(99999999999999999999999) }'
+reject "different enum comparison" 'enum S { A } enum C { A } fn main() { print(S.A == C.A) }'
+reject "struct comparison" 'struct P { x: int } fn main() { print(P(1) == P(1)) }'
 # shadowing initializer reads the outer binding
 printf 'fn main() { let x = 10 if true { let x = x + 1 print(x) } }\n' > /tmp/ache-shadow.ache
 ./seed/ache emit-c /tmp/ache-shadow.ache > /tmp/ache-shadow.c

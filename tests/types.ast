@@ -24,34 +24,32 @@
       (ident string)
     )
     (block
-      (if
-        (bin ==
+      (return
+        (match
           (ident s)
-          (field Point
-            (ident Shape)
+          (arm
+            (call
+              (field Circle
+                (ident Shape)
+              )
+              (ident r)
+            )
+            (string "circle")
           )
-        )
-        (block
-          (return
-            (string "point")
+          (arm
+            (call
+              (field Square
+                (ident Shape)
+              )
+              (ident side)
+            )
+            (string "square")
           )
-        )
-        (if
-          (bin ==
-            (ident s)
-            (field Circle
+          (arm
+            (field Point
               (ident Shape)
             )
-          )
-          (block
-            (return
-              (string "circle")
-            )
-          )
-          (block
-            (return
-              (string "other")
-            )
+            (string "point")
           )
         )
       )

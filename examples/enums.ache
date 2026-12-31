@@ -27,4 +27,7 @@ fn main() {
     print(area(Shape.Point))
     print(grade(100))
     print(grade(55))
+    print(c == Shape.Circle(2.0))
+    print(c == Shape.Square(2.0))
+    print(Shape.Point != Shape.Circle(0.0))
 }

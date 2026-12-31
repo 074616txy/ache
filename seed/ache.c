@@ -748,6 +748,13 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
         printf("(strcmp("); gen_operand(a, lt); printf(", "); gen_operand(b, rt); printf(") == 0)");
     } else if (nd->n==2 && !strncmp(nd->s,"!=",2) && infer(a)==TY_STR) {
         printf("(strcmp("); gen_operand(a, lt); printf(", "); gen_operand(b, rt); printf(") != 0)");
+    } else if (nd->n==2 && (!strncmp(nd->s,"==",2) || !strncmp(nd->s,"!=",2)) &&
+               infer(a)==TY_ENUM) {
+        size_t tnn = 0;
+        const char *tn = expr_type_name(a, &tnn);
+        if (!tn) cg_die("enum comparison without known type", idx);
+        printf("(%sache_eq_%.*s(", nd->s[0]=='!' ? "!" : "", (int)tnn, tn);
+        gen_operand(a, lt); printf(", "); gen_operand(b, rt); printf("))");
     } else if (nd->n==2 && !strncmp(nd->s,"+=",2) && infer(a)==TY_STR &&
                nodes[a].kind!=N_INDEX) {
         /* compound assignment reads the target once, before the
@@ -1644,9 +1651,14 @@ static void check_expr(int idx) {
                 } else if (nd->n==2 && (!strncmp(nd->s,"==",2) || !strncmp(nd->s,"!=",2))) {
                     if (ta != tb)
                         check_die("comparing different types with", nd->s, nd->n);
-                    if (ta==TY_STRUCT || ta==TY_ENUM || ta==TY_ARR ||
+                    if (ta==TY_STRUCT || ta==TY_ARR ||
                         ta==TY_ARR_STR || ta==TY_MAP || ta==TY_VOID)
                         check_die("values of this type cannot be compared with", nd->s, nd->n);
+                    if (ta == TY_ENUM) {
+                        size_t wn; const char *want = expr_type_name(a, &wn);
+                        check_same_type_name(b, want, wn,
+                                             "comparing different enum types with");
+                    }
                 } else if ((nd->n==1 && (nd->s[0]=='<' || nd->s[0]=='>')) ||
                            (nd->n==2 && (!strncmp(nd->s,"<=",2) || !strncmp(nd->s,">=",2)))) {
                     if (!numeric)
@@ -2494,6 +2506,27 @@ static void gen_program(int prog) {
                 if (nodes[c].kind == N_ENUM) {
                     printf("typedef struct { int64_t tag; union { int64_t i; double f; const char* s; } v; } ache_u_%.*s;\n",
                            (int)nodes[c].n, nodes[c].s);
+                    /* enum equality: same tag, and equal payloads.
+                       A float payload compares with ==, so NaN is
+                       unequal to itself, like float equality. */
+                    printf("static __attribute__((unused)) int ache_eq_%.*s(ache_u_%.*s a, ache_u_%.*s b) {\n",
+                           (int)nodes[c].n, nodes[c].s,
+                           (int)nodes[c].n, nodes[c].s,
+                           (int)nodes[c].n, nodes[c].s);
+                    printf("  if (a.tag != b.tag) return 0;\n  switch (a.tag) {\n");
+                    int tag = 0;
+                    for (int p = nodes[c].child; p >= 0; p = nodes[p].next, tag++) {
+                        if (nodes[p].child < 0) continue;
+                        int pt = type_of_name(nodes[nodes[p].child].s,
+                                              nodes[nodes[p].child].n);
+                        if (pt == TY_STR)
+                            printf("    case %d: return strcmp(a.v.s, b.v.s) == 0;\n", tag);
+                        else if (pt == TY_FLOAT)
+                            printf("    case %d: return a.v.f == b.v.f;\n", tag);
+                        else
+                            printf("    case %d: return a.v.i == b.v.i;\n", tag);
+                    }
+                    printf("    default: return 1;\n  }\n}\n");
                 } else {
                     printf("typedef struct {\n");
                     for (int f = nodes[c].child; f >= 0; f = nodes[f].next) {

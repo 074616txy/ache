@@ -1993,10 +1993,14 @@ fn check_expr_inner(idx: int) {
                     if ta != tb {
                         check_die("comparing different types with", op)
                     }
-                    if ta == 7 || ta == 10 || ta == 6 || ta == 9 ||
+                    if ta == 7 || ta == 6 || ta == 9 ||
                        ta == 8 || ta == 4 {
                         check_die("values of this type cannot be compared with",
                                   op)
+                    }
+                    if ta == 10 {
+                        check_same_type_name(b, expr_type_name(a),
+                                             "comparing different enum types with")
                     }
                 } else if op == "<" || op == ">" || op == "<=" ||
                           op == ">=" {

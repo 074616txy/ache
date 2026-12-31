@@ -10,11 +10,9 @@ enum Shape {
 }
 
 fn describe(s: Shape) -> string {
-    if s == Shape.Point {
-        return "point"
-    } else if s == Shape.Circle {
-        return "circle"
-    } else {
-        return "other"
+    return match s {
+        Shape.Circle(r) => "circle",
+        Shape.Square(side) => "square",
+        Shape.Point => "point"
     }
 }

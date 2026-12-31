@@ -1981,10 +1981,14 @@ fn check_expr_inner(idx: int) {
                     if ta != tb {
                         check_die("comparing different types with", op)
                     }
-                    if ta == 7 || ta == 10 || ta == 6 || ta == 9 ||
+                    if ta == 7 || ta == 6 || ta == 9 ||
                        ta == 8 || ta == 4 {
                         check_die("values of this type cannot be compared with",
                                   op)
+                    }
+                    if ta == 10 {
+                        check_same_type_name(b, expr_type_name(a),
+                                             "comparing different enum types with")
                     }
                 } else if op == "<" || op == ">" || op == "<=" ||
                           op == ">=" {
@@ -2981,6 +2985,22 @@ fn gen_bin(idx: int, lt: string, rt: string) {
         w(") != 0)")
         return
     }
+    if (op == "==" || op == "!=") && infer(a) == 10 {
+        let tn = expr_type_name(a)
+        if tn == "" {
+            cg_die("enum comparison without known type", idx)
+        }
+        if op == "!=" {
+            w("(!ache_eq_" + tn + "(")
+        } else {
+            w("(ache_eq_" + tn + "(")
+        }
+        gen_operand(a, lt)
+        w(", ")
+        gen_operand(b, rt)
+        w("))")
+        return
+    }
     if op == "+=" && infer(a) == 3 && nkind[a] != "index" {
         // compound assignment reads the target once, before the
         // right side runs: left-to-right, like every other
@@ -3489,6 +3509,33 @@ fn gen_typedefs(prog: int) {
                 w("typedef struct { int64_t tag; union { int64_t i; " +
                   "double f; const char* s; } v; } ache_u_" +
                   ntext[c] + ";\n")
+                // enum equality: same tag, and equal payloads.
+                // A float payload compares with ==, so NaN is
+                // unequal to itself, like float equality.
+                w("static __attribute__((unused)) int ache_eq_" +
+                  ntext[c] + "(ache_u_" + ntext[c] + " a, ache_u_" +
+                  ntext[c] + " b) {\n")
+                w("  if (a.tag != b.tag) return 0;\n  switch (a.tag) {\n")
+                let mut tag = 0
+                let mut p = nchild[c]
+                while p >= 0 {
+                    if nchild[p] >= 0 {
+                        let pt = type_of_name(ntext[nchild[p]])
+                        if pt == 3 {
+                            w("    case " + str(tag) +
+                              ": return strcmp(a.v.s, b.v.s) == 0;\n")
+                        } else if pt == 1 {
+                            w("    case " + str(tag) +
+                              ": return a.v.f == b.v.f;\n")
+                        } else {
+                            w("    case " + str(tag) +
+                              ": return a.v.i == b.v.i;\n")
+                        }
+                    }
+                    tag += 1
+                    p = nnext[p]
+                }
+                w("    default: return 1;\n  }\n}\n")
             } else {
                 w("typedef struct {\n")
                 let mut f = nchild[c]
