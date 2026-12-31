@@ -13,7 +13,7 @@ Then: version u8 (= 5), flags u8, section_count varint.
 Section table entry: type u8, length varint, crc32 u32.
 Sections follow the table back to back, in table order.
 
-Varints are unsigned LEB128. Fixed integers are little-endian.
+Varints are unsigned LEB128 in canonical (shortest) form; readers reject overlong encodings. Fixed integers are little-endian.
 
 Section types:
 
