@@ -40,6 +40,7 @@ let mut fix_addend = []
 // Set by build_code for the ELF writer: code length before the
 // data-page padding, the file offset of the RW page, and the
 // writable data length in bytes.
+let mut label_error = false
 let mut rx_len = 0
 let mut data_page = 0
 let mut data_len = 0
@@ -130,7 +131,14 @@ fn label_new() -> int {
     return len(labels) - 1
 }
 
+// Defining a label twice is a code-generator bug, not a move:
+// the second definition would silently retarget every fixup.
+// Record it and let patch_labels fail the build instead.
 fn label_define(id: int) {
+    if id < 0 || id >= len(labels) || labels[id] >= 0 {
+        label_error = true
+        return
+    }
     labels[id] = len(code)
 }
 
@@ -148,6 +156,9 @@ fn emit_rel32(label: int) {
 }
 
 fn patch_labels() -> bool {
+    if label_error {
+        return false
+    }
     let mut i = 0
     while i < len(fix_pos) {
         let target = labels[fix_label[i]]
@@ -1220,7 +1231,7 @@ fn main() {
     }
     build_code()
     if !patch_labels() {
-        eprint("error: undefined label")
+        eprint("error: undefined or duplicate label")
         exit(1)
     }
     build()

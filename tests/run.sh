@@ -2023,6 +2023,14 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf /tmp/ache-elf.c
 /tmp/ache-elf /tmp/ache-hello
 /tmp/ache-elf /tmp/ache-hello2
 cmp /tmp/ache-hello /tmp/ache-hello2
+# defining a label twice is a code-generator bug: the build must
+# fail and produce no output file, not silently retarget fixups
+sed 's/label_define(msg)/label_define(msg)\n    label_define(msg)/' compiler/elf.ache > /tmp/ache-elf-dup.ache
+./seed/ache emit-c /tmp/ache-elf-dup.ache > /tmp/ache-elf-dup.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf-dup /tmp/ache-elf-dup.c
+rm -f /tmp/ache-dup-out
+if /tmp/ache-elf-dup /tmp/ache-dup-out 2>/dev/null; then echo "FAIL duplicate label accepted"; exit 1; fi
+[ ! -e /tmp/ache-dup-out ] || { echo "FAIL duplicate label wrote output"; exit 1; }
 [ "$(wc -c < /tmp/ache-hello)" -eq 4104 ] || { echo "FAIL elf size"; exit 1; }
 if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
     rc=0; out=$(/tmp/ache-hello) || rc=$?
