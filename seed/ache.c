@@ -3063,7 +3063,7 @@ static void gen_program(int prog) {
            "  if (t != q) return nan_v;\n"
            "  return strtod(s, 0);\n"
            "}\n"
-           "static __attribute__((unused)) bool ache_starts_with(const char* s, const char* p) { return !strncmp(s, p, strlen(p)); }\n"
+           "static __attribute__((unused)) bool ache_starts_with(const char* s, const char* p) { return !strncmp(s, p, (size_t)ache_str_len(p)); }\n"
            "static __attribute__((unused)) bool ache_contains(const char* s, const char* p) { return strstr(s, p) != 0; }\n"
            "static __attribute__((unused)) int64_t ache_index_of(const char* s, const char* p) { const char* hit = strstr(s, p); return hit ? hit - s : -1; }\n"
            "/* last_index_of is Knuth-Morris-Pratt keeping the last hit:\n"
@@ -3104,7 +3104,7 @@ static void gen_program(int prog) {
            "  return count;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_ends_with(const char* s, const char* p) {\n"
-           "  size_t n = strlen(s), m = strlen(p);\n"
+           "  size_t n = (size_t)ache_str_len(s), m = (size_t)ache_str_len(p);\n"
            "  return m <= n && !memcmp(s + n - m, p, m);\n"
            "}\n"
            /* replace is non-overlapping, left to right; an empty needle
