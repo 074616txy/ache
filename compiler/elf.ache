@@ -5,7 +5,7 @@
 //   2. an ELF64 writer: header + one PT_LOAD segment around that
 //      code, written out with write_bytes.
 // The program encoded below is still a fixed demo (write "hello\n",
-// then exit with fib(10) computed by a recursive function),
+// then print fib(10) through a native print_int runtime),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -228,6 +228,79 @@ fn emit_call(label: int) {
     emit_rel32(label)
 }
 
+// lea r64, [rbp + disp32]
+fn emit_lea_rbp(reg: int, disp: int) {
+    emit_rex(true, reg >= 8, false, false)
+    emit_u8(0x8D)
+    emit_modrm(2, reg, rbp)
+    emit_u32(disp)
+}
+
+// xor r64, r64
+fn emit_xor_rr(dst: int, src: int) {
+    emit_rex(true, src >= 8, false, dst >= 8)
+    emit_u8(0x31)
+    emit_modrm(3, src, dst)
+}
+
+// test r64, r64: flags from dst & src
+fn emit_test_rr(dst: int, src: int) {
+    emit_rex(true, src >= 8, false, dst >= 8)
+    emit_u8(0x85)
+    emit_modrm(3, src, dst)
+}
+
+// neg r64
+fn emit_neg_rr(reg: int) {
+    emit_rex(true, false, false, reg >= 8)
+    emit_u8(0xF7)
+    emit_modrm(3, 3, reg)
+}
+
+// dec r64
+fn emit_dec_rr(reg: int) {
+    emit_rex(true, false, false, reg >= 8)
+    emit_u8(0xFF)
+    emit_modrm(3, 1, reg)
+}
+
+// div r64: unsigned rdx:rax / reg, quotient rax, remainder rdx
+fn emit_div_rr(reg: int) {
+    emit_rex(true, false, false, reg >= 8)
+    emit_u8(0xF7)
+    emit_modrm(3, 6, reg)
+}
+
+// add r64, imm8 (sign-extended)
+fn emit_add_imm8(reg: int, imm: int) {
+    emit_rex(true, false, false, reg >= 8)
+    emit_u8(0x83)
+    emit_modrm(3, 0, reg)
+    emit_u8(imm)
+}
+
+// mov byte [ptr], imm8; ptr must not be rsp/rbp (mod 0 would
+// mean a SIB byte or rip-relative instead of [ptr])
+fn emit_mov_byte_mem_imm(ptr: int, imm: int) {
+    if ptr >= 8 {
+        emit_rex(false, false, false, true)
+    }
+    emit_u8(0xC6)
+    emit_modrm(0, 0, ptr)
+    emit_u8(imm)
+}
+
+// mov byte [ptr], src-low-byte; same ptr restriction as above.
+// A REX prefix is required when src is rsp..rdi (spl..dil) or
+// either register is extended.
+fn emit_mov_byte_mem_reg(ptr: int, src: int) {
+    if src >= 4 || ptr >= 8 {
+        emit_rex(false, src >= 8, false, ptr >= 8)
+    }
+    emit_u8(0x88)
+    emit_modrm(0, src, ptr)
+}
+
 fn emit_leave() {
     emit_u8(0xC9)
 }
@@ -241,15 +314,18 @@ fn emit_ret() {
 fn build_code() {
     let msg = label_new()
     let fib_fn = label_new()
+    let print_fn = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
     emit_lea_rip(rsi, msg)
     emit_mov_imm32(rdx, 6)
     emit_syscall()
-    // exit(fib(10)): the exit code is computed, not a constant
+    // print(fib(10)), then exit 0
     emit_mov_imm32(rdi, 10)
     emit_call(fib_fn)
     emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
     emit_syscall()
     // fib(n): if n < 2 { return n } return fib(n - 1) + fib(n - 2)
@@ -282,6 +358,51 @@ fn build_code() {
     label_define(base)
     emit_mov_load_rbp(rax, -8)
     label_define(done)
+    emit_leave()
+    emit_ret()
+    // print_int(n): decimal conversion into a stack buffer,
+    // written backwards from the newline. The sign is a slot;
+    // negating INT64_MIN wraps to the right unsigned magnitude,
+    // so the unsigned div loop prints it correctly.
+    let positive = label_new()
+    let digits = label_new()
+    let write_out = label_new()
+    label_define(print_fn)
+    emit_push(rbp)
+    emit_mov_rr(rbp, rsp)
+    emit_sub_rsp(48)
+    emit_mov_rr(rax, rdi)
+    emit_mov_imm32(rcx, 0)
+    emit_mov_store_rbp(-8, rcx)
+    emit_test_rr(rax, rax)
+    emit_jcc(13, positive)
+    emit_neg_rr(rax)
+    emit_mov_imm32(rcx, 1)
+    emit_mov_store_rbp(-8, rcx)
+    label_define(positive)
+    emit_lea_rbp(rsi, -16)
+    emit_dec_rr(rsi)
+    emit_mov_byte_mem_imm(rsi, 10)
+    label_define(digits)
+    emit_xor_rr(rdx, rdx)
+    emit_mov_imm32(rcx, 10)
+    emit_div_rr(rcx)
+    emit_add_imm8(rdx, 48)
+    emit_dec_rr(rsi)
+    emit_mov_byte_mem_reg(rsi, rdx)
+    emit_test_rr(rax, rax)
+    emit_jcc(5, digits)
+    emit_mov_load_rbp(rcx, -8)
+    emit_test_rr(rcx, rcx)
+    emit_jcc(4, write_out)
+    emit_dec_rr(rsi)
+    emit_mov_byte_mem_imm(rsi, 45)
+    label_define(write_out)
+    emit_lea_rbp(rdx, -16)
+    emit_sub_rr(rdx, rsi)
+    emit_mov_imm32(rax, 1)
+    emit_mov_imm32(rdi, 1)
+    emit_syscall()
     emit_leave()
     emit_ret()
     label_define(msg)
