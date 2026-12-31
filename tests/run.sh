@@ -419,4 +419,19 @@ emit_diff /tmp/ache-assigntype.ache
 printf 'enum E { A, B } fn main() { let mut e = E.A print(e = E.B) }\n' > /tmp/ache-assignenum.ache
 if ./seed/ache check /tmp/ache-assignenum.ache 2>/dev/null; then echo "FAIL print enum assignment accepted"; exit 1; fi
 check_diff /tmp/ache-assignenum.ache
+# pack refuses outputs that would destroy data: the input itself, a
+# symlink, a directory; a pre-existing "<out>.tmp" file is not ours
+# to truncate either
+cp examples/fib.ache /tmp/ache-packself.ache
+if ./seed/ache pack /tmp/ache-packself.ache /tmp/ache-packself.ache 2>/dev/null; then echo "FAIL pack onto input accepted"; exit 1; fi
+diff examples/fib.ache /tmp/ache-packself.ache
+printf 'keep me\n' > /tmp/ache-packtarget.txt
+ln -sf /tmp/ache-packtarget.txt /tmp/ache-packlink.acheb
+if ./seed/ache pack examples/fib.ache /tmp/ache-packlink.acheb 2>/dev/null; then echo "FAIL pack onto symlink accepted"; exit 1; fi
+[ "$(cat /tmp/ache-packtarget.txt)" = "keep me" ] || { echo "FAIL pack symlink target changed"; exit 1; }
+if ./seed/ache pack examples/fib.ache /tmp 2>/dev/null; then echo "FAIL pack onto directory accepted"; exit 1; fi
+printf 'not yours\n' > /tmp/ache-packtmp.acheb.tmp
+./seed/ache pack examples/fib.ache /tmp/ache-packtmp.acheb > /dev/null
+[ "$(cat /tmp/ache-packtmp.acheb.tmp)" = "not yours" ] || { echo "FAIL pack clobbered .tmp file"; exit 1; }
+./seed/ache info /tmp/ache-packtmp.acheb > /dev/null
 echo "ALL TESTS PASS"

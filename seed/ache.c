@@ -8,6 +8,8 @@
 #include <ctype.h>
 #include <stdint.h>
 #include <errno.h>
+#include <unistd.h>
+#include <sys/stat.h>
 
 /* ---------- arena: one bump allocator, freed all at once ---------- */
 static char *arena; static size_t arena_used, arena_cap;
@@ -2431,10 +2433,20 @@ static int pack_module(int prog, const char *out_path) {
         bu32(&out, crc32_of(secs[i]->buf, secs[i]->len));
     }
     for (int i = 0; i < 3; i++) bput(&out, secs[i]->buf, secs[i]->len);
+    /* Write to an exclusively-created temp file beside the output,
+       then rename: a predictable "<out>.tmp" could be a symlink or
+       someone else's file, and truncating it would destroy data. */
     char tmp_path[4096];
-    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", out_path);
-    FILE *f = fopen(tmp_path, "wb");
-    if (!f) { perror(tmp_path); return 1; }
+    if (snprintf(tmp_path, sizeof(tmp_path), "%s.tmpXXXXXX", out_path)
+            >= (int)sizeof(tmp_path)) {
+        fprintf(stderr, "%s: path too long\n", out_path); return 1;
+    }
+    int fd = mkstemp(tmp_path);
+    if (fd < 0) { perror(tmp_path); return 1; }
+    mode_t mask = umask(0); umask(mask);
+    if (fchmod(fd, 0666 & ~mask) != 0) { /* keep mkstemp's 0600 */ }
+    FILE *f = fdopen(fd, "wb");
+    if (!f) { close(fd); remove(tmp_path); perror(tmp_path); return 1; }
     if (fwrite(out.buf, 1, out.len, f) != out.len) {
         fclose(f); remove(tmp_path);
         fprintf(stderr, "%s: write failed\n", out_path); return 1;
@@ -2625,6 +2637,26 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 4 && !strcmp(argv[1], "pack")) {
+        /* Refuse outputs that would destroy something: the input
+           itself (same path, hard link or symlink to it), a symlink
+           (rename would replace the link, not its target), or any
+           existing non-regular file such as a device or fifo. */
+        struct stat in_st, out_st;
+        if (lstat(argv[3], &out_st) == 0) {
+            if (S_ISLNK(out_st.st_mode)) {
+                fprintf(stderr, "pack: %s is a symlink; refusing to replace it\n", argv[3]);
+                return 2;
+            }
+            if (!S_ISREG(out_st.st_mode)) {
+                fprintf(stderr, "pack: %s is not a regular file\n", argv[3]);
+                return 2;
+            }
+            if (stat(argv[2], &in_st) == 0 &&
+                in_st.st_dev == out_st.st_dev && in_st.st_ino == out_st.st_ino) {
+                fprintf(stderr, "pack: output %s is the input file\n", argv[3]);
+                return 2;
+            }
+        }
         size_t sz;
         char *buf = (char *)read_whole_file(argv[2], &sz);
         if (!buf) { perror(argv[2]); return 2; }
