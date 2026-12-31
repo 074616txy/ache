@@ -2541,6 +2541,16 @@ if [ -w /dev/full ]; then
     rc=0; /tmp/ache-seedlex examples/hello.ache > /dev/full 2> /tmp/ache-pipe.err || rc=$?
     [ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL seed lex /dev/full rc=$rc"; exit 1; }
 fi
+# a file-size limit is the same IO error, not a SIGXFSZ death
+# (153) with no diagnostic: all three ignore SIGXFSZ too.
+# ulimit -f units vary (512 or 1024 bytes); either is far below
+# the output these produce.
+rc=0; ( ulimit -f 1; ./seed/ache emit-c compiler/emit.ache > /tmp/ache-xfsz.out 2> /tmp/ache-pipe.err ) || rc=$?
+[ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL seed file-size limit rc=$rc"; exit 1; }
+rc=0; ( ulimit -f 1; /tmp/ache-spam > /tmp/ache-xfsz.out 2> /tmp/ache-pipe.err ) || rc=$?
+[ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL generated file-size limit rc=$rc"; exit 1; }
+rc=0; ( ulimit -f 1; /tmp/ache-seedlex /tmp/ache-biglex.ache > /tmp/ache-xfsz.out 2> /tmp/ache-pipe.err ) || rc=$?
+[ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL seed lex file-size limit rc=$rc"; exit 1; }
 # a raw CR byte inside a string is legal and keeps its value;
 # codegen escapes it so the C literal stays valid under -Werror
 printf 'fn main() { print(len("a\rb")) print("a\rb" == "a\\rb") print(match "x\ry" { "x\\ry" => 7, _ => 0 }) }\n' > /tmp/ache-rawcr.ache

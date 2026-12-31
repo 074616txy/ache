@@ -4569,7 +4569,7 @@ fn gen_program(prog: int) {
         }
         w(") ")
         if ntext[c] == "main" {
-            w("{ signal(SIGPIPE, SIG_IGN); ache_install_stack_guard(); ache_argc = argc; ache_argv = argv;\n")
+            w("{ signal(SIGPIPE, SIG_IGN); signal(SIGXFSZ, SIG_IGN); ache_install_stack_guard(); ache_argc = argc; ache_argv = argv;\n")
             let mut g = nchild[prog]
             while g >= 0 {
                 if nkind[g] == "let" {
@@ -4756,8 +4756,9 @@ fn emit_prelude() {
     w("   buffer, ferror catches a write that already failed\n")
     w("   mid-stream; errno is cleared first so the message never\n")
     w("   names a stale error from an unrelated call. main ignores\n")
-    w("   SIGPIPE so a closed pipe arrives here as EPIPE instead\n")
-    w("   of killing the process before it can report. */\n")
+    w("   SIGPIPE/SIGXFSZ so a closed pipe or a file-size\n")
+    w("   limit arrives here as a write error instead of\n")
+    w("   killing the process before it can report. */\n")
     w("static __attribute__((unused)) int ache_finish(void) {\n")
     w("  int rc = 0;\n")
     w("  errno = 0;\n")
