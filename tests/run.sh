@@ -841,6 +841,19 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-xorlit /tmp/ache-xorlit.c
 3" ] || { echo "FAIL literal xor"; exit 1; }
 check_diff /tmp/ache-xorlit.ache
 emit_diff /tmp/ache-xorlit.ache
+# legal Ache that looks like a C bug must still compile under
+# -Werror: self-comparisons and a baseless recursive function
+# (dead until called) trip -Wtautological-compare and
+# -Winfinite-recursion in the generated C
+printf 'fn f(n: int) -> int { return f(n + 1) }\nfn main() { let x = 5 let b = true print(x == x) print(x < x) print(b == b) print(1) }\n' > /tmp/ache-selfcmp.ache
+./seed/ache emit-c /tmp/ache-selfcmp.ache > /tmp/ache-selfcmp.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-selfcmp /tmp/ache-selfcmp.c
+[ "$(/tmp/ache-selfcmp)" = "1
+0
+1
+1" ] || { echo "FAIL self-comparison"; exit 1; }
+check_diff /tmp/ache-selfcmp.ache
+emit_diff /tmp/ache-selfcmp.ache
 # str_float is the shortest string that parses back to the same
 # float; parse_float is strict (no hex, no underscores, no partial
 # parses) and reports bad input as NaN, detectable with x != x
