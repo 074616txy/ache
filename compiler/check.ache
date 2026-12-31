@@ -2413,6 +2413,8 @@ fn check_expr_inner(idx: int) {
             narms += 1
             let pat = nchild[arm]
             let body = nnext[pat]
+            // arm errors point at the pattern, not the match
+            check_node = pat
             let saved = nsyms
             let wild = nkind[pat] == "ident" && ntext[pat] == "_"
             if wild {
@@ -2448,7 +2450,7 @@ fn check_expr_inner(idx: int) {
                 if nkind[pat] != "call" && pt != 4 {
                     // a bare payload variant would silently drop
                     // the payload; (_) says so explicitly
-                    check_die("variant takes a payload, match it with parentheses:",
+                    check_die("variant takes a payload, match it with parentheses, (_) to ignore it:",
                               ntext[pf])
                 }
                 if nkind[pat] == "call" {
@@ -2512,6 +2514,7 @@ fn check_expr_inner(idx: int) {
             locals_truncate(saved)
             arm = nnext[arm]
         }
+        check_node = idx
         if narms == 0 {
             check_die("match needs at least one arm in", "match")
         }

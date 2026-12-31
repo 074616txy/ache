@@ -438,6 +438,15 @@ check_diff /tmp/ache-badcallee.ache
 printf 'enum E { A(int), B } fn main() { let e = E.A(7) print(match e { E.A => 1, E.B => 2 }) }\n' > /tmp/ache-barepat.ache
 check_diff /tmp/ache-barepat.ache
 reject "bare payload pattern" 'enum E { A(int), B } fn main() { let e = E.A(7) print(match e { E.A => 1, E.B => 2 }) }'
+# the diagnostic points at the offending arm, not the match, and
+# names the (_) spelling
+printf 'enum E { A(int), B }\nfn main() {\n    let e = E.A(7)\n    print(match e {\n        E.A => 1,\n        E.B => 2\n    })\n}\n' > /tmp/ache-barepat2.ache
+err=$(./seed/ache check /tmp/ache-barepat2.ache 2>&1 >/dev/null) || true
+case "$err" in
+    "error 5:"*"(_) to ignore it: 'A'") ;;
+    *) echo "FAIL bare payload diagnostic: $err"; exit 1 ;;
+esac
+check_diff /tmp/ache-barepat2.ache
 printf 'enum E { A(int), B } fn main() { let e = E.A(7) print(match e { E.A(_) => 1, E.B => 2 }) }\n' > /tmp/ache-wildpat.ache
 check_diff /tmp/ache-wildpat.ache
 # bool match with both arms is exhaustive without a wildcard

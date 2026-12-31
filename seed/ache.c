@@ -2065,6 +2065,8 @@ static void check_expr(int idx) {
             for (int arm = nodes[nd->child].next; arm >= 0; arm = nodes[arm].next) {
                 narms++;
                 int pat = nodes[arm].child, body = nodes[pat].next;
+                /* arm errors point at the pattern, not the match */
+                check_node = pat;
                 int saved = nsyms;
                 int wild = nodes[pat].kind == N_IDENT && nodes[pat].n==1 && nodes[pat].s[0]=='_';
                 if (wild) {
@@ -2091,7 +2093,7 @@ static void check_expr(int idx) {
                     if (nodes[pat].kind != N_CALL && pt != TY_VOID)
                         /* a bare payload variant would silently drop
                            the payload; (_) says so explicitly */
-                        check_die("variant takes a payload, match it with parentheses:", nodes[pf].s, nodes[pf].n);
+                        check_die("variant takes a payload, match it with parentheses, (_) to ignore it:", nodes[pf].s, nodes[pf].n);
                     if (nodes[pat].kind == N_CALL) {
                         if (pt == TY_VOID)
                             check_die("variant takes no payload, match it without parentheses:", nodes[pf].s, nodes[pf].n);
@@ -2135,6 +2137,7 @@ static void check_expr(int idx) {
                                          "match arms have different types in");
                 locals_truncate(saved);
             }
+            check_node = idx;
             if (!narms) check_die("match needs at least one arm in", "match", 5);
             if (!has_wild) {
                 if (sty == TY_ENUM && en) {
