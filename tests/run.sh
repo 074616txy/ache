@@ -149,6 +149,20 @@ for cmd in info dump; do
     rc=0; ./seed/ache $cmd /tmp/ache-badcount.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
     [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "node count mismatch" /tmp/ache-corrupt.err || { echo "FAIL node count $cmd rc=$rc"; exit 1; }
 done
+# the string table is validated before it is copied: pack interns
+# node text, so entries are non-empty and unique, and a count the
+# section is too short to hold is corrupt however good the CRCs are
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\005\200\002\345\156\001\006\260\235\247\021\003\011\070\044\016\221\002\001\141\001\141\000\000\001\001\001\000\000\000\000\000\000\000\000\000\001' > /tmp/ache-dupstr.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\005\201\052\074\140\001\006\163\316\212\072\003\011\070\044\016\221\002\000\002\141\142\000\000\001\001\002\000\000\000\000\000\000\000\000\000\001' > /tmp/ache-emptystr.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\003\014\136\151\151\001\006\361\254\274\010\003\011\070\044\016\221\300\204\075\000\000\001\001\000\000\000\000\000\000\000\000\000\000\001' > /tmp/ache-shortstrs.acheb
+for cmd in info dump; do
+    rc=0; ./seed/ache $cmd /tmp/ache-dupstr.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "duplicate string" /tmp/ache-corrupt.err || { echo "FAIL duplicate string $cmd rc=$rc"; exit 1; }
+    rc=0; ./seed/ache $cmd /tmp/ache-emptystr.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "empty string" /tmp/ache-corrupt.err || { echo "FAIL empty string $cmd rc=$rc"; exit 1; }
+    rc=0; ./seed/ache $cmd /tmp/ache-shortstrs.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "too short for its count" /tmp/ache-corrupt.err || { echo "FAIL short string table $cmd rc=$rc"; exit 1; }
+done
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header

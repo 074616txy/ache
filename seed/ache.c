@@ -4571,25 +4571,51 @@ static int load_module(const char *path, int dump_ast) {
             return 1;
         }
     }
-    /* Load the string table, consuming its section exactly. */
+    /* Load the string table, consuming its section exactly.
+       Validate the whole table before copying any of it: pack
+       interns node text, so entries are non-empty and unique, and
+       each takes at least two section bytes (a length varint and
+       one byte of text). Checking that first keeps a tiny section
+       claiming a million empty strings from amplifying into a
+       large allocation before it is rejected. */
     {
         Reader r = {buf + secs[0].off, (size_t)secs[0].len, 0};
         uint64_t nstr = rvarint(&r);
         if (nstr > ACHE_MODULE_MAX_STRINGS) { fprintf(stderr, "corrupt .acheb: string count\n"); return 1; }
-        nloaded_strs = (int)nstr;
-        loaded_strs = aalloc(sizeof(StrEnt) * (nloaded_strs + 1));
-        for (int s = 0; s < nloaded_strs; s++) {
+        if (nstr > (r.len - r.at) / 2) {
+            fprintf(stderr, "corrupt .acheb: string table too short for its count\n");
+            return 1;
+        }
+        size_t entries_at = r.at;
+        nstrtab = 0;
+        if (intern_tab) memset(intern_tab, 0, intern_cap * sizeof(int));
+        for (uint64_t s = 0; s < nstr; s++) {
             uint64_t n = rvarint(&r);
+            if (n == 0) {
+                fprintf(stderr, "corrupt .acheb: empty string in table\n");
+                return 1;
+            }
             if (n > r.len - r.at) {
                 fprintf(stderr, "corrupt .acheb: string overrun\n"); return 1;
             }
-            char *text = aalloc(n + 1);
-            memcpy(text, r.p + r.at, n); text[n] = 0; r.at += n;
-            loaded_strs[s] = (StrEnt){text, (size_t)n};
+            if (intern((const char *)r.p + r.at, (size_t)n) != (int)s + 1) {
+                fprintf(stderr, "corrupt .acheb: duplicate string in table\n");
+                return 1;
+            }
+            r.at += (size_t)n;
         }
         if (r.at != r.len) {
             fprintf(stderr, "corrupt .acheb: strings section has trailing bytes\n");
             return 1;
+        }
+        nloaded_strs = (int)nstr;
+        loaded_strs = aalloc(sizeof(StrEnt) * (nloaded_strs + 1));
+        r.at = entries_at;
+        for (int s = 0; s < nloaded_strs; s++) {
+            uint64_t n = rvarint(&r);
+            char *text = aalloc(n + 1);
+            memcpy(text, r.p + r.at, n); text[n] = 0; r.at += n;
+            loaded_strs[s] = (StrEnt){text, (size_t)n};
         }
     }
     /* Meta is exactly a u64 source hash and a node-count varint. */

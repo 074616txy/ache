@@ -20,7 +20,9 @@ Section types:
 - `1` AST: preorder nodes. Each node is kind u8, flag varint, line varint, col varint, text_id varint
   (0 = none, else string index + 1), child_count varint, children.
 - `2` strings: count varint, then each length varint + bytes,
-  in first-appearance order.
+  in first-appearance order. Entries are non-empty and unique;
+  readers reject an empty or duplicated entry, and a count the
+  section is too short to hold.
 - `3` meta: source FNV-1a 64 hash (u64), node count varint.
 
 A valid module has exactly three sections -- strings, AST,
