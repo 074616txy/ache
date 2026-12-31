@@ -12,7 +12,7 @@
 // generic [ptr + disp32] addressing, and indexed
 // [base + index * scale + disp32] addressing, not and inc, generic lea and byte stores
 // with displacement, and a fixup addend into the message, and a rip-relative
-// qword load of a rodata constant),
+// qword load of a rodata constant, and constant shifts),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -451,6 +451,16 @@ fn emit_shift_cl(kind: int, reg: int) {
     emit_modrm(3, kind, reg)
 }
 
+// shift r64 by imm8: same kinds as emit_shift_cl (4 = shl,
+// 5 = shr logical, 7 = sar arithmetic), for constant counts
+// where loading rcx would be waste. Hardware masks to 6 bits.
+fn emit_shift_imm8(kind: int, reg: int, imm: int) {
+    emit_rex(true, false, false, reg >= 8)
+    emit_u8(0xC1)
+    emit_modrm(3, kind, reg)
+    emit_u8(imm)
+}
+
 // cmp r64, imm8 (sign-extended): flags from reg - imm
 fn emit_cmp_imm8(reg: int, imm: int) {
     emit_rex(true, false, false, reg >= 8)
@@ -728,6 +738,21 @@ fn build_code() {
     emit_call(print_fn)
     // rip-relative qword load of a rodata constant
     emit_mov_load_rip(rdi, quad)
+    emit_call(print_fn)
+    // constant shifts: 3 << 5 = 96, -128 >> 2 = -32 (arithmetic),
+    // 1000 >> 3 = 125 (logical)
+    emit_mov_imm32(rax, 3)
+    emit_shift_imm8(4, rax, 5)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rax, 128)
+    emit_neg_rr(rax)
+    emit_shift_imm8(7, rax, 2)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm32(rax, 1000)
+    emit_shift_imm8(5, rax, 3)
+    emit_mov_rr(rdi, rax)
     emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
