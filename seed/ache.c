@@ -715,6 +715,7 @@ static int infer(int idx) {
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"file_exists",11)) return TY_BOOL;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"is_dir",6)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"is_file",7)) return TY_BOOL;
+                if (nodes[f].n==9 && !strncmp(nodes[f].s,"file_size",9)) return TY_INT;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"mkdir",5)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)) return TY_BOOL;
@@ -1088,6 +1089,7 @@ static void gen_expr(int idx) {
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"file_exists",11)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"is_dir",6)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"is_file",7)) ||
+                        (nodes[f].n==9 && !strncmp(nodes[f].s,"file_size",9)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"mkdir",5)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)))) {
@@ -2039,7 +2041,7 @@ static void check_expr(int idx) {
                     {"path_base",1,{TY_STR,0,0}}, {"path_ext",1,{TY_STR,0,0}},
                     {"path_stem",1,{TY_STR,0,0}}, {"to_bytes",1,{TY_STR,0,0}},
                     {"from_bytes",1,{TY_ARR,0,0}}, {"file_exists",1,{TY_STR,0,0}},
-                    {"is_dir",1,{TY_STR,0,0}}, {"is_file",1,{TY_STR,0,0}},
+                    {"is_dir",1,{TY_STR,0,0}}, {"is_file",1,{TY_STR,0,0}}, {"file_size",1,{TY_STR,0,0}},
                     {"mkdir",1,{TY_STR,0,0}},
                     {"remove_file",1,{TY_STR,0,0}},
                     {"rename_file",2,{TY_STR,TY_STR,0}},
@@ -2228,7 +2230,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","sort_strings","reverse","list_dir",
         "path_join","path_dir","path_base","path_ext","path_stem",
-        "to_bytes","from_bytes","file_exists","is_dir","is_file","mkdir","remove_file","rename_file",0
+        "to_bytes","from_bytes","file_exists","is_dir","is_file","file_size","mkdir","remove_file","rename_file",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -3078,6 +3080,14 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) bool ache_is_file(const char* path) {\n"
            "  struct stat st;\n"
            "  return stat(path, &st) == 0 && S_ISREG(st.st_mode);\n"
+           "}\n"
+           "/* file_size is the byte size of a regular file, following\n"
+           "   symlinks; -1 for anything else (missing, a directory, a\n"
+           "   fifo, a broken symlink), never a trap, like the probes. */\n"
+           "static __attribute__((unused)) int64_t ache_file_size(const char* path) {\n"
+           "  struct stat st;\n"
+           "  if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return -1;\n"
+           "  return (int64_t)st.st_size;\n"
            "}\n"
            "/* mkdir creates a single directory level (false if it already\n"
            "   exists or the parent is missing); remove_file unlinks a file\n"
