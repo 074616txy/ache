@@ -1,8 +1,5 @@
 # Ache
 
-A self-hosting programming language for small cloud dev machines.
-Light, dense, connected.
-
 A language with a story.
 
 ## License
