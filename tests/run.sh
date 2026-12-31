@@ -2112,7 +2112,8 @@ check_diff /tmp/ache-longarm.ache
 # the inner space, not trimming vertical tab / form feed,
 # and all-space trimming to empty, index_of plain and
 # empty-needle hits, empty-string and too-long misses,
-# KMP fallback hits and a partial-match miss);
+# KMP fallback hits and a partial-match miss, contains
+# hit-at-zero/miss/empty-needle);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2281,6 +2282,11 @@ ache native
 1
 2
 -1
+0
+1
+0
+1
+1
 0" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     # trap runtime: sed variants that divide by zero, overflow
     # INT64_MIN / -1, shift by 64, allocate a negative size and

@@ -20,7 +20,8 @@
 // memcpy/memset/memcmp, strlen, arena strcat, strcmp,
 // print_str, bounds-checked byte_at, arena slice, chr, str
 // parse_int, starts_with, ends_with and the character
-// class predicates, upper, lower, trim and index_of),
+// class predicates, upper, lower, trim, index_of and
+// contains),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -1788,6 +1789,24 @@ fn emit_index_of(strlen_fn: int, alloc_fn: int) {
     emit_ret()
 }
 
+// contains(s, p): the seed runtime's strstr(s, p) != 0,
+// as index_of(s, p) >= 0 -- so the empty needle is
+// contained in every string, including the empty one,
+// and a hit at offset 0 counts. The comparison is
+// signed: -1 as an unsigned value would read as a hit.
+// The single push is alignment only, keeping rsp
+// 16-aligned at the inner call; the mov after the test
+// does not disturb the flags the setcc reads.
+fn emit_contains(index_of_fn: int) {
+    emit_push(rbx)
+    emit_call(index_of_fn)
+    emit_test_rr(rax, rax)
+    emit_mov_imm32(rax, 0)
+    emit_setcc(13, rax)
+    emit_pop(rbx)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -1853,6 +1872,7 @@ fn build_code() {
     let lower_fn = label_new()
     let trim_fn = label_new()
     let index_of_fn = label_new()
+    let contains_fn = label_new()
     let str_f = label_new()
     let str_g = label_new()
     let str_h = label_new()
@@ -2718,6 +2738,34 @@ fn build_code() {
     emit_call(index_of_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_fn)
+    // contains: a hit at offset 0, a miss, the empty
+    // needle in the empty string and in a string, and a
+    // needle in the empty string
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_a)
+    emit_call(contains_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_k)
+    emit_call(contains_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_empty)
+    emit_lea_rip(rsi, str_empty)
+    emit_call(contains_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_empty)
+    emit_call(contains_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_empty)
+    emit_lea_rip(rsi, str_d)
+    emit_call(contains_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -2892,6 +2940,8 @@ fn build_code() {
     emit_trim(strlen_fn, alloc_fn, memcpy_fn)
     label_define(index_of_fn)
     emit_index_of(strlen_fn, alloc_fn)
+    label_define(contains_fn)
+    emit_contains(index_of_fn)
     label_define(msg)
     // "hello\n"
     emit_u8(104)
