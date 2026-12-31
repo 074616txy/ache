@@ -1831,6 +1831,13 @@ static void check_expr(int idx) {
             check_die("operator not supported yet:",
                       nd->n ? nd->s : "?", nd->n ? nd->n : 1);
             break;
+        case N_LAMBDA: /* parsed, but function values are not in
+                    yet: fail here with a directed message, not
+                    later in codegen. The body is not checked: its
+                    parameters are binders with no types yet, so
+                    checking it would report false undefined names. */
+            check_die("lambda not supported yet:", "lambda", 6);
+            break;
         case N_FIELD:
             if (nodes[nd->child].kind == N_IDENT &&
                 is_enum(nodes[nd->child].s, nodes[nd->child].n) &&

@@ -2491,6 +2491,15 @@ fn check_expr_inner(idx: int) {
         }
         return
     }
+    if kind == "lambda" {
+        // parsed, but function values are not in yet: fail here
+        // with a directed message, not later in codegen. The body
+        // is not checked: its parameters are binders with no
+        // types yet, so checking it would report false undefined
+        // names.
+        check_die("lambda not supported yet:", "lambda")
+        return
+    }
     if kind == "call" {
         check_call(idx)
         return

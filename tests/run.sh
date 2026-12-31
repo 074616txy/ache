@@ -315,6 +315,9 @@ reject "struct comparison" 'struct P { x: int } fn main() { print(P(1) == P(1)) 
 reject "bool match one arm" 'fn main() { print(match true { true => 1 }) }'
 reject "call of literal" 'fn main() { print((1)(2)) }'
 reject "call of call result" 'fn f() -> int { return 1 } fn main() { print(f()(2)) }'
+reject "lambda" 'fn main() { let f = |x| x + 1 print(f(1)) }'
+printf 'fn main() { let f = |x| x + 1 print(f(1)) }\n' > /tmp/ache-lambda.ache
+check_diff /tmp/ache-lambda.ache
 # a bad call target still checks its arguments first
 printf 'fn main() { print((1)(nope)) }\n' > /tmp/ache-badcallee.ache
 check_diff /tmp/ache-badcallee.ache
@@ -465,6 +468,7 @@ check_diff /tmp/ache-voidarm.ache
 emit_diff /tmp/ache-voidarm.ache
 emit_diff /tmp/ache-boolmatch.ache
 emit_diff /tmp/ache-badcallee.ache
+emit_diff /tmp/ache-lambda.ache
 check_diff /tmp/ache-badesc.ache
 emit_diff /tmp/ache-badesc.ache
 emit_diff /tmp/ache-escapes.ache
