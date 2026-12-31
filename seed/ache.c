@@ -705,6 +705,7 @@ static int infer(int idx) {
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_new",7)) return TY_MAP;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)) return TY_BOOL;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"index_of",8)) return TY_INT;
+                if (nodes[f].n==13 && !strncmp(nodes[f].s,"last_index_of",13)) return TY_INT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) return TY_STR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"trim_chars",10)) return TY_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"pad_left",8)) return TY_STR;
@@ -1068,6 +1069,7 @@ static void gen_expr(int idx) {
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"index_of",8)) ||
+                        (nodes[f].n==13 && !strncmp(nodes[f].s,"last_index_of",13)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"ends_with",9)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"repeat",6)) ||
@@ -2048,7 +2050,7 @@ static void check_expr(int idx) {
                     {"parse_int",1,{TY_STR,0,0}}, {"parse_float",1,{TY_STR,0,0}},
                     {"str_float",1,{TY_FLOAT,0,0}},
                     {"starts_with",2,{TY_STR,TY_STR,0}}, {"contains",2,{TY_STR,TY_STR,0}},
-                    {"index_of",2,{TY_STR,TY_STR,0}},
+                    {"index_of",2,{TY_STR,TY_STR,0}}, {"last_index_of",2,{TY_STR,TY_STR,0}},
                     {"ends_with",2,{TY_STR,TY_STR,0}},
                     {"replace",3,{TY_STR,TY_STR,TY_STR}},
                     {"repeat",2,{TY_STR,TY_INT,0}},
@@ -2258,7 +2260,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "print","len","push","read_file","write_file","arg","arg_count",
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
-        "starts_with","contains","index_of","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
+        "starts_with","contains","index_of","last_index_of","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","sort_strings","reverse","list_dir",
@@ -2898,6 +2900,14 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) bool ache_starts_with(const char* s, const char* p) { return !strncmp(s, p, strlen(p)); }\n"
            "static __attribute__((unused)) bool ache_contains(const char* s, const char* p) { return strstr(s, p) != 0; }\n"
            "static __attribute__((unused)) int64_t ache_index_of(const char* s, const char* p) { const char* hit = strstr(s, p); return hit ? hit - s : -1; }\n"
+           "/* last_index_of scans backwards from the last possible start;\n"
+           "   an empty needle matches at the end, mirroring index_of at 0. */\n"
+           "static __attribute__((unused)) int64_t ache_last_index_of(const char* s, const char* p) {\n"
+           "  size_t n = strlen(s), m = strlen(p);\n"
+           "  if (m > n) return -1;\n"
+           "  for (size_t i = n - m + 1; i-- > 0;) if (s[i] == p[0] && !memcmp(s + i, p, m)) return (int64_t)i;\n"
+           "  return -1;\n"
+           "}\n"
            "static __attribute__((unused)) bool ache_ends_with(const char* s, const char* p) {\n"
            "  size_t n = strlen(s), m = strlen(p);\n"
            "  return m <= n && !memcmp(s + n - m, p, m);\n"

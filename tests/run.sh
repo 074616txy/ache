@@ -1525,6 +1525,30 @@ reject "index_of int arg" 'fn main() { print(index_of("a", 1)) }'
 check_diff /tmp/ache-reject.ache
 reject "index_of redefinition" 'fn index_of(a: string, b: string) -> int { return 0 } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# last_index_of: byte index of the last hit, -1 when absent or the
+# needle is longer than the string, len(s) for an empty needle
+# (mirroring index_of at 0); overlapping hits count
+printf 'fn main() { print(last_index_of("hello world hello", "hello")) print(last_index_of("hello", "z")) print(last_index_of("hello", "")) print(last_index_of("", "")) print(last_index_of("", "a")) print(last_index_of("aaa", "aa")) print(last_index_of("abcabc", "bc")) print(last_index_of("hello", "hello!")) print(last_index_of("/a/b/c", "/")) print(slice("/a/b/c", last_index_of("/a/b/c", "/") + 1, 6)) }\n' > /tmp/ache-lastindexof.ache
+./seed/ache emit-c /tmp/ache-lastindexof.ache > /tmp/ache-lastindexof.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-lastindexof /tmp/ache-lastindexof.c
+[ "$(/tmp/ache-lastindexof)" = "12
+-1
+5
+0
+-1
+1
+4
+-1
+4
+c" ] || { echo "FAIL last_index_of"; exit 1; }
+check_diff /tmp/ache-lastindexof.ache
+emit_diff /tmp/ache-lastindexof.ache
+reject "last_index_of arity" 'fn main() { print(last_index_of("a")) }'
+check_diff /tmp/ache-reject.ache
+reject "last_index_of int arg" 'fn main() { print(last_index_of("a", 1)) }'
+check_diff /tmp/ache-reject.ache
+reject "last_index_of redefinition" 'fn last_index_of(a: string, b: string) -> int { return 0 } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # upper/lower fold ASCII only; digits, punctuation and non-ASCII
 # bytes pass through, the input string is not mutated
 printf 'fn main() { let s = "Hello, World! 123" print(upper(s)) print(lower(s)) print(s) print(upper("")) print(lower("ABC xyz")) print(upper("a-z A-Z")) }\n' > /tmp/ache-case.ache
