@@ -42,13 +42,13 @@ int main(int argc, char **argv) {
        empty file. Same approach as read_whole_file in ache.c. */
     size_t cap = 65536, sz = 0;
     char *buf = malloc(cap);
-    if (!buf) { fclose(f); fprintf(stderr, "out of memory\n"); return 2; }
+    if (!buf) { fclose(f); fprintf(stderr, "error: out of memory\n"); return 2; }
     for (;;) {
         if (sz + 32769 > cap) {
             cap *= 2;
             char *nb = realloc(buf, cap);
             if (!nb) { free(buf); fclose(f);
-                       fprintf(stderr, "out of memory\n"); return 2; }
+                       fprintf(stderr, "error: out of memory\n"); return 2; }
             buf = nb;
         }
         size_t r = fread(buf + sz, 1, 32768, f);

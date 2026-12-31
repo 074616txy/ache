@@ -138,7 +138,7 @@ done
 { head -c 10 /tmp/ache-fib.acheb; printf '\203\000'; tail -c +12 /tmp/ache-fib.acheb; } > /tmp/ache-padvarint.acheb
 for cmd in info dump; do
     rc=0; ./seed/ache $cmd /tmp/ache-padvarint.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
-    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && [ -s /tmp/ache-corrupt.err ] || { echo "FAIL padvarint $cmd rc=$rc"; exit 1; }
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "non-canonical varint" /tmp/ache-corrupt.err || { echo "FAIL padvarint $cmd rc=$rc"; exit 1; }
 done
 # many shallow unary ops must not trip the nesting limit
 { echo 'fn main() {'; i=0; while [ $i -lt 300 ]; do echo '    print(-1)'; i=$((i+1)); done; echo '}'; } > /tmp/ache-unary.ache
@@ -767,6 +767,8 @@ done
   printf '\nfn main() { print(g) }\n'; } > /tmp/ache-deepglobal.ache
 check_diff /tmp/ache-deepglobal.ache
 emit_diff /tmp/ache-deepglobal.ache
+rc=0; ./seed/ache check /tmp/ache-deepglobal.ache > /dev/null 2> /tmp/ache-deepglobal.err || rc=$?
+[ $rc -eq 1 ] && grep -q "nesting" /tmp/ache-deepglobal.err || { echo "FAIL deepglobal rc=$rc"; exit 1; }
 # many shallow calls in sequence do not accumulate nesting
 { echo 'fn f(x: int) -> int { return x }'; echo 'fn main() {'
   i=0; while [ $i -lt 300 ]; do echo '    print(f(1))'; i=$((i+1)); done; echo '}'; } > /tmp/ache-shallowcalls.ache
