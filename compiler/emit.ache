@@ -1210,6 +1210,9 @@ fn expr_type_name(idx: int) -> string {
         }
         return ""
     }
+    if kind == "bin" && is_assign_op(ntext[idx]) {
+        return expr_type_name(nchild[idx])
+    }
     if kind == "match" {
         let arm = nnext[nchild[idx]]
         if arm >= 0 {
@@ -2596,7 +2599,9 @@ fn args_need_seq(first: int) -> bool {
     let mut effect = false
     let mut a = first
     while a >= 0 {
-        if expr_observable(a) {
+        // a trapping literal expression like 1 / 0 reads nothing,
+        // but which trap fires first is still observable
+        if expr_observable(a) || expr_has_effect(a) {
             observable += 1
         }
         if expr_has_effect(a) {

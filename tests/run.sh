@@ -675,4 +675,21 @@ check_diff /tmp/ache-parsefloatty.ache
 printf 'fn main() { print(parse_float("1", "2")) }\n' > /tmp/ache-parsefloatarity.ache
 if ./seed/ache check /tmp/ache-parsefloatarity.ache 2>/dev/null; then echo "FAIL parse_float arity accepted"; exit 1; fi
 check_diff /tmp/ache-parsefloatarity.ache
+# a trapping literal operand still sequences: the left trap fires
+# before the right side runs, and a struct assignment expression
+# keeps its type name when it becomes a sequenced argument
+printf 'fn t(n: int) -> int { print(n) return n }\nfn add2(a: int, b: int) -> int { return a + b }\nfn main() { print(add2(1 / 0, t(2))) }\n' > /tmp/ache-traporder.ache
+./seed/ache emit-c /tmp/ache-traporder.ache > /tmp/ache-traporder.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-traporder /tmp/ache-traporder.c
+if /tmp/ache-traporder > /tmp/ache-traporder.out 2> /tmp/ache-traporder.err; then echo "FAIL trap order ran"; exit 1; fi
+[ ! -s /tmp/ache-traporder.out ] || { echo "FAIL right side ran before left trap"; exit 1; }
+grep -q "division by zero" /tmp/ache-traporder.err || { echo "FAIL trap order message"; exit 1; }
+emit_diff /tmp/ache-traporder.ache
+printf 'struct Point { x: int, y: int }\nlet mut n = 0\nfn next() -> int { n = n + 1 return n }\nfn take(p: Point, k: int) -> int { return p.x * 10 + p.y + k }\nfn main() { let mut q = Point(0, 0) let p = Point(3, 4) print(take(q = p, next())) print(take(match next() { 2 => q = Point(5, 6), _ => Point(9, 9) }, next())) }\n' > /tmp/ache-assignarg.ache
+./seed/ache emit-c /tmp/ache-assignarg.ache > /tmp/ache-assignarg.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-assignarg /tmp/ache-assignarg.c
+[ "$(/tmp/ache-assignarg)" = "35
+59" ] || { echo "FAIL struct assignment argument"; exit 1; }
+check_diff /tmp/ache-assignarg.ache
+emit_diff /tmp/ache-assignarg.ache
 echo "ALL TESTS PASS"

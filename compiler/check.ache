@@ -1207,6 +1207,9 @@ fn expr_type_name(idx: int) -> string {
         }
         return ""
     }
+    if kind == "bin" && is_assign_op(ntext[idx]) {
+        return expr_type_name(nchild[idx])
+    }
     if kind == "match" {
         let arm = nnext[nchild[idx]]
         if arm >= 0 {

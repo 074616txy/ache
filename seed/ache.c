@@ -674,7 +674,9 @@ static int expr_observable(int idx) {
 static int args_need_seq(int first) {
     int observable = 0, effect = 0;
     for (int a = first; a >= 0; a = nodes[a].next) {
-        if (expr_observable(a)) observable++;
+        /* a trapping literal expression like 1 / 0 reads nothing,
+           but which trap fires first is still observable */
+        if (expr_observable(a) || expr_has_effect(a)) observable++;
         if (expr_has_effect(a)) effect = 1;
     }
     return observable >= 2 && effect;
@@ -1332,6 +1334,10 @@ static const char *expr_type_name(int idx, size_t *out_n) {
         }
         return 0;
     }
+    if (nd->kind == N_BIN &&
+        ((nd->n == 1 && nd->s[0] == '=') ||
+         (nd->n == 2 && nd->s[1] == '=' && strchr("+-*/", nd->s[0]))))
+        return expr_type_name(nd->child, out_n);
     if (nd->kind == N_MATCH) {
         int arm = nodes[nd->child].next;
         if (arm >= 0) return expr_type_name(nodes[nodes[arm].child].next, out_n);
