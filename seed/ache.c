@@ -4449,9 +4449,26 @@ static int read_ast_depth(Reader *r, int depth) {
     if (r->at >= r->len) { fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1); }
     int kind = r->p[r->at++];
     if (kind > N_CONTINUE) { fprintf(stderr, "corrupt .acheb: bad node kind %d\n", kind); exit(1); }
+    /* pack writes a program root, a mut flag (0 or 1, and 1 only
+       on a let), and 1-based positions that fit the int fields
+       they are read back into. Anything else is not a module
+       pack could have written, and casting it down would silently
+       truncate it into a different tree. */
+    if (depth == 0 && kind != N_PROGRAM) {
+        fprintf(stderr, "corrupt .acheb: root node is not a program\n"); exit(1);
+    }
     uint64_t flag = rvarint(r);
+    if (flag > 1 || (flag && kind != N_LET)) {
+        fprintf(stderr, "corrupt .acheb: bad node flag %llu\n",
+                (unsigned long long)flag);
+        exit(1);
+    }
     uint64_t line = rvarint(r);
     uint64_t col = rvarint(r);
+    if (!line || !col || line > 2147483647ULL || col > 2147483647ULL) {
+        fprintf(stderr, "corrupt .acheb: node position out of range\n");
+        exit(1);
+    }
     uint64_t tid = rvarint(r);
     const char *text = 0; size_t n = 0;
     if (tid) {

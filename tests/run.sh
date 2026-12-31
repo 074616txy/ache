@@ -139,10 +139,10 @@ done
 # kind (250) and a meta node count (999) that disagrees with the
 # tree (1 node) must fail for info exactly as for dump, with the
 # specific diagnostic (not a CRC error). Tiny hand-built modules:
-# strings=[00], AST=[kind 0 0 0 0 0], meta=hash0+count, CRCs
-# precomputed into the section table.
+# strings=[00], one AST node, meta=hash0+count, CRCs precomputed
+# into the section table.
 printf '\211\101\103\110\105\015\012\032\005\000\003\002\001\215\357\002\322\001\006\334\233\313\005\003\011\070\044\016\221\000\372\000\000\000\000\000\000\000\000\000\000\000\000\000\001' > /tmp/ache-badkind.acheb
-printf '\211\101\103\110\105\015\012\032\005\000\003\002\001\215\357\002\322\001\006\243\241\302\261\003\012\376\230\321\154\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\347\007' > /tmp/ache-badcount.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\001\215\357\002\322\001\006\361\254\274\010\003\012\376\230\321\154\000\000\000\001\001\000\000\000\000\000\000\000\000\000\000\347\007' > /tmp/ache-badcount.acheb
 for cmd in info dump; do
     rc=0; ./seed/ache $cmd /tmp/ache-badkind.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
     [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "bad node kind 250" /tmp/ache-corrupt.err || { echo "FAIL bad node kind $cmd rc=$rc"; exit 1; }
@@ -162,6 +162,26 @@ for cmd in info dump; do
     [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "empty string" /tmp/ache-corrupt.err || { echo "FAIL empty string $cmd rc=$rc"; exit 1; }
     rc=0; ./seed/ache $cmd /tmp/ache-shortstrs.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
     [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "too short for its count" /tmp/ache-corrupt.err || { echo "FAIL short string table $cmd rc=$rc"; exit 1; }
+done
+# node fields are range-checked, not truncated into the int
+# fields they are read back into: the root is a program, the
+# flag is a mut bit set only on a let, positions are 1-based
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\001\215\357\002\322\001\006\124\177\340\303\003\011\070\044\016\221\000\001\000\001\001\000\000\000\000\000\000\000\000\000\000\001' > /tmp/ache-rootkind.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\001\215\357\002\322\001\012\031\211\334\231\003\011\070\044\016\221\000\000\200\200\200\200\020\001\001\000\000\000\000\000\000\000\000\000\000\001' > /tmp/ache-bigflag.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\001\215\357\002\322\001\006\101\205\334\065\003\011\070\044\016\221\000\000\001\001\001\000\000\000\000\000\000\000\000\000\000\001' > /tmp/ache-letflag.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\001\215\357\002\322\001\006\243\241\302\261\003\011\070\044\016\221\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\001' > /tmp/ache-zeroline.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\001\215\357\002\322\001\012\274\236\052\306\003\011\070\044\016\221\000\000\000\200\200\200\200\020\001\000\000\000\000\000\000\000\000\000\000\001' > /tmp/ache-bigline.acheb
+for cmd in info dump; do
+    rc=0; ./seed/ache $cmd /tmp/ache-rootkind.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "root node is not a program" /tmp/ache-corrupt.err || { echo "FAIL rootkind $cmd rc=$rc"; exit 1; }
+    rc=0; ./seed/ache $cmd /tmp/ache-bigflag.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "bad node flag" /tmp/ache-corrupt.err || { echo "FAIL bigflag $cmd rc=$rc"; exit 1; }
+    rc=0; ./seed/ache $cmd /tmp/ache-letflag.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "bad node flag" /tmp/ache-corrupt.err || { echo "FAIL letflag $cmd rc=$rc"; exit 1; }
+    rc=0; ./seed/ache $cmd /tmp/ache-zeroline.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "node position out of range" /tmp/ache-corrupt.err || { echo "FAIL zeroline $cmd rc=$rc"; exit 1; }
+    rc=0; ./seed/ache $cmd /tmp/ache-bigline.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "node position out of range" /tmp/ache-corrupt.err || { echo "FAIL bigline $cmd rc=$rc"; exit 1; }
 done
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike

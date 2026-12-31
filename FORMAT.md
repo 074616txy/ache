@@ -19,6 +19,9 @@ Section types:
 
 - `1` AST: preorder nodes. Each node is kind u8, flag varint, line varint, col varint, text_id varint
   (0 = none, else string index + 1), child_count varint, children.
+  The root is a program node; flag is 0 or 1, and 1 only on a
+  `let` (the mut bit); line and col are 1-based and fit in a
+  signed 32-bit int. Readers reject anything else.
 - `2` strings: count varint, then each length varint + bytes,
   in first-appearance order. Entries are non-empty and unique;
   readers reject an empty or duplicated entry, and a count the
