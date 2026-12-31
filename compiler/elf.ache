@@ -5,9 +5,10 @@
 //   2. an ELF64 writer: header + one PT_LOAD segment around that
 //      code, written out with write_bytes.
 // The program encoded below is still a fixed demo (write "hello\n",
-// exit 42), but every byte of it now goes through the encoder, and
-// the message address is a label fixup instead of a hand-counted
-// displacement. The AST-to-code layer will feed this same encoder.
+// then exit with add(20, 22) computed through a real stack frame),
+// but every byte of it goes through the encoder, and addresses are
+// label fixups instead of hand-counted displacements. The
+// AST-to-code layer will feed this same encoder.
 //
 // Layout: ELF header (64 bytes) + one program header (56 bytes),
 // then code and message in a single read+execute PT_LOAD segment
@@ -143,18 +144,101 @@ fn emit_syscall() {
     emit_u8(0x05)
 }
 
+fn emit_push(reg: int) {
+    if reg >= 8 {
+        emit_rex(false, false, false, true)
+    }
+    emit_u8(0x50 + (reg & 7))
+}
+
+fn emit_pop(reg: int) {
+    if reg >= 8 {
+        emit_rex(false, false, false, true)
+    }
+    emit_u8(0x58 + (reg & 7))
+}
+
+// mov r64, r64
+fn emit_mov_rr(dst: int, src: int) {
+    emit_rex(true, src >= 8, false, dst >= 8)
+    emit_u8(0x89)
+    emit_modrm(3, src, dst)
+}
+
+// mov r64, [rbp + disp32]
+fn emit_mov_load_rbp(reg: int, disp: int) {
+    emit_rex(true, reg >= 8, false, false)
+    emit_u8(0x8B)
+    emit_modrm(2, reg, rbp)
+    emit_u32(disp)
+}
+
+// mov [rbp + disp32], r64
+fn emit_mov_store_rbp(disp: int, reg: int) {
+    emit_rex(true, reg >= 8, false, false)
+    emit_u8(0x89)
+    emit_modrm(2, reg, rbp)
+    emit_u32(disp)
+}
+
+// add r64, r64
+fn emit_add_rr(dst: int, src: int) {
+    emit_rex(true, src >= 8, false, dst >= 8)
+    emit_u8(0x01)
+    emit_modrm(3, src, dst)
+}
+
+fn emit_sub_rsp(imm: int) {
+    emit_rex(true, false, false, false)
+    emit_u8(0x81)
+    emit_modrm(3, 5, rsp)
+    emit_u32(imm)
+}
+
+fn emit_call(label: int) {
+    emit_u8(0xE8)
+    emit_rel32(label)
+}
+
+fn emit_leave() {
+    emit_u8(0xC9)
+}
+
+fn emit_ret() {
+    emit_u8(0xC3)
+}
+
 // ---- the demo program ----
 
 fn build_code() {
     let msg = label_new()
+    let add_fn = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
     emit_lea_rip(rsi, msg)
     emit_mov_imm32(rdx, 6)
     emit_syscall()
+    // exit(add(20, 22)): the exit code is computed, not a constant
+    emit_mov_imm32(rdi, 20)
+    emit_mov_imm32(rsi, 22)
+    emit_call(add_fn)
+    emit_mov_rr(rdi, rax)
     emit_mov_imm32(rax, 60)
-    emit_mov_imm32(rdi, 42)
     emit_syscall()
+    // add(a, b): a stack frame with both arguments spilled to
+    // slots, loaded back, and summed -- the shape the stack-machine
+    // code generator will emit for every function.
+    label_define(add_fn)
+    emit_push(rbp)
+    emit_mov_rr(rbp, rsp)
+    emit_sub_rsp(16)
+    emit_mov_store_rbp(-8, rdi)
+    emit_mov_store_rbp(-16, rsi)
+    emit_mov_load_rbp(rax, -8)
+    emit_mov_load_rbp(rcx, -16)
+    emit_add_rr(rax, rcx)
+    emit_leave()
+    emit_ret()
     label_define(msg)
     // "hello\n"
     emit_u8(104)
