@@ -5147,7 +5147,7 @@ fn main() {
         print(s)
         exit(0)
     }
-    if arg_count() < 2 {
+    if arg_count() != 2 {
         eprint("usage: emit <file>")
         exit(2)
     }

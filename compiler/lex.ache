@@ -36,7 +36,7 @@ fn emit(kind: string, line: int, col: int, text: string) {
 }
 
 fn main() {
-    if arg_count() < 2 {
+    if arg_count() != 2 {
         eprint("usage: lex <file>")
         exit(2)
     }

@@ -785,7 +785,7 @@ fn parse_program() -> int {
 }
 
 fn main() {
-    if arg_count() < 2 {
+    if arg_count() != 2 {
         eprint("usage: parse <file>")
         exit(2)
     }

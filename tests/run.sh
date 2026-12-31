@@ -719,6 +719,16 @@ rc=0; ./seed/ache pack examples/fib.ache > /dev/null 2> /tmp/ache-cli.err || rc=
 grep -q "^usage:" /tmp/ache-cli.err || { echo "FAIL pack arity message"; exit 1; }
 rc=0; ./seed/ache check examples/fib.ache extra > /dev/null 2>&1 || rc=$?
 [ $rc -eq 2 ] || { echo "FAIL extra argument rc=$rc"; exit 1; }
+# the self-hosted tools reject extra arguments the same way,
+# instead of silently ignoring everything past the file
+for tool in /tmp/ache-lex /tmp/ache-parse /tmp/ache-check /tmp/ache-emit; do
+    rc=0; $tool examples/fib.ache extra > /dev/null 2> /tmp/ache-cli.err || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL $tool extra argument rc=$rc"; exit 1; }
+    grep -q "^usage:" /tmp/ache-cli.err || { echo "FAIL $tool extra argument message"; exit 1; }
+    rc=0; $tool > /dev/null 2> /tmp/ache-cli.err || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL $tool no argument rc=$rc"; exit 1; }
+    grep -q "^usage:" /tmp/ache-cli.err || { echo "FAIL $tool no argument message"; exit 1; }
+done
 for cmd in lex parse check emit-c info dump; do
     rc=0; ./seed/ache $cmd /tmp/ache-no-such-file > /dev/null 2>&1 || rc=$?
     [ $rc -eq 2 ] || { echo "FAIL $cmd missing file rc=$rc"; exit 1; }
