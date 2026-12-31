@@ -7,6 +7,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <stdint.h>
+#include <errno.h>
 
 /* ---------- arena: one bump allocator, freed all at once ---------- */
 static char *arena; static size_t arena_used, arena_cap;
@@ -1948,9 +1949,18 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) const char* ache_read_file(const char* path) {\n"
            "  FILE* f = fopen(path, \"rb\");\n"
            "  if (!f) { fprintf(stderr, \"cannot open %%s\\n\", path); exit(1); }\n"
-           "  fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);\n"
-           "  char* buf = malloc(n + 1);\n"
-           "  if (fread(buf, 1, n, f) != (size_t)n) { fclose(f); exit(1); }\n"
+           "  size_t cap = 8192, n = 0;\n"
+           "  char* buf = malloc(cap);\n"
+           "  for (;;) {\n"
+           "    if (n + 4097 > cap) { cap *= 2; buf = realloc(buf, cap); }\n"
+           "    if (!buf) { fclose(f); exit(1); }\n"
+           "    size_t r = fread(buf + n, 1, 4096, f);\n"
+           "    n += r;\n"
+           "    if (r < 4096) {\n"
+           "      if (ferror(f)) { fprintf(stderr, \"cannot read %%s\\n\", path); fclose(f); exit(1); }\n"
+           "      break;\n"
+           "    }\n"
+           "  }\n"
            "  fclose(f); buf[n] = 0; return buf;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_write_file(const char* path, const char* data) {\n"
@@ -2417,13 +2427,41 @@ static int read_ast_depth(Reader *r, int depth) {
     for (uint64_t i = 0; i < kids; i++) add_child(node, read_ast_depth(r, depth + 1));
     return node;
 }
-static int load_module(const char *path, int dump_ast) {
+/* Read a whole file by looping, so pipes, /proc and other
+   non-seekable inputs work; a directory is a read error, not an
+   empty file. Returns NULL with errno set on failure. */
+static unsigned char *read_whole_file(const char *path, size_t *out_len) {
     FILE *f = fopen(path, "rb");
-    if (!f) { perror(path); return 1; }
-    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
-    unsigned char *buf = aalloc(sz);
-    if (fread(buf, 1, sz, f) != (size_t)sz) { fprintf(stderr, "read error\n"); return 1; }
+    if (!f) return 0;
+    size_t cap = 65536, n = 0;
+    unsigned char *buf = malloc(cap);
+    if (!buf) { fclose(f); errno = ENOMEM; return 0; }
+    for (;;) {
+        if (n + 32769 > cap) {
+            cap *= 2;
+            unsigned char *nb = realloc(buf, cap);
+            if (!nb) { free(buf); fclose(f); errno = ENOMEM; return 0; }
+            buf = nb;
+        }
+        size_t r = fread(buf + n, 1, 32768, f);
+        n += r;
+        if (r < 32768) {
+            if (ferror(f)) {
+                int e = errno ? errno : EIO;
+                free(buf); fclose(f); errno = e; return 0;
+            }
+            break;
+        }
+    }
     fclose(f);
+    buf[n] = 0;
+    *out_len = n;
+    return buf;
+}
+static int load_module(const char *path, int dump_ast) {
+    size_t sz;
+    unsigned char *buf = read_whole_file(path, &sz);
+    if (!buf) { perror(path); return 1; }
     static const unsigned char magic[8] = {0x89,'A','C','H','E',0x0D,0x0A,0x1A};
     if (sz < 16 || memcmp(buf, magic, 8)) {
         fprintf(stderr, "%s: not an ache module (bad magic)\n", path); return 1;
@@ -2435,7 +2473,7 @@ static int load_module(const char *path, int dump_ast) {
     if (version != 4) {
         fprintf(stderr, "%s: unsupported module version %d\n", path, version); return 1;
     }
-    Reader hr = {buf, (size_t)sz, 10};
+    Reader hr = {buf, sz, 10};
     uint32_t nsec = (uint32_t)rvarint(&hr);
     if (nsec > 64) { fprintf(stderr, "corrupt .acheb: too many sections\n"); return 1; }
     struct { uint32_t type; uint64_t off, len; uint32_t crc; } secs[64];
@@ -2525,12 +2563,10 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 4 && !strcmp(argv[1], "pack")) {
-        FILE *f = fopen(argv[2], "rb");
-        if (!f) { perror(argv[2]); return 2; }
-        fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
-        char *buf = aalloc(sz + 1);
-        if (fread(buf, 1, sz, f) != (size_t)sz) return 2;
-        fclose(f); buf[sz] = 0; src = buf; srclen = sz;
+        size_t sz;
+        char *buf = (char *)read_whole_file(argv[2], &sz);
+        if (!buf) { perror(argv[2]); return 2; }
+        src = buf; srclen = sz;
         lex_all();
         int prog = parse_program();
         register_structs(prog);
@@ -2540,12 +2576,10 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "info")) return load_module(argv[2], 0);
     if (argc == 3 && !strcmp(argv[1], "dump")) return load_module(argv[2], 1);
     if (argc != 3) { fprintf(stderr, "usage: ache lex|parse|check|emit-c <file> | pack <in> <out.acheb> | info|dump <file.acheb>\n"); return 2; }
-    FILE *f = fopen(argv[2], "rb");
-    if (!f) { perror(argv[2]); return 2; }
-    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
-    char *buf = aalloc(sz + 1);
-    if (fread(buf, 1, sz, f) != (size_t)sz) { fprintf(stderr, "read error\n"); return 2; }
-    fclose(f); buf[sz] = 0; src = buf; srclen = sz;
+    size_t sz;
+    char *buf = (char *)read_whole_file(argv[2], &sz);
+    if (!buf) { perror(argv[2]); return 2; }
+    src = buf; srclen = sz;
     lex_all();
     if (!strcmp(argv[1], "lex")) {
         static const char *kn[] = {"EOF","IDENT","KW","INT","FLOAT","STRING","OP"};

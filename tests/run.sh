@@ -219,6 +219,23 @@ printf 'fn main() { print(chr(256)) }\n' > /tmp/ache-chr.ache
 ./seed/ache emit-c /tmp/ache-chr.ache > /tmp/ache-chr.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-chr /tmp/ache-chr.c
 if /tmp/ache-chr 2>/dev/null; then echo "FAIL chr out of range"; exit 1; fi
+# read_file loops instead of fseek/ftell: pipes and /proc work,
+# a directory is an error, not an empty string
+printf 'fn main() { print(read_file("/dev/stdin")) }\n' > /tmp/ache-rfpipe.ache
+./seed/ache emit-c /tmp/ache-rfpipe.ache > /tmp/ache-rfpipe.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-rfpipe /tmp/ache-rfpipe.c
+[ "$(printf hello | /tmp/ache-rfpipe)" = "hello" ] || { echo "FAIL read_file pipe"; exit 1; }
+[ "$(head -c 200000 /dev/zero | tr '\0' x | /tmp/ache-rfpipe | wc -c)" = "200001" ] || { echo "FAIL read_file big pipe"; exit 1; }
+printf 'fn main() { print(len(read_file("/proc/version")) > 0) }\n' > /tmp/ache-rfproc.ache
+./seed/ache emit-c /tmp/ache-rfproc.ache > /tmp/ache-rfproc.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-rfproc /tmp/ache-rfproc.c
+[ "$(/tmp/ache-rfproc)" = "1" ] || { echo "FAIL read_file /proc"; exit 1; }
+printf 'fn main() { print(len(read_file("/tmp"))) }\n' > /tmp/ache-rfdir.ache
+./seed/ache emit-c /tmp/ache-rfdir.ache > /tmp/ache-rfdir.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-rfdir /tmp/ache-rfdir.c
+if /tmp/ache-rfdir 2>/dev/null; then echo "FAIL read_file directory"; exit 1; fi
+printf 'fn main() { print(1) }\n' | ./seed/ache check /dev/stdin > /dev/null || { echo "FAIL seed check pipe"; exit 1; }
+if ./seed/ache check /tmp 2>/dev/null; then echo "FAIL seed check directory"; exit 1; fi
 # leading-zero literals are decimal, unused params compile, print is void
 printf 'fn f(a: int) -> int { return 010 } fn main() { print(f(2)) }\n' > /tmp/ache-octal.ache
 ./seed/ache emit-c /tmp/ache-octal.ache > /tmp/ache-octal.c
