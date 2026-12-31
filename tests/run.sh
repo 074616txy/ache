@@ -314,6 +314,10 @@ reject "match arm types" 'fn main() { print(match 1 { 1 => 10, _ => "s" }) }'
 reject "wildcard not last" 'fn main() { print(match 1 { _ => 1, 1 => 2 }) }'
 reject "string ordering" 'fn main() { print("a" <= "b") }'
 reject "float bitand" 'fn main() { print(1.5 & 2.5) }'
+reject "float compound modulo" 'fn main() { let mut f = 5.5 f %= 2.0 }'
+reject "string compound modulo" 'fn main() { let mut s = "a" s %= "b" }'
+reject "bool compound modulo" 'fn main() { let mut b = true b %= true }'
+reject "compound modulo float rhs" 'fn main() { let mut x = 5 x %= 2.0 }'
 reject "if condition" 'fn main() { if 1 { print(1) } }'
 reject "missing return" 'fn f() -> int { let x = 1 } fn main() { print(f()) }'
 reject "reserved builtin" 'fn map_new() -> int { return 1 } fn main() { print(1) }'
@@ -611,6 +615,35 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-cmpread /tmp/ache-cmpread.c
 [ "$(/tmp/ache-cmpread)" = "11
 ab" ] || { echo "FAIL compound index read order"; exit 1; }
 emit_diff /tmp/ache-cmpread.ache
+# %= completes the arithmetic compound assignments: int-only like
+# binary %, same ache_mod trap, target read before the right side
+printf 'struct G { s: int }\nlet mut g = G(29)\nlet mut n = 0\nfn idx() -> int { n = n + 1 return n }\nfn main() { let mut x = 17 x %%= 5 print(x) print(x %%= 1) let mut y = 0 - 17 y %%= 5 print(y) g.s %%= 7 print(g.s) let mut xs = [10, 23, 30] xs[idx()] %%= 6 print(xs[0]) print(xs[1]) print(xs[2]) print(n) let mut m = 0 - 9223372036854775807 - 1 m %%= 0 - 1 print(m) }\n' > /tmp/ache-cmpmod.ache
+./seed/ache emit-c /tmp/ache-cmpmod.ache > /tmp/ache-cmpmod.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-cmpmod /tmp/ache-cmpmod.c
+[ "$(/tmp/ache-cmpmod)" = "2
+0
+-2
+1
+10
+5
+30
+1
+0" ] || { echo "FAIL compound modulo assignment"; exit 1; }
+check_diff /tmp/ache-cmpmod.ache
+emit_diff /tmp/ache-cmpmod.ache
+printf 'fn main() { let mut x = 5 x %%= 0 print(x) }\n' > /tmp/ache-cmpmod0.ache
+./seed/ache emit-c /tmp/ache-cmpmod0.ache > /tmp/ache-cmpmod0.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-cmpmod0 /tmp/ache-cmpmod0.c
+rc=0; /tmp/ache-cmpmod0 > /tmp/ache-cmpmod0.out 2> /tmp/ache-cmpmod0.err || rc=$?
+[ $rc -eq 1 ] && [ ! -s /tmp/ache-cmpmod0.out ] && grep -q "division by zero" /tmp/ache-cmpmod0.err || { echo "FAIL compound modulo zero trap rc=$rc"; exit 1; }
+printf 'fn main() { let mut f = 5.5 f %%= 2.0 print(f) }\n' > /tmp/ache-cmpmodfloat.ache
+rc=0; ./seed/ache check /tmp/ache-cmpmodfloat.ache 2> /tmp/ache-cmpmodfloat.err || rc=$?
+[ $rc -eq 1 ] && grep -qF "operator needs int operands: '%='" /tmp/ache-cmpmodfloat.err || { echo "FAIL float compound modulo rc=$rc"; exit 1; }
+check_diff /tmp/ache-cmpmodfloat.ache
+emit_diff /tmp/ache-cmpmodfloat.ache
+printf 'fn main() { let mut s = "a" s %%= "b" }\n' > /tmp/ache-cmpmodstr.ache
+check_diff /tmp/ache-cmpmodstr.ache
+emit_diff /tmp/ache-cmpmodstr.ache
 # an assignment expression has the type of its target, not always int
 printf 'enum E { A(string), B }\nfn main() { let mut s = "a" print(s = "b") print(s += "c") let mut f = 1.5 print(f = 2.5) let mut b = true print(b = false) let mut xs = [1, 2] print(xs[1] += 10) let e = E.A(s = "z") print(match e { E.A(v) => v, E.B => "x" }) }\n' > /tmp/ache-assigntype.ache
 ./seed/ache emit-c /tmp/ache-assigntype.ache > /tmp/ache-assigntype.c

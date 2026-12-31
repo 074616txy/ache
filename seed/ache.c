@@ -132,7 +132,7 @@ static void lex_all(void) {
             if (peek() != '"') { fprintf(stderr, "error %d:%d unterminated string\n", l, cc); exit(1); }
             adv(); push_tok(T_STRING, l, cc, src+start, pos-start);
         } else {
-            const char *ops2[] = {"==","!=","<=",">=","&&","||","->","=>","?.","..","+=","-=","*=","/=","<<",">>",0};
+            const char *ops2[] = {"==","!=","<=",">=","&&","||","->","=>","?.","..","+=","-=","*=","/=","%=","<<",">>",0};
             int matched = 0;
             if (peek2()) for (int i=0; ops2[i]; i++)
                 if (src[pos]==ops2[i][0] && src[pos+1]==ops2[i][1]) matched = 1;
@@ -334,7 +334,7 @@ static int parse_and(void)   { const char *o[]={"&&",0}; return bin_level(parse_
 static int parse_or(void)    { const char *o[]={"||",0}; return bin_level(parse_and, o); }
 static int parse_expr(void) {
     int e = parse_or();
-    if (is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=")) {
+    if (is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") || is_op("%=")) {
         depth_enter();
         Token *t = cur(); tp++;
         int node = new_node(N_BIN, t->s, t->n);
@@ -665,7 +665,7 @@ static int infer(int idx) {
             /* an assignment expression has the type of its target;
                the checker already requires both sides to agree */
             if ((nd->n==1 && nd->s[0]=='=') ||
-                (nd->n==2 && nd->s[1]=='=' && strchr("+-*/", nd->s[0])))
+                (nd->n==2 && nd->s[1]=='=' && strchr("+-*/%", nd->s[0])))
                 return a;
             if (nd->n==1 && nd->s[0]=='+' && (a==TY_STR || b==TY_STR)) return TY_STR;
             if ((nd->n==2 && (!strncmp(nd->s,"<<",2) || !strncmp(nd->s,">>",2))) ||
@@ -843,7 +843,7 @@ static int expr_has_effect(int idx) {
     if (nd->kind == N_CALL || nd->kind == N_INDEX) return 1;
     if (nd->kind == N_BIN &&
         ((nd->n == 1 && strchr("=/%", nd->s[0])) ||
-         (nd->n == 2 && ((nd->s[1] == '=' && strchr("+-*/", nd->s[0])) ||
+         (nd->n == 2 && ((nd->s[1] == '=' && strchr("+-*/%", nd->s[0])) ||
                          !strncmp(nd->s, "<<", 2) ||
                          !strncmp(nd->s, ">>", 2)))))
         return 1;
@@ -926,7 +926,7 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
        right into temporaries when the order is observable */
     if (!lt && args_need_seq(a) &&
         !((nd->n==1 && nd->s[0]=='=') ||
-          (nd->n==2 && nd->s[1]=='=' && strchr("+-*/", nd->s[0])) ||
+          (nd->n==2 && nd->s[1]=='=' && strchr("+-*/%", nd->s[0])) ||
           (nd->n==2 && (!strncmp(nd->s,"&&",2) ||
                        !strncmp(nd->s,"||",2))))) {
         gen_arg_temps(a);
@@ -967,7 +967,7 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
                    "(const char*)(uintptr_t)_v; })");
         else
             printf("); ache_arr_set(_a, _i, _v); _v; })");
-    } else if (nd->n==2 && nd->s[1]=='=' && strchr("+-*/", nd->s[0]) &&
+    } else if (nd->n==2 && nd->s[1]=='=' && strchr("+-*/%", nd->s[0]) &&
                nodes[a].kind==N_INDEX) {
         /* the array, index, and current element evaluate exactly
            once, in order, before the right side: reading the
@@ -988,9 +988,10 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
                    nd->s[0]);
             gen_operand(b, rt);
             printf(")); ache_arr_set(_a, _i, _v); _v; })");
-        } else if (infer(a)==TY_INT && nd->s[0]=='/') {
+        } else if (infer(a)==TY_INT && (nd->s[0]=='/' || nd->s[0]=='%')) {
             printf("int64_t _o = ache_arr_get(_a, _i); "
-                   "int64_t _v = ache_div(_o, ");
+                   "int64_t _v = ache_%s(_o, ",
+                   nd->s[0]=='/' ? "div" : "mod");
             gen_operand(b, rt);
             printf("); ache_arr_set(_a, _i, _v); _v; })");
         } else {
@@ -1005,9 +1006,10 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
         printf("; _v = (int64_t)((uint64_t)(_v) %c (uint64_t)(", nd->s[0]);
         gen_operand(b, rt); printf(")); "); gen_operand(a, lt); printf(" = _v; _v; })");
     } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_INT &&
-               nd->s[0]=='/') {
+               (nd->s[0]=='/' || nd->s[0]=='%')) {
         printf("({ int64_t _v = "); gen_operand(a, lt);
-        printf("; _v = ache_div(_v, "); gen_operand(b, rt);
+        printf("; _v = ache_%s(_v, ", nd->s[0]=='/' ? "div" : "mod");
+        gen_operand(b, rt);
         printf("); "); gen_operand(a, lt); printf(" = _v; _v; })");
     } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_FLOAT &&
                strchr("+-*/", nd->s[0])) {
@@ -1619,7 +1621,7 @@ static const char *expr_type_name(int idx, size_t *out_n) {
     }
     if (nd->kind == N_BIN &&
         ((nd->n == 1 && nd->s[0] == '=') ||
-         (nd->n == 2 && nd->s[1] == '=' && strchr("+-*/", nd->s[0]))))
+         (nd->n == 2 && nd->s[1] == '=' && strchr("+-*/%", nd->s[0]))))
         return expr_type_name(nd->child, out_n);
     if (nd->kind == N_MATCH) {
         int arm = nodes[nd->child].next;
@@ -2006,7 +2008,7 @@ static void check_expr(int idx) {
         case N_BIN: {
             int a = nd->child, b = nodes[a].next;
             int is_assign = (nd->n==1 && nd->s[0]=='=') ||
-                (nd->n==2 && nd->s[1]=='=' && strchr("+-*/", nd->s[0]));
+                (nd->n==2 && nd->s[1]=='=' && strchr("+-*/%", nd->s[0]));
             if (is_assign) {
                 if (nodes[a].kind == N_IDENT) {
                     int m = lookup_mutable(nodes[a].s, nodes[a].n);
@@ -2033,6 +2035,9 @@ static void check_expr(int idx) {
                     check_die("compound assignment needs a number or string with", nd->s, nd->n);
                 if (nd->n==2 && nd->s[0] != '+' && ta == TY_STR)
                     check_die("only += works on strings, not", nd->s, nd->n);
+                if (nd->n==2 && nd->s[0] == '%' && ta != TY_UNKNOWN &&
+                    ta != TY_INT)
+                    check_die("operator needs int operands:", nd->s, nd->n);
                 if (ta == TY_STRUCT || ta == TY_ENUM) {
                     size_t wn; const char *want = expr_type_name(a, &wn);
                     check_same_type_name(b, want, wn, "assignment type mismatch with");

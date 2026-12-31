@@ -204,7 +204,7 @@ fn lex_all(src: string) {
                 two = slice(src, i, i + 2)
             }
             let ops2 = ["==", "!=", "<=", ">=", "&&", "||", "->", "=>",
-                        "?.", "..", "+=", "-=", "*=", "/=", "<<", ">>"]
+                        "?.", "..", "+=", "-=", "*=", "/=", "%=", "<<", ">>"]
             let mut matched = false
             for op in ops2 {
                 if op == two {
@@ -528,7 +528,8 @@ fn parse_level(level: int) -> int {
 
 fn parse_expr() -> int {
     let e = parse_level(10)
-    if is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") {
+    if is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") ||
+       is_op("%=") {
         parse_depth += 1
         if parse_depth > 256 {
             eprint("error: nesting too deep")
@@ -1073,7 +1074,7 @@ fn infer(idx: int) -> int {
         // an assignment expression has the type of its target;
         // the checker already requires both sides to agree
         if op == "=" || op == "+=" || op == "-=" || op == "*=" ||
-           op == "/=" {
+           op == "/=" || op == "%=" {
             return a
         }
         if op == "+" && (a == 3 || b == 3) {
@@ -1576,7 +1577,8 @@ fn check_block(idx: int) {
 }
 
 fn is_assign_op(op: string) -> bool {
-    return op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/="
+    return op == "=" || op == "+=" || op == "-=" || op == "*=" ||
+           op == "/=" || op == "%="
 }
 
 fn builtin_arity(name: string) -> int {
@@ -2439,6 +2441,9 @@ fn check_expr_inner(idx: int) {
             }
             if len(op) == 2 && op != "+=" && ta == 3 {
                 check_die("only += works on strings, not", op)
+            }
+            if op == "%=" && ta != 5 && ta != 0 {
+                check_die("operator needs int operands:", op)
             }
             if ta == 7 || ta == 10 {
                 check_same_type_name(b, expr_type_name(a),
