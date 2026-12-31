@@ -1262,6 +1262,18 @@ reject "file_size type" 'fn main() { print(file_size(1)) }'
 check_diff /tmp/ache-reject.ache
 reject "file_size redefinition" 'fn file_size(p: string) -> int { return 1 } fn main() { print(1) }'
 check_diff /tmp/ache-reject.ache
+# A local binding may not shadow a builtin name (let, parameter, for
+# variable, match bind): a call to that name always dispatches to the
+# builtin, so the binding would silently not be what is called. The
+# same rule globals and functions already had.
+reject "let shadows builtin" 'fn main() { let mkdir = 1 print(mkdir) }'
+check_diff /tmp/ache-reject.ache
+reject "param shadows builtin" 'fn f(len: int) -> int { return len } fn main() { print(f(3)) }'
+check_diff /tmp/ache-reject.ache
+reject "for shadows builtin" 'fn main() { for print in 0..2 { print(print) } }'
+check_diff /tmp/ache-reject.ache
+reject "match bind shadows builtin" 'enum E { A(int), B } fn main() { let e = E.A(1) print(match e { E.A(str) => str, E.B => 0 }) }'
+check_diff /tmp/ache-reject.ache
 # mkdir/remove_file: single level, false (never a trap) when the
 # directory exists, the parent is missing, the path is missing, or
 # remove_file is aimed at a directory; a symlink is unlinked itself,

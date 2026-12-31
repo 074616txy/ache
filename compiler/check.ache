@@ -1422,6 +1422,9 @@ fn check_stmt(idx: int) {
     check_node = idx
     let kind = nkind[idx]
     if kind == "let" {
+        if is_reserved(ntext[idx]) {
+            check_die("reserved builtin name", ntext[idx])
+        }
         check_expr(nchild[idx])
         if infer(nchild[idx]) == 4 {
             check_die("cannot bind a void value to", ntext[idx])
@@ -1477,6 +1480,9 @@ fn check_stmt(idx: int) {
                (infer(hi) != 0 && infer(hi) != 5) {
                 check_die("range bounds must be int in", "for")
             }
+        }
+        if is_reserved(ntext[idx]) {
+            check_die("reserved builtin name", ntext[idx])
         }
         let saved = nsyms
         let mut ty = 0
@@ -2136,6 +2142,9 @@ fn check_expr_inner(idx: int) {
                                   ntext[pf])
                     }
                     if ntext[bind] != "_" {
+                        if is_reserved(ntext[bind]) {
+                            check_die("reserved builtin name", ntext[bind])
+                        }
                         sym_add(ntext[bind], pt, "", 0)
                     }
                 }
@@ -2725,6 +2734,9 @@ fn check_program(prog: int) {
                                   ntext[c])
                     }
                 } else if nkind[p] == "param" && ntext[p] != "->" {
+                    if is_reserved(ntext[p]) {
+                        check_die("reserved builtin name", ntext[p])
+                    }
                     let mut pt = 5
                     let mut tname = ""
                     if nchild[p] >= 0 {

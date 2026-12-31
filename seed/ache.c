@@ -1405,6 +1405,8 @@ static void check_stmt(int idx) {
     Node *nd = &nodes[idx];
     switch (nd->kind) {
         case N_LET:
+            if (is_builtin_name(nd->s, nd->n))
+                check_die("reserved builtin name", nd->s, nd->n);
             check_expr(nd->child);
             if (infer(nd->child) == TY_VOID)
                 check_die("cannot bind a void value to", nd->s, nd->n);
@@ -1448,6 +1450,8 @@ static void check_stmt(int idx) {
                       (infer(hi) != TY_INT && infer(hi) != TY_UNKNOWN))
                       check_die("range bounds must be int in", "for", 3);
               } }
+            if (is_builtin_name(nd->s, nd->n))
+                check_die("reserved builtin name", nd->s, nd->n);
             int saved = nsyms;
             sym_add(&syms, &nsyms, &syms_cap, nd->s, nd->n,
                     infer(child_at(idx,0)) == TY_ARR_STR ? TY_STR : TY_INT);
@@ -1778,8 +1782,11 @@ static void check_expr(int idx) {
                         if (bind < 0 || nodes[bind].next >= 0 ||
                             nodes[bind].kind != N_IDENT)
                             check_die("variant pattern binds exactly one name:", nodes[pf].s, nodes[pf].n);
-                        if (!(nodes[bind].n==1 && nodes[bind].s[0]=='_'))
+                        if (!(nodes[bind].n==1 && nodes[bind].s[0]=='_')) {
+                            if (is_builtin_name(nodes[bind].s, nodes[bind].n))
+                                check_die("reserved builtin name", nodes[bind].s, nodes[bind].n);
                             sym_add(&syms, &nsyms, &syms_cap, nodes[bind].s, nodes[bind].n, pt);
+                        }
                     }
                 } else {
                     if (nodes[pat].kind == N_IDENT)
@@ -2555,6 +2562,8 @@ static void check_program(int prog) {
                     check_die("function may finish without returning a value:", nodes[c].s, nodes[c].n);
             }
             else if (nodes[p].kind==N_PARAM && !(nodes[p].n==2 && !strncmp(nodes[p].s,"->",2))) {
+                if (is_builtin_name(nodes[p].s, nodes[p].n))
+                    check_die("reserved builtin name", nodes[p].s, nodes[p].n);
                 sym_add(&syms, &nsyms, &syms_cap, nodes[p].s, nodes[p].n,
                         nodes[p].child >= 0 ? type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n) : TY_UNKNOWN);
                 if (nodes[p].child >= 0) {

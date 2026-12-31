@@ -1425,6 +1425,9 @@ fn check_stmt(idx: int) {
     check_node = idx
     let kind = nkind[idx]
     if kind == "let" {
+        if is_reserved(ntext[idx]) {
+            check_die("reserved builtin name", ntext[idx])
+        }
         check_expr(nchild[idx])
         if infer(nchild[idx]) == 4 {
             check_die("cannot bind a void value to", ntext[idx])
@@ -1480,6 +1483,9 @@ fn check_stmt(idx: int) {
                (infer(hi) != 0 && infer(hi) != 5) {
                 check_die("range bounds must be int in", "for")
             }
+        }
+        if is_reserved(ntext[idx]) {
+            check_die("reserved builtin name", ntext[idx])
         }
         let saved = nsyms
         let mut ty = 0
@@ -2139,6 +2145,9 @@ fn check_expr_inner(idx: int) {
                                   ntext[pf])
                     }
                     if ntext[bind] != "_" {
+                        if is_reserved(ntext[bind]) {
+                            check_die("reserved builtin name", ntext[bind])
+                        }
                         sym_add(ntext[bind], pt, "", 0)
                     }
                 }
@@ -2728,6 +2737,9 @@ fn check_program(prog: int) {
                                   ntext[c])
                     }
                 } else if nkind[p] == "param" && ntext[p] != "->" {
+                    if is_reserved(ntext[p]) {
+                        check_die("reserved builtin name", ntext[p])
+                    }
                     let mut pt = 5
                     let mut tname = ""
                     if nchild[p] >= 0 {
@@ -3472,11 +3484,11 @@ fn is_passthrough_builtin(name: string) -> bool {
 fn gen_call(idx: int) {
     let f = nchild[idx]
     if nkind[f] == "ident" && ntext[f] == "print" {
-        let arg = nnext[f]
-        if arg < 0 || nnext[arg] >= 0 {
+        let argi = nnext[f]
+        if argi < 0 || nnext[argi] >= 0 {
             cg_die("print takes exactly one argument", idx)
         }
-        let ty = infer(arg)
+        let ty = infer(argi)
         let mut fmt = "%lld"
         if ty == 3 {
             fmt = "%s"
@@ -3489,7 +3501,7 @@ fn gen_call(idx: int) {
         if ty == 0 || ty == 5 {
             w("(long long)(")
         }
-        gen_expr(arg)
+        gen_expr(argi)
         if ty == 0 || ty == 5 {
             w(")")
         }
@@ -3497,14 +3509,14 @@ fn gen_call(idx: int) {
         return
     }
     if nkind[f] == "ident" && ntext[f] == "len" {
-        let arg = nnext[f]
-        if infer(arg) == 3 {
+        let argi = nnext[f]
+        if infer(argi) == 3 {
             w("((int64_t)strlen(")
-            gen_expr(arg)
+            gen_expr(argi)
             w("))")
         } else {
             w("ache_arr_len(")
-            gen_expr(arg)
+            gen_expr(argi)
             w(")")
         }
         return
@@ -3552,8 +3564,8 @@ fn gen_call(idx: int) {
         return
     }
     if nkind[f] == "ident" && ntext[f] == "eprint" {
-        let arg = nnext[f]
-        let ty = infer(arg)
+        let argi = nnext[f]
+        let ty = infer(argi)
         let mut fmt = "%lld"
         if ty == 3 {
             fmt = "%s"
@@ -3564,7 +3576,7 @@ fn gen_call(idx: int) {
         if ty != 3 && ty != 1 {
             w("(long long)(")
         }
-        gen_expr(arg)
+        gen_expr(argi)
         if ty != 3 && ty != 1 {
             w(")")
         }
