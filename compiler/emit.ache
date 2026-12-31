@@ -2081,7 +2081,35 @@ fn check_expr_inner(idx: int) {
         }
         return
     }
-    if kind == "float" || kind == "string" || kind == "bool" {
+    if kind == "float" {
+        // Overflow to inf or underflow of a nonzero literal to
+        // zero is out of range, like an oversized int: emitting
+        // it would trip gcc -Woverflow under -Werror or silently
+        // change the value. parse_float is correctly rounded, so
+        // a literal that rounds to the largest finite float or
+        // to a subnormal is still accepted. v - v is NaN only
+        // for inf/NaN and 0 for every finite v.
+        let text = ntext[idx]
+        let mut parts = [""]
+        let mut nonzero = false
+        let mut i = 0
+        while i < len(text) {
+            let c = byte_at(text, i)
+            if c >= 49 && c <= 57 {
+                nonzero = true
+            }
+            if c != 95 {
+                push(parts, chr(c))
+            }
+            i += 1
+        }
+        let v = parse_float(join(parts, ""))
+        if v - v != 0.0 || (v == 0.0 && nonzero) {
+            check_die("float literal out of range:", text)
+        }
+        return
+    }
+    if kind == "string" || kind == "bool" {
         return
     }
     if kind == "nil" {

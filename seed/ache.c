@@ -1739,7 +1739,28 @@ static void check_expr(int idx) {
             }
             break;
         }
-        case N_FLOAT: case N_STRING: case N_BOOL: break;
+        case N_FLOAT: {
+            /* Overflow to inf or underflow of a nonzero literal
+               to zero is out of range, like an oversized int:
+               emitting it would trip gcc -Woverflow under -Werror
+               or silently change the value. strtod is correctly
+               rounded, so a literal that rounds to DBL_MAX or to
+               a subnormal is still accepted. v - v is NaN only
+               for inf/NaN and 0 for every finite v. */
+            char *buf = aalloc(nd->n + 1);
+            size_t m = 0;
+            int nonzero = 0;
+            for (size_t i = 0; i < nd->n; i++) {
+                if (nd->s[i] >= '1' && nd->s[i] <= '9') nonzero = 1;
+                if (nd->s[i] != '_') buf[m++] = nd->s[i];
+            }
+            buf[m] = 0;
+            double v = strtod(buf, NULL);
+            if (v - v != 0 || (v == 0 && nonzero))
+                check_die("float literal out of range:", nd->s, nd->n);
+            break;
+        }
+        case N_STRING: case N_BOOL: break;
         case N_NIL:
             /* No nullable types yet: nil must not slip through as
                TY_UNKNOWN, which every check exempts. */

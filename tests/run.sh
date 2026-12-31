@@ -1758,6 +1758,26 @@ emit_diff /tmp/ache-badhex.ache
 reject "hex underscore only" 'fn main() { print(0x_) }'
 check_diff /tmp/ache-reject.ache
 reject "hex out of range" 'fn main() { print(0x8000000000000000) }'
+# float literals out of double range are rejected like oversized
+# ints: overflow to inf and underflow of a nonzero literal to zero
+# would otherwise trip gcc -Woverflow under -Werror or silently
+# change the value; rounding to the largest finite double or to a
+# subnormal stays legal
+{ printf 'fn main() { print('; head -c 400 /dev/zero | tr '\0' 9; printf '.0) }\n'; } > /tmp/ache-floatbig.ache
+if ./seed/ache check /tmp/ache-floatbig.ache 2>/dev/null; then echo "FAIL float overflow accepted"; exit 1; fi
+check_diff /tmp/ache-floatbig.ache
+emit_diff /tmp/ache-floatbig.ache
+{ printf 'fn main() { print(0.'; head -c 400 /dev/zero | tr '\0' 0; printf '1) }\n'; } > /tmp/ache-floattiny.ache
+if ./seed/ache check /tmp/ache-floattiny.ache 2>/dev/null; then echo "FAIL float underflow accepted"; exit 1; fi
+check_diff /tmp/ache-floattiny.ache
+emit_diff /tmp/ache-floattiny.ache
+{ printf 'fn main() { print(17976931348623157'; head -c 292 /dev/zero | tr '\0' 0; printf '.0) print(0.'; head -c 323 /dev/zero | tr '\0' 0; printf '5) }\n'; } > /tmp/ache-floatbound.ache
+./seed/ache emit-c /tmp/ache-floatbound.ache > /tmp/ache-floatbound.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-floatbound /tmp/ache-floatbound.c
+[ "$(/tmp/ache-floatbound)" = "1.79769e+308
+4.94066e-324" ] || { echo "FAIL float boundary literals"; exit 1; }
+check_diff /tmp/ache-floatbound.ache
+emit_diff /tmp/ache-floatbound.ache
 check_diff /tmp/ache-reject.ache
 reject "hex duplicate arm" 'fn main() { let x = 16 print(match x { 0x10 => 1, 16 => 2, _ => 3 }) }'
 check_diff /tmp/ache-reject.ache
