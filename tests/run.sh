@@ -1806,7 +1806,8 @@ emit_diff /tmp/ache-nodupstr.ache
 # qword load of a rodata constant, constant shifts, and
 # imul by immediate, and indirect call/jmp through a
 # register, indexed lea, and a writable global slot in its
-# own RW page, stored and loaded rip-relative);
+# own RW page, stored and loaded rip-relative, and byte
+# stores through r12/r13/rsp pointers);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -1853,6 +1854,9 @@ if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
 77
 30
 1111
-4242" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+4242
+68
+69
+70" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
 fi
 echo "ALL TESTS PASS"

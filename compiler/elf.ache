@@ -53,6 +53,14 @@ let rsp = 4
 let rbp = 5
 let rsi = 6
 let rdi = 7
+let r8 = 8
+let r9 = 9
+let r10 = 10
+let r11 = 11
+let r12 = 12
+let r13 = 13
+let r14 = 14
+let r15 = 15
 
 // ---- byte array helpers (file image) ----
 
@@ -395,26 +403,17 @@ fn emit_add_imm8(reg: int, imm: int) {
     emit_u8(imm)
 }
 
-// mov byte [ptr], imm8; ptr must not be rsp/rbp (mod 0 would
-// mean a SIB byte or rip-relative instead of [ptr])
+// mov byte [ptr], imm8. This delegates to the disp32 form
+// below: a mod-0 encoding would silently mis-encode ptr = rsp
+// or r12 (SIB byte follows) and ptr = rbp or r13 (rip-relative
+// instead of [ptr]), so the short form is not worth its trap.
 fn emit_mov_byte_mem_imm(ptr: int, imm: int) {
-    if ptr >= 8 {
-        emit_rex(false, false, false, true)
-    }
-    emit_u8(0xC6)
-    emit_modrm(0, 0, ptr)
-    emit_u8(imm)
+    emit_mov_byte_store_mem_imm(ptr, 0, imm)
 }
 
-// mov byte [ptr], src-low-byte; same ptr restriction as above.
-// A REX prefix is required when src is rsp..rdi (spl..dil) or
-// either register is extended.
+// mov byte [ptr], src-low-byte; same delegation as above.
 fn emit_mov_byte_mem_reg(ptr: int, src: int) {
-    if src >= 4 || ptr >= 8 {
-        emit_rex(false, src >= 8, false, ptr >= 8)
-    }
-    emit_u8(0x88)
-    emit_modrm(0, src, ptr)
+    emit_mov_byte_store_mem_reg(ptr, 0, src)
 }
 
 
@@ -876,6 +875,26 @@ fn build_code() {
     emit_mov_store_rip(rax, global_slot)
     emit_mov_load_rip(rdi, global_slot)
     emit_call(print_fn)
+    // byte stores through extended and stack pointers: 'D' via
+    // r12 (immediate), 'E' via r13 (register), 'F' via rsp.
+    // r12/r13 are callee-saved, so push/pop around the demo;
+    // the buffer is the rbp-16 slot rbx still points at.
+    emit_push(r12)
+    emit_push(r13)
+    emit_mov_rr(r12, rbx)
+    emit_mov_byte_mem_imm(r12, 68)
+    emit_movzx_byte_mem(rdi, r12, 0)
+    emit_call(print_fn)
+    emit_lea_mem(r13, rbx, 1)
+    emit_mov_imm32(rax, 69)
+    emit_mov_byte_mem_reg(r13, rax)
+    emit_movzx_byte_mem(rdi, r13, 0)
+    emit_call(print_fn)
+    emit_mov_byte_mem_imm(rsp, 70)
+    emit_movzx_byte_mem(rdi, rsp, 0)
+    emit_call(print_fn)
+    emit_pop(r13)
+    emit_pop(r12)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
