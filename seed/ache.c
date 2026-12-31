@@ -681,6 +681,8 @@ static int infer(int idx) {
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"env_get",7)) return TY_STR;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"env_has",7)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"append_file",11)) return TY_BOOL;
+                if (nodes[f].n==11 && !strncmp(nodes[f].s,"write_bytes",11)) return TY_BOOL;
+                if (nodes[f].n==15 && !strncmp(nodes[f].s,"make_executable",15)) return TY_BOOL;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"eprint",6)) return TY_VOID;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"exit",4)) return TY_VOID;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_len",7)) return TY_INT;
@@ -1014,6 +1016,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"env_get",7)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"env_has",7)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"append_file",11)) ||
+                        (nodes[f].n==11 && !strncmp(nodes[f].s,"write_bytes",11)) ||
+                        (nodes[f].n==15 && !strncmp(nodes[f].s,"make_executable",15)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"sort",4)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"read_line",9)) ||
                         (nodes[f].n==10 && !strncmp(nodes[f].s,"read_stdin",10)))) {
@@ -1874,6 +1878,8 @@ static void check_expr(int idx) {
                     {"trim",1,{TY_STR,0,0}}, {"fields",1,{TY_STR,0,0}},
                     {"env_get",1,{TY_STR,0,0}}, {"env_has",1,{TY_STR,0,0}},
                     {"append_file",2,{TY_STR,TY_STR,0}},
+                    {"write_bytes",2,{TY_STR,TY_ARR,0}},
+                    {"make_executable",1,{TY_STR,0,0}},
                     {"read_line",0,{0,0,0}}, {"read_stdin",0,{0,0,0}},
                     {0,0,{0,0,0}}
                 };
@@ -2009,7 +2015,8 @@ static int is_builtin_name(const char *s, size_t n) {
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
         "starts_with","contains","trim","map_keys","parse_float","str_float","fields",
-        "env_get","env_has","append_file","sort","read_line","read_stdin",0
+        "env_get","env_has","append_file","sort","read_line","read_stdin",
+        "write_bytes","make_executable",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -2350,7 +2357,7 @@ static void gen_program(int prog) {
     register_structs(prog);
     check_program(prog); /* also registers fn return types for infer() */
     printf("#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdarg.h>\n"
-           "#include <string.h>\n#include <stdlib.h>\n"
+           "#include <string.h>\n#include <stdlib.h>\n#include <sys/stat.h>\n"
            "static int ache_argc; static char **ache_argv;\n"
            "static __attribute__((unused)) int64_t ache_arg_count(void) { return ache_argc; }\n"
            "static __attribute__((unused)) const char* ache_arg(int64_t i) {\n"
@@ -2624,6 +2631,30 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) void ache_sort(AcheArray* a) {\n"
            "  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_int64);\n"
+           "}\n"
+           /* write_bytes is how a program emits binary output (an ELF
+              image, say): strings cannot hold NUL, an int array can.
+              A byte outside 0..255 is a program bug and traps before
+              the file is touched; an IO failure is false, like
+              write_file. make_executable adds the execute bits,
+              keeping the rest of the mode. */
+           "static __attribute__((unused)) bool ache_write_bytes(const char* path, AcheArray* bytes) {\n"
+           "  for (int64_t i = 0; i < bytes->len; i++)\n"
+           "    if (bytes->data[i] < 0 || bytes->data[i] > 255) { fprintf(stderr, \"write_bytes: byte out of range\\n\"); exit(1); }\n"
+           "  FILE* f = fopen(path, \"wb\");\n"
+           "  if (!f) return false;\n"
+           "  unsigned char buf[8192]; size_t n = 0; int ok = 1;\n"
+           "  for (int64_t i = 0; i < bytes->len; i++) {\n"
+           "    buf[n++] = (unsigned char)bytes->data[i];\n"
+           "    if (n == sizeof(buf)) { if (fwrite(buf, 1, n, f) != n) { ok = 0; break; } n = 0; }\n"
+           "  }\n"
+           "  if (ok && n && fwrite(buf, 1, n, f) != n) ok = 0;\n"
+           "  return fclose(f) == 0 && ok;\n"
+           "}\n"
+           "static __attribute__((unused)) bool ache_make_executable(const char* path) {\n"
+           "  struct stat st;\n"
+           "  if (stat(path, &st) != 0) return false;\n"
+           "  return chmod(path, st.st_mode | 0111) == 0;\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_read_line(void) {\n"
            "  size_t cap = 64, len = 0;\n"

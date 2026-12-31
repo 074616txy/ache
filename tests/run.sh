@@ -870,6 +870,45 @@ reject "append_file arity" 'fn main() { print(append_file("/tmp/x")) }'
 check_diff /tmp/ache-reject.ache
 reject "append_file redefinition" 'fn append_file(p: string, d: string) -> bool { return true } fn main() { print(append_file("a", "b")) }'
 check_diff /tmp/ache-reject.ache
+# write_bytes: binary output strings cannot hold (NUL included);
+# IO failure is false like write_file, an empty array writes an
+# empty file. make_executable adds execute bits and reports a
+# missing file as false.
+printf 'fn main() { print(write_bytes("/tmp/ache-bytes.bin", [0, 1, 255, 65, 0, 10])) print(write_bytes("/tmp/ache-no-such-dir/x.bin", [1])) print(write_bytes("/tmp/ache-empty.bin", [])) print(write_file("/tmp/ache-script.sh", "#!/bin/sh\\necho from-script\\n")) print(make_executable("/tmp/ache-script.sh")) print(make_executable("/tmp/ache-no-such-file")) }\n' > /tmp/ache-bytes.ache
+./seed/ache emit-c /tmp/ache-bytes.ache > /tmp/ache-bytes.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-bytes /tmp/ache-bytes.c
+[ "$(/tmp/ache-bytes)" = "1
+0
+1
+1
+1
+0" ] || { echo "FAIL write_bytes/make_executable builtin"; exit 1; }
+[ "$(od -An -tu1 /tmp/ache-bytes.bin | tr -s ' ')" = " 0 1 255 65 0 10" ] || { echo "FAIL write_bytes content"; exit 1; }
+[ ! -s /tmp/ache-empty.bin ] || { echo "FAIL write_bytes empty"; exit 1; }
+[ "$(/tmp/ache-script.sh)" = "from-script" ] || { echo "FAIL make_executable did not chmod +x"; exit 1; }
+check_diff /tmp/ache-bytes.ache
+emit_diff /tmp/ache-bytes.ache
+# a byte outside 0..255 is a program bug: it traps before the file
+# is touched, so the previous content survives
+printf 'fn main() { print(write_file("/tmp/ache-bytes-keep.bin", "keep")) print(write_bytes("/tmp/ache-bytes-keep.bin", [65, 256])) }\n' > /tmp/ache-bytes-bad.ache
+./seed/ache emit-c /tmp/ache-bytes-bad.ache > /tmp/ache-bytes-bad.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-bytes-bad /tmp/ache-bytes-bad.c
+rc=0; /tmp/ache-bytes-bad > /dev/null 2>&1 || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL write_bytes bad byte rc=$rc"; exit 1; }
+[ "$(cat /tmp/ache-bytes-keep.bin)" = "keep" ] || { echo "FAIL write_bytes bad byte truncated file"; exit 1; }
+emit_diff /tmp/ache-bytes-bad.ache
+reject "write_bytes string arg" 'fn main() { print(write_bytes("/tmp/x", "abc")) }'
+check_diff /tmp/ache-reject.ache
+reject "write_bytes arity" 'fn main() { print(write_bytes("/tmp/x")) }'
+check_diff /tmp/ache-reject.ache
+reject "write_bytes redefinition" 'fn write_bytes(p: string, b: int) -> bool { return true } fn main() { print(write_bytes("a", [1])) }'
+check_diff /tmp/ache-reject.ache
+reject "make_executable int arg" 'fn main() { print(make_executable(1)) }'
+check_diff /tmp/ache-reject.ache
+reject "make_executable arity" 'fn main() { print(make_executable("a", "b")) }'
+check_diff /tmp/ache-reject.ache
+reject "make_executable redefinition" 'fn make_executable(p: string) -> bool { return true } fn main() { print(make_executable("a")) }'
+check_diff /tmp/ache-reject.ache
 # sort: int array in place, ascending; duplicates, negatives and
 # near-int64 extremes (comparator must not subtract); empty and
 # single-element arrays are no-ops; aliases see the sorted order
