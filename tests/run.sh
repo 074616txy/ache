@@ -1628,6 +1628,45 @@ reject "pop arity" 'fn main() { let mut xs = [1] print(pop(xs, xs)) }'
 check_diff /tmp/ache-reject.ache
 reject "pop redefinition" 'fn pop(xs: int) -> int { return xs } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# remove_at removes and returns element i of either array kind,
+# shifting the tail left; the element type follows the array and
+# an out-of-bounds index traps like a plain index. Mutable only.
+printf 'fn main() { let mut xs = [10, 20, 30, 40] print(remove_at(xs, 1)) print(len(xs)) print(xs[0] + xs[1] + xs[2]) print(remove_at(xs, 0)) print(remove_at(xs, len(xs) - 1)) print(len(xs)) let mut ws = ["a", "b", "c"] print(remove_at(ws, 2)) print(join(ws, "|")) let mut ys = [1, 2, 3] print(remove_at(ys, pop(ys) - 3)) print(len(ys)) }\n' > /tmp/ache-remove-at.ache
+./seed/ache emit-c /tmp/ache-remove-at.ache > /tmp/ache-remove-at.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-remove-at /tmp/ache-remove-at.c
+[ "$(/tmp/ache-remove-at)" = "20
+3
+80
+10
+40
+1
+c
+a|b
+1
+1" ] || { echo "FAIL remove_at"; /tmp/ache-remove-at; exit 1; }
+check_diff /tmp/ache-remove-at.ache
+emit_diff /tmp/ache-remove-at.ache
+printf 'fn main() { let mut xs = [1, 2] print(remove_at(xs, 2)) }\n' > /tmp/ache-remove-at-oob.ache
+./seed/ache emit-c /tmp/ache-remove-at-oob.ache > /tmp/ache-remove-at-oob.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-remove-at-oob /tmp/ache-remove-at-oob.c
+if /tmp/ache-remove-at-oob > /dev/null 2> /tmp/ache-remove-at-oob.err; then echo "FAIL remove_at oob ran"; exit 1; fi
+grep -q "index out of bounds: 2 (len 2)" /tmp/ache-remove-at-oob.err || { echo "FAIL remove_at oob message"; exit 1; }
+emit_diff /tmp/ache-remove-at-oob.ache
+printf 'fn main() { let mut xs = [1, 2] print(remove_at(xs, 0 - 1)) }\n' > /tmp/ache-remove-at-neg.ache
+./seed/ache emit-c /tmp/ache-remove-at-neg.ache > /tmp/ache-remove-at-neg.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-remove-at-neg /tmp/ache-remove-at-neg.c
+if /tmp/ache-remove-at-neg > /dev/null 2>&1; then echo "FAIL remove_at negative ran"; exit 1; fi
+emit_diff /tmp/ache-remove-at-neg.ache
+reject "remove_at immutable" 'fn main() { let xs = [1, 2] print(remove_at(xs, 0)) }'
+check_diff /tmp/ache-reject.ache
+reject "remove_at string" 'fn main() { let mut s = "ab" print(remove_at(s, 0)) }'
+check_diff /tmp/ache-reject.ache
+reject "remove_at index type" 'fn main() { let mut xs = [1] print(remove_at(xs, "0")) }'
+check_diff /tmp/ache-reject.ache
+reject "remove_at arity" 'fn main() { let mut xs = [1] print(remove_at(xs)) }'
+check_diff /tmp/ache-reject.ache
+reject "remove_at redefinition" 'fn remove_at(xs: int, i: int) -> int { return i } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # top-level symbol lookup is hash-indexed, not a scan per reference:
 # 4000 functions called in reverse definition order (the worst case
 # for a linear scan) check and emit well inside the timeout, and a

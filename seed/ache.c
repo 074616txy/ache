@@ -789,6 +789,8 @@ static int infer(int idx) {
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) return TY_STR;
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"pop",3) && nodes[f].next >= 0)
                     return infer(nodes[f].next) == TY_ARR_STR ? TY_STR : TY_INT;
+                if (nodes[f].n==9 && !strncmp(nodes[f].s,"remove_at",9) && nodes[f].next >= 0)
+                    return infer(nodes[f].next) == TY_ARR_STR ? TY_STR : TY_INT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"push",4)) return TY_VOID;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"sort",4)) return TY_VOID;
                 if (nodes[f].n==12 && !strncmp(nodes[f].s,"sort_strings",12)) return TY_VOID;
@@ -1105,6 +1107,15 @@ static void gen_expr(int idx) {
                 if (infer(a) == TY_ARR_STR) printf("((const char*)(uintptr_t)");
                 printf("ache_arr_pop("); gen_expr(a); printf(")");
                 if (infer(a) == TY_ARR_STR) printf(")");
+            } else if (nodes[f].kind == N_IDENT && nodes[f].n==9 && !strncmp(nodes[f].s,"remove_at",9)) {
+                int a = nodes[f].next;
+                int seq = gen_arg_temps(a);
+                if (infer(a) == TY_ARR_STR) printf("((const char*)(uintptr_t)");
+                printf("ache_arr_remove_at(");
+                gen_arg_refs(a, seq);
+                printf(")");
+                if (infer(a) == TY_ARR_STR) printf(")");
+                if (seq) printf("; })");
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==3 &&
                        (!strncmp(nodes[f].s,"abs",3) || !strncmp(nodes[f].s,"min",3) ||
                         !strncmp(nodes[f].s,"max",3))) {
@@ -2184,6 +2195,17 @@ static void check_expr(int idx) {
                 int t = infer(a0);
                 if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
                     check_die("pop needs an array:", name, n);
+            } else if (n==9 && !strncmp(name,"remove_at",9)) {
+                if (nargs != 2) check_die("wrong argument count for", name, n);
+                int a0 = nodes[f].next;
+                check_mutable_place(a0, "cannot remove_at from immutable",
+                                    "invalid remove_at target:", name, n);
+                int t = infer(a0);
+                if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
+                    check_die("remove_at needs an array:", name, n);
+                int it = infer(nodes[a0].next);
+                if (it!=TY_INT && it!=TY_UNKNOWN)
+                    check_die("remove_at index needs int:", name, n);
             } else if (n==3 && !strncmp(name,"abs",3)) {
                 if (nargs != 1) check_die("wrong argument count for", name, n);
                 int t = infer(nodes[f].next);
@@ -2440,7 +2462,7 @@ static void register_structs(int prog) {
 }
 static int is_builtin_name(const char *s, size_t n) {
     static const char *names[] = {
-        "print","len","push","pop","read_file","write_file","arg","arg_count",
+        "print","len","push","pop","remove_at","read_file","write_file","arg","arg_count",
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
         "starts_with","contains","index_of","last_index_of","index_of_from","count","is_digit","is_alpha","is_space","is_nan","is_inf","is_finite","floor","ceil","sqrt","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
@@ -3432,6 +3454,14 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) int64_t ache_arr_pop(AcheArray* a) {\n"
            "  if (a->len == 0) { fprintf(stderr, \"pop from empty array\\n\"); exit(1); }\n"
            "  return a->data[--a->len];\n"
+           "}\n"
+           "/* remove_at removes and returns element i, shifting the\n"
+           "   tail left; out of bounds traps like an index. */\n"
+           "static __attribute__((unused)) int64_t ache_arr_remove_at(AcheArray* a, int64_t i) {\n"
+           "  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
+           "  int64_t v = a->data[i];\n"
+           "  memmove(a->data + i, a->data + i + 1, sizeof(int64_t) * (size_t)(a->len - i - 1));\n"
+           "  a->len--; return v;\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_arr_len(AcheArray* a) { return a->len; }\n"
            "static __attribute__((unused)) void ache_arr_set(AcheArray* a, int64_t i, int64_t v) {\n"
