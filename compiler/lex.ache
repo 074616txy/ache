@@ -28,6 +28,30 @@ fn is_keyword(w: string) -> bool {
     return false
 }
 
+// Source text shown to the user (lex/parse output and
+// diagnostics quoting a token) may carry raw control bytes --
+// a string literal can hold ESC, BEL, CR and friends, which a
+// terminal would obey (OSC 52 clipboard writes included).
+// Escape C0 controls and DEL as \xNN at display time only,
+// exactly like the seed's print_escaped; bytes >= 0x80 pass
+// through so UTF-8 string contents stay readable.
+fn esc(s: string) -> string {
+    let hex = "0123456789abcdef"
+    let mut out = ""
+    let mut i = 0
+    while i < len(s) {
+        let c = byte_at(s, i)
+        if c < 32 || c == 127 {
+            out += "\\x" + slice(hex, c / 16, c / 16 + 1) +
+                   slice(hex, c % 16, c % 16 + 1)
+        } else {
+            out += chr(c)
+        }
+        i += 1
+    }
+    return out
+}
+
 fn emit(kind: string, line: int, col: int, text: string) {
     push(tkind, kind)
     push(ttext, text)
@@ -157,7 +181,7 @@ fn main() {
                         let e = byte_at(src, i + 1)
                         if e != 110 && e != 116 && e != 114 && e != 92 && e != 34 {
                             eprint("error " + str(line) + ":" + str(col) +
-                                   " invalid escape sequence '\\" + chr(e) + "'")
+                                   " invalid escape sequence '\\" + esc(chr(e)) + "'")
                             exit(1)
                         }
                         i += 2
@@ -203,7 +227,7 @@ fn main() {
                 col += 1
             } else {
                 eprint("error " + str(line) + ":" + str(scol) +
-                       " unexpected character '" + chr(c) + "'")
+                       " unexpected character '" + esc(chr(c)) + "'")
                 exit(1)
             }
         }
@@ -211,7 +235,7 @@ fn main() {
     emit("EOF", line, col, "")
     let mut k = 1
     while k < len(tkind) {
-        print(tkind[k] + " " + str(tline[k]) + ":" + str(tcol[k]) + " " + ttext[k])
+        print(tkind[k] + " " + str(tline[k]) + ":" + str(tcol[k]) + " " + esc(ttext[k]))
         k += 1
     }
 }

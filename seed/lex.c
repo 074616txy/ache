@@ -27,8 +27,20 @@ static int is_keyword(const char *s, size_t n) {
     return 0;
 }
 
+/* Token text may carry raw control bytes (a string literal
+   can hold ESC, BEL, CR); escape C0 controls and DEL as
+   \xNN so printing tokens cannot drive the terminal. */
+static void print_escaped(FILE *f, const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == 0x7f) fprintf(f, "\\x%02x", c);
+        else fputc(c, f);
+    }
+}
 static void emit(const char *kind, int l, int c, const char *s, size_t n) {
-    printf("%s %d:%d %.*s\n", kind, l, c, (int)n, s);
+    printf("%s %d:%d ", kind, l, c);
+    print_escaped(stdout, s, n);
+    printf("\n");
 }
 
 int main(int argc, char **argv) {
@@ -91,7 +103,9 @@ int main(int argc, char **argv) {
                 for (int i=0; ops2[i]; i++) if (!strcmp(two, ops2[i])) matched=1; }
             if (matched) { adv(); adv(); }
             else if (strchr("(){}[],:;.=<>+-*/%!?|&", c)) adv();
-            else { fprintf(stderr, "unexpected char '%c' at %d:%d\n", c, l, cc); return 1; }
+            else { fprintf(stderr, "unexpected char '");
+                   print_escaped(stderr, src + start, 1);
+                   fprintf(stderr, "' at %d:%d\n", l, cc); return 1; }
             emit("OP", l, cc, src+start, pos-start);
         }
     }

@@ -35,6 +35,21 @@ static void *xrealloc(void *p, size_t n) {
 #define calloc xcalloc
 #define realloc xrealloc
 
+/* Source text shown to the user (lex/parse/dump output and
+   diagnostics quoting a token) may carry raw control bytes --
+   a string literal can hold ESC, BEL, CR and friends, which a
+   terminal would obey (OSC 52 clipboard writes included).
+   Escape C0 controls and DEL as \xNN at display time only;
+   the token text itself is untouched. Bytes >= 0x80 pass
+   through so UTF-8 string contents stay readable. */
+static void print_escaped(FILE *f, const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == 0x7f) fprintf(f, "\\x%02x", c);
+        else fputc(c, f);
+    }
+}
+
 /* ---------- arena: bump allocator over chunks that never move ----------
    Chunks are never reallocated or freed: pointers handed out stay
    valid for the life of the process. Growing by realloc would move
@@ -122,7 +137,9 @@ static void lex_all(void) {
                 if (peek()=='\\') {
                     int e = peek2();
                     if (e && e!='\n' && !strchr("ntr\\\"", e)) {
-                        fprintf(stderr, "error %d:%d invalid escape sequence '\\%c'\n", line_no, col_no, e);
+                        fprintf(stderr, "error %d:%d invalid escape sequence '\\", line_no, col_no);
+                        print_escaped(stderr, src + pos + 1, 1);
+                        fprintf(stderr, "'\n");
                         exit(1);
                     }
                     adv();
@@ -138,7 +155,9 @@ static void lex_all(void) {
                 if (src[pos]==ops2[i][0] && src[pos+1]==ops2[i][1]) matched = 1;
             if (matched) { adv(); adv(); }
             else if (strchr("(){}[],:;.=<>+-*/%!?|&^~", c)) adv();
-            else { fprintf(stderr, "error %d:%d unexpected character '%c'\n", l, cc, c); exit(1); }
+            else { fprintf(stderr, "error %d:%d unexpected character '", l, cc);
+                   print_escaped(stderr, src + start, 1);
+                   fprintf(stderr, "'\n"); exit(1); }
             push_tok(T_OP, l, cc, src+start, pos-start);
         }
     }
@@ -184,7 +203,7 @@ static void dump(int idx, int depth) {
     Node *nd = &nodes[idx];
     for (int i=0;i<depth;i++) printf("  ");
     printf("(%s", node_names[nd->kind]);
-    if (nd->n) printf(" %.*s", (int)nd->n, nd->s);
+    if (nd->n) { printf(" "); print_escaped(stdout, nd->s, nd->n); }
     if (nd->child < 0) { printf(")\n"); return; }
     printf("\n");
     for (int c = nd->child; c >= 0; c = nodes[c].next) dump(c, depth+1);
@@ -201,8 +220,10 @@ static int is_kw(const char *kw) {
     return cur()->kind == T_KW && cur()->n == strlen(kw) && !strncmp(cur()->s, kw, cur()->n);
 }
 static void die(const char *what) {
-    fprintf(stderr, "error %d:%d expected %s, got '%.*s'\n",
-            cur()->line, cur()->col, what, (int)cur()->n, cur()->s);
+    fprintf(stderr, "error %d:%d expected %s, got '",
+            cur()->line, cur()->col, what);
+    print_escaped(stderr, cur()->s, cur()->n);
+    fprintf(stderr, "'\n");
     exit(1);
 }
 static void expect_op(const char *op) { if (!is_op(op)) die(op); tp++; }
@@ -635,8 +656,10 @@ static int child_at(int idx, int k) {
     return c;
 }
 static void cg_die(const char *what, int idx) {
-    fprintf(stderr, "codegen error: unsupported %s (%s %.*s)\n",
-            what, node_names[nodes[idx].kind], (int)nodes[idx].n, nodes[idx].s);
+    fprintf(stderr, "codegen error: unsupported %s (%s ",
+            what, node_names[nodes[idx].kind]);
+    print_escaped(stderr, nodes[idx].s, nodes[idx].n);
+    fprintf(stderr, ")\n");
     exit(1);
 }
 static const char *expr_type_name(int idx, size_t *out_n);
@@ -1502,9 +1525,11 @@ static void gen_block(int idx) {
 static int check_node = -1;
 static void check_die(const char *msg, const char *s, size_t n) {
     if (check_node >= 0 && nodes[check_node].line)
-        fprintf(stderr, "error %d:%d: %s '%.*s'\n",
-                nodes[check_node].line, nodes[check_node].col, msg, (int)n, s);
-    else fprintf(stderr, "error: %s '%.*s'\n", msg, (int)n, s);
+        fprintf(stderr, "error %d:%d: %s '",
+                nodes[check_node].line, nodes[check_node].col, msg);
+    else fprintf(stderr, "error: %s '", msg);
+    print_escaped(stderr, s, n);
+    fprintf(stderr, "'\n");
     exit(1);
 }
 static Sym *check_fns; static int ncheck_fns, check_fns_cap;
@@ -3005,11 +3030,20 @@ static void gen_program(int prog) {
            "  if (s == cs[h] && s[cn[h]] == 0 && (cn[h] == 0 || s[cn[h] - 1] != 0)) return cn[h];\n"
            "  cs[h] = s; cn[h] = (int64_t)strlen(s); return cn[h];\n"
            "}\n"
+           "/* The optimizer barriers in byte_at/slice hide the\n"
+           "   index from constant propagation: byte_at(\"ab\", 5)\n"
+           "   is a runtime trap, but inlined into main the\n"
+           "   compiler proves s[5] out of bounds and -Werror\n"
+           "   array-bounds rejects generated C for a program\n"
+           "   check accepted. The trap below is the diagnostic;\n"
+           "   the barrier only stops the compiler pre-empting it. */\n"
            "static __attribute__((unused)) int64_t ache_byte_at(const char* s, int64_t i) {\n"
+           "  __asm__ volatile(\"\" : \"+r\"(i));\n"
            "  if (i < 0 || i >= ache_str_len(s)) { fprintf(stderr, \"byte index out of bounds\\n\"); exit(1); }\n"
            "  return (unsigned char)s[i];\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_slice(const char* s, int64_t a, int64_t b) {\n"
+           "  __asm__ volatile(\"\" : \"+r\"(a), \"+r\"(b));\n"
            "  int64_t n = ache_str_len(s);\n"
            "  if (a < 0 || b < a || b > n) { fprintf(stderr, \"slice out of bounds\\n\"); exit(1); }\n"
            "  char* r = malloc(b - a + 1); memcpy(r, s + a, b - a); r[b - a] = 0; return r;\n"
@@ -4462,9 +4496,11 @@ int main(int argc, char **argv) {
     lex_all();
     if (!strcmp(argv[1], "lex")) {
         static const char *kn[] = {"EOF","IDENT","KW","INT","FLOAT","STRING","OP"};
-        for (int i=0;i<ntoks;i++)
-            printf("%s %d:%d %.*s\n", kn[toks[i].kind], toks[i].line, toks[i].col,
-                   (int)toks[i].n, toks[i].s);
+        for (int i=0;i<ntoks;i++) {
+            printf("%s %d:%d ", kn[toks[i].kind], toks[i].line, toks[i].col);
+            print_escaped(stdout, toks[i].s, toks[i].n);
+            printf("\n");
+        }
         return finish_stdout();
     }
     if (!strcmp(argv[1], "parse")) { dump(parse_program(), 0); return finish_stdout(); }

@@ -50,6 +50,30 @@ fn is_keyword(w: string) -> bool {
     return false
 }
 
+// Source text shown to the user (lex/parse output and
+// diagnostics quoting a token) may carry raw control bytes --
+// a string literal can hold ESC, BEL, CR and friends, which a
+// terminal would obey (OSC 52 clipboard writes included).
+// Escape C0 controls and DEL as \xNN at display time only,
+// exactly like the seed's print_escaped; bytes >= 0x80 pass
+// through so UTF-8 string contents stay readable.
+fn esc(s: string) -> string {
+    let hex = "0123456789abcdef"
+    let mut out = ""
+    let mut i = 0
+    while i < len(s) {
+        let c = byte_at(s, i)
+        if c < 32 || c == 127 {
+            out += "\\x" + slice(hex, c / 16, c / 16 + 1) +
+                   slice(hex, c % 16, c % 16 + 1)
+        } else {
+            out += chr(c)
+        }
+        i += 1
+    }
+    return out
+}
+
 fn lex_error(line: int, col: int, msg: string) {
     eprint("error " + str(line) + ":" + str(col) + " " + msg)
     exit(1)
@@ -178,7 +202,7 @@ fn lex_all(src: string) {
                         let e = byte_at(src, i + 1)
                         if e != 110 && e != 116 && e != 114 && e != 92 && e != 34 {
                             lex_error(line, col,
-                                      "invalid escape sequence '\\" + chr(e) + "'")
+                                      "invalid escape sequence '\\" + esc(chr(e)) + "'")
                         }
                         i += 2
                         col += 2
@@ -220,7 +244,7 @@ fn lex_all(src: string) {
                 i += 1
                 col += 1
             } else {
-                lex_error(line, scol, "unexpected character '" + chr(c) + "'")
+                lex_error(line, scol, "unexpected character '" + esc(chr(c)) + "'")
             }
         }
     }
@@ -245,7 +269,7 @@ fn is_kw(kw: string) -> bool {
 
 fn die(what: string) {
     eprint("error " + str(tline[tp]) + ":" + str(tcol[tp]) +
-           " expected " + what + ", got '" + ttext[tp] + "'")
+           " expected " + what + ", got '" + esc(ttext[tp]) + "'")
     exit(1)
 }
 
@@ -868,9 +892,9 @@ let mut check_depth = 0
 fn check_die(msg: string, name: string) {
     if check_node >= 0 && nline[check_node] != 0 {
         eprint("error " + str(nline[check_node]) + ":" + str(ncol[check_node]) +
-               ": " + msg + " '" + name + "'")
+               ": " + msg + " '" + esc(name) + "'")
     } else {
-        eprint("error: " + msg + " '" + name + "'")
+        eprint("error: " + msg + " '" + esc(name) + "'")
     }
     exit(1)
 }
@@ -1573,7 +1597,7 @@ fn check_stmt(idx: int) {
             check_die("break/continue outside loop:", kind)
         }
     } else {
-        eprint("codegen error: unsupported statement (" + kind + " " + ntext[idx] + ")")
+        eprint("codegen error: unsupported statement (" + kind + " " + esc(ntext[idx]) + ")")
         exit(1)
     }
 }
@@ -2609,7 +2633,7 @@ fn check_expr_inner(idx: int) {
         check_call(idx)
         return
     }
-    eprint("codegen error: unsupported expression (" + kind + " " + ntext[idx] + ")")
+    eprint("codegen error: unsupported expression (" + kind + " " + esc(ntext[idx]) + ")")
     exit(1)
 }
 
