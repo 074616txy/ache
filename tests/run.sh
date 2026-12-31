@@ -6,6 +6,16 @@ set -eo pipefail
 TO=""
 command -v timeout > /dev/null 2>&1 && TO="timeout 30"
 cc -O2 -Wall -Wextra -Werror -o seed/ache seed/ache.c
+# Sync guard: the builtin name set is written three times (seed
+# is_builtin_name, is_reserved in check.ache and emit.ache). Adding a
+# builtin to fewer than all three must fail here, not drift silently.
+# (Prelude byte-identity is already locked by emit_diff below.)
+awk '/static int is_builtin_name/,/^}/' seed/ache.c | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > /tmp/ache-names-seed.txt
+awk '/fn is_reserved/,/^}/' compiler/check.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > /tmp/ache-names-check.txt
+awk '/fn is_reserved/,/^}/' compiler/emit.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > /tmp/ache-names-emit.txt
+diff /tmp/ache-names-seed.txt /tmp/ache-names-check.txt || { echo "FAIL builtin names drift: seed vs check.ache"; exit 1; }
+diff /tmp/ache-names-seed.txt /tmp/ache-names-emit.txt || { echo "FAIL builtin names drift: seed vs emit.ache"; exit 1; }
+[ -z "$(uniq -d /tmp/ache-names-seed.txt)" ] || { echo "FAIL duplicate builtin name"; exit 1; }
 ./seed/ache lex examples/hello.ache | diff - tests/hello.tokens
 ./seed/ache parse examples/hello.ache | diff - tests/hello.ast
 ./seed/ache parse examples/types.ache | diff - tests/types.ast
