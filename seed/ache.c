@@ -708,6 +708,8 @@ static int infer(int idx) {
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"path_join",9)) return TY_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"path_dir",8)) return TY_STR;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"path_base",9)) return TY_STR;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"path_ext",8)) return TY_STR;
+                if (nodes[f].n==9 && !strncmp(nodes[f].s,"path_stem",9)) return TY_STR;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"ends_with",9)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) return TY_STR;
@@ -1070,7 +1072,9 @@ static void gen_expr(int idx) {
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"list_dir",8)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"path_join",9)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"path_dir",8)) ||
-                        (nodes[f].n==9 && !strncmp(nodes[f].s,"path_base",9)))) {
+                        (nodes[f].n==9 && !strncmp(nodes[f].s,"path_base",9)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"path_ext",8)) ||
+                        (nodes[f].n==9 && !strncmp(nodes[f].s,"path_stem",9)))) {
                 int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
                 gen_arg_refs(nodes[f].next, seq);
@@ -2016,7 +2020,8 @@ static void check_expr(int idx) {
                     {"now_ms",0,{0,0,0}}, {"monotonic_ms",0,{0,0,0}},
                     {"sleep_ms",1,{TY_INT,0,0}}, {"list_dir",1,{TY_STR,0,0}},
                     {"path_join",2,{TY_STR,TY_STR,0}}, {"path_dir",1,{TY_STR,0,0}},
-                    {"path_base",1,{TY_STR,0,0}},
+                    {"path_base",1,{TY_STR,0,0}}, {"path_ext",1,{TY_STR,0,0}},
+                    {"path_stem",1,{TY_STR,0,0}},
                     {0,0,{0,0,0}}
                 };
                 int bi = -1;
@@ -2201,7 +2206,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","sort_strings","reverse","list_dir",
-        "path_join","path_dir","path_base",0
+        "path_join","path_dir","path_base","path_ext","path_stem",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -2896,6 +2901,34 @@ static void gen_program(int prog) {
            "  size_t i = n;\n"
            "  while (i && p[i-1] != '/') i--;\n"
            "  return ache_path_dup(p + i, n - i);\n"
+           "}\n"
+           "/* path_ext keeps the dot (\".gz\"); leading dots of the base name\n"
+           "   are not an extension, so \".gitignore\" and \"..\" have none, and a\n"
+           "   dot in a directory part does not count. path_stem is the base\n"
+           "   name with that extension removed. */\n"
+           "static void ache_path_parts(const char* p, size_t* base, size_t* end, const char** dot) {\n"
+           "  size_t n = strlen(p);\n"
+           "  while (n && p[n-1] == '/') n--;\n"
+           "  size_t i = n;\n"
+           "  while (i && p[i-1] != '/') i--;\n"
+           "  size_t j = i;\n"
+           "  while (j < n && p[j] == '.') j++;\n"
+           "  size_t k = n;\n"
+           "  while (k > j && p[k-1] != '.') k--;\n"
+           "  *base = i; *end = n; *dot = k > j ? p + k - 1 : 0;\n"
+           "}\n"
+           "static __attribute__((unused)) const char* ache_path_ext(const char* p) {\n"
+           "  size_t base, end; const char* dot;\n"
+           "  ache_path_parts(p, &base, &end, &dot);\n"
+           "  (void)base;\n"
+           "  if (!dot) return \"\";\n"
+           "  return ache_path_dup(dot, end - (size_t)(dot - p));\n"
+           "}\n"
+           "static __attribute__((unused)) const char* ache_path_stem(const char* p) {\n"
+           "  size_t base, end; const char* dot;\n"
+           "  ache_path_parts(p, &base, &end, &dot);\n"
+           "  size_t stop = dot ? (size_t)(dot - p) : end;\n"
+           "  return ache_path_dup(p + base, stop - base);\n"
            "}\n"
            "static __attribute__((unused)) AcheArray* ache_arr_of(int n, ...) {\n"
            "  AcheArray* a = malloc(sizeof(AcheArray));\n"

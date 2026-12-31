@@ -981,7 +981,8 @@ fn builtin_ret(name: string) -> int {
        name == "chr" || name == "str" || name == "join" ||
        name == "trim" || name == "replace" || name == "str_float" || name == "env_get" ||
        name == "read_line" || name == "read_stdin" ||
-       name == "path_join" || name == "path_dir" || name == "path_base" {
+       name == "path_join" || name == "path_dir" || name == "path_base" ||
+       name == "path_ext" || name == "path_stem" {
         return 3
     }
     if name == "parse_float" {
@@ -1307,7 +1308,7 @@ fn is_reserved(name: string) -> bool {
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
                  "sleep_ms", "abs", "min", "max", "sort_strings",
                  "reverse", "list_dir", "path_join", "path_dir",
-                 "path_base"]
+                 "path_base", "path_ext", "path_stem"]
     for n in names {
         if n == name {
             return true
@@ -1528,7 +1529,8 @@ fn builtin_arity(name: string) -> int {
        name == "parse_float" || name == "str_float" ||
        name == "map_keys" || name == "fields" || name == "env_get" ||
        name == "env_has" || name == "make_executable" || name == "sleep_ms" ||
-       name == "list_dir" || name == "path_dir" || name == "path_base" {
+       name == "list_dir" || name == "path_dir" || name == "path_base" ||
+       name == "path_ext" || name == "path_stem" {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
@@ -1556,7 +1558,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     if name == "read_file" || name == "parse_int" || name == "trim" ||
        name == "parse_float" || name == "fields" || name == "env_get" ||
        name == "env_has" || name == "make_executable" || name == "list_dir" ||
-       name == "path_dir" || name == "path_base" {
+       name == "path_dir" || name == "path_base" || name == "path_ext" ||
+       name == "path_stem" {
         return 3
     }
     if name == "arg" || name == "exit" || name == "chr" || name == "str" ||
@@ -3439,7 +3442,8 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "now_ms" || name == "monotonic_ms" || name == "sleep_ms" ||
            name == "write_bytes" || name == "make_executable" ||
            name == "sort_strings" || name == "reverse" || name == "list_dir" ||
-           name == "path_join" || name == "path_dir" || name == "path_base"
+           name == "path_join" || name == "path_dir" || name == "path_base" ||
+           name == "path_ext" || name == "path_stem"
 }
 
 fn gen_call(idx: int) {
@@ -4431,6 +4435,34 @@ fn emit_prelude() {
     w("  size_t i = n;\n")
     w("  while (i && p[i-1] != '/') i--;\n")
     w("  return ache_path_dup(p + i, n - i);\n")
+    w("}\n")
+    w("/* path_ext keeps the dot (\".gz\"); leading dots of the base name\n")
+    w("   are not an extension, so \".gitignore\" and \"..\" have none, and a\n")
+    w("   dot in a directory part does not count. path_stem is the base\n")
+    w("   name with that extension removed. */\n")
+    w("static void ache_path_parts(const char* p, size_t* base, size_t* end, const char** dot) {\n")
+    w("  size_t n = strlen(p);\n")
+    w("  while (n && p[n-1] == '/') n--;\n")
+    w("  size_t i = n;\n")
+    w("  while (i && p[i-1] != '/') i--;\n")
+    w("  size_t j = i;\n")
+    w("  while (j < n && p[j] == '.') j++;\n")
+    w("  size_t k = n;\n")
+    w("  while (k > j && p[k-1] != '.') k--;\n")
+    w("  *base = i; *end = n; *dot = k > j ? p + k - 1 : 0;\n")
+    w("}\n")
+    w("static __attribute__((unused)) const char* ache_path_ext(const char* p) {\n")
+    w("  size_t base, end; const char* dot;\n")
+    w("  ache_path_parts(p, &base, &end, &dot);\n")
+    w("  (void)base;\n")
+    w("  if (!dot) return \"\";\n")
+    w("  return ache_path_dup(dot, end - (size_t)(dot - p));\n")
+    w("}\n")
+    w("static __attribute__((unused)) const char* ache_path_stem(const char* p) {\n")
+    w("  size_t base, end; const char* dot;\n")
+    w("  ache_path_parts(p, &base, &end, &dot);\n")
+    w("  size_t stop = dot ? (size_t)(dot - p) : end;\n")
+    w("  return ache_path_dup(p + base, stop - base);\n")
     w("}\n")
     w("static __attribute__((unused)) AcheArray* ache_arr_of(int n, ...) {\n")
     w("  AcheArray* a = malloc(sizeof(AcheArray));\n")

@@ -1131,6 +1131,32 @@ reject "path_dir type" 'fn main() { print(path_dir(1)) }'
 check_diff /tmp/ache-reject.ache
 reject "path_base redefinition" 'fn path_base(p: string) -> string { return p } fn main() { print(1) }'
 check_diff /tmp/ache-reject.ache
+# path_ext keeps the dot; leading dots of the base are not an
+# extension and a dot in a directory part does not count.
+printf 'fn main() { print("[" + path_ext("a/b.tar.gz") + "]") print("[" + path_stem("a/b.tar.gz") + "]") print("[" + path_ext(".gitignore") + "]") print("[" + path_stem(".gitignore") + "]") print("[" + path_ext("a/.hidden.txt") + "]") print("[" + path_stem("a/.hidden.txt") + "]") print("[" + path_ext("b.") + "]") print("[" + path_stem("b.") + "]") print("[" + path_ext("a.b/c") + "]") print("[" + path_ext("..") + "]") print("[" + path_stem("..") + "]") print("[" + path_ext("/") + "]") print("[" + path_stem("a/b/") + "]") }\n' > /tmp/ache-ext.ache
+./seed/ache emit-c /tmp/ache-ext.ache > /tmp/ache-ext.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-ext /tmp/ache-ext.c
+[ "$(/tmp/ache-ext)" = "[.gz]
+[b.tar]
+[]
+[.gitignore]
+[.txt]
+[.hidden]
+[.]
+[b]
+[]
+[]
+[..]
+[]
+[b]" ] || { echo "FAIL path_ext/path_stem"; exit 1; }
+check_diff /tmp/ache-ext.ache
+emit_diff /tmp/ache-ext.ache
+reject "path_ext arity" 'fn main() { print(path_ext("a", "b")) }'
+check_diff /tmp/ache-reject.ache
+reject "path_stem type" 'fn main() { print(path_stem(1)) }'
+check_diff /tmp/ache-reject.ache
+reject "path_ext redefinition" 'fn path_ext(p: string) -> string { return p } fn main() { print(1) }'
+check_diff /tmp/ache-reject.ache
 # now_ms is wall-clock epoch ms; monotonic_ms never goes backwards;
 # sleep_ms waits at least roughly the requested time (lower bound
 # only, scheduling may overshoot) and traps on a negative duration.

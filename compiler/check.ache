@@ -978,7 +978,8 @@ fn builtin_ret(name: string) -> int {
        name == "chr" || name == "str" || name == "join" ||
        name == "trim" || name == "replace" || name == "str_float" || name == "env_get" ||
        name == "read_line" || name == "read_stdin" ||
-       name == "path_join" || name == "path_dir" || name == "path_base" {
+       name == "path_join" || name == "path_dir" || name == "path_base" ||
+       name == "path_ext" || name == "path_stem" {
         return 3
     }
     if name == "parse_float" {
@@ -1304,7 +1305,7 @@ fn is_reserved(name: string) -> bool {
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
                  "sleep_ms", "abs", "min", "max", "sort_strings",
                  "reverse", "list_dir", "path_join", "path_dir",
-                 "path_base"]
+                 "path_base", "path_ext", "path_stem"]
     for n in names {
         if n == name {
             return true
@@ -1525,7 +1526,8 @@ fn builtin_arity(name: string) -> int {
        name == "parse_float" || name == "str_float" ||
        name == "map_keys" || name == "fields" || name == "env_get" ||
        name == "env_has" || name == "make_executable" || name == "sleep_ms" ||
-       name == "list_dir" || name == "path_dir" || name == "path_base" {
+       name == "list_dir" || name == "path_dir" || name == "path_base" ||
+       name == "path_ext" || name == "path_stem" {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
@@ -1553,7 +1555,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     if name == "read_file" || name == "parse_int" || name == "trim" ||
        name == "parse_float" || name == "fields" || name == "env_get" ||
        name == "env_has" || name == "make_executable" || name == "list_dir" ||
-       name == "path_dir" || name == "path_base" {
+       name == "path_dir" || name == "path_base" || name == "path_ext" ||
+       name == "path_stem" {
         return 3
     }
     if name == "arg" || name == "exit" || name == "chr" || name == "str" ||
