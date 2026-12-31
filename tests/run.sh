@@ -352,4 +352,15 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-rangeorder /tmp/ache-rangeorder.c
 2
 5" ] || { echo "FAIL range bound order"; exit 1; }
 emit_diff /tmp/ache-rangeorder.ache
+# push/map_set mutate through their first argument: a temporary target
+# would silently discard the mutation, so it is an error
+printf 'fn main() { push([1, 2], 3) }\n' > /tmp/ache-pushtemp.ache
+if ./seed/ache check /tmp/ache-pushtemp.ache 2>/dev/null; then echo "FAIL push to temporary accepted"; exit 1; fi
+check_diff /tmp/ache-pushtemp.ache
+printf 'fn main() { push(split("a,b", ","), "c") }\n' > /tmp/ache-pushsplit.ache
+if ./seed/ache check /tmp/ache-pushsplit.ache 2>/dev/null; then echo "FAIL push to call result accepted"; exit 1; fi
+check_diff /tmp/ache-pushsplit.ache
+printf 'fn main() { map_set(map_new(), "k", 1) }\n' > /tmp/ache-mapsettemp.ache
+if ./seed/ache check /tmp/ache-mapsettemp.ache 2>/dev/null; then echo "FAIL map_set on temporary accepted"; exit 1; fi
+check_diff /tmp/ache-mapsettemp.ache
 echo "ALL TESTS PASS"

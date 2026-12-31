@@ -1149,6 +1149,19 @@ static void check_same_type_name(int expr, const char *want, size_t want_n, cons
     if (got && (gn != want_n || strncmp(got, want, want_n)))
         check_die(what, got, gn);
 }
+/* push/map_set mutate through their first argument, so it must be a
+   place rooted at a mutable variable; mutating a temporary (a literal,
+   a call result) would be silently discarded */
+static void check_mutable_place(int a0, const char *immut_msg,
+                                const char *place_msg,
+                                const char *name, size_t n) {
+    int base = a0;
+    while (nodes[base].kind == N_FIELD || nodes[base].kind == N_INDEX)
+        base = nodes[base].child;
+    if (nodes[base].kind != N_IDENT) check_die(place_msg, name, n);
+    if (lookup_mutable(nodes[base].s, nodes[base].n) == 0)
+        check_die(immut_msg, nodes[base].s, nodes[base].n);
+}
 static int check_depth;
 static void check_expr(int idx) {
     if (++check_depth > 512) {
@@ -1447,9 +1460,8 @@ static void check_expr(int idx) {
             } else if (n==4 && !strncmp(name,"push",4)) {
                 if (nargs != 2) check_die("wrong argument count for", name, n);
                 int a0 = nodes[f].next;
-                if (nodes[a0].kind == N_IDENT &&
-                    lookup_mutable(nodes[a0].s, nodes[a0].n) == 0)
-                    check_die("cannot push to immutable", nodes[a0].s, nodes[a0].n);
+                check_mutable_place(a0, "cannot push to immutable",
+                                    "invalid push target:", name, n);
                 int t = infer(a0);
                 if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
                     check_die("push needs an array:", name, n);
@@ -1490,9 +1502,8 @@ static void check_expr(int idx) {
                 }
                 if (n==7 && !strncmp(name,"map_set",7)) {
                     int a0 = nodes[f].next;
-                    if (nodes[a0].kind == N_IDENT &&
-                        lookup_mutable(nodes[a0].s, nodes[a0].n) == 0)
-                        check_die("cannot map_set on immutable", nodes[a0].s, nodes[a0].n);
+                    check_mutable_place(a0, "cannot map_set on immutable",
+                                        "invalid map_set target:", name, n);
                 }
             } else if (is_struct(name, n)) {
                 if (struct_arity(name, n) != nargs)
