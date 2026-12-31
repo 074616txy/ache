@@ -603,6 +603,7 @@ static int infer(int idx) {
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"chr",3)) return TY_STR;
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"str",3)) return TY_STR;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"split",5)) return TY_ARR_STR;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"map_keys",8)) return TY_ARR_STR;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) return TY_STR;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"push",4)) return TY_VOID;
                 if (is_struct(nodes[f].s, nodes[f].n)) return TY_STRUCT;
@@ -796,7 +797,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"parse_int",9)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)) ||
-                        (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)))) {
+                        (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"map_keys",8)))) {
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
                 int first = 1;
                 for (int a = nodes[f].next; a >= 0; a = nodes[a].next) {
@@ -1600,6 +1602,7 @@ static void check_expr(int idx) {
                     {"byte_at",2,{TY_STR,TY_INT,0}}, {"slice",3,{TY_STR,TY_INT,TY_INT}},
                     {"exit",1,{TY_INT,0,0}}, {"eprint",1,{-1,0,0}},
                     {"map_new",0,{0,0,0}}, {"map_len",1,{TY_MAP,0,0}},
+                    {"map_keys",1,{TY_MAP,0,0}},
                     {"map_get",2,{TY_MAP,TY_STR,0}}, {"map_has",2,{TY_MAP,TY_STR,0}},
                     {"map_set",3,{TY_MAP,TY_STR,TY_INT}},
                     {"join",2,{TY_ARR_STR,TY_STR,0}}, {"split",2,{TY_STR,TY_STR,0}},
@@ -1736,7 +1739,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "print","len","push","read_file","write_file","arg","arg_count",
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
-        "starts_with","contains","trim",0
+        "starts_with","contains","trim","map_keys",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -2192,6 +2195,15 @@ static void gen_program(int prog) {
            "    if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n"
            "    a->data[a->len++] = (int64_t)(uintptr_t)part;\n"
            "    if (!q) break;\n    p = q + sl; }\n"
+           "  return a;\n"
+           "}\n"
+           "static int ache_key_cmp(const void* a, const void* b) {\n"
+           "  return strcmp((const char*)(uintptr_t)*(const int64_t*)a, (const char*)(uintptr_t)*(const int64_t*)b);\n"
+           "}\n"
+           "static __attribute__((unused)) AcheArray* ache_map_keys(AcheMap* m) {\n"
+           "  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = m->len > 8 ? m->len : 8; a->data = malloc(sizeof(int64_t) * a->cap);\n"
+           "  for (int64_t i = 0; i < m->cap; i++) if (m->keys[i]) a->data[a->len++] = (int64_t)(uintptr_t)m->keys[i];\n"
+           "  qsort(a->data, a->len, sizeof(int64_t), ache_key_cmp);\n"
            "  return a;\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_chr(int64_t c) {\n"

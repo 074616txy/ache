@@ -569,4 +569,21 @@ printf 'not yours\n' > /tmp/ache-packtmp.acheb.tmp
 chmod 600 /tmp/ache-packtmp.acheb
 ./seed/ache pack examples/fib.ache /tmp/ache-packtmp.acheb > /dev/null
 [ "$(stat -c %a /tmp/ache-packtmp.acheb)" = "600" ] || { echo "FAIL pack widened output permissions"; exit 1; }
+# map_keys builtin: every key once, sorted, so iteration is deterministic
+printf 'fn main() { let mut counts = map_new() map_set(counts, "banana", 2) map_set(counts, "apple", 5) map_set(counts, "cherry", 1) map_set(counts, "apple", 7) print(join(map_keys(counts), ",")) for k in map_keys(counts) { print(k + "=" + str(map_get(counts, k))) } print(len(map_keys(map_new()))) }\n' > /tmp/ache-mapkeys.ache
+./seed/ache emit-c /tmp/ache-mapkeys.ache > /tmp/ache-mapkeys.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-mapkeys /tmp/ache-mapkeys.c
+[ "$(/tmp/ache-mapkeys)" = "apple,banana,cherry
+apple=7
+banana=2
+cherry=1
+0" ] || { echo "FAIL map_keys builtin"; exit 1; }
+check_diff /tmp/ache-mapkeys.ache
+emit_diff /tmp/ache-mapkeys.ache
+printf 'fn main() { print(map_keys(1)) }\n' > /tmp/ache-mapkeysty.ache
+if ./seed/ache check /tmp/ache-mapkeysty.ache 2>/dev/null; then echo "FAIL map_keys(int) accepted"; exit 1; fi
+check_diff /tmp/ache-mapkeysty.ache
+printf 'fn main() { let mut m = map_new() print(map_keys(m, m)) }\n' > /tmp/ache-mapkeysarity.ache
+if ./seed/ache check /tmp/ache-mapkeysarity.ache 2>/dev/null; then echo "FAIL map_keys arity accepted"; exit 1; fi
+check_diff /tmp/ache-mapkeysarity.ache
 echo "ALL TESTS PASS"
