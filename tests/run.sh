@@ -41,6 +41,11 @@ cp /tmp/ache-fib.acheb /tmp/ache-renamed.txt
 ./seed/ache info /tmp/ache-renamed.txt > /dev/null
 cp examples/fib.ache /tmp/ache-fake.acheb
 if ./seed/ache info /tmp/ache-fake.acheb 2>/dev/null; then echo "FAIL text accepted as module"; exit 1; fi
+# the meta hash is standard FNV-1a 64, so outside tools can verify it:
+# fnv1a64("fn main() { print(1) }\n") = 04b8b83fb22573fe
+printf 'fn main() { print(1) }\n' > /tmp/ache-fnv.ache
+./seed/ache pack /tmp/ache-fnv.ache /tmp/ache-fnv.acheb > /dev/null
+./seed/ache info /tmp/ache-fnv.acheb | grep -q "source fnv1a64: 04b8b83fb22573fe" || { echo "FAIL meta hash is not standard FNV-1a"; exit 1; }
 # corrupt modules fail cleanly with exit 1, never crash: section
 # lengths that wrap past 2^64, a section count aliasing through
 # 32 bits, and a varint with bits beyond 64

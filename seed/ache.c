@@ -2279,7 +2279,7 @@ static void gen_program(int prog) {
            "  return a >> b;\n"
            "}\n"
            "typedef struct { const char** keys; int64_t* vals; int64_t len, cap; } AcheMap;\n"
-           "static uint64_t ache_hash(const char* s) { uint64_t h = 1469598103934665603ULL; while (*s) { h ^= (unsigned char)*s++; h *= 1099511628211ULL; } return h; }\n"
+           "static uint64_t ache_hash(const char* s) { uint64_t h = 14695981039346656037ULL; while (*s) { h ^= (unsigned char)*s++; h *= 1099511628211ULL; } return h; }\n"
            "static __attribute__((unused)) AcheMap* ache_map_new(void) {\n"
            "  AcheMap* m = malloc(sizeof(AcheMap)); m->cap = 16; m->len = 0;\n"
            "  m->keys = calloc(m->cap, sizeof(char*)); m->vals = calloc(m->cap, sizeof(int64_t));\n"
@@ -2653,17 +2653,19 @@ static void gen_program(int prog) {
     }
 }
 
-/* ---------- .acheb module format v2 ----------
+/* ---------- .acheb module format v5 (see FORMAT.md) ----------
    Magic (8 bytes): 89 41 43 48 45 0D 0A 1A. Recognized by content,
-   never by file name. Header: magic | version u16 | flags u16 |
-   section_count u32. Section table entry: type u32 | offset u64 |
-   length u64 | crc32 u32 | reserved u32. Little-endian throughout.
-   Sections: 1 = compact AST, 2 = interned strings, 3 = meta.
-   AST node: kind u8, text_id varint (0 = none, else string index + 1),
-   child_count varint, children. Strings: count varint, then each
-   length varint + bytes, in first-appearance order.
-   Meta: source FNV-1a 64 hash, node count varint. No file paths:
-   same source produces identical bytes on any machine. */
+   never by file name. Header: magic | version u8 | flags u8 |
+   section_count varint. Section table entry: type u8 | length
+   varint | crc32 u32. Sections follow the table back to back, in
+   table order. Varints are unsigned LEB128; fixed integers are
+   little-endian. Sections: 1 = AST, 2 = interned strings, 3 = meta.
+   AST node: kind u8, flag varint, line varint, col varint, text_id
+   varint (0 = none, else string index + 1), child_count varint,
+   children. Strings: count varint, then each length varint + bytes,
+   in first-appearance order. Meta: source FNV-1a 64 hash (u64),
+   node count varint. No file paths: same source produces identical
+   bytes on any machine. */
 static uint32_t crc32_of(const unsigned char *p, size_t n) {
     uint32_t crc = 0xFFFFFFFFu;
     for (size_t i = 0; i < n; i++) {
@@ -2674,7 +2676,7 @@ static uint32_t crc32_of(const unsigned char *p, size_t n) {
     return crc ^ 0xFFFFFFFFu;
 }
 static uint64_t fnv1a64(const unsigned char *p, size_t n) {
-    uint64_t h = 1469598103934665603ULL;
+    uint64_t h = 14695981039346656037ULL;
     for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 1099511628211ULL; }
     return h;
 }
@@ -2701,7 +2703,7 @@ typedef struct { const char *s; size_t n; } StrEnt;
 static StrEnt *strtab; static int nstrtab, strtab_cap;
 static int *intern_tab; static int intern_cap;
 static uint64_t fnv(const char *s, size_t n) {
-    uint64_t h = 1469598103934665603ULL;
+    uint64_t h = 14695981039346656037ULL;
     for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
     return h;
 }
@@ -2776,7 +2778,7 @@ static int pack_module(int prog, const char *out_path) {
     Bytes out = {0};
     static const unsigned char magic[8] = {0x89,'A','C','H','E',0x0D,0x0A,0x1A};
     bput(&out, magic, 8);
-    unsigned char ver = 4, flags = 0;
+    unsigned char ver = 5, flags = 0;
     bput(&out, &ver, 1); bput(&out, &flags, 1); bvarint(&out, 3);
     for (int i = 0; i < 3; i++) {
         unsigned char t = (unsigned char)types[i];
@@ -2899,7 +2901,7 @@ static int load_module(const char *path, int dump_ast) {
     if (buf[9] != 0) {
         fprintf(stderr, "%s: unknown module flags %d\n", path, buf[9]); return 1;
     }
-    if (version != 4) {
+    if (version != 5) {
         fprintf(stderr, "%s: unsupported module version %d\n", path, version); return 1;
     }
     Reader hr = {buf, sz, 10};

@@ -8,7 +8,7 @@ recognized by its magic bytes, never by file name.
 
 Magic (8 bytes): `89 41 43 48 45 0D 0A 1A`
 
-Then: version u8 (= 4), flags u8, section_count varint.
+Then: version u8 (= 5), flags u8, section_count varint.
 
 Section table entry: type u8, length varint, crc32 u32.
 Sections follow the table back to back, in table order.
