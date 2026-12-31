@@ -1791,6 +1791,13 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-nodupstr /tmp/ache-nodupstr.c
 [ "$(/tmp/ache-nodupstr)" = "1" ] || { echo "FAIL distinct string arms"; exit 1; }
 check_diff /tmp/ache-nodupstr.ache
 emit_diff /tmp/ache-nodupstr.ache
+# a long string arm containing an escape must not send the
+# self-hosted checker quadratic either, and its decoded key must
+# still collide with the same arm spelled with a raw tab
+{ printf 'fn main() { print(match "x" { "'; head -c 100000 /dev/zero | tr '\0' 'a'; printf '\\t" => 1, "'; head -c 100000 /dev/zero | tr '\0' 'a'; printf '\t" => 2, _ => 0 }) }\n'; } > /tmp/ache-longarm.ache
+rc=0; ./seed/ache check /tmp/ache-longarm.ache 2>/dev/null || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL duplicate long string arm rc=$rc"; exit 1; }
+check_diff /tmp/ache-longarm.ache
 # native backend: compiler/elf.ache encodes x86-64 itself (labels
 # with rel32 fixups), lays out an ELF64 executable around the code
 # (no cc/as/ld) and writes it with write_bytes. The demo program

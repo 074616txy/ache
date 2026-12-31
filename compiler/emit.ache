@@ -1906,28 +1906,36 @@ fn pattern_key(pat: int) -> string {
         if index_of(text, "\\") < 0 {
             return "string:" + slice(text, 1, len(text) - 1)
         }
-        let mut key = "string:"
+        // Slice the raw runs between escapes and join: chr-by-chr
+        // += is quadratic time and retained memory on a long arm.
+        let mut parts = ["string:"]
+        let mut run = 1
         let mut i = 1
         while i + 1 < len(text) {
-            let c = byte_at(text, i)
-            if c == 92 && i + 2 < len(text) {
+            if byte_at(text, i) == 92 && i + 2 < len(text) {
+                if run < i {
+                    push(parts, slice(text, run, i))
+                }
                 let e = byte_at(text, i + 1)
                 if e == 110 {
-                    key += "\n"
+                    push(parts, "\n")
                 } else if e == 116 {
-                    key += "\t"
+                    push(parts, "\t")
                 } else if e == 114 {
-                    key += "\r"
+                    push(parts, "\r")
                 } else {
-                    key += chr(e)
+                    push(parts, chr(e))
                 }
                 i += 2
+                run = i
             } else {
-                key += chr(c)
                 i += 1
             }
         }
-        return key
+        if run < len(text) - 1 {
+            push(parts, slice(text, run, len(text) - 1))
+        }
+        return join(parts, "")
     }
     if nkind[lit] != "int" && nkind[lit] != "float" {
         return nkind[lit] + ":" + text
