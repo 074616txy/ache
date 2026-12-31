@@ -447,4 +447,8 @@ printf 'not yours\n' > /tmp/ache-packtmp.acheb.tmp
 ./seed/ache pack examples/fib.ache /tmp/ache-packtmp.acheb > /dev/null
 [ "$(cat /tmp/ache-packtmp.acheb.tmp)" = "not yours" ] || { echo "FAIL pack clobbered .tmp file"; exit 1; }
 ./seed/ache info /tmp/ache-packtmp.acheb > /dev/null
+# replacing an existing output keeps its permissions, never widens them
+chmod 600 /tmp/ache-packtmp.acheb
+./seed/ache pack examples/fib.ache /tmp/ache-packtmp.acheb > /dev/null
+[ "$(stat -c %a /tmp/ache-packtmp.acheb)" = "600" ] || { echo "FAIL pack widened output permissions"; exit 1; }
 echo "ALL TESTS PASS"

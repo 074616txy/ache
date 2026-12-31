@@ -149,6 +149,14 @@ static int parse_block(void);
 static int parse_postfix(void);
 
 static int parse_depth;
+/* Every recursive parse path counts against one nesting budget:
+   an unguarded construct (call arguments, array literals, match,
+   lambda, index, assignment, else-if) recurses until the C stack
+   dies instead of reporting the limit. Sequential shallow uses
+   decrement again, so only true nesting is bounded. */
+static void depth_enter(void) {
+    if (++parse_depth > 256) { fprintf(stderr, "error: nesting too deep\n"); exit(1); }
+}
 static int parse_primary(void) {
     Token *t = cur();
     if (t->kind == T_INT)    { tp++; return new_node(N_INT, t->s, t->n); }
@@ -158,16 +166,18 @@ static int parse_primary(void) {
     if (is_kw("true") || is_kw("false")) { tp++; return new_node(N_BOOL, t->s, t->n); }
     if (is_kw("nil")) { tp++; return new_node(N_NIL, t->s, t->n); }
     if (is_op("(")) {
-        if (++parse_depth > 256) { fprintf(stderr, "error: nesting too deep\n"); exit(1); }
+        depth_enter();
         tp++; int e = parse_expr(); expect_op(")"); parse_depth--; return e;
     }
     if (is_op("[")) {
+        depth_enter();
         tp++; int arr = new_node(N_ARRAY, 0, 0);
         if (!is_op("]")) { add_child(arr, parse_expr());
             while (is_op(",")) { tp++; add_child(arr, parse_expr()); } }
-        expect_op("]"); return arr;
+        expect_op("]"); parse_depth--; return arr;
     }
     if (is_kw("match")) {
+        depth_enter();
         tp++; int node = new_node(N_MATCH, 0, 0);
         add_child(node, parse_expr());
         expect_op("{");
@@ -179,9 +189,10 @@ static int parse_primary(void) {
             add_child(node, arm);
             if (is_op(",")) tp++;
         }
-        tp++; return node;
+        tp++; parse_depth--; return node;
     }
     if (is_op("|")) { /* lambda |x, y| expr */
+        depth_enter();
         tp++; int lam = new_node(N_LAMBDA, 0, 0);
         if (!is_op("|")) { Token *p = expect_ident();
             add_child(lam, new_node(N_PARAM, p->s, p->n));
@@ -189,7 +200,7 @@ static int parse_primary(void) {
                 add_child(lam, new_node(N_PARAM, p->s, p->n)); } }
         expect_op("|");
         add_child(lam, parse_expr());
-        return lam;
+        parse_depth--; return lam;
     }
     die("expression"); return -1;
 }
@@ -197,10 +208,11 @@ static int parse_postfix(void) {
     int e = parse_primary();
     for (;;) {
         if (is_op("(")) {
+            depth_enter();
             tp++; int call = new_node(N_CALL, 0, 0); add_child(call, e);
             if (!is_op(")")) { add_child(call, parse_expr());
                 while (is_op(",")) { tp++; add_child(call, parse_expr()); } }
-            expect_op(")"); e = call;
+            expect_op(")"); parse_depth--; e = call;
         } else if (is_op(".") || is_op("?.")) {
             int opt = is_op("?."); tp++;
             Token *f = expect_ident();
@@ -208,9 +220,10 @@ static int parse_postfix(void) {
             if (opt) { int tr = new_node(N_TRY, 0, 0); add_child(tr, e); e = tr; }
             add_child(node, e); e = node;
         } else if (is_op("[")) {
+            depth_enter();
             tp++; int node = new_node(N_INDEX, 0, 0);
             add_child(node, e); add_child(node, parse_expr());
-            expect_op("]"); e = node;
+            expect_op("]"); parse_depth--; e = node;
         } else if (is_op("?")) {
             tp++; int node = new_node(N_TRY, 0, 0); add_child(node, e); e = node;
         } else break;
@@ -219,7 +232,7 @@ static int parse_postfix(void) {
 }
 static int parse_unary(void) {
     if (is_op("-") || is_op("!") || is_op("~")) {
-        if (++parse_depth > 256) { fprintf(stderr, "error: nesting too deep\n"); exit(1); }
+        depth_enter();
         Token *t = cur(); tp++;
         int node = new_node(N_UN, t->s, t->n);
         add_child(node, parse_unary()); parse_depth--; return node;
@@ -253,10 +266,11 @@ static int parse_or(void)    { const char *o[]={"||",0}; return bin_level(parse_
 static int parse_expr(void) {
     int e = parse_or();
     if (is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=")) {
+        depth_enter();
         Token *t = cur(); tp++;
         int node = new_node(N_BIN, t->s, t->n);
         add_child(node, e); add_child(node, parse_expr());
-        return node;
+        parse_depth--; return node;
     }
     return e;
 }
@@ -274,7 +288,9 @@ static int parse_stmt(void) {
     if (is_kw("if")) {
         tp++; int node = new_node(N_IF, 0, 0);
         add_child(node, parse_expr()); add_child(node, parse_block());
-        if (is_kw("else")) { tp++; if (is_kw("if")) add_child(node, parse_stmt()); else add_child(node, parse_block()); }
+        if (is_kw("else")) { tp++;
+            if (is_kw("if")) { depth_enter(); add_child(node, parse_stmt()); parse_depth--; }
+            else add_child(node, parse_block()); }
         return node;
     }
     if (is_kw("while")) {
@@ -304,7 +320,7 @@ static int parse_stmt(void) {
     return node;
 }
 static int parse_block(void) {
-    if (++parse_depth > 256) { fprintf(stderr, "error: nesting too deep\n"); exit(1); }
+    depth_enter();
     expect_op("{");
     int node = new_node(N_BLOCK, 0, 0);
     while (!is_op("}")) {
@@ -2449,8 +2465,15 @@ static int pack_module(int prog, const char *out_path) {
     }
     int fd = mkstemp(tmp_path);
     if (fd < 0) { perror(tmp_path); return 1; }
-    mode_t mask = umask(0); umask(mask);
-    if (fchmod(fd, 0666 & ~mask) != 0) { /* keep mkstemp's 0600 */ }
+    /* Replacing an existing file keeps its permissions: widening a
+       private 0600 output to the umask default would expose it. */
+    struct stat old_st;
+    if (lstat(out_path, &old_st) == 0 && S_ISREG(old_st.st_mode)) {
+        if (fchmod(fd, old_st.st_mode & 0777) != 0) { /* keep 0600 */ }
+    } else {
+        mode_t mask = umask(0); umask(mask);
+        if (fchmod(fd, 0666 & ~mask) != 0) { /* keep mkstemp's 0600 */ }
+    }
     FILE *f = fdopen(fd, "wb");
     if (!f) { close(fd); remove(tmp_path); perror(tmp_path); return 1; }
     if (fwrite(out.buf, 1, out.len, f) != out.len) {
