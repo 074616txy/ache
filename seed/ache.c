@@ -793,6 +793,7 @@ static int infer(int idx) {
                     return infer(nodes[f].next) == TY_ARR_STR ? TY_STR : TY_INT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"push",4)) return TY_VOID;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"insert",6)) return TY_VOID;
+                if (nodes[f].n==5 && !strncmp(nodes[f].s,"clear",5)) return TY_VOID;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"sort",4)) return TY_VOID;
                 if (nodes[f].n==12 && !strncmp(nodes[f].s,"sort_strings",12)) return TY_VOID;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"reverse",7)) return TY_VOID;
@@ -1111,6 +1112,8 @@ static void gen_expr(int idx) {
                 else { gen_expr(a); printf(", "); gen_expr(b);
                        printf(", (int64_t)(uintptr_t)("); gen_expr(c); printf("))"); }
                 if (seq) printf("; })");
+            } else if (nodes[f].kind == N_IDENT && nodes[f].n==5 && !strncmp(nodes[f].s,"clear",5)) {
+                printf("ache_arr_clear("); gen_expr(nodes[f].next); printf(")");
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==3 && !strncmp(nodes[f].s,"pop",3)) {
                 int a = nodes[f].next;
                 if (infer(a) == TY_ARR_STR) printf("((const char*)(uintptr_t)");
@@ -2187,6 +2190,14 @@ static void check_expr(int idx) {
                 int want = t==TY_ARR_STR ? TY_STR : TY_INT;
                 if (vt!=want && vt!=TY_UNKNOWN)
                     check_die("insert value type mismatch:", name, n);
+            } else if (n==5 && !strncmp(name,"clear",5)) {
+                if (nargs != 1) check_die("wrong argument count for", name, n);
+                int a0 = nodes[f].next;
+                check_mutable_place(a0, "cannot clear immutable",
+                                    "invalid clear target:", name, n);
+                int t = infer(a0);
+                if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
+                    check_die("clear needs an array:", name, n);
             } else if (n==4 && !strncmp(name,"sort",4)) {
                 if (nargs != 1) check_die("wrong argument count for", name, n);
                 int a0 = nodes[f].next;
@@ -2486,7 +2497,7 @@ static void register_structs(int prog) {
 }
 static int is_builtin_name(const char *s, size_t n) {
     static const char *names[] = {
-        "print","len","push","pop","remove_at","insert","read_file","write_file","arg","arg_count",
+        "print","len","push","pop","remove_at","insert","clear","read_file","write_file","arg","arg_count",
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
         "starts_with","contains","index_of","last_index_of","index_of_from","count","is_digit","is_alpha","is_space","is_nan","is_inf","is_finite","floor","ceil","sqrt","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
@@ -3495,6 +3506,9 @@ static void gen_program(int prog) {
            "  memmove(a->data + i + 1, a->data + i, sizeof(int64_t) * (size_t)(a->len - i));\n"
            "  a->data[i] = v; a->len++;\n"
            "}\n"
+           "/* clear empties the array but keeps its capacity, so a\n"
+           "   reused buffer does not grow again from scratch. */\n"
+           "static __attribute__((unused)) void ache_arr_clear(AcheArray* a) { a->len = 0; }\n"
            "static __attribute__((unused)) int64_t ache_arr_len(AcheArray* a) { return a->len; }\n"
            "static __attribute__((unused)) void ache_arr_set(AcheArray* a, int64_t i, int64_t v) {\n"
            "  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds\\n\"); exit(1); }\n"

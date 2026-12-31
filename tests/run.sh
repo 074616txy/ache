@@ -1710,6 +1710,28 @@ reject "insert is void" 'fn main() { let mut xs = [1] print(insert(xs, 0, 9)) }'
 check_diff /tmp/ache-reject.ache
 reject "insert redefinition" 'fn insert(xs: int, i: int, v: int) { } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# clear empties either array kind but keeps it usable; the
+# capacity stays, so refilling a reused buffer does not regrow.
+printf 'fn main() { let mut xs = [1, 2, 3] clear(xs) print(len(xs)) push(xs, 9) print(xs[0]) clear(xs) clear(xs) print(len(xs)) let mut ws = ["a", "b"] clear(ws) print(len(ws)) push(ws, "z") print(join(ws, "|")) }\n' > /tmp/ache-clear.ache
+./seed/ache emit-c /tmp/ache-clear.ache > /tmp/ache-clear.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-clear /tmp/ache-clear.c
+[ "$(/tmp/ache-clear)" = "0
+9
+0
+0
+z" ] || { echo "FAIL clear"; /tmp/ache-clear; exit 1; }
+check_diff /tmp/ache-clear.ache
+emit_diff /tmp/ache-clear.ache
+reject "clear immutable" 'fn main() { let xs = [1, 2] clear(xs) }'
+check_diff /tmp/ache-reject.ache
+reject "clear string" 'fn main() { let mut s = "ab" clear(s) }'
+check_diff /tmp/ache-reject.ache
+reject "clear arity" 'fn main() { let mut xs = [1] clear(xs, xs) }'
+check_diff /tmp/ache-reject.ache
+reject "clear is void" 'fn main() { let mut xs = [1] print(clear(xs)) }'
+check_diff /tmp/ache-reject.ache
+reject "clear redefinition" 'fn clear(xs: int) { } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # top-level symbol lookup is hash-indexed, not a scan per reference:
 # 4000 functions called in reverse definition order (the worst case
 # for a linear scan) check and emit well inside the timeout, and a
