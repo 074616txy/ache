@@ -1026,7 +1026,7 @@ fn builtin_ret(name: string) -> int {
         return 2
     }
     if name == "print" || name == "eprint" || name == "exit" ||
-       name == "map_set" || name == "push" || name == "insert" || name == "clear" || name == "sort" || name == "sleep_ms" ||
+       name == "map_set" || name == "push" || name == "insert" || name == "clear" || name == "truncate" || name == "sort" || name == "sleep_ms" ||
        name == "sort_strings" || name == "reverse" {
         return 4
     }
@@ -1360,7 +1360,7 @@ fn fn_arity(name: string) -> int {
 }
 
 fn is_reserved(name: string) -> bool {
-    let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "read_file", "write_file", "arg",
+    let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
                  "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
@@ -1846,6 +1846,21 @@ fn check_call(idx: int) {
         let t = infer(a0)
         if t != 6 && t != 9 && t != 5 {
             check_die("clear needs an array:", name)
+        }
+    } else if name == "truncate" {
+        if nargs != 2 {
+            check_die("wrong argument count for", name)
+        }
+        let a0 = nnext[f]
+        check_mutable_place(a0, "cannot truncate immutable",
+                            "invalid truncate target:", name)
+        let t = infer(a0)
+        if t != 6 && t != 9 && t != 5 {
+            check_die("truncate needs an array:", name)
+        }
+        let it = infer(nnext[a0])
+        if it != 0 && it != 5 {
+            check_die("truncate length needs int:", name)
         }
     } else if name == "sort" {
         if nargs != 1 {
@@ -3855,6 +3870,24 @@ fn gen_call(idx: int) {
         w(")")
         return
     }
+    if nkind[f] == "ident" && ntext[f] == "truncate" {
+        let a = nnext[f]
+        let b = nnext[a]
+        let seq = gen_arg_temps(a)
+        w("ache_arr_truncate(")
+        if seq {
+            w("_a0, _a1)")
+        } else {
+            gen_expr(a)
+            w(", ")
+            gen_expr(b)
+            w(")")
+        }
+        if seq {
+            w("; })")
+        }
+        return
+    }
     if nkind[f] == "ident" && ntext[f] == "pop" {
         let a = nnext[f]
         if infer(a) == 9 {
@@ -5120,6 +5153,12 @@ fn emit_prelude() {
     w("/* clear empties the array but keeps its capacity, so a\n")
     w("   reused buffer does not grow again from scratch. */\n")
     w("static __attribute__((unused)) void ache_arr_clear(AcheArray* a) { a->len = 0; }\n")
+    w("/* truncate drops the tail past n, keeping capacity; n\n")
+    w("   outside 0..len traps, like every other bound here. */\n")
+    w("static __attribute__((unused)) void ache_arr_truncate(AcheArray* a, int64_t n) {\n")
+    w("  if (n < 0 || n > a->len) { fprintf(stderr, \"truncate out of bounds: %lld (len %lld)\\n\", (long long)n, (long long)a->len); exit(1); }\n")
+    w("  a->len = n;\n")
+    w("}\n")
     w("static __attribute__((unused)) int64_t ache_arr_len(AcheArray* a) { return a->len; }\n")
     w("static __attribute__((unused)) void ache_arr_set(AcheArray* a, int64_t i, int64_t v) {\n")
     w("  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds\\n\"); exit(1); }\n")

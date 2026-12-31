@@ -1732,6 +1732,44 @@ reject "clear is void" 'fn main() { let mut xs = [1] print(clear(xs)) }'
 check_diff /tmp/ache-reject.ache
 reject "clear redefinition" 'fn clear(xs: int) { } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# truncate drops the tail past n in either array kind, keeping
+# the array usable; n outside 0..len traps. Mutable place.
+printf 'fn main() { let mut xs = [1, 2, 3, 4] truncate(xs, 2) print(len(xs)) print(xs[0] + xs[1]) truncate(xs, 2) print(len(xs)) push(xs, 9) print(xs[2]) truncate(xs, 0) print(len(xs)) let mut ws = ["a", "b", "c"] truncate(ws, 1) print(join(ws, "|")) let mut zs = [5, 6, 7] truncate(zs, pop(zs) - 5) print(len(zs)) print(zs[0] + zs[1]) }\n' > /tmp/ache-truncate.ache
+./seed/ache emit-c /tmp/ache-truncate.ache > /tmp/ache-truncate.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-truncate /tmp/ache-truncate.c
+[ "$(/tmp/ache-truncate)" = "2
+3
+2
+9
+0
+a
+2
+11" ] || { echo "FAIL truncate"; /tmp/ache-truncate; exit 1; }
+check_diff /tmp/ache-truncate.ache
+emit_diff /tmp/ache-truncate.ache
+printf 'fn main() { let mut xs = [1, 2] truncate(xs, 3) }\n' > /tmp/ache-truncate-oob.ache
+./seed/ache emit-c /tmp/ache-truncate-oob.ache > /tmp/ache-truncate-oob.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-truncate-oob /tmp/ache-truncate-oob.c
+if /tmp/ache-truncate-oob > /dev/null 2> /tmp/ache-truncate-oob.err; then echo "FAIL truncate oob ran"; exit 1; fi
+grep -q "truncate out of bounds: 3 (len 2)" /tmp/ache-truncate-oob.err || { echo "FAIL truncate oob message"; exit 1; }
+emit_diff /tmp/ache-truncate-oob.ache
+printf 'fn main() { let mut xs = [1, 2] truncate(xs, 0 - 1) }\n' > /tmp/ache-truncate-neg.ache
+./seed/ache emit-c /tmp/ache-truncate-neg.ache > /tmp/ache-truncate-neg.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-truncate-neg /tmp/ache-truncate-neg.c
+if /tmp/ache-truncate-neg > /dev/null 2>&1; then echo "FAIL truncate negative ran"; exit 1; fi
+emit_diff /tmp/ache-truncate-neg.ache
+reject "truncate immutable" 'fn main() { let xs = [1, 2] truncate(xs, 1) }'
+check_diff /tmp/ache-reject.ache
+reject "truncate string" 'fn main() { let mut s = "ab" truncate(s, 1) }'
+check_diff /tmp/ache-reject.ache
+reject "truncate length type" 'fn main() { let mut xs = [1] truncate(xs, "1") }'
+check_diff /tmp/ache-reject.ache
+reject "truncate arity" 'fn main() { let mut xs = [1] truncate(xs) }'
+check_diff /tmp/ache-reject.ache
+reject "truncate is void" 'fn main() { let mut xs = [1] print(truncate(xs, 0)) }'
+check_diff /tmp/ache-reject.ache
+reject "truncate redefinition" 'fn truncate(xs: int, n: int) { } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # top-level symbol lookup is hash-indexed, not a scan per reference:
 # 4000 functions called in reverse definition order (the worst case
 # for a linear scan) check and emit well inside the timeout, and a
