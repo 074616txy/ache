@@ -355,6 +355,17 @@ printf 'fn main() { print(len(chr(1))) print(len(chr(255))) }\n' > /tmp/ache-chr
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-chr /tmp/ache-chr.c
 [ "$(/tmp/ache-chr)" = "1
 1" ] || { echo "FAIL chr bounds"; exit 1; }
+# deep non-tail recursion traps with a diagnostic instead of SIGSEGV;
+# moderate recursion still runs (the guard is not a depth limit)
+printf 'fn f(n: int) -> int { if n == 0 { return 0 } return f(n - 1) + len(str(n)) }\nfn main() { print(f(500000)) }\n' > /tmp/ache-deep.ache
+./seed/ache emit-c /tmp/ache-deep.ache > /tmp/ache-deep.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-deep /tmp/ache-deep.c
+rc=0; err=$($TO /tmp/ache-deep 2>&1 >/dev/null) || rc=$?
+[ $rc -eq 1 ] && [ "$err" = "stack overflow" ] || { echo "FAIL deep recursion rc=$rc err=$err"; exit 1; }
+printf 'fn f(n: int) -> int { if n == 0 { return 0 } return f(n - 1) + 1 }\nfn main() { print(f(10000)) }\n' > /tmp/ache-deep.ache
+./seed/ache emit-c /tmp/ache-deep.ache > /tmp/ache-deep.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-deep /tmp/ache-deep.c
+[ "$(/tmp/ache-deep)" = "10000" ] || { echo "FAIL moderate recursion"; exit 1; }
 # read_file loops instead of fseek/ftell: pipes and /proc work,
 # a directory is an error, not an empty string
 printf 'fn main() { print(read_file("/dev/stdin")) }\n' > /tmp/ache-rfpipe.ache

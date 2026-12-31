@@ -2533,6 +2533,33 @@ static void gen_program(int prog) {
     printf("#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdarg.h>\n"
            "#include <string.h>\n#include <stdlib.h>\n#include <sys/stat.h>\n"
            "#include <time.h>\n#include <errno.h>\n"
+           "#include <signal.h>\n"
+           "#include <unistd.h>\n"
+           "/* Deep recursion must fail with a diagnostic, not a bare SIGSEGV.\n"
+           "   The handler runs on an alternate stack because the main stack is\n"
+           "   exhausted by definition when it fires; write/_exit are the only\n"
+           "   async-signal-safe calls it needs. */\n"
+           "static char ache_alt_stack[65536];\n"
+           "static void ache_stack_overflow(int sig) {\n"
+           "  (void)sig;\n"
+           "  const char msg[] = \"stack overflow\\n\";\n"
+           "  ssize_t ignored = write(2, msg, sizeof(msg) - 1);\n"
+           "  (void)ignored;\n"
+           "  _exit(1);\n"
+           "}\n"
+           "static void ache_install_stack_guard(void) {\n"
+           "  stack_t ss;\n"
+           "  ss.ss_sp = ache_alt_stack;\n"
+           "  ss.ss_size = sizeof(ache_alt_stack);\n"
+           "  ss.ss_flags = 0;\n"
+           "  if (sigaltstack(&ss, NULL) != 0) return;\n"
+           "  struct sigaction sa;\n"
+           "  memset(&sa, 0, sizeof(sa));\n"
+           "  sa.sa_handler = ache_stack_overflow;\n"
+           "  sigemptyset(&sa.sa_mask);\n"
+           "  sa.sa_flags = SA_ONSTACK;\n"
+           "  sigaction(SIGSEGV, &sa, NULL);\n"
+           "}\n"
            "static int ache_argc; static char **ache_argv;\n"
            "static __attribute__((unused)) int64_t ache_arg_count(void) { return ache_argc; }\n"
            "static __attribute__((unused)) const char* ache_arg(int64_t i) {\n"
@@ -3160,7 +3187,7 @@ static void gen_program(int prog) {
         }
         printf(") ");
         if (is_main) {
-            printf("{ ache_argc = argc; ache_argv = argv;\n");
+            printf("{ ache_install_stack_guard(); ache_argc = argc; ache_argv = argv;\n");
             for (int g = nodes[prog].child; g >= 0; g = nodes[g].next) {
                 if (nodes[g].kind != N_LET) continue;
                 printf("ache_v_%.*s = ", (int)nodes[g].n, nodes[g].s);
