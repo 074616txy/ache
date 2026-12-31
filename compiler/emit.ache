@@ -744,6 +744,71 @@ let mut var_name = [""]
 let mut var_ty = [0]
 let mut var_owner = [""]
 let mut var_tag = [0]
+let mut fn_node = [0]
+let mut st_var_count = [0]
+
+// Hash indexes over the top-level tables (name -> 1-based position,
+// 0 = absent), so lookup stays near-constant as programs grow; a
+// scan per reference made checking quadratic. Fields and variants
+// are keyed by owner + "." + name (identifiers never contain ".").
+// The first entry with a key wins, matching the old scans;
+// duplicates are rejected during registration anyway. Globals are
+// not copied into every scope: lookup checks locals first, then
+// falls back to g_idx, bounded by globals_visible while global
+// initializers are checked in source order.
+let mut g_idx = map_new()
+let mut globals_visible = 0
+let mut fn_idx = map_new()
+let mut st_idx = map_new()
+let mut fld_idx = map_new()
+let mut fld_name_idx = map_new()
+let mut fld_owner_idx = map_new()
+let mut var_idx = map_new()
+
+fn global_find(name: string) -> int {
+    if map_has(g_idx, name) {
+        return map_get(g_idx, name)
+    }
+    return 0
+}
+
+fn global_lookup(name: string) -> int {
+    let gi = global_find(name)
+    if gi > 0 && gi <= globals_visible {
+        return gi
+    }
+    return 0
+}
+
+fn fn_find(name: string) -> int {
+    if map_has(fn_idx, name) {
+        return map_get(fn_idx, name)
+    }
+    return 0
+}
+
+fn st_find(name: string) -> int {
+    if map_has(st_idx, name) {
+        return map_get(st_idx, name)
+    }
+    return 0
+}
+
+fn fld_find(owner: string, name: string) -> int {
+    let key = owner + "." + name
+    if map_has(fld_idx, key) {
+        return map_get(fld_idx, key)
+    }
+    return 0
+}
+
+fn var_find(owner: string, name: string) -> int {
+    let key = owner + "." + name
+    if map_has(var_idx, key) {
+        return map_get(var_idx, key)
+    }
+    return 0
+}
 
 let mut check_node = -1
 let mut loop_depth = 0
@@ -786,6 +851,10 @@ fn sym_find_ty(name: string) -> int {
         }
         i -= 1
     }
+    let gi = global_lookup(name)
+    if gi > 0 {
+        return g_ty[gi]
+    }
     return 5
 }
 
@@ -797,16 +866,17 @@ fn lookup_mutable(name: string) -> int {
         }
         i -= 1
     }
+    let gi = global_lookup(name)
+    if gi > 0 {
+        return g_mut[gi]
+    }
     return -1
 }
 
 fn struct_arity(name: string) -> int {
-    let mut i = 1
-    while i < len(st_name) {
-        if st_name[i] == name {
-            return st_arity[i]
-        }
-        i += 1
+    let i = st_find(name)
+    if i > 0 {
+        return st_arity[i]
     }
     return -1
 }
@@ -821,23 +891,17 @@ fn is_enum(name: string) -> bool {
 
 // Variants are scoped to their enum: A.X and B.X are different variants.
 fn variant_tag(owner: string, name: string) -> int {
-    let mut i = 1
-    while i < len(var_name) {
-        if var_name[i] == name && var_owner[i] == owner {
-            return var_tag[i]
-        }
-        i += 1
+    let i = var_find(owner, name)
+    if i > 0 {
+        return var_tag[i]
     }
     return -1
 }
 
 fn variant_payload(owner: string, name: string) -> int {
-    let mut i = 1
-    while i < len(var_name) {
-        if var_name[i] == name && var_owner[i] == owner {
-            return var_ty[i]
-        }
-        i += 1
+    let i = var_find(owner, name)
+    if i > 0 {
+        return var_ty[i]
     }
     return 5
 }
@@ -999,13 +1063,16 @@ fn infer(idx: int) -> int {
             return 10
         }
         let sn = expr_type_name(base)
-        let mut i = 1
-        while i < len(fld_name) {
-            if fld_name[i] == ntext[idx] &&
-               (sn == "" || fld_owner[i] == sn) {
-                return fld_ty[i]
+        let mut fi = 0
+        if sn == "" {
+            if map_has(fld_name_idx, ntext[idx]) {
+                fi = map_get(fld_name_idx, ntext[idx])
             }
-            i += 1
+        } else {
+            fi = fld_find(sn, ntext[idx])
+        }
+        if fi > 0 {
+            return fld_ty[fi]
         }
         return 0
     }
@@ -1025,12 +1092,9 @@ fn infer(idx: int) -> int {
             if is_struct(ntext[f]) {
                 return 7
             }
-            let mut i = 1
-            while i < len(fn_name) {
-                if fn_name[i] == ntext[f] {
-                    return fn_ret[i]
-                }
-                i += 1
+            let fi = fn_find(ntext[f])
+            if fi > 0 {
+                return fn_ret[fi]
             }
             return 5
         }
@@ -1043,55 +1107,41 @@ fn infer(idx: int) -> int {
 }
 
 fn register_structs(prog: int) {
+    // Type names first, so fields and payloads can reference types
+    // declared later in the file. Duplicate checks run in declaration
+    // order, so the first duplicate reported is unchanged.
     let mut c = nchild[prog]
     while c >= 0 {
         if nkind[c] == "struct" || nkind[c] == "enum" {
-            let mut d = nchild[prog]
-            while d >= 0 && d != c {
-                if (nkind[d] == "struct" || nkind[d] == "enum") &&
-                   ntext[d] == ntext[c] {
-                    eprint("error: duplicate type '" + ntext[c] + "'")
+            if st_find(ntext[c]) > 0 {
+                eprint("error: duplicate type '" + ntext[c] + "'")
+                exit(1)
+            }
+            let mut members = map_new()
+            let mut nmembers = 0
+            let mut p = nchild[c]
+            while p >= 0 {
+                if map_has(members, ntext[p]) {
+                    let mut what = "variant"
+                    if nkind[c] == "struct" {
+                        what = "field"
+                    }
+                    eprint("error: duplicate " + what + " '" + ntext[p] +
+                           "' in '" + ntext[c] + "'")
                     exit(1)
                 }
-                d = nnext[d]
-            }
-            let mut p = nchild[c]
-            while p >= 0 {
-                let mut q = nchild[c]
-                while q >= 0 && q != p {
-                    if ntext[q] == ntext[p] {
-                        let mut what = "variant"
-                        if nkind[c] == "struct" {
-                            what = "field"
-                        }
-                        eprint("error: duplicate " + what + " '" + ntext[p] +
-                               "' in '" + ntext[c] + "'")
-                        exit(1)
-                    }
-                    q = nnext[q]
-                }
-                p = nnext[p]
-            }
-        }
-        c = nnext[c]
-    }
-    // Type names first, so fields and payloads can reference types
-    // declared later in the file.
-    c = nchild[prog]
-    while c >= 0 {
-        if nkind[c] == "struct" {
-            let mut nfields = 0
-            let mut p = nchild[c]
-            while p >= 0 {
-                nfields += 1
+                map_set(members, ntext[p], 1)
+                nmembers += 1
                 p = nnext[p]
             }
             push(st_name, ntext[c])
-            push(st_arity, nfields)
-        }
-        if nkind[c] == "enum" {
-            push(st_name, ntext[c])
-            push(st_arity, -2)
+            if nkind[c] == "struct" {
+                push(st_arity, nmembers)
+            } else {
+                push(st_arity, -2)
+            }
+            push(st_var_count, nmembers)
+            map_set(st_idx, ntext[c], len(st_name) - 1)
         }
         c = nnext[c]
     }
@@ -1104,6 +1154,14 @@ fn register_structs(prog: int) {
                 push(fld_ty, type_of_name(ntext[nchild[p]]))
                 push(fld_owner, ntext[c])
                 push(fld_aux, ntext[nchild[p]])
+                let fi = len(fld_name) - 1
+                map_set(fld_idx, ntext[c] + "." + ntext[p], fi)
+                if !map_has(fld_name_idx, ntext[p]) {
+                    map_set(fld_name_idx, ntext[p], fi)
+                }
+                if !map_has(fld_owner_idx, ntext[c]) {
+                    map_set(fld_owner_idx, ntext[c], fi)
+                }
                 p = nnext[p]
             }
         }
@@ -1123,6 +1181,7 @@ fn register_structs(prog: int) {
                 push(var_ty, pt)
                 push(var_owner, ntext[c])
                 push(var_tag, tag)
+                map_set(var_idx, ntext[c] + "." + ntext[p], len(var_name) - 1)
                 tag += 1
                 p = nnext[p]
             }
@@ -1132,12 +1191,9 @@ fn register_structs(prog: int) {
 }
 
 fn fn_arity(name: string) -> int {
-    let mut i = 1
-    while i < len(fn_name) {
-        if fn_name[i] == name {
-            return fn_arity_tab[i]
-        }
-        i += 1
+    let i = fn_find(name)
+    if i > 0 {
+        return fn_arity_tab[i]
     }
     return -1
 }
@@ -1169,6 +1225,10 @@ fn expr_type_name(idx: int) -> string {
             }
             i -= 1
         }
+        let gi = global_lookup(ntext[idx])
+        if gi > 0 {
+            return g_tname[gi]
+        }
         return ""
     }
     if kind == "field" {
@@ -1181,12 +1241,9 @@ fn expr_type_name(idx: int) -> string {
         if owner == "" {
             return ""
         }
-        let mut i = 1
-        while i < len(fld_name) {
-            if fld_name[i] == ntext[idx] && fld_owner[i] == owner {
-                return fld_aux[i]
-            }
-            i += 1
+        let fi = fld_find(owner, ntext[idx])
+        if fi > 0 {
+            return fld_aux[fi]
         }
         return ""
     }
@@ -1203,12 +1260,9 @@ fn expr_type_name(idx: int) -> string {
             if is_struct(ntext[f]) {
                 return ntext[f]
             }
-            let mut i = 1
-            while i < len(fn_name) {
-                if fn_name[i] == ntext[f] {
-                    return fn_ret_name[i]
-                }
-                i += 1
+            let fi = fn_find(ntext[f])
+            if fi > 0 {
+                return fn_ret_name[fi]
             }
         }
         return ""
@@ -1557,22 +1611,17 @@ fn check_call(idx: int) {
         if struct_arity(name) != nargs {
             check_die("wrong field count for", name)
         }
+        // Fields of one struct are registered consecutively, so the
+        // owner's first field plus the argument offset is the field.
+        let mut first_fi = 0
+        if map_has(fld_owner_idx, name) {
+            first_fi = map_get(fld_owner_idx, name)
+        }
         let mut ai = 0
         a = nnext[f]
         while a >= 0 {
-            let mut fi = -1
-            let mut seen = 0
-            let mut i = 1
-            while i < len(fld_name) {
-                if fld_owner[i] == name {
-                    if seen == ai {
-                        fi = i
-                    }
-                    seen += 1
-                }
-                i += 1
-            }
-            if fi >= 0 {
+            let fi = first_fi + ai
+            if first_fi > 0 && fi < len(fld_name) && fld_owner[fi] == name {
                 let t = infer(a)
                 if t != 5 && t != fld_ty[fi] {
                     check_die("field type mismatch in construction of", name)
@@ -1596,10 +1645,7 @@ fn check_call(idx: int) {
         if ar != nargs {
             check_die("wrong argument count for", name)
         }
-        let mut fi = 1
-        while fn_name[fi] != name {
-            fi += 1
-        }
+        let fi = fn_find(name)
         let mut ai = 0
         a = nnext[f]
         while a >= 0 {
@@ -1765,18 +1811,8 @@ fn check_expr_inner(idx: int) {
                 check_die("field access on non-struct value:", ntext[idx])
             }
             let owner = expr_type_name(base)
-            if owner != "" {
-                let mut found = false
-                let mut i = 1
-                while i < len(fld_name) {
-                    if fld_name[i] == ntext[idx] && fld_owner[i] == owner {
-                        found = true
-                    }
-                    i += 1
-                }
-                if !found {
-                    check_die("struct has no field", ntext[idx])
-                }
+            if owner != "" && fld_find(owner, ntext[idx]) == 0 {
+                check_die("struct has no field", ntext[idx])
             }
         }
         return
@@ -1898,12 +1934,9 @@ fn check_expr_inner(idx: int) {
         if !has_wild {
             if sty == 10 && en != "" {
                 let mut total = 0
-                let mut i = 1
-                while i < len(var_name) {
-                    if var_owner[i] == en {
-                        total += 1
-                    }
-                    i += 1
+                let si = st_find(en)
+                if si > 0 {
+                    total = st_var_count[si]
                 }
                 if narms < total {
                     check_die("match is not exhaustive, missing variants of",
@@ -2160,13 +2193,10 @@ fn init_walk(idx: int) {
     }
     let kind = nkind[idx]
     if kind == "ident" {
-        let mut i = init_current
-        while i < len(g_name) {
-            if g_name[i] == ntext[idx] && !init_in_scope(ntext[idx]) {
-                check_node = idx
-                check_die("global used before initialization", ntext[idx])
-            }
-            i += 1
+        let gi = global_find(ntext[idx])
+        if gi >= init_current && gi > 0 && !init_in_scope(ntext[idx]) {
+            check_node = idx
+            check_die("global used before initialization", ntext[idx])
         }
     } else if kind == "call" {
         let f = nchild[idx]
@@ -2177,14 +2207,9 @@ fn init_walk(idx: int) {
         }
         if nkind[f] == "ident" && !is_reserved(ntext[f]) &&
            !is_struct(ntext[f]) {
-            let mut c = nchild[init_prog]
-            let mut found = false
-            while c >= 0 && !found {
-                if nkind[c] == "fn" && ntext[c] == ntext[f] {
-                    init_walk_fn(c)
-                    found = true
-                }
-                c = nnext[c]
+            let fi = fn_find(ntext[f])
+            if fi > 0 {
+                init_walk_fn(fn_node[fi])
             }
         } else if nkind[f] != "ident" && nkind[f] != "field" {
             init_walk(f)
@@ -2249,15 +2274,13 @@ fn check_global_init_reach(prog: int, init: int, gi: int) {
 }
 
 fn check_program(prog: int) {
+    globals_visible = 0
+    nsyms = 0
     let mut c = nchild[prog]
     while c >= 0 {
         if nkind[c] == "let" {
-            let mut i = 1
-            while i < len(g_name) {
-                if g_name[i] == ntext[c] {
-                    check_die("duplicate global", ntext[c])
-                }
-                i += 1
+            if global_find(ntext[c]) > 0 {
+                check_die("duplicate global", ntext[c])
             }
             push(g_name, ntext[c])
             push(g_ty, infer(nchild[c]))
@@ -2279,6 +2302,7 @@ fn check_program(prog: int) {
                 }
             }
             push(g_tname, tname)
+            map_set(g_idx, ntext[c], len(g_name) - 1)
         }
         c = nnext[c]
     }
@@ -2372,6 +2396,8 @@ fn check_program(prog: int) {
             push(fn_arity_tab, ar)
             push(fn_ret, ret)
             push(fn_ret_name, ret_name)
+            push(fn_node, c)
+            map_set(fn_idx, ntext[c], len(fn_name) - 1)
             if ntext[c] == "main" {
                 mains += 1
                 if ar != 0 {
@@ -2402,11 +2428,7 @@ fn check_program(prog: int) {
                 check_die("global name collides with function", ntext[c])
             }
             nsyms = 0
-            let mut i = 1
-            while i < gi {
-                sym_add(g_name[i], g_ty[i], g_tname[i], g_mut[i])
-                i += 1
-            }
+            globals_visible = gi - 1
             check_expr(nchild[c])
             if infer(nchild[c]) == 4 {
                 check_die("cannot bind a void value to", ntext[c])
@@ -2425,20 +2447,13 @@ fn check_program(prog: int) {
     while c >= 0 {
         if nkind[c] == "fn" {
             nsyms = 0
-            let mut gi = 1
-            while gi < len(g_name) {
-                sym_add(g_name[gi], g_ty[gi], g_tname[gi], g_mut[gi])
-                gi += 1
-            }
+            globals_visible = len(g_name) - 1
             cur_ret_ty = 5
             cur_ret_name = ""
-            let mut fi = 1
-            while fi < len(fn_name) {
-                if fn_name[fi] == ntext[c] {
-                    cur_ret_ty = fn_ret[fi]
-                    cur_ret_name = fn_ret_name[fi]
-                }
-                fi += 1
+            let fi = fn_find(ntext[c])
+            if fi > 0 {
+                cur_ret_ty = fn_ret[fi]
+                cur_ret_name = fn_ret_name[fi]
             }
             let mut p = nchild[c]
             while p >= 0 {
@@ -2529,6 +2544,10 @@ fn shadow_id(name: string) -> int {
         }
         i += 1
     }
+    if global_lookup(name) > 0 {
+        gen_name_seq += 1
+        return gen_name_seq
+    }
     return 0
 }
 
@@ -2545,33 +2564,23 @@ fn w_sym_name(name: string, id: int) {
     }
 }
 
-fn seed_globals_gen() {
+fn reset_locals() {
     nsyms = 0
-    let mut i = 1
-    while i < len(g_name) {
-        sym_add(g_name[i], g_ty[i], g_tname[i], g_mut[i])
-        i += 1
-    }
+    globals_visible = len(g_name) - 1
 }
 
 fn fn_ret_ty(name: string) -> int {
-    let mut i = 1
-    while i < len(fn_name) {
-        if fn_name[i] == name {
-            return fn_ret[i]
-        }
-        i += 1
+    let i = fn_find(name)
+    if i > 0 {
+        return fn_ret[i]
     }
     return 5
 }
 
 fn fn_ret_tname(name: string) -> string {
-    let mut i = 1
-    while i < len(fn_name) {
-        if fn_name[i] == name {
-            return fn_ret_name[i]
-        }
-        i += 1
+    let i = fn_find(name)
+    if i > 0 {
+        return fn_ret_name[i]
     }
     return ""
 }
@@ -3632,7 +3641,7 @@ fn param_ty(p: int) -> int {
 fn gen_program(prog: int) {
     emit_prelude()
     gen_typedefs(prog)
-    seed_globals_gen()
+    reset_locals()
     // Global declarations; initializers run at the top of main, in
     // source order: array, map and string-concat initializers are
     // not C constant expressions.
@@ -3641,12 +3650,9 @@ fn gen_program(prog: int) {
         if nkind[c] == "let" {
             let ty = infer(nchild[c])
             let mut tn = ""
-            let mut i = 1
-            while i < len(g_name) {
-                if g_name[i] == ntext[c] {
-                    tn = g_tname[i]
-                }
-                i += 1
+            let gi = global_find(ntext[c])
+            if gi > 0 {
+                tn = g_tname[gi]
             }
             if (ty == 7 || ty == 10) && tn != "" {
                 w("ache_u_" + tn + " ache_v_" + ntext[c] + ";\n")
@@ -3693,7 +3699,7 @@ fn gen_program(prog: int) {
         if nkind[c] != "fn" {
             cg_die("top-level declaration", c)
         }
-        seed_globals_gen()
+        reset_locals()
         w_fn_header(c)
         let mut first = true
         let mut block = -1
