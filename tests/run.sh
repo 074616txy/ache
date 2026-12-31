@@ -1093,7 +1093,7 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf /tmp/ache-elf.c
 /tmp/ache-elf /tmp/ache-hello
 /tmp/ache-elf /tmp/ache-hello2
 cmp /tmp/ache-hello /tmp/ache-hello2
-[ "$(wc -c < /tmp/ache-hello)" -eq 428 ] || { echo "FAIL elf size"; exit 1; }
+[ "$(wc -c < /tmp/ache-hello)" -eq 484 ] || { echo "FAIL elf size"; exit 1; }
 if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
     rc=0; out=$(/tmp/ache-hello) || rc=$?
     [ "$out" = "hello

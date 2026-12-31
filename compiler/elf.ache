@@ -10,8 +10,10 @@
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
 //
-// Layout: ELF header (64 bytes) + one program header (56 bytes),
-// then code and message in a single read+execute PT_LOAD segment
+// Layout: ELF header (64 bytes) + two program headers (56 bytes
+// each), then code and message in a single read+execute PT_LOAD
+// segment, plus a PT_GNU_STACK header marking the stack
+// non-executable
 // based at 0x400000. No section table, no interpreter, no
 // relocations in the file: all fixups are resolved before writing.
 
@@ -419,7 +421,7 @@ fn build_code() {
 
 fn build() {
     let base = 0x400000
-    let header_size = 120
+    let header_size = 176
     let file_size = header_size + len(code)
     // e_ident: magic, 64-bit, little-endian, version, System V
     push_u8(0x7F)
@@ -440,7 +442,7 @@ fn build() {
     push_u32(0)
     push_u16(64)
     push_u16(56)
-    push_u16(1)
+    push_u16(2)
     push_u16(0)
     push_u16(0)
     push_u16(0)
@@ -453,6 +455,15 @@ fn build() {
     push_u64(file_size)
     push_u64(file_size)
     push_u64(0x1000)
+    // PT_GNU_STACK, read+write, no execute
+    push_u32(0x6474E551)
+    push_u32(6)
+    push_u64(0)
+    push_u64(0)
+    push_u64(0)
+    push_u64(0)
+    push_u64(0)
+    push_u64(0x10)
     let mut i = 0
     while i < len(code) {
         push_u8(code[i])
