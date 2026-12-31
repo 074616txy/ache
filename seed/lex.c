@@ -97,7 +97,7 @@ int main(int argc, char **argv) {
             emit("STRING", l, cc, src+start, pos-start);
         } else {
             char two[3] = {0,0,0};
-            const char *ops2[] = {"==","!=","<=",">=","&&","||","->","=>","?.","..","+=","-=","*=","/=",0};
+            const char *ops2[] = {"==","!=","<=",">=","&&","||","->","=>","?.","..","+=","-=","*=","/=","%=",0};
             int matched = 0;
             if (peek2()) { two[0]=c; two[1]=peek2();
                 for (int i=0; ops2[i]; i++) if (!strcmp(two, ops2[i])) matched=1; }

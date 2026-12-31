@@ -233,7 +233,7 @@ fn lex_all(src: string) {
                 two = slice(src, i, i + 2)
             }
             let ops2 = ["==", "!=", "<=", ">=", "&&", "||", "->", "=>",
-                        "?.", "..", "+=", "-=", "*=", "/=", "<<", ">>"]
+                        "?.", "..", "+=", "-=", "*=", "/=", "%=", "<<", ">>"]
             let mut matched = false
             for op in ops2 {
                 if op == two {
@@ -594,7 +594,8 @@ fn parse_level(level: int) -> int {
 
 fn parse_expr() -> int {
     let e = parse_level(10)
-    if is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") {
+    if is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") ||
+       is_op("%=") {
         parse_depth += 1
         if parse_depth > 256 {
             eprint("error: nesting too deep")
