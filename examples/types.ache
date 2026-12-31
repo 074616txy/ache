@@ -16,3 +16,12 @@ fn describe(s: Shape) -> string {
         Shape.Point => "point"
     }
 }
+
+fn main() {
+    let u = User("Ada", 36)
+    print(u.name)
+    print(u.age)
+    print(describe(Shape.Circle(2.0)))
+    print(describe(Shape.Square(3.0)))
+    print(describe(Shape.Point))
+}

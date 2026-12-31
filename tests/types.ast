@@ -55,4 +55,70 @@
       )
     )
   )
+  (fn main
+    (block
+      (let u
+        (call
+          (ident User)
+          (string "Ada")
+          (int 36)
+        )
+      )
+      (expr
+        (call
+          (ident print)
+          (field name
+            (ident u)
+          )
+        )
+      )
+      (expr
+        (call
+          (ident print)
+          (field age
+            (ident u)
+          )
+        )
+      )
+      (expr
+        (call
+          (ident print)
+          (call
+            (ident describe)
+            (call
+              (field Circle
+                (ident Shape)
+              )
+              (float 2.0)
+            )
+          )
+        )
+      )
+      (expr
+        (call
+          (ident print)
+          (call
+            (ident describe)
+            (call
+              (field Square
+                (ident Shape)
+              )
+              (float 3.0)
+            )
+          )
+        )
+      )
+      (expr
+        (call
+          (ident print)
+          (call
+            (ident describe)
+            (field Point
+              (ident Shape)
+            )
+          )
+        )
+      )
+    )
+  )
 )

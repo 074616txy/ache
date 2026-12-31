@@ -26,4 +26,35 @@
       )
     )
   )
+  (fn main
+    (block
+      (expr
+        (call
+          (ident print)
+          (call
+            (ident grade)
+            (int 100)
+          )
+        )
+      )
+      (expr
+        (call
+          (ident print)
+          (call
+            (ident grade)
+            (int 0)
+          )
+        )
+      )
+      (expr
+        (call
+          (ident print)
+          (call
+            (ident grade)
+            (int 55)
+          )
+        )
+      )
+    )
+  )
 )
