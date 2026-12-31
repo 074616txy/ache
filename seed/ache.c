@@ -654,7 +654,13 @@ static void gen_expr(int idx) {
                 printf("({ AcheArray* _a = "); gen_expr(arr);
                 printf("; int64_t _i = "); gen_expr(ix);
                 printf("; int64_t _v = (int64_t)(uintptr_t)("); gen_expr(b);
-                printf("); ache_arr_set(_a, _i, _v); })");
+                /* an assignment expression yields the stored value,
+                   like the compound form below */
+                if (infer(a)==TY_STR)
+                    printf("); ache_arr_set(_a, _i, _v); "
+                           "(const char*)(uintptr_t)_v; })");
+                else
+                    printf("); ache_arr_set(_a, _i, _v); _v; })");
             } else if (nd->n==2 && nd->s[1]=='=' && strchr("+-*/", nd->s[0]) &&
                        nodes[a].kind==N_INDEX) {
                 /* the array, index, and current element evaluate exactly

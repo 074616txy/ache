@@ -2720,7 +2720,14 @@ fn gen_bin(idx: int) {
         gen_expr(nnext[arr])
         w("; int64_t _v = (int64_t)(uintptr_t)(")
         gen_expr(b)
-        w("); ache_arr_set(_a, _i, _v); })")
+        // an assignment expression yields the stored value,
+        // like the compound form below
+        if infer(a) == 3 {
+            w("); ache_arr_set(_a, _i, _v); " +
+              "(const char*)(uintptr_t)_v; })")
+        } else {
+            w("); ache_arr_set(_a, _i, _v); _v; })")
+        }
         return
     }
     if (op == "+=" || op == "-=" || op == "*=" || op == "/=") &&

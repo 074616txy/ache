@@ -416,6 +416,19 @@ bc
 z" ] || { echo "FAIL assignment expression type"; exit 1; }
 check_diff /tmp/ache-assigntype.ache
 emit_diff /tmp/ache-assigntype.ache
+# plain indexed assignment is an expression too: it yields the stored
+# value (int and string), it is not a void statement
+printf 'fn main() { let mut xs = [1, 2] print(xs[0] = 9) print((xs[1] = 8) + 1) let mut ss = ["a"] print(ss[0] = "z") print((ss[0] = "y") + "!") print(xs[0]) print(ss[0]) }\n' > /tmp/ache-assignidx.ache
+./seed/ache emit-c /tmp/ache-assignidx.ache > /tmp/ache-assignidx.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-assignidx /tmp/ache-assignidx.c
+[ "$(/tmp/ache-assignidx)" = "9
+9
+z
+y!
+9
+y" ] || { echo "FAIL indexed assignment expression value"; exit 1; }
+check_diff /tmp/ache-assignidx.ache
+emit_diff /tmp/ache-assignidx.ache
 printf 'enum E { A, B } fn main() { let mut e = E.A print(e = E.B) }\n' > /tmp/ache-assignenum.ache
 if ./seed/ache check /tmp/ache-assignenum.ache 2>/dev/null; then echo "FAIL print enum assignment accepted"; exit 1; fi
 check_diff /tmp/ache-assignenum.ache
