@@ -13,7 +13,8 @@
 // [base + index * scale + disp32] addressing, not and inc, generic lea and byte stores
 // with displacement, and a fixup addend into the message, and a rip-relative
 // qword load of a rodata constant, constant shifts, and imul
-// by immediate, and indirect call/jmp through a register),
+// by immediate, indirect call/jmp through a register, and
+// indexed lea),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -592,6 +593,18 @@ fn emit_movzx_byte_indexed(reg: int, base: int, index: int, scale: int, disp: in
 }
 
 
+// lea r64, [base + index * scale + disp32]: address of an
+// array element, for compound assignment and element pointers
+// where a load alone is not enough. Same index restriction as
+// the indexed load/store above.
+fn emit_lea_indexed(reg: int, base: int, index: int, scale: int, disp: int) {
+    emit_rex(true, reg >= 8, index >= 8, base >= 8)
+    emit_u8(0x8D)
+    emit_modrm(2, reg, 4)
+    emit_sib(scale, index, base)
+    emit_u32(disp)
+}
+
 // not r64: bitwise complement, the ~ operator
 fn emit_not_rr(reg: int) {
     emit_rex(true, false, false, reg >= 8)
@@ -818,6 +831,14 @@ fn build_code() {
     emit_call(print_fn)
     label_define(indirect_done)
     emit_mov_imm32(rdi, 77)
+    emit_call(print_fn)
+    // indexed lea: element 1 of the array at rbp-40 plus an
+    // 8-byte displacement is element 2, loaded through the
+    // computed address (30)
+    emit_lea_rbp(rcx, -40)
+    emit_mov_imm32(rdx, 1)
+    emit_lea_indexed(rdi, rcx, rdx, 3, 8)
+    emit_mov_load_mem(rdi, rdi, 0)
     emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
