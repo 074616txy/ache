@@ -16,6 +16,14 @@ awk '/fn is_reserved/,/^}/' compiler/emit.ache | grep -o '"[a-z_][a-z_0-9]*"' | 
 diff /tmp/ache-names-seed.txt /tmp/ache-names-check.txt || { echo "FAIL builtin names drift: seed vs check.ache"; exit 1; }
 diff /tmp/ache-names-seed.txt /tmp/ache-names-emit.txt || { echo "FAIL builtin names drift: seed vs emit.ache"; exit 1; }
 [ -z "$(uniq -d /tmp/ache-names-seed.txt)" ] || { echo "FAIL duplicate builtin name"; exit 1; }
+# Same drift guard for the global-initializer walk depth limit, which
+# is also written three times (seed, check.ache, emit.ache): a long
+# call chain from a global initializer must hit the same limit in all
+# three, or emit rejects programs check accepts.
+for f in seed/ache.c compiler/check.ache compiler/emit.ache; do
+    grep -Eo 'init_depth > [0-9]+' "$f"
+done > /tmp/ache-init-depth.txt
+[ "$(sort -u /tmp/ache-init-depth.txt | wc -l)" -eq 1 ] && [ "$(wc -l < /tmp/ache-init-depth.txt)" -eq 3 ] || { echo "FAIL init_depth limit drift"; cat /tmp/ache-init-depth.txt; exit 1; }
 ./seed/ache lex examples/hello.ache | diff - tests/hello.tokens
 ./seed/ache parse examples/hello.ache | diff - tests/hello.ast
 ./seed/ache parse examples/types.ache | diff - tests/types.ast
@@ -410,6 +418,7 @@ diff /tmp/ache-stage2.c /tmp/ache-stage3.c
 { i=0; while [ $i -lt 199 ]; do echo "fn f$i() -> int { return f$((i+1))() }"; i=$((i+1)); done
   echo 'fn f199() -> int { return 42 }'; echo 'let a = f0()'; echo 'fn main() { print(a) }'; } > /tmp/ache-chain.ache
 check_diff /tmp/ache-chain.ache
+emit_diff /tmp/ache-chain.ache
 # range bounds evaluate left to right: the lower bound is read before
 # the upper bound's side effects run
 printf 'let mut x = 0\nfn hi() -> int { x = 5 return 3 }\nfn main() { for i in x..hi() { print(i) } print(x) }\n' > /tmp/ache-rangeorder.ache
