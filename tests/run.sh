@@ -423,6 +423,12 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-oom /tmp/ache-oom.c
 if [ "$(uname -s)" = "Linux" ]; then
     rc=0; err=$( (ulimit -v 65536; exec $TO /tmp/ache-oom) 2>&1 >/dev/null ) || rc=$?
     [ $rc -eq 1 ] && [ "$err" = "out of memory" ] || { echo "FAIL oom rc=$rc err=$err"; exit 1; }
+    # the seed compiler itself is under the same rule: checking a
+    # huge file under a tight address-space limit exits 1 with a
+    # diagnostic, never a bare segfault
+    awk 'BEGIN{print "fn main() {"; for(i=0;i<500000;i++) print "print(1)"; print "}"}' > /tmp/ache-big.ache
+    rc=0; err=$( (ulimit -v 32768; exec $TO ./seed/ache check /tmp/ache-big.ache) 2>&1 >/dev/null ) || rc=$?
+    [ $rc -eq 1 ] && [ "$err" = "error: out of memory" ] || { echo "FAIL seed oom rc=$rc err=$err"; exit 1; }
 fi
 # read_file loops instead of fseek/ftell: pipes and /proc work,
 # a directory is an error, not an empty string

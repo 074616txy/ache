@@ -11,6 +11,30 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+/* Every allocation in the seed is checked, same rule as the
+   generated prelude: an unchecked NULL segfaults on first write
+   and reports nothing. The macros route all call sites below
+   through the wrappers, so a new site cannot forget the check.
+   Zero sizes round up: realloc(p, 0) may return NULL on success. */
+static void *xmalloc(size_t n) {
+    void *p = malloc(n ? n : 1);
+    if (!p) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+    return p;
+}
+static void *xcalloc(size_t n, size_t sz) {
+    void *p = calloc(n ? n : 1, sz ? sz : 1);
+    if (!p) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+    return p;
+}
+static void *xrealloc(void *p, size_t n) {
+    void *r = realloc(p, n ? n : 1);
+    if (!r) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+    return r;
+}
+#define malloc xmalloc
+#define calloc xcalloc
+#define realloc xrealloc
+
 /* ---------- arena: bump allocator over chunks that never move ----------
    Chunks are never reallocated or freed: pointers handed out stay
    valid for the life of the process. Growing by realloc would move
@@ -4020,7 +4044,11 @@ static int read_ast_depth(Reader *r, int depth) {
 }
 /* Read a whole file by looping, so pipes, /proc and other
    non-seekable inputs work; a directory is a read error, not an
-   empty file. Returns NULL with errno set on failure. */
+   empty file. Returns NULL with errno set on failure, so it uses
+   the raw allocators, not the checked wrappers: undef the
+   routing macros for this one function, restore them after. */
+#undef malloc
+#undef realloc
 static unsigned char *read_whole_file(const char *path, size_t *out_len) {
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
@@ -4049,6 +4077,8 @@ static unsigned char *read_whole_file(const char *path, size_t *out_len) {
     *out_len = n;
     return buf;
 }
+#define malloc xmalloc
+#define realloc xrealloc
 static int load_module(const char *path, int dump_ast) {
     size_t sz;
     unsigned char *buf = read_whole_file(path, &sz);
