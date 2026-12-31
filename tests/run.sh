@@ -221,6 +221,19 @@ ee=0; /tmp/ache-lex /tmp/ache-ctrl4.ache > /dev/null 2> /tmp/ache-self.err || ee
 [ $se -eq 1 ] && [ $ee -eq 1 ] || { echo "FAIL ctrl bad escape exit ($se/$ee)"; exit 1; }
 diff /tmp/ache-seed.err /tmp/ache-self.err
 grep -qF "invalid escape sequence '\\\\x1b'" /tmp/ache-seed.err || grep -qF 'x1b' /tmp/ache-seed.err || { echo "FAIL invalid escape not escaped"; exit 1; }
+# escaping must stay linear: a 200k literal (clean, and with one
+# ESC near the end) lexes fast in the Ache tools too -- rebuilding
+# the displayed text byte by byte used to copy the whole prefix
+# every step and OOM on exactly this shape
+awk 'BEGIN { printf "fn main() { print(\""; for (i = 0; i < 200000; i++) printf "a"; printf "\") }\n" }' > /tmp/ache-longlit.ache
+./seed/ache lex /tmp/ache-longlit.ache > /tmp/ache-seed.tokens
+$TO /tmp/ache-lex /tmp/ache-longlit.ache > /tmp/ache-self.tokens
+diff /tmp/ache-seed.tokens /tmp/ache-self.tokens
+awk 'BEGIN { printf "fn main() { print(\""; for (i = 0; i < 200000; i++) printf "a"; printf "\033b\") }\n" }' > /tmp/ache-longlit.ache
+./seed/ache lex /tmp/ache-longlit.ache > /tmp/ache-seed.tokens
+$TO /tmp/ache-lex /tmp/ache-longlit.ache > /tmp/ache-self.tokens
+diff /tmp/ache-seed.tokens /tmp/ache-self.tokens
+grep -qF '\x1bb' /tmp/ache-self.tokens || { echo "FAIL long literal ESC not escaped"; exit 1; }
 # a NUL byte anywhere (comment, string, identifier) is a lex error,
 # never silent truncation: read_file must fail like the seed lexer
 for nulsrc in '// hi\0there\nfn main() {}\n' \
