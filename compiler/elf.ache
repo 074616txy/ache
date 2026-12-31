@@ -455,6 +455,29 @@ fn emit_mov_imm64(reg: int, lo: int, hi: int) {
     emit_u32(hi)
 }
 
+
+// mov r64, imm32 sign-extended (C7 /0): negative constants in
+// 32-bit range without the 10-byte imm64 form. The B8 form
+// above zero-extends, so it cannot make -1 in one instruction.
+fn emit_mov_imm32_sext(reg: int, imm: int) {
+    emit_rex(true, false, false, reg >= 8)
+    emit_u8(0xC7)
+    emit_modrm(3, 0, reg)
+    emit_u32(imm)
+}
+
+// Materialize any int constant in the shortest form that holds
+// it: sign-extended imm32 when it fits, imm64 otherwise. This
+// is the selector code generation will call for every literal;
+// callers never split lo/hi halves by hand.
+fn emit_mov_imm(reg: int, imm: int) {
+    if imm >= -2147483648 && imm <= 2147483647 {
+        emit_mov_imm32_sext(reg, imm)
+    } else {
+        emit_mov_imm64(reg, imm & 0xFFFFFFFF, imm >> 32)
+    }
+}
+
 // imul r64, r64 (signed multiply, low 64 bits)
 fn emit_imul_rr(dst: int, src: int) {
     emit_rex(true, dst >= 8, false, src >= 8)
@@ -992,6 +1015,15 @@ fn build_code() {
     emit_mov_rr(rdi, rbx)
     emit_call(print_fn)
     emit_mov_rr(rdi, r12)
+    emit_call(print_fn)
+    // constant materialization through emit_mov_imm: a negative
+    // imm32 (sign-extended), then values past 32 bits both ways
+    // (imm64), none split into lo/hi by hand
+    emit_mov_imm(rdi, -123456789)
+    emit_call(print_fn)
+    emit_mov_imm(rdi, 5000000000)
+    emit_call(print_fn)
+    emit_mov_imm(rdi, -5000000000)
     emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
