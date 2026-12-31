@@ -18,7 +18,7 @@
 // a mmap bump arena with an out-of-memory trap, and a
 // write_all loop the trap stubs share, and byte-loop
 // memcpy/memset/memcmp, strlen, arena strcat, strcmp,
-// print_str and bounds-checked byte_at),
+// print_str, bounds-checked byte_at and arena slice),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -1198,6 +1198,55 @@ fn emit_byte_at(strlen_fn: int, trap_oob: int) {
     emit_ret()
 }
 
+// slice(s, a, b): a fresh arena string holding s[a..b],
+// trapping with the seed runtime's message unless
+// 0 <= a <= b <= len. The start check is unsigned against
+// len, so a negative a traps there; after it a is a valid
+// index, so the signed b < a check also catches a negative
+// b, and b > len is the last check. Five pushes preserve
+// rbx/r12-r15 and keep rsp 16-aligned at the inner calls,
+// like strcat.
+fn emit_slice(strlen_fn: int, alloc_fn: int, memcpy_fn: int, trap_oob: int) {
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_push(r14)
+    emit_push(r15)
+    emit_mov_rr(rbx, rdi)
+    emit_mov_rr(r12, rsi)
+    emit_mov_rr(r13, rdx)
+    emit_call(strlen_fn)
+    emit_mov_rr(r14, rax)
+    emit_cmp_rr(r12, r14)
+    emit_jcc(7, trap_oob)
+    emit_cmp_rr(r13, r12)
+    emit_jcc(12, trap_oob)
+    emit_cmp_rr(r13, r14)
+    emit_jcc(15, trap_oob)
+    emit_mov_rr(rdi, r13)
+    emit_sub_rr(rdi, r12)
+    emit_add_imm8(rdi, 1)
+    emit_call(alloc_fn)
+    emit_mov_rr(r15, rax)
+    emit_mov_rr(rdi, r15)
+    emit_mov_rr(rsi, rbx)
+    emit_add_rr(rsi, r12)
+    emit_mov_rr(rdx, r13)
+    emit_sub_rr(rdx, r12)
+    emit_call(memcpy_fn)
+    emit_mov_rr(rcx, r15)
+    emit_add_rr(rcx, r13)
+    emit_sub_rr(rcx, r12)
+    emit_mov_byte_mem_imm(rcx, 0)
+    emit_mov_rr(rax, r15)
+    emit_pop(r15)
+    emit_pop(r14)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -1238,6 +1287,9 @@ fn build_code() {
     let byte_at_fn = label_new()
     let trap_byte_oob = label_new()
     let msg_byte_oob = label_new()
+    let slice_fn = label_new()
+    let trap_slice_oob = label_new()
+    let msg_slice_oob = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
     emit_lea_rip(rsi, msg)
@@ -1787,6 +1839,27 @@ fn build_code() {
     emit_call(byte_at_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_fn)
+    // slice: a middle piece, an empty piece at the very end
+    // (a blank line) and the whole string, each print_str'd;
+    // the trap variant stretches the middle piece past the end
+    emit_lea_rip(rdi, str_a)
+    emit_mov_imm32(rsi, 1)
+    emit_mov_imm32(rdx, 3) // slice end
+    emit_call(slice_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_str_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_mov_imm32(rsi, 4)
+    emit_mov_imm32(rdx, 4)
+    emit_call(slice_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_str_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_mov_imm32(rsi, 0)
+    emit_mov_imm32(rdx, 4)
+    emit_call(slice_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_str_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -1927,6 +2000,10 @@ fn build_code() {
     emit_byte_at(strlen_fn, trap_byte_oob)
     label_define(trap_byte_oob)
     emit_trap_stub(msg_byte_oob, 25, write_fn)
+    label_define(slice_fn)
+    emit_slice(strlen_fn, alloc_fn, memcpy_fn, trap_slice_oob)
+    label_define(trap_slice_oob)
+    emit_trap_stub(msg_slice_oob, 20, write_fn)
     label_define(msg)
     // "hello\n"
     emit_u8(104)
@@ -1949,6 +2026,8 @@ fn build_code() {
     emit_bytes("write_all ok\n")
     label_define(msg_byte_oob)
     emit_bytes("byte index out of bounds\n")
+    label_define(msg_slice_oob)
+    emit_bytes("slice out of bounds\n")
     label_define(str_a)
     emit_bytes("ache")
     emit_u8(0)
