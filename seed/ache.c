@@ -787,6 +787,8 @@ static int infer(int idx) {
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"map_keys",8)) return TY_ARR_STR;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"fields",6)) return TY_ARR_STR;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) return TY_STR;
+                if (nodes[f].n==3 && !strncmp(nodes[f].s,"pop",3) && nodes[f].next >= 0)
+                    return infer(nodes[f].next) == TY_ARR_STR ? TY_STR : TY_INT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"push",4)) return TY_VOID;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"sort",4)) return TY_VOID;
                 if (nodes[f].n==12 && !strncmp(nodes[f].s,"sort_strings",12)) return TY_VOID;
@@ -1098,6 +1100,11 @@ static void gen_expr(int idx) {
                 if (seq) printf("_a0, (int64_t)(uintptr_t)(_a1))");
                 else { gen_expr(a); printf(", (int64_t)(uintptr_t)("); gen_expr(b); printf("))"); }
                 if (seq) printf("; })");
+            } else if (nodes[f].kind == N_IDENT && nodes[f].n==3 && !strncmp(nodes[f].s,"pop",3)) {
+                int a = nodes[f].next;
+                if (infer(a) == TY_ARR_STR) printf("((const char*)(uintptr_t)");
+                printf("ache_arr_pop("); gen_expr(a); printf(")");
+                if (infer(a) == TY_ARR_STR) printf(")");
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==3 &&
                        (!strncmp(nodes[f].s,"abs",3) || !strncmp(nodes[f].s,"min",3) ||
                         !strncmp(nodes[f].s,"max",3))) {
@@ -2169,6 +2176,14 @@ static void check_expr(int idx) {
                 int t = infer(a0);
                 if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
                     check_die("reverse needs an array:", name, n);
+            } else if (n==3 && !strncmp(name,"pop",3)) {
+                if (nargs != 1) check_die("wrong argument count for", name, n);
+                int a0 = nodes[f].next;
+                check_mutable_place(a0, "cannot pop from immutable",
+                                    "invalid pop target:", name, n);
+                int t = infer(a0);
+                if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
+                    check_die("pop needs an array:", name, n);
             } else if (n==3 && !strncmp(name,"abs",3)) {
                 if (nargs != 1) check_die("wrong argument count for", name, n);
                 int t = infer(nodes[f].next);
@@ -2425,7 +2440,7 @@ static void register_structs(int prog) {
 }
 static int is_builtin_name(const char *s, size_t n) {
     static const char *names[] = {
-        "print","len","push","read_file","write_file","arg","arg_count",
+        "print","len","push","pop","read_file","write_file","arg","arg_count",
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
         "starts_with","contains","index_of","last_index_of","index_of_from","count","is_digit","is_alpha","is_space","is_nan","is_inf","is_finite","floor","ceil","sqrt","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
@@ -3404,6 +3419,12 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) void ache_arr_push(AcheArray* a, int64_t v) {\n"
            "  if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n"
            "  a->data[a->len++] = v;\n"
+           "}\n"
+           "/* pop removes and returns the last element; an empty\n"
+           "   array traps, like an out-of-bounds index. */\n"
+           "static __attribute__((unused)) int64_t ache_arr_pop(AcheArray* a) {\n"
+           "  if (a->len == 0) { fprintf(stderr, \"pop from empty array\\n\"); exit(1); }\n"
+           "  return a->data[--a->len];\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_arr_len(AcheArray* a) { return a->len; }\n"
            "static __attribute__((unused)) void ache_arr_set(AcheArray* a, int64_t i, int64_t v) {\n"

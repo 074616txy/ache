@@ -1598,6 +1598,36 @@ reject "reverse is void" 'fn main() { let mut xs = [1] print(reverse(xs)) }'
 check_diff /tmp/ache-reject.ache
 reject "sort_strings redefinition" 'fn sort_strings(xs: int) { } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# pop removes and returns the last element of either array kind;
+# the element type follows the array, and an empty array traps
+# like an out-of-bounds index. It needs a mutable place, like push.
+printf 'fn main() { let mut xs = [1, 2, 3] print(pop(xs)) print(len(xs)) print(pop(xs) + pop(xs)) push(xs, 9) print(pop(xs)) let mut ws = ["a", "b"] print(pop(ws)) print(join(ws, "|")) let mut one = [7] print(pop(one)) print(len(one)) }\n' > /tmp/ache-pop.ache
+./seed/ache emit-c /tmp/ache-pop.ache > /tmp/ache-pop.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-pop /tmp/ache-pop.c
+[ "$(/tmp/ache-pop)" = "3
+2
+3
+9
+b
+a
+7
+0" ] || { echo "FAIL pop"; /tmp/ache-pop; exit 1; }
+check_diff /tmp/ache-pop.ache
+emit_diff /tmp/ache-pop.ache
+printf 'fn main() { let mut xs = [1] print(pop(xs)) print(pop(xs)) }\n' > /tmp/ache-pop-empty.ache
+./seed/ache emit-c /tmp/ache-pop-empty.ache > /tmp/ache-pop-empty.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-pop-empty /tmp/ache-pop-empty.c
+if /tmp/ache-pop-empty > /dev/null 2> /tmp/ache-pop-empty.err; then echo "FAIL pop empty ran"; exit 1; fi
+grep -q "pop from empty array" /tmp/ache-pop-empty.err || { echo "FAIL pop empty message"; exit 1; }
+emit_diff /tmp/ache-pop-empty.ache
+reject "pop immutable" 'fn main() { let xs = [1, 2] print(pop(xs)) }'
+check_diff /tmp/ache-reject.ache
+reject "pop string" 'fn main() { let mut s = "ab" print(pop(s)) }'
+check_diff /tmp/ache-reject.ache
+reject "pop arity" 'fn main() { let mut xs = [1] print(pop(xs, xs)) }'
+check_diff /tmp/ache-reject.ache
+reject "pop redefinition" 'fn pop(xs: int) -> int { return xs } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # top-level symbol lookup is hash-indexed, not a scan per reference:
 # 4000 functions called in reverse definition order (the worst case
 # for a linear scan) check and emit well inside the timeout, and a
