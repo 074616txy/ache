@@ -162,6 +162,42 @@ for bad in '@' '$' '#' '`' '\\'; do
     [ ! -s /tmp/ache-seed.out ] && [ ! -s /tmp/ache-self.out ] || { echo "FAIL bad char stdout not empty: $bad"; exit 1; }
     diff /tmp/ache-seed.err /tmp/ache-self.err
 done
+# control bytes in source text are escaped at display time: a
+# string literal can hold ESC/BEL/DEL, and lex/parse/dump output
+# or a diagnostic quoting the token must not hand them raw to
+# the terminal (OSC 52 clipboard writes included). Seed and
+# Ache tools agree byte for byte; the string value is untouched.
+printf 'fn main() { print("A\033]52;c;aGVsbG8=\007B\177C") }\n' > /tmp/ache-ctrl.ache
+./seed/ache lex /tmp/ache-ctrl.ache > /tmp/ache-seed.tokens
+/tmp/ache-lex /tmp/ache-ctrl.ache > /tmp/ache-self.tokens
+diff /tmp/ache-seed.tokens /tmp/ache-self.tokens
+grep -qF 'A\x1b]52;c;aGVsbG8=\x07B\x7fC' /tmp/ache-seed.tokens || { echo "FAIL lex control bytes not escaped"; exit 1; }
+if grep -q "$(printf '\033')" /tmp/ache-seed.tokens; then echo "FAIL lex raw ESC"; exit 1; fi
+./seed/ache parse /tmp/ache-ctrl.ache > /tmp/ache-seed.ast
+/tmp/ache-parse /tmp/ache-ctrl.ache > /tmp/ache-self.ast
+diff /tmp/ache-seed.ast /tmp/ache-self.ast
+if grep -q "$(printf '\033')" /tmp/ache-seed.ast; then echo "FAIL parse raw ESC"; exit 1; fi
+./seed/ache pack /tmp/ache-ctrl.ache /tmp/ache-ctrl.acheb > /dev/null
+./seed/ache dump /tmp/ache-ctrl.acheb > /tmp/ache-ctrl.dump
+diff /tmp/ache-seed.ast /tmp/ache-ctrl.dump
+printf 'fn main("A\033[31m") { }\n' > /tmp/ache-ctrl2.ache
+se=0; ./seed/ache parse /tmp/ache-ctrl2.ache > /dev/null 2> /tmp/ache-seed.err || se=$?
+ee=0; /tmp/ache-parse /tmp/ache-ctrl2.ache > /dev/null 2> /tmp/ache-self.err || ee=$?
+[ $se -eq 1 ] && [ $ee -eq 1 ] || { echo "FAIL ctrl die exit ($se/$ee)"; exit 1; }
+diff /tmp/ache-seed.err /tmp/ache-self.err
+grep -qF 'A\x1b[31m' /tmp/ache-seed.err || { echo "FAIL die control bytes not escaped"; exit 1; }
+printf 'fn main() { \033 }\n' > /tmp/ache-ctrl3.ache
+se=0; ./seed/ache lex /tmp/ache-ctrl3.ache > /dev/null 2> /tmp/ache-seed.err || se=$?
+ee=0; /tmp/ache-lex /tmp/ache-ctrl3.ache > /dev/null 2> /tmp/ache-self.err || ee=$?
+[ $se -eq 1 ] && [ $ee -eq 1 ] || { echo "FAIL ctrl bad char exit ($se/$ee)"; exit 1; }
+diff /tmp/ache-seed.err /tmp/ache-self.err
+grep -qF "unexpected character '\\x1b'" /tmp/ache-seed.err || { echo "FAIL unexpected char not escaped"; exit 1; }
+printf 'fn main() { print("\\\033") }\n' > /tmp/ache-ctrl4.ache
+se=0; ./seed/ache lex /tmp/ache-ctrl4.ache > /dev/null 2> /tmp/ache-seed.err || se=$?
+ee=0; /tmp/ache-lex /tmp/ache-ctrl4.ache > /dev/null 2> /tmp/ache-self.err || ee=$?
+[ $se -eq 1 ] && [ $ee -eq 1 ] || { echo "FAIL ctrl bad escape exit ($se/$ee)"; exit 1; }
+diff /tmp/ache-seed.err /tmp/ache-self.err
+grep -qF "invalid escape sequence '\\\\x1b'" /tmp/ache-seed.err || grep -qF 'x1b' /tmp/ache-seed.err || { echo "FAIL invalid escape not escaped"; exit 1; }
 # a NUL byte anywhere (comment, string, identifier) is a lex error,
 # never silent truncation: read_file must fail like the seed lexer
 for nulsrc in '// hi\0there\nfn main() {}\n' \
@@ -901,6 +937,22 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-selfcmp /tmp/ache-selfcmp.c
 1" ] || { echo "FAIL self-comparison"; exit 1; }
 check_diff /tmp/ache-selfcmp.ache
 emit_diff /tmp/ache-selfcmp.ache
+# a constant out-of-bounds byte_at/slice is a runtime trap, not
+# a compile error: inlined into main, the C compiler can prove
+# the access out of bounds and -Werror array-bounds would
+# reject generated C for a program check accepted
+printf 'fn main() { print(byte_at("ab", 5)) }\n' > /tmp/ache-oob1.ache
+./seed/ache emit-c /tmp/ache-oob1.ache > /tmp/ache-oob1.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-oob1 /tmp/ache-oob1.c
+rc=0; err=$($TO /tmp/ache-oob1 2>&1 >/dev/null) || rc=$?
+[ $rc -eq 1 ] && [ "$err" = "byte index out of bounds" ] || { echo "FAIL const byte_at oob rc=$rc err=$err"; exit 1; }
+emit_diff /tmp/ache-oob1.ache
+printf 'fn main() { print(slice("ab", 0, 5)) }\n' > /tmp/ache-oob2.ache
+./seed/ache emit-c /tmp/ache-oob2.ache > /tmp/ache-oob2.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-oob2 /tmp/ache-oob2.c
+rc=0; err=$($TO /tmp/ache-oob2 2>&1 >/dev/null) || rc=$?
+[ $rc -eq 1 ] && [ "$err" = "slice out of bounds" ] || { echo "FAIL const slice oob rc=$rc err=$err"; exit 1; }
+emit_diff /tmp/ache-oob2.ache
 # str_float is the shortest string that parses back to the same
 # float; parse_float is strict (no hex, no underscores, no partial
 # parses) and reports bad input as NaN, detectable with x != x
@@ -2222,6 +2274,16 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf /tmp/ache-elf.c
 /tmp/ache-elf /tmp/ache-hello
 /tmp/ache-elf /tmp/ache-hello2
 cmp /tmp/ache-hello /tmp/ache-hello2
+# elf rejects extra arguments like every other tool, instead
+# of silently ignoring everything past the output path
+rm -f /tmp/ache-elf-extra-out
+rc=0; /tmp/ache-elf /tmp/ache-elf-extra-out extra > /dev/null 2> /tmp/ache-cli.err || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL elf extra argument rc=$rc"; exit 1; }
+grep -q "^usage:" /tmp/ache-cli.err || { echo "FAIL elf extra argument message"; exit 1; }
+[ ! -e /tmp/ache-elf-extra-out ] || { echo "FAIL elf extra argument wrote output"; exit 1; }
+rc=0; /tmp/ache-elf > /dev/null 2> /tmp/ache-cli.err || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL elf no argument rc=$rc"; exit 1; }
+grep -q "^usage:" /tmp/ache-cli.err || { echo "FAIL elf no argument message"; exit 1; }
 # defining a label twice is a code-generator bug: the build must
 # fail and produce no output file, not silently retarget fixups
 sed 's/label_define(msg)/label_define(msg)\n    label_define(msg)/' compiler/elf.ache > /tmp/ache-elf-dup.ache

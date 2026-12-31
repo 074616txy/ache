@@ -5309,7 +5309,7 @@ fn build() {
 }
 
 fn main() {
-    if arg_count() < 2 {
+    if arg_count() != 2 {
         eprint("usage: elf <output>")
         exit(2)
     }
