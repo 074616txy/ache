@@ -2289,6 +2289,15 @@ ache native
 0
 1
 1
+0
+1
+1
+2
+4
+0
+-1
+-1
+-1
 0" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     # trap runtime: sed variants that divide by zero, overflow
     # INT64_MIN / -1, shift by 64, allocate a negative size and
