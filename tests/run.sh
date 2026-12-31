@@ -58,4 +58,34 @@ for f in examples/*.ache compiler/*.ache; do
     diff /tmp/ache-seed.ast /tmp/ache-self.ast
 done
 if /tmp/ache-parse /tmp/ache-bad3.ache 2>/dev/null; then echo "FAIL ache parser accepted bad syntax"; exit 1; fi
+# check command: accepts runnable programs, rejects name errors
+for f in examples/arrays.ache examples/enums.ache examples/fib.ache \
+         examples/globals.ache examples/io.ache examples/maps.ache \
+         examples/strings.ache examples/structs.ache \
+         compiler/lex.ache compiler/parse.ache; do
+    ./seed/ache check "$f" > /dev/null
+done
+printf 'fn main() { print(nope) }\n' > /tmp/ache-undef.ache
+if ./seed/ache check /tmp/ache-undef.ache 2>/dev/null; then echo "FAIL undefined name accepted"; exit 1; fi
+printf 'fn main() { let x = 1\n x = 2 }\n' > /tmp/ache-immut.ache
+if ./seed/ache check /tmp/ache-immut.ache 2>/dev/null; then echo "FAIL immutable assignment accepted"; exit 1; fi
+# checker written in Ache must match the seed check command exactly:
+# stdout, stderr and exit code, on every source file and on bad programs
+./seed/ache emit-c compiler/check.ache > /tmp/ache-check.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-check /tmp/ache-check.c
+check_diff() {
+    se=0; ./seed/ache check "$1" > /tmp/ache-seed.out 2> /tmp/ache-seed.err || se=$?
+    ee=0; /tmp/ache-check "$1" > /tmp/ache-self.out 2> /tmp/ache-self.err || ee=$?
+    if [ $se -ne $ee ]; then echo "FAIL check exit differs: $1"; exit 1; fi
+    diff /tmp/ache-seed.out /tmp/ache-self.out
+    diff /tmp/ache-seed.err /tmp/ache-self.err
+}
+for f in examples/*.ache compiler/*.ache; do check_diff "$f"; done
+printf 'fn main() { print(nope) }\n' > /tmp/ache-neg1.ache
+printf 'fn f(a: int) -> int { return a }\nfn main() { print(f("s")) }\n' > /tmp/ache-neg2.ache
+printf 'fn main() { let xs = [1, "a"] }\n' > /tmp/ache-neg3.ache
+printf 'fn main() { continue }\n' > /tmp/ache-neg4.ache
+printf 'enum E { A, B(int) }\nfn main() { let e = E.C(1) }\n' > /tmp/ache-neg5.ache
+for f in /tmp/ache-neg1.ache /tmp/ache-neg2.ache /tmp/ache-neg3.ache \
+         /tmp/ache-neg4.ache /tmp/ache-neg5.ache; do check_diff "$f"; done
 echo "ALL TESTS PASS"

@@ -1,0 +1,1491 @@
+// Ache checker, written in Ache.
+// Lexes, parses, and checks names, scope, mutability, arity and types
+// with the same diagnostics as the seed check command.
+// Nodes and tokens live in parallel global arrays, linked by index.
+
+let mut tkind = [""]
+let mut ttext = [""]
+let mut tline = [0]
+let mut tcol = [0]
+let mut tp = 1
+
+let mut nkind = [""]
+let mut ntext = [""]
+let mut nchild = [0]
+let mut nnext = [0]
+let mut nlast = [0]
+let mut nflag = [0]
+let mut nline = [0]
+let mut ncol = [0]
+
+let mut parse_depth = 0
+
+fn is_alpha(c: int) -> bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn is_digit(c: int) -> bool {
+    return c >= 48 && c <= 57
+}
+
+fn is_keyword(w: string) -> bool {
+    let kws = ["fn", "let", "mut", "if", "else", "while", "for", "in",
+               "return", "use", "struct", "enum", "match", "true",
+               "false", "nil", "break", "continue"]
+    for k in kws {
+        if k == w {
+            return true
+        }
+    }
+    return false
+}
+
+fn lex_error(line: int, col: int, msg: string) {
+    eprint("error " + str(line) + ":" + str(col) + " " + msg)
+    exit(1)
+}
+
+fn push_tok(kind: string, line: int, col: int, text: string) {
+    push(tkind, kind)
+    push(ttext, text)
+    push(tline, line)
+    push(tcol, col)
+}
+
+fn lex_all(src: string) {
+    let n = len(src)
+    let mut i = 0
+    let mut line = 1
+    let mut col = 1
+    if n >= 3 && byte_at(src, 0) == 239 && byte_at(src, 1) == 187 && byte_at(src, 2) == 191 {
+        i = 3
+    }
+    while i < n {
+        let c = byte_at(src, i)
+        if c == 0 {
+            eprint("error: NUL byte in source")
+            exit(1)
+        } else if c == 10 {
+            i += 1
+            line += 1
+            col = 1
+        } else if c == 32 || c == 9 || c == 13 {
+            i += 1
+            col += 1
+        } else if c == 47 && i + 1 < n && byte_at(src, i + 1) == 47 {
+            while i < n && byte_at(src, i) != 10 {
+                i += 1
+                col += 1
+            }
+        } else if is_alpha(c) {
+            let start = i
+            let scol = col
+            while i < n && (is_alpha(byte_at(src, i)) || is_digit(byte_at(src, i))) {
+                i += 1
+                col += 1
+            }
+            let word = slice(src, start, i)
+            if is_keyword(word) {
+                push_tok("KW", line, scol, word)
+            } else {
+                push_tok("IDENT", line, scol, word)
+            }
+        } else if is_digit(c) {
+            let start = i
+            let scol = col
+            let mut is_float = false
+            while i < n && (is_digit(byte_at(src, i)) || byte_at(src, i) == 95) {
+                i += 1
+                col += 1
+            }
+            if i + 1 < n && byte_at(src, i) == 46 && is_digit(byte_at(src, i + 1)) {
+                is_float = true
+                i += 1
+                col += 1
+                while i < n && is_digit(byte_at(src, i)) {
+                    i += 1
+                    col += 1
+                }
+            }
+            if is_float {
+                push_tok("FLOAT", line, scol, slice(src, start, i))
+            } else {
+                push_tok("INT", line, scol, slice(src, start, i))
+            }
+        } else if c == 34 {
+            let start = i
+            let scol = col
+            i += 1
+            col += 1
+            let mut closed = false
+            while i < n && !closed {
+                if byte_at(src, i) == 92 {
+                    i += 1
+                    col += 1
+                }
+                if i < n {
+                    if byte_at(src, i) == 34 {
+                        closed = true
+                    }
+                    i += 1
+                    col += 1
+                }
+            }
+            if !closed {
+                lex_error(line, scol, "unterminated string")
+            }
+            push_tok("STRING", line, scol, slice(src, start, i))
+        } else {
+            let scol = col
+            let mut two = ""
+            if i + 1 < n {
+                two = slice(src, i, i + 2)
+            }
+            let ops2 = ["==", "!=", "<=", ">=", "&&", "||", "->", "=>",
+                        "?.", "..", "+=", "-=", "*=", "/=", "<<", ">>"]
+            let mut matched = false
+            for op in ops2 {
+                if op == two {
+                    matched = true
+                }
+            }
+            if matched {
+                push_tok("OP", line, scol, two)
+                i += 2
+                col += 2
+            } else if contains("(){}[],:;.=<>+-*/%!?|&^~", chr(c)) {
+                push_tok("OP", line, scol, chr(c))
+                i += 1
+                col += 1
+            } else {
+                lex_error(line, scol, "unexpected character '" + chr(c) + "'")
+            }
+        }
+    }
+    push_tok("EOF", line, col, "")
+}
+
+fn cur_kind() -> string {
+    return tkind[tp]
+}
+
+fn cur_text() -> string {
+    return ttext[tp]
+}
+
+fn is_op(op: string) -> bool {
+    return tkind[tp] == "OP" && ttext[tp] == op
+}
+
+fn is_kw(kw: string) -> bool {
+    return tkind[tp] == "KW" && ttext[tp] == kw
+}
+
+fn die(what: string) {
+    eprint("error " + str(tline[tp]) + ":" + str(tcol[tp]) +
+           " expected " + what + ", got '" + ttext[tp] + "'")
+    exit(1)
+}
+
+fn expect_op(op: string) {
+    if !is_op(op) {
+        die(op)
+    }
+    tp += 1
+}
+
+fn expect_ident() -> string {
+    if tkind[tp] != "IDENT" {
+        die("identifier")
+    }
+    let name = ttext[tp]
+    tp += 1
+    return name
+}
+
+fn new_node(kind: string, text: string) -> int {
+    push(nkind, kind)
+    push(ntext, text)
+    push(nchild, -1)
+    push(nnext, -1)
+    push(nlast, -1)
+    push(nflag, 0)
+    push(nline, tline[tp])
+    push(ncol, tcol[tp])
+    return len(nkind) - 1
+}
+
+fn add_child(parent: int, child: int) {
+    if nchild[parent] < 0 {
+        nchild[parent] = child
+    } else {
+        nnext[nlast[parent]] = child
+    }
+    nlast[parent] = child
+}
+
+fn parse_primary() -> int {
+    let kind = cur_kind()
+    let text = cur_text()
+    if kind == "INT" {
+        tp += 1
+        return new_node("int", text)
+    }
+    if kind == "FLOAT" {
+        tp += 1
+        return new_node("float", text)
+    }
+    if kind == "STRING" {
+        tp += 1
+        return new_node("string", text)
+    }
+    if kind == "IDENT" {
+        tp += 1
+        return new_node("ident", text)
+    }
+    if is_kw("true") || is_kw("false") {
+        tp += 1
+        return new_node("bool", text)
+    }
+    if is_kw("nil") {
+        tp += 1
+        return new_node("nil", text)
+    }
+    if is_op("(") {
+        parse_depth += 1
+        if parse_depth > 256 {
+            eprint("error: nesting too deep")
+            exit(1)
+        }
+        tp += 1
+        let e = parse_expr()
+        expect_op(")")
+        parse_depth -= 1
+        return e
+    }
+    if is_op("[") {
+        tp += 1
+        let arr = new_node("array", "")
+        if !is_op("]") {
+            add_child(arr, parse_expr())
+            while is_op(",") {
+                tp += 1
+                add_child(arr, parse_expr())
+            }
+        }
+        expect_op("]")
+        return arr
+    }
+    if is_kw("match") {
+        tp += 1
+        let node = new_node("match", "")
+        add_child(node, parse_expr())
+        expect_op("{")
+        while !is_op("}") {
+            let arm = new_node("arm", "")
+            add_child(arm, parse_postfix())
+            expect_op("=>")
+            add_child(arm, parse_expr())
+            add_child(node, arm)
+            if is_op(",") {
+                tp += 1
+            }
+        }
+        tp += 1
+        return node
+    }
+    if is_op("|") {
+        tp += 1
+        let lam = new_node("lambda", "")
+        if !is_op("|") {
+            add_child(lam, new_node("param", expect_ident()))
+            while is_op(",") {
+                tp += 1
+                add_child(lam, new_node("param", expect_ident()))
+            }
+        }
+        expect_op("|")
+        add_child(lam, parse_expr())
+        return lam
+    }
+    die("expression")
+    return -1
+}
+
+fn parse_postfix() -> int {
+    let mut e = parse_primary()
+    let mut done = false
+    while !done {
+        if is_op("(") {
+            tp += 1
+            let call = new_node("call", "")
+            add_child(call, e)
+            if !is_op(")") {
+                add_child(call, parse_expr())
+                while is_op(",") {
+                    tp += 1
+                    add_child(call, parse_expr())
+                }
+            }
+            expect_op(")")
+            e = call
+        } else if is_op(".") || is_op("?.") {
+            let opt = is_op("?.")
+            tp += 1
+            let field = expect_ident()
+            let node = new_node("field", field)
+            if opt {
+                let tr = new_node("try", "")
+                add_child(tr, e)
+                e = tr
+            }
+            add_child(node, e)
+            e = node
+        } else if is_op("[") {
+            tp += 1
+            let node = new_node("index", "")
+            add_child(node, e)
+            add_child(node, parse_expr())
+            expect_op("]")
+            e = node
+        } else if is_op("?") {
+            tp += 1
+            let node = new_node("try", "")
+            add_child(node, e)
+            e = node
+        } else {
+            done = true
+        }
+    }
+    return e
+}
+
+fn parse_unary() -> int {
+    if is_op("-") || is_op("!") || is_op("~") {
+        parse_depth += 1
+        if parse_depth > 256 {
+            eprint("error: nesting too deep")
+            exit(1)
+        }
+        let op = cur_text()
+        tp += 1
+        let node = new_node("un", op)
+        add_child(node, parse_unary())
+        parse_depth -= 1
+        return node
+    }
+    return parse_postfix()
+}
+
+fn is_bin_op(level: int, op: string) -> bool {
+    if level == 0 {
+        return op == "*" || op == "/" || op == "%"
+    }
+    if level == 1 {
+        return op == "+" || op == "-"
+    }
+    if level == 2 {
+        return op == "<<" || op == ">>"
+    }
+    if level == 3 {
+        return op == ".."
+    }
+    if level == 4 {
+        return op == "<" || op == ">" || op == "<=" || op == ">="
+    }
+    if level == 5 {
+        return op == "==" || op == "!="
+    }
+    if level == 6 {
+        return op == "&"
+    }
+    if level == 7 {
+        return op == "^"
+    }
+    if level == 8 {
+        return op == "|"
+    }
+    if level == 9 {
+        return op == "&&"
+    }
+    return op == "||"
+}
+
+fn parse_level(level: int) -> int {
+    if level < 0 {
+        return parse_unary()
+    }
+    let mut e = parse_level(level - 1)
+    while cur_kind() == "OP" && is_bin_op(level, cur_text()) {
+        let op = cur_text()
+        tp += 1
+        let node = new_node("bin", op)
+        add_child(node, e)
+        add_child(node, parse_level(level - 1))
+        e = node
+    }
+    return e
+}
+
+fn parse_expr() -> int {
+    let e = parse_level(10)
+    if is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") {
+        let op = cur_text()
+        tp += 1
+        let node = new_node("bin", op)
+        add_child(node, e)
+        add_child(node, parse_expr())
+        return node
+    }
+    return e
+}
+
+fn parse_stmt() -> int {
+    if is_kw("let") {
+        tp += 1
+        let mut mut_flag = 0
+        if is_kw("mut") {
+            tp += 1
+            mut_flag = 1
+        }
+        let name = expect_ident()
+        let node = new_node("let", name)
+        nflag[node] = mut_flag
+        expect_op("=")
+        add_child(node, parse_expr())
+        if is_op(";") {
+            tp += 1
+        }
+        return node
+    }
+    if is_kw("if") {
+        tp += 1
+        let node = new_node("if", "")
+        add_child(node, parse_expr())
+        add_child(node, parse_block())
+        if is_kw("else") {
+            tp += 1
+            if is_kw("if") {
+                add_child(node, parse_stmt())
+            } else {
+                add_child(node, parse_block())
+            }
+        }
+        return node
+    }
+    if is_kw("while") {
+        tp += 1
+        let node = new_node("while", "")
+        add_child(node, parse_expr())
+        add_child(node, parse_block())
+        return node
+    }
+    if is_kw("for") {
+        tp += 1
+        let name = expect_ident()
+        if !is_kw("in") {
+            die("in")
+        }
+        tp += 1
+        let node = new_node("for", name)
+        add_child(node, parse_expr())
+        add_child(node, parse_block())
+        return node
+    }
+    if is_kw("break") {
+        tp += 1
+        if is_op(";") {
+            tp += 1
+        }
+        return new_node("break", "")
+    }
+    if is_kw("continue") {
+        tp += 1
+        if is_op(";") {
+            tp += 1
+        }
+        return new_node("continue", "")
+    }
+    if is_kw("return") {
+        tp += 1
+        let node = new_node("return", "")
+        if !is_op("}") && !is_op(";") {
+            add_child(node, parse_expr())
+        }
+        if is_op(";") {
+            tp += 1
+        }
+        return node
+    }
+    let node = new_node("expr", "")
+    add_child(node, parse_expr())
+    if is_op(";") {
+        tp += 1
+    }
+    return node
+}
+
+fn parse_block() -> int {
+    expect_op("{")
+    let node = new_node("block", "")
+    while !is_op("}") {
+        if cur_kind() == "EOF" {
+            die("}")
+        }
+        add_child(node, parse_stmt())
+    }
+    tp += 1
+    return node
+}
+
+fn parse_program() -> int {
+    let prog = new_node("program", "")
+    while cur_kind() != "EOF" {
+        if is_kw("use") {
+            tp += 1
+            let node = new_node("use", "")
+            add_child(node, new_node("ident", expect_ident()))
+            while is_op(",") {
+                tp += 1
+                add_child(node, new_node("ident", expect_ident()))
+            }
+            if is_op(";") {
+                tp += 1
+            }
+            add_child(prog, node)
+        } else if is_kw("fn") {
+            tp += 1
+            let name = expect_ident()
+            let node = new_node("fn", name)
+            expect_op("(")
+            if !is_op(")") {
+                let mut more = true
+                while more {
+                    let param = new_node("param", expect_ident())
+                    if is_op(":") {
+                        tp += 1
+                        add_child(param, new_node("ident", expect_ident()))
+                    }
+                    add_child(node, param)
+                    if is_op(",") {
+                        tp += 1
+                    } else {
+                        more = false
+                    }
+                }
+            }
+            expect_op(")")
+            if is_op("->") {
+                tp += 1
+                let ret = new_node("param", "->")
+                add_child(ret, new_node("ident", expect_ident()))
+                add_child(node, ret)
+            }
+            add_child(node, parse_block())
+            add_child(prog, node)
+        } else if is_kw("struct") {
+            tp += 1
+            let name = expect_ident()
+            let node = new_node("struct", name)
+            expect_op("{")
+            while !is_op("}") {
+                let field = new_node("param", expect_ident())
+                expect_op(":")
+                add_child(field, new_node("ident", expect_ident()))
+                add_child(node, field)
+                if is_op(",") {
+                    tp += 1
+                }
+            }
+            tp += 1
+            add_child(prog, node)
+        } else if is_kw("enum") {
+            tp += 1
+            let name = expect_ident()
+            let node = new_node("enum", name)
+            expect_op("{")
+            while !is_op("}") {
+                let variant = new_node("param", expect_ident())
+                if is_op("(") {
+                    tp += 1
+                    add_child(variant, new_node("ident", expect_ident()))
+                    expect_op(")")
+                }
+                add_child(node, variant)
+                if is_op(",") {
+                    tp += 1
+                }
+            }
+            tp += 1
+            add_child(prog, node)
+        } else if is_kw("let") {
+            tp += 1
+            let mut mut_flag = 0
+            if is_kw("mut") {
+                tp += 1
+                mut_flag = 1
+            }
+            let name = expect_ident()
+            let node = new_node("let", name)
+            nflag[node] = mut_flag
+            expect_op("=")
+            add_child(node, parse_expr())
+            if is_op(";") {
+                tp += 1
+            }
+            add_child(prog, node)
+        } else {
+            die("use, fn, struct, enum or let")
+        }
+    }
+    return prog
+}
+
+
+// ---------- checker ----------
+// Type tags: 0 int, 1 float, 2 bool, 3 string, 4 void, 5 unknown,
+// 6 array, 7 struct, 8 map, 9 string array, 10 enum.
+
+let mut sym_name = [""]
+let mut sym_ty = [0]
+let mut sym_tname = [""]
+let mut sym_mut = [0]
+let mut nsyms = 0
+
+let mut g_name = [""]
+let mut g_ty = [0]
+let mut g_tname = [""]
+let mut g_mut = [0]
+
+let mut fn_name = [""]
+let mut fn_arity_tab = [0]
+let mut fn_ret = [0]
+let mut fn_params = [0]
+
+let mut st_name = [""]
+let mut st_arity = [0]
+let mut fld_name = [""]
+let mut fld_ty = [0]
+let mut fld_owner = [""]
+let mut var_name = [""]
+let mut var_ty = [0]
+let mut var_owner = [""]
+let mut var_tag = [0]
+
+let mut check_node = -1
+let mut loop_depth = 0
+let mut cur_ret_ty = 5
+
+fn check_die(msg: string, name: string) {
+    if check_node >= 0 && nline[check_node] != 0 {
+        eprint("error " + str(nline[check_node]) + ":" + str(ncol[check_node]) +
+               ": " + msg + " '" + name + "'")
+    } else {
+        eprint("error: " + msg + " '" + name + "'")
+    }
+    exit(1)
+}
+
+fn sym_add(name: string, ty: int, tname: string, mut_flag: int) {
+    nsyms += 1
+    if nsyms == len(sym_name) {
+        push(sym_name, name)
+        push(sym_ty, ty)
+        push(sym_tname, tname)
+        push(sym_mut, mut_flag)
+    } else {
+        sym_name[nsyms] = name
+        sym_ty[nsyms] = ty
+        sym_tname[nsyms] = tname
+        sym_mut[nsyms] = mut_flag
+    }
+}
+
+fn sym_find_ty(name: string) -> int {
+    let mut i = nsyms
+    while i >= 1 {
+        if sym_name[i] == name {
+            return sym_ty[i]
+        }
+        i -= 1
+    }
+    return 5
+}
+
+fn lookup_mutable(name: string) -> int {
+    let mut i = nsyms
+    while i >= 1 {
+        if sym_name[i] == name {
+            return sym_mut[i]
+        }
+        i -= 1
+    }
+    return -1
+}
+
+fn struct_arity(name: string) -> int {
+    let mut i = 1
+    while i < len(st_name) {
+        if st_name[i] == name {
+            return st_arity[i]
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn is_struct(name: string) -> bool {
+    return struct_arity(name) >= 0
+}
+
+fn is_enum(name: string) -> bool {
+    return struct_arity(name) == -2
+}
+
+fn variant_tag(name: string) -> int {
+    let mut i = 1
+    while i < len(var_name) {
+        if var_name[i] == name {
+            return var_tag[i]
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn variant_payload(name: string) -> int {
+    let mut i = 1
+    while i < len(var_name) {
+        if var_name[i] == name {
+            return var_ty[i]
+        }
+        i += 1
+    }
+    return 5
+}
+
+fn type_of_name(name: string) -> int {
+    if name == "int" {
+        return 0
+    }
+    if name == "float" {
+        return 1
+    }
+    if name == "bool" {
+        return 2
+    }
+    if name == "string" {
+        return 3
+    }
+    if is_struct(name) {
+        return 7
+    }
+    if is_enum(name) {
+        return 10
+    }
+    return 5
+}
+
+fn child_at(idx: int, k: int) -> int {
+    let mut c = nchild[idx]
+    let mut i = k
+    while c >= 0 && i > 0 {
+        c = nnext[c]
+        i -= 1
+    }
+    return c
+}
+
+fn builtin_ret(name: string) -> int {
+    if name == "len" || name == "arg_count" || name == "byte_at" ||
+       name == "map_len" || name == "map_get" || name == "parse_int" {
+        return 0
+    }
+    if name == "read_file" || name == "arg" || name == "slice" ||
+       name == "chr" || name == "str" || name == "join" {
+        return 3
+    }
+    if name == "write_file" || name == "map_has" || name == "contains" ||
+       name == "starts_with" {
+        return 2
+    }
+    if name == "eprint" || name == "exit" || name == "map_set" ||
+       name == "push" {
+        return 4
+    }
+    if name == "map_new" {
+        return 8
+    }
+    if name == "split" {
+        return 9
+    }
+    return -1
+}
+
+fn infer(idx: int) -> int {
+    let kind = nkind[idx]
+    if kind == "int" {
+        return 0
+    }
+    if kind == "float" {
+        return 1
+    }
+    if kind == "string" {
+        return 3
+    }
+    if kind == "bool" {
+        return 2
+    }
+    if kind == "ident" {
+        return sym_find_ty(ntext[idx])
+    }
+    if kind == "un" {
+        if ntext[idx] == "!" {
+            return 2
+        }
+        return infer(nchild[idx])
+    }
+    if kind == "bin" {
+        let op = ntext[idx]
+        if op == "==" || op == "!=" || op == "&&" || op == "||" ||
+           op == "<=" || op == ">=" || op == "<" || op == ">" {
+            return 2
+        }
+        let a = infer(nchild[idx])
+        let b = infer(nnext[nchild[idx]])
+        if a == 3 || b == 3 {
+            return 3
+        }
+        if a == 1 || b == 1 {
+            return 1
+        }
+        return 0
+    }
+    if kind == "array" {
+        if nchild[idx] >= 0 && infer(nchild[idx]) == 3 {
+            return 9
+        }
+        return 6
+    }
+    if kind == "match" {
+        let arm = nnext[nchild[idx]]
+        if arm >= 0 {
+            return infer(nnext[nchild[arm]])
+        }
+        return 5
+    }
+    if kind == "field" {
+        let base = nchild[idx]
+        if nkind[base] == "ident" && is_enum(ntext[base]) {
+            return 10
+        }
+        let mut sn = ""
+        if nkind[base] == "ident" {
+            let mut i = nsyms
+            let mut found = false
+            while i >= 1 && !found {
+                if sym_name[i] == ntext[base] {
+                    sn = sym_tname[i]
+                    found = true
+                }
+                i -= 1
+            }
+        } else if nkind[base] == "call" {
+            let f = nchild[base]
+            if is_struct(ntext[f]) {
+                sn = ntext[f]
+            }
+        }
+        let mut i = 1
+        while i < len(fld_name) {
+            if fld_name[i] == ntext[idx] &&
+               (sn == "" || fld_owner[i] == sn) {
+                return fld_ty[i]
+            }
+            i += 1
+        }
+        return 0
+    }
+    if kind == "index" {
+        if infer(nchild[idx]) == 9 {
+            return 3
+        }
+        return 0
+    }
+    if kind == "call" {
+        let f = nchild[idx]
+        if nkind[f] == "ident" {
+            let r = builtin_ret(ntext[f])
+            if r >= 0 {
+                return r
+            }
+            if is_struct(ntext[f]) {
+                return 7
+            }
+            return 5
+        }
+        if nkind[f] == "field" {
+            return 10
+        }
+        return 5
+    }
+    return 5
+}
+
+fn register_structs(prog: int) {
+    let mut c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "struct" {
+            let mut nfields = 0
+            let mut p = nchild[c]
+            while p >= 0 {
+                nfields += 1
+                push(fld_name, ntext[p])
+                push(fld_ty, type_of_name(ntext[nchild[p]]))
+                push(fld_owner, ntext[c])
+                p = nnext[p]
+            }
+            push(st_name, ntext[c])
+            push(st_arity, nfields)
+        }
+        c = nnext[c]
+    }
+    c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "enum" {
+            let mut tag = 0
+            let mut p = nchild[c]
+            while p >= 0 {
+                let mut pt = 4
+                if nchild[p] >= 0 {
+                    pt = type_of_name(ntext[nchild[p]])
+                }
+                push(var_name, ntext[p])
+                push(var_ty, pt)
+                push(var_owner, ntext[c])
+                push(var_tag, tag)
+                tag += 1
+                p = nnext[p]
+            }
+            push(st_name, ntext[c])
+            push(st_arity, -2)
+        }
+        c = nnext[c]
+    }
+}
+
+fn fn_arity(name: string) -> int {
+    let mut i = 1
+    while i < len(fn_name) {
+        if fn_name[i] == name {
+            return fn_arity_tab[i]
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn is_reserved(name: string) -> bool {
+    let names = ["print", "len", "push", "read_file", "write_file", "arg",
+                 "arg_count", "byte_at", "slice", "eprint", "exit"]
+    for n in names {
+        if n == name {
+            return true
+        }
+    }
+    return false
+}
+
+fn check_stmt(idx: int) {
+    check_node = idx
+    let kind = nkind[idx]
+    if kind == "let" {
+        check_expr(nchild[idx])
+        let ty = infer(nchild[idx])
+        let mut tname = ""
+        if ty == 7 {
+            let init = nchild[idx]
+            if nkind[init] == "call" && is_struct(ntext[nchild[init]]) {
+                tname = ntext[nchild[init]]
+            } else if nkind[init] == "ident" {
+                let mut i = nsyms
+                let mut found = false
+                while i >= 1 && !found {
+                    if sym_name[i] == ntext[init] {
+                        tname = sym_tname[i]
+                        found = true
+                    }
+                    i -= 1
+                }
+            }
+        }
+        sym_add(ntext[idx], ty, tname, nflag[idx])
+    } else if kind == "if" {
+        check_expr(child_at(idx, 0))
+        check_block(child_at(idx, 1))
+        let e = child_at(idx, 2)
+        if e >= 0 {
+            if nkind[e] == "if" {
+                check_stmt(e)
+            } else {
+                check_block(e)
+            }
+        }
+    } else if kind == "while" {
+        check_expr(child_at(idx, 0))
+        loop_depth += 1
+        check_block(child_at(idx, 1))
+        loop_depth -= 1
+    } else if kind == "for" {
+        check_expr(child_at(idx, 0))
+        let saved = nsyms
+        let mut ty = 0
+        if infer(child_at(idx, 0)) == 9 {
+            ty = 3
+        }
+        sym_add(ntext[idx], ty, "", 0)
+        loop_depth += 1
+        check_block(child_at(idx, 1))
+        loop_depth -= 1
+        nsyms = saved
+    } else if kind == "return" {
+        if nchild[idx] >= 0 {
+            check_expr(nchild[idx])
+            let t = infer(nchild[idx])
+            if cur_ret_ty != 5 && t != 5 && t != cur_ret_ty {
+                check_die("return type mismatch in", "return")
+            }
+        } else if cur_ret_ty != 4 && cur_ret_ty != 5 {
+            check_die("missing return value in", "return")
+        }
+    } else if kind == "expr" {
+        if nchild[idx] >= 0 {
+            check_expr(nchild[idx])
+        }
+    } else if kind == "break" || kind == "continue" {
+        if loop_depth == 0 {
+            check_die("break/continue outside loop:", kind)
+        }
+    } else {
+        eprint("codegen error: unsupported statement (" + kind + " " + ntext[idx] + ")")
+        exit(1)
+    }
+}
+
+fn check_block(idx: int) {
+    let saved = nsyms
+    let mut c = nchild[idx]
+    while c >= 0 {
+        check_stmt(c)
+        c = nnext[c]
+    }
+    nsyms = saved
+}
+
+fn is_assign_op(op: string) -> bool {
+    return op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/="
+}
+
+fn check_call(idx: int) {
+    let f = nchild[idx]
+    if nkind[f] == "field" {
+        if variant_tag(ntext[f]) < 0 {
+            check_die("unknown variant", ntext[f])
+        }
+        let mut a = nnext[f]
+        while a >= 0 {
+            check_expr(a)
+            a = nnext[a]
+        }
+        return
+    }
+    if nkind[f] != "ident" {
+        check_expr(f)
+        return
+    }
+    let mut nargs = 0
+    let mut a = nnext[f]
+    while a >= 0 {
+        check_expr(a)
+        nargs += 1
+        a = nnext[a]
+    }
+    let name = ntext[f]
+    if name == "print" {
+        if nargs != 1 {
+            check_die("wrong argument count for", name)
+        }
+        let t = infer(nnext[f])
+        if t == 6 || t == 9 || t == 8 || t == 7 || t == 4 {
+            check_die("cannot print this type with", name)
+        }
+    } else if name == "len" {
+        if nargs != 1 {
+            check_die("wrong argument count for", name)
+        }
+        let t = infer(nnext[f])
+        if t != 3 && t != 6 && t != 9 && t != 5 {
+            check_die("len needs string or array:", name)
+        }
+    } else if name == "push" {
+        if nargs != 2 {
+            check_die("wrong argument count for", name)
+        }
+        let a0 = nnext[f]
+        if nkind[a0] == "ident" && lookup_mutable(ntext[a0]) == 0 {
+            check_die("cannot push to immutable", ntext[a0])
+        }
+        let t = infer(a0)
+        if t != 6 && t != 9 && t != 5 {
+            check_die("push needs an array:", name)
+        }
+        let vt = infer(nnext[a0])
+        let mut want = 0
+        if t == 9 {
+            want = 3
+        }
+        if vt != want && vt != 5 {
+            check_die("push value type mismatch:", name)
+        }
+    } else if name == "read_file" || name == "arg" || name == "eprint" ||
+              name == "exit" || name == "chr" || name == "str" ||
+              name == "parse_int" {
+        if nargs != 1 {
+            check_die("wrong argument count for", name)
+        }
+    } else if name == "write_file" || name == "byte_at" || name == "join" ||
+              name == "split" || name == "starts_with" ||
+              name == "contains" || name == "map_get" || name == "map_has" {
+        if nargs != 2 {
+            check_die("wrong argument count for", name)
+        }
+    } else if name == "slice" || name == "map_set" {
+        if nargs != 3 {
+            check_die("wrong argument count for", name)
+        }
+    } else if name == "map_new" || name == "arg_count" {
+        if nargs != 0 {
+            check_die("wrong argument count for", name)
+        }
+    } else if name == "map_len" {
+        if nargs != 1 {
+            check_die("wrong argument count for", name)
+        }
+    } else if is_struct(name) {
+        if struct_arity(name) != nargs {
+            check_die("wrong field count for", name)
+        }
+    } else {
+        let ar = fn_arity(name)
+        if ar < 0 {
+            check_die("undefined function", name)
+        }
+        if ar != nargs {
+            check_die("wrong argument count for", name)
+        }
+        let mut fi = 1
+        while fn_name[fi] != name {
+            fi += 1
+        }
+        let mut ai = 0
+        a = nnext[f]
+        while a >= 0 {
+            let t = infer(a)
+            let pt = fn_params[(fi - 1) * 16 + ai + 1]
+            if t != 5 && pt != 5 && t != pt {
+                check_die("argument type mismatch in call to", name)
+            }
+            ai += 1
+            a = nnext[a]
+        }
+    }
+}
+
+fn check_expr(idx: int) {
+    check_node = idx
+    let kind = nkind[idx]
+    if kind == "int" || kind == "float" || kind == "string" ||
+       kind == "bool" || kind == "nil" {
+        return
+    }
+    if kind == "ident" {
+        if lookup_mutable(ntext[idx]) < 0 {
+            check_die("undefined name", ntext[idx])
+        }
+        return
+    }
+    if kind == "un" || kind == "try" {
+        check_expr(nchild[idx])
+        return
+    }
+    if kind == "field" {
+        let base = nchild[idx]
+        if nkind[base] == "ident" && is_enum(ntext[base]) {
+            if variant_tag(ntext[idx]) < 0 {
+                check_die("unknown variant", ntext[idx])
+            }
+        } else {
+            check_expr(base)
+        }
+        return
+    }
+    if kind == "match" {
+        check_expr(nchild[idx])
+        let mut arm = nnext[nchild[idx]]
+        while arm >= 0 {
+            let pat = nchild[arm]
+            let body = nnext[pat]
+            let saved = nsyms
+            if nkind[pat] == "call" {
+                let pf = nchild[pat]
+                let bind = nnext[pf]
+                if bind >= 0 && nkind[bind] == "ident" && ntext[bind] != "_" {
+                    sym_add(ntext[bind], variant_payload(ntext[pf]), "", 0)
+                }
+            }
+            check_expr(body)
+            nsyms = saved
+            arm = nnext[arm]
+        }
+        return
+    }
+    if kind == "index" {
+        check_expr(nchild[idx])
+        check_expr(nnext[nchild[idx]])
+        let bt = infer(nchild[idx])
+        let it = infer(nnext[nchild[idx]])
+        if bt != 6 && bt != 9 && bt != 5 {
+            check_die("indexing non-array", "[]")
+        }
+        if it != 0 && it != 5 {
+            check_die("array index must be int", "[]")
+        }
+        return
+    }
+    if kind == "array" {
+        let mut elem_ty = 5
+        let mut c = nchild[idx]
+        while c >= 0 {
+            check_expr(c)
+            let t = infer(c)
+            if elem_ty == 5 {
+                elem_ty = t
+            }
+            if (t != 0 && t != 3 && t != 5) ||
+               (elem_ty != 5 && t != 5 && t != elem_ty) {
+                check_die("array elements must be all int or all string", "[]")
+            }
+            c = nnext[c]
+        }
+        return
+    }
+    if kind == "bin" {
+        let a = nchild[idx]
+        let b = nnext[a]
+        let op = ntext[idx]
+        if is_assign_op(op) {
+            if nkind[a] == "ident" {
+                let m = lookup_mutable(ntext[a])
+                if m < 0 {
+                    check_die("undefined name", ntext[a])
+                }
+                if m == 0 {
+                    check_die("cannot assign to immutable", ntext[a])
+                }
+            } else if nkind[a] == "field" || nkind[a] == "index" {
+                let mut base = nchild[a]
+                while nkind[base] == "field" || nkind[base] == "index" {
+                    base = nchild[base]
+                }
+                if nkind[base] == "ident" &&
+                   lookup_mutable(ntext[base]) == 0 {
+                    check_die("cannot assign through immutable", ntext[base])
+                }
+                check_expr(a)
+            } else {
+                check_die("invalid assignment target", op)
+            }
+            check_expr(b)
+            let ta = infer(a)
+            let tb = infer(b)
+            if ta != 5 && tb != 5 && ta != tb {
+                check_die("assignment type mismatch with", op)
+            }
+            if ta == 3 && len(op) == 2 && op != "+=" {
+                check_die("only += works on strings, not", op)
+            }
+        } else {
+            check_expr(a)
+            check_expr(b)
+            let ta = infer(a)
+            let tb = infer(b)
+            if op == "+" && (ta == 3) != (tb == 3) && ta != 5 && tb != 5 {
+                check_die("cannot add string and non-string with", op)
+            }
+            if (op == "<" || op == ">") && (ta == 3 || tb == 3) {
+                check_die("strings are not ordered with", op)
+            }
+            if (op == "+" || op == "-" || op == "*" || op == "/" ||
+                op == "%") && (ta == 2 || tb == 2) {
+                check_die("bool in arithmetic with", op)
+            }
+            if (op == "==" || op == "!=") && ta != 5 && tb != 5 && ta != tb {
+                check_die("comparing different types with", op)
+            }
+        }
+        return
+    }
+    if kind == "call" {
+        check_call(idx)
+        return
+    }
+    eprint("codegen error: unsupported expression (" + kind + " " + ntext[idx] + ")")
+    exit(1)
+}
+
+fn check_program(prog: int) {
+    let mut c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "let" {
+            push(g_name, ntext[c])
+            push(g_ty, infer(nchild[c]))
+            push(g_mut, nflag[c])
+            let mut tname = ""
+            let init = nchild[c]
+            if nkind[init] == "call" && nkind[nchild[init]] == "ident" &&
+               is_struct(ntext[nchild[init]]) {
+                tname = ntext[nchild[init]]
+            } else if nkind[init] == "field" ||
+                      (nkind[init] == "call" &&
+                       nkind[nchild[init]] == "field") {
+                let mut base = nchild[init]
+                if nkind[init] == "call" {
+                    base = nchild[nchild[init]]
+                }
+                if nkind[base] == "ident" && is_enum(ntext[base]) {
+                    tname = ntext[base]
+                }
+            }
+            push(g_tname, tname)
+        }
+        c = nnext[c]
+    }
+    c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "use" {
+            check_die("unknown module", ntext[nchild[c]])
+        }
+        if nkind[c] == "struct" {
+            let mut p = nchild[c]
+            while p >= 0 {
+                if type_of_name(ntext[nchild[p]]) == 5 {
+                    check_die("unknown type", ntext[nchild[p]])
+                }
+                p = nnext[p]
+            }
+        }
+        c = nnext[c]
+    }
+    let mut mains = 0
+    c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "fn" {
+            if fn_arity(ntext[c]) >= 0 {
+                check_die("duplicate function", ntext[c])
+            }
+            if is_reserved(ntext[c]) {
+                check_die("reserved builtin name", ntext[c])
+            }
+            let mut ar = 0
+            let mut ret = 4
+            let fi = len(fn_name)
+            let mut p = nchild[c]
+            while p >= 0 {
+                if nkind[p] == "param" {
+                    if nchild[p] >= 0 &&
+                       type_of_name(ntext[nchild[p]]) == 5 {
+                        check_die("unknown type", ntext[nchild[p]])
+                    }
+                    if ntext[p] == "->" {
+                        ret = type_of_name(ntext[nchild[p]])
+                    } else {
+                        while len(fn_params) <= (fi - 1) * 16 + ar + 1 {
+                            push(fn_params, 5)
+                        }
+                        if ar < 16 {
+                            let mut pt = 5
+                            if nchild[p] >= 0 {
+                                pt = type_of_name(ntext[nchild[p]])
+                            }
+                            fn_params[(fi - 1) * 16 + ar + 1] = pt
+                        }
+                        ar += 1
+                    }
+                }
+                p = nnext[p]
+            }
+            push(fn_name, ntext[c])
+            push(fn_arity_tab, ar)
+            push(fn_ret, ret)
+            if ntext[c] == "main" {
+                mains += 1
+                if ar != 0 {
+                    check_die("main takes no arguments", ntext[c])
+                }
+            }
+        }
+        c = nnext[c]
+    }
+    if mains != 1 {
+        eprint("error: program needs exactly one main")
+        exit(1)
+    }
+    c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "fn" {
+            nsyms = 0
+            let mut gi = 1
+            while gi < len(g_name) {
+                sym_add(g_name[gi], g_ty[gi], g_tname[gi], g_mut[gi])
+                gi += 1
+            }
+            cur_ret_ty = 5
+            let mut fi = 1
+            while fi < len(fn_name) {
+                if fn_name[fi] == ntext[c] {
+                    cur_ret_ty = fn_ret[fi]
+                }
+                fi += 1
+            }
+            let mut p = nchild[c]
+            while p >= 0 {
+                if nkind[p] == "block" {
+                    check_block(p)
+                } else if nkind[p] == "param" && ntext[p] != "->" {
+                    let mut pt = 5
+                    let mut tname = ""
+                    if nchild[p] >= 0 {
+                        pt = type_of_name(ntext[nchild[p]])
+                        tname = ntext[nchild[p]]
+                    }
+                    sym_add(ntext[p], pt, tname, 0)
+                }
+                p = nnext[p]
+            }
+        }
+        c = nnext[c]
+    }
+    nsyms = 0
+}
+
+fn main() {
+    if arg_count() < 2 {
+        eprint("usage: check <file>")
+        exit(2)
+    }
+    lex_all(read_file(arg(1)))
+    let prog = parse_program()
+    register_structs(prog)
+    check_program(prog)
+    print("ok")
+}

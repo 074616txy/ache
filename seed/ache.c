@@ -957,7 +957,7 @@ static void check_stmt(int idx) {
             break;
         case N_BREAK: case N_CONTINUE:
             if (!check_loop_depth)
-                check_die("break/continue outside loop:", nd->kind==N_BREAK?"break":"continue", 5);
+                check_die("break/continue outside loop:", nd->kind==N_BREAK?"break":"continue", nd->kind==N_BREAK?5:8);
             break;
         default: cg_die("statement", idx);
     }
@@ -1846,7 +1846,7 @@ int main(int argc, char **argv) {
     }
     if (argc == 3 && !strcmp(argv[1], "info")) return load_module(argv[2], 0);
     if (argc == 3 && !strcmp(argv[1], "dump")) return load_module(argv[2], 1);
-    if (argc != 3) { fprintf(stderr, "usage: ache lex|parse|emit-c <file> | pack <in> <out.acheb> | info|dump <file.acheb>\n"); return 2; }
+    if (argc != 3) { fprintf(stderr, "usage: ache lex|parse|check|emit-c <file> | pack <in> <out.acheb> | info|dump <file.acheb>\n"); return 2; }
     FILE *f = fopen(argv[2], "rb");
     if (!f) { perror(argv[2]); return 2; }
     fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
@@ -1862,6 +1862,13 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (!strcmp(argv[1], "parse")) { dump(parse_program(), 0); return 0; }
+    if (!strcmp(argv[1], "check")) {
+        int prog = parse_program();
+        register_structs(prog);
+        check_program(prog);
+        printf("ok\n");
+        return 0;
+    }
     if (!strcmp(argv[1], "emit-c")) { gen_program(parse_program()); return 0; }
     fprintf(stderr, "unknown command %s\n", argv[1]); return 2;
 }
