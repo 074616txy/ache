@@ -1,17 +1,36 @@
-// Ache ELF writer, written in Ache.
-// First slice of the native backend: a pure constructor layer that
-// lays out an ELF64 executable in a byte array and writes it with
-// write_bytes. No cc, no as, no ld. The code blob is fixed for now
-// (write "hello\n", exit 42); the encoder and label/patch layers
-// will feed this same layout code later.
+// Ache native backend, written in Ache.
+// Two layers so far, no cc, no as, no ld anywhere:
+//   1. an x86-64 encoder: instruction emitters plus labels with
+//      rel32 fixups, building machine code in a byte array;
+//   2. an ELF64 writer: header + one PT_LOAD segment around that
+//      code, written out with write_bytes.
+// The program encoded below is still a fixed demo (write "hello\n",
+// exit 42), but every byte of it now goes through the encoder, and
+// the message address is a label fixup instead of a hand-counted
+// displacement. The AST-to-code layer will feed this same encoder.
 //
 // Layout: ELF header (64 bytes) + one program header (56 bytes),
 // then code and message in a single read+execute PT_LOAD segment
 // based at 0x400000. No section table, no interpreter, no
-// relocations: the only address baked in is the entry point, and
-// the message is reached RIP-relative.
+// relocations in the file: all fixups are resolved before writing.
 
 let mut bytes = []
+let mut code = []
+let mut labels = []
+let mut fix_pos = []
+let mut fix_label = []
+
+// Register numbers (x86 encoding order).
+let rax = 0
+let rcx = 1
+let rdx = 2
+let rbx = 3
+let rsp = 4
+let rbp = 5
+let rsi = 6
+let rdi = 7
+
+// ---- byte array helpers (file image) ----
 
 fn push_u8(v: int) {
     push(bytes, v & 0xFF)
@@ -40,47 +59,118 @@ fn push_zeros(count: int) {
     }
 }
 
-// The fixed code blob, 36 bytes:
-//   mov eax, 1          ; write
-//   mov edi, 1          ; stdout
-//   lea rsi, [rip+19]   ; message, right after the code
-//   mov edx, 6          ; "hello\n"
-//   syscall
-//   mov eax, 60         ; exit
-//   mov edi, 42
-//   syscall
-fn push_code() {
-    push_u8(0xB8)
-    push_u32(1)
-    push_u8(0xBF)
-    push_u32(1)
-    push_u8(0x48)
-    push_u8(0x8D)
-    push_u8(0x35)
-    push_u32(19)
-    push_u8(0xBA)
-    push_u32(6)
-    push_u8(0x0F)
-    push_u8(0x05)
-    push_u8(0xB8)
-    push_u32(60)
-    push_u8(0xBF)
-    push_u32(42)
-    push_u8(0x0F)
-    push_u8(0x05)
-    // "hello\n"
-    push_u8(104)
-    push_u8(101)
-    push_u8(108)
-    push_u8(108)
-    push_u8(111)
-    push_u8(10)
+// ---- encoder ----
+
+fn emit_u8(v: int) {
+    push(code, v & 0xFF)
 }
+
+fn emit_u32(v: int) {
+    emit_u8(v)
+    emit_u8(v >> 8)
+    emit_u8(v >> 16)
+    emit_u8(v >> 24)
+}
+
+fn emit_rex(w: bool, r: bool, x: bool, b: bool) {
+    let mut v = 0x40
+    if w { v += 8 }
+    if r { v += 4 }
+    if x { v += 2 }
+    if b { v += 1 }
+    emit_u8(v)
+}
+
+fn emit_modrm(mod: int, reg: int, rm: int) {
+    emit_u8((mod << 6) | ((reg & 7) << 3) | (rm & 7))
+}
+
+// A label is an index into labels; -1 until defined at the current
+// code offset. Fixups record where a rel32 placeholder sits and
+// which label it must point at; patch_labels resolves them all.
+fn label_new() -> int {
+    push(labels, -1)
+    return len(labels) - 1
+}
+
+fn label_define(id: int) {
+    labels[id] = len(code)
+}
+
+fn emit_rel32(label: int) {
+    push(fix_pos, len(code))
+    push(fix_label, label)
+    emit_u32(0)
+}
+
+fn patch_labels() -> bool {
+    let mut i = 0
+    while i < len(fix_pos) {
+        let target = labels[fix_label[i]]
+        if target < 0 {
+            return false
+        }
+        let disp = target - (fix_pos[i] + 4)
+        let mut j = 0
+        while j < 4 {
+            code[fix_pos[i] + j] = (disp >> (j * 8)) & 0xFF
+            j += 1
+        }
+        i += 1
+    }
+    return true
+}
+
+// mov r32, imm32 (zero-extends into r64)
+fn emit_mov_imm32(reg: int, imm: int) {
+    if reg >= 8 {
+        emit_rex(false, false, false, true)
+    }
+    emit_u8(0xB8 + (reg & 7))
+    emit_u32(imm)
+}
+
+// lea r64, [rip + label]
+fn emit_lea_rip(reg: int, label: int) {
+    emit_rex(true, reg >= 8, false, false)
+    emit_u8(0x8D)
+    emit_modrm(0, reg, 5)
+    emit_rel32(label)
+}
+
+fn emit_syscall() {
+    emit_u8(0x0F)
+    emit_u8(0x05)
+}
+
+// ---- the demo program ----
+
+fn build_code() {
+    let msg = label_new()
+    emit_mov_imm32(rax, 1)
+    emit_mov_imm32(rdi, 1)
+    emit_lea_rip(rsi, msg)
+    emit_mov_imm32(rdx, 6)
+    emit_syscall()
+    emit_mov_imm32(rax, 60)
+    emit_mov_imm32(rdi, 42)
+    emit_syscall()
+    label_define(msg)
+    // "hello\n"
+    emit_u8(104)
+    emit_u8(101)
+    emit_u8(108)
+    emit_u8(108)
+    emit_u8(111)
+    emit_u8(10)
+}
+
+// ---- ELF writer ----
 
 fn build() {
     let base = 0x400000
     let header_size = 120
-    let file_size = header_size + 42
+    let file_size = header_size + len(code)
     // e_ident: magic, 64-bit, little-endian, version, System V
     push_u8(0x7F)
     push_u8(69)
@@ -113,13 +203,22 @@ fn build() {
     push_u64(file_size)
     push_u64(file_size)
     push_u64(0x1000)
-    push_code()
+    let mut i = 0
+    while i < len(code) {
+        push_u8(code[i])
+        i += 1
+    }
 }
 
 fn main() {
     if arg_count() < 2 {
         eprint("usage: elf <output>")
         exit(2)
+    }
+    build_code()
+    if !patch_labels() {
+        eprint("error: undefined label")
+        exit(1)
     }
     build()
     if !write_bytes(arg(1), bytes) {

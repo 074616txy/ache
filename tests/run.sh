@@ -1081,9 +1081,10 @@ reject "hex negative zero arm" 'fn main() { let x = 0 print(match x { -0x0 => 1,
 check_diff /tmp/ache-reject.ache
 reject "hex trailing ident" 'fn main() { print(0x1g) }'
 check_diff /tmp/ache-reject.ache
-# native backend, first slice: compiler/elf.ache lays out an ELF64
-# executable itself (no cc/as/ld) and writes it with write_bytes.
-# The fixed blob prints hello and exits 42; output is deterministic.
+# native backend: compiler/elf.ache encodes x86-64 itself (labels
+# with rel32 fixups), lays out an ELF64 executable around the code
+# (no cc/as/ld) and writes it with write_bytes. The demo program
+# prints hello and exits 42; output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf /tmp/ache-elf.c
