@@ -1808,6 +1808,14 @@ reject "trim_chars int cutset" 'fn main() { print(trim_chars("a", 1)) }'
 check_diff /tmp/ache-reject.ache
 reject "trim_chars redefinition" 'fn trim_chars(s: string, c: string) -> string { return s } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# a long cutset must not make trim_chars quadratic: the cutset is
+# tabled once, so 100k of string against 100k of cutset is instant
+printf 'fn main() { print(len(trim_chars(repeat("a", 100000), repeat("b", 100000) + "a"))) print(len(trim_chars(repeat("ab", 50000), repeat("c", 100000)))) }\n' > /tmp/ache-trimchars-big.ache
+./seed/ache emit-c /tmp/ache-trimchars-big.ache > /tmp/ache-trimchars-big.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-trimchars-big /tmp/ache-trimchars-big.c
+[ "$($TO /tmp/ache-trimchars-big)" = "0
+100000" ] || { echo "FAIL trim_chars long cutset"; exit 1; }
+emit_diff /tmp/ache-trimchars-big.ache
 # pad_left/pad_right: byte width, pad string cycles and truncates;
 # already-wide and negative widths pass through, an empty pad traps
 # only when padding is needed, huge widths trap instead of wrapping
