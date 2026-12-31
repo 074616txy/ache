@@ -13,7 +13,7 @@
 // [base + index * scale + disp32] addressing, not and inc, generic lea and byte stores
 // with displacement, and a fixup addend into the message, and a rip-relative
 // qword load of a rodata constant, constant shifts, and imul
-// by immediate),
+// by immediate, and indirect call/jmp through a register),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -286,6 +286,27 @@ fn emit_sub_rsp(imm: int) {
 fn emit_call(label: int) {
     emit_u8(0xE8)
     emit_rel32(label)
+}
+
+// call r64: indirect call through a register-held address, the
+// shape a function value will take. No REX.W: the operand size
+// is fixed at 64 bits in long mode.
+fn emit_call_reg(reg: int) {
+    if reg >= 8 {
+        emit_rex(false, false, false, true)
+    }
+    emit_u8(0xFF)
+    emit_modrm(3, 2, reg)
+}
+
+// jmp r64: indirect jump, for tail calls through a function
+// value where no return address should be pushed
+fn emit_jmp_reg(reg: int) {
+    if reg >= 8 {
+        emit_rex(false, false, false, true)
+    }
+    emit_u8(0xFF)
+    emit_modrm(3, 4, reg)
 }
 
 // lea r64, [ptr + disp32]; an rsp/r12 base needs the SIB byte,
@@ -781,6 +802,22 @@ fn build_code() {
     emit_mov_imm32(rcx, 7)
     emit_imul_imm32(rax, rcx, 100000)
     emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    // indirect call: fib(8) = 21 through a register-held
+    // address, then an indirect jmp over a print of 999 that
+    // must not run, landing on 77
+    emit_mov_imm32(rdi, 8)
+    emit_lea_rip(rax, fib_fn)
+    emit_call_reg(rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    let indirect_done = label_new()
+    emit_lea_rip(rax, indirect_done)
+    emit_jmp_reg(rax)
+    emit_mov_imm32(rdi, 999)
+    emit_call(print_fn)
+    label_define(indirect_done)
+    emit_mov_imm32(rdi, 77)
     emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
