@@ -61,7 +61,17 @@ static void lex_all(void) {
             push_tok(fl ? T_FLOAT : T_INT, l, cc, src+start, pos-start);
         } else if (c=='"') {
             adv();
-            while (peek() && peek()!='"' && peek()!='\n') { if (peek()=='\\') adv(); if (peek() && peek()!='\n') adv(); }
+            while (peek() && peek()!='"' && peek()!='\n') {
+                if (peek()=='\\') {
+                    int e = peek2();
+                    if (e && e!='\n' && !strchr("ntr\\\"", e)) {
+                        fprintf(stderr, "error %d:%d invalid escape sequence '\\%c'\n", line_no, col_no, e);
+                        exit(1);
+                    }
+                    adv();
+                }
+                if (peek() && peek()!='\n') adv();
+            }
             if (peek() != '"') { fprintf(stderr, "error %d:%d unterminated string\n", l, cc); exit(1); }
             adv(); push_tok(T_STRING, l, cc, src+start, pos-start);
         } else {

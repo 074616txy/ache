@@ -94,7 +94,15 @@ fn main() {
                 if byte_at(src, i) == 10 {
                     i = n
                 } else if byte_at(src, i) == 92 {
+                    // escape: only \n \t \r \\ and \" are valid;
+                    // anything else is an error, never passed through
                     if i + 1 < n && byte_at(src, i + 1) != 10 {
+                        let e = byte_at(src, i + 1)
+                        if e != 110 && e != 116 && e != 114 && e != 92 && e != 34 {
+                            eprint("error " + str(line) + ":" + str(col) +
+                                   " invalid escape sequence '\\" + chr(e) + "'")
+                            exit(1)
+                        }
                         i += 2
                         col += 2
                     } else {

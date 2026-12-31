@@ -80,6 +80,16 @@ diff /tmp/ache-seed.ast /tmp/ache-self.ast
 printf 'fn main() { print("a\nb") }\n' > /tmp/ache-rawnl.ache
 if /tmp/ache-parse /tmp/ache-rawnl.ache 2>/dev/null; then echo "FAIL ache parser accepted raw newline in string"; exit 1; fi
 if /tmp/ache-lex /tmp/ache-rawnl.ache > /dev/null 2>&1; then echo "FAIL ache lexer accepted raw newline in string"; exit 1; fi
+# only \n \t \r \\ \" are valid escapes: anything else is a lex error
+# in seed and Ache alike, never passed through to the generated C
+printf 'fn main() { print("a\\qb") }\n' > /tmp/ache-badesc.ache
+if ./seed/ache lex /tmp/ache-badesc.ache > /dev/null 2>&1; then echo "FAIL seed lexer accepted bad escape"; exit 1; fi
+if /tmp/ache-lex /tmp/ache-badesc.ache > /dev/null 2>&1; then echo "FAIL ache lexer accepted bad escape"; exit 1; fi
+if /tmp/ache-parse /tmp/ache-badesc.ache > /dev/null 2>&1; then echo "FAIL ache parser accepted bad escape"; exit 1; fi
+printf 'fn main() { print("a\\tb\\rc") }\n' > /tmp/ache-escapes.ache
+./seed/ache emit-c /tmp/ache-escapes.ache > /tmp/ache-escapes.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-escapes /tmp/ache-escapes.c
+[ "$(/tmp/ache-escapes | od -An -c | tr -d ' \n')" = 'a\tb\rc\n' ] || { echo "FAIL tab/cr escapes"; exit 1; }
 # check command: accepts runnable programs, rejects name errors
 for f in examples/arrays.ache examples/enums.ache examples/fib.ache \
          examples/globals.ache examples/io.ache examples/maps.ache \
@@ -332,6 +342,9 @@ emit_diff /tmp/ache-shadowcoll3.ache
 printf 'fn main() { let mut xs = [1] match 1 { 1 => push(xs, 42), _ => push(xs, 0) } print(xs[0]) }\n' > /tmp/ache-voidarm.ache
 check_diff /tmp/ache-voidarm.ache
 emit_diff /tmp/ache-voidarm.ache
+check_diff /tmp/ache-badesc.ache
+emit_diff /tmp/ache-badesc.ache
+emit_diff /tmp/ache-escapes.ache
 # stage 2: the Ache-written emitter, compiled from its own output,
 # emits byte-identical C for itself again
 /tmp/ache-emit compiler/emit.ache > /tmp/ache-stage2.c

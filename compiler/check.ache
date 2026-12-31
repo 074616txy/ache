@@ -123,9 +123,14 @@ fn lex_all(src: string) {
                     // a raw newline ends the string: unterminated
                     i = n
                 } else if byte_at(src, i) == 92 {
-                    // escape: the next byte is part of the string,
-                    // even when it is a quote, but not a newline
+                    // escape: only \n \t \r \\ and \" are valid;
+                    // anything else is an error, never passed through
                     if i + 1 < n && byte_at(src, i + 1) != 10 {
+                        let e = byte_at(src, i + 1)
+                        if e != 110 && e != 116 && e != 114 && e != 92 && e != 34 {
+                            lex_error(line, col,
+                                      "invalid escape sequence '\\" + chr(e) + "'")
+                        }
                         i += 2
                         col += 2
                     } else {
