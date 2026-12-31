@@ -442,14 +442,17 @@ typedef struct { const char *name; size_t n; int ty; const char *tname; size_t t
 static Sym *syms; static int nsyms, syms_cap;
 static void sym_add(Sym **tab, int *n, int *cap, const char *s, size_t len, int ty);
 static Sym *global_syms; static int nglobal_syms, global_syms_cap;
-static void seed_globals(void) {
+/* Globals are not copied into the local scope: copying them into
+   every function (and scanning past them for every name) made
+   checking quadratic in the number of globals. Name lookup checks
+   locals first, then falls back to the global hash index.
+   globals_visible bounds that fallback while global initializers are
+   checked in source order: an initializer may only name earlier
+   globals. Everywhere else all globals are visible. */
+static int globals_visible;
+static void reset_locals(void) {
     nsyms = 0;
-    for (int i = 0; i < nglobal_syms; i++) {
-        sym_add(&syms, &nsyms, &syms_cap, global_syms[i].name, global_syms[i].n, global_syms[i].ty);
-        syms[nsyms-1].mut = global_syms[i].mut;
-        syms[nsyms-1].tname = global_syms[i].tname;
-        syms[nsyms-1].tn = global_syms[i].tn;
-    }
+    globals_visible = nglobal_syms;
 }
 static Sym *fn_syms; static int nfn_syms, fn_syms_cap;
 static void sym_add(Sym **tab, int *n, int *cap, const char *s, size_t len, int ty) {
@@ -459,11 +462,6 @@ static void sym_add(Sym **tab, int *n, int *cap, const char *s, size_t len, int 
         if (!*tab) { fprintf(stderr, "out of memory\n"); exit(1); }
     }
     (*tab)[*n] = (Sym){s, len, ty, 0, 0, 0, 0, 0, 0}; (*n)++;
-}
-static int sym_find(Sym *tab, int n, const char *s, size_t len) {
-    for (int i = n - 1; i >= 0; i--)
-        if (tab[i].n == len && !strncmp(tab[i].name, s, len)) return tab[i].ty;
-    return TY_UNKNOWN;
 }
 /* Hash index over a top-level symbol table, so looking up a function,
    type, field, variant or global stays near-constant as programs grow
@@ -549,6 +547,15 @@ static SymIndex field_owner_idx = {0, 0, 0, IDX_OWNER};
 static SymIndex variant_idx = {0, 0, 0, IDX_OWNER_NAME};
 static SymIndex global_idx = {0, 0, 0, IDX_NAME};
 static SymIndex fn_idx = {0, 0, 0, IDX_NAME};
+static int global_lookup(const char *s, size_t n) {
+    int gi = sym_index_find(&global_idx, global_syms, nglobal_syms, 0, 0, s, n);
+    return gi >= 0 && gi < globals_visible ? gi : -1;
+}
+static int local_find(const char *s, size_t n) {
+    for (int i = nsyms - 1; i >= 0; i--)
+        if (syms[i].n == n && !strncmp(syms[i].name, s, n)) return i;
+    return -1;
+}
 /* Variants are scoped to their enum: A.X and B.X are different variants. */
 static int variant_tag(const char *en, size_t enn, const char *s, size_t n) {
     int i = sym_index_find(&variant_idx, variant_syms, nvariant_syms, en, enn, s, n);
@@ -593,7 +600,12 @@ static int infer(int idx) {
         case N_STRING: return TY_STR;
         case N_BOOL: return TY_BOOL;
         case N_NIL: return TY_NIL;
-        case N_IDENT: return sym_find(syms, nsyms, nd->s, nd->n);
+        case N_IDENT: {
+            int li = local_find(nd->s, nd->n);
+            if (li >= 0) return syms[li].ty;
+            int gi = global_lookup(nd->s, nd->n);
+            return gi >= 0 ? global_syms[gi].ty : TY_UNKNOWN;
+        }
         case N_UN: return nd->s[0]=='!' ? TY_BOOL : infer(nd->child);
         case N_BIN: {
             if (!strncmp(nd->s,"==",2)||!strncmp(nd->s,"!=",2)||
@@ -708,9 +720,8 @@ static void check_same_type_name(int expr, const char *want, size_t want_n, cons
 static int gen_name_seq;
 static int gen_in_main;
 static int shadow_id(const char *name, size_t n) {
-    for (int i = 0; i < nsyms; i++)
-        if (syms[i].n == n && !strncmp(syms[i].name, name, n))
-            return ++gen_name_seq;
+    if (local_find(name, n) >= 0 || global_lookup(name, n) >= 0)
+        return ++gen_name_seq;
     return 0;
 }
 static void print_sym_name(const char *name, size_t n, int id) {
@@ -938,11 +949,8 @@ static void gen_expr(int idx) {
         case N_STRING: case N_BOOL:
             printf("%.*s", (int)nd->n, nd->s); break;
         case N_IDENT: {
-            int id = 0;
-            for (int i = nsyms - 1; i >= 0; i--)
-                if (syms[i].n == nd->n &&
-                    !strncmp(syms[i].name, nd->s, nd->n)) { id = syms[i].id; break; }
-            print_sym_name(nd->s, nd->n, id);
+            int li = local_find(nd->s, nd->n);
+            print_sym_name(nd->s, nd->n, li >= 0 ? syms[li].id : 0);
             break;
         }
         case N_NIL: cg_die("nil value", idx); break;
@@ -1308,10 +1316,10 @@ static int fn_arity(const char *s, size_t n) {
     return i >= 0 ? check_fns[i].ty : -1;
 }
 static int lookup_mutable(const char *s, size_t n) {
-    for (int i = nsyms - 1; i >= 0; i--)
-        if (syms[i].n == n && !strncmp(syms[i].name, s, n))
-            return syms[i].mut ? 1 : 0;
-    return -1;
+    int li = local_find(s, n);
+    if (li >= 0) return syms[li].mut ? 1 : 0;
+    int gi = global_lookup(s, n);
+    return gi >= 0 ? (global_syms[gi].mut ? 1 : 0) : -1;
 }
 static void check_expr(int idx);
 static void check_block(int idx);
@@ -1395,10 +1403,10 @@ static const char *expr_type_name(int idx, size_t *out_n) {
     Node *nd = &nodes[idx];
     *out_n = 0;
     if (nd->kind == N_IDENT) {
-        for (int i = nsyms - 1; i >= 0; i--)
-            if (syms[i].n == nd->n && !strncmp(syms[i].name, nd->s, nd->n)) {
-                *out_n = syms[i].tn; return syms[i].tname;
-            }
+        int li = local_find(nd->s, nd->n);
+        if (li >= 0) { *out_n = syms[li].tn; return syms[li].tname; }
+        int gi = global_lookup(nd->s, nd->n);
+        if (gi >= 0) { *out_n = global_syms[gi].tn; return global_syms[gi].tname; }
         return 0;
     }
     if (nd->kind == N_FIELD) {
@@ -2162,6 +2170,8 @@ static void check_program(int prog) {
     sym_index_reset(&check_fn_idx);
     sym_index_reset(&fn_idx);
     sym_index_reset(&global_idx);
+    nsyms = 0;
+    globals_visible = 0;
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_LET) continue;
         if (sym_index_find(&global_idx, global_syms, nglobal_syms,
@@ -2295,13 +2305,7 @@ static void check_program(int prog) {
             if (fn_arity(nodes[c].s, nodes[c].n) >= 0)
                 check_die("global name collides with function", nodes[c].s, nodes[c].n);
             nsyms = 0;
-            for (int i = 0; i < gi; i++) {
-                sym_add(&syms, &nsyms, &syms_cap,
-                        global_syms[i].name, global_syms[i].n, global_syms[i].ty);
-                syms[nsyms-1].mut = global_syms[i].mut;
-                syms[nsyms-1].tname = global_syms[i].tname;
-                syms[nsyms-1].tn = global_syms[i].tn;
-            }
+            globals_visible = gi;
             check_expr(nodes[c].child);
             if (infer(nodes[c].child) == TY_VOID)
                 check_die("cannot bind a void value to", nodes[c].s, nodes[c].n);
@@ -2314,7 +2318,7 @@ static void check_program(int prog) {
     }
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_FN) continue;
-        seed_globals();
+        reset_locals();
         cur_ret_ty = TY_UNKNOWN; cur_ret_tname = 0; cur_ret_tn = 0;
         { int fi = sym_index_find(&check_fn_idx, check_fns, ncheck_fns,
                                   0, 0, nodes[c].s, nodes[c].n);
@@ -2728,7 +2732,7 @@ static void gen_program(int prog) {
         }
         free(emitted);
     }
-    seed_globals();
+    reset_locals();
     /* Initializers run at the top of main, in source order: array, map
        and string-concat initializers are not C constant expressions. */
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
@@ -2777,7 +2781,7 @@ static void gen_program(int prog) {
         if (nodes[c].kind == N_USE || nodes[c].kind == N_STRUCT || nodes[c].kind == N_ENUM ||
             nodes[c].kind == N_LET) continue;
         if (nodes[c].kind != N_FN) cg_die("top-level declaration", c);
-        seed_globals();
+        reset_locals();
         int fidx = sym_index_find(&fn_idx, fn_syms, nfn_syms, 0, 0,
                                   nodes[c].s, nodes[c].n);
         int ret = fidx >= 0 ? fn_syms[fidx].ty : TY_UNKNOWN;

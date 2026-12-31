@@ -924,4 +924,24 @@ $TO ./seed/ache emit-c /tmp/ache-manyfns.ache > /dev/null
 { cat /tmp/ache-manyfns.ache; echo 'fn f0(x: int) -> int { return x }'; } > /tmp/ache-manyfns-dup.ache
 rc=0; ./seed/ache check /tmp/ache-manyfns-dup.ache > /dev/null 2>&1 || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL duplicate fn among many rc=$rc"; exit 1; }
+# globals are looked up in the index, not copied into every scope:
+# 4000 globals referenced in reverse order stay fast, and a local
+# shadowing a global (then the global again after the block) works
+awk 'BEGIN { for (i = 0; i < 4000; i++) printf "let g%d = %d\n", i, i;
+             print "fn main() {";
+             for (i = 3999; i >= 0; i--) printf "print(g%d)\n", i;
+             print "}" }' > /tmp/ache-manyglobals.ache
+$TO ./seed/ache check /tmp/ache-manyglobals.ache > /dev/null
+$TO ./seed/ache emit-c /tmp/ache-manyglobals.ache > /dev/null
+printf 'struct P { x: int }\nlet mut counter = 1\nlet p = P(7)\nlet doubled = counter + p.x\nfn bump() -> int { counter += 1 return counter }\nfn main() { print(doubled) print(bump()) let counter = 100 print(counter) if true { let p = P(9) print(p.x) } print(p.x) print(counter) }\n' > /tmp/ache-globalshadow.ache
+./seed/ache emit-c /tmp/ache-globalshadow.ache > /tmp/ache-globalshadow.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-globalshadow /tmp/ache-globalshadow.c
+[ "$(/tmp/ache-globalshadow)" = "8
+2
+100
+9
+7
+100" ] || { echo "FAIL global shadowing"; exit 1; }
+check_diff /tmp/ache-globalshadow.ache
+emit_diff /tmp/ache-globalshadow.ache
 echo "ALL TESTS PASS"
