@@ -8,12 +8,8 @@ let mut ttext = [""]
 let mut tline = [0]
 let mut tcol = [0]
 
-fn is_alpha(c: int) -> bool {
+fn is_ident_start(c: int) -> bool {
     return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
-}
-
-fn is_digit(c: int) -> bool {
-    return c >= 48 && c <= 57
 }
 
 fn is_hex_digit(c: int) -> bool {
@@ -69,10 +65,10 @@ fn main() {
                 i += 1
                 col += 1
             }
-        } else if is_alpha(c) {
+        } else if is_ident_start(c) {
             let start = i
             let scol = col
-            while i < n && (is_alpha(byte_at(src, i)) || is_digit(byte_at(src, i))) {
+            while i < n && (is_ident_start(byte_at(src, i)) || is_digit(byte_at(src, i))) {
                 i += 1
                 col += 1
             }

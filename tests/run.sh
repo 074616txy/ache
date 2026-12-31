@@ -1572,6 +1572,41 @@ reject "count int arg" 'fn main() { print(count("a", 1)) }'
 check_diff /tmp/ache-reject.ache
 reject "count redefinition" 'fn count(a: string, b: string) -> int { return 0 } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# is_digit/is_alpha/is_space: ASCII byte predicates over int byte
+# values; is_alpha is letters only (underscore is not alpha), and
+# is_space is exactly the trim/fields set (space, tab, LF, CR) --
+# vertical tab and form feed are not space here. Out-of-byte-range
+# values are simply false, never a trap.
+printf 'fn main() { print(is_digit(48)) print(is_digit(57)) print(is_digit(47)) print(is_digit(58)) print(is_alpha(65)) print(is_alpha(90)) print(is_alpha(97)) print(is_alpha(122)) print(is_alpha(95)) print(is_alpha(91)) print(is_space(32)) print(is_space(9)) print(is_space(10)) print(is_space(13)) print(is_space(11)) print(is_space(12)) print(is_digit(-1)) print(is_alpha(200)) print(is_space(0)) }\n' > /tmp/ache-pred.ache
+./seed/ache emit-c /tmp/ache-pred.ache > /tmp/ache-pred.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-pred /tmp/ache-pred.c
+[ "$(/tmp/ache-pred)" = "1
+1
+0
+0
+1
+1
+1
+1
+0
+0
+1
+1
+1
+1
+0
+0
+0
+0
+0" ] || { echo "FAIL byte predicates"; exit 1; }
+check_diff /tmp/ache-pred.ache
+emit_diff /tmp/ache-pred.ache
+reject "is_digit string arg" 'fn main() { print(is_digit("a")) }'
+check_diff /tmp/ache-reject.ache
+reject "is_alpha arity" 'fn main() { print(is_alpha(65, 66)) }'
+check_diff /tmp/ache-reject.ache
+reject "is_space redefinition" 'fn is_space(c: int) -> bool { return true } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # upper/lower fold ASCII only; digits, punctuation and non-ASCII
 # bytes pass through, the input string is not mutated
 printf 'fn main() { let s = "Hello, World! 123" print(upper(s)) print(lower(s)) print(s) print(upper("")) print(lower("ABC xyz")) print(upper("a-z A-Z")) }\n' > /tmp/ache-case.ache
@@ -1732,6 +1767,14 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-rawcr /tmp/ache-rawcr.c
 7" ] || { echo "FAIL raw CR string"; exit 1; }
 check_diff /tmp/ache-rawcr.ache
 emit_diff /tmp/ache-rawcr.ache
+# a long literal containing one raw CR must not send the
+# self-hosted emitter quadratic (chr-by-chr += retained every
+# prefix); emit_diff runs it under the timeout and byte-compares
+{ printf 'fn main() { print(len("'; head -c 100000 /dev/zero | tr '\0' 'a'; printf '\r")) }\n'; } > /tmp/ache-longcr.ache
+./seed/ache emit-c /tmp/ache-longcr.ache > /tmp/ache-longcr.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-longcr /tmp/ache-longcr.c
+[ "$(/tmp/ache-longcr)" = "100001" ] || { echo "FAIL long raw CR literal"; exit 1; }
+emit_diff /tmp/ache-longcr.ache
 # string match arms duplicate by decoded value: a raw tab and
 # the \t escape (likewise raw CR and \r) are the same arm
 printf 'fn main() { print(match "a\tb" { "a\\tb" => 1, "a\tb" => 2, _ => 0 }) }\n' > /tmp/ache-dupstr.ache

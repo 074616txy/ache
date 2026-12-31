@@ -20,12 +20,8 @@ let mut ncol = [0]
 
 let mut parse_depth = 0
 
-fn is_alpha(c: int) -> bool {
+fn is_ident_start(c: int) -> bool {
     return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
-}
-
-fn is_digit(c: int) -> bool {
-    return c >= 48 && c <= 57
 }
 
 fn is_hex_digit(c: int) -> bool {
@@ -91,10 +87,10 @@ fn lex_all(src: string) {
                 i += 1
                 col += 1
             }
-        } else if is_alpha(c) {
+        } else if is_ident_start(c) {
             let start = i
             let scol = col
-            while i < n && (is_alpha(byte_at(src, i)) || is_digit(byte_at(src, i))) {
+            while i < n && (is_ident_start(byte_at(src, i)) || is_digit(byte_at(src, i))) {
                 i += 1
                 col += 1
             }
@@ -998,7 +994,8 @@ fn builtin_ret(name: string) -> int {
        name == "make_executable" || name == "file_exists" ||
        name == "is_dir" || name == "is_file" || name == "mkdir" ||
        name == "remove_file" ||
-       name == "rename_file" {
+       name == "rename_file" || name == "is_digit" ||
+       name == "is_alpha" || name == "is_space" {
         return 2
     }
     if name == "print" || name == "eprint" || name == "exit" ||
@@ -1317,7 +1314,7 @@ fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "count", "ends_with",
+                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "count", "is_digit", "is_alpha", "is_space", "ends_with",
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "upper", "lower",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
@@ -1561,7 +1558,8 @@ fn builtin_arity(name: string) -> int {
        name == "path_ext" || name == "path_stem" ||
        name == "to_bytes" || name == "from_bytes" ||
        name == "file_exists" || name == "is_dir" || name == "is_file" ||
-       name == "file_size" || name == "mkdir" || name == "remove_file" {
+       name == "file_size" || name == "mkdir" || name == "remove_file" ||
+       name == "is_digit" || name == "is_alpha" || name == "is_space" {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
@@ -1605,7 +1603,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         return 6
     }
     if name == "arg" || name == "exit" || name == "chr" || name == "str" ||
-       name == "sleep_ms" {
+       name == "sleep_ms" || name == "is_digit" || name == "is_alpha" ||
+       name == "is_space" {
         return 0
     }
     if name == "str_float" {

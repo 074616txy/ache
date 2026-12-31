@@ -707,6 +707,9 @@ static int infer(int idx) {
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"index_of",8)) return TY_INT;
                 if (nodes[f].n==13 && !strncmp(nodes[f].s,"last_index_of",13)) return TY_INT;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"count",5)) return TY_INT;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"is_digit",8)) return TY_BOOL;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"is_alpha",8)) return TY_BOOL;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"is_space",8)) return TY_BOOL;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) return TY_STR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"trim_chars",10)) return TY_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"pad_left",8)) return TY_STR;
@@ -1084,6 +1087,9 @@ static void gen_expr(int idx) {
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"index_of",8)) ||
                         (nodes[f].n==13 && !strncmp(nodes[f].s,"last_index_of",13)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"count",5)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"is_digit",8)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"is_alpha",8)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"is_space",8)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"ends_with",9)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"repeat",6)) ||
@@ -2081,6 +2087,8 @@ static void check_expr(int idx) {
                     {"starts_with",2,{TY_STR,TY_STR,0}}, {"contains",2,{TY_STR,TY_STR,0}},
                     {"index_of",2,{TY_STR,TY_STR,0}}, {"last_index_of",2,{TY_STR,TY_STR,0}},
                     {"count",2,{TY_STR,TY_STR,0}},
+                    {"is_digit",1,{TY_INT,0,0}}, {"is_alpha",1,{TY_INT,0,0}},
+                    {"is_space",1,{TY_INT,0,0}},
                     {"ends_with",2,{TY_STR,TY_STR,0}},
                     {"replace",3,{TY_STR,TY_STR,TY_STR}},
                     {"repeat",2,{TY_STR,TY_INT,0}},
@@ -2290,7 +2298,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "print","len","push","read_file","write_file","arg","arg_count",
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
-        "starts_with","contains","index_of","last_index_of","count","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
+        "starts_with","contains","index_of","last_index_of","count","is_digit","is_alpha","is_space","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","sort_strings","reverse","list_dir",
@@ -3024,6 +3032,9 @@ static void gen_program(int prog) {
            "  r[n] = 0;\n"
            "  return r;\n"
            "}\n"
+           "static __attribute__((unused)) bool ache_is_digit(int64_t c) { return c >= 48 && c <= 57; }\n"
+           "static __attribute__((unused)) bool ache_is_alpha(int64_t c) { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122); }\n"
+           "static __attribute__((unused)) bool ache_is_space(int64_t c) { return c == 32 || c == 9 || c == 10 || c == 13; }\n"
            "static __attribute__((unused)) const char* ache_upper(const char* s) { return ache_case(s, 1); }\n"
            "static __attribute__((unused)) const char* ache_lower(const char* s) { return ache_case(s, 0); }\n"
            "/* Path helpers are pure string operations on '/' only: no \".\" or\n"
