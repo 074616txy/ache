@@ -1151,6 +1151,27 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
         printf(" %.*s ", (int)nd->n, nd->s); gen_operand(b, rt); printf(")");
     }
 }
+/* True for an int literal of magnitude exactly 2^63, which only
+   a unary minus may carry (as INT64_MIN): the bare magnitude has
+   no signed C spelling, so gen_expr special-cases it. */
+static int int_lit_is_min_magnitude(int idx) {
+    Node *nd = &nodes[idx];
+    if (nd->kind != N_INT) return 0;
+    int hex = nd->n > 2 && nd->s[0] == '0' &&
+              (nd->s[1] == 'x' || nd->s[1] == 'X');
+    uint64_t base = hex ? 16 : 10, v = 0;
+    for (size_t i = hex ? 2 : 0; i < nd->n; i++) {
+        if (nd->s[i] == '_') continue;
+        int d = !hex ? nd->s[i] - '0' :
+                nd->s[i] >= 'a' ? nd->s[i] - 'a' + 10 :
+                nd->s[i] >= 'A' ? nd->s[i] - 'A' + 10 :
+                nd->s[i] - '0';
+        if (v > ((uint64_t)INT64_MAX + 1) / base) return 0;
+        v = v * base + (uint64_t)d;
+        if (v > (uint64_t)INT64_MAX + 1) return 0;
+    }
+    return v == (uint64_t)INT64_MAX + 1;
+}
 static void gen_expr(int idx) {
     Node *nd = &nodes[idx];
     switch (nd->kind) {
@@ -1185,7 +1206,10 @@ static void gen_expr(int idx) {
         }
         case N_NIL: cg_die("nil value", idx); break;
         case N_UN:
-            if (nd->n==1 && nd->s[0]=='-' && infer(nd->child) == TY_INT) {
+            if (nd->n==1 && nd->s[0]=='-' &&
+                int_lit_is_min_magnitude(nd->child)) {
+                printf("((int64_t)(-9223372036854775807LL - 1))");
+            } else if (nd->n==1 && nd->s[0]=='-' && infer(nd->child) == TY_INT) {
                 printf("((int64_t)(0 - (uint64_t)("); gen_expr(nd->child); printf(")))");
             } else {
                 printf("(%.*s", (int)nd->n, nd->s); gen_expr(nd->child); printf(")");
@@ -1859,7 +1883,17 @@ static char *pattern_key(int pat) {
         size_t sig = 0;
         for (size_t j = i; j < n; j++) if (s[j] != '_') sig++;
         if (sig == 0) { snprintf(key, n + 8, "i:0"); return key; }
-        if (sig > 16 || (sig == 16 && s[i] > '7')) {
+        /* -0x8000000000000000 is INT64_MIN, in range like its
+           decimal spelling, so it keys by value and duplicates it. */
+        int min_mag = neg && sig == 16 && s[i] == '8';
+        if (min_mag) {
+            size_t seen = 0;
+            for (size_t j = i; j < n && min_mag; j++) {
+                if (s[j] == '_') continue;
+                if (seen++ > 0 && s[j] != '0') min_mag = 0;
+            }
+        }
+        if (sig > 16 || (sig == 16 && s[i] > '7' && !min_mag)) {
             char *o = key;
             o += sprintf(o, "i:big:%s", neg ? "-" : "");
             for (size_t j = i; j < n; j++)
@@ -1950,6 +1984,26 @@ static int strset_add(StrSet *set, char *key) {
     return 0;
 }
 static int check_depth;
+/* An int literal's magnitude must fit lim: INT64_MAX normally,
+   or 2^63 directly under a unary minus, where it spells
+   INT64_MIN. Caller sets check_node for the diagnostic. */
+static void check_int_lit(int idx, uint64_t lim) {
+    Node *nd = &nodes[idx];
+    uint64_t v = 0;
+    int hex = nd->n > 2 && nd->s[0] == '0' &&
+              (nd->s[1] == 'x' || nd->s[1] == 'X');
+    uint64_t base = hex ? 16 : 10;
+    for (size_t i = hex ? 2 : 0; i < nd->n; i++) {
+        if (nd->s[i] == '_') continue;
+        int d = !hex ? nd->s[i] - '0' :
+                nd->s[i] >= 'a' ? nd->s[i] - 'a' + 10 :
+                nd->s[i] >= 'A' ? nd->s[i] - 'A' + 10 :
+                nd->s[i] - '0';
+        if (v > lim / base || (v == lim / base && (uint64_t)d > lim % base))
+            check_die("integer literal out of range:", nd->s, nd->n);
+        v = v * base + (uint64_t)d;
+    }
+}
 static void check_expr(int idx) {
     if (++check_depth > 512) {
         fprintf(stderr, "error: expression nesting too deep\n"); exit(1);
@@ -1957,25 +2011,9 @@ static void check_expr(int idx) {
     check_node = idx;
     Node *nd = &nodes[idx];
     switch (nd->kind) {
-        case N_INT: {
-            uint64_t v = 0;
-            int hex = nd->n > 2 && nd->s[0] == '0' &&
-                      (nd->s[1] == 'x' || nd->s[1] == 'X');
-            uint64_t base = hex ? 16 : 10;
-            for (size_t i = hex ? 2 : 0; i < nd->n; i++) {
-                if (nd->s[i] == '_') continue;
-                int d = !hex ? nd->s[i] - '0' :
-                        nd->s[i] >= 'a' ? nd->s[i] - 'a' + 10 :
-                        nd->s[i] >= 'A' ? nd->s[i] - 'A' + 10 :
-                        nd->s[i] - '0';
-                if (v > (uint64_t)INT64_MAX / base ||
-                    (v == (uint64_t)INT64_MAX / base &&
-                     (uint64_t)d > (uint64_t)INT64_MAX % base))
-                    check_die("integer literal out of range:", nd->s, nd->n);
-                v = v * base + (uint64_t)d;
-            }
+        case N_INT:
+            check_int_lit(idx, (uint64_t)INT64_MAX);
             break;
-        }
         case N_FLOAT: {
             /* Overflow to inf or underflow of a nonzero literal
                to zero is out of range, like an oversized int:
@@ -2009,7 +2047,12 @@ static void check_expr(int idx) {
                 check_die("undefined name", nd->s, nd->n);
             break;
         case N_UN: {
-            check_expr(nd->child);
+            if (nd->n == 1 && nd->s[0] == '-' &&
+                nodes[nd->child].kind == N_INT) {
+                check_node = nd->child;
+                check_int_lit(nd->child, (uint64_t)INT64_MAX + 1);
+                check_node = idx;
+            } else check_expr(nd->child);
             int t = infer(nd->child);
             if (t != TY_UNKNOWN) {
                 if (nd->s[0]=='!' && t != TY_BOOL)

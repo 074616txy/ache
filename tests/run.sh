@@ -399,6 +399,28 @@ for n in 1 2 3 4 5 6 7; do check_diff /tmp/ache-div$n.ache; done
 for n in 1 2 3 4 5; do ./seed/ache check /tmp/ache-div$n.ache > /dev/null || { echo "FAIL diverging body $n rejected"; exit 1; }; done
 expect_fail 1 "while-true break accepted as returning" ./seed/ache check /tmp/ache-div6.ache 2>/dev/null
 expect_fail 1 "if-false return accepted as returning" ./seed/ache check /tmp/ache-div7.ache 2>/dev/null
+# the smallest int is spellable: magnitude 2^63 directly under a
+# unary minus, decimal or hex, in expressions and match patterns;
+# bare, overshot, or after a binary minus it stays out of range,
+# and the two spellings duplicate as match arms
+printf 'fn main() { print(-9223372036854775808) print(-0x8000000000000000) }\n' > /tmp/ache-minint1.ache
+printf 'fn main() { print(9223372036854775808) }\n' > /tmp/ache-minint2.ache
+printf 'fn main() { print(-9223372036854775809) }\n' > /tmp/ache-minint3.ache
+printf 'fn main() { print(-0x8000000000000001) }\n' > /tmp/ache-minint4.ache
+printf 'fn main() { print(0 - 9223372036854775808) }\n' > /tmp/ache-minint5.ache
+printf 'fn main() { let x = -9223372036854775808 print(match x { -0x8000000000000000 => 7, _ => 8 }) }\n' > /tmp/ache-minint6.ache
+printf 'fn main() { let x = 0 print(match x { -9223372036854775808 => 1, -0x8000000000000000 => 2, _ => 3 }) }\n' > /tmp/ache-minint7.ache
+for n in 1 2 3 4 5 6 7; do check_diff /tmp/ache-minint$n.ache; done
+./seed/ache check /tmp/ache-minint1.ache > /dev/null || { echo "FAIL smallest int rejected"; exit 1; }
+./seed/ache check /tmp/ache-minint6.ache > /dev/null || { echo "FAIL smallest int pattern rejected"; exit 1; }
+for n in 2 3 4 5 7; do expect_fail 1 "minint$n accepted" ./seed/ache check /tmp/ache-minint$n.ache 2>/dev/null; done
+./seed/ache emit-c /tmp/ache-minint1.ache > /tmp/ache-minint.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-minint /tmp/ache-minint.c
+[ "$(/tmp/ache-minint)" = "-9223372036854775808
+-9223372036854775808" ] || { echo "FAIL smallest int value"; /tmp/ache-minint; exit 1; }
+./seed/ache emit-c /tmp/ache-minint6.ache > /tmp/ache-minint6.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-minint6 /tmp/ache-minint6.c
+[ "$(/tmp/ache-minint6)" = "7" ] || { echo "FAIL smallest int match"; exit 1; }
 printf 'fn main() { print(nope) }\n' > /tmp/ache-neg1.ache
 printf 'fn f(a: int) -> int { return a }\nfn main() { print(f("s")) }\n' > /tmp/ache-neg2.ache
 printf 'fn main() { let xs = [1, "a"] }\n' > /tmp/ache-neg3.ache

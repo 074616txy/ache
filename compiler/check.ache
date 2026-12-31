@@ -2183,7 +2183,23 @@ fn pattern_key(pat: int) -> string {
         if sig == 0 {
             return "i:0"
         }
-        if sig > 16 || (sig == 16 && byte_at(text, i) > 55) {
+        // -0x8000000000000000 is the smallest int, in range like
+        // its decimal spelling, so it keys by value below.
+        let mut min_mag = neg && sig == 16 && byte_at(text, i) == 56
+        if min_mag {
+            let mut seen = 0
+            let mut j = i
+            while j < len(text) && min_mag {
+                if byte_at(text, j) != 95 {
+                    if seen > 0 && byte_at(text, j) != 48 {
+                        min_mag = false
+                    }
+                    seen += 1
+                }
+                j += 1
+            }
+        }
+        if sig > 16 || (sig == 16 && byte_at(text, i) > 55 && !min_mag) {
             // Slice/replace/lower in bulk: chr-by-chr += is
             // quadratic time and retained memory on a long arm.
             let mut sign = ""
@@ -2201,6 +2217,10 @@ fn pattern_key(pat: int) -> string {
                 v = v * 16 + hex_value(c)
             }
             j += 1
+        }
+        if neg && v < 0 {
+            // magnitude 2^63 wrapped: the smallest int itself
+            return "i:-9223372036854775808"
         }
         if neg {
             return "i:-" + str(v)
@@ -2253,6 +2273,51 @@ fn pattern_key(pat: int) -> string {
     return "i:" + sign + slice(dig, ip, ip_end)
 }
 
+// An int literal's magnitude must fit the largest int, or one
+// past it directly under a unary minus, where it spells the
+// smallest int. Caller sets check_node for the diagnostic. The
+// one-past magnitude wraps v negative, so any further digit is
+// out of range.
+fn check_int_lit(idx: int, neg_ok: bool) {
+    let text = ntext[idx]
+    let mut hex = false
+    let mut i = 0
+    if len(text) > 2 && byte_at(text, 0) == 48 &&
+       (byte_at(text, 1) == 120 || byte_at(text, 1) == 88) {
+        hex = true
+        i = 2
+    }
+    let mut v = 0
+    while i < len(text) {
+        let c = byte_at(text, i)
+        if c != 95 {
+            if v < 0 {
+                check_die("integer literal out of range:", text)
+            }
+            if hex {
+                let d = hex_value(c)
+                if v > 576460752303423487 &&
+                   !(neg_ok && v == 576460752303423488 && d == 0) {
+                    check_die("integer literal out of range:", text)
+                }
+                v = v * 16 + d
+            } else {
+                let d = c - 48
+                let mut lim_digit = 7
+                if neg_ok {
+                    lim_digit = 8
+                }
+                if v > 922337203685477580 ||
+                   (v == 922337203685477580 && d > lim_digit) {
+                    check_die("integer literal out of range:", text)
+                }
+                v = v * 10 + d
+            }
+        }
+        i += 1
+    }
+}
+
 fn check_expr(idx: int) {
     check_depth += 1
     if check_depth > 512 {
@@ -2267,34 +2332,7 @@ fn check_expr_inner(idx: int) {
     check_node = idx
     let kind = nkind[idx]
     if kind == "int" {
-        let text = ntext[idx]
-        let mut hex = false
-        let mut i = 0
-        if len(text) > 2 && byte_at(text, 0) == 48 &&
-           (byte_at(text, 1) == 120 || byte_at(text, 1) == 88) {
-            hex = true
-            i = 2
-        }
-        let mut v = 0
-        while i < len(text) {
-            let c = byte_at(text, i)
-            if c != 95 {
-                if hex {
-                    if v > 576460752303423487 {
-                        check_die("integer literal out of range:", text)
-                    }
-                    v = v * 16 + hex_value(c)
-                } else {
-                    let d = c - 48
-                    if v > 922337203685477580 ||
-                       (v == 922337203685477580 && d > 7) {
-                        check_die("integer literal out of range:", text)
-                    }
-                    v = v * 10 + d
-                }
-            }
-            i += 1
-        }
+        check_int_lit(idx, false)
         return
     }
     if kind == "float" {
@@ -2345,7 +2383,13 @@ fn check_expr_inner(idx: int) {
         return
     }
     if kind == "un" {
-        check_expr(nchild[idx])
+        if ntext[idx] == "-" && nkind[nchild[idx]] == "int" {
+            check_node = nchild[idx]
+            check_int_lit(nchild[idx], true)
+            check_node = idx
+        } else {
+            check_expr(nchild[idx])
+        }
         let t = infer(nchild[idx])
         if t != 5 {
             if ntext[idx] == "!" && t != 2 {
