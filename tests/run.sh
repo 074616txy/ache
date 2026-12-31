@@ -2115,7 +2115,8 @@ check_diff /tmp/ache-longarm.ache
 # KMP fallback hits and a partial-match miss, contains
 # hit-at-zero/miss/empty-needle, last_index_of plain/
 # overlapping/last-of-several hits, empty needle at the
-# end, and misses);
+# end, and misses, count non-overlapping/empty-needle/
+# miss/every-byte);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2298,7 +2299,15 @@ ache native
 -1
 -1
 -1
-0" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+0
+1
+2
+1
+5
+1
+1
+0
+3" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     # trap runtime: sed variants that divide by zero, overflow
     # INT64_MIN / -1, shift by 64, allocate a negative size and
     # read one byte past a string, slice past its end,

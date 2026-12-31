@@ -21,7 +21,7 @@
 // print_str, bounds-checked byte_at, arena slice, chr, str
 // parse_int, starts_with, ends_with and the character
 // class predicates, upper, lower, trim, index_of,
-// contains and last_index_of),
+// contains, last_index_of and count),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -1926,6 +1926,60 @@ fn emit_last_index_of(strlen_fn: int, alloc_fn: int) {
     emit_ret()
 }
 
+// count(s, p): the seed runtime's non-overlapping
+// occurrence count, as repeated index_of advancing
+// past each whole hit (q += m in the seed), so "aa"
+// counts once in "aaa" and twice in "aaaa". An empty
+// needle counts strlen(s) + 1. The loop stays linear:
+// each index_of rebuilds an m-entry prefix table but
+// advances the cursor by at least m, so table work
+// across hits is bounded by the string length. Five
+// pushes preserve the cursor/count registers and keep
+// rsp 16-aligned at the inner calls.
+fn emit_count(strlen_fn: int, index_of_fn: int) {
+    let empty_needle = label_new()
+    let scan = label_new()
+    let done = label_new()
+    let done_ret = label_new()
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_push(r14)
+    emit_push(r15)
+    emit_mov_rr(rbx, rdi)
+    emit_mov_rr(r12, rsi)
+    emit_mov_rr(rdi, r12)
+    emit_call(strlen_fn)
+    emit_mov_rr(r13, rax)
+    emit_test_rr(r13, r13)
+    emit_jcc(4, empty_needle)
+    emit_xor_rr(r14, r14)
+    label_define(scan)
+    emit_mov_rr(rdi, rbx)
+    emit_mov_rr(rsi, r12)
+    emit_call(index_of_fn)
+    emit_test_rr(rax, rax)
+    emit_jcc(8, done)
+    emit_inc_rr(r14)
+    emit_add_rr(rbx, rax)
+    emit_add_rr(rbx, r13)
+    emit_jmp(scan)
+    label_define(empty_needle)
+    emit_mov_rr(rdi, rbx)
+    emit_call(strlen_fn)
+    emit_inc_rr(rax)
+    emit_jmp(done_ret)
+    label_define(done)
+    emit_mov_rr(rax, r14)
+    label_define(done_ret)
+    emit_pop(r15)
+    emit_pop(r14)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -1993,6 +2047,7 @@ fn build_code() {
     let index_of_fn = label_new()
     let contains_fn = label_new()
     let last_index_of_fn = label_new()
+    let count_fn = label_new()
     let str_f = label_new()
     let str_g = label_new()
     let str_h = label_new()
@@ -2939,6 +2994,51 @@ fn build_code() {
     emit_call(last_index_of_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_fn)
+    // count: non-overlapping hits ("aa" once in "aaa",
+    // twice in "aaaaab" before the tail), a plain hit,
+    // the empty needle counting len + 1 and 1 in the
+    // empty string, a suffix hit, a miss, and every
+    // single byte
+    emit_lea_rip(rdi, str_m)
+    emit_lea_rip(rsi, str_o)
+    emit_call(count_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_l)
+    emit_lea_rip(rsi, str_o)
+    emit_call(count_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_j)
+    emit_lea_rip(rsi, str_k)
+    emit_call(count_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_empty)
+    emit_call(count_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_empty)
+    emit_lea_rip(rsi, str_empty)
+    emit_call(count_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_e)
+    emit_call(count_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_a)
+    emit_lea_rip(rsi, str_k)
+    emit_call(count_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_m)
+    emit_lea_rip(rsi, str_p)
+    emit_call(count_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -3117,6 +3217,8 @@ fn build_code() {
     emit_contains(index_of_fn)
     label_define(last_index_of_fn)
     emit_last_index_of(strlen_fn, alloc_fn)
+    label_define(count_fn)
+    emit_count(strlen_fn, index_of_fn)
     label_define(msg)
     // "hello\n"
     emit_u8(104)
