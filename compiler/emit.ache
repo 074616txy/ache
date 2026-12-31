@@ -3829,8 +3829,12 @@ fn gen_call(idx: int) {
 fn gen_stmt(idx: int) {
     let kind = nkind[idx]
     if kind == "expr" {
+        // Discard explicitly: a bare value (1; x; P(1);) is a
+        // -Werror=unused-value failure in C, but the expression
+        // may still trap (1 / 0;), so it must be evaluated.
+        w("(void)(")
         gen_expr(nchild[idx])
-        w(";\n")
+        w(");\n")
         return
     }
     if kind == "break" {

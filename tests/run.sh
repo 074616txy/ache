@@ -328,6 +328,19 @@ check_diff /tmp/ache-boolmatch.ache
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-boolmatch /tmp/ache-boolmatch.c
 [ "$(/tmp/ache-boolmatch)" = "yes
 no" ] || { echo "FAIL bool match exhaustive"; exit 1; }
+# a bare expression statement discards its value explicitly, so it
+# compiles under -Werror; it is still evaluated (assignment lands,
+# and a trapping expression still traps)
+printf 'struct P { x: int }\nfn main() { [1, 2] let mut x = 1 1 x P(1) "s" 1.5 true match 1 { 1 => 10, _ => 20 } x = 2 print(x) }\n' > /tmp/ache-exprstmt.ache
+./seed/ache emit-c /tmp/ache-exprstmt.ache > /tmp/ache-exprstmt.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-exprstmt /tmp/ache-exprstmt.c
+[ "$(/tmp/ache-exprstmt)" = "2" ] || { echo "FAIL expression statement"; exit 1; }
+check_diff /tmp/ache-exprstmt.ache
+printf 'fn main() { 1 / 0 print(1) }\n' > /tmp/ache-exprtrap.ache
+./seed/ache emit-c /tmp/ache-exprtrap.ache > /tmp/ache-exprtrap.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-exprtrap /tmp/ache-exprtrap.c
+if /tmp/ache-exprtrap > /tmp/ache-exprtrap.out 2> /tmp/ache-exprtrap.err; then echo "FAIL expression statement trap ran"; exit 1; fi
+grep -q "division by zero" /tmp/ache-exprtrap.err || { echo "FAIL expression statement trap message"; exit 1; }
 # shadowing initializer reads the outer binding
 printf 'fn main() { let x = 10 if true { let x = x + 1 print(x) } }\n' > /tmp/ache-shadow.ache
 ./seed/ache emit-c /tmp/ache-shadow.ache > /tmp/ache-shadow.c
@@ -469,6 +482,8 @@ emit_diff /tmp/ache-voidarm.ache
 emit_diff /tmp/ache-boolmatch.ache
 emit_diff /tmp/ache-badcallee.ache
 emit_diff /tmp/ache-lambda.ache
+emit_diff /tmp/ache-exprstmt.ache
+emit_diff /tmp/ache-exprtrap.ache
 check_diff /tmp/ache-badesc.ache
 emit_diff /tmp/ache-badesc.ache
 emit_diff /tmp/ache-escapes.ache

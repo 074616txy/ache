@@ -1338,7 +1338,12 @@ static void gen_stmt(int idx) {
             printf("; (void)"); print_sym_name(nd->s, nd->n, id); printf(";\n");
             break;
         }
-        case N_EXPR: gen_expr(nd->child); printf(";\n"); break;
+        case N_EXPR:
+            /* Discard explicitly: a bare value (1; x; P(1);) is a
+               -Werror=unused-value failure in C, but the expression
+               may still trap (1 / 0;), so it must be evaluated. */
+            printf("(void)("); gen_expr(nd->child); printf(");\n");
+            break;
         case N_BREAK: printf("break;\n"); break;
         case N_CONTINUE: printf("continue;\n"); break;
         case N_RETURN:
