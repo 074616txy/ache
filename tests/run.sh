@@ -732,6 +732,15 @@ check_diff /tmp/ache-mapkeysty.ache
 printf 'fn main() { let mut m = map_new() print(map_keys(m, m)) }\n' > /tmp/ache-mapkeysarity.ache
 if ./seed/ache check /tmp/ache-mapkeysarity.ache 2>/dev/null; then echo "FAIL map_keys arity accepted"; exit 1; fi
 check_diff /tmp/ache-mapkeysarity.ache
+# map growth across many doublings, then updating every existing key:
+# updates must not lose entries or grow the map, and the old tables
+# are freed on grow (the sum pins the values, map_len pins the count)
+printf 'fn main() { let mut m = map_new() for i in 0..5000 { map_set(m, "k" + str(i), i) } for i in 0..5000 { map_set(m, "k" + str(i), i * 2) } let mut sum = 0 for i in 0..5000 { sum = sum + map_get(m, "k" + str(i)) } print(sum) print(map_len(m)) }\n' > /tmp/ache-mapgrow.ache
+./seed/ache emit-c /tmp/ache-mapgrow.ache > /tmp/ache-mapgrow.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-mapgrow /tmp/ache-mapgrow.c
+[ "$(/tmp/ache-mapgrow)" = "24995000
+5000" ] || { echo "FAIL map grow/update"; exit 1; }
+emit_diff /tmp/ache-mapgrow.ache
 # match arms may return arrays and maps, not only scalars
 printf 'fn main() { let x = 2 let ys = match x { 1 => [10, 20], _ => [30, 40, 50] } print(len(ys)) print(ys[2]) let ss = match x { 2 => ["a", "b"], _ => ["c"] } print(join(ss, "-")) let mut m = match x { 2 => map_new(), _ => map_new() } map_set(m, "k", 9) print(map_get(m, "k")) }\n' > /tmp/ache-matcharr.ache
 ./seed/ache emit-c /tmp/ache-matcharr.ache > /tmp/ache-matcharr.c
