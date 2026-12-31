@@ -660,6 +660,7 @@ let mut g_mut = [0]
 let mut fn_name = [""]
 let mut fn_arity_tab = [0]
 let mut fn_ret = [0]
+let mut fn_ret_name = [""]
 let mut fn_params = [0]
 
 let mut st_name = [""]
@@ -809,8 +810,8 @@ fn builtin_ret(name: string) -> int {
        name == "starts_with" {
         return 2
     }
-    if name == "eprint" || name == "exit" || name == "map_set" ||
-       name == "push" {
+    if name == "print" || name == "eprint" || name == "exit" ||
+       name == "map_set" || name == "push" {
         return 4
     }
     if name == "map_new" {
@@ -894,6 +895,14 @@ fn infer(idx: int) -> int {
             let f = nchild[base]
             if is_struct(ntext[f]) {
                 sn = ntext[f]
+            } else {
+                let mut i = 1
+                while i < len(fn_name) {
+                    if fn_name[i] == ntext[f] {
+                        sn = fn_ret_name[i]
+                    }
+                    i += 1
+                }
             }
         }
         let mut i = 1
@@ -921,6 +930,13 @@ fn infer(idx: int) -> int {
             }
             if is_struct(ntext[f]) {
                 return 7
+            }
+            let mut i = 1
+            while i < len(fn_name) {
+                if fn_name[i] == ntext[f] {
+                    return fn_ret[i]
+                }
+                i += 1
             }
             return 5
         }
@@ -987,7 +1003,9 @@ fn fn_arity(name: string) -> int {
 
 fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "read_file", "write_file", "arg",
-                 "arg_count", "byte_at", "slice", "eprint", "exit"]
+                 "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
+                 "map_get", "map_has", "map_set", "map_len", "join", "split",
+                 "chr", "str", "parse_int", "starts_with", "contains"]
     for n in names {
         if n == name {
             return true
@@ -1001,12 +1019,23 @@ fn check_stmt(idx: int) {
     let kind = nkind[idx]
     if kind == "let" {
         check_expr(nchild[idx])
+        if infer(nchild[idx]) == 4 {
+            check_die("cannot bind a void value to", ntext[idx])
+        }
         let ty = infer(nchild[idx])
         let mut tname = ""
         if ty == 7 {
             let init = nchild[idx]
             if nkind[init] == "call" && is_struct(ntext[nchild[init]]) {
                 tname = ntext[nchild[init]]
+            } else if nkind[init] == "call" {
+                let mut i = 1
+                while i < len(fn_name) {
+                    if fn_name[i] == ntext[nchild[init]] {
+                        tname = fn_ret_name[i]
+                    }
+                    i += 1
+                }
             } else if nkind[init] == "ident" {
                 let mut i = nsyms
                 let mut found = false
@@ -1116,7 +1145,7 @@ fn check_call(idx: int) {
             check_die("wrong argument count for", name)
         }
         let t = infer(nnext[f])
-        if t == 6 || t == 9 || t == 8 || t == 7 || t == 4 {
+        if t == 6 || t == 9 || t == 8 || t == 7 || t == 10 || t == 4 {
             check_die("cannot print this type with", name)
         }
     } else if name == "len" {
@@ -1176,6 +1205,9 @@ fn check_call(idx: int) {
             check_die("wrong field count for", name)
         }
     } else {
+        if name == "main" {
+            check_die("cannot call", name)
+        }
         let ar = fn_arity(name)
         if ar < 0 {
             check_die("undefined function", name)
@@ -1347,6 +1379,13 @@ fn check_program(prog: int) {
     let mut c = nchild[prog]
     while c >= 0 {
         if nkind[c] == "let" {
+            let mut i = 1
+            while i < len(g_name) {
+                if g_name[i] == ntext[c] {
+                    check_die("duplicate global", ntext[c])
+                }
+                i += 1
+            }
             push(g_name, ntext[c])
             push(g_ty, infer(nchild[c]))
             push(g_mut, nflag[c])
@@ -1398,6 +1437,7 @@ fn check_program(prog: int) {
             }
             let mut ar = 0
             let mut ret = 4
+            let mut ret_name = ""
             let fi = len(fn_name)
             let mut p = nchild[c]
             while p >= 0 {
@@ -1408,7 +1448,16 @@ fn check_program(prog: int) {
                     }
                     if ntext[p] == "->" {
                         ret = type_of_name(ntext[nchild[p]])
+                        ret_name = ntext[nchild[p]]
                     } else {
+                        let mut q = nchild[c]
+                        while q >= 0 && q != p {
+                            if nkind[q] == "param" && ntext[q] != "->" &&
+                               ntext[q] == ntext[p] {
+                                check_die("duplicate parameter", ntext[p])
+                            }
+                            q = nnext[q]
+                        }
                         while len(fn_params) <= (fi - 1) * 16 + ar + 1 {
                             push(fn_params, 5)
                         }
@@ -1427,6 +1476,7 @@ fn check_program(prog: int) {
             push(fn_name, ntext[c])
             push(fn_arity_tab, ar)
             push(fn_ret, ret)
+            push(fn_ret_name, ret_name)
             if ntext[c] == "main" {
                 mains += 1
                 if ar != 0 {
@@ -1439,6 +1489,71 @@ fn check_program(prog: int) {
     if mains != 1 {
         eprint("error: program needs exactly one main")
         exit(1)
+    }
+    // Global initializers run in source order at the top of main, so
+    // each may reference earlier globals but not later ones.
+    let mut gi = 1
+    c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "let" {
+            check_node = c
+            if is_reserved(ntext[c]) {
+                check_die("reserved builtin name", ntext[c])
+            }
+            if is_struct(ntext[c]) || is_enum(ntext[c]) {
+                check_die("global name collides with type", ntext[c])
+            }
+            if fn_arity(ntext[c]) >= 0 {
+                check_die("global name collides with function", ntext[c])
+            }
+            nsyms = 0
+            let mut i = 1
+            while i < gi {
+                sym_add(g_name[i], g_ty[i], g_tname[i], g_mut[i])
+                i += 1
+            }
+            check_expr(nchild[c])
+            if infer(nchild[c]) == 4 {
+                check_die("cannot bind a void value to", ntext[c])
+            }
+            g_ty[gi] = infer(nchild[c])
+            let init = nchild[c]
+            let mut tname = ""
+            if nkind[init] == "call" && nkind[nchild[init]] == "ident" {
+                if is_struct(ntext[nchild[init]]) {
+                    tname = ntext[nchild[init]]
+                } else {
+                    i = 1
+                    while i < len(fn_name) {
+                        if fn_name[i] == ntext[nchild[init]] {
+                            tname = fn_ret_name[i]
+                        }
+                        i += 1
+                    }
+                }
+            } else if nkind[init] == "field" ||
+                      (nkind[init] == "call" &&
+                       nkind[nchild[init]] == "field") {
+                let mut base = nchild[init]
+                if nkind[init] == "call" {
+                    base = nchild[nchild[init]]
+                }
+                if nkind[base] == "ident" && is_enum(ntext[base]) {
+                    tname = ntext[base]
+                }
+            } else if nkind[init] == "ident" {
+                i = 1
+                while i < gi {
+                    if g_name[i] == ntext[init] {
+                        tname = g_tname[i]
+                    }
+                    i += 1
+                }
+            }
+            g_tname[gi] = tname
+            gi += 1
+        }
+        c = nnext[c]
     }
     c = nchild[prog]
     while c >= 0 {

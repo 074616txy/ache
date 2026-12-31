@@ -86,6 +86,78 @@ printf 'fn f(a: int) -> int { return a }\nfn main() { print(f("s")) }\n' > /tmp/
 printf 'fn main() { let xs = [1, "a"] }\n' > /tmp/ache-neg3.ache
 printf 'fn main() { continue }\n' > /tmp/ache-neg4.ache
 printf 'enum E { A, B(int) }\nfn main() { let e = E.C(1) }\n' > /tmp/ache-neg5.ache
+printf 'fn f() { print(1) } fn main() { let x = f() print(x) }\n' > /tmp/ache-neg6.ache
+printf 'fn f() -> string { return "s" } fn g(x: int) -> int { return x } fn main() { print(g(f())) }\n' > /tmp/ache-neg7.ache
+printf 'fn f(a: int, a: int) -> int { return a } fn main() { print(f(1, 2)) }\n' > /tmp/ache-neg8.ache
+printf 'fn main() { print(main()) }\n' > /tmp/ache-neg9.ache
+printf 'fn f() { print(1) } fn main() { print(f()) }\n' > /tmp/ache-neg10.ache
+printf 'enum E { A, B } fn main() { print(E.A) }\n' > /tmp/ache-neg11.ache
+printf 'fn f() { print(1) } let x = f() fn main() { print(1) }\n' > /tmp/ache-neg12.ache
+printf 'let x = 1 let x = 2 fn main() { print(x) }\n' > /tmp/ache-neg13.ache
+printf 'let print = 1 fn main() { print(1) }\n' > /tmp/ache-neg14.ache
+printf 'fn f() -> int { return 1 } let f = 2 fn main() { print(f) }\n' > /tmp/ache-neg15.ache
+printf 'let x = nope fn main() { print(x) }\n' > /tmp/ache-neg16.ache
 for f in /tmp/ache-neg1.ache /tmp/ache-neg2.ache /tmp/ache-neg3.ache \
-         /tmp/ache-neg4.ache /tmp/ache-neg5.ache; do check_diff "$f"; done
+         /tmp/ache-neg4.ache /tmp/ache-neg5.ache /tmp/ache-neg6.ache \
+         /tmp/ache-neg7.ache /tmp/ache-neg8.ache /tmp/ache-neg9.ache \
+         /tmp/ache-neg10.ache /tmp/ache-neg11.ache /tmp/ache-neg12.ache \
+         /tmp/ache-neg13.ache /tmp/ache-neg14.ache /tmp/ache-neg15.ache \
+         /tmp/ache-neg16.ache; do check_diff "$f"; done
+# review regressions: programs the checker must reject
+reject() {
+    printf '%s\n' "$2" > /tmp/ache-reject.ache
+    if ./seed/ache check /tmp/ache-reject.ache 2>/dev/null; then
+        echo "FAIL accepted: $1"; exit 1
+    fi
+}
+reject "variant without payload" 'enum E { A(int), B } fn main() { let e = E.A() }'
+reject "bare payload variant" 'enum E { A(int), B } fn main() { let e = E.A }'
+reject "variant of other enum" 'enum A { X(int) } enum B { Y } fn main() { let b = B.X(1) }'
+reject "duplicate type" 'struct P { x: int } struct P { y: int } fn main() { print(1) }'
+reject "builtin argument type" 'fn main() { print(read_file(123)) }'
+reject "join int array" 'fn main() { print(join([1, 2], ",")) }'
+reject "map_set immutable" 'fn main() { let m = map_new() map_set(m, "k", 1) }'
+reject "unknown field" 'struct P { x: int } fn main() { let p = P(1) print(p.zzz) }'
+reject "struct field type" 'struct P { x: int } fn main() { let p = P("s") }'
+reject "enum identity" 'enum S { A } enum C { R } fn f(s: S) -> int { return 1 } fn main() { print(f(C.R)) }'
+reject "match not exhaustive" 'enum E { A(int), B } fn main() { let e = E.B print(match e { E.A(v) => v }) }'
+reject "match arm types" 'fn main() { print(match 1 { 1 => 10, _ => "s" }) }'
+reject "wildcard not last" 'fn main() { print(match 1 { _ => 1, 1 => 2 }) }'
+reject "string ordering" 'fn main() { print("a" <= "b") }'
+reject "float bitand" 'fn main() { print(1.5 & 2.5) }'
+reject "if condition" 'fn main() { if 1 { print(1) } }'
+reject "missing return" 'fn f() -> int { let x = 1 } fn main() { print(f()) }'
+reject "reserved builtin" 'fn map_new() -> int { return 1 } fn main() { print(1) }'
+reject "duplicate global" 'let x = 1 let x = 2 fn main() { print(x) }'
+reject "global forward reference" 'let a = b let b = 1 fn main() { print(a) }'
+reject "int literal range" 'fn main() { print(99999999999999999999999) }'
+# shadowing initializer reads the outer binding
+printf 'fn main() { let x = 10 if true { let x = x + 1 print(x) } }\n' > /tmp/ache-shadow.ache
+./seed/ache emit-c /tmp/ache-shadow.ache > /tmp/ache-shadow.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-shadow /tmp/ache-shadow.c
+[ "$(/tmp/ache-shadow)" = "11" ] || { echo "FAIL shadow initializer"; exit 1; }
+# emit-c failure leaves stdout empty
+printf 'struct Node { next: Node }\nfn main() { print(1) }\n' > /tmp/ache-cyclic.ache
+if ./seed/ache emit-c /tmp/ache-cyclic.ache > /tmp/ache-cyclic.out 2>/dev/null; then
+    echo "FAIL cyclic struct accepted"; exit 1
+fi
+[ ! -s /tmp/ache-cyclic.out ] || { echo "FAIL emit-c wrote partial output"; exit 1; }
+# runtime traps: missing map key and out-of-range chr compile clean and trap
+printf 'fn main() { let mut m = map_new() print(map_get(m, "nope")) }\n' > /tmp/ache-mapmiss.ache
+./seed/ache emit-c /tmp/ache-mapmiss.ache > /tmp/ache-mapmiss.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-mapmiss /tmp/ache-mapmiss.c
+if /tmp/ache-mapmiss 2>/dev/null; then echo "FAIL map_get missing key"; exit 1; fi
+printf 'fn main() { print(chr(256)) }\n' > /tmp/ache-chr.ache
+./seed/ache emit-c /tmp/ache-chr.ache > /tmp/ache-chr.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-chr /tmp/ache-chr.c
+if /tmp/ache-chr 2>/dev/null; then echo "FAIL chr out of range"; exit 1; fi
+# leading-zero literals are decimal, unused params compile, print is void
+printf 'fn f(a: int) -> int { return 010 } fn main() { print(f(2)) }\n' > /tmp/ache-octal.ache
+./seed/ache emit-c /tmp/ache-octal.ache > /tmp/ache-octal.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-octal /tmp/ache-octal.c
+[ "$(/tmp/ache-octal)" = "10" ] || { echo "FAIL leading zero literal"; exit 1; }
+printf 'fn main() { let x = print(1) print(x) }\n' > /tmp/ache-printvoid.ache
+if ./seed/ache check /tmp/ache-printvoid.ache 2>/dev/null; then
+    echo "FAIL print bound as value"; exit 1
+fi
 echo "ALL TESTS PASS"

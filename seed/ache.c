@@ -1,6 +1,7 @@
 /* Ache seed compiler. Single file, zero dependencies.
    Grows one verified step at a time: lex -> parse -> (next) check -> codegen.
    Usage: ache lex <file> | ache parse <file> */
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,8 +60,8 @@ static void lex_all(void) {
             push_tok(fl ? T_FLOAT : T_INT, l, cc, src+start, pos-start);
         } else if (c=='"') {
             adv();
-            while (peek() && peek()!='"') { if (peek()=='\\') adv(); if (peek()) adv(); }
-            if (!peek()) { fprintf(stderr, "error %d:%d unterminated string\n", l, cc); exit(1); }
+            while (peek() && peek()!='"' && peek()!='\n') { if (peek()=='\\') adv(); if (peek() && peek()!='\n') adv(); }
+            if (peek() != '"') { fprintf(stderr, "error %d:%d unterminated string\n", l, cc); exit(1); }
             adv(); push_tok(T_STRING, l, cc, src+start, pos-start);
         } else {
             const char *ops2[] = {"==","!=","<=",">=","&&","||","->","=>","?.","..","+=","-=","*=","/=","<<",">>",0};
@@ -102,6 +103,7 @@ static void add_child(int parent, int child) {
     nodes[parent].last = child;
 }
 static void dump(int idx, int depth) {
+    if (depth > 512) { fprintf(stderr, "error: nesting too deep\n"); exit(1); }
     Node *nd = &nodes[idx];
     for (int i=0;i<depth;i++) printf("  ");
     printf("(%s", node_names[nd->kind]);
@@ -289,13 +291,14 @@ static int parse_stmt(void) {
     return node;
 }
 static int parse_block(void) {
+    if (++parse_depth > 256) { fprintf(stderr, "error: nesting too deep\n"); exit(1); }
     expect_op("{");
     int node = new_node(N_BLOCK, 0, 0);
     while (!is_op("}")) {
         if (cur()->kind == T_EOF) die("}");
         add_child(node, parse_stmt());
     }
-    tp++; return node;
+    tp++; parse_depth--; return node;
 }
 static int parse_program(void) {
     int prog = new_node(N_PROGRAM, 0, 0);
@@ -386,7 +389,7 @@ static const char *c_type(int ty) {
         default: return "int64_t";
     }
 }
-typedef struct { const char *name; size_t n; int ty; const char *tname; size_t tn; int mut; } Sym;
+typedef struct { const char *name; size_t n; int ty; const char *tname; size_t tn; int mut; const char *aux; size_t auxn; int id; } Sym;
 static Sym *syms; static int nsyms, syms_cap;
 static void sym_add(Sym **tab, int *n, int *cap, const char *s, size_t len, int ty);
 static Sym *global_syms; static int nglobal_syms, global_syms_cap;
@@ -406,7 +409,7 @@ static void sym_add(Sym **tab, int *n, int *cap, const char *s, size_t len, int 
         *tab = realloc(*tab, *cap * sizeof(Sym));
         if (!*tab) { fprintf(stderr, "out of memory\n"); exit(1); }
     }
-    (*tab)[*n] = (Sym){s, len, ty, 0, 0, 0}; (*n)++;
+    (*tab)[*n] = (Sym){s, len, ty, 0, 0, 0, 0, 0, 0}; (*n)++;
 }
 static int sym_find(Sym *tab, int n, const char *s, size_t len) {
     for (int i = n - 1; i >= 0; i--)
@@ -416,15 +419,18 @@ static int sym_find(Sym *tab, int n, const char *s, size_t len) {
 static Sym *struct_syms; static int nstruct_syms, struct_syms_cap;
 static Sym *field_syms; static int nfield_syms, field_syms_cap;
 static Sym *variant_syms; static int nvariant_syms, variant_syms_cap;
-static int variant_tag(const char *s, size_t n) {
+/* Variants are scoped to their enum: A.X and B.X are different variants. */
+static int variant_tag(const char *en, size_t enn, const char *s, size_t n) {
     for (int i = 0; i < nvariant_syms; i++)
-        if (variant_syms[i].n == n && !strncmp(variant_syms[i].name, s, n))
+        if (variant_syms[i].n == n && !strncmp(variant_syms[i].name, s, n) &&
+            variant_syms[i].tn == enn && !strncmp(variant_syms[i].tname, en, enn))
             return variant_syms[i].mut;
     return -1;
 }
-static int variant_payload(const char *s, size_t n) {
+static int variant_payload(const char *en, size_t enn, const char *s, size_t n) {
     for (int i = 0; i < nvariant_syms; i++)
-        if (variant_syms[i].n == n && !strncmp(variant_syms[i].name, s, n))
+        if (variant_syms[i].n == n && !strncmp(variant_syms[i].name, s, n) &&
+            variant_syms[i].tn == enn && !strncmp(variant_syms[i].tname, en, enn))
             return variant_syms[i].ty;
     return TY_UNKNOWN;
 }
@@ -470,7 +476,9 @@ static int infer(int idx) {
                 !strncmp(nd->s,"<=",2)||!strncmp(nd->s,">=",2)||
                 (nd->n==1 && (nd->s[0]=='<'||nd->s[0]=='>'))) return TY_BOOL;
             int a = infer(nd->child), b = infer(nodes[nd->child].next);
-            if (a==TY_STR || b==TY_STR) return TY_STR;
+            if (nd->n==1 && nd->s[0]=='+' && (a==TY_STR || b==TY_STR)) return TY_STR;
+            if ((nd->n==2 && (!strncmp(nd->s,"<<",2) || !strncmp(nd->s,">>",2))) ||
+                (nd->n==1 && strchr("&|^%", nd->s[0]))) return TY_INT;
             return (a==TY_FLOAT || b==TY_FLOAT) ? TY_FLOAT : TY_INT;
         }
         case N_ARRAY:
@@ -478,8 +486,25 @@ static int infer(int idx) {
             return TY_ARR;
         case N_MATCH: {
             int arm = nodes[nd->child].next;
-            if (arm >= 0) return infer(nodes[nodes[arm].child].next);
-            return TY_UNKNOWN;
+            if (arm < 0) return TY_UNKNOWN;
+            int pat = nodes[arm].child, body = nodes[pat].next;
+            int bound = 0;
+            if (nodes[pat].kind == N_CALL) {
+                int pf = nodes[pat].child;
+                int bind = nodes[pf].next;
+                if (bind >= 0 && nodes[bind].kind == N_IDENT &&
+                    !(nodes[bind].n==1 && nodes[bind].s[0]=='_') &&
+                    nodes[pf].kind == N_FIELD) {
+                    int base = nodes[pf].child;
+                    sym_add(&syms, &nsyms, &syms_cap, nodes[bind].s, nodes[bind].n,
+                            variant_payload(nodes[base].s, nodes[base].n,
+                                            nodes[pf].s, nodes[pf].n));
+                    bound = 1;
+                }
+            }
+            int t = infer(body);
+            if (bound) nsyms--;
+            return t;
         }
         case N_FIELD: {
             if (nodes[nd->child].kind == N_IDENT &&
@@ -509,6 +534,7 @@ static int infer(int idx) {
         case N_CALL: {
             int f = nd->child;
             if (nodes[f].kind == N_IDENT) {
+                if (nodes[f].n==5 && !strncmp(nodes[f].s,"print",5)) return TY_VOID;
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"len",3)) return TY_INT;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"read_file",9)) return TY_STR;
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"arg",3)) return TY_STR;
@@ -540,16 +566,50 @@ static int infer(int idx) {
         default: return TY_UNKNOWN;
     }
 }
+static const char *expr_type_name(int idx, size_t *out_n);
+static void check_same_type_name(int expr, const char *want, size_t want_n, const char *what);
+static int gen_name_seq;
+static int gen_skip_sym = -1;
+static int shadow_id(const char *name, size_t n) {
+    for (int i = 0; i < nsyms; i++)
+        if (syms[i].n == n && !strncmp(syms[i].name, name, n))
+            return ++gen_name_seq;
+    return 0;
+}
+static void print_sym_name(const char *name, size_t n, int id) {
+    printf("ache_u_%.*s", (int)n, name);
+    if (id) printf("_%d", id);
+}
 static void gen_expr(int idx) {
     Node *nd = &nodes[idx];
     switch (nd->kind) {
-        case N_INT: case N_FLOAT: case N_STRING: case N_BOOL:
+        case N_INT: case N_FLOAT: {
+            size_t i = 0;
+            if (nd->kind == N_INT)
+                while (i + 1 < nd->n && nd->s[i] == '0') i++;
+            for (; i < nd->n; i++)
+                if (nd->s[i] != '_') putchar(nd->s[i]);
+            if (nd->kind == N_INT) printf("LL");
+            break;
+        }
+        case N_STRING: case N_BOOL:
             printf("%.*s", (int)nd->n, nd->s); break;
-        case N_IDENT:
-            printf("ache_u_%.*s", (int)nd->n, nd->s); break;
+        case N_IDENT: {
+            int id = 0;
+            for (int i = nsyms - 1; i >= 0; i--)
+                if (i != gen_skip_sym && syms[i].n == nd->n &&
+                    !strncmp(syms[i].name, nd->s, nd->n)) { id = syms[i].id; break; }
+            print_sym_name(nd->s, nd->n, id);
+            break;
+        }
         case N_NIL: printf("0"); break;
         case N_UN:
-            printf("(%.*s", (int)nd->n, nd->s); gen_expr(nd->child); printf(")"); break;
+            if (nd->n==1 && nd->s[0]=='-' && infer(nd->child) == TY_INT) {
+                printf("((int64_t)(0 - (uint64_t)("); gen_expr(nd->child); printf(")))");
+            } else {
+                printf("(%.*s", (int)nd->n, nd->s); gen_expr(nd->child); printf(")");
+            }
+            break;
         case N_BIN: {
             int a = nd->child, b = nodes[a].next;
             if (nd->n==2 && !strncmp(nd->s,"..",2)) cg_die("range outside for", idx);
@@ -566,11 +626,7 @@ static void gen_expr(int idx) {
             } else if (nd->n==1 && nd->s[0]=='=' && nodes[a].kind==N_INDEX) {
                 printf("ache_arr_set("); gen_expr(nodes[a].child);
                 printf(", "); gen_expr(nodes[nodes[a].child].next);
-                printf(", ");
-                if (infer(b)==TY_STR) printf("(int64_t)(uintptr_t)(");
-                gen_expr(b);
-                if (infer(b)==TY_STR) printf(")");
-                printf(")");
+                printf(", (int64_t)(uintptr_t)("); gen_expr(b); printf("))");
             } else if (nd->n==2 && nd->s[1]=='=' && strchr("+-*/", nd->s[0]) &&
                        nodes[a].kind==N_INDEX) {
                 /* xs[i] op= v  ->  ache_arr_set(xs, i, ache_arr_get(xs, i) op v) */
@@ -580,11 +636,37 @@ static void gen_expr(int idx) {
                 if (infer(a)==TY_STR) {
                     printf("(int64_t)(uintptr_t)ache_strcat(");
                     gen_expr(a); printf(", "); gen_expr(b); printf(")");
+                } else if (infer(a)==TY_INT && strchr("+-*", nd->s[0])) {
+                    printf("(int64_t)((uint64_t)("); gen_expr(a);
+                    printf(") %c (uint64_t)(", nd->s[0]); gen_expr(b); printf("))");
+                } else if (infer(a)==TY_INT && nd->s[0]=='/') {
+                    printf("ache_div("); gen_expr(a);
+                    printf(", "); gen_expr(b); printf(")");
                 } else {
                     printf("("); gen_expr(a);
                     printf(" %c ", nd->s[0]); gen_expr(b); printf(")");
                 }
                 printf(")");
+            } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_INT &&
+                       strchr("+-*", nd->s[0])) {
+                printf("("); gen_expr(a); printf(" = (int64_t)((uint64_t)(");
+                gen_expr(a); printf(") %c (uint64_t)(", nd->s[0]);
+                gen_expr(b); printf(")))");
+            } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_INT &&
+                       nd->s[0]=='/') {
+                printf("("); gen_expr(a); printf(" = ache_div(");
+                gen_expr(a); printf(", "); gen_expr(b); printf("))");
+            } else if (infer(a) == TY_INT && infer(b) == TY_INT && nd->n==1 &&
+                       strchr("+-*", nd->s[0])) {
+                printf("((int64_t)((uint64_t)("); gen_expr(a);
+                printf(") %c (uint64_t)(", nd->s[0]); gen_expr(b); printf(")))");
+            } else if (infer(a) == TY_INT && infer(b) == TY_INT && nd->n==1 &&
+                       (nd->s[0]=='/' || nd->s[0]=='%')) {
+                printf("ache_%s(", nd->s[0]=='/' ? "div" : "mod");
+                gen_expr(a); printf(", "); gen_expr(b); printf(")");
+            } else if (nd->n==2 && (!strncmp(nd->s,"<<",2) || !strncmp(nd->s,">>",2))) {
+                printf("ache_%s(", nd->s[0]=='<' ? "shl" : "shr");
+                gen_expr(a); printf(", "); gen_expr(b); printf(")");
             } else {
                 printf("("); gen_expr(a);
                 printf(" %.*s ", (int)nd->n, nd->s); gen_expr(b); printf(")");
@@ -648,11 +730,11 @@ static void gen_expr(int idx) {
                 if (ty!=TY_STR && ty!=TY_FLOAT) printf(")");
                 printf(")");
             } else if (nodes[f].kind == N_FIELD) {
-                int pt = variant_payload(nodes[f].s, nodes[f].n);
+                int pt = variant_payload(nodes[nodes[f].child].s, nodes[nodes[f].child].n, nodes[f].s, nodes[f].n);
                 const char *field = pt==TY_FLOAT ? "f" : pt==TY_STR ? "s" : "i";
                 printf("((ache_u_%.*s){%d, {.%s = ",
                        (int)nodes[nodes[f].child].n, nodes[nodes[f].child].s,
-                       variant_tag(nodes[f].s, nodes[f].n), field);
+                       variant_tag(nodes[nodes[f].child].s, nodes[nodes[f].child].n, nodes[f].s, nodes[f].n), field);
                 gen_expr(nodes[f].next);
                 printf("}})");
             } else if (nodes[f].kind == N_IDENT && is_struct(nodes[f].s, nodes[f].n)) {
@@ -689,10 +771,10 @@ static void gen_expr(int idx) {
                 is_enum(nodes[nd->child].s, nodes[nd->child].n)) {
                 printf("((ache_u_%.*s){%d, {.i = 0}})",
                        (int)nodes[nd->child].n, nodes[nd->child].s,
-                       variant_tag(nd->s, nd->n));
+                       variant_tag(nodes[nd->child].s, nodes[nd->child].n, nd->s, nd->n));
             } else {
                 gen_expr(nd->child);
-                printf(".%.*s", (int)nd->n, nd->s);
+                printf(".ache_u_%.*s", (int)nd->n, nd->s);
             }
             break;
         }
@@ -703,21 +785,27 @@ static void gen_expr(int idx) {
             if (ty == TY_STR) printf("const char* _r = 0; ");
             else if (ty == TY_FLOAT) printf("double _r = 0; ");
             else if (ty == TY_BOOL) printf("bool _r = false; ");
+            else if (ty == TY_STRUCT || ty == TY_ENUM) {
+                size_t rn; const char *rt = expr_type_name(idx, &rn);
+                if (!rt) cg_die("match result without known type", idx);
+                printf("ache_u_%.*s _r = {0}; ", (int)rn, rt);
+            }
             else printf("int64_t _r = 0; ");
             int sty = infer(subj);
             if (sty == TY_ENUM) {
-                const char *en = 0; size_t enn = 0;
-                if (nodes[subj].kind == N_IDENT)
-                    for (int i = nsyms - 1; i >= 0; i--)
-                        if (syms[i].n == nodes[subj].n &&
-                            !strncmp(syms[i].name, nodes[subj].s, nodes[subj].n)) {
-                            en = syms[i].tname; enn = syms[i].tn; break;
-                        }
+                size_t enn; const char *en = expr_type_name(subj, &enn);
                 if (!en) cg_die("match on enum without known type", idx);
                 printf("ache_u_%.*s _m = ", (int)enn, en); gen_expr(subj); printf("; ");
+            } else if (sty == TY_STR) {
+                printf("const char* _m = "); gen_expr(subj); printf("; ");
+            } else if (sty == TY_FLOAT) {
+                printf("double _m = "); gen_expr(subj); printf("; ");
+            } else if (sty == TY_BOOL) {
+                printf("bool _m = "); gen_expr(subj); printf("; ");
             } else {
                 printf("int64_t _m = "); gen_expr(subj); printf("; ");
             }
+            printf("(void)_m; ");
             int first = 1;
             for (int arm = nodes[subj].next; arm >= 0; arm = nodes[arm].next) {
                 int pat = nodes[arm].child, body = nodes[pat].next;
@@ -727,7 +815,9 @@ static void gen_expr(int idx) {
                     printf("if (");
                     if (nodes[pat].kind == N_FIELD || nodes[pat].kind == N_CALL) {
                         int pf = nodes[pat].kind == N_CALL ? nodes[pat].child : pat;
-                        printf("_m.tag == %d", variant_tag(nodes[pf].s, nodes[pf].n));
+                        printf("_m.tag == %d", variant_tag(nodes[nodes[pf].child].s, nodes[nodes[pf].child].n, nodes[pf].s, nodes[pf].n));
+                    } else if (sty == TY_STR) {
+                        printf("strcmp(_m, "); gen_expr(pat); printf(") == 0");
                     } else {
                         printf("_m == "); gen_expr(pat);
                     }
@@ -738,16 +828,23 @@ static void gen_expr(int idx) {
                 if (nodes[pat].kind == N_CALL) {
                     int pf = nodes[pat].child;
                     int bind = nodes[pf].next;
-                    if (bind >= 0 && nodes[bind].kind == N_IDENT) {
-                        int pt = variant_payload(nodes[pf].s, nodes[pf].n);
+                    if (bind >= 0 && nodes[bind].kind == N_IDENT &&
+                        !(nodes[bind].n==1 && nodes[bind].s[0]=='_')) {
+                        int pt = variant_payload(nodes[nodes[pf].child].s, nodes[nodes[pf].child].n, nodes[pf].s, nodes[pf].n);
+                        int id = shadow_id(nodes[bind].s, nodes[bind].n);
                         sym_add(&syms, &nsyms, &syms_cap, nodes[bind].s, nodes[bind].n, pt);
+                        syms[nsyms-1].id = id;
                         bound = 1;
-                        if (pt == TY_FLOAT)
-                            printf("double ache_u_%.*s = _m.v.f; ", (int)nodes[bind].n, nodes[bind].s);
-                        else if (pt == TY_STR)
-                            printf("const char* ache_u_%.*s = _m.v.s; ", (int)nodes[bind].n, nodes[bind].s);
-                        else
-                            printf("int64_t ache_u_%.*s = _m.v.i; ", (int)nodes[bind].n, nodes[bind].s);
+                        if (pt == TY_FLOAT) printf("double ");
+                        else if (pt == TY_STR) printf("const char* ");
+                        else if (pt == TY_BOOL) printf("bool ");
+                        else printf("int64_t ");
+                        print_sym_name(nodes[bind].s, nodes[bind].n, id);
+                        if (pt == TY_FLOAT) printf(" = _m.v.f; ");
+                        else if (pt == TY_STR) printf(" = _m.v.s; ");
+                        else printf(" = _m.v.i; ");
+                        printf("(void)"); print_sym_name(nodes[bind].s, nodes[bind].n, id);
+                        printf("; ");
                     }
                 }
                 printf("_r = "); gen_expr(body); printf("; } ");
@@ -774,34 +871,22 @@ static void gen_stmt(int idx) {
         case N_LET: {
             int ty = infer(nd->child);
             if (ty == TY_UNKNOWN) ty = TY_INT;
+            size_t tnn = 0; const char *tn = expr_type_name(nd->child, &tnn);
+            int id = shadow_id(nd->s, nd->n);
             sym_add(&syms, &nsyms, &syms_cap, nd->s, nd->n, ty);
+            syms[nsyms-1].id = id;
+            syms[nsyms-1].tname = tn; syms[nsyms-1].tn = tnn;
             if (ty == TY_STRUCT || ty == TY_ENUM) {
-                const char *tn = 0; size_t tnn = 0;
-                int init = nd->child;
-                if (nodes[init].kind == N_FIELD) {
-                    tn = nodes[nodes[init].child].s; tnn = nodes[nodes[init].child].n;
-                } else if (nodes[init].kind == N_CALL) {
-                    int f = nodes[init].child;
-                    if (nodes[f].kind == N_FIELD) {
-                        tn = nodes[nodes[f].child].s; tnn = nodes[nodes[f].child].n;
-                    }
-                    else if (is_struct(nodes[f].s, nodes[f].n)) { tn = nodes[f].s; tnn = nodes[f].n; }
-                    else for (int i = 0; i < nfn_syms; i++)
-                        if (fn_syms[i].n == nodes[f].n && !strncmp(fn_syms[i].name, nodes[f].s, nodes[f].n)) {
-                            tn = fn_syms[i].tname; tnn = fn_syms[i].tn;
-                        }
-                } else if (nodes[init].kind == N_IDENT) {
-                    for (int i = nsyms - 2; i >= 0; i--)
-                        if (syms[i].n == nodes[init].n && !strncmp(syms[i].name, nodes[init].s, nodes[init].n)) {
-                            tn = syms[i].tname; tnn = syms[i].tn; break;
-                        }
-                }
                 if (!tn) cg_die("struct value without known type", idx);
-                syms[nsyms-1].tname = tn; syms[nsyms-1].tn = tnn;
-                printf("ache_u_%.*s ache_u_%.*s = ",
-                       (int)tnn, tn, (int)nd->n, nd->s);
-            } else printf("%s ache_u_%.*s = ", c_type(ty), (int)nd->n, nd->s);
-            gen_expr(nd->child); printf(";\n");
+                printf("ache_u_%.*s ", (int)tnn, tn);
+            } else printf("%s ", c_type(ty));
+            print_sym_name(nd->s, nd->n, id);
+            printf(" = ");
+            int saved_skip = gen_skip_sym;
+            gen_skip_sym = nsyms - 1;
+            gen_expr(nd->child);
+            gen_skip_sym = saved_skip;
+            printf("; (void)"); print_sym_name(nd->s, nd->n, id); printf(";\n");
             break;
         }
         case N_EXPR: gen_expr(nd->child); printf(";\n"); break;
@@ -829,14 +914,24 @@ static void gen_stmt(int idx) {
             if (infer(range) == TY_ARR || infer(range) == TY_ARR_STR) {
                 int saved = nsyms;
                 int elem = infer(range) == TY_ARR_STR ? TY_STR : TY_INT;
+                int id = shadow_id(nd->s, nd->n);
                 sym_add(&syms, &nsyms, &syms_cap, nd->s, nd->n, elem);
-                printf("{ AcheArray* _a = "); gen_expr(range); printf(";\n");
+                syms[nsyms-1].id = id;
+                printf("{ AcheArray* _a = ");
+                int saved_skip = gen_skip_sym; gen_skip_sym = nsyms - 1;
+                gen_expr(range); gen_skip_sym = saved_skip;
+                printf(";\n");
                 if (elem == TY_STR)
-                    printf("for (int64_t _i = 0; _i < _a->len; _i++) { const char* ache_u_%.*s = (const char*)(uintptr_t)_a->data[_i];\n",
-                           (int)nd->n, nd->s);
+                    printf("for (int64_t _i = 0; _i < _a->len; _i++) { const char* ");
                 else
-                    printf("for (int64_t _i = 0; _i < _a->len; _i++) { int64_t ache_u_%.*s = _a->data[_i];\n",
-                           (int)nd->n, nd->s);
+                    printf("for (int64_t _i = 0; _i < _a->len; _i++) { int64_t ");
+                print_sym_name(nd->s, nd->n, id);
+                if (elem == TY_STR)
+                    printf(" = (const char*)(uintptr_t)_a->data[_i]; (void)");
+                else
+                    printf(" = _a->data[_i]; (void)");
+                print_sym_name(nd->s, nd->n, id);
+                printf(";\n");
                 int blk = child_at(idx,1);
                 int saved2 = nsyms;
                 for (int c = nodes[blk].child; c >= 0; c = nodes[c].next) gen_stmt(c);
@@ -848,13 +943,20 @@ static void gen_stmt(int idx) {
             if (nodes[range].kind != N_BIN || strncmp(nodes[range].s,"..",2))
                 cg_die("for over non-range", idx);
             int saved = nsyms;
+            int id = shadow_id(nd->s, nd->n);
             sym_add(&syms, &nsyms, &syms_cap, nd->s, nd->n, TY_INT);
+            syms[nsyms-1].id = id;
+            int saved_skip = gen_skip_sym; gen_skip_sym = nsyms - 1;
             printf("{ int64_t _end = ");
             gen_expr(nodes[nodes[range].child].next);
-            printf(";\nfor (int64_t ache_u_%.*s = ", (int)nd->n, nd->s);
+            printf(";\nfor (int64_t ");
+            print_sym_name(nd->s, nd->n, id);
+            printf(" = ");
             gen_expr(nodes[range].child);
-            printf("; ache_u_%.*s < _end; ache_u_%.*s++) ",
-                   (int)nd->n, nd->s, (int)nd->n, nd->s);
+            gen_skip_sym = saved_skip;
+            printf("; "); print_sym_name(nd->s, nd->n, id);
+            printf(" < _end; "); print_sym_name(nd->s, nd->n, id);
+            printf("++) ");
             gen_block(child_at(idx,1));
             printf("}\n");
             nsyms = saved;
@@ -881,11 +983,15 @@ static void check_die(const char *msg, const char *s, size_t n) {
     exit(1);
 }
 static Sym *check_fns; static int ncheck_fns, check_fns_cap;
-static int (*fn_param_tys)[16];
+static int is_builtin_name(const char *s, size_t n);
+static int **fn_param_tys;
+static const char ***fn_param_names;
+static size_t **fn_param_nlens;
 static int *fn_ret_tys;
 static int fn_tys_cap;
 static int check_loop_depth;
 static int cur_ret_ty;
+static const char *cur_ret_tname; static size_t cur_ret_tn;
 static int fn_arity(const char *s, size_t n) {
     for (int i = 0; i < ncheck_fns; i++)
         if (check_fns[i].n == n && !strncmp(check_fns[i].name, s, n))
@@ -906,36 +1012,40 @@ static void check_stmt(int idx) {
     switch (nd->kind) {
         case N_LET:
             check_expr(nd->child);
-            sym_add(&syms, &nsyms, &syms_cap, nd->s, nd->n, infer(nd->child));
-            syms[nsyms-1].mut = nd->flag ? 1 : 0;
-            if (infer(nd->child) == TY_STRUCT) {
-                int init = nd->child;
-                if (nodes[init].kind == N_CALL &&
-                    is_struct(nodes[nodes[init].child].s, nodes[nodes[init].child].n)) {
-                    syms[nsyms-1].tname = nodes[nodes[init].child].s;
-                    syms[nsyms-1].tn = nodes[nodes[init].child].n;
-                } else if (nodes[init].kind == N_IDENT) {
-                    for (int i = nsyms - 2; i >= 0; i--)
-                        if (syms[i].n == nodes[init].n &&
-                            !strncmp(syms[i].name, nodes[init].s, nodes[init].n)) {
-                            syms[nsyms-1].tname = syms[i].tname;
-                            syms[nsyms-1].tn = syms[i].tn; break;
-                        }
-                }
-            }
+            if (infer(nd->child) == TY_VOID)
+                check_die("cannot bind a void value to", nd->s, nd->n);
+            { size_t tnn; const char *tn = expr_type_name(nd->child, &tnn);
+              sym_add(&syms, &nsyms, &syms_cap, nd->s, nd->n, infer(nd->child));
+              syms[nsyms-1].mut = nd->flag ? 1 : 0;
+              syms[nsyms-1].tname = tn; syms[nsyms-1].tn = tnn; }
             break;
         case N_IF:
             check_expr(child_at(idx,0));
+            if (infer(child_at(idx,0)) != TY_BOOL && infer(child_at(idx,0)) != TY_UNKNOWN)
+                check_die("if condition must be bool in", "if", 2);
             check_block(child_at(idx,1));
             { int e = child_at(idx,2);
               if (e >= 0) { if (nodes[e].kind==N_IF) check_stmt(e); else check_block(e); } }
             break;
         case N_WHILE:
             check_expr(child_at(idx,0));
+            if (infer(child_at(idx,0)) != TY_BOOL && infer(child_at(idx,0)) != TY_UNKNOWN)
+                check_die("while condition must be bool in", "while", 5);
             check_loop_depth++; check_block(child_at(idx,1)); check_loop_depth--;
             break;
         case N_FOR: {
             check_expr(child_at(idx,0));
+            { int it = child_at(idx,0), tt = infer(it);
+              int is_range = nodes[it].kind == N_BIN && nodes[it].n==2 &&
+                             !strncmp(nodes[it].s, "..", 2);
+              if (!is_range && tt != TY_ARR && tt != TY_ARR_STR && tt != TY_UNKNOWN)
+                  check_die("for needs a range or array in", "for", 3);
+              if (is_range) {
+                  int lo = nodes[it].child, hi = nodes[lo].next;
+                  if ((infer(lo) != TY_INT && infer(lo) != TY_UNKNOWN) ||
+                      (infer(hi) != TY_INT && infer(hi) != TY_UNKNOWN))
+                      check_die("range bounds must be int in", "for", 3);
+              } }
             int saved = nsyms;
             sym_add(&syms, &nsyms, &syms_cap, nd->s, nd->n,
                     infer(child_at(idx,0)) == TY_ARR_STR ? TY_STR : TY_INT);
@@ -949,6 +1059,9 @@ static void check_stmt(int idx) {
                 int t = infer(nd->child);
                 if (cur_ret_ty != TY_UNKNOWN && t != TY_UNKNOWN && t != cur_ret_ty)
                     check_die("return type mismatch in", "return", 6);
+                if (cur_ret_ty == TY_STRUCT || cur_ret_ty == TY_ENUM)
+                    check_same_type_name(nd->child, cur_ret_tname, cur_ret_tn,
+                                         "return type mismatch in");
             } else if (cur_ret_ty != TY_VOID && cur_ret_ty != TY_UNKNOWN)
                 check_die("missing return value in", "return", 6);
             break;
@@ -967,38 +1080,218 @@ static void check_block(int idx) {
     for (int c = nodes[idx].child; c >= 0; c = nodes[c].next) check_stmt(c);
     nsyms = saved;
 }
+/* Name of the struct/enum type of an expression, or NULL. Identity
+   matters: a Color is not a Shape even though both are TY_ENUM. */
+static const char *expr_type_name(int idx, size_t *out_n) {
+    Node *nd = &nodes[idx];
+    *out_n = 0;
+    if (nd->kind == N_IDENT) {
+        for (int i = nsyms - 1; i >= 0; i--)
+            if (syms[i].n == nd->n && !strncmp(syms[i].name, nd->s, nd->n)) {
+                *out_n = syms[i].tn; return syms[i].tname;
+            }
+        return 0;
+    }
+    if (nd->kind == N_FIELD) {
+        int base = nd->child;
+        if (nodes[base].kind == N_IDENT && is_enum(nodes[base].s, nodes[base].n)) {
+            *out_n = nodes[base].n; return nodes[base].s;
+        }
+        size_t bn; const char *owner = expr_type_name(base, &bn);
+        if (!owner) return 0;
+        for (int i = 0; i < nfield_syms; i++)
+            if (field_syms[i].n == nd->n && !strncmp(field_syms[i].name, nd->s, nd->n) &&
+                field_syms[i].tn == bn && !strncmp(field_syms[i].tname, owner, bn)) {
+                *out_n = field_syms[i].auxn; return field_syms[i].aux;
+            }
+        return 0;
+    }
+    if (nd->kind == N_CALL) {
+        int f = nd->child;
+        if (nodes[f].kind == N_FIELD) {
+            int base = nodes[f].child;
+            if (nodes[base].kind == N_IDENT) { *out_n = nodes[base].n; return nodes[base].s; }
+            return 0;
+        }
+        if (nodes[f].kind == N_IDENT) {
+            if (is_struct(nodes[f].s, nodes[f].n)) { *out_n = nodes[f].n; return nodes[f].s; }
+            for (int i = 0; i < ncheck_fns; i++)
+                if (check_fns[i].n == nodes[f].n &&
+                    !strncmp(check_fns[i].name, nodes[f].s, nodes[f].n)) {
+                    *out_n = check_fns[i].tn; return check_fns[i].tname;
+                }
+        }
+        return 0;
+    }
+    if (nd->kind == N_MATCH) {
+        int arm = nodes[nd->child].next;
+        if (arm >= 0) return expr_type_name(nodes[nodes[arm].child].next, out_n);
+    }
+    return 0;
+}
+static void check_same_type_name(int expr, const char *want, size_t want_n, const char *what) {
+    if (!want) return;
+    size_t gn; const char *got = expr_type_name(expr, &gn);
+    if (got && (gn != want_n || strncmp(got, want, want_n)))
+        check_die(what, got, gn);
+}
+static int check_depth;
 static void check_expr(int idx) {
+    if (++check_depth > 512) {
+        fprintf(stderr, "error: expression nesting too deep\n"); exit(1);
+    }
     check_node = idx;
     Node *nd = &nodes[idx];
     switch (nd->kind) {
-        case N_INT: case N_FLOAT: case N_STRING: case N_BOOL: case N_NIL: break;
+        case N_INT: {
+            uint64_t v = 0;
+            for (size_t i = 0; i < nd->n; i++) {
+                if (nd->s[i] == '_') continue;
+                int d = nd->s[i] - '0';
+                if (v > (uint64_t)INT64_MAX / 10 ||
+                    (v == (uint64_t)INT64_MAX / 10 && d > INT64_MAX % 10))
+                    check_die("integer literal out of range:", nd->s, nd->n);
+                v = v * 10 + d;
+            }
+            break;
+        }
+        case N_FLOAT: case N_STRING: case N_BOOL: case N_NIL: break;
         case N_IDENT:
             if (lookup_mutable(nd->s, nd->n) < 0)
                 check_die("undefined name", nd->s, nd->n);
             break;
-        case N_UN: case N_TRY: check_expr(nd->child); break;
+        case N_UN: {
+            check_expr(nd->child);
+            int t = infer(nd->child);
+            if (t != TY_UNKNOWN) {
+                if (nd->s[0]=='!' && t != TY_BOOL)
+                    check_die("! needs a bool operand, not", "!", 1);
+                if (nd->s[0]=='~' && t != TY_INT)
+                    check_die("~ needs an int operand, not", "~", 1);
+                if (nd->s[0]=='-' && t != TY_INT && t != TY_FLOAT)
+                    check_die("unary - needs a number, not", "-", 1);
+            }
+            break;
+        }
+        case N_TRY: check_expr(nd->child); break;
         case N_FIELD:
             if (nodes[nd->child].kind == N_IDENT &&
-                is_enum(nodes[nd->child].s, nodes[nd->child].n)) {
-                if (variant_tag(nd->s, nd->n) < 0)
+                is_enum(nodes[nd->child].s, nodes[nd->child].n) &&
+                lookup_mutable(nodes[nd->child].s, nodes[nd->child].n) < 0) {
+                if (variant_tag(nodes[nd->child].s, nodes[nd->child].n, nd->s, nd->n) < 0)
                     check_die("unknown variant", nd->s, nd->n);
-            } else check_expr(nd->child);
+                if (variant_payload(nodes[nd->child].s, nodes[nd->child].n, nd->s, nd->n) != TY_VOID)
+                    check_die("variant needs a payload argument:", nd->s, nd->n);
+            } else {
+                check_expr(nd->child);
+                int bt = infer(nd->child);
+                if (bt != TY_STRUCT && bt != TY_UNKNOWN)
+                    check_die("field access on non-struct value:", nd->s, nd->n);
+                size_t on; const char *owner = expr_type_name(nd->child, &on);
+                if (owner) {
+                    int found = 0;
+                    for (int i = 0; i < nfield_syms; i++)
+                        if (field_syms[i].n == nd->n &&
+                            !strncmp(field_syms[i].name, nd->s, nd->n) &&
+                            field_syms[i].tn == on &&
+                            !strncmp(field_syms[i].tname, owner, on)) found = 1;
+                    if (!found) check_die("struct has no field", nd->s, nd->n);
+                }
+            }
             break;
         case N_MATCH: {
             check_expr(nd->child);
+            int sty = infer(nd->child);
+            if (sty != TY_INT && sty != TY_FLOAT && sty != TY_BOOL &&
+                sty != TY_STR && sty != TY_ENUM && sty != TY_UNKNOWN)
+                check_die("cannot match on this type:", "match", 5);
+            size_t enn = 0; const char *en = 0;
+            if (sty == TY_ENUM) en = expr_type_name(nd->child, &enn);
+            int narms = 0, has_wild = 0, arm_ty = TY_UNKNOWN;
+            size_t arm_tn_n = 0; const char *arm_tn = 0;
             for (int arm = nodes[nd->child].next; arm >= 0; arm = nodes[arm].next) {
+                narms++;
                 int pat = nodes[arm].child, body = nodes[pat].next;
                 int saved = nsyms;
-                if (nodes[pat].kind == N_CALL) {
-                    int pf = nodes[pat].child;
-                    int bind = nodes[pf].next;
-                    if (bind >= 0 && nodes[bind].kind == N_IDENT &&
-                        !(bind && nodes[bind].n==1 && nodes[bind].s[0]=='_'))
-                        sym_add(&syms, &nsyms, &syms_cap, nodes[bind].s, nodes[bind].n,
-                                variant_payload(nodes[pf].s, nodes[pf].n));
+                int wild = nodes[pat].kind == N_IDENT && nodes[pat].n==1 && nodes[pat].s[0]=='_';
+                if (wild) {
+                    if (nodes[arm].next >= 0)
+                        check_die("wildcard arm must be last in", "match", 5);
+                    has_wild = 1;
+                } else if (sty == TY_ENUM) {
+                    int pf = nodes[pat].kind == N_CALL ? nodes[pat].child : pat;
+                    if (nodes[pf].kind != N_FIELD ||
+                        nodes[nodes[pf].child].kind != N_IDENT ||
+                        !is_enum(nodes[nodes[pf].child].s, nodes[nodes[pf].child].n))
+                        check_die("enum match pattern must be a variant:", "match", 5);
+                    int base = nodes[pf].child;
+                    if (en && (nodes[base].n != enn || strncmp(nodes[base].s, en, enn)))
+                        check_die("pattern is a variant of a different enum:", nodes[pf].s, nodes[pf].n);
+                    int tag = variant_tag(nodes[base].s, nodes[base].n, nodes[pf].s, nodes[pf].n);
+                    if (tag < 0) check_die("unknown variant", nodes[pf].s, nodes[pf].n);
+                    for (int prev = nodes[nd->child].next; prev >= 0 && prev != arm; prev = nodes[prev].next) {
+                        int pp = nodes[prev].child;
+                        int ppf = nodes[pp].kind == N_CALL ? nodes[pp].child : pp;
+                        if (nodes[ppf].kind == N_FIELD &&
+                            variant_tag(nodes[nodes[ppf].child].s, nodes[nodes[ppf].child].n,
+                                        nodes[ppf].s, nodes[ppf].n) == tag)
+                            check_die("duplicate match arm for variant", nodes[pf].s, nodes[pf].n);
+                    }
+                    int pt = variant_payload(nodes[base].s, nodes[base].n, nodes[pf].s, nodes[pf].n);
+                    if (nodes[pat].kind == N_CALL) {
+                        if (pt == TY_VOID)
+                            check_die("variant takes no payload, match it without parentheses:", nodes[pf].s, nodes[pf].n);
+                        int bind = nodes[pf].next;
+                        if (bind < 0 || nodes[bind].next >= 0 ||
+                            nodes[bind].kind != N_IDENT)
+                            check_die("variant pattern binds exactly one name:", nodes[pf].s, nodes[pf].n);
+                        if (!(nodes[bind].n==1 && nodes[bind].s[0]=='_'))
+                            sym_add(&syms, &nsyms, &syms_cap, nodes[bind].s, nodes[bind].n, pt);
+                    }
+                } else {
+                    if (nodes[pat].kind == N_IDENT)
+                        check_die("variable patterns are not supported, use _ instead of", nodes[pat].s, nodes[pat].n);
+                    int lit = pat;
+                    if (nodes[lit].kind == N_UN && nodes[lit].n==1 && nodes[lit].s[0]=='-')
+                        lit = nodes[lit].child;
+                    if (nodes[lit].kind != N_INT && nodes[lit].kind != N_FLOAT &&
+                        nodes[lit].kind != N_STRING && nodes[lit].kind != N_BOOL)
+                        check_die("match pattern must be a literal or _ in", "match", 5);
+                    check_expr(pat);
+                    int pt = infer(pat);
+                    if (sty != TY_UNKNOWN && pt != sty)
+                        check_die("match pattern type does not match subject in", "match", 5);
+                    for (int prev = nodes[nd->child].next; prev >= 0 && prev != arm; prev = nodes[prev].next) {
+                        int pp = nodes[prev].child;
+                        if (nodes[pp].kind == nodes[pat].kind &&
+                            nodes[pp].n == nodes[pat].n &&
+                            !strncmp(nodes[pp].s, nodes[pat].s, nodes[pat].n))
+                            check_die("duplicate match arm in", "match", 5);
+                    }
                 }
                 check_expr(body);
+                int bt = infer(body);
+                if (arm_ty == TY_UNKNOWN) {
+                    arm_ty = bt;
+                    arm_tn = expr_type_name(body, &arm_tn_n);
+                } else if (bt != TY_UNKNOWN && bt != arm_ty)
+                    check_die("match arms have different types in", "match", 5);
+                else if (bt == TY_STRUCT || bt == TY_ENUM)
+                    check_same_type_name(body, arm_tn, arm_tn_n,
+                                         "match arms have different types in");
                 nsyms = saved;
+            }
+            if (!narms) check_die("match needs at least one arm in", "match", 5);
+            if (!has_wild) {
+                if (sty == TY_ENUM && en) {
+                    int total = 0;
+                    for (int i = 0; i < nvariant_syms; i++)
+                        if (variant_syms[i].tn == enn &&
+                            !strncmp(variant_syms[i].tname, en, enn)) total++;
+                    if (narms < total)
+                        check_die("match is not exhaustive, missing variants of", en, enn);
+                } else if (sty != TY_UNKNOWN)
+                    check_die("match is not exhaustive, add a _ arm in", "match", 5);
             }
             break;
         }
@@ -1035,56 +1328,95 @@ static void check_expr(int idx) {
                     int base = nodes[a].child;
                     while (nodes[base].kind == N_FIELD || nodes[base].kind == N_INDEX)
                         base = nodes[base].child;
-                    if (nodes[base].kind == N_IDENT) {
-                        int m = lookup_mutable(nodes[base].s, nodes[base].n);
-                        if (m == 0) check_die("cannot assign through immutable",
-                                              nodes[base].s, nodes[base].n);
-                    }
+                    if (nodes[base].kind != N_IDENT)
+                        check_die("invalid assignment target", nd->s, nd->n);
+                    int m = lookup_mutable(nodes[base].s, nodes[base].n);
+                    if (m < 0) check_die("undefined name", nodes[base].s, nodes[base].n);
+                    if (m == 0) check_die("cannot assign through immutable",
+                                          nodes[base].s, nodes[base].n);
                     check_expr(a);
                 } else check_die("invalid assignment target", nd->s, nd->n);
-            } else {
-                check_expr(a); check_expr(b);
-                int ta = infer(a), tb = infer(b);
-                if (nd->n==1 && nd->s[0]=='+' &&
-                    ((ta==TY_STR) != (tb==TY_STR)) &&
-                    ta!=TY_UNKNOWN && tb!=TY_UNKNOWN)
-                    check_die("cannot add string and non-string with", nd->s, nd->n);
-                if (nd->n==1 && (nd->s[0]=='<' || nd->s[0]=='>') &&
-                    (ta==TY_STR || tb==TY_STR))
-                    check_die("strings are not ordered with", nd->s, nd->n);
-                if (nd->n==1 && strchr("+-*/%", nd->s[0]) &&
-                    (ta==TY_BOOL || tb==TY_BOOL))
-                    check_die("bool in arithmetic with", nd->s, nd->n);
-                if (nd->n==2 && (!strncmp(nd->s,"==",2) || !strncmp(nd->s,"!=",2)) &&
-                    ta!=TY_UNKNOWN && tb!=TY_UNKNOWN && ta!=tb)
-                    check_die("comparing different types with", nd->s, nd->n);
-            }
-            if (is_assign) {
                 check_expr(b);
                 int ta = infer(a), tb = infer(b);
                 if (ta != TY_UNKNOWN && tb != TY_UNKNOWN && ta != tb)
                     check_die("assignment type mismatch with", nd->s, nd->n);
-                if (ta == TY_STR && nd->n==2 && nd->s[0] != '+')
+                if (nd->n==2 && ta != TY_UNKNOWN && ta != TY_INT &&
+                    ta != TY_FLOAT && ta != TY_STR)
+                    check_die("compound assignment needs a number or string with", nd->s, nd->n);
+                if (nd->n==2 && nd->s[0] != '+' && ta == TY_STR)
                     check_die("only += works on strings, not", nd->s, nd->n);
+                if (ta == TY_STRUCT || ta == TY_ENUM) {
+                    size_t wn; const char *want = expr_type_name(a, &wn);
+                    check_same_type_name(b, want, wn, "assignment type mismatch with");
+                }
+            } else {
+                check_expr(a); check_expr(b);
+                int ta = infer(a), tb = infer(b);
+                int known = ta != TY_UNKNOWN && tb != TY_UNKNOWN;
+                int numeric = (ta==TY_INT || ta==TY_FLOAT) &&
+                              (tb==TY_INT || tb==TY_FLOAT);
+                if (!known) { /* unknown operand: let other checks speak */ }
+                else if (nd->n==2 && (!strncmp(nd->s,"&&",2) || !strncmp(nd->s,"||",2))) {
+                    if (ta != TY_BOOL || tb != TY_BOOL)
+                        check_die("logical operator needs bool operands:", nd->s, nd->n);
+                } else if (nd->n==2 && (!strncmp(nd->s,"==",2) || !strncmp(nd->s,"!=",2))) {
+                    if (ta != tb)
+                        check_die("comparing different types with", nd->s, nd->n);
+                    if (ta==TY_STRUCT || ta==TY_ENUM || ta==TY_ARR ||
+                        ta==TY_ARR_STR || ta==TY_MAP || ta==TY_VOID)
+                        check_die("values of this type cannot be compared with", nd->s, nd->n);
+                } else if ((nd->n==1 && (nd->s[0]=='<' || nd->s[0]=='>')) ||
+                           (nd->n==2 && (!strncmp(nd->s,"<=",2) || !strncmp(nd->s,">=",2)))) {
+                    if (!numeric)
+                        check_die("ordering needs number operands:", nd->s, nd->n);
+                } else if (nd->n==2 && (!strncmp(nd->s,"<<",2) || !strncmp(nd->s,">>",2) ||
+                                        !strncmp(nd->s,"..",2))) {
+                    if (ta != TY_INT || tb != TY_INT)
+                        check_die("operator needs int operands:", nd->s, nd->n);
+                } else if (nd->n==1 && strchr("&|^%", nd->s[0])) {
+                    if (ta != TY_INT || tb != TY_INT)
+                        check_die("operator needs int operands:", nd->s, nd->n);
+                } else if (nd->n==1 && nd->s[0]=='+') {
+                    if (!((ta==TY_STR && tb==TY_STR) || numeric))
+                        check_die("cannot add these types with", nd->s, nd->n);
+                } else if (nd->n==1 && strchr("-*/", nd->s[0])) {
+                    if (!numeric)
+                        check_die("arithmetic needs number operands:", nd->s, nd->n);
+                }
             }
             break;
         }
         case N_CALL: {
             int f = nd->child;
             if (nodes[f].kind == N_FIELD) {
-                if (variant_tag(nodes[f].s, nodes[f].n) < 0)
+                int base = nodes[f].child;
+                if (nodes[base].kind != N_IDENT || !is_enum(nodes[base].s, nodes[base].n))
                     check_die("unknown variant", nodes[f].s, nodes[f].n);
-                for (int a = nodes[f].next; a >= 0; a = nodes[a].next) check_expr(a);
+                if (variant_tag(nodes[base].s, nodes[base].n, nodes[f].s, nodes[f].n) < 0)
+                    check_die("unknown variant", nodes[f].s, nodes[f].n);
+                int pt = variant_payload(nodes[base].s, nodes[base].n, nodes[f].s, nodes[f].n);
+                int nargs = 0;
+                for (int a = nodes[f].next; a >= 0; a = nodes[a].next) { check_expr(a); nargs++; }
+                if (pt == TY_VOID)
+                    check_die("variant takes no payload, write it without parentheses:", nodes[f].s, nodes[f].n);
+                if (nargs != 1)
+                    check_die("variant takes exactly one payload argument:", nodes[f].s, nodes[f].n);
+                int at = infer(nodes[f].next);
+                if (at != TY_UNKNOWN && at != pt)
+                    check_die("variant payload type mismatch:", nodes[f].s, nodes[f].n);
                 break;
             }
             if (nodes[f].kind != N_IDENT) { check_expr(f); break; }
+            if (lookup_mutable(nodes[f].s, nodes[f].n) >= 0 &&
+                !is_builtin_name(nodes[f].s, nodes[f].n))
+                check_die("variable shadows the function or type", nodes[f].s, nodes[f].n);
             int nargs = 0;
             for (int a = nodes[f].next; a >= 0; a = nodes[a].next) { check_expr(a); nargs++; }
             const char *name = nodes[f].s; size_t n = nodes[f].n;
             if (n==5 && !strncmp(name,"print",5)) {
                 if (nargs != 1) check_die("wrong argument count for", name, n);
                 int t = infer(nodes[f].next);
-                if (t==TY_ARR || t==TY_ARR_STR || t==TY_MAP || t==TY_STRUCT || t==TY_VOID)
+                if (t==TY_ARR || t==TY_ARR_STR || t==TY_MAP || t==TY_STRUCT || t==TY_ENUM || t==TY_VOID)
                     check_die("cannot print this type with", name, n);
             } else if (n==3 && !strncmp(name,"len",3)) {
                 if (nargs != 1) check_die("wrong argument count for", name, n);
@@ -1104,37 +1436,65 @@ static void check_expr(int idx) {
                 int want = t==TY_ARR_STR ? TY_STR : TY_INT;
                 if (vt!=want && vt!=TY_UNKNOWN)
                     check_die("push value type mismatch:", name, n);
-            } else if ((n==9 && !strncmp(name,"read_file",9)) ||
-                       (n==3 && !strncmp(name,"arg",3)) ||
-                       (n==6 && !strncmp(name,"eprint",6)) ||
-                       (n==4 && !strncmp(name,"exit",4))) {
-                if (nargs != 1) check_die("wrong argument count for", name, n);
-            } else if ((n==10 && !strncmp(name,"write_file",10)) ||
-                       (n==7 && !strncmp(name,"byte_at",7))) {
-                if (nargs != 2) check_die("wrong argument count for", name, n);
-            } else if (n==5 && !strncmp(name,"slice",5)) {
-                if (nargs != 3) check_die("wrong argument count for", name, n);
-            } else if (n==7 && (!strncmp(name,"map_new",7) || !strncmp(name,"map_len",7))) {
-                if (nargs != (name[4]=='n' ? 0 : 1)) check_die("wrong argument count for", name, n);
-            } else if (n==7 && (!strncmp(name,"map_get",7) || !strncmp(name,"map_has",7))) {
-                if (nargs != 2) check_die("wrong argument count for", name, n);
-            } else if (n==7 && !strncmp(name,"map_set",7)) {
-                if (nargs != 3) check_die("wrong argument count for", name, n);
-            } else if (n==9 && !strncmp(name,"arg_count",9)) {
-                if (nargs != 0) check_die("wrong argument count for", name, n);
-            } else if ((n==4 && !strncmp(name,"join",4)) ||
-                       (n==5 && !strncmp(name,"split",5)) ||
-                       (n==11 && !strncmp(name,"starts_with",11)) ||
-                       (n==8 && !strncmp(name,"contains",8))) {
-                if (nargs != 2) check_die("wrong argument count for", name, n);
-            } else if ((n==3 && !strncmp(name,"chr",3)) ||
-                       (n==3 && !strncmp(name,"str",3)) ||
-                       (n==9 && !strncmp(name,"parse_int",9))) {
-                if (nargs != 1) check_die("wrong argument count for", name, n);
+            } else if (is_builtin_name(name, n)) {
+                static const struct { const char *name; int nargs; int tys[3]; } builtins[] = {
+                    {"read_file",1,{TY_STR,0,0}}, {"write_file",2,{TY_STR,TY_STR,0}},
+                    {"arg",1,{TY_INT,0,0}}, {"arg_count",0,{0,0,0}},
+                    {"byte_at",2,{TY_STR,TY_INT,0}}, {"slice",3,{TY_STR,TY_INT,TY_INT}},
+                    {"exit",1,{TY_INT,0,0}}, {"eprint",1,{-1,0,0}},
+                    {"map_new",0,{0,0,0}}, {"map_len",1,{TY_MAP,0,0}},
+                    {"map_get",2,{TY_MAP,TY_STR,0}}, {"map_has",2,{TY_MAP,TY_STR,0}},
+                    {"map_set",3,{TY_MAP,TY_STR,TY_INT}},
+                    {"join",2,{TY_ARR_STR,TY_STR,0}}, {"split",2,{TY_STR,TY_STR,0}},
+                    {"chr",1,{TY_INT,0,0}}, {"str",1,{TY_INT,0,0}},
+                    {"parse_int",1,{TY_STR,0,0}},
+                    {"starts_with",2,{TY_STR,TY_STR,0}}, {"contains",2,{TY_STR,TY_STR,0}},
+                    {0,0,{0,0,0}}
+                };
+                int bi = -1;
+                for (int i = 0; builtins[i].name; i++)
+                    if (strlen(builtins[i].name) == n && !strncmp(name, builtins[i].name, n)) bi = i;
+                if (bi < 0) check_die("undefined function", name, n);
+                if (nargs != builtins[bi].nargs)
+                    check_die("wrong argument count for", name, n);
+                int ai = 0;
+                for (int a = nodes[f].next; a >= 0; a = nodes[a].next, ai++) {
+                    int want = builtins[bi].tys[ai], t = infer(a);
+                    if (want == -1) { /* eprint: any scalar */
+                        if (t==TY_ARR || t==TY_ARR_STR || t==TY_MAP ||
+                            t==TY_STRUCT || t==TY_ENUM || t==TY_VOID)
+                            check_die("cannot print this type with", name, n);
+                    } else if (t != TY_UNKNOWN && t != want)
+                        check_die("argument type mismatch in call to", name, n);
+                }
+                if (n==7 && !strncmp(name,"map_set",7)) {
+                    int a0 = nodes[f].next;
+                    if (nodes[a0].kind == N_IDENT &&
+                        lookup_mutable(nodes[a0].s, nodes[a0].n) == 0)
+                        check_die("cannot map_set on immutable", nodes[a0].s, nodes[a0].n);
+                }
             } else if (is_struct(name, n)) {
                 if (struct_arity(name, n) != nargs)
                     check_die("wrong field count for", name, n);
+                int ai = 0;
+                for (int a = nodes[f].next; a >= 0; a = nodes[a].next, ai++) {
+                    int fi = -1, seen = 0;
+                    for (int i = 0; i < nfield_syms; i++)
+                        if (field_syms[i].tn == n && !strncmp(field_syms[i].tname, name, n)) {
+                            if (seen == ai) { fi = i; break; }
+                            seen++;
+                        }
+                    if (fi < 0) break;
+                    int t = infer(a);
+                    if (t != TY_UNKNOWN && t != field_syms[fi].ty)
+                        check_die("field type mismatch in construction of", name, n);
+                    if (field_syms[fi].ty == TY_STRUCT || field_syms[fi].ty == TY_ENUM)
+                        check_same_type_name(a, field_syms[fi].aux, field_syms[fi].auxn,
+                                             "field type mismatch in construction of");
+                }
             } else {
+                if (n==4 && !strncmp(name,"main",4))
+                    check_die("cannot call", name, n);
                 int ar = fn_arity(name, n);
                 if (ar < 0) check_die("undefined function", name, n);
                 if (ar != nargs) check_die("wrong argument count for", name, n);
@@ -1146,28 +1506,59 @@ static void check_expr(int idx) {
                     int t = infer(a), pt = fn_param_tys[fi][ai];
                     if (t!=TY_UNKNOWN && pt!=TY_UNKNOWN && t!=pt)
                         check_die("argument type mismatch in call to", name, n);
+                    if (pt == TY_STRUCT || pt == TY_ENUM)
+                        check_same_type_name(a, fn_param_names[fi][ai],
+                                             fn_param_nlens[fi][ai],
+                                             "argument type mismatch in call to");
                 }
             }
             break;
         }
         default: cg_die("expression", idx);
     }
+    check_depth--;
 }
 static void register_structs(int prog) {
     nstruct_syms = 0; nfield_syms = 0; nvariant_syms = 0;
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
+        if (nodes[c].kind != N_STRUCT && nodes[c].kind != N_ENUM) continue;
+        for (int d = nodes[prog].child; d >= 0 && d != c; d = nodes[d].next)
+            if ((nodes[d].kind == N_STRUCT || nodes[d].kind == N_ENUM) &&
+                nodes[d].n == nodes[c].n && !strncmp(nodes[d].s, nodes[c].s, nodes[c].n)) {
+                fprintf(stderr, "error: duplicate type '%.*s'\n", (int)nodes[c].n, nodes[c].s);
+                exit(1);
+            }
+        for (int p = nodes[c].child; p >= 0; p = nodes[p].next)
+            for (int q = nodes[c].child; q >= 0 && q != p; q = nodes[q].next)
+                if (nodes[q].n == nodes[p].n && !strncmp(nodes[q].s, nodes[p].s, nodes[p].n)) {
+                    fprintf(stderr, "error: duplicate %s '%.*s' in '%.*s'\n",
+                            nodes[c].kind == N_STRUCT ? "field" : "variant",
+                            (int)nodes[p].n, nodes[p].s, (int)nodes[c].n, nodes[c].s);
+                    exit(1);
+                }
+    }
+    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
+        if (nodes[c].kind == N_STRUCT) {
+            int nfields = 0;
+            for (int p = nodes[c].child; p >= 0; p = nodes[p].next) nfields++;
+            sym_add(&struct_syms, &nstruct_syms, &struct_syms_cap,
+                    nodes[c].s, nodes[c].n, nfields);
+        } else if (nodes[c].kind == N_ENUM) {
+            sym_add(&struct_syms, &nstruct_syms, &struct_syms_cap,
+                    nodes[c].s, nodes[c].n, -2);
+        }
+    }
+    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_STRUCT) continue;
-        int nfields = 0;
         for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
-            nfields++;
             sym_add(&field_syms, &nfield_syms, &field_syms_cap,
                     nodes[p].s, nodes[p].n,
                     type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n));
             field_syms[nfield_syms-1].tname = nodes[c].s;
             field_syms[nfield_syms-1].tn = nodes[c].n;
+            field_syms[nfield_syms-1].aux = nodes[nodes[p].child].s;
+            field_syms[nfield_syms-1].auxn = nodes[nodes[p].child].n;
         }
-        sym_add(&struct_syms, &nstruct_syms, &struct_syms_cap,
-                nodes[c].s, nodes[c].n, nfields);
     }
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_ENUM) continue;
@@ -1181,15 +1572,46 @@ static void register_structs(int prog) {
             variant_syms[nvariant_syms-1].tn = nodes[c].n;
             variant_syms[nvariant_syms-1].mut = tag;
         }
-        sym_add(&struct_syms, &nstruct_syms, &struct_syms_cap,
-                nodes[c].s, nodes[c].n, -2);
     }
+}
+static int is_builtin_name(const char *s, size_t n) {
+    static const char *names[] = {
+        "print","len","push","read_file","write_file","arg","arg_count",
+        "byte_at","slice","eprint","exit","map_new","map_get","map_has",
+        "map_set","map_len","join","split","chr","str","parse_int",
+        "starts_with","contains",0
+    };
+    for (int i = 0; names[i]; i++)
+        if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
+    return 0;
+}
+static int block_returns(int idx);
+static int stmt_returns(int idx) {
+    if (nodes[idx].kind == N_RETURN) return 1;
+    if (nodes[idx].kind == N_IF) {
+        int els = child_at(idx, 2);
+        if (els < 0) return 0;
+        int then_ok = block_returns(child_at(idx, 1));
+        int else_ok = nodes[els].kind == N_IF ? stmt_returns(els) : block_returns(els);
+        return then_ok && else_ok;
+    }
+    return 0;
+}
+static int block_returns(int idx) {
+    for (int c = nodes[idx].child; c >= 0; c = nodes[c].next)
+        if (stmt_returns(c)) return 1;
+    return 0;
 }
 static void check_program(int prog) {
     ncheck_fns = 0;
+    nfn_syms = 0;
     nglobal_syms = 0;
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_LET) continue;
+        for (int i = 0; i < nglobal_syms; i++)
+            if (global_syms[i].n == nodes[c].n &&
+                !strncmp(global_syms[i].name, nodes[c].s, nodes[c].n))
+                check_die("duplicate global", nodes[c].s, nodes[c].n);
         sym_add(&global_syms, &nglobal_syms, &global_syms_cap,
                 nodes[c].s, nodes[c].n, infer(nodes[c].child));
         global_syms[nglobal_syms-1].mut = nodes[c].flag;
@@ -1221,61 +1643,134 @@ static void check_program(int prog) {
                 if (type_of_name(nodes[t].s, nodes[t].n) == TY_UNKNOWN)
                     check_die("unknown type", nodes[t].s, nodes[t].n);
             }
+        if (nodes[c].kind == N_ENUM)
+            for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
+                if (nodes[p].child < 0) continue;
+                int t = nodes[p].child;
+                int pt = type_of_name(nodes[t].s, nodes[t].n);
+                if (pt == TY_UNKNOWN)
+                    check_die("unknown type", nodes[t].s, nodes[t].n);
+                if (pt == TY_STRUCT || pt == TY_ENUM)
+                    check_die("enum payload must be int, float, bool or string, not", nodes[t].s, nodes[t].n);
+            }
     }
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_FN) continue;
         if (fn_arity(nodes[c].s, nodes[c].n) >= 0)
             check_die("duplicate function", nodes[c].s, nodes[c].n);
-        if ((nodes[c].n==5 && !strncmp(nodes[c].s,"print",5)) ||
-            (nodes[c].n==3 && !strncmp(nodes[c].s,"len",3)) ||
-            (nodes[c].n==4 && !strncmp(nodes[c].s,"push",4)) ||
-            (nodes[c].n==9 && !strncmp(nodes[c].s,"read_file",9)) ||
-            (nodes[c].n==10 && !strncmp(nodes[c].s,"write_file",10)) ||
-            (nodes[c].n==3 && !strncmp(nodes[c].s,"arg",3)) ||
-            (nodes[c].n==9 && !strncmp(nodes[c].s,"arg_count",9)) ||
-            (nodes[c].n==7 && !strncmp(nodes[c].s,"byte_at",7)) ||
-            (nodes[c].n==5 && !strncmp(nodes[c].s,"slice",5)) ||
-            (nodes[c].n==6 && !strncmp(nodes[c].s,"eprint",6)) ||
-            (nodes[c].n==4 && !strncmp(nodes[c].s,"exit",4)))
+        if (is_builtin_name(nodes[c].s, nodes[c].n))
             check_die("reserved builtin name", nodes[c].s, nodes[c].n);
+        if (is_struct(nodes[c].s, nodes[c].n) || is_enum(nodes[c].s, nodes[c].n))
+            check_die("function name collides with type", nodes[c].s, nodes[c].n);
         int ar = 0;
         if (ncheck_fns >= fn_tys_cap) {
             fn_tys_cap = fn_tys_cap ? fn_tys_cap * 2 : 64;
             fn_param_tys = realloc(fn_param_tys, sizeof(*fn_param_tys) * fn_tys_cap);
+            fn_param_names = realloc(fn_param_names, sizeof(*fn_param_names) * fn_tys_cap);
+            fn_param_nlens = realloc(fn_param_nlens, sizeof(*fn_param_nlens) * fn_tys_cap);
             fn_ret_tys = realloc(fn_ret_tys, sizeof(int) * fn_tys_cap);
-            if (!fn_param_tys || !fn_ret_tys) exit(1);
+            if (!fn_param_tys || !fn_param_names || !fn_param_nlens || !fn_ret_tys) exit(1);
         }
+        int nparams = 0;
+        for (int p = nodes[c].child; p >= 0; p = nodes[p].next)
+            if (nodes[p].kind == N_PARAM && !(nodes[p].n==2 && !strncmp(nodes[p].s,"->",2)))
+                nparams++;
+        fn_param_tys[ncheck_fns] = malloc(sizeof(int) * (nparams ? nparams : 1));
+        fn_param_names[ncheck_fns] = malloc(sizeof(char*) * (nparams ? nparams : 1));
+        fn_param_nlens[ncheck_fns] = malloc(sizeof(size_t) * (nparams ? nparams : 1));
+        if (!fn_param_tys[ncheck_fns] || !fn_param_names[ncheck_fns] ||
+            !fn_param_nlens[ncheck_fns]) exit(1);
         fn_ret_tys[ncheck_fns] = TY_VOID;
         for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
             if (nodes[p].kind != N_PARAM) continue;
-            if (nodes[p].child >= 0 &&
-                type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n) == TY_UNKNOWN)
+            if (nodes[p].child < 0)
+                check_die("parameter needs a type:", nodes[p].s, nodes[p].n);
+            if (type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n) == TY_UNKNOWN)
                 check_die("unknown type", nodes[nodes[p].child].s, nodes[nodes[p].child].n);
             if (nodes[p].n==2 && !strncmp(nodes[p].s,"->",2))
                 fn_ret_tys[ncheck_fns] = type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n);
             else {
-                if (ar < 16)
-                    fn_param_tys[ncheck_fns][ar] = nodes[p].child >= 0 ?
-                        type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n) : TY_UNKNOWN;
+                for (int q = nodes[c].child; q >= 0 && q != p; q = nodes[q].next)
+                    if (nodes[q].kind == N_PARAM &&
+                        !(nodes[q].n==2 && !strncmp(nodes[q].s,"->",2)) &&
+                        nodes[q].n == nodes[p].n &&
+                        !strncmp(nodes[q].s, nodes[p].s, nodes[p].n))
+                        check_die("duplicate parameter", nodes[p].s, nodes[p].n);
+                fn_param_tys[ncheck_fns][ar] =
+                    type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n);
+                fn_param_names[ncheck_fns][ar] = nodes[nodes[p].child].s;
+                fn_param_nlens[ncheck_fns][ar] = nodes[nodes[p].child].n;
                 ar++;
             }
         }
+        if (nodes[c].n==4 && !strncmp(nodes[c].s,"main",4) &&
+            fn_ret_tys[ncheck_fns] != TY_VOID && fn_ret_tys[ncheck_fns] != TY_INT)
+            check_die("main must return int or nothing, not", nodes[c].s, nodes[c].n);
         sym_add(&check_fns, &ncheck_fns, &check_fns_cap, nodes[c].s, nodes[c].n, ar);
+        /* Register the return type where infer() looks, before any body
+           is checked, so call sites see the real type (void included). */
+        sym_add(&fn_syms, &nfn_syms, &fn_syms_cap, nodes[c].s, nodes[c].n,
+                fn_ret_tys[ncheck_fns-1]);
+        for (int p = nodes[c].child; p >= 0; p = nodes[p].next)
+            if (nodes[p].kind == N_PARAM && nodes[p].n==2 && !strncmp(nodes[p].s,"->",2)) {
+                check_fns[ncheck_fns-1].tname = nodes[nodes[p].child].s;
+                check_fns[ncheck_fns-1].tn = nodes[nodes[p].child].n;
+                fn_syms[nfn_syms-1].tname = nodes[nodes[p].child].s;
+                fn_syms[nfn_syms-1].tn = nodes[nodes[p].child].n;
+            }
         if (nodes[c].n==4 && !strncmp(nodes[c].s,"main",4)) {
             mains++;
             if (ar != 0) check_die("main takes no arguments", nodes[c].s, nodes[c].n);
         }
     }
     if (mains != 1) { fprintf(stderr, "error: program needs exactly one main\n"); exit(1); }
+    /* Global initializers run in source order at the top of main, so
+       each may reference earlier globals (already initialized) but not
+       later ones. Check them in that order and record the real type. */
+    {
+        int gi = 0;
+        for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
+            if (nodes[c].kind != N_LET) continue;
+            check_node = c;
+            if (is_builtin_name(nodes[c].s, nodes[c].n))
+                check_die("reserved builtin name", nodes[c].s, nodes[c].n);
+            if (is_struct(nodes[c].s, nodes[c].n) || is_enum(nodes[c].s, nodes[c].n))
+                check_die("global name collides with type", nodes[c].s, nodes[c].n);
+            if (fn_arity(nodes[c].s, nodes[c].n) >= 0)
+                check_die("global name collides with function", nodes[c].s, nodes[c].n);
+            nsyms = 0;
+            for (int i = 0; i < gi; i++) {
+                sym_add(&syms, &nsyms, &syms_cap,
+                        global_syms[i].name, global_syms[i].n, global_syms[i].ty);
+                syms[nsyms-1].mut = global_syms[i].mut;
+                syms[nsyms-1].tname = global_syms[i].tname;
+                syms[nsyms-1].tn = global_syms[i].tn;
+            }
+            check_expr(nodes[c].child);
+            if (infer(nodes[c].child) == TY_VOID)
+                check_die("cannot bind a void value to", nodes[c].s, nodes[c].n);
+            global_syms[gi].ty = infer(nodes[c].child);
+            size_t tnn; const char *tn = expr_type_name(nodes[c].child, &tnn);
+            if (tn) { global_syms[gi].tname = tn; global_syms[gi].tn = tnn; }
+            gi++;
+        }
+    }
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_FN) continue;
         seed_globals();
-        cur_ret_ty = TY_UNKNOWN;
+        cur_ret_ty = TY_UNKNOWN; cur_ret_tname = 0; cur_ret_tn = 0;
         for (int i = 0; i < ncheck_fns; i++)
-            if (check_fns[i].n==nodes[c].n && !strncmp(check_fns[i].name, nodes[c].s, nodes[c].n))
+            if (check_fns[i].n==nodes[c].n && !strncmp(check_fns[i].name, nodes[c].s, nodes[c].n)) {
                 cur_ret_ty = fn_ret_tys[i];
+                cur_ret_tname = check_fns[i].tname; cur_ret_tn = check_fns[i].tn;
+            }
         for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
-            if (nodes[p].kind == N_BLOCK) check_block(p);
+            if (nodes[p].kind == N_BLOCK) {
+                check_block(p);
+                if (cur_ret_ty != TY_VOID && cur_ret_ty != TY_UNKNOWN &&
+                    !block_returns(p))
+                    check_die("function may finish without returning a value:", nodes[c].s, nodes[c].n);
+            }
             else if (nodes[p].kind==N_PARAM && !(nodes[p].n==2 && !strncmp(nodes[p].s,"->",2))) {
                 sym_add(&syms, &nsyms, &syms_cap, nodes[p].s, nodes[p].n,
                         nodes[p].child >= 0 ? type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n) : TY_UNKNOWN);
@@ -1291,22 +1786,7 @@ static void check_program(int prog) {
 
 static void gen_program(int prog) {
     register_structs(prog);
-    check_program(prog);
-    /* first pass: function signatures, so calls resolve in any order */
-    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
-        if (nodes[c].kind != N_FN) continue;
-        int ret = TY_VOID;
-        if (nodes[c].n==4 && !strncmp(nodes[c].s,"main",4)) ret = TY_INT;
-        for (int p = nodes[c].child; p >= 0; p = nodes[p].next)
-            if (nodes[p].kind==N_PARAM && nodes[p].n==2 && !strncmp(nodes[p].s,"->",2))
-                ret = type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n);
-        sym_add(&fn_syms, &nfn_syms, &fn_syms_cap, nodes[c].s, nodes[c].n, ret);
-        for (int p = nodes[c].child; p >= 0; p = nodes[p].next)
-            if (nodes[p].kind==N_PARAM && nodes[p].n==2 && !strncmp(nodes[p].s,"->",2)) {
-                fn_syms[nfn_syms-1].tname = nodes[nodes[p].child].s;
-                fn_syms[nfn_syms-1].tn = nodes[nodes[p].child].n;
-            }
-    }
+    check_program(prog); /* also registers fn return types for infer() */
     printf("#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdarg.h>\n"
            "#include <string.h>\n#include <stdlib.h>\n"
            "static int ache_argc; static char **ache_argv;\n"
@@ -1340,16 +1820,34 @@ static void gen_program(int prog) {
            "  char* r = malloc(b - a + 1); memcpy(r, s + a, b - a); r[b - a] = 0; return r;\n"
            "}\n"
            "static __attribute__((unused)) void ache_exit(int64_t code) { exit((int)code); }\n"
+           "static __attribute__((unused)) int64_t ache_div(int64_t a, int64_t b) {\n"
+           "  if (!b) { fprintf(stderr, \"division by zero\\n\"); exit(1); }\n"
+           "  if (a == INT64_MIN && b == -1) { fprintf(stderr, \"division overflow\\n\"); exit(1); }\n"
+           "  return a / b;\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_mod(int64_t a, int64_t b) {\n"
+           "  if (!b) { fprintf(stderr, \"division by zero\\n\"); exit(1); }\n"
+           "  if (a == INT64_MIN && b == -1) return 0;\n"
+           "  return a %% b;\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_shl(int64_t a, int64_t b) {\n"
+           "  if (b < 0 || b > 63) { fprintf(stderr, \"shift count out of range\\n\"); exit(1); }\n"
+           "  return (int64_t)((uint64_t)a << b);\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_shr(int64_t a, int64_t b) {\n"
+           "  if (b < 0 || b > 63) { fprintf(stderr, \"shift count out of range\\n\"); exit(1); }\n"
+           "  return a >> b;\n"
+           "}\n"
            "typedef struct { const char** keys; int64_t* vals; int64_t len, cap; } AcheMap;\n"
            "static uint64_t ache_hash(const char* s) { uint64_t h = 1469598103934665603ULL; while (*s) { h ^= (unsigned char)*s++; h *= 1099511628211ULL; } return h; }\n"
            "static __attribute__((unused)) AcheMap* ache_map_new(void) {\n"
            "  AcheMap* m = malloc(sizeof(AcheMap)); m->cap = 16; m->len = 0;\n"
-           "  m->keys = calloc(m->cap, sizeof(char*)); m->vals = malloc(sizeof(int64_t) * m->cap);\n"
+           "  m->keys = calloc(m->cap, sizeof(char*)); m->vals = calloc(m->cap, sizeof(int64_t));\n"
            "  return m;\n"
            "}\n"
            "static void ache_map_grow(AcheMap* m) {\n"
            "  int64_t ocap = m->cap; const char** okeys = m->keys; int64_t* ovals = m->vals;\n"
-           "  m->cap *= 2; m->keys = calloc(m->cap, sizeof(char*)); m->vals = malloc(sizeof(int64_t) * m->cap); m->len = 0;\n"
+           "  m->cap *= 2; m->keys = calloc(m->cap, sizeof(char*)); m->vals = calloc(m->cap, sizeof(int64_t)); m->len = 0;\n"
            "  for (int64_t i = 0; i < ocap; i++) if (okeys[i]) {\n"
            "    uint64_t h = ache_hash(okeys[i]) & (m->cap - 1);\n"
            "    while (m->keys[h]) h = (h + 1) & (m->cap - 1);\n"
@@ -1394,7 +1892,10 @@ static void gen_program(int prog) {
            "    if (!q) break;\n    p = q + sl; }\n"
            "  return a;\n"
            "}\n"
-           "static __attribute__((unused)) const char* ache_chr(int64_t c) { char* r = malloc(2); r[0] = (char)c; r[1] = 0; return r; }\n"
+           "static __attribute__((unused)) const char* ache_chr(int64_t c) {\n"
+           "  if (c < 0 || c > 255) { fprintf(stderr, \"chr out of range\\n\"); exit(1); }\n"
+           "  char* r = malloc(2); r[0] = (char)c; r[1] = 0; return r;\n"
+           "}\n"
            "static __attribute__((unused)) const char* ache_str(int64_t v) { char* r = malloc(32); snprintf(r, 32, \"%%lld\", (long long)v); return r; }\n"
            "static __attribute__((unused)) int64_t ache_parse_int(const char* s) { return strtoll(s, 0, 10); }\n"
            "static __attribute__((unused)) bool ache_starts_with(const char* s, const char* p) { return !strncmp(s, p, strlen(p)); }\n"
@@ -1424,23 +1925,59 @@ static void gen_program(int prog) {
            "  size_t la=strlen(a), lb=strlen(b);\n"
            "  char* r=malloc(la+lb+1); memcpy(r,a,la); memcpy(r+la,b,lb+1); return r;\n"
            "}\n");
-    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
-        if (nodes[c].kind != N_STRUCT) continue;
-        printf("typedef struct {\n");
-        for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
-            int ty = type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n);
-            if (ty == TY_STRUCT)
-                printf("  ache_u_%.*s %.*s;\n", (int)nodes[nodes[p].child].n,
-                       nodes[nodes[p].child].s, (int)nodes[p].n, nodes[p].s);
-            else
-                printf("  %s %.*s;\n", c_type(ty), (int)nodes[p].n, nodes[p].s);
+    /* Type definitions in dependency order: a struct field may name a
+       struct/enum declared later. A cycle (by-value self reference) has
+       no C representation and is an error. */
+    {
+        int total = 0, done = 0;
+        for (int c = nodes[prog].child; c >= 0; c = nodes[c].next)
+            if (nodes[c].kind == N_STRUCT || nodes[c].kind == N_ENUM) total++;
+        int *emitted = calloc(total ? total : 1, sizeof(int));
+        while (done < total) {
+            int progress = 0, ti = 0;
+            for (int c = nodes[prog].child; c >= 0; c = nodes[c].next, ti++) {
+                if (nodes[c].kind != N_STRUCT && nodes[c].kind != N_ENUM) { ti--; continue; }
+                if (emitted[ti]) continue;
+                int ready = 1;
+                if (nodes[c].kind == N_STRUCT)
+                    for (int f = nodes[c].child; f >= 0 && ready; f = nodes[f].next) {
+                        int t = nodes[f].child;
+                        int ty = type_of_name(nodes[t].s, nodes[t].n);
+                        if (ty != TY_STRUCT && ty != TY_ENUM) continue;
+                        int tj = 0, found = 0;
+                        for (int d = nodes[prog].child; d >= 0; d = nodes[d].next, tj++) {
+                            if (nodes[d].kind != N_STRUCT && nodes[d].kind != N_ENUM) { tj--; continue; }
+                            if (nodes[d].n == nodes[t].n &&
+                                !strncmp(nodes[d].s, nodes[t].s, nodes[t].n)) {
+                                found = emitted[tj]; break;
+                            }
+                        }
+                        if (!found) ready = 0;
+                    }
+                if (!ready) continue;
+                if (nodes[c].kind == N_ENUM) {
+                    printf("typedef struct { int64_t tag; union { int64_t i; double f; const char* s; } v; } ache_u_%.*s;\n",
+                           (int)nodes[c].n, nodes[c].s);
+                } else {
+                    printf("typedef struct {\n");
+                    for (int f = nodes[c].child; f >= 0; f = nodes[f].next) {
+                        int ty = type_of_name(nodes[nodes[f].child].s, nodes[nodes[f].child].n);
+                        if (ty == TY_STRUCT || ty == TY_ENUM)
+                            printf("  ache_u_%.*s ache_u_%.*s;\n", (int)nodes[nodes[f].child].n,
+                                   nodes[nodes[f].child].s, (int)nodes[f].n, nodes[f].s);
+                        else
+                            printf("  %s ache_u_%.*s;\n", c_type(ty), (int)nodes[f].n, nodes[f].s);
+                    }
+                    printf("} ache_u_%.*s;\n", (int)nodes[c].n, nodes[c].s);
+                }
+                emitted[ti] = 1; done++; progress = 1;
+            }
+            if (!progress) {
+                fprintf(stderr, "error: cyclic type definition (a struct cannot contain itself by value)\n");
+                exit(1);
+            }
         }
-        printf("} ache_u_%.*s;\n", (int)nodes[c].n, nodes[c].s);
-    }
-    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
-        if (nodes[c].kind != N_ENUM) continue;
-        printf("typedef struct { int64_t tag; union { int64_t i; double f; const char* s; } v; } ache_u_%.*s;\n",
-               (int)nodes[c].n, nodes[c].s);
+        free(emitted);
     }
     seed_globals();
     /* Initializers run at the top of main, in source order: array, map
@@ -1483,9 +2020,9 @@ static void gen_program(int prog) {
                 type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n) : TY_INT;
             if (!first) printf(", ");
             if (ty == TY_STRUCT || ty == TY_ENUM)
-                printf("ache_u_%.*s ache_u_%.*s", (int)nodes[nodes[p].child].n,
-                       nodes[nodes[p].child].s, (int)nodes[p].n, nodes[p].s);
-            else printf("%s ache_u_%.*s", c_type(ty), (int)nodes[p].n, nodes[p].s);
+                printf("ache_u_%.*s", (int)nodes[nodes[p].child].n,
+                       nodes[nodes[p].child].s);
+            else printf("%s", c_type(ty));
             first = 0;
         }
         printf(");\n");
@@ -1513,16 +2050,20 @@ static void gen_program(int prog) {
             if (nodes[p].kind != N_PARAM || (nodes[p].n==2 && !strncmp(nodes[p].s,"->",2))) continue;
             int ty = nodes[p].child >= 0 ?
                 type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n) : TY_INT;
+            int id = shadow_id(nodes[p].s, nodes[p].n);
             sym_add(&syms, &nsyms, &syms_cap, nodes[p].s, nodes[p].n, ty);
+            syms[nsyms-1].id = id;
             if ((ty == TY_STRUCT || ty == TY_ENUM) && nodes[p].child >= 0) {
                 syms[nsyms-1].tname = nodes[nodes[p].child].s;
                 syms[nsyms-1].tn = nodes[nodes[p].child].n;
             }
             if (!first) printf(", ");
+            printf("__attribute__((unused)) ");
             if (ty == TY_STRUCT || ty == TY_ENUM)
-                printf("ache_u_%.*s ache_u_%.*s", (int)nodes[nodes[p].child].n,
-                       nodes[nodes[p].child].s, (int)nodes[p].n, nodes[p].s);
-            else printf("%s ache_u_%.*s", c_type(ty), (int)nodes[p].n, nodes[p].s);
+                printf("ache_u_%.*s ", (int)nodes[nodes[p].child].n,
+                       nodes[nodes[p].child].s);
+            else printf("%s ", c_type(ty));
+            print_sym_name(nodes[p].s, nodes[p].n, id);
             first = 0;
         }
         printf(") ");
@@ -1869,6 +2410,20 @@ int main(int argc, char **argv) {
         printf("ok\n");
         return 0;
     }
-    if (!strcmp(argv[1], "emit-c")) { gen_program(parse_program()); return 0; }
+    if (!strcmp(argv[1], "emit-c")) {
+        /* Buffer generated C: on error stdout stays empty instead of
+           holding a half-written file that looks like success. */
+        char *out = 0; size_t out_len = 0;
+        FILE *ms = open_memstream(&out, &out_len);
+        if (!ms) { perror("open_memstream"); return 2; }
+        FILE *real_stdout = stdout;
+        stdout = ms;
+        gen_program(parse_program());
+        fclose(ms);
+        stdout = real_stdout;
+        fwrite(out, 1, out_len, stdout);
+        free(out);
+        return 0;
+    }
     fprintf(stderr, "unknown command %s\n", argv[1]); return 2;
 }
