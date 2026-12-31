@@ -2123,7 +2123,8 @@ check_diff /tmp/ache-longarm.ache
 # empty pad tolerated unneeded, empty string, one-byte
 # pad, replace non-overlapping/empty-from/miss/too-long
 # from/growing/deleting/empty/whole-string/KMP-fallback/
-# mid-string);
+# mid-string, path_join seam/absolute/empty-a/
+# trailing-slashes/root/empty-b/both-empty);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2139,7 +2140,7 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf-dup /tmp/ache-elf-dup.c
 rm -f /tmp/ache-dup-out
 if /tmp/ache-elf-dup /tmp/ache-dup-out 2>/dev/null; then echo "FAIL duplicate label accepted"; exit 1; fi
 [ ! -e /tmp/ache-dup-out ] || { echo "FAIL duplicate label wrote output"; exit 1; }
-[ "$(wc -c < /tmp/ache-hello)" -eq 12296 ] || { echo "FAIL elf size"; exit 1; }
+[ "$(wc -c < /tmp/ache-hello)" -eq 16392 ] || { echo "FAIL elf size"; exit 1; }
 if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
     rc=0; out=$(/tmp/ache-hello) || rc=$?
     [ "$out" = "hello
@@ -2344,7 +2345,16 @@ acheyx
 0
 xy
 axy
-axye" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+axye
+a/b/xy
+/c
+xy
+a/xy
+/xy
+/xy
+a/b
+a
+0" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     # trap runtime: sed variants that divide by zero, overflow
     # INT64_MIN / -1, shift by 64, allocate a negative size and
     # read one byte past a string, slice past its end,
