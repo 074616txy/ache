@@ -313,6 +313,11 @@ reject "int literal range" 'fn main() { print(99999999999999999999999) }'
 reject "different enum comparison" 'enum S { A } enum C { A } fn main() { print(S.A == C.A) }'
 reject "struct comparison" 'struct P { x: int } fn main() { print(P(1) == P(1)) }'
 reject "bool match one arm" 'fn main() { print(match true { true => 1 }) }'
+reject "call of literal" 'fn main() { print((1)(2)) }'
+reject "call of call result" 'fn f() -> int { return 1 } fn main() { print(f()(2)) }'
+# a bad call target still checks its arguments first
+printf 'fn main() { print((1)(nope)) }\n' > /tmp/ache-badcallee.ache
+check_diff /tmp/ache-badcallee.ache
 # bool match with both arms is exhaustive without a wildcard
 printf 'fn main() { print(match true { true => "yes", false => "no" }) print(match false { false => "no", true => "yes" }) }\n' > /tmp/ache-boolmatch.ache
 check_diff /tmp/ache-boolmatch.ache
@@ -459,6 +464,7 @@ printf 'fn main() { let mut xs = [1] match 1 { 1 => push(xs, 42), _ => push(xs, 
 check_diff /tmp/ache-voidarm.ache
 emit_diff /tmp/ache-voidarm.ache
 emit_diff /tmp/ache-boolmatch.ache
+emit_diff /tmp/ache-badcallee.ache
 check_diff /tmp/ache-badesc.ache
 emit_diff /tmp/ache-badesc.ache
 emit_diff /tmp/ache-escapes.ache

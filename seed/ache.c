@@ -2068,7 +2068,17 @@ static void check_expr(int idx) {
                     check_die("variant payload type mismatch:", nodes[f].s, nodes[f].n);
                 break;
             }
-            if (nodes[f].kind != N_IDENT) { check_expr(f); break; }
+            if (nodes[f].kind != N_IDENT) {
+                /* no function values yet: only a named function,
+                   builtin, struct or enum variant can be called.
+                   Check the target and arguments first so errors
+                   inside them win over this one. */
+                check_expr(f);
+                for (int a = nodes[f].next; a >= 0; a = nodes[a].next)
+                    check_expr(a);
+                check_node = idx;
+                check_die("call target must be a function name in", "call", 4);
+            }
             if (lookup_mutable(nodes[f].s, nodes[f].n) >= 0 &&
                 !is_builtin_name(nodes[f].s, nodes[f].n))
                 check_die("variable shadows the function or type", nodes[f].s, nodes[f].n);
