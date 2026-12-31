@@ -714,6 +714,7 @@ static int infer(int idx) {
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"from_bytes",10)) return TY_STR;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"file_exists",11)) return TY_BOOL;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"is_dir",6)) return TY_BOOL;
+                if (nodes[f].n==7 && !strncmp(nodes[f].s,"is_file",7)) return TY_BOOL;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"mkdir",5)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)) return TY_BOOL;
@@ -1086,6 +1087,7 @@ static void gen_expr(int idx) {
                         (nodes[f].n==10 && !strncmp(nodes[f].s,"from_bytes",10)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"file_exists",11)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"is_dir",6)) ||
+                        (nodes[f].n==7 && !strncmp(nodes[f].s,"is_file",7)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"mkdir",5)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)))) {
@@ -2037,7 +2039,8 @@ static void check_expr(int idx) {
                     {"path_base",1,{TY_STR,0,0}}, {"path_ext",1,{TY_STR,0,0}},
                     {"path_stem",1,{TY_STR,0,0}}, {"to_bytes",1,{TY_STR,0,0}},
                     {"from_bytes",1,{TY_ARR,0,0}}, {"file_exists",1,{TY_STR,0,0}},
-                    {"is_dir",1,{TY_STR,0,0}}, {"mkdir",1,{TY_STR,0,0}},
+                    {"is_dir",1,{TY_STR,0,0}}, {"is_file",1,{TY_STR,0,0}},
+                    {"mkdir",1,{TY_STR,0,0}},
                     {"remove_file",1,{TY_STR,0,0}},
                     {"rename_file",2,{TY_STR,TY_STR,0}},
                     {0,0,{0,0,0}}
@@ -2225,7 +2228,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","sort_strings","reverse","list_dir",
         "path_join","path_dir","path_base","path_ext","path_stem",
-        "to_bytes","from_bytes","file_exists","is_dir","mkdir","remove_file","rename_file",0
+        "to_bytes","from_bytes","file_exists","is_dir","is_file","mkdir","remove_file","rename_file",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -3059,9 +3062,11 @@ static void gen_program(int prog) {
            "  return r;\n"
            "}\n"
            "/* file_exists is true for any filesystem entry (a directory too),\n"
-           "   is_dir only for directories; both follow symlinks, so a broken\n"
-           "   symlink is neither. A missing path is false, never a trap: these\n"
-           "   are the probe a program makes before read_file or list_dir. */\n"
+           "   is_dir only for directories, is_file only for regular files\n"
+           "   (a fifo or device is neither); all follow symlinks, so a broken\n"
+           "   symlink is none of them. A missing path is false, never a\n"
+           "   trap: these are the probe a program makes before read_file\n"
+           "   or list_dir. */\n"
            "static __attribute__((unused)) bool ache_file_exists(const char* path) {\n"
            "  struct stat st;\n"
            "  return stat(path, &st) == 0;\n"
@@ -3069,6 +3074,10 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) bool ache_is_dir(const char* path) {\n"
            "  struct stat st;\n"
            "  return stat(path, &st) == 0 && S_ISDIR(st.st_mode);\n"
+           "}\n"
+           "static __attribute__((unused)) bool ache_is_file(const char* path) {\n"
+           "  struct stat st;\n"
+           "  return stat(path, &st) == 0 && S_ISREG(st.st_mode);\n"
            "}\n"
            "/* mkdir creates a single directory level (false if it already\n"
            "   exists or the parent is missing); remove_file unlinks a file\n"

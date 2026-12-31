@@ -1216,6 +1216,30 @@ reject "is_dir type" 'fn main() { print(is_dir(1)) }'
 check_diff /tmp/ache-reject.ache
 reject "file_exists redefinition" 'fn file_exists(p: string) -> bool { return true } fn main() { print(1) }'
 check_diff /tmp/ache-reject.ache
+# is_file: regular files only; a directory, a fifo, a missing path,
+# and a broken symlink are false, a symlink to a file is true.
+rm -rf /tmp/ache-isfile
+mkdir -p /tmp/ache-isfile
+printf 'x' > /tmp/ache-isfile/f.txt
+mkfifo /tmp/ache-isfile/pipe
+ln -s /tmp/ache-isfile/f.txt /tmp/ache-isfile/link
+ln -s /tmp/ache-isfile/gone.txt /tmp/ache-isfile/broken
+printf 'fn main() { print(is_file("/tmp/ache-isfile/f.txt")) print(is_file("/tmp/ache-isfile")) print(is_file("/tmp/ache-isfile/pipe")) print(is_file("/tmp/ache-isfile/link")) print(is_file("/tmp/ache-isfile/broken")) print(is_file("/tmp/ache-no-such-path-xyz")) print(is_file("")) }\n' > /tmp/ache-isfile.ache
+./seed/ache emit-c /tmp/ache-isfile.ache > /tmp/ache-isfile.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-isfile-bin /tmp/ache-isfile.c
+[ "$(/tmp/ache-isfile-bin)" = "1
+0
+0
+1
+0
+0
+0" ] || { echo "FAIL is_file"; exit 1; }
+check_diff /tmp/ache-isfile.ache
+emit_diff /tmp/ache-isfile.ache
+reject "is_file type" 'fn main() { print(is_file(1)) }'
+check_diff /tmp/ache-reject.ache
+reject "is_file redefinition" 'fn is_file(p: string) -> bool { return true } fn main() { print(1) }'
+check_diff /tmp/ache-reject.ache
 # mkdir/remove_file: single level, false (never a trap) when the
 # directory exists, the parent is missing, the path is missing, or
 # remove_file is aimed at a directory; a symlink is unlinked itself,
