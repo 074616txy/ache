@@ -1240,6 +1240,28 @@ reject "is_file type" 'fn main() { print(is_file(1)) }'
 check_diff /tmp/ache-reject.ache
 reject "is_file redefinition" 'fn is_file(p: string) -> bool { return true } fn main() { print(1) }'
 check_diff /tmp/ache-reject.ache
+# file_size: byte size of a regular file (empty file is 0, symlink
+# follows to the target size); -1, never a trap, for a directory, a
+# fifo, a broken symlink, a missing path, and the empty path.
+printf 'hello' > /tmp/ache-isfile/five.txt
+: > /tmp/ache-isfile/empty.txt
+printf 'fn main() { print(file_size("/tmp/ache-isfile/five.txt")) print(file_size("/tmp/ache-isfile/empty.txt")) print(file_size("/tmp/ache-isfile/link")) print(file_size("/tmp/ache-isfile")) print(file_size("/tmp/ache-isfile/pipe")) print(file_size("/tmp/ache-isfile/broken")) print(file_size("/tmp/ache-no-such-path-xyz")) print(file_size("")) }\n' > /tmp/ache-fsize.ache
+./seed/ache emit-c /tmp/ache-fsize.ache > /tmp/ache-fsize.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-fsize-bin /tmp/ache-fsize.c
+[ "$(/tmp/ache-fsize-bin)" = "5
+0
+1
+-1
+-1
+-1
+-1
+-1" ] || { echo "FAIL file_size"; exit 1; }
+check_diff /tmp/ache-fsize.ache
+emit_diff /tmp/ache-fsize.ache
+reject "file_size type" 'fn main() { print(file_size(1)) }'
+check_diff /tmp/ache-reject.ache
+reject "file_size redefinition" 'fn file_size(p: string) -> int { return 1 } fn main() { print(1) }'
+check_diff /tmp/ache-reject.ache
 # mkdir/remove_file: single level, false (never a trap) when the
 # directory exists, the parent is missing, the path is missing, or
 # remove_file is aimed at a directory; a symlink is unlinked itself,
