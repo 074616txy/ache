@@ -317,10 +317,20 @@ printf 'fn main() { let mut m = map_new() print(map_get(m, "nope")) }\n' > /tmp/
 ./seed/ache emit-c /tmp/ache-mapmiss.ache > /tmp/ache-mapmiss.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-mapmiss /tmp/ache-mapmiss.c
 if /tmp/ache-mapmiss 2>/dev/null; then echo "FAIL map_get missing key"; exit 1; fi
-printf 'fn main() { print(chr(256)) }\n' > /tmp/ache-chr.ache
+# chr(0) traps too: strings cannot hold NUL, so it must not silently
+# become the empty string (same rule as read_file/read_line above).
+for bad_chr in 0 256 -1; do
+    printf 'fn main() { print(len(chr(%s))) }\n' "$bad_chr" > /tmp/ache-chr.ache
+    ./seed/ache emit-c /tmp/ache-chr.ache > /tmp/ache-chr.c
+    cc -O2 -Wall -Wextra -Werror -o /tmp/ache-chr /tmp/ache-chr.c
+    rc=0; err=$(/tmp/ache-chr 2>&1 >/dev/null) || rc=$?
+    [ $rc -eq 1 ] && [ "$err" = "chr out of range" ] || { echo "FAIL chr($bad_chr) rc=$rc err=$err"; exit 1; }
+done
+printf 'fn main() { print(len(chr(1))) print(len(chr(255))) }\n' > /tmp/ache-chr.ache
 ./seed/ache emit-c /tmp/ache-chr.ache > /tmp/ache-chr.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-chr /tmp/ache-chr.c
-if /tmp/ache-chr 2>/dev/null; then echo "FAIL chr out of range"; exit 1; fi
+[ "$(/tmp/ache-chr)" = "1
+1" ] || { echo "FAIL chr bounds"; exit 1; }
 # read_file loops instead of fseek/ftell: pipes and /proc work,
 # a directory is an error, not an empty string
 printf 'fn main() { print(read_file("/dev/stdin")) }\n' > /tmp/ache-rfpipe.ache

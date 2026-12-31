@@ -2572,7 +2572,7 @@ static void gen_program(int prog) {
            "  return a;\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_chr(int64_t c) {\n"
-           "  if (c < 0 || c > 255) { fprintf(stderr, \"chr out of range\\n\"); exit(1); }\n"
+           "  if (c < 1 || c > 255) { fprintf(stderr, \"chr out of range\\n\"); exit(1); }\n"
            "  char* r = malloc(2); r[0] = (char)c; r[1] = 0; return r;\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_str(int64_t v) { char* r = malloc(32); snprintf(r, 32, \"%%lld\", (long long)v); return r; }\n"
