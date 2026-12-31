@@ -2,6 +2,7 @@
    Grows one verified step at a time: lex -> parse -> (next) check -> codegen.
    Usage: ache lex <file> | ache parse <file> */
 #define _POSIX_C_SOURCE 200809L
+#define ACHE_VERSION "0.1.0-dev"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -4520,8 +4521,13 @@ int main(int argc, char **argv) {
     {
         static const char *usage =
             "usage: ache lex|parse|check|emit-c <file> | pack <in> <out.acheb> | info|dump <file.acheb>\n";
-        if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
+        if (argc >= 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
+            if (argc != 2) { fprintf(stderr, "%s", usage); return 2; }
             printf("%s", usage); return finish_stdout();
+        }
+        if (argc >= 2 && (!strcmp(argv[1], "--version") || !strcmp(argv[1], "-V"))) {
+            if (argc != 2) { fprintf(stderr, "%s", usage); return 2; }
+            printf("ache %s\n", ACHE_VERSION); return finish_stdout();
         }
         int is_pack = argc >= 2 && !strcmp(argv[1], "pack");
         int is_file = argc >= 2 && (!strcmp(argv[1], "lex") ||

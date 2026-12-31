@@ -948,6 +948,17 @@ rc=0; ./seed/ache pack examples/fib.ache /tmp/ache-no-such-dir/out.acheb > /dev/
 ./seed/ache --help > /tmp/ache-cli.out 2> /tmp/ache-cli.err || { echo "FAIL --help rc"; exit 1; }
 grep -q "^usage:" /tmp/ache-cli.out || { echo "FAIL --help output"; exit 1; }
 [ ! -s /tmp/ache-cli.err ] || { echo "FAIL --help wrote stderr"; exit 1; }
+# --help/--version with extra arguments are usage errors, not
+# "unknown command --help"; --version names the build on stdout
+for flag in --help -h --version -V; do
+    rc=0; ./seed/ache $flag extra > /tmp/ache-cli.out 2> /tmp/ache-cli.err || rc=$?
+    [ $rc -eq 2 ] && [ ! -s /tmp/ache-cli.out ] || { echo "FAIL $flag extra rc=$rc"; exit 1; }
+    grep -q "^usage:" /tmp/ache-cli.err || { echo "FAIL $flag extra message"; exit 1; }
+    if grep -q "unknown command" /tmp/ache-cli.err; then echo "FAIL $flag called unknown"; exit 1; fi
+done
+./seed/ache --version > /tmp/ache-cli.out 2> /tmp/ache-cli.err || { echo "FAIL --version rc"; exit 1; }
+grep -Eq "^ache [0-9]+\.[0-9]+\.[0-9]+" /tmp/ache-cli.out || { echo "FAIL --version output"; cat /tmp/ache-cli.out; exit 1; }
+[ ! -s /tmp/ache-cli.err ] || { echo "FAIL --version wrote stderr"; exit 1; }
 rc=0; ./seed/ache > /dev/null 2>&1 || rc=$?
 [ $rc -eq 2 ] || { echo "FAIL no arguments rc=$rc"; exit 1; }
 # pack refuses outputs that would destroy data: the input itself, a
@@ -2721,6 +2732,11 @@ grep -q "^usage:" /tmp/ache-cli.err || { echo "FAIL elf extra argument message";
 rc=0; /tmp/ache-elf > /dev/null 2> /tmp/ache-cli.err || rc=$?
 [ $rc -eq 2 ] || { echo "FAIL elf no argument rc=$rc"; exit 1; }
 grep -q "^usage:" /tmp/ache-cli.err || { echo "FAIL elf no argument message"; exit 1; }
+# elf --help prints usage instead of writing an executable
+# literally named --help into the working directory
+(cd /tmp && /tmp/ache-elf --help > /tmp/ache-cli.out 2> /tmp/ache-cli.err) || { echo "FAIL elf --help rc"; exit 1; }
+grep -q "^usage:" /tmp/ache-cli.out || { echo "FAIL elf --help output"; exit 1; }
+[ ! -e /tmp/--help ] || { echo "FAIL elf --help wrote a file"; exit 1; }
 # defining a label twice is a code-generator bug: the build must
 # fail and produce no output file, not silently retarget fixups
 sed 's/label_define(msg)/label_define(msg)\n    label_define(msg)/' compiler/elf.ache > /tmp/ache-elf-dup.ache

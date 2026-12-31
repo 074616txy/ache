@@ -5410,6 +5410,10 @@ fn main() {
         eprint("usage: elf <output>")
         exit(2)
     }
+    if arg(1) == "--help" || arg(1) == "-h" {
+        print("usage: elf <output>")
+        return
+    }
     build_code()
     if !patch_labels() {
         eprint("error: undefined or duplicate label")
