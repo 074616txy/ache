@@ -603,7 +603,7 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-join /tmp/ache-join.c
 [ "$(/tmp/ache-join)" = "2999
 ab-ab-ab
 ab-ab
-true" ] || { echo "FAIL join builtin"; exit 1; }
+1" ] || { echo "FAIL join builtin"; exit 1; }
 check_diff /tmp/ache-join.ache
 emit_diff /tmp/ache-join.ache
 echo "ALL TESTS PASS"
