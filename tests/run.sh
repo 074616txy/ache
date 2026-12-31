@@ -2104,7 +2104,8 @@ check_diff /tmp/ache-longarm.ache
 # high byte read back unsigned, str zero/negative/
 # INT64_MIN and the exact strlen of str(-1), parse_int
 # plain/whitespace-sign/plus/INT64_MIN and a str round
-# trip, starts_with prefix/near-miss/empty/too-long);
+# trip, starts_with prefix/near-miss/empty/too-long,
+# ends_with suffix/whole/prefix-not-suffix/empty/too-long);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2229,6 +2230,11 @@ z
 8
 -9223372036854775808
 -99
+1
+0
+1
+0
+1
 1
 0
 1
