@@ -18,8 +18,8 @@
 // a mmap bump arena with an out-of-memory trap, and a
 // write_all loop the trap stubs share, and byte-loop
 // memcpy/memset/memcmp, strlen, arena strcat, strcmp,
-// print_str, bounds-checked byte_at, arena slice, chr and
-// str),
+// print_str, bounds-checked byte_at, arena slice, chr, str
+// and parse_int),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -1329,6 +1329,104 @@ fn emit_str(alloc_fn: int, memcpy_fn: int) {
     emit_ret()
 }
 
+// parse_int(s): the seed runtime's strict parse -- optional
+// surrounding space/tab/newline/carriage-return, an optional
+// sign, then digits only. Anything else traps invalid; a
+// magnitude past the sign's limit traps out of range,
+// checked before each multiply exactly as the seed does
+// (v > (lim - d) / 10), so -9223372036854775808 parses and
+// one past it on either side traps. Only caller-saved
+// registers are touched: rsi walks the string, r10 is the
+// unsigned magnitude, r11 the sign, r8 the limit.
+fn emit_parse_int(trap_invalid: int, trap_range: int) {
+    let skip_lead = label_new()
+    let lead_adv = label_new()
+    let sign = label_new()
+    let plus = label_new()
+    let have_lim = label_new()
+    let digits = label_new()
+    let skip_trail = label_new()
+    let trail_adv = label_new()
+    let done = label_new()
+    let ret = label_new()
+    emit_mov_rr(rsi, rdi)
+    emit_xor_rr(r10, r10)
+    emit_xor_rr(r11, r11)
+    label_define(skip_lead)
+    emit_movzx_byte_mem(rcx, rsi, 0)
+    emit_cmp_imm8(rcx, 32)
+    emit_jcc(4, lead_adv)
+    emit_cmp_imm8(rcx, 9)
+    emit_jcc(4, lead_adv)
+    emit_cmp_imm8(rcx, 10)
+    emit_jcc(4, lead_adv)
+    emit_cmp_imm8(rcx, 13)
+    emit_jcc(5, sign)
+    label_define(lead_adv)
+    emit_inc_rr(rsi)
+    emit_jmp(skip_lead)
+    label_define(sign)
+    emit_cmp_imm8(rcx, 43)
+    emit_jcc(4, plus)
+    emit_cmp_imm8(rcx, 45)
+    emit_jcc(5, have_lim)
+    emit_mov_imm32(r11, 1)
+    label_define(plus)
+    emit_inc_rr(rsi)
+    label_define(have_lim)
+    // at least one digit, or the empty string and a bare
+    // sign would slip through the trailing check as zero
+    emit_movzx_byte_mem(rcx, rsi, 0)
+    emit_mov_rr(rax, rcx)
+    emit_add_imm8(rax, -48)
+    emit_cmp_imm8(rax, 9)
+    emit_jcc(7, trap_invalid)
+    emit_mov_imm64(r8, 0xFFFFFFFF, 0x7FFFFFFF)
+    emit_test_rr(r11, r11)
+    emit_jcc(4, digits)
+    emit_mov_imm64(r8, 0, 0x80000000)
+    label_define(digits)
+    emit_movzx_byte_mem(rcx, rsi, 0)
+    emit_mov_rr(rax, rcx)
+    emit_add_imm8(rax, -48)
+    emit_cmp_imm8(rax, 9)
+    emit_jcc(7, skip_trail)
+    emit_mov_rr(r9, rax)
+    emit_mov_rr(rax, r8)
+    emit_sub_rr(rax, r9)
+    emit_xor_rr(rdx, rdx)
+    emit_mov_imm32(rcx, 10)
+    emit_div_rr(rcx)
+    emit_cmp_rr(r10, rax)
+    emit_jcc(7, trap_range)
+    emit_imul_imm8(r10, r10, 10)
+    emit_add_rr(r10, r9)
+    emit_inc_rr(rsi)
+    emit_jmp(digits)
+    label_define(skip_trail)
+    emit_movzx_byte_mem(rcx, rsi, 0)
+    emit_cmp_imm8(rcx, 32)
+    emit_jcc(4, trail_adv)
+    emit_cmp_imm8(rcx, 9)
+    emit_jcc(4, trail_adv)
+    emit_cmp_imm8(rcx, 10)
+    emit_jcc(4, trail_adv)
+    emit_cmp_imm8(rcx, 13)
+    emit_jcc(5, done)
+    label_define(trail_adv)
+    emit_inc_rr(rsi)
+    emit_jmp(skip_trail)
+    label_define(done)
+    emit_test_rr(rcx, rcx)
+    emit_jcc(5, trap_invalid)
+    emit_mov_rr(rax, r10)
+    emit_test_rr(r11, r11)
+    emit_jcc(4, ret)
+    emit_neg_rr(rax)
+    label_define(ret)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -1376,6 +1474,15 @@ fn build_code() {
     let trap_chr_range = label_new()
     let msg_chr_range = label_new()
     let str_fn = label_new()
+    let parse_int_fn = label_new()
+    let trap_parse_invalid = label_new()
+    let msg_parse_invalid = label_new()
+    let trap_parse_range = label_new()
+    let msg_parse_range = label_new()
+    let num_a = label_new()
+    let num_b = label_new()
+    let num_c = label_new()
+    let num_d = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
     emit_lea_rip(rsi, msg)
@@ -1984,6 +2091,32 @@ fn build_code() {
     emit_call(strlen_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_fn)
+    // parse_int: plain, whitespace-and-sign, plus sign and
+    // INT64_MIN itself, then a str round trip; the trap
+    // variants spoil the first number and push the last
+    // one past the limit
+    emit_lea_rip(rdi, num_a)
+    emit_call(parse_int_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, num_b)
+    emit_call(parse_int_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, num_c)
+    emit_call(parse_int_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, num_d)
+    emit_call(parse_int_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_mov_imm(rdi, -99)
+    emit_call(str_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(parse_int_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -2134,6 +2267,12 @@ fn build_code() {
     emit_trap_stub(msg_chr_range, 17, write_fn)
     label_define(str_fn)
     emit_str(alloc_fn, memcpy_fn)
+    label_define(parse_int_fn)
+    emit_parse_int(trap_parse_invalid, trap_parse_range)
+    label_define(trap_parse_invalid)
+    emit_trap_stub(msg_parse_invalid, 27, write_fn)
+    label_define(trap_parse_range)
+    emit_trap_stub(msg_parse_range, 32, write_fn)
     label_define(msg)
     // "hello\n"
     emit_u8(104)
@@ -2173,6 +2312,22 @@ fn build_code() {
     emit_u8(0)
     label_define(str_d)
     emit_bytes("ach")
+    emit_u8(0)
+    label_define(msg_parse_invalid)
+    emit_bytes("parse_int: invalid integer\n")
+    label_define(msg_parse_range)
+    emit_bytes("parse_int: integer out of range\n")
+    label_define(num_a)
+    emit_bytes("123456")
+    emit_u8(0)
+    label_define(num_b)
+    emit_bytes(" -7 ")
+    emit_u8(0)
+    label_define(num_c)
+    emit_bytes("+8")
+    emit_u8(0)
+    label_define(num_d)
+    emit_bytes("-9223372036854775808")
     emit_u8(0)
     // Writable data starts on the next page boundary after the
     // code: pad with zeros (unmapped file bytes between the
