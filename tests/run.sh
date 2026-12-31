@@ -229,4 +229,15 @@ printf 'struct P { x: int } enum E { A, B } fn main() { let E = P(7) print(E.x) 
 ./seed/ache emit-c /tmp/ache-enumshadow.ache > /tmp/ache-enumshadow.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-enumshadow /tmp/ache-enumshadow.c
 [ "$(/tmp/ache-enumshadow)" = "7" ] || { echo "FAIL enum name shadowed by local"; exit 1; }
+# a variable may share its type's name; generated C must still compile
+printf 'enum E { A, B } fn f(E: E) -> int { return match E { E.A => 1, E.B => 2 } } fn main() { let E = E.B print(f(E)) print(match E { E.A => 10, E.B => 20 }) }\n' > /tmp/ache-typename.ache
+./seed/ache emit-c /tmp/ache-typename.ache > /tmp/ache-typename.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-typename /tmp/ache-typename.c
+[ "$(/tmp/ache-typename)" = "2
+20" ] || { echo "FAIL variable named as its type"; exit 1; }
+printf 'enum E { A, B } fn main() { for E in 0..match E.B { E.A => 1, E.B => 2 } { print(E) } }\n' > /tmp/ache-forshadow.ache
+./seed/ache emit-c /tmp/ache-forshadow.ache > /tmp/ache-forshadow.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-forshadow /tmp/ache-forshadow.c
+[ "$(/tmp/ache-forshadow)" = "0
+1" ] || { echo "FAIL loop variable shadows enum in bound"; exit 1; }
 echo "ALL TESTS PASS"

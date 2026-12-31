@@ -567,7 +567,6 @@ static int infer(int idx) {
 static const char *expr_type_name(int idx, size_t *out_n);
 static void check_same_type_name(int expr, const char *want, size_t want_n, const char *what);
 static int gen_name_seq;
-static int gen_skip_sym = -1;
 static int gen_in_main;
 static int shadow_id(const char *name, size_t n) {
     for (int i = 0; i < nsyms; i++)
@@ -576,7 +575,9 @@ static int shadow_id(const char *name, size_t n) {
     return 0;
 }
 static void print_sym_name(const char *name, size_t n, int id) {
-    printf("ache_u_%.*s", (int)n, name);
+    /* Variables get their own prefix: a local may share a type's name
+       (let E = E.A), and in C a variable hides the typedef. */
+    printf("ache_v_%.*s", (int)n, name);
     if (id) printf("_%d", id);
 }
 static void gen_expr(int idx) {
@@ -596,7 +597,7 @@ static void gen_expr(int idx) {
         case N_IDENT: {
             int id = 0;
             for (int i = nsyms - 1; i >= 0; i--)
-                if (i != gen_skip_sym && syms[i].n == nd->n &&
+                if (syms[i].n == nd->n &&
                     !strncmp(syms[i].name, nd->s, nd->n)) { id = syms[i].id; break; }
             print_sym_name(nd->s, nd->n, id);
             break;
@@ -873,19 +874,19 @@ static void gen_stmt(int idx) {
             if (ty == TY_UNKNOWN) ty = TY_INT;
             size_t tnn = 0; const char *tn = expr_type_name(nd->child, &tnn);
             int id = shadow_id(nd->s, nd->n);
-            sym_add(&syms, &nsyms, &syms_cap, nd->s, nd->n, ty);
-            syms[nsyms-1].id = id;
-            syms[nsyms-1].tname = tn; syms[nsyms-1].tn = tnn;
             if (ty == TY_STRUCT || ty == TY_ENUM) {
                 if (!tn) cg_die("struct value without known type", idx);
                 printf("ache_u_%.*s ", (int)tnn, tn);
             } else printf("%s ", c_type(ty));
             print_sym_name(nd->s, nd->n, id);
             printf(" = ");
-            int saved_skip = gen_skip_sym;
-            gen_skip_sym = nsyms - 1;
+            /* The new name is not in scope in its own initializer:
+               let E = E.B reads the enum, not the variable. Register
+               it only after generating the initializer. */
             gen_expr(nd->child);
-            gen_skip_sym = saved_skip;
+            sym_add(&syms, &nsyms, &syms_cap, nd->s, nd->n, ty);
+            syms[nsyms-1].id = id;
+            syms[nsyms-1].tname = tn; syms[nsyms-1].tn = tnn;
             printf("; (void)"); print_sym_name(nd->s, nd->n, id); printf(";\n");
             break;
         }
@@ -924,11 +925,10 @@ static void gen_stmt(int idx) {
                 int saved = nsyms;
                 int elem = infer(range) == TY_ARR_STR ? TY_STR : TY_INT;
                 int id = shadow_id(nd->s, nd->n);
+                printf("{ AcheArray* _a = ");
+                gen_expr(range);
                 sym_add(&syms, &nsyms, &syms_cap, nd->s, nd->n, elem);
                 syms[nsyms-1].id = id;
-                printf("{ AcheArray* _a = ");
-                int saved_skip = gen_skip_sym; gen_skip_sym = nsyms - 1;
-                gen_expr(range); gen_skip_sym = saved_skip;
                 printf(";\n");
                 if (elem == TY_STR)
                     printf("for (int64_t _i = 0; _i < _a->len; _i++) { const char* ");
@@ -953,16 +953,14 @@ static void gen_stmt(int idx) {
                 cg_die("for over non-range", idx);
             int saved = nsyms;
             int id = shadow_id(nd->s, nd->n);
-            sym_add(&syms, &nsyms, &syms_cap, nd->s, nd->n, TY_INT);
-            syms[nsyms-1].id = id;
-            int saved_skip = gen_skip_sym; gen_skip_sym = nsyms - 1;
             printf("{ int64_t _end = ");
             gen_expr(nodes[nodes[range].child].next);
             printf(";\nfor (int64_t ");
             print_sym_name(nd->s, nd->n, id);
             printf(" = ");
             gen_expr(nodes[range].child);
-            gen_skip_sym = saved_skip;
+            sym_add(&syms, &nsyms, &syms_cap, nd->s, nd->n, TY_INT);
+            syms[nsyms-1].id = id;
             printf("; "); print_sym_name(nd->s, nd->n, id);
             printf(" < _end; "); print_sym_name(nd->s, nd->n, id);
             printf("++) ");
@@ -2138,10 +2136,10 @@ static void gen_program(int prog) {
                 tn = global_syms[i].tname; tnn = global_syms[i].tn;
             }
         if ((ty == TY_STRUCT || ty == TY_ENUM) && tn)
-            printf("ache_u_%.*s ache_u_%.*s;\n", (int)tnn, tn,
+            printf("ache_u_%.*s ache_v_%.*s;\n", (int)tnn, tn,
                    (int)nodes[c].n, nodes[c].s);
         else
-            printf("%s ache_u_%.*s;\n", c_type(ty),
+            printf("%s ache_v_%.*s;\n", c_type(ty),
                    (int)nodes[c].n, nodes[c].s);
     }
     /* prototypes */
@@ -2217,7 +2215,7 @@ static void gen_program(int prog) {
             printf("{ ache_argc = argc; ache_argv = argv;\n");
             for (int g = nodes[prog].child; g >= 0; g = nodes[g].next) {
                 if (nodes[g].kind != N_LET) continue;
-                printf("ache_u_%.*s = ", (int)nodes[g].n, nodes[g].s);
+                printf("ache_v_%.*s = ", (int)nodes[g].n, nodes[g].s);
                 gen_expr(nodes[g].child);
                 printf(";\n");
             }
