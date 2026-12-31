@@ -4471,6 +4471,9 @@ static int read_ast_depth(Reader *r, int depth) {
     if (depth == 0 && kind != N_PROGRAM) {
         fprintf(stderr, "corrupt .acheb: root node is not a program\n"); exit(1);
     }
+    if (depth > 0 && kind == N_PROGRAM) {
+        fprintf(stderr, "corrupt .acheb: nested program node\n"); exit(1);
+    }
     uint64_t flag = rvarint(r);
     if (flag > 1 || (flag && kind != N_LET)) {
         fprintf(stderr, "corrupt .acheb: bad node flag %llu\n",
