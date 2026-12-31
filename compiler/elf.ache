@@ -22,8 +22,8 @@
 // parse_int, starts_with, ends_with and the character
 // class predicates, upper, lower, trim, index_of,
 // contains, last_index_of, count, repeat, trim_chars,
-// pad_left, pad_right, replace, the path helpers and the
-// stat probes),
+// pad_left, pad_right, replace, the path helpers, the
+// stat probes and the filesystem mutations),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -2955,6 +2955,78 @@ fn emit_stat_probe(kind: int) {
     emit_ret()
 }
 
+// mkdir(p) / remove_file(p) / rename_file(from, to) /
+// make_executable(p): the seed runtime's filesystem
+// mutations, one emitter shared at emit time by kind
+// (0 mkdir, 1 remove, 2 rename, 3 make executable).
+// mkdir creates one level with mode 0777 (umask applies);
+// remove_file unlinks a file or symlink and refuses
+// directories (unlink itself does); rename_file first
+// lstats the source and refuses a directory, so a symlink
+// moves itself and a broken symlink moves too, while an
+// existing destination file is replaced; make_executable
+// stats, then chmods the permission bits plus 0111.
+// Every failure is false, never a trap. The stat buffer
+// is the probes' stack layout; rename keeps the target in
+// r8 across the lstat, which the syscall leaves alone.
+fn emit_fs_op(kind: int) {
+    let fail = label_new()
+    if kind == 0 {
+        emit_mov_imm32(rsi, 511)
+        emit_mov_imm32(rax, 83)
+        emit_syscall()
+    } else {
+        if kind == 1 {
+            emit_mov_imm32(rax, 87)
+            emit_syscall()
+        } else {
+            emit_sub_rsp(144)
+            if kind == 2 {
+                emit_mov_rr(r8, rsi)
+                emit_lea_mem(rsi, rsp, 0)
+                emit_mov_imm32(rax, 6)
+                emit_syscall()
+                emit_test_rr(rax, rax)
+                emit_jcc(5, fail)
+                emit_mov_load_mem(rax, rsp, 24)
+                emit_alu_imm32(4, rax, 0xF000)
+                emit_alu_imm32(7, rax, 0x4000)
+                emit_jcc(4, fail)
+                emit_mov_rr(rsi, r8)
+                emit_mov_imm32(rax, 82)
+                emit_syscall()
+            } else {
+                emit_lea_mem(rsi, rsp, 0)
+                emit_mov_imm32(rax, 4)
+                emit_syscall()
+                emit_test_rr(rax, rax)
+                emit_jcc(5, fail)
+                emit_mov_load_mem(rcx, rsp, 24)
+                emit_alu_imm32(4, rcx, 0xFFF)
+                emit_alu_imm32(1, rcx, 73)
+                emit_mov_rr(rsi, rcx)
+                emit_mov_imm32(rax, 90)
+                emit_syscall()
+            }
+            emit_test_rr(rax, rax)
+            emit_mov_imm32(rax, 0)
+            emit_setcc(4, rax)
+            emit_add_rsp(144)
+            emit_ret()
+            label_define(fail)
+            emit_mov_imm32(rax, 0)
+            emit_add_rsp(144)
+            emit_ret()
+        }
+    }
+    if kind == 0 || kind == 1 {
+        emit_test_rr(rax, rax)
+        emit_mov_imm32(rax, 0)
+        emit_setcc(4, rax)
+        emit_ret()
+    }
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -3064,6 +3136,14 @@ fn build_code() {
     let str_passwd = label_new()
     let str_devnull = label_new()
     let str_missing = label_new()
+    let mkdir_fn = label_new()
+    let remove_file_fn = label_new()
+    let rename_file_fn = label_new()
+    let make_executable_fn = label_new()
+    let str_demo_dir = label_new()
+    let str_demo_file = label_new()
+    let str_demo_moved = label_new()
+    let str_missing_child = label_new()
     let str_y = label_new()
     let str_z = label_new()
     let str_q = label_new()
@@ -4519,6 +4599,84 @@ fn build_code() {
     emit_mov_imm32(rdi, 0)
     emit_setcc(15, rdi)
     emit_call(print_fn)
+    // filesystem mutations: mkdir once, then again; the
+    // directory refuses remove and rename but takes
+    // make_executable; a missing parent and a missing
+    // rename source are false; a created file renames,
+    // exists at the target, and removes, each once. The
+    // demo directory is left behind (remove_file refuses
+    // directories by design), so the test harness removes
+    // it before each run to keep the first mkdir true.
+    emit_lea_rip(rdi, str_demo_dir)
+    emit_call(mkdir_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_demo_dir)
+    emit_call(mkdir_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_demo_dir)
+    emit_call(is_dir_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_demo_dir)
+    emit_call(remove_file_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_demo_dir)
+    emit_lea_rip(rsi, str_demo_moved)
+    emit_call(rename_file_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_demo_dir)
+    emit_call(make_executable_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_missing)
+    emit_call(make_executable_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_missing_child)
+    emit_call(mkdir_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    // create the rename source with a raw open/close; the
+    // write side of the runtime is not built yet
+    emit_lea_rip(rdi, str_demo_file)
+    emit_mov_imm32(rsi, 577)
+    emit_mov_imm32(rdx, 420)
+    emit_mov_imm32(rax, 2)
+    emit_syscall()
+    emit_mov_rr(rdi, rax)
+    emit_mov_imm32(rax, 3)
+    emit_syscall()
+    emit_lea_rip(rdi, str_demo_file)
+    emit_lea_rip(rsi, str_demo_moved)
+    emit_call(rename_file_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_demo_file)
+    emit_lea_rip(rsi, str_demo_moved)
+    emit_call(rename_file_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_demo_moved)
+    emit_call(file_exists_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_demo_moved)
+    emit_call(remove_file_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_demo_moved)
+    emit_call(remove_file_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
+    emit_lea_rip(rdi, str_missing)
+    emit_lea_rip(rsi, str_demo_moved)
+    emit_call(rename_file_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -4739,6 +4897,14 @@ fn build_code() {
     emit_stat_probe(2)
     label_define(file_size_fn)
     emit_stat_probe(3)
+    label_define(mkdir_fn)
+    emit_fs_op(0)
+    label_define(remove_file_fn)
+    emit_fs_op(1)
+    label_define(rename_file_fn)
+    emit_fs_op(2)
+    label_define(make_executable_fn)
+    emit_fs_op(3)
     label_define(msg)
     // "hello\n"
     emit_u8(104)
@@ -4883,6 +5049,18 @@ fn build_code() {
     emit_u8(0)
     label_define(str_missing)
     emit_bytes("/ache-no-such-path")
+    emit_u8(0)
+    label_define(str_demo_dir)
+    emit_bytes("/tmp/ache-native-demo-dir")
+    emit_u8(0)
+    label_define(str_demo_file)
+    emit_bytes("/tmp/ache-native-demo-file")
+    emit_u8(0)
+    label_define(str_demo_moved)
+    emit_bytes("/tmp/ache-native-demo-moved")
+    emit_u8(0)
+    label_define(str_missing_child)
+    emit_bytes("/ache-no-such-path/x")
     emit_u8(0)
     label_define(msg_repeat_large)
     emit_bytes("repeat: result too large\n")

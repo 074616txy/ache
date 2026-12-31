@@ -2184,8 +2184,13 @@ check_diff /tmp/ache-longarm.ache
 # trailing-dot/root/empty, stat probes: root exists and
 # is a dir with size -1, a regular file is no dir and has
 # positive size, a device is neither dir nor file, a
-# missing path and the empty string are false and -1);
-# output is deterministic.
+# missing path and the empty string are false and -1,
+# filesystem mutations: mkdir once then again, the
+# directory refusing remove/rename but taking
+# make_executable, missing parent/source false, and a
+# created file renaming and removing once each);
+# output is deterministic once the demo directory the
+# program leaves behind is removed before the run.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf /tmp/ache-elf.c
@@ -2202,6 +2207,8 @@ if /tmp/ache-elf-dup /tmp/ache-dup-out 2>/dev/null; then echo "FAIL duplicate la
 [ ! -e /tmp/ache-dup-out ] || { echo "FAIL duplicate label wrote output"; exit 1; }
 [ "$(wc -c < /tmp/ache-hello)" -eq 16392 ] || { echo "FAIL elf size"; exit 1; }
 if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
+    rmdir /tmp/ache-native-demo-dir 2>/dev/null || true
+    rm -f /tmp/ache-native-demo-file /tmp/ache-native-demo-moved
     rc=0; out=$(/tmp/ache-hello) || rc=$?
     [ "$out" = "hello
 55
@@ -2458,7 +2465,21 @@ b
 -1
 -1
 -1
-1" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+1
+1
+0
+1
+0
+0
+1
+0
+0
+1
+0
+1
+1
+0
+0" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     # trap runtime: sed variants that divide by zero, overflow
     # INT64_MIN / -1, shift by 64, allocate a negative size and
     # read one byte past a string, slice past its end,
