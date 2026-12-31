@@ -244,12 +244,21 @@ printf 'enum E { A, B } fn main() { for E in 0..match E.B { E.A => 1, E.B => 2 }
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-forshadow /tmp/ache-forshadow.c
 [ "$(/tmp/ache-forshadow)" = "0
 1" ] || { echo "FAIL loop variable shadows enum in bound"; exit 1; }
-# emitter written in Ache: runtime prelude must match the seed byte for byte
+# emitter written in Ache: output must match the seed emit-c byte for
+# byte (stdout, stderr and exit code) on every fixture below
 ./seed/ache emit-c compiler/emit.ache > /tmp/ache-emit.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-emit /tmp/ache-emit.c
-/tmp/ache-emit examples/fib.ache > /tmp/ache-prelude.out
-./seed/ache emit-c examples/fib.ache > /tmp/ache-fib-full.c
-head -n "$(wc -l < /tmp/ache-prelude.out)" /tmp/ache-fib-full.c | diff - /tmp/ache-prelude.out
+emit_diff() {
+    se=0; ./seed/ache emit-c "$1" > /tmp/ache-seed.c 2> /tmp/ache-seed.err || se=$?
+    ee=0; /tmp/ache-emit "$1" > /tmp/ache-self.c 2> /tmp/ache-self.err || ee=$?
+    if [ $se -ne $ee ]; then echo "FAIL emit exit differs: $1"; exit 1; fi
+    diff /tmp/ache-seed.c /tmp/ache-self.c
+    diff /tmp/ache-seed.err /tmp/ache-self.err
+}
+printf 'fn add(a: int, b: int) -> int { return a + b }\nfn greet(name: string) -> string { return "hi " + name }\nfn ratio(x: float) -> float { return x / 2.0 }\nfn neg(b: bool) -> bool { return !b }\nfn main() { print(add(1_000, 010)) print(greet("ache")) print(ratio(3.0)) print(neg(true)) print("a" == "a") print("a" != "b") print(7 %% 3) print(1 << 4) print(256 >> 2) print(-5) print(len("hello")) eprint(true) eprint(1.5) print(str(42) + chr(33)) }\n' > /tmp/ache-emit1.ache
+emit_diff /tmp/ache-emit1.ache
+printf 'fn f() { return print(1) } fn main() { f() return print(2) }\n' > /tmp/ache-emit2.ache
+emit_diff /tmp/ache-emit2.ache
 # a long call chain from a global initializer is not deep nesting
 { i=0; while [ $i -lt 199 ]; do echo "fn f$i() -> int { return f$((i+1))() }"; i=$((i+1)); done
   echo 'fn f199() -> int { return 42 }'; echo 'let a = f0()'; echo 'fn main() { print(a) }'; } > /tmp/ache-chain.ache

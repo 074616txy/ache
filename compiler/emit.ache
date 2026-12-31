@@ -2304,8 +2304,647 @@ fn flush_out() {
 }
 
 fn cg_die(msg: string, idx: int) {
-    eprint("codegen error: " + msg + " '" + nkind[idx] + "'")
+    eprint("codegen error: unsupported " + msg + " (" + nkind[idx] +
+           " " + ntext[idx] + ")")
     exit(1)
+}
+
+
+fn c_type(ty: int) -> string {
+    if ty == 1 {
+        return "double"
+    }
+    if ty == 2 {
+        return "bool"
+    }
+    if ty == 3 {
+        return "const char*"
+    }
+    if ty == 4 {
+        return "void"
+    }
+    if ty == 6 || ty == 9 {
+        return "AcheArray*"
+    }
+    if ty == 8 {
+        return "AcheMap*"
+    }
+    return "int64_t"
+}
+
+// A declaration that shadows an earlier name gets a unique C suffix;
+// the sequence never resets, matching the seed.
+fn shadow_id(name: string) -> int {
+    let mut i = 1
+    while i <= nsyms {
+        if sym_name[i] == name {
+            gen_name_seq += 1
+            return gen_name_seq
+        }
+        i += 1
+    }
+    return 0
+}
+
+// Variables get their own prefix: a local may share a type's name
+// (let E = E.A), and in C a variable hides the typedef.
+fn w_sym_name(name: string, id: int) {
+    w("ache_v_" + name)
+    if id != 0 {
+        w("_" + str(id))
+    }
+}
+
+fn seed_globals_gen() {
+    nsyms = 0
+    let mut i = 1
+    while i < len(g_name) {
+        sym_add(g_name[i], g_ty[i], g_tname[i], g_mut[i])
+        i += 1
+    }
+}
+
+fn fn_ret_ty(name: string) -> int {
+    let mut i = 1
+    while i < len(fn_name) {
+        if fn_name[i] == name {
+            return fn_ret[i]
+        }
+        i += 1
+    }
+    return 5
+}
+
+fn fn_ret_tname(name: string) -> string {
+    let mut i = 1
+    while i < len(fn_name) {
+        if fn_name[i] == name {
+            return fn_ret_name[i]
+        }
+        i += 1
+    }
+    return ""
+}
+
+fn gen_args(first: int) {
+    let mut a = first
+    let mut first_arg = true
+    while a >= 0 {
+        if !first_arg {
+            w(", ")
+        }
+        gen_expr(a)
+        first_arg = false
+        a = nnext[a]
+    }
+}
+
+fn gen_expr(idx: int) {
+    let kind = nkind[idx]
+    let text = ntext[idx]
+    if kind == "int" || kind == "float" {
+        let mut i = 0
+        if kind == "int" {
+            while i + 1 < len(text) && byte_at(text, i) == 48 {
+                i += 1
+            }
+        }
+        let mut out = ""
+        while i < len(text) {
+            if byte_at(text, i) != 95 {
+                out += chr(byte_at(text, i))
+            }
+            i += 1
+        }
+        w(out)
+        if kind == "int" {
+            w("LL")
+        }
+        return
+    }
+    if kind == "string" || kind == "bool" {
+        w(text)
+        return
+    }
+    if kind == "ident" {
+        let mut id = 0
+        let mut i = nsyms
+        while i >= 1 {
+            if sym_name[i] == text {
+                id = sym_id[i]
+                i = 0
+            } else {
+                i -= 1
+            }
+        }
+        w_sym_name(text, id)
+        return
+    }
+    if kind == "nil" {
+        w("0")
+        return
+    }
+    if kind == "un" {
+        if text == "-" && infer(nchild[idx]) == 0 {
+            w("((int64_t)(0 - (uint64_t)(")
+            gen_expr(nchild[idx])
+            w(")))")
+        } else {
+            w("(" + text)
+            gen_expr(nchild[idx])
+            w(")")
+        }
+        return
+    }
+    if kind == "bin" {
+        gen_bin(idx)
+        return
+    }
+    if kind == "call" {
+        gen_call(idx)
+        return
+    }
+    if kind == "array" {
+        let mut n = 0
+        let mut c = nchild[idx]
+        while c >= 0 {
+            n += 1
+            c = nnext[c]
+        }
+        w("ache_arr_of(" + str(n))
+        c = nchild[idx]
+        while c >= 0 {
+            w(", (int64_t)(uintptr_t)(")
+            gen_expr(c)
+            w(")")
+            c = nnext[c]
+        }
+        w(")")
+        return
+    }
+    if kind == "field" {
+        let base = nchild[idx]
+        if nkind[base] == "ident" && is_enum(ntext[base]) &&
+           lookup_mutable(ntext[base]) < 0 {
+            w("((ache_u_" + ntext[base] + "){" +
+              str(variant_tag(ntext[base], text)) + ", {.i = 0}})")
+        } else {
+            gen_expr(base)
+            w(".ache_u_" + text)
+        }
+        return
+    }
+    if kind == "index" {
+        let a = nchild[idx]
+        let b = nnext[a]
+        let is_str_arr = infer(a) == 9
+        if is_str_arr {
+            w("((const char*)(uintptr_t)")
+        }
+        w("ache_arr_get(")
+        gen_expr(a)
+        w(", ")
+        gen_expr(b)
+        w(")")
+        if is_str_arr {
+            w(")")
+        }
+        return
+    }
+    cg_die("expression", idx)
+}
+
+fn gen_bin(idx: int) {
+    let op = ntext[idx]
+    let a = nchild[idx]
+    let b = nnext[a]
+    if op == ".." {
+        cg_die("range outside for", idx)
+    }
+    if op == "+" && infer(idx) == 3 {
+        w("ache_strcat(")
+        gen_expr(a)
+        w(", ")
+        gen_expr(b)
+        w(")")
+        return
+    }
+    if op == "==" && infer(a) == 3 {
+        w("(strcmp(")
+        gen_expr(a)
+        w(", ")
+        gen_expr(b)
+        w(") == 0)")
+        return
+    }
+    if op == "!=" && infer(a) == 3 {
+        w("(strcmp(")
+        gen_expr(a)
+        w(", ")
+        gen_expr(b)
+        w(") != 0)")
+        return
+    }
+    if op == "+=" && infer(a) == 3 && nkind[a] != "index" {
+        w("(")
+        gen_expr(a)
+        w(" = ache_strcat(")
+        gen_expr(a)
+        w(", ")
+        gen_expr(b)
+        w("))")
+        return
+    }
+    if op == "=" && nkind[a] == "index" {
+        let arr = nchild[a]
+        w("ache_arr_set(")
+        gen_expr(arr)
+        w(", ")
+        gen_expr(nnext[arr])
+        w(", (int64_t)(uintptr_t)(")
+        gen_expr(b)
+        w("))")
+        return
+    }
+    if (op == "+=" || op == "-=" || op == "*=" || op == "/=") &&
+       nkind[a] == "index" {
+        // xs[i] op= v  ->  ache_arr_set(xs, i, ache_arr_get(xs, i) op v)
+        let arr = nchild[a]
+        w("ache_arr_set(")
+        gen_expr(arr)
+        w(", ")
+        gen_expr(nnext[arr])
+        w(", ")
+        if infer(a) == 3 {
+            w("(int64_t)(uintptr_t)ache_strcat(")
+            gen_expr(a)
+            w(", ")
+            gen_expr(b)
+            w(")")
+        } else if infer(a) == 0 && op != "/=" {
+            w("(int64_t)((uint64_t)(")
+            gen_expr(a)
+            w(") " + slice(op, 0, 1) + " (uint64_t)(")
+            gen_expr(b)
+            w("))")
+        } else if infer(a) == 0 && op == "/=" {
+            w("ache_div(")
+            gen_expr(a)
+            w(", ")
+            gen_expr(b)
+            w(")")
+        } else {
+            w("(")
+            gen_expr(a)
+            w(" " + slice(op, 0, 1) + " ")
+            gen_expr(b)
+            w(")")
+        }
+        w(")")
+        return
+    }
+    if (op == "+=" || op == "-=" || op == "*=") && infer(a) == 0 {
+        w("(")
+        gen_expr(a)
+        w(" = (int64_t)((uint64_t)(")
+        gen_expr(a)
+        w(") " + slice(op, 0, 1) + " (uint64_t)(")
+        gen_expr(b)
+        w(")))")
+        return
+    }
+    if op == "/=" && infer(a) == 0 {
+        w("(")
+        gen_expr(a)
+        w(" = ache_div(")
+        gen_expr(a)
+        w(", ")
+        gen_expr(b)
+        w("))")
+        return
+    }
+    if infer(a) == 0 && infer(b) == 0 &&
+       (op == "+" || op == "-" || op == "*") {
+        w("((int64_t)((uint64_t)(")
+        gen_expr(a)
+        w(") " + op + " (uint64_t)(")
+        gen_expr(b)
+        w(")))")
+        return
+    }
+    if infer(a) == 0 && infer(b) == 0 && (op == "/" || op == "%") {
+        if op == "/" {
+            w("ache_div(")
+        } else {
+            w("ache_mod(")
+        }
+        gen_expr(a)
+        w(", ")
+        gen_expr(b)
+        w(")")
+        return
+    }
+    if op == "<<" || op == ">>" {
+        if op == "<<" {
+            w("ache_shl(")
+        } else {
+            w("ache_shr(")
+        }
+        gen_expr(a)
+        w(", ")
+        gen_expr(b)
+        w(")")
+        return
+    }
+    w("(")
+    gen_expr(a)
+    w(" " + op + " ")
+    gen_expr(b)
+    w(")")
+}
+
+fn is_passthrough_builtin(name: string) -> bool {
+    return name == "read_file" || name == "write_file" || name == "arg" ||
+           name == "arg_count" || name == "byte_at" || name == "slice" ||
+           name == "exit" || name == "map_new" || name == "map_get" ||
+           name == "map_has" || name == "map_set" || name == "map_len" ||
+           name == "join" || name == "split" || name == "chr" ||
+           name == "str" || name == "parse_int" ||
+           name == "starts_with" || name == "contains"
+}
+
+fn gen_call(idx: int) {
+    let f = nchild[idx]
+    if nkind[f] == "ident" && ntext[f] == "print" {
+        let arg = nnext[f]
+        if arg < 0 || nnext[arg] >= 0 {
+            cg_die("print takes exactly one argument", idx)
+        }
+        let ty = infer(arg)
+        let mut fmt = "%lld"
+        if ty == 3 {
+            fmt = "%s"
+        } else if ty == 1 {
+            fmt = "%g"
+        } else if ty == 2 {
+            fmt = "%d"
+        }
+        w("printf(\"" + fmt + "\\n\", ")
+        if ty == 0 || ty == 5 {
+            w("(long long)(")
+        }
+        gen_expr(arg)
+        if ty == 0 || ty == 5 {
+            w(")")
+        }
+        w(")")
+        return
+    }
+    if nkind[f] == "ident" && ntext[f] == "len" {
+        let arg = nnext[f]
+        if infer(arg) == 3 {
+            w("((int64_t)strlen(")
+            gen_expr(arg)
+            w("))")
+        } else {
+            w("ache_arr_len(")
+            gen_expr(arg)
+            w(")")
+        }
+        return
+    }
+    if nkind[f] == "ident" && ntext[f] == "push" {
+        let a = nnext[f]
+        w("ache_arr_push(")
+        gen_expr(a)
+        w(", (int64_t)(uintptr_t)(")
+        gen_expr(nnext[a])
+        w("))")
+        return
+    }
+    if nkind[f] == "ident" && is_passthrough_builtin(ntext[f]) {
+        w("ache_" + ntext[f] + "(")
+        gen_args(nnext[f])
+        w(")")
+        return
+    }
+    if nkind[f] == "ident" && ntext[f] == "eprint" {
+        let arg = nnext[f]
+        let ty = infer(arg)
+        let mut fmt = "%lld"
+        if ty == 3 {
+            fmt = "%s"
+        } else if ty == 1 {
+            fmt = "%g"
+        }
+        w("fprintf(stderr, \"" + fmt + "\\n\", ")
+        if ty != 3 && ty != 1 {
+            w("(long long)(")
+        }
+        gen_expr(arg)
+        if ty != 3 && ty != 1 {
+            w(")")
+        }
+        w(")")
+        return
+    }
+    if nkind[f] == "field" {
+        let owner = ntext[nchild[f]]
+        let pt = variant_payload(owner, ntext[f])
+        let mut field = "i"
+        if pt == 1 {
+            field = "f"
+        } else if pt == 3 {
+            field = "s"
+        }
+        w("((ache_u_" + owner + "){" +
+          str(variant_tag(owner, ntext[f])) + ", {." + field + " = ")
+        gen_expr(nnext[f])
+        w("}})")
+        return
+    }
+    if nkind[f] == "ident" && is_struct(ntext[f]) {
+        w("((ache_u_" + ntext[f] + "){")
+        gen_args(nnext[f])
+        w("})")
+        return
+    }
+    if nkind[f] == "ident" {
+        w("ache_u_" + ntext[f] + "(")
+        gen_args(nnext[f])
+        w(")")
+        return
+    }
+    cg_die("call target", idx)
+}
+
+fn gen_stmt(idx: int) {
+    let kind = nkind[idx]
+    if kind == "expr" {
+        gen_expr(nchild[idx])
+        w(";\n")
+        return
+    }
+    if kind == "break" {
+        w("break;\n")
+        return
+    }
+    if kind == "continue" {
+        w("continue;\n")
+        return
+    }
+    if kind == "return" {
+        // A void return value (return print(1)) is a statement, not a
+        // C return value: printf returns int in C. Bare return in
+        // main must still return an int exit code.
+        if nchild[idx] >= 0 && infer(nchild[idx]) == 4 {
+            gen_expr(nchild[idx])
+            if gen_in_main != 0 {
+                w("; return 0;\n")
+            } else {
+                w("; return;\n")
+            }
+        } else if nchild[idx] < 0 {
+            if gen_in_main != 0 {
+                w("return 0;\n")
+            } else {
+                w("return;\n")
+            }
+        } else {
+            w("return ")
+            gen_expr(nchild[idx])
+            w(";\n")
+        }
+        return
+    }
+    cg_die("statement", idx)
+}
+
+fn gen_block(idx: int) {
+    let saved = nsyms
+    w("{\n")
+    let mut c = nchild[idx]
+    while c >= 0 {
+        gen_stmt(c)
+        c = nnext[c]
+    }
+    w("}\n")
+    nsyms = saved
+}
+
+fn w_fn_header(c: int) {
+    let name = ntext[c]
+    if name == "main" {
+        w("int main(int argc, char** argv")
+        return
+    }
+    let ret = fn_ret_ty(name)
+    if ret == 7 || ret == 10 {
+        w("ache_u_" + fn_ret_tname(name) + " ache_u_" + name + "(")
+    } else {
+        w(c_type(ret) + " ache_u_" + name + "(")
+    }
+}
+
+fn param_ty(p: int) -> int {
+    if nchild[p] >= 0 {
+        return type_of_name(ntext[nchild[p]])
+    }
+    return 0
+}
+
+fn gen_program(prog: int) {
+    emit_prelude()
+    // Type definitions and globals land in the next step; fail loudly
+    // rather than emit C that cannot compile.
+    let mut c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "struct" || nkind[c] == "enum" ||
+           nkind[c] == "let" {
+            cg_die("top-level declaration", c)
+        }
+        c = nnext[c]
+    }
+    // Prototypes, in source order.
+    c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "fn" {
+            w_fn_header(c)
+            let mut first = true
+            let mut p = nchild[c]
+            while p >= 0 {
+                if nkind[p] == "param" && ntext[p] != "->" {
+                    if !first {
+                        w(", ")
+                    }
+                    let ty = param_ty(p)
+                    if ty == 7 || ty == 10 {
+                        w("ache_u_" + ntext[nchild[p]])
+                    } else {
+                        w(c_type(ty))
+                    }
+                    first = false
+                }
+                p = nnext[p]
+            }
+            w(");\n")
+        }
+        c = nnext[c]
+    }
+    // Definitions, in source order.
+    c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "use" {
+            c = nnext[c]
+            continue
+        }
+        if nkind[c] != "fn" {
+            cg_die("top-level declaration", c)
+        }
+        seed_globals_gen()
+        w_fn_header(c)
+        let mut first = true
+        let mut block = -1
+        let mut p = nchild[c]
+        while p >= 0 {
+            if nkind[p] == "block" {
+                block = p
+            } else if nkind[p] == "param" && ntext[p] != "->" {
+                let ty = param_ty(p)
+                let id = shadow_id(ntext[p])
+                let mut tname = ""
+                if (ty == 7 || ty == 10) && nchild[p] >= 0 {
+                    tname = ntext[nchild[p]]
+                }
+                sym_add(ntext[p], ty, tname, 0)
+                sym_id[nsyms] = id
+                if !first {
+                    w(", ")
+                }
+                w("__attribute__((unused)) ")
+                if ty == 7 || ty == 10 {
+                    w("ache_u_" + ntext[nchild[p]] + " ")
+                } else {
+                    w(c_type(ty) + " ")
+                }
+                w_sym_name(ntext[p], id)
+                first = false
+            }
+            p = nnext[p]
+        }
+        w(") ")
+        if ntext[c] == "main" {
+            w("{ ache_argc = argc; ache_argv = argv;\n")
+            gen_in_main = 1
+        }
+        gen_block(block)
+        gen_in_main = 0
+        if ntext[c] == "main" {
+            w("}\n")
+            w("/* main returns via fallthrough */\n")
+        }
+        c = nnext[c]
+    }
 }
 
 // Runtime prelude, byte-identical to the seed gen_program header.
@@ -2453,7 +3092,6 @@ fn emit_prelude() {
     w("  size_t la=strlen(a), lb=strlen(b);\n")
     w("  char* r=malloc(la+lb+1); memcpy(r,a,la); memcpy(r+la,b,lb+1); return r;\n")
     w("}\n")
-    w("int64_t ache_u_fib(int64_t);\n")
 }
 
 fn main() {
@@ -2465,6 +3103,6 @@ fn main() {
     let prog = parse_program()
     register_structs(prog)
     check_program(prog)
-    emit_prelude()
+    gen_program(prog)
     flush_out()
 }
