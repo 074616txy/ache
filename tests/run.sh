@@ -183,6 +183,17 @@ for cmd in info dump; do
     rc=0; ./seed/ache $cmd /tmp/ache-bigline.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
     [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "node position out of range" /tmp/ache-corrupt.err || { echo "FAIL bigline $cmd rc=$rc"; exit 1; }
 done
+# string ids appear in first-appearance order and every table
+# entry is referenced: pack collects the table from the tree,
+# so a jump ahead or a leftover entry is not its output
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\005\072\123\354\367\001\006\163\316\212\072\003\011\070\044\016\221\002\001\141\001\142\000\000\001\001\002\000\000\000\000\000\000\000\000\000\001' > /tmp/ache-strorder.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\005\072\123\354\367\001\006\260\235\247\021\003\011\070\044\016\221\002\001\141\001\142\000\000\001\001\001\000\000\000\000\000\000\000\000\000\001' > /tmp/ache-unrefstr.acheb
+for cmd in info dump; do
+    rc=0; ./seed/ache $cmd /tmp/ache-strorder.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "out of first-appearance order" /tmp/ache-corrupt.err || { echo "FAIL strorder $cmd rc=$rc"; exit 1; }
+    rc=0; ./seed/ache $cmd /tmp/ache-unrefstr.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "unreferenced string" /tmp/ache-corrupt.err || { echo "FAIL unrefstr $cmd rc=$rc"; exit 1; }
+done
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header

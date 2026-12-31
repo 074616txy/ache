@@ -23,9 +23,11 @@ Section types:
   `let` (the mut bit); line and col are 1-based and fit in a
   signed 32-bit int. Readers reject anything else.
 - `2` strings: count varint, then each length varint + bytes,
-  in first-appearance order. Entries are non-empty and unique;
-  readers reject an empty or duplicated entry, and a count the
-  section is too short to hold.
+  in first-appearance order. Entries are non-empty and unique,
+  every entry is referenced by the AST, and first references
+  follow table order; readers reject an empty, duplicated, or
+  unreferenced entry, an out-of-order first reference, and a
+  count the section is too short to hold.
 - `3` meta: source FNV-1a 64 hash (u64), node count varint.
 
 A valid module has exactly three sections -- strings, AST,

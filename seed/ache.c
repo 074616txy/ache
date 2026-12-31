@@ -4443,7 +4443,7 @@ static uint64_t rvarint(Reader *r) {
         if (shift > 63) { fprintf(stderr, "corrupt .acheb: varint overflow\n"); exit(1); }
     }
 }
-static StrEnt *loaded_strs; static int nloaded_strs;
+static StrEnt *loaded_strs; static int nloaded_strs, nseen_strs;
 static int read_ast_depth(Reader *r, int depth) {
     if (depth > ACHE_MODULE_MAX_AST_DEPTH) { fprintf(stderr, "corrupt .acheb: nesting too deep\n"); exit(1); }
     if (r->at >= r->len) { fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1); }
@@ -4475,6 +4475,17 @@ static int read_ast_depth(Reader *r, int depth) {
         if (tid > (uint64_t)nloaded_strs) {
             fprintf(stderr, "corrupt .acheb: string id out of range\n"); exit(1);
         }
+        /* The table is in first-appearance order, so the first
+           reference to a new string is always the next id; a jump
+           ahead means the table is not the one pack would write
+           for this tree. load_module checks the converse (every
+           entry referenced) once the tree is read. */
+        if (tid > (uint64_t)nseen_strs + 1) {
+            fprintf(stderr,
+                    "corrupt .acheb: string id out of first-appearance order\n");
+            exit(1);
+        }
+        if (tid == (uint64_t)nseen_strs + 1) nseen_strs++;
         text = loaded_strs[tid-1].s; n = loaded_strs[tid-1].n;
     }
     int node = new_node(kind, text, n);
@@ -4657,9 +4668,14 @@ static int load_module(const char *path, int dump_ast) {
     int root;
     {
         Reader r = {buf + secs[1].off, (size_t)secs[1].len, 0};
+        nseen_strs = 0;
         root = read_ast_depth(&r, 0);
         if (r.at != r.len) {
             fprintf(stderr, "corrupt .acheb: AST section has trailing bytes\n");
+            return 1;
+        }
+        if (nseen_strs != nloaded_strs) {
+            fprintf(stderr, "corrupt .acheb: unreferenced string in table\n");
             return 1;
         }
     }
