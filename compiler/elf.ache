@@ -5414,6 +5414,10 @@ fn main() {
         print("usage: elf <output>")
         return
     }
+    if arg(1) == "--version" || arg(1) == "-V" {
+        print("ache 0.1.0-dev")
+        return
+    }
     build_code()
     if !patch_labels() {
         eprint("error: undefined or duplicate label")

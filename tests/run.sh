@@ -2800,6 +2800,13 @@ grep -q "^usage:" /tmp/ache-cli.err || { echo "FAIL elf no argument message"; ex
 (cd /tmp && /tmp/ache-elf --help > /tmp/ache-cli.out 2> /tmp/ache-cli.err) || { echo "FAIL elf --help rc"; exit 1; }
 grep -q "^usage:" /tmp/ache-cli.out || { echo "FAIL elf --help output"; exit 1; }
 [ ! -e /tmp/--help ] || { echo "FAIL elf --help wrote a file"; exit 1; }
+# same trap for --version/-V, and the version it prints must match
+# the seed CLI's so the two cannot drift apart
+for flag in --version -V; do
+    (cd /tmp && /tmp/ache-elf $flag > /tmp/ache-cli.out 2> /tmp/ache-cli.err) || { echo "FAIL elf $flag rc"; exit 1; }
+    [ "$(cat /tmp/ache-cli.out)" = "$(./seed/ache --version)" ] || { echo "FAIL elf $flag output"; cat /tmp/ache-cli.out; exit 1; }
+    [ ! -e /tmp/$flag ] || { echo "FAIL elf $flag wrote a file"; exit 1; }
+done
 # defining a label twice is a code-generator bug: the build must
 # fail and produce no output file, not silently retarget fixups
 sed 's/label_define(msg)/label_define(msg)\n    label_define(msg)/' compiler/elf.ache > /tmp/ache-elf-dup.ache
