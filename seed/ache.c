@@ -597,6 +597,7 @@ static int infer(int idx) {
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_get",7)) return TY_INT;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_new",7)) return TY_MAP;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)) return TY_BOOL;
+                if (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) return TY_STR;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"parse_int",9)) return TY_INT;
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"chr",3)) return TY_STR;
@@ -794,7 +795,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==3 && !strncmp(nodes[f].s,"str",3)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"parse_int",9)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) ||
-                        (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)))) {
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)) ||
+                        (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)))) {
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
                 int first = 1;
                 for (int a = nodes[f].next; a >= 0; a = nodes[a].next) {
@@ -1604,6 +1606,7 @@ static void check_expr(int idx) {
                     {"chr",1,{TY_INT,0,0}}, {"str",1,{TY_INT,0,0}},
                     {"parse_int",1,{TY_STR,0,0}},
                     {"starts_with",2,{TY_STR,TY_STR,0}}, {"contains",2,{TY_STR,TY_STR,0}},
+                    {"trim",1,{TY_STR,0,0}},
                     {0,0,{0,0,0}}
                 };
                 int bi = -1;
@@ -1733,7 +1736,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "print","len","push","read_file","write_file","arg","arg_count",
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
-        "starts_with","contains",0
+        "starts_with","contains","trim",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -2199,6 +2202,12 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) int64_t ache_parse_int(const char* s) { return strtoll(s, 0, 10); }\n"
            "static __attribute__((unused)) bool ache_starts_with(const char* s, const char* p) { return !strncmp(s, p, strlen(p)); }\n"
            "static __attribute__((unused)) bool ache_contains(const char* s, const char* p) { return strstr(s, p) != 0; }\n"
+           "static __attribute__((unused)) const char* ache_trim(const char* s) {\n"
+           "  while (*s == ' ' || *s == '\\t' || *s == '\\n' || *s == '\\r') s++;\n"
+           "  size_t n = strlen(s);\n"
+           "  while (n && (s[n-1] == ' ' || s[n-1] == '\\t' || s[n-1] == '\\n' || s[n-1] == '\\r')) n--;\n"
+           "  char* r = malloc(n + 1); memcpy(r, s, n); r[n] = 0; return r;\n"
+           "}\n"
            "static __attribute__((unused)) AcheArray* ache_arr_of(int n, ...) {\n"
            "  AcheArray* a = malloc(sizeof(AcheArray));\n"
            "  a->cap = n > 4 ? n : 4; a->len = n;\n"
@@ -2520,10 +2529,10 @@ static int pack_module(int prog, const char *out_path) {
     char tmp_path[4096];
     if (snprintf(tmp_path, sizeof(tmp_path), "%s.tmpXXXXXX", out_path)
             >= (int)sizeof(tmp_path)) {
-        fprintf(stderr, "%s: path too long\n", out_path); return 1;
+        fprintf(stderr, "%s: path too long\n", out_path); return 2;
     }
     int fd = mkstemp(tmp_path);
-    if (fd < 0) { perror(tmp_path); return 1; }
+    if (fd < 0) { perror(tmp_path); return 2; }
     /* Replacing an existing file keeps its permissions: widening a
        private 0600 output to the umask default would expose it. */
     struct stat old_st;
@@ -2534,13 +2543,13 @@ static int pack_module(int prog, const char *out_path) {
         if (fchmod(fd, 0666 & ~mask) != 0) { /* keep mkstemp's 0600 */ }
     }
     FILE *f = fdopen(fd, "wb");
-    if (!f) { close(fd); remove(tmp_path); perror(tmp_path); return 1; }
+    if (!f) { close(fd); remove(tmp_path); perror(tmp_path); return 2; }
     if (fwrite(out.buf, 1, out.len, f) != out.len) {
         fclose(f); remove(tmp_path);
-        fprintf(stderr, "%s: write failed\n", out_path); return 1;
+        fprintf(stderr, "%s: write failed\n", out_path); return 2;
     }
     if (fclose(f) != 0 || rename(tmp_path, out_path) != 0) {
-        remove(tmp_path); perror(out_path); return 1;
+        remove(tmp_path); perror(out_path); return 2;
     }
     printf("%s: %zu bytes (source %zu), %d strings, crc32 %08x\n",
            out_path, out.len, srclen, nstrtab, crc32_of(ast.buf, ast.len));

@@ -455,6 +455,22 @@ for dup in 'match 1 { 01 => "a", 1 => "b", _ => "c" }' \
     check_diff /tmp/ache-duppat.ache
     emit_diff /tmp/ache-duppat.ache
 done
+# trim builtin: strips space, tab, newline and carriage return
+printf 'fn main() { print("[" + trim("  hi there \\t\\n") + "]") print("[" + trim("\\r\\n\\t ") + "]") print("[" + trim("x") + "]") print(len(trim("  a b  "))) }\n' > /tmp/ache-trim.ache
+./seed/ache emit-c /tmp/ache-trim.ache > /tmp/ache-trim.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-trim /tmp/ache-trim.c
+[ "$(/tmp/ache-trim)" = "[hi there]
+[]
+[x]
+3" ] || { echo "FAIL trim builtin"; exit 1; }
+check_diff /tmp/ache-trim.ache
+emit_diff /tmp/ache-trim.ache
+printf 'fn main() { print(trim(1)) }\n' > /tmp/ache-trimty.ache
+if ./seed/ache check /tmp/ache-trimty.ache 2>/dev/null; then echo "FAIL trim(int) accepted"; exit 1; fi
+check_diff /tmp/ache-trimty.ache
+printf 'fn main() { print(trim("a", "b")) }\n' > /tmp/ache-trimarity.ache
+if ./seed/ache check /tmp/ache-trimarity.ache 2>/dev/null; then echo "FAIL trim arity accepted"; exit 1; fi
+check_diff /tmp/ache-trimarity.ache
 # deep nesting is a clean error in every recursive construct, never a
 # crash: call arguments, array literals, index, match, lambda,
 # assignment chains, else-if chains and blocks all count against the
@@ -527,6 +543,8 @@ for cmd in lex parse check emit-c info dump; do
     rc=0; ./seed/ache $cmd /tmp/ache-no-such-file > /dev/null 2>&1 || rc=$?
     [ $rc -eq 2 ] || { echo "FAIL $cmd missing file rc=$rc"; exit 1; }
 done
+rc=0; ./seed/ache pack examples/fib.ache /tmp/ache-no-such-dir/out.acheb > /dev/null 2>&1 || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL pack unwritable output rc=$rc"; exit 1; }
 ./seed/ache --help > /tmp/ache-cli.out 2> /tmp/ache-cli.err || { echo "FAIL --help rc"; exit 1; }
 grep -q "^usage:" /tmp/ache-cli.out || { echo "FAIL --help output"; exit 1; }
 [ ! -s /tmp/ache-cli.err ] || { echo "FAIL --help wrote stderr"; exit 1; }

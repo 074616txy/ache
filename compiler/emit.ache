@@ -880,7 +880,8 @@ fn builtin_ret(name: string) -> int {
         return 0
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
-       name == "chr" || name == "str" || name == "join" {
+       name == "chr" || name == "str" || name == "join" ||
+       name == "trim" {
         return 3
     }
     if name == "write_file" || name == "map_has" || name == "contains" ||
@@ -1140,7 +1141,7 @@ fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains"]
+                 "chr", "str", "parse_int", "starts_with", "contains", "trim"]
     for n in names {
         if n == name {
             return true
@@ -1330,7 +1331,7 @@ fn is_assign_op(op: string) -> bool {
 fn builtin_arity(name: string) -> int {
     if name == "read_file" || name == "arg" || name == "exit" ||
        name == "eprint" || name == "map_len" || name == "chr" ||
-       name == "str" || name == "parse_int" {
+       name == "str" || name == "parse_int" || name == "trim" {
         return 1
     }
     if name == "write_file" || name == "byte_at" || name == "map_get" ||
@@ -1352,7 +1353,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     if name == "eprint" {
         return -1
     }
-    if name == "read_file" || name == "parse_int" {
+    if name == "read_file" || name == "parse_int" || name == "trim" {
         return 3
     }
     if name == "arg" || name == "exit" || name == "chr" || name == "str" {
@@ -2961,7 +2962,8 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "map_has" || name == "map_set" || name == "map_len" ||
            name == "join" || name == "split" || name == "chr" ||
            name == "str" || name == "parse_int" ||
-           name == "starts_with" || name == "contains"
+           name == "starts_with" || name == "contains" ||
+           name == "trim"
 }
 
 fn gen_call(idx: int) {
@@ -3611,6 +3613,12 @@ fn emit_prelude() {
     w("static __attribute__((unused)) int64_t ache_parse_int(const char* s) { return strtoll(s, 0, 10); }\n")
     w("static __attribute__((unused)) bool ache_starts_with(const char* s, const char* p) { return !strncmp(s, p, strlen(p)); }\n")
     w("static __attribute__((unused)) bool ache_contains(const char* s, const char* p) { return strstr(s, p) != 0; }\n")
+    w("static __attribute__((unused)) const char* ache_trim(const char* s) {\n")
+    w("  while (*s == ' ' || *s == '\\t' || *s == '\\n' || *s == '\\r') s++;\n")
+    w("  size_t n = strlen(s);\n")
+    w("  while (n && (s[n-1] == ' ' || s[n-1] == '\\t' || s[n-1] == '\\n' || s[n-1] == '\\r')) n--;\n")
+    w("  char* r = malloc(n + 1); memcpy(r, s, n); r[n] = 0; return r;\n")
+    w("}\n")
     w("static __attribute__((unused)) AcheArray* ache_arr_of(int n, ...) {\n")
     w("  AcheArray* a = malloc(sizeof(AcheArray));\n")
     w("  a->cap = n > 4 ? n : 4; a->len = n;\n")
