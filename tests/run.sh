@@ -263,6 +263,13 @@ for nulsrc in '// hi\0there\nfn main() {}\n' \
     [ ! -s /tmp/ache-seed.out ] && [ ! -s /tmp/ache-self.out ] || { echo "FAIL NUL stdout not empty"; exit 1; }
     diff /tmp/ache-seed.err /tmp/ache-self.err
 done
+# read_file on a NUL-bearing data file names the file, not "source"
+printf 'a\0b' > /tmp/ache-nuldata.bin
+printf 'fn main() { print(read_file("/tmp/ache-nuldata.bin")) }\n' > /tmp/ache-nuldata.ache
+./seed/ache emit-c /tmp/ache-nuldata.ache > /tmp/ache-nuldata.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-nuldata /tmp/ache-nuldata.c
+err=$(/tmp/ache-nuldata 2>&1 >/dev/null) || true
+[ "$err" = "error: NUL byte in /tmp/ache-nuldata.bin" ] || { echo "FAIL read_file NUL message: $err"; exit 1; }
 printf 'fn main() { print("a\\tb\\rc") }\n' > /tmp/ache-escapes.ache
 ./seed/ache emit-c /tmp/ache-escapes.ache > /tmp/ache-escapes.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-escapes /tmp/ache-escapes.c

@@ -79,7 +79,7 @@ int main(int argc, char **argv) {
     }
     fclose(f); buf[sz] = 0; src = buf; len = sz;
     if (memchr(buf, 0, sz)) {
-        fprintf(stderr, "error: NUL byte in source\n");
+        fprintf(stderr, "error: NUL byte in %s\n", argv[1]);
         return 1;
     }
 

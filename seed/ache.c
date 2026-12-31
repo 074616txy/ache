@@ -75,7 +75,7 @@ static void *aalloc(size_t n) {
 enum { T_EOF, T_IDENT, T_KW, T_INT, T_FLOAT, T_STRING, T_OP };
 typedef struct { int kind, line, col; const char *s; size_t n; } Token;
 static Token *toks; static int ntoks, toks_cap;
-static const char *src; static size_t pos, srclen; static int line_no = 1, col_no = 1;
+static const char *src; static const char *src_path; static size_t pos, srclen; static int line_no = 1, col_no = 1;
 
 static const char *keywords[] = {
     "fn","let","mut","if","else","while","for","in","return","use",
@@ -92,7 +92,7 @@ static void lex_all(void) {
     if (srclen >= 3 && (unsigned char)src[0]==0xEF &&
         (unsigned char)src[1]==0xBB && (unsigned char)src[2]==0xBF) pos = 3;
     for (size_t i = pos; i < srclen; i++)
-        if (src[i] == 0) { fprintf(stderr, "error: NUL byte in source\n"); exit(1); }
+        if (src[i] == 0) { fprintf(stderr, "error: NUL byte in %s\n", src_path); exit(1); }
     while (peek()) {
         int c = peek();
         if (c==' '||c=='\t'||c=='\r'||c=='\n') { adv(); continue; }
@@ -3160,7 +3160,7 @@ static void gen_program(int prog) {
            /* strings cannot hold NUL: fail like the seed lexer
               instead of silently truncating at the first NUL */
            "  ache_close_stream(f);\n"
-           "  if (memchr(buf, 0, n)) { fprintf(stderr, \"error: NUL byte in source\\n\"); exit(1); }\n"
+           "  if (memchr(buf, 0, n)) { fprintf(stderr, \"error: NUL byte in %%s\\n\", path); exit(1); }\n"
            "  buf[n] = 0; return buf;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_write_file(const char* path, const char* data) {\n"
@@ -4727,7 +4727,7 @@ int main(int argc, char **argv) {
         size_t sz;
         char *buf = (char *)read_whole_file(argv[2], &sz);
         if (!buf) { perror(argv[2]); return 2; }
-        src = buf; srclen = sz;
+        src = buf; srclen = sz; src_path = argv[2];
         lex_all();
         int prog = parse_program();
         register_structs(prog);
@@ -4739,7 +4739,7 @@ int main(int argc, char **argv) {
     size_t sz;
     char *buf = (char *)read_whole_file(argv[2], &sz);
     if (!buf) { perror(argv[2]); return 2; }
-    src = buf; srclen = sz;
+    src = buf; srclen = sz; src_path = argv[2];
     lex_all();
     if (!strcmp(argv[1], "lex")) {
         static const char *kn[] = {"EOF","IDENT","KW","INT","FLOAT","STRING","OP"};
