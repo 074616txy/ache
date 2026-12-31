@@ -1864,6 +1864,14 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-trimchars-big /tmp/ache-trimchars-big.
 [ "$($TO /tmp/ache-trimchars-big)" = "0
 100000" ] || { echo "FAIL trim_chars long cutset"; exit 1; }
 emit_diff /tmp/ache-trimchars-big.ache
+# alternating len/byte_at/ends_with over two long strings must
+# stay linear: the length cache has 64 slots, so neither string
+# evicts the other (one entry made this quadratic)
+printf 'fn main() { let a = repeat("a", 200000) let b = repeat("b", 200000) let mut sum = 0 let mut i = 0 while i < 200000 { sum += byte_at(a, i) + byte_at(b, i) + len(a) + len(b) if ends_with(a, "a") { sum += 1 } i += 1 } print(sum) }\n' > /tmp/ache-lencache.ache
+./seed/ache emit-c /tmp/ache-lencache.ache > /tmp/ache-lencache.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-lencache /tmp/ache-lencache.c
+[ "$($TO /tmp/ache-lencache)" = "80039200000" ] || { echo "FAIL length cache alternation"; exit 1; }
+emit_diff /tmp/ache-lencache.ache
 # pad_left/pad_right: byte width, pad string cycles and truncates;
 # already-wide and negative widths pass through, an empty pad traps
 # only when padding is needed, huge widths trap instead of wrapping
