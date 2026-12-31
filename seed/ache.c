@@ -4012,7 +4012,16 @@ static uint64_t rvarint(Reader *r) {
             fprintf(stderr, "corrupt .acheb: varint overflow\n"); exit(1);
         }
         v |= (uint64_t)(c & 0x7F) << shift;
-        if (!(c & 0x80)) return v;
+        if (!(c & 0x80)) {
+            /* Canonical form is the shortest encoding: a multi-byte
+               varint ending in a zero group has a shorter spelling,
+               so one module would have several byte representations. */
+            if (shift > 0 && (c & 0x7F) == 0) {
+                fprintf(stderr, "corrupt .acheb: non-canonical varint\n");
+                exit(1);
+            }
+            return v;
+        }
         shift += 7;
         if (shift > 63) { fprintf(stderr, "corrupt .acheb: varint overflow\n"); exit(1); }
     }
