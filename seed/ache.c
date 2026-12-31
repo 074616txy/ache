@@ -634,6 +634,88 @@ static void print_sym_name(const char *name, size_t n, int id) {
     if (id) printf("ache_v_%d_%.*s", id, (int)n, name);
     else printf("ache_v_%.*s", (int)n, name);
 }
+static void gen_expr(int idx);
+/* Evaluation order is left to right everywhere. C leaves the order
+   of function arguments, array elements and index operands up to
+   the compiler (gcc evaluates them right to left), so a construct
+   with several subexpressions first evaluates them in order into
+   temporaries whenever the order could be observed: at least one
+   subexpression has an effect (a call, an assignment, an index, or
+   a trapping operator) and at least one other reads or effects
+   something. Pure literal neighbours need no temporaries. */
+static int expr_has_effect(int idx) {
+    Node *nd = &nodes[idx];
+    if (nd->kind == N_CALL || nd->kind == N_INDEX) return 1;
+    if (nd->kind == N_BIN &&
+        ((nd->n == 1 && strchr("=/%", nd->s[0])) ||
+         (nd->n == 2 && ((nd->s[1] == '=' && strchr("+-*/", nd->s[0])) ||
+                         !strncmp(nd->s, "<<", 2) ||
+                         !strncmp(nd->s, ">>", 2)))))
+        return 1;
+    for (int c = nd->child; c >= 0; c = nodes[c].next)
+        if (expr_has_effect(c)) return 1;
+    return 0;
+}
+static int expr_observable(int idx) {
+    Node *nd = &nodes[idx];
+    if (nd->kind == N_INT || nd->kind == N_FLOAT ||
+        nd->kind == N_STRING || nd->kind == N_BOOL || nd->kind == N_NIL)
+        return 0;
+    if (nd->kind == N_IDENT || nd->kind == N_CALL ||
+        nd->kind == N_INDEX || nd->kind == N_FIELD ||
+        nd->kind == N_MATCH)
+        return 1;
+    for (int c = nd->child; c >= 0; c = nodes[c].next)
+        if (expr_observable(c)) return 1;
+    return 0;
+}
+static int args_need_seq(int first) {
+    int observable = 0, effect = 0;
+    for (int a = first; a >= 0; a = nodes[a].next) {
+        if (expr_observable(a)) observable++;
+        if (expr_has_effect(a)) effect = 1;
+    }
+    return observable >= 2 && effect;
+}
+static void gen_temp_decl(int expr, const char *name) {
+    int ty = infer(expr);
+    if (ty == TY_VOID) cg_die("void argument", expr);
+    if (ty == TY_STRUCT || ty == TY_ENUM) {
+        size_t tnn = 0;
+        const char *tn = expr_type_name(expr, &tnn);
+        if (!tn) cg_die("argument without known type", expr);
+        printf("ache_u_%.*s %s = ", (int)tnn, tn, name);
+    } else {
+        printf("%s %s = ", c_type(ty), name);
+    }
+    gen_expr(expr);
+    printf("; ");
+}
+/* Prints "({ type _a0 = ...; type _a1 = ...; " and returns 1 when
+   the arguments need sequencing, 0 when they may be emitted inline.
+   Nested constructs reuse the same temporary names: an inner
+   statement expression shadows the outer ones only inside itself,
+   after the outer values are already stored. */
+static int gen_arg_temps(int first) {
+    if (!args_need_seq(first)) return 0;
+    printf("({ ");
+    int i = 0;
+    for (int a = first; a >= 0; a = nodes[a].next, i++) {
+        char name[16];
+        snprintf(name, sizeof name, "_a%d", i);
+        gen_temp_decl(a, name);
+    }
+    return 1;
+}
+static void gen_arg_refs(int first, int seq) {
+    int i = 0, first_arg = 1;
+    for (int a = first; a >= 0; a = nodes[a].next, i++) {
+        if (!first_arg) printf(", ");
+        if (seq) printf("_a%d", i);
+        else gen_expr(a);
+        first_arg = 0;
+    }
+}
 static void gen_expr(int idx) {
     Node *nd = &nodes[idx];
     switch (nd->kind) {
@@ -776,7 +858,11 @@ static void gen_expr(int idx) {
                 else { printf("ache_arr_len("); gen_expr(arg); printf(")"); }
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==4 && !strncmp(nodes[f].s,"push",4)) {
                 int a = nodes[f].next, b = nodes[a].next;
-                printf("ache_arr_push("); gen_expr(a); printf(", (int64_t)(uintptr_t)("); gen_expr(b); printf("))");
+                int seq = gen_arg_temps(a);
+                printf("ache_arr_push(");
+                if (seq) printf("_a0, (int64_t)(uintptr_t)(_a1))");
+                else { gen_expr(a); printf(", (int64_t)(uintptr_t)("); gen_expr(b); printf("))"); }
+                if (seq) printf("; })");
             } else if (nodes[f].kind == N_IDENT &&
                        ((nodes[f].n==9 && !strncmp(nodes[f].s,"read_file",9)) ||
                         (nodes[f].n==10 && !strncmp(nodes[f].s,"write_file",10)) ||
@@ -799,13 +885,11 @@ static void gen_expr(int idx) {
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"map_keys",8)))) {
+                int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
-                int first = 1;
-                for (int a = nodes[f].next; a >= 0; a = nodes[a].next) {
-                    if (!first) printf(", ");
-                    gen_expr(a); first = 0;
-                }
+                gen_arg_refs(nodes[f].next, seq);
                 printf(")");
+                if (seq) printf("; })");
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==6 && !strncmp(nodes[f].s,"eprint",6)) {
                 int arg = nodes[f].next;
                 int ty = infer(arg);
@@ -824,32 +908,33 @@ static void gen_expr(int idx) {
                 gen_expr(nodes[f].next);
                 printf("}})");
             } else if (nodes[f].kind == N_IDENT && is_struct(nodes[f].s, nodes[f].n)) {
+                int seq = gen_arg_temps(nodes[f].next);
                 printf("((ache_u_%.*s){", (int)nodes[f].n, nodes[f].s);
-                int first = 1;
-                for (int a = nodes[f].next; a >= 0; a = nodes[a].next) {
-                    if (!first) printf(", ");
-                    gen_expr(a); first = 0;
-                }
+                gen_arg_refs(nodes[f].next, seq);
                 printf("})");
+                if (seq) printf("; })");
             } else if (nodes[f].kind == N_IDENT) {
+                int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_u_%.*s(", (int)nodes[f].n, nodes[f].s);
-                int first = 1;
-                for (int a = nodes[f].next; a >= 0; a = nodes[a].next) {
-                    if (!first) printf(", ");
-                    gen_expr(a); first = 0;
-                }
+                gen_arg_refs(nodes[f].next, seq);
                 printf(")");
+                if (seq) printf("; })");
             } else cg_die("call target", idx);
             break;
         }
         case N_ARRAY: {
             int n = 0;
             for (int c = nd->child; c >= 0; c = nodes[c].next) n++;
+            int seq = gen_arg_temps(nd->child);
             printf("ache_arr_of(%d", n);
-            for (int c = nd->child; c >= 0; c = nodes[c].next) {
-                printf(", (int64_t)(uintptr_t)("); gen_expr(c); printf(")");
+            int i = 0;
+            for (int c = nd->child; c >= 0; c = nodes[c].next, i++) {
+                printf(", (int64_t)(uintptr_t)(");
+                if (seq) printf("_a%d", i); else gen_expr(c);
+                printf(")");
             }
             printf(")");
+            if (seq) printf("; })");
             break;
         }
         case N_FIELD: {
@@ -946,7 +1031,12 @@ static void gen_expr(int idx) {
         case N_INDEX: {
             int a = nd->child, b = nodes[a].next;
             if (infer(a) == TY_ARR_STR) printf("((const char*)(uintptr_t)");
-            printf("ache_arr_get("); gen_expr(a); printf(", "); gen_expr(b); printf(")");
+            int seq = gen_arg_temps(a);
+            printf("ache_arr_get(");
+            if (seq) printf("_a0, _a1");
+            else { gen_expr(a); printf(", "); gen_expr(b); }
+            printf(")");
+            if (seq) printf("; })");
             if (infer(a) == TY_ARR_STR) printf(")");
             break;
         }

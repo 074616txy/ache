@@ -606,4 +606,23 @@ ab-ab
 1" ] || { echo "FAIL join builtin"; exit 1; }
 check_diff /tmp/ache-join.ache
 emit_diff /tmp/ache-join.ache
+# arguments, array elements and index operands evaluate left to
+# right, never in the C compiler's order: a read before a side
+# effect sees the old value, nested calls keep their order, and
+# map_set stores the value under the key evaluated before it
+printf 'struct P { x: int, y: int }\nlet mut n = 0\nlet mut x = 10\nlet mut xs = [10, 20]\nfn next() -> int { n = n + 1 return n }\nfn pair(a: int, b: int) -> int { return a * 10 + b }\nfn bump() -> int { x = 99 return 1 }\nfn swap() -> int { xs = [99, 99] return 0 }\nfn key() -> string { n = n + 1 return "k" + str(n) }\nfn main() { print(pair(next(), next())) let ys = [next(), next(), next()] print(ys[0] * 100 + ys[1] * 10 + ys[2]) print(pair(x, bump())) print(x) let p = P(next(), next()) print(p.x * 10 + p.y) print(pair(pair(next(), next()), next())) print(xs[swap()]) let mut m = map_new() map_set(m, key(), next()) print(join(map_keys(m), ",")) print(map_get(m, "k11")) print(slice("abcdef", next() - 13, next() - 10)) }\n' > /tmp/ache-argorder.ache
+./seed/ache emit-c /tmp/ache-argorder.ache > /tmp/ache-argorder.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-argorder /tmp/ache-argorder.c
+[ "$(/tmp/ache-argorder)" = "12
+345
+101
+99
+67
+900
+10
+k11
+12
+abcd" ] || { echo "FAIL argument evaluation order"; exit 1; }
+check_diff /tmp/ache-argorder.ache
+emit_diff /tmp/ache-argorder.ache
 echo "ALL TESTS PASS"

@@ -2533,15 +2533,125 @@ fn fn_ret_tname(name: string) -> string {
     return ""
 }
 
-fn gen_args(first: int) {
+// Evaluation order is left to right everywhere. C leaves the order
+// of function arguments, array elements and index operands up to
+// the compiler (gcc evaluates them right to left), so a construct
+// with several subexpressions first evaluates them in order into
+// temporaries whenever the order could be observed: at least one
+// subexpression has an effect (a call, an assignment, an index, or
+// a trapping operator) and at least one other reads or effects
+// something. Pure literal neighbours need no temporaries.
+fn expr_has_effect(idx: int) -> bool {
+    let kind = nkind[idx]
+    if kind == "call" || kind == "index" {
+        return true
+    }
+    if kind == "bin" {
+        let t = ntext[idx]
+        if t == "=" || t == "/" || t == "%" || t == "+=" || t == "-=" ||
+           t == "*=" || t == "/=" || t == "<<" || t == ">>" {
+            return true
+        }
+    }
+    let mut c = nchild[idx]
+    while c >= 0 {
+        if expr_has_effect(c) {
+            return true
+        }
+        c = nnext[c]
+    }
+    return false
+}
+
+fn expr_observable(idx: int) -> bool {
+    let kind = nkind[idx]
+    if kind == "int" || kind == "float" || kind == "string" ||
+       kind == "bool" || kind == "nil" {
+        return false
+    }
+    if kind == "ident" || kind == "call" || kind == "index" ||
+       kind == "field" || kind == "match" {
+        return true
+    }
+    let mut c = nchild[idx]
+    while c >= 0 {
+        if expr_observable(c) {
+            return true
+        }
+        c = nnext[c]
+    }
+    return false
+}
+
+fn args_need_seq(first: int) -> bool {
+    let mut observable = 0
+    let mut effect = false
     let mut a = first
+    while a >= 0 {
+        if expr_observable(a) {
+            observable += 1
+        }
+        if expr_has_effect(a) {
+            effect = true
+        }
+        a = nnext[a]
+    }
+    return observable >= 2 && effect
+}
+
+fn gen_temp_decl(expr: int, name: string) {
+    let ty = infer(expr)
+    if ty == 4 {
+        cg_die("void argument", expr)
+    }
+    if ty == 7 || ty == 10 {
+        let tn = expr_type_name(expr)
+        if tn == "" {
+            cg_die("argument without known type", expr)
+        }
+        w("ache_u_" + tn + " " + name + " = ")
+    } else {
+        w(c_type(ty) + " " + name + " = ")
+    }
+    gen_expr(expr)
+    w("; ")
+}
+
+// Prints "({ type _a0 = ...; type _a1 = ...; " and returns true
+// when the arguments need sequencing, false when they may be
+// emitted inline. Nested constructs reuse the same temporary
+// names: an inner statement expression shadows the outer ones
+// only inside itself, after the outer values are already stored.
+fn gen_arg_temps(first: int) -> bool {
+    if !args_need_seq(first) {
+        return false
+    }
+    w("({ ")
+    let mut i = 0
+    let mut a = first
+    while a >= 0 {
+        gen_temp_decl(a, "_a" + str(i))
+        i += 1
+        a = nnext[a]
+    }
+    return true
+}
+
+fn gen_arg_refs(first: int, seq: bool) {
+    let mut a = first
+    let mut i = 0
     let mut first_arg = true
     while a >= 0 {
         if !first_arg {
             w(", ")
         }
-        gen_expr(a)
+        if seq {
+            w("_a" + str(i))
+        } else {
+            gen_expr(a)
+        }
         first_arg = false
+        i += 1
         a = nnext[a]
     }
 }
@@ -2618,15 +2728,25 @@ fn gen_expr(idx: int) {
             n += 1
             c = nnext[c]
         }
+        let seq = gen_arg_temps(nchild[idx])
         w("ache_arr_of(" + str(n))
         c = nchild[idx]
+        let mut i = 0
         while c >= 0 {
             w(", (int64_t)(uintptr_t)(")
-            gen_expr(c)
+            if seq {
+                w("_a" + str(i))
+            } else {
+                gen_expr(c)
+            }
             w(")")
+            i += 1
             c = nnext[c]
         }
         w(")")
+        if seq {
+            w("; })")
+        }
         return
     }
     if kind == "field" {
@@ -2648,11 +2768,19 @@ fn gen_expr(idx: int) {
         if is_str_arr {
             w("((const char*)(uintptr_t)")
         }
+        let seq = gen_arg_temps(a)
         w("ache_arr_get(")
-        gen_expr(a)
-        w(", ")
-        gen_expr(b)
+        if seq {
+            w("_a0, _a1")
+        } else {
+            gen_expr(a)
+            w(", ")
+            gen_expr(b)
+        }
         w(")")
+        if seq {
+            w("; })")
+        }
         if is_str_arr {
             w(")")
         }
@@ -3014,17 +3142,29 @@ fn gen_call(idx: int) {
     }
     if nkind[f] == "ident" && ntext[f] == "push" {
         let a = nnext[f]
+        let seq = gen_arg_temps(a)
         w("ache_arr_push(")
-        gen_expr(a)
-        w(", (int64_t)(uintptr_t)(")
-        gen_expr(nnext[a])
-        w("))")
+        if seq {
+            w("_a0, (int64_t)(uintptr_t)(_a1))")
+        } else {
+            gen_expr(a)
+            w(", (int64_t)(uintptr_t)(")
+            gen_expr(nnext[a])
+            w("))")
+        }
+        if seq {
+            w("; })")
+        }
         return
     }
     if nkind[f] == "ident" && is_passthrough_builtin(ntext[f]) {
+        let seq = gen_arg_temps(nnext[f])
         w("ache_" + ntext[f] + "(")
-        gen_args(nnext[f])
+        gen_arg_refs(nnext[f], seq)
         w(")")
+        if seq {
+            w("; })")
+        }
         return
     }
     if nkind[f] == "ident" && ntext[f] == "eprint" {
@@ -3063,15 +3203,23 @@ fn gen_call(idx: int) {
         return
     }
     if nkind[f] == "ident" && is_struct(ntext[f]) {
+        let seq = gen_arg_temps(nnext[f])
         w("((ache_u_" + ntext[f] + "){")
-        gen_args(nnext[f])
+        gen_arg_refs(nnext[f], seq)
         w("})")
+        if seq {
+            w("; })")
+        }
         return
     }
     if nkind[f] == "ident" {
+        let seq = gen_arg_temps(nnext[f])
         w("ache_u_" + ntext[f] + "(")
-        gen_args(nnext[f])
+        gen_arg_refs(nnext[f], seq)
         w(")")
+        if seq {
+            w("; })")
+        }
         return
     }
     cg_die("call target", idx)
