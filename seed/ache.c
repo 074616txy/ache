@@ -3331,7 +3331,7 @@ static void gen_program(int prog) {
            "  if ((c & 0xFF) == 0) { int f = ache_finish(); if (f) return f; }\n"
            "  return c;\n"
            "}\n"
-           "static __attribute__((unused)) void ache_exit(int64_t code) {\n"
+           "static __attribute__((unused, noreturn)) void ache_exit(int64_t code) {\n"
            "  exit(ache_finish_code(code));\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_div(int64_t a, int64_t b) {\n"

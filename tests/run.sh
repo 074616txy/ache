@@ -416,6 +416,16 @@ for n in 1 2 3 4 5 6 7; do check_diff /tmp/ache-div$n.ache; done
 for n in 1 2 3 4 5; do ./seed/ache check /tmp/ache-div$n.ache > /dev/null || { echo "FAIL diverging body $n rejected"; exit 1; }; done
 expect_fail 1 "while-true break accepted as returning" ./seed/ache check /tmp/ache-div6.ache 2>/dev/null
 expect_fail 1 "if-false return accepted as returning" ./seed/ache check /tmp/ache-div7.ache 2>/dev/null
+# accepted diverging bodies must also emit -Werror-clean C: the
+# exit builtin is noreturn, so an exit-only body is not a
+# missing return in C either
+for n in 1 2 3 4 5; do
+    ./seed/ache emit-c /tmp/ache-div$n.ache > /tmp/ache-div$n.c
+    cc -O2 -Wall -Wextra -Werror -o /tmp/ache-div$n /tmp/ache-div$n.c
+done
+[ "$(/tmp/ache-div3)" = "1" ] || { echo "FAIL diverging if-true value"; exit 1; }
+[ "$(/tmp/ache-div4)" = "2" ] || { echo "FAIL diverging if-false value"; exit 1; }
+expect_fail 1 "diverging exit body" /tmp/ache-div2
 # the smallest int is spellable: magnitude 2^63 directly under a
 # unary minus, decimal or hex, in expressions and match patterns;
 # bare, overshot, or after a binary minus it stays out of range,
