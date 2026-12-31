@@ -1439,10 +1439,17 @@ fn check_stmt(idx: int) {
         check_block(child_at(idx, 1))
         loop_depth -= 1
     } else if kind == "for" {
-        range_ok = 1
-        check_expr(child_at(idx, 0))
-        range_ok = 0
+        // Only the iterable itself may be a range: a range nested
+        // inside an array literal or call in the iterable must not
+        // consume the permission, or check would accept what
+        // codegen then rejects.
         let it = child_at(idx, 0)
+        range_ok = 0
+        if nkind[it] == "bin" && ntext[it] == ".." {
+            range_ok = 1
+        }
+        check_expr(it)
+        range_ok = 0
         let tt = infer(it)
         let is_range = nkind[it] == "bin" && ntext[it] == ".."
         if !is_range && tt != 6 && tt != 9 && tt != 5 {

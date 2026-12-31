@@ -1398,7 +1398,13 @@ static void check_stmt(int idx) {
             check_loop_depth++; check_block(child_at(idx,1)); check_loop_depth--;
             break;
         case N_FOR: {
-            check_range_ok = 1;
+            /* Only the iterable itself may be a range: a range nested
+               inside an array literal or call in the iterable must not
+               consume the permission, or check would accept what
+               codegen then rejects. */
+            { int it0 = child_at(idx,0);
+              check_range_ok = nodes[it0].kind == N_BIN && nodes[it0].n==2 &&
+                               !strncmp(nodes[it0].s, "..", 2); }
             check_expr(child_at(idx,0));
             check_range_ok = 0;
             { int it = child_at(idx,0), tt = infer(it);
