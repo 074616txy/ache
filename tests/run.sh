@@ -2100,7 +2100,8 @@ check_diff /tmp/ache-longarm.ache
 # arena-built "ache native" written at its strlen, empty left
 # side, strcmp equal/less/greater/prefix/empty, print_str
 # of a word and of the empty string, byte_at first/last,
-# slice middle/empty-at-end/whole);
+# slice middle/empty-at-end/whole, chr letters and a
+# high byte read back unsigned);
 # output is deterministic.
 # Executing the result needs Linux x86_64; building it does not.
 ./seed/ache emit-c compiler/elf.ache > /tmp/ache-elf.c
@@ -2212,10 +2213,14 @@ ache
 101
 ch
 
-ache" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
+ache
+A
+z
+200" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     # trap runtime: sed variants that divide by zero, overflow
     # INT64_MIN / -1, shift by 64, allocate a negative size and
-    # read one byte past a string and slice past its end
+    # read one byte past a string, slice past its end and
+    # chr the terminator
     # must print the seed
     # runtime's message to stderr and exit 1, not fault
     sed 's/emit_mov_imm32(rsi, 7) \/\/ checked divisor/emit_mov_imm32(rsi, 0) \/\/ checked divisor/' compiler/elf.ache > /tmp/ache-elf-trap0.ache
@@ -2224,7 +2229,8 @@ ache" ] && [ $rc -eq 0 ] || { echo "FAIL elf hello rc=$rc out=$out"; exit 1; }
     sed 's/emit_mov_imm32(rdi, 24) \/\/ arena alloc/emit_mov_imm(rdi, -1) \/\/ arena alloc/' compiler/elf.ache > /tmp/ache-elf-trap3.ache
     sed 's/emit_mov_imm32(rsi, 3) \/\/ byte_at last/emit_mov_imm32(rsi, 4) \/\/ byte_at last/' compiler/elf.ache > /tmp/ache-elf-trap4.ache
     sed 's/emit_mov_imm32(rdx, 3) \/\/ slice end/emit_mov_imm32(rdx, 5) \/\/ slice end/' compiler/elf.ache > /tmp/ache-elf-trap5.ache
-    for spec in "trap0 division by zero" "trap1 division overflow" "trap2 shift count out of range" "trap3 out of memory" "trap4 byte index out of bounds" "trap5 slice out of bounds"; do
+    sed 's/emit_mov_imm32(rdi, 65) \/\/ chr demo/emit_mov_imm32(rdi, 0) \/\/ chr demo/' compiler/elf.ache > /tmp/ache-elf-trap6.ache
+    for spec in "trap0 division by zero" "trap1 division overflow" "trap2 shift count out of range" "trap3 out of memory" "trap4 byte index out of bounds" "trap5 slice out of bounds" "trap6 chr out of range"; do
         set -- $spec; name=$1; shift; want="$*"
         ./seed/ache emit-c /tmp/ache-elf-$name.ache > /tmp/ache-elf-$name.c
         cc -O2 -Wall -Wextra -Werror -o /tmp/ache-elf-$name /tmp/ache-elf-$name.c

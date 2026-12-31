@@ -18,7 +18,7 @@
 // a mmap bump arena with an out-of-memory trap, and a
 // write_all loop the trap stubs share, and byte-loop
 // memcpy/memset/memcmp, strlen, arena strcat, strcmp,
-// print_str, bounds-checked byte_at and arena slice),
+// print_str, bounds-checked byte_at, arena slice and chr),
 // but every byte of it goes through the encoder, and addresses are
 // label fixups instead of hand-counted displacements. The
 // AST-to-code layer will feed this same encoder.
@@ -1247,6 +1247,27 @@ fn emit_slice(strlen_fn: int, alloc_fn: int, memcpy_fn: int, trap_oob: int) {
     emit_ret()
 }
 
+// chr(c): a one-byte arena string, trapping with the seed
+// runtime's message unless 1 <= c <= 255 (0 would be the
+// terminator itself). Subtracting 1 first folds both ends
+// into one unsigned compare: 0 and negatives wrap huge.
+// rbx holds c across the allocation; the single push keeps
+// rsp 16-aligned at the call.
+fn emit_chr(alloc_fn: int, trap_range: int) {
+    emit_push(rbx)
+    emit_mov_rr(rbx, rdi)
+    emit_mov_rr(rcx, rdi)
+    emit_dec_rr(rcx)
+    emit_alu_imm32(7, rcx, 254)
+    emit_jcc(7, trap_range)
+    emit_mov_imm32(rdi, 2)
+    emit_call(alloc_fn)
+    emit_mov_byte_mem_reg(rax, rbx)
+    emit_mov_byte_store_mem_imm(rax, 1, 0)
+    emit_pop(rbx)
+    emit_ret()
+}
+
 // ---- the demo program ----
 
 fn build_code() {
@@ -1290,6 +1311,9 @@ fn build_code() {
     let slice_fn = label_new()
     let trap_slice_oob = label_new()
     let msg_slice_oob = label_new()
+    let chr_fn = label_new()
+    let trap_chr_range = label_new()
+    let msg_chr_range = label_new()
     emit_mov_imm32(rax, 1)
     emit_mov_imm32(rdi, 1)
     emit_lea_rip(rsi, msg)
@@ -1860,6 +1884,24 @@ fn build_code() {
     emit_call(slice_fn)
     emit_mov_rr(rdi, rax)
     emit_call(print_str_fn)
+    // chr: two letters print_str'd, then a high byte read
+    // back through byte_at to prove it stays unsigned; the
+    // trap variant asks for the terminator itself
+    emit_mov_imm32(rdi, 65) // chr demo
+    emit_call(chr_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_str_fn)
+    emit_mov_imm32(rdi, 122)
+    emit_call(chr_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_str_fn)
+    emit_mov_imm32(rdi, 200)
+    emit_call(chr_fn)
+    emit_mov_rr(rdi, rax)
+    emit_mov_imm32(rsi, 0)
+    emit_call(byte_at_fn)
+    emit_mov_rr(rdi, rax)
+    emit_call(print_fn)
     emit_leave()
     emit_mov_imm32(rdi, 0)
     emit_mov_imm32(rax, 60)
@@ -2004,6 +2046,10 @@ fn build_code() {
     emit_slice(strlen_fn, alloc_fn, memcpy_fn, trap_slice_oob)
     label_define(trap_slice_oob)
     emit_trap_stub(msg_slice_oob, 20, write_fn)
+    label_define(chr_fn)
+    emit_chr(alloc_fn, trap_chr_range)
+    label_define(trap_chr_range)
+    emit_trap_stub(msg_chr_range, 17, write_fn)
     label_define(msg)
     // "hello\n"
     emit_u8(104)
@@ -2028,6 +2074,8 @@ fn build_code() {
     emit_bytes("byte index out of bounds\n")
     label_define(msg_slice_oob)
     emit_bytes("slice out of bounds\n")
+    label_define(msg_chr_range)
+    emit_bytes("chr out of range\n")
     label_define(str_a)
     emit_bytes("ache")
     emit_u8(0)
