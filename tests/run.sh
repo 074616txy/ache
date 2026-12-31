@@ -1806,6 +1806,14 @@ printf 'fn main() { let mut xs = [1, 2] insert(xs, 0 - 1, 9) }\n' > /tmp/ache-in
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-insert-neg /tmp/ache-insert-neg.c
 if /tmp/ache-insert-neg > /dev/null 2>&1; then echo "FAIL insert negative ran"; exit 1; fi
 emit_diff /tmp/ache-insert-neg.ache
+# A huge constant index must still compile -Werror clean and trap
+# at run time, not fail the C compile (gcc alloc-size analysis).
+printf 'fn main() { let mut xs = [1] insert(xs, 9223372036854775807, 9) }\n' > /tmp/ache-insert-huge.ache
+./seed/ache emit-c /tmp/ache-insert-huge.ache > /tmp/ache-insert-huge.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-insert-huge /tmp/ache-insert-huge.c
+if /tmp/ache-insert-huge > /dev/null 2> /tmp/ache-insert-huge.err; then echo "FAIL insert huge ran"; exit 1; fi
+grep -q "index out of bounds: 9223372036854775807 (len 1)" /tmp/ache-insert-huge.err || { echo "FAIL insert huge message"; exit 1; }
+emit_diff /tmp/ache-insert-huge.ache
 reject "insert immutable" 'fn main() { let xs = [1, 2] insert(xs, 0, 9) }'
 check_diff /tmp/ache-reject.ache
 reject "insert string" 'fn main() { let mut s = "ab" insert(s, 0, 9) }'
