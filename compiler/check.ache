@@ -1114,7 +1114,8 @@ fn builtin_ret(name: string) -> int {
        name == "map_len" || name == "map_get" || name == "parse_int" ||
        name == "now_ms" || name == "monotonic_ms" || name == "file_size" ||
        name == "index_of" || name == "last_index_of" ||
-       name == "index_of_from" || name == "count" {
+       name == "index_of_from" || name == "count" ||
+       name == "gcd" || name == "lcm" {
         return 0
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
@@ -1493,7 +1494,7 @@ fn is_reserved(name: string) -> bool {
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
-                 "sleep_ms", "abs", "min", "max", "sort_strings",
+                 "sleep_ms", "abs", "min", "max", "gcd", "lcm", "sort_strings",
                  "reverse", "list_dir", "path_join", "path_dir",
                  "path_base", "path_ext", "path_stem", "to_bytes",
                  "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
@@ -1743,7 +1744,7 @@ fn builtin_arity(name: string) -> int {
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "join" || name == "split" ||
        name == "starts_with" || name == "ends_with" ||
-       name == "repeat" ||
+       name == "repeat" || name == "gcd" || name == "lcm" ||
        name == "trim_chars" ||
        name == "path_join" ||
        name == "rename_file" {
@@ -1798,6 +1799,9 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "trim_chars" || name == "replace" ||
        name == "path_join" || name == "rename_file" {
         return 3
+    }
+    if name == "gcd" || name == "lcm" {
+        return 0
     }
     if name == "index_of_from" {
         if ai == 2 {
