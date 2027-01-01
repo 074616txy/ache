@@ -2085,350 +2085,12 @@ for name in rej-enum-struct-payload rej-enum-enum-payload rej-enum-unknown-varia
     enum_reject "$name"
 done
 echo "PASS native enum/match rejections"
-# String search and shaping builtins: index_of, last_index_of,
-# index_of_from, count, repeat, trim and trim_chars must match
-# the seed C backend byte for byte (stdout, stderr and exit
-# status), including empty needles and haystacks, overlapping
-# hits, non-overlapping count, repeat of a non-positive count,
-# all-whitespace trim and an empty trim_chars cutset.
-nb_str2_probe() {
-    local name=$1
-    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
-    "$tmp/seed" emit-c "$name.ache" >"$name.c"
-    cc -O1 "$name.c" -o "$name.ref"
-    probe_status=0
-    timeout 30 env -i PATH=/none "./$name.bin" \
-        >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
-    probe_ref_status=0
-    timeout 30 env -i PATH=/none "./$name.ref" \
-        >"$tmp/reference.out" 2>"$tmp/reference.err" || probe_ref_status=$?
-    [[ $probe_status == "$probe_ref_status" ]]
-    cmp "$tmp/reference.out" "$tmp/actual.out"
-    cmp "$tmp/reference.err" "$tmp/actual.err"
-}
-cat >nb2-search.ache <<'EOF'
-fn main() {
-    print(index_of("hello world", "world"))
-    print(index_of("hello", "z"))
-    print(index_of("hello", ""))
-    print(index_of("", ""))
-    print(index_of("", "a"))
-    print(index_of("aaa", "aa"))
-    print(last_index_of("hello world hello", "hello"))
-    print(last_index_of("aaa", "aa"))
-    print(last_index_of("hello", ""))
-    print(last_index_of("", ""))
-    print(last_index_of("", "a"))
-    print(last_index_of("hello", "z"))
-    print(index_of_from("abcabc", "bc", 0))
-    print(index_of_from("abcabc", "bc", 2))
-    print(index_of_from("abcabc", "bc", 4))
-    print(index_of_from("abc", "", 3))
-    print(index_of_from("abc", "", 0))
-    print(index_of_from("", "", 0))
-    print(index_of_from("abc", "c", 3))
-    print(count("aaa", "aa"))
-    print(count("aaaa", "aa"))
-    print(count("abcabc", "abc"))
-    print(count("hello", ""))
-    print(count("", ""))
-    print(count("", "a"))
-    print(count("hello", "z"))
-    print(count("aaaa", "a"))
-}
-EOF
-nb_str2_probe nb2-search
-cat >nb2-shape.ache <<'EOF'
-fn main() {
-    print("[" + repeat("ab", 3) + "]")
-    print("[" + repeat("ab", 1) + "]")
-    print("[" + repeat("ab", 0) + "]")
-    print("[" + repeat("ab", -5) + "]")
-    print("[" + repeat("", 100) + "]")
-    print(len(repeat("", 9223372036854775807)))
-    print(len(repeat("x", 1000)))
-    print("[" + trim("  hello  ") + "]")
-    print("[" + trim("     ") + "]")
-    print(len(trim("     ")))
-    print("[" + trim("") + "]")
-    print("[" + trim(" " + chr(9) + chr(10) + chr(13) + "hi" +
-                     chr(13) + chr(10) + chr(9) + " ") + "]")
-    print("[" + trim("no-trim") + "]")
-    print("[" + trim_chars("xxhelloxx", "x") + "]")
-    print("[" + trim_chars("xyxhelloxyx", "xy") + "]")
-    print("[" + trim_chars("  hello  ", "") + "]")
-    print("[" + trim_chars("aaaa", "a") + "]")
-    print(len(trim_chars("aaaa", "a")))
-    print("[" + trim_chars("", "x") + "]")
-    print("[" + trim_chars("hello", "z") + "]")
-}
-EOF
-nb_str2_probe nb2-shape
-echo "PASS native string search and shaping probes against C reference"
-# index_of_from outside 0..len(s) traps with the seed message,
-# exit 1, stdout before the trap preserved.
-cat >nb2-from-oob-high.ache <<'EOF'
-fn main() {
-    print("before")
-    print(index_of_from("abc", "b", 4))
-    print("after")
-}
-EOF
-nb_str2_probe nb2-from-oob-high
-[[ $probe_status == 1 ]]
-printf 'before\n' | cmp - "$tmp/actual.out"
-printf 'index_of_from out of bounds\n' | cmp - "$tmp/actual.err"
-cat >nb2-from-oob-neg.ache <<'EOF'
-fn main() {
-    print("before")
-    print(index_of_from("abc", "b", -1))
-    print("after")
-}
-EOF
-nb_str2_probe nb2-from-oob-neg
-[[ $probe_status == 1 ]]
-printf 'before\n' | cmp - "$tmp/actual.out"
-printf 'index_of_from out of bounds\n' | cmp - "$tmp/actual.err"
-echo "PASS native index_of_from out of bounds trap"
-# A repeat result too large to build traps the same way.
-cat >nb2-repeat-huge.ache <<'EOF'
-fn main() {
-    print("before")
-    print(len(repeat("ab", 9223372036854775807)))
-    print("after")
-}
-EOF
-nb_str2_probe nb2-repeat-huge
-[[ $probe_status == 1 ]]
-printf 'before\n' | cmp - "$tmp/actual.out"
-printf 'repeat: result too large\n' | cmp - "$tmp/actual.err"
-echo "PASS native repeat too large trap"
-# Wrong kinds and arities reject at compile time: rc 1, no
-# output file, empty stdout, a native subset diagnostic.
-nb2_reject() {
-    local name=$1
-    local status=0
-    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.unsupported" \
-        >"$tmp/out" 2>"$tmp/err" || status=$?
-    [[ $status == 1 && ! -e "$name.unsupported" && ! -e "$name.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
-    grep -Eq '^native subset: .+' "$tmp/err"
-}
-cat >nb2-rej-index-of-type.ache <<'EOF'
-fn main() {
-    print(index_of(1, "a"))
-}
-EOF
-cat >nb2-rej-last-index-of-type.ache <<'EOF'
-fn main() {
-    print(last_index_of("a", 2))
-}
-EOF
-cat >nb2-rej-index-of-from-type.ache <<'EOF'
-fn main() {
-    print(index_of_from("a", "b", "c"))
-}
-EOF
-cat >nb2-rej-count-arity.ache <<'EOF'
-fn main() {
-    print(count("a"))
-}
-EOF
-cat >nb2-rej-repeat-type.ache <<'EOF'
-fn main() {
-    print(repeat("a", "b"))
-}
-EOF
-cat >nb2-rej-trim-type.ache <<'EOF'
-fn main() {
-    print(trim(1))
-}
-EOF
-cat >nb2-rej-trim-chars-type.ache <<'EOF'
-fn main() {
-    print(trim_chars("a", 1))
-}
-EOF
-for name in nb2-rej-index-of-type nb2-rej-last-index-of-type \
-            nb2-rej-index-of-from-type nb2-rej-count-arity \
-            nb2-rej-repeat-type nb2-rej-trim-type \
-            nb2-rej-trim-chars-type; do
-    nb2_reject "$name"
-done
-echo "PASS native string builtin rejections"
-# Known subset limits must reject cleanly: rc 1, no output file.
-# check/emit now get past map_new and reject on index_of, the next
-# unsupported builtin in both files.
-for f in check emit fib; do
-    status=0
-    timeout 30 env -i PATH=/none ./N3 build "$f.ache" -o "$f.unsupported" \
-        >"$tmp/out" 2>"$tmp/err" || status=$?
-    [[ $status == 1 && ! -e "$f.unsupported" && ! -e "$f.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
-    if [[ $f == fib ]]; then
-        grep -Fxq 'native subset: expression float at line 21' "$tmp/err"
-    else
-        grep -Fxq 'native subset: unsupported function index_of' "$tmp/err"
-    fi
-done
-echo "PASS native subset rejections"
 # String builtins parse_int, starts_with, ends_with, is_alpha,
 # is_space, upper and lower: each probe must match the seed C
 # backend byte for byte (stdout, stderr and exit status). The
 # working directory is still $w, holding ./N3 and the probe
 # sources written below.
 nb_str1_probe() {
-# pad_left, pad_right, replace and fields: each probe must match
-# the seed C backend byte for byte (stdout, stderr, exit status).
-nb_str3_probe() {
-# Time and int abs/min/max, differentially against the seed C
-# backend (stdout, stderr and exit status byte for byte). Raw
-# clock readings differ between the two runs, so the clock
-# probe prints only booleans both backends must agree on:
-# now_ms past a fixed epoch bound and monotonic_ms never going
-# backwards across a sleep. abs/min/max are int only here --
-# there is no float kind in the native subset, so a float
-# argument rejects like any other float expression.
-nb5_probe() {
-# sort, sort_strings and reverse: each probe must match the seed
-# C backend byte for byte (stdout, stderr and exit status), like
-# the map probes above.
-nb_sort_probe() {
-# Directory and byte-array builtins against the C backend.
-# list_dir runs in twin directories (the fsprobe shape):
-# dotfiles, a subdirectory, symlinks to a directory, a file
-# and nothing, a name past "z" in unsigned byte order, and
-# 300 entries created in reverse order, so the sorted output
-# must match qsort byte for byte. mkdir is probed for
-# success, an existing directory, an existing file and a
-# missing parent, and the created mode must match under the
-# same umask.
-cat >nb9-dir.ache <<'EOF'
-fn main() {
-    print(is_dir("d"))
-    print(is_dir("d/a.txt"))
-    print(is_dir("nope"))
-    print(is_dir("."))
-    print(is_dir("d/linkdir"))
-    print(is_dir("d/linkfile"))
-    print(is_dir("d/broken"))
-    let here = list_dir(".")
-    print(len(here))
-    for n in here { print(n) }
-    print(len(list_dir("d/")))
-    let mut names = list_dir("d")
-    print(len(names))
-    for n in names { print(n) }
-    push(names, "zzz")
-    print(len(names))
-    print(names[len(names) - 1])
-    print(mkdir("d/newdir"))
-    print(is_dir("d/newdir"))
-    print(mkdir("d/newdir"))
-    print(mkdir("d/a.txt"))
-    print(mkdir("nope/sub"))
-    print(len(list_dir("d/newdir")))
-    let many = list_dir("many")
-    print(len(many))
-    print(many[0])
-    print(many[len(many) - 1])
-    for n in many { print(n) }
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build nb9-dir.ache -o nb9-dir.bin
-"$tmp/seed" emit-c nb9-dir.ache >nb9-dir.c
-cc -O1 nb9-dir.c -o nb9-dir.ref
-nb9_setup() {
-    mkdir -p "$1/d/sub" "$1/many"
-    : >"$1/d/a.txt"
-    : >"$1/d/B.txt"
-    : >"$1/d/.hidden"
-    : >"$1/d/z"
-    local nb9_utf
-    nb9_utf=$(printf '\303\251.txt')
-    : >"$1/d/$nb9_utf"
-    ln -s sub "$1/d/linkdir"
-    ln -s a.txt "$1/d/linkfile"
-    ln -s nope "$1/d/broken"
-    local i
-    for i in $(seq 299 -1 0); do
-        printf -v nb9_name 'f%03d' "$i"
-        : >"$1/many/$nb9_name"
-    done
-}
-mkdir nb9-native nb9-ref
-nb9_setup nb9-native
-nb9_setup nb9-ref
-cp nb9-dir.bin nb9-native/prog
-cp nb9-dir.ref nb9-ref/prog
-status=0
-(cd nb9-native && timeout 30 env -i PATH=/none ./prog) \
-    >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
-[[ $status == 0 ]]
-status=0
-(cd nb9-ref && timeout 30 env -i PATH=/none ./prog) \
-    >"$tmp/reference.out" 2>"$tmp/reference.err" || status=$?
-[[ $status == 0 ]]
-cmp "$tmp/reference.out" "$tmp/actual.out"
-cmp "$tmp/reference.err" "$tmp/actual.err"
-[[ $(stat -c %a nb9-native/d/newdir) == \
-   $(stat -c %a nb9-ref/d/newdir) ]]
-echo "PASS native list_dir/is_dir/mkdir against C reference"
-# A missing directory, a regular file and the empty path all
-# trap like the C backend: the exact message with the path,
-# exit 2, and output before the trap still delivered.
-cat >nb9-open.ache <<'EOF'
-fn main() {
-    print("before")
-    let names = list_dir(arg(1))
-    print(len(names))
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build nb9-open.ache -o nb9-open.bin
-"$tmp/seed" emit-c nb9-open.ache >nb9-open.c
-cc -O1 nb9-open.c -o nb9-open.ref
-for nb9_arg in nope d/a.txt ""; do
-    status=0
-    (cd nb9-native && timeout 30 env -i PATH=/none \
-        ../nb9-open.bin "$nb9_arg") \
-        >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
-    [[ $status == 2 ]]
-    status=0
-    (cd nb9-ref && timeout 30 env -i PATH=/none \
-        ../nb9-open.ref "$nb9_arg") \
-        >"$tmp/reference.out" 2>"$tmp/reference.err" || status=$?
-    [[ $status == 2 ]]
-    cmp "$tmp/reference.out" "$tmp/actual.out"
-    cmp "$tmp/reference.err" "$tmp/actual.err"
-    printf 'cannot open directory %s\n' "$nb9_arg" | \
-        cmp - "$tmp/actual.err"
-    printf 'before\n' | cmp - "$tmp/actual.out"
-done
-echo "PASS native list_dir open trap against C reference"
-# to_bytes/from_bytes roundtrip, including the empty string,
-# bytes past 127, a mutated array, a global initializer and
-# every value 1..255 in both directions.
-nb9_probe() {
-# Path helpers: pure string operations on '/' only, matching the
-# seed C backend byte for byte (stdout, stderr and exit status).
-# Results print bracketed so empty strings stay visible, with
-# equality and length comparisons alongside. No "." or ".."
-# normalization anywhere, and path_join is not a sandbox: an
-# absolute second argument replaces the first.
-nb_path_probe() {
-# Array mutators: pop, remove_at, insert, clear, truncate and
-# swap on int and string arrays, differentially against the seed
-# C backend (stdout, stderr and exit status byte for byte), traps
-# included. Arrays cannot be parameters in this subset, so the
-# show helper reads a global alias.
-nb_arr_probe() {
-# Stdin builtins: read_line and read_stdin share one buffered
-# reader, so identical stdin bytes fed to the native binary and
-# the seed C reference must produce identical stdout, stderr and
-# exit status, including interleaving the two, a partial final
-# line, empty input, NUL traps, lines far past the reader's
-# chunk size, and allocation churn between reads (the reader
-# state must survive arena growth). A closed stdin is the read
-# error trap, exit 2, for both.
-nb10_probe() {
     local name=$1
     timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
     "$tmp/seed" emit-c "$name.ache" >"$name.c"
@@ -2650,6 +2312,193 @@ nb_str1_probe nb1-range-huge
 printf 'before\n' | cmp - "$tmp/actual.out"
 printf 'parse_int: integer out of range\n' | cmp - "$tmp/actual.err"
 echo "PASS native parse_int traps"
+# String search and shaping builtins: index_of, last_index_of,
+# index_of_from, count, repeat, trim and trim_chars must match
+# the seed C backend byte for byte (stdout, stderr and exit
+# status), including empty needles and haystacks, overlapping
+# hits, non-overlapping count, repeat of a non-positive count,
+# all-whitespace trim and an empty trim_chars cutset.
+nb_str2_probe() {
+    local name=$1
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
+    "$tmp/seed" emit-c "$name.ache" >"$name.c"
+    cc -O1 "$name.c" -o "$name.ref"
+    probe_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
+    probe_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" || probe_ref_status=$?
+    [[ $probe_status == "$probe_ref_status" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+}
+cat >nb2-search.ache <<'EOF'
+fn main() {
+    print(index_of("hello world", "world"))
+    print(index_of("hello", "z"))
+    print(index_of("hello", ""))
+    print(index_of("", ""))
+    print(index_of("", "a"))
+    print(index_of("aaa", "aa"))
+    print(last_index_of("hello world hello", "hello"))
+    print(last_index_of("aaa", "aa"))
+    print(last_index_of("hello", ""))
+    print(last_index_of("", ""))
+    print(last_index_of("", "a"))
+    print(last_index_of("hello", "z"))
+    print(index_of_from("abcabc", "bc", 0))
+    print(index_of_from("abcabc", "bc", 2))
+    print(index_of_from("abcabc", "bc", 4))
+    print(index_of_from("abc", "", 3))
+    print(index_of_from("abc", "", 0))
+    print(index_of_from("", "", 0))
+    print(index_of_from("abc", "c", 3))
+    print(count("aaa", "aa"))
+    print(count("aaaa", "aa"))
+    print(count("abcabc", "abc"))
+    print(count("hello", ""))
+    print(count("", ""))
+    print(count("", "a"))
+    print(count("hello", "z"))
+    print(count("aaaa", "a"))
+}
+EOF
+nb_str2_probe nb2-search
+cat >nb2-shape.ache <<'EOF'
+fn main() {
+    print("[" + repeat("ab", 3) + "]")
+    print("[" + repeat("ab", 1) + "]")
+    print("[" + repeat("ab", 0) + "]")
+    print("[" + repeat("ab", -5) + "]")
+    print("[" + repeat("", 100) + "]")
+    print(len(repeat("", 9223372036854775807)))
+    print(len(repeat("x", 1000)))
+    print("[" + trim("  hello  ") + "]")
+    print("[" + trim("     ") + "]")
+    print(len(trim("     ")))
+    print("[" + trim("") + "]")
+    print("[" + trim(" " + chr(9) + chr(10) + chr(13) + "hi" +
+                     chr(13) + chr(10) + chr(9) + " ") + "]")
+    print("[" + trim("no-trim") + "]")
+    print("[" + trim_chars("xxhelloxx", "x") + "]")
+    print("[" + trim_chars("xyxhelloxyx", "xy") + "]")
+    print("[" + trim_chars("  hello  ", "") + "]")
+    print("[" + trim_chars("aaaa", "a") + "]")
+    print(len(trim_chars("aaaa", "a")))
+    print("[" + trim_chars("", "x") + "]")
+    print("[" + trim_chars("hello", "z") + "]")
+}
+EOF
+nb_str2_probe nb2-shape
+echo "PASS native string search and shaping probes against C reference"
+# index_of_from outside 0..len(s) traps with the seed message,
+# exit 1, stdout before the trap preserved.
+cat >nb2-from-oob-high.ache <<'EOF'
+fn main() {
+    print("before")
+    print(index_of_from("abc", "b", 4))
+    print("after")
+}
+EOF
+nb_str2_probe nb2-from-oob-high
+[[ $probe_status == 1 ]]
+printf 'before\n' | cmp - "$tmp/actual.out"
+printf 'index_of_from out of bounds\n' | cmp - "$tmp/actual.err"
+cat >nb2-from-oob-neg.ache <<'EOF'
+fn main() {
+    print("before")
+    print(index_of_from("abc", "b", -1))
+    print("after")
+}
+EOF
+nb_str2_probe nb2-from-oob-neg
+[[ $probe_status == 1 ]]
+printf 'before\n' | cmp - "$tmp/actual.out"
+printf 'index_of_from out of bounds\n' | cmp - "$tmp/actual.err"
+echo "PASS native index_of_from out of bounds trap"
+# A repeat result too large to build traps the same way.
+cat >nb2-repeat-huge.ache <<'EOF'
+fn main() {
+    print("before")
+    print(len(repeat("ab", 9223372036854775807)))
+    print("after")
+}
+EOF
+nb_str2_probe nb2-repeat-huge
+[[ $probe_status == 1 ]]
+printf 'before\n' | cmp - "$tmp/actual.out"
+printf 'repeat: result too large\n' | cmp - "$tmp/actual.err"
+echo "PASS native repeat too large trap"
+# Wrong kinds and arities reject at compile time: rc 1, no
+# output file, empty stdout, a native subset diagnostic.
+nb2_reject() {
+    local name=$1
+    local status=0
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.unsupported" \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e "$name.unsupported" && ! -e "$name.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
+    grep -Eq '^native subset: .+' "$tmp/err"
+}
+cat >nb2-rej-index-of-type.ache <<'EOF'
+fn main() {
+    print(index_of(1, "a"))
+}
+EOF
+cat >nb2-rej-last-index-of-type.ache <<'EOF'
+fn main() {
+    print(last_index_of("a", 2))
+}
+EOF
+cat >nb2-rej-index-of-from-type.ache <<'EOF'
+fn main() {
+    print(index_of_from("a", "b", "c"))
+}
+EOF
+cat >nb2-rej-count-arity.ache <<'EOF'
+fn main() {
+    print(count("a"))
+}
+EOF
+cat >nb2-rej-repeat-type.ache <<'EOF'
+fn main() {
+    print(repeat("a", "b"))
+}
+EOF
+cat >nb2-rej-trim-type.ache <<'EOF'
+fn main() {
+    print(trim(1))
+}
+EOF
+cat >nb2-rej-trim-chars-type.ache <<'EOF'
+fn main() {
+    print(trim_chars("a", 1))
+}
+EOF
+for name in nb2-rej-index-of-type nb2-rej-last-index-of-type \
+            nb2-rej-index-of-from-type nb2-rej-count-arity \
+            nb2-rej-repeat-type nb2-rej-trim-type \
+            nb2-rej-trim-chars-type; do
+    nb2_reject "$name"
+done
+echo "PASS native string builtin rejections"
+# pad_left, pad_right, replace and fields: each probe must match
+# the seed C backend byte for byte (stdout, stderr, exit status).
+nb_str3_probe() {
+    local name=$1
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
+    "$tmp/seed" emit-c "$name.ache" >"$name.c"
+    cc -O1 "$name.c" -o "$name.ref"
+    probe_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
+    probe_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" || probe_ref_status=$?
+    [[ $probe_status == "$probe_ref_status" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+}
 # Cycling and truncated pads, width at/below the string length,
 # zero and negative widths, an empty string, an empty pad when no
 # padding is needed (no trap), and composition. Padding is by
@@ -2826,348 +2675,6 @@ echo "PASS native pad traps"
 nb3_reject() {
     local name=$1
     local status=0
-    nb5_status=0
-    timeout 30 env -i PATH=/none "./$name.bin" \
-        >"$tmp/actual.out" 2>"$tmp/actual.err" || nb5_status=$?
-    nb5_ref_status=0
-    timeout 30 env -i PATH=/none "./$name.ref" \
-        >"$tmp/reference.out" 2>"$tmp/reference.err" || nb5_ref_status=$?
-    [[ $nb5_status == "$nb5_ref_status" ]]
-    cmp "$tmp/reference.out" "$tmp/actual.out"
-    cmp "$tmp/reference.err" "$tmp/actual.err"
-}
-cat >nb5-absminmax.ache <<'EOF'
-let mut n = 0
-fn bump(v: int) -> int { n += 1 return v + n }
-fn main() {
-    print(abs(0))
-    print(abs(7))
-    print(abs(-7))
-    print(abs(9223372036854775807))
-    print(abs(-9223372036854775807))
-    print(min(3, 9))
-    print(min(9, 3))
-    print(min(-5, -5))
-    print(min(0, -1))
-    print(max(3, 9))
-    print(max(9, 3))
-    print(max(-5, -5))
-    print(max(0, -1))
-    print(min(-9223372036854775807 - 1, 9223372036854775807))
-    print(max(-9223372036854775807 - 1, 9223372036854775807))
-    print(abs(min(-3, 2)))
-    print(max(abs(-10), min(4, 20)))
-    print(min(bump(10), bump(0)))
-    print(n)
-    print(max(bump(0), bump(10)))
-    print(n)
-}
-EOF
-nb5_probe nb5-absminmax
-# abs of the smallest int traps with the seed's message and
-# exit 1, after the earlier output.
-cat >nb5-abs-overflow.ache <<'EOF'
-fn main() {
-    print(1)
-    print(abs(-9223372036854775807 - 1))
-    print(2)
-}
-EOF
-nb5_probe nb5-abs-overflow
-cat >nb5-sleep.ache <<'EOF'
-fn main() {
-    sleep_ms(0)
-    print(1)
-    sleep_ms(5)
-    print(2)
-}
-EOF
-nb5_probe nb5-sleep
-cat >nb5-sleep-negative.ache <<'EOF'
-fn main() {
-    print(1)
-    sleep_ms(-1)
-    print(2)
-}
-EOF
-nb5_probe nb5-sleep-negative
-cat >nb5-clock.ache <<'EOF'
-fn main() {
-    print(now_ms() > 1700000000000)
-    let a = monotonic_ms()
-    sleep_ms(5)
-    let b = monotonic_ms()
-    print(b >= a)
-    print(monotonic_ms() >= b)
-    print(now_ms() > 1700000000000)
-}
-EOF
-nb5_probe nb5-clock
-# Arity, kind and void-position misuse reject at compile time:
-# rc 1, no output file, a native subset diagnostic.
-cat >nb5-rej-now-arity.ache <<'EOF'
-fn main() { print(now_ms(1)) }
-EOF
-cat >nb5-rej-sleep-value.ache <<'EOF'
-fn main() { let x = sleep_ms(1) print(x) }
-EOF
-cat >nb5-rej-abs-type.ache <<'EOF'
-fn main() { print(abs("x")) }
-EOF
-cat >nb5-rej-min-arity.ache <<'EOF'
-fn main() { print(min(1)) }
-EOF
-for name in nb5-rej-now-arity nb5-rej-sleep-value \
-            nb5-rej-abs-type nb5-rej-min-arity; do
-    status=0
-# Duplicates, negatives and both int64 extremes, already-sorted
-# and reverse-sorted input, empty and single-element no-ops, an
-# alias seeing the sorted order, a global sorted in a function,
-# and sorting again after a push.
-cat >nb7-sort.ache <<'EOF'
-let mut g = [9, -9, 9, 0]
-fn sort_g() {
-    sort(g)
-}
-fn main() {
-    let mut xs = [5, -1, 3, 3, 0, 9223372036854775807,
-                  -9223372036854775807 - 1, -5, 9223372036854775807,
-                  -9223372036854775807 - 1]
-    sort(xs)
-    print(len(xs))
-    for x in xs { print(x) }
-    let mut sorted = [-3, -3, 0, 7, 7, 100]
-    sort(sorted)
-    for x in sorted { print(x) }
-    let mut backwards = [100, 7, 7, 0, -3, -3]
-    sort(backwards)
-    for x in backwards { print(x) }
-    let mut empty = []
-    sort(empty)
-    print(len(empty))
-    let mut one = [42]
-    sort(one)
-    print(one[0])
-    let mut ys = [3, 1, 2]
-    let zs = ys
-    sort(ys)
-    print(zs[0])
-    print(zs[1])
-    print(zs[2])
-    sort_g()
-    for x in g { print(x) }
-    push(ys, 0)
-    push(ys, 2)
-    sort(ys)
-    print(len(ys))
-    for x in ys { print(x) }
-}
-EOF
-nb_sort_probe nb7-sort
-# Bytewise string order: the empty string and prefixes first,
-# case-sensitive, duplicates kept, chr(127) before chr(128) and
-# chr(255) last; empty (from map_keys) and single-element
-# no-ops, and an alias seeing the sorted order.
-cat >nb7-sortstrings.ache <<'EOF'
-fn main() {
-    let mut ws = ["pear", "Apple", "apple", "pear", "", "app",
-                  "apple", "Z", "z", "10", "2", "_x", "a", "aa", "aA"]
-    sort_strings(ws)
-    print(len(ws))
-    for w in ws { print(w) }
-    let mut hi = [chr(255), "z", chr(128), chr(127), "zz"]
-    sort_strings(hi)
-    print(len(hi))
-    for w in hi { print(byte_at(w, 0)) }
-    let mut m = map_new()
-    let mut none = map_keys(m)
-    sort_strings(none)
-    print(len(none))
-    let mut one = ["x"]
-    sort_strings(one)
-    print(one[0])
-    let mut ys = ["c", "a", "b"]
-    let zs = ys
-    sort_strings(ys)
-    print(zs[0])
-    print(zs[1])
-    print(zs[2])
-    push(ys, "aa")
-    sort_strings(ys)
-    for w in ys { print(w) }
-}
-EOF
-nb_sort_probe nb7-sortstrings
-# Reverse either array kind in place: even and odd lengths,
-# empty and single-element no-ops, reversing twice restores the
-# original, an alias sees the reversal, and a global reversed
-# in a function.
-cat >nb7-reverse.ache <<'EOF'
-let mut g = [1, 2, 3]
-fn reverse_g() {
-    reverse(g)
-}
-fn main() {
-    let mut xs = [1, 2, 3, 4]
-    reverse(xs)
-    for x in xs { print(x) }
-    let mut ys = [1, 2, 3]
-    reverse(ys)
-    for y in ys { print(y) }
-    reverse(ys)
-    for y in ys { print(y) }
-    let mut empty = []
-    reverse(empty)
-    print(len(empty))
-    let mut one = [42]
-    reverse(one)
-    print(one[0])
-    let mut ws = ["a", "b", "c", "d", "e"]
-    reverse(ws)
-    for w in ws { print(w) }
-    let mut m = map_new()
-    let mut none = map_keys(m)
-    reverse(none)
-    print(len(none))
-    let mut one_s = ["x"]
-    reverse(one_s)
-    print(one_s[0])
-    let mut zs = [10, 20, 30]
-    let alias = zs
-    reverse(zs)
-    print(alias[0])
-    print(alias[2])
-    reverse_g()
-    for x in g { print(x) }
-    let mut extremes = [9223372036854775807, 0,
-                        -9223372036854775807 - 1]
-    sort(extremes)
-    reverse(extremes)
-    for x in extremes { print(x) }
-}
-EOF
-nb_sort_probe nb7-reverse
-# 1000-element deterministic pseudo-random inputs: wide-range
-# ints, narrow-range ints (heavy duplicates), ascending and
-# descending ints, and shuffled strings. Sortedness is checked
-# in the program itself, so a wrong order prints a nonzero
-# violation count even where the endpoints happen to match,
-# and every shuffled string is printed so the byte-for-byte
-# comparison covers the full order; the large int array is
-# then reversed and checked descending.
-cat >nb7-large.ache <<'EOF'
-fn main() {
-    let mut big = []
-    let mut s = 123456789
-    let mut i = 0
-    while i < 1000 {
-        s = (s * 1103515245 + 12345) % 2000000000
-        push(big, s - 1000000000)
-        i += 1
-    }
-    sort(big)
-    print(len(big))
-    let mut bad = 0
-    let mut sum = 0
-    i = 0
-    while i < len(big) {
-        if i > 0 && big[i] < big[i - 1] { bad += 1 }
-        sum += big[i]
-        i += 1
-    }
-    print(bad)
-    print(sum)
-    print(big[0])
-    print(big[1])
-    print(big[500])
-    print(big[998])
-    print(big[999])
-    reverse(big)
-    bad = 0
-    i = 1
-    while i < len(big) {
-        if big[i] > big[i - 1] { bad += 1 }
-        i += 1
-    }
-    print(bad)
-    print(big[0])
-    print(big[999])
-    let mut narrow = []
-    s = 987654321
-    i = 0
-    while i < 1000 {
-        s = (s * 1103515245 + 12345) % 2000000000
-        push(narrow, s % 7 - 3)
-        i += 1
-    }
-    sort(narrow)
-    bad = 0
-    sum = 0
-    i = 0
-    while i < len(narrow) {
-        if i > 0 && narrow[i] < narrow[i - 1] { bad += 1 }
-        sum += narrow[i] * (i + 1)
-        i += 1
-    }
-    print(bad)
-    print(sum)
-    print(narrow[0])
-    print(narrow[999])
-    let mut asc = []
-    let mut desc = []
-    i = 0
-    while i < 1000 {
-        push(asc, i - 500)
-        push(desc, 499 - i)
-        i += 1
-    }
-    sort(asc)
-    sort(desc)
-    bad = 0
-    i = 0
-    while i < 1000 {
-        if asc[i] != i - 500 { bad += 1 }
-        if desc[i] != i - 500 { bad += 1 }
-        i += 1
-    }
-    print(bad)
-    print(asc[0])
-    print(desc[999])
-    let mut ws = ["k0"]
-    i = 1
-    while i < 1000 {
-        push(ws, "k" + str((i * 7919) % 1000))
-        i += 1
-    }
-    sort_strings(ws)
-    print(len(ws))
-    for w in ws { print(w) }
-    reverse(ws)
-    print(ws[0])
-    print(ws[1])
-    print(ws[500])
-    print(ws[999])
-}
-EOF
-nb_sort_probe nb7-large
-echo "PASS native sort/sort_strings/reverse probes against C reference"
-# Wrong kinds, immutable or temporary targets, wrong arity and
-# void use must reject at compile time: rc 1, no output file,
-# empty stdout, a native subset diagnostic.
-nb_sort_reject() {
-# A trap probe must also match the exact expected stderr line,
-# not merely agree with the reference.
-nb_arr_trap() {
-    local name=$1
-    local expected=$2
-    nb_arr_probe "$name"
-    [[ $probe_status == 1 ]]
-    printf '%s\n' "$expected" | cmp - "$tmp/actual.err"
-    printf 'before\n' | cmp - "$tmp/actual.out"
-}
-nb_arr_reject() {
-    local name=$1
-    local status=0
     timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.unsupported" \
         >"$tmp/out" 2>"$tmp/err" || status=$?
     [[ $status == 1 && ! -e "$name.unsupported" && ! -e "$name.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
@@ -3224,188 +2731,27 @@ for name in nb3-rej-pad-arity nb3-rej-pad-string nb3-rej-pad-width \
     nb3_reject "$name"
 done
 echo "PASS native pad/replace/fields rejections"
-done
-echo "PASS native time and abs/min/max probes against C reference"
-cat >nb7-rej-sort-strings.ache <<'EOF'
-fn main() {
-    let mut xs = ["b", "a"]
-    sort(xs)
+# Path helpers: pure string operations on '/' only, matching the
+# seed C backend byte for byte (stdout, stderr and exit status).
+# Results print bracketed so empty strings stay visible, with
+# equality and length comparisons alongside. No "." or ".."
+# normalization anywhere, and path_join is not a sandbox: an
+# absolute second argument replaces the first.
+nb_path_probe() {
+    local name=$1
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
+    "$tmp/seed" emit-c "$name.ache" >"$name.c"
+    cc -O1 "$name.c" -o "$name.ref"
+    probe_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
+    probe_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" || probe_ref_status=$?
+    [[ $probe_status == "$probe_ref_status" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
 }
-EOF
-cat >nb7-rej-sortstrings-ints.ache <<'EOF'
-fn main() {
-    let mut xs = [2, 1]
-    sort_strings(xs)
-}
-EOF
-cat >nb7-rej-reverse-string.ache <<'EOF'
-fn main() {
-    let mut s = "ab"
-    reverse(s)
-}
-EOF
-cat >nb7-rej-reverse-int.ache <<'EOF'
-fn main() {
-    let mut x = 1
-    reverse(x)
-}
-EOF
-cat >nb7-rej-sort-map.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    sort(m)
-}
-EOF
-cat >nb7-rej-reverse-map.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    reverse(m)
-}
-EOF
-cat >nb7-rej-sort-immutable.ache <<'EOF'
-fn main() {
-    let xs = [2, 1]
-    sort(xs)
-}
-EOF
-cat >nb7-rej-sortstrings-immutable.ache <<'EOF'
-fn main() {
-    let ws = ["b", "a"]
-    sort_strings(ws)
-}
-EOF
-cat >nb7-rej-reverse-immutable.ache <<'EOF'
-fn main() {
-    let xs = [1, 2]
-    reverse(xs)
-}
-EOF
-cat >nb7-rej-sort-temporary.ache <<'EOF'
-fn main() {
-    sort([2, 1])
-}
-EOF
-cat >nb7-rej-reverse-temporary.ache <<'EOF'
-fn main() {
-    reverse([1, 2])
-}
-EOF
-cat >nb7-rej-sort-arity0.ache <<'EOF'
-fn main() {
-    sort()
-}
-EOF
-cat >nb7-rej-sort-arity2.ache <<'EOF'
-fn main() {
-    let mut xs = [2, 1]
-    sort(xs, xs)
-}
-EOF
-cat >nb7-rej-reverse-arity2.ache <<'EOF'
-fn main() {
-    let mut xs = [1, 2]
-    reverse(xs, xs)
-}
-EOF
-cat >nb7-rej-sort-void.ache <<'EOF'
-fn main() {
-    let mut xs = [2, 1]
-    print(sort(xs))
-}
-EOF
-cat >nb7-rej-sortstrings-void.ache <<'EOF'
-fn main() {
-    let mut ws = ["b", "a"]
-    print(sort_strings(ws))
-}
-EOF
-cat >nb7-rej-reverse-void.ache <<'EOF'
-fn main() {
-    let mut xs = [1, 2]
-    print(reverse(xs))
-}
-EOF
-cat >nb7-rej-sort-redefine.ache <<'EOF'
-fn sort(xs: int) { }
-fn main() { }
-EOF
-for name in nb7-rej-sort-strings nb7-rej-sortstrings-ints \
-            nb7-rej-reverse-string nb7-rej-reverse-int \
-            nb7-rej-sort-map nb7-rej-reverse-map \
-            nb7-rej-sort-immutable nb7-rej-sortstrings-immutable \
-            nb7-rej-reverse-immutable nb7-rej-sort-temporary \
-            nb7-rej-reverse-temporary nb7-rej-sort-arity0 \
-            nb7-rej-sort-arity2 nb7-rej-reverse-arity2 \
-            nb7-rej-sort-void nb7-rej-sortstrings-void \
-            nb7-rej-reverse-void nb7-rej-sort-redefine; do
-    nb_sort_reject "$name"
-done
-echo "PASS native sort/sort_strings/reverse rejections"
-cat >nb9-bytes.ache <<'EOF'
-let mut g = to_bytes("hi")
-fn main() {
-    print(len(g))
-    print(g[0])
-    print(from_bytes(g))
-    let b = to_bytes("Hello")
-    print(len(b))
-    let mut sum = 0
-    for v in b { sum += v }
-    print(sum)
-    print(b[0])
-    print(b[4])
-    print(from_bytes(b))
-    print(len(to_bytes("")))
-    print(len(from_bytes(to_bytes(""))))
-    let hi = to_bytes(chr(195) + chr(169))
-    print(len(hi))
-    print(hi[0])
-    print(hi[1])
-    print(from_bytes(hi))
-    print(from_bytes([255, 1, 65]))
-    let mut c = [72, 105]
-    push(c, 33)
-    print(from_bytes(c))
-    let mut all = []
-    let mut i = 1
-    while i <= 255 { push(all, i) i += 1 }
-    let s = from_bytes(all)
-    let back = to_bytes(s)
-    print(len(s))
-    print(len(back))
-    print(back[0])
-    print(back[254])
-    let mut bad = 0
-    i = 0
-    while i < 255 {
-        if back[i] != i + 1 { bad += 1 }
-        i += 1
-    }
-    print(bad)
-}
-EOF
-nb9_probe nb9-bytes
-[[ $probe_status == 0 ]]
-echo "PASS native to_bytes/from_bytes against C reference"
-# from_bytes traps on a value outside 1..255, after a valid
-# prefix, with the C backend's exact message and exit 1.
-for nb9_v in 0 256 -1 1000000; do
-    cat >nb9-trap.ache <<EOF
-fn main() {
-    print("before")
-    print(from_bytes([65, $nb9_v]))
-    print("after")
-}
-EOF
-    nb9_probe nb9-trap
-    [[ $probe_status == 1 ]]
-    printf 'from_bytes: byte out of range\n' | cmp - "$tmp/actual.err"
-    printf 'before\n' | cmp - "$tmp/actual.out"
-done
-echo "PASS native from_bytes range trap against C reference"
-# Wrong kinds and arities reject at compile time: rc 1, no
-# output file, as do declarations taking a builtin's name.
-nb9_reject() {
 # path_join: one slash at the seam, trailing slashes on the
 # first argument trimmed down to a single leading one, empty
 # arguments on either side, absolute second argument wins.
@@ -3627,119 +2973,6 @@ echo "PASS native path builtins"
 # compile time: rc 1, no output file, empty stdout, the exact
 # native subset diagnostic.
 nb_path_reject() {
-# env_get/env_has and write_file/append_file, differentially
-# against the C backend. The environment is controlled exactly
-# (env -i plus named variables) for both binaries: a set value,
-# a present-but-empty value, a missing name, the empty name,
-# and names containing '=', which getenv matches against
-# entries like "A=B=val" exactly as the native scan must.
-cat >nb8-env.ache <<'EOF'
-fn main() {
-    print("[" + env_get("NB8_A") + "]")
-    print(env_has("NB8_A"))
-    print(len(env_get("NB8_EMPTY")))
-    print(env_has("NB8_EMPTY"))
-    print(len(env_get("NB8_MISSING")))
-    print(env_has("NB8_MISSING"))
-    print(len(env_get("")))
-    print(env_has(""))
-    print("[" + env_get("A=B") + "]")
-    print(env_has("A=B"))
-    print("[" + env_get("A") + "]")
-    print("[" + env_get("=x") + "]")
-    print(env_has("="))
-    print(env_has("PATH"))
-    print(env_get("NB8_A") + env_get("NB8_A"))
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build nb8-env.ache -o nb8-env.bin
-"$tmp/seed" emit-c nb8-env.ache >nb8-env.c
-cc -O1 nb8-env.c -o nb8-env.ref
-for nb8_env in controlled bare; do
-    nb8_status=0
-    nb8_ref_status=0
-    if [[ $nb8_env == controlled ]]; then
-        timeout 30 env -i PATH=/none NB8_A=hello NB8_EMPTY= \
-            'A=B=val' '=x=eq' ./nb8-env.bin \
-            >"$tmp/actual.out" 2>"$tmp/actual.err" || nb8_status=$?
-        timeout 30 env -i PATH=/none NB8_A=hello NB8_EMPTY= \
-            'A=B=val' '=x=eq' ./nb8-env.ref \
-            >"$tmp/reference.out" 2>"$tmp/reference.err" \
-            || nb8_ref_status=$?
-    else
-        timeout 30 env -i ./nb8-env.bin \
-            >"$tmp/actual.out" 2>"$tmp/actual.err" || nb8_status=$?
-        timeout 30 env -i ./nb8-env.ref \
-            >"$tmp/reference.out" 2>"$tmp/reference.err" \
-            || nb8_ref_status=$?
-    fi
-    [[ $nb8_status == "$nb8_ref_status" ]]
-    cmp "$tmp/reference.out" "$tmp/actual.out"
-    cmp "$tmp/reference.err" "$tmp/actual.err"
-done
-echo "PASS native env_get/env_has against C reference"
-# write_file truncates an existing file (unlike write_bytes'
-# O_EXCL), append_file appends and creates; /dev/stdout and
-# /dev/stderr write the streams, /dev/stdin is refused, and a
-# missing directory, a directory path, /dev/full and the empty
-# path are false, never a trap. Twin directories, then compare
-# stdout, stderr, exit code, resulting files and created mode.
-cat >nb8-file.ache <<'EOF'
-fn main() {
-    print(write_file("nb8-a.txt", "hello"))
-    print(read_file("nb8-a.txt"))
-    print(write_file("nb8-a.txt", "x"))
-    print(read_file("nb8-a.txt"))
-    print(append_file("nb8-a.txt", "yz"))
-    print(read_file("nb8-a.txt"))
-    print(append_file("nb8-new.txt", "born-append"))
-    print(read_file("nb8-new.txt"))
-    print(write_file("nb8-a.txt", ""))
-    print(len(read_file("nb8-a.txt")))
-    print(append_file("nb8-a.txt", "again"))
-    print(read_file("nb8-a.txt"))
-    print(write_file("no-dir/x.txt", "x"))
-    print(append_file("no-dir/x.txt", "x"))
-    print(write_file("sub", "x"))
-    print(append_file("sub", "x"))
-    print(write_file("/dev/full", "data"))
-    print(append_file("/dev/full", "data"))
-    print(write_file("/dev/full", ""))
-    print(write_file("/dev/stdin", "x"))
-    print(append_file("/dev/stdin", "x"))
-    print(write_file("/dev/stdout", "to-stdout"))
-    print(append_file("/dev/stdout", "append-stdout"))
-    print(write_file("/dev/stderr", "to-stderr"))
-    print(append_file("/dev/stderr", "append-stderr"))
-    print(write_file("", "x"))
-    print(append_file("", "x"))
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build nb8-file.ache -o nb8-file.bin
-"$tmp/seed" emit-c nb8-file.ache >nb8-file.c
-cc -O1 nb8-file.c -o nb8-file.ref
-mkdir nb8native nb8ref
-cp nb8-file.bin nb8native/
-cp nb8-file.ref nb8ref/
-mkdir nb8native/sub nb8ref/sub
-printf 'pre-existing longer content' >nb8native/nb8-a.txt
-printf 'pre-existing longer content' >nb8ref/nb8-a.txt
-nb8_status=0
-(cd nb8native && timeout 30 env -i PATH=/none ./nb8-file.bin) \
-    >"$tmp/actual.out" 2>"$tmp/actual.err" || nb8_status=$?
-nb8_ref_status=0
-(cd nb8ref && timeout 30 env -i PATH=/none ./nb8-file.ref) \
-    >"$tmp/reference.out" 2>"$tmp/reference.err" || nb8_ref_status=$?
-[[ $nb8_status == "$nb8_ref_status" ]]
-cmp "$tmp/reference.out" "$tmp/actual.out"
-cmp "$tmp/reference.err" "$tmp/actual.err"
-diff -r nb8ref nb8native -x 'nb8-file.*'
-[[ $(stat -c %a nb8native/nb8-new.txt) == \
-   $(stat -c %a nb8ref/nb8-new.txt) ]]
-echo "PASS native write_file/append_file against C reference"
-# Wrong arity or argument kinds reject at compile time: rc 1,
-# no output file, empty stdout, a native subset diagnostic.
-nb8_reject() {
     local name=$1
     local status=0
     timeout 30 env -i PATH=/none ./N3 build "$name.ache" \
@@ -3747,64 +2980,6 @@ nb8_reject() {
         >"$tmp/out" 2>"$tmp/err" || status=$?
     [[ $status == 1 && ! -e "$name.unsupported" && \
        ! -e "$name.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
-    grep -Eq '^native subset: .+' "$tmp/err"
-}
-cat >nb9-rej-list-int.ache <<'EOF'
-fn main() {
-    print(len(list_dir(1)))
-}
-EOF
-cat >nb9-rej-list-arity.ache <<'EOF'
-fn main() {
-    print(len(list_dir()))
-}
-EOF
-cat >nb9-rej-list-arity2.ache <<'EOF'
-fn main() {
-    print(len(list_dir("d", "d")))
-}
-EOF
-cat >nb9-rej-isdir-int.ache <<'EOF'
-fn main() {
-    print(is_dir(1))
-}
-EOF
-cat >nb9-rej-mkdir-arity.ache <<'EOF'
-fn main() {
-    print(mkdir())
-}
-EOF
-cat >nb9-rej-tobytes-array.ache <<'EOF'
-fn main() {
-    print(len(to_bytes([1])))
-}
-EOF
-cat >nb9-rej-frombytes-string.ache <<'EOF'
-fn main() {
-    print(from_bytes("hi"))
-}
-EOF
-cat >nb9-rej-frombytes-strings.ache <<'EOF'
-fn main() {
-    print(from_bytes(["a"]))
-}
-EOF
-cat >nb9-rej-reserved.ache <<'EOF'
-fn mkdir(p: string) -> bool {
-    return true
-}
-fn main() {
-    print(mkdir("d"))
-}
-EOF
-for name in nb9-rej-list-int nb9-rej-list-arity \
-            nb9-rej-list-arity2 nb9-rej-isdir-int \
-            nb9-rej-mkdir-arity nb9-rej-tobytes-array \
-            nb9-rej-frombytes-string nb9-rej-frombytes-strings \
-            nb9-rej-reserved; do
-    nb9_reject "$name"
-done
-echo "PASS native directory/byte rejections"
     grep -Fxq "native subset: $2" "$tmp/err"
 }
 cat >nb4-rej-join-arity1.ache <<'EOF'
@@ -3885,6 +3060,157 @@ nb_path_reject nb4-rej-stem-type "path_stem type"
 nb_path_reject nb4-rej-decl-fn "reserved name path_base"
 nb_path_reject nb4-rej-decl-let "reserved name path_join"
 echo "PASS native path rejections"
+# Time and int abs/min/max, differentially against the seed C
+# backend (stdout, stderr and exit status byte for byte). Raw
+# clock readings differ between the two runs, so the clock
+# probe prints only booleans both backends must agree on:
+# now_ms past a fixed epoch bound and monotonic_ms never going
+# backwards across a sleep. abs/min/max are int only here --
+# there is no float kind in the native subset, so a float
+# argument rejects like any other float expression.
+nb5_probe() {
+    local name=$1
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
+    "$tmp/seed" emit-c "$name.ache" >"$name.c"
+    cc -O1 "$name.c" -o "$name.ref"
+    nb5_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || nb5_status=$?
+    nb5_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" || nb5_ref_status=$?
+    [[ $nb5_status == "$nb5_ref_status" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+}
+cat >nb5-absminmax.ache <<'EOF'
+let mut n = 0
+fn bump(v: int) -> int { n += 1 return v + n }
+fn main() {
+    print(abs(0))
+    print(abs(7))
+    print(abs(-7))
+    print(abs(9223372036854775807))
+    print(abs(-9223372036854775807))
+    print(min(3, 9))
+    print(min(9, 3))
+    print(min(-5, -5))
+    print(min(0, -1))
+    print(max(3, 9))
+    print(max(9, 3))
+    print(max(-5, -5))
+    print(max(0, -1))
+    print(min(-9223372036854775807 - 1, 9223372036854775807))
+    print(max(-9223372036854775807 - 1, 9223372036854775807))
+    print(abs(min(-3, 2)))
+    print(max(abs(-10), min(4, 20)))
+    print(min(bump(10), bump(0)))
+    print(n)
+    print(max(bump(0), bump(10)))
+    print(n)
+}
+EOF
+nb5_probe nb5-absminmax
+# abs of the smallest int traps with the seed's message and
+# exit 1, after the earlier output.
+cat >nb5-abs-overflow.ache <<'EOF'
+fn main() {
+    print(1)
+    print(abs(-9223372036854775807 - 1))
+    print(2)
+}
+EOF
+nb5_probe nb5-abs-overflow
+cat >nb5-sleep.ache <<'EOF'
+fn main() {
+    sleep_ms(0)
+    print(1)
+    sleep_ms(5)
+    print(2)
+}
+EOF
+nb5_probe nb5-sleep
+cat >nb5-sleep-negative.ache <<'EOF'
+fn main() {
+    print(1)
+    sleep_ms(-1)
+    print(2)
+}
+EOF
+nb5_probe nb5-sleep-negative
+cat >nb5-clock.ache <<'EOF'
+fn main() {
+    print(now_ms() > 1700000000000)
+    let a = monotonic_ms()
+    sleep_ms(5)
+    let b = monotonic_ms()
+    print(b >= a)
+    print(monotonic_ms() >= b)
+    print(now_ms() > 1700000000000)
+}
+EOF
+nb5_probe nb5-clock
+# Arity, kind and void-position misuse reject at compile time:
+# rc 1, no output file, a native subset diagnostic.
+cat >nb5-rej-now-arity.ache <<'EOF'
+fn main() { print(now_ms(1)) }
+EOF
+cat >nb5-rej-sleep-value.ache <<'EOF'
+fn main() { let x = sleep_ms(1) print(x) }
+EOF
+cat >nb5-rej-abs-type.ache <<'EOF'
+fn main() { print(abs("x")) }
+EOF
+cat >nb5-rej-min-arity.ache <<'EOF'
+fn main() { print(min(1)) }
+EOF
+for name in nb5-rej-now-arity nb5-rej-sleep-value \
+            nb5-rej-abs-type nb5-rej-min-arity; do
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.unsupported" \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e "$name.unsupported" && ! -e "$name.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
+    grep -Eq '^native subset: .+' "$tmp/err"
+done
+echo "PASS native time and abs/min/max probes against C reference"
+# Array mutators: pop, remove_at, insert, clear, truncate and
+# swap on int and string arrays, differentially against the seed
+# C backend (stdout, stderr and exit status byte for byte), traps
+# included. Arrays cannot be parameters in this subset, so the
+# show helper reads a global alias.
+nb_arr_probe() {
+    local name=$1
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
+    "$tmp/seed" emit-c "$name.ache" >"$name.c"
+    cc -O1 "$name.c" -o "$name.ref"
+    probe_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
+    probe_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" || probe_ref_status=$?
+    [[ $probe_status == "$probe_ref_status" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+}
+# A trap probe must also match the exact expected stderr line,
+# not merely agree with the reference.
+nb_arr_trap() {
+    local name=$1
+    local expected=$2
+    nb_arr_probe "$name"
+    [[ $probe_status == 1 ]]
+    printf '%s\n' "$expected" | cmp - "$tmp/actual.err"
+    printf 'before\n' | cmp - "$tmp/actual.out"
+}
+nb_arr_reject() {
+    local name=$1
+    local status=0
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.unsupported" \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e "$name.unsupported" && ! -e "$name.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
+    grep -Eq '^native subset: .+' "$tmp/err"
+}
 # Insert at the front, middle and end (index == length appends),
 # pop, remove_at at both ends and the middle, swap including
 # i == j, truncate shorter and to the same length, clear and
@@ -4218,6 +3544,503 @@ for name in nb6-rej-immutable-pop nb6-rej-immutable-remove-at \
     nb_arr_reject "$name"
 done
 echo "PASS native array mutators"
+# sort, sort_strings and reverse: each probe must match the seed
+# C backend byte for byte (stdout, stderr and exit status), like
+# the map probes above.
+nb_sort_probe() {
+    local name=$1
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
+    "$tmp/seed" emit-c "$name.ache" >"$name.c"
+    cc -O1 "$name.c" -o "$name.ref"
+    probe_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
+    probe_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" || probe_ref_status=$?
+    [[ $probe_status == "$probe_ref_status" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+}
+# Duplicates, negatives and both int64 extremes, already-sorted
+# and reverse-sorted input, empty and single-element no-ops, an
+# alias seeing the sorted order, a global sorted in a function,
+# and sorting again after a push.
+cat >nb7-sort.ache <<'EOF'
+let mut g = [9, -9, 9, 0]
+fn sort_g() {
+    sort(g)
+}
+fn main() {
+    let mut xs = [5, -1, 3, 3, 0, 9223372036854775807,
+                  -9223372036854775807 - 1, -5, 9223372036854775807,
+                  -9223372036854775807 - 1]
+    sort(xs)
+    print(len(xs))
+    for x in xs { print(x) }
+    let mut sorted = [-3, -3, 0, 7, 7, 100]
+    sort(sorted)
+    for x in sorted { print(x) }
+    let mut backwards = [100, 7, 7, 0, -3, -3]
+    sort(backwards)
+    for x in backwards { print(x) }
+    let mut empty = []
+    sort(empty)
+    print(len(empty))
+    let mut one = [42]
+    sort(one)
+    print(one[0])
+    let mut ys = [3, 1, 2]
+    let zs = ys
+    sort(ys)
+    print(zs[0])
+    print(zs[1])
+    print(zs[2])
+    sort_g()
+    for x in g { print(x) }
+    push(ys, 0)
+    push(ys, 2)
+    sort(ys)
+    print(len(ys))
+    for x in ys { print(x) }
+}
+EOF
+nb_sort_probe nb7-sort
+# Bytewise string order: the empty string and prefixes first,
+# case-sensitive, duplicates kept, chr(127) before chr(128) and
+# chr(255) last; empty (from map_keys) and single-element
+# no-ops, and an alias seeing the sorted order.
+cat >nb7-sortstrings.ache <<'EOF'
+fn main() {
+    let mut ws = ["pear", "Apple", "apple", "pear", "", "app",
+                  "apple", "Z", "z", "10", "2", "_x", "a", "aa", "aA"]
+    sort_strings(ws)
+    print(len(ws))
+    for w in ws { print(w) }
+    let mut hi = [chr(255), "z", chr(128), chr(127), "zz"]
+    sort_strings(hi)
+    print(len(hi))
+    for w in hi { print(byte_at(w, 0)) }
+    let mut m = map_new()
+    let mut none = map_keys(m)
+    sort_strings(none)
+    print(len(none))
+    let mut one = ["x"]
+    sort_strings(one)
+    print(one[0])
+    let mut ys = ["c", "a", "b"]
+    let zs = ys
+    sort_strings(ys)
+    print(zs[0])
+    print(zs[1])
+    print(zs[2])
+    push(ys, "aa")
+    sort_strings(ys)
+    for w in ys { print(w) }
+}
+EOF
+nb_sort_probe nb7-sortstrings
+# Reverse either array kind in place: even and odd lengths,
+# empty and single-element no-ops, reversing twice restores the
+# original, an alias sees the reversal, and a global reversed
+# in a function.
+cat >nb7-reverse.ache <<'EOF'
+let mut g = [1, 2, 3]
+fn reverse_g() {
+    reverse(g)
+}
+fn main() {
+    let mut xs = [1, 2, 3, 4]
+    reverse(xs)
+    for x in xs { print(x) }
+    let mut ys = [1, 2, 3]
+    reverse(ys)
+    for y in ys { print(y) }
+    reverse(ys)
+    for y in ys { print(y) }
+    let mut empty = []
+    reverse(empty)
+    print(len(empty))
+    let mut one = [42]
+    reverse(one)
+    print(one[0])
+    let mut ws = ["a", "b", "c", "d", "e"]
+    reverse(ws)
+    for w in ws { print(w) }
+    let mut m = map_new()
+    let mut none = map_keys(m)
+    reverse(none)
+    print(len(none))
+    let mut one_s = ["x"]
+    reverse(one_s)
+    print(one_s[0])
+    let mut zs = [10, 20, 30]
+    let alias = zs
+    reverse(zs)
+    print(alias[0])
+    print(alias[2])
+    reverse_g()
+    for x in g { print(x) }
+    let mut extremes = [9223372036854775807, 0,
+                        -9223372036854775807 - 1]
+    sort(extremes)
+    reverse(extremes)
+    for x in extremes { print(x) }
+}
+EOF
+nb_sort_probe nb7-reverse
+# 1000-element deterministic pseudo-random inputs: wide-range
+# ints, narrow-range ints (heavy duplicates), ascending and
+# descending ints, and shuffled strings. Sortedness is checked
+# in the program itself, so a wrong order prints a nonzero
+# violation count even where the endpoints happen to match,
+# and every shuffled string is printed so the byte-for-byte
+# comparison covers the full order; the large int array is
+# then reversed and checked descending.
+cat >nb7-large.ache <<'EOF'
+fn main() {
+    let mut big = []
+    let mut s = 123456789
+    let mut i = 0
+    while i < 1000 {
+        s = (s * 1103515245 + 12345) % 2000000000
+        push(big, s - 1000000000)
+        i += 1
+    }
+    sort(big)
+    print(len(big))
+    let mut bad = 0
+    let mut sum = 0
+    i = 0
+    while i < len(big) {
+        if i > 0 && big[i] < big[i - 1] { bad += 1 }
+        sum += big[i]
+        i += 1
+    }
+    print(bad)
+    print(sum)
+    print(big[0])
+    print(big[1])
+    print(big[500])
+    print(big[998])
+    print(big[999])
+    reverse(big)
+    bad = 0
+    i = 1
+    while i < len(big) {
+        if big[i] > big[i - 1] { bad += 1 }
+        i += 1
+    }
+    print(bad)
+    print(big[0])
+    print(big[999])
+    let mut narrow = []
+    s = 987654321
+    i = 0
+    while i < 1000 {
+        s = (s * 1103515245 + 12345) % 2000000000
+        push(narrow, s % 7 - 3)
+        i += 1
+    }
+    sort(narrow)
+    bad = 0
+    sum = 0
+    i = 0
+    while i < len(narrow) {
+        if i > 0 && narrow[i] < narrow[i - 1] { bad += 1 }
+        sum += narrow[i] * (i + 1)
+        i += 1
+    }
+    print(bad)
+    print(sum)
+    print(narrow[0])
+    print(narrow[999])
+    let mut asc = []
+    let mut desc = []
+    i = 0
+    while i < 1000 {
+        push(asc, i - 500)
+        push(desc, 499 - i)
+        i += 1
+    }
+    sort(asc)
+    sort(desc)
+    bad = 0
+    i = 0
+    while i < 1000 {
+        if asc[i] != i - 500 { bad += 1 }
+        if desc[i] != i - 500 { bad += 1 }
+        i += 1
+    }
+    print(bad)
+    print(asc[0])
+    print(desc[999])
+    let mut ws = ["k0"]
+    i = 1
+    while i < 1000 {
+        push(ws, "k" + str((i * 7919) % 1000))
+        i += 1
+    }
+    sort_strings(ws)
+    print(len(ws))
+    for w in ws { print(w) }
+    reverse(ws)
+    print(ws[0])
+    print(ws[1])
+    print(ws[500])
+    print(ws[999])
+}
+EOF
+nb_sort_probe nb7-large
+echo "PASS native sort/sort_strings/reverse probes against C reference"
+# Wrong kinds, immutable or temporary targets, wrong arity and
+# void use must reject at compile time: rc 1, no output file,
+# empty stdout, a native subset diagnostic.
+nb_sort_reject() {
+    local name=$1
+    local status=0
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.unsupported" \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e "$name.unsupported" && ! -e "$name.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
+    grep -Eq '^native subset: .+' "$tmp/err"
+}
+cat >nb7-rej-sort-strings.ache <<'EOF'
+fn main() {
+    let mut xs = ["b", "a"]
+    sort(xs)
+}
+EOF
+cat >nb7-rej-sortstrings-ints.ache <<'EOF'
+fn main() {
+    let mut xs = [2, 1]
+    sort_strings(xs)
+}
+EOF
+cat >nb7-rej-reverse-string.ache <<'EOF'
+fn main() {
+    let mut s = "ab"
+    reverse(s)
+}
+EOF
+cat >nb7-rej-reverse-int.ache <<'EOF'
+fn main() {
+    let mut x = 1
+    reverse(x)
+}
+EOF
+cat >nb7-rej-sort-map.ache <<'EOF'
+fn main() {
+    let mut m = map_new()
+    sort(m)
+}
+EOF
+cat >nb7-rej-reverse-map.ache <<'EOF'
+fn main() {
+    let mut m = map_new()
+    reverse(m)
+}
+EOF
+cat >nb7-rej-sort-immutable.ache <<'EOF'
+fn main() {
+    let xs = [2, 1]
+    sort(xs)
+}
+EOF
+cat >nb7-rej-sortstrings-immutable.ache <<'EOF'
+fn main() {
+    let ws = ["b", "a"]
+    sort_strings(ws)
+}
+EOF
+cat >nb7-rej-reverse-immutable.ache <<'EOF'
+fn main() {
+    let xs = [1, 2]
+    reverse(xs)
+}
+EOF
+cat >nb7-rej-sort-temporary.ache <<'EOF'
+fn main() {
+    sort([2, 1])
+}
+EOF
+cat >nb7-rej-reverse-temporary.ache <<'EOF'
+fn main() {
+    reverse([1, 2])
+}
+EOF
+cat >nb7-rej-sort-arity0.ache <<'EOF'
+fn main() {
+    sort()
+}
+EOF
+cat >nb7-rej-sort-arity2.ache <<'EOF'
+fn main() {
+    let mut xs = [2, 1]
+    sort(xs, xs)
+}
+EOF
+cat >nb7-rej-reverse-arity2.ache <<'EOF'
+fn main() {
+    let mut xs = [1, 2]
+    reverse(xs, xs)
+}
+EOF
+cat >nb7-rej-sort-void.ache <<'EOF'
+fn main() {
+    let mut xs = [2, 1]
+    print(sort(xs))
+}
+EOF
+cat >nb7-rej-sortstrings-void.ache <<'EOF'
+fn main() {
+    let mut ws = ["b", "a"]
+    print(sort_strings(ws))
+}
+EOF
+cat >nb7-rej-reverse-void.ache <<'EOF'
+fn main() {
+    let mut xs = [1, 2]
+    print(reverse(xs))
+}
+EOF
+cat >nb7-rej-sort-redefine.ache <<'EOF'
+fn sort(xs: int) { }
+fn main() { }
+EOF
+for name in nb7-rej-sort-strings nb7-rej-sortstrings-ints \
+            nb7-rej-reverse-string nb7-rej-reverse-int \
+            nb7-rej-sort-map nb7-rej-reverse-map \
+            nb7-rej-sort-immutable nb7-rej-sortstrings-immutable \
+            nb7-rej-reverse-immutable nb7-rej-sort-temporary \
+            nb7-rej-reverse-temporary nb7-rej-sort-arity0 \
+            nb7-rej-sort-arity2 nb7-rej-reverse-arity2 \
+            nb7-rej-sort-void nb7-rej-sortstrings-void \
+            nb7-rej-reverse-void nb7-rej-sort-redefine; do
+    nb_sort_reject "$name"
+done
+echo "PASS native sort/sort_strings/reverse rejections"
+# env_get/env_has and write_file/append_file, differentially
+# against the C backend. The environment is controlled exactly
+# (env -i plus named variables) for both binaries: a set value,
+# a present-but-empty value, a missing name, the empty name,
+# and names containing '=', which getenv matches against
+# entries like "A=B=val" exactly as the native scan must.
+cat >nb8-env.ache <<'EOF'
+fn main() {
+    print("[" + env_get("NB8_A") + "]")
+    print(env_has("NB8_A"))
+    print(len(env_get("NB8_EMPTY")))
+    print(env_has("NB8_EMPTY"))
+    print(len(env_get("NB8_MISSING")))
+    print(env_has("NB8_MISSING"))
+    print(len(env_get("")))
+    print(env_has(""))
+    print("[" + env_get("A=B") + "]")
+    print(env_has("A=B"))
+    print("[" + env_get("A") + "]")
+    print("[" + env_get("=x") + "]")
+    print(env_has("="))
+    print(env_has("PATH"))
+    print(env_get("NB8_A") + env_get("NB8_A"))
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build nb8-env.ache -o nb8-env.bin
+"$tmp/seed" emit-c nb8-env.ache >nb8-env.c
+cc -O1 nb8-env.c -o nb8-env.ref
+for nb8_env in controlled bare; do
+    nb8_status=0
+    nb8_ref_status=0
+    if [[ $nb8_env == controlled ]]; then
+        timeout 30 env -i PATH=/none NB8_A=hello NB8_EMPTY= \
+            'A=B=val' '=x=eq' ./nb8-env.bin \
+            >"$tmp/actual.out" 2>"$tmp/actual.err" || nb8_status=$?
+        timeout 30 env -i PATH=/none NB8_A=hello NB8_EMPTY= \
+            'A=B=val' '=x=eq' ./nb8-env.ref \
+            >"$tmp/reference.out" 2>"$tmp/reference.err" \
+            || nb8_ref_status=$?
+    else
+        timeout 30 env -i ./nb8-env.bin \
+            >"$tmp/actual.out" 2>"$tmp/actual.err" || nb8_status=$?
+        timeout 30 env -i ./nb8-env.ref \
+            >"$tmp/reference.out" 2>"$tmp/reference.err" \
+            || nb8_ref_status=$?
+    fi
+    [[ $nb8_status == "$nb8_ref_status" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+done
+echo "PASS native env_get/env_has against C reference"
+# write_file truncates an existing file (unlike write_bytes'
+# O_EXCL), append_file appends and creates; /dev/stdout and
+# /dev/stderr write the streams, /dev/stdin is refused, and a
+# missing directory, a directory path, /dev/full and the empty
+# path are false, never a trap. Twin directories, then compare
+# stdout, stderr, exit code, resulting files and created mode.
+cat >nb8-file.ache <<'EOF'
+fn main() {
+    print(write_file("nb8-a.txt", "hello"))
+    print(read_file("nb8-a.txt"))
+    print(write_file("nb8-a.txt", "x"))
+    print(read_file("nb8-a.txt"))
+    print(append_file("nb8-a.txt", "yz"))
+    print(read_file("nb8-a.txt"))
+    print(append_file("nb8-new.txt", "born-append"))
+    print(read_file("nb8-new.txt"))
+    print(write_file("nb8-a.txt", ""))
+    print(len(read_file("nb8-a.txt")))
+    print(append_file("nb8-a.txt", "again"))
+    print(read_file("nb8-a.txt"))
+    print(write_file("no-dir/x.txt", "x"))
+    print(append_file("no-dir/x.txt", "x"))
+    print(write_file("sub", "x"))
+    print(append_file("sub", "x"))
+    print(write_file("/dev/full", "data"))
+    print(append_file("/dev/full", "data"))
+    print(write_file("/dev/full", ""))
+    print(write_file("/dev/stdin", "x"))
+    print(append_file("/dev/stdin", "x"))
+    print(write_file("/dev/stdout", "to-stdout"))
+    print(append_file("/dev/stdout", "append-stdout"))
+    print(write_file("/dev/stderr", "to-stderr"))
+    print(append_file("/dev/stderr", "append-stderr"))
+    print(write_file("", "x"))
+    print(append_file("", "x"))
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build nb8-file.ache -o nb8-file.bin
+"$tmp/seed" emit-c nb8-file.ache >nb8-file.c
+cc -O1 nb8-file.c -o nb8-file.ref
+mkdir nb8native nb8ref
+cp nb8-file.bin nb8native/
+cp nb8-file.ref nb8ref/
+mkdir nb8native/sub nb8ref/sub
+printf 'pre-existing longer content' >nb8native/nb8-a.txt
+printf 'pre-existing longer content' >nb8ref/nb8-a.txt
+nb8_status=0
+(cd nb8native && timeout 30 env -i PATH=/none ./nb8-file.bin) \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || nb8_status=$?
+nb8_ref_status=0
+(cd nb8ref && timeout 30 env -i PATH=/none ./nb8-file.ref) \
+    >"$tmp/reference.out" 2>"$tmp/reference.err" || nb8_ref_status=$?
+[[ $nb8_status == "$nb8_ref_status" ]]
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+diff -r nb8ref nb8native -x 'nb8-file.*'
+[[ $(stat -c %a nb8native/nb8-new.txt) == \
+   $(stat -c %a nb8ref/nb8-new.txt) ]]
+echo "PASS native write_file/append_file against C reference"
+# Wrong arity or argument kinds reject at compile time: rc 1,
+# no output file, empty stdout, a native subset diagnostic.
+nb8_reject() {
+    local name=$1
+    local status=0
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" \
+        -o "$name.unsupported" \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e "$name.unsupported" && \
+       ! -e "$name.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
+    grep -Eq '^native subset: .+' "$tmp/err"
+}
 printf 'fn main() { print(env_get(1)) }\n' >nb8-rej-env-get-int.ache
 printf 'fn main() { print(env_has()) }\n' >nb8-rej-env-has-arity.ache
 printf 'fn main() { print(env_get("A", "B")) }\n' \
@@ -4237,6 +4060,278 @@ for name in nb8-rej-env-get-int nb8-rej-env-has-arity \
     nb8_reject "$name"
 done
 echo "PASS native env/write rejections"
+# Directory and byte-array builtins against the C backend.
+# list_dir runs in twin directories (the fsprobe shape):
+# dotfiles, a subdirectory, symlinks to a directory, a file
+# and nothing, a name past "z" in unsigned byte order, and
+# 300 entries created in reverse order, so the sorted output
+# must match qsort byte for byte. mkdir is probed for
+# success, an existing directory, an existing file and a
+# missing parent, and the created mode must match under the
+# same umask.
+cat >nb9-dir.ache <<'EOF'
+fn main() {
+    print(is_dir("d"))
+    print(is_dir("d/a.txt"))
+    print(is_dir("nope"))
+    print(is_dir("."))
+    print(is_dir("d/linkdir"))
+    print(is_dir("d/linkfile"))
+    print(is_dir("d/broken"))
+    let here = list_dir(".")
+    print(len(here))
+    for n in here { print(n) }
+    print(len(list_dir("d/")))
+    let mut names = list_dir("d")
+    print(len(names))
+    for n in names { print(n) }
+    push(names, "zzz")
+    print(len(names))
+    print(names[len(names) - 1])
+    print(mkdir("d/newdir"))
+    print(is_dir("d/newdir"))
+    print(mkdir("d/newdir"))
+    print(mkdir("d/a.txt"))
+    print(mkdir("nope/sub"))
+    print(len(list_dir("d/newdir")))
+    let many = list_dir("many")
+    print(len(many))
+    print(many[0])
+    print(many[len(many) - 1])
+    for n in many { print(n) }
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build nb9-dir.ache -o nb9-dir.bin
+"$tmp/seed" emit-c nb9-dir.ache >nb9-dir.c
+cc -O1 nb9-dir.c -o nb9-dir.ref
+nb9_setup() {
+    mkdir -p "$1/d/sub" "$1/many"
+    : >"$1/d/a.txt"
+    : >"$1/d/B.txt"
+    : >"$1/d/.hidden"
+    : >"$1/d/z"
+    local nb9_utf
+    nb9_utf=$(printf '\303\251.txt')
+    : >"$1/d/$nb9_utf"
+    ln -s sub "$1/d/linkdir"
+    ln -s a.txt "$1/d/linkfile"
+    ln -s nope "$1/d/broken"
+    local i
+    for i in $(seq 299 -1 0); do
+        printf -v nb9_name 'f%03d' "$i"
+        : >"$1/many/$nb9_name"
+    done
+}
+mkdir nb9-native nb9-ref
+nb9_setup nb9-native
+nb9_setup nb9-ref
+cp nb9-dir.bin nb9-native/prog
+cp nb9-dir.ref nb9-ref/prog
+status=0
+(cd nb9-native && timeout 30 env -i PATH=/none ./prog) \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+[[ $status == 0 ]]
+status=0
+(cd nb9-ref && timeout 30 env -i PATH=/none ./prog) \
+    >"$tmp/reference.out" 2>"$tmp/reference.err" || status=$?
+[[ $status == 0 ]]
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+[[ $(stat -c %a nb9-native/d/newdir) == \
+   $(stat -c %a nb9-ref/d/newdir) ]]
+echo "PASS native list_dir/is_dir/mkdir against C reference"
+# A missing directory, a regular file and the empty path all
+# trap like the C backend: the exact message with the path,
+# exit 2, and output before the trap still delivered.
+cat >nb9-open.ache <<'EOF'
+fn main() {
+    print("before")
+    let names = list_dir(arg(1))
+    print(len(names))
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build nb9-open.ache -o nb9-open.bin
+"$tmp/seed" emit-c nb9-open.ache >nb9-open.c
+cc -O1 nb9-open.c -o nb9-open.ref
+for nb9_arg in nope d/a.txt ""; do
+    status=0
+    (cd nb9-native && timeout 30 env -i PATH=/none \
+        ../nb9-open.bin "$nb9_arg") \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+    [[ $status == 2 ]]
+    status=0
+    (cd nb9-ref && timeout 30 env -i PATH=/none \
+        ../nb9-open.ref "$nb9_arg") \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" || status=$?
+    [[ $status == 2 ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+    printf 'cannot open directory %s\n' "$nb9_arg" | \
+        cmp - "$tmp/actual.err"
+    printf 'before\n' | cmp - "$tmp/actual.out"
+done
+echo "PASS native list_dir open trap against C reference"
+# to_bytes/from_bytes roundtrip, including the empty string,
+# bytes past 127, a mutated array, a global initializer and
+# every value 1..255 in both directions.
+nb9_probe() {
+    local name=$1
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
+    "$tmp/seed" emit-c "$name.ache" >"$name.c"
+    cc -O1 "$name.c" -o "$name.ref"
+    probe_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
+    probe_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" || probe_ref_status=$?
+    [[ $probe_status == "$probe_ref_status" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+}
+cat >nb9-bytes.ache <<'EOF'
+let mut g = to_bytes("hi")
+fn main() {
+    print(len(g))
+    print(g[0])
+    print(from_bytes(g))
+    let b = to_bytes("Hello")
+    print(len(b))
+    let mut sum = 0
+    for v in b { sum += v }
+    print(sum)
+    print(b[0])
+    print(b[4])
+    print(from_bytes(b))
+    print(len(to_bytes("")))
+    print(len(from_bytes(to_bytes(""))))
+    let hi = to_bytes(chr(195) + chr(169))
+    print(len(hi))
+    print(hi[0])
+    print(hi[1])
+    print(from_bytes(hi))
+    print(from_bytes([255, 1, 65]))
+    let mut c = [72, 105]
+    push(c, 33)
+    print(from_bytes(c))
+    let mut all = []
+    let mut i = 1
+    while i <= 255 { push(all, i) i += 1 }
+    let s = from_bytes(all)
+    let back = to_bytes(s)
+    print(len(s))
+    print(len(back))
+    print(back[0])
+    print(back[254])
+    let mut bad = 0
+    i = 0
+    while i < 255 {
+        if back[i] != i + 1 { bad += 1 }
+        i += 1
+    }
+    print(bad)
+}
+EOF
+nb9_probe nb9-bytes
+[[ $probe_status == 0 ]]
+echo "PASS native to_bytes/from_bytes against C reference"
+# from_bytes traps on a value outside 1..255, after a valid
+# prefix, with the C backend's exact message and exit 1.
+for nb9_v in 0 256 -1 1000000; do
+    cat >nb9-trap.ache <<EOF
+fn main() {
+    print("before")
+    print(from_bytes([65, $nb9_v]))
+    print("after")
+}
+EOF
+    nb9_probe nb9-trap
+    [[ $probe_status == 1 ]]
+    printf 'from_bytes: byte out of range\n' | cmp - "$tmp/actual.err"
+    printf 'before\n' | cmp - "$tmp/actual.out"
+done
+echo "PASS native from_bytes range trap against C reference"
+# Wrong kinds and arities reject at compile time: rc 1, no
+# output file, as do declarations taking a builtin's name.
+nb9_reject() {
+    local name=$1
+    local status=0
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" \
+        -o "$name.unsupported" \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e "$name.unsupported" && \
+       ! -e "$name.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
+    grep -Eq '^native subset: .+' "$tmp/err"
+}
+cat >nb9-rej-list-int.ache <<'EOF'
+fn main() {
+    print(len(list_dir(1)))
+}
+EOF
+cat >nb9-rej-list-arity.ache <<'EOF'
+fn main() {
+    print(len(list_dir()))
+}
+EOF
+cat >nb9-rej-list-arity2.ache <<'EOF'
+fn main() {
+    print(len(list_dir("d", "d")))
+}
+EOF
+cat >nb9-rej-isdir-int.ache <<'EOF'
+fn main() {
+    print(is_dir(1))
+}
+EOF
+cat >nb9-rej-mkdir-arity.ache <<'EOF'
+fn main() {
+    print(mkdir())
+}
+EOF
+cat >nb9-rej-tobytes-array.ache <<'EOF'
+fn main() {
+    print(len(to_bytes([1])))
+}
+EOF
+cat >nb9-rej-frombytes-string.ache <<'EOF'
+fn main() {
+    print(from_bytes("hi"))
+}
+EOF
+cat >nb9-rej-frombytes-strings.ache <<'EOF'
+fn main() {
+    print(from_bytes(["a"]))
+}
+EOF
+cat >nb9-rej-reserved.ache <<'EOF'
+fn mkdir(p: string) -> bool {
+    return true
+}
+fn main() {
+    print(mkdir("d"))
+}
+EOF
+for name in nb9-rej-list-int nb9-rej-list-arity \
+            nb9-rej-list-arity2 nb9-rej-isdir-int \
+            nb9-rej-mkdir-arity nb9-rej-tobytes-array \
+            nb9-rej-frombytes-string nb9-rej-frombytes-strings \
+            nb9-rej-reserved; do
+    nb9_reject "$name"
+done
+echo "PASS native directory/byte rejections"
+# Stdin builtins: read_line and read_stdin share one buffered
+# reader, so identical stdin bytes fed to the native binary and
+# the seed C reference must produce identical stdout, stderr and
+# exit status, including interleaving the two, a partial final
+# line, empty input, NUL traps, lines far past the reader's
+# chunk size, and allocation churn between reads (the reader
+# state must survive arena growth). A closed stdin is the read
+# error trap, exit 2, for both.
+nb10_probe() {
+    local name=$1
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
+    "$tmp/seed" emit-c "$name.ache" >"$name.c"
+    cc -O1 "$name.c" -o "$name.ref"
 }
 nb10_case() {
     local name=$1
@@ -4407,4 +4502,19 @@ nb10_reject 'fn main() { print(read_line(1)) }' \
 nb10_reject 'fn main() { print(read_stdin("x")) }' \
     'native subset: arity read_stdin'
 echo "PASS native float builtin rejections"
+# Known subset limits must reject cleanly: rc 1, no output file.
+# check/emit now get past every non-float builtin and reject on
+# parse_float, the first float builtin in both files.
+for f in check emit fib; do
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build "$f.ache" -o "$f.unsupported" \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e "$f.unsupported" && ! -e "$f.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
+    if [[ $f == fib ]]; then
+        grep -Fxq 'native subset: expression float at line 21' "$tmp/err"
+    else
+        grep -Fxq 'native subset: unsupported function parse_float' "$tmp/err"
+    fi
+done
+echo "PASS native subset rejections"
 echo "ALL NATIVE TESTS PASS"
