@@ -4865,22 +4865,25 @@ static void sum_scope_truncate(int to) {
 }
 
 /* Call-graph edges for the summary computation. */
-static int *sum_edge_head, *sum_edge_to, *sum_edge_next;
+static int *sum_edge_head, *sum_edge_to, *sum_edge_next, *sum_edge_off;
 static int *sum_redge_head, *sum_redge_to, *sum_redge_next;
 static int sum_nedge, sum_edge_cap;
-static int sum_cur, sum_direct, sum_unknown, sum_depth, sum_lcall;
-static void sum_add_edge(int from, int to) {
+static int sum_cur, sum_direct, sum_unknown, sum_depth;
+static void sum_add_edge(int from, int to, int off) {
     if (sum_nedge == sum_edge_cap) {
         sum_edge_cap = sum_edge_cap ? sum_edge_cap * 2 : 256;
         sum_edge_to = realloc(sum_edge_to, sizeof(int) * sum_edge_cap);
         sum_edge_next = realloc(sum_edge_next, sizeof(int) * sum_edge_cap);
+        sum_edge_off = realloc(sum_edge_off, sizeof(int) * sum_edge_cap);
         sum_redge_to = realloc(sum_redge_to, sizeof(int) * sum_edge_cap);
         sum_redge_next = realloc(sum_redge_next, sizeof(int) * sum_edge_cap);
-        if (!sum_edge_to || !sum_edge_next || !sum_redge_to || !sum_redge_next) {
+        if (!sum_edge_to || !sum_edge_next || !sum_edge_off ||
+            !sum_redge_to || !sum_redge_next) {
             fprintf(stderr, "out of memory\n"); exit(1);
         }
     }
     sum_edge_to[sum_nedge] = to;
+    sum_edge_off[sum_nedge] = off;
     sum_edge_next[sum_nedge] = sum_edge_head[from];
     sum_edge_head[from] = sum_nedge;
     sum_redge_to[sum_nedge] = from;
@@ -4924,8 +4927,7 @@ static int sum_walk(int idx) {
                 int fi = sym_index_find(&check_fn_idx, check_fns, ncheck_fns,
                                         0, 0, nodes[f].s, nodes[f].n);
                 if (fi >= 0) {
-                    sum_add_edge(sum_cur, fi);
-                    if (sum_depth > sum_lcall) sum_lcall = sum_depth;
+                    sum_add_edge(sum_cur, fi, sum_depth);
                 }
             } else if (nodes[f].kind != N_IDENT && nodes[f].kind != N_FIELD) {
                 int ch = 1 + sum_walk(f);
@@ -5020,8 +5022,7 @@ static void init_summaries_compute(void) {
     }
     int *direct = malloc(sizeof(int) * (n ? n : 1));
     int *local_leaf = malloc(sizeof(int) * (n ? n : 1));
-    int *local_call = malloc(sizeof(int) * (n ? n : 1));
-    if (!direct || !local_leaf || !local_call) {
+    if (!direct || !local_leaf) {
         fprintf(stderr, "out of memory\n"); exit(1);
     }
     for (int i = 0; i < n; i++) sum_edge_head[i] = sum_redge_head[i] = -1;
@@ -5032,7 +5033,6 @@ static void init_summaries_compute(void) {
         sum_direct = -1;
         sum_unknown = 0;
         sum_depth = 0;
-        sum_lcall = 0;
         sum_nscope = 0;
         for (int p = nodes[fn].child; p >= 0; p = nodes[p].next)
             if (nodes[p].kind == N_PARAM &&
@@ -5047,7 +5047,6 @@ static void init_summaries_compute(void) {
         sum_scope_truncate(0);
         direct[fi] = sum_unknown ? INIT_SUM_BIG : sum_direct;
         local_leaf[fi] = sum_unknown ? INIT_SUM_BIG : h;
-        local_call[fi] = sum_unknown ? INIT_SUM_BIG : sum_lcall;
     }
     /* Kosaraju: finishing order on the call graph, then components
        on the reversed graph. Components come out in topological
@@ -5115,36 +5114,49 @@ static void init_summaries_compute(void) {
     }
     comp_start[ncomp] = nmembers;
     for (int ci = ncomp - 1; ci >= 0; ci--) {
-        int cmax = -1, sum_call = 0, max_leaf = 0, succ_bound = 0;
-        int cyclic = comp_start[ci + 1] - comp_start[ci] > 1;
+        int cmax = -1, max_leaf = 0, exit_best = 0, sum_o = 0, omax = 0;
+        int size = comp_start[ci + 1] - comp_start[ci];
         for (int mi = comp_start[ci]; mi < comp_start[ci + 1]; mi++) {
             int m = members[mi];
             if (direct[m] > cmax) cmax = direct[m];
             if (local_leaf[m] > max_leaf) max_leaf = local_leaf[m];
-            sum_call += local_call[m];
-            if (sum_call > INIT_SUM_BIG) sum_call = INIT_SUM_BIG;
+            int o = 0;
             for (int e = sum_edge_head[m]; e >= 0; e = sum_edge_next[e]) {
                 int cw = comp[sum_edge_to[e]];
-                if (cw == ci) { cyclic = 1; continue; }
+                if (cw == ci) {
+                    if (sum_edge_off[e] > o) o = sum_edge_off[e];
+                    continue;
+                }
                 if (comp_max[cw] > cmax) cmax = comp_max[cw];
-                if (comp_bound[cw] > succ_bound) succ_bound = comp_bound[cw];
+                int via = sum_edge_off[e] + comp_bound[cw];
+                if (via > INIT_SUM_BIG) via = INIT_SUM_BIG;
+                if (via > exit_best) exit_best = via;
             }
+            sum_o += o;
+            if (sum_o > INIT_SUM_BIG) sum_o = INIT_SUM_BIG;
+            if (o > omax) omax = o;
         }
         comp_max[ci] = cmax;
-        /* Depth bound, split so a deep leaf in one member does
-           not multiply across a cycle: an expansion path visits
-           each component member at most once (visited stamp), so
-           internal call sites contribute their call depths once
-           each, the final leaf contributes the largest leaf
-           height, and an exit edge adds the successor bound.
-           A lone acyclic function is the tight special case. */
+        /* Depth bound, per edge so a deep call site to a shallow
+           callee does not inflate a shallow site to a deep one:
+           an acyclic function (a self-loop is visited-pruned, so
+           it adds only its call node, already in the leaf height)
+           is exact given callee bounds. Inside a cycle an
+           expansion path visits each member at most once, so the
+           internal prefix is at most the sum of the members'
+           deepest internal call sites, and at most (size-1) of
+           the largest; the tail is the largest leaf height or
+           the best exit edge, split so a deep leaf in one member
+           does not multiply across the cycle. */
         int bound;
-        if (cyclic) {
-            int tail = max_leaf > succ_bound ? max_leaf : succ_bound;
-            bound = sum_call + tail;
+        if (size > 1) {
+            long long p1 = (long long)(size - 1) * omax;
+            if (p1 > INIT_SUM_BIG) p1 = INIT_SUM_BIG;
+            int prefix = p1 < sum_o ? (int)p1 : sum_o;
+            int tail = max_leaf > exit_best ? max_leaf : exit_best;
+            bound = prefix + tail;
         } else {
-            int via_call = sum_call + succ_bound;
-            bound = max_leaf > via_call ? max_leaf : via_call;
+            bound = max_leaf > exit_best ? max_leaf : exit_best;
         }
         comp_bound[ci] = bound > INIT_SUM_BIG ? INIT_SUM_BIG : bound;
     }
@@ -5152,7 +5164,7 @@ static void init_summaries_compute(void) {
         init_sum_max[fi] = comp_max[comp[fi]];
         init_sum_bound[fi] = comp_bound[comp[fi]];
     }
-    free(direct); free(local_leaf); free(local_call); free(seen); free(order); free(comp);
+    free(direct); free(local_leaf); free(seen); free(order); free(comp);
     free(members); free(stack_v); free(stack_e);
     free(comp_start); free(comp_max); free(comp_bound);
     init_sum_gen = init_gen;
