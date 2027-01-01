@@ -870,9 +870,12 @@ static int infer(int idx) {
                 if (nodes[f].n==13 && !strncmp(nodes[f].s,"last_index_of",13)) return TY_INT;
                 if (nodes[f].n==13 && !strncmp(nodes[f].s,"index_of_from",13)) return TY_INT;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"count",5)) return TY_INT;
+                if (nodes[f].n==7 && !strncmp(nodes[f].s,"pow_int",7)) return TY_INT;
+                if (nodes[f].n==6 && !strncmp(nodes[f].s,"signum",6)) return TY_INT;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"is_digit",8)) return TY_BOOL;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"is_alpha",8)) return TY_BOOL;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"is_space",8)) return TY_BOOL;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"is_alnum",8)) return TY_BOOL;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"is_nan",6)) return TY_BOOL;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"is_inf",6)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"is_finite",9)) return TY_BOOL;
@@ -885,6 +888,7 @@ static int infer(int idx) {
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"pad_right",9)) return TY_STR;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"upper",5)) return TY_STR;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"lower",5)) return TY_STR;
+                if (nodes[f].n==10 && !strncmp(nodes[f].s,"capitalize",10)) return TY_STR;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"path_join",9)) return TY_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"path_dir",8)) return TY_STR;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"path_base",9)) return TY_STR;
@@ -930,9 +934,10 @@ static int infer(int idx) {
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"now_ms",6)) return TY_INT;
                 if (nodes[f].n==12 && !strncmp(nodes[f].s,"monotonic_ms",12)) return TY_INT;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"sleep_ms",8)) return TY_VOID;
-                if ((nodes[f].n==3 && (!strncmp(nodes[f].s,"abs",3) ||
+                if (((nodes[f].n==3 && (!strncmp(nodes[f].s,"abs",3) ||
                                        !strncmp(nodes[f].s,"min",3) ||
-                                       !strncmp(nodes[f].s,"max",3))) &&
+                                       !strncmp(nodes[f].s,"max",3))) ||
+                     (nodes[f].n==5 && !strncmp(nodes[f].s,"clamp",5))) &&
                     nodes[f].next >= 0)
                     return infer(nodes[f].next);
                 if (is_struct(nodes[f].s, nodes[f].n)) return TY_STRUCT;
@@ -1322,9 +1327,12 @@ static void gen_expr(int idx) {
                 printf(")");
                 if (infer(a) == TY_ARR_STR) printf(")");
                 if (seq) printf("; })");
-            } else if (nodes[f].kind == N_IDENT && nodes[f].n==3 &&
-                       (!strncmp(nodes[f].s,"abs",3) || !strncmp(nodes[f].s,"min",3) ||
-                        !strncmp(nodes[f].s,"max",3))) {
+            } else if (nodes[f].kind == N_IDENT &&
+                       ((nodes[f].n==3 &&
+                         (!strncmp(nodes[f].s,"abs",3) || !strncmp(nodes[f].s,"min",3) ||
+                          !strncmp(nodes[f].s,"max",3))) ||
+                        (nodes[f].n==5 && !strncmp(nodes[f].s,"clamp",5)) ||
+                        (nodes[f].n==6 && !strncmp(nodes[f].s,"signum",6)))) {
                 int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s_%s(", (int)nodes[f].n, nodes[f].s,
                        infer(nodes[f].next) == TY_FLOAT ? "float" : "int");
@@ -1360,6 +1368,7 @@ static void gen_expr(int idx) {
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"is_digit",8)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"is_alpha",8)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"is_space",8)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"is_alnum",8)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"is_nan",6)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"is_inf",6)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"is_finite",9)) ||
@@ -1375,6 +1384,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"pad_right",9)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"upper",5)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"lower",5)) ||
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"capitalize",10)) ||
+                        (nodes[f].n==7 && !strncmp(nodes[f].s,"pow_int",7)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"map_keys",8)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"fields",6)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"env_get",7)) ||
@@ -2543,6 +2554,24 @@ static void check_expr(int idx) {
                     check_die("needs number operands:", name, n);
                 if (ta!=TY_UNKNOWN && tb!=TY_UNKNOWN && ta!=tb)
                     check_die("needs matching number types:", name, n);
+            } else if (n==6 && !strncmp(name,"signum",6)) {
+                if (nargs != 1) check_die("wrong argument count for", name, n);
+                int t = infer(nodes[f].next);
+                if (t!=TY_INT && t!=TY_FLOAT && t!=TY_UNKNOWN)
+                    check_die("signum needs a number:", name, n);
+            } else if (n==5 && !strncmp(name,"clamp",5)) {
+                if (nargs != 3) check_die("wrong argument count for", name, n);
+                int a0 = nodes[f].next;
+                int ta = infer(a0), tb = infer(nodes[a0].next);
+                int tc = infer(nodes[nodes[a0].next].next);
+                if ((ta!=TY_INT && ta!=TY_FLOAT && ta!=TY_UNKNOWN) ||
+                    (tb!=TY_INT && tb!=TY_FLOAT && tb!=TY_UNKNOWN) ||
+                    (tc!=TY_INT && tc!=TY_FLOAT && tc!=TY_UNKNOWN))
+                    check_die("needs number operands:", name, n);
+                if ((ta!=TY_UNKNOWN && tb!=TY_UNKNOWN && ta!=tb) ||
+                    (ta!=TY_UNKNOWN && tc!=TY_UNKNOWN && ta!=tc) ||
+                    (tb!=TY_UNKNOWN && tc!=TY_UNKNOWN && tb!=tc))
+                    check_die("needs matching number types:", name, n);
             } else if (is_builtin_name(name, n)) {
                 static const struct { const char *name; int nargs; int tys[3]; } builtins[] = {
                     {"read_file",1,{TY_STR,0,0}}, {"write_file",2,{TY_STR,TY_STR,0}},
@@ -2562,7 +2591,8 @@ static void check_expr(int idx) {
                     {"index_of_from",3,{TY_STR,TY_STR,TY_INT}},
                     {"count",2,{TY_STR,TY_STR,0}},
                     {"is_digit",1,{TY_INT,0,0}}, {"is_alpha",1,{TY_INT,0,0}},
-                    {"is_space",1,{TY_INT,0,0}},
+                    {"is_space",1,{TY_INT,0,0}}, {"is_alnum",1,{TY_INT,0,0}},
+                    {"pow_int",2,{TY_INT,TY_INT,0}},
                     {"is_nan",1,{TY_FLOAT,0,0}}, {"is_inf",1,{TY_FLOAT,0,0}},
                     {"is_finite",1,{TY_FLOAT,0,0}},
                     {"floor",1,{TY_FLOAT,0,0}}, {"ceil",1,{TY_FLOAT,0,0}},
@@ -2572,6 +2602,7 @@ static void check_expr(int idx) {
                     {"repeat",2,{TY_STR,TY_INT,0}},
                     {"trim",1,{TY_STR,0,0}}, {"trim_chars",2,{TY_STR,TY_STR,0}}, {"pad_left",3,{TY_STR,TY_INT,TY_STR}}, {"pad_right",3,{TY_STR,TY_INT,TY_STR}}, {"fields",1,{TY_STR,0,0}},
                     {"upper",1,{TY_STR,0,0}}, {"lower",1,{TY_STR,0,0}},
+                    {"capitalize",1,{TY_STR,0,0}},
                     {"env_get",1,{TY_STR,0,0}}, {"env_has",1,{TY_STR,0,0}},
                     {"append_file",2,{TY_STR,TY_STR,0}},
                     {"write_bytes",2,{TY_STR,TY_ARR,0}},
@@ -2791,7 +2822,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "starts_with","contains","index_of","last_index_of","index_of_from","count","is_digit","is_alpha","is_space","is_nan","is_inf","is_finite","floor","ceil","sqrt","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
-        "abs","min","max","sort_strings","reverse","list_dir",
+        "abs","min","max","clamp","signum","pow_int","capitalize","is_alnum","sort_strings","reverse","list_dir",
         "path_join","path_dir","path_base","path_ext","path_stem",
         "to_bytes","from_bytes","file_exists","is_dir","is_file","file_size","mkdir","remove_file","rename_file",0
     };
@@ -3789,6 +3820,7 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) bool ache_is_digit(int64_t c) { return c >= 48 && c <= 57; }\n"
            "static __attribute__((unused)) bool ache_is_alpha(int64_t c) { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122); }\n"
            "static __attribute__((unused)) bool ache_is_space(int64_t c) { return c == 32 || c == 9 || c == 10 || c == 13; }\n"
+           "static __attribute__((unused)) bool ache_is_alnum(int64_t c) { return ache_is_digit(c) || ache_is_alpha(c); }\n"
            "static __attribute__((unused)) bool ache_is_nan(double x) { return x != x; }\n"
            "static __attribute__((unused)) bool ache_is_inf(double x) { return x != 0 && x * 2 == x; }\n"
            "static __attribute__((unused)) bool ache_is_finite(double x) { return x - x == 0; }\n"
@@ -3827,6 +3859,14 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) const char* ache_upper(const char* s) { return ache_case(s, 1); }\n"
            "static __attribute__((unused)) const char* ache_lower(const char* s) { return ache_case(s, 0); }\n"
+           "/* capitalize folds only the first byte (ASCII a-z to A-Z) and\n"
+           "   leaves the rest untouched, unlike Python; empty stays empty. */\n"
+           "static __attribute__((unused)) const char* ache_capitalize(const char* s) {\n"
+           "  size_t n = strlen(s);\n"
+           "  char* r = malloc(n + 1); memcpy(r, s, n + 1);\n"
+           "  if (r[0] >= 'a' && r[0] <= 'z') r[0] -= 'a' - 'A';\n"
+           "  return r;\n"
+           "}\n"
            "/* Path helpers are pure string operations on '/' only: no \".\" or\n"
            "   \"..\" normalization, and path_join is not a sandbox -- an absolute\n"
            "   second argument replaces the first, like Python. path_dir of a\n"
@@ -4191,6 +4231,46 @@ static void gen_program(int prog) {
            "  /* equal: 0.0 is the maximum of the two zeros */\n"
            "  if (a == 0 && (1 / a > 0 || 1 / b > 0)) return 0.0;\n"
            "  return a;\n"
+           "}\n"
+           "/* clamp is min(max(x, lo), hi), so float NaN propagates and the\n"
+           "   signed-zero rules of min/max carry over; lo > hi traps instead\n"
+           "   of silently picking a bound. signum returns -1, 0 or 1 (both\n"
+           "   zeros are 0); signum of NaN traps, as int has no NaN to return. */\n"
+           "static __attribute__((unused)) int64_t ache_signum_int(int64_t x) {\n"
+           "  return (x > 0) - (x < 0);\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_signum_float(double x) {\n"
+           "  if (x != x) { fprintf(stderr, \"signum: nan\\n\"); exit(1); }\n"
+           "  return (x > 0) - (x < 0);\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_clamp_int(int64_t x, int64_t lo, int64_t hi) {\n"
+           "  if (lo > hi) { fprintf(stderr, \"clamp: lo > hi\\n\"); exit(1); }\n"
+           "  return ache_min_int(ache_max_int(x, lo), hi);\n"
+           "}\n"
+           "static __attribute__((unused)) double ache_clamp_float(double x, double lo, double hi) {\n"
+           "  if (lo > hi) { fprintf(stderr, \"clamp: lo > hi\\n\"); exit(1); }\n"
+           "  return ache_min_float(ache_max_float(x, lo), hi);\n"
+           "}\n"
+           "/* pow_int is exact integer power by squaring; 0^0 is 1, a\n"
+           "   negative exponent traps, and a result outside int64 traps\n"
+           "   instead of wrapping, like abs(INT64_MIN). */\n"
+           "static __attribute__((unused)) int64_t ache_pow_int(int64_t base, int64_t exp) {\n"
+           "  if (exp < 0) { fprintf(stderr, \"pow_int: negative exponent\\n\"); exit(1); }\n"
+           "  int64_t r = 1;\n"
+           "  while (exp > 0) {\n"
+           "    if (exp & 1) {\n"
+           "      __int128 p = (__int128)r * base;\n"
+           "      if (p > INT64_MAX || p < INT64_MIN) { fprintf(stderr, \"pow_int: overflow\\n\"); exit(1); }\n"
+           "      r = (int64_t)p;\n"
+           "    }\n"
+           "    exp >>= 1;\n"
+           "    if (exp > 0) {\n"
+           "      __int128 p = (__int128)base * base;\n"
+           "      if (p > INT64_MAX || p < INT64_MIN) { fprintf(stderr, \"pow_int: overflow\\n\"); exit(1); }\n"
+           "      base = (int64_t)p;\n"
+           "    }\n"
+           "  }\n"
+           "  return r;\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {\n"
            "  size_t la=strlen(a), lb=strlen(b);\n"
