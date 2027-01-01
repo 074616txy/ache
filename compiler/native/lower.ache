@@ -27,7 +27,7 @@
 // return, global initializer, match binding -- deep-copies it
 // first, so no two bindings ever alias the same object.
 let mut rt = []
-let mut rt_count = 149
+let mut rt_count = 151
 let mut rt_used = []
 let mut globals_native = [""]
 let mut global_k = [0]
@@ -1496,6 +1496,8 @@ fn close_rt() {
         rt_dep(145, 18) rt_dep(145, 19) rt_dep(145, 26) rt_dep(146, 2)
         rt_dep(140, 5) rt_dep(140, 7) rt_dep(140, 18)
         rt_dep(140, 19)
+        rt_dep(149, 7) rt_dep(149, 27)
+        rt_dep(150, 2) rt_dep(150, 3) rt_dep(150, 4)
         pass += 1
     }
 }
@@ -1979,7 +1981,8 @@ fn native_arity(name: string) -> int {
        name == "trim_end" || name == "lines" ||
        name == "map_values" || name == "read_bytes" ||
        name == "remove_dir" || name == "round" ||
-       name == "trunc" { return 1 }
+       name == "trunc" || name == "capitalize" ||
+       name == "is_alnum" || name == "signum" { return 1 }
     if name == "push" || name == "byte_at" || name == "contains" ||
        name == "index_of" || name == "write_bytes" || name == "split" ||
        name == "join" || name == "map_get" || name == "min" ||
@@ -1994,11 +1997,13 @@ fn native_arity(name: string) -> int {
        name == "copy_file" || name == "parse_int_or" ||
        name == "parse_float_or" || name == "strip_prefix" ||
        name == "strip_suffix" || name == "split_once" ||
-       name == "rsplit_once" || name == "env_set" { return 2 }
+       name == "rsplit_once" || name == "env_set" ||
+       name == "map_remove" || name == "pow_int" { return 2 }
     if name == "slice" || name == "replace" ||
        name == "insert" || name == "swap" || name == "pad_left" ||
        name == "pad_right" || name == "index_of_from" ||
-       name == "map_set" || name == "map_get_or" { return 3 }
+       name == "map_set" || name == "map_get_or" ||
+       name == "clamp" { return 3 }
     return -1
 }
 
@@ -2791,6 +2796,167 @@ fn call_native(i: int, stmt_pos: int) -> int {
         label_define(zero)
         emit_xor_rr(rax, rax)
         label_define(done)
+    } else if name == "is_alnum" {
+        check_arity(name, nargs, 1)
+        if k != 1 { fail_native("is_alnum type") }
+        emit_mov_rr(rax, rdi)
+        emit_add_imm8(rax, -48)
+        emit_cmp_imm8(rax, 9)
+        emit_mov_imm32(rax, 0)
+        emit_setcc(6, rax)
+        emit_mov_rr(rcx, rdi)
+        emit_mov_imm32(rdx, 32)
+        emit_or_rr(rcx, rdx)
+        emit_add_imm8(rcx, -97)
+        emit_cmp_imm8(rcx, 25)
+        emit_mov_imm32(rdx, 0)
+        emit_setcc(6, rdx)
+        emit_or_rr(rax, rdx)
+        return 6
+    } else if name == "capitalize" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("capitalize type") }
+        call_rt(150)
+        return 2
+    } else if name == "map_remove" {
+        check_arity(name, nargs, 2)
+        check_target(name, f)
+        if k != 5 || kinds[1] != 2 { fail_native("map_remove type") }
+        call_rt(149)
+        return 6
+    } else if name == "signum" {
+        check_arity(name, nargs, 1)
+        let neg = label_new()
+        let done = label_new()
+        if k == 8 {
+            // NaN traps; both zeros are 0; the sign bit decides
+            // every other value, infinities included.
+            emit_mov_rr(rax, rdi)
+            emit_mov_imm(rcx, 9223372036854775807)
+            emit_and_rr(rax, rcx)
+            emit_mov_imm(rcx, 9218868437227405312)
+            emit_cmp_rr(rax, rcx)
+            emit_jcc(7, trap("signum: nan"))
+            emit_test_rr(rax, rax)
+            emit_mov_imm32(rax, 0)
+            emit_jcc(4, done)
+            emit_test_rr(rdi, rdi)
+            emit_jcc(12, neg)
+            emit_mov_imm32(rax, 1)
+            emit_jmp(done)
+            label_define(neg)
+            emit_mov_imm(rax, -1)
+            label_define(done)
+            return 1
+        }
+        if k != 1 { fail_native("signum type") }
+        emit_test_rr(rdi, rdi)
+        emit_mov_imm32(rax, 0)
+        emit_jcc(4, done)
+        emit_jcc(12, neg)
+        emit_mov_imm32(rax, 1)
+        emit_jmp(done)
+        label_define(neg)
+        emit_mov_imm(rax, -1)
+        label_define(done)
+    } else if name == "clamp" {
+        check_arity(name, nargs, 3)
+        if k == 8 && kinds[1] == 8 && kinds[2] == 8 {
+            // lo > hi traps, unless either bound is NaN (the C
+            // comparison is false then and min/max propagate
+            // the NaN instead).
+            runtime_needed = true
+            let ordered = label_new()
+            emit_mov_load_rbp(rax, slot_disp(first + 1))
+            emit_mov_imm(rcx, 9223372036854775807)
+            emit_and_rr(rax, rcx)
+            emit_mov_imm(rcx, 9218868437227405312)
+            emit_cmp_rr(rax, rcx)
+            emit_jcc(7, ordered)
+            emit_mov_load_rbp(rax, slot_disp(first + 2))
+            emit_mov_imm(rcx, 9223372036854775807)
+            emit_and_rr(rax, rcx)
+            emit_mov_imm(rcx, 9218868437227405312)
+            emit_cmp_rr(rax, rcx)
+            emit_jcc(7, ordered)
+            emit_mov_load_rbp(rdi, slot_disp(first + 1))
+            emit_mov_load_rbp(rsi, slot_disp(first + 2))
+            emit_call(fn_labels[native_fn(
+                "ache_native_rt_float_cmp")])
+            emit_test_rr(rax, rax)
+            emit_jcc(15, trap("clamp: lo > hi"))
+            label_define(ordered)
+            emit_mov_load_rbp(rdi, slot_disp(first))
+            emit_mov_load_rbp(rsi, slot_disp(first + 1))
+            emit_call(fn_labels[native_fn(
+                "ache_native_rt_max_float")])
+            emit_mov_rr(rdi, rax)
+            emit_mov_load_rbp(rsi, slot_disp(first + 2))
+            emit_call(fn_labels[native_fn(
+                "ache_native_rt_min_float")])
+            return 8
+        }
+        if k != 1 || kinds[1] != 1 || kinds[2] != 1 {
+            fail_native("clamp type")
+        }
+        emit_cmp_rr(rsi, rdx)
+        emit_jcc(15, trap("clamp: lo > hi"))
+        emit_mov_rr(rax, rdi)
+        let hi_check = label_new()
+        let done = label_new()
+        emit_cmp_rr(rax, rsi)
+        emit_jcc(13, hi_check)
+        emit_mov_rr(rax, rsi)
+        label_define(hi_check)
+        emit_cmp_rr(rax, rdx)
+        emit_jcc(14, done)
+        emit_mov_rr(rax, rdx)
+        label_define(done)
+    } else if name == "pow_int" {
+        check_arity(name, nargs, 2)
+        if k != 1 || kinds[1] != 1 { fail_native("pow_int type") }
+        // Exact power by squaring; 0^0 is 1, a negative
+        // exponent traps, and any intermediate outside int64
+        // traps instead of wrapping (imul sets OF).
+        emit_test_rr(rsi, rsi)
+        emit_jcc(12, trap("pow_int: negative exponent"))
+        let base_s = storage()
+        let exp_s = storage()
+        let res_s = storage()
+        emit_mov_store_rbp(base_s, rdi)
+        emit_mov_store_rbp(exp_s, rsi)
+        emit_mov_imm32(rax, 1)
+        emit_mov_store_rbp(res_s, rax)
+        let top = label_new()
+        let even = label_new()
+        let done = label_new()
+        label_define(top)
+        emit_mov_load_rbp(rax, exp_s)
+        emit_test_rr(rax, rax)
+        emit_jcc(4, done)
+        emit_mov_imm32(rcx, 1)
+        emit_and_rr(rax, rcx)
+        emit_test_rr(rax, rax)
+        emit_jcc(4, even)
+        emit_mov_load_rbp(rax, res_s)
+        emit_mov_load_rbp(rcx, base_s)
+        emit_imul_rr(rax, rcx)
+        emit_jcc(0, trap("pow_int: overflow"))
+        emit_mov_store_rbp(res_s, rax)
+        label_define(even)
+        emit_mov_load_rbp(rax, exp_s)
+        emit_shift_imm8(5, rax, 1)
+        emit_mov_store_rbp(exp_s, rax)
+        emit_test_rr(rax, rax)
+        emit_jcc(4, top)
+        emit_mov_load_rbp(rax, base_s)
+        emit_mov_rr(rcx, rax)
+        emit_imul_rr(rax, rcx)
+        emit_jcc(0, trap("pow_int: overflow"))
+        emit_mov_store_rbp(base_s, rax)
+        emit_jmp(top)
+        label_define(done)
+        emit_mov_load_rbp(rax, res_s)
     } else if name == "to_float" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("to_float type") }
@@ -5711,6 +5877,154 @@ fn native_maps() {
     emit_epilogue()
     label_define(absent)
     emit_xor_rr(rax, rax)
+    emit_epilogue()
+    }
+
+    // map_remove(map, key) -> bool: backward-shift deletion
+    // (Knuth 6.4R), as in the C backend, except the home slot
+    // is recomputed by hashing because this table stores no
+    // cached hashes. Slots: -8 map, -16 key, -24 hole,
+    // -32 scan index, -40 mask, -48 candidate key.
+    if rt_used[149] == 1 {
+    label_define(rt[149])
+    emit_prologue(6)
+    emit_spill_args(2)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rcx, rcx, 8)
+    emit_dec_rr(rcx)
+    emit_mov_store_rbp(-40, rcx)
+    emit_mov_load_rbp(rdi, -16)
+    emit_call(rt[27])
+    emit_mov_load_rbp(rcx, -40)
+    emit_and_rr(rax, rcx)
+    emit_mov_store_rbp(-24, rax)
+    let rm_probe = label_new()
+    let rm_absent = label_new()
+    let rm_found = label_new()
+    let rm_outer = label_new()
+    let rm_inner = label_new()
+    let rm_move = label_new()
+    let rm_done = label_new()
+    label_define(rm_probe)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_rbp(rcx, -24)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, rm_absent)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_rbp(rsi, -16)
+    emit_call(rt[7])
+    emit_test_rr(rax, rax)
+    emit_jcc(4, rm_found)
+    emit_mov_load_rbp(rax, -24)
+    emit_inc_rr(rax)
+    emit_mov_load_rbp(rcx, -40)
+    emit_and_rr(rax, rcx)
+    emit_mov_store_rbp(-24, rax)
+    emit_jmp(rm_probe)
+    label_define(rm_absent)
+    emit_xor_rr(rax, rax)
+    emit_epilogue()
+    label_define(rm_found)
+    label_define(rm_outer)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_rbp(rcx, -24)
+    emit_xor_rr(rsi, rsi)
+    emit_mov_store_indexed(rdi, rcx, 3, 0, rsi)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 24)
+    emit_mov_store_indexed(rdi, rcx, 3, 0, rsi)
+    emit_mov_load_rbp(rax, -24)
+    emit_mov_store_rbp(-32, rax)
+    label_define(rm_inner)
+    emit_mov_load_rbp(rax, -32)
+    emit_inc_rr(rax)
+    emit_mov_load_rbp(rcx, -40)
+    emit_and_rr(rax, rcx)
+    emit_mov_store_rbp(-32, rax)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_rbp(rcx, -32)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, rm_done)
+    emit_mov_store_rbp(-48, rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(rt[27])
+    emit_mov_load_rbp(rcx, -40)
+    emit_and_rr(rax, rcx)
+    emit_mov_load_rbp(rcx, -24)
+    emit_sub_rr(rax, rcx)
+    emit_mov_load_rbp(rcx, -40)
+    emit_and_rr(rax, rcx)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, rm_move)
+    emit_mov_load_rbp(rcx, -32)
+    emit_mov_load_rbp(rdx, -24)
+    emit_sub_rr(rcx, rdx)
+    emit_mov_load_rbp(rdx, -40)
+    emit_and_rr(rcx, rdx)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(7, rm_move)
+    emit_jmp(rm_inner)
+    label_define(rm_move)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_rbp(rcx, -24)
+    emit_mov_load_rbp(rsi, -48)
+    emit_mov_store_indexed(rdi, rcx, 3, 0, rsi)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 24)
+    emit_mov_load_rbp(rcx, -32)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_mov_load_rbp(rcx, -24)
+    emit_mov_rr(rsi, rax)
+    emit_mov_store_indexed(rdi, rcx, 3, 0, rsi)
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_store_rbp(-24, rax)
+    emit_jmp(rm_outer)
+    label_define(rm_done)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rax, rdi, 0)
+    emit_dec_rr(rax)
+    emit_mov_store_mem(rdi, 0, rax)
+    emit_mov_imm32(rax, 1)
+    emit_epilogue()
+    }
+
+    // capitalize(s): a fresh copy with only the first byte
+    // folded from a-z to A-Z; the rest is untouched and the
+    // empty string stays empty. Slots: -8 source, -16 copy,
+    // -24 length.
+    if rt_used[150] == 1 {
+    label_define(rt[150])
+    emit_prologue(3)
+    emit_spill_args(1)
+    emit_mov_load_rbp(rdi, -8)
+    emit_call(rt[4])
+    emit_mov_store_rbp(-24, rax)
+    emit_inc_rr(rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-16, rax)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_rbp(rsi, -8)
+    emit_mov_load_rbp(rdx, -24)
+    emit_inc_rr(rdx)
+    emit_call(rt[3])
+    emit_mov_load_rbp(rdi, -16)
+    emit_movzx_byte_mem(rax, rdi, 0)
+    emit_mov_rr(rcx, rax)
+    emit_add_imm8(rcx, -97)
+    emit_cmp_imm8(rcx, 25)
+    let cap_done = label_new()
+    emit_jcc(7, cap_done)
+    emit_add_imm8(rax, -32)
+    emit_mov_byte_store_mem_reg(rdi, 0, rax)
+    label_define(cap_done)
+    emit_mov_load_rbp(rax, -16)
     emit_epilogue()
     }
 
