@@ -375,6 +375,47 @@ fn emit_mov_load_mem(reg: int, ptr: int, disp: int) {
     emit_u32(disp)
 }
 
+// SIB byte for indexed addressing: scale is 0..3
+// (x1, x2, x4, x8). An index of rsp (4) would encode
+// "no index", so callers must never pass it; r12 as
+// index is fine because REX.X distinguishes it. A base
+// of rbp/r13 is fine because disp32 is always emitted.
+fn emit_sib(scale: int, index: int, base: int) {
+    emit_u8(((scale & 3) << 6) | ((index & 7) << 3) |
+        (base & 7))
+}
+
+// mov r64, [base + index * scale + disp32]
+fn emit_mov_load_indexed(reg: int, base: int,
+        index: int, scale: int, disp: int) {
+    emit_rex(true, reg >= 8, index >= 8, base >= 8)
+    emit_u8(0x8B)
+    emit_modrm(2, reg, 4)
+    emit_sib(scale, index, base)
+    emit_u32(disp)
+}
+
+// mov [base + index * scale + disp32], r64
+fn emit_mov_store_indexed(base: int, index: int,
+        scale: int, disp: int, reg: int) {
+    emit_rex(true, reg >= 8, index >= 8, base >= 8)
+    emit_u8(0x89)
+    emit_modrm(2, reg, 4)
+    emit_sib(scale, index, base)
+    emit_u32(disp)
+}
+
+// lea r64, [base + index * scale + disp32]: address of
+// an array element. Same index restriction as above.
+fn emit_lea_indexed(reg: int, base: int, index: int,
+        scale: int, disp: int) {
+    emit_rex(true, reg >= 8, index >= 8, base >= 8)
+    emit_u8(0x8D)
+    emit_modrm(2, reg, 4)
+    emit_sib(scale, index, base)
+    emit_u32(disp)
+}
+
 // mov [ptr + disp32], al (byte store for print buffers)
 fn emit_mov_store_byte(ptr: int, disp: int) {
     emit_u8(0x88)
@@ -637,6 +678,14 @@ fn build_code() {
 
 // ---- PE writer ----
 
+// Zero-fill arena tail: when the driver sets this, the
+// .data virtual size grows by this many bytes past the
+// raw data and the loader zero-fills the difference.
+// The arena base label sits at the end of the raw data,
+// so no file bytes are spent on it. The standalone demo
+// leaves it zero and its image is unchanged.
+let mut arena_bytes = 0
+
 fn align_up(v: int, a: int) -> int {
     return (v + a - 1) / a * a
 }
@@ -668,8 +717,8 @@ fn build() -> bool {
     let text_vsize = len(code)
     let text_raw = align_up(text_vsize, file_align)
     data_rva = text_rva + align_up(text_vsize, 0x1000)
-    let data_vsize = len(data)
-    let data_raw = align_up(data_vsize, file_align)
+    let data_vsize = len(data) + arena_bytes
+    let data_raw = align_up(len(data), file_align)
     let data_ptr = file_align + text_raw
     if !patch_labels() {
         return false
@@ -736,7 +785,7 @@ fn build() -> bool {
     push_u8(0)
     push_u32(text_raw)
     push_u32(data_raw)
-    push_u32(0)
+    push_u32(arena_bytes)
     push_u32(text_rva)
     push_u32(text_rva)
     push_u64(0x140000000)

@@ -631,6 +631,35 @@ fn emit_strb_reg(rt: int, rn: int, rm: int) {
     emit_word(0x38206800 | (rm << 16) | (rn << 5) | rt)
 }
 
+// 64-bit load/store through a computed pointer, for
+// array headers and elements. The immediate forms take
+// a multiple-of-8 offset 0..32760; the indexed forms
+// scale the index register by 8 (one element).
+fn emit_ldr_imm(rt: int, rn: int, off: int) {
+    emit_word(0xF9400000 | ((off / 8) << 10) |
+        (rn << 5) | rt)
+}
+
+fn emit_str_imm(rt: int, rn: int, off: int) {
+    emit_word(0xF9000000 | ((off / 8) << 10) |
+        (rn << 5) | rt)
+}
+
+// ldr rt, [rn, rm, lsl #3]
+fn emit_ldr_indexed(rt: int, rn: int, rm: int) {
+    emit_word(0xF8607800 | (rm << 16) | (rn << 5) | rt)
+}
+
+// str rt, [rn, rm, lsl #3]
+fn emit_str_indexed(rt: int, rn: int, rm: int) {
+    emit_word(0xF8207800 | (rm << 16) | (rn << 5) | rt)
+}
+
+// add rd, rn, rm, lsl #3: element address
+fn emit_add_indexed(rd: int, rn: int, rm: int) {
+    emit_word(0x8B000C00 | (rm << 16) | (rn << 5) | rd)
+}
+
 // udiv for the print-int digit loop (unsigned magnitude)
 fn emit_udiv_rr(rd: int, rn: int, rm: int) {
     emit_word(0x9AC00800 | (rm << 16) | (rn << 5) | rd)
@@ -655,6 +684,15 @@ fn build_code() {
 }
 
 // ---- Mach-O writer ----
+
+// Zero-fill arena tail: when the driver sets this, a
+// __bss section of this many bytes follows __data and
+// the __DATA segment grows in memory only; the file
+// layout, linkedit offset and signature are unchanged.
+// The arena base label sits at the end of __data. The
+// standalone demo leaves it zero and its image is
+// unchanged.
+let mut arena_bytes = 0
 
 fn push_segment(name: string, vmaddr: int, vmsize: int,
         fileoff: int, filesize: int, maxprot: int,
@@ -710,7 +748,25 @@ fn build() -> bool {
     if data_size == 0 {
         data_size = 0x4000
     }
+    // The arena is memory-only: __DATA vmsize grows past
+    // its filesize and __LINKEDIT moves up in memory,
+    // while every file offset stays where it was. Data
+    // labels all sit in the initialized part, where
+    // vmaddr still equals 0x100000000 + fileoff, so the
+    // adrp fixups need no change.
+    let mut data_vmsize = align_up(len(data) + arena_bytes,
+        0x4000)
+    if data_vmsize < data_size {
+        data_vmsize = data_size
+    }
     let linkedit_off = data_off + data_size
+    let linkedit_vm = 0x100000000 + data_off + data_vmsize
+    let mut nsects_data = 1
+    let mut sizeofcmds = 776
+    if arena_bytes > 0 {
+        nsects_data = 2
+        sizeofcmds = 856
+    }
     if !patch_labels(data_off) {
         return false
     }
@@ -732,7 +788,7 @@ fn build() -> bool {
     push_u32(0)
     push_u32(2)
     push_u32(13)
-    push_u32(776)
+    push_u32(sizeofcmds)
     push_u32(0x00200085)
     push_u32(0)
 
@@ -743,13 +799,21 @@ fn build() -> bool {
         text_size, 5, 5, 1)
     push_section("__text", "__TEXT", 0x100000000 + text_off,
         len(code), text_off, 2, 0x80000400)
-    // LC_SEGMENT_64 __DATA with __data
-    push_segment("__DATA", 0x100000000 + data_off, data_size,
-        data_off, data_size, 3, 3, 1)
+    // LC_SEGMENT_64 __DATA with __data (and __bss arena)
+    push_segment("__DATA", 0x100000000 + data_off,
+        data_vmsize, data_off, data_size, 3, 3,
+        nsects_data)
     push_section("__data", "__DATA", 0x100000000 + data_off,
         len(data), data_off, 3, 0)
+    if arena_bytes > 0 {
+        // S_ZEROFILL: addr at the end of __data, no file
+        // bytes; the loader maps zero pages there.
+        push_section("__bss", "__DATA",
+            0x100000000 + data_off + len(data),
+            arena_bytes, 0, 4, 1)
+    }
     // LC_SEGMENT_64 __LINKEDIT
-    push_segment("__LINKEDIT", 0x100000000 + linkedit_off,
+    push_segment("__LINKEDIT", linkedit_vm,
         align_up(linkedit_size, 0x4000), linkedit_off,
         linkedit_size, 1, 1, 0)
     // LC_DYLD_INFO_ONLY, all zero: no binds or rebases
