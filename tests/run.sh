@@ -6917,6 +6917,160 @@ echo "PASS android-arm64 target driver"
 
 
 
+# Unified build dispatch: tools/assemble-build.py
+# concatenates the parser, all eight target drivers with
+# prefixed top-level names, and the dispatcher in
+# compiler/native/build.ache into one Ache program. The
+# unified binary must produce byte-identical output to
+# each standalone driver for the same source, reject the
+# same malformed command lines with exit 2 before
+# touching any file, and preserve an existing output on
+# a subset rejection. The linux-x86_64 output also runs.
+if command -v python3 > /dev/null 2>&1; then
+python3 tools/assemble-build.py > "$T/ache-build.ache"
+"$SEED" check "$T/ache-build.ache" > /dev/null
+"$SEED" emit-c "$T/ache-build.ache" > "$T/ache-build.c"
+cc -O1 -Wall -Wextra -Werror -o "$T/ache" "$T/ache-build.c"
+cat > "$T/ache-uni.ache" <<'EOF'
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+fn main() -> int {
+    let mut a = [1, 2, 3]
+    push(a, 4)
+    let mut m = map_new()
+    map_set(m, "k", a[3])
+    print(fib(15))
+    print("hi" + " " + str(map_get(m, "k")))
+    return 7
+}
+EOF
+for pair in "windows-x86_64 ache-win" "macos-arm64 ache-mac" \
+            "linux-arm64 ache-linux" "wasm32-wasi ache-wasi" \
+            "linux-riscv64 ache-riscv" \
+            "freebsd-x86_64 ache-freebsd" \
+            "android-arm64 ache-android"; do
+    set -- $pair
+    $TO "$T/ache" build --target "$1" \
+        "$T/ache-uni.ache" -o "$T/ache-uni-$1.out"
+    $TO "$T/$2" "$T/ache-uni.ache" "$T/ache-uni-$1.ref"
+    cmp "$T/ache-uni-$1.out" "$T/ache-uni-$1.ref" || {
+        echo "FAIL unified $1 differs from standalone"; exit 1; }
+done
+for t in macos-arm64 linux-arm64 linux-riscv64 \
+         freebsd-x86_64 android-arm64; do
+    [ -x "$T/ache-uni-$t.out" ] || {
+        echo "FAIL unified $t output not executable"; exit 1; }
+done
+# linux-x86_64 has no standalone driver binary in this
+# suite (it is the native bootstrap, gated below), so
+# pin determinism and actually run its output.
+$TO "$T/ache" build --target linux-x86_64 \
+    "$T/ache-uni.ache" -o "$T/ache-uni-x64.out"
+$TO "$T/ache" build --target=linux-x86_64 \
+    "$T/ache-uni.ache" --output="$T/ache-uni-x64.out" --force
+rc=0; "$T/ache-uni-x64.out" > "$T/ache-uni-x64.txt" || rc=$?
+[ $rc -eq 7 ] || { echo "FAIL unified x64 rc=$rc"; exit 1; }
+printf '610\nhi 4\n' | cmp - "$T/ache-uni-x64.txt" || {
+    echo "FAIL unified x64 output"; exit 1; }
+# Float runtime chunks survive the prefix renaming:
+# windows/macOS outputs match their standalone drivers,
+# and the linux-x86_64 output prints exact values.
+cat > "$T/ache-uni-float.ache" <<'EOF'
+fn main() -> int {
+    print(0.1 + 0.2)
+    print(str_float(parse_float("1.5") * 2.0))
+    print(sqrt(2.0))
+    return 0
+}
+EOF
+for pair in "windows-x86_64 ache-win" "macos-arm64 ache-mac"; do
+    set -- $pair
+    $TO "$T/ache" build --target "$1" \
+        "$T/ache-uni-float.ache" -o "$T/ache-uni-float-$1.out"
+    $TO "$T/$2" "$T/ache-uni-float.ache" \
+        "$T/ache-uni-float-$1.ref"
+    cmp "$T/ache-uni-float-$1.out" \
+        "$T/ache-uni-float-$1.ref" || {
+        echo "FAIL unified float $1 differs"; exit 1; }
+done
+$TO "$T/ache" build --target linux-x86_64 \
+    "$T/ache-uni-float.ache" -o "$T/ache-uni-float-x64"
+"$T/ache-uni-float-x64" > "$T/ache-uni-float.txt"
+printf '0.30000000000000004\n3.0\n1.4142135623730951\n' | \
+    cmp - "$T/ache-uni-float.txt" || {
+    echo "FAIL unified float x64 output"; exit 1; }
+# Help and version name every target.
+for flag in --help -h; do
+    "$T/ache" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err" || {
+        echo "FAIL unified $flag rc"; exit 1; }
+    grep -q "^usage: ache build --target <target>" \
+        "$T/ache-cli.out" || {
+        echo "FAIL unified $flag output"; exit 1; }
+    grep -q "android-arm64" "$T/ache-cli.out" || {
+        echo "FAIL unified $flag targets"; exit 1; }
+    [ ! -s "$T/ache-cli.err" ] || {
+        echo "FAIL unified $flag stderr"; exit 1; }
+done
+"$T/ache" build --help > "$T/ache-cli.out" || {
+    echo "FAIL unified build --help rc"; exit 1; }
+grep -q "^usage: ache build --target <target>" \
+    "$T/ache-cli.out" || {
+    echo "FAIL unified build --help output"; exit 1; }
+[ "$("$T/ache" --version)" = "ache 0.1.0-dev" ] || {
+    echo "FAIL unified --version"; exit 1; }
+# Malformed command lines exit 2 and write nothing.
+for args in "build" "build $T/ache-uni.ache" \
+    "build --target bogus $T/ache-uni.ache -o $T/ache-uni-x.out" \
+    "build --target linux-x86_64 $T/ache-uni.ache" \
+    "build --target linux-x86_64 --target windows-x86_64 $T/ache-uni.ache -o $T/ache-uni-x.out" \
+    "build --bogus $T/ache-uni.ache -o $T/ache-uni-x.out" \
+    "build --target linux-x86_64 $T/ache-uni.ache -o $T/ache-uni.ache" \
+    "$T/ache-uni.ache $T/ache-uni-x.out" \
+    "check $T/ache-uni.ache"; do
+    rc=0; "$T/ache" $args > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    if [ $rc -ne 2 ]; then
+        echo "FAIL unified cli [$args] rc=$rc"; exit 1
+    fi
+done
+[ ! -e "$T/ache-uni-x.out" ] || {
+    echo "FAIL unified cli wrote output"; exit 1; }
+rc=0; "$T/ache" build --target bogus "$T/ache-uni.ache" \
+    -o "$T/ache-uni-x.out" > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] && grep -q "error: unknown target bogus" \
+    "$T/ache-cli.err" || {
+    echo "FAIL unified unknown target message"; exit 1; }
+# Existing output is refused without --force, and a
+# subset rejection preserves it byte for byte.
+printf 'sentinel' > "$T/ache-uni-keep.out"
+rc=0; "$T/ache" build --target linux-x86_64 \
+    "$T/ache-uni.ache" -o "$T/ache-uni-keep.out" \
+    > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL unified exists rc=$rc"; exit 1; }
+[ "$(cat "$T/ache-uni-keep.out")" = "sentinel" ] || {
+    echo "FAIL unified exists clobbered output"; exit 1; }
+cat > "$T/ache-uni-bad.ache" <<'EOF'
+struct Point { x: int, y: int }
+fn main() -> int {
+    let p = Point(1, 2)
+    print(p.x)
+    return 0
+}
+EOF
+rc=0; "$T/ache" build --target linux-riscv64 \
+    "$T/ache-uni-bad.ache" -o "$T/ache-uni-keep.out" \
+    --force > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL unified reject rc=$rc"; exit 1; }
+[ "$(cat "$T/ache-uni-keep.out")" = "sentinel" ] || {
+    echo "FAIL unified reject clobbered output"; exit 1; }
+[ ! -e "$T/ache-uni-keep.out.ache-tmp" ] || {
+    echo "FAIL unified reject left tmp"; exit 1; }
+echo "PASS unified build dispatch"
+else
+echo "SKIP unified build dispatch (python3 not found)"
+fi
+
 # Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
 # Linux x86-64, so the default suite stays portable. Opting in
 # must never false-green: a SKIP, or any run without the
