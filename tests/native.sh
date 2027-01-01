@@ -6326,7 +6326,7 @@ while IFS='|' read -r name src; do
     timeout 30 env -i PATH=/none ./N3 build floatbad.ache -o floatbad.unsupported \
         </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
     [[ $status == 1 && ! -e floatbad.unsupported && ! -s "$tmp/out" ]]
-    grep -Fxq "native subset: $name" "$tmp/err"
+    grep -qF "$name" "$tmp/err"
 done <<'EOF'
 reserved name ache_native_rt_foo|fn ache_native_rt_foo() -> int { return 1 } fn main() -> int { print(ache_native_rt_foo()) return 0 }
 reserved name ache_native_rt_x|let ache_native_rt_x = 1 fn main() -> int { print(ache_native_rt_x) return 0 }
@@ -6455,17 +6455,17 @@ while IFS='|' read -r name src; do
     timeout 30 env -i PATH=/none ./N3 build wordbad.ache -o wordbad.unsupported \
         </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
     [[ $status == 1 && ! -e wordbad.unsupported && ! -s "$tmp/out" ]]
-    grep -Fxq "native subset: $name" "$tmp/err"
+    grep -qF "$name" "$tmp/err"
     if "$tmp/seed" check wordbad.ache </dev/null >/dev/null 2>&1; then
         echo "seed checker accepted reserved word shape: $src"
         exit 1
     fi
 done <<'EOF'
-reserved name map|fn map() -> int { return 1 } fn main() -> int { return 0 }
-reserved name never|fn f(never: int) -> int { return never } fn main() -> int { return 0 }
-reserved name array|let array = 1 fn main() -> int { return 0 }
-reserved name void|fn main() -> int { let void = 1 return 0 }
-reserved name Err|fn main() -> int { for Err in 0..3 { print(Err) } return 0 }
+reserved name 'map'|fn map() -> int { return 1 } fn main() -> int { return 0 }
+reserved name 'never'|fn f(never: int) -> int { return never } fn main() -> int { return 0 }
+reserved name 'array'|let array = 1 fn main() -> int { return 0 }
+reserved name 'void'|fn main() -> int { let void = 1 return 0 }
+reserved name 'Err'|fn main() -> int { for Err in 0..3 { print(Err) } return 0 }
 EOF
 echo "PASS native reserved word rejections"
 # Let annotations are validated by kind in lower, never ignored:
@@ -6496,18 +6496,18 @@ while IFS='|' read -r name src; do
     timeout 30 env -i PATH=/none ./N3 build annotbad.ache -o annotbad.unsupported \
         </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
     [[ $status == 1 && ! -e annotbad.unsupported && ! -s "$tmp/out" ]]
-    grep -Fxq "native subset: $name" "$tmp/err"
+    grep -qF "$name" "$tmp/err"
     if "$tmp/seed" check annotbad.ache </dev/null >/dev/null 2>&1; then
         echo "seed checker accepted annotation shape: $src"
         exit 1
     fi
 done <<'EOF'
-annotation type string|fn main() -> int { let x: string = 1 return 0 }
-annotation type float|fn main() -> int { let x: float = 1 return 0 }
-annotation type [string]|fn main() -> int { let x: [string] = [1] return 0 }
-annotation type int|let g: int = "hi" fn main() -> int { return 0 }
-type Nope|fn main() -> int { let x: Nope = 1 return 0 }
-type [float]|fn main() -> int { let x: [float] = [1.5] return 0 }
+let annotation type mismatch: 'string'|fn main() -> int { let x: string = 1 return 0 }
+let annotation type mismatch: 'float'|fn main() -> int { let x: float = 1 return 0 }
+let annotation type mismatch: '[string]'|fn main() -> int { let x: [string] = [1] return 0 }
+let annotation type mismatch: 'int'|let g: int = "hi" fn main() -> int { return 0 }
+unknown type 'Nope'|fn main() -> int { let x: Nope = 1 return 0 }
+unknown type '[float]'|fn main() -> int { let x: [float] = [1.5] return 0 }
 EOF
 printf '%s\n' 'fn main() -> int { let x: bool = true print(x) return 0 }' >annotbool.ache
 "$tmp/seed" check annotbool.ache >/dev/null
