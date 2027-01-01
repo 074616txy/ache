@@ -5811,7 +5811,7 @@ emit_diff "$T/ache-noopstr.ache"
 # ...and at scale: no-op operations on a 200KB string in a loop
 # must not retain a fresh copy per iteration (5000 iterations
 # of five copying no-ops retained ~5GB before sharing)
-printf 'fn main() { let s = repeat("ABCDEFGH", 25000); let mut t = 0; let mut i = 0; while i < 5000 { t += len(trim(s)) + len(upper(s)) + len(replace(s, "z", "q")) + len(slice(s, 0, len(s))) + len(s + "") i += 1 } print(t) }\n' > "$T/ache-noopbig.ache"
+printf 'fn main() { let s = repeat("ABCDEFGH", 25000); let mut t = 0; let mut i = 0; while i < 5000 { t += len(trim(s)) + len(upper(s)) + len(replace(s, "z", "q")) + len(slice(s, 0, len(s))) + len(s + ""); i += 1 } print(t) }\n' > "$T/ache-noopbig.ache"
 "$SEED" emit-c "$T/ache-noopbig.ache" > "$T/ache-noopbig.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-noopbig" "$T/ache-noopbig.c"
 [ "$($TO "$T/ache-noopbig")" = "5000000000" ] || { echo "FAIL no-op string sharing scale"; exit 1; }
