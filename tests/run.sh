@@ -44,18 +44,16 @@ expect_fail() {
 }
 SEED="$T/seed"
 cc -O2 -Wall -Wextra -Werror -o "$SEED" seed/ache.c
-# Sync guard: the builtin name set is written four times (seed
-# is_builtin_name, is_reserved in check.ache and emit.ache, and
-# check_decl_name in compiler/native/lower.ache). Adding a builtin
-# to fewer than all four must fail here, not drift silently.
+# Sync guard: the builtin name set is written three times (seed
+# is_builtin_name, is_reserved in check.ache and emit.ache). The
+# native compiler runs the checker, so lower.ache keeps no copy.
+# Adding a builtin to fewer than all three must fail here.
 # (Prelude byte-identity is already locked by emit_diff below.)
 awk '/static int is_builtin_name/,/^}/' seed/ache.c | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-seed.txt"
 awk '/fn is_reserved/,/^}/' compiler/check.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-check.txt"
 awk '/fn is_reserved/,/^}/' compiler/emit.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-emit.txt"
-awk '/fn check_decl_name/,/^}/' compiler/native/lower.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-lower.txt"
 diff "$T/ache-names-seed.txt" "$T/ache-names-check.txt" || { echo "FAIL builtin names drift: seed vs check.ache"; exit 1; }
 diff "$T/ache-names-seed.txt" "$T/ache-names-emit.txt" || { echo "FAIL builtin names drift: seed vs emit.ache"; exit 1; }
-diff "$T/ache-names-seed.txt" "$T/ache-names-lower.txt" || { echo "FAIL builtin names drift: seed vs lower.ache"; exit 1; }
 out=$(uniq -d "$T/ache-names-seed.txt") || { echo "FAIL duplicate builtin name (rc=$?)"; exit 1; }
 [ -z "$out" ] || { echo "FAIL duplicate builtin name"; exit 1; }
 # Same drift guard for the global-initializer walk depth limit, which
@@ -4362,10 +4360,10 @@ check_diff "$T/ache-longarm.ache"
 # or an assignment expression; copy() makes an independent value.
 # A mutable origin may still be aliased mutably, and an immutable
 # name may view a mutable array (aliases see the owner's writes).
-printf 'fn main() { let a = [1, 2] let mut b = copy(a) push(b, 3) b[0] = 9 print(len(a)) print(a[0]) print(len(b)) print(b[0]) let mut m = map_new() map_set(m, "k", 1) let mut n = copy(m) map_set(n, "k", 7) map_set(n, "j", 8) print(map_len(m)) print(map_get(m, "k")) print(map_len(n)) print(map_get(n, "k")) let s = "hi" let mut t = copy(s) t += "!" print(s) print(t) let mut xs = [3, 1, 2] let mut ys = xs push(ys, 4) print(len(xs)) let zs = xs sort(xs) print(zs[0]) print(len(zs)) let mut w = match 1 { 1 => copy(a), _ => [9] } push(w, 5) print(len(a)) print(len(w)) }\n' > "$T/ache-copy.ache"
-"$SEED" emit-c "$T/ache-copy.ache" > "$T/ache-copy.c"
-cc -O2 -Wall -Wextra -Werror -o "$T/ache-copy" "$T/ache-copy.c"
-[ "$("$T/ache-copy")" = "2
+printf 'fn main() { let a = [1, 2] let mut b = copy(a) push(b, 3) b[0] = 9 print(len(a)) print(a[0]) print(len(b)) print(b[0]) let mut m = map_new() map_set(m, "k", 1) let mut n = copy(m) map_set(n, "k", 7) map_set(n, "j", 8) print(map_len(m)) print(map_get(m, "k")) print(map_len(n)) print(map_get(n, "k")) let s = "hi" let mut t = copy(s) t += "!" print(s) print(t) let mut xs = [3, 1, 2] let mut ys = xs push(ys, 4) print(len(xs)) let zs = xs sort(xs) print(zs[0]) print(len(zs)) let mut w = match 1 { 1 => copy(a), _ => [9] } push(w, 5) print(len(a)) print(len(w)) }\n' > "$T/ache-copy-builtin.ache"
+"$SEED" emit-c "$T/ache-copy-builtin.ache" > "$T/ache-copy-builtin.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-copy-builtin" "$T/ache-copy-builtin.c"
+[ "$("$T/ache-copy-builtin")" = "2
 1
 3
 9
@@ -4379,9 +4377,9 @@ hi!
 1
 4
 2
-3" ] || { echo "FAIL copy builtin"; "$T/ache-copy"; exit 1; }
-check_diff "$T/ache-copy.ache"
-emit_diff "$T/ache-copy.ache"
+3" ] || { echo "FAIL copy builtin"; "$T/ache-copy-builtin"; exit 1; }
+check_diff "$T/ache-copy-builtin.ache"
+emit_diff "$T/ache-copy-builtin.ache"
 # a nested match's binder does not un-shadow an enclosing match's
 # binder: here the inner arm's a is the outer binder (an int), not
 # the immutable array a, so binding it mutably is fine. Tracking

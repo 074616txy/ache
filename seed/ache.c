@@ -4350,7 +4350,7 @@ static void gen_program(int prog) {
            "   pattern is memset, a pattern of eight bytes or more copies\n"
            "   directly (doubling would copy the result twice for no\n"
            "   call saving worth having), and a short fill cycles by index, which\n"
-           "   beats both the modulo and the call setup. */\n"
+           "   beats both the modulo and the call setup. Plain inline,\n   not always_inline: forcing it makes gcc's fortified memcpy\n   claim a zero-size destination on constant-folded pad calls. */\n"
            "static inline void ache_fill_cycle(char* r, const char* s, size_t sl, size_t total) {\n"
            "  if (sl == 1) { memset(r, (unsigned char)s[0], total); return; }\n"
            "  if (total <= 32) {\n"
