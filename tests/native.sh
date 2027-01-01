@@ -5755,9 +5755,155 @@ for src in 'fn main() { let mut a = [1] print(sort(a)) }' \
     seed_reject nb-boolvoid-reject.ache
 done
 echo "PASS native bool/void builtin positions"
+# The last eleven reserved builtins: gcd/lcm, is_lower/is_upper,
+# to_int/to_float, parse_int_or/parse_float_or and map_get_or
+# differentially against the C backend, traps included.
+cat >nb100-pure.ache <<'EOF'
+fn main() {
+    print(gcd(12, 18))
+    print(gcd(-12, 18))
+    print(gcd(0, 0))
+    print(gcd(0, -5))
+    print(gcd(-9223372036854775807 - 1, 2))
+    print(lcm(4, 6))
+    print(lcm(-4, 6))
+    print(lcm(0, 9))
+    print(lcm(21, 6))
+    print(lcm(1, -9223372036854775807))
+    if is_lower(97) && is_lower(122) && !is_lower(96) &&
+       !is_lower(123) && !is_lower(65) && !is_lower(-1) {
+        print(1)
+    } else { print(0) }
+    if is_upper(65) && is_upper(90) && !is_upper(64) &&
+       !is_upper(91) && !is_upper(97) && !is_upper(1000000) {
+        print(1)
+    } else { print(0) }
+    print(to_int(3.99))
+    print(to_int(-3.99))
+    print(to_int(-0.5))
+    print(to_int(-9223372036854775808.0))
+    print(to_float(3))
+    print(to_float(-1))
+    print(to_float(9007199254740993))
+    print(parse_int_or(" 42 ", 7))
+    print(parse_int_or("+42", 7))
+    print(parse_int_or("42x", 7))
+    print(parse_int_or("", 7))
+    print(parse_int_or("-", 7))
+    print(parse_int_or("0x10", 7))
+    print(parse_int_or("99999999999999999999", 7))
+    print(parse_int_or("-9223372036854775808", 7))
+    print(parse_float_or("1.5", 9.5))
+    print(parse_float_or("junk", 9.5))
+    print(parse_float_or("nan", 9.5))
+    print(parse_float_or("inf", 9.5))
+    print(parse_float_or("-inf", 9.5))
+    print(parse_float_or("1e", 9.5))
+    print(parse_float_or(".", 9.5))
+    print(parse_float_or(" 2.5 ", 9.5))
+    print(parse_float_or("1e999", 9.5))
+    let mut m = map_new()
+    map_set(m, "a", 5)
+    print(map_get_or(m, "a", 9))
+    print(map_get_or(m, "b", 9))
+    map_set(m, "b", map_get_or(m, "b", 0) + 1)
+    print(map_get_or(m, "b", 9))
+}
+EOF
+run_probe nb100-pure
+for expr in 'gcd(-9223372036854775807 - 1, 0)' \
+            'lcm(-9223372036854775807 - 1, 1)' \
+            'lcm(9223372036854775807, 2)' \
+            'to_int(parse_float("nan"))' \
+            'to_int(parse_float("inf"))' \
+            'to_int(9223372036854775808.0)'; do
+    printf 'fn main() { print(%s) }\n' "$expr" >nb100-trap.ache
+    run_probe nb100-trap 1
+done
+echo "PASS native gcd/lcm/case/convert/parse-or/map_get_or probes"
+# mkdir_all and copy_file mutate the filesystem, so native and
+# reference run in twin directories and the trees are compared,
+# permission bits included.
+cat >nb100-fs.ache <<'EOF'
+fn main() {
+    print(mkdir_all("x/y/z"))
+    print(mkdir_all("x/y/z"))
+    print(mkdir_all("x/y/"))
+    print(mkdir_all(""))
+    print(mkdir_all("."))
+    print(mkdir_all("src.txt/sub"))
+    print(mkdir_all("linkdir/deep"))
+    print(copy_file("src.txt", "new.txt"))
+    print(copy_file("src.txt", "exist.txt"))
+    print(copy_file("src.txt", "src.txt"))
+    print(copy_file("src.txt", "hard.txt"))
+    print(copy_file("link.txt", "via-link.txt"))
+    print(copy_file("src.txt", "linkdst.txt"))
+    print(copy_file("missing.txt", "no.txt"))
+    print(copy_file("x", "dir-copy.txt"))
+    print(copy_file("src.txt", "x"))
+    print(copy_file("src.txt", "/dev/stdout"))
+    print(copy_file("/dev/stdin", "stdin-copy.txt"))
+    print(file_size("exist.txt"))
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build nb100-fs.ache -o nb100-fs.bin
+"$tmp/seed" emit-c nb100-fs.ache >nb100-fs.c
+cc -O1 nb100-fs.c -o nb100-fs.ref
+nb100_setup() {
+    printf 'a\0b\n' >"$1/src.txt"
+    chmod 640 "$1/src.txt"
+    printf 'old' >"$1/exist.txt"
+    chmod 600 "$1/exist.txt"
+    printf 'target' >"$1/target.txt"
+    chmod 644 "$1/target.txt"
+    ln -s src.txt "$1/link.txt"
+    ln -s target.txt "$1/linkdst.txt"
+    ln "$1/src.txt" "$1/hard.txt"
+    mkdir "$1/realdir"
+    ln -s realdir "$1/linkdir"
+}
+mkdir nb100-native nb100-ref
+nb100_setup nb100-native
+nb100_setup nb100-ref
+cp nb100-fs.bin nb100-native/prog
+cp nb100-fs.ref nb100-ref/prog
+status=0
+(cd nb100-native && timeout 30 env -i PATH=/none ./prog) \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+[[ $status == 0 ]]
+status=0
+(cd nb100-ref && timeout 30 env -i PATH=/none ./prog) \
+    >"$tmp/reference.out" 2>"$tmp/reference.err" || status=$?
+[[ $status == 0 ]]
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+for f in src.txt new.txt exist.txt via-link.txt target.txt; do
+    cmp "nb100-native/$f" "nb100-ref/$f"
+    [[ $(stat -c %a "nb100-native/$f") == \
+       $(stat -c %a "nb100-ref/$f") ]]
+done
+[[ $(stat -c %a nb100-native/new.txt) == 640 ]]
+[[ $(stat -c %a nb100-native/exist.txt) == 600 ]]
+[[ -d nb100-native/x/y/z && -d nb100-native/realdir/deep ]]
+[[ ! -e nb100-native/no.txt && ! -e nb100-native/dir-copy.txt ]]
+echo "PASS native mkdir_all/copy_file against C reference"
+for src in 'fn main() { print(gcd(1)) }' \
+           'fn main() { print(lcm(1, 2, 3)) }' \
+           'fn main() { print(is_lower("a")) }' \
+           'fn main() { print(to_int(1)) }' \
+           'fn main() { print(to_float(1.5)) }' \
+           'fn main() { print(parse_int_or("1")) }' \
+           'fn main() { print(parse_float_or("1", 2)) }' \
+           'fn main() { print(mkdir_all(1)) }' \
+           'fn main() { print(copy_file("a")) }'; do
+    printf '%s\n' "$src" >nb100-reject.ache
+    seed_reject nb100-reject.ache
+done
+echo "PASS native last-eleven arity/kind rejections"
 # Coverage: reserved builtin names against the dispatch arms in
 # call_native (split/join keep their restricted compiler forms),
-# extracted from the source under test. Twenty-three reserved
+# extracted from the source under test. Twelve reserved
 # builtins are not dispatched by the native backend yet; they are
 # pinned by name below so the gap is explicit, never silent:
 # a program using one passes the checker and is then refused
@@ -5771,17 +5917,15 @@ awk '/^fn call_native/{on=1} /^\/\/ Bits of a float literal/{on=0} on' \
     | grep -o 'name == "[a-z_]*"' | sed 's/name == "//;s/"//' \
     | sort -u >"$tmp/dispatch.txt"
 [[ $(wc -l <"$tmp/reserved.txt") == 112 ]]
-[[ $(wc -l <"$tmp/dispatch.txt") == 89 ]]
+[[ $(wc -l <"$tmp/dispatch.txt") == 100 ]]
 comm -23 "$tmp/reserved.txt" "$tmp/dispatch.txt" >"$tmp/undispatched.txt"
-printf '%s\n' copy_file gcd is_lower is_upper lcm lines \
-    map_get_or map_values mkdir_all parse_float_or parse_int_or \
-    read_bytes remove_dir round rsplit_once split_once \
-    strip_prefix strip_suffix to_float to_int trim_end \
+printf '%s\n' lines map_values read_bytes remove_dir round \
+    rsplit_once split_once strip_prefix strip_suffix trim_end \
     trim_start trunc \
     >"$tmp/undispatched.expected"
 cmp "$tmp/undispatched.expected" "$tmp/undispatched.txt"
 [[ -z $(comm -13 "$tmp/reserved.txt" "$tmp/dispatch.txt") ]]
-echo "PASS native builtin coverage: 89 of 112 reserved names dispatched"
+echo "PASS native builtin coverage: 100 of 112 reserved names dispatched"
 # The same clean rejection for shapes the checker rejects outside
 # maps: reserved names beyond the dispatched builtins, assignment
 # through an immutable or non-identifier index base, a local

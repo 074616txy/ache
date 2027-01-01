@@ -27,7 +27,7 @@
 // return, global initializer, match binding -- deep-copies it
 // first, so no two bindings ever alias the same object.
 let mut rt = []
-let mut rt_count = 128
+let mut rt_count = 132
 let mut rt_used = []
 let mut globals_native = [""]
 let mut global_k = [0]
@@ -1066,6 +1066,7 @@ fn register_float_runtime() {
     register_rt_fn("ache_native_rt_parse_core", 1, "2166")
     register_rt_fn("ache_native_rt_is_space", 6, "1")
     register_rt_fn("ache_native_rt_parse_float", 1, "2")
+    register_rt_fn("ache_native_rt_parse_float_or", 1, "21")
     register_rt_fn("ache_native_rt_exact_digits", 2, "1")
     register_rt_fn("ache_native_rt_round_digits", 2, "211")
     register_rt_fn("ache_native_rt_step_digits", 2, "211")
@@ -1113,6 +1114,7 @@ let mut float_runtime_chunks = [
     "fn ache_native_rt_parse_core(digits: string, e10: int, neg: bool,\n                             sticky: bool) -> int {\n    let mut sgn = 0\n    if neg {\n        sgn = -9223372036854775807 - 1\n    }\n    let dec_exp = len(digits) + e10\n    if dec_exp > 309 {\n        return sgn | 9218868437227405312\n    }\n    if dec_exp < -323 {\n        return sgn\n    }\n    let p = ache_native_rt_big_alloc()\n    let q = ache_native_rt_big_alloc()\n    let a = ache_native_rt_big_alloc()\n    let b = ache_native_rt_big_alloc()\n    let rem = ache_native_rt_big_alloc()\n    let rem2 = ache_native_rt_big_alloc()\n    let mut i = 0\n    while i < len(digits) {\n        ache_native_rt_big_mul_small(p, 10)\n        ache_native_rt_big_add_small(p, byte_at(digits, i) - 48)\n        i += 1\n    }\n    ache_native_rt_big_set(q, 1)\n    if e10 >= 0 {\n        ache_native_rt_big_mul_pow10(p, e10)\n    } else {\n        ache_native_rt_big_mul_pow10(q, -e10)\n    }\n    let mut e = ache_native_rt_big_bitlen(p) -\n                ache_native_rt_big_bitlen(q)\n    if ache_native_rt_cmp_scaled(p, q, e) < 0 {\n        e -= 1\n    }\n    let mut result = 0\n    if e > 1023 {\n        result = sgn | 9218868437227405312\n    } else {\n        let mut shift = -1074\n        if e >= -1022 {\n            shift = e - 52\n        }\n        ache_native_rt_big_copy(a, p)\n        ache_native_rt_big_copy(b, q)\n        if shift >= 0 {\n            ache_native_rt_big_shl(b, shift)\n        } else {\n            ache_native_rt_big_shl(a, -shift)\n        }\n        ache_native_rt_big_copy(rem, a)\n        let mut quot = 0\n        let mut bit = 54\n        while bit >= 0 {\n            let tmp = ache_native_rt_big_alloc()\n            ache_native_rt_big_copy(tmp, b)\n            ache_native_rt_big_shl(tmp, bit)\n            if ache_native_rt_big_cmp(rem, tmp) >= 0 {\n                ache_native_rt_big_sub(rem, tmp)\n                quot = quot | (1 << bit)\n            }\n            ache_native_rt_big_free()\n            bit -= 1\n        }\n        ache_native_rt_big_copy(rem2, rem)\n        ache_native_rt_big_shl(rem2, 1)\n        let c = ache_native_rt_big_cmp(rem2, b)\n        if c > 0 || (c == 0 && (sticky || quot % 2 == 1)) {\n            quot += 1\n        }\n        if e >= -1022 {\n            if quot == 9007199254740992 {\n                quot = quot >> 1\n                e += 1\n            }\n            if e > 1023 {\n                result = sgn | 9218868437227405312\n            } else {\n                result = sgn | ((e + 1023) << 52) |\n                         (quot - 4503599627370496)\n            }\n        } else {\n            result = sgn | quot\n        }\n    }\n    ache_native_rt_big_free()\n    ache_native_rt_big_free()\n    ache_native_rt_big_free()\n    ache_native_rt_big_free()\n    ache_native_rt_big_free()\n    ache_native_rt_big_free()\n    return result\n}\n\n",
     "fn ache_native_rt_is_space(c: int) -> bool {\n    return c == 32 || c == 9 || c == 10 || c == 13\n}\n\n// parse_float: same grammar and answers as the C backend.\n// Anything outside the grammar is a quiet NaN, never a trap.\n",
     "fn ache_native_rt_parse_float(s: string) -> int {\n    let nan_bits = 9221120237041090560\n    let n = len(s)\n    let mut lo = 0\n    let mut hi = n\n    while lo < hi && ache_native_rt_is_space(byte_at(s, lo)) {\n        lo += 1\n    }\n    while hi > lo && ache_native_rt_is_space(byte_at(s, hi - 1)) {\n        hi -= 1\n    }\n    let body = slice(s, lo, hi)\n    if body == \"inf\" || body == \"+inf\" {\n        return 9218868437227405312\n    }\n    if body == \"-inf\" {\n        return -4503599627370496\n    }\n    if body == \"nan\" {\n        return nan_bits\n    }\n    let mut i = lo\n    let mut neg = false\n    if i < hi && (byte_at(s, i) == 43 || byte_at(s, i) == 45) {\n        neg = byte_at(s, i) == 45\n        i += 1\n    }\n    // Keep only the first 1100 significant digits; count the\n    // rest for the exponent and the sticky bit, so a megabyte\n    // of digits costs linear time, not quadratic copying.\n    let mut digits = \"\"\n    let mut frac = 0\n    let mut seen_dot = false\n    let mut ndig = 0\n    let mut sig_total = 0\n    let mut sticky = false\n    while i < hi {\n        let c = byte_at(s, i)\n        if c >= 48 && c <= 57 {\n            ndig += 1\n            if seen_dot {\n                frac += 1\n            }\n            if sig_total > 0 || c != 48 {\n                sig_total += 1\n                if len(digits) < 1100 {\n                    digits += chr(c)\n                } else if c != 48 {\n                    sticky = true\n                }\n            }\n            i += 1\n        } else if c == 46 && !seen_dot {\n            seen_dot = true\n            i += 1\n        } else {\n            break\n        }\n    }\n    if ndig == 0 {\n        return nan_bits\n    }\n    let mut exp10 = -frac\n    if i < hi && (byte_at(s, i) == 101 || byte_at(s, i) == 69) {\n        i += 1\n        let mut eneg = false\n        if i < hi && (byte_at(s, i) == 43 || byte_at(s, i) == 45) {\n            eneg = byte_at(s, i) == 45\n            i += 1\n        }\n        let mut edig = 0\n        let mut ev = 0\n        while i < hi && byte_at(s, i) >= 48 && byte_at(s, i) <= 57 {\n            if ev < 100000 {\n                ev = ev * 10 + byte_at(s, i) - 48\n            }\n            edig += 1\n            i += 1\n        }\n        if edig == 0 {\n            return nan_bits\n        }\n        if eneg {\n            exp10 -= ev\n        } else {\n            exp10 += ev\n        }\n    }\n    if i != hi {\n        return nan_bits\n    }\n    // An all-zero mantissa is signed zero whatever the\n    // exponent says. Dropped significant digits past the\n    // 1100 kept fold into the exponent plus the sticky bit.\n    if sig_total == 0 {\n        if neg {\n            return -9223372036854775807 - 1\n        }\n        return 0\n    }\n    exp10 += sig_total - len(digits)\n    let mut end = len(digits)\n    while end > 1 && byte_at(digits, end - 1) == 48 {\n        end -= 1\n        exp10 += 1\n    }\n    digits = slice(digits, 0, end)\n    return ache_native_rt_parse_core(digits, exp10, neg, sticky)\n}\n\n// Exact decimal digits of a finite nonzero magnitude; the\n// decimal exponent (value = 0.digits * 10^exp, first digit\n// nonzero) is left in ache_native_rt_out_exp.\n",
+    "fn ache_native_rt_parse_float_or(s: string, dflt: int) -> int {\n    let n = len(s)\n    let mut lo = 0\n    let mut hi = n\n    while lo < hi && ache_native_rt_is_space(byte_at(s, lo)) {\n        lo += 1\n    }\n    while hi > lo && ache_native_rt_is_space(byte_at(s, hi - 1)) {\n        hi -= 1\n    }\n    let body = slice(s, lo, hi)\n    if body == \"inf\" || body == \"+inf\" || body == \"-inf\" ||\n       body == \"nan\" {\n        return ache_native_rt_parse_float(s)\n    }\n    let mut i = lo\n    if i < hi && (byte_at(s, i) == 43 || byte_at(s, i) == 45) {\n        i += 1\n    }\n    let mut ndig = 0\n    while i < hi && byte_at(s, i) >= 48 && byte_at(s, i) <= 57 {\n        i += 1\n        ndig += 1\n    }\n    if i < hi && byte_at(s, i) == 46 {\n        i += 1\n        while i < hi && byte_at(s, i) >= 48 && byte_at(s, i) <= 57 {\n            i += 1\n            ndig += 1\n        }\n    }\n    if ndig == 0 {\n        return dflt\n    }\n    if i < hi && (byte_at(s, i) == 101 || byte_at(s, i) == 69) {\n        i += 1\n        if i < hi && (byte_at(s, i) == 43 || byte_at(s, i) == 45) {\n            i += 1\n        }\n        let mut edig = 0\n        while i < hi && byte_at(s, i) >= 48 && byte_at(s, i) <= 57 {\n            i += 1\n            edig += 1\n        }\n        if edig == 0 {\n            return dflt\n        }\n    }\n    if i != hi {\n        return dflt\n    }\n    return ache_native_rt_parse_float(s)\n}\n\n",
     "fn ache_native_rt_exact_digits(bits: int) -> string {\n    let exp = (bits >> 52) & 2047\n    let frac = bits & 4503599627370495\n    let big = ache_native_rt_big_alloc()\n    let mut digits = \"\"\n    if exp == 0 {\n        ache_native_rt_big_set(big, frac)\n        ache_native_rt_big_mul_pow5(big, 1074)\n        digits = ache_native_rt_big_digits(big)\n        ache_native_rt_out_exp = len(digits) - 1074\n    } else {\n        ache_native_rt_big_set(big, frac | 4503599627370496)\n        let e = exp - 1023 - 52\n        if e >= 0 {\n            ache_native_rt_big_shl(big, e)\n            digits = ache_native_rt_big_digits(big)\n            ache_native_rt_out_exp = len(digits)\n        } else {\n            ache_native_rt_big_mul_pow5(big, -e)\n            digits = ache_native_rt_big_digits(big)\n            ache_native_rt_out_exp = len(digits) + e\n        }\n    }\n    ache_native_rt_big_free()\n    return digits\n}\n\n// Round exact digits to p significant digits, nearest, ties to\n// even (the printf %.*e choice). Returns exactly p digits;\n// the possibly bumped decimal exponent is left in\n// ache_native_rt_out_exp.\n",
     "fn ache_native_rt_round_digits(digits: string, dec_exp: int,\n                               p: int) -> string {\n    ache_native_rt_out_exp = dec_exp\n    if len(digits) <= p {\n        let mut r = digits\n        while len(r) < p {\n            r += \"0\"\n        }\n        return r\n    }\n    let kept = slice(digits, 0, p)\n    let first = byte_at(digits, p) - 48\n    let mut rest_nonzero = false\n    let mut i = p + 1\n    while i < len(digits) {\n        if byte_at(digits, i) != 48 {\n            rest_nonzero = true\n        }\n        i += 1\n    }\n    let mut up = false\n    if first > 5 || (first == 5 && rest_nonzero) {\n        up = true\n    } else if first == 5 && (byte_at(kept, p - 1) - 48) % 2 == 1 {\n        up = true\n    }\n    if !up {\n        return kept\n    }\n    let mut chars = split(\"\", \",\")\n    let mut t = 0\n    while t < p {\n        push(chars, slice(kept, t, t + 1))\n        t += 1\n    }\n    let mut j = p - 1\n    let mut carry = 1\n    while j >= 0 && carry > 0 {\n        let d = byte_at(kept, j) - 48 + carry\n        if d == 10 {\n            chars[j] = \"0\"\n        } else {\n            chars[j] = chr(48 + d)\n            carry = 0\n        }\n        j -= 1\n    }\n    if carry > 0 {\n        ache_native_rt_out_exp = dec_exp + 1\n        let mut r = \"1\"\n        let mut u = 1\n        while u < p {\n            r += \"0\"\n            u += 1\n        }\n        return r\n    }\n    return join(chars, \"\")\n}\n\n// Candidate digits one last-digit step away, mirroring the C\n// backend neighbour search; exponent via ache_native_rt_out_exp.\n",
     "fn ache_native_rt_step_digits(digits: string, dec_exp: int,\n                              step: int) -> string {\n    let p = len(digits)\n    let mut chars = split(\"\", \",\")\n    let mut t = 0\n    while t < p {\n        push(chars, slice(digits, t, t + 1))\n        t += 1\n    }\n    ache_native_rt_out_exp = dec_exp\n    if step > 0 {\n        let mut j = p - 1\n        let mut carry = 1\n        while j >= 0 && carry > 0 {\n            let d = byte_at(digits, j) - 48 + carry\n            if d == 10 {\n                chars[j] = \"0\"\n            } else {\n                chars[j] = chr(48 + d)\n                carry = 0\n            }\n            j -= 1\n        }\n        if carry > 0 {\n            ache_native_rt_out_exp = dec_exp + 1\n            let mut r = \"1\"\n            let mut u = 1\n            while u < p {\n                r += \"0\"\n                u += 1\n            }\n            return r\n        }\n        return join(chars, \"\")\n    }\n    let mut j = p - 1\n    let mut borrow = 1\n    while j >= 0 && borrow > 0 {\n        let d = byte_at(digits, j) - 48 - borrow\n        if d < 0 {\n            chars[j] = \"9\"\n        } else {\n            chars[j] = chr(48 + d)\n            borrow = 0\n        }\n        j -= 1\n    }\n    if byte_at(chars[0], 0) == 48 {\n        // 1000.. - 1 = 0999..: renormalize to 999.. at one\n        // lower exponent, padded back to p digits.\n        ache_native_rt_out_exp = dec_exp - 1\n        let mut r = slice(join(chars, \"\"), 1, p)\n        r += \"0\"\n        return r\n    }\n    return join(chars, \"\")\n}\n\n",
@@ -1303,6 +1305,15 @@ fn emit_cvtsi2sd(xmm: int, gp: int) {
     emit_modrm(3, xmm, gp)
 }
 
+// cvttsd2si gp, xmm: truncate toward zero, the to_int conversion
+fn emit_cvttsd2si(gp: int, xmm: int) {
+    emit_u8(0xF2)
+    emit_rex(true, gp >= 8, false, false)
+    emit_u8(0x0F)
+    emit_u8(0x2C)
+    emit_modrm(3, gp, xmm)
+}
+
 // Load one combine operand into an xmm register, converting an
 // int operand the way the C backend promotion does.
 fn load_float_operand(xmm: int, gp: int, k: int) {
@@ -1458,6 +1469,9 @@ fn close_rt() {
         rt_dep(124, 5)
         rt_dep(125, 5)
         rt_dep(126, 7)
+        rt_dep(128, 7) rt_dep(128, 27)
+        rt_dep(130, 2) rt_dep(130, 3) rt_dep(130, 4)
+        rt_dep(131, 2) rt_dep(131, 7)
         pass += 1
     }
 }
@@ -1932,7 +1946,10 @@ fn native_arity(name: string) -> int {
        name == "env_get" || name == "env_has" || name == "list_dir" ||
        name == "mkdir" || name == "to_bytes" ||
        name == "from_bytes" ||
-       name == "map_len" || name == "map_keys" { return 1 }
+       name == "map_len" || name == "map_keys" ||
+       name == "is_lower" || name == "is_upper" ||
+       name == "mkdir_all" || name == "to_int" ||
+       name == "to_float" { return 1 }
     if name == "push" || name == "byte_at" || name == "contains" ||
        name == "index_of" || name == "write_bytes" || name == "split" ||
        name == "join" || name == "map_get" || name == "min" ||
@@ -1943,11 +1960,13 @@ fn native_arity(name: string) -> int {
        name == "repeat" || name == "trim_chars" ||
        name == "path_join" || name == "write_file" ||
        name == "append_file" ||
-       name == "map_has" { return 2 }
+       name == "map_has" || name == "gcd" || name == "lcm" ||
+       name == "copy_file" || name == "parse_int_or" ||
+       name == "parse_float_or" { return 2 }
     if name == "slice" || name == "replace" ||
        name == "insert" || name == "swap" || name == "pad_left" ||
        name == "pad_right" || name == "index_of_from" ||
-       name == "map_set" { return 3 }
+       name == "map_set" || name == "map_get_or" { return 3 }
     return -1
 }
 
@@ -2060,6 +2079,34 @@ fn struct_ctor_native(i: int, sid: int) -> int {
     }
     emit_mov_load_rbp(rax, dst)
     return 100 + sid
+}
+
+// Unsigned magnitude of src into dst: negating INT64_MIN gives
+// 2^63, the right unsigned value, so no special case.
+fn emit_abs_u(dst: int, src: int) {
+    emit_mov_rr(dst, src)
+    emit_test_rr(dst, dst)
+    let done = label_new()
+    emit_jcc(13, done)
+    emit_neg_rr(dst)
+    label_define(done)
+}
+
+// Euclid on unsigned magnitudes: rax = a, rcx = b in, gcd in
+// rax out; clobbers rcx, rdx and r8.
+fn emit_gcd_loop() {
+    let top = label_new()
+    let done = label_new()
+    label_define(top)
+    emit_test_rr(rcx, rcx)
+    emit_jcc(4, done)
+    emit_mov_rr(r8, rcx)
+    emit_xor_rr(rdx, rdx)
+    emit_div_rr(rcx)
+    emit_mov_rr(rax, r8)
+    emit_mov_rr(rcx, rdx)
+    emit_jmp(top)
+    label_define(done)
 }
 
 fn call_native(i: int, stmt_pos: int) -> int {
@@ -2630,6 +2677,113 @@ fn call_native(i: int, stmt_pos: int) -> int {
         else { emit_mov_imm32(rsi, 2) }
         call_rt(24)
         return 7
+    } else if name == "is_lower" || name == "is_upper" {
+        check_arity(name, nargs, 1)
+        if k != 1 { fail_native(name + " type") }
+        emit_mov_rr(rax, rdi)
+        if name == "is_lower" { emit_add_imm8(rax, -97) }
+        else { emit_add_imm8(rax, -65) }
+        emit_cmp_imm8(rax, 25)
+        emit_mov_imm32(rax, 0)
+        emit_setcc(6, rax)
+        return 6
+    } else if name == "gcd" {
+        check_arity(name, nargs, 2)
+        if k != 1 || kinds[1] != 1 { fail_native("gcd type") }
+        emit_abs_u(rax, rdi)
+        emit_abs_u(rcx, rsi)
+        emit_gcd_loop()
+        emit_mov_imm(rcx, 9223372036854775807)
+        emit_cmp_rr(rax, rcx)
+        emit_jcc(7, trap("gcd: overflow"))
+    } else if name == "lcm" {
+        check_arity(name, nargs, 2)
+        if k != 1 || kinds[1] != 1 { fail_native("lcm type") }
+        let zero = label_new()
+        let done = label_new()
+        emit_test_rr(rdi, rdi)
+        emit_jcc(4, zero)
+        emit_test_rr(rsi, rsi)
+        emit_jcc(4, zero)
+        let ua = storage()
+        let ub = storage()
+        emit_abs_u(rax, rdi)
+        emit_mov_store_rbp(ua, rax)
+        emit_abs_u(rax, rsi)
+        emit_mov_store_rbp(ub, rax)
+        emit_mov_load_rbp(rax, ua)
+        emit_mov_load_rbp(rcx, ub)
+        emit_gcd_loop()
+        emit_mov_rr(rcx, rax)
+        emit_mov_load_rbp(rax, ua)
+        emit_xor_rr(rdx, rdx)
+        emit_div_rr(rcx)
+        emit_mov_store_rbp(ua, rax)
+        emit_mov_imm(rax, 9223372036854775807)
+        emit_mov_load_rbp(rcx, ub)
+        emit_xor_rr(rdx, rdx)
+        emit_div_rr(rcx)
+        emit_mov_load_rbp(rcx, ua)
+        emit_cmp_rr(rcx, rax)
+        emit_jcc(7, trap("lcm: overflow"))
+        emit_mov_load_rbp(rax, ua)
+        emit_mov_load_rbp(rcx, ub)
+        emit_imul_rr(rax, rcx)
+        emit_jmp(done)
+        label_define(zero)
+        emit_xor_rr(rax, rax)
+        label_define(done)
+    } else if name == "to_float" {
+        check_arity(name, nargs, 1)
+        if k != 1 { fail_native("to_float type") }
+        emit_cvtsi2sd(0, rdi)
+        emit_movq_gp_xmm(rax, 0)
+        return 8
+    } else if name == "to_int" {
+        check_arity(name, nargs, 1)
+        if k != 8 { fail_native("to_int type") }
+        // Range first, as in C: nan, inf and anything outside
+        // [-2^63, 2^63) traps instead of converting undefinedly.
+        emit_movq_xmm_gp(0, rdi)
+        emit_mov_imm(rcx, 4890909195324358656)
+        emit_movq_xmm_gp(1, rcx)
+        emit_ucomisd(0, 1)
+        emit_jcc(10, trap("to_int out of range"))
+        emit_jcc(3, trap("to_int out of range"))
+        emit_mov_imm(rcx, -4332462841530417152)
+        emit_movq_xmm_gp(1, rcx)
+        emit_ucomisd(0, 1)
+        emit_jcc(2, trap("to_int out of range"))
+        emit_cvttsd2si(rax, 0)
+    } else if name == "map_get_or" {
+        check_arity(name, nargs, 3)
+        if k != 5 || kinds[1] != 2 || kinds[2] != 1 {
+            fail_native("map_get_or type")
+        }
+        call_rt(128)
+    } else if name == "parse_int_or" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 1 { fail_native("parse_int_or type") }
+        call_rt(129)
+    } else if name == "parse_float_or" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 8 {
+            fail_native("parse_float_or type")
+        }
+        runtime_needed = true
+        emit_call(fn_labels[native_fn(
+            "ache_native_rt_parse_float_or")])
+        return 8
+    } else if name == "mkdir_all" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("mkdir_all type") }
+        call_rt(130)
+        return 6
+    } else if name == "copy_file" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 { fail_native("copy_file type") }
+        call_rt(131)
+        return 6
     } else if name == "split" {
         if nargs != 2 || k != 2 || kinds[1] != 2 ||
            ntext[nnext[f]] != "\"\"" || ntext[nnext[nnext[f]]] != "\",\"" {
@@ -4320,6 +4474,314 @@ fn native_io() {
     emit_ret()
     }
 
+    // mkdir_all(path): mkdir -p, as in C -- true when path is
+    // a directory afterwards (existing directory, symlink to
+    // one, "." and "/" included), false on an empty path, a
+    // non-directory component, or a failed creation, never a
+    // trap. The path is copied so components can be cut at
+    // each slash in turn. Slots: -8 path, -16 buf, -24 n,
+    // -32 i, -40 saved byte; the stat buffer is the rest of
+    // the frame at rbp-184.
+    if rt_used[130] == 1 {
+    label_define(rt[130])
+    emit_prologue(24)
+    emit_spill_args(1)
+    let ma_false = label_new()
+    let ma_true = label_new()
+    emit_movzx_byte_mem(rax, rdi, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, ma_false)
+    emit_call(rt[4])
+    emit_mov_store_rbp(-24, rax)
+    emit_mov_rr(rdi, rax)
+    emit_inc_rr(rdi)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-16, rax)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_rbp(rsi, -8)
+    emit_mov_load_rbp(rdx, -24)
+    emit_inc_rr(rdx)
+    emit_call(rt[3])
+    let ma_strip = label_new()
+    let ma_stripped = label_new()
+    label_define(ma_strip)
+    emit_mov_load_rbp(rax, -24)
+    emit_cmp_imm8(rax, 1)
+    emit_jcc(14, ma_stripped)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_rr(rcx, rax)
+    emit_dec_rr(rcx)
+    emit_movzx_byte_indexed(rax, rdi, rcx, 0, 0)
+    emit_cmp_imm8(rax, 47)
+    emit_jcc(5, ma_stripped)
+    emit_mov_load_rbp(rax, -24)
+    emit_dec_rr(rax)
+    emit_mov_store_rbp(-24, rax)
+    emit_mov_load_rbp(rdi, -16)
+    emit_add_rr(rdi, rax)
+    emit_mov_byte_mem_imm(rdi, 0)
+    emit_jmp(ma_strip)
+    label_define(ma_stripped)
+    emit_mov_imm32(rax, 1)
+    emit_mov_store_rbp(-32, rax)
+    let ma_loop = label_new()
+    let ma_next = label_new()
+    let ma_component = label_new()
+    label_define(ma_loop)
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_load_rbp(rcx, -24)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(15, ma_true)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_rr(rcx, rax)
+    emit_movzx_byte_indexed(rax, rdi, rcx, 0, 0)
+    emit_cmp_imm8(rax, 47)
+    emit_jcc(4, ma_component)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, ma_component)
+    emit_jmp(ma_next)
+    label_define(ma_component)
+    emit_mov_store_rbp(-40, rax)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_load_rbp(rcx, -32)
+    emit_add_rr(rdi, rcx)
+    emit_mov_byte_mem_imm(rdi, 0)
+    emit_mov_load_rbp(rdi, -16)
+    emit_lea_mem(rsi, rbp, -184)
+    emit_mov_imm32(rax, 4)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    let ma_mkdir = label_new()
+    let ma_restore = label_new()
+    emit_jcc(5, ma_mkdir)
+    emit_mov_load_mem(rax, rbp, -160)
+    emit_alu_imm32(4, rax, 0xF000)
+    emit_alu_imm32(7, rax, 0x4000)
+    emit_jcc(5, ma_false)
+    emit_jmp(ma_restore)
+    label_define(ma_mkdir)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_imm32(rsi, 511)
+    emit_mov_imm32(rax, 83)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(4, ma_restore)
+    emit_mov_load_rbp(rdi, -16)
+    emit_lea_mem(rsi, rbp, -184)
+    emit_mov_imm32(rax, 4)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(5, ma_false)
+    emit_mov_load_mem(rax, rbp, -160)
+    emit_alu_imm32(4, rax, 0xF000)
+    emit_alu_imm32(7, rax, 0x4000)
+    emit_jcc(5, ma_false)
+    label_define(ma_restore)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_load_rbp(rcx, -32)
+    emit_add_rr(rdi, rcx)
+    emit_mov_load_rbp(rax, -40)
+    emit_mov_byte_mem_reg(rdi, rax)
+    label_define(ma_next)
+    emit_mov_load_rbp(rax, -32)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-32, rax)
+    emit_jmp(ma_loop)
+    label_define(ma_true)
+    emit_mov_imm32(rax, 1)
+    emit_epilogue()
+    label_define(ma_false)
+    emit_mov_imm32(rax, 0)
+    emit_epilogue()
+    }
+
+    // copy_file(from, to): the C backend's streaming copy --
+    // regular files only on both sides, the standard-stream
+    // names refused, copying onto itself (same dev/ino)
+    // refused untouched, a new destination created with the
+    // source's permission bits and fchmod'ed to them before
+    // the first byte, an existing one keeping its own bits,
+    // a part-way failure leaving a partial destination.
+    // False on any failure, never a trap. Slots: -8 from,
+    // -16 to, -24 in fd, -32 out fd, -40 source mode, -48
+    // existed, -56 buffer, -64 source dev, -72 source ino,
+    // -80 ok; the stat buffer is the frame at rbp-224.
+    if rt_used[131] == 1 {
+    label_define(rt[131])
+    emit_prologue(28)
+    emit_spill_args(2)
+    let cf_false = label_new()
+    let mut cf_names = ["/dev/stdin", "/dev/stdout", "/dev/stderr"]
+    let mut cf_i = 0
+    while cf_i < 3 {
+        emit_mov_load_rbp(rdi, -8)
+        emit_lea_rip(rsi, pool(cf_names[cf_i]))
+        emit_call(rt[7])
+        emit_test_rr(rax, rax)
+        emit_jcc(4, cf_false)
+        emit_mov_load_rbp(rdi, -16)
+        emit_lea_rip(rsi, pool(cf_names[cf_i]))
+        emit_call(rt[7])
+        emit_test_rr(rax, rax)
+        emit_jcc(4, cf_false)
+        cf_i += 1
+    }
+    emit_mov_load_rbp(rdi, -8)
+    emit_lea_mem(rsi, rbp, -224)
+    emit_mov_imm32(rax, 4)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(5, cf_false)
+    emit_mov_load_mem(rax, rbp, -200)
+    emit_alu_imm32(4, rax, 0xF000)
+    emit_alu_imm32(7, rax, 0x8000)
+    emit_jcc(5, cf_false)
+    emit_mov_load_mem(rax, rbp, -224)
+    emit_mov_store_rbp(-64, rax)
+    emit_mov_load_mem(rax, rbp, -216)
+    emit_mov_store_rbp(-72, rax)
+    emit_mov_load_mem(rax, rbp, -200)
+    emit_alu_imm32(4, rax, 511)
+    emit_mov_store_rbp(-40, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-48, rax)
+    emit_mov_load_rbp(rdi, -16)
+    emit_lea_mem(rsi, rbp, -224)
+    emit_mov_imm32(rax, 4)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    let cf_open_in = label_new()
+    emit_jcc(5, cf_open_in)
+    emit_mov_load_mem(rax, rbp, -200)
+    emit_alu_imm32(4, rax, 0xF000)
+    emit_alu_imm32(7, rax, 0x8000)
+    emit_jcc(5, cf_false)
+    emit_mov_load_mem(rax, rbp, -224)
+    emit_mov_load_rbp(rcx, -64)
+    emit_cmp_rr(rax, rcx)
+    let cf_existed = label_new()
+    emit_jcc(5, cf_existed)
+    emit_mov_load_mem(rax, rbp, -216)
+    emit_mov_load_rbp(rcx, -72)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(4, cf_false)
+    label_define(cf_existed)
+    emit_mov_imm32(rax, 1)
+    emit_mov_store_rbp(-48, rax)
+    label_define(cf_open_in)
+    emit_mov_load_rbp(rdi, -8)
+    emit_xor_rr(rsi, rsi)
+    emit_mov_imm32(rax, 2)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(12, cf_false)
+    emit_mov_store_rbp(-24, rax)
+    let cf_close_in_false = label_new()
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_load_rbp(rax, -48)
+    emit_test_rr(rax, rax)
+    let cf_excl = label_new()
+    let cf_open_out = label_new()
+    emit_jcc(4, cf_excl)
+    emit_mov_imm32(rsi, 577)
+    emit_jmp(cf_open_out)
+    label_define(cf_excl)
+    emit_mov_imm32(rsi, 193)
+    label_define(cf_open_out)
+    emit_mov_load_rbp(rdx, -40)
+    emit_mov_imm32(rax, 2)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    let cf_have_out = label_new()
+    emit_jcc(13, cf_have_out)
+    emit_mov_load_rbp(rcx, -48)
+    emit_test_rr(rcx, rcx)
+    emit_jcc(5, cf_close_in_false)
+    emit_cmp_imm8(rax, -17)
+    emit_jcc(5, cf_close_in_false)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_imm32(rsi, 577)
+    emit_mov_load_rbp(rdx, -40)
+    emit_mov_imm32(rax, 2)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(12, cf_close_in_false)
+    label_define(cf_have_out)
+    emit_mov_store_rbp(-32, rax)
+    emit_mov_load_rbp(rax, -48)
+    emit_test_rr(rax, rax)
+    let cf_copy = label_new()
+    let cf_close_both_false = label_new()
+    emit_jcc(5, cf_copy)
+    emit_mov_load_rbp(rdi, -32)
+    emit_mov_load_rbp(rsi, -40)
+    emit_mov_imm32(rax, 91)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(5, cf_close_both_false)
+    label_define(cf_copy)
+    emit_mov_imm32(rdi, 16384)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-56, rax)
+    emit_mov_imm32(rax, 1)
+    emit_mov_store_rbp(-80, rax)
+    let cf_read = label_new()
+    let cf_finish = label_new()
+    label_define(cf_read)
+    emit_mov_load_rbp(rdi, -24)
+    emit_mov_load_rbp(rsi, -56)
+    emit_mov_imm32(rdx, 16384)
+    emit_mov_imm32(rax, 0)
+    emit_syscall()
+    emit_cmp_imm8(rax, -4)
+    emit_jcc(4, cf_read)
+    emit_test_rr(rax, rax)
+    let cf_bad = label_new()
+    emit_jcc(12, cf_bad)
+    emit_jcc(4, cf_finish)
+    emit_mov_rr(rdx, rax)
+    emit_mov_load_rbp(rdi, -32)
+    emit_mov_load_rbp(rsi, -56)
+    emit_call(rt[5])
+    emit_test_rr(rax, rax)
+    emit_jcc(4, cf_read)
+    label_define(cf_bad)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-80, rax)
+    label_define(cf_finish)
+    emit_mov_load_rbp(rdi, -24)
+    emit_mov_imm32(rax, 3)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    let cf_close_out = label_new()
+    emit_jcc(4, cf_close_out)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-80, rax)
+    label_define(cf_close_out)
+    emit_mov_load_rbp(rdi, -32)
+    emit_mov_imm32(rax, 3)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    let cf_done = label_new()
+    emit_jcc(4, cf_done)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-80, rax)
+    label_define(cf_done)
+    emit_mov_load_rbp(rax, -80)
+    emit_epilogue()
+    label_define(cf_close_both_false)
+    emit_mov_load_rbp(rdi, -32)
+    emit_mov_imm32(rax, 3)
+    emit_syscall()
+    label_define(cf_close_in_false)
+    emit_mov_load_rbp(rdi, -24)
+    emit_mov_imm32(rax, 3)
+    emit_syscall()
+    label_define(cf_false)
+    emit_mov_imm32(rax, 0)
+    emit_epilogue()
+    }
+
     if rt_used[24] == 1 {
     label_define(rt[24])
     emit_prologue(2)
@@ -4841,6 +5303,28 @@ fn native_maps() {
     emit_epilogue()
     }
 
+    // map_get_or(map, key, d): map_get with d on a miss
+    // instead of the trap. Slots: -8 map, -16 key, -24 the
+    // lookup index, -32 the default (moved out of the index
+    // slot emit_map_lookup owns).
+    if rt_used[128] == 1 {
+    label_define(rt[128])
+    emit_prologue(4)
+    emit_spill_args(3)
+    emit_mov_load_rbp(rax, -24)
+    emit_mov_store_rbp(-32, rax)
+    let miss_or = label_new()
+    emit_map_lookup(miss_or)
+    emit_mov_rr(rcx, rax)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 24)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_epilogue()
+    label_define(miss_or)
+    emit_mov_load_rbp(rax, -32)
+    emit_epilogue()
+    }
+
     // map_keys(map) -> sorted string array, strcmp order as in C.
     // The keys are copied into a fresh array and heapsorted in
     // place there, iterative, no auxiliary storage: O(n log n)
@@ -4983,7 +5467,7 @@ fn native_maps() {
 fn native_str1() {
     if rt_used[42] == 1 {
     label_define(rt[42])
-    emit_parse_int(rt[43], rt[44])
+    emit_parse_int(rt[43], rt[44], false)
     }
     if rt_used[43] == 1 {
     label_define(rt[43])
@@ -4994,6 +5478,20 @@ fn native_str1() {
     label_define(rt[44])
     let msg2 = "parse_int: integer out of range\n"
     emit_trap_stub(pool(msg2), len(msg2), rt[5])
+    }
+    // parse_int_or(s, d): parse_int's grammar with d instead
+    // of either trap; the fallback rides in rbx (see
+    // emit_parse_int's or_mode).
+    if rt_used[129] == 1 {
+    label_define(rt[129])
+    emit_push(rbx)
+    emit_mov_rr(rbx, rsi)
+    let parse_fail = label_new()
+    emit_parse_int(parse_fail, parse_fail, true)
+    label_define(parse_fail)
+    emit_mov_rr(rax, rbx)
+    emit_pop(rbx)
+    emit_ret()
     }
     if rt_used[45] == 1 {
     label_define(rt[45])
