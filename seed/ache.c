@@ -4736,6 +4736,7 @@ static void gen_program(int prog) {
            "  if (!strcmp(path, \"/dev/stdin\")) return 0;\n"
            "  if (!strcmp(path, \"/dev/stdout\")) return 1;\n"
            "  if (!strcmp(path, \"/dev/stderr\")) return 2;\n"
+           "  if (strncmp(path, \"/dev/\", 5) && strncmp(path, \"/proc/\", 6)) return -1;\n"
            "  struct stat st;\n"
            "  if (stat(path, &st) != 0) return -1;\n"
            "  for (int fd = 0; fd < 3; fd++) {\n"

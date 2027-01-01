@@ -6355,6 +6355,7 @@ fn emit_prelude() {
     w("  if (!strcmp(path, \"/dev/stdin\")) return 0;\n")
     w("  if (!strcmp(path, \"/dev/stdout\")) return 1;\n")
     w("  if (!strcmp(path, \"/dev/stderr\")) return 2;\n")
+    w("  if (strncmp(path, \"/dev/\", 5) && strncmp(path, \"/proc/\", 6)) return -1;\n")
     w("  struct stat st;\n")
     w("  if (stat(path, &st) != 0) return -1;\n")
     w("  for (int fd = 0; fd < 3; fd++) {\n")
