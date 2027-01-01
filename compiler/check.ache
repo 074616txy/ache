@@ -4352,6 +4352,7 @@ fn sum_scope_truncate(to: int) {
 let mut sum_edge_head = [0]
 let mut sum_edge_to = [0]
 let mut sum_edge_next = [0]
+let mut sum_edge_off = [0]
 let mut sum_redge_head = [0]
 let mut sum_redge_to = [0]
 let mut sum_redge_next = [0]
@@ -4360,17 +4361,18 @@ let mut sum_cur = 0
 let mut sum_direct = 0
 let mut sum_unknown = 0
 let mut sum_depth = 0
-let mut sum_lcall = 0
 
-fn sum_add_edge(from: int, to: int) {
+fn sum_add_edge(from: int, to: int, off: int) {
     sum_nedge += 1
     while len(sum_edge_to) <= sum_nedge {
         push(sum_edge_to, 0)
         push(sum_edge_next, 0)
+        push(sum_edge_off, 0)
         push(sum_redge_to, 0)
         push(sum_redge_next, 0)
     }
     sum_edge_to[sum_nedge] = to
+    sum_edge_off[sum_nedge] = off
     sum_edge_next[sum_nedge] = sum_edge_head[from]
     sum_edge_head[from] = sum_nedge
     sum_redge_to[sum_nedge] = from
@@ -4418,10 +4420,7 @@ fn sum_walk(idx: int) -> int {
            !is_struct(ntext[f]) {
             let fi = fn_find(ntext[f])
             if fi > 0 {
-                sum_add_edge(sum_cur, fi)
-                if sum_depth > sum_lcall {
-                    sum_lcall = sum_depth
-                }
+                sum_add_edge(sum_cur, fi, sum_depth)
             }
         } else if nkind[f] != "ident" && nkind[f] != "field" {
             let ch = 1 + sum_walk(f)
@@ -4516,7 +4515,6 @@ fn init_summaries_compute() {
     let n = len(fn_name) - 1
     let mut direct = [0]
     let mut local_leaf = [0]
-    let mut local_call = [0]
     init_sum_max = [0]
     init_sum_bound = [0]
     init_root_stamp = [0]
@@ -4525,6 +4523,7 @@ fn init_summaries_compute() {
     sum_redge_head = [0]
     sum_edge_to = [0]
     sum_edge_next = [0]
+    sum_edge_off = [0]
     sum_redge_to = [0]
     sum_redge_next = [0]
     sum_nedge = 0
@@ -4532,7 +4531,6 @@ fn init_summaries_compute() {
     while fi <= n {
         push(direct, 0)
         push(local_leaf, 0)
-        push(local_call, 0)
         push(init_sum_max, 0)
         push(init_sum_bound, 0)
         push(init_root_stamp, 0)
@@ -4548,7 +4546,6 @@ fn init_summaries_compute() {
         sum_direct = 0
         sum_unknown = 0
         sum_depth = 0
-        sum_lcall = 0
         sum_nscope = 0
         let mut p = nchild[fn_idx]
         while p >= 0 {
@@ -4572,11 +4569,9 @@ fn init_summaries_compute() {
         if sum_unknown > 0 {
             direct[fi] = 100000
             local_leaf[fi] = 100000
-            local_call[fi] = 100000
         } else {
             direct[fi] = sum_direct
             local_leaf[fi] = h
-            local_call[fi] = sum_lcall
         }
         fi += 1
     }
@@ -4676,13 +4671,11 @@ fn init_summaries_compute() {
     let mut ci = ncomp
     while ci >= 1 {
         let mut cmax = 0
-        let mut sum_call = 0
         let mut max_leaf = 0
-        let mut succ_bound = 0
-        let mut cyclic = 0
-        if comp_start[ci + 1] - comp_start[ci] > 1 {
-            cyclic = 1
-        }
+        let mut exit_best = 0
+        let mut sum_o = 0
+        let mut omax = 0
+        let size = comp_start[ci + 1] - comp_start[ci]
         let mut mi = comp_start[ci] + 1
         while mi <= comp_start[ci + 1] {
             let m = members[mi]
@@ -4692,46 +4685,67 @@ fn init_summaries_compute() {
             if local_leaf[m] > max_leaf {
                 max_leaf = local_leaf[m]
             }
-            sum_call += local_call[m]
-            if sum_call > 100000 {
-                sum_call = 100000
-            }
+            let mut o = 0
             let mut e = sum_edge_head[m]
             while e > 0 {
                 let cw = comp[sum_edge_to[e]]
                 if cw == ci {
-                    cyclic = 1
+                    if sum_edge_off[e] > o {
+                        o = sum_edge_off[e]
+                    }
                 } else {
                     if comp_max[cw] > cmax {
                         cmax = comp_max[cw]
                     }
-                    if comp_bound[cw] > succ_bound {
-                        succ_bound = comp_bound[cw]
+                    let mut via = sum_edge_off[e] + comp_bound[cw]
+                    if via > 100000 {
+                        via = 100000
+                    }
+                    if via > exit_best {
+                        exit_best = via
                     }
                 }
                 e = sum_edge_next[e]
             }
+            sum_o += o
+            if sum_o > 100000 {
+                sum_o = 100000
+            }
+            if o > omax {
+                omax = o
+            }
             mi += 1
         }
         comp_max[ci] = cmax
-        // Depth bound, split so a deep leaf in one member does
-        // not multiply across a cycle: an expansion path visits
-        // each component member at most once (visited stamp), so
-        // internal call sites contribute their call depths once
-        // each, the final leaf contributes the largest leaf
-        // height, and an exit edge adds the successor bound. A
-        // lone acyclic function is the tight special case.
+        // Depth bound, per edge so a deep call site to a shallow
+        // callee does not inflate a shallow site to a deep one:
+        // an acyclic function (a self-loop is visited-pruned, so
+        // it adds only its call node, already in the leaf height)
+        // is exact given callee bounds. Inside a cycle an
+        // expansion path visits each member at most once, so the
+        // internal prefix is at most the sum of the members'
+        // deepest internal call sites, and at most (size-1) of
+        // the largest; the tail is the largest leaf height or
+        // the best exit edge, split so a deep leaf in one member
+        // does not multiply across the cycle.
         let mut bound = 0
-        if cyclic > 0 {
-            let mut tail = max_leaf
-            if succ_bound > tail {
-                tail = succ_bound
+        if size > 1 {
+            let mut prefix = (size - 1) * omax
+            if prefix > 100000 {
+                prefix = 100000
             }
-            bound = sum_call + tail
+            if sum_o < prefix {
+                prefix = sum_o
+            }
+            let mut tail = max_leaf
+            if exit_best > tail {
+                tail = exit_best
+            }
+            bound = prefix + tail
         } else {
-            bound = sum_call + succ_bound
-            if max_leaf > bound {
-                bound = max_leaf
+            bound = max_leaf
+            if exit_best > bound {
+                bound = exit_best
             }
         }
         if bound > 100000 {
