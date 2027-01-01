@@ -3927,4 +3927,41 @@ if [ "${ACHE_NATIVE:-}" = "1" ]; then
 else
     echo "SKIP native suite (set ACHE_NATIVE=1 to run)"
 fi
+# --- array-search regression block (rebased onto 1bd0201) ---
+# the search names also search arrays, for an element of the
+# array's own kind: same -1/absent answers as strings, string
+# elements compare by content (a built-up string still matches),
+# and the string forms above keep working unchanged
+printf 'fn main() { let xs = [10, 20, 30, 20] print(contains(xs, 20)) print(contains(xs, 99)) print(index_of(xs, 20)) print(last_index_of(xs, 20)) print(index_of(xs, 99)) print(last_index_of(xs, 99)) print(count(xs, 20)) print(count(xs, 99)) let ws = ["ab", "cd", "ab"] print(contains(ws, "a" + "b")) print(index_of(ws, "cd")) print(last_index_of(ws, "ab")) print(count(ws, "ab")) print(contains(ws, "zz")) let mut empty = split("", ",") print(contains(empty, "x")) print(index_of(empty, "x")) print(count(empty, "x")) print(contains("hello", "ell")) print(index_of("hello", "l")) }\n' > $T/ache-arrsearch.ache
+"$SEED" emit-c $T/ache-arrsearch.ache > $T/ache-arrsearch.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-arrsearch $T/ache-arrsearch.c
+[ "$($T/ache-arrsearch)" = "1
+0
+1
+3
+-1
+-1
+2
+0
+1
+1
+2
+2
+0
+0
+-1
+0
+1
+2" ] || { echo "FAIL array search"; $T/ache-arrsearch; exit 1; }
+check_diff $T/ache-arrsearch.ache
+emit_diff $T/ache-arrsearch.ache
+reject "contains int array string value" 'fn main() { let xs = [1, 2] print(contains(xs, "a")) }'
+check_diff $T/ache-reject.ache
+reject "index_of string array int value" 'fn main() { let ws = ["a"] print(index_of(ws, 1)) }'
+check_diff $T/ache-reject.ache
+reject "count int haystack" 'fn main() { print(count(1, 2)) }'
+check_diff $T/ache-reject.ache
+reject "last_index_of array arity" 'fn main() { let xs = [1] print(last_index_of(xs)) }'
+check_diff $T/ache-reject.ache
+
 echo "ALL TESTS PASS"
