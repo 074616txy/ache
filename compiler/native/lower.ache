@@ -295,9 +295,13 @@ fn call_native(i: int) -> int {
     next_slot += nargs
     let mut j = 0
     let mut k = 0
+    let mut k2 = 0
+    let mut k3 = 0
     while p >= 0 {
         let t = expr_native(p)
         if j == 0 { k = t }
+        if j == 1 { k2 = t }
+        if j == 2 { k3 = t }
         emit_mov_store_rbp(slot_disp(first + j), rax)
         j += 1
         p = nnext[p]
@@ -317,16 +321,19 @@ fn call_native(i: int) -> int {
     else if name == "byte_at" { emit_call(rt[10]) }
     else if name == "chr" { emit_call(rt[11]) return 2 }
     else if name == "is_digit" { emit_call(rt[16]) }
-    else if name == "contains" { emit_call(rt[17]) }
+    else if name == "contains" {
+        if k != 2 || k2 != 2 { fail_native("contains type") }
+        emit_call(rt[17])
+    }
     else if name == "index_of" {
-        if k != 2 { fail_native("index_of type") }
+        if k != 2 || k2 != 2 { fail_native("index_of type") }
         emit_call(rt[26])
     } else if name == "lower" {
         if k != 2 { fail_native("lower type") }
         emit_call(rt[27])
         return 2
     } else if name == "replace" {
-        if k != 2 { fail_native("replace type") }
+        if k != 2 || k2 != 2 || k3 != 2 { fail_native("replace type") }
         emit_call(rt[28])
         return 2
     }

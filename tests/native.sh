@@ -187,6 +187,27 @@ eprint|fn main() -> int { eprint() return 0 }
 f|fn f(x: int) -> int { return x } fn main() -> int { print(f()) return 0 }
 EOF
 echo "PASS native arity rejections"
+# Wrong-kind string arguments reject cleanly too, in every
+# position, instead of reaching the runtime as raw pointers.
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >kind.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 kind.ache kind.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e kind.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $name type" "$tmp/err"
+    if "$tmp/seed" check kind.ache </dev/null >/dev/null 2>&1; then
+        echo "seed checker accepted wrong-kind $name"
+        exit 1
+    fi
+done <<'KIND_EOF'
+index_of|fn main() -> int { print(index_of("hello", 65)) return 0 }
+index_of|fn main() -> int { print(index_of("hello", true)) return 0 }
+contains|fn main() -> int { print(contains("hello", 65)) return 0 }
+replace|fn main() -> int { print(replace("aaa", 65, "b")) return 0 }
+replace|fn main() -> int { print(replace("aaa", "a", 66)) return 0 }
+KIND_EOF
+echo "PASS native string kind rejections"
 # Known subset limits must reject cleanly: rc 1, no output file.
 for f in check emit fib; do
     status=0
