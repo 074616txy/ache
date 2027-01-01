@@ -3054,6 +3054,63 @@ emit_diff /tmp/ache-nodupstr.ache
 rc=0; ./seed/ache check /tmp/ache-longarm.ache 2>/dev/null || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL duplicate long string arm rc=$rc"; exit 1; }
 check_diff /tmp/ache-longarm.ache
+# immutable aliasing: a mutable binding may not alias an array or
+# map owned by an immutable binding, through a name, a match arm
+# or an assignment expression; copy() makes an independent value.
+# A mutable origin may still be aliased mutably, and an immutable
+# name may view a mutable array (aliases see the owner's writes).
+printf 'fn main() { let a = [1, 2] let mut b = copy(a) push(b, 3) b[0] = 9 print(len(a)) print(a[0]) print(len(b)) print(b[0]) let mut m = map_new() map_set(m, "k", 1) let mut n = copy(m) map_set(n, "k", 7) map_set(n, "j", 8) print(map_len(m)) print(map_get(m, "k")) print(map_len(n)) print(map_get(n, "k")) let s = "hi" let mut t = copy(s) t += "!" print(s) print(t) let mut xs = [3, 1, 2] let mut ys = xs push(ys, 4) print(len(xs)) let zs = xs sort(xs) print(zs[0]) print(len(zs)) let mut w = match 1 { 1 => copy(a), _ => [9] } push(w, 5) print(len(a)) print(len(w)) }\n' > /tmp/ache-copy.ache
+./seed/ache emit-c /tmp/ache-copy.ache > /tmp/ache-copy.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-copy /tmp/ache-copy.c
+[ "$(/tmp/ache-copy)" = "2
+1
+3
+9
+1
+1
+2
+7
+hi
+hi!
+4
+1
+4
+2
+3" ] || { echo "FAIL copy builtin"; /tmp/ache-copy; exit 1; }
+check_diff /tmp/ache-copy.ache
+emit_diff /tmp/ache-copy.ache
+reject "mutable alias direct" 'fn main() { let a = [1] let mut b = a push(b, 2) }'
+check_diff /tmp/ache-reject.ache
+reject "mutable alias map" 'fn main() { let m = map_new() let mut n = m map_set(n, "k", 1) }'
+check_diff /tmp/ache-reject.ache
+reject "mutable alias string array" 'fn main() { let a = ["x"] let mut b = a push(b, "y") }'
+check_diff /tmp/ache-reject.ache
+reject "mutable alias chain" 'fn main() { let a = [1] let b = a let mut c = b push(c, 2) }'
+check_diff /tmp/ache-reject.ache
+reject "mutable alias match" 'fn main() { let a = [1] let mut b = match 1 { 1 => [9], _ => a } push(b, 2) }'
+check_diff /tmp/ache-reject.ache
+reject "mutable alias nested match" 'fn main() { let a = [1] let mut b = match 1 { 1 => match 2 { 2 => a, _ => [9] }, _ => [8] } push(b, 2) }'
+check_diff /tmp/ache-reject.ache
+reject "mutable alias assignment expr" 'fn main() { let a = [1] let mut b = [0] let mut c = (b = a) push(c, 2) }'
+check_diff /tmp/ache-reject.ache
+reject "mutable alias rebind" 'fn main() { let a = [1] let mut b = [0] b = a push(b, 2) }'
+check_diff /tmp/ache-reject.ache
+reject "mutable alias rebind match" 'fn main() { let a = [1] let mut b = [0] b = match 1 { 1 => a, _ => [9] } push(b, 2) }'
+check_diff /tmp/ache-reject.ache
+reject "mutable alias global" 'let G = [1] fn main() { let mut b = G push(b, 2) }'
+check_diff /tmp/ache-reject.ache
+reject "mutable alias global init" 'let G = [1] let mut H = G fn main() { push(H, 2) }'
+check_diff /tmp/ache-reject.ache
+reject "mutable alias global rebind" 'let G = [1] let mut H = [0] fn main() { H = G push(H, 2) }'
+check_diff /tmp/ache-reject.ache
+reject "copy int arg" 'fn main() { print(copy(1)) }'
+check_diff /tmp/ache-reject.ache
+reject "copy arity" 'fn main() { let a = [1] print(copy(a, a)) }'
+check_diff /tmp/ache-reject.ache
+reject "copy redefinition" 'fn copy(x: int) -> int { return x } fn main() { print(1) }'
+check_diff /tmp/ache-reject.ache
+reject "copy shadow" 'fn main() { let copy = [1] print(len(copy)) }'
+check_diff /tmp/ache-reject.ache
 # native backend: compiler/elf.ache encodes x86-64 itself (labels
 # with rel32 fixups), lays out an ELF64 executable around the code
 # (no cc/as/ld) and writes it with write_bytes. The demo program
