@@ -688,6 +688,34 @@ check_diff() {
     diff "$T/ache-seed.err" "$T/ache-self.err"
 }
 for f in examples/*.ache examples/vision/hello.ache compiler/*.ache; do check_diff "$f"; done
+# a struct/enum type-name mismatch quotes the context, like the
+# scalar mismatch beside it: the function called, the struct
+# constructed, "return", the operator, "match" -- not the type
+# that was passed, which read as "call to 'B'" for take(B(1)).
+printf 'struct A { x: int }\nstruct B { x: int }\nstruct Holder { a: A }\nenum E { P, Q }\nenum F { P, Q }\nfn take(a: A) -> int { return a.x }\n' > "$T/ache-tn-pre.ache"
+cat "$T/ache-tn-pre.ache" > "$T/ache-tn1.ache"
+printf 'fn main() { print(take(B(1))) }\n' >> "$T/ache-tn1.ache"
+cat "$T/ache-tn-pre.ache" > "$T/ache-tn2.ache"
+printf 'fn main() { let h = Holder(B(1))\n    print(h.a.x) }\n' >> "$T/ache-tn2.ache"
+cat "$T/ache-tn-pre.ache" > "$T/ache-tn3.ache"
+printf 'fn give() -> A { return B(1) }\nfn main() { print(give().x) }\n' >> "$T/ache-tn3.ache"
+cat "$T/ache-tn-pre.ache" > "$T/ache-tn4.ache"
+printf 'fn main() { let mut a = A(0)\n    a = B(1)\n    print(a.x) }\n' >> "$T/ache-tn4.ache"
+cat "$T/ache-tn-pre.ache" > "$T/ache-tn5.ache"
+printf 'fn main() { print(E.P == F.P) }\n' >> "$T/ache-tn5.ache"
+cat "$T/ache-tn-pre.ache" > "$T/ache-tn6.ache"
+printf 'fn main() { let s = match 1 { 1 => A(1), _ => B(2) }\n    print(s.x) }\n' >> "$T/ache-tn6.ache"
+for spec in "1 error 7:27: argument type mismatch in call to 'take'" \
+            "2 error 7:31: field type mismatch in construction of 'Holder'" \
+            "3 error 7:28: return type mismatch in 'return'" \
+            "4 error 8:12: assignment type mismatch with '='" \
+            "5 error 7:29: comparing different enum types with '=='" \
+            "6 error 7:50: match arms have different types in 'match'"; do
+    set -- $spec; n=$1; shift
+    rc=0; "$SEED" check "$T/ache-tn$n.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
+    [ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "$*" ] || { echo "FAIL type-name diagnostic $n rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
+    check_diff "$T/ache-tn$n.ache"
+done
 # diverging bodies satisfy definite return: while-true with no
 # escaping break, exit(...), and an if whose taken branch returns
 printf 'fn f() -> int { while true { return 1 } } fn main() { print(f()) }\n' > "$T/ache-div1.ache"
