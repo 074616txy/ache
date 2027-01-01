@@ -812,6 +812,22 @@ let mut sym_id = [0]
 let mut sym_prev = [0]
 let mut nsyms = 0
 
+// Memo tables for infer and the effect/observable walks, indexed
+// by node and grown lazily to the node count. infer depends on the
+// symbol environment, so its entries carry a generation stamp: an
+// entry is valid only while infer_gen still equals its stamp, and
+// every environment mutation (sym_add, locals_truncate, table
+// registration, globals_visible changes) bumps the generation.
+// The effect/observable walks read only node kind/text/links,
+// which never change after parsing, so a plain valid bit suffices.
+let mut infer_cache = [0]
+let mut infer_stamp = [0]
+let mut infer_gen = 1
+let mut eff_cache = [0]
+let mut eff_valid = [0]
+let mut obs_cache = [0]
+let mut obs_valid = [0]
+
 let mut g_name = [""]
 let mut g_ty = [0]
 let mut g_tname = [""]
@@ -938,6 +954,9 @@ fn local_find(name: string) -> int {
 }
 
 fn locals_truncate(saved: int) {
+    if nsyms > saved {
+        infer_gen += 1
+    }
     while nsyms > saved {
         map_set(sym_idx, sym_name[nsyms], sym_prev[nsyms])
         nsyms -= 1
@@ -945,6 +964,7 @@ fn locals_truncate(saved: int) {
 }
 
 fn sym_add(name: string, ty: int, tname: string, mut_flag: int) {
+    infer_gen += 1
     let prev = local_find(name)
     nsyms += 1
     if nsyms == len(sym_name) {
@@ -1107,6 +1127,27 @@ fn builtin_ret(name: string) -> int {
 }
 
 fn infer(idx: int) -> int {
+    if idx < 0 {
+        return infer_compute(idx)
+    }
+    while len(infer_cache) <= idx {
+        push(infer_cache, 0)
+        push(infer_stamp, 0)
+    }
+    if infer_stamp[idx] == infer_gen {
+        return infer_cache[idx]
+    }
+    let t = infer_compute(idx)
+    infer_cache[idx] = t
+    // Stamp the generation current at store time, not entry:
+    // infer_compute's only environment mutation is the balanced
+    // match-binding push/pop, so the environment at return is the
+    // entry environment even though the counter advanced.
+    infer_stamp[idx] = infer_gen
+    return t
+}
+
+fn infer_compute(idx: int) -> int {
     let kind = nkind[idx]
     if kind == "int" {
         return 0
@@ -1415,6 +1456,9 @@ fn register_structs(prog: int) {
                "contain itself by value)")
         exit(1)
     }
+    // Struct/enum/field/variant tables are complete; invalidate
+    // any infer entries from before registration.
+    infer_gen += 1
 }
 
 fn fn_arity(name: string) -> int {
@@ -2979,6 +3023,7 @@ fn check_global_init_reach(prog: int, init: int, gi: int) {
 
 fn check_program(prog: int) {
     globals_visible = 0
+    infer_gen += 1
     locals_truncate(0)
     let mut c = nchild[prog]
     while c >= 0 {
@@ -3122,6 +3167,9 @@ fn check_program(prog: int) {
         eprint("error: program needs exactly one main")
         exit(1)
     }
+    // Global and function tables are complete; invalidate any
+    // infer entries from before registration.
+    infer_gen += 1
     // Global initializers run in source order at the top of main, so
     // each may reference earlier globals but not later ones.
     let mut gi = 1
@@ -3140,6 +3188,9 @@ fn check_program(prog: int) {
             }
             locals_truncate(0)
             globals_visible = gi - 1
+            // Visibility widened and the previous global's type
+            // was recorded since the last initializer was checked.
+            infer_gen += 1
             check_expr(nchild[c])
             if infer(nchild[c]) == 4 {
                 check_die("cannot bind a void value to", ntext[c])
@@ -3159,6 +3210,7 @@ fn check_program(prog: int) {
         if nkind[c] == "fn" {
             locals_truncate(0)
             globals_visible = len(g_name) - 1
+            infer_gen += 1
             cur_ret_ty = 5
             cur_ret_name = ""
             let fi = fn_find(ntext[c])
@@ -3277,6 +3329,7 @@ fn w_sym_name(name: string, id: int) {
 fn reset_locals() {
     locals_truncate(0)
     globals_visible = len(g_name) - 1
+    infer_gen += 1
 }
 
 fn fn_ret_ty(name: string) -> int {
@@ -3304,6 +3357,27 @@ fn fn_ret_tname(name: string) -> string {
 // a trapping operator) and at least one other reads or effects
 // something. Pure literal neighbours need no temporaries.
 fn expr_has_effect(idx: int) -> bool {
+    if idx < 0 {
+        return expr_has_effect_compute(idx)
+    }
+    while len(eff_cache) <= idx {
+        push(eff_cache, 0)
+        push(eff_valid, 0)
+    }
+    if eff_valid[idx] != 0 {
+        return eff_cache[idx] != 0
+    }
+    let r = expr_has_effect_compute(idx)
+    if r {
+        eff_cache[idx] = 1
+    } else {
+        eff_cache[idx] = 0
+    }
+    eff_valid[idx] = 1
+    return r
+}
+
+fn expr_has_effect_compute(idx: int) -> bool {
     let kind = nkind[idx]
     if kind == "call" || kind == "index" {
         return true
@@ -3326,6 +3400,27 @@ fn expr_has_effect(idx: int) -> bool {
 }
 
 fn expr_observable(idx: int) -> bool {
+    if idx < 0 {
+        return expr_observable_compute(idx)
+    }
+    while len(obs_cache) <= idx {
+        push(obs_cache, 0)
+        push(obs_valid, 0)
+    }
+    if obs_valid[idx] != 0 {
+        return obs_cache[idx] != 0
+    }
+    let r = expr_observable_compute(idx)
+    if r {
+        obs_cache[idx] = 1
+    } else {
+        obs_cache[idx] = 0
+    }
+    obs_valid[idx] = 1
+    return r
+}
+
+fn expr_observable_compute(idx: int) -> bool {
     let kind = nkind[idx]
     if kind == "int" || kind == "float" || kind == "string" ||
        kind == "bool" || kind == "nil" {
