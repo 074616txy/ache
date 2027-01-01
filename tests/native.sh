@@ -917,6 +917,797 @@ for name in srej-float srej-unknown-field srej-arity-few \
     struct_reject "$name"
 done
 echo "PASS native struct rejections"
+# Enums and match: the int-match example must match its expected
+# output, and each probe below must match the seed C backend byte
+# for byte (stdout, stderr and exit status). Enum payloads are
+# int, string or bool in the native subset; float payloads are
+# subset rejections and struct/enum payloads are checker
+# rejections, both covered below.
+timeout 30 env -i PATH=/none ./N3 match.ache match.bin
+timeout 30 env -i PATH=/none ./match.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
+cmp "$tmp/actual.out" "$root/tests/match.expected"
+[[ ! -s "$tmp/actual.err" ]]
+echo "PASS native match example"
+enum_probe() {
+    local name=$1
+    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.bin"
+    "$tmp/seed" emit-c "$name.ache" >"$name.c"
+    cc -O1 "$name.c" -o "$name.ref"
+    probe_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
+    probe_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" || probe_ref_status=$?
+    [[ $probe_status == "$probe_ref_status" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+}
+# Int, string and bool payloads plus a no-payload variant:
+# match binding, (_) to ignore a payload, a wildcard arm, a
+# binder shadowing a local, and the same binder name reused
+# across arms with different payload types.
+cat >enumbasic.ache <<'EOF'
+enum Msg {
+    Num(int),
+    Name(string),
+    Flag(bool),
+    Empty
+}
+fn describe(m: Msg) -> string {
+    return match m {
+        Msg.Num(n) => "num",
+        Msg.Name(s) => s,
+        Msg.Flag(b) => "flag",
+        Msg.Empty => "empty"
+    }
+}
+fn main() {
+    print(describe(Msg.Num(42)))
+    print(describe(Msg.Name("hi")))
+    print(describe(Msg.Flag(true)))
+    print(describe(Msg.Empty))
+    let m = Msg.Num(-7)
+    print(match m {
+        Msg.Num(n) => n * 2,
+        _ => 0
+    })
+    print(match Msg.Name("x") {
+        Msg.Name(_) => 1,
+        _ => 2
+    })
+    print(match Msg.Flag(true) {
+        Msg.Flag(b) => b,
+        _ => false
+    })
+    print(match Msg.Flag(false) {
+        Msg.Flag(b) => b,
+        _ => true
+    })
+    print(match Msg.Name("hello") {
+        Msg.Name(s) => len(s),
+        _ => 0
+    })
+    print(match Msg.Name("ab") {
+        Msg.Name(s) => s + s,
+        _ => "none"
+    })
+    let n = 100
+    print(match Msg.Num(5) {
+        Msg.Num(n) => n,
+        _ => 0
+    })
+    print(n)
+    print(match Msg.Empty {
+        Msg.Num(n) => n,
+        Msg.Name(n) => len(n),
+        _ => 7
+    })
+}
+EOF
+enum_probe enumbasic
+# == and !=: same variant with equal and unequal payloads,
+# different variants, no-payload against payload, string
+# payloads compared by value ("a" + "b" against "ab"), bool
+# payloads, and equality through copies and reassignment.
+cat >enumeq.ache <<'EOF'
+enum Msg {
+    Num(int),
+    Name(string),
+    Flag(bool),
+    Empty
+}
+fn main() {
+    print(Msg.Num(2) == Msg.Num(2))
+    print(Msg.Num(2) == Msg.Num(3))
+    print(Msg.Num(2) != Msg.Num(3))
+    print(Msg.Num(2) == Msg.Empty)
+    print(Msg.Empty == Msg.Empty)
+    print(Msg.Empty != Msg.Num(0))
+    print(Msg.Name("ab") == Msg.Name("a" + "b"))
+    print(Msg.Name("ab") == Msg.Name("ac"))
+    print(Msg.Name("") == Msg.Name(""))
+    print(Msg.Flag(true) == Msg.Flag(true))
+    print(Msg.Flag(true) == Msg.Flag(false))
+    print(Msg.Flag(true) != Msg.Flag(false))
+    let mut a = Msg.Name("first")
+    let mut b = a
+    print(a == b)
+    b = Msg.Name("second")
+    print(a == b)
+    print(a != b)
+    b = a
+    print(a == b)
+}
+EOF
+enum_probe enumeq
+# Enum parameter, return and globals; match returning a
+# string, a struct and an enum; a nested match; a match as
+# another match's scrutinee; the scrutinee evaluated exactly
+# once (calls stays 1); variant names scoped per enum
+# (Shape.Circle against Color.Circle); and a state machine
+# reassigning an enum in a loop.
+cat >enumflow.ache <<'EOF'
+struct Pt {
+    x: int,
+    y: int
+}
+enum Shape {
+    Circle(int),
+    Square(int),
+    Point
+}
+enum Color {
+    Circle(string),
+    Square
+}
+let mut current = Shape.Point
+let mut label = Color.Square
+fn bump(s: Shape) -> Shape {
+    return match s {
+        Shape.Circle(r) => Shape.Circle(r + 1),
+        Shape.Square(side) => Shape.Square(side + 1),
+        Shape.Point => Shape.Circle(1)
+    }
+}
+fn to_pt(s: Shape) -> Pt {
+    return match s {
+        Shape.Circle(r) => Pt(r, r),
+        Shape.Square(side) => Pt(side, 0),
+        Shape.Point => Pt(0, 0)
+    }
+}
+fn area2(s: Shape) -> int {
+    return match s {
+        Shape.Circle(r) => match r {
+            0 => 0,
+            1 => 3,
+            _ => 3 * r * r
+        },
+        Shape.Square(side) => side * side,
+        Shape.Point => 0
+    }
+}
+let mut calls = 0
+fn next_shape() -> Shape {
+    calls += 1
+    return Shape.Square(5)
+}
+fn pick(flag: bool) -> Shape {
+    if flag { return Shape.Circle(2) }
+    return Shape.Point
+}
+fn main() {
+    print(area2(Shape.Circle(0)))
+    print(area2(Shape.Circle(1)))
+    print(area2(Shape.Circle(2)))
+    print(area2(Shape.Square(3)))
+    print(area2(Shape.Point))
+    current = bump(current)
+    print(area2(current))
+    current = bump(current)
+    print(area2(current))
+    let p = to_pt(Shape.Circle(4))
+    print(p.x)
+    print(p.y)
+    let q = to_pt(Shape.Point)
+    print(q.x + q.y)
+    print(match next_shape() {
+        Shape.Circle(r) => r,
+        Shape.Square(side) => side,
+        Shape.Point => 0
+    })
+    print(calls)
+    print(area2(pick(true)))
+    print(area2(pick(false)))
+    print(match match Shape.Circle(3) {
+        Shape.Circle(r) => Shape.Square(r),
+        _ => Shape.Point
+    } {
+        Shape.Circle(r) => r,
+        Shape.Square(side) => side * 10,
+        Shape.Point => 0
+    })
+    label = Color.Circle("red")
+    print(match label {
+        Color.Circle(name) => name,
+        Color.Square => "none"
+    })
+    print(match Color.Square {
+        Color.Circle(name) => name,
+        Color.Square => "none"
+    })
+    let mut state = Color.Circle("start")
+    let mut i = 0
+    while i < 3 {
+        state = match state {
+            Color.Circle(s) => Color.Circle(s + "!"),
+            Color.Square => Color.Circle("restart")
+        }
+        i += 1
+    }
+    print(match state {
+        Color.Circle(s) => s,
+        Color.Square => "none"
+    })
+}
+EOF
+enum_probe enumflow
+# Literal match: int (including a negative pattern and the
+# int64 maximum), string (including the empty string and a
+# dynamically built scrutinee evaluated once), and bool,
+# exhaustive with true/false arms and no wildcard.
+cat >matchlit.ache <<'EOF'
+let mut calls = 0
+fn word() -> string {
+    calls += 1
+    return "a" + "b"
+}
+fn grade(score: int) -> string {
+    return match score {
+        100 => "perfect",
+        0 => "zero",
+        _ => "somewhere in between"
+    }
+}
+fn main() {
+    print(grade(100))
+    print(grade(0))
+    print(grade(55))
+    print(match -5 {
+        -5 => 1,
+        0 => 2,
+        _ => 3
+    })
+    print(match 9223372036854775807 {
+        9223372036854775807 => 1,
+        _ => 2
+    })
+    print(match "ab" {
+        "a" => 1,
+        "ab" => 2,
+        _ => 3
+    })
+    print(match word() {
+        "ab" => 2,
+        _ => 3
+    })
+    print(calls)
+    print(match "" {
+        "" => 1,
+        _ => 2
+    })
+    print(match true {
+        true => 10,
+        false => 20
+    })
+    print(match false {
+        true => 10,
+        false => 20
+    })
+    print(match 1 < 2 {
+        true => "yes",
+        false => "no"
+    })
+}
+EOF
+enum_probe matchlit
+# A single-variant enum matched exhaustively without a
+# wildcard, a wildcard-only match, ten variants matched by
+# tag, and int64 extreme payloads.
+cat >enumtags.ache <<'EOF'
+enum Only {
+    One(int)
+}
+enum Big {
+    V0, V1, V2, V3, V4, V5, V6, V7, V8, V9(int)
+}
+fn tag(b: Big) -> int {
+    return match b {
+        Big.V0 => 0,
+        Big.V1 => 1,
+        Big.V2 => 2,
+        Big.V3 => 3,
+        Big.V4 => 4,
+        Big.V5 => 5,
+        Big.V6 => 6,
+        Big.V7 => 7,
+        Big.V8 => 8,
+        Big.V9(n) => n
+    }
+}
+fn main() {
+    print(match Only.One(5) {
+        Only.One(n) => n
+    })
+    print(match Only.One(5) {
+        _ => 9
+    })
+    print(tag(Big.V0))
+    print(tag(Big.V1))
+    print(tag(Big.V7))
+    print(tag(Big.V8))
+    print(tag(Big.V9(9223372036854775807)))
+    print(tag(Big.V9(-9223372036854775807 - 1)))
+    print(Big.V3 == Big.V3)
+    print(Big.V3 == Big.V4)
+    print(Big.V9(1) == Big.V9(1))
+}
+EOF
+enum_probe enumtags
+# Copy semantics. A struct payload is not in the language
+# (the checker rejects it; see the rejections below), and a
+# match binder is immutable, so a payload field cannot be
+# mutated through a binder. What can be probed: reassigning
+# a copied enum leaves the original alone, mutating a struct
+# returned by a match, and mutating the enum field of a
+# copied struct leaves the original struct's field alone.
+cat >enumcopy.ache <<'EOF'
+struct Pt {
+    x: int,
+    y: int
+}
+enum E {
+    Num(int),
+    Name(string),
+    Empty
+}
+struct Box {
+    v: E,
+    n: int
+}
+fn main() {
+    let mut a = E.Name("first")
+    let mut b = a
+    b = E.Name("second")
+    print(match a {
+        E.Name(s) => s,
+        _ => "other"
+    })
+    print(match b {
+        E.Name(s) => s,
+        _ => "other"
+    })
+    let mut e = E.Num(7)
+    let mut f = e
+    f = E.Num(8)
+    print(match e {
+        E.Num(n) => n,
+        _ => 0
+    })
+    print(match f {
+        E.Num(n) => n,
+        _ => 0
+    })
+    let mut p = Pt(1, 2)
+    let mut q = p
+    q.x = 99
+    print(p.x)
+    print(q.x)
+    let mut r = match E.Num(3) {
+        E.Num(n) => Pt(n, n * 2),
+        E.Name(s) => Pt(len(s), 0),
+        E.Empty => Pt(0, 0)
+    }
+    r.x = 99
+    print(r.x)
+    print(r.y)
+    print(match E.Num(3) {
+        E.Num(n) => n,
+        _ => 0
+    })
+    let mut box = Box(E.Num(4), 1)
+    print(match box.v {
+        E.Num(n) => n + box.n,
+        _ => 0
+    })
+    let mut copy = box
+    copy.v = E.Num(9)
+    copy.n = 2
+    print(match box.v {
+        E.Num(n) => n,
+        _ => 0
+    })
+    print(box.n)
+    print(match copy.v {
+        E.Num(n) => n,
+        _ => 0
+    })
+    print(copy.n)
+}
+EOF
+enum_probe enumcopy
+echo "PASS native enum/match probes against C reference"
+# Unsupported or invalid enum/match shapes must reject at compile
+# time: rc 1, no output file, empty stdout, a native subset
+# diagnostic. Two classes, labelled below: subset-only
+# rejections, which the checker accepts but the native subset
+# does not implement, and checker rejections, which the seed
+# checker rejects and the native path (which has no checker)
+# must therefore reject itself. Non-exhaustive match is a
+# checker rejection, not a subset limit.
+enum_reject() {
+    local name=$1
+    local status=0
+    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.unsupported" \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e "$name.unsupported" && ! -s "$tmp/out" ]]
+    grep -Eq '^native subset: .+' "$tmp/err"
+}
+# Subset-only rejections: float payloads and float match. The
+# enums and types examples both declare float payloads, so they
+# reject here even though the checker accepts them.
+for name in enums types; do
+    enum_reject "$name"
+done
+cat >rej-enum-float-payload.ache <<'EOF'
+enum E {
+    Real(float),
+    Empty
+}
+fn main() {
+    print(match E.Real(1.5) {
+        E.Real(x) => 1,
+        E.Empty => 0
+    })
+}
+EOF
+cat >rej-match-float.ache <<'EOF'
+fn main() {
+    print(match 1.5 {
+        1.5 => 1,
+        _ => 2
+    })
+}
+EOF
+for name in rej-enum-float-payload \
+            rej-match-float; do
+    enum_reject "$name"
+done
+# Checker rejections: struct/enum payload, unknown variant in a
+# constructor and in a pattern, a pattern from a different enum,
+# wrong payload kind, wrong payload arity in constructors and
+# patterns, print(enum), enum arithmetic and ordering, comparing
+# or assigning different enum types, non-exhaustive match on
+# enum/int/bool/string, a wildcard arm that is not last, a
+# duplicate arm, arms of different types, and assigning to a
+# match binder.
+cat >rej-enum-struct-payload.ache <<'EOF'
+struct Point {
+    x: int,
+    y: int
+}
+enum E {
+    P(Point),
+    Empty
+}
+fn main() {
+    print(1)
+}
+EOF
+cat >rej-enum-enum-payload.ache <<'EOF'
+enum Inner {
+    A(int),
+    B
+}
+enum Outer {
+    Wrap(Inner),
+    Empty
+}
+fn main() {
+    print(1)
+}
+EOF
+cat >rej-enum-unknown-variant.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    let e = E.Nope(1)
+    print(1)
+}
+EOF
+cat >rej-match-unknown-variant.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(match E.Num(1) {
+        E.Nope(n) => n,
+        _ => 0
+    })
+}
+EOF
+cat >rej-match-wrong-enum.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+enum F {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(match E.Num(1) {
+        F.Num(n) => n,
+        _ => 0
+    })
+}
+EOF
+cat >rej-enum-payload-string-for-int.ache <<'EOF'
+enum E {
+    Num(int),
+    Name(string),
+    Empty
+}
+fn main() {
+    let e = E.Num("hi")
+    print(1)
+}
+EOF
+cat >rej-enum-payload-int-for-string.ache <<'EOF'
+enum E {
+    Num(int),
+    Name(string),
+    Empty
+}
+fn main() {
+    let e = E.Name(3)
+    print(1)
+}
+EOF
+cat >rej-enum-arity-missing.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    let e = E.Num()
+    print(1)
+}
+EOF
+cat >rej-enum-arity-extra.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    let e = E.Num(1, 2)
+    print(1)
+}
+EOF
+cat >rej-enum-arity-nopayload.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    let e = E.Empty(1)
+    print(1)
+}
+EOF
+cat >rej-enum-bare-payload.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    let e = E.Num
+    print(1)
+}
+EOF
+cat >rej-match-pattern-bare.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(match E.Num(1) {
+        E.Num => 1,
+        E.Empty => 0
+    })
+}
+EOF
+cat >rej-match-pattern-binder.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(match E.Empty {
+        E.Num(n) => n,
+        E.Empty(x) => x
+    })
+}
+EOF
+cat >rej-match-pattern-two-binders.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(match E.Num(1) {
+        E.Num(a, b) => a + b,
+        E.Empty => 0
+    })
+}
+EOF
+cat >rej-enum-print.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    let e = E.Num(1)
+    print(e)
+}
+EOF
+cat >rej-enum-arith.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    let e = E.Num(1)
+    print(e + 1)
+}
+EOF
+cat >rej-enum-order.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(E.Num(1) < E.Num(2))
+}
+EOF
+cat >rej-enum-eq-different.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+enum F {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(E.Num(1) == F.Num(1))
+}
+EOF
+cat >rej-enum-assign-different.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+enum F {
+    Num(int),
+    Empty
+}
+fn main() {
+    let mut e = E.Num(1)
+    e = F.Num(2)
+    print(1)
+}
+EOF
+cat >rej-match-nonexhaustive-enum.ache <<'EOF'
+enum E {
+    Num(int),
+    Name(string),
+    Empty
+}
+fn main() {
+    print(match E.Num(1) {
+        E.Num(n) => n,
+        E.Empty => 0
+    })
+}
+EOF
+cat >rej-match-nonexhaustive-int.ache <<'EOF'
+fn main() {
+    print(match 1 {
+        1 => 10,
+        2 => 20
+    })
+}
+EOF
+cat >rej-match-nonexhaustive-bool.ache <<'EOF'
+fn main() {
+    print(match true {
+        true => 10
+    })
+}
+EOF
+cat >rej-match-nonexhaustive-string.ache <<'EOF'
+fn main() {
+    print(match "a" {
+        "a" => 10,
+        "b" => 20
+    })
+}
+EOF
+cat >rej-match-wildcard-not-last.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(match E.Num(1) {
+        _ => 0,
+        E.Num(n) => n
+    })
+}
+EOF
+cat >rej-match-duplicate-arm.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(match E.Num(1) {
+        E.Num(n) => n,
+        E.Num(m) => m,
+        E.Empty => 0
+    })
+}
+EOF
+cat >rej-match-arm-types.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(match E.Num(1) {
+        E.Num(n) => n,
+        E.Empty => "none"
+    })
+}
+EOF
+cat >rej-match-binder-assign.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(match E.Num(1) {
+        E.Num(n) => n = 2,
+        E.Empty => 0
+    })
+}
+EOF
+for name in rej-enum-struct-payload rej-enum-enum-payload rej-enum-unknown-variant \
+            rej-match-unknown-variant rej-match-wrong-enum rej-enum-payload-string-for-int \
+            rej-enum-payload-int-for-string rej-enum-arity-missing rej-enum-arity-extra \
+            rej-enum-arity-nopayload rej-enum-bare-payload rej-match-pattern-bare \
+            rej-match-pattern-binder rej-match-pattern-two-binders rej-enum-print \
+            rej-enum-arith rej-enum-order rej-enum-eq-different \
+            rej-enum-assign-different rej-match-nonexhaustive-enum rej-match-nonexhaustive-int \
+            rej-match-nonexhaustive-bool rej-match-nonexhaustive-string rej-match-wildcard-not-last \
+            rej-match-duplicate-arm rej-match-arm-types rej-match-binder-assign; do
+    enum_reject "$name"
+done
+echo "PASS native enum/match rejections"
 # Known subset limits must reject cleanly: rc 1, no output file.
 # check/emit now get past map_new and reject on index_of, the next
 # unsupported builtin in both files.
