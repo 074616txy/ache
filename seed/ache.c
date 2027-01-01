@@ -3965,30 +3965,37 @@ static void gen_program(int prog) {
            "  }\n"
            "  r[off] = 0; return r;\n"
            "}\n"
+           "/* split/fields copy the input once and terminate each part\n"
+           "   in place in that copy: strings are immutable and never\n"
+           "   freed, so parts sharing one buffer is unobservable, and\n"
+           "   a part cannot outlive-or-outretain anything the input\n"
+           "   did not already retain. One allocation replaces one per\n"
+           "   part (20000 parts: ~4M small mallocs per 200 splits). */\n"
            "static __attribute__((unused)) AcheArray* ache_split(const char* s, const char* sep) {\n"
            "  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n"
            "  if (!s[0]) return a;\n"
-           "  size_t sl = strlen(sep); const char* p = s;\n"
-           "  for (;;) { const char* q = sl ? strstr(p, sep) : 0;\n"
-           "    size_t n = q ? (size_t)(q - p) : strlen(p);\n"
-           "    char* part = malloc(n + 1); memcpy(part, p, n); part[n] = 0;\n"
+           "  size_t sl = strlen(sep);\n"
+           "  char* buf = malloc(strlen(s) + 1); strcpy(buf, s);\n"
+           "  char* p = buf;\n"
+           "  for (;;) { char* q = sl ? strstr(p, sep) : 0;\n"
            "    if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n"
-           "    a->data[a->len++] = (int64_t)(uintptr_t)part;\n"
-           "    if (!q) break;\n    p = q + sl; }\n"
+           "    a->data[a->len++] = (int64_t)(uintptr_t)p;\n"
+           "    if (!q) break;\n"
+           "    *q = 0; p = q + sl; }\n"
            "  return a;\n"
            "}\n"
            "static __attribute__((unused)) AcheArray* ache_fields(const char* s) {\n"
            "  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n"
-           "  const char* p = s;\n"
+           "  char* buf = malloc(strlen(s) + 1); strcpy(buf, s);\n"
+           "  char* p = buf;\n"
            "  for (;;) { while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n"
            "    if (!*p) break;\n"
-           "    const char* q = p;\n"
+           "    char* q = p;\n"
            "    while (*q && *q != ' ' && *q != '\\t' && *q != '\\n' && *q != '\\r') q++;\n"
-           "    size_t n = (size_t)(q - p);\n"
-           "    char* part = malloc(n + 1); memcpy(part, p, n); part[n] = 0;\n"
            "    if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n"
-           "    a->data[a->len++] = (int64_t)(uintptr_t)part;\n"
-           "    p = q; }\n"
+           "    a->data[a->len++] = (int64_t)(uintptr_t)p;\n"
+           "    if (!*q) break;\n"
+           "    *q = 0; p = q + 1; }\n"
            "  return a;\n"
            "}\n"
            "static int ache_key_cmp(const void* a, const void* b) {\n"
@@ -4067,8 +4074,12 @@ static void gen_program(int prog) {
            "      int ce = ex;\n"
            "      if (c >= hi) { c /= 10; ce++; }\n"
            "      if (c < hi / 10) { c *= 10; ce--; }\n"
-           "      char cand[64];\n"
-           "      snprintf(cand, sizeof cand, \"%%s%%llu.%%0*llue%%d\", ng ? \"-\" : \"\", (unsigned long long)(c / (hi / 10)), p - 1, (unsigned long long)(c %% (hi / 10)), ce);\n"
+           "      /* p is 1..17, so the zero-pad width p - 1 is 0..16;\n"
+           "         masking keeps the value and lets the compiler prove\n"
+           "         the snprintf fits cand even when UBSan inlining at\n"
+           "         -O1 loses the loop bound (format-truncation). */\n"
+           "      char cand[96];\n"
+           "      snprintf(cand, sizeof cand, \"%%s%%llu.%%0*llue%%d\", ng ? \"-\" : \"\", (unsigned long long)(c / (hi / 10)), (p - 1) & 31, (unsigned long long)(c %% (hi / 10)), ce);\n"
            "      if (strtod(cand, 0) == x) { strcpy(buf, cand); done = 1; }\n"
            "    }\n"
            "    if (done) break;\n"
@@ -5466,8 +5477,18 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
                    only enum variants may have none */
                 bad = ck != N_PARAM || arrow ||
                       nodes[c].child < 0; break;
-            case N_ENUM:
-                bad = ck != N_PARAM || arrow; break;
+            case N_ENUM: {
+                /* a variant payload is int, float, bool or string:
+                   the checker lets pack write no other type name */
+                int t = ck == N_PARAM ? nodes[c].child : -1;
+                bad = ck != N_PARAM || arrow ||
+                      (t >= 0 && (nodes[t].kind != N_IDENT ||
+                       (!(nodes[t].n == 3 && !strncmp(nodes[t].s, "int", 3)) &&
+                        !(nodes[t].n == 5 && !strncmp(nodes[t].s, "float", 5)) &&
+                        !(nodes[t].n == 4 && !strncmp(nodes[t].s, "bool", 4)) &&
+                        !(nodes[t].n == 6 && !strncmp(nodes[t].s, "string", 6)))));
+                break;
+            }
             case N_MATCH: bad = i == 0 ? !expr : ck != N_ARM; break;
             default: bad = !expr; break; /* let/return/expr/call/field/
                                             index/bin/un/try/array/arm */

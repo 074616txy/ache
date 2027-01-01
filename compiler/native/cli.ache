@@ -1,6 +1,7 @@
 // Command line driver for the native compiler. Assembly replaces
 // the tail main of compiler/native/lower.ache with this file, so
-// the parser (lex_all, parse_program, dump_check, src_name), the
+// the parser (lex_all, parse_program),
+// the checker (register_structs, check_program), the
 // encoder (bytes, patch_labels, build) and lower_program are the
 // ones already in scope; this file only drives them.
 //
@@ -140,10 +141,10 @@ fn cli_build(input: string, output: string) {
     }
     let src = read_file(input)
     let src_len = len(src)
-    src_name = input
     lex_all(src)
     let prog = parse_program()
-    dump_check(prog, 0)
+    register_structs(prog)
+    check_program(prog)
     lower_program(prog)
     if !patch_labels() { fail_native("label fixup") }
     build()
