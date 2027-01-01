@@ -1802,7 +1802,8 @@ printf 'fn main() { let mut i = 0 while i == 0 { i = 1 } if i == 1 { print(i) } 
 ' > "$T/ache-eqcond.ache"
 "$SEED" emit-c "$T/ache-eqcond.ache" > "$T/ache-eqcond.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-eqcond" "$T/ache-eqcond.c"
-[ "$("$T/ache-eqcond")" = "1
+out=$("$T/ache-eqcond") || { echo "FAIL equality condition (rc=$?)"; exit 1; }
+[ "$out" = "1
 1.5
 1" ] || { echo "FAIL equality condition"; exit 1; }
 if command -v clang > /dev/null 2>&1; then
@@ -1813,7 +1814,8 @@ if command -v clang > /dev/null 2>&1; then
     clang -O2 -Wall -Wextra -Werror -o "$T/ache-seed-clang" seed/ache.c
     "$T/ache-seed-clang" check examples/hello.ache > /dev/null
     clang -O2 -Wall -Wextra -Werror -o "$T/ache-eqcond-clang" "$T/ache-eqcond.c"
-    [ "$("$T/ache-eqcond-clang")" = "1
+    out=$("$T/ache-eqcond-clang") || { echo "FAIL equality condition (clang) (rc=$?)"; exit 1; }
+    [ "$out" = "1
 1.5
 1" ] || { echo "FAIL equality condition (clang)"; exit 1; }
     "$SEED" emit-c examples/arrays.ache > "$T/ache-arrays-clang.c"
@@ -1879,7 +1881,8 @@ emit_diff "$T/ache-floats.ache"
 printf 'fn main() { print(0.123456789) print(str_float(0.123456789)) print(100.0) print(0.0) print(parse_float("-0.0")) print(123456789.25) print(1.0 / 0.0) print(0.0 / 0.0) eprint(0.123456789) }\n' > "$T/ache-printfloat.ache"
 "$SEED" emit-c "$T/ache-printfloat.ache" > "$T/ache-printfloat.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-printfloat" "$T/ache-printfloat.c"
-[ "$("$T/ache-printfloat" 2>"$T/ache-printfloat.err")" = "0.123456789
+out=$("$T/ache-printfloat" 2>"$T/ache-printfloat.err") || { echo "FAIL print float formatting (rc=$?)"; exit 1; }
+[ "$out" = "0.123456789
 0.123456789
 100.0
 0.0
@@ -2049,7 +2052,8 @@ emit_diff "$T/ache-traporder.ache"
 printf '%s\n' 'fn main() { print(1 + 2 * 3) print(100 / 7) print(1 << 10) print("hello" + " " + "world") print(len("hello")) print(byte_at("hello", 1)) print(9223372036854775807 + 1) let mut x = 41 print(x / 2) print(x % 2) print(x << 3) x /= 4 print(x) print(x / -1) let a = [1, 2, 3] print(len(a)) print(2 < 3) print("abc" == "abc") }' > "$T/ache-fold.ache"
 "$SEED" emit-c "$T/ache-fold.ache" > "$T/ache-fold.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-fold" "$T/ache-fold.c"
-[ "$("$T/ache-fold")" = "7
+out=$("$T/ache-fold") || { echo "FAIL constant folding (rc=$?)"; exit 1; }
+[ "$out" = "7
 14
 1024
 hello world
@@ -4363,7 +4367,8 @@ check_diff "$T/ache-longarm.ache"
 printf 'fn main() { let a = [1, 2] let mut b = copy(a) push(b, 3) b[0] = 9 print(len(a)) print(a[0]) print(len(b)) print(b[0]) let mut m = map_new() map_set(m, "k", 1) let mut n = copy(m) map_set(n, "k", 7) map_set(n, "j", 8) print(map_len(m)) print(map_get(m, "k")) print(map_len(n)) print(map_get(n, "k")) let s = "hi" let mut t = copy(s) t += "!" print(s) print(t) let mut xs = [3, 1, 2] let mut ys = xs push(ys, 4) print(len(xs)) let zs = xs sort(xs) print(zs[0]) print(len(zs)) let mut w = match 1 { 1 => copy(a), _ => [9] } push(w, 5) print(len(a)) print(len(w)) }\n' > "$T/ache-copy-builtin.ache"
 "$SEED" emit-c "$T/ache-copy-builtin.ache" > "$T/ache-copy-builtin.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-copy-builtin" "$T/ache-copy-builtin.c"
-[ "$("$T/ache-copy-builtin")" = "2
+out=$("$T/ache-copy-builtin") || { echo "FAIL copy (rc=$?)"; exit 1; }
+[ "$out" = "2
 1
 3
 9
@@ -4388,7 +4393,8 @@ printf 'enum E { A(int), B } fn main() { let a = [1] let mut b = match E.A(5) { 
 "$SEED" check "$T/ache-nested-binder.ache" > /dev/null || { echo "FAIL nested match binder rejected"; exit 1; }
 "$SEED" emit-c "$T/ache-nested-binder.ache" > "$T/ache-nested-binder.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-nested-binder" "$T/ache-nested-binder.c"
-[ "$("$T/ache-nested-binder")" = "5" ] || { echo "FAIL nested match binder value"; exit 1; }
+out=$("$T/ache-nested-binder") || { echo "FAIL nested match binder value (rc=$?)"; exit 1; }
+[ "$out" = "5" ] || { echo "FAIL nested match binder value"; exit 1; }
 check_diff "$T/ache-nested-binder.ache"
 emit_diff "$T/ache-nested-binder.ache"
 reject "mutable alias direct" 'fn main() { let a = [1] let mut b = a push(b, 2) }'
