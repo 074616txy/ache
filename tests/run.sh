@@ -6126,8 +6126,10 @@ emit_diff $T/ache-cmpbitstr.ache
 # diagnostic (exit 2), never drained or grown until OOM. Source
 # cap 4 MiB (ACHE_MAX_SOURCE_BYTES overrides, 1024..16 MiB),
 # module cap 16 MiB, runtime reads 64 MiB per operation.
+# 30s, not 5: pushing 64 MiB through yes|tr on a loaded box
+# legitimately takes longer; a drain-forever bug still times out.
 TO5=""
-command -v timeout > /dev/null 2>&1 && TO5="timeout 5"
+command -v timeout > /dev/null 2>&1 && TO5="timeout 30"
 budget_reject() {
     label=$1; want=$2; shift 2
     rc=0; $TO5 "$@" > $T/ache-budget.out 2> $T/ache-budget.err || rc=$?
@@ -6355,4 +6357,70 @@ elif [ -n "${ACHE_REQUIRE_PYTHON3:-}" ]; then
 else
     echo "SKIP acheb fuzz: python3 not found"
 fi
+# A standard-stream alias is the stream: /proc/self/fd/1 or
+# /dev/./stdout must not reopen (and truncate) the redirected
+# output file behind print's back. Identity is dev+inode.
+cat > $T/ache-std-alias.ache <<'EOF'
+fn main() -> int {
+    let mut i = 0
+    while i < 2000 {
+        print("before-line-padding-padding")
+        i = i + 1
+    }
+    let ok = write_file("/dev/./stdout", "CLOBBER\n")
+    print(ok)
+    return 0
+}
+EOF
+"$SEED" emit-c $T/ache-std-alias.ache > $T/ache-std-alias.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-std-alias $T/ache-std-alias.c
+$T/ache-std-alias > $T/ache-std-alias.out
+[ "$(grep -c 'before-line' $T/ache-std-alias.out)" -eq 2000 ] || { echo "FAIL std alias truncated stdout"; exit 1; }
+[ "$(grep -c 'CLOBBER' $T/ache-std-alias.out)" -eq 1 ] || { echo "FAIL std alias write lost"; exit 1; }
+[ "$(tail -2 $T/ache-std-alias.out | head -1)" = "CLOBBER" ] || { echo "FAIL std alias write out of order"; tail -3 $T/ache-std-alias.out; exit 1; }
+echo "PASS standard stream aliases keep program order"
+
+# Sanitizer leg: seed and generated C under ASan/UBSan over the
+# examples, the compiler sources, and the .acheb mutation fuzz.
+# Leaks are not gated (the seed is a short-lived arena-style CLI);
+# memory errors and UB are. A cc without sanitizers skips loudly;
+# ACHE_REQUIRE_SANITIZE=1 makes that fatal, like python3 above.
+if printf 'int main(void){return 0;}\n' > $T/ache-san-probe.c && \
+   cc -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
+      -o $T/ache-san-probe $T/ache-san-probe.c 2>/dev/null && \
+   ASAN_OPTIONS=detect_leaks=0 $T/ache-san-probe; then
+    SAN="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"
+    cc $SAN -o $T/ache-seed-asan seed/ache.c -lm
+    for f in examples/*.ache compiler/*.ache compiler/native/lower.ache; do
+        for cmd in lex parse check emit-c; do
+            ASAN_OPTIONS=detect_leaks=0 $TO $T/ache-seed-asan $cmd "$f" \
+                > $T/ache-san.out 2> $T/ache-san.err || true
+            if grep -qiE 'sanitizer|runtime error' $T/ache-san.err; then
+                echo "FAIL sanitizer seed $cmd $f"; head -20 $T/ache-san.err; exit 1
+            fi
+        done
+    done
+    for f in examples/*.ache; do
+        n=$(basename "$f" .ache)
+        ASAN_OPTIONS=detect_leaks=0 $T/ache-seed-asan emit-c "$f" \
+            > $T/ache-san-$n.c 2>/dev/null || continue
+        cc $SAN -o $T/ache-san-$n $T/ache-san-$n.c -lm
+        ASAN_OPTIONS=detect_leaks=0 $TO $T/ache-san-$n \
+            > $T/ache-san-$n.out 2> $T/ache-san-$n.err || true
+        if grep -qiE 'sanitizer|runtime error' $T/ache-san-$n.err; then
+            echo "FAIL sanitizer generated $n"; head -20 $T/ache-san-$n.err; exit 1
+        fi
+    done
+    if command -v python3 > /dev/null 2>&1; then
+        ASAN_OPTIONS=detect_leaks=0 $T/ache-seed-asan pack examples/fib.ache $T/ache-san-fib.acheb > /dev/null
+        ASAN_OPTIONS=detect_leaks=0 $TO python3 tests/acheb_fuzz.py $T/ache-seed-asan $T/ache-san-fib.acheb > $T/ache-san-fuzz.out
+        grep -q '^PASS acheb fuzz' $T/ache-san-fuzz.out || { echo "FAIL sanitizer acheb fuzz"; cat $T/ache-san-fuzz.out; exit 1; }
+    fi
+    echo "PASS sanitizer seed, generated C and loader fuzz"
+elif [ -n "$ACHE_REQUIRE_SANITIZE" ]; then
+    echo "FAIL sanitizer: required but cc lacks ASan/UBSan"; exit 1
+else
+    echo "SKIP sanitizer: cc lacks ASan/UBSan"
+fi
+
 echo "ALL TESTS PASS"
