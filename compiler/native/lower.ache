@@ -8,6 +8,8 @@
 let mut rt = []
 let mut globals_native = [""]
 let mut global_k = [0]
+let mut global_mut = [0]
+let mut local_mut = [0]
 let mut functions_native = [""]
 let mut fn_labels = [0]
 let mut fn_types = [0]
@@ -58,10 +60,12 @@ fn native_local(name: string, k: int, slot: int) {
         push(local_names, name)
         push(local_k, k)
         push(local_slots, slot)
+        push(local_mut, 0)
     } else {
         local_names[live] = name
         local_k[live] = k
         local_slots[live] = slot
+        local_mut[live] = 0
     }
 }
 
@@ -649,10 +653,13 @@ fn register_rt_fn(name: string, ret: int, kinds: string) {
 fn register_float_runtime() {
     push(globals_native, "ache_native_rt_pool")
     push(global_k, 4)
+    push(global_mut, 1)
     push(globals_native, "ache_native_rt_sp")
     push(global_k, 1)
+    push(global_mut, 1)
     push(globals_native, "ache_native_rt_out_exp")
     push(global_k, 1)
+    push(global_mut, 1)
     register_rt_fn("ache_native_rt_big_alloc", 1, "")
     register_rt_fn("ache_native_rt_big_free", 0, "")
     register_rt_fn("ache_native_rt_big_trim", 0, "1")
@@ -938,7 +945,15 @@ fn bin_native(i: int) -> int {
         let mut arr = 0
         let mut idx = 0
         let mut old = 0
+        if op == "=" && nkind[a] == "ident" &&
+           native_aliases_immutable(b, "") {
+            fail_native("mutable alias of immutable " + ntext[a])
+        }
         if nkind[a] == "index" {
+            let root = native_place_root(a)
+            if root == "" || native_lookup_mutable(root) != 1 {
+                fail_native("assign through immutable " + root)
+            }
             // Capture the array header and index, but resolve the
             // element address only after the right side runs: it
             // may push and move the element buffer, and a plain
@@ -960,6 +975,9 @@ fn bin_native(i: int) -> int {
                 old = save_result()
             }
         } else if nkind[a] == "ident" {
+            if native_lookup_mutable(ntext[a]) != 1 {
+                fail_native("assign to immutable " + ntext[a])
+            }
             let v = native_find(ntext[a])
             if v > 0 {
                 emit_lea_rbp(rax, local_slots[v])
@@ -1012,6 +1030,80 @@ fn bin_native(i: int) -> int {
     return combine(op, left, right)
 }
 
+// Mutability of a name: 1 mutable, 0 immutable, -1 unknown.
+fn native_lookup_mutable(name: string) -> int {
+    let mut i = live
+    while i > 0 {
+        if local_names[i] == name { return local_mut[i] }
+        i -= 1
+    }
+    i = len(globals_native) - 1
+    while i > 0 {
+        if globals_native[i] == name { return global_mut[i] }
+        i -= 1
+    }
+    return -1
+}
+
+fn native_name_kind(name: string) -> int {
+    let mut i = live
+    while i > 0 {
+        if local_names[i] == name { return local_k[i] }
+        i -= 1
+    }
+    i = len(globals_native) - 1
+    while i > 0 {
+        if globals_native[i] == name { return global_k[i] }
+        i -= 1
+    }
+    return 0
+}
+
+// Same provenance rule as the checker: a mutable binding may not
+// alias an array owned by an immutable binding. Containers only
+// flow through names, match arms and assignment expressions.
+fn native_aliases_immutable(idx: int, shadow: string) -> bool {
+    let kind = nkind[idx]
+    if kind == "ident" {
+        if shadow != "" && ntext[idx] == shadow { return false }
+        return is_array_kind(native_name_kind(ntext[idx])) &&
+               native_lookup_mutable(ntext[idx]) == 0
+    }
+    if kind == "match" {
+        let mut arm = nnext[nchild[idx]]
+        while arm >= 0 {
+            let pat = nchild[arm]
+            let mut sh = shadow
+            if nkind[pat] == "call" {
+                let bind = nnext[nchild[pat]]
+                if bind >= 0 && nkind[bind] == "ident" &&
+                   ntext[bind] != "_" {
+                    sh = ntext[bind]
+                }
+            }
+            if native_aliases_immutable(nnext[pat], sh) {
+                return true
+            }
+            arm = nnext[arm]
+        }
+        return false
+    }
+    if kind == "bin" && ntext[idx] == "=" {
+        return native_aliases_immutable(nnext[nchild[idx]], shadow)
+    }
+    return false
+}
+
+// Root name of a mutation place (index/field chain), or "".
+fn native_place_root(idx: int) -> string {
+    let mut base = idx
+    while nkind[base] == "index" || nkind[base] == "field" {
+        base = nchild[base]
+    }
+    if nkind[base] == "ident" { return ntext[base] }
+    return ""
+}
+
 // Arity of every builtin dispatched below; -1 for user functions.
 // Checked before any argument is lowered, so a wrong-arity call
 // rejects cleanly instead of reading an unset argument register.
@@ -1024,7 +1116,7 @@ fn native_arity(name: string) -> int {
        name == "parse_float" || name == "str_float" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
        name == "floor" || name == "ceil" || name == "sqrt" ||
-       name == "abs" { return 1 }
+       name == "abs" || name == "copy" { return 1 }
     if name == "push" || name == "byte_at" || name == "contains" ||
        name == "index_of" || name == "write_bytes" || name == "split" ||
        name == "join" || name == "min" || name == "max" { return 2 }
@@ -1067,9 +1159,47 @@ fn call_native(i: int) -> int {
         if k == 2 { emit_call(rt[4]) }
         else if is_array_kind(k) { emit_mov_load_mem(rax, rdi, 0) }
         else { fail_native("len type") }
+    } else if name == "copy" {
+        if k == 2 {
+            // Strings are immutable; the value itself is the copy.
+            emit_mov_rr(rax, rdi)
+            return 2
+        }
+        if !is_array_kind(k) { fail_native("copy type") }
+        emit_call(rt[18])
+        let dst = save_result()
+        let idx_slot = storage()
+        emit_mov_imm32(rax, 0)
+        emit_mov_store_rbp(idx_slot, rax)
+        let top = label_new()
+        let done = label_new()
+        label_define(top)
+        emit_mov_load_rbp(rax, idx_slot)
+        emit_mov_load_rbp(rcx, slot_disp(first))
+        emit_mov_load_mem(rcx, rcx, 0)
+        emit_cmp_rr(rax, rcx)
+        emit_jcc(13, done)
+        emit_mov_load_rbp(rdi, slot_disp(first))
+        emit_mov_load_rbp(rsi, idx_slot)
+        emit_call(rt[20])
+        emit_mov_load_mem(rax, rax, 0)
+        emit_mov_rr(rsi, rax)
+        emit_mov_load_rbp(rdi, dst)
+        emit_call(rt[19])
+        emit_mov_load_rbp(rax, idx_slot)
+        emit_add_imm8(rax, 1)
+        emit_mov_store_rbp(idx_slot, rax)
+        emit_jmp(top)
+        label_define(done)
+        emit_mov_load_rbp(rax, dst)
+        return k
     } else if name == "push" {
         if !is_array_kind(k) || kinds[2] != k - 3 {
             fail_native("push type")
+        }
+        let root = native_place_root(nnext[f])
+        if root == "" || native_lookup_mutable(root) != 1 {
+            fail_native("push to immutable " + root)
         }
         emit_call(rt[19])
     } else if name == "parse_float" {
@@ -1373,8 +1503,12 @@ fn stmt_native(i: int) {
         }
         live = saved
     } else if k == "let" {
+        if nflag[i] == 1 && native_aliases_immutable(a, "") {
+            fail_native("mutable alias of immutable " + ntext[i])
+        }
         let t = expr_native(a)
         native_local(ntext[i], t, save_result())
+        local_mut[live] = nflag[i]
     } else if k == "expr" { expr_native(a) }
     else if k == "return" {
         if a >= 0 {
@@ -1709,6 +1843,7 @@ fn collect_native(prog: int) {
         } else if nkind[i] == "let" {
             push(globals_native, ntext[i])
             push(global_k, 1)
+            push(global_mut, nflag[i])
         } else { fail_native("declaration " + nkind[i]) }
         i = nnext[i]
     }
@@ -1773,6 +1908,9 @@ fn lower_program(prog: int) {
     while i >= 0 {
         if nkind[i] == "let" {
             g += 1
+            if nflag[i] == 1 && native_aliases_immutable(nchild[i], "") {
+                fail_native("mutable alias of immutable " + ntext[i])
+            }
             let t = expr_native(nchild[i])
             global_k[g] = t
             emit_mov_store_rip_add(rax, rt[0], 64 + g * 8)

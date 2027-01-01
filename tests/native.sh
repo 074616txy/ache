@@ -294,6 +294,58 @@ unary type|fn main() -> int { print(~1.5) return 0 }
 main return type|fn main() -> float { return 1.5 }
 EOF
 echo "PASS native float rejections"
+# copy() duplicates arrays (int and string) and strings; a mutable
+# binding may not alias an immutable array, and pushing to an
+# immutable array rejects, matching the checker.
+cat >copy.ache <<'EOF'
+fn main() -> int {
+    let a = [1, 2];
+    let mut b = copy(a);
+    push(b, 3);
+    b[0] = 9;
+    print(len(a));
+    print(a[0]);
+    print(len(b));
+    print(b[0]);
+    let s = "hi";
+    let mut t = copy(s);
+    t += "!";
+    print(s);
+    print(t);
+    let mut xs = ["x", "y"];
+    let mut ys = copy(xs);
+    push(ys, "z");
+    print(len(xs));
+    print(ys[2]);
+    return 0;
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 copy.ache copy.bin
+timeout 30 env -i PATH=/none ./copy.bin >"$tmp/actual.out"
+"$tmp/seed" emit-c copy.ache >"$tmp/copy.c"
+cc -O1 "$tmp/copy.c" -o "$tmp/copy.ref"
+"$tmp/copy.ref" >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >aliasbad.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 aliasbad.ache aliasbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e aliasbad.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $name" "$tmp/err"
+    if "$tmp/seed" check aliasbad.ache </dev/null >/dev/null 2>&1; then
+        echo "seed checker accepted alias shape: $src"
+        exit 1
+    fi
+done <<'EOF'
+mutable alias of immutable b|fn main() -> int { let a = [1] let mut b = a push(b, 2) return 0 }
+mutable alias of immutable b|fn main() -> int { let a = [1] let mut b = [0] b = a push(b, 2) return 0 }
+push to immutable a|fn main() -> int { let a = [1] push(a, 2) return 0 }
+assign to immutable a|fn main() -> int { let a = [1] a = [2] return 0 }
+assign through immutable a|fn main() -> int { let a = [1] a[0] = 2 return 0 }
+copy type|fn main() -> int { print(copy(1)) return 0 }
+EOF
+echo "PASS native copy and immutable alias rejections"
 # Known subset limits must reject cleanly: rc 1, no output file.
 for f in check emit; do
     status=0
