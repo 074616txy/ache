@@ -4457,7 +4457,17 @@ fn gen_expr(idx: int) {
         // chr with += copies the whole prefix each step, which
         // is quadratic time and retained memory on a long
         // literal that happens to contain one CR.
-        if index_of(text, "\r") < 0 && index_of(text, "??") < 0 {
+        let mut needs = index_of(text, "\r") >= 0 ||
+                        index_of(text, "??") >= 0
+        let mut scan = 0
+        while !needs && scan < len(text) {
+            let b = byte_at(text, scan)
+            if b < 32 || b >= 127 {
+                needs = true
+            }
+            scan += 1
+        }
+        if !needs {
             w(text)
             return
         }
@@ -4465,7 +4475,8 @@ fn gen_expr(idx: int) {
         let mut run = 0
         let mut i = 0
         while i < len(text) {
-            if byte_at(text, i) == 13 {
+            let b = byte_at(text, i)
+            if b == 13 {
                 if run < i {
                     push(parts, slice(text, run, i))
                 }
@@ -4480,6 +4491,20 @@ fn gen_expr(idx: int) {
                 }
                 push(parts, "?\\?")
                 i += 2
+                run = i
+            } else if b < 32 || b >= 127 {
+                // Three-digit octal, always: a following digit
+                // character can never be absorbed, and no raw
+                // control or non-ASCII byte reaches the C
+                // source (bidi controls trip -Werror=bidi-chars
+                // there, and the value would depend on the
+                // source encoding cc assumes).
+                if run < i {
+                    push(parts, slice(text, run, i))
+                }
+                push(parts, "\\" + chr(48 + b / 64) +
+                            chr(48 + b / 8 % 8) + chr(48 + b % 8))
+                i += 1
                 run = i
             } else {
                 i += 1

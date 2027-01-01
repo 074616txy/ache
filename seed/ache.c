@@ -1889,12 +1889,22 @@ static void gen_expr(int idx) {
                bytes in Ache but C would rewrite it, or warn it
                into a -Werror failure; break it with the \?
                escape between the two question marks, which
-               keeps the value byte for byte. Escape sequences
+               keeps the value byte for byte. Bytes outside
+               printable ASCII (controls, DEL, and every byte
+               of a UTF-8 or invalid sequence) go out as
+               three-digit octal escapes: raw, they trip
+               -Werror=bidi-chars for bidi controls and make
+               the C source encoding-dependent; three digits
+               always, so a following digit character can
+               never be absorbed into the escape. Escape
+               sequences
                in the token are two ordinary bytes here and pass
                through untouched. */
             size_t i;
             for (i = 0; i < nd->n; i++) {
-                if (nd->s[i] == '\r') printf("\\r");
+                unsigned char b = (unsigned char)nd->s[i];
+                if (b == '\r') printf("\\r");
+                else if (b < 0x20 || b >= 0x7f) printf("\\%03o", b);
                 else if (nd->s[i] == '?' && i + 2 < nd->n &&
                          nd->s[i+1] == '?' &&
                          strchr("=/'()!<>-", nd->s[i+2])) {
