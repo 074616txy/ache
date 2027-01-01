@@ -2298,6 +2298,39 @@ unary operand type|fn main() -> int { print(~1.5) return 0 }
 main return type|fn main() -> float { return 1.5 }
 EOF
 echo "PASS native float rejections"
+# A bare int literal past the signed 64-bit range rejects like
+# the checker, decimal and hex alike; only a unary minus may
+# carry the one-past magnitude, as the smallest int.
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >intbad.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 intbad.ache intbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e intbad.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $name" "$tmp/err"
+    if "$tmp/seed" check intbad.ache </dev/null >/dev/null 2>&1; then
+        echo "seed checker accepted int shape: $src"
+        exit 1
+    fi
+done <<'EOF'
+integer literal out of range 9223372036854775808|fn main() -> int { print(9223372036854775808) return 0 }
+integer literal out of range 99999999999999999999999999|fn main() -> int { print(99999999999999999999999999) return 0 }
+integer literal out of range 0x8000000000000000|fn main() -> int { print(0x8000000000000000) return 0 }
+integer literal out of range 0xFFFF_FFFF_FFFF_FFFF|fn main() -> int { print(0xFFFF_FFFF_FFFF_FFFF) return 0 }
+integer literal out of range 9223372036854775809|fn main() -> int { print(-9223372036854775809) return 0 }
+EOF
+cat >intmin.ache <<'EOF'
+fn main() -> int {
+    print(-9223372036854775808)
+    print(-0x8000000000000000)
+    print(9223372036854775807)
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 intmin.ache intmin.bin
+chmod 700 intmin.bin
+[[ $(./intmin.bin) == $'-9223372036854775808\n-9223372036854775808\n9223372036854775807' ]]
+echo "PASS native int literal range"
 # The float runtime's own names are reserved here even though
 # the seed checker does not reserve them: a user declaration
 # with either runtime prefix rejects cleanly instead of

@@ -415,6 +415,17 @@ fn as_int(s: string) -> int {
             let mut d = c - 48
             if c >= 65 { d = (c | 32) - 87 }
             if d < 0 || d >= base { fail_native("bad integer") }
+            // A bare literal fits in a signed 64-bit int, like
+            // the checker requires; only a unary minus may carry
+            // the one-past magnitude (match_int_value below).
+            if base == 10 {
+                if v > 922337203685477580 ||
+                   (v == 922337203685477580 && d > 7) {
+                    fail_native("integer literal out of range " + s)
+                }
+            } else if v > 576460752303423487 {
+                fail_native("integer literal out of range " + s)
+            }
             v = v * base + d
         }
     }
@@ -2522,6 +2533,12 @@ fn expr_native(i: int) -> int {
         emit_mov_load_rbp(rax, home)
         return t + 2
     } else if k == "un" {
+        // A negated int literal may carry the one-past magnitude
+        // as the smallest int; match_int_value range-checks it.
+        if s == "-" && nkind[a] == "int" {
+            emit_mov_imm(rax, match_int_value(i))
+            return 1
+        }
         let t = expr_native(a)
         if s == "!" {
             if t != 6 { fail_native("unary operand type") }
