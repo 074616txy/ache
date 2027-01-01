@@ -1,0 +1,531 @@
+// Ache Windows backend, written in Ache.
+// A PE32+ writer for x86-64 Windows: DOS header and stub, COFF
+// and optional headers, one read+execute .text section holding
+// the encoded code, the import directory for kernel32.dll
+// (GetStdHandle, WriteFile, ExitProcess), the message, and an
+// empty base-relocation block. No linker, no import library:
+// every byte is laid out here and written with write_bytes.
+//
+// The program encoded below is still a fixed demo (write
+// "hello\r\n" to stdout, exit 42), but it goes through the same
+// label/fixup encoder shape as the ELF writer, so the AST-to-
+// code layer can feed it later. All addressing is RIP-relative
+// and the image holds no absolute pointers, so the empty reloc
+// block is honest: the loader may place the image at any base
+// (DYNAMIC_BASE) and nothing needs patching. The IAT lives in
+// the RX section; the loader makes it writable while snapping
+// imports (that is what data directory 12 is for) and restores
+// RX protection before entry, so no page is writable and
+// executable while the program runs.
+//
+// Layout: headers fill the first 0x200 file bytes (DOS header
+// and stub, PE signature at 0x80, COFF header, 240-byte PE32+
+// optional header, one section header), then .text raw data at
+// file offset 0x200, mapped at RVA 0x1000. Timestamps, checksum
+// and every padding byte are zero, so two runs write identical
+// bytes.
+
+let mut bytes = []
+let mut code = []
+let mut labels = []
+let mut fix_pos = []
+let mut fix_label = []
+let mut fix_addend = []
+let mut label_error = false
+
+// Register numbers (x86 encoding order).
+let rax = 0
+let rcx = 1
+let rdx = 2
+let rbx = 3
+let rsp = 4
+let rbp = 5
+let rsi = 6
+let rdi = 7
+let r8 = 8
+let r9 = 9
+let r10 = 10
+let r11 = 11
+let r12 = 12
+let r13 = 13
+let r14 = 14
+let r15 = 15
+
+// ---- byte array helpers (file image) ----
+
+fn push_u8(v: int) {
+    push(bytes, v & 0xFF)
+}
+
+fn push_u16(v: int) {
+    push_u8(v)
+    push_u8(v >> 8)
+}
+
+fn push_u32(v: int) {
+    push_u16(v)
+    push_u16(v >> 16)
+}
+
+fn push_u64(v: int) {
+    push_u32(v)
+    push_u32(v >> 32)
+}
+
+fn push_zeros(n: int) {
+    let mut i = 0
+    while i < n {
+        push_u8(0)
+        i += 1
+    }
+}
+
+fn push_bytes(s: string) {
+    let mut i = 0
+    while i < len(s) {
+        push_u8(byte_at(s, i))
+        i += 1
+    }
+}
+
+// Pad the file image with zeros up to an absolute offset.
+fn push_pad_to(off: int) {
+    while len(bytes) < off {
+        push_u8(0)
+    }
+}
+
+// ---- encoder ----
+
+fn emit_u8(v: int) {
+    push(code, v & 0xFF)
+}
+
+fn emit_u16(v: int) {
+    emit_u8(v)
+    emit_u8(v >> 8)
+}
+
+fn emit_u32(v: int) {
+    emit_u16(v)
+    emit_u16(v >> 16)
+}
+
+fn emit_u64(v: int) {
+    emit_u32(v)
+    emit_u32(v >> 32)
+}
+
+// Raw bytes of a string literal into the code array, for
+// read-only data pools (the message and the import names).
+fn emit_bytes(s: string) {
+    let mut i = 0
+    while i < len(s) {
+        emit_u8(byte_at(s, i))
+        i += 1
+    }
+}
+
+fn emit_rex(w: bool, r: bool, x: bool, b: bool) {
+    let mut v = 0x40
+    if w { v += 8 }
+    if r { v += 4 }
+    if x { v += 2 }
+    if b { v += 1 }
+    emit_u8(v)
+}
+
+fn emit_modrm(mod: int, reg: int, rm: int) {
+    emit_u8((mod << 6) | ((reg & 7) << 3) | (rm & 7))
+}
+
+// A label is an index into labels; -1 until defined at the
+// current code offset. Fixups record where a rel32 placeholder
+// sits and which label it must point at; patch_labels resolves
+// them all. Code offsets and RVAs differ by the section RVA, a
+// constant that cancels in every rel32 displacement.
+fn label_new() -> int {
+    push(labels, -1)
+    return len(labels) - 1
+}
+
+// Defining a label twice is a code-generator bug, not a move:
+// the second definition would silently retarget every fixup.
+// Record it and let patch_labels fail the build instead.
+fn label_define(id: int) {
+    if id < 0 || id >= len(labels) || labels[id] >= 0 {
+        label_error = true
+        return
+    }
+    labels[id] = len(code)
+}
+
+// The addend lets one label anchor a whole table: the IAT label
+// plus a slot offset names each imported function.
+fn emit_rel32_add(label: int, addend: int) {
+    push(fix_pos, len(code))
+    push(fix_label, label)
+    push(fix_addend, addend)
+    emit_u32(0)
+}
+
+fn emit_rel32(label: int) {
+    emit_rel32_add(label, 0)
+}
+
+fn patch_labels() -> bool {
+    if label_error {
+        return false
+    }
+    let mut i = 0
+    while i < len(fix_pos) {
+        let target = labels[fix_label[i]]
+        if target < 0 {
+            return false
+        }
+        let disp = target + fix_addend[i] - (fix_pos[i] + 4)
+        let mut j = 0
+        while j < 4 {
+            code[fix_pos[i] + j] = (disp >> (j * 8)) & 0xFF
+            j += 1
+        }
+        i += 1
+    }
+    return true
+}
+
+// Pad the code array with int3 up to an offset, so data pools
+// start aligned and a stray jump into padding traps loudly.
+fn emit_pad_to(off: int) {
+    while len(code) < off {
+        emit_u8(0xCC)
+    }
+}
+
+// mov r32, imm32 (zero-extends into r64)
+fn emit_mov_imm32(reg: int, imm: int) {
+    if reg >= 8 {
+        emit_rex(false, false, false, true)
+    }
+    emit_u8(0xB8 + (reg & 7))
+    emit_u32(imm)
+}
+
+// lea r64, [rip + label]
+fn emit_lea_rip(reg: int, label: int) {
+    emit_rex(true, reg >= 8, false, false)
+    emit_u8(0x8D)
+    emit_modrm(0, reg, 5)
+    emit_rel32(label)
+}
+
+// mov r64, r64
+fn emit_mov_rr(dst: int, src: int) {
+    emit_rex(true, src >= 8, false, dst >= 8)
+    emit_u8(0x89)
+    emit_modrm(3, src, dst)
+}
+
+// lea r64, [ptr + disp32]; an rsp base needs the SIB byte.
+fn emit_lea_mem(reg: int, ptr: int, disp: int) {
+    emit_rex(true, reg >= 8, false, ptr >= 8)
+    emit_u8(0x8D)
+    emit_modrm(2, reg, ptr)
+    if (ptr & 7) == 4 {
+        emit_u8(0x24)
+    }
+    emit_u32(disp)
+}
+
+// mov [ptr + disp32], r64
+fn emit_mov_store_mem(ptr: int, disp: int, reg: int) {
+    emit_rex(true, reg >= 8, false, ptr >= 8)
+    emit_u8(0x89)
+    emit_modrm(2, reg, ptr)
+    if (ptr & 7) == 4 {
+        emit_u8(0x24)
+    }
+    emit_u32(disp)
+}
+
+// xor r64, r64
+fn emit_xor_rr(dst: int, src: int) {
+    emit_rex(true, src >= 8, false, dst >= 8)
+    emit_u8(0x31)
+    emit_modrm(3, src, dst)
+}
+
+fn emit_sub_rsp(imm: int) {
+    emit_rex(true, false, false, false)
+    emit_u8(0x81)
+    emit_modrm(3, 5, rsp)
+    emit_u32(imm)
+}
+
+// call qword [rip + label + addend]: the import call shape,
+// through an IAT slot the loader filled in.
+fn emit_call_iat(label: int, addend: int) {
+    emit_u8(0xFF)
+    emit_modrm(0, 2, 5)
+    emit_rel32_add(label, addend)
+}
+
+// ---- the demo program ----
+
+// Section-relative offsets of the import structures, recorded
+// while building so the header writer can point at them.
+let mut import_dir_off = 0
+let mut iat_off = 0
+let mut reloc_off = 0
+let text_rva = 0x1000
+
+fn emit_hint_name(name: string) {
+    emit_u16(0)
+    emit_bytes(name)
+    emit_u8(0)
+    if len(code) % 2 != 0 {
+        emit_u8(0)
+    }
+}
+
+fn build_code() {
+    let msg = label_new()
+    let iat = label_new()
+    // Entry contract: rsp % 16 == 8 with a return address on
+    // top, like any Win64 function. Reserve 56 bytes: 32 shadow
+    // space, the fifth argument at +32, a written-count slot at
+    // +40, and 8 to bring rsp back to 16-byte alignment.
+    emit_sub_rsp(56)
+    emit_mov_imm32(rcx, -11)
+    emit_call_iat(iat, 0)
+    emit_mov_rr(rcx, rax)
+    emit_lea_rip(rdx, msg)
+    emit_mov_imm32(r8, 7)
+    emit_lea_mem(r9, rsp, 40)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_mem(rsp, 32, rax)
+    emit_call_iat(iat, 8)
+    emit_mov_imm32(rcx, 42)
+    emit_call_iat(iat, 16)
+    emit_u8(0xCC)
+    label_define(msg)
+    emit_bytes("hello\r\n")
+    emit_pad_to(0x50)
+    // Import directory: one descriptor for kernel32.dll plus
+    // the all-zero terminator. RVAs are patched in below once
+    // every table offset is known, so reserve the space first.
+    import_dir_off = len(code)
+    let mut i = 0
+    while i < 40 {
+        emit_u8(0)
+        i += 1
+    }
+    let ilt_off = len(code)
+    i = 0
+    while i < 32 {
+        emit_u8(0)
+        i += 1
+    }
+    label_define(iat)
+    iat_off = len(code)
+    i = 0
+    while i < 32 {
+        emit_u8(0)
+        i += 1
+    }
+    let name0 = len(code)
+    emit_hint_name("GetStdHandle")
+    let name1 = len(code)
+    emit_hint_name("WriteFile")
+    let name2 = len(code)
+    emit_hint_name("ExitProcess")
+    let dll_name = len(code)
+    emit_bytes("kernel32.dll")
+    emit_u8(0)
+    if len(code) % 2 != 0 {
+        emit_u8(0)
+    }
+    // Empty base-relocation block: one page entry with a single
+    // ABSOLUTE padding fixup. The image needs no real fixups,
+    // but DYNAMIC_BASE wants the directory present.
+    reloc_off = len(code)
+    emit_u32(text_rva)
+    emit_u32(10)
+    emit_u16(0)
+    // Backfill the descriptor and both thunk tables. ILT and
+    // IAT start identical; the loader overwrites the IAT.
+    let names = [name0, name1, name2]
+    i = 0
+    while i < 3 {
+        let rva = text_rva + names[i]
+        let mut j = 0
+        while j < 8 {
+            let b = (rva >> (j * 8)) & 0xFF
+            code[ilt_off + i * 8 + j] = b
+            code[iat_off + i * 8 + j] = b
+            j += 1
+        }
+        i += 1
+    }
+    let desc = [text_rva + ilt_off, 0, 0, text_rva + dll_name,
+        text_rva + iat_off]
+    i = 0
+    while i < 5 {
+        let mut j = 0
+        while j < 4 {
+            code[import_dir_off + i * 4 + j] =
+                (desc[i] >> (j * 8)) & 0xFF
+            j += 1
+        }
+        i += 1
+    }
+}
+
+// ---- PE writer ----
+
+fn align_up(v: int, a: int) -> int {
+    return (v + a - 1) / a * a
+}
+
+fn push_dir(rva: int, size: int) {
+    push_u32(rva)
+    push_u32(size)
+}
+
+fn build() {
+    let file_align = 0x200
+    let raw_size = align_up(len(code), file_align)
+    // DOS header: only e_magic and e_lfanew matter to the NT
+    // loader; the rest is the standard stub-compatible fill.
+    push_u16(0x5A4D)
+    push_u16(0x0090)
+    push_u16(0x0003)
+    push_u16(0)
+    push_u16(0x0004)
+    push_u16(0)
+    push_u16(0xFFFF)
+    push_u16(0)
+    push_u16(0x00B8)
+    push_u16(0)
+    push_u16(0)
+    push_u16(0)
+    push_u16(0x0040)
+    push_u16(0)
+    push_zeros(8)
+    push_u16(0)
+    push_u16(0)
+    push_zeros(20)
+    push_u32(0x80)
+    // DOS stub: print the message and exit, for DOS only.
+    let stub = [0x0E, 0x1F, 0xBA, 0x0E, 0x00, 0xB4, 0x09, 0xCD,
+        0x21, 0xB8, 0x01, 0x4C, 0xCD, 0x21]
+    let mut s = 0
+    while s < len(stub) {
+        push_u8(stub[s])
+        s += 1
+    }
+    push_bytes("This program cannot be run in DOS mode.\r\r\n$")
+    push_pad_to(0x80)
+    push_bytes("PE")
+    push_u16(0)
+    // COFF header.
+    push_u16(0x8664)
+    push_u16(1)
+    push_u32(0)
+    push_u32(0)
+    push_u32(0)
+    push_u16(240)
+    push_u16(0x0022)
+    // Optional header, PE32+.
+    push_u16(0x020B)
+    push_u8(0)
+    push_u8(0)
+    push_u32(raw_size)
+    push_u32(0)
+    push_u32(0)
+    push_u32(text_rva)
+    push_u32(text_rva)
+    push_u64(0x140000000)
+    push_u32(0x1000)
+    push_u32(file_align)
+    push_u16(6)
+    push_u16(0)
+    push_u16(0)
+    push_u16(0)
+    push_u16(6)
+    push_u16(0)
+    push_u32(0)
+    push_u32(0x2000)
+    push_u32(file_align)
+    push_u32(0)
+    push_u16(3)
+    push_u16(0x8160)
+    push_u64(0x100000)
+    push_u64(0x1000)
+    push_u64(0x100000)
+    push_u64(0x1000)
+    push_u32(0)
+    push_u32(16)
+    // Data directories: import, base reloc and IAT are the
+    // only ones this image has.
+    push_dir(0, 0)
+    push_dir(text_rva + import_dir_off, 40)
+    push_dir(0, 0)
+    push_dir(0, 0)
+    push_dir(0, 0)
+    push_dir(text_rva + reloc_off, 10)
+    push_dir(0, 0)
+    push_dir(0, 0)
+    push_dir(0, 0)
+    push_dir(0, 0)
+    push_dir(0, 0)
+    push_dir(0, 0)
+    push_dir(text_rva + iat_off, 32)
+    push_dir(0, 0)
+    push_dir(0, 0)
+    push_dir(0, 0)
+    // Section table: one RX .text section.
+    push_bytes(".text")
+    push_zeros(3)
+    push_u32(len(code))
+    push_u32(text_rva)
+    push_u32(raw_size)
+    push_u32(file_align)
+    push_u32(0)
+    push_u32(0)
+    push_u16(0)
+    push_u16(0)
+    push_u32(0x60000020)
+    push_pad_to(file_align)
+    let mut i = 0
+    while i < len(code) {
+        push_u8(code[i])
+        i += 1
+    }
+    push_pad_to(file_align + raw_size)
+}
+
+fn main() {
+    if arg_count() != 2 {
+        eprint("usage: pe <output>")
+        exit(2)
+    }
+    if arg(1) == "--help" || arg(1) == "-h" {
+        print("usage: pe <output>")
+        return
+    }
+    if arg(1) == "--version" || arg(1) == "-V" {
+        print("ache 0.1.0-dev")
+        return
+    }
+    build_code()
+    if !patch_labels() {
+        eprint("error: undefined or duplicate label")
+        exit(1)
+    }
+    build()
+    if !write_bytes(arg(1), bytes) {
+        eprint("error: cannot write " + arg(1))
+        exit(2)
+    }
+}
