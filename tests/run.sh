@@ -3726,6 +3726,164 @@ total = len(VALID) + len(PY_ACCEPTS_ACHE_REJECTS) + len(BIGINT) + len(INVALID)
 print("json differential: %d cases, %d failures" % (total, fails))
 sys.exit(1 if fails else 0)
 PYEOF
+# std/csv.ache is pure Ache with no main of its own; use is by
+# concatenation, so the drivers below are csv.ache plus a main.
+# The stdin driver prints stringify(parse(input)), or
+# "ERR <byte offset> <message>"; the python3 block diffs it against
+# the csv module on a corpus of valid, invalid and documented-
+# divergence inputs. The API driver pins builder/accessor behavior,
+# that earlier documents survive later parses, and that only the
+# most recent document can still grow.
+cat std/csv.ache > "$T/ache-csv-driver.ache"
+cat >> "$T/ache-csv-driver.ache" <<'EOF'
+
+fn main() {
+    let src = read_stdin()
+    let doc = csv_parse(src)
+    if doc == -1 {
+        print("ERR " + str(csv_error_offset()) + " " + csv_error_message())
+    } else {
+        print(csv_stringify(doc))
+    }
+}
+EOF
+check_diff "$T/ache-csv-driver.ache"
+emit_diff "$T/ache-csv-driver.ache"
+"$SEED" emit-c "$T/ache-csv-driver.ache" > "$T/ache-csv-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-csv-driver" "$T/ache-csv-driver.c"
+cat std/csv.ache > "$T/ache-csv-api.ache"
+cat >> "$T/ache-csv-api.ache" <<'EOF'
+
+fn main() {
+    let doc = csv_new()
+    csv_begin_row(doc)
+    csv_push_field("name")
+    csv_push_field("note")
+    csv_end_row()
+    csv_begin_row(doc)
+    csv_push_field("ache")
+    csv_push_field("a,b")
+    csv_end_row()
+    csv_begin_row(doc)
+    csv_end_row()
+    csv_begin_row(doc)
+    csv_push_field("")
+    csv_end_row()
+    print(csv_rows(doc))
+    print(csv_cols(doc, 2))
+    print(csv_field(doc, 1, 1))
+    print(csv_cols(doc, 9))
+    print(csv_stringify(doc))
+    let doc2 = csv_parse("x,\"y\nz\"\r\n1,2")
+    print(csv_rows(doc2))
+    print(csv_field(doc2, 0, 1))
+    print(csv_field(doc, 0, 0))
+    print(csv_begin_row(doc))
+    print(csv_push_field("orphan"))
+    csv_reset()
+    let fresh = csv_parse("a,b\n")
+    print(csv_stringify(fresh))
+    print(csv_parse("\"unterminated"))
+    print(csv_error_offset())
+    print(csv_error_message())
+}
+EOF
+"$SEED" emit-c "$T/ache-csv-api.ache" > "$T/ache-csv-api.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-csv-api" "$T/ache-csv-api.c"
+"$T/ache-csv-api" > "$T/ache-csv-api.out"
+printf '4\n0\na,b\n-1\nname,note\r\nache,"a,b"\r\n\r\n""\r\n\n2\ny\nz\nname\n0\n0\na,b\r\n\n-1\n13\nunterminated quoted field\n' > "$T/ache-csv-api.expected"
+diff "$T/ache-csv-api.expected" "$T/ache-csv-api.out" || { echo "FAIL csv api"; exit 1; }
+command -v python3 > /dev/null 2>&1 || { echo "FAIL csv differential needs python3"; exit 1; }
+python3 - "$T/ache-csv-driver" <<'PYEOF' || { echo "FAIL csv differential"; exit 1; }
+import csv, io, subprocess, sys
+
+DRIVER = sys.argv[1]
+
+# Valid inputs: Ache parse+stringify must match Python csv.reader
+# semantically and csv.writer (QUOTE_MINIMAL, CRLF) byte for byte.
+VALID = [
+    "", "a", "a,b,c", "a,b\nc,d\n", "a,b\r\nc,d\r\n", "a\rb\rc",
+    "\n", "\r\n", "\r", "\n\n", "\na\n", "a\n\nb\n", "a\n\n",
+    ",", ",,", "a,", ",a", "a,,c", ",\n,,\n\n,",
+    '""', '""""', '""\n', "\n\"\"\n", '"",""',
+    '"a","b"', '"a,b",c', '"a""b",c', '"a\nb",c', '"a\r\nb"',
+    '"a\rb"', '" a ","  "', 'a,"",c', '"1","2","3"',
+    '"x\ny","q""z",\n\n""\nlast,',
+    " a , b ", "\ta\t,b", " ", "  \n ", "a;b|c", "a\\b,c\\,d",
+    "001,002", "é,中文,😀", '"é","ß"',
+    "x" * 5000, ",".join(str(i) for i in range(200)),
+    "\n".join("r%d,v%d" % (i, i) for i in range(100)),
+    '"' + '""'.join(["q"] * 200) + '"',
+    "a,b\r\n\"x\ny\",\"q\"\"z\",\n\n\"\"\nlast,",
+]
+
+# Python's reader accepts these (even strict=True for the bare
+# quotes); Ache rejects by documented design: (input, byte offset).
+PY_ACCEPTS_ACHE_REJECTS = [
+    ('a"b,c', 1), ('a"b"c,d', 1), (' "a",b', 1), ('\t"a",b', 1),
+    ('a""b,c', 1), ('a\\"b,c', 2),
+    ('"a"x,b', 3), ('"a" ,b', 3), ('"a"\t,b', 3), ('""a', 2),
+    ('"a" "b"', 3), ('"a""b"x', 6),
+]
+
+# Invalid inputs: (input, expected Ache byte offset). Python
+# strict=True rejects these too.
+INVALID = [
+    ('"a', 2), ('a,"b\nc', 6), ('"a""', 4), ('"""', 3),
+    ('"', 1), ('",', 2), ('"""""', 5), ('ok,row\n"bad', 11), ('"a\r\nb', 5),
+]
+
+def run_driver(text):
+    p = subprocess.run([DRIVER], input=text.encode("utf-8"),
+                       capture_output=True, timeout=30)
+    assert p.returncode == 0, (text, p.returncode, p.stderr)
+    out = p.stdout.decode("utf-8")
+    # print() adds exactly one trailing newline after stringify.
+    assert out.endswith("\n"), (text, out)
+    return out[:-1]
+
+fails = 0
+for text in VALID:
+    out = run_driver(text)
+    if out.startswith("ERR"):
+        print("FAIL valid rejected:", repr(text), out); fails += 1
+        continue
+    want = list(csv.reader(io.StringIO(text, newline="")))
+    got = list(csv.reader(io.StringIO(out, newline="")))
+    if want != got:
+        print("FAIL semantic:", repr(text), want, got); fails += 1
+    buf = io.StringIO(newline="")
+    csv.writer(buf).writerows(want)
+    if buf.getvalue() != out:
+        print("FAIL writer bytes:", repr(text),
+              repr(buf.getvalue()), repr(out)); fails += 1
+    # Idempotence: stringify(parse(stringify(parse(x)))) is stable.
+    if run_driver(out) != out:
+        print("FAIL not idempotent:", repr(text), repr(out))
+        fails += 1
+
+for text, offset in PY_ACCEPTS_ACHE_REJECTS:
+    out = run_driver(text)
+    if not out.startswith("ERR %d " % offset):
+        print("FAIL whitelist reject:", repr(text), out,
+              "want offset", offset); fails += 1
+
+for text, offset in INVALID:
+    try:
+        list(csv.reader(io.StringIO(text, newline=""), strict=True))
+        print("FAIL corpus bug, Python strict accepts:", repr(text))
+        fails += 1
+    except Exception:
+        pass
+    out = run_driver(text)
+    if not out.startswith("ERR %d " % offset):
+        print("FAIL invalid:", repr(text), out, "want offset", offset)
+        fails += 1
+
+total = len(VALID) + len(PY_ACCEPTS_ACHE_REJECTS) + len(INVALID)
+print("csv differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
 # Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
 # Linux x86-64, so the default suite stays portable. Opting in
 # must never false-green: a SKIP, or any run without the
