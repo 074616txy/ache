@@ -1871,9 +1871,7 @@ static void gen_expr(int idx) {
                 else { gen_expr(a); printf(", (int64_t)(uintptr_t)(");
                        gen_expr(b); printf("), %d)", infer(a) == TY_ARR_STR); }
                 if (seq) printf("; })");
-            } else if (nodes[f].kind == N_IDENT && nodes[f].n==3 &&
-                       (!strncmp(nodes[f].s,"abs",3) || !strncmp(nodes[f].s,"min",3) ||
-                        !strncmp(nodes[f].s,"max",3))) {
+            } else if (nodes[f].kind == N_IDENT &&
                        ((nodes[f].n==3 &&
                          (!strncmp(nodes[f].s,"abs",3) || !strncmp(nodes[f].s,"min",3) ||
                           !strncmp(nodes[f].s,"max",3))) ||
