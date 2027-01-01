@@ -26,15 +26,15 @@ fn is_ident_start(c: int) -> bool {
 
 
 fn is_keyword(w: string) -> bool {
-    let kws = ["fn", "let", "mut", "if", "else", "while", "for", "in",
-               "return", "use", "struct", "enum", "match", "true",
-               "false", "nil", "break", "continue"]
-    for k in kws {
-        if k == w {
-            return true
-        }
-    }
-    return false
+    // Direct comparisons, not an array literal: the literal
+    // built a fresh 18-element array (two mallocs, retained
+    // forever) for every identifier the lexer scanned.
+    return w == "fn" || w == "let" || w == "mut" || w == "if" ||
+           w == "else" || w == "while" || w == "for" || w == "in" ||
+           w == "return" || w == "use" || w == "struct" ||
+           w == "enum" || w == "match" || w == "true" ||
+           w == "false" || w == "nil" || w == "break" ||
+           w == "continue"
 }
 
 // Source text shown to the user (lex/parse output and
@@ -236,31 +236,36 @@ fn lex_all(src: string) {
             push_tok("STRING", line, scol, slice(src, start, i))
         } else {
             let scol = col
-            let mut two = ""
+            // Match operators on the bytes: slicing candidate
+            // strings and building the operator table as an
+            // array literal allocated for every punctuation
+            // token.
+            let mut d = 0
             if i + 1 < n {
-                two = slice(src, i, i + 2)
+                d = byte_at(src, i + 1)
             }
-            let ops2 = ["==", "!=", "<=", ">=", "&&", "||", "->", "=>",
-                        "?.", "..", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
-                        "<<", ">>"]
-            let mut matched = false
-            for op in ops2 {
-                if op == two {
-                    matched = true
-                }
-            }
+            let matched = (c == 61 && d == 61) || (c == 33 && d == 61) ||
+                          (c == 60 && d == 61) || (c == 62 && d == 61) ||
+                          (c == 38 && d == 38) || (c == 124 && d == 124) ||
+                          (c == 45 && d == 62) || (c == 61 && d == 62) ||
+                          (c == 63 && d == 46) || (c == 46 && d == 46) ||
+                          (c == 43 && d == 61) || (c == 45 && d == 61) ||
+                          (c == 42 && d == 61) || (c == 47 && d == 61) ||
+                          (c == 37 && d == 61) || (c == 38 && d == 61) ||
+                          (c == 124 && d == 61) || (c == 94 && d == 61) ||
+                          (c == 60 && d == 60) || (c == 62 && d == 62)
             // longest match first: <<= and >>= are single tokens,
             // never << or >> followed by =
-            let mut three = ""
+            let mut e = 0
             if i + 2 < n {
-                three = slice(src, i, i + 3)
+                e = byte_at(src, i + 2)
             }
-            if three == "<<=" || three == ">>=" {
-                push_tok("OP", line, scol, three)
+            if (c == 60 || c == 62) && d == c && e == 61 {
+                push_tok("OP", line, scol, slice(src, i, i + 3))
                 i += 3
                 col += 3
             } else if matched {
-                push_tok("OP", line, scol, two)
+                push_tok("OP", line, scol, slice(src, i, i + 2))
                 i += 2
                 col += 2
             } else if contains("(){}[],:;.=<>+-*/%!?|&^~", chr(c)) {

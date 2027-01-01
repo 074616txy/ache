@@ -5132,6 +5132,63 @@ check_diff $T/ache-reject.ache
 reject "pid shadow" 'fn main() { let pid = 1 print(pid) }'
 check_diff $T/ache-reject.ache
 
+# --- alloc regression block (rebased onto 1bd0201) ---
+# no-op string operations share their input instead of copying
+# it (strings are immutable, so sharing is unobservable), and
+# chr interns one-byte strings: values must be unchanged,
+# including leading-only trim, a case fold that starts late,
+# identity replace and empty/full slices
+printf 'fn main() { print("[" + trim("  hi") + "]") print("[" + trim("hi") + "]") print(upper("ABC")) print(lower("abc")) print(upper("123abc")) print(replace("abc", "z", "q")) print(replace("abc", "b", "b")) print(repeat("abc", 1)) print("[" + slice("abc", 0, 3) + "]") print("[" + slice("abc", 1, 1) + "]") print("abc" + "") print("" + "abc") print(chr(65) + chr(65) + chr(255) == "AA" + chr(255)) print(trim_chars("xxhi", "x")) print(trim_chars("hi", "")) }\n' > $T/ache-noopstr.ache
+"$SEED" emit-c $T/ache-noopstr.ache > $T/ache-noopstr.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-noopstr $T/ache-noopstr.c
+[ "$($T/ache-noopstr)" = "[hi]
+[hi]
+ABC
+abc
+123ABC
+abc
+abc
+abc
+[abc]
+[]
+abc
+abc
+1
+hi
+hi" ] || { echo "FAIL no-op string sharing values"; exit 1; }
+check_diff $T/ache-noopstr.ache
+emit_diff $T/ache-noopstr.ache
+# ...and at scale: no-op operations on a 200KB string in a loop
+# must not retain a fresh copy per iteration (5000 iterations
+# of five copying no-ops retained ~5GB before sharing)
+printf 'fn main() { let s = repeat("ABCDEFGH", 25000) let mut t = 0 let mut i = 0 while i < 5000 { t += len(trim(s)) + len(upper(s)) + len(replace(s, "z", "q")) + len(slice(s, 0, len(s))) + len(s + "") i += 1 } print(t) }\n' > $T/ache-noopbig.ache
+"$SEED" emit-c $T/ache-noopbig.ache > $T/ache-noopbig.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-noopbig $T/ache-noopbig.c
+[ "$($TO $T/ache-noopbig)" = "5000000000" ] || { echo "FAIL no-op string sharing scale"; exit 1; }
+emit_diff $T/ache-noopbig.ache
+# every two-byte operator and keyword still lexes the same in
+# the self-hosted compiler (byte-matched operators, direct
+# keyword comparisons instead of per-token array literals)
+printf 'enum E { A, B } fn f(x: int) -> int { return x } fn main() { let mut a = 8 let mut b = 2 a += b a -= 1 a *= 2 a /= 3 a %%= 4 print(a == 2) print(a != b) print(a <= b) print(a >= b) print(a > 0 && b > 0) print(a > 9 || b > 0) print(f(a << 2)) print(a >> 1) print(match E.B { E.A => 1, E.B => 2 }) for i in 0..3 { print(i) } let mut c = 12 c &= 10 c |= 3 c ^= 5 c <<= 1 c >>= 2 print(c) let mut s = "x" s += "y" print(s) }\n' > $T/ache-ops2.ache
+"$SEED" emit-c $T/ache-ops2.ache > $T/ache-ops2.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-ops2 $T/ache-ops2.c
+[ "$($T/ache-ops2)" = "1
+0
+1
+1
+1
+1
+8
+1
+2
+0
+1
+2
+7
+xy" ] || { echo "FAIL two-byte operators"; exit 1; }
+check_diff $T/ache-ops2.ache
+emit_diff $T/ache-ops2.ache
+
 # a nested match's binder does not un-shadow an enclosing match's
 # binder: here the inner arm's a is the outer binder (an int), not
 # the immutable array a, so binding it mutably is fine. Tracking
