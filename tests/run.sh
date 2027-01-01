@@ -4203,6 +4203,177 @@ PYEOF
 else
     echo "SKIP pe structural (python3 not found)"
 fi
+# Mach-O writer: compiler/native/macho.ache lays out an arm64
+# macOS executable (LC_MAIN, dyld and libSystem declared, raw
+# BSD write/exit syscalls) and signs it ad-hoc itself: the
+# CodeDirectory page hashes are SHA-256 computed in Ache. The
+# product cannot run here, so validation is structural:
+# determinism by cmp, CLI parity with pe, and a python3 parse
+# of the header, segments, load commands and signature,
+# recomputing every page hash and the UUID. Building and
+# parsing need no Mac; kernel/dyld acceptance and AMFI
+# enforcement are not proven by this block.
+"$SEED" check compiler/native/macho.ache > /dev/null
+"$SEED" emit-c compiler/native/macho.ache > "$T/ache-macho.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-macho" "$T/ache-macho.c"
+$TO "$T/ache-macho" "$T/ache-hello-macho"
+$TO "$T/ache-macho" "$T/ache-hello-macho2"
+cmp "$T/ache-hello-macho" "$T/ache-hello-macho2"
+rm -f "$T/ache-macho-extra-out"
+rc=0; "$T/ache-macho" "$T/ache-macho-extra-out" extra > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL macho extra argument rc=$rc"; exit 1; }
+grep -q "^usage:" "$T/ache-cli.err" || { echo "FAIL macho extra argument message"; exit 1; }
+[ ! -e "$T/ache-macho-extra-out" ] || { echo "FAIL macho extra argument wrote output"; exit 1; }
+rc=0; "$T/ache-macho" > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL macho no argument rc=$rc"; exit 1; }
+grep -q "^usage:" "$T/ache-cli.err" || { echo "FAIL macho no argument message"; exit 1; }
+(cd "$T" && "$T/ache-macho" --help > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL macho --help rc"; exit 1; }
+grep -q "^usage:" "$T/ache-cli.out" || { echo "FAIL macho --help output"; exit 1; }
+[ ! -e "$T/--help" ] || { echo "FAIL macho --help wrote a file"; exit 1; }
+for flag in --version -V; do
+    (cd "$T" && "$T/ache-macho" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL macho $flag rc"; exit 1; }
+    [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL macho $flag output"; cat "$T/ache-cli.out"; exit 1; }
+    [ ! -e "$T/$flag" ] || { echo "FAIL macho $flag wrote a file"; exit 1; }
+done
+[ "$(wc -c < "$T/ache-hello-macho")" -eq 16705 ] || { echo "FAIL macho size"; exit 1; }
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-hello-macho" <<'PYEOF2' || { echo "FAIL macho structure"; exit 1; }
+import hashlib, struct, sys
+d = open(sys.argv[1], "rb").read()
+def fail(m):
+    print("macho:", m, file=sys.stderr); sys.exit(1)
+def need(off, n, what):
+    if off < 0 or off + n > len(d): fail(f"{what} out of bounds")
+def u32(off, what="u32"): need(off, 4, what); return struct.unpack_from("<I", d, off)[0]
+def u64(off, what="u64"): need(off, 8, what); return struct.unpack_from("<Q", d, off)[0]
+def be32(off, what="be32"): need(off, 4, what); return struct.unpack_from(">I", d, off)[0]
+def eq(what, got, want):
+    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
+eq("magic", u32(0), 0xFEEDFACF)
+eq("cputype", u32(4), 0x0100000C)
+eq("cpusubtype", u32(8), 0)
+eq("filetype", u32(12), 2)
+ncmds, sizeofcmds = u32(16), u32(20)
+eq("ncmds", ncmds, 12)
+eq("sizeofcmds", sizeofcmds, 704)
+eq("flags", u32(24), 0x00200085)
+eq("reserved", u32(28), 0)
+cmds = []
+off = 32
+for _ in range(ncmds):
+    need(off, 8, "load command")
+    cmd, size = u32(off), u32(off + 4)
+    if size < 8 or size % 8: fail(f"bad cmdsize {size} at {off}")
+    need(off, size, "load command body")
+    cmds.append((cmd, off, size))
+    off += size
+eq("commands end", off, 32 + sizeofcmds)
+eq("command order", [c for c, _, _ in cmds],
+   [0x19, 0x19, 0x19, 0x80000022, 0x2, 0xB, 0xE, 0x1B,
+    0x32, 0x80000028, 0xC, 0x1D])
+segs = []
+for cmd, o, size in cmds:
+    if cmd != 0x19: continue
+    name = d[o+8:o+24].split(b"\0")[0].decode("ascii", "strict")
+    seg = dict(name=name, vmaddr=u64(o+24), vmsize=u64(o+32),
+               fileoff=u64(o+40), filesize=u64(o+48),
+               maxprot=u32(o+56), initprot=u32(o+60),
+               nsects=u32(o+64))
+    eq(f"{name} cmdsize", size, 72 + seg["nsects"] * 80)
+    if seg["vmaddr"] % 0x4000 != seg["fileoff"] % 0x4000:
+        fail(f"{name} vmaddr/fileoff not congruent mod 16K")
+    secs = []
+    for i in range(seg["nsects"]):
+        s = o + 72 + 80 * i
+        secs.append(dict(
+            name=d[s:s+16].split(b"\0")[0].decode("ascii", "strict"),
+            seg=d[s+16:s+32].split(b"\0")[0].decode("ascii", "strict"),
+            addr=u64(s+32), size=u64(s+40), offset=u32(s+48),
+            align=u32(s+52), flags=u32(s+64)))
+    seg["secs"] = secs
+    segs.append(seg)
+eq("segments", [(s["name"], s["vmaddr"], s["vmsize"], s["fileoff"],
+                 s["filesize"], s["maxprot"], s["initprot"])
+                for s in segs],
+   [("__PAGEZERO", 0, 0x100000000, 0, 0, 0, 0),
+    ("__TEXT", 0x100000000, 0x4000, 0, 0x4000, 5, 5),
+    ("__LINKEDIT", 0x100004000, 0x4000, 0x4000, 321, 1, 1)])
+eq("__TEXT sections",
+   [(s["name"], s["addr"], s["size"], s["offset"], s["flags"])
+    for s in segs[1]["secs"]],
+   [("__text", 0x100000400, 36, 0x400, 0x80000400),
+    ("__cstring", 0x100000424, 6, 0x424, 2)])
+eq("message", d[0x424:0x42A], b"hello\n")
+words = [u32(0x400 + 4*i) for i in range(9)]
+eq("entry code", words,
+   [0xD2800020, 0x90000001, 0x91109021, 0xD28000C2,
+    0xD2800090, 0xD4001001, 0xD2800540, 0xD2800030,
+    0xD4001001])
+by_cmd = {c: o for c, o, _ in cmds}
+o = by_cmd[0x80000022]
+eq("dyld info zeroed", d[o+8:o+48], b"\0" * 40)
+o = by_cmd[0x2]
+eq("symtab", [u32(o+8+4*i) for i in range(4)],
+   [0x4000, 1, 0x4010, 21])
+o = by_cmd[0xB]
+eq("dysymtab", [u32(o+8+4*i) for i in range(6)],
+   [0, 0, 0, 1, 1, 0])
+eq("dysymtab tail zeroed", d[o+32:o+80], b"\0" * 48)
+eq("symbol", (u32(0x4000), d[0x4004], d[0x4005], u64(0x4008)),
+   (1, 0x0F, 1, 0x100000000))
+eq("strtab", d[0x4010:0x4025], b"\0__mh_execute_header\0")
+o = by_cmd[0xE]
+eq("dylinker name", d[o+12:o+26], b"/usr/lib/dyld\0")
+o = by_cmd[0x32]
+eq("build version", [u32(o+8+4*i) for i in range(4)],
+   [1, 0xB0000, 0xB0000, 0])
+o = by_cmd[0x80000028]
+eq("main entryoff", u64(o+8), 0x400)
+eq("main stacksize", u64(o+16), 0)
+o = by_cmd[0xC]
+eq("dylib name", d[o+24:o+51], b"/usr/lib/libSystem.B.dylib\0")
+o = by_cmd[0x1D]
+sig_off, sig_size = u32(o+8), u32(o+12)
+eq("signature offset", sig_off, 16432)
+eq("signature 16-aligned", sig_off % 16, 0)
+eq("signature is last", sig_off + sig_size, len(d))
+# UUID is the first half of the hash of the unsigned image.
+o = by_cmd[0x1B]
+z = bytearray(d[:sig_off]); z[o+8:o+24] = b"\0" * 16
+eq("uuid from content", d[o+8:o+24],
+   hashlib.sha256(bytes(z)).digest()[:16])
+# Ad-hoc signature: big-endian SuperBlob + CodeDirectory.
+eq("superblob magic", be32(sig_off), 0xFADE0CC0)
+eq("superblob length", be32(sig_off+4), sig_size)
+eq("superblob count", be32(sig_off+8), 1)
+eq("blob index", (be32(sig_off+12), be32(sig_off+16)), (0, 20))
+cd = sig_off + 20
+eq("codedirectory magic", be32(cd), 0xFADE0C02)
+eq("codedirectory length", be32(cd+4), sig_size - 20)
+eq("codedirectory version", be32(cd+8), 0x20400)
+eq("codedirectory flags", be32(cd+12), 0x20002)
+hash_off, ident_off = be32(cd+16), be32(cd+20)
+eq("ident offset", ident_off, 88)
+eq("special slots", be32(cd+24), 0)
+nslots, code_limit = be32(cd+28), be32(cd+32)
+eq("code limit", code_limit, sig_off)
+eq("code slots", nslots, (code_limit + 4095) // 4096)
+eq("hash size/type/platform/page", list(d[cd+36:cd+40]),
+   [32, 2, 0, 12])
+eq("exec seg", [struct.unpack_from(">Q", d, cd+64+8*i)[0]
+                for i in range(3)], [0, 0x4000, 1])
+eq("ident", d[cd+ident_off:cd+hash_off], b"ache\0")
+for i in range(nslots):
+    page = d[i*4096:min((i+1)*4096, code_limit)]
+    eq(f"page hash {i}",
+       d[cd+hash_off+32*i:cd+hash_off+32*(i+1)],
+       hashlib.sha256(page).digest())
+eq("signature exact end", cd + be32(cd+4), len(d))
+PYEOF2
+else
+    echo "SKIP macho structural (python3 not found)"
+fi
+
 # Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
 # Linux x86-64, so the default suite stays portable. Opting in
 # must never false-green: a SKIP, or any run without the
