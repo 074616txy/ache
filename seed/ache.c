@@ -1594,11 +1594,14 @@ static void gen_stmt(int idx) {
                 int saved = nsyms;
                 int elem = infer(range) == TY_ARR_STR ? TY_STR : TY_INT;
                 int id = shadow_id(nd->s, nd->n);
-                printf("{ AcheArray* _a = ");
+                /* Snapshot the elements, not just the length: the
+                   body may mutate the array it is walking, and a
+                   live view would skip, repeat or stale-read. */
+                printf("{ AcheArray* _a = ache_arr_snapshot(");
                 gen_expr(range);
                 local_add(nd->s, nd->n, elem);
                 syms[nsyms-1].id = id;
-                printf("; int64_t _n = _a->len;\n");
+                printf("); int64_t _n = _a->len;\n");
                 if (elem == TY_STR)
                     printf("for (int64_t _i = 0; _i < _n; _i++) { const char* ");
                 else
@@ -1614,7 +1617,10 @@ static void gen_stmt(int idx) {
                 int saved2 = nsyms;
                 for (int c = nodes[blk].child; c >= 0; c = nodes[c].next) gen_stmt(c);
                 locals_truncate(saved2);
-                printf("} }\n");
+                /* The snapshot never escapes, so free it on the
+                   way out: a hot loop must not leak a copy of the
+                   array on every entry. */
+                printf("} free(_a->data); free(_a); }\n");
                 locals_truncate(saved);
                 break;
             }
@@ -3833,6 +3839,18 @@ static void gen_program(int prog) {
            "  va_list ap; va_start(ap, n);\n"
            "  for (int i = 0; i < n; i++) a->data[i] = va_arg(ap, int64_t);\n"
            "  va_end(ap); return a;\n"
+           "}\n"
+           "/* for-in iterates a snapshot: the elements are copied at loop\n"
+           "   entry, so pushing, clearing or writing the source array in\n"
+           "   the body cannot change what the loop still visits. Shallow:\n"
+           "   string elements share their text, as everywhere else. */\n"
+           "static __attribute__((unused)) AcheArray* ache_arr_snapshot(AcheArray* a) {\n"
+           "  if (a->len < 0 || (uint64_t)a->len > SIZE_MAX / sizeof(int64_t)) { fprintf(stderr, \"array snapshot: result too large\\n\"); exit(1); }\n"
+           "  AcheArray* r = malloc(sizeof(AcheArray));\n"
+           "  r->len = a->len; r->cap = a->len > 4 ? a->len : 4;\n"
+           "  r->data = malloc(sizeof(int64_t) * (size_t)r->cap);\n"
+           "  if (a->len) memcpy(r->data, a->data, sizeof(int64_t) * (size_t)a->len);\n"
+           "  return r;\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_arr_get(AcheArray* a, int64_t i) {\n"
            "  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
