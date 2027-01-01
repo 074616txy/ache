@@ -492,6 +492,12 @@ timeout 30 env -i PATH=/none ./structs.bin >"$tmp/actual.out" 2>"$tmp/actual.err
 cmp "$tmp/actual.out" "$root/tests/structs.expected"
 [[ ! -s "$tmp/actual.err" ]]
 echo "PASS native structs example"
+# Globals mixing a struct value with maps and arrays.
+timeout 30 env -i PATH=/none ./N3 globals.ache globals.bin
+timeout 30 env -i PATH=/none ./globals.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
+cmp "$tmp/actual.out" "$root/tests/globals.expected"
+[[ ! -s "$tmp/actual.err" ]]
+echo "PASS native globals example"
 struct_probe() {
     local name=$1
     timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.bin"
@@ -1337,6 +1343,40 @@ fn main() {
 }
 EOF
 enum_probe enumcopy
+# An enum may take a builtin name: len("hi") stays the builtin
+# while len.A(3) constructs. A local named like an enum shadows
+# it for field reads, but variant construction and patterns
+# still resolve to the enum, as in the checker.
+cat >enumshadow.ache <<'EOF'
+enum len { A(int), B }
+struct S { B: int }
+enum E { A(int), B }
+fn main() {
+    print(len("hi"))
+    print(match len.A(3) { len.A(v) => v, len.B => 0 })
+    let E = S(7)
+    print(E.B)
+    print(match E.A(3) { E.A(v) => v, E.B => 0 })
+}
+EOF
+enum_probe enumshadow
+# Equality snapshots the left operand before the right side
+# runs, and a struct argument copies before later arguments
+# can mutate the source.
+cat >enumflip.ache <<'EOF'
+enum E { A(int), B(int) }
+struct P { x: int }
+let mut e = E.A(1)
+let mut g = P(1)
+fn flip() -> E { e = E.B(2) return E.A(1) }
+fn bump() -> int { g.x = 2 return 0 }
+fn f(p: P, n: int) -> int { return p.x }
+fn main() {
+    print(e == flip())
+    print(f(g, bump()))
+}
+EOF
+enum_probe enumflip
 echo "PASS native enum/match probes against C reference"
 # Unsupported or invalid enum/match shapes must reject at compile
 # time: rc 1, no output file, empty stdout, a native subset
