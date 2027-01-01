@@ -127,11 +127,11 @@ def crafted():
         node(25, 1 if i == 0 else i + 3, 1) + node(3, 2, 1)
         + node(18, 3, 0) for i in range(1000))
     cases.append(("struct-field-amp", module(strs, ast, 3001), 0))
-    strs = [b"f0", name] + [b"f%d" % i for i in range(1, 1000)]
+    strs = [b"f0", name, b"f1", b"int"] + [b"f%d" % i for i in range(2, 1000)]
     ast = node(0, 0, 1000) + b"".join(
-        node(2, 1 if i == 0 else i + 2, 2) + node(3, 2, 0)
-        + node(4, 0, 0) for i in range(1000))
-    cases.append(("param-amp", module(strs, ast, 3001), 0))
+        node(2, 1 if i == 0 else i + 3, 2) + node(3, 2, 1)
+        + node(18, 3, 0) + node(4, 0, 0) for i in range(1000))
+    cases.append(("param-amp", module(strs, ast, 4001), 0))
     base = b"E" + b"e" * 99999
     strs = [b"main", b"x", b"A0", base] + [b"A%d" % i
                                            for i in range(1, 1000)]
