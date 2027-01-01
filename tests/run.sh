@@ -1947,14 +1947,14 @@ deep_reject() {
 { printf 'fn main() { let f = '
   i=0; while [ $i -lt 300 ]; do printf '|x| '; i=$((i+1)); done; printf 'x print(1) }\n'; } > "$T/ache-deeplambda.ache"
 { printf 'fn main() { let mut a = 0 '
-  i=0; while [ $i -lt 300 ]; do printf 'a = '; i=$((i+1)); done; printf '1 print(a) }\n'; } > "$T/ache-deepassign.ache"
+  i=0; while [ $i -lt 300 ]; do printf 'a = '; i=$((i+1)); done; printf '1; print(a) }\n'; } > "$T/ache-deepassign.ache"
 { printf 'fn main() { '
   i=0; while [ $i -lt 300 ]; do printf 'if false { print(0) } else '; i=$((i+1)); done
   printf '{ print(1) } }\n'; } > "$T/ache-deepelseif.ache"
 { printf 'fn main() { '
   i=0; while [ $i -lt 300 ]; do printf 'if true { '; i=$((i+1)); done; printf 'print(1)'
   i=0; while [ $i -lt 300 ]; do printf ' }'; i=$((i+1)); done; printf ' }\n'; } > "$T/ache-deepblock.ache"
-{ printf 'struct P { x: int }\nfn main() { let p = P(1) print(p'
+{ printf 'struct P { x: int }\nfn main() { let p = P(1); print(p'
   i=0; while [ $i -lt 600 ]; do printf '.x'; i=$((i+1)); done; printf ') }\n'; } > "$T/ache-deepfield.ache"
 { printf 'fn main() { print(1'
   i=0; while [ $i -lt 600 ]; do printf '+1'; i=$((i+1)); done; printf ') }\n'; } > "$T/ache-deepbin.ache"
