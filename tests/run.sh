@@ -3927,4 +3927,65 @@ if [ "${ACHE_NATIVE:-}" = "1" ]; then
 else
     echo "SKIP native suite (set ACHE_NATIVE=1 to run)"
 fi
+# --- bitwise2 regression block (rebased onto 1bd0201) ---
+reject "float compound bitand" 'fn main() { let mut f = 5.5 f &= 2.5 }'
+reject "float compound shl" 'fn main() { let mut f = 5.5 f <<= 2.5 }'
+reject "string compound shl" 'fn main() { let mut s = "a" s <<= "b" }'
+reject "bool compound bitor" 'fn main() { let mut b = true b |= false }'
+reject "compound shl float rhs" 'fn main() { let mut x = 5 x <<= 2.0 }'
+# &= |= ^= <<= >>= complete the compound assignments: int-only like
+# the binary operators, shift forms keep the ache_shl/ache_shr trap,
+# target read before the right side, index evaluated exactly once
+printf 'struct G { s: int }\nlet mut g = G(29)\nlet mut n = 0\nfn idx() -> int { n = n + 1 return n }\nfn bump() -> int { g.s = 99 return 1 }\nfn main() { let mut x = 12 x &= 10 print(x) x |= 3 print(x) x ^= 5 print(x) print(x <<= 2) x >>= 3 print(x) let mut y = 0 - 8 y >>= 2 print(y) let mut z = 1 z <<= 63 print(z) g.s &= 12 print(g.s) g.s <<= bump() print(g.s) let mut xs = [10, 23, 30] xs[idx()] &= 12 print(xs[0]) print(xs[1]) print(xs[2]) print(n) xs[0] <<= 2 print(xs[0]) xs[2] >>= 2 print(xs[2]) xs[1] |= 8 print(xs[1]) xs[1] ^= 15 print(xs[1]) }\n' > $T/ache-cmpbit.ache
+"$SEED" emit-c $T/ache-cmpbit.ache > $T/ache-cmpbit.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-cmpbit $T/ache-cmpbit.c
+[ "$($T/ache-cmpbit)" = "8
+11
+14
+56
+7
+-2
+-9223372036854775808
+12
+24
+10
+4
+30
+1
+40
+7
+12
+3" ] || { echo "FAIL compound bitwise assignment"; exit 1; }
+check_diff $T/ache-cmpbit.ache
+emit_diff $T/ache-cmpbit.ache
+# the new operator spellings are pack output too: a packed module
+# using them must pass info/dump validation and dump back identically
+"$SEED" pack $T/ache-cmpbit.ache $T/ache-cmpbit.acheb > /dev/null
+"$SEED" info $T/ache-cmpbit.acheb > /dev/null
+"$SEED" dump $T/ache-cmpbit.acheb > $T/ache-cmpbit.dump
+"$SEED" parse $T/ache-cmpbit.ache | diff - $T/ache-cmpbit.dump
+"$SEED" lex $T/ache-cmpbit.ache > $T/ache-seed.tokens
+$T/ache-lex $T/ache-cmpbit.ache > $T/ache-self.tokens
+diff $T/ache-seed.tokens $T/ache-self.tokens
+$T/ache-seedlex $T/ache-cmpbit.ache > $T/ache-seedlex.tokens
+for tok in '&=' '|=' '^=' '<<=' '>>='; do
+    grep -qF " $tok" $T/ache-seed.tokens || { echo "FAIL seed lex token $tok"; exit 1; }
+    grep -qF " $tok" $T/ache-seedlex.tokens || { echo "FAIL standalone lex token $tok"; exit 1; }
+done
+printf 'fn main() { let mut x = 1 x <<= 64 print(x) }\n' > $T/ache-cmpshl64.ache
+"$SEED" emit-c $T/ache-cmpshl64.ache > $T/ache-cmpshl64.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-cmpshl64 $T/ache-cmpshl64.c
+rc=0; $T/ache-cmpshl64 > $T/ache-cmpshl64.out 2> $T/ache-cmpshl64.err || rc=$?
+[ $rc -eq 1 ] && [ ! -s $T/ache-cmpshl64.out ] && grep -q "shift count out of range" $T/ache-cmpshl64.err || { echo "FAIL compound shl trap rc=$rc"; exit 1; }
+check_diff $T/ache-cmpshl64.ache
+emit_diff $T/ache-cmpshl64.ache
+printf 'fn main() { let mut f = 5.5 f &= 2.5 print(f) }\n' > $T/ache-cmpbitfloat.ache
+rc=0; "$SEED" check $T/ache-cmpbitfloat.ache 2> $T/ache-cmpbitfloat.err || rc=$?
+[ $rc -eq 1 ] && grep -qF "operator needs int operands: '&='" $T/ache-cmpbitfloat.err || { echo "FAIL float compound bitand rc=$rc"; exit 1; }
+check_diff $T/ache-cmpbitfloat.ache
+emit_diff $T/ache-cmpbitfloat.ache
+printf 'fn main() { let mut s = "a" s <<= "b" }\n' > $T/ache-cmpbitstr.ache
+check_diff $T/ache-cmpbitstr.ache
+emit_diff $T/ache-cmpbitstr.ache
+
 echo "ALL TESTS PASS"
