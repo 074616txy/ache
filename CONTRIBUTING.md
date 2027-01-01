@@ -11,8 +11,9 @@ From the repository root:
 cc -O2 -Wall -Wextra -Werror -o seed/ache seed/ache.c
 ```
 
-That is the exact command the test suite uses. You rarely need to
-run it by hand: `tests/run.sh` rebuilds `seed/ache` itself.
+That is the exact command the test suite uses, except the suite
+builds into its own per-run scratch directory so parallel runs
+never collide. You rarely need to run it by hand.
 
 ## Running the tests
 

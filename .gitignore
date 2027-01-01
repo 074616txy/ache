@@ -1,7 +1,13 @@
-# Seed binary: tests/run.sh compiles it in place
-# (cc -o seed/ache seed/ache.c). The rest of that suite
-# writes to /tmp, so nothing else from it lands in-tree.
+# Seed binary built by hand (cc -o seed/ache seed/ache.c).
+# tests/run.sh builds its own copy in a per-run scratch
+# directory and writes nothing in-tree.
 seed/ache
+
+# Scratch the io example and the native demo create in the
+# working directory when run by hand; the suites run both
+# inside their scratch directories.
+ache-io-test.txt
+ache-native-demo-*
 
 # C toolchain output. *.c itself is deliberately not
 # ignored: seed/ache.c is tracked source.
@@ -41,7 +47,7 @@ seed/ache
 /native.ache
 
 # Captured test output (the suites use *.out / *.err names
-# under /tmp) and coverage leftovers.
+# in their scratch directories) and coverage leftovers.
 *.out
 *.err
 *.gcda
