@@ -1752,14 +1752,16 @@ fn native_arity(name: string) -> int {
        name == "parse_float" || name == "str_float" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
        name == "floor" || name == "ceil" || name == "sqrt" ||
-       name == "abs" || name == "copy" ||
+       name == "abs" || name == "copy" || name == "pop" ||
+       name == "clear" || name == "reverse" ||
        name == "map_len" || name == "map_keys" { return 1 }
     if name == "push" || name == "byte_at" || name == "contains" ||
        name == "index_of" || name == "write_bytes" || name == "split" ||
        name == "join" || name == "map_get" || name == "min" ||
-       name == "max" ||
+       name == "max" || name == "remove_at" || name == "truncate" ||
        name == "map_has" { return 2 }
-    if name == "slice" || name == "replace" ||
+    if name == "slice" || name == "replace" || name == "insert" ||
+       name == "swap" ||
        name == "map_set" { return 3 }
     return -1
 }
@@ -1783,6 +1785,176 @@ fn check_target(name: string, f: int) {
     let a = nnext[f]
     if nkind[a] != "ident" { fail_native(name + " target") }
     check_mutable(ntext[a], name + " on")
+}
+
+// Array mutation family, mirroring the C backend's ache_arr_*
+// helpers: pop and remove_at return the element and trap on an
+// empty array / out-of-bounds index, insert takes 0..len (len
+// appends), truncate takes 0..len, swap bounds-checks both
+// indices, reverse is in place, and clear/truncate keep the
+// capacity. Everything is inline over the [length, capacity,
+// elements] header, so no rt slot is spent; the header is
+// stable, so a mutation is visible through every alias.
+// Arguments have already run left to right into their slots
+// (first..) and each bound is re-read from the header, so a
+// side effect in a later argument (insert(a, 0, pop(a))) is
+// seen exactly as the C backend's sequenced temporaries see
+// it. Unsigned bound compares trap negative indices with the
+// rest, like rt[20]. sort/sort_strings are not here yet.
+fn array_mutate_native(name: string, f: int, first: int,
+                       k: int, k1: int, k2: int) -> int {
+    check_target(name, f)
+    if k != 3 && k != 4 { fail_native(name + " type") }
+    if (name == "remove_at" || name == "truncate" ||
+        name == "swap" || name == "insert") && k1 != 1 {
+        fail_native(name + " type")
+    }
+    if name == "swap" && k2 != 1 { fail_native(name + " type") }
+    if name == "insert" && k2 != k - 2 {
+        fail_native(name + " type")
+    }
+    let arr = slot_disp(first)
+    let idx = slot_disp(first + 1)
+    let val = slot_disp(first + 2)
+    if name == "pop" {
+        emit_mov_load_rbp(rdi, arr)
+        emit_mov_load_mem(rax, rdi, 0)
+        emit_test_rr(rax, rax)
+        emit_jcc(4, rt[1])
+        emit_dec_rr(rax)
+        emit_mov_store_mem(rdi, 0, rax)
+        emit_mov_load_mem(rcx, rdi, 16)
+        emit_mov_load_indexed(rax, rcx, rax, 3, 0)
+        return k - 2
+    }
+    if name == "clear" {
+        emit_mov_load_rbp(rdi, arr)
+        emit_xor_rr(rcx, rcx)
+        emit_mov_store_mem(rdi, 0, rcx)
+        return 7
+    }
+    if name == "truncate" {
+        emit_mov_load_rbp(rdi, arr)
+        emit_mov_load_mem(rcx, rdi, 0)
+        emit_mov_load_rbp(rsi, idx)
+        emit_cmp_rr(rsi, rcx)
+        emit_jcc(7, rt[1])
+        emit_mov_store_mem(rdi, 0, rsi)
+        return 7
+    }
+    if name == "swap" {
+        emit_mov_load_rbp(rdi, arr)
+        emit_mov_load_mem(rcx, rdi, 0)
+        emit_mov_load_rbp(rsi, idx)
+        emit_cmp_rr(rsi, rcx)
+        emit_jcc(3, rt[1])
+        emit_mov_load_rbp(rdx, val)
+        emit_cmp_rr(rdx, rcx)
+        emit_jcc(3, rt[1])
+        emit_elem_swap(arr, idx, val)
+        return 7
+    }
+    if name == "reverse" {
+        let lo = storage()
+        emit_mov_imm32(rax, 0)
+        emit_mov_store_rbp(lo, rax)
+        let hi = storage()
+        emit_mov_load_rbp(rdi, arr)
+        emit_mov_load_mem(rax, rdi, 0)
+        emit_dec_rr(rax)
+        emit_mov_store_rbp(hi, rax)
+        let top = label_new()
+        let done = label_new()
+        label_define(top)
+        emit_mov_load_rbp(rax, lo)
+        emit_mov_load_rbp(rcx, hi)
+        emit_cmp_rr(rax, rcx)
+        emit_jcc(13, done)
+        emit_elem_swap(arr, lo, hi)
+        emit_mov_load_rbp(rax, lo)
+        emit_inc_rr(rax)
+        emit_mov_store_rbp(lo, rax)
+        emit_mov_load_rbp(rax, hi)
+        emit_dec_rr(rax)
+        emit_mov_store_rbp(hi, rax)
+        emit_jmp(top)
+        label_define(done)
+        return 7
+    }
+    if name == "remove_at" {
+        emit_mov_load_rbp(rdi, arr)
+        emit_mov_load_mem(rcx, rdi, 0)
+        emit_mov_load_rbp(rsi, idx)
+        emit_cmp_rr(rsi, rcx)
+        emit_jcc(3, rt[1])
+        let out = storage()
+        emit_mov_load_mem(rcx, rdi, 16)
+        emit_mov_load_indexed(rax, rcx, rsi, 3, 0)
+        emit_mov_store_rbp(out, rax)
+        let cur = storage()
+        emit_mov_store_rbp(cur, rsi)
+        let top = label_new()
+        let done = label_new()
+        label_define(top)
+        emit_mov_load_rbp(rax, cur)
+        emit_inc_rr(rax)
+        emit_mov_load_rbp(rdi, arr)
+        emit_mov_load_mem(rcx, rdi, 0)
+        emit_cmp_rr(rax, rcx)
+        emit_jcc(3, done)
+        emit_mov_load_mem(rcx, rdi, 16)
+        emit_mov_load_indexed(rax, rcx, rax, 3, 0)
+        emit_mov_load_rbp(rsi, cur)
+        emit_mov_store_indexed(rcx, rsi, 3, 0, rax)
+        emit_inc_rr(rsi)
+        emit_mov_store_rbp(cur, rsi)
+        emit_jmp(top)
+        label_define(done)
+        emit_mov_load_rbp(rdi, arr)
+        emit_mov_load_mem(rax, rdi, 0)
+        emit_dec_rr(rax)
+        emit_mov_store_mem(rdi, 0, rax)
+        emit_mov_load_rbp(rax, out)
+        return k - 2
+    }
+    // insert: bound first, then push a dummy through rt[19] so
+    // growth and the length bump are push's own, shift the tail
+    // right over the dummy, and store the value at the index.
+    emit_mov_load_rbp(rdi, arr)
+    emit_mov_load_mem(rcx, rdi, 0)
+    emit_mov_load_rbp(rsi, idx)
+    emit_cmp_rr(rsi, rcx)
+    emit_jcc(7, rt[1])
+    emit_mov_imm32(rsi, 0)
+    emit_call(rt[19])
+    let cur = storage()
+    emit_mov_load_rbp(rdi, arr)
+    emit_mov_load_mem(rax, rdi, 0)
+    emit_dec_rr(rax)
+    emit_mov_store_rbp(cur, rax)
+    let top = label_new()
+    let done = label_new()
+    label_define(top)
+    emit_mov_load_rbp(rax, cur)
+    emit_mov_load_rbp(rcx, idx)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(6, done)
+    emit_mov_load_rbp(rdi, arr)
+    emit_mov_load_mem(rcx, rdi, 16)
+    emit_dec_rr(rax)
+    emit_mov_load_indexed(rax, rcx, rax, 3, 0)
+    emit_mov_load_rbp(rsi, cur)
+    emit_mov_store_indexed(rcx, rsi, 3, 0, rax)
+    emit_dec_rr(rsi)
+    emit_mov_store_rbp(cur, rsi)
+    emit_jmp(top)
+    label_define(done)
+    emit_mov_load_rbp(rdi, arr)
+    emit_mov_load_mem(rcx, rdi, 16)
+    emit_mov_load_rbp(rsi, idx)
+    emit_mov_load_rbp(rax, val)
+    emit_mov_store_indexed(rcx, rsi, 3, 0, rax)
+    return 7
 }
 
 fn name_is_var(name: string) -> bool {
@@ -1990,6 +2162,15 @@ fn call_native(i: int, stmt_pos: int) -> int {
         }
         emit_call(rt[19])
         return 7
+    } else if name == "pop" || name == "remove_at" ||
+              name == "insert" || name == "clear" ||
+              name == "truncate" || name == "swap" ||
+              name == "reverse" {
+        if name != "pop" && name != "remove_at" {
+            check_stmt_call(name, stmt_pos)
+        }
+        return array_mutate_native(name, f, first, k,
+                                   kinds[1], kinds[2])
     } else if name == "parse_float" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("parse_float type") }
