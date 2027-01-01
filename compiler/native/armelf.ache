@@ -39,6 +39,7 @@
 
 // ---- ELF writer ----
 
+let mut arena_bytes = 0
 let elf_base = 0x400000
 let elf_align = 0x10000
 
@@ -86,7 +87,7 @@ fn build() -> bool {
         elf_align)
     // PT_LOAD RW: data segment
     push_phdr(1, 6, data_off, elf_base + data_off,
-        len(data), len(data), elf_align)
+        len(data), len(data) + arena_bytes, elf_align)
     // PT_GNU_STACK: stack readable/writable, never exec
     push_phdr(0x6474E551, 6, 0, 0, 0, 0, 0x10)
     // Code, zero-pad to the data page, data. The file

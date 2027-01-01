@@ -10,16 +10,27 @@
 // AArch64 encoder (which lives with the Mach-O writer),
 // the ELF writer, and this lowering. Seed-compiled today.
 //
-// Subset: int, bool and string values; functions with up
+// Subset: int, bool and string values, int/string
+// arrays and map[string]int; functions with up
 // to six parameters (x0-x5); recursion; let/let mut
-// locals; constant-initialized globals in the RW segment;
-// if/else, while, break, continue, return; integer
+// locals; constant-initialized globals in the RW segment
+// plus map_new-initialized map globals;
+// if/else, while, for-in over arrays (entry snapshot),
+// break, continue, return; integer
 // arithmetic with the language's trap semantics (division
 // by zero, division overflow and out-of-range shifts
-// print a message to stderr and exit 1); string equality;
-// print/eprint of int, bool and string; len of a string;
-// exit. Everything else -- float, arrays, maps, structs,
-// enums, match, for, string concatenation, other
+// print a message to stderr and exit 1); string equality
+// and concatenation; the string builtins slice, byte_at,
+// chr, str, upper, lower, trim, contains, starts_with,
+// ends_with, index_of, repeat, split and join; array
+// push/len/index and map_new/map_set/map_get/map_has/
+// map_len/map_keys/copy, all over a 16 MiB zero-fill
+// bump arena in the RW segment memsz tail (never freed;
+// exhaustion traps "out of memory", so allocation loops
+// exhaust sooner than the seed's malloc);
+// print/eprint of int, bool and string; len;
+// exit. Everything else -- float, structs,
+// enums, match, other
 // builtins -- is rejected at compile time with a
 // "linux subset:" diagnostic and no output file. There is
 // no checker on this path, so this file re-checks kinds,
@@ -46,7 +57,8 @@ fn fail_linux(msg: string) {
     exit(1)
 }
 
-// Kinds: 1 int, 2 string, 6 bool, 7 void.
+// Kinds: 1 int, 2 string, 3 int array, 4 string
+// array, 5 map, 6 bool, 7 void.
 let mut fn_names = [""]
 let mut fn_labels = [0]
 let mut fn_ret = [0]
@@ -79,11 +91,55 @@ let mut trap_div0 = -1
 let mut trap_divovf = -1
 let mut trap_shift = -1
 let mut trap_write = -1
+let mut trap_oom = -1
+let mut trap_index_pre = -1
+let mut trap_index_mid = -1
+let mut trap_index_end = -1
+let mut trap_index_plain = -1
+let mut trap_slice = -1
+let mut trap_byte = -1
+let mut trap_chr = -1
+let mut trap_repeat = -1
+let mut trap_key_pre = -1
+let mut rt_alloc_label = -1
+let mut rt_memcpy_label = -1
+let mut rt_arr_new_label = -1
+let mut rt_arr_push_label = -1
+let mut rt_arr_elem_label = -1
+let mut rt_write_int_label = -1
+let mut rt_strcat_label = -1
+let mut rt_slice_label = -1
+let mut rt_byte_at_label = -1
+let mut rt_chr_label = -1
+let mut rt_str_int_label = -1
+let mut rt_case_label = -1
+let mut rt_trim_label = -1
+let mut rt_find_label = -1
+let mut rt_starts_label = -1
+let mut rt_ends_label = -1
+let mut rt_repeat_label = -1
+let mut rt_split_label = -1
+let mut rt_join_label = -1
+let mut rt_map_hash_label = -1
+let mut rt_map_slot_label = -1
+let mut rt_map_new_label = -1
+let mut rt_map_grow_label = -1
+let mut rt_map_set_label = -1
+let mut rt_map_get_label = -1
+let mut rt_map_has_label = -1
+let mut rt_map_keys_label = -1
+let mut rt_map_copy_label = -1
+let mut arena_base_label = -1
+let mut arena_off_label = -1
+let mut alias_shadow = [""]
 let mut glob_val = [0]
 
 fn kind_name(k: int) -> string {
     if k == 1 { return "int" }
     if k == 2 { return "string" }
+    if k == 3 { return "int array" }
+    if k == 4 { return "string array" }
+    if k == 5 { return "map" }
     if k == 6 { return "bool" }
     return "void"
 }
@@ -446,6 +502,1428 @@ fn emit_rt_trap() {
     emit_brk()
 }
 
+fn emit_rt_alloc() {
+    // in: x0 = size; out: x0 = ptr. Bump allocation in
+    // the 16 MiB zero-fill arena; never freed, memory is
+    // zero-initialized, exhaustion traps. Sizes round up
+    // to 16 and zero still takes a slot, so no allocation
+    // returns null or one-past-the-end.
+    label_define(rt_alloc_label)
+    let oom = label_new()
+    let nonzero = label_new()
+    emit_mov_imm64(1, 16777216)
+    emit_cmp_rr(0, 1)
+    emit_bcond(8, oom)
+    emit_add_imm(1, 0, 15)
+    emit_mov_imm64(2, -16)
+    emit_and_rr(1, 1, 2)
+    emit_cbnz(1, nonzero)
+    emit_mov_imm(1, 16)
+    label_define(nonzero)
+    emit_load_data(2, arena_off_label)
+    emit_add_rr(3, 2, 1)
+    emit_mov_imm64(4, 16777216)
+    emit_cmp_rr(3, 4)
+    emit_bcond(8, oom)
+    emit_store_data(arena_off_label, 3)
+    emit_adrp_data(0, arena_base_label)
+    emit_add_rr(0, 0, 2)
+    emit_ret()
+    label_define(oom)
+    emit_adrp_data(0, trap_oom)
+    emit_mov_imm(1, 14)
+    emit_b(rt_trap_label)
+}
+
+fn emit_rt_memcpy() {
+    // in: x0 = dst, x1 = src, x2 = bytes. Word loop with
+    // a byte tail; clobbers x0-x4.
+    label_define(rt_memcpy_label)
+    let words = label_new()
+    let bytes_top = label_new()
+    let done = label_new()
+    label_define(words)
+    emit_cmp_imm(2, 8)
+    emit_bcond(3, bytes_top)
+    emit_ldr_imm(3, 1, 0)
+    emit_str_imm(3, 0, 0)
+    emit_add_imm(0, 0, 8)
+    emit_add_imm(1, 1, 8)
+    emit_sub_imm(2, 2, 8)
+    emit_b(words)
+    label_define(bytes_top)
+    emit_cbz(2, done)
+    emit_mov_imm(4, 0)
+    emit_ldrb_reg(3, 1, 4)
+    emit_strb_reg(3, 0, 4)
+    emit_add_imm(0, 0, 1)
+    emit_add_imm(1, 1, 1)
+    emit_sub_imm(2, 2, 1)
+    emit_b(bytes_top)
+    label_define(done)
+    emit_ret()
+}
+
+fn emit_rt_arr_new() {
+    // out: x0 = header [len, cap, elems], all zero. The
+    // header never moves; growth replaces only elems, so
+    // aliases stay valid across push.
+    label_define(rt_arr_new_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_mov_imm(0, 24)
+    emit_bl(rt_alloc_label)
+    emit_str_imm(31, 0, 0)
+    emit_str_imm(31, 0, 8)
+    emit_str_imm(31, 0, 16)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_arr_push() {
+    // in: x0 = header, x1 = value. Growth doubles the
+    // capacity (2*cap + 8, the native backend's formula)
+    // and leaks the old buffer into the arena. The new
+    // buffer is allocated and copied before cap/elems are
+    // published, so a failed growth changes nothing.
+    label_define(rt_arr_push_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(32)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_store_sp(22, 24)
+    emit_mov_rr(19, 0)
+    emit_mov_rr(20, 1)
+    let store = label_new()
+    emit_ldr_imm(0, 19, 0)
+    emit_ldr_imm(1, 19, 8)
+    emit_cmp_rr(0, 1)
+    emit_bcond(3, store)
+    emit_mov_imm64(2, 16777216)
+    emit_cmp_rr(1, 2)
+    let grow = label_new()
+    emit_bcond(3, grow)
+    emit_adrp_data(0, trap_oom)
+    emit_mov_imm(1, 14)
+    emit_bl(rt_trap_label)
+    label_define(grow)
+    emit_add_rr(21, 1, 1)
+    emit_add_imm(21, 21, 8)
+    emit_add_rr(0, 21, 21)
+    emit_add_rr(0, 0, 0)
+    emit_add_rr(0, 0, 0)
+    emit_bl(rt_alloc_label)
+    emit_mov_rr(22, 0)
+    emit_ldr_imm(1, 19, 16)
+    emit_ldr_imm(2, 19, 0)
+    emit_add_rr(2, 2, 2)
+    emit_add_rr(2, 2, 2)
+    emit_add_rr(2, 2, 2)
+    emit_bl(rt_memcpy_label)
+    emit_str_imm(21, 19, 8)
+    emit_str_imm(22, 19, 16)
+    label_define(store)
+    emit_ldr_imm(0, 19, 0)
+    emit_ldr_imm(1, 19, 16)
+    emit_str_indexed(20, 1, 0)
+    emit_add_imm(0, 0, 1)
+    emit_str_imm(0, 19, 0)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_load_sp(22, 24)
+    emit_add_sp(32)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_write_int() {
+    // in: x0 = value. Write the decimal spelling to
+    // stderr with no LF, for composing trap messages.
+    label_define(rt_write_int_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(64)
+    emit_store_sp(20, 0)
+    emit_store_sp(21, 8)
+    emit_mov_imm(20, 0)
+    let positive = label_new()
+    emit_cmp_imm(0, 0)
+    emit_bcond(10, positive)
+    emit_mov_imm(20, 1)
+    emit_neg(0, 0)
+    label_define(positive)
+    emit_add_imm(21, 31, 64)
+    let digits = label_new()
+    label_define(digits)
+    emit_mov_imm(2, 10)
+    emit_udiv_rr(3, 0, 2)
+    emit_msub(4, 3, 2, 0)
+    emit_add_imm(4, 4, 48)
+    emit_sub_imm(21, 21, 1)
+    emit_strb_reg(4, 21, 31)
+    emit_mov_rr(0, 3)
+    emit_cbnz(0, digits)
+    let no_sign = label_new()
+    emit_cbz(20, no_sign)
+    emit_sub_imm(21, 21, 1)
+    emit_mov_imm(2, 45)
+    emit_strb_reg(2, 21, 31)
+    label_define(no_sign)
+    emit_add_imm(1, 31, 64)
+    emit_sub_rr(1, 1, 21)
+    emit_mov_rr(0, 21)
+    emit_mov_imm(2, 1)
+    emit_bl(rt_write_label)
+    emit_load_sp(20, 0)
+    emit_load_sp(21, 8)
+    emit_add_sp(64)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_arr_elem() {
+    // in: x0 = header, x1 = index, x2 = detailed (1 for
+    // the read spelling with index and length, 0 for the
+    // plain write spelling, matching the seed backend).
+    // out: x0 = element address. One unsigned compare
+    // covers negative and past-the-end indices.
+    label_define(rt_arr_elem_label)
+    emit_ldr_imm(3, 0, 0)
+    emit_cmp_rr(1, 3)
+    let bad = label_new()
+    emit_bcond(2, bad)
+    emit_ldr_imm(0, 0, 16)
+    emit_add_indexed(0, 0, 1)
+    emit_ret()
+    label_define(bad)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(32)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_mov_rr(19, 1)
+    emit_mov_rr(20, 3)
+    emit_mov_rr(21, 2)
+    let detailed = label_new()
+    emit_cbnz(21, detailed)
+    emit_adrp_data(0, trap_index_plain)
+    emit_mov_imm(1, 20)
+    emit_bl(rt_trap_label)
+    label_define(detailed)
+    emit_adrp_data(0, trap_index_pre)
+    emit_mov_imm(1, 21)
+    emit_mov_imm(2, 1)
+    emit_bl(rt_write_label)
+    emit_mov_rr(0, 19)
+    emit_bl(rt_write_int_label)
+    emit_adrp_data(0, trap_index_mid)
+    emit_mov_imm(1, 6)
+    emit_mov_imm(2, 1)
+    emit_bl(rt_write_label)
+    emit_mov_rr(0, 20)
+    emit_bl(rt_write_int_label)
+    emit_adrp_data(0, trap_index_end)
+    emit_mov_imm(1, 2)
+    emit_bl(rt_trap_label)
+}
+
+fn emit_rt_strcat() {
+    // in: x0 = left, x1 = right; out: x0 = fresh arena
+    // string. Inputs are never modified, so s = s + s
+    // and pooled literals are safe.
+    label_define(rt_strcat_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(48)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_store_sp(22, 24)
+    emit_store_sp(23, 32)
+    emit_mov_rr(19, 0)
+    emit_mov_rr(20, 1)
+    emit_bl(rt_strlen_label)
+    emit_mov_rr(21, 0)
+    emit_mov_rr(0, 20)
+    emit_bl(rt_strlen_label)
+    emit_mov_rr(22, 0)
+    emit_add_rr(0, 21, 22)
+    emit_add_imm(0, 0, 1)
+    emit_bl(rt_alloc_label)
+    emit_mov_rr(23, 0)
+    emit_mov_rr(1, 19)
+    emit_mov_rr(2, 21)
+    emit_bl(rt_memcpy_label)
+    emit_add_rr(0, 23, 21)
+    emit_mov_rr(1, 20)
+    emit_mov_rr(2, 22)
+    emit_bl(rt_memcpy_label)
+    emit_add_rr(1, 21, 22)
+    emit_mov_imm(2, 0)
+    emit_strb_reg(2, 23, 1)
+    emit_mov_rr(0, 23)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_load_sp(22, 24)
+    emit_load_sp(23, 32)
+    emit_add_sp(48)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+
+fn emit_rt_join() {
+    // in: x0 = string array header, x1 = separator;
+    // out: x0 = fresh arena string.
+    label_define(rt_join_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(48)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_store_sp(22, 24)
+    emit_mov_rr(19, 0)
+    emit_mov_rr(20, 1)
+    emit_mov_imm(0, 1)
+    emit_bl(rt_alloc_label)
+    emit_mov_rr(22, 0)
+    emit_mov_imm(1, 0)
+    emit_strb_reg(1, 22, 1)
+    emit_mov_imm(21, 0)
+    let top = label_new()
+    let no_sep = label_new()
+    let done = label_new()
+    label_define(top)
+    emit_ldr_imm(0, 19, 0)
+    emit_cmp_rr(21, 0)
+    emit_bcond(10, done)
+    emit_cbz(21, no_sep)
+    emit_mov_rr(0, 22)
+    emit_mov_rr(1, 20)
+    emit_bl(rt_strcat_label)
+    emit_mov_rr(22, 0)
+    label_define(no_sep)
+    emit_ldr_imm(0, 19, 16)
+    emit_ldr_indexed(1, 0, 21)
+    emit_mov_rr(0, 22)
+    emit_bl(rt_strcat_label)
+    emit_mov_rr(22, 0)
+    emit_add_imm(21, 21, 1)
+    emit_b(top)
+    label_define(done)
+    emit_mov_rr(0, 22)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_load_sp(22, 24)
+    emit_add_sp(48)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_split() {
+    // in: x0 = s, x1 = separator; out: x0 = string
+    // array header. Empty s: empty array. Empty
+    // separator: [s]. Else pieces include empties.
+    label_define(rt_split_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(64)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_store_sp(22, 24)
+    emit_store_sp(23, 32)
+    emit_mov_rr(19, 0)
+    emit_mov_rr(20, 1)
+    emit_bl(rt_arr_new_label)
+    emit_mov_rr(21, 0)
+    emit_mov_rr(0, 19)
+    emit_bl(rt_strlen_label)
+    emit_mov_rr(22, 0)
+    let done = label_new()
+    emit_cbz(0, done)
+    emit_mov_rr(0, 20)
+    emit_bl(rt_strlen_label)
+    emit_mov_rr(23, 0)
+    let loop_top = label_new()
+    let whole = label_new()
+    let last = label_new()
+    emit_cbz(0, whole)
+    label_define(loop_top)
+    emit_mov_rr(0, 19)
+    emit_mov_rr(1, 20)
+    emit_bl(rt_find_label)
+    emit_cmp_imm(0, 0)
+    emit_bcond(11, last)
+    emit_store_sp(0, 40)
+    emit_mov_rr(2, 0)
+    emit_mov_imm(1, 0)
+    emit_mov_rr(0, 19)
+    emit_bl(rt_slice_label)
+    emit_mov_rr(1, 0)
+    emit_mov_rr(0, 21)
+    emit_bl(rt_arr_push_label)
+    emit_load_sp(0, 40)
+    emit_add_rr(0, 0, 23)
+    emit_add_rr(19, 19, 0)
+    emit_sub_rr(22, 22, 0)
+    emit_b(loop_top)
+    label_define(last)
+    emit_mov_rr(0, 21)
+    emit_mov_rr(1, 19)
+    emit_bl(rt_arr_push_label)
+    emit_b(done)
+    label_define(whole)
+    emit_mov_rr(0, 21)
+    emit_mov_rr(1, 19)
+    emit_bl(rt_arr_push_label)
+    label_define(done)
+    emit_mov_rr(0, 21)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_load_sp(22, 24)
+    emit_load_sp(23, 32)
+    emit_add_sp(64)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_slice() {
+    // in: x0 = s, x1 = a, x2 = b; out: x0 = s[a..b] as
+    // a fresh string. Bounds are the seed's: trap unless
+    // 0 <= a <= b <= len(s), no clamping.
+    label_define(rt_slice_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(32)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_store_sp(22, 24)
+    emit_mov_rr(19, 0)
+    emit_mov_rr(20, 1)
+    emit_mov_rr(21, 2)
+    emit_bl(rt_strlen_label)
+    emit_mov_rr(22, 0)
+    let bad = label_new()
+    emit_cmp_rr(20, 22)
+    emit_bcond(8, bad)
+    emit_cmp_rr(21, 20)
+    emit_bcond(11, bad)
+    emit_cmp_rr(21, 22)
+    emit_bcond(12, bad)
+    emit_sub_rr(0, 21, 20)
+    emit_add_imm(0, 0, 1)
+    emit_bl(rt_alloc_label)
+    emit_mov_rr(22, 0)
+    emit_add_rr(1, 19, 20)
+    emit_sub_rr(2, 21, 20)
+    emit_bl(rt_memcpy_label)
+    emit_sub_rr(1, 21, 20)
+    emit_mov_imm(2, 0)
+    emit_strb_reg(2, 22, 1)
+    emit_mov_rr(0, 22)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_load_sp(22, 24)
+    emit_add_sp(32)
+    emit_ldp_fp_lr()
+    emit_ret()
+    label_define(bad)
+    emit_adrp_data(0, trap_slice)
+    emit_mov_imm(1, 21)
+    emit_bl(rt_trap_label)
+}
+
+fn emit_rt_byte_at() {
+    // in: x0 = s, x1 = index; out: x0 = unsigned byte
+    label_define(rt_byte_at_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(32)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_mov_rr(19, 0)
+    emit_mov_rr(20, 1)
+    emit_bl(rt_strlen_label)
+    emit_cmp_rr(20, 0)
+    let ok = label_new()
+    emit_bcond(3, ok)
+    emit_adrp_data(0, trap_byte)
+    emit_mov_imm(1, 25)
+    emit_bl(rt_trap_label)
+    label_define(ok)
+    emit_ldrb_reg(0, 19, 20)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_add_sp(32)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_chr() {
+    // in: x0 = code 1..255; out: x0 = one-byte string
+    label_define(rt_chr_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(32)
+    emit_store_sp(19, 0)
+    emit_mov_rr(19, 0)
+    emit_sub_imm(0, 0, 1)
+    emit_cmp_imm(0, 254)
+    let ok = label_new()
+    emit_bcond(9, ok)
+    emit_adrp_data(0, trap_chr)
+    emit_mov_imm(1, 17)
+    emit_bl(rt_trap_label)
+    label_define(ok)
+    emit_mov_imm(0, 2)
+    emit_bl(rt_alloc_label)
+    emit_strb_reg(19, 0, 31)
+    emit_mov_imm(1, 0)
+    emit_add_imm(2, 0, 1)
+    emit_strb_reg(1, 2, 31)
+    emit_load_sp(19, 0)
+    emit_add_sp(32)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_str_int() {
+    // in: x0 = value; out: x0 = decimal spelling as a
+    // fresh string, INT64_MIN included. Digits are built
+    // backwards in a stack buffer, then copied out.
+    label_define(rt_str_int_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(64)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_mov_imm(20, 0)
+    let positive = label_new()
+    emit_cmp_imm(0, 0)
+    emit_bcond(10, positive)
+    emit_mov_imm(20, 1)
+    emit_neg(0, 0)
+    label_define(positive)
+    emit_add_imm(21, 31, 64)
+    let digits = label_new()
+    label_define(digits)
+    emit_mov_imm(2, 10)
+    emit_udiv_rr(3, 0, 2)
+    emit_msub(4, 3, 2, 0)
+    emit_add_imm(4, 4, 48)
+    emit_sub_imm(21, 21, 1)
+    emit_strb_reg(4, 21, 31)
+    emit_mov_rr(0, 3)
+    emit_cbnz(0, digits)
+    let no_sign = label_new()
+    emit_cbz(20, no_sign)
+    emit_sub_imm(21, 21, 1)
+    emit_mov_imm(2, 45)
+    emit_strb_reg(2, 21, 31)
+    label_define(no_sign)
+    emit_add_imm(19, 31, 64)
+    emit_sub_rr(19, 19, 21)
+    emit_add_imm(0, 19, 1)
+    emit_bl(rt_alloc_label)
+    emit_mov_rr(20, 0)
+    emit_mov_rr(1, 21)
+    emit_mov_rr(2, 19)
+    emit_bl(rt_memcpy_label)
+    emit_mov_imm(1, 0)
+    emit_strb_reg(1, 20, 19)
+    emit_mov_rr(0, 20)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_add_sp(64)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_case() {
+    // in: x0 = s, x1 = 1 upper / 0 lower; out: x0 =
+    // fresh string, ASCII letters only, other bytes
+    // (including UTF-8) unchanged.
+    label_define(rt_case_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(32)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_store_sp(22, 24)
+    emit_mov_rr(19, 0)
+    emit_mov_rr(20, 1)
+    emit_bl(rt_strlen_label)
+    emit_mov_rr(21, 0)
+    emit_add_imm(0, 0, 1)
+    emit_bl(rt_alloc_label)
+    emit_mov_rr(22, 0)
+    emit_mov_rr(1, 19)
+    emit_mov_rr(2, 21)
+    emit_bl(rt_memcpy_label)
+    emit_mov_imm(3, 0)
+    let top = label_new()
+    let done = label_new()
+    let upper_path = label_new()
+    let store = label_new()
+    let next = label_new()
+    label_define(top)
+    emit_cmp_rr(3, 21)
+    emit_bcond(2, done)
+    emit_ldrb_reg(4, 22, 3)
+    emit_cbnz(20, upper_path)
+    emit_cmp_imm(4, 65)
+    emit_bcond(3, next)
+    emit_cmp_imm(4, 90)
+    emit_bcond(8, next)
+    emit_add_imm(4, 4, 32)
+    emit_b(store)
+    label_define(upper_path)
+    emit_cmp_imm(4, 97)
+    emit_bcond(3, next)
+    emit_cmp_imm(4, 122)
+    emit_bcond(8, next)
+    emit_sub_imm(4, 4, 32)
+    label_define(store)
+    emit_strb_reg(4, 22, 3)
+    label_define(next)
+    emit_add_imm(3, 3, 1)
+    emit_b(top)
+    label_define(done)
+    emit_mov_imm(1, 0)
+    emit_strb_reg(1, 22, 21)
+    emit_mov_rr(0, 22)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_load_sp(22, 24)
+    emit_add_sp(32)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_trim() {
+    // in: x0 = s; out: x0 = fresh string with space,
+    // tab, LF and CR stripped from both ends.
+    label_define(rt_trim_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(48)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_store_sp(22, 24)
+    emit_store_sp(23, 32)
+    emit_mov_rr(19, 0)
+    emit_bl(rt_strlen_label)
+    emit_mov_rr(21, 0)
+    emit_mov_imm(20, 0)
+    let lead = label_new()
+    let lead_done = label_new()
+    let lead_adv = label_new()
+    label_define(lead)
+    emit_cmp_rr(20, 21)
+    emit_bcond(2, lead_done)
+    emit_ldrb_reg(3, 19, 20)
+    emit_cmp_imm(3, 32)
+    emit_bcond(0, lead_adv)
+    emit_cmp_imm(3, 9)
+    emit_bcond(0, lead_adv)
+    emit_cmp_imm(3, 10)
+    emit_bcond(0, lead_adv)
+    emit_cmp_imm(3, 13)
+    emit_bcond(1, lead_done)
+    label_define(lead_adv)
+    emit_add_imm(20, 20, 1)
+    emit_b(lead)
+    label_define(lead_done)
+    emit_mov_rr(22, 21)
+    let trail = label_new()
+    let trail_done = label_new()
+    let trail_adv = label_new()
+    label_define(trail)
+    emit_cmp_rr(22, 20)
+    emit_bcond(9, trail_done)
+    emit_sub_imm(3, 22, 1)
+    emit_ldrb_reg(3, 19, 3)
+    emit_cmp_imm(3, 32)
+    emit_bcond(0, trail_adv)
+    emit_cmp_imm(3, 9)
+    emit_bcond(0, trail_adv)
+    emit_cmp_imm(3, 10)
+    emit_bcond(0, trail_adv)
+    emit_cmp_imm(3, 13)
+    emit_bcond(1, trail_done)
+    label_define(trail_adv)
+    emit_sub_imm(22, 22, 1)
+    emit_b(trail)
+    label_define(trail_done)
+    emit_sub_rr(0, 22, 20)
+    emit_add_imm(0, 0, 1)
+    emit_bl(rt_alloc_label)
+    emit_mov_rr(23, 0)
+    emit_add_rr(1, 19, 20)
+    emit_sub_rr(2, 22, 20)
+    emit_bl(rt_memcpy_label)
+    emit_sub_rr(1, 22, 20)
+    emit_mov_imm(2, 0)
+    emit_strb_reg(2, 23, 1)
+    emit_mov_rr(0, 23)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_load_sp(22, 24)
+    emit_load_sp(23, 32)
+    emit_add_sp(48)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_find() {
+    // in: x0 = s, x1 = needle; out: x0 = first byte
+    // offset or -1. Empty needle matches at 0. Naive
+    // scan: subset strings are arena-bounded.
+    label_define(rt_find_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(48)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_store_sp(22, 24)
+    emit_store_sp(23, 32)
+    emit_mov_rr(19, 0)
+    emit_mov_rr(20, 1)
+    emit_bl(rt_strlen_label)
+    emit_mov_rr(21, 0)
+    emit_mov_rr(0, 20)
+    emit_bl(rt_strlen_label)
+    emit_mov_rr(22, 0)
+    emit_mov_imm(23, 0)
+    let outer = label_new()
+    let inner = label_new()
+    let found = label_new()
+    let next_i = label_new()
+    let missing = label_new()
+    let done = label_new()
+    label_define(outer)
+    emit_sub_rr(0, 21, 22)
+    emit_cmp_rr(23, 0)
+    emit_bcond(12, missing)
+    emit_mov_imm(3, 0)
+    label_define(inner)
+    emit_cmp_rr(3, 22)
+    emit_bcond(2, found)
+    emit_add_rr(0, 23, 3)
+    emit_ldrb_reg(4, 19, 0)
+    emit_ldrb_reg(5, 20, 3)
+    emit_cmp_rr(4, 5)
+    emit_bcond(1, next_i)
+    emit_add_imm(3, 3, 1)
+    emit_b(inner)
+    label_define(next_i)
+    emit_add_imm(23, 23, 1)
+    emit_b(outer)
+    label_define(found)
+    emit_mov_rr(0, 23)
+    emit_b(done)
+    label_define(missing)
+    emit_mov_imm64(0, -1)
+    label_define(done)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_load_sp(22, 24)
+    emit_load_sp(23, 32)
+    emit_add_sp(48)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_starts() {
+    // in: x0 = s, x1 = prefix; out: x0 = 1 or 0
+    label_define(rt_starts_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(32)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_mov_rr(19, 0)
+    emit_mov_rr(20, 1)
+    emit_mov_rr(0, 20)
+    emit_bl(rt_strlen_label)
+    emit_mov_rr(21, 0)
+    emit_mov_imm(0, 0)
+    let top = label_new()
+    let yes = label_new()
+    let no = label_new()
+    let done = label_new()
+    label_define(top)
+    emit_cmp_rr(0, 21)
+    emit_bcond(2, yes)
+    emit_ldrb_reg(3, 19, 0)
+    emit_ldrb_reg(4, 20, 0)
+    emit_cmp_rr(3, 4)
+    emit_bcond(1, no)
+    emit_add_imm(0, 0, 1)
+    emit_b(top)
+    label_define(yes)
+    emit_mov_imm(0, 1)
+    emit_b(done)
+    label_define(no)
+    emit_mov_imm(0, 0)
+    label_define(done)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_add_sp(32)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_ends() {
+    // in: x0 = s, x1 = suffix; out: x0 = 1 or 0
+    label_define(rt_ends_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(32)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_store_sp(22, 24)
+    emit_mov_rr(19, 0)
+    emit_mov_rr(20, 1)
+    emit_bl(rt_strlen_label)
+    emit_mov_rr(21, 0)
+    emit_mov_rr(0, 20)
+    emit_bl(rt_strlen_label)
+    emit_mov_rr(22, 0)
+    emit_cmp_rr(22, 21)
+    let no = label_new()
+    emit_bcond(8, no)
+    emit_sub_rr(21, 21, 22)
+    emit_mov_imm(0, 0)
+    let top = label_new()
+    let yes = label_new()
+    let done = label_new()
+    label_define(top)
+    emit_cmp_rr(0, 22)
+    emit_bcond(2, yes)
+    emit_add_rr(1, 21, 0)
+    emit_ldrb_reg(3, 19, 1)
+    emit_ldrb_reg(4, 20, 0)
+    emit_cmp_rr(3, 4)
+    emit_bcond(1, no)
+    emit_add_imm(0, 0, 1)
+    emit_b(top)
+    label_define(yes)
+    emit_mov_imm(0, 1)
+    emit_b(done)
+    label_define(no)
+    emit_mov_imm(0, 0)
+    label_define(done)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_load_sp(22, 24)
+    emit_add_sp(32)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_repeat() {
+    // in: x0 = s, x1 = n; out: x0 = s repeated n times.
+    // n <= 0 or empty s gives "". A result past the
+    // arena traps with the seed's message.
+    label_define(rt_repeat_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(48)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_store_sp(22, 24)
+    emit_store_sp(23, 32)
+    emit_mov_rr(19, 0)
+    emit_mov_rr(20, 1)
+    let empty = label_new()
+    emit_cmp_imm(20, 0)
+    emit_bcond(13, empty)
+    emit_mov_rr(0, 19)
+    emit_bl(rt_strlen_label)
+    emit_mov_rr(21, 0)
+    emit_cbz(21, empty)
+    emit_mov_imm64(0, 16777216)
+    emit_udiv_rr(0, 0, 21)
+    emit_cmp_rr(20, 0)
+    let fits = label_new()
+    emit_bcond(9, fits)
+    emit_adrp_data(0, trap_repeat)
+    emit_mov_imm(1, 25)
+    emit_bl(rt_trap_label)
+    label_define(fits)
+    emit_mul_rr(22, 21, 20)
+    emit_add_imm(0, 22, 1)
+    emit_bl(rt_alloc_label)
+    emit_mov_rr(23, 0)
+    emit_mov_imm(0, 0)
+    emit_store_sp(0, 40)
+    let top = label_new()
+    let done = label_new()
+    label_define(top)
+    emit_load_sp(0, 40)
+    emit_cmp_rr(0, 20)
+    emit_bcond(2, done)
+    emit_mul_rr(0, 0, 21)
+    emit_add_rr(0, 0, 23)
+    emit_mov_rr(1, 19)
+    emit_mov_rr(2, 21)
+    emit_bl(rt_memcpy_label)
+    emit_load_sp(0, 40)
+    emit_add_imm(0, 0, 1)
+    emit_store_sp(0, 40)
+    emit_b(top)
+    label_define(done)
+    emit_mov_imm(1, 0)
+    emit_strb_reg(1, 23, 22)
+    emit_mov_rr(0, 23)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_load_sp(22, 24)
+    emit_load_sp(23, 32)
+    emit_add_sp(48)
+    emit_ldp_fp_lr()
+    emit_ret()
+    label_define(empty)
+    emit_mov_imm(0, 1)
+    emit_bl(rt_alloc_label)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_load_sp(22, 24)
+    emit_load_sp(23, 32)
+    emit_add_sp(48)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+// Logical shifts by an immediate count (UBFM aliases);
+// the macho encoder only has the variable forms.
+fn emit_lsr_imm(rd: int, rn: int, imm: int) {
+    emit_word(0xD3400000 | (imm << 16) | (63 << 10) |
+        (rn << 5) | rd)
+}
+
+fn emit_lsl_imm(rd: int, rn: int, imm: int) {
+    emit_word(0xD3400000 | (((64 - imm) & 63) << 16) |
+        ((63 - imm) << 10) | (rn << 5) | rd)
+}
+
+// Maps are the language's map[string]int: header
+// [keys, vals, len, cap, seed], cap a power of two,
+// open addressing with linear probing, growth at 70%
+// load, the seed backend's FNV-1a plus murmur-style
+// finalizer. The per-map seed mixes the header address
+// (ASLR makes it differ per process) with a constant,
+// so precomputed colliding keys do not transfer; the
+// header never moves, so aliases stay valid across
+// growth, which replaces only keys/vals and leaks the
+// old tables into the arena. Keys are stored by
+// pointer: strings are immutable in the language, so
+// sharing the caller's string matches the seed.
+
+fn emit_rt_map_hash() {
+    // in: x0 = map, x1 = key; out: x0 = hash.
+    // Clobbers x1-x4.
+    label_define(rt_map_hash_label)
+    emit_ldr_imm(0, 0, 32)
+    emit_mov_imm64(2, -3750763034362895579)
+    emit_eor_rr(0, 0, 2)
+    emit_mov_imm(3, 0)
+    let top = label_new()
+    let done = label_new()
+    label_define(top)
+    emit_ldrb_reg(4, 1, 3)
+    emit_cbz(4, done)
+    emit_eor_rr(0, 0, 4)
+    emit_mov_imm64(4, 1099511628211)
+    emit_mul_rr(0, 0, 4)
+    emit_add_imm(3, 3, 1)
+    emit_b(top)
+    label_define(done)
+    emit_lsr_imm(2, 0, 33)
+    emit_eor_rr(0, 0, 2)
+    emit_mov_imm64(2, -49064778989728563)
+    emit_mul_rr(0, 0, 2)
+    emit_lsr_imm(2, 0, 33)
+    emit_eor_rr(0, 0, 2)
+    emit_mov_imm64(2, -4265267296055464877)
+    emit_mul_rr(0, 0, 2)
+    emit_lsr_imm(2, 0, 33)
+    emit_eor_rr(0, 0, 2)
+    emit_ret()
+}
+
+fn emit_rt_map_slot() {
+    // in: x0 = map, x1 = key; out: x0 = slot index,
+    // x1 = 1 when the key is present, 0 when x0 is the
+    // empty slot it would occupy. Preserves x19-x28.
+    label_define(rt_map_slot_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(32)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_store_sp(22, 24)
+    emit_mov_rr(19, 0)
+    emit_mov_rr(20, 1)
+    emit_bl(rt_map_hash_label)
+    emit_ldr_imm(21, 19, 24)
+    emit_sub_imm(21, 21, 1)
+    emit_and_rr(22, 0, 21)
+    let top = label_new()
+    let empty = label_new()
+    let found = label_new()
+    label_define(top)
+    emit_ldr_imm(0, 19, 0)
+    emit_ldr_indexed(0, 0, 22)
+    emit_cbz(0, empty)
+    emit_mov_rr(1, 20)
+    emit_bl(rt_strcmp_label)
+    emit_cbz(0, found)
+    emit_add_imm(22, 22, 1)
+    emit_and_rr(22, 22, 21)
+    emit_b(top)
+    label_define(empty)
+    emit_mov_rr(0, 22)
+    emit_mov_imm(1, 0)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_load_sp(22, 24)
+    emit_add_sp(32)
+    emit_ldp_fp_lr()
+    emit_ret()
+    label_define(found)
+    emit_mov_rr(0, 22)
+    emit_mov_imm(1, 1)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_load_sp(22, 24)
+    emit_add_sp(32)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_map_new() {
+    // out: x0 = map header, cap 16, len 0. The arena
+    // is zero-fill, so the key table starts empty.
+    label_define(rt_map_new_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(16)
+    emit_store_sp(19, 0)
+    emit_mov_imm(0, 40)
+    emit_bl(rt_alloc_label)
+    emit_mov_rr(19, 0)
+    emit_mov_imm(0, 128)
+    emit_bl(rt_alloc_label)
+    emit_str_imm(0, 19, 0)
+    emit_mov_imm(0, 128)
+    emit_bl(rt_alloc_label)
+    emit_str_imm(0, 19, 8)
+    emit_str_imm(31, 19, 16)
+    emit_mov_imm(0, 16)
+    emit_str_imm(0, 19, 24)
+    emit_mov_imm64(0, -7046029254386353131)
+    emit_eor_rr(0, 19, 0)
+    emit_str_imm(0, 19, 32)
+    emit_mov_rr(0, 19)
+    emit_load_sp(19, 0)
+    emit_add_sp(16)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_map_grow() {
+    // in: x0 = map. Double cap and reinsert every key;
+    // len is unchanged. The new tables are published
+    // only after the reinsert loop, so an out-of-memory
+    // trap mid-grow leaves the old table intact (the
+    // process exits either way, but nothing half-built
+    // is ever observable).
+    label_define(rt_map_grow_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(96)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_store_sp(22, 24)
+    emit_store_sp(23, 32)
+    // Slots: old keys 48, old vals 56, old cap 64,
+    // new keys 72, new vals 80, new cap 88.
+    emit_mov_rr(19, 0)
+    emit_ldr_imm(0, 19, 0)
+    emit_store_sp(0, 48)
+    emit_ldr_imm(0, 19, 8)
+    emit_store_sp(0, 56)
+    emit_ldr_imm(0, 19, 24)
+    emit_store_sp(0, 64)
+    emit_add_rr(0, 0, 0)
+    emit_store_sp(0, 88)
+    emit_lsl_imm(0, 0, 3)
+    emit_bl(rt_alloc_label)
+    emit_store_sp(0, 72)
+    emit_load_sp(0, 88)
+    emit_lsl_imm(0, 0, 3)
+    emit_bl(rt_alloc_label)
+    emit_store_sp(0, 80)
+    emit_mov_imm(20, 0)
+    let top = label_new()
+    let next = label_new()
+    let probe = label_new()
+    let place = label_new()
+    let done = label_new()
+    label_define(top)
+    emit_load_sp(0, 64)
+    emit_cmp_rr(20, 0)
+    emit_bcond(10, done)
+    emit_load_sp(0, 48)
+    emit_ldr_indexed(22, 0, 20)
+    emit_cbz(22, next)
+    emit_load_sp(0, 56)
+    emit_ldr_indexed(23, 0, 20)
+    emit_mov_rr(0, 19)
+    emit_mov_rr(1, 22)
+    emit_bl(rt_map_hash_label)
+    emit_load_sp(21, 88)
+    emit_sub_imm(21, 21, 1)
+    emit_and_rr(0, 0, 21)
+    label_define(probe)
+    emit_load_sp(1, 72)
+    emit_ldr_indexed(2, 1, 0)
+    emit_cbz(2, place)
+    emit_add_imm(0, 0, 1)
+    emit_and_rr(0, 0, 21)
+    emit_b(probe)
+    label_define(place)
+    emit_load_sp(1, 72)
+    emit_str_indexed(22, 1, 0)
+    emit_load_sp(1, 80)
+    emit_str_indexed(23, 1, 0)
+    label_define(next)
+    emit_add_imm(20, 20, 1)
+    emit_b(top)
+    label_define(done)
+    emit_load_sp(0, 72)
+    emit_str_imm(0, 19, 0)
+    emit_load_sp(0, 80)
+    emit_str_imm(0, 19, 8)
+    emit_load_sp(0, 88)
+    emit_str_imm(0, 19, 24)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_load_sp(22, 24)
+    emit_load_sp(23, 32)
+    emit_add_sp(96)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_map_set() {
+    // in: x0 = map, x1 = key, x2 = value. Update in
+    // place when present; grow before inserting a new
+    // key past 70% load, like the seed.
+    label_define(rt_map_set_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(32)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_store_sp(22, 24)
+    emit_mov_rr(19, 0)
+    emit_mov_rr(20, 1)
+    emit_mov_rr(21, 2)
+    emit_bl(rt_map_slot_label)
+    let insert_check = label_new()
+    let place_new = label_new()
+    emit_cbz(1, insert_check)
+    emit_ldr_imm(1, 19, 8)
+    emit_str_indexed(21, 1, 0)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_load_sp(22, 24)
+    emit_add_sp(32)
+    emit_ldp_fp_lr()
+    emit_ret()
+    label_define(insert_check)
+    emit_mov_rr(22, 0)
+    emit_ldr_imm(0, 19, 16)
+    emit_add_imm(0, 0, 1)
+    emit_mov_imm(1, 10)
+    emit_mul_rr(0, 0, 1)
+    emit_ldr_imm(1, 19, 24)
+    emit_mov_imm(2, 7)
+    emit_mul_rr(1, 1, 2)
+    emit_cmp_rr(0, 1)
+    emit_bcond(13, place_new)
+    emit_mov_rr(0, 19)
+    emit_bl(rt_map_grow_label)
+    emit_mov_rr(0, 19)
+    emit_mov_rr(1, 20)
+    emit_bl(rt_map_slot_label)
+    emit_mov_rr(22, 0)
+    label_define(place_new)
+    emit_ldr_imm(0, 19, 0)
+    emit_str_indexed(20, 0, 22)
+    emit_ldr_imm(0, 19, 8)
+    emit_str_indexed(21, 0, 22)
+    emit_ldr_imm(0, 19, 16)
+    emit_add_imm(0, 0, 1)
+    emit_str_imm(0, 19, 16)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_load_sp(22, 24)
+    emit_add_sp(32)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_map_get() {
+    // in: x0 = map, x1 = key; out: x0 = value. A miss
+    // traps with the seed's exact message:
+    // "key not found: <key>" and exit 1.
+    label_define(rt_map_get_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(16)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_mov_rr(19, 0)
+    emit_mov_rr(20, 1)
+    emit_bl(rt_map_slot_label)
+    let miss = label_new()
+    emit_cbz(1, miss)
+    emit_ldr_imm(1, 19, 8)
+    emit_ldr_indexed(0, 1, 0)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_add_sp(16)
+    emit_ldp_fp_lr()
+    emit_ret()
+    label_define(miss)
+    emit_adrp_data(0, trap_key_pre)
+    emit_mov_imm(1, 15)
+    emit_mov_imm(2, 1)
+    emit_bl(rt_write_label)
+    emit_mov_rr(0, 20)
+    emit_bl(rt_strlen_label)
+    emit_mov_rr(1, 0)
+    emit_mov_rr(0, 20)
+    emit_mov_imm(2, 1)
+    emit_bl(rt_write_label)
+    emit_adrp_data(0, nl_label)
+    emit_mov_imm(1, 1)
+    emit_bl(rt_trap_label)
+}
+
+fn emit_rt_map_has() {
+    // in: x0 = map, x1 = key; out: x0 = 1 or 0. The
+    // slot helper returns the flag in x1.
+    label_define(rt_map_has_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_bl(rt_map_slot_label)
+    emit_mov_rr(0, 1)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_map_keys() {
+    // in: x0 = map; out: x0 = string-array header
+    // [len, cap, elems] holding every key once, sorted
+    // by unsigned byte order like the seed's qsort over
+    // strcmp. Shell sort keeps this helper small; the
+    // arena bounds n well below where its n^1.5 worst
+    // case would matter more than correctness.
+    label_define(rt_map_keys_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(96)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_store_sp(22, 24)
+    emit_store_sp(23, 32)
+    // Slots: gap 48, i 56, j 64, tmp 72.
+    emit_mov_rr(19, 0)
+    emit_bl(rt_arr_new_label)
+    emit_mov_rr(20, 0)
+    emit_ldr_imm(21, 19, 16)
+    emit_mov_rr(0, 21)
+    emit_cmp_imm(0, 8)
+    let cap_ok = label_new()
+    emit_bcond(10, cap_ok)
+    emit_mov_imm(0, 8)
+    label_define(cap_ok)
+    emit_str_imm(0, 20, 8)
+    emit_lsl_imm(0, 0, 3)
+    emit_bl(rt_alloc_label)
+    emit_str_imm(0, 20, 16)
+    emit_str_imm(21, 20, 0)
+    // Collect: x22 = table index, x23 = output count.
+    emit_mov_imm(22, 0)
+    emit_mov_imm(23, 0)
+    let collect = label_new()
+    let collect_next = label_new()
+    let sort_start = label_new()
+    label_define(collect)
+    emit_ldr_imm(0, 19, 24)
+    emit_cmp_rr(22, 0)
+    emit_bcond(10, sort_start)
+    emit_ldr_imm(0, 19, 0)
+    emit_ldr_indexed(0, 0, 22)
+    emit_cbz(0, collect_next)
+    emit_ldr_imm(1, 20, 16)
+    emit_str_indexed(0, 1, 23)
+    emit_add_imm(23, 23, 1)
+    label_define(collect_next)
+    emit_add_imm(22, 22, 1)
+    emit_b(collect)
+    label_define(sort_start)
+    emit_ldr_imm(19, 20, 16)
+    emit_lsr_imm(0, 21, 1)
+    emit_store_sp(0, 48)
+    let gap_loop = label_new()
+    let i_loop = label_new()
+    let j_loop = label_new()
+    let j_done = label_new()
+    let i_next = label_new()
+    let sort_done = label_new()
+    label_define(gap_loop)
+    emit_load_sp(0, 48)
+    emit_cbz(0, sort_done)
+    emit_store_sp(0, 56)
+    label_define(i_loop)
+    emit_load_sp(0, 56)
+    emit_cmp_rr(0, 21)
+    emit_bcond(10, i_next)
+    emit_ldr_indexed(0, 19, 0)
+    emit_store_sp(0, 72)
+    emit_load_sp(0, 56)
+    emit_store_sp(0, 64)
+    label_define(j_loop)
+    emit_load_sp(0, 64)
+    emit_load_sp(1, 48)
+    emit_cmp_rr(0, 1)
+    emit_bcond(11, j_done)
+    emit_sub_rr(0, 0, 1)
+    emit_ldr_indexed(0, 19, 0)
+    emit_load_sp(1, 72)
+    emit_bl(rt_strcmp_label)
+    emit_cmp_imm(0, 0)
+    emit_bcond(13, j_done)
+    emit_load_sp(0, 64)
+    emit_load_sp(1, 48)
+    emit_sub_rr(0, 0, 1)
+    emit_ldr_indexed(1, 19, 0)
+    emit_load_sp(0, 64)
+    emit_str_indexed(1, 19, 0)
+    emit_load_sp(1, 48)
+    emit_sub_rr(0, 0, 1)
+    emit_store_sp(0, 64)
+    emit_b(j_loop)
+    label_define(j_done)
+    emit_load_sp(0, 64)
+    emit_load_sp(1, 72)
+    emit_str_indexed(1, 19, 0)
+    emit_load_sp(0, 56)
+    emit_add_imm(0, 0, 1)
+    emit_store_sp(0, 56)
+    emit_b(i_loop)
+    label_define(i_next)
+    emit_load_sp(0, 48)
+    emit_lsr_imm(0, 0, 1)
+    emit_store_sp(0, 48)
+    emit_b(gap_loop)
+    label_define(sort_done)
+    emit_mov_rr(0, 20)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_load_sp(22, 24)
+    emit_load_sp(23, 32)
+    emit_add_sp(96)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+
+fn emit_rt_map_copy() {
+    // in: x0 = map; out: x0 = independent clone with
+    // the same capacity and table layout, like the
+    // seed's ache_copy_map. Key pointers are shared.
+    label_define(rt_map_copy_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(32)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_mov_rr(19, 0)
+    emit_mov_imm(0, 40)
+    emit_bl(rt_alloc_label)
+    emit_mov_rr(20, 0)
+    emit_ldr_imm(0, 19, 16)
+    emit_str_imm(0, 20, 16)
+    emit_ldr_imm(0, 19, 24)
+    emit_str_imm(0, 20, 24)
+    emit_lsl_imm(21, 0, 3)
+    emit_ldr_imm(0, 19, 32)
+    emit_str_imm(0, 20, 32)
+    emit_mov_rr(0, 21)
+    emit_bl(rt_alloc_label)
+    emit_str_imm(0, 20, 0)
+    emit_ldr_imm(1, 19, 0)
+    emit_mov_rr(2, 21)
+    emit_bl(rt_memcpy_label)
+    emit_mov_rr(0, 21)
+    emit_bl(rt_alloc_label)
+    emit_str_imm(0, 20, 8)
+    emit_ldr_imm(1, 19, 8)
+    emit_mov_rr(2, 21)
+    emit_bl(rt_memcpy_label)
+    emit_mov_rr(0, 20)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_add_sp(32)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
 fn emit_trap_call(msg: int, length: int) {
     emit_adrp_data(0, msg)
     emit_mov_imm(1, length)
@@ -526,6 +2004,54 @@ fn expr_linux(i: int) -> int {
     }
     if k == "call" {
         return call_linux(i, false)
+    }
+    if k == "array" {
+        // Header first, then each element evaluated left
+        // to right and pushed, like the native backend.
+        // The first element decides int vs string array;
+        // an empty literal stays an int array, matching
+        // the checker (no empty string array spelling).
+        emit_bl(rt_arr_new_label)
+        emit_push(0)
+        let mut elem = 1
+        let mut seen = false
+        let mut p = a
+        while p >= 0 {
+            let t = expr_linux(p)
+            if !seen {
+                if t != 1 && t != 2 {
+                    fail_linux("array element type")
+                }
+                elem = t
+                seen = true
+            } else if t != elem {
+                fail_linux("array element type")
+            }
+            emit_mov_rr(1, 0)
+            emit_load_sp(0, 0)
+            emit_bl(rt_arr_push_label)
+            p = nnext[p]
+        }
+        emit_pop(0)
+        return elem + 2
+    }
+    if k == "index" {
+        let bt = expr_linux(a)
+        if bt != 3 && bt != 4 {
+            fail_linux("indexing non-array")
+        }
+        emit_push(0)
+        let it = expr_linux(nnext[a])
+        if it != 1 {
+            fail_linux("array index type")
+        }
+        emit_mov_rr(1, 0)
+        emit_load_sp(0, 0)
+        emit_mov_imm(2, 1)
+        emit_bl(rt_arr_elem_label)
+        emit_ldr_imm(0, 0, 0)
+        emit_pop(1)
+        return bt - 2
     }
     fail_linux("expression " + k + " at line " + str(nline[i]))
     return 0
@@ -625,13 +2151,144 @@ fn combine_int(op: string) {
     }
 }
 
+fn check_alias_linux(rhs: int) {
+    if nkind[rhs] == "bin" && ntext[rhs] == "=" {
+        check_alias_linux(nnext[nchild[rhs]])
+        return
+    }
+    if nkind[rhs] != "ident" {
+        return
+    }
+    let mut si = 1
+    while si < len(alias_shadow) {
+        if alias_shadow[si] == ntext[rhs] {
+            return
+        }
+        si += 1
+    }
+    let li = find_local(ntext[rhs])
+    if li >= 0 && (local_kinds[li] == 3 ||
+       local_kinds[li] == 4 || local_kinds[li] == 5) &&
+       local_mut[li] == 0 {
+        fail_linux("mutable alias of immutable " +
+            ntext[rhs])
+    }
+    if li < 0 {
+        let gi = find_glob(ntext[rhs])
+        if gi >= 0 && (glob_kinds[gi] == 3 ||
+           glob_kinds[gi] == 4 || glob_kinds[gi] == 5) &&
+           glob_mut[gi] == 0 {
+            fail_linux("mutable alias of immutable " +
+                ntext[rhs])
+        }
+    }
+}
+
+
+// xs[i] = rhs and xs[i] op= rhs. The base must be a
+// mutable local array. Header and index are captured
+// before the right side runs; the element address is
+// resolved after it, since the right side may push and
+// move the buffer. Compound reads the old value first
+// (detailed trap), then re-resolves for the store
+// (plain trap), matching the seed backend.
+fn index_assign_linux(a: int, b: int, cop: string) -> int {
+    let base = nchild[a]
+    if nkind[base] != "ident" {
+        fail_linux("assignment target")
+    }
+    let li = find_local(ntext[base])
+    let mut elem = 0
+    if li >= 0 {
+        if local_kinds[li] != 3 && local_kinds[li] != 4 {
+            fail_linux("assignment target")
+        }
+        elem = local_kinds[li] - 2
+        if local_mut[li] == 0 {
+            fail_linux("assignment to immutable " +
+                ntext[base])
+        }
+    } else {
+        let gi = find_glob(ntext[base])
+        if gi < 0 || (glob_kinds[gi] != 3 &&
+           glob_kinds[gi] != 4) {
+            fail_linux("assignment target")
+        }
+        elem = glob_kinds[gi] - 2
+        if glob_mut[gi] == 0 {
+            fail_linux("assignment to immutable " +
+                ntext[base])
+        }
+    }
+    expr_linux(base)
+    emit_push(0)
+    let it = expr_linux(nnext[base])
+    if it != 1 {
+        fail_linux("array index type")
+    }
+    emit_push(0)
+    if cop != "" {
+        emit_load_sp(0, 16)
+        emit_load_sp(1, 0)
+        emit_mov_imm(2, 1)
+        emit_bl(rt_arr_elem_label)
+        emit_ldr_imm(0, 0, 0)
+        emit_push(0)
+        let rt = expr_linux(b)
+        if rt != elem {
+            fail_linux("assignment type")
+        }
+        if elem == 2 {
+            if cop != "+" {
+                fail_linux("compound assignment type")
+            }
+            emit_mov_rr(1, 0)
+            emit_pop(0)
+            emit_bl(rt_strcat_label)
+        } else {
+            emit_mov_rr(1, 0)
+            emit_pop(0)
+            combine_int(cop)
+        }
+    } else {
+        let rt = expr_linux(b)
+        if rt != elem {
+            fail_linux("assignment type")
+        }
+    }
+    emit_push(0)
+    emit_load_sp(0, 32)
+    emit_load_sp(1, 16)
+    emit_mov_imm(2, 0)
+    emit_bl(rt_arr_elem_label)
+    emit_load_sp(1, 0)
+    emit_str_imm(1, 0, 0)
+    emit_mov_rr(0, 1)
+    emit_add_sp(48)
+    return elem
+}
+
+
 fn bin_linux(i: int) -> int {
     let op = ntext[i]
     let a = nchild[i]
     let b = nnext[a]
     if op == "=" {
+        if nkind[a] == "index" {
+            return index_assign_linux(a, b, "")
+        }
         if nkind[a] != "ident" {
             fail_linux("assignment target")
+        }
+        let li = find_local(ntext[a])
+        if li >= 0 && local_mut[li] == 1 {
+            check_alias_linux(b)
+        }
+        if li < 0 {
+            let gi = find_glob(ntext[a])
+            if gi >= 0 && glob_mut[gi] == 1 {
+                check_alias_linux(b)
+            }
         }
         let t = expr_linux(b)
         store_ident(ntext[a], t)
@@ -639,10 +2296,25 @@ fn bin_linux(i: int) -> int {
     }
     if op == "+=" || op == "-=" || op == "*=" ||
        op == "/=" || op == "%=" {
+        if nkind[a] == "index" {
+            return index_assign_linux(a, b, slice(op, 0, 1))
+        }
         if nkind[a] != "ident" {
             fail_linux("assignment target")
         }
         let lt = load_ident_kind(ntext[a])
+        if lt == 2 && op == "+=" {
+            emit_push(0)
+            let rt = expr_linux(b)
+            if rt != 2 {
+                fail_linux("assignment type")
+            }
+            emit_mov_rr(1, 0)
+            emit_pop(0)
+            emit_bl(rt_strcat_label)
+            store_ident(ntext[a], 2)
+            return 2
+        }
         if lt != 1 {
             fail_linux("compound assignment type")
         }
@@ -692,7 +2364,7 @@ fn bin_linux(i: int) -> int {
     emit_mov_rr(1, 0)
     emit_pop(0)
     if op == "==" || op == "!=" {
-        if lt != rt {
+        if lt != rt || lt == 3 || lt == 4 || lt == 5 {
             fail_linux("operand types for " + op)
         }
         if lt == 2 {
@@ -719,6 +2391,10 @@ fn bin_linux(i: int) -> int {
         else if op == "<=" { emit_cset(0, 13) }
         else { emit_cset(0, 10) }
         return 6
+    }
+    if op == "+" && lt == 2 && rt == 2 {
+        emit_bl(rt_strcat_label)
+        return 2
     }
     if lt != 1 || rt != 1 {
         if lt == 2 || rt == 2 {
@@ -782,11 +2458,283 @@ fn call_linux(i: int, stmt_pos: bool) -> int {
             fail_linux("arity len")
         }
         let t = expr_linux(first_arg)
+        if t == 3 || t == 4 {
+            emit_ldr_imm(0, 0, 0)
+            return 1
+        }
         if t != 2 {
             fail_linux("len type")
         }
         emit_bl(rt_strlen_label)
         return 1
+    }
+    if name == "push" {
+        if nargs != 2 {
+            fail_linux("arity push")
+        }
+        if !stmt_pos {
+            fail_linux("push returns void")
+        }
+        if nkind[first_arg] != "ident" {
+            fail_linux("push target")
+        }
+        let li = find_local(ntext[first_arg])
+        let mut elem = 0
+        if li >= 0 {
+            if local_kinds[li] != 3 &&
+               local_kinds[li] != 4 {
+                fail_linux("push target")
+            }
+            elem = local_kinds[li] - 2
+            if local_mut[li] == 0 {
+                fail_linux("push to immutable " +
+                    ntext[first_arg])
+            }
+        } else {
+            let gi = find_glob(ntext[first_arg])
+            if gi < 0 || (glob_kinds[gi] != 3 &&
+               glob_kinds[gi] != 4) {
+                fail_linux("push target")
+            }
+            elem = glob_kinds[gi] - 2
+            if glob_mut[gi] == 0 {
+                fail_linux("push to immutable " +
+                    ntext[first_arg])
+            }
+        }
+        // Header captured before the value runs, so a
+        // value that rebinds the variable still pushes
+        // onto the array it named.
+        expr_linux(first_arg)
+        emit_push(0)
+        let t = expr_linux(nnext[first_arg])
+        if t != elem {
+            fail_linux("push value type")
+        }
+        emit_mov_rr(1, 0)
+        emit_load_sp(0, 0)
+        emit_bl(rt_arr_push_label)
+        emit_pop(1)
+        return 7
+    }
+
+    if name == "split" || name == "join" {
+        if nargs != 2 {
+            fail_linux("arity " + name)
+        }
+        let t = expr_linux(first_arg)
+        emit_push(0)
+        let t2 = expr_linux(nnext[first_arg])
+        if name == "split" {
+            if t != 2 || t2 != 2 {
+                fail_linux("argument type split")
+            }
+            emit_mov_rr(1, 0)
+            emit_pop(0)
+            emit_bl(rt_split_label)
+            return 4
+        }
+        if t != 4 || t2 != 2 {
+            fail_linux("argument type join")
+        }
+        emit_mov_rr(1, 0)
+        emit_pop(0)
+        emit_bl(rt_join_label)
+        return 2
+    }
+    if name == "map_new" || name == "map_len" ||
+       name == "map_keys" || name == "map_get" ||
+       name == "map_has" || name == "map_set" ||
+       name == "copy" {
+        if name == "copy" {
+            // Only copy(map) is in this subset; copy of
+            // an array or string stays rejected.
+            if nargs != 1 {
+                fail_linux("arity copy")
+            }
+            let t = expr_linux(first_arg)
+            if t != 5 {
+                fail_linux("copy type")
+            }
+            emit_bl(rt_map_copy_label)
+            return 5
+        }
+        if name == "map_new" {
+            if nargs != 0 {
+                fail_linux("arity map_new")
+            }
+            emit_bl(rt_map_new_label)
+            return 5
+        }
+        if name == "map_len" || name == "map_keys" {
+            if nargs != 1 {
+                fail_linux("arity " + name)
+            }
+            let t = expr_linux(first_arg)
+            if t != 5 {
+                fail_linux("argument type " + name)
+            }
+            if name == "map_len" {
+                emit_ldr_imm(0, 0, 16)
+                return 1
+            }
+            emit_bl(rt_map_keys_label)
+            return 4
+        }
+        if name == "map_get" || name == "map_has" {
+            if nargs != 2 {
+                fail_linux("arity " + name)
+            }
+            let t = expr_linux(first_arg)
+            if t != 5 {
+                fail_linux("argument type " + name)
+            }
+            emit_push(0)
+            let kt = expr_linux(nnext[first_arg])
+            if kt != 2 {
+                fail_linux("argument type " + name)
+            }
+            emit_mov_rr(1, 0)
+            emit_load_sp(0, 0)
+            emit_add_sp(16)
+            if name == "map_get" {
+                emit_bl(rt_map_get_label)
+                return 1
+            }
+            emit_bl(rt_map_has_label)
+            return 6
+        }
+        // map_set mutates through its first argument, so
+        // it must name a mutable local or global map,
+        // like the checker's mutable-place rule. The
+        // header is captured before key and value run.
+        if nargs != 3 {
+            fail_linux("arity map_set")
+        }
+        if !stmt_pos {
+            fail_linux("map_set returns void")
+        }
+        if nkind[first_arg] != "ident" {
+            fail_linux("map_set target")
+        }
+        let li = find_local(ntext[first_arg])
+        let gi = find_glob(ntext[first_arg])
+        if li >= 0 {
+            if local_kinds[li] != 5 {
+                fail_linux("map_set target")
+            }
+            if local_mut[li] == 0 {
+                fail_linux("map_set on immutable " +
+                    ntext[first_arg])
+            }
+        } else if gi >= 0 {
+            if glob_kinds[gi] != 5 {
+                fail_linux("map_set target")
+            }
+            if glob_mut[gi] == 0 {
+                fail_linux("map_set on immutable " +
+                    ntext[first_arg])
+            }
+        } else {
+            fail_linux("map_set target")
+        }
+        expr_linux(first_arg)
+        emit_push(0)
+        let kt = expr_linux(nnext[first_arg])
+        if kt != 2 {
+            fail_linux("argument type map_set")
+        }
+        emit_push(0)
+        let vt = expr_linux(nnext[nnext[first_arg]])
+        if vt != 1 {
+            fail_linux("argument type map_set")
+        }
+        emit_mov_rr(2, 0)
+        emit_load_sp(1, 0)
+        emit_load_sp(0, 16)
+        emit_add_sp(32)
+        emit_bl(rt_map_set_label)
+        return 7
+    }
+    if name == "slice" || name == "byte_at" ||
+       name == "chr" || name == "str" ||
+       name == "upper" || name == "lower" ||
+       name == "trim" || name == "contains" ||
+       name == "starts_with" || name == "ends_with" ||
+       name == "index_of" || name == "repeat" {
+        // Arguments evaluate left to right and are pushed
+        // in 16-byte slots, then loaded into x0/x1/x2.
+        let mut want = 1
+        if name == "slice" { want = 3 }
+        if name == "byte_at" || name == "contains" ||
+           name == "starts_with" || name == "ends_with" ||
+           name == "index_of" || name == "repeat" {
+            want = 2
+        }
+        if nargs != want {
+            fail_linux("arity " + name)
+        }
+        let mut p = first_arg
+        let mut ai = 0
+        while p >= 0 {
+            let t = expr_linux(p)
+            let mut need = 2
+            if name == "chr" || name == "str" {
+                need = 1
+            }
+            if name == "slice" && ai > 0 { need = 1 }
+            if name == "byte_at" && ai == 1 { need = 1 }
+            if name == "repeat" && ai == 1 { need = 1 }
+            if t != need {
+                fail_linux("argument type " + name)
+            }
+            emit_push(0)
+            ai += 1
+            p = nnext[p]
+        }
+        let mut ri = 0
+        while ri < want {
+            emit_load_sp(ri, 16 * (want - 1 - ri))
+            ri += 1
+        }
+        emit_add_sp(16 * want)
+        if name == "slice" {
+            emit_bl(rt_slice_label)
+        } else if name == "byte_at" {
+            emit_bl(rt_byte_at_label)
+        } else if name == "chr" {
+            emit_bl(rt_chr_label)
+        } else if name == "str" {
+            emit_bl(rt_str_int_label)
+        } else if name == "upper" {
+            emit_mov_imm(1, 1)
+            emit_bl(rt_case_label)
+        } else if name == "lower" {
+            emit_mov_imm(1, 0)
+            emit_bl(rt_case_label)
+        } else if name == "trim" {
+            emit_bl(rt_trim_label)
+        } else if name == "contains" {
+            emit_bl(rt_find_label)
+            emit_cmp_imm(0, 0)
+            emit_cset(0, 10)
+        } else if name == "index_of" {
+            emit_bl(rt_find_label)
+        } else if name == "starts_with" {
+            emit_bl(rt_starts_label)
+        } else if name == "ends_with" {
+            emit_bl(rt_ends_label)
+        } else {
+            emit_bl(rt_repeat_label)
+        }
+        if name == "byte_at" || name == "index_of" {
+            return 1
+        }
+        if name == "contains" || name == "starts_with" ||
+           name == "ends_with" {
+            return 6
+        }
+        return 2
     }
     if find_local(name) >= 0 {
         fail_linux("variable shadows function " + name)
@@ -842,6 +2790,9 @@ fn stmt_linux(i: int) {
         return
     }
     if k == "let" {
+        if nflag[i] == 1 {
+            check_alias_linux(a)
+        }
         let t = expr_linux(a)
         if t == 7 {
             fail_linux("void value")
@@ -895,6 +2846,81 @@ emit_cbz(0, done)
         truncate(loop_cont, len(loop_cont) - 1)
         emit_b(top)
         label_define(done)
+        return
+    }
+    if k == "for" {
+        // for x in xs: snapshot the elements at entry, so
+        // pushing, writing or rebinding inside the body
+        // cannot change what is visited. Range form stays
+        // rejected. Four frame slots: snapshot, limit,
+        // index, binder (counted in count_lets).
+        if nkind[a] == "bin" && ntext[a] == ".." {
+            fail_linux("operator ..")
+        }
+        if is_reserved(ntext[i]) {
+            fail_linux("reserved name " + ntext[i])
+        }
+        let t = expr_linux(a)
+        if t != 3 && t != 4 {
+            fail_linux("for needs array")
+        }
+        next_slot += 1
+        let snap_slot = next_slot
+        next_slot += 1
+        let limit_slot = next_slot
+        next_slot += 1
+        let index_slot = next_slot
+        emit_ldr_imm(1, 0, 0)
+        emit_store_frame(1, -8 * limit_slot)
+        emit_add_rr(1, 1, 1)
+        emit_add_rr(1, 1, 1)
+        emit_add_rr(1, 1, 1)
+        emit_push(0)
+        emit_mov_rr(0, 1)
+        emit_bl(rt_alloc_label)
+        emit_store_frame(0, -8 * snap_slot)
+        emit_load_sp(1, 0)
+        emit_ldr_imm(1, 1, 16)
+        emit_load_frame(2, -8 * limit_slot)
+        emit_add_rr(2, 2, 2)
+        emit_add_rr(2, 2, 2)
+        emit_add_rr(2, 2, 2)
+        emit_bl(rt_memcpy_label)
+        emit_pop(1)
+        emit_mov_imm(0, 0)
+        emit_store_frame(0, -8 * index_slot)
+        next_slot += 1
+        let saved = len(local_names)
+        push(local_names, ntext[i])
+        push(local_kinds, t - 2)
+        push(local_mut, 0)
+        push(local_slots, next_slot)
+        let top = label_new()
+        let cont = label_new()
+        let done = label_new()
+        label_define(top)
+        emit_load_frame(0, -8 * index_slot)
+        emit_load_frame(1, -8 * limit_slot)
+        emit_cmp_rr(0, 1)
+        emit_bcond(10, done)
+        emit_load_frame(1, -8 * snap_slot)
+        emit_ldr_indexed(0, 1, 0)
+        emit_store_frame(0, -8 * next_slot)
+        push(loop_break, done)
+        push(loop_cont, cont)
+        stmt_linux(nnext[a])
+        truncate(loop_break, len(loop_break) - 1)
+        truncate(loop_cont, len(loop_cont) - 1)
+        label_define(cont)
+        emit_load_frame(0, -8 * index_slot)
+        emit_add_imm(0, 0, 1)
+        emit_store_frame(0, -8 * index_slot)
+        emit_b(top)
+        label_define(done)
+        truncate(local_names, saved)
+        truncate(local_kinds, saved)
+        truncate(local_mut, saved)
+        truncate(local_slots, saved)
         return
     }
     if k == "break" {
@@ -969,6 +2995,9 @@ fn count_lets(i: int) -> int {
     let mut n = 0
     if nkind[i] == "let" {
         n = 1
+    }
+    if nkind[i] == "for" {
+        n = 4
     }
     let mut p = nchild[i]
     while p >= 0 {
@@ -1106,6 +3135,13 @@ fn collect_linux(prog: int) {
                 push(glob_kinds, 2)
                 push(glob_str, literal_bytes(ntext[init]))
                 push(glob_val, 0)
+            } else if nkind[init] == "call" &&
+                      nkind[nchild[init]] == "ident" &&
+                      ntext[nchild[init]] == "map_new" &&
+                      nnext[nchild[init]] < 0 {
+                push(glob_kinds, 5)
+                push(glob_str, "")
+                push(glob_val, 0)
             } else {
                 fail_linux("global initializer " + name)
             }
@@ -1154,16 +3190,30 @@ fn lower_program_linux(prog: int) {
     // them. String globals get a slot here and their
     // pointer from entry init code, so no relocation or
     // rebase is needed.
+    arena_off_label = dlabel_new()
+    dlabel_define(arena_off_label)
+    data_u64(0)
+    arena_base_label = dlabel_new()
     nl_label = pool_string("\n")
     trap_div0 = pool_trap("division by zero\n")
     trap_divovf = pool_trap("division overflow\n")
     trap_shift = pool_trap("shift count out of range\n")
     trap_write = pool_trap("stdout: write failed\n")
+    trap_oom = pool_trap("out of memory\n")
+    trap_index_pre = pool_trap("index out of bounds: ")
+    trap_index_mid = pool_trap(" (len ")
+    trap_index_end = pool_trap(")\n")
+    trap_index_plain = pool_trap("index out of bounds\n")
+    trap_slice = pool_trap("slice out of bounds\n")
+    trap_byte = pool_trap("byte index out of bounds\n")
+    trap_chr = pool_trap("chr out of range\n")
+    trap_repeat = pool_trap("repeat: result too large\n")
+    trap_key_pre = pool_trap("key not found: ")
     let mut gi = 1
     while gi < len(glob_names) {
         data_align(8)
         dlabel_define(glob_labels[gi])
-        if glob_kinds[gi] == 2 {
+        if glob_kinds[gi] == 2 || glob_kinds[gi] == 5 {
             data_u64(0)
         } else {
             data_u64(glob_val[gi])
@@ -1176,6 +3226,34 @@ fn lower_program_linux(prog: int) {
     rt_strlen_label = label_new()
     rt_strcmp_label = label_new()
     rt_trap_label = label_new()
+    rt_alloc_label = label_new()
+    rt_memcpy_label = label_new()
+    rt_arr_new_label = label_new()
+    rt_arr_push_label = label_new()
+    rt_arr_elem_label = label_new()
+    rt_write_int_label = label_new()
+    rt_strcat_label = label_new()
+    rt_slice_label = label_new()
+    rt_byte_at_label = label_new()
+    rt_chr_label = label_new()
+    rt_str_int_label = label_new()
+    rt_case_label = label_new()
+    rt_trim_label = label_new()
+    rt_find_label = label_new()
+    rt_starts_label = label_new()
+    rt_ends_label = label_new()
+    rt_repeat_label = label_new()
+    rt_split_label = label_new()
+    rt_join_label = label_new()
+    rt_map_hash_label = label_new()
+    rt_map_slot_label = label_new()
+    rt_map_new_label = label_new()
+    rt_map_grow_label = label_new()
+    rt_map_set_label = label_new()
+    rt_map_get_label = label_new()
+    rt_map_has_label = label_new()
+    rt_map_keys_label = label_new()
+    rt_map_copy_label = label_new()
     // Entry stub: _start. The kernel leaves argc, argv,
     // envp and auxv on the stack at sp (16-byte aligned);
     // this subset ignores them.
@@ -1183,6 +3261,10 @@ fn lower_program_linux(prog: int) {
     while gi < len(glob_names) {
         if glob_kinds[gi] == 2 {
             emit_adrp_data(0, pool_string(glob_str[gi]))
+            emit_store_data(glob_labels[gi], 0)
+        }
+        if glob_kinds[gi] == 5 {
+            emit_bl(rt_map_new_label)
             emit_store_data(glob_labels[gi], 0)
         }
         gi += 1
@@ -1197,6 +3279,34 @@ fn lower_program_linux(prog: int) {
     emit_rt_print_str()
     emit_rt_print_int()
     emit_rt_trap()
+    emit_rt_alloc()
+    emit_rt_memcpy()
+    emit_rt_arr_new()
+    emit_rt_arr_push()
+    emit_rt_write_int()
+    emit_rt_arr_elem()
+    emit_rt_strcat()
+    emit_rt_slice()
+    emit_rt_byte_at()
+    emit_rt_chr()
+    emit_rt_str_int()
+    emit_rt_case()
+    emit_rt_trim()
+    emit_rt_find()
+    emit_rt_starts()
+    emit_rt_ends()
+    emit_rt_repeat()
+    emit_rt_split()
+    emit_rt_join()
+    emit_rt_map_hash()
+    emit_rt_map_slot()
+    emit_rt_map_new()
+    emit_rt_map_grow()
+    emit_rt_map_set()
+    emit_rt_map_get()
+    emit_rt_map_has()
+    emit_rt_map_keys()
+    emit_rt_map_copy()
     let mut i = nchild[prog]
     while i >= 0 {
         if nkind[i] == "fn" {
@@ -1204,6 +3314,12 @@ fn lower_program_linux(prog: int) {
         }
         i = nnext[i]
     }
+    // Arena base defined last, after every pool string
+    // lowering appended; the ELF writer extends the RW
+    // segment memsz by a 16 MiB zero-fill tail there.
+    data_align(16)
+    dlabel_define(arena_base_label)
+    arena_bytes = 16777216
 }
 
 // ---- CLI ----
