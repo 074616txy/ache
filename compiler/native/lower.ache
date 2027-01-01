@@ -315,7 +315,7 @@ fn check_decl_name(name: string) {
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
-                 "sleep_ms", "abs", "min", "max", "sort_strings",
+                 "sleep_ms", "abs", "min", "max", "gcd", "lcm", "sort_strings",
                  "reverse", "list_dir", "path_join", "path_dir",
                  "path_base", "path_ext", "path_stem", "to_bytes",
                  "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
