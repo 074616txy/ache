@@ -102,10 +102,33 @@ fn save_result() -> int {
 // compiler only accepts trusted, already checked source.
 fn name_hash(s: string) -> int {
     let mut h = 0 - 3750763034362895579
-    let mut i = 0
-    while i < len(s) {
-        h = (h ^ byte_at(s, i)) * 1099511628211
-        i += 1
+    let n = len(s)
+    if n > 64 {
+        // Pool words can be long literals, and byte_at rescans
+        // the string for its length on every call, so hashing
+        // every byte is quadratic. Hash the length and the
+        // first and last 64 bytes instead; equal strings still
+        // hash equal, and the chain walk compares full strings,
+        // so only the collision rate changes, never the result.
+        h = (h ^ n) * 1099511628211
+        let head = slice(s, 0, 64)
+        let tail = slice(s, n - 64, n)
+        let mut i = 0
+        while i < 64 {
+            h = (h ^ byte_at(head, i)) * 1099511628211
+            i += 1
+        }
+        i = 0
+        while i < 64 {
+            h = (h ^ byte_at(tail, i)) * 1099511628211
+            i += 1
+        }
+    } else {
+        let mut i = 0
+        while i < n {
+            h = (h ^ byte_at(s, i)) * 1099511628211
+            i += 1
+        }
     }
     h = h ^ ((h >> 33) & 2147483647)
     h = h * (0 - 49064778989728563)
