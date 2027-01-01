@@ -2414,6 +2414,12 @@ nb9_probe() {
 # normalization anywhere, and path_join is not a sandbox: an
 # absolute second argument replaces the first.
 nb_path_probe() {
+# Array mutators: pop, remove_at, insert, clear, truncate and
+# swap on int and string arrays, differentially against the seed
+# C backend (stdout, stderr and exit status byte for byte), traps
+# included. Arrays cannot be parameters in this subset, so the
+# show helper reads a global alias.
+nb_arr_probe() {
     local name=$1
     timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
     "$tmp/seed" emit-c "$name.ache" >"$name.c"
@@ -3140,6 +3146,17 @@ echo "PASS native sort/sort_strings/reverse probes against C reference"
 # void use must reject at compile time: rc 1, no output file,
 # empty stdout, a native subset diagnostic.
 nb_sort_reject() {
+# A trap probe must also match the exact expected stderr line,
+# not merely agree with the reference.
+nb_arr_trap() {
+    local name=$1
+    local expected=$2
+    nb_arr_probe "$name"
+    [[ $probe_status == 1 ]]
+    printf '%s\n' "$expected" | cmp - "$tmp/actual.err"
+    printf 'before\n' | cmp - "$tmp/actual.out"
+}
+nb_arr_reject() {
     local name=$1
     local status=0
     timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.unsupported" \
@@ -3746,4 +3763,337 @@ nb_path_reject nb4-rej-stem-type "path_stem type"
 nb_path_reject nb4-rej-decl-fn "reserved name path_base"
 nb_path_reject nb4-rej-decl-let "reserved name path_join"
 echo "PASS native path rejections"
+# Insert at the front, middle and end (index == length appends),
+# pop, remove_at at both ends and the middle, swap including
+# i == j, truncate shorter and to the same length, clear and
+# reuse, on int and string arrays; then growth by inserting at
+# the front, the end and the middle well past the first buffer,
+# draining by pop and by remove_at from the front.
+cat >nb6-basic.ache <<'EOF'
+let mut shown = [0]
+fn show() {
+    let a = shown
+    let mut i = 0
+    while i < len(a) { print(a[i]) i += 1 }
+    print(len(a))
+}
+fn main() {
+    let mut a = [10, 20, 30]
+    insert(a, 0, 5)
+    insert(a, 2, 15)
+    insert(a, len(a), 40)
+    shown = a
+    show()
+    print(pop(a))
+    print(remove_at(a, 0))
+    print(remove_at(a, 1))
+    swap(a, 0, 2)
+    swap(a, 1, 1)
+    shown = a
+    show()
+    truncate(a, 2)
+    shown = a
+    show()
+    truncate(a, 2)
+    print(len(a))
+    clear(a)
+    shown = a
+    show()
+    insert(a, 0, 7)
+    print(a[0])
+    truncate(a, 0)
+    print(len(a))
+    insert(a, len(a), 8)
+    print(a[0])
+    let mut r = [1, 2, 3, 4, 5]
+    swap(r, 0, 4)
+    swap(r, 1, 3)
+    shown = r
+    show()
+    let mut s = ["b", "d"]
+    insert(s, 0, "a")
+    insert(s, 2, "c")
+    insert(s, len(s), "e")
+    print(pop(s))
+    print(remove_at(s, 1))
+    swap(s, 0, 2)
+    print(s[0])
+    print(s[1])
+    print(s[2])
+    truncate(s, 1)
+    print(len(s))
+    print(s[0])
+    clear(s)
+    print(len(s))
+    insert(s, 0, "z")
+    print(s[0])
+    let mut g = [0]
+    let mut i = 1
+    while i < 50 { insert(g, 0, i) i += 1 }
+    print(len(g))
+    print(g[0])
+    print(g[49])
+    let mut h = [0]
+    i = 1
+    while i < 50 { insert(h, len(h), i) i += 1 }
+    print(len(h))
+    print(h[0])
+    print(h[49])
+    let mut m = [0]
+    i = 1
+    while i < 40 { insert(m, len(m) / 2, i) i += 1 }
+    print(len(m))
+    let mut sum = 0
+    i = 0
+    while i < len(m) { sum += m[i] i += 1 }
+    print(sum)
+    let mut total = 0
+    while len(h) > 0 { total += pop(h) }
+    print(total)
+    print(len(h))
+    insert(h, 0, 3)
+    print(h[0])
+    total = 0
+    while len(m) > 0 { total += remove_at(m, 0) }
+    print(total)
+    print(len(m))
+    clear(g)
+    print(len(g))
+    i = 0
+    while i < 20 { insert(g, len(g), i * i) i += 1 }
+    print(len(g))
+    print(g[19])
+}
+EOF
+nb_arr_probe nb6-basic
+# A let mut alias shares its array, a global array mutated in a
+# function, and argument evaluation order: a pop computing an
+# index or a length runs before the outer mutator sees the array.
+cat >nb6-alias.ache <<'EOF'
+let mut g = [1, 2, 3]
+fn grow_global() {
+    insert(g, 0, 0)
+    print(pop(g))
+    print(remove_at(g, 0))
+}
+fn main() {
+    let mut a = [10, 20, 30]
+    let mut b = a
+    insert(b, 1, 15)
+    print(len(a))
+    print(a[1])
+    print(pop(b))
+    print(len(a))
+    print(remove_at(b, 0))
+    print(a[0])
+    swap(b, 0, 1)
+    print(a[0])
+    print(a[1])
+    truncate(b, 1)
+    print(len(a))
+    clear(b)
+    print(len(a))
+    insert(a, 0, 7)
+    print(b[0])
+    grow_global()
+    print(len(g))
+    print(g[0])
+    print(g[1])
+    let mut e = [0, 1, 2]
+    insert(e, pop(e), 99)
+    print(len(e))
+    print(e[0])
+    print(e[1])
+    print(e[2])
+    let mut f = [5, 6, 1]
+    print(remove_at(f, pop(f)))
+    print(len(f))
+    print(f[0])
+    let mut t = [9, 9, 1]
+    truncate(t, pop(t))
+    print(len(t))
+    print(t[0])
+    let mut w = [2, 20, 30, 1]
+    swap(w, 0, pop(w))
+    print(len(w))
+    print(w[0])
+    print(w[1])
+    print(w[2])
+    let mut s = ["a", "b", "c"]
+    insert(s, len(s), remove_at(s, 0))
+    print(s[0])
+    print(s[1])
+    print(s[2])
+}
+EOF
+nb_arr_probe nb6-alias
+# Traps: exact stderr and exit 1, stdout up to the trap intact.
+cat >nb6-trap-pop-empty.ache <<'EOF'
+fn main() {
+    print("before")
+    let mut a = [1]
+    clear(a)
+    print(pop(a))
+    print("after")
+}
+EOF
+nb_arr_trap nb6-trap-pop-empty 'pop from empty array'
+cat >nb6-trap-pop-empty-string.ache <<'EOF'
+fn main() {
+    print("before")
+    let mut s = ["x"]
+    let first = pop(s)
+    print(pop(s))
+}
+EOF
+nb_arr_trap nb6-trap-pop-empty-string 'pop from empty array'
+cat >nb6-trap-remove-at-oob.ache <<'EOF'
+fn main() {
+    print("before")
+    let mut a = [1, 2]
+    print(remove_at(a, 2))
+}
+EOF
+nb_arr_trap nb6-trap-remove-at-oob 'index out of bounds: 2 (len 2)'
+cat >nb6-trap-remove-at-negative.ache <<'EOF'
+fn main() {
+    print("before")
+    let mut a = [1, 2]
+    print(remove_at(a, 0 - 3))
+}
+EOF
+nb_arr_trap nb6-trap-remove-at-negative 'index out of bounds: -3 (len 2)'
+cat >nb6-trap-insert-past-end.ache <<'EOF'
+fn main() {
+    print("before")
+    let mut a = [1, 2]
+    insert(a, 3, 9)
+}
+EOF
+nb_arr_trap nb6-trap-insert-past-end 'index out of bounds: 3 (len 2)'
+cat >nb6-trap-insert-negative.ache <<'EOF'
+fn main() {
+    print("before")
+    let mut s = ["a", "b", "c"]
+    insert(s, 0 - 1, "x")
+}
+EOF
+nb_arr_trap nb6-trap-insert-negative 'index out of bounds: -1 (len 3)'
+cat >nb6-trap-truncate-oob.ache <<'EOF'
+fn main() {
+    print("before")
+    let mut a = [1, 2]
+    truncate(a, 3)
+}
+EOF
+nb_arr_trap nb6-trap-truncate-oob 'truncate out of bounds: 3 (len 2)'
+cat >nb6-trap-truncate-negative.ache <<'EOF'
+fn main() {
+    print("before")
+    let mut a = [1, 2]
+    truncate(a, 0 - 1)
+}
+EOF
+nb_arr_trap nb6-trap-truncate-negative 'truncate out of bounds: -1 (len 2)'
+cat >nb6-trap-swap-oob-i.ache <<'EOF'
+fn main() {
+    print("before")
+    let mut a = [1, 2]
+    swap(a, 2, 0)
+}
+EOF
+nb_arr_trap nb6-trap-swap-oob-i 'index out of bounds: 2 (len 2)'
+cat >nb6-trap-swap-oob-j.ache <<'EOF'
+fn main() {
+    print("before")
+    let mut a = [1, 2]
+    swap(a, 0, 5)
+}
+EOF
+nb_arr_trap nb6-trap-swap-oob-j 'index out of bounds: 5 (len 2)'
+cat >nb6-trap-swap-negative.ache <<'EOF'
+fn main() {
+    print("before")
+    let mut a = [1, 2]
+    swap(a, 0, 0 - 2)
+}
+EOF
+nb_arr_trap nb6-trap-swap-negative 'index out of bounds: -2 (len 2)'
+# Mutating an immutable binding, a non-identifier target, a void
+# mutator used as a value, and a wrong element type all reject
+# cleanly: rc 1, no output file.
+cat >nb6-rej-immutable-pop.ache <<'EOF'
+fn main() {
+    let a = [1, 2]
+    print(pop(a))
+}
+EOF
+cat >nb6-rej-immutable-remove-at.ache <<'EOF'
+fn main() {
+    let a = [1, 2]
+    print(remove_at(a, 0))
+}
+EOF
+cat >nb6-rej-immutable-insert.ache <<'EOF'
+fn main() {
+    let a = [1, 2]
+    insert(a, 0, 9)
+}
+EOF
+cat >nb6-rej-immutable-clear.ache <<'EOF'
+fn main() {
+    let a = [1, 2]
+    clear(a)
+}
+EOF
+cat >nb6-rej-immutable-truncate.ache <<'EOF'
+fn main() {
+    let a = [1, 2]
+    truncate(a, 1)
+}
+EOF
+cat >nb6-rej-immutable-swap.ache <<'EOF'
+fn main() {
+    let a = [1, 2]
+    swap(a, 0, 1)
+}
+EOF
+cat >nb6-rej-target-literal.ache <<'EOF'
+fn main() {
+    insert([1, 2], 0, 9)
+}
+EOF
+cat >nb6-rej-void-insert.ache <<'EOF'
+fn main() {
+    let mut a = [1, 2]
+    print(insert(a, 0, 9))
+}
+EOF
+cat >nb6-rej-void-clear.ache <<'EOF'
+fn main() {
+    let mut a = [1, 2]
+    print(clear(a))
+}
+EOF
+cat >nb6-rej-insert-type.ache <<'EOF'
+fn main() {
+    let mut a = [1, 2]
+    insert(a, 0, "x")
+}
+EOF
+cat >nb6-rej-pop-type.ache <<'EOF'
+fn main() {
+    let mut n = 3
+    print(pop(n))
+}
+EOF
+for name in nb6-rej-immutable-pop nb6-rej-immutable-remove-at \
+            nb6-rej-immutable-insert nb6-rej-immutable-clear \
+            nb6-rej-immutable-truncate nb6-rej-immutable-swap \
+            nb6-rej-target-literal nb6-rej-void-insert \
+            nb6-rej-void-clear nb6-rej-insert-type \
+            nb6-rej-pop-type; do
+    nb_arr_reject "$name"
+done
+echo "PASS native array mutators"
 echo "ALL NATIVE TESTS PASS"
