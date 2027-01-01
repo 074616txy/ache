@@ -3974,17 +3974,25 @@ fn lower_program(prog: int) {
     bss_len = 64 + 8 * len(globals_native)
 }
 
-fn main() {
-    if arg_count() != 3 {
-        eprint("usage: native input.ache NEW-output")
-        exit(2)
-    }
-    lex_all(read_file(arg(1)))
+// Compile input to output directly; the caller owns any
+// argument and output validation. The unified build
+// dispatcher passes its temporary path here and renames
+// over the real output itself.
+fn compile_to(input: string, output: string) {
+    lex_all(read_file(input))
     let prog = parse_program()
     dump_check(prog, 0)
     lower_program(prog)
     if !patch_labels() { fail_native("label fixup") }
     build()
-    if !write_bytes(arg(2), bytes) { fail_native("write failed") }
-    if !make_executable(arg(2)) { fail_native("chmod failed") }
+    if !write_bytes(output, bytes) { fail_native("write failed") }
+    if !make_executable(output) { fail_native("chmod failed") }
+}
+
+fn main() {
+    if arg_count() != 3 {
+        eprint("usage: native input.ache NEW-output")
+        exit(2)
+    }
+    compile_to(arg(1), arg(2))
 }

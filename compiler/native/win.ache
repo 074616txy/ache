@@ -4869,6 +4869,26 @@ fn sanitize(s: string) -> string {
     return out
 }
 
+// Compile input to the already-validated temporary path.
+// Returns 0 on success, 1 when the format writer rejects
+// the lowered program, 2 when the write fails. The caller
+// owns argument and output validation, the rename over
+// the real output, and any chmod. The unified build
+// dispatcher calls this same entry per target.
+fn compile_to(input: string, tmp: string) -> int {
+    lex_all(read_file(input))
+    let prog = parse_program()
+    dump_check(prog, 0)
+    lower_program_win(prog)
+    if !build() {
+        return 1
+    }
+    if !write_bytes(tmp, bytes) {
+        return 2
+    }
+    return 0
+}
+
 fn main() {
     let argc = arg_count()
     if argc == 2 && (arg(1) == "--help" || arg(1) == "-h") {
@@ -5010,20 +5030,17 @@ fn main() {
         eprint("error: temporary file exists " + tmp)
         exit(2)
     }
-    lex_all(read_file(input))
-    let prog = parse_program()
-    dump_check(prog, 0)
-    lower_program_win(prog)
-    if !build() {
+    let rc = compile_to(input, tmp)
+    if rc == 1 {
         eprint("error: undefined or duplicate label")
         exit(1)
-    }
-    if file_exists(output) && !force {
+    }    if file_exists(output) && !force {
+        remove_file(tmp)
         eprint("error: output exists (use --force) " +
             output)
         exit(2)
     }
-    if !write_bytes(tmp, bytes) {
+    if rc == 2 {
         eprint("error: cannot write " + output)
         exit(2)
     }
