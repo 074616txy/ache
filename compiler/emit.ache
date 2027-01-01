@@ -1536,15 +1536,18 @@ fn register_structs(prog: int) {
                 check_node = c
                 check_die("reserved builtin name", ntext[c])
             }
-            // A primitive type name in an annotation always means
-            // the primitive (type_of_name checks it first), so a
-            // struct or enum with that name could never be named
-            // as a type and diagnostics would point at the wrong
-            // type.
-            if ntext[c] == "int" || ntext[c] == "float" ||
-               ntext[c] == "bool" || ntext[c] == "string" {
+            // A reserved type name in an annotation always means
+            // that type (type_of_name checks the primitives
+            // first), so a struct or enum with that name could
+            // never be named as a type and diagnostics would
+            // point at the wrong type.
+            if is_reserved_type_name(ntext[c]) {
                 check_node = c
                 check_die("reserved type name", ntext[c])
+            }
+            if is_reserved_word(ntext[c]) {
+                check_node = c
+                check_die("reserved name", ntext[c])
             }
             if st_find(ntext[c]) > 0 {
                 check_node = c
@@ -1554,6 +1557,10 @@ fn register_structs(prog: int) {
             let mut nmembers = 0
             let mut p = nchild[c]
             while p >= 0 {
+                if is_reserved_word(ntext[p]) {
+                    check_node = p
+                    check_die("reserved name", ntext[p])
+                }
                 if map_has(members, ntext[p]) {
                     let mut what = "variant"
                     if nkind[c] == "struct" {
@@ -1721,6 +1728,40 @@ fn is_reserved(name: string) -> bool {
     return false
 }
 
+// Names held for the type foundation: the container and sum
+// types, their constructors, and the unit/bottom spellings. They
+// cannot be declared in any position -- function, type, field,
+// variant, parameter, local, global, loop variable or match
+// binder -- so when those types land, no user declaration can
+// shadow them. References are not declarations: a field access
+// or a call using one of these names fails the usual unknown
+// field/function checks until the types exist.
+fn is_reserved_word(name: string) -> bool {
+    let names = ["map", "Option", "Result", "Ok", "Err",
+                 "void", "never", "array"]
+    for n in names {
+        if n == name {
+            return true
+        }
+    }
+    return false
+}
+
+// Type names an annotation will always mean first, so a struct
+// or enum may not take one: the primitives today, plus the
+// foundation types above (Ok/Err are constructors, not types,
+// and are covered by is_reserved_word).
+fn is_reserved_type_name(name: string) -> bool {
+    let names = ["int", "float", "bool", "string",
+                 "map", "Option", "Result", "void", "never", "array"]
+    for n in names {
+        if n == name {
+            return true
+        }
+    }
+    return false
+}
+
 // Name of the struct/enum type of an expression, or "" if none.
 // Identity matters: a Color is not a Shape even though both are enums.
 fn expr_type_name(idx: int) -> string {
@@ -1827,6 +1868,9 @@ fn check_stmt(idx: int) {
         if is_reserved(ntext[idx]) {
             check_die("reserved builtin name", ntext[idx])
         }
+        if is_reserved_word(ntext[idx]) {
+            check_die("reserved name", ntext[idx])
+        }
         check_expr(nchild[idx])
         if infer(nchild[idx]) == 4 {
             check_node = idx
@@ -1898,6 +1942,9 @@ fn check_stmt(idx: int) {
         check_node = idx
         if is_reserved(ntext[idx]) {
             check_die("reserved builtin name", ntext[idx])
+        }
+        if is_reserved_word(ntext[idx]) {
+            check_die("reserved name", ntext[idx])
         }
         let saved = nsyms
         let mut ty = 0
@@ -2971,6 +3018,10 @@ fn check_expr_inner(idx: int) {
                             check_node = bind
                             check_die("reserved builtin name", ntext[bind])
                         }
+                        if is_reserved_word(ntext[bind]) {
+                            check_node = bind
+                            check_die("reserved name", ntext[bind])
+                        }
                         sym_add(ntext[bind], pt, "", 0)
                     }
                 }
@@ -3544,6 +3595,9 @@ fn check_program(prog: int) {
             if is_reserved(ntext[c]) {
                 check_die("reserved builtin name", ntext[c])
             }
+            if is_reserved_word(ntext[c]) {
+                check_die("reserved name", ntext[c])
+            }
             if is_struct(ntext[c]) || is_enum(ntext[c]) {
                 check_die("function name collides with type", ntext[c])
             }
@@ -3626,6 +3680,9 @@ fn check_program(prog: int) {
             if is_reserved(ntext[c]) {
                 check_die("reserved builtin name", ntext[c])
             }
+            if is_reserved_word(ntext[c]) {
+                check_die("reserved name", ntext[c])
+            }
             if is_struct(ntext[c]) || is_enum(ntext[c]) {
                 check_die("global name collides with type", ntext[c])
             }
@@ -3684,6 +3741,10 @@ fn check_program(prog: int) {
                     if is_reserved(ntext[p]) {
                         check_node = p
                         check_die("reserved builtin name", ntext[p])
+                    }
+                    if is_reserved_word(ntext[p]) {
+                        check_node = p
+                        check_die("reserved name", ntext[p])
                     }
                     let mut pt = 5
                     let mut tname = ""

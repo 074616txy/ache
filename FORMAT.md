@@ -38,8 +38,16 @@ Section types:
   at one, a match has at least one arm, a wildcard match
   arm is last, an enum variant payload type is `int`,
   `float`, `bool` or `string`, and a `break` or `continue`
-  only ever appears inside a `for` or `while` body. Readers
-  reject anything else.
+  only ever appears inside a `for` or `while` body. 
+  Declaration names (function, type, field, variant,
+  parameter, let, for variable, match binder) are never one of
+  the reserved words `map`, `Option`, `Result`, `Ok`, `Err`,
+  `void`, `never` or `array`; references may still spell them.
+  Readers reject anything else. Line and col anchor the
+  node at the token it was created for (a name, an operator, a
+  keyword, the callee of a call, the first token of a match arm
+  or expression statement; the program node anchors at 1:1), so
+  a diagnostic about a node points at that token.
 - `2` strings: count varint, then each length varint + bytes,
   in first-appearance order. Entries are non-empty, unique and
   NUL-free,

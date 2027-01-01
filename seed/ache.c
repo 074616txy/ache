@@ -2462,6 +2462,8 @@ static void check_die(const char *msg, const char *s, size_t n) {
 }
 static Sym *check_fns; static int ncheck_fns, check_fns_cap;
 static int is_builtin_name(const char *s, size_t n);
+static int is_reserved_word(const char *s, size_t n);
+static int is_reserved_type_name(const char *s, size_t n);
 static int **fn_param_tys;
 static const char ***fn_param_names;
 static size_t **fn_param_nlens;
@@ -2537,6 +2539,8 @@ static void check_stmt(int idx) {
         case N_LET:
             if (is_builtin_name(nd->s, nd->n))
                 check_die("reserved builtin name", nd->s, nd->n);
+            if (is_reserved_word(nd->s, nd->n))
+                check_die("reserved name", nd->s, nd->n);
             check_expr(nd->child);
             if (infer(nd->child) == TY_VOID) {
                 check_node = idx;
@@ -2598,6 +2602,8 @@ static void check_stmt(int idx) {
             check_node = idx;
             if (is_builtin_name(nd->s, nd->n))
                 check_die("reserved builtin name", nd->s, nd->n);
+            if (is_reserved_word(nd->s, nd->n))
+                check_die("reserved name", nd->s, nd->n);
             int saved = nsyms;
             local_add(nd->s, nd->n,
                     infer(child_at(idx,0)) == TY_ARR_STR ? TY_STR : TY_INT);
@@ -3029,6 +3035,10 @@ static void check_expr(int idx) {
                             if (is_builtin_name(nodes[bind].s, nodes[bind].n)) {
                                 check_node = bind;
                                 check_die("reserved builtin name", nodes[bind].s, nodes[bind].n);
+                            }
+                            if (is_reserved_word(nodes[bind].s, nodes[bind].n)) {
+                                check_node = bind;
+                                check_die("reserved name", nodes[bind].s, nodes[bind].n);
                             }
                             local_add(nodes[bind].s, nodes[bind].n, pt);
                         }
@@ -3605,17 +3615,17 @@ static void register_structs(int prog) {
         if (nodes[c].kind == N_STRUCT && is_builtin_name(nodes[c].s, nodes[c].n)) {
             check_node = c;
             check_die("reserved builtin name", nodes[c].s, nodes[c].n);
-        }
-        /* A primitive type name in an annotation always means the
-           primitive (type_of_name checks it first), so a struct or
-           enum with that name could never be named as a type and
-           diagnostics would point at the wrong type. */
-        if ((nodes[c].n==3 && !strncmp(nodes[c].s,"int",3)) ||
-            (nodes[c].n==5 && !strncmp(nodes[c].s,"float",5)) ||
-            (nodes[c].n==4 && !strncmp(nodes[c].s,"bool",4)) ||
-            (nodes[c].n==6 && !strncmp(nodes[c].s,"string",6))) {
+        /* A reserved type name in an annotation always means
+           that type (type_of_name checks the primitives first),
+           so a struct or enum with that name could never be
+           named as a type and diagnostics would point at the
+           wrong type. */
+        if (is_reserved_type_name(nodes[c].s, nodes[c].n)) {
             check_node = c;
             check_die("reserved type name", nodes[c].s, nodes[c].n);
+        }
+        if (is_reserved_word(nodes[c].s, nodes[c].n)) {
+            check_die("reserved name", nodes[c].s, nodes[c].n);
         }
         if (sym_index_find(&struct_idx, struct_syms, nstruct_syms,
                            0, 0, nodes[c].s, nodes[c].n) >= 0) {
@@ -3625,6 +3635,10 @@ static void register_structs(int prog) {
         StrSet members = {0, 0, 0};
         int nmembers = 0;
         for (int p = nodes[c].child; p >= 0; p = nodes[p].next, nmembers++) {
+            if (is_reserved_word(nodes[p].s, nodes[p].n)) {
+                check_node = p;
+                check_die("reserved name", nodes[p].s, nodes[p].n);
+            }
             char *key = malloc(nodes[p].n + 1);
             if (!key) { fprintf(stderr, "error: out of memory\n"); exit(1); }
             memcpy(key, nodes[p].s, nodes[p].n); key[nodes[p].n] = 0;
@@ -3739,6 +3753,35 @@ static int is_builtin_name(const char *s, size_t n) {
         case 15: return !memcmp(s, "make_executable", 15);
         default: return 0;
     }
+}
+/* Names held for the type foundation: the container and sum
+   types, their constructors, and the unit/bottom spellings.
+   They cannot be declared in any position -- function, type,
+   field, variant, parameter, local, global, loop variable or
+   match binder -- so when those types land, no user declaration
+   can shadow them. References are not declarations: a field
+   access or a call using one of these names fails the usual
+   unknown field/function checks until the types exist. */
+static int is_reserved_word(const char *s, size_t n) {
+    static const char *names[] = {
+        "map","Option","Result","Ok","Err","void","never","array",0
+    };
+    for (int i = 0; names[i]; i++)
+        if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
+    return 0;
+}
+/* Type names an annotation will always mean first, so a struct
+   or enum may not take one: the primitives today, plus the
+   foundation types above (Ok/Err are constructors, not types,
+   and are covered by is_reserved_word). */
+static int is_reserved_type_name(const char *s, size_t n) {
+    static const char *names[] = {
+        "int","float","bool","string",
+        "map","Option","Result","void","never","array",0
+    };
+    for (int i = 0; names[i]; i++)
+        if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
+    return 0;
 }
 static int block_returns(int idx);
 /* A literal true/false condition, spelled as the parser stores it. */
@@ -4016,6 +4059,8 @@ static void check_program(int prog) {
             check_die("duplicate function", nodes[c].s, nodes[c].n);
         if (is_builtin_name(nodes[c].s, nodes[c].n))
             check_die("reserved builtin name", nodes[c].s, nodes[c].n);
+        if (is_reserved_word(nodes[c].s, nodes[c].n))
+            check_die("reserved name", nodes[c].s, nodes[c].n);
         if (is_struct(nodes[c].s, nodes[c].n) || is_enum(nodes[c].s, nodes[c].n))
             check_die("function name collides with type", nodes[c].s, nodes[c].n);
         int ar = 0;
@@ -4110,6 +4155,8 @@ static void check_program(int prog) {
             check_node = c;
             if (is_builtin_name(nodes[c].s, nodes[c].n))
                 check_die("reserved builtin name", nodes[c].s, nodes[c].n);
+            if (is_reserved_word(nodes[c].s, nodes[c].n))
+                check_die("reserved name", nodes[c].s, nodes[c].n);
             if (is_struct(nodes[c].s, nodes[c].n) || is_enum(nodes[c].s, nodes[c].n))
                 check_die("global name collides with type", nodes[c].s, nodes[c].n);
             if (fn_arity(nodes[c].s, nodes[c].n) >= 0)
@@ -4158,6 +4205,8 @@ static void check_program(int prog) {
                     check_node = p;
                     check_die("reserved builtin name", nodes[p].s, nodes[p].n);
                 }
+                if (is_reserved_word(nodes[p].s, nodes[p].n))
+                    check_die("reserved name", nodes[p].s, nodes[p].n);
                 local_add(nodes[p].s, nodes[p].n,
                         nodes[p].child >= 0 ? type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n) : TY_UNKNOWN);
                 if (nodes[p].child >= 0) {
@@ -6799,6 +6848,13 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
             for (int i = 0; ok && keywords[i]; i++)
                 if (strlen(keywords[i]) == n &&
                     !strncmp(keywords[i], text, n)) ok = 0;
+            /* A declaration name pack could never have written:
+               the checker rejects reserved words in every
+               declaration position, so a module declaring one
+               is not pack output. References (ident, field)
+               are exempt; they fail as unknown names instead. */
+            if (ok && kind != N_IDENT && kind != N_FIELD &&
+                is_reserved_word(text, n)) ok = 0;
             if (!ok) {
                 fprintf(stderr, "corrupt .acheb: bad node text (%s)\n",
                         node_names[kind]);
@@ -7017,6 +7073,18 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
             case N_MATCH: bad = i == 0 ? !expr : ck != N_ARM; break;
             default: bad = !expr; break; /* let/return/expr/call/field/
                                             index/bin/un/try/array/arm */
+            }
+            /* a match binder is a declaration: the checker
+               rejects reserved words there, so a pattern
+               binding one is not pack output. The binder is
+               the ident after the variant field in the arm's
+               pattern call; other idents are references. */
+            if (kind == N_ARM && i == 0 && ck == N_CALL) {
+                int pf = nodes[c].child;
+                int bind = pf >= 0 ? nodes[pf].next : -1;
+                if (bind >= 0 && nodes[bind].kind == N_IDENT &&
+                    is_reserved_word(nodes[bind].s, nodes[bind].n))
+                    bad = 1;
             }
             if (trydot && kind != N_FIELD) bad = 1;
             if (range && !(kind == N_FOR && i == 0)) bad = 1;
