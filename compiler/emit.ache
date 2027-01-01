@@ -1077,7 +1077,7 @@ fn builtin_ret(name: string) -> int {
        name == "now_ms" || name == "monotonic_ms" || name == "file_size" ||
        name == "index_of" || name == "last_index_of" ||
        name == "index_of_from" || name == "count" ||
-       name == "to_int" {
+       name == "to_int" || name == "gcd" || name == "lcm" {
         return 0
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
@@ -1458,7 +1458,7 @@ fn is_reserved(name: string) -> bool {
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
-                 "sleep_ms", "abs", "min", "max", "sort_strings",
+                 "sleep_ms", "abs", "min", "max", "gcd", "lcm", "sort_strings",
                  "reverse", "list_dir", "path_join", "path_dir",
                  "path_base", "path_ext", "path_stem", "to_bytes",
                  "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
@@ -1712,8 +1712,7 @@ fn builtin_arity(name: string) -> int {
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "join" || name == "split" ||
        name == "starts_with" || name == "ends_with" ||
-       name == "repeat" || name == "parse_int_or" ||
-       name == "parse_float_or" ||
+       name == "repeat" || name == "parse_int_or" || name == "parse_float_or" || name == "gcd" || name == "lcm"
        name == "trim_chars" ||
        name == "path_join" ||
        name == "rename_file" || name == "copy_file" {
@@ -1783,6 +1782,9 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
             return 3
         }
         return 1
+    }
+    if name == "gcd" || name == "lcm" {
+        return 0
     }
     if name == "index_of_from" {
         if ai == 2 {
@@ -4486,6 +4488,7 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "floor" || name == "ceil" || name == "sqrt" ||
            name == "to_int" || name == "to_float" ||
            name == "ends_with" || name == "replace" || name == "repeat" ||
+           name == "gcd" || name == "lcm" ||
            name == "trim_chars" || name == "pad_left" ||
            name == "pad_right" || name == "trim" ||
            name == "upper" || name == "lower" || name == "map_keys" ||
@@ -6649,6 +6652,30 @@ fn emit_prelude() {
     w("  /* equal: 0.0 is the maximum of the two zeros */\n")
     w("  if (a == 0 && (1 / a > 0 || 1 / b > 0)) return 0.0;\n")
     w("  return a;\n")
+    w("}\n")
+    w("/* gcd/lcm are exact integer math next to abs/min/max: signs\n")
+    w("   are ignored (the work is done on unsigned magnitudes, so\n")
+    w("   INT64_MIN is an ordinary input), gcd(0, 0) is 0 and\n")
+    w("   lcm(0, x) is 0. A result of 2^63 -- only reachable through\n")
+    w("   INT64_MIN -- traps like abs(INT64_MIN) instead of wrapping;\n")
+    w("   lcm divides before it multiplies, so a representable\n")
+    w("   result never overflows on the way. */\n")
+    w("static uint64_t ache_abs_u(int64_t x) { return x < 0 ? (uint64_t)(-(x + 1)) + 1 : (uint64_t)x; }\n")
+    w("static uint64_t ache_gcd_u(uint64_t a, uint64_t b) {\n")
+    w("  while (b) { uint64_t t = a % b; a = b; b = t; }\n")
+    w("  return a;\n")
+    w("}\n")
+    w("static __attribute__((unused)) int64_t ache_gcd(int64_t a, int64_t b) {\n")
+    w("  uint64_t g = ache_gcd_u(ache_abs_u(a), ache_abs_u(b));\n")
+    w("  if (g > (uint64_t)INT64_MAX) { fprintf(stderr, \"gcd: overflow\\n\"); exit(1); }\n")
+    w("  return (int64_t)g;\n")
+    w("}\n")
+    w("static __attribute__((unused)) int64_t ache_lcm(int64_t a, int64_t b) {\n")
+    w("  if (!a || !b) return 0;\n")
+    w("  uint64_t ua = ache_abs_u(a), ub = ache_abs_u(b);\n")
+    w("  uint64_t q = ua / ache_gcd_u(ua, ub);\n")
+    w("  if (q > (uint64_t)INT64_MAX / ub) { fprintf(stderr, \"lcm: overflow\\n\"); exit(1); }\n")
+    w("  return (int64_t)(q * ub);\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {\n")
     w("  size_t la=strlen(a), lb=strlen(b);\n")

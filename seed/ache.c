@@ -891,6 +891,8 @@ static int infer(int idx) {
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"is_finite",9)) return TY_BOOL;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"floor",5)) return TY_FLOAT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"ceil",4)) return TY_FLOAT;
+                if (nodes[f].n==3 && !strncmp(nodes[f].s,"gcd",3)) return TY_INT;
+                if (nodes[f].n==3 && !strncmp(nodes[f].s,"lcm",3)) return TY_INT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"sqrt",4)) return TY_FLOAT;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"to_int",6)) return TY_INT;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"to_float",8)) return TY_FLOAT;
@@ -1682,6 +1684,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"sqrt",4)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"to_int",6)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"to_float",8)) ||
+                        (nodes[f].n==3 && !strncmp(nodes[f].s,"gcd",3)) ||
+                        (nodes[f].n==3 && !strncmp(nodes[f].s,"lcm",3)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"ends_with",9)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"repeat",6)) ||
@@ -2974,6 +2978,7 @@ static void check_expr(int idx) {
                     {"is_nan",1,{TY_FLOAT,0,0}}, {"is_inf",1,{TY_FLOAT,0,0}},
                     {"is_finite",1,{TY_FLOAT,0,0}},
                     {"floor",1,{TY_FLOAT,0,0}}, {"ceil",1,{TY_FLOAT,0,0}},
+                    {"gcd",2,{TY_INT,TY_INT,0}}, {"lcm",2,{TY_INT,TY_INT,0}},
                     {"sqrt",1,{TY_FLOAT,0,0}},
                     {"to_int",1,{TY_FLOAT,0,0}}, {"to_float",1,{TY_INT,0,0}},
                     {"ends_with",2,{TY_STR,TY_STR,0}},
@@ -3200,7 +3205,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "byte_at", "slice", "eprint", "exit", "map_new", "map_get", "map_get_or", "map_has", "map_set", "map_len", "join", "split", "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with", "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right", "upper", "lower", "map_keys", "parse_float", "str_float", "fields", "to_int", "to_float", "parse_int_or", "parse_float_or"
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
-        "abs","min","max","sort_strings","reverse","list_dir",
+        "abs","min","max","gcd","lcm","sort_strings","reverse","list_dir",
         "path_join","path_dir","path_base","path_ext","path_stem",
         "to_bytes","from_bytes","file_exists","is_dir","is_file","file_size","mkdir","mkdir_all","remove_file",
         "rename_file","copy_file","copy",0
@@ -4916,6 +4921,30 @@ static void gen_program(int prog) {
            "  /* equal: 0.0 is the maximum of the two zeros */\n"
            "  if (a == 0 && (1 / a > 0 || 1 / b > 0)) return 0.0;\n"
            "  return a;\n"
+           "}\n"
+           "/* gcd/lcm are exact integer math next to abs/min/max: signs\n"
+           "   are ignored (the work is done on unsigned magnitudes, so\n"
+           "   INT64_MIN is an ordinary input), gcd(0, 0) is 0 and\n"
+           "   lcm(0, x) is 0. A result of 2^63 -- only reachable through\n"
+           "   INT64_MIN -- traps like abs(INT64_MIN) instead of wrapping;\n"
+           "   lcm divides before it multiplies, so a representable\n"
+           "   result never overflows on the way. */\n"
+           "static uint64_t ache_abs_u(int64_t x) { return x < 0 ? (uint64_t)(-(x + 1)) + 1 : (uint64_t)x; }\n"
+           "static uint64_t ache_gcd_u(uint64_t a, uint64_t b) {\n"
+           "  while (b) { uint64_t t = a %% b; a = b; b = t; }\n"
+           "  return a;\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_gcd(int64_t a, int64_t b) {\n"
+           "  uint64_t g = ache_gcd_u(ache_abs_u(a), ache_abs_u(b));\n"
+           "  if (g > (uint64_t)INT64_MAX) { fprintf(stderr, \"gcd: overflow\\n\"); exit(1); }\n"
+           "  return (int64_t)g;\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_lcm(int64_t a, int64_t b) {\n"
+           "  if (!a || !b) return 0;\n"
+           "  uint64_t ua = ache_abs_u(a), ub = ache_abs_u(b);\n"
+           "  uint64_t q = ua / ache_gcd_u(ua, ub);\n"
+           "  if (q > (uint64_t)INT64_MAX / ub) { fprintf(stderr, \"lcm: overflow\\n\"); exit(1); }\n"
+           "  return (int64_t)(q * ub);\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {\n"
            "  size_t la=strlen(a), lb=strlen(b);\n"

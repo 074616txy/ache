@@ -2902,6 +2902,54 @@ reject "max string" 'fn main() { print(max("a", "b")) }'
 check_diff "$T/ache-reject.ache"
 reject "abs redefinition" 'fn abs(x: int) -> int { return x } fn main() { }'
 check_diff "$T/ache-reject.ache"
+# gcd/lcm are exact integer math next to abs/min/max: signs are
+# ignored, gcd(0, 0) is 0 and lcm(0, x) is 0. A result of 2^63
+# (only reachable through INT64_MIN) traps like abs(INT64_MIN)
+# instead of wrapping, and lcm divides before it multiplies so
+# representable results never overflow on the way.
+printf 'fn main() { print(gcd(12, 18)) print(gcd(-12, 18)) print(gcd(12, -18)) print(gcd(0, 5)) print(gcd(5, 0)) print(gcd(0, 0)) print(gcd(17, 5)) print(gcd(1071, 462)) print(gcd(-9223372036854775807 - 1, 2)) print(gcd(-9223372036854775807 - 1, 4611686018427387904)) print(lcm(4, 6)) print(lcm(-4, 6)) print(lcm(0, 5)) print(lcm(5, 0)) print(lcm(0, 0)) print(lcm(21, 6)) print(lcm(4611686018427387904, 2)) print(lcm(3037000499, 3037000500)) }\n' > "$T/ache-gcdlcm.ache"
+"$SEED" emit-c "$T/ache-gcdlcm.ache" > "$T/ache-gcdlcm.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-gcdlcm" "$T/ache-gcdlcm.c"
+[ "$("$T/ache-gcdlcm")" = "6
+6
+6
+5
+5
+0
+1
+21
+2
+4611686018427387904
+12
+12
+0
+0
+0
+42
+4611686018427387904
+9223372033963249500" ] || { echo "FAIL gcd/lcm"; "$T/ache-gcdlcm"; exit 1; }
+check_diff "$T/ache-gcdlcm.ache"
+emit_diff "$T/ache-gcdlcm.ache"
+for bad_gcd in 'gcd(-9223372036854775807 - 1, 0)' 'gcd(0, -9223372036854775807 - 1)' 'gcd(-9223372036854775807 - 1, -9223372036854775807 - 1)' 'lcm(-9223372036854775807 - 1, 1)' 'lcm(4611686018427387904, 3)' 'lcm(9223372036854775807, 2)'; do
+    printf 'fn main() { print(%s) }\n' "$bad_gcd" > "$T/ache-gcdlcm-bad.ache"
+    "$SEED" emit-c "$T/ache-gcdlcm-bad.ache" > "$T/ache-gcdlcm-bad.c"
+    cc -O2 -Wall -Wextra -Werror -o "$T/ache-gcdlcm-bad" "$T/ache-gcdlcm-bad.c"
+    rc=0; err=$("$T/ache-gcdlcm-bad" 2>&1 >/dev/null) || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL $bad_gcd rc=$rc"; exit 1; }
+    case "$err" in "gcd: overflow"|"lcm: overflow") ;; *) echo "FAIL $bad_gcd err=$err"; exit 1;; esac
+done
+reject "gcd float arg" 'fn main() { print(gcd(1.0, 2)) }'
+check_diff "$T/ache-reject.ache"
+reject "lcm string arg" 'fn main() { print(lcm(1, "x")) }'
+check_diff "$T/ache-reject.ache"
+reject "gcd arity" 'fn main() { print(gcd(1)) }'
+check_diff "$T/ache-reject.ache"
+reject "gcd redefinition" 'fn gcd(a: int, b: int) -> int { return a } fn main() { }'
+check_diff "$T/ache-reject.ache"
+reject "lcm redefinition" 'fn lcm(a: int, b: int) -> int { return a } fn main() { }'
+check_diff "$T/ache-reject.ache"
+reject "let shadows gcd" 'fn main() { let gcd = 1 print(gcd) }'
+check_diff "$T/ache-reject.ache"
 # sort_strings sorts a string array in place in byte order;
 # reverse reverses either array kind in place. Both need a mutable
 # place, like sort.
