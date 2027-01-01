@@ -1992,7 +1992,7 @@ fn native_aliases_immutable(idx: int, shadow: string) -> bool {
             while id < len(functions_native) {
                 if functions_native[id] == ntext[f] {
                     return is_array_kind(fn_types[id]) ||
-                           fn_types[id] == 5 || fn_types[id] >= 100
+                           fn_types[id] == 5
                 }
                 id += 1
             }
