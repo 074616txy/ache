@@ -671,6 +671,80 @@ for name in rej-reserved-lower rej-reserved-local rej-index-immutable \
     map_reject "$name"
 done
 echo "PASS native checker-shape rejections"
+# Bool and void are their own kinds, not int: a bool is not a map
+# value or an if condition's int, a void call is not a value, a
+# valued function must return on every path, and main returns int
+# or nothing. The positive shapes below must still compile and run.
+cat >boolvoid.ache <<'EOF'
+fn yes() -> bool {
+    return true
+}
+fn greet() {
+    return print(9)
+}
+fn main() {
+    let mut m = map_new()
+    map_set(m, "a", 1)
+    if map_has(m, "a") && yes() {
+        print(map_get(m, "a"))
+    }
+    print(yes() == true)
+    print(!yes())
+    greet()
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 boolvoid.ache boolvoid.bin
+timeout 30 env -i PATH=/none ./boolvoid.bin >"$tmp/actual.out"
+printf '1\n1\n0\n9\n' | cmp - "$tmp/actual.out"
+echo "PASS native bool and void shapes"
+cat >rej-bool-value.ache <<'EOF'
+fn main() {
+    let mut m = map_new()
+    map_set(m, "a", true)
+}
+EOF
+cat >rej-int-condition.ache <<'EOF'
+fn main() {
+    let mut m = map_new()
+    if map_len(m) {
+        print(1)
+    }
+}
+EOF
+cat >rej-void-value.ache <<'EOF'
+fn g() {
+    print(9)
+}
+fn main() {
+    let x = g()
+    print(x)
+}
+EOF
+cat >rej-void-return-int.ache <<'EOF'
+fn g() {
+    return 5
+}
+fn main() {
+    g()
+}
+EOF
+cat >rej-missing-return.ache <<'EOF'
+fn f() -> string {
+}
+fn main() {
+    print(f())
+}
+EOF
+cat >rej-main-bool.ache <<'EOF'
+fn main() -> bool {
+    return true
+}
+EOF
+for name in rej-bool-value rej-int-condition rej-void-value \
+            rej-void-return-int rej-missing-return rej-main-bool; do
+    map_reject "$name"
+done
+echo "PASS native bool and void rejections"
 # Known subset limits must reject cleanly: rc 1, no output file.
 # check/emit now get past the map and string builtins and reject
 # on parse_float, the next unsupported builtin in both files.
