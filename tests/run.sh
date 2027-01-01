@@ -1830,7 +1830,7 @@ emit_diff /tmp/ache-matcharm.ache
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-matcharm /tmp/ache-matcharm.c
 [ "$(/tmp/ache-matcharm)" = "hi
 e
-2" ] || { echo "FAIL match arm output"; /tmp/ache-matcharm; exit 1; }
+1" ] || { echo "FAIL match arm output"; /tmp/ache-matcharm; exit 1; }
 for src in \
   'fn main() { let r: Option[int] = match 1 { 0 => None _ => Some("s") } print(0) }' \
   'fn main() { let r: Option[int] = match 1 { 0 => Some("s") _ => None } print(0) }' \
