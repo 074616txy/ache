@@ -1476,6 +1476,40 @@ expect_fail 1 "trap order ran" /tmp/ache-traporder > /tmp/ache-traporder.out 2> 
 [ ! -s /tmp/ache-traporder.out ] || { echo "FAIL right side ran before left trap"; exit 1; }
 grep -q "division by zero" /tmp/ache-traporder.err || { echo "FAIL trap order message"; exit 1; }
 emit_diff /tmp/ache-traporder.ache
+# constant folding: pure constant subtrees fold to one literal,
+# literal string concatenation becomes adjacent C literals, and a
+# provably safe constant divisor/shift drops the runtime trap
+# check -- but a divisor of -1 keeps ache_div (INT64_MIN / -1
+# traps), and trapping constants stay runtime traps
+printf '%s\n' 'fn main() { print(1 + 2 * 3) print(100 / 7) print(1 << 10) print("hello" + " " + "world") print(len("hello")) print(byte_at("hello", 1)) print(9223372036854775807 + 1) let mut x = 41 print(x / 2) print(x % 2) print(x << 3) x /= 4 print(x) print(x / -1) let a = [1, 2, 3] print(len(a)) print(2 < 3) print("abc" == "abc") }' > /tmp/ache-fold.ache
+./seed/ache emit-c /tmp/ache-fold.ache > /tmp/ache-fold.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-fold /tmp/ache-fold.c
+[ "$(/tmp/ache-fold)" = "7
+14
+1024
+hello world
+5
+101
+-9223372036854775808
+20
+1
+328
+10
+-10
+3
+1
+1" ] || { echo "FAIL constant folding"; /tmp/ache-fold; exit 1; }
+grep -qF 'puts("hello" " " "world")' /tmp/ache-fold.c || { echo "FAIL literal concat not adjacent literals"; exit 1; }
+grep -qF '(ache_v_x / 2LL)' /tmp/ache-fold.c || { echo "FAIL safe divisor kept ache_div"; exit 1; }
+grep -qF 'ache_div(ache_v_x, -1LL)' /tmp/ache-fold.c || { echo "FAIL divisor -1 lost its trap check"; exit 1; }
+grep -qF 'INT64_MIN' /tmp/ache-fold.c || { echo "FAIL folded INT64_MIN spelling"; exit 1; }
+emit_diff /tmp/ache-fold.ache
+printf 'fn main() { print(1 << 64) }\n' > /tmp/ache-foldtrap.ache
+./seed/ache emit-c /tmp/ache-foldtrap.ache > /tmp/ache-foldtrap.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-foldtrap /tmp/ache-foldtrap.c
+expect_fail 1 "constant shift trap folded away" /tmp/ache-foldtrap > /tmp/ache-foldtrap.out 2> /tmp/ache-foldtrap.err
+grep -q "shift count out of range" /tmp/ache-foldtrap.err || { echo "FAIL constant shift trap message"; exit 1; }
+emit_diff /tmp/ache-foldtrap.ache
 printf 'struct Point { x: int, y: int }\nlet mut n = 0\nfn next() -> int { n = n + 1 return n }\nfn take(p: Point, k: int) -> int { return p.x * 10 + p.y + k }\nfn main() { let mut q = Point(0, 0) let p = Point(3, 4) print(take(q = p, next())) print(take(match next() { 2 => q = Point(5, 6), _ => Point(9, 9) }, next())) }\n' > /tmp/ache-assignarg.ache
 ./seed/ache emit-c /tmp/ache-assignarg.ache > /tmp/ache-assignarg.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-assignarg /tmp/ache-assignarg.c
