@@ -1,0 +1,33 @@
+// String interpolation: f"..." with {expr} holes. Holes must
+// be scalar (string, int, float, bool) and render as the value
+// itself, str(), str_float(), and true/false. {{ and }} are
+// literal braces; holes evaluate left to right, once each.
+let mut counter = 0
+
+fn bump() -> int {
+    counter += 1
+    return counter
+}
+
+fn show[T](v: T) -> string {
+    return f"[{v}]"
+}
+
+fn main() {
+    let name = "world"
+    let n = 41
+    print(f"hi {name}, n + 1 = {n + 1}")
+    print(f"float {1.5} bool {true} {false}")
+    print(f"braces {{x}} and {{{n}}}")
+    print(f"nested {f"inner {n}"}")
+    print(f"")
+    print(f"plain, no holes")
+    print(f"order {bump()}{bump()}")
+    print(show(7))
+    print(show(2.5))
+    print(show(true))
+    print(show("s"))
+    let f = 3
+    print(f"f itself: {f}")
+    print(f"match {match n { 41 => "yes", _ => "no" }}")
+}

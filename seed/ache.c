@@ -153,7 +153,7 @@ static void *aalloc(size_t n) {
 }
 
 /* ---------- lexer ---------- */
-enum { T_EOF, T_IDENT, T_KW, T_INT, T_FLOAT, T_STRING, T_OP };
+enum { T_EOF, T_IDENT, T_KW, T_INT, T_FLOAT, T_STRING, T_OP, T_FSTRING };
 typedef struct { int kind, line, col; const char *s; size_t n; } Token;
 static Token *toks; static int ntoks, toks_cap;
 static const char *src; static const char *src_path; static size_t pos, srclen; static int line_no = 1, col_no = 1;
@@ -252,6 +252,28 @@ static void push_tok(int kind, int l, int c, const char *s, size_t n) {
     if (ntoks == toks_cap) { toks_cap = toks_cap*2 + 256; toks = realloc(toks, toks_cap*sizeof(Token)); }
     toks[ntoks++] = (Token){kind, l, c, s, n};
 }
+/* f-string lexing is a mode stack: a chunk frame (depth 0)
+   scans literal text and emits one FSTRING token per chunk,
+   whose text is a synthesized quoted chunk ({{ and }} already
+   collapsed to single braces, escapes verbatim), so downstream
+   string handling is unchanged. A single { emits the chunk,
+   an OP { token, and pushes a hole frame (brace depth 1);
+   hole tokens lex normally, { and } adjust the depth, and the
+   } that reaches depth 0 emits OP } and resumes the chunk.
+   Nested f-strings push another chunk frame. The protocol is
+   FSTRING ( OP{ tokens OP} FSTRING )* with the final chunk
+   always emitted, so the parser never guesses termination.
+   f is an ordinary identifier everywhere else: only the
+   zero-gap f" adjacency is a prefix. */
+typedef struct { int depth, line, col, cline, ccol; } FFrame;
+static FFrame *fstack; static int nfstack, fstack_cap;
+static void fpush(int depth, int line, int col, int cline, int ccol) {
+    if (nfstack == fstack_cap) {
+        fstack_cap = fstack_cap*2 + 16;
+        fstack = realloc(fstack, fstack_cap*sizeof(FFrame));
+    }
+    fstack[nfstack++] = (FFrame){depth, line, col, cline, ccol};
+}
 static void lex_all(void) {
     if (srclen >= 3 && (unsigned char)src[0]==0xEF &&
         (unsigned char)src[1]==0xBB && (unsigned char)src[2]==0xBF) pos = 3;
@@ -266,10 +288,74 @@ static void lex_all(void) {
     }
     while (peek()) {
         int c = peek();
-        if (c==' '||c=='\t'||c=='\r'||c=='\n') { adv(); continue; }
-        if (c=='/' && peek2()=='/') { while (peek() && peek()!='\n' && peek()!='\r') adv(); continue; }
+        if (nfstack && fstack[nfstack-1].depth == 0) {
+            /* literal chunk of an f-string */
+            FFrame fr = fstack[nfstack-1];
+            size_t cap = 64, len = 0;
+            char *buf = xmalloc(cap);
+            buf[len++] = '"';
+            for (;;) {
+                int ch = peek();
+                if (!ch || ch=='\n') {
+                    fprintf(stderr, "error %d:%d unterminated string\n", fr.line, fr.col);
+                    exit(1);
+                }
+                if (ch=='"' || (ch=='{' && peek2()!='{')) break;
+                if (ch=='}' && peek2()!='}') {
+                    fprintf(stderr, "error %d:%d single '}' in f-string\n", line_no, col_no);
+                    exit(1);
+                }
+                if (len + 4 > cap) { cap *= 2; buf = xrealloc(buf, cap); }
+                if (ch=='\\') {
+                    int e = peek2();
+                    if (e && e!='\n' && !strchr("ntr\\\"", e)) {
+                        fprintf(stderr, "error %d:%d invalid escape sequence '\\", line_no, col_no);
+                        print_escaped(stderr, src + pos + 1, 1);
+                        fprintf(stderr, "'\n");
+                        exit(1);
+                    }
+                    buf[len++] = adv();
+                    if (peek() && peek()!='\n') buf[len++] = adv();
+                    continue;
+                }
+                if ((ch=='{' || ch=='}') && peek2()==ch) {
+                    buf[len++] = ch; adv(); adv(); continue;
+                }
+                buf[len++] = adv();
+            }
+            if (len + 2 > cap) { cap *= 2; buf = xrealloc(buf, cap); }
+            buf[len++] = '"';
+            push_tok(T_FSTRING, fr.cline, fr.ccol, buf, len);
+            if (peek()=='"') { adv(); nfstack--; }
+            else {
+                int bl = line_no, bc = col_no;
+                adv();
+                push_tok(T_OP, bl, bc, "{", 1);
+                fpush(1, bl, bc, bl, bc);
+            }
+            continue;
+        }
+        if (c==' '||c=='\t'||c=='\r'||c=='\n') {
+            if (c=='\n' && nfstack) {
+                fprintf(stderr, "error %d:%d unterminated f-string hole\n",
+                        fstack[nfstack-1].line, fstack[nfstack-1].col);
+                exit(1);
+            }
+            adv(); continue;
+        }
+        if (c=='/' && peek2()=='/') {
+            if (nfstack) {
+                fprintf(stderr, "error %d:%d comment inside f-string hole\n", line_no, col_no);
+                exit(1);
+            }
+            while (peek() && peek()!='\n' && peek()!='\r') adv();
+            continue;
+        }
         int l = line_no, cc = col_no; size_t start = pos;
-        if (isalpha(c) || c=='_') {
+        if (c=='f' && peek2()=='"') {
+            adv(); adv();
+            fpush(0, l, cc, l, cc);
+        } else if (isalpha(c) || c=='_') {
             while (isalnum(peek()) || peek()=='_') adv();
             push_tok(is_keyword(src+start, pos-start) ? T_KW : T_IDENT,
                      l, cc, src+start, pos-start);
@@ -332,7 +418,24 @@ static void lex_all(void) {
                    print_escaped(stderr, src + start, 1);
                    fprintf(stderr, "'\n"); exit(1); }
             push_tok(T_OP, l, cc, src+start, pos-start);
+            if (nfstack && fstack[nfstack-1].depth > 0 &&
+                pos-start == 1 && (c=='{' || c=='}')) {
+                if (c=='{') fstack[nfstack-1].depth++;
+                else if (--fstack[nfstack-1].depth == 0) {
+                    nfstack--;
+                    fstack[nfstack-1].cline = line_no;
+                    fstack[nfstack-1].ccol = col_no;
+                }
+            }
         }
+    }
+    if (nfstack) {
+        FFrame fr = fstack[nfstack-1];
+        if (fr.depth > 0)
+            fprintf(stderr, "error %d:%d unterminated f-string hole\n", fr.line, fr.col);
+        else
+            fprintf(stderr, "error %d:%d unterminated string\n", fr.line, fr.col);
+        exit(1);
     }
     push_tok(T_EOF, line_no, col_no, "", 0);
 }
@@ -342,12 +445,12 @@ enum { N_PROGRAM, N_USE, N_FN, N_PARAM, N_BLOCK, N_LET, N_IF, N_FOR, N_WHILE,
        N_RETURN, N_EXPR, N_CALL, N_FIELD, N_INDEX, N_BIN, N_UN, N_TRY,
        N_LAMBDA, N_IDENT, N_INT, N_FLOAT, N_STRING, N_BOOL, N_NIL, N_ARRAY,
        N_STRUCT, N_ENUM, N_MATCH, N_ARM, N_BREAK, N_CONTINUE, N_FNTYPE,
-       N_TPARAM, N_TYPEAPP, N_TRAIT, N_IMPL, N_ORPAT };
+       N_TPARAM, N_TYPEAPP, N_TRAIT, N_IMPL, N_ORPAT, N_INTERP };
 static const char *node_names[] = {
     "program","use","fn","param","block","let","if","for","while","return",
     "expr","call","field","index","bin","un","try","lambda","ident","int",
     "float","string","bool","nil","array","struct","enum","match","arm","break","continue","fntype",
-    "tparam","typeapp","trait","impl","orpat"
+    "tparam","typeapp","trait","impl","orpat","interp"
 };
 typedef struct { int kind, child, next, last, flag, line, col, file; const char *s; size_t n; } Node;
 static char **file_paths; static int nfile_paths, file_paths_cap;
@@ -720,6 +823,68 @@ static int parse_primary(void) {
     if (t->kind == T_INT)    { tp++; return new_node(N_INT, t->s, t->n); }
     if (t->kind == T_FLOAT)  { tp++; return new_node(N_FLOAT, t->s, t->n); }
     if (t->kind == T_STRING) { tp++; return new_node(N_STRING, t->s, t->n); }
+    if (t->kind == T_FSTRING) {
+        /* f"hi {name} {n + 1}!": the lexer already split the
+           literal into FSTRING chunks around OP{ expr OP}. Fold
+           left into a + chain of string chunks and interp nodes
+           (one child: the hole expression). The checker allows
+           scalar holes only and codegen converts by hole type:
+           string identity, int via ache_str, float via
+           ache_str_float, bool as true/false. A hole-free
+           f-string still wraps its chunk in interp, so it is
+           never a match-pattern literal. */
+        depth_enter();
+        int fl = t->line, fc = t->col;
+        int acc = -1, holes = 0;
+        for (;;) {
+            Token *chunk = cur();
+            tp++;
+            if (chunk->n > 2 || (holes == 0 && !is_op("{"))) {
+                int sn = new_node(N_STRING, chunk->s, chunk->n);
+                nodes[sn].line = chunk->line; nodes[sn].col = chunk->col;
+                if (acc < 0) acc = sn;
+                else {
+                    int bin = new_node(N_BIN, "+", 1);
+                    nodes[bin].line = fl; nodes[bin].col = fc;
+                    add_child(bin, acc); add_child(bin, sn); acc = bin;
+                }
+            }
+            if (!is_op("{")) break;
+            int bl = cur()->line, bc = cur()->col;
+            tp++;
+            if (is_op("}")) {
+                fprintf(stderr, "error %d:%d empty f-string hole\n", bl, bc);
+                exit(1);
+            }
+            int hole = parse_expr();
+            if (is_op(":") || is_op("!")) {
+                fprintf(stderr, "error %d:%d format specs are not supported in f-strings\n",
+                        cur()->line, cur()->col);
+                exit(1);
+            }
+            expect_op("}");
+            holes++;
+            int node = new_node(N_INTERP, 0, 0);
+            nodes[node].line = nodes[hole].line;
+            nodes[node].col = nodes[hole].col;
+            add_child(node, hole);
+            if (acc < 0) acc = node;
+            else {
+                int bin = new_node(N_BIN, "+", 1);
+                nodes[bin].line = fl; nodes[bin].col = fc;
+                add_child(bin, acc); add_child(bin, node); acc = bin;
+            }
+            if (cur()->kind != T_FSTRING) die("f-string chunk");
+        }
+        if (holes == 0) {
+            int node = new_node(N_INTERP, 0, 0);
+            nodes[node].line = fl; nodes[node].col = fc;
+            add_child(node, acc);
+            acc = node;
+        }
+        parse_depth--;
+        return acc;
+    }
     if (t->kind == T_IDENT)  { tp++; return new_node(N_IDENT, t->s, t->n); }
     if (is_kw("true") || is_kw("false")) { tp++; return new_node(N_BOOL, t->s, t->n); }
     if (is_kw("nil")) { tp++; return new_node(N_NIL, t->s, t->n); }
@@ -1804,6 +1969,7 @@ static int infer_compute(int idx) {
         case N_INT: return TY_INT;
         case N_FLOAT: return TY_FLOAT;
         case N_STRING: return TY_STR;
+        case N_INTERP: return TY_STR;
         case N_BOOL: return TY_BOOL;
         case N_NIL: return TY_NIL;
         case N_IDENT: {
@@ -2975,6 +3141,17 @@ static void gen_expr(int idx) {
         }
         case N_BOOL:
             printf("%.*s", (int)nd->n, nd->s); break;
+        case N_INTERP: {
+            int hole = nd->child;
+            int ty = infer(hole);
+            if (ty == TY_STR) gen_expr(hole);
+            else if (ty == TY_INT) { printf("ache_str("); gen_expr(hole); printf(")"); }
+            else if (ty == TY_FLOAT) { printf("ache_str_float("); gen_expr(hole); printf(")"); }
+            else if (ty == TY_BOOL) {
+                printf("(("); gen_expr(hole); printf(") ? \"true\" : \"false\")");
+            } else cg_die("interpolated value without scalar type", idx);
+            break;
+        }
         case N_IDENT: {
             if (is_ctor_name(nd->s, nd->n, "None")) {
                 printf("((AcheOpt){0, 0})"); break;
@@ -5302,6 +5479,26 @@ static void check_expr(int idx) {
             break;
         }
         case N_STRING: case N_BOOL: break;
+        case N_INTERP: {
+            int hole = nd->child;
+            check_expr(hole);
+            int ty = infer(hole);
+            if (ty != TY_INT && ty != TY_FLOAT && ty != TY_BOOL &&
+                ty != TY_STR) {
+                size_t tnn = 0;
+                const char *tn = expr_type_name(hole, &tnn);
+                const char *word = tn ? tn :
+                    ty == TY_VOID ? "void" :
+                    is_array_ty(ty) ? "array" :
+                    ty == TY_MAP ? "map" :
+                    ty == TY_FN ? "fn" :
+                    ty == TY_NIL ? "nil" : "?";
+                check_node = hole;
+                check_die("cannot interpolate this type in f-string",
+                          word, tn ? tnn : strlen(word));
+            }
+            break;
+        }
         case N_NIL:
             /* No nullable types yet: nil must not slip through as
                TY_UNKNOWN, which every check exempts. */
@@ -12146,7 +12343,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
     if (nnodes >= ACHE_MODULE_MAX_NODES) { fprintf(stderr, "corrupt .acheb: too many nodes (limit %d)\n", ACHE_MODULE_MAX_NODES); exit(1); }
     if (r->at >= r->len) { fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1); }
     int kind = r->p[r->at++];
-    if (kind > N_ORPAT) { fprintf(stderr, "corrupt .acheb: bad node kind %d\n", kind); exit(1); }
+    if (kind > N_INTERP) { fprintf(stderr, "corrupt .acheb: bad node kind %d\n", kind); exit(1); }
     /* pack writes a program root, a mut flag (0 or 1, and 1 only
        on a let), and 1-based positions that fit the int fields
        they are read back into. Anything else is not a module
@@ -12478,7 +12675,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
             [N_FLOAT]=0,[N_STRING]=0,[N_BOOL]=0,[N_NIL]=0,[N_ARRAY]=0,
             [N_STRUCT]=0,[N_ENUM]=0,[N_MATCH]=2,[N_ARM]=2,
             [N_BREAK]=0,[N_CONTINUE]=0,[N_FNTYPE]=1,
-            [N_TPARAM]=0,[N_TYPEAPP]=1,[N_TRAIT]=0,[N_IMPL]=1,[N_ORPAT]=2 };
+            [N_TPARAM]=0,[N_TYPEAPP]=1,[N_TRAIT]=0,[N_IMPL]=1,[N_ORPAT]=2,[N_INTERP]=1 };
         static const int max_kids[] = {
             [N_PROGRAM]=-1,[N_USE]=-1,[N_FN]=-1,[N_PARAM]=1,[N_BLOCK]=-1,
             [N_LET]=2,[N_IF]=3,[N_FOR]=2,[N_WHILE]=2,[N_RETURN]=1,
@@ -12487,7 +12684,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
             [N_FLOAT]=0,[N_STRING]=0,[N_BOOL]=0,[N_NIL]=0,[N_ARRAY]=-1,
             [N_STRUCT]=-1,[N_ENUM]=-1,[N_MATCH]=-1,[N_ARM]=3,
             [N_BREAK]=0,[N_CONTINUE]=0,[N_FNTYPE]=-1,
-            [N_TPARAM]=-1,[N_TYPEAPP]=-1,[N_TRAIT]=-1,[N_IMPL]=-1,[N_ORPAT]=-1 };
+            [N_TPARAM]=-1,[N_TYPEAPP]=-1,[N_TRAIT]=-1,[N_IMPL]=-1,[N_ORPAT]=-1,[N_INTERP]=1 };
         int bad = kids < (uint64_t)min_kids[kind] ||
                   (max_kids[kind] >= 0 && kids > (uint64_t)max_kids[kind]);
         int i = 0;
@@ -12497,7 +12694,8 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
                        ck == N_BIN || ck == N_UN || ck == N_TRY ||
                        ck == N_LAMBDA || ck == N_IDENT || ck == N_INT ||
                        ck == N_FLOAT || ck == N_STRING || ck == N_BOOL ||
-                       ck == N_NIL || ck == N_ARRAY || ck == N_MATCH;
+                       ck == N_NIL || ck == N_ARRAY || ck == N_MATCH ||
+                       ck == N_INTERP;
             int last = (uint64_t)(i + 1) == kids;
             int arrow = ck == N_PARAM && nodes[c].n == 2 &&
                         nodes[c].s[0] == '-' && nodes[c].s[1] == '>';
@@ -14019,7 +14217,7 @@ int main(int argc, char **argv) {
     src = buf; srclen = sz; src_path = argv[2];
     lex_all();
     if (!strcmp(argv[1], "lex")) {
-        static const char *kn[] = {"EOF","IDENT","KW","INT","FLOAT","STRING","OP"};
+        static const char *kn[] = {"EOF","IDENT","KW","INT","FLOAT","STRING","OP","FSTRING"};
         for (int i=0;i<ntoks;i++) {
             printf("%s %d:%d ", kn[toks[i].kind], toks[i].line, toks[i].col);
             print_escaped(stdout, toks[i].s, toks[i].n);

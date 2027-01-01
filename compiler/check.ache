@@ -304,12 +304,101 @@ fn lex_all(src: string) {
     let mut i = 0
     let mut line = 1
     let mut col = 1
+    // f-string mode stack, mirroring the seed: a chunk frame
+    // (depth 0) scans literal text and emits one FSTRING token
+    // per chunk, its text a synthesized quoted chunk with {{
+    // and }} already collapsed; a single { emits the chunk, an
+    // OP { token, and pushes a hole frame (brace depth 1) whose
+    // tokens lex normally until the matching } resumes the
+    // chunk. Nested f-strings push another chunk frame. f is an
+    // ordinary identifier everywhere else: only zero-gap f" is
+    // a prefix.
+    let mut fdepth = [0]
+    let mut fline = [0]
+    let mut fcol = [0]
+    let mut fcline = [0]
+    let mut fccol = [0]
+    let mut flen = 0
     if n >= 3 && byte_at(src, 0) == 239 && byte_at(src, 1) == 187 && byte_at(src, 2) == 191 {
         i = 3
     }
     while i < n {
         let c = byte_at(src, i)
-        if c == 0 {
+        if flen > 0 && fdepth[flen - 1] == 0 {
+            let mut parts = ["\""]
+            let mut run = i
+            let mut done = false
+            while !done {
+                if i >= n || byte_at(src, i) == 10 {
+                    lex_error(fline[flen - 1], fcol[flen - 1],
+                              "unterminated string")
+                }
+                let ch = byte_at(src, i)
+                if ch == 34 || (ch == 123 &&
+                                (i + 1 >= n || byte_at(src, i + 1) != 123)) {
+                    done = true
+                } else if ch == 125 &&
+                          (i + 1 >= n || byte_at(src, i + 1) != 125) {
+                    lex_error(line, col, "single '}' in f-string")
+                } else if ch == 92 {
+                    if i + 1 < n && byte_at(src, i + 1) != 10 {
+                        let e = byte_at(src, i + 1)
+                        if e != 110 && e != 116 && e != 114 && e != 92 &&
+                           e != 34 {
+                            lex_error(line, col,
+                                      "invalid escape sequence '\\" +
+                                      esc(chr(e)) + "'")
+                        }
+                        i += 2
+                        col += 2
+                    } else {
+                        lex_error(fline[flen - 1], fcol[flen - 1],
+                                  "unterminated string")
+                    }
+                } else if (ch == 123 || ch == 125) && i + 1 < n &&
+                          byte_at(src, i + 1) == ch {
+                    if run < i {
+                        push(parts, slice(src, run, i))
+                    }
+                    push(parts, chr(ch))
+                    i += 2
+                    col += 2
+                    run = i
+                } else {
+                    i += 1
+                    col += 1
+                }
+            }
+            if run < i {
+                push(parts, slice(src, run, i))
+            }
+            push(parts, "\"")
+            push_tok("FSTRING", fcline[flen - 1], fccol[flen - 1],
+                     join(parts, ""))
+            if byte_at(src, i) == 34 {
+                i += 1
+                col += 1
+                flen -= 1
+            } else {
+                push_tok("OP", line, col, "{")
+                if flen < len(fdepth) {
+                    fdepth[flen] = 1
+                    fline[flen] = line
+                    fcol[flen] = col
+                    fcline[flen] = line
+                    fccol[flen] = col
+                } else {
+                    push(fdepth, 1)
+                    push(fline, line)
+                    push(fcol, col)
+                    push(fcline, line)
+                    push(fccol, col)
+                }
+                flen += 1
+                i += 1
+                col += 1
+            }
+        } else if c == 0 {
             if cur_file > 0 {
                 eprint("error: NUL byte in " + esc_path(file_paths[cur_file]))
             } else {
@@ -317,6 +406,10 @@ fn lex_all(src: string) {
             }
             exit(1)
         } else if c == 10 {
+            if flen > 0 {
+                lex_error(fline[flen - 1], fcol[flen - 1],
+                          "unterminated f-string hole")
+            }
             i += 1
             line += 1
             col = 1
@@ -333,10 +426,30 @@ fn lex_all(src: string) {
             i += 1
             col += 1
         } else if c == 47 && i + 1 < n && byte_at(src, i + 1) == 47 {
+            if flen > 0 {
+                lex_error(line, col, "comment inside f-string hole")
+            }
             while i < n && byte_at(src, i) != 10 && byte_at(src, i) != 13 {
                 i += 1
                 col += 1
             }
+        } else if c == 102 && i + 1 < n && byte_at(src, i + 1) == 34 {
+            if flen < len(fdepth) {
+                fdepth[flen] = 0
+                fline[flen] = line
+                fcol[flen] = col
+                fcline[flen] = line
+                fccol[flen] = col
+            } else {
+                push(fdepth, 0)
+                push(fline, line)
+                push(fcol, col)
+                push(fcline, line)
+                push(fccol, col)
+            }
+            flen += 1
+            i += 2
+            col += 2
         } else if is_ident_start(c) {
             let start = i
             let scol = col
@@ -486,10 +599,30 @@ fn lex_all(src: string) {
                 push_tok("OP", line, scol, chr(c))
                 i += 1
                 col += 1
+                if flen > 0 && fdepth[flen - 1] > 0 &&
+                   (c == 123 || c == 125) {
+                    if c == 123 {
+                        fdepth[flen - 1] += 1
+                    } else {
+                        fdepth[flen - 1] -= 1
+                        if fdepth[flen - 1] == 0 {
+                            flen -= 1
+                            fcline[flen - 1] = line
+                            fccol[flen - 1] = col
+                        }
+                    }
+                }
             } else {
                 lex_error(line, scol, "unexpected character '" + esc(chr(c)) + "'")
             }
         }
+    }
+    if flen > 0 {
+        if fdepth[flen - 1] > 0 {
+            lex_error(fline[flen - 1], fcol[flen - 1],
+                      "unterminated f-string hole")
+        }
+        lex_error(fline[flen - 1], fcol[flen - 1], "unterminated string")
     }
     push_tok("EOF", line, col, "")
 }
@@ -655,6 +788,85 @@ fn parse_primary() -> int {
     if kind == "STRING" {
         tp += 1
         return new_node("string", text)
+    }
+    if kind == "FSTRING" {
+        // f"hi {name} {n + 1}!": the lexer split the literal
+        // into FSTRING chunks around OP{ expr OP}. Fold left
+        // into a + chain of string chunks and interp nodes (one
+        // child: the hole expression), mirroring the seed. The
+        // checker allows scalar holes only; codegen converts by
+        // hole type. A hole-free f-string still wraps its chunk
+        // in interp, so it is never a match-pattern literal.
+        parse_depth += 1
+        if parse_depth > 256 {
+            eprint("error: nesting too deep")
+            exit(1)
+        }
+        let fl = tline[tp]
+        let fc = tcol[tp]
+        let mut acc = -1
+        let mut holes = 0
+        let mut done = false
+        while !done {
+            let chunk_text = cur_text()
+            let chunk_line = tline[tp]
+            let chunk_col = tcol[tp]
+            tp += 1
+            if len(chunk_text) > 2 || (holes == 0 && !is_op("{")) {
+                let sn = new_node_at("string", chunk_text,
+                                     chunk_line, chunk_col)
+                if acc < 0 {
+                    acc = sn
+                } else {
+                    let bin = new_node_at("bin", "+", fl, fc)
+                    add_child(bin, acc)
+                    add_child(bin, sn)
+                    acc = bin
+                }
+            }
+            if !is_op("{") {
+                done = true
+            } else {
+                let bl = tline[tp]
+                let bc = tcol[tp]
+                tp += 1
+                if is_op("}") {
+                    eprint("error " + str(bl) + ":" + str(bc) +
+                           " empty f-string hole")
+                    exit(1)
+                }
+                let hole = parse_expr()
+                if is_op(":") || is_op("!") {
+                    eprint("error " + str(tline[tp]) + ":" +
+                           str(tcol[tp]) +
+                           " format specs are not supported in f-strings")
+                    exit(1)
+                }
+                expect_op("}")
+                holes += 1
+                let node = new_node_at("interp", "", nline[hole],
+                                       ncol[hole])
+                add_child(node, hole)
+                if acc < 0 {
+                    acc = node
+                } else {
+                    let bin = new_node_at("bin", "+", fl, fc)
+                    add_child(bin, acc)
+                    add_child(bin, node)
+                    acc = bin
+                }
+                if cur_kind() != "FSTRING" {
+                    die("f-string chunk")
+                }
+            }
+        }
+        if holes == 0 {
+            let node = new_node_at("interp", "", fl, fc)
+            add_child(node, acc)
+            acc = node
+        }
+        parse_depth -= 1
+        return acc
     }
     if kind == "IDENT" {
         tp += 1
@@ -3357,6 +3569,9 @@ fn infer_compute(idx: int) -> int {
         return 1
     }
     if kind == "string" {
+        return 3
+    }
+    if kind == "interp" {
         return 3
     }
     if kind == "bool" {
@@ -7231,6 +7446,32 @@ fn check_expr_inner(idx: int) {
         return
     }
     if kind == "string" || kind == "bool" {
+        return
+    }
+    if kind == "interp" {
+        let hole = nchild[idx]
+        check_expr(hole)
+        let ty = infer(hole)
+        if ty != 0 && ty != 1 && ty != 2 && ty != 3 {
+            let mut word = expr_type_name(hole)
+            if word == "" {
+                if ty == 4 {
+                    word = "void"
+                } else if is_array_ty(ty) {
+                    word = "array"
+                } else if ty == 8 {
+                    word = "map"
+                } else if ty == 16 {
+                    word = "fn"
+                } else if ty == 11 {
+                    word = "nil"
+                } else {
+                    word = "?"
+                }
+            }
+            check_node = hole
+            check_die("cannot interpolate this type in f-string", word)
+        }
         return
     }
     if kind == "nil" {
