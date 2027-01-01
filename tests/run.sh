@@ -2984,6 +2984,70 @@ check_diff "$T/ache-reject.ache"
 reject "copy_file arity" 'fn main() { print(copy_file("a")) }'
 check_diff "$T/ache-reject.ache"
 reject "copy_file redefinition" 'fn copy_file(a: string, b: string) -> bool { return true } fn main() { print(1) }'
+# read_bytes/remove_dir: binary input strings cannot hold (NUL
+# included) round-trips through write_bytes, an empty file is an
+# empty array, and a file past one read chunk grows the array.
+# remove_dir removes only an empty directory: non-empty, a file,
+# a symlink to a directory, a missing path and "" are all false,
+# never a trap, and there is no recursive form.
+rm -rf "$T/ache-fsbytes"
+mkdir -p "$T/ache-fsbytes/sub"
+printf '\000\001\377A\000\n' > "$T/ache-fsbytes/data.bin"
+printf '' > "$T/ache-fsbytes/empty.bin"
+ln -s "$T/ache-fsbytes/sub" "$T/ache-fsbytes/dirlink"
+printf 'fn main() { let bs = read_bytes("'"$T"'/ache-fsbytes/data.bin") print(len(bs)) for b in bs { print(b) } print(len(read_bytes("'"$T"'/ache-fsbytes/empty.bin"))) print(write_bytes("'"$T"'/ache-fsbytes/copy.bin", bs)) print(len(read_bytes("'"$T"'/ache-fsbytes/copy.bin"))) print(read_bytes("'"$T"'/ache-fsbytes/copy.bin")[3]) let mut big = [] for i in 0..10000 { push(big, i %% 256) } print(write_bytes("'"$T"'/ache-fsbytes/big.bin", big)) let back = read_bytes("'"$T"'/ache-fsbytes/big.bin") print(len(back)) let mut sum = 0 for b in back { sum = sum + b } print(sum) print(back[9999]) print(remove_dir("'"$T"'/ache-fsbytes")) print(remove_dir("'"$T"'/ache-fsbytes/data.bin")) print(remove_dir("'"$T"'/ache-fsbytes/dirlink")) print(remove_dir("'"$T"'/ache-fsbytes/missing")) print(remove_dir("")) print(remove_dir("'"$T"'/ache-fsbytes/sub")) print(remove_dir("'"$T"'/ache-fsbytes/sub")) print(is_dir("'"$T"'/ache-fsbytes/sub")) }\n' > "$T/ache-fsbytes.ache"
+"$SEED" emit-c "$T/ache-fsbytes.ache" > "$T/ache-fsbytes.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-fsbytes-bin" "$T/ache-fsbytes.c"
+[ "$("$T/ache-fsbytes-bin")" = "6
+0
+1
+255
+65
+0
+10
+0
+1
+6
+65
+1
+10000
+1273080
+15
+0
+0
+0
+0
+0
+1
+0
+0" ] || { echo "FAIL read_bytes/remove_dir"; exit 1; }
+[ ! -e "$T/ache-fsbytes/sub" ] && [ -L "$T/ache-fsbytes/dirlink" ] || { echo "FAIL remove_dir state"; exit 1; }
+check_diff "$T/ache-fsbytes.ache"
+emit_diff "$T/ache-fsbytes.ache"
+# a missing path and a directory are read_file's failure, not an
+# empty array: message and exit 2
+printf 'fn main() { print(len(read_bytes("'"$T"'/ache-fsbytes/missing.bin"))) }\n' > "$T/ache-readbytes-missing.ache"
+"$SEED" emit-c "$T/ache-readbytes-missing.ache" > "$T/ache-readbytes-missing.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-readbytes-missing" "$T/ache-readbytes-missing.c"
+expect_fail 2 "read_bytes missing" "$T/ache-readbytes-missing" 2>/dev/null
+printf 'fn main() { print(len(read_bytes("'"$T"'/ache-fsbytes"))) }\n' > "$T/ache-readbytes-dir.ache"
+"$SEED" emit-c "$T/ache-readbytes-dir.ache" > "$T/ache-readbytes-dir.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-readbytes-dir" "$T/ache-readbytes-dir.c"
+expect_fail 2 "read_bytes directory" "$T/ache-readbytes-dir" 2>/dev/null
+emit_diff "$T/ache-readbytes-missing.ache"
+reject "read_bytes type" 'fn main() { print(len(read_bytes(1))) }'
+check_diff "$T/ache-reject.ache"
+reject "read_bytes arity" 'fn main() { print(len(read_bytes("a", "b"))) }'
+check_diff "$T/ache-reject.ache"
+reject "read_bytes redefinition" 'fn read_bytes(p: string) -> int { return 0 } fn main() { print(1) }'
+check_diff "$T/ache-reject.ache"
+reject "remove_dir type" 'fn main() { print(remove_dir(1)) }'
+check_diff "$T/ache-reject.ache"
+reject "remove_dir arity" 'fn main() { print(remove_dir()) }'
+check_diff "$T/ache-reject.ache"
+reject "remove_dir redefinition" 'fn remove_dir(p: string) -> bool { return true } fn main() { print(1) }'
+check_diff "$T/ache-reject.ache"
+reject "let shadows remove_dir" 'fn main() { let remove_dir = 1 print(remove_dir) }'
 check_diff "$T/ache-reject.ache"
 # now_ms is wall-clock epoch ms; monotonic_ms never goes backwards;
 # sleep_ms waits at least roughly the requested time (lower bound
