@@ -38,7 +38,7 @@ for op in lex parse; do
     timeout 30 env -i PATH=/none ./N3 "$op.ache" "$op.bin"
     for f in lex.ache parse.ache check.ache emit.ache elf.ache native.ache \
              arrays.ache enums.ache fib.ache globals.ache hello.ache \
-             io.ache maps.ache match.ache strings.ache structs.ache types.ache; do
+             io.ache maps.ache match.ache strbuiltins.ache structs.ache types.ache; do
         "$tmp/seed" "$op" "$f" >"$tmp/reference.out"
         timeout 30 env -i PATH=/none "./$op.bin" "$f" >"$tmp/actual.out"
         cmp "$tmp/reference.out" "$tmp/actual.out"
@@ -104,6 +104,40 @@ cc -O1 "$tmp/split.c" -o "$tmp/split.ref"
 cmp "$tmp/reference.out" "$tmp/actual.out"
 printf '0\n1\nx\n' | cmp - "$tmp/actual.out"
 echo "PASS native split empty string differential"
+# index_of, lower and replace match the C backend, including
+# empty-needle and overlap cases the checker relies on.
+cat >strbuiltins.ache <<'EOF'
+fn main() -> int {
+    print(index_of("hello", "ll"))
+    print(index_of("hello", "z"))
+    print(index_of("hello", ""))
+    print(index_of("ab", "abc"))
+    print(index_of("aaaa", "aa"))
+    let s = "AbC xYz"
+    print(lower(s))
+    print(s)
+    print(lower("@AZ[\\]^_`az"))
+    print(len(lower("HELLO")))
+    print(replace("aaa", "aa", "b"))
+    print(replace("hello world", "o", "0"))
+    print(replace("abc", "", "x"))
+    print(replace("abc", "z", "x"))
+    print(replace("a-b-c", "-", ""))
+    print(replace("mississippi", "ss", "SS"))
+    print(replace("hello", "l", "L") + "!")
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 strbuiltins.ache strbuiltins.bin
+timeout 30 env -i PATH=/none ./strbuiltins.bin >"$tmp/actual.out"
+"$tmp/seed" check strbuiltins.ache >/dev/null
+"$tmp/seed" emit-c strbuiltins.ache >"$tmp/strbuiltins.c"
+cc -O1 "$tmp/strbuiltins.c" -o "$tmp/strbuiltins.ref"
+"$tmp/strbuiltins.ref" >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+printf '2\n-1\n0\n-1\n0\nabc xyz\nAbC xYz\n@az[\\]^_`az\n5\nba\nhell0 w0rld\nabc\nabc\nabc\nmiSSiSSippi\nheLLo!\n' \
+    | cmp - "$tmp/actual.out"
+echo "PASS native index_of lower replace differential"
 # Known subset limits must reject cleanly: rc 1, no output file.
 for f in check emit fib; do
     status=0
