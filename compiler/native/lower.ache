@@ -1169,14 +1169,14 @@ fn emit_copy_value(k: int) {
     if k < 100000 {
         let sid = k - 100
         let words = struct_field_count[sid]
-        let mut bytes = words * 8
-        if bytes == 0 { bytes = 8 }
-        emit_mov_imm32(rdi, bytes)
+        let mut nbytes = words * 8
+        if nbytes == 0 { nbytes = 8 }
+        emit_mov_imm32(rdi, nbytes)
         emit_call(rt[2])
         let dst = save_result()
         emit_mov_rr(rdi, rax)
         emit_mov_load_rbp(rsi, src)
-        emit_mov_imm32(rdx, bytes)
+        emit_mov_imm32(rdx, nbytes)
         emit_call(rt[3])
         let mut j = 0
         while j < words {
@@ -1857,9 +1857,9 @@ fn struct_ctor_native(i: int, sid: int) -> int {
         p = nnext[p]
     }
     if j != words { fail_native("field count " + struct_names[sid]) }
-    let mut bytes = words * 8
-    if bytes == 0 { bytes = 8 }
-    emit_mov_imm32(rdi, bytes)
+    let mut nbytes = words * 8
+    if nbytes == 0 { nbytes = 8 }
+    emit_mov_imm32(rdi, nbytes)
     emit_call(rt[2])
     let dst = save_result()
     j = 0
