@@ -813,13 +813,15 @@ compile_budget() {
     fi
     echo "native quadratic regression: $1 compiled in ${cpu}s CPU (budget $3s)"
 }
-# Many symbols: 8000 functions and 8000 locals, then 100000 lookups
-# of the earliest local and 100000 calls of the last function, the
-# worst case for a linear scan of either table (about 1.6 billion
-# name comparisons). The product prints v0 + v7999 + f0() + f7999().
+# Many symbols: 8000 functions, 32000 globals and 8000 locals, then
+# 100000 lookups of the earliest local and 100000 calls of the last
+# function, the worst case for a linear scan of either table or of
+# the top-level declarations while collecting them. The product
+# prints v0 + v7999 + f0() + f7999().
 awk 'BEGIN {
-    fns = 8000; locals = 8000; refs = 100000; calls = 100000
+    fns = 8000; globals = 32000; locals = 8000; refs = 100000; calls = 100000
     for (i = 0; i < fns; i++) printf "fn f%d()->int{return %d}\n", i, i
+    for (i = 0; i < globals; i++) printf "let g%d=%d\n", i, i
     print "fn main()->int{"
     for (i = 0; i < locals; i++) printf "let v%d=%d\n", i, i
     for (i = 0; i < refs; i++) print "v0"

@@ -1889,22 +1889,16 @@ fn close_frame(pos: int) {
     emit_epilogue()
 }
 
+let mut top_names = map_new()
 fn check_top_name(name: string) {
     check_decl_name(name)
-    let mut i = 1
-    while i < len(functions_native) {
-        if functions_native[i] == name {
-            fail_native("duplicate declaration " + name)
-        }
-        i += 1
+    // One map for functions and globals together: scanning both
+    // lists per declaration made collecting declarations quadratic
+    // even though lookups through the indexes are not.
+    if map_has(top_names, name) {
+        fail_native("duplicate declaration " + name)
     }
-    i = 1
-    while i < len(globals_native) {
-        if globals_native[i] == name {
-            fail_native("duplicate declaration " + name)
-        }
-        i += 1
-    }
+    map_set(top_names, name, 1)
 }
 
 fn collect_native(prog: int) {
