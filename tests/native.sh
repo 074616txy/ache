@@ -803,7 +803,7 @@ while IFS='|' read -r name src; do
     timeout 30 env -i PATH=/none ./N3 arity.ache arity.unsupported \
         </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
     [[ $status == 1 && ! -e arity.unsupported && ! -s "$tmp/out" ]]
-    grep -Fxq "native subset: arity $name" "$tmp/err"
+    grep -Eq "wrong argument count for '$name'$" "$tmp/err"
     if "$tmp/seed" check arity.ache </dev/null >/dev/null 2>&1; then
         echo "seed checker accepted wrong-arity $name"
         exit 1
@@ -882,7 +882,7 @@ while IFS='|' read -r name src; do
     timeout 30 env -i PATH=/none ./N3 kind.ache kind.unsupported \
         </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
     [[ $status == 1 && ! -e kind.unsupported && ! -s "$tmp/out" ]]
-    grep -Fxq "native subset: $name type" "$tmp/err"
+    grep -Eq "argument type mismatch in call to '$name'$" "$tmp/err"
     if "$tmp/seed" check kind.ache </dev/null >/dev/null 2>&1; then
         echo "seed checker accepted wrong-kind $name"
         exit 1
@@ -940,7 +940,7 @@ status=0
 timeout 30 env -i PATH=/none ./N3 voidsleep.ache voidsleep.unsupported \
     </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
 [[ $status == 1 && ! -e voidsleep.unsupported && ! -s "$tmp/out" ]]
-grep -Fxq "native subset: sleep_ms returns void" "$tmp/err"
+grep -Eq "cannot print this type with 'print'$" "$tmp/err"
 if "$tmp/seed" check voidsleep.ache </dev/null >/dev/null 2>&1; then
     echo "seed checker accepted print(sleep_ms(0))"
     exit 1
