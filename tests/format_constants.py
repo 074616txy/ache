@@ -115,7 +115,8 @@ def seed_side(src):
     # Caps: evaluate the macro arithmetic with a whitelist.
     for macro, key in (("ACHE_MODULE_MAX_BYTES", "cap.bytes"),
                        ("ACHE_MODULE_MAX_AST_DEPTH", "cap.depth"),
-                       ("ACHE_MODULE_MAX_STRINGS", "cap.strings")):
+                       ("ACHE_MODULE_MAX_STRINGS", "cap.strings"),
+                       ("ACHE_MODULE_MAX_NODES", "cap.nodes")):
         expr = one(r"#define %s (.+)" % macro, src, macro)
         if src.count(macro) < 2:
             raise AnchorError("%s defined but never used" % macro)
@@ -159,6 +160,8 @@ def doc_side(doc):
                                   "cap depth"))
     out.append("cap.strings=%d" % num(one(
         r"at most ([\d,]+)\s+interned strings", doc, "cap strings")))
+    out.append("cap.nodes=%d" % num(one(
+        r"at most ([\d,]+)\s+AST nodes", doc, "cap nodes")))
     return out
 
 

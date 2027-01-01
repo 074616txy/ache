@@ -170,6 +170,15 @@ def crafted():
     cases.append(("dup-string-spelling",
                   module([b"main", b"x", b'"a\\tb"', b'"a\tb"'],
                          ast, 12), 1))
+    # Node cap: past 1,000,000 nodes rejects whether the meta
+    # count admits it or lies about it (the cap is enforced as
+    # nodes are read, not from meta alone).
+    ast = node(0, 0, 1) + node(2, 1, 1) + node(4, 0, 999998) \
+        + node(9, 0, 0) * 999998
+    cases.append(("node-cap-over",
+                  module([b"main"], ast, 1000001), 1))
+    cases.append(("node-cap-lying-meta",
+                  module([b"main"], ast, 3), 1))
     return cases
 
 
@@ -223,6 +232,9 @@ def run_case(exe, label, data, want=None, cmds=("info", "dump")):
         if r.returncode == 1 and (r.stdout or not r.stderr):
             return "%s %s: rc=1 but stdout=%dB stderr=%dB" % (
                 label, cmd, len(r.stdout), len(r.stderr))
+        if cmd == "dump" and len(r.stdout) > 4194304:
+            return "%s dump: stdout=%dB past the dump budget" % (
+                label, len(r.stdout))
         if want is not None and r.returncode != want:
             return "%s %s: rc=%d, want %d" % (label, cmd,
                                                r.returncode, want)
@@ -274,15 +286,13 @@ def main(argv):
                 return 1
     for label, blob, want in crafted():
         total += 1
-        # Amplification cases run info only: dump prints the long
-        # literal once per referencing node, which is output
-        # volume, not loader work.
+        # RSS amplification cases run info only; the long-literal
+        # cases also dump, bounded by the dump budget assertion
+        # in run_case.
         if label.endswith("-amp"):
             err = run_rss(exe, label, blob)
         else:
-            cmds = ("info",) if "amplification" in label \
-                else ("info", "dump")
-            err = run_case(exe, label, blob, want, cmds)
+            err = run_case(exe, label, blob, want)
         if err:
             open("/tmp/ache-fuzz-fail.acheb", "wb").write(blob)
             print("FAIL acheb fuzz seed=%d %s "

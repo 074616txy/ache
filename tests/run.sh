@@ -6206,6 +6206,56 @@ rc=0; $TO "$SEED" pack $T/ache-budget-dense.ache $T/ache-budget.acheb > $T/ache-
 grep -Eq '^pack: module too large for \.acheb \([0-9]+ bytes, limit 16777216\)$' $T/ache-budget.err || { echo "FAIL budget pack dense err=$(cat $T/ache-budget.err)"; exit 1; }
 [ "$(cat $T/ache-budget.acheb)" = "sentinel" ] || { echo "FAIL budget pack dense clobbered output"; exit 1; }
 rm -f $T/ache-budget-dense.ache $T/ache-budget-exact.ache $T/ache-budget-over.ache
+grep -Eq '^pack: module too large for \.acheb \([0-9]+ bytes, limit 16777216\)$' $T/ache-budget.err || { echo "FAIL budget pack dense err=$(cat $T/ache-budget.err)"; exit 1; }
+[ "$(cat $T/ache-budget.acheb)" = "sentinel" ] || { echo "FAIL budget pack dense clobbered output"; exit 1; }
+rm -f $T/ache-budget-dense.ache $T/ache-budget-exact.ache $T/ache-budget-over.ache
+# dump output budget: elision is byte-identical in seed parse,
+# module dump and the parse mirror, stays within the budget,
+# and ends with one marker line; a dump that fits prints whole
+awk 'BEGIN{printf "fn main() {"; for(i=0;i<500;i++) printf "1;"; print "}"}' > $T/ache-dump-wide.ache
+"$SEED" parse $T/ache-dump-wide.ache > $T/ache-dump-full.txt
+dump_full=$(wc -c < $T/ache-dump-full.txt)
+ACHE_MAX_DUMP_BYTES=$dump_full "$SEED" parse $T/ache-dump-wide.ache > $T/ache-dump-exact.txt
+diff $T/ache-dump-full.txt $T/ache-dump-exact.txt || { echo "FAIL dump exact-fit elided"; exit 1; }
+ACHE_MAX_DUMP_BYTES=$((dump_full - 1)) "$SEED" parse $T/ache-dump-wide.ache > $T/ache-dump-over.txt
+[ "$(wc -c < $T/ache-dump-over.txt)" -le $((dump_full - 1)) ] || { echo "FAIL dump over-budget size"; exit 1; }
+grep -q 'dump truncated:' $T/ache-dump-over.txt || { echo "FAIL dump over-budget no marker"; exit 1; }
+ACHE_MAX_DUMP_BYTES=1024 "$SEED" parse $T/ache-dump-wide.ache > $T/ache-dump-elided.txt
+[ "$(wc -c < $T/ache-dump-elided.txt)" -le 1024 ] || { echo "FAIL dump elided size"; exit 1; }
+grep -Eq '^\.\.\. \(dump truncated: [0-9]+ of 1003 nodes elided; output budget 1024 bytes, raise ACHE_MAX_DUMP_BYTES\)$' $T/ache-dump-elided.txt || { echo "FAIL dump marker"; exit 1; }
+ACHE_MAX_DUMP_BYTES=1024 $T/ache-parse $T/ache-dump-wide.ache > $T/ache-dump-mirror.txt
+diff $T/ache-dump-elided.txt $T/ache-dump-mirror.txt || { echo "FAIL dump elision mirror"; exit 1; }
+"$SEED" pack $T/ache-dump-wide.ache $T/ache-dump-wide.acheb
+ACHE_MAX_DUMP_BYTES=1024 "$SEED" dump $T/ache-dump-wide.acheb > $T/ache-dump-module.txt
+diff $T/ache-dump-elided.txt $T/ache-dump-module.txt || { echo "FAIL dump elision module"; exit 1; }
+# deep indent amplification elides the same in seed and mirror
+awk 'BEGIN{printf "let x = ["; for(i=0;i<20000;i++) printf "1,"; printf "1]"; for(i=0;i<490;i++) printf ".a"; print ""}' > $T/ache-dump-deep.ache
+ACHE_MAX_DUMP_BYTES=65536 "$SEED" parse $T/ache-dump-deep.ache > $T/ache-dump-deep.txt
+[ "$(wc -c < $T/ache-dump-deep.txt)" -le 65536 ] || { echo "FAIL dump deep size"; exit 1; }
+ACHE_MAX_DUMP_BYTES=65536 $T/ache-parse $T/ache-dump-deep.ache > $T/ache-dump-deep-mirror.txt
+diff $T/ache-dump-deep.txt $T/ache-dump-deep-mirror.txt || { echo "FAIL dump deep mirror"; exit 1; }
+# malformed dump budget is usage in seed and mirror, ignored by
+# commands that do not dump
+for bad in "" abc 0 512 -5; do
+    budget_reject "seed bad dump env [$bad]" "error: invalid ACHE_MAX_DUMP_BYTES (want decimal bytes from 1024 to 16777216)" env ACHE_MAX_DUMP_BYTES="$bad" "$SEED" parse examples/fib.ache
+    budget_reject "seed dump bad env [$bad]" "error: invalid ACHE_MAX_DUMP_BYTES (want decimal bytes from 1024 to 16777216)" env ACHE_MAX_DUMP_BYTES="$bad" "$SEED" dump $T/ache-dump-wide.acheb
+    budget_reject "mirror bad dump env [$bad]" "error: invalid ACHE_MAX_DUMP_BYTES (want decimal bytes from 1024 to 16777216)" env ACHE_MAX_DUMP_BYTES="$bad" $T/ache-parse examples/fib.ache
+done
+ACHE_MAX_DUMP_BYTES=abc "$SEED" check examples/fib.ache > /dev/null || { echo "FAIL dump env leaked into check"; exit 1; }
+ACHE_MAX_DUMP_BYTES=abc "$SEED" info $T/ache-dump-wide.acheb > /dev/null || { echo "FAIL dump env leaked into info"; exit 1; }
+rm -f $T/ache-dump-wide.ache $T/ache-dump-wide.acheb $T/ache-dump-deep.ache
+# module node cap: pack refuses past 1,000,000 nodes (output
+# untouched), exactly at the cap packs and loads
+awk 'BEGIN{printf "let a = ["; for(i=0;i<999994;i++) printf "1,"; print "1]; fn main() {}"}' > $T/ache-nodes-at.ache
+$TO "$SEED" pack $T/ache-nodes-at.ache $T/ache-nodes.acheb || { echo "FAIL pack at node cap"; exit 1; }
+$TO "$SEED" info $T/ache-nodes.acheb > /dev/null || { echo "FAIL info at node cap"; exit 1; }
+awk 'BEGIN{printf "let a = ["; for(i=0;i<999995;i++) printf "1,"; print "1]; fn main() {}"}' > $T/ache-nodes-over.ache
+printf 'sentinel\n' > $T/ache-nodes.acheb
+rc=0; $TO "$SEED" pack $T/ache-nodes-over.ache $T/ache-nodes.acheb > $T/ache-budget.out 2> $T/ache-budget.err || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL pack over node cap rc=$rc"; exit 1; }
+[ "$(cat $T/ache-budget.err)" = "pack: too many nodes for .acheb (limit 1000000)" ] || { echo "FAIL pack over node cap err=$(cat $T/ache-budget.err)"; exit 1; }
+[ "$(cat $T/ache-nodes.acheb)" = "sentinel" ] || { echo "FAIL pack over node cap clobbered output"; exit 1; }
+rm -f $T/ache-nodes-at.ache $T/ache-nodes-over.ache $T/ache-nodes.acheb
 # runtime reads: 64 MiB per operation, endless pipes rejected
 # without draining, legit reads unaffected
 printf 'fn main() { print(len(read_stdin())) }\n' > $T/ache-budget-rs.ache
