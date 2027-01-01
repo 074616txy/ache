@@ -2610,7 +2610,7 @@ static void check_expr(int idx) {
                 check_die("array index must be int", "[]", 2);
             break;
         }
-        case N_ARRAY:
+        case N_ARRAY: {
             int elem_ty = TY_UNKNOWN;
             for (int c = nd->child; c >= 0; c = nodes[c].next) {
                 check_expr(c);
@@ -2621,6 +2621,7 @@ static void check_expr(int idx) {
                     check_die("array elements must be all int or all string", "[]", 2);
             }
             break;
+        }
         case N_BIN: {
             int a = nd->child, b = nodes[a].next;
             int is_assign = (nd->n==1 && nd->s[0]=='=') ||
@@ -3194,7 +3195,7 @@ static int block_returns(int idx) {
    initializer must not touch a global that is not initialized yet
    (index >= init_current), directly or through further calls. Locals,
    parameters, loop variables and match binders shadow globals. */
-static int init_prog, init_current, init_depth;
+static int init_current, init_depth;
 static int *init_visited, init_nvisited, init_visited_cap;
 static const char **init_scope;
 static size_t *init_scope_n;
@@ -3325,8 +3326,7 @@ static void init_walk(int idx) {
     }
     init_depth--;
 }
-static void check_global_init_reach(int prog, int init, int gi) {
-    init_prog = prog;
+static void check_global_init_reach(int init, int gi) {
     init_current = gi;
     init_depth = 0;
     init_nvisited = 0;
@@ -3500,7 +3500,7 @@ static void check_program(int prog) {
                 check_die("cannot bind a mutable alias of an immutable value to",
                           nodes[c].s, nodes[c].n);
             }
-            check_global_init_reach(prog, nodes[c].child, gi);
+            check_global_init_reach(nodes[c].child, gi);
             global_syms[gi].ty = infer(nodes[c].child);
             size_t tnn; const char *tn = expr_type_name(nodes[c].child, &tnn);
             if (tn) { global_syms[gi].tname = tn; global_syms[gi].tn = tnn; }
@@ -3542,7 +3542,12 @@ static void check_program(int prog) {
 static void gen_program(int prog) {
     register_structs(prog);
     check_program(prog); /* also registers fn return types for infer() */
-    printf("#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdarg.h>\n"
+    /* The prelude is POSIX C (sigaltstack, nanosleep, dirent, ...):
+       under a strict -std=c11 the headers hide those declarations
+       unless the feature-test macro asks for POSIX 2008
+       with XSI first (sigaltstack/SA_ONSTACK are XSI). */
+    printf("#ifndef _XOPEN_SOURCE\n#define _XOPEN_SOURCE 700\n#endif\n"
+           "#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdarg.h>\n"
            "#include <string.h>\n#include <stdlib.h>\n#include <sys/stat.h>\n"
            "#include <time.h>\n#include <errno.h>\n"
            "#include <signal.h>\n"
