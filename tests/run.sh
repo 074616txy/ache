@@ -9462,5 +9462,14 @@ echo "PASS fmt fixtures"
 # through the fmt binary built above.
 $TO python3 tests/lsp_driver.py "$SEED" "$T/ache-fmt" \
     || { echo "FAIL lsp driver"; exit 1; }
+# Package manager: tools/ache-pkg against path and file:// git
+# fixtures built under $T -- no network, HOME pinned into scratch.
+if command -v timeout > /dev/null 2>&1; then
+    timeout 180 python3 tests/pkg_driver.py "$SEED" "$T" \
+        || { echo "FAIL pkg driver"; exit 1; }
+else
+    python3 tests/pkg_driver.py "$SEED" "$T" \
+        || { echo "FAIL pkg driver"; exit 1; }
+fi
 
 echo "ALL TESTS PASS"
