@@ -6038,7 +6038,7 @@ static uint64_t rvarint(Reader *r) {
     }
 }
 static StrEnt *loaded_strs; static int nloaded_strs, nseen_strs;
-static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
+static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
     if (depth > ACHE_MODULE_MAX_AST_DEPTH) { fprintf(stderr, "corrupt .acheb: nesting too deep\n"); exit(1); }
     if (r->at >= r->len) { fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1); }
     int kind = r->p[r->at++];
@@ -6053,6 +6053,13 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
     }
     if (depth > 0 && kind == N_PROGRAM) {
         fprintf(stderr, "corrupt .acheb: nested program node\n"); exit(1);
+    }
+    /* The checker only lets pack write break/continue inside a
+       for/while body, so one anywhere else is not pack output. */
+    if ((kind == N_BREAK || kind == N_CONTINUE) && !in_loop) {
+        fprintf(stderr, "corrupt .acheb: break/continue outside loop (%s)\n",
+                node_names[kind]);
+        exit(1);
     }
     uint64_t flag = rvarint(r);
     if (flag > 1 || (flag && kind != N_LET)) {
@@ -6273,8 +6280,14 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
        exactly as the checker grants it. */
     uint64_t child_lim = kind == N_UN && n == 1 && text[0] == '-'
         ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX;
-    for (uint64_t i = 0; i < kids; i++)
-        add_child(node, read_ast_depth(r, depth + 1, child_lim));
+    for (uint64_t i = 0; i < kids; i++) {
+        /* Only a for/while body block (child 1) is inside the
+           loop; the condition/iterable is not, and a fn or
+           lambda body starts fresh, as in the checker. */
+        int child_loop = (kind == N_FOR || kind == N_WHILE) && i == 1 ? 1
+            : kind == N_FN || kind == N_LAMBDA ? 0 : in_loop;
+        add_child(node, read_ast_depth(r, depth + 1, child_lim, child_loop));
+    }
     /* Child count and child kinds are fixed by the grammar too:
        a bin with no operands, a fn with no body block, a leaf
        carrying a child, or a block at program level is not a
@@ -6580,7 +6593,7 @@ static int load_module(const char *path, int dump_ast) {
     {
         Reader r = {buf + secs[1].off, (size_t)secs[1].len, 0};
         nseen_strs = 0;
-        root = read_ast_depth(&r, 0, (uint64_t)INT64_MAX);
+        root = read_ast_depth(&r, 0, (uint64_t)INT64_MAX, 0);
         if (r.at != r.len) {
             fprintf(stderr, "corrupt .acheb: AST section has trailing bytes\n");
             return 1;

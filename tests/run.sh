@@ -439,6 +439,22 @@ done
 printf 'enum E { A, B(int), C(float), D(bool), F(string) }\nfn main() { print(1) }\n' > "$T/ache-payloads.ache"
 "$SEED" pack "$T/ache-payloads.ache" "$T/ache-payloads.acheb" > /dev/null
 "$SEED" info "$T/ache-payloads.acheb" > /dev/null
+# break/continue only ever appear inside a for/while body: a
+# bare break, a bare continue, and a break nested in an if with
+# no loop around it are not pack output, while break/continue
+# in while and for bodies (nested through an if) load fine
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\006\276\306\162\021\001\030\216\347\361\365\003\011\267\320\144\341\001\004\155\141\151\156\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\035\000\001\001\000\000\000\000\000\000\000\000\000\000\004' > "$T/ache-barebreak.acheb"
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\006\276\306\162\021\001\030\040\225\145\163\003\011\267\320\144\341\001\004\155\141\151\156\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\036\000\001\001\000\000\000\000\000\000\000\000\000\000\004' > "$T/ache-barecontinue.acheb"
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\013\314\074\205\216\001\052\272\121\031\143\003\011\015\201\155\170\002\004\155\141\151\156\004\164\162\165\145\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\006\000\001\001\000\002\026\000\001\001\002\000\004\000\001\001\000\001\035\000\001\001\000\000\000\000\000\000\000\000\000\000\007' > "$T/ache-ifbreak.acheb"
+for bad in barebreak barecontinue ifbreak; do
+  for cmd in info dump; do
+    rc=0; "$SEED" $cmd "$T/ache-$bad.acheb" > "$T/ache-corrupt.out" 2> "$T/ache-corrupt.err" || rc=$?
+    [ $rc -eq 1 ] && [ ! -s "$T/ache-corrupt.out" ] && grep -q "break/continue outside loop" "$T/ache-corrupt.err" || { echo "FAIL $bad $cmd rc=$rc"; exit 1; }
+  done
+done
+printf 'fn main() { while true { break } for i in 0..3 { if i == 1 { continue } print(i) } }\n' > "$T/ache-loopbreak.ache"
+"$SEED" pack "$T/ache-loopbreak.ache" "$T/ache-loopbreak.acheb" > /dev/null
+"$SEED" info "$T/ache-loopbreak.acheb" > /dev/null
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header
