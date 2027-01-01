@@ -4085,6 +4085,91 @@ if status != 0 or out != b"4000000\n200000\n":
 print("builder perf: %.3f s CPU (budget 2 s)" % cpu)
 sys.exit(0 if cpu < 2.0 else 1)
 PYEOF
+# Docs snippets: every fenced block in docs/getting-started.md
+# and docs/language.md is executed here. Convention: an `ache`
+# block is a complete program, `ache-std-json`/`ache-std-csv`/
+# `ache-std-builder` prepend that std/ file (concatenation is
+# how the library is used), and a `sh` block runs with bash -e
+# in one shared scratch tree holding seed/ache.c and
+# examples/hello.ache, in document order, so the getting-started
+# narrative (build the compiler, then use it) works as written.
+# Every snippet must be followed by a `text` block holding its
+# exact expected stdout. The snippet count is pinned: adding or
+# removing a docs example updates it in the same commit, and a
+# docs edit that breaks an example fails here, not for a reader.
+command -v python3 > /dev/null 2>&1 || { echo "FAIL docs snippets need python3"; exit 1; }
+mkdir -p "$T/docs-snips"
+python3 - "$T/docs-snips" <<'PYEOF' || { echo "FAIL docs snippet extraction"; exit 1; }
+import os, re, sys
+out = sys.argv[1]
+manifest = []
+for doc in ["docs/getting-started.md", "docs/language.md"]:
+    with open(doc) as f:
+        text = f.read()
+    blocks = re.findall(r"```([a-z0-9-]+)\n(.*?)```", text, re.S)
+    i = 0
+    while i < len(blocks):
+        tag, body = blocks[i]
+        if tag not in ("ache", "ache-std-json", "ache-std-csv",
+                       "ache-std-builder", "sh"):
+            print("FAIL docs snippet: unknown fence tag %r in %s" % (tag, doc))
+            sys.exit(1)
+        if i + 1 >= len(blocks) or blocks[i + 1][0] != "text":
+            print("FAIL docs snippet without expected output: %s block %d"
+                  % (doc, i))
+            sys.exit(1)
+        n = len(manifest)
+        src = os.path.join(out, "snip%d.src" % n)
+        exp = os.path.join(out, "snip%d.expected" % n)
+        with open(src, "w") as f:
+            f.write(body)
+        with open(exp, "w") as f:
+            f.write(blocks[i + 1][1])
+        manifest.append("%s %s %s" % (tag, src, exp))
+        i += 2
+if len(manifest) != 15:
+    print("FAIL docs snippet count %d, want 15" % len(manifest))
+    sys.exit(1)
+with open(os.path.join(out, "manifest"), "w") as f:
+    f.write("\n".join(manifest) + "\n")
+print("docs snippets: %d extracted" % len(manifest))
+PYEOF
+# The builtin list in docs/language.md must name every builtin:
+# a new builtin that is not documented fails here.
+while read -r docs_name; do
+    grep -q "\`$docs_name(" docs/language.md \
+        || { echo "FAIL builtin $docs_name not documented in docs/language.md"; exit 1; }
+done < "$T/ache-names-seed.txt"
+mkdir -p "$T/docs-sh/seed" "$T/docs-sh/examples"
+cp seed/ache.c "$T/docs-sh/seed/"
+cp examples/hello.ache "$T/docs-sh/examples/"
+while read -r docs_tag docs_src docs_exp; do
+    case "$docs_tag" in
+        sh)
+            (cd "$T/docs-sh" && $TO bash -e "$docs_src" > out.txt 2> err.txt) \
+                || { echo "FAIL docs sh snippet $docs_src"; cat "$T/docs-sh/err.txt"; exit 1; }
+            diff "$docs_exp" "$T/docs-sh/out.txt" \
+                || { echo "FAIL docs sh snippet output $docs_src"; exit 1; }
+            ;;
+        ache|ache-std-*)
+            case "$docs_tag" in
+                ache) cp "$docs_src" "$docs_src.ache" ;;
+                ache-std-json) cat std/json.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-csv) cat std/csv.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-builder) cat std/builder.ache "$docs_src" > "$docs_src.ache" ;;
+            esac
+            "$SEED" emit-c "$docs_src.ache" > "$docs_src.c" \
+                || { echo "FAIL docs snippet emit $docs_src"; exit 1; }
+            cc -O2 -Wall -Wextra -Werror -o "$docs_src.bin" "$docs_src.c" \
+                || { echo "FAIL docs snippet cc $docs_src"; exit 1; }
+            $TO "$docs_src.bin" > "$docs_src.out" \
+                || { echo "FAIL docs snippet run $docs_src"; exit 1; }
+            diff "$docs_exp" "$docs_src.out" \
+                || { echo "FAIL docs snippet output $docs_src"; exit 1; }
+            ;;
+    esac
+done < "$T/docs-snips/manifest"
+echo "PASS docs snippets"
 # Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
 # Linux x86-64, so the default suite stays portable. Opting in
 # must never false-green: a SKIP, or any run without the
