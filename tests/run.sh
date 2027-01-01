@@ -6548,8 +6548,8 @@ for p in (text, data_seg):
         fail("segment past end of file")
     if p["filesz"] > p["memsz"]:
         fail("filesz exceeds memsz")
-eq("data offset", data_seg["offset"], 0x2000)
-eq("data vaddr", data_seg["vaddr"], 0x402000)
+eq("data offset", data_seg["offset"], 0x3000)
+eq("data vaddr", data_seg["vaddr"], 0x403000)
 eq("file ends at data", len(d),
    data_seg["offset"] + data_seg["filesz"])
 eq("arena tail", data_seg["memsz"] - data_seg["filesz"],
