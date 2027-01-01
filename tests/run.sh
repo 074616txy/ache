@@ -34,11 +34,10 @@ for f in seed/ache.c compiler/check.ache compiler/emit.ache; do
     grep -Eo 'init_depth > [0-9]+' "$f"
 done > /tmp/ache-init-depth.txt
 [ "$(sort -u /tmp/ache-init-depth.txt | wc -l)" -eq 1 ] && [ "$(wc -l < /tmp/ache-init-depth.txt)" -eq 3 ] || { echo "FAIL init_depth limit drift"; cat /tmp/ache-init-depth.txt; exit 1; }
-# examples/vision/hello.ache is the not-yet-runnable vision
-# program (http/json modules, ?. and lambdas do not exist yet);
-# it carries lex/parse golden coverage only and must stay out of
-# the runnable examples set. examples/hello.ache actually runs
-# and is asserted below with the other runnable examples.
+# examples/vision/hello.ache is a lex/parse fixture only:
+# check rejects it, and it must stay out of the runnable
+# examples set. examples/hello.ache actually runs and is
+# asserted below with the other runnable examples.
 ./seed/ache lex examples/vision/hello.ache | diff - tests/vision-hello.tokens
 # the product lexer reads by looping: a pipe has no seekable
 # size (ftell -1 used to become malloc(0) + SIZE_MAX fread), a
@@ -53,7 +52,7 @@ printf 'fn main() {}\0garbage\n' > /tmp/ache-lexnul.ache
 rc=0; ./seed/ache lex /tmp/ache-lexnul.ache > /dev/null 2>&1 || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL ache lex NUL rc=$rc"; exit 1; }
 ./seed/ache parse examples/vision/hello.ache | diff - tests/vision-hello.ast
-expect_fail 1 "vision hello accepted as runnable" ./seed/ache check examples/vision/hello.ache 2>/dev/null
+expect_fail 1 "fixture hello accepted as runnable" ./seed/ache check examples/vision/hello.ache 2>/dev/null
 ./seed/ache parse examples/types.ache | diff - tests/types.ast
 ./seed/ache parse examples/match.ache | diff - tests/match.ast
 printf 'let x = "unterminated\n' > /tmp/ache-bad.ache
@@ -384,7 +383,7 @@ done
 { echo 'fn main() {'; i=0; while [ $i -lt 300 ]; do echo '    print(-1)'; i=$((i+1)); done; echo '}'; } > /tmp/ache-unary.ache
 ./seed/ache parse /tmp/ache-unary.ache > /dev/null
 # compiler written in Ache: lexer and parser must match the seed exactly
-# (the vision fixture is named explicitly: examples/*.ache is the
+# (the fixture is named explicitly: examples/*.ache is the
 # runnable set and must not sweep it in, but its lex/parse
 # differential coverage stays)
 ./seed/ache emit-c compiler/lex.ache > /tmp/ache-lex.c
@@ -3516,5 +3515,7 @@ if [ "${ACHE_NATIVE:-}" = "1" ]; then
     printf '%s\n' "$native_out" | grep -Fxq 'PASS native fixed point: three identical generations' \
         && printf '%s\n' "$native_out" | grep -Fxq 'ALL NATIVE TESTS PASS' \
         || { echo "FAIL native suite skipped or incomplete (ACHE_NATIVE=1 requires Linux x86-64)"; exit 1; }
+else
+    echo "SKIP native suite (set ACHE_NATIVE=1 to run)"
 fi
 echo "ALL TESTS PASS"
