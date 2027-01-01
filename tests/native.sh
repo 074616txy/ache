@@ -756,6 +756,87 @@ fn main() -> int {
     print(parse_float("2.5") + 1.25)
     print(str_float(0.1))
     return 0
+echo "PASS native recursion and arrays"
+# Deep recursion fails with a diagnostic, not a bare SIGSEGV:
+# the native runtime installs the seed C runtime's SIGSEGV
+# handler on a 64KiB alternate stack, so infinite self- and
+# mutual recursion print exactly "stack overflow" to stderr
+# and exit 1, byte-identical to the C reference. The probes
+# print nothing before recursing: C stdout is buffered and
+# lost on the handler's _exit when redirected, while native
+# print is an unbuffered write and would be delivered, so
+# stdout before the overflow is a known divergence and only
+# stderr and the exit status are the contract here. Finite
+# recursion 50000 deep still returns normally in both: the
+# guard is not a depth limit.
+sg_probe() {
+    local name=$1
+    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.bin"
+    "$tmp/seed" emit-c "$name.ache" >"$name.c"
+    cc -O1 "$name.c" -o "$name.ref"
+    probe_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
+    probe_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" \
+        || probe_ref_status=$?
+    [[ $probe_status == "$probe_ref_status" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+}
+cat >sg-inf.ache <<'EOF'
+fn f(n: int) -> int { return f(n + 1) + 1 }
+fn main() { print(f(0)) }
+EOF
+sg_probe sg-inf
+[[ $probe_status == 1 && ! -s $tmp/actual.out ]]
+printf 'stack overflow\n' | cmp - "$tmp/actual.err"
+cat >sg-mutual.ache <<'EOF'
+fn a(n: int) -> int { return b(n + 1) + 1 }
+fn b(n: int) -> int { return a(n + 1) + 1 }
+fn main() { print(a(0)) }
+EOF
+sg_probe sg-mutual
+[[ $probe_status == 1 && ! -s $tmp/actual.out ]]
+printf 'stack overflow\n' | cmp - "$tmp/actual.err"
+cat >sg-nested.ache <<'EOF'
+fn g(n: int) -> int { return f(n + 1) + 1 }
+fn f(n: int) -> int { return g(n + 1) + f(n + 1) }
+fn main() { print(f(0)) }
+EOF
+sg_probe sg-nested
+[[ $probe_status == 1 && ! -s $tmp/actual.out ]]
+printf 'stack overflow\n' | cmp - "$tmp/actual.err"
+cat >sg-deep.ache <<'EOF'
+fn f(n: int) -> int { if n == 0 { return 0 } return f(n - 1) + 1 }
+fn main() { print(f(50000)) }
+EOF
+sg_probe sg-deep
+[[ $probe_status == 0 && ! -s $tmp/actual.err ]]
+printf '50000\n' | cmp - "$tmp/actual.out"
+echo "PASS native stack overflow guard against C reference"
+# for-in iterates a snapshot of the elements taken at loop
+# entry, matching the seed: writes and pushes through the
+# source array inside the body are not visited.
+cat >snapshot.ache <<'EOF'
+fn main() {
+    let mut ys = [10, 20, 30]
+    let mut total = 0
+    for y in ys {
+        ys[1] = 99
+        ys[2] = 88
+        push(ys, 1000)
+        total += y
+    }
+    print(total)
+    print(len(ys))
+    let mut ws = ["a", "b", "c"]
+    for w in ws {
+        ws[1] = "Z"
+        ws[2] = "Y"
+        print(w)
+    }
 }
 EOF
 timeout 30 env -i PATH=/none ./N3 build closure.ache -o closure.bin
