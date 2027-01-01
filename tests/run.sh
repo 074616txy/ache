@@ -1564,6 +1564,21 @@ printf '20\n' | diff - <(/tmp/ache-greedy2)
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-emit2" "$T/ache-stage2.c"
 "$T/ache-emit2" compiler/emit.ache > "$T/ache-stage3.c"
 diff "$T/ache-stage2.c" "$T/ache-stage3.c"
+# bounded deterministic differential fuzz: generated programs
+# (valid, one-trap and invalid) must agree byte for byte between
+# the seed and the lex/parse/check/emit mirrors, exit 0 or 1
+# only, with valid cases accepted and invalid cases rejected.
+# Per-case timeouts live in the script, so no $TO wrapper here:
+# the whole block is many small cases, not one bounded command.
+if command -v python3 > /dev/null 2>&1; then
+    mkdir -p $T/ache-difffuzz
+    python3 tests/diff_fuzz.py --selftest
+    python3 tests/diff_fuzz.py "$SEED" $T/ache-lex $T/ache-parse $T/ache-check $T/ache-emit $T/ache-difffuzz
+elif [ -n "$ACHE_REQUIRE_PYTHON3" ]; then
+    echo "FAIL differential fuzz: python3 required but not found"; exit 1
+else
+    echo "SKIP differential fuzz: python3 not found"
+fi
 # a long call chain from a global initializer is not deep nesting
 { i=0; while [ $i -lt 199 ]; do echo "fn f$i() -> int { return f$((i+1))() }"; i=$((i+1)); done
   echo 'fn f199() -> int { return 42 }'; echo 'let a = f0()'; echo 'fn main() { print(a) }'; } > "$T/ache-chain.ache"

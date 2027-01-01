@@ -6825,4 +6825,18 @@ timeout 30 env -i PATH=/none ACHE_MAX_SOURCE_BYTES=1024 ./lex.bin "$pe_big" \
 grep -Fxq 'pe-big\x1b.ache: source too large (limit 1024 bytes)' "$tmp/err"
 rm -f "$pe_nul" "$pe_big"
 echo "PASS native path escaping"
+# Bounded deterministic differential fuzz over generated
+# native-subset programs: native-compiled output and exit code
+# must match the seed emit-c + cc reference, trap stderr aside
+# (one generic native line vs the C runtime's specific message).
+# The generator promises subset programs, so a subset rejection
+# here is a failure, not a skip.
+if command -v python3 > /dev/null 2>&1; then
+    python3 "$root/tests/diff_fuzz.py" --native "$PWD/N3" "$tmp/seed" "$tmp"
+elif [[ -n ${ACHE_REQUIRE_PYTHON3:-} ]]; then
+    echo "FAIL native differential fuzz: python3 required but not found"
+    exit 1
+else
+    echo "SKIP native differential fuzz: python3 not found"
+fi
 echo "ALL NATIVE TESTS PASS"
