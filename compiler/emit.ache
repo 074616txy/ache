@@ -3800,6 +3800,10 @@ let mut const_bool_val = false
 let mut gen_skip_sym = -1
 let mut gen_in_main = 0
 let mut gen_snap_depth = 0
+// Set for a non-void function body: gen_block ends it with a
+// trap, so falling off the end can never return garbage even
+// if the definite-return analysis and codegen drift apart.
+let mut gen_trap_end = 0
 
 fn w(s: string) {
     push(out_chunks, s)
@@ -5929,11 +5933,16 @@ fn gen_typedefs(prog: int) {
 
 fn gen_block(idx: int) {
     let saved = nsyms
+    let trap_end = gen_trap_end
+    gen_trap_end = 0
     w("{\n")
     let mut c = nchild[idx]
     while c >= 0 {
         gen_stmt(c)
         c = nnext[c]
+    }
+    if trap_end != 0 {
+        w("fprintf(stderr, \"function finished without returning a value\\n\"); ache_exit(1);\n")
     }
     w("}\n")
     locals_truncate(saved)
@@ -6066,7 +6075,11 @@ fn gen_program(prog: int) {
             }
             gen_in_main = 1
         }
+        if ntext[c] != "main" && fn_ret_ty(ntext[c]) != 4 {
+            gen_trap_end = 1
+        }
         gen_block(block)
+        gen_trap_end = 0
         gen_in_main = 0
         if ntext[c] == "main" {
             w("return ache_finish(); }\n")

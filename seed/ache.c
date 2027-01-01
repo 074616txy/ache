@@ -1396,6 +1396,10 @@ static void check_same_type_name(int expr, const char *want, size_t want_n,
 static int gen_name_seq;
 static int gen_in_main;
 static int gen_snap_depth;
+/* Set for a non-void function body: gen_block ends it with a
+   trap, so falling off the end can never return garbage even
+   if the definite-return analysis and codegen drift apart. */
+static int gen_trap_end;
 static int shadow_id(const char *name, size_t n) {
     if (local_find(name, n) >= 0 || global_lookup(name, n) >= 0)
         return ++gen_name_seq;
@@ -2625,8 +2629,12 @@ static void gen_stmt(int idx) {
 }
 static void gen_block(int idx) {
     int saved = nsyms;
+    int trap_end = gen_trap_end;
+    gen_trap_end = 0;
     printf("{\n");
     for (int c = nodes[idx].child; c >= 0; c = nodes[c].next) gen_stmt(c);
+    if (trap_end)
+        printf("fprintf(stderr, \"function finished without returning a value\\n\"); ache_exit(1);\n");
     printf("}\n");
     locals_truncate(saved);
 }
@@ -6779,7 +6787,9 @@ static void gen_program(int prog) {
             }
         }
         gen_in_main = is_main;
+        gen_trap_end = !is_main && ret != TY_VOID;
         gen_block(block);
+        gen_trap_end = 0;
         gen_in_main = 0;
         if (is_main) printf("return ache_finish(); }\n");
     }

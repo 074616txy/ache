@@ -958,6 +958,15 @@ out=$("$T/ache-div3") || { echo "FAIL diverging if-true value (rc=$?)"; exit 1; 
 out=$("$T/ache-div4") || { echo "FAIL diverging if-false value (rc=$?)"; exit 1; }
 [ "$out" = "2" ] || { echo "FAIL diverging if-false value"; exit 1; }
 expect_fail 1 "diverging exit body" "$T/ache-div2"
+# every non-void function body ends in a fall-off trap in the
+# generated C (void and main do not), so a definite-return
+# analysis drift can never return garbage
+printf 'struct P { x: int } enum E { A(int), B } fn p() -> P { return P(1) } fn e() -> E { return E.A(2) } fn v() { print(3) } fn f() -> int { while true { } } fn main() { print(p().x); v() }\n' > $T/ache-falltrap.ache
+"$SEED" emit-c $T/ache-falltrap.ache > $T/ache-falltrap.c
+[ "$(grep -c 'function finished without returning a value' $T/ache-falltrap.c)" = "3" ] || { echo "FAIL fall-off trap count"; exit 1; }
+cc -O2 -Wall -Wextra -Werror -o $T/ache-falltrap $T/ache-falltrap.c
+[ "$($T/ache-falltrap)" = "1
+3" ] || { echo "FAIL fall-off trap program"; exit 1; }
 # the smallest int is spellable: magnitude 2^63 directly under a
 # unary minus, decimal or hex, in expressions and match patterns;
 # bare, overshot, or after a binary minus it stays out of range,
