@@ -7007,7 +7007,7 @@ cmp "$tmp/longlit.expected" "$tmp/actual.out"
 echo "PASS native long-literal compile is not quadratic"
 # The checker reads number literals bytewise: 200000 digits each.
 awk 'BEGIN {
-    for (i = 0; i < 200000; i++); z = z "0"
+    for (i = 0; i < 200000; i++) z = z "0"
     printf "fn main() {\n    print(%s7)\n    print(0x%s7)\n    print(1.%s5)\n}\n", z, z, z
 }' >longnum.ache
 compile_budget longnum.ache longnum.bin 3
