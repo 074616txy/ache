@@ -1,6 +1,9 @@
 
 // Native bootstrap experiment for Ache 5df2887. Linux/AMD64, trusted,
-// already checked source only. Slots hold a signed word or a pointer.
+// already checked source only. Slots hold a signed word, a pointer,
+// or raw binary64 bits for a float; float arithmetic moves bits
+// through xmm registers only for the operation itself, so the
+// calling convention and frame layout stay integer-shaped.
 // The parser and encoder above come directly from the upstream sources.
 // Maps are string -> int only, as in the C backend: map_new, map_set,
 // map_get, map_has, map_len and map_keys (sorted). There is no map
@@ -45,6 +48,8 @@ let mut glob_next = [0]
 let mut glob_buckets = []
 let mut loop_end = -1
 let mut loop_next = -1
+let mut runtime_needed = false
+let mut cc_decl_count = 0
 
 fn fail_native(msg: string) {
     eprint("native subset: " + msg)
@@ -235,8 +240,40 @@ fn native_find(s: string) -> int {
 // unreachable. This is the checker's full reserved list, not just
 // the builtins dispatched below: a name the checker reserves must
 // reject here too, even if this subset does not implement it yet.
+// The compiler-side float helpers declared below. Keep this list
+// and the count checked in lower_program in sync with them.
+fn is_cc_name(name: string) -> bool {
+    let names = ["ache_native_cc_pool", "ache_native_cc_sp",
+                 "ache_native_cc_out_exp", "ache_native_cc_big_alloc",
+                 "ache_native_cc_big_free", "ache_native_cc_big_trim",
+                 "ache_native_cc_big_copy", "ache_native_cc_big_set",
+                 "ache_native_cc_big_mul_small",
+                 "ache_native_cc_big_add_small",
+                 "ache_native_cc_big_mul_pow10",
+                 "ache_native_cc_big_mul_pow5",
+                 "ache_native_cc_big_bitlen", "ache_native_cc_big_cmp",
+                 "ache_native_cc_big_sub", "ache_native_cc_big_shl",
+                 "ache_native_cc_big_divmod_small",
+                 "ache_native_cc_big_digits", "ache_native_cc_cmp_scaled",
+                 "ache_native_cc_parse_core", "ache_native_cc_is_space",
+                 "ache_native_cc_parse_float"]
+    for n in names {
+        if n == name { return true }
+    }
+    return false
+}
+
+fn has_rt_prefix(name: string) -> bool {
+    if len(name) < 15 { return false }
+    let head = slice(name, 0, 15)
+    return head == "ache_native_rt_" || head == "ache_native_cc_"
+}
+
 let mut reserved_names = map_new()
 fn check_decl_name(name: string) {
+    if has_rt_prefix(name) {
+        fail_native("reserved name " + name)
+    }
     // Built once into a map: this runs per declaration, and a
     // linear scan of the list is quadratic on many-symbol sources.
     if map_len(reserved_names) == 0 {
@@ -427,17 +464,674 @@ fn literal_bytes(s: string) -> string {
     return ""
 }
 
+// ---- float runtime (compiler-side copy) ----
+// The exact decimal conversion below runs in the
+// compiler for float literals; the full runtime is
+// embedded as source further down and lowered into
+// user programs that need it. One algorithm, two
+// homes, differential-tested against the C backend.
+
+// Float runtime helpers, written in the native subset itself.
+// Values cross this boundary as raw binary64 bits in an int, so
+// no float operation is needed inside: parse, format and the
+// exact decimal conversions are integer work on bignum limbs.
+// The native compiler embeds this source and lowers it into
+// every program that touches a float builtin.
+//
+// Bignums are little-endian base 2^32 limbs carved from one
+// global pool array (the language has no array parameters yet):
+// a bignum is a pool offset, element 0 there is the limb
+// count, limbs follow. Slots are allocated stack-fashion.
+// Capacity per slot is generous: the widest intermediate is a
+// 1100-digit decimal scaled by 10^400, under 180 limbs.
+
+let mut ache_native_cc_pool = [0]
+let mut ache_native_cc_sp = 0
+let mut ache_native_cc_out_exp = 0
+
+fn ache_native_cc_big_alloc() -> int {
+    let base = ache_native_cc_sp * 262
+    ache_native_cc_sp += 1
+    while len(ache_native_cc_pool) <= base + 261 {
+        push(ache_native_cc_pool, 0)
+    }
+    ache_native_cc_pool[base] = 1
+    ache_native_cc_pool[base + 1] = 0
+    return base
+}
+
+fn ache_native_cc_big_free() {
+    ache_native_cc_sp -= 1
+}
+
+fn ache_native_cc_big_trim(a: int) {
+    let mut n = ache_native_cc_pool[a]
+    while n > 1 && ache_native_cc_pool[a + n] == 0 {
+        n -= 1
+    }
+    ache_native_cc_pool[a] = n
+}
+
+fn ache_native_cc_big_copy(dst: int, src: int) {
+    let mut i = 0
+    while i <= ache_native_cc_pool[src] {
+        ache_native_cc_pool[dst + i] = ache_native_cc_pool[src + i]
+        i += 1
+    }
+}
+
+fn ache_native_cc_big_set(a: int, v: int) {
+    ache_native_cc_pool[a + 1] = v & 4294967295
+    ache_native_cc_pool[a + 2] = (v >> 32) & 4294967295
+    ache_native_cc_pool[a] = 2
+    ache_native_cc_big_trim(a)
+}
+
+fn ache_native_cc_big_mul_small(a: int, m: int) {
+    let mut carry = 0
+    let mut i = 1
+    while i <= ache_native_cc_pool[a] {
+        let cur = ache_native_cc_pool[a + i] * m + carry
+        ache_native_cc_pool[a + i] = cur & 4294967295
+        carry = cur >> 32
+        i += 1
+    }
+    while carry > 0 {
+        ache_native_cc_pool[a] += 1
+        ache_native_cc_pool[a + ache_native_cc_pool[a]] =
+            carry & 4294967295
+        carry = carry >> 32
+    }
+}
+
+fn ache_native_cc_big_add_small(a: int, d: int) {
+    let mut carry = d
+    let mut i = 1
+    while carry > 0 {
+        if i > ache_native_cc_pool[a] {
+            ache_native_cc_pool[a] = i
+            ache_native_cc_pool[a + i] = 0
+        }
+        let cur = ache_native_cc_pool[a + i] + carry
+        ache_native_cc_pool[a + i] = cur & 4294967295
+        carry = cur >> 32
+        i += 1
+    }
+}
+
+fn ache_native_cc_big_mul_pow10(a: int, k: int) {
+    let mut e = k
+    while e >= 9 {
+        ache_native_cc_big_mul_small(a, 1000000000)
+        e -= 9
+    }
+    let mut m = 1
+    while e > 0 {
+        m *= 10
+        e -= 1
+    }
+    if m > 1 {
+        ache_native_cc_big_mul_small(a, m)
+    }
+}
+
+fn ache_native_cc_big_mul_pow5(a: int, k: int) {
+    let mut e = k
+    while e >= 13 {
+        ache_native_cc_big_mul_small(a, 1220703125)
+        e -= 13
+    }
+    let mut m = 1
+    while e > 0 {
+        m *= 5
+        e -= 1
+    }
+    if m > 1 {
+        ache_native_cc_big_mul_small(a, m)
+    }
+}
+
+fn ache_native_cc_big_bitlen(a: int) -> int {
+    let mut top = ache_native_cc_pool[a + ache_native_cc_pool[a]]
+    let mut bits = (ache_native_cc_pool[a] - 1) * 32
+    while top > 0 {
+        bits += 1
+        top = top >> 1
+    }
+    return bits
+}
+
+fn ache_native_cc_big_cmp(a: int, b: int) -> int {
+    if ache_native_cc_pool[a] != ache_native_cc_pool[b] {
+        if ache_native_cc_pool[a] < ache_native_cc_pool[b] {
+            return -1
+        }
+        return 1
+    }
+    let mut i = ache_native_cc_pool[a]
+    while i >= 1 {
+        if ache_native_cc_pool[a + i] != ache_native_cc_pool[b + i] {
+            if ache_native_cc_pool[a + i] < ache_native_cc_pool[b + i] {
+                return -1
+            }
+            return 1
+        }
+        i -= 1
+    }
+    return 0
+}
+
+fn ache_native_cc_big_sub(a: int, b: int) {
+    let mut borrow = 0
+    let mut i = 1
+    while i <= ache_native_cc_pool[a] {
+        let mut sub = borrow
+        if i <= ache_native_cc_pool[b] {
+            sub += ache_native_cc_pool[b + i]
+        }
+        let mut cur = ache_native_cc_pool[a + i] - sub
+        if cur < 0 {
+            cur += 4294967296
+            borrow = 1
+        } else {
+            borrow = 0
+        }
+        ache_native_cc_pool[a + i] = cur
+        i += 1
+    }
+    ache_native_cc_big_trim(a)
+}
+
+fn ache_native_cc_big_shl(a: int, k: int) {
+    if k <= 0 {
+        return
+    }
+    let limbs = k / 32
+    let bits = k % 32
+    let mut overflow = 0
+    if bits > 0 {
+        overflow = ache_native_cc_pool[a + ache_native_cc_pool[a]] >>
+                   (32 - bits)
+    }
+    let mut i = ache_native_cc_pool[a]
+    while i >= 1 {
+        let mut v = 0
+        if bits == 0 {
+            v = ache_native_cc_pool[a + i]
+        } else {
+            v = (ache_native_cc_pool[a + i] << bits) & 4294967295
+            if i > 1 {
+                v = v | (ache_native_cc_pool[a + i - 1] >> (32 - bits))
+            }
+        }
+        ache_native_cc_pool[a + i + limbs] = v
+        i -= 1
+    }
+    let mut j = 1
+    while j <= limbs {
+        ache_native_cc_pool[a + j] = 0
+        j += 1
+    }
+    ache_native_cc_pool[a] += limbs
+    if bits > 0 {
+        ache_native_cc_pool[a] += 1
+        ache_native_cc_pool[a + ache_native_cc_pool[a]] = overflow
+    }
+    ache_native_cc_big_trim(a)
+}
+
+fn ache_native_cc_big_divmod_small(a: int, d: int) -> int {
+    let mut rem = 0
+    let mut i = ache_native_cc_pool[a]
+    while i >= 1 {
+        let cur = rem * 4294967296 + ache_native_cc_pool[a + i]
+        ache_native_cc_pool[a + i] = cur / d
+        rem = cur % d
+        i -= 1
+    }
+    ache_native_cc_big_trim(a)
+    return rem
+}
+
+fn ache_native_cc_big_digits(a: int) -> string {
+    let work = ache_native_cc_big_alloc()
+    ache_native_cc_big_copy(work, a)
+    let mut parts = split("", ",")
+    while ache_native_cc_pool[work] > 1 ||
+          ache_native_cc_pool[work + 1] > 0 {
+        let chunk = ache_native_cc_big_divmod_small(work, 1000000000)
+        push(parts, str(chunk))
+    }
+    ache_native_cc_big_free()
+    if len(parts) == 0 {
+        return "0"
+    }
+    let mut out = parts[len(parts) - 1]
+    let mut i = len(parts) - 2
+    while i >= 0 {
+        let p = parts[i]
+        out += slice("000000000", 0, 9 - len(p)) + p
+        i -= 1
+    }
+    return out
+}
+
+// Compare p against q * 2^e without destroying either.
+fn ache_native_cc_cmp_scaled(p: int, q: int, e: int) -> int {
+    let tmp = ache_native_cc_big_alloc()
+    let mut r = 0
+    if e >= 0 {
+        ache_native_cc_big_copy(tmp, q)
+        ache_native_cc_big_shl(tmp, e)
+        r = ache_native_cc_big_cmp(p, tmp)
+    } else {
+        ache_native_cc_big_copy(tmp, p)
+        ache_native_cc_big_shl(tmp, -e)
+        r = ache_native_cc_big_cmp(tmp, q)
+    }
+    ache_native_cc_big_free()
+    return r
+}
+
+// Correctly rounded decimal to binary64. The value is
+// digits * 10^e10 with digits free of leading and trailing
+// zeros; sticky records nonzero digits dropped past the
+// 1100 kept, which only matters at an exact halfway point.
+// Returns raw bits.
+fn ache_native_cc_parse_core(digits: string, e10: int, neg: bool,
+                             sticky: bool) -> int {
+    let mut sgn = 0
+    if neg {
+        sgn = -9223372036854775807 - 1
+    }
+    let dec_exp = len(digits) + e10
+    if dec_exp > 309 {
+        return sgn | 9218868437227405312
+    }
+    if dec_exp < -323 {
+        return sgn
+    }
+    let p = ache_native_cc_big_alloc()
+    let q = ache_native_cc_big_alloc()
+    let a = ache_native_cc_big_alloc()
+    let b = ache_native_cc_big_alloc()
+    let rem = ache_native_cc_big_alloc()
+    let rem2 = ache_native_cc_big_alloc()
+    let mut i = 0
+    while i < len(digits) {
+        ache_native_cc_big_mul_small(p, 10)
+        ache_native_cc_big_add_small(p, byte_at(digits, i) - 48)
+        i += 1
+    }
+    ache_native_cc_big_set(q, 1)
+    if e10 >= 0 {
+        ache_native_cc_big_mul_pow10(p, e10)
+    } else {
+        ache_native_cc_big_mul_pow10(q, -e10)
+    }
+    let mut e = ache_native_cc_big_bitlen(p) -
+                ache_native_cc_big_bitlen(q)
+    if ache_native_cc_cmp_scaled(p, q, e) < 0 {
+        e -= 1
+    }
+    let mut result = 0
+    if e > 1023 {
+        result = sgn | 9218868437227405312
+    } else {
+        let mut shift = -1074
+        if e >= -1022 {
+            shift = e - 52
+        }
+        ache_native_cc_big_copy(a, p)
+        ache_native_cc_big_copy(b, q)
+        if shift >= 0 {
+            ache_native_cc_big_shl(b, shift)
+        } else {
+            ache_native_cc_big_shl(a, -shift)
+        }
+        ache_native_cc_big_copy(rem, a)
+        let mut quot = 0
+        let mut bit = 54
+        while bit >= 0 {
+            let tmp = ache_native_cc_big_alloc()
+            ache_native_cc_big_copy(tmp, b)
+            ache_native_cc_big_shl(tmp, bit)
+            if ache_native_cc_big_cmp(rem, tmp) >= 0 {
+                ache_native_cc_big_sub(rem, tmp)
+                quot = quot | (1 << bit)
+            }
+            ache_native_cc_big_free()
+            bit -= 1
+        }
+        ache_native_cc_big_copy(rem2, rem)
+        ache_native_cc_big_shl(rem2, 1)
+        let c = ache_native_cc_big_cmp(rem2, b)
+        if c > 0 || (c == 0 && (sticky || quot % 2 == 1)) {
+            quot += 1
+        }
+        if e >= -1022 {
+            if quot == 9007199254740992 {
+                quot = quot >> 1
+                e += 1
+            }
+            if e > 1023 {
+                result = sgn | 9218868437227405312
+            } else {
+                result = sgn | ((e + 1023) << 52) |
+                         (quot - 4503599627370496)
+            }
+        } else {
+            result = sgn | quot
+        }
+    }
+    ache_native_cc_big_free()
+    ache_native_cc_big_free()
+    ache_native_cc_big_free()
+    ache_native_cc_big_free()
+    ache_native_cc_big_free()
+    ache_native_cc_big_free()
+    return result
+}
+
+fn ache_native_cc_is_space(c: int) -> bool {
+    return c == 32 || c == 9 || c == 10 || c == 13
+}
+
+// parse_float: same grammar and answers as the C backend.
+// Anything outside the grammar is a quiet NaN, never a trap.
+fn ache_native_cc_parse_float(s: string) -> int {
+    let nan_bits = 9221120237041090560
+    let n = len(s)
+    let mut lo = 0
+    let mut hi = n
+    while lo < hi && ache_native_cc_is_space(byte_at(s, lo)) {
+        lo += 1
+    }
+    while hi > lo && ache_native_cc_is_space(byte_at(s, hi - 1)) {
+        hi -= 1
+    }
+    let body = slice(s, lo, hi)
+    if body == "inf" || body == "+inf" {
+        return 9218868437227405312
+    }
+    if body == "-inf" {
+        return -4503599627370496
+    }
+    if body == "nan" {
+        return nan_bits
+    }
+    let mut i = lo
+    let mut neg = false
+    if i < hi && (byte_at(s, i) == 43 || byte_at(s, i) == 45) {
+        neg = byte_at(s, i) == 45
+        i += 1
+    }
+    // Keep only the first 1100 significant digits; count the
+    // rest for the exponent and the sticky bit, so a megabyte
+    // of digits costs linear time, not quadratic copying.
+    let mut digits = ""
+    let mut frac = 0
+    let mut seen_dot = false
+    let mut ndig = 0
+    let mut sig_total = 0
+    let mut sticky = false
+    while i < hi {
+        let c = byte_at(s, i)
+        if c >= 48 && c <= 57 {
+            ndig += 1
+            if seen_dot {
+                frac += 1
+            }
+            if sig_total > 0 || c != 48 {
+                sig_total += 1
+                if len(digits) < 1100 {
+                    digits += chr(c)
+                } else if c != 48 {
+                    sticky = true
+                }
+            }
+            i += 1
+        } else if c == 46 && !seen_dot {
+            seen_dot = true
+            i += 1
+        } else {
+            break
+        }
+    }
+    if ndig == 0 {
+        return nan_bits
+    }
+    let mut exp10 = -frac
+    if i < hi && (byte_at(s, i) == 101 || byte_at(s, i) == 69) {
+        i += 1
+        let mut eneg = false
+        if i < hi && (byte_at(s, i) == 43 || byte_at(s, i) == 45) {
+            eneg = byte_at(s, i) == 45
+            i += 1
+        }
+        let mut edig = 0
+        let mut ev = 0
+        while i < hi && byte_at(s, i) >= 48 && byte_at(s, i) <= 57 {
+            if ev < 100000 {
+                ev = ev * 10 + byte_at(s, i) - 48
+            }
+            edig += 1
+            i += 1
+        }
+        if edig == 0 {
+            return nan_bits
+        }
+        if eneg {
+            exp10 -= ev
+        } else {
+            exp10 += ev
+        }
+    }
+    if i != hi {
+        return nan_bits
+    }
+    // An all-zero mantissa is signed zero whatever the
+    // exponent says. Dropped significant digits past the
+    // 1100 kept fold into the exponent plus the sticky bit.
+    if sig_total == 0 {
+        if neg {
+            return -9223372036854775807 - 1
+        }
+        return 0
+    }
+    exp10 += sig_total - len(digits)
+    let mut end = len(digits)
+    while end > 1 && byte_at(digits, end - 1) == 48 {
+        end -= 1
+        exp10 += 1
+    }
+    digits = slice(digits, 0, end)
+    return ache_native_cc_parse_core(digits, exp10, neg, sticky)
+}
+
+fn register_rt_fn(name: string, ret: int, kinds: string) {
+    push(functions_native, name)
+    push(fn_labels, label_new())
+    push(fn_param_at, len(param_kinds))
+    let mut i = 0
+    while i < len(kinds) {
+        push(param_kinds, byte_at(kinds, i) - 48)
+        i += 1
+    }
+    // A zero return kind here means void, kind 7 in the tables.
+    if ret == 0 { push(fn_types, 7) } else { push(fn_types, ret) }
+    push(fn_counts, len(kinds))
+}
+
+// Pre-register the float runtime so builtin dispatch can call it
+// before knowing whether the program needs it. The source is
+// parsed and lowered only when a float builtin or float print is
+// actually used, so programs without floats pay nothing for it.
+// Keep this table in sync with the embedded source below: kinds
+// are the native kinds (1 int, 2 string, 6 bool), one digit per
+// parameter, and the globals come first so they initialize before
+// any user global that calls parse_float.
+fn register_float_runtime() {
+    push(globals_native, "ache_native_rt_pool")
+    push(global_k, 3)
+    push(global_mut, 1)
+    push(globals_native, "ache_native_rt_sp")
+    push(global_k, 1)
+    push(global_mut, 1)
+    push(globals_native, "ache_native_rt_out_exp")
+    push(global_k, 1)
+    push(global_mut, 1)
+    register_rt_fn("ache_native_rt_big_alloc", 1, "")
+    register_rt_fn("ache_native_rt_big_free", 0, "")
+    register_rt_fn("ache_native_rt_big_trim", 0, "1")
+    register_rt_fn("ache_native_rt_big_copy", 0, "11")
+    register_rt_fn("ache_native_rt_big_set", 0, "11")
+    register_rt_fn("ache_native_rt_big_mul_small", 0, "11")
+    register_rt_fn("ache_native_rt_big_add_small", 0, "11")
+    register_rt_fn("ache_native_rt_big_mul_pow10", 0, "11")
+    register_rt_fn("ache_native_rt_big_mul_pow5", 0, "11")
+    register_rt_fn("ache_native_rt_big_bitlen", 1, "1")
+    register_rt_fn("ache_native_rt_big_cmp", 1, "11")
+    register_rt_fn("ache_native_rt_big_sub", 0, "11")
+    register_rt_fn("ache_native_rt_big_shl", 0, "11")
+    register_rt_fn("ache_native_rt_big_divmod_small", 1, "11")
+    register_rt_fn("ache_native_rt_big_digits", 2, "1")
+    register_rt_fn("ache_native_rt_cmp_scaled", 1, "111")
+    register_rt_fn("ache_native_rt_parse_core", 1, "2166")
+    register_rt_fn("ache_native_rt_is_space", 6, "1")
+    register_rt_fn("ache_native_rt_parse_float", 1, "2")
+    register_rt_fn("ache_native_rt_exact_digits", 2, "1")
+    register_rt_fn("ache_native_rt_round_digits", 2, "211")
+    register_rt_fn("ache_native_rt_step_digits", 2, "211")
+    register_rt_fn("ache_native_rt_strip_zeros", 2, "2")
+    register_rt_fn("ache_native_rt_zeros", 2, "1")
+    register_rt_fn("ache_native_rt_format_short", 2, "216")
+    register_rt_fn("ache_native_rt_format_g", 2, "216")
+    register_rt_fn("ache_native_rt_str_float", 2, "1")
+    register_rt_fn("ache_native_rt_print_float", 2, "1")
+    register_rt_fn("ache_native_rt_is_nan", 6, "1")
+    register_rt_fn("ache_native_rt_is_inf", 6, "1")
+    register_rt_fn("ache_native_rt_is_finite", 6, "1")
+    register_rt_fn("ache_native_rt_abs_float", 1, "1")
+    register_rt_fn("ache_native_rt_float_cmp", 1, "11")
+    register_rt_fn("ache_native_rt_min_float", 1, "11")
+    register_rt_fn("ache_native_rt_max_float", 1, "11")
+    register_rt_fn("ache_native_rt_floor_float", 1, "1")
+    register_rt_fn("ache_native_rt_ceil_float", 1, "1")
+}
+
+// The float runtime source, embedded in chunks so the
+// compiler can lower it into programs that use float
+// builtins. Chunked at function boundaries because
+// lexing one long string is quadratic through
+// byte_at. Same text as the compiler-side copy
+// above; keep the two in sync when editing either.
+let mut float_runtime_chunks = [
+    "// Float runtime helpers, written in the native subset itself.\n// Values cross this boundary as raw binary64 bits in an int, so\n// no float operation is needed inside: parse, format and the\n// exact decimal conversions are integer work on bignum limbs.\n// The native compiler embeds this source and lowers it into\n// every program that touches a float builtin.\n//\n// Bignums are little-endian base 2^32 limbs carved from one\n// global pool array (the language has no array parameters yet):\n// a bignum is a pool offset, element 0 there is the limb\n// count, limbs follow. Slots are allocated stack-fashion.\n// Capacity per slot is generous: the widest intermediate is a\n// 1100-digit decimal scaled by 10^400, under 180 limbs.\n\nlet mut ache_native_rt_pool = [0]\nlet mut ache_native_rt_sp = 0\nlet mut ache_native_rt_out_exp = 0\n\n",
+    "fn ache_native_rt_big_alloc() -> int {\n    let base = ache_native_rt_sp * 262\n    ache_native_rt_sp += 1\n    while len(ache_native_rt_pool) <= base + 261 {\n        push(ache_native_rt_pool, 0)\n    }\n    ache_native_rt_pool[base] = 1\n    ache_native_rt_pool[base + 1] = 0\n    return base\n}\n\n",
+    "fn ache_native_rt_big_free() {\n    ache_native_rt_sp -= 1\n}\n\n",
+    "fn ache_native_rt_big_trim(a: int) {\n    let mut n = ache_native_rt_pool[a]\n    while n > 1 && ache_native_rt_pool[a + n] == 0 {\n        n -= 1\n    }\n    ache_native_rt_pool[a] = n\n}\n\n",
+    "fn ache_native_rt_big_copy(dst: int, src: int) {\n    let mut i = 0\n    while i <= ache_native_rt_pool[src] {\n        ache_native_rt_pool[dst + i] = ache_native_rt_pool[src + i]\n        i += 1\n    }\n}\n\n",
+    "fn ache_native_rt_big_set(a: int, v: int) {\n    ache_native_rt_pool[a + 1] = v & 4294967295\n    ache_native_rt_pool[a + 2] = (v >> 32) & 4294967295\n    ache_native_rt_pool[a] = 2\n    ache_native_rt_big_trim(a)\n}\n\n",
+    "fn ache_native_rt_big_mul_small(a: int, m: int) {\n    let mut carry = 0\n    let mut i = 1\n    while i <= ache_native_rt_pool[a] {\n        let cur = ache_native_rt_pool[a + i] * m + carry\n        ache_native_rt_pool[a + i] = cur & 4294967295\n        carry = cur >> 32\n        i += 1\n    }\n    while carry > 0 {\n        ache_native_rt_pool[a] += 1\n        ache_native_rt_pool[a + ache_native_rt_pool[a]] =\n            carry & 4294967295\n        carry = carry >> 32\n    }\n}\n\n",
+    "fn ache_native_rt_big_add_small(a: int, d: int) {\n    let mut carry = d\n    let mut i = 1\n    while carry > 0 {\n        if i > ache_native_rt_pool[a] {\n            ache_native_rt_pool[a] = i\n            ache_native_rt_pool[a + i] = 0\n        }\n        let cur = ache_native_rt_pool[a + i] + carry\n        ache_native_rt_pool[a + i] = cur & 4294967295\n        carry = cur >> 32\n        i += 1\n    }\n}\n\n",
+    "fn ache_native_rt_big_mul_pow10(a: int, k: int) {\n    let mut e = k\n    while e >= 9 {\n        ache_native_rt_big_mul_small(a, 1000000000)\n        e -= 9\n    }\n    let mut m = 1\n    while e > 0 {\n        m *= 10\n        e -= 1\n    }\n    if m > 1 {\n        ache_native_rt_big_mul_small(a, m)\n    }\n}\n\n",
+    "fn ache_native_rt_big_mul_pow5(a: int, k: int) {\n    let mut e = k\n    while e >= 13 {\n        ache_native_rt_big_mul_small(a, 1220703125)\n        e -= 13\n    }\n    let mut m = 1\n    while e > 0 {\n        m *= 5\n        e -= 1\n    }\n    if m > 1 {\n        ache_native_rt_big_mul_small(a, m)\n    }\n}\n\n",
+    "fn ache_native_rt_big_bitlen(a: int) -> int {\n    let mut top = ache_native_rt_pool[a + ache_native_rt_pool[a]]\n    let mut bits = (ache_native_rt_pool[a] - 1) * 32\n    while top > 0 {\n        bits += 1\n        top = top >> 1\n    }\n    return bits\n}\n\n",
+    "fn ache_native_rt_big_cmp(a: int, b: int) -> int {\n    if ache_native_rt_pool[a] != ache_native_rt_pool[b] {\n        if ache_native_rt_pool[a] < ache_native_rt_pool[b] {\n            return -1\n        }\n        return 1\n    }\n    let mut i = ache_native_rt_pool[a]\n    while i >= 1 {\n        if ache_native_rt_pool[a + i] != ache_native_rt_pool[b + i] {\n            if ache_native_rt_pool[a + i] < ache_native_rt_pool[b + i] {\n                return -1\n            }\n            return 1\n        }\n        i -= 1\n    }\n    return 0\n}\n\n",
+    "fn ache_native_rt_big_sub(a: int, b: int) {\n    let mut borrow = 0\n    let mut i = 1\n    while i <= ache_native_rt_pool[a] {\n        let mut sub = borrow\n        if i <= ache_native_rt_pool[b] {\n            sub += ache_native_rt_pool[b + i]\n        }\n        let mut cur = ache_native_rt_pool[a + i] - sub\n        if cur < 0 {\n            cur += 4294967296\n            borrow = 1\n        } else {\n            borrow = 0\n        }\n        ache_native_rt_pool[a + i] = cur\n        i += 1\n    }\n    ache_native_rt_big_trim(a)\n}\n\n",
+    "fn ache_native_rt_big_shl(a: int, k: int) {\n    if k <= 0 {\n        return\n    }\n    let limbs = k / 32\n    let bits = k % 32\n    let mut overflow = 0\n    if bits > 0 {\n        overflow = ache_native_rt_pool[a + ache_native_rt_pool[a]] >>\n                   (32 - bits)\n    }\n    let mut i = ache_native_rt_pool[a]\n    while i >= 1 {\n        let mut v = 0\n        if bits == 0 {\n            v = ache_native_rt_pool[a + i]\n        } else {\n            v = (ache_native_rt_pool[a + i] << bits) & 4294967295\n            if i > 1 {\n                v = v | (ache_native_rt_pool[a + i - 1] >> (32 - bits))\n            }\n        }\n        ache_native_rt_pool[a + i + limbs] = v\n        i -= 1\n    }\n    let mut j = 1\n    while j <= limbs {\n        ache_native_rt_pool[a + j] = 0\n        j += 1\n    }\n    ache_native_rt_pool[a] += limbs\n    if bits > 0 {\n        ache_native_rt_pool[a] += 1\n        ache_native_rt_pool[a + ache_native_rt_pool[a]] = overflow\n    }\n    ache_native_rt_big_trim(a)\n}\n\n",
+    "fn ache_native_rt_big_divmod_small(a: int, d: int) -> int {\n    let mut rem = 0\n    let mut i = ache_native_rt_pool[a]\n    while i >= 1 {\n        let cur = rem * 4294967296 + ache_native_rt_pool[a + i]\n        ache_native_rt_pool[a + i] = cur / d\n        rem = cur % d\n        i -= 1\n    }\n    ache_native_rt_big_trim(a)\n    return rem\n}\n\n",
+    "fn ache_native_rt_big_digits(a: int) -> string {\n    let work = ache_native_rt_big_alloc()\n    ache_native_rt_big_copy(work, a)\n    let mut parts = split(\"\", \",\")\n    while ache_native_rt_pool[work] > 1 ||\n          ache_native_rt_pool[work + 1] > 0 {\n        let chunk = ache_native_rt_big_divmod_small(work, 1000000000)\n        push(parts, str(chunk))\n    }\n    ache_native_rt_big_free()\n    if len(parts) == 0 {\n        return \"0\"\n    }\n    let mut out = parts[len(parts) - 1]\n    let mut i = len(parts) - 2\n    while i >= 0 {\n        let p = parts[i]\n        out += slice(\"000000000\", 0, 9 - len(p)) + p\n        i -= 1\n    }\n    return out\n}\n\n// Compare p against q * 2^e without destroying either.\n",
+    "fn ache_native_rt_cmp_scaled(p: int, q: int, e: int) -> int {\n    let tmp = ache_native_rt_big_alloc()\n    let mut r = 0\n    if e >= 0 {\n        ache_native_rt_big_copy(tmp, q)\n        ache_native_rt_big_shl(tmp, e)\n        r = ache_native_rt_big_cmp(p, tmp)\n    } else {\n        ache_native_rt_big_copy(tmp, p)\n        ache_native_rt_big_shl(tmp, -e)\n        r = ache_native_rt_big_cmp(tmp, q)\n    }\n    ache_native_rt_big_free()\n    return r\n}\n\n// Correctly rounded decimal to binary64. The value is\n// digits * 10^e10 with digits free of leading and trailing\n// zeros; sticky records nonzero digits dropped past the\n// 1100 kept, which only matters at an exact halfway point.\n// Returns raw bits.\n",
+    "fn ache_native_rt_parse_core(digits: string, e10: int, neg: bool,\n                             sticky: bool) -> int {\n    let mut sgn = 0\n    if neg {\n        sgn = -9223372036854775807 - 1\n    }\n    let dec_exp = len(digits) + e10\n    if dec_exp > 309 {\n        return sgn | 9218868437227405312\n    }\n    if dec_exp < -323 {\n        return sgn\n    }\n    let p = ache_native_rt_big_alloc()\n    let q = ache_native_rt_big_alloc()\n    let a = ache_native_rt_big_alloc()\n    let b = ache_native_rt_big_alloc()\n    let rem = ache_native_rt_big_alloc()\n    let rem2 = ache_native_rt_big_alloc()\n    let mut i = 0\n    while i < len(digits) {\n        ache_native_rt_big_mul_small(p, 10)\n        ache_native_rt_big_add_small(p, byte_at(digits, i) - 48)\n        i += 1\n    }\n    ache_native_rt_big_set(q, 1)\n    if e10 >= 0 {\n        ache_native_rt_big_mul_pow10(p, e10)\n    } else {\n        ache_native_rt_big_mul_pow10(q, -e10)\n    }\n    let mut e = ache_native_rt_big_bitlen(p) -\n                ache_native_rt_big_bitlen(q)\n    if ache_native_rt_cmp_scaled(p, q, e) < 0 {\n        e -= 1\n    }\n    let mut result = 0\n    if e > 1023 {\n        result = sgn | 9218868437227405312\n    } else {\n        let mut shift = -1074\n        if e >= -1022 {\n            shift = e - 52\n        }\n        ache_native_rt_big_copy(a, p)\n        ache_native_rt_big_copy(b, q)\n        if shift >= 0 {\n            ache_native_rt_big_shl(b, shift)\n        } else {\n            ache_native_rt_big_shl(a, -shift)\n        }\n        ache_native_rt_big_copy(rem, a)\n        let mut quot = 0\n        let mut bit = 54\n        while bit >= 0 {\n            let tmp = ache_native_rt_big_alloc()\n            ache_native_rt_big_copy(tmp, b)\n            ache_native_rt_big_shl(tmp, bit)\n            if ache_native_rt_big_cmp(rem, tmp) >= 0 {\n                ache_native_rt_big_sub(rem, tmp)\n                quot = quot | (1 << bit)\n            }\n            ache_native_rt_big_free()\n            bit -= 1\n        }\n        ache_native_rt_big_copy(rem2, rem)\n        ache_native_rt_big_shl(rem2, 1)\n        let c = ache_native_rt_big_cmp(rem2, b)\n        if c > 0 || (c == 0 && (sticky || quot % 2 == 1)) {\n            quot += 1\n        }\n        if e >= -1022 {\n            if quot == 9007199254740992 {\n                quot = quot >> 1\n                e += 1\n            }\n            if e > 1023 {\n                result = sgn | 9218868437227405312\n            } else {\n                result = sgn | ((e + 1023) << 52) |\n                         (quot - 4503599627370496)\n            }\n        } else {\n            result = sgn | quot\n        }\n    }\n    ache_native_rt_big_free()\n    ache_native_rt_big_free()\n    ache_native_rt_big_free()\n    ache_native_rt_big_free()\n    ache_native_rt_big_free()\n    ache_native_rt_big_free()\n    return result\n}\n\n",
+    "fn ache_native_rt_is_space(c: int) -> bool {\n    return c == 32 || c == 9 || c == 10 || c == 13\n}\n\n// parse_float: same grammar and answers as the C backend.\n// Anything outside the grammar is a quiet NaN, never a trap.\n",
+    "fn ache_native_rt_parse_float(s: string) -> int {\n    let nan_bits = 9221120237041090560\n    let n = len(s)\n    let mut lo = 0\n    let mut hi = n\n    while lo < hi && ache_native_rt_is_space(byte_at(s, lo)) {\n        lo += 1\n    }\n    while hi > lo && ache_native_rt_is_space(byte_at(s, hi - 1)) {\n        hi -= 1\n    }\n    let body = slice(s, lo, hi)\n    if body == \"inf\" || body == \"+inf\" {\n        return 9218868437227405312\n    }\n    if body == \"-inf\" {\n        return -4503599627370496\n    }\n    if body == \"nan\" {\n        return nan_bits\n    }\n    let mut i = lo\n    let mut neg = false\n    if i < hi && (byte_at(s, i) == 43 || byte_at(s, i) == 45) {\n        neg = byte_at(s, i) == 45\n        i += 1\n    }\n    // Keep only the first 1100 significant digits; count the\n    // rest for the exponent and the sticky bit, so a megabyte\n    // of digits costs linear time, not quadratic copying.\n    let mut digits = \"\"\n    let mut frac = 0\n    let mut seen_dot = false\n    let mut ndig = 0\n    let mut sig_total = 0\n    let mut sticky = false\n    while i < hi {\n        let c = byte_at(s, i)\n        if c >= 48 && c <= 57 {\n            ndig += 1\n            if seen_dot {\n                frac += 1\n            }\n            if sig_total > 0 || c != 48 {\n                sig_total += 1\n                if len(digits) < 1100 {\n                    digits += chr(c)\n                } else if c != 48 {\n                    sticky = true\n                }\n            }\n            i += 1\n        } else if c == 46 && !seen_dot {\n            seen_dot = true\n            i += 1\n        } else {\n            break\n        }\n    }\n    if ndig == 0 {\n        return nan_bits\n    }\n    let mut exp10 = -frac\n    if i < hi && (byte_at(s, i) == 101 || byte_at(s, i) == 69) {\n        i += 1\n        let mut eneg = false\n        if i < hi && (byte_at(s, i) == 43 || byte_at(s, i) == 45) {\n            eneg = byte_at(s, i) == 45\n            i += 1\n        }\n        let mut edig = 0\n        let mut ev = 0\n        while i < hi && byte_at(s, i) >= 48 && byte_at(s, i) <= 57 {\n            if ev < 100000 {\n                ev = ev * 10 + byte_at(s, i) - 48\n            }\n            edig += 1\n            i += 1\n        }\n        if edig == 0 {\n            return nan_bits\n        }\n        if eneg {\n            exp10 -= ev\n        } else {\n            exp10 += ev\n        }\n    }\n    if i != hi {\n        return nan_bits\n    }\n    // An all-zero mantissa is signed zero whatever the\n    // exponent says. Dropped significant digits past the\n    // 1100 kept fold into the exponent plus the sticky bit.\n    if sig_total == 0 {\n        if neg {\n            return -9223372036854775807 - 1\n        }\n        return 0\n    }\n    exp10 += sig_total - len(digits)\n    let mut end = len(digits)\n    while end > 1 && byte_at(digits, end - 1) == 48 {\n        end -= 1\n        exp10 += 1\n    }\n    digits = slice(digits, 0, end)\n    return ache_native_rt_parse_core(digits, exp10, neg, sticky)\n}\n\n// Exact decimal digits of a finite nonzero magnitude; the\n// decimal exponent (value = 0.digits * 10^exp, first digit\n// nonzero) is left in ache_native_rt_out_exp.\n",
+    "fn ache_native_rt_exact_digits(bits: int) -> string {\n    let exp = (bits >> 52) & 2047\n    let frac = bits & 4503599627370495\n    let big = ache_native_rt_big_alloc()\n    let mut digits = \"\"\n    if exp == 0 {\n        ache_native_rt_big_set(big, frac)\n        ache_native_rt_big_mul_pow5(big, 1074)\n        digits = ache_native_rt_big_digits(big)\n        ache_native_rt_out_exp = len(digits) - 1074\n    } else {\n        ache_native_rt_big_set(big, frac | 4503599627370496)\n        let e = exp - 1023 - 52\n        if e >= 0 {\n            ache_native_rt_big_shl(big, e)\n            digits = ache_native_rt_big_digits(big)\n            ache_native_rt_out_exp = len(digits)\n        } else {\n            ache_native_rt_big_mul_pow5(big, -e)\n            digits = ache_native_rt_big_digits(big)\n            ache_native_rt_out_exp = len(digits) + e\n        }\n    }\n    ache_native_rt_big_free()\n    return digits\n}\n\n// Round exact digits to p significant digits, nearest, ties to\n// even (the printf %.*e choice). Returns exactly p digits;\n// the possibly bumped decimal exponent is left in\n// ache_native_rt_out_exp.\n",
+    "fn ache_native_rt_round_digits(digits: string, dec_exp: int,\n                               p: int) -> string {\n    ache_native_rt_out_exp = dec_exp\n    if len(digits) <= p {\n        let mut r = digits\n        while len(r) < p {\n            r += \"0\"\n        }\n        return r\n    }\n    let kept = slice(digits, 0, p)\n    let first = byte_at(digits, p) - 48\n    let mut rest_nonzero = false\n    let mut i = p + 1\n    while i < len(digits) {\n        if byte_at(digits, i) != 48 {\n            rest_nonzero = true\n        }\n        i += 1\n    }\n    let mut up = false\n    if first > 5 || (first == 5 && rest_nonzero) {\n        up = true\n    } else if first == 5 && (byte_at(kept, p - 1) - 48) % 2 == 1 {\n        up = true\n    }\n    if !up {\n        return kept\n    }\n    let mut chars = split(\"\", \",\")\n    let mut t = 0\n    while t < p {\n        push(chars, slice(kept, t, t + 1))\n        t += 1\n    }\n    let mut j = p - 1\n    let mut carry = 1\n    while j >= 0 && carry > 0 {\n        let d = byte_at(kept, j) - 48 + carry\n        if d == 10 {\n            chars[j] = \"0\"\n        } else {\n            chars[j] = chr(48 + d)\n            carry = 0\n        }\n        j -= 1\n    }\n    if carry > 0 {\n        ache_native_rt_out_exp = dec_exp + 1\n        let mut r = \"1\"\n        let mut u = 1\n        while u < p {\n            r += \"0\"\n            u += 1\n        }\n        return r\n    }\n    return join(chars, \"\")\n}\n\n// Candidate digits one last-digit step away, mirroring the C\n// backend neighbour search; exponent via ache_native_rt_out_exp.\n",
+    "fn ache_native_rt_step_digits(digits: string, dec_exp: int,\n                              step: int) -> string {\n    let p = len(digits)\n    let mut chars = split(\"\", \",\")\n    let mut t = 0\n    while t < p {\n        push(chars, slice(digits, t, t + 1))\n        t += 1\n    }\n    ache_native_rt_out_exp = dec_exp\n    if step > 0 {\n        let mut j = p - 1\n        let mut carry = 1\n        while j >= 0 && carry > 0 {\n            let d = byte_at(digits, j) - 48 + carry\n            if d == 10 {\n                chars[j] = \"0\"\n            } else {\n                chars[j] = chr(48 + d)\n                carry = 0\n            }\n            j -= 1\n        }\n        if carry > 0 {\n            ache_native_rt_out_exp = dec_exp + 1\n            let mut r = \"1\"\n            let mut u = 1\n            while u < p {\n                r += \"0\"\n                u += 1\n            }\n            return r\n        }\n        return join(chars, \"\")\n    }\n    let mut j = p - 1\n    let mut borrow = 1\n    while j >= 0 && borrow > 0 {\n        let d = byte_at(digits, j) - 48 - borrow\n        if d < 0 {\n            chars[j] = \"9\"\n        } else {\n            chars[j] = chr(48 + d)\n            borrow = 0\n        }\n        j -= 1\n    }\n    if byte_at(chars[0], 0) == 48 {\n        // 1000.. - 1 = 0999..: renormalize to 999.. at one\n        // lower exponent, padded back to p digits.\n        ache_native_rt_out_exp = dec_exp - 1\n        let mut r = slice(join(chars, \"\"), 1, p)\n        r += \"0\"\n        return r\n    }\n    return join(chars, \"\")\n}\n\n",
+    "fn ache_native_rt_strip_zeros(digits: string) -> string {\n    let mut end = len(digits)\n    while end > 1 && byte_at(digits, end - 1) == 48 {\n        end -= 1\n    }\n    return slice(digits, 0, end)\n}\n\n",
+    "fn ache_native_rt_zeros(n: int) -> string {\n    let mut r = \"\"\n    let mut i = 0\n    while i < n {\n        r += \"0\"\n        i += 1\n    }\n    return r\n}\n\n// str_float formatting of chosen shortest digits.\n",
+    "fn ache_native_rt_format_short(digits_in: string, dec_exp: int,\n                               neg: bool) -> string {\n    let digits = ache_native_rt_strip_zeros(digits_in)\n    let nd = len(digits)\n    let mut e = dec_exp - 1\n    let mut out = \"\"\n    if neg {\n        out = \"-\"\n    }\n    if e >= -4 && e < 16 {\n        if e >= nd - 1 {\n            out += digits + ache_native_rt_zeros(e - (nd - 1)) + \".0\"\n        } else if e >= 0 {\n            out += slice(digits, 0, e + 1) + \".\" +\n                   slice(digits, e + 1, nd)\n        } else {\n            out += \"0.\" + ache_native_rt_zeros(-e - 1) + digits\n        }\n        return out\n    }\n    out += slice(digits, 0, 1)\n    if nd > 1 {\n        out += \".\" + slice(digits, 1, nd)\n    }\n    if e >= 0 {\n        out += \"e+\"\n    } else {\n        out += \"e-\"\n        e = -e\n    }\n    if e < 10 {\n        out += \"0\"\n    }\n    out += str(e)\n    return out\n}\n\n// printf %g formatting of digits already rounded to 6 places.\n",
+    "fn ache_native_rt_format_g(digits_in: string, dec_exp: int,\n                           neg: bool) -> string {\n    let digits = ache_native_rt_strip_zeros(digits_in)\n    let nd = len(digits)\n    let mut e = dec_exp - 1\n    let mut out = \"\"\n    if neg {\n        out = \"-\"\n    }\n    if e < -4 || e >= 6 {\n        out += slice(digits, 0, 1)\n        if nd > 1 {\n            out += \".\" + slice(digits, 1, nd)\n        }\n        if e >= 0 {\n            out += \"e+\"\n        } else {\n            out += \"e-\"\n            e = -e\n        }\n        if e < 10 {\n            out += \"0\"\n        }\n        out += str(e)\n        return out\n    }\n    if e >= nd - 1 {\n        out += digits + ache_native_rt_zeros(e - (nd - 1))\n    } else if e >= 0 {\n        out += slice(digits, 0, e + 1) + \".\" + slice(digits, e + 1, nd)\n    } else {\n        out += \"0.\" + ache_native_rt_zeros(-e - 1) + digits\n    }\n    return out\n}\n\n",
+    "fn ache_native_rt_str_float(bits: int) -> string {\n    let neg = bits < 0\n    let exp = (bits >> 52) & 2047\n    let frac = bits & 4503599627370495\n    if exp == 2047 {\n        if frac != 0 {\n            return \"nan\"\n        }\n        if neg {\n            return \"-inf\"\n        }\n        return \"inf\"\n    }\n    if exp == 0 && frac == 0 {\n        if neg {\n            return \"-0.0\"\n        }\n        return \"0.0\"\n    }\n    let mag = bits & 9223372036854775807\n    let exact = ache_native_rt_exact_digits(mag)\n    let dec_exp = ache_native_rt_out_exp\n    let mut p = 1\n    while p <= 17 {\n        let cand = ache_native_rt_round_digits(exact, dec_exp, p)\n        let cand_exp = ache_native_rt_out_exp\n        let stripped = ache_native_rt_strip_zeros(cand)\n        let back = ache_native_rt_parse_core(\n            stripped, cand_exp - len(stripped), false, false)\n        if back == mag {\n            return ache_native_rt_format_short(cand, cand_exp, neg)\n        }\n        let mut step = -1\n        while step <= 1 {\n            let alt = ache_native_rt_step_digits(cand, cand_exp, step)\n            let alt_exp = ache_native_rt_out_exp\n            let alt_stripped = ache_native_rt_strip_zeros(alt)\n            let back2 = ache_native_rt_parse_core(\n                alt_stripped, alt_exp - len(alt_stripped), false, false)\n            if back2 == mag {\n                return ache_native_rt_format_short(alt, alt_exp, neg)\n            }\n            step += 2\n        }\n        p += 1\n    }\n    // 17 digits always round-trip; reaching here is a bug, but\n    // still answer with the 17-digit form rather than trapping.\n    let cand = ache_native_rt_round_digits(exact, dec_exp, 17)\n    return ache_native_rt_format_short(cand, ache_native_rt_out_exp,\n                                       neg)\n}\n\n",
+    "fn ache_native_rt_print_float(bits: int) -> string {\n    let neg = bits < 0\n    let exp = (bits >> 52) & 2047\n    let frac = bits & 4503599627370495\n    if exp == 2047 {\n        if frac != 0 {\n            if neg {\n                return \"-nan\"\n            }\n            return \"nan\"\n        }\n        if neg {\n            return \"-inf\"\n        }\n        return \"inf\"\n    }\n    if exp == 0 && frac == 0 {\n        if neg {\n            return \"-0\"\n        }\n        return \"0\"\n    }\n    let mag = bits & 9223372036854775807\n    let exact = ache_native_rt_exact_digits(mag)\n    let dec_exp = ache_native_rt_out_exp\n    let cand = ache_native_rt_round_digits(exact, dec_exp, 6)\n    return ache_native_rt_format_g(cand, ache_native_rt_out_exp, neg)\n}\n\n",
+    "fn ache_native_rt_is_nan(bits: int) -> bool {\n    return ((bits >> 52) & 2047) == 2047 &&\n           (bits & 4503599627370495) != 0\n}\n\n",
+    "fn ache_native_rt_is_inf(bits: int) -> bool {\n    return ((bits >> 52) & 2047) == 2047 &&\n           (bits & 4503599627370495) == 0\n}\n\n",
+    "fn ache_native_rt_is_finite(bits: int) -> bool {\n    return ((bits >> 52) & 2047) != 2047\n}\n\n",
+    "fn ache_native_rt_abs_float(bits: int) -> int {\n    if ache_native_rt_is_nan(bits) {\n        return bits\n    }\n    return bits & 9223372036854775807\n}\n\n// Ordered compare of two non-NaN magnitudes with signs:\n// -1, 0 or 1 as a < b, a == b (zeros equal), a > b.\n",
+    "fn ache_native_rt_float_cmp(a: int, b: int) -> int {\n    let amag = a & 9223372036854775807\n    let bmag = b & 9223372036854775807\n    if amag == 0 && bmag == 0 {\n        return 0\n    }\n    if a < 0 && b >= 0 {\n        return -1\n    }\n    if a >= 0 && b < 0 {\n        return 1\n    }\n    if amag == bmag {\n        return 0\n    }\n    if a < 0 {\n        if amag > bmag {\n            return -1\n        }\n        return 1\n    }\n    if amag < bmag {\n        return -1\n    }\n    return 1\n}\n\n",
+    "fn ache_native_rt_min_float(a: int, b: int) -> int {\n    if ache_native_rt_is_nan(a) {\n        return a\n    }\n    if ache_native_rt_is_nan(b) {\n        return b\n    }\n    let c = ache_native_rt_float_cmp(a, b)\n    if c < 0 {\n        return a\n    }\n    if c > 0 {\n        return b\n    }\n    // Equal: -0.0 is the minimum of the two zeros.\n    if a < 0 || b < 0 {\n        return -9223372036854775807 - 1\n    }\n    return a\n}\n\n",
+    "fn ache_native_rt_max_float(a: int, b: int) -> int {\n    if ache_native_rt_is_nan(a) {\n        return a\n    }\n    if ache_native_rt_is_nan(b) {\n        return b\n    }\n    let c = ache_native_rt_float_cmp(a, b)\n    if c > 0 {\n        return a\n    }\n    if c < 0 {\n        return b\n    }\n    if a >= 0 || b >= 0 {\n        return 0\n    }\n    return a\n}\n\n",
+    "fn ache_native_rt_floor_float(bits: int) -> int {\n    let exp = (bits >> 52) & 2047\n    let frac = bits & 4503599627370495\n    if exp == 2047 || exp >= 1075 || (exp == 0 && frac == 0) {\n        return bits\n    }\n    if exp < 1023 {\n        if bits < 0 {\n            return -4616189618054758400\n        }\n        return 0\n    }\n    let shift = 1075 - exp\n    let mask = (1 << shift) - 1\n    let mag = bits & 9223372036854775807\n    let truncated = mag & (0 - mask - 1)\n    if bits < 0 && (frac & mask) != 0 {\n        return (truncated + (1 << shift)) |\n               (-9223372036854775807 - 1)\n    }\n    return (bits & (-9223372036854775807 - 1)) | truncated\n}\n\n",
+    "fn ache_native_rt_ceil_float(bits: int) -> int {\n    let exp = (bits >> 52) & 2047\n    let frac = bits & 4503599627370495\n    if exp == 2047 || exp >= 1075 || (exp == 0 && frac == 0) {\n        return bits\n    }\n    if exp < 1023 {\n        if bits < 0 {\n            return -9223372036854775807 - 1\n        }\n        return 4607182418800017408\n    }\n    let shift = 1075 - exp\n    let mask = (1 << shift) - 1\n    let mag = bits & 9223372036854775807\n    let truncated = mag & (0 - mask - 1)\n    if bits >= 0 && (frac & mask) != 0 {\n        return truncated + (1 << shift)\n    }\n    return (bits & (-9223372036854775807 - 1)) | truncated\n}\n"
+]
+
 // 1 int, 2 string, 3 int array, 4 string array, 5 map, 6 bool,
-// 7 void. Annotations only name 1, 2 and 6: no array or map
+// 7 void, 8 float (raw binary64 bits in the word). There is
+// no float array kind: the checker rejects float array
+// literals, so an element of kind 8 rejects below too.
+// Annotations only name 1, 2, 6 and 8: no array or map
 // annotation exists, and a missing annotation means void, not int.
 // Bool and void used to share kind 1 with int, so map_set(m, "a",
 // true), print(void_call()) and if map_len(m) all compiled.
 fn native_type(s: string) -> int {
     if s == "string" { return 2 }
     if s == "bool" { return 6 }
+    if s == "float" { return 8 }
     if s == "int" { return 1 }
     fail_native("type " + s)
     return 0
+}
+
+// SSE helpers. Float values live in general registers as bits;
+// xmm0/xmm1 hold them only inside one operation.
+fn emit_movq_xmm_gp(xmm: int, gp: int) {
+    emit_u8(0x66)
+    emit_rex(true, false, false, gp >= 8)
+    emit_u8(0x0F)
+    emit_u8(0x6E)
+    emit_modrm(3, xmm, gp)
+}
+
+fn emit_movq_gp_xmm(gp: int, xmm: int) {
+    emit_u8(0x66)
+    emit_rex(true, false, false, gp >= 8)
+    emit_u8(0x0F)
+    emit_u8(0x7E)
+    emit_modrm(3, xmm, gp)
+}
+
+fn emit_sse_rr(op: int, dst: int, src: int) {
+    emit_u8(0xF2)
+    emit_u8(0x0F)
+    emit_u8(op)
+    emit_modrm(3, dst, src)
+}
+
+fn emit_ucomisd(dst: int, src: int) {
+    emit_u8(0x66)
+    emit_u8(0x0F)
+    emit_u8(0x2E)
+    emit_modrm(3, dst, src)
+}
+
+fn emit_cvtsi2sd(xmm: int, gp: int) {
+    emit_u8(0xF2)
+    emit_rex(true, false, false, gp >= 8)
+    emit_u8(0x0F)
+    emit_u8(0x2A)
+    emit_modrm(3, xmm, gp)
+}
+
+// Load one combine operand into an xmm register, converting an
+// int operand the way the C backend promotion does.
+fn load_float_operand(xmm: int, gp: int, k: int) {
+    if k == 8 {
+        emit_movq_xmm_gp(xmm, gp)
+    } else {
+        emit_cvtsi2sd(xmm, gp)
+    }
 }
 
 fn when_zero(l: int) {
@@ -457,7 +1151,64 @@ fn compare_code(s: string) -> int {
 }
 
 // Left operand rdi, right operand rsi. ABI calls preserve our frame.
-fn combine(s: string, k: int) -> int {
+// Both operand kinds are known here: a float operation converts an
+// int side like the C backend, and every other kind pairing that
+// the checker would reject rejects here too instead of silently
+// reinterpreting bits.
+fn combine(s: string, lk: int, rk: int) -> int {
+    if lk == 8 || rk == 8 {
+        if (lk != 8 && lk != 1) || (rk != 8 && rk != 1) {
+            fail_native("operand types for " + s)
+        }
+        // Equality needs matching types in the checker, unlike
+        // ordering and arithmetic, which promote an int side.
+        if (s == "==" || s == "!=") && lk != rk {
+            fail_native("operand types for " + s)
+        }
+        load_float_operand(0, rdi, lk)
+        load_float_operand(1, rsi, rk)
+        if s == "+" { emit_sse_rr(0x58, 0, 1) }
+        else if s == "-" { emit_sse_rr(0x5C, 0, 1) }
+        else if s == "*" { emit_sse_rr(0x59, 0, 1) }
+        else if s == "/" { emit_sse_rr(0x5E, 0, 1) }
+        else if s == "==" || s == "!=" || s == "<" || s == "<=" ||
+                s == ">" || s == ">=" {
+            // ucomisd flags read like an unsigned compare, with
+            // PF set when either side is NaN: unordered makes
+            // every ordering and == false, != true.
+            emit_ucomisd(0, 1)
+            emit_mov_imm32(rax, 0)
+            emit_mov_imm32(rcx, 0)
+            if s == "==" {
+                emit_setcc(4, rax)
+                emit_setcc(11, rcx)
+                emit_and_rr(rax, rcx)
+            } else if s == "!=" {
+                emit_setcc(5, rax)
+                emit_setcc(10, rcx)
+                emit_or_rr(rax, rcx)
+            } else if s == "<" {
+                emit_setcc(2, rax)
+                emit_setcc(11, rcx)
+                emit_and_rr(rax, rcx)
+            } else if s == "<=" {
+                emit_setcc(6, rax)
+                emit_setcc(11, rcx)
+                emit_and_rr(rax, rcx)
+            } else if s == ">" {
+                emit_setcc(7, rax)
+            } else {
+                emit_setcc(3, rax)
+            }
+            return 6
+        } else {
+            fail_native("operator " + s + " on float")
+        }
+        emit_movq_gp_xmm(rax, 0)
+        return 8
+    }
+    if lk != rk { fail_native("operand type mismatch") }
+    let k = lk
     if k != 1 && k != 2 && k != 6 {
         fail_native("operator on non-scalar")
     }
@@ -557,14 +1308,14 @@ fn bin_native(i: int) -> int {
                 old = save_result()
             }
         } else { fail_native("assignment target") }
-        if op != "=" && k != 1 && k != 2 {
+        if op != "=" && k != 1 && k != 2 && k != 8 {
             fail_native("compound assignment type")
         }
         if expr_native(b) != k { fail_native("assignment type") }
         if op != "=" {
             emit_mov_rr(rsi, rax)
             emit_mov_load_rbp(rdi, old)
-            combine(slice(op, 0, 1), k)
+            combine(slice(op, 0, 1), k, k)
         }
         if nkind[a] == "index" {
             let val = save_result()
@@ -590,14 +1341,11 @@ fn bin_native(i: int) -> int {
         label_define(end)
         return 6
     }
-    if left != 1 && left != 2 && left != 6 {
-        fail_native("operator on non-scalar")
-    }
     let slot = save_result()
-    if expr_native(b) != left { fail_native("operand type mismatch") }
+    let right = expr_native(b)
     emit_mov_rr(rsi, rax)
     emit_mov_load_rbp(rdi, slot)
-    return combine(op, left)
+    return combine(op, left, right)
 }
 
 // Arity of every builtin dispatched below; -1 for user functions.
@@ -609,10 +1357,15 @@ fn native_arity(name: string) -> int {
        name == "is_digit" || name == "arg" || name == "read_file" ||
        name == "make_executable" || name == "exit" || name == "print" ||
        name == "eprint" || name == "lower" ||
+       name == "parse_float" || name == "str_float" ||
+       name == "is_nan" || name == "is_inf" || name == "is_finite" ||
+       name == "floor" || name == "ceil" || name == "sqrt" ||
+       name == "abs" ||
        name == "map_len" || name == "map_keys" { return 1 }
     if name == "push" || name == "byte_at" || name == "contains" ||
        name == "index_of" || name == "write_bytes" || name == "split" ||
-       name == "join" || name == "map_get" ||
+       name == "join" || name == "map_get" || name == "min" ||
+       name == "max" ||
        name == "map_has" { return 2 }
     if name == "slice" || name == "replace" ||
        name == "map_set" { return 3 }
@@ -708,6 +1461,95 @@ fn call_native(i: int, stmt_pos: int) -> int {
         }
         emit_call(rt[19])
         return 7
+    } else if name == "parse_float" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("parse_float type") }
+        runtime_needed = true
+        emit_call(fn_labels[native_fn("ache_native_rt_parse_float")])
+        return 8
+    } else if name == "str_float" {
+        check_arity(name, nargs, 1)
+        if k != 8 { fail_native("str_float type") }
+        runtime_needed = true
+        emit_call(fn_labels[native_fn("ache_native_rt_str_float")])
+        return 2
+    } else if name == "is_nan" || name == "is_inf" ||
+              name == "is_finite" {
+        check_arity(name, nargs, 1)
+        if k != 8 { fail_native(name + " type") }
+        runtime_needed = true
+        emit_call(fn_labels[native_fn("ache_native_rt_" + name)])
+        return 6
+    } else if name == "floor" || name == "ceil" {
+        check_arity(name, nargs, 1)
+        if k != 8 { fail_native(name + " type") }
+        runtime_needed = true
+        emit_call(fn_labels[native_fn(
+            "ache_native_rt_" + name + "_float")])
+        return 8
+    } else if name == "abs" {
+        check_arity(name, nargs, 1)
+        if k == 8 {
+            runtime_needed = true
+            emit_call(fn_labels[native_fn("ache_native_rt_abs_float")])
+            return 8
+        }
+        if k != 1 { fail_native("abs type") }
+        emit_mov_rr(rax, rdi)
+        let done = label_new()
+        emit_test_rr(rax, rax)
+        emit_jcc(13, done)
+        emit_neg_rr(rax)
+        emit_test_rr(rax, rax)
+        emit_jcc(12, rt[1])
+        label_define(done)
+    } else if name == "min" || name == "max" {
+        check_arity(name, nargs, 2)
+        if k == 8 && kinds[1] == 8 {
+            runtime_needed = true
+            emit_call(fn_labels[native_fn(
+                "ache_native_rt_" + name + "_float")])
+            return 8
+        }
+        if k != 1 || kinds[1] != 1 { fail_native(name + " type") }
+        emit_mov_rr(rax, rdi)
+        emit_cmp_rr(rdi, rsi)
+        let done = label_new()
+        if name == "min" {
+            emit_jcc(14, done)
+        } else {
+            emit_jcc(13, done)
+        }
+        emit_mov_rr(rax, rsi)
+        label_define(done)
+    } else if name == "sqrt" {
+        check_arity(name, nargs, 1)
+        if k != 8 { fail_native("sqrt type") }
+        // NaN passes through with its payload and +inf stays
+        // +inf, as in the C backend; sqrtsd alone would quiet a
+        // signaling NaN. -inf must go through sqrtsd so it
+        // becomes NaN, not stay -inf.
+        let done = label_new()
+        let root = label_new()
+        emit_mov_rr(rax, rdi)
+        emit_mov_imm(rcx, 9218868437227405312)
+        emit_and_rr(rax, rcx)
+        emit_cmp_rr(rax, rcx)
+        emit_jcc(5, root)
+        emit_test_rr(rdi, rdi)
+        emit_jcc(13, done)
+        emit_mov_rr(rax, rdi)
+        emit_mov_imm(rcx, 4503599627370495)
+        emit_and_rr(rax, rcx)
+        emit_test_rr(rax, rax)
+        emit_jcc(5, done)
+        label_define(root)
+        emit_movq_xmm_gp(0, rdi)
+        emit_sse_rr(0x51, 0, 0)
+        emit_movq_gp_xmm(rdi, 0)
+        label_define(done)
+        emit_mov_rr(rax, rdi)
+        return 8
     } else if name == "str" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("str type") }
@@ -787,6 +1629,12 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 1)
         check_stmt_call(name, stmt_pos)
         if k == 1 || k == 6 { emit_call(rt[8]) emit_mov_rr(rdi, rax) }
+        else if k == 8 {
+            runtime_needed = true
+            emit_call(fn_labels[native_fn(
+                "ache_native_rt_print_float")])
+            emit_mov_rr(rdi, rax)
+        }
         else if k != 2 { fail_native("print type") }
         if name == "print" { emit_mov_imm32(rsi, 1) }
         else { emit_mov_imm32(rsi, 2) }
@@ -838,6 +1686,28 @@ fn expr_native(i: int) -> int {
     let s = ntext[i]
     let a = nchild[i]
     if k == "int" { emit_mov_imm(rax, as_int(s)) }
+    else if k == "float" {
+        // Convert at compile time with the same exact parser
+        // the runtime ships, so a literal and parse_float of
+        // the same text always agree bit for bit.
+        let bits = ache_native_cc_parse_float(replace(s, "_", ""))
+        let mag = bits & 9223372036854775807
+        let mut nonzero = false
+        let mut i = 0
+        while i < len(s) {
+            let c = byte_at(s, i)
+            if c == 101 || c == 69 { i = len(s) }
+            else {
+                if c >= 49 && c <= 57 { nonzero = true }
+                i += 1
+            }
+        }
+        if nonzero && (mag == 0 || mag == 9218868437227405312) {
+            fail_native("float literal out of range " + s)
+        }
+        emit_mov_imm(rax, bits)
+        return 8
+    }
     else if k == "string" { emit_lea_rip(rax, pool(literal_bytes(s))) return 2 }
     else if k == "bool" {
         if s == "true" { emit_mov_imm32(rax, 1) } else { emit_mov_imm32(rax, 0) }
@@ -883,6 +1753,11 @@ fn expr_native(i: int) -> int {
             emit_mov_imm32(rax, 0)
             emit_setcc(4, rax)
             return 6
+        }
+        if s == "-" && t == 8 {
+            emit_mov_imm(rcx, -9223372036854775807 - 1)
+            emit_xor_rr(rax, rcx)
+            return 8
         }
         if t != 1 { fail_native("unary operand type") }
         if s == "-" { emit_neg_rr(rax) }
@@ -1908,7 +2783,11 @@ fn close_frame(pos: int) {
 
 let mut top_names = map_new()
 fn check_top_name(name: string) {
-    check_decl_name(name)
+    if has_rt_prefix(name) && is_cc_name(name) {
+        cc_decl_count += 1
+    } else {
+        check_decl_name(name)
+    }
     // One map for functions and globals together: scanning both
     // lists per declaration made collecting declarations quadratic
     // even though lookups through the indexes are not.
@@ -2004,10 +2883,36 @@ fn always_returns(i: int) -> bool {
     return false
 }
 
+fn lower_fn_body(i: int) {
+    let id = native_fn(ntext[i])
+    label_define(fn_labels[id])
+    let patch = reserve_frame()
+    emit_spill_args(fn_counts[id])
+    let mut p = nchild[i]
+    while p >= 0 && nkind[p] == "param" {
+        if ntext[p] != "->" {
+            if nchild[p] < 0 { fail_native("untyped parameter") }
+            native_local(ntext[p], native_type(ntext[nchild[p]]),
+                         storage(), 0)
+        }
+        p = nnext[p]
+    }
+    cur_ret = fn_types[id]
+    stmt_native(p)
+    if cur_ret != 7 && !always_returns(p) {
+        fail_native("missing return " + ntext[i])
+    }
+    close_frame(patch)
+}
+
 fn lower_program(prog: int) {
     let mut i = 0
     while i < 35 { push(rt, label_new()) i += 1 }
+    register_float_runtime()
     collect_native(prog)
+    if cc_decl_count != 0 && cc_decl_count != 22 {
+        fail_native("reserved name ache_native_cc_*")
+    }
     build_name_indexes()
     let entry = native_fn("main")
     if fn_counts[entry] != 0 { fail_native("main expects no parameters") }
@@ -2026,8 +2931,18 @@ fn lower_program(prog: int) {
     emit_syscall()
     label_define(init)
     let start_patch = reserve_frame()
+    // Runtime globals: the bignum pool starts as [0]; the two
+    // counters are already zero in BSS. They sit ahead of every
+    // user global, so a global initializer may call parse_float.
+    emit_call(rt[18])
+    let pool_home = save_result()
+    emit_mov_rr(rdi, rax)
+    emit_mov_imm32(rsi, 0)
+    emit_call(rt[19])
+    emit_mov_load_rbp(rax, pool_home)
+    emit_mov_store_rip_add(rax, rt[0], 72)
     i = nchild[prog]
-    let mut g = 0
+    let mut g = 3
     init_phase = 1
     while i >= 0 {
         if nkind[i] == "let" {
@@ -2045,26 +2960,46 @@ fn lower_program(prog: int) {
     i = nchild[prog]
     while i >= 0 {
         if nkind[i] == "fn" {
-            let id = native_fn(ntext[i])
-            label_define(fn_labels[id])
-            let patch = reserve_frame()
-            emit_spill_args(fn_counts[id])
-            let mut p = nchild[i]
-            while p >= 0 && nkind[p] == "param" {
-                if ntext[p] != "->" {
-                    if nchild[p] < 0 { fail_native("untyped parameter") }
-                    native_local(ntext[p], native_type(ntext[nchild[p]]), storage(), 0)
-                }
-                p = nnext[p]
-            }
-            cur_ret = fn_types[id]
-            stmt_native(p)
-            if cur_ret != 7 && !always_returns(p) {
-                fail_native("missing return " + ntext[i])
-            }
-            close_frame(patch)
+            lower_fn_body(i)
         }
         i = nnext[i]
+    }
+    if runtime_needed {
+        let chunks = float_runtime_chunks
+        let mut ci = 0
+        while ci < len(chunks) {
+            tkind = [""]
+            ttext = [""]
+            tline = [0]
+            tcol = [0]
+            tp = 1
+            lex_all(chunks[ci])
+            let chunk_prog = parse_program()
+            dump_check(chunk_prog, 0)
+            i = nchild[chunk_prog]
+            while i >= 0 {
+                if nkind[i] == "fn" {
+                    lower_fn_body(i)
+                }
+                i = nnext[i]
+            }
+            ci += 1
+        }
+    } else {
+        // No float builtin was used: point every runtime label
+        // at one ret so the label fixups still resolve. User
+        // functions cannot carry the prefix, so only the
+        // pre-registered runtime names match.
+        let mut id = 1
+        while id < len(functions_native) {
+            if len(functions_native[id]) >= 15 &&
+               slice(functions_native[id], 0, 15) ==
+               "ache_native_rt_" {
+                label_define(fn_labels[id])
+            }
+            id += 1
+        }
+        emit_ret()
     }
     native_runtime()
     i = 1
