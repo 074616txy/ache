@@ -1,2 +1,67 @@
+# Seed binary built by hand (cc -o seed/ache seed/ache.c).
+# tests/run.sh builds its own copy in a per-run scratch
+# directory and writes nothing in-tree.
 seed/ache
+
+# Scratch the io example and the native demo create in the
+# working directory when run by hand; the suites run both
+# inside their scratch directories.
+ache-io-test.txt
+ache-native-demo-*
+
+# C toolchain output. *.c itself is deliberately not
+# ignored: seed/ache.c is tracked source.
 *.o
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.dSYM/
+
+# Generated C from `ache emit-c` (stdout, redirected to a
+# file), at the root and beside the .ache sources. seed/
+# is excluded: the C there is source, not generated.
+/*.c
+/compiler/*.c
+/compiler/native/*.c
+/examples/*.c
+/examples/vision/*.c
+/tests/*.c
+
+# Packed programs (`ache pack <in> <out.acheb>`), plus the
+# "<out>.tmpXXXXXX" temp file pack renames into place; a
+# crash mid-pack can leave the temp behind.
+*.acheb
+*.acheb.tmp*
+
+# Native-code output. tests/native.sh builds these in a
+# temp dir (assembled native.ache, N0 seed build, N1/N2/N3
+# generations, *.bin programs); ignore the same names if
+# they are ever built in-tree.
+*.bin
+/N0
+/N1
+/N2
+/N3
+/native.ache
+
+# Captured test output (the suites use *.out / *.err names
+# in their scratch directories) and coverage leftovers.
+*.out
+*.err
+*.gcda
+*.gcno
+*.gcov
+
+# Editor and OS junk.
+.DS_Store
+Thumbs.db
+Desktop.ini
+*~
+*.swp
+*.swo
+.#*
+\#*\#
+.idea/
+.vscode/

@@ -1,0 +1,48 @@
+name: Feature request
+description: Suggest an idea or improvement for Ache
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to suggest a feature for Ache.
+        Please describe the problem first, then the solution you have in mind.
+        For security reports, please do not open an issue; see
+        [SECURITY.md](https://github.com/ache-lang/ache/blob/main/SECURITY.md)
+        instead.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What problem are you trying to solve? What is difficult or impossible today?
+      placeholder: Describe the problem and the situation where you ran into it.
+    validations:
+      required: true
+  - type: textarea
+    id: proposed-solution
+    attributes:
+      label: Proposed solution
+      description: What would you like Ache to do? Describe the behavior or syntax you are proposing.
+      placeholder: Describe your proposed solution in as much detail as you can.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: What alternatives or workarounds have you considered or tried?
+      placeholder: List any alternatives, workarounds, or prior art you are aware of.
+    validations:
+      required: false
+  - type: textarea
+    id: example-program
+    attributes:
+      label: Example program
+      description: Show a small example program that illustrates the problem or the proposed feature.
+      placeholder: |
+        fn main() {
+            print("hello")
+        }
+    validations:
+      required: false

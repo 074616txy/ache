@@ -1072,8 +1072,10 @@ fn emit_memcmp() {
 // and writes the terminator. The result is never freed, like
 // every arena allocation. strcat preserves rbx/r12-r15 (five
 // pushes also keep rsp 16-aligned at its inner calls) and
-// takes the three runtime labels it calls, since labels are
-// resolved by the builder, not the emitter.
+// takes the four runtime labels it calls, since labels are
+// resolved by the builder, not the emitter. The size sum is
+// checked: na + nb + 1 overflowing traps out-of-memory rather
+// than wrapping to a small arena allocation the copies overrun.
 
 fn emit_strlen() {
     let loop_top = label_new()
@@ -1089,7 +1091,7 @@ fn emit_strlen() {
     emit_ret()
 }
 
-fn emit_strcat(strlen_fn: int, alloc_fn: int, memcpy_fn: int) {
+fn emit_strcat(strlen_fn: int, alloc_fn: int, memcpy_fn: int, trap_oom: int) {
     emit_push(rbx)
     emit_push(r12)
     emit_push(r13)
@@ -1105,7 +1107,9 @@ fn emit_strcat(strlen_fn: int, alloc_fn: int, memcpy_fn: int) {
     emit_mov_rr(r14, rax)
     emit_mov_rr(rdi, r13)
     emit_add_rr(rdi, r14)
+    emit_jcc(2, trap_oom)
     emit_add_imm8(rdi, 1)
+    emit_jcc(2, trap_oom)
     emit_call(alloc_fn)
     emit_mov_rr(r15, rax)
     emit_mov_rr(rdi, r15)
@@ -2595,7 +2599,7 @@ fn emit_replace(strlen_fn: int, alloc_fn: int, memcpy_fn: int, trap_large: int) 
 // pushes plus a 16-byte scratch frame (the slash flag)
 // preserve rbx/r12-r15 and keep rsp 16-aligned at the
 // inner calls.
-fn emit_path_join(strlen_fn: int, alloc_fn: int, memcpy_fn: int) {
+fn emit_path_join(strlen_fn: int, alloc_fn: int, memcpy_fn: int, trap_oom: int) {
     let return_b = label_new()
     let trim_loop = label_new()
     let trim_done = label_new()
@@ -2644,8 +2648,11 @@ fn emit_path_join(strlen_fn: int, alloc_fn: int, memcpy_fn: int) {
     emit_mov_store_mem(rsp, 0, rax)
     emit_mov_rr(rdi, r13)
     emit_add_rr(rdi, rax)
+    emit_jcc(2, trap_oom)
     emit_add_rr(rdi, r14)
+    emit_jcc(2, trap_oom)
     emit_add_imm8(rdi, 1)
+    emit_jcc(2, trap_oom)
     emit_call(alloc_fn)
     emit_mov_rr(r15, rax)
     emit_mov_rr(rdi, r15)
@@ -2674,6 +2681,7 @@ fn emit_path_join(strlen_fn: int, alloc_fn: int, memcpy_fn: int) {
     label_define(dup_a)
     emit_mov_rr(rdi, r13)
     emit_add_imm8(rdi, 1)
+    emit_jcc(2, trap_oom)
     emit_call(alloc_fn)
     emit_mov_rr(r15, rax)
     emit_mov_rr(rdi, r15)
@@ -5010,7 +5018,7 @@ fn build_code() {
     label_define(strlen_fn)
     emit_strlen()
     label_define(strcat_fn)
-    emit_strcat(strlen_fn, alloc_fn, memcpy_fn)
+    emit_strcat(strlen_fn, alloc_fn, memcpy_fn, trap_oom)
     label_define(strcmp_fn)
     emit_strcmp()
     label_define(print_str_fn)
@@ -5086,7 +5094,7 @@ fn build_code() {
     label_define(trap_replace_large)
     emit_trap_stub(msg_replace_large, 26, write_fn)
     label_define(path_join_fn)
-    emit_path_join(strlen_fn, alloc_fn, memcpy_fn)
+    emit_path_join(strlen_fn, alloc_fn, memcpy_fn, trap_oom)
     label_define(path_dir_fn)
     emit_path_dir(strlen_fn, slice_fn)
     label_define(path_base_fn)
@@ -5277,13 +5285,13 @@ fn build_code() {
     emit_bytes("/ache-no-such-path")
     emit_u8(0)
     label_define(str_demo_dir)
-    emit_bytes("/tmp/ache-native-demo-dir")
+    emit_bytes("ache-native-demo-dir")
     emit_u8(0)
     label_define(str_demo_file)
-    emit_bytes("/tmp/ache-native-demo-file")
+    emit_bytes("ache-native-demo-file")
     emit_u8(0)
     label_define(str_demo_moved)
-    emit_bytes("/tmp/ache-native-demo-moved")
+    emit_bytes("ache-native-demo-moved")
     emit_u8(0)
     label_define(str_missing_child)
     emit_bytes("/ache-no-such-path/x")
