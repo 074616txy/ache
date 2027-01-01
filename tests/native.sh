@@ -918,7 +918,7 @@ for probe in index arg div; do
         arg) body='let s = arg(9); return 0' want='arg index out of bounds' ;;
         div) body='return 1 / 0' want='division by zero' ;;
     esac
-    printf 'fn main() -> int { %s return 0 }\n' "$body" >trap-$probe.ache
+    printf 'fn main() -> int { %s; return 0 }\n' "$body" >trap-$probe.ache
     timeout 30 env -i PATH=/none ./N3 build trap-$probe.ache -o trap-$probe.bin
     status=0
     timeout 30 env -i PATH=/none ./trap-$probe.bin \
