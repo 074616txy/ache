@@ -4224,7 +4224,8 @@ else
     echo "SKIP pe structural (python3 not found)"
 fi
 # Windows driver: compiler/native/win.ache lowers the
-# int/fn/print/array/string/map subset to a PE32+ executable,
+# int/fn/print/array/string/map/struct/enum/match subset
+# to a PE32+ executable,
 # assembled by
 # markers like the ELF native compiler (parser, PE encoder
 # and writer, subset lowering) and seed-compiled. The
@@ -4250,6 +4251,20 @@ fn fib(n: int) -> int {
 let mut total = 0
 let greeting = "hello, windows"
 let mut counts = map_new()
+struct Point { x: int, y: int }
+struct Named { name: string, at: Point, flag: bool }
+enum Shape { Circle(int), Label(string), Dot }
+let origin = Point(3, 4)
+let mut cur_shape = Shape.Dot
+fn dist2(p: Point) -> int { return p.x * p.x + p.y * p.y }
+fn describe(s: Shape) -> string {
+    return match s {
+        Shape.Circle(r) => "circle " + str(r),
+        Shape.Label(t) => t,
+        Shape.Dot => "dot"
+    }
+}
+fn mk_point() -> Point { return Point(6, 8) }
 fn main() -> int {
     print(greeting)
     let mut i = 0
@@ -4337,6 +4352,30 @@ fn main() -> int {
     print(map_get(m, "apple"))
     print(map_get(cloned, "apple"))
     print(len(map_keys(map_new())))
+    let mut pt = Point(3, 4)
+    let mut pt2 = pt
+    pt2.x = 50
+    print(pt.x)
+    print(dist2(pt))
+    print(dist2(mk_point()))
+    print(origin.x + origin.y)
+    let mut named = Named("ada", Point(1, 2), true)
+    named.at.y += 10
+    named.name += "!"
+    print(named.name)
+    print(named.at.y)
+    print(named.flag)
+    cur_shape = Shape.Circle(7)
+    print(describe(cur_shape))
+    print(describe(Shape.Label("hi")))
+    print(describe(Shape.Dot))
+    print(cur_shape == Shape.Circle(7))
+    print(cur_shape == Shape.Label("x"))
+    print(Shape.Label("a" + "b") == Shape.Label("ab"))
+    print(match 3 { 1 => "one", 3 => "three", _ => "other" })
+    print(match "hi" { "hi" => 1, _ => 2 })
+    print(match true { true => 1, false => 0 })
+    print(match -5 { -5 => 9, _ => 0 })
     return 7
 }
 EOF
@@ -4375,6 +4414,24 @@ done
 printf 'sentinel' > "$T/ache-win-keep.exe"
 for src in \
     'fn main() { print(1.5) }' \
+    'struct S { x: float } fn main() { print(1) }' \
+    'enum E { A(float) } fn main() { print(1) }' \
+    'struct S { x: int } fn main() { let s = S(1) s.x = 2 }' \
+    'struct S { x: int } fn main() { let s = S(1) print(s.y) }' \
+    'struct S { x: int } fn main() { let s = S(1, 2) print(1) }' \
+    'struct S { x: int, x: int } fn main() { print(1) }' \
+    'struct S { s: S } fn main() { print(1) }' \
+    'struct A { b: B } struct B { a: A } fn main() { print(1) }' \
+    'enum E { A(int) } fn main() { let e = E.A print(1) }' \
+    'enum E { A } fn main() { let e = E.A(1) print(1) }' \
+    'enum E { A, B } fn main() { print(match E.A { E.A => 1 }) }' \
+    'fn main() { print(match 1 { 1 => 2 }) }' \
+    'fn main() { print(match 1 { _ => 2, 1 => 3 }) }' \
+    'fn main() { print(match 1 { 1 => 2, 1 => 3, _ => 4 }) }' \
+    'struct S { x: int } fn main() { print(S(1) == S(1)) }' \
+    'struct S { x: int } fn main() { print(S(1)) }' \
+    'fn main() { print(match true { true => 1 }) }' \
+    'struct S { x: Nope } fn main() { print(1) }' \
     'fn main() { let xs = [true] print(xs[0]) }' \
     'fn main() { let xs = [[1]] print(xs[0]) }' \
     'fn main() { let xs = [1, "a"] print(xs[0]) }' \
@@ -4764,7 +4821,8 @@ else
 fi
 
 # macOS driver: compiler/native/mac.ache lowers the
-# int/fn/print/array/string/map subset to an arm64 Mach-O
+# int/fn/print/array/string/map/struct/enum/match subset
+# to an arm64 Mach-O
 # executable,
 # assembled by markers like the Windows driver (parser,
 # Mach-O encoder and writer, subset lowering) and
@@ -4792,6 +4850,20 @@ fn fib(n: int) -> int {
 let mut total = 0
 let greeting = "hello, macos"
 let mut counts = map_new()
+struct Point { x: int, y: int }
+struct Named { name: string, at: Point, flag: bool }
+enum Shape { Circle(int), Label(string), Dot }
+let origin = Point(3, 4)
+let mut cur_shape = Shape.Dot
+fn dist2(p: Point) -> int { return p.x * p.x + p.y * p.y }
+fn describe(s: Shape) -> string {
+    return match s {
+        Shape.Circle(r) => "circle " + str(r),
+        Shape.Label(t) => t,
+        Shape.Dot => "dot"
+    }
+}
+fn mk_point() -> Point { return Point(6, 8) }
 fn main() -> int {
     print(greeting)
     let mut i = 0
@@ -4883,6 +4955,30 @@ fn main() -> int {
     print(map_get(m, "apple"))
     print(map_get(cloned, "apple"))
     print(len(map_keys(map_new())))
+    let mut pt = Point(3, 4)
+    let mut pt2 = pt
+    pt2.x = 50
+    print(pt.x)
+    print(dist2(pt))
+    print(dist2(mk_point()))
+    print(origin.x + origin.y)
+    let mut named = Named("ada", Point(1, 2), true)
+    named.at.y += 10
+    named.name += "!"
+    print(named.name)
+    print(named.at.y)
+    print(named.flag)
+    cur_shape = Shape.Circle(7)
+    print(describe(cur_shape))
+    print(describe(Shape.Label("hi")))
+    print(describe(Shape.Dot))
+    print(cur_shape == Shape.Circle(7))
+    print(cur_shape == Shape.Label("x"))
+    print(Shape.Label("a" + "b") == Shape.Label("ab"))
+    print(match 3 { 1 => "one", 3 => "three", _ => "other" })
+    print(match "hi" { "hi" => 1, _ => 2 })
+    print(match true { true => 1, false => 0 })
+    print(match -5 { -5 => 9, _ => 0 })
     return 7
 }
 EOF
@@ -4918,6 +5014,24 @@ done
 printf 'sentinel' > "$T/ache-mac-keep"
 for src in \
     'fn main() { print(1.5) }' \
+    'struct S { x: float } fn main() { print(1) }' \
+    'enum E { A(float) } fn main() { print(1) }' \
+    'struct S { x: int } fn main() { let s = S(1) s.x = 2 }' \
+    'struct S { x: int } fn main() { let s = S(1) print(s.y) }' \
+    'struct S { x: int } fn main() { let s = S(1, 2) print(1) }' \
+    'struct S { x: int, x: int } fn main() { print(1) }' \
+    'struct S { s: S } fn main() { print(1) }' \
+    'struct A { b: B } struct B { a: A } fn main() { print(1) }' \
+    'enum E { A(int) } fn main() { let e = E.A print(1) }' \
+    'enum E { A } fn main() { let e = E.A(1) print(1) }' \
+    'enum E { A, B } fn main() { print(match E.A { E.A => 1 }) }' \
+    'fn main() { print(match 1 { 1 => 2 }) }' \
+    'fn main() { print(match 1 { _ => 2, 1 => 3 }) }' \
+    'fn main() { print(match 1 { 1 => 2, 1 => 3, _ => 4 }) }' \
+    'struct S { x: int } fn main() { print(S(1) == S(1)) }' \
+    'struct S { x: int } fn main() { print(S(1)) }' \
+    'fn main() { print(match true { true => 1 }) }' \
+    'struct S { x: Nope } fn main() { print(1) }' \
     'fn main() { let xs = [true] print(xs[0]) }' \
     'fn main() { let xs = [[1]] print(xs[0]) }' \
     'fn main() { let xs = [1, "a"] print(xs[0]) }' \
