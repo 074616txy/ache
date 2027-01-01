@@ -2736,6 +2736,21 @@ reject "swap is void" 'fn main() { let mut xs = [1] print(swap(xs, 0, 0)) }'
 check_diff "$T/ache-reject.ache"
 reject "swap redefinition" 'fn swap(xs: int, i: int, j: int) { } fn main() { }'
 check_diff "$T/ache-reject.ache"
+# an out-of-bounds index assignment traps with the same detail
+# as an out-of-bounds read (and remove_at/insert/swap): the
+# index and the length, not a bare "index out of bounds".
+printf 'fn main() { let mut xs = [1, 2] xs[5] = 9 }\n' > "$T/ache-indexwrite-oob.ache"
+"$SEED" emit-c "$T/ache-indexwrite-oob.ache" > "$T/ache-indexwrite-oob.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-indexwrite-oob" "$T/ache-indexwrite-oob.c"
+rc=0; "$T/ache-indexwrite-oob" > "$T/ache-indexwrite-oob.out" 2> "$T/ache-indexwrite-oob.err" || rc=$?
+[ $rc -eq 1 ] && [ ! -s "$T/ache-indexwrite-oob.out" ] && [ "$(cat "$T/ache-indexwrite-oob.err")" = "index out of bounds: 5 (len 2)" ] || { echo "FAIL index write oob rc=$rc"; cat "$T/ache-indexwrite-oob.out" "$T/ache-indexwrite-oob.err"; exit 1; }
+emit_diff "$T/ache-indexwrite-oob.ache"
+printf 'fn main() { let mut ws = ["a"] ws[0 - 1] = "b" }\n' > "$T/ache-indexwrite-neg.ache"
+"$SEED" emit-c "$T/ache-indexwrite-neg.ache" > "$T/ache-indexwrite-neg.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-indexwrite-neg" "$T/ache-indexwrite-neg.c"
+rc=0; "$T/ache-indexwrite-neg" > /dev/null 2> "$T/ache-indexwrite-neg.err" || rc=$?
+[ $rc -eq 1 ] && [ "$(cat "$T/ache-indexwrite-neg.err")" = "index out of bounds: -1 (len 1)" ] || { echo "FAIL index write negative rc=$rc"; cat "$T/ache-indexwrite-neg.err"; exit 1; }
+emit_diff "$T/ache-indexwrite-neg.ache"
 # top-level symbol lookup is hash-indexed, not a scan per reference:
 # 4000 functions called in reverse definition order (the worst case
 # for a linear scan) check and emit well inside the timeout, and a
