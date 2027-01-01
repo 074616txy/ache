@@ -1,0 +1,928 @@
+// json.ache -- JSON parse and stringify in pure Ache (RFC 8259).
+//
+// There is no module system yet, so use this file by concatenation:
+// put its contents above your own code in one .ache file. It defines
+// no main of its own.
+//
+// Representation: the current type surface cannot express a recursive
+// tree type (arrays cannot appear in type position, enum payloads are
+// scalar-only, array elements are int or string only), so values live
+// in a flat arena of parallel arrays and a Json value is an int node
+// index into that arena. Node 0 is a permanent null sentinel; real
+// nodes start at 1. The arena is append-only: roots returned by
+// earlier parses stay valid after later parses. json_reset() empties
+// the arena and invalidates every node index.
+//
+// Kinds (json_kind): 0 null, 1 bool, 2 int, 3 float, 4 string,
+// 5 array, 6 object. Object members are child nodes whose key is
+// available via json_key; array elements have key "".
+//
+// Limits, honestly stated:
+// - Integers are int64. An integer literal outside int64 range parses
+//   as a float (lossy), it is not rejected.
+// - A float literal that overflows to infinity (1e400) is rejected.
+// - Strings are byte strings holding UTF-8. A \u0000 escape is
+//   rejected: Ache strings cannot contain a NUL byte. Lone surrogate
+//   escapes are rejected. Raw input must be valid UTF-8; a BOM is
+//   rejected. Duplicate object keys keep the first position and the
+//   last value.
+// - Nesting deeper than 256 containers is rejected.
+// - json_parse and json_stringify are not reentrant (parser and
+//   output builder state are module globals).
+// - Building a float node from NaN or infinity yields a null node,
+//   matching JSON.stringify in JavaScript.
+//
+// Errors: json_parse returns -1 and json_error_offset() gives the
+// 0-based byte offset of the first byte that makes the input invalid
+// (or the input length at unexpected end of input);
+// json_error_message() describes it.
+
+// Arena. Parallel arrays, one slot per node.
+let mut json_arena_kind = [0]
+let mut json_arena_int = [0]
+let mut json_arena_text = [""]
+let mut json_arena_key = [""]
+let mut json_arena_first = [-1]
+let mut json_arena_last = [-1]
+let mut json_arena_next = [-1]
+let mut json_arena_count = [0]
+
+// Parser state.
+let mut json_src = ""
+let mut json_pos = 0
+let mut json_err_offset = 0
+let mut json_err_msg = ""
+
+// Stringify builder state.
+let mut json_out_parts = [""]
+
+fn json_reset() {
+    clear(json_arena_kind)
+    clear(json_arena_int)
+    clear(json_arena_text)
+    clear(json_arena_key)
+    clear(json_arena_first)
+    clear(json_arena_last)
+    clear(json_arena_next)
+    clear(json_arena_count)
+    push(json_arena_kind, 0)
+    push(json_arena_int, 0)
+    push(json_arena_text, "")
+    push(json_arena_key, "")
+    push(json_arena_first, -1)
+    push(json_arena_last, -1)
+    push(json_arena_next, -1)
+    push(json_arena_count, 0)
+}
+
+fn json_node(kind: int) -> int {
+    push(json_arena_kind, kind)
+    push(json_arena_int, 0)
+    push(json_arena_text, "")
+    push(json_arena_key, "")
+    push(json_arena_first, -1)
+    push(json_arena_last, -1)
+    push(json_arena_next, -1)
+    push(json_arena_count, 0)
+    return len(json_arena_kind) - 1
+}
+
+fn json_new_null() -> int {
+    return json_node(0)
+}
+
+fn json_new_bool(b: bool) -> int {
+    let n = json_node(1)
+    if b {
+        json_arena_int[n] = 1
+    }
+    return n
+}
+
+fn json_new_int(v: int) -> int {
+    let n = json_node(2)
+    json_arena_int[n] = v
+    return n
+}
+
+fn json_new_float(v: float) -> int {
+    if !is_finite(v) {
+        return json_node(0)
+    }
+    let n = json_node(3)
+    // Float payloads are stored as canonical shortest-round-trip
+    // text: arrays cannot hold floats, and str_float round-trips.
+    json_arena_text[n] = str_float(v)
+    return n
+}
+
+fn json_new_string(s: string) -> int {
+    let n = json_node(4)
+    json_arena_text[n] = s
+    return n
+}
+
+fn json_new_array() -> int {
+    return json_node(5)
+}
+
+fn json_new_object() -> int {
+    return json_node(6)
+}
+
+fn json_append(parent: int, child: int) {
+    json_arena_next[child] = -1
+    if json_arena_first[parent] == -1 {
+        json_arena_first[parent] = child
+    } else {
+        json_arena_next[json_arena_last[parent]] = child
+    }
+    json_arena_last[parent] = child
+    json_arena_count[parent] = json_arena_count[parent] + 1
+}
+
+fn json_push(arr: int, child: int) -> bool {
+    if json_arena_kind[arr] != 5 {
+        return false
+    }
+    json_arena_key[child] = ""
+    json_append(arr, child)
+    return true
+}
+
+fn json_overwrite(dst: int, src: int) {
+    // Copy a value payload over an existing member node, keeping the
+    // member's key and sibling link. The old subtree is orphaned.
+    json_arena_kind[dst] = json_arena_kind[src]
+    json_arena_int[dst] = json_arena_int[src]
+    json_arena_text[dst] = json_arena_text[src]
+    json_arena_first[dst] = json_arena_first[src]
+    json_arena_last[dst] = json_arena_last[src]
+    json_arena_count[dst] = json_arena_count[src]
+}
+
+fn json_set(obj: int, key: string, child: int) -> bool {
+    if json_arena_kind[obj] != 6 {
+        return false
+    }
+    let mut cur = json_arena_first[obj]
+    while cur != -1 {
+        if json_arena_key[cur] == key {
+            json_overwrite(cur, child)
+            return true
+        }
+        cur = json_arena_next[cur]
+    }
+    json_arena_key[child] = key
+    json_append(obj, child)
+    return true
+}
+
+fn json_kind(node: int) -> int {
+    return json_arena_kind[node]
+}
+
+fn json_is_null(node: int) -> bool {
+    return json_arena_kind[node] == 0
+}
+
+fn json_is_bool(node: int) -> bool {
+    return json_arena_kind[node] == 1
+}
+
+fn json_is_int(node: int) -> bool {
+    return json_arena_kind[node] == 2
+}
+
+fn json_is_float(node: int) -> bool {
+    return json_arena_kind[node] == 3
+}
+
+fn json_is_string(node: int) -> bool {
+    return json_arena_kind[node] == 4
+}
+
+fn json_is_array(node: int) -> bool {
+    return json_arena_kind[node] == 5
+}
+
+fn json_is_object(node: int) -> bool {
+    return json_arena_kind[node] == 6
+}
+
+fn json_bool(node: int) -> bool {
+    return json_arena_int[node] != 0
+}
+
+fn json_int(node: int) -> int {
+    return json_arena_int[node]
+}
+
+fn json_float(node: int) -> float {
+    if json_arena_kind[node] == 2 {
+        return parse_float(str(json_arena_int[node]))
+    }
+    return parse_float(json_arena_text[node])
+}
+
+fn json_string(node: int) -> string {
+    return json_arena_text[node]
+}
+
+fn json_key(node: int) -> string {
+    return json_arena_key[node]
+}
+
+fn json_len(node: int) -> int {
+    if json_arena_kind[node] == 5 || json_arena_kind[node] == 6 {
+        return json_arena_count[node]
+    }
+    return -1
+}
+
+fn json_child(node: int, index: int) -> int {
+    if index < 0 {
+        return -1
+    }
+    let mut cur = json_arena_first[node]
+    let mut i = 0
+    while cur != -1 {
+        if i == index {
+            return cur
+        }
+        i = i + 1
+        cur = json_arena_next[cur]
+    }
+    return -1
+}
+
+fn json_get(node: int, key: string) -> int {
+    if json_arena_kind[node] != 6 {
+        return -1
+    }
+    let mut cur = json_arena_first[node]
+    while cur != -1 {
+        if json_arena_key[cur] == key {
+            return cur
+        }
+        cur = json_arena_next[cur]
+    }
+    return -1
+}
+
+fn json_error_offset() -> int {
+    return json_err_offset
+}
+
+fn json_error_message() -> string {
+    return json_err_msg
+}
+
+fn json_fail(offset: int, msg: string) -> int {
+    json_err_offset = offset
+    json_err_msg = msg
+    return -1
+}
+
+fn json_skip_ws() {
+    while json_pos < len(json_src) {
+        let c = byte_at(json_src, json_pos)
+        if c == 32 || c == 9 || c == 10 || c == 13 {
+            json_pos = json_pos + 1
+        } else {
+            return
+        }
+    }
+}
+
+fn json_hex_digit(c: int) -> int {
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55
+    }
+    return -1
+}
+
+// Encode one Unicode scalar value as UTF-8 bytes. Caller guarantees
+// cp is not 0 and not a surrogate.
+fn json_encode_utf8(cp: int) -> string {
+    let mut bytes = []
+    if cp < 128 {
+        push(bytes, cp)
+    } else if cp < 2048 {
+        push(bytes, 192 + cp / 64)
+        push(bytes, 128 + cp % 64)
+    } else if cp < 65536 {
+        push(bytes, 224 + cp / 4096)
+        push(bytes, 128 + (cp / 64) % 64)
+        push(bytes, 128 + cp % 64)
+    } else {
+        push(bytes, 240 + cp / 262144)
+        push(bytes, 128 + (cp / 4096) % 64)
+        push(bytes, 128 + (cp / 64) % 64)
+        push(bytes, 128 + cp % 64)
+    }
+    return from_bytes(bytes)
+}
+
+// Validate the raw UTF-8 sequence starting at json_pos (first byte
+// >= 128). Returns its byte length, or -1 after setting the error.
+fn json_utf8_len() -> int {
+    let start = json_pos
+    let n = len(json_src)
+    let b0 = byte_at(json_src, start)
+    let mut need = 0
+    let mut cp = 0
+    let mut min_cp = 0
+    if b0 >= 194 && b0 <= 223 {
+        need = 2
+        cp = b0 - 192
+        min_cp = 128
+    } else if b0 >= 224 && b0 <= 239 {
+        need = 3
+        cp = b0 - 224
+        min_cp = 2048
+    } else if b0 >= 240 && b0 <= 244 {
+        need = 4
+        cp = b0 - 240
+        min_cp = 65536
+    } else {
+        json_fail(start, "invalid UTF-8 in string")
+        return -1
+    }
+    if start + need > n {
+        json_fail(start, "invalid UTF-8 in string")
+        return -1
+    }
+    let mut i = 1
+    while i < need {
+        let b = byte_at(json_src, start + i)
+        if b < 128 || b > 191 {
+            json_fail(start, "invalid UTF-8 in string")
+            return -1
+        }
+        cp = cp * 64 + (b - 128)
+        i = i + 1
+    }
+    if cp < min_cp || cp > 1114111 || (cp >= 55296 && cp <= 57343) {
+        json_fail(start, "invalid UTF-8 in string")
+        return -1
+    }
+    return need
+}
+
+// Parse a \uXXXX escape; json_pos is at the backslash. On success
+// returns the decoded string and advances past the escape (and past
+// a following low-surrogate escape when paired). On failure returns
+// "" and sets the error. Decoded text is never empty on success.
+fn json_parse_unicode_escape() -> string {
+    let slash = json_pos
+    let n = len(json_src)
+    if slash + 5 >= n {
+        json_fail(n, "unterminated unicode escape")
+        return ""
+    }
+    let mut cp = 0
+    let mut i = 0
+    while i < 4 {
+        let d = json_hex_digit(byte_at(json_src, slash + 2 + i))
+        if d == -1 {
+            json_fail(slash + 2 + i, "invalid hex digit in unicode escape")
+            return ""
+        }
+        cp = cp * 16 + d
+        i = i + 1
+    }
+    json_pos = slash + 6
+    if cp == 0 {
+        json_fail(slash, "NUL character cannot be represented")
+        return ""
+    }
+    if cp >= 55296 && cp <= 56319 {
+        // High surrogate: a \uDC00-\uDFFF escape must follow.
+        if json_pos + 5 < n && byte_at(json_src, json_pos) == 92 &&
+           byte_at(json_src, json_pos + 1) == 117 {
+            let mut lo = 0
+            let mut ok = true
+            let mut j = 0
+            while j < 4 {
+                let d = json_hex_digit(byte_at(json_src, json_pos + 2 + j))
+                if d == -1 {
+                    ok = false
+                } else {
+                    lo = lo * 16 + d
+                }
+                j = j + 1
+            }
+            if ok && lo >= 56320 && lo <= 57343 {
+                json_pos = json_pos + 6
+                let full = 65536 + (cp - 55296) * 1024 + (lo - 56320)
+                return json_encode_utf8(full)
+            }
+        }
+        json_fail(slash, "lone surrogate in unicode escape")
+        return ""
+    }
+    if cp >= 56320 && cp <= 57343 {
+        json_fail(slash, "lone surrogate in unicode escape")
+        return ""
+    }
+    return json_encode_utf8(cp)
+}
+
+// Parse a string; json_pos is at the opening quote. Returns the
+// decoded string, or "" with the error set. An empty JSON string
+// also returns "", so callers check json_err_msg via a sentinel:
+// this returns the string and sets json_pos past the closing quote
+// on success; on failure json_pos is left at the error site and
+// json_string_failed() reports true.
+let mut json_str_failed = false
+
+fn json_parse_string() -> string {
+    json_str_failed = false
+    let n = len(json_src)
+    json_pos = json_pos + 1
+    let mut parts = [""]
+    clear(parts)
+    let mut run_start = json_pos
+    while true {
+        if json_pos >= n {
+            json_fail(n, "unterminated string")
+            json_str_failed = true
+            return ""
+        }
+        let c = byte_at(json_src, json_pos)
+        if c == 34 {
+            if json_pos > run_start {
+                push(parts, slice(json_src, run_start, json_pos))
+            }
+            json_pos = json_pos + 1
+            return join(parts, "")
+        }
+        if c < 32 {
+            json_fail(json_pos, "control character in string")
+            json_str_failed = true
+            return ""
+        }
+        if c == 92 {
+            if json_pos > run_start {
+                push(parts, slice(json_src, run_start, json_pos))
+            }
+            if json_pos + 1 >= n {
+                json_fail(n, "unterminated string")
+                json_str_failed = true
+                return ""
+            }
+            let e = byte_at(json_src, json_pos + 1)
+            if e == 34 {
+                push(parts, "\"")
+                json_pos = json_pos + 2
+            } else if e == 92 {
+                push(parts, "\\")
+                json_pos = json_pos + 2
+            } else if e == 47 {
+                push(parts, "/")
+                json_pos = json_pos + 2
+            } else if e == 98 {
+                push(parts, chr(8))
+                json_pos = json_pos + 2
+            } else if e == 102 {
+                push(parts, chr(12))
+                json_pos = json_pos + 2
+            } else if e == 110 {
+                push(parts, chr(10))
+                json_pos = json_pos + 2
+            } else if e == 114 {
+                push(parts, chr(13))
+                json_pos = json_pos + 2
+            } else if e == 116 {
+                push(parts, chr(9))
+                json_pos = json_pos + 2
+            } else if e == 117 {
+                let decoded = json_parse_unicode_escape()
+                if decoded == "" {
+                    json_str_failed = true
+                    return ""
+                }
+                push(parts, decoded)
+            } else {
+                json_fail(json_pos + 1, "invalid escape in string")
+                json_str_failed = true
+                return ""
+            }
+            run_start = json_pos
+        } else if c >= 128 {
+            let step = json_utf8_len()
+            if step == -1 {
+                json_str_failed = true
+                return ""
+            }
+            json_pos = json_pos + step
+        } else {
+            json_pos = json_pos + 1
+        }
+    }
+    return ""
+}
+
+fn json_parse_literal(word: string, kind: int, int_value: int) -> int {
+    let start = json_pos
+    let n = len(json_src)
+    let mut i = 0
+    while i < len(word) {
+        if start + i >= n {
+            return json_fail(n, "unexpected end of input")
+        }
+        if byte_at(json_src, start + i) != byte_at(word, i) {
+            return json_fail(start + i, "invalid literal")
+        }
+        i = i + 1
+    }
+    json_pos = start + len(word)
+    let node = json_node(kind)
+    json_arena_int[node] = int_value
+    return node
+}
+
+// Compare a digit run against the int64 magnitude limit. digits is
+// the unsigned digit text; negative selects the 9223372036854775808
+// limit. Returns true when the magnitude fits.
+fn json_int_fits(digits: string, negative: bool) -> bool {
+    if len(digits) < 19 {
+        return true
+    }
+    if len(digits) > 19 {
+        return false
+    }
+    let mut limit = "9223372036854775807"
+    if negative {
+        limit = "9223372036854775808"
+    }
+    let mut i = 0
+    while i < 19 {
+        let a = byte_at(digits, i)
+        let b = byte_at(limit, i)
+        if a < b {
+            return true
+        }
+        if a > b {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn json_parse_number() -> int {
+    let start = json_pos
+    let n = len(json_src)
+    let mut negative = false
+    if byte_at(json_src, json_pos) == 45 {
+        negative = true
+        json_pos = json_pos + 1
+        if json_pos >= n {
+            return json_fail(n, "unexpected end of input in number")
+        }
+    }
+    let c = byte_at(json_src, json_pos)
+    if c < 48 || c > 57 {
+        return json_fail(json_pos, "invalid number")
+    }
+    let digits_start = json_pos
+    if c == 48 {
+        json_pos = json_pos + 1
+        if json_pos < n {
+            let d = byte_at(json_src, json_pos)
+            if d >= 48 && d <= 57 {
+                return json_fail(json_pos, "leading zero in number")
+            }
+        }
+    } else {
+        while json_pos < n {
+            let d = byte_at(json_src, json_pos)
+            if d >= 48 && d <= 57 {
+                json_pos = json_pos + 1
+            } else {
+                break
+            }
+        }
+    }
+    let digits_end = json_pos
+    let mut is_float = false
+    if json_pos < n && byte_at(json_src, json_pos) == 46 {
+        is_float = true
+        json_pos = json_pos + 1
+        if json_pos >= n {
+            return json_fail(n, "unexpected end of input in number")
+        }
+        let d = byte_at(json_src, json_pos)
+        if d < 48 || d > 57 {
+            return json_fail(json_pos, "digit required after decimal point")
+        }
+        while json_pos < n {
+            let e = byte_at(json_src, json_pos)
+            if e >= 48 && e <= 57 {
+                json_pos = json_pos + 1
+            } else {
+                break
+            }
+        }
+    }
+    if json_pos < n {
+        let e = byte_at(json_src, json_pos)
+        if e == 101 || e == 69 {
+            is_float = true
+            json_pos = json_pos + 1
+            if json_pos < n {
+                let s = byte_at(json_src, json_pos)
+                if s == 43 || s == 45 {
+                    json_pos = json_pos + 1
+                }
+            }
+            if json_pos >= n {
+                return json_fail(n, "unexpected end of input in number")
+            }
+            let d = byte_at(json_src, json_pos)
+            if d < 48 || d > 57 {
+                return json_fail(json_pos, "digit required in exponent")
+            }
+            while json_pos < n {
+                let f = byte_at(json_src, json_pos)
+                if f >= 48 && f <= 57 {
+                    json_pos = json_pos + 1
+                } else {
+                    break
+                }
+            }
+        }
+    }
+    let text = slice(json_src, start, json_pos)
+    if !is_float {
+        let digits = slice(json_src, digits_start, digits_end)
+        if json_int_fits(digits, negative) {
+            // Accumulate negatively so int64 min is reachable.
+            let mut acc = 0
+            let mut i = 0
+            while i < len(digits) {
+                acc = acc * 10 - (byte_at(digits, i) - 48)
+                i = i + 1
+            }
+            let node = json_node(2)
+            if negative {
+                json_arena_int[node] = acc
+            } else {
+                json_arena_int[node] = 0 - acc
+            }
+            return node
+        }
+        // Outside int64: fall through to float (documented lossy).
+    }
+    let value = parse_float(text)
+    if is_inf(value) {
+        return json_fail(start, "number out of range")
+    }
+    let node = json_node(3)
+    json_arena_text[node] = str_float(value)
+    return node
+}
+
+fn json_parse_value(depth: int) -> int {
+    json_skip_ws()
+    let n = len(json_src)
+    if json_pos >= n {
+        return json_fail(n, "unexpected end of input")
+    }
+    let c = byte_at(json_src, json_pos)
+    if c == 123 {
+        return json_parse_object(depth)
+    }
+    if c == 91 {
+        return json_parse_array(depth)
+    }
+    if c == 34 {
+        let s = json_parse_string()
+        if json_str_failed {
+            return -1
+        }
+        let node = json_node(4)
+        json_arena_text[node] = s
+        return node
+    }
+    if c == 116 {
+        return json_parse_literal("true", 1, 1)
+    }
+    if c == 102 {
+        return json_parse_literal("false", 1, 0)
+    }
+    if c == 110 {
+        return json_parse_literal("null", 0, 0)
+    }
+    if c == 45 || (c >= 48 && c <= 57) {
+        return json_parse_number()
+    }
+    return json_fail(json_pos, "unexpected character")
+}
+
+fn json_parse_array(depth: int) -> int {
+    let open = json_pos
+    if depth >= 256 {
+        return json_fail(open, "nesting deeper than 256")
+    }
+    json_pos = json_pos + 1
+    let arr = json_node(5)
+    json_skip_ws()
+    if json_pos < len(json_src) && byte_at(json_src, json_pos) == 93 {
+        json_pos = json_pos + 1
+        return arr
+    }
+    while true {
+        let child = json_parse_value(depth + 1)
+        if child == -1 {
+            return -1
+        }
+        json_append(arr, child)
+        json_skip_ws()
+        if json_pos >= len(json_src) {
+            return json_fail(len(json_src), "unterminated array")
+        }
+        let c = byte_at(json_src, json_pos)
+        if c == 44 {
+            json_pos = json_pos + 1
+        } else if c == 93 {
+            json_pos = json_pos + 1
+            return arr
+        } else {
+            return json_fail(json_pos, "expected ',' or ']' in array")
+        }
+    }
+    return -1
+}
+
+fn json_parse_object(depth: int) -> int {
+    let open = json_pos
+    if depth >= 256 {
+        return json_fail(open, "nesting deeper than 256")
+    }
+    json_pos = json_pos + 1
+    let obj = json_node(6)
+    json_skip_ws()
+    if json_pos < len(json_src) && byte_at(json_src, json_pos) == 125 {
+        json_pos = json_pos + 1
+        return obj
+    }
+    while true {
+        json_skip_ws()
+        if json_pos >= len(json_src) {
+            return json_fail(len(json_src), "unterminated object")
+        }
+        if byte_at(json_src, json_pos) != 34 {
+            return json_fail(json_pos, "object key must be a string")
+        }
+        let key = json_parse_string()
+        if json_str_failed {
+            return -1
+        }
+        json_skip_ws()
+        if json_pos >= len(json_src) {
+            return json_fail(len(json_src), "unterminated object")
+        }
+        if byte_at(json_src, json_pos) != 58 {
+            return json_fail(json_pos, "expected ':' in object")
+        }
+        json_pos = json_pos + 1
+        let child = json_parse_value(depth + 1)
+        if child == -1 {
+            return -1
+        }
+        json_set(obj, key, child)
+        json_skip_ws()
+        if json_pos >= len(json_src) {
+            return json_fail(len(json_src), "unterminated object")
+        }
+        let c = byte_at(json_src, json_pos)
+        if c == 44 {
+            json_pos = json_pos + 1
+        } else if c == 125 {
+            json_pos = json_pos + 1
+            return obj
+        } else {
+            return json_fail(json_pos, "expected ',' or '}' in object")
+        }
+    }
+    return -1
+}
+
+fn json_parse(src: string) -> int {
+    json_src = src
+    json_pos = 0
+    json_err_offset = 0
+    json_err_msg = ""
+    let root = json_parse_value(0)
+    if root == -1 {
+        return -1
+    }
+    json_skip_ws()
+    if json_pos < len(json_src) {
+        return json_fail(json_pos, "trailing data after value")
+    }
+    return root
+}
+
+fn json_escape_into(s: string) {
+    push(json_out_parts, "\"")
+    let mut run_start = 0
+    let mut i = 0
+    while i < len(s) {
+        let c = byte_at(s, i)
+        let mut esc = ""
+        if c == 34 {
+            esc = "\\\""
+        } else if c == 92 {
+            esc = "\\\\"
+        } else if c == 8 {
+            esc = "\\b"
+        } else if c == 12 {
+            esc = "\\f"
+        } else if c == 10 {
+            esc = "\\n"
+        } else if c == 13 {
+            esc = "\\r"
+        } else if c == 9 {
+            esc = "\\t"
+        } else if c < 32 {
+            let hex = "0123456789abcdef"
+            esc = "\\u00" + slice(hex, c / 16, c / 16 + 1) +
+                  slice(hex, c % 16, c % 16 + 1)
+        }
+        if esc != "" {
+            if i > run_start {
+                push(json_out_parts, slice(s, run_start, i))
+            }
+            push(json_out_parts, esc)
+            run_start = i + 1
+        }
+        i = i + 1
+    }
+    if len(s) > run_start {
+        push(json_out_parts, slice(s, run_start, len(s)))
+    }
+    push(json_out_parts, "\"")
+}
+
+fn json_write(node: int) {
+    let kind = json_arena_kind[node]
+    if kind == 0 {
+        push(json_out_parts, "null")
+    } else if kind == 1 {
+        if json_arena_int[node] != 0 {
+            push(json_out_parts, "true")
+        } else {
+            push(json_out_parts, "false")
+        }
+    } else if kind == 2 {
+        push(json_out_parts, str(json_arena_int[node]))
+    } else if kind == 3 {
+        push(json_out_parts, json_arena_text[node])
+    } else if kind == 4 {
+        json_escape_into(json_arena_text[node])
+    } else if kind == 5 {
+        push(json_out_parts, "[")
+        let mut cur = json_arena_first[node]
+        let mut first = true
+        while cur != -1 {
+            if !first {
+                push(json_out_parts, ",")
+            }
+            first = false
+            json_write(cur)
+            cur = json_arena_next[cur]
+        }
+        push(json_out_parts, "]")
+    } else {
+        push(json_out_parts, "{")
+        let mut cur = json_arena_first[node]
+        let mut first = true
+        while cur != -1 {
+            if !first {
+                push(json_out_parts, ",")
+            }
+            first = false
+            json_escape_into(json_arena_key[cur])
+            push(json_out_parts, ":")
+            json_write(cur)
+            cur = json_arena_next[cur]
+        }
+        push(json_out_parts, "}")
+    }
+}
+
+fn json_stringify(node: int) -> string {
+    clear(json_out_parts)
+    json_write(node)
+    return join(json_out_parts, "")
+}
