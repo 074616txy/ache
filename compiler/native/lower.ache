@@ -1707,7 +1707,8 @@ fn bin_native(i: int) -> int {
     let a = nchild[i]
     let b = nnext[a]
     let op = ntext[i]
-    if op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" {
+    if op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" ||
+       op == "&=" || op == "|=" || op == "^=" || op == "<<=" || op == ">>=" {
         let mut k = 1
         let mut dest = 0
         let mut arr = 0
@@ -1777,7 +1778,9 @@ fn bin_native(i: int) -> int {
         if op != "=" {
             emit_mov_rr(rsi, rax)
             emit_mov_load_rbp(rdi, old)
-            combine(slice(op, 0, 1), k, k)
+            if op == "<<=" { combine("<<", k, k) }
+            else if op == ">>=" { combine(">>", k, k) }
+            else { combine(slice(op, 0, 1), k, k) }
         } else { emit_copy_value(k) }
         if nkind[a] == "field" {
             let val = save_result()
@@ -1932,8 +1935,7 @@ fn native_arity(name: string) -> int {
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
        name == "floor" || name == "ceil" || name == "sqrt" ||
        name == "abs" || name == "copy" ||
-       name == "file_exists" || name == "is_file" ||
-       name == "file_size" || name == "remove_file" ||
+       name == "remove_file" ||
        name == "file_readable" ||
        name == "pop" || name == "clear" || name == "parse_int" ||
        name == "is_alpha" || name == "is_space" || name == "upper" ||
@@ -1942,7 +1944,7 @@ fn native_arity(name: string) -> int {
        name == "path_stem" || name == "sleep_ms" || name == "sort" ||
        name == "sort_strings" || name == "reverse" ||
        name == "env_get" || name == "env_has" || name == "list_dir" ||
-       name == "is_dir" || name == "mkdir" || name == "to_bytes" ||
+       name == "mkdir" || name == "to_bytes" ||
        name == "from_bytes" ||
        name == "map_len" || name == "map_keys" ||
        name == "is_lower" || name == "is_upper" ||

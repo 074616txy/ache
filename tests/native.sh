@@ -969,6 +969,484 @@ cmp "$tmp/reference.out" "$tmp/actual.out"
 printf '2\n-1\n0\n0\n-1\n-1\n0\nabc xyz\nAbC xYz\n@az[\\]^_`az\n5\nba\nhell0 w0rld\nabc\nabc\nabc\nmiSSiSSippi\nheLLo!\n' \
     | cmp - "$tmp/actual.out"
 echo "PASS native index_of lower replace differential"
+# The search family is polymorphic like the C backend: strings
+# search for a substring (last_index_of and count included,
+# empty-needle and non-overlapping-count cases), arrays for an
+# element of their own kind, empty arrays included.
+cat >search.ache <<'EOF'
+fn main() -> int {
+    print(last_index_of("abca", "a"))
+    print(last_index_of("abca", "z"))
+    print(last_index_of("abc", ""))
+    print(last_index_of("", ""))
+    print(last_index_of("", "a"))
+    print(last_index_of("aaaa", "aa"))
+    print(count("aaa", "aa"))
+    print(count("aaaa", "aa"))
+    print(count("abc", ""))
+    print(count("", ""))
+    print(count("", "a"))
+    print(count("mississippi", "ss"))
+    let a = [5, 6, 5, 6, 5]
+    print(contains(a, 6))
+    print(contains(a, 9))
+    print(index_of(a, 5))
+    print(index_of(a, 9))
+    print(last_index_of(a, 5))
+    print(last_index_of(a, 9))
+    print(count(a, 5))
+    print(count(a, 9))
+    let s = ["x", "y", "x"]
+    print(contains(s, "y"))
+    print(contains(s, "z"))
+    print(index_of(s, "x"))
+    print(last_index_of(s, "x"))
+    print(count(s, "x"))
+    print(contains([], 1))
+    print(index_of([], 1))
+    print(last_index_of([], 1))
+    print(count([], 1))
+    print(contains(split("", ","), "x"))
+    print(count(split("", ","), "x"))
+    let mut big = [0]
+    let mut i = 0
+    while i < 10000 { push(big, i % 7) i += 1 }
+    print(count(big, 3))
+    print(last_index_of(big, 6))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build search.ache -o search.bin
+timeout 30 env -i PATH=/none ./search.bin >"$tmp/actual.out"
+"$tmp/seed" check search.ache >/dev/null
+"$tmp/seed" emit-c search.ache >"$tmp/search.c"
+cc -O1 "$tmp/search.c" -o "$tmp/search.ref"
+"$tmp/search.ref" >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+echo "PASS native search family differential"
+# upper, trim, trim_chars, is_alpha and is_space match the C
+# backend: ASCII-only case folding (high bytes pass through),
+# the trim/is_space set is exactly {space, tab, LF, CR} --
+# vertical tab and form feed are not space -- an empty cutset
+# is the identity, and the predicates answer false outside
+# their byte ranges, negative and oversized inputs included.
+cat >trimcase.ache <<'EOF'
+fn bit(b: bool) -> int {
+    if b { return 1 }
+    return 0
+}
+fn main() -> int {
+    print("[" + upper("") + "]")
+    let s = "AbC xYz09!@"
+    print(upper(s))
+    print(s)
+    print(upper("@az[\\]^_`az{"))
+    let hi = upper(chr(200) + "a" + chr(255) + "z")
+    print(len(hi))
+    print(byte_at(hi, 0))
+    print(byte_at(hi, 1))
+    print(byte_at(hi, 2))
+    print(byte_at(hi, 3))
+    print("[" + trim("") + "]")
+    print(len(trim(" \t\n\r ")))
+    print("[" + trim(" \t hello world \r\n") + "]")
+    print("[" + trim("  a b  ") + "]")
+    let vt = trim(chr(11) + "x" + chr(12))
+    print(len(vt))
+    print(byte_at(vt, 0))
+    print(byte_at(vt, 2))
+    print("[" + trim_chars("", "xy") + "]")
+    print("[" + trim_chars(" hello ", "") + "]")
+    print("[" + trim_chars("xyxhelloxy", "xy") + "]")
+    print(len(trim_chars("aaa", "a")))
+    print("[" + trim_chars("aabbaa", "ab") + "]")
+    print("[" + trim_chars("abca", "ac") + "]")
+    print("[" + trim_chars(" \t a \t", " \t") + "]")
+    print(bit(is_alpha(64)))
+    print(bit(is_alpha(65)))
+    print(bit(is_alpha(90)))
+    print(bit(is_alpha(91)))
+    print(bit(is_alpha(96)))
+    print(bit(is_alpha(97)))
+    print(bit(is_alpha(122)))
+    print(bit(is_alpha(123)))
+    print(bit(is_alpha(48)))
+    print(bit(is_alpha(0)))
+    print(bit(is_alpha(0 - 1)))
+    print(bit(is_alpha(256)))
+    print(bit(is_space(8)))
+    print(bit(is_space(9)))
+    print(bit(is_space(10)))
+    print(bit(is_space(11)))
+    print(bit(is_space(12)))
+    print(bit(is_space(13)))
+    print(bit(is_space(31)))
+    print(bit(is_space(32)))
+    print(bit(is_space(33)))
+    print(bit(is_space(0)))
+    print(bit(is_space(0 - 32)))
+    print(bit(is_space(288)))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build trimcase.ache -o trimcase.bin
+timeout 30 env -i PATH=/none ./trimcase.bin >"$tmp/actual.out"
+"$tmp/seed" check trimcase.ache >/dev/null
+"$tmp/seed" emit-c trimcase.ache >"$tmp/trimcase.c"
+cc -O1 "$tmp/trimcase.c" -o "$tmp/trimcase.ref"
+"$tmp/trimcase.ref" >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+printf '[]\nABC XYZ09!@\nAbC xYz09!@\n@AZ[\\]^_`AZ{\n4\n200\n65\n255\n90\n[]\n0\n[hello world]\n[a b]\n3\n11\n12\n[]\n[ hello ]\n[hello]\n0\n[]\n[b]\n[a]\n0\n1\n1\n0\n0\n1\n1\n0\n0\n0\n0\n0\n0\n1\n1\n0\n0\n1\n0\n1\n0\n0\n0\n0\n' \
+    | cmp - "$tmp/actual.out"
+echo "PASS native upper trim trim_chars is_alpha is_space differential"
+# starts_with, ends_with, index_of_from, repeat, pad_left,
+# pad_right and parse_int match the C backend, including the
+# empty-string, empty-needle/pad, already-wide, negative
+# count/width and INT64_MIN/MAX edges. The probe helper
+# compares stdout, stderr and exit status against the C
+# reference, so the trap cases below pin all three.
+strsearch_probe() {
+    local name=$1
+    local want=${2:-0}
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
+    "$tmp/seed" check "$name.ache" >/dev/null
+    "$tmp/seed" emit-c "$name.ache" >"$name.c"
+    cc -O1 "$name.c" -o "$name.ref"
+    probe_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
+    probe_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" \
+        || probe_ref_status=$?
+    [[ $probe_status == "$want" && $probe_ref_status == "$want" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+}
+cat >strsearchbuild.ache <<'EOF'
+fn main() -> int {
+    print(starts_with("hello", "he"))
+    print(starts_with("hello", "lo"))
+    print(starts_with("hello", ""))
+    print(starts_with("", ""))
+    print(starts_with("", "a"))
+    print(starts_with("ab", "abc"))
+    print(starts_with("abc", "abc"))
+    print(starts_with("Hello", "he"))
+    print(ends_with("hello", "lo"))
+    print(ends_with("hello", "he"))
+    print(ends_with("hello", ""))
+    print(ends_with("", ""))
+    print(ends_with("", "a"))
+    print(ends_with("ab", "abc"))
+    print(ends_with("abc", "abc"))
+    print(ends_with("hello", "llo"))
+    print(ends_with("hello", "xlo"))
+    print(index_of_from("hello world", "o", 0))
+    print(index_of_from("hello world", "o", 5))
+    print(index_of_from("hello", "l", 2))
+    print(index_of_from("hello", "l", 3))
+    print(index_of_from("hello", "l", 4))
+    print(index_of_from("hello", "", 0))
+    print(index_of_from("hello", "", 5))
+    print(index_of_from("", "", 0))
+    print(index_of_from("", "a", 0))
+    print(index_of_from("aaaa", "aa", 1))
+    print(index_of_from("aaaa", "aa", 3))
+    print(index_of_from("abc", "abcd", 0))
+    print("[" + repeat("ab", 3) + "]")
+    print("[" + repeat("ab", 1) + "]")
+    print("[" + repeat("ab", 0) + "]")
+    print("[" + repeat("ab", -1) + "]")
+    print("[" + repeat("", 5) + "]")
+    print("[" + repeat("", 9223372036854775807) + "]")
+    print("[" + repeat("x", 5) + "]")
+    print(len(repeat("abc", 1000)))
+    print("[" + pad_left("42", 5, "0") + "]")
+    print("[" + pad_left("42", 5, "ab") + "]")
+    print("[" + pad_left("42", 2, "0") + "]")
+    print("[" + pad_left("42", 1, "0") + "]")
+    print("[" + pad_left("42", 0, "") + "]")
+    print("[" + pad_left("42", -3, "") + "]")
+    print("[" + pad_left("", 3, "xy") + "]")
+    print("[" + pad_left("x", 1, "") + "]")
+    print(len(pad_left("x", 1000, "ab")))
+    print("[" + pad_right("42", 5, "0") + "]")
+    print("[" + pad_right("42", 5, "ab") + "]")
+    print("[" + pad_right("42", 2, "0") + "]")
+    print("[" + pad_right("", 3, "xy") + "]")
+    print("[" + pad_right("hi", 6, ".") + "]")
+    print(parse_int("0"))
+    print(parse_int("42"))
+    print(parse_int("  -17  "))
+    print(parse_int("+8"))
+    print(parse_int("\t\n 123 \r"))
+    print(parse_int("007"))
+    print(parse_int("-0"))
+    print(parse_int("9223372036854775807"))
+    print(parse_int("-9223372036854775808"))
+    print(parse_int("  +0009"))
+    print(parse_int(str(-123)))
+    print(starts_with(repeat("ab", 3), "aba"))
+    print("[" + pad_left(str(parse_int("7")), 3, "0") + "]")
+    print(index_of_from(repeat("ab", 4), "ba", 3))
+    let s = "hello"
+    print(starts_with(s, slice(s, 0, 2)))
+    print(ends_with(s, slice(s, 3, 5)))
+    if ends_with(s, "lo") { print("yes") } else { print("no") }
+    return 0
+}
+EOF
+strsearch_probe strsearchbuild
+printf '1\n0\n1\n1\n0\n0\n1\n0\n1\n0\n1\n1\n0\n0\n1\n1\n0\n4\n7\n2\n3\n-1\n0\n5\n0\n-1\n1\n-1\n-1\n[ababab]\n[ab]\n[]\n[]\n[]\n[]\n[xxxxx]\n3000\n[00042]\n[aba42]\n[42]\n[42]\n[42]\n[42]\n[xyx]\n[x]\n1000\n[42000]\n[42aba]\n[42]\n[xyx]\n[hi....]\n0\n42\n-17\n8\n123\n7\n0\n9223372036854775807\n-9223372036854775808\n9\n-123\n1\n[007]\n3\n1\n1\nyes\n' \
+    | cmp - "$tmp/actual.out"
+echo "PASS native string search/build differential"
+# Runtime traps print the C backend's exact message and
+# exit 1, after whatever stdout already went out. An empty
+# pad is reported before an over-large width, as in C.
+while IFS='|' read -r name msg src; do
+    printf '%s\n' "$src" >"strtrap-$name.ache"
+    strsearch_probe "strtrap-$name" 1
+    printf 'before\n' | cmp - "$tmp/actual.out"
+    printf '%s\n' "$msg" | cmp - "$tmp/actual.err"
+done <<'TRAP_EOF'
+parse-empty|parse_int: invalid integer|fn main() -> int { print("before") print(parse_int("")) return 0 }
+parse-sign|parse_int: invalid integer|fn main() -> int { print("before") print(parse_int("  +")) return 0 }
+parse-trailing|parse_int: invalid integer|fn main() -> int { print("before") print(parse_int("12x")) return 0 }
+parse-internal|parse_int: invalid integer|fn main() -> int { print("before") print(parse_int("1 2")) return 0 }
+parse-over|parse_int: integer out of range|fn main() -> int { print("before") print(parse_int("9223372036854775808")) return 0 }
+parse-under|parse_int: integer out of range|fn main() -> int { print("before") print(parse_int("-9223372036854775809")) return 0 }
+parse-huge|parse_int: integer out of range|fn main() -> int { print("before") print(parse_int("99999999999999999999999999")) return 0 }
+index-high|index_of_from out of bounds|fn main() -> int { print("before") print(index_of_from("hello", "l", 6)) return 0 }
+index-neg|index_of_from out of bounds|fn main() -> int { print("before") print(index_of_from("hello", "l", -1)) return 0 }
+index-empty|index_of_from out of bounds|fn main() -> int { print("before") print(index_of_from("", "", 1)) return 0 }
+repeat-large|repeat: result too large|fn main() -> int { print("before") print(repeat("ab", 4611686018427387904)) return 0 }
+repeat-max|repeat: result too large|fn main() -> int { print("before") print(repeat("a", 9223372036854775807)) return 0 }
+pad-left-empty|pad_left: empty pad|fn main() -> int { print("before") print(pad_left("x", 5, "")) return 0 }
+pad-right-empty|pad_right: empty pad|fn main() -> int { print("before") print(pad_right("", 1, "")) return 0 }
+pad-left-large|pad_left: result too large|fn main() -> int { print("before") print(pad_left("x", 4611686018427387904, "ab")) return 0 }
+pad-right-large|pad_right: result too large|fn main() -> int { print("before") print(pad_right("x", 4611686018427387904, "ab")) return 0 }
+pad-left-empty-large|pad_left: empty pad|fn main() -> int { print("before") print(pad_left("x", 4611686018427387904, "")) return 0 }
+pad-right-empty-large|pad_right: empty pad|fn main() -> int { print("before") print(pad_right("x", 4611686018427387904, "")) return 0 }
+TRAP_EOF
+echo "PASS native string search/build traps"
+# path_join, path_dir, path_base, path_ext and path_stem match
+# the C backend: pure '/' string work with no "." or ".."
+# normalization, an absolute second argument replaces the
+# first, trailing slashes trim before dir/base/ext/stem scan,
+# repeated slashes before the base collapse in path_dir, and
+# leading dots of the base name are not an extension.
+cat >pathbuiltins.ache <<'EOF'
+fn main() -> int {
+    print("[" + path_join("a", "b") + "]")
+    print("[" + path_join("a//", "b") + "]")
+    print("[" + path_join("/", "b") + "]")
+    print("[" + path_join("//", "b") + "]")
+    print("[" + path_join("a", "/b") + "]")
+    print("[" + path_join("", "b") + "]")
+    print("[" + path_join("a", "") + "]")
+    print("[" + path_join("a//", "") + "]")
+    print("[" + path_join("/", "") + "]")
+    print("[" + path_join("", "") + "]")
+    print("[" + path_join("", "/") + "]")
+    print("[" + path_join("a", "b/c") + "]")
+    print("[" + path_join("a/b", "..") + "]")
+    print("[" + path_join(".", "b") + "]")
+    print("[" + path_join("a", ".") + "]")
+    print("[" + path_join("//", "/x") + "]")
+    print("[" + path_join("a", "b/") + "]")
+    print("[" + path_join("/a/", "b") + "]")
+    print("[" + path_dir("a/b.txt") + "]")
+    print("[" + path_dir("b.txt") + "]")
+    print("[" + path_dir("/b.txt") + "]")
+    print("[" + path_dir("a/b/") + "]")
+    print("[" + path_dir("a//b") + "]")
+    print("[" + path_dir("/") + "]")
+    print("[" + path_dir("//") + "]")
+    print("[" + path_dir("") + "]")
+    print("[" + path_dir("a/b/c") + "]")
+    print("[" + path_dir("/a/b") + "]")
+    print("[" + path_dir("a//") + "]")
+    print("[" + path_dir("///a") + "]")
+    print("[" + path_dir("a///b///") + "]")
+    print("[" + path_base("a/b.txt") + "]")
+    print("[" + path_base("a/b/") + "]")
+    print("[" + path_base("/") + "]")
+    print("[" + path_base("") + "]")
+    print("[" + path_base("b.txt") + "]")
+    print("[" + path_base("//a//") + "]")
+    print("[" + path_base(".") + "]")
+    print("[" + path_base("..") + "]")
+    print("[" + path_ext("a/b.txt") + "]")
+    print("[" + path_ext("a/b") + "]")
+    print("[" + path_ext(".gitignore") + "]")
+    print("[" + path_ext("a/.gitignore") + "]")
+    print("[" + path_ext("..") + "]")
+    print("[" + path_ext("a/..txt") + "]")
+    print("[" + path_ext("a.tar.gz") + "]")
+    print("[" + path_ext("a.") + "]")
+    print("[" + path_ext(".a.b") + "]")
+    print("[" + path_ext("a.b/c") + "]")
+    print("[" + path_ext("a.b/c.d") + "]")
+    print("[" + path_ext("x/y.z/") + "]")
+    print("[" + path_ext("") + "]")
+    print("[" + path_ext("/") + "]")
+    print("[" + path_ext(".a") + "]")
+    print("[" + path_stem("a/b.txt") + "]")
+    print("[" + path_stem("a/b") + "]")
+    print("[" + path_stem(".gitignore") + "]")
+    print("[" + path_stem("a.tar.gz") + "]")
+    print("[" + path_stem("a.") + "]")
+    print("[" + path_stem(".a.b") + "]")
+    print("[" + path_stem("..") + "]")
+    print("[" + path_stem("") + "]")
+    print("[" + path_stem("/") + "]")
+    print("[" + path_stem("a.b/c") + "]")
+    print("[" + path_stem("x/y.z/") + "]")
+    print("[" + path_stem("..txt") + "]")
+    print("[" + path_stem(".a") + "]")
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build pathbuiltins.ache -o pathbuiltins.bin
+timeout 30 env -i PATH=/none ./pathbuiltins.bin >"$tmp/actual.out"
+"$tmp/seed" check pathbuiltins.ache >/dev/null
+"$tmp/seed" emit-c pathbuiltins.ache >"$tmp/pathbuiltins.c"
+cc -O1 "$tmp/pathbuiltins.c" -o "$tmp/pathbuiltins.ref"
+"$tmp/pathbuiltins.ref" >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+printf '[a/b]\n[a/b]\n[/b]\n[/b]\n[/b]\n[b]\n[a]\n[a]\n[/]\n[]\n[/]\n[a/b/c]\n[a/b/..]\n[./b]\n[a/.]\n[/x]\n[a/b/]\n[/a/b]\n[a]\n[]\n[/]\n[a]\n[a]\n[/]\n[/]\n[]\n[a/b]\n[/a]\n[]\n[/]\n[a]\n[b.txt]\n[b]\n[]\n[]\n[b.txt]\n[a]\n[.]\n[..]\n[.txt]\n[]\n[]\n[]\n[]\n[]\n[.gz]\n[.]\n[.b]\n[]\n[.d]\n[.z]\n[]\n[]\n[]\n[b]\n[b]\n[.gitignore]\n[a.tar]\n[a]\n[.a]\n[..]\n[]\n[]\n[c]\n[y]\n[..txt]\n[.a]\n' \
+    | cmp - "$tmp/actual.out"
+echo "PASS native path_join path_dir path_base path_ext path_stem differential"
+# env_get and env_has match the C backend's getenv wrappers: a
+# missing name reads as "" and false without trapping, a
+# set-but-empty value reads as "" and true, and a value may
+# itself contain '='. now_ms is wall-clock epoch milliseconds,
+# monotonic_ms never goes backwards, and sleep_ms waits at
+# least roughly the requested time (lower bound only, since
+# scheduling may overshoot). The clock values themselves cannot
+# be pinned, so both binaries must print the same properties.
+cat >envtime.ache <<'EOF'
+fn main() -> int {
+    print("[" + env_get("ACHE_NATIVE_SET") + "]")
+    print(env_has("ACHE_NATIVE_SET"))
+    print(len(env_get("ACHE_NATIVE_EMPTY")))
+    print(env_has("ACHE_NATIVE_EMPTY"))
+    print(len(env_get("ACHE_NATIVE_MISSING_XYZ")))
+    print(env_has("ACHE_NATIVE_MISSING_XYZ"))
+    print("[" + env_get("ACHE_NATIVE_EQ") + "]")
+    print(env_has("ACHE_NATIVE"))
+    print(env_has("ACHE_NATIVE_SETX"))
+    print(len(env_get("")))
+    print(env_has(""))
+    print(now_ms() > 1700000000000)
+    let a = monotonic_ms()
+    sleep_ms(30)
+    let b = monotonic_ms()
+    print(b >= a)
+    print(b - a >= 10)
+    sleep_ms(0)
+    print(now_ms() >= now_ms() - 1000)
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build envtime.ache -o envtime.bin
+timeout 30 env -i PATH=/none ACHE_NATIVE_SET=hello ACHE_NATIVE_EMPTY= \
+    ACHE_NATIVE_EQ=a=b ./envtime.bin >"$tmp/actual.out"
+"$tmp/seed" check envtime.ache >/dev/null
+"$tmp/seed" emit-c envtime.ache >"$tmp/envtime.c"
+cc -O1 "$tmp/envtime.c" -o "$tmp/envtime.ref"
+timeout 30 env -i PATH=/none ACHE_NATIVE_SET=hello ACHE_NATIVE_EMPTY= \
+    ACHE_NATIVE_EQ=a=b "$tmp/envtime.ref" >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+printf '[hello]\n1\n0\n1\n0\n0\n[a=b]\n0\n0\n0\n0\n1\n1\n1\n1\n' \
+    | cmp - "$tmp/actual.out"
+echo "PASS native env_get env_has now_ms monotonic_ms sleep_ms differential"
+# A negative sleep traps with the C backend's exact message and
+# exit code, before sleeping.
+cat >sleepneg.ache <<'EOF'
+fn main() -> int {
+    sleep_ms(0 - 1)
+    print("unreachable")
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build sleepneg.ache -o sleepneg.bin
+status=0
+timeout 30 env -i PATH=/none ./sleepneg.bin \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+[[ $status == 1 && ! -s "$tmp/actual.out" ]]
+printf 'sleep_ms: negative duration\n' | cmp - "$tmp/actual.err"
+"$tmp/seed" emit-c sleepneg.ache >"$tmp/sleepneg.c"
+cc -O1 "$tmp/sleepneg.c" -o "$tmp/sleepneg.ref"
+status=0
+"$tmp/sleepneg.ref" >"$tmp/reference.out" 2>"$tmp/reference.err" \
+    || status=$?
+[[ $status == 1 ]]
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+echo "PASS native sleep_ms negative duration trap"
+# Bitwise/shift compound assignment matches the C backend,
+# including field and index targets and the shift trap.
+cat >cmpbit.ache <<'EOF'
+struct G { s: int }
+let mut g = G(29)
+fn main() {
+    let mut x = 12
+    x &= 10
+    print(x)
+    x |= 3
+    print(x)
+    x ^= 5
+    print(x)
+    print(x <<= 2)
+    x >>= 3
+    print(x)
+    let mut y = 0 - 8
+    y >>= 2
+    print(y)
+    g.s &= 12
+    print(g.s)
+    g.s <<= 1
+    print(g.s)
+    let mut xs = [10, 23, 30]
+    xs[1] &= 12
+    print(xs[1])
+    xs[0] <<= 2
+    print(xs[0])
+    xs[2] >>= 2
+    print(xs[2])
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build cmpbit.ache -o cmpbit.bin
+timeout 30 env -i PATH=/none ./cmpbit.bin >"$tmp/actual.out"
+"$tmp/seed" emit-c cmpbit.ache >"$tmp/cmpbit.c"
+cc -O1 "$tmp/cmpbit.c" -o "$tmp/cmpbit.ref"
+"$tmp/cmpbit.ref" >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+printf '8\n11\n14\n56\n7\n-2\n12\n24\n4\n40\n7\n' \
+    | cmp - "$tmp/actual.out"
+cat >cmpbitshift.ache <<'EOF'
+fn main() {
+    let mut x = 1
+    x <<= 64
+    print(x)
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build cmpbitshift.ache -o cmpbitshift.bin
+status=0
+timeout 30 env -i PATH=/none ./cmpbitshift.bin \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+[[ $status == 1 && ! -s "$tmp/actual.out" ]]
+"$tmp/seed" emit-c cmpbitshift.ache >"$tmp/cmpbitshift.c"
+cc -O1 "$tmp/cmpbitshift.c" -o "$tmp/cmpbitshift.ref"
+status=0
+"$tmp/cmpbitshift.ref" >"$tmp/reference.out" 2>"$tmp/reference.err" \
+    || status=$?
+[[ $status == 1 ]]
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+echo "PASS native bitwise compound assignment differential"
 # Wrong-arity calls reject cleanly (rc 1, no output), as the
 # checker rejects them, instead of reading unset registers.
 while IFS='|' read -r name src; do
@@ -980,8 +1458,38 @@ len|fn main() -> int { print(len()) return 0 }
 len|fn main() -> int { print(len("a", "b")) return 0 }
 push|fn main() -> int { let mut a = [1] push(a) return 0 }
 index_of|fn main() -> int { print(index_of("a")) return 0 }
+last_index_of|fn main() -> int { print(last_index_of("a")) return 0 }
+count|fn main() -> int { print(count("a", "b", "c")) return 0 }
 replace|fn main() -> int { print(replace("a", "b")) return 0 }
 lower|fn main() -> int { print(lower("a", "b")) return 0 }
+upper|fn main() -> int { print(upper("a", "b")) return 0 }
+upper|fn main() -> int { print(upper()) return 0 }
+trim|fn main() -> int { print(trim()) return 0 }
+trim|fn main() -> int { print(trim("a", "b")) return 0 }
+trim_chars|fn main() -> int { print(trim_chars("a")) return 0 }
+trim_chars|fn main() -> int { print(trim_chars("a", "b", "c")) return 0 }
+is_alpha|fn main() -> int { print(is_alpha()) return 0 }
+is_alpha|fn main() -> int { print(is_alpha(65, 66)) return 0 }
+is_space|fn main() -> int { print(is_space()) return 0 }
+is_space|fn main() -> int { print(is_space(32, 9)) return 0 }
+path_join|fn main() -> int { print(path_join("a")) return 0 }
+path_join|fn main() -> int { print(path_join("a", "b", "c")) return 0 }
+path_dir|fn main() -> int { print(path_dir()) return 0 }
+path_dir|fn main() -> int { print(path_dir("a", "b")) return 0 }
+path_base|fn main() -> int { print(path_base()) return 0 }
+path_base|fn main() -> int { print(path_base("a", "b")) return 0 }
+path_ext|fn main() -> int { print(path_ext()) return 0 }
+path_ext|fn main() -> int { print(path_ext("a", "b")) return 0 }
+path_stem|fn main() -> int { print(path_stem()) return 0 }
+path_stem|fn main() -> int { print(path_stem("a", "b")) return 0 }
+env_get|fn main() -> int { print(env_get()) return 0 }
+env_get|fn main() -> int { print(env_get("a", "b")) return 0 }
+env_has|fn main() -> int { print(env_has()) return 0 }
+env_has|fn main() -> int { print(env_has("a", "b")) return 0 }
+now_ms|fn main() -> int { print(now_ms(1)) return 0 }
+monotonic_ms|fn main() -> int { print(monotonic_ms(1)) return 0 }
+sleep_ms|fn main() -> int { sleep_ms() return 0 }
+sleep_ms|fn main() -> int { sleep_ms(1, 2) return 0 }
 split|fn main() -> int { print(len(split(""))) return 0 }
 arg_count|fn main() -> int { print(arg_count(1)) return 0 }
 print|fn main() -> int { print() return 0 }
@@ -989,6 +1497,14 @@ exit|fn main() -> int { exit() return 0 }
 slice|fn main() -> int { print(slice("abc", 1)) return 0 }
 byte_at|fn main() -> int { print(byte_at("a")) return 0 }
 contains|fn main() -> int { print(contains("a")) return 0 }
+starts_with|fn main() -> int { print(starts_with("a")) return 0 }
+ends_with|fn main() -> int { print(ends_with("a", "b", "c")) return 0 }
+index_of_from|fn main() -> int { print(index_of_from("a", "b")) return 0 }
+repeat|fn main() -> int { print(repeat("a")) return 0 }
+pad_left|fn main() -> int { print(pad_left("a", 5)) return 0 }
+pad_right|fn main() -> int { print(pad_right("a", 5, "0", "x")) return 0 }
+parse_int|fn main() -> int { print(parse_int()) return 0 }
+parse_int|fn main() -> int { print(parse_int("1", "2")) return 0 }
 str|fn main() -> int { print(str()) return 0 }
 chr|fn main() -> int { print(chr(65, 66)) return 0 }
 is_digit|fn main() -> int { print(is_digit()) return 0 }
@@ -1013,10 +1529,53 @@ done <<'KIND_EOF'
 index_of|fn main() -> int { print(index_of("hello", 65)) return 0 }
 index_of|fn main() -> int { print(index_of("hello", true)) return 0 }
 contains|fn main() -> int { print(contains("hello", 65)) return 0 }
+contains|fn main() -> int { print(contains([1, 2], "a")) return 0 }
+index_of|fn main() -> int { print(index_of(["a"], 65)) return 0 }
+last_index_of|fn main() -> int { print(last_index_of(65, "a")) return 0 }
+count|fn main() -> int { print(count([1, 2], true)) return 0 }
 replace|fn main() -> int { print(replace("aaa", 65, "b")) return 0 }
 replace|fn main() -> int { print(replace("aaa", "a", 66)) return 0 }
+upper|fn main() -> int { print(upper(65)) return 0 }
+upper|fn main() -> int { print(upper(true)) return 0 }
+trim|fn main() -> int { print(trim(65)) return 0 }
+trim_chars|fn main() -> int { print(trim_chars(65, "a")) return 0 }
+trim_chars|fn main() -> int { print(trim_chars("aaa", 65)) return 0 }
+is_alpha|fn main() -> int { print(is_alpha("a")) return 0 }
+is_alpha|fn main() -> int { print(is_alpha(true)) return 0 }
+is_space|fn main() -> int { print(is_space(" ")) return 0 }
+is_space|fn main() -> int { print(is_space(1.5)) return 0 }
+starts_with|fn main() -> int { print(starts_with(65, "a")) return 0 }
+starts_with|fn main() -> int { print(starts_with("a", true)) return 0 }
+ends_with|fn main() -> int { print(ends_with("a", 65)) return 0 }
+index_of_from|fn main() -> int { print(index_of_from(65, "b", 0)) return 0 }
+index_of_from|fn main() -> int { print(index_of_from("a", "b", "0")) return 0 }
+repeat|fn main() -> int { print(repeat(65, 2)) return 0 }
+repeat|fn main() -> int { print(repeat("a", "b")) return 0 }
+pad_left|fn main() -> int { print(pad_left("a", "5", "0")) return 0 }
+pad_left|fn main() -> int { print(pad_left("a", 5, 65)) return 0 }
+pad_right|fn main() -> int { print(pad_right(65, 5, "0")) return 0 }
+parse_int|fn main() -> int { print(parse_int(65)) return 0 }
+parse_int|fn main() -> int { print(parse_int(true)) return 0 }
+path_join|fn main() -> int { print(path_join(65, "b")) return 0 }
+path_join|fn main() -> int { print(path_join("a", 65)) return 0 }
+path_join|fn main() -> int { print(path_join(true, "b")) return 0 }
+path_dir|fn main() -> int { print(path_dir(65)) return 0 }
+path_base|fn main() -> int { print(path_base(65)) return 0 }
+path_ext|fn main() -> int { print(path_ext(true)) return 0 }
+path_stem|fn main() -> int { print(path_stem(1.5)) return 0 }
+env_get|fn main() -> int { print(env_get(65)) return 0 }
+env_get|fn main() -> int { print(env_get(true)) return 0 }
+env_has|fn main() -> int { print(env_has(65)) return 0 }
+sleep_ms|fn main() -> int { sleep_ms("x") return 0 }
+sleep_ms|fn main() -> int { sleep_ms(1.5) return 0 }
 KIND_EOF
 echo "PASS native string kind rejections"
+# sleep_ms returns void, so using its value rejects cleanly
+# instead of reading whatever the runtime left in rax.
+printf '%s\n' 'fn main() -> int { print(sleep_ms(0)) return 0 }' \
+    >voidsleep.ache
+seed_reject voidsleep.ache
+echo "PASS native sleep_ms void rejection"
 # Maps: the example must match its expected output, and each probe
 # below must match the seed C backend byte for byte (stdout, stderr
 # and exit status). len(map) is not in the language -- the checker
@@ -5344,9 +5903,11 @@ done
 echo "PASS native last-eleven arity/kind rejections"
 # Coverage: reserved builtin names against the dispatch arms in
 # call_native (split/join keep their restricted compiler forms),
-# extracted from the source under test. Every reserved name is
-# dispatched; the undispatched set is pinned empty so a future
-# builtin cannot silently go missing from the native backend.
+# extracted from the source under test. Twelve reserved
+# builtins are not dispatched by the native backend yet; they are
+# pinned by name below so the gap is explicit, never silent:
+# a program using one passes the checker and is then refused
+# cleanly by lowering.
 awk '/let names = \["print", "len"/{on=1} on{print} \
      on && /for n in names/{exit}' \
     "$root/compiler/check.ache" \
@@ -5355,13 +5916,16 @@ awk '/^fn call_native/{on=1} /^\/\/ Bits of a float literal/{on=0} on' \
     "$root/compiler/native/lower.ache" \
     | grep -o 'name == "[a-z_]*"' | sed 's/name == "//;s/"//' \
     | sort -u >"$tmp/dispatch.txt"
-[[ $(wc -l <"$tmp/reserved.txt") == 100 ]]
+[[ $(wc -l <"$tmp/reserved.txt") == 112 ]]
 [[ $(wc -l <"$tmp/dispatch.txt") == 100 ]]
 comm -23 "$tmp/reserved.txt" "$tmp/dispatch.txt" >"$tmp/undispatched.txt"
-: >"$tmp/undispatched.expected"
+printf '%s\n' lines map_values read_bytes remove_dir round \
+    rsplit_once split_once strip_prefix strip_suffix trim_end \
+    trim_start trunc \
+    >"$tmp/undispatched.expected"
 cmp "$tmp/undispatched.expected" "$tmp/undispatched.txt"
 [[ -z $(comm -13 "$tmp/reserved.txt" "$tmp/dispatch.txt") ]]
-echo "PASS native builtin coverage: 100 of 100 reserved names dispatched"
+echo "PASS native builtin coverage: 100 of 112 reserved names dispatched"
 # The same clean rejection for shapes the checker rejects outside
 # maps: reserved names beyond the dispatched builtins, assignment
 # through an immutable or non-identifier index base, a local

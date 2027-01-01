@@ -182,11 +182,16 @@ static void lex_all(void) {
             if (peek() != '"') { fprintf(stderr, "error %d:%d unterminated string\n", l, cc); exit(1); }
             adv(); push_tok(T_STRING, l, cc, src+start, pos-start);
         } else {
-            const char *ops2[] = {"==","!=","<=",">=","&&","||","->","=>","?.","..","+=","-=","*=","/=","%=","<<",">>",0};
-            int matched = 0;
-            if (peek2()) for (int i=0; ops2[i]; i++)
-                if (src[pos]==ops2[i][0] && src[pos+1]==ops2[i][1]) matched = 1;
-            if (matched) { adv(); adv(); }
+            /* longest match first: <<= and >>= are single tokens,
+               never << or >> followed by = */
+            const char *ops3[] = {"<<=",">>=",0};
+            const char *ops2[] = {"==","!=","<=",">=","&&","||","->","=>","?.","..","+=","-=","*=","/=","%=","&=","|=","^=","<<",">>",0};
+            int oplen = 0;
+            if (pos + 2 < srclen) for (int i=0; ops3[i]; i++)
+                if (!strncmp(src+pos, ops3[i], 3)) oplen = 3;
+            if (!oplen && peek2()) for (int i=0; ops2[i]; i++)
+                if (src[pos]==ops2[i][0] && src[pos+1]==ops2[i][1]) oplen = 2;
+            if (oplen) { for (int i=0; i<oplen; i++) adv(); }
             else if (strchr("(){}[],:;.=<>+-*/%!?|&^~", c)) adv();
             else { fprintf(stderr, "error %d:%d unexpected character '", l, cc);
                    print_escaped(stderr, src + start, 1);
@@ -439,7 +444,8 @@ static int parse_and(void)   { const char *o[]={"&&",0}; return bin_level(parse_
 static int parse_or(void)    { const char *o[]={"||",0}; return bin_level(parse_and, o); }
 static int parse_expr(void) {
     int e = parse_or();
-    if (is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") || is_op("%=")) {
+    if (is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") ||
+        is_op("%=") || is_op("&=") || is_op("|=") || is_op("^=") || is_op("<<=") || is_op(">>=")) {
         depth_enter();
         Token *t = cur(); tp++;
         int node = new_node(N_BIN, t->s, t->n);
@@ -832,6 +838,14 @@ static void cg_die(const char *what, int idx) {
 }
 static const char *expr_type_name(int idx, size_t *out_n);
 static int lookup_mutable(const char *s, size_t n);
+/* compound assignment operators: the arithmetic four plus the
+   bitwise/shift family, whose semantics are inherited from the
+   corresponding binary operators (int-only, shift traps) */
+static int is_compound_op(const char *s, size_t n) {
+    return (n==2 && s[1]=='=' && strchr("+-*/%&|^", s[0])) ||
+           (n==3 && s[2]=='=' &&
+            ((s[0]=='<' && s[1]=='<') || (s[0]=='>' && s[1]=='>')));
+}
 static int infer(int idx); /* memoizing wrapper below */
 static int infer_compute(int idx) {
     Node *nd = &nodes[idx];
@@ -856,8 +870,7 @@ static int infer_compute(int idx) {
             int a = infer(nd->child), b = infer(nodes[nd->child].next);
             /* an assignment expression has the type of its target;
                the checker already requires both sides to agree */
-            if ((nd->n==1 && nd->s[0]=='=') ||
-                (nd->n==2 && nd->s[1]=='=' && strchr("+-*/%", nd->s[0])))
+            if ((nd->n==1 && nd->s[0]=='=') || is_compound_op(nd->s, nd->n))
                 return a;
             if (nd->n==1 && nd->s[0]=='+' && (a==TY_STR || b==TY_STR)) return TY_STR;
             if ((nd->n==2 && (!strncmp(nd->s,"<<",2) || !strncmp(nd->s,">>",2))) ||
@@ -955,7 +968,11 @@ static int infer_compute(int idx) {
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"sqrt",4)) return TY_FLOAT;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"to_int",6)) return TY_INT;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"to_float",8)) return TY_FLOAT;
+                if (nodes[f].n==5 && !strncmp(nodes[f].s,"round",5)) return TY_FLOAT;
+                if (nodes[f].n==5 && !strncmp(nodes[f].s,"trunc",5)) return TY_FLOAT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) return TY_STR;
+                if (nodes[f].n==10 && !strncmp(nodes[f].s,"trim_start",10)) return TY_STR;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"trim_end",8)) return TY_STR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"trim_chars",10)) return TY_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"pad_left",8)) return TY_STR;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"pad_right",9)) return TY_STR;
@@ -967,6 +984,7 @@ static int infer_compute(int idx) {
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"path_ext",8)) return TY_STR;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"path_stem",9)) return TY_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"to_bytes",8)) return TY_ARR;
+                if (nodes[f].n==10 && !strncmp(nodes[f].s,"read_bytes",10)) return TY_ARR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"from_bytes",10)) return TY_STR;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"file_exists",11)) return TY_BOOL;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"is_dir",6)) return TY_BOOL;
@@ -976,8 +994,11 @@ static int infer_compute(int idx) {
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"mkdir",5)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"mkdir_all",9)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) return TY_BOOL;
+                if (nodes[f].n==10 && !strncmp(nodes[f].s,"remove_dir",10)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"copy_file",9)) return TY_BOOL;
+                if (nodes[f].n==12 && !strncmp(nodes[f].s,"strip_prefix",12)) return TY_STR;
+                if (nodes[f].n==12 && !strncmp(nodes[f].s,"strip_suffix",12)) return TY_STR;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"ends_with",9)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) return TY_STR;
@@ -990,9 +1011,13 @@ static int infer_compute(int idx) {
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"chr",3)) return TY_STR;
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"str",3)) return TY_STR;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"split",5)) return TY_ARR_STR;
+                if (nodes[f].n==10 && !strncmp(nodes[f].s,"split_once",10)) return TY_ARR_STR;
+                if (nodes[f].n==11 && !strncmp(nodes[f].s,"rsplit_once",11)) return TY_ARR_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"list_dir",8)) return TY_ARR_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"map_keys",8)) return TY_ARR_STR;
+                if (nodes[f].n==10 && !strncmp(nodes[f].s,"map_values",10)) return TY_ARR;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"fields",6)) return TY_ARR_STR;
+                if (nodes[f].n==5 && !strncmp(nodes[f].s,"lines",5)) return TY_ARR_STR;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) return TY_STR;
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"pop",3) && nodes[f].next >= 0)
                     return infer(nodes[f].next) == TY_ARR_STR ? TY_STR : TY_INT;
@@ -1077,8 +1102,8 @@ static int expr_has_effect_compute(int idx) {
     if (nd->kind == N_CALL || nd->kind == N_INDEX) return 1;
     if (nd->kind == N_BIN &&
         ((nd->n == 1 && strchr("=/%", nd->s[0])) ||
-         (nd->n == 2 && ((nd->s[1] == '=' && strchr("+-*/%", nd->s[0])) ||
-                         !strncmp(nd->s, "<<", 2) ||
+         is_compound_op(nd->s, nd->n) ||
+         (nd->n == 2 && (!strncmp(nd->s, "<<", 2) ||
                          !strncmp(nd->s, ">>", 2)))))
         return 1;
     for (int c = nd->child; c >= 0; c = nodes[c].next)
@@ -1374,7 +1399,7 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
        right into temporaries when the order is observable */
     if (!lt && args_need_seq(a) &&
         !((nd->n==1 && nd->s[0]=='=') ||
-          (nd->n==2 && nd->s[1]=='=' && strchr("+-*/%", nd->s[0])) ||
+          is_compound_op(nd->s, nd->n) ||
           (nd->n==2 && (!strncmp(nd->s,"&&",2) ||
                        !strncmp(nd->s,"||",2))))) {
         gen_arg_temps(a);
@@ -1415,8 +1440,7 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
                    "(const char*)(uintptr_t)_v; })");
         else
             printf("); ache_arr_set(_a, _i, _v); _v; })");
-    } else if (nd->n==2 && nd->s[1]=='=' && strchr("+-*/%", nd->s[0]) &&
-               nodes[a].kind==N_INDEX) {
+    } else if (is_compound_op(nd->s, nd->n) && nodes[a].kind==N_INDEX) {
         /* the array, index, and current element evaluate exactly
            once, in order, before the right side: reading the
            element inside the arithmetic would leave its order
@@ -1430,15 +1454,16 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
                    "const char* _v = ache_strcat(_o, ");
             gen_operand(b, rt);
             printf("); ache_arr_set(_a, _i, (int64_t)(uintptr_t)_v); _v; })");
-        } else if (infer(a)==TY_INT && strchr("+-*", nd->s[0])) {
+        } else if (infer(a)==TY_INT && nd->n==2 && strchr("+-*&|^", nd->s[0])) {
             printf("int64_t _o = ache_arr_get(_a, _i); "
                    "int64_t _v = (int64_t)((uint64_t)(_o) %c (uint64_t)(",
                    nd->s[0]);
             gen_operand(b, rt);
             printf(")); ache_arr_set(_a, _i, _v); _v; })");
-        } else if (infer(a)==TY_INT && (nd->s[0]=='/' || nd->s[0]=='%')) {
+        } else if (infer(a)==TY_INT &&
+                   (nd->s[0]=='/' || nd->s[0]=='%' || nd->n==3)) {
             int64_t dv;
-            if (!rt && const_int(b, &dv) && dv != 0 && dv != -1) {
+            if (nd->n==2 && !rt && const_int(b, &dv) && dv != 0 && dv != -1) {
                 /* a constant divisor other than 0/-1 can neither
                    divide by zero nor overflow, so the trap check
                    in ache_div/ache_mod is provably dead */
@@ -1449,7 +1474,7 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
             } else {
                 printf("int64_t _o = ache_arr_get(_a, _i); "
                        "int64_t _v = ache_%s(_o, ",
-                       nd->s[0]=='/' ? "div" : "mod");
+                       nd->s[0]=='/' ? "div" : nd->s[0]=='%' ? "mod" : nd->s[0]=='<' ? "shl" : "shr");
                 gen_operand(b, rt);
                 printf("); ache_arr_set(_a, _i, _v); _v; })");
             }
@@ -1460,20 +1485,21 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
             printf("); ache_arr_set(_a, _i, _v); _v; })");
         }
     } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_INT &&
-               strchr("+-*", nd->s[0])) {
+               strchr("+-*&|^", nd->s[0])) {
         printf("({ int64_t _v = "); gen_operand(a, lt);
         printf("; _v = (int64_t)((uint64_t)(_v) %c (uint64_t)(", nd->s[0]);
         gen_operand(b, rt); printf(")); "); gen_operand(a, lt); printf(" = _v; _v; })");
-    } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_INT &&
-               (nd->s[0]=='/' || nd->s[0]=='%')) {
+    } else if (is_compound_op(nd->s, nd->n) && infer(a) == TY_INT &&
+               (nd->s[0]=='/' || nd->s[0]=='%' || nd->n==3)) {
         int64_t dv;
         printf("({ int64_t _v = "); gen_operand(a, lt);
-        if (!rt && const_int(b, &dv) && dv != 0 && dv != -1) {
+        if (nd->n==2 && !rt && const_int(b, &dv) && dv != 0 && dv != -1) {
             printf("; _v = (_v %c ", nd->s[0]);
             gen_const_int(dv);
             printf("); ");
         } else {
-            printf("; _v = ache_%s(_v, ", nd->s[0]=='/' ? "div" : "mod");
+            printf("; _v = ache_%s(_v, ",
+                   nd->s[0]=='/' ? "div" : nd->s[0]=='%' ? "mod" : nd->s[0]=='<' ? "shl" : "shr");
             gen_operand(b, rt);
             printf("); ");
         }
@@ -1481,7 +1507,10 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
     } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_FLOAT &&
                strchr("+-*/", nd->s[0])) {
         printf("({ double _v = "); gen_operand(a, lt);
-        printf("; _v = _v %c ", nd->s[0]); gen_operand(b, rt);
+        printf("; _v = _v %c ", nd->s[0]);
+        if (infer(b) == TY_INT) printf("(double)(");
+        gen_operand(b, rt);
+        if (infer(b) == TY_INT) printf(")");
         printf("; "); gen_operand(a, lt); printf(" = _v; _v; })");
     } else if (infer(a) == TY_INT && infer(b) == TY_INT && nd->n==1 &&
                strchr("+-*^", nd->s[0])) {
@@ -1755,6 +1784,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_set",7)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"split",5)) ||
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"split_once",10)) ||
+                        (nodes[f].n==11 && !strncmp(nodes[f].s,"rsplit_once",11)) ||
                         (nodes[f].n==3 && !strncmp(nodes[f].s,"chr",3)) ||
                         (nodes[f].n==3 && !strncmp(nodes[f].s,"str",3)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"parse_int",9)) ||
@@ -1762,6 +1793,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==14 && !strncmp(nodes[f].s,"parse_float_or",14)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"parse_float",11)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"str_float",9)) ||
+                        (nodes[f].n==12 && !strncmp(nodes[f].s,"strip_prefix",12)) ||
+                        (nodes[f].n==12 && !strncmp(nodes[f].s,"strip_suffix",12)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"index_of",8)) ||
@@ -1784,17 +1817,23 @@ static void gen_expr(int idx) {
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"to_float",8)) ||
                         (nodes[f].n==3 && !strncmp(nodes[f].s,"gcd",3)) ||
                         (nodes[f].n==3 && !strncmp(nodes[f].s,"lcm",3)) ||
+                        (nodes[f].n==5 && !strncmp(nodes[f].s,"round",5)) ||
+                        (nodes[f].n==5 && !strncmp(nodes[f].s,"trunc",5)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"ends_with",9)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"repeat",6)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) ||
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"trim_start",10)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"trim_end",8)) ||
                         (nodes[f].n==10 && !strncmp(nodes[f].s,"trim_chars",10)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"pad_left",8)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"pad_right",9)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"upper",5)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"lower",5)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"map_keys",8)) ||
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"map_values",10)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"fields",6)) ||
+                        (nodes[f].n==5 && !strncmp(nodes[f].s,"lines",5)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"env_get",7)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"env_has",7)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"append_file",11)) ||
@@ -1825,7 +1864,9 @@ static void gen_expr(int idx) {
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"mkdir_all",9)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)) ||
-                        (nodes[f].n==9 && !strncmp(nodes[f].s,"copy_file",9)))) {
+                        (nodes[f].n==9 && !strncmp(nodes[f].s,"copy_file",9)) ||
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"read_bytes",10)) ||
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"remove_dir",10)))) {
                 int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
                 gen_arg_refs(nodes[f].next, seq);
@@ -2363,8 +2404,7 @@ static const char *expr_type_name(int idx, size_t *out_n) {
         return 0;
     }
     if (nd->kind == N_BIN &&
-        ((nd->n == 1 && nd->s[0] == '=') ||
-         (nd->n == 2 && nd->s[1] == '=' && strchr("+-*/%", nd->s[0]))))
+        ((nd->n == 1 && nd->s[0] == '=') || is_compound_op(nd->s, nd->n)))
         return expr_type_name(nd->child, out_n);
     if (nd->kind == N_MATCH) {
         int arm = nodes[nd->child].next;
@@ -2787,7 +2827,7 @@ static void check_expr(int idx) {
         case N_BIN: {
             int a = nd->child, b = nodes[a].next;
             int is_assign = (nd->n==1 && nd->s[0]=='=') ||
-                (nd->n==2 && nd->s[1]=='=' && strchr("+-*/%", nd->s[0]));
+                is_compound_op(nd->s, nd->n);
             if (is_assign) {
                 if (nodes[a].kind == N_IDENT) {
                     int m = lookup_mutable(nodes[a].s, nodes[a].n);
@@ -2807,15 +2847,23 @@ static void check_expr(int idx) {
                 } else check_die("invalid assignment target", nd->s, nd->n);
                 check_expr(b);
                 int ta = infer(a), tb = infer(b);
-                if (ta != TY_UNKNOWN && tb != TY_UNKNOWN && ta != tb)
+                /* compound arithmetic inherits the binary
+                   operator's int-to-float promotion: f += 1 is
+                   f = f + 1. Plain assignment does not promote. */
+                int promotes = nd->n==2 && strchr("+-*/", nd->s[0]) &&
+                               ta == TY_FLOAT && tb == TY_INT;
+                if (ta != TY_UNKNOWN && tb != TY_UNKNOWN && ta != tb &&
+                    !promotes)
                     check_die("assignment type mismatch with", nd->s, nd->n);
-                if (nd->n==2 && ta != TY_UNKNOWN && ta != TY_INT &&
+                if (nd->n>1 && ta != TY_UNKNOWN && ta != TY_INT &&
                     ta != TY_FLOAT && ta != TY_STR)
                     check_die("compound assignment needs a number or string with", nd->s, nd->n);
-                if (nd->n==2 && nd->s[0] != '+' && ta == TY_STR)
+                if (nd->n>1 && !(nd->n==2 && nd->s[0] == '+') && ta == TY_STR)
                     check_die("only += works on strings, not", nd->s, nd->n);
-                if (nd->n==2 && nd->s[0] == '%' && ta != TY_UNKNOWN &&
-                    ta != TY_INT)
+                /* bitwise/shift compound assignment is int-only,
+                   like the binary operators it desugars to */
+                if (((nd->n==2 && strchr("%&|^", nd->s[0])) || nd->n==3) &&
+                    ta != TY_UNKNOWN && ta != TY_INT)
                     check_die("operator needs int operands:", nd->s, nd->n);
                 if (nd->n==1 && nodes[a].kind == N_IDENT &&
                     expr_aliases_immutable(b, 0)) {
@@ -3070,16 +3118,19 @@ static void check_expr(int idx) {
                     {"byte_at",2,{TY_STR,TY_INT,0}}, {"slice",3,{TY_STR,TY_INT,TY_INT}},
                     {"exit",1,{TY_INT,0,0}}, {"eprint",1,{-1,0,0}},
                     {"map_new",0,{0,0,0}}, {"map_len",1,{TY_MAP,0,0}},
-                    {"map_keys",1,{TY_MAP,0,0}},
+                    {"map_keys",1,{TY_MAP,0,0}}, {"map_values",1,{TY_MAP,0,0}},
                     {"map_get",2,{TY_MAP,TY_STR,0}}, {"map_has",2,{TY_MAP,TY_STR,0}},
                     {"map_get_or",3,{TY_MAP,TY_STR,TY_INT}},
                     {"map_set",3,{TY_MAP,TY_STR,TY_INT}},
                     {"join",2,{TY_ARR_STR,TY_STR,0}}, {"split",2,{TY_STR,TY_STR,0}},
+                    {"lines",1,{TY_STR,0,0}},
+                    {"split_once",2,{TY_STR,TY_STR,0}}, {"rsplit_once",2,{TY_STR,TY_STR,0}},
                     {"chr",1,{TY_INT,0,0}}, {"str",1,{TY_INT,0,0}},
                     {"parse_int",1,{TY_STR,0,0}}, {"parse_float",1,{TY_STR,0,0}},
                     {"parse_int_or",2,{TY_STR,TY_INT,0}}, {"parse_float_or",2,{TY_STR,TY_FLOAT,0}},
                     {"str_float",1,{TY_FLOAT,0,0}},
                     {"starts_with",2,{TY_STR,TY_STR,0}},
+                    {"strip_prefix",2,{TY_STR,TY_STR,0}}, {"strip_suffix",2,{TY_STR,TY_STR,0}},
                     {"index_of_from",3,{TY_STR,TY_STR,TY_INT}},
                     {"is_digit",1,{TY_INT,0,0}}, {"is_alpha",1,{TY_INT,0,0}},
                     {"is_space",1,{TY_INT,0,0}},
@@ -3091,10 +3142,12 @@ static void check_expr(int idx) {
                     {"gcd",2,{TY_INT,TY_INT,0}}, {"lcm",2,{TY_INT,TY_INT,0}},
                     {"sqrt",1,{TY_FLOAT,0,0}},
                     {"to_int",1,{TY_FLOAT,0,0}}, {"to_float",1,{TY_INT,0,0}},
+                    {"round",1,{TY_FLOAT,0,0}}, {"trunc",1,{TY_FLOAT,0,0}},
                     {"ends_with",2,{TY_STR,TY_STR,0}},
                     {"replace",3,{TY_STR,TY_STR,TY_STR}},
                     {"repeat",2,{TY_STR,TY_INT,0}},
-                    {"trim",1,{TY_STR,0,0}}, {"trim_chars",2,{TY_STR,TY_STR,0}}, {"pad_left",3,{TY_STR,TY_INT,TY_STR}}, {"pad_right",3,{TY_STR,TY_INT,TY_STR}}, {"fields",1,{TY_STR,0,0}},
+                    {"trim",1,{TY_STR,0,0}}, {"trim_start",1,{TY_STR,0,0}},
+                    {"trim_end",1,{TY_STR,0,0}}, {"trim_chars",2,{TY_STR,TY_STR,0}}, {"pad_left",3,{TY_STR,TY_INT,TY_STR}}, {"pad_right",3,{TY_STR,TY_INT,TY_STR}}, {"fields",1,{TY_STR,0,0}},
                     {"upper",1,{TY_STR,0,0}}, {"lower",1,{TY_STR,0,0}},
                     {"env_get",1,{TY_STR,0,0}}, {"env_has",1,{TY_STR,0,0}},
                     {"append_file",2,{TY_STR,TY_STR,0}},
@@ -3112,6 +3165,8 @@ static void check_expr(int idx) {
                     {"mkdir",1,{TY_STR,0,0}},
                     {"mkdir_all",1,{TY_STR,0,0}},
                     {"remove_file",1,{TY_STR,0,0}},
+                    {"read_bytes",1,{TY_STR,0,0}},
+                    {"remove_dir",1,{TY_STR,0,0}},
                     {"rename_file",2,{TY_STR,TY_STR,0}},
                     {"copy_file",2,{TY_STR,TY_STR,0}},
                     {0,0,{0,0,0}}
@@ -3317,12 +3372,18 @@ static int is_builtin_name(const char *s, size_t n) {
     static const char *names[] = {
         "print","len","push","pop","remove_at","insert","clear","truncate","swap","read_file","write_file","arg","arg_count",
         "byte_at", "slice", "eprint", "exit", "map_new", "map_get", "map_get_or", "map_has", "map_set", "map_len", "join", "split", "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with", "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right", "upper", "lower", "map_keys", "parse_float", "str_float", "fields", "to_int", "to_float", "parse_int_or", "parse_float_or",
+        "trim_start", "trim_end",
+        "round", "trunc",
+        "lines",
+        "strip_prefix", "strip_suffix",
+        "split_once", "rsplit_once",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","gcd","lcm","sort_strings","reverse","list_dir",
         "path_join","path_dir","path_base","path_ext","path_stem",
-        "to_bytes","from_bytes","file_exists","is_dir","is_file","file_size","file_readable","mkdir","mkdir_all","remove_file",
-        "rename_file","copy_file","copy",0
+        "to_bytes", "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
+        "file_readable", "mkdir", "mkdir_all", "remove_file", "rename_file",
+        "copy_file", "copy", "map_values", "read_bytes", "remove_dir",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -4132,6 +4193,25 @@ static void gen_program(int prog) {
            "    *q = 0; p = q + 1; }\n"
            "  return a;\n"
            "}\n"
+           "/* lines splits read_file-shaped text on LF: a trailing LF ends\n"
+           "   the last line instead of starting an empty one, a CR at the\n"
+           "   end of a line is dropped (CRLF files), and \"\" has no lines.\n"
+           "   A CR anywhere else is content, not a line break. */\n"
+           "static __attribute__((unused)) AcheArray* ache_lines(const char* s) {\n"
+           "  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n"
+           "  const char* p = s;\n"
+           "  while (*p) {\n"
+           "    const char* q = strchr(p, '\\n');\n"
+           "    size_t n = q ? (size_t)(q - p) : strlen(p);\n"
+           "    if (n && p[n - 1] == '\\r') n--;\n"
+           "    char* part = malloc(n + 1); memcpy(part, p, n); part[n] = 0;\n"
+           "    if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n"
+           "    a->data[a->len++] = (int64_t)(uintptr_t)part;\n"
+           "    if (!q) break;\n"
+           "    p = q + 1;\n"
+           "  }\n"
+           "  return a;\n"
+           "}\n"
            "static int ache_key_cmp(const void* a, const void* b) {\n"
            "  return strcmp((const char*)(uintptr_t)*(const int64_t*)a, (const char*)(uintptr_t)*(const int64_t*)b);\n"
            "}\n"
@@ -4158,6 +4238,17 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) const char* ache_copy_string(const char* s) {\n"
            "  size_t n = strlen(s); char* r = malloc(n + 1);\n"
            "  memcpy(r, s, n + 1); return r;\n"
+           "}\n"
+           "/* map_values pairs with map_keys: the values in sorted-key\n"
+           "   order, so map_keys(m)[i] and map_values(m)[i] are one entry.\n"
+           "   The map has no insertion order to expose (hash order would\n"
+           "   leak the per-process seed), and the snapshot array is\n"
+           "   unaffected by later map_set calls. */\n"
+           "static __attribute__((unused)) AcheArray* ache_map_values(AcheMap* m) {\n"
+           "  AcheArray* a = ache_map_keys(m);\n"
+           "  for (int64_t i = 0; i < a->len; i++)\n"
+           "    a->data[i] = ache_map_get(m, (const char*)(uintptr_t)a->data[i]);\n"
+           "  return a;\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_chr(int64_t c) {\n"
            "  if (c < 1 || c > 255) { fprintf(stderr, \"chr out of range\\n\"); exit(1); }\n"
@@ -4374,6 +4465,22 @@ static void gen_program(int prog) {
            "  return ache_try_parse_float(s, &v) ? v : d;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_starts_with(const char* s, const char* p) { return !strncmp(s, p, (size_t)ache_str_len(p)); }\n"
+           "/* strip_prefix/strip_suffix remove one exact affix, the\n"
+           "   counterpart of starts_with/ends_with: a string without\n"
+           "   the affix (an affix longer than the string included)\n"
+           "   passes through unchanged, and an empty affix is the\n"
+           "   identity, mirroring starts_with(s, \"\"). Byte semantics,\n"
+           "   like slice. Removing the whole string gives \"\". */\n"
+           "static __attribute__((unused)) const char* ache_strip_prefix(const char* s, const char* p) {\n"
+           "  size_t n = (size_t)ache_str_len(s), m = (size_t)ache_str_len(p);\n"
+           "  if (m > n || memcmp(s, p, m)) return s;\n"
+           "  char* r = malloc(n - m + 1); memcpy(r, s + m, n - m); r[n - m] = 0; return r;\n"
+           "}\n"
+           "static __attribute__((unused)) const char* ache_strip_suffix(const char* s, const char* p) {\n"
+           "  size_t n = (size_t)ache_str_len(s), m = (size_t)ache_str_len(p);\n"
+           "  if (m > n || memcmp(s + n - m, p, m)) return s;\n"
+           "  char* r = malloc(n - m + 1); memcpy(r, s, n - m); r[n - m] = 0; return r;\n"
+           "}\n"
            "static __attribute__((unused)) bool ache_contains(const char* s, const char* p) { return strstr(s, p) != 0; }\n"
            "static __attribute__((unused)) int64_t ache_index_of(const char* s, const char* p) { const char* hit = strstr(s, p); return hit ? hit - s : -1; }\n"
            "/* index_of_from(s, p, start): first hit at or after start,\n"
@@ -4425,6 +4532,29 @@ static void gen_program(int prog) {
            "  }\n"
            "  free(pi);\n"
            "  return last;\n"
+           "}\n"
+           "/* split_once/rsplit_once cut at the first/last separator only:\n"
+           "   two pieces when it occurs (the far piece keeps any further\n"
+           "   separators), one piece -- the whole string -- when it does\n"
+           "   not, so len == 2 is the found test and no piece is ever a\n"
+           "   sentinel. An empty separator matches at the start/end,\n"
+           "   mirroring index_of/last_index_of, whose search both reuse. */\n"
+           "static AcheArray* ache_split_once_at(const char* s, const char* sep, int64_t at) {\n"
+           "  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n"
+           "  if (at < 0) {\n"
+           "    a->data[a->len++] = (int64_t)(uintptr_t)s;\n"
+           "    return a;\n"
+           "  }\n"
+           "  char* head = malloc(at + 1); memcpy(head, s, at); head[at] = 0;\n"
+           "  a->data[a->len++] = (int64_t)(uintptr_t)head;\n"
+           "  a->data[a->len++] = (int64_t)(uintptr_t)(s + at + (int64_t)strlen(sep));\n"
+           "  return a;\n"
+           "}\n"
+           "static __attribute__((unused)) AcheArray* ache_split_once(const char* s, const char* sep) {\n"
+           "  return ache_split_once_at(s, sep, ache_index_of(s, sep));\n"
+           "}\n"
+           "static __attribute__((unused)) AcheArray* ache_rsplit_once(const char* s, const char* sep) {\n"
+           "  return ache_split_once_at(s, sep, ache_last_index_of(s, sep));\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_count(const char* s, const char* p) {\n"
            "  size_t m = strlen(p);\n"
@@ -4496,12 +4626,18 @@ static void gen_program(int prog) {
            "  r[total] = 0;\n"
            "  return r;\n"
            "}\n"
-           "static __attribute__((unused)) const char* ache_trim(const char* s) {\n"
-           "  while (*s == ' ' || *s == '\\t' || *s == '\\n' || *s == '\\r') s++;\n"
+           "/* trim, trim_start and trim_end share one whitespace set\n"
+           "   (space, tab, LF, CR -- the is_space set); trim_start and\n"
+           "   trim_end leave the other end untouched. */\n"
+           "static const char* ache_trim_side(const char* s, int start, int end) {\n"
+           "  if (start) while (*s == ' ' || *s == '\\t' || *s == '\\n' || *s == '\\r') s++;\n"
            "  size_t n = strlen(s);\n"
-           "  while (n && (s[n-1] == ' ' || s[n-1] == '\\t' || s[n-1] == '\\n' || s[n-1] == '\\r')) n--;\n"
+           "  if (end) while (n && (s[n-1] == ' ' || s[n-1] == '\\t' || s[n-1] == '\\n' || s[n-1] == '\\r')) n--;\n"
            "  char* r = malloc(n + 1); memcpy(r, s, n); r[n] = 0; return r;\n"
            "}\n"
+           "static __attribute__((unused)) const char* ache_trim(const char* s) { return ache_trim_side(s, 1, 1); }\n"
+           "static __attribute__((unused)) const char* ache_trim_start(const char* s) { return ache_trim_side(s, 1, 0); }\n"
+           "static __attribute__((unused)) const char* ache_trim_end(const char* s) { return ache_trim_side(s, 0, 1); }\n"
            "/* trim_chars trims bytes in the cutset from both ends; an\n"
            "   empty cutset is the identity. Byte semantics, like trim.\n"
            "   The cutset goes in a 256-entry table first, so the scan is\n"
@@ -4570,6 +4706,18 @@ static void gen_program(int prog) {
            "  return (int64_t)x;\n"
            "}\n"
            "static __attribute__((unused)) double ache_to_float(int64_t v) { return (double)v; }\n"
+           "/* trunc drops the fraction toward zero; round is half away from\n"
+           "   zero, like C round. Both build on floor/ceil so no libm is\n"
+           "   needed, signed zero survives (trunc(-0.5) and round(-0.4) are\n"
+           "   -0), and values at and past 2^52 are already integral. */\n"
+           "static __attribute__((unused)) double ache_trunc(double x) { return x < 0 ? ache_ceil(x) : ache_floor(x); }\n"
+           "static __attribute__((unused)) double ache_round(double x) {\n"
+           "  if (!(x == x) || x == 0 || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x;\n"
+           "  double f = ache_floor(x);\n"
+           "  double d = x - f;\n"
+           "  double r = d < 0.5 ? f : d > 0.5 ? f + 1 : (x < 0 ? f : f + 1);\n"
+           "  return r == 0 && x < 0 ? -0.0 : r;\n"
+           "}\n"
            "/* Correctly rounded sqrt without libm: integer square root of the\n"
            "   scaled mantissa in __int128, rounded to nearest (a tie cannot\n"
            "   occur). nan (payload kept), inf and both zeros pass through;\n"
@@ -4857,6 +5005,34 @@ static void gen_program(int prog) {
            "  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_str);\n"
            "  return a;\n"
            "}\n"
+           "/* read_bytes is the input counterpart of write_bytes: the whole\n"
+           "   file as byte values 0..255, NUL included, where read_file\n"
+           "   refuses a NUL because a string cannot hold one. The failure\n"
+           "   contract is read_file's: a path that cannot be opened or read\n"
+           "   (a directory included) is a message and exit 2, never an empty\n"
+           "   array a program could mistake for an empty file. /dev/stdin\n"
+           "   reads the standard stream itself, like read_file. */\n"
+           "static __attribute__((unused)) AcheArray* ache_read_bytes(const char* path) {\n"
+           "  FILE* f = ache_open_read(path);\n"
+           "  if (!f) { fprintf(stderr, \"cannot open %%s\\n\", path); exit(2); }\n"
+           "  AcheArray* a = malloc(sizeof(AcheArray));\n"
+           "  a->len = 0; a->cap = 64; a->data = malloc(sizeof(int64_t) * a->cap);\n"
+           "  unsigned char buf[4096];\n"
+           "  for (;;) {\n"
+           "    size_t r = fread(buf, 1, sizeof(buf), f);\n"
+           "    if (a->len + (int64_t)r > a->cap) {\n"
+           "      while (a->len + (int64_t)r > a->cap) a->cap *= 2;\n"
+           "      a->data = realloc(a->data, sizeof(int64_t) * (size_t)a->cap);\n"
+           "    }\n"
+           "    for (size_t i = 0; i < r; i++) a->data[a->len++] = buf[i];\n"
+           "    if (r < sizeof(buf)) {\n"
+           "      if (ferror(f)) { fprintf(stderr, \"cannot read %%s\\n\", path); ache_close_stream(f); exit(2); }\n"
+           "      break;\n"
+           "    }\n"
+           "  }\n"
+           "  ache_close_stream(f);\n"
+           "  return a;\n"
+           "}\n"
            /* write_bytes is how a program emits binary output (an ELF
               image, say): strings cannot hold NUL, an int array can.
               A byte outside 0..255 is a program bug and traps before
@@ -4933,8 +5109,12 @@ static void gen_program(int prog) {
            "}\n"
            "/* mkdir creates a single directory level (false if it already\n"
            "   exists or the parent is missing); remove_file unlinks a file\n"
-           "   or a symlink itself and refuses directories. Both return\n"
-           "   false on any failure, never trap, like write_file. */\n"
+           "   or a symlink itself and refuses directories; remove_dir\n"
+           "   removes an empty directory and nothing else (a non-empty\n"
+           "   directory, a file, a symlink even to a directory, and a\n"
+           "   missing path are all false, and there is no recursive form,\n"
+           "   so a program can only remove a directory it emptied itself).\n"
+           "   All return false on any failure, never trap, like write_file. */\n"
            "static __attribute__((unused)) bool ache_mkdir(const char* path) {\n"
            "  return mkdir(path, 0777) == 0;\n"
            "}\n"
@@ -4974,6 +5154,9 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) bool ache_remove_file(const char* path) {\n"
            "  return unlink(path) == 0;\n"
+           "}\n"
+           "static __attribute__((unused)) bool ache_remove_dir(const char* path) {\n"
+           "  return rmdir(path) == 0;\n"
            "}\n"
            "/* rename_file moves a file or a symlink itself (the target is\n"
            "   not followed, a broken symlink moves too) and refuses a\n"
@@ -5673,10 +5856,11 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
        the parser can produce. Anything else (a bool reading
        "yes", a bin op "@@") is not pack's output either. */
     {
-        static const char *const fixed[][26] = {
+        static const char *const fixed[][31] = {
             [N_BIN] = {"*","/","%","+","-","<<",">>","..","<",">",
                        "<=",">=","==","!=","&","^","|","&&","||",
-                       "=","+=","-=","*=","/=","%=",0},
+                       "=","+=","-=","*=","/=","%=","&=","|=","^=",
+                       "<<=",">>=",0},
             [N_UN] = {"-","!","~",0},
             [N_TRY] = {"?","?.",0},
             [N_BOOL] = {"true","false",0},
@@ -5948,9 +6132,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
                (the try node breaks the chain) are not trees the
                checker lets pack write */
             if (kind == N_BIN && i == 0 &&
-                ((n == 1 && text[0] == '=') ||
-                 (n == 2 && text[1] == '=' &&
-                  strchr("+-*/%", text[0])))) {
+                ((n == 1 && text[0] == '=') || is_compound_op(text, n))) {
                 int base = c;
                 while (nodes[base].kind == N_FIELD ||
                        nodes[base].kind == N_INDEX)

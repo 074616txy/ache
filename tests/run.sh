@@ -1724,6 +1724,34 @@ check_diff "$T/ache-mapkeysty.ache"
 printf 'fn main() { let mut m = map_new() print(map_keys(m, m)) }\n' > "$T/ache-mapkeysarity.ache"
 expect_fail 1 "map_keys arity accepted" "$SEED" check "$T/ache-mapkeysarity.ache" 2>/dev/null
 check_diff "$T/ache-mapkeysarity.ache"
+# map_values builtin: the values in map_keys (sorted-key) order,
+# so keys[i] and values[i] are one entry; empty map, zero and
+# negative values, and a snapshot later map_set cannot reach
+printf 'fn main() { let mut counts = map_new() map_set(counts, "banana", 2) map_set(counts, "apple", 5) map_set(counts, "cherry", 1) map_set(counts, "apple", 7) let ks = map_keys(counts) let vs = map_values(counts) print(len(vs)) for i in 0..len(ks) { print(ks[i] + "=" + str(vs[i])) } print(len(map_values(map_new()))) let mut m = map_new() map_set(m, "b", 0) map_set(m, "a", -3) let snap = map_values(m) print(snap[0]) print(snap[1]) map_set(m, "a", 99) map_set(m, "c", 4) print(snap[0]) print(len(snap)) print(map_values(m)[0]) print(len(map_values(m))) }\n' > "$T/ache-mapvalues.ache"
+"$SEED" emit-c "$T/ache-mapvalues.ache" > "$T/ache-mapvalues.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-mapvalues" "$T/ache-mapvalues.c"
+[ "$("$T/ache-mapvalues")" = "3
+apple=7
+banana=2
+cherry=1
+0
+-3
+0
+-3
+2
+99
+3" ] || { echo "FAIL map_values builtin"; exit 1; }
+[ "$(ACHE_HASH_SEED=1 "$T/ache-mapvalues")" = "$(ACHE_HASH_SEED=999999 "$T/ache-mapvalues")" ] || { echo "FAIL map_values depends on hash seed"; exit 1; }
+check_diff "$T/ache-mapvalues.ache"
+emit_diff "$T/ache-mapvalues.ache"
+reject "map_values type" 'fn main() { print(len(map_values(1))) }'
+check_diff "$T/ache-reject.ache"
+reject "map_values arity" 'fn main() { let mut m = map_new() print(len(map_values(m, m))) }'
+check_diff "$T/ache-reject.ache"
+reject "map_values redefinition" 'fn map_values(m: int) -> int { return m } fn main() { print(1) }'
+check_diff "$T/ache-reject.ache"
+reject "let shadows map_values" 'fn main() { let map_values = 1 print(map_values) }'
+check_diff "$T/ache-reject.ache"
 # map growth across many doublings, then updating every existing key:
 # updates must not lose entries or grow the map, and the old tables
 # are freed on grow (the sum pins the values, map_len pins the count)
@@ -2158,6 +2186,60 @@ cd
 a|b|c|d" ] || { echo "FAIL split/fields shared buffer"; exit 1; }
 check_diff "$T/ache-splitparts.ache"
 emit_diff "$T/ache-splitparts.ache"
+# split_once/rsplit_once cut at the first/last separator only:
+# two pieces when it occurs (the second piece keeps any further
+# separators), one piece -- the whole string -- when it does not,
+# so len == 2 is the found test. An empty separator matches at
+# the start/end, mirroring index_of/last_index_of.
+printf 'fn main() { let mut ws = split_once("k=v=w", "=") print(len(ws)) print(join(ws, "|")) ws = rsplit_once("k=v=w", "=") print(len(ws)) print(join(ws, "|")) ws = split_once("nope", "=") print(len(ws)) print(join(ws, "|")) ws = rsplit_once("nope", "=") print(len(ws)) print(join(ws, "|")) ws = split_once("=v", "=") print(len(ws)) print(join(ws, "|")) ws = split_once("k=", "=") print(len(ws)) print(join(ws, "|")) ws = split_once("", "=") print(len(ws)) print(join(ws, "|")) ws = split_once("abc", "") print(len(ws)) print(join(ws, "|")) ws = rsplit_once("abc", "") print(len(ws)) print(join(ws, "|")) ws = split_once("", "") print(len(ws)) print(join(ws, "|")) ws = rsplit_once("", "") print(len(ws)) print(join(ws, "|")) ws = split_once("a::b::c", "::") print(len(ws)) print(join(ws, "|")) ws = rsplit_once("a::b::c", "::") print(len(ws)) print(join(ws, "|")) ws = split_once("aaa", "aa") print(len(ws)) print(join(ws, "|")) ws = rsplit_once("aaa", "aa") print(len(ws)) print(join(ws, "|")) let kv = split_once("port=8080", "=") print(kv[0]) print(parse_int(kv[1])) }\n' > "$T/ache-splitonce.ache"
+"$SEED" emit-c "$T/ache-splitonce.ache" > "$T/ache-splitonce.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-splitonce" "$T/ache-splitonce.c"
+[ "$("$T/ache-splitonce")" = "2
+k|v=w
+2
+k=v|w
+1
+nope
+1
+nope
+2
+|v
+2
+k|
+1
+
+2
+|abc
+2
+abc|
+2
+|
+2
+|
+2
+a|b::c
+2
+a::b|c
+2
+|a
+2
+a|
+port
+8080" ] || { echo "FAIL split_once/rsplit_once"; "$T/ache-splitonce"; exit 1; }
+check_diff "$T/ache-splitonce.ache"
+emit_diff "$T/ache-splitonce.ache"
+reject "split_once int sep" 'fn main() { print(len(split_once("a", 1))) }'
+check_diff "$T/ache-reject.ache"
+reject "rsplit_once int input" 'fn main() { print(len(rsplit_once(1, "a"))) }'
+check_diff "$T/ache-reject.ache"
+reject "split_once arity" 'fn main() { print(len(split_once("a"))) }'
+check_diff "$T/ache-reject.ache"
+reject "split_once redefinition" 'fn split_once(s: string, sep: string) -> int { return 0 } fn main() { }'
+check_diff "$T/ache-reject.ache"
+reject "rsplit_once redefinition" 'fn rsplit_once(s: string, sep: string) -> int { return 0 } fn main() { }'
+check_diff "$T/ache-reject.ache"
+reject "let shadows split_once" 'fn main() { let split_once = 1 print(split_once) }'
+check_diff "$T/ache-reject.ache"
 # for over an array snapshots the elements at entry: pushing inside
 # the body does not extend the iteration (and cannot make it endless),
 # and no other mutation in the body changes what the loop sees either.
@@ -3038,6 +3120,70 @@ check_diff "$T/ache-reject.ache"
 reject "copy_file arity" 'fn main() { print(copy_file("a")) }'
 check_diff "$T/ache-reject.ache"
 reject "copy_file redefinition" 'fn copy_file(a: string, b: string) -> bool { return true } fn main() { print(1) }'
+# read_bytes/remove_dir: binary input strings cannot hold (NUL
+# included) round-trips through write_bytes, an empty file is an
+# empty array, and a file past one read chunk grows the array.
+# remove_dir removes only an empty directory: non-empty, a file,
+# a symlink to a directory, a missing path and "" are all false,
+# never a trap, and there is no recursive form.
+rm -rf "$T/ache-fsbytes"
+mkdir -p "$T/ache-fsbytes/sub"
+printf '\000\001\377A\000\n' > "$T/ache-fsbytes/data.bin"
+printf '' > "$T/ache-fsbytes/empty.bin"
+ln -s "$T/ache-fsbytes/sub" "$T/ache-fsbytes/dirlink"
+printf 'fn main() { let bs = read_bytes("'"$T"'/ache-fsbytes/data.bin") print(len(bs)) for b in bs { print(b) } print(len(read_bytes("'"$T"'/ache-fsbytes/empty.bin"))) print(write_bytes("'"$T"'/ache-fsbytes/copy.bin", bs)) print(len(read_bytes("'"$T"'/ache-fsbytes/copy.bin"))) print(read_bytes("'"$T"'/ache-fsbytes/copy.bin")[3]) let mut big = [] for i in 0..10000 { push(big, i %% 256) } print(write_bytes("'"$T"'/ache-fsbytes/big.bin", big)) let back = read_bytes("'"$T"'/ache-fsbytes/big.bin") print(len(back)) let mut sum = 0 for b in back { sum = sum + b } print(sum) print(back[9999]) print(remove_dir("'"$T"'/ache-fsbytes")) print(remove_dir("'"$T"'/ache-fsbytes/data.bin")) print(remove_dir("'"$T"'/ache-fsbytes/dirlink")) print(remove_dir("'"$T"'/ache-fsbytes/missing")) print(remove_dir("")) print(remove_dir("'"$T"'/ache-fsbytes/sub")) print(remove_dir("'"$T"'/ache-fsbytes/sub")) print(is_dir("'"$T"'/ache-fsbytes/sub")) }\n' > "$T/ache-fsbytes.ache"
+"$SEED" emit-c "$T/ache-fsbytes.ache" > "$T/ache-fsbytes.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-fsbytes-bin" "$T/ache-fsbytes.c"
+[ "$("$T/ache-fsbytes-bin")" = "6
+0
+1
+255
+65
+0
+10
+0
+1
+6
+65
+1
+10000
+1273080
+15
+0
+0
+0
+0
+0
+1
+0
+0" ] || { echo "FAIL read_bytes/remove_dir"; exit 1; }
+[ ! -e "$T/ache-fsbytes/sub" ] && [ -L "$T/ache-fsbytes/dirlink" ] || { echo "FAIL remove_dir state"; exit 1; }
+check_diff "$T/ache-fsbytes.ache"
+emit_diff "$T/ache-fsbytes.ache"
+# a missing path and a directory are read_file's failure, not an
+# empty array: message and exit 2
+printf 'fn main() { print(len(read_bytes("'"$T"'/ache-fsbytes/missing.bin"))) }\n' > "$T/ache-readbytes-missing.ache"
+"$SEED" emit-c "$T/ache-readbytes-missing.ache" > "$T/ache-readbytes-missing.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-readbytes-missing" "$T/ache-readbytes-missing.c"
+expect_fail 2 "read_bytes missing" "$T/ache-readbytes-missing" 2>/dev/null
+printf 'fn main() { print(len(read_bytes("'"$T"'/ache-fsbytes"))) }\n' > "$T/ache-readbytes-dir.ache"
+"$SEED" emit-c "$T/ache-readbytes-dir.ache" > "$T/ache-readbytes-dir.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-readbytes-dir" "$T/ache-readbytes-dir.c"
+expect_fail 2 "read_bytes directory" "$T/ache-readbytes-dir" 2>/dev/null
+emit_diff "$T/ache-readbytes-missing.ache"
+reject "read_bytes type" 'fn main() { print(len(read_bytes(1))) }'
+check_diff "$T/ache-reject.ache"
+reject "read_bytes arity" 'fn main() { print(len(read_bytes("a", "b"))) }'
+check_diff "$T/ache-reject.ache"
+reject "read_bytes redefinition" 'fn read_bytes(p: string) -> int { return 0 } fn main() { print(1) }'
+check_diff "$T/ache-reject.ache"
+reject "remove_dir type" 'fn main() { print(remove_dir(1)) }'
+check_diff "$T/ache-reject.ache"
+reject "remove_dir arity" 'fn main() { print(remove_dir()) }'
+check_diff "$T/ache-reject.ache"
+reject "remove_dir redefinition" 'fn remove_dir(p: string) -> bool { return true } fn main() { print(1) }'
+check_diff "$T/ache-reject.ache"
+reject "let shadows remove_dir" 'fn main() { let remove_dir = 1 print(remove_dir) }'
 check_diff "$T/ache-reject.ache"
 # now_ms is wall-clock epoch ms; monotonic_ms never goes backwards;
 # sleep_ms waits at least roughly the requested time (lower bound
@@ -3633,6 +3779,42 @@ check_diff "$T/ache-reject.ache"
 reject "starts_with int arg" 'fn main() { print(starts_with("a", 1)) }'
 check_diff "$T/ache-reject.ache"
 reject "starts_with redefinition" 'fn starts_with(a: string, b: string) -> bool { return true } fn main() { }'
+# strip_prefix/strip_suffix remove one exact affix: a miss, an
+# over-long affix and an empty affix all pass the string through
+# unchanged, the whole string strips to empty, only one copy of a
+# repeated affix goes, and matching is case-sensitive byte work.
+printf 'fn main() { print(strip_prefix("hello.ache", "hello.")) print(strip_prefix("hello", "x")) print(strip_prefix("hi", "hello")) print(strip_prefix("hello", "")) print(len(strip_prefix("hello", "hello"))) print(strip_prefix("aaa", "a")) print(strip_prefix("Hello", "hello")) print(len(strip_prefix("", ""))) print(strip_suffix("hello.ache", ".ache")) print(strip_suffix("hello", "x")) print(strip_suffix("hi", "hello")) print(strip_suffix("hello", "")) print(len(strip_suffix("hello", "hello"))) print(strip_suffix("aaa", "a")) print(strip_suffix("file.tar.gz", ".gz")) print(strip_prefix(strip_suffix("src/main.ache", ".ache"), "src/")) }\n' > "$T/ache-strip.ache"
+"$SEED" emit-c "$T/ache-strip.ache" > "$T/ache-strip.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-strip" "$T/ache-strip.c"
+[ "$("$T/ache-strip")" = "ache
+hello
+hi
+hello
+0
+aa
+Hello
+0
+hello
+hello
+hi
+hello
+0
+aa
+file.tar
+main" ] || { echo "FAIL strip_prefix/strip_suffix"; exit 1; }
+check_diff "$T/ache-strip.ache"
+emit_diff "$T/ache-strip.ache"
+reject "strip_prefix arity" 'fn main() { print(strip_prefix("a")) }'
+check_diff "$T/ache-reject.ache"
+reject "strip_prefix int arg" 'fn main() { print(strip_prefix("a", 1)) }'
+check_diff "$T/ache-reject.ache"
+reject "strip_prefix redefinition" 'fn strip_prefix(a: string, b: string) -> string { return a } fn main() { }'
+check_diff "$T/ache-reject.ache"
+reject "strip_suffix arity" 'fn main() { print(strip_suffix("a")) }'
+check_diff "$T/ache-reject.ache"
+reject "strip_suffix int arg" 'fn main() { print(strip_suffix("a", 1)) }'
+check_diff "$T/ache-reject.ache"
+reject "strip_suffix redefinition" 'fn strip_suffix(a: string, b: string) -> string { return a } fn main() { }'
 check_diff "$T/ache-reject.ache"
 # index_of: byte index of the first hit (consistent with byte_at
 # and slice), -1 when absent, 0 for an empty needle like contains
@@ -5059,5 +5241,170 @@ reject "count int haystack" 'fn main() { print(count(1, 2)) }'
 check_diff "$T/ache-reject.ache"
 reject "last_index_of array arity" 'fn main() { let xs = [1] print(last_index_of(xs)) }'
 check_diff "$T/ache-reject.ache"
+# --- trim-sides regression block (rebased onto 1bd0201) ---
+# trim_start/trim_end trim one end only, with trim's whitespace
+# set (space, tab, LF, CR); the other end is untouched, and an
+# all-whitespace string trims to "" from either side
+printf 'fn main() { print("[" + trim_start("  hi  ") + "]") print("[" + trim_end("  hi  ") + "]") print("[" + trim_start("\\t\\n hi x") + "]") print("[" + trim_end("\\t hi \\n\\r") + "]") print(len(trim_start("   "))) print(len(trim_end("   "))) print("[" + trim_start("") + "]") print("[" + trim_end("x") + "]") print(trim_start(trim_end("  hi  "))) }\n' > $T/ache-trimsides.ache
+"$SEED" emit-c $T/ache-trimsides.ache > $T/ache-trimsides.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-trimsides $T/ache-trimsides.c
+[ "$($T/ache-trimsides)" = "[hi  ]
+[  hi]
+[hi x]
+[	 hi]
+0
+0
+[]
+[x]
+hi" ] || { echo "FAIL trim_start/trim_end"; $T/ache-trimsides; exit 1; }
+check_diff $T/ache-trimsides.ache
+emit_diff $T/ache-trimsides.ache
+reject "trim_start int arg" 'fn main() { print(trim_start(1)) }'
+check_diff $T/ache-reject.ache
+reject "trim_end arity" 'fn main() { print(trim_end("a", "b")) }'
+check_diff $T/ache-reject.ache
+reject "trim_start redefinition" 'fn trim_start(s: string) -> string { return s } fn main() { }'
+check_diff $T/ache-reject.ache
+# --- promotion2 regression block (rebased onto 1bd0201) ---
+reject "int compound float rhs" 'fn main() { let mut x = 1 x += 1.5 }'
+reject "plain assign int to float" 'fn main() { let mut f = 1.5 f = 2 }'
+reject "float compound string rhs" 'fn main() { let mut f = 1.5 f += "s" }'
+# compound arithmetic promotes an int right side for a float target,
+# exactly like the binary operator it desugars to (f += 1 is f = f + 1);
+# the target is still read before the right side runs
+printf 'struct G { f: float }\nlet mut g = G(1.5)\nlet mut gf = 0.5\nfn bump() -> int { g.f = 99.5 return 2 }\nfn main() { let mut f = 1.5 f += 1 print(f) print(f -= 1) f *= 3 print(f) f /= 3 print(f) gf += 2 print(gf) g.f += bump() print(g.f) }\n' > $T/ache-cmppromo.ache
+"$SEED" emit-c $T/ache-cmppromo.ache > $T/ache-cmppromo.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-cmppromo $T/ache-cmppromo.c
+[ "$($T/ache-cmppromo)" = "2.5
+1.5
+4.5
+1.5
+2.5
+3.5" ] || { echo "FAIL compound int-to-float promotion"; exit 1; }
+check_diff $T/ache-cmppromo.ache
+emit_diff $T/ache-cmppromo.ache
+printf 'fn main() { let mut x = 1 x += 1.5 print(x) }\n' > $T/ache-cmppromoneg.ache
+check_diff $T/ache-cmppromoneg.ache
+emit_diff $T/ache-cmppromoneg.ache
+# --- round-trunc regression block (rebased onto 1bd0201) ---
+# round/trunc complete the floor/ceil family without libm: round
+# is half away from zero, trunc drops the fraction toward zero,
+# signed zero survives, 2^52-and-past values are already integral,
+# nan/inf pass through, subnormals round to a signed zero
+printf 'fn main() { print(round(2.5)) print(round(-2.5)) print(round(2.4)) print(round(-2.6)) print(round(0.5)) print(round(-0.5)) print(round(-0.4)) print(round(0.49999999999999994)) print(trunc(1.9)) print(trunc(-1.9)) print(trunc(-0.5)) print(trunc(0.5)) print(trunc(-0.0)) print(round(4503599627370495.5) == 4503599627370496.0) print(round(-4503599627370495.5) == -4503599627370496.0) print(trunc(parse_float("1e308"))) print(is_nan(round(0.0 / 0.0))) print(is_inf(trunc(parse_float("inf")))) print(round(parse_float("5e-324"))) print(round(parse_float("-5e-324"))) }\n' > $T/ache-roundtrunc.ache
+"$SEED" emit-c $T/ache-roundtrunc.ache > $T/ache-roundtrunc.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-roundtrunc $T/ache-roundtrunc.c
+[ "$($T/ache-roundtrunc)" = "3.0
+-3.0
+2.0
+-3.0
+1.0
+-1.0
+-0.0
+0.0
+1.0
+-1.0
+-0.0
+0.0
+-0.0
+1
+1
+1e+308
+1
+1
+0.0
+-0.0" ] || { echo "FAIL round/trunc"; $T/ache-roundtrunc; exit 1; }
+check_diff $T/ache-roundtrunc.ache
+emit_diff $T/ache-roundtrunc.ache
+reject "round int arg" 'fn main() { print(round(1)) }'
+check_diff $T/ache-reject.ache
+reject "trunc arity" 'fn main() { print(trunc(1.0, 2.0)) }'
+check_diff $T/ache-reject.ache
+reject "round redefinition" 'fn round(x: float) -> float { return x } fn main() { }'
+# --- lines regression block (rebased onto 1bd0201) ---
+# lines splits on LF for read_file-shaped text: a trailing LF
+# ends the last line (no empty piece), CRLF drops the CR, ""
+# has no lines, a lone CR mid-line is content
+printf 'fn main() { print(join(lines("a\\nb\\nc"), "|")) print(join(lines("a\\nb\\n"), "|")) print(len(lines(""))) print(len(lines("\\n"))) print(join(lines("a\\n\\n"), "|")) print(join(lines("a\\r\\nb\\r\\n"), "|")) print(len(lines("a\\rb"))) print(byte_at(lines("a\\rb")[0], 1)) print(join(lines("solo"), "|")) print(len(lines("a\\r"))) print(lines("x\\ny")[1]) }\n' > $T/ache-lines.ache
+"$SEED" emit-c $T/ache-lines.ache > $T/ache-lines.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-lines $T/ache-lines.c
+[ "$($T/ache-lines)" = "a|b|c
+a|b
+0
+1
+a|
+a|b
+1
+13
+solo
+1
+y" ] || { echo "FAIL lines"; $T/ache-lines; exit 1; }
+check_diff $T/ache-lines.ache
+emit_diff $T/ache-lines.ache
+reject "lines int arg" 'fn main() { print(len(lines(1))) }'
+check_diff $T/ache-reject.ache
+reject "lines arity" 'fn main() { print(len(lines("a", "b"))) }'
+check_diff $T/ache-reject.ache
+reject "lines redefinition" 'fn lines(s: string) -> int { return 1 } fn main() { }'
+check_diff $T/ache-reject.ache
+# --- bitwise2 regression block (rebased onto 1bd0201) ---
+reject "float compound bitand" 'fn main() { let mut f = 5.5 f &= 2.5 }'
+reject "float compound shl" 'fn main() { let mut f = 5.5 f <<= 2.5 }'
+reject "string compound shl" 'fn main() { let mut s = "a" s <<= "b" }'
+reject "bool compound bitor" 'fn main() { let mut b = true b |= false }'
+reject "compound shl float rhs" 'fn main() { let mut x = 5 x <<= 2.0 }'
+# &= |= ^= <<= >>= complete the compound assignments: int-only like
+# the binary operators, shift forms keep the ache_shl/ache_shr trap,
+# target read before the right side, index evaluated exactly once
+printf 'struct G { s: int }\nlet mut g = G(29)\nlet mut n = 0\nfn idx() -> int { n = n + 1 return n }\nfn bump() -> int { g.s = 99 return 1 }\nfn main() { let mut x = 12 x &= 10 print(x) x |= 3 print(x) x ^= 5 print(x) print(x <<= 2) x >>= 3 print(x) let mut y = 0 - 8 y >>= 2 print(y) let mut z = 1 z <<= 63 print(z) g.s &= 12 print(g.s) g.s <<= bump() print(g.s) let mut xs = [10, 23, 30] xs[idx()] &= 12 print(xs[0]) print(xs[1]) print(xs[2]) print(n) xs[0] <<= 2 print(xs[0]) xs[2] >>= 2 print(xs[2]) xs[1] |= 8 print(xs[1]) xs[1] ^= 15 print(xs[1]) }\n' > $T/ache-cmpbit.ache
+"$SEED" emit-c $T/ache-cmpbit.ache > $T/ache-cmpbit.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-cmpbit $T/ache-cmpbit.c
+[ "$($T/ache-cmpbit)" = "8
+11
+14
+56
+7
+-2
+-9223372036854775808
+12
+24
+10
+4
+30
+1
+40
+7
+12
+3" ] || { echo "FAIL compound bitwise assignment"; exit 1; }
+check_diff $T/ache-cmpbit.ache
+emit_diff $T/ache-cmpbit.ache
+# the new operator spellings are pack output too: a packed module
+# using them must pass info/dump validation and dump back identically
+"$SEED" pack $T/ache-cmpbit.ache $T/ache-cmpbit.acheb > /dev/null
+"$SEED" info $T/ache-cmpbit.acheb > /dev/null
+"$SEED" dump $T/ache-cmpbit.acheb > $T/ache-cmpbit.dump
+"$SEED" parse $T/ache-cmpbit.ache | diff - $T/ache-cmpbit.dump
+"$SEED" lex $T/ache-cmpbit.ache > $T/ache-seed.tokens
+$T/ache-lex $T/ache-cmpbit.ache > $T/ache-self.tokens
+diff $T/ache-seed.tokens $T/ache-self.tokens
+for tok in '&=' '|=' '^=' '<<=' '>>='; do
+    grep -qF " $tok" $T/ache-seed.tokens || { echo "FAIL seed lex token $tok"; exit 1; }
+    grep -qF " $tok" $T/ache-self.tokens || { echo "FAIL standalone lex token $tok"; exit 1; }
+done
+printf 'fn main() { let mut x = 1 x <<= 64 print(x) }\n' > $T/ache-cmpshl64.ache
+"$SEED" emit-c $T/ache-cmpshl64.ache > $T/ache-cmpshl64.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-cmpshl64 $T/ache-cmpshl64.c
+rc=0; $T/ache-cmpshl64 > $T/ache-cmpshl64.out 2> $T/ache-cmpshl64.err || rc=$?
+[ $rc -eq 1 ] && [ ! -s $T/ache-cmpshl64.out ] && grep -q "shift count out of range" $T/ache-cmpshl64.err || { echo "FAIL compound shl trap rc=$rc"; exit 1; }
+check_diff $T/ache-cmpshl64.ache
+emit_diff $T/ache-cmpshl64.ache
+printf 'fn main() { let mut f = 5.5 f &= 2.5 print(f) }\n' > $T/ache-cmpbitfloat.ache
+rc=0; "$SEED" check $T/ache-cmpbitfloat.ache 2> $T/ache-cmpbitfloat.err || rc=$?
+[ $rc -eq 1 ] && grep -qF "operator needs int operands: '&='" $T/ache-cmpbitfloat.err || { echo "FAIL float compound bitand rc=$rc"; exit 1; }
+check_diff $T/ache-cmpbitfloat.ache
+emit_diff $T/ache-cmpbitfloat.ache
+printf 'fn main() { let mut s = "a" s <<= "b" }\n' > $T/ache-cmpbitstr.ache
+check_diff $T/ache-cmpbitstr.ache
+emit_diff $T/ache-cmpbitstr.ache
 
 echo "ALL TESTS PASS"

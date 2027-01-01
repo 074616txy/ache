@@ -250,14 +250,25 @@ fn lex_all(src: string) {
                 two = slice(src, i, i + 2)
             }
             let ops2 = ["==", "!=", "<=", ">=", "&&", "||", "->", "=>",
-                        "?.", "..", "+=", "-=", "*=", "/=", "%=", "<<", ">>"]
+                        "?.", "..", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+                        "<<", ">>"]
             let mut matched = false
             for op in ops2 {
                 if op == two {
                     matched = true
                 }
             }
-            if matched {
+            // longest match first: <<= and >>= are single tokens,
+            // never << or >> followed by =
+            let mut three = ""
+            if i + 2 < n {
+                three = slice(src, i, i + 3)
+            }
+            if three == "<<=" || three == ">>=" {
+                push_tok("OP", line, scol, three)
+                i += 3
+                col += 3
+            } else if matched {
                 push_tok("OP", line, scol, two)
                 i += 2
                 col += 2
@@ -595,7 +606,8 @@ fn parse_level(level: int) -> int {
 fn parse_expr() -> int {
     let e = parse_level(10)
     if is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") ||
-       is_op("%=") {
+       is_op("%=") || is_op("&=") || is_op("|=") || is_op("^=") || is_op("<<=") ||
+       is_op(">>=") {
         depth_enter()
         let op = cur_text()
         tp += 1
