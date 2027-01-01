@@ -628,7 +628,7 @@ def native(native_bin, seed, scratch):
                         "cc failed on emitted C: %r" % err[:300], source)
         if os.path.exists(natbin):
             os.remove(natbin)
-        rc, out, err = run([native_bin, path, natbin], env=env)
+        rc, out, err = run([native_bin, "build", path, "-o", natbin], env=env)
         if rc != 0:
             return fail(scratch, case,
                         "native rejected a core case rc=%d %r"
