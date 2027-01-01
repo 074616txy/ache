@@ -1132,6 +1132,7 @@ fn builtin_ret(name: string) -> int {
        name == "index_of" || name == "last_index_of" ||
        name == "index_of_from" || name == "count" ||
        name == "to_int" || name == "gcd" || name == "lcm" {
+       name == "pow_int" || name == "signum" {
         return 0
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
@@ -1140,6 +1141,9 @@ fn builtin_ret(name: string) -> int {
        name == "trim_chars" || name == "pad_left" || name == "pad_right" ||
        name == "upper" || name == "strip_prefix" || name == "strip_suffix" ||
        name == "lower" || name == "replace" || name == "repeat" || name == "str_float" || name == "env_get" ||
+       name == "trim" || name == "trim_chars" || name == "pad_left" ||
+       name == "pad_right" || name == "upper" ||
+       name == "lower" || name == "capitalize" || name == "replace" || name == "repeat" || name == "str_float" || name == "env_get" ||
        name == "read_line" || name == "read_stdin" ||
        name == "path_join" || name == "path_dir" || name == "path_base" ||
        name == "path_ext" || name == "path_stem" ||
@@ -1166,6 +1170,7 @@ fn builtin_ret(name: string) -> int {
        name == "is_upper" || name == "is_lower" ||
        name == "is_hex_digit" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" {
+       name == "is_alnum" || name == "is_nan" || name == "is_inf" || name == "is_finite" {
         return 2
     }
     if name == "print" || name == "eprint" || name == "exit" ||
@@ -1325,7 +1330,7 @@ fn infer_compute(idx: int) -> int {
                 return infer(nnext[f])
             }
             if (ntext[f] == "abs" || ntext[f] == "min" ||
-                ntext[f] == "max") && nnext[f] >= 0 {
+                ntext[f] == "max" || ntext[f] == "clamp") && nnext[f] >= 0 {
                 return infer(nnext[f])
             }
             if ntext[f] == "pop" && nnext[f] >= 0 {
@@ -1545,6 +1550,8 @@ fn is_reserved(name: string) -> bool {
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
                  "sleep_ms", "abs", "min", "max", "gcd", "lcm", "sort_strings",
+                 "sleep_ms", "abs", "min", "max", "clamp", "signum", "pow_int",
+                 "capitalize", "is_alnum", "sort_strings",
                  "reverse", "list_dir", "path_join", "path_dir",
                  "path_base", "path_ext", "path_stem", "to_bytes",
                  "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
@@ -1806,6 +1813,7 @@ fn builtin_arity(name: string) -> int {
        name == "is_digit" || name == "is_alpha" || name == "is_space" ||
        name == "is_upper" || name == "is_lower" ||
        name == "is_hex_digit" ||
+       name == "is_alnum" || name == "capitalize" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
        name == "floor" || name == "ceil" || name == "sqrt" ||
        name == "to_int" || name == "to_float" || name == "round" ||
@@ -1818,6 +1826,10 @@ fn builtin_arity(name: string) -> int {
        name == "parse_int_or" || name == "parse_float_or" || name == "gcd" ||
        name == "lcm" || name == "strip_prefix" || name == "strip_suffix" ||
        name == "split_once" || name == "rsplit_once" ||
+       name == "map_has" || name == "join" || name == "split" ||
+       name == "starts_with" || name == "contains" || name == "ends_with" ||
+       name == "index_of" || name == "last_index_of" || name == "count" ||
+       name == "repeat" || name == "pow_int" ||
        name == "trim_chars" ||
        name == "path_join" ||
        name == "rename_file" || name == "copy_file" {
@@ -1847,6 +1859,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "upper" || name == "lower" ||
        name == "parse_float" || name == "fields" || name == "lines" ||
        name == "env_get" ||
+       name == "upper" || name == "lower" || name == "capitalize" ||
+       name == "parse_float" || name == "fields" || name == "env_get" ||
        name == "env_has" || name == "make_executable" || name == "list_dir" ||
        name == "path_dir" || name == "path_base" || name == "path_ext" ||
        name == "path_stem" || name == "to_bytes" ||
@@ -1863,6 +1877,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "sleep_ms" || name == "is_digit" || name == "is_alpha" ||
        name == "is_space" || name == "is_upper" || name == "is_lower" ||
        name == "is_hex_digit" || name == "to_float" {
+       name == "is_space" || name == "is_alnum" || name == "pow_int" {
         return 0
     }
     if name == "str_float" || name == "is_nan" || name == "is_inf" ||
@@ -2185,6 +2200,7 @@ fn check_call(idx: int) {
             check_die("needs matching number types:", name)
         }
     } else if name == "copy" {
+    } else if name == "signum" {
         if nargs != 1 {
             check_die("wrong argument count for", name)
         }
@@ -2210,6 +2226,26 @@ fn check_call(idx: int) {
         if (t != 3 && t != 6 && t != 9 && t != 5) ||
            (vt != 5 && vt != want) {
             check_die("argument type mismatch in call to", name)
+        if t != 0 && t != 1 && t != 5 {
+            check_die("signum needs a number:", name)
+        }
+    } else if name == "clamp" {
+        if nargs != 3 {
+            check_die("wrong argument count for", name)
+        }
+        let a0 = nnext[f]
+        let ta = infer(a0)
+        let tb = infer(nnext[a0])
+        let tc = infer(nnext[nnext[a0]])
+        if (ta != 0 && ta != 1 && ta != 5) ||
+           (tb != 0 && tb != 1 && tb != 5) ||
+           (tc != 0 && tc != 1 && tc != 5) {
+            check_die("needs number operands:", name)
+        }
+        if (ta != 5 && tb != 5 && ta != tb) ||
+           (ta != 5 && tc != 5 && ta != tc) ||
+           (tb != 5 && tc != 5 && tb != tc) {
+            check_die("needs matching number types:", name)
         }
     } else if is_reserved(name) {
         let want_n = builtin_arity(name)
@@ -4792,6 +4828,7 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "count" || name == "is_digit" || name == "is_alpha" || name == "is_space" ||
            name == "is_upper" || name == "is_lower" ||
            name == "is_hex_digit" ||
+           name == "count" || name == "is_digit" || name == "is_alpha" || name == "is_space" || name == "is_alnum" ||
            name == "is_nan" || name == "is_inf" || name == "is_finite" ||
            name == "floor" || name == "ceil" || name == "sqrt" ||
            name == "to_int" || name == "to_float" || name == "round" ||
@@ -4803,6 +4840,7 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "trim_start" || name == "trim_end" ||
            name == "upper" || name == "lower" || name == "map_keys" ||
            name == "map_values" ||
+           name == "upper" || name == "lower" || name == "capitalize" || name == "pow_int" || name == "map_keys" ||
            name == "parse_float" || name == "str_float" || name == "fields" ||
            name == "lines" ||
            name == "env_get" || name == "env_has" || name == "append_file" ||
@@ -4997,7 +5035,8 @@ fn gen_call(idx: int) {
         return
     }
     if nkind[f] == "ident" && (ntext[f] == "abs" || ntext[f] == "min" ||
-                                ntext[f] == "max") {
+                                ntext[f] == "max" || ntext[f] == "clamp" ||
+                                ntext[f] == "signum") {
         let seq = gen_arg_temps(nnext[f])
         let mut suffix = "int"
         if infer(nnext[f]) == 1 {
@@ -6852,6 +6891,7 @@ fn emit_prelude() {
     w("static __attribute__((unused)) bool ache_is_upper(int64_t c) { return c >= 65 && c <= 90; }\n")
     w("static __attribute__((unused)) bool ache_is_lower(int64_t c) { return c >= 97 && c <= 122; }\n")
     w("static __attribute__((unused)) bool ache_is_hex_digit(int64_t c) { return (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102); }\n")
+    w("static __attribute__((unused)) bool ache_is_alnum(int64_t c) { return ache_is_digit(c) || ache_is_alpha(c); }\n")
     w("static __attribute__((unused)) bool ache_is_nan(double x) { return x != x; }\n")
     w("static __attribute__((unused)) bool ache_is_inf(double x) { return x != 0 && x * 2 == x; }\n")
     w("static __attribute__((unused)) bool ache_is_finite(double x) { return x - x == 0; }\n")
@@ -6952,6 +6992,14 @@ fn emit_prelude() {
     w("}\n")
     w("static __attribute__((unused)) const char* ache_upper(const char* s) { return ache_case(s, 1); }\n")
     w("static __attribute__((unused)) const char* ache_lower(const char* s) { return ache_case(s, 0); }\n")
+    w("/* capitalize folds only the first byte (ASCII a-z to A-Z) and\n")
+    w("   leaves the rest untouched, unlike Python; empty stays empty. */\n")
+    w("static __attribute__((unused)) const char* ache_capitalize(const char* s) {\n")
+    w("  size_t n = strlen(s);\n")
+    w("  char* r = malloc(n + 1); memcpy(r, s, n + 1);\n")
+    w("  if (r[0] >= 'a' && r[0] <= 'z') r[0] -= 'a' - 'A';\n")
+    w("  return r;\n")
+    w("}\n")
     w("/* Path helpers are pure string operations on '/' only: no \".\" or\n")
     w("   \"..\" normalization, and path_join is not a sandbox -- an absolute\n")
     w("   second argument replaces the first, like Python. path_dir of a\n")
@@ -7544,6 +7592,45 @@ fn emit_prelude() {
     w("  uint64_t q = ua / ache_gcd_u(ua, ub);\n")
     w("  if (q > (uint64_t)INT64_MAX / ub) { fprintf(stderr, \"lcm: overflow\\n\"); exit(1); }\n")
     w("  return (int64_t)(q * ub);\n")
+    w("/* clamp is min(max(x, lo), hi), so float NaN propagates and the\n")
+    w("   signed-zero rules of min/max carry over; lo > hi traps instead\n")
+    w("   of silently picking a bound. signum returns -1, 0 or 1 (both\n")
+    w("   zeros are 0); signum of NaN traps, as int has no NaN to return. */\n")
+    w("static __attribute__((unused)) int64_t ache_signum_int(int64_t x) {\n")
+    w("  return (x > 0) - (x < 0);\n")
+    w("}\n")
+    w("static __attribute__((unused)) int64_t ache_signum_float(double x) {\n")
+    w("  if (x != x) { fprintf(stderr, \"signum: nan\\n\"); exit(1); }\n")
+    w("  return (x > 0) - (x < 0);\n")
+    w("}\n")
+    w("static __attribute__((unused)) int64_t ache_clamp_int(int64_t x, int64_t lo, int64_t hi) {\n")
+    w("  if (lo > hi) { fprintf(stderr, \"clamp: lo > hi\\n\"); exit(1); }\n")
+    w("  return ache_min_int(ache_max_int(x, lo), hi);\n")
+    w("}\n")
+    w("static __attribute__((unused)) double ache_clamp_float(double x, double lo, double hi) {\n")
+    w("  if (lo > hi) { fprintf(stderr, \"clamp: lo > hi\\n\"); exit(1); }\n")
+    w("  return ache_min_float(ache_max_float(x, lo), hi);\n")
+    w("}\n")
+    w("/* pow_int is exact integer power by squaring; 0^0 is 1, a\n")
+    w("   negative exponent traps, and a result outside int64 traps\n")
+    w("   instead of wrapping, like abs(INT64_MIN). */\n")
+    w("static __attribute__((unused)) int64_t ache_pow_int(int64_t base, int64_t exp) {\n")
+    w("  if (exp < 0) { fprintf(stderr, \"pow_int: negative exponent\\n\"); exit(1); }\n")
+    w("  int64_t r = 1;\n")
+    w("  while (exp > 0) {\n")
+    w("    if (exp & 1) {\n")
+    w("      __int128 p = (__int128)r * base;\n")
+    w("      if (p > INT64_MAX || p < INT64_MIN) { fprintf(stderr, \"pow_int: overflow\\n\"); exit(1); }\n")
+    w("      r = (int64_t)p;\n")
+    w("    }\n")
+    w("    exp >>= 1;\n")
+    w("    if (exp > 0) {\n")
+    w("      __int128 p = (__int128)base * base;\n")
+    w("      if (p > INT64_MAX || p < INT64_MIN) { fprintf(stderr, \"pow_int: overflow\\n\"); exit(1); }\n")
+    w("      base = (int64_t)p;\n")
+    w("    }\n")
+    w("  }\n")
+    w("  return r;\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {\n")
     w("  size_t la=strlen(a), lb=strlen(b);\n")
