@@ -1115,6 +1115,19 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 { fail_native("append_file type") }
         emit_call(rt[101])
+    } else if name == "is_nan" || name == "is_inf" ||
+              name == "is_finite" || name == "floor" ||
+              name == "ceil" || name == "sqrt" ||
+              name == "parse_float" || name == "str_float" {
+        // No float kind exists in this subset. Reject exactly as
+        // the user-function fallthrough below did, whatever the
+        // arity or argument kinds: checking either first would
+        // change the diagnostic for a call that is unsupported
+        // either way.
+        if init_phase == 1 {
+            fail_native("function call in global initializer " + name)
+        }
+        fail_native("unsupported function " + name)
     } else if name == "exit" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("exit type") }
