@@ -11,6 +11,7 @@ exit 1 means empty stdout with a diagnostic on stderr. The seed
 is fixed, so a failure reproduces exactly; the failing case is
 kept at /tmp/ache-fuzz-fail.acheb.
 """
+import os
 import random
 import struct
 import subprocess
@@ -115,6 +116,60 @@ def crafted():
         + node(18, 2, 0)
     cases.append(("arrow-ident",
                   module([b"main", b"->", b"int"], ast, 7), 1))
+    # Context-validation amplification: one long interned name or
+    # literal referenced by 1000 declarations/arms. Duplicate
+    # checks key by interned identity, so peak RSS stays near the
+    # module size; copying the text per reference retained about
+    # 100 MB here. RSS is asserted in main for these labels.
+    name = b"f" + b"f" * 99999
+    strs = [b"S0", name, b"int"] + [b"S%d" % i for i in range(1, 1000)]
+    ast = node(0, 0, 1000) + b"".join(
+        node(25, 1 if i == 0 else i + 3, 1) + node(3, 2, 1)
+        + node(18, 3, 0) for i in range(1000))
+    cases.append(("struct-field-amp", module(strs, ast, 3001), 0))
+    strs = [b"f0", name] + [b"f%d" % i for i in range(1, 1000)]
+    ast = node(0, 0, 1000) + b"".join(
+        node(2, 1 if i == 0 else i + 2, 2) + node(3, 2, 0)
+        + node(4, 0, 0) for i in range(1000))
+    cases.append(("param-amp", module(strs, ast, 3001), 0))
+    base = b"E" + b"e" * 99999
+    strs = [b"main", b"x", b"A0", base] + [b"A%d" % i
+                                           for i in range(1, 1000)]
+    arms = b"".join(node(28, 0, 2)
+                    + node(12, 3 if i == 0 else i + 4, 1)
+                    + node(18, 4, 0) + node(18, 2, 0)
+                    for i in range(1000))
+    ast = node(0, 0, 1) + node(2, 1, 1) + node(4, 0, 1) \
+        + node(10, 0, 1) + node(27, 0, 1001) + node(18, 2, 0) + arms
+    cases.append(("variant-arm-amp", module(strs, ast, 4006), 0))
+    lit = b'"' + b"a" * 99998 + b'"'
+    one = node(27, 0, 3) + node(18, 2, 0) + node(28, 0, 2) \
+        + node(21, 3, 0) + node(18, 2, 0) + node(28, 0, 2) \
+        + node(18, 4, 0) + node(18, 2, 0)
+    ast = node(0, 0, 1) + node(2, 1, 1) + node(4, 0, 1) \
+        + node(10, 0, 1) + node(24, 0, 1000) + one * 1000
+    cases.append(("match-lit-amp",
+                  module([b"main", b"x", lit, b"_"], ast, 8005), 0))
+    # Identity keying must not weaken duplicate detection: the
+    # same long field twice in one struct, a repeated variant
+    # arm, and two spellings of one string value all reject.
+    ast = node(0, 0, 1) + node(25, 1, 2) + node(3, 2, 1) \
+        + node(18, 3, 0) + node(3, 2, 1) + node(18, 3, 0)
+    cases.append(("dup-long-field",
+                  module([b"S", name, b"int"], ast, 6), 1))
+    arm = node(28, 0, 2) + node(12, 3, 1) + node(18, 2, 0) \
+        + node(18, 2, 0)
+    ast = node(0, 0, 1) + node(2, 1, 1) + node(4, 0, 1) \
+        + node(10, 0, 1) + node(27, 0, 3) + node(18, 2, 0) + arm * 2
+    cases.append(("dup-variant-arm",
+                  module([b"main", b"x", b"A"], ast, 14), 1))
+    ast = node(0, 0, 1) + node(2, 1, 1) + node(4, 0, 1) \
+        + node(10, 0, 1) + node(27, 0, 3) + node(18, 2, 0) \
+        + node(28, 0, 2) + node(21, 3, 0) + node(18, 2, 0) \
+        + node(28, 0, 2) + node(21, 4, 0) + node(18, 2, 0)
+    cases.append(("dup-string-spelling",
+                  module([b"main", b"x", b'"a\\tb"', b'"a\tb"'],
+                         ast, 12), 1))
     return cases
 
 
@@ -176,6 +231,29 @@ def run_case(exe, label, data, want=None, cmds=("info", "dump")):
     return None
 
 
+def run_rss(exe, label, data, bound_kb=49152):
+    """info must succeed without peak RSS past bound_kb (Linux)."""
+    with open("/tmp/ache-fuzz.acheb", "wb") as f:
+        f.write(data)
+    if not sys.platform.startswith("linux"):
+        return run_case(exe, label, data, 0, ("info",))
+    pid = os.fork()
+    if pid == 0:
+        devnull = os.open("/dev/null", os.O_WRONLY)
+        os.dup2(devnull, 1)
+        os.dup2(devnull, 2)
+        os.execv(os.path.abspath(exe),
+                 [exe, "info", "/tmp/ache-fuzz.acheb"])
+    _, status, ru = os.wait4(pid, 0)
+    rc = os.waitstatus_to_exitcode(status)
+    if rc != 0:
+        return "%s info: rc=%d" % (label, rc)
+    if ru.ru_maxrss > bound_kb:
+        return "%s info: peak RSS %d KB over %d KB bound" % (
+            label, ru.ru_maxrss, bound_kb)
+    return None
+
+
 def main(argv):
     if len(argv) < 3:
         sys.stderr.write(__doc__)
@@ -199,8 +277,12 @@ def main(argv):
         # Amplification cases run info only: dump prints the long
         # literal once per referencing node, which is output
         # volume, not loader work.
-        cmds = ("info",) if "amplification" in label else ("info", "dump")
-        err = run_case(exe, label, blob, want, cmds)
+        if label.endswith("-amp"):
+            err = run_rss(exe, label, blob)
+        else:
+            cmds = ("info",) if "amplification" in label \
+                else ("info", "dump")
+            err = run_case(exe, label, blob, want, cmds)
         if err:
             open("/tmp/ache-fuzz-fail.acheb", "wb").write(blob)
             print("FAIL acheb fuzz seed=%d %s "

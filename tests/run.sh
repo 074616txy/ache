@@ -6382,8 +6382,10 @@ echo "PASS standard stream aliases keep program order"
 
 # Sanitizer leg: seed and generated C under ASan/UBSan over the
 # examples, the compiler sources, and the .acheb mutation fuzz.
-# Leaks are not gated (the seed is a short-lived arena-style CLI);
-# memory errors and UB are. A cc without sanitizers skips loudly;
+# Generated-program leaks are not gated (its runtime is arena
+# style), but seed success paths are leak-gated below: duplicate
+# check sets and pack buffers are freed, so a leak there is a
+# regression. A cc without sanitizers skips loudly;
 # ACHE_REQUIRE_SANITIZE=1 makes that fatal, like python3 above.
 if printf 'int main(void){return 0;}\n' > $T/ache-san-probe.c && \
    cc -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -6409,6 +6411,21 @@ if printf 'int main(void){return 0;}\n' > $T/ache-san-probe.c && \
             > $T/ache-san-$n.out 2> $T/ache-san-$n.err || true
         if grep -qiE 'sanitizer|runtime error' $T/ache-san-$n.err; then
             echo "FAIL sanitizer generated $n"; head -20 $T/ache-san-$n.err; exit 1
+        fi
+    done
+    # leak gate on seed success paths (check/emit exercise the
+    # duplicate sets, pack the section buffers, info/dump the
+    # loader validation sets and pattern-key cache)
+    for spec in "check examples/match.ache" "check compiler/emit.ache" \
+                "emit-c compiler/emit.ache" \
+                "pack compiler/emit.ache /tmp/ache-san-emit.acheb" \
+                "info /tmp/ache-san-emit.acheb" \
+                "dump /tmp/ache-san-emit.acheb"; do
+        ASAN_OPTIONS=detect_leaks=1 $TO /tmp/ache-seed-asan $spec \
+            > /tmp/ache-san.out 2> /tmp/ache-san.err || {
+            echo "FAIL sanitizer leak gate: $spec"; head -20 /tmp/ache-san.err; exit 1; }
+        if grep -qiE 'sanitizer|runtime error' /tmp/ache-san.err; then
+            echo "FAIL sanitizer leak gate: $spec"; head -20 /tmp/ache-san.err; exit 1
         fi
     done
     if command -v python3 > /dev/null 2>&1; then
