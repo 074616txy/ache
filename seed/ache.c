@@ -4351,7 +4351,7 @@ static void gen_program(int prog) {
            "   directly (doubling would copy the result twice for no\n"
            "   call saving worth having), and a short fill cycles by index, which\n"
            "   beats both the modulo and the call setup. */\n"
-           "static __attribute__((always_inline)) inline void ache_fill_cycle(char* r, const char* s, size_t sl, size_t total) {\n"
+           "static inline void ache_fill_cycle(char* r, const char* s, size_t sl, size_t total) {\n"
            "  if (sl == 1) { memset(r, (unsigned char)s[0], total); return; }\n"
            "  if (total <= 32) {\n"
            "    size_t j = 0;\n"
