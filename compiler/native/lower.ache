@@ -1212,14 +1212,14 @@ fn emit_copy_value(k: int) {
     if k < 100000 {
         let sid = k - 100
         let words = struct_field_count[sid]
-        let mut bytes = words * 8
-        if bytes == 0 { bytes = 8 }
-        emit_mov_imm32(rdi, bytes)
+        let mut nbytes = words * 8
+        if nbytes == 0 { nbytes = 8 }
+        emit_mov_imm32(rdi, nbytes)
         call_rt(2)
         let dst = save_result()
         emit_mov_rr(rdi, rax)
         emit_mov_load_rbp(rsi, src)
-        emit_mov_imm32(rdx, bytes)
+        emit_mov_imm32(rdx, nbytes)
         call_rt(3)
         let mut j = 0
         while j < words {
@@ -2096,9 +2096,9 @@ fn struct_ctor_native(i: int, sid: int) -> int {
         p = nnext[p]
     }
     if j != words { fail_native("field count " + struct_names[sid]) }
-    let mut bytes = words * 8
-    if bytes == 0 { bytes = 8 }
-    emit_mov_imm32(rdi, bytes)
+    let mut nbytes = words * 8
+    if nbytes == 0 { nbytes = 8 }
+    emit_mov_imm32(rdi, nbytes)
     call_rt(2)
     let dst = save_result()
     j = 0
@@ -7783,6 +7783,30 @@ fn lower_program(prog: int) {
     bss_len = alt_stack_at() + 65536
 }
 
+// Compile input to output directly; the caller owns any
+// argument and output validation. The unified build
+// dispatcher passes its temporary path here and renames
+// over the real output itself. Write and chmod failures
+// are IO errors (exit 2, like the usage error and
+// read_file), not subset rejections (exit 1).
+fn compile_to(input: string, output: string) {
+    lex_all(read_file(input))
+    let prog = parse_program()
+    register_structs(prog)
+    check_program(prog)
+    lower_program(prog)
+    if !patch_labels() { fail_native("label fixup") }
+    build()
+    if !write_bytes(output, bytes) {
+        eprint("error: cannot write " + esc_path(output))
+        exit(2)
+    }
+    if !make_executable(output) {
+        eprint("error: cannot make executable " + esc_path(output))
+        exit(2)
+    }
+}
+
 // ---- native compiler entry
 fn main() {
     if arg_count() != 3 {
@@ -7815,21 +7839,5 @@ fn main() {
         eprint("error: output already exists: " + esc_path(arg(2)))
         exit(2)
     }
-    lex_all(read_file(arg(1)))
-    let prog = parse_program()
-    register_structs(prog)
-    check_program(prog)
-    lower_program(prog)
-    if !patch_labels() { fail_native("label fixup") }
-    build()
-    // Write/chmod failures are IO errors (exit 2, like the usage
-    // error and read_file), not subset rejections (exit 1).
-    if !write_bytes(arg(2), bytes) {
-        eprint("error: cannot write " + esc_path(arg(2)))
-        exit(2)
-    }
-    if !make_executable(arg(2)) {
-        eprint("error: cannot make executable " + esc_path(arg(2)))
-        exit(2)
-    }
+    compile_to(arg(1), arg(2))
 }

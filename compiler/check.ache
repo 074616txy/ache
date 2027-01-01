@@ -25,16 +25,6 @@ fn is_ident_start(c: int) -> bool {
 }
 
 
-fn hex_value(c: int) -> int {
-    if c >= 97 {
-        return c - 87
-    }
-    if c >= 65 {
-        return c - 55
-    }
-    return c - 48
-}
-
 fn is_keyword(w: string) -> bool {
     let kws = ["fn", "let", "mut", "if", "else", "while", "for", "in",
                "return", "use", "struct", "enum", "match", "true",
@@ -805,6 +795,17 @@ fn parse_program() -> int {
 
 
 // ---------- checker ----------
+
+fn hex_value(c: int) -> int {
+    if c >= 97 {
+        return c - 87
+    }
+    if c >= 65 {
+        return c - 55
+    }
+    return c - 48
+}
+
 // Type tags: 0 int, 1 float, 2 bool, 3 string, 4 void, 5 unknown,
 // 6 array, 7 struct, 8 map, 9 string array, 10 enum, 11 nil.
 
@@ -3213,31 +3214,31 @@ fn init_in_scope(name: string) -> bool {
     return false
 }
 
-fn init_walk_fn(fn_idx: int) {
+fn init_walk_fn(fidx: int) {
     let mut i = 1
     while i <= init_nvisited {
-        if init_visited[i] == fn_idx {
+        if init_visited[i] == fidx {
             return
         }
         i += 1
     }
     init_nvisited += 1
     if init_nvisited == len(init_visited) {
-        push(init_visited, fn_idx)
+        push(init_visited, fidx)
     } else {
-        init_visited[init_nvisited] = fn_idx
+        init_visited[init_nvisited] = fidx
     }
     let saved = init_nscope
     let saved_base = init_frame_base
     init_frame_base = saved
-    let mut p = nchild[fn_idx]
+    let mut p = nchild[fidx]
     while p >= 0 {
         if nkind[p] == "param" && ntext[p] != "->" {
             init_scope_push(ntext[p])
         }
         p = nnext[p]
     }
-    p = nchild[fn_idx]
+    p = nchild[fidx]
     while p >= 0 {
         if nkind[p] == "block" {
             init_walk(p)

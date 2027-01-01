@@ -56,6 +56,14 @@ diff "$T/ache-names-seed.txt" "$T/ache-names-check.txt" || { echo "FAIL builtin 
 diff "$T/ache-names-seed.txt" "$T/ache-names-emit.txt" || { echo "FAIL builtin names drift: seed vs emit.ache"; exit 1; }
 out=$(uniq -d "$T/ache-names-seed.txt") || { echo "FAIL duplicate builtin name (rc=$?)"; exit 1; }
 [ -z "$out" ] || { echo "FAIL duplicate builtin name"; exit 1; }
+# The subset target drivers each keep their own is_reserved
+# copy (builtin names plus the primitive type names): a name
+# the checker reserves must reject on every target too, even
+# where the driver does not dispatch that builtin.
+for d in win mac linux wasi riscv freebsd android; do
+    awk '/fn is_reserved/,/^}/' "compiler/native/$d.ache" | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort -u | grep -vx -e bool -e float -e int -e map -e string -e void > "$T/ache-names-$d.txt"
+    diff "$T/ache-names-seed.txt" "$T/ache-names-$d.txt" || { echo "FAIL builtin names drift: seed vs $d.ache"; exit 1; }
+done
 # Same drift guard for the global-initializer walk depth limit, which
 # is also written three times (seed, check.ache, emit.ache): a long
 # call chain from a global initializer must hit the same limit in all
@@ -5625,6 +5633,3041 @@ b
         [ $rc -eq 1 ] && [ "$(cat "$T/ache-elf-$name.err")" = "$want" ] || { echo "FAIL elf $name rc=$rc err=$(cat "$T/ache-elf-$name.err")"; exit 1; }
     done
 fi
+# PE writer: compiler/native/pe.ache lays out a PE32+ executable
+# for Windows x86-64 around the encoded code (no linker, no
+# import library) and writes it with write_bytes: RX .text for
+# code and imports, RW .data for the IAT, handle slot and
+# message. The product cannot run here, so validation is
+# structural: determinism by cmp, CLI parity with elf, and a
+# python3 parse of the DOS, COFF and optional headers, the
+# sections and the imports. Building and parsing need no
+# Windows; loader acceptance is not proven by this block.
+"$SEED" check compiler/native/pe.ache > /dev/null
+"$SEED" emit-c compiler/native/pe.ache > "$T/ache-pe.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-pe" "$T/ache-pe.c"
+$TO "$T/ache-pe" "$T/ache-pe.exe"
+$TO "$T/ache-pe" "$T/ache-pe2.exe"
+cmp "$T/ache-pe.exe" "$T/ache-pe2.exe"
+rm -f "$T/ache-pe-extra-out"
+rc=0; "$T/ache-pe" "$T/ache-pe-extra-out" extra > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL pe extra argument rc=$rc"; exit 1; }
+grep -q "^usage:" "$T/ache-cli.err" || { echo "FAIL pe extra argument message"; exit 1; }
+[ ! -e "$T/ache-pe-extra-out" ] || { echo "FAIL pe extra argument wrote output"; exit 1; }
+rc=0; "$T/ache-pe" > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL pe no argument rc=$rc"; exit 1; }
+grep -q "^usage:" "$T/ache-cli.err" || { echo "FAIL pe no argument message"; exit 1; }
+(cd "$T" && "$T/ache-pe" --help > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL pe --help rc"; exit 1; }
+grep -q "^usage:" "$T/ache-cli.out" || { echo "FAIL pe --help output"; exit 1; }
+[ ! -e "$T/--help" ] || { echo "FAIL pe --help wrote a file"; exit 1; }
+for flag in --version -V; do
+    (cd "$T" && "$T/ache-pe" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL pe $flag rc"; exit 1; }
+    [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL pe $flag output"; cat "$T/ache-cli.out"; exit 1; }
+    [ ! -e "$T/$flag" ] || { echo "FAIL pe $flag wrote a file"; exit 1; }
+done
+[ "$(wc -c < "$T/ache-pe.exe")" -eq 1536 ] || { echo "FAIL pe size"; exit 1; }
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-pe.exe" <<'PYEOF' || { echo "FAIL pe structure"; exit 1; }
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+def fail(m):
+    print("pe:", m, file=sys.stderr); sys.exit(1)
+def need(off, n, what):
+    if off < 0 or off + n > len(d): fail(f"{what} out of bounds")
+def u16(off, what="u16"): need(off, 2, what); return struct.unpack_from("<H", d, off)[0]
+def u32(off, what="u32"): need(off, 4, what); return struct.unpack_from("<I", d, off)[0]
+def u64(off, what="u64"): need(off, 8, what); return struct.unpack_from("<Q", d, off)[0]
+def eq(what, got, want):
+    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
+eq("MZ magic", d[:2], b"MZ")
+pe = u32(0x3C, "e_lfanew")
+eq("e_lfanew", pe, 0x80)
+need(pe, 24, "PE headers")
+eq("PE signature", d[pe:pe+4], b"PE\0\0")
+coff = pe + 4
+eq("Machine", u16(coff), 0x8664)
+nsec = u16(coff + 2)
+eq("NumberOfSections", nsec, 2)
+eq("TimeDateStamp (deterministic)", u32(coff + 4), 0)
+eq("PointerToSymbolTable", u32(coff + 8), 0)
+eq("NumberOfSymbols", u32(coff + 12), 0)
+eq("SizeOfOptionalHeader", u16(coff + 16), 240)
+eq("Characteristics", u16(coff + 18), 0x0022)
+opt = pe + 24
+eq("Magic", u16(opt), 0x20B)
+entry = u32(opt + 16)
+eq("AddressOfEntryPoint", entry, 0x1000)
+eq("BaseOfCode", u32(opt + 20), 0x1000)
+eq("ImageBase", u64(opt + 24), 0x140000000)
+eq("SectionAlignment", u32(opt + 32), 0x1000)
+eq("FileAlignment", u32(opt + 36), 0x200)
+eq("SizeOfImage", u32(opt + 56), 0x3000)
+eq("SizeOfCode", u32(opt + 4), 0x200)
+eq("SizeOfInitializedData", u32(opt + 8), 0x200)
+eq("SizeOfUninitializedData", u32(opt + 12), 0)
+eq("SizeOfHeaders", u32(opt + 60), 0x200)
+eq("CheckSum (zero is valid for an exe)", u32(opt + 64), 0)
+eq("Subsystem", u16(opt + 68), 3)
+eq("DllCharacteristics", u16(opt + 70), 0x8160)
+eq("NumberOfRvaAndSizes", u32(opt + 108), 16)
+dirs = [(u32(opt + 112 + 8*i), u32(opt + 116 + 8*i)) for i in range(16)]
+for i in range(16):
+    if i not in (1, 5, 12):
+        eq(f"data directory {i}", dirs[i], (0, 0))
+imp_rva, imp_size = dirs[1]
+eq("import directory size", imp_size, 40)
+eq("reloc directory size", dirs[5][1], 10)
+eq("IAT directory size", dirs[12][1], 32)
+secs = []
+for i in range(nsec):
+    s = opt + 240 + 40 * i
+    need(s, 40, "section header")
+    name = d[s:s+8].split(b"\0")[0].decode("ascii", "strict")
+    secs.append(dict(name=name, vsize=u32(s+8), va=u32(s+12),
+                     raw=u32(s+16), ptr=u32(s+20), chars=u32(s+36)))
+eq("section names", [s["name"] for s in secs], [".text", ".data"])
+text = secs[0]
+eq(".text VA", text["va"], 0x1000)
+eq(".text raw size", text["raw"], 0x200)
+eq(".text raw pointer", text["ptr"], 0x200)
+eq(".text characteristics", text["chars"], 0x60000020)
+data_sec = secs[1]
+def align_up(v, a):
+    return (v + a - 1) // a * a
+eq(".data VA", data_sec["va"],
+   align_up(text["va"] + text["vsize"], 0x1000))
+eq(".data raw size", data_sec["raw"],
+   align_up(data_sec["vsize"], 0x200))
+eq(".data raw pointer", data_sec["ptr"],
+   text["ptr"] + text["raw"])
+eq(".data characteristics", data_sec["chars"], 0xC0000040)
+if not text["va"] <= entry < text["va"] + text["vsize"]:
+    fail(f"entry {entry:#x} outside .text")
+eq("file size (no overlay)", len(d),
+   data_sec["ptr"] + data_sec["raw"])
+def rva_off(rva, what):
+    for s in secs:
+        if s["va"] <= rva < s["va"] + max(s["vsize"], s["raw"]):
+            off = s["ptr"] + (rva - s["va"])
+            need(off, 1, what)
+            return off
+    fail(f"{what} RVA {rva:#x} not in any section")
+def cstr(rva, what):
+    off = rva_off(rva, what)
+    end = d.find(b"\0", off, off + 256)
+    if end < 0: fail(f"{what} not NUL-terminated")
+    return d[off:end].decode("ascii", "strict")
+imports = {}
+off = rva_off(imp_rva, "import directory")
+for _ in range(64):
+    need(off, 20, "import descriptor")
+    oft, stamp, fwd, name_rva, ft = struct.unpack_from("<IIIII", d, off)
+    off += 20
+    if oft == stamp == fwd == name_rva == ft == 0:
+        break
+    eq("import TimeDateStamp", stamp, 0)
+    eq("import ForwarderChain", fwd, 0)
+    dll = cstr(name_rva, "DLL name")
+    names = []
+    ilt, iat = rva_off(oft, "ILT"), rva_off(ft, "IAT")
+    eq("IAT directory RVA", ft, dirs[12][0])
+    for j in range(1024):
+        v, w = u64(ilt + 8*j, "ILT entry"), u64(iat + 8*j, "IAT entry")
+        eq("ILT/IAT agree before load", w, v)
+        if v == 0: break
+        if v & (1 << 63): fail(f"{dll}: ordinal import not expected")
+        eq("import hint", u16(rva_off(v & 0x7FFFFFFF, "hint/name")), 0)
+        names.append(cstr((v & 0x7FFFFFFF) + 2, "import name"))
+    else:
+        fail(f"{dll}: thunk table not terminated")
+    imports[dll] = names
+else:
+    fail("import descriptors not terminated")
+eq("imports", imports,
+   {"kernel32.dll": ["GetStdHandle", "WriteFile", "ExitProcess"]})
+# The message the demo writes sits in .data, and the IAT
+# directory points into .data too (writable, not executable).
+if b"hello\r\n" not in d[data_sec["ptr"]:
+        data_sec["ptr"] + data_sec["vsize"]]:
+    fail("hello message not in .data")
+if not data_sec["va"] <= dirs[12][0] < \
+        data_sec["va"] + data_sec["vsize"]:
+    fail("IAT not in .data")
+PYEOF
+else
+    echo "SKIP pe structural (python3 not found)"
+fi
+# Windows driver: compiler/native/win.ache lowers the
+# int/fn/print/array/string/map/struct/enum/match/float subset
+# to a PE32+ executable,
+# assembled by
+# markers like the ELF native compiler (parser, PE encoder
+# and writer, subset lowering) and seed-compiled. The
+# product cannot run here, so validation is structural: a
+# python3 parse of sections/imports/.data strings, objdump
+# disassembly of the entry stub when available, determinism,
+# CLI parity and clean subset rejection. Loader acceptance
+# and Windows execution are not proven by this block.
+{
+    awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+    awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/native/pe.ache
+    awk '/^\/\/ ---- PE writer/{on=1} /^fn main\(\)/{on=0} on' compiler/native/pe.ache
+    cat compiler/native/win.ache
+} > "$T/ache-win.ache"
+"$SEED" check "$T/ache-win.ache" > /dev/null
+"$SEED" emit-c "$T/ache-win.ache" > "$T/ache-win.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-win" "$T/ache-win.c"
+cat > "$T/ache-win-fib.ache" <<'EOF'
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+let mut total = 0
+let greeting = "hello, windows"
+let mut counts = map_new()
+struct Point { x: int, y: int }
+struct Named { name: string, at: Point, flag: bool }
+enum Shape { Circle(int), Label(string), Dot }
+enum len { Num(int), None }
+let origin = Point(3, 4)
+let mut cur_shape = Shape.Dot
+fn dist2(p: Point) -> int { return p.x * p.x + p.y * p.y }
+fn describe(s: Shape) -> string {
+    return match s {
+        Shape.Circle(r) => "circle " + str(r),
+        Shape.Label(t) => t,
+        Shape.Dot => "dot"
+    }
+}
+fn mk_point() -> Point { return Point(6, 8) }
+fn main() -> int {
+    print(greeting)
+    let mut i = 0
+    while i < 10 {
+        print(fib(i))
+        i += 1
+    }
+    i = 1
+    while i <= 100 {
+        total += i
+        i += 1
+    }
+    print(total)
+    print(-9223372036854775808)
+    print(len(greeting))
+    print(greeting == "hello, windows")
+    let mut xs = [10, 20, 30]
+    push(xs, 40)
+    xs[1] += 5
+    let mut array_total = 0
+    for x in xs {
+        array_total += x
+        push(xs, 99)
+    }
+    print(array_total)
+    print(len(xs))
+    print(xs[3])
+    let ys = xs
+    print(ys[0])
+    let mut empty = []
+    push(empty, 9)
+    print(empty[0])
+    let mut joined = greeting + "!"
+    joined += "?"
+    print(joined)
+    print(slice(joined, 7, 14))
+    print(byte_at(joined, 0))
+    print(chr(65) + str(-42))
+    print(upper("aBc9") + lower("AbC9"))
+    print(trim("  pad\t"))
+    print(contains(joined, "ello"))
+    print(starts_with(joined, "hell"))
+    print(ends_with(joined, "!?"))
+    print(index_of(joined, "o"))
+    print(repeat("ab", 3))
+    let mut words = ["one", "two"]
+    push(words, "three")
+    words[0] += "!"
+    words[1] = "TWO"
+    let mut seen = ""
+    for w in words {
+        seen += w
+        push(words, "late")
+        words[1] = "changed"
+    }
+    print(seen)
+    print(len(words))
+    print(words[2] == "three")
+    print(len(words[0]))
+    let mut m = map_new()
+    map_set(m, "banana", 2)
+    map_set(m, "apple", 5)
+    map_set(m, "cherry", 1)
+    map_set(m, "apple", 7)
+    print(map_get(m, "apple"))
+    print(map_has(m, "rust"))
+    print(map_len(m))
+    for k in map_keys(m) {
+        print(k + "=" + str(map_get(m, k)))
+    }
+    i = 0
+    while i < 500 {
+        map_set(m, "k" + str(i), i * 2)
+        i += 1
+    }
+    print(map_len(m))
+    print(map_get(m, "k499"))
+    map_set(counts, "bumps", 1)
+    map_set(counts, "bumps", map_get(counts, "bumps") + 1)
+    print(map_get(counts, "bumps"))
+    let alias = m
+    print(map_len(alias))
+    let mut cloned = copy(m)
+    map_set(cloned, "apple", 99)
+    print(map_get(m, "apple"))
+    print(map_get(cloned, "apple"))
+    print(len(map_keys(map_new())))
+    let mut pt = Point(3, 4)
+    let mut pt2 = pt
+    pt2.x = 50
+    print(pt.x)
+    print(dist2(pt))
+    print(dist2(mk_point()))
+    print(origin.x + origin.y)
+    let mut named = Named("ada", Point(1, 2), true)
+    named.at.y += 10
+    named.name += "!"
+    print(named.name)
+    print(named.at.y)
+    print(named.flag)
+    cur_shape = Shape.Circle(7)
+    print(describe(cur_shape))
+    print(describe(Shape.Label("hi")))
+    print(describe(Shape.Dot))
+    print(cur_shape == Shape.Circle(7))
+    print(cur_shape == Shape.Label("x"))
+    print(Shape.Label("a" + "b") == Shape.Label("ab"))
+    print(match 3 { 1 => "one", 3 => "three", _ => "other" })
+    print(match "hi" { "hi" => 1, _ => 2 })
+    print(match true { true => 1, false => 0 })
+    print(match -5 { -5 => 9, _ => 0 })
+    print(match len.Num(4) { len.Num(v) => v, len.None => 0 })
+    let mut fx = 1.5 + 2
+    fx += 0.25
+    print(fx)
+    print(parse_float("2.5e2"))
+    print(str_float(0.1 + 0.2))
+    print(sqrt(2.0))
+    print(floor(-1.5) + ceil(1.1))
+    print(is_nan(parse_float("junk")))
+    print(min(1.5, 2.5) + max(1, 2))
+    print(match fx { 3.75 => 1, _ => 2 })
+    print(join(split("a,b", ","), "-"))
+    print(len("hi"))
+    return 7
+}
+EOF
+$TO "$T/ache-win" build --target windows-x86_64 \
+    "$T/ache-win-fib.ache" -o "$T/ache-win-fib.exe"
+$TO "$T/ache-win" "$T/ache-win-fib.ache" "$T/ache-win-fib2.exe"
+cmp "$T/ache-win-fib.exe" "$T/ache-win-fib2.exe"
+# Existing output is refused without --force, replaced with it.
+rc=0; "$T/ache-win" "$T/ache-win-fib.ache" \
+    "$T/ache-win-fib.exe" > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL win overwrite rc=$rc"; exit 1; }
+$TO "$T/ache-win" build --target=windows-x86_64 \
+    "$T/ache-win-fib.ache" --output="$T/ache-win-fib.exe" --force
+cmp "$T/ache-win-fib.exe" "$T/ache-win-fib2.exe"
+# CLI parity: help/version alone, usage errors rc 2.
+(cd "$T" && "$T/ache-win" --help > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL win --help rc"; exit 1; }
+grep -q "^usage: ache build --target windows-x86_64" "$T/ache-cli.out" || { echo "FAIL win --help output"; exit 1; }
+[ ! -e "$T/--help" ] || { echo "FAIL win --help wrote a file"; exit 1; }
+for flag in --version -V; do
+    (cd "$T" && "$T/ache-win" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL win $flag rc"; exit 1; }
+    [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL win $flag output"; exit 1; }
+done
+for args in "build" "build $T/ache-win-fib.ache" \
+    "build --target linux-x86_64 $T/ache-win-fib.ache -o $T/ache-win-x.exe" \
+    "build --target windows-x86_64 $T/ache-win-fib.ache" \
+    "build --target windows-x86_64 --target windows-x86_64 $T/ache-win-fib.ache -o $T/ache-win-x.exe" \
+    "build --bogus $T/ache-win-fib.ache -o $T/ache-win-x.exe" \
+    "$T/ache-win-fib.ache" \
+    "$T/ache-win-fib.ache $T/ache-win-fib.ache"; do
+    rc=0; "$T/ache-win" $args > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL win cli [$args] rc=$rc"; exit 1; }
+done
+[ ! -e "$T/ache-win-x.exe" ] || { echo "FAIL win cli wrote output"; exit 1; }
+# Subset rejection: rc 1, one diagnostic, no output created,
+# and a pre-existing --force output is left unchanged.
+printf 'sentinel' > "$T/ache-win-keep.exe"
+for src in \
+    'fn main() { let xs = [1.5] print(1) }' \
+    'fn main() { print(1.5 % 2.0) }' \
+    'fn main() { print(1 == 1.0) }' \
+    'fn main() { let mut f = 1.5 f %= 2.0 }' \
+    'fn main() { let mut f = 1.5 f += 1 }' \
+    'fn main() { print(1e999) }' \
+    'fn main() { print(floor(1)) }' \
+    'fn main() { print(min(1, 1.5)) }' \
+    'struct S { x: int } fn main() { let s = S(1) s.x = 2 }' \
+    'struct S { x: int } fn main() { let s = S(1) print(s.y) }' \
+    'struct S { x: int } fn main() { let s = S(1, 2) print(1) }' \
+    'struct S { x: int, x: int } fn main() { print(1) }' \
+    'struct S { s: S } fn main() { print(1) }' \
+    'struct A { b: B } struct B { a: A } fn main() { print(1) }' \
+    'enum E { A(int) } fn main() { let e = E.A print(1) }' \
+    'enum E { A } fn main() { let e = E.A(1) print(1) }' \
+    'enum E { A, B } fn main() { print(match E.A { E.A => 1 }) }' \
+    'fn main() { print(match 1 { 1 => 2 }) }' \
+    'fn main() { print(match 1 { _ => 2, 1 => 3 }) }' \
+    'fn main() { print(match 1 { 1 => 2, 1 => 3, _ => 4 }) }' \
+    'struct S { x: int } fn main() { print(S(1) == S(1)) }' \
+    'struct S { x: int } fn main() { print(S(1)) }' \
+    'fn main() { print(match true { true => 1 }) }' \
+    'struct S { x: Nope } fn main() { print(1) }' \
+    'fn main() { let xs = [true] print(xs[0]) }' \
+    'fn main() { let xs = [[1]] print(xs[0]) }' \
+    'fn main() { let xs = [1, "a"] print(xs[0]) }' \
+    'fn main() { let xs = [1] push(xs, 2) }' \
+    'fn main() { push([1], 2) }' \
+    'fn main() { let mut xs = [1] push(xs, "a") }' \
+    'fn main() { let xs = [1] xs[0] = 2 }' \
+    'fn main() { let xs = [1] let mut ys = xs print(ys[0]) }' \
+    'fn main() { let xs = [1] let mut ys = match 1 { 1 => xs, _ => xs } print(ys[0]) }' \
+    'fn main() { let xs = [1] print(xs) }' \
+    'fn main() { let xs = [1] let ys = [1] print(xs == ys) }' \
+    'fn main() { let mut xs = [1] print(pop(xs)) }' \
+    'fn main() { let xs = [1] let ys = copy(xs) print(ys[0]) }' \
+    'let xs = [1, 2] fn main() { print(xs[0]) }' \
+    'fn main() { let xs = ["a", 1] print(xs[0]) }' \
+    'fn main() { let xs = [["a"]] print(xs[0]) }' \
+    'fn main() { let mut xs = [] push(xs, "a") }' \
+    'fn main() { let mut xs = ["a"] push(xs, 1) }' \
+    'fn main() { let mut xs = ["a"] xs[0] = 1 }' \
+    'fn main() { let xs = ["a"] let ys = ["a"] print(xs == ys) }' \
+    'fn main() { let xs = ["a"] print(xs) }' \
+    'fn main() { let xs = ["a"] let mut ys = xs print(ys[0]) }' \
+    'let xs = ["a"] fn main() { print(xs[0]) }' \
+    'fn main() { print("a" + 1) }' \
+    'fn main() { print("a" < "b") }' \
+    'fn main() { let s = "ab" print(s[0]) }' \
+    'fn main() { for c in "ab" { print(c) } }' \
+    'fn main() { print(slice("a", 1)) }' \
+    'fn main() { print(byte_at("a", "b")) }' \
+    'fn main() { print(chr("a")) }' \
+    'fn main() { let m = map_new() map_set(m, "a", 1) }' \
+    'fn main() { map_set(map_new(), "a", 1) }' \
+    'let g = map_new() fn main() { map_set(g, "a", 1) }' \
+    'fn main() { let m = map_new() let mut n = m map_set(n, "a", 1) }' \
+    'let g = map_new() fn main() { let mut n = g map_set(n, "a", 1) }' \
+    'fn main() { let mut m = map_new() print(m) }' \
+    'fn main() { let mut m = map_new() let n = map_new() print(m == n) }' \
+    'fn main() { let mut m = map_new() print(len(m)) }' \
+    'fn main() { let mut m = map_new() print(m["a"]) }' \
+    'fn main() { let mut m = map_new() for k in m { print(k) } }' \
+    'fn main() { let mut m = map_new() print(map_get(m, 1)) }' \
+    'fn main() { let mut m = map_new() print(map_get(m)) }' \
+    'fn main() { let mut m = map_new() map_set(m, "a", "b") }' \
+    'fn main() { print(map_keys(1)) }' \
+    'fn main() { let mut xs = [1] map_set(xs, "a", 1) }' \
+    'fn main() { let mut m = map_new() print(map_set(m, "a", 1)) }' \
+    'fn main() { let mut s = "a" s += 1 print(s) }' \
+    'fn main() { let xs = ["a"] push(xs, "b") }' \
+    'fn main() { let xs = ["a"] xs[0] = "b" }' \
+    'fn main() { print(len(1)) }' \
+    'fn main() { for i in 0..3 { print(i) } }' \
+    'fn main() { print(nope) }' \
+    'fn main() { print(9223372036854775808) }' \
+    'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
+    'fn main(x: int) { print(x) }' \
+    'fn f() -> int { print(1) } fn main() { print(f()) }'; do
+    printf '%s\n' "$src" > "$T/ache-win-bad.ache"
+    rc=0; "$T/ache-win" build --target windows-x86_64 \
+        "$T/ache-win-bad.ache" -o "$T/ache-win-keep.exe" \
+        --force > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL win reject [$src] rc=$rc"; exit 1; }
+    grep -q "^windows subset: " "$T/ache-cli.err" || { echo "FAIL win reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
+    [ "$(cat "$T/ache-win-keep.exe")" = "sentinel" ] || { echo "FAIL win reject [$src] clobbered output"; exit 1; }
+done
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-win-fib.exe" <<'PYEOF' || { echo "FAIL win structure"; exit 1; }
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+def fail(m):
+    print("win:", m, file=sys.stderr); sys.exit(1)
+def u16(off): return struct.unpack_from("<H", d, off)[0]
+def u32(off): return struct.unpack_from("<I", d, off)[0]
+def u64(off): return struct.unpack_from("<Q", d, off)[0]
+def eq(what, got, want):
+    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
+eq("MZ magic", d[:2], b"MZ")
+pe = u32(0x3C)
+eq("PE signature", d[pe:pe+4], b"PE\0\0")
+coff = pe + 4
+eq("Machine", u16(coff), 0x8664)
+eq("NumberOfSections", u16(coff + 2), 2)
+opt = pe + 24
+eq("Magic", u16(opt), 0x20B)
+eq("AddressOfEntryPoint", u32(opt + 16), 0x1000)
+dirs = [(u32(opt + 112 + 8*i), u32(opt + 116 + 8*i))
+        for i in range(16)]
+for i in range(16):
+    if i not in (1, 5, 12):
+        eq(f"data directory {i}", dirs[i], (0, 0))
+secs = []
+for i in range(2):
+    s = opt + 240 + 40 * i
+    name = d[s:s+8].split(b"\0")[0].decode("ascii", "strict")
+    secs.append(dict(name=name, vsize=u32(s+8), va=u32(s+12),
+                     raw=u32(s+16), ptr=u32(s+20),
+                     chars=u32(s+36)))
+eq("section names", [s["name"] for s in secs],
+   [".text", ".data"])
+text, data_sec = secs
+eq(".text characteristics", text["chars"], 0x60000020)
+eq(".data characteristics", data_sec["chars"], 0xC0000040)
+eq("SizeOfUninitializedData", u32(opt + 12), 16777216)
+arena_tail = data_sec["vsize"] - data_sec["raw"]
+if not 16777216 - 512 < arena_tail <= 16777216:
+    fail(f".data zero-fill tail {arena_tail} is not the 16 MiB arena")
+def align_up(v, a):
+    return (v + a - 1) // a * a
+eq(".data VA", data_sec["va"],
+   align_up(text["va"] + text["vsize"], 0x1000))
+eq("SizeOfImage", u32(opt + 56),
+   data_sec["va"] + align_up(data_sec["vsize"], 0x1000))
+eq("file size (no overlay)", len(d),
+   data_sec["ptr"] + data_sec["raw"])
+def rva_off(rva):
+    for s in secs:
+        if s["va"] <= rva < s["va"] + max(s["vsize"], s["raw"]):
+            return s["ptr"] + (rva - s["va"])
+    fail(f"RVA {rva:#x} not in any section")
+def cstr(rva):
+    off = rva_off(rva)
+    end = d.find(b"\0", off, off + 256)
+    if end < 0: fail("string not NUL-terminated")
+    return d[off:end].decode("ascii", "strict")
+imp_rva, imp_size = dirs[1]
+eq("import directory size", imp_size, 40)
+eq("reloc directory size", dirs[5][1], 10)
+eq("IAT directory size", dirs[12][1], 32)
+if not data_sec["va"] <= dirs[12][0] < \
+        data_sec["va"] + data_sec["vsize"]:
+    fail("IAT not in .data")
+off = rva_off(imp_rva)
+oft, stamp, fwd, name_rva, ft = \
+    struct.unpack_from("<IIIII", d, off)
+eq("DLL name", cstr(name_rva), "kernel32.dll")
+eq("IAT directory RVA", ft, dirs[12][0])
+names = []
+ilt, iat = rva_off(oft), rva_off(ft)
+for j in range(16):
+    v, w = u64(ilt + 8*j), u64(iat + 8*j)
+    eq("ILT/IAT agree before load", w, v)
+    if v == 0: break
+    names.append(cstr((v & 0x7FFFFFFF) + 2))
+eq("imports", names,
+   ["GetStdHandle", "WriteFile", "ExitProcess"])
+# Program strings and trap messages live in .data; the
+# greeting must not be in .text.
+data_bytes = d[data_sec["ptr"]:
+               data_sec["ptr"] + data_sec["vsize"]]
+text_bytes = d[text["ptr"]:text["ptr"] + text["vsize"]]
+for s in [b"hello, windows", b"division by zero",
+          b"shift count out of range",
+          b"index out of bounds: ", b" (len ",
+          b"slice out of bounds",
+          b"byte index out of bounds",
+          b"chr out of range",
+          b"repeat: result too large",
+          b"key not found: ", b"banana", b"apple",
+          b"one", b"three", b"changed",
+          b"out of memory"]:
+    if s not in data_bytes:
+        fail(f"{s!r} not in .data")
+if b"hello, windows" in text_bytes:
+    fail("greeting leaked into .text")
+if b"three" in text_bytes:
+    fail("string literal leaked into .text")
+# Entry stub: sub rsp, 40 then GetStdHandle(-11) through
+# the IAT, and an ExitProcess call through the IAT exists.
+eq("entry sub rsp,40", text_bytes[:4],
+   bytes([0x48, 0x83, 0xEC, 0x28]))
+eq("entry mov ecx,-11", text_bytes[4:9],
+   bytes([0xB9, 0xF5, 0xFF, 0xFF, 0xFF]))
+calls = []
+for i in range(len(text_bytes) - 6):
+    if text_bytes[i] == 0xFF and text_bytes[i+1] == 0x15:
+        disp = struct.unpack_from("<i", text_bytes, i + 2)[0]
+        calls.append(text["va"] + i + 6 + disp)
+for slot in range(3):
+    if dirs[12][0] + 8 * slot not in calls:
+        fail(f"no call through IAT slot {slot}")
+PYEOF
+else
+    echo "SKIP win structural (python3 not found)"
+fi
+if command -v objdump > /dev/null 2>&1; then
+    objdump -f "$T/ache-win-fib.exe" > "$T/ache-win.objdump"
+    grep -Eq 'file format pei-x86-64' "$T/ache-win.objdump" || { echo "FAIL win objdump format"; exit 1; }
+    grep -Eq 'start address 0x0*140001000' "$T/ache-win.objdump" || { echo "FAIL win objdump start"; exit 1; }
+    objdump -p "$T/ache-win-fib.exe" > "$T/ache-win.objdump-p"
+    grep -Fq 'DLL Name: kernel32.dll' "$T/ache-win.objdump-p" || { echo "FAIL win objdump dll"; exit 1; }
+    for n in GetStdHandle WriteFile ExitProcess; do
+        grep -Eq "[[:space:]]$n\$" "$T/ache-win.objdump-p" || { echo "FAIL win objdump import $n"; exit 1; }
+    done
+    objdump -d -M intel --no-show-raw-insn \
+        --start-address=0x140001000 --stop-address=0x140001045 \
+        "$T/ache-win-fib.exe" > "$T/ache-win.objdump-d"
+    grep -Eq 'sub[[:space:]]+rsp,0x28' "$T/ache-win.objdump-d" || { echo "FAIL win objdump entry sub"; exit 1; }
+    grep -Eq 'mov[[:space:]]+ecx,0xfffffff5' "$T/ache-win.objdump-d" || { echo "FAIL win objdump std handle"; exit 1; }
+    if grep -q '(bad)' "$T/ache-win.objdump-d"; then
+        echo "FAIL win objdump bad instruction"; exit 1
+    fi
+    objdump -d -M intel --no-show-raw-insn \
+        "$T/ache-win-fib.exe" > "$T/ache-win.objdump-full"
+    grep -Eq '\[[a-z0-9]+\+[a-z0-9]+\*8\+0x0\]' \
+        "$T/ache-win.objdump-full" || { echo "FAIL win objdump indexed addressing"; exit 1; }
+    grep -Eq 'movzx[[:space:]]+r8d,BYTE PTR \[r14\+rax\*1\+0x0\]' \
+        "$T/ache-win.objdump-full" || { echo "FAIL win objdump byte load"; exit 1; }
+    grep -Eq 'shr[[:space:]]+r8,0x21' \
+        "$T/ache-win.objdump-full" || { echo "FAIL win objdump hash shift"; exit 1; }
+    grep -Eq 'mov[[:space:]]+BYTE PTR \[r14\+rax\*1\+0x0\],r8b' \
+        "$T/ache-win.objdump-full" || { echo "FAIL win objdump byte store"; exit 1; }
+    grep -Eq 'addsd[[:space:]]+xmm0,xmm1' \
+        "$T/ache-win.objdump-full" || { echo "FAIL win objdump addsd"; exit 1; }
+    grep -Eq 'sqrtsd[[:space:]]+xmm0,xmm0' \
+        "$T/ache-win.objdump-full" || { echo "FAIL win objdump sqrtsd"; exit 1; }
+    grep -Eq 'cvtsi2sd[[:space:]]+xmm1,rcx' \
+        "$T/ache-win.objdump-full" || { echo "FAIL win objdump cvtsi2sd"; exit 1; }
+else
+    echo "SKIP win objdump (objdump not found)"
+fi
+echo "PASS windows target driver"
+# Mach-O writer: compiler/native/macho.ache lays out an arm64
+# macOS executable (LC_MAIN, dyld and libSystem declared, raw
+# BSD write/exit syscalls) and signs it ad-hoc itself: the
+# CodeDirectory page hashes are SHA-256 computed in Ache. The
+# product cannot run here, so validation is structural:
+# determinism by cmp, CLI parity with pe, and a python3 parse
+# of the header, segments, load commands and signature,
+# recomputing every page hash and the UUID. Building and
+# parsing need no Mac; kernel/dyld acceptance and AMFI
+# enforcement are not proven by this block.
+"$SEED" check compiler/native/macho.ache > /dev/null
+"$SEED" emit-c compiler/native/macho.ache > "$T/ache-macho.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-macho" "$T/ache-macho.c"
+$TO "$T/ache-macho" "$T/ache-hello-macho"
+$TO "$T/ache-macho" "$T/ache-hello-macho2"
+cmp "$T/ache-hello-macho" "$T/ache-hello-macho2"
+rm -f "$T/ache-macho-extra-out"
+rc=0; "$T/ache-macho" "$T/ache-macho-extra-out" extra > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL macho extra argument rc=$rc"; exit 1; }
+grep -q "^usage:" "$T/ache-cli.err" || { echo "FAIL macho extra argument message"; exit 1; }
+[ ! -e "$T/ache-macho-extra-out" ] || { echo "FAIL macho extra argument wrote output"; exit 1; }
+rc=0; "$T/ache-macho" > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL macho no argument rc=$rc"; exit 1; }
+grep -q "^usage:" "$T/ache-cli.err" || { echo "FAIL macho no argument message"; exit 1; }
+(cd "$T" && "$T/ache-macho" --help > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL macho --help rc"; exit 1; }
+grep -q "^usage:" "$T/ache-cli.out" || { echo "FAIL macho --help output"; exit 1; }
+[ ! -e "$T/--help" ] || { echo "FAIL macho --help wrote a file"; exit 1; }
+for flag in --version -V; do
+    (cd "$T" && "$T/ache-macho" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL macho $flag rc"; exit 1; }
+    [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL macho $flag output"; cat "$T/ache-cli.out"; exit 1; }
+    [ ! -e "$T/$flag" ] || { echo "FAIL macho $flag wrote a file"; exit 1; }
+done
+[ "$(wc -c < "$T/ache-hello-macho")" -eq 33217 ] || { echo "FAIL macho size"; exit 1; }
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-hello-macho" <<'PYEOF2' || { echo "FAIL macho structure"; exit 1; }
+import hashlib, struct, sys
+d = open(sys.argv[1], "rb").read()
+def fail(m):
+    print("macho:", m, file=sys.stderr); sys.exit(1)
+def need(off, n, what):
+    if off < 0 or off + n > len(d): fail(f"{what} out of bounds")
+def u32(off, what="u32"): need(off, 4, what); return struct.unpack_from("<I", d, off)[0]
+def u64(off, what="u64"): need(off, 8, what); return struct.unpack_from("<Q", d, off)[0]
+def be32(off, what="be32"): need(off, 4, what); return struct.unpack_from(">I", d, off)[0]
+def eq(what, got, want):
+    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
+eq("magic", u32(0), 0xFEEDFACF)
+eq("cputype", u32(4), 0x0100000C)
+eq("cpusubtype", u32(8), 0)
+eq("filetype", u32(12), 2)
+ncmds, sizeofcmds = u32(16), u32(20)
+eq("ncmds", ncmds, 13)
+eq("sizeofcmds", sizeofcmds, 776)
+eq("flags", u32(24), 0x00200085)
+eq("reserved", u32(28), 0)
+cmds = []
+off = 32
+for _ in range(ncmds):
+    need(off, 8, "load command")
+    cmd, size = u32(off), u32(off + 4)
+    if size < 8 or size % 8: fail(f"bad cmdsize {size} at {off}")
+    need(off, size, "load command body")
+    cmds.append((cmd, off, size))
+    off += size
+eq("commands end", off, 32 + sizeofcmds)
+eq("command order", [c for c, _, _ in cmds],
+   [0x19, 0x19, 0x19, 0x19, 0x80000022, 0x2, 0xB, 0xE,
+    0x1B, 0x32, 0x80000028, 0xC, 0x1D])
+segs = []
+for cmd, o, size in cmds:
+    if cmd != 0x19: continue
+    name = d[o+8:o+24].split(b"\0")[0].decode("ascii", "strict")
+    seg = dict(name=name, vmaddr=u64(o+24), vmsize=u64(o+32),
+               fileoff=u64(o+40), filesize=u64(o+48),
+               maxprot=u32(o+56), initprot=u32(o+60),
+               nsects=u32(o+64))
+    eq(f"{name} cmdsize", size, 72 + seg["nsects"] * 80)
+    if seg["vmaddr"] % 0x4000 != seg["fileoff"] % 0x4000:
+        fail(f"{name} vmaddr/fileoff not congruent mod 16K")
+    secs = []
+    for i in range(seg["nsects"]):
+        s = o + 72 + 80 * i
+        secs.append(dict(
+            name=d[s:s+16].split(b"\0")[0].decode("ascii", "strict"),
+            seg=d[s+16:s+32].split(b"\0")[0].decode("ascii", "strict"),
+            addr=u64(s+32), size=u64(s+40), offset=u32(s+48),
+            align=u32(s+52), flags=u32(s+64)))
+    seg["secs"] = secs
+    segs.append(seg)
+eq("segments", [(s["name"], s["vmaddr"], s["vmsize"], s["fileoff"],
+                 s["filesize"], s["maxprot"], s["initprot"])
+                for s in segs],
+   [("__PAGEZERO", 0, 0x100000000, 0, 0, 0, 0),
+    ("__TEXT", 0x100000000, 0x4000, 0, 0x4000, 5, 5),
+    ("__DATA", 0x100004000, 0x4000, 0x4000, 0x4000, 3, 3),
+    ("__LINKEDIT", 0x100008000, 0x4000, 0x8000, 449, 1, 1)])
+eq("__TEXT sections",
+   [(s["name"], s["addr"], s["size"], s["offset"], s["flags"])
+    for s in segs[1]["secs"]],
+   [("__text", 0x100000400, 36, 0x400, 0x80000400)])
+eq("__DATA sections",
+   [(s["name"], s["addr"], s["size"], s["offset"], s["flags"])
+    for s in segs[2]["secs"]],
+   [("__data", 0x100004000, 6, 0x4000, 0)])
+eq("message", d[0x4000:0x4006], b"hello\n")
+words = [u32(0x400 + 4*i) for i in range(9)]
+eq("entry code", words,
+   [0xD2800020, 0x90000021, 0x91000021, 0xD28000C2,
+    0xD2800090, 0xD4001001, 0xD2800540, 0xD2800030,
+    0xD4001001])
+by_cmd = {c: o for c, o, _ in cmds}
+o = by_cmd[0x80000022]
+eq("dyld info zeroed", d[o+8:o+48], b"\0" * 40)
+o = by_cmd[0x2]
+eq("symtab", [u32(o+8+4*i) for i in range(4)],
+   [0x8000, 1, 0x8010, 21])
+o = by_cmd[0xB]
+eq("dysymtab", [u32(o+8+4*i) for i in range(6)],
+   [0, 0, 0, 1, 1, 0])
+eq("dysymtab tail zeroed", d[o+32:o+80], b"\0" * 48)
+eq("symbol", (u32(0x8000), d[0x8004], d[0x8005], u64(0x8008)),
+   (1, 0x0F, 1, 0x100000000))
+eq("strtab", d[0x8010:0x8025], b"\0__mh_execute_header\0")
+o = by_cmd[0xE]
+eq("dylinker name", d[o+12:o+26], b"/usr/lib/dyld\0")
+o = by_cmd[0x32]
+eq("build version", [u32(o+8+4*i) for i in range(4)],
+   [1, 0xB0000, 0xB0000, 0])
+o = by_cmd[0x80000028]
+eq("main entryoff", u64(o+8), 0x400)
+eq("main stacksize", u64(o+16), 0)
+o = by_cmd[0xC]
+eq("dylib name", d[o+24:o+51], b"/usr/lib/libSystem.B.dylib\0")
+o = by_cmd[0x1D]
+sig_off, sig_size = u32(o+8), u32(o+12)
+eq("signature offset", sig_off, 32816)
+eq("signature 16-aligned", sig_off % 16, 0)
+eq("signature is last", sig_off + sig_size, len(d))
+# UUID is the first half of the hash of the unsigned image.
+o = by_cmd[0x1B]
+z = bytearray(d[:sig_off]); z[o+8:o+24] = b"\0" * 16
+eq("uuid from content", d[o+8:o+24],
+   hashlib.sha256(bytes(z)).digest()[:16])
+# Ad-hoc signature: big-endian SuperBlob + CodeDirectory.
+eq("superblob magic", be32(sig_off), 0xFADE0CC0)
+eq("superblob length", be32(sig_off+4), sig_size)
+eq("superblob count", be32(sig_off+8), 1)
+eq("blob index", (be32(sig_off+12), be32(sig_off+16)), (0, 20))
+cd = sig_off + 20
+eq("codedirectory magic", be32(cd), 0xFADE0C02)
+eq("codedirectory length", be32(cd+4), sig_size - 20)
+eq("codedirectory version", be32(cd+8), 0x20400)
+eq("codedirectory flags", be32(cd+12), 0x20002)
+hash_off, ident_off = be32(cd+16), be32(cd+20)
+eq("ident offset", ident_off, 88)
+eq("special slots", be32(cd+24), 0)
+nslots, code_limit = be32(cd+28), be32(cd+32)
+eq("code limit", code_limit, sig_off)
+eq("code slots", nslots, (code_limit + 4095) // 4096)
+eq("hash size/type/platform/page", list(d[cd+36:cd+40]),
+   [32, 2, 0, 12])
+eq("exec seg", [struct.unpack_from(">Q", d, cd+64+8*i)[0]
+                for i in range(3)], [0, 0x4000, 1])
+eq("ident", d[cd+ident_off:cd+hash_off], b"ache\0")
+for i in range(nslots):
+    page = d[i*4096:min((i+1)*4096, code_limit)]
+    eq(f"page hash {i}",
+       d[cd+hash_off+32*i:cd+hash_off+32*(i+1)],
+       hashlib.sha256(page).digest())
+eq("signature exact end", cd + be32(cd+4), len(d))
+PYEOF2
+else
+    echo "SKIP macho structural (python3 not found)"
+fi
+
+# macOS driver: compiler/native/mac.ache lowers the
+# int/fn/print/array/string/map/struct/enum/match/float subset
+# to an arm64 Mach-O
+# executable,
+# assembled by markers like the Windows driver (parser,
+# Mach-O encoder and writer, subset lowering) and
+# seed-compiled. The product cannot run here, so
+# validation is structural: a python3 parse of segments,
+# __data strings and the ad-hoc signature (page hashes
+# and UUID recomputed), llvm-objdump disassembly when
+# available, determinism, CLI parity and clean subset
+# rejection. Loader acceptance and macOS execution are
+# not proven by this block.
+{
+    awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+    awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/native/macho.ache
+    awk '/^\/\/ ---- Mach-O writer/{on=1} /^fn main\(\)/{on=0} on' compiler/native/macho.ache
+    cat compiler/native/mac.ache
+} > "$T/ache-mac.ache"
+"$SEED" check "$T/ache-mac.ache" > /dev/null
+"$SEED" emit-c "$T/ache-mac.ache" > "$T/ache-mac.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-mac" "$T/ache-mac.c"
+cat > "$T/ache-mac-fib.ache" <<'EOF'
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+let mut total = 0
+let greeting = "hello, macos"
+let mut counts = map_new()
+struct Point { x: int, y: int }
+struct Named { name: string, at: Point, flag: bool }
+enum Shape { Circle(int), Label(string), Dot }
+enum len { Num(int), None }
+let origin = Point(3, 4)
+let mut cur_shape = Shape.Dot
+fn dist2(p: Point) -> int { return p.x * p.x + p.y * p.y }
+fn describe(s: Shape) -> string {
+    return match s {
+        Shape.Circle(r) => "circle " + str(r),
+        Shape.Label(t) => t,
+        Shape.Dot => "dot"
+    }
+}
+fn mk_point() -> Point { return Point(6, 8) }
+fn main() -> int {
+    print(greeting)
+    let mut i = 0
+    while i < 10 {
+        print(fib(i))
+        i += 1
+    }
+    i = 1
+    while i <= 100 {
+        total += i
+        i += 1
+    }
+    print(total)
+    print(-9223372036854775808)
+    print(len(greeting))
+    print(greeting == "hello, macos")
+    print(17 / 5)
+    print(17 % 5)
+    print(1 << 40)
+    eprint("to stderr")
+    let mut xs = [10, 20, 30]
+    push(xs, 40)
+    xs[1] += 5
+    let mut array_total = 0
+    for x in xs {
+        array_total += x
+        push(xs, 99)
+    }
+    print(array_total)
+    print(len(xs))
+    print(xs[3])
+    let ys = xs
+    print(ys[0])
+    let mut empty = []
+    push(empty, 9)
+    print(empty[0])
+    let mut joined = greeting + "!"
+    joined += "?"
+    print(joined)
+    print(slice(joined, 7, 14))
+    print(byte_at(joined, 0))
+    print(chr(65) + str(-42))
+    print(upper("aBc9") + lower("AbC9"))
+    print(trim("  pad\t"))
+    print(contains(joined, "ello"))
+    print(starts_with(joined, "hell"))
+    print(ends_with(joined, "!?"))
+    print(index_of(joined, "o"))
+    print(repeat("ab", 3))
+    let mut words = ["one", "two"]
+    push(words, "three")
+    words[0] += "!"
+    words[1] = "TWO"
+    let mut seen = ""
+    for w in words {
+        seen += w
+        push(words, "late")
+        words[1] = "changed"
+    }
+    print(seen)
+    print(len(words))
+    print(words[2] == "three")
+    print(len(words[0]))
+    let mut m = map_new()
+    map_set(m, "banana", 2)
+    map_set(m, "apple", 5)
+    map_set(m, "cherry", 1)
+    map_set(m, "apple", 7)
+    print(map_get(m, "apple"))
+    print(map_has(m, "rust"))
+    print(map_len(m))
+    for k in map_keys(m) {
+        print(k + "=" + str(map_get(m, k)))
+    }
+    i = 0
+    while i < 500 {
+        map_set(m, "k" + str(i), i * 2)
+        i += 1
+    }
+    print(map_len(m))
+    print(map_get(m, "k499"))
+    map_set(counts, "bumps", 1)
+    map_set(counts, "bumps", map_get(counts, "bumps") + 1)
+    print(map_get(counts, "bumps"))
+    let alias = m
+    print(map_len(alias))
+    let mut cloned = copy(m)
+    map_set(cloned, "apple", 99)
+    print(map_get(m, "apple"))
+    print(map_get(cloned, "apple"))
+    print(len(map_keys(map_new())))
+    let mut pt = Point(3, 4)
+    let mut pt2 = pt
+    pt2.x = 50
+    print(pt.x)
+    print(dist2(pt))
+    print(dist2(mk_point()))
+    print(origin.x + origin.y)
+    let mut named = Named("ada", Point(1, 2), true)
+    named.at.y += 10
+    named.name += "!"
+    print(named.name)
+    print(named.at.y)
+    print(named.flag)
+    cur_shape = Shape.Circle(7)
+    print(describe(cur_shape))
+    print(describe(Shape.Label("hi")))
+    print(describe(Shape.Dot))
+    print(cur_shape == Shape.Circle(7))
+    print(cur_shape == Shape.Label("x"))
+    print(Shape.Label("a" + "b") == Shape.Label("ab"))
+    print(match 3 { 1 => "one", 3 => "three", _ => "other" })
+    print(match "hi" { "hi" => 1, _ => 2 })
+    print(match true { true => 1, false => 0 })
+    print(match -5 { -5 => 9, _ => 0 })
+    print(match len.Num(4) { len.Num(v) => v, len.None => 0 })
+    let mut fx = 1.5 + 2
+    fx += 0.25
+    print(fx)
+    print(parse_float("2.5e2"))
+    print(str_float(0.1 + 0.2))
+    print(sqrt(2.0))
+    print(floor(-1.5) + ceil(1.1))
+    print(is_nan(parse_float("junk")))
+    print(min(1.5, 2.5) + max(1, 2))
+    print(match fx { 3.75 => 1, _ => 2 })
+    print(join(split("a,b", ","), "-"))
+    print(len("hi"))
+    return 7
+}
+EOF
+$TO "$T/ache-mac" build --target macos-arm64 \
+    "$T/ache-mac-fib.ache" -o "$T/ache-mac-fib"
+$TO "$T/ache-mac" "$T/ache-mac-fib.ache" "$T/ache-mac-fib2"
+cmp "$T/ache-mac-fib" "$T/ache-mac-fib2"
+[ -x "$T/ache-mac-fib" ] || { echo "FAIL mac output not executable"; exit 1; }
+rc=0; "$T/ache-mac" "$T/ache-mac-fib.ache" \
+    "$T/ache-mac-fib" > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL mac overwrite rc=$rc"; exit 1; }
+$TO "$T/ache-mac" build --target=macos-arm64 \
+    "$T/ache-mac-fib.ache" --output="$T/ache-mac-fib" --force
+cmp "$T/ache-mac-fib" "$T/ache-mac-fib2"
+(cd "$T" && "$T/ache-mac" --help > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL mac --help rc"; exit 1; }
+grep -q "^usage: ache build --target macos-arm64" "$T/ache-cli.out" || { echo "FAIL mac --help output"; exit 1; }
+[ ! -e "$T/--help" ] || { echo "FAIL mac --help wrote a file"; exit 1; }
+for flag in --version -V; do
+    (cd "$T" && "$T/ache-mac" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL mac $flag rc"; exit 1; }
+    [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL mac $flag output"; exit 1; }
+done
+for args in "build" "build $T/ache-mac-fib.ache" \
+    "build --target linux-x86_64 $T/ache-mac-fib.ache -o $T/ache-mac-x" \
+    "build --target macos-arm64 $T/ache-mac-fib.ache" \
+    "build --target macos-arm64 --target macos-arm64 $T/ache-mac-fib.ache -o $T/ache-mac-x" \
+    "build --bogus $T/ache-mac-fib.ache -o $T/ache-mac-x" \
+    "$T/ache-mac-fib.ache" \
+    "$T/ache-mac-fib.ache $T/ache-mac-fib.ache"; do
+    rc=0; "$T/ache-mac" $args > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL mac cli [$args] rc=$rc"; exit 1; }
+done
+[ ! -e "$T/ache-mac-x" ] || { echo "FAIL mac cli wrote output"; exit 1; }
+printf 'sentinel' > "$T/ache-mac-keep"
+for src in \
+    'fn main() { let xs = [1.5] print(1) }' \
+    'fn main() { print(1.5 % 2.0) }' \
+    'fn main() { print(1 == 1.0) }' \
+    'fn main() { let mut f = 1.5 f %= 2.0 }' \
+    'fn main() { let mut f = 1.5 f += 1 }' \
+    'fn main() { print(1e999) }' \
+    'fn main() { print(floor(1)) }' \
+    'fn main() { print(min(1, 1.5)) }' \
+    'struct S { x: int } fn main() { let s = S(1) s.x = 2 }' \
+    'struct S { x: int } fn main() { let s = S(1) print(s.y) }' \
+    'struct S { x: int } fn main() { let s = S(1, 2) print(1) }' \
+    'struct S { x: int, x: int } fn main() { print(1) }' \
+    'struct S { s: S } fn main() { print(1) }' \
+    'struct A { b: B } struct B { a: A } fn main() { print(1) }' \
+    'enum E { A(int) } fn main() { let e = E.A print(1) }' \
+    'enum E { A } fn main() { let e = E.A(1) print(1) }' \
+    'enum E { A, B } fn main() { print(match E.A { E.A => 1 }) }' \
+    'fn main() { print(match 1 { 1 => 2 }) }' \
+    'fn main() { print(match 1 { _ => 2, 1 => 3 }) }' \
+    'fn main() { print(match 1 { 1 => 2, 1 => 3, _ => 4 }) }' \
+    'struct S { x: int } fn main() { print(S(1) == S(1)) }' \
+    'struct S { x: int } fn main() { print(S(1)) }' \
+    'fn main() { print(match true { true => 1 }) }' \
+    'struct S { x: Nope } fn main() { print(1) }' \
+    'fn main() { let xs = [true] print(xs[0]) }' \
+    'fn main() { let xs = [[1]] print(xs[0]) }' \
+    'fn main() { let xs = [1, "a"] print(xs[0]) }' \
+    'fn main() { let xs = [1] push(xs, 2) }' \
+    'fn main() { push([1], 2) }' \
+    'fn main() { let mut xs = [1] push(xs, "a") }' \
+    'fn main() { let xs = [1] xs[0] = 2 }' \
+    'fn main() { let xs = [1] let mut ys = xs print(ys[0]) }' \
+    'fn main() { let xs = [1] let mut ys = match 1 { 1 => xs, _ => xs } print(ys[0]) }' \
+    'fn main() { let xs = [1] print(xs) }' \
+    'fn main() { let xs = [1] let ys = [1] print(xs == ys) }' \
+    'fn main() { let mut xs = [1] print(pop(xs)) }' \
+    'fn main() { let xs = [1] let ys = copy(xs) print(ys[0]) }' \
+    'let xs = [1, 2] fn main() { print(xs[0]) }' \
+    'fn main() { let xs = ["a", 1] print(xs[0]) }' \
+    'fn main() { let xs = [["a"]] print(xs[0]) }' \
+    'fn main() { let mut xs = [] push(xs, "a") }' \
+    'fn main() { let mut xs = ["a"] push(xs, 1) }' \
+    'fn main() { let mut xs = ["a"] xs[0] = 1 }' \
+    'fn main() { let xs = ["a"] let ys = ["a"] print(xs == ys) }' \
+    'fn main() { let xs = ["a"] print(xs) }' \
+    'fn main() { let xs = ["a"] let mut ys = xs print(ys[0]) }' \
+    'let xs = ["a"] fn main() { print(xs[0]) }' \
+    'fn main() { print("a" + 1) }' \
+    'fn main() { print("a" < "b") }' \
+    'fn main() { let s = "ab" print(s[0]) }' \
+    'fn main() { for c in "ab" { print(c) } }' \
+    'fn main() { print(slice("a", 1)) }' \
+    'fn main() { print(byte_at("a", "b")) }' \
+    'fn main() { print(chr("a")) }' \
+    'fn main() { let m = map_new() map_set(m, "a", 1) }' \
+    'fn main() { map_set(map_new(), "a", 1) }' \
+    'let g = map_new() fn main() { map_set(g, "a", 1) }' \
+    'fn main() { let m = map_new() let mut n = m map_set(n, "a", 1) }' \
+    'let g = map_new() fn main() { let mut n = g map_set(n, "a", 1) }' \
+    'fn main() { let mut m = map_new() print(m) }' \
+    'fn main() { let mut m = map_new() let n = map_new() print(m == n) }' \
+    'fn main() { let mut m = map_new() print(len(m)) }' \
+    'fn main() { let mut m = map_new() print(m["a"]) }' \
+    'fn main() { let mut m = map_new() for k in m { print(k) } }' \
+    'fn main() { let mut m = map_new() print(map_get(m, 1)) }' \
+    'fn main() { let mut m = map_new() print(map_get(m)) }' \
+    'fn main() { let mut m = map_new() map_set(m, "a", "b") }' \
+    'fn main() { print(map_keys(1)) }' \
+    'fn main() { let mut xs = [1] map_set(xs, "a", 1) }' \
+    'fn main() { let mut m = map_new() print(map_set(m, "a", 1)) }' \
+    'fn main() { let mut s = "a" s += 1 print(s) }' \
+    'fn main() { let xs = ["a"] push(xs, "b") }' \
+    'fn main() { let xs = ["a"] xs[0] = "b" }' \
+    'fn main() { print(len(1)) }' \
+    'fn main() { for i in 0..3 { print(i) } }' \
+    'fn main() { print(nope) }' \
+    'fn main() { print(9223372036854775808) }' \
+    'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
+    'fn main(x: int) { print(x) }' \
+    'fn f() -> int { print(1) } fn main() { print(f()) }'; do
+    printf '%s\n' "$src" > "$T/ache-mac-bad.ache"
+    rc=0; "$T/ache-mac" build --target macos-arm64 \
+        "$T/ache-mac-bad.ache" -o "$T/ache-mac-keep" \
+        --force > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL mac reject [$src] rc=$rc"; exit 1; }
+    grep -q "^macos subset: " "$T/ache-cli.err" || { echo "FAIL mac reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
+    [ "$(cat "$T/ache-mac-keep")" = "sentinel" ] || { echo "FAIL mac reject [$src] clobbered output"; exit 1; }
+done
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-mac-fib" <<'PYEOF3' || { echo "FAIL mac structure"; exit 1; }
+import hashlib, struct, sys
+d = open(sys.argv[1], "rb").read()
+def fail(m):
+    print("mac:", m, file=sys.stderr); sys.exit(1)
+def u32(off): return struct.unpack_from("<I", d, off)[0]
+def u64(off): return struct.unpack_from("<Q", d, off)[0]
+def be32(off): return struct.unpack_from(">I", d, off)[0]
+def eq(what, got, want):
+    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
+eq("magic", u32(0), 0xFEEDFACF)
+eq("cputype", u32(4), 0x0100000C)
+eq("filetype", u32(12), 2)
+ncmds, sizeofcmds = u32(16), u32(20)
+eq("ncmds", ncmds, 13)
+eq("sizeofcmds", sizeofcmds, 856)
+cmds = []
+off = 32
+for _ in range(ncmds):
+    cmd, size = u32(off), u32(off + 4)
+    if size < 8 or size % 8: fail(f"bad cmdsize {size}")
+    cmds.append((cmd, off, size))
+    off += size
+eq("commands end", off, 32 + sizeofcmds)
+segs = []
+for cmd, o, size in cmds:
+    if cmd != 0x19: continue
+    name = d[o+8:o+24].split(b"\0")[0].decode("ascii", "strict")
+    seg = dict(name=name, vmaddr=u64(o+24), vmsize=u64(o+32),
+               fileoff=u64(o+40), filesize=u64(o+48),
+               maxprot=u32(o+56), initprot=u32(o+60),
+               nsects=u32(o+64))
+    if seg["vmaddr"] % 0x4000 != seg["fileoff"] % 0x4000:
+        fail(f"{name} vmaddr/fileoff not congruent mod 16K")
+    secs = []
+    for i in range(seg["nsects"]):
+        s = o + 72 + 80 * i
+        secs.append(dict(
+            name=d[s:s+16].split(b"\0")[0].decode("ascii", "strict"),
+            addr=u64(s+32), size=u64(s+40), offset=u32(s+48),
+            flags=u32(s+64)))
+    seg["secs"] = secs
+    segs.append(seg)
+eq("segment names", [s["name"] for s in segs],
+   ["__PAGEZERO", "__TEXT", "__DATA", "__LINKEDIT"])
+text, data_seg, linkedit = segs[1], segs[2], segs[3]
+eq("__TEXT prot", (text["maxprot"], text["initprot"]), (5, 5))
+eq("__DATA prot", (data_seg["maxprot"], data_seg["initprot"]), (3, 3))
+eq("__DATA after __TEXT", data_seg["fileoff"],
+   text["fileoff"] + text["filesize"])
+eq("__LINKEDIT after __DATA", linkedit["fileoff"],
+   data_seg["fileoff"] + data_seg["filesize"])
+eq("vmaddr delta", data_seg["vmaddr"] - data_seg["fileoff"],
+   0x100000000)
+eq("__DATA sections",
+   [s["name"] for s in data_seg["secs"]], ["__data", "__bss"])
+bss = data_seg["secs"][1]
+eq("__bss flags", bss["flags"], 1)
+eq("__bss size", bss["size"], 16777216)
+eq("__bss offset", bss["offset"], 0)
+eq("__bss after __data", bss["addr"],
+   data_seg["secs"][0]["addr"] + data_seg["secs"][0]["size"])
+if data_seg["vmsize"] - data_seg["filesize"] < 16777216:
+    fail("__DATA vmsize does not cover the 16 MiB arena")
+if linkedit["vmaddr"] - data_seg["vmaddr"] <= 16777216:
+    fail("__LINKEDIT vmaddr overlaps the arena")
+by_cmd = {c: o for c, o, _ in cmds}
+o = by_cmd[0x80000028]
+eq("main entryoff", u64(o+8), 0x400)
+# Program strings and trap messages live in __data; the
+# greeting must not be in __text.
+data_bytes = d[data_seg["fileoff"]:
+               data_seg["fileoff"] + data_seg["secs"][0]["size"]]
+text_bytes = d[text["secs"][0]["offset"]:
+               text["secs"][0]["offset"] + text["secs"][0]["size"]]
+for s in [b"hello, macos", b"division by zero",
+          b"shift count out of range",
+          b"index out of bounds: ", b" (len ",
+          b"slice out of bounds",
+          b"byte index out of bounds",
+          b"chr out of range",
+          b"repeat: result too large",
+          b"key not found: ", b"banana", b"apple",
+          b"one", b"three", b"changed",
+          b"out of memory"]:
+    if s not in data_bytes:
+        fail(f"{s!r} not in __data")
+if b"hello, macos" in text_bytes:
+    fail("greeting leaked into __text")
+if b"three" in text_bytes:
+    fail("string literal leaked into __text")
+# Entry stub initializes the string global, calls main,
+# then exits via svc: first bl targets inside __text and
+# an svc #0x80 word exists.
+words = [struct.unpack_from("<I", text_bytes, 4*i)[0]
+         for i in range(len(text_bytes) // 4)]
+if 0xD4001001 not in words:
+    fail("no svc #0x80 in __text")
+bls = [w for w in words if w & 0xFC000000 == 0x94000000]
+if len(bls) < 5:
+    fail(f"too few bl instructions: {len(bls)}")
+# Ad-hoc signature recomputed over the whole image.
+o = by_cmd[0x1D]
+sig_off, sig_size = u32(o+8), u32(o+12)
+eq("signature 16-aligned", sig_off % 16, 0)
+eq("signature is last", sig_off + sig_size, len(d))
+o = by_cmd[0x1B]
+z = bytearray(d[:sig_off]); z[o+8:o+24] = b"\0" * 16
+eq("uuid from content", d[o+8:o+24],
+   hashlib.sha256(bytes(z)).digest()[:16])
+eq("superblob magic", be32(sig_off), 0xFADE0CC0)
+cd = sig_off + 20
+eq("codedirectory magic", be32(cd), 0xFADE0C02)
+eq("codedirectory flags", be32(cd+12), 0x20002)
+hash_off, ident_off = be32(cd+16), be32(cd+20)
+nslots, code_limit = be32(cd+28), be32(cd+32)
+eq("code limit", code_limit, sig_off)
+eq("code slots", nslots, (code_limit + 4095) // 4096)
+eq("exec seg", [struct.unpack_from(">Q", d, cd+64+8*i)[0]
+                for i in range(3)], [0, text["filesize"], 1])
+eq("ident", d[cd+ident_off:cd+hash_off], b"ache\0")
+for i in range(nslots):
+    page = d[i*4096:min((i+1)*4096, code_limit)]
+    eq(f"page hash {i}",
+       d[cd+hash_off+32*i:cd+hash_off+32*(i+1)],
+       hashlib.sha256(page).digest())
+PYEOF3
+else
+    echo "SKIP mac structural (python3 not found)"
+fi
+LLVM_OBJDUMP=""
+if command -v llvm-objdump > /dev/null 2>&1; then
+    LLVM_OBJDUMP=llvm-objdump
+elif command -v llvm-objdump-23 > /dev/null 2>&1; then
+    LLVM_OBJDUMP=llvm-objdump-23
+fi
+if [ -n "$LLVM_OBJDUMP" ]; then
+    $LLVM_OBJDUMP --macho --private-headers "$T/ache-mac-fib" \
+        > "$T/ache-mac.objdump"
+    grep -Eq 'MH_MAGIC_64[[:space:]]+ARM64' "$T/ache-mac.objdump" || { echo "FAIL mac objdump header"; exit 1; }
+    grep -Fq 'segname __DATA' "$T/ache-mac.objdump" || { echo "FAIL mac objdump __DATA"; exit 1; }
+    grep -Fq 'sectname __bss' "$T/ache-mac.objdump" || { echo "FAIL mac objdump __bss"; exit 1; }
+    $LLVM_OBJDUMP --macho --disassemble "$T/ache-mac-fib" \
+        > "$T/ache-mac.objdump-d"
+    grep -Eq 'svc[[:space:]]+#0x80' "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump svc"; exit 1; }
+    grep -Eq 'stp[[:space:]]+x29, x30' "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump frame"; exit 1; }
+    grep -Eq 'sdiv[[:space:]]+x0, x0, x1' "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump sdiv"; exit 1; }
+    grep -Eq 'ldr[[:space:]]+x0, \[x1, x0, lsl #3\]' "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump indexed load"; exit 1; }
+    grep -Eq 'str[[:space:]]+x20, \[x1, x0, lsl #3\]' "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump indexed store"; exit 1; }
+    grep -Eq 'ldrb[[:space:]]+w[0-9]+, \[x[0-9]+, x[0-9]+\]' \
+        "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump byte load"; exit 1; }
+    grep -Eq 'strb[[:space:]]+w[0-9]+, \[x[0-9]+, x[0-9]+\]' \
+        "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump byte store"; exit 1; }
+    grep -Eq 'lsr[[:space:]]+x2, x0, #33' \
+        "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump hash shift"; exit 1; }
+    grep -Eq 'fadd[[:space:]]+d0, d0, d1' \
+        "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump fadd"; exit 1; }
+    grep -Eq 'fsqrt[[:space:]]+d0, d0' \
+        "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump fsqrt"; exit 1; }
+    grep -Eq 'scvtf[[:space:]]+d1, x1' \
+        "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump scvtf"; exit 1; }
+    if grep -q '<unknown>' "$T/ache-mac.objdump-d"; then
+        echo "FAIL mac objdump unknown instruction"; exit 1
+    fi
+else
+    echo "SKIP mac objdump (llvm-objdump not found)"
+fi
+echo "PASS macos target driver"
+
+# Linux arm64 driver: compiler/native/linux.ache lowers
+# the arrays/strings/maps subset to a static AArch64 ELF,
+# assembled by markers like the macOS driver (parser, the
+# shared AArch64 encoder from macho.ache, the ELF writer
+# in armelf.ache, subset lowering) and seed-compiled.
+# Validation is structural (python3 ELF parse, llvm-objdump
+# disassembly when available, determinism, CLI parity,
+# clean subset rejection) plus real execution under
+# qemu-aarch64 when it is installed; without qemu the
+# execution check is skipped, not faked.
+{
+    awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+    awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/native/macho.ache
+    awk '/^\/\/ ---- ELF writer/{on=1} /^fn main\(\)/{on=0} on' compiler/native/armelf.ache
+    cat compiler/native/linux.ache
+} > "$T/ache-linux.ache"
+"$SEED" check "$T/ache-linux.ache" > /dev/null
+"$SEED" emit-c "$T/ache-linux.ache" > "$T/ache-linux.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-linux" "$T/ache-linux.c"
+cat > "$T/ache-linux-fib.ache" <<'EOF'
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+let mut total = 0
+let greeting = "hello, aarch64"
+let mut counts = map_new()
+fn main() -> int {
+    print(greeting)
+    let mut i = 0
+    while i < 10 {
+        print(fib(i))
+        i += 1
+    }
+    total = fib(10)
+    print(total)
+    print(-9223372036854775807 - 1)
+    print(len(greeting))
+    print(greeting == "hello, aarch64")
+    print(17 / 5)
+    print(17 % 5)
+    print(1 << 40)
+    eprint("to stderr")
+    let mut xs = [10, 20, 30]
+    push(xs, 40)
+    xs[1] += 5
+    let mut sum = 0
+    for x in xs {
+        sum += x
+        push(xs, 99)
+    }
+    print(sum)
+    print(len(xs))
+    print(xs[3])
+    let ys = xs
+    print(ys[0])
+    let mut empty = []
+    push(empty, 9)
+    print(empty[0])
+    let mut words = ["one", "two"]
+    push(words, "three")
+    words[0] += "!"
+    words[1] = "TWO"
+    let mut seen = ""
+    for w in words {
+        seen += w
+        push(words, "late")
+        words[1] = "changed"
+    }
+    print(seen)
+    print(len(words))
+    print(words[2])
+    print(len(words[0]))
+    let mut joined = greeting + "!"
+    joined += "?"
+    print(joined)
+    print(slice(joined, 7, 14))
+    print(byte_at(joined, 0))
+    print(chr(65) + str(-42))
+    print(upper("aBc9") + lower("AbC9"))
+    print(trim("  pad\t"))
+    print(contains(joined, "llo"))
+    print(starts_with(joined, "hello"))
+    print(ends_with(joined, "!?"))
+    print(index_of(joined, "o"))
+    print(repeat("ab", 3))
+    print(join(split("a,b", ","), "-"))
+    print(len("hi"))
+    let mut m = map_new()
+    map_set(m, "banana", 2)
+    map_set(m, "apple", 5)
+    map_set(m, "cherry", 1)
+    map_set(m, "apple", 7)
+    print(map_get(m, "apple"))
+    print(map_has(m, "rust"))
+    print(map_len(m))
+    for k in map_keys(m) {
+        print(k + "=" + str(map_get(m, k)))
+    }
+    let mut j = 0
+    while j < 500 {
+        map_set(m, "k" + str(j), j * 2)
+        j += 1
+    }
+    print(map_len(m))
+    print(map_get(m, "k499"))
+    map_set(counts, "bumps", 1)
+    map_set(counts, "bumps", map_get(counts, "bumps") + 1)
+    print(map_get(counts, "bumps"))
+    let alias = m
+    print(map_len(alias))
+    let mut cloned = copy(m)
+    map_set(cloned, "apple", 99)
+    print(map_get(m, "apple"))
+    print(map_get(cloned, "apple"))
+    print(len(map_keys(map_new())))
+    return 7
+}
+EOF
+$TO "$T/ache-linux" build --target linux-arm64 \
+    "$T/ache-linux-fib.ache" -o "$T/ache-linux-fib"
+$TO "$T/ache-linux" "$T/ache-linux-fib.ache" "$T/ache-linux-fib2"
+cmp "$T/ache-linux-fib" "$T/ache-linux-fib2"
+[ -x "$T/ache-linux-fib" ] || { echo "FAIL linux output not executable"; exit 1; }
+rc=0; "$T/ache-linux" "$T/ache-linux-fib.ache" \
+    "$T/ache-linux-fib" > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL linux overwrite rc=$rc"; exit 1; }
+$TO "$T/ache-linux" build --target=linux-arm64 \
+    "$T/ache-linux-fib.ache" --output="$T/ache-linux-fib" --force
+cmp "$T/ache-linux-fib" "$T/ache-linux-fib2"
+(cd "$T" && "$T/ache-linux" --help > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL linux --help rc"; exit 1; }
+grep -q "^usage: ache build --target linux-arm64" "$T/ache-cli.out" || { echo "FAIL linux --help output"; exit 1; }
+[ ! -e "$T/--help" ] || { echo "FAIL linux --help wrote a file"; exit 1; }
+for flag in --version -V; do
+    (cd "$T" && "$T/ache-linux" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL linux $flag rc"; exit 1; }
+    [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL linux $flag output"; exit 1; }
+done
+for args in "build" "build $T/ache-linux-fib.ache" \
+    "build --target linux-x86_64 $T/ache-linux-fib.ache -o $T/ache-linux-x" \
+    "build --target linux-arm64 $T/ache-linux-fib.ache" \
+    "build --target linux-arm64 --target linux-arm64 $T/ache-linux-fib.ache -o $T/ache-linux-x" \
+    "build --bogus $T/ache-linux-fib.ache -o $T/ache-linux-x" \
+    "$T/ache-linux-fib.ache" \
+    "$T/ache-linux-fib.ache $T/ache-linux-fib.ache"; do
+    rc=0; "$T/ache-linux" $args > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL linux cli [$args] rc=$rc"; exit 1; }
+done
+[ ! -e "$T/ache-linux-x" ] || { echo "FAIL linux cli wrote output"; exit 1; }
+printf 'sentinel' > "$T/ache-linux-keep"
+for src in \
+    'fn main() { print(1.5) }' \
+    'fn main() { let xs = [1, "a"] print(xs[0]) }' \
+    'fn main() { let xs = [[1]] print(1) }' \
+    'fn main() { let xs = [true] print(1) }' \
+    'fn main() { let xs = [1] push(xs, 2) }' \
+    'fn main() { let xs = [1] let mut ys = xs print(ys[0]) }' \
+    'fn main() { let mut xs = [] push(xs, "a") }' \
+    'fn main() { let mut xs = ["a"] push(xs, 1) }' \
+    'fn main() { let xs = [1] print(xs) }' \
+    'fn main() { let xs = [1] print(xs == xs) }' \
+    'fn main() { let mut xs = [1] print(pop(xs)) }' \
+    'fn main() { let mut xs = [1] let ys = copy(xs) print(ys[0]) }' \
+    'fn main() { print("a" + 1) }' \
+    'fn main() { print("a" < "b") }' \
+    'fn main() { let s = "ab" print(s[0]) }' \
+    'fn main() { for c in "ab" { print(c) } }' \
+    'fn main() { print(slice("a", 1)) }' \
+    'fn main() { print(byte_at("a", "b")) }' \
+    'fn main() { print(chr("a")) }' \
+    'fn main() { print(len(1)) }' \
+    'fn main() { let m = map_new() map_set(m, "a", 1) }' \
+    'fn main() { map_set(map_new(), "a", 1) }' \
+    'fn main() { let m = map_new() let mut n = m print(map_len(n)) }' \
+    'fn main() { let mut m = map_new() print(m) }' \
+    'fn main() { let mut m = map_new() print(len(m)) }' \
+    'fn main() { let mut m = map_new() print(m["a"]) }' \
+    'fn main() { let mut m = map_new() print(map_get(m, 1)) }' \
+    'fn main() { let mut m = map_new() map_set(m, "a", "b") }' \
+    'fn main() { for i in 0..3 { print(i) } }' \
+    'fn main() { print(nope) }' \
+    'fn main() { print(9223372036854775808) }' \
+    'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
+    'fn main(x: int) { print(x) }' \
+    'fn f() -> int { print(1) } fn main() { print(f()) }'; do
+    printf '%s\n' "$src" > "$T/ache-linux-bad.ache"
+    rc=0; "$T/ache-linux" build --target linux-arm64 \
+        "$T/ache-linux-bad.ache" -o "$T/ache-linux-keep" \
+        --force > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL linux reject [$src] rc=$rc"; exit 1; }
+    grep -q "^linux subset: " "$T/ache-cli.err" || { echo "FAIL linux reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
+    [ "$(cat "$T/ache-linux-keep")" = "sentinel" ] || { echo "FAIL linux reject [$src] clobbered output"; exit 1; }
+done
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-linux-fib" <<'PYEOF4' || { echo "FAIL linux structure"; exit 1; }
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+def fail(m):
+    print("linux:", m, file=sys.stderr); sys.exit(1)
+def u16(off): return struct.unpack_from("<H", d, off)[0]
+def u32(off): return struct.unpack_from("<I", d, off)[0]
+def u64(off): return struct.unpack_from("<Q", d, off)[0]
+def eq(what, got, want):
+    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
+eq("magic", d[:4], b"\x7fELF")
+eq("class/data/version/osabi", list(d[4:8]), [2, 1, 1, 0])
+eq("type", u16(16), 2)
+eq("machine", u16(18), 183)
+eq("version", u32(20), 1)
+eq("entry", u64(24), 0x400400)
+eq("phoff", u64(32), 64)
+eq("shoff", u64(40), 0)
+eq("flags", u32(48), 0)
+eq("ehsize/phentsize/phnum", (u16(52), u16(54), u16(56)),
+   (64, 56, 3))
+eq("shentsize/shnum/shstrndx", (u16(58), u16(60), u16(62)),
+   (0, 0, 0))
+ph = []
+for i in range(3):
+    o = 64 + 56 * i
+    ph.append(dict(type=u32(o), flags=u32(o + 4),
+                   offset=u64(o + 8), vaddr=u64(o + 16),
+                   paddr=u64(o + 24), filesz=u64(o + 32),
+                   memsz=u64(o + 40), align=u64(o + 48)))
+eq("phdr types", [p["type"] for p in ph],
+   [1, 1, 0x6474E551])
+text, data_seg, stack = ph
+eq("text flags", text["flags"], 5)
+eq("data flags", data_seg["flags"], 6)
+eq("stack flags", stack["flags"], 6)
+eq("text offset/vaddr", (text["offset"], text["vaddr"]),
+   (0, 0x400000))
+for p in (text, data_seg):
+    eq("paddr==vaddr", p["paddr"], p["vaddr"])
+    eq("align", p["align"], 0x10000)
+    if p["vaddr"] % p["align"] != p["offset"] % p["align"]:
+        fail("segment vaddr/offset not congruent")
+    if p["offset"] + p["filesz"] > len(d):
+        fail("segment past end of file")
+    if p["filesz"] > p["memsz"]:
+        fail("filesz exceeds memsz")
+eq("data offset", data_seg["offset"], 0x10000)
+eq("data vaddr", data_seg["vaddr"], 0x410000)
+eq("file ends at data", len(d),
+   data_seg["offset"] + data_seg["filesz"])
+eq("arena tail", data_seg["memsz"] - data_seg["filesz"],
+   16777216)
+# Program strings and trap messages live in the RW
+# segment; the greeting must not be in the RX segment.
+data_bytes = d[data_seg["offset"]:
+               data_seg["offset"] + data_seg["filesz"]]
+text_bytes = d[0x400:text["filesz"]]
+for s in [b"hello, aarch64", b"division by zero",
+          b"shift count out of range",
+          b"index out of bounds: ", b" (len ",
+          b"index out of bounds\n", b"slice out of bounds",
+          b"byte index out of bounds", b"chr out of range",
+          b"repeat: result too large", b"key not found: ",
+          b"out of memory", b"banana", b"apple", b"three"]:
+    if s not in data_bytes:
+        fail(f"{s!r} not in data segment")
+if b"hello, aarch64" in text_bytes or b"three" in text_bytes:
+    fail("greeting leaked into text segment")
+words = [struct.unpack_from("<I", text_bytes, 4*i)[0]
+         for i in range(len(text_bytes) // 4)]
+if 0xD4000001 not in words:
+    fail("no svc #0 in text segment")
+if 0xD4001001 in words:
+    fail("BSD svc #0x80 leaked into linux image")
+bls = [w for w in words if w & 0xFC000000 == 0x94000000]
+if len(bls) < 5:
+    fail(f"too few bl instructions: {len(bls)}")
+PYEOF4
+else
+    echo "SKIP linux structural (python3 not found)"
+fi
+LLVM_OBJDUMP=""
+if command -v llvm-objdump > /dev/null 2>&1; then
+    LLVM_OBJDUMP=llvm-objdump
+elif command -v llvm-objdump-23 > /dev/null 2>&1; then
+    LLVM_OBJDUMP=llvm-objdump-23
+fi
+if [ -n "$LLVM_OBJDUMP" ]; then
+    $LLVM_OBJDUMP -d --start-address=0x400400 \
+        "$T/ache-linux-fib" > "$T/ache-linux.objdump" 2> /dev/null
+    grep -Eq 'svc[[:space:]]+#0$' "$T/ache-linux.objdump" || { echo "FAIL linux objdump svc"; exit 1; }
+    grep -Eq 'stp[[:space:]]+x29, x30' "$T/ache-linux.objdump" || { echo "FAIL linux objdump frame"; exit 1; }
+    grep -Eq 'sdiv[[:space:]]+x0, x0, x1' "$T/ache-linux.objdump" || { echo "FAIL linux objdump sdiv"; exit 1; }
+    grep -Eq 'ldr[[:space:]]+x0, \[x1, x0, lsl #3\]' "$T/ache-linux.objdump" || { echo "FAIL linux objdump indexed ldr"; exit 1; }
+    grep -Eq 'ldrb[[:space:]]' "$T/ache-linux.objdump" || { echo "FAIL linux objdump ldrb"; exit 1; }
+    grep -Eq 'lsr[[:space:]]+x2, x0, #33' "$T/ache-linux.objdump" || { echo "FAIL linux objdump hash lsr"; exit 1; }
+    if grep -q '<unknown>' "$T/ache-linux.objdump"; then
+        echo "FAIL linux objdump unknown instruction"; exit 1
+    fi
+else
+    echo "SKIP linux objdump (llvm-objdump not found)"
+fi
+QEMU_ARM64=""
+if command -v qemu-aarch64 > /dev/null 2>&1; then
+    QEMU_ARM64=qemu-aarch64
+elif command -v qemu-aarch64-static > /dev/null 2>&1; then
+    QEMU_ARM64=qemu-aarch64-static
+fi
+if [ -n "$QEMU_ARM64" ]; then
+    rc=0; $TO "$QEMU_ARM64" "$T/ache-linux-fib" \
+        > "$T/ache-linux.out" 2> "$T/ache-linux.err" || rc=$?
+    [ $rc -eq 7 ] || { echo "FAIL linux qemu rc=$rc"; cat "$T/ache-linux.err"; exit 1; }
+    cat > "$T/ache-linux.expected" <<'EOF'
+hello, aarch64
+0
+1
+1
+2
+3
+5
+8
+13
+21
+34
+55
+-9223372036854775808
+14
+1
+3
+2
+1099511627776
+105
+8
+40
+10
+9
+one!TWOthree
+6
+three
+4
+hello, aarch64!?
+aarch64
+104
+A-42
+ABC9abc9
+pad
+1
+1
+1
+4
+ababab
+a-b
+2
+7
+0
+3
+apple=7
+banana=2
+cherry=1
+503
+998
+2
+503
+7
+99
+0
+EOF
+    diff "$T/ache-linux.expected" "$T/ache-linux.out" || { echo "FAIL linux qemu output"; exit 1; }
+    [ "$(cat "$T/ache-linux.err")" = "to stderr" ] || { echo "FAIL linux qemu stderr"; exit 1; }
+    for spec in \
+        'fn main() -> int { let xs = [1, 2] print(xs[5]) return 0 }|index out of bounds: 5 (len 2)' \
+        'fn main() -> int { let mut xs = [1] xs[1] = 2 return 0 }|index out of bounds' \
+        'fn main() -> int { print(slice("abc", 2, 9)) return 0 }|slice out of bounds' \
+        'fn main() -> int { let m = map_new() print(map_get(m, "nope")) return 0 }|key not found: nope' \
+        'fn main() -> int { let mut s = "x" while true { s += s } return 0 }|out of memory'; do
+        src=${spec%%|*}; want=${spec#*|}
+        printf '%s\n' "$src" > "$T/ache-linux-trap.ache"
+        $TO "$T/ache-linux" build --target linux-arm64 \
+            "$T/ache-linux-trap.ache" -o "$T/ache-linux-trap" --force
+        rc=0; $TO "$QEMU_ARM64" "$T/ache-linux-trap" \
+            > "$T/ache-linux.out" 2> "$T/ache-linux.err" || rc=$?
+        [ $rc -eq 1 ] || { echo "FAIL linux trap [$src] rc=$rc"; cat "$T/ache-linux.err"; exit 1; }
+        [ "$(cat "$T/ache-linux.err")" = "$want" ] || { echo "FAIL linux trap [$src] message"; cat "$T/ache-linux.err"; exit 1; }
+    done
+    echo "PASS linux qemu execution"
+else
+    echo "SKIP linux qemu execution (qemu-aarch64 not found)"
+fi
+echo "PASS linux-arm64 target driver"
+
+# Wasm driver: compiler/native/wasi.ache lowers the
+# arrays/strings/maps subset to a wasm32 module for WASI
+# preview1 hosts, assembled by markers like the other
+# target drivers (parser, the module writer in
+# wasm.ache, subset lowering) and seed-compiled.
+# Validation is structural (python3 module parse,
+# determinism, CLI parity, clean subset rejection) plus
+# real execution under node WASI when node is installed;
+# without node the execution check is skipped, not
+# faked. Node execution proves the module instantiates
+# and runs under a WASI host; it does not prove browser
+# acceptance, which has no WASI imports.
+"$SEED" check compiler/native/wasm.ache > /dev/null
+"$SEED" emit-c compiler/native/wasm.ache > "$T/ache-wasm-demo.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-wasm-demo" "$T/ache-wasm-demo.c"
+$TO "$T/ache-wasm-demo" "$T/ache-wasm-hello.wasm"
+$TO "$T/ache-wasm-demo" "$T/ache-wasm-hello2.wasm"
+cmp "$T/ache-wasm-hello.wasm" "$T/ache-wasm-hello2.wasm"
+{
+    awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+    awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/native/wasm.ache
+    awk '/^\/\/ ---- Wasm writer/{on=1} /^fn main\(\)/{on=0} on' compiler/native/wasm.ache
+    cat compiler/native/wasi.ache
+} > "$T/ache-wasi.ache"
+"$SEED" check "$T/ache-wasi.ache" > /dev/null
+"$SEED" emit-c "$T/ache-wasi.ache" > "$T/ache-wasi.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-wasi" "$T/ache-wasi.c"
+cat > "$T/ache-wasm-fib.ache" <<'EOF'
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+let mut total = 0
+let greeting = "hello, wasm32!"
+let mut counts = map_new()
+fn main() -> int {
+    print(greeting)
+    let mut i = 0
+    while i < 10 {
+        print(fib(i))
+        i += 1
+    }
+    total = fib(10)
+    print(total)
+    print(-9223372036854775807 - 1)
+    print(len(greeting))
+    print(greeting == "hello, wasm32!")
+    print(17 / 5)
+    print(17 % 5)
+    print(1 << 40)
+    eprint("to stderr")
+    let mut xs = [10, 20, 30]
+    push(xs, 40)
+    xs[1] += 5
+    let mut sum = 0
+    for x in xs {
+        sum += x
+        push(xs, 99)
+    }
+    print(sum)
+    print(len(xs))
+    print(xs[3])
+    let ys = xs
+    print(ys[0])
+    let mut empty = []
+    push(empty, 9)
+    print(empty[0])
+    let mut words = ["one", "two"]
+    push(words, "three")
+    words[0] += "!"
+    words[1] = "TWO"
+    let mut seen = ""
+    for w in words {
+        seen += w
+        push(words, "late")
+        words[1] = "changed"
+    }
+    print(seen)
+    print(len(words))
+    print(words[2])
+    print(len(words[0]))
+    let mut joined = greeting + "!"
+    joined += "?"
+    print(joined)
+    print(slice(joined, 7, 14))
+    print(byte_at(joined, 0))
+    print(chr(65) + str(-42))
+    print(upper("aBc9") + lower("AbC9"))
+    print(trim("  pad\t"))
+    print(contains(joined, "llo"))
+    print(starts_with(joined, "hello"))
+    print(ends_with(joined, "!?"))
+    print(index_of(joined, "o"))
+    print(repeat("ab", 3))
+    print(join(split("a,b", ","), "-"))
+    print(len("hi"))
+    let mut m = map_new()
+    map_set(m, "banana", 2)
+    map_set(m, "apple", 5)
+    map_set(m, "cherry", 1)
+    map_set(m, "apple", 7)
+    print(map_get(m, "apple"))
+    print(map_has(m, "rust"))
+    print(map_len(m))
+    for k in map_keys(m) {
+        print(k + "=" + str(map_get(m, k)))
+    }
+    let mut j = 0
+    while j < 500 {
+        map_set(m, "k" + str(j), j * 2)
+        j += 1
+    }
+    print(map_len(m))
+    print(map_get(m, "k499"))
+    map_set(counts, "bumps", 1)
+    map_set(counts, "bumps", map_get(counts, "bumps") + 1)
+    print(map_get(counts, "bumps"))
+    let alias = m
+    print(map_len(alias))
+    let mut cloned = copy(m)
+    map_set(cloned, "apple", 99)
+    print(map_get(m, "apple"))
+    print(map_get(cloned, "apple"))
+    print(len(map_keys(map_new())))
+    return 7
+}
+EOF
+$TO "$T/ache-wasi" build --target wasm32-wasi \
+    "$T/ache-wasm-fib.ache" -o "$T/ache-wasm-fib.wasm"
+$TO "$T/ache-wasi" "$T/ache-wasm-fib.ache" "$T/ache-wasm-fib2.wasm"
+cmp "$T/ache-wasm-fib.wasm" "$T/ache-wasm-fib2.wasm"
+[ -s "$T/ache-wasm-fib.wasm" ] || { echo "FAIL wasm output empty"; exit 1; }
+rc=0; "$T/ache-wasi" "$T/ache-wasm-fib.ache" \
+    "$T/ache-wasm-fib.wasm" > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL wasm overwrite rc=$rc"; exit 1; }
+$TO "$T/ache-wasi" build --target=wasm32-wasi \
+    "$T/ache-wasm-fib.ache" --output="$T/ache-wasm-fib.wasm" --force
+cmp "$T/ache-wasm-fib.wasm" "$T/ache-wasm-fib2.wasm"
+(cd "$T" && "$T/ache-wasi" --help > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL wasm --help rc"; exit 1; }
+grep -q "^usage: ache build --target wasm32-wasi" "$T/ache-cli.out" || { echo "FAIL wasm --help output"; exit 1; }
+[ ! -e "$T/--help" ] || { echo "FAIL wasm --help wrote a file"; exit 1; }
+for flag in --version -V; do
+    (cd "$T" && "$T/ache-wasi" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL wasm $flag rc"; exit 1; }
+    [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL wasm $flag output"; exit 1; }
+done
+for args in "build" "build $T/ache-wasm-fib.ache" \
+    "build --target linux-arm64 $T/ache-wasm-fib.ache -o $T/ache-wasm-x.wasm" \
+    "build --target wasm32-wasi $T/ache-wasm-fib.ache" \
+    "build --target wasm32-wasi --target wasm32-wasi $T/ache-wasm-fib.ache -o $T/ache-wasm-x.wasm" \
+    "build --bogus $T/ache-wasm-fib.ache -o $T/ache-wasm-x.wasm" \
+    "$T/ache-wasm-fib.ache" \
+    "$T/ache-wasm-fib.ache $T/ache-wasm-fib.ache"; do
+    rc=0; "$T/ache-wasi" $args > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL wasm cli [$args] rc=$rc"; exit 1; }
+done
+[ ! -e "$T/ache-wasm-x.wasm" ] || { echo "FAIL wasm cli wrote output"; exit 1; }
+printf 'sentinel' > "$T/ache-wasm-keep"
+for src in \
+    'fn main() { print(1.5) }' \
+    'fn main() { let xs = [1, "a"] print(xs[0]) }' \
+    'fn main() { let xs = [[1]] print(1) }' \
+    'fn main() { let xs = [true] print(1) }' \
+    'fn main() { let xs = [1] push(xs, 2) }' \
+    'fn main() { let xs = [1] let mut ys = xs print(ys[0]) }' \
+    'fn main() { let mut xs = [] push(xs, "a") }' \
+    'fn main() { let mut xs = ["a"] push(xs, 1) }' \
+    'fn main() { let xs = [1] print(xs) }' \
+    'fn main() { let xs = [1] print(xs == xs) }' \
+    'fn main() { let mut xs = [1] print(pop(xs)) }' \
+    'fn main() { let mut xs = [1] let ys = copy(xs) print(ys[0]) }' \
+    'fn main() { print("a" + 1) }' \
+    'fn main() { print("a" < "b") }' \
+    'fn main() { let s = "ab" print(s[0]) }' \
+    'fn main() { for c in "ab" { print(c) } }' \
+    'fn main() { print(slice("a", 1)) }' \
+    'fn main() { print(byte_at("a", "b")) }' \
+    'fn main() { print(chr("a")) }' \
+    'fn main() { print(len(1)) }' \
+    'fn main() { let m = map_new() map_set(m, "a", 1) }' \
+    'fn main() { map_set(map_new(), "a", 1) }' \
+    'fn main() { let m = map_new() let mut n = m print(map_len(n)) }' \
+    'fn main() { let mut m = map_new() print(m) }' \
+    'fn main() { let mut m = map_new() print(len(m)) }' \
+    'fn main() { let mut m = map_new() print(m["a"]) }' \
+    'fn main() { let mut m = map_new() print(map_get(m, 1)) }' \
+    'fn main() { let mut m = map_new() map_set(m, "a", "b") }' \
+    'fn main() { for i in 0..3 { print(i) } }' \
+    'fn main() { print(nope) }' \
+    'fn main() { print(9223372036854775808) }' \
+    'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
+    'fn main(x: int) { print(x) }' \
+    'fn f() -> int { print(1) } fn main() { print(f()) }'; do
+    printf '%s\n' "$src" > "$T/ache-wasm-bad.ache"
+    rc=0; "$T/ache-wasi" build --target wasm32-wasi \
+        "$T/ache-wasm-bad.ache" -o "$T/ache-wasm-keep" \
+        --force > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL wasm reject [$src] rc=$rc"; exit 1; }
+    grep -q "^wasm subset: " "$T/ache-cli.err" || { echo "FAIL wasm reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
+    [ "$(cat "$T/ache-wasm-keep")" = "sentinel" ] || { echo "FAIL wasm reject [$src] clobbered output"; exit 1; }
+done
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-wasm-fib.wasm" <<'PYEOF5' || { echo "FAIL wasm structure"; exit 1; }
+import sys
+d = open(sys.argv[1], "rb").read()
+def fail(m):
+    print("wasm:", m, file=sys.stderr); sys.exit(1)
+def eq(what, got, want):
+    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
+pos = 0
+def need(n):
+    if pos + n > len(d): fail("truncated module")
+def u8():
+    global pos
+    need(1); v = d[pos]; pos += 1; return v
+def uleb():
+    global pos
+    v = 0; shift = 0
+    while True:
+        b = u8(); v |= (b & 0x7F) << shift; shift += 7
+        if not b & 0x80: return v
+        if shift > 35: fail("uleb too long")
+def name():
+    global pos
+    n = uleb(); need(n)
+    s = d[pos:pos+n]; pos += n
+    return s.decode()
+eq("magic", d[:4], b"\0asm")
+eq("version", list(d[4:8]), [1, 0, 0, 0])
+pos = 8
+sections = []
+counts = {}
+imports = []
+exports = []
+mem_min = None
+while pos < len(d):
+    sid = u8(); size = uleb()
+    start = pos
+    if start + size > len(d): fail("section past end of file")
+    sections.append(sid)
+    if sid in (1, 2, 3, 5, 6, 7, 10, 11):
+        counts[sid] = uleb()
+    if sid == 2:
+        for _ in range(counts[sid]):
+            mod = name(); nm = name(); kind = u8(); uleb()
+            imports.append((mod, nm, kind))
+    if sid == 5:
+        flags = u8(); mem_min = uleb()
+        eq("memory flags", flags, 0)
+    if sid == 7:
+        for _ in range(counts[sid]):
+            nm = name(); kind = u8(); idx = uleb()
+            exports.append((nm, kind, idx))
+    pos = start + size
+eq("section order", sections, [1, 2, 3, 5, 6, 7, 10, 11])
+eq("imports", imports,
+   [("wasi_snapshot_preview1", "fd_write", 0),
+    ("wasi_snapshot_preview1", "proc_exit", 0)])
+eq("exports", [e[:2] for e in exports],
+   [("memory", 2), ("_start", 0)])
+eq("memory minimum pages", mem_min, 1)
+eq("function/code counts", (counts[3], counts[10]), (37, 37))
+eq("global count", counts[6], 5)
+eq("data segments", counts[11], 1)
+if counts[1] < 7: fail("too few types")
+for s in [b"hello, wasm32!", b"division by zero",
+          b"division overflow",
+          b"shift count out of range",
+          b"stdout: write failed",
+          b"index out of bounds: ", b" (len ",
+          b"slice out of bounds", b"byte index out of bounds",
+          b"chr out of range", b"repeat: result too large",
+          b"key not found: ", b"out of memory",
+          b"banana", b"apple", b"three"]:
+    if s not in d: fail(f"{s!r} not in module")
+PYEOF5
+else
+    echo "SKIP wasm structural (python3 not found)"
+fi
+if command -v node > /dev/null 2>&1; then
+    cat > "$T/ache-wasm-run.mjs" <<'EOF'
+import { WASI } from 'node:wasi';
+import { readFile } from 'node:fs/promises';
+const wasi = new WASI({ version: 'preview1',
+    args: [process.argv[2]], env: {}, returnOnExit: true });
+const bytes = await readFile(process.argv[2]);
+if (!WebAssembly.validate(bytes)) {
+    console.error('invalid module');
+    process.exit(1);
+}
+const { instance } = await WebAssembly.instantiate(bytes,
+    { wasi_snapshot_preview1: wasi.wasiImport });
+process.exitCode = wasi.start(instance);
+EOF
+    rc=0; $TO node --no-warnings "$T/ache-wasm-run.mjs" \
+        "$T/ache-wasm-hello.wasm" > "$T/ache-wasm.out" \
+        2> "$T/ache-wasm.err" || rc=$?
+    [ $rc -eq 42 ] || { echo "FAIL wasm demo rc=$rc"; cat "$T/ache-wasm.err"; exit 1; }
+    [ "$(cat "$T/ache-wasm.out")" = "hello" ] || { echo "FAIL wasm demo output"; exit 1; }
+    rc=0; $TO node --no-warnings "$T/ache-wasm-run.mjs" \
+        "$T/ache-wasm-fib.wasm" > "$T/ache-wasm.out" \
+        2> "$T/ache-wasm.err" || rc=$?
+    [ $rc -eq 7 ] || { echo "FAIL wasm node rc=$rc"; cat "$T/ache-wasm.err"; exit 1; }
+    cat > "$T/ache-wasm.expected" <<'EOF'
+hello, wasm32!
+0
+1
+1
+2
+3
+5
+8
+13
+21
+34
+55
+-9223372036854775808
+14
+1
+3
+2
+1099511627776
+105
+8
+40
+10
+9
+one!TWOthree
+6
+three
+4
+hello, wasm32!!?
+wasm32!
+104
+A-42
+ABC9abc9
+pad
+1
+1
+1
+4
+ababab
+a-b
+2
+7
+0
+3
+apple=7
+banana=2
+cherry=1
+503
+998
+2
+503
+7
+99
+0
+EOF
+    diff "$T/ache-wasm.expected" "$T/ache-wasm.out" || { echo "FAIL wasm node output"; exit 1; }
+    [ "$(cat "$T/ache-wasm.err")" = "to stderr" ] || { echo "FAIL wasm node stderr"; exit 1; }
+    printf 'fn main() -> int { print(1 / 0) return 0 }\n' \
+        > "$T/ache-wasm-trap.ache"
+    $TO "$T/ache-wasi" build --target wasm32-wasi \
+        "$T/ache-wasm-trap.ache" -o "$T/ache-wasm-trap.wasm"
+    rc=0; $TO node --no-warnings "$T/ache-wasm-run.mjs" \
+        "$T/ache-wasm-trap.wasm" > "$T/ache-wasm.out" \
+        2> "$T/ache-wasm.err" || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL wasm trap rc=$rc"; exit 1; }
+    [ "$(cat "$T/ache-wasm.err")" = "division by zero" ] || { echo "FAIL wasm trap message"; cat "$T/ache-wasm.err"; exit 1; }
+    # Runtime traps run, not just reject: exact stderr
+    # and rc 1 through proc_exit, never a host trap.
+    for spec in \
+        'fn main() -> int { let xs = [1, 2] print(xs[5]) return 0 }|index out of bounds: 5 (len 2)' \
+        'fn main() -> int { let xs = [1, 2] print(xs[-1]) return 0 }|index out of bounds: -1 (len 2)' \
+        'fn main() -> int { let mut xs = [1] xs[1] = 2 return 0 }|index out of bounds' \
+        'fn main() -> int { let mut xs = [1] xs[3] += 2 return 0 }|index out of bounds: 3 (len 1)' \
+        'fn main() -> int { print(slice("abc", 2, 9)) return 0 }|slice out of bounds' \
+        'fn main() -> int { print(byte_at("abc", 3)) return 0 }|byte index out of bounds' \
+        'fn main() -> int { print(chr(0)) return 0 }|chr out of range' \
+        'fn main() -> int { print(repeat("ab", 99999999)) return 0 }|repeat: result too large' \
+        'fn main() -> int { let m = map_new() print(map_get(m, "nope")) return 0 }|key not found: nope' \
+        'fn main() -> int { let mut s = "x" while true { s += s } return 0 }|out of memory'; do
+        src=${spec%%|*}; want=${spec#*|}
+        printf '%s\n' "$src" > "$T/ache-wasm-trap.ache"
+        $TO "$T/ache-wasi" build --target wasm32-wasi \
+            "$T/ache-wasm-trap.ache" -o "$T/ache-wasm-trap.wasm" --force
+        rc=0; $TO node --no-warnings "$T/ache-wasm-run.mjs" \
+            "$T/ache-wasm-trap.wasm" > "$T/ache-wasm.out" \
+            2> "$T/ache-wasm.err" || rc=$?
+        [ $rc -eq 1 ] || { echo "FAIL wasm trap [$src] rc=$rc"; cat "$T/ache-wasm.err"; exit 1; }
+        [ "$(cat "$T/ache-wasm.err")" = "$want" ] || { echo "FAIL wasm trap [$src] message"; cat "$T/ache-wasm.err"; exit 1; }
+    done
+    # Heap growth past the first page: 20000 pushes and
+    # a long concat must grow memory, not trap.
+    printf '%s\n' 'fn main() -> int { let mut xs = [] let mut i = 0 while i < 20000 { push(xs, i) i += 1 } print(len(xs)) print(xs[19999]) print(len(repeat("abcd", 30000))) return 0 }' > "$T/ache-wasm-grow.ache"
+    $TO "$T/ache-wasi" build --target wasm32-wasi \
+        "$T/ache-wasm-grow.ache" -o "$T/ache-wasm-grow.wasm"
+    rc=0; $TO node --no-warnings "$T/ache-wasm-run.mjs" \
+        "$T/ache-wasm-grow.wasm" > "$T/ache-wasm.out" \
+        2> "$T/ache-wasm.err" || rc=$?
+    [ $rc -eq 0 ] || { echo "FAIL wasm grow rc=$rc"; cat "$T/ache-wasm.err"; exit 1; }
+    [ "$(cat "$T/ache-wasm.out")" = "20000
+19999
+120000" ] || { echo "FAIL wasm grow output"; cat "$T/ache-wasm.out"; exit 1; }
+    echo "PASS wasm node execution"
+else
+    echo "SKIP wasm node execution (node not found)"
+fi
+echo "PASS wasm32-wasi target driver"
+
+# Linux riscv64 driver: compiler/native/riscv.ache
+# lowers the arrays/strings/maps subset to a static riscv64
+# ELF, assembled by markers like the arm64 driver
+# (parser, the RV64 encoder and ELF writer in
+# riscvelf.ache, subset lowering) and seed-compiled.
+# Validation is structural (python3 ELF parse,
+# llvm-objdump disassembly when available, determinism,
+# CLI parity, clean subset rejection) plus real
+# execution under qemu-riscv64 when it is installed;
+# without qemu the execution check is skipped, not
+# faked.
+{
+    awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+    awk '/^let mut bytes/{on=1} /^fn main\(\)/{on=0} on' compiler/native/riscvelf.ache
+    cat compiler/native/riscv.ache
+} > "$T/ache-riscv.ache"
+"$SEED" check "$T/ache-riscv.ache" > /dev/null
+"$SEED" emit-c "$T/ache-riscv.ache" > "$T/ache-riscv.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-riscv" "$T/ache-riscv.c"
+cat > "$T/ache-riscv-fib.ache" <<'EOF'
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+let mut total = 0
+let greeting = "hello, riscv"
+fn main() -> int {
+    print(greeting)
+    let mut i = 0
+    while i < 10 {
+        print(fib(i))
+        i += 1
+    }
+    i = 1
+    while i <= 100 {
+        total += i
+        i += 1
+    }
+    print(total)
+    print(-9223372036854775808)
+    print(len(greeting))
+    print(greeting == "hello, riscv")
+    print(17 / 5)
+    print(17 % 5)
+    print(1 << 40)
+    eprint("to stderr")
+    let mut xs = [10, 20, 30]
+    push(xs, 40)
+    xs[1] += 5
+    let mut sum = 0
+    for x in xs {
+        sum += x
+        push(xs, 99)
+    }
+    print(sum)
+    print(len(xs))
+    let mut words = ["one", "two"]
+    push(words, "three")
+    words[0] += "!"
+    print(words[0] + words[2])
+    print(slice(greeting, 7, 10))
+    print(upper("aBc") + str(-42))
+    print(join(split("a,b", ","), "-"))
+    let mut m = map_new()
+    map_set(m, "apple", 5)
+    map_set(m, "apple", 7)
+    map_set(m, "banana", 2)
+    print(map_get(m, "apple"))
+    print(map_len(m))
+    for k in map_keys(m) {
+        print(k)
+    }
+    return 7
+}
+EOF
+$TO "$T/ache-riscv" build --target linux-riscv64 \
+    "$T/ache-riscv-fib.ache" -o "$T/ache-riscv-fib"
+$TO "$T/ache-riscv" "$T/ache-riscv-fib.ache" "$T/ache-riscv-fib2"
+cmp "$T/ache-riscv-fib" "$T/ache-riscv-fib2"
+[ -x "$T/ache-riscv-fib" ] || { echo "FAIL riscv output not executable"; exit 1; }
+rc=0; "$T/ache-riscv" "$T/ache-riscv-fib.ache" \
+    "$T/ache-riscv-fib" > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL riscv overwrite rc=$rc"; exit 1; }
+$TO "$T/ache-riscv" build --target=linux-riscv64 \
+    "$T/ache-riscv-fib.ache" --output="$T/ache-riscv-fib" --force
+cmp "$T/ache-riscv-fib" "$T/ache-riscv-fib2"
+(cd "$T" && "$T/ache-riscv" --help > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL riscv --help rc"; exit 1; }
+grep -q "^usage: ache build --target linux-riscv64" "$T/ache-cli.out" || { echo "FAIL riscv --help output"; exit 1; }
+[ ! -e "$T/--help" ] || { echo "FAIL riscv --help wrote a file"; exit 1; }
+for flag in --version -V; do
+    (cd "$T" && "$T/ache-riscv" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL riscv $flag rc"; exit 1; }
+    [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL riscv $flag output"; exit 1; }
+done
+for args in "build" "build $T/ache-riscv-fib.ache" \
+    "build --target linux-arm64 $T/ache-riscv-fib.ache -o $T/ache-riscv-x" \
+    "build --target linux-riscv64 $T/ache-riscv-fib.ache" \
+    "build --target linux-riscv64 --target linux-riscv64 $T/ache-riscv-fib.ache -o $T/ache-riscv-x" \
+    "build --bogus $T/ache-riscv-fib.ache -o $T/ache-riscv-x" \
+    "$T/ache-riscv-fib.ache" \
+    "$T/ache-riscv-fib.ache $T/ache-riscv-fib.ache"; do
+    rc=0; "$T/ache-riscv" $args > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL riscv cli [$args] rc=$rc"; exit 1; }
+done
+[ ! -e "$T/ache-riscv-x" ] || { echo "FAIL riscv cli wrote output"; exit 1; }
+printf 'sentinel' > "$T/ache-riscv-keep"
+for src in \
+    'fn main() { print(1.5) }' \
+    'struct P { x: int } fn main() { print(1) }' \
+    'fn main() { let xs = [[1]] print(xs[0]) }' \
+    'fn main() { print(nope) }' \
+    'fn main() { print(9223372036854775808) }' \
+    'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
+    'fn main(x: int) { print(x) }' \
+    'fn f() -> int { print(1) } fn main() { print(f()) }'; do
+    printf '%s\n' "$src" > "$T/ache-riscv-bad.ache"
+    rc=0; "$T/ache-riscv" build --target linux-riscv64 \
+        "$T/ache-riscv-bad.ache" -o "$T/ache-riscv-keep" \
+        --force > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL riscv reject [$src] rc=$rc"; exit 1; }
+    grep -q "^riscv subset: " "$T/ache-cli.err" || { echo "FAIL riscv reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
+    [ "$(cat "$T/ache-riscv-keep")" = "sentinel" ] || { echo "FAIL riscv reject [$src] clobbered output"; exit 1; }
+done
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-riscv-fib" <<'PYEOF6' || { echo "FAIL riscv structure"; exit 1; }
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+def fail(m):
+    print("riscv:", m, file=sys.stderr); sys.exit(1)
+def u16(off): return struct.unpack_from("<H", d, off)[0]
+def u32(off): return struct.unpack_from("<I", d, off)[0]
+def u64(off): return struct.unpack_from("<Q", d, off)[0]
+def eq(what, got, want):
+    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
+eq("magic", d[:4], b"\x7fELF")
+eq("class/data/version/osabi", list(d[4:8]), [2, 1, 1, 0])
+eq("type", u16(16), 2)
+eq("machine", u16(18), 243)
+eq("version", u32(20), 1)
+eq("entry", u64(24), 0x400400)
+eq("phoff", u64(32), 64)
+eq("shoff", u64(40), 0)
+eq("flags", u32(48), 0)
+eq("ehsize/phentsize/phnum", (u16(52), u16(54), u16(56)),
+   (64, 56, 3))
+eq("shentsize/shnum/shstrndx", (u16(58), u16(60), u16(62)),
+   (0, 0, 0))
+ph = []
+for i in range(3):
+    o = 64 + 56 * i
+    ph.append(dict(type=u32(o), flags=u32(o + 4),
+                   offset=u64(o + 8), vaddr=u64(o + 16),
+                   paddr=u64(o + 24), filesz=u64(o + 32),
+                   memsz=u64(o + 40), align=u64(o + 48)))
+eq("phdr types", [p["type"] for p in ph],
+   [1, 1, 0x6474E551])
+text, data_seg, stack = ph
+eq("text flags", text["flags"], 5)
+eq("data flags", data_seg["flags"], 6)
+eq("stack flags", stack["flags"], 6)
+eq("text offset/vaddr", (text["offset"], text["vaddr"]),
+   (0, 0x400000))
+for p in (text, data_seg):
+    eq("paddr==vaddr", p["paddr"], p["vaddr"])
+    eq("align", p["align"], 0x10000)
+    if p["vaddr"] % p["align"] != p["offset"] % p["align"]:
+        fail("segment vaddr/offset not congruent")
+    if p["offset"] + p["filesz"] > len(d):
+        fail("segment past end of file")
+    if p["filesz"] > p["memsz"]:
+        fail("filesz exceeds memsz")
+eq("data offset", data_seg["offset"], 0x10000)
+eq("data vaddr", data_seg["vaddr"], 0x410000)
+eq("file ends at data", len(d),
+   data_seg["offset"] + data_seg["filesz"])
+eq("arena tail", data_seg["memsz"] - data_seg["filesz"],
+   16777216)
+# Program strings and trap messages live in the RW
+# segment; the greeting must not be in the RX segment.
+data_bytes = d[data_seg["offset"]:
+               data_seg["offset"] + data_seg["filesz"]]
+text_bytes = d[0x400:text["filesz"]]
+for s in [b"hello, riscv", b"division by zero",
+          b"shift count out of range"]:
+    if s not in data_bytes:
+        fail(f"{s!r} not in data segment")
+if b"hello, riscv" in text_bytes:
+    fail("greeting leaked into text segment")
+words = [struct.unpack_from("<I", text_bytes, 4*i)[0]
+         for i in range(len(text_bytes) // 4)]
+if 0x00000073 not in words:
+    fail("no ecall in text segment")
+if 0xD4000001 in words:
+    fail("arm64 svc leaked into riscv image")
+jals = [w for w in words if w & 0x7F == 0x6F]
+if len(jals) < 5:
+    fail(f"too few jal instructions: {len(jals)}")
+auipcs = [w for w in words if w & 0x7F == 0x17]
+if len(auipcs) < 3:
+    fail(f"too few auipc instructions: {len(auipcs)}")
+PYEOF6
+else
+    echo "SKIP riscv structural (python3 not found)"
+fi
+LLVM_OBJDUMP=""
+if command -v llvm-objdump > /dev/null 2>&1; then
+    LLVM_OBJDUMP=llvm-objdump
+elif command -v llvm-objdump-23 > /dev/null 2>&1; then
+    LLVM_OBJDUMP=llvm-objdump-23
+fi
+if [ -n "$LLVM_OBJDUMP" ]; then
+    $LLVM_OBJDUMP -d --mattr=+m --start-address=0x400400 \
+        "$T/ache-riscv-fib" > "$T/ache-riscv.objdump" 2> /dev/null
+    grep -Eq 'ecall$' "$T/ache-riscv.objdump" || { echo "FAIL riscv objdump ecall"; exit 1; }
+    grep -Eq 'sd[[:space:]]+s0, 0x0\(sp\)' "$T/ache-riscv.objdump" || { echo "FAIL riscv objdump frame"; exit 1; }
+    grep -Eq 'div[[:space:]]+a0, a0, a1' "$T/ache-riscv.objdump" || { echo "FAIL riscv objdump div"; exit 1; }
+    if grep -q '<unknown>' "$T/ache-riscv.objdump"; then
+        echo "FAIL riscv objdump unknown instruction"; exit 1
+    fi
+else
+    echo "SKIP riscv objdump (llvm-objdump not found)"
+fi
+QEMU_RISCV=""
+if command -v qemu-riscv64 > /dev/null 2>&1; then
+    QEMU_RISCV=qemu-riscv64
+elif command -v qemu-riscv64-static > /dev/null 2>&1; then
+    QEMU_RISCV=qemu-riscv64-static
+fi
+if [ -n "$QEMU_RISCV" ]; then
+    rc=0; $TO "$QEMU_RISCV" "$T/ache-riscv-fib" \
+        > "$T/ache-riscv.out" 2> "$T/ache-riscv.err" || rc=$?
+    [ $rc -eq 7 ] || { echo "FAIL riscv qemu rc=$rc"; cat "$T/ache-riscv.err"; exit 1; }
+    cat > "$T/ache-riscv.expected" <<'EOF'
+hello, riscv
+0
+1
+1
+2
+3
+5
+8
+13
+21
+34
+5050
+-9223372036854775808
+12
+1
+3
+2
+1099511627776
+105
+8
+one!three
+ris
+ABC-42
+a-b
+7
+2
+apple
+banana
+EOF
+    diff "$T/ache-riscv.expected" "$T/ache-riscv.out" || { echo "FAIL riscv qemu output"; exit 1; }
+    [ "$(cat "$T/ache-riscv.err")" = "to stderr" ] || { echo "FAIL riscv qemu stderr"; exit 1; }
+    echo "PASS riscv qemu execution"
+else
+    echo "SKIP riscv qemu execution (qemu-riscv64 not found)"
+fi
+echo "PASS linux-riscv64 target driver"
+
+# FreeBSD x86-64 driver: compiler/native/freebsd.ache
+# lowers the arrays/strings/maps subset to a static
+# x86-64 ELF branded for FreeBSD (EI_OSABI 9 plus the ABI
+# note), assembled by markers like the arm64 driver
+# (parser, the x86-64 encoder shared with the Windows
+# driver in pe.ache, the ELF writer in bsdelf.ache,
+# subset lowering) and seed-compiled. Validation is
+# structural (python3 ELF parse, llvm-objdump
+# disassembly when available, determinism, CLI parity,
+# clean subset rejection) plus real execution when
+# the host itself is FreeBSD amd64; on any other host
+# the execution check is skipped, not faked, and
+# loader acceptance is not proven by this block.
+{
+    awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+    awk '/^let mut bytes/{on=1} /^\/\/ ---- imports/{on=0} on' compiler/native/pe.ache
+    awk '/^\/\/ ---- ELF writer/{on=1} /^fn main\(\)/{on=0} on' compiler/native/bsdelf.ache
+    cat compiler/native/freebsd.ache
+} > "$T/ache-freebsd.ache"
+"$SEED" check "$T/ache-freebsd.ache" > /dev/null
+"$SEED" emit-c "$T/ache-freebsd.ache" > "$T/ache-freebsd.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-freebsd" "$T/ache-freebsd.c"
+cat > "$T/ache-freebsd-fib.ache" <<'EOF'
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+let mut total = 0
+let greeting = "hello, freebsd"
+fn main() -> int {
+    print(greeting)
+    let mut i = 0
+    while i < 10 {
+        print(fib(i))
+        i += 1
+    }
+    i = 1
+    while i <= 100 {
+        total += i
+        i += 1
+    }
+    print(total)
+    print(-9223372036854775808)
+    print(len(greeting))
+    print(greeting == "hello, freebsd")
+    print(17 / 5)
+    print(17 % 5)
+    print(1 << 40)
+    eprint("to stderr")
+    let mut xs = [10, 20, 30]
+    push(xs, 40)
+    xs[1] += 5
+    let mut sum = 0
+    for x in xs {
+        sum += x
+        push(xs, 99)
+    }
+    print(sum)
+    print(len(xs))
+    let mut words = ["one", "two"]
+    push(words, "three")
+    words[0] += "!"
+    print(words[0] + words[2])
+    print(slice(greeting, 7, 10))
+    print(upper("aBc") + str(-42))
+    print(join(split("a,b", ","), "-"))
+    let mut m = map_new()
+    map_set(m, "apple", 5)
+    map_set(m, "apple", 7)
+    map_set(m, "banana", 2)
+    print(map_get(m, "apple"))
+    print(map_len(m))
+    for k in map_keys(m) {
+        print(k)
+    }
+    return 7
+}
+EOF
+$TO "$T/ache-freebsd" build --target freebsd-x86_64 \
+    "$T/ache-freebsd-fib.ache" -o "$T/ache-freebsd-fib"
+$TO "$T/ache-freebsd" "$T/ache-freebsd-fib.ache" "$T/ache-freebsd-fib2"
+cmp "$T/ache-freebsd-fib" "$T/ache-freebsd-fib2"
+[ -x "$T/ache-freebsd-fib" ] || { echo "FAIL freebsd output not executable"; exit 1; }
+rc=0; "$T/ache-freebsd" "$T/ache-freebsd-fib.ache" \
+    "$T/ache-freebsd-fib" > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL freebsd overwrite rc=$rc"; exit 1; }
+$TO "$T/ache-freebsd" build --target=freebsd-x86_64 \
+    "$T/ache-freebsd-fib.ache" --output="$T/ache-freebsd-fib" --force
+cmp "$T/ache-freebsd-fib" "$T/ache-freebsd-fib2"
+(cd "$T" && "$T/ache-freebsd" --help > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL freebsd --help rc"; exit 1; }
+grep -q "^usage: ache build --target freebsd-x86_64" "$T/ache-cli.out" || { echo "FAIL freebsd --help output"; exit 1; }
+[ ! -e "$T/--help" ] || { echo "FAIL freebsd --help wrote a file"; exit 1; }
+for flag in --version -V; do
+    (cd "$T" && "$T/ache-freebsd" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL freebsd $flag rc"; exit 1; }
+    [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL freebsd $flag output"; exit 1; }
+done
+for args in "build" "build $T/ache-freebsd-fib.ache" \
+    "build --target linux-x86_64 $T/ache-freebsd-fib.ache -o $T/ache-freebsd-x" \
+    "build --target freebsd-x86_64 $T/ache-freebsd-fib.ache" \
+    "build --target freebsd-x86_64 --target freebsd-x86_64 $T/ache-freebsd-fib.ache -o $T/ache-freebsd-x" \
+    "build --bogus $T/ache-freebsd-fib.ache -o $T/ache-freebsd-x" \
+    "$T/ache-freebsd-fib.ache" \
+    "$T/ache-freebsd-fib.ache $T/ache-freebsd-fib.ache"; do
+    rc=0; "$T/ache-freebsd" $args > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL freebsd cli [$args] rc=$rc"; exit 1; }
+done
+[ ! -e "$T/ache-freebsd-x" ] || { echo "FAIL freebsd cli wrote output"; exit 1; }
+printf 'sentinel' > "$T/ache-freebsd-keep"
+for src in \
+    'fn main() { print(1.5) }' \
+    'struct P { x: int } fn main() { print(1) }' \
+    'fn main() { let xs = [[1]] print(xs[0]) }' \
+    'fn main() { print(nope) }' \
+    'fn main() { print(9223372036854775808) }' \
+    'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
+    'fn main(x: int) { print(x) }' \
+    'fn f() -> int { print(1) } fn main() { print(f()) }'; do
+    printf '%s\n' "$src" > "$T/ache-freebsd-bad.ache"
+    rc=0; "$T/ache-freebsd" build --target freebsd-x86_64 \
+        "$T/ache-freebsd-bad.ache" -o "$T/ache-freebsd-keep" \
+        --force > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL freebsd reject [$src] rc=$rc"; exit 1; }
+    grep -q "^freebsd subset: " "$T/ache-cli.err" || { echo "FAIL freebsd reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
+    [ "$(cat "$T/ache-freebsd-keep")" = "sentinel" ] || { echo "FAIL freebsd reject [$src] clobbered output"; exit 1; }
+done
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-freebsd-fib" <<'PYEOF7' || { echo "FAIL freebsd structure"; exit 1; }
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+def fail(m):
+    print("freebsd:", m, file=sys.stderr); sys.exit(1)
+def u16(off): return struct.unpack_from("<H", d, off)[0]
+def u32(off): return struct.unpack_from("<I", d, off)[0]
+def u64(off): return struct.unpack_from("<Q", d, off)[0]
+def eq(what, got, want):
+    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
+eq("magic", d[:4], b"\x7fELF")
+eq("class/data/version/osabi", list(d[4:8]), [2, 1, 1, 9])
+eq("abiversion/padding", list(d[8:16]), [0] * 8)
+eq("type", u16(16), 2)
+eq("machine", u16(18), 62)
+eq("version", u32(20), 1)
+eq("entry", u64(24), 0x401000)
+eq("phoff", u64(32), 64)
+eq("shoff", u64(40), 0)
+eq("flags", u32(48), 0)
+eq("ehsize/phentsize/phnum", (u16(52), u16(54), u16(56)),
+   (64, 56, 4))
+eq("shentsize/shnum/shstrndx", (u16(58), u16(60), u16(62)),
+   (0, 0, 0))
+ph = []
+for i in range(4):
+    o = 64 + 56 * i
+    ph.append(dict(type=u32(o), flags=u32(o + 4),
+                   offset=u64(o + 8), vaddr=u64(o + 16),
+                   paddr=u64(o + 24), filesz=u64(o + 32),
+                   memsz=u64(o + 40), align=u64(o + 48)))
+eq("phdr types", [p["type"] for p in ph],
+   [1, 1, 4, 0x6474E551])
+text, data_seg, note, stack = ph
+eq("text flags", text["flags"], 5)
+eq("data flags", data_seg["flags"], 6)
+eq("note flags", note["flags"], 4)
+eq("stack flags", stack["flags"], 6)
+eq("text offset/vaddr", (text["offset"], text["vaddr"]),
+   (0, 0x400000))
+for p in (text, data_seg):
+    eq("paddr==vaddr", p["paddr"], p["vaddr"])
+    eq("align", p["align"], 0x1000)
+    if p["vaddr"] % p["align"] != p["offset"] % p["align"]:
+        fail("segment vaddr/offset not congruent")
+    if p["offset"] + p["filesz"] > len(d):
+        fail("segment past end of file")
+    if p["filesz"] > p["memsz"]:
+        fail("filesz exceeds memsz")
+eq("data offset", data_seg["offset"], 0x3000)
+eq("data vaddr", data_seg["vaddr"], 0x403000)
+eq("file ends at data", len(d),
+   data_seg["offset"] + data_seg["filesz"])
+eq("arena tail", data_seg["memsz"] - data_seg["filesz"],
+   16777216)
+# The ABI note brands the binary for FreeBSD: namesz 8,
+# descsz 4, type 1, name "FreeBSD", low version word.
+eq("note offset/align", (note["offset"], note["align"]),
+   (288, 4))
+eq("note filesz", note["filesz"], 24)
+no = note["offset"]
+eq("note namesz/descsz/type",
+   (u32(no), u32(no + 4), u32(no + 8)), (8, 4, 1))
+eq("note name", d[no + 12:no + 20], b"FreeBSD\x00")
+eq("note version", u32(no + 20), 1300000)
+# Program strings and trap messages live in the RW
+# segment; the greeting must not be in the RX segment.
+data_bytes = d[data_seg["offset"]:
+               data_seg["offset"] + data_seg["filesz"]]
+text_bytes = d[0x1000:text["filesz"]]
+for s in [b"hello, freebsd", b"division by zero",
+          b"shift count out of range"]:
+    if s not in data_bytes:
+        fail(f"{s!r} not in data segment")
+if b"hello, freebsd" in text_bytes:
+    fail("greeting leaked into text segment")
+# FreeBSD syscall numbers are loaded as mov eax, imm32:
+# write is 4 and exit is 1, never the Linux 1 and 60
+# pairing at a syscall site.
+if b"\xb8\x04\x00\x00\x00\xf8\x0f\x05" not in text_bytes:
+    fail("no FreeBSD write syscall in text segment")
+if b"\xb8\x01\x00\x00\x00\x0f\x05" not in text_bytes:
+    fail("no FreeBSD exit syscall in text segment")
+if b"\xb8\x3c\x00\x00\x00\x0f\x05" in text_bytes:
+    fail("Linux exit_group leaked into freebsd image")
+calls = text_bytes.count(b"\xe8")
+if calls < 5:
+    fail(f"too few call instructions: {calls}")
+PYEOF7
+else
+    echo "SKIP freebsd structural (python3 not found)"
+fi
+LLVM_OBJDUMP=""
+if command -v llvm-objdump > /dev/null 2>&1; then
+    LLVM_OBJDUMP=llvm-objdump
+elif command -v llvm-objdump-23 > /dev/null 2>&1; then
+    LLVM_OBJDUMP=llvm-objdump-23
+fi
+if [ -n "$LLVM_OBJDUMP" ]; then
+    $LLVM_OBJDUMP -d --start-address=0x401000 \
+        "$T/ache-freebsd-fib" \
+        > "$T/ache-freebsd.objdump" 2> /dev/null
+    grep -Eq 'syscall$' "$T/ache-freebsd.objdump" || { echo "FAIL freebsd objdump syscall"; exit 1; }
+    grep -Eq 'pushq[[:space:]]+%rbp' "$T/ache-freebsd.objdump" || { echo "FAIL freebsd objdump frame"; exit 1; }
+    grep -Eq 'idivq[[:space:]]+%rcx' "$T/ache-freebsd.objdump" || { echo "FAIL freebsd objdump idiv"; exit 1; }
+    if grep -q '<unknown>' "$T/ache-freebsd.objdump"; then
+        echo "FAIL freebsd objdump unknown instruction"; exit 1
+    fi
+else
+    echo "SKIP freebsd objdump (llvm-objdump not found)"
+fi
+if [ "$(uname -s)" = "FreeBSD" ] && \
+   [ "$(uname -m)" = "amd64" ]; then
+    rc=0; $TO "$T/ache-freebsd-fib" \
+        > "$T/ache-freebsd.out" 2> "$T/ache-freebsd.err" || rc=$?
+    [ $rc -eq 7 ] || { echo "FAIL freebsd execution rc=$rc"; cat "$T/ache-freebsd.err"; exit 1; }
+    cat > "$T/ache-freebsd.expected" <<'EOF'
+hello, freebsd
+0
+1
+1
+2
+3
+5
+8
+13
+21
+34
+5050
+-9223372036854775808
+14
+1
+3
+2
+1099511627776
+105
+8
+one!three
+fre
+ABC-42
+a-b
+7
+2
+apple
+banana
+EOF
+    diff "$T/ache-freebsd.expected" "$T/ache-freebsd.out" || { echo "FAIL freebsd execution output"; exit 1; }
+    [ "$(cat "$T/ache-freebsd.err")" = "to stderr" ] || { echo "FAIL freebsd execution stderr"; exit 1; }
+    echo "PASS freebsd execution"
+else
+    echo "SKIP freebsd execution (not FreeBSD amd64)"
+fi
+echo "PASS freebsd-x86_64 target driver"
+
+# Android arm64 driver: compiler/native/android.ache
+# lowers the arrays/strings/maps subset to an AArch64 ELF
+# position-independent executable (ET_DYN, PT_INTERP
+# /system/bin/linker64), assembled by markers like the
+# linux arm64 driver (parser, the shared AArch64 encoder
+# from macho.ache, the ELF writer in androidelf.ache,
+# subset lowering) and seed-compiled. Validation is
+# structural (python3 ELF parse, llvm-objdump
+# disassembly when available, determinism, CLI parity,
+# clean subset rejection); no Android device or
+# emulator runs the product here, and qemu-aarch64
+# cannot run it either (there is no
+# /system/bin/linker64 on the Linux host), so loader
+# acceptance by a real linker64 is not proven by this
+# block and the execution check is skipped, not faked.
+{
+    awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+    awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/native/macho.ache
+    awk '/^\/\/ ---- ELF writer/{on=1} /^fn main\(\)/{on=0} on' compiler/native/androidelf.ache
+    cat compiler/native/android.ache
+} > "$T/ache-android.ache"
+"$SEED" check "$T/ache-android.ache" > /dev/null
+"$SEED" emit-c "$T/ache-android.ache" > "$T/ache-android.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-android" "$T/ache-android.c"
+cat > "$T/ache-android-fib.ache" <<'EOF'
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+let mut total = 0
+let greeting = "hello, android"
+fn main() -> int {
+    print(greeting)
+    let mut i = 0
+    while i < 10 {
+        print(fib(i))
+        i += 1
+    }
+    i = 1
+    while i <= 100 {
+        total += i
+        i += 1
+    }
+    print(total)
+    print(-9223372036854775808)
+    print(len(greeting))
+    print(greeting == "hello, android")
+    print(17 / 5)
+    print(17 % 5)
+    print(1 << 40)
+    eprint("to stderr")
+    let mut xs = [10, 20, 30]
+    push(xs, 40)
+    xs[1] += 5
+    let mut sum = 0
+    for x in xs {
+        sum += x
+        push(xs, 99)
+    }
+    print(sum)
+    print(len(xs))
+    let mut words = ["one", "two"]
+    push(words, "three")
+    words[0] += "!"
+    print(words[0] + words[2])
+    print(slice(greeting, 7, 10))
+    print(upper("aBc") + str(-42))
+    print(join(split("a,b", ","), "-"))
+    let mut m = map_new()
+    map_set(m, "apple", 5)
+    map_set(m, "apple", 7)
+    map_set(m, "banana", 2)
+    print(map_get(m, "apple"))
+    print(map_len(m))
+    for k in map_keys(m) {
+        print(k)
+    }
+    return 7
+}
+EOF
+$TO "$T/ache-android" build --target android-arm64 \
+    "$T/ache-android-fib.ache" -o "$T/ache-android-fib"
+$TO "$T/ache-android" "$T/ache-android-fib.ache" "$T/ache-android-fib2"
+cmp "$T/ache-android-fib" "$T/ache-android-fib2"
+[ -x "$T/ache-android-fib" ] || { echo "FAIL android output not executable"; exit 1; }
+rc=0; "$T/ache-android" "$T/ache-android-fib.ache" \
+    "$T/ache-android-fib" > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL android overwrite rc=$rc"; exit 1; }
+$TO "$T/ache-android" build --target=android-arm64 \
+    "$T/ache-android-fib.ache" --output="$T/ache-android-fib" --force
+cmp "$T/ache-android-fib" "$T/ache-android-fib2"
+(cd "$T" && "$T/ache-android" --help > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL android --help rc"; exit 1; }
+grep -q "^usage: ache build --target android-arm64" "$T/ache-cli.out" || { echo "FAIL android --help output"; exit 1; }
+[ ! -e "$T/--help" ] || { echo "FAIL android --help wrote a file"; exit 1; }
+for flag in --version -V; do
+    (cd "$T" && "$T/ache-android" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL android $flag rc"; exit 1; }
+    [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL android $flag output"; exit 1; }
+done
+for args in "build" "build $T/ache-android-fib.ache" \
+    "build --target linux-arm64 $T/ache-android-fib.ache -o $T/ache-android-x" \
+    "build --target android-arm64 $T/ache-android-fib.ache" \
+    "build --target android-arm64 --target android-arm64 $T/ache-android-fib.ache -o $T/ache-android-x" \
+    "build --bogus $T/ache-android-fib.ache -o $T/ache-android-x" \
+    "$T/ache-android-fib.ache" \
+    "$T/ache-android-fib.ache $T/ache-android-fib.ache"; do
+    rc=0; "$T/ache-android" $args > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL android cli [$args] rc=$rc"; exit 1; }
+done
+[ ! -e "$T/ache-android-x" ] || { echo "FAIL android cli wrote output"; exit 1; }
+printf 'sentinel' > "$T/ache-android-keep"
+for src in \
+    'fn main() { print(1.5) }' \
+    'struct P { x: int } fn main() { print(1) }' \
+    'fn main() { let xs = [[1]] print(xs[0]) }' \
+    'fn main() { print(nope) }' \
+    'fn main() { print(9223372036854775808) }' \
+    'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
+    'fn main(x: int) { print(x) }' \
+    'fn f() -> int { print(1) } fn main() { print(f()) }'; do
+    printf '%s\n' "$src" > "$T/ache-android-bad.ache"
+    rc=0; "$T/ache-android" build --target android-arm64 \
+        "$T/ache-android-bad.ache" -o "$T/ache-android-keep" \
+        --force > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL android reject [$src] rc=$rc"; exit 1; }
+    grep -q "^android subset: " "$T/ache-cli.err" || { echo "FAIL android reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
+    [ "$(cat "$T/ache-android-keep")" = "sentinel" ] || { echo "FAIL android reject [$src] clobbered output"; exit 1; }
+done
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-android-fib" <<'PYEOF8' || { echo "FAIL android structure"; exit 1; }
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+def fail(m):
+    print("android:", m, file=sys.stderr); sys.exit(1)
+def u16(off): return struct.unpack_from("<H", d, off)[0]
+def u32(off): return struct.unpack_from("<I", d, off)[0]
+def u64(off): return struct.unpack_from("<Q", d, off)[0]
+def eq(what, got, want):
+    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
+eq("magic", d[:4], b"\x7fELF")
+eq("class/data/version/osabi", list(d[4:8]), [2, 1, 1, 0])
+eq("type", u16(16), 3)
+eq("machine", u16(18), 183)
+eq("version", u32(20), 1)
+eq("entry", u64(24), 0x400)
+eq("phoff", u64(32), 64)
+eq("shoff", u64(40), 0)
+eq("flags", u32(48), 0)
+eq("ehsize/phentsize/phnum", (u16(52), u16(54), u16(56)),
+   (64, 56, 7))
+eq("shentsize/shnum/shstrndx", (u16(58), u16(60), u16(62)),
+   (0, 0, 0))
+ph = []
+for i in range(7):
+    o = 64 + 56 * i
+    ph.append(dict(type=u32(o), flags=u32(o + 4),
+                   offset=u64(o + 8), vaddr=u64(o + 16),
+                   paddr=u64(o + 24), filesz=u64(o + 32),
+                   memsz=u64(o + 40), align=u64(o + 48)))
+eq("phdr types", [p["type"] for p in ph],
+   [6, 3, 1, 1, 2, 4, 0x6474E551])
+phdr, interp, text, data_seg, dynamic, note, stack = ph
+eq("phdr offset/vaddr/filesz",
+   (phdr["offset"], phdr["vaddr"], phdr["filesz"]),
+   (64, 64, 392))
+eq("interp offset/filesz", (interp["offset"],
+   interp["filesz"]), (0x1C8, 21))
+eq("interp string", d[0x1C8:0x1C8 + 21],
+   b"/system/bin/linker64\x00")
+eq("text flags", text["flags"], 5)
+eq("data flags", data_seg["flags"], 6)
+eq("dynamic flags", dynamic["flags"], 6)
+eq("stack flags", stack["flags"], 6)
+eq("text offset/vaddr", (text["offset"], text["vaddr"]),
+   (0, 0))
+for p in (text, data_seg):
+    eq("paddr==vaddr", p["paddr"], p["vaddr"])
+    eq("align", p["align"], 0x10000)
+    if p["vaddr"] % p["align"] != p["offset"] % p["align"]:
+        fail("segment vaddr/offset not congruent")
+    if p["offset"] + p["filesz"] > len(d):
+        fail("segment past end of file")
+    if p["filesz"] > p["memsz"]:
+        fail("filesz exceeds memsz")
+eq("data offset", data_seg["offset"], 0x10000)
+eq("data vaddr", data_seg["vaddr"], 0x10000)
+eq("file ends at data", len(d),
+   data_seg["offset"] + data_seg["filesz"])
+eq("arena tail", data_seg["memsz"] - data_seg["filesz"],
+   16777216)
+eq("dynamic offset/filesz", (dynamic["offset"],
+   dynamic["filesz"]), (0x10000, 144))
+eq("note offset/filesz", (note["offset"],
+   note["filesz"]), (0x1E0, 24))
+eq("note header", (u32(0x1E0), u32(0x1E4), u32(0x1E8)),
+   (8, 4, 1))
+eq("note name", d[0x1EC:0x1EC + 8], b"Android\x00")
+eq("note api level", u32(0x1F4), 21)
+eq("hash table", [u32(0x1F8 + 4 * i) for i in range(4)],
+   [1, 1, 0, 0])
+eq("gnu hash header",
+   [u32(0x208 + 4 * i) for i in range(4)], [1, 1, 1, 6])
+eq("gnu hash bloom/bucket",
+   (u64(0x218), u32(0x220)), (0, 0))
+eq("dynsym null entry", d[0x228:0x240], bytes(24))
+eq("dynstr", d[0x240], 0)
+dyn = []
+for i in range(9):
+    o = dynamic["offset"] + 16 * i
+    dyn.append((u64(o), u64(o + 8)))
+eq("dynamic entries", dyn,
+   [(0x6FFFFFFB, 0x08000000), (21, 0), (6, 0x228),
+    (11, 24), (5, 0x240), (10, 1),
+    (0x6FFFFEF5, 0x208), (4, 0x1F8), (0, 0)])
+for tag, _ in dyn:
+    if tag in (1, 7, 8, 9, 22, 23, 0x6FFFFFFA):
+        fail(f"dynamic tag {tag:#x} must be absent")
+# Program strings and trap messages live in the RW
+# segment after the dynamic table; the greeting must
+# not be in the RX segment.
+data_bytes = d[data_seg["offset"] + 144:
+               data_seg["offset"] + data_seg["filesz"]]
+text_bytes = d[0x400:text["filesz"]]
+for s in [b"hello, android", b"division by zero",
+          b"shift count out of range"]:
+    if s not in data_bytes:
+        fail(f"{s!r} not in data segment")
+if b"hello, android" in text_bytes:
+    fail("greeting leaked into text segment")
+words = [struct.unpack_from("<I", text_bytes, 4*i)[0]
+         for i in range(len(text_bytes) // 4)]
+if 0xD4000001 not in words:
+    fail("no svc #0 in text segment")
+if 0xD4001001 in words:
+    fail("BSD svc #0x80 leaked into android image")
+bls = [w for w in words if w & 0xFC000000 == 0x94000000]
+if len(bls) < 5:
+    fail(f"too few bl instructions: {len(bls)}")
+PYEOF8
+else
+    echo "SKIP android structural (python3 not found)"
+fi
+LLVM_OBJDUMP=""
+if command -v llvm-objdump > /dev/null 2>&1; then
+    LLVM_OBJDUMP=llvm-objdump
+elif command -v llvm-objdump-23 > /dev/null 2>&1; then
+    LLVM_OBJDUMP=llvm-objdump-23
+fi
+if [ -n "$LLVM_OBJDUMP" ]; then
+    $LLVM_OBJDUMP -d --start-address=0x400 \
+        "$T/ache-android-fib" > "$T/ache-android.objdump" 2> /dev/null
+    grep -Eq 'svc[[:space:]]+#0$' "$T/ache-android.objdump" || { echo "FAIL android objdump svc"; exit 1; }
+    grep -Eq 'stp[[:space:]]+x29, x30' "$T/ache-android.objdump" || { echo "FAIL android objdump frame"; exit 1; }
+    grep -Eq 'sdiv[[:space:]]+x0, x0, x1' "$T/ache-android.objdump" || { echo "FAIL android objdump sdiv"; exit 1; }
+    if grep -q '<unknown>' "$T/ache-android.objdump"; then
+        echo "FAIL android objdump unknown instruction"; exit 1
+    fi
+else
+    echo "SKIP android objdump (llvm-objdump not found)"
+fi
+echo "SKIP android execution (no Android device/emulator)"
+echo "PASS android-arm64 target driver"
+
+
+
+# Unified build dispatch: tools/assemble-build.py
+# concatenates the parser, all eight target drivers with
+# prefixed top-level names, and the dispatcher in
+# compiler/native/build.ache into one Ache program. The
+# unified binary must produce byte-identical output to
+# each standalone driver for the same source, reject the
+# same malformed command lines with exit 2 before
+# touching any file, and preserve an existing output on
+# a subset rejection. The linux-x86_64 output also runs.
+if command -v python3 > /dev/null 2>&1; then
+python3 tools/assemble-build.py > "$T/ache-build.ache"
+"$SEED" check "$T/ache-build.ache" > /dev/null
+"$SEED" emit-c "$T/ache-build.ache" > "$T/ache-build.c"
+cc -O1 -Wall -Wextra -Werror -o "$T/ache" "$T/ache-build.c"
+cat > "$T/ache-uni.ache" <<'EOF'
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+fn main() -> int {
+    let mut a = [1, 2, 3]
+    push(a, 4)
+    let mut m = map_new()
+    map_set(m, "k", a[3])
+    print(fib(15))
+    print("hi" + " " + str(map_get(m, "k")))
+    return 7
+}
+EOF
+for pair in "windows-x86_64 ache-win" "macos-arm64 ache-mac" \
+            "linux-arm64 ache-linux" "wasm32-wasi ache-wasi" \
+            "linux-riscv64 ache-riscv" \
+            "freebsd-x86_64 ache-freebsd" \
+            "android-arm64 ache-android"; do
+    set -- $pair
+    $TO "$T/ache" build --target "$1" \
+        "$T/ache-uni.ache" -o "$T/ache-uni-$1.out"
+    $TO "$T/$2" "$T/ache-uni.ache" "$T/ache-uni-$1.ref"
+    cmp "$T/ache-uni-$1.out" "$T/ache-uni-$1.ref" || {
+        echo "FAIL unified $1 differs from standalone"; exit 1; }
+done
+for t in macos-arm64 linux-arm64 linux-riscv64 \
+         freebsd-x86_64 android-arm64; do
+    [ -x "$T/ache-uni-$t.out" ] || {
+        echo "FAIL unified $t output not executable"; exit 1; }
+done
+# linux-x86_64 has no standalone driver binary in this
+# suite (it is the native bootstrap, gated below), so
+# pin determinism and actually run its output.
+$TO "$T/ache" build --target linux-x86_64 \
+    "$T/ache-uni.ache" -o "$T/ache-uni-x64.out"
+$TO "$T/ache" build --target=linux-x86_64 \
+    "$T/ache-uni.ache" --output="$T/ache-uni-x64.out" --force
+rc=0; "$T/ache-uni-x64.out" > "$T/ache-uni-x64.txt" || rc=$?
+[ $rc -eq 7 ] || { echo "FAIL unified x64 rc=$rc"; exit 1; }
+printf '610\nhi 4\n' | cmp - "$T/ache-uni-x64.txt" || {
+    echo "FAIL unified x64 output"; exit 1; }
+# Float runtime chunks survive the prefix renaming:
+# windows/macOS outputs match their standalone drivers,
+# and the linux-x86_64 output prints exact values.
+cat > "$T/ache-uni-float.ache" <<'EOF'
+fn main() -> int {
+    print(0.1 + 0.2)
+    print(str_float(parse_float("1.5") * 2.0))
+    print(sqrt(2.0))
+    return 0
+}
+EOF
+for pair in "windows-x86_64 ache-win" "macos-arm64 ache-mac"; do
+    set -- $pair
+    $TO "$T/ache" build --target "$1" \
+        "$T/ache-uni-float.ache" -o "$T/ache-uni-float-$1.out"
+    $TO "$T/$2" "$T/ache-uni-float.ache" \
+        "$T/ache-uni-float-$1.ref"
+    cmp "$T/ache-uni-float-$1.out" \
+        "$T/ache-uni-float-$1.ref" || {
+        echo "FAIL unified float $1 differs"; exit 1; }
+done
+$TO "$T/ache" build --target linux-x86_64 \
+    "$T/ache-uni-float.ache" -o "$T/ache-uni-float-x64"
+"$T/ache-uni-float-x64" > "$T/ache-uni-float.txt"
+printf '0.30000000000000004\n3.0\n1.4142135623730951\n' | \
+    cmp - "$T/ache-uni-float.txt" || {
+    echo "FAIL unified float x64 output"; exit 1; }
+# Help and version name every target.
+for flag in --help -h; do
+    "$T/ache" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err" || {
+        echo "FAIL unified $flag rc"; exit 1; }
+    grep -q "^usage: ache build --target <target>" \
+        "$T/ache-cli.out" || {
+        echo "FAIL unified $flag output"; exit 1; }
+    grep -q "android-arm64" "$T/ache-cli.out" || {
+        echo "FAIL unified $flag targets"; exit 1; }
+    [ ! -s "$T/ache-cli.err" ] || {
+        echo "FAIL unified $flag stderr"; exit 1; }
+done
+"$T/ache" build --help > "$T/ache-cli.out" || {
+    echo "FAIL unified build --help rc"; exit 1; }
+grep -q "^usage: ache build --target <target>" \
+    "$T/ache-cli.out" || {
+    echo "FAIL unified build --help output"; exit 1; }
+[ "$("$T/ache" --version)" = "ache 0.1.0-dev" ] || {
+    echo "FAIL unified --version"; exit 1; }
+# Malformed command lines exit 2 and write nothing.
+for args in "build" "build $T/ache-uni.ache" \
+    "build --target bogus $T/ache-uni.ache -o $T/ache-uni-x.out" \
+    "build --target linux-x86_64 $T/ache-uni.ache" \
+    "build --target linux-x86_64 --target windows-x86_64 $T/ache-uni.ache -o $T/ache-uni-x.out" \
+    "build --bogus $T/ache-uni.ache -o $T/ache-uni-x.out" \
+    "build --target linux-x86_64 $T/ache-uni.ache -o $T/ache-uni.ache" \
+    "$T/ache-uni.ache $T/ache-uni-x.out" \
+    "check $T/ache-uni.ache"; do
+    rc=0; "$T/ache" $args > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    if [ $rc -ne 2 ]; then
+        echo "FAIL unified cli [$args] rc=$rc"; exit 1
+    fi
+done
+[ ! -e "$T/ache-uni-x.out" ] || {
+    echo "FAIL unified cli wrote output"; exit 1; }
+rc=0; "$T/ache" build --target bogus "$T/ache-uni.ache" \
+    -o "$T/ache-uni-x.out" > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] && grep -q "error: unknown target bogus" \
+    "$T/ache-cli.err" || {
+    echo "FAIL unified unknown target message"; exit 1; }
+# An empty first value does not disarm duplicate
+# detection, and reserved builtin names reject on the
+# subset targets that do not dispatch them.
+for args in "build --target= --target linux-x86_64 $T/ache-uni.ache -o $T/ache-uni-x.out" \
+    "build --target linux-x86_64 $T/ache-uni.ache --output= -o $T/ache-uni-x.out"; do
+    rc=0; "$T/ache" $args > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    if [ $rc -ne 2 ]; then
+        echo "FAIL unified empty duplicate [$args] rc=$rc"; exit 1
+    fi
+done
+[ ! -e "$T/ache-uni-x.out" ] || {
+    echo "FAIL unified empty duplicate wrote output"; exit 1; }
+cat > "$T/ache-uni-reserved.ache" <<'EOF'
+fn sqrt(x: int) -> int { return x }
+fn main() -> int { print(sqrt(4)) return 0 }
+EOF
+rc=0; "$T/ache" build --target linux-riscv64 \
+    "$T/ache-uni-reserved.ache" -o "$T/ache-uni-x.out" \
+    > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 1 ] && grep -q "reserved name sqrt" \
+    "$T/ache-cli.err" || {
+    echo "FAIL unified reserved sqrt rc=$rc"; exit 1; }
+[ ! -e "$T/ache-uni-x.out" ] || {
+    echo "FAIL unified reserved wrote output"; exit 1; }
+# Existing output is refused without --force, and a
+# subset rejection preserves it byte for byte.
+printf 'sentinel' > "$T/ache-uni-keep.out"
+rc=0; "$T/ache" build --target linux-x86_64 \
+    "$T/ache-uni.ache" -o "$T/ache-uni-keep.out" \
+    > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL unified exists rc=$rc"; exit 1; }
+[ "$(cat "$T/ache-uni-keep.out")" = "sentinel" ] || {
+    echo "FAIL unified exists clobbered output"; exit 1; }
+cat > "$T/ache-uni-bad.ache" <<'EOF'
+struct Point { x: int, y: int }
+fn main() -> int {
+    let p = Point(1, 2)
+    print(p.x)
+    return 0
+}
+EOF
+rc=0; "$T/ache" build --target linux-riscv64 \
+    "$T/ache-uni-bad.ache" -o "$T/ache-uni-keep.out" \
+    --force > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL unified reject rc=$rc"; exit 1; }
+[ "$(cat "$T/ache-uni-keep.out")" = "sentinel" ] || {
+    echo "FAIL unified reject clobbered output"; exit 1; }
+[ ! -e "$T/ache-uni-keep.out.ache-tmp" ] || {
+    echo "FAIL unified reject left tmp"; exit 1; }
+echo "PASS unified build dispatch"
+else
+echo "SKIP unified build dispatch (python3 not found)"
+fi
+
 # Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
 # Linux x86-64, so the default suite stays portable. Opting in
 # must never false-green: a SKIP, or any run without the
