@@ -1,0 +1,202 @@
+// path.ache -- lexical path normalization and relativizing in
+// pure Ache.
+//
+// There is no module system yet, so use this file by concatenation:
+// put its contents above your own code in one .ache file. It defines
+// no main of its own. The path_ prefix is shared with the builtins
+// below; this file reserves the names it defines.
+//
+// Joining and splitting partly exist already: path_join, path_dir,
+// path_base, path_ext and path_stem are builtins, not defined here,
+// and they deliberately do no "." or ".." normalization. This file
+// adds what is missing next to them: path_normalize,
+// path_relative, path_is_absolute and path_with_ext. Everything is
+// stateless and reentrant; there are no globals and nothing to
+// reset. Recover components with split(path_normalize(p), "/").
+//
+// Everything here is lexical: pure string operations on "/". No
+// filesystem is touched, no symlink is followed, no current
+// directory is consulted, and backslash, drive letters and "~"
+// are ordinary bytes. In particular path_normalize("a/../b") is
+// "b" even when a is a symlink to somewhere else, where the
+// physical path would differ; that is the same bargain Python's
+// posixpath.normpath makes. Neither normalize nor join is a
+// sandbox: an absolute second argument replaces the first in
+// path_join, and ".." components can escape any base, so neither
+// proves a path stays inside a directory.
+//
+// Semantics follow Python's posixpath where a reference exists,
+// with the divergences listed under Limits:
+// - path_normalize collapses empty and "." components and
+//   resolves ".." against the preceding component. Excess ".."
+//   is kept on relative paths ("a/../../b" is "../b") and dropped
+//   at the root ("/../a" is "/a"). The empty result is "." for a
+//   relative path and "/" for an absolute one, so "" and "a/.."
+//   both normalize to ".", like normpath. That "." is the one
+//   place this file disagrees with the builtins' empty-string
+//   sentinel (path_dir("b.txt") is ""); the algebra of ".."
+//   needs a name for the current directory and "." is it.
+// - path_relative(p, start) is Python's relpath argument order:
+//   the path first, where it is relative to second. Both sides
+//   are normalized first, components are matched whole (never by
+//   character prefix, so "ab/c" against "a" is "../ab/c"), and
+//   equal paths give ".". "" counts as "." on both sides.
+// - path_with_ext replaces the extension by the path_ext rule:
+//   the last dot of the base name, unless it is in the leading
+//   dot run, so ".gitignore" has none and gains one, "a.tar.gz"
+//   becomes "a.tar" plus the new extension, and "a." has the
+//   extension ".". The new extension may be given with or
+//   without its dot; "" strips.
+//
+// Limits, honestly stated:
+// - Exactly two leading slashes are not special. POSIX leaves
+//   "//" implementation-defined and Python preserves it as a
+//   distinct anchor; here "//a//b" normalizes to "/a/b", matching
+//   the builtins, which already collapse it, and the Linux
+//   kernel, which treats it as "/".
+// - path_relative never consults the current directory, where
+//   Python's relpath silently absolutizes through it. When no
+//   purely lexical answer exists it returns "" instead: one side
+//   absolute and the other relative, or unequal counts of leading
+//   ".." components ("a" against "../a" would need the name of
+//   the current directory). Equal leading ".." counts are fine:
+//   "../a" against "../b" is "../a". "" is never a valid result,
+//   so callers can check for it; whenever the result is not "",
+//   path_normalize(path_join(start, result)) is
+//   path_normalize(p).
+// - Trailing slashes are not data: normalize drops them except
+//   for the root itself, and with_ext drops them too. Whether a
+//   path names a directory is is_dir's question, not spelling's.
+//
+// Errors: path_normalize, path_relative and path_is_absolute
+// always succeed. path_with_ext on a path with no base name
+// ("/", "", "a/..") is a programmer error and traps like a
+// builtin trap, a message on stderr and exit 1, uncatchable.
+
+fn path_trap(message: string) -> string {
+    eprint(message)
+    exit(1)
+    return ""
+}
+
+fn path_is_absolute(p: string) -> bool {
+    return starts_with(p, "/")
+}
+
+fn path_normalize(p: string) -> string {
+    let absolute = path_is_absolute(p)
+    let parts = split(p, "/")
+    let mut stack = split("", ",")
+    let mut i = 0
+    while i < len(parts) {
+        let part = parts[i]
+        if part == "" || part == "." {
+            i += 1
+            continue
+        }
+        if part == ".." {
+            if len(stack) > 0 && stack[len(stack) - 1] != ".." {
+                pop(stack)
+            } else {
+                if !absolute {
+                    push(stack, part)
+                }
+            }
+        } else {
+            push(stack, part)
+        }
+        i += 1
+    }
+    if absolute {
+        return "/" + join(stack, "/")
+    }
+    if len(stack) == 0 {
+        return "."
+    }
+    return join(stack, "/")
+}
+
+// Components of an already normalized path: "." and "/" have
+// none, everything else splits on "/" with no empty pieces.
+fn path_components(normalized: string) -> string {
+    if normalized == "." || normalized == "/" {
+        return ""
+    }
+    if starts_with(normalized, "/") {
+        return slice(normalized, 1, len(normalized))
+    }
+    return normalized
+}
+
+fn path_leading_dotdots(components: string) -> int {
+    if components == "" {
+        return 0
+    }
+    let parts = split(components, "/")
+    let mut n = 0
+    while n < len(parts) && parts[n] == ".." {
+        n += 1
+    }
+    return n
+}
+
+fn path_relative(p: string, start: string) -> string {
+    let np = path_normalize(p)
+    let ns = path_normalize(start)
+    if path_is_absolute(np) != path_is_absolute(ns) {
+        return ""
+    }
+    let pc = path_components(np)
+    let sc = path_components(ns)
+    if path_leading_dotdots(pc) != path_leading_dotdots(sc) {
+        return ""
+    }
+    let mut pparts = split("", ",")
+    if pc != "" {
+        pparts = split(pc, "/")
+    }
+    let mut sparts = split("", ",")
+    if sc != "" {
+        sparts = split(sc, "/")
+    }
+    let mut common = 0
+    while common < len(pparts) && common < len(sparts) &&
+          pparts[common] == sparts[common] {
+        common += 1
+    }
+    let mut out = split("", ",")
+    let mut i = common
+    while i < len(sparts) {
+        push(out, "..")
+        i += 1
+    }
+    i = common
+    while i < len(pparts) {
+        push(out, pparts[i])
+        i += 1
+    }
+    if len(out) == 0 {
+        return "."
+    }
+    return join(out, "/")
+}
+
+fn path_with_ext(p: string, ext: string) -> string {
+    let base = path_base(p)
+    if base == "" || base == "." || base == ".." {
+        return path_trap("path_with_ext: no file name")
+    }
+    let mut suffix = ext
+    if suffix != "" && !starts_with(suffix, ".") {
+        suffix = "." + suffix
+    }
+    let stem = path_stem(p)
+    let dir = path_dir(p)
+    if dir == "" {
+        return stem + suffix
+    }
+    if dir == "/" {
+        return "/" + stem + suffix
+    }
+    return dir + "/" + stem + suffix
+}
