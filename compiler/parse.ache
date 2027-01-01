@@ -311,8 +311,20 @@ fn new_node(kind: string, text: string) -> int {
     push(nnext, -1)
     push(nlast, -1)
     push(nflag, 0)
-    push(nline, tline[tp])
-    push(ncol, tcol[tp])
+    // Callers create a node just after consuming its head token
+    // (the name, operator or keyword it stands for), so stamp
+    // that token, not the one after it: stamping the current
+    // token pointed every diagnostic at the following token,
+    // and at the next line when the head ended a line. The two
+    // nodes created before their first token (arm, expr) are
+    // restamped at their creation sites. tp starts at 1 (the
+    // sentinel token is 0), so the program node keeps tp.
+    let mut at = tp
+    if tp > 1 {
+        at = tp - 1
+    }
+    push(nline, tline[at])
+    push(ncol, tcol[at])
     return len(nkind) - 1
 }
 
@@ -432,6 +444,8 @@ fn parse_primary() -> int {
         expect_op("{")
         while !is_op("}") {
             let arm = new_node("arm", "")
+            nline[arm] = tline[tp]
+            ncol[arm] = tcol[tp]
             if is_op("-") {
                 tp += 1
                 let pat = new_node("un", "-")
@@ -505,6 +519,8 @@ fn parse_postfix() -> int {
             let node = new_node("field", field)
             if opt {
                 let tr = new_node("try", "?.")
+                nline[tr] = tline[tp - 2]
+                ncol[tr] = tcol[tp - 2]
                 add_child(tr, e)
                 e = tr
             }
@@ -676,23 +692,27 @@ fn parse_stmt() -> int {
         }
         tp += 1
         let node = new_node("for", name)
+        nline[node] = tline[tp - 2]
+        ncol[node] = tcol[tp - 2]
         add_child(node, parse_expr())
         add_child(node, parse_block())
         return node
     }
     if is_kw("break") {
         tp += 1
+        let node = new_node("break", "")
         if is_op(";") {
             tp += 1
         }
-        return new_node("break", "")
+        return node
     }
     if is_kw("continue") {
         tp += 1
+        let node = new_node("continue", "")
         if is_op(";") {
             tp += 1
         }
-        return new_node("continue", "")
+        return node
     }
     if is_kw("return") {
         tp += 1
@@ -706,6 +726,8 @@ fn parse_stmt() -> int {
         return node
     }
     let node = new_node("expr", "")
+    nline[node] = tline[tp]
+    ncol[node] = tcol[tp]
     add_child(node, parse_expr())
     if is_op(";") {
         tp += 1
