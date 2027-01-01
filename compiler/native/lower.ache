@@ -1013,6 +1013,26 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_target(name, f)
         if k != 3 && k != 4 { fail_native("reverse type") }
         emit_call(rt[94])
+    } else if name == "list_dir" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("list_dir type") }
+        emit_call(rt[106]) return 4
+    } else if name == "is_dir" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("is_dir type") }
+        emit_call(rt[107])
+    } else if name == "mkdir" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("mkdir type") }
+        emit_call(rt[108])
+    } else if name == "to_bytes" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("to_bytes type") }
+        emit_call(rt[109]) return 3
+    } else if name == "from_bytes" {
+        check_arity(name, nargs, 1)
+        if k != 3 { fail_native("from_bytes type") }
+        emit_call(rt[110]) return 2
     } else if name == "exit" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("exit type") }
