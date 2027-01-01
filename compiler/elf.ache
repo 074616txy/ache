@@ -1387,7 +1387,12 @@ fn emit_str(alloc_fn: int, memcpy_fn: int) {
 // one past it on either side traps. Only caller-saved
 // registers are touched: rsi walks the string, r10 is the
 // unsigned magnitude, r11 the sign, r8 the limit.
-fn emit_parse_int(trap_invalid: int, trap_range: int) {
+// With or_mode the caller has pushed the fallback in rbx:
+// both failure jumps land on its label and the success path
+// pops rbx before returning, so parse_int_or shares this
+// grammar instead of drifting from it.
+fn emit_parse_int(trap_invalid: int, trap_range: int,
+                  or_mode: bool) {
     let skip_lead = label_new()
     let lead_adv = label_new()
     let sign = label_new()
@@ -1473,6 +1478,7 @@ fn emit_parse_int(trap_invalid: int, trap_range: int) {
     emit_jcc(4, ret)
     emit_neg_rr(rax)
     label_define(ret)
+    if or_mode { emit_pop(rbx) }
     emit_ret()
 }
 
