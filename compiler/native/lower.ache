@@ -954,6 +954,15 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("fields type") }
         emit_call(rt[66]) return 4
+    } else if name == "now_ms" || name == "monotonic_ms" {
+        check_arity(name, nargs, 0)
+        if name == "now_ms" { emit_call(rt[74]) }
+        else { emit_call(rt[77]) }
+    } else if name == "sleep_ms" {
+        check_arity(name, nargs, 1)
+        check_stmt_call(name, stmt_pos)
+        if k != 1 { fail_native("sleep_ms type") }
+        emit_call(rt[80])
     } else if name == "exit" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("exit type") }
@@ -1325,6 +1334,39 @@ fn stmt_native(i: int) {
     else if k == "break" && loop_end >= 0 { emit_jmp(loop_end) }
     else if k == "continue" && loop_next >= 0 { emit_jmp(loop_next) }
     else { fail_native("statement " + k) }
+}
+
+// now_ms, monotonic_ms and sleep_ms: the seed runtime's clock
+// and nanosleep contract, emitters in elf.ache. Each trap
+// prints the seed's exact message to stderr and exits 1; the
+// sleep failure stub is a local label, the rest are runtime
+// slots the emitters jump to.
+fn native_time() {
+    label_define(rt[74])
+    emit_clock_ms(0, rt[75], rt[76])
+    label_define(rt[75])
+    let msg_now_fail = "now_ms: clock failed\n"
+    emit_trap_stub(pool(msg_now_fail), len(msg_now_fail), rt[5])
+    label_define(rt[76])
+    let msg_now_range = "now_ms: out of range\n"
+    emit_trap_stub(pool(msg_now_range), len(msg_now_range), rt[5])
+    label_define(rt[77])
+    emit_clock_ms(1, rt[78], rt[79])
+    label_define(rt[78])
+    let msg_mono_fail = "monotonic_ms: clock failed\n"
+    emit_trap_stub(pool(msg_mono_fail), len(msg_mono_fail), rt[5])
+    label_define(rt[79])
+    let msg_mono_range = "monotonic_ms: out of range\n"
+    emit_trap_stub(pool(msg_mono_range), len(msg_mono_range), rt[5])
+    label_define(rt[80])
+    let sleep_fail = label_new()
+    emit_sleep_ms(rt[81], sleep_fail)
+    label_define(rt[81])
+    let msg_sleep_neg = "sleep_ms: negative duration\n"
+    emit_trap_stub(pool(msg_sleep_neg), len(msg_sleep_neg), rt[5])
+    label_define(sleep_fail)
+    let msg_sleep_fail = "sleep_ms: sleep failed\n"
+    emit_trap_stub(pool(msg_sleep_fail), len(msg_sleep_fail), rt[5])
 }
 
 // Stable array header [length, capacity, elements]. Preserve the header
@@ -2352,6 +2394,7 @@ fn native_runtime() {
     native_str1()
     native_str2()
     native_str3()
+    native_time()
     native_arrays()
     native_io()
     native_maps()
