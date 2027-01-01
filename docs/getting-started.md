@@ -23,7 +23,7 @@ what the current compiler does.
 From the repository root:
 
 ```sh
-cc -O2 -Wall -Wextra -Werror -o ache seed/ache.c
+cc -O2 -Wall -Wextra -Werror -o ache seed/ache.c seed/native_build.c
 ./ache emit-c examples/hello.ache > hello.c
 cc -O2 -Wall -Wextra -Werror -o hello hello.c
 ./hello
@@ -37,9 +37,11 @@ ache 3
 ```
 
 `emit-c` writes the generated C to stdout, hence the redirect.
-There is no one-step `ache build` or `ache run` command yet:
-emit C, compile the C, run the result. The same three steps work
-for any `.ache` file, including your own.
+The same three steps work for any `.ache` file, including your
+own. There is also a one-step native path on Linux x86-64:
+`./ache build examples/hello.ache -o hello` emits an ELF
+executable directly, with no C compiler involved. There is no
+`ache run` command yet.
 
 Note that `examples/hello.ache` is the runnable hello program.
 `examples/vision/hello.ache` is a not-yet-runnable sketch kept

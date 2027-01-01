@@ -6894,7 +6894,7 @@ while read -r docs_name; do
         || { echo "FAIL builtin $docs_name not documented in docs/language.md"; exit 1; }
 done < "$T/ache-names-seed.txt"
 mkdir -p "$T/docs-sh/seed" "$T/docs-sh/examples"
-cp seed/ache.c "$T/docs-sh/seed/"
+cp seed/ache.c seed/native_build.c "$T/docs-sh/seed/"
 cp examples/hello.ache "$T/docs-sh/examples/"
 while read -r docs_tag docs_src docs_exp; do
     case "$docs_tag" in
