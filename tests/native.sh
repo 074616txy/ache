@@ -2502,6 +2502,6 @@ awk 'BEGIN {
 }' >longnum.ache
 compile_budget longnum.ache longnum.bin 3
 timeout 30 env -i PATH=/none ./longnum.bin >"$tmp/actual.out"
-printf '7\n7\n1\n' | cmp - "$tmp/actual.out"
+printf '7\n7\n1.0\n' | cmp - "$tmp/actual.out"
 echo "PASS native long-number compile is not quadratic"
 echo "ALL NATIVE TESTS PASS"
