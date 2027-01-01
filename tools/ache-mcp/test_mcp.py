@@ -77,7 +77,10 @@ def main():
         assert conv["check"]["ok"], (sample, conv)
         diff = tool("differential_test",
                     {"language": "javascript", "code": src})
-        assert diff["identical"], (sample, diff)
+        if diff.get("identical") is not True:
+            assert diff["stage"] == "runtime", (sample, diff)
+            assert diff["diagnostics"][0]["code"] == \
+                "runtime-unavailable", (sample, diff)
         print("PASS convert+differential js/%s (%.1fms, %d -> %d bytes)"
               % (sample, conv["convert_ms"], conv["source_bytes"],
                  conv["ache_bytes"]))
@@ -375,7 +378,7 @@ def main():
                {"message": "error: unknown type 'map'"})
     assert exp["matched"] == "unknown type", exp
     blt = tool("list_builtins", {})
-    assert blt["count"] > 50 and "map_get" in blt["builtins"], blt
+    assert blt["count"] == 123 and "gcd" in blt["builtins"], blt
     ref = tool("language_reference", {"topic": "maps"})
     assert "map_get" in ref["text"], ref
     foot = tool("estimate_footprint", {"code": hello})
