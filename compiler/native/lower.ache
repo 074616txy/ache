@@ -400,7 +400,16 @@ fn build_name_indexes() {
     }
 }
 
-fn as_int(s: string) -> int {
+// Magnitude of an int literal, range-checked the way the
+// checker checks it: it must fit the largest int, or one past
+// it directly under a unary minus (neg_ok), where it spells the
+// smallest int and the magnitude wraps to that value itself.
+// Without this, an out-of-range literal silently wrapped to a
+// different value instead of rejecting like the checker. The
+// v < 0 guard catches any digit after the one-past magnitude:
+// it has already wrapped, so a further digit is out of range
+// however small.
+fn int_literal_magnitude(s: string, neg_ok: bool) -> int {
     let mut v = 0
     let mut base = 10
     let mut i = 0
@@ -415,6 +424,20 @@ fn as_int(s: string) -> int {
             let mut d = c - 48
             if c >= 65 { d = (c | 32) - 87 }
             if d < 0 || d >= base { fail_native("bad integer") }
+            if v < 0 {
+                fail_native("integer literal out of range " + s)
+            }
+            if base == 10 {
+                let mut lim_digit = 7
+                if neg_ok { lim_digit = 8 }
+                if v > 922337203685477580 ||
+                   (v == 922337203685477580 && d > lim_digit) {
+                    fail_native("integer literal out of range " + s)
+                }
+            } else if v > 576460752303423487 &&
+                      !(neg_ok && v == 576460752303423488 && d == 0) {
+                fail_native("integer literal out of range " + s)
+            }
             v = v * base + d
         }
     }
@@ -1443,8 +1466,10 @@ fn combine(s: string, lk: int, rk: int) -> int {
         fail_native("operator " + s + " on bool")
     }
     if s == "+" && k == 2 { emit_call(rt[6]) return 2 }
-    if k == 2 && s != "==" && s != "!=" && s != "<" && s != ">=" &&
-       s != "<=" && s != ">" {
+    // Strings concatenate and compare for equality only: the
+    // checker rejects ordering on strings, so <, <=, > and >=
+    // reject here too instead of silently ordering by strcmp.
+    if k == 2 && s != "==" && s != "!=" {
         fail_native("operator " + s + " on string")
     }
     emit_mov_rr(rax, rdi)
@@ -2233,10 +2258,11 @@ fn float_literal_bits(text: string, neg: bool) -> int {
 }
 
 // Value of an int match pattern, range-checked the way the
-// checker checks it: the magnitude must fit the largest int, or
-// one past it directly under a unary minus, where it spells the
-// smallest int. An out-of-range pattern rejects here instead of
-// wrapping to a different value that could match.
+// checker checks it (int_literal_magnitude): the magnitude must
+// fit the largest int, or one past it directly under a unary
+// minus, where it spells the smallest int. An out-of-range
+// pattern rejects here instead of wrapping to a different
+// value that could match.
 fn match_int_value(pat: int) -> int {
     let mut neg = false
     let mut lit = pat
@@ -2244,36 +2270,7 @@ fn match_int_value(pat: int) -> int {
         neg = true
         lit = nchild[lit]
     }
-    let text = ntext[lit]
-    let mut base = 10
-    let mut i = 0
-    if len(text) >= 2 && byte_at(text, 0) == 48 &&
-       (byte_at(text, 1) == 120 || byte_at(text, 1) == 88) {
-        i = 2
-        base = 16
-    }
-    let mut v = 0
-    while i < len(text) {
-        let c = byte_at(text, i)
-        i += 1
-        if c != 95 {
-            let mut d = c - 48
-            if c >= 65 { d = (c | 32) - 87 }
-            if d < 0 || d >= base { fail_native("bad integer") }
-            if base == 10 {
-                let mut lim_digit = 7
-                if neg { lim_digit = 8 }
-                if v > 922337203685477580 ||
-                   (v == 922337203685477580 && d > lim_digit) {
-                    fail_native("integer literal out of range " + text)
-                }
-            } else if v > 576460752303423487 &&
-                      !(neg && v == 576460752303423488 && d == 0) {
-                fail_native("integer literal out of range " + text)
-            }
-            v = v * base + d
-        }
-    }
+    let v = int_literal_magnitude(ntext[lit], neg)
     if neg {
         // The one-past magnitude wrapped to the smallest int
         // itself; every other magnitude negates plainly.
@@ -2458,7 +2455,7 @@ fn expr_native(i: int) -> int {
     let k = nkind[i]
     let s = ntext[i]
     let a = nchild[i]
-    if k == "int" { emit_mov_imm(rax, as_int(s)) }
+    if k == "int" { emit_mov_imm(rax, int_literal_magnitude(s, false)) }
     else if k == "float" {
         emit_mov_imm(rax, float_literal_bits(s, false))
         return 8
@@ -2522,6 +2519,15 @@ fn expr_native(i: int) -> int {
         emit_mov_load_rbp(rax, home)
         return t + 2
     } else if k == "un" {
+        // Directly under a unary minus, one past the largest int
+        // spells the smallest int, as in the checker; every other
+        // position range-checks the bare magnitude.
+        if s == "-" && nkind[a] == "int" {
+            let v = int_literal_magnitude(ntext[a], true)
+            if v < 0 { emit_mov_imm(rax, v) }
+            else { emit_mov_imm(rax, 0 - v) }
+            return 1
+        }
         let t = expr_native(a)
         if s == "!" {
             if t != 6 { fail_native("unary operand type") }
