@@ -6067,6 +6067,7 @@ fn emit_prelude() {
     w("  uint64_t h = hash & (uint64_t)(m->cap - 1);\n")
     w("  while (m->keys[h]) { if (m->keys[h] == k || (m->hashes[h] == hash && !strcmp(m->keys[h], k))) return m->vals[h]; h = (h + 1) & (uint64_t)(m->cap - 1); }\n")
     w("  fprintf(stderr, \"key not found: \"); ache_fprint_escaped(stderr, k); fprintf(stderr, \"\\n\"); exit(1);\n")
+    w("}\n")
     w("/* map_get_or is map_get with a fallback instead of the\n")
     w("   missing-key trap, in one probe: counting is\n")
     w("   map_set(m, k, map_get_or(m, k, 0) + 1) without hashing\n")
