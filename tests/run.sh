@@ -104,7 +104,12 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-structs" "$T/ache-structs.c"
 "$T/ache-structs" | diff - tests/structs.expected
 "$SEED" emit-c examples/io.ache > "$T/ache-io.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-io" "$T/ache-io.c"
-"$T/ache-io" 2>/dev/null | diff - tests/io.expected
+# the io example writes ache-io-test.txt in its working
+# directory: run it inside the scratch dir, so the suite
+# writes nothing in-tree (as .gitignore states) and parallel
+# runs in one checkout cannot race on that file
+(cd "$T" && "$T/ache-io") 2>/dev/null | diff - tests/io.expected
+[ "$(cat "$T/ache-io-test.txt")" = "ache io works" ] || { echo "FAIL io example scratch file"; exit 1; }
 "$SEED" emit-c examples/maps.ache > "$T/ache-maps.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-maps" "$T/ache-maps.c"
 "$T/ache-maps" | diff - tests/maps.expected
