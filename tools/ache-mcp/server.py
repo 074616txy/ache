@@ -91,7 +91,7 @@ def run_limited(argv, stdin="", timeout=10, cwd=None,
         argv = [bwrap, "--ro-bind", "/usr", "/usr",
                 "--ro-bind", "/lib", "/lib",
                 "--ro-bind", "/lib64", "/lib64",
-                "--tmpfs", "/tmp",
+                "--tmpfs", "/tmp", "--dev", "/dev",
                 "--bind", cwd, "/work", "--chdir", "/work",
                 "--unshare-all", "--die-with-parent"] + inner
         env["HOME"] = "/work"
