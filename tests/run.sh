@@ -1843,6 +1843,23 @@ out=$("$T/ache-binorder") || { echo "FAIL binary operand evaluation order (rc=$?
 99" ] || { echo "FAIL binary operand evaluation order"; exit 1; }
 check_diff "$T/ache-binorder.ache"
 emit_diff "$T/ache-binorder.ache"
+# a string + chain joins in one ache_concat allocation; the
+# leaves still evaluate left to right, compound assignment and
+# parenthesised sub-chains included
+printf 'let mut n = 0\nfn word() -> string { n = n + 1 return str(n) }\nfn main() { print(word() + "-" + word() + "-" + word()) let a = repeat("a", 100) let b = repeat("b", 100) print(len(a + b + a + b + a + b + a + b)) print(a + "x" + b == a + "x" + b) print("lit" + "eral" + str(42) + "!") let mut s = "start" s += "-" + word() + "-" + word() print(s) print(("p" + word()) + ("q" + word() + "r")) let ws = ["x", "y"] print(ws[0] + ws[1] + ws[0]) print("" + "a" + "" + "b" + "") print(len("1" + "2" + "3" + "4" + "5" + "6" + "7" + "8" + "9" + "0" + "1" + "2" + "3" + "4" + "5" + "6" + "7" + "8" + "9" + "0")) }\n' > "$T/ache-concatchain.ache"
+"$SEED" emit-c "$T/ache-concatchain.ache" > "$T/ache-concatchain.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-concatchain" "$T/ache-concatchain.c"
+[ "$("$T/ache-concatchain")" = "1-2-3
+800
+1
+literal42!
+start-4-5
+p6q7r
+xyx
+ab
+20" ] || { echo "FAIL concat chain"; "$T/ache-concatchain"; exit 1; }
+check_diff "$T/ache-concatchain.ache"
+emit_diff "$T/ache-concatchain.ache"
 # a literal xor must compile under -Werror: bare 2LL ^ 1LL in the
 # generated C trips gcc -Wxor-used-as-pow
 printf 'let g = 2 ^ 1\nlet mut n = 0\nfn next() -> int { n = n + 1 return n }\nfn main() { print(2 ^ 1) print(5 ^ 3) print(g) print(-5 ^ 3) print(next() ^ next()) }\n' > "$T/ache-xorlit.ache"

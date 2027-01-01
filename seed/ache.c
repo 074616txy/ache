@@ -1411,10 +1411,95 @@ static void gen_const_int(int64_t v) {
     if (v == INT64_MIN) printf("INT64_MIN");
     else printf("%lldLL", (long long)v);
 }
+
+/* A string + chain (a + b + c + ...) flattens into one
+   ache_concat over its leaves instead of nested ache_strcat
+   calls copying the growing prefix per operand. Leaves keep
+   left-to-right evaluation: when the order is observable they
+   are sequenced into temporaries first, the same rule as call
+   arguments. A two-operand + stays ache_strcat, and a chain
+   already sequenced into _a0/_a1 by a parent construct is left
+   alone -- its left half is a value by then, not a tree. */
+static int is_concat_node(int idx) {
+    Node *nd = &nodes[idx];
+    return nd->kind == N_BIN && nd->n == 1 && nd->s[0] == '+' &&
+           infer(nd->child) == TY_STR &&
+           infer(nodes[nd->child].next) == TY_STR;
+}
+static void collect_concat(int idx, int **leaves, int *n, int *cap) {
+    if (is_concat_node(idx)) {
+        collect_concat(nodes[idx].child, leaves, n, cap);
+        collect_concat(nodes[nodes[idx].child].next, leaves, n, cap);
+        return;
+    }
+    if (*n == *cap) {
+        *cap = *cap ? *cap * 2 : 8;
+        *leaves = xrealloc(*leaves, sizeof(int) * (size_t)*cap);
+    }
+    (*leaves)[(*n)++] = idx;
+}
+static int gen_concat_chain(int idx) {
+    int *leaves = 0, n = 0, cap = 0;
+    collect_concat(idx, &leaves, &n, &cap);
+    /* Adjacent string literals merge into one part, emitted as
+       adjacent C literals: flattening "x" + "y" + s into three
+       parts would undo the literal folding the nested form got
+       for free. Fewer than three parts is plain ache_strcat. */
+    int parts = 0;
+    for (int i = 0; i < n; i++)
+        if (i == 0 || nodes[leaves[i]].kind != N_STRING ||
+            nodes[leaves[i - 1]].kind != N_STRING)
+            parts++;
+    if (parts < 3) { free(leaves); return 0; }
+    int observable = 0, effect = 0;
+    for (int i = 0; i < n; i++) {
+        if (expr_observable(leaves[i]) || expr_has_effect(leaves[i]))
+            observable++;
+        if (expr_has_effect(leaves[i])) effect = 1;
+    }
+    int seq = observable >= 2 && effect;
+    if (seq) {
+        printf("({ ");
+        int part = 0;
+        for (int i = 0; i < n; i++) {
+            if (i > 0 && nodes[leaves[i]].kind == N_STRING &&
+                nodes[leaves[i - 1]].kind == N_STRING)
+                continue;
+            if (nodes[leaves[i]].kind != N_STRING) {
+                char name[16];
+                snprintf(name, sizeof name, "_a%d", part);
+                gen_temp_decl(leaves[i], name);
+            }
+            part++;
+        }
+    }
+    printf("ache_concat(%d, (const char*[]){", parts);
+    int part = 0;
+    for (int i = 0; i < n; i++) {
+        int literal = nodes[leaves[i]].kind == N_STRING;
+        if (literal && i > 0 && nodes[leaves[i - 1]].kind == N_STRING) {
+            printf(" ");
+            gen_expr(leaves[i]);
+            continue;
+        }
+        if (part) printf(", ");
+        if (seq && !literal) printf("_a%d", part);
+        else gen_expr(leaves[i]);
+        part++;
+    }
+    printf("})");
+    if (seq) printf("; })");
+    free(leaves);
+    return 1;
+}
 static void gen_bin(int idx, const char *lt, const char *rt) {
     Node *nd = &nodes[idx];
     int a = nd->child, b = nodes[a].next;
     if (nd->n==2 && !strncmp(nd->s,"..",2)) cg_die("range outside for", idx);
+    if (!lt && nd->n==1 && nd->s[0]=='+' && infer(a) == TY_STR &&
+        infer(b) == TY_STR && (is_concat_node(a) || is_concat_node(b))) {
+        if (gen_concat_chain(idx)) return;
+    }
     /* short-circuit and assignment forms sequence themselves;
        every other operator evaluates its operands left to
        right into temporaries when the order is observable */
@@ -5569,6 +5654,32 @@ static void gen_program(int prog) {
            "  size_t la=strlen(a), lb=strlen(b);\n"
            "  if (lb >= SIZE_MAX - la) { fprintf(stderr, \"strcat: result too large\\n\"); exit(1); }\n"
            "  char* r=malloc(la+lb+1); memcpy(r,a,la); memcpy(r+la,b,lb+1); return r;\n"
+           "}\n"
+           "/* A + chain joins in one allocation through ache_concat: the\n"
+           "   nested ache_strcat form copied the growing prefix once per\n"
+           "   operand and allocated every intermediate, so building a\n"
+           "   string from eight pieces copied it about four times over.\n"
+           "   Lengths are measured once and kept (on the stack for the\n"
+           "   usual short chain) so each piece is copied exactly once. */\n"
+           "static __attribute__((unused)) const char* ache_concat(int n, const char** parts) {\n"
+           "  size_t lens_buf[16];\n"
+           "  size_t* lens = lens_buf;\n"
+           "  if (n > 16) lens = malloc(sizeof(size_t) * (size_t)n);\n"
+           "  size_t total = 0;\n"
+           "  for (int i = 0; i < n; i++) {\n"
+           "    lens[i] = strlen(parts[i]);\n"
+           "    if (lens[i] >= SIZE_MAX - total) { fprintf(stderr, \"strcat: result too large\\n\"); exit(1); }\n"
+           "    total += lens[i];\n"
+           "  }\n"
+           "  char* r = malloc(total + 1);\n"
+           "  size_t off = 0;\n"
+           "  for (int i = 0; i < n; i++) {\n"
+           "    memcpy(r + off, parts[i], lens[i]);\n"
+           "    off += lens[i];\n"
+           "  }\n"
+           "  r[off] = 0;\n"
+           "  if (lens != lens_buf) free(lens);\n"
+           "  return r;\n"
            "}\n");
     /* Type definitions in dependency order: a struct field may name a
        struct/enum declared later. A cycle (by-value self reference) has
