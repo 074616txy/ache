@@ -9457,6 +9457,9 @@ expect_fail 1 "fmt unbalanced delimiters" "$T/ache-fmt" "$T/ache-fmt-unbalanced.
 printf 'let x = "unterminated\n' > "$T/ache-fmt-badstr.ache"
 expect_fail 1 "fmt unterminated string" "$T/ache-fmt" "$T/ache-fmt-badstr.ache" > /dev/null 2>&1
 expect_fail 2 "fmt usage" "$T/ache-fmt" 2>/dev/null
+printf 'fn main() {\n    let mut x = 1\n    x <<= 2\n    x &= 3\n    x |= 4\n    x ^= 5\n    x >>= 1\n    print(x)\n}\n' > "$T/ache-fmt-ops.ache"
+"$T/ache-fmt" "$T/ache-fmt-ops.ache" | diff - "$T/ache-fmt-ops.ache" \
+    || { echo "FAIL fmt compound bitwise assignment"; exit 1; }
 echo "PASS fmt fixtures"
 # LSP server: real Content-Length framing against tools/ache-lsp,
 # diagnostics from the seed checker, hover, symbols, formatting
