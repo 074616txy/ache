@@ -1965,6 +1965,7 @@ fn check_stmt(idx: int) {
             check_die("reserved builtin name", ntext[idx])
         }
         if is_reserved_word(ntext[idx]) {
+            check_node = idx
             check_die("reserved name", ntext[idx])
         }
         let annot_ty = let_annotation_ty(idx)
@@ -2042,6 +2043,7 @@ fn check_stmt(idx: int) {
             check_die("reserved builtin name", ntext[idx])
         }
         if is_reserved_word(ntext[idx]) {
+            check_node = idx
             check_die("reserved name", ntext[idx])
         }
         let saved = nsyms
@@ -3692,6 +3694,7 @@ fn check_program(prog: int) {
                 check_die("reserved builtin name", ntext[c])
             }
             if is_reserved_word(ntext[c]) {
+                check_node = c
                 check_die("reserved name", ntext[c])
             }
             if is_struct(ntext[c]) || is_enum(ntext[c]) {
@@ -3776,6 +3779,7 @@ fn check_program(prog: int) {
                 check_die("reserved builtin name", ntext[c])
             }
             if is_reserved_word(ntext[c]) {
+                check_node = c
                 check_die("reserved name", ntext[c])
             }
             if is_struct(ntext[c]) || is_enum(ntext[c]) {

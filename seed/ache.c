@@ -2633,7 +2633,10 @@ static void check_stmt(int idx) {
             if (is_builtin_name(nd->s, nd->n))
                 check_die("reserved builtin name", nd->s, nd->n);
             if (is_reserved_word(nd->s, nd->n))
-                check_die("reserved name", nd->s, nd->n);
+                {
+                    check_node = idx;
+                    check_die("reserved name", nd->s, nd->n);
+                    }
             { int annot_ty = let_annotation_ty(idx);
               check_node = idx;
               check_expr(nd->child);
@@ -2699,7 +2702,10 @@ static void check_stmt(int idx) {
             if (is_builtin_name(nd->s, nd->n))
                 check_die("reserved builtin name", nd->s, nd->n);
             if (is_reserved_word(nd->s, nd->n))
-                check_die("reserved name", nd->s, nd->n);
+                {
+                    check_node = idx;
+                    check_die("reserved name", nd->s, nd->n);
+                    }
             int saved = nsyms;
             local_add(nd->s, nd->n,
                     infer(child_at(idx,0)) == TY_ARR_STR ? TY_STR : TY_INT);
@@ -3722,6 +3728,7 @@ static void register_structs(int prog) {
             check_die("reserved type name", nodes[c].s, nodes[c].n);
         }
         if (is_reserved_word(nodes[c].s, nodes[c].n)) {
+            check_node = c;
             check_die("reserved name", nodes[c].s, nodes[c].n);
         }
         if (sym_index_find(&struct_idx, struct_syms, nstruct_syms,
@@ -4157,7 +4164,10 @@ static void check_program(int prog) {
         if (is_builtin_name(nodes[c].s, nodes[c].n))
             check_die("reserved builtin name", nodes[c].s, nodes[c].n);
         if (is_reserved_word(nodes[c].s, nodes[c].n))
-            check_die("reserved name", nodes[c].s, nodes[c].n);
+            {
+                check_node = c;
+                check_die("reserved name", nodes[c].s, nodes[c].n);
+                }
         if (is_struct(nodes[c].s, nodes[c].n) || is_enum(nodes[c].s, nodes[c].n))
             check_die("function name collides with type", nodes[c].s, nodes[c].n);
         int ar = 0;
@@ -4253,7 +4263,10 @@ static void check_program(int prog) {
             if (is_builtin_name(nodes[c].s, nodes[c].n))
                 check_die("reserved builtin name", nodes[c].s, nodes[c].n);
             if (is_reserved_word(nodes[c].s, nodes[c].n))
-                check_die("reserved name", nodes[c].s, nodes[c].n);
+                {
+                    check_node = c;
+                    check_die("reserved name", nodes[c].s, nodes[c].n);
+                    }
             if (is_struct(nodes[c].s, nodes[c].n) || is_enum(nodes[c].s, nodes[c].n))
                 check_die("global name collides with type", nodes[c].s, nodes[c].n);
             if (fn_arity(nodes[c].s, nodes[c].n) >= 0)
@@ -4306,7 +4319,10 @@ static void check_program(int prog) {
                     check_die("reserved builtin name", nodes[p].s, nodes[p].n);
                 }
                 if (is_reserved_word(nodes[p].s, nodes[p].n))
-                    check_die("reserved name", nodes[p].s, nodes[p].n);
+                    {
+                        check_node = p;
+                        check_die("reserved name", nodes[p].s, nodes[p].n);
+                        }
                 local_add(nodes[p].s, nodes[p].n,
                         nodes[p].child >= 0 ? type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n) : TY_UNKNOWN);
                 if (nodes[p].child >= 0) {
