@@ -4654,6 +4654,28 @@ awk 'BEGIN { print "fn f() -> int { return h0() }";
              print "let a = f() + g0()";
              print "fn main() { print(a) }" }' > "$T/ache-init-stamp.ache"
 check_diff "$T/ache-init-stamp.ache"
+# pruning the shallow f0() must also keep its callee f1 visited:
+# expansion marked the whole closure, so the deep f1() after it is
+# a no-op and the initializer is accepted; deep-first really does
+# expand past the guard and is rejected.
+awk 'BEGIN { for (i = 0; i < 1300; i++)
+                 printf "fn f%d() -> int { return %s }\n", i, \
+                     (i < 1299 ? ("f" (i + 1) "()") : "1");
+             deep = "f1()";
+             for (i = 0; i < 200; i++) deep = "abs(" deep ")";
+             print "let a = f0() + " deep;
+             print "fn main() { print(a) }" }' > "$T/ache-init-cover.ache"
+"$SEED" check "$T/ache-init-cover.ache" > /dev/null
+check_diff "$T/ache-init-cover.ache"
+awk 'BEGIN { for (i = 0; i < 1300; i++)
+                 printf "fn f%d() -> int { return %s }\n", i, \
+                     (i < 1299 ? ("f" (i + 1) "()") : "1");
+             deep = "f1()";
+             for (i = 0; i < 200; i++) deep = "abs(" deep ")";
+             print "let a = " deep " + f0()";
+             print "fn main() { print(a) }" }' > "$T/ache-init-cover-rev.ache"
+expect_fail 1 "init cover reversed" "$SEED" check "$T/ache-init-cover-rev.ache" 2> /dev/null
+check_diff "$T/ache-init-cover-rev.ache"
 awk 'BEGIN { print "let g0 = 1";
              for (i = 0; i < 600; i++)
                  printf "fn r%d() -> int { if g0 > 100 { return r%d() } return 1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1 }\n", i, (i + 1) % 600;
