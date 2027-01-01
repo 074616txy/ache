@@ -1227,7 +1227,7 @@ printf 'struct G { s: int, f: float, t: string }\nlet mut g = G(10, 1.5, "a")\nf
 "$SEED" emit-c "$T/ache-cmpfield.ache" > "$T/ache-cmpfield.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-cmpfield" "$T/ache-cmpfield.c"
 [ "$("$T/ache-cmpfield")" = "11
-4
+4.0
 ab
 yz" ] || { echo "FAIL compound field assignment"; exit 1; }
 emit_diff "$T/ache-cmpfield.ache"
@@ -1650,6 +1650,22 @@ inf
 1" ] || { echo "FAIL str_float/parse_float"; exit 1; }
 check_diff "$T/ache-floats.ache"
 emit_diff "$T/ache-floats.ache"
+# print(float) uses the same shortest round-trip formatting as
+# str_float, not %g: no six-digit truncation, integral floats keep
+# their .0, and the two spellings of the same value agree
+printf 'fn main() { print(0.123456789) print(str_float(0.123456789)) print(100.0) print(0.0) print(parse_float("-0.0")) print(123456789.25) print(1.0 / 0.0) print(0.0 / 0.0) eprint(0.123456789) }\n' > "$T/ache-printfloat.ache"
+"$SEED" emit-c "$T/ache-printfloat.ache" > "$T/ache-printfloat.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-printfloat" "$T/ache-printfloat.c"
+[ "$("$T/ache-printfloat" 2>"$T/ache-printfloat.err")" = "0.123456789
+0.123456789
+100.0
+0.0
+-0.0
+123456789.25
+inf
+nan" ] && [ "$(cat "$T/ache-printfloat.err")" = "0.123456789" ] || { echo "FAIL print float formatting"; exit 1; }
+check_diff "$T/ache-printfloat.ache"
+emit_diff "$T/ache-printfloat.ache"
 # powers of two have an asymmetric round-trip interval: the
 # nearest 16-digit decimal misses it, the neighbour one last-digit
 # step away lands inside, so 17 digits would not be shortest
@@ -2437,7 +2453,7 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-absminmax" "$T/ache-absminmax.c"
 [ "$("$T/ache-absminmax")" = "7
 7
 2.5
-0
+0.0
 3
 9
 1.5
@@ -3028,25 +3044,25 @@ check_diff "$T/ache-reject.ache"
 printf 'fn main() { print(floor(1.5)) print(floor(-1.5)) print(ceil(1.5)) print(ceil(-1.5)) print(floor(-0.5)) print(ceil(-0.5)) print(floor(0.5)) print(ceil(0.5)) print(floor(-0.0)) print(ceil(-0.0)) print(floor(2.0)) print(ceil(-2.0)) print(floor(4503599627370495.5)) print(ceil(-4503599627370495.5)) print(floor(parse_float("1e308"))) print(is_nan(floor(0.0 / 0.0))) print(is_inf(ceil(parse_float("inf")))) print(floor(parse_float("5e-324"))) print(ceil(parse_float("-5e-324"))) }\n' > "$T/ache-floorceil.ache"
 "$SEED" emit-c "$T/ache-floorceil.ache" > "$T/ache-floorceil.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-floorceil" "$T/ache-floorceil.c"
-[ "$("$T/ache-floorceil")" = "1
--2
-2
--1
--1
--0
-0
-1
--0
--0
-2
--2
-4.5036e+15
--4.5036e+15
+[ "$("$T/ache-floorceil")" = "1.0
+-2.0
+2.0
+-1.0
+-1.0
+-0.0
+0.0
+1.0
+-0.0
+-0.0
+2.0
+-2.0
+4503599627370495.0
+-4503599627370495.0
 1e+308
 1
 1
-0
--0" ] || { echo "FAIL floor/ceil"; "$T/ache-floorceil"; exit 1; }
+0.0
+-0.0" ] || { echo "FAIL floor/ceil"; "$T/ache-floorceil"; exit 1; }
 check_diff "$T/ache-floorceil.ache"
 emit_diff "$T/ache-floorceil.ache"
 reject "floor int arg" 'fn main() { print(floor(1)) }'
@@ -3061,16 +3077,16 @@ check_diff "$T/ache-reject.ache"
 printf 'fn main() { print(sqrt(2.0)) print(sqrt(4.0)) print(sqrt(0.25)) print(sqrt(0.0)) print(sqrt(-0.0)) print(is_nan(sqrt(-1.0))) print(sqrt(parse_float("inf"))) print(sqrt(1e308)) print(sqrt(parse_float("5e-324"))) print(sqrt(152399025.0)) }\n' > "$T/ache-sqrt.ache"
 "$SEED" emit-c "$T/ache-sqrt.ache" > "$T/ache-sqrt.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-sqrt" "$T/ache-sqrt.c"
-[ "$("$T/ache-sqrt")" = "1.41421
-2
+[ "$("$T/ache-sqrt")" = "1.4142135623730951
+2.0
 0.5
-0
--0
+0.0
+-0.0
 1
 inf
 1e+154
-2.22276e-162
-12345" ] || { echo "FAIL sqrt"; "$T/ache-sqrt"; exit 1; }
+2.2227587494850775e-162
+12345.0" ] || { echo "FAIL sqrt"; "$T/ache-sqrt"; exit 1; }
 check_diff "$T/ache-sqrt.ache"
 emit_diff "$T/ache-sqrt.ache"
 reject "sqrt int arg" 'fn main() { print(sqrt(4)) }'
@@ -3233,7 +3249,7 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-zerolit" "$T/ache-zerolit.c"
 0
 10.5
 0.5
-0
+0.0
 16
 -9223372036854775808
 1
@@ -3327,8 +3343,8 @@ emit_diff "$T/ache-floattiny.ache"
 { printf 'fn main() { print(17976931348623157'; head -c 292 /dev/zero | tr '\0' 0; printf '.0) print(0.'; head -c 323 /dev/zero | tr '\0' 0; printf '5) }\n'; } > "$T/ache-floatbound.ache"
 "$SEED" emit-c "$T/ache-floatbound.ache" > "$T/ache-floatbound.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-floatbound" "$T/ache-floatbound.c"
-[ "$("$T/ache-floatbound")" = "1.79769e+308
-4.94066e-324" ] || { echo "FAIL float boundary literals"; exit 1; }
+[ "$("$T/ache-floatbound")" = "1.7976931348623157e+308
+5e-324" ] || { echo "FAIL float boundary literals"; exit 1; }
 check_diff "$T/ache-floatbound.ache"
 emit_diff "$T/ache-floatbound.ache"
 # exponent float literals: 1e3, 1.5e-3, 2E+2; a zero mantissa
@@ -3337,14 +3353,14 @@ emit_diff "$T/ache-floatbound.ache"
 printf 'fn main() { print(1e3) print(1.5e-3) print(2E+2) print(0e-999) print(0.0e999) print(str_float(1.7976931348623157e308)) print(str_float(5e-324)) print(1_0e1_0) }\n' > "$T/ache-floatexp.ache"
 "$SEED" emit-c "$T/ache-floatexp.ache" > "$T/ache-floatexp.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-floatexp" "$T/ache-floatexp.c"
-[ "$("$T/ache-floatexp")" = "1000
+[ "$("$T/ache-floatexp")" = "1000.0
 0.0015
-200
-0
-0
+200.0
+0.0
+0.0
 1.7976931348623157e+308
 5e-324
-1e+11" ] || { echo "FAIL exponent float literals"; "$T/ache-floatexp"; exit 1; }
+100000000000.0" ] || { echo "FAIL exponent float literals"; "$T/ache-floatexp"; exit 1; }
 check_diff "$T/ache-floatexp.ache"
 emit_diff "$T/ache-floatexp.ache"
 reject "float bare exponent" 'fn main() { print(1e) }'

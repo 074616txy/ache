@@ -2146,7 +2146,7 @@ timeout 30 env -i PATH=/none ./fib.bin >"$tmp/actual.out"
 cc -O1 "$tmp/fib.c" -o "$tmp/fib.ref"
 "$tmp/fib.ref" >"$tmp/reference.out"
 cmp "$tmp/reference.out" "$tmp/actual.out"
-printf 'hello ache\n0\n1\n1\n2\n3\n5\n8\n13\n21\n34\n5050\n6\n1\n' \
+printf 'hello ache\n0\n1\n1\n2\n3\n5\n8\n13\n21\n34\n5050\n6.0\n1\n' \
     | cmp - "$tmp/actual.out"
 echo "PASS native fib example"
 # The float runtime's own names are reserved here even though
