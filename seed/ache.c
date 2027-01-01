@@ -906,6 +906,7 @@ static int infer(int idx) {
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"is_file",7)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"file_size",9)) return TY_INT;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"mkdir",5)) return TY_BOOL;
+                if (nodes[f].n==9 && !strncmp(nodes[f].s,"mkdir_all",9)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"copy_file",9)) return TY_BOOL;
@@ -1700,6 +1701,7 @@ static void gen_expr(int idx) {
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"is_file",7)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"file_size",9)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"mkdir",5)) ||
+                        (nodes[f].n==9 && !strncmp(nodes[f].s,"mkdir_all",9)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"copy_file",9)))) {
@@ -2961,6 +2963,7 @@ static void check_expr(int idx) {
                     {"from_bytes",1,{TY_ARR,0,0}}, {"file_exists",1,{TY_STR,0,0}},
                     {"is_dir",1,{TY_STR,0,0}}, {"is_file",1,{TY_STR,0,0}}, {"file_size",1,{TY_STR,0,0}},
                     {"mkdir",1,{TY_STR,0,0}},
+                    {"mkdir_all",1,{TY_STR,0,0}},
                     {"remove_file",1,{TY_STR,0,0}},
                     {"rename_file",2,{TY_STR,TY_STR,0}},
                     {"copy_file",2,{TY_STR,TY_STR,0}},
@@ -3170,7 +3173,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","sort_strings","reverse","list_dir",
         "path_join","path_dir","path_base","path_ext","path_stem",
-        "to_bytes","from_bytes","file_exists","is_dir","is_file","file_size","mkdir","remove_file",
+        "to_bytes","from_bytes","file_exists","is_dir","is_file","file_size","mkdir","mkdir_all","remove_file",
         "rename_file","copy_file","copy",0
     };
     for (int i = 0; names[i]; i++)
@@ -4579,6 +4582,39 @@ static void gen_program(int prog) {
            "   false on any failure, never trap, like write_file. */\n"
            "static __attribute__((unused)) bool ache_mkdir(const char* path) {\n"
            "  return mkdir(path, 0777) == 0;\n"
+           "}\n"
+           "/* mkdir_all creates path and every missing parent, like\n"
+           "   mkdir -p: true when path is a directory afterwards, so an\n"
+           "   already-existing directory (or a symlink to one, or \".\"\n"
+           "   or \"/\") is true, unlike mkdir. False, never a trap, when\n"
+           "   the path is empty, a component is not a directory (a file\n"
+           "   or a broken symlink), or creation fails. Trailing and\n"
+           "   repeated slashes are fine. */\n"
+           "static __attribute__((unused)) bool ache_mkdir_all(const char* path) {\n"
+           "  if (!path[0]) return false;\n"
+           "  size_t n = strlen(path);\n"
+           "  char* buf = malloc(n + 1);\n"
+           "  memcpy(buf, path, n + 1);\n"
+           "  while (n > 1 && buf[n - 1] == '/') buf[--n] = 0;\n"
+           "  for (size_t i = 1; i <= n; i++) {\n"
+           "    if (buf[i] != '/' && buf[i] != 0) continue;\n"
+           "    char save = buf[i];\n"
+           "    buf[i] = 0;\n"
+           "    struct stat st;\n"
+           "    if (stat(buf, &st) != 0) {\n"
+           "      if (mkdir(buf, 0777) != 0 &&\n"
+           "          (stat(buf, &st) != 0 || !S_ISDIR(st.st_mode))) {\n"
+           "        free(buf);\n"
+           "        return false;\n"
+           "      }\n"
+           "    } else if (!S_ISDIR(st.st_mode)) {\n"
+           "      free(buf);\n"
+           "      return false;\n"
+           "    }\n"
+           "    buf[i] = save;\n"
+           "  }\n"
+           "  free(buf);\n"
+           "  return true;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_remove_file(const char* path) {\n"
            "  return unlink(path) == 0;\n"

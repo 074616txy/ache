@@ -2575,6 +2575,44 @@ reject "mkdir type" 'fn main() { print(mkdir(1)) }'
 check_diff "$T/ache-reject.ache"
 reject "remove_file redefinition" 'fn remove_file(p: string) -> bool { return true } fn main() { print(1) }'
 check_diff "$T/ache-reject.ache"
+# mkdir_all: mkdir -p semantics. Creates every missing parent and
+# is true when the path is a directory afterwards, so an existing
+# directory counts (unlike mkdir), as do ".", "/" and a symlink to
+# a directory. Empty paths, a file or broken-symlink component,
+# and creation failures are false, never a trap. Trailing and
+# repeated slashes are fine.
+rm -rf "$T/ache-mkall" "$T/ache-mkall-link" "$T/ache-mkall-broken"
+mkdir -p "$T/ache-mkall-real"
+ln -s "$T/ache-mkall-real" "$T/ache-mkall-link"
+ln -s "$T/ache-mkall-gone" "$T/ache-mkall-broken"
+printf 'x' > "$T/ache-mkall-file"
+printf 'fn main() { print(mkdir_all("'"$T"'/ache-mkall/a/b/c")) print(mkdir_all("'"$T"'/ache-mkall/a/b/c")) print(is_dir("'"$T"'/ache-mkall/a/b/c")) print(mkdir_all("'"$T"'/ache-mkall/a/b/c/")) print(mkdir_all("'"$T"'/ache-mkall/x//y")) print(mkdir_all("")) print(mkdir_all(".")) print(mkdir_all("/")) print(mkdir_all("'"$T"'/ache-mkall-file")) print(mkdir_all("'"$T"'/ache-mkall-file/sub")) print(mkdir_all("'"$T"'/ache-mkall-link/sub")) print(is_dir("'"$T"'/ache-mkall-real/sub")) print(mkdir_all("'"$T"'/ache-mkall-broken")) print(mkdir_all("'"$T"'/ache-mkall-broken/sub")) print(mkdir_all("'"$T"'/ache-mkall/a/./d")) }\n' > "$T/ache-mkall.ache"
+"$SEED" emit-c "$T/ache-mkall.ache" > "$T/ache-mkall.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-mkall-bin" "$T/ache-mkall.c"
+[ "$("$T/ache-mkall-bin")" = "1
+1
+1
+1
+1
+0
+1
+1
+0
+0
+1
+1
+0
+0
+1" ] || { echo "FAIL mkdir_all"; exit 1; }
+[ -d "$T/ache-mkall/a/b/c" ] && [ -d "$T/ache-mkall/x/y" ] && [ -d "$T/ache-mkall/a/d" ] || { echo "FAIL mkdir_all state"; exit 1; }
+check_diff "$T/ache-mkall.ache"
+emit_diff "$T/ache-mkall.ache"
+reject "mkdir_all type" 'fn main() { print(mkdir_all(1)) }'
+check_diff "$T/ache-reject.ache"
+reject "mkdir_all arity" 'fn main() { print(mkdir_all("a", "b")) }'
+check_diff "$T/ache-reject.ache"
+reject "mkdir_all redefinition" 'fn mkdir_all(p: string) -> bool { return true } fn main() { }'
+check_diff "$T/ache-reject.ache"
 # rename_file: moves a file, atomically replaces an existing
 # destination file, refuses a directory source or destination, and
 # moves a symlink itself (even a broken one) without following it.
