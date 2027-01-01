@@ -3943,6 +3943,65 @@ match_chain_leg 1.5 "ache emit" "$T/ache-match-chain-self.c" "$T/ache-emit" "$T/
 [ "$(cat "$T/ache-match-chain-seed-check.out")" = "ok" ] || { echo "FAIL match chain seed check output"; exit 1; }
 [ "$(cat "$T/ache-match-chain-self-check.out")" = "ok" ] || { echo "FAIL match chain ache check output"; exit 1; }
 diff "$T/ache-match-chain-seed.c" "$T/ache-match-chain-self.c" || { echo "FAIL match chain emit differs"; exit 1; }
+# expr_type_name is memoized per node, not re-walked per enclosing
+# field access: 80 chains of 500 ".a" hops (just under the 512
+# check_expr nesting limit; the parser's 256 budget does not bound a
+# field chain, parse_postfix's "." loop is iterative) are quadratic
+# without the cache -- check_expr and infer query expr_type_name at
+# every prefix, and each query recurses to the root ident doing a
+# field lookup per level -- and linear with it. A self-recursive
+# struct would be shorter but is rejected as a cyclic type, so the
+# chain runs through 501 distinct structs; names stay short and each
+# owner has two fields, so lookup itself is not the cost. Budgets are
+# user CPU (TIMEFORMAT=%U), not wall clock; each sits several times
+# above the linear time and several times below the quadratic time
+# on this input (measured base CPU: seed check 0.87s, seed emit-c
+# 0.86s, ache check 2.00s, ache emit 2.03s; a same-node-count shallow
+# proxy, 800 chains of 50, bounds the linear time at 0.08/0.09/0.18/
+# 0.18s), so a missing cache fails here instead of hanging the suite.
+# The outputs must still be exactly right: both checkers say ok and
+# both emitters agree byte for byte on all 81 prints.
+awk 'BEGIN { for (i = 0; i < 500; i++)
+                 printf "struct S%d { a: S%d, v: int }\n", i, i + 1;
+             print "struct S500 { v: int }";
+             print "fn f(s: S0) -> int {";
+             chain = "s"; for (i = 0; i < 500; i++) chain = chain ".a";
+             chain = chain ".v";
+             for (m = 0; m < 80; m++) print "print(" chain ")";
+             print "return s.v";
+             print "}";
+             print "fn main() { print(1) }" }' > "$T/ache-typename-cache.ache"
+typename_cache_leg() {
+    budget=$1; label=$2; out=$3; shift 3
+    rc=0
+    ( export LC_ALL=C; TIMEFORMAT=%U
+      { time $TO "$@" > "$out" 2> "$out.err"; } 2> "$T/ache-typename-cache.time" ) || rc=$?
+    cpu=$(cat "$T/ache-typename-cache.time")
+    [ $rc -eq 0 ] || { echo "FAIL typename cache $label rc=$rc (user CPU ${cpu}s)"; exit 1; }
+    [ ! -s "$out.err" ] || { echo "FAIL typename cache $label wrote stderr"; cat "$out.err"; exit 1; }
+    awk -v cpu="$cpu" -v budget="$budget" 'BEGIN { exit !(cpu < budget) }' \
+        || { echo "FAIL typename cache $label took ${cpu}s user CPU, budget ${budget}s"; exit 1; }
+    echo "typename cache $label: ${cpu}s user CPU (budget ${budget}s)"
+}
+typename_cache_leg 0.4 "seed check" "$T/ache-typename-cache-seed-check.out" "$SEED" check "$T/ache-typename-cache.ache"
+typename_cache_leg 0.45 "seed emit-c" "$T/ache-typename-cache-seed.c" "$SEED" emit-c "$T/ache-typename-cache.ache"
+typename_cache_leg 1.0 "ache check" "$T/ache-typename-cache-self-check.out" "$T/ache-check" "$T/ache-typename-cache.ache"
+typename_cache_leg 1.0 "ache emit" "$T/ache-typename-cache-self.c" "$T/ache-emit" "$T/ache-typename-cache.ache"
+[ "$(cat "$T/ache-typename-cache-seed-check.out")" = "ok" ] || { echo "FAIL typename cache seed check output"; exit 1; }
+[ "$(cat "$T/ache-typename-cache-self-check.out")" = "ok" ] || { echo "FAIL typename cache ache check output"; exit 1; }
+diff "$T/ache-typename-cache-seed.c" "$T/ache-typename-cache-self.c" || { echo "FAIL typename cache emit differs"; exit 1; }
+[ "$(grep -c 'ache_print_int((int64_t)' "$T/ache-typename-cache-seed.c")" -eq 81 ] || { echo "FAIL typename cache print count"; exit 1; }
+# the cache is scope-sensitive: a shadowed name resolves through
+# the inner declaration inside the block and the outer one after
+# it, and a field only the outer type has is still rejected inside
+printf 'struct A { f: A2, x: int }\nstruct A2 { x: int }\nstruct B { f: B2, y: int }\nstruct B2 { y: int }\nfn main() { let v = A(A2(1), 2) print(v.f.x) if true { let v = B(B2(3), 4) print(v.f.y) } print(v.f.x) }\n' > "$T/ache-typename-shadow.ache"
+"$SEED" check "$T/ache-typename-shadow.ache" > /dev/null
+check_diff "$T/ache-typename-shadow.ache"
+emit_diff "$T/ache-typename-shadow.ache"
+printf 'struct A { f: A2, x: int }\nstruct A2 { x: int }\nstruct B { f: B2, y: int }\nstruct B2 { y: int }\nfn main() { let v = A(A2(1), 2) print(v.f.x) if true { let v = B(B2(3), 4) print(v.f.x) } }\n' > "$T/ache-typename-shadow-bad.ache"
+expect_fail 1 "typename shadow bad" "$SEED" check "$T/ache-typename-shadow-bad.ache" 2> "$T/ache-typename-shadow-bad.err"
+grep -q "struct has no field 'x'" "$T/ache-typename-shadow-bad.err" || { echo "FAIL typename shadow bad diagnostic"; cat "$T/ache-typename-shadow-bad.err"; exit 1; }
+check_diff "$T/ache-typename-shadow-bad.ache"
 # a match arm spelled with 200k leading zeros must not send the
 # self-hosted pattern_key quadratic (chr-by-chr concat retained
 # every prefix and never finished); it still duplicates 1
