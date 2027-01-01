@@ -1150,7 +1150,10 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
     } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_FLOAT &&
                strchr("+-*/", nd->s[0])) {
         printf("({ double _v = "); gen_operand(a, lt);
-        printf("; _v = _v %c ", nd->s[0]); gen_operand(b, rt);
+        printf("; _v = _v %c ", nd->s[0]);
+        if (infer(b) == TY_INT) printf("(double)(");
+        gen_operand(b, rt);
+        if (infer(b) == TY_INT) printf(")");
         printf("; "); gen_operand(a, lt); printf(" = _v; _v; })");
     } else if (infer(a) == TY_INT && infer(b) == TY_INT && nd->n==1 &&
                strchr("+-*^", nd->s[0])) {
@@ -2318,7 +2321,13 @@ static void check_expr(int idx) {
                 } else check_die("invalid assignment target", nd->s, nd->n);
                 check_expr(b);
                 int ta = infer(a), tb = infer(b);
-                if (ta != TY_UNKNOWN && tb != TY_UNKNOWN && ta != tb)
+                /* compound arithmetic inherits the binary
+                   operator's int-to-float promotion: f += 1 is
+                   f = f + 1. Plain assignment does not promote. */
+                int promotes = nd->n==2 && strchr("+-*/", nd->s[0]) &&
+                               ta == TY_FLOAT && tb == TY_INT;
+                if (ta != TY_UNKNOWN && tb != TY_UNKNOWN && ta != tb &&
+                    !promotes)
                     check_die("assignment type mismatch with", nd->s, nd->n);
                 if (nd->n==2 && ta != TY_UNKNOWN && ta != TY_INT &&
                     ta != TY_FLOAT && ta != TY_STR)
