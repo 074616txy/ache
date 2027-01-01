@@ -1526,12 +1526,15 @@ static void gen_expr(int idx) {
                 if (ty == TY_STR) {
                     printf("puts("); gen_expr(arg); printf(")");
                 } else {
-                    const char *fmt = ty==TY_FLOAT ? "%g" :
+                    /* a float prints exactly as str_float formats it
+                       (shortest round-trip), never %g's six digits */
+                    const char *fmt = ty==TY_FLOAT ? "%s" :
                                       ty==TY_BOOL ? "%d" : "%lld";
                     printf("printf(\"%s\\n\", ", fmt);
+                    if (ty==TY_FLOAT) printf("ache_str_float(");
                     if (ty==TY_INT || ty==TY_UNKNOWN) printf("(long long)(");
                     gen_expr(arg);
-                    if (ty==TY_INT || ty==TY_UNKNOWN) printf(")");
+                    if (ty==TY_FLOAT || ty==TY_INT || ty==TY_UNKNOWN) printf(")");
                     printf(")");
                 }
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==3 && !strncmp(nodes[f].s,"len",3)) {
@@ -1686,14 +1689,15 @@ static void gen_expr(int idx) {
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==6 && !strncmp(nodes[f].s,"eprint",6)) {
                 int arg = nodes[f].next;
                 int ty = infer(arg);
-                const char *fmt = ty==TY_STR ? "%s" : ty==TY_FLOAT ? "%g" : "%lld";
-                const char *ety = ty==TY_STR ? "const char*" : ty==TY_FLOAT ? "double" : "long long";
+                const char *fmt = ty==TY_STR || ty==TY_FLOAT ? "%s" : "%lld";
+                const char *ety = ty==TY_STR || ty==TY_FLOAT ? "const char*" : "long long";
                 /* flush stdout first so print/eprint keep their
                    order when both streams land in one file */
                 printf("({ %s _ache_eprint_v = ", ety);
-                if (ty!=TY_STR && ty!=TY_FLOAT) printf("(long long)(");
+                if (ty==TY_FLOAT) printf("ache_str_float(");
+                else if (ty!=TY_STR) printf("(long long)(");
                 gen_expr(arg);
-                if (ty!=TY_STR && ty!=TY_FLOAT) printf(")");
+                if (ty!=TY_STR) printf(")");
                 printf("; fflush(stdout); fprintf(stderr, \"%s\\n\", _ache_eprint_v); })", fmt);
             } else if (nodes[f].kind == N_FIELD) {
                 int pt = variant_payload(nodes[nodes[f].child].s, nodes[nodes[f].child].n, nodes[f].s, nodes[f].n);
