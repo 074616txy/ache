@@ -15,14 +15,22 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 w=$tmp/work
 mkdir "$w"
+# The entry marker must occur exactly once, with main right
+# after it: assembly strips lower.ache from there and appends
+# the CLI driver instead.
+[[ $(grep -cx '// ---- native compiler entry' \
+      compiler/native/lower.ache) == 1 ]]
+[[ $(grep -A1 -x '// ---- native compiler entry' \
+      compiler/native/lower.ache | tail -n 1) == 'fn main() {' ]]
 {
     awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
     awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/elf.ache
     awk '/^\/\/ ---- ELF writer/{on=1} /^fn main\(\)/{on=0} on' compiler/elf.ache
-    awk '/^\/\/ ---- native compiler entry/{exit} {print}' \
+    awk '/^\/\/ ---- native compiler entry$/{exit} {print}' \
         compiler/native/lower.ache
     cat compiler/native/cli.ache
 } >"$w/native.ache"
+[[ $(grep -c '^fn main()' "$w/native.ache") == 1 ]]
 cp compiler/lex.ache compiler/parse.ache compiler/check.ache \
    compiler/emit.ache compiler/elf.ache examples/*.ache "$w/"
 cc -O2 seed/ache.c -o "$tmp/seed"
@@ -320,6 +328,47 @@ timeout 30 env -i PATH="$shim" ./nocc.bin >"$tmp/actual.out" 2>"$tmp/cli.err"
 printf '6765\n' | cmp - "$tmp/actual.out"
 [[ ! -s "$tmp/cli.err" ]]
 echo "PASS native CLI builds and runs with no C toolchain"
+# The five file builtins the CLI relies on, differentially
+# against the C backend: probe kinds must not be swapped.
+cat >fsprobe.ache <<'EOF'
+fn main() {
+    print(file_exists("nope"))
+    print(is_file("nope"))
+    print(file_size("nope"))
+    print(remove_file("nope"))
+    print(rename_file("nope", "x"))
+    print(write_bytes("fs-a", [104, 105]))
+    print(file_exists("fs-a"))
+    print(is_file("fs-a"))
+    print(file_size("fs-a"))
+    print(file_exists("sub"))
+    print(is_file("sub"))
+    print(file_size("sub"))
+    print(remove_file("sub"))
+    print(rename_file("sub", "fs-b"))
+    print(write_bytes("fs-b", [120]))
+    print(rename_file("fs-a", "fs-b"))
+    print(file_size("fs-b"))
+    print(file_exists("fs-a"))
+    print(remove_file("fs-b"))
+    print(file_exists("fs-b"))
+}
+EOF
+run_cli build fsprobe.ache -o fsprobe.bin
+expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
+"$tmp/seed" emit-c fsprobe.ache >fsprobe.c
+cc -O1 fsprobe.c -o fsprobe.ref
+mkdir fsnative fsref
+cp fsprobe.bin fsnative/
+cp fsprobe.ref fsref/
+mkdir fsnative/sub fsref/sub
+(cd fsnative && timeout 30 env -i PATH=/none ./fsprobe.bin) \
+    >"$tmp/actual.out" 2>"$tmp/actual.err"
+(cd fsref && timeout 30 env -i PATH=/none ./fsprobe.ref) \
+    >"$tmp/reference.out" 2>"$tmp/reference.err"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+echo "PASS native file builtins against C reference"
 cd "$w"
 # Differential: native lex/parse against the seed.
 for op in lex parse; do
