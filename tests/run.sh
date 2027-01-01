@@ -1831,7 +1831,7 @@ none
 3
 spun
 44
-2" ] || { echo "FAIL try output"; $TO "$T/ache-try"; exit 1; }
+2.0" ] || { echo "FAIL try output"; $TO "$T/ache-try"; exit 1; }
 "$SEED" pack "$T/ache-try.ache" "$T/ache-try.acheb" > /dev/null
 "$SEED" dump "$T/ache-try.acheb" > "$T/ache-try.dump"
 diff "$T/ache-seed.ast" "$T/ache-try.dump"
