@@ -181,6 +181,137 @@ cmp "$tmp/reference.out" "$tmp/actual.out"
 printf '2\n-1\n0\n0\n-1\n-1\n0\nabc xyz\nAbC xYz\n@az[\\]^_`az\n5\nba\nhell0 w0rld\nabc\nabc\nabc\nmiSSiSSippi\nheLLo!\n' \
     | cmp - "$tmp/actual.out"
 echo "PASS native index_of lower replace differential"
+# starts_with, ends_with, index_of_from, repeat, pad_left,
+# pad_right and parse_int match the C backend, including the
+# empty-string, empty-needle/pad, already-wide, negative
+# count/width and INT64_MIN/MAX edges. The probe helper
+# compares stdout, stderr and exit status against the C
+# reference, so the trap cases below pin all three.
+strsearch_probe() {
+    local name=$1
+    local want=${2:-0}
+    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.bin"
+    "$tmp/seed" check "$name.ache" >/dev/null
+    "$tmp/seed" emit-c "$name.ache" >"$name.c"
+    cc -O1 "$name.c" -o "$name.ref"
+    probe_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
+    probe_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" \
+        || probe_ref_status=$?
+    [[ $probe_status == "$want" && $probe_ref_status == "$want" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+}
+cat >strsearchbuild.ache <<'EOF'
+fn main() -> int {
+    print(starts_with("hello", "he"))
+    print(starts_with("hello", "lo"))
+    print(starts_with("hello", ""))
+    print(starts_with("", ""))
+    print(starts_with("", "a"))
+    print(starts_with("ab", "abc"))
+    print(starts_with("abc", "abc"))
+    print(starts_with("Hello", "he"))
+    print(ends_with("hello", "lo"))
+    print(ends_with("hello", "he"))
+    print(ends_with("hello", ""))
+    print(ends_with("", ""))
+    print(ends_with("", "a"))
+    print(ends_with("ab", "abc"))
+    print(ends_with("abc", "abc"))
+    print(ends_with("hello", "llo"))
+    print(ends_with("hello", "xlo"))
+    print(index_of_from("hello world", "o", 0))
+    print(index_of_from("hello world", "o", 5))
+    print(index_of_from("hello", "l", 2))
+    print(index_of_from("hello", "l", 3))
+    print(index_of_from("hello", "l", 4))
+    print(index_of_from("hello", "", 0))
+    print(index_of_from("hello", "", 5))
+    print(index_of_from("", "", 0))
+    print(index_of_from("", "a", 0))
+    print(index_of_from("aaaa", "aa", 1))
+    print(index_of_from("aaaa", "aa", 3))
+    print(index_of_from("abc", "abcd", 0))
+    print("[" + repeat("ab", 3) + "]")
+    print("[" + repeat("ab", 1) + "]")
+    print("[" + repeat("ab", 0) + "]")
+    print("[" + repeat("ab", -1) + "]")
+    print("[" + repeat("", 5) + "]")
+    print("[" + repeat("", 9223372036854775807) + "]")
+    print("[" + repeat("x", 5) + "]")
+    print(len(repeat("abc", 1000)))
+    print("[" + pad_left("42", 5, "0") + "]")
+    print("[" + pad_left("42", 5, "ab") + "]")
+    print("[" + pad_left("42", 2, "0") + "]")
+    print("[" + pad_left("42", 1, "0") + "]")
+    print("[" + pad_left("42", 0, "") + "]")
+    print("[" + pad_left("42", -3, "") + "]")
+    print("[" + pad_left("", 3, "xy") + "]")
+    print("[" + pad_left("x", 1, "") + "]")
+    print(len(pad_left("x", 1000, "ab")))
+    print("[" + pad_right("42", 5, "0") + "]")
+    print("[" + pad_right("42", 5, "ab") + "]")
+    print("[" + pad_right("42", 2, "0") + "]")
+    print("[" + pad_right("", 3, "xy") + "]")
+    print("[" + pad_right("hi", 6, ".") + "]")
+    print(parse_int("0"))
+    print(parse_int("42"))
+    print(parse_int("  -17  "))
+    print(parse_int("+8"))
+    print(parse_int("\t\n 123 \r"))
+    print(parse_int("007"))
+    print(parse_int("-0"))
+    print(parse_int("9223372036854775807"))
+    print(parse_int("-9223372036854775808"))
+    print(parse_int("  +0009"))
+    print(parse_int(str(-123)))
+    print(starts_with(repeat("ab", 3), "aba"))
+    print("[" + pad_left(str(parse_int("7")), 3, "0") + "]")
+    print(index_of_from(repeat("ab", 4), "ba", 3))
+    let s = "hello"
+    print(starts_with(s, slice(s, 0, 2)))
+    print(ends_with(s, slice(s, 3, 5)))
+    if ends_with(s, "lo") { print("yes") } else { print("no") }
+    return 0
+}
+EOF
+strsearch_probe strsearchbuild
+printf '1\n0\n1\n1\n0\n0\n1\n0\n1\n0\n1\n1\n0\n0\n1\n1\n0\n4\n7\n2\n3\n-1\n0\n5\n0\n-1\n1\n-1\n-1\n[ababab]\n[ab]\n[]\n[]\n[]\n[]\n[xxxxx]\n3000\n[00042]\n[aba42]\n[42]\n[42]\n[42]\n[42]\n[xyx]\n[x]\n1000\n[42000]\n[42aba]\n[42]\n[xyx]\n[hi....]\n0\n42\n-17\n8\n123\n7\n0\n9223372036854775807\n-9223372036854775808\n9\n-123\n1\n[007]\n3\n1\n1\nyes\n' \
+    | cmp - "$tmp/actual.out"
+echo "PASS native string search/build differential"
+# Runtime traps print the C backend's exact message and
+# exit 1, after whatever stdout already went out. An empty
+# pad is reported before an over-large width, as in C.
+while IFS='|' read -r name msg src; do
+    printf '%s\n' "$src" >"strtrap-$name.ache"
+    strsearch_probe "strtrap-$name" 1
+    printf 'before\n' | cmp - "$tmp/actual.out"
+    printf '%s\n' "$msg" | cmp - "$tmp/actual.err"
+done <<'TRAP_EOF'
+parse-empty|parse_int: invalid integer|fn main() -> int { print("before") print(parse_int("")) return 0 }
+parse-sign|parse_int: invalid integer|fn main() -> int { print("before") print(parse_int("  +")) return 0 }
+parse-trailing|parse_int: invalid integer|fn main() -> int { print("before") print(parse_int("12x")) return 0 }
+parse-internal|parse_int: invalid integer|fn main() -> int { print("before") print(parse_int("1 2")) return 0 }
+parse-over|parse_int: integer out of range|fn main() -> int { print("before") print(parse_int("9223372036854775808")) return 0 }
+parse-under|parse_int: integer out of range|fn main() -> int { print("before") print(parse_int("-9223372036854775809")) return 0 }
+parse-huge|parse_int: integer out of range|fn main() -> int { print("before") print(parse_int("99999999999999999999999999")) return 0 }
+index-high|index_of_from out of bounds|fn main() -> int { print("before") print(index_of_from("hello", "l", 6)) return 0 }
+index-neg|index_of_from out of bounds|fn main() -> int { print("before") print(index_of_from("hello", "l", -1)) return 0 }
+index-empty|index_of_from out of bounds|fn main() -> int { print("before") print(index_of_from("", "", 1)) return 0 }
+repeat-large|repeat: result too large|fn main() -> int { print("before") print(repeat("ab", 4611686018427387904)) return 0 }
+repeat-max|repeat: result too large|fn main() -> int { print("before") print(repeat("a", 9223372036854775807)) return 0 }
+pad-left-empty|pad_left: empty pad|fn main() -> int { print("before") print(pad_left("x", 5, "")) return 0 }
+pad-right-empty|pad_right: empty pad|fn main() -> int { print("before") print(pad_right("", 1, "")) return 0 }
+pad-left-large|pad_left: result too large|fn main() -> int { print("before") print(pad_left("x", 4611686018427387904, "ab")) return 0 }
+pad-right-large|pad_right: result too large|fn main() -> int { print("before") print(pad_right("x", 4611686018427387904, "ab")) return 0 }
+pad-left-empty-large|pad_left: empty pad|fn main() -> int { print("before") print(pad_left("x", 4611686018427387904, "")) return 0 }
+pad-right-empty-large|pad_right: empty pad|fn main() -> int { print("before") print(pad_right("x", 4611686018427387904, "")) return 0 }
+TRAP_EOF
+echo "PASS native string search/build traps"
 # Wrong-arity calls reject cleanly (rc 1, no output), as the
 # checker rejects them, instead of reading unset registers.
 while IFS='|' read -r name src; do
@@ -208,6 +339,14 @@ exit|fn main() -> int { exit() return 0 }
 slice|fn main() -> int { print(slice("abc", 1)) return 0 }
 byte_at|fn main() -> int { print(byte_at("a")) return 0 }
 contains|fn main() -> int { print(contains("a")) return 0 }
+starts_with|fn main() -> int { print(starts_with("a")) return 0 }
+ends_with|fn main() -> int { print(ends_with("a", "b", "c")) return 0 }
+index_of_from|fn main() -> int { print(index_of_from("a", "b")) return 0 }
+repeat|fn main() -> int { print(repeat("a")) return 0 }
+pad_left|fn main() -> int { print(pad_left("a", 5)) return 0 }
+pad_right|fn main() -> int { print(pad_right("a", 5, "0", "x")) return 0 }
+parse_int|fn main() -> int { print(parse_int()) return 0 }
+parse_int|fn main() -> int { print(parse_int("1", "2")) return 0 }
 str|fn main() -> int { print(str()) return 0 }
 chr|fn main() -> int { print(chr(65, 66)) return 0 }
 is_digit|fn main() -> int { print(is_digit()) return 0 }
@@ -241,6 +380,18 @@ index_of|fn main() -> int { print(index_of("hello", true)) return 0 }
 contains|fn main() -> int { print(contains("hello", 65)) return 0 }
 replace|fn main() -> int { print(replace("aaa", 65, "b")) return 0 }
 replace|fn main() -> int { print(replace("aaa", "a", 66)) return 0 }
+starts_with|fn main() -> int { print(starts_with(65, "a")) return 0 }
+starts_with|fn main() -> int { print(starts_with("a", true)) return 0 }
+ends_with|fn main() -> int { print(ends_with("a", 65)) return 0 }
+index_of_from|fn main() -> int { print(index_of_from(65, "b", 0)) return 0 }
+index_of_from|fn main() -> int { print(index_of_from("a", "b", "0")) return 0 }
+repeat|fn main() -> int { print(repeat(65, 2)) return 0 }
+repeat|fn main() -> int { print(repeat("a", "b")) return 0 }
+pad_left|fn main() -> int { print(pad_left("a", "5", "0")) return 0 }
+pad_left|fn main() -> int { print(pad_left("a", 5, 65)) return 0 }
+pad_right|fn main() -> int { print(pad_right(65, 5, "0")) return 0 }
+parse_int|fn main() -> int { print(parse_int(65)) return 0 }
+parse_int|fn main() -> int { print(parse_int(true)) return 0 }
 KIND_EOF
 echo "PASS native string kind rejections"
 # Maps: the example must match its expected output, and each probe
