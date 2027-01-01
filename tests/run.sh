@@ -3913,7 +3913,7 @@ mkdir -p "$T/ache-fsbytes/sub"
 printf '\000\001\377A\000\n' > "$T/ache-fsbytes/data.bin"
 printf '' > "$T/ache-fsbytes/empty.bin"
 ln -s "$T/ache-fsbytes/sub" "$T/ache-fsbytes/dirlink"
-printf 'fn main() { let bs = read_bytes("'"$T"'/ache-fsbytes/data.bin"); print(len(bs)); for b in bs { print(b) }; print(len(read_bytes("'"$T"'/ache-fsbytes/empty.bin"))); print(write_bytes("'"$T"'/ache-fsbytes/copy.bin", bs)); print(len(read_bytes("'"$T"'/ache-fsbytes/copy.bin"))); print(read_bytes("'"$T"'/ache-fsbytes/copy.bin")[3]); let mut big = []; for i in 0..10000 { push(big, i %% 256) }; print(write_bytes("'"$T"'/ache-fsbytes/big.bin", big)); let back = read_bytes("'"$T"'/ache-fsbytes/big.bin"); print(len(back)); let mut sum = 0 for b in back { sum = sum + b }; print(sum); print(back[9999]); print(remove_dir("'"$T"'/ache-fsbytes")); print(remove_dir("'"$T"'/ache-fsbytes/data.bin")); print(remove_dir("'"$T"'/ache-fsbytes/dirlink")); print(remove_dir("'"$T"'/ache-fsbytes/missing")); print(remove_dir("")); print(remove_dir("'"$T"'/ache-fsbytes/sub")); print(remove_dir("'"$T"'/ache-fsbytes/sub")); print(is_dir("'"$T"'/ache-fsbytes/sub")) }\n' > "$T/ache-fsbytes.ache"
+printf 'fn main() { let bs = read_bytes("'"$T"'/ache-fsbytes/data.bin"); print(len(bs)); for b in bs { print(b) }; print(len(read_bytes("'"$T"'/ache-fsbytes/empty.bin"))); print(write_bytes("'"$T"'/ache-fsbytes/copy.bin", bs)); print(len(read_bytes("'"$T"'/ache-fsbytes/copy.bin"))); print(read_bytes("'"$T"'/ache-fsbytes/copy.bin")[3]); let mut big = []; for i in 0..10000 { push(big, i %% 256) }; print(write_bytes("'"$T"'/ache-fsbytes/big.bin", big)); let back = read_bytes("'"$T"'/ache-fsbytes/big.bin"); print(len(back)); let mut sum = 0; for b in back { sum = sum + b }; print(sum); print(back[9999]); print(remove_dir("'"$T"'/ache-fsbytes")); print(remove_dir("'"$T"'/ache-fsbytes/data.bin")); print(remove_dir("'"$T"'/ache-fsbytes/dirlink")); print(remove_dir("'"$T"'/ache-fsbytes/missing")); print(remove_dir("")); print(remove_dir("'"$T"'/ache-fsbytes/sub")); print(remove_dir("'"$T"'/ache-fsbytes/sub")); print(is_dir("'"$T"'/ache-fsbytes/sub")) }\n' > "$T/ache-fsbytes.ache"
 "$SEED" emit-c "$T/ache-fsbytes.ache" > "$T/ache-fsbytes.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-fsbytes-bin" "$T/ache-fsbytes.c"
 [ "$("$T/ache-fsbytes-bin")" = "6
@@ -5811,7 +5811,7 @@ emit_diff "$T/ache-noopstr.ache"
 # ...and at scale: no-op operations on a 200KB string in a loop
 # must not retain a fresh copy per iteration (5000 iterations
 # of five copying no-ops retained ~5GB before sharing)
-printf 'fn main() { let s = repeat("ABCDEFGH", 25000); let mut t = 0 let mut i = 0 while i < 5000 { t += len(trim(s)) + len(upper(s)) + len(replace(s, "z", "q")) + len(slice(s, 0, len(s))) + len(s + "") i += 1 } print(t) }\n' > "$T/ache-noopbig.ache"
+printf 'fn main() { let s = repeat("ABCDEFGH", 25000); let mut t = 0; let mut i = 0; while i < 5000 { t += len(trim(s)) + len(upper(s)) + len(replace(s, "z", "q")) + len(slice(s, 0, len(s))) + len(s + "") i += 1 } print(t) }\n' > "$T/ache-noopbig.ache"
 "$SEED" emit-c "$T/ache-noopbig.ache" > "$T/ache-noopbig.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-noopbig" "$T/ache-noopbig.c"
 [ "$($TO "$T/ache-noopbig")" = "5000000000" ] || { echo "FAIL no-op string sharing scale"; exit 1; }
@@ -5819,7 +5819,7 @@ emit_diff "$T/ache-noopbig.ache"
 # every two-byte operator and keyword still lexes the same in
 # the self-hosted compiler (byte-matched operators, direct
 # keyword comparisons instead of per-token array literals)
-printf 'enum E { A, B } fn f(x: int) -> int { return x } fn main() { let mut a = 8 let mut b = 2 a += b a -= 1 a *= 2 a /= 3 a %%= 4 print(a == 2); print(a != b); print(a <= b); print(a >= b); print(a > 0 && b > 0); print(a > 9 || b > 0); print(f(a << 2)); print(a >> 1); print(match E.B { E.A => 1, E.B => 2 }); for i in 0..3 { print(i) } let mut c = 12 c &= 10 c |= 3 c ^= 5 c <<= 1 c >>= 2 print(c); let mut s = "x" s += "y" print(s) }\n' > "$T/ache-ops2.ache"
+printf 'enum E { A, B } fn f(x: int) -> int { return x } fn main() { let mut a = 8; let mut b = 2 a += b a -= 1 a *= 2 a /= 3 a %%= 4; print(a == 2); print(a != b); print(a <= b); print(a >= b); print(a > 0 && b > 0); print(a > 9 || b > 0); print(f(a << 2)); print(a >> 1); print(match E.B { E.A => 1, E.B => 2 }); for i in 0..3 { print(i) } let mut c = 12 c &= 10 c |= 3 c ^= 5 c <<= 1 c >>= 2; print(c); let mut s = "x" s += "y" print(s) }\n' > "$T/ache-ops2.ache"
 "$SEED" emit-c "$T/ache-ops2.ache" > "$T/ache-ops2.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-ops2" "$T/ache-ops2.c"
 [ "$("$T/ache-ops2")" = "1
