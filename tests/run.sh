@@ -57,11 +57,11 @@ diff "$T/ache-names-seed.txt" "$T/ache-names-emit.txt" || { echo "FAIL builtin n
 out=$(uniq -d "$T/ache-names-seed.txt") || { echo "FAIL duplicate builtin name (rc=$?)"; exit 1; }
 [ -z "$out" ] || { echo "FAIL duplicate builtin name"; exit 1; }
 # The subset target drivers each keep their own is_reserved
-# copy (builtin names plus the primitive type names): a name
+# copy (builtin names plus the reserved type words): a name
 # the checker reserves must reject on every target too, even
 # where the driver does not dispatch that builtin.
 for d in win mac linux wasi riscv freebsd android; do
-    awk '/fn is_reserved/,/^}/' "compiler/native/$d.ache" | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort -u | grep -vx -e bool -e float -e int -e map -e string -e void > "$T/ache-names-$d.txt"
+    awk '/fn is_reserved/,/^}/' "compiler/native/$d.ache" | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort -u | grep -vx -e array -e bool -e float -e int -e map -e never -e string -e void > "$T/ache-names-$d.txt"
     diff "$T/ache-names-seed.txt" "$T/ache-names-$d.txt" || { echo "FAIL builtin names drift: seed vs $d.ache"; exit 1; }
 done
 # Same drift guard for the reserved words held for the type
