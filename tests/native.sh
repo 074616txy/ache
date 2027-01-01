@@ -745,6 +745,28 @@ for name in rej-bool-value rej-int-condition rej-void-value \
     map_reject "$name"
 done
 echo "PASS native bool and void rejections"
+# A NUL byte in a file read at runtime traps instead of becoming
+# a string that map keys would conflate with its prefix, and a
+# NUL in source rejects at compile time like the seed.
+cat >nulkey.ache <<'EOF'
+fn main() {
+    let mut m = map_new()
+    let k = read_file("nuldata.bin")
+    map_set(m, k, 42)
+    print(map_len(m))
+}
+EOF
+printf 'a\0b' >nuldata.bin
+timeout 30 env -i PATH=/none ./N3 nulkey.ache nulkey.bin
+status=0
+timeout 30 env -i PATH=/none ./nulkey.bin >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -s "$tmp/out" ]]
+printf 'fn main() { print("a\0b") }\n' >nulsrc.ache
+status=0
+timeout 30 env -i PATH=/none ./N3 nulsrc.ache nulsrc.unsupported \
+    >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -e nulsrc.unsupported ]]
+echo "PASS native NUL byte rejections"
 # Known subset limits must reject cleanly: rc 1, no output file.
 # check/emit now get past the map and string builtins and reject
 # on parse_float, the next unsupported builtin in both files.
