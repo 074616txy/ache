@@ -4182,25 +4182,47 @@ let mut frame_peak = [0]
 let mut frame_entry_seq = [0]
 let mut frame_min_skip_seq = [0]
 let mut init_scope = [""]
+let mut init_prev = [0] // init_idx position before this entry was pushed
+let mut init_idx = map_new() // name -> innermost 1-based position, 0 = absent
 let mut init_nscope = 0
 let mut init_frame_base = 0 // scope entries at or below this belong to callers
 
+// Hash index over the scope stack by innermost position, like
+// sym_idx: the innermost declaration's position against
+// init_frame_base alone decides visibility, so entering a callee
+// needs no save/restore of caller entries. A name -> count map
+// cannot do this: hiding caller counts on frame entry costs
+// O(caller scope) per call. Truncation replays init_prev,
+// restoring outer declarations. Every push goes through
+// init_scope_push and every pop through init_scope_truncate;
+// init_nscope is never assigned directly.
 fn init_scope_push(name: string) {
+    let mut prev = 0
+    if map_has(init_idx, name) {
+        prev = map_get(init_idx, name)
+    }
     init_nscope += 1
     if init_nscope == len(init_scope) {
         push(init_scope, name)
+        push(init_prev, prev)
     } else {
         init_scope[init_nscope] = name
+        init_prev[init_nscope] = prev
+    }
+    map_set(init_idx, name, init_nscope)
+}
+
+fn init_scope_truncate(saved: int) {
+    while init_nscope > saved {
+        map_set(init_idx, init_scope[init_nscope],
+                init_prev[init_nscope])
+        init_nscope -= 1
     }
 }
 
 fn init_in_scope(name: string) -> bool {
-    let mut i = init_frame_base + 1
-    while i <= init_nscope {
-        if init_scope[i] == name {
-            return true
-        }
-        i += 1
+    if map_has(init_idx, name) {
+        return map_get(init_idx, name) > init_frame_base
     }
     return false
 }
@@ -4252,7 +4274,7 @@ fn init_walk_fn(fi: int) {
         }
         p = nnext[p]
     }
-    init_nscope = saved
+    init_scope_truncate(saved)
     init_frame_base = saved_base
     init_nframes -= 1
     if frame_min_skip_seq[frame_idx] > frame_entry_seq[frame_idx] &&
@@ -4320,10 +4342,9 @@ fn init_gen_bump() {
 }
 
 // Scope for the summary walk: one frame at a time, name -> count
-// in a map (the exact walk keeps its linear scan; it only scans
-// when a reference is already at or past init_current, while the
-// summary walk checks every global reference in every body once,
-// where a scan per reference is quadratic in lets).
+// in a map (the exact walk's scope is hash-indexed too, by
+// innermost position; a count map is enough here because the
+// summary walk never nests frames).
 let mut sum_scope_map = map_new()
 let mut sum_scope = [""]
 let mut sum_nscope = 0
@@ -4910,7 +4931,7 @@ fn init_walk(idx: int) {
                 }
             }
             init_walk(nnext[pat])
-            init_nscope = saved
+            init_scope_truncate(saved)
             arm = nnext[arm]
         }
     } else if kind == "let" {
@@ -4923,13 +4944,13 @@ fn init_walk(idx: int) {
             init_walk(c)
             c = nnext[c]
         }
-        init_nscope = saved
+        init_scope_truncate(saved)
     } else if kind == "for" {
         let saved = init_nscope
         init_walk(child_at(idx, 0))
         init_scope_push(ntext[idx])
         init_walk(child_at(idx, 1))
-        init_nscope = saved
+        init_scope_truncate(saved)
     } else if kind == "lambda" {
         // Lambdas are not supported yet and check_expr rejects them
         // without checking the body (its parameters are untyped
@@ -4955,7 +4976,7 @@ fn check_global_init_reach(init: int, gi: int) {
     init_current = gi
     init_depth = 0
     init_stamp_gen += 1
-    init_nscope = 0
+    init_scope_truncate(0)
     init_frame_base = 0
     init_nframes = 0
     init_summaries_compute()
