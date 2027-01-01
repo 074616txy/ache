@@ -708,7 +708,7 @@ static int parse_or(void)    { const char *o[]={"||",0}; return bin_level(parse_
 static int parse_expr(void) {
     int e = parse_or();
     if (!continuation_blocked() &&
-        (is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/") ||
+        (is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") ||
          is_op("%=") || is_op("&=") || is_op("|=") || is_op("^=") || is_op("<<=") ||
          is_op(">>="))) {
         depth_enter();
