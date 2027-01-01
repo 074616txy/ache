@@ -60,8 +60,6 @@ let mut epilogue = -1
 let mut loop_break = [0]
 let mut loop_cont = [0]
 let mut nl_label = -1
-let mut true_label = -1
-let mut false_label = -1
 let mut rt_write_label = -1
 let mut rt_print_int_label = -1
 let mut rt_print_str_label = -1
@@ -732,20 +730,11 @@ fn call_mac(i: int, stmt_pos: bool) -> int {
         let t = expr_mac(first_arg)
         let mut which = 0
         if name == "eprint" { which = 1 }
-        if t == 1 {
+        if t == 1 || t == 6 {
+            // Bool prints 1/0, matching the seed and the
+            // Windows driver.
             emit_mov_imm(1, which)
             emit_bl(rt_print_int_label)
-        } else if t == 6 {
-            let is_false = label_new()
-            let done = label_new()
-            emit_cbz(0, is_false)
-            emit_adrp_data(0, true_label)
-            emit_b(done)
-            label_define(is_false)
-            emit_adrp_data(0, false_label)
-            label_define(done)
-            emit_mov_imm(1, which)
-            emit_bl(rt_print_str_label)
         } else if t == 2 {
             emit_mov_imm(1, which)
             emit_bl(rt_print_str_label)
@@ -1142,14 +1131,12 @@ fn lower_program_mac(prog: int) {
     if fn_ret[main_id] != 1 && fn_ret[main_id] != 7 {
         fail_mac("main return type")
     }
-    // __data layout: trap messages, bool spellings,
+    // __data layout: trap messages,
     // globals, then string pool entries as lowering meets
     // them. String globals get a slot here and their
     // pointer from entry init code, so no relocation or
     // rebase is needed.
     nl_label = pool_string("\n")
-    true_label = pool_string("true")
-    false_label = pool_string("false")
     trap_div0 = pool_trap("division by zero\n")
     trap_divovf = pool_trap("division overflow\n")
     trap_shift = pool_trap("shift count out of range\n")

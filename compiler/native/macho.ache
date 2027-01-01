@@ -455,11 +455,11 @@ fn emit_eor_rr(rd: int, rn: int, rm: int) {
 }
 
 fn emit_lslv(rd: int, rn: int, rm: int) {
-    emit_word(0x9AC12000 | (rm << 16) | (rn << 5) | rd)
+    emit_word(0x9AC02000 | (rm << 16) | (rn << 5) | rd)
 }
 
 fn emit_asrv(rd: int, rn: int, rm: int) {
-    emit_word(0x9AC12800 | (rm << 16) | (rn << 5) | rd)
+    emit_word(0x9AC02800 | (rm << 16) | (rn << 5) | rd)
 }
 
 fn emit_neg(rd: int, rm: int) {
@@ -557,7 +557,9 @@ fn emit_sub_sp(imm: int) {
         emit_sub_imm(31, 31, imm)
     } else {
         emit_mov_imm64(17, imm)
-        emit_sub_rr(31, 31, 17)
+        // sub sp, sp, x17 (extended register: the
+        // shifted-register form would read xzr for 31)
+        emit_word(0xCB3163FF)
     }
 }
 
@@ -566,7 +568,7 @@ fn emit_add_sp(imm: int) {
         emit_add_imm(31, 31, imm)
     } else {
         emit_mov_imm64(17, imm)
-        emit_add_rr(31, 31, 17)
+        emit_word(0x8B3163FF)
     }
 }
 

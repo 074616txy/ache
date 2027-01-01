@@ -4476,7 +4476,7 @@ for flag in --version -V; do
     [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL macho $flag output"; cat "$T/ache-cli.out"; exit 1; }
     [ ! -e "$T/$flag" ] || { echo "FAIL macho $flag wrote a file"; exit 1; }
 done
-[ "$(wc -c < "$T/ache-hello-macho")" -eq 16705 ] || { echo "FAIL macho size"; exit 1; }
+[ "$(wc -c < "$T/ache-hello-macho")" -eq 33217 ] || { echo "FAIL macho size"; exit 1; }
 if command -v python3 > /dev/null 2>&1; then
 $TO python3 - "$T/ache-hello-macho" <<'PYEOF2' || { echo "FAIL macho structure"; exit 1; }
 import hashlib, struct, sys
@@ -4495,8 +4495,8 @@ eq("cputype", u32(4), 0x0100000C)
 eq("cpusubtype", u32(8), 0)
 eq("filetype", u32(12), 2)
 ncmds, sizeofcmds = u32(16), u32(20)
-eq("ncmds", ncmds, 12)
-eq("sizeofcmds", sizeofcmds, 704)
+eq("ncmds", ncmds, 13)
+eq("sizeofcmds", sizeofcmds, 776)
 eq("flags", u32(24), 0x00200085)
 eq("reserved", u32(28), 0)
 cmds = []
@@ -4510,8 +4510,8 @@ for _ in range(ncmds):
     off += size
 eq("commands end", off, 32 + sizeofcmds)
 eq("command order", [c for c, _, _ in cmds],
-   [0x19, 0x19, 0x19, 0x80000022, 0x2, 0xB, 0xE, 0x1B,
-    0x32, 0x80000028, 0xC, 0x1D])
+   [0x19, 0x19, 0x19, 0x19, 0x80000022, 0x2, 0xB, 0xE,
+    0x1B, 0x32, 0x80000028, 0xC, 0x1D])
 segs = []
 for cmd, o, size in cmds:
     if cmd != 0x19: continue
@@ -4538,16 +4538,20 @@ eq("segments", [(s["name"], s["vmaddr"], s["vmsize"], s["fileoff"],
                 for s in segs],
    [("__PAGEZERO", 0, 0x100000000, 0, 0, 0, 0),
     ("__TEXT", 0x100000000, 0x4000, 0, 0x4000, 5, 5),
-    ("__LINKEDIT", 0x100004000, 0x4000, 0x4000, 321, 1, 1)])
+    ("__DATA", 0x100004000, 0x4000, 0x4000, 0x4000, 3, 3),
+    ("__LINKEDIT", 0x100008000, 0x4000, 0x8000, 449, 1, 1)])
 eq("__TEXT sections",
    [(s["name"], s["addr"], s["size"], s["offset"], s["flags"])
     for s in segs[1]["secs"]],
-   [("__text", 0x100000400, 36, 0x400, 0x80000400),
-    ("__cstring", 0x100000424, 6, 0x424, 2)])
-eq("message", d[0x424:0x42A], b"hello\n")
+   [("__text", 0x100000400, 36, 0x400, 0x80000400)])
+eq("__DATA sections",
+   [(s["name"], s["addr"], s["size"], s["offset"], s["flags"])
+    for s in segs[2]["secs"]],
+   [("__data", 0x100004000, 6, 0x4000, 0)])
+eq("message", d[0x4000:0x4006], b"hello\n")
 words = [u32(0x400 + 4*i) for i in range(9)]
 eq("entry code", words,
-   [0xD2800020, 0x90000001, 0x91109021, 0xD28000C2,
+   [0xD2800020, 0x90000021, 0x91000021, 0xD28000C2,
     0xD2800090, 0xD4001001, 0xD2800540, 0xD2800030,
     0xD4001001])
 by_cmd = {c: o for c, o, _ in cmds}
@@ -4555,14 +4559,14 @@ o = by_cmd[0x80000022]
 eq("dyld info zeroed", d[o+8:o+48], b"\0" * 40)
 o = by_cmd[0x2]
 eq("symtab", [u32(o+8+4*i) for i in range(4)],
-   [0x4000, 1, 0x4010, 21])
+   [0x8000, 1, 0x8010, 21])
 o = by_cmd[0xB]
 eq("dysymtab", [u32(o+8+4*i) for i in range(6)],
    [0, 0, 0, 1, 1, 0])
 eq("dysymtab tail zeroed", d[o+32:o+80], b"\0" * 48)
-eq("symbol", (u32(0x4000), d[0x4004], d[0x4005], u64(0x4008)),
+eq("symbol", (u32(0x8000), d[0x8004], d[0x8005], u64(0x8008)),
    (1, 0x0F, 1, 0x100000000))
-eq("strtab", d[0x4010:0x4025], b"\0__mh_execute_header\0")
+eq("strtab", d[0x8010:0x8025], b"\0__mh_execute_header\0")
 o = by_cmd[0xE]
 eq("dylinker name", d[o+12:o+26], b"/usr/lib/dyld\0")
 o = by_cmd[0x32]
@@ -4575,7 +4579,7 @@ o = by_cmd[0xC]
 eq("dylib name", d[o+24:o+51], b"/usr/lib/libSystem.B.dylib\0")
 o = by_cmd[0x1D]
 sig_off, sig_size = u32(o+8), u32(o+12)
-eq("signature offset", sig_off, 16432)
+eq("signature offset", sig_off, 32816)
 eq("signature 16-aligned", sig_off % 16, 0)
 eq("signature is last", sig_off + sig_size, len(d))
 # UUID is the first half of the hash of the unsigned image.
@@ -4614,6 +4618,238 @@ PYEOF2
 else
     echo "SKIP macho structural (python3 not found)"
 fi
+
+# macOS driver: compiler/native/mac.ache lowers the
+# int/fn/print subset to an arm64 Mach-O executable,
+# assembled by markers like the Windows driver (parser,
+# Mach-O encoder and writer, subset lowering) and
+# seed-compiled. The product cannot run here, so
+# validation is structural: a python3 parse of segments,
+# __data strings and the ad-hoc signature (page hashes
+# and UUID recomputed), llvm-objdump disassembly when
+# available, determinism, CLI parity and clean subset
+# rejection. Loader acceptance and macOS execution are
+# not proven by this block.
+{
+    awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+    awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/native/macho.ache
+    awk '/^\/\/ ---- Mach-O writer/{on=1} /^fn main\(\)/{on=0} on' compiler/native/macho.ache
+    cat compiler/native/mac.ache
+} > "$T/ache-mac.ache"
+"$SEED" check "$T/ache-mac.ache" > /dev/null
+"$SEED" emit-c "$T/ache-mac.ache" > "$T/ache-mac.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-mac" "$T/ache-mac.c"
+cat > "$T/ache-mac-fib.ache" <<'EOF'
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+let mut total = 0
+let greeting = "hello, macos"
+fn main() -> int {
+    print(greeting)
+    let mut i = 0
+    while i < 10 {
+        print(fib(i))
+        i += 1
+    }
+    i = 1
+    while i <= 100 {
+        total += i
+        i += 1
+    }
+    print(total)
+    print(-9223372036854775808)
+    print(len(greeting))
+    print(greeting == "hello, macos")
+    print(17 / 5)
+    print(17 % 5)
+    print(1 << 40)
+    eprint("to stderr")
+    return 7
+}
+EOF
+$TO "$T/ache-mac" build --target macos-arm64 \
+    "$T/ache-mac-fib.ache" -o "$T/ache-mac-fib"
+$TO "$T/ache-mac" "$T/ache-mac-fib.ache" "$T/ache-mac-fib2"
+cmp "$T/ache-mac-fib" "$T/ache-mac-fib2"
+[ -x "$T/ache-mac-fib" ] || { echo "FAIL mac output not executable"; exit 1; }
+rc=0; "$T/ache-mac" "$T/ache-mac-fib.ache" \
+    "$T/ache-mac-fib" > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL mac overwrite rc=$rc"; exit 1; }
+$TO "$T/ache-mac" build --target=macos-arm64 \
+    "$T/ache-mac-fib.ache" --output="$T/ache-mac-fib" --force
+cmp "$T/ache-mac-fib" "$T/ache-mac-fib2"
+(cd "$T" && "$T/ache-mac" --help > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL mac --help rc"; exit 1; }
+grep -q "^usage: ache build --target macos-arm64" "$T/ache-cli.out" || { echo "FAIL mac --help output"; exit 1; }
+[ ! -e "$T/--help" ] || { echo "FAIL mac --help wrote a file"; exit 1; }
+for flag in --version -V; do
+    (cd "$T" && "$T/ache-mac" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL mac $flag rc"; exit 1; }
+    [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL mac $flag output"; exit 1; }
+done
+for args in "build" "build $T/ache-mac-fib.ache" \
+    "build --target linux-x86_64 $T/ache-mac-fib.ache -o $T/ache-mac-x" \
+    "build --target macos-arm64 $T/ache-mac-fib.ache" \
+    "build --target macos-arm64 --target macos-arm64 $T/ache-mac-fib.ache -o $T/ache-mac-x" \
+    "build --bogus $T/ache-mac-fib.ache -o $T/ache-mac-x" \
+    "$T/ache-mac-fib.ache" \
+    "$T/ache-mac-fib.ache $T/ache-mac-fib.ache"; do
+    rc=0; "$T/ache-mac" $args > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL mac cli [$args] rc=$rc"; exit 1; }
+done
+[ ! -e "$T/ache-mac-x" ] || { echo "FAIL mac cli wrote output"; exit 1; }
+printf 'sentinel' > "$T/ache-mac-keep"
+for src in \
+    'fn main() { print(1.5) }' \
+    'fn main() { let xs = [1, 2] print(xs[0]) }' \
+    'fn main() { print("a" + "b") }' \
+    'fn main() { for i in 0..3 { print(i) } }' \
+    'fn main() { print(nope) }' \
+    'fn main() { print(9223372036854775808) }' \
+    'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
+    'fn main(x: int) { print(x) }' \
+    'fn f() -> int { print(1) } fn main() { print(f()) }'; do
+    printf '%s\n' "$src" > "$T/ache-mac-bad.ache"
+    rc=0; "$T/ache-mac" build --target macos-arm64 \
+        "$T/ache-mac-bad.ache" -o "$T/ache-mac-keep" \
+        --force > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL mac reject [$src] rc=$rc"; exit 1; }
+    grep -q "^macos subset: " "$T/ache-cli.err" || { echo "FAIL mac reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
+    [ "$(cat "$T/ache-mac-keep")" = "sentinel" ] || { echo "FAIL mac reject [$src] clobbered output"; exit 1; }
+done
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-mac-fib" <<'PYEOF3' || { echo "FAIL mac structure"; exit 1; }
+import hashlib, struct, sys
+d = open(sys.argv[1], "rb").read()
+def fail(m):
+    print("mac:", m, file=sys.stderr); sys.exit(1)
+def u32(off): return struct.unpack_from("<I", d, off)[0]
+def u64(off): return struct.unpack_from("<Q", d, off)[0]
+def be32(off): return struct.unpack_from(">I", d, off)[0]
+def eq(what, got, want):
+    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
+eq("magic", u32(0), 0xFEEDFACF)
+eq("cputype", u32(4), 0x0100000C)
+eq("filetype", u32(12), 2)
+ncmds, sizeofcmds = u32(16), u32(20)
+eq("ncmds", ncmds, 13)
+eq("sizeofcmds", sizeofcmds, 776)
+cmds = []
+off = 32
+for _ in range(ncmds):
+    cmd, size = u32(off), u32(off + 4)
+    if size < 8 or size % 8: fail(f"bad cmdsize {size}")
+    cmds.append((cmd, off, size))
+    off += size
+eq("commands end", off, 32 + sizeofcmds)
+segs = []
+for cmd, o, size in cmds:
+    if cmd != 0x19: continue
+    name = d[o+8:o+24].split(b"\0")[0].decode("ascii", "strict")
+    seg = dict(name=name, vmaddr=u64(o+24), vmsize=u64(o+32),
+               fileoff=u64(o+40), filesize=u64(o+48),
+               maxprot=u32(o+56), initprot=u32(o+60),
+               nsects=u32(o+64))
+    if seg["vmaddr"] % 0x4000 != seg["fileoff"] % 0x4000:
+        fail(f"{name} vmaddr/fileoff not congruent mod 16K")
+    secs = []
+    for i in range(seg["nsects"]):
+        s = o + 72 + 80 * i
+        secs.append(dict(
+            name=d[s:s+16].split(b"\0")[0].decode("ascii", "strict"),
+            addr=u64(s+32), size=u64(s+40), offset=u32(s+48),
+            flags=u32(s+64)))
+    seg["secs"] = secs
+    segs.append(seg)
+eq("segment names", [s["name"] for s in segs],
+   ["__PAGEZERO", "__TEXT", "__DATA", "__LINKEDIT"])
+text, data_seg, linkedit = segs[1], segs[2], segs[3]
+eq("__TEXT prot", (text["maxprot"], text["initprot"]), (5, 5))
+eq("__DATA prot", (data_seg["maxprot"], data_seg["initprot"]), (3, 3))
+eq("__DATA after __TEXT", data_seg["fileoff"],
+   text["fileoff"] + text["filesize"])
+eq("__LINKEDIT after __DATA", linkedit["fileoff"],
+   data_seg["fileoff"] + data_seg["filesize"])
+eq("vmaddr delta", data_seg["vmaddr"] - data_seg["fileoff"],
+   0x100000000)
+by_cmd = {c: o for c, o, _ in cmds}
+o = by_cmd[0x80000028]
+eq("main entryoff", u64(o+8), 0x400)
+# Program strings and trap messages live in __data; the
+# greeting must not be in __text.
+data_bytes = d[data_seg["fileoff"]:
+               data_seg["fileoff"] + data_seg["secs"][0]["size"]]
+text_bytes = d[text["secs"][0]["offset"]:
+               text["secs"][0]["offset"] + text["secs"][0]["size"]]
+for s in [b"hello, macos", b"division by zero",
+          b"shift count out of range"]:
+    if s not in data_bytes:
+        fail(f"{s!r} not in __data")
+if b"hello, macos" in text_bytes:
+    fail("greeting leaked into __text")
+# Entry stub initializes the string global, calls main,
+# then exits via svc: first bl targets inside __text and
+# an svc #0x80 word exists.
+words = [struct.unpack_from("<I", text_bytes, 4*i)[0]
+         for i in range(len(text_bytes) // 4)]
+if 0xD4001001 not in words:
+    fail("no svc #0x80 in __text")
+bls = [w for w in words if w & 0xFC000000 == 0x94000000]
+if len(bls) < 5:
+    fail(f"too few bl instructions: {len(bls)}")
+# Ad-hoc signature recomputed over the whole image.
+o = by_cmd[0x1D]
+sig_off, sig_size = u32(o+8), u32(o+12)
+eq("signature 16-aligned", sig_off % 16, 0)
+eq("signature is last", sig_off + sig_size, len(d))
+o = by_cmd[0x1B]
+z = bytearray(d[:sig_off]); z[o+8:o+24] = b"\0" * 16
+eq("uuid from content", d[o+8:o+24],
+   hashlib.sha256(bytes(z)).digest()[:16])
+eq("superblob magic", be32(sig_off), 0xFADE0CC0)
+cd = sig_off + 20
+eq("codedirectory magic", be32(cd), 0xFADE0C02)
+eq("codedirectory flags", be32(cd+12), 0x20002)
+hash_off, ident_off = be32(cd+16), be32(cd+20)
+nslots, code_limit = be32(cd+28), be32(cd+32)
+eq("code limit", code_limit, sig_off)
+eq("code slots", nslots, (code_limit + 4095) // 4096)
+eq("exec seg", [struct.unpack_from(">Q", d, cd+64+8*i)[0]
+                for i in range(3)], [0, text["filesize"], 1])
+eq("ident", d[cd+ident_off:cd+hash_off], b"ache\0")
+for i in range(nslots):
+    page = d[i*4096:min((i+1)*4096, code_limit)]
+    eq(f"page hash {i}",
+       d[cd+hash_off+32*i:cd+hash_off+32*(i+1)],
+       hashlib.sha256(page).digest())
+PYEOF3
+else
+    echo "SKIP mac structural (python3 not found)"
+fi
+LLVM_OBJDUMP=""
+if command -v llvm-objdump > /dev/null 2>&1; then
+    LLVM_OBJDUMP=llvm-objdump
+elif command -v llvm-objdump-23 > /dev/null 2>&1; then
+    LLVM_OBJDUMP=llvm-objdump-23
+fi
+if [ -n "$LLVM_OBJDUMP" ]; then
+    $LLVM_OBJDUMP --macho --private-headers "$T/ache-mac-fib" \
+        > "$T/ache-mac.objdump"
+    grep -Eq 'MH_MAGIC_64[[:space:]]+ARM64' "$T/ache-mac.objdump" || { echo "FAIL mac objdump header"; exit 1; }
+    grep -Fq 'segname __DATA' "$T/ache-mac.objdump" || { echo "FAIL mac objdump __DATA"; exit 1; }
+    $LLVM_OBJDUMP --macho --disassemble "$T/ache-mac-fib" \
+        > "$T/ache-mac.objdump-d"
+    grep -Eq 'svc[[:space:]]+#0x80' "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump svc"; exit 1; }
+    grep -Eq 'stp[[:space:]]+x29, x30' "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump frame"; exit 1; }
+    grep -Eq 'sdiv[[:space:]]+x0, x0, x1' "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump sdiv"; exit 1; }
+    if grep -q '<unknown>' "$T/ache-mac.objdump-d"; then
+        echo "FAIL mac objdump unknown instruction"; exit 1
+    fi
+else
+    echo "SKIP mac objdump (llvm-objdump not found)"
+fi
+echo "PASS macos target driver"
+
 
 # Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
 # Linux x86-64, so the default suite stays portable. Opting in
