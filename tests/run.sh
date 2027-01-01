@@ -3840,6 +3840,43 @@ infer_cache_leg 1 "ache emit" "$T/ache-infer-cache-self.c" "$T/ache-emit" "$T/ac
 [ "$(cat "$T/ache-infer-cache-self-check.out")" = "ok" ] || { echo "FAIL infer cache ache check output"; exit 1; }
 diff "$T/ache-infer-cache-seed.c" "$T/ache-infer-cache-self.c" || { echo "FAIL infer cache emit differs"; exit 1; }
 [ "$(grep -c 'ache_print_int((int64_t)' "$T/ache-infer-cache-seed.c")" -eq 200 ] || { echo "FAIL infer cache print count"; exit 1; }
+# A long sum of matches must stay linear: the match binder is a
+# balanced local scope, so popping it restores the infer generation
+# saved on entry instead of invalidating every cached type on the
+# enclosing left spine. Before the restore, one 400-match sum took
+# about 1.5s user CPU in the self-hosted emitter (100/200 matches:
+# 0.12s/0.72s, quadrupling per doubling) against 0.08s for a plain
+# x+x chain; 40 such functions would take tens of seconds. Linear
+# user CPU measured here: seed check 0.08s, seed emit-c 0.19s, ache
+# check 0.26s, ache emit 0.52s. Budgets sit several times above
+# linear and below the quadratic times, on user CPU so a loaded
+# machine cannot flake them.
+awk 'BEGIN { print "enum E { A(int), B }";
+             for (m = 0; m < 40; m++) {
+                 printf "fn f%d(e: E) -> int { return (match e { E.A(v) => v, E.B => 0 })", m;
+                 for (i = 1; i < 400; i++)
+                     printf " + (match e { E.A(v) => v, E.B => 0 })";
+                 print " }" }
+             print "fn main() { print(f0(E.A(1))) }" }' > "$T/ache-match-chain.ache"
+match_chain_leg() {
+    budget=$1; label=$2; out=$3; shift 3
+    rc=0
+    ( export LC_ALL=C; TIMEFORMAT=%U
+      { time $TO "$@" > "$out" 2> "$out.err"; } 2> "$T/ache-match-chain.time" ) || rc=$?
+    cpu=$(cat "$T/ache-match-chain.time")
+    [ $rc -eq 0 ] || { echo "FAIL match chain $label rc=$rc (user CPU ${cpu}s)"; exit 1; }
+    [ ! -s "$out.err" ] || { echo "FAIL match chain $label wrote stderr"; cat "$out.err"; exit 1; }
+    awk -v cpu="$cpu" -v budget="$budget" 'BEGIN { exit !(cpu < budget) }' \
+        || { echo "FAIL match chain $label took ${cpu}s user CPU, budget ${budget}s"; exit 1; }
+    echo "match chain $label: ${cpu}s user CPU (budget ${budget}s)"
+}
+match_chain_leg 0.3 "seed check" "$T/ache-match-chain-seed-check.out" "$SEED" check "$T/ache-match-chain.ache"
+match_chain_leg 0.6 "seed emit-c" "$T/ache-match-chain-seed.c" "$SEED" emit-c "$T/ache-match-chain.ache"
+match_chain_leg 0.8 "ache check" "$T/ache-match-chain-self-check.out" "$T/ache-check" "$T/ache-match-chain.ache"
+match_chain_leg 1.5 "ache emit" "$T/ache-match-chain-self.c" "$T/ache-emit" "$T/ache-match-chain.ache"
+[ "$(cat "$T/ache-match-chain-seed-check.out")" = "ok" ] || { echo "FAIL match chain seed check output"; exit 1; }
+[ "$(cat "$T/ache-match-chain-self-check.out")" = "ok" ] || { echo "FAIL match chain ache check output"; exit 1; }
+diff "$T/ache-match-chain-seed.c" "$T/ache-match-chain-self.c" || { echo "FAIL match chain emit differs"; exit 1; }
 # a match arm spelled with 200k leading zeros must not send the
 # self-hosted pattern_key quadratic (chr-by-chr concat retained
 # every prefix and never finished); it still duplicates 1
