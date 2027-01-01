@@ -6779,7 +6779,16 @@ type Option|fn f(o: Option[int]) -> int { return 0 } fn main() -> int { return f
 type Result|fn f() -> Result[int,string] { return Ok(1) } fn main() -> int { return 0 }
 constructor None|fn main() -> int { let x: Option[int] = None return 0 }
 constructor Some|fn main() -> int { let x = Some(1) return 0 }
+type Result|fn f(r: Result[int,string]) -> Result[string,string] { let x = r? return Ok(str(x)) } fn main() -> int { return 0 }
 EOF
+# ? itself is named when it is reached without an Option/Result
+# type in the way; the seed checker rejects this program too.
+printf 'fn main() -> int { let x = 1? return x }\n' >optbad.ache
+status=0
+timeout 30 env -i PATH=/none ./N3 build optbad.ache -o optbad.unsupported \
+    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -e optbad.unsupported && ! -s "$tmp/out" ]]
+grep -Fxq 'native subset: operator ?' "$tmp/err"
 echo "PASS native option result rejection"
 # Legal programs outside the lowered subset: the checker accepts
 # them, so the lowerer must refuse by name instead of miscompiling.

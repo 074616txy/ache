@@ -1580,6 +1580,12 @@ printf 'use nosuch\nfn main() {}\n' > "$T/ache-diag-module.ache"
 diag_golden module 1:5 "$T/ache-diag-module.ache"
 printf 'fn main() {\n    for print in 0..3 {\n        print(1)\n    }\n}\n' > "$T/ache-diag-forreserved.ache"
 diag_golden forreserved 2:9 "$T/ache-diag-forreserved.ache"
+printf 'fn f(o: Option[int]) -> Result[int,string] {\n    let x = o?\n    return Ok(x)\n}\nfn main() { print(0) }\n' > "$T/ache-diag-trycross.ache"
+diag_golden trycross 2:14 "$T/ache-diag-trycross.ache"
+printf 'fn f(r: Result[int,string]) -> Result[int,int] {\n    let x = r?\n    return Ok(x)\n}\nfn main() { print(0) }\n' > "$T/ache-diag-tryerr.ache"
+diag_golden tryerr 2:14 "$T/ache-diag-tryerr.ache"
+printf 'fn f() -> Option[int] {\n    return Some(None?)\n}\nfn main() { print(0) }\n' > "$T/ache-diag-trynone.ache"
+diag_golden trynone 2:21 "$T/ache-diag-trynone.ache"
 # Reserved words held for the type foundation (map, Option,
 # Result, Ok, Err, void, never, array) are rejected in every
 # declaration position, anchored at the name; the type names
@@ -1804,6 +1810,51 @@ for src in \
     expect_fail 1 "bad option program accepted: $src" "$SEED" check "$T/ache-option-bad.ache" 2>/dev/null
     check_diff "$T/ache-option-bad.ache"
     emit_diff "$T/ache-option-bad.ache"
+done
+# ? unwraps Some/Ok and returns None/Err from the enclosing
+# function: the payload type is independent of the function's
+# own, a Result's Err type must agree, and a half-known operand
+# (None, Err) is refused because its yield type is unknown.
+printf 'let mut calls = 0\nfn div(a: int, b: int) -> Result[int,string] {\n    if b == 0 { return Err("zero") }\n    return Ok(a / b)\n}\nfn calc() -> Result[string,string] {\n    let x = div(84, 2)?\n    let y = div(x, 2)?\n    return Ok(str(y))\n}\nfn calc_bad() -> Result[string,string] {\n    let x = div(1, 0)?\n    calls = calls + 1\n    return Ok(str(x))\n}\nfn maybe(n: int) -> Option[int] {\n    calls = calls + 1\n    if n < 0 { return None }\n    return Some(n)\n}\nfn use_maybe() -> Option[string] {\n    let v = maybe(20)? + maybe(1)?\n    return Some(str(v))\n}\nfn use_none() -> Option[string] {\n    let v = maybe(0 - 1)? + maybe(99)?\n    return Some(str(v))\n}\nfn spin() -> Option[int] {\n    while true {\n        let v = maybe(0 - 2)?\n        print(v)\n    }\n    return Some(0)\n}\nfn half() -> Option[float] { return Some(1.5) }\nfn flag() -> Option[bool] { return Some(true) }\nfn word() -> Result[string,int] { return Ok("ache") }\nfn mixed() -> Result[int,int] {\n    let n = Ok(40)?\n    let w = word()?\n    return Ok(n + len(w))\n}\nfn kinds() -> Option[float] {\n    let f = half()?\n    if flag()? {\n        return Some(f + 0.5)\n    }\n    return None\n}\nfn main() {\n    print(match calc() { Ok(v) => v Err(e) => e })\n    print(match calc_bad() { Ok(v) => v Err(e) => e })\n    print(calls)\n    print(match use_maybe() { Some(v) => v None => "none" })\n    print(match use_none() { Some(v) => v None => "none" })\n    print(calls)\n    print(match spin() { Some(v) => str(v) None => "spun" })\n    print(match mixed() { Ok(v) => str(v) Err(e) => "err" })\n    print(match kinds() { Some(v) => v None => 0.0 })\n}\n' > "$T/ache-try.ache"
+check_diff "$T/ache-try.ache"
+emit_diff "$T/ache-try.ache"
+"$SEED" parse "$T/ache-try.ache" > "$T/ache-seed.ast"
+"$T/ache-parse" "$T/ache-try.ache" > "$T/ache-self.ast"
+diff "$T/ache-seed.ast" "$T/ache-self.ast"
+"$SEED" emit-c "$T/ache-try.ache" > "$T/ache-try.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-try" "$T/ache-try.c"
+[ "$($TO "$T/ache-try")" = "21
+zero
+0
+21
+none
+3
+spun
+44
+2" ] || { echo "FAIL try output"; $TO "$T/ache-try"; exit 1; }
+"$SEED" pack "$T/ache-try.ache" "$T/ache-try.acheb" > /dev/null
+"$SEED" dump "$T/ache-try.acheb" > "$T/ache-try.dump"
+diff "$T/ache-seed.ast" "$T/ache-try.dump"
+grep -qF '(try ?' "$T/ache-try.dump" || { echo "FAIL try node lost in pack"; exit 1; }
+for src in \
+  'fn main() { let x = 1? print(x) }' \
+  'fn main() { let x = "s"? print(x) }' \
+  'fn f(o: Option[int]) -> Result[int,string] { let x = o? return Ok(x) } fn main() { print(0) }' \
+  'fn f(r: Result[int,string]) -> Option[int] { let x = r? return Some(x) } fn main() { print(0) }' \
+  'fn f(r: Result[int,string]) -> Result[int,int] { let x = r? return Ok(x) } fn main() { print(0) }' \
+  'fn f() -> Option[int] { return Some(None?) } fn main() { print(0) }' \
+  'fn f() -> Result[int,string] { let x = Err("e")? return Ok(x) } fn main() { print(0) }' \
+  'let g = Some(1)? fn main() { print(g) }' \
+  'fn f(o: Option[int]) -> Option[int] { let x = o?? return Some(x) } fn main() { print(0) }' \
+  'fn f(o: Option[int]) -> Option[int] { let x = o? return x } fn main() { print(0) }' \
+  'fn f(o: Option[int]) -> Option[int] { let x: string = o? return Some(1) } fn main() { print(0) }' \
+  'fn f() -> Option[int] { let x = nope? return Some(x) } fn main() { print(0) }' \
+  'fn f() -> int { let x = Some(1)? return x } fn main() { print(0) }' \
+  'fn f(o: Option[int]) -> Option[int] { let x = o? } fn main() { print(0) }'; do
+    printf '%s\n' "$src" > "$T/ache-try-bad.ache"
+    expect_fail 1 "bad try program accepted: $src" "$SEED" check "$T/ache-try-bad.ache" 2>/dev/null
+    check_diff "$T/ache-try-bad.ache"
+    emit_diff "$T/ache-try-bad.ache"
 done
 # a long call chain from a global initializer is not deep nesting
 { i=0; while [ $i -lt 199 ]; do echo "fn f$i() -> int { return f$((i+1))() }"; i=$((i+1)); done
