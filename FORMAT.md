@@ -37,9 +37,16 @@ Section types:
   assignment target is an ident or a field/index chain rooted
   at one, a match has at least one arm, a wildcard match
   arm is last, an enum variant payload type is `int`,
-  `float`, `bool` or `string`, and a `break` or `continue`
-  only ever appears inside a `for` or `while` body. Readers
-  reject anything else.
+  `float`, `bool` or `string`. Context that needs
+  no types is checked too: `break`/`continue` only inside a
+  loop, no reserved builtin name in a binding position (fn,
+  struct, let, parameter, for variable, match binder) and no
+  primitive type name on a struct or enum, no duplicate type,
+  field, variant, function, global or parameter, no name
+  colliding across those declaration kinds, and every match
+  pattern is a wildcard, a literal
+  (optionally negated), or a variant with at most one binder,
+  with no duplicate arm. Readers reject anything else.
 - `2` strings: count varint, then each length varint + bytes,
   in first-appearance order. Entries are non-empty, unique and
   NUL-free,
