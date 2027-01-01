@@ -263,8 +263,16 @@ static NodeCache *cache_at(int idx) {
 static int tp;
 static int new_node(int kind, const char *s, size_t n) {
     if (nnodes == nodes_cap) { nodes_cap = nodes_cap*2 + 256; nodes = realloc(nodes, nodes_cap*sizeof(Node)); }
-    int line = toks && tp < ntoks ? toks[tp].line : 0;
-    int col = toks && tp < ntoks ? toks[tp].col : 0;
+    /* Callers create a node just after consuming its head token
+       (the name, operator or keyword it stands for), so the node
+       is stamped with that token, not the one after it: stamping
+       the current token pointed every diagnostic at the following
+       token, and at the next line when the head ended a line.
+       The two nodes created before their first token (arm, expr)
+       are restamped at their creation sites. */
+    int at = tp > 0 ? tp - 1 : tp;
+    int line = toks && at < ntoks ? toks[at].line : 0;
+    int col = toks && at < ntoks ? toks[at].col : 0;
     nodes[nnodes] = (Node){kind, -1, -1, -1, 0, line, col, s, n};
     /* Node indices are never reused in one process (one command,
        append-only arena), but if the arena were ever reset, a
@@ -357,6 +365,7 @@ static int parse_primary(void) {
         expect_op("{");
         while (!is_op("}")) {
             int arm = new_node(N_ARM, 0, 0);
+            nodes[arm].line = cur()->line; nodes[arm].col = cur()->col;
             if (is_op("-")) { /* negative literal pattern */
                 Token *t = cur(); tp++;
                 int pat = new_node(N_UN, t->s, t->n);
@@ -396,7 +405,9 @@ static int parse_postfix(void) {
             int opt = is_op("?."); tp++;
             Token *f = expect_ident();
             int node = new_node(N_FIELD, f->s, f->n);
-            if (opt) { int tr = new_node(N_TRY, "?.", 2); add_child(tr, e); e = tr; }
+            if (opt) { int tr = new_node(N_TRY, "?.", 2);
+                nodes[tr].line = toks[tp-2].line; nodes[tr].col = toks[tp-2].col;
+                add_child(tr, e); e = tr; }
             add_child(node, e); e = node;
         } else if (is_op("[")) {
             depth_enter();
@@ -486,11 +497,20 @@ static int parse_stmt(void) {
         if (!is_kw("in")) die("in");
         tp++;
         int node = new_node(N_FOR, name->s, name->n);
+        nodes[node].line = name->line; nodes[node].col = name->col;
         add_child(node, parse_expr()); add_child(node, parse_block());
         return node;
     }
-    if (is_kw("break")) { tp++; if (is_op(";")) tp++; return new_node(N_BREAK, 0, 0); }
-    if (is_kw("continue")) { tp++; if (is_op(";")) tp++; return new_node(N_CONTINUE, 0, 0); }
+    if (is_kw("break")) {
+        tp++; int node = new_node(N_BREAK, 0, 0);
+        if (is_op(";")) tp++;
+        return node;
+    }
+    if (is_kw("continue")) {
+        tp++; int node = new_node(N_CONTINUE, 0, 0);
+        if (is_op(";")) tp++;
+        return node;
+    }
     if (is_kw("return")) {
         tp++; int node = new_node(N_RETURN, 0, 0);
         if (!is_op("}") && !is_op(";")) add_child(node, parse_expr());
@@ -498,6 +518,7 @@ static int parse_stmt(void) {
         return node;
     }
     int node = new_node(N_EXPR, 0, 0);
+    nodes[node].line = cur()->line; nodes[node].col = cur()->col;
     add_child(node, parse_expr());
     if (is_op(";")) tp++;
     return node;
@@ -538,8 +559,8 @@ static int parse_program(void) {
                 }
             }
             expect_op(")");
-            if (is_op("->")) { tp++; Token *ty = expect_ident();
-                int ret = new_node(N_PARAM, "->", 2);
+            if (is_op("->")) { tp++; int ret = new_node(N_PARAM, "->", 2);
+                Token *ty = expect_ident();
                 add_child(ret, new_node(N_IDENT, ty->s, ty->n));
                 add_child(node, ret); }
             add_child(node, parse_block());
@@ -2280,8 +2301,10 @@ static void check_stmt(int idx) {
             if (is_builtin_name(nd->s, nd->n))
                 check_die("reserved builtin name", nd->s, nd->n);
             check_expr(nd->child);
-            if (infer(nd->child) == TY_VOID)
+            if (infer(nd->child) == TY_VOID) {
+                check_node = idx;
                 check_die("cannot bind a void value to", nd->s, nd->n);
+            }
             if (nd->flag && expr_aliases_immutable(nd->child, 0)) {
                 check_node = idx;
                 check_die("cannot bind a mutable alias of an immutable value to",
@@ -2294,16 +2317,20 @@ static void check_stmt(int idx) {
             break;
         case N_IF:
             check_expr(child_at(idx,0));
-            if (infer(child_at(idx,0)) != TY_BOOL && infer(child_at(idx,0)) != TY_UNKNOWN)
+            if (infer(child_at(idx,0)) != TY_BOOL && infer(child_at(idx,0)) != TY_UNKNOWN) {
+                check_node = idx;
                 check_die("if condition must be bool in", "if", 2);
+            }
             check_block(child_at(idx,1));
             { int e = child_at(idx,2);
               if (e >= 0) { if (nodes[e].kind==N_IF) check_stmt(e); else check_block(e); } }
             break;
         case N_WHILE:
             check_expr(child_at(idx,0));
-            if (infer(child_at(idx,0)) != TY_BOOL && infer(child_at(idx,0)) != TY_UNKNOWN)
+            if (infer(child_at(idx,0)) != TY_BOOL && infer(child_at(idx,0)) != TY_UNKNOWN) {
+                check_node = idx;
                 check_die("while condition must be bool in", "while", 5);
+            }
             check_loop_depth++; check_block(child_at(idx,1)); check_loop_depth--;
             break;
         case N_FOR: {
@@ -2316,6 +2343,7 @@ static void check_stmt(int idx) {
                                !strncmp(nodes[it0].s, "..", 2); }
             check_expr(child_at(idx,0));
             check_range_ok = 0;
+            check_node = idx;
             { int it = child_at(idx,0), tt = infer(it);
               int is_range = nodes[it].kind == N_BIN && nodes[it].n==2 &&
                              !strncmp(nodes[it].s, "..", 2);
@@ -4215,10 +4243,126 @@ static void gen_program(int prog) {
            "static int ache_key_cmp(const void* a, const void* b) {\n"
            "  return strcmp((const char*)(uintptr_t)*(const int64_t*)a, (const char*)(uintptr_t)*(const int64_t*)b);\n"
            "}\n"
+           "/* Sorting strings through qsort paid a strcmp -- two pointer\n"
+           "   chases and a byte loop -- for every comparison, even when the\n"
+           "   first bytes already decide. Large arrays are decorated with\n"
+           "   their first eight bytes packed big-endian (zero-padded past\n"
+           "   the terminator; strings hold no NUL, so the padding sorts\n"
+           "   exactly where strcmp would stop) and radix-sorted on that\n"
+           "   key, six 11-bit passes like the int sort. A run sharing all\n"
+           "   eight bytes is sorted on the next eight, recursively, so a\n"
+           "   long common prefix (paths, prefixed keys) costs one pass per\n"
+           "   chunk instead of a strcmp rescan per comparison; only a run\n"
+           "   too small to redecorate, or past the chunk limit, falls back\n"
+           "   to strcmp. Small arrays keep the plain qsort: the decoration\n"
+           "   buffers are not worth allocating for them. Equal strings may\n"
+           "   swap places, which nothing can observe -- string equality is\n"
+           "   by content. */\n"
+           "typedef struct { uint64_t key; const char* s; } AcheStrKey;\n"
+           "static uint64_t ache_str_prefix(const char* s) {\n"
+           "  uint64_t k = 0;\n"
+           "  for (int i = 0; i < 8; i++) {\n"
+           "    k = (k << 8) | (unsigned char)s[i];\n"
+           "    if (!s[i]) { k <<= 8 * (7 - i); break; }\n"
+           "  }\n"
+           "  return k;\n"
+           "}\n"
+           "static int ache_str_key_cmp(const void* pa, const void* pb) {\n"
+           "  const AcheStrKey* a = pa; const AcheStrKey* b = pb;\n"
+           "  if (a->key != b->key) return a->key < b->key ? -1 : 1;\n"
+           "  return strcmp(a->s, b->s);\n"
+           "}\n"
+           "static void ache_sort_str_keys(AcheStrKey* ks, AcheStrKey* tmp,\n"
+           "                               size_t* counts, int64_t len, int64_t off) {\n"
+           "  /* Bits that never vary -- a common prefix's bytes -- need no\n"
+           "     pass: their digit is the same for every key, so the pass\n"
+           "     would scatter the run onto itself. */\n"
+           "  uint64_t any = 0, all = ~(uint64_t)0;\n"
+           "  for (int64_t i = 0; i < len; i++) { any |= ks[i].key; all &= ks[i].key; }\n"
+           "  uint64_t varying = any ^ all;\n"
+           "  AcheStrKey* src = ks; AcheStrKey* dst = tmp;\n"
+           "  for (int pass = 0; pass < 6; pass++) {\n"
+           "    int shift = pass * 11;\n"
+           "    if (!((varying >> shift) & 0x7ff)) continue;\n"
+           "    for (int i = 0; i < 2048; i++) counts[i] = 0;\n"
+           "    for (int64_t i = 0; i < len; i++) counts[(src[i].key >> shift) & 0x7ff]++;\n"
+           "    size_t sum = 0;\n"
+           "    for (int i = 0; i < 2048; i++) { size_t c = counts[i]; counts[i] = sum; sum += c; }\n"
+           "    for (int64_t i = 0; i < len; i++) dst[counts[(src[i].key >> shift) & 0x7ff]++] = src[i];\n"
+           "    AcheStrKey* swap = src; src = dst; dst = swap;\n"
+           "  }\n"
+           "  if (src != ks) memcpy(ks, src, sizeof(AcheStrKey) * (size_t)len);\n"
+           "  int64_t i = 0;\n"
+           "  while (i < len) {\n"
+           "    int64_t j = i + 1;\n"
+           "    while (j < len && ks[j].key == ks[i].key) j++;\n"
+           "    if (j - i > 1) {\n"
+           "      if (j - i >= 512 && off < 4096 && (ks[i].key & 0xff)) {\n"
+           "        /* Step chunk by chunk while every key in the run is\n"
+           "           still identical, redecorating and checking in one\n"
+           "           scan; a chunk that ends every string means the run\n"
+           "           is one repeated string, already in order. */\n"
+           "        int64_t noff = off;\n"
+           "        for (;;) {\n"
+           "          noff += 8;\n"
+           "          uint64_t any = 0, all = ~(uint64_t)0;\n"
+           "          for (int64_t k = i; k < j; k++) {\n"
+           "            ks[k].key = ache_str_prefix(ks[k].s + noff);\n"
+           "            any |= ks[k].key; all &= ks[k].key;\n"
+           "          }\n"
+           "          if ((any ^ all) || noff >= 4096) break;\n"
+           "          if (!(ks[i].key & 0xff)) { noff = -1; break; }\n"
+           "        }\n"
+           "        if (noff >= 0) ache_sort_str_keys(ks + i, tmp + i, counts, j - i, noff);\n"
+           "      } else {\n"
+           "        /* A large run of one repeated string is already in\n"
+           "           order; one adjacent scan proves it cheaper than a\n"
+           "           qsort of equal keys. The scan breaks at the first\n"
+           "           differing pair, so a mixed run pays almost nothing. */\n"
+           "        int equal = j - i >= 512;\n"
+           "        for (int64_t k = i + 1; equal && k < j; k++)\n"
+           "          if (strcmp(ks[k - 1].s, ks[k].s)) equal = 0;\n"
+           "        if (!equal) qsort(ks + i, (size_t)(j - i), sizeof(AcheStrKey), ache_str_key_cmp);\n"
+           "      }\n"
+           "    }\n"
+           "    i = j;\n"
+           "  }\n"
+           "}\n"
+           "static void ache_sort_str_array(AcheArray* a) {\n"
+           "  if (a->len < 512 || (uint64_t)a->len > SIZE_MAX / sizeof(AcheStrKey)) {\n"
+           "    if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_key_cmp);\n"
+           "    return;\n"
+           "  }\n"
+           "  AcheStrKey* ks = ache_try_malloc(sizeof(AcheStrKey) * (size_t)a->len);\n"
+           "  AcheStrKey* tmp = ache_try_malloc(sizeof(AcheStrKey) * (size_t)a->len);\n"
+           "  size_t* counts = ache_try_malloc(sizeof(size_t) * 2048);\n"
+           "  if (!ks || !tmp || !counts) { free(ks); free(tmp); free(counts); qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_key_cmp); return; }\n"
+           "  for (int64_t i = 0; i < a->len; i++) {\n"
+           "    ks[i].s = (const char*)(uintptr_t)a->data[i];\n"
+           "    ks[i].key = ache_str_prefix(ks[i].s);\n"
+           "  }\n"
+           "  uint64_t any = 0, all = ~(uint64_t)0;\n"
+           "  for (int64_t i = 0; i < a->len; i++) { any |= ks[i].key; all &= ks[i].key; }\n"
+           "  if (any == all) {\n"
+           "    /* Every string shares the first chunk (a long common\n"
+           "       prefix): the decorated sort has nothing to gain over\n"
+           "       strcmp qsort on the plain array, whose elements are\n"
+           "       half the size. One repeated string is already sorted. */\n"
+           "    int equal = 1;\n"
+           "    for (int64_t i = 1; equal && i < a->len; i++)\n"
+           "      if (strcmp(ks[i - 1].s, ks[i].s)) equal = 0;\n"
+           "    free(ks); free(tmp); free(counts);\n"
+           "    if (!equal) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_key_cmp);\n"
+           "    return;\n"
+           "  }\n"
+           "  ache_sort_str_keys(ks, tmp, counts, a->len, 0);\n"
+           "  for (int64_t i = 0; i < a->len; i++) a->data[i] = (int64_t)(uintptr_t)ks[i].s;\n"
+           "  free(ks); free(tmp); free(counts);\n"
+           "}\n"
            "static __attribute__((unused)) AcheArray* ache_map_keys(AcheMap* m) {\n"
            "  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = m->len > 8 ? m->len : 8; a->data = malloc(sizeof(int64_t) * a->cap);\n"
            "  for (int64_t i = 0; i < m->cap; i++) if (m->keys[i]) a->data[a->len++] = (int64_t)(uintptr_t)m->keys[i];\n"
-           "  qsort(a->data, a->len, sizeof(int64_t), ache_key_cmp);\n"
+           "  ache_sort_str_array(a);\n"
            "  return a;\n"
            "}\n"
            "static __attribute__((unused)) AcheArray* ache_copy_array(AcheArray* a) {\n"
@@ -4572,17 +4716,56 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) const char* ache_replace(const char* s, const char* from, const char* to) {\n"
            "  size_t fl = strlen(from);\n"
            "  if (!fl) return s;\n"
-           "  size_t tl = strlen(to), sl = strlen(s), count = 0;\n"
-           "  for (const char* p = s; (p = strstr(p, from)) != 0; p += fl) count++;\n"
-           "  if (tl > fl && count > (SIZE_MAX - sl - 1) / (tl - fl)) { fprintf(stderr, \"replace: result too large\\n\"); exit(1); }\n"
-           "  char* r = malloc(sl - count * fl + count * tl + 1);\n"
-           "  char* o = r; const char* p = s; const char* hit;\n"
+           "  size_t tl = strlen(to), sl = strlen(s);\n"
+           "  /* A potentially huge growing result keeps the old count-first\n"
+           "     exact allocation: growing into it by doubling would touch\n"
+           "     (and copy) gigabytes before the allocation that the exact\n"
+           "     size fails cleanly on, turning out-of-memory into an OOM\n"
+           "     kill. The bound is the all-matches worst case, so a sparse\n"
+           "     needle in a very long text also takes this path. */\n"
+           "  if (tl > fl && (sl / fl > (SIZE_MAX - sl) / (tl - fl) ||\n"
+           "                  sl + (sl / fl) * (tl - fl) > 536870912)) {\n"
+           "    size_t count = 0;\n"
+           "    for (const char* p = s; (p = strstr(p, from)) != 0; p += fl) count++;\n"
+           "    if (count > (SIZE_MAX - sl - 1) / (tl - fl)) { fprintf(stderr, \"replace: result too large\\n\"); exit(1); }\n"
+           "    char* r = malloc(sl - count * fl + count * tl + 1);\n"
+           "    char* o = r; const char* p = s; const char* hit;\n"
+           "    while ((hit = strstr(p, from)) != 0) {\n"
+           "      memcpy(o, p, hit - p); o += hit - p;\n"
+           "      memcpy(o, to, tl); o += tl;\n"
+           "      p = hit + fl;\n"
+           "    }\n"
+           "    strcpy(o, p);\n"
+           "    return r;\n"
+           "  }\n"
+           "  /* One strstr pass into a growing buffer, instead of counting\n"
+           "     matches with a first pass and rescanning with a second: the\n"
+           "     search is the expensive part on long text. The buffer starts\n"
+           "     at the input size (a shrinking replacement never grows it)\n"
+           "     and doubles; a result that would overflow SIZE_MAX traps\n"
+           "     with the same message the count check used. Strings are\n"
+           "     never freed, so an over-grown buffer is shrunk back when it\n"
+           "     ended up more than twice the result. */\n"
+           "  size_t cap = sl + 1, len = 0;\n"
+           "  char* r = malloc(cap);\n"
+           "  const char* p = s; const char* hit;\n"
            "  while ((hit = strstr(p, from)) != 0) {\n"
-           "    memcpy(o, p, hit - p); o += hit - p;\n"
-           "    memcpy(o, to, tl); o += tl;\n"
+           "    size_t seg = (size_t)(hit - p);\n"
+           "    if (seg > SIZE_MAX - 1 - len || tl > SIZE_MAX - 1 - len - seg) { fprintf(stderr, \"replace: result too large\\n\"); exit(1); }\n"
+           "    size_t need = len + seg + tl + 1;\n"
+           "    if (need > cap) {\n"
+           "      while (cap < need) { if (cap > SIZE_MAX / 2) { cap = need; break; } cap *= 2; }\n"
+           "      r = realloc(r, cap);\n"
+           "    }\n"
+           "    memcpy(r + len, p, seg); len += seg;\n"
+           "    memcpy(r + len, to, tl); len += tl;\n"
            "    p = hit + fl;\n"
            "  }\n"
-           "  strcpy(o, p);\n"
+           "  size_t tail = strlen(p);\n"
+           "  if (tail > SIZE_MAX - 1 - len) { fprintf(stderr, \"replace: result too large\\n\"); exit(1); }\n"
+           "  if (len + tail + 1 > cap) { cap = len + tail + 1; r = realloc(r, cap); }\n"
+           "  memcpy(r + len, p, tail + 1);\n"
+           "  if (cap > 2 * (len + tail + 1)) { char* nb = ache_try_realloc(r, len + tail + 1); if (nb) r = nb; }\n"
            "  return r;\n"
            "}\n"
            "/* Filling a buffer with a cycling pattern (repeat, pad) by\n"
@@ -4718,10 +4901,20 @@ static void gen_program(int prog) {
            "  double r = d < 0.5 ? f : d > 0.5 ? f + 1 : (x < 0 ? f : f + 1);\n"
            "  return r == 0 && x < 0 ? -0.0 : r;\n"
            "}\n"
-           "/* Correctly rounded sqrt without libm: integer square root of the\n"
-           "   scaled mantissa in __int128, rounded to nearest (a tie cannot\n"
-           "   occur). nan (payload kept), inf and both zeros pass through;\n"
-           "   a negative input is nan. */\n"
+           "/* Correctly rounded sqrt without libm. nan (payload kept), inf\n"
+           "   and both zeros pass through; a negative input is nan. For a\n"
+           "   normal positive input the root is approximated by Newton\n"
+           "   iteration on the reciprocal root (a bit hack seeds it, four\n"
+           "   rounds land within a few ulp) and then corrected exactly:\n"
+           "   the approximation's mantissa, rescaled to the integer root\n"
+           "   of the scaled mantissa, is stepped by whole ulps until its\n"
+           "   square brackets the target, and rounded to nearest (a tie\n"
+           "   cannot occur). The correction makes the result exact\n"
+           "   however good the approximation is; it only has to be close,\n"
+           "   which the guard below checks, falling back to the\n"
+           "   digit-by-digit integer root otherwise. Subnormals take the\n"
+           "   integer path too. The old path ran 53 __int128 steps for\n"
+           "   every call, ~500ns; this is a handful of double multiplies. */\n"
            "static __attribute__((unused)) double ache_sqrt(double x) {\n"
            "  if (x != x || x == 0) return x;\n"
            "  if (x < 0) return 0.0 / 0.0;\n"
@@ -4729,7 +4922,8 @@ static void gen_program(int prog) {
            "  int e = (int)(u >> 52) & 0x7ff;\n"
            "  uint64_t m = u & 0xfffffffffffffULL;\n"
            "  if (e == 0x7ff) return x;\n"
-           "  if (e == 0) {\n"
+           "  int sub = e == 0;\n"
+           "  if (sub) {\n"
            "    x *= 4503599627370496.0; memcpy(&u, &x, 8);\n"
            "    e = (int)(u >> 52) & 0x7ff; m = u & 0xfffffffffffffULL; e -= 52;\n"
            "  }\n"
@@ -4737,11 +4931,38 @@ static void gen_program(int prog) {
            "  e -= 1023;\n"
            "  if (e & 1) { m <<= 1; e -= 1; }\n"
            "  unsigned __int128 n = (unsigned __int128)m << 52;\n"
-           "  unsigned __int128 s = 0, bit = (unsigned __int128)1 << 104;\n"
-           "  while (bit) {\n"
-           "    if (n >= s + bit) { n -= s + bit; s = (s >> 1) + bit; }\n"
-           "    else s >>= 1;\n"
-           "    bit >>= 2;\n"
+           "  unsigned __int128 s = 0;\n"
+           "  int approx = 0;\n"
+           "  if (!sub) {\n"
+           "    uint64_t seed; memcpy(&seed, &x, 8);\n"
+           "    seed = 0x5fe6eb50c7b537a9ULL - (seed >> 1);\n"
+           "    double y; memcpy(&y, &seed, 8);\n"
+           "    for (int i = 0; i < 4; i++) y = y * (1.5 - 0.5 * (x * y) * y);\n"
+           "    double r = x * y;\n"
+           "    uint64_t ru; memcpy(&ru, &r, 8);\n"
+           "    int sh = (int)(ru >> 52) - 1023 - e / 2;\n"
+           "    if (sh >= -2 && sh <= 2) {\n"
+           "      uint64_t rm = (ru & 0xfffffffffffffULL) | 0x10000000000000ULL;\n"
+           "      s = sh >= 0 ? (unsigned __int128)(rm << sh)\n"
+           "                  : (unsigned __int128)(rm >> -sh);\n"
+           "      /* The approximation must land near the root; if it ever\n"
+           "         did not, stepping ulp by ulp would crawl, so only\n"
+           "         trust it inside a generous bracket. */\n"
+           "      unsigned __int128 lo = s > 4096 ? s - 4096 : 0;\n"
+           "      if (lo * lo <= n && (s + 4096) * (s + 4096) >= n) approx = 1;\n"
+           "    }\n"
+           "  }\n"
+           "  if (approx) {\n"
+           "    while ((s + 1) * (s + 1) <= n) s++;\n"
+           "    while (s * s > n) s--;\n"
+           "    n -= s * s;\n"
+           "  } else {\n"
+           "    unsigned __int128 bit = (unsigned __int128)1 << 104;\n"
+           "    while (bit) {\n"
+           "      if (n >= s + bit) { n -= s + bit; s = (s >> 1) + bit; }\n"
+           "      else s >>= 1;\n"
+           "      bit >>= 2;\n"
+           "    }\n"
            "  }\n"
            "  if (n > s) s += 1;\n"
            "  e = e / 2 + 1023;\n"
@@ -4969,13 +5190,8 @@ static void gen_program(int prog) {
            "  }\n"
            "  free(buf);\n"
            "}\n"
-           "static __attribute__((unused)) int ache_cmp_str(const void* pa, const void* pb) {\n"
-           "  const char* a = (const char*)(uintptr_t)*(const int64_t*)pa;\n"
-           "  const char* b = (const char*)(uintptr_t)*(const int64_t*)pb;\n"
-           "  return strcmp(a, b);\n"
-           "}\n"
            "static __attribute__((unused)) void ache_sort_strings(AcheArray* a) {\n"
-           "  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_str);\n"
+           "  ache_sort_str_array(a);\n"
            "}\n"
            "static __attribute__((unused)) void ache_reverse(AcheArray* a) {\n"
            "  for (int64_t i = 0, j = a->len - 1; i < j; i++, j--) {\n"
@@ -5002,7 +5218,7 @@ static void gen_program(int prog) {
            "  }\n"
            "  if (errno != 0) { fprintf(stderr, \"cannot read directory \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); closedir(d); exit(2); }\n"
            "  closedir(d);\n"
-           "  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_str);\n"
+           "  ache_sort_str_array(a);\n"
            "  return a;\n"
            "}\n"
            "/* read_bytes is the input counterpart of write_bytes: the whole\n"
