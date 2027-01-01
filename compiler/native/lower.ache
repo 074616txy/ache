@@ -10,7 +10,7 @@
 // initializers run in source order and may not call user functions
 // or read a global whose initializer has not run yet. Structs and
 // enums are heap values with C value semantics: kind 100+sid for a
-// struct, 200+eid for an enum (1-based declaration order), a struct
+// struct, 100000+eid for an enum (1-based declaration order), a struct
 // is one word per field, an enum is [tag, payload] with the tag the
 // 0-based variant index. Every store of a struct or enum value --
 // let, assignment, field store, construction, argument, return,
@@ -189,7 +189,7 @@ fn literal_bytes(s: string) -> string {
 }
 
 // 1 scalar, 2 string, 3 scalar array, 4 string array, 5 map,
-// 100+sid struct, 200+eid enum. No array or map annotation exists.
+// 100+sid struct, 100000+eid enum. No array or map annotation exists.
 fn find_struct(s: string) -> int {
     let mut i = 1
     while i < len(struct_names) {
@@ -214,7 +214,7 @@ fn native_type(s: string) -> int {
     let sid = find_struct(s)
     if sid > 0 { return 100 + sid }
     let eid = find_enum(s)
-    if eid > 0 { return 200 + eid }
+    if eid > 0 { return 100000 + eid }
     fail_native("type " + s)
     return 0
 }
@@ -256,7 +256,7 @@ fn emit_copy_value(k: int) {
     else { copy_stack[copy_depth] = k }
     copy_depth += 1
     let src = save_result()
-    if k < 200 {
+    if k < 100000 {
         let sid = k - 100
         let words = struct_field_count[sid]
         let mut bytes = words * 8
@@ -282,7 +282,7 @@ fn emit_copy_value(k: int) {
         }
         emit_mov_load_rbp(rax, dst)
     } else {
-        let eid = k - 200
+        let eid = k - 100000
         emit_mov_imm32(rdi, 16)
         emit_call(rt[2])
         let dst = save_result()
@@ -298,7 +298,7 @@ fn emit_copy_value(k: int) {
                 let next = label_new()
                 emit_mov_load_rbp(rax, dst)
                 emit_mov_load_mem(rax, rax, 0)
-                emit_cmp_imm8(rax, j)
+                emit_alu_imm32(7, rax, j)
                 emit_jcc(5, next)
                 emit_mov_load_rbp(rax, src)
                 emit_mov_load_mem(rax, rax, 8)
@@ -334,6 +334,72 @@ fn compare_code(s: string) -> int {
 
 // Left operand rdi, right operand rsi. ABI calls preserve our frame.
 fn combine(s: string, k: int) -> int {
+    if k >= 100000 {
+        // Enum equality, as in the C backend: equal tags, then
+        // equal payloads for that variant (word compare for
+        // int/bool, strcmp for string; a variant without a
+        // payload is equal on the tag alone). Every other
+        // operator on an enum rejects. The caller snapshots
+        // the left operand before the right side runs.
+        if s != "==" && s != "!=" {
+            fail_native("operator " + s + " on enum")
+        }
+        let eid = k - 100000
+        let lslot = storage()
+        emit_mov_store_rbp(lslot, rdi)
+        let rslot = storage()
+        emit_mov_store_rbp(rslot, rsi)
+        let equal = label_new()
+        let unequal = label_new()
+        let done = label_new()
+        emit_mov_load_rbp(rcx, lslot)
+        emit_mov_load_mem(rax, rcx, 0)
+        emit_mov_load_rbp(rcx, rslot)
+        emit_mov_load_mem(rcx, rcx, 0)
+        emit_cmp_rr(rax, rcx)
+        emit_jcc(5, unequal)
+        let mut tag = 0
+        while tag < enum_var_count[eid] {
+            let vk = var_kinds[enum_var_at[eid] + tag]
+            if vk != 0 {
+                let next = label_new()
+                emit_mov_load_rbp(rcx, lslot)
+                emit_mov_load_mem(rax, rcx, 0)
+                emit_alu_imm32(7, rax, tag)
+                emit_jcc(5, next)
+                if vk == 2 {
+                    emit_mov_load_rbp(rcx, lslot)
+                    emit_mov_load_mem(rdi, rcx, 8)
+                    emit_mov_load_rbp(rcx, rslot)
+                    emit_mov_load_mem(rsi, rcx, 8)
+                    emit_call(rt[7])
+                    emit_test_rr(rax, rax)
+                } else {
+                    emit_mov_load_rbp(rcx, lslot)
+                    emit_mov_load_mem(rax, rcx, 8)
+                    emit_mov_load_rbp(rcx, rslot)
+                    emit_mov_load_mem(rcx, rcx, 8)
+                    emit_cmp_rr(rax, rcx)
+                }
+                emit_jcc(4, equal)
+                emit_jmp(unequal)
+                label_define(next)
+            }
+            tag += 1
+        }
+        label_define(equal)
+        emit_mov_imm32(rax, 1)
+        emit_jmp(done)
+        label_define(unequal)
+        emit_xor_rr(rax, rax)
+        label_define(done)
+        if s == "!=" {
+            emit_test_rr(rax, rax)
+            emit_mov_imm32(rax, 0)
+            emit_setcc(4, rax)
+        }
+        return 1
+    }
     if k != 1 && k != 2 { fail_native("operator on non-scalar") }
     if s == "+" && k == 2 { emit_call(rt[6]) return 2 }
     if k == 2 && s != "==" && s != "!=" && s != "<" && s != ">=" &&
@@ -383,7 +449,7 @@ fn field_chain_kind(a: int) -> int {
     }
     if nkind[a] != "field" { fail_native("assignment target") }
     let base = field_chain_kind(nchild[a])
-    if base < 100 || base >= 200 {
+    if base < 100 || base >= 100000 {
         fail_native("field of non-struct " + ntext[a])
     }
     let sid = base - 100
@@ -514,7 +580,13 @@ fn bin_native(i: int) -> int {
         label_define(end)
         return 1
     }
-    if left != 1 && left != 2 { fail_native("operator on non-scalar") }
+    if left >= 100000 && (op == "==" || op == "!=") {
+        // Snapshot the left enum before the right side runs:
+        // it may reassign the variable the left side came from.
+        emit_copy_value(left)
+    } else if left != 1 && left != 2 {
+        fail_native("operator on non-scalar")
+    }
     let slot = save_result()
     if expr_native(b) != left { fail_native("operand type mismatch") }
     emit_mov_rr(rsi, rax)
@@ -577,7 +649,7 @@ fn construct_enum(eid: int, vidx: int, arg_slot: int) -> int {
         emit_mov_store_mem(rcx, 8, rax)
     }
     emit_mov_load_rbp(rax, dst)
-    return 200 + eid
+    return 100000 + eid
 }
 
 fn enum_ctor_native(i: int) -> int {
@@ -585,9 +657,7 @@ fn enum_ctor_native(i: int) -> int {
     let base = nchild[f]
     if nkind[base] != "ident" { fail_native("indirect call") }
     let eid = find_enum(ntext[base])
-    if eid == 0 || name_is_var(ntext[base]) == 1 {
-        fail_native("indirect call")
-    }
+    if eid == 0 { fail_native("indirect call") }
     let vidx = variant_index(eid, ntext[f])
     let pk = var_kinds[enum_var_at[eid] + vidx]
     let parg = nnext[f]
@@ -613,6 +683,7 @@ fn struct_ctor_native(i: int, sid: int) -> int {
         if expr_native(p) != fk {
             fail_native("field type in construction of " + struct_names[sid])
         }
+        emit_copy_value(fk)
         push(slots, save_result())
         j += 1
         p = nnext[p]
@@ -626,7 +697,6 @@ fn struct_ctor_native(i: int, sid: int) -> int {
     j = 0
     while j < words {
         emit_mov_load_rbp(rax, slots[j + 1])
-        emit_copy_value(field_kinds[struct_field_at[sid] + j])
         emit_mov_load_rbp(rcx, dst)
         emit_mov_store_mem(rcx, j * 8, rax)
         j += 1
@@ -658,6 +728,9 @@ fn call_native(i: int, stmt_pos: int) -> int {
     let mut kinds = [0, 0, 0, 0, 0, 0]
     while p >= 0 {
         kinds[j] = expr_native(p)
+        // Copy a struct/enum argument now, before later
+        // arguments run and can mutate the source object.
+        emit_copy_value(kinds[j])
         emit_mov_store_rbp(slot_disp(first + j), rax)
         j += 1
         p = nnext[p]
@@ -796,16 +869,6 @@ fn call_native(i: int, stmt_pos: int) -> int {
             }
             j += 1
         }
-        // Arguments pass by value: the callee gets its own copy.
-        j = 0
-        while j < nargs {
-            if kinds[j] >= 100 {
-                emit_mov_load_rbp(rax, slot_disp(first + j))
-                emit_copy_value(kinds[j])
-                emit_mov_store_rbp(slot_disp(first + j), rax)
-            }
-            j += 1
-        }
         j = 0
         while j < nargs {
             emit_mov_load_rbp(arg_reg(j), slot_disp(first + j))
@@ -827,9 +890,9 @@ fn match_native(i: int) -> int {
     let mut seen_true = 0
     let mut seen_false = 0
     let mut covered = [0]
-    if sk >= 200 {
+    if sk >= 100000 {
         let mut ci = 0
-        while ci < enum_var_count[sk - 200] { push(covered, 0) ci += 1 }
+        while ci < enum_var_count[sk - 100000] { push(covered, 0) ci += 1 }
     }
     let mut arm = nnext[scrut]
     if arm < 0 { fail_native("match with no arms") }
@@ -848,13 +911,16 @@ fn match_native(i: int) -> int {
             let base = nchild[f]
             if nkind[base] != "ident" { fail_native("match pattern") }
             let eid = find_enum(ntext[base])
-            if eid == 0 || sk != 200 + eid { fail_native("match pattern type") }
+            if eid == 0 || sk != 100000 + eid { fail_native("match pattern type") }
             let vidx = variant_index(eid, ntext[f])
+            if covered[vidx + 1] == 1 {
+                fail_native("duplicate match arm")
+            }
             covered[vidx + 1] = 1
             let pk = var_kinds[enum_var_at[eid] + vidx]
             emit_mov_load_rbp(rax, slot)
             emit_mov_load_mem(rax, rax, 0)
-            emit_cmp_imm8(rax, vidx)
+            emit_alu_imm32(7, rax, vidx)
             emit_jcc(5, next)
             if nkind[pat] == "call" {
                 let bind = nnext[f]
@@ -862,11 +928,13 @@ fn match_native(i: int) -> int {
                    nkind[bind] != "ident" {
                     fail_native("match binding")
                 }
-                check_decl_name(ntext[bind])
-                emit_mov_load_rbp(rax, slot)
-                emit_mov_load_mem(rax, rax, 8)
-                emit_copy_value(pk)
-                native_local(ntext[bind], pk, save_result(), 0)
+                if ntext[bind] != "_" {
+                    check_decl_name(ntext[bind])
+                    emit_mov_load_rbp(rax, slot)
+                    emit_mov_load_mem(rax, rax, 8)
+                    emit_copy_value(pk)
+                    native_local(ntext[bind], pk, save_result(), 0)
+                }
             } else if pk != 0 {
                 fail_native("variant needs a payload binding " + ntext[f])
             }
@@ -904,9 +972,9 @@ fn match_native(i: int) -> int {
         arm = nnext[arm]
     }
     if wild == 0 {
-        if sk >= 200 {
+        if sk >= 100000 {
             let mut ci = 0
-            while ci < enum_var_count[sk - 200] {
+            while ci < enum_var_count[sk - 100000] {
                 if covered[ci + 1] == 0 {
                     fail_native("match is not exhaustive")
                 }
@@ -958,7 +1026,7 @@ fn expr_native(i: int) -> int {
             }
         }
         let bk = expr_native(a)
-        if bk < 100 || bk >= 200 { fail_native("field of non-struct " + s) }
+        if bk < 100 || bk >= 100000 { fail_native("field of non-struct " + s) }
         let sid = bk - 100
         let fi = field_index(sid, s)
         emit_mov_load_mem(rax, rax, fi * 8)
@@ -2003,7 +2071,7 @@ fn check_acyclic(sid: int) {
     let mut j = 0
     while j < struct_field_count[sid] {
         let fk = field_kinds[struct_field_at[sid] + j]
-        if fk >= 100 && fk < 200 { check_acyclic(fk - 100) }
+        if fk >= 100 && fk < 100000 { check_acyclic(fk - 100) }
         j += 1
     }
     cycle_marks[sid] = 2
@@ -2016,12 +2084,26 @@ fn collect_native(prog: int) {
     while i >= 0 {
         if nkind[i] == "struct" {
             check_top_name(ntext[i])
+            if ntext[i] == "int" || ntext[i] == "bool" ||
+               ntext[i] == "string" || ntext[i] == "float" {
+                fail_native("type name " + ntext[i])
+            }
             push(struct_names, ntext[i])
             push(struct_field_at, 0)
             push(struct_field_count, 0)
             push(cycle_marks, 0)
         } else if nkind[i] == "enum" {
-            check_top_name(ntext[i])
+            // An enum may take a builtin name (len.A coexists
+            // with len(x)); only duplicates and primitive
+            // names reject. Fn/global collisions are caught
+            // when those declarations are collected.
+            if find_struct(ntext[i]) > 0 || find_enum(ntext[i]) > 0 {
+                fail_native("duplicate declaration " + ntext[i])
+            }
+            if ntext[i] == "int" || ntext[i] == "bool" ||
+               ntext[i] == "string" || ntext[i] == "float" {
+                fail_native("type name " + ntext[i])
+            }
             push(enum_names, ntext[i])
             push(enum_var_at, 0)
             push(enum_var_count, 0)
@@ -2098,9 +2180,6 @@ fn collect_native(prog: int) {
             enum_var_at[eid] = len(var_names)
             let mut p = nchild[i]
             while p >= 0 {
-                if enum_var_count[eid] > 127 {
-                    fail_native("too many variants " + ntext[i])
-                }
                 let mut j = 0
                 while j < enum_var_count[eid] {
                     if var_names[enum_var_at[eid] + j] == ntext[p] {
@@ -2135,6 +2214,7 @@ fn lower_program(prog: int) {
     collect_native(prog)
     let entry = native_fn("main")
     if fn_counts[entry] != 0 { fail_native("main expects no parameters") }
+    if fn_types[entry] != 1 { fail_native("main return type") }
     let init = label_new()
     emit_mov_load_mem(rax, rsp, 0)
     emit_mov_store_rip_add(rax, rt[0], 16)
