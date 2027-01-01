@@ -44,7 +44,11 @@ a `let` has one child (its initializer) or two, the
   second being its type annotation -- an ident naming `int`,
   `float`, `bool` or `string`, or an array node holding one
   ident naming one of those for `[int]` / `[string]` /
-  `[float]` / `[bool]`. Declaration names (function, type, field, variant,
+  `[float]` / `[bool]`; a `param` node (function parameter,
+  return marker, struct field, enum variant) likewise carries
+  at most one child, its type, in the same two shapes, the
+  ident there naming a scalar, struct or enum type.
+  Declaration names (function, type, field, variant,
   parameter, let, for variable, match binder) are never one of
   the reserved words `map`, `Option`, `Result`, `Ok`, `Err`,
   `void`, `never` or `array`; references may still spell them.
