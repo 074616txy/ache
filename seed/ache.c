@@ -2996,7 +2996,78 @@ static void check_global_init_reach(int prog, int init, int gi) {
     init_frame_base = 0;
     init_walk(init);
 }
+/* Method-call sugar: recv.name(args) means name(recv, args), for
+   builtins and user functions alike. Every operation in the
+   language is already a free function whose first argument is the
+   value it acts on (join(parts, ", "), contains(s, sub),
+   push(xs, v)), so the dotted spelling needs no new types,
+   dispatch or runtime, only this rewrite before checking. The
+   receiver becomes the first argument, so arity, type,
+   mutability (xs.push(v) on an immutable xs) and left-to-right
+   evaluation are exactly the free call's.
+   The one call shape that is not sugar is an enum variant
+   constructor, E.A(v): when the base names an enum and the member
+   is one of its variants, the node is left alone. A member that
+   is no variant but names a builtin or a declared function is
+   sugar even on an enum name, so a local shadowing the enum
+   (let E = "s") can still call E.len(); a member that is neither
+   stays a variant call, so a typo'd variant still reports
+   "unknown variant". Struct fields are never callable, so p.x()
+   is sugar too and reports the free call's errors. ?. keeps its
+   try node as the receiver, so check still rejects it as
+   unsupported. Parse output is untouched: the AST still shows
+   the field call as written.
+   Iterative with an explicit stack: a left-deep chain
+   (s.trim().trim()...) is parsed iteratively and must not
+   recurse here before check_expr's depth guard can report it. */
+static int is_declared_fn(int prog, const char *s, size_t n) {
+    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next)
+        if (nodes[c].kind == N_FN && nodes[c].n == n &&
+            !strncmp(nodes[c].s, s, n)) return 1;
+    return 0;
+}
+static void desugar_methods(int prog) {
+    int *stack = 0, nstack = 0, cap = 0;
+#define PUSH_NODE(x) do { \
+        if (nstack == cap) { \
+            cap = cap*2 + 256; \
+            stack = realloc(stack, cap * sizeof(int)); \
+            if (!stack) { fprintf(stderr, "out of memory\n"); exit(1); } \
+        } \
+        stack[nstack++] = (x); \
+    } while (0)
+    PUSH_NODE(prog);
+    while (nstack) {
+        int idx = stack[--nstack];
+        if (nodes[idx].kind == N_CALL) {
+            int f = nodes[idx].child;
+            if (f >= 0 && nodes[f].kind == N_FIELD) {
+                int recv = nodes[f].child;
+                int variant = recv >= 0 &&
+                    nodes[recv].kind == N_IDENT &&
+                    is_enum(nodes[recv].s, nodes[recv].n) &&
+                    (variant_tag(nodes[recv].s, nodes[recv].n,
+                                 nodes[f].s, nodes[f].n) >= 0 ||
+                     (!is_builtin_name(nodes[f].s, nodes[f].n) &&
+                      !is_declared_fn(prog, nodes[f].s, nodes[f].n)));
+                if (!variant) {
+                    nodes[f].kind = N_IDENT;
+                    nodes[f].child = -1;
+                    nodes[f].last = -1;
+                    nodes[recv].next = nodes[f].next;
+                    nodes[f].next = recv;
+                    if (nodes[idx].last == f) nodes[idx].last = recv;
+                }
+            }
+        }
+        for (int c = nodes[idx].child; c >= 0; c = nodes[c].next)
+            PUSH_NODE(c);
+    }
+    free(stack);
+#undef PUSH_NODE
+}
 static void check_program(int prog) {
+    desugar_methods(prog);
     ncheck_fns = 0;
     nfn_syms = 0;
     nglobal_syms = 0;
