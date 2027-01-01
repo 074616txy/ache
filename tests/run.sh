@@ -6838,9 +6838,9 @@ pe_expect "mirror utf8 unchanged" 2 "cannot open $pe_utf" $T/ache-check "$pe_utf
 # NUL and source-too-large name the path identically everywhere.
 pe_nul=$(printf "$T/ache-pe-nul\033\007.ache")
 printf 'fn main() {}\0' > "$pe_nul"
-pe_expect "seed NUL" 1 'error: NUL byte in $T/ache-pe-nul\x1b\x07.ache' "$SEED" check "$pe_nul"
+pe_expect "seed NUL" 1 "error: NUL byte in $T/ache-pe-nul\x1b\x07.ache" "$SEED" check "$pe_nul"
 for pe_m in lex parse check emit; do
-    pe_expect "mirror $pe_m NUL" 1 'error: NUL byte in $T/ache-pe-nul\x1b\x07.ache' $T/ache-$pe_m "$pe_nul"
+    pe_expect "mirror $pe_m NUL" 1 "error: NUL byte in $T/ache-pe-nul\x1b\x07.ache" $T/ache-$pe_m "$pe_nul"
 done
 rm -f "$pe_nul"
 pe_big=$(printf "$T/ache-pe-big\033.ache")
