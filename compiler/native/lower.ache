@@ -1957,7 +1957,10 @@ fn native_aliases_immutable(idx: int, shadow: string) -> bool {
         return native_aliases_immutable(nnext[nchild[idx]], shadow)
     }
     if kind == "field" {
-        return true
+        // The checker tracks array-field provenance; lower has
+        // no field kind here, and a scalar field extraction is
+        // a fresh value, so do not over-reject.
+        return false
     }
     if kind == "call" {
         let f = nchild[idx]

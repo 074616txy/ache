@@ -10359,7 +10359,7 @@ if (((strcmp(ache_v_kind, "bin") == 0) && (strcmp(((const char*)(uintptr_t)ache_
 return ({ int64_t _a0 = ({ AcheArray* _a0 = ache_v_nnext; int64_t _a1 = ache_arr_get(ache_v_nchild, ache_v_idx); ache_arr_get(_a0, _a1); }); const char* _a1 = ache_v_shadow; ache_u_native_aliases_immutable(_a0, _a1); });
 }
 if ((strcmp(ache_v_kind, "field") == 0)) {
-return true;
+return false;
 }
 if ((strcmp(ache_v_kind, "call") == 0)) {
 int64_t ache_v_f = ache_arr_get(ache_v_nchild, ache_v_idx); (void)ache_v_f;
