@@ -5051,6 +5051,32 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-longcr" "$T/ache-longcr.c"
 out=$("$T/ache-longcr") || { echo "FAIL long raw CR literal (rc=$?)"; exit 1; }
 [ "$out" = "100001" ] || { echo "FAIL long raw CR literal"; exit 1; }
 emit_diff "$T/ache-longcr.ache"
+# bytes outside printable ASCII in a string literal (bidi
+# controls, UTF-8, invalid bytes, C0/DEL) must reach the
+# generated C as three-digit octal escapes: raw, an unpaired
+# bidi control fails -Werror=bidi-chars (Trojan Source shape)
+# and the value depends on the source encoding cc assumes.
+# Three digits always, so a following digit character is
+# never absorbed into the escape; runtime bytes stay exact.
+printf 'fn main() { print("a\342\200\256b9 caf\303\251 \001\177\377\342\200\246") }\n' > $T/ache-clit.ache
+"$SEED" emit-c $T/ache-clit.ache > $T/ache-clit.c
+grep -qF '"a\342\200\256b9 caf\303\251 \001\177\377\342\200\246"' $T/ache-clit.c || { echo "FAIL C literal octal encoding"; grep -F 'printf' $T/ache-clit.c | tail -1; exit 1; }
+if printf 'int main(void){return 0;}\n' | cc -Werror=bidi-chars -x c - -o $T/ache-clit-probe 2>/dev/null; then
+  cc -O2 -Wall -Wextra -Werror -Werror=bidi-chars -o $T/ache-clit $T/ache-clit.c
+else
+  cc -O2 -Wall -Wextra -Werror -o $T/ache-clit $T/ache-clit.c
+fi
+printf 'a\342\200\256b9 caf\303\251 \001\177\377\342\200\246\n' > $T/ache-clit.expected
+rc=0; $T/ache-clit > $T/ache-clit.out 2> $T/ache-clit.err || rc=$?
+[ $rc -eq 0 ] && [ ! -s $T/ache-clit.err ] || { echo "FAIL C literal program rc=$rc"; cat $T/ache-clit.err; exit 1; }
+cmp $T/ache-clit.expected $T/ache-clit.out || { echo "FAIL C literal runtime bytes"; od -An -tx1 $T/ache-clit.out; exit 1; }
+check_diff $T/ache-clit.ache
+emit_diff $T/ache-clit.ache
+# a long non-ASCII literal: every byte escapes, and neither
+# emitter may go quadratic building the encoded form
+{ printf 'fn main() { print(len("'; head -c 30000 /dev/zero | tr '\0' '\303'; printf '")) }\n'; } > $T/ache-longclit.ache
+emit_diff $T/ache-longclit.ache
+
 # string match arms duplicate by decoded value: a raw tab and
 # the \t escape (likewise raw CR and \r) are the same arm
 printf 'fn main() { print(match "a\tb" { "a\\tb" => 1, "a\tb" => 2, _ => 0 }) }\n' > "$T/ache-dupstr.ache"
