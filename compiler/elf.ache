@@ -41,6 +41,139 @@
 // a code-array offset and rip-relative fixups work unchanged
 // across the two segments.
 
+// Paths shown to the user come from argv or program strings and
+// may carry terminal escapes, newlines, C1 controls, bidi
+// overrides, or invalid UTF-8. Render them display-safe: plain
+// printable ASCII and valid UTF-8 for ordinary codepoints pass
+// through byte for byte; everything else (controls, DEL,
+// backslash, invalid bytes, format/bidi/noncharacter codepoints)
+// becomes \xNN per byte, so the output is one line, injective,
+// and identical in the seed, the mirrors, and the runtime.
+fn path_cp_denied(cp: int) -> bool {
+    if cp % 65536 >= 65534 { return true }
+    if cp >= 128 && cp <= 159 { return true }
+    if cp == 173 { return true }
+    if cp == 847 { return true }
+    if cp == 1564 { return true }
+    if cp >= 4447 && cp <= 4448 { return true }
+    if cp >= 6068 && cp <= 6069 { return true }
+    if cp >= 6155 && cp <= 6159 { return true }
+    if cp >= 8203 && cp <= 8207 { return true }
+    if cp >= 8232 && cp <= 8238 { return true }
+    if cp >= 8288 && cp <= 8303 { return true }
+    if cp == 10240 { return true }
+    if cp == 12644 { return true }
+    if cp == 65440 { return true }
+    if cp == 65279 { return true }
+    if cp >= 64976 && cp <= 65007 { return true }
+    if cp >= 65529 && cp <= 65531 { return true }
+    if cp >= 113824 && cp <= 113827 { return true }
+    if cp >= 119155 && cp <= 119162 { return true }
+    if cp == 917505 { return true }
+    if cp >= 917536 && cp <= 917631 { return true }
+    return false
+}
+fn hex_byte(c: int) -> string {
+    let hex = "0123456789abcdef"
+    return "\\x" + slice(hex, c / 16, c / 16 + 1) +
+           slice(hex, c % 16, c % 16 + 1)
+}
+
+fn esc_path(s: string) -> string {
+    let mut parts = split("", ",")
+    let n = len(s)
+    let mut i = 0
+    let mut start = 0
+    while i < n {
+        let c = byte_at(s, i)
+        if c >= 32 && c <= 126 && c != 92 {
+            i += 1
+            continue
+        }
+        if c < 128 {
+            if i > start { push(parts, slice(s, start, i)) }
+            push(parts, hex_byte(c))
+            i += 1
+            start = i
+            continue
+        }
+        let mut seq = 0
+        let mut lo2 = 128
+        let mut hi2 = 191
+        let mut cp = 0
+        if c >= 194 && c <= 223 {
+            seq = 2
+            cp = c % 32
+        } else if c == 224 {
+            seq = 3
+            lo2 = 160
+            cp = c % 16
+        } else if c >= 225 && c <= 236 {
+            seq = 3
+            cp = c % 16
+        } else if c == 237 {
+            seq = 3
+            hi2 = 159
+            cp = c % 16
+        } else if c >= 238 && c <= 239 {
+            seq = 3
+            cp = c % 16
+        } else if c == 240 {
+            seq = 4
+            lo2 = 144
+            cp = c % 8
+        } else if c >= 241 && c <= 243 {
+            seq = 4
+            cp = c % 8
+        } else if c == 244 {
+            seq = 4
+            hi2 = 143
+            cp = c % 8
+        }
+        if seq == 0 {
+            if i > start { push(parts, slice(s, start, i)) }
+            push(parts, hex_byte(c))
+            i += 1
+            start = i
+            continue
+        }
+        let mut ok = i + seq <= n && byte_at(s, i + 1) >= lo2 &&
+                     byte_at(s, i + 1) <= hi2
+        let mut k = 2
+        while ok && k < seq {
+            let b = byte_at(s, i + k)
+            if b < 128 || b > 191 { ok = false }
+            k += 1
+        }
+        if !ok {
+            if i > start { push(parts, slice(s, start, i)) }
+            push(parts, hex_byte(c))
+            i += 1
+            start = i
+            continue
+        }
+        k = 1
+        while k < seq {
+            cp = cp * 64 + byte_at(s, i + k) % 64
+            k += 1
+        }
+        if path_cp_denied(cp) {
+            if i > start { push(parts, slice(s, start, i)) }
+            k = 0
+            while k < seq {
+                push(parts, hex_byte(byte_at(s, i + k)))
+                k += 1
+            }
+            i += seq
+            start = i
+        } else {
+            i += seq
+        }
+    }
+    if start < n { push(parts, slice(s, start, n)) }
+    return join(parts, "")
+}
+
 let mut bytes = []
 let mut code = []
 let mut labels = []
