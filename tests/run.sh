@@ -6816,55 +6816,55 @@ pe_expect() {
     printf '%s\n' "$pe_err_want" > $T/ache-pe.want
     cmp $T/ache-pe.want $T/ache-pe.err || { echo "FAIL path-esc $pe_label err"; od -c $T/ache-pe.err | head -5; exit 1; }
 }
-pe_esc=$(printf '$T/ache-pe-\033[2Jx')
-pe_esc_want='$T/ache-pe-\x1b[2Jx'
+pe_esc=$(printf "$T/ache-pe-\033[2Jx")
+pe_esc_want="$T/ache-pe-\x1b[2Jx"
 pe_expect "seed missing" 2 "$pe_esc_want: No such file or directory" "$SEED" check "$pe_esc"
 for pe_m in lex parse check emit; do
     pe_expect "mirror $pe_m missing" 2 "cannot open $pe_esc_want" $T/ache-$pe_m "$pe_esc"
 done
-pe_nl=$(printf '$T/ache-pe-a\nb')
-pe_expect "seed newline" 2 '$T/ache-pe-a\x0ab: No such file or directory' "$SEED" check "$pe_nl"
-pe_c1=$(printf '$T/ache-pe-\302\205x')
-pe_expect "seed C1" 2 '$T/ache-pe-\xc2\x85x: No such file or directory' "$SEED" check "$pe_c1"
-pe_inv=$(printf '$T/ache-pe-\377\376')
-pe_expect "seed invalid utf8" 2 '$T/ache-pe-\xff\xfe: No such file or directory' "$SEED" check "$pe_inv"
-pe_bidi=$(printf '$T/ache-pe-a\342\200\256b')
-pe_expect "seed bidi" 2 '$T/ache-pe-a\xe2\x80\xaeb: No such file or directory' "$SEED" check "$pe_bidi"
-pe_bs='$T/ache-pe-a\x1bb'
-pe_expect "seed backslash" 2 '$T/ache-pe-a\x5cx1bb: No such file or directory' "$SEED" check "$pe_bs"
-pe_utf=$(printf '$T/ache-pe-caf\303\251')
+pe_nl=$(printf "$T/ache-pe-a\nb")
+pe_expect "seed newline" 2 "$T/ache-pe-a\x0ab: No such file or directory" "$SEED" check "$pe_nl"
+pe_c1=$(printf "$T/ache-pe-\302\205x")
+pe_expect "seed C1" 2 "$T/ache-pe-\xc2\x85x: No such file or directory" "$SEED" check "$pe_c1"
+pe_inv=$(printf "$T/ache-pe-\377\376")
+pe_expect "seed invalid utf8" 2 "$T/ache-pe-\xff\xfe: No such file or directory" "$SEED" check "$pe_inv"
+pe_bidi=$(printf "$T/ache-pe-a\342\200\256b")
+pe_expect "seed bidi" 2 "$T/ache-pe-a\xe2\x80\xaeb: No such file or directory" "$SEED" check "$pe_bidi"
+pe_bs="$T/ache-pe-a\x1bb"
+pe_expect "seed backslash" 2 "$T/ache-pe-a\x5cx1bb: No such file or directory" "$SEED" check "$pe_bs"
+pe_utf=$(printf "$T/ache-pe-caf\303\251")
 pe_expect "seed utf8 unchanged" 2 "$pe_utf: No such file or directory" "$SEED" check "$pe_utf"
 pe_expect "mirror utf8 unchanged" 2 "cannot open $pe_utf" $T/ache-check "$pe_utf"
 # NUL and source-too-large name the path identically everywhere.
-pe_nul=$(printf '$T/ache-pe-nul\033\007.ache')
+pe_nul=$(printf "$T/ache-pe-nul\033\007.ache")
 printf 'fn main() {}\0' > "$pe_nul"
 pe_expect "seed NUL" 1 'error: NUL byte in $T/ache-pe-nul\x1b\x07.ache' "$SEED" check "$pe_nul"
 for pe_m in lex parse check emit; do
     pe_expect "mirror $pe_m NUL" 1 'error: NUL byte in $T/ache-pe-nul\x1b\x07.ache' $T/ache-$pe_m "$pe_nul"
 done
 rm -f "$pe_nul"
-pe_big=$(printf '$T/ache-pe-big\033.ache')
+pe_big=$(printf "$T/ache-pe-big\033.ache")
 { printf '//'; head -c 2000 /dev/zero | tr '\0' x; printf '\nfn main() {}\n'; } > "$pe_big"
 pe_rc=0; ACHE_MAX_SOURCE_BYTES=1024 "$SEED" check "$pe_big" > $T/ache-pe.out 2> $T/ache-pe.err || pe_rc=$?
-[ $pe_rc -eq 2 ] && [ "$(cat $T/ache-pe.err)" = '$T/ache-pe-big\x1b.ache: source too large (limit 1024 bytes)' ] || { echo "FAIL path-esc seed too large rc=$pe_rc"; exit 1; }
+[ $pe_rc -eq 2 ] && [ "$(cat $T/ache-pe.err)" = "$T/ache-pe-big\x1b.ache: source too large (limit 1024 bytes)" ] || { echo "FAIL path-esc seed too large rc=$pe_rc"; exit 1; }
 for pe_m in lex parse check emit; do
     pe_rc=0; ACHE_MAX_SOURCE_BYTES=1024 $T/ache-$pe_m "$pe_big" > $T/ache-pe.out 2> $T/ache-pe.err || pe_rc=$?
-    [ $pe_rc -eq 2 ] && [ "$(cat $T/ache-pe.err)" = '$T/ache-pe-big\x1b.ache: source too large (limit 1024 bytes)' ] || { echo "FAIL path-esc mirror $pe_m too large rc=$pe_rc"; exit 1; }
+    [ $pe_rc -eq 2 ] && [ "$(cat $T/ache-pe.err)" = "$T/ache-pe-big\x1b.ache: source too large (limit 1024 bytes)" ] || { echo "FAIL path-esc mirror $pe_m too large rc=$pe_rc"; exit 1; }
 done
 rm -f "$pe_big"
 # Module, pack and usage surfaces.
-pe_mod=$(printf '$T/ache-pe-mod\033.acheb')
+pe_mod=$(printf "$T/ache-pe-mod\033.acheb")
 printf 'not a module at all' > "$pe_mod"
-pe_expect "info bad magic" 1 '$T/ache-pe-mod\x1b.acheb: not an ache module (bad magic)' "$SEED" info "$pe_mod"
+pe_expect "info bad magic" 1 "$T/ache-pe-mod\x1b.acheb: not an ache module (bad magic)" "$SEED" info "$pe_mod"
 rm -f "$pe_mod"
-pe_link=$(printf '$T/ache-pe-link\033.acheb')
+pe_link=$(printf "$T/ache-pe-link\033.acheb")
 ln -sf $T/ache-pe-target "$pe_link"
 pe_expect "pack symlink" 2 'pack: $T/ache-pe-link\x1b.acheb is a symlink; refusing to replace it' "$SEED" pack examples/fib.ache "$pe_link"
 rm -f "$pe_link"
-pe_out=$(printf '$T/ache-pe-out\033.acheb')
+pe_out=$(printf "$T/ache-pe-out\033.acheb")
 rm -f "$pe_out"
 "$SEED" pack examples/fib.ache "$pe_out" > $T/ache-pe.out 2> $T/ache-pe.err
-grep -q '^$T/ache-pe-out\\x1b\.acheb: ' $T/ache-pe.out || { echo "FAIL path-esc pack success line"; od -c $T/ache-pe.out | head -3; exit 1; }
+grep -q "^$T/ache-pe-out\\x1b\.acheb: " $T/ache-pe.out || { echo "FAIL path-esc pack success line"; od -c $T/ache-pe.out | head -3; exit 1; }
 rm -f "$pe_out"
 pe_cmd=$(printf 'bogus\033[2J')
 pe_rc=0; "$SEED" "$pe_cmd" > $T/ache-pe.out 2> $T/ache-pe.err || pe_rc=$?
@@ -6879,7 +6879,7 @@ printf 'fn main() { print(len(list_dir(arg(1)))) }\n' > $T/ache-pe-ld.ache
 cc -O2 -Wall -Wextra -Werror -o $T/ache-pe-ld $T/ache-pe-ld.c
 pe_expect "runtime cannot open directory" 2 "cannot open directory $pe_esc_want" $T/ache-pe-ld "$pe_esc"
 # elf demo cannot-write surface.
-pe_elf=$(printf '$T/ache-pe-nodir\033/x')
+pe_elf=$(printf "$T/ache-pe-nodir\033/x")
 pe_expect "elf cannot write" 2 'error: cannot write $T/ache-pe-nodir\x1b/x' $T/ache-elf "$pe_elf"
 echo "PASS path escaping in diagnostics"
 
