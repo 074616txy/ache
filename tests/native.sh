@@ -1007,7 +1007,7 @@ cat >grow.ache <<'EOF'
 let mut a = [1]
 fn grow() -> int {
     let mut i = 0
-    while i < 100 { push(a, i) i += 1 }
+    while i < 100 { push(a, i); i += 1 }
     return 99
 }
 fn main() -> int {
@@ -1149,7 +1149,7 @@ fn main() -> int {
     print(count(split("", ","), "x"))
     let mut big = [0]
     let mut i = 0
-    while i < 10000 { push(big, i % 7) i += 1 }
+    while i < 10000 { push(big, i % 7); i += 1 }
     print(count(big, 3))
     print(last_index_of(big, 6))
     return 0
@@ -2987,7 +2987,7 @@ enum E { A(int), B(int) }
 struct P { x: int }
 let mut e = E.A(1)
 let mut g = P(1)
-fn flip() -> E { e = E.B(2) return E.A(1) }
+fn flip() -> E { e = E.B(2); return E.A(1) }
 fn bump() -> int { g.x = 2 return 0 }
 fn f(p: P, n: int) -> int { return p.x }
 fn main() {
@@ -4584,7 +4584,7 @@ let mut shown = [0]
 fn show() {
     let a = shown
     let mut i = 0
-    while i < len(a) { print(a[i]) i += 1 }
+    while i < len(a) { print(a[i]); i += 1 }
     print(len(a))
 }
 fn main() {
@@ -4639,19 +4639,19 @@ fn main() {
     print(s[0])
     let mut g = [0]
     let mut i = 1
-    while i < 50 { insert(g, 0, i) i += 1 }
+    while i < 50 { insert(g, 0, i); i += 1 }
     print(len(g))
     print(g[0])
     print(g[49])
     let mut h = [0]
     i = 1
-    while i < 50 { insert(h, len(h), i) i += 1 }
+    while i < 50 { insert(h, len(h), i); i += 1 }
     print(len(h))
     print(h[0])
     print(h[49])
     let mut m = [0]
     i = 1
-    while i < 40 { insert(m, len(m) / 2, i) i += 1 }
+    while i < 40 { insert(m, len(m) / 2, i); i += 1 }
     print(len(m))
     let mut sum = 0
     i = 0
@@ -4670,7 +4670,7 @@ fn main() {
     clear(g)
     print(len(g))
     i = 0
-    while i < 20 { insert(g, len(g), i * i) i += 1 }
+    while i < 20 { insert(g, len(g), i * i); i += 1 }
     print(len(g))
     print(g[19])
 }
@@ -5595,7 +5595,7 @@ fn main() {
     print(from_bytes(c))
     let mut all = []
     let mut i = 1
-    while i <= 255 { push(all, i) i += 1 }
+    while i <= 255 { push(all, i); i += 1 }
     let s = from_bytes(all)
     let back = to_bytes(s)
     print(len(s))
@@ -6069,7 +6069,7 @@ let mut cur = split("", ",")
 fn show() {
     print(len(cur))
     let mut i = 0
-    while i < len(cur) { print("[" + cur[i] + "]") i += 1 }
+    while i < len(cur) { print("[" + cur[i] + "]"); i += 1 }
 }
 fn main() {
     print("[" + trim_start("  ab  ") + "]")
@@ -6136,7 +6136,7 @@ fn main() {
     print(len(bs))
     let mut i = 0
     let mut sum = 0
-    while i < len(bs) { sum += bs[i] * (i + 1) i += 1 }
+    while i < len(bs) { sum += bs[i] * (i + 1); i += 1 }
     print(sum)
     print(len(read_bytes("empty.bin")))
     print(mkdir("d1"))
@@ -7007,7 +7007,7 @@ cmp "$tmp/longlit.expected" "$tmp/actual.out"
 echo "PASS native long-literal compile is not quadratic"
 # The checker reads number literals bytewise: 200000 digits each.
 awk 'BEGIN {
-    for (i = 0; i < 200000; i++) z = z "0"
+    for (i = 0; i < 200000; i++); z = z "0"
     printf "fn main() {\n    print(%s7)\n    print(0x%s7)\n    print(1.%s5)\n}\n", z, z, z
 }' >longnum.ache
 compile_budget longnum.ache longnum.bin 3
@@ -7069,7 +7069,7 @@ cat >slicearray.ache <<'EOF'
 fn main() -> int {
     let xs = [10, 20, 30, 40]
     let mid = slice(xs, 1, 3)
-    print(len(mid)) print(mid[0]) print(mid[1])
+    print(len(mid)); print(mid[0]); print(mid[1])
     print(len(slice(xs, 4, 4)))
     let words = ["ache", "blood", "ache"]
     print(slice(words, 1, 3)[0])
