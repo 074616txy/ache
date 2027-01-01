@@ -446,12 +446,13 @@ enum { N_PROGRAM, N_USE, N_FN, N_PARAM, N_BLOCK, N_LET, N_IF, N_FOR, N_WHILE,
        N_RETURN, N_EXPR, N_CALL, N_FIELD, N_INDEX, N_BIN, N_UN, N_TRY,
        N_LAMBDA, N_IDENT, N_INT, N_FLOAT, N_STRING, N_BOOL, N_NIL, N_ARRAY,
        N_STRUCT, N_ENUM, N_MATCH, N_ARM, N_BREAK, N_CONTINUE, N_FNTYPE,
-       N_TPARAM, N_TYPEAPP, N_TRAIT, N_IMPL, N_ORPAT, N_INTERP, N_DEFER };
+       N_TPARAM, N_TYPEAPP, N_TRAIT, N_IMPL, N_ORPAT, N_INTERP, N_DEFER,
+       N_AWAIT, N_SPAWN, N_YIELD };
 static const char *node_names[] = {
     "program","use","fn","param","block","let","if","for","while","return",
     "expr","call","field","index","bin","un","try","lambda","ident","int",
     "float","string","bool","nil","array","struct","enum","match","arm","break","continue","fntype",
-    "tparam","typeapp","trait","impl","orpat","interp","defer"
+    "tparam","typeapp","trait","impl","orpat","interp","defer","await","spawn","yield"
 };
 typedef struct { int kind, child, next, last, flag, line, col, file; const char *s; size_t n; } Node;
 static char **file_paths; static int nfile_paths, file_paths_cap;
@@ -789,6 +790,10 @@ static void require_comma_sep(void) {
 }
 static Token *expect_ident(void) { if (cur()->kind != T_IDENT) die("identifier"); return &toks[tp++]; }
 
+static int is_ctx(const char *w) {
+    return cur()->kind == T_IDENT && cur()->n == strlen(w) &&
+           !strncmp(cur()->s, w, cur()->n);
+}
 static int parse_expr(void);
 static int parse_block(void);
 static int parse_type_node(void);
@@ -1041,6 +1046,13 @@ static int parse_postfix(void) {
     return e;
 }
 static int parse_unary(void) {
+    if (is_ctx("await")) {
+        depth_enter();
+        Token *t = cur(); tp++;
+        int node = new_node(N_AWAIT, 0, 0);
+        nodes[node].line = t->line; nodes[node].col = t->col;
+        add_child(node, parse_unary()); parse_depth--; return node;
+    }
     if (is_op("-") || is_op("!") || is_op("~")) {
         depth_enter();
         Token *t = cur(); tp++;
@@ -1263,6 +1275,19 @@ static int parse_stmt(void) {
         add_child(node, parse_block());
         return node;
     }
+    if (is_ctx("spawn")) {
+        Token *t = cur(); tp++; int node = new_node(N_SPAWN, 0, 0);
+        nodes[node].line = t->line; nodes[node].col = t->col;
+        add_child(node, parse_expr());
+        if (is_op(";")) tp++;
+        return node;
+    }
+    if (is_ctx("yield")) {
+        Token *t = cur(); tp++; int node = new_node(N_YIELD, 0, 0);
+        nodes[node].line = t->line; nodes[node].col = t->col;
+        if (is_op(";")) tp++;
+        return node;
+    }
     if (is_kw("defer")) {
         tp++; int node = new_node(N_DEFER, 0, 0);
         if (is_op("{")) add_child(node, parse_block());
@@ -1341,6 +1366,8 @@ static int parse_program(void) {
             !strncmp(cur()->s, "pub", 3)) {
             pub_flag = 2; tp++;
         }
+        int async_flag = 0;
+        if (is_ctx("async")) { async_flag = 1; tp++; }
         if (is_kw("use")) {
             tp++; int node = new_node(N_USE, 0, 0);
             nodes[node].flag = pub_flag;
@@ -1363,7 +1390,7 @@ static int parse_program(void) {
         } else if (is_kw("fn")) {
             tp++; Token *name = expect_ident();
             int node = new_node(N_FN, name->s, name->n);
-            nodes[node].flag = pub_flag;
+            nodes[node].flag = pub_flag + async_flag;
             parse_type_params(node);
             expect_op("(");
             if (!is_op(")")) {
@@ -2010,6 +2037,7 @@ static int infer_compute(int idx) {
                    et == TY_BOOL ? TY_ARR_BOOL : TY_ARR;
         }
         case N_LAMBDA: return TY_FN;
+        case N_AWAIT: return infer(nd->child);
         case N_TRY: {
             if (nd->n != 1) return TY_UNKNOWN;
             size_t snn = 0;
@@ -2340,6 +2368,31 @@ static void print_c_name(const char *name, size_t n) {
         else putchar(c);
     }
 }
+/* Async wrapper names: ache_await_<name> / ache_spawn_<name> /
+   ache_taskarg_<name>, with the same injective encoding as
+   print_c_name for qualified or instance spellings. */
+static void print_prefixed_name(const char *prefix, const char *name, size_t n) {
+    if (!memchr(name, '[', n) && !memchr(name, '.', n) &&
+        !memchr(name, '~', n) && !memchr(name, '#', n) &&
+        !memchr(name, '@', n)) {
+        printf("%s%.*s", prefix, (int)n, name);
+        return;
+    }
+    printf("%sg_", prefix);
+    for (size_t i = 0; i < n; i++) {
+        char c = name[i];
+        if (c == '_') printf("__");
+        else if (c == '[') printf("_l");
+        else if (c == ']') printf("_r");
+        else if (c == ',') printf("_c");
+        else if (c == '.') printf("_d");
+        else if (c == '~') printf("_t");
+        else if (c == '#') printf("_h");
+        else if (c == '@') printf("_a");
+        else putchar(c);
+    }
+}
+static int gen_has_async;
 static void print_eq_name(const char *name, size_t n) {
     if (!memchr(name, '.', n) && !memchr(name, '~', n) &&
         !memchr(name, '#', n)) {
@@ -2368,7 +2421,7 @@ static void gen_expr(int idx);
 static int expr_has_effect(int idx); /* memoizing wrapper below */
 static int expr_has_effect_compute(int idx) {
     Node *nd = &nodes[idx];
-    if (nd->kind == N_CALL || nd->kind == N_INDEX) return 1;
+    if (nd->kind == N_CALL || nd->kind == N_INDEX || nd->kind == N_AWAIT) return 1;
     /* a ? may return from the function: which side of a neighbour
        runs first is observable even when the operand is a plain
        variable */
@@ -3561,6 +3614,16 @@ static void gen_expr(int idx) {
             } else cg_die("call target", idx);
             break;
         }
+        case N_AWAIT: {
+            int call = nd->child, f = nodes[call].child;
+            int seq = gen_arg_temps(nodes[f].next);
+            print_prefixed_name("ache_await_", nodes[f].s, nodes[f].n);
+            printf("(");
+            gen_arg_refs(nodes[f].next, seq);
+            printf(")");
+            if (seq) printf("; })");
+            break;
+        }
         case N_LAMBDA: {
             int ncaps = idx < lam_nodes_cap ? lam_cap_count[idx] : 0;
             int start = idx < lam_nodes_cap ? lam_cap_start[idx] : -1;
@@ -3884,6 +3947,19 @@ static void gen_stmt(int idx) {
                may still trap (1 / 0;), so it must be evaluated. */
             printf("(void)("); gen_expr(nd->child); printf(");\n");
             break;
+        case N_SPAWN: {
+            int call = nd->child, f = nodes[call].child;
+            int seq = gen_arg_temps(nodes[f].next);
+            print_prefixed_name("ache_spawn_", nodes[f].s, nodes[f].n);
+            printf("(");
+            gen_arg_refs(nodes[f].next, seq);
+            printf(");\n");
+            if (seq) printf("}\n");
+            break;
+        }
+        case N_YIELD:
+            printf("ache_yield();\n");
+            break;
         case N_DEFER:
             if (ngen_defers == gen_defers_cap) {
                 gen_defers_cap = gen_defers_cap*2 + 16;
@@ -3912,16 +3988,18 @@ static void gen_stmt(int idx) {
                     gen_expr(nd->child);
                     printf(";\n");
                     gen_expand_defers(0);
+                    if (gen_in_main && gen_has_async) printf("ache_sched_drain();\n");
                     printf("return%s;\n", gen_in_main ? " ache_finish()" : "");
                 } else if (nd->child < 0) {
                     gen_expand_defers(0);
+                    if (gen_in_main && gen_has_async) printf("ache_sched_drain();\n");
                     printf("return%s;\n", gen_in_main ? " ache_finish()" : "");
                 } else {
                     printf("{ ");
                     gen_temp_decl(nd->child, "_ache_ret");
                     gen_expand_defers(0);
                     if (gen_in_main)
-                        printf("return ache_finish_code(_ache_ret); }\n");
+                        printf("%sreturn ache_finish_code(_ache_ret); }\n", gen_has_async ? "ache_sched_drain(); " : "");
                     else printf("return _ache_ret; }\n");
                 }
                 break;
@@ -3932,8 +4010,10 @@ static void gen_stmt(int idx) {
             if (nd->child >= 0 && infer(nd->child) == TY_VOID) {
                 gen_expr(nd->child);
                 printf("; "); gen_free_snaps();
-                printf("return%s;\n", gen_in_main ? " ache_finish()" : "");
+                if (gen_in_main && gen_has_async) printf("\nache_sched_drain();\nreturn ache_finish();\n");
+                else printf("return%s;\n", gen_in_main ? " ache_finish()" : "");
             } else if (nd->child < 0) {
+                if (gen_in_main && gen_has_async) printf("ache_sched_drain();\n");
                 gen_free_snaps();
                 printf("return%s;\n", gen_in_main ? " ache_finish()" : "");
             } else if (gen_snap_depth > 0) {
@@ -3948,8 +4028,14 @@ static void gen_stmt(int idx) {
                 /* A valued return from main is an exit code like
                    any other: 0 (or 256, which the OS also reports
                    as 0) must not skip the output-delivery check. */
-                printf("return ache_finish_code(");
-                gen_expr(nd->child); printf(");\n");
+                if (gen_has_async) {
+                    printf("{ int64_t _ache_ret = (");
+                    gen_expr(nd->child);
+                    printf("); ache_sched_drain(); return ache_finish_code(_ache_ret); }\n");
+                } else {
+                    printf("return ache_finish_code(");
+                    gen_expr(nd->child); printf(");\n");
+                }
             } else {
                 printf("return "); gen_expr(nd->child); printf(";\n");
             }
@@ -4220,9 +4306,22 @@ static int fn_tys_cap;
 static int check_loop_depth;
 static int check_in_defer;
 static int check_range_ok; /* a range is only legal as a for iterable */
+static int cur_async; /* 0 sync, 1 async fn, 2 main */
+static int check_allow_async_call;
+static int fn_is_async(const char *s, size_t n);
+static int async_call_target(int idx);
 static int cur_ret_ty;
 static const char *cur_ret_tname; static size_t cur_ret_tn;
 static SymIndex check_fn_idx = {0, 0, 0, IDX_NAME};
+static int fn_is_async(const char *s, size_t n) {
+    int i = sym_index_find(&check_fn_idx, check_fns, ncheck_fns, 0, 0, s, n);
+    return i >= 0 && check_fns[i].id >= 0 && (nodes[check_fns[i].id].flag & 1);
+}
+static int async_call_target(int idx) {
+    if (nodes[idx].kind != N_CALL) return 0;
+    int f = nodes[idx].child;
+    return nodes[f].kind == N_IDENT && fn_is_async(nodes[f].s, nodes[f].n);
+}
 static int fn_arity(const char *s, size_t n) {
     int i = sym_index_find(&check_fn_idx, check_fns, ncheck_fns, 0, 0, s, n);
     return i >= 0 ? check_fns[i].ty : -1;
@@ -4808,6 +4907,23 @@ static void check_stmt(int idx) {
             locals_truncate(saved);
             break;
         }
+        case N_SPAWN:
+            if (check_in_defer)
+                check_die("spawn inside defer:", "spawn", 5);
+            if (!cur_async)
+                check_die("spawn outside async function:", "spawn", 5);
+            if (!async_call_target(nd->child))
+                check_die("spawn needs a call to an async function:", "spawn", 5);
+            check_allow_async_call++;
+            check_expr(nd->child);
+            check_allow_async_call--;
+            break;
+        case N_YIELD:
+            if (check_in_defer)
+                check_die("yield inside defer:", "yield", 5);
+            if (cur_async != 1)
+                check_die("yield outside async function:", "yield", 5);
+            break;
         case N_DEFER: {
             /* The body is checked where it is written, with the
                scope at the defer statement; it runs at block exit.
@@ -4945,6 +5061,7 @@ static const char *expr_type_name_compute(int idx, size_t *out_n) {
         }
         return 0;
     }
+    if (nd->kind == N_AWAIT) return expr_type_name(nd->child, out_n);
     if (nd->kind == N_LAMBDA) return lambda_spelling(idx, out_n);
     if (nd->kind == N_BIN &&
         ((nd->n == 1 && nd->s[0] == '=') || is_compound_op(nd->s, nd->n)))
@@ -5678,6 +5795,17 @@ static void check_expr(int idx) {
             }
             break;
         }
+        case N_AWAIT:
+            if (check_in_defer)
+                check_die("await inside defer:", "await", 5);
+            if (!cur_async)
+                check_die("await outside async function:", "await", 5);
+            if (!async_call_target(nd->child))
+                check_die("await needs a call to an async function:", "await", 5);
+            check_allow_async_call++;
+            check_expr(nd->child);
+            check_allow_async_call--;
+            break;
         case N_TRY: {
             /* ? unwraps Some/Ok and returns None/Err from the
                enclosing function. Only the error channel is
@@ -5789,6 +5917,7 @@ static void check_expr(int idx) {
             const char *saved_rn = cur_ret_tname; size_t saved_rnn = cur_ret_tn;
             int saved_loop = check_loop_depth;
             int saved_defer = check_in_defer;
+            int saved_async = cur_async; cur_async = 0;
             cur_ret_ty = lambda_ret_ty(idx);
             { int r = lambda_ret_node(idx);
               if (r >= 0) cur_ret_tname = type_node_name(r, &cur_ret_tn);
@@ -5817,7 +5946,7 @@ static void check_expr(int idx) {
             }
             cur_ret_ty = saved_ret; cur_ret_tname = saved_rn;
             cur_ret_tn = saved_rnn; check_loop_depth = saved_loop;
-            check_in_defer = saved_defer;
+            check_in_defer = saved_defer; cur_async = saved_async;
             locals_truncate(saved);
             break;
         }
@@ -6455,6 +6584,8 @@ static void check_expr(int idx) {
             if (lookup_mutable(nodes[f].s, nodes[f].n) >= 0 &&
                 !is_builtin_name(nodes[f].s, nodes[f].n))
                 check_die("variable shadows the function or type", nodes[f].s, nodes[f].n);
+            if (!check_allow_async_call && fn_is_async(name, n))
+                check_die("async function must be awaited or spawned:", name, n);
             { char *inst = resolve_generic_call(idx, f, nargs);
               if (inst) { name = inst; n = strlen(inst); } }
             if (arena_depth > 0 &&
@@ -8228,7 +8359,7 @@ static int is_builtin_name(const char *s, size_t n) {
    unknown field/function checks until the types exist. */
 static int is_reserved_word(const char *s, size_t n) {
     static const char *names[] = {
-        "map","Option","Result","Ok","Err","Some","None","void","never","array",0
+        "map","Option","Result","Ok","Err","Some","None","void","never","array","async","await","spawn","yield",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -9213,6 +9344,15 @@ static void check_program(int prog) {
     }
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_FN) continue;
+        if ((nodes[c].flag & 1) && has_tparams(c)) {
+            check_node = c;
+            check_die("async generic function is not supported:", nodes[c].s, nodes[c].n);
+        }
+        if ((nodes[c].flag & 1) && nodes[c].n == 4 &&
+            !strncmp(nodes[c].s, "main", 4)) {
+            check_node = c;
+            check_die("main cannot be async:", nodes[c].s, nodes[c].n);
+        }
         /* Templates register per instance; instances already did. */
         if (has_tparams(c) || memchr(nodes[c].s, '[', nodes[c].n))
             continue;
@@ -9319,7 +9459,7 @@ static void check_program(int prog) {
     /* Global initializers run in source order at the top of main, so
        each may reference earlier globals (already initialized) but not
        later ones. Check them in that order and record the real type. */
-    cur_ret_ty = TY_UNKNOWN; cur_ret_tname = 0; cur_ret_tn = 0;
+    cur_ret_ty = TY_UNKNOWN; cur_ret_tname = 0; cur_ret_tn = 0; cur_async = 0;
     {
         int gi = 0;
         for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
@@ -9376,6 +9516,8 @@ static void check_program(int prog) {
         if (has_tparams(c)) continue; /* template bodies check per instance */
         check_node = c;
         reset_locals();
+        cur_async = (nodes[c].flag & 1) ? 1 :
+            (nodes[c].n == 4 && !strncmp(nodes[c].s, "main", 4)) ? 2 : 0;
         cur_ret_ty = TY_UNKNOWN; cur_ret_tname = 0; cur_ret_tn = 0;
         { int fi = sym_index_find(&check_fn_idx, check_fns, ncheck_fns,
                                   0, 0, nodes[c].s, nodes[c].n);
@@ -9422,13 +9564,18 @@ static void gen_program(int prog) {
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next)
         if (has_tparams(c) || nodes[c].kind == N_TRAIT ||
             nodes[c].kind == N_IMPL) mark_skip_subtree(c);
+    gen_has_async = 0;
+    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next)
+        if (nodes[c].kind == N_FN && (nodes[c].flag & 1)) gen_has_async = 1;
     /* The prelude is POSIX C (sigaltstack, nanosleep, dirent, ...):
        under a strict -std=c11 the headers hide those declarations
        unless the feature-test macro asks for POSIX 2008
        with XSI first (sigaltstack/SA_ONSTACK are XSI). */
     printf("#ifndef _XOPEN_SOURCE\n#define _XOPEN_SOURCE 700\n#endif\n"
-           "#if defined(__linux__) && !defined(_GNU_SOURCE)\n#define _GNU_SOURCE\n#endif\n"
-           "#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdarg.h>\n"
+           "#if defined(__linux__) && !defined(_GNU_SOURCE)\n#define _GNU_SOURCE\n#endif\n");
+    if (gen_has_async) printf("#include <ucontext.h>\n");
+    printf("#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdarg.h>\n"
+
            "#include <string.h>\n#include <stdlib.h>\n#include <sys/stat.h>\n"
            "#include <time.h>\n#include <errno.h>\n"
            "#include <signal.h>\n"
@@ -11997,6 +12144,172 @@ static void gen_program(int prog) {
         }
         printf(");\n");
     }
+    if (gen_has_async) {
+        printf(
+        "/* Cooperative scheduler: single-threaded, FIFO ready queue.\n"
+        "   A task runs until it yields, awaits an unfinished task, or\n"
+        "   completes; spawn and wake only enqueue, never run inline,\n"
+        "   so interleaving is deterministic. Traps and exit() stay\n"
+        "   process-fatal and skip defers, as everywhere else. */\n"
+        "typedef struct AcheTask {\n"
+        "  ucontext_t ctx; char* stack; int done; int started;\n"
+        "  void (*start)(void*); void* arg; int detached;\n"
+        "  struct AcheTask* next; struct AcheTask* waiters;\n"
+        "} AcheTask;\n"
+        "static AcheTask* ache_ready_head; static AcheTask* ache_ready_tail;\n"
+        "static AcheTask* ache_current; static ucontext_t ache_sched_ctx;\n"
+        "static int64_t ache_live_tasks;\n"
+        "static void ache_enqueue(AcheTask* t) {\n"
+        "  t->next = 0;\n"
+        "  if (ache_ready_tail) ache_ready_tail->next = t; else ache_ready_head = t;\n"
+        "  ache_ready_tail = t;\n"
+        "}\n"
+        "static AcheTask* ache_dequeue(void) {\n"
+        "  AcheTask* t = ache_ready_head;\n"
+        "  if (t) { ache_ready_head = t->next; if (!ache_ready_head) ache_ready_tail = 0; t->next = 0; }\n"
+        "  return t;\n"
+        "}\n"
+        "static void ache_task_trampoline(void) {\n"
+        "  AcheTask* t = ache_current;\n"
+        "  t->start(t->arg);\n"
+        "  t->done = 1; ache_live_tasks--;\n"
+        "  AcheTask* w = t->waiters; t->waiters = 0;\n"
+        "  while (w) { AcheTask* nx = w->next; ache_enqueue(w); w = nx; }\n"
+        "  swapcontext(&t->ctx, &ache_sched_ctx);\n"
+        "}\n"
+        "static AcheTask* ache_task_new(void (*start)(void*), void* arg, int detached) {\n"
+        "  if (ache_live_tasks >= 65536) { fprintf(stderr, \"too many tasks\\n\"); exit(1); }\n"
+        "  AcheTask* t = calloc(1, sizeof(AcheTask));\n"
+        "  t->stack = malloc(1048576); t->start = start; t->arg = arg; t->detached = detached;\n"
+        "  getcontext(&t->ctx);\n"
+        "  t->ctx.uc_stack.ss_sp = t->stack;\n"
+        "  t->ctx.uc_stack.ss_size = 1048576;\n"
+        "  t->ctx.uc_link = 0;\n"
+        "  makecontext(&t->ctx, ache_task_trampoline, 0);\n"
+        "  ache_live_tasks++; ache_enqueue(t); return t;\n"
+        "}\n"
+        "static void ache_sched_drive(AcheTask* target) {\n"
+        "  while (!target->done) {\n"
+        "    AcheTask* t = ache_dequeue();\n"
+        "    if (!t) { fprintf(stderr, \"deadlock: tasks blocked\\n\"); exit(1); }\n"
+        "    ache_current = t;\n"
+        "    swapcontext(&ache_sched_ctx, &t->ctx);\n"
+        "    ache_current = 0;\n"
+        "    if (t->done && t->detached) { free(t->stack); free(t); }\n"
+        "  }\n"
+        "}\n"
+        "static __attribute__((unused)) void ache_sched_drain(void) {\n"
+        "  while (ache_live_tasks > 0) {\n"
+        "    AcheTask* t = ache_dequeue();\n"
+        "    if (!t) { fprintf(stderr, \"deadlock: tasks blocked\\n\"); exit(1); }\n"
+        "    ache_current = t;\n"
+        "    swapcontext(&ache_sched_ctx, &t->ctx);\n"
+        "    ache_current = 0;\n"
+        "    if (t->done && t->detached) { free(t->stack); free(t); }\n"
+        "  }\n"
+        "}\n"
+        "static void ache_task_wait(AcheTask* target) {\n"
+        "  if (target->done) return;\n"
+        "  if (!ache_current) { ache_sched_drive(target); return; }\n"
+        "  AcheTask* self = ache_current;\n"
+        "  self->next = target->waiters; target->waiters = self;\n"
+        "  swapcontext(&self->ctx, &ache_sched_ctx);\n"
+        "}\n"
+        "static __attribute__((unused)) void ache_yield(void) {\n"
+        "  AcheTask* self = ache_current;\n"
+        "  if (!self) return;\n"
+        "  ache_enqueue(self);\n"
+        "  swapcontext(&self->ctx, &ache_sched_ctx);\n"
+        "}\n");
+        /* per-async-fn argument block, starter, await/spawn wrappers */
+        for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
+            if (nodes[c].kind != N_FN || !(nodes[c].flag & 1)) continue;
+            int fidx = sym_index_find(&fn_idx, fn_syms, nfn_syms, 0, 0,
+                                      nodes[c].s, nodes[c].n);
+            int ret = fidx >= 0 ? fn_syms[fidx].ty : TY_UNKNOWN;
+            printf("typedef struct {");
+            int pi = 0;
+            for (int q = nodes[c].child; q >= 0; q = nodes[q].next) {
+                if (nodes[q].kind != N_PARAM ||
+                    (nodes[q].n==2 && !strncmp(nodes[q].s,"->",2))) continue;
+                int ty = nodes[q].child >= 0 ? decl_type_ty(nodes[q].child) : TY_INT;
+                printf(" ");
+                if (ty == TY_STRUCT || ty == TY_ENUM) {
+                    size_t tsn; const char *tsp = type_node_name(nodes[q].child, &tsn);
+                    print_c_name(tsp, tsn);
+                } else printf("%s", c_type(ty));
+                printf(" a%d;", pi++);
+            }
+            printf(" ");
+            if (ret == TY_STRUCT || ret == TY_ENUM) {
+                const char *tn = fidx >= 0 ? fn_syms[fidx].tname : 0;
+                size_t tnn = fidx >= 0 ? fn_syms[fidx].tn : 0;
+                print_c_name(tn, tnn);
+            } else printf("%s", ret == TY_VOID ? "int64_t" : c_type(ret));
+            printf(" result; int detached; } ");
+            print_prefixed_name("ache_taskarg_", nodes[c].s, nodes[c].n);
+            printf(";\n");
+            printf("static void ");
+            print_prefixed_name("ache_taskstart_", nodes[c].s, nodes[c].n);
+            printf("(void* p) { ");
+            print_prefixed_name("ache_taskarg_", nodes[c].s, nodes[c].n);
+            printf("* a = p; ");
+            if (ret != TY_VOID) printf("a->result = ");
+            print_c_name(nodes[c].s, nodes[c].n);
+            printf("(");
+            for (int i = 0; i < pi; i++) printf("%sa->a%d", i ? ", " : "", i);
+            printf("); if (a->detached) free(a); }\n");
+            for (int wrap = 0; wrap < 2; wrap++) {
+                printf("static __attribute__((unused)) %s ",
+                       wrap ? "void" :
+                       ret == TY_STRUCT || ret == TY_ENUM ? "" :
+                       ret == TY_VOID ? "void" : c_type(ret));
+                if (!wrap && (ret == TY_STRUCT || ret == TY_ENUM)) {
+                    const char *tn = fidx >= 0 ? fn_syms[fidx].tname : 0;
+                    size_t tnn = fidx >= 0 ? fn_syms[fidx].tn : 0;
+                    print_c_name(tn, tnn); printf(" ");
+                }
+                print_prefixed_name(wrap ? "ache_spawn_" : "ache_await_",
+                                    nodes[c].s, nodes[c].n);
+                printf("(");
+                int qi = 0;
+                for (int q = nodes[c].child; q >= 0; q = nodes[q].next) {
+                    if (nodes[q].kind != N_PARAM ||
+                        (nodes[q].n==2 && !strncmp(nodes[q].s,"->",2))) continue;
+                    int ty = nodes[q].child >= 0 ? decl_type_ty(nodes[q].child) : TY_INT;
+                    if (qi) printf(", ");
+                    if (ty == TY_STRUCT || ty == TY_ENUM) {
+                        size_t tsn; const char *tsp = type_node_name(nodes[q].child, &tsn);
+                        print_c_name(tsp, tsn);
+                    } else printf("%s", c_type(ty));
+                    printf(" a%d", qi++);
+                }
+                if (!qi) printf("void");
+                printf(") { ");
+                print_prefixed_name("ache_taskarg_", nodes[c].s, nodes[c].n);
+                printf("* a = malloc(sizeof *a); ");
+                for (int i = 0; i < pi; i++) printf("a->a%d = a%d; ", i, i);
+                printf("a->detached = %d; ", wrap);
+                if (wrap) {
+                    printf("ache_task_new(");
+                    print_prefixed_name("ache_taskstart_", nodes[c].s, nodes[c].n);
+                    printf(", a, 1); }\n");
+                } else {
+                    printf("AcheTask* t = ache_task_new(");
+                    print_prefixed_name("ache_taskstart_", nodes[c].s, nodes[c].n);
+                    printf(", a, 0); ache_task_wait(t); free(t->stack); free(t); ");
+                    if (ret != TY_VOID) {
+                        if (ret == TY_STRUCT || ret == TY_ENUM) {
+                            const char *tn = fidx >= 0 ? fn_syms[fidx].tname : 0;
+                            size_t tnn = fidx >= 0 ? fn_syms[fidx].tn : 0;
+                            print_c_name(tn, tnn);
+                        } else printf("%s", c_type(ret));
+                        printf(" r = a->result; free(a); return r; }\n");
+                    } else printf("free(a); }\n");
+                }
+            }
+        }
+    }
     /* lambda lifted definitions */
     for (int i = 0; i < nnodes; i++) {
         if (nodes[i].kind != N_LAMBDA || gen_skip_nodes[i]) continue;
@@ -12105,7 +12418,7 @@ static void gen_program(int prog) {
         gen_block(block);
         gen_trap_end = 0;
         gen_in_main = 0;
-        if (is_main) printf("return ache_finish(); }\n");
+        if (is_main) printf("%sreturn ache_finish(); }\n", gen_has_async ? "ache_sched_drain(); " : "");
     }
 }
 
@@ -12490,7 +12803,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
     if (nnodes >= ACHE_MODULE_MAX_NODES) { fprintf(stderr, "corrupt .acheb: too many nodes (limit %d)\n", ACHE_MODULE_MAX_NODES); exit(1); }
     if (r->at >= r->len) { fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1); }
     int kind = r->p[r->at++];
-    if (kind > N_DEFER) { fprintf(stderr, "corrupt .acheb: bad node kind %d\n", kind); exit(1); }
+    if (kind > N_YIELD) { fprintf(stderr, "corrupt .acheb: bad node kind %d\n", kind); exit(1); }
     /* pack writes a program root, a mut flag (0 or 1, and 1 only
        on a let), and 1-based positions that fit the int fields
        they are read back into. Anything else is not a module
@@ -12510,7 +12823,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
         exit(1);
     }
     uint64_t flag = rvarint(r);
-    if (flag > 1 || (flag && kind != N_LET)) {
+    if (flag > 1 || (flag && kind != N_LET && kind != N_FN)) {
         fprintf(stderr, "corrupt .acheb: bad node flag %llu\n",
                 (unsigned long long)flag);
         exit(1);
@@ -12822,7 +13135,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
             [N_FLOAT]=0,[N_STRING]=0,[N_BOOL]=0,[N_NIL]=0,[N_ARRAY]=0,
             [N_STRUCT]=0,[N_ENUM]=0,[N_MATCH]=2,[N_ARM]=2,
             [N_BREAK]=0,[N_CONTINUE]=0,[N_FNTYPE]=1,
-            [N_TPARAM]=0,[N_TYPEAPP]=1,[N_TRAIT]=0,[N_IMPL]=1,[N_ORPAT]=2,[N_INTERP]=1,[N_DEFER]=1 };
+            [N_TPARAM]=0,[N_TYPEAPP]=1,[N_TRAIT]=0,[N_IMPL]=1,[N_ORPAT]=2,[N_INTERP]=1,[N_DEFER]=1,[N_AWAIT]=1,[N_SPAWN]=1,[N_YIELD]=0 };
         static const int max_kids[] = {
             [N_PROGRAM]=-1,[N_USE]=-1,[N_FN]=-1,[N_PARAM]=1,[N_BLOCK]=-1,
             [N_LET]=2,[N_IF]=3,[N_FOR]=2,[N_WHILE]=2,[N_RETURN]=1,
@@ -12831,7 +13144,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
             [N_FLOAT]=0,[N_STRING]=0,[N_BOOL]=0,[N_NIL]=0,[N_ARRAY]=-1,
             [N_STRUCT]=-1,[N_ENUM]=-1,[N_MATCH]=-1,[N_ARM]=3,
             [N_BREAK]=0,[N_CONTINUE]=0,[N_FNTYPE]=-1,
-            [N_TPARAM]=-1,[N_TYPEAPP]=-1,[N_TRAIT]=-1,[N_IMPL]=-1,[N_ORPAT]=-1,[N_INTERP]=1,[N_DEFER]=1 };
+            [N_TPARAM]=-1,[N_TYPEAPP]=-1,[N_TRAIT]=-1,[N_IMPL]=-1,[N_ORPAT]=-1,[N_INTERP]=1,[N_DEFER]=1,[N_AWAIT]=1,[N_SPAWN]=1,[N_YIELD]=0 };
         int bad = kids < (uint64_t)min_kids[kind] ||
                   (max_kids[kind] >= 0 && kids > (uint64_t)max_kids[kind]);
         int i = 0;
@@ -12842,7 +13155,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
                        ck == N_LAMBDA || ck == N_IDENT || ck == N_INT ||
                        ck == N_FLOAT || ck == N_STRING || ck == N_BOOL ||
                        ck == N_NIL || ck == N_ARRAY || ck == N_MATCH ||
-                       ck == N_INTERP;
+                       ck == N_INTERP || ck == N_AWAIT;
             int last = (uint64_t)(i + 1) == kids;
             int arrow = ck == N_PARAM && nodes[c].n == 2 &&
                         nodes[c].s[0] == '-' && nodes[c].s[1] == '>';
@@ -12895,7 +13208,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
                 bad = !(ck == N_LET || ck == N_IF || ck == N_FOR ||
                         ck == N_WHILE || ck == N_RETURN || ck == N_EXPR ||
                         ck == N_BREAK || ck == N_CONTINUE ||
-                        ck == N_DEFER); break;
+                        ck == N_DEFER || ck == N_SPAWN || ck == N_YIELD); break;
             case N_DEFER:
                 /* one child: a block body or a deferred expression */
                 bad = !(expr || ck == N_BLOCK); break;

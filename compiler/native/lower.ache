@@ -199,7 +199,8 @@ fn trap(msg: string) -> int {
 // already fail as unsupported.
 fn check_reserved_word(name: string) {
     let names = ["map", "Option", "Result", "Ok", "Err",
-                 "Some", "None", "void", "never", "array"]
+                 "Some", "None", "void", "never", "array", "async",
+                 "await", "spawn", "yield"]
     for n in names {
         if n == name {
             fail_native("reserved name " + name)
@@ -12171,6 +12172,9 @@ fn collect_native(prog: int) {
         if nkind[i] == "fn" {
             check_top_name(ntext[i])
             check_reserved_word(ntext[i])
+            if nflag[i] % 2 == 1 {
+                fail_native("async function " + ntext[i])
+            }
             if nchild[i] >= 0 && nkind[nchild[i]] == "tparam" {
                 fail_native("generic function " + ntext[i])
             }

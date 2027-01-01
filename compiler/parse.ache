@@ -1263,7 +1263,25 @@ fn parse_postfix() -> int {
     return e
 }
 
+fn is_ctx(w: string) -> bool {
+    return cur_kind() == "IDENT" && cur_text() == w
+}
+
 fn parse_unary() -> int {
+    if is_ctx("await") {
+        parse_depth += 1
+        if parse_depth > 256 {
+            eprint("error: nesting too deep")
+            exit(1)
+        }
+        let aline = tline[tp]
+        let acol = tcol[tp]
+        tp += 1
+        let node = new_node_at("await", "", aline, acol)
+        add_child(node, parse_unary())
+        parse_depth -= 1
+        return node
+    }
     if is_op("-") || is_op("!") || is_op("~") {
         depth_enter()
         let op = cur_text()
@@ -1638,6 +1656,27 @@ fn parse_stmt() -> int {
         tp += 1
         return new_node("continue", "")
     }
+    if is_ctx("spawn") {
+        let sline = tline[tp]
+        let scol = tcol[tp]
+        tp += 1
+        let node = new_node_at("spawn", "", sline, scol)
+        add_child(node, parse_expr())
+        if is_op(";") {
+            tp += 1
+        }
+        return node
+    }
+    if is_ctx("yield") {
+        let yline = tline[tp]
+        let ycol = tcol[tp]
+        tp += 1
+        let node = new_node_at("yield", "", yline, ycol)
+        if is_op(";") {
+            tp += 1
+        }
+        return node
+    }
     if is_kw("defer") {
         tp += 1
         let node = new_node("defer", "")
@@ -1740,6 +1779,11 @@ fn parse_program() -> int {
             pub_flag = 2
             tp += 1
         }
+        let mut async_flag = 0
+        if is_ctx("async") {
+            async_flag = 1
+            tp += 1
+        }
         if is_kw("use") {
             tp += 1
             let node = new_node("use", "")
@@ -1763,7 +1807,7 @@ fn parse_program() -> int {
             tp += 1
             let name = expect_ident()
             let node = new_node("fn", name)
-            nflag[node] = pub_flag
+            nflag[node] = pub_flag + async_flag
             parse_type_params(node)
             expect_op("(")
             if !is_op(")") {
