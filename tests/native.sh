@@ -145,6 +145,195 @@ cc -O1 "$tmp/split.c" -o "$tmp/split.ref"
 cmp "$tmp/reference.out" "$tmp/actual.out"
 printf '0\n1\nx\n' | cmp - "$tmp/actual.out"
 echo "PASS native split empty string differential"
+# The array mutation family matches the C backend: pop and
+# remove_at return the element, insert at 0/len/middle,
+# swap (including i == j), reverse odd/even/empty/single,
+# truncate to len/0, clear and reuse, string arrays, a mutable
+# global, mutation visible through an alias across growth,
+# argument side effects sequenced before the mutation, and a
+# 1000-element insert that grows the buffer.
+cat >arrmutate.ache <<'EOF'
+let mut g = [5, 6, 7]
+fn main() -> int {
+    let mut a = [10, 20, 30, 40]
+    print(pop(a))
+    print(len(a))
+    print(remove_at(a, 0))
+    insert(a, 1, 99)
+    insert(a, 0, 1)
+    insert(a, len(a), 7)
+    for x in a { print(x) }
+    swap(a, 0, 4)
+    swap(a, 2, 2)
+    reverse(a)
+    for x in a { print(x) }
+    truncate(a, 3)
+    truncate(a, 3)
+    print(len(a))
+    truncate(a, 0)
+    print(len(a))
+    push(a, 42)
+    insert(a, 0, 41)
+    print(a[0] + a[1])
+    clear(a)
+    print(len(a))
+    push(a, 1)
+    print(a[0])
+    let mut s = ["a", "b", "c"]
+    print(pop(s))
+    insert(s, 0, "z")
+    print(remove_at(s, 1))
+    reverse(s)
+    swap(s, 0, 1)
+    for y in s { print(y) }
+    clear(s)
+    print(len(s))
+    let mut e = []
+    reverse(e)
+    clear(e)
+    truncate(e, 0)
+    insert(e, 0, 9)
+    print(pop(e))
+    print(len(e))
+    let mut one = [5]
+    reverse(one)
+    print(one[0])
+    pop(one)
+    print(len(one))
+    let mut x = [1, 2, 3]
+    let mut y = x
+    print(pop(y))
+    print(len(x))
+    insert(y, 0, 0)
+    print(x[0])
+    print(len(x))
+    let mut i = 0
+    while i < 100 { insert(y, 0, i) i += 1 }
+    print(len(x))
+    print(x[0])
+    print(x[102])
+    clear(y)
+    print(len(x))
+    print(pop(g))
+    insert(g, 0, 4)
+    reverse(g)
+    for v in g { print(v) }
+    let mut b = [10, 20, 30]
+    insert(b, 0, pop(b))
+    for v in b { print(v) }
+    let mut c = [10, 20, 1]
+    print(remove_at(c, pop(c)))
+    print(len(c))
+    print(c[0])
+    let mut d = [1, 2, 3, 4]
+    while len(d) > 0 { print(remove_at(d, 0)) }
+    let mut big = []
+    i = 0
+    while i < 1000 { push(big, i) i += 1 }
+    insert(big, 500, -1)
+    print(len(big))
+    print(big[499])
+    print(big[500])
+    print(big[501])
+    print(pop(big))
+    let mut f = [1, 2, 3]
+    insert(f, 0, f[2])
+    print(f[0])
+    print(f[3])
+    let mut h = [1, 2, 3]
+    print(pop(h) * 10 + pop(h))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 arrmutate.ache arrmutate.bin
+timeout 30 env -i PATH=/none ./arrmutate.bin >"$tmp/actual.out"
+"$tmp/seed" check arrmutate.ache >/dev/null
+"$tmp/seed" emit-c arrmutate.ache >"$tmp/arrmutate.c"
+cc -O1 "$tmp/arrmutate.c" -o "$tmp/arrmutate.ref"
+"$tmp/arrmutate.ref" >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+printf '40\n3\n10\n1\n20\n99\n30\n7\n1\n30\n99\n20\n7\n3\n0\n83\n0\n1\nc\na\nz\nb\n0\n9\n0\n5\n0\n3\n2\n0\n3\n103\n99\n2\n0\n7\n6\n5\n4\n30\n10\n20\n20\n1\n10\n1\n2\n3\n4\n1001\n499\n-1\n500\n999\n3\n3\n32\n' \
+    | cmp - "$tmp/actual.out"
+echo "PASS native array mutation differential"
+# Out-of-bounds mutation traps like the C backend: exit 1 with
+# the same stdout up to the trap (stderr wording is the native
+# runtime's generic trap line, as for an out-of-bounds index).
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >arrtrap.ache
+    rm -f arrtrap.bin
+    timeout 30 env -i PATH=/none ./N3 arrtrap.ache arrtrap.bin
+    status=0
+    timeout 30 env -i PATH=/none ./arrtrap.bin \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+    [[ $status == 1 ]]
+    "$tmp/seed" check arrtrap.ache >/dev/null
+    "$tmp/seed" emit-c arrtrap.ache >"$tmp/arrtrap.c"
+    cc -O1 "$tmp/arrtrap.c" -o "$tmp/arrtrap.ref"
+    ref_status=0
+    "$tmp/arrtrap.ref" >"$tmp/reference.out" 2>"$tmp/reference.err" \
+        || ref_status=$?
+    [[ $ref_status == 1 ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    printf '1\n' | cmp - "$tmp/actual.out"
+done <<'ARRTRAP_EOF'
+pop-empty|fn main() -> int { let mut a = [] print(1) print(pop(a)) return 0 }
+pop-cleared|fn main() -> int { let mut a = [1] clear(a) print(1) print(pop(a)) return 0 }
+remove-neg|fn main() -> int { let mut a = [1, 2] print(1) print(remove_at(a, -1)) return 0 }
+remove-len|fn main() -> int { let mut a = [1, 2] print(1) print(remove_at(a, 2)) return 0 }
+insert-neg|fn main() -> int { let mut a = [1, 2] print(1) insert(a, -1, 9) return 0 }
+insert-past|fn main() -> int { let mut a = [1, 2] print(1) insert(a, 3, 9) return 0 }
+truncate-neg|fn main() -> int { let mut a = [1, 2] print(1) truncate(a, -1) return 0 }
+truncate-past|fn main() -> int { let mut a = [1, 2] print(1) truncate(a, 3) return 0 }
+swap-neg|fn main() -> int { let mut a = [1, 2] print(1) swap(a, -1, 0) return 0 }
+swap-len|fn main() -> int { let mut a = [1, 2] print(1) swap(a, 2, 0) return 0 }
+swap-second-len|fn main() -> int { let mut a = [1, 2] print(1) swap(a, 0, 2) return 0 }
+ARRTRAP_EOF
+echo "PASS native array mutation traps"
+# Immutable or non-identifier targets, wrong kinds and void
+# results in value position reject cleanly, as the checker
+# rejects them; pop/remove_at in statement position above is
+# the value-dropping counterpart.
+while IFS='|' read -r msg src; do
+    printf '%s\n' "$src" >arrbad.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 arrbad.ache arrbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e arrbad.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $msg" "$tmp/err"
+    if "$tmp/seed" check arrbad.ache </dev/null >/dev/null 2>&1; then
+        echo "seed checker accepted array mutation shape: $src"
+        exit 1
+    fi
+done <<'ARRBAD_EOF'
+pop on immutable a|fn main() -> int { let a = [1] print(pop(a)) return 0 }
+remove_at on immutable a|fn main() -> int { let a = [1] print(remove_at(a, 0)) return 0 }
+insert on immutable a|fn main() -> int { let a = [1] insert(a, 0, 2) return 0 }
+clear on immutable a|fn main() -> int { let a = [1] clear(a) return 0 }
+truncate on immutable a|fn main() -> int { let a = [1] truncate(a, 0) return 0 }
+swap on immutable a|fn main() -> int { let a = [1] swap(a, 0, 0) return 0 }
+reverse on immutable a|fn main() -> int { let a = [1] reverse(a) return 0 }
+pop on immutable G|let G = [1] fn main() -> int { print(pop(G)) return 0 }
+pop target|fn main() -> int { print(pop([1, 2])) return 0 }
+insert target|fn main() -> int { insert([1], 0, 2) return 0 }
+clear target|fn main() -> int { clear([1]) return 0 }
+pop type|fn main() -> int { let mut n = 1 print(pop(n)) return 0 }
+pop type|fn main() -> int { let mut s = "x" print(pop(s)) return 0 }
+clear type|fn main() -> int { let mut m = map_new() clear(m) return 0 }
+reverse type|fn main() -> int { let mut n = 1 reverse(n) return 0 }
+insert type|fn main() -> int { let mut a = [1] insert(a, "x", 2) return 0 }
+insert type|fn main() -> int { let mut a = [1] insert(a, 0, "x") return 0 }
+insert type|fn main() -> int { let mut a = ["x"] insert(a, 0, 1) return 0 }
+remove_at type|fn main() -> int { let mut a = [1] print(remove_at(a, true)) return 0 }
+truncate type|fn main() -> int { let mut a = [1] truncate(a, "x") return 0 }
+swap type|fn main() -> int { let mut a = [1] swap(a, 0, "x") return 0 }
+swap type|fn main() -> int { let mut a = [1] swap(a, "x", 0) return 0 }
+clear returns void|fn main() -> int { let mut a = [1] print(clear(a)) return 0 }
+insert returns void|fn main() -> int { let mut a = [1] print(insert(a, 0, 2)) return 0 }
+truncate returns void|fn main() -> int { let mut a = [1] print(truncate(a, 0)) return 0 }
+swap returns void|fn main() -> int { let mut a = [1] print(swap(a, 0, 0)) return 0 }
+reverse returns void|fn main() -> int { let mut a = [1] print(reverse(a)) return 0 }
+ARRBAD_EOF
+echo "PASS native array mutation rejections"
 # index_of, lower and replace match the C backend, including
 # empty-needle and overlap cases the checker relies on.
 cat >strbuiltins.ache <<'EOF'
@@ -198,6 +387,13 @@ done <<'EOF'
 len|fn main() -> int { print(len()) return 0 }
 len|fn main() -> int { print(len("a", "b")) return 0 }
 push|fn main() -> int { let mut a = [1] push(a) return 0 }
+pop|fn main() -> int { let mut a = [1] print(pop(a, 1)) return 0 }
+remove_at|fn main() -> int { let mut a = [1] print(remove_at(a)) return 0 }
+insert|fn main() -> int { let mut a = [1] insert(a, 0) return 0 }
+clear|fn main() -> int { clear() return 0 }
+truncate|fn main() -> int { let mut a = [1] truncate(a) return 0 }
+swap|fn main() -> int { let mut a = [1] swap(a, 0) return 0 }
+reverse|fn main() -> int { reverse() return 0 }
 index_of|fn main() -> int { print(index_of("a")) return 0 }
 replace|fn main() -> int { print(replace("a", "b")) return 0 }
 lower|fn main() -> int { print(lower("a", "b")) return 0 }
