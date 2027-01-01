@@ -3807,6 +3807,26 @@ reject "pad_right string width" 'fn main() { print(pad_right("a", "5", "x")) }'
 check_diff "$T/ache-reject.ache"
 reject "pad_left redefinition" 'fn pad_left(s: string, w: int, p: string) -> string { return s } fn main() { }'
 check_diff "$T/ache-reject.ache"
+# large repeat/pad fills: one-byte, short-pattern and long-pattern
+# fills, the short-fill boundary, and truncated cycling pads must
+# spell exactly what the per-copy/per-byte fills did
+printf 'fn main() { print(len(repeat("x", 100000))) print(byte_at(repeat("x", 100000), 99999)) print(len(repeat("abc", 100000))) print(slice(repeat("abc", 100000), 299991, 300000)) print(slice(repeat("abcdefghij", 10000), 99990, 100000)) print(repeat("ab", 16)) print(repeat("ab", 17)) print(slice(pad_left("x", 100001, "=-"), 99996, 100001)) print(slice(pad_right("ab", 100000, "xyz"), 99997, 100000)) print(pad_left("x", 33, "=-")) print(len(pad_right("", 99999, "abcdefg"))) print(slice(pad_right("", 99999, "abcdefg"), 99993, 99999)) }\n' > "$T/ache-fill.ache"
+"$SEED" emit-c "$T/ache-fill.ache" > "$T/ache-fill.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-fill" "$T/ache-fill.c"
+[ "$("$T/ache-fill")" = "100000
+120
+300000
+abcabcabc
+abcdefghij
+abababababababababababababababab
+ababababababababababababababababab
+=-=-x
+zxy
+=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-x
+99999
+fgabcd" ] || { echo "FAIL large repeat/pad fill"; exit 1; }
+check_diff "$T/ache-fill.ache"
+emit_diff "$T/ache-fill.ache"
 # underscore and leading-zero decimal literals: underscores are
 # separators and leading zeros are decimal, never C octal, so
 # 0_010 and 010 are ten (not eight), 0_08 is eight, and an
