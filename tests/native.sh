@@ -2988,7 +2988,7 @@ struct P { x: int }
 let mut e = E.A(1)
 let mut g = P(1)
 fn flip() -> E { e = E.B(2); return E.A(1) }
-fn bump() -> int { g.x = 2 return 0 }
+fn bump() -> int { g.x = 2; return 0 }
 fn f(p: P, n: int) -> int { return p.x }
 fn main() {
     print(e == flip())
