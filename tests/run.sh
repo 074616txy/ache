@@ -4475,6 +4475,320 @@ total = len(CASES) + 3
 print("text differential: %d cases, %d failures" % (total, fails))
 sys.exit(1 if fails else 0)
 PYEOF
+# std/time.ache and std/path.ache are pure Ache with no main of
+# their own; use is by concatenation, so the drivers below are the
+# library plus a main. The time driver dispatches on argv; the
+# python block diffs it against datetime/calendar/isocalendar
+# where the semantics agree (years 1..9999, UTC, Monday weekday),
+# and pins the divergences explicitly where they do not: strict
+# ISO rejection past fromisoformat, sign-magnitude durations, and
+# int64 duration extremes past timedelta. The path driver does
+# the same against posixpath, pinning the collapsed "//" anchor
+# and the no-cwd relative failures.
+cat std/time.ache > "$T/ache-time-driver.ache"
+cat >> "$T/ache-time-driver.ache" <<'EOF'
+
+fn bool_int(b: bool) -> int {
+    if b {
+        return 1
+    }
+    return 0
+}
+
+fn main() -> int {
+    let mode = arg(1)
+    if mode == "civil" {
+        let y = parse_int(arg(2))
+        let m = parse_int(arg(3))
+        let d = parse_int(arg(4))
+        let days = time_days_from_civil(y, m, d)
+        print(str(days) + " " + str(time_weekday(y, m, d)) + " " +
+              str(time_day_of_year(y, m, d)) + " " +
+              str(time_iso_year_from_days(days)) + " " +
+              str(time_iso_week_from_days(days)) + " " +
+              str(bool_int(time_is_leap(y))) + " " +
+              str(time_days_in_month(y, m)) + " " +
+              time_format_date(y, m, d))
+        return 0
+    }
+    if mode == "days" {
+        let z = parse_int(arg(2))
+        let c = time_civil_from_days(z)
+        print(time_format_date(c.year, c.month, c.day) + " " +
+              str(time_weekday_from_days(z)))
+        return 0
+    }
+    if mode == "epoch" {
+        let micros = parse_int(arg(2))
+        print("[" + time_format_iso(micros) + "]")
+        return 0
+    }
+    if mode == "parse" {
+        let p = time_parse_iso(arg(2))
+        if p.ok {
+            print("ok " + str(p.micros) + " " +
+                  str(p.offset_minutes) + " " + str(bool_int(p.has_offset)) +
+                  " [" + time_format_iso(p.micros) + "]")
+        } else {
+            print("err " + str(p.error_offset) + " " + p.error_message)
+        }
+        return 0
+    }
+    if mode == "duration" {
+        let secs = parse_int(arg(2))
+        print(time_format_duration(secs) + " " +
+              time_format_duration_clock(secs))
+        return 0
+    }
+    if mode == "duration_ms" {
+        print(time_format_duration_ms(parse_int(arg(2))))
+        return 0
+    }
+    if mode == "valid" {
+        print(time_is_valid_date(parse_int(arg(2)),
+                                 parse_int(arg(3)),
+                                 parse_int(arg(4))))
+        return 0
+    }
+    return 2
+}
+EOF
+check_diff "$T/ache-time-driver.ache"
+emit_diff "$T/ache-time-driver.ache"
+"$SEED" emit-c "$T/ache-time-driver.ache" > "$T/ache-time-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-time-driver" "$T/ache-time-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL time differential needs python3"; exit 1; }
+python3 - "$T/ache-time-driver" <<'PYEOF' || { echo "FAIL time differential"; exit 1; }
+import calendar, subprocess, sys
+from datetime import date, datetime, timedelta, timezone
+DRIVER = sys.argv[1]
+EPOCH = date(1970, 1, 1)
+def run(argv):
+    return subprocess.run([DRIVER] + argv, capture_output=True,
+                          timeout=30)
+CASES = []
+# civil vs datetime/calendar/isocalendar: exact agreement.
+for y, m, d in [(1970,1,1),(1969,12,31),(2000,2,29),(1900,3,1),
+                (2100,3,1),(2400,2,29),(2024,2,29),(2027,1,1),
+                (2021,1,1),(2019,12,30),(2020,12,31),(1,1,1),
+                (9999,12,31),(1582,10,15),(4,2,29),(100,3,1),
+                (400,2,29),(2023,12,31),(2024,12,31)]:
+    dt = date(y, m, d)
+    iso = dt.isocalendar()
+    want = "%d %d %d %d %d %d %d %04d-%02d-%02d\n" % (
+        (dt - EPOCH).days, dt.weekday(), dt.timetuple().tm_yday,
+        iso[0], iso[1], 1 if calendar.isleap(y) else 0,
+        calendar.monthrange(y, m)[1], y, m, d)
+    CASES.append((["civil", str(y), str(m), str(d)], want))
+    CASES.append((["days", str((dt - EPOCH).days)],
+                  "%04d-%02d-%02d %d\n" % (y, m, d, dt.weekday())))
+    CASES.append((["valid", str(y), str(m), str(d)], "1\n"))
+for y, m, d in [(1900,2,29),(2100,2,29),(2023,2,29),(2027,13,1),
+                (2027,0,10),(2027,1,0),(2027,1,32),(0,1,1),
+                (10000,1,1),(2027,4,31)]:
+    CASES.append((["valid", str(y), str(m), str(d)], "0\n"))
+# epoch micros vs datetime: exact, fraction omitted when zero.
+for micros in [0, -1, -1000000, 1, 2147483648000000,
+               -62135596800000000, 253402300799999999,
+               951825600000000, -11644473600000000,
+               1709251199500000, -31539600000000]:
+    dt = datetime(1970, 1, 1, tzinfo=timezone.utc) + \
+        timedelta(microseconds=micros)
+    text = "%04d-%02d-%02dT%02d:%02d:%02d" % (
+        dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
+    if dt.microsecond:
+        text += ".%06d" % dt.microsecond
+    CASES.append((["epoch", str(micros)], "[" + text + "Z]\n"))
+# Outside years 1..9999 formatting is "", never wrapped.
+for micros in [-62135596800000001, 253402300800000000]:
+    CASES.append((["epoch", str(micros)], "[]\n"))
+# parse: offsets convert to UTC, fraction right-pads.
+def parsed(text, micros, offset, has):
+    dt = datetime(1970, 1, 1, tzinfo=timezone.utc) + \
+        timedelta(microseconds=micros)
+    stamp = "%04d-%02d-%02dT%02d:%02d:%02d" % (
+        dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
+    if dt.microsecond:
+        stamp += ".%06d" % dt.microsecond
+    CASES.append((["parse", text],
+                  "ok %d %d %d [%sZ]\n" % (micros, offset, has, stamp)))
+parsed("1970-01-01", 0, 0, 0)
+parsed("1970-01-01T00:00:00Z", 0, 0, 1)
+parsed("1969-12-31T23:59:59.999999Z", -1, 0, 1)
+parsed("2027-01-01T00:30:00+14:00", 1798713000000000, 840, 1)
+parsed("2026-12-31T23:30:00-12:00", 1798803000000000, -720, 1)
+parsed("2026-06-15T12:00:00+05:30", 1781505000000000, 330, 1)
+parsed("2026-06-15t12:00z", 1781524800000000, 0, 1)
+parsed("2024-02-29T23:59:59.5Z", 1709251199500000, 0, 1)
+parsed("2026-01-01T00:00:00-00:00", 1767225600000000, 0, 1)
+parsed("0001-01-01T00:00:00Z", -62135596800000000, 0, 1)
+parsed("9999-12-31T23:59:59.999999Z", 253402300799999999, 0, 1)
+# Parse rejects: strict profile, error offset pinned. Python
+# accepts several of these (space separator, basic format,
+# +0500, >6 fraction digits truncated); Ache refuses them.
+REJECTS = [("", 0), ("garbage", 7), ("2027-2-3", 8),
+           ("2027-02-30", 8), ("1900-02-29", 8),
+           ("2027-13-01", 5), ("2027-01-00", 8),
+           ("0000-01-01", 0), ("2027/01/01", 4),
+           ("2027-01-01 00:00:00", 10), ("20270101", 8),
+           ("2027-01-01T24:00:00", 11),
+           ("2027-01-01T00:60:00", 14),
+           ("2016-12-31T23:59:60Z", 17),
+           ("2027-01-01T00:00:00.", 19),
+           ("2027-01-01T00:00:00.1234567Z", 19),
+           ("2027-01-01T00:00:00+24:00", 19),
+           ("2027-01-01T00:00:00+00:60", 19),
+           ("2027-01-01T00:00:00+0500", 24),
+           ("2027-01-01T00:00:00Zjunk", 20),
+           (" 2027-01-01", 0), ("2027-01-01 ", 10)]
+for text, offset in REJECTS:
+    CASES.append((["parse", text], ("err %d " % offset, True)))
+# Durations: sign-magnitude, hand-pinned (timedelta differs).
+for secs, want in [(0, "0s 00:00:00"), (1, "1s 00:00:01"),
+                   (61, "1m1s 00:01:01"), (3661, "1h1m1s 01:01:01"),
+                   (90061, "1d1h1m1s 25:01:01"),
+                   (-61, "-1m1s -00:01:01"),
+                   (-90061, "-1d1h1m1s -25:01:01"),
+                   (86399, "23h59m59s 23:59:59"),
+                   (1000000000000,
+                    "11574074d1h46m40s 277777777:46:40"),
+                   (9223372036854775807,
+                    "106751991167300d15h30m7s 2562047788015215:30:07"),
+                   (-9223372036854775808,
+                    "-106751991167300d15h30m8s -2562047788015215:30:08")]:
+    CASES.append((["duration", str(secs)], want + "\n"))
+for ms, want in [(0, "0s"), (1, "0.001s"), (1500, "1.500s"),
+                 (-500, "-0.500s"), (-1500, "-1.500s"),
+                 (61001, "1m1.001s"), (3600001, "1h0.001s"),
+                 (9223372036854775807, "106751991167d7h12m55.807s"),
+                 (-9223372036854775808, "-106751991167d7h12m55.808s")]:
+    CASES.append((["duration_ms", str(ms)], want + "\n"))
+fails = 0
+for argv, want in CASES:
+    r = run(argv)
+    got = r.stdout.decode()
+    if isinstance(want, tuple):
+        good = r.returncode == 0 and got.startswith(want[0]) \
+            and not r.stderr
+    else:
+        good = r.returncode == 0 and got == want and not r.stderr
+    if not good:
+        fails += 1
+        print("FAIL time %r rc=%d want %r got %r err %r"
+              % (argv, r.returncode, want, got, r.stderr))
+# Traps: invalid civil dates and out-of-range days exit 1.
+for argv in [["civil", "2023", "2", "29"], ["civil", "0", "1", "1"],
+             ["days", "-719163"], ["days", "2932897"]]:
+    r = run(argv)
+    if r.returncode != 1 or not r.stderr:
+        fails += 1
+        print("FAIL time trap %r rc=%d err %r"
+              % (argv, r.returncode, r.stderr))
+total = len(CASES) + 4
+print("time differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+cat std/path.ache > "$T/ache-path-driver.ache"
+cat >> "$T/ache-path-driver.ache" <<'EOF'
+
+fn main() -> int {
+    let mode = arg(1)
+    if mode == "norm" {
+        print("[" + path_normalize(arg(2)) + "]")
+        return 0
+    }
+    if mode == "rel" {
+        print("[" + path_relative(arg(2), arg(3)) + "]")
+        return 0
+    }
+    if mode == "abs" {
+        print(path_is_absolute(arg(2)))
+        return 0
+    }
+    if mode == "ext" {
+        print("[" + path_with_ext(arg(2), arg(3)) + "]")
+        return 0
+    }
+    return 2
+}
+EOF
+check_diff "$T/ache-path-driver.ache"
+emit_diff "$T/ache-path-driver.ache"
+"$SEED" emit-c "$T/ache-path-driver.ache" > "$T/ache-path-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-path-driver" "$T/ache-path-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL path differential needs python3"; exit 1; }
+python3 - "$T/ache-path-driver" <<'PYEOF' || { echo "FAIL path differential"; exit 1; }
+import posixpath, subprocess, sys
+DRIVER = sys.argv[1]
+def run(argv):
+    return subprocess.run([DRIVER] + argv, capture_output=True,
+                          timeout=30)
+CASES = []
+# normalize vs normpath: exact where Python has no "//" anchor.
+for p in ["", ".", "./a", "a/./b", "a//b", "a/b/", "/", "///",
+          "a/../b", "../a", "a/..", "a/../../b", "/../a",
+          "/a/../../b", "a/b/../../..", ".hidden/../x",
+          "a/..hidden/b", "..", "../..", "a/b/c", "/a/b",
+          "a/.../b", ".../.."]:
+    CASES.append((["norm", p], "[" + posixpath.normpath(p) + "]\n"))
+# Pinned divergence: exactly-two-slashes collapses, unlike
+# normpath's preserved "//" anchor.
+for p, want in [("//", "/"), ("//a//b", "/a/b"), ("//..", "/")]:
+    CASES.append((["norm", p], "[" + want + "]\n"))
+# relative vs relpath on the lexical domain: both absolute, or
+# both relative without leading "..". Outside it Python reads
+# the cwd; those cases are pinned below instead.
+for p, start in [("a/b/c", "a"), ("a/b", "a/c"), ("a", "a"),
+                 ("/a", "/b/c"), ("a", "b"), (".", "a"),
+                 ("/", "/a"), ("/a", "/"), ("a/../b", "a"),
+                 ("ab/c", "a"), ("a/bc", "a/b"), ("", "a"),
+                 ("a", ""), ("", ""), ("/a/b/c", "/a"),
+                 ("a/b", "a/b/c/../../d")]:
+    CASES.append((["rel", p, start],
+                  "[" + posixpath.relpath(p or ".", start or ".")
+                  + "]\n"))
+# Equal leading ".." counts stay lexical; unequal counts and
+# mixed absolute/relative have no lexical answer and give "".
+for p, start, want in [("../a", "../b", "../a"),
+                       ("../../a", "../../b", "../a"),
+                       ("a", "../a", ""), ("../a", "a", ""),
+                       ("/a", "b", ""), ("a", "/b", ""),
+                       ("//a", "/a", ".")]:
+    CASES.append((["rel", p, start], "[" + want + "]\n"))
+for p, want in [("/a", 1), ("a", 0), ("", 0), ("//a", 1),
+                (".", 0)]:
+    CASES.append((["abs", p], "%d\n" % want))
+# with_ext follows the builtin path_ext rule; hand-pinned.
+for p, ext, want in [("docs/language.md", "txt",
+                      "docs/language.txt"),
+                     ("a.tar.gz", ".zip", "a.tar.zip"),
+                     (".gitignore", ".txt", ".gitignore.txt"),
+                     ("a.", "md", "a.md"),
+                     ("a.md", "", "a"),
+                     ("/a.md", "txt", "/a.txt"),
+                     ("dir.x/file", "md", "dir.x/file.md"),
+                     ("a/b/", "md", "a/b.md")]:
+    CASES.append((["ext", p, ext], "[" + want + "]\n"))
+fails = 0
+for argv, want in CASES:
+    r = run(argv)
+    got = r.stdout.decode()
+    if r.returncode != 0 or got != want or r.stderr:
+        fails += 1
+        print("FAIL path %r rc=%d want %r got %r err %r"
+              % (argv, r.returncode, want, got, r.stderr))
+# Traps: with_ext needs a file name.
+for argv in [["ext", "/", "md"], ["ext", "", "md"],
+             ["ext", "a/..", "md"]]:
+    r = run(argv)
+    if r.returncode != 1 or not r.stderr:
+        fails += 1
+        print("FAIL path trap %r rc=%d err %r"
+              % (argv, r.returncode, r.stderr))
+total = len(CASES) + 3
+print("path differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
 # Runnable example programs that do real work: examples/wc.ache is
 # standalone; examples/json-pretty.ache and examples/csv-sum.ache
 # are main-only files built by concatenation over std/json.ache
@@ -4608,7 +4922,8 @@ echo "PASS examples gallery"
 # Docs snippets: every fenced block in docs/getting-started.md
 # and docs/language.md is executed here. Convention: an `ache`
 # block is a complete program, `ache-std-json`/`ache-std-csv`/
-# `ache-std-builder`/`ache-std-test`/`ache-std-args`/`ache-std-text`
+# `ache-std-builder`/`ache-std-test`/`ache-std-args`/`ache-std-text`/
+# `ache-std-time`/`ache-std-path`
 # prepend that std/ file (concatenation is
 # how the library is used), and a `sh` block runs with bash -e
 # in one shared scratch tree holding seed/ache.c and
@@ -4633,7 +4948,8 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
         tag, body = blocks[i]
         if tag not in ("ache", "ache-std-json", "ache-std-csv",
                        "ache-std-builder", "ache-std-test",
-                       "ache-std-args", "ache-std-text", "sh"):
+                       "ache-std-args", "ache-std-text", "ache-std-time",
+                       "ache-std-path", "sh"):
             print("FAIL docs snippet: unknown fence tag %r in %s" % (tag, doc))
             sys.exit(1)
         if i + 1 >= len(blocks) or blocks[i + 1][0] != "text":
@@ -4649,8 +4965,8 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
             f.write(blocks[i + 1][1])
         manifest.append("%s %s %s" % (tag, src, exp))
         i += 2
-if len(manifest) != 18:
-    print("FAIL docs snippet count %d, want 18" % len(manifest))
+if len(manifest) != 20:
+    print("FAIL docs snippet count %d, want 20" % len(manifest))
     sys.exit(1)
 with open(os.path.join(out, "manifest"), "w") as f:
     f.write("\n".join(manifest) + "\n")
@@ -4682,6 +4998,8 @@ while read -r docs_tag docs_src docs_exp; do
                 ache-std-test) cat std/test.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-args) cat std/args.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-text) cat std/text.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-time) cat std/time.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-path) cat std/path.ache "$docs_src" > "$docs_src.ache" ;;
             esac
             "$SEED" emit-c "$docs_src.ache" > "$docs_src.c" \
                 || { echo "FAIL docs snippet emit $docs_src"; exit 1; }

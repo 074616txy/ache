@@ -6,7 +6,8 @@ going. Every fenced `ache` block below is a complete program
 that the test suite extracts, compiles, runs, and compares
 against the `text` block that follows it. Blocks tagged
 `ache-std-json`, `ache-std-csv`, `ache-std-builder`,
-`ache-std-test`, `ache-std-args`, or `ache-std-text` are run
+`ache-std-test`, `ache-std-args`, `ache-std-text`,
+`ache-std-time`, or `ache-std-path` are run
 with the corresponding `std/` file concatenated above them,
 which is how the standard library is used today.
 
@@ -493,6 +494,15 @@ limits in detail; the short version:
   `text_wrap`, `text_title`, `text_dedupe_lines` and
   `text_count_overlapping`, all stateless string-to-string.
   Widths are bytes, not columns.
+- `std/time.ache` -- civil dates, ISO 8601 and durations beside
+  the `now_ms` builtin: proleptic Gregorian years 1..9999, epoch
+  microseconds, UTC only, weekday Monday 0, `time_parse_iso`
+  returning a struct, sign-magnitude duration formatting.
+- `std/path.ache` -- lexical path work beside the `path_join`,
+  `path_dir`, `path_base`, `path_ext` and `path_stem` builtins:
+  `path_normalize`, `path_relative`, `path_is_absolute` and
+  `path_with_ext`. Pure string operations; no filesystem, no
+  symlink or current-directory lookup.
 
 ```ache-std-json
 fn main() {
@@ -613,6 +623,39 @@ a
 b
 
 2
+```
+
+```ache-std-time
+fn main() {
+    let p = time_parse_iso("2027-01-01T00:30:00+14:00")
+    print(p.ok)
+    print(time_format_iso(p.micros))
+    print(time_weekday(2027, 1, 1))
+    print(time_format_duration(90061))
+}
+```
+
+```text
+1
+2026-12-31T10:30:00Z
+4
+1d1h1m1s
+```
+
+```ache-std-path
+fn main() {
+    print(path_normalize("a/b/../c"))
+    print(path_relative("a/b", "a/c"))
+    print(path_with_ext("docs/language.md", "txt"))
+    print(path_is_absolute("/a"))
+}
+```
+
+```text
+a/c
+../b
+docs/language.txt
+1
 ```
 
 Handles in the json, csv and builder libraries are bare ints into
