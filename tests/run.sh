@@ -4085,6 +4085,135 @@ if status != 0 or out != b"4000000\n200000\n":
 print("builder perf: %.3f s CPU (budget 2 s)" % cpu)
 sys.exit(0 if cpu < 2.0 else 1)
 PYEOF
+# Runnable example programs that do real work: examples/wc.ache is
+# standalone; examples/json-pretty.ache and examples/csv-sum.ache
+# are main-only files built by concatenation over std/json.ache
+# and std/csv.ache, the documented way to use the library. Each is
+# diffed against the tool it mirrors: wc(1) in the C locale,
+# Python json.dumps(indent=2, ensure_ascii=False), and a Python
+# csv float sum. Known divergences are pinned as such, not hidden:
+# NUL input traps (Ache strings cannot hold NUL), integers past
+# int64 print in float form, and non-finite CSV fields are errors.
+"$SEED" emit-c examples/wc.ache > "$T/ache-ex-wc.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-ex-wc" "$T/ache-ex-wc.c"
+cat std/json.ache examples/json-pretty.ache > "$T/ache-ex-json-pretty.ache"
+check_diff "$T/ache-ex-json-pretty.ache"
+emit_diff "$T/ache-ex-json-pretty.ache"
+"$SEED" emit-c "$T/ache-ex-json-pretty.ache" > "$T/ache-ex-json-pretty.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-ex-json-pretty" "$T/ache-ex-json-pretty.c"
+cat std/csv.ache examples/csv-sum.ache > "$T/ache-ex-csv-sum.ache"
+check_diff "$T/ache-ex-csv-sum.ache"
+emit_diff "$T/ache-ex-csv-sum.ache"
+"$SEED" emit-c "$T/ache-ex-csv-sum.ache" > "$T/ache-ex-csv-sum.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-ex-csv-sum" "$T/ache-ex-csv-sum.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL examples differential needs python3"; exit 1; }
+command -v wc > /dev/null 2>&1 || { echo "FAIL examples differential needs wc"; exit 1; }
+python3 - "$T/ache-ex-wc" "$T/ache-ex-json-pretty" "$T/ache-ex-csv-sum" "$T" <<'PYEOF' || { echo "FAIL examples differential"; exit 1; }
+import csv, io, json, os, subprocess, sys
+
+wc_bin, jp_bin, cs_bin, scratch = sys.argv[1:5]
+total = 0
+fails = 0
+
+def run(argv, data):
+    return subprocess.run(argv, input=data, capture_output=True, timeout=30)
+
+def check(label, cond, detail=b""):
+    global total, fails
+    total += 1
+    if not cond:
+        fails += 1
+        print("FAIL examples %s %r" % (label, detail[:200]))
+
+# wc: numbers must match wc(1) under LC_ALL=C; column padding and
+# the trailing name are the only allowed differences.
+wc_cases = [
+    b"", b"\n", b"hello", b"hello\n", b"hello world\nfoo bar baz\n",
+    b"  spaced   out  \n\n\ttabs\tand\rcarriage\r\n",
+    b"one\vtwo\fthree\n", b"no trailing newline here",
+    "caf\xc3\xa9 \xe2\x82\xac\n".encode("latin1"),
+    b"a" * 5000 + b"\n" + b"b " * 2000,
+    bytes(range(1, 128)),
+]
+env = dict(os.environ, LC_ALL="C")
+for i, data in enumerate(wc_cases):
+    mine = run([wc_bin], data)
+    ref = subprocess.run(["wc"], input=data, capture_output=True,
+                         timeout=30, env=env)
+    got = [int(x) for x in mine.stdout.split()]
+    want = [int(x) for x in ref.stdout.split()]
+    check("wc stdin %d" % i, mine.returncode == 0 and got == want,
+          mine.stdout + b" vs " + ref.stdout)
+path = os.path.join(scratch, "ache-ex-wc-input.txt")
+with open(path, "wb") as f:
+    f.write(b"alpha beta\ngamma\n")
+mine = run([wc_bin, path], b"")
+check("wc file", mine.returncode == 0 and
+      mine.stdout == ("2 3 17 " + path + "\n").encode(), mine.stdout)
+check("wc usage", run([wc_bin, "a", "b"], b"").returncode == 2)
+check("wc nul traps", run([wc_bin], b"a\x00b").returncode == 1)
+
+# json-pretty: stdout byte-identical to json.dumps with indent=2
+# and ensure_ascii=False, plus the trailing newline print adds.
+json_cases = [
+    "null", "true", "42", "-0.0", "2.5", "1e20", '"plain"',
+    '"esc \\" \\\\ \\n \\t \\u00e9"',
+    "[]", "{}", "[1,2,3]", '{"a":1,"b":[true,null]}',
+    '{"nested":{"deep":[[[{"x":[]}]]]},"empty":{},"list":[[],{}]}',
+    '{"dup":1,"dup":2}', '  {  "spaced"  :  [ 1 , 2 ] }  ',
+    '"caf\\u00e9 \\u20ac \\ud83d\\ude00"',
+    "[0.1, 100.0, 1.5e-7, 123456789012345678]",
+    '{"": "empty key", "a/b": {"": []}}',
+]
+for i, text in enumerate(json_cases):
+    data = text.encode()
+    mine = run([jp_bin], data)
+    want = (json.dumps(json.loads(text), indent=2,
+                       ensure_ascii=False) + "\n").encode()
+    check("json-pretty %d" % i,
+          mine.returncode == 0 and mine.stdout == want,
+          mine.stdout + b" vs " + want)
+for i, text in enumerate(["{", "[1,]", "nul", '{"a":}', "01", ""]):
+    mine = run([jp_bin], text.encode())
+    check("json-pretty invalid %d" % i,
+          mine.returncode == 1 and mine.stdout == b"" and
+          mine.stderr.startswith(b"json-pretty: "), mine.stderr)
+check("json-pretty usage", run([jp_bin, "a", "b"], b"").returncode == 2)
+
+# csv-sum: stdout is repr of the Python float sum of the named
+# column; empty rows are skipped on both sides.
+csv_cases = [
+    ("amount", "name,amount\napple,1.5\npear,2.25\nfig,3\n"),
+    ("n", "n\n1\n2\n3\n"),
+    ("x", "a,x,b\n1,0.1,9\n2,0.2,9\n"),
+    ("v", 'k,v\n"a,b","2.5"\n"c\nd",1.5\n'),
+    ("v", "v\r\n1.5\r\n2.5\r\n"),
+    ("v", "v\n\n5\n\n7\n"),
+    ("v", "v\n-1.5\n1.5\n"),
+    ("v", "v\n1e3\n2.5e-2\n"),
+    ("v", "v\n"),
+]
+for i, (column, text) in enumerate(csv_cases):
+    mine = run([cs_bin, column], text.encode())
+    rows = list(csv.reader(io.StringIO(text)))
+    col = rows[0].index(column)
+    want = repr(float(sum(float(r[col]) for r in rows[1:] if r))) + "\n"
+    check("csv-sum %d" % i,
+          mine.returncode == 0 and mine.stdout.decode() == want,
+          mine.stdout + b" vs " + want.encode())
+check("csv-sum missing column",
+      run([cs_bin, "nope"], b"a,b\n1,2\n").returncode == 2)
+check("csv-sum usage", run([cs_bin], b"").returncode == 2)
+for i, text in enumerate(["v\nabc\n", "v\ninf\n", "v\n\nx\n",
+                          "a,v\n1\n", 'v\n"unterminated\n']):
+    mine = run([cs_bin, "v"], text.encode())
+    check("csv-sum bad %d" % i,
+          mine.returncode == 1 and mine.stdout == b"", mine.stderr)
+
+print("examples differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+echo "PASS examples gallery"
 # Docs snippets: every fenced block in docs/getting-started.md
 # and docs/language.md is executed here. Convention: an `ache`
 # block is a complete program, `ache-std-json`/`ache-std-csv`/
