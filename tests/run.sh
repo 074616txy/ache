@@ -1692,6 +1692,32 @@ rc=0; "$SEED" check "$T/ache-initlambda.ache" 2> "$T/ache-initlambda.err" || rc=
 [ $rc -eq 1 ] && grep -q "lambda not supported yet" "$T/ache-initlambda.err" || { echo "FAIL init lambda diagnostic rc=$rc"; cat "$T/ache-initlambda.err"; exit 1; }
 check_diff "$T/ache-initlambda.ache"
 emit_diff "$T/ache-initlambda.ache"
+printf 'fn g() -> int { let f = |later| later + 1; return f(5) }\nlet a = g()\nlet later = 10\nfn main() { print(a) }\n' > $T/ache-initlambda.ache
+rc=0; "$SEED" check $T/ache-initlambda.ache 2> $T/ache-initlambda.err || rc=$?
+[ $rc -eq 1 ] && grep -q "lambda not supported yet" $T/ache-initlambda.err || { echo "FAIL init lambda diagnostic rc=$rc"; cat $T/ache-initlambda.err; exit 1; }
+check_diff $T/ache-initlambda.ache
+emit_diff $T/ache-initlambda.ache
+# a direct forward or self reference names the real problem, not
+# "undefined name": the global exists, it is just not initialized yet
+printf 'let a = b + 1\nlet b = 2\nfn main() { print(a) }\n' > $T/ache-initfwd.ache
+rc=0; "$SEED" check $T/ache-initfwd.ache 2> $T/ache-initfwd.err || rc=$?
+[ $rc -eq 1 ] && grep -q "global used before initialization 'b'" $T/ache-initfwd.err || { echo "FAIL init forward diagnostic rc=$rc"; cat $T/ache-initfwd.err; exit 1; }
+check_diff $T/ache-initfwd.ache
+emit_diff $T/ache-initfwd.ache
+printf 'let mut a = (b = 5)\nlet mut b = 2\nfn main() { print(a) }\n' > $T/ache-initfwdassign.ache
+rc=0; "$SEED" check $T/ache-initfwdassign.ache 2> $T/ache-initfwdassign.err || rc=$?
+[ $rc -eq 1 ] && grep -q "global used before initialization 'b'" $T/ache-initfwdassign.err || { echo "FAIL init forward assign diagnostic rc=$rc"; cat $T/ache-initfwdassign.err; exit 1; }
+check_diff $T/ache-initfwdassign.ache
+emit_diff $T/ache-initfwdassign.ache
+# the initializer reachability walk must not be cubic: many globals
+# calling into one long call chain re-walked every function body per
+# global with a linear visited scan (1000x1000 took seconds)
+{ i=0; while [ $i -lt 299 ]; do echo "fn g$i() -> int { return g$((i+1))() }"; i=$((i+1)); done
+  echo 'fn g299() -> int { return 42 }'
+  i=0; while [ $i -lt 300 ]; do echo "let v$i = g0()"; i=$((i+1)); done
+  echo 'fn main() { print(v0) }'; } > $T/ache-initcubic.ache
+$TO "$SEED" check $T/ache-initcubic.ache > /dev/null || { echo "FAIL init walk cubic"; exit 1; }
+check_diff $T/ache-initcubic.ache
 # pack must not write a module the reader calls corrupt: a left-deep
 # chain in the window past the reader's AST depth limit (but under
 # the checker's) is refused, and an existing output is left alone

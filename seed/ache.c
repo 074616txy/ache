@@ -2723,6 +2723,16 @@ static int expr_aliases_immutable(int idx, const ShadowName *shadow) {
         return expr_aliases_immutable(nodes[nd->child].next, shadow);
     return 0;
 }
+/* A name that is a global declared at or after the initializer
+   being checked is defined, just not initialized yet; say so
+   instead of calling it undefined. */
+static void die_undefined(const char *s, size_t n) {
+    int gi = sym_index_find(&global_idx, global_syms, nglobal_syms,
+                            0, 0, s, n);
+    if (gi >= globals_visible && gi >= 0)
+        check_die("global used before initialization", s, n);
+    check_die("undefined name", s, n);
+}
 static void check_expr(int idx);
 static void check_block(int idx);
 static void check_stmt(int idx) {
@@ -3200,8 +3210,10 @@ static void check_expr(int idx) {
             check_die("nil is not a usable value yet:", "nil", 3);
             break;
         case N_IDENT:
-            if (lookup_mutable(nd->s, nd->n) < 0)
-                check_die("undefined name", nd->s, nd->n);
+            if (lookup_mutable(nd->s, nd->n) < 0) {
+                check_node = idx;
+                die_undefined(nd->s, nd->n);
+            }
             break;
         case N_UN: {
             if (nd->n == 1 && nd->s[0] == '-' &&
@@ -3419,7 +3431,7 @@ static void check_expr(int idx) {
                 check_node = a;
                 if (nodes[a].kind == N_IDENT) {
                     int m = lookup_mutable(nodes[a].s, nodes[a].n);
-                    if (m < 0) check_die("undefined name", nodes[a].s, nodes[a].n);
+                    if (m < 0) { check_node = a; die_undefined(nodes[a].s, nodes[a].n); }
                     if (!m) check_die("cannot assign to immutable", nodes[a].s, nodes[a].n);
                 } else if (nodes[a].kind == N_FIELD || nodes[a].kind == N_INDEX) {
                     int base = nodes[a].child;
@@ -3429,7 +3441,7 @@ static void check_expr(int idx) {
                         check_die("invalid assignment target", nd->s, nd->n);
                     check_node = base;
                     int m = lookup_mutable(nodes[base].s, nodes[base].n);
-                    if (m < 0) check_die("undefined name", nodes[base].s, nodes[base].n);
+                    if (m < 0) { check_node = base; die_undefined(nodes[base].s, nodes[base].n); }
                     if (m == 0) check_die("cannot assign through immutable",
                                           nodes[base].s, nodes[base].n);
                     check_expr(a);
@@ -4121,7 +4133,7 @@ static int block_returns(int idx) {
    (index >= init_current), directly or through further calls. Locals,
    parameters, loop variables and match binders shadow globals. */
 static int init_current, init_depth;
-static int *init_visited, init_nvisited, init_visited_cap;
+static int *init_visited, init_visited_cap, init_gen;
 static const char **init_scope;
 static size_t *init_scope_n;
 static int init_nscope, init_scope_cap;
@@ -4144,14 +4156,20 @@ static int init_in_scope(const char *s, size_t n) {
 }
 static void init_walk(int idx);
 static void init_walk_fn(int fn) {
-    for (int i = 0; i < init_nvisited; i++)
-        if (init_visited[i] == fn) return;
-    if (init_nvisited == init_visited_cap) {
-        init_visited_cap = init_visited_cap ? init_visited_cap * 2 : 64;
-        init_visited = realloc(init_visited, sizeof(int) * init_visited_cap);
+    /* Generation marks indexed by declaration node: a linear scan of
+       the visited list per call made checking cubic in
+       globals x call-chain length (1000 of each took seconds). */
+    if (fn >= init_visited_cap) {
+        int cap = init_visited_cap ? init_visited_cap : 64;
+        while (cap <= fn) cap *= 2;
+        init_visited = realloc(init_visited, sizeof(int) * cap);
         if (!init_visited) exit(1);
+        memset(init_visited + init_visited_cap, 0,
+               sizeof(int) * (cap - init_visited_cap));
+        init_visited_cap = cap;
     }
-    init_visited[init_nvisited++] = fn;
+    if (init_visited[fn] == init_gen) return;
+    init_visited[fn] = init_gen;
     int saved = init_nscope;
     int saved_base = init_frame_base;
     init_frame_base = saved;
@@ -4254,7 +4272,10 @@ static void init_walk(int idx) {
 static void check_global_init_reach(int init, int gi) {
     init_current = gi;
     init_depth = 0;
-    init_nvisited = 0;
+    /* Visited marks persist across initializers: they are checked in
+       source order, so a function that touched no global at or after
+       an earlier initializer touches none at or after a later one
+       either. The generation advances once per program below. */
     init_nscope = 0;
     init_frame_base = 0;
     init_walk(init);
@@ -4269,6 +4290,12 @@ static void check_program(int prog) {
     sym_index_reset(&global_idx);
     locals_truncate(0);
     set_globals_visible(0);
+    globals_visible = 0;
+    if (++init_gen == 0) { /* generation wrapped: clear the marks */
+        if (init_visited)
+            memset(init_visited, 0, sizeof(int) * init_visited_cap);
+        init_gen = 1;
+    }
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_LET) continue;
         if (sym_index_find(&global_idx, global_syms, nglobal_syms,

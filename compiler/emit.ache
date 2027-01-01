@@ -1261,6 +1261,15 @@ fn expr_aliases_immutable(idx: int, shadow: string) -> bool {
     }
     return false
 }
+// A name that is a global declared at or after the initializer
+// being checked is defined, just not initialized yet; say so
+// instead of calling it undefined.
+fn die_undefined(name: string) {
+    if global_find(name) > globals_visible {
+        check_die("global used before initialization", name)
+    }
+    check_die("undefined name", name)
+}
 
 fn struct_arity(name: string) -> int {
     let i = st_find(name)
@@ -2891,7 +2900,8 @@ fn check_expr_inner(idx: int) {
     }
     if kind == "ident" {
         if lookup_mutable(ntext[idx]) < 0 {
-            check_die("undefined name", ntext[idx])
+            check_node = idx
+            die_undefined(ntext[idx])
         }
         return
     }
@@ -3157,7 +3167,8 @@ fn check_expr_inner(idx: int) {
             if nkind[a] == "ident" {
                 let m = lookup_mutable(ntext[a])
                 if m < 0 {
-                    check_die("undefined name", ntext[a])
+                    check_node = a
+                    die_undefined(ntext[a])
                 }
                 if m == 0 {
                     check_die("cannot assign to immutable", ntext[a])
@@ -3173,7 +3184,8 @@ fn check_expr_inner(idx: int) {
                 check_node = base
                 let m = lookup_mutable(ntext[base])
                 if m < 0 {
-                    check_die("undefined name", ntext[base])
+                    check_node = base
+                    die_undefined(ntext[base])
                 }
                 if m == 0 {
                     check_die("cannot assign through immutable", ntext[base])
@@ -3403,7 +3415,7 @@ fn block_returns(idx: int) -> bool {
 let mut init_current = 0
 let mut init_depth = 0
 let mut init_visited = [0]
-let mut init_nvisited = 0
+let mut init_gen = 0
 let mut init_scope = [""]
 let mut init_nscope = 0
 let mut init_frame_base = 0 // scope entries at or below this belong to callers
@@ -3429,19 +3441,16 @@ fn init_in_scope(name: string) -> bool {
 }
 
 fn init_walk_fn(fn_idx: int) {
-    let mut i = 1
-    while i <= init_nvisited {
-        if init_visited[i] == fn_idx {
-            return
-        }
-        i += 1
+    // Generation marks indexed by declaration node: a linear scan of
+    // the visited list per call made checking cubic in
+    // globals x call-chain length (1000 of each took seconds).
+    while len(init_visited) <= fn_idx {
+        push(init_visited, 0)
     }
-    init_nvisited += 1
-    if init_nvisited == len(init_visited) {
-        push(init_visited, fn_idx)
-    } else {
-        init_visited[init_nvisited] = fn_idx
+    if init_visited[fn_idx] == init_gen {
+        return
     }
+    init_visited[fn_idx] = init_gen
     let saved = init_nscope
     let saved_base = init_frame_base
     init_frame_base = saved
@@ -3555,7 +3564,10 @@ fn init_walk(idx: int) {
 fn check_global_init_reach(init: int, gi: int) {
     init_current = gi
     init_depth = 0
-    init_nvisited = 0
+    // Visited marks persist across initializers: they are checked in
+    // source order, so a function that touched no global at or after
+    // an earlier initializer touches none at or after a later one
+    // either. The generation advances once per program below.
     init_nscope = 0
     init_frame_base = 0
     init_walk(init)
@@ -3564,6 +3576,16 @@ fn check_global_init_reach(init: int, gi: int) {
 fn check_program(prog: int) {
     globals_visible = 0
     infer_gen_bump()
+    init_gen += 1
+    if init_gen == 0 {
+        // generation wrapped: clear the marks
+        let mut i = 0
+        while i < len(init_visited) {
+            init_visited[i] = 0
+            i += 1
+        }
+        init_gen = 1
+    }
     locals_truncate(0)
     let mut c = nchild[prog]
     while c >= 0 {
