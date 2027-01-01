@@ -4432,7 +4432,7 @@ for s, w in [("hello world", 5), ("hello world", 11),
                   textwrap.fill(s, w) + "\n"))
 # Wrap divergences pinned by hand: whitespace collapse, no hyphen
 # break, empty input.
-CASES.append((["wrap", "10"], "a\tb c d e f", "a b c d e f\n"))
+CASES.append((["wrap", "10"], "a\tb c d e f", "a b c d e\nf\n"))
 CASES.append((["wrap", "10"], "a well-known fact here",
               "a\nwell-known\nfact here\n"))
 CASES.append((["wrap", "10"], "", "\n"))
