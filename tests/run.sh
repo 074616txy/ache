@@ -5472,8 +5472,8 @@ cc -O2 -Wall -Wextra -Werror -o $T/ache-clampsign $T/ache-clampsign.c
 [ "$($T/ache-clampsign)" = "3
 1
 2
-2
-0
+2.0
+0.0
 1.5
 1
 1
