@@ -1120,7 +1120,7 @@ fn builtin_ret(name: string) -> int {
         return 8
     }
     if name == "split" || name == "map_keys" || name == "fields" ||
-       name == "list_dir" {
+       name == "lines" || name == "list_dir" {
         return 9
     }
     return -1
@@ -1461,7 +1461,8 @@ fn is_reserved(name: string) -> bool {
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "trim_start", "trim_end",
                  "upper", "lower",
-                 "map_keys", "parse_float", "str_float", "fields", "env_get",
+                 "map_keys", "parse_float", "str_float", "fields", "lines",
+                 "env_get",
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
                  "sleep_ms", "abs", "min", "max", "gcd", "lcm", "sort_strings",
@@ -1705,7 +1706,8 @@ fn builtin_arity(name: string) -> int {
        name == "trim_start" || name == "trim_end" ||
        name == "upper" || name == "lower" ||
        name == "parse_float" || name == "str_float" ||
-       name == "map_keys" || name == "fields" || name == "env_get" ||
+       name == "map_keys" || name == "fields" || name == "lines" ||
+       name == "env_get" ||
        name == "env_has" || name == "make_executable" || name == "sleep_ms" ||
        name == "list_dir" || name == "path_dir" || name == "path_base" ||
        name == "path_ext" || name == "path_stem" ||
@@ -1753,7 +1755,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     if name == "read_file" || name == "parse_int" || name == "trim" ||
        name == "trim_start" || name == "trim_end" ||
        name == "upper" || name == "lower" ||
-       name == "parse_float" || name == "fields" || name == "env_get" ||
+       name == "parse_float" || name == "fields" || name == "lines" ||
+       name == "env_get" ||
        name == "env_has" || name == "make_executable" || name == "list_dir" ||
        name == "path_dir" || name == "path_base" || name == "path_ext" ||
        name == "path_stem" || name == "to_bytes" ||

@@ -937,6 +937,7 @@ static int infer(int idx) {
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"list_dir",8)) return TY_ARR_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"map_keys",8)) return TY_ARR_STR;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"fields",6)) return TY_ARR_STR;
+                if (nodes[f].n==5 && !strncmp(nodes[f].s,"lines",5)) return TY_ARR_STR;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) return TY_STR;
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"pop",3) && nodes[f].next >= 0)
                     return infer(nodes[f].next) == TY_ARR_STR ? TY_STR : TY_INT;
@@ -1709,6 +1710,7 @@ static void gen_expr(int idx) {
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"lower",5)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"map_keys",8)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"fields",6)) ||
+                        (nodes[f].n==5 && !strncmp(nodes[f].s,"lines",5)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"env_get",7)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"env_has",7)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"append_file",11)) ||
@@ -2994,6 +2996,7 @@ static void check_expr(int idx) {
                     {"map_get_or",3,{TY_MAP,TY_STR,TY_INT}},
                     {"map_set",3,{TY_MAP,TY_STR,TY_INT}},
                     {"join",2,{TY_ARR_STR,TY_STR,0}}, {"split",2,{TY_STR,TY_STR,0}},
+                    {"lines",1,{TY_STR,0,0}},
                     {"chr",1,{TY_INT,0,0}}, {"str",1,{TY_INT,0,0}},
                     {"parse_int",1,{TY_STR,0,0}}, {"parse_float",1,{TY_STR,0,0}},
                     {"parse_int_or",2,{TY_STR,TY_INT,0}}, {"parse_float_or",2,{TY_STR,TY_FLOAT,0}},
@@ -3238,6 +3241,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "byte_at", "slice", "eprint", "exit", "map_new", "map_get", "map_get_or", "map_has", "map_set", "map_len", "join", "split", "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with", "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right", "upper", "lower", "map_keys", "parse_float", "str_float", "fields", "to_int", "to_float", "parse_int_or", "parse_float_or",
         "trim_start", "trim_end",
         "round", "trunc",
+        "lines",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","gcd","lcm","sort_strings","reverse","list_dir",
@@ -4039,6 +4043,25 @@ static void gen_program(int prog) {
            "    a->data[a->len++] = (int64_t)(uintptr_t)p;\n"
            "    if (!*q) break;\n"
            "    *q = 0; p = q + 1; }\n"
+           "  return a;\n"
+           "}\n"
+           "/* lines splits read_file-shaped text on LF: a trailing LF ends\n"
+           "   the last line instead of starting an empty one, a CR at the\n"
+           "   end of a line is dropped (CRLF files), and \"\" has no lines.\n"
+           "   A CR anywhere else is content, not a line break. */\n"
+           "static __attribute__((unused)) AcheArray* ache_lines(const char* s) {\n"
+           "  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n"
+           "  const char* p = s;\n"
+           "  while (*p) {\n"
+           "    const char* q = strchr(p, '\\n');\n"
+           "    size_t n = q ? (size_t)(q - p) : strlen(p);\n"
+           "    if (n && p[n - 1] == '\\r') n--;\n"
+           "    char* part = malloc(n + 1); memcpy(part, p, n); part[n] = 0;\n"
+           "    if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n"
+           "    a->data[a->len++] = (int64_t)(uintptr_t)part;\n"
+           "    if (!q) break;\n"
+           "    p = q + 1;\n"
+           "  }\n"
            "  return a;\n"
            "}\n"
            "static int ache_key_cmp(const void* a, const void* b) {\n"

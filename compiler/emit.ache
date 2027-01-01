@@ -1123,7 +1123,7 @@ fn builtin_ret(name: string) -> int {
         return 8
     }
     if name == "split" || name == "map_keys" || name == "fields" ||
-       name == "list_dir" {
+       name == "lines" || name == "list_dir" {
         return 9
     }
     return -1
@@ -1458,7 +1458,8 @@ fn is_reserved(name: string) -> bool {
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "trim_start", "trim_end",
                  "upper", "lower",
-                 "map_keys", "parse_float", "str_float", "fields", "env_get",
+                 "map_keys", "parse_float", "str_float", "fields", "lines",
+                 "env_get",
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
                  "sleep_ms", "abs", "min", "max", "gcd", "lcm", "sort_strings",
@@ -1704,7 +1705,8 @@ fn builtin_arity(name: string) -> int {
        name == "trim_start" || name == "trim_end" ||
        name == "upper" || name == "lower" ||
        name == "parse_float" || name == "str_float" ||
-       name == "map_keys" || name == "fields" || name == "env_get" ||
+       name == "map_keys" || name == "fields" || name == "lines" ||
+       name == "env_get" ||
        name == "env_has" || name == "make_executable" || name == "sleep_ms" ||
        name == "list_dir" || name == "path_dir" || name == "path_base" ||
        name == "path_ext" || name == "path_stem" ||
@@ -1752,7 +1754,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     if name == "read_file" || name == "parse_int" || name == "trim" ||
        name == "trim_start" || name == "trim_end" ||
        name == "upper" || name == "lower" ||
-       name == "parse_float" || name == "fields" || name == "env_get" ||
+       name == "parse_float" || name == "fields" || name == "lines" ||
+       name == "env_get" ||
        name == "env_has" || name == "make_executable" || name == "list_dir" ||
        name == "path_dir" || name == "path_base" || name == "path_ext" ||
        name == "path_stem" || name == "to_bytes" ||
@@ -4524,6 +4527,7 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "trim_start" || name == "trim_end" ||
            name == "upper" || name == "lower" || name == "map_keys" ||
            name == "parse_float" || name == "str_float" || name == "fields" ||
+           name == "lines" ||
            name == "env_get" || name == "env_has" || name == "append_file" ||
            name == "sort" || name == "read_line" || name == "read_stdin" ||
            name == "now_ms" || name == "monotonic_ms" || name == "sleep_ms" ||
@@ -5768,6 +5772,25 @@ fn emit_prelude() {
     w("    a->data[a->len++] = (int64_t)(uintptr_t)p;\n")
     w("    if (!*q) break;\n")
     w("    *q = 0; p = q + 1; }\n")
+    w("  return a;\n")
+    w("}\n")
+    w("/* lines splits read_file-shaped text on LF: a trailing LF ends\n")
+    w("   the last line instead of starting an empty one, a CR at the\n")
+    w("   end of a line is dropped (CRLF files), and \"\" has no lines.\n")
+    w("   A CR anywhere else is content, not a line break. */\n")
+    w("static __attribute__((unused)) AcheArray* ache_lines(const char* s) {\n")
+    w("  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n")
+    w("  const char* p = s;\n")
+    w("  while (*p) {\n")
+    w("    const char* q = strchr(p, '\\n');\n")
+    w("    size_t n = q ? (size_t)(q - p) : strlen(p);\n")
+    w("    if (n && p[n - 1] == '\\r') n--;\n")
+    w("    char* part = malloc(n + 1); memcpy(part, p, n); part[n] = 0;\n")
+    w("    if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n")
+    w("    a->data[a->len++] = (int64_t)(uintptr_t)part;\n")
+    w("    if (!q) break;\n")
+    w("    p = q + 1;\n")
+    w("  }\n")
     w("  return a;\n")
     w("}\n")
     w("static int ache_key_cmp(const void* a, const void* b) {\n")
