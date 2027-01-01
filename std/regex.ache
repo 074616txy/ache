@@ -1,0 +1,1372 @@
+// regex.ache -- regular expressions in pure Ache, compiled to a
+// Thompson NFA and run with a Pike VM.
+//
+// There is no module system yet, so use this file by concatenation:
+// put its contents above your own code in one .ache file. It defines
+// no main of its own. The regex_ prefix is reserved by this file.
+//
+// Why an NFA: matching is O(pattern x text) in the worst case, with
+// no backtracking, so patterns like (a+)+$ on a long non-matching
+// string finish in linear time instead of hanging. Thread priority
+// in the Pike VM reproduces Python re's leftmost-first semantics
+// (ordered alternation, greedy and lazy quantifiers) rather than
+// POSIX leftmost-longest, so a|ab matches "a" and <.*?> stops at
+// the first >, exactly as Python does.
+//
+// Usage is a singleton, like args.ache: compile one pattern, then
+// run it against as many strings as you like. Compiling a new
+// pattern replaces the old one and clears the last match.
+//
+//   if regex_compile("([a-z]+)@([a-z]+)") == 0 {
+//       eprint(regex_error())   // and regex_error_offset()
+//   }
+//   if regex_search("mail me at bob@example please") == 1 {
+//       print(regex_group(1))        // bob
+//       print(regex_span_start(0))   // byte offset of whole match
+//   }
+//
+// What is here:
+// - regex_compile(pattern) -> int: 1 on success, 0 on a pattern
+//   error; regex_error() / regex_error_offset() then say what and
+//   where (byte offset into the pattern). Errors are values, never
+//   traps, because patterns often come from users.
+// - regex_search(s) -> int: leftmost match anywhere in s, 1/0.
+// - regex_match(s) -> int: match anchored at the start of s
+//   (Python re.match), 1/0.
+// - regex_fullmatch(s) -> int: the whole of s must match, 1/0.
+// - regex_group_count() -> int: capturing groups in the pattern.
+// - regex_group(i) -> string: group i of the last match (0 is the
+//   whole match); "" when the group did not participate.
+// - regex_span_start(i) / regex_span_end(i) -> int: byte offsets
+//   of group i in the last searched string, -1/-1 when the group
+//   did not participate. This is how "" (matched empty) is told
+//   apart from not participating.
+// - regex_find_all(s) -> int: count of non-overlapping matches,
+//   Python re.findall order and empty-match rules; read them with
+//   regex_find_item(i), regex_find_span_start(i) and
+//   regex_find_span_end(i). Capture groups are not retained by
+//   find_all; use search in a loop when you need them.
+// - regex_replace(s, repl) -> string: replace every match
+//   (Python re.sub). repl may use \1..\9 and \g<1> style group
+//   references, \\ for a literal backslash, and \n \t \r.
+//   regex_replace_n(s, repl, n) replaces at most n (n <= 0 means
+//   all, as in Python). regex_replace_count() reports how many
+//   substitutions the last replace made.
+// - One-shot forms regex_search_in(pattern, s),
+//   regex_match_in(pattern, s) and regex_fullmatch_in(pattern, s)
+//   compile and run in one call, returning 1, 0, or -1 when the
+//   pattern does not compile (regex_error() is then set).
+//
+// Pattern syntax, a Python-flavoured subset:
+// - literals, . (any byte except newline), ^ and $ anchors
+//   ($ also matches just before a single trailing newline, as in
+//   Python; \A and \Z are the strict start/end), \b and \B word
+//   boundaries (ASCII word bytes [A-Za-z0-9_]).
+// - character classes [abc], [a-z], [^a-z], with ] literal first,
+//   - literal at either end, and escapes inside.
+// - escapes \d \D \w \W \s \S (ASCII definitions: \d is [0-9],
+//   \w is [A-Za-z0-9_], \s is [ \t\n\r\f\v]), \n \t \r \f \v \a,
+//   \xHH, and backslash before any punctuation for that literal.
+// - alternation |, capturing groups (...), non-capturing (?:...).
+// - quantifiers * + ? {m} {m,} {m,n} {,n}, each with an optional
+//   lazy ? suffix. A { that does not start a valid counted
+//   repeat is a literal, as in Python.
+//
+// Limits, honestly stated:
+// - Byte strings: pattern and text are matched byte by byte.
+//   UTF-8 literals match their UTF-8 bytes, but . consumes one
+//   byte, not one character, classes and \w are ASCII, and spans
+//   are byte offsets. Python str patterns are Unicode-aware; this
+//   is the deliberate divergence, pinned in the tests.
+// - No backreferences (\1 in a pattern), lookahead, named groups,
+//   inline flags ((?i) and friends), or possessive quantifiers:
+//   the first three are not regular or not in this subset, and
+//   each is a compile error naming the construct, never a silent
+//   approximation. Case-insensitive matching can be written with
+//   explicit classes such as [aA].
+// - Counted repeats are expanded at compile time, so a pattern
+//   like (a{100}){100} is a compile error past 200000 NFA
+//   instructions instead of a memory blow-up. Group nesting is
+//   capped at 1000.
+// - Singleton state: one compiled pattern and one last match at a
+//   time, not reentrant across nested use. find_all and replace
+//   run searches internally, so they replace the last match.
+// - Ache strings cannot contain a NUL byte, so neither pattern
+//   nor text can contain one.
+//
+// Errors: pattern errors are return values (see above). Calling
+// search/match/find_all/replace before a successful compile, a
+// group index outside 0..regex_group_count(), and a malformed
+// replacement template are programmer errors and trap like a
+// builtin trap: a message on stderr and exit 1, uncatchable.
+
+let mut regex_err = ""
+let mut regex_err_off = -1
+let mut regex_compiled = 0
+let mut regex_ngroups = 0
+let mut regex_start_pc = -1
+
+// NFA instructions in parallel arrays. Opcodes:
+// 1 char (a=byte)  2 any  3 class (a=set offset)  4 split
+// (a=preferred, b=other)  5 jmp (a=target)  6 save (a=slot)
+// 7 bol  8 eol  9 match  10 word boundary (a=1 negated)
+// 11 start-of-text  12 end-of-text. Epsilon instructions (save,
+// anchors, boundary) fall through to the next instruction, which
+// the emitter always writes as a jmp to the continuation.
+let mut regex_op = [0]
+let mut regex_ia = [0]
+let mut regex_ib = [0]
+// Character class sets: 256 bytes each, 1 when the byte is in.
+let mut regex_cls = [0]
+
+// AST nodes in parallel arrays while parsing. Kinds:
+// 1 char a=byte  2 any  3 class a=set offset  4 bol  5 eol
+// 6 empty  7 concat a,b  8 alt a,b  9 star a=child b=lazy
+// 10 plus a=child b=lazy  11 quest a=child b=lazy
+// 12 repeat a=child b=min c=max(-1=open) d=lazy
+// 13 group a=index(0=non-capturing) b=child
+// 14 boundary a=negated  15 start-of-text  16 end-of-text
+let mut regex_nd_kind = [0]
+let mut regex_nd_a = [0]
+let mut regex_nd_b = [0]
+let mut regex_nd_c = [0]
+let mut regex_nd_d = [0]
+
+let mut regex_p_src = ""
+let mut regex_p_pos = 0
+let mut regex_p_depth = 0
+
+// Match state.
+let mut regex_m_text = ""
+let mut regex_m_caps = [0]
+let mut regex_m_found = 0
+let mut regex_find_items = split("", ",")
+let mut regex_find_starts = [0]
+let mut regex_find_ends = [0]
+let mut regex_sub_count = 0
+
+fn regex_trap(message: string) -> int {
+    eprint(message)
+    exit(1)
+    return 0
+}
+
+fn regex_error() -> string {
+    return regex_err
+}
+
+fn regex_error_offset() -> int {
+    return regex_err_off
+}
+
+fn regex_group_count() -> int {
+    return regex_ngroups
+}
+
+fn regex_replace_count() -> int {
+    return regex_sub_count
+}
+
+fn regex_p_fail(offset: int, message: string) -> int {
+    if regex_err == "" {
+        regex_err = message
+        regex_err_off = offset
+    }
+    return -1
+}
+
+fn regex_is_digit(c: int) -> bool {
+    return c >= 48 && c <= 57
+}
+
+fn regex_is_word(c: int) -> bool {
+    if c >= 48 && c <= 57 {
+        return true
+    }
+    if c >= 65 && c <= 90 {
+        return true
+    }
+    if c >= 97 && c <= 122 {
+        return true
+    }
+    return c == 95
+}
+
+fn regex_is_space(c: int) -> bool {
+    return c == 32 || c == 9 || c == 10 || c == 13 || c == 12 ||
+        c == 11
+}
+
+fn regex_is_punct(c: int) -> bool {
+    if regex_is_word(c) {
+        return false
+    }
+    return c > 32 && c < 127
+}
+
+// A fresh 256-byte class set; returns its offset in regex_cls.
+fn regex_new_class() -> int {
+    let off = len(regex_cls)
+    let mut i = 0
+    while i < 256 {
+        push(regex_cls, 0)
+        i = i + 1
+    }
+    return off
+}
+
+fn regex_class_range(off: int, lo: int, hi: int) {
+    let mut c = lo
+    while c <= hi {
+        regex_cls[off + c] = 1
+        c = c + 1
+    }
+}
+
+// Fill a class set from an escape letter d/D/w/W/s/S.
+fn regex_class_escape(off: int, e: int) {
+    let mut c = 1
+    while c < 256 {
+        let mut inside = false
+        if e == 100 || e == 68 {
+            inside = regex_is_digit(c)
+        } else if e == 119 || e == 87 {
+            inside = regex_is_word(c)
+        } else {
+            inside = regex_is_space(c)
+        }
+        if e == 68 || e == 87 || e == 83 {
+            inside = !inside
+        }
+        if inside {
+            regex_cls[off + c] = 1
+        }
+        c = c + 1
+    }
+}
+
+fn regex_node(kind: int, a: int, b: int, c: int, d: int) -> int {
+    push(regex_nd_kind, kind)
+    push(regex_nd_a, a)
+    push(regex_nd_b, b)
+    push(regex_nd_c, c)
+    push(regex_nd_d, d)
+    return len(regex_nd_kind) - 1
+}
+
+// ---- parser ----
+// Recursive descent: alternation of concatenations of quantified
+// atoms. Every parse function returns a node index, or -1 with
+// regex_err set. regex_p_pos is the byte cursor.
+
+fn regex_p_peek() -> int {
+    if regex_p_pos >= len(regex_p_src) {
+        return -1
+    }
+    return byte_at(regex_p_src, regex_p_pos)
+}
+
+fn regex_p_peek2() -> int {
+    if regex_p_pos + 1 >= len(regex_p_src) {
+        return -1
+    }
+    return byte_at(regex_p_src, regex_p_pos + 1)
+}
+
+// Escape letter to the byte it denotes, for \n \t and friends.
+// Returns -1 when the letter is not a simple escape.
+fn regex_escape_byte(e: int) -> int {
+    if e == 110 {
+        return 10
+    }
+    if e == 116 {
+        return 9
+    }
+    if e == 114 {
+        return 13
+    }
+    if e == 102 {
+        return 12
+    }
+    if e == 118 {
+        return 11
+    }
+    if e == 97 {
+        return 7
+    }
+    return -1
+}
+
+fn regex_hex_val(c: int) -> int {
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55
+    }
+    return -1
+}
+
+// Parse \xHH with the cursor just past the x. Returns the byte,
+// or -1 with an error. \x00 is an error: Ache strings hold no NUL,
+// so it could never match.
+fn regex_p_hex() -> int {
+    let start = regex_p_pos - 2
+    if regex_p_pos + 1 >= len(regex_p_src) {
+        return regex_p_fail(start, "incomplete \\x escape")
+    }
+    let hi = regex_hex_val(byte_at(regex_p_src, regex_p_pos))
+    let lo = regex_hex_val(byte_at(regex_p_src, regex_p_pos + 1))
+    if hi < 0 || lo < 0 {
+        return regex_p_fail(start, "incomplete \\x escape")
+    }
+    regex_p_pos = regex_p_pos + 2
+    if hi * 16 + lo == 0 {
+        return regex_p_fail(start,
+            "\\x00 can never match: strings hold no NUL byte")
+    }
+    return hi * 16 + lo
+}
+
+fn regex_is_class_escape(e: int) -> bool {
+    return e == 100 || e == 68 || e == 119 || e == 87 ||
+        e == 115 || e == 83
+}
+
+// One class item endpoint: a single byte, from a literal or an
+// escape. Cursor is at the item. Returns the byte or -1 (error
+// set, or the item was a class escape like \d, reported by the
+// caller through regex_p_class_escape).
+let mut regex_p_class_escape = -1
+
+fn regex_p_class_char() -> int {
+    regex_p_class_escape = -1
+    let c = regex_p_peek()
+    if c != 92 {
+        regex_p_pos = regex_p_pos + 1
+        return c
+    }
+    let start = regex_p_pos
+    regex_p_pos = regex_p_pos + 1
+    let e = regex_p_peek()
+    if e < 0 {
+        return regex_p_fail(start, "trailing backslash in class")
+    }
+    regex_p_pos = regex_p_pos + 1
+    if regex_is_class_escape(e) {
+        regex_p_class_escape = e
+        return -2
+    }
+    let simple = regex_escape_byte(e)
+    if simple >= 0 {
+        return simple
+    }
+    if e == 120 {
+        return regex_p_hex()
+    }
+    if e == 98 {
+        return 8
+    }
+    if regex_is_punct(e) {
+        return e
+    }
+    return regex_p_fail(start, "bad escape in character class")
+}
+
+// Parse [...] with the cursor at [. Returns a class node.
+fn regex_p_class() -> int {
+    let start = regex_p_pos
+    regex_p_pos = regex_p_pos + 1
+    let mut negate = false
+    if regex_p_peek() == 94 {
+        negate = true
+        regex_p_pos = regex_p_pos + 1
+    }
+    let off = regex_new_class()
+    let mut first = true
+    while true {
+        let c = regex_p_peek()
+        if c < 0 {
+            return regex_p_fail(start, "unterminated character class")
+        }
+        if c == 93 && !first {
+            regex_p_pos = regex_p_pos + 1
+            break
+        }
+        first = false
+        let lo = regex_p_class_char()
+        if lo == -2 {
+            if regex_p_peek() == 45 && regex_p_peek2() != 93 &&
+                    regex_p_peek2() >= 0 {
+                return regex_p_fail(start,
+                    "bad character range: class escape as endpoint")
+            }
+            // \d and friends merge their whole set in.
+            let tmp = regex_new_class()
+            regex_class_escape(tmp, regex_p_class_escape)
+            let mut i = 1
+            while i < 256 {
+                if regex_cls[tmp + i] == 1 {
+                    regex_cls[off + i] = 1
+                }
+                i = i + 1
+            }
+            continue
+        }
+        if lo < 0 {
+            return -1
+        }
+        if regex_p_peek() == 45 && regex_p_peek2() != 93 &&
+                regex_p_peek2() >= 0 {
+            regex_p_pos = regex_p_pos + 1
+            let hi = regex_p_class_char()
+            if hi == -2 {
+                return regex_p_fail(start,
+                    "bad character range: class escape as endpoint")
+            }
+            if hi < 0 {
+                return -1
+            }
+            if hi < lo {
+                return regex_p_fail(start,
+                    "bad character range: start past end")
+            }
+            regex_class_range(off, lo, hi)
+        } else {
+            regex_cls[off + lo] = 1
+        }
+    }
+    if negate {
+        let mut i = 1
+        while i < 256 {
+            if regex_cls[off + i] == 1 {
+                regex_cls[off + i] = 0
+            } else {
+                regex_cls[off + i] = 1
+            }
+            i = i + 1
+        }
+    }
+    return regex_node(3, off, 0, 0, 0)
+}
+
+// Parse an escape outside a class, cursor at the backslash.
+fn regex_p_escape() -> int {
+    let start = regex_p_pos
+    regex_p_pos = regex_p_pos + 1
+    let e = regex_p_peek()
+    if e < 0 {
+        return regex_p_fail(start, "trailing backslash")
+    }
+    regex_p_pos = regex_p_pos + 1
+    if regex_is_class_escape(e) {
+        let off = regex_new_class()
+        regex_class_escape(off, e)
+        return regex_node(3, off, 0, 0, 0)
+    }
+    if e == 98 {
+        return regex_node(14, 0, 0, 0, 0)
+    }
+    if e == 66 {
+        return regex_node(14, 1, 0, 0, 0)
+    }
+    if e == 65 {
+        return regex_node(15, 0, 0, 0, 0)
+    }
+    if e == 90 {
+        return regex_node(16, 0, 0, 0, 0)
+    }
+    let simple = regex_escape_byte(e)
+    if simple >= 0 {
+        return regex_node(1, simple, 0, 0, 0)
+    }
+    if e == 120 {
+        let v = regex_p_hex()
+        if v < 0 {
+            return -1
+        }
+        return regex_node(1, v, 0, 0, 0)
+    }
+    if regex_is_digit(e) {
+        return regex_p_fail(start,
+            "backreferences are not supported (not a regular language)")
+    }
+    if regex_is_punct(e) {
+        return regex_node(1, e, 0, 0, 0)
+    }
+    return regex_p_fail(start, "bad escape")
+}
+
+
+fn regex_p_group() -> int {
+    let start = regex_p_pos
+    regex_p_pos = regex_p_pos + 1
+    let mut index = 0
+    if regex_p_peek() == 63 {
+        // (?...) constructs: only (?:...) is in the subset.
+        if regex_p_peek2() == 58 {
+            regex_p_pos = regex_p_pos + 2
+        } else {
+            return regex_p_fail(start,
+                "unsupported group syntax: only (...) and (?:...)")
+        }
+    } else {
+        regex_ngroups = regex_ngroups + 1
+        index = regex_ngroups
+    }
+    regex_p_depth = regex_p_depth + 1
+    if regex_p_depth > 1000 {
+        return regex_p_fail(start, "groups nested too deeply")
+    }
+    let body = regex_p_alt()
+    regex_p_depth = regex_p_depth - 1
+    if body < 0 {
+        return -1
+    }
+    if regex_p_peek() != 41 {
+        return regex_p_fail(start, "unterminated group")
+    }
+    regex_p_pos = regex_p_pos + 1
+    return regex_node(13, index, body, 0, 0)
+}
+
+fn regex_p_atom() -> int {
+    let c = regex_p_peek()
+    if c == 40 {
+        return regex_p_group()
+    }
+    if c == 91 {
+        return regex_p_class()
+    }
+    if c == 46 {
+        regex_p_pos = regex_p_pos + 1
+        return regex_node(2, 0, 0, 0, 0)
+    }
+    if c == 94 {
+        regex_p_pos = regex_p_pos + 1
+        return regex_node(4, 0, 0, 0, 0)
+    }
+    if c == 36 {
+        regex_p_pos = regex_p_pos + 1
+        return regex_node(5, 0, 0, 0, 0)
+    }
+    if c == 92 {
+        return regex_p_escape()
+    }
+    regex_p_pos = regex_p_pos + 1
+    return regex_node(1, c, 0, 0, 0)
+}
+
+// Try to read {m}, {m,}, {m,n} or {,n} at the cursor without
+// consuming on failure. On success returns 1 and sets the globals;
+// a { that is not a counted repeat is a literal, as in Python.
+let mut regex_p_rep_min = 0
+let mut regex_p_rep_max = 0
+
+fn regex_p_counted() -> int {
+    let src = regex_p_src
+    let n = len(src)
+    let mut i = regex_p_pos + 1
+    let mut rmin = -1
+    let mut rmax = -2
+    let mut digits = 0
+    let mut value = 0
+    while i < n && regex_is_digit(byte_at(src, i)) {
+        value = value * 10 + byte_at(src, i) - 48
+        if value > 1000000 {
+            value = 1000001
+        }
+        digits = digits + 1
+        i = i + 1
+    }
+    if digits > 0 {
+        rmin = value
+    }
+    if i < n && byte_at(src, i) == 44 {
+        i = i + 1
+        digits = 0
+        value = 0
+        while i < n && regex_is_digit(byte_at(src, i)) {
+            value = value * 10 + byte_at(src, i) - 48
+            if value > 1000000 {
+                value = 1000001
+            }
+            digits = digits + 1
+            i = i + 1
+        }
+        if digits > 0 {
+            rmax = value
+        } else {
+            rmax = -1
+        }
+    } else {
+        rmax = rmin
+    }
+    if i >= n || byte_at(src, i) != 125 {
+        return 0
+    }
+    if rmin < 0 && rmax == -2 {
+        return 0
+    }
+    if rmin < 0 {
+        rmin = 0
+    }
+    regex_p_rep_min = rmin
+    regex_p_rep_max = rmax
+    regex_p_pos = i + 1
+    return 1
+}
+
+fn regex_p_repeat() -> int {
+    let start = regex_p_pos
+    let c = regex_p_peek()
+    if c == 42 || c == 43 || c == 63 {
+        return regex_p_fail(start, "nothing to repeat")
+    }
+    let atom = regex_p_atom()
+    if atom < 0 {
+        return -1
+    }
+    let q = regex_p_peek()
+    let mut kind = 0
+    let mut rmin = 0
+    let mut rmax = 0
+    if q == 42 {
+        kind = 9
+        regex_p_pos = regex_p_pos + 1
+    } else if q == 43 {
+        kind = 10
+        regex_p_pos = regex_p_pos + 1
+    } else if q == 63 {
+        kind = 11
+        regex_p_pos = regex_p_pos + 1
+    } else if q == 123 && regex_p_counted() == 1 {
+        kind = 12
+        rmin = regex_p_rep_min
+        rmax = regex_p_rep_max
+        if rmax >= 0 && rmin > rmax {
+            return regex_p_fail(start,
+                "counted repeat minimum past maximum")
+        }
+    } else {
+        return atom
+    }
+    // Anchors and boundaries cannot be quantified, as in Python.
+    let ak = regex_nd_kind[atom]
+    if ak == 4 || ak == 5 || ak == 14 || ak == 15 || ak == 16 {
+        return regex_p_fail(start, "nothing to repeat")
+    }
+    let mut lazy = 0
+    if regex_p_peek() == 63 {
+        lazy = 1
+        regex_p_pos = regex_p_pos + 1
+    }
+    let next = regex_p_peek()
+    if next == 42 || next == 43 || next == 63 {
+        return regex_p_fail(regex_p_pos, "multiple repeat")
+    }
+    if kind == 12 {
+        return regex_node(12, atom, rmin, rmax, lazy)
+    }
+    return regex_node(kind, atom, lazy, 0, 0)
+}
+
+fn regex_p_concat() -> int {
+    let mut left = -1
+    while true {
+        let c = regex_p_peek()
+        if c < 0 || c == 124 || c == 41 {
+            break
+        }
+        let item = regex_p_repeat()
+        if item < 0 {
+            return -1
+        }
+        if left < 0 {
+            left = item
+        } else {
+            left = regex_node(7, left, item, 0, 0)
+        }
+    }
+    if left < 0 {
+        return regex_node(6, 0, 0, 0, 0)
+    }
+    return left
+}
+
+fn regex_p_alt() -> int {
+    let mut left = regex_p_concat()
+    if left < 0 {
+        return -1
+    }
+    while regex_p_peek() == 124 {
+        regex_p_pos = regex_p_pos + 1
+        let right = regex_p_concat()
+        if right < 0 {
+            return -1
+        }
+        left = regex_node(8, left, right, 0, 0)
+    }
+    return left
+}
+
+// ---- emitter ----
+// Continuation style: regex_emit(node, cont) appends instructions
+// that match the node and then jump to cont, and returns the entry
+// pc. Counted repeats expand by re-emitting the child; the
+// instruction cap turns (a{100}){100} into a compile error.
+
+let mut regex_emit_err = 0
+
+fn regex_ins(op: int, a: int, b: int) -> int {
+    if len(regex_op) > 200000 {
+        regex_emit_err = 1
+    }
+    push(regex_op, op)
+    push(regex_ia, a)
+    push(regex_ib, b)
+    return len(regex_op) - 1
+}
+
+// Epsilon instruction plus its jmp to the continuation.
+fn regex_ins_eps(op: int, a: int, cont: int) -> int {
+    let pc = regex_ins(op, a, 0)
+    regex_ins(5, cont, 0)
+    return pc
+}
+
+fn regex_emit(node: int, cont: int) -> int {
+    if regex_emit_err == 1 {
+        return cont
+    }
+    let kind = regex_nd_kind[node]
+    let a = regex_nd_a[node]
+    let b = regex_nd_b[node]
+    if kind == 1 {
+        let pc = regex_ins(1, a, 0)
+        regex_ins(5, cont, 0)
+        return pc
+    }
+    if kind == 2 {
+        let pc = regex_ins(2, 0, 0)
+        regex_ins(5, cont, 0)
+        return pc
+    }
+    if kind == 3 {
+        let pc = regex_ins(3, a, 0)
+        regex_ins(5, cont, 0)
+        return pc
+    }
+    if kind == 4 {
+        return regex_ins_eps(7, 0, cont)
+    }
+    if kind == 5 {
+        return regex_ins_eps(8, 0, cont)
+    }
+    if kind == 14 {
+        return regex_ins_eps(10, a, cont)
+    }
+    if kind == 15 {
+        return regex_ins_eps(11, 0, cont)
+    }
+    if kind == 16 {
+        return regex_ins_eps(12, 0, cont)
+    }
+    if kind == 6 {
+        return cont
+    }
+    if kind == 7 {
+        let right = regex_emit(b, cont)
+        return regex_emit(a, right)
+    }
+    if kind == 8 {
+        let left = regex_emit(a, cont)
+        let right = regex_emit(b, cont)
+        return regex_ins(4, left, right)
+    }
+    if kind == 9 {
+        // star: split prefers the body (greedy) or the exit (lazy)
+        let sp = regex_ins(4, 0, 0)
+        let body = regex_emit(a, sp)
+        if b == 1 {
+            regex_ia[sp] = cont
+            regex_ib[sp] = body
+        } else {
+            regex_ia[sp] = body
+            regex_ib[sp] = cont
+        }
+        return sp
+    }
+    if kind == 10 {
+        // plus: body once, then a split back to the body
+        let sp = regex_ins(4, 0, 0)
+        let body = regex_emit(a, sp)
+        if b == 1 {
+            regex_ia[sp] = cont
+            regex_ib[sp] = body
+        } else {
+            regex_ia[sp] = body
+            regex_ib[sp] = cont
+        }
+        return body
+    }
+    if kind == 11 {
+        let body = regex_emit(a, cont)
+        if b == 1 {
+            return regex_ins(4, cont, body)
+        }
+        return regex_ins(4, body, cont)
+    }
+    if kind == 12 {
+        let rmin = b
+        let rmax = regex_nd_c[node]
+        let lazy = regex_nd_d[node]
+        let mut tail = cont
+        if rmax < 0 {
+            // open-ended: min copies then a star of the child
+            let star = regex_node(9, a, lazy, 0, 0)
+            tail = regex_emit(star, cont)
+        } else {
+            let mut i = rmin
+            while i < rmax {
+                let quest = regex_node(11, a, lazy, 0, 0)
+                tail = regex_emit(quest, tail)
+                i = i + 1
+                if regex_emit_err == 1 {
+                    return cont
+                }
+            }
+        }
+        let mut j = 0
+        while j < rmin {
+            tail = regex_emit(a, tail)
+            j = j + 1
+            if regex_emit_err == 1 {
+                return cont
+            }
+        }
+        return tail
+    }
+    if kind == 13 {
+        if a == 0 {
+            return regex_emit(b, cont)
+        }
+        let close = regex_ins_eps(6, 2 * a + 1, cont)
+        let body = regex_emit(b, close)
+        return regex_ins_eps(6, 2 * a, body)
+    }
+    return cont
+}
+
+fn regex_compile(pattern: string) -> int {
+    regex_err = ""
+    regex_err_off = -1
+    regex_compiled = 0
+    regex_ngroups = 0
+    regex_op = [0]
+    regex_ia = [0]
+    regex_ib = [0]
+    regex_cls = [0]
+    regex_nd_kind = [0]
+    regex_nd_a = [0]
+    regex_nd_b = [0]
+    regex_nd_c = [0]
+    regex_nd_d = [0]
+    regex_m_found = 0
+    regex_p_src = pattern
+    regex_p_pos = 0
+    regex_p_depth = 0
+    let root = regex_p_alt()
+    if root < 0 {
+        return 0
+    }
+    if regex_p_pos < len(pattern) {
+        // Only an unmatched ) can stop the parser early.
+        regex_p_fail(regex_p_pos, "unbalanced parenthesis")
+        return 0
+    }
+    regex_emit_err = 0
+    let match_pc = regex_ins(9, 0, 0)
+    let close = regex_ins_eps(6, 1, match_pc)
+    let body = regex_emit(root, close)
+    regex_start_pc = regex_ins_eps(6, 0, body)
+    if regex_emit_err == 1 {
+        regex_err = "pattern too large when expanded"
+        regex_err_off = 0
+        return 0
+    }
+    regex_compiled = 1
+    return 1
+}
+
+// ---- Pike VM ----
+// Thread lists hold (pc, capture-block offset) pairs in priority
+// order. Epsilon closure is iterative with an explicit stack so
+// deep split chains cannot overflow the call stack, and a
+// generation stamp per pc deduplicates threads: the first
+// (highest-priority) thread to reach a pc wins, which is what
+// makes empty loops like (a*)* terminate and keeps the simulation
+// linear. Capture blocks live in one flat pool; a save instruction
+// copies the block before writing its slot.
+
+let mut regex_caps_pool = [0]
+let mut regex_seen = [0]
+let mut regex_gen = 0
+let mut regex_cur_pc = [0]
+let mut regex_cur_caps = [0]
+let mut regex_nxt_pc = [0]
+let mut regex_nxt_caps = [0]
+let mut regex_stk_pc = [0]
+let mut regex_stk_caps = [0]
+let mut regex_vm_text = ""
+let mut regex_vm_len = 0
+let mut regex_cap_slots = 0
+
+fn regex_new_caps(copy_from: int) -> int {
+    let off = len(regex_caps_pool)
+    let mut i = 0
+    while i < regex_cap_slots {
+        if copy_from < 0 {
+            push(regex_caps_pool, -1)
+        } else {
+            push(regex_caps_pool, regex_caps_pool[copy_from + i])
+        }
+        i = i + 1
+    }
+    return off
+}
+
+fn regex_word_at(pos: int) -> bool {
+    if pos < 0 || pos >= regex_vm_len {
+        return false
+    }
+    return regex_is_word(byte_at(regex_vm_text, pos))
+}
+
+// Add pc and its epsilon closure to a thread list (0 = current,
+// 1 = next) at text position pos, in priority order.
+fn regex_add_thread(list: int, pc: int, pos: int, caps: int) {
+    regex_stk_pc = [0]
+    regex_stk_caps = [0]
+    push(regex_stk_pc, pc)
+    push(regex_stk_caps, caps)
+    while len(regex_stk_pc) > 1 {
+        let top = len(regex_stk_pc) - 1
+        let cur_pc = regex_stk_pc[top]
+        let cur_caps = regex_stk_caps[top]
+        pop(regex_stk_pc)
+        pop(regex_stk_caps)
+        if regex_seen[cur_pc] == regex_gen {
+            continue
+        }
+        regex_seen[cur_pc] = regex_gen
+        let op = regex_op[cur_pc]
+        if op == 4 {
+            // Push the lower-priority branch first.
+            push(regex_stk_pc, regex_ib[cur_pc])
+            push(regex_stk_caps, cur_caps)
+            push(regex_stk_pc, regex_ia[cur_pc])
+            push(regex_stk_caps, cur_caps)
+        } else if op == 5 {
+            push(regex_stk_pc, regex_ia[cur_pc])
+            push(regex_stk_caps, cur_caps)
+        } else if op == 6 {
+            let copied = regex_new_caps(cur_caps)
+            regex_caps_pool[copied + regex_ia[cur_pc]] = pos
+            push(regex_stk_pc, cur_pc + 1)
+            push(regex_stk_caps, copied)
+        } else if op == 7 {
+            if pos == 0 {
+                push(regex_stk_pc, cur_pc + 1)
+                push(regex_stk_caps, cur_caps)
+            }
+        } else if op == 8 {
+            if pos == regex_vm_len || (pos == regex_vm_len - 1 &&
+                    byte_at(regex_vm_text, pos) == 10) {
+                push(regex_stk_pc, cur_pc + 1)
+                push(regex_stk_caps, cur_caps)
+            }
+        } else if op == 11 {
+            if pos == 0 {
+                push(regex_stk_pc, cur_pc + 1)
+                push(regex_stk_caps, cur_caps)
+            }
+        } else if op == 12 {
+            if pos == regex_vm_len {
+                push(regex_stk_pc, cur_pc + 1)
+                push(regex_stk_caps, cur_caps)
+            }
+        } else if op == 10 {
+            let boundary = regex_word_at(pos - 1) !=
+                regex_word_at(pos)
+            if boundary != (regex_ia[cur_pc] == 1) {
+                push(regex_stk_pc, cur_pc + 1)
+                push(regex_stk_caps, cur_caps)
+            }
+        } else {
+            // char, any, class, match: a real thread.
+            if list == 0 {
+                push(regex_cur_pc, cur_pc)
+                push(regex_cur_caps, cur_caps)
+            } else {
+                push(regex_nxt_pc, cur_pc)
+                push(regex_nxt_caps, cur_caps)
+            }
+        }
+    }
+}
+
+// Run the compiled pattern over text from start. mode: 0 search,
+// 1 anchored at start, 2 fullmatch. forbid_empty_at >= 0 rejects
+// an empty match exactly there (find_all/replace advancement).
+// On a match, fills regex_m_caps and returns 1.
+fn regex_run(text: string, start: int, mode: int,
+        forbid_empty_at: int) -> int {
+    regex_vm_text = text
+    regex_vm_len = len(text)
+    regex_cap_slots = 2 * (regex_ngroups + 1)
+    regex_caps_pool = [0]
+    regex_seen = [0]
+    let mut i = 0
+    while i < len(regex_op) {
+        push(regex_seen, 0)
+        i = i + 1
+    }
+    regex_gen = 0
+    regex_cur_pc = [0]
+    regex_cur_caps = [0]
+    let mut matched_caps = -1
+    let mut pos = start
+    while pos <= regex_vm_len {
+        // Inject a fresh start thread at the lowest priority,
+        // until a match is recorded. Anchored modes inject once.
+        if matched_caps < 0 && (mode == 0 || pos == start) {
+            regex_gen = regex_gen + 1
+            // The current list was built under the previous
+            // generation; restamp its pcs so injection dedups
+            // against threads already present.
+            let mut k = 1
+            while k < len(regex_cur_pc) {
+                regex_seen[regex_cur_pc[k]] = regex_gen
+                k = k + 1
+            }
+            regex_add_thread(0, regex_start_pc, pos,
+                regex_new_caps(-1))
+        }
+        regex_nxt_pc = [0]
+        regex_nxt_caps = [0]
+        regex_gen = regex_gen + 1
+        let mut t = 1
+        while t < len(regex_cur_pc) {
+            let pc = regex_cur_pc[t]
+            let caps = regex_cur_caps[t]
+            let op = regex_op[pc]
+            if op == 9 {
+                let mstart = regex_caps_pool[caps]
+                if mode == 2 && pos != regex_vm_len {
+                    t = t + 1
+                    continue
+                }
+                if forbid_empty_at >= 0 && mstart == pos &&
+                        pos == forbid_empty_at {
+                    t = t + 1
+                    continue
+                }
+                matched_caps = caps
+                // Cut every lower-priority thread.
+                break
+            }
+            if pos < regex_vm_len {
+                let byte = byte_at(text, pos)
+                let mut hit = false
+                if op == 1 {
+                    hit = byte == regex_ia[pc]
+                } else if op == 2 {
+                    hit = byte != 10
+                } else if op == 3 {
+                    hit = regex_cls[regex_ia[pc] + byte] == 1
+                }
+                if hit {
+                    regex_add_thread(1, pc + 1, pos + 1, caps)
+                }
+            }
+            t = t + 1
+        }
+        regex_cur_pc = regex_nxt_pc
+        regex_cur_caps = regex_nxt_caps
+        if len(regex_cur_pc) <= 1 {
+            if matched_caps >= 0 {
+                break
+            }
+            if mode != 0 {
+                break
+            }
+            // Search mode keeps injecting at later positions,
+            // unless the start thread itself is dead everywhere
+            // ahead, which the loop discovers position by position.
+            if pos >= regex_vm_len {
+                break
+            }
+        }
+        pos = pos + 1
+    }
+    if matched_caps < 0 {
+        regex_m_found = 0
+        return 0
+    }
+    regex_m_text = text
+    regex_m_caps = [0]
+    let mut s = 0
+    while s < regex_cap_slots {
+        push(regex_m_caps, regex_caps_pool[matched_caps + s])
+        s = s + 1
+    }
+    regex_m_found = 1
+    return 1
+}
+
+fn regex_need_compiled() -> int {
+    if regex_compiled == 0 {
+        return regex_trap(
+            "regex: no pattern compiled (regex_compile failed or was never called)")
+    }
+    return 0
+}
+
+fn regex_search(s: string) -> int {
+    regex_need_compiled()
+    return regex_run(s, 0, 0, -1)
+}
+
+fn regex_match(s: string) -> int {
+    regex_need_compiled()
+    return regex_run(s, 0, 1, -1)
+}
+
+fn regex_fullmatch(s: string) -> int {
+    regex_need_compiled()
+    return regex_run(s, 0, 2, -1)
+}
+
+fn regex_search_in(pattern: string, s: string) -> int {
+    if regex_compile(pattern) == 0 {
+        return -1
+    }
+    return regex_run(s, 0, 0, -1)
+}
+
+fn regex_match_in(pattern: string, s: string) -> int {
+    if regex_compile(pattern) == 0 {
+        return -1
+    }
+    return regex_run(s, 0, 1, -1)
+}
+
+fn regex_fullmatch_in(pattern: string, s: string) -> int {
+    if regex_compile(pattern) == 0 {
+        return -1
+    }
+    return regex_run(s, 0, 2, -1)
+}
+
+fn regex_check_group(i: int) -> int {
+    if regex_m_found == 0 {
+        return regex_trap("regex: no match to read groups from")
+    }
+    if i < 0 || i > regex_ngroups {
+        return regex_trap("regex: group index out of range")
+    }
+    return 0
+}
+
+fn regex_span_start(i: int) -> int {
+    regex_check_group(i)
+    return regex_m_caps[1 + 2 * i]
+}
+
+fn regex_span_end(i: int) -> int {
+    regex_check_group(i)
+    return regex_m_caps[1 + 2 * i + 1]
+}
+
+fn regex_group(i: int) -> string {
+    regex_check_group(i)
+    let lo = regex_m_caps[1 + 2 * i]
+    let hi = regex_m_caps[1 + 2 * i + 1]
+    if lo < 0 || hi < 0 {
+        return ""
+    }
+    return slice(regex_m_text, lo, hi)
+}
+
+// ---- find_all and replace ----
+// Both iterate matches with Python's empty-match rule: after an
+// empty match, the next search starts at the same position but an
+// empty match there is forbidden, so a* over baab finds "", "aa",
+// "", "" and x* over axx finds "", "xx", "".
+
+fn regex_find_all(s: string) -> int {
+    regex_need_compiled()
+    regex_find_items = split("", ",")
+    regex_find_starts = [0]
+    regex_find_ends = [0]
+    let mut pos = 0
+    let mut forbid = -1
+    while pos <= len(s) {
+        if regex_run(s, pos, 0, forbid) == 0 {
+            break
+        }
+        let lo = regex_m_caps[1]
+        let hi = regex_m_caps[2]
+        push(regex_find_items, slice(s, lo, hi))
+        push(regex_find_starts, lo)
+        push(regex_find_ends, hi)
+        if lo == hi {
+            forbid = hi
+            pos = hi
+        } else {
+            forbid = -1
+            pos = hi
+        }
+    }
+    return len(regex_find_items)
+}
+
+fn regex_find_item(i: int) -> string {
+    if i < 0 || i >= len(regex_find_items) {
+        regex_trap("regex: find item index out of range")
+    }
+    return regex_find_items[i]
+}
+
+fn regex_find_span_start(i: int) -> int {
+    if i < 0 || i >= len(regex_find_items) {
+        regex_trap("regex: find item index out of range")
+    }
+    return regex_find_starts[i + 1]
+}
+
+fn regex_find_span_end(i: int) -> int {
+    if i < 0 || i >= len(regex_find_items) {
+        regex_trap("regex: find item index out of range")
+    }
+    return regex_find_ends[i + 1]
+}
+
+// Expand a replacement template against the current match.
+// \1..\9 and \g<1> are group references (a group that did not
+// participate expands to ""), \\ is a literal backslash, and
+// \n \t \r are the usual bytes. Anything else traps: a malformed
+// template is a programmer error, like Python's re.error at
+// substitution time, but uncatchable here.
+fn regex_expand(repl: string) -> string {
+    let mut parts = split("", ",")
+    let mut i = 0
+    let mut lit_start = 0
+    while i < len(repl) {
+        if byte_at(repl, i) != 92 {
+            i = i + 1
+            continue
+        }
+        if i > lit_start {
+            push(parts, slice(repl, lit_start, i))
+        }
+        if i + 1 >= len(repl) {
+            regex_trap("regex: trailing backslash in replacement")
+        }
+        let e = byte_at(repl, i + 1)
+        if e >= 49 && e <= 57 {
+            let g = e - 48
+            if g > regex_ngroups {
+                regex_trap("regex: replacement group out of range")
+            }
+            push(parts, regex_group(g))
+            i = i + 2
+        } else if e == 103 {
+            // \g<digits>
+            if i + 2 >= len(repl) || byte_at(repl, i + 2) != 60 {
+                regex_trap("regex: malformed \\g in replacement")
+            }
+            let mut j = i + 3
+            let mut g = 0
+            let mut digits = 0
+            while j < len(repl) &&
+                    regex_is_digit(byte_at(repl, j)) {
+                g = g * 10 + byte_at(repl, j) - 48
+                digits = digits + 1
+                j = j + 1
+            }
+            if digits == 0 || j >= len(repl) ||
+                    byte_at(repl, j) != 62 {
+                regex_trap("regex: malformed \\g in replacement")
+            }
+            if g > regex_ngroups {
+                regex_trap("regex: replacement group out of range")
+            }
+            push(parts, regex_group(g))
+            i = j + 1
+        } else if e == 92 {
+            push(parts, "\\")
+            i = i + 2
+        } else if e == 110 {
+            push(parts, "\n")
+            i = i + 2
+        } else if e == 116 {
+            push(parts, "\t")
+            i = i + 2
+        } else if e == 114 {
+            push(parts, "\r")
+            i = i + 2
+        } else {
+            regex_trap("regex: bad escape in replacement")
+        }
+        lit_start = i
+    }
+    if len(repl) > lit_start {
+        push(parts, slice(repl, lit_start, len(repl)))
+    }
+    return join(parts, "")
+}
+
+fn regex_replace_n(s: string, repl: string, limit: int) -> string {
+    regex_need_compiled()
+    regex_sub_count = 0
+    let mut parts = split("", ",")
+    let mut pos = 0
+    let mut forbid = -1
+    let mut last = 0
+    while pos <= len(s) {
+        if limit > 0 && regex_sub_count >= limit {
+            break
+        }
+        if regex_run(s, pos, 0, forbid) == 0 {
+            break
+        }
+        let lo = regex_m_caps[1]
+        let hi = regex_m_caps[2]
+        if lo > last {
+            push(parts, slice(s, last, lo))
+        }
+        push(parts, regex_expand(repl))
+        regex_sub_count = regex_sub_count + 1
+        last = hi
+        if lo == hi {
+            forbid = hi
+            pos = hi
+        } else {
+            forbid = -1
+            pos = hi
+        }
+    }
+    if len(s) > last {
+        push(parts, slice(s, last, len(s)))
+    }
+    return join(parts, "")
+}
+
+fn regex_replace(s: string, repl: string) -> string {
+    return regex_replace_n(s, repl, 0)
+}
