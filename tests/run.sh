@@ -1124,6 +1124,19 @@ printf 'fn main() { print(len(read_file("/tmp"))) }\n' > "$T/ache-rfdir.ache"
 "$SEED" emit-c "$T/ache-rfdir.ache" > "$T/ache-rfdir.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-rfdir" "$T/ache-rfdir.c"
 expect_fail 2 "read_file directory" "$T/ache-rfdir" 2>/dev/null
+# read_file/read_stdin across the chunk and presize boundaries:
+# empty, just under/at/over the first buffer and the 64KB chunk,
+# and a file large enough to take the stat presize path
+printf 'fn main() { print(len(read_file(arg(1)))) print(len(read_stdin())) }\n' > "$T/ache-readbig.ache"
+"$SEED" emit-c "$T/ache-readbig.ache" > "$T/ache-readbig.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-readbig" "$T/ache-readbig.c"
+for n in 0 1 8191 8192 65535 65536 65537 200000; do
+    head -c "$n" /dev/zero | tr '\0' y > "$T/ache-readbig.bin"
+    [ "$("$T/ache-readbig" "$T/ache-readbig.bin" < "$T/ache-readbig.bin")" = "$n
+$n" ] || { echo "FAIL read_file/read_stdin size $n"; exit 1; }
+done
+check_diff "$T/ache-readbig.ache"
+emit_diff "$T/ache-readbig.ache"
 # IO failures exit 2 everywhere: a generated program trapping in
 # read_file/list_dir/read_line/read_stdin, the seed CLI, and the
 # self-hosted tools (which read their input through read_file)
