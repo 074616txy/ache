@@ -26,11 +26,17 @@
 // arity, mutability and literal ranges itself; source the
 // checker would reject must not silently miscompile here.
 //
-// Generated code is freestanding: write (64) and exit
-// (93) are raw Linux syscalls via svc #0, no libc, no
+// Generated code is freestanding: write (64) and
+// exit_group (94) are raw Linux syscalls via svc #0,
+// no libc, no
 // interpreter. Output bytes match the other backends:
 // print adds one LF. Write failures exit 2 after a
-// stderr message, never silently succeed. Execution is
+// stderr message, never silently succeed. Known gaps
+// vs the seed: no SIGPIPE ignore is installed, so a
+// closed pipe kills the process instead of reaching the
+// write-failure path, and deep recursion dies with
+// SIGSEGV instead of the seed's "stack overflow" trap.
+// Execution is
 // proven only where qemu-aarch64 or arm64 hardware runs
 // the product in tests; otherwise validation is
 // structural.
@@ -299,7 +305,7 @@ fn emit_rt_write() {
     emit_svc_linux()
     label_define(give_up)
     emit_mov_imm(0, 2)
-    emit_mov_imm(8, 93)
+    emit_mov_imm(8, 94)
     emit_svc_linux()
     emit_brk()
 }
@@ -435,7 +441,7 @@ fn emit_rt_trap() {
     emit_mov_imm(8, 64)
     emit_svc_linux()
     emit_mov_imm(0, 1)
-    emit_mov_imm(8, 93)
+    emit_mov_imm(8, 94)
     emit_svc_linux()
     emit_brk()
 }
@@ -766,7 +772,7 @@ fn call_linux(i: int, stmt_pos: bool) -> int {
         if t != 1 {
             fail_linux("exit type")
         }
-        emit_mov_imm(8, 93)
+        emit_mov_imm(8, 94)
         emit_svc_linux()
         emit_brk()
         return 7
@@ -1182,7 +1188,7 @@ fn lower_program_linux(prog: int) {
         gi += 1
     }
     emit_bl(fn_labels[main_id])
-    emit_mov_imm(8, 93)
+    emit_mov_imm(8, 94)
     emit_svc_linux()
     emit_brk()
     emit_rt_write()

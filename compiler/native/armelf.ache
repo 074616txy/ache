@@ -89,8 +89,9 @@ fn build() -> bool {
         len(data), len(data), elf_align)
     // PT_GNU_STACK: stack readable/writable, never exec
     push_phdr(0x6474E551, 6, 0, 0, 0, 0, 0x10)
-    // Code, pad to the data page, data. The file ends at
-    // the last data byte; segment padding is not stored.
+    // Code, zero-pad to the data page, data. The file
+    // ends at the last data byte; only the inter-segment
+    // padding is stored, no trailing pad.
     push_pad_to(text_off)
     let mut i = 0
     while i < len(code) {
@@ -128,9 +129,9 @@ fn main() {
     emit_mov_imm(2, 6)
     emit_mov_imm(8, 64)
     emit_word(0xD4000001)
-    // exit(42)
+    // exit_group(42)
     emit_mov_imm(0, 42)
-    emit_mov_imm(8, 93)
+    emit_mov_imm(8, 94)
     emit_word(0xD4000001)
     if !build() {
         eprint("error: undefined or duplicate label")
