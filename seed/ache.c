@@ -2860,8 +2860,8 @@ static char *pattern_key(int pat) {
 }
 /* Open-addressing string set for duplicate match arms: checking
    each arm against every previous arm is quadratic (8000 arms took
-   ~3s), and pattern_key was recomputed for every pair. Keys are
-   kept, not freed: the set owns them for the life of the match. */
+   ~3s), and pattern_key was recomputed for every pair. The set
+   owns its keys; strset_free releases them with the slots. */
 typedef struct { char **slots; int cap, count; } StrSet;
 static uint64_t str_hash(const char *s) {
     uint64_t h = 14695981039346656037ULL ^ hash_seed();
@@ -2889,14 +2889,96 @@ static int strset_add(StrSet *set, char *key) {
     set->slots[j] = key; set->count++;
     return 0;
 }
-static int strset_has(StrSet *set, const char *key) {
+static void strset_free(StrSet *set) {
+    for (int i = 0; i < set->cap; i++) free(set->slots[i]);
+    free(set->slots);
+    set->slots = 0; set->cap = set->count = 0;
+}
+/* Identity set over borrowed pointers, for loader validation.
+   Every loaded node text points at its one interned table entry
+   (duplicates in the table are rejected while loading), so equal
+   text is the identical pointer and a duplicate check needs no
+   copy of the text at all. Copying instead let a small module
+   amplify without bound: one long interned name referenced by
+   thousands of declarations was copied and retained per
+   reference. Keys are pairs so a variant arm keys by its two
+   interned names; single names pass b as NULL. Nothing here is
+   owned: idset_free releases only the slots. This set is exact
+   only where pointer identity means text identity -- the loader.
+   Source text must keep using StrSet. */
+typedef struct { const void *a, *b; } IdKey;
+typedef struct { IdKey *slots; int cap, count; } IdSet;
+static uint64_t id_hash(const void *a, const void *b) {
+    uint64_t h = (uint64_t)(uintptr_t)a * 0x9E3779B97F4A7C15ULL;
+    h ^= (uint64_t)(uintptr_t)b * 0xC2B2AE3D27D4EB4FULL;
+    return hash_finish(h ^ hash_seed());
+}
+/* Returns 1 if the pair was already present; otherwise inserts. */
+static int idset_add(IdSet *set, const void *a, const void *b) {
+    if ((set->count + 1) * 2 >= set->cap) {
+        int cap = set->cap ? set->cap * 2 : 64;
+        IdKey *slots = calloc(cap, sizeof(IdKey));
+        if (!slots) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+        for (int i = 0; i < set->cap; i++) if (set->slots[i].a) {
+            size_t j = id_hash(set->slots[i].a, set->slots[i].b) & (cap - 1);
+            while (slots[j].a) j = (j + 1) & (cap - 1);
+            slots[j] = set->slots[i];
+        }
+        free(set->slots); set->slots = slots; set->cap = cap;
+    }
+    size_t j = id_hash(a, b) & (set->cap - 1);
+    while (set->slots[j].a) {
+        if (set->slots[j].a == a && set->slots[j].b == b) return 1;
+        j = (j + 1) & (set->cap - 1);
+    }
+    set->slots[j] = (IdKey){a, b}; set->count++;
+    return 0;
+}
+static int idset_has(IdSet *set, const void *a, const void *b) {
     if (!set->cap) return 0;
-    size_t j = str_hash(key) & (set->cap - 1);
-    while (set->slots[j]) {
-        if (!strcmp(set->slots[j], key)) return 1;
+    size_t j = id_hash(a, b) & (set->cap - 1);
+    while (set->slots[j].a) {
+        if (set->slots[j].a == a && set->slots[j].b == b) return 1;
         j = (j + 1) & (set->cap - 1);
     }
     return 0;
+}
+static void idset_free(IdSet *set) {
+    free(set->slots);
+    set->slots = 0; set->cap = set->count = 0;
+}
+/* Borrowed-key string set with caller-supplied hashes: keys are
+   owned elsewhere (the pattern-key cache below), and a long key
+   is hashed once when cached, not once per match that uses it.
+   Only the slots are freed. */
+typedef struct { char **slots; uint64_t *hashes; int cap, count; } BStrSet;
+static int bstrset_add(BStrSet *set, char *key, uint64_t hash) {
+    if ((set->count + 1) * 2 >= set->cap) {
+        int cap = set->cap ? set->cap * 2 : 64;
+        char **slots = calloc(cap, sizeof(char *));
+        uint64_t *hashes = malloc(cap * sizeof(uint64_t));
+        if (!slots || !hashes) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+        for (int i = 0; i < set->cap; i++) if (set->slots[i]) {
+            size_t j = set->hashes[i] & (cap - 1);
+            while (slots[j]) j = (j + 1) & (cap - 1);
+            slots[j] = set->slots[i]; hashes[j] = set->hashes[i];
+        }
+        free(set->slots); free(set->hashes);
+        set->slots = slots; set->hashes = hashes; set->cap = cap;
+    }
+    size_t j = hash & (set->cap - 1);
+    while (set->slots[j]) {
+        if (set->slots[j] == key ||
+            (set->hashes[j] == hash && !strcmp(set->slots[j], key)))
+            return 1;
+        j = (j + 1) & (set->cap - 1);
+    }
+    set->slots[j] = key; set->hashes[j] = hash; set->count++;
+    return 0;
+}
+static void bstrset_free(BStrSet *set) {
+    free(set->slots); free(set->hashes);
+    set->slots = 0; set->hashes = 0; set->cap = set->count = 0;
 }
 static int check_depth;
 /* An int literal's magnitude must fit lim: INT64_MAX normally,
@@ -3110,6 +3192,7 @@ static void check_expr(int idx) {
                                          "match", 5);
                 locals_truncate(saved);
             }
+            strset_free(&seen);
             check_node = idx;
             if (!narms) check_die("match needs at least one arm in", "match", 5);
             if (!has_wild) {
@@ -3680,8 +3763,7 @@ static void register_structs(int prog) {
                 exit(1);
             }
         }
-        for (int i = 0; i < members.cap; i++) free(members.slots[i]);
-        free(members.slots);
+        strset_free(&members);
         sym_add(&struct_syms, &nstruct_syms, &struct_syms_cap,
                 nodes[c].s, nodes[c].n,
                 nodes[c].kind == N_STRUCT ? nmembers : -2);
@@ -4086,8 +4168,8 @@ static void check_program(int prog) {
            parameters took ~0.12s, quadrupling per doubling). Names
            are inserted in source order, so the first duplicate
            reported is the same one the scan found. The set owns
-           the name copies for the life of the program, like the
-           match-arm set. */
+           the name copies and is freed once the function is
+           registered, like the match-arm set. */
         StrSet seen_params = {0, 0, 0};
         for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
             if (nodes[p].kind != N_PARAM) continue;
@@ -4117,6 +4199,7 @@ static void check_program(int prog) {
                 ar++;
             }
         }
+        strset_free(&seen_params);
         if (nodes[c].n==4 && !strncmp(nodes[c].s,"main",4) &&
             fn_ret_tys[ncheck_fns] != TY_VOID && fn_ret_tys[ncheck_fns] != TY_INT) {
             check_node = c;
@@ -6696,6 +6779,7 @@ static int pack_module(int prog, const char *out_path) {
         fprintf(stderr,
                 "pack: module too large for .acheb (%zu bytes, limit %d)\n",
                 total, ACHE_MODULE_MAX_BYTES);
+        free(strs.buf); free(ast.buf); free(meta.buf);
         return 1;
     }
     Bytes out = {0};
@@ -6715,10 +6799,16 @@ static int pack_module(int prog, const char *out_path) {
     char tmp_path[4096];
     if (snprintf(tmp_path, sizeof(tmp_path), "%s.tmpXXXXXX", out_path)
             >= (int)sizeof(tmp_path)) {
-        print_escaped_path(stderr, out_path); fprintf(stderr, ": path too long\n"); return 2;
+        print_escaped_path(stderr, out_path); fprintf(stderr, ": path too long\n");
+        free(strs.buf); free(ast.buf); free(meta.buf); free(out.buf);
+        return 2;
     }
     int fd = mkstemp(tmp_path);
-    if (fd < 0) { report_path_error(tmp_path); return 2; }
+    if (fd < 0) {
+        report_path_error(tmp_path);
+        free(strs.buf); free(ast.buf); free(meta.buf); free(out.buf);
+        return 2;
+    }
     /* Replacing an existing file keeps its permissions: widening a
        private 0600 output to the umask default would expose it. */
     struct stat old_st;
@@ -6729,17 +6819,27 @@ static int pack_module(int prog, const char *out_path) {
         if (fchmod(fd, 0666 & ~mask) != 0) { /* keep mkstemp's 0600 */ }
     }
     FILE *f = fdopen(fd, "wb");
-    if (!f) { int e = errno; close(fd); remove(tmp_path); errno = e; report_path_error(tmp_path); return 2; }
+    if (!f) {
+        int e = errno; close(fd); remove(tmp_path); errno = e;
+        report_path_error(tmp_path);
+        free(strs.buf); free(ast.buf); free(meta.buf); free(out.buf);
+        return 2;
+    }
     if (fwrite(out.buf, 1, out.len, f) != out.len) {
         fclose(f); remove(tmp_path);
-        print_escaped_path(stderr, out_path); fprintf(stderr, ": write failed\n"); return 2;
+        print_escaped_path(stderr, out_path); fprintf(stderr, ": write failed\n");
+        free(strs.buf); free(ast.buf); free(meta.buf); free(out.buf);
+        return 2;
     }
     if (fclose(f) != 0 || rename(tmp_path, out_path) != 0) {
-        int e = errno; remove(tmp_path); errno = e; report_path_error(out_path); return 2;
+        int e = errno; remove(tmp_path); errno = e; report_path_error(out_path);
+        free(strs.buf); free(ast.buf); free(meta.buf); free(out.buf);
+        return 2;
     }
     print_escaped_path(stdout, out_path);
     printf(": %zu bytes (source %zu), %d strings, crc32 %08x\n",
            out.len, srclen, nstrtab, crc32_of(ast.buf, ast.len));
+    free(strs.buf); free(ast.buf); free(meta.buf); free(out.buf);
     return 0;
 }
 typedef struct { const unsigned char *p; size_t len, at; } Reader;
@@ -7183,18 +7283,64 @@ static void corrupt_ctx(const char *what) {
     fprintf(stderr, "corrupt .acheb: %s\n", what);
     exit(1);
 }
-static char *ctx_key(const char *prefix, const char *s, size_t n) {
-    size_t pn = strlen(prefix);
-    char *key = malloc(pn + n + 1);
-    if (!key) { fprintf(stderr, "error: out of memory\n"); exit(1); }
-    memcpy(key, prefix, pn); if (n) memcpy(key + pn, s, n); key[pn + n] = 0;
-    return key;
-}
+/* Duplicate checks below key by interned-text identity (IdSet),
+   never by a copy of the text: one long name referenced by many
+   declarations must cost one table entry, not one retained copy
+   per reference. */
 static int ctx_is_arrow(int p) {
     return nodes[p].n == 2 && !strncmp(nodes[p].s, "->", 2);
 }
+/* Canonical pattern keys cached by literal identity for one
+   module validation: the same long literal heading thousands of
+   matches is decoded and hashed once, not once per match. The
+   cache owns the keys; match validation borrows them. */
+typedef struct { const void *a, *b; char *key; uint64_t hash; } PatEnt;
+static PatEnt *pat_cache; static int pat_cache_cap, pat_cache_count;
+static char *pattern_key_cached(int pat, int lit, uint64_t *hash_out) {
+    const void *a = nodes[lit].s;
+    const void *b = (const void *)(uintptr_t)
+        (nodes[lit].kind * 2 + (lit != pat) + 1);
+    if ((pat_cache_count + 1) * 2 >= pat_cache_cap) {
+        int cap = pat_cache_cap ? pat_cache_cap * 2 : 64;
+        PatEnt *slots = calloc(cap, sizeof(PatEnt));
+        if (!slots) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+        for (int i = 0; i < pat_cache_cap; i++) if (pat_cache[i].a) {
+            size_t j = id_hash(pat_cache[i].a, pat_cache[i].b) & (cap - 1);
+            while (slots[j].a) j = (j + 1) & (cap - 1);
+            slots[j] = pat_cache[i];
+        }
+        free(pat_cache); pat_cache = slots; pat_cache_cap = cap;
+    }
+    size_t j = id_hash(a, b) & (pat_cache_cap - 1);
+    while (pat_cache[j].a) {
+        if (pat_cache[j].a == a && pat_cache[j].b == b) {
+            *hash_out = pat_cache[j].hash;
+            return pat_cache[j].key;
+        }
+        j = (j + 1) & (pat_cache_cap - 1);
+    }
+    char *key = pattern_key(pat);
+    /* A long spelling's canonical key is usually tiny; retain
+       only the key, not the spelling-sized chunk. */
+    key = realloc(key, strlen(key) + 1);
+    pat_cache[j] = (PatEnt){a, b, key, str_hash(key)};
+    pat_cache_count++;
+    *hash_out = pat_cache[j].hash;
+    return key;
+}
+static void pattern_key_cache_free(void) {
+    for (int i = 0; i < pat_cache_cap; i++) free(pat_cache[i].key);
+    free(pat_cache);
+    pat_cache = 0; pat_cache_cap = pat_cache_count = 0;
+}
 static void validate_match_arms(int idx) {
-    StrSet seen = {0, 0, 0};
+    /* Literal arms duplicate by value, so distinct spellings of
+       one value still meet in the canonical-key set; but the same
+       interned literal seen again is a duplicate by identity,
+       caught before pattern_key copies and hashes its whole text
+       again. Variant arms are exact by identity of both names. */
+    BStrSet seen = {0, 0, 0, 0};
+    IdSet seen_variants = {0, 0, 0};
     int narms = 0;
     for (int arm = nodes[nodes[idx].child].next; arm >= 0;
          arm = nodes[arm].next) {
@@ -7212,7 +7358,9 @@ static void validate_match_arms(int idx) {
             if (lit != pat && nodes[lit].kind != N_INT &&
                 nodes[lit].kind != N_FLOAT)
                 corrupt_ctx("bad match pattern");
-            if (strset_add(&seen, pattern_key(pat)))
+            uint64_t hash;
+            char *key = pattern_key_cached(pat, lit, &hash);
+            if (bstrset_add(&seen, key, hash))
                 corrupt_ctx("duplicate match arm");
             continue;
         }
@@ -7231,13 +7379,11 @@ static void validate_match_arms(int idx) {
                 corrupt_ctx("reserved builtin name");
         }
         int base = nodes[pf].child;
-        size_t bn = nodes[base].n, fn = nodes[pf].n;
-        char *key = malloc(bn + fn + 3);
-        if (!key) { fprintf(stderr, "error: out of memory\n"); exit(1); }
-        memcpy(key, nodes[base].s, bn); key[bn] = '.';
-        memcpy(key + bn + 1, nodes[pf].s, fn); key[bn + fn + 1] = 0;
-        if (strset_add(&seen, key)) corrupt_ctx("duplicate match arm");
+        if (idset_add(&seen_variants, nodes[base].s, nodes[pf].s))
+            corrupt_ctx("duplicate match arm");
     }
+    bstrset_free(&seen);
+    idset_free(&seen_variants);
     if (!narms) corrupt_ctx("match needs at least one arm");
 }
 static void validate_context(int idx, int loop_depth) {
@@ -7251,14 +7397,15 @@ static void validate_context(int idx, int loop_depth) {
         corrupt_ctx("reserved builtin name");
     if (nd->kind == N_MATCH) validate_match_arms(idx);
     if (nd->kind == N_FN) {
-        StrSet params = {0, 0, 0};
+        IdSet params = {0, 0, 0};
         for (int p = nd->child; p >= 0; p = nodes[p].next) {
             if (nodes[p].kind != N_PARAM || ctx_is_arrow(p)) continue;
             if (is_builtin_name(nodes[p].s, nodes[p].n))
                 corrupt_ctx("reserved builtin name");
-            if (strset_add(&params, ctx_key("", nodes[p].s, nodes[p].n)))
+            if (idset_add(&params, nodes[p].s, 0))
                 corrupt_ctx("duplicate parameter");
         }
+        idset_free(&params);
     }
     for (int c = nd->child; c >= 0; c = nodes[c].next) {
         int depth = loop_depth;
@@ -7270,7 +7417,7 @@ static void validate_context(int idx, int loop_depth) {
     }
 }
 static void validate_module_context(int prog) {
-    StrSet types = {0, 0, 0}, fns = {0, 0, 0}, globals = {0, 0, 0};
+    IdSet types = {0, 0, 0}, fns = {0, 0, 0}, globals = {0, 0, 0};
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_STRUCT && nodes[c].kind != N_ENUM) continue;
         if ((nodes[c].n == 3 && !strncmp(nodes[c].s, "int", 3)) ||
@@ -7284,38 +7431,41 @@ static void validate_module_context(int prog) {
         if (nodes[c].kind == N_STRUCT &&
             is_builtin_name(nodes[c].s, nodes[c].n))
             corrupt_ctx("reserved builtin name");
-        if (strset_add(&types, ctx_key("", nodes[c].s, nodes[c].n)))
+        if (idset_add(&types, nodes[c].s, 0))
             corrupt_ctx("duplicate type");
-        StrSet members = {0, 0, 0};
+        IdSet members = {0, 0, 0};
         for (int p = nodes[c].child; p >= 0; p = nodes[p].next)
-            if (strset_add(&members, ctx_key("", nodes[p].s, nodes[p].n)))
+            if (idset_add(&members, nodes[p].s, 0))
                 corrupt_ctx(nodes[c].kind == N_STRUCT
                                 ? "duplicate field" : "duplicate variant");
+        idset_free(&members);
     }
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind == N_FN) {
             if (is_builtin_name(nodes[c].s, nodes[c].n))
                 corrupt_ctx("reserved builtin name");
-            if (strset_add(&fns, ctx_key("", nodes[c].s, nodes[c].n)))
+            if (idset_add(&fns, nodes[c].s, 0))
                 corrupt_ctx("duplicate function");
         } else if (nodes[c].kind == N_LET) {
-            if (strset_add(&globals, ctx_key("", nodes[c].s, nodes[c].n)))
+            if (idset_add(&globals, nodes[c].s, 0))
                 corrupt_ctx("duplicate global");
         }
     }
     /* Collisions across declaration kinds, checked after every
        name is known so declaration order cannot hide one. */
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
-        char *key = ctx_key("", nodes[c].s, nodes[c].n);
-        if (nodes[c].kind == N_FN && strset_has(&types, key))
+        if (nodes[c].kind == N_FN && idset_has(&types, nodes[c].s, 0))
             corrupt_ctx("function name collides with type");
-        if (nodes[c].kind == N_LET && strset_has(&types, key))
+        if (nodes[c].kind == N_LET && idset_has(&types, nodes[c].s, 0))
             corrupt_ctx("global name collides with type");
-        if (nodes[c].kind == N_LET && strset_has(&fns, key))
+        if (nodes[c].kind == N_LET && idset_has(&fns, nodes[c].s, 0))
             corrupt_ctx("global name collides with function");
-        free(key);
     }
+    idset_free(&types);
+    idset_free(&fns);
+    idset_free(&globals);
     validate_context(prog, 0);
+    pattern_key_cache_free();
 }
 /* Input budgets: a source file is at most 4 MiB by default and a
    module at most 16 MiB (four times the default source cap).
