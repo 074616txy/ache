@@ -2057,6 +2057,11 @@ static int int_lit_is_min_magnitude(int idx) {
     }
     return v == (uint64_t)INT64_MAX + 1;
 }
+static int lambda_rank(int idx) {
+    int r = 0;
+    for (int i = 0; i < idx; i++) if (nodes[i].kind == N_LAMBDA) r++;
+    return r;
+}
 static void gen_expr(int idx) {
     Node *nd = &nodes[idx];
     /* Fold pure constant subtrees to one literal. Plain literals
@@ -2477,9 +2482,9 @@ static void gen_expr(int idx) {
             int ncaps = idx < lam_nodes_cap ? lam_cap_count[idx] : 0;
             int start = idx < lam_nodes_cap ? lam_cap_start[idx] : -1;
             if (!ncaps) {
-                printf("((AcheFn){(void*)ache_lam_%d, 0})", idx);
+                printf("((AcheFn){(void*)ache_lam_%d, 0})", lambda_rank(idx));
             } else {
-                printf("({ ache_env_%d* _e = malloc(sizeof *_e); ", idx);
+                printf("({ ache_env_%d* _e = malloc(sizeof *_e); ", lambda_rank(idx));
                 for (int i = 0; i < ncaps; i++) {
                     Cap *cap = &lam_caps[start + i];
                     printf("_e->ache_u_%.*s = ", (int)cap->n, cap->name);
@@ -2491,7 +2496,7 @@ static void gen_expr(int idx) {
                                        li >= 0 ? syms[li].id : 0);
                     printf("; ");
                 }
-                printf("(AcheFn){(void*)ache_lam_%d, _e}; })", idx);
+                printf("(AcheFn){(void*)ache_lam_%d, _e}; })", lambda_rank(idx));
             }
             break;
         }
@@ -7779,10 +7784,10 @@ static void gen_program(int prog) {
                 printf(" %s ache_u_%.*s;", c_type(cap->ty),
                        (int)cap->n, cap->name);
             }
-            printf(" } ache_env_%d;\n", i);
+            printf(" } ache_env_%d;\n", lambda_rank(i));
         }
         printf("static %s ache_lam_%d(void* _env",
-               c_type(lambda_ret_ty(i)), i);
+               c_type(lambda_ret_ty(i)), lambda_rank(i));
         for (int p = nodes[i].child; p >= 0; p = nodes[p].next) {
             if (nodes[p].kind != N_PARAM ||
                 (nodes[p].n == 2 && !strncmp(nodes[p].s, "->", 2))) continue;
@@ -7832,7 +7837,7 @@ static void gen_program(int prog) {
             syms[nsyms-1].tn = cap->tn;
         }
         printf("static %s ache_lam_%d(void* _env0",
-               c_type(lambda_ret_ty(i)), i);
+               c_type(lambda_ret_ty(i)), lambda_rank(i));
         for (int p = nodes[i].child; p >= 0; p = nodes[p].next) {
             if (nodes[p].kind != N_PARAM ||
                 (nodes[p].n == 2 && !strncmp(nodes[p].s, "->", 2))) continue;
@@ -7847,7 +7852,7 @@ static void gen_program(int prog) {
         }
         printf(") {\n");
         if (ncaps)
-            printf("ache_env_%d* _env = _env0; (void)_env;\n", i);
+            printf("ache_env_%d* _env = _env0; (void)_env;\n", lambda_rank(i));
         else
             printf("(void)_env0;\n");
         int body = lambda_body_node(i);

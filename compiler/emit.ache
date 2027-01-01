@@ -5069,6 +5069,9 @@ fn c_type(ty: int) -> string {
     if ty == 14 || ty == 15 {
         return "AcheOpt"
     }
+    if ty == 16 {
+        return "AcheFn"
+    }
     return "int64_t"
 }
 
@@ -5647,6 +5650,18 @@ fn gen_const_int(v: int) {
     }
 }
 
+fn lambda_rank(idx: int) -> int {
+    let mut r = 0
+    let mut i = 0
+    while i < idx {
+        if nkind[i] == "lambda" {
+            r += 1
+        }
+        i += 1
+    }
+    return r
+}
+
 fn gen_expr(idx: int) {
     let kind = nkind[idx]
     let text = ntext[idx]
@@ -5762,8 +5777,12 @@ fn gen_expr(idx: int) {
             w("((AcheOpt){0, 0})")
             return
         }
-        let mut id = 0
         let li = local_find(text)
+        if li > 0 && sym_id[li] <= -2 {
+            w("_env->ache_u_" + text)
+            return
+        }
+        let mut id = 0
         if li > 0 {
             id = sym_id[li]
         }
@@ -5794,6 +5813,38 @@ fn gen_expr(idx: int) {
     }
     if kind == "call" {
         gen_call(idx)
+        return
+    }
+    if kind == "lambda" {
+        let mut ncaps = 0
+        let mut start = -1
+        if idx < len(lam_cap_count) {
+            ncaps = lam_cap_count[idx]
+            start = lam_cap_start[idx]
+        }
+        if ncaps == 0 {
+            w("((AcheFn){(void*)ache_lam_" + str(lambda_rank(idx)) + ", 0})")
+        } else {
+            w("({ ache_env_" + str(lambda_rank(idx)) + "* _e = malloc(sizeof *_e); ")
+            let mut i = 0
+            while i < ncaps {
+                let capname = lam_cap_name[start + i]
+                w("_e->ache_u_" + capname + " = ")
+                let li = local_find(capname)
+                if li > 0 && sym_id[li] <= -2 {
+                    w("_env->ache_u_" + capname)
+                } else {
+                    let mut id = 0
+                    if li > 0 {
+                        id = sym_id[li]
+                    }
+                    w_sym_name(capname, id)
+                }
+                w("; ")
+                i += 1
+            }
+            w("(AcheFn){(void*)ache_lam_" + str(lambda_rank(idx)) + ", _e}; })")
+        }
         return
     }
     if kind == "array" {
@@ -5917,6 +5968,8 @@ fn gen_match(idx: int) {
         w("AcheMap* _r = 0; ")
     } else if ty == 14 || ty == 15 {
         w("AcheOpt _r = {0}; ")
+    } else if ty == 16 {
+        w("AcheFn _r = {0}; ")
     } else if ty == 7 || ty == 10 {
         let rt = expr_type_name(idx)
         if rt == "" {
@@ -6901,6 +6954,29 @@ fn gen_call(idx: int) {
         }
         return
     }
+    if infer(f) == 16 {
+        let sp = expr_type_name(f)
+        let rt = fn_spelling_ty(sp, -1)
+        w("({ AcheFn _f = ")
+        gen_expr(f)
+        w("; ((" + c_type(rt) + "(*)(void*")
+        let mut ai = 0
+        let mut a = nnext[f]
+        while a >= 0 {
+            w(", " + c_type(fn_spelling_ty(sp, ai)))
+            ai += 1
+            a = nnext[a]
+        }
+        w("))_f.fn)(_f.env")
+        a = nnext[f]
+        while a >= 0 {
+            w(", ")
+            gen_expr(a)
+            a = nnext[a]
+        }
+        w("); })")
+        return
+    }
     if nkind[f] == "ident" {
         let seq = gen_arg_temps(nnext[f])
         w("ache_u_" + ntext[f] + "(")
@@ -7392,6 +7468,40 @@ fn gen_program(prog: int) {
         }
         c = nnext[c]
     }
+
+    // Lambda env structs and lifted prototypes, node order.
+    let mut li2 = 0
+    while li2 < len(nkind) {
+        if nkind[li2] == "lambda" {
+            let mut ncaps = 0
+            let mut start = -1
+            if li2 < len(lam_cap_count) {
+                ncaps = lam_cap_count[li2]
+                start = lam_cap_start[li2]
+            }
+            if ncaps > 0 {
+                w("typedef struct {")
+                let mut j = 0
+                while j < ncaps {
+                    w(" " + c_type(lam_cap_ty[start + j]) + " ache_u_" +
+                      lam_cap_name[start + j] + ";")
+                    j += 1
+                }
+                w(" } ache_env_" + str(lambda_rank(li2)) + ";\n")
+            }
+            w("static " + c_type(lambda_ret_ty(li2)) + " ache_lam_" +
+              str(lambda_rank(li2)) + "(void* _env")
+            let mut pp = nchild[li2]
+            while pp >= 0 {
+                if nkind[pp] == "param" && ntext[pp] != "->" {
+                    w(", " + c_type(decl_type_ty(nchild[pp])))
+                }
+                pp = nnext[pp]
+            }
+            w(");\n")
+        }
+        li2 += 1
+    }
     // Prototypes, in source order.
     c = nchild[prog]
     while c >= 0 {
@@ -7417,6 +7527,61 @@ fn gen_program(prog: int) {
             w(");\n")
         }
         c = nnext[c]
+    }
+
+    // Lambda lifted definitions, node order.
+    li2 = 0
+    while li2 < len(nkind) {
+        if nkind[li2] == "lambda" {
+            let mut ncaps = 0
+            let mut start = -1
+            if li2 < len(lam_cap_count) {
+                ncaps = lam_cap_count[li2]
+                start = lam_cap_start[li2]
+            }
+            reset_locals()
+            let mut j = 0
+            while j < ncaps {
+                sym_add(lam_cap_name[start + j], lam_cap_ty[start + j],
+                        lam_cap_tname[start + j], 0)
+                sym_id[nsyms] = -2 - j
+                j += 1
+            }
+            w("static " + c_type(lambda_ret_ty(li2)) + " ache_lam_" +
+              str(lambda_rank(li2)) + "(void* _env0")
+            let mut pp = nchild[li2]
+            while pp >= 0 {
+                if nkind[pp] == "param" && ntext[pp] != "->" {
+                    let ty = decl_type_ty(nchild[pp])
+                    let id = shadow_id(ntext[pp])
+                    sym_add(ntext[pp], ty, type_node_name(nchild[pp]), 0)
+                    sym_id[nsyms] = id
+                    w(", __attribute__((unused)) " + c_type(ty) + " ")
+                    w_sym_name(ntext[pp], id)
+                }
+                pp = nnext[pp]
+            }
+            w(") {\n")
+            if ncaps > 0 {
+                w("ache_env_" + str(lambda_rank(li2)) + "* _env = _env0; (void)_env;\n")
+            } else {
+                w("(void)_env0;\n")
+            }
+            let body = lambda_body_node(li2)
+            if nkind[body] == "block" {
+                gen_block(body)
+            } else if lambda_ret_ty(li2) == 4 {
+                w("(void)(")
+                gen_expr(body)
+                w(");\n")
+            } else {
+                w("return ")
+                gen_expr(body)
+                w(";\n")
+            }
+            w("}\n")
+        }
+        li2 += 1
     }
     // Definitions, in source order.
     c = nchild[prog]
@@ -7444,7 +7609,7 @@ fn gen_program(prog: int) {
                 if (ty == 7 || ty == 10) && nchild[p] >= 0 {
                     tname = ntext[nchild[p]]
                 }
-                if (ty == 14 || ty == 15) && nchild[p] >= 0 {
+                if (ty == 14 || ty == 15 || ty == 16) && nchild[p] >= 0 {
                     tname = type_node_name(nchild[p])
                 }
                 sym_add(ntext[p], ty, tname, 0)
@@ -7967,6 +8132,7 @@ fn emit_prelude() {
     w("}\n")
     w("typedef struct { int64_t *data; int64_t len, cap; } AcheArray;\n")
     w("typedef struct { int64_t tag; int64_t v; } AcheOpt;\n")
+    w("typedef struct { void* fn; void* env; } AcheFn;\n")
     w("static __attribute__((unused)) const char* ache_join(AcheArray* a, const char* sep) {\n")
     w("  size_t total = 1, sl = strlen(sep);\n")
     w("  for (int64_t i = 0; i < a->len; i++) {\n")
