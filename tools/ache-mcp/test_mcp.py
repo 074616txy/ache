@@ -257,6 +257,99 @@ def main():
             (want_code, want_line, r)
     print("PASS rust refusal diagnostics")
 
+
+    # C samples: convert + run against pinned expected output,
+    # then differential-test against cc. cc is a hard
+    # requirement of this server, so identical is asserted
+    # unconditionally.
+    c_expected = {
+        "fib": "fib(0)=0\nfib(1)=1\nfib(2)=1\nfib(3)=2\n"
+               "fib(4)=3\nfib(5)=5\nfib(6)=8\nfib(7)=13\n"
+               "fib(8)=21\nfib(9)=34\nfib(10)=55\n"
+               "gcd=21\n-3 -1\n",
+        "arrays": "1 2 2 5 7 8 9\nsum=34 min=1 max=9\n",
+        "textstats": "ache-lang len=9\nupper:ACHE-LANG\n"
+                     "cmp=-1\nfind=-lang\n4 words\n",
+        "shapes": "origin=(3,4) w=5 h=6 area=30\narea2=36\n"
+                  "0:zero\n1:one\n2:small\n3:small\n"
+                  "4:other\n-1:other\nfall=110\n",
+        "floatfmt": "pi=3.14\npi=3.141593\n"
+                    "sum=3.750 prod=3.125 div=3.500\n"
+                    "neg=-0.13 zero=0.00 big=1.2e+04\n"
+                    "width=[    3.14] left=[3.14    ]\n"
+                    "g=0.1 1e+06 0.333333\n"
+                    "sqrt=1.414214 floor=2 ceil=3\n"
+                    "round=2.67 2 4\n",
+        "loops": "total=75\nn=5 five\nnext=101\nnext=202\n"
+                 "next=303\ncounter=3 hidden=16\nodds=25\n",
+        "numtheory": "primes=15 sum=328\n"
+                     "u=4294967295 u+1=0\nwrap=-294967296\n"
+                     "bits=1039 ff 10\natoi=-42 atof=250.00\n"
+                     "color=5\nfact=2432902008176640000\n",
+        "wordcount": "banana 1\nfig 2\npear 3\n"
+                     "3 distinct, 6 total (19)\n",
+    }
+    for sample, want_out in c_expected.items():
+        src = open(os.path.join(HERE, "samples",
+                                sample + ".c")).read()
+        conv = tool("convert_library",
+                    {"language": "c", "code": src,
+                     "name": sample})
+        assert conv["ok"], (sample, conv)
+        assert conv["check"]["ok"], (sample, conv)
+        ran = tool("run_ache", {"code": conv["ache_code"]})
+        assert ran["rc"] == 0 and ran["stdout"] == want_out, \
+            (sample, ran)
+        diff = tool("differential_test",
+                    {"language": "c", "code": src})
+        assert diff["identical"], (sample, diff)
+        print("PASS convert+run c/%s (%.1fms, %d -> %d bytes)"
+              % (sample, conv["convert_ms"], conv["source_bytes"],
+                 conv["ache_bytes"]))
+
+    # C refusals: unsupported header, malloc/pointers, goto,
+    # union, float, unsigned 64-bit, function-like macro,
+    # array decay, double arrays, printf %p.
+    c_bad = [
+        ("#include <pthread.h>\nint main(void) { return 0; }\n",
+         "unsupported-import", 1),
+        ("#include <stdlib.h>\nint main(void) {\n"
+         "    int *p = malloc(4);\n    return p[0];\n}\n",
+         "unsupported-type", 3),
+        ("int main(void) { goto end; end: return 0; }\n",
+         "unsupported", 1),
+        ("union U { int i; double d; };\n"
+         "int main(void) { return 0; }\n", "unsupported", 1),
+        ("int f(int *a) { return a[0]; }\n"
+         "int main(void) { return 0; }\n",
+         "unsupported-type", 1),
+        ("int main(void) { float f = 1.5f; return (int)f; }\n",
+         "unsupported-type", 1),
+        ("unsigned long long x;\n"
+         "int main(void) { return 0; }\n",
+         "unsupported-type", 1),
+        ("#define MAX(a, b) ((a) > (b) ? (a) : (b))\n"
+         "int main(void) { return MAX(1, 2); }\n",
+         "unsupported", 1),
+        ("int main(void) {\n    int a[3];\n"
+         "    int *p = a;\n    return p[0];\n}\n",
+         "unsupported-type", 3),
+        ("double xs[3];\nint main(void) { return 0; }\n",
+         "unsupported-type", 1),
+        ("#include <stdio.h>\nint main(void) {\n"
+         "    printf(\"%p\\n\", 0);\n    return 0;\n}\n",
+         "unsupported", 3),
+    ]
+    for code, want_code, want_line in c_bad:
+        r = tool("convert_library",
+                 {"language": "C", "code": code})
+        assert not r["ok"], r
+        assert any(d["code"] == want_code
+                   and d["line"] == want_line
+                   for d in r["diagnostics"]), \
+            (want_code, want_line, r)
+    print("PASS c refusal diagnostics")
+
     # refusal is a clean diagnostic, not wrong code
     bad = tool("convert_library", {"language": "python", "code":
                "import os\n\ndef f(x):\n    return x + 1\n"})

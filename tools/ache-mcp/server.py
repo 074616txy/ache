@@ -22,6 +22,7 @@ from convert import convert_python, BUILTINS  # noqa: E402
 from convert_js import convert_javascript  # noqa: E402
 from convert_go import convert_go  # noqa: E402
 from convert_rust import convert_rust  # noqa: E402
+from convert_c import convert_c  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", ".."))
@@ -88,11 +89,11 @@ def tool_convert_library(a):
     lang = (a.get("language") or "").lower()
     code = a.get("code") or ""
     if lang not in ("python", "py", "javascript", "js",
-                    "go", "golang", "rust", "rs"):
+                    "go", "golang", "rust", "rs", "c"):
         return {"ok": False, "ache_code": None, "diagnostics": [{
             "line": 0, "code": "unsupported-language",
             "message": "language %r is not supported yet; "
-                       "supported: python, javascript, go, rust"
+                       "supported: python, javascript, go, rust, c"
                        % lang}]}
     t0 = time.perf_counter()
     if lang in ("javascript", "js"):
@@ -101,6 +102,8 @@ def tool_convert_library(a):
         convert = convert_go
     elif lang in ("rust", "rs"):
         convert = convert_rust
+    elif lang == "c":
+        convert = convert_c
     else:
         convert = convert_python
     r = convert(code, a.get("name") or "library")
@@ -277,7 +280,15 @@ REFERENCE = {
              "missing map key, chr out of range: print a message "
              "to stderr and exit 1. IO/usage errors exit 2.",
     "conversion": "convert_library supports Python, "
-                  "JavaScript, Go, and Rust. Rust: typed "
+                  "JavaScript, Go, Rust, and C. C: typed "
+                  "functions, structs by value, internal fixed "
+                  "arrays, char * strings, switch fallthrough, "
+                  "printf/string.h/stdlib/math subsets, LP64 "
+                  "widths normalized (int wraps at 32 bits), "
+                  "exact printf float formatting; pointers "
+                  "beyond char *, malloc, unions, goto, "
+                  "function pointers, float and unsigned "
+                  "64-bit refused. Rust: typed "
                   "functions, struct+impl methods (&mut self "
                   "writeback), enums/match, internal "
                   "Vec<i64>/Vec<String> and "
@@ -324,6 +335,44 @@ def tool_differential_test(a):
         return {"ok": False, "stage": "convert",
                 "diagnostics": conv["diagnostics"]}
     with tempfile.TemporaryDirectory(prefix="ache-mcp-") as d:
+        if lang == "c":
+            cc = os.environ.get("ACHE_CC") or shutil.which("cc")
+            if not cc or not os.access(cc, os.X_OK):
+                return {"ok": False, "stage": "runtime",
+                        "diagnostics": [{
+                            "line": 0,
+                            "code": "runtime-unavailable",
+                            "message": "cc not found on PATH; "
+                                       "cannot differential-test "
+                                       "c (set ACHE_CC)"}]}
+            orig_path = os.path.join(d, "main.c")
+            exe_path = os.path.join(d, "orig")
+            with open(orig_path, "w") as f:
+                f.write(code)
+            comp = run_limited(
+                [cc, "-std=c11", "-O2", "-fwrapv", orig_path,
+                 "-o", exe_path, "-lm"],
+                timeout=60, cwd=d, as_limit=8 << 30)
+            if comp["rc"] != 0:
+                return {"ok": False, "stage": "runtime",
+                        "diagnostics": [{
+                            "line": 0,
+                            "code": "cc-compile-failed",
+                            "message": comp["stderr"][:2000]}],
+                        "ache_code": conv["ache_code"]}
+            orig = run_limited([exe_path], timeout=30, cwd=d)
+            conv_run = tool_run_ache({"code": conv["ache_code"]})
+            same = orig["stdout"] == conv_run.get("stdout") and \
+                orig["rc"] == conv_run.get("rc")
+            return {"ok": same, "identical": same,
+                    "original": {"rc": orig["rc"],
+                                 "stdout": orig["stdout"],
+                                 "stderr": orig["stderr"]},
+                    "converted": {"rc": conv_run.get("rc"),
+                                  "stdout": conv_run.get("stdout"),
+                                  "stderr": conv_run.get("stderr")},
+                    "ache_code": conv["ache_code"],
+                    "convert_ms": conv["convert_ms"]}
         if lang in ("rust", "rs"):
             rustc = os.environ.get("ACHE_RUSTC") or \
                 shutil.which("rustc")
@@ -431,7 +480,7 @@ TOOLS = [
      "Returns Ache code or per-line diagnostics for constructs that "
      "cannot be converted provably. Never guesses.",
      {"language": {"type": "string",
-                   "description": "Source language: python, javascript, go, or rust"},
+                   "description": "Source language: python, javascript, go, rust, or c"},
       "code": {"type": "string", "description": "Full source code"},
       "name": {"type": "string", "description": "Library name"}},
      ["language", "code"], tool_convert_library),
