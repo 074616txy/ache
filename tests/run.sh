@@ -9457,5 +9457,10 @@ printf 'let x = "unterminated\n' > "$T/ache-fmt-badstr.ache"
 expect_fail 1 "fmt unterminated string" "$T/ache-fmt" "$T/ache-fmt-badstr.ache" > /dev/null 2>&1
 expect_fail 2 "fmt usage" "$T/ache-fmt" 2>/dev/null
 echo "PASS fmt fixtures"
+# LSP server: real Content-Length framing against tools/ache-lsp,
+# diagnostics from the seed checker, hover, symbols, formatting
+# through the fmt binary built above.
+$TO python3 tests/lsp_driver.py "$SEED" "$T/ache-fmt" \
+    || { echo "FAIL lsp driver"; exit 1; }
 
 echo "ALL TESTS PASS"

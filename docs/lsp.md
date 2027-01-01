@@ -1,0 +1,74 @@
+# Editor support (LSP)
+
+`tools/ache-lsp` is a language server speaking LSP over stdio. It
+gives you:
+
+- diagnostics from `ache check`, refreshed on open/change/save
+- hover for builtins, keywords, and top-level declarations
+- document symbols for `fn` / `struct` / `enum` declarations
+- formatting through `tools/fmt.ache`
+
+It is a single Python 3 script with no dependencies. It finds the
+checker at `seed/ache` (building it from `seed/ache.c` into a temp
+cache if needed) and builds the formatter the same way on first use.
+Override either with environment variables:
+
+- `ACHE_BIN` — path to an `ache` checker binary
+- `ACHE_FMT` — path to a prebuilt formatter binary
+
+## Neovim
+
+```lua
+vim.api.nvim_create_autocmd("FileType", {
+  pattern = "ache",
+  callback = function()
+    vim.lsp.start({
+      name = "ache-lsp",
+      cmd = { "python3", "/path/to/ache/tools/ache-lsp" },
+      root_dir = vim.fs.dirname(vim.fs.find({ "seed" }, { upward = true })[1]),
+    })
+  end,
+})
+vim.filetype.add({ extension = { ache = "ache" } })
+```
+
+## Helix
+
+In `~/.config/helix/languages.toml`:
+
+```toml
+[[language]]
+name = "ache"
+scope = "source.ache"
+file-types = ["ache"]
+language-servers = ["ache-lsp"]
+
+[language-server.ache-lsp]
+command = "python3"
+args = ["/path/to/ache/tools/ache-lsp"]
+```
+
+## Emacs (eglot)
+
+```elisp
+(add-to-list 'eglot-server-programs
+             '(ache-mode . ("python3" "/path/to/ache/tools/ache-lsp")))
+```
+
+## VS Code
+
+There is no marketplace extension yet. With a generic LSP client
+extension, register a server for language id `ache` (files
+`*.ache`) running:
+
+```
+python3 /path/to/ache/tools/ache-lsp
+```
+
+## Notes
+
+- Sync is full-document; positions are UTF-16 as usual.
+- Diagnostics are exactly what `ache check` prints for the buffer,
+  including its positions.
+- Formatting returns no edits when the formatter refuses the file
+  (for example a comment inside parentheses) instead of guessing.
