@@ -4621,7 +4621,7 @@ static void gen_program(int prog) {
            "  if (tail > SIZE_MAX - 1 - len) { fprintf(stderr, \"replace: result too large\\n\"); exit(1); }\n"
            "  if (len + tail + 1 > cap) { cap = len + tail + 1; r = realloc(r, cap); }\n"
            "  memcpy(r + len, p, tail + 1);\n"
-           "  if (cap > 2 * (len + tail + 1)) r = realloc(r, len + tail + 1);\n"
+           "  if (cap > 2 * (len + tail + 1)) { char* nb = ache_try_realloc(r, len + tail + 1); if (nb) r = nb; }\n"
            "  return r;\n"
            "}\n"
            "/* Filling a buffer with a cycling pattern (repeat, pad) by\n"
