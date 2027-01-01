@@ -119,11 +119,20 @@ fn lex_all(src: string) {
             i += 1
             line += 1
             col = 1
-        } else if c == 32 || c == 9 || c == 13 {
+        } else if c == 13 {
+            // CR ends the line; a following LF is the second
+            // half of one CRLF terminator, not another line
+            i += 1
+            if i < n && byte_at(src, i) == 10 {
+                i += 1
+            }
+            line += 1
+            col = 1
+        } else if c == 32 || c == 9 {
             i += 1
             col += 1
         } else if c == 47 && i + 1 < n && byte_at(src, i + 1) == 47 {
-            while i < n && byte_at(src, i) != 10 {
+            while i < n && byte_at(src, i) != 10 && byte_at(src, i) != 13 {
                 i += 1
                 col += 1
             }
@@ -210,6 +219,7 @@ fn lex_all(src: string) {
             while i < n && !closed {
                 if byte_at(src, i) == 10 {
                     // a raw newline ends the string: unterminated
+                    // (a raw CR stays string data, as before)
                     i = n
                 } else if byte_at(src, i) == 92 {
                     // escape: only \n \t \r \\ and \" are valid;
@@ -2113,7 +2123,8 @@ fn check_call(idx: int) {
 }
 
 // Canonical key for a literal match pattern, so duplicates are
-// caught by value, not spelling: 01, 1_0 and 10 collide, as do
+// caught by value, not spelling: 010, 0_010, 1_0 and 10
+// collide (leading zeros are decimal, never octal), as do
 // 1.50 and 1.5, and -0 is 0. Floats compare as decimal text, so
 // two spellings that round to the same double but differ as
 // decimals are not caught.
@@ -3203,6 +3214,7 @@ let mut out_big = [""]
 let mut gen_name_seq = 0
 let mut gen_skip_sym = -1
 let mut gen_in_main = 0
+let mut gen_snap_depth = 0
 
 fn w(s: string) {
     push(out_chunks, s)
@@ -3462,9 +3474,22 @@ fn gen_expr(idx: int) {
            (byte_at(text, 1) == 120 || byte_at(text, 1) == 88) {
             hex = true
         }
-        if kind == "int" && !hex {
-            while i + 1 < len(text) && byte_at(text, i) == 48 {
+        if !hex {
+            // Decimal literals have no octal form: underscores
+            // are separators and leading zeros are decimal, so
+            // 0_010 is ten and 0_08 is eight. Skip zeros and
+            // underscores alike up to the first nonzero digit
+            // (skipping zeros alone left 010 behind the
+            // underscore, which C read as octal); an integer
+            // part of nothing but zeros and underscores, as in
+            // 0_ or 0_.5, emits one zero, never a bare LL.
+            while i < len(text) &&
+                  (byte_at(text, i) == 48 || byte_at(text, i) == 95) {
                 i += 1
+            }
+            if i == len(text) || byte_at(text, i) == 46 ||
+               byte_at(text, i) == 101 || byte_at(text, i) == 69 {
+                w("0")
             }
         }
         // Underscores removed in bulk: rebuilding chr by chr
@@ -3482,12 +3507,17 @@ fn gen_expr(idx: int) {
     }
     if kind == "string" {
         // A raw CR byte is legal in an Ache string but would
-        // break the C literal; emit it as the \r escape. Slice
-        // the runs between CRs and join them: rebuilding chr by
+        // break the C literal; emit it as the \r escape. A
+        // trigraph spelling (two question marks and one of
+        // =/'()!<>-) is ordinary bytes in Ache but C would
+        // rewrite it, or warn it into a -Werror failure; break
+        // it with the \? escape between the question marks,
+        // which keeps the value byte for byte. Slice the runs
+        // between rewrites and join them: rebuilding chr by
         // chr with += copies the whole prefix each step, which
         // is quadratic time and retained memory on a long
         // literal that happens to contain one CR.
-        if index_of(text, "\r") < 0 {
+        if index_of(text, "\r") < 0 && index_of(text, "??") < 0 {
             w(text)
             return
         }
@@ -3501,6 +3531,15 @@ fn gen_expr(idx: int) {
                 }
                 push(parts, "\\r")
                 i += 1
+                run = i
+            } else if byte_at(text, i) == 63 && i + 2 < len(text) &&
+                      byte_at(text, i + 1) == 63 &&
+                      contains("=/'()!<>-", chr(byte_at(text, i + 2))) {
+                if run < i {
+                    push(parts, slice(text, run, i))
+                }
+                push(parts, "?\\?")
+                i += 2
                 run = i
             } else {
                 i += 1
@@ -4231,6 +4270,17 @@ fn gen_call(idx: int) {
     cg_die("call target", idx)
 }
 
+// Free the enclosing for-in snapshots, innermost first. A
+// return inside a loop body would otherwise leak every
+// snapshot it jumps over.
+fn gen_free_snaps() {
+    let mut d = gen_snap_depth - 1
+    while d >= 0 {
+        w("free(_a" + str(d) + "->data); free(_a" + str(d) + "); ")
+        d -= 1
+    }
+}
+
 fn gen_stmt(idx: int) {
     let kind = nkind[idx]
     if kind == "expr" {
@@ -4256,16 +4306,31 @@ fn gen_stmt(idx: int) {
         // main must still return an int exit code.
         if nchild[idx] >= 0 && infer(nchild[idx]) == 4 {
             gen_expr(nchild[idx])
-            if gen_in_main != 0 {
-                w("; return ache_finish();\n")
-            } else {
-                w("; return;\n")
-            }
-        } else if nchild[idx] < 0 {
+            w("; ")
+            gen_free_snaps()
             if gen_in_main != 0 {
                 w("return ache_finish();\n")
             } else {
                 w("return;\n")
+            }
+        } else if nchild[idx] < 0 {
+            gen_free_snaps()
+            if gen_in_main != 0 {
+                w("return ache_finish();\n")
+            } else {
+                w("return;\n")
+            }
+        } else if gen_snap_depth > 0 {
+            // Evaluate first: the value may read the loop
+            // variable or the array being walked.
+            w("{ __auto_type _r = (")
+            gen_expr(nchild[idx])
+            w("); ")
+            gen_free_snaps()
+            if gen_in_main != 0 {
+                w("return ache_finish_code(_r); }\n")
+            } else {
+                w("return _r; }\n")
             }
         } else if gen_in_main != 0 {
             // A valued return from main is an exit code like
@@ -4349,21 +4414,28 @@ fn gen_for(idx: int) {
             elem = 3
         }
         let id = shadow_id(ntext[idx])
-        w("{ AcheArray* _a = ")
+        let snap = gen_snap_depth
+        gen_snap_depth += 1
+        w("{ AcheArray* _a" + str(snap) + " = ache_arr_snapshot(")
         gen_expr(range)
         sym_add(ntext[idx], elem, "", 0)
         sym_id[nsyms] = id
-        w("; int64_t _n = _a->len;\n")
+        w("); int64_t _n" + str(snap) + " = _a" + str(snap) + "->len;\n")
         if elem == 3 {
-            w("for (int64_t _i = 0; _i < _n; _i++) { const char* ")
+            w("for (int64_t _i" + str(snap) + " = 0; _i" + str(snap) +
+              " < _n" + str(snap) + "; _i" + str(snap) +
+              "++) { const char* ")
         } else {
-            w("for (int64_t _i = 0; _i < _n; _i++) { int64_t ")
+            w("for (int64_t _i" + str(snap) + " = 0; _i" + str(snap) +
+              " < _n" + str(snap) + "; _i" + str(snap) +
+              "++) { int64_t ")
         }
         w_sym_name(ntext[idx], id)
         if elem == 3 {
-            w(" = (const char*)(uintptr_t)_a->data[_i]; (void)")
+            w(" = (const char*)(uintptr_t)_a" + str(snap) +
+              "->data[_i" + str(snap) + "]; (void)")
         } else {
-            w(" = _a->data[_i]; (void)")
+            w(" = _a" + str(snap) + "->data[_i" + str(snap) + "]; (void)")
         }
         w_sym_name(ntext[idx], id)
         w(";\n")
@@ -4375,7 +4447,8 @@ fn gen_for(idx: int) {
             c = nnext[c]
         }
         locals_truncate(saved2)
-        w("} }\n")
+        gen_snap_depth -= 1
+        w("} free(_a" + str(snap) + "->data); free(_a" + str(snap) + "); }\n")
         locals_truncate(saved)
         return
     }
@@ -5017,7 +5090,11 @@ fn emit_prelude() {
     w("typedef struct { int64_t *data; int64_t len, cap; } AcheArray;\n")
     w("static __attribute__((unused)) const char* ache_join(AcheArray* a, const char* sep) {\n")
     w("  size_t total = 1, sl = strlen(sep);\n")
-    w("  for (int64_t i = 0; i < a->len; i++) total += strlen((const char*)(uintptr_t)a->data[i]) + sl;\n")
+    w("  for (int64_t i = 0; i < a->len; i++) {\n")
+    w("    size_t n = strlen((const char*)(uintptr_t)a->data[i]);\n")
+    w("    if (sl > SIZE_MAX - total || n > SIZE_MAX - total - sl) { fprintf(stderr, \"join: result too large\\n\"); exit(1); }\n")
+    w("    total += n + sl;\n")
+    w("  }\n")
     w("  char* r = malloc(total); size_t off = 0;\n")
     w("  for (int64_t i = 0; i < a->len; i++) {\n")
     w("    if (i) { memcpy(r + off, sep, sl); off += sl; }\n")
@@ -5374,10 +5451,12 @@ fn emit_prelude() {
     w("  if (!b[0]) return ache_path_dup(a, an);\n")
     w("  size_t bn = strlen(b);\n")
     w("  int slash = a[an-1] != '/';\n")
-    w("  char* r = malloc(an + slash + bn + 1);\n")
+    w("  size_t need = an + (size_t)slash;\n")
+    w("  if (need < an || bn >= SIZE_MAX - need) { fprintf(stderr, \"path_join: result too large\\n\"); exit(1); }\n")
+    w("  char* r = malloc(need + bn + 1);\n")
     w("  memcpy(r, a, an);\n")
     w("  if (slash) r[an] = '/';\n")
-    w("  memcpy(r + an + slash, b, bn + 1);\n")
+    w("  memcpy(r + need, b, bn + 1);\n")
     w("  return r;\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_path_dir(const char* p) {\n")
@@ -5435,6 +5514,18 @@ fn emit_prelude() {
     w("  va_list ap; va_start(ap, n);\n")
     w("  for (int i = 0; i < n; i++) a->data[i] = va_arg(ap, int64_t);\n")
     w("  va_end(ap); return a;\n")
+    w("}\n")
+    w("/* for-in iterates a snapshot: the elements are copied at loop\n")
+    w("   entry, so pushing, clearing or writing the source array in\n")
+    w("   the body cannot change what the loop still visits. Shallow:\n")
+    w("   string elements share their text, as everywhere else. */\n")
+    w("static __attribute__((unused)) AcheArray* ache_arr_snapshot(AcheArray* a) {\n")
+    w("  if (a->len < 0 || (uint64_t)a->len > SIZE_MAX / sizeof(int64_t)) { fprintf(stderr, \"array snapshot: result too large\\n\"); exit(1); }\n")
+    w("  AcheArray* r = malloc(sizeof(AcheArray));\n")
+    w("  r->len = a->len; r->cap = a->len > 4 ? a->len : 4;\n")
+    w("  r->data = malloc(sizeof(int64_t) * (size_t)r->cap);\n")
+    w("  if (a->len) memcpy(r->data, a->data, sizeof(int64_t) * (size_t)a->len);\n")
+    w("  return r;\n")
     w("}\n")
     w("static __attribute__((unused)) int64_t ache_arr_get(AcheArray* a, int64_t i) {\n")
     w("  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds: %lld (len %lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n")
@@ -5712,6 +5803,7 @@ fn emit_prelude() {
     w("}\n")
     w("static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {\n")
     w("  size_t la=strlen(a), lb=strlen(b);\n")
+    w("  if (lb >= SIZE_MAX - la) { fprintf(stderr, \"strcat: result too large\\n\"); exit(1); }\n")
     w("  char* r=malloc(la+lb+1); memcpy(r,a,la); memcpy(r+la,b,lb+1); return r;\n")
     w("}\n")
 }

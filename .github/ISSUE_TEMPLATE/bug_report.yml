@@ -1,0 +1,104 @@
+name: Bug report
+description: Report a bug in the Ache compiler, standard library, or tooling.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Please keep the reproduction as small
+        as possible so it can be confirmed and fixed quickly.
+
+        If this is a security issue, do not post it here. Follow the
+        private reporting process in
+        [SECURITY.md](https://github.com/ache-lang/ache/blob/main/SECURITY.md)
+        instead, and do not include exploit details in a public issue.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: A short description of what went wrong.
+      placeholder: The compiler accepts / rejects / crashes on ...
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction program
+      description: >-
+        The smallest complete Ache program that reproduces the bug.
+        Remove anything that is not needed to trigger it. If the bug
+        needs more than one file, note the file names above each part.
+      placeholder: |
+        fn main() {
+            print("hello")
+        }
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: >-
+        What you expected to happen. Include the expected stdout,
+        stderr, and exit code where they matter.
+      placeholder: |
+        stdout: ...
+        stderr: (none)
+        exit code: 0
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: >-
+        What actually happened. Paste the exact stdout, stderr, and
+        exit code; do not paraphrase diagnostics or crash output.
+      placeholder: |
+        stdout: ...
+        stderr: ...
+        exit code: ...
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: Command run
+      description: The exact command line you ran, including all flags.
+      placeholder: ./seed/ache check repro.ache
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Ache version or commit
+      description: >-
+        The release version, or the full commit hash if you built from
+        source. Run `git rev-parse HEAD` in your checkout if unsure.
+      placeholder: e.g. the full 40-character commit hash of your checkout
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and architecture
+      description: Your OS (with version) and CPU architecture.
+      placeholder: e.g. Debian 13, x86_64 / macOS 15, arm64
+    validations:
+      required: true
+  - type: checkboxes
+    id: security-check
+    attributes:
+      label: Security check
+      description: >-
+        Security reports must not be filed as public issues. See
+        [SECURITY.md](https://github.com/ache-lang/ache/blob/main/SECURITY.md)
+        for how to report a vulnerability privately.
+      options:
+        - label: >-
+            This is not a security report. I have checked SECURITY.md
+            and this issue contains no exploit details or other
+            sensitive information.
+          required: true

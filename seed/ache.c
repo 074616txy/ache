@@ -83,7 +83,25 @@ static const char *keywords[] = {
 };
 static int peek(void) { return pos < srclen ? (unsigned char)src[pos] : 0; }
 static int peek2(void) { return pos + 1 < srclen ? (unsigned char)src[pos+1] : 0; }
-static int adv(void) { int c = peek(); if (c) { pos++; if (c=='\n') { line_no++; col_no=1; } else col_no++; } return c; }
+/* Line terminators are LF, CR, and CRLF counted once: a CR
+   ends the line, and an LF immediately after it is the second
+   half of the same terminator, not another line. */
+static int prev_cr;
+static int adv(void) {
+    int c = peek();
+    if (c) {
+        pos++;
+        if (c == '\r') { line_no++; col_no = 1; }
+        else if (c == '\n') { if (!prev_cr) line_no++; col_no = 1; }
+        else col_no++;
+        prev_cr = c == '\r';
+    }
+    return c;
+}
+/* Inside a string a raw CR is data, not a terminator (the \r
+   escape spells the same byte), so it advances the column only,
+   exactly as the Ache lexer mirrors count it. */
+static void adv_col(void) { if (peek()) { pos++; col_no++; prev_cr = 0; } }
 static void push_tok(int kind, int l, int c, const char *s, size_t n) {
     if (ntoks == toks_cap) { toks_cap = toks_cap*2 + 256; toks = realloc(toks, toks_cap*sizeof(Token)); }
     toks[ntoks++] = (Token){kind, l, c, s, n};
@@ -96,7 +114,7 @@ static void lex_all(void) {
     while (peek()) {
         int c = peek();
         if (c==' '||c=='\t'||c=='\r'||c=='\n') { adv(); continue; }
-        if (c=='/' && peek2()=='/') { while (peek() && peek()!='\n') adv(); continue; }
+        if (c=='/' && peek2()=='/') { while (peek() && peek()!='\n' && peek()!='\r') adv(); continue; }
         int l = line_no, cc = col_no; size_t start = pos;
         if (isalpha(c) || c=='_') {
             while (isalnum(peek()) || peek()=='_') adv();
@@ -145,9 +163,9 @@ static void lex_all(void) {
                         fprintf(stderr, "'\n");
                         exit(1);
                     }
-                    adv();
+                    adv_col();
                 }
-                if (peek() && peek()!='\n') adv();
+                if (peek() && peek()!='\n') adv_col();
             }
             if (peek() != '"') { fprintf(stderr, "error %d:%d unterminated string\n", l, cc); exit(1); }
             adv(); push_tok(T_STRING, l, cc, src+start, pos-start);
@@ -932,6 +950,7 @@ static const char *expr_type_name(int idx, size_t *out_n);
 static void check_same_type_name(int expr, const char *want, size_t want_n, const char *what);
 static int gen_name_seq;
 static int gen_in_main;
+static int gen_snap_depth;
 static int shadow_id(const char *name, size_t n) {
     if (local_find(name, n) >= 0 || global_lookup(name, n) >= 0)
         return ++gen_name_seq;
@@ -1177,9 +1196,23 @@ static void gen_expr(int idx) {
     switch (nd->kind) {
         case N_INT: case N_FLOAT: {
             size_t i = 0;
-            if (nd->kind == N_INT &&
-                !(nd->n > 2 && nd->s[0]=='0' && (nd->s[1]=='x' || nd->s[1]=='X')))
-                while (i + 1 < nd->n && nd->s[i] == '0') i++;
+            int hex = nd->kind == N_INT && nd->n > 2 &&
+                      nd->s[0]=='0' && (nd->s[1]=='x' || nd->s[1]=='X');
+            if (!hex) {
+                /* Decimal literals have no octal form: underscores
+                   are separators and leading zeros are decimal, so
+                   0_010 is ten and 0_08 is eight. Skip zeros and
+                   underscores alike up to the first nonzero digit
+                   (skipping zeros alone left 010 behind the
+                   underscore, which C read as octal); an integer
+                   part of nothing but zeros and underscores, as in
+                   0_ or 0_.5, emits one zero, never a bare LL. */
+                while (i < nd->n && (nd->s[i] == '0' || nd->s[i] == '_'))
+                    i++;
+                if (i == nd->n || nd->s[i] == '.' ||
+                    nd->s[i] == 'e' || nd->s[i] == 'E')
+                    putchar('0');
+            }
             for (; i < nd->n; i++)
                 if (nd->s[i] != '_') putchar(nd->s[i]);
             if (nd->kind == N_INT) printf("LL");
@@ -1188,12 +1221,22 @@ static void gen_expr(int idx) {
         case N_STRING: {
             /* A raw CR byte is legal in an Ache string but would
                break the C literal; emit it as the \r escape.
-               Escape sequences in the token are two ordinary
-               bytes here and pass through untouched. */
+               A trigraph spelling (??/ and friends) is ordinary
+               bytes in Ache but C would rewrite it, or warn it
+               into a -Werror failure; break it with the \?
+               escape between the two question marks, which
+               keeps the value byte for byte. Escape sequences
+               in the token are two ordinary bytes here and pass
+               through untouched. */
             size_t i;
             for (i = 0; i < nd->n; i++) {
                 if (nd->s[i] == '\r') printf("\\r");
-                else putchar((unsigned char)nd->s[i]);
+                else if (nd->s[i] == '?' && i + 2 < nd->n &&
+                         nd->s[i+1] == '?' &&
+                         strchr("=/'()!<>-", nd->s[i+2])) {
+                    printf("?\\?");
+                    i++;
+                } else putchar((unsigned char)nd->s[i]);
             }
             break;
         }
@@ -1524,6 +1567,13 @@ static void gen_expr(int idx) {
     }
 }
 static void gen_block(int idx);
+/* Free the enclosing for-in snapshots, innermost first. A
+   return inside a loop body would otherwise leak every
+   snapshot it jumps over. */
+static void gen_free_snaps(void) {
+    for (int d = gen_snap_depth - 1; d >= 0; d--)
+        printf("free(_a%d->data); free(_a%d); ", d, d);
+}
 static void gen_stmt(int idx) {
     Node *nd = &nodes[idx];
     switch (nd->kind) {
@@ -1562,9 +1612,19 @@ static void gen_stmt(int idx) {
                main must still return an int exit code. */
             if (nd->child >= 0 && infer(nd->child) == TY_VOID) {
                 gen_expr(nd->child);
-                printf("; return%s;\n", gen_in_main ? " ache_finish()" : "");
-            } else if (nd->child < 0) {
+                printf("; "); gen_free_snaps();
                 printf("return%s;\n", gen_in_main ? " ache_finish()" : "");
+            } else if (nd->child < 0) {
+                gen_free_snaps();
+                printf("return%s;\n", gen_in_main ? " ache_finish()" : "");
+            } else if (gen_snap_depth > 0) {
+                /* Evaluate first: the value may read the loop
+                   variable or the array being walked. */
+                printf("{ __auto_type _r = (");
+                gen_expr(nd->child);
+                printf("); "); gen_free_snaps();
+                printf(gen_in_main ? "return ache_finish_code(_r); }\n"
+                                   : "return _r; }\n");
             } else if (gen_in_main) {
                 /* A valued return from main is an exit code like
                    any other: 0 (or 256, which the OS also reports
@@ -1594,27 +1654,38 @@ static void gen_stmt(int idx) {
                 int saved = nsyms;
                 int elem = infer(range) == TY_ARR_STR ? TY_STR : TY_INT;
                 int id = shadow_id(nd->s, nd->n);
-                printf("{ AcheArray* _a = ");
+                /* Snapshot the elements, not just the length: the
+                   body may mutate the array it is walking, and a
+                   live view would skip, repeat or stale-read. */
+                int snap = gen_snap_depth++;
+                printf("{ AcheArray* _a%d = ache_arr_snapshot(", snap);
                 gen_expr(range);
                 local_add(nd->s, nd->n, elem);
                 syms[nsyms-1].id = id;
-                printf("; int64_t _n = _a->len;\n");
+                printf("); int64_t _n%d = _a%d->len;\n", snap, snap);
                 if (elem == TY_STR)
-                    printf("for (int64_t _i = 0; _i < _n; _i++) { const char* ");
+                    printf("for (int64_t _i%d = 0; _i%d < _n%d; _i%d++) { const char* ",
+                           snap, snap, snap, snap);
                 else
-                    printf("for (int64_t _i = 0; _i < _n; _i++) { int64_t ");
+                    printf("for (int64_t _i%d = 0; _i%d < _n%d; _i%d++) { int64_t ",
+                           snap, snap, snap, snap);
                 print_sym_name(nd->s, nd->n, id);
                 if (elem == TY_STR)
-                    printf(" = (const char*)(uintptr_t)_a->data[_i]; (void)");
+                    printf(" = (const char*)(uintptr_t)_a%d->data[_i%d]; (void)",
+                           snap, snap);
                 else
-                    printf(" = _a->data[_i]; (void)");
+                    printf(" = _a%d->data[_i%d]; (void)", snap, snap);
                 print_sym_name(nd->s, nd->n, id);
                 printf(";\n");
                 int blk = child_at(idx,1);
                 int saved2 = nsyms;
                 for (int c = nodes[blk].child; c >= 0; c = nodes[c].next) gen_stmt(c);
                 locals_truncate(saved2);
-                printf("} }\n");
+                gen_snap_depth--;
+                /* The snapshot never escapes, so free it on the
+                   way out: a hot loop must not leak a copy of the
+                   array on every entry. */
+                printf("} free(_a%d->data); free(_a%d); }\n", snap, snap);
                 locals_truncate(saved);
                 break;
             }
@@ -1841,7 +1912,8 @@ static void check_mutable_place(int a0, const char *immut_msg,
         check_die(immut_msg, nodes[base].s, nodes[base].n);
 }
 /* Canonical key for a literal match pattern, so duplicates are
-   caught by value, not spelling: 01, 1_0 and 10 collide, as do
+   caught by value, not spelling: 010, 0_010, 1_0 and 10
+   collide (leading zeros are decimal, never octal), as do
    1.50 and 1.5, and -0 is 0. Floats compare as decimal text, so
    two spellings that round to the same double but differ as
    decimals are not caught. Caller frees. */
@@ -3408,7 +3480,11 @@ static void gen_program(int prog) {
            "typedef struct { int64_t *data; int64_t len, cap; } AcheArray;\n"
            "static __attribute__((unused)) const char* ache_join(AcheArray* a, const char* sep) {\n"
            "  size_t total = 1, sl = strlen(sep);\n"
-           "  for (int64_t i = 0; i < a->len; i++) total += strlen((const char*)(uintptr_t)a->data[i]) + sl;\n"
+           "  for (int64_t i = 0; i < a->len; i++) {\n"
+           "    size_t n = strlen((const char*)(uintptr_t)a->data[i]);\n"
+           "    if (sl > SIZE_MAX - total || n > SIZE_MAX - total - sl) { fprintf(stderr, \"join: result too large\\n\"); exit(1); }\n"
+           "    total += n + sl;\n"
+           "  }\n"
            "  char* r = malloc(total); size_t off = 0;\n"
            "  for (int64_t i = 0; i < a->len; i++) {\n"
            "    if (i) { memcpy(r + off, sep, sl); off += sl; }\n"
@@ -3766,10 +3842,12 @@ static void gen_program(int prog) {
            "  if (!b[0]) return ache_path_dup(a, an);\n"
            "  size_t bn = strlen(b);\n"
            "  int slash = a[an-1] != '/';\n"
-           "  char* r = malloc(an + slash + bn + 1);\n"
+           "  size_t need = an + (size_t)slash;\n"
+           "  if (need < an || bn >= SIZE_MAX - need) { fprintf(stderr, \"path_join: result too large\\n\"); exit(1); }\n"
+           "  char* r = malloc(need + bn + 1);\n"
            "  memcpy(r, a, an);\n"
            "  if (slash) r[an] = '/';\n"
-           "  memcpy(r + an + slash, b, bn + 1);\n"
+           "  memcpy(r + need, b, bn + 1);\n"
            "  return r;\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_path_dir(const char* p) {\n"
@@ -3827,6 +3905,18 @@ static void gen_program(int prog) {
            "  va_list ap; va_start(ap, n);\n"
            "  for (int i = 0; i < n; i++) a->data[i] = va_arg(ap, int64_t);\n"
            "  va_end(ap); return a;\n"
+           "}\n"
+           "/* for-in iterates a snapshot: the elements are copied at loop\n"
+           "   entry, so pushing, clearing or writing the source array in\n"
+           "   the body cannot change what the loop still visits. Shallow:\n"
+           "   string elements share their text, as everywhere else. */\n"
+           "static __attribute__((unused)) AcheArray* ache_arr_snapshot(AcheArray* a) {\n"
+           "  if (a->len < 0 || (uint64_t)a->len > SIZE_MAX / sizeof(int64_t)) { fprintf(stderr, \"array snapshot: result too large\\n\"); exit(1); }\n"
+           "  AcheArray* r = malloc(sizeof(AcheArray));\n"
+           "  r->len = a->len; r->cap = a->len > 4 ? a->len : 4;\n"
+           "  r->data = malloc(sizeof(int64_t) * (size_t)r->cap);\n"
+           "  if (a->len) memcpy(r->data, a->data, sizeof(int64_t) * (size_t)a->len);\n"
+           "  return r;\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_arr_get(AcheArray* a, int64_t i) {\n"
            "  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
@@ -4104,6 +4194,7 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {\n"
            "  size_t la=strlen(a), lb=strlen(b);\n"
+           "  if (lb >= SIZE_MAX - la) { fprintf(stderr, \"strcat: result too large\\n\"); exit(1); }\n"
            "  char* r=malloc(la+lb+1); memcpy(r,a,la); memcpy(r+la,b,lb+1); return r;\n"
            "}\n");
     /* Type definitions in dependency order: a struct field may name a
