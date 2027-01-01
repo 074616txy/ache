@@ -83,7 +83,25 @@ static const char *keywords[] = {
 };
 static int peek(void) { return pos < srclen ? (unsigned char)src[pos] : 0; }
 static int peek2(void) { return pos + 1 < srclen ? (unsigned char)src[pos+1] : 0; }
-static int adv(void) { int c = peek(); if (c) { pos++; if (c=='\n') { line_no++; col_no=1; } else col_no++; } return c; }
+/* Line terminators are LF, CR, and CRLF counted once: a CR
+   ends the line, and an LF immediately after it is the second
+   half of the same terminator, not another line. */
+static int prev_cr;
+static int adv(void) {
+    int c = peek();
+    if (c) {
+        pos++;
+        if (c == '\r') { line_no++; col_no = 1; }
+        else if (c == '\n') { if (!prev_cr) line_no++; col_no = 1; }
+        else col_no++;
+        prev_cr = c == '\r';
+    }
+    return c;
+}
+/* Inside a string a raw CR is data, not a terminator (the \r
+   escape spells the same byte), so it advances the column only,
+   exactly as the Ache lexer mirrors count it. */
+static void adv_col(void) { if (peek()) { pos++; col_no++; prev_cr = 0; } }
 static void push_tok(int kind, int l, int c, const char *s, size_t n) {
     if (ntoks == toks_cap) { toks_cap = toks_cap*2 + 256; toks = realloc(toks, toks_cap*sizeof(Token)); }
     toks[ntoks++] = (Token){kind, l, c, s, n};
@@ -96,7 +114,7 @@ static void lex_all(void) {
     while (peek()) {
         int c = peek();
         if (c==' '||c=='\t'||c=='\r'||c=='\n') { adv(); continue; }
-        if (c=='/' && peek2()=='/') { while (peek() && peek()!='\n') adv(); continue; }
+        if (c=='/' && peek2()=='/') { while (peek() && peek()!='\n' && peek()!='\r') adv(); continue; }
         int l = line_no, cc = col_no; size_t start = pos;
         if (isalpha(c) || c=='_') {
             while (isalnum(peek()) || peek()=='_') adv();
@@ -145,9 +163,9 @@ static void lex_all(void) {
                         fprintf(stderr, "'\n");
                         exit(1);
                     }
-                    adv();
+                    adv_col();
                 }
-                if (peek() && peek()!='\n') adv();
+                if (peek() && peek()!='\n') adv_col();
             }
             if (peek() != '"') { fprintf(stderr, "error %d:%d unterminated string\n", l, cc); exit(1); }
             adv(); push_tok(T_STRING, l, cc, src+start, pos-start);
@@ -1178,9 +1196,23 @@ static void gen_expr(int idx) {
     switch (nd->kind) {
         case N_INT: case N_FLOAT: {
             size_t i = 0;
-            if (nd->kind == N_INT &&
-                !(nd->n > 2 && nd->s[0]=='0' && (nd->s[1]=='x' || nd->s[1]=='X')))
-                while (i + 1 < nd->n && nd->s[i] == '0') i++;
+            int hex = nd->kind == N_INT && nd->n > 2 &&
+                      nd->s[0]=='0' && (nd->s[1]=='x' || nd->s[1]=='X');
+            if (!hex) {
+                /* Decimal literals have no octal form: underscores
+                   are separators and leading zeros are decimal, so
+                   0_010 is ten and 0_08 is eight. Skip zeros and
+                   underscores alike up to the first nonzero digit
+                   (skipping zeros alone left 010 behind the
+                   underscore, which C read as octal); an integer
+                   part of nothing but zeros and underscores, as in
+                   0_ or 0_.5, emits one zero, never a bare LL. */
+                while (i < nd->n && (nd->s[i] == '0' || nd->s[i] == '_'))
+                    i++;
+                if (i == nd->n || nd->s[i] == '.' ||
+                    nd->s[i] == 'e' || nd->s[i] == 'E')
+                    putchar('0');
+            }
             for (; i < nd->n; i++)
                 if (nd->s[i] != '_') putchar(nd->s[i]);
             if (nd->kind == N_INT) printf("LL");
@@ -1189,12 +1221,22 @@ static void gen_expr(int idx) {
         case N_STRING: {
             /* A raw CR byte is legal in an Ache string but would
                break the C literal; emit it as the \r escape.
-               Escape sequences in the token are two ordinary
-               bytes here and pass through untouched. */
+               A trigraph spelling (??/ and friends) is ordinary
+               bytes in Ache but C would rewrite it, or warn it
+               into a -Werror failure; break it with the \?
+               escape between the two question marks, which
+               keeps the value byte for byte. Escape sequences
+               in the token are two ordinary bytes here and pass
+               through untouched. */
             size_t i;
             for (i = 0; i < nd->n; i++) {
                 if (nd->s[i] == '\r') printf("\\r");
-                else putchar((unsigned char)nd->s[i]);
+                else if (nd->s[i] == '?' && i + 2 < nd->n &&
+                         nd->s[i+1] == '?' &&
+                         strchr("=/'()!<>-", nd->s[i+2])) {
+                    printf("?\\?");
+                    i++;
+                } else putchar((unsigned char)nd->s[i]);
             }
             break;
         }
@@ -1870,7 +1912,8 @@ static void check_mutable_place(int a0, const char *immut_msg,
         check_die(immut_msg, nodes[base].s, nodes[base].n);
 }
 /* Canonical key for a literal match pattern, so duplicates are
-   caught by value, not spelling: 01, 1_0 and 10 collide, as do
+   caught by value, not spelling: 010, 0_010, 1_0 and 10
+   collide (leading zeros are decimal, never octal), as do
    1.50 and 1.5, and -0 is 0. Floats compare as decimal text, so
    two spellings that round to the same double but differ as
    decimals are not caught. Caller frees. */

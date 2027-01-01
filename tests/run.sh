@@ -413,6 +413,82 @@ printf 'fn main() { print("a\\qb") }\n' > /tmp/ache-badesc.ache
 expect_fail 1 "seed lexer accepted bad escape" ./seed/ache lex /tmp/ache-badesc.ache > /dev/null 2>&1
 expect_fail 1 "ache lexer accepted bad escape" /tmp/ache-lex /tmp/ache-badesc.ache > /dev/null 2>&1
 expect_fail 1 "ache parser accepted bad escape" /tmp/ache-parse /tmp/ache-badesc.ache > /dev/null 2>&1
+# CR is a line terminator, not plain whitespace: a // comment ended
+# by CR alone must not swallow the rest of the program, and LF, CR
+# and CRLF (counted once) all give the same tokens, diagnostics and
+# line numbers in seed and Ache lexer/parser alike
+printf '// comment\r fn main() { print(42) }\r' > /tmp/ache-crcomment.ache
+./seed/ache lex /tmp/ache-crcomment.ache > /tmp/ache-seed.tokens 2> /tmp/ache-seed.err
+[ ! -s /tmp/ache-seed.err ] || { echo "FAIL CR comment stderr not empty"; exit 1; }
+printf 'KW 2:2 fn\nIDENT 2:5 main\nOP 2:9 (\nOP 2:10 )\nOP 2:12 {\nIDENT 2:14 print\nOP 2:19 (\nINT 2:20 42\nOP 2:22 )\nOP 2:24 }\nEOF 3:1 \n' | diff - /tmp/ache-seed.tokens
+/tmp/ache-lex /tmp/ache-crcomment.ache > /tmp/ache-self.tokens 2> /tmp/ache-self.err
+diff /tmp/ache-seed.tokens /tmp/ache-self.tokens
+diff /tmp/ache-seed.err /tmp/ache-self.err
+./seed/ache parse /tmp/ache-crcomment.ache > /tmp/ache-seed.ast 2> /tmp/ache-seed.err
+/tmp/ache-parse /tmp/ache-crcomment.ache > /tmp/ache-self.ast 2> /tmp/ache-self.err
+diff /tmp/ache-seed.ast /tmp/ache-self.ast
+diff /tmp/ache-seed.err /tmp/ache-self.err
+# a CR-only program lexes exactly like its LF and CRLF spellings
+# (CRLF is one terminator, never two lines) and runs
+printf 'fn main() {\r print(42)\r}\r' > /tmp/ache-cronly.ache
+printf 'fn main() {\n print(42)\n}\n' > /tmp/ache-lfonly.ache
+printf 'fn main() {\r\n print(42)\r\n}\r\n' > /tmp/ache-crlf.ache
+./seed/ache lex /tmp/ache-cronly.ache > /tmp/ache-cr.tokens 2> /tmp/ache-seed.err
+[ ! -s /tmp/ache-seed.err ] || { echo "FAIL CR-only stderr not empty"; exit 1; }
+printf 'KW 1:1 fn\nIDENT 1:4 main\nOP 1:8 (\nOP 1:9 )\nOP 1:11 {\nIDENT 2:2 print\nOP 2:7 (\nINT 2:8 42\nOP 2:10 )\nOP 3:1 }\nEOF 4:1 \n' | diff - /tmp/ache-cr.tokens
+./seed/ache lex /tmp/ache-lfonly.ache | diff - /tmp/ache-cr.tokens
+./seed/ache lex /tmp/ache-crlf.ache | diff - /tmp/ache-cr.tokens
+/tmp/ache-lex /tmp/ache-cronly.ache | diff - /tmp/ache-cr.tokens
+/tmp/ache-lex /tmp/ache-crlf.ache | diff - /tmp/ache-cr.tokens
+./seed/ache emit-c /tmp/ache-cronly.ache > /tmp/ache-cronly.c 2> /tmp/ache-seed.err
+[ ! -s /tmp/ache-seed.err ] || { echo "FAIL CR-only emit stderr not empty"; exit 1; }
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-cronly /tmp/ache-cronly.c
+[ "$(/tmp/ache-cronly 2> /tmp/ache-cronly.err)" = "42" ] && [ ! -s /tmp/ache-cronly.err ] || { echo "FAIL CR-only program output"; exit 1; }
+./seed/ache emit-c /tmp/ache-crcomment.ache > /tmp/ache-crcomment.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-crcomment /tmp/ache-crcomment.c
+[ "$(/tmp/ache-crcomment)" = "42" ] || { echo "FAIL CR comment program output"; exit 1; }
+# diagnostics after CR, CRLF and mixed terminators name the same
+# line:col in seed and Ache alike, exit 1, nothing on stdout
+printf 'fn main() {\r print(@)\r}\r' > /tmp/ache-crdiag.ache
+printf 'fn main() {\r\n print(@)\r\n}\r\n' > /tmp/ache-crlfdiag.ache
+printf '// c\r// d\r\nfn main() { print(@) }\n' > /tmp/ache-mixdiag.ache
+printf '\r\r\n\nfn main() { print(@) }' > /tmp/ache-linesdiag.ache
+for spec in 'crdiag 2:8' 'crlfdiag 2:8' 'mixdiag 3:19' 'linesdiag 4:19'; do
+    set -- $spec
+    se=0; ./seed/ache lex /tmp/ache-$1.ache > /tmp/ache-seed.out 2> /tmp/ache-seed.err || se=$?
+    ee=0; /tmp/ache-lex /tmp/ache-$1.ache > /tmp/ache-self.out 2> /tmp/ache-self.err || ee=$?
+    [ $se -eq 1 ] && [ $ee -eq 1 ] || { echo "FAIL $1 exit ($se/$ee)"; exit 1; }
+    [ ! -s /tmp/ache-seed.out ] && [ ! -s /tmp/ache-self.out ] || { echo "FAIL $1 stdout not empty"; exit 1; }
+    printf "error $2 unexpected character '@'\n" | diff - /tmp/ache-seed.err
+    diff /tmp/ache-seed.err /tmp/ache-self.err
+done
+# inside a string a raw CR stays data (the \\r escape spells the
+# same byte): it neither terminates the string nor advances the
+# line, only the column, in seed and Ache alike. A raw CRLF still
+# hits the LF and is unterminated, and a backslash before a raw
+# CR is an invalid escape, not a line continuation.
+printf 'fn main() { print("a\rb") }\r' > /tmp/ache-crstring.ache
+./seed/ache lex /tmp/ache-crstring.ache > /tmp/ache-seed.tokens 2> /tmp/ache-seed.err
+[ ! -s /tmp/ache-seed.err ] || { echo "FAIL CR string stderr not empty"; exit 1; }
+grep -qx 'STRING 1:19 "a\\x0db"' /tmp/ache-seed.tokens || { echo "FAIL CR string token"; cat /tmp/ache-seed.tokens; exit 1; }
+grep -qx 'EOF 2:1 ' /tmp/ache-seed.tokens || { echo "FAIL CR string EOF position"; cat /tmp/ache-seed.tokens; exit 1; }
+/tmp/ache-lex /tmp/ache-crstring.ache > /tmp/ache-self.tokens 2> /tmp/ache-self.err
+diff /tmp/ache-seed.tokens /tmp/ache-self.tokens
+diff /tmp/ache-seed.err /tmp/ache-self.err
+printf 'fn main() { print("a\r\nb") }\n' > /tmp/ache-rawcrlf.ache
+se=0; ./seed/ache lex /tmp/ache-rawcrlf.ache > /tmp/ache-seed.out 2> /tmp/ache-seed.err || se=$?
+ee=0; /tmp/ache-lex /tmp/ache-rawcrlf.ache > /tmp/ache-self.out 2> /tmp/ache-self.err || ee=$?
+[ $se -eq 1 ] && [ $ee -eq 1 ] || { echo "FAIL rawcrlf exit ($se/$ee)"; exit 1; }
+[ ! -s /tmp/ache-seed.out ] && [ ! -s /tmp/ache-self.out ] || { echo "FAIL rawcrlf stdout not empty"; exit 1; }
+printf 'error 1:19 unterminated string\n' | diff - /tmp/ache-seed.err
+diff /tmp/ache-seed.err /tmp/ache-self.err
+printf 'fn main() { print("a\\\rb") }\n' > /tmp/ache-bscr.ache
+se=0; ./seed/ache lex /tmp/ache-bscr.ache > /tmp/ache-seed.out 2> /tmp/ache-seed.err || se=$?
+ee=0; /tmp/ache-lex /tmp/ache-bscr.ache > /tmp/ache-self.out 2> /tmp/ache-self.err || ee=$?
+[ $se -eq 1 ] && [ $ee -eq 1 ] || { echo "FAIL bscr exit ($se/$ee)"; exit 1; }
+[ ! -s /tmp/ache-seed.out ] && [ ! -s /tmp/ache-self.out ] || { echo "FAIL bscr stdout not empty"; exit 1; }
+printf '%s\n' "error 1:21 invalid escape sequence '\\\\x0d'" | diff - /tmp/ache-seed.err
+diff /tmp/ache-seed.err /tmp/ache-self.err
 # a UTF-8 BOM is skipped, and characters outside the operator whitelist
 # are lex errors: seed and Ache lexer agree on stdout, stderr and exit
 printf '\357\273\277fn main() { print(1) }\n' > /tmp/ache-bom.ache
@@ -1010,6 +1086,11 @@ emit_diff /tmp/ache-exprtrap.ache
 check_diff /tmp/ache-badesc.ache
 emit_diff /tmp/ache-badesc.ache
 emit_diff /tmp/ache-escapes.ache
+# the checker and emitter mirrors scan CR line endings the same way
+for f in crcomment cronly crlf crdiag crstring; do
+    check_diff /tmp/ache-$f.ache
+    emit_diff /tmp/ache-$f.ache
+done
 # stage 2: the Ache-written emitter, compiled from its own output,
 # emits byte-identical C for itself again
 /tmp/ache-emit compiler/emit.ache > /tmp/ache-stage2.c
@@ -3043,6 +3124,72 @@ reject "pad_right string width" 'fn main() { print(pad_right("a", "5", "x")) }'
 check_diff /tmp/ache-reject.ache
 reject "pad_left redefinition" 'fn pad_left(s: string, w: int, p: string) -> string { return s } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# underscore and leading-zero decimal literals: underscores are
+# separators and leading zeros are decimal, never C octal, so
+# 0_010 and 010 are ten (not eight), 0_08 is eight, and an
+# all-zero spelling like 0_ is zero, never a bare LL in the
+# emitted C. Match arms key and compare by that same decimal
+# value, and pack keeps the source spelling for the loader.
+printf 'fn main() { print(0_010) print(0_08) print(0_) print(000_) print(00_010) print(0__010) print(010) print(-0_010) print(0_0) print(0_010.5) print(0_.5) print(0_0e1_0) print(0x_010) print(-0_9223372036854775808) print(match 10 { 0_010 => 1, _ => 2 }) print(match 8 { 010 => 1, 0_08 => 2, _ => 3 }) }\n' > /tmp/ache-zerolit.ache
+./seed/ache emit-c /tmp/ache-zerolit.ache > /tmp/ache-zerolit.c 2> /tmp/ache-zerolit.err
+[ ! -s /tmp/ache-zerolit.err ] || { echo "FAIL zerolit emit stderr"; cat /tmp/ache-zerolit.err; exit 1; }
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-zerolit /tmp/ache-zerolit.c
+[ "$(/tmp/ache-zerolit 2> /tmp/ache-zerolit-run.err)" = "10
+8
+0
+0
+10
+10
+10
+-10
+0
+10.5
+0.5
+0
+16
+-9223372036854775808
+1
+2" ] && [ ! -s /tmp/ache-zerolit-run.err ] || { echo "FAIL underscore leading-zero literals"; /tmp/ache-zerolit; exit 1; }
+./seed/ache lex /tmp/ache-zerolit.ache > /tmp/ache-seed.tokens
+/tmp/ache-lex /tmp/ache-zerolit.ache > /tmp/ache-self.tokens
+diff /tmp/ache-seed.tokens /tmp/ache-self.tokens
+./seed/ache parse /tmp/ache-zerolit.ache > /tmp/ache-seed.ast
+/tmp/ache-parse /tmp/ache-zerolit.ache > /tmp/ache-self.ast
+diff /tmp/ache-seed.ast /tmp/ache-self.ast
+check_diff /tmp/ache-zerolit.ache
+emit_diff /tmp/ache-zerolit.ache
+./seed/ache pack /tmp/ache-zerolit.ache /tmp/ache-zerolit.acheb > /dev/null
+./seed/ache info /tmp/ache-zerolit.acheb > /dev/null
+./seed/ache dump /tmp/ache-zerolit.acheb > /tmp/ache-zerolit.dump
+diff /tmp/ache-seed.ast /tmp/ache-zerolit.dump
+# duplicate arms by decimal value: 0_010 duplicates 10 and 010,
+# 0_ duplicates 0 and -0_; exact rc, empty stdout, exact stderr
+printf 'fn main() { print(match 10 { 0_010 => 1, 10 => 2, _ => 3 }) }\n' > /tmp/ache-zerolitdup.ache
+rc=0; ./seed/ache check /tmp/ache-zerolitdup.ache > /tmp/ache-seed.out 2> /tmp/ache-seed.err || rc=$?
+[ $rc -eq 1 ] && [ ! -s /tmp/ache-seed.out ] && [ "$(cat /tmp/ache-seed.err)" = "error 1:45: duplicate match arm in 'match'" ] || { echo "FAIL zerolit duplicate rc=$rc"; cat /tmp/ache-seed.out /tmp/ache-seed.err; exit 1; }
+check_diff /tmp/ache-zerolitdup.ache
+emit_diff /tmp/ache-zerolitdup.ache
+for dup in 'match 10 { 010 => 1, 0_010 => 2, _ => 3 }' \
+           'match 0 { 0_ => 1, 0 => 2, _ => 3 }' \
+           'match 0 { -0_ => 1, 0_0 => 2, _ => 3 }' \
+           'match 0 - 9223372036854775807 - 1 { -0_9223372036854775808 => 1, -9223372036854775808 => 2, _ => 3 }'; do
+    printf 'fn main() { print(%s) }\n' "$dup" > /tmp/ache-zerolitdup.ache
+    expect_fail 1 "duplicate zerolit pattern accepted: $dup" ./seed/ache check /tmp/ache-zerolitdup.ache 2>/dev/null
+    check_diff /tmp/ache-zerolitdup.ache
+    emit_diff /tmp/ache-zerolitdup.ache
+done
+# the range check reads the same decimal value: the one-past
+# magnitude is out of range bare and under a minus alike
+reject "zerolit out of range" 'fn main() { print(0_9223372036854775808) }'
+check_diff /tmp/ache-reject.ache
+emit_diff /tmp/ache-reject.ache
+reject "zerolit negative out of range" 'fn main() { print(-0_9223372036854775809) }'
+check_diff /tmp/ache-reject.ache
+emit_diff /tmp/ache-reject.ache
+# a long run of zeros and underscores still emits in bulk
+{ printf 'fn main() { print(0_'; head -c 200000 /dev/zero | tr '\0' '0'; printf '_1) }\n'; } > /tmp/ache-zerolitlong.ache
+check_diff /tmp/ache-zerolitlong.ache
+emit_diff /tmp/ache-zerolitlong.ache
 # hex integer literals: 0x/0X, underscores between digits, value
 # capped at int64 max like decimal; match patterns key by value,
 # so 0x10 duplicates 16 and -0x0 duplicates 0
@@ -3236,6 +3383,39 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-rawcr /tmp/ache-rawcr.c
 7" ] || { echo "FAIL raw CR string"; exit 1; }
 check_diff /tmp/ache-rawcr.ache
 emit_diff /tmp/ache-rawcr.ache
+# trigraphs are ordinary bytes in an Ache string, never C
+# trigraphs: ??/ must not become a backslash (which would turn
+# "??/n" into a newline and "a??/" into an unterminated C
+# string), and the other eight must survive byte for byte.
+# \047 is printf's spelling of the ' in ??' -- a bare ' would
+# end the single-quoted format string. Lex/parse/dump echo the
+# token verbatim; only the emitted C breaks the sequence.
+printf 'fn main() { print(len("??/n")) print("??/n") print(len("a??/")) print("a??/") print("???/") print(len("????/")) print("??=??(??)??!??<??>??-??\047") print(match "??/" { "??/" => 1, _ => 0 }) }\n' > /tmp/ache-trigraph.ache
+./seed/ache lex /tmp/ache-trigraph.ache > /tmp/ache-seed.tokens 2> /tmp/ache-seed.err
+[ ! -s /tmp/ache-seed.err ] || { echo "FAIL trigraph lex stderr not empty"; exit 1; }
+grep -qF '"??/n"' /tmp/ache-seed.tokens || { echo "FAIL trigraph token text"; exit 1; }
+/tmp/ache-lex /tmp/ache-trigraph.ache > /tmp/ache-self.tokens 2> /tmp/ache-self.err
+diff /tmp/ache-seed.tokens /tmp/ache-self.tokens
+diff /tmp/ache-seed.err /tmp/ache-self.err
+./seed/ache emit-c /tmp/ache-trigraph.ache > /tmp/ache-trigraph.c 2> /tmp/ache-seed.err
+[ ! -s /tmp/ache-seed.err ] || { echo "FAIL trigraph emit stderr not empty"; exit 1; }
+grep -qF '?\?/n' /tmp/ache-trigraph.c || { echo "FAIL trigraph not escaped in C"; exit 1; }
+printf '4\n??/n\n4\na??/\n???/\n5\n??=??(??)??!??<??>??-??\047\n1\n' > /tmp/ache-trigraph.expected
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-trigraph /tmp/ache-trigraph.c
+rc=0; /tmp/ache-trigraph > /tmp/ache-trigraph.out 2> /tmp/ache-trigraph.err || rc=$?
+[ $rc -eq 0 ] && [ ! -s /tmp/ache-trigraph.err ] || { echo "FAIL trigraph program rc=$rc"; cat /tmp/ache-trigraph.err; exit 1; }
+cmp /tmp/ache-trigraph.expected /tmp/ache-trigraph.out || { echo "FAIL trigraph string bytes"; od -An -c /tmp/ache-trigraph.out; exit 1; }
+# and with trigraph conversion actually enabled, not just warned about
+cc -O2 -Wall -Wextra -Werror -trigraphs -o /tmp/ache-trigraph-tri /tmp/ache-trigraph.c
+rc=0; /tmp/ache-trigraph-tri > /tmp/ache-trigraph.out 2> /tmp/ache-trigraph.err || rc=$?
+[ $rc -eq 0 ] && [ ! -s /tmp/ache-trigraph.err ] || { echo "FAIL trigraph program (-trigraphs) rc=$rc"; cat /tmp/ache-trigraph.err; exit 1; }
+cmp /tmp/ache-trigraph.expected /tmp/ache-trigraph.out || { echo "FAIL trigraph string bytes (-trigraphs)"; od -An -c /tmp/ache-trigraph.out; exit 1; }
+check_diff /tmp/ache-trigraph.ache
+emit_diff /tmp/ache-trigraph.ache
+# a long run of trigraphs must not send the self-hosted emitter
+# quadratic either; emit_diff byte-compares under the timeout
+{ printf 'fn main() { print(len("'; head -c 60000 /dev/zero | tr '\0' '?' | sed 's/???/??\//g'; printf '")) }\n'; } > /tmp/ache-longtri.ache
+emit_diff /tmp/ache-longtri.ache
 # a long literal containing one raw CR must not send the
 # self-hosted emitter quadratic (chr-by-chr += retained every
 # prefix); emit_diff runs it under the timeout and byte-compares
