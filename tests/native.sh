@@ -645,6 +645,1380 @@ for name in rej-arity rej-get-int rej-set-string rej-set-key-int \
     map_reject "$name"
 done
 echo "PASS native map rejections"
+# Structs: the example must match its expected output, and each
+# probe below must match the seed C backend byte for byte (stdout,
+# stderr and exit status).
+timeout 30 env -i PATH=/none ./N3 structs.ache structs.bin
+timeout 30 env -i PATH=/none ./structs.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
+cmp "$tmp/actual.out" "$root/tests/structs.expected"
+[[ ! -s "$tmp/actual.err" ]]
+echo "PASS native structs example"
+# Globals mixing a struct value with maps and arrays.
+timeout 30 env -i PATH=/none ./N3 globals.ache globals.bin
+timeout 30 env -i PATH=/none ./globals.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
+cmp "$tmp/actual.out" "$root/tests/globals.expected"
+[[ ! -s "$tmp/actual.err" ]]
+echo "PASS native globals example"
+struct_probe() {
+    local name=$1
+    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.bin"
+    "$tmp/seed" emit-c "$name.ache" >"$name.c"
+    cc -O1 "$name.c" -o "$name.ref"
+    probe_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
+    probe_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" || probe_ref_status=$?
+    [[ $probe_status == "$probe_ref_status" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+}
+# Nested structs three deep, field write chains through
+# b.inner.x and w.outer.inner.x (plain and compound), and a
+# nested copy that later writes do not reach back into.
+cat >structnested.ache <<'EOF'
+struct Inner {
+    x: int,
+    y: int
+}
+struct Outer {
+    inner: Inner,
+    tag: int
+}
+struct Wrap {
+    outer: Outer
+}
+fn main() {
+    let mut b = Outer(Inner(1, 2), 7)
+    print(b.inner.x)
+    print(b.inner.y)
+    print(b.tag)
+    b.inner.x = 10
+    b.inner.y += 20
+    print(b.inner.x + b.inner.y)
+    let mut w = Wrap(b)
+    w.outer.inner.x = 99
+    w.outer.tag = 8
+    print(b.inner.x)
+    print(b.tag)
+    print(w.outer.inner.x)
+    print(w.outer.tag)
+    b = Outer(Inner(3, 4), 9)
+    print(b.inner.x * 10 + b.inner.y)
+    print(b.tag)
+    print(w.outer.inner.y)
+}
+EOF
+struct_probe structnested
+# String and bool fields: read, write, compound write,
+# concatenation, comparison, len, a bool field as an if
+# condition, and same-named fields of different types on
+# different structs (field type comes from the owner).
+cat >structfields.ache <<'EOF'
+struct User {
+    name: string,
+    age: int,
+    active: bool
+}
+struct Flag {
+    on: bool,
+    label: string
+}
+struct ByInt {
+    v: int
+}
+struct ByString {
+    v: string
+}
+fn greet(u: User) -> string {
+    return u.name + "!"
+}
+fn main() {
+    let mut u = User("Ada", 36, true)
+    print(u.name)
+    print(u.age)
+    print(u.active)
+    u.name = u.name + " Lovelace"
+    u.age += 1
+    u.active = false
+    print(u.name)
+    print(u.age)
+    print(u.active)
+    print(greet(u))
+    if u.active { print("on") } else { print("off") }
+    print(u.name == "Ada Lovelace")
+    print(len(u.name))
+    let f = Flag(true, "ready")
+    print(f.on)
+    print(f.label)
+    let a = ByInt(5)
+    let b = ByString("five")
+    print(a.v + 1)
+    print(b.v)
+}
+EOF
+struct_probe structfields
+# Copy semantics: let, assignment, parameter and return all
+# copy, so writes through the copy never reach the source.
+# Includes an immutable global (the globals.ache origin
+# shape), a mutable global written in main and in a function,
+# and a copy taken from that global.
+cat >structcopy.ache <<'EOF'
+struct Point {
+    x: int,
+    y: int
+}
+let origin = Point(3, 4)
+let mut home = Point(1, 1)
+fn poke(p: Point) {
+    let mut q = p
+    q.x = 99
+    print(q.x)
+}
+fn move(p: Point, dx: int) -> Point {
+    let mut q = p
+    q.x += dx
+    return q
+}
+fn set_home() {
+    home.y = 8
+}
+fn main() {
+    print(origin.x + origin.y)
+    let a = origin
+    let mut b = a
+    b.x = 30
+    print(a.x)
+    print(b.x)
+    print(origin.x)
+    let mut c = Point(0, 0)
+    c = b
+    c.y = 44
+    print(b.y)
+    print(c.y)
+    poke(b)
+    print(b.x)
+    let d = move(b, 5)
+    print(b.x)
+    print(d.x)
+    print(d.y)
+    home.x = 9
+    set_home()
+    print(home.x)
+    print(home.y)
+    let mut e = home
+    e.x = 100
+    print(home.x)
+    print(e.x)
+}
+EOF
+struct_probe structcopy
+# A struct returned from a function and immediately field-read,
+# including a nested field, two calls in one expression whose
+# results must not clobber each other, and a call nested in
+# another call's argument.
+cat >structreturn.ache <<'EOF'
+struct Inner {
+    x: int
+}
+struct Outer {
+    inner: Inner,
+    tag: int
+}
+fn mk(x: int) -> Outer {
+    return Outer(Inner(x), x + 1)
+}
+fn main() {
+    print(mk(5).inner.x)
+    print(mk(5).tag)
+    print(mk(1).inner.x + mk(2).inner.x)
+    print(mk(1).tag + mk(2).tag)
+    let o = mk(7)
+    print(o.inner.x)
+    print(o.tag)
+    print(mk(mk(3).inner.x).tag)
+    if mk(0).inner.x == 0 { print("zero") } else { print("nonzero") }
+    let mut p = mk(10)
+    p.inner.x += mk(1).inner.x
+    print(p.inner.x)
+}
+EOF
+struct_probe structreturn
+# Structs created and mutated inside if, while and for bodies
+# (range and array iteration), with an outer struct updated
+# from each iteration.
+cat >structflow.ache <<'EOF'
+struct Point {
+    x: int,
+    y: int
+}
+fn main() {
+    let mut p = Point(0, 0)
+    if p.x == 0 {
+        p.x = 1
+        let q = Point(2, 3)
+        print(q.x + q.y)
+    } else {
+        p.x = 9
+        let q = Point(4, 5)
+        print(q.x + q.y)
+    }
+    print(p.x)
+    let mut i = 0
+    while i < 3 {
+        let mut r = Point(i, i * 10)
+        r.y += 1
+        print(r.x)
+        print(r.y)
+        p.y += r.y
+        i += 1
+    }
+    print(p.y)
+    for j in 0..3 {
+        let s = Point(j, j * j)
+        print(s.x + s.y)
+    }
+    for j in [10, 20, 30] {
+        let t = Point(j, 1)
+        p.x += t.x
+    }
+    print(p.x)
+    if p.y > 30 {
+        let mut u = Point(p.x, p.y)
+        u.x = 0
+        print(u.y)
+    }
+    print(p.x)
+}
+EOF
+struct_probe structflow
+# Shadowing: a parameter and nested lets shadow a global and
+# each other, an inner struct shadows an int and a struct of
+# another type, and the outer binding is intact afterwards.
+cat >structshadow.ache <<'EOF'
+struct Point {
+    x: int,
+    y: int
+}
+struct Named {
+    name: string
+}
+let p = Point(1, 2)
+fn show(p: Point) -> int {
+    return p.x
+}
+fn main() {
+    print(p.x)
+    let p = Point(3, 4)
+    print(p.x)
+    if true {
+        let p = Point(5, 6)
+        print(p.x)
+        if true {
+            let mut p = Point(7, 8)
+            p.x = 70
+            print(p.x)
+        }
+        print(p.x)
+        let p2 = Named("inner")
+        print(p2.name)
+    }
+    print(p.x)
+    print(p.y)
+    print(show(Point(9, 10)))
+    print(p.x)
+    let n = 1
+    if true {
+        let n = Point(11, 12)
+        print(n.x + n.y)
+    }
+    print(n)
+    if true {
+        let p = Named("shadowed")
+        print(p.name)
+    }
+    print(p.x)
+}
+EOF
+struct_probe structshadow
+echo "PASS native struct probes against C reference"
+# Unsupported struct shapes must reject at compile time: rc 1, no
+# output file, empty stdout, a native subset diagnostic. The
+# native path has no checker, so it must reject these itself.
+# Every case here is already rejected by the checker -- unknown
+# field, wrong
+# construction arity or field kind, print(struct), struct ==
+# struct, writing through an immutable binding, and an array of
+# structs (array elements are int or string only).
+struct_reject() {
+    local name=$1
+    local status=0
+    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.unsupported" \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e "$name.unsupported" && ! -s "$tmp/out" ]]
+    grep -Eq '^native subset: .+' "$tmp/err"
+}
+cat >srej-unknown-field.ache <<'EOF'
+struct Point {
+    x: int,
+    y: int
+}
+fn main() {
+    let p = Point(1, 2)
+    print(p.zzz)
+}
+EOF
+cat >srej-arity-few.ache <<'EOF'
+struct Point {
+    x: int,
+    y: int
+}
+fn main() {
+    let p = Point(1)
+    print(p.x)
+}
+EOF
+cat >srej-arity-many.ache <<'EOF'
+struct Point {
+    x: int,
+    y: int
+}
+fn main() {
+    let p = Point(1, 2, 3)
+    print(p.x)
+}
+EOF
+cat >srej-kind.ache <<'EOF'
+struct Point {
+    x: int,
+    y: int
+}
+fn main() {
+    let p = Point("s", 2)
+    print(p.x)
+}
+EOF
+cat >srej-kind-nested.ache <<'EOF'
+struct Inner {
+    x: int
+}
+struct Outer {
+    inner: Inner
+}
+fn main() {
+    let o = Outer(1)
+    print(o.inner.x)
+}
+EOF
+cat >srej-print.ache <<'EOF'
+struct Point {
+    x: int,
+    y: int
+}
+fn main() {
+    let p = Point(1, 2)
+    print(p)
+}
+EOF
+cat >srej-compare.ache <<'EOF'
+struct Point {
+    x: int,
+    y: int
+}
+fn main() {
+    let p = Point(1, 2)
+    let q = Point(1, 2)
+    print(p == q)
+}
+EOF
+cat >srej-immutable.ache <<'EOF'
+struct Point {
+    x: int,
+    y: int
+}
+fn main() {
+    let p = Point(1, 2)
+    p.x = 3
+    print(p.x)
+}
+EOF
+cat >srej-immutable-nested.ache <<'EOF'
+struct Inner {
+    x: int
+}
+struct Outer {
+    inner: Inner
+}
+fn main() {
+    let o = Outer(Inner(1))
+    o.inner.x = 2
+    print(o.inner.x)
+}
+EOF
+cat >srej-array.ache <<'EOF'
+struct Point {
+    x: int,
+    y: int
+}
+fn main() {
+    let a = [Point(1, 2), Point(3, 4)]
+    print(a[0].x)
+    print(a[1].y)
+}
+EOF
+for name in srej-unknown-field srej-arity-few \
+            srej-arity-many srej-kind srej-kind-nested \
+            srej-print srej-compare srej-immutable \
+            srej-immutable-nested srej-array; do
+    struct_reject "$name"
+done
+echo "PASS native struct rejections"
+# Enums and match: the int-match example must match its expected
+# output, and each probe below must match the seed C backend byte
+# for byte (stdout, stderr and exit status). Enum payloads are
+# int, float, bool or string, as in the checker; struct/enum
+# payloads are checker rejections, covered below. The enums and
+# types examples declare float payloads and compile whole now.
+timeout 30 env -i PATH=/none ./N3 match.ache match.bin
+timeout 30 env -i PATH=/none ./match.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
+cmp "$tmp/actual.out" "$root/tests/match.expected"
+[[ ! -s "$tmp/actual.err" ]]
+echo "PASS native match example"
+for name in enums types; do
+    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.bin"
+    timeout 30 env -i PATH=/none "./$name.bin" >"$tmp/actual.out" 2>"$tmp/actual.err"
+    cmp "$tmp/actual.out" "$root/tests/$name.expected"
+    [[ ! -s "$tmp/actual.err" ]]
+done
+echo "PASS native enums and types examples"
+enum_probe() {
+    local name=$1
+    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.bin"
+    "$tmp/seed" emit-c "$name.ache" >"$name.c"
+    cc -O1 "$name.c" -o "$name.ref"
+    probe_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
+    probe_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" || probe_ref_status=$?
+    [[ $probe_status == "$probe_ref_status" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+}
+# Int, string and bool payloads plus a no-payload variant:
+# match binding, (_) to ignore a payload, a wildcard arm, a
+# binder shadowing a local, and the same binder name reused
+# across arms with different payload types.
+cat >enumbasic.ache <<'EOF'
+enum Msg {
+    Num(int),
+    Name(string),
+    Flag(bool),
+    Empty
+}
+fn describe(m: Msg) -> string {
+    return match m {
+        Msg.Num(n) => "num",
+        Msg.Name(s) => s,
+        Msg.Flag(b) => "flag",
+        Msg.Empty => "empty"
+    }
+}
+fn main() {
+    print(describe(Msg.Num(42)))
+    print(describe(Msg.Name("hi")))
+    print(describe(Msg.Flag(true)))
+    print(describe(Msg.Empty))
+    let m = Msg.Num(-7)
+    print(match m {
+        Msg.Num(n) => n * 2,
+        _ => 0
+    })
+    print(match Msg.Name("x") {
+        Msg.Name(_) => 1,
+        _ => 2
+    })
+    print(match Msg.Flag(true) {
+        Msg.Flag(b) => b,
+        _ => false
+    })
+    print(match Msg.Flag(false) {
+        Msg.Flag(b) => b,
+        _ => true
+    })
+    print(match Msg.Name("hello") {
+        Msg.Name(s) => len(s),
+        _ => 0
+    })
+    print(match Msg.Name("ab") {
+        Msg.Name(s) => s + s,
+        _ => "none"
+    })
+    let n = 100
+    print(match Msg.Num(5) {
+        Msg.Num(n) => n,
+        _ => 0
+    })
+    print(n)
+    print(match Msg.Empty {
+        Msg.Num(n) => n,
+        Msg.Name(n) => len(n),
+        _ => 7
+    })
+}
+EOF
+enum_probe enumbasic
+# == and !=: same variant with equal and unequal payloads,
+# different variants, no-payload against payload, string
+# payloads compared by value ("a" + "b" against "ab"), bool
+# payloads, and equality through copies and reassignment.
+cat >enumeq.ache <<'EOF'
+enum Msg {
+    Num(int),
+    Name(string),
+    Flag(bool),
+    Empty
+}
+fn main() {
+    print(Msg.Num(2) == Msg.Num(2))
+    print(Msg.Num(2) == Msg.Num(3))
+    print(Msg.Num(2) != Msg.Num(3))
+    print(Msg.Num(2) == Msg.Empty)
+    print(Msg.Empty == Msg.Empty)
+    print(Msg.Empty != Msg.Num(0))
+    print(Msg.Name("ab") == Msg.Name("a" + "b"))
+    print(Msg.Name("ab") == Msg.Name("ac"))
+    print(Msg.Name("") == Msg.Name(""))
+    print(Msg.Flag(true) == Msg.Flag(true))
+    print(Msg.Flag(true) == Msg.Flag(false))
+    print(Msg.Flag(true) != Msg.Flag(false))
+    let mut a = Msg.Name("first")
+    let mut b = a
+    print(a == b)
+    b = Msg.Name("second")
+    print(a == b)
+    print(a != b)
+    b = a
+    print(a == b)
+}
+EOF
+enum_probe enumeq
+# Enum parameter, return and globals; match returning a
+# string, a struct and an enum; a nested match; a match as
+# another match's scrutinee; the scrutinee evaluated exactly
+# once (calls stays 1); variant names scoped per enum
+# (Shape.Circle against Color.Circle); and a state machine
+# reassigning an enum in a loop.
+cat >enumflow.ache <<'EOF'
+struct Pt {
+    x: int,
+    y: int
+}
+enum Shape {
+    Circle(int),
+    Square(int),
+    Point
+}
+enum Color {
+    Circle(string),
+    Square
+}
+let mut current = Shape.Point
+let mut label = Color.Square
+fn bump(s: Shape) -> Shape {
+    return match s {
+        Shape.Circle(r) => Shape.Circle(r + 1),
+        Shape.Square(side) => Shape.Square(side + 1),
+        Shape.Point => Shape.Circle(1)
+    }
+}
+fn to_pt(s: Shape) -> Pt {
+    return match s {
+        Shape.Circle(r) => Pt(r, r),
+        Shape.Square(side) => Pt(side, 0),
+        Shape.Point => Pt(0, 0)
+    }
+}
+fn area2(s: Shape) -> int {
+    return match s {
+        Shape.Circle(r) => match r {
+            0 => 0,
+            1 => 3,
+            _ => 3 * r * r
+        },
+        Shape.Square(side) => side * side,
+        Shape.Point => 0
+    }
+}
+let mut calls = 0
+fn next_shape() -> Shape {
+    calls += 1
+    return Shape.Square(5)
+}
+fn pick(flag: bool) -> Shape {
+    if flag { return Shape.Circle(2) }
+    return Shape.Point
+}
+fn main() {
+    print(area2(Shape.Circle(0)))
+    print(area2(Shape.Circle(1)))
+    print(area2(Shape.Circle(2)))
+    print(area2(Shape.Square(3)))
+    print(area2(Shape.Point))
+    current = bump(current)
+    print(area2(current))
+    current = bump(current)
+    print(area2(current))
+    let p = to_pt(Shape.Circle(4))
+    print(p.x)
+    print(p.y)
+    let q = to_pt(Shape.Point)
+    print(q.x + q.y)
+    print(match next_shape() {
+        Shape.Circle(r) => r,
+        Shape.Square(side) => side,
+        Shape.Point => 0
+    })
+    print(calls)
+    print(area2(pick(true)))
+    print(area2(pick(false)))
+    print(match match Shape.Circle(3) {
+        Shape.Circle(r) => Shape.Square(r),
+        _ => Shape.Point
+    } {
+        Shape.Circle(r) => r,
+        Shape.Square(side) => side * 10,
+        Shape.Point => 0
+    })
+    label = Color.Circle("red")
+    print(match label {
+        Color.Circle(name) => name,
+        Color.Square => "none"
+    })
+    print(match Color.Square {
+        Color.Circle(name) => name,
+        Color.Square => "none"
+    })
+    let mut state = Color.Circle("start")
+    let mut i = 0
+    while i < 3 {
+        state = match state {
+            Color.Circle(s) => Color.Circle(s + "!"),
+            Color.Square => Color.Circle("restart")
+        }
+        i += 1
+    }
+    print(match state {
+        Color.Circle(s) => s,
+        Color.Square => "none"
+    })
+}
+EOF
+enum_probe enumflow
+# Literal match: int (including a negative pattern and the
+# int64 maximum), string (including the empty string and a
+# dynamically built scrutinee evaluated once), and bool,
+# exhaustive with true/false arms and no wildcard.
+cat >matchlit.ache <<'EOF'
+let mut calls = 0
+fn word() -> string {
+    calls += 1
+    return "a" + "b"
+}
+fn grade(score: int) -> string {
+    return match score {
+        100 => "perfect",
+        0 => "zero",
+        _ => "somewhere in between"
+    }
+}
+fn main() {
+    print(grade(100))
+    print(grade(0))
+    print(grade(55))
+    print(match -5 {
+        -5 => 1,
+        0 => 2,
+        _ => 3
+    })
+    print(match 9223372036854775807 {
+        9223372036854775807 => 1,
+        _ => 2
+    })
+    print(match "ab" {
+        "a" => 1,
+        "ab" => 2,
+        _ => 3
+    })
+    print(match word() {
+        "ab" => 2,
+        _ => 3
+    })
+    print(calls)
+    print(match "" {
+        "" => 1,
+        _ => 2
+    })
+    print(match true {
+        true => 10,
+        false => 20
+    })
+    print(match false {
+        true => 10,
+        false => 20
+    })
+    print(match 1 < 2 {
+        true => "yes",
+        false => "no"
+    })
+}
+EOF
+enum_probe matchlit
+# A single-variant enum matched exhaustively without a
+# wildcard, a wildcard-only match, ten variants matched by
+# tag, and int64 extreme payloads.
+cat >enumtags.ache <<'EOF'
+enum Only {
+    One(int)
+}
+enum Big {
+    V0, V1, V2, V3, V4, V5, V6, V7, V8, V9(int)
+}
+fn tag(b: Big) -> int {
+    return match b {
+        Big.V0 => 0,
+        Big.V1 => 1,
+        Big.V2 => 2,
+        Big.V3 => 3,
+        Big.V4 => 4,
+        Big.V5 => 5,
+        Big.V6 => 6,
+        Big.V7 => 7,
+        Big.V8 => 8,
+        Big.V9(n) => n
+    }
+}
+fn main() {
+    print(match Only.One(5) {
+        Only.One(n) => n
+    })
+    print(match Only.One(5) {
+        _ => 9
+    })
+    print(tag(Big.V0))
+    print(tag(Big.V1))
+    print(tag(Big.V7))
+    print(tag(Big.V8))
+    print(tag(Big.V9(9223372036854775807)))
+    print(tag(Big.V9(-9223372036854775807 - 1)))
+    print(Big.V3 == Big.V3)
+    print(Big.V3 == Big.V4)
+    print(Big.V9(1) == Big.V9(1))
+}
+EOF
+enum_probe enumtags
+# Copy semantics. A struct payload is not in the language
+# (the checker rejects it; see the rejections below), and a
+# match binder is immutable, so a payload field cannot be
+# mutated through a binder. What can be probed: reassigning
+# a copied enum leaves the original alone, mutating a struct
+# returned by a match, and mutating the enum field of a
+# copied struct leaves the original struct's field alone.
+cat >enumcopy.ache <<'EOF'
+struct Pt {
+    x: int,
+    y: int
+}
+enum E {
+    Num(int),
+    Name(string),
+    Empty
+}
+struct Box {
+    v: E,
+    n: int
+}
+fn main() {
+    let mut a = E.Name("first")
+    let mut b = a
+    b = E.Name("second")
+    print(match a {
+        E.Name(s) => s,
+        _ => "other"
+    })
+    print(match b {
+        E.Name(s) => s,
+        _ => "other"
+    })
+    let mut e = E.Num(7)
+    let mut f = e
+    f = E.Num(8)
+    print(match e {
+        E.Num(n) => n,
+        _ => 0
+    })
+    print(match f {
+        E.Num(n) => n,
+        _ => 0
+    })
+    let mut p = Pt(1, 2)
+    let mut q = p
+    q.x = 99
+    print(p.x)
+    print(q.x)
+    let mut r = match E.Num(3) {
+        E.Num(n) => Pt(n, n * 2),
+        E.Name(s) => Pt(len(s), 0),
+        E.Empty => Pt(0, 0)
+    }
+    r.x = 99
+    print(r.x)
+    print(r.y)
+    print(match E.Num(3) {
+        E.Num(n) => n,
+        _ => 0
+    })
+    let mut box = Box(E.Num(4), 1)
+    print(match box.v {
+        E.Num(n) => n + box.n,
+        _ => 0
+    })
+    let mut dup = box
+    dup.v = E.Num(9)
+    dup.n = 2
+    print(match box.v {
+        E.Num(n) => n,
+        _ => 0
+    })
+    print(box.n)
+    print(match dup.v {
+        E.Num(n) => n,
+        _ => 0
+    })
+    print(dup.n)
+}
+EOF
+enum_probe enumcopy
+# An enum may take a builtin name: len("hi") stays the builtin
+# while len.A(3) constructs. A local named like an enum shadows
+# it for field reads, but variant construction and patterns
+# still resolve to the enum, as in the checker.
+cat >enumshadow.ache <<'EOF'
+enum len { A(int), B }
+struct S { B: int }
+enum E { A(int), B }
+fn main() {
+    print(len("hi"))
+    print(match len.A(3) { len.A(v) => v, len.B => 0 })
+    let E = S(7)
+    print(E.B)
+    print(match E.A(3) { E.A(v) => v, E.B => 0 })
+}
+EOF
+enum_probe enumshadow
+# Equality snapshots the left operand before the right side
+# runs, and a struct argument copies before later arguments
+# can mutate the source.
+cat >enumflip.ache <<'EOF'
+enum E { A(int), B(int) }
+struct P { x: int }
+let mut e = E.A(1)
+let mut g = P(1)
+fn flip() -> E { e = E.B(2) return E.A(1) }
+fn bump() -> int { g.x = 2 return 0 }
+fn f(p: P, n: int) -> int { return p.x }
+fn main() {
+    print(e == flip())
+    print(f(g, bump()))
+}
+EOF
+enum_probe enumflip
+echo "PASS native enum/match probes against C reference"
+# Unsupported or invalid enum/match shapes must reject at compile
+# time: rc 1, no output file, empty stdout, a native subset
+# diagnostic. These are checker rejections, which the seed
+# checker rejects and the native path (which has no checker)
+# must therefore reject itself. Non-exhaustive match is a
+# checker rejection, not a subset limit.
+enum_reject() {
+    local name=$1
+    local status=0
+    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.unsupported" \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e "$name.unsupported" && ! -s "$tmp/out" ]]
+    grep -Eq '^native subset: .+' "$tmp/err"
+}
+# Checker rejections: struct/enum payload, unknown variant in a
+# constructor and in a pattern, a pattern from a different enum,
+# wrong payload kind, wrong payload arity in constructors and
+# patterns, print(enum), enum arithmetic and ordering, comparing
+# or assigning different enum types, non-exhaustive match on
+# enum/int/bool/string, a wildcard arm that is not last, a
+# duplicate arm, arms of different types, and assigning to a
+# match binder.
+cat >rej-enum-struct-payload.ache <<'EOF'
+struct Point {
+    x: int,
+    y: int
+}
+enum E {
+    P(Point),
+    Empty
+}
+fn main() {
+    print(1)
+}
+EOF
+cat >rej-enum-enum-payload.ache <<'EOF'
+enum Inner {
+    A(int),
+    B
+}
+enum Outer {
+    Wrap(Inner),
+    Empty
+}
+fn main() {
+    print(1)
+}
+EOF
+cat >rej-enum-unknown-variant.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    let e = E.Nope(1)
+    print(1)
+}
+EOF
+cat >rej-match-unknown-variant.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(match E.Num(1) {
+        E.Nope(n) => n,
+        _ => 0
+    })
+}
+EOF
+cat >rej-match-wrong-enum.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+enum F {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(match E.Num(1) {
+        F.Num(n) => n,
+        _ => 0
+    })
+}
+EOF
+cat >rej-enum-payload-string-for-int.ache <<'EOF'
+enum E {
+    Num(int),
+    Name(string),
+    Empty
+}
+fn main() {
+    let e = E.Num("hi")
+    print(1)
+}
+EOF
+cat >rej-enum-payload-int-for-string.ache <<'EOF'
+enum E {
+    Num(int),
+    Name(string),
+    Empty
+}
+fn main() {
+    let e = E.Name(3)
+    print(1)
+}
+EOF
+cat >rej-enum-arity-missing.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    let e = E.Num()
+    print(1)
+}
+EOF
+cat >rej-enum-arity-extra.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    let e = E.Num(1, 2)
+    print(1)
+}
+EOF
+cat >rej-enum-arity-nopayload.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    let e = E.Empty(1)
+    print(1)
+}
+EOF
+cat >rej-enum-bare-payload.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    let e = E.Num
+    print(1)
+}
+EOF
+cat >rej-match-pattern-bare.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(match E.Num(1) {
+        E.Num => 1,
+        E.Empty => 0
+    })
+}
+EOF
+cat >rej-match-pattern-binder.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(match E.Empty {
+        E.Num(n) => n,
+        E.Empty(x) => x
+    })
+}
+EOF
+cat >rej-match-pattern-two-binders.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(match E.Num(1) {
+        E.Num(a, b) => a + b,
+        E.Empty => 0
+    })
+}
+EOF
+cat >rej-enum-print.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    let e = E.Num(1)
+    print(e)
+}
+EOF
+cat >rej-enum-arith.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    let e = E.Num(1)
+    print(e + 1)
+}
+EOF
+cat >rej-enum-order.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(E.Num(1) < E.Num(2))
+}
+EOF
+cat >rej-enum-eq-different.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+enum F {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(E.Num(1) == F.Num(1))
+}
+EOF
+cat >rej-enum-assign-different.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+enum F {
+    Num(int),
+    Empty
+}
+fn main() {
+    let mut e = E.Num(1)
+    e = F.Num(2)
+    print(1)
+}
+EOF
+cat >rej-match-nonexhaustive-enum.ache <<'EOF'
+enum E {
+    Num(int),
+    Name(string),
+    Empty
+}
+fn main() {
+    print(match E.Num(1) {
+        E.Num(n) => n,
+        E.Empty => 0
+    })
+}
+EOF
+cat >rej-match-nonexhaustive-int.ache <<'EOF'
+fn main() {
+    print(match 1 {
+        1 => 10,
+        2 => 20
+    })
+}
+EOF
+cat >rej-match-nonexhaustive-bool.ache <<'EOF'
+fn main() {
+    print(match true {
+        true => 10
+    })
+}
+EOF
+cat >rej-match-nonexhaustive-string.ache <<'EOF'
+fn main() {
+    print(match "a" {
+        "a" => 10,
+        "b" => 20
+    })
+}
+EOF
+cat >rej-match-wildcard-not-last.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(match E.Num(1) {
+        _ => 0,
+        E.Num(n) => n
+    })
+}
+EOF
+cat >rej-match-duplicate-arm.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(match E.Num(1) {
+        E.Num(n) => n,
+        E.Num(m) => m,
+        E.Empty => 0
+    })
+}
+EOF
+cat >rej-match-arm-types.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(match E.Num(1) {
+        E.Num(n) => n,
+        E.Empty => "none"
+    })
+}
+EOF
+cat >rej-match-binder-assign.ache <<'EOF'
+enum E {
+    Num(int),
+    Empty
+}
+fn main() {
+    print(match E.Num(1) {
+        E.Num(n) => n = 2,
+        E.Empty => 0
+    })
+}
+EOF
+for name in rej-enum-struct-payload rej-enum-enum-payload rej-enum-unknown-variant \
+            rej-match-unknown-variant rej-match-wrong-enum rej-enum-payload-string-for-int \
+            rej-enum-payload-int-for-string rej-enum-arity-missing rej-enum-arity-extra \
+            rej-enum-arity-nopayload rej-enum-bare-payload rej-match-pattern-bare \
+            rej-match-pattern-binder rej-match-pattern-two-binders rej-enum-print \
+            rej-enum-arith rej-enum-order rej-enum-eq-different \
+            rej-enum-assign-different rej-match-nonexhaustive-enum rej-match-nonexhaustive-int \
+            rej-match-nonexhaustive-bool rej-match-nonexhaustive-string rej-match-wildcard-not-last \
+            rej-match-duplicate-arm rej-match-arm-types rej-match-binder-assign; do
+    enum_reject "$name"
+done
+echo "PASS native enum/match rejections"
+
+# Float fields and payloads, float match patterns, and the
+# bool/int distinction the merged kinds keep: a bool pattern,
+# payload, field or arm is kind 6, never int kind 1. An enum may
+# take a reserved name (sort, copy) while the builtin call of
+# the same name still dispatches to the builtin where the subset
+# implements it (copy here; len above).
+cat >structfloat.ache <<'EOF'
+struct G {
+    f: float,
+    b: bool
+}
+fn main() {
+    let mut g = G(1.5, true)
+    g.f += 0.5
+    print(g.f)
+    print(g.b)
+    let h = g
+    print(h.f)
+}
+EOF
+struct_probe structfloat
+cat >enumfloat.ache <<'EOF'
+enum E {
+    Real(float),
+    Flag(bool),
+    Empty
+}
+fn main() {
+    print(match E.Real(1.5) {
+        E.Real(x) => x,
+        E.Flag(b) => 0.0,
+        E.Empty => 2.5
+    })
+    print(E.Real(1.5) == E.Real(1.5))
+    print(E.Real(parse_float("nan")) == E.Real(parse_float("nan")))
+    print(E.Real(parse_float("nan")) != E.Real(parse_float("nan")))
+    print(E.Flag(true) == E.Flag(false))
+    print(match 1.5 { 1.5 => 1, _ => 2 })
+    print(match -0.0 { 0.0 => 1, _ => 2 })
+    print(match parse_float("nan") { 0.0 => 1, _ => 2 })
+    print(match 2.5 { _ => 7 })
+    print(match true { true => 1, false => 2 })
+}
+EOF
+enum_probe enumfloat
+cat >enumreserved.ache <<'EOF'
+enum sort { A(int), B }
+enum copy { A(int), B }
+fn main() {
+    print(match sort.A(3) { sort.A(v) => v, sort.B => 0 })
+    let a = [1, 2]
+    let b = copy(a)
+    print(len(b))
+    print(match copy.A(4) { copy.A(v) => v, copy.B => 0 })
+}
+EOF
+enum_probe enumreserved
+echo "PASS native float and reserved-name enum probes"
+# Checker rejections the merged kinds must keep: bool/int
+# pattern, payload, field and arm mismatches, a wildcard match
+# on a struct, map, array or void scrutinee (the lone _ does
+# not bypass the scrutinee kind guard), reserved struct and
+# binder names, an out-of-range int match pattern, and copy()
+# of a struct or enum value.
+cat >rej-match-bool-int-pattern.ache <<'EOF'
+fn main() { print(match true { 1 => 1, _ => 2 }) }
+EOF
+cat >rej-match-int-bool-pattern.ache <<'EOF'
+fn main() { print(match 1 { true => 1, _ => 2 }) }
+EOF
+cat >rej-enum-bool-for-int.ache <<'EOF'
+enum E { A(int) }
+fn main() { let e = E.A(true) print(1) }
+EOF
+cat >rej-struct-bool-for-int.ache <<'EOF'
+struct P { x: int }
+fn main() { let p = P(true) print(p.x) }
+EOF
+cat >rej-match-arm-bool-int.ache <<'EOF'
+fn main() { print(match 1 { 1 => true, _ => 2 }) }
+EOF
+cat >rej-match-arm-int-bool.ache <<'EOF'
+fn main() { print(match 1 { 1 => 1, _ => true }) }
+EOF
+cat >rej-match-wild-struct.ache <<'EOF'
+struct P { x: int }
+fn main() { print(match P(1) { _ => 1 }) }
+EOF
+cat >rej-match-wild-map.ache <<'EOF'
+fn main() { let m = map_new() print(match m { _ => 1 }) }
+EOF
+cat >rej-match-wild-array.ache <<'EOF'
+fn main() { print(match [1, 2] { _ => 1 }) }
+EOF
+cat >rej-match-wild-void.ache <<'EOF'
+fn f() { print(1) }
+fn main() { print(match f() { _ => 1 }) }
+EOF
+cat >rej-struct-reserved-sort.ache <<'EOF'
+struct sort { x: int }
+fn main() { print(1) }
+EOF
+cat >rej-struct-reserved-copy.ache <<'EOF'
+struct copy { x: int }
+fn main() { print(1) }
+EOF
+cat >rej-binder-reserved-sort.ache <<'EOF'
+enum E { A(int), B }
+fn main() { print(match E.A(1) { E.A(sort) => sort, E.B => 0 }) }
+EOF
+cat >rej-binder-reserved-copy.ache <<'EOF'
+enum E { A(int), B }
+fn main() { print(match E.A(1) { E.A(copy) => copy, E.B => 0 }) }
+EOF
+cat >rej-match-int-oob.ache <<'EOF'
+fn main() { print(match 1 { 9223372036854775808 => 1, _ => 2 }) }
+EOF
+cat >rej-match-int-neg-oob.ache <<'EOF'
+fn main() { print(match 1 { -9223372036854775809 => 1, _ => 2 }) }
+EOF
+cat >rej-copy-struct.ache <<'EOF'
+struct P { x: int }
+fn main() { let p = copy(P(1)) print(p.x) }
+EOF
+cat >rej-copy-enum.ache <<'EOF'
+enum E { A(int) }
+fn main() { let e = copy(E.A(1)) print(1) }
+EOF
+for name in rej-match-bool-int-pattern rej-match-int-bool-pattern \
+            rej-enum-bool-for-int rej-struct-bool-for-int \
+            rej-match-arm-bool-int rej-match-arm-int-bool \
+            rej-match-wild-struct rej-match-wild-map \
+            rej-match-wild-array rej-match-wild-void \
+            rej-struct-reserved-sort rej-struct-reserved-copy \
+            rej-binder-reserved-sort rej-binder-reserved-copy \
+            rej-match-int-oob rej-match-int-neg-oob \
+            rej-copy-struct rej-copy-enum; do
+    enum_reject "$name"
+    if "$tmp/seed" check "$name.ache" >/dev/null 2>&1; then
+        echo "seed checker accepted merged-kind shape: $name"
+        exit 1
+    fi
+done
+echo "PASS native merged-kind rejections"
 # The same clean rejection for shapes the checker rejects outside
 # maps: reserved names beyond the dispatched builtins, assignment
 # through an immutable or non-identifier index base, a local
