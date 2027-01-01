@@ -2489,4 +2489,55 @@ compile_budget longlit.ache longlit.bin 3
 timeout 30 env -i PATH=/none ./longlit.bin >"$tmp/actual.out"
 cmp "$tmp/longlit.expected" "$tmp/actual.out"
 echo "PASS native long-literal compile is not quadratic"
+# read_file matches the C backend at any size and on failure:
+# a 3 MiB file (past the old 2 MiB native cap) reads whole,
+# a missing path and /dev/stdout are "cannot open <path>"
+# exit 2, a directory is "cannot read <path>" exit 2, a NUL
+# byte is "error: NUL byte in <path>" exit 1, and /dev/stdin
+# reads stdin. Each probe is compared against the C
+# reference on stdout, stderr and exit status.
+awk 'BEGIN { for (i = 0; i < 3000000; i++) printf "x" }' >big.txt
+cat >readbig.ache <<'EOF'
+fn main() -> int {
+    let s = read_file("big.txt")
+    print(len(s))
+    print(byte_at(s, 2999999))
+    let t = read_file("big.txt")
+    print(len(t))
+    print(len(s))
+    return 0
+}
+EOF
+map_probe readbig 0
+cat >readmissing.ache <<'EOF'
+fn main() -> int { print(read_file("missing.txt")) return 0 }
+EOF
+map_probe readmissing 2
+cat >readdir.ache <<'EOF'
+fn main() -> int { print(read_file(".")) return 0 }
+EOF
+map_probe readdir 2
+cat >readdevstdout.ache <<'EOF'
+fn main() -> int { print(len(read_file("/dev/stdout"))) return 0 }
+EOF
+map_probe readdevstdout 2
+printf 'a\0b' >nul.txt
+cat >readnul.ache <<'EOF'
+fn main() -> int { print(len(read_file("nul.txt"))) return 0 }
+EOF
+map_probe readnul 1
+cat >readstdin.ache <<'EOF'
+fn main() -> int { print(len(read_file("/dev/stdin"))) return 0 }
+EOF
+timeout 30 env -i PATH=/none ./N3 readstdin.ache readstdin.bin
+"$tmp/seed" emit-c readstdin.ache >readstdin.c
+cc -O1 readstdin.c -o readstdin.ref
+printf 'hello stdin' | timeout 30 env -i PATH=/none ./readstdin.bin \
+    >"$tmp/actual.out" 2>"$tmp/actual.err"
+printf 'hello stdin' | timeout 30 env -i PATH=/none ./readstdin.ref \
+    >"$tmp/reference.out" 2>"$tmp/reference.err"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+printf '11\n' | cmp - "$tmp/actual.out"
+echo "PASS native read_file matches C reference"
 echo "ALL NATIVE TESTS PASS"
