@@ -1,0 +1,665 @@
+// encoding.ache -- hex, base64, percent/form, UTF-8 and LEB128
+// varint codecs in pure Ache, with errors as values.
+//
+// There is no module system yet, so use this file by concatenation:
+// put its contents above your own code in one .ache file. It defines
+// no main of its own. The enc_ prefix is reserved by this file,
+// along with the EncResult, EncIntResult and EncCodepoint structs.
+// Everything is stateless and reentrant; there are no globals and
+// nothing to reset. Inputs are byte strings.
+//
+// Why beside hash.ache, which also has hex/base64: those decoders
+// trap on invalid input, which is right for programmer-supplied
+// constants and wrong for untrusted text. Every decoder here
+// returns a result struct instead -- ok, the value, and on failure
+// an error message plus the byte offset of the offending input --
+// so a bad payload is data to report, not a process exit. The
+// encoders never fail on string input.
+//
+// What is here:
+// - enc_hex_encode(s) / enc_hex_encode_upper(s) -> string, and
+//   enc_hex_decode(s) -> EncResult. Lowercase by default, as
+//   Python bytes.hex(); decoding accepts both cases and nothing
+//   else: no 0x prefix, no whitespace, no odd length.
+// - enc_base64_encode / enc_base64url_encode -> string with =
+//   padding, and enc_base64_decode / enc_base64url_decode ->
+//   EncResult, strict like Python base64.b64decode(validate=True)
+//   plus canonical-form checks Python does not make: correct
+//   padding in the right place, no whitespace, no missing padding,
+//   unused bits of the final partial quantum zero, and each
+//   decoder rejects the other alphabet's characters.
+//   enc_base64url_encode_nopad / enc_base64url_decode_nopad are
+//   the unpadded URL-safe form (JWT style): decoding rejects any
+//   padding, a length of 1 mod 4, and nonzero trailing bits.
+// - enc_url_encode(s) -> string: RFC 3986 percent-encoding,
+//   unreserved A-Za-z0-9-._~ pass through, everything else %XX
+//   uppercase; Python urllib.parse.quote(s, safe="").
+//   enc_url_decode(s) -> EncResult: strict %XX, a literal + stays
+//   a plus. enc_form_encode / enc_form_decode are the
+//   application/x-www-form-urlencoded pair (quote_plus /
+//   unquote_plus): space is +, and + decodes to space. Decoding
+//   is strict where Python is lenient: a bare or truncated % is
+//   an error here, never passed through.
+// - enc_utf8_valid(s) -> bool and enc_utf8_error_offset(s) -> int
+//   (-1 when valid): strict RFC 3629, rejecting overlong forms,
+//   UTF-16 surrogates, codepoints above U+10FFFF, stray
+//   continuation bytes and truncated sequences, as Python
+//   s.encode().decode("utf-8") does. enc_utf8_count(s) ->
+//   EncIntResult counts codepoints. enc_utf8_decode_at(s, i) ->
+//   EncCodepoint reads one codepoint at byte offset i (codepoint,
+//   width in bytes). enc_utf8_encode(cp) -> EncResult writes one
+//   scalar value. There is no normalization, no case folding and
+//   no grapheme handling: codepoints are the unit, exactly as in
+//   Python len() on str.
+// - enc_varint_encode(v) -> EncResult and
+//   enc_varint_decode(s, offset) -> EncIntResult: unsigned LEB128
+//   of the 64-bit pattern of v (a negative v is its two's
+//   complement pattern, ten bytes), the protobuf/wasm encoding.
+//   Decoding is canonical-strict: at most ten bytes, the tenth
+//   byte only 0 or 1 with no continuation, and no leading zero
+//   groups (a longer-than-needed encoding is an error, where
+//   protobuf readers often accept it; that form ends in a 0x00
+//   byte, so the check is defensive -- no string input can carry
+//   it today). The result's next field is
+//   the offset just past the varint, for reading a stream.
+//   enc_zigzag_encode / enc_zigzag_decode map signed to unsigned
+//   (0,-1,1,-2,2 -> 0,1,2,3,4) as int64 bit patterns, and
+//   enc_svarint_encode / enc_svarint_decode are zigzag + LEB128,
+//   protobuf sint64.
+//
+// Limits, honestly stated:
+// - Ache strings cannot contain a NUL byte. A decode whose result
+//   would contain one (%00, hex 00, a base64 quantum making 0x00)
+//   is an error result, not a truncated string. The same limit
+//   makes varint 0 unrepresentable in both directions: its single
+//   0x00 byte cannot live in a string, so enc_varint_encode(0)
+//   and enc_svarint_encode(0) return an error, and no input to
+//   the decoders can express it. Binary data with NULs belongs in
+//   byte arrays and write_bytes today; that is a language limit,
+//   not a codec choice. enc_utf8_encode(0) is likewise an error.
+// - One-shot only: no streaming codecs, so a large payload is
+//   held in one string. Encoders build with parts plus one join,
+//   linear in the output; decoders validate as they go and stop
+//   at the first error, whose offset they report.
+// - Percent-decoding does not validate that the result is UTF-8,
+//   and UTF-8 validation does not make a string safe to print:
+//   control bytes are valid UTF-8. Compose the checks you need.
+
+struct EncResult {
+    ok: bool,
+    value: string,
+    error: string,
+    offset: int
+}
+
+struct EncIntResult {
+    ok: bool,
+    value: int,
+    error: string,
+    offset: int,
+    next: int
+}
+
+struct EncCodepoint {
+    ok: bool,
+    codepoint: int,
+    width: int,
+    error: string,
+    offset: int
+}
+
+fn enc_ok(value: string) -> EncResult {
+    return EncResult(true, value, "", -1)
+}
+
+fn enc_err(error: string, offset: int) -> EncResult {
+    return EncResult(false, "", error, offset)
+}
+
+fn enc_int_ok(value: int, next: int) -> EncIntResult {
+    return EncIntResult(true, value, "", -1, next)
+}
+
+fn enc_int_err(error: string, offset: int) -> EncIntResult {
+    return EncIntResult(false, 0, error, offset, offset)
+}
+
+fn enc_hex_digit(n: int, up: bool) -> string {
+    if up {
+        return slice("0123456789ABCDEF", n, n + 1)
+    }
+    return slice("0123456789abcdef", n, n + 1)
+}
+
+fn enc_hex_encode_as(s: string, up: bool) -> string {
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < len(s) {
+        let b = byte_at(s, i)
+        push(parts, enc_hex_digit(b >> 4, up) +
+            enc_hex_digit(b & 15, up))
+        i += 1
+    }
+    return join(parts, "")
+}
+
+fn enc_hex_encode(s: string) -> string {
+    return enc_hex_encode_as(s, false)
+}
+
+fn enc_hex_encode_upper(s: string) -> string {
+    return enc_hex_encode_as(s, true)
+}
+
+fn enc_hex_value(b: int) -> int {
+    if b >= 48 && b <= 57 {
+        return b - 48
+    }
+    if b >= 97 && b <= 102 {
+        return b - 87
+    }
+    if b >= 65 && b <= 70 {
+        return b - 55
+    }
+    return -1
+}
+
+fn enc_hex_decode(s: string) -> EncResult {
+    if len(s) % 2 != 0 {
+        return enc_err("odd length", len(s) - 1)
+    }
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < len(s) {
+        let hi = enc_hex_value(byte_at(s, i))
+        if hi < 0 {
+            return enc_err("invalid hex character", i)
+        }
+        let lo = enc_hex_value(byte_at(s, i + 1))
+        if lo < 0 {
+            return enc_err("invalid hex character", i + 1)
+        }
+        let b = hi * 16 + lo
+        if b == 0 {
+            return enc_err("result contains a NUL byte", i)
+        }
+        push(parts, chr(b))
+        i += 2
+    }
+    return enc_ok(join(parts, ""))
+}
+
+fn enc_base64_encode_alpha(s: string, alpha: string,
+        pad: bool) -> string {
+    let mut parts = split("", ",")
+    let n = len(s)
+    let mut i = 0
+    while i + 3 <= n {
+        let v = (byte_at(s, i) << 16) | (byte_at(s, i + 1) << 8) |
+            byte_at(s, i + 2)
+        push(parts, slice(alpha, (v >> 18) & 63, ((v >> 18) & 63) + 1) +
+            slice(alpha, (v >> 12) & 63, ((v >> 12) & 63) + 1) +
+            slice(alpha, (v >> 6) & 63, ((v >> 6) & 63) + 1) +
+            slice(alpha, v & 63, (v & 63) + 1))
+        i += 3
+    }
+    let rem = n - i
+    if rem == 1 {
+        let v = byte_at(s, i) << 16
+        let mut tail = slice(alpha, (v >> 18) & 63,
+            ((v >> 18) & 63) + 1) +
+            slice(alpha, (v >> 12) & 63, ((v >> 12) & 63) + 1)
+        if pad {
+            tail += "=="
+        }
+        push(parts, tail)
+    }
+    if rem == 2 {
+        let v = (byte_at(s, i) << 16) | (byte_at(s, i + 1) << 8)
+        let mut tail = slice(alpha, (v >> 18) & 63,
+            ((v >> 18) & 63) + 1) +
+            slice(alpha, (v >> 12) & 63, ((v >> 12) & 63) + 1) +
+            slice(alpha, (v >> 6) & 63, ((v >> 6) & 63) + 1)
+        if pad {
+            tail += "="
+        }
+        push(parts, tail)
+    }
+    return join(parts, "")
+}
+
+fn enc_base64_encode(s: string) -> string {
+    return enc_base64_encode_alpha(s,
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
+        true)
+}
+
+fn enc_base64url_encode(s: string) -> string {
+    return enc_base64_encode_alpha(s,
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_",
+        true)
+}
+
+fn enc_base64url_encode_nopad(s: string) -> string {
+    return enc_base64_encode_alpha(s,
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_",
+        false)
+}
+
+fn enc_base64_value(b: int, url: bool) -> int {
+    if b >= 65 && b <= 90 {
+        return b - 65
+    }
+    if b >= 97 && b <= 122 {
+        return b - 71
+    }
+    if b >= 48 && b <= 57 {
+        return b + 4
+    }
+    if url {
+        if b == 45 {
+            return 62
+        }
+        if b == 95 {
+            return 63
+        }
+        return -1
+    }
+    if b == 43 {
+        return 62
+    }
+    if b == 47 {
+        return 63
+    }
+    return -1
+}
+
+// Shared strict decoder. padded=true requires canonical = padding
+// and a multiple-of-4 length; padded=false forbids = entirely and
+// takes the final partial quantum from the length mod 4.
+fn enc_base64_decode_alpha(s: string, url: bool,
+        padded: bool) -> EncResult {
+    let n = len(s)
+    let mut pad = 0
+    if padded {
+        if n % 4 != 0 {
+            return enc_err("length is not a multiple of 4", n)
+        }
+        if n >= 1 && byte_at(s, n - 1) == 61 {
+            pad += 1
+        }
+        if n >= 2 && byte_at(s, n - 2) == 61 {
+            pad += 1
+        }
+    } else {
+        if n % 4 == 1 {
+            return enc_err("invalid unpadded length", n - 1)
+        }
+        if n % 4 == 2 {
+            pad = 2
+        }
+        if n % 4 == 3 {
+            pad = 1
+        }
+    }
+    let mut body = n - pad
+    if !padded {
+        body = n
+    }
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < body {
+        let mut chunk = body - i
+        if chunk > 4 {
+            chunk = 4
+        }
+        let mut v = [0, 0, 0, 0]
+        let mut j = 0
+        while j < chunk {
+            let b = byte_at(s, i + j)
+            if b == 61 {
+                return enc_err("misplaced padding", i + j)
+            }
+            let sextet = enc_base64_value(b, url)
+            if sextet < 0 {
+                return enc_err("invalid base64 character", i + j)
+            }
+            v[j] = sextet
+            j += 1
+        }
+        let last = i + chunk >= body
+        if last && pad == 1 && (v[2] & 3) != 0 {
+            return enc_err("nonzero trailing bits", i + 2)
+        }
+        if last && pad == 2 && (v[1] & 15) != 0 {
+            return enc_err("nonzero trailing bits", i + 1)
+        }
+        let triple = (v[0] << 18) | (v[1] << 12) | (v[2] << 6) | v[3]
+        let mut emit = 3
+        if last {
+            emit = 3 - pad
+        }
+        let mut k = 0
+        while k < emit {
+            let b = (triple >> (16 - k * 8)) & 255
+            if b == 0 {
+                return enc_err("result contains a NUL byte", i)
+            }
+            push(parts, chr(b))
+            k += 1
+        }
+        i += chunk
+    }
+    return enc_ok(join(parts, ""))
+}
+
+fn enc_base64_decode(s: string) -> EncResult {
+    return enc_base64_decode_alpha(s, false, true)
+}
+
+fn enc_base64url_decode(s: string) -> EncResult {
+    return enc_base64_decode_alpha(s, true, true)
+}
+
+fn enc_base64url_decode_nopad(s: string) -> EncResult {
+    return enc_base64_decode_alpha(s, true, false)
+}
+
+fn enc_url_unreserved(b: int) -> bool {
+    if b >= 65 && b <= 90 {
+        return true
+    }
+    if b >= 97 && b <= 122 {
+        return true
+    }
+    if b >= 48 && b <= 57 {
+        return true
+    }
+    // - . _ ~
+    return b == 45 || b == 46 || b == 95 || b == 126
+}
+
+fn enc_url_encode_as(s: string, form: bool) -> string {
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < len(s) {
+        let b = byte_at(s, i)
+        if enc_url_unreserved(b) {
+            push(parts, chr(b))
+        } else if form && b == 32 {
+            push(parts, "+")
+        } else {
+            push(parts, "%" + enc_hex_digit(b >> 4, true) +
+                enc_hex_digit(b & 15, true))
+        }
+        i += 1
+    }
+    return join(parts, "")
+}
+
+fn enc_url_encode(s: string) -> string {
+    return enc_url_encode_as(s, false)
+}
+
+fn enc_form_encode(s: string) -> string {
+    return enc_url_encode_as(s, true)
+}
+
+fn enc_url_decode_as(s: string, form: bool) -> EncResult {
+    let mut parts = split("", ",")
+    let n = len(s)
+    let mut i = 0
+    while i < n {
+        let b = byte_at(s, i)
+        if b == 37 {
+            if i + 2 >= n {
+                return enc_err("truncated percent escape", i)
+            }
+            let hi = enc_hex_value(byte_at(s, i + 1))
+            if hi < 0 {
+                return enc_err("invalid percent escape", i + 1)
+            }
+            let lo = enc_hex_value(byte_at(s, i + 2))
+            if lo < 0 {
+                return enc_err("invalid percent escape", i + 2)
+            }
+            let v = hi * 16 + lo
+            if v == 0 {
+                return enc_err("result contains a NUL byte", i)
+            }
+            push(parts, chr(v))
+            i += 3
+        } else if form && b == 43 {
+            push(parts, " ")
+            i += 1
+        } else {
+            push(parts, chr(b))
+            i += 1
+        }
+    }
+    return enc_ok(join(parts, ""))
+}
+
+fn enc_url_decode(s: string) -> EncResult {
+    return enc_url_decode_as(s, false)
+}
+
+fn enc_form_decode(s: string) -> EncResult {
+    return enc_url_decode_as(s, true)
+}
+
+// One UTF-8 sequence at byte offset i. The second-byte ranges for
+// E0/ED/F0/F4 are what reject overlong forms, surrogates and
+// codepoints above U+10FFFF; checking only continuation shape
+// would accept all three.
+fn enc_utf8_decode_at(s: string, i: int) -> EncCodepoint {
+    let n = len(s)
+    if i < 0 || i >= n {
+        return EncCodepoint(false, -1, 0, "offset out of range", i)
+    }
+    let b0 = byte_at(s, i)
+    if b0 < 128 {
+        return EncCodepoint(true, b0, 1, "", -1)
+    }
+    let mut width = 0
+    let mut cp = 0
+    let mut lo2 = 128
+    let mut hi2 = 191
+    if b0 >= 194 && b0 <= 223 {
+        width = 2
+        cp = b0 & 31
+    } else if b0 >= 224 && b0 <= 239 {
+        width = 3
+        cp = b0 & 15
+        if b0 == 224 {
+            lo2 = 160
+        }
+        if b0 == 237 {
+            hi2 = 159
+        }
+    } else if b0 >= 240 && b0 <= 244 {
+        width = 4
+        cp = b0 & 7
+        if b0 == 240 {
+            lo2 = 144
+        }
+        if b0 == 244 {
+            hi2 = 143
+        }
+    } else {
+        return EncCodepoint(false, -1, 0,
+            "invalid UTF-8 start byte", i)
+    }
+    if i + width > n {
+        return EncCodepoint(false, -1, 0,
+            "truncated UTF-8 sequence", i)
+    }
+    let b1 = byte_at(s, i + 1)
+    if b1 < lo2 || b1 > hi2 {
+        return EncCodepoint(false, -1, 0,
+            "invalid UTF-8 continuation byte", i + 1)
+    }
+    cp = (cp << 6) | (b1 & 63)
+    let mut j = 2
+    while j < width {
+        let bj = byte_at(s, i + j)
+        if bj < 128 || bj > 191 {
+            return EncCodepoint(false, -1, 0,
+                "invalid UTF-8 continuation byte", i + j)
+        }
+        cp = (cp << 6) | (bj & 63)
+        j += 1
+    }
+    return EncCodepoint(true, cp, width, "", -1)
+}
+
+fn enc_utf8_error_offset(s: string) -> int {
+    let mut i = 0
+    while i < len(s) {
+        let r = enc_utf8_decode_at(s, i)
+        if !r.ok {
+            return r.offset
+        }
+        i += r.width
+    }
+    return -1
+}
+
+fn enc_utf8_valid(s: string) -> bool {
+    return enc_utf8_error_offset(s) < 0
+}
+
+fn enc_utf8_count(s: string) -> EncIntResult {
+    let mut i = 0
+    let mut total = 0
+    while i < len(s) {
+        let r = enc_utf8_decode_at(s, i)
+        if !r.ok {
+            return enc_int_err(r.error, r.offset)
+        }
+        i += r.width
+        total += 1
+    }
+    return enc_int_ok(total, len(s))
+}
+
+fn enc_utf8_encode(cp: int) -> EncResult {
+    if cp == 0 {
+        return enc_err("result contains a NUL byte", 0)
+    }
+    if cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) {
+        return enc_err("not a Unicode scalar value", 0)
+    }
+    if cp < 128 {
+        return enc_ok(chr(cp))
+    }
+    if cp < 2048 {
+        return enc_ok(chr(192 | (cp >> 6)) + chr(128 | (cp & 63)))
+    }
+    if cp < 65536 {
+        return enc_ok(chr(224 | (cp >> 12)) +
+            chr(128 | ((cp >> 6) & 63)) + chr(128 | (cp & 63)))
+    }
+    return enc_ok(chr(240 | (cp >> 18)) +
+        chr(128 | ((cp >> 12) & 63)) +
+        chr(128 | ((cp >> 6) & 63)) + chr(128 | (cp & 63)))
+}
+
+fn enc_zigzag_encode(n: int) -> int {
+    if n >= 0 {
+        return n * 2
+    }
+    // -2n-1, written so INT64_MIN maps to the all-ones pattern
+    // (-1) instead of overflowing through a negation.
+    return (0 - (n + 1)) * 2 + 1
+}
+
+fn enc_zigzag_decode(v: int) -> int {
+    // v is a bit pattern: odd patterns are negative results. The
+    // logical right shift is spelled with a mask because >> on a
+    // negative int is arithmetic.
+    let half = (v >> 1) & 9223372036854775807
+    if (v & 1) != 0 {
+        return 0 - half - 1
+    }
+    return half
+}
+
+fn enc_varint_encode(v: int) -> EncResult {
+    if v == 0 {
+        return enc_err("result contains a NUL byte", 0)
+    }
+    let mut parts = split("", ",")
+    let mut x = v
+    let mut done = false
+    while !done {
+        // Low seven bits, then a logical shift right by seven:
+        // arithmetic >> plus a mask that clears the sign fill.
+        let low = x & 127
+        x = (x >> 7) & 144115188075855871
+        if x == 0 {
+            push(parts, chr(low))
+            done = true
+        } else {
+            push(parts, chr(low | 128))
+        }
+    }
+    return enc_ok(join(parts, ""))
+}
+
+fn enc_varint_decode(s: string, offset: int) -> EncIntResult {
+    let n = len(s)
+    if offset < 0 || offset >= n {
+        return enc_int_err("offset out of range", offset)
+    }
+    let mut result = 0
+    let mut shift = 0
+    let mut i = offset
+    let mut nbytes = 0
+    while true {
+        if i >= n {
+            return enc_int_err("truncated varint", offset)
+        }
+        let b = byte_at(s, i)
+        nbytes += 1
+        if nbytes == 10 {
+            if b > 1 {
+                if (b & 128) != 0 {
+                    return enc_int_err("varint is too long", i)
+                }
+                return enc_int_err("varint overflows 64 bits", i)
+            }
+            result = result | (b << shift)
+            i += 1
+            // A ten-byte form whose value fits in fewer bytes is
+            // non-canonical; b == 0 with any length above the
+            // minimum is caught by the general check below too.
+            if b == 0 {
+                return enc_int_err("non-canonical varint", i - 1)
+            }
+            return enc_int_ok(result, i)
+        }
+        result = result | ((b & 127) << shift)
+        shift += 7
+        i += 1
+        if (b & 128) == 0 {
+            if nbytes > 1 && (b & 127) == 0 {
+                return enc_int_err("non-canonical varint", i - 1)
+            }
+            return enc_int_ok(result, i)
+        }
+    }
+    return enc_int_err("truncated varint", offset)
+}
+
+fn enc_svarint_encode(n: int) -> EncResult {
+    return enc_varint_encode(enc_zigzag_encode(n))
+}
+
+fn enc_svarint_decode(s: string, offset: int) -> EncIntResult {
+    let r = enc_varint_decode(s, offset)
+    if !r.ok {
+        return r
+    }
+    return enc_int_ok(enc_zigzag_decode(r.value), r.next)
+}
