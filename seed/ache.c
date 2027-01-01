@@ -1965,6 +1965,23 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
             printf("ache_%s(", nd->s[0]=='<' ? "shl" : "shr");
             gen_operand(a, lt); printf(", "); gen_operand(b, rt); printf(")");
         }
+    } else if (nd->n==1 && nd->s[0]=='=') {
+        /* Simple ident/field assignment stages the right side
+           into a typed temporary before storing: the bare C
+           form (x = (x = 42)) is two unsequenced stores to the
+           same object, which gcc rejects as undefined. */
+        int ty = infer(a);
+        printf("({ ");
+        if (ty == TY_STRUCT || ty == TY_ENUM) {
+            size_t tnn = 0;
+            const char *tn = expr_type_name(a, &tnn);
+            if (!tn) cg_die("assignment target without known type", idx);
+            printf("ache_u_%.*s _v = ", (int)tnn, tn);
+        } else {
+            printf("%s _v = ", c_type(ty));
+        }
+        gen_operand(b, rt);
+        printf("; "); gen_operand(a, lt); printf(" = _v; _v; })");
     } else {
         printf("("); gen_operand(a, lt);
         printf(" %.*s ", (int)nd->n, nd->s); gen_operand(b, rt); printf(")");
@@ -2639,7 +2656,7 @@ static void gen_block(int idx) {
     printf("{\n");
     for (int c = nodes[idx].child; c >= 0; c = nodes[c].next) gen_stmt(c);
     if (trap_end)
-        printf("fprintf(stderr, \"function finished without returning a value\\n\"); ache_exit(1);\n");
+        printf("fflush(stdout); fprintf(stderr, \"function finished without returning a value\\n\"); ache_exit(1);\n");
     printf("}\n");
     locals_truncate(saved);
 }
@@ -4566,17 +4583,17 @@ static void gen_program(int prog) {
            "   keeps the old buffer, and mkdir_all returns false. */\n"
            "static void* ache_xmalloc(size_t n) {\n"
            "  void* p = malloc(n ? n : 1);\n"
-           "  if (!p) { fprintf(stderr, \"out of memory\\n\"); exit(1); }\n"
+           "  if (!p) { fflush(stdout); fprintf(stderr, \"out of memory\\n\"); exit(1); }\n"
            "  return p;\n"
            "}\n"
            "static void* ache_xcalloc(size_t n, size_t sz) {\n"
            "  void* p = calloc(n ? n : 1, sz ? sz : 1);\n"
-           "  if (!p) { fprintf(stderr, \"out of memory\\n\"); exit(1); }\n"
+           "  if (!p) { fflush(stdout); fprintf(stderr, \"out of memory\\n\"); exit(1); }\n"
            "  return p;\n"
            "}\n"
            "static void* ache_xrealloc(void* p, size_t n) {\n"
            "  void* r = realloc(p, n ? n : 1);\n"
-           "  if (!r) { fprintf(stderr, \"out of memory\\n\"); exit(1); }\n"
+           "  if (!r) { fflush(stdout); fprintf(stderr, \"out of memory\\n\"); exit(1); }\n"
            "  return r;\n"
            "}\n"
            "static void* ache_try_malloc(size_t n) {\n"
@@ -4620,6 +4637,19 @@ static void gen_program(int prog) {
            "   as \\xNN at display time only, like the compiler's own\n"
            "   diagnostics; bytes >= 0x80 pass through so UTF-8 names\n"
            "   stay readable. The value itself is untouched. */\n"
+           "/* Trap messages flush stdout first, so print output and\n"
+           "   the trap keep program order when both streams land in\n"
+           "   one file. The stack-overflow handler cannot flush\n"
+           "   (not async-signal-safe), so when stdout and stderr\n"
+           "   are the same file, stdout is line-buffered instead:\n"
+           "   every print line is already out before any trap.\n"
+           "   Separate destinations keep full buffering. */\n"
+           "static __attribute__((unused)) void ache_order_streams(void) {\n"
+           "  struct stat so, se;\n"
+           "  if (fstat(1, &so) == 0 && fstat(2, &se) == 0 &&\n"
+           "      so.st_dev == se.st_dev && so.st_ino == se.st_ino)\n"
+           "    setvbuf(stdout, NULL, _IOLBF, 0);\n"
+           "}\n"
            "static void ache_fprint_escaped(FILE* f, const char* s) {\n"
            "  for (const unsigned char* p = (const unsigned char*)s; *p; p++) {\n"
            "    if (*p < 0x20 || *p == 0x7f) fprintf(f, \"\\\\x%%02x\", *p);\n"
@@ -4629,7 +4659,7 @@ static void gen_program(int prog) {
            "static int ache_argc; static char **ache_argv;\n"
            "static __attribute__((unused)) int64_t ache_arg_count(void) { return ache_argc; }\n"
            "static __attribute__((unused)) const char* ache_arg(int64_t i) {\n"
-           "  if (i < 0 || i >= ache_argc) { fprintf(stderr, \"arg index out of bounds\\n\"); exit(1); }\n"
+           "  if (i < 0 || i >= ache_argc) { fflush(stdout); fprintf(stderr, \"arg index out of bounds\\n\"); exit(1); }\n"
            "  return ache_argv[i];\n"
            "}\n"
            "/* Paths in diagnostics may carry terminal escapes, newlines,\n"
@@ -4666,7 +4696,7 @@ static void gen_program(int prog) {
            "  while (i < n) {\n"
            "    unsigned char c = (unsigned char)s[i];\n"
            "    if (c >= 0x20 && c <= 0x7e && c != 0x5c) { fputc(c, stderr); i++; continue; }\n"
-           "    if (c < 0x80) { fprintf(stderr, \"\\\\x%%02x\", c); i++; continue; }\n"
+           "    if (c < 0x80) { fflush(stdout); fprintf(stderr, \"\\\\x%%02x\", c); i++; continue; }\n"
            "    int len, lo2, hi2; long cp;\n"
            "    if (c >= 0xc2 && c <= 0xdf) { len = 2; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x1f; }\n"
            "    else if (c == 0xe0) { len = 3; lo2 = 0xa0; hi2 = 0xbf; cp = c & 0x0f; }\n"
@@ -4676,12 +4706,12 @@ static void gen_program(int prog) {
            "    else if (c == 0xf0) { len = 4; lo2 = 0x90; hi2 = 0xbf; cp = c & 0x07; }\n"
            "    else if (c >= 0xf1 && c <= 0xf3) { len = 4; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x07; }\n"
            "    else if (c == 0xf4) { len = 4; lo2 = 0x80; hi2 = 0x8f; cp = c & 0x07; }\n"
-           "    else { fprintf(stderr, \"\\\\x%%02x\", c); i++; continue; }\n"
+           "    else { fflush(stdout); fprintf(stderr, \"\\\\x%%02x\", c); i++; continue; }\n"
            "    int ok = i + (size_t)len <= n &&\n"
            "             (unsigned char)s[i+1] >= lo2 && (unsigned char)s[i+1] <= hi2;\n"
            "    for (int k = 2; ok && k < len; k++)\n"
            "      ok = ((unsigned char)s[i+k] & 0xc0) == 0x80;\n"
-           "    if (!ok) { fprintf(stderr, \"\\\\x%%02x\", c); i++; continue; }\n"
+           "    if (!ok) { fflush(stdout); fprintf(stderr, \"\\\\x%%02x\", c); i++; continue; }\n"
            "    for (int k = 1; k < len; k++) cp = (cp << 6) | ((unsigned char)s[i+k] & 0x3f);\n"
            "    if (ache_path_cp_denied(cp)) {\n"
            "      for (int k = 0; k < len; k++) fprintf(stderr, \"\\\\x%%02x\", (unsigned char)s[i+k]);\n"
@@ -4742,7 +4772,7 @@ static void gen_program(int prog) {
            "   match. read_line applies the same cap per line. */\n"
            "static __attribute__((unused)) const char* ache_read_file(const char* path) {\n"
            "  FILE* f = ache_open_read(path);\n"
-           "  if (!f) { fprintf(stderr, \"cannot open \"); ache_print_escaped_path(path); fprintf(stderr, \"\\n\"); exit(2); }\n"
+           "  if (!f) { fflush(stdout); fprintf(stderr, \"cannot open \"); ache_print_escaped_path(path); fflush(stdout); fprintf(stderr, \"\\n\"); exit(2); }\n"
            "  size_t cap = 8192, n = 0;\n"
            "  char* buf = malloc(cap);\n"
            "  /* Reading in 4KB chunks made a large file pay a fread per\n"
@@ -4766,9 +4796,9 @@ static void gen_program(int prog) {
            "    if (want > 4096) want = 4096;\n"
            "    size_t r = fread(buf + n, 1, want, f);\n"
            "    n += r;\n"
-           "    if (n > 67108864) { fprintf(stderr, \"read_file: input too large (limit 67108864 bytes): \"); ache_print_escaped_path(path); fprintf(stderr, \"\\n\"); ache_close_stream(f); exit(2); }\n"
+           "    if (n > 67108864) { fflush(stdout); fprintf(stderr, \"read_file: input too large (limit 67108864 bytes): \"); ache_print_escaped_path(path); fflush(stdout); fprintf(stderr, \"\\n\"); ache_close_stream(f); exit(2); }\n"
            "    if (r < want) {\n"
-           "      if (ferror(f)) { fprintf(stderr, \"cannot read \"); ache_print_escaped_path(path); fprintf(stderr, \"\\n\"); ache_close_stream(f); exit(2); }\n"
+           "      if (ferror(f)) { fflush(stdout); fprintf(stderr, \"cannot read \"); ache_print_escaped_path(path); fflush(stdout); fprintf(stderr, \"\\n\"); ache_close_stream(f); exit(2); }\n"
            "      break;\n"
            "    }\n"
            "  }\n"
@@ -4776,7 +4806,7 @@ static void gen_program(int prog) {
            /* strings cannot hold NUL: fail like the seed lexer
               instead of silently truncating at the first NUL */
            "  ache_close_stream(f);\n"
-           "  if (memchr(buf, 0, n)) { fprintf(stderr, \"error: NUL byte in \"); ache_print_escaped_path(path); fprintf(stderr, \"\\n\"); exit(1); }\n"
+           "  if (memchr(buf, 0, n)) { fflush(stdout); fprintf(stderr, \"error: NUL byte in \"); ache_print_escaped_path(path); fflush(stdout); fprintf(stderr, \"\\n\"); exit(1); }\n"
            "  buf[n] = 0; return buf;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_write_file(const char* path, const char* data) {\n"
@@ -4866,13 +4896,13 @@ static void gen_program(int prog) {
            "   the barrier only stops the compiler pre-empting it. */\n"
            "static __attribute__((unused)) int64_t ache_byte_at(const char* s, int64_t i) {\n"
            "  __asm__ volatile(\"\" : \"+r\"(i));\n"
-           "  if (i < 0 || i >= ache_str_len(s)) { fprintf(stderr, \"byte index out of bounds\\n\"); exit(1); }\n"
+           "  if (i < 0 || i >= ache_str_len(s)) { fflush(stdout); fprintf(stderr, \"byte index out of bounds\\n\"); exit(1); }\n"
            "  return (unsigned char)s[i];\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_slice(const char* s, int64_t a, int64_t b) {\n"
            "  __asm__ volatile(\"\" : \"+r\"(a), \"+r\"(b));\n"
            "  int64_t n = ache_str_len(s);\n"
-           "  if (a < 0 || b < a || b > n) { fprintf(stderr, \"slice out of bounds\\n\"); exit(1); }\n"
+           "  if (a < 0 || b < a || b > n) { fflush(stdout); fprintf(stderr, \"slice out of bounds\\n\"); exit(1); }\n"
            "  char* r = malloc(b - a + 1); memcpy(r, s + a, b - a); r[b - a] = 0; return r;\n"
            "}\n"
            "/* A program that produced output but could not deliver it\n"
@@ -4890,7 +4920,7 @@ static void gen_program(int prog) {
            "  int rc = 0;\n"
            "  errno = 0;\n"
            "  if (fflush(stdout) != 0 || ferror(stdout)) {\n"
-           "    fprintf(stderr, \"stdout: write failed: %%s\\n\", strerror(errno ? errno : EIO));\n"
+           "    fflush(stdout); fprintf(stderr, \"stdout: write failed: %%s\\n\", strerror(errno ? errno : EIO));\n"
            "    rc = 2;\n"
            "  }\n"
            "  if (fflush(stderr) != 0 || ferror(stderr)) rc = 2;\n"
@@ -4909,21 +4939,21 @@ static void gen_program(int prog) {
            "  exit(ache_finish_code(code));\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_div(int64_t a, int64_t b) {\n"
-           "  if (!b) { fprintf(stderr, \"division by zero\\n\"); exit(1); }\n"
-           "  if (a == INT64_MIN && b == -1) { fprintf(stderr, \"division overflow\\n\"); exit(1); }\n"
+           "  if (!b) { fflush(stdout); fprintf(stderr, \"division by zero\\n\"); exit(1); }\n"
+           "  if (a == INT64_MIN && b == -1) { fflush(stdout); fprintf(stderr, \"division overflow\\n\"); exit(1); }\n"
            "  return a / b;\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_mod(int64_t a, int64_t b) {\n"
-           "  if (!b) { fprintf(stderr, \"division by zero\\n\"); exit(1); }\n"
+           "  if (!b) { fflush(stdout); fprintf(stderr, \"division by zero\\n\"); exit(1); }\n"
            "  if (a == INT64_MIN && b == -1) return 0;\n"
            "  return a %% b;\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_shl(int64_t a, int64_t b) {\n"
-           "  if (b < 0 || b > 63) { fprintf(stderr, \"shift count out of range\\n\"); exit(1); }\n"
+           "  if (b < 0 || b > 63) { fflush(stdout); fprintf(stderr, \"shift count out of range\\n\"); exit(1); }\n"
            "  return (int64_t)((uint64_t)a << b);\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_shr(int64_t a, int64_t b) {\n"
-           "  if (b < 0 || b > 63) { fprintf(stderr, \"shift count out of range\\n\"); exit(1); }\n"
+           "  if (b < 0 || b > 63) { fflush(stdout); fprintf(stderr, \"shift count out of range\\n\"); exit(1); }\n"
            "  return a >> b;\n"
            "}\n"
            "typedef struct { const char** keys; uint64_t* hashes; int64_t* vals; int64_t len, cap; } AcheMap;\n"
@@ -5002,7 +5032,7 @@ static void gen_program(int prog) {
            "  uint64_t hash = ache_hash(k);\n"
            "  uint64_t h = hash & (uint64_t)(m->cap - 1);\n"
            "  while (m->keys[h]) { if (m->keys[h] == k || (m->hashes[h] == hash && !strcmp(m->keys[h], k))) return m->vals[h]; h = (h + 1) & (uint64_t)(m->cap - 1); }\n"
-           "  fputs(\"key not found: \", stderr); ache_print_escaped_path(k); fputc(10, stderr); exit(1);\n"
+           "  fflush(stdout); fputs(\"key not found: \", stderr); ache_print_escaped_path(k); fputc(10, stderr); exit(1);\n"
            "}\n"
            "/* map_get_or is map_get with a fallback instead of the\n"
            "   missing-key trap, in one probe: counting is\n"
@@ -5048,7 +5078,7 @@ static void gen_program(int prog) {
            "  size_t total = 1, sl = strlen(sep);\n"
            "  for (int64_t i = 0; i < a->len; i++) {\n"
            "    size_t n = strlen((const char*)(uintptr_t)a->data[i]);\n"
-           "    if (sl > SIZE_MAX - total || n > SIZE_MAX - total - sl) { fprintf(stderr, \"join: result too large\\n\"); exit(1); }\n"
+           "    if (sl > SIZE_MAX - total || n > SIZE_MAX - total - sl) { fflush(stdout); fprintf(stderr, \"join: result too large\\n\"); exit(1); }\n"
            "    total += n + sl;\n"
            "  }\n"
            "  char* r = malloc(total); size_t off = 0;\n"
@@ -5283,7 +5313,7 @@ static void gen_program(int prog) {
            "  return a;\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_chr(int64_t c) {\n"
-           "  if (c < 1 || c > 255) { fprintf(stderr, \"chr out of range\\n\"); exit(1); }\n"
+           "  if (c < 1 || c > 255) { fflush(stdout); fprintf(stderr, \"chr out of range\\n\"); exit(1); }\n"
            "  char* r = malloc(2); r[0] = (char)c; r[1] = 0; return r;\n"
            "}\n"
            "/* Integer formatting by hand: snprintf(\"%%lld\") and\n"
@@ -5371,7 +5401,7 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) int64_t ache_parse_int(const char* s) {\n"
            "  int64_t v; int range;\n"
            "  if (!ache_try_parse_int(s, &v, &range)) {\n"
-           "    fprintf(stderr, range ? \"parse_int: integer out of range\\n\" : \"parse_int: invalid integer\\n\");\n"
+           "    fflush(stdout); fprintf(stderr, range ? \"parse_int: integer out of range\\n\" : \"parse_int: invalid integer\\n\");\n"
            "    exit(1);\n"
            "  }\n"
            "  return v;\n"
@@ -5814,8 +5844,8 @@ static void gen_program(int prog) {
            "  size_t sl = strlen(s);\n"
            "  if (w <= (int64_t)sl) return s;\n"
            "  size_t pl = strlen(pad);\n"
-           "  if (!pl) { fprintf(stderr, \"%%s: empty pad\\n\", who); exit(1); }\n"
-           "  if ((uint64_t)w > SIZE_MAX / 4) { fprintf(stderr, \"%%s: result too large\\n\", who); exit(1); }\n"
+           "  if (!pl) { fflush(stdout); fprintf(stderr, \"%%s: empty pad\\n\", who); exit(1); }\n"
+           "  if ((uint64_t)w > SIZE_MAX / 4) { fflush(stdout); fprintf(stderr, \"%%s: result too large\\n\", who); exit(1); }\n"
            "  size_t need = (size_t)w - sl;\n"
            "  char* r = malloc(need + sl + 1);\n"
            "  if (!r) { fprintf(stderr, \"%%s: result too large\\n\", who); exit(1); }\n"
@@ -5971,7 +6001,7 @@ static void gen_program(int prog) {
            "  size_t bn = strlen(b);\n"
            "  int slash = a[an-1] != '/';\n"
            "  size_t need = an + (size_t)slash;\n"
-           "  if (need < an || bn >= SIZE_MAX - need) { fprintf(stderr, \"path_join: result too large\\n\"); exit(1); }\n"
+           "  if (need < an || bn >= SIZE_MAX - need) { fflush(stdout); fprintf(stderr, \"path_join: result too large\\n\"); exit(1); }\n"
            "  char* r = malloc(need + bn + 1);\n"
            "  memcpy(r, a, an);\n"
            "  if (slash) r[an] = '/';\n"
@@ -6039,7 +6069,7 @@ static void gen_program(int prog) {
            "   the body cannot change what the loop still visits. Shallow:\n"
            "   string elements share their text, as everywhere else. */\n"
            "static __attribute__((unused)) AcheArray* ache_arr_snapshot(AcheArray* a) {\n"
-           "  if (a->len < 0 || (uint64_t)a->len > SIZE_MAX / sizeof(int64_t)) { fprintf(stderr, \"array snapshot: result too large\\n\"); exit(1); }\n"
+           "  if (a->len < 0 || (uint64_t)a->len > SIZE_MAX / sizeof(int64_t)) { fflush(stdout); fprintf(stderr, \"array snapshot: result too large\\n\"); exit(1); }\n"
            "  AcheArray* r = malloc(sizeof(AcheArray));\n"
            "  r->len = a->len; r->cap = a->len > 4 ? a->len : 4;\n"
            "  r->data = malloc(sizeof(int64_t) * (size_t)r->cap);\n"
@@ -6047,7 +6077,7 @@ static void gen_program(int prog) {
            "  return r;\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_arr_get(AcheArray* a, int64_t i) {\n"
-           "  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
+           "  if (i < 0 || i >= a->len) { fflush(stdout); fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
            "  return a->data[i];\n"
            "}\n"
            "static __attribute__((unused)) void ache_arr_push(AcheArray* a, int64_t v) {\n"
@@ -6057,13 +6087,13 @@ static void gen_program(int prog) {
            "/* pop removes and returns the last element; an empty\n"
            "   array traps, like an out-of-bounds index. */\n"
            "static __attribute__((unused)) int64_t ache_arr_pop(AcheArray* a) {\n"
-           "  if (a->len == 0) { fprintf(stderr, \"pop from empty array\\n\"); exit(1); }\n"
+           "  if (a->len == 0) { fflush(stdout); fprintf(stderr, \"pop from empty array\\n\"); exit(1); }\n"
            "  return a->data[--a->len];\n"
            "}\n"
            "/* remove_at removes and returns element i, shifting the\n"
            "   tail left; out of bounds traps like an index. */\n"
            "static __attribute__((unused)) int64_t ache_arr_remove_at(AcheArray* a, int64_t i) {\n"
-           "  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
+           "  if (i < 0 || i >= a->len) { fflush(stdout); fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
            "  int64_t v = a->data[i];\n"
            "  memmove(a->data + i, a->data + i + 1, sizeof(int64_t) * (size_t)(a->len - i - 1));\n"
            "  a->len--; return v;\n"
@@ -6073,7 +6103,7 @@ static void gen_program(int prog) {
            "   upper bounds test is unsigned, so a\n"
            "   huge constant index stays -Werror clean in the C. */\n"
            "static __attribute__((unused)) void ache_arr_insert(AcheArray* a, int64_t i, int64_t v) {\n"
-           "  if (i < 0 || (uint64_t)i > (uint64_t)a->len) { fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
+           "  if (i < 0 || (uint64_t)i > (uint64_t)a->len) { fflush(stdout); fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
            "  if (a->len == a->cap) { a->cap = a->cap ? a->cap * 2 : 4; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n"
            "  memmove(a->data + i + 1, a->data + i, sizeof(int64_t) * (size_t)(a->len - i));\n"
            "  a->data[i] = v; a->len++;\n"
@@ -6084,14 +6114,14 @@ static void gen_program(int prog) {
            "/* truncate drops the tail past n, keeping capacity; n\n"
            "   outside 0..len traps, like every other bound here. */\n"
            "static __attribute__((unused)) void ache_arr_truncate(AcheArray* a, int64_t n) {\n"
-           "  if (n < 0 || n > a->len) { fprintf(stderr, \"truncate out of bounds: %%lld (len %%lld)\\n\", (long long)n, (long long)a->len); exit(1); }\n"
+           "  if (n < 0 || n > a->len) { fflush(stdout); fprintf(stderr, \"truncate out of bounds: %%lld (len %%lld)\\n\", (long long)n, (long long)a->len); exit(1); }\n"
            "  a->len = n;\n"
            "}\n"
            "/* swap exchanges two elements; either index outside\n"
            "   0..len traps, i == j is a no-op. */\n"
            "static __attribute__((unused)) void ache_arr_swap(AcheArray* a, int64_t i, int64_t j) {\n"
-           "  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
-           "  if (j < 0 || j >= a->len) { fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)j, (long long)a->len); exit(1); }\n"
+           "  if (i < 0 || i >= a->len) { fflush(stdout); fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
+           "  if (j < 0 || j >= a->len) { fflush(stdout); fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)j, (long long)a->len); exit(1); }\n"
            "  int64_t v = a->data[i]; a->data[i] = a->data[j]; a->data[j] = v;\n"
            "}\n"
            "/* Array search shares the string search names: contains,\n"
@@ -6186,7 +6216,7 @@ static void gen_program(int prog) {
            "   like read_file, instead of looking like an empty one. */\n"
            "static __attribute__((unused)) AcheArray* ache_list_dir(const char* path) {\n"
            "  DIR* d = opendir(path);\n"
-           "  if (!d) { fprintf(stderr, \"cannot open directory \"); ache_print_escaped_path(path); fprintf(stderr, \"\\n\"); exit(2); }\n"
+           "  if (!d) { fflush(stdout); fprintf(stderr, \"cannot open directory \"); ache_print_escaped_path(path); fflush(stdout); fprintf(stderr, \"\\n\"); exit(2); }\n"
            "  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n"
            "  struct dirent* e;\n"
            "  errno = 0;\n"
@@ -6199,7 +6229,7 @@ static void gen_program(int prog) {
            "    }\n"
            "    errno = 0;\n"
            "  }\n"
-           "  if (errno != 0) { fprintf(stderr, \"cannot read directory \"); ache_print_escaped_path(path); fprintf(stderr, \"\\n\"); closedir(d); exit(2); }\n"
+           "  if (errno != 0) { fflush(stdout); fprintf(stderr, \"cannot read directory \"); ache_print_escaped_path(path); fflush(stdout); fprintf(stderr, \"\\n\"); closedir(d); exit(2); }\n"
            "  closedir(d);\n"
            "  ache_sort_str_array(a);\n"
            "  return a;\n"
@@ -6240,7 +6270,7 @@ static void gen_program(int prog) {
               keeping the rest of the mode. */
            "static __attribute__((unused)) bool ache_write_bytes(const char* path, AcheArray* bytes) {\n"
            "  for (int64_t i = 0; i < bytes->len; i++)\n"
-           "    if (bytes->data[i] < 0 || bytes->data[i] > 255) { fprintf(stderr, \"write_bytes: byte out of range\\n\"); exit(1); }\n"
+           "    if (bytes->data[i] < 0 || bytes->data[i] > 255) { fflush(stdout); fprintf(stderr, \"write_bytes: byte out of range\\n\"); exit(1); }\n"
            "  FILE* f = ache_open_write(path, \"wb\");\n"
            "  if (!f) return false;\n"
            "  unsigned char buf[8192]; size_t n = 0; int ok = 1;\n"
@@ -6266,7 +6296,7 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) const char* ache_from_bytes(AcheArray* bytes) {\n"
            "  for (int64_t i = 0; i < bytes->len; i++)\n"
-           "    if (bytes->data[i] < 1 || bytes->data[i] > 255) { fprintf(stderr, \"from_bytes: byte out of range\\n\"); exit(1); }\n"
+           "    if (bytes->data[i] < 1 || bytes->data[i] > 255) { fflush(stdout); fprintf(stderr, \"from_bytes: byte out of range\\n\"); exit(1); }\n"
            "  char* r = malloc((size_t)bytes->len + 1);\n"
            "  for (int64_t i = 0; i < bytes->len; i++) r[i] = (char)bytes->data[i];\n"
            "  r[bytes->len] = 0;\n"
@@ -6442,16 +6472,16 @@ static void gen_program(int prog) {
            "  fflush(stdout);\n"
            "  size_t cap = 64, len = 0;\n"
            "  char* buf = malloc(cap);\n"
-           "  if (!buf) { fprintf(stderr, \"read_line: out of memory\\n\"); exit(1); }\n"
+           "  if (!buf) { fflush(stdout); fprintf(stderr, \"read_line: out of memory\\n\"); exit(1); }\n"
            "  int c;\n"
            "  while ((c = getchar()) != EOF) {\n"
-           "    if (len >= 67108864) { fprintf(stderr, \"read_line: input too large (limit 67108864 bytes)\\n\"); exit(2); }\n"
-           "    if (c == 0) { fprintf(stderr, \"read_line: NUL byte in input\\n\"); exit(1); }\n"
-           "    if (len + 2 > cap) { cap *= 2; if (cap > 67108864 + 1) cap = 67108864 + 1; char* nb = realloc(buf, cap); if (!nb) { fprintf(stderr, \"read_line: out of memory\\n\"); exit(1); } buf = nb; }\n"
+           "    if (len >= 67108864) { fflush(stdout); fprintf(stderr, \"read_line: input too large (limit 67108864 bytes)\\n\"); exit(2); }\n"
+           "    if (c == 0) { fflush(stdout); fprintf(stderr, \"read_line: NUL byte in input\\n\"); exit(1); }\n"
+           "    if (len + 2 > cap) { cap *= 2; if (cap > 67108864 + 1) cap = 67108864 + 1; char* nb = realloc(buf, cap); if (!nb) { fflush(stdout); fprintf(stderr, \"read_line: out of memory\\n\"); exit(1); } buf = nb; }\n"
            "    buf[len++] = (char)c;\n"
            "    if (c == '\\n') break;\n"
            "  }\n"
-           "  if (c == EOF && ferror(stdin)) { fprintf(stderr, \"read_line: cannot read stdin\\n\"); exit(2); }\n"
+           "  if (c == EOF && ferror(stdin)) { fflush(stdout); fprintf(stderr, \"read_line: cannot read stdin\\n\"); exit(2); }\n"
            "  if (c == EOF) clearerr(stdin);\n"
            "  buf[len] = 0;\n"
            "  return buf;\n"
@@ -6464,13 +6494,13 @@ static void gen_program(int prog) {
            "  /* 64KB chunks, like read_file; the buffer doubles only when\n"
            "     it fills, and an over-grown one shrinks back at the end. */\n"
            "  for (;;) {\n"
-           "    if (len + 4097 > cap) { while (len + 4097 > cap) cap *= 2; if (cap > 67108864 + 2) cap = 67108864 + 2; char* nb = realloc(buf, cap); if (!nb) { fprintf(stderr, \"read_stdin: out of memory\\n\"); exit(1); } buf = nb; }\n"
+           "    if (len + 4097 > cap) { while (len + 4097 > cap) cap *= 2; if (cap > 67108864 + 2) cap = 67108864 + 2; char* nb = realloc(buf, cap); if (!nb) { fflush(stdout); fprintf(stderr, \"read_stdin: out of memory\\n\"); exit(1); } buf = nb; }\n"
            "    size_t want = 67108864 + 1 - len;\n"
            "    if (want > 4096) want = 4096;\n"
            "    size_t n = fread(buf + len, 1, want, stdin);\n"
            "    len += n;\n"
-           "    if (len > 67108864) { fprintf(stderr, \"read_stdin: input too large (limit 67108864 bytes)\\n\"); exit(2); }\n"
-           "    if (memchr(buf + len - n, 0, n)) { fprintf(stderr, \"read_stdin: NUL byte in input\\n\"); exit(1); }\n"
+           "    if (len > 67108864) { fflush(stdout); fprintf(stderr, \"read_stdin: input too large (limit 67108864 bytes)\\n\"); exit(2); }\n"
+           "    if (memchr(buf + len - n, 0, n)) { fflush(stdout); fprintf(stderr, \"read_stdin: NUL byte in input\\n\"); exit(1); }\n"
            "    if (n < want) break;\n"
            "  }\n"
             "  if (cap - len > 65537) { char* nb = ache_try_realloc(buf, len + 1); if (nb) buf = nb; }\n"
@@ -6481,26 +6511,26 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) int64_t ache_now_ms(void) {\n"
            "  struct timespec ts;\n"
-           "  if (clock_gettime(CLOCK_REALTIME, &ts) != 0) { fprintf(stderr, \"now_ms: clock failed\\n\"); exit(1); }\n"
-           "  if (ts.tv_sec > (INT64_MAX - 999) / 1000 || ts.tv_sec < (INT64_MIN + 999) / 1000) { fprintf(stderr, \"now_ms: out of range\\n\"); exit(1); }\n"
+           "  if (clock_gettime(CLOCK_REALTIME, &ts) != 0) { fflush(stdout); fprintf(stderr, \"now_ms: clock failed\\n\"); exit(1); }\n"
+           "  if (ts.tv_sec > (INT64_MAX - 999) / 1000 || ts.tv_sec < (INT64_MIN + 999) / 1000) { fflush(stdout); fprintf(stderr, \"now_ms: out of range\\n\"); exit(1); }\n"
            "  return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_monotonic_ms(void) {\n"
            "  struct timespec ts;\n"
-           "  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) { fprintf(stderr, \"monotonic_ms: clock failed\\n\"); exit(1); }\n"
-           "  if (ts.tv_sec > (INT64_MAX - 999) / 1000) { fprintf(stderr, \"monotonic_ms: out of range\\n\"); exit(1); }\n"
+           "  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) { fflush(stdout); fprintf(stderr, \"monotonic_ms: clock failed\\n\"); exit(1); }\n"
+           "  if (ts.tv_sec > (INT64_MAX - 999) / 1000) { fflush(stdout); fprintf(stderr, \"monotonic_ms: out of range\\n\"); exit(1); }\n"
            "  return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;\n"
            "}\n"
            "static __attribute__((unused)) void ache_sleep_ms(int64_t ms) {\n"
-           "  if (ms < 0) { fprintf(stderr, \"sleep_ms: negative duration\\n\"); exit(1); }\n"
+           "  if (ms < 0) { fflush(stdout); fprintf(stderr, \"sleep_ms: negative duration\\n\"); exit(1); }\n"
            "  struct timespec req;\n"
            "  req.tv_sec = (time_t)(ms / 1000); req.tv_nsec = (long)(ms %% 1000) * 1000000L;\n"
            "  while (nanosleep(&req, &req) != 0) {\n"
-           "    if (errno != EINTR) { fprintf(stderr, \"sleep_ms: sleep failed\\n\"); exit(1); }\n"
+           "    if (errno != EINTR) { fflush(stdout); fprintf(stderr, \"sleep_ms: sleep failed\\n\"); exit(1); }\n"
            "  }\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_abs_int(int64_t x) {\n"
-           "  if (x == INT64_MIN) { fprintf(stderr, \"abs: overflow\\n\"); exit(1); }\n"
+           "  if (x == INT64_MIN) { fflush(stdout); fprintf(stderr, \"abs: overflow\\n\"); exit(1); }\n"
            "  return x < 0 ? -x : x;\n"
            "}\n"
            "static __attribute__((unused)) double ache_abs_float(double x) {\n"
@@ -6592,7 +6622,7 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {\n"
            "  size_t la=strlen(a), lb=strlen(b);\n"
-           "  if (lb >= SIZE_MAX - la) { fprintf(stderr, \"strcat: result too large\\n\"); exit(1); }\n"
+           "  if (lb >= SIZE_MAX - la) { fflush(stdout); fprintf(stderr, \"strcat: result too large\\n\"); exit(1); }\n"
            "  char* r=malloc(la+lb+1); memcpy(r,a,la); memcpy(r+la,b,lb+1); return r;\n"
            "}\n"
            "/* A + chain joins in one allocation through ache_concat: the\n"
@@ -6645,7 +6675,7 @@ static void gen_program(int prog) {
         int *order = malloc(sizeof(int) * cap);
         int *pos = calloc(cap + 1, sizeof(int));
         if (!tnodes || !indeg || !round || !head || !queue || !order || !pos) {
-            fprintf(stderr, "error: out of memory\n"); exit(1);
+            fflush(stdout); fprintf(stderr, "error: out of memory\n"); exit(1);
         }
         for (int i = 0; i < total; i++) head[i] = -1;
         int ti = 0, nedges = 0;
@@ -6662,7 +6692,7 @@ static void gen_program(int prog) {
         int *eto = malloc(sizeof(int) * (nedges ? nedges : 1));
         int *enext = malloc(sizeof(int) * (nedges ? nedges : 1));
         if (!eto || !enext) {
-            fprintf(stderr, "error: out of memory\n"); exit(1);
+            fflush(stdout); fprintf(stderr, "error: out of memory\n"); exit(1);
         }
         int ei = 0;
         for (int i = 0; i < total; i++) {
@@ -6693,7 +6723,7 @@ static void gen_program(int prog) {
             }
         }
         if (done < total) {
-            fprintf(stderr, "error: cyclic type definition (a struct cannot contain itself by value)\n");
+            fflush(stdout); fprintf(stderr, "error: cyclic type definition (a struct cannot contain itself by value)\n");
             exit(1);
         }
         /* counting sort by round, stable in source order */
@@ -6827,7 +6857,7 @@ static void gen_program(int prog) {
         }
         printf(") ");
         if (is_main) {
-            printf("{ signal(SIGPIPE, SIG_IGN); signal(SIGXFSZ, SIG_IGN); ache_install_stack_guard(); ache_argc = argc; ache_argv = argv;\n");
+            printf("{ signal(SIGPIPE, SIG_IGN); signal(SIGXFSZ, SIG_IGN); ache_install_stack_guard(); ache_order_streams(); ache_argc = argc; ache_argv = argv;\n");
             for (int g = nodes[prog].child; g >= 0; g = nodes[g].next) {
                 if (nodes[g].kind != N_LET) continue;
                 printf("ache_v_%.*s = ", (int)nodes[g].n, nodes[g].s);
