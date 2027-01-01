@@ -4660,7 +4660,7 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) int64_t ache_arr_len(AcheArray* a) { return a->len; }\n"
            "static __attribute__((unused)) void ache_arr_set(AcheArray* a, int64_t i, int64_t v) {\n"
-           "  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds\\n\"); exit(1); }\n"
+           "  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
            "  a->data[i] = v;\n"
            "}\n"
            "static __attribute__((unused)) int ache_cmp_int64(const void* pa, const void* pb) {\n"
