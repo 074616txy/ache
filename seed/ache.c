@@ -5888,14 +5888,15 @@ static void gen_program(int prog) {
            "/* trunc drops the fraction toward zero; round is half away from\n"
            "   zero, like C round. Both build on floor/ceil so no libm is\n"
            "   needed, signed zero survives (trunc(-0.5) and round(-0.4) are\n"
-           "   -0), and values at and past 2^52 are already integral. */\n"
+           "   -0), and values at and past 2^52 are already integral.\n"
+           "   round compares x - trunc(x), which is exact; x - floor(x)\n"
+           "   rounds up to 0.5 just above -0.5 and would flip the sign. */\n"
            "static __attribute__((unused)) double ache_trunc(double x) { return x < 0 ? ache_ceil(x) : ache_floor(x); }\n"
            "static __attribute__((unused)) double ache_round(double x) {\n"
            "  if (!(x == x) || x == 0 || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x;\n"
-           "  double f = ache_floor(x);\n"
-           "  double d = x - f;\n"
-           "  double r = d < 0.5 ? f : d > 0.5 ? f + 1 : (x < 0 ? f : f + 1);\n"
-           "  return r == 0 && x < 0 ? -0.0 : r;\n"
+           "  double t = ache_trunc(x);\n"
+           "  double d = x - t;\n"
+           "  return d >= 0.5 ? t + 1 : d <= -0.5 ? t - 1 : t;\n"
            "}\n"
            "/* Correctly rounded sqrt without libm. nan (payload kept), inf\n"
            "   and both zeros pass through; a negative input is nan. For a\n"
@@ -6284,20 +6285,34 @@ static void gen_program(int prog) {
               image, say): strings cannot hold NUL, an int array can.
               A byte outside 0..255 is a program bug and traps before
               the file is touched; an IO failure is false, like
-              write_file. make_executable adds the execute bits,
+              write_file. The file is created exclusively, mode
+              0600: an existing path (a symlink included) is false
+              and untouched, and a write or close failure unlinks
+              the file this call created, so no partial output is
+              left behind -- the native backend's semantics.
+              make_executable adds the execute bits,
               keeping the rest of the mode. */
            "static __attribute__((unused)) bool ache_write_bytes(const char* path, AcheArray* bytes) {\n"
            "  for (int64_t i = 0; i < bytes->len; i++)\n"
            "    if (bytes->data[i] < 0 || bytes->data[i] > 255) { fprintf(stderr, \"write_bytes: byte out of range\\n\"); exit(1); }\n"
-           "  FILE* f = ache_open_write(path, \"wb\");\n"
-           "  if (!f) return false;\n"
+           "  if (!strcmp(path, \"/dev/stdin\")) return false;\n"
+           "  int is_std = !strcmp(path, \"/dev/stdout\") || !strcmp(path, \"/dev/stderr\");\n"
+           "  FILE* f = NULL; int fd = -1;\n"
+           "  if (is_std) { f = ache_open_write(path, \"wb\"); if (!f) return false; }\n"
+           "  else { fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600); if (fd < 0) return false; }\n"
            "  unsigned char buf[8192]; size_t n = 0; int ok = 1;\n"
-           "  for (int64_t i = 0; i < bytes->len; i++) {\n"
-           "    buf[n++] = (unsigned char)bytes->data[i];\n"
-           "    if (n == sizeof(buf)) { if (fwrite(buf, 1, n, f) != n) { ok = 0; break; } n = 0; }\n"
+           "  for (int64_t i = 0; i <= bytes->len && ok; i++) {\n"
+           "    if (i < bytes->len) buf[n++] = (unsigned char)bytes->data[i];\n"
+           "    if (n == sizeof(buf) || (i == bytes->len && n)) {\n"
+           "      if (is_std) { if (fwrite(buf, 1, n, f) != n) ok = 0; }\n"
+           "      else { size_t off = 0; while (off < n) { ssize_t w = write(fd, buf + off, n - off); if (w < 0 && errno == EINTR) continue; if (w <= 0) { ok = 0; break; } off += (size_t)w; } }\n"
+           "      n = 0;\n"
+           "    }\n"
            "  }\n"
-           "  if (ok && n && fwrite(buf, 1, n, f) != n) ok = 0;\n"
-           "  return ache_close_stream(f) == 0 && ok;\n"
+           "  if (is_std) return ache_close_stream(f) == 0 && ok;\n"
+           "  if (close(fd) != 0) ok = 0;\n"
+           "  if (!ok) unlink(path);\n"
+           "  return ok != 0;\n"
            "}\n"
            "/* to_bytes/from_bytes convert between a string and its byte array,\n"
            "   the in-memory counterpart of write_bytes: to_bytes is O(n) where\n"

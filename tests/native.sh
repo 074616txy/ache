@@ -61,9 +61,19 @@ cc -O2 seed/ache.c seed/native_build.c -o "$tmp/seed"
 sed -e 's/^int main(int argc, char\*\* argv);$/int ache_native_main(int argc, char** argv);/' \
     -e 's/^int main(int argc, char\*\* argv) {/int ache_native_main(int argc, char** argv) {/' \
     "$tmp/N0.c" >"$tmp/N0.renamed.c"
-awk 'BEGIN{p=0} /^#ifndef _XOPEN_SOURCE/{p=1} p{print}' \
-    "$root/seed/native_build.c" >"$tmp/native_build.body.c"
-cmp "$tmp/N0.renamed.c" "$tmp/native_build.body.c"
+{
+    cat <<'EOF'
+/* Native compiler for `ache build`. Generated from the assembled
+   native sources (compiler/check.ache, compiler/elf.ache,
+   compiler/native/lower.ache, compiler/native/cli.ache) by
+   emit-c; the C entry point is renamed so the seed can call it.
+   Do not edit by hand. tests/native.sh checks this file against
+   a fresh emit-c of those sources.
+*/
+EOF
+    cat "$tmp/N0.renamed.c"
+} >"$tmp/native_build.expected.c"
+cmp "$tmp/native_build.expected.c" "$root/seed/native_build.c"
 cc -O1 "$tmp/N0.c" -o "$tmp/N0"
 cd "$w"
 "$tmp/N0" build native.ache -o N1
@@ -96,6 +106,19 @@ timeout 30 env -i PATH="$shim" "$tmp/seed" build no-such.ache -o seed-missing.bi
     >"$tmp/cli.out" 2>"$tmp/cli.err" || status=$?
 [[ $status == 2 && ! -e seed-missing.bin && ! -s "$tmp/cli.out" ]]
 echo "PASS seed build uses native backend with no C toolchain"
+# The seed path gets the same output contract as the native
+# binary: mode 711 regardless of umask, and a broken symlink
+# squatting on the tmp name is skipped, never followed.
+(umask 022; timeout 30 env -i PATH=/none "$tmp/seed" build hello.ache -o seed-mode022.bin)
+[[ $(stat -c %a seed-mode022.bin) == 711 ]]
+(umask 000; timeout 30 env -i PATH=/none "$tmp/seed" build hello.ache -o seed-mode000.bin)
+[[ $(stat -c %a seed-mode000.bin) == 711 ]]
+ln -s seed-no-such-target seed-squat.bin.ache-tmp
+timeout 30 env -i PATH=/none "$tmp/seed" build hello.ache -o seed-squat.bin
+[[ -f seed-squat.bin && ! -L seed-squat.bin && -x seed-squat.bin ]]
+[[ -L seed-squat.bin.ache-tmp && ! -e seed-no-such-target ]]
+[[ ! -e seed-squat.bin.ache-tmp1 ]]
+echo "PASS seed build output mode and tmp symlink contract"
 # Compiler size and a cold self-compile of the native sources.
 [[ $(stat -c %s N1) -le 5242880 ]]
 [[ $(stat -c %s "$tmp/seed") -le 5242880 ]]
@@ -596,12 +619,11 @@ echo "PASS native stat probes against C reference"
 # write_bytes and make_executable: an IO failure is false
 # (never a trap), a byte outside 0..255 traps before the file
 # is touched, and make_executable adds the execute bits to the
-# current mode instead of forcing 0700. One divergence from
-# the C backend remains, by design: native write_bytes
-# creates a new file exclusively (mode 0600, the compiler
-# output protection the CLI tmp file relies on), so writing
-# an existing path is false and leaves it untouched, where C
-# truncates and rewrites. Both outcomes are pinned below.
+# current mode instead of forcing 0700. write_bytes creates
+# a new file exclusively (mode 0600, the compiler output
+# protection the CLI tmp file relies on) in both backends,
+# so writing an existing path is false and leaves it
+# untouched. Both outcomes are pinned below.
 cat >writebytes.ache <<'EOF'
 fn main() -> int {
     print(write_bytes("wb.bin", [65, 66]))
@@ -623,9 +645,9 @@ mkdir wb-native wb-cref
     >"$tmp/reference.out" 2>"$tmp/reference.err")
 cmp "$tmp/reference.err" "$tmp/actual.err"
 printf '1\n0\n0\n1\n1\n0\n' | cmp - "$tmp/actual.out"
-printf '1\n1\n0\n1\n1\n0\n' | cmp - "$tmp/reference.out"
+printf '1\n0\n0\n1\n1\n0\n' | cmp - "$tmp/reference.out"
 printf 'AB' | cmp - wb-native/wb.bin
-printf 'C' | cmp - wb-cref/wb.bin
+printf 'AB' | cmp - wb-cref/wb.bin
 [[ ! -s wb-native/empty.bin ]]
 [[ $(stat -c %a wb-native/wb.bin) == 711 ]]
 cat >writebad.ache <<'EOF'
@@ -6753,9 +6775,39 @@ while IFS='|' read -r want src; do
     printf 'native subset: %s\n' "$want" | cmp - "$tmp/err"
 done <<'EOF'
 more than six parameters|fn f(a: int, b: int, c: int, d: int, e: int, g: int, h: int) -> int { return a } fn main() { print(f(1, 2, 3, 4, 5, 6, 7)) }
-function call in global initializer f|fn f() -> int { return 1 } let g = f() fn main() { print(g) }
 EOF
 echo "PASS native subset rejections"
+# Global initializers may call user functions: the checker
+# proves the callee cannot touch an uninitialized global, so
+# lowering just runs the call in the init routine, in source
+# order, with the same side effects as the C backend.
+cat >globalinitcall.ache <<'EOF'
+let base = 40
+fn compute(x: int) -> int {
+    print("compute")
+    return base + x
+}
+let answer = compute(2)
+let mut counter = 0
+fn bump() -> int {
+    counter += 1
+    return counter
+}
+let first = bump()
+let second = bump()
+struct P { x: int }
+fn make() -> P { return P(answer) }
+let point = make()
+fn main() {
+    print(answer)
+    print(first)
+    print(second)
+    print(counter)
+    print(point.x)
+}
+EOF
+run_probe globalinitcall
+echo "PASS native global initializer user calls"
 # Shapes only the checker may judge: a function that cannot fall
 # off its end because it loops or exits, an inner binding that
 # shadows a local, a global or a function it never calls, and

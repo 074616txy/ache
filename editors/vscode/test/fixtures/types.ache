@@ -1,0 +1,14 @@
+struct User {
+    name: string,
+    age: int,
+    score: float,
+    active: bool
+}
+fn greet(u: User) -> string {
+    return u.name
+}
+fn main() {
+    let u = User("ache", 1, 2.5, true)
+    print(greet(u))
+    print(u.age)
+}

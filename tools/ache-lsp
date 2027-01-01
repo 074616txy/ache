@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+"""Ache language server: LSP over stdio.
+
+Diagnostics come from running the seed checker (`ache check`) on the
+buffer contents; hover covers builtins and top-level declarations;
+document symbols list fn/struct/enum declarations; formatting shells
+out to the Ache formatter (tools/fmt.ache) when it can be built.
+
+Configuration via environment:
+  ACHE_BIN   path to the ache checker binary (default: <repo>/seed/ache,
+             built on first use from seed/ache.c if missing)
+  ACHE_FMT   path to a prebuilt fmt binary (default: build tools/fmt.ache
+             with the seed compiler into a cache dir on first use)
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from urllib.parse import unquote, urlparse
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# name -> (signature, one-line description)
+BUILTINS = {
+    "len": ("len(x) -> int", "length of a string, array, or map"),
+    "arg_count": ("arg_count() -> int", "number of command-line arguments"),
+    "arg": ("arg(i: int) -> string", "command-line argument i (0 is the program)"),
+    "byte_at": ("byte_at(s: string, i: int) -> int", "byte at index i, bounds-checked"),
+    "chr": ("chr(n: int) -> string", "one-byte string from a byte value"),
+    "str": ("str(x) -> string", "convert a value to its string form"),
+    "slice": ("slice(s: string, a: int, b: int) -> string", "substring s[a..b]"),
+    "join": ("join(parts: [string], sep: string) -> string", "join strings with a separator"),
+    "split": ("split(s: string, sep: string) -> [string]", "split on a separator"),
+    "fields": ("fields(s: string) -> [string]", "split on runs of whitespace"),
+    "trim": ("trim(s: string) -> string", "strip leading/trailing whitespace"),
+    "trim_chars": ("trim_chars(s: string, chars: string) -> string", "strip given characters"),
+    "pad_left": ("pad_left(s: string, w: int, c: string) -> string", "pad on the left to width w"),
+    "pad_right": ("pad_right(s: string, w: int, c: string) -> string", "pad on the right to width w"),
+    "upper": ("upper(s: string) -> string", "ASCII uppercase"),
+    "lower": ("lower(s: string) -> string", "ASCII lowercase"),
+    "replace": ("replace(s: string, old: string, new: string) -> string", "replace all occurrences"),
+    "repeat": ("repeat(s: string, n: int) -> string", "repeat a string n times"),
+    "contains": ("contains(s: string, sub: string) -> bool", "substring test"),
+    "starts_with": ("starts_with(s: string, p: string) -> bool", "prefix test"),
+    "ends_with": ("ends_with(s: string, p: string) -> bool", "suffix test"),
+    "index_of": ("index_of(s: string, sub: string) -> int", "first index of sub, or -1"),
+    "last_index_of": ("last_index_of(s: string, sub: string) -> int", "last index of sub, or -1"),
+    "index_of_from": ("index_of_from(s: string, sub: string, from: int) -> int", "index of sub at/after from, or -1"),
+    "count": ("count(s: string, sub: string) -> int", "number of occurrences of sub"),
+    "parse_int": ("parse_int(s: string) -> int", "parse an integer"),
+    "parse_float": ("parse_float(s: string) -> float", "parse a float (nan on failure)"),
+    "str_float": ("str_float(x: float) -> string", "shortest round-trip float formatting"),
+    "floor": ("floor(x: float) -> float", "round toward negative infinity"),
+    "ceil": ("ceil(x: float) -> float", "round toward positive infinity"),
+    "sqrt": ("sqrt(x: float) -> float", "square root"),
+    "is_nan": ("is_nan(x: float) -> bool", "NaN test"),
+    "is_inf": ("is_inf(x: float) -> bool", "infinity test"),
+    "is_finite": ("is_finite(x: float) -> bool", "finite test"),
+    "is_digit": ("is_digit(c: int) -> bool", "ASCII digit test"),
+    "is_alpha": ("is_alpha(c: int) -> bool", "ASCII letter test"),
+    "is_space": ("is_space(c: int) -> bool", "whitespace test"),
+    "print": ("print(x)", "print a value plus newline to stdout"),
+    "eprint": ("eprint(x)", "print a value plus newline to stderr"),
+    "exit": ("exit(code: int)", "exit the process"),
+    "push": ("push(a, x)", "append to an array"),
+    "insert": ("insert(a, i: int, x)", "insert into an array"),
+    "clear": ("clear(a)", "empty an array or map"),
+    "truncate": ("truncate(a, n: int)", "shrink an array to n elements"),
+    "swap": ("swap(a, i: int, j: int)", "swap two array elements"),
+    "sort": ("sort(a)", "sort an array in place"),
+    "sort_strings": ("sort_strings(a: [string])", "sort strings in place"),
+    "reverse": ("reverse(a)", "reverse an array in place"),
+    "map_new": ("map_new() -> map", "new string->int map"),
+    "map_set": ("map_set(m, k: string, v: int)", "set a map entry"),
+    "map_get": ("map_get(m, k: string) -> int", "get a map entry (traps if missing)"),
+    "map_has": ("map_has(m, k: string) -> bool", "map key test"),
+    "map_len": ("map_len(m) -> int", "number of map entries"),
+    "map_keys": ("map_keys(m) -> [string]", "sorted snapshot of map keys"),
+    "read_file": ("read_file(path: string) -> string", "read a whole file"),
+    "write_file": ("write_file(path: string, data: string) -> bool", "write a whole file"),
+    "append_file": ("append_file(path: string, data: string) -> bool", "append to a file"),
+    "write_bytes": ("write_bytes(path: string, data) -> bool", "write bytes to a file"),
+    "to_bytes": ("to_bytes(s: string) -> [int]", "string as byte array"),
+    "from_bytes": ("from_bytes(b: [int]) -> string", "byte array as string"),
+    "file_exists": ("file_exists(path: string) -> bool", "existence test"),
+    "is_dir": ("is_dir(path: string) -> bool", "directory test"),
+    "is_file": ("is_file(path: string) -> bool", "regular file test"),
+    "file_size": ("file_size(path: string) -> int", "file size in bytes"),
+    "mkdir": ("mkdir(path: string) -> bool", "create a directory"),
+    "remove_file": ("remove_file(path: string) -> bool", "delete a file"),
+    "rename_file": ("rename_file(a: string, b: string) -> bool", "rename a file"),
+    "list_dir": ("list_dir(path: string) -> [string]", "directory entries"),
+    "make_executable": ("make_executable(path: string) -> bool", "chmod +x"),
+    "path_join": ("path_join(a: string, b: string) -> string", "join path components"),
+    "path_dir": ("path_dir(p: string) -> string", "directory part of a path"),
+    "path_base": ("path_base(p: string) -> string", "final component of a path"),
+    "path_ext": ("path_ext(p: string) -> string", "extension of a path"),
+    "path_stem": ("path_stem(p: string) -> string", "base name without extension"),
+    "env_get": ("env_get(name: string) -> string", "environment variable"),
+    "env_has": ("env_has(name: string) -> bool", "environment variable test"),
+    "read_line": ("read_line() -> string", "read one line from stdin"),
+    "read_stdin": ("read_stdin() -> string", "read all of stdin"),
+    "now_ms": ("now_ms() -> int", "wall clock milliseconds"),
+    "monotonic_ms": ("monotonic_ms() -> int", "monotonic milliseconds"),
+    "pop": ("pop(mut xs) -> element", "remove and return last element; traps if empty"),
+    "remove_at": ("remove_at(mut xs, i: int) -> element", "remove and return element i"),
+    "abs": ("abs(x) -> same type", "absolute value (int or float)"),
+    "min": ("min(a, b) -> same type", "smaller of two ints or two floats"),
+    "max": ("max(a, b) -> same type", "larger of two ints or two floats"),
+    "copy": ("copy(x) -> same type", "shallow copy of array, map, or string"),
+    "sleep_ms": ("sleep_ms(n: int)", "sleep n milliseconds"),
+}
+
+KEYWORDS = {
+    "fn": "function declaration", "let": "immutable binding",
+    "mut": "mutable binding", "if": "conditional", "else": "else branch",
+    "while": "while loop", "for": "for loop", "in": "for-in iterator",
+    "return": "return from function", "struct": "struct declaration",
+    "enum": "enum declaration", "match": "pattern match",
+    "true": "bool literal", "false": "bool literal",
+    "nil": "nil literal", "break": "break out of loop",
+    "continue": "next loop iteration", "use": "module import",
+}
+
+DECL_RE = re.compile(r"^(fn|struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+DIAG_RE = re.compile(r"^error (\d+):(\d+):?\s+(.*)$")
+WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def log(*a):
+    print("ache-lsp:", *a, file=sys.stderr, flush=True)
+
+
+def find_checker():
+    env = os.environ.get("ACHE_BIN")
+    if env:
+        return env
+    cand = os.path.join(REPO, "seed", "ache")
+    if os.path.exists(cand) and os.access(cand, os.X_OK):
+        return cand
+    # build seed into cache
+    cache = os.path.join(tempfile.gettempdir(), "ache-lsp-cache")
+    os.makedirs(cache, exist_ok=True)
+    out = os.path.join(cache, "ache")
+    src = os.path.join(REPO, "seed", "ache.c")
+    if os.path.exists(src):
+        try:
+            subprocess.run(["cc", "-O2", "-o", out, src],
+                           check=True, capture_output=True, timeout=120)
+            return out
+        except Exception as e:
+            log("seed build failed:", e)
+    return None
+
+
+class Server:
+    def __init__(self, rfile, wfile):
+        self.r = rfile
+        self.w = wfile
+        self.docs = {}          # uri -> text
+        self.versions = {}
+        self.hierarchical = False
+        self.checker = find_checker()
+        self.fmt_bin = None
+        self.fmt_tried = False
+        self.shutdown = False
+
+    # -- transport ------------------------------------------------------
+    def read_msg(self):
+        headers = {}
+        while True:
+            line = self.r.readline()
+            if not line:
+                return None
+            line = line.strip()
+            if not line:
+                break
+            if b":" in line:
+                k, v = line.split(b":", 1)
+                headers[k.strip().lower()] = v.strip()
+        n = int(headers.get(b"content-length", b"0"))
+        if n <= 0:
+            return None
+        body = self.r.read(n)
+        if len(body) < n:
+            return None
+        return json.loads(body.decode("utf-8", "replace"))
+
+    def send(self, obj):
+        body = json.dumps(obj).encode("utf-8")
+        self.w.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        self.w.flush()
+
+    def reply(self, mid, result):
+        self.send({"jsonrpc": "2.0", "id": mid, "result": result})
+
+    def notify(self, method, params):
+        self.send({"jsonrpc": "2.0", "method": method, "params": params})
+
+    # -- diagnostics ----------------------------------------------------
+    def diagnose(self, uri):
+        text = self.docs.get(uri, "")
+        diags = []
+        if self.checker:
+            try:
+                with tempfile.NamedTemporaryFile(
+                        "w", suffix=".ache", delete=False,
+                        encoding="utf-8", errors="replace") as f:
+                    f.write(text)
+                    path = f.name
+                try:
+                    p = subprocess.run([self.checker, "check", path],
+                                       capture_output=True, text=True,
+                                       timeout=30)
+                finally:
+                    os.unlink(path)
+                lines = text.split("\n")
+                for line in (p.stderr or "").splitlines():
+                    m = DIAG_RE.match(line.strip())
+                    if not m:
+                        if line.strip().startswith("error:"):
+                            diags.append({
+                                "range": {"start": {"line": 0,
+                                                    "character": 0},
+                                          "end": {"line": 0,
+                                                  "character": 1}},
+                                "severity": 1, "source": "ache",
+                                "message": line.strip()[6:].strip(),
+                            })
+                        continue
+                    ln = max(0, int(m.group(1)) - 1)
+                    col = max(0, int(m.group(2)) - 1)
+                    # checker columns are byte offsets; LSP wants UTF-16
+                    if ln < len(lines):
+                        raw = lines[ln].encode("utf-8", "replace")[:col]
+                        col = len(raw.decode("utf-8", "replace")
+                                  .encode("utf-16-le")) // 2
+                    diags.append({
+                        "range": {"start": {"line": ln, "character": col},
+                                  "end": {"line": ln, "character": col + 1}},
+                        "severity": 1,
+                        "source": "ache",
+                        "message": m.group(3),
+                    })
+            except Exception as e:
+                log("diagnose failed:", e)
+        self.notify("textDocument/publishDiagnostics",
+                    {"uri": uri, "version": self.versions.get(uri),
+                     "diagnostics": diags})
+
+    # -- helpers --------------------------------------------------------
+    def word_at(self, uri, pos):
+        text = self.docs.get(uri, "")
+        lines = text.split("\n")
+        ln = pos.get("line", 0)
+        if ln >= len(lines):
+            return None, None
+        line = lines[ln]
+        # LSP character is UTF-16 units; convert to python index
+        col16 = pos.get("character", 0)
+        idx, units = 0, 0
+        for ch in line:
+            if units >= col16:
+                break
+            units += 2 if ord(ch) > 0xFFFF else 1
+            idx += 1
+        for m in WORD_RE.finditer(line):
+            if m.start() <= idx <= m.end():
+                return m.group(0), (ln, m.start(), m.end())
+        return None, None
+
+    def declarations(self, uri):
+        text = self.docs.get(uri, "")
+        out = []
+        for i, line in enumerate(text.split("\n")):
+            m = DECL_RE.match(line)
+            if m:
+                kind = {"fn": 12, "struct": 23, "enum": 10}[m.group(1)]
+                out.append((m.group(1), m.group(2), i,
+                            m.start(2), m.end(2), line.strip()))
+        return out
+
+    def get_fmt(self):
+        if self.fmt_tried:
+            return self.fmt_bin
+        self.fmt_tried = True
+        env = os.environ.get("ACHE_FMT")
+        if env and os.path.exists(env):
+            self.fmt_bin = env
+            return env
+        fmt_src = os.path.join(REPO, "tools", "fmt.ache")
+        if self.checker and os.path.exists(fmt_src):
+            cache = os.path.join(tempfile.gettempdir(), "ache-lsp-cache")
+            os.makedirs(cache, exist_ok=True)
+            out = os.path.join(cache, "ache-fmt")
+            try:
+                # seed emit-c -> cc, the documented build path
+                p = subprocess.run([self.checker, "emit-c", fmt_src],
+                                   capture_output=True, text=True, timeout=60)
+                if p.returncode == 0 and p.stdout:
+                    cpath = os.path.join(cache, "fmt.c")
+                    with open(cpath, "w") as f:
+                        f.write(p.stdout)
+                    subprocess.run(["cc", "-O2", "-o", out, cpath],
+                                   check=True, capture_output=True, timeout=120)
+                    self.fmt_bin = out
+            except Exception as e:
+                log("fmt build failed:", e)
+        return self.fmt_bin
+
+    # -- dispatch -------------------------------------------------------
+    def handle(self, msg):
+        method = msg.get("method", "")
+        mid = msg.get("id")
+        params = msg.get("params") or {}
+
+        if method == "initialize":
+            caps = params.get("capabilities") or {}
+            td = caps.get("textDocument") or {}
+            ds = td.get("documentSymbol") or {}
+            self.hierarchical = bool(
+                ds.get("hierarchicalDocumentSymbolSupport"))
+            self.reply(mid, {
+                "capabilities": {
+                    "positionEncoding": "utf-16",
+                    "textDocumentSync": {"openClose": True, "change": 1,
+                                         "save": {"includeText": True}},
+                    "hoverProvider": True,
+                    "documentSymbolProvider": True,
+                    "documentFormattingProvider": True,
+                },
+                "serverInfo": {"name": "ache-lsp", "version": "0.1.0"},
+            })
+        elif method == "initialized":
+            pass
+        elif method == "shutdown":
+            self.shutdown = True
+            self.reply(mid, None)
+        elif method == "exit":
+            sys.exit(0 if self.shutdown else 1)
+        elif method in ("textDocument/didOpen", "textDocument/didChange",
+                        "textDocument/didSave"):
+            td = params.get("textDocument") or {}
+            uri = td.get("uri", "")
+            if method == "textDocument/didOpen":
+                self.docs[uri] = td.get("text", "")
+                self.versions[uri] = td.get("version")
+            elif method == "textDocument/didChange":
+                changes = params.get("contentChanges") or []
+                if changes:
+                    self.docs[uri] = changes[-1].get("text", "")
+                    self.versions[uri] = td.get("version")
+            elif "text" in params:
+                self.docs[uri] = params["text"]
+            if uri:
+                self.diagnose(uri)
+        elif method == "textDocument/didClose":
+            uri = (params.get("textDocument") or {}).get("uri", "")
+            self.docs.pop(uri, None)
+            self.notify("textDocument/publishDiagnostics",
+                        {"uri": uri, "diagnostics": []})
+        elif method == "textDocument/hover":
+            uri = (params.get("textDocument") or {}).get("uri", "")
+            word, span = self.word_at(uri, params.get("position") or {})
+            result = None
+            if word:
+                if word in BUILTINS:
+                    sig, desc = BUILTINS[word]
+                    value = "```ache\n%s\n```\n%s" % (sig, desc)
+                elif word in KEYWORDS:
+                    value = "**%s** — %s" % (word, KEYWORDS[word])
+                else:
+                    value = None
+                    for kind, name, ln, a, b, sig in self.declarations(uri):
+                        if name == word:
+                            value = "```ache\n%s\n```" % sig
+                            break
+                if value:
+                    result = {"contents": {"kind": "markdown",
+                                           "value": value}}
+            self.reply(mid, result)
+        elif method == "textDocument/documentSymbol":
+            uri = (params.get("textDocument") or {}).get("uri", "")
+            syms = []
+            for kind, name, ln, a, b, sig in self.declarations(uri):
+                rng = {"start": {"line": ln, "character": a},
+                       "end": {"line": ln, "character": b}}
+                k = {"fn": 12, "struct": 23, "enum": 10}[kind]
+                if self.hierarchical:
+                    syms.append({"name": name, "kind": k, "detail": sig,
+                                 "range": rng, "selectionRange": rng})
+                else:
+                    syms.append({"name": name, "kind": k,
+                                 "location": {"uri": uri, "range": rng}})
+            self.reply(mid, syms)
+        elif method == "textDocument/formatting":
+            uri = (params.get("textDocument") or {}).get("uri", "")
+            text = self.docs.get(uri, "")
+            edits = []
+            fmt = self.get_fmt()
+            if fmt:
+                try:
+                    with tempfile.NamedTemporaryFile(
+                            "w", suffix=".ache", delete=False,
+                            encoding="utf-8", errors="replace") as f:
+                        f.write(text)
+                        path = f.name
+                    try:
+                        p = subprocess.run([fmt, path], capture_output=True,
+                                           text=True, timeout=30)
+                    finally:
+                        os.unlink(path)
+                    if p.returncode == 0 and p.stdout != text:
+                        nlines = text.count("\n") + 1
+                        edits = [{
+                            "range": {"start": {"line": 0, "character": 0},
+                                      "end": {"line": nlines,
+                                              "character": 0}},
+                            "newText": p.stdout,
+                        }]
+                except Exception as e:
+                    log("formatting failed:", e)
+            self.reply(mid, edits)
+        elif mid is not None:
+            self.send({"jsonrpc": "2.0", "id": mid,
+                       "error": {"code": -32601,
+                                 "message": "method not found: " + method}})
+
+    def run(self):
+        while True:
+            msg = self.read_msg()
+            if msg is None:
+                break
+            try:
+                self.handle(msg)
+            except SystemExit:
+                raise
+            except Exception as e:
+                log("handle failed:", e)
+
+
+if __name__ == "__main__":
+    Server(sys.stdin.buffer, sys.stdout.buffer).run()

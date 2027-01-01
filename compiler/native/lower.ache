@@ -44,7 +44,6 @@ let mut local_k = [0]
 let mut local_mut = [0]
 let mut local_slots = [0]
 let mut void_ok = 0
-let mut init_phase = 0
 let mut init_global = -1
 let mut local_next = [0]
 let mut local_buckets = []
@@ -1252,14 +1251,14 @@ fn emit_copy_value(k: int) {
     if k < 100000 {
         let sid = k - 100
         let words = struct_field_count[sid]
-        let mut bytes = words * 8
-        if bytes == 0 { bytes = 8 }
-        emit_mov_imm32(rdi, bytes)
+        let mut nbytes = words * 8
+        if nbytes == 0 { nbytes = 8 }
+        emit_mov_imm32(rdi, nbytes)
         call_rt(2)
         let dst = save_result()
         emit_mov_rr(rdi, rax)
         emit_mov_load_rbp(rsi, src)
-        emit_mov_imm32(rdx, bytes)
+        emit_mov_imm32(rdx, nbytes)
         call_rt(3)
         let mut j = 0
         while j < words {
@@ -2219,9 +2218,9 @@ fn struct_ctor_native(i: int, sid: int) -> int {
         p = nnext[p]
     }
     if j != words { fail_native("field count " + struct_names[sid]) }
-    let mut bytes = words * 8
-    if bytes == 0 { bytes = 8 }
-    emit_mov_imm32(rdi, bytes)
+    let mut nbytes = words * 8
+    if nbytes == 0 { nbytes = 8 }
+    emit_mov_imm32(rdi, nbytes)
     call_rt(2)
     let dst = save_result()
     j = 0
@@ -3190,9 +3189,11 @@ fn call_native(i: int, stmt_pos: int) -> int {
         call_rt(25)
         return 2
     } else {
-        if init_phase == 1 {
-            fail_native("function call in global initializer " + name)
-        }
+        // A user call in a global initializer is fine: the
+        // checker already proved the callee cannot touch a
+        // global whose initializer has not run yet, and the
+        // init routine runs before main with every function
+        // label already assigned.
         let id = native_fn(name)
         if fn_counts[id] != nargs { fail_native("arity " + name) }
         j = 0
@@ -4948,12 +4949,11 @@ fn native_io() {
     // validated and converted first, so a value outside 0..255
     // traps with C's message and exit 1 before the file is
     // touched, and open, write and close failures return false.
-    // Two divergences remain: the open is O_WRONLY|O_CREAT|O_EXCL
-    // mode 0600, creating a NEW output (compiler output
-    // protection; populate it before enabling execute), where C
-    // truncates an existing file -- here an existing path is an
-    // open failure and returns false, leaving it untouched; and
-    // a write or close failure unlinks the file this call just
+    // The open is O_WRONLY|O_CREAT|O_EXCL mode 0600, creating
+    // a NEW output (compiler output protection; populate it
+    // before enabling execute): an existing path is an open
+    // failure and returns false, leaving it untouched, and a
+    // write or close failure unlinks the file this call just
     // created (only ever its own, by O_EXCL) before returning
     // false, so no partial output is left behind. The
     // standard-stream names are the streams themselves, as
@@ -8198,7 +8198,6 @@ fn lower_program(prog: int) {
     emit_mov_store_rip_add(rax, rt[0], 72)
     i = nchild[prog]
     let mut g = 3
-    init_phase = 1
     while i >= 0 {
         if nkind[i] == "let" {
             g += 1
@@ -8217,7 +8216,6 @@ fn lower_program(prog: int) {
         }
         i = nnext[i]
     }
-    init_phase = 0
     close_frame(start_patch)
     i = nchild[prog]
     while i >= 0 {
@@ -8279,6 +8277,30 @@ fn lower_program(prog: int) {
     bss_len = alt_stack_at() + 65536
 }
 
+// Compile input to output directly; the caller owns any
+// argument and output validation. The unified build
+// dispatcher passes its temporary path here and renames
+// over the real output itself. Write and chmod failures
+// are IO errors (exit 2, like the usage error and
+// read_file), not subset rejections (exit 1).
+fn compile_to(input: string, output: string) {
+    lex_all(read_file(input))
+    let prog = parse_program()
+    register_structs(prog)
+    check_program(prog)
+    lower_program(prog)
+    if !patch_labels() { fail_native("label fixup") }
+    build()
+    if !write_bytes(output, bytes) {
+        eprint("error: cannot write " + esc_path(output))
+        exit(2)
+    }
+    if !make_executable(output) {
+        eprint("error: cannot make executable " + esc_path(output))
+        exit(2)
+    }
+}
+
 // ---- native compiler entry
 fn main() {
     if arg_count() != 3 {
@@ -8286,8 +8308,8 @@ fn main() {
         exit(2)
     }
     // The output must be new, as the usage says. write_bytes
-    // itself truncates an existing file in every generation
-    // now, so this guard is the refusal: without it a fifo
+    // creates exclusively in every generation, and this guard
+    // gives the refusal its exit-2 message: without it a fifo
     // output hangs its write forever, /dev/null reports success
     // for an executable that does not exist, the
     // standard-stream names dump the ELF image to the terminal
@@ -8296,12 +8318,9 @@ fn main() {
     // Refuse all of those here, before reading anything, with
     // the same exit 2 in every generation. file_exists follows
     // symlinks, so a link to an existing file, fifo, device or
-    // directory is refused; a broken symlink still looks
-    // missing -- there is no lstat probe -- and writing through
-    // it creates its target. The check is before the write, so
-    // a path created in between races it; closing that needs
-    // open-flag control in main, which the language does not
-    // expose.
+    // directory is refused here; a broken symlink still looks
+    // missing to the probe, but the exclusive create refuses
+    // it without creating its target.
     if arg(2) == arg(1) {
         eprint("error: output is the input file: " + esc_path(arg(2)))
         exit(2)
@@ -8311,21 +8330,5 @@ fn main() {
         eprint("error: output already exists: " + esc_path(arg(2)))
         exit(2)
     }
-    lex_all(read_file(arg(1)))
-    let prog = parse_program()
-    register_structs(prog)
-    check_program(prog)
-    lower_program(prog)
-    if !patch_labels() { fail_native("label fixup") }
-    build()
-    // Write/chmod failures are IO errors (exit 2, like the usage
-    // error and read_file), not subset rejections (exit 1).
-    if !write_bytes(arg(2), bytes) {
-        eprint("error: cannot write " + esc_path(arg(2)))
-        exit(2)
-    }
-    if !make_executable(arg(2)) {
-        eprint("error: cannot make executable " + esc_path(arg(2)))
-        exit(2)
-    }
+    compile_to(arg(1), arg(2))
 }

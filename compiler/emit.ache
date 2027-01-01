@@ -25,16 +25,6 @@ fn is_ident_start(c: int) -> bool {
 }
 
 
-fn hex_value(c: int) -> int {
-    if c >= 97 {
-        return c - 87
-    }
-    if c >= 65 {
-        return c - 55
-    }
-    return c - 48
-}
-
 // The keyword spelling for the word at src[start..start+word_len],
 // or "" if it is an identifier. Dispatch is by length, then first
 // byte, verifying the remaining bytes in place: building a keyword
@@ -947,6 +937,17 @@ fn parse_program() -> int {
 
 
 // ---------- checker ----------
+
+fn hex_value(c: int) -> int {
+    if c >= 97 {
+        return c - 87
+    }
+    if c >= 65 {
+        return c - 55
+    }
+    return c - 48
+}
+
 // Type tags: 0 int, 1 float, 2 bool, 3 string, 4 void, 5 unknown,
 // 6 array, 7 struct, 8 map, 9 string array, 10 enum, 11 nil,
 // 12 float array, 13 bool array.
@@ -3669,31 +3670,31 @@ fn init_in_scope(name: string) -> bool {
     return false
 }
 
-fn init_walk_fn(fn_idx: int) {
+fn init_walk_fn(fidx: int) {
     let mut i = 1
     while i <= init_nvisited {
-        if init_visited[i] == fn_idx {
+        if init_visited[i] == fidx {
             return
         }
         i += 1
     }
     init_nvisited += 1
     if init_nvisited == len(init_visited) {
-        push(init_visited, fn_idx)
+        push(init_visited, fidx)
     } else {
-        init_visited[init_nvisited] = fn_idx
+        init_visited[init_nvisited] = fidx
     }
     let saved = init_nscope
     let saved_base = init_frame_base
     init_frame_base = saved
-    let mut p = nchild[fn_idx]
+    let mut p = nchild[fidx]
     while p >= 0 {
         if nkind[p] == "param" && ntext[p] != "->" {
             init_scope_push(ntext[p])
         }
         p = nnext[p]
     }
-    p = nchild[fn_idx]
+    p = nchild[fidx]
     while p >= 0 {
         if nkind[p] == "block" {
             init_walk(p)
@@ -7750,14 +7751,15 @@ fn emit_prelude() {
     w("/* trunc drops the fraction toward zero; round is half away from\n")
     w("   zero, like C round. Both build on floor/ceil so no libm is\n")
     w("   needed, signed zero survives (trunc(-0.5) and round(-0.4) are\n")
-    w("   -0), and values at and past 2^52 are already integral. */\n")
+    w("   -0), and values at and past 2^52 are already integral.\n")
+    w("   round compares x - trunc(x), which is exact; x - floor(x)\n")
+    w("   rounds up to 0.5 just above -0.5 and would flip the sign. */\n")
     w("static __attribute__((unused)) double ache_trunc(double x) { return x < 0 ? ache_ceil(x) : ache_floor(x); }\n")
     w("static __attribute__((unused)) double ache_round(double x) {\n")
     w("  if (!(x == x) || x == 0 || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x;\n")
-    w("  double f = ache_floor(x);\n")
-    w("  double d = x - f;\n")
-    w("  double r = d < 0.5 ? f : d > 0.5 ? f + 1 : (x < 0 ? f : f + 1);\n")
-    w("  return r == 0 && x < 0 ? -0.0 : r;\n")
+    w("  double t = ache_trunc(x);\n")
+    w("  double d = x - t;\n")
+    w("  return d >= 0.5 ? t + 1 : d <= -0.5 ? t - 1 : t;\n")
     w("}\n")
     w("/* Correctly rounded sqrt without libm. nan (payload kept), inf\n")
     w("   and both zeros pass through; a negative input is nan. For a\n")
@@ -8146,20 +8148,34 @@ fn emit_prelude() {
     // image, say): strings cannot hold NUL, an int array can.
     // A byte outside 0..255 is a program bug and traps before
     // the file is touched; an IO failure is false, like
-    // write_file. make_executable adds the execute bits,
+    // write_file. The file is created exclusively, mode
+    // 0600: an existing path (a symlink included) is false
+    // and untouched, and a write or close failure unlinks
+    // the file this call created, so no partial output is
+    // left behind -- the native backend's semantics.
+    // make_executable adds the execute bits,
     // keeping the rest of the mode.
     w("static __attribute__((unused)) bool ache_write_bytes(const char* path, AcheArray* bytes) {\n")
     w("  for (int64_t i = 0; i < bytes->len; i++)\n")
     w("    if (bytes->data[i] < 0 || bytes->data[i] > 255) { fprintf(stderr, \"write_bytes: byte out of range\\n\"); exit(1); }\n")
-    w("  FILE* f = ache_open_write(path, \"wb\");\n")
-    w("  if (!f) return false;\n")
+    w("  if (!strcmp(path, \"/dev/stdin\")) return false;\n")
+    w("  int is_std = !strcmp(path, \"/dev/stdout\") || !strcmp(path, \"/dev/stderr\");\n")
+    w("  FILE* f = NULL; int fd = -1;\n")
+    w("  if (is_std) { f = ache_open_write(path, \"wb\"); if (!f) return false; }\n")
+    w("  else { fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600); if (fd < 0) return false; }\n")
     w("  unsigned char buf[8192]; size_t n = 0; int ok = 1;\n")
-    w("  for (int64_t i = 0; i < bytes->len; i++) {\n")
-    w("    buf[n++] = (unsigned char)bytes->data[i];\n")
-    w("    if (n == sizeof(buf)) { if (fwrite(buf, 1, n, f) != n) { ok = 0; break; } n = 0; }\n")
+    w("  for (int64_t i = 0; i <= bytes->len && ok; i++) {\n")
+    w("    if (i < bytes->len) buf[n++] = (unsigned char)bytes->data[i];\n")
+    w("    if (n == sizeof(buf) || (i == bytes->len && n)) {\n")
+    w("      if (is_std) { if (fwrite(buf, 1, n, f) != n) ok = 0; }\n")
+    w("      else { size_t off = 0; while (off < n) { ssize_t w = write(fd, buf + off, n - off); if (w < 0 && errno == EINTR) continue; if (w <= 0) { ok = 0; break; } off += (size_t)w; } }\n")
+    w("      n = 0;\n")
+    w("    }\n")
     w("  }\n")
-    w("  if (ok && n && fwrite(buf, 1, n, f) != n) ok = 0;\n")
-    w("  return ache_close_stream(f) == 0 && ok;\n")
+    w("  if (is_std) return ache_close_stream(f) == 0 && ok;\n")
+    w("  if (close(fd) != 0) ok = 0;\n")
+    w("  if (!ok) unlink(path);\n")
+    w("  return ok != 0;\n")
     w("}\n")
     w("/* to_bytes/from_bytes convert between a string and its byte array,\n")
     w("   the in-memory counterpart of write_bytes: to_bytes is O(n) where\n")

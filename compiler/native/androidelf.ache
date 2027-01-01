@@ -1,0 +1,233 @@
+// Ache Android arm64 backend, written in Ache.
+// An ELF64 writer for AArch64 Android executables:
+// ET_DYN position-independent executable (Android 5.0
+// and later reject ET_EXEC), e_machine EM_AARCH64
+// (183), PT_INTERP naming /system/bin/linker64, no
+// section headers, two PT_LOAD segments (RX text
+// including the headers, RW data) plus PT_DYNAMIC,
+// a PT_NOTE android ident, and a PT_GNU_STACK marking
+// the stack non-executable. No linker: every byte is
+// laid out here and written with write_bytes.
+//
+// The AArch64 encoder is shared with the Mach-O
+// backend and lives in macho.ache; this file is only
+// the ELF writer slice plus a demo main. Assembled
+// by markers:
+//   awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+//   awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/native/macho.ache
+//   awk '/^\/\/ ---- ELF writer/{on=1} /^fn main\(\)/{on=0} on' compiler/native/androidelf.ache
+//   cat compiler/native/android.ache
+//
+// Layout: every segment maps file offset N at vaddr
+// N (load bias 0 at link time), ELF header, program
+// headers, interp string, ident note and the empty
+// hash/symbol/string tables in the first page, code
+// at file offset 0x400 (text_off, from the encoder
+// slice), the dynamic table at the head of the RW
+// segment in the next 64 KiB-aligned page after the
+// text, user data right after it. Segments are
+// 64 KiB aligned so p_vaddr and p_offset stay
+// congruent on 4 KiB, 16 KiB and 64 KiB page kernels
+// alike (Android 15 devices use 16 KiB pages); the
+// cost is zero padding in the file between segments.
+// Generated code is already position-independent:
+// branches are PC-relative, data is reached by
+// adrp+add page arithmetic in file-offset space, and
+// no absolute pointers are stored in the data
+// segment (string globals are filled at entry), so
+// no relocations are needed at any load bias and
+// the dynamic table carries no DT_NEEDED and no
+// relocation entries -- only the empty hash, symbol
+// and string tables bionic's prelink requires even
+// with zero imports, DT_FLAGS_1 DF_1_PIE, and a
+// DT_DEBUG slot. There is no PT_GNU_RELRO: the
+// dynamic table shares the RW segment's first page
+// with user data, so it stays writable; reserving a
+// whole 64 KiB page for it would double the file
+// for hardening this subset does not claim. Entry
+// is _start at vaddr text_off; linker64 loads the
+// image, applies no relocations, and jumps there
+// with the kernel stack (argc/argv/envp/auxv,
+// 16-byte aligned, no return address); generated
+// code ignores the stack and exits via the
+// exit_group syscall, never returning.
+//
+// The standalone demo below (assembled with the
+// encoder slice, without the driver) writes
+// "hello\n" and exits 42. No Android device or
+// emulator runs the product in tests, and
+// qemu-aarch64 cannot run it either (the interp
+// path does not exist on the Linux host), so
+// validation is structural only; loader acceptance
+// by a real linker64 is not proven here.
+
+// ---- ELF writer ----
+
+let mut arena_bytes = 0
+let elf_align = 0x10000
+let interp_off = 0x1C8
+let note_off = 0x1E0
+let hash_off = 0x1F8
+let gnuhash_off = 0x208
+let dynsym_off = 0x228
+let dynstr_off = 0x240
+let dyn_size = 144
+
+fn push_phdr(ptype: int, flags: int, offset: int,
+        vaddr: int, filesz: int, memsz: int, align: int) {
+    push_u32(ptype)
+    push_u32(flags)
+    push_u64(offset)
+    push_u64(vaddr)
+    push_u64(vaddr)
+    push_u64(filesz)
+    push_u64(memsz)
+    push_u64(align)
+}
+
+fn push_dyn(tag: int, val: int) {
+    push_u64(tag)
+    push_u64(val)
+}
+
+fn build() -> bool {
+    let text_end = text_off + len(code)
+    let rw_off = align_up(text_end, elf_align)
+    let data_off = rw_off + dyn_size
+    if !patch_labels(data_off) {
+        return false
+    }
+    // e_ident
+    push_u8(0x7F)
+    push_bytes("ELF")
+    push_u8(2)
+    push_u8(1)
+    push_u8(1)
+    push_u8(0)
+    push_zeros(8)
+    push_u16(3)
+    push_u16(183)
+    push_u32(1)
+    push_u64(text_off)
+    push_u64(64)
+    push_u64(0)
+    push_u32(0)
+    push_u16(64)
+    push_u16(56)
+    push_u16(7)
+    push_u16(0)
+    push_u16(0)
+    push_u16(0)
+    // PT_PHDR: the program headers themselves
+    push_phdr(6, 4, 64, 64, 392, 392, 8)
+    // PT_INTERP: the Android dynamic linker
+    push_phdr(3, 4, interp_off, interp_off, 21, 21, 1)
+    // PT_LOAD RX: headers and code
+    push_phdr(1, 5, 0, 0, text_end, text_end,
+        elf_align)
+    // PT_LOAD RW: dynamic table, then data
+    push_phdr(1, 6, rw_off, rw_off,
+        dyn_size + len(data),
+        dyn_size + len(data) + arena_bytes,
+        elf_align)
+    // PT_DYNAMIC at the head of the RW segment
+    push_phdr(2, 6, rw_off, rw_off, dyn_size, dyn_size,
+        8)
+    // PT_NOTE: android ident, API level 21
+    push_phdr(4, 4, note_off, note_off, 24, 24, 4)
+    // PT_GNU_STACK: stack readable/writable, never exec
+    push_phdr(0x6474E551, 6, 0, 0, 0, 0, 0x10)
+    // Interp string, ident note, empty hash, symbol
+    // and string tables, all in the header page.
+    push_pad_to(interp_off)
+    push_bytes("/system/bin/linker64")
+    push_u8(0)
+    push_pad_to(note_off)
+    push_u32(8)
+    push_u32(4)
+    push_u32(1)
+    push_bytes("Android")
+    push_u8(0)
+    push_u32(21)
+    push_pad_to(hash_off)
+    push_u32(1)
+    push_u32(1)
+    push_u32(0)
+    push_u32(0)
+    push_pad_to(gnuhash_off)
+    push_u32(1)
+    push_u32(1)
+    push_u32(1)
+    push_u32(6)
+    push_u64(0)
+    push_u32(0)
+    push_pad_to(dynsym_off)
+    push_zeros(24)
+    push_pad_to(dynstr_off)
+    push_u8(0)
+    // Code, zero-pad to the RW page, dynamic table,
+    // data. The file ends at the last data byte; only
+    // the inter-segment padding is stored.
+    push_pad_to(text_off)
+    let mut i = 0
+    while i < len(code) {
+        push_u8(code[i])
+        i += 1
+    }
+    push_pad_to(rw_off)
+    push_dyn(0x6FFFFFFB, 0x08000000)
+    push_dyn(21, 0)
+    push_dyn(6, dynsym_off)
+    push_dyn(11, 24)
+    push_dyn(5, dynstr_off)
+    push_dyn(10, 1)
+    push_dyn(0x6FFFFEF5, gnuhash_off)
+    push_dyn(4, hash_off)
+    push_dyn(0, 0)
+    i = 0
+    while i < len(data) {
+        push_u8(data[i])
+        i += 1
+    }
+    return len(bytes) == data_off + len(data)
+}
+
+fn main() {
+    if arg_count() != 2 {
+        eprint("usage: androidelf <output>")
+        exit(2)
+    }
+    if arg(1) == "--help" || arg(1) == "-h" {
+        print("usage: androidelf <output>")
+        return
+    }
+    if arg(1) == "--version" || arg(1) == "-V" {
+        print("ache 0.1.0-dev")
+        return
+    }
+    let msg = dlabel_new()
+    dlabel_define(msg)
+    data_bytes("hello\n")
+    // write(1, msg, 6)
+    emit_mov_imm(0, 1)
+    emit_adrp_data(1, msg)
+    emit_mov_imm(2, 6)
+    emit_mov_imm(8, 64)
+    emit_word(0xD4000001)
+    // exit_group(42)
+    emit_mov_imm(0, 42)
+    emit_mov_imm(8, 94)
+    emit_word(0xD4000001)
+    if !build() {
+        eprint("error: undefined or duplicate label")
+        exit(1)
+    }
+    if !write_bytes(arg(1), bytes) {
+        eprint("error: cannot write " + arg(1))
+        exit(2)
+    }
+    if !make_executable(arg(1)) {
+        eprint("error: cannot make executable " + arg(1))
+        exit(2)
+    }
+}
