@@ -40,6 +40,11 @@ Section types:
   `float`, `bool` or `string`, and a `break` or `continue`
   only ever appears inside a `for` or `while` body. 
   Declaration names (function, type, field, variant,
+a `let` has one child (its initializer) or two, the
+  second being its type annotation -- an ident naming `int`,
+  `float`, `bool` or `string`, or an array node holding one
+  ident naming `int` or `string` for `[int]` / `[string]`.
+  Declaration names (function, type, field, variant,
   parameter, let, for variable, match binder) are never one of
   the reserved words `map`, `Option`, `Result`, `Ok`, `Err`,
   `void`, `never` or `array`; references may still spell them.

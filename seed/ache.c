@@ -544,6 +544,28 @@ static int parse_expr(void) {
     }
     return e;
 }
+/* Optional let annotation: `let x: int = ...`, `let xs: [string] = ...`.
+   The annotation is the let's second child, after the initializer,
+   so every existing reader of the first child keeps working: an
+   ident for a scalar type, an array node holding one ident for
+   [T]. Which spellings mean a type is the checker's call; the
+   parser only fixes the shape. Anchored at the type token (the
+   '[' for an array type), where its diagnostics point. */
+static int parse_annotation(void) {
+    if (!is_op(":")) return -1;
+    tp++;
+    if (is_op("[")) {
+        Token *lb = cur(); tp++;
+        Token *t = expect_ident();
+        int node = new_node(N_ARRAY, 0, 0);
+        nodes[node].line = lb->line; nodes[node].col = lb->col;
+        add_child(node, new_node(N_IDENT, t->s, t->n));
+        expect_op("]");
+        return node;
+    }
+    Token *t = expect_ident();
+    return new_node(N_IDENT, t->s, t->n);
+}
 /* One let declaration, statement or top level: the caller has
    checked the current token is "let". */
 static int parse_let(void) {
@@ -552,7 +574,9 @@ static int parse_let(void) {
     Token *name = expect_ident();
     int node = new_node(N_LET, name->s, name->n);
     nodes[node].flag = mut;
+    int annot = parse_annotation();
     expect_op("="); add_child(node, parse_expr());
+    if (annot >= 0) add_child(node, annot);
     if (is_op(";")) tp++;
     return node;
 }
@@ -2530,6 +2554,68 @@ static int expr_aliases_immutable(int idx, const ShadowName *shadow) {
         return expr_aliases_immutable(nodes[nd->child].next, shadow);
     return 0;
 }
+/* Let annotation types: the scalars and the two array types the
+   checker actually has. [float] and [bool] name nothing -- array
+   literals reject those elements and there is no tag for them --
+   and struct/enum/map annotations wait for the type foundation,
+   so all of those are unknown types here, spelled as written. */
+static void annotation_spelling(int annot, const char **out_s, size_t *out_n) {
+    if (nodes[annot].kind == N_IDENT) {
+        *out_s = nodes[annot].s; *out_n = nodes[annot].n; return;
+    }
+    int inner = nodes[annot].child;
+    char *buf = malloc(nodes[inner].n + 3);
+    if (!buf) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+    buf[0] = '[';
+    memcpy(buf + 1, nodes[inner].s, nodes[inner].n);
+    buf[nodes[inner].n + 1] = ']';
+    *out_s = buf; *out_n = nodes[inner].n + 2;
+}
+/* The annotation's type, or -1 for no annotation. An unknown
+   spelling dies here, before the initializer is checked, like an
+   unknown parameter type dies at registration. */
+static int let_annotation_ty(int let_node) {
+    int annot = nodes[nodes[let_node].child].next;
+    if (annot < 0) return -1;
+    int ty = TY_UNKNOWN;
+    if (nodes[annot].kind == N_IDENT) {
+        const char *t = nodes[annot].s; size_t n = nodes[annot].n;
+        if (n == 3 && !strncmp(t, "int", 3)) ty = TY_INT;
+        else if (n == 5 && !strncmp(t, "float", 5)) ty = TY_FLOAT;
+        else if (n == 4 && !strncmp(t, "bool", 4)) ty = TY_BOOL;
+        else if (n == 6 && !strncmp(t, "string", 6)) ty = TY_STR;
+    } else {
+        int inner = nodes[annot].child;
+        const char *t = nodes[inner].s; size_t n = nodes[inner].n;
+        if (n == 3 && !strncmp(t, "int", 3)) ty = TY_ARR;
+        else if (n == 6 && !strncmp(t, "string", 6)) ty = TY_ARR_STR;
+    }
+    if (ty == TY_UNKNOWN) {
+        const char *sp; size_t sn;
+        annotation_spelling(annot, &sp, &sn);
+        check_node = annot;
+        check_die("unknown type", sp, sn);
+    }
+    return ty;
+}
+/* Exact match, no coercion: assignment already rejects an int
+   value for a float variable, and an annotation is a binding,
+   not a conversion. The one literal with no element type of its
+   own is []: it infers as an int array, but annotated [string]
+   it binds as a string array, which is the annotation's job. */
+static int check_annotation_match(int let_node, int annot_ty, int init_ty) {
+    if (annot_ty < 0) return init_ty;
+    int init = nodes[let_node].child;
+    int empty_array = nodes[init].kind == N_ARRAY && nodes[init].child < 0;
+    if (!empty_array && init_ty != TY_UNKNOWN && init_ty != annot_ty) {
+        int annot = nodes[init].next;
+        const char *sp; size_t sn;
+        annotation_spelling(annot, &sp, &sn);
+        check_node = annot;
+        check_die("let annotation type mismatch:", sp, sn);
+    }
+    return annot_ty;
+}
 static void check_expr(int idx);
 static void check_block(int idx);
 static void check_stmt(int idx) {
@@ -2541,18 +2627,19 @@ static void check_stmt(int idx) {
                 check_die("reserved builtin name", nd->s, nd->n);
             if (is_reserved_word(nd->s, nd->n))
                 check_die("reserved name", nd->s, nd->n);
-            check_expr(nd->child);
-            if (infer(nd->child) == TY_VOID) {
-                check_node = idx;
-                check_die("cannot bind a void value to", nd->s, nd->n);
-            }
-            if (nd->flag && expr_aliases_immutable(nd->child, 0)) {
-                check_node = idx;
-                check_die("cannot bind a mutable alias of an immutable value to",
-                          nd->s, nd->n);
-            }
-            { size_t tnn; const char *tn = expr_type_name(nd->child, &tnn);
-              local_add(nd->s, nd->n, infer(nd->child));
+            { int annot_ty = let_annotation_ty(idx);
+              check_node = idx;
+              check_expr(nd->child);
+              if (infer(nd->child) == TY_VOID)
+                  check_die("cannot bind a void value to", nd->s, nd->n);
+              if (nd->flag && expr_aliases_immutable(nd->child, 0)) {
+                  check_node = idx;
+                  check_die("cannot bind a mutable alias of an immutable value to",
+                            nd->s, nd->n);
+              }
+              size_t tnn; const char *tn = expr_type_name(nd->child, &tnn);
+              local_add(nd->s, nd->n,
+                        check_annotation_match(idx, annot_ty, infer(nd->child)));
               syms[nsyms-1].mut = nd->flag ? 1 : 0;
               syms[nsyms-1].tname = tn; syms[nsyms-1].tn = tnn; }
             break;
@@ -4163,6 +4250,8 @@ static void check_program(int prog) {
                 check_die("global name collides with function", nodes[c].s, nodes[c].n);
             locals_truncate(0);
             set_globals_visible(gi);
+            int annot_ty = let_annotation_ty(c);
+            check_node = c;
             check_expr(nodes[c].child);
             if (infer(nodes[c].child) == TY_VOID) {
                 check_node = c;
@@ -4174,7 +4263,8 @@ static void check_program(int prog) {
                           nodes[c].s, nodes[c].n);
             }
             check_global_init_reach(nodes[c].child, gi);
-            global_syms[gi].ty = infer(nodes[c].child);
+            global_syms[gi].ty =
+                check_annotation_match(c, annot_ty, infer(nodes[c].child));
             size_t tnn; const char *tn = expr_type_name(nodes[c].child, &tnn);
             if (tn) { global_syms[gi].tname = tn; global_syms[gi].tn = tnn; }
             infer_generation_bump(); /* existing entry mutated in place */
@@ -6998,7 +7088,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
             [N_BREAK]=0,[N_CONTINUE]=0 };
         static const int max_kids[] = {
             [N_PROGRAM]=-1,[N_USE]=-1,[N_FN]=-1,[N_PARAM]=1,[N_BLOCK]=-1,
-            [N_LET]=1,[N_IF]=3,[N_FOR]=2,[N_WHILE]=2,[N_RETURN]=1,
+            [N_LET]=2,[N_IF]=3,[N_FOR]=2,[N_WHILE]=2,[N_RETURN]=1,
             [N_EXPR]=1,[N_CALL]=-1,[N_FIELD]=1,[N_INDEX]=2,[N_BIN]=2,
             [N_UN]=1,[N_TRY]=1,[N_LAMBDA]=-1,[N_IDENT]=0,[N_INT]=0,
             [N_FLOAT]=0,[N_STRING]=0,[N_BOOL]=0,[N_NIL]=0,[N_ARRAY]=-1,
@@ -7071,6 +7161,31 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
                 break;
             }
             case N_MATCH: bad = i == 0 ? !expr : ck != N_ARM; break;
+            case N_LET:
+                /* the optional second child is the annotation:
+                   an ident naming a scalar type, or an array
+                   node holding one ident naming [int]/[string].
+                   Pack runs the checker first, so no other
+                   spelling is pack output. */
+                if (i == 0) bad = !expr;
+                else if (ck == N_IDENT) {
+                    static const char *const scalars[] = {
+                        "int", "float", "bool", "string", 0 };
+                    bad = 1;
+                    for (int j = 0; scalars[j]; j++)
+                        if (strlen(scalars[j]) == nodes[c].n &&
+                            !strncmp(scalars[j], nodes[c].s, nodes[c].n))
+                            bad = 0;
+                } else if (ck == N_ARRAY) {
+                    int inner = nodes[c].child;
+                    bad = inner < 0 || nodes[inner].next >= 0 ||
+                          nodes[inner].kind != N_IDENT ||
+                          !((nodes[inner].n == 3 &&
+                             !strncmp(nodes[inner].s, "int", 3)) ||
+                            (nodes[inner].n == 6 &&
+                             !strncmp(nodes[inner].s, "string", 6)));
+                } else bad = 1;
+                break;
             default: bad = !expr; break; /* let/return/expr/call/field/
                                             index/bin/un/try/array/arm */
             }
