@@ -405,6 +405,26 @@ done
 printf 'fn main() { print(match 1 { 1 => 10, _ => 20 }) }\n' > "$T/ache-wildlast.ache"
 "$SEED" pack "$T/ache-wildlast.ache" "$T/ache-wildlast.acheb" > /dev/null
 "$SEED" info "$T/ache-wildlast.acheb" > /dev/null
+# a match has at least one arm: match 1 {} is not pack output,
+# while a single-arm match loads fine
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\010\246\321\322\217\001\044\340\000\227\340\003\011\233\261\152\017\002\004\155\141\151\156\001\061\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\012\000\001\001\000\001\033\000\001\001\000\001\023\000\001\001\002\000\000\000\000\000\000\000\000\000\006' > "$T/ache-matchnoarms.acheb"
+for cmd in info dump; do
+    rc=0; "$SEED" $cmd "$T/ache-matchnoarms.acheb" > "$T/ache-corrupt.out" 2> "$T/ache-corrupt.err" || rc=$?
+    [ $rc -eq 1 ] && [ ! -s "$T/ache-corrupt.out" ] && grep -q "bad node shape (match)" "$T/ache-corrupt.err" || { echo "FAIL matchnoarms $cmd rc=$rc"; exit 1; }
+done
+printf 'fn main() { print(match 1 { _ => 20 }) }\n' > "$T/ache-matchonearm.ache"
+"$SEED" pack "$T/ache-matchonearm.ache" "$T/ache-matchonearm.acheb" > /dev/null
+"$SEED" info "$T/ache-matchonearm.acheb" > /dev/null
+# fn parameters always carry their type: fn main(x) {} is not
+# pack output, while a typed parameter loads fine
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\010\222\050\322\200\001\030\125\075\050\374\003\011\267\320\144\341\002\004\155\141\151\156\001\170\000\000\001\001\000\001\002\000\001\001\001\002\003\000\001\001\002\000\004\000\001\001\000\000\000\000\000\000\000\000\000\000\004' > "$T/ache-paramnotype.acheb"
+for cmd in info dump; do
+    rc=0; "$SEED" $cmd "$T/ache-paramnotype.acheb" > "$T/ache-corrupt.out" 2> "$T/ache-corrupt.err" || rc=$?
+    [ $rc -eq 1 ] && [ ! -s "$T/ache-corrupt.out" ] && grep -q "bad node shape (fn)" "$T/ache-corrupt.err" || { echo "FAIL paramnotype $cmd rc=$rc"; exit 1; }
+done
+printf 'fn f(x: int) -> int { return x }\nfn main() { print(f(1)) }\n' > "$T/ache-paramtype.ache"
+"$SEED" pack "$T/ache-paramtype.ache" "$T/ache-paramtype.acheb" > /dev/null
+"$SEED" info "$T/ache-paramtype.acheb" > /dev/null
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header
