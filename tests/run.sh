@@ -1792,6 +1792,60 @@ check_diff "$T/ache-fieldsarity.ache"
 printf 'fn fields(s: string) -> int { return 1 }\nfn main() { print(fields("a")) }\n' > "$T/ache-fieldsreserved.ache"
 expect_fail 1 "fields redefinition accepted" "$SEED" check "$T/ache-fieldsreserved.ache" 2>/dev/null
 check_diff "$T/ache-fieldsreserved.ache"
+# split_once/rsplit_once cut at the first/last separator only:
+# two pieces when it occurs (the second piece keeps any further
+# separators), one piece -- the whole string -- when it does not,
+# so len == 2 is the found test. An empty separator matches at
+# the start/end, mirroring index_of/last_index_of.
+printf 'fn main() { let mut ws = split_once("k=v=w", "=") print(len(ws)) print(join(ws, "|")) ws = rsplit_once("k=v=w", "=") print(len(ws)) print(join(ws, "|")) ws = split_once("nope", "=") print(len(ws)) print(join(ws, "|")) ws = rsplit_once("nope", "=") print(len(ws)) print(join(ws, "|")) ws = split_once("=v", "=") print(len(ws)) print(join(ws, "|")) ws = split_once("k=", "=") print(len(ws)) print(join(ws, "|")) ws = split_once("", "=") print(len(ws)) print(join(ws, "|")) ws = split_once("abc", "") print(len(ws)) print(join(ws, "|")) ws = rsplit_once("abc", "") print(len(ws)) print(join(ws, "|")) ws = split_once("", "") print(len(ws)) print(join(ws, "|")) ws = rsplit_once("", "") print(len(ws)) print(join(ws, "|")) ws = split_once("a::b::c", "::") print(len(ws)) print(join(ws, "|")) ws = rsplit_once("a::b::c", "::") print(len(ws)) print(join(ws, "|")) ws = split_once("aaa", "aa") print(len(ws)) print(join(ws, "|")) ws = rsplit_once("aaa", "aa") print(len(ws)) print(join(ws, "|")) let kv = split_once("port=8080", "=") print(kv[0]) print(parse_int(kv[1])) }\n' > "$T/ache-splitonce.ache"
+"$SEED" emit-c "$T/ache-splitonce.ache" > "$T/ache-splitonce.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-splitonce" "$T/ache-splitonce.c"
+[ "$("$T/ache-splitonce")" = "2
+k|v=w
+2
+k=v|w
+1
+nope
+1
+nope
+2
+|v
+2
+k|
+1
+
+2
+|abc
+2
+abc|
+2
+|
+2
+|
+2
+a|b::c
+2
+a::b|c
+2
+|a
+2
+a|
+port
+8080" ] || { echo "FAIL split_once/rsplit_once"; "$T/ache-splitonce"; exit 1; }
+check_diff "$T/ache-splitonce.ache"
+emit_diff "$T/ache-splitonce.ache"
+reject "split_once int sep" 'fn main() { print(len(split_once("a", 1))) }'
+check_diff "$T/ache-reject.ache"
+reject "rsplit_once int input" 'fn main() { print(len(rsplit_once(1, "a"))) }'
+check_diff "$T/ache-reject.ache"
+reject "split_once arity" 'fn main() { print(len(split_once("a"))) }'
+check_diff "$T/ache-reject.ache"
+reject "split_once redefinition" 'fn split_once(s: string, sep: string) -> int { return 0 } fn main() { }'
+check_diff "$T/ache-reject.ache"
+reject "rsplit_once redefinition" 'fn rsplit_once(s: string, sep: string) -> int { return 0 } fn main() { }'
+check_diff "$T/ache-reject.ache"
+reject "let shadows split_once" 'fn main() { let split_once = 1 print(split_once) }'
+check_diff "$T/ache-reject.ache"
 # for over an array snapshots the elements at entry: pushing inside
 # the body does not extend the iteration (and cannot make it endless),
 # and no other mutation in the body changes what the loop sees either.
