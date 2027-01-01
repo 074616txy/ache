@@ -1245,6 +1245,9 @@ fn native_type_node(tnode: int) -> int {
     if nkind[tnode] == "fntype" {
         fail_native("type fn")
     }
+    if nkind[tnode] == "typeapp" {
+        fail_native("type " + ntext[tnode])
+    }
     fail_native("type " + ntext[tnode])
     return 0
 }
@@ -2522,6 +2525,9 @@ fn construct_enum(eid: int, vidx: int, arg_slot: int) -> int {
 
 fn enum_ctor_native(i: int) -> int {
     let f = nchild[i]
+    if nkind[f] == "typeapp" {
+        fail_native("generic call " + ntext[f])
+    }
     let base = nchild[f]
     if nkind[base] != "ident" { fail_native("indirect call") }
     let eid = find_enum(ntext[base])
@@ -4484,6 +4490,8 @@ fn check_annotation_native(let_node: int, init_kind: int) -> int {
         fail_native("type " + ntext[nchild[annot]])
     } else if nkind[annot] == "fntype" {
         fail_native("type fn")
+    } else if nkind[annot] == "typeapp" {
+        fail_native("type " + ntext[annot])
     } else if nkind[annot] != "array" {
         fail_native("type " + nkind[annot])
     } else {
@@ -9313,6 +9321,9 @@ fn collect_native(prog: int) {
         if nkind[i] == "fn" {
             check_top_name(ntext[i])
             check_reserved_word(ntext[i])
+            if nchild[i] >= 0 && nkind[nchild[i]] == "tparam" {
+                fail_native("generic function " + ntext[i])
+            }
             push(functions_native, ntext[i])
             push(fn_labels, label_new())
             let mut ret = 7
