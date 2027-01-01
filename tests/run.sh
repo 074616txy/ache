@@ -3582,6 +3582,22 @@ for flag in --version -V; do
     [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL elf $flag output"; cat "$T/ache-cli.out"; exit 1; }
     [ ! -e "$T/$flag" ] || { echo "FAIL elf $flag wrote a file"; exit 1; }
 done
+# elf refuses an existing non-regular output like pack does:
+# a fifo with no reader would hang the write, /dev/null would
+# report success for an executable that does not exist, and a
+# directory is not an executable either. expect_fail runs
+# under the timeout, so a hang is a failure, not a slow pass.
+rm -f "$T/ache-elf-fifo"; mkfifo "$T/ache-elf-fifo"
+expect_fail 2 "elf fifo output" "$T/ache-elf" "$T/ache-elf-fifo" > /dev/null 2> "$T/ache-cli.err"
+grep -q "not a regular file" "$T/ache-cli.err" || { echo "FAIL elf fifo output message"; exit 1; }
+expect_fail 2 "elf /dev/null output" "$T/ache-elf" /dev/null > /dev/null 2> "$T/ache-cli.err"
+grep -q "not a regular file" "$T/ache-cli.err" || { echo "FAIL elf /dev/null output message"; exit 1; }
+mkdir "$T/ache-elf-dir"
+expect_fail 2 "elf directory output" "$T/ache-elf" "$T/ache-elf-dir" > /dev/null 2> "$T/ache-cli.err"
+grep -q "not a regular file" "$T/ache-cli.err" || { echo "FAIL elf directory output message"; exit 1; }
+expect_fail 2 "elf /dev/stdout output" "$T/ache-elf" /dev/stdout > "$T/ache-cli.out" 2> "$T/ache-cli.err"
+grep -q "not a regular file" "$T/ache-cli.err" || { echo "FAIL elf /dev/stdout output message"; exit 1; }
+[ ! -s "$T/ache-cli.out" ] || { echo "FAIL elf /dev/stdout wrote binary"; exit 1; }
 # defining a label twice is a code-generator bug: the build must
 # fail and produce no output file, not silently retarget fixups
 sed 's/label_define(msg)/label_define(msg)\n    label_define(msg)/' compiler/elf.ache > "$T/ache-elf-dup.ache"
