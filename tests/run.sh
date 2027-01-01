@@ -2002,6 +2002,24 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-sort" "$T/ache-sort.c"
 3" ] || { echo "FAIL sort builtin"; exit 1; }
 check_diff "$T/ache-sort.ache"
 emit_diff "$T/ache-sort.ache"
+# sort at scale: 5004 pseudo-random values with duplicates and both
+# int64 extremes must come out non-decreasing with the same checksum,
+# and sizes around the small/large threshold sort exactly
+printf 'fn main() { let mut a = [] let mut x = 123456789 for i in 0..5000 { x = (x * 1103515245 + 12345) %% 2147483648 push(a, x - 1073741824) } push(a, -9223372036854775807 - 1) push(a, 9223372036854775807) push(a, 0) push(a, 0) sort(a) let mut ok = true let mut sum = 0 for i in 1..len(a) { if a[i - 1] > a[i] { ok = false } } for v in a { sum = sum + v %% 1000 } print(ok) print(a[0]) print(a[len(a) - 1]) print(sum) for n in [511, 512, 513] { let mut b = [] for i in 0..n { push(b, n - i) } sort(b) print(b[0]) print(b[n - 1]) } }\n' > "$T/ache-sortbig.ache"
+"$SEED" emit-c "$T/ache-sortbig.ache" > "$T/ache-sortbig.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-sortbig" "$T/ache-sortbig.c"
+[ "$("$T/ache-sortbig")" = "1
+-9223372036854775808
+9223372036854775807
+-42941
+1
+511
+1
+512
+1
+513" ] || { echo "FAIL sort at scale"; exit 1; }
+check_diff "$T/ache-sortbig.ache"
+emit_diff "$T/ache-sortbig.ache"
 reject "sort string array" 'fn main() { let mut xs = ["b", "a"] sort(xs) }'
 check_diff "$T/ache-reject.ache"
 reject "sort immutable" 'fn main() { let xs = [2, 1] sort(xs) }'
