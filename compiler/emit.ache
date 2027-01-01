@@ -5527,7 +5527,7 @@ fn emit_prelude() {
     w("      break;\n")
     w("    }\n")
     w("  }\n")
-    w("  if (cap - n > 65537) buf = realloc(buf, n + 1);\n")
+    w("  if (cap - n > 65537) { char* nb = realloc(buf, n + 1); if (nb) buf = nb; }\n")
     // strings cannot hold NUL: fail like the seed lexer
     // instead of silently truncating at the first NUL
     w("  ache_close_stream(f);\n")
@@ -6413,6 +6413,7 @@ fn emit_prelude() {
     w("    return;\n")
     w("  }\n")
     w("  char* buf = malloc(sizeof(int64_t) * (size_t)n + 2048 * sizeof(size_t));\n")
+    w("  if (!buf) { qsort(a->data, (size_t)n, sizeof(int64_t), ache_cmp_int64); return; }\n")
     w("  int64_t* aux = (int64_t*)buf;\n")
     w("  size_t* cnt = (size_t*)(buf + sizeof(int64_t) * (size_t)n);\n")
     w("  int64_t* src = a->data;\n")
@@ -6551,6 +6552,7 @@ fn emit_prelude() {
     w("  if (!path[0]) return false;\n")
     w("  size_t n = strlen(path);\n")
     w("  char* buf = malloc(n + 1);\n")
+    w("  if (!buf) return false;\n")
     w("  memcpy(buf, path, n + 1);\n")
     w("  while (n > 1 && buf[n - 1] == '/') buf[--n] = 0;\n")
     w("  for (size_t i = 1; i <= n; i++) {\n")
@@ -6674,7 +6676,7 @@ fn emit_prelude() {
     w("    len += n;\n")
     w("    if (n < want) break;\n")
     w("  }\n")
-    w("  if (cap - len > 65537) buf = realloc(buf, len + 1);\n")
+    w("  if (cap - len > 65537) { char* nb = realloc(buf, len + 1); if (nb) buf = nb; }\n")
     w("  if (ferror(stdin)) { fprintf(stderr, \"read_stdin: cannot read stdin\\n\"); exit(2); }\n")
     w("  clearerr(stdin);\n")
     w("  buf[len] = 0;\n")

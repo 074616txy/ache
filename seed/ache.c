@@ -60,8 +60,9 @@ static void print_escaped_str(FILE *f, const char *s) {
     print_escaped(f, s, strlen(s));
 }
 static void perror_escaped(const char *path) {
+    int e = errno;
     print_escaped_str(stderr, path);
-    fprintf(stderr, ": %s\n", strerror(errno));
+    fprintf(stderr, ": %s\n", strerror(e));
 }
 
 /* ---------- arena: bump allocator over chunks that never move ----------
@@ -3797,7 +3798,7 @@ static void gen_program(int prog) {
            "      break;\n"
            "    }\n"
            "  }\n"
-           "  if (cap - n > 65537) buf = realloc(buf, n + 1);\n"
+            "  if (cap - n > 65537) { char* nb = realloc(buf, n + 1); if (nb) buf = nb; }\n"
            /* strings cannot hold NUL: fail like the seed lexer
               instead of silently truncating at the first NUL */
            "  ache_close_stream(f);\n"
@@ -4684,7 +4685,8 @@ static void gen_program(int prog) {
            "    qsort(a->data, (size_t)n, sizeof(int64_t), ache_cmp_int64);\n"
            "    return;\n"
            "  }\n"
-           "  char* buf = malloc(sizeof(int64_t) * (size_t)n + 2048 * sizeof(size_t));\n"
+            "  char* buf = malloc(sizeof(int64_t) * (size_t)n + 2048 * sizeof(size_t));\n"
+           "  if (!buf) { qsort(a->data, (size_t)n, sizeof(int64_t), ache_cmp_int64); return; }\n"
            "  int64_t* aux = (int64_t*)buf;\n"
            "  size_t* cnt = (size_t*)(buf + sizeof(int64_t) * (size_t)n);\n"
            "  int64_t* src = a->data;\n"
@@ -4823,6 +4825,7 @@ static void gen_program(int prog) {
            "  if (!path[0]) return false;\n"
            "  size_t n = strlen(path);\n"
            "  char* buf = malloc(n + 1);\n"
+           "  if (!buf) return false;\n"
            "  memcpy(buf, path, n + 1);\n"
            "  while (n > 1 && buf[n - 1] == '/') buf[--n] = 0;\n"
            "  for (size_t i = 1; i <= n; i++) {\n"
@@ -4946,7 +4949,7 @@ static void gen_program(int prog) {
            "    len += n;\n"
            "    if (n < want) break;\n"
            "  }\n"
-           "  if (cap - len > 65537) buf = realloc(buf, len + 1);\n"
+            "  if (cap - len > 65537) { char* nb = realloc(buf, len + 1); if (nb) buf = nb; }\n"
            "  if (ferror(stdin)) { fprintf(stderr, \"read_stdin: cannot read stdin\\n\"); exit(2); }\n"
            "  clearerr(stdin);\n"
            "  buf[len] = 0;\n"
