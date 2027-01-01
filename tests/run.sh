@@ -1860,6 +1860,14 @@ ab
 20" ] || { echo "FAIL concat chain"; "$T/ache-concatchain"; exit 1; }
 check_diff "$T/ache-concatchain.ache"
 emit_diff "$T/ache-concatchain.ache"
+printf 'let mut n = 0\nfn word() -> string { n = n + 1 return str(n) }\nfn main() { let a = "a" print(a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a) print("-" + word() + "-" + word()) let mut ws = ["x", "y"] ws[0] += word() + "-" + word() print(ws[0]) }\n' > "$T/ache-concatmany.ache"
+"$SEED" emit-c "$T/ache-concatmany.ache" > "$T/ache-concatmany.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-concatmany" "$T/ache-concatmany.c"
+[ "$("$T/ache-concatmany")" = "aaaaaaaaaaaaaaaaaa
+-1-2
+x3-4" ] || { echo "FAIL concat many parts"; "$T/ache-concatmany"; exit 1; }
+check_diff "$T/ache-concatmany.ache"
+emit_diff "$T/ache-concatmany.ache"
 # a literal xor must compile under -Werror: bare 2LL ^ 1LL in the
 # generated C trips gcc -Wxor-used-as-pow
 printf 'let g = 2 ^ 1\nlet mut n = 0\nfn next() -> int { n = n + 1 return n }\nfn main() { print(2 ^ 1) print(5 ^ 3) print(g) print(-5 ^ 3) print(next() ^ next()) }\n' > "$T/ache-xorlit.ache"
