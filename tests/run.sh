@@ -476,6 +476,19 @@ done
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-lex" "$T/ache-lex.c"
 "$SEED" emit-c compiler/parse.ache > "$T/ache-parse.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-parse" "$T/ache-parse.c"
+"$SEED" emit-c compiler/emit.ache > "$T/ache-emit.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-emit" "$T/ache-emit.c"
+emit_diff() {
+    se=0; $TO "$SEED" emit-c "$1" > "$T/ache-seed.c" 2> "$T/ache-seed.err" || se=$?
+    ee=0; $TO "$T/ache-emit" "$1" > "$T/ache-self.c" 2> "$T/ache-self.err" || ee=$?
+    if [ $se -ne $ee ]; then echo "FAIL emit exit differs: $1"; exit 1; fi
+    # Equal is not enough: both sides crashing, hanging or missing
+    # identically must not pass. Fixtures exist, so 2 (usage/IO) is
+    # a harness error here too; only 0 (accept) and 1 (reject) pass.
+    [ $se -le 1 ] || { echo "FAIL emit exit not clean: $1 (rc=$se)"; exit 1; }
+    diff "$T/ache-seed.c" "$T/ache-self.c"
+    diff "$T/ache-seed.err" "$T/ache-self.err"
+}
 for f in examples/*.ache examples/vision/hello.ache compiler/*.ache; do
     "$SEED" lex "$f" > "$T/ache-seed.tokens"
     "$T/ache-lex" "$f" > "$T/ache-self.tokens"
@@ -1268,19 +1281,6 @@ out=$("$T/ache-forshadow") || { echo "FAIL loop variable shadows enum in bound (
 1" ] || { echo "FAIL loop variable shadows enum in bound"; exit 1; }
 # emitter written in Ache: output must match the seed emit-c byte for
 # byte (stdout, stderr and exit code) on every fixture below
-"$SEED" emit-c compiler/emit.ache > "$T/ache-emit.c"
-cc -O2 -Wall -Wextra -Werror -o "$T/ache-emit" "$T/ache-emit.c"
-emit_diff() {
-    se=0; $TO "$SEED" emit-c "$1" > "$T/ache-seed.c" 2> "$T/ache-seed.err" || se=$?
-    ee=0; $TO "$T/ache-emit" "$1" > "$T/ache-self.c" 2> "$T/ache-self.err" || ee=$?
-    if [ $se -ne $ee ]; then echo "FAIL emit exit differs: $1"; exit 1; fi
-    # Equal is not enough: both sides crashing, hanging or missing
-    # identically must not pass. Fixtures exist, so 2 (usage/IO) is
-    # a harness error here too; only 0 (accept) and 1 (reject) pass.
-    [ $se -le 1 ] || { echo "FAIL emit exit not clean: $1 (rc=$se)"; exit 1; }
-    diff "$T/ache-seed.c" "$T/ache-self.c"
-    diff "$T/ache-seed.err" "$T/ache-self.err"
-}
 printf 'fn add(a: int, b: int) -> int { return a + b }\nfn greet(name: string) -> string { return "hi " + name }\nfn ratio(x: float) -> float { return x / 2.0 }\nfn neg(b: bool) -> bool { return !b }\nfn main() { print(add(1_000, 010)) print(greet("ache")) print(ratio(3.0)) print(neg(true)) print("a" == "a") print("a" != "b") print(7 %% 3) print(1 << 4) print(256 >> 2) print(-5) print(len("hello")) eprint(true) eprint(1.5) print(str(42) + chr(33)) }\n' > "$T/ache-emit1.ache"
 emit_diff "$T/ache-emit1.ache"
 printf 'fn f() { return print(1) } fn main() { f() return print(2) }\n' > "$T/ache-emit2.ache"
