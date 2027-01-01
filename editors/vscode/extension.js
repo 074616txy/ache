@@ -330,10 +330,10 @@ class LspClient {
     );
   }
 
-  async requestDoc(method, params) {
+  async requestDoc(method, params, timeoutMs) {
     await this.ready;
     await this.syncQueue;
-    return this.request(method, params, 10000);
+    return this.request(method, params, timeoutMs || 10000);
   }
 }
 
@@ -503,13 +503,18 @@ function activate(context) {
           return [];
         }
         const res = await client
-          .requestDoc('textDocument/formatting', {
-            textDocument: { uri: doc.uri.toString() },
-            options: {
-              tabSize: options.tabSize,
-              insertSpaces: options.insertSpaces,
+          .requestDoc(
+            'textDocument/formatting',
+            {
+              textDocument: { uri: doc.uri.toString() },
+              options: {
+                tabSize: options.tabSize,
+                insertSpaces: options.insertSpaces,
+              },
             },
-          })
+            // first format may build the formatter on the server
+            150000
+          )
           .catch(() => null);
         if (!Array.isArray(res)) return [];
         return res.map((edit) =>

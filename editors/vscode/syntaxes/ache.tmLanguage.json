@@ -251,7 +251,7 @@
         },
         {
           "name": "keyword.operator.assignment.ache",
-          "match": "\\+=|-=|\\*=|/=|%="
+          "match": "<<=|>>=|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^="
         },
         {
           "name": "keyword.operator.logical.ache",

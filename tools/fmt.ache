@@ -209,9 +209,19 @@ fn lex_all(src: string) {
             if i + 1 < n {
                 two = slice(src, i, i + 2)
             }
+            let mut three = ""
+            if i + 2 < n {
+                three = slice(src, i, i + 3)
+            }
+            if three == "<<=" || three == ">>=" {
+                emit("OP", line, three)
+                i += 3
+                col += 3
+                continue
+            }
             let ops2 = ["==", "!=", "<=", ">=", "&&", "||", "->", "=>",
                 "?.", "..", "+=", "-=", "*=", "/=", "%=", "<<",
-                ">>"]
+                ">>", "&=", "|=", "^="]
             let mut matched = false
             for op in ops2 {
                 if op == two {
@@ -258,7 +268,8 @@ fn value_ending(i: int) -> bool {
 fn is_binary_op(text: string) -> bool {
     let ops = ["+", "-", "*", "/", "%", "<<", ">>", "<", ">", "<=",
         ">=", "==", "!=", "&", "^", "&&", "||", "=", "+=",
-        "-=", "*=", "/=", "%=", "->", "=>"]
+        "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
+        "->", "=>"]
     for op in ops {
         if op == text {
             return true
@@ -320,7 +331,8 @@ fn relex_hazard(prev: string, cur: string) -> bool {
     let b = byte_at(cur, 0)
     let pair = chr(a) + chr(b)
     let ops2 = ["==", "!=", "<=", ">=", "&&", "||", "->", "=>", "?.",
-        "..", "+=", "-=", "*=", "/=", "%=", "<<", ">>", "//"]
+        "..", "+=", "-=", "*=", "/=", "%=", "<<", ">>", "&=",
+        "|=", "^=", "//"]
     for op in ops2 {
         if op == pair {
             return true

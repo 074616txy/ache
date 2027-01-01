@@ -8,7 +8,7 @@ out to the Ache formatter (tools/fmt.ache) when it can be built.
 
 Configuration via environment:
   ACHE_BIN   path to the ache checker binary (default: <repo>/seed/ache,
-             built on first use from seed/ache.c if missing)
+             built on first use from seed/ache.c + seed/native_build.c if missing)
   ACHE_FMT   path to a prebuilt fmt binary (default: build tools/fmt.ache
              with the seed compiler into a cache dir on first use)
 """
@@ -30,7 +30,7 @@ BUILTINS = {
     "byte_at": ("byte_at(s: string, i: int) -> int", "byte at index i, bounds-checked"),
     "chr": ("chr(n: int) -> string", "one-byte string from a byte value"),
     "str": ("str(x) -> string", "convert a value to its string form"),
-    "slice": ("slice(s: string, a: int, b: int) -> string", "substring s[a..b]"),
+    "slice": ("slice(x, a: int, b: int)", "substring or subarray x[a..b]"),
     "join": ("join(parts: [string], sep: string) -> string", "join strings with a separator"),
     "split": ("split(s: string, sep: string) -> [string]", "split on a separator"),
     "fields": ("fields(s: string) -> [string]", "split on runs of whitespace"),
@@ -42,13 +42,13 @@ BUILTINS = {
     "lower": ("lower(s: string) -> string", "ASCII lowercase"),
     "replace": ("replace(s: string, old: string, new: string) -> string", "replace all occurrences"),
     "repeat": ("repeat(s: string, n: int) -> string", "repeat a string n times"),
-    "contains": ("contains(s: string, sub: string) -> bool", "substring test"),
+    "contains": ("contains(x, y) -> bool", "substring or element test"),
     "starts_with": ("starts_with(s: string, p: string) -> bool", "prefix test"),
     "ends_with": ("ends_with(s: string, p: string) -> bool", "suffix test"),
-    "index_of": ("index_of(s: string, sub: string) -> int", "first index of sub, or -1"),
-    "last_index_of": ("last_index_of(s: string, sub: string) -> int", "last index of sub, or -1"),
-    "index_of_from": ("index_of_from(s: string, sub: string, from: int) -> int", "index of sub at/after from, or -1"),
-    "count": ("count(s: string, sub: string) -> int", "number of occurrences of sub"),
+    "index_of": ("index_of(x, y) -> int", "first index of y in x, or -1"),
+    "last_index_of": ("last_index_of(x, y) -> int", "last index of y in x, or -1"),
+    "index_of_from": ("index_of_from(x, y, from: int) -> int", "index of y in x at/after from, or -1"),
+    "count": ("count(x, y) -> int", "number of occurrences of y in x"),
     "parse_int": ("parse_int(s: string) -> int", "parse an integer"),
     "parse_float": ("parse_float(s: string) -> float", "parse a float (nan on failure)"),
     "str_float": ("str_float(x: float) -> string", "shortest round-trip float formatting"),
@@ -111,6 +111,42 @@ BUILTINS = {
     "max": ("max(a, b) -> same type", "larger of two ints or two floats"),
     "copy": ("copy(x) -> same type", "shallow copy of array, map, or string"),
     "sleep_ms": ("sleep_ms(n: int)", "sleep n milliseconds"),
+    "capitalize": ("capitalize(s: string) -> string", "uppercase first letter"),
+    "chdir": ("chdir(path: string) -> bool", "change working directory"),
+    "clamp": ("clamp(x, lo, hi)", "clamp x into [lo, hi]"),
+    "copy_file": ("copy_file(a: string, b: string) -> bool", "copy a file"),
+    "cwd": ("cwd() -> string", "current working directory"),
+    "env_set": ("env_set(name: string, value: string) -> bool", "set environment variable"),
+    "env_unset": ("env_unset(name: string) -> bool", "unset environment variable"),
+    "file_readable": ("file_readable(path: string) -> bool", "readable test"),
+    "gcd": ("gcd(a: int, b: int) -> int", "greatest common divisor"),
+    "is_alnum": ("is_alnum(c: int) -> bool", "ASCII letter/digit test"),
+    "is_hex_digit": ("is_hex_digit(c: int) -> bool", "hex digit test"),
+    "is_lower": ("is_lower(c: int) -> bool", "ASCII lowercase test"),
+    "is_upper": ("is_upper(c: int) -> bool", "ASCII uppercase test"),
+    "lcm": ("lcm(a: int, b: int) -> int", "least common multiple"),
+    "lines": ("lines(s: string) -> [string]", "split into lines"),
+    "map_get_or": ("map_get_or(m, k: string, d: int) -> int", "map entry or default"),
+    "map_remove": ("map_remove(m, k: string) -> bool", "remove a map entry"),
+    "map_values": ("map_values(m) -> [int]", "snapshot of map values"),
+    "mkdir_all": ("mkdir_all(path: string) -> bool", "create directory and parents"),
+    "parse_float_or": ("parse_float_or(s: string, d: float) -> float", "parse float or default"),
+    "parse_int_or": ("parse_int_or(s: string, d: int) -> int", "parse int or default"),
+    "pid": ("pid() -> int", "process id"),
+    "pow_int": ("pow_int(a: int, b: int) -> int", "integer power"),
+    "read_bytes": ("read_bytes(path: string) -> [int]", "read file as bytes"),
+    "remove_dir": ("remove_dir(path: string) -> bool", "delete an empty directory"),
+    "round": ("round(x: float) -> float", "round half away from zero"),
+    "rsplit_once": ("rsplit_once(s: string, sep: string) -> [string]", "split at last separator"),
+    "signum": ("signum(x) -> same type", "sign of a number"),
+    "split_once": ("split_once(s: string, sep: string) -> [string]", "split at first separator"),
+    "strip_prefix": ("strip_prefix(s: string, p: string) -> string", "remove prefix if present"),
+    "strip_suffix": ("strip_suffix(s: string, p: string) -> string", "remove suffix if present"),
+    "to_float": ("to_float(x) -> float", "convert to float"),
+    "to_int": ("to_int(x) -> int", "convert to int"),
+    "trim_end": ("trim_end(s: string) -> string", "strip trailing whitespace"),
+    "trim_start": ("trim_start(s: string) -> string", "strip leading whitespace"),
+    "trunc": ("trunc(x: float) -> float", "truncate toward zero"),
 }
 
 KEYWORDS = {
@@ -145,9 +181,10 @@ def find_checker():
     os.makedirs(cache, exist_ok=True)
     out = os.path.join(cache, "ache")
     src = os.path.join(REPO, "seed", "ache.c")
+    native = os.path.join(REPO, "seed", "native_build.c")
     if os.path.exists(src):
         try:
-            subprocess.run(["cc", "-O2", "-o", out, src],
+            subprocess.run(["cc", "-O2", "-o", out, src, native],
                            check=True, capture_output=True, timeout=120)
             return out
         except Exception as e:
