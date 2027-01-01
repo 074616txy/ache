@@ -4254,6 +4254,7 @@ let mut counts = map_new()
 struct Point { x: int, y: int }
 struct Named { name: string, at: Point, flag: bool }
 enum Shape { Circle(int), Label(string), Dot }
+enum len { Num(int), None }
 let origin = Point(3, 4)
 let mut cur_shape = Shape.Dot
 fn dist2(p: Point) -> int { return p.x * p.x + p.y * p.y }
@@ -4376,6 +4377,8 @@ fn main() -> int {
     print(match "hi" { "hi" => 1, _ => 2 })
     print(match true { true => 1, false => 0 })
     print(match -5 { -5 => 9, _ => 0 })
+    print(match len.Num(4) { len.Num(v) => v, len.None => 0 })
+    print(len("hi"))
     return 7
 }
 EOF
@@ -4440,6 +4443,7 @@ for src in \
     'fn main() { let mut xs = [1] push(xs, "a") }' \
     'fn main() { let xs = [1] xs[0] = 2 }' \
     'fn main() { let xs = [1] let mut ys = xs print(ys[0]) }' \
+    'fn main() { let xs = [1] let mut ys = match 1 { 1 => xs, _ => xs } print(ys[0]) }' \
     'fn main() { let xs = [1] print(xs) }' \
     'fn main() { let xs = [1] let ys = [1] print(xs == ys) }' \
     'fn main() { let mut xs = [1] print(pop(xs)) }' \
@@ -4853,6 +4857,7 @@ let mut counts = map_new()
 struct Point { x: int, y: int }
 struct Named { name: string, at: Point, flag: bool }
 enum Shape { Circle(int), Label(string), Dot }
+enum len { Num(int), None }
 let origin = Point(3, 4)
 let mut cur_shape = Shape.Dot
 fn dist2(p: Point) -> int { return p.x * p.x + p.y * p.y }
@@ -4979,6 +4984,8 @@ fn main() -> int {
     print(match "hi" { "hi" => 1, _ => 2 })
     print(match true { true => 1, false => 0 })
     print(match -5 { -5 => 9, _ => 0 })
+    print(match len.Num(4) { len.Num(v) => v, len.None => 0 })
+    print(len("hi"))
     return 7
 }
 EOF
@@ -5040,6 +5047,7 @@ for src in \
     'fn main() { let mut xs = [1] push(xs, "a") }' \
     'fn main() { let xs = [1] xs[0] = 2 }' \
     'fn main() { let xs = [1] let mut ys = xs print(ys[0]) }' \
+    'fn main() { let xs = [1] let mut ys = match 1 { 1 => xs, _ => xs } print(ys[0]) }' \
     'fn main() { let xs = [1] print(xs) }' \
     'fn main() { let xs = [1] let ys = [1] print(xs == ys) }' \
     'fn main() { let mut xs = [1] print(pop(xs)) }' \

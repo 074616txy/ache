@@ -66,7 +66,7 @@ fn fail_win(msg: string) {
 }
 
 // Kinds: 1 int, 2 string, 3 int array, 4 string array,
-// 5 map, 6 bool, 7 void, 100+id struct, 200+id enum.
+// 5 map, 6 bool, 7 void, 100+id struct, 100000+id enum.
 // Element kind of an array is kind - 2. Structs and
 // enums are arena blocks of words (fields in order;
 // enum [tag, payload]) copied by value on store.
@@ -155,6 +155,7 @@ let mut enum_var_at = [0]
 let mut enum_nvar = [0]
 let mut var_names = [""]
 let mut var_payload = [0]
+let mut alias_shadow = [""]
 
 fn find_struct(name: string) -> int {
     let mut i = 1
@@ -197,7 +198,7 @@ fn variant_index(eid: int, name: string) -> int {
 }
 
 fn kind_name(k: int) -> string {
-    if k >= 200 { return enum_names[k - 200] }
+    if k >= 100000 { return enum_names[k - 100000] }
     if k >= 100 { return struct_names[k - 100] }
     if k == 1 { return "int" }
     if k == 2 { return "string" }
@@ -215,7 +216,7 @@ fn type_kind(name: string) -> int {
     let sid = find_struct(name)
     if sid >= 0 { return 100 + sid }
     let eid = find_enum(name)
-    if eid >= 0 { return 200 + eid }
+    if eid >= 0 { return 100000 + eid }
     fail_win("type " + name)
     return 0
 }
@@ -1996,7 +1997,7 @@ fn copy_value_win(kind: int) {
         return
     }
     let mut words = 2
-    if kind < 200 {
+    if kind < 100000 {
         words = struct_nfield[kind - 100]
     }
     lower_push(rax)
@@ -2007,7 +2008,7 @@ fn copy_value_win(kind: int) {
     emit_mov_load_mem(rdx, rsp, 8)
     emit_mov_imm32(r8, 8 * words)
     emit_rt_call(rt_memcpy_label)
-    if kind < 200 {
+    if kind < 100000 {
         let sid = kind - 100
         let mut fi = 0
         while fi < struct_nfield[sid] {
@@ -2158,11 +2159,11 @@ fn expr_win(i: int) -> int {
                 emit_mov_store_mem(rax, 0, rcx)
                 emit_xor_rr(rcx, rcx)
                 emit_mov_store_mem(rax, 8, rcx)
-                return 200 + eid
+                return 100000 + eid
             }
         }
         let rt = expr_win(a)
-        if rt < 100 || rt >= 200 {
+        if rt < 100 || rt >= 100000 {
             fail_win("field access on " + kind_name(rt))
         }
         let fi = field_index(rt - 100, s)
@@ -2191,7 +2192,7 @@ fn expr_win(i: int) -> int {
 fn match_win(i: int) -> int {
     let subj = nchild[i]
     let st = expr_win(subj)
-    if st != 1 && st != 2 && st != 6 && st < 200 {
+    if st != 1 && st != 2 && st != 6 && st < 100000 {
         fail_win("match subject type")
     }
     lower_push(rax)
@@ -2287,7 +2288,7 @@ fn match_win(i: int) -> int {
                 emit_jcc(5, next_arm)
             }
         } else {
-            let eid = st - 200
+            let eid = st - 100000
             let mut vpat = pat
             let mut has_binder = false
             if nkind[pat] == "call" {
@@ -2367,8 +2368,8 @@ fn match_win(i: int) -> int {
         arm = nnext[arm]
     }
     if !seen_wild {
-        if st >= 200 {
-            if len(seen_vars) - 1 != enum_nvar[st - 200] {
+        if st >= 100000 {
+            if len(seen_vars) - 1 != enum_nvar[st - 100000] {
                 fail_win("match not exhaustive")
             }
         } else if st == 6 {
@@ -2388,8 +2389,8 @@ fn match_win(i: int) -> int {
 // s.field = rhs and s.field op= rhs. The receiver
 // chain must root at a mutable local/global (params
 // are immutable bindings, so field stores through
-// them reject like the checker). Receiver address is
-// captured before the right side runs.
+// them reject like the checker). The receiver
+// address is re-resolved after the right side runs.
 fn field_assign_win(a: int, b: int, cop: string) -> int {
     let mut root = nchild[a]
     while nkind[root] == "field" {
@@ -2398,12 +2399,14 @@ fn field_assign_win(a: int, b: int, cop: string) -> int {
     if nkind[root] != "ident" {
         fail_win("assignment target")
     }
+    let mut rt = 0
     let li = find_local(ntext[root])
     if li >= 0 {
         if local_mut[li] == 0 {
             fail_win("assignment to immutable " +
                 ntext[root])
         }
+        rt = local_kinds[li]
     } else {
         let gi = find_glob(ntext[root])
         if gi < 0 {
@@ -2413,22 +2416,41 @@ fn field_assign_win(a: int, b: int, cop: string) -> int {
             fail_win("assignment to immutable " +
                 ntext[root])
         }
+        rt = glob_kinds[gi]
     }
-    let rt = expr_win(nchild[a])
-    if rt < 100 || rt >= 200 {
-        fail_win("field access on " + kind_name(rt))
+    // Resolve the field kind statically along the
+    // chain, so the right side can run before the
+    // receiver address is taken.
+    let mut chain = [0]
+    let mut node = a
+    while nkind[node] == "field" {
+        push(chain, node)
+        node = nchild[node]
     }
-    let fi = field_index(rt - 100, ntext[a])
-    if fi < 0 {
-        fail_win("unknown field " + ntext[a])
+    let mut fk = rt
+    let mut fi = -1
+    let mut ci = len(chain) - 1
+    while ci >= 1 {
+        if fk < 100 || fk >= 100000 {
+            fail_win("field access on " + kind_name(fk))
+        }
+        fi = field_index(fk - 100, ntext[chain[ci]])
+        if fi < 0 {
+            fail_win("unknown field " + ntext[chain[ci]])
+        }
+        fk = field_kinds[struct_field_at[fk - 100] + fi]
+        ci -= 1
     }
-    let fk = field_kinds[struct_field_at[rt - 100] + fi]
-    lower_push(rax)
     if cop != "" {
         if fk != 1 && !(fk == 2 && cop == "+") {
             fail_win("compound assignment type")
         }
-        emit_mov_load_mem(rax, rsp, 0)
+        // Old value first, then the right side, then
+        // the receiver address is re-resolved: a right
+        // side that replaces an intermediate object
+        // writes through the replacement, as in the
+        // native backend.
+        expr_win(nchild[a])
         emit_mov_load_mem(rax, rax, 8 * fi)
         lower_push(rax)
         let vt = expr_win(b)
@@ -2451,21 +2473,58 @@ fn field_assign_win(a: int, b: int, cop: string) -> int {
         }
         copy_value_win(fk)
     }
-    emit_mov_load_mem(rcx, rsp, 0)
+    lower_push(rax)
+    expr_win(nchild[a])
+    emit_mov_rr(rcx, rax)
+    lower_pop(rax)
     emit_mov_store_mem(rcx, 8 * fi, rax)
-    lower_pop(rcx)
     return fk
 }
 
 // A mutable binding may not alias an immutable array
 // or map: push, index assignment and map_set through
 // it would mutate a value the checker promised was
-// immutable. Direct identifier right-hand sides are
-// the only alias source in this subset (no copy, match
-// or array/map returns).
+// immutable. Identifier, match-arm and assignment
+// right-hand sides are the alias sources here.
 fn check_alias_win(rhs: int) {
+    // Match arms and assignment expressions are alias
+    // channels too: a mutable binding may not receive
+    // an immutable array/map through any arm. Match
+    // binders shadow outer names inside their arm.
+    if nkind[rhs] == "match" {
+        let mut arm = nnext[nchild[rhs]]
+        while arm >= 0 {
+            let pat = nchild[arm]
+            let mut pushed = false
+            if nkind[pat] == "call" &&
+               nkind[nnext[nchild[pat]]] == "ident" &&
+               ntext[nnext[nchild[pat]]] != "_" {
+                push(alias_shadow,
+                    ntext[nnext[nchild[pat]]])
+                pushed = true
+            }
+            check_alias_win(nnext[pat])
+            if pushed {
+                truncate(alias_shadow,
+                    len(alias_shadow) - 1)
+            }
+            arm = nnext[arm]
+        }
+        return
+    }
+    if nkind[rhs] == "bin" && ntext[rhs] == "=" {
+        check_alias_win(nnext[nchild[rhs]])
+        return
+    }
     if nkind[rhs] != "ident" {
         return
+    }
+    let mut si = 1
+    while si < len(alias_shadow) {
+        if alias_shadow[si] == ntext[rhs] {
+            return
+        }
+        si += 1
     }
     let li = find_local(ntext[rhs])
     if li >= 0 && (local_kinds[li] == 3 ||
@@ -2767,15 +2826,15 @@ fn bin_win(i: int) -> int {
     lower_pop(rax)
     if op == "==" || op == "!=" {
         if lt != rt || lt == 3 || lt == 4 || lt == 5 ||
-           (lt >= 100 && lt < 200) {
+           (lt >= 100 && lt < 100000) {
             fail_win("operand types for " + op)
         }
-        if lt >= 200 {
+        if lt >= 100000 {
             // Enum equality: tags equal and payloads
             // equal; string payloads compare by content,
             // dispatched on the tag since payload kinds
             // differ per variant. rax = left, rcx = right.
-            let eid = lt - 200
+            let eid = lt - 100000
             let lfalse = label_new()
             let ltrue = label_new()
             lower_push(rax)
@@ -2898,9 +2957,10 @@ fn call_win(i: int, stmt_pos: bool) -> int {
     if nkind[f] == "field" {
         // Enum variant with payload: E.A(value).
         let recv = nchild[f]
-        if nkind[recv] != "ident" ||
-           find_local(ntext[recv]) >= 0 ||
-           find_glob(ntext[recv]) >= 0 {
+        // Payload construction resolves the enum name
+        // even when a variable shadows it, as in the
+        // checker; only the bare form is shadowed.
+        if nkind[recv] != "ident" {
             fail_win("indirect call")
         }
         let eid = find_enum(ntext[recv])
@@ -2929,7 +2989,7 @@ fn call_win(i: int, stmt_pos: bool) -> int {
         emit_mov_store_mem(rax, 8, rcx)
         emit_mov_imm32(rcx, vi)
         emit_mov_store_mem(rax, 0, rcx)
-        return 200 + eid
+        return 100000 + eid
     }
     if find_local(name) < 0 && find_glob(name) < 0 &&
        find_struct(name) >= 0 {
@@ -3636,7 +3696,23 @@ fn collect_types_win(prog: int) {
         let k = nkind[i]
         if k == "struct" || k == "enum" {
             let name = ntext[i]
-            if is_reserved(name) {
+            if k == "struct" {
+                // Struct construction is a call, so a
+                // builtin name would be unreachable; type
+                // words that are not builtins may name a
+                // struct, as in the checker.
+                if is_reserved(name) && name != "void" &&
+                   name != "map" && name != "Option" &&
+                   name != "Result" && name != "Ok" &&
+                   name != "Err" && name != "Some" &&
+                   name != "None" {
+                    fail_win("reserved name " + name)
+                }
+            } else if name == "int" || name == "string" ||
+                      name == "bool" || name == "float" {
+                // An enum is constructed through field
+                // access, so its name may be a builtin;
+                // only primitive type names are barred.
                 fail_win("reserved name " + name)
             }
             if find_struct(name) >= 0 ||
@@ -3644,6 +3720,9 @@ fn collect_types_win(prog: int) {
                 fail_win("duplicate declaration " + name)
             }
             if k == "struct" {
+                if len(struct_names) >= 99900 {
+                    fail_win("too many struct types")
+                }
                 push(struct_names, name)
                 push(struct_field_at, len(field_names))
                 push(struct_nfield, 0)
@@ -3837,7 +3916,7 @@ fn collect_win(prog: int) {
                       nkind[nchild[init]] == "ident" &&
                       find_enum(ntext[nchild[init]]) >= 0 {
                 push(glob_kinds,
-                    200 + find_enum(ntext[nchild[init]]))
+                    100000 + find_enum(ntext[nchild[init]]))
                 push(glob_str, "")
                 push(glob_val, 0)
                 push(glob_init, init)
@@ -3846,7 +3925,7 @@ fn collect_win(prog: int) {
                       nkind[nchild[nchild[init]]] == "ident" &&
                       find_enum(ntext[nchild[
                           nchild[init]]]) >= 0 {
-                push(glob_kinds, 200 + find_enum(
+                push(glob_kinds, 100000 + find_enum(
                     ntext[nchild[nchild[init]]]))
                 push(glob_str, "")
                 push(glob_val, 0)
