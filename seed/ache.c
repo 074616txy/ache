@@ -65,6 +65,74 @@ static void perror_escaped(const char *path) {
     fprintf(stderr, ": %s\n", strerror(e));
 }
 
+/* Paths shown to the user come from argv or program strings and
+   may carry terminal escapes, newlines, C1 controls, bidi
+   overrides, or invalid UTF-8. Render them display-safe: plain
+   printable ASCII and valid UTF-8 for ordinary codepoints pass
+   through byte for byte; everything else (controls, DEL,
+   backslash, invalid bytes, format/bidi/noncharacter codepoints)
+   becomes \xNN per byte, so the output is one line, injective,
+   and identical in the seed, the mirrors, and the runtime. */
+static int path_cp_denied(long cp) {
+  if ((cp & 0xffff) >= 0xfffe) return 1;
+  if (cp >= 0x80 && cp <= 0x9f) return 1;
+  if (cp == 0xad) return 1;
+  if (cp == 0x34f) return 1;
+  if (cp == 0x61c) return 1;
+  if (cp >= 0x115f && cp <= 0x1160) return 1;
+  if (cp >= 0x17b4 && cp <= 0x17b5) return 1;
+  if (cp >= 0x180b && cp <= 0x180f) return 1;
+  if (cp >= 0x200b && cp <= 0x200f) return 1;
+  if (cp >= 0x2028 && cp <= 0x202e) return 1;
+  if (cp >= 0x2060 && cp <= 0x206f) return 1;
+  if (cp == 0x2800) return 1;
+  if (cp == 0x3164) return 1;
+  if (cp == 0xffa0) return 1;
+  if (cp == 0xfeff) return 1;
+  if (cp >= 0xfdd0 && cp <= 0xfdef) return 1;
+  if (cp >= 0xfff9 && cp <= 0xfffb) return 1;
+  if (cp >= 0x1bca0 && cp <= 0x1bca3) return 1;
+  if (cp >= 0x1d173 && cp <= 0x1d17a) return 1;
+  if (cp == 0xe0001) return 1;
+  if (cp >= 0xe0020 && cp <= 0xe007f) return 1;
+  return 0;
+}
+static void print_escaped_path(FILE *f, const char *s) {
+    size_t n = strlen(s), i = 0;
+    while (i < n) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 0x20 && c <= 0x7e && c != 0x5c) { fputc(c, f); i++; continue; }
+        if (c < 0x80) { fprintf(f, "\\x%02x", c); i++; continue; }
+        int len, lo2, hi2; long cp;
+        if (c >= 0xc2 && c <= 0xdf) { len = 2; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x1f; }
+        else if (c == 0xe0) { len = 3; lo2 = 0xa0; hi2 = 0xbf; cp = c & 0x0f; }
+        else if (c >= 0xe1 && c <= 0xec) { len = 3; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x0f; }
+        else if (c == 0xed) { len = 3; lo2 = 0x80; hi2 = 0x9f; cp = c & 0x0f; }
+        else if (c >= 0xee && c <= 0xef) { len = 3; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x0f; }
+        else if (c == 0xf0) { len = 4; lo2 = 0x90; hi2 = 0xbf; cp = c & 0x07; }
+        else if (c >= 0xf1 && c <= 0xf3) { len = 4; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x07; }
+        else if (c == 0xf4) { len = 4; lo2 = 0x80; hi2 = 0x8f; cp = c & 0x07; }
+        else { fprintf(f, "\\x%02x", c); i++; continue; }
+        int ok = i + (size_t)len <= n &&
+                 (unsigned char)s[i+1] >= lo2 && (unsigned char)s[i+1] <= hi2;
+        for (int k = 2; ok && k < len; k++)
+            ok = ((unsigned char)s[i+k] & 0xc0) == 0x80;
+        if (!ok) { fprintf(f, "\\x%02x", c); i++; continue; }
+        for (int k = 1; k < len; k++) cp = (cp << 6) | ((unsigned char)s[i+k] & 0x3f);
+        if (path_cp_denied(cp)) {
+            for (int k = 0; k < len; k++) fprintf(f, "\\x%02x", (unsigned char)s[i+k]);
+        } else {
+            fwrite(s + i, 1, (size_t)len, f);
+        }
+        i += (size_t)len;
+    }
+}
+static void report_path_error(const char *path) {
+    int e = errno;
+    print_escaped_path(stderr, path);
+    fprintf(stderr, ": %s\n", strerror(e));
+}
+
 /* ---------- arena: bump allocator over chunks that never move ----------
    Chunks are never reallocated or freed: pointers handed out stay
    valid for the life of the process. Growing by realloc would move
@@ -122,7 +190,7 @@ static void lex_all(void) {
     if (srclen >= 3 && (unsigned char)src[0]==0xEF &&
         (unsigned char)src[1]==0xBB && (unsigned char)src[2]==0xBF) pos = 3;
     for (size_t i = pos; i < srclen; i++)
-        if (src[i] == 0) { fprintf(stderr, "error: NUL byte in "); print_escaped_str(stderr, src_path); fprintf(stderr, "\n"); exit(1); }
+        if (src[i] == 0) { fprintf(stderr, "error: NUL byte in "); print_escaped_path(stderr, src_path); fprintf(stderr, "\n"); exit(1); }
     while (peek()) {
         int c = peek();
         if (c==' '||c=='\t'||c=='\r'||c=='\n') { adv(); continue; }
@@ -4251,6 +4319,65 @@ static void gen_program(int prog) {
            "  if (i < 0 || i >= ache_argc) { fprintf(stderr, \"arg index out of bounds\\n\"); exit(1); }\n"
            "  return ache_argv[i];\n"
            "}\n"
+           "/* Paths in diagnostics may carry terminal escapes, newlines,\n"
+           "   C1 controls, bidi overrides, or invalid UTF-8. Render them\n"
+           "   display-safe: printable ASCII and valid UTF-8 for ordinary\n"
+           "   codepoints pass through; everything else becomes \\xNN per\n"
+           "   byte. Same scheme as the seed and the compiler mirrors. */\n"
+           "static int ache_path_cp_denied(long cp) {\n"
+           "  if ((cp & 0xffff) >= 0xfffe) return 1;\n"
+           "  if (cp >= 0x80 && cp <= 0x9f) return 1;\n"
+           "  if (cp == 0xad) return 1;\n"
+           "  if (cp == 0x34f) return 1;\n"
+           "  if (cp == 0x61c) return 1;\n"
+           "  if (cp >= 0x115f && cp <= 0x1160) return 1;\n"
+           "  if (cp >= 0x17b4 && cp <= 0x17b5) return 1;\n"
+           "  if (cp >= 0x180b && cp <= 0x180f) return 1;\n"
+           "  if (cp >= 0x200b && cp <= 0x200f) return 1;\n"
+           "  if (cp >= 0x2028 && cp <= 0x202e) return 1;\n"
+           "  if (cp >= 0x2060 && cp <= 0x206f) return 1;\n"
+           "  if (cp == 0x2800) return 1;\n"
+           "  if (cp == 0x3164) return 1;\n"
+           "  if (cp == 0xffa0) return 1;\n"
+           "  if (cp == 0xfeff) return 1;\n"
+           "  if (cp >= 0xfdd0 && cp <= 0xfdef) return 1;\n"
+           "  if (cp >= 0xfff9 && cp <= 0xfffb) return 1;\n"
+           "  if (cp >= 0x1bca0 && cp <= 0x1bca3) return 1;\n"
+           "  if (cp >= 0x1d173 && cp <= 0x1d17a) return 1;\n"
+           "  if (cp == 0xe0001) return 1;\n"
+           "  if (cp >= 0xe0020 && cp <= 0xe007f) return 1;\n"
+           "  return 0;\n"
+           "}\n"
+           "static void ache_print_escaped_path(const char* s) {\n"
+           "  size_t n = strlen(s), i = 0;\n"
+           "  while (i < n) {\n"
+           "    unsigned char c = (unsigned char)s[i];\n"
+           "    if (c >= 0x20 && c <= 0x7e && c != 0x5c) { fputc(c, stderr); i++; continue; }\n"
+           "    if (c < 0x80) { fprintf(stderr, \"\\\\x%%02x\", c); i++; continue; }\n"
+           "    int len, lo2, hi2; long cp;\n"
+           "    if (c >= 0xc2 && c <= 0xdf) { len = 2; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x1f; }\n"
+           "    else if (c == 0xe0) { len = 3; lo2 = 0xa0; hi2 = 0xbf; cp = c & 0x0f; }\n"
+           "    else if (c >= 0xe1 && c <= 0xec) { len = 3; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x0f; }\n"
+           "    else if (c == 0xed) { len = 3; lo2 = 0x80; hi2 = 0x9f; cp = c & 0x0f; }\n"
+           "    else if (c >= 0xee && c <= 0xef) { len = 3; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x0f; }\n"
+           "    else if (c == 0xf0) { len = 4; lo2 = 0x90; hi2 = 0xbf; cp = c & 0x07; }\n"
+           "    else if (c >= 0xf1 && c <= 0xf3) { len = 4; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x07; }\n"
+           "    else if (c == 0xf4) { len = 4; lo2 = 0x80; hi2 = 0x8f; cp = c & 0x07; }\n"
+           "    else { fprintf(stderr, \"\\\\x%%02x\", c); i++; continue; }\n"
+           "    int ok = i + (size_t)len <= n &&\n"
+           "             (unsigned char)s[i+1] >= lo2 && (unsigned char)s[i+1] <= hi2;\n"
+           "    for (int k = 2; ok && k < len; k++)\n"
+           "      ok = ((unsigned char)s[i+k] & 0xc0) == 0x80;\n"
+           "    if (!ok) { fprintf(stderr, \"\\\\x%%02x\", c); i++; continue; }\n"
+           "    for (int k = 1; k < len; k++) cp = (cp << 6) | ((unsigned char)s[i+k] & 0x3f);\n"
+           "    if (ache_path_cp_denied(cp)) {\n"
+           "      for (int k = 0; k < len; k++) fprintf(stderr, \"\\\\x%%02x\", (unsigned char)s[i+k]);\n"
+           "    } else {\n"
+           "      fwrite(s + i, 1, (size_t)len, stderr);\n"
+           "    }\n"
+           "    i += (size_t)len;\n"
+           "  }\n"
+           "}\n"
            "/* /dev/stdin, /dev/stdout and /dev/stderr name the standard\n"
            "   streams themselves, not new files: reopening /dev/stdin skips\n"
            "   whatever read_line already buffered, and a second FILE* on\n"
@@ -4284,7 +4411,7 @@ static void gen_program(int prog) {
            "   match. read_line applies the same cap per line. */\n"
            "static __attribute__((unused)) const char* ache_read_file(const char* path) {\n"
            "  FILE* f = ache_open_read(path);\n"
-           "  if (!f) { fprintf(stderr, \"cannot open \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); exit(2); }\n"
+           "  if (!f) { fprintf(stderr, \"cannot open \"); ache_print_escaped_path(path); fprintf(stderr, \"\\n\"); exit(2); }\n"
            "  size_t cap = 8192, n = 0;\n"
            "  char* buf = malloc(cap);\n"
            "  /* Reading in 4KB chunks made a large file pay a fread per\n"
@@ -4308,9 +4435,9 @@ static void gen_program(int prog) {
            "    if (want > 4096) want = 4096;\n"
            "    size_t r = fread(buf + n, 1, want, f);\n"
            "    n += r;\n"
-           "    if (n > 67108864) { fprintf(stderr, \"read_file: input too large (limit 67108864 bytes): %%s\\n\", path); ache_close_stream(f); exit(2); }\n"
+           "    if (n > 67108864) { fprintf(stderr, \"read_file: input too large (limit 67108864 bytes): \"); ache_print_escaped_path(path); fprintf(stderr, \"\\n\"); ache_close_stream(f); exit(2); }\n"
            "    if (r < want) {\n"
-           "      if (ferror(f)) { fprintf(stderr, \"cannot read %%s\\n\", path); ache_close_stream(f); exit(2); }\n"
+           "      if (ferror(f)) { fprintf(stderr, \"cannot read \"); ache_print_escaped_path(path); fprintf(stderr, \"\\n\"); ache_close_stream(f); exit(2); }\n"
            "      break;\n"
            "    }\n"
            "  }\n"
@@ -4318,7 +4445,7 @@ static void gen_program(int prog) {
            /* strings cannot hold NUL: fail like the seed lexer
               instead of silently truncating at the first NUL */
            "  ache_close_stream(f);\n"
-           "  if (memchr(buf, 0, n)) { fprintf(stderr, \"error: NUL byte in \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); exit(1); }\n"
+           "  if (memchr(buf, 0, n)) { fprintf(stderr, \"error: NUL byte in \"); ache_print_escaped_path(path); fprintf(stderr, \"\\n\"); exit(1); }\n"
            "  buf[n] = 0; return buf;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_write_file(const char* path, const char* data) {\n"
@@ -5728,7 +5855,7 @@ static void gen_program(int prog) {
            "   like read_file, instead of looking like an empty one. */\n"
            "static __attribute__((unused)) AcheArray* ache_list_dir(const char* path) {\n"
            "  DIR* d = opendir(path);\n"
-           "  if (!d) { fprintf(stderr, \"cannot open directory \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); exit(2); }\n"
+           "  if (!d) { fprintf(stderr, \"cannot open directory \"); ache_print_escaped_path(path); fprintf(stderr, \"\\n\"); exit(2); }\n"
            "  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n"
            "  struct dirent* e;\n"
            "  errno = 0;\n"
@@ -5741,7 +5868,7 @@ static void gen_program(int prog) {
            "    }\n"
            "    errno = 0;\n"
            "  }\n"
-           "  if (errno != 0) { fprintf(stderr, \"cannot read directory \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); closedir(d); exit(2); }\n"
+           "  if (errno != 0) { fprintf(stderr, \"cannot read directory \"); ache_print_escaped_path(path); fprintf(stderr, \"\\n\"); closedir(d); exit(2); }\n"
            "  closedir(d);\n"
            "  ache_sort_str_array(a);\n"
            "  return a;\n"
@@ -6564,10 +6691,10 @@ static int pack_module(int prog, const char *out_path) {
     char tmp_path[4096];
     if (snprintf(tmp_path, sizeof(tmp_path), "%s.tmpXXXXXX", out_path)
             >= (int)sizeof(tmp_path)) {
-        print_escaped_str(stderr, out_path); fprintf(stderr, ": path too long\n"); return 2;
+        print_escaped_path(stderr, out_path); fprintf(stderr, ": path too long\n"); return 2;
     }
     int fd = mkstemp(tmp_path);
-    if (fd < 0) { perror_escaped(tmp_path); return 2; }
+    if (fd < 0) { report_path_error(tmp_path); return 2; }
     /* Replacing an existing file keeps its permissions: widening a
        private 0600 output to the umask default would expose it. */
     struct stat old_st;
@@ -6578,15 +6705,15 @@ static int pack_module(int prog, const char *out_path) {
         if (fchmod(fd, 0666 & ~mask) != 0) { /* keep mkstemp's 0600 */ }
     }
     FILE *f = fdopen(fd, "wb");
-    if (!f) { close(fd); remove(tmp_path); perror_escaped(tmp_path); return 2; }
+    if (!f) { int e = errno; close(fd); remove(tmp_path); errno = e; report_path_error(tmp_path); return 2; }
     if (fwrite(out.buf, 1, out.len, f) != out.len) {
         fclose(f); remove(tmp_path);
-        print_escaped_str(stderr, out_path); fprintf(stderr, ": write failed\n"); return 2;
+        print_escaped_path(stderr, out_path); fprintf(stderr, ": write failed\n"); return 2;
     }
     if (fclose(f) != 0 || rename(tmp_path, out_path) != 0) {
-        remove(tmp_path); perror_escaped(out_path); return 2;
+        int e = errno; remove(tmp_path); errno = e; report_path_error(out_path); return 2;
     }
-    print_escaped_str(stdout, out_path);
+    print_escaped_path(stdout, out_path);
     printf(": %zu bytes (source %zu), %d strings, crc32 %08x\n",
            out.len, srclen, nstrtab, crc32_of(ast.buf, ast.len));
     return 0;
@@ -7039,10 +7166,10 @@ static size_t source_limit(void) {
 static int report_read_error(const char *path, const char *kind,
                              size_t limit) {
     int e = errno;
-    if (e == EFBIG)
-        fprintf(stderr, "%s: %s too large (limit %zu bytes)\n",
-                path, kind, limit);
-    else { errno = e; perror(path); }
+    if (e == EFBIG) {
+        print_escaped_path(stderr, path);
+        fprintf(stderr, ": %s too large (limit %zu bytes)\n", kind, limit);
+    } else { errno = e; report_path_error(path); }
     return 2;
 }
 /* Read a whole file by looping, so pipes, /proc and other
@@ -7107,14 +7234,14 @@ static int load_module(const char *path, int dump_ast) {
     if (!buf) return report_read_error(path, "module", ACHE_MODULE_MAX_BYTES);
     static const unsigned char magic[8] = {0x89,'A','C','H','E',0x0D,0x0A,0x1A};
     if (sz < 16 || memcmp(buf, magic, 8)) {
-        print_escaped_str(stderr, path); fprintf(stderr, ": not an ache module (bad magic)\n"); return 1;
+        print_escaped_path(stderr, path); fprintf(stderr, ": not an ache module (bad magic)\n"); return 1;
     }
     int version = buf[8];
     if (buf[9] != 0) {
-        print_escaped_str(stderr, path); fprintf(stderr, ": unknown module flags %d\n", buf[9]); return 1;
+        print_escaped_path(stderr, path); fprintf(stderr, ": unknown module flags %d\n", buf[9]); return 1;
     }
     if (version != 5) {
-        print_escaped_str(stderr, path); fprintf(stderr, ": unsupported module version %d\n", version); return 1;
+        print_escaped_path(stderr, path); fprintf(stderr, ": unsupported module version %d\n", version); return 1;
     }
     Reader hr = {buf, sz, 10};
     uint64_t nsec64 = rvarint(&hr);
@@ -7328,8 +7455,7 @@ int main(int argc, char **argv) {
         if (!is_pack && !is_file) {
             if (argc < 2) { fprintf(stderr, "%s", usage); return 2; }
             fprintf(stderr, "unknown command ");
-            for (const char *p = argv[1]; *p; p++)
-                fputc(*p >= 32 && *p < 127 ? *p : '?', stderr);
+            print_escaped_path(stderr, argv[1]);
             fprintf(stderr, "\n%s", usage);
             return 2;
         }
@@ -7345,16 +7471,16 @@ int main(int argc, char **argv) {
         struct stat in_st, out_st;
         if (lstat(argv[3], &out_st) == 0) {
             if (S_ISLNK(out_st.st_mode)) {
-                fprintf(stderr, "pack: "); print_escaped_str(stderr, argv[3]); fprintf(stderr, " is a symlink; refusing to replace it\n");
+                fprintf(stderr, "pack: "); print_escaped_path(stderr, argv[3]); fprintf(stderr, " is a symlink; refusing to replace it\n");
                 return 2;
             }
             if (!S_ISREG(out_st.st_mode)) {
-                fprintf(stderr, "pack: "); print_escaped_str(stderr, argv[3]); fprintf(stderr, " is not a regular file\n");
+                fprintf(stderr, "pack: "); print_escaped_path(stderr, argv[3]); fprintf(stderr, " is not a regular file\n");
                 return 2;
             }
             if (stat(argv[2], &in_st) == 0 &&
                 in_st.st_dev == out_st.st_dev && in_st.st_ino == out_st.st_ino) {
-                fprintf(stderr, "pack: output "); print_escaped_str(stderr, argv[3]); fprintf(stderr, " is the input file\n");
+                fprintf(stderr, "pack: output "); print_escaped_path(stderr, argv[3]); fprintf(stderr, " is the input file\n");
                 return 2;
             }
         }
@@ -7407,5 +7533,5 @@ int main(int argc, char **argv) {
         free(out);
         return finish_stdout();
     }
-    fprintf(stderr, "unknown command %s\n", argv[1]); return 2;
+    fprintf(stderr, "unknown command "); print_escaped_path(stderr, argv[1]); fprintf(stderr, "\n"); return 2;
 }
