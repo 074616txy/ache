@@ -46,7 +46,7 @@ fn main() {
     let doc = csv_parse(data)
     if doc == -1 {
         eprint("csv-sum: " + csv_error_message() + " at byte " +
-               str(csv_error_offset()))
+            str(csv_error_offset()))
         exit(1)
     }
     if csv_rows(doc) == 0 {
@@ -74,14 +74,14 @@ fn main() {
         if csv_cols(doc, row) > 0 {
             if col >= csv_cols(doc, row) {
                 eprint("csv-sum: row " + str(row + 1) +
-                       " has no field in column " + column)
+                    " has no field in column " + column)
                 exit(1)
             }
             let field = csv_field(doc, row, col)
             let value = parse_float(field)
             if field == "" || is_nan(value) || is_inf(value) {
                 eprint("csv-sum: row " + str(row + 1) +
-                       " is not a finite number: " + field)
+                    " is not a finite number: " + field)
                 exit(1)
             }
             let next = total + value

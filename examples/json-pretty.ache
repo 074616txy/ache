@@ -99,7 +99,7 @@ fn main() {
     let root = json_parse(data)
     if root == -1 {
         eprint("json-pretty: " + json_error_message() + " at byte " +
-               str(json_error_offset()))
+            str(json_error_offset()))
         exit(1)
     }
     clear(pretty_parts)
