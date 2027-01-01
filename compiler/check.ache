@@ -1103,7 +1103,7 @@ fn builtin_ret(name: string) -> int {
        name == "make_executable" || name == "file_exists" ||
        name == "is_dir" || name == "is_file" || name == "mkdir" ||
        name == "remove_file" ||
-       name == "rename_file" || name == "is_digit" ||
+       name == "rename_file" || name == "copy_file" || name == "is_digit" ||
        name == "is_alpha" || name == "is_space" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" {
         return 2
@@ -1460,7 +1460,7 @@ fn is_reserved(name: string) -> bool {
                  "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
                  "mkdir",
                  "remove_file",
-                 "rename_file", "copy"]
+                 "rename_file", "copy_file", "copy"]
     for n in names {
         if n == name {
             return true
@@ -1707,7 +1707,7 @@ fn builtin_arity(name: string) -> int {
        name == "repeat" ||
        name == "trim_chars" ||
        name == "path_join" ||
-       name == "rename_file" {
+       name == "rename_file" || name == "copy_file" {
         return 2
     }
     if name == "slice" || name == "map_set" || name == "replace" ||
@@ -1757,7 +1757,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     if name == "write_file" || name == "append_file" || name == "split" || name == "starts_with" ||
        name == "ends_with" ||
        name == "trim_chars" || name == "replace" ||
-       name == "path_join" || name == "rename_file" {
+       name == "path_join" || name == "rename_file" || name == "copy_file" {
         return 3
     }
     if name == "index_of_from" {

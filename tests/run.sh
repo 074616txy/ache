@@ -2557,6 +2557,70 @@ reject "rename_file arity" 'fn main() { print(rename_file("a")) }'
 check_diff "$T/ache-reject.ache"
 reject "rename_file redefinition" 'fn rename_file(a: string, b: string) -> bool { return true } fn main() { print(1) }'
 check_diff "$T/ache-reject.ache"
+# copy_file: byte-for-byte copy (NUL and 0xff included, past one
+# chunk), a new destination takes the source's permission bits and
+# an existing one keeps its own. Copying onto itself -- same path
+# or a hard link -- is false and leaves the file untouched, never
+# a truncation. A directory, fifo, device or standard-stream name
+# on either side, a missing source and empty paths are false,
+# never a trap; symlinks are followed on both sides, and a broken
+# destination symlink creates its target, like write_file.
+rm -rf "$T/ache-copy"
+mkdir -p "$T/ache-copy/sub"
+printf 'a\000b\377c' > "$T/ache-copy/src.bin"
+chmod 751 "$T/ache-copy/src.bin"
+head -c 100000 /dev/zero | tr '\0' y > "$T/ache-copy/big.bin"
+printf 'victim-victim' > "$T/ache-copy/existing.bin"
+chmod 600 "$T/ache-copy/existing.bin"
+printf 'target-target' > "$T/ache-copy/target.bin"
+ln -s "$T/ache-copy/src.bin" "$T/ache-copy/src-link"
+ln -s "$T/ache-copy/target.bin" "$T/ache-copy/dst-link"
+ln -s "$T/ache-copy/broken-target.bin" "$T/ache-copy/broken-link"
+ln "$T/ache-copy/src.bin" "$T/ache-copy/src-hard"
+mkfifo "$T/ache-copy/pipe"
+printf 'fn main() { print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/dst.bin")) print(file_size("'"$T"'/ache-copy/dst.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/src.bin")) print(file_size("'"$T"'/ache-copy/src.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/src-hard")) print(copy_file("'"$T"'/ache-copy/big.bin", "'"$T"'/ache-copy/big2.bin")) print(file_size("'"$T"'/ache-copy/big2.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/existing.bin")) print(file_size("'"$T"'/ache-copy/existing.bin")) print(copy_file("'"$T"'/ache-copy/src-link", "'"$T"'/ache-copy/dst2.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/dst-link")) print(file_size("'"$T"'/ache-copy/target.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/broken-link")) print(file_size("'"$T"'/ache-copy/broken-target.bin")) print(copy_file("'"$T"'/ache-copy/missing.bin", "'"$T"'/ache-copy/x.bin")) print(file_exists("'"$T"'/ache-copy/x.bin")) print(copy_file("'"$T"'/ache-copy/sub", "'"$T"'/ache-copy/x.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/sub")) print(copy_file("'"$T"'/ache-copy/pipe", "'"$T"'/ache-copy/x.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/pipe")) print(copy_file("/dev/null", "'"$T"'/ache-copy/x.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "/dev/null")) print(copy_file("/dev/stdin", "'"$T"'/ache-copy/x.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "/dev/stdout")) print(copy_file("", "'"$T"'/ache-copy/x.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/no-dir/x.bin")) }\n' > "$T/ache-copy.ache"
+"$SEED" emit-c "$T/ache-copy.ache" > "$T/ache-copy.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-copy-bin" "$T/ache-copy.c"
+[ "$("$T/ache-copy-bin")" = "1
+5
+0
+5
+0
+1
+100000
+1
+5
+1
+1
+5
+1
+5
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0" ] || { echo "FAIL copy_file"; exit 1; }
+cmp "$T/ache-copy/src.bin" "$T/ache-copy/dst.bin" || { echo "FAIL copy_file bytes"; exit 1; }
+cmp "$T/ache-copy/big.bin" "$T/ache-copy/big2.bin" || { echo "FAIL copy_file big bytes"; exit 1; }
+[ "$(stat -c %a "$T/ache-copy/dst.bin")" = "751" ] || { echo "FAIL copy_file new mode"; exit 1; }
+[ "$(stat -c %a "$T/ache-copy/existing.bin")" = "600" ] || { echo "FAIL copy_file existing mode"; exit 1; }
+[ -L "$T/ache-copy/dst-link" ] || { echo "FAIL copy_file symlink state"; exit 1; }
+check_diff "$T/ache-copy.ache"
+emit_diff "$T/ache-copy.ache"
+reject "copy_file type" 'fn main() { print(copy_file("a", 1)) }'
+check_diff "$T/ache-reject.ache"
+reject "copy_file arity" 'fn main() { print(copy_file("a")) }'
+check_diff "$T/ache-reject.ache"
+reject "copy_file redefinition" 'fn copy_file(a: string, b: string) -> bool { return true } fn main() { print(1) }'
+check_diff "$T/ache-reject.ache"
 # now_ms is wall-clock epoch ms; monotonic_ms never goes backwards;
 # sleep_ms waits at least roughly the requested time (lower bound
 # only, scheduling may overshoot) and traps on a negative duration.

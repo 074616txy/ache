@@ -897,6 +897,7 @@ static int infer(int idx) {
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"mkdir",5)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)) return TY_BOOL;
+                if (nodes[f].n==9 && !strncmp(nodes[f].s,"copy_file",9)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"ends_with",9)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) return TY_STR;
@@ -1689,7 +1690,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"file_size",9)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"mkdir",5)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) ||
-                        (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)))) {
+                        (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)) ||
+                        (nodes[f].n==9 && !strncmp(nodes[f].s,"copy_file",9)))) {
                 int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
                 gen_arg_refs(nodes[f].next, seq);
@@ -2950,6 +2952,7 @@ static void check_expr(int idx) {
                     {"mkdir",1,{TY_STR,0,0}},
                     {"remove_file",1,{TY_STR,0,0}},
                     {"rename_file",2,{TY_STR,TY_STR,0}},
+                    {"copy_file",2,{TY_STR,TY_STR,0}},
                     {0,0,{0,0,0}}
                 };
                 int bi = -1;
@@ -3156,7 +3159,8 @@ static int is_builtin_name(const char *s, size_t n) {
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","sort_strings","reverse","list_dir",
         "path_join","path_dir","path_base","path_ext","path_stem",
-        "to_bytes","from_bytes","file_exists","is_dir","is_file","file_size","mkdir","remove_file","rename_file","copy",0
+        "to_bytes","from_bytes","file_exists","is_dir","is_file","file_size","mkdir","remove_file",
+        "rename_file","copy_file","copy",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -4529,6 +4533,50 @@ static void gen_program(int prog) {
            "  struct stat st;\n"
            "  if (lstat(from, &st) != 0 || S_ISDIR(st.st_mode)) return false;\n"
            "  return rename(from, to) == 0;\n"
+           "}\n"
+           "/* copy_file copies a regular file byte for byte, NUL bytes\n"
+           "   included, streaming in chunks so size is not bounded by\n"
+           "   memory: the binary counterpart rename_file cannot be\n"
+           "   across filesystems and read_file/write_file cannot be at\n"
+           "   all (a string holds no NUL). Both paths follow symlinks,\n"
+           "   like read_file/write_file. The source must be a regular\n"
+           "   file and an existing destination must be one too, so a\n"
+           "   fifo never blocks and a device never reports success for\n"
+           "   a copy that went nowhere; the standard-stream names are\n"
+           "   refused outright, as in ache_open_read/write. Copying a\n"
+           "   file onto itself -- same path, a hard link, or a symlink\n"
+           "   to the source -- is false and leaves it untouched, never\n"
+           "   a truncation. A new destination takes the source's\n"
+           "   permission bits (an executable stays executable); an\n"
+           "   existing destination keeps its own, like write_file. A\n"
+           "   failure part-way leaves a partial destination, also like\n"
+           "   write_file: there is no temp-file rename, which would\n"
+           "   break symlink destinations. False on any failure, never\n"
+           "   a trap. The checks are best-effort under a racing swap,\n"
+           "   like rename_file. */\n"
+           "static __attribute__((unused)) bool ache_copy_file(const char* from, const char* to) {\n"
+           "  if (!strcmp(from, \"/dev/stdin\") || !strcmp(from, \"/dev/stdout\") || !strcmp(from, \"/dev/stderr\") ||\n"
+           "      !strcmp(to, \"/dev/stdin\") || !strcmp(to, \"/dev/stdout\") || !strcmp(to, \"/dev/stderr\")) return false;\n"
+           "  struct stat sf, st;\n"
+           "  if (stat(from, &sf) != 0 || !S_ISREG(sf.st_mode)) return false;\n"
+           "  int existed = stat(to, &st) == 0;\n"
+           "  if (existed && !S_ISREG(st.st_mode)) return false;\n"
+           "  if (existed && st.st_dev == sf.st_dev && st.st_ino == sf.st_ino) return false;\n"
+           "  FILE* in = fopen(from, \"rb\");\n"
+           "  if (!in) return false;\n"
+           "  FILE* out = fopen(to, \"wb\");\n"
+           "  if (!out) { fclose(in); return false; }\n"
+           "  char buf[16384];\n"
+           "  int ok = 1;\n"
+           "  for (;;) {\n"
+           "    size_t n = fread(buf, 1, sizeof(buf), in);\n"
+           "    if (n && fwrite(buf, 1, n, out) != n) { ok = 0; break; }\n"
+           "    if (n < sizeof(buf)) { if (ferror(in)) ok = 0; break; }\n"
+           "  }\n"
+           "  if (fclose(in) != 0) ok = 0;\n"
+           "  if (fclose(out) != 0) ok = 0;\n"
+           "  if (ok && !existed && chmod(to, sf.st_mode & 0777) != 0) ok = 0;\n"
+           "  return ok;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_make_executable(const char* path) {\n"
            "  struct stat st;\n"
