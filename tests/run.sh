@@ -5793,6 +5793,241 @@ else
 fi
 echo "PASS freebsd-x86_64 target driver"
 
+# Android arm64 driver: compiler/native/android.ache
+# lowers the int/fn/print subset to an AArch64 ELF
+# position-independent executable (ET_DYN, PT_INTERP
+# /system/bin/linker64), assembled by markers like the
+# linux arm64 driver (parser, the shared AArch64 encoder
+# from macho.ache, the ELF writer in androidelf.ache,
+# subset lowering) and seed-compiled. Validation is
+# structural (python3 ELF parse, llvm-objdump
+# disassembly when available, determinism, CLI parity,
+# clean subset rejection); no Android device or
+# emulator runs the product here, and qemu-aarch64
+# cannot run it either (there is no
+# /system/bin/linker64 on the Linux host), so loader
+# acceptance by a real linker64 is not proven by this
+# block and the execution check is skipped, not faked.
+{
+    awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+    awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/native/macho.ache
+    awk '/^\/\/ ---- ELF writer/{on=1} /^fn main\(\)/{on=0} on' compiler/native/androidelf.ache
+    cat compiler/native/android.ache
+} > "$T/ache-android.ache"
+"$SEED" check "$T/ache-android.ache" > /dev/null
+"$SEED" emit-c "$T/ache-android.ache" > "$T/ache-android.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-android" "$T/ache-android.c"
+cat > "$T/ache-android-fib.ache" <<'EOF'
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+let mut total = 0
+let greeting = "hello, android"
+fn main() -> int {
+    print(greeting)
+    let mut i = 0
+    while i < 10 {
+        print(fib(i))
+        i += 1
+    }
+    i = 1
+    while i <= 100 {
+        total += i
+        i += 1
+    }
+    print(total)
+    print(-9223372036854775808)
+    print(len(greeting))
+    print(greeting == "hello, android")
+    print(17 / 5)
+    print(17 % 5)
+    print(1 << 40)
+    eprint("to stderr")
+    return 7
+}
+EOF
+$TO "$T/ache-android" build --target android-arm64 \
+    "$T/ache-android-fib.ache" -o "$T/ache-android-fib"
+$TO "$T/ache-android" "$T/ache-android-fib.ache" "$T/ache-android-fib2"
+cmp "$T/ache-android-fib" "$T/ache-android-fib2"
+[ -x "$T/ache-android-fib" ] || { echo "FAIL android output not executable"; exit 1; }
+rc=0; "$T/ache-android" "$T/ache-android-fib.ache" \
+    "$T/ache-android-fib" > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL android overwrite rc=$rc"; exit 1; }
+$TO "$T/ache-android" build --target=android-arm64 \
+    "$T/ache-android-fib.ache" --output="$T/ache-android-fib" --force
+cmp "$T/ache-android-fib" "$T/ache-android-fib2"
+(cd "$T" && "$T/ache-android" --help > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL android --help rc"; exit 1; }
+grep -q "^usage: ache build --target android-arm64" "$T/ache-cli.out" || { echo "FAIL android --help output"; exit 1; }
+[ ! -e "$T/--help" ] || { echo "FAIL android --help wrote a file"; exit 1; }
+for flag in --version -V; do
+    (cd "$T" && "$T/ache-android" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL android $flag rc"; exit 1; }
+    [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL android $flag output"; exit 1; }
+done
+for args in "build" "build $T/ache-android-fib.ache" \
+    "build --target linux-arm64 $T/ache-android-fib.ache -o $T/ache-android-x" \
+    "build --target android-arm64 $T/ache-android-fib.ache" \
+    "build --target android-arm64 --target android-arm64 $T/ache-android-fib.ache -o $T/ache-android-x" \
+    "build --bogus $T/ache-android-fib.ache -o $T/ache-android-x" \
+    "$T/ache-android-fib.ache" \
+    "$T/ache-android-fib.ache $T/ache-android-fib.ache"; do
+    rc=0; "$T/ache-android" $args > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL android cli [$args] rc=$rc"; exit 1; }
+done
+[ ! -e "$T/ache-android-x" ] || { echo "FAIL android cli wrote output"; exit 1; }
+printf 'sentinel' > "$T/ache-android-keep"
+for src in \
+    'fn main() { print(1.5) }' \
+    'fn main() { let xs = [1, 2] print(xs[0]) }' \
+    'fn main() { print("a" + "b") }' \
+    'fn main() { for i in 0..3 { print(i) } }' \
+    'fn main() { print(nope) }' \
+    'fn main() { print(9223372036854775808) }' \
+    'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
+    'fn main(x: int) { print(x) }' \
+    'fn f() -> int { print(1) } fn main() { print(f()) }'; do
+    printf '%s\n' "$src" > "$T/ache-android-bad.ache"
+    rc=0; "$T/ache-android" build --target android-arm64 \
+        "$T/ache-android-bad.ache" -o "$T/ache-android-keep" \
+        --force > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL android reject [$src] rc=$rc"; exit 1; }
+    grep -q "^android subset: " "$T/ache-cli.err" || { echo "FAIL android reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
+    [ "$(cat "$T/ache-android-keep")" = "sentinel" ] || { echo "FAIL android reject [$src] clobbered output"; exit 1; }
+done
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-android-fib" <<'PYEOF8' || { echo "FAIL android structure"; exit 1; }
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+def fail(m):
+    print("android:", m, file=sys.stderr); sys.exit(1)
+def u16(off): return struct.unpack_from("<H", d, off)[0]
+def u32(off): return struct.unpack_from("<I", d, off)[0]
+def u64(off): return struct.unpack_from("<Q", d, off)[0]
+def eq(what, got, want):
+    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
+eq("magic", d[:4], b"\x7fELF")
+eq("class/data/version/osabi", list(d[4:8]), [2, 1, 1, 0])
+eq("type", u16(16), 3)
+eq("machine", u16(18), 183)
+eq("version", u32(20), 1)
+eq("entry", u64(24), 0x400)
+eq("phoff", u64(32), 64)
+eq("shoff", u64(40), 0)
+eq("flags", u32(48), 0)
+eq("ehsize/phentsize/phnum", (u16(52), u16(54), u16(56)),
+   (64, 56, 7))
+eq("shentsize/shnum/shstrndx", (u16(58), u16(60), u16(62)),
+   (0, 0, 0))
+ph = []
+for i in range(7):
+    o = 64 + 56 * i
+    ph.append(dict(type=u32(o), flags=u32(o + 4),
+                   offset=u64(o + 8), vaddr=u64(o + 16),
+                   paddr=u64(o + 24), filesz=u64(o + 32),
+                   memsz=u64(o + 40), align=u64(o + 48)))
+eq("phdr types", [p["type"] for p in ph],
+   [6, 3, 1, 1, 2, 4, 0x6474E551])
+phdr, interp, text, data_seg, dynamic, note, stack = ph
+eq("phdr offset/vaddr/filesz",
+   (phdr["offset"], phdr["vaddr"], phdr["filesz"]),
+   (64, 64, 392))
+eq("interp offset/filesz", (interp["offset"],
+   interp["filesz"]), (0x1C8, 21))
+eq("interp string", d[0x1C8:0x1C8 + 21],
+   b"/system/bin/linker64\x00")
+eq("text flags", text["flags"], 5)
+eq("data flags", data_seg["flags"], 6)
+eq("dynamic flags", dynamic["flags"], 6)
+eq("stack flags", stack["flags"], 6)
+eq("text offset/vaddr", (text["offset"], text["vaddr"]),
+   (0, 0))
+for p in (text, data_seg):
+    eq("paddr==vaddr", p["paddr"], p["vaddr"])
+    eq("align", p["align"], 0x10000)
+    if p["vaddr"] % p["align"] != p["offset"] % p["align"]:
+        fail("segment vaddr/offset not congruent")
+    if p["offset"] + p["filesz"] > len(d):
+        fail("segment past end of file")
+    if p["filesz"] > p["memsz"]:
+        fail("filesz exceeds memsz")
+eq("data offset", data_seg["offset"], 0x10000)
+eq("data vaddr", data_seg["vaddr"], 0x10000)
+eq("file ends at data", len(d),
+   data_seg["offset"] + data_seg["filesz"])
+eq("dynamic offset/filesz", (dynamic["offset"],
+   dynamic["filesz"]), (0x10000, 144))
+eq("note offset/filesz", (note["offset"],
+   note["filesz"]), (0x1E0, 24))
+eq("note header", (u32(0x1E0), u32(0x1E4), u32(0x1E8)),
+   (8, 4, 1))
+eq("note name", d[0x1EC:0x1EC + 8], b"Android\x00")
+eq("note api level", u32(0x1F4), 21)
+eq("hash table", [u32(0x1F8 + 4 * i) for i in range(4)],
+   [1, 1, 0, 0])
+eq("gnu hash header",
+   [u32(0x208 + 4 * i) for i in range(4)], [1, 1, 1, 6])
+eq("gnu hash bloom/bucket",
+   (u64(0x218), u32(0x220)), (0, 0))
+eq("dynsym null entry", d[0x228:0x240], bytes(24))
+eq("dynstr", d[0x240], 0)
+dyn = []
+for i in range(9):
+    o = dynamic["offset"] + 16 * i
+    dyn.append((u64(o), u64(o + 8)))
+eq("dynamic entries", dyn,
+   [(0x6FFFFFFB, 0x08000000), (21, 0), (6, 0x228),
+    (11, 24), (5, 0x240), (10, 1),
+    (0x6FFFFEF5, 0x208), (4, 0x1F8), (0, 0)])
+for tag, _ in dyn:
+    if tag in (1, 7, 8, 9, 22, 23, 0x6FFFFFFA):
+        fail(f"dynamic tag {tag:#x} must be absent")
+# Program strings and trap messages live in the RW
+# segment after the dynamic table; the greeting must
+# not be in the RX segment.
+data_bytes = d[data_seg["offset"] + 144:
+               data_seg["offset"] + data_seg["filesz"]]
+text_bytes = d[0x400:text["filesz"]]
+for s in [b"hello, android", b"division by zero",
+          b"shift count out of range"]:
+    if s not in data_bytes:
+        fail(f"{s!r} not in data segment")
+if b"hello, android" in text_bytes:
+    fail("greeting leaked into text segment")
+words = [struct.unpack_from("<I", text_bytes, 4*i)[0]
+         for i in range(len(text_bytes) // 4)]
+if 0xD4000001 not in words:
+    fail("no svc #0 in text segment")
+if 0xD4001001 in words:
+    fail("BSD svc #0x80 leaked into android image")
+bls = [w for w in words if w & 0xFC000000 == 0x94000000]
+if len(bls) < 5:
+    fail(f"too few bl instructions: {len(bls)}")
+PYEOF8
+else
+    echo "SKIP android structural (python3 not found)"
+fi
+LLVM_OBJDUMP=""
+if command -v llvm-objdump > /dev/null 2>&1; then
+    LLVM_OBJDUMP=llvm-objdump
+elif command -v llvm-objdump-23 > /dev/null 2>&1; then
+    LLVM_OBJDUMP=llvm-objdump-23
+fi
+if [ -n "$LLVM_OBJDUMP" ]; then
+    $LLVM_OBJDUMP -d --start-address=0x400 \
+        "$T/ache-android-fib" > "$T/ache-android.objdump" 2> /dev/null
+    grep -Eq 'svc[[:space:]]+#0$' "$T/ache-android.objdump" || { echo "FAIL android objdump svc"; exit 1; }
+    grep -Eq 'stp[[:space:]]+x29, x30' "$T/ache-android.objdump" || { echo "FAIL android objdump frame"; exit 1; }
+    grep -Eq 'sdiv[[:space:]]+x0, x0, x1' "$T/ache-android.objdump" || { echo "FAIL android objdump sdiv"; exit 1; }
+    if grep -q '<unknown>' "$T/ache-android.objdump"; then
+        echo "FAIL android objdump unknown instruction"; exit 1
+    fi
+else
+    echo "SKIP android objdump (llvm-objdump not found)"
+fi
+echo "SKIP android execution (no Android device/emulator)"
+echo "PASS android-arm64 target driver"
+
 
 
 # Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
