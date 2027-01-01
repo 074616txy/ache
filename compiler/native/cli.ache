@@ -141,7 +141,7 @@ fn cli_build(input: string, output: string) {
         exit(2)
     }
     if !is_file(input) || !file_readable(input) ||
-       file_size(input) > 2097152 {
+       file_size(input) > 4194304 {
         eprint("ache: cannot read " + esc(input))
         exit(2)
     }
