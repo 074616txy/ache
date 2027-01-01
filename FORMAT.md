@@ -27,8 +27,8 @@ Section types:
   structural kinds; bool, nil, try, bin and un text is one of
   the fixed spellings the parser produces; child count and
   child kinds match the grammar for the node's kind (a bin has
-  two expression children, a fn ends in a body block, a leaf
-  has none, and so on); a try spelled `?.` only ever appears
+  two expression children, a fn's parameters carry their types
+  and it ends in a body block, a leaf has none, and so on); a try spelled `?.` only ever appears
   as the receiver child of a field node, a range `..` only
   ever as a for iterable (its bounds nest no range), an
   assignment target is an ident or a field/index chain rooted

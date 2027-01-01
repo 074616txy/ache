@@ -4823,12 +4823,11 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
                         ck == N_ENUM || ck == N_LET); break;
             case N_USE: case N_PARAM: bad = ck != N_IDENT; break;
             case N_FN:
-                /* the "->" return marker sits just before the
-                   body and always carries its type ident */
+                /* parameters always carry their type ident, and
+                   the "->" return marker sits just before the body */
                 bad = last ? ck != N_BLOCK
-                           : ck != N_PARAM ||
-                             (arrow && ((uint64_t)(i + 2) != kids ||
-                                        nodes[c].child < 0));
+                           : ck != N_PARAM || nodes[c].child < 0 ||
+                             (arrow && (uint64_t)(i + 2) != kids);
                 break;
             case N_BLOCK:
                 bad = !(ck == N_LET || ck == N_IF || ck == N_FOR ||
@@ -4847,7 +4846,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
                 break;
             case N_STRUCT:
                 /* struct fields always carry their type ident;
-                   enum variants and fn params may have none */
+                   only enum variants may have none */
                 bad = ck != N_PARAM || arrow ||
                       nodes[c].child < 0; break;
             case N_ENUM:

@@ -381,6 +381,16 @@ done
 printf 'fn main() { print(match 1 { _ => 20 }) }\n' > /tmp/ache-matchonearm.ache
 ./seed/ache pack /tmp/ache-matchonearm.ache /tmp/ache-matchonearm.acheb > /dev/null
 ./seed/ache info /tmp/ache-matchonearm.acheb > /dev/null
+# fn parameters always carry their type: fn main(x) {} is not
+# pack output, while a typed parameter loads fine
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\010\222\050\322\200\001\030\125\075\050\374\003\011\267\320\144\341\002\004\155\141\151\156\001\170\000\000\001\001\000\001\002\000\001\001\001\002\003\000\001\001\002\000\004\000\001\001\000\000\000\000\000\000\000\000\000\000\004' > /tmp/ache-paramnotype.acheb
+for cmd in info dump; do
+    rc=0; ./seed/ache $cmd /tmp/ache-paramnotype.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "bad node shape (fn)" /tmp/ache-corrupt.err || { echo "FAIL paramnotype $cmd rc=$rc"; exit 1; }
+done
+printf 'fn f(x: int) -> int { return x }\nfn main() { print(f(1)) }\n' > /tmp/ache-paramtype.ache
+./seed/ache pack /tmp/ache-paramtype.ache /tmp/ache-paramtype.acheb > /dev/null
+./seed/ache info /tmp/ache-paramtype.acheb > /dev/null
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header
