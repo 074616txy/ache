@@ -365,25 +365,70 @@ fn build_name_indexes() {
     }
 }
 
-fn as_int(s: string) -> int {
-    let mut v = 0
+// Value of an int literal, range-checked the way the checker
+// checks it: the magnitude must fit the largest int, or one
+// past it directly under a unary minus, where it spells the
+// smallest int. The one-past magnitude wraps negative as it
+// accumulates, so any digit after it is out of range too:
+// without that guard the wrapped value slips past the limit
+// checks below and further digits wrap it back into range.
+// The scan runs on chunk slices near sqrt(n), like
+// literal_bytes: byte_at rescans its string for the length on
+// every call, so a long run of leading zeros scanned whole
+// is quadratic.
+fn parse_int_literal(text: string, neg: bool) -> int {
+    let n = len(text)
     let mut base = 10
     let mut i = 0
-    if len(s) >= 2 && byte_at(s, 0) == 48 && (byte_at(s, 1) == 120 || byte_at(s, 1) == 88) {
+    if n >= 2 && byte_at(text, 0) == 48 &&
+       (byte_at(text, 1) == 120 || byte_at(text, 1) == 88) {
         i = 2
         base = 16
     }
-    while i < len(s) {
-        let c = byte_at(s, i)
-        i += 1
-        if c != 95 {
-            let mut d = c - 48
-            if c >= 65 { d = (c | 32) - 87 }
-            if d < 0 || d >= base { fail_native("bad integer") }
-            v = v * base + d
+    let mut chunk = 256
+    while chunk * chunk < n { chunk = chunk * 2 }
+    let mut v = 0
+    while i < n {
+        let mut end = i + chunk
+        if end > n { end = n }
+        let piece = slice(text, i, end)
+        let m = end - i
+        let mut j = 0
+        while j < m {
+            let c = byte_at(piece, j)
+            j += 1
+            if c != 95 {
+                let mut d = c - 48
+                if c >= 65 { d = (c | 32) - 87 }
+                if d < 0 || d >= base { fail_native("bad integer") }
+                if v < 0 {
+                    fail_native("integer literal out of range " + text)
+                }
+                if base == 10 {
+                    let mut lim_digit = 7
+                    if neg { lim_digit = 8 }
+                    if v > 922337203685477580 ||
+                       (v == 922337203685477580 && d > lim_digit) {
+                        fail_native("integer literal out of range " + text)
+                    }
+                } else if v > 576460752303423487 &&
+                          !(neg && v == 576460752303423488 && d == 0) {
+                    fail_native("integer literal out of range " + text)
+                }
+                v = v * base + d
+            }
         }
+        i = end
+    }
+    if neg {
+        if v < 0 { return v }
+        return 0 - v
     }
     return v
+}
+
+fn as_int(s: string) -> int {
+    return parse_int_literal(s, false)
 }
 
 // Decode a string token (quotes included) to its bytes. The
@@ -2188,11 +2233,9 @@ fn float_literal_bits(text: string, neg: bool) -> int {
     return bits
 }
 
-// Value of an int match pattern, range-checked the way the
-// checker checks it: the magnitude must fit the largest int, or
-// one past it directly under a unary minus, where it spells the
-// smallest int. An out-of-range pattern rejects here instead of
-// wrapping to a different value that could match.
+// Value of an int match pattern. An out-of-range pattern
+// rejects in parse_int_literal instead of wrapping to a
+// different value that could match.
 fn match_int_value(pat: int) -> int {
     let mut neg = false
     let mut lit = pat
@@ -2200,43 +2243,7 @@ fn match_int_value(pat: int) -> int {
         neg = true
         lit = nchild[lit]
     }
-    let text = ntext[lit]
-    let mut base = 10
-    let mut i = 0
-    if len(text) >= 2 && byte_at(text, 0) == 48 &&
-       (byte_at(text, 1) == 120 || byte_at(text, 1) == 88) {
-        i = 2
-        base = 16
-    }
-    let mut v = 0
-    while i < len(text) {
-        let c = byte_at(text, i)
-        i += 1
-        if c != 95 {
-            let mut d = c - 48
-            if c >= 65 { d = (c | 32) - 87 }
-            if d < 0 || d >= base { fail_native("bad integer") }
-            if base == 10 {
-                let mut lim_digit = 7
-                if neg { lim_digit = 8 }
-                if v > 922337203685477580 ||
-                   (v == 922337203685477580 && d > lim_digit) {
-                    fail_native("integer literal out of range " + text)
-                }
-            } else if v > 576460752303423487 &&
-                      !(neg && v == 576460752303423488 && d == 0) {
-                fail_native("integer literal out of range " + text)
-            }
-            v = v * base + d
-        }
-    }
-    if neg {
-        // The one-past magnitude wrapped to the smallest int
-        // itself; every other magnitude negates plainly.
-        if v < 0 { return v }
-        return 0 - v
-    }
-    return v
+    return parse_int_literal(ntext[lit], neg)
 }
 
 fn match_native(i: int) -> int {
@@ -2257,7 +2264,7 @@ fn match_native(i: int) -> int {
     let mut seen_false = 0
     let mut seen_ints = map_new()
     let mut seen_floats = map_new()
-    let mut seen_strs = [""]
+    let mut seen_strs = map_new()
     let mut covered = [0]
     if sk >= 100000 {
         let mut ci = 0
@@ -2352,16 +2359,16 @@ fn match_native(i: int) -> int {
             emit_jcc(4, next)
         } else if nkind[pat] == "string" {
             if sk != 2 { fail_native("match pattern type") }
-            let mut di = 1
-            while di < len(seen_strs) {
-                if seen_strs[di] == literal_bytes(ntext[pat]) {
-                    fail_native("duplicate match arm")
-                }
-                di += 1
+            // Decode once and dedupe through a map: rescanning
+            // every earlier arm (and re-decoding this literal
+            // per comparison) made long string matches quadratic.
+            let pat_bytes = literal_bytes(ntext[pat])
+            if map_has(seen_strs, pat_bytes) {
+                fail_native("duplicate match arm")
             }
-            push(seen_strs, literal_bytes(ntext[pat]))
+            map_set(seen_strs, pat_bytes, 1)
             emit_mov_load_rbp(rdi, slot)
-            emit_lea_rip(rsi, pool(literal_bytes(ntext[pat])))
+            emit_lea_rip(rsi, pool(pat_bytes))
             emit_call(rt[7])
             emit_test_rr(rax, rax)
             emit_jcc(5, next)
@@ -2478,6 +2485,12 @@ fn expr_native(i: int) -> int {
         emit_mov_load_rbp(rax, home)
         return t + 2
     } else if k == "un" {
+        // A negated int literal may carry the one-past magnitude
+        // as the smallest int; match_int_value range-checks it.
+        if s == "-" && nkind[a] == "int" {
+            emit_mov_imm(rax, match_int_value(i))
+            return 1
+        }
         let t = expr_native(a)
         if s == "!" {
             if t != 6 { fail_native("unary operand type") }

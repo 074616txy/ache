@@ -2149,6 +2149,90 @@ cmp "$tmp/reference.out" "$tmp/actual.out"
 printf 'hello ache\n0\n1\n1\n2\n3\n5\n8\n13\n21\n34\n5050\n6.0\n1\n' \
     | cmp - "$tmp/actual.out"
 echo "PASS native fib example"
+# Float shapes the checker rejects reject here too, with the
+# checker's own diagnostic: rc 1, no output, instead of
+# reinterpreting bits.
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >floatbad.ache
+    seed_reject floatbad.ache
+done <<'EOF'
+operator % on float|fn main() -> int { print(1.5 % 1.0) return 0 }
+operand types for ==|fn main() -> int { print(1.0 == 1) return 0 }
+operand types for +|fn main() -> int { print(true + 1.5) return 0 }
+array element type|fn main() -> int { let a = [1.5, 2.5] print(len(a)) return 0 }
+assignment type|fn main() -> int { let mut x = 1.0 x = 2 print(x) return 0 }
+assignment type|fn main() -> int { let mut x = 1 x = 2.0 print(x) return 0 }
+return type|fn f() -> float { return 1 } fn main() -> int { print(f()) return 0 }
+argument type f|fn f(x: float) -> float { return x } fn main() -> int { print(f(1)) return 0 }
+str_float type|fn main() -> int { print(str_float(1)) return 0 }
+parse_float type|fn main() -> int { print(parse_float(1.5)) return 0 }
+abs type|fn main() -> int { print(abs(true)) return 0 }
+float literal out of range 1e999|fn main() -> int { print(1e999) return 0 }
+float literal out of range 1e-999|fn main() -> int { print(1e-999) return 0 }
+if condition type|fn main() -> int { if 1.5 { print(1) } return 0 }
+unary operand type|fn main() -> int { print(~1.5) return 0 }
+main return type|fn main() -> float { return 1.5 }
+EOF
+echo "PASS native float rejections"
+# A bare int literal past the signed 64-bit range rejects like
+# the checker, decimal and hex alike; only a unary minus may
+# carry the one-past magnitude, as the smallest int.
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >intbad.ache
+    seed_reject intbad.ache
+done <<'EOF'
+integer literal out of range 9223372036854775808|fn main() -> int { print(9223372036854775808) return 0 }
+integer literal out of range 99999999999999999999999999|fn main() -> int { print(99999999999999999999999999) return 0 }
+integer literal out of range 0x8000000000000000|fn main() -> int { print(0x8000000000000000) return 0 }
+integer literal out of range 0xFFFF_FFFF_FFFF_FFFF|fn main() -> int { print(0xFFFF_FFFF_FFFF_FFFF) return 0 }
+integer literal out of range 9223372036854775809|fn main() -> int { print(-9223372036854775809) return 0 }
+integer literal out of range 92233720368547758080|fn main() -> int { print(-92233720368547758080) return 0 }
+integer literal out of range 0x80000000000000000|fn main() -> int { print(-0x80000000000000000) return 0 }
+integer literal out of range 92233720368547758080|fn main() -> int { print(match 0 { -92233720368547758080 => 1, _ => 2 }) return 0 }
+integer literal out of range 92233720368547758081|fn main() -> int { print(-92233720368547758081) return 0 }
+integer literal out of range 9223372036854775808_0|fn main() -> int { print(-9223372036854775808_0) return 0 }
+integer literal out of range 0x80000000000000000|fn main() -> int { print(match 0 { -0x80000000000000000 => 1, _ => 2 }) return 0 }
+EOF
+cat >intmin.ache <<'EOF'
+fn main() -> int {
+    print(-9223372036854775808)
+    print(-0x8000000000000000)
+    print(9223372036854775807)
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 intmin.ache intmin.bin
+chmod 700 intmin.bin
+[[ $(./intmin.bin) == $'-9223372036854775808\n-9223372036854775808\n9223372036854775807' ]]
+# A long run of leading zeros is still a small literal, and
+# the chunked scan keeps it from costing quadratic time.
+printf 'fn main() -> int { print(%s1) print(-%s9223372036854775808) return 0 }\n' \
+    "$(printf '0%.0s' $(seq 20000))" "$(printf '0%.0s' $(seq 20000))" >intzeros.ache
+timeout 30 env -i PATH=/none ./N3 intzeros.ache intzeros.bin
+chmod 700 intzeros.bin
+[[ $(./intzeros.bin) == $'1\n-9223372036854775808' ]]
+echo "PASS native int literal range"
+# String match arms dedupe on decoded bytes through a map, and
+# an empty-string arm is a real arm, not a sentinel: two of
+# them reject as duplicates.
+cat >strdup.ache <<'EOF'
+fn main() -> int {
+    print(match "" { "" => 1, "a" => 2, "" => 3, _ => 4 })
+    return 0
+}
+EOF
+seed_reject strdup.ache
+cat >strempty.ache <<'EOF'
+fn main() -> int {
+    print(match "" { "" => 1, "a" => 2, _ => 3 })
+    print(match "a" { "" => 1, "a" => 2, _ => 3 })
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 strempty.ache strempty.bin
+chmod 700 strempty.bin
+[[ $(./strempty.bin) == $'1\n2' ]]
+echo "PASS native string match arm dedupe"
 # The float runtime's own names are reserved here even though
 # the seed checker does not reserve them: a user declaration
 # with either runtime prefix rejects cleanly instead of

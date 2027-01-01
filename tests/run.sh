@@ -403,6 +403,17 @@ done
 printf 'fn main() { print(match 1 { 1 => 10, _ => 20 }) }\n' > "$T/ache-wildlast.ache"
 "$SEED" pack "$T/ache-wildlast.ache" "$T/ache-wildlast.acheb" > /dev/null
 "$SEED" info "$T/ache-wildlast.acheb" > /dev/null
+# an enum variant payload is int, float, bool or string: a
+# payload type reading "xyz" is not pack output, while every
+# legal payload type (and none) loads fine
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\041\121\116\360\321\001\116\057\306\157\263\003\011\334\004\047\122\011\001\105\001\101\001\102\003\170\171\172\001\103\006\163\164\162\151\156\147\004\155\141\151\156\005\160\162\151\156\164\001\061\000\000\001\001\000\002\032\000\001\010\001\003\003\000\001\013\002\000\003\000\001\016\003\001\022\000\001\022\004\000\003\000\001\026\005\001\022\000\001\035\006\000\002\000\002\010\007\001\004\000\002\015\000\001\012\000\002\015\000\001\013\000\002\023\000\002\022\000\002\022\010\000\023\000\002\024\011\000\350\345\347\111\324\145\174\222\015' > "$T/ache-badpayload.acheb"
+for cmd in info dump; do
+    rc=0; "$SEED" $cmd "$T/ache-badpayload.acheb" > "$T/ache-corrupt.out" 2> "$T/ache-corrupt.err" || rc=$?
+    [ $rc -eq 1 ] && [ ! -s "$T/ache-corrupt.out" ] && grep -q "bad node shape (enum)" "$T/ache-corrupt.err" || { echo "FAIL badpayload $cmd rc=$rc"; exit 1; }
+done
+printf 'enum E { A, B(int), C(float), D(bool), F(string) }\nfn main() { print(1) }\n' > "$T/ache-payloads.ache"
+"$SEED" pack "$T/ache-payloads.ache" "$T/ache-payloads.acheb" > /dev/null
+"$SEED" info "$T/ache-payloads.acheb" > /dev/null
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header
@@ -1730,6 +1741,17 @@ out=$("$T/ache-floatpow2") || { echo "FAIL str_float power of two (rc=$?)"; exit
 5.858190679279809e-244
 1" ] || { echo "FAIL str_float power of two"; "$T/ache-floatpow2"; exit 1; }
 emit_diff "$T/ache-floatpow2.ache"
+# generated C must stay -Werror clean under a sanitizer build too:
+# at -O1 with UBSan, gcc inlines ache_str_float into main and loses
+# the p <= 17 loop bound, so the neighbour-candidate snprintf used
+# to fail -Werror=format-truncation (the %0* width looked unbounded)
+printf 'int main(void) { return 0; }\n' > "$T/ache-ubsan-probe.c"
+if cc -O1 -fsanitize=undefined -o "$T/ache-ubsan-probe" "$T/ache-ubsan-probe.c" 2>/dev/null; then
+    cc -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -o "$T/ache-floats-ubsan" "$T/ache-floats.c"
+    [ "$("$T/ache-floats-ubsan")" = "$("$T/ache-floats")" ] || { echo "FAIL str_float ubsan output"; exit 1; }
+    "$SEED" emit-c compiler/emit.ache > "$T/ache-selfemit-ubsan.c"
+    cc -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -o "$T/ache-selfemit-ubsan" "$T/ache-selfemit-ubsan.c"
+fi
 # print and eprint keep their order when both streams land in
 # one file: stdout is fully buffered there, stderr is not, so
 # eprint flushes stdout before writing
@@ -4250,10 +4272,11 @@ fi
 # array's own kind: same -1/absent answers as strings, string
 # elements compare by content (a built-up string still matches),
 # and the string forms above keep working unchanged
-printf 'fn main() { let xs = [10, 20, 30, 20] print(contains(xs, 20)) print(contains(xs, 99)) print(index_of(xs, 20)) print(last_index_of(xs, 20)) print(index_of(xs, 99)) print(last_index_of(xs, 99)) print(count(xs, 20)) print(count(xs, 99)) let ws = ["ab", "cd", "ab"] print(contains(ws, "a" + "b")) print(index_of(ws, "cd")) print(last_index_of(ws, "ab")) print(count(ws, "ab")) print(contains(ws, "zz")) let mut empty = split("", ",") print(contains(empty, "x")) print(index_of(empty, "x")) print(count(empty, "x")) print(contains("hello", "ell")) print(index_of("hello", "l")) }\n' > $T/ache-arrsearch.ache
-"$SEED" emit-c $T/ache-arrsearch.ache > $T/ache-arrsearch.c
-cc -O2 -Wall -Wextra -Werror -o $T/ache-arrsearch $T/ache-arrsearch.c
-[ "$($T/ache-arrsearch)" = "1
+printf 'fn main() { let xs = [10, 20, 30, 20] print(contains(xs, 20)) print(contains(xs, 99)) print(index_of(xs, 20)) print(last_index_of(xs, 20)) print(index_of(xs, 99)) print(last_index_of(xs, 99)) print(count(xs, 20)) print(count(xs, 99)) let ws = ["ab", "cd", "ab"] print(contains(ws, "a" + "b")) print(index_of(ws, "cd")) print(last_index_of(ws, "ab")) print(count(ws, "ab")) print(contains(ws, "zz")) let mut empty = split("", ",") print(contains(empty, "x")) print(index_of(empty, "x")) print(count(empty, "x")) print(contains("hello", "ell")) print(index_of("hello", "l")) }\n' > "$T/ache-arrsearch.ache"
+"$SEED" emit-c "$T/ache-arrsearch.ache" > "$T/ache-arrsearch.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-arrsearch" "$T/ache-arrsearch.c"
+out=$("$T/ache-arrsearch") || { echo "FAIL array search (rc=$?)"; exit 1; }
+[ "$out" = "1
 0
 1
 3
@@ -4270,16 +4293,16 @@ cc -O2 -Wall -Wextra -Werror -o $T/ache-arrsearch $T/ache-arrsearch.c
 -1
 0
 1
-2" ] || { echo "FAIL array search"; $T/ache-arrsearch; exit 1; }
-check_diff $T/ache-arrsearch.ache
-emit_diff $T/ache-arrsearch.ache
+2" ] || { echo "FAIL array search"; "$T/ache-arrsearch"; exit 1; }
+check_diff "$T/ache-arrsearch.ache"
+emit_diff "$T/ache-arrsearch.ache"
 reject "contains int array string value" 'fn main() { let xs = [1, 2] print(contains(xs, "a")) }'
-check_diff $T/ache-reject.ache
+check_diff "$T/ache-reject.ache"
 reject "index_of string array int value" 'fn main() { let ws = ["a"] print(index_of(ws, 1)) }'
-check_diff $T/ache-reject.ache
+check_diff "$T/ache-reject.ache"
 reject "count int haystack" 'fn main() { print(count(1, 2)) }'
-check_diff $T/ache-reject.ache
+check_diff "$T/ache-reject.ache"
 reject "last_index_of array arity" 'fn main() { let xs = [1] print(last_index_of(xs)) }'
-check_diff $T/ache-reject.ache
+check_diff "$T/ache-reject.ache"
 
 echo "ALL TESTS PASS"
