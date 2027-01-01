@@ -1,32 +1,45 @@
 // Ache macOS backend, written in Ache.
-// A Mach-O 64 writer for arm64 macOS: mach_header_64, the
-// __PAGEZERO/__TEXT/__LINKEDIT segments, dyld and libSystem
-// load commands, LC_MAIN entry, and a self-written ad-hoc
-// code signature (SuperBlob + CodeDirectory with SHA-256
-// page hashes, computed here in Ache). No linker, no
-// codesign tool: every byte is laid out here and written
-// with write_bytes.
+// A Mach-O 64 writer for arm64 macOS plus an AArch64
+// encoder: mach_header_64, the __PAGEZERO/__TEXT/__DATA/
+// __LINKEDIT segments, dyld and libSystem load commands,
+// LC_MAIN entry, and a self-written ad-hoc code signature
+// (SuperBlob + CodeDirectory with SHA-256 page hashes,
+// computed here in Ache). No linker, no codesign tool:
+// every byte is laid out here and written with write_bytes.
 //
 // Apple Silicon refuses to exec unsigned arm64 code, and
 // modern macOS has no static executable path, so the image
 // is a PIE dynamic executable declaring /usr/lib/dyld and
-// /usr/lib/libSystem.B.dylib even though the demo program
-// calls no library function: it writes "hello\n" with the
-// raw BSD write syscall (x16 = 4, svc #0x80; arm64 takes
-// the plain syscall number, no x86-64 class shift) and
-// exits 42 the same way. LC_MAIN is the entry contract;
-// LC_UNIXTHREAD is not used.
+// /usr/lib/libSystem.B.dylib even though generated code
+// calls no library function: it uses raw BSD syscalls
+// (write x16 = 4, exit x16 = 1, svc #0x80; arm64 takes
+// the plain syscall number, no x86-64 class shift).
+// LC_MAIN is the entry contract; LC_UNIXTHREAD is not
+// used. No absolute pointers are stored in __DATA (string
+// globals are filled at entry, pool bytes are addressed
+// PC-relatively), so LC_DYLD_INFO_ONLY stays all zero:
+// no binds, no rebases.
 //
 // Layout: header and load commands in the first 16 KiB
 // page of __TEXT (fileoff 0, vmaddr 0x100000000), __text
-// at file offset 0x400, __cstring right after the code,
-// __LINKEDIT at file offset 0x4000 holding the symbol and
-// string tables and, as the last bytes of the file, the
-// 16-byte-aligned signature. The UUID is the first half
-// of the SHA-256 of the unsigned image and the signature
-// identifier is fixed, so two runs write identical bytes.
-// Everything is little-endian except the signature blob,
-// which is big-endian by definition.
+// at file offset 0x400, __DATA in the next 16 KiB page
+// after __TEXT, __LINKEDIT after __DATA holding the
+// symbol and string tables and, as the last bytes of the
+// file, the 16-byte-aligned signature. Every segment
+// keeps vmaddr = 0x100000000 + fileoff, so PC-relative
+// file-offset arithmetic and vmaddr arithmetic agree.
+// The UUID is the first half of the SHA-256 of the
+// unsigned image and the signature identifier is fixed,
+// so two runs write identical bytes. Everything is
+// little-endian except the signature blob, which is
+// big-endian by definition.
+//
+// Assembled by markers, like the PE backend:
+//   awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+//   awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/native/macho.ache
+//   awk '/^\/\/ ---- Mach-O writer/{on=1} /^fn main\(\)/{on=0} on' compiler/native/macho.ache
+//   cat compiler/native/mac.ache
+// The standalone demo below writes "hello\n" and exits 42.
 //
 // The product cannot run on the Linux build host, so this
 // slice is validated structurally (see tests/run.sh);
@@ -34,12 +47,17 @@
 
 let mut bytes = []
 let mut code = []
+let mut data = []
+let mut labels = []
+let mut dlabels = []
+let mut fix_pos = []
+let mut fix_label = []
+let mut fix_kind = []
+let mut label_error = false
 let mut uuid_off = 0
 let mut sha_out = []
 
 let text_off = 0x400
-let msg_len = 6
-let linkedit_off = 0x4000
 
 // ---- byte array helpers (file image) ----
 
@@ -106,6 +124,34 @@ fn push_pad_to(off: int) {
 
 fn align_up(v: int, a: int) -> int {
     return (v + a - 1) / a * a
+}
+
+// ---- __data array helpers ----
+
+fn data_u8(v: int) {
+    push(data, v & 0xFF)
+}
+
+fn data_u64(v: int) {
+    let mut i = 0
+    while i < 8 {
+        data_u8(v >> (i * 8))
+        i += 1
+    }
+}
+
+fn data_bytes(s: string) {
+    let mut i = 0
+    while i < len(s) {
+        data_u8(byte_at(s, i))
+        i += 1
+    }
+}
+
+fn data_align(a: int) {
+    while len(data) % a != 0 {
+        data_u8(0)
+    }
 }
 
 // ---- SHA-256 (for the UUID and the code signature) ----
@@ -228,6 +274,10 @@ fn sha256(start: int, n: int) {
 }
 
 // ---- AArch64 encoder ----
+// One 32-bit little-endian word per instruction. Labels
+// are code offsets; data labels are __data offsets.
+// Fixups patch branch displacements and adrp+add pairs
+// once the segment layout is known in build().
 
 fn emit_word(w: int) {
     push(code, w & 0xFF)
@@ -236,38 +286,364 @@ fn emit_word(w: int) {
     push(code, (w >> 24) & 0xFF)
 }
 
+fn label_new() -> int {
+    push(labels, -1)
+    return len(labels) - 1
+}
+
+fn dlabel_new() -> int {
+    push(dlabels, -1)
+    return len(dlabels) - 1
+}
+
+fn label_define(id: int) {
+    if labels[id] >= 0 {
+        label_error = true
+    }
+    labels[id] = len(code)
+}
+
+fn dlabel_define(id: int) {
+    if dlabels[id] >= 0 {
+        label_error = true
+    }
+    dlabels[id] = len(data)
+}
+
+// kind 1: b/bl rel26 to a code label
+// kind 2: b.cond/cbz/cbnz rel19 to a code label
+// kind 3: adrp+add pair to a data label
+fn emit_fixup(kind: int, label: int) {
+    push(fix_pos, len(code))
+    push(fix_label, label)
+    push(fix_kind, kind)
+}
+
+fn patch_labels(data_off: int) -> bool {
+    let mut i = 0
+    while i < len(fix_pos) {
+        let pos = fix_pos[i]
+        let kind = fix_kind[i]
+        let id = fix_label[i]
+        let mut target = 0
+        if kind == 3 {
+            if id >= len(dlabels) || dlabels[id] < 0 {
+                return false
+            }
+            target = data_off + dlabels[id]
+        } else {
+            if id >= len(labels) || labels[id] < 0 {
+                return false
+            }
+            target = text_off + labels[id]
+        }
+        let pc = text_off + pos
+        if kind == 1 {
+            let delta = target - pc
+            if delta % 4 != 0 ||
+               delta < -134217728 || delta > 134217724 {
+                return false
+            }
+            let w = (code[pos] | (code[pos + 1] << 8) |
+                (code[pos + 2] << 16) |
+                (code[pos + 3] << 24)) & 0xFC000000
+            let v = w | ((delta / 4) & 0x3FFFFFF)
+            code[pos] = v & 0xFF
+            code[pos + 1] = (v >> 8) & 0xFF
+            code[pos + 2] = (v >> 16) & 0xFF
+            code[pos + 3] = (v >> 24) & 0xFF
+        } else if kind == 2 {
+            let delta = target - pc
+            if delta % 4 != 0 ||
+               delta < -1048576 || delta > 1048572 {
+                return false
+            }
+            let w = (code[pos] | (code[pos + 1] << 8) |
+                (code[pos + 2] << 16) |
+                (code[pos + 3] << 24)) & 0xFF00001F
+            let v = w | (((delta / 4) & 0x7FFFF) << 5)
+            code[pos] = v & 0xFF
+            code[pos + 1] = (v >> 8) & 0xFF
+            code[pos + 2] = (v >> 16) & 0xFF
+            code[pos + 3] = (v >> 24) & 0xFF
+        } else {
+            // adrp rd, page(target); add rd, rd, #pageoff.
+            // vmaddr = 0x100000000 + fileoff for every
+            // segment, so file-offset pages are vmaddr
+            // pages. The architectural page is 4 KiB even
+            // though segments are 16 KiB aligned.
+            let rd = code[pos] & 0x1F
+            let pages = (target & ~0xFFF) - (pc & ~0xFFF)
+            if pages < -4294967296 || pages > 4294963200 {
+                return false
+            }
+            let imm21 = (pages / 4096) & 0x1FFFFF
+            let v = 0x90000000 | ((imm21 & 3) << 29) |
+                (((imm21 >> 2) & 0x7FFFF) << 5) | rd
+            code[pos] = v & 0xFF
+            code[pos + 1] = (v >> 8) & 0xFF
+            code[pos + 2] = (v >> 16) & 0xFF
+            code[pos + 3] = (v >> 24) & 0xFF
+            let a = 0x91000000 | ((target & 0xFFF) << 10) |
+                (rd << 5) | rd
+            code[pos + 4] = a & 0xFF
+            code[pos + 5] = (a >> 8) & 0xFF
+            code[pos + 6] = (a >> 16) & 0xFF
+            code[pos + 7] = (a >> 24) & 0xFF
+        }
+        i += 1
+    }
+    return !label_error
+}
+
 // mov xd, #imm16 (MOVZ, no shift)
 fn emit_mov_imm(rd: int, imm: int) {
-    emit_word(0xD2800000 | (imm << 5) | rd)
+    emit_word(0xD2800000 | ((imm & 0xFFFF) << 5) | rd)
 }
 
-// adrp xd, page of target (file offsets; __TEXT fileoff 0
-// and vmaddr page-aligned, so pages agree)
-fn emit_adrp(rd: int, pc_off: int, target_off: int) {
-    let imm21 = ((target_off & ~0xFFF) - (pc_off & ~0xFFF)) / 4096
-    let enc = imm21 & 0x1FFFFF
-    emit_word(0x90000000 | ((enc & 3) << 29) |
-        (((enc >> 2) & 0x7FFFF) << 5) | rd)
+// mov xd, #imm64 via MOVZ + MOVK chunks; zero chunks
+// after the first are already zero and skipped.
+fn emit_mov_imm64(rd: int, imm: int) {
+    emit_word(0xD2800000 | ((imm & 0xFFFF) << 5) | rd)
+    let mut shift = 16
+    while shift < 64 {
+        let chunk = (imm >> shift) & 0xFFFF
+        if chunk != 0 {
+            emit_word(0xF2800000 | ((shift / 16) << 21) |
+                (chunk << 5) | rd)
+        }
+        shift += 16
+    }
 }
 
-// add xd, xn, #imm12
+fn emit_mov_rr(rd: int, rm: int) {
+    emit_word(0xAA0003E0 | (rm << 16) | rd)
+}
+
+fn emit_add_rr(rd: int, rn: int, rm: int) {
+    emit_word(0x8B000000 | (rm << 16) | (rn << 5) | rd)
+}
+
+fn emit_sub_rr(rd: int, rn: int, rm: int) {
+    emit_word(0xCB000000 | (rm << 16) | (rn << 5) | rd)
+}
+
+fn emit_mul_rr(rd: int, rn: int, rm: int) {
+    emit_word(0x9B007C00 | (rm << 16) | (rn << 5) | rd)
+}
+
+fn emit_sdiv_rr(rd: int, rn: int, rm: int) {
+    emit_word(0x9AC00C00 | (rm << 16) | (rn << 5) | rd)
+}
+
+// rd = ra - rn * rm
+fn emit_msub(rd: int, rn: int, rm: int, ra: int) {
+    emit_word(0x9B008000 | (rm << 16) | (ra << 10) |
+        (rn << 5) | rd)
+}
+
+fn emit_and_rr(rd: int, rn: int, rm: int) {
+    emit_word(0x8A000000 | (rm << 16) | (rn << 5) | rd)
+}
+
+fn emit_orr_rr(rd: int, rn: int, rm: int) {
+    emit_word(0xAA000000 | (rm << 16) | (rn << 5) | rd)
+}
+
+fn emit_eor_rr(rd: int, rn: int, rm: int) {
+    emit_word(0xCA000000 | (rm << 16) | (rn << 5) | rd)
+}
+
+fn emit_lslv(rd: int, rn: int, rm: int) {
+    emit_word(0x9AC12000 | (rm << 16) | (rn << 5) | rd)
+}
+
+fn emit_asrv(rd: int, rn: int, rm: int) {
+    emit_word(0x9AC12800 | (rm << 16) | (rn << 5) | rd)
+}
+
+fn emit_neg(rd: int, rm: int) {
+    emit_word(0xCB0003E0 | (rm << 16) | rd)
+}
+
+fn emit_mvn(rd: int, rm: int) {
+    emit_word(0xAA2003E0 | (rm << 16) | rd)
+}
+
+// eor xd, xn, #1 (logical immediate, bitmask form)
+fn emit_eor_imm1(rd: int, rn: int) {
+    emit_word(0xD2400000 | (rn << 5) | rd)
+}
+
 fn emit_add_imm(rd: int, rn: int, imm: int) {
-    emit_word(0x91000000 | (imm << 10) | (rn << 5) | rd)
+    emit_word(0x91000000 | ((imm & 0xFFF) << 10) |
+        (rn << 5) | rd)
+}
+
+fn emit_sub_imm(rd: int, rn: int, imm: int) {
+    emit_word(0xD1000000 | ((imm & 0xFFF) << 10) |
+        (rn << 5) | rd)
+}
+
+fn emit_cmp_rr(rn: int, rm: int) {
+    emit_word(0xEB00001F | (rm << 16) | (rn << 5))
+}
+
+fn emit_cmp_imm(rn: int, imm: int) {
+    emit_word(0xF100001F | ((imm & 0xFFF) << 10) |
+        (rn << 5))
+}
+
+// cset xd, cond
+fn emit_cset(rd: int, cond: int) {
+    emit_word(0x9A9F07E0 | ((cond ^ 1) << 12) | rd)
+}
+
+fn emit_b(label: int) {
+    emit_fixup(1, label)
+    emit_word(0x14000000)
+}
+
+fn emit_bl(label: int) {
+    emit_fixup(1, label)
+    emit_word(0x94000000)
+}
+
+fn emit_bcond(cond: int, label: int) {
+    emit_fixup(2, label)
+    emit_word(0x54000000 | cond)
+}
+
+fn emit_cbz(rt: int, label: int) {
+    emit_fixup(2, label)
+    emit_word(0xB4000000 | rt)
+}
+
+fn emit_cbnz(rt: int, label: int) {
+    emit_fixup(2, label)
+    emit_word(0xB5000000 | rt)
+}
+
+fn emit_ret() {
+    emit_word(0xD65F03C0)
 }
 
 fn emit_svc() {
     emit_word(0xD4001001)
 }
 
+fn emit_brk() {
+    emit_word(0xD4200000)
+}
+
+// Frame and stack traffic. x29 is the frame pointer,
+// x30 the link register, sp stays 16-byte aligned at
+// every call boundary.
+fn emit_stp_fp_lr() {
+    emit_word(0xA9BF7BFD)
+}
+
+fn emit_ldp_fp_lr() {
+    emit_word(0xA8C17BFD)
+}
+
+fn emit_mov_fp_sp() {
+    emit_word(0x910003FD)
+}
+
+// sub sp, sp, #imm (imm a multiple of 16)
+fn emit_sub_sp(imm: int) {
+    if imm <= 4095 {
+        emit_sub_imm(31, 31, imm)
+    } else {
+        emit_mov_imm64(17, imm)
+        emit_sub_rr(31, 31, 17)
+    }
+}
+
+fn emit_add_sp(imm: int) {
+    if imm <= 4095 {
+        emit_add_imm(31, 31, imm)
+    } else {
+        emit_mov_imm64(17, imm)
+        emit_add_rr(31, 31, 17)
+    }
+}
+
+// str/ldr with unscaled imm9 offset from x29; wider
+// offsets go through x17 so any frame size works.
+fn emit_store_frame(rt: int, off: int) {
+    if off >= -256 && off <= 255 {
+        emit_word(0xF8000000 | ((off & 0x1FF) << 12) |
+            (29 << 5) | rt)
+    } else {
+        emit_mov_imm64(17, off)
+        emit_word(0xF8206800 | (17 << 16) | (29 << 5) | rt)
+    }
+}
+
+fn emit_load_frame(rt: int, off: int) {
+    if off >= -256 && off <= 255 {
+        emit_word(0xF8400000 | ((off & 0x1FF) << 12) |
+            (29 << 5) | rt)
+    } else {
+        emit_mov_imm64(17, off)
+        emit_word(0xF8606800 | (17 << 16) | (29 << 5) | rt)
+    }
+}
+
+// Expression stack: one 16-byte slot per push keeps sp
+// 16-byte aligned however deep evaluation nests.
+fn emit_push(reg: int) {
+    emit_word(0xF81F0C00 | (31 << 5) | reg)
+}
+
+fn emit_pop(reg: int) {
+    emit_word(0xF8410400 | (31 << 5) | reg)
+}
+
+// adrp+add pair materializing a __data address.
+fn emit_adrp_data(rd: int, label: int) {
+    emit_fixup(3, label)
+    emit_word(0x90000000 | rd)
+    emit_word(0x91000000 | (rd << 5) | rd)
+}
+
+fn emit_load_data(rd: int, label: int) {
+    emit_adrp_data(17, label)
+    emit_word(0xF9400000 | (17 << 5) | rd)
+}
+
+fn emit_store_data(label: int, rt: int) {
+    emit_adrp_data(17, label)
+    emit_word(0xF9000000 | (17 << 5) | rt)
+}
+
+// Byte load/store with register offset, for the runtime
+// string and digit loops.
+fn emit_ldrb_reg(rt: int, rn: int, rm: int) {
+    emit_word(0x38606800 | (rm << 16) | (rn << 5) | rt)
+}
+
+fn emit_strb_reg(rt: int, rn: int, rm: int) {
+    emit_word(0x38206800 | (rm << 16) | (rn << 5) | rt)
+}
+
+// udiv for the print-int digit loop (unsigned magnitude)
+fn emit_udiv_rr(rd: int, rn: int, rm: int) {
+    emit_word(0x9AC00800 | (rm << 16) | (rn << 5) | rd)
+}
+
 // ---- the demo program ----
 
 fn build_code() {
-    let msg_off = text_off + 36
-    // write(1, msg, msg_len)
+    let msg = dlabel_new()
+    dlabel_define(msg)
+    data_bytes("hello\n")
+    // write(1, msg, 6)
     emit_mov_imm(0, 1)
-    emit_adrp(1, text_off + 4, msg_off)
-    emit_add_imm(1, 1, msg_off & 0xFFF)
-    emit_mov_imm(2, msg_len)
+    emit_adrp_data(1, msg)
+    emit_mov_imm(2, 6)
     emit_mov_imm(16, 4)
     emit_svc()
     // exit(42)
@@ -325,8 +701,17 @@ fn push_string_cmd(cmd: int, header_size: int, s: string) {
     push_zeros(cmdsize - header_size - len(s) - 1)
 }
 
-fn build() {
-    let msg_off = text_off + 36
+fn build() -> bool {
+    let text_size = align_up(text_off + len(code), 0x4000)
+    let data_off = text_size
+    let mut data_size = align_up(len(data), 0x4000)
+    if data_size == 0 {
+        data_size = 0x4000
+    }
+    let linkedit_off = data_off + data_size
+    if !patch_labels(data_off) {
+        return false
+    }
     let symoff = linkedit_off
     let stroff = symoff + 16
     let strsize = 21
@@ -344,24 +729,28 @@ fn build() {
     push_u32(0x0100000C)
     push_u32(0)
     push_u32(2)
-    push_u32(12)
-    push_u32(704)
+    push_u32(13)
+    push_u32(776)
     push_u32(0x00200085)
     push_u32(0)
 
     // LC_SEGMENT_64 __PAGEZERO
     push_segment("__PAGEZERO", 0, 0x100000000, 0, 0, 0, 0, 0)
-    // LC_SEGMENT_64 __TEXT with __text and __cstring
-    push_segment("__TEXT", 0x100000000, 0x4000, 0, 0x4000,
-        5, 5, 2)
+    // LC_SEGMENT_64 __TEXT with __text
+    push_segment("__TEXT", 0x100000000, text_size, 0,
+        text_size, 5, 5, 1)
     push_section("__text", "__TEXT", 0x100000000 + text_off,
-        36, text_off, 2, 0x80000400)
-    push_section("__cstring", "__TEXT", 0x100000000 + msg_off,
-        msg_len, msg_off, 0, 2)
+        len(code), text_off, 2, 0x80000400)
+    // LC_SEGMENT_64 __DATA with __data
+    push_segment("__DATA", 0x100000000 + data_off, data_size,
+        data_off, data_size, 3, 3, 1)
+    push_section("__data", "__DATA", 0x100000000 + data_off,
+        len(data), data_off, 3, 0)
     // LC_SEGMENT_64 __LINKEDIT
-    push_segment("__LINKEDIT", 0x100004000, 0x4000,
-        linkedit_off, linkedit_size, 1, 1, 0)
-    // LC_DYLD_INFO_ONLY, all zero: no binds or rebases yet
+    push_segment("__LINKEDIT", 0x100000000 + linkedit_off,
+        align_up(linkedit_size, 0x4000), linkedit_off,
+        linkedit_size, 1, 1, 0)
+    // LC_DYLD_INFO_ONLY, all zero: no binds or rebases
     push_u32(0x80000022)
     push_u32(48)
     push_zeros(40)
@@ -401,8 +790,8 @@ fn build() {
     push_u32(24)
     push_u64(text_off)
     push_u64(0)
-    // LC_LOAD_DYLIB libSystem, declared even with no imports:
-    // modern macOS has no static executable path
+    // LC_LOAD_DYLIB libSystem, declared even with no
+    // imports: modern macOS has no static executable path
     push_string_cmd(0xC, 24, "/usr/lib/libSystem.B.dylib")
     // LC_CODE_SIGNATURE
     push_u32(0x1D)
@@ -410,14 +799,19 @@ fn build() {
     push_u32(sig_off)
     push_u32(sig_size)
 
-    // __text, then __cstring, then pad to __LINKEDIT
+    // __text, pad to __DATA, __data, pad to __LINKEDIT
     push_pad_to(text_off)
     let mut i = 0
     while i < len(code) {
         push_u8(code[i])
         i += 1
     }
-    push_bytes("hello\n")
+    push_pad_to(data_off)
+    i = 0
+    while i < len(data) {
+        push_u8(data[i])
+        i += 1
+    }
     push_pad_to(linkedit_off)
     // nlist_64 for __mh_execute_header
     push_u32(1)
@@ -465,7 +859,7 @@ fn build() {
     push_be32(0)
     push_be64(0)
     push_be64(0)
-    push_be64(0x4000)
+    push_be64(text_size)
     push_be64(1)
     push_bytes(ident)
     push_u8(0)
@@ -484,6 +878,7 @@ fn build() {
         }
         i += 1
     }
+    return len(bytes) == total_size
 }
 
 fn main() {
@@ -500,7 +895,10 @@ fn main() {
         return
     }
     build_code()
-    build()
+    if !build() {
+        eprint("error: undefined or duplicate label")
+        exit(1)
+    }
     if !write_bytes(arg(1), bytes) {
         eprint("error: cannot write " + arg(1))
         exit(2)
