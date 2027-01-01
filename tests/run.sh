@@ -6864,7 +6864,7 @@ rm -f "$pe_link"
 pe_out=$(printf "$T/ache-pe-out\033.acheb")
 rm -f "$pe_out"
 "$SEED" pack examples/fib.ache "$pe_out" > $T/ache-pe.out 2> $T/ache-pe.err
-grep -q "^$T/ache-pe-out\\x1b\.acheb: " $T/ache-pe.out || { echo "FAIL path-esc pack success line"; od -c $T/ache-pe.out | head -3; exit 1; }
+grep -qF "$T/ache-pe-out\x1b.acheb: " $T/ache-pe.out || { echo "FAIL path-esc pack success line"; od -c $T/ache-pe.out | head -3; exit 1; }
 rm -f "$pe_out"
 pe_cmd=$(printf 'bogus\033[2J')
 pe_rc=0; "$SEED" "$pe_cmd" > $T/ache-pe.out 2> $T/ache-pe.err || pe_rc=$?
