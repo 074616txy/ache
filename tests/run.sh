@@ -881,6 +881,34 @@ printf 'fn main() { let mut m = map_new() print(map_get(m, "nope")) }\n' > "$T/a
 "$SEED" emit-c "$T/ache-mapmiss.ache" > "$T/ache-mapmiss.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-mapmiss" "$T/ache-mapmiss.c"
 expect_fail 1 "map_get missing key" "$T/ache-mapmiss" 2>/dev/null
+# map_get_or is map_get with a fallback instead of the missing-key
+# trap, in one probe: a stored 0 still beats the default, counting
+# needs no map_has/map_get pair, and an immutable map can be read.
+printf 'fn main() { let mut counts = map_new() print(map_get_or(counts, "ache", 7)) map_set(counts, "ache", 0) print(map_get_or(counts, "ache", 7)) print(map_get_or(counts, "blood", -1)) let words = ["ache", "blood", "ache", "ache", "blood"] for w in words { map_set(counts, w, map_get_or(counts, w, 0) + 1) } print(map_get(counts, "ache")) print(map_get(counts, "blood")) print(map_len(counts)) let frozen = counts print(map_get_or(frozen, "ache", 9)) print(map_get_or(frozen, "nope", 9)) }\n' > "$T/ache-mapgetor.ache"
+"$SEED" emit-c "$T/ache-mapgetor.ache" > "$T/ache-mapgetor.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-mapgetor" "$T/ache-mapgetor.c"
+[ "$("$T/ache-mapgetor")" = "7
+0
+-1
+3
+2
+2
+3
+9" ] || { echo "FAIL map_get_or"; "$T/ache-mapgetor"; exit 1; }
+check_diff "$T/ache-mapgetor.ache"
+emit_diff "$T/ache-mapgetor.ache"
+reject "map_get_or map type" 'fn main() { print(map_get_or(1, "k", 0)) }'
+check_diff "$T/ache-reject.ache"
+reject "map_get_or key type" 'fn main() { let m = map_new() print(map_get_or(m, 1, 0)) }'
+check_diff "$T/ache-reject.ache"
+reject "map_get_or default type" 'fn main() { let m = map_new() print(map_get_or(m, "k", "x")) }'
+check_diff "$T/ache-reject.ache"
+reject "map_get_or arity" 'fn main() { let m = map_new() print(map_get_or(m, "k")) }'
+check_diff "$T/ache-reject.ache"
+reject "map_get_or redefinition" 'fn map_get_or(m: int) -> int { return m } fn main() { }'
+check_diff "$T/ache-reject.ache"
+reject "let shadows map_get_or" 'fn main() { let map_get_or = 1 print(map_get_or) }'
+check_diff "$T/ache-reject.ache"
 # chr(0) traps too: strings cannot hold NUL, so it must not silently
 # become the empty string (same rule as read_file/read_line above).
 for bad_chr in 0 256 -1; do
