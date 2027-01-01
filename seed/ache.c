@@ -4708,22 +4708,70 @@ static InitFrame *init_frames;
 static int init_nframes, init_frames_cap;
 static const char **init_scope;
 static size_t *init_scope_n;
+static int *init_scope_next; /* bucket chain, 1-based, 0 = end */
 static int init_nscope, init_scope_cap;
 static int init_frame_base; /* scope entries below this belong to callers */
+/* Hash index over the scope stack, the same shape as the local
+   scope index: each entry chains through its bucket with the
+   newest entry at the head, so the first name match is the
+   innermost declaration, and its position against
+   init_frame_base alone decides visibility -- entering a callee
+   needs no save/restore of caller entries. A name -> count map
+   cannot do this: hiding caller counts on frame entry costs
+   O(caller scope) per call. Truncation pops in reverse push
+   order; the popped entry is always its bucket's head, so
+   restoring the head from next unlinks it and an outer
+   declaration of the same name becomes innermost again. Every
+   push goes through init_scope_push and every pop through
+   init_scope_truncate; init_nscope is never assigned directly. */
+static int *init_buckets;
+static int init_buckets_cap;
 static void init_scope_push(const char *s, size_t n) {
+    if (init_buckets_cap < 2 * (init_nscope + 1)) {
+        int cap = init_buckets_cap ? init_buckets_cap : 64;
+        while (cap < 2 * (init_nscope + 1)) cap *= 2;
+        int *buckets = calloc(cap, sizeof(int));
+        if (!buckets) exit(1);
+        for (int i = 0; i < init_nscope; i++) {
+            size_t j = local_hash(init_scope[i], init_scope_n[i]) &
+                       (size_t)(cap - 1);
+            init_scope_next[i] = buckets[j];
+            buckets[j] = i + 1;
+        }
+        free(init_buckets); init_buckets = buckets;
+        init_buckets_cap = cap;
+    }
     if (init_nscope == init_scope_cap) {
         init_scope_cap = init_scope_cap ? init_scope_cap * 2 : 64;
         init_scope = realloc(init_scope, sizeof(char*) * init_scope_cap);
         init_scope_n = realloc(init_scope_n, sizeof(size_t) * init_scope_cap);
-        if (!init_scope || !init_scope_n) exit(1);
+        init_scope_next = realloc(init_scope_next,
+                                  sizeof(int) * init_scope_cap);
+        if (!init_scope || !init_scope_n || !init_scope_next) exit(1);
     }
     init_scope[init_nscope] = s;
     init_scope_n[init_nscope] = n;
     init_nscope++;
+    size_t j = local_hash(s, n) & (size_t)(init_buckets_cap - 1);
+    init_scope_next[init_nscope - 1] = init_buckets[j];
+    init_buckets[j] = init_nscope;
+}
+static void init_scope_truncate(int saved) {
+    while (init_nscope > saved) {
+        init_nscope--;
+        size_t j = local_hash(init_scope[init_nscope],
+                              init_scope_n[init_nscope]) &
+                   (size_t)(init_buckets_cap - 1);
+        init_buckets[j] = init_scope_next[init_nscope];
+    }
 }
 static int init_in_scope(const char *s, size_t n) {
-    for (int i = init_frame_base; i < init_nscope; i++)
-        if (init_scope_n[i] == n && !strncmp(init_scope[i], s, n)) return 1;
+    if (!init_buckets_cap) return 0;
+    size_t j = local_hash(s, n) & (size_t)(init_buckets_cap - 1);
+    for (int i = init_buckets[j]; i; i = init_scope_next[i - 1])
+        if (init_scope_n[i - 1] == n &&
+            !strncmp(init_scope[i - 1], s, n))
+            return i - 1 >= init_frame_base;
     return 0;
 }
 static void init_walk(int idx);
@@ -4774,7 +4822,7 @@ static void init_walk_fn(int fi) {
             init_scope_push(nodes[p].s, nodes[p].n);
     for (int p = nodes[fn].child; p >= 0; p = nodes[p].next)
         if (nodes[p].kind == N_BLOCK) init_walk(p);
-    init_nscope = saved;
+    init_scope_truncate(saved);
     init_frame_base = saved_base;
     init_nframes--;
     /* init_frames may have been reallocated by nested expansions;
@@ -4834,10 +4882,9 @@ static int *init_cover_stack, init_cover_stack_cap;
 static void init_gen_bump(void) { if (++init_gen == 0) init_gen = 1; }
 
 /* Scope for the summary walk: one frame at a time, name -> count
-   in a hash table (the exact walk keeps its linear scan; it only
-   scans when a reference is already at or past init_current,
-   while the summary walk checks every global reference in every
-   body once, where a scan per reference is quadratic in lets). */
+   in a hash table (the exact walk's scope is hash-indexed too,
+   by innermost position; a count map is enough here because the
+   summary walk never nests frames). */
 typedef struct { const char *s; size_t n; int count; } InitScopeEnt;
 static InitScopeEnt *sum_scope_tab;
 static int sum_scope_cap, sum_scope_used;
@@ -5357,7 +5404,7 @@ static void init_walk(int idx) {
                         init_scope_push(nodes[bind].s, nodes[bind].n);
                 }
                 init_walk(body);
-                init_nscope = saved;
+                init_scope_truncate(saved);
             }
             break;
         }
@@ -5368,7 +5415,7 @@ static void init_walk(int idx) {
         case N_BLOCK: {
             int saved = init_nscope;
             for (int c = nd->child; c >= 0; c = nodes[c].next) init_walk(c);
-            init_nscope = saved;
+            init_scope_truncate(saved);
             break;
         }
         case N_FOR: {
@@ -5376,7 +5423,7 @@ static void init_walk(int idx) {
             init_walk(child_at(idx, 0));
             init_scope_push(nd->s, nd->n);
             init_walk(child_at(idx, 1));
-            init_nscope = saved;
+            init_scope_truncate(saved);
             break;
         }
         case N_LAMBDA:
@@ -5405,7 +5452,7 @@ static void check_global_init_reach(int init, int gi) {
         memset(init_root_stamp, 0, sizeof(unsigned) * init_sum_cap);
         init_stamp_gen = 1;
     }
-    init_nscope = 0;
+    init_scope_truncate(0);
     init_frame_base = 0;
     init_nframes = 0;
     init_summaries_compute();
