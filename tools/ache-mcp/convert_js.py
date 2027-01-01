@@ -1,0 +1,2553 @@
+"""JavaScript -> Ache conversion engine.
+
+Implementation behind the MCP ``convert_library`` tool for
+``language: "javascript"`` (see docs/mcp.md). Same contract as the
+Python converter in convert.py: convert what is provably equivalent,
+refuse the rest with a per-line diagnostic, never emit silently
+wrong code.
+
+JavaScript has one number type; Ache has int and float. The
+converter infers int vs float from literal shape and usage evidence
+(integer literals, %, array indices and Math.floor-style results are
+int evidence; fractional/exponent literals and / are float evidence)
+and refuses when the evidence does not settle it. Loose equality,
+truthiness of unknown values, objects, classes, closures, async and
+the rest of the dynamic surface are refused, not approximated.
+"""
+
+from convert import BUILTINS, RESERVED, Diag, Refuse, ache_str
+
+KEYWORDS = {
+    "function", "return", "if", "else", "while", "for", "of", "in",
+    "break", "continue", "let", "const", "var", "true", "false",
+    "null", "undefined", "new", "typeof", "instanceof", "delete",
+    "void", "class", "extends", "import", "export", "from", "async",
+    "await", "yield", "try", "catch", "finally", "throw", "switch",
+    "case", "default", "do", "this", "super", "static", "get", "set",
+}
+# Constructs refused at parse time with a named diagnostic.
+REFUSED_KEYWORDS = {
+    "class": "classes are not converted; use plain functions and "
+             "scalar values, or convert a Python-style class first",
+    "import": "imports are not converted; inline the dependency or "
+              "convert it as its own library first",
+    "export": "exports are not converted; the converted file is a "
+              "standalone Ache program/library",
+    "async": "async functions are not converted",
+    "await": "await is not converted",
+    "yield": "generators are not converted",
+    "try": "try/catch is not converted; Ache traps on the errors "
+           "JS would throw, so guard explicitly instead",
+    "throw": "throw is not converted",
+    "switch": "switch is not converted; rewrite as if/else chains",
+    "new": "new is not converted; objects/classes are unsupported",
+    "this": "this is not converted; objects are unsupported",
+    "typeof": "typeof is not converted; types are settled at "
+              "conversion time or the conversion is refused",
+    "instanceof": "instanceof is not converted",
+    "delete": "delete is not converted",
+    "void": "void is not converted",
+    "var": "var is not converted (hoisting); use let or const",
+}
+OPERATORS = [
+    "===", "!==", "...", "**=", "?.", "??", "=>", "==", "!=", "<=",
+    ">=", "&&", "||", "++", "--", "+=", "-=", "*=", "/=", "%=",
+    "**", "<<", ">>", "&=", "|=", "^=",
+    "+", "-", "*", "/", "%", "<", ">", "=", "!", "~", "&", "|", "^",
+    "?", ":", ".", ",", ";", "(", ")", "[", "]", "{", "}",
+]
+
+
+class Tok:
+    __slots__ = ("kind", "value", "line", "extra")
+
+    def __init__(self, kind, value, line, extra=None):
+        self.kind = kind      # num, str, tpl, id, kw, op, regex, eof
+        self.value = value
+        self.line = line
+        self.extra = extra    # num: is_float; tpl: parts
+
+
+def _combine_surrogates(text, line):
+    out = []
+    i = 0
+    while i < len(text):
+        c = ord(text[i])
+        if 0xD800 <= c <= 0xDBFF:
+            if i + 1 < len(text) and \
+                    0xDC00 <= ord(text[i + 1]) <= 0xDFFF:
+                out.append(chr(0x10000 + ((c - 0xD800) << 10)
+                               + (ord(text[i + 1]) - 0xDC00)))
+                i += 2
+                continue
+            raise RefuseDiag(line, "unsupported",
+                             "lone surrogate in string literal "
+                             "cannot be represented in Ache")
+        if 0xDC00 <= c <= 0xDFFF:
+            raise RefuseDiag(line, "unsupported",
+                             "lone surrogate in string literal "
+                             "cannot be represented in Ache")
+        if c == 0:
+            raise RefuseDiag(line, "unsupported",
+                             "NUL character in string literal "
+                             "cannot be represented in Ache")
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def _decode_escape(source, i, line):
+    """source[i] is the char after backslash. Returns (text, next_i)."""
+    n = len(source)
+    esc = source[i]
+    simple = {"n": "\n", "t": "\t", "r": "\r", "b": "\b",
+              "f": "\f", "v": "\v", "\\": "\\", "'": "'",
+              '"': '"', "`": "`", "/": "/", "$": "$"}
+    if esc in simple:
+        return simple[esc], i + 1
+    if esc == "0":
+        if i + 1 < n and source[i + 1].isdigit():
+            raise RefuseDiag(line, "syntax",
+                             "legacy octal escapes are not "
+                             "converted")
+        return "\0", i + 1
+    if esc.isdigit():
+        raise RefuseDiag(line, "syntax",
+                         "legacy octal escapes are not converted")
+    if esc == "x":
+        try:
+            return chr(int(source[i + 1:i + 3], 16)), i + 3
+        except ValueError:
+            raise RefuseDiag(line, "syntax", "bad \\x escape")
+    if esc == "u":
+        if i + 1 < n and source[i + 1] == "{":
+            end = source.find("}", i)
+            if end < 0:
+                raise RefuseDiag(line, "syntax", "bad \\u escape")
+            try:
+                return chr(int(source[i + 2:end], 16)), end + 1
+            except (ValueError, OverflowError):
+                raise RefuseDiag(line, "syntax", "bad \\u escape")
+        try:
+            return chr(int(source[i + 1:i + 5], 16)), i + 5
+        except ValueError:
+            raise RefuseDiag(line, "syntax", "bad \\u escape")
+    if esc == "\n":
+        return "", i + 1
+    if esc == "\r":
+        j = i + 1
+        if j < n and source[j] == "\n":
+            j += 1
+        return "", j
+    return esc, i + 1
+
+
+def ache_str_js(text):
+    """Ache string literal; control chars become chr(n) segments
+    because the Ache lexer only accepts \\n \\t \\r \\\\ \\".
+    """
+    parts = []
+    buf = []
+    for ch in text:
+        if ord(ch) < 0x20 and ch not in "\n\t\r" or \
+                ord(ch) == 0x7f:
+            if buf:
+                parts.append(ache_str("".join(buf)))
+                buf = []
+            parts.append("chr(%d)" % ord(ch))
+        else:
+            buf.append(ch)
+    if buf or not parts:
+        parts.append(ache_str("".join(buf)))
+    if len(parts) == 1:
+        return parts[0]
+    return "(" + " + ".join(parts) + ")"
+
+
+def tokenize(source, line0=1):
+    toks = []
+    i, line, n = 0, line0, len(source)
+    prev = None  # previous token, for regex-vs-division
+
+    def err(msg, ln=None):
+        raise RefuseDiag(ln or line, "syntax", msg)
+
+    while i < n:
+        c = source[i]
+        if c in " \t\r":
+            i += 1
+            continue
+        if c == "\n":
+            line += 1
+            i += 1
+            continue
+        if source.startswith("//", i):
+            while i < n and source[i] != "\n":
+                i += 1
+            continue
+        if source.startswith("/*", i):
+            end = source.find("*/", i + 2)
+            if end < 0:
+                err("unterminated comment")
+            line += source.count("\n", i, end)
+            i = end + 2
+            continue
+        start_line = line
+        if c.isalpha() or c in "_$":
+            j = i
+            while j < n and (source[j].isalnum() or source[j] in "_$"):
+                j += 1
+            word = source[i:j]
+            kind = "kw" if word in KEYWORDS else "id"
+            toks.append(Tok(kind, word, start_line))
+            i = j
+        elif c.isdigit() or (c == "." and i + 1 < n
+                             and source[i + 1].isdigit()):
+            j = i
+            is_float = False
+            if source.startswith(("0x", "0X"), i):
+                j = i + 2
+                while j < n and (source[j] in "0123456789abcdefABCDEF_"):
+                    j += 1
+                raw = source[i:j].replace("_", "")
+                toks.append(Tok("num", int(raw, 16), start_line, False))
+                i = j
+            elif source.startswith(("0b", "0B", "0o", "0O"), i):
+                base = 2 if source[i + 1] in "bB" else 8
+                j = i + 2
+                while j < n and (source[j].isdigit() or source[j] == "_"):
+                    j += 1
+                raw = source[i + 2:j].replace("_", "")
+                toks.append(Tok("num", int(raw, base), start_line, False))
+                i = j
+            else:
+                while j < n and (source[j].isdigit() or source[j] == "_"):
+                    j += 1
+                if j < n and source[j] == ".":
+                    is_float = True
+                    j += 1
+                    while j < n and (source[j].isdigit()
+                                     or source[j] == "_"):
+                        j += 1
+                if j < n and source[j] in "eE":
+                    k = j + 1
+                    if k < n and source[k] in "+-":
+                        k += 1
+                    if k < n and source[k].isdigit():
+                        is_float = True
+                        j = k
+                        while j < n and source[j].isdigit():
+                            j += 1
+                raw = source[i:j].replace("_", "")
+                if len(raw) > 1 and raw[0] == "0" and \
+                        raw[1].isdigit():
+                    err("legacy octal / leading-zero numbers are "
+                        "not converted", start_line)
+                if j < n and source[j] == "n":
+                    err("BigInt literals are not converted", start_line)
+                val = float(raw) if is_float else int(raw)
+                toks.append(Tok("num", val, start_line, is_float))
+                i = j
+        elif c in "\"'":
+            quote = c
+            i += 1
+            out = []
+            while i < n and source[i] != quote:
+                ch = source[i]
+                if ch == "\n":
+                    err("unterminated string", start_line)
+                if ch == "\\":
+                    i += 1
+                    if i >= n:
+                        break
+                    text, i = _decode_escape(source, i, start_line)
+                    out.append(text)
+                else:
+                    out.append(ch)
+                    i += 1
+            if i >= n:
+                err("unterminated string", start_line)
+            i += 1
+            toks.append(Tok("str", _combine_surrogates(
+                "".join(out), start_line), start_line))
+        elif c == "`":
+            i += 1
+            parts = []
+            buf = []
+            while i < n and source[i] != "`":
+                if source.startswith("${", i):
+                    if buf:
+                        parts.append(("str", "".join(buf)))
+                        buf = []
+                    depth = 1
+                    j = i + 2
+                    while j < n and depth:
+                        if source[j] == "{":
+                            depth += 1
+                        elif source[j] == "}":
+                            depth -= 1
+                            if depth == 0:
+                                break
+                        elif source[j] in "\"'`":
+                            q = source[j]
+                            j += 1
+                            while j < n and source[j] != q:
+                                if source[j] == "\\":
+                                    j += 1
+                                j += 1
+                        j += 1
+                    if depth:
+                        err("unterminated template literal", start_line)
+                    inner = source[i + 2:j]
+                    parts.append(("expr", tokenize(inner, line)))
+                    line += inner.count("\n")
+                    i = j + 1
+                elif source[i] == "\\" and i + 1 < n:
+                    text, i = _decode_escape(source, i + 1,
+                                             start_line)
+                    buf.append(text)
+                else:
+                    if source[i] == "\r":
+                        if i + 1 < n and source[i + 1] == "\n":
+                            i += 1
+                        line += 1
+                        buf.append("\n")
+                    else:
+                        if source[i] == "\n":
+                            line += 1
+                        buf.append(source[i])
+                    i += 1
+            if i >= n:
+                err("unterminated template literal", start_line)
+            i += 1
+            if buf or not parts:
+                parts.append(("str", "".join(buf)))
+            parts = [(k, _combine_surrogates(v, start_line)
+                      if k == "str" else v) for k, v in parts]
+            toks.append(Tok("tpl", None, start_line, parts))
+        elif c == "/" and not _can_end_expr(prev):
+            # regex literal
+            j = i + 1
+            in_class = False
+            while j < n and source[j] != "\n":
+                if source[j] == "\\":
+                    j += 1
+                elif source[j] == "[":
+                    in_class = True
+                elif source[j] == "]":
+                    in_class = False
+                elif source[j] == "/" and not in_class:
+                    break
+                j += 1
+            j += 1
+            while j < n and source[j].isalpha():
+                j += 1
+            toks.append(Tok("regex", source[i:j], start_line))
+            i = j
+        else:
+            for op in OPERATORS:
+                if source.startswith(op, i):
+                    toks.append(Tok("op", op, start_line))
+                    i += len(op)
+                    break
+            else:
+                err("unexpected character %r" % c, start_line)
+        prev = toks[-1]
+    toks.append(Tok("eof", None, line))
+    return toks
+
+
+def _can_end_expr(tok):
+    if tok is None:
+        return False
+    if tok.kind in ("num", "str", "tpl", "regex", "id"):
+        return True
+    if tok.kind == "kw":
+        return tok.value in ("true", "false", "null", "undefined",
+                             "this")
+    return tok.value in (")", "]", "}", "++", "--")
+
+
+class RefuseDiag(Exception):
+    def __init__(self, line, code, message):
+        self.diag = Diag(line, code, message)
+
+
+def node(kind, line, **kw):
+    d = {"kind": kind, "line": line}
+    d.update(kw)
+    return d
+
+
+class Parser:
+    def __init__(self, toks):
+        self.toks = toks
+        self.i = 0
+
+    def peek(self, k=0):
+        return self.toks[min(self.i + k, len(self.toks) - 1)]
+
+    def next(self):
+        t = self.toks[self.i]
+        if t.kind != "eof":
+            self.i += 1
+        return t
+
+    def at_op(self, *ops):
+        t = self.peek()
+        return t.kind == "op" and t.value in ops
+
+    def at_kw(self, *kws):
+        t = self.peek()
+        return t.kind == "kw" and t.value in kws
+
+    def expect_op(self, op):
+        t = self.next()
+        if t.kind != "op" or t.value != op:
+            self.fail(t, "syntax", "expected %r, got %r" % (op, t.value))
+        return t
+
+    def fail(self, tok, code, message):
+        raise RefuseDiag(tok.line, code, message)
+
+    def semi(self):
+        # Semicolons are required in the supported subset; ASI is
+        # refused rather than guessed (a missing semicolon before
+        # ( or [ would silently change meaning).
+        if self.at_op(";"):
+            self.next()
+        elif self.at_op("}") or self.peek().kind == "eof":
+            pass
+        else:
+            self.fail(self.peek(), "syntax",
+                      "expected ';' (automatic semicolon insertion "
+                      "is not converted; add explicit semicolons)")
+
+    # ---------- statements ----------
+    def program(self):
+        body = []
+        while self.peek().kind != "eof":
+            body.append(self.statement(top=True))
+        return body
+
+    def block(self):
+        t = self.expect_op("{")
+        body = []
+        while not self.at_op("}"):
+            if self.peek().kind == "eof":
+                self.fail(t, "syntax", "unterminated block")
+            body.append(self.statement())
+        self.next()
+        return node("block", t.line, body=body)
+
+    def statement(self, top=False):
+        t = self.peek()
+        if t.kind == "kw" and t.value in REFUSED_KEYWORDS:
+            self.fail(t, "unsupported", REFUSED_KEYWORDS[t.value])
+        if self.at_op("{"):
+            return self.block()
+        if self.at_op(";"):
+            self.next()
+            return node("empty", t.line)
+        if self.at_kw("function"):
+            if not top:
+                self.fail(t, "unsupported",
+                          "nested functions/closures are not "
+                          "converted; lift to top level")
+            return self.function_decl()
+        if self.at_kw("let", "const"):
+            decl = self.var_decl()
+            self.semi()
+            return decl
+        if self.at_kw("if"):
+            self.next()
+            self.expect_op("(")
+            cond = self.expr()
+            self.expect_op(")")
+            then = self.statement()
+            otherwise = None
+            if self.at_kw("else"):
+                self.next()
+                otherwise = self.statement()
+            return node("if", t.line, cond=cond, then=then,
+                        otherwise=otherwise)
+        if self.at_kw("while"):
+            self.next()
+            self.expect_op("(")
+            cond = self.expr()
+            self.expect_op(")")
+            return node("while", t.line, cond=cond,
+                        body=self.statement())
+        if self.at_kw("do"):
+            self.next()
+            body = self.statement()
+            if not self.at_kw("while"):
+                self.fail(self.peek(), "syntax", "expected while")
+            self.next()
+            self.expect_op("(")
+            cond = self.expr()
+            self.expect_op(")")
+            self.semi()
+            return node("dowhile", t.line, cond=cond, body=body)
+        if self.at_kw("for"):
+            return self.for_stmt()
+        if self.at_kw("return"):
+            self.next()
+            if self.at_op(";") or self.at_op("}"):
+                self.semi()
+                return node("return", t.line, value=None)
+            value = self.expr()
+            self.semi()
+            return node("return", t.line, value=value)
+        if self.at_kw("break", "continue"):
+            self.next()
+            if self.peek().kind == "id" and \
+                    self.peek().line == t.line:
+                self.fail(t, "unsupported", "labels are not converted")
+            self.semi()
+            return node(t.value, t.line)
+        # expression statement
+        e = self.expr()
+        self.semi()
+        return node("exprstmt", t.line, value=e)
+
+    def var_decl(self, allow_no_init=False):
+        t = self.next()  # let/const
+        decls = []
+        while True:
+            name_tok = self.peek()
+            if name_tok.kind == "op" and name_tok.value in ("{", "["):
+                self.fail(name_tok, "unsupported",
+                          "destructuring is not converted")
+            if name_tok.kind != "id":
+                self.fail(name_tok, "syntax",
+                          "expected a variable name")
+            self.next()
+            init = None
+            if self.at_op("="):
+                self.next()
+                init = self.expr()
+            elif t.value == "const" and not allow_no_init:
+                self.fail(name_tok, "syntax",
+                          "const needs an initializer")
+            decls.append((name_tok.value, init, name_tok.line))
+            if self.at_op(","):
+                self.next()
+                continue
+            break
+        return node("decl", t.line, const=(t.value == "const"),
+                    decls=decls)
+
+    def function_decl(self):
+        t = self.next()  # function
+        if self.at_op("*"):
+            self.fail(t, "unsupported", "generators are not converted")
+        name_tok = self.peek()
+        if name_tok.kind != "id":
+            self.fail(name_tok, "syntax", "expected a function name")
+        self.next()
+        self.expect_op("(")
+        params = []
+        if not self.at_op(")"):
+            while True:
+                if self.at_op("..."):
+                    self.fail(self.peek(), "unsupported",
+                              "rest parameters are not converted")
+                p = self.peek()
+                if p.kind == "op" and p.value in ("{", "["):
+                    self.fail(p, "unsupported",
+                              "destructured parameters are not "
+                              "converted")
+                if p.kind != "id":
+                    self.fail(p, "syntax", "expected a parameter name")
+                self.next()
+                if self.at_op("="):
+                    self.fail(p, "unsupported",
+                              "default parameter values are not "
+                              "converted; pass explicitly")
+                params.append(p.value)
+                if self.at_op(","):
+                    self.next()
+                    continue
+                break
+        self.expect_op(")")
+        body = self.block()
+        return node("func", t.line, name=name_tok.value,
+                    params=params, body=body["body"])
+
+    def for_stmt(self):
+        t = self.next()  # for
+        self.expect_op("(")
+        init = None
+        if self.at_kw("let", "const"):
+            init = self.var_decl(allow_no_init=True)
+        elif not self.at_op(";"):
+            init = node("exprstmt", self.peek().line, value=self.expr())
+        # for-of / for-in
+        if self.at_kw("of", "in"):
+            kw = self.next()
+            if kw.value == "in":
+                self.fail(kw, "unsupported",
+                          "for-in is not converted; use for-of over "
+                          "an array or an index loop")
+            if init is None or init["kind"] != "decl" or \
+                    len(init["decls"]) != 1 or \
+                    init["decls"][0][1] is not None:
+                self.fail(t, "unsupported",
+                          "for-of needs a single let/const name")
+            iterable = self.expr()
+            self.expect_op(")")
+            return node("forof", t.line, name=init["decls"][0][0],
+                        const=init["const"], iterable=iterable,
+                        body=self.statement())
+        self.expect_op(";")
+        cond = None if self.at_op(";") else self.expr()
+        self.expect_op(";")
+        update = None if self.at_op(")") else self.expr()
+        self.expect_op(")")
+        return node("for", t.line, init=init, cond=cond,
+                    update=update, body=self.statement())
+
+    def _always_returns(self, stmts):
+        if not stmts:
+            return False
+        last = stmts[-1]
+        if last["kind"] == "return":
+            return last["value"] is not None
+        if last["kind"] == "block":
+            return self._always_returns(last["body"])
+        if last["kind"] == "if" and last["otherwise"] is not None:
+            return self._always_returns([last["then"]]) and \
+                self._always_returns([last["otherwise"]])
+        return False
+
+    # ---------- expressions ----------
+    def expr(self):
+        return self.assign_expr()
+
+    def assign_expr(self):
+        left = self.ternary()
+        t = self.peek()
+        if t.kind == "op" and t.value in (
+                "=", "+=", "-=", "*=", "/=", "%=", "**=", "&=", "|=",
+                "^="):
+            self.next()
+            if t.value in ("&=", "|=", "^=", "**="):
+                self.fail(t, "unsupported",
+                          "operator %s is not converted" % t.value)
+            value = self.assign_expr()
+            return node("assign", t.line, op=t.value, target=left,
+                        value=value)
+        return left
+
+    def ternary(self):
+        cond = self.binary(1)
+        if self.at_op("?"):
+            t = self.next()
+            self.fail(t, "unsupported",
+                      "the ternary operator is not converted; "
+                      "rewrite as if/else")
+        if self.at_op("??"):
+            self.fail(self.peek(), "unsupported",
+                      "?? is not converted; null/undefined are "
+                      "unsupported")
+        return cond
+
+    PRECEDENCE = [
+        ("||",), ("&&",), ("==", "!=", "===", "!=="),
+        ("<", "<=", ">", ">="), ("<<", ">>"), ("+", "-"),
+        ("*", "/", "%"), ("**",),
+    ]
+
+    def binary(self, level):
+        if level > len(self.PRECEDENCE):
+            return self.unary()
+        left = self.binary(level + 1)
+        while True:
+            t = self.peek()
+            if t.kind == "kw" and t.value in ("in", "instanceof"):
+                self.fail(t, "unsupported",
+                          "the %s operator is not converted" % t.value)
+            if t.kind != "op" or t.value not in \
+                    self.PRECEDENCE[level - 1]:
+                return left
+            self.next()
+            if t.value in ("<<", ">>"):
+                self.fail(t, "unsupported",
+                          "bitwise shifts are not converted (JS "
+                          "shifts are 32-bit; Ache ints are 64-bit)")
+            right = self.binary(level + 1)
+            left = node("binop", t.line, op=t.value, left=left,
+                        right=right)
+
+    def unary(self):
+        t = self.peek()
+        if t.kind == "kw" and t.value in REFUSED_KEYWORDS:
+            self.fail(t, "unsupported", REFUSED_KEYWORDS[t.value])
+        if t.kind == "op" and t.value in ("!", "-", "+", "~",
+                                          "++", "--"):
+            self.next()
+            if t.value == "~":
+                self.fail(t, "unsupported",
+                          "bitwise not is not converted (32-bit JS "
+                          "semantics)")
+            operand = self.unary()
+            if t.value in ("++", "--"):
+                return node("preinc", t.line, op=t.value,
+                            target=operand)
+            return node("unary", t.line, op=t.value, operand=operand)
+        e = self.postfix()
+        t = self.peek()
+        if t.kind == "op" and t.value in ("++", "--"):
+            self.next()
+            return node("postinc", t.line, op=t.value, target=e)
+        return e
+
+    def postfix(self):
+        e = self.primary()
+        while True:
+            t = self.peek()
+            if self.at_op("."):
+                self.next()
+                name = self.peek()
+                if name.kind not in ("id", "kw"):
+                    self.fail(name, "syntax",
+                              "expected a property name")
+                self.next()
+                e = node("member", t.line, obj=e, name=name.value)
+            elif self.at_op("?."):
+                self.fail(t, "unsupported",
+                          "optional chaining is not converted")
+            elif self.at_op("["):
+                self.next()
+                index = self.expr()
+                self.expect_op("]")
+                e = node("index", t.line, obj=e, index=index)
+            elif self.at_op("("):
+                self.next()
+                args = []
+                if not self.at_op(")"):
+                    while True:
+                        if self.at_op("..."):
+                            self.fail(self.peek(), "unsupported",
+                                      "spread arguments are not "
+                                      "converted")
+                        args.append(self.expr())
+                        if self.at_op(","):
+                            self.next()
+                            continue
+                        break
+                self.expect_op(")")
+                e = node("call", t.line, func=e, args=args)
+            else:
+                return e
+
+    def primary(self):
+        t = self.next()
+        if t.kind == "num":
+            return node("num", t.line, value=t.value,
+                        is_float=t.extra)
+        if t.kind == "str":
+            return node("str", t.line, value=t.value)
+        if t.kind == "tpl":
+            parts = []
+            for kind, val in t.extra:
+                if kind == "str":
+                    parts.append(("str", val))
+                else:
+                    sub = Parser(val)
+                    parts.append(("expr", sub.expr()))
+                    if sub.peek().kind != "eof":
+                        self.fail(t, "syntax",
+                                  "bad template interpolation")
+            return node("tpl", t.line, parts=parts)
+        if t.kind == "regex":
+            self.fail(t, "unsupported",
+                      "regular expressions are not converted")
+        if t.kind == "kw":
+            if t.value in ("true", "false"):
+                return node("bool", t.line, value=(t.value == "true"))
+            if t.value in ("null", "undefined"):
+                self.fail(t, "unsupported",
+                          "%s is not converted; Ache has no null"
+                          % t.value)
+            if t.value == "function":
+                self.fail(t, "unsupported",
+                          "function expressions/closures are not "
+                          "converted; use a top-level declaration")
+            self.fail(t, "syntax", "unexpected %r" % t.value)
+        if t.kind == "id":
+            if self.at_op("=>"):
+                self.fail(t, "unsupported",
+                          "arrow functions/closures are not "
+                          "converted; use a top-level declaration")
+            return node("name", t.line, name=t.value)
+        if t.kind == "op":
+            if t.value == "(":
+                # arrow parameter list?
+                save = self.i
+                depth = 1
+                j = self.i
+                while j < len(self.toks) and depth:
+                    tk = self.toks[j]
+                    if tk.kind == "op" and tk.value == "(":
+                        depth += 1
+                    elif tk.kind == "op" and tk.value == ")":
+                        depth -= 1
+                    j += 1
+                if j < len(self.toks) and \
+                        self.toks[j].kind == "op" and \
+                        self.toks[j].value == "=>":
+                    self.fail(t, "unsupported",
+                              "arrow functions/closures are not "
+                              "converted; use a top-level declaration")
+                self.i = save
+                e = self.expr()
+                self.expect_op(")")
+                return e
+            if t.value == "[":
+                elts = []
+                if not self.at_op("]"):
+                    while True:
+                        if self.at_op(",") or self.at_op("..."):
+                            self.fail(self.peek(), "unsupported",
+                                      "sparse/spread arrays are not "
+                                      "converted")
+                        elts.append(self.expr())
+                        if self.at_op(","):
+                            self.next()
+                            if self.at_op("]"):
+                                break
+                            continue
+                        break
+                self.expect_op("]")
+                return node("array", t.line, elts=elts)
+            if t.value == "{":
+                self.fail(t, "unsupported",
+                          "object literals are not converted; Ache "
+                          "structs come from classes, which JS "
+                          "conversion does not support yet")
+        self.fail(t, "syntax", "unexpected token %r" % (t.value,))
+
+
+def walk(n):
+    if isinstance(n, dict):
+        yield n
+        for v in n.values():
+            yield from walk(v)
+    elif isinstance(n, (list, tuple)):
+        for v in n:
+            yield from walk(v)
+
+
+class JsConverter:
+    def __init__(self, source, name="library"):
+        self.source = source
+        self.name = name
+        self.diags = []
+        self.helpers = set()
+        self.functions = {}   # name -> (param types, return type)
+        self.func_nodes = {}
+        self.globals = {}     # name -> type
+        self._global_clears = []
+        self._global_fixups = []
+        self.global_consts = set()
+
+    def diag(self, n, code, message):
+        line = n.get("line", 0) if isinstance(n, dict) else 0
+        self.diags.append(Diag(line, code, message))
+        raise Refuse(message)
+
+    # ---------- type hints ----------
+    def type_hint(self, n, env):
+        k = n["kind"]
+        if k == "num":
+            return "float" if n["is_float"] else "int"
+        if k == "str" or k == "tpl":
+            return "string"
+        if k == "bool":
+            return "bool"
+        if k == "name":
+            if n["name"] in env:
+                return env[n["name"]]
+            return self.globals.get(n["name"])
+        if k == "array":
+            if not n["elts"]:
+                return "list-unknown"
+            ets = {self.type_hint(e, env) for e in n["elts"]}
+            if len(ets) == 1:
+                return "list-" + ets.pop()
+            if ets == {"int", "float"}:
+                return "list-float"
+            return "list-mixed"
+        if k == "binop":
+            op = n["op"]
+            if op in ("===", "!==", "<", "<=", ">", ">="):
+                return "bool"
+            if op in ("&&", "||"):
+                return "bool"
+            lt = self.type_hint(n["left"], env)
+            rt = self.type_hint(n["right"], env)
+            if op == "+" and (lt == "string" or rt == "string"):
+                return "string"
+            if op == "/":
+                return "float"
+            if lt == "float" or rt == "float":
+                return "float"
+            if lt == "int" and rt == "int":
+                return "int"
+            return None
+        if k == "unary":
+            if n["op"] == "!":
+                return "bool"
+            if n["op"] == "-" and n["operand"]["kind"] == "num" \
+                    and n["operand"]["value"] == 0:
+                return "float"
+            return self.type_hint(n["operand"], env)
+        if k == "index":
+            ot = self.type_hint(n["obj"], env)
+            if ot == "string":
+                return "string"
+            if ot and ot.startswith("list-"):
+                return ot[5:]
+            return None
+        if k == "member":
+            if n["name"] == "length":
+                return "int"
+            if n["obj"]["kind"] == "name" and \
+                    n["obj"]["name"] == "Math" and \
+                    n["name"] in ("PI", "E"):
+                return "float"
+            return None
+        if k == "call":
+            f = n["func"]
+            if f["kind"] == "name":
+                if f["name"] in self.functions:
+                    return self.functions[f["name"]][1]
+                if f["name"] in ("parseInt",):
+                    return "int"
+                if f["name"] in ("parseFloat", "Number"):
+                    return "float"
+                if f["name"] == "String":
+                    return "string"
+                if f["name"] == "Boolean":
+                    return "bool"
+            if f["kind"] == "member":
+                obj, m = f["obj"], f["name"]
+                if obj["kind"] == "name" and obj["name"] == "Math":
+                    if m in ("floor", "ceil", "trunc", "round",
+                             "sqrt", "sign"):
+                        return "float"
+                    if m in ("abs", "min", "max", "pow"):
+                        ats = [self.type_hint(a, env)
+                               for a in n["args"]]
+                        if ats and all(a == "int" for a in ats):
+                            return "int"
+                        return "float"
+                    return None
+                if obj["kind"] == "name" and obj["name"] == "Number":
+                    if m in ("isNaN", "isFinite", "isInteger"):
+                        return "bool"
+                    return None
+                ot = self.type_hint(obj, env)
+                if ot == "string":
+                    if m in ("indexOf", "lastIndexOf", "charCodeAt"):
+                        return "int"
+                    if m in ("includes", "startsWith", "endsWith"):
+                        return "bool"
+                    if m == "split":
+                        return "list-string"
+                    return "string"
+                if ot and ot.startswith("list-"):
+                    if m == "pop":
+                        return ot[5:]
+                    if m == "join":
+                        return "string"
+                    if m in ("includes", "indexOf"):
+                        return "bool" if m == "includes" else "int"
+            return None
+        if k in ("preinc", "postinc"):
+            return self.type_hint(n["target"], env)
+        return None
+
+    # ---------- inference ----------
+    def infer_params(self, fn, call_evidence):
+        env = {}
+        ptypes = []
+        for idx, pname in enumerate(fn["params"]):
+            evidence = set(call_evidence.get((fn["name"], idx), ()))
+            weak = set()
+            for n in walk(fn["body"]):
+                if n["kind"] == "binop":
+                    for side, other in ((n["left"], n["right"]),
+                                        (n["right"], n["left"])):
+                        if side["kind"] == "name" and \
+                                side["name"] == pname:
+                            ot = self.type_hint(other, {})
+                            if ot in ("string", "bool"):
+                                evidence.add(ot)
+                            elif ot in ("int", "float"):
+                                # x * 2 does not prove x is an int:
+                                # JS callers may pass 1.5.
+                                weak.add(ot)
+                            if n["op"] == "%":
+                                evidence.add("int")
+                            if n["op"] == "/" and side is n["left"]:
+                                evidence.add("float")
+                if n["kind"] == "index" and \
+                        n["index"]["kind"] == "name" and \
+                        n["index"]["name"] == pname:
+                    evidence.add("int")
+                if n["kind"] == "member" and \
+                        n["obj"]["kind"] == "name" and \
+                        n["obj"]["name"] == pname:
+                    if n["name"] in ("push", "pop", "join",
+                                     "sort", "reverse"):
+                        evidence.add("list-unknown")
+                    elif n["name"] in STRING_METHODS:
+                        evidence.add("string")
+                if n["kind"] == "call" and \
+                        n["func"]["kind"] == "member" and \
+                        n["func"]["obj"]["kind"] == "name" and \
+                        n["func"]["obj"]["name"] == "Math" and \
+                        n["args"] and n["args"][0]["kind"] == "name" \
+                        and n["args"][0]["name"] == pname:
+                    evidence.add("float")
+            evidence.discard("bool")
+            if not evidence and len(weak) == 1 and \
+                    weak != {"int"}:
+                evidence = weak
+            elif not evidence and weak == {"int", "float"}:
+                evidence = {"float"}
+            if "list-unknown" in evidence or \
+                    any(e.startswith("list-") for e in evidence):
+                self.diag(fn, "container-boundary",
+                          "parameter %r of %s is an array; arrays "
+                          "cannot cross an Ache function boundary "
+                          "yet, keep them inside the function"
+                          % (pname, fn["name"]))
+            if len(evidence) == 1:
+                t = evidence.pop()
+            elif evidence == {"int", "float"}:
+                t = "float"
+            elif not evidence:
+                self.diag(fn, "ambiguous-type",
+                          "cannot infer type of parameter %r of %s; "
+                          "JS numbers need int or float evidence "
+                          "(compare or compute against a literal, or "
+                          "call it with one)" % (pname, fn["name"]))
+            else:
+                self.diag(fn, "ambiguous-type",
+                          "conflicting type evidence %s for "
+                          "parameter %r of %s"
+                          % (sorted(evidence), pname, fn["name"]))
+            env[pname] = t
+            ptypes.append(t)
+        return ptypes, env
+
+    def infer_return(self, fn, env):
+        env = dict(env)
+        for n in walk(fn["body"]):
+            if n["kind"] == "decl":
+                for name, init, _line in n["decls"]:
+                    if init is not None:
+                        t = self.type_hint(init, env)
+                        if t:
+                            env[name] = t
+            if n["kind"] == "forof":
+                it = self.type_hint(n["iterable"], env)
+                if it and it.startswith("list-"):
+                    env[n["name"]] = it[5:]
+                elif it == "string":
+                    env[n["name"]] = "string"
+        types = set()
+        has_value = False
+        has_bare = False
+
+        def visit(stmts):
+            nonlocal has_value, has_bare
+            for s in stmts:
+                if s["kind"] == "return":
+                    if s["value"] is None:
+                        has_bare = True
+                    else:
+                        has_value = True
+                        t = self.type_hint(s["value"], env)
+                        if t:
+                            types.add(t)
+                for key in ("body", "then", "otherwise"):
+                    sub = s.get(key)
+                    if isinstance(sub, dict):
+                        visit([sub])
+                    elif isinstance(sub, list):
+                        visit(sub)
+        visit(fn["body"])
+        if not has_value:
+            return None
+        if has_bare:
+            self.diag(fn, "ambiguous-type",
+                      "%s returns a value on some paths and "
+                      "undefined on others; return on every path"
+                      % fn["name"])
+        if any(t.startswith("list-") for t in types):
+            self.diag(fn, "container-boundary",
+                      "%s returns an array; arrays cannot cross an "
+                      "Ache function boundary yet" % fn["name"])
+        if not self._always_returns(fn["body"]):
+            self.diag(fn, "missing-return",
+                      "%s may finish without returning a value "
+                      "(JS undefined); return on every path"
+                      % fn["name"])
+        if len(types) == 1:
+            return types.pop()
+        if types == {"int", "float"}:
+            return "float"
+        self.diag(fn, "ambiguous-type",
+                  "cannot infer return type of %s (evidence: %s)"
+                  % (fn["name"], sorted(types) or "none"))
+
+    def _always_returns(self, stmts):
+        if not stmts:
+            return False
+        last = stmts[-1]
+        if last["kind"] == "return":
+            return last["value"] is not None
+        if last["kind"] == "block":
+            return self._always_returns(last["body"])
+        if last["kind"] == "if" and last["otherwise"] is not None:
+            return self._always_returns([last["then"]]) and \
+                self._always_returns([last["otherwise"]])
+        return False
+
+    # ---------- expressions ----------
+    def expr(self, n, env, consts):
+        k = n["kind"]
+        m = getattr(self, "e_" + k, None)
+        if m is None:
+            self.diag(n, "unsupported", "unsupported expression %s" % k)
+        return m(n, env, consts)
+
+    def e_num(self, n, env, consts):
+        v = n["value"]
+        if n["is_float"]:
+            r = repr(v)
+            if "inf" in r or "nan" in r:
+                self.diag(n, "float-literal",
+                          "float literal %r not supported" % r)
+            if "e" in r:
+                mant, exp = r.split("e")
+                if "." not in mant:
+                    mant += ".0"
+                return "%se%s" % (mant, exp)
+            return r if "." in r else r + ".0"
+        if abs(v) > 9007199254740991:
+            self.diag(n, "int-range",
+                      "integer literal beyond 2^53-1 is already "
+                      "rounded in JS; write it as a float")
+        return str(v)
+
+    def e_str(self, n, env, consts):
+        return ache_str_js(n["value"])
+
+    def e_bool(self, n, env, consts):
+        return "true" if n["value"] else "false"
+
+    def e_name(self, n, env, consts):
+        name = n["name"]
+        if name in ("NaN", "Infinity"):
+            self.diag(n, "unsupported",
+                      "%s is not converted as a literal" % name)
+        if name in RESERVED and name not in env and \
+                name not in self.globals:
+            self.diag(n, "reserved-name",
+                      "name %r collides with an Ache builtin/keyword"
+                      % name)
+        if name not in env and name not in self.globals and \
+                name not in self.functions:
+            self.diag(n, "unknown-name",
+                      "unknown name %r (undeclared variables and "
+                      "globals from other files are not converted)"
+                      % name)
+        return name
+
+    def js_str_of(self, n, env, consts):
+        """JS String(x) / template interpolation conversion."""
+        t = self.type_hint(n, env)
+        e = self.expr(n, env, consts)
+        if t == "string":
+            return e
+        if t == "int":
+            return "str(%s)" % e
+        if t == "float":
+            self.helpers.add("num_str")
+            return "js_num_str(%s)" % e
+        if t == "bool":
+            self.helpers.add("bool_str")
+            return "js_bool_str(%s)" % e
+        self.diag(n, "ambiguous-type",
+                  "cannot prove the type being converted to a "
+                  "string; JS would coerce, Ache will not guess")
+
+    def truthy(self, n, env, consts):
+        t = self.type_hint(n, env)
+        if t == "bool":
+            return self.expr(n, env, consts)
+        if n["kind"] not in ("name", "num", "str"):
+            self.diag(n, "ambiguous-truthiness",
+                      "condition is not provably boolean; compare "
+                      "explicitly (x !== 0, s.length > 0, ...). "
+                      "JS truthiness of computed values is not "
+                      "converted")
+        e = self.expr(n, env, consts)
+        if t == "int":
+            return "(%s != 0)" % e
+        if t == "float":
+            return "((%s != 0.0) && !is_nan(%s))" % (e, e)
+        if t == "string":
+            return "(len(%s) != 0)" % e
+        self.diag(n, "ambiguous-truthiness",
+                  "cannot prove truthiness of this value")
+
+    def e_tpl(self, n, env, consts):
+        parts = []
+        for kind, val in n["parts"]:
+            if kind == "str":
+                if val:
+                    parts.append(ache_str_js(val))
+            else:
+                parts.append(self.js_str_of(val, env, consts))
+        if not parts:
+            return '""'
+        return "(" + " + ".join(parts) + ")"
+
+    def e_array(self, n, env, consts):
+        if not n["elts"]:
+            self.diag(n, "empty-list",
+                      "empty array needs an element type from "
+                      "context (assignment site handles it)")
+        t = self.type_hint(n, env)
+        if t == "list-mixed":
+            self.diag(n, "unsupported",
+                      "mixed-type arrays are not converted")
+        if t in ("list-float", "list-bool"):
+            self.diag(n, "unsupported",
+                      "%s arrays are not converted (Ache arrays "
+                      "hold int or string elements today)"
+                      % t[5:])
+        vals = []
+        for e in n["elts"]:
+            v = self.expr(e, env, consts)
+            if t == "list-float" and \
+                    self.type_hint(e, env) == "int":
+                v = "((%s) * 1.0)" % v
+            vals.append(v)
+        return "[" + ", ".join(vals) + "]"
+
+    def e_binop(self, n, env, consts):
+        op = n["op"]
+        if op in ("==", "!="):
+            self.diag(n, "loose-equality",
+                      "loose equality %s coerces types in JS; use "
+                      "%s" % (op, op + "="))
+        lt = self.type_hint(n["left"], env)
+        rt = self.type_hint(n["right"], env)
+        if op in ("&&", "||"):
+            if lt != "bool" or rt != "bool":
+                self.diag(n, "ambiguous-truthiness",
+                          "%s on non-boolean operands returns an "
+                          "operand in JS, not a boolean; compare "
+                          "explicitly" % op)
+            return "(%s %s %s)" % (self.expr(n["left"], env, consts),
+                                   op,
+                                   self.expr(n["right"], env, consts))
+        if op in ("===", "!=="):
+            if lt and rt and lt != rt and \
+                    {lt, rt} != {"int", "float"}:
+                # JS: always false/true for different types.
+                return "false" if op == "===" else "true"
+            if (lt and lt.startswith("list-")) or \
+                    (rt and rt.startswith("list-")):
+                self.diag(n, "unsupported",
+                          "array identity comparison is not "
+                          "converted")
+            ache_op = "==" if op == "===" else "!="
+            return "(%s %s %s)" % (self.expr(n["left"], env, consts),
+                                   ache_op,
+                                   self.expr(n["right"], env, consts))
+        if op == "+" and (lt == "string" or rt == "string"):
+            return "(%s + %s)" % (
+                self.js_str_of(n["left"], env, consts),
+                self.js_str_of(n["right"], env, consts))
+        if op in ("<", "<=", ">", ">=") and lt == "string" \
+                and rt == "string":
+            self.diag(n, "unsupported",
+                      "string ordering is not converted (JS "
+                      "compares UTF-16 code units; Ache strings "
+                      "are bytes)")
+        if lt == "string" or rt == "string":
+            self.diag(n, "unsupported",
+                      "arithmetic on a string coerces in JS; "
+                      "convert explicitly with Number()/parseInt()")
+        if lt == "bool" or rt == "bool":
+            self.diag(n, "unsupported",
+                      "arithmetic on a boolean coerces in JS")
+        l = self.expr(n["left"], env, consts)
+        r = self.expr(n["right"], env, consts)
+        if op == "/":
+            return "((%s) * 1.0 / (%s))" % (l, r)
+        if op == "%":
+            if lt == "float" or rt == "float":
+                self.diag(n, "unsupported",
+                          "float % is not converted; use Math.trunc "
+                          "arithmetic or integer remainder")
+            # JS % is truncating remainder, same as Ache int %.
+            return "(%s %% %s)" % (l, r)
+        if op == "**":
+            if n["right"]["kind"] == "num" and \
+                    not n["right"]["is_float"] and \
+                    0 <= n["right"]["value"] <= 8:
+                e = n["right"]["value"]
+                if e == 0:
+                    return "1.0" if lt == "float" else "1"
+                return "(" + " * ".join([l] * e) + ")"
+            self.diag(n, "unsupported",
+                      "** only with a small non-negative integer "
+                      "literal exponent")
+        if op in ("<", "<=", ">", ">=") and \
+                (lt == "string") != (rt == "string"):
+            self.diag(n, "unsupported",
+                      "comparing a string with a number coerces "
+                      "in JS")
+        return "(%s %s %s)" % (l, op, r)
+
+    def e_unary(self, n, env, consts):
+        op = n["op"]
+        if op == "!":
+            return "(!%s)" % self.truthy(n["operand"], env, consts)
+        t = self.type_hint(n["operand"], env)
+        v = self.expr(n["operand"], env, consts)
+        if op == "-":
+            if n["operand"]["kind"] == "num" and \
+                    n["operand"]["value"] == 0 and \
+                    not n["operand"]["is_float"]:
+                return 'parse_float("-0.0")'
+            return "(0.0 - %s)" % v if t == "float" else \
+                "(0 - %s)" % v
+        if op == "+":
+            if t in ("int", "float"):
+                return v
+            self.diag(n, "unsupported",
+                      "unary + coerces in JS; use Number()")
+        self.diag(n, "unsupported", "unsupported unary operator")
+
+    def _incdec(self, n, env, consts, statement=False):
+        target = n["target"]
+        if target["kind"] != "name":
+            self.diag(n, "unsupported",
+                      "++/-- only on a plain variable")
+        if target["name"] in consts:
+            self.diag(n, "const-reassign",
+                      "assignment to const %r" % target["name"])
+        t = self.type_hint(target, env)
+        step = "1.0" if t == "float" else "1"
+        sign = "+=" if n["op"] == "++" else "-="
+        if statement:
+            return "%s %s %s" % (target["name"], sign, step)
+        self.diag(n, "unsupported",
+                  "++/-- as a value is not converted (evaluation "
+                  "order); use it as a statement")
+
+    def e_preinc(self, n, env, consts):
+        return self._incdec(n, env, consts)
+
+    def e_postinc(self, n, env, consts):
+        return self._incdec(n, env, consts)
+
+    def e_index(self, n, env, consts):
+        ot = self.type_hint(n["obj"], env)
+        obj = self.expr(n["obj"], env, consts)
+        idx = self.expr(n["index"], env, consts)
+        if ot == "string":
+            self.helpers.add("char_at")
+            return "js_char_at(%s, %s)" % (obj, idx)
+        if ot and ot.startswith("list-"):
+            return "%s[%s]" % (obj, idx)
+        self.diag(n, "unsupported",
+                  "indexing a value that is not a known array or "
+                  "string")
+
+    def e_member(self, n, env, consts):
+        obj = n["obj"]
+        if obj["kind"] == "name" and obj["name"] == "Math":
+            if n["name"] == "PI":
+                return "3.141592653589793"
+            if n["name"] == "E":
+                return "2.718281828459045"
+            self.diag(n, "unsupported",
+                      "Math.%s is not converted" % n["name"])
+        if n["name"] == "length":
+            ot = self.type_hint(obj, env)
+            if ot == "string" or (ot and ot.startswith("list-")):
+                return "len(%s)" % self.expr(obj, env, consts)
+            self.diag(n, "unsupported",
+                      ".length on a value that is not a known "
+                      "string or array")
+        self.diag(n, "unsupported",
+                  "property .%s is not converted (objects are "
+                  "unsupported)" % n["name"])
+
+    def e_call(self, n, env, consts):
+        f = n["func"]
+        if f["kind"] == "member":
+            return self.method_call(n, f, env, consts)
+        if f["kind"] != "name":
+            self.diag(n, "unsupported", "unsupported call target")
+        name = f["name"]
+        args = n["args"]
+        if name == "require":
+            self.diag(n, "unsupported-import",
+                      "imports are not converted; inline the "
+                      "dependency or convert it as its own "
+                      "library first")
+        if name in ("eval", "Symbol", "BigInt", "Date", "RegExp",
+                    "Promise", "Map", "Set", "WeakMap", "WeakSet",
+                    "Proxy", "Reflect"):
+            self.diag(n, "unsupported",
+                      "%s is not converted" % name)
+        if name == "parseInt":
+            if len(args) == 1:
+                self.helpers.add("parse_int")
+                return "js_parse_int(%s, 0)" % \
+                    self.expr(args[0], env, consts)
+            if len(args) == 2 and args[1]["kind"] == "num":
+                self.helpers.add("parse_int")
+                return "js_parse_int(%s, %s)" % (
+                    self.expr(args[0], env, consts),
+                    self.expr(args[1], env, consts))
+            self.diag(n, "unsupported", "parseInt arity/radix")
+        if name == "parseFloat":
+            self.helpers.add("parse_float")
+            return "js_parse_float(%s)" % \
+                self.expr(args[0], env, consts)
+        if name == "isNaN":
+            self.diag(n, "unsupported",
+                      "global isNaN coerces; use Number.isNaN")
+        if name == "isFinite":
+            self.diag(n, "unsupported",
+                      "global isFinite coerces; use Number.isFinite")
+        if name == "String":
+            return self.js_str_of(args[0], env, consts)
+        if name == "Number":
+            t = self.type_hint(args[0], env)
+            if t == "float":
+                return self.expr(args[0], env, consts)
+            if t == "int":
+                return "((%s) * 1.0)" % self.expr(args[0], env, consts)
+            if t == "bool":
+                self.helpers.add("bool_int")
+                return "js_bool_int(%s)" % \
+                    self.expr(args[0], env, consts)
+            self.diag(n, "unsupported",
+                      "Number() on a string is not converted "
+                      "(empty/hex/whitespace rules); use parseFloat")
+        if name == "Boolean":
+            return self.truthy(args[0], env, consts)
+        if name in self.functions:
+            ptypes, _ = self.functions[name]
+            if len(args) != len(ptypes):
+                self.diag(n, "arity",
+                          "%s takes %d arguments; JS would fill "
+                          "undefined, Ache will not"
+                          % (name, len(ptypes)))
+            vals = []
+            for a, pt in zip(args, ptypes):
+                v = self.expr(a, env, consts)
+                at = self.type_hint(a, env)
+                if pt == "float" and at == "int":
+                    v = "((%s) * 1.0)" % v
+                elif pt == "int" and at == "float":
+                    self.diag(a, "ambiguous-type",
+                              "passing a float where %s needs an "
+                              "int; JS has one number type, Ache "
+                              "needs the choice made explicit "
+                              "(Math.floor/trunc)" % name)
+                vals.append(v)
+            return "%s(%s)" % (name, ", ".join(vals))
+        self.diag(n, "unknown-call",
+                  "call to unknown function %r" % name)
+
+    def method_call(self, n, f, env, consts):
+        obj, m, args = f["obj"], f["name"], n["args"]
+
+        def ev(a):
+            return self.expr(a, env, consts)
+
+        if obj["kind"] == "name" and obj["name"] == "console":
+            if m == "log":
+                if not args:
+                    return 'print("")'
+                parts = [self.js_str_of(a, env, consts)
+                         for a in args]
+                return "print(%s)" % " + \" \" + ".join(parts) \
+                    if len(parts) > 1 else "print(%s)" % parts[0]
+            if m == "error" and len(args) == 1:
+                return "eprint(%s)" % self.js_str_of(
+                    args[0], env, consts)
+            self.diag(n, "unsupported-method",
+                      "console.%s is not converted" % m)
+        if obj["kind"] == "name" and obj["name"] == "Math":
+            return self.math_call(n, m, args, env, consts)
+        if obj["kind"] == "name" and obj["name"] == "Number":
+            if m in ("isNaN", "isFinite", "isInteger") and \
+                    len(args) == 1:
+                v = ev(args[0])
+                if self.type_hint(args[0], env) == "int":
+                    v = "((%s) * 1.0)" % v
+                if m == "isNaN":
+                    return "is_nan(%s)" % v
+                if m == "isFinite":
+                    return "is_finite(%s)" % v
+                return "(is_finite(%s) && (%s == floor(%s)))" % (
+                    v, v, v)
+            self.diag(n, "unsupported-method",
+                      "Number.%s is not converted" % m)
+        if obj["kind"] == "name" and obj["name"] in (
+                "Object", "Array", "JSON", "Reflect", "Promise"):
+            self.diag(n, "unsupported-method",
+                      "%s.%s is not converted" % (obj["name"], m))
+        ot = self.type_hint(obj, env)
+        o = ev(obj)
+        if ot == "string":
+            return self.string_method(n, o, m, args, env, consts)
+        if ot and ot.startswith("list-"):
+            return self.array_method(n, o, ot, m, args, env, consts)
+        if m == "toString" and ot in ("int", "float", "bool"):
+            return self.js_str_of(obj, env, consts)
+        self.diag(n, "unsupported-method",
+                  "method .%s() on a value of unknown type is not "
+                  "converted" % m)
+
+    def math_call(self, n, m, args, env, consts):
+        def ev(a):
+            return self.expr(a, env, consts)
+
+        def as_float(a):
+            v = ev(a)
+            return "((%s) * 1.0)" % v if \
+                self.type_hint(a, env) == "int" else v
+        if m in ("floor", "ceil", "sqrt") and len(args) == 1:
+            return "%s(%s)" % (m, as_float(args[0]))
+        if m == "trunc" and len(args) == 1:
+            self.helpers.add("trunc")
+            return "js_trunc(%s)" % as_float(args[0])
+        if m == "round" and len(args) == 1:
+            self.helpers.add("round")
+            return "js_round(%s)" % as_float(args[0])
+        if m == "sign" and len(args) == 1:
+            self.helpers.add("sign")
+            return "js_sign(%s)" % as_float(args[0])
+        if m == "abs" and len(args) == 1:
+            return "abs(%s)" % ev(args[0])
+        if m in ("min", "max"):
+            if not args:
+                self.diag(n, "unsupported",
+                          "Math.%s() with no arguments is %sInfinity"
+                          % (m, "" if m == "min" else "-"))
+            vals = [ev(a) for a in args]
+            out = vals[0]
+            for v in vals[1:]:
+                out = "%s(%s, %s)" % (m, out, v)
+            return out
+        if m == "pow" and len(args) == 2:
+            fake = node("binop", n["line"], op="**",
+                        left=args[0], right=args[1])
+            return self.e_binop(fake, env, consts)
+        if m == "random":
+            self.diag(n, "unsupported",
+                      "Math.random is not converted "
+                      "(nondeterministic; differential testing "
+                      "could not verify it)")
+        self.diag(n, "unsupported-method",
+                  "Math.%s is not converted (no Ache builtin)"
+                  % m)
+
+    def string_method(self, n, o, m, args, env, consts):
+        def ev(a):
+            return self.expr(a, env, consts)
+        simple = {
+            "toUpperCase": "upper(%s)", "toLowerCase": "lower(%s)",
+            "trim": "trim(%s)",
+        }
+        if m in simple and not args:
+            return simple[m] % o
+        if m in ("includes", "startsWith", "endsWith") and \
+                len(args) == 1:
+            fn = {"includes": "contains",
+                  "startsWith": "starts_with",
+                  "endsWith": "ends_with"}[m]
+            return "%s(%s, %s)" % (fn, o, ev(args[0]))
+        if m == "indexOf":
+            if len(args) == 1:
+                return "index_of(%s, %s)" % (o, ev(args[0]))
+            if len(args) == 2:
+                self.helpers.add("index_of_from")
+                return "js_index_of_from(%s, %s, %s)" % (
+                    o, ev(args[0]), ev(args[1]))
+        if m == "lastIndexOf" and len(args) == 1:
+            return "last_index_of(%s, %s)" % (o, ev(args[0]))
+        if m in ("slice", "substring"):
+            self.helpers.add(m)
+            a = ev(args[0]) if args else "0"
+            b = ev(args[1]) if len(args) > 1 else "2147483647"
+            return "js_%s(%s, %s, %s)" % (m, o, a, b)
+        if m == "charAt" and len(args) == 1:
+            self.helpers.add("char_at")
+            return "js_char_at(%s, %s)" % (o, ev(args[0]))
+        if m == "charCodeAt" and len(args) == 1:
+            # ASCII/byte semantics; JS is UTF-16 code units.
+            return "byte_at(%s, %s)" % (o, ev(args[0]))
+        if m == "split" and len(args) == 1:
+            if args[0]["kind"] != "str" or args[0]["value"] == "":
+                self.diag(n, "unsupported",
+                          "split needs a non-empty string literal "
+                          "separator")
+            if not getattr(self, "_split_ok", False):
+                self.diag(n, "unsupported",
+                          "split is only converted as a variable "
+                          "initializer (empty-string receiver "
+                          "fixup); assign it first")
+            return "split(%s, %s)" % (o, ev(args[0]))
+        if m == "replace" and len(args) == 2:
+            if args[1]["kind"] != "str":
+                self.diag(n, "unsupported",
+                          "replace replacement must be a string "
+                          "literal ($-patterns cannot be proven "
+                          "absent otherwise)")
+            if "$" in args[1]["value"]:
+                self.diag(n, "unsupported",
+                          "replace with $-patterns is not converted")
+            self.helpers.add("replace_first")
+            return "js_replace_first(%s, %s, %s)" % (
+                o, ev(args[0]), ev(args[1]))
+        if m == "replaceAll" and len(args) == 2:
+            if args[1]["kind"] != "str":
+                self.diag(n, "unsupported",
+                          "replaceAll replacement must be a "
+                          "string literal ($-patterns cannot be "
+                          "proven absent otherwise)")
+            if "$" in args[1]["value"]:
+                self.diag(n, "unsupported",
+                          "replaceAll with $-patterns is not "
+                          "converted")
+            self.helpers.add("replace_all")
+            return "js_replace_all(%s, %s, %s)" % (
+                o, ev(args[0]), ev(args[1]))
+        if m == "repeat" and len(args) == 1:
+            if args[0]["kind"] == "unary" and \
+                    args[0]["op"] == "-":
+                self.diag(n, "unsupported",
+                          "repeat with a negative count throws "
+                          "RangeError in JS")
+            return "repeat(%s, %s)" % (o, ev(args[0]))
+        if m in ("padStart", "padEnd"):
+            pad = '" "'
+            if len(args) == 2:
+                if args[1]["kind"] != "str" or \
+                        len(args[1]["value"]) == 0:
+                    self.diag(n, "unsupported",
+                              "%s pad must be a non-empty string "
+                              "literal" % m)
+                pad = ache_str_js(args[1]["value"])
+            fn = "pad_left" if m == "padStart" else "pad_right"
+            return "%s(%s, %s, %s)" % (fn, o, ev(args[0]), pad)
+        if m == "concat":
+            parts = [o] + [self.js_str_of(a, env, consts)
+                           for a in args]
+            return "(" + " + ".join(parts) + ")"
+        if m == "toString" and not args:
+            return o
+        self.diag(n, "unsupported-method",
+                  "string method .%s() is not converted" % m)
+
+    def array_method(self, n, o, ot, m, args, env, consts):
+        def ev(a):
+            return self.expr(a, env, consts)
+        if m == "push" and len(args) == 1:
+            return "push(%s, %s)" % (o, ev(args[0]))
+        if m == "pop" and not args:
+            return "pop(%s)" % o
+        if m == "join":
+            if ot != "list-string":
+                self.diag(n, "unsupported",
+                          "join on a non-string array coerces "
+                          "elements in JS; convert explicitly")
+            sep = ev(args[0]) if args else '","'
+            return "join(%s, %s)" % (o, sep)
+        if m == "sort":
+            if args:
+                self.diag(n, "unsupported",
+                          "sort with a comparator callback is not "
+                          "converted; write the comparison loop")
+            if ot == "list-string":
+                return "sort_strings(%s)" % o
+            self.diag(n, "unsupported",
+                      "default sort() on numbers is lexicographic "
+                      "in JS ([10, 9] stays [10, 9]); that trap "
+                      "is not converted silently — write the "
+                      "numeric sort loop explicitly")
+        if m == "reverse" and not args:
+            return "reverse(%s)" % o
+        if m in ("includes", "indexOf", "map", "filter", "reduce",
+                 "forEach", "find", "some", "every", "slice",
+                 "splice", "concat", "flat"):
+            self.diag(n, "container-boundary",
+                      "array .%s() needs a container parameter or "
+                      "a callback, which Ache cannot express yet; "
+                      "write the explicit loop" % m)
+        self.diag(n, "unsupported-method",
+                  "array method .%s() is not converted" % m)
+
+    # ---------- statements ----------
+    def block_lines(self, stmts, env, consts, indent):
+        lines = []
+        for s in stmts:
+            lines.extend(self.stmt(s, env, consts, indent))
+        return lines
+
+    def body_lines(self, s, env, consts, indent):
+        if s["kind"] == "block":
+            return self.block_lines(s["body"], dict(env),
+                                    set(consts), indent)
+        return self.stmt(s, env, consts, indent)
+
+    def stmt(self, s, env, consts, indent):
+        pad = "    " * indent
+        k = s["kind"]
+        if k == "empty":
+            return []
+        if k == "block":
+            return self.block_lines(s["body"], dict(env),
+                                    set(consts), indent)
+        if k == "decl":
+            lines = []
+            for name, init, line in s["decls"]:
+                if name in RESERVED:
+                    self.diag(s, "reserved-name",
+                              "name %r collides with an Ache "
+                              "builtin/keyword" % name)
+                if init is None:
+                    self.diag(s, "unsupported",
+                              "declaration of %r without an "
+                              "initializer (undefined) is not "
+                              "converted" % name)
+                lines += self.declare(name, init, s["const"], env,
+                                      consts, pad, s)
+            return lines
+        if k == "exprstmt":
+            v = s["value"]
+            if v["kind"] in ("preinc", "postinc"):
+                return [pad + self._incdec(v, env, consts,
+                                           statement=True)]
+            if v["kind"] == "assign":
+                return [pad + self.assign_stmt(v, env, consts)]
+            return [pad + self.expr(v, env, consts)]
+        if k == "if":
+            lines = ["%sif %s {" % (
+                pad, self.truthy(s["cond"], env, consts))]
+            lines += self.body_lines(s["then"], env, consts,
+                                     indent + 1)
+            if s["otherwise"] is not None:
+                if s["otherwise"]["kind"] == "if":
+                    sub = self.stmt(s["otherwise"], env, consts,
+                                    indent)
+                    sub[0] = pad + "} else " + sub[0].strip()
+                    lines += sub
+                    return lines
+                lines.append(pad + "} else {")
+                lines += self.body_lines(s["otherwise"], env, consts,
+                                         indent + 1)
+            lines.append(pad + "}")
+            return lines
+        if k == "while":
+            lines = ["%swhile %s {" % (
+                pad, self.truthy(s["cond"], env, consts))]
+            lines += self.body_lines(s["body"], env, consts,
+                                     indent + 1)
+            lines.append(pad + "}")
+            return lines
+        if k == "dowhile":
+            for n in walk(s["body"]):
+                if n["kind"] == "continue":
+                    self.diag(s, "unsupported",
+                              "continue inside do-while is not "
+                              "converted")
+            lines = [pad + "while true {"]
+            lines += self.body_lines(s["body"], env, consts,
+                                     indent + 1)
+            lines.append("%s    if !%s {" % (
+                pad, self.truthy(s["cond"], env, consts)))
+            lines.append(pad + "        break")
+            lines.append(pad + "    }")
+            lines.append(pad + "}")
+            return lines
+        if k == "for":
+            return self.for_lines(s, env, consts, indent, pad)
+        if k == "forof":
+            return self.forof_lines(s, env, consts, indent, pad)
+        if k == "return":
+            if s["value"] is None:
+                return [pad + "return"]
+            v = self.expr(s["value"], env, consts)
+            ret = getattr(self, "_cur_ret", None)
+            if ret == "float" and \
+                    self.type_hint(s["value"], env) == "int":
+                v = "((%s) * 1.0)" % v
+            return ["%sreturn %s" % (pad, v)]
+        if k in ("break", "continue"):
+            return [pad + k]
+        self.diag(s, "unsupported", "unsupported statement %s" % k)
+
+    def declare(self, name, init, const, env, consts, pad, stmt_node):
+        if init["kind"] == "array" and not init["elts"]:
+            elem = self._empty_array_elem(name, stmt_node)
+            if elem in ("float", "bool"):
+                self.diag(stmt_node, "unsupported",
+                          "%s arrays are not converted (Ache "
+                          "arrays hold int or string elements "
+                          "today)" % elem)
+            seed = {"int": "0", "string": '""', "float": "0.0",
+                    "bool": "true"}[elem]
+            env[name] = "list-" + elem
+            if const:
+                consts.add(name)
+            if pad == "":
+                # clear() is not a top-level Ache statement;
+                # defer it to the start of main.
+                self._global_clears.append(name)
+                return ["let mut %s = [%s]" % (name, seed)]
+            return ["%slet mut %s = [%s]" % (pad, name, seed),
+                    "%sclear(%s)" % (pad, name)]
+        t = self.type_hint(init, env)
+        is_split = init["kind"] == "call" and \
+            init["func"]["kind"] == "member" and \
+            init["func"]["name"] == "split"
+        if is_split:
+            self._split_ok = True
+        if t == "list-mixed":
+            self.diag(init, "unsupported",
+                      "mixed-type arrays are not converted")
+        if t is None:
+            self.expr(init, env, consts)  # surface its diagnostic
+            self.diag(init, "ambiguous-type",
+                      "cannot infer type of %r from its "
+                      "initializer" % name)
+        v = self.expr(init, env, consts)
+        self._split_ok = False
+        env[name] = t
+        if is_split:
+            # JS "".split(",") is [""], Ache split gives [].
+            fixup = ["%sif len(%s) == 0 {" % (pad, name),
+                     "%s    push(%s, \"\")" % (pad, name),
+                     "%s}" % pad]
+            if const:
+                consts.add(name)
+            if pad == "":
+                self._global_fixups.extend([
+                    "    if len(%s) == 0 {" % name,
+                    "        push(%s, \"\")" % name,
+                    "    }"])
+                return ["let mut %s = %s" % (name, v)]
+            return ["%slet mut %s = %s" % (pad, name, v)] + fixup
+        if const:
+            consts.add(name)
+            if t.startswith("list-"):
+                # JS const fixes the binding, not the contents;
+                # Ache needs let mut for element writes. The
+                # converter still refuses source reassignment.
+                return ["%slet mut %s = %s" % (pad, name, v)]
+            return ["%slet %s = %s" % (pad, name, v)]
+        return ["%slet mut %s = %s" % (pad, name, v)]
+
+    def _empty_array_elem(self, name, stmt_node):
+        # Evidence from push(name, literal) in the enclosing scope
+        # was collected before conversion (self._push_evidence).
+        ev = self._push_evidence.get(name, set())
+        if len(ev) == 1:
+            return ev.pop()
+        self.diag(stmt_node, "empty-list",
+                  "empty array %r: element type cannot be proven "
+                  "from push() calls" % name)
+
+    def assign_stmt(self, n, env, consts):
+        target, op, value = n["target"], n["op"], n["value"]
+        if op != "=":
+            fake = node("binop", n["line"], op=op[0], left=target,
+                        right=value)
+            value = fake
+        if target["kind"] == "name":
+            name = target["name"]
+            if name in consts:
+                self.diag(n, "const-reassign",
+                          "assignment to const %r" % name)
+            if name not in env and name not in self.globals:
+                self.diag(n, "unknown-name",
+                          "assignment to undeclared %r (implicit "
+                          "globals are not converted)" % name)
+            v = self.expr(value, env, consts)
+            tt = env.get(name) or self.globals.get(name)
+            vt = self.type_hint(value, env)
+            if tt == "float" and vt == "int":
+                v = "((%s) * 1.0)" % v
+            elif tt and vt and tt != vt:
+                self.diag(n, "ambiguous-type",
+                          "assignment changes the type of %r from "
+                          "%s to %s; JS allows it, Ache does not"
+                          % (name, tt, vt))
+            return "%s = %s" % (name, v)
+        if target["kind"] == "index":
+            ot = self.type_hint(target["obj"], env)
+            if not (ot and ot.startswith("list-")):
+                self.diag(n, "unsupported",
+                          "index assignment only on known arrays "
+                          "(strings are immutable; objects are "
+                          "unsupported)")
+            return "%s[%s] = %s" % (
+                self.expr(target["obj"], env, consts),
+                self.expr(target["index"], env, consts),
+                self.expr(value, env, consts))
+        if target["kind"] == "member":
+            self.diag(n, "unsupported",
+                      "property assignment is not converted "
+                      "(objects are unsupported)")
+        self.diag(n, "unsupported", "unsupported assignment target")
+
+    def for_lines(self, s, env, consts, indent, pad):
+        env = dict(env)
+        consts = set(consts)
+        lines = []
+        if s["init"] is not None:
+            lines += self.stmt(s["init"], env, consts, indent)
+        cond = self.truthy(s["cond"], env, consts) \
+            if s["cond"] is not None else "true"
+        lines.append("%swhile %s {" % (pad, cond))
+        # continue must run the update: refuse if body uses it.
+        if s["update"] is not None:
+            for n in walk(s["body"]):
+                if n["kind"] == "continue":
+                    self.diag(s, "unsupported",
+                              "continue inside a for loop with an "
+                              "update clause is not converted; use "
+                              "while with an explicit increment")
+        lines += self.body_lines(s["body"], env, consts, indent + 1)
+        if s["update"] is not None:
+            u = s["update"]
+            ipad = "    " * (indent + 1)
+            if u["kind"] in ("preinc", "postinc"):
+                lines.append(ipad + self._incdec(
+                    u, env, consts, statement=True))
+            elif u["kind"] == "assign":
+                lines.append(ipad + self.assign_stmt(u, env, consts))
+            else:
+                lines.append(ipad + self.expr(u, env, consts))
+        lines.append(pad + "}")
+        return lines
+
+    def forof_lines(self, s, env, consts, indent, pad):
+        it_t = self.type_hint(s["iterable"], env)
+        env = dict(env)
+        consts = set(consts)
+        if it_t and it_t.startswith("list-"):
+            env[s["name"]] = it_t[5:]
+            src = self.expr(s["iterable"], env, consts)
+            mutates = False
+            has_continue = False
+            for n in walk(s["body"]):
+                if n["kind"] == "continue":
+                    has_continue = True
+                if s["iterable"]["kind"] == "name":
+                    nm = s["iterable"]["name"]
+                    if n["kind"] == "call" and \
+                            n["func"]["kind"] == "member" and \
+                            n["func"]["obj"]["kind"] == "name" and \
+                            n["func"]["obj"]["name"] == nm and \
+                            n["func"]["name"] in (
+                                "push", "pop", "sort", "reverse"):
+                        mutates = True
+                    if n["kind"] == "assign" and \
+                            n["target"]["kind"] in ("name", "index"):
+                        tgt = n["target"]
+                        base = tgt if tgt["kind"] == "name" \
+                            else tgt["obj"]
+                        if base["kind"] == "name" and \
+                                base["name"] == nm:
+                            mutates = True
+            if not mutates:
+                lines = ["%sfor %s in %s {" % (pad, s["name"], src)]
+                lines += self.body_lines(s["body"], env, consts,
+                                         indent + 1)
+                lines.append(pad + "}")
+                return lines
+            if has_continue:
+                self.diag(s, "unsupported",
+                          "continue inside a for-of that mutates "
+                          "the array is not converted")
+            idx = "__i_" + s["name"]
+            lines = ["%slet mut %s = 0" % (pad, idx),
+                     "%swhile %s < len(%s) {" % (pad, idx, src),
+                     "%s    let %s = %s[%s]" % (
+                         pad, s["name"], src, idx)]
+            lines += self.body_lines(s["body"], env, consts,
+                                     indent + 1)
+            lines.append("%s    %s += 1" % (pad, idx))
+            lines.append(pad + "}")
+            return lines
+        if it_t == "string":
+            src = self.expr(s["iterable"], env, consts)
+            idx = "__i_" + s["name"]
+            env[s["name"]] = "string"
+            lines = ["%sfor %s in 0..len(%s) {" % (pad, idx, src),
+                     "%s    let %s = slice(%s, %s, %s + 1)" % (
+                         pad, s["name"], src, idx, idx)]
+            lines += self.body_lines(s["body"], env, consts,
+                                     indent + 1)
+            lines.append(pad + "}")
+            return lines
+        self.diag(s, "unsupported",
+                  "for-of over a value that is not a known array "
+                  "or string")
+
+    # ---------- top level ----------
+    HELPERS = {
+        "num_str": [
+            "fn js_num_str(x: float) -> string {",
+            "    if is_nan(x) {",
+            "        return \"NaN\"",
+            "    }",
+            "    if is_inf(x) {",
+            "        if x > 0.0 {",
+            "            return \"Infinity\"",
+            "        }",
+            "        return \"-Infinity\"",
+            "    }",
+            "    if x == 0.0 {",
+            "        return \"0\"",
+            "    }",
+            "    let mut s = str_float(x)",
+            "    let mut sign = \"\"",
+            "    if starts_with(s, \"-\") {",
+            "        sign = \"-\"",
+            "        s = slice(s, 1, len(s))",
+            "    }",
+            "    let mut exp = 0",
+            "    let ei = index_of(s, \"e\")",
+            "    if ei >= 0 {",
+            "        exp = parse_int(slice(s, ei + 1, len(s)))",
+            "        s = slice(s, 0, ei)",
+            "    }",
+            "    let dot = index_of(s, \".\")",
+            "    let mut digits = s",
+            "    let mut n = len(s) + exp",
+            "    if dot >= 0 {",
+            "        digits = slice(s, 0, dot) + slice(s, dot + 1, len(s))",
+            "        n = dot + exp",
+            "    }",
+            "    while (len(digits) > 1) && (byte_at(digits, 0) == 48) {",
+            "        digits = slice(digits, 1, len(digits))",
+            "        n -= 1",
+            "    }",
+            "    while (len(digits) > 1) && (byte_at(digits, len(digits) - 1) == 48) {",
+            "        digits = slice(digits, 0, len(digits) - 1)",
+            "    }",
+            "    let k = len(digits)",
+            "    if (k <= n) && (n <= 21) {",
+            "        return sign + digits + repeat(\"0\", n - k)",
+            "    }",
+            "    if (0 < n) && (n <= 21) {",
+            "        return sign + slice(digits, 0, n) + \".\" + slice(digits, n, k)",
+            "    }",
+            "    if (0 - 6 < n) && (n <= 0) {",
+            "        return sign + \"0.\" + repeat(\"0\", 0 - n) + digits",
+            "    }",
+            "    let mut mant = slice(digits, 0, 1)",
+            "    if k > 1 {",
+            "        mant = mant + \".\" + slice(digits, 1, k)",
+            "    }",
+            "    let e = n - 1",
+            "    if e >= 0 {",
+            "        return sign + mant + \"e+\" + str(e)",
+            "    }",
+            "    return sign + mant + \"e\" + str(e)",
+            "}",
+            "",
+        ],
+        "bool_str": [
+            "fn js_bool_str(b: bool) -> string {",
+            "    if b {",
+            "        return \"true\"",
+            "    }",
+            "    return \"false\"",
+            "}",
+            "",
+        ],
+        "bool_int": [
+            "fn js_bool_int(b: bool) -> float {",
+            "    if b {",
+            "        return 1.0",
+            "    }",
+            "    return 0.0",
+            "}",
+            "",
+        ],
+        "trunc": [
+            "fn js_trunc(x: float) -> float {",
+            "    if x >= 0.0 {",
+            "        return floor(x)",
+            "    }",
+            "    return ceil(x)",
+            "}",
+            "",
+        ],
+        "round": [
+            "fn js_round(x: float) -> float {",
+            "    let f = floor(x)",
+            "    if x - f >= 0.5 {",
+            "        return f + 1.0",
+            "    }",
+            "    return f",
+            "}",
+            "",
+        ],
+        "sign": [
+            "fn js_sign(x: float) -> float {",
+            "    if is_nan(x) {",
+            "        return x",
+            "    }",
+            "    if x > 0.0 {",
+            "        return 1.0",
+            "    }",
+            "    if x < 0.0 {",
+            "        return 0.0 - 1.0",
+            "    }",
+            "    return x",
+            "}",
+            "",
+        ],
+        "index_of_from": [
+            "fn js_index_of_from(s: string, p: string, start: int) -> int {",
+            "    let mut i = start",
+            "    if i < 0 {",
+            "        i = 0",
+            "    }",
+            "    if i > len(s) {",
+            "        i = len(s)",
+            "    }",
+            "    return index_of_from(s, p, i)",
+            "}",
+            "",
+        ],
+        "replace_all": [
+            "fn js_replace_all(s: string, from: string, to: string) -> string {",
+            "    if len(from) > 0 {",
+            "        return replace(s, from, to)",
+            "    }",
+            "    let mut out = to",
+            "    let mut i = 0",
+            "    while i < len(s) {",
+            "        out = out + slice(s, i, i + 1) + to",
+            "        i += 1",
+            "    }",
+            "    return out",
+            "}",
+            "",
+        ],
+        "char_at": [
+            "fn js_char_at(s: string, i: int) -> string {",
+            "    if (i < 0) || (i >= len(s)) {",
+            "        return \"\"",
+            "    }",
+            "    return slice(s, i, i + 1)",
+            "}",
+            "",
+        ],
+        "slice": [
+            "fn js_slice(s: string, a: int, b: int) -> string {",
+            "    let n = len(s)",
+            "    let mut lo = a",
+            "    let mut hi = b",
+            "    if hi < 0 {",
+            "        hi = n + hi",
+            "    }",
+            "    if lo < 0 {",
+            "        lo = n + lo",
+            "    }",
+            "    if lo < 0 {",
+            "        lo = 0",
+            "    }",
+            "    if hi > n {",
+            "        hi = n",
+            "    }",
+            "    if lo > n {",
+            "        lo = n",
+            "    }",
+            "    if hi < lo {",
+            "        return \"\"",
+            "    }",
+            "    return slice(s, lo, hi)",
+            "}",
+            "",
+        ],
+        "substring": [
+            "fn js_substring(s: string, a: int, b: int) -> string {",
+            "    let n = len(s)",
+            "    let mut lo = a",
+            "    let mut hi = b",
+            "    if lo < 0 {",
+            "        lo = 0",
+            "    }",
+            "    if hi < 0 {",
+            "        hi = 0",
+            "    }",
+            "    if lo > n {",
+            "        lo = n",
+            "    }",
+            "    if hi > n {",
+            "        hi = n",
+            "    }",
+            "    if hi < lo {",
+            "        let t = lo",
+            "        lo = hi",
+            "        hi = t",
+            "    }",
+            "    return slice(s, lo, hi)",
+            "}",
+            "",
+        ],
+        "replace_first": [
+            "fn js_replace_first(s: string, from: string, "
+            "to: string) -> string {",
+            "    if len(from) == 0 {",
+            "        return to + s",
+            "    }",
+            "    let i = index_of(s, from)",
+            "    if i < 0 {",
+            "        return s",
+            "    }",
+            "    return slice(s, 0, i) + to + "
+            "slice(s, i + len(from), len(s))",
+            "}",
+            "",
+        ],
+        "parse_int": [
+            "fn js_parse_int(s: string, radix: int) -> int {",
+            "    let n = len(s)",
+            "    let mut i = 0",
+            "    while (i < n) && is_space(byte_at(s, i)) {",
+            "        i += 1",
+            "    }",
+            "    let mut neg = false",
+            "    if (i < n) && (byte_at(s, i) == 45) {",
+            "        neg = true",
+            "        i += 1",
+            "    } else {",
+            "        if (i < n) && (byte_at(s, i) == 43) {",
+            "            i += 1",
+            "        }",
+            "    }",
+            "    let mut base = radix",
+            "    if (base == 0) || (base == 16) {",
+            "        if (i + 1 < n) && (byte_at(s, i) == 48) && "
+            "((byte_at(s, i + 1) == 120) || "
+            "(byte_at(s, i + 1) == 88)) {",
+            "            base = 16",
+            "            i += 2",
+            "        }",
+            "    }",
+            "    if base == 0 {",
+            "        base = 10",
+            "    }",
+            "    let mut value = 0",
+            "    let mut any = false",
+            "    while i < n {",
+            "        let c = byte_at(s, i)",
+            "        let mut d = 0 - 1",
+            "        if (c >= 48) && (c <= 57) {",
+            "            d = c - 48",
+            "        }",
+            "        if (c >= 97) && (c <= 122) {",
+            "            d = c - 87",
+            "        }",
+            "        if (c >= 65) && (c <= 90) {",
+            "            d = c - 55",
+            "        }",
+            "        if (d < 0) || (d >= base) {",
+            "            break",
+            "        }",
+            "        value = value * base + d",
+            "        any = true",
+            "        i += 1",
+            "    }",
+            "    if !any {",
+            "        eprint(\"parseInt: no digits (JS NaN)\")",
+            "        exit(1)",
+            "    }",
+            "    if neg {",
+            "        return 0 - value",
+            "    }",
+            "    return value",
+            "}",
+            "",
+        ],
+        "parse_float": [
+            "fn js_parse_float(s: string) -> float {",
+            "    let n = len(s)",
+            "    let mut i = 0",
+            "    while (i < n) && is_space(byte_at(s, i)) {",
+            "        i += 1",
+            "    }",
+            "    let start = i",
+            "    if (i < n) && ((byte_at(s, i) == 45) || "
+            "(byte_at(s, i) == 43)) {",
+            "        i += 1",
+            "    }",
+            "    let mut digits = 0",
+            "    while (i < n) && is_digit(byte_at(s, i)) {",
+            "        i += 1",
+            "        digits += 1",
+            "    }",
+            "    if (i < n) && (byte_at(s, i) == 46) {",
+            "        i += 1",
+            "        while (i < n) && is_digit(byte_at(s, i)) {",
+            "            i += 1",
+            "            digits += 1",
+            "        }",
+            "    }",
+            "    if digits == 0 {",
+            "        eprint(\"parseFloat: no digits (JS NaN)\")",
+            "        exit(1)",
+            "    }",
+            "    if (i < n) && ((byte_at(s, i) == 101) || "
+            "(byte_at(s, i) == 69)) {",
+            "        let mut j = i + 1",
+            "        if (j < n) && ((byte_at(s, j) == 45) || "
+            "(byte_at(s, j) == 43)) {",
+            "            j += 1",
+            "        }",
+            "        let mut edigits = 0",
+            "        while (j < n) && is_digit(byte_at(s, j)) {",
+            "            j += 1",
+            "            edigits += 1",
+            "        }",
+            "        if edigits > 0 {",
+            "            i = j",
+            "        }",
+            "    }",
+            "    return parse_float(slice(s, start, i))",
+            "}",
+            "",
+        ],
+    }
+
+    def run(self):
+        try:
+            toks = tokenize(self.source)
+            depth = 0
+            for t in toks:
+                if t.kind == "op" and t.value in ("(", "[", "{"):
+                    depth += 1
+                    if depth > 200:
+                        raise RefuseDiag(
+                            t.line, "syntax",
+                            "nesting deeper than 200 is not "
+                            "converted")
+                elif t.kind == "op" and t.value in (")", "]", "}"):
+                    depth -= 1
+            body = Parser(toks).program()
+        except RefuseDiag as e:
+            return {"ok": False, "ache_code": None,
+                    "diagnostics": [e.diag.as_dict()]}
+        try:
+            return self._run(body)
+        except Refuse:
+            return {"ok": False, "ache_code": None,
+                    "diagnostics": [d.as_dict() for d in self.diags]}
+
+    def _run(self, body):
+        funcs = [s for s in body if s["kind"] == "func"]
+        others = [s for s in body if s["kind"] != "func"]
+        for fn in funcs:
+            if fn["name"] in self.func_nodes:
+                self.diag(fn, "unsupported",
+                          "duplicate function %r (JS would keep "
+                          "the last; refusing to guess)"
+                          % fn["name"])
+            if fn["name"] in RESERVED:
+                self.diag(fn, "reserved-name",
+                          "function name %r is reserved in Ache"
+                          % fn["name"])
+            self.func_nodes[fn["name"]] = fn
+        # Push evidence for empty arrays, by variable name.
+        self._push_evidence = {}
+        name_types = {}
+        for n in walk(body):
+            if n["kind"] == "decl":
+                for nm, init, _l in n["decls"]:
+                    if init is not None:
+                        t = self.type_hint(init, name_types)
+                        if t:
+                            name_types[nm] = t
+        for n in walk(body):
+            if n["kind"] == "call" and \
+                    n["func"]["kind"] == "member" and \
+                    n["func"]["name"] == "push" and \
+                    n["func"]["obj"]["kind"] == "name" and n["args"]:
+                t = self.type_hint(n["args"][0], name_types)
+                if t in ("int", "float", "string", "bool"):
+                    self._push_evidence.setdefault(
+                        n["func"]["obj"]["name"], set()).add(t)
+        # Call-site literal evidence for parameters.
+        call_evidence = {}
+        for n in walk(body):
+            if n["kind"] == "call" and n["func"]["kind"] == "name" \
+                    and n["func"]["name"] in self.func_nodes:
+                for idx, a in enumerate(n["args"]):
+                    t = self.type_hint(a, {})
+                    if t in ("int", "float", "string", "bool"):
+                        call_evidence.setdefault(
+                            (n["func"]["name"], idx), set()).add(t)
+        # Globals first (declarations among top-level statements).
+        global_lines = []
+        main_stmts = []
+        genv, gconsts = {}, set()
+        declared_at = {}
+        for idx, s in enumerate(others):
+            if s["kind"] == "decl":
+                for name, init, line in s["decls"]:
+                    if name in declared_at:
+                        self.diag(s, "unsupported",
+                                  "duplicate declaration of %r"
+                                  % name)
+                    declared_at[name] = idx
+                    if init is not None and any(
+                            n["kind"] == "call"
+                            for n in walk(init)) and any(
+                            j < idx for j, _ in main_stmts):
+                        self.diag(s, "unsupported",
+                                  "global initializer with a call "
+                                  "after top-level statements would "
+                                  "be reordered; move it above")
+                global_lines += self.stmt(s, genv, gconsts, 0)
+            else:
+                main_stmts.append((idx, s))
+        self.globals = dict(genv)
+        self.global_consts = set(gconsts)
+        # Top-level use before declaration would be TDZ in JS and
+        # silently fine after hoisting globals in Ache: refuse.
+        for idx, s in main_stmts:
+            for n in walk(s):
+                if n["kind"] == "name" and \
+                        n["name"] in declared_at and \
+                        declared_at[n["name"]] > idx:
+                    self.diag(n, "unsupported",
+                              "%r is used before its declaration "
+                              "(temporal dead zone)" % n["name"])
+        # Signatures: params, then returns (two rounds so calls
+        # between functions resolve).
+        envs = {}
+        pending = list(funcs)
+        while pending:
+            progressed = False
+            for fn in list(pending):
+                # Call-site evidence from already-inferred callers.
+                extra = {}
+                for caller in funcs:
+                    cenv = envs.get(caller["name"], {})
+                    for n in walk(caller["body"]):
+                        if n["kind"] == "call" and \
+                                n["func"]["kind"] == "name" and \
+                                n["func"]["name"] == fn["name"]:
+                            for idx, a in enumerate(n["args"]):
+                                t = self.type_hint(a, cenv)
+                                if t in ("int", "float", "string",
+                                         "bool"):
+                                    extra.setdefault(idx, set()).add(t)
+                merged = dict(call_evidence)
+                for idx, ts in extra.items():
+                    merged.setdefault((fn["name"], idx),
+                                      set()).update(ts)
+                try:
+                    ptypes, env = self.infer_params(fn, merged)
+                except Refuse:
+                    self.diags.pop()
+                    continue
+                envs[fn["name"]] = env
+                self.functions[fn["name"]] = (ptypes, None)
+                pending.remove(fn)
+                progressed = True
+            if not progressed:
+                # Re-run the first pending function to surface
+                # its diagnostic.
+                self.infer_params(pending[0], call_evidence)
+        for _ in range(2):
+            for fn in funcs:
+                ret = self.infer_return(fn, envs[fn["name"]])
+                ptypes = self.functions[fn["name"]][0]
+                self.functions[fn["name"]] = (ptypes, ret)
+        lines = list(global_lines)
+        if global_lines:
+            lines.append("")
+        for fn in funcs:
+            lines += self.convert_function(fn, envs[fn["name"]])
+        if main_stmts:
+            env, consts = {}, set(self.global_consts)
+            self._cur_ret = None
+            lines.append("fn main() {")
+            for nm in self._global_clears:
+                lines.append("    clear(%s)" % nm)
+            lines.extend(self._global_fixups)
+            for _, s in main_stmts:
+                lines += self.stmt(s, env, consts, 1)
+            lines += ["}", ""]
+        if (self._global_clears or self._global_fixups) \
+                and not main_stmts:
+            self.diag({"line": 0}, "empty-list",
+                      "global empty array needs a main driver to "
+                      "clear its seed element")
+        helper_lines = []
+        for h in sorted(self.helpers):
+            helper_lines += self.HELPERS[h]
+        code = "\n".join(helper_lines + lines).rstrip() + "\n"
+        return {"ok": True, "ache_code": code, "diagnostics": []}
+
+    def convert_function(self, fn, env):
+        ptypes, ret = self.functions[fn["name"]]
+        env = dict(env)
+        sig = ", ".join("%s: %s" % kv
+                        for kv in zip(fn["params"], ptypes))
+        header = "fn %s(%s)%s {" % (
+            fn["name"], sig, (" -> " + ret) if ret else "")
+        assigned = set()
+        for n in walk(fn["body"]):
+            if n["kind"] == "assign" and \
+                    n["target"]["kind"] == "name":
+                assigned.add(n["target"]["name"])
+            if n["kind"] in ("preinc", "postinc") and \
+                    n["target"]["kind"] == "name":
+                assigned.add(n["target"]["name"])
+        shadow = ["    let mut %s = %s" % (p, p)
+                  for p in fn["params"] if p in assigned]
+        self._cur_ret = ret
+        body = shadow + self.block_lines(fn["body"], env, set(), 1)
+        self._cur_ret = None
+        return [header] + body + ["}", ""]
+
+
+STRING_METHODS = {
+    "toUpperCase", "toLowerCase", "trim", "includes", "startsWith",
+    "endsWith", "indexOf", "lastIndexOf", "slice", "substring",
+    "charAt", "charCodeAt", "split", "replace", "replaceAll",
+    "repeat", "padStart", "padEnd", "concat",
+}
+
+
+def convert_javascript(source, name="library"):
+    return JsConverter(source, name).run()
