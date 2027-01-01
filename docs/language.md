@@ -10,7 +10,8 @@ against the `text` block that follows it. Blocks tagged
 `ache-std-time`, `ache-std-path`, `ache-std-hash`,
 `ache-std-regex`, `ache-std-collections`,
 `ache-std-encoding`, `ache-std-math`,
-`ache-std-fs`, or `ache-std-url` are run
+`ache-std-fs`, `ache-std-url`, or
+`ache-std-http` are run
 with the corresponding `std/` file concatenated above them,
 which is how the standard library is used today.
 
@@ -613,6 +614,24 @@ limits in detail; the short version:
   instead of raising. No IDNA: a non-ASCII host passes through
   raw, as in Python.
 
+- `std/http.ache` -- HTTP/1.x message heads, headers, chunked
+  bodies and message building: `http_parse_request` /
+  `http_parse_response` into an `HttpHead` struct with the
+  headers as one normalized block, `http_header_get` /
+  `http_header_set` accessors and editors, `http_framing` /
+  `http_content_length` / `http_keep_alive` body framing,
+  `http_decode_chunked` / `http_encode_chunked`,
+  `http_build_request` / `http_build_response`,
+  `http_status_text`, and content-type and cookie helpers.
+  Stateless, errors as values, parse and build only -- there
+  is no socket builtin, so moving bytes is the caller's job.
+  Semantics follow RFC 9112 and RFC 9110, checked against
+  Python's `http.client`; the parser is deliberately stricter
+  than Python's where leniency is a smuggling risk (no
+  obs-fold, no whitespace before a header colon, no
+  Content-Length beside Transfer-Encoding), and the builders
+  reject CR/LF injection instead of emitting it.
+
 ```ache-std-json
 fn main() {
     let root = json_parse("{\"name\": \"ache\", \"n\": 42}")
@@ -924,6 +943,31 @@ example.com
 two words
 https://example.com/a/d
 https://user:***@example.com/
+```
+
+```ache-std-http
+fn main() {
+    let r = http_parse_request("GET /a?b=1 HTTP/1.1\r\nHost: example.com\r\nAccept: text/html\r\n\r\n")
+    print(r.method)
+    print(r.target)
+    print(http_header_get(r.headers, "host").value)
+    print(http_framing(r.headers))
+    let c = http_decode_chunked("4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n")
+    print(c.body)
+    print(http_status_text(404))
+    let b = http_build_response(200, "", "", "Content-Length: 2", "hi")
+    print(b.ok)
+}
+```
+
+```text
+GET
+/a?b=1
+example.com
+none
+Wikipedia
+Not Found
+1
 ```
 
 Handles in the json, csv and builder libraries are bare ints into
