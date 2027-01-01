@@ -2100,4 +2100,231 @@ for f in check emit fib; do
     fi
 done
 echo "PASS native subset rejections"
+# String builtins parse_int, starts_with, ends_with, is_alpha,
+# is_space, upper and lower: each probe must match the seed C
+# backend byte for byte (stdout, stderr and exit status). The
+# working directory is still $w, holding ./N3 and the probe
+# sources written below.
+nb_str1_probe() {
+    local name=$1
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
+    "$tmp/seed" emit-c "$name.ache" >"$name.c"
+    cc -O1 "$name.c" -o "$name.ref"
+    probe_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
+    probe_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" || probe_ref_status=$?
+    [[ $probe_status == "$probe_ref_status" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+}
+# parse_int: signs, surrounding space/tab/newline/carriage-return,
+# leading zeros, and both ends of the int64 range.
+cat >nb1-parse.ache <<'EOF'
+fn main() {
+    print(parse_int("0"))
+    print(parse_int("-0"))
+    print(parse_int("+42"))
+    print(parse_int("-17"))
+    print(parse_int("  123  "))
+    print(parse_int("\t\n\r-456\r\n\t"))
+    print(parse_int("0007"))
+    print(parse_int("9223372036854775807"))
+    print(parse_int("-9223372036854775808"))
+    print(parse_int("  +9223372036854775807 "))
+    print(parse_int("-9223372036854775807"))
+    print(parse_int(str(-5)) + parse_int("5"))
+    print(parse_int("10") * parse_int("-3"))
+}
+EOF
+nb_str1_probe nb1-parse
+# starts_with/ends_with: empty needle, empty haystack, a needle
+# longer than the haystack, the whole string, case sensitivity,
+# and high bytes.
+cat >nb1-affix.ache <<'EOF'
+fn main() {
+    print(starts_with("hello", ""))
+    print(ends_with("hello", ""))
+    print(starts_with("", ""))
+    print(ends_with("", ""))
+    print(starts_with("", "a"))
+    print(ends_with("", "a"))
+    print(starts_with("hello", "hello"))
+    print(ends_with("hello", "hello"))
+    print(starts_with("hi", "hello"))
+    print(ends_with("hi", "hello"))
+    print(starts_with("hello", "he"))
+    print(starts_with("hello", "lo"))
+    print(ends_with("hello", "lo"))
+    print(ends_with("hello", "he"))
+    print(starts_with("hello", "Hello"))
+    print(ends_with("hello", "LO"))
+    print(starts_with(" hello", " "))
+    print(ends_with("hello ", " "))
+    print(starts_with(chr(128) + "x", chr(128)))
+    print(ends_with("x" + chr(255), chr(255)))
+    print(starts_with(chr(128) + "x", chr(255)))
+    print(ends_with("x" + chr(255), chr(128)))
+}
+EOF
+nb_str1_probe nb1-affix
+# is_alpha/is_space: every boundary byte, values outside 0..255,
+# vertical tab and form feed (not space in Ache), and a full
+# 0..255 sweep counted.
+cat >nb1-pred.ache <<'EOF'
+fn main() {
+    print(is_alpha(64))
+    print(is_alpha(65))
+    print(is_alpha(90))
+    print(is_alpha(91))
+    print(is_alpha(96))
+    print(is_alpha(97))
+    print(is_alpha(122))
+    print(is_alpha(123))
+    print(is_alpha(48))
+    print(is_alpha(0))
+    print(is_alpha(-1))
+    print(is_alpha(255))
+    print(is_alpha(256))
+    print(is_space(8))
+    print(is_space(9))
+    print(is_space(10))
+    print(is_space(11))
+    print(is_space(12))
+    print(is_space(13))
+    print(is_space(32))
+    print(is_space(33))
+    print(is_space(0))
+    print(is_space(-32))
+    print(is_space(288))
+    let mut alpha = 0
+    let mut space = 0
+    let mut c = 0
+    while c < 256 {
+        if is_alpha(c) { alpha += 1 }
+        if is_space(c) { space += 1 }
+        c += 1
+    }
+    print(alpha)
+    print(space)
+    let s = "aZ9 \t"
+    let mut i = 0
+    while i < len(s) {
+        print(is_alpha(byte_at(s, i)))
+        print(is_space(byte_at(s, i)))
+        i += 1
+    }
+}
+EOF
+nb_str1_probe nb1-pred
+# upper/lower: empty, non-letters and high bytes pass through,
+# the input is not modified, and the result composes.
+cat >nb1-case.ache <<'EOF'
+fn main() {
+    print("[" + upper("") + "]")
+    print("[" + lower("") + "]")
+    print(upper("abcXYZ019 _-!@#"))
+    print(lower("abcXYZ019 _-!@#"))
+    print(upper("already UPPER"))
+    print(lower("already lower"))
+    print(upper("Hello, World!"))
+    print(lower("Hello, World!"))
+    let s = "aBc"
+    print(upper(s))
+    print(lower(s))
+    print(s)
+    print(len(upper(s)))
+    print(upper(lower("AbC")))
+    print(lower(upper("AbC")))
+    print(upper("a") == "A")
+    print(lower("A") == "a")
+    print(upper(chr(128) + "a" + chr(255) + "Z"))
+    print(lower(chr(128) + "A" + chr(255) + "z"))
+}
+EOF
+nb_str1_probe nb1-case
+echo "PASS native string builtin probes against C reference"
+# parse_int traps: stdout written before the trap is preserved,
+# the exit status is 1, and stderr is exactly the C message.
+cat >nb1-bad-empty.ache <<'EOF'
+fn main() {
+    print("before")
+    print(parse_int(""))
+    print("after")
+}
+EOF
+nb_str1_probe nb1-bad-empty
+cat >nb1-bad-sign.ache <<'EOF'
+fn main() {
+    print("before")
+    print(parse_int("  +  "))
+    print("after")
+}
+EOF
+nb_str1_probe nb1-bad-sign
+cat >nb1-bad-junk.ache <<'EOF'
+fn main() {
+    print("before")
+    print(parse_int("12x"))
+    print("after")
+}
+EOF
+nb_str1_probe nb1-bad-junk
+cat >nb1-bad-inner.ache <<'EOF'
+fn main() {
+    print("before")
+    print(parse_int("1 2"))
+    print("after")
+}
+EOF
+nb_str1_probe nb1-bad-inner
+cat >nb1-bad-vt.ache <<'EOF'
+fn main() {
+    print("before")
+    print(parse_int(chr(11) + "1"))
+    print("after")
+}
+EOF
+nb_str1_probe nb1-bad-vt
+cat >nb1-bad-ff.ache <<'EOF'
+fn main() {
+    print("before")
+    print(parse_int("1" + chr(12)))
+    print("after")
+}
+EOF
+nb_str1_probe nb1-bad-ff
+[[ $probe_status == 1 ]]
+printf 'before\n' | cmp - "$tmp/actual.out"
+printf 'parse_int: invalid integer\n' | cmp - "$tmp/actual.err"
+cat >nb1-range-pos.ache <<'EOF'
+fn main() {
+    print("before")
+    print(parse_int("9223372036854775808"))
+    print("after")
+}
+EOF
+nb_str1_probe nb1-range-pos
+cat >nb1-range-neg.ache <<'EOF'
+fn main() {
+    print("before")
+    print(parse_int("-9223372036854775809"))
+    print("after")
+}
+EOF
+nb_str1_probe nb1-range-neg
+cat >nb1-range-huge.ache <<'EOF'
+fn main() {
+    print("before")
+    print(parse_int("  +99999999999999999999999  "))
+    print("after")
+}
+EOF
+nb_str1_probe nb1-range-huge
+[[ $probe_status == 1 ]]
+printf 'before\n' | cmp - "$tmp/actual.out"
+printf 'parse_int: integer out of range\n' | cmp - "$tmp/actual.err"
+echo "PASS native parse_int traps"
 echo "ALL NATIVE TESTS PASS"
