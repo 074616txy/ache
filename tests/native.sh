@@ -6520,8 +6520,8 @@ operator % on float|fn main() -> int { print(1.5 % 1.0); return 0 }
 operand types for ==|fn main() -> int { print(1.0 == 1); return 0 }
 operand types for +|fn main() -> int { print(true + 1.5); return 0 }
 array element type|fn main() -> int { let a = [1.5, 2.5]; print(len(a)); return 0 }
-assignment type|fn main() -> int { let mut x = 1.0 x = 2; print(x); return 0 }
-assignment type|fn main() -> int { let mut x = 1 x = 2.0 print(x); return 0 }
+assignment type|fn main() -> int { let mut x = 1.0; x = 2; print(x); return 0 }
+assignment type|fn main() -> int { let mut x = 1; x = 2.0; print(x); return 0 }
 return type|fn f() -> float { return 1 } fn main() -> int { print(f()); return 0 }
 argument type f|fn f(x: float) -> float { return x } fn main() -> int { print(f(1)); return 0 }
 str_float type|fn main() -> int { print(str_float(1)); return 0 }
@@ -6606,7 +6606,7 @@ while IFS='|' read -r name src; do
     grep -qF "$name" "$tmp/err"
 done <<'EOF'
 reserved name ache_native_rt_foo|fn ache_native_rt_foo() -> int { return 1 } fn main() -> int { print(ache_native_rt_foo()); return 0 }
-reserved name ache_native_rt_x|let ache_native_rt_x = 1 fn main() -> int { print(ache_native_rt_x); return 0 }
+reserved name ache_native_rt_x|let ache_native_rt_x = 1; fn main() -> int { print(ache_native_rt_x); return 0 }
 reserved name ache_native_cc_*|fn ache_native_cc_big_alloc() -> int { return 1 } fn main() -> int { print(ache_native_cc_big_alloc()); return 0 }
 EOF
 echo "PASS native float runtime name rejections"
@@ -6678,15 +6678,15 @@ while IFS='|' read -r name src; do
     printf '%s\n' "$src" >aliasbad.ache
     seed_reject aliasbad.ache
 done <<'EOF'
-cannot bind a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1]; let mut b = a push(b, 2); return 0 }
-cannot assign a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1]; let mut b = [0] b = a push(b, 2); return 0 }
-cannot assign a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1]; let mut b = [0]; let mut c = (b = a) push(c, 2); return 0 }
+cannot bind a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1]; let mut b = a; push(b, 2); return 0 }
+cannot assign a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1]; let mut b = [0]; b = a; push(b, 2); return 0 }
+cannot assign a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1]; let mut b = [0]; let mut c = (b = a); push(c, 2); return 0 }
 cannot bind a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1]; let mut b = match 1 { 1 => a, _ => [9] } push(b, 2); return 0 }
-cannot bind a mutable alias of an immutable value to 'n'|fn main() -> int { let m = map_new(); let mut n = m map_set(n, "k", 1); return 0 }
-cannot bind a mutable alias of an immutable value to 'H'|let G = [1]; let mut H = G fn main() -> int { push(H, 2); return 0 }
+cannot bind a mutable alias of an immutable value to 'n'|fn main() -> int { let m = map_new(); let mut n = m; map_set(n, "k", 1); return 0 }
+cannot bind a mutable alias of an immutable value to 'H'|let G = [1]; let mut H = G; fn main() -> int { push(H, 2); return 0 }
 push on immutable a|fn main() -> int { let a = [1]; push(a, 2); return 0 }
-assignment to immutable a|fn main() -> int { let a = [1] a = [2]; return 0 }
-assignment through immutable a|fn main() -> int { let a = [1] a[0] = 2; return 0 }
+assignment to immutable a|fn main() -> int { let a = [1]; a = [2]; return 0 }
+assignment through immutable a|fn main() -> int { let a = [1]; a[0] = 2; return 0 }
 reserved name copy|fn main() -> int { let copy = [1]; print(len(copy)); return 0 }
 copy type|fn main() -> int { print(copy(1)); return 0 }
 copy type|fn main() -> int { print(copy(1.5)); return 0 }
@@ -6740,7 +6740,7 @@ while IFS='|' read -r name src; do
 done <<'EOF'
 reserved name 'map'|fn map() -> int { return 1 } fn main() -> int { return 0 }
 reserved name 'never'|fn f(never: int) -> int { return never } fn main() -> int { return 0 }
-reserved name 'array'|let array = 1 fn main() -> int { return 0 }
+reserved name 'array'|let array = 1; fn main() -> int { return 0 }
 reserved name 'void'|fn main() -> int { let void = 1; return 0 }
 reserved name 'Err'|fn main() -> int { for Err in 0..3 { print(Err) } return 0 }
 EOF
@@ -6782,7 +6782,7 @@ done <<'EOF'
 let annotation type mismatch: 'string'|fn main() -> int { let x: string = 1; return 0 }
 let annotation type mismatch: 'float'|fn main() -> int { let x: float = 1; return 0 }
 let annotation type mismatch: '[string]'|fn main() -> int { let x: [string] = [1]; return 0 }
-let annotation type mismatch: 'int'|let g: int = "hi" fn main() -> int { return 0 }
+let annotation type mismatch: 'int'|let g: int = "hi"; fn main() -> int { return 0 }
 unknown type 'Nope'|fn main() -> int { let x: Nope = 1; return 0 }
 unknown type '[float]'|fn main() -> int { let x: [float] = [1.5]; return 0 }
 EOF
@@ -6804,7 +6804,7 @@ while IFS='|' read -r want src; do
     printf 'native subset: %s\n' "$want" | cmp - "$tmp/err"
 done <<'EOF'
 more than six parameters|fn f(a: int, b: int, c: int, d: int, e: int, g: int, h: int) -> int { return a } fn main() { print(f(1, 2, 3, 4, 5, 6, 7)) }
-function call in global initializer f|fn f() -> int { return 1 } let g = f() fn main() { print(g) }
+function call in global initializer f|fn f() -> int { return 1 } let g = f(); fn main() { print(g) }
 EOF
 echo "PASS native subset rejections"
 # Shapes only the checker may judge: a function that cannot fall
@@ -6862,9 +6862,9 @@ while IFS='|' read -r want src; do
 done <<'EOF'
 1|fn main() { let z = 0; print(1); print(1 / z) }
 1|fn main() { let z = 0; print(1 % z) }
-1|fn main() { let m = -9223372036854775807 - 1 let d = -1 print(m / d) }
+1|fn main() { let m = -9223372036854775807 - 1; let d = -1; print(m / d) }
 1|fn main() { let n = 64; print(1 << n) }
-1|fn main() { let n = -1 print(1 >> n) }
+1|fn main() { let n = -1; print(1 >> n) }
 1|fn main() { print(byte_at("abc", 3)) }
 1|fn main() { print(byte_at("abc", -1)) }
 1|fn main() { print(slice("abc", 2, 1)) }
@@ -6873,8 +6873,8 @@ done <<'EOF'
 1|fn main() { print(chr(256)) }
 1|fn main() { let a = [1, 2]; print(a[2]) }
 1|fn main() { let a = ["x"]; print(a[-9223372036854775807 - 1]) }
-1|fn main() { let mut a = [1, 2] a[5] = 1 }
-1|fn main() { let mut a = [1, 2] a[5] += 1 }
+1|fn main() { let mut a = [1, 2]; a[5] = 1 }
+1|fn main() { let mut a = [1, 2]; a[5] += 1 }
 1|fn main() { print(abs(-9223372036854775807 - 1)) }
 1|fn main() { print(arg(1)) }
 1|fn main() { print(write_bytes("trap.out", [1, 256])) }
