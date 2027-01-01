@@ -1571,13 +1571,20 @@ fn expr_type_name(idx: int) -> string {
     return ""
 }
 
-fn check_same_type_name(expr: int, want: string, what: string) {
+// The quoted name is the caller's context (the function called,
+// the struct constructed, the operator, "return", "match"), the
+// same name the scalar type-mismatch check beside each caller
+// quotes. Quoting the type that was passed instead read as if
+// it were that context: "argument type mismatch in call to 'B'"
+// for f(B(1)) where f takes an A.
+fn check_same_type_name(expr: int, want: string, what: string,
+                        ctx: string) {
     if want == "" {
         return
     }
     let got = expr_type_name(expr)
     if got != "" && got != want {
-        check_die(what, got)
+        check_die(what, ctx)
     }
 }
 
@@ -1688,7 +1695,7 @@ fn check_stmt(idx: int) {
             }
             if cur_ret_ty == 7 || cur_ret_ty == 10 {
                 check_same_type_name(nchild[idx], cur_ret_name,
-                                     "return type mismatch in")
+                                     "return type mismatch in", "return")
             }
         } else if cur_ret_ty != 4 && cur_ret_ty != 5 {
             check_die("missing return value in", "return")
@@ -2164,7 +2171,8 @@ fn check_call(idx: int) {
                 }
                 if fld_ty[fi] == 7 || fld_ty[fi] == 10 {
                     check_same_type_name(a, fld_aux[fi],
-                                         "field type mismatch in construction of")
+                                         "field type mismatch in construction of",
+                                         name)
                 }
             }
             ai += 1
@@ -2192,7 +2200,8 @@ fn check_call(idx: int) {
             }
             if pt == 7 || pt == 10 {
                 check_same_type_name(a, fn_param_tnames[fn_param_start[fi] + ai],
-                                     "argument type mismatch in call to")
+                                     "argument type mismatch in call to",
+                                     name)
             }
             ai += 1
             a = nnext[a]
@@ -2645,7 +2654,8 @@ fn check_expr_inner(idx: int) {
                 check_die("match arms have different types in", "match")
             } else if bt == 7 || bt == 10 {
                 check_same_type_name(body, arm_tn,
-                                     "match arms have different types in")
+                                     "match arms have different types in",
+                                     "match")
             }
             locals_truncate(saved)
             arm = nnext[arm]
@@ -2758,7 +2768,7 @@ fn check_expr_inner(idx: int) {
             }
             if ta == 7 || ta == 10 {
                 check_same_type_name(b, expr_type_name(a),
-                                     "assignment type mismatch with")
+                                     "assignment type mismatch with", op)
             }
         } else {
             if op == ".." {
@@ -2789,7 +2799,8 @@ fn check_expr_inner(idx: int) {
                     }
                     if ta == 10 {
                         check_same_type_name(b, expr_type_name(a),
-                                             "comparing different enum types with")
+                                             "comparing different enum types with",
+                                             op)
                     }
                 } else if op == "<" || op == ">" || op == "<=" ||
                           op == ">=" {
