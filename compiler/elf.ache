@@ -5426,6 +5426,22 @@ fn main() {
         print("ache 0.1.0-dev")
         return
     }
+    // The output is an executable file: refuse an existing
+    // non-regular path (fifo, device, directory) up front,
+    // like pack does. Writing to a fifo with no reader would
+    // hang, writing to /dev/null would report success for an
+    // executable that does not exist, and writing to
+    // /dev/stdout would dump the binary before the chmod
+    // fails. A new path and an existing regular file (the
+    // usual overwrite) still proceed; a symlink to a regular
+    // file is followed, as write_bytes has no lstat probe.
+    // The /dev/std* names are refused by name too: write_bytes
+    // special-cases them to the standard streams even where
+    // stat cannot see them.
+    if arg(1) == "/dev/stdin" || arg(1) == "/dev/stdout" || arg(1) == "/dev/stderr" || (file_exists(arg(1)) && !is_file(arg(1))) {
+        eprint("error: output is not a regular file: " + arg(1))
+        exit(2)
+    }
     build_code()
     if !patch_labels() {
         eprint("error: undefined or duplicate label")
