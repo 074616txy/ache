@@ -6255,7 +6255,7 @@ static void gen_program(int prog) {
            "    }\n"
            "    for (size_t i = 0; i < r; i++) a->data[a->len++] = buf[i];\n"
            "    if (r < sizeof(buf)) {\n"
-           "      if (ferror(f)) { fprintf(stderr, \"cannot read %%s\\n\", path); ache_close_stream(f); exit(2); }\n"
+           "      if (ferror(f)) { fflush(stdout); fprintf(stderr, \"cannot read \"); ache_print_escaped_path(path); fprintf(stderr, \"\\n\"); ache_close_stream(f); exit(2); }\n"
            "      break;\n"
            "    }\n"
            "  }\n"
