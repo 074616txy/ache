@@ -888,7 +888,7 @@ for spec in "1 error 2:11: undefined name 'nope'" \
             "5 error 2:9: cannot bind a void value to 'v'" \
             "6 error 2:5: if condition must be bool in 'if'" \
             "7 error 6:1: struct has no field 'nosuch'" \
-            "8 error 2:3: undefined function 'nosuchfn'" \
+            "8 error 2:3: undefined name 'nosuchfn'" \
             "9 error 3:9: wrong argument count for 'f'" \
             "10 error 5:1: for needs a range or array in 'for'" \
             "11 error 3:3: invalid assignment target '='" \
