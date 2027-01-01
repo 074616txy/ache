@@ -1,0 +1,1017 @@
+// args.ache -- command-line flag parsing in pure Ache.
+//
+// There is no module system yet, so use this file by concatenation:
+// put its contents above your own code in one .ache file. It defines
+// no main of its own.
+//
+// One argv per process, so this is a singleton, not a handle:
+// register the flags, parse once, read the values back by name.
+// The args_ prefix is reserved by this file; concatenated code
+// shares the namespace and can touch the args_state_* globals,
+// there is no privilege boundary. Subcommands are a recipe, not
+// a feature: take the first positional, args_reset(), register
+// the subcommand's flags, args_parse_from() the remainder.
+//
+//   fn main() -> int {
+//       args_prog("wc2", "count things")
+//       args_flag("lines", "l", "count lines")
+//       args_string("output", "o", "", "write to FILE")
+//       args_rest("files", "input files")
+//       let rc = args_parse()
+//       if rc == 1 { print(args_help()); return 0 }
+//       if rc == 3 { print(args_version()); return 0 }
+//       if rc != 0 {
+//           eprint(args_prog_name() + ": error: " + args_error())
+//           eprint(args_usage())
+//           return 2
+//       }
+//       ...
+//   }
+//
+// args_parse() returns 0 on success, 1 when --help was requested,
+// 3 when --version was, and 2 on a usage error, matching the
+// exit code the rest of the toolchain uses for usage errors. The
+// library itself prints nothing and never exits; args_parse_or_exit()
+// is the argparse-style sugar that does both. After a 2,
+// args_error() is a human sentence, args_error_kind() a stable
+// code (1 unknown flag, 2 missing value, 3 invalid number, 4
+// value given to a bool or counter, 5 missing required, 6
+// positional count, 7 registration), args_error_token() the
+// offending argv token and args_error_index() its argv index.
+//
+// Grammar: --name value, --name=value (empty value is a real
+// empty string), -o value, -ovalue, -o=value, short bundling
+// -abc where all but the last are bool or counter flags, -- as
+// the terminator after which everything is positional, and
+// positionals interleaved freely with flags. A separate value
+// may not look like a flag: --output -v is a missing-value error
+// suggesting --output=-v, while --output - and --count -5 are
+// fine, because digit shorts cannot be registered. Repeated
+// scalar flags are last-wins, bools idempotent, counters count,
+// list flags append; args_seen() exposes occurrence counts and
+// args_present() distinguishes supplied from defaulted. -h and
+// --help are automatic unless you register your own help flag;
+// --version exists only after args_set_version(). The first
+// terminal event in argv order wins: --help before an unknown
+// flag returns 1, after one it is an error.
+//
+// Numbers are validated by hand before any conversion, because
+// parse_int traps on bad input. Ints are -?[0-9]+ within int64;
+// no hex, no underscores, no leading plus, no spaces, all
+// deliberate divergences from Python's int(). Floats are
+// [+-]?(digits[.digits]?|.digits)([eE][+-]?digits)?; inf and nan
+// spellings are rejected, and overflow to infinity is an error.
+//
+// Unknown flags get a did-you-mean suggestion when a registered
+// name is within edit distance 2. Prefix abbreviations are not
+// accepted: --verbos is unknown, with --verbose suggested, so
+// adding a flag later cannot silently break scripts. This and
+// the return-code convention are the deliberate divergences from
+// Python argparse; help text layout is ours, not argparse's.
+//
+// Limits, honestly stated:
+// - No subparsers, mutually exclusive groups, choices, @file
+//   expansion, env-var defaults or fixed-count positionals.
+//   args_rest plus a count check covers one-or-more.
+// - One parser at a time. args_reset() clears specs, values and
+//   error for tests and subcommand re-parsing; nothing is freed,
+//   the old arrays live until the process exits.
+// - Registration mistakes (bad name, duplicate name or short,
+//   registering after parsing started, a second args_rest) are
+//   programmer errors: the registration call returns false and
+//   sets args_error() kind 7, registering nothing.
+// - Help does not wrap to terminal width; there is no way to
+//   ask. Long help strings pass through as written.
+// - args_feed() and args_finish() are public for tests and for
+//   feeding a token slice; feed errors latch until args_reset().
+// - Getters for an unregistered name return the zero value and
+//   set args_error() kind 7. Before parsing, getters return the
+//   registered defaults.
+//
+// Errors: usage errors are return values, never exits or traps,
+// in the core path. Only args_parse_or_exit() prints and exits.
+
+let mut args_spec_name = [""]
+let mut args_spec_short = [""]
+let mut args_spec_help = [""]
+let mut args_spec_default = [""]
+let mut args_spec_value = [""]
+let mut args_spec_kind = [0]
+let mut args_spec_required = [0]
+let mut args_spec_seen = [0]
+let mut args_spec_value_i = [0]
+let mut args_name_index = map_new()
+let mut args_short_index = map_new()
+let mut args_list_values = split("", ",")
+let mut args_list_owner = [0]
+let mut args_rest_values = split("", ",")
+let mut args_state_prog = ""
+let mut args_state_about = ""
+let mut args_state_version = ""
+let mut args_state_err = ""
+let mut args_state_err_kind = 0
+let mut args_state_err_token = ""
+let mut args_state_err_index = -1
+let mut args_state_pending = -1
+let mut args_state_only_pos = 0
+let mut args_state_started = 0
+let mut args_state_terminal = 0
+
+fn args_set_error(kind: int, token: string, index: int,
+        message: string) -> int {
+    args_state_err_kind = kind
+    args_state_err_token = token
+    args_state_err_index = index
+    args_state_err = message
+    return 2
+}
+
+fn args_error() -> string {
+    return args_state_err
+}
+
+fn args_error_kind() -> int {
+    return args_state_err_kind
+}
+
+fn args_error_token() -> string {
+    return args_state_err_token
+}
+
+fn args_error_index() -> int {
+    return args_state_err_index
+}
+
+fn args_reset() {
+    args_spec_name = [""]
+    args_spec_short = [""]
+    args_spec_help = [""]
+    args_spec_default = [""]
+    args_spec_value = [""]
+    args_spec_kind = [0]
+    args_spec_required = [0]
+    args_spec_seen = [0]
+    args_spec_value_i = [0]
+    args_name_index = map_new()
+    args_short_index = map_new()
+    args_list_values = split("", ",")
+    args_list_owner = [0]
+    args_rest_values = split("", ",")
+    args_state_prog = ""
+    args_state_about = ""
+    args_state_version = ""
+    args_state_err = ""
+    args_state_err_kind = 0
+    args_state_err_token = ""
+    args_state_err_index = -1
+    args_state_pending = -1
+    args_state_only_pos = 0
+    args_state_started = 0
+    args_state_terminal = 0
+}
+
+fn args_prog(name: string, about: string) {
+    args_state_prog = name
+    args_state_about = about
+}
+
+fn args_set_version(v: string) {
+    args_state_version = v
+}
+
+fn args_prog_name() -> string {
+    if args_state_prog != "" {
+        return args_state_prog
+    }
+    if arg_count() > 0 {
+        return path_base(arg(0))
+    }
+    return "ache"
+}
+
+fn args_version() -> string {
+    return args_state_version
+}
+
+fn args_valid_name(name: string) -> bool {
+    if len(name) == 0 {
+        return false
+    }
+    let mut i = 0
+    while i < len(name) {
+        let b = byte_at(name, i)
+        let ok = is_alpha(b) || is_digit(b) || b == 95 || b == 45
+        if !ok {
+            return false
+        }
+        if i == 0 && (b == 95 || b == 45) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn args_register(kind: int, name: string, short: string,
+        default: string, help: string) -> bool {
+    if args_state_started != 0 {
+        args_set_error(7, name, -1,
+            "cannot register --" + name + " after parsing started")
+        return false
+    }
+    if !args_valid_name(name) {
+        args_set_error(7, name, -1, "invalid flag name '" + name + "'")
+        return false
+    }
+    if map_has(args_name_index, name) {
+        args_set_error(7, name, -1, "duplicate flag --" + name)
+        return false
+    }
+    if short != "" {
+        if len(short) != 1 || !is_alpha(byte_at(short, 0)) {
+            args_set_error(7, name, -1,
+                "short flag for --" + name +
+                " must be one ASCII letter")
+            return false
+        }
+        if map_has(args_short_index, short) {
+            args_set_error(7, name, -1,
+                "duplicate short flag -" + short)
+            return false
+        }
+    }
+    if kind == 9 {
+        let mut i = 1
+        while i < len(args_spec_kind) {
+            if args_spec_kind[i] == 9 {
+                args_set_error(7, name, -1,
+                    "only one rest positional is allowed")
+                return false
+            }
+            i += 1
+        }
+    }
+    if kind == 7 || kind == 8 {
+        let mut i = 1
+        while i < len(args_spec_kind) {
+            if args_spec_kind[i] == 9 {
+                args_set_error(7, name, -1,
+                    "positional " + name + " registered after rest")
+                return false
+            }
+            i += 1
+        }
+    }
+    push(args_spec_name, name)
+    push(args_spec_short, short)
+    push(args_spec_help, help)
+    push(args_spec_default, default)
+    push(args_spec_value, default)
+    push(args_spec_kind, kind)
+    push(args_spec_required, 0)
+    push(args_spec_seen, 0)
+    push(args_spec_value_i, 0)
+    let idx = len(args_spec_name) - 1
+    map_set(args_name_index, name, idx)
+    if short != "" {
+        map_set(args_short_index, short, idx)
+    }
+    return true
+}
+
+fn args_flag(name: string, short: string, help: string) -> bool {
+    return args_register(1, name, short, "", help)
+}
+
+fn args_counter(name: string, short: string, help: string) -> bool {
+    return args_register(2, name, short, "", help)
+}
+
+fn args_string(name: string, short: string, default: string,
+        help: string) -> bool {
+    return args_register(3, name, short, default, help)
+}
+
+fn args_int(name: string, short: string, default: int,
+        help: string) -> bool {
+    if !args_register(4, name, short, str(default), help) {
+        return false
+    }
+    args_spec_value_i[len(args_spec_value_i) - 1] = default
+    return true
+}
+
+fn args_float(name: string, short: string, default: float,
+        help: string) -> bool {
+    return args_register(5, name, short, str_float(default), help)
+}
+
+fn args_list(name: string, short: string, help: string) -> bool {
+    return args_register(6, name, short, "", help)
+}
+
+fn args_positional(name: string, help: string) -> bool {
+    return args_register(7, name, "", "", help)
+}
+
+fn args_positional_default(name: string, default: string,
+        help: string) -> bool {
+    return args_register(8, name, "", default, help)
+}
+
+fn args_rest(name: string, help: string) -> bool {
+    return args_register(9, name, "", "", help)
+}
+
+fn args_required(name: string) -> bool {
+    if !map_has(args_name_index, name) {
+        args_set_error(7, name, -1,
+            "args_required on unregistered --" + name)
+        return false
+    }
+    let idx = map_get(args_name_index, name)
+    let kind = args_spec_kind[idx]
+    if kind == 1 || kind == 2 || kind >= 7 {
+        args_set_error(7, name, -1,
+            "--" + name + " cannot be required")
+        return false
+    }
+    args_spec_required[idx] = 1
+    return true
+}
+
+fn args_parse_int_value(s: string) -> int {
+    // Returns 1 and sets args_state_pending value via caller check:
+    // grammar -?[0-9]+ within int64, accumulated negative.
+    let mut i = 0
+    let mut neg = false
+    if len(s) > 0 && byte_at(s, 0) == 45 {
+        neg = true
+        i = 1
+    }
+    if i >= len(s) {
+        return 0
+    }
+    let mut acc = 0
+    while i < len(s) {
+        let b = byte_at(s, i)
+        if !is_digit(b) {
+            return 0
+        }
+        let d = b - 48
+        // acc is <= 0; next = acc * 10 - d must stay >= INT64_MIN.
+        if acc < -922337203685477580 {
+            return 0
+        }
+        if acc == -922337203685477580 && d > 8 {
+            return 0
+        }
+        acc = acc * 10 - d
+        i += 1
+    }
+    if !neg {
+        if acc == -9223372036854775807 - 1 {
+            return 0
+        }
+        acc = -acc
+    }
+    args_spec_value_i[0] = acc
+    return 1
+}
+
+fn args_valid_float(s: string) -> bool {
+    let n = len(s)
+    let mut i = 0
+    if i < n && (byte_at(s, i) == 43 || byte_at(s, i) == 45) {
+        i += 1
+    }
+    let mut digits = 0
+    while i < n && is_digit(byte_at(s, i)) {
+        i += 1
+        digits += 1
+    }
+    if i < n && byte_at(s, i) == 46 {
+        i += 1
+        while i < n && is_digit(byte_at(s, i)) {
+            i += 1
+            digits += 1
+        }
+    }
+    if digits == 0 {
+        return false
+    }
+    if i < n && (byte_at(s, i) == 101 || byte_at(s, i) == 69) {
+        i += 1
+        if i < n && (byte_at(s, i) == 43 || byte_at(s, i) == 45) {
+            i += 1
+        }
+        let mut edigits = 0
+        while i < n && is_digit(byte_at(s, i)) {
+            i += 1
+            edigits += 1
+        }
+        if edigits == 0 {
+            return false
+        }
+    }
+    return i == n
+}
+
+fn args_apply_value(idx: int, value: string, token: string,
+        index: int) -> int {
+    let kind = args_spec_kind[idx]
+    let name = args_spec_name[idx]
+    if kind == 4 {
+        if args_parse_int_value(value) == 0 {
+            return args_set_error(3, token, index,
+                "invalid int for --" + name + ": '" + value + "'")
+        }
+        args_spec_value_i[idx] = args_spec_value_i[0]
+        args_spec_value[idx] = value
+    } else {
+        if kind == 5 {
+            if !args_valid_float(value) ||
+                    is_inf(parse_float(value)) {
+                return args_set_error(3, token, index,
+                    "invalid float for --" + name + ": '" +
+                    value + "'")
+            }
+            args_spec_value[idx] = value
+        } else {
+            if kind == 6 {
+                push(args_list_values, value)
+                push(args_list_owner, idx)
+            } else {
+                args_spec_value[idx] = value
+            }
+        }
+    }
+    args_spec_seen[idx] = args_spec_seen[idx] + 1
+    return 0
+}
+
+fn args_apply_bool(idx: int) -> int {
+    args_spec_seen[idx] = args_spec_seen[idx] + 1
+    args_spec_value_i[idx] = args_spec_value_i[idx] + 1
+    return 0
+}
+
+fn args_levenshtein(a: string, b: string) -> int {
+    let mut prev = [0]
+    let mut j = 1
+    while j <= len(b) {
+        push(prev, j)
+        j += 1
+    }
+    let mut i = 1
+    while i <= len(a) {
+        let mut cur = [i]
+        let mut k = 1
+        while k <= len(b) {
+            let mut cost = 1
+            if byte_at(a, i - 1) == byte_at(b, k - 1) {
+                cost = 0
+            }
+            let mut best = prev[k] + 1
+            if cur[k - 1] + 1 < best {
+                best = cur[k - 1] + 1
+            }
+            if prev[k - 1] + cost < best {
+                best = prev[k - 1] + cost
+            }
+            push(cur, best)
+            k += 1
+        }
+        prev = cur
+        i += 1
+    }
+    return prev[len(b)]
+}
+
+fn args_suggestion(name: string) -> string {
+    if len(name) > 64 {
+        return ""
+    }
+    let mut best = ""
+    let mut best_d = 3
+    let mut i = 1
+    while i < len(args_spec_name) {
+        if args_spec_kind[i] < 7 {
+            let cand = args_spec_name[i]
+            let mut diff = len(cand) - len(name)
+            if diff < 0 {
+                diff = -diff
+            }
+            if diff <= 2 {
+                let d = args_levenshtein(name, cand)
+                if d < best_d {
+                    best_d = d
+                    best = cand
+                }
+            }
+        }
+        i += 1
+    }
+    return best
+}
+
+fn args_unknown_long(name: string, token: string,
+        index: int) -> int {
+    let hint = args_suggestion(name)
+    if hint != "" {
+        return args_set_error(1, token, index,
+            "unknown option '--" + name + "' (did you mean '--" +
+            hint + "'?)")
+    }
+    return args_set_error(1, token, index,
+        "unknown option '--" + name + "'")
+}
+
+fn args_is_negative_number(tok: string) -> bool {
+    if len(tok) < 2 || byte_at(tok, 0) != 45 {
+        return false
+    }
+    if is_digit(byte_at(tok, 1)) {
+        return true
+    }
+    return byte_at(tok, 1) == 46 && len(tok) > 2 &&
+        is_digit(byte_at(tok, 2))
+}
+
+fn args_looks_like_flag(tok: string) -> bool {
+    if len(tok) < 2 || byte_at(tok, 0) != 45 {
+        return false
+    }
+    return !args_is_negative_number(tok)
+}
+
+fn args_add_positional(tok: string, index: int) -> int {
+    let mut i = 1
+    let mut rest_idx = -1
+    while i < len(args_spec_kind) {
+        let kind = args_spec_kind[i]
+        if (kind == 7 || kind == 8) && args_spec_seen[i] == 0 {
+            args_spec_value[i] = tok
+            args_spec_seen[i] = 1
+            return 0
+        }
+        if kind == 9 {
+            rest_idx = i
+        }
+        i += 1
+    }
+    if rest_idx >= 0 {
+        push(args_rest_values, tok)
+        args_spec_seen[rest_idx] = args_spec_seen[rest_idx] + 1
+        return 0
+    }
+    return args_set_error(6, tok, index,
+        "unexpected positional '" + tok + "'")
+}
+
+fn args_feed_at(tok: string, index: int) -> int {
+    if args_state_err_kind != 0 {
+        return 2
+    }
+    if args_state_terminal != 0 {
+        return args_state_terminal
+    }
+    args_state_started = 1
+    if args_state_pending >= 0 {
+        let idx = args_state_pending
+        if tok == "--" || args_looks_like_flag(tok) {
+            args_state_pending = -1
+            return args_set_error(2, tok, index,
+                "option --" + args_spec_name[idx] +
+                " needs a value (use --" + args_spec_name[idx] +
+                "=" + tok + " if that was the value)")
+        }
+        args_state_pending = -1
+        return args_apply_value(idx, tok, tok, index)
+    }
+    if args_state_only_pos != 0 {
+        return args_add_positional(tok, index)
+    }
+    if tok == "--" {
+        args_state_only_pos = 1
+        return 0
+    }
+    if starts_with(tok, "--") && len(tok) > 2 {
+        let body = slice(tok, 2, len(tok))
+        let eq = index_of(body, "=")
+        let mut name = body
+        let mut value = ""
+        let mut has_value = false
+        if eq >= 0 {
+            name = slice(body, 0, eq)
+            value = slice(body, eq + 1, len(body))
+            has_value = true
+        }
+        if name == "" {
+            return args_set_error(1, tok, index,
+                "malformed option '" + tok + "'")
+        }
+        if name == "help" && !map_has(args_name_index, "help") {
+            if has_value {
+                return args_set_error(4, tok, index,
+                    "--help does not take a value")
+            }
+            args_state_terminal = 1
+            return 1
+        }
+        if name == "version" && args_state_version != "" &&
+                !map_has(args_name_index, "version") {
+            if has_value {
+                return args_set_error(4, tok, index,
+                    "--version does not take a value")
+            }
+            args_state_terminal = 3
+            return 3
+        }
+        if !map_has(args_name_index, name) {
+            return args_unknown_long(name, tok, index)
+        }
+        let idx = map_get(args_name_index, name)
+        let kind = args_spec_kind[idx]
+        if kind >= 7 {
+            return args_unknown_long(name, tok, index)
+        }
+        if kind == 1 || kind == 2 {
+            if has_value {
+                return args_set_error(4, tok, index,
+                    "--" + name + " does not take a value")
+            }
+            return args_apply_bool(idx)
+        }
+        if has_value {
+            return args_apply_value(idx, value, tok, index)
+        }
+        args_state_pending = idx
+        return 0
+    }
+    if starts_with(tok, "-") && len(tok) > 1 &&
+            !args_is_negative_number(tok) {
+        let mut i = 1
+        while i < len(tok) {
+            let short = slice(tok, i, i + 1)
+            if short == "h" && !map_has(args_short_index, "h") &&
+                    !map_has(args_name_index, "help") {
+                args_state_terminal = 1
+                return 1
+            }
+            if !map_has(args_short_index, short) {
+                return args_set_error(1, tok, index,
+                    "unknown option '-" + short + "' in '" +
+                    tok + "'")
+            }
+            let idx = map_get(args_short_index, short)
+            let kind = args_spec_kind[idx]
+            if kind == 1 || kind == 2 {
+                if i + 1 < len(tok) && byte_at(tok, i + 1) == 61 {
+                    return args_set_error(4, tok, index,
+                        "--" + args_spec_name[idx] +
+                        " does not take a value")
+                }
+                args_apply_bool(idx)
+                i += 1
+            } else {
+                let rest = slice(tok, i + 1, len(tok))
+                if rest == "" {
+                    args_state_pending = idx
+                    return 0
+                }
+                let mut value = rest
+                if starts_with(rest, "=") {
+                    value = slice(rest, 1, len(rest))
+                }
+                return args_apply_value(idx, value, tok, index)
+            }
+        }
+        return 0
+    }
+    return args_add_positional(tok, index)
+}
+
+fn args_feed(tok: string) -> int {
+    return args_feed_at(tok, -1)
+}
+
+fn args_finish() -> int {
+    if args_state_err_kind != 0 {
+        return 2
+    }
+    if args_state_terminal != 0 {
+        return args_state_terminal
+    }
+    if args_state_pending >= 0 {
+        let idx = args_state_pending
+        args_state_pending = -1
+        return args_set_error(2, "", -1,
+            "option --" + args_spec_name[idx] + " needs a value")
+    }
+    let mut i = 1
+    while i < len(args_spec_kind) {
+        let kind = args_spec_kind[i]
+        if args_spec_required[i] != 0 && args_spec_seen[i] == 0 {
+            return args_set_error(5, "", -1,
+                "missing required option --" + args_spec_name[i])
+        }
+        if kind == 7 && args_spec_seen[i] == 0 {
+            return args_set_error(6, "", -1,
+                "missing positional " + args_spec_name[i])
+        }
+        i += 1
+    }
+    return 0
+}
+
+fn args_parse_from(first: int) -> int {
+    let mut i = first
+    while i < arg_count() {
+        let rc = args_feed_at(arg(i), i)
+        if rc != 0 {
+            return rc
+        }
+        i += 1
+    }
+    return args_finish()
+}
+
+fn args_parse() -> int {
+    return args_parse_from(1)
+}
+
+fn args_lookup(name: string) -> int {
+    if !map_has(args_name_index, name) {
+        args_set_error(7, name, -1,
+            "unregistered flag --" + name)
+        return -1
+    }
+    return map_get(args_name_index, name)
+}
+
+fn args_get_flag(name: string) -> bool {
+    let idx = args_lookup(name)
+    if idx < 0 {
+        return false
+    }
+    return args_spec_seen[idx] > 0
+}
+
+fn args_get_string(name: string) -> string {
+    let idx = args_lookup(name)
+    if idx < 0 {
+        return ""
+    }
+    return args_spec_value[idx]
+}
+
+fn args_get_int(name: string) -> int {
+    let idx = args_lookup(name)
+    if idx < 0 {
+        return 0
+    }
+    return args_spec_value_i[idx]
+}
+
+fn args_get_float(name: string) -> float {
+    let idx = args_lookup(name)
+    if idx < 0 {
+        return 0.0
+    }
+    return parse_float(args_spec_value[idx])
+}
+
+fn args_get_count(name: string) -> int {
+    let idx = args_lookup(name)
+    if idx < 0 {
+        return 0
+    }
+    return args_spec_value_i[idx]
+}
+
+fn args_seen(name: string) -> int {
+    let idx = args_lookup(name)
+    if idx < 0 {
+        return 0
+    }
+    return args_spec_seen[idx]
+}
+
+fn args_present(name: string) -> bool {
+    let idx = args_lookup(name)
+    if idx < 0 {
+        return false
+    }
+    return args_spec_seen[idx] > 0
+}
+
+fn args_list_count(name: string) -> int {
+    let idx = args_lookup(name)
+    if idx < 0 {
+        return 0
+    }
+    let mut total = 0
+    let mut i = 1
+    while i < len(args_list_owner) {
+        if args_list_owner[i] == idx {
+            total += 1
+        }
+        i += 1
+    }
+    return total
+}
+
+fn args_list_get(name: string, at: int) -> string {
+    let idx = args_lookup(name)
+    if idx < 0 || at < 0 {
+        return ""
+    }
+    let mut seen = 0
+    let mut i = 1
+    while i < len(args_list_owner) {
+        if args_list_owner[i] == idx {
+            if seen == at {
+                return args_list_values[i - 1]
+            }
+            seen += 1
+        }
+        i += 1
+    }
+    return ""
+}
+
+fn args_get_positional(name: string) -> string {
+    return args_get_string(name)
+}
+
+fn args_rest_count() -> int {
+    return len(args_rest_values)
+}
+
+fn args_rest_get(at: int) -> string {
+    if at < 0 || at >= len(args_rest_values) {
+        return ""
+    }
+    return args_rest_values[at]
+}
+
+fn args_metavar(idx: int) -> string {
+    let name = upper(replace(args_spec_name[idx], "-", "_"))
+    return name
+}
+
+fn args_usage() -> string {
+    let mut parts = split("", ",")
+    push(parts, "usage: " + args_prog_name())
+    let mut i = 1
+    while i < len(args_spec_kind) {
+        let kind = args_spec_kind[i]
+        if kind < 7 {
+            let mut piece = "--" + args_spec_name[i]
+            if kind >= 3 {
+                piece = piece + " " + args_metavar(i)
+            }
+            if args_spec_required[i] == 0 {
+                piece = "[" + piece + "]"
+            }
+            push(parts, piece)
+        }
+        i += 1
+    }
+    i = 1
+    while i < len(args_spec_kind) {
+        let kind = args_spec_kind[i]
+        if kind == 7 {
+            push(parts, "<" + args_spec_name[i] + ">")
+        }
+        if kind == 8 {
+            push(parts, "[" + args_spec_name[i] + "]")
+        }
+        if kind == 9 {
+            push(parts, "[" + args_spec_name[i] + "...]")
+        }
+        i += 1
+    }
+    return join(parts, " ")
+}
+
+fn args_help() -> string {
+    let mut lines = split("", ",")
+    push(lines, args_usage())
+    if args_state_about != "" {
+        push(lines, "")
+        push(lines, args_state_about)
+    }
+    let mut lefts = split("", ",")
+    let mut rights = split("", ",")
+    let mut i = 1
+    while i < len(args_spec_kind) {
+        if args_spec_kind[i] < 7 {
+            let mut left = "  "
+            if args_spec_short[i] != "" {
+                left = left + "-" + args_spec_short[i] + ", "
+            } else {
+                left = left + "    "
+            }
+            left = left + "--" + args_spec_name[i]
+            if args_spec_kind[i] >= 3 {
+                left = left + " " + args_metavar(i)
+            }
+            let mut right = args_spec_help[i]
+            if args_spec_required[i] != 0 {
+                right = right + " (required)"
+            } else {
+                if args_spec_kind[i] >= 3 &&
+                        args_spec_kind[i] <= 5 &&
+                        args_spec_default[i] != "" &&
+                        args_spec_default[i] != "0" {
+                    right = right + " (default: " +
+                        args_spec_default[i] + ")"
+                }
+            }
+            push(lefts, left)
+            push(rights, right)
+        }
+        i += 1
+    }
+    if !map_has(args_name_index, "help") {
+        push(lefts, "  -h, --help")
+        push(rights, "show this help and exit")
+    }
+    if args_state_version != "" &&
+            !map_has(args_name_index, "version") {
+        push(lefts, "      --version")
+        push(rights, "show version and exit")
+    }
+    if len(lefts) > 0 {
+        push(lines, "")
+        push(lines, "options:")
+        let mut width = 0
+        let mut k = 0
+        while k < len(lefts) {
+            if len(lefts[k]) > width && len(lefts[k]) <= 28 {
+                width = len(lefts[k])
+            }
+            k += 1
+        }
+        k = 0
+        while k < len(lefts) {
+            if len(lefts[k]) > 28 {
+                push(lines, lefts[k])
+                push(lines, pad_left("", width + 2, " ") +
+                    rights[k])
+            } else {
+                push(lines, pad_right(lefts[k], width, " ") +
+                    "  " + rights[k])
+            }
+            k += 1
+        }
+    }
+    let mut pos_lefts = split("", ",")
+    let mut pos_rights = split("", ",")
+    i = 1
+    while i < len(args_spec_kind) {
+        if args_spec_kind[i] >= 7 {
+            push(pos_lefts, "  " + args_spec_name[i])
+            push(pos_rights, args_spec_help[i])
+        }
+        i += 1
+    }
+    if len(pos_lefts) > 0 {
+        push(lines, "")
+        push(lines, "positional arguments:")
+        let mut width = 0
+        let mut k = 0
+        while k < len(pos_lefts) {
+            if len(pos_lefts[k]) > width {
+                width = len(pos_lefts[k])
+            }
+            k += 1
+        }
+        k = 0
+        while k < len(pos_lefts) {
+            push(lines, pad_right(pos_lefts[k], width, " ") +
+                "  " + pos_rights[k])
+            k += 1
+        }
+    }
+    return join(lines, "\n")
+}
+
+fn args_parse_or_exit() {
+    let rc = args_parse()
+    if rc == 1 {
+        print(args_help())
+        exit(0)
+    }
+    if rc == 3 {
+        print(args_version())
+        exit(0)
+    }
+    if rc != 0 {
+        eprint(args_prog_name() + ": error: " + args_error())
+        eprint(args_usage())
+        exit(2)
+    }
+}
