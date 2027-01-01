@@ -30,9 +30,10 @@ Section types:
   two expression children, a fn ends in a body block, a leaf
   has none, and so on); a try spelled `?.` only ever appears
   as the receiver child of a field node, a range `..` only
-  ever as a for iterable (its bounds nest no range), and an
+  ever as a for iterable (its bounds nest no range), an
   assignment target is an ident or a field/index chain rooted
-  at one. Readers reject anything else.
+  at one, and a wildcard match arm is last. Readers reject
+  anything else.
 - `2` strings: count varint, then each length varint + bytes,
   in first-appearance order. Entries are non-empty, unique and
   NUL-free,

@@ -356,6 +356,16 @@ done
 printf 'struct P { x: int }\nstruct Q { p: P }\nfn main() { let mut a = Q(P(1)) a.p.x += 2 print(a.p.x) }\n' > /tmp/ache-assignchain.ache
 ./seed/ache pack /tmp/ache-assignchain.ache /tmp/ache-assignchain.acheb > /dev/null
 ./seed/ache info /tmp/ache-assignchain.acheb > /dev/null
+# a wildcard match arm is last: match 1 { _ => 1, 1 => 2 } is
+# not pack output, while the same arms with _ last load fine
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\022\205\123\217\015\001\124\212\001\014\150\003\011\251\071\261\001\005\004\155\141\151\156\005\160\162\151\156\164\001\061\001\137\001\062\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\012\000\001\001\000\001\013\000\001\001\000\002\022\000\001\001\002\000\033\000\001\001\000\003\023\000\001\001\003\000\034\000\001\001\000\002\022\000\001\001\004\000\023\000\001\001\003\000\034\000\001\001\000\002\023\000\001\001\003\000\023\000\001\001\005\000\000\000\000\000\000\000\000\000\016' > /tmp/ache-wildnotlast.acheb
+for cmd in info dump; do
+    rc=0; ./seed/ache $cmd /tmp/ache-wildnotlast.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "bad node shape (match)" /tmp/ache-corrupt.err || { echo "FAIL wildnotlast $cmd rc=$rc"; exit 1; }
+done
+printf 'fn main() { print(match 1 { 1 => 10, _ => 20 }) }\n' > /tmp/ache-wildlast.ache
+./seed/ache pack /tmp/ache-wildlast.ache /tmp/ache-wildlast.acheb > /dev/null
+./seed/ache info /tmp/ache-wildlast.acheb > /dev/null
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header

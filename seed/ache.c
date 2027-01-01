@@ -4858,6 +4858,16 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
             }
             if (trydot && kind != N_FIELD) bad = 1;
             if (range && !(kind == N_FOR && i == 0)) bad = 1;
+            /* a wildcard arm is last: arms after "_" can never
+               run, and the checker lets pack write no such tree;
+               only the bare ident pattern counts, an enum payload
+               E.A(_) is a call pattern and stays legal anywhere */
+            if (kind == N_MATCH && i > 0 && !last && ck == N_ARM) {
+                int pat = nodes[c].child;
+                if (pat >= 0 && nodes[pat].kind == N_IDENT &&
+                    nodes[pat].n == 1 && nodes[pat].s[0] == '_')
+                    bad = 1;
+            }
             /* an assignment target is an ident or a field/index
                chain rooted at one; 1 = 2, f().x = 1 and a?.x = 1
                (the try node breaks the chain) are not trees the
