@@ -2985,7 +2985,81 @@ fn check_global_init_reach(prog: int, init: int, gi: int) {
     init_walk(init)
 }
 
+// Method-call sugar: recv.name(args) means name(recv, args), for
+// builtins and user functions alike. Every operation in the
+// language is already a free function whose first argument is the
+// value it acts on (join(parts, ", "), contains(s, sub),
+// push(xs, v)), so the dotted spelling needs no new types,
+// dispatch or runtime, only this rewrite before checking. The
+// receiver becomes the first argument, so arity, type,
+// mutability (xs.push(v) on an immutable xs) and left-to-right
+// evaluation are exactly the free call's.
+// The one call shape that is not sugar is an enum variant
+// constructor, E.A(v): when the base names an enum and the member
+// is one of its variants, the node is left alone. A member that
+// is no variant but names a builtin or a declared function is
+// sugar even on an enum name, so a local shadowing the enum
+// (let E = "s") can still call E.len(); a member that is neither
+// stays a variant call, so a typo'd variant still reports
+// "unknown variant". Struct fields are never callable, so p.x()
+// is sugar too and reports the free call's errors. ?. keeps its
+// try node as the receiver, so check still rejects it as
+// unsupported. Parse output is untouched: the AST still shows
+// the field call as written.
+// Iterative with an explicit stack: a left-deep chain
+// (s.trim().trim()...) is parsed iteratively and must not
+// recurse here before the check depth guard can report it.
+fn is_declared_fn(prog: int, name: string) -> bool {
+    let mut c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "fn" && ntext[c] == name {
+            return true
+        }
+        c = nnext[c]
+    }
+    return false
+}
+
+fn desugar_methods(prog: int) {
+    let mut stack = [prog]
+    while len(stack) > 0 {
+        let idx = pop(stack)
+        if nkind[idx] == "call" {
+            let f = nchild[idx]
+            if f >= 0 && nkind[f] == "field" {
+                let recv = nchild[f]
+                let mut variant = false
+                if recv >= 0 && nkind[recv] == "ident" &&
+                   is_enum(ntext[recv]) {
+                    if variant_tag(ntext[recv], ntext[f]) >= 0 {
+                        variant = true
+                    } else if !is_reserved(ntext[f]) &&
+                              !is_declared_fn(prog, ntext[f]) {
+                        variant = true
+                    }
+                }
+                if !variant {
+                    nkind[f] = "ident"
+                    nchild[f] = -1
+                    nlast[f] = -1
+                    nnext[recv] = nnext[f]
+                    nnext[f] = recv
+                    if nlast[idx] == f {
+                        nlast[idx] = recv
+                    }
+                }
+            }
+        }
+        let mut c = nchild[idx]
+        while c >= 0 {
+            push(stack, c)
+            c = nnext[c]
+        }
+    }
+}
+
 fn check_program(prog: int) {
+    desugar_methods(prog)
     globals_visible = 0
     locals_truncate(0)
     let mut c = nchild[prog]
