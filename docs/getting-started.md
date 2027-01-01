@@ -1,0 +1,122 @@
+# Getting started with Ache
+
+Ache is pre-1.0. There are no release binaries and no package
+manager yet: you build the compiler from source, and compiling a
+program is a two-step path through C. This page shows exactly
+that path, as it works today. Every fenced code block on this
+page is extracted and run by the test suite, so what you see is
+what the current compiler does.
+
+## Prerequisites
+
+- A C compiler invocable as `cc`. The seed compiler and every
+  generated program are plain C; no specific version is pinned.
+- `bash` and the usual Unix tools if you want to run the test
+  suite (`./tests/run.sh` from the repository root; a green run
+  ends with `ALL TESTS PASS`). The suite also uses `python3`.
+- Linux x86-64 only for the native backend tests
+  (`ACHE_NATIVE=1 ./tests/run.sh`); the seed and C-backend path
+  below does not need it.
+
+## Build the compiler and run hello
+
+From the repository root:
+
+```sh
+cc -O2 -Wall -Wextra -Werror -o ache seed/ache.c
+./ache emit-c examples/hello.ache > hello.c
+cc -O2 -Wall -Wextra -Werror -o hello hello.c
+./hello
+```
+
+```text
+hello, ache!
+ache 1
+ache 2
+ache 3
+```
+
+`emit-c` writes the generated C to stdout, hence the redirect.
+There is no one-step `ache build` or `ache run` command yet:
+emit C, compile the C, run the result. The same three steps work
+for any `.ache` file, including your own.
+
+Note that `examples/hello.ache` is the runnable hello program.
+`examples/vision/hello.ache` is a not-yet-runnable sketch kept
+for lexer/parser test coverage; `check` rejects it.
+
+## Your first program
+
+A program is a set of function definitions; execution starts at
+`main`. Parameters always carry their type, and a function that
+returns a value declares it with `->`.
+
+```ache
+fn greet(name: string) -> string {
+    return "hello, " + name + "!"
+}
+
+fn main() {
+    let name = "ache"
+    print(greet(name))
+    for i in 1..4 {
+        print(name + " " + str(i))
+    }
+}
+```
+
+```text
+hello, ache!
+ache 1
+ache 2
+ache 3
+```
+
+`let` binds an immutable local; `let mut` binds one you can
+assign to. `for i in 1..4` walks the half-open range 1, 2, 3.
+`print` writes its argument plus a newline. Comments start with
+`//`.
+
+## Checking without compiling
+
+`ache check <file>` type-checks a program and prints `ok` when
+it passes. Diagnostics go to stderr in the form
+`error <line>:<col>: <message>` and the exit code is 1. Usage
+and IO errors (unknown command, missing file) exit with code 2.
+
+The compiler also has a binary module format, `.acheb`:
+`ache pack <in.ache> <out.acheb>` writes one, and
+`ache info <file.acheb>` / `ache dump <file.acheb>` inspect it.
+`ache lex <file>` and `ache parse <file>` dump tokens and the
+syntax tree. `ache --help` prints the one-line usage summary and
+`ache --version` prints the version.
+
+```sh
+./ache --version
+./ache check examples/hello.ache
+./ache pack examples/hello.ache hello.acheb
+./ache info hello.acheb
+```
+
+```text
+ache 0.1.0-dev
+ok
+hello.acheb: 340 bytes (source 208), 16 strings, crc32 79fc6419
+  module version: 5
+  section 0 type=2 offset=30 length=73 crc32=a5f83df6 ok
+  section 1 type=1 offset=103 length=228 crc32=79fc6419 ok
+  section 2 type=3 offset=331 length=9 crc32=bbe6fd52 ok
+  source fnv1a64: c22152ee10ab4941
+```
+
+## Where to go next
+
+- [language.md](language.md) tours the language as it exists
+  today: types, control flow, structs, enums, match, arrays,
+  maps, the full builtin list, and the pure-Ache standard
+  library files in `std/`.
+- `examples/` holds small runnable programs (`fib`, `arrays`,
+  `maps`, `structs`, `enums`, `match`, `strings`, `globals`,
+  `types`, `io`), each with its expected output in `tests/`.
+- `CONTRIBUTING.md` describes building, testing, and the
+  differential-testing rules changes are held to.

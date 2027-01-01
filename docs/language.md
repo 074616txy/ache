@@ -1,0 +1,559 @@
+# The Ache language today
+
+This is a tour of what the compiler in this repository actually
+accepts and runs, not a specification of where the language is
+going. Every fenced `ache` block below is a complete program
+that the test suite extracts, compiles, runs, and compares
+against the `text` block that follows it. Blocks tagged
+`ache-std-json`, `ache-std-csv`, or `ache-std-builder` are run
+with the corresponding `std/` file concatenated above them,
+which is how the standard library is used today.
+
+## Types and arithmetic
+
+The scalar types are `int` (signed 64-bit, wrapping on
+overflow), `float` (IEEE double), `bool`, and `string` (a byte
+string; it cannot contain a NUL byte). Locals get their type
+from their initializer; function parameters and return types are
+written out. There are no type annotations on `let` yet.
+
+```ache
+fn main() {
+    let total = 40 + 2
+    let ratio = 1.5 * 4.0
+    let ready = total > 0 && !false
+    print(total)
+    print(ratio)
+    print(ready)
+    print(9223372036854775807 + 1)
+    print(-7 / 2)
+    print(-7 % 3)
+    print(1 + 2.5)
+}
+```
+
+```text
+42
+6
+1
+-9223372036854775808
+-3
+-1
+3.5
+```
+
+Integer division truncates toward zero and `%` takes the sign
+of the dividend. Mixing `int` and `float` in arithmetic
+promotes to `float`, but comparing them with `==` is a type
+error. Division or remainder by zero, and shifts outside
+0..63, trap at runtime: a message on stderr and exit code 1.
+Bitwise operators are `&`, `|`, `^`, `<<`, `>>`; comparisons
+are `==`, `!=`, `<`, `<=`, `>`, `>=` (numbers only for
+ordering; strings support `==` and `!=`); logic is `&&`, `||`,
+`!`. Compound assignment `+=`, `-=`, `*=`, `/=`, `%=` works on
+mutable locals, globals, fields, and elements.
+
+`print` accepts an `int`, `float`, `bool`, or `string` and adds
+a newline. Floats print the way C's `%g` prints them, so `3.0`
+prints as `3`, and bools print as `1` and `0`.
+
+## Strings
+
+Strings concatenate with `+` (both sides must be strings;
+convert numbers with `str`). They are immutable values, indexed
+by byte through builtins rather than subscripting.
+
+```ache
+fn main() {
+    let name = "ache"
+    print("hello " + name)
+    print(len(name))
+    print(name == "ache")
+    print(slice(name, 1, 3))
+    print(byte_at(name, 0))
+    print(upper(name))
+    let parts = split("ache,is,here", ",")
+    print(join(parts, " "))
+    print(parse_int("42") + 1)
+}
+```
+
+```text
+hello ache
+4
+1
+ch
+97
+ACHE
+ache is here
+43
+```
+
+Building a long string with `s += chunk` in a loop copies the
+whole string every time. Use the builder in `std/builder.ache`
+for that (see the standard library section below).
+
+## Control flow
+
+`if` / `else if` / `else`, `while`, and `for` over a half-open
+range `lo..hi` or over an array. `break` and `continue` work
+in both loop forms. Conditions must be `bool`.
+
+```ache
+fn fib(n: int) -> int {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn main() {
+    for i in 0..8 {
+        print(fib(i))
+    }
+    let mut total = 0
+    let mut i = 1
+    while i <= 100 {
+        total += i
+        i += 1
+    }
+    print(total)
+    if total == 5050 {
+        print("sum ok")
+    } else {
+        print("sum wrong")
+    }
+}
+```
+
+```text
+0
+1
+1
+2
+3
+5
+8
+13
+5050
+sum ok
+```
+
+Recursion is fine. A function whose return type is declared
+must return on every path; the checker enforces that.
+
+## Arrays
+
+Array literals hold all `int` or all `string` elements; those
+are the only two array types today (no float, bool, nested, or
+struct arrays, and arrays cannot appear in type position, so
+they cannot be parameters or return values). Indexing is
+bounds-checked and traps with the index and length on stderr.
+
+```ache
+fn main() {
+    let mut xs = [3, 1, 4, 1, 5]
+    push(xs, 9)
+    print(len(xs))
+    print(xs[0] + xs[5])
+    sort(xs)
+    print(xs[0])
+    print(xs[5])
+    let mut total = 0
+    for x in xs {
+        total += x
+    }
+    print(total)
+    print(pop(xs))
+    print(len(xs))
+}
+```
+
+```text
+6
+12
+1
+9
+23
+9
+5
+```
+
+Arrays are reference-like: binding another name to an array
+aliases the same storage, so a `push` through one name is
+visible through the other. Mutating builtins (`push`, `pop`,
+`insert`, `remove_at`, `clear`, `truncate`, `swap`, `sort`,
+`sort_strings`, `reverse`) require a mutable binding.
+
+## Maps
+
+A map is a string-to-`int` dictionary. That is the only map
+type today.
+
+```ache
+fn main() {
+    let mut counts = map_new()
+    map_set(counts, "ache", 3)
+    map_set(counts, "blood", 2)
+    map_set(counts, "ache", 4)
+    print(map_get(counts, "ache"))
+    print(map_has(counts, "rust"))
+    print(map_len(counts))
+    let keys = map_keys(counts)
+    print(keys[0])
+    print(keys[1])
+}
+```
+
+```text
+4
+0
+2
+ache
+blood
+```
+
+`map_keys` returns the keys sorted. `map_get` on a missing key
+traps (`key not found: <key>`, exit code 1); test with
+`map_has` first when a key may be absent.
+
+## Structs
+
+Structs are plain records with typed fields, constructed
+positionally. They have value semantics: assignment and
+argument passing copy.
+
+```ache
+struct Point {
+    x: int,
+    y: int
+}
+
+fn dist2(p: Point) -> int {
+    return p.x * p.x + p.y * p.y
+}
+
+fn main() {
+    let p = Point(3, 4)
+    print(p.x)
+    print(dist2(p))
+    let mut q = p
+    q.x = 6
+    q.y = 8
+    print(dist2(q))
+    print(dist2(p))
+}
+```
+
+```text
+3
+25
+100
+25
+```
+
+## Enums and match
+
+Enums are tagged unions. A variant carries at most one payload,
+and the payload type is one of the scalar types.
+`match` is an expression; arms are patterns, a payload binder,
+or the wildcard `_`, which must come last. Matching an enum
+must be exhaustive unless a wildcard arm is present.
+
+```ache
+enum Shape {
+    Circle(float),
+    Square(float),
+    Point
+}
+
+fn area(s: Shape) -> float {
+    return match s {
+        Shape.Circle(r) => 3.0 * r * r,
+        Shape.Square(side) => side * side,
+        Shape.Point => 0.0
+    }
+}
+
+fn grade(score: int) -> string {
+    return match score {
+        100 => "perfect",
+        0 => "zero",
+        _ => "somewhere in between"
+    }
+}
+
+fn main() {
+    print(area(Shape.Circle(2.0)))
+    print(area(Shape.Square(3.0)))
+    print(area(Shape.Point))
+    print(grade(100))
+    print(grade(55))
+    print(Shape.Point == Shape.Point)
+}
+```
+
+```text
+12
+9
+0
+perfect
+somewhere in between
+1
+```
+
+Enums compare with `==` and `!=`: same variant and equal
+payload. Structs, arrays, and maps do not support `==`.
+
+## Globals
+
+Top-level `let` and `let mut` declare globals, initialized in
+source order before `main` runs. A function called from a
+global initializer may not touch a global that is not
+initialized yet; the checker rejects that.
+
+```ache
+let mut counter = 0
+let name = "ache"
+
+fn bump() -> int {
+    counter += 1
+    return counter
+}
+
+fn main() {
+    print(name)
+    print(bump())
+    print(bump())
+    print(counter)
+}
+```
+
+```text
+ache
+1
+2
+2
+```
+
+## Builtins
+
+There are 86 builtin functions. Their names are reserved: you
+cannot declare a function, variable, field, or variant with one
+of these names. Signatures below use `[int]` and `[string]` for
+the two array types and `map` for the string-to-int map.
+
+Output, input, and process:
+
+- `print(x)` -- write an int, float, bool, or string plus newline
+- `eprint(x)` -- same, to stderr
+- `exit(code: int)` -- exit with that code
+- `arg(i: int) -> string`, `arg_count() -> int` -- command line
+- `read_line() -> string`, `read_stdin() -> string`
+
+Strings:
+
+- `len(s) -> int` -- byte length (also array length)
+- `byte_at(s, i: int) -> int`, `slice(s, lo: int, hi: int) -> string`
+- `chr(n: int) -> string`, `str(n: int) -> string`
+- `parse_int(s) -> int`, `parse_float(s) -> float`,
+  `str_float(x: float) -> string`
+- `split(s, sep) -> [string]`, `join(xs: [string], sep) -> string`,
+  `fields(s) -> [string]` -- split on whitespace runs
+- `starts_with(s, prefix) -> bool`, `ends_with(s, suffix) -> bool`,
+  `contains(s, sub) -> bool`, `count(s, sub) -> int`
+- `index_of(s, sub) -> int`, `last_index_of(s, sub) -> int`,
+  `index_of_from(s, sub, from: int) -> int`
+- `replace(s, from, to) -> string`, `repeat(s, n: int) -> string`
+- `trim(s) -> string`, `trim_chars(s, chars) -> string`,
+  `pad_left(s, width: int, pad) -> string`,
+  `pad_right(s, width: int, pad) -> string`
+- `upper(s) -> string`, `lower(s) -> string`
+- `is_digit(b: int) -> bool`, `is_alpha(b: int) -> bool`,
+  `is_space(b: int) -> bool` -- byte classification
+- `to_bytes(s) -> [int]`, `from_bytes(xs: [int]) -> string`
+
+Arrays (mutating ones need a mutable binding):
+
+- `push(xs, v)`, `pop(xs)` -- append and remove-last
+- `insert(xs, i: int, v)`, `remove_at(xs, i: int)`
+- `clear(xs)`, `truncate(xs, n: int)`, `swap(xs, i: int, j: int)`
+- `sort(xs)` -- int arrays, `sort_strings(xs)`, `reverse(xs)`
+
+Maps:
+
+- `map_new() -> map`, `map_set(m, key, v: int)`,
+  `map_get(m, key) -> int`, `map_has(m, key) -> bool`,
+  `map_len(m) -> int`, `map_keys(m) -> [string]`
+
+Math:
+
+- `abs(x)`, `min(a, b)`, `max(a, b)` -- int or float, matching
+- `floor(x: float) -> float`, `ceil(x: float) -> float`,
+  `sqrt(x: float) -> float`
+- `is_nan(x: float) -> bool`, `is_inf(x: float) -> bool`,
+  `is_finite(x: float) -> bool`
+
+Files, paths, environment, time:
+
+- `read_file(path) -> string`, `write_file(path, data) -> bool`,
+  `append_file(path, data) -> bool`,
+  `write_bytes(path, xs: [int]) -> bool`
+- `file_exists(path) -> bool`, `is_file(path) -> bool`,
+  `is_dir(path) -> bool`, `file_size(path) -> int`,
+  `list_dir(path) -> [string]`
+- `mkdir(path) -> bool`, `remove_file(path) -> bool`,
+  `rename_file(from, to) -> bool`,
+  `make_executable(path) -> bool`
+- `path_join(a, b) -> string`, `path_dir(p) -> string`,
+  `path_base(p) -> string`, `path_ext(p) -> string`,
+  `path_stem(p) -> string`
+- `env_get(name) -> string`, `env_has(name) -> bool`
+- `now_ms() -> int`, `monotonic_ms() -> int`,
+  `sleep_ms(n: int)`
+
+A few of them in use:
+
+```ache
+fn main() {
+    let mut words = split("pear,apple,fig", ",")
+    sort_strings(words)
+    print(join(words, " "))
+    print(max(3, 7))
+    print(abs(-5))
+    print(sqrt(16.0))
+    print(path_join("docs", "language.md"))
+    print(path_ext("docs/language.md"))
+    print(env_has("ACHE_DOCS_EXAMPLE_MISSING"))
+}
+```
+
+```text
+apple fig pear
+7
+5
+4
+docs/language.md
+.md
+0
+```
+
+## Standard library
+
+There is no module system yet, so the pure-Ache library files in
+`std/` are used by concatenation: put the file's contents above
+your own code in one `.ache` file (for example
+`cat std/json.ache mine.ache > program.ache`). None of them
+defines `main`. Each file's header documents its API and its
+limits in detail; the short version:
+
+- `std/json.ache` -- JSON parse and stringify. A parsed value is
+  an int node handle into an arena; accessors read it back.
+- `std/csv.ache` -- CSV parse and stringify (RFC 4180). A
+  document is an int handle; rows and fields are read by index.
+- `std/builder.ache` -- amortized string building, so assembling
+  a large string stays linear instead of quadratic.
+
+```ache-std-json
+fn main() {
+    let root = json_parse("{\"name\": \"ache\", \"n\": 42}")
+    print(json_string(root) == "")
+    print(json_string(json_get(root, "name")))
+    print(json_int(json_get(root, "n")))
+    print(json_stringify(root))
+    let bad = json_parse("{oops")
+    print(bad)
+    print(json_error_offset())
+}
+```
+
+```text
+1
+ache
+42
+{"name":"ache","n":42}
+-1
+1
+```
+
+```ache-std-csv
+fn main() {
+    let doc = csv_parse("name,score\nache,42\nblood,7\n")
+    print(csv_rows(doc))
+    print(csv_field(doc, 1, 0))
+    print(csv_field(doc, 1, 1))
+    print(csv_cols(doc, 0))
+}
+```
+
+```text
+3
+ache
+42
+2
+```
+
+```ache-std-builder
+fn main() {
+    let b = builder_new()
+    let mut i = 0
+    while i < 5 {
+        builder_append(b, "ache ")
+        builder_append_int(b, i)
+        builder_append(b, "; ")
+        i += 1
+    }
+    print(builder_len(b))
+    print(builder_build(b))
+}
+```
+
+```text
+40
+ache 0; ache 1; ache 2; ache 3; ache 4; 
+```
+
+Handles in all three libraries are bare ints into append-only
+arenas: old handles stay valid after later parses, and a
+`json_reset()` / `csv_reset()` / `builder_reset()` invalidates
+every handle. The headers state the honest limits (for JSON:
+int64 integers, no `\u0000`, nesting capped at 512; for CSV:
+stricter than Python's reader about stray quotes; for the
+builder: nothing is ever freed).
+
+## Errors and exit codes
+
+- Source errors are caught by `ache check` (and by `emit-c`
+  before it writes anything): `error <line>:<col>: <message>` on
+  stderr, exit code 1, nothing on stdout.
+- Usage and IO errors (unknown command, wrong argument count,
+  unreadable file) exit with code 2.
+- Runtime traps (division by zero, index out of bounds, missing
+  map key, `chr(0)`) print a message on stderr
+  and exit with code 1.
+- A program's exit code is `main`'s return value when `main`
+  declares `-> int`, otherwise 0; `exit(code)` exits
+  immediately with that code. A failed write to stdout at exit
+  turns the code into 2.
+
+## Current limits, honestly
+
+- No module system, no imports, no package manager. `use` is
+  rejected; multi-file programs are concatenation.
+- No lambdas or function values, no generics, no optional
+  chaining, no `let` type annotations, no string interpolation.
+- Arrays are `[int]` and `[string]` only and cannot be
+  parameters, return values, struct fields, or enum payloads.
+  Maps are string-to-int only. Enum payloads are a single
+  scalar value.
+- Nothing is freed: strings, arrays, and arena contents live
+  until the process exits. Long-running loops that allocate
+  grow memory.
+- The C backend is the supported path: `ache emit-c` plus a C
+  compiler. A native x86-64 backend exists in
+  `compiler/native/` and rebuilds itself byte-for-byte in the
+  opt-in native test suite, but it covers a subset of the
+  language and has no user-facing build command yet.
+- The `.acheb` module format (see `FORMAT.md`) is a checked
+  binary form of one source file, not a linking format; its
+  checksums detect corruption, they are not a trust mechanism.
