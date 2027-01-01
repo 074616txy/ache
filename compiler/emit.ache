@@ -86,7 +86,12 @@ fn keyword_text(src: string, start: int, word_len: int, first: int) -> string {
         }
     } else if word_len == 5 {
         let a = first
-        if a == 119 {
+        if a == 100 {
+            if byte_at(src, start + 1) == 101 &&
+               byte_at(src, start + 2) == 102 &&
+               byte_at(src, start + 3) == 101 &&
+               byte_at(src, start + 4) == 114 { return "defer" }
+        } else if a == 119 {
             if byte_at(src, start + 1) == 104 &&
                byte_at(src, start + 2) == 105 &&
                byte_at(src, start + 3) == 108 &&
@@ -1435,6 +1440,19 @@ fn parse_stmt() -> int {
         tp += 1
         return new_node("continue", "")
     }
+    if is_kw("defer") {
+        tp += 1
+        let node = new_node("defer", "")
+        if is_op("{") {
+            add_child(node, parse_block())
+        } else {
+            add_child(node, parse_expr())
+        }
+        if is_op(";") {
+            tp += 1
+        }
+        return node
+    }
     if is_kw("return") {
         let ret_line = tline[tp]
         tp += 1
@@ -1959,6 +1977,7 @@ let mut arena_depth = 0
 let mut arena_poison = [0]
 let mut arena_safe = [0]
 let mut loop_depth = 0
+let mut in_defer = 0
 let mut range_ok = 0
 let mut cur_ret_ty = 5
 let mut cur_ret_name = ""
@@ -5161,7 +5180,27 @@ fn check_stmt(idx: int) {
         check_block(child_at(idx, 1))
         loop_depth -= 1
         locals_truncate(saved)
+    } else if kind == "defer" {
+        // The body is checked where it is written, with the
+        // scope at the defer statement; it runs at block exit.
+        // Control flow that would escape the body is rejected:
+        // return and ? would skip the remaining defers, and
+        // break/continue may only target a loop inside the
+        // body, so the loop depth resets here.
+        let saved_loop = loop_depth
+        loop_depth = 0
+        in_defer += 1
+        if nkind[nchild[idx]] == "block" {
+            check_block(nchild[idx])
+        } else {
+            check_expr(nchild[idx])
+        }
+        in_defer -= 1
+        loop_depth = saved_loop
     } else if kind == "return" {
+        if in_defer > 0 {
+            check_die("return inside defer:", "return")
+        }
         if arena_depth > 0 {
             check_node = idx
             check_die("return while an arena mark is live in",
@@ -5185,6 +5224,9 @@ fn check_stmt(idx: int) {
             check_expr(nchild[idx])
         }
     } else if kind == "break" || kind == "continue" {
+        if loop_depth == 0 && in_defer > 0 {
+            check_die(kind + " inside defer:", kind)
+        }
         if loop_depth == 0 {
             check_die("break/continue outside loop:", kind)
         }
@@ -5756,6 +5798,7 @@ fn check_lambda(idx: int) {
     let saved_ret = cur_ret_ty
     let saved_rn = cur_ret_name
     let saved_loop = loop_depth
+    let saved_defer = in_defer
     cur_ret_ty = lambda_ret_ty(idx)
     let r = lambda_ret_node(idx)
     if r >= 0 {
@@ -5764,6 +5807,7 @@ fn check_lambda(idx: int) {
         cur_ret_name = ""
     }
     loop_depth = 0
+    in_defer = 0
     if nkind[body] == "block" {
         check_block(body)
         if cur_ret_ty != 4 && cur_ret_ty != 5 && !block_returns(body) {
@@ -5786,6 +5830,7 @@ fn check_lambda(idx: int) {
     cur_ret_ty = saved_ret
     cur_ret_name = saved_rn
     loop_depth = saved_loop
+    in_defer = saved_defer
     locals_truncate(saved)
 }
 
@@ -6824,6 +6869,9 @@ fn check_expr_inner(idx: int) {
         // first so errors inside it win.
         check_expr(nchild[idx])
         check_node = idx
+        if in_defer > 0 && ntext[idx] == "?" {
+            check_die("? inside defer:", "?")
+        }
         if ntext[idx] != "?" {
             check_die("operator not supported yet:", ntext[idx])
         }
@@ -7424,7 +7472,7 @@ fn has_own_break(idx: int) -> bool {
     if nkind[idx] == "break" {
         return true
     }
-    if nkind[idx] == "while" || nkind[idx] == "for" || nkind[idx] == "lambda" {
+    if nkind[idx] == "while" || nkind[idx] == "for" || nkind[idx] == "lambda" || nkind[idx] == "defer" {
         return false
     }
     if nkind[idx] == "if" {
@@ -8685,6 +8733,17 @@ let mut gen_snap_depth = 0
 // trap, so falling off the end can never return garbage even
 // if the definite-return analysis and codegen drift apart.
 let mut gen_trap_end = 0
+// Block-scoped defer, expanded inline at compile time: a defer
+// statement registers {node, nsyms at registration} on this stack
+// and emits nothing; block fallthrough, break, continue, return
+// and ? propagation emit the relevant slice LIFO before the exit.
+// The nsyms snapshot pins name resolution to the defer point, so
+// a later shadowing let cannot hijack the body. No runtime cost,
+// and defer-free programs emit byte-identical C.
+let mut defer_node = [0]
+let mut defer_nsyms = [0]
+let mut ndefers = 0
+let mut loop_defer_base = 0
 
 // Piece writers: w2..w5 push each piece separately so call sites
 // never build a concatenated intermediate string; all pieces are
@@ -9840,7 +9899,13 @@ fn gen_expr(idx: int) {
         }
         w("({ AcheOpt _q = ")
         gen_expr(nchild[idx])
-        w("; if (_q.tag == 0) return _q; ")
+        if ndefers > 0 {
+            w("; if (_q.tag == 0) { ")
+            gen_expand_defers(0)
+            w("return _q; } ")
+        } else {
+            w("; if (_q.tag == 0) return _q; ")
+        }
         let pt = infer(idx)
         if pt == 1 {
             w("ache_i2f(_q.v); })")
@@ -11122,15 +11187,60 @@ fn gen_stmt(idx: int) {
         w(");\n")
         return
     }
+    if kind == "defer" {
+        if ndefers == len(defer_node) {
+            push(defer_node, idx)
+            push(defer_nsyms, nsyms)
+        } else {
+            defer_node[ndefers] = idx
+            defer_nsyms[ndefers] = nsyms
+        }
+        ndefers += 1
+        return
+    }
     if kind == "break" {
+        gen_expand_defers(loop_defer_base)
         w("break;\n")
         return
     }
     if kind == "continue" {
+        gen_expand_defers(loop_defer_base)
         w("continue;\n")
         return
     }
     if kind == "return" {
+        if ndefers > 0 {
+            // The return value is evaluated and saved first;
+            // defers then run innermost-first and cannot change
+            // it. In main they run before the finish check.
+            if nchild[idx] >= 0 && infer(nchild[idx]) == 4 {
+                gen_expr(nchild[idx])
+                w(";\n")
+                gen_expand_defers(0)
+                if gen_in_main != 0 {
+                    w("return ache_finish();\n")
+                } else {
+                    w("return;\n")
+                }
+            } else if nchild[idx] < 0 {
+                gen_expand_defers(0)
+                if gen_in_main != 0 {
+                    w("return ache_finish();\n")
+                } else {
+                    w("return;\n")
+                }
+            } else {
+                w("{ ")
+                gen_temp_decl(nchild[idx], "_ache_ret")
+                gen_expand_defers(0)
+                if gen_in_main != 0 {
+                    w("return ache_finish_code(_ache_ret); }\n")
+                } else {
+                    w("return _ache_ret; }\n")
+                }
+            }
+            return
+        }
         // A void return value (return print(1)) is a statement, not a
         // C return value: printf returns int in C. Bare return in
         // main must still return an int exit code.
@@ -11236,7 +11346,10 @@ fn gen_stmt(idx: int) {
         w("while (")
         gen_expr(child_at(idx, 0))
         w(") ")
+        let saved_base = loop_defer_base
+        loop_defer_base = ndefers
         gen_block(child_at(idx, 1))
+        loop_defer_base = saved_base
         return
     }
     if kind == "for" {
@@ -11292,11 +11405,17 @@ fn gen_for(idx: int) {
         w(";\n")
         let blk = child_at(idx, 1)
         let saved2 = nsyms
+        let saved_base = loop_defer_base
+        let saved_defer = ndefers
+        loop_defer_base = ndefers
         let mut c = nchild[blk]
         while c >= 0 {
             gen_stmt(c)
             c = nnext[c]
         }
+        gen_expand_defers(saved_defer)
+        ndefers = saved_defer
+        loop_defer_base = saved_base
         locals_truncate(saved2)
         gen_snap_depth -= 1
         w5("} free(_a", str(snap), "->data); free(_a", str(snap), "); }\n")
@@ -11322,7 +11441,10 @@ fn gen_for(idx: int) {
     w(" < _end; ")
     w(mangled)
     w("++) ")
+    let saved_base = loop_defer_base
+    loop_defer_base = ndefers
     gen_block(child_at(idx, 1))
+    loop_defer_base = saved_base
     w("}\n")
     locals_truncate(saved)
 }
@@ -11533,17 +11655,66 @@ fn gen_block(idx: int) {
     let saved = nsyms
     let trap_end = gen_trap_end
     gen_trap_end = 0
+    let saved_defer = ndefers
     w("{\n")
     let mut c = nchild[idx]
     while c >= 0 {
         gen_stmt(c)
         c = nnext[c]
     }
+    gen_expand_defers(saved_defer)
+    ndefers = saved_defer
     if trap_end != 0 {
         w("fflush(stdout); fprintf(stderr, \"function finished without returning a value\\n\"); ache_exit(1);\n")
     }
     w("}\n")
     locals_truncate(saved)
+}
+
+// Emit one deferred body with name resolution pinned to its
+// registration point: locals declared after the defer (which may
+// shadow names the body uses) are hidden during emission and
+// restored after, entry for entry.
+fn gen_expand_defer(node: int, snap: int) {
+    let mut save_name = [""]
+    let mut save_ty = [0]
+    let mut save_tname = [""]
+    let mut save_mut = [0]
+    let mut save_id = [0]
+    let mut i = snap + 1
+    while i <= nsyms {
+        push(save_name, sym_name[i])
+        push(save_ty, sym_ty[i])
+        push(save_tname, sym_tname[i])
+        push(save_mut, sym_mut[i])
+        push(save_id, sym_id[i])
+        i += 1
+    }
+    locals_truncate(snap)
+    let child = nchild[node]
+    if nkind[child] == "block" {
+        gen_block(child)
+    } else {
+        w("(void)(")
+        gen_expr(child)
+        w(");\n")
+    }
+    locals_truncate(snap)
+    i = 1
+    while i < len(save_name) {
+        sym_add(save_name[i], save_ty[i], save_tname[i], save_mut[i])
+        sym_id[nsyms] = save_id[i]
+        i += 1
+    }
+}
+
+fn gen_expand_defers(base: int) {
+    let top = ndefers
+    let mut i = top - 1
+    while i >= base {
+        gen_expand_defer(defer_node[i], defer_nsyms[i])
+        i -= 1
+    }
 }
 
 fn w_fn_header(c: int) {
@@ -11702,6 +11873,8 @@ fn gen_program(prog: int) {
                 w("(void)_env0;\n")
             }
             let body = lambda_body_node(li2)
+            ndefers = 0
+            loop_defer_base = 0
             if nkind[body] == "block" {
                 gen_block(body)
             } else if lambda_ret_ty(li2) == 4 {
@@ -11782,6 +11955,8 @@ fn gen_program(prog: int) {
         if ntext[c] != "main" && fn_ret_ty(ntext[c]) != 4 {
             gen_trap_end = 1
         }
+        ndefers = 0
+        loop_defer_base = 0
         gen_block(block)
         gen_trap_end = 0
         gen_in_main = 0

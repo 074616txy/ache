@@ -160,7 +160,7 @@ static const char *src; static const char *src_path; static size_t pos, srclen; 
 
 static const char *keywords[] = {
     "fn","let","mut","if","else","while","for","in","return","use",
-    "struct","enum","match","true","false","nil","break","continue",0
+    "struct","enum","match","true","false","nil","break","continue","defer",0
 };
 static int is_keyword(const char *s, size_t n) {
     /* Length, then first byte: within a length the first byte
@@ -189,6 +189,7 @@ static int is_keyword(const char *s, size_t n) {
         case 'm': return !memcmp(s + 1, "atch", 4);
         case 'f': return !memcmp(s + 1, "alse", 4);
         case 'b': return !memcmp(s + 1, "reak", 4);
+        case 'd': return !memcmp(s + 1, "efer", 4);
         default: return 0; }
     case 6: switch (s[0]) {
         case 'r': return !memcmp(s + 1, "eturn", 5);
@@ -445,12 +446,12 @@ enum { N_PROGRAM, N_USE, N_FN, N_PARAM, N_BLOCK, N_LET, N_IF, N_FOR, N_WHILE,
        N_RETURN, N_EXPR, N_CALL, N_FIELD, N_INDEX, N_BIN, N_UN, N_TRY,
        N_LAMBDA, N_IDENT, N_INT, N_FLOAT, N_STRING, N_BOOL, N_NIL, N_ARRAY,
        N_STRUCT, N_ENUM, N_MATCH, N_ARM, N_BREAK, N_CONTINUE, N_FNTYPE,
-       N_TPARAM, N_TYPEAPP, N_TRAIT, N_IMPL, N_ORPAT, N_INTERP };
+       N_TPARAM, N_TYPEAPP, N_TRAIT, N_IMPL, N_ORPAT, N_INTERP, N_DEFER };
 static const char *node_names[] = {
     "program","use","fn","param","block","let","if","for","while","return",
     "expr","call","field","index","bin","un","try","lambda","ident","int",
     "float","string","bool","nil","array","struct","enum","match","arm","break","continue","fntype",
-    "tparam","typeapp","trait","impl","orpat","interp"
+    "tparam","typeapp","trait","impl","orpat","interp","defer"
 };
 typedef struct { int kind, child, next, last, flag, line, col, file; const char *s; size_t n; } Node;
 static char **file_paths; static int nfile_paths, file_paths_cap;
@@ -1260,6 +1261,13 @@ static int parse_stmt(void) {
         nodes[node].line = name->line; nodes[node].col = name->col;
         bracket_depth++; add_child(node, parse_expr()); bracket_depth--;
         add_child(node, parse_block());
+        return node;
+    }
+    if (is_kw("defer")) {
+        tp++; int node = new_node(N_DEFER, 0, 0);
+        if (is_op("{")) add_child(node, parse_block());
+        else add_child(node, parse_expr());
+        if (is_op(";")) tp++;
         return node;
     }
     if (is_kw("break")) { tp++; return new_node(N_BREAK, 0, 0); }
@@ -2268,6 +2276,18 @@ static int gen_snap_depth;
    trap, so falling off the end can never return garbage even
    if the definite-return analysis and codegen drift apart. */
 static int gen_trap_end;
+/* Block-scoped defer, expanded inline at compile time: a defer
+   statement registers {node, nsyms at registration} on this stack
+   and emits nothing; block fallthrough, break, continue, return
+   and ? propagation emit the relevant slice LIFO before the exit.
+   The nsyms snapshot pins name resolution to the defer point, so
+   a later shadowing let cannot hijack the body. No runtime cost,
+   and defer-free programs emit byte-identical C. */
+static int *gen_defer_node, *gen_defer_nsyms;
+static int ngen_defers, gen_defers_cap;
+static int gen_loop_defer_base;
+static void gen_block(int idx);
+static void gen_expand_defers(int base);
 static int shadow_id(const char *name, size_t n) {
     if (local_find(name, n) >= 0 || global_lookup(name, n) >= 0)
         return ++gen_name_seq;
@@ -3587,7 +3607,11 @@ static void gen_expr(int idx) {
                after the outer operand is already stored. */
             if (nd->n != 1) cg_die("try operator", idx);
             printf("({ AcheOpt _q = "); gen_expr(nd->child);
-            printf("; if (_q.tag == 0) return _q; ");
+            if (ngen_defers) {
+                printf("; if (_q.tag == 0) { ");
+                gen_expand_defers(0);
+                printf("return _q; } ");
+            } else printf("; if (_q.tag == 0) return _q; ");
             int pt = infer(idx);
             if (pt == TY_FLOAT) printf("ache_i2f(_q.v); })");
             else if (pt == TY_STR) printf("(const char*)(uintptr_t)_q.v; })");
@@ -3860,9 +3884,48 @@ static void gen_stmt(int idx) {
                may still trap (1 / 0;), so it must be evaluated. */
             printf("(void)("); gen_expr(nd->child); printf(");\n");
             break;
-        case N_BREAK: printf("break;\n"); break;
-        case N_CONTINUE: printf("continue;\n"); break;
+        case N_DEFER:
+            if (ngen_defers == gen_defers_cap) {
+                gen_defers_cap = gen_defers_cap*2 + 16;
+                gen_defer_node = realloc(gen_defer_node,
+                                         gen_defers_cap*sizeof(int));
+                gen_defer_nsyms = realloc(gen_defer_nsyms,
+                                          gen_defers_cap*sizeof(int));
+                if (!gen_defer_node || !gen_defer_nsyms) exit(1);
+            }
+            gen_defer_node[ngen_defers] = idx;
+            gen_defer_nsyms[ngen_defers] = nsyms;
+            ngen_defers++;
+            break;
+        case N_BREAK:
+            gen_expand_defers(gen_loop_defer_base);
+            printf("break;\n"); break;
+        case N_CONTINUE:
+            gen_expand_defers(gen_loop_defer_base);
+            printf("continue;\n"); break;
         case N_RETURN:
+            if (ngen_defers) {
+                /* The return value is evaluated and saved first;
+                   defers then run innermost-first and cannot change
+                   it. In main they run before the finish check. */
+                if (nd->child >= 0 && infer(nd->child) == TY_VOID) {
+                    gen_expr(nd->child);
+                    printf(";\n");
+                    gen_expand_defers(0);
+                    printf("return%s;\n", gen_in_main ? " ache_finish()" : "");
+                } else if (nd->child < 0) {
+                    gen_expand_defers(0);
+                    printf("return%s;\n", gen_in_main ? " ache_finish()" : "");
+                } else {
+                    printf("{ ");
+                    gen_temp_decl(nd->child, "_ache_ret");
+                    gen_expand_defers(0);
+                    if (gen_in_main)
+                        printf("return ache_finish_code(_ache_ret); }\n");
+                    else printf("return _ache_ret; }\n");
+                }
+                break;
+            }
             /* A void return value (return print(1)) is a statement, not a
                C return value: printf returns int in C. Bare return in
                main must still return an int exit code. */
@@ -3901,9 +3964,14 @@ static void gen_stmt(int idx) {
             }
             break;
         }
-        case N_WHILE:
+        case N_WHILE: {
             printf("while ("); gen_expr(child_at(idx,0)); printf(") ");
-            gen_block(child_at(idx,1)); break;
+            int saved_base = gen_loop_defer_base;
+            gen_loop_defer_base = ngen_defers;
+            gen_block(child_at(idx,1));
+            gen_loop_defer_base = saved_base;
+            break;
+        }
         case N_FOR: {
             int range = child_at(idx,0);
             if (is_array_ty(infer(range))) {
@@ -3947,7 +4015,13 @@ static void gen_stmt(int idx) {
                 printf(";\n");
                 int blk = child_at(idx,1);
                 int saved2 = nsyms;
+                int saved_base = gen_loop_defer_base;
+                int saved_defer = ngen_defers;
+                gen_loop_defer_base = ngen_defers;
                 for (int c = nodes[blk].child; c >= 0; c = nodes[c].next) gen_stmt(c);
+                gen_expand_defers(saved_defer);
+                ngen_defers = saved_defer;
+                gen_loop_defer_base = saved_base;
                 locals_truncate(saved2);
                 gen_snap_depth--;
                 /* The snapshot never escapes, so free it on the
@@ -3973,7 +4047,10 @@ static void gen_stmt(int idx) {
             printf("; "); print_sym_name(nd->s, nd->n, id);
             printf(" < _end; "); print_sym_name(nd->s, nd->n, id);
             printf("++) ");
-            gen_block(child_at(idx,1));
+            { int saved_base = gen_loop_defer_base;
+              gen_loop_defer_base = ngen_defers;
+              gen_block(child_at(idx,1));
+              gen_loop_defer_base = saved_base; }
             printf("}\n");
             locals_truncate(saved);
             break;
@@ -3985,12 +4062,49 @@ static void gen_block(int idx) {
     int saved = nsyms;
     int trap_end = gen_trap_end;
     gen_trap_end = 0;
+    int saved_defer = ngen_defers;
     printf("{\n");
     for (int c = nodes[idx].child; c >= 0; c = nodes[c].next) gen_stmt(c);
+    gen_expand_defers(saved_defer);
+    ngen_defers = saved_defer;
     if (trap_end)
         printf("fflush(stdout); fprintf(stderr, \"function finished without returning a value\\n\"); ache_exit(1);\n");
     printf("}\n");
     locals_truncate(saved);
+}
+/* Emit one deferred body with name resolution pinned to its
+   registration point: locals declared after the defer (which may
+   shadow names the body uses) are hidden during emission and
+   restored after, entry for entry. */
+static void gen_expand_defer(int node, int snap) {
+    int cur = nsyms;
+    int nsave = cur > snap ? cur - snap : 0;
+    Sym *saved = 0;
+    if (nsave) {
+        saved = malloc(nsave * sizeof(Sym));
+        if (!saved) exit(1);
+        memcpy(saved, syms + snap, nsave * sizeof(Sym));
+    }
+    locals_truncate(snap);
+    int child = nodes[node].child;
+    if (nodes[child].kind == N_BLOCK) gen_block(child);
+    else { printf("(void)("); gen_expr(child); printf(");\n"); }
+    locals_truncate(snap);
+    for (int i = 0; i < nsave; i++) {
+        local_add(saved[i].name, saved[i].n, saved[i].ty);
+        syms[nsyms-1].tname = saved[i].tname;
+        syms[nsyms-1].tn = saved[i].tn;
+        syms[nsyms-1].mut = saved[i].mut;
+        syms[nsyms-1].aux = saved[i].aux;
+        syms[nsyms-1].auxn = saved[i].auxn;
+        syms[nsyms-1].id = saved[i].id;
+    }
+    free(saved);
+}
+static void gen_expand_defers(int base) {
+    int top = ngen_defers;
+    for (int i = top - 1; i >= base; i--)
+        gen_expand_defer(gen_defer_node[i], gen_defer_nsyms[i]);
 }
 
 /* ---------- check: names, scope, mutability, arity ---------- */
@@ -4104,6 +4218,7 @@ static size_t **fn_param_nlens;
 static int *fn_ret_tys;
 static int fn_tys_cap;
 static int check_loop_depth;
+static int check_in_defer;
 static int check_range_ok; /* a range is only legal as a for iterable */
 static int cur_ret_ty;
 static const char *cur_ret_tname; static size_t cur_ret_tn;
@@ -4693,7 +4808,25 @@ static void check_stmt(int idx) {
             locals_truncate(saved);
             break;
         }
+        case N_DEFER: {
+            /* The body is checked where it is written, with the
+               scope at the defer statement; it runs at block exit.
+               Control flow that would escape the body is rejected:
+               return and ? would skip the remaining defers, and
+               break/continue may only target a loop inside the
+               body, so the loop depth resets here. */
+            int saved_loop = check_loop_depth;
+            check_loop_depth = 0;
+            check_in_defer++;
+            if (nodes[nd->child].kind == N_BLOCK) check_block(nd->child);
+            else check_expr(nd->child);
+            check_in_defer--;
+            check_loop_depth = saved_loop;
+            break;
+        }
         case N_RETURN:
+            if (check_in_defer)
+                check_die("return inside defer:", "return", 6);
             if (arena_depth > 0) {
                 check_node = idx;
                 check_die("return while an arena mark is live in",
@@ -4714,6 +4847,11 @@ static void check_stmt(int idx) {
             if (nd->child >= 0) check_expr(nd->child);
             break;
         case N_BREAK: case N_CONTINUE:
+            if (!check_loop_depth && check_in_defer)
+                check_die(nd->kind==N_BREAK ? "break inside defer:"
+                                            : "continue inside defer:",
+                          nd->kind==N_BREAK?"break":"continue",
+                          nd->kind==N_BREAK?5:8);
             if (!check_loop_depth)
                 check_die("break/continue outside loop:", nd->kind==N_BREAK?"break":"continue", nd->kind==N_BREAK?5:8);
             break;
@@ -5549,6 +5687,8 @@ static void check_expr(int idx) {
                first so errors inside it win. */
             check_expr(nd->child);
             check_node = idx;
+            if (check_in_defer && nd->n == 1)
+                check_die("? inside defer:", "?", 1);
             if (nd->n != 1)
                 check_die("operator not supported yet:", nd->s, nd->n);
             int t = infer(nd->child);
@@ -5648,11 +5788,13 @@ static void check_expr(int idx) {
             int saved_ret = cur_ret_ty;
             const char *saved_rn = cur_ret_tname; size_t saved_rnn = cur_ret_tn;
             int saved_loop = check_loop_depth;
+            int saved_defer = check_in_defer;
             cur_ret_ty = lambda_ret_ty(idx);
             { int r = lambda_ret_node(idx);
               if (r >= 0) cur_ret_tname = type_node_name(r, &cur_ret_tn);
               else { cur_ret_tname = 0; cur_ret_tn = 0; } }
             check_loop_depth = 0;
+            check_in_defer = 0;
             if (nodes[body].kind == N_BLOCK) {
                 check_block(body);
                 if (cur_ret_ty != TY_VOID && cur_ret_ty != TY_UNKNOWN &&
@@ -5675,6 +5817,7 @@ static void check_expr(int idx) {
             }
             cur_ret_ty = saved_ret; cur_ret_tname = saved_rn;
             cur_ret_tn = saved_rnn; check_loop_depth = saved_loop;
+            check_in_defer = saved_defer;
             locals_truncate(saved);
             break;
         }
@@ -8121,7 +8264,7 @@ static int has_own_break(int idx) {
     if (idx < 0) return 0;
     if (nodes[idx].kind == N_BREAK) return 1;
     if (nodes[idx].kind == N_WHILE || nodes[idx].kind == N_FOR ||
-        nodes[idx].kind == N_LAMBDA) return 0;
+        nodes[idx].kind == N_LAMBDA || nodes[idx].kind == N_DEFER) return 0;
     if (nodes[idx].kind == N_IF) {
         int els = child_at(idx, 2);
         if (is_lit_bool(child_at(idx, 0), "true"))
@@ -11887,6 +12030,7 @@ static void gen_program(int prog) {
         else
             printf("(void)_env0;\n");
         int body = lambda_body_node(i);
+        ngen_defers = 0; gen_loop_defer_base = 0;
         if (nodes[body].kind == N_BLOCK) gen_block(body);
         else if (lambda_ret_ty(i) == TY_VOID) {
             printf("(void)("); gen_expr(body); printf(");\n");
@@ -11957,6 +12101,7 @@ static void gen_program(int prog) {
         }
         gen_in_main = is_main;
         gen_trap_end = !is_main && ret != TY_VOID;
+        ngen_defers = 0; gen_loop_defer_base = 0;
         gen_block(block);
         gen_trap_end = 0;
         gen_in_main = 0;
@@ -12345,7 +12490,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
     if (nnodes >= ACHE_MODULE_MAX_NODES) { fprintf(stderr, "corrupt .acheb: too many nodes (limit %d)\n", ACHE_MODULE_MAX_NODES); exit(1); }
     if (r->at >= r->len) { fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1); }
     int kind = r->p[r->at++];
-    if (kind > N_INTERP) { fprintf(stderr, "corrupt .acheb: bad node kind %d\n", kind); exit(1); }
+    if (kind > N_DEFER) { fprintf(stderr, "corrupt .acheb: bad node kind %d\n", kind); exit(1); }
     /* pack writes a program root, a mut flag (0 or 1, and 1 only
        on a let), and 1-based positions that fit the int fields
        they are read back into. Anything else is not a module
@@ -12677,7 +12822,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
             [N_FLOAT]=0,[N_STRING]=0,[N_BOOL]=0,[N_NIL]=0,[N_ARRAY]=0,
             [N_STRUCT]=0,[N_ENUM]=0,[N_MATCH]=2,[N_ARM]=2,
             [N_BREAK]=0,[N_CONTINUE]=0,[N_FNTYPE]=1,
-            [N_TPARAM]=0,[N_TYPEAPP]=1,[N_TRAIT]=0,[N_IMPL]=1,[N_ORPAT]=2,[N_INTERP]=1 };
+            [N_TPARAM]=0,[N_TYPEAPP]=1,[N_TRAIT]=0,[N_IMPL]=1,[N_ORPAT]=2,[N_INTERP]=1,[N_DEFER]=1 };
         static const int max_kids[] = {
             [N_PROGRAM]=-1,[N_USE]=-1,[N_FN]=-1,[N_PARAM]=1,[N_BLOCK]=-1,
             [N_LET]=2,[N_IF]=3,[N_FOR]=2,[N_WHILE]=2,[N_RETURN]=1,
@@ -12686,7 +12831,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
             [N_FLOAT]=0,[N_STRING]=0,[N_BOOL]=0,[N_NIL]=0,[N_ARRAY]=-1,
             [N_STRUCT]=-1,[N_ENUM]=-1,[N_MATCH]=-1,[N_ARM]=3,
             [N_BREAK]=0,[N_CONTINUE]=0,[N_FNTYPE]=-1,
-            [N_TPARAM]=-1,[N_TYPEAPP]=-1,[N_TRAIT]=-1,[N_IMPL]=-1,[N_ORPAT]=-1,[N_INTERP]=1 };
+            [N_TPARAM]=-1,[N_TYPEAPP]=-1,[N_TRAIT]=-1,[N_IMPL]=-1,[N_ORPAT]=-1,[N_INTERP]=1,[N_DEFER]=1 };
         int bad = kids < (uint64_t)min_kids[kind] ||
                   (max_kids[kind] >= 0 && kids > (uint64_t)max_kids[kind]);
         int i = 0;
@@ -12749,7 +12894,11 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
             case N_BLOCK:
                 bad = !(ck == N_LET || ck == N_IF || ck == N_FOR ||
                         ck == N_WHILE || ck == N_RETURN || ck == N_EXPR ||
-                        ck == N_BREAK || ck == N_CONTINUE); break;
+                        ck == N_BREAK || ck == N_CONTINUE ||
+                        ck == N_DEFER); break;
+            case N_DEFER:
+                /* one child: a block body or a deferred expression */
+                bad = !(expr || ck == N_BLOCK); break;
             case N_IF:
                 bad = i == 0 ? !expr : i == 1 ? ck != N_BLOCK
                                               : !(ck == N_BLOCK || ck == N_IF);

@@ -86,7 +86,12 @@ fn keyword_text(src: string, start: int, word_len: int, first: int) -> string {
         }
     } else if word_len == 5 {
         let a = first
-        if a == 119 {
+        if a == 100 {
+            if byte_at(src, start + 1) == 101 &&
+               byte_at(src, start + 2) == 102 &&
+               byte_at(src, start + 3) == 101 &&
+               byte_at(src, start + 4) == 114 { return "defer" }
+        } else if a == 119 {
             if byte_at(src, start + 1) == 104 &&
                byte_at(src, start + 2) == 105 &&
                byte_at(src, start + 3) == 108 &&
@@ -1489,6 +1494,19 @@ fn parse_stmt() -> int {
         tp += 1
         return new_node("continue", "")
     }
+    if is_kw("defer") {
+        tp += 1
+        let node = new_node("defer", "")
+        if is_op("{") {
+            add_child(node, parse_block())
+        } else {
+            add_child(node, parse_expr())
+        }
+        if is_op(";") {
+            tp += 1
+        }
+        return node
+    }
     if is_kw("return") {
         let ret_line = tline[tp]
         tp += 1
@@ -2677,6 +2695,7 @@ let mut arena_depth = 0
 let mut arena_poison = [0]
 let mut arena_safe = [0]
 let mut loop_depth = 0
+let mut in_defer = 0
 let mut range_ok = 0
 let mut cur_ret_ty = 5
 let mut cur_ret_name = ""
@@ -5874,7 +5893,27 @@ fn check_stmt(idx: int) {
         check_block(child_at(idx, 1))
         loop_depth -= 1
         locals_truncate(saved)
+    } else if kind == "defer" {
+        // The body is checked where it is written, with the
+        // scope at the defer statement; it runs at block exit.
+        // Control flow that would escape the body is rejected:
+        // return and ? would skip the remaining defers, and
+        // break/continue may only target a loop inside the
+        // body, so the loop depth resets here.
+        let saved_loop = loop_depth
+        loop_depth = 0
+        in_defer += 1
+        if nkind[nchild[idx]] == "block" {
+            check_block(nchild[idx])
+        } else {
+            check_expr(nchild[idx])
+        }
+        in_defer -= 1
+        loop_depth = saved_loop
     } else if kind == "return" {
+        if in_defer > 0 {
+            check_die("return inside defer:", "return")
+        }
         if arena_depth > 0 {
             check_node = idx
             check_die("return while an arena mark is live in",
@@ -5898,6 +5937,9 @@ fn check_stmt(idx: int) {
             check_expr(nchild[idx])
         }
     } else if kind == "break" || kind == "continue" {
+        if loop_depth == 0 && in_defer > 0 {
+            check_die(kind + " inside defer:", kind)
+        }
         if loop_depth == 0 {
             check_die("break/continue outside loop:", kind)
         }
@@ -6469,6 +6511,7 @@ fn check_lambda(idx: int) {
     let saved_ret = cur_ret_ty
     let saved_rn = cur_ret_name
     let saved_loop = loop_depth
+    let saved_defer = in_defer
     cur_ret_ty = lambda_ret_ty(idx)
     let r = lambda_ret_node(idx)
     if r >= 0 {
@@ -6477,6 +6520,7 @@ fn check_lambda(idx: int) {
         cur_ret_name = ""
     }
     loop_depth = 0
+    in_defer = 0
     if nkind[body] == "block" {
         check_block(body)
         if cur_ret_ty != 4 && cur_ret_ty != 5 && !block_returns(body) {
@@ -6499,6 +6543,7 @@ fn check_lambda(idx: int) {
     cur_ret_ty = saved_ret
     cur_ret_name = saved_rn
     loop_depth = saved_loop
+    in_defer = saved_defer
     locals_truncate(saved)
 }
 
@@ -7533,6 +7578,9 @@ fn check_expr_inner(idx: int) {
         // first so errors inside it win.
         check_expr(nchild[idx])
         check_node = idx
+        if in_defer > 0 && ntext[idx] == "?" {
+            check_die("? inside defer:", "?")
+        }
         if ntext[idx] != "?" {
             check_die("operator not supported yet:", ntext[idx])
         }
@@ -8133,7 +8181,7 @@ fn has_own_break(idx: int) -> bool {
     if nkind[idx] == "break" {
         return true
     }
-    if nkind[idx] == "while" || nkind[idx] == "for" || nkind[idx] == "lambda" {
+    if nkind[idx] == "while" || nkind[idx] == "for" || nkind[idx] == "lambda" || nkind[idx] == "defer" {
         return false
     }
     if nkind[idx] == "if" {

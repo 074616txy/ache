@@ -161,6 +161,16 @@ let mut snap_traps = 0
 let mut snap_runtime = false
 let mut snap_simd = 0
 let mut rt_used_snap = []
+// Block-scoped defer, expanded inline at compile time like the
+// C backend: registration records the node and the live-local
+// count at the defer statement; block fallthrough, break,
+// continue and return re-lower the relevant slice LIFO before
+// the exit, with name resolution pinned to the snapshot.
+let mut defer_node = [0]
+let mut defer_live = [0]
+let mut ndefers = 0
+let mut loop_defer_base = 0
+let mut defer_expand_depth = 0
 
 fn fail_native(msg: string) {
     eprint("native subset: " + esc_path(msg))
@@ -6077,7 +6087,10 @@ fn loop_native(i: int) {
             bind_local(ntext[i], kind, 0)
         }
     }
+    let saved_base = loop_defer_base
+    loop_defer_base = ndefers
     stmt_native(nnext[a])
+    loop_defer_base = saved_base
     label_define(loop_next)
     if nkind[i] == "for" {
         lo_step_sr(sr_saved)
@@ -6174,17 +6187,67 @@ fn check_annotation_native(let_node: int, init_kind: int) -> int {
     return want
 }
 
+fn expand_defer_native(node: int, snap: int) {
+    let mut save_name = [""]
+    let mut save_k = [0]
+    let mut save_slot = [0]
+    let mut save_mut = [0]
+    let mut i = snap + 1
+    while i <= live {
+        push(save_name, local_names[i])
+        push(save_k, local_k[i])
+        push(save_slot, local_slots[i])
+        push(save_mut, local_mut[i])
+        i += 1
+    }
+    live = snap
+    let end_saved = loop_end
+    let next_saved = loop_next
+    loop_end = -1
+    loop_next = -1
+    defer_expand_depth += 1
+    let child = nchild[node]
+    if nkind[child] == "block" {
+        stmt_native(child)
+    } else {
+        expr_native(child)
+    }
+    defer_expand_depth -= 1
+    loop_end = end_saved
+    loop_next = next_saved
+    live = snap
+    i = 1
+    while i < len(save_name) {
+        native_local(save_name[i], save_k[i], save_slot[i])
+        local_mut[live] = save_mut[i]
+        i += 1
+    }
+}
+
+fn expand_defers_native(base: int) {
+    let top = ndefers
+    let mut i = top - 1
+    while i >= base {
+        expand_defer_native(defer_node[i], defer_live[i])
+        i -= 1
+    }
+}
+
 fn stmt_native(i: int) {
     let k = nkind[i]
     let a = nchild[i]
     if k == "block" {
         let saved = live
         let saved_slot = next_slot
+        let saved_defer = ndefers
         let mut c = a
         while c >= 0 {
             stmt_native(c)
             c = nnext[c]
         }
+        expand_defers_native(saved_defer)
+        ndefers = saved_defer
+        live = saved
         locals_truncate_native(saved)
         next_slot = saved_slot
     } else if k == "let" {
@@ -6203,8 +6266,20 @@ fn stmt_native(i: int) {
         void_ok = 1
         expr_native(a)
         void_ok = 0
+    else if k == "defer" {
+        if ndefers == len(defer_node) {
+            push(defer_node, i)
+            push(defer_live, live)
+        } else {
+            defer_node[ndefers] = i
+            defer_live[ndefers] = live
+        }
+        ndefers += 1
     }
     else if k == "return" {
+        if defer_expand_depth > 0 {
+            fail_native("return in defer")
+        }
         if a >= 0 {
             if cur_ret == 7 { void_ok = 1 }
             tail_ok = 1
@@ -6221,7 +6296,15 @@ fn stmt_native(i: int) {
                 return
             }
             emit_copy_value(cur_ret)
+            if ndefers > 0 {
+                let home = save_result()
+                expand_defers_native(0)
+                emit_mov_load_rbp(rax, home)
+            }
         } else {
+            if ndefers > 0 {
+                expand_defers_native(0)
+            }
             if cur_ret != 7 { fail_native("return type") }
             emit_mov_imm32(rax, 0)
         }
@@ -6236,8 +6319,14 @@ fn stmt_native(i: int) {
         if nnext[nnext[a]] >= 0 { stmt_native(nnext[nnext[a]]) }
         label_define(done)
     } else if k == "while" || k == "for" { loop_native(i) }
-    else if k == "break" && loop_end >= 0 { emit_jmp(loop_end) }
-    else if k == "continue" && loop_next >= 0 { emit_jmp(loop_next) }
+    else if k == "break" && loop_end >= 0 {
+        expand_defers_native(loop_defer_base)
+        emit_jmp(loop_end)
+    }
+    else if k == "continue" && loop_next >= 0 {
+        expand_defers_native(loop_defer_base)
+        emit_jmp(loop_next)
+    }
     else { fail_native("statement " + k) }
 }
 
@@ -11883,6 +11972,9 @@ fn reserve_frame() -> int {
     frame_slots = 0
     ret_count = 0
     locals_truncate_native(0)
+        ndefers = 0
+        loop_defer_base = 0
+        defer_expand_depth = 0
     emit_prologue(1)
     let pos = len(code) - 4
     frame_hot = cur_hot

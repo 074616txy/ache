@@ -91,7 +91,12 @@ fn keyword_text(src: string, start: int, word_len: int, first: int) -> string {
         }
     } else if word_len == 5 {
         let a = first
-        if a == 119 {
+        if a == 100 {
+            if byte_at(src, start + 1) == 101 &&
+               byte_at(src, start + 2) == 102 &&
+               byte_at(src, start + 3) == 101 &&
+               byte_at(src, start + 4) == 114 { return "defer" }
+        } else if a == 119 {
             if byte_at(src, start + 1) == 104 &&
                byte_at(src, start + 2) == 105 &&
                byte_at(src, start + 3) == 108 &&
@@ -1632,6 +1637,19 @@ fn parse_stmt() -> int {
     if is_kw("continue") {
         tp += 1
         return new_node("continue", "")
+    }
+    if is_kw("defer") {
+        tp += 1
+        let node = new_node("defer", "")
+        if is_op("{") {
+            add_child(node, parse_block())
+        } else {
+            add_child(node, parse_expr())
+        }
+        if is_op(";") {
+            tp += 1
+        }
+        return node
     }
     if is_kw("return") {
         let ret_line = tline[tp]
