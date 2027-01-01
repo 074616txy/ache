@@ -1151,6 +1151,12 @@ static int infer_compute(int idx) {
             return et == TY_STR ? TY_ARR_STR : et == TY_FLOAT ? TY_ARR_FLOAT :
                    et == TY_BOOL ? TY_ARR_BOOL : TY_ARR;
         }
+        case N_TRY: {
+            if (nd->n != 1) return TY_UNKNOWN;
+            size_t snn = 0;
+            const char *sn = expr_type_name(nd->child, &snn);
+            return sn ? opt_payload_ty(sn, snn, 0) : TY_UNKNOWN;
+        }
         case N_MATCH: {
             int arm = nodes[nd->child].next;
             if (arm < 0) return TY_UNKNOWN;
@@ -1401,6 +1407,10 @@ static int expr_has_effect(int idx); /* memoizing wrapper below */
 static int expr_has_effect_compute(int idx) {
     Node *nd = &nodes[idx];
     if (nd->kind == N_CALL || nd->kind == N_INDEX) return 1;
+    /* a ? may return from the function: which side of a neighbour
+       runs first is observable even when the operand is a plain
+       variable */
+    if (nd->kind == N_TRY && nd->n == 1) return 1;
     if (nd->kind == N_BIN &&
         ((nd->n == 1 && strchr("=/%", nd->s[0])) ||
          is_compound_op(nd->s, nd->n) ||
@@ -2383,6 +2393,22 @@ static void gen_expr(int idx) {
             }
             printf(")");
             if (seq) printf("; })");
+            break;
+        }
+        case N_TRY: {
+            /* The operand runs once into _q; tag 0 is exactly the
+               value to propagate (None, or Err with its payload
+               already packed), so the early return forwards it
+               bit for bit. Nested ?s shadow _q inside themselves,
+               after the outer operand is already stored. */
+            if (nd->n != 1) cg_die("try operator", idx);
+            printf("({ AcheOpt _q = "); gen_expr(nd->child);
+            printf("; if (_q.tag == 0) return _q; ");
+            int pt = infer(idx);
+            if (pt == TY_FLOAT) printf("ache_i2f(_q.v); })");
+            else if (pt == TY_STR) printf("(const char*)(uintptr_t)_q.v; })");
+            else if (pt == TY_BOOL) printf("(bool)_q.v; })");
+            else printf("_q.v; })");
             break;
         }
         case N_FIELD: {
@@ -3503,15 +3529,42 @@ static void check_expr(int idx) {
             }
             break;
         }
-        case N_TRY: /* parsed, but Option/Result are not in yet: fail
-                    here with a directed message, not later in
-                    codegen as an unsupported expression. The child
-                    is checked first so errors inside it win. */
+        case N_TRY: {
+            /* ? unwraps Some/Ok and returns None/Err from the
+               enclosing function. Only the error channel is
+               constrained: the payload type is independent of the
+               function's own payload, but a Result's Err type must
+               agree. ?. stays rejected. The child is checked
+               first so errors inside it win. */
             check_expr(nd->child);
             check_node = idx;
-            check_die("operator not supported yet:",
-                      nd->n ? nd->s : "?", nd->n ? nd->n : 1);
+            if (nd->n != 1)
+                check_die("operator not supported yet:", nd->s, nd->n);
+            int t = infer(nd->child);
+            if (t != TY_OPTION && t != TY_RESULT)
+                check_die("? needs an Option or Result operand, not",
+                          "?", 1);
+            if (cur_ret_ty != t)
+                check_die(t == TY_OPTION
+                    ? "? on Option needs a function returning Option in"
+                    : "? on Result needs a function returning Result in",
+                    "?", 1);
+            size_t gn = 0;
+            const char *got = expr_type_name(nd->child, &gn);
+            if (t == TY_RESULT && got) {
+                int e_got = opt_payload_ty(got, gn, 1);
+                int e_want = cur_ret_tname
+                    ? opt_payload_ty(cur_ret_tname, cur_ret_tn, 1)
+                    : TY_UNKNOWN;
+                if (e_got != TY_UNKNOWN && e_want != TY_UNKNOWN &&
+                    e_got != e_want)
+                    check_die("? error type mismatch in", got, gn);
+            }
+            if (!got || opt_payload_ty(got, gn, 0) == TY_UNKNOWN)
+                check_die("? needs a fully known Option or Result type, not",
+                          "?", 1);
             break;
+        }
         case N_LAMBDA: /* parsed, but function values are not in
                     yet: fail here with a directed message, not
                     later in codegen. The body is not checked: its
@@ -4785,6 +4838,7 @@ static void check_program(int prog) {
     /* Global initializers run in source order at the top of main, so
        each may reference earlier globals (already initialized) but not
        later ones. Check them in that order and record the real type. */
+    cur_ret_ty = TY_UNKNOWN; cur_ret_tname = 0; cur_ret_tn = 0;
     {
         int gi = 0;
         for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
