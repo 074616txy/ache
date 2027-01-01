@@ -3927,4 +3927,95 @@ if [ "${ACHE_NATIVE:-}" = "1" ]; then
 else
     echo "SKIP native suite (set ACHE_NATIVE=1 to run)"
 fi
+# --- stdlib-str-math regression block (rebased onto 1bd0201) ---
+# clamp/signum are polymorphic like abs/min/max: clamp is
+# min(max(x, lo), hi) (NaN propagates, signed zeros follow min/max)
+# and lo > hi traps; signum is -1/0/1 for int and float (both zeros
+# are 0) and traps on NaN, which int cannot return. pow_int is
+# exact (0^0 is 1), traps on a negative exponent and on overflow
+# instead of wrapping. capitalize folds only the first ASCII byte;
+# is_alnum is is_digit or is_alpha.
+printf 'fn main() { print(clamp(5, 1, 3)) print(clamp(-5, 1, 3)) print(clamp(2, 1, 3)) print(clamp(2.5, 0.0, 2.0)) print(clamp(-1.5, 0.0, 2.0)) print(clamp(1.5, 0.0, 2.0)) let nan = 0.0 / 0.0 print(clamp(nan, 0.0, 1.0) != clamp(nan, 0.0, 1.0)) print(clamp(0.5, nan, 1.0) != clamp(0.5, nan, 1.0)) print(clamp(0.5, 0.0, nan) != clamp(0.5, 0.0, nan)) print(str_float(clamp(-0.0, 0.0, 1.0))) print(str_float(clamp(0.0, -1.0, -0.0))) print(signum(-7)) print(signum(0)) print(signum(7)) print(signum(-2.5)) print(signum(0.0)) print(signum(-0.0)) print(signum(2.5)) print(pow_int(2, 10)) print(pow_int(2, 0)) print(pow_int(0, 0)) print(pow_int(0, 5)) print(pow_int(-2, 3)) print(pow_int(-2, 62)) print(pow_int(-2, 63)) print(pow_int(10, 18)) print(pow_int(1, 9223372036854775807)) print(pow_int(-1, 9223372036854775807)) print(capitalize("hello")) print(capitalize("hELLO")) print(capitalize("Hello")) print(len(capitalize(""))) print(capitalize("9lives")) print(capitalize(" hello")) print(is_alnum(48)) print(is_alnum(57)) print(is_alnum(65)) print(is_alnum(122)) print(is_alnum(95)) print(is_alnum(32)) print(is_alnum(-1)) print(is_alnum(200)) }\n' > $T/ache-clampsign.ache
+"$SEED" emit-c $T/ache-clampsign.ache > $T/ache-clampsign.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-clampsign $T/ache-clampsign.c
+[ "$($T/ache-clampsign)" = "3
+1
+2
+2
+0
+1.5
+1
+1
+1
+0.0
+-0.0
+-1
+0
+1
+-1
+0
+0
+1
+1024
+1
+1
+0
+-8
+4611686018427387904
+-9223372036854775808
+1000000000000000000
+1
+-1
+Hello
+HELLO
+Hello
+0
+9lives
+ hello
+1
+1
+1
+1
+0
+0
+0
+0" ] || { echo "FAIL clamp/signum/pow_int/capitalize/is_alnum"; $T/ache-clampsign; exit 1; }
+check_diff $T/ache-clampsign.ache
+emit_diff $T/ache-clampsign.ache
+for trap in 'print(clamp(1, 3, 2))' 'print(clamp(1.0, 3.0, 2.0))' 'print(signum(0.0 / 0.0))' 'print(pow_int(2, -1))' 'print(pow_int(2, 63))' 'print(pow_int(10, 19))' 'print(pow_int(-9223372036854775807 - 1, 2))'; do
+    printf 'fn main() { %s }\n' "$trap" > $T/ache-clampsign-trap.ache
+    "$SEED" emit-c $T/ache-clampsign-trap.ache > $T/ache-clampsign-trap.c
+    cc -O2 -Wall -Wextra -Werror -o $T/ache-clampsign-trap $T/ache-clampsign-trap.c
+    rc=0; $T/ache-clampsign-trap > /dev/null 2>&1 || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL trap $trap rc=$rc"; exit 1; }
+done
+reject "clamp arity" 'fn main() { print(clamp(1, 2)) }'
+check_diff $T/ache-reject.ache
+reject "clamp mixed types" 'fn main() { print(clamp(1, 0, 2.0)) }'
+check_diff $T/ache-reject.ache
+reject "clamp string" 'fn main() { print(clamp("a", "b", "c")) }'
+check_diff $T/ache-reject.ache
+reject "signum string" 'fn main() { print(signum("x")) }'
+check_diff $T/ache-reject.ache
+reject "signum arity" 'fn main() { print(signum(1, 2)) }'
+check_diff $T/ache-reject.ache
+reject "pow_int float base" 'fn main() { print(pow_int(2.0, 3)) }'
+check_diff $T/ache-reject.ache
+reject "pow_int arity" 'fn main() { print(pow_int(2)) }'
+check_diff $T/ache-reject.ache
+reject "capitalize int arg" 'fn main() { print(capitalize(1)) }'
+check_diff $T/ache-reject.ache
+reject "is_alnum string arg" 'fn main() { print(is_alnum("a")) }'
+check_diff $T/ache-reject.ache
+reject "clamp redefinition" 'fn clamp(x: int, lo: int, hi: int) -> int { return x } fn main() { }'
+check_diff $T/ache-reject.ache
+reject "signum redefinition" 'fn signum(x: int) -> int { return x } fn main() { }'
+check_diff $T/ache-reject.ache
+reject "pow_int redefinition" 'fn pow_int(a: int, b: int) -> int { return a } fn main() { }'
+check_diff $T/ache-reject.ache
+reject "capitalize redefinition" 'fn capitalize(s: string) -> string { return s } fn main() { }'
+check_diff $T/ache-reject.ache
+reject "is_alnum redefinition" 'fn is_alnum(c: int) -> bool { return true } fn main() { }'
+check_diff $T/ache-reject.ache
+
 echo "ALL TESTS PASS"
