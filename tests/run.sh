@@ -3226,7 +3226,7 @@ reject "arg_count redefinition" 'fn arg_count() -> int { return 0 } fn main() { 
 check_diff "$T/ache-reject.ache"
 # append_file: creates, then appends without truncating; failure is
 # false, not a trap (same contract as write_file)
-printf 'fn main() { print(write_file("'"$T"'/ache-append.txt", "one\\n")) print(append_file("'"$T"'/ache-append.txt", "two\\n")) print(append_file("'"$T"'/ache-append.txt", "three\\n")) print(read_file("'"$T"'/ache-append.txt")) print(append_file("'"$T"'/ache-no-such-dir/x.txt", "x")) }\n' > "$T/ache-append.ache"
+printf 'fn main() { print(write_file("'"$T"'/ache-append.txt", "one\\n")); print(append_file("'"$T"'/ache-append.txt", "two\\n")); print(append_file("'"$T"'/ache-append.txt", "three\\n")); print(read_file("'"$T"'/ache-append.txt")); print(append_file("'"$T"'/ache-no-such-dir/x.txt", "x")) }\n' > "$T/ache-append.ache"
 "$SEED" emit-c "$T/ache-append.ache" > "$T/ache-append.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-append" "$T/ache-append.c"
 out=$("$T/ache-append") || { echo "FAIL append_file builtin (rc=$?)"; exit 1; }
@@ -3913,7 +3913,7 @@ mkdir -p "$T/ache-fsbytes/sub"
 printf '\000\001\377A\000\n' > "$T/ache-fsbytes/data.bin"
 printf '' > "$T/ache-fsbytes/empty.bin"
 ln -s "$T/ache-fsbytes/sub" "$T/ache-fsbytes/dirlink"
-printf 'fn main() { let bs = read_bytes("'"$T"'/ache-fsbytes/data.bin") print(len(bs)) for b in bs { print(b) } print(len(read_bytes("'"$T"'/ache-fsbytes/empty.bin"))) print(write_bytes("'"$T"'/ache-fsbytes/copy.bin", bs)) print(len(read_bytes("'"$T"'/ache-fsbytes/copy.bin"))) print(read_bytes("'"$T"'/ache-fsbytes/copy.bin")[3]) let mut big = [] for i in 0..10000 { push(big, i %% 256) } print(write_bytes("'"$T"'/ache-fsbytes/big.bin", big)) let back = read_bytes("'"$T"'/ache-fsbytes/big.bin") print(len(back)) let mut sum = 0 for b in back { sum = sum + b } print(sum) print(back[9999]) print(remove_dir("'"$T"'/ache-fsbytes")) print(remove_dir("'"$T"'/ache-fsbytes/data.bin")) print(remove_dir("'"$T"'/ache-fsbytes/dirlink")) print(remove_dir("'"$T"'/ache-fsbytes/missing")) print(remove_dir("")) print(remove_dir("'"$T"'/ache-fsbytes/sub")) print(remove_dir("'"$T"'/ache-fsbytes/sub")) print(is_dir("'"$T"'/ache-fsbytes/sub")) }\n' > "$T/ache-fsbytes.ache"
+printf 'fn main() { let bs = read_bytes("'"$T"'/ache-fsbytes/data.bin"); print(len(bs)); for b in bs { print(b) }; print(len(read_bytes("'"$T"'/ache-fsbytes/empty.bin"))); print(write_bytes("'"$T"'/ache-fsbytes/copy.bin", bs)); print(len(read_bytes("'"$T"'/ache-fsbytes/copy.bin"))); print(read_bytes("'"$T"'/ache-fsbytes/copy.bin")[3]); let mut big = []; for i in 0..10000 { push(big, i %% 256) }; print(write_bytes("'"$T"'/ache-fsbytes/big.bin", big)); let back = read_bytes("'"$T"'/ache-fsbytes/big.bin"); print(len(back)); let mut sum = 0 for b in back { sum = sum + b }; print(sum); print(back[9999]); print(remove_dir("'"$T"'/ache-fsbytes")); print(remove_dir("'"$T"'/ache-fsbytes/data.bin")); print(remove_dir("'"$T"'/ache-fsbytes/dirlink")); print(remove_dir("'"$T"'/ache-fsbytes/missing")); print(remove_dir("")); print(remove_dir("'"$T"'/ache-fsbytes/sub")); print(remove_dir("'"$T"'/ache-fsbytes/sub")); print(is_dir("'"$T"'/ache-fsbytes/sub")) }\n' > "$T/ache-fsbytes.ache"
 "$SEED" emit-c "$T/ache-fsbytes.ache" > "$T/ache-fsbytes.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-fsbytes-bin" "$T/ache-fsbytes.c"
 [ "$("$T/ache-fsbytes-bin")" = "6
@@ -5788,7 +5788,7 @@ check_diff $T/ache-reject.ache
 # chr interns one-byte strings: values must be unchanged,
 # including leading-only trim, a case fold that starts late,
 # identity replace and empty/full slices
-printf 'fn main() { print("[" + trim("  hi") + "]") print("[" + trim("hi") + "]") print(upper("ABC")) print(lower("abc")) print(upper("123abc")) print(replace("abc", "z", "q")) print(replace("abc", "b", "b")) print(repeat("abc", 1)) print("[" + slice("abc", 0, 3) + "]") print("[" + slice("abc", 1, 1) + "]") print("abc" + "") print("" + "abc") print(chr(65) + chr(65) + chr(255) == "AA" + chr(255)) print(trim_chars("xxhi", "x")) print(trim_chars("hi", "")) }\n' > "$T/ache-noopstr.ache"
+printf 'fn main() { print("[" + trim("  hi") + "]"); print("[" + trim("hi") + "]"); print(upper("ABC")); print(lower("abc")); print(upper("123abc")); print(replace("abc", "z", "q")); print(replace("abc", "b", "b")); print(repeat("abc", 1)); print("[" + slice("abc", 0, 3) + "]"); print("[" + slice("abc", 1, 1) + "]"); print("abc" + ""); print("" + "abc"); print(chr(65) + chr(65) + chr(255) == "AA" + chr(255)); print(trim_chars("xxhi", "x")); print(trim_chars("hi", "")) }\n' > "$T/ache-noopstr.ache"
 "$SEED" emit-c "$T/ache-noopstr.ache" > "$T/ache-noopstr.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-noopstr" "$T/ache-noopstr.c"
 [ "$("$T/ache-noopstr")" = "[hi]
