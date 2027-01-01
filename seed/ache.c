@@ -873,6 +873,7 @@ static int infer(int idx) {
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_set",7)) return TY_VOID;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_has",7)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_get",7)) return TY_INT;
+                if (nodes[f].n==10 && !strncmp(nodes[f].s,"map_get_or",10)) return TY_INT;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_new",7)) return TY_MAP;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)) return TY_BOOL;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"index_of",8)) return TY_INT;
@@ -1643,6 +1644,7 @@ static void gen_expr(int idx) {
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"exit",4)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_new",7)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_get",7)) ||
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"map_get_or",10)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_has",7)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_set",7)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) ||
@@ -2939,6 +2941,7 @@ static void check_expr(int idx) {
                     {"map_new",0,{0,0,0}}, {"map_len",1,{TY_MAP,0,0}},
                     {"map_keys",1,{TY_MAP,0,0}},
                     {"map_get",2,{TY_MAP,TY_STR,0}}, {"map_has",2,{TY_MAP,TY_STR,0}},
+                    {"map_get_or",3,{TY_MAP,TY_STR,TY_INT}},
                     {"map_set",3,{TY_MAP,TY_STR,TY_INT}},
                     {"join",2,{TY_ARR_STR,TY_STR,0}}, {"split",2,{TY_STR,TY_STR,0}},
                     {"chr",1,{TY_INT,0,0}}, {"str",1,{TY_INT,0,0}},
@@ -3175,7 +3178,7 @@ static void register_structs(int prog) {
 static int is_builtin_name(const char *s, size_t n) {
     static const char *names[] = {
         "print","len","push","pop","remove_at","insert","clear","truncate","swap","read_file","write_file","arg","arg_count",
-        "byte_at","slice","eprint","exit","map_new","map_get","map_has",
+        "byte_at","slice","eprint","exit","map_new","map_get","map_get_or","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
         "starts_with","contains","index_of","last_index_of","index_of_from","count","is_digit","is_alpha","is_space","is_upper","is_lower","is_hex_digit","is_nan","is_inf","is_finite","floor","ceil","sqrt","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
@@ -3891,6 +3894,16 @@ static void gen_program(int prog) {
            "  uint64_t h = ache_hash(k) & (m->cap - 1);\n"
            "  while (m->keys[h]) { if (!strcmp(m->keys[h], k)) return m->vals[h]; h = (h + 1) & (m->cap - 1); }\n"
            "  fprintf(stderr, \"key not found: \"); ache_fprint_escaped(stderr, k); fprintf(stderr, \"\\n\"); exit(1);\n"
+           "}\n"
+           "/* map_get_or is map_get with a fallback instead of the\n"
+           "   missing-key trap, in one probe: counting is\n"
+           "   map_set(m, k, map_get_or(m, k, 0) + 1) without hashing\n"
+           "   the key twice for a map_has/map_get pair. The default is\n"
+           "   an ordinary argument, evaluated by the caller. */\n"
+           "static __attribute__((unused)) int64_t ache_map_get_or(AcheMap* m, const char* k, int64_t dflt) {\n"
+           "  uint64_t h = ache_hash(k) & (m->cap - 1);\n"
+           "  while (m->keys[h]) { if (!strcmp(m->keys[h], k)) return m->vals[h]; h = (h + 1) & (m->cap - 1); }\n"
+           "  return dflt;\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_map_len(AcheMap* m) { return m->len; }\n"
            "typedef struct { int64_t *data; int64_t len, cap; } AcheArray;\n"

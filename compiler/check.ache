@@ -1070,7 +1070,8 @@ fn child_at(idx: int, k: int) -> int {
 
 fn builtin_ret(name: string) -> int {
     if name == "len" || name == "arg_count" || name == "byte_at" ||
-       name == "map_len" || name == "map_get" || name == "parse_int" ||
+       name == "map_len" || name == "map_get" || name == "map_get_or" ||
+       name == "parse_int" ||
        name == "now_ms" || name == "monotonic_ms" || name == "file_size" ||
        name == "index_of" || name == "last_index_of" ||
        name == "index_of_from" || name == "count" {
@@ -1447,8 +1448,7 @@ fn fn_arity(name: string) -> int {
 fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
-                 "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
+                 "map_get", "map_has", "map_set", "map_len", "join", "split", "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with", "map_get_or"
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "upper", "lower",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
@@ -1713,7 +1713,8 @@ fn builtin_arity(name: string) -> int {
        name == "rename_file" || name == "copy_file" {
         return 2
     }
-    if name == "slice" || name == "map_set" || name == "replace" ||
+    if name == "slice" || name == "map_set" || name == "map_get_or" ||
+       name == "replace" ||
        name == "pad_left" || name == "pad_right" ||
        name == "index_of_from" {
         return 3
@@ -1789,7 +1790,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         }
         return 3
     }
-    if name == "map_set" {
+    if name == "map_set" || name == "map_get_or" {
         if ai == 0 {
             return 8
         }
