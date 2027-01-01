@@ -4060,6 +4060,149 @@ b
         [ $rc -eq 1 ] && [ "$(cat "$T/ache-elf-$name.err")" = "$want" ] || { echo "FAIL elf $name rc=$rc err=$(cat "$T/ache-elf-$name.err")"; exit 1; }
     done
 fi
+# PE writer: compiler/native/pe.ache lays out a PE32+ executable
+# for Windows x86-64 around the encoded code (no linker, no
+# import library) and writes it with write_bytes. The product
+# cannot run here, so validation is structural: determinism by
+# cmp, CLI parity with elf, and a python3 parse of the DOS,
+# COFF and optional headers, the section and the imports.
+# Building and parsing need no Windows; loader acceptance is
+# not proven by this block.
+"$SEED" check compiler/native/pe.ache > /dev/null
+"$SEED" emit-c compiler/native/pe.ache > "$T/ache-pe.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-pe" "$T/ache-pe.c"
+$TO "$T/ache-pe" "$T/ache-pe.exe"
+$TO "$T/ache-pe" "$T/ache-pe2.exe"
+cmp "$T/ache-pe.exe" "$T/ache-pe2.exe"
+rm -f "$T/ache-pe-extra-out"
+rc=0; "$T/ache-pe" "$T/ache-pe-extra-out" extra > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL pe extra argument rc=$rc"; exit 1; }
+grep -q "^usage:" "$T/ache-cli.err" || { echo "FAIL pe extra argument message"; exit 1; }
+[ ! -e "$T/ache-pe-extra-out" ] || { echo "FAIL pe extra argument wrote output"; exit 1; }
+rc=0; "$T/ache-pe" > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL pe no argument rc=$rc"; exit 1; }
+grep -q "^usage:" "$T/ache-cli.err" || { echo "FAIL pe no argument message"; exit 1; }
+(cd "$T" && "$T/ache-pe" --help > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL pe --help rc"; exit 1; }
+grep -q "^usage:" "$T/ache-cli.out" || { echo "FAIL pe --help output"; exit 1; }
+[ ! -e "$T/--help" ] || { echo "FAIL pe --help wrote a file"; exit 1; }
+for flag in --version -V; do
+    (cd "$T" && "$T/ache-pe" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL pe $flag rc"; exit 1; }
+    [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL pe $flag output"; cat "$T/ache-cli.out"; exit 1; }
+    [ ! -e "$T/$flag" ] || { echo "FAIL pe $flag wrote a file"; exit 1; }
+done
+[ "$(wc -c < "$T/ache-pe.exe")" -eq 1024 ] || { echo "FAIL pe size"; exit 1; }
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-pe.exe" <<'PYEOF' || { echo "FAIL pe structure"; exit 1; }
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+def fail(m):
+    print("pe:", m, file=sys.stderr); sys.exit(1)
+def need(off, n, what):
+    if off < 0 or off + n > len(d): fail(f"{what} out of bounds")
+def u16(off, what="u16"): need(off, 2, what); return struct.unpack_from("<H", d, off)[0]
+def u32(off, what="u32"): need(off, 4, what); return struct.unpack_from("<I", d, off)[0]
+def u64(off, what="u64"): need(off, 8, what); return struct.unpack_from("<Q", d, off)[0]
+def eq(what, got, want):
+    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
+eq("MZ magic", d[:2], b"MZ")
+pe = u32(0x3C, "e_lfanew")
+eq("e_lfanew", pe, 0x80)
+need(pe, 24, "PE headers")
+eq("PE signature", d[pe:pe+4], b"PE\0\0")
+coff = pe + 4
+eq("Machine", u16(coff), 0x8664)
+nsec = u16(coff + 2)
+eq("NumberOfSections", nsec, 1)
+eq("TimeDateStamp (deterministic)", u32(coff + 4), 0)
+eq("PointerToSymbolTable", u32(coff + 8), 0)
+eq("NumberOfSymbols", u32(coff + 12), 0)
+eq("SizeOfOptionalHeader", u16(coff + 16), 240)
+eq("Characteristics", u16(coff + 18), 0x0022)
+opt = pe + 24
+eq("Magic", u16(opt), 0x20B)
+entry = u32(opt + 16)
+eq("AddressOfEntryPoint", entry, 0x1000)
+eq("BaseOfCode", u32(opt + 20), 0x1000)
+eq("ImageBase", u64(opt + 24), 0x140000000)
+eq("SectionAlignment", u32(opt + 32), 0x1000)
+eq("FileAlignment", u32(opt + 36), 0x200)
+eq("SizeOfImage", u32(opt + 56), 0x2000)
+eq("SizeOfHeaders", u32(opt + 60), 0x200)
+eq("CheckSum (zero is valid for an exe)", u32(opt + 64), 0)
+eq("Subsystem", u16(opt + 68), 3)
+eq("DllCharacteristics", u16(opt + 70), 0x8160)
+eq("NumberOfRvaAndSizes", u32(opt + 108), 16)
+dirs = [(u32(opt + 112 + 8*i), u32(opt + 116 + 8*i)) for i in range(16)]
+for i in range(16):
+    if i not in (1, 5, 12):
+        eq(f"data directory {i}", dirs[i], (0, 0))
+imp_rva, imp_size = dirs[1]
+eq("import directory size", imp_size, 40)
+eq("reloc directory size", dirs[5][1], 10)
+eq("IAT directory size", dirs[12][1], 32)
+secs = []
+for i in range(nsec):
+    s = opt + 240 + 40 * i
+    need(s, 40, "section header")
+    name = d[s:s+8].split(b"\0")[0].decode("ascii", "strict")
+    secs.append(dict(name=name, vsize=u32(s+8), va=u32(s+12),
+                     raw=u32(s+16), ptr=u32(s+20), chars=u32(s+36)))
+eq("section names", [s["name"] for s in secs], [".text"])
+text = secs[0]
+eq(".text VA", text["va"], 0x1000)
+eq(".text raw size", text["raw"], 0x200)
+eq(".text raw pointer", text["ptr"], 0x200)
+eq(".text characteristics", text["chars"], 0x60000020)
+if not text["va"] <= entry < text["va"] + text["vsize"]:
+    fail(f"entry {entry:#x} outside .text")
+eq("file size (no overlay)", len(d), text["ptr"] + text["raw"])
+def rva_off(rva, what):
+    for s in secs:
+        if s["va"] <= rva < s["va"] + max(s["vsize"], s["raw"]):
+            off = s["ptr"] + (rva - s["va"])
+            need(off, 1, what)
+            return off
+    fail(f"{what} RVA {rva:#x} not in any section")
+def cstr(rva, what):
+    off = rva_off(rva, what)
+    end = d.find(b"\0", off, off + 256)
+    if end < 0: fail(f"{what} not NUL-terminated")
+    return d[off:end].decode("ascii", "strict")
+imports = {}
+off = rva_off(imp_rva, "import directory")
+for _ in range(64):
+    need(off, 20, "import descriptor")
+    oft, stamp, fwd, name_rva, ft = struct.unpack_from("<IIIII", d, off)
+    off += 20
+    if oft == stamp == fwd == name_rva == ft == 0:
+        break
+    eq("import TimeDateStamp", stamp, 0)
+    eq("import ForwarderChain", fwd, 0)
+    dll = cstr(name_rva, "DLL name")
+    names = []
+    ilt, iat = rva_off(oft, "ILT"), rva_off(ft, "IAT")
+    eq("IAT directory RVA", ft, dirs[12][0])
+    for j in range(1024):
+        v, w = u64(ilt + 8*j, "ILT entry"), u64(iat + 8*j, "IAT entry")
+        eq("ILT/IAT agree before load", w, v)
+        if v == 0: break
+        if v & (1 << 63): fail(f"{dll}: ordinal import not expected")
+        eq("import hint", u16(rva_off(v & 0x7FFFFFFF, "hint/name")), 0)
+        names.append(cstr((v & 0x7FFFFFFF) + 2, "import name"))
+    else:
+        fail(f"{dll}: thunk table not terminated")
+    imports[dll] = names
+else:
+    fail("import descriptors not terminated")
+eq("imports", imports,
+   {"kernel32.dll": ["GetStdHandle", "WriteFile", "ExitProcess"]})
+# The message the demo writes sits in .text after the code.
+if b"hello\r\n" not in d[text["ptr"]:text["ptr"] + text["vsize"]]:
+    fail("hello message not in .text")
+PYEOF
+else
+    echo "SKIP pe structural (python3 not found)"
+fi
 # Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
 # Linux x86-64, so the default suite stays portable. Opting in
 # must never false-green: a SKIP, or any run without the
