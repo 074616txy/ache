@@ -2407,6 +2407,13 @@ echo "PASS native list_dir open trap against C reference"
 # bytes past 127, a mutated array, a global initializer and
 # every value 1..255 in both directions.
 nb9_probe() {
+# Path helpers: pure string operations on '/' only, matching the
+# seed C backend byte for byte (stdout, stderr and exit status).
+# Results print bracketed so empty strings stay visible, with
+# equality and length comparisons alongside. No "." or ".."
+# normalization anywhere, and path_join is not a sandbox: an
+# absolute second argument replaces the first.
+nb_path_probe() {
     local name=$1
     timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
     "$tmp/seed" emit-c "$name.ache" >"$name.c"
@@ -3373,6 +3380,227 @@ echo "PASS native from_bytes range trap against C reference"
 # Wrong kinds and arities reject at compile time: rc 1, no
 # output file, as do declarations taking a builtin's name.
 nb9_reject() {
+# path_join: one slash at the seam, trailing slashes on the
+# first argument trimmed down to a single leading one, empty
+# arguments on either side, absolute second argument wins.
+cat >nb4-join.ache <<'EOF'
+fn show(a: string, b: string) {
+    print("[" + path_join(a, b) + "]")
+    print(len(path_join(a, b)))
+}
+fn main() {
+    show("a", "b")
+    show("a/", "b")
+    show("a//", "b")
+    show("a///", "b")
+    show("/", "b")
+    show("//", "b")
+    show("///", "b")
+    show("", "b")
+    show("a", "")
+    show("a/", "")
+    show("a//", "")
+    show("/", "")
+    show("//", "")
+    show("", "")
+    show("", "/x")
+    show("a", "/x")
+    show("/a/b", "/c/d")
+    show("a", "/")
+    show("a", "//")
+    show("a", "b/c")
+    show("a", "b/")
+    show("a/", "/b/")
+    show(".", "b")
+    show("..", "b")
+    show("a", "..")
+    show("a", ".")
+    show("a/./b", "c")
+    show("a/../b", "c")
+    show(" ", " ")
+    show("a b", "c d")
+    show("a\\b", "c")
+    print(path_join("a", "/x") == "/x")
+    print(path_join("", "b") == "b")
+    print(path_join("a/", "") == "a")
+    print(path_join("/", "b") == "/b")
+    print(path_join("a", "b") == "a/b")
+    print(path_join("a", "b") == "a//b")
+    print(path_join(path_join("a", "b"), "c"))
+    print(path_join("a", path_join("b", "c")))
+    print(path_join(path_join("/a/", "/b/"), "c"))
+    let mut p = path_join("home", "user")
+    p = path_join(p, "docs")
+    print(p)
+    print(path_join(p, ""))
+}
+EOF
+nb_path_probe nb4-join
+# path_dir / path_base: trailing slashes trim first, repeated
+# slashes before the base collapse, the dir of a bare name is
+# "", of "/x" is "/", of "/" or "//" is "/", of "" is ""; the
+# base of "/" or "" is "". Backslash is an ordinary byte.
+cat >nb4-dirbase.ache <<'EOF'
+fn show(p: string) {
+    print("[" + path_dir(p) + "][" + path_base(p) + "]")
+    print(len(path_dir(p)))
+    print(len(path_base(p)))
+}
+fn main() {
+    show("")
+    show("/")
+    show("//")
+    show("///")
+    show("a")
+    show("a/")
+    show("a//")
+    show("/a")
+    show("/a/")
+    show("/a/b")
+    show("a/b")
+    show("a/b/")
+    show("a/b//")
+    show("a//b")
+    show("a///b")
+    show("//a//b//")
+    show("/a//b")
+    show("////a")
+    show("a////")
+    show(".")
+    show("..")
+    show("./a")
+    show("../a")
+    show("a/.")
+    show("a/..")
+    show(".hidden")
+    show("a/.hidden")
+    show("a.b/c")
+    show("a/b.c")
+    show(" ")
+    show("a b/c d")
+    show("a\\b")
+    show("a/b/c/d/e")
+    print(path_dir("a") == "")
+    print(path_dir("/x") == "/")
+    print(path_dir("/") == "/")
+    print(path_dir("") == "")
+    print(path_base("/") == "")
+    print(path_base("") == "")
+    print(path_base("a/b/") == "b")
+    print(path_dir("a//b") == "a")
+    print(path_dir(path_dir("a/b/c")))
+    print(path_base(path_dir("a/b/c")))
+    print(path_dir(path_base("a/b/c")) == "")
+}
+EOF
+nb_path_probe nb4-dirbase
+# path_ext / path_stem: the extension keeps its dot, leading
+# dots of the base name are not an extension (".gitignore" and
+# ".." have none), a dot in a directory part does not count,
+# and trailing slashes trim before the scan.
+cat >nb4-extstem.ache <<'EOF'
+fn show(p: string) {
+    print("[" + path_ext(p) + "][" + path_stem(p) + "]")
+    print(len(path_ext(p)))
+    print(len(path_stem(p)))
+}
+fn main() {
+    show("a.txt")
+    show("a.tar.gz")
+    show("a")
+    show("a.")
+    show(".gitignore")
+    show("..")
+    show(".")
+    show("...")
+    show("..a")
+    show("..a.txt")
+    show(".a.b")
+    show("a.b/c")
+    show("a.b/c.d")
+    show("dir/.hidden")
+    show("dir/.hidden.txt")
+    show("a/b.txt/")
+    show("a/b.txt//")
+    show("")
+    show("/")
+    show("//")
+    show("a/")
+    show(".txt")
+    show("x/.txt")
+    show("a..b")
+    show("a...")
+    show("..txt.")
+    show("a.b.")
+    show("noext/")
+    show("a. b")
+    show("/a.b/c.tar.gz")
+    print(path_ext("a.tar.gz") == ".gz")
+    print(path_stem("a.tar.gz") == "a.tar")
+    print(path_ext(".gitignore") == "")
+    print(path_stem(".gitignore") == ".gitignore")
+    print(path_ext("a.b/c") == "")
+    print(path_stem("a.b/c") == "c")
+    print(path_ext("a.") == ".")
+    print(path_stem("a.") == "a")
+    print(path_stem(path_base("x/y.txt")))
+    print(path_ext(path_join("x", "y.txt")))
+}
+EOF
+nb_path_probe nb4-extstem
+# Composition: globals initialized with path calls, string
+# parameters and returns, nesting, arrays and map keys holding
+# results, and a long path built in a loop.
+cat >nb4-compose.ache <<'EOF'
+let g = path_join("/etc", "ache.conf")
+let h = path_dir("/x/y")
+fn leaf(p: string) -> string {
+    return path_stem(path_base(p))
+}
+fn main() {
+    print(g)
+    print(h)
+    print(path_ext(g))
+    print(leaf("/a/b/c.txt"))
+    print(leaf("plain"))
+    print(path_base(path_join("a/b", "c.txt")))
+    print(path_dir(path_join("a", "b/c")))
+    print(path_join(path_dir("/a/b.txt"), path_stem("/a/b.txt")))
+    let ps = ["/a/b.txt", "c", ".hidden", "d/e.tar.gz", "/", ""]
+    for p in ps {
+        print("[" + path_dir(p) + "][" + path_base(p) + "][" +
+              path_ext(p) + "][" + path_stem(p) + "]")
+    }
+    let mut m = map_new()
+    map_set(m, path_join("a", "b"), 7)
+    print(map_get(m, "a/b"))
+    print(map_has(m, path_join("a/", "b")))
+    let mut s = ""
+    let mut i = 0
+    while i < 2000 {
+        s += "abcd/"
+        i += 1
+    }
+    print(len(s))
+    print(len(path_join(s, "leaf.txt")))
+    print(path_base(s))
+    print(len(path_dir(s)))
+    print(path_ext(path_join(s, "leaf.txt")))
+    print(path_stem(path_join(s, "leaf.txt")))
+    print(path_join(s, "/abs") == "/abs")
+    let mut q = "a"
+    q = path_join(q, "b")
+    q = path_join(q, "c.txt")
+    print(q)
+    print(path_dir(q) + "|" + path_base(q))
+}
+EOF
+nb_path_probe nb4-compose
+echo "PASS native path builtins"
+# Wrong arity, wrong kinds and reserved names must reject at
+# compile time: rc 1, no output file, empty stdout, the exact
+# native subset diagnostic.
+nb_path_reject() {
     local name=$1
     local status=0
     timeout 30 env -i PATH=/none ./N3 build "$name.ache" \
@@ -3438,4 +3666,84 @@ for name in nb9-rej-list-int nb9-rej-list-arity \
     nb9_reject "$name"
 done
 echo "PASS native directory/byte rejections"
+    grep -Fxq "native subset: $2" "$tmp/err"
+}
+cat >nb4-rej-join-arity1.ache <<'EOF'
+fn main() {
+    print(path_join("a"))
+}
+EOF
+cat >nb4-rej-join-arity3.ache <<'EOF'
+fn main() {
+    print(path_join("a", "b", "c"))
+}
+EOF
+cat >nb4-rej-dir-arity0.ache <<'EOF'
+fn main() {
+    print(path_dir())
+}
+EOF
+cat >nb4-rej-ext-arity2.ache <<'EOF'
+fn main() {
+    print(path_ext("a.txt", "b"))
+}
+EOF
+cat >nb4-rej-join-type1.ache <<'EOF'
+fn main() {
+    print(path_join(3, "b"))
+}
+EOF
+cat >nb4-rej-join-type2.ache <<'EOF'
+fn main() {
+    print(path_join("a", 3))
+}
+EOF
+cat >nb4-rej-dir-type.ache <<'EOF'
+fn main() {
+    print(path_dir(3))
+}
+EOF
+cat >nb4-rej-base-type.ache <<'EOF'
+fn main() {
+    print(path_base(["a"]))
+}
+EOF
+cat >nb4-rej-ext-type.ache <<'EOF'
+fn main() {
+    let mut m = map_new()
+    print(path_ext(m))
+}
+EOF
+cat >nb4-rej-stem-type.ache <<'EOF'
+fn main() {
+    print(path_stem(true))
+}
+EOF
+cat >nb4-rej-decl-fn.ache <<'EOF'
+fn path_base(p: string) -> string {
+    return p
+}
+fn main() {
+    print(path_base("a/b"))
+}
+EOF
+cat >nb4-rej-decl-let.ache <<'EOF'
+fn main() {
+    let path_join = "x"
+    print(path_join)
+}
+EOF
+nb_path_reject nb4-rej-join-arity1 "arity path_join"
+nb_path_reject nb4-rej-join-arity3 "arity path_join"
+nb_path_reject nb4-rej-dir-arity0 "arity path_dir"
+nb_path_reject nb4-rej-ext-arity2 "arity path_ext"
+nb_path_reject nb4-rej-join-type1 "path_join type"
+nb_path_reject nb4-rej-join-type2 "path_join type"
+nb_path_reject nb4-rej-dir-type "path_dir type"
+nb_path_reject nb4-rej-base-type "path_base type"
+nb_path_reject nb4-rej-ext-type "path_ext type"
+nb_path_reject nb4-rej-stem-type "path_stem type"
+nb_path_reject nb4-rej-decl-fn "reserved name path_base"
+nb_path_reject nb4-rej-decl-let "reserved name path_join"
+echo "PASS native path rejections"
 echo "ALL NATIVE TESTS PASS"
