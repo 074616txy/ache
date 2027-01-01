@@ -999,6 +999,54 @@ fn lookup_mutable(name: string) -> int {
     return -1
 }
 
+// Does this expression's value alias an array or map owned by an
+// immutable binding? Containers cannot flow through parameters,
+// returns, struct fields, enum payloads, array elements or map
+// values (all scalar or string typed), so the only channels are
+// a name, a match arm and an assignment expression. A mutable
+// binding may only receive a value that does not alias immutable
+// storage; copy() is the way to get a mutable value out of an
+// immutable one. Shadow is the space-joined set of match binders
+// in scope for the arm body (scalar or string, never a
+// container), bracketed by spaces, that may hide an outer
+// container name; it is a set, not one name, because a nested
+// match's binder does not un-shadow an enclosing match's binder.
+fn expr_aliases_immutable(idx: int, shadow: string) -> bool {
+    let kind = nkind[idx]
+    if kind == "ident" {
+        if contains(shadow, " " + ntext[idx] + " ") {
+            return false
+        }
+        let t = infer(idx)
+        return (t == 6 || t == 9 || t == 8) &&
+               lookup_mutable(ntext[idx]) == 0
+    }
+    if kind == "match" {
+        let mut arm = nnext[nchild[idx]]
+        while arm >= 0 {
+            let pat = nchild[arm]
+            let body = nnext[pat]
+            let mut sh = shadow
+            if nkind[pat] == "call" {
+                let bind = nnext[nchild[pat]]
+                if bind >= 0 && nkind[bind] == "ident" &&
+                   ntext[bind] != "_" {
+                    sh = shadow + ntext[bind] + " "
+                }
+            }
+            if expr_aliases_immutable(body, sh) {
+                return true
+            }
+            arm = nnext[arm]
+        }
+        return false
+    }
+    if kind == "bin" && ntext[idx] == "=" {
+        return expr_aliases_immutable(nnext[nchild[idx]], shadow)
+    }
+    return false
+}
+
 fn struct_arity(name: string) -> int {
     let i = st_find(name)
     if i > 0 {
@@ -1231,6 +1279,9 @@ fn infer(idx: int) -> int {
     if kind == "call" {
         let f = nchild[idx]
         if nkind[f] == "ident" {
+            if ntext[f] == "copy" && nnext[f] >= 0 {
+                return infer(nnext[f])
+            }
             if (ntext[f] == "abs" || ntext[f] == "min" ||
                 ntext[f] == "max") && nnext[f] >= 0 {
                 return infer(nnext[f])
@@ -1451,7 +1502,7 @@ fn is_reserved(name: string) -> bool {
                  "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
                  "mkdir",
                  "remove_file",
-                 "rename_file"]
+                 "rename_file", "copy"]
     for n in names {
         if n == name {
             return true
@@ -1560,6 +1611,11 @@ fn check_stmt(idx: int) {
         check_expr(nchild[idx])
         if infer(nchild[idx]) == 4 {
             check_die("cannot bind a void value to", ntext[idx])
+        }
+        if nflag[idx] == 1 && expr_aliases_immutable(nchild[idx], " ") {
+            check_node = idx
+            check_die("cannot bind a mutable alias of an immutable value to",
+                      ntext[idx])
         }
         let ty = infer(nchild[idx])
         let tname = expr_type_name(nchild[idx])
@@ -2035,6 +2091,14 @@ fn check_call(idx: int) {
         }
         if ta != 5 && tb != 5 && ta != tb {
             check_die("needs matching number types:", name)
+        }
+    } else if name == "copy" {
+        if nargs != 1 {
+            check_die("wrong argument count for", name)
+        }
+        let t = infer(nnext[f])
+        if t != 6 && t != 9 && t != 8 && t != 3 && t != 5 {
+            check_die("copy needs an array, map or string:", name)
         }
     } else if is_reserved(name) {
         let want_n = builtin_arity(name)
@@ -2672,6 +2736,12 @@ fn check_expr_inner(idx: int) {
             if op == "%=" && ta != 5 && ta != 0 {
                 check_die("operator needs int operands:", op)
             }
+            if op == "=" && nkind[a] == "ident" &&
+               expr_aliases_immutable(b, " ") {
+                check_node = idx
+                check_die("cannot assign a mutable alias of an immutable value to",
+                          ntext[a])
+            }
             if ta == 7 || ta == 10 {
                 check_same_type_name(b, expr_type_name(a),
                                      "assignment type mismatch with")
@@ -3154,6 +3224,11 @@ fn check_program(prog: int) {
             check_expr(nchild[c])
             if infer(nchild[c]) == 4 {
                 check_die("cannot bind a void value to", ntext[c])
+            }
+            if nflag[c] == 1 && expr_aliases_immutable(nchild[c], " ") {
+                check_node = c
+                check_die("cannot bind a mutable alias of an immutable value to",
+                          ntext[c])
             }
             check_global_init_reach(prog, nchild[c], gi)
             g_ty[gi] = infer(nchild[c])
@@ -4068,6 +4143,20 @@ fn gen_call(idx: int) {
             gen_expr(argi)
             w(")")
         }
+        return
+    }
+    if nkind[f] == "ident" && ntext[f] == "copy" {
+        let argi = nnext[f]
+        let ty = infer(argi)
+        let mut fn_name = "ache_copy_array"
+        if ty == 8 {
+            fn_name = "ache_copy_map"
+        } else if ty == 3 {
+            fn_name = "ache_copy_string"
+        }
+        w(fn_name + "(")
+        gen_expr(argi)
+        w(")")
         return
     }
     if nkind[f] == "ident" && ntext[f] == "push" {
@@ -5138,6 +5227,24 @@ fn emit_prelude() {
     w("  for (int64_t i = 0; i < m->cap; i++) if (m->keys[i]) a->data[a->len++] = (int64_t)(uintptr_t)m->keys[i];\n")
     w("  qsort(a->data, a->len, sizeof(int64_t), ache_key_cmp);\n")
     w("  return a;\n")
+    w("}\n")
+    w("static __attribute__((unused)) AcheArray* ache_copy_array(AcheArray* a) {\n")
+    w("  AcheArray* r = malloc(sizeof(AcheArray)); r->len = a->len;\n")
+    w("  r->cap = a->len > 8 ? a->len : 8;\n")
+    w("  r->data = malloc(sizeof(int64_t) * r->cap);\n")
+    w("  memcpy(r->data, a->data, sizeof(int64_t) * a->len);\n")
+    w("  return r;\n")
+    w("}\n")
+    w("static __attribute__((unused)) AcheMap* ache_copy_map(AcheMap* m) {\n")
+    w("  AcheMap* r = malloc(sizeof(AcheMap)); r->cap = m->cap; r->len = m->len;\n")
+    w("  r->keys = calloc(r->cap, sizeof(char*)); r->vals = calloc(r->cap, sizeof(int64_t));\n")
+    w("  memcpy(r->keys, m->keys, sizeof(char*) * m->cap);\n")
+    w("  memcpy(r->vals, m->vals, sizeof(int64_t) * m->cap);\n")
+    w("  return r;\n")
+    w("}\n")
+    w("static __attribute__((unused)) const char* ache_copy_string(const char* s) {\n")
+    w("  size_t n = strlen(s); char* r = malloc(n + 1);\n")
+    w("  memcpy(r, s, n + 1); return r;\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_chr(int64_t c) {\n")
     w("  if (c < 1 || c > 255) { fprintf(stderr, \"chr out of range\\n\"); exit(1); }\n")

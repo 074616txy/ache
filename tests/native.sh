@@ -941,6 +941,97 @@ reserved name ache_native_rt_x|let ache_native_rt_x = 1 fn main() -> int { print
 reserved name ache_native_cc_*|fn ache_native_cc_big_alloc() -> int { return 1 } fn main() -> int { print(ache_native_cc_big_alloc()) return 0 }
 EOF
 echo "PASS native float runtime name rejections"
+# copy() duplicates arrays (int and string), maps and strings; a
+# mutable binding may not alias an immutable array or map, and
+# pushing to an immutable array rejects, matching the checker.
+# The map copy is mutated and grown past two rehashes while the
+# original keeps its length, value and keys, and a global copy
+# initializer gets its own array.
+cat >copy.ache <<'EOF'
+let G = [10];
+let mut H = copy(G);
+fn main() -> int {
+    push(H, 11);
+    print(len(G));
+    print(len(H));
+    print(H[1]);
+    let a = [1, 2];
+    let mut b = copy(a);
+    push(b, 3);
+    b[0] = 9;
+    print(len(a));
+    print(a[0]);
+    print(len(b));
+    print(b[0]);
+    let s = "hi";
+    let mut t = copy(s);
+    t += "!";
+    print(s);
+    print(t);
+    let mut xs = ["x", "y"];
+    let mut ys = copy(xs);
+    push(ys, "z");
+    print(len(xs));
+    print(ys[2]);
+    let mut m = map_new();
+    map_set(m, "k", 1);
+    let mut n = copy(m);
+    map_set(n, "k", 7);
+    map_set(n, "j", 8);
+    let mut i = 0;
+    while i < 40 {
+        map_set(n, "k" + str(i), i);
+        i += 1;
+    }
+    map_set(m, "k", 3);
+    print(map_len(m));
+    print(map_get(m, "k"));
+    print(map_len(n));
+    print(map_get(n, "k"));
+    print(map_get(n, "k39"));
+    if map_has(m, "j") { print(1); } else { print(0); }
+    if map_has(m, "k39") { print(1); } else { print(0); }
+    let mut e = map_new();
+    let mut f = copy(e);
+    map_set(f, "a", 1);
+    print(map_len(e));
+    print(map_get(f, "a"));
+    return 0;
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 copy.ache copy.bin
+timeout 30 env -i PATH=/none ./copy.bin >"$tmp/actual.out"
+"$tmp/seed" emit-c copy.ache >"$tmp/copy.c"
+cc -O1 "$tmp/copy.c" -o "$tmp/copy.ref"
+"$tmp/copy.ref" >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >aliasbad.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 aliasbad.ache aliasbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e aliasbad.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $name" "$tmp/err"
+    if "$tmp/seed" check aliasbad.ache </dev/null >/dev/null 2>&1; then
+        echo "seed checker accepted alias shape: $src"
+        exit 1
+    fi
+done <<'EOF'
+cannot bind a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1] let mut b = a push(b, 2) return 0 }
+cannot assign a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1] let mut b = [0] b = a push(b, 2) return 0 }
+cannot assign a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1] let mut b = [0] let mut c = (b = a) push(c, 2) return 0 }
+cannot bind a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1] let mut b = match 1 { 1 => a, _ => [9] } push(b, 2) return 0 }
+cannot bind a mutable alias of an immutable value to 'n'|fn main() -> int { let m = map_new() let mut n = m map_set(n, "k", 1) return 0 }
+cannot bind a mutable alias of an immutable value to 'H'|let G = [1] let mut H = G fn main() -> int { push(H, 2) return 0 }
+push on immutable a|fn main() -> int { let a = [1] push(a, 2) return 0 }
+assignment to immutable a|fn main() -> int { let a = [1] a = [2] return 0 }
+assignment through immutable a|fn main() -> int { let a = [1] a[0] = 2 return 0 }
+reserved name copy|fn main() -> int { let copy = [1] print(len(copy)) return 0 }
+copy type|fn main() -> int { print(copy(1)) return 0 }
+copy type|fn main() -> int { print(copy(1.5)) return 0 }
+copy type|fn main() -> int { print(copy(true)) return 0 }
+EOF
+echo "PASS native copy and immutable alias rejections"
 # check/emit used to reject on parse_float, the next
 # unsupported builtin in both files. With float support they
 # compile whole and agree with the seed: check accepts

@@ -6,10 +6,10 @@
 // calling convention and frame layout stay integer-shaped.
 // The parser and encoder above come directly from the upstream sources.
 // Maps are string -> int only, as in the C backend: map_new, map_set,
-// map_get, map_has, map_len and map_keys (sorted). There is no map
-// type annotation in the language, so a map reaches a local or a
-// global by inference from its initializer and cannot be a parameter
-// or a return value; those positions reject below. Global
+// map_get, map_has, map_len, map_keys (sorted) and copy(map). There
+// is no map type annotation in the language, so a map reaches a
+// local or a global by inference from its initializer and cannot be
+// a parameter or a return value; those positions reject below. Global
 // initializers run in source order and may not call user functions
 // or read a global whose initializer has not run yet.
 let mut rt = []
@@ -292,7 +292,7 @@ fn check_decl_name(name: string) {
                  "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
                  "mkdir",
                  "remove_file",
-                 "rename_file"]
+                 "rename_file", "copy"]
         for n in names {
             map_set(reserved_names, n, 1)
         }
@@ -1294,6 +1294,11 @@ fn bin_native(i: int) -> int {
             }
         } else if nkind[a] == "ident" {
             check_mutable(ntext[a], "assignment to")
+            if op == "=" { native_check_assign_alias(b, " ") }
+            if op == "=" && native_aliases_immutable(b, " ") {
+                fail_native("cannot assign a mutable alias of an " +
+                            "immutable value to '" + ntext[a] + "'")
+            }
             let v = native_find(ntext[a])
             if v > 0 {
                 emit_lea_rbp(rax, local_slots[v])
@@ -1348,6 +1353,100 @@ fn bin_native(i: int) -> int {
     return combine(op, left, right)
 }
 
+// Same provenance rule as the checker: a mutable binding may not
+// alias an array or map owned by an immutable binding, through a
+// name, a match arm or an assignment expression; copy() is the
+// way to get a mutable value out of an immutable one. Shadow is
+// the space-joined set of match binders in scope for the arm
+// body (scalar or string, never a container), bracketed by
+// spaces, that may hide an outer container name; it is a set,
+// not one name, because a nested match's binder does not
+// un-shadow an enclosing match's binder. A name resolves through
+// native_find: positive is a local (local_k/local_mut), negative
+// a global (global_k/global_mut). Container kinds are 3 (int[]),
+// 4 (string[]) and 5 (map).
+fn native_aliases_immutable(idx: int, shadow: string) -> bool {
+    let kind = nkind[idx]
+    if kind == "ident" {
+        if contains(shadow, " " + ntext[idx] + " ") { return false }
+        let id = native_find(ntext[idx])
+        if id > 0 {
+            return (local_k[id] == 3 || local_k[id] == 4 ||
+                    local_k[id] == 5) && local_mut[id] == 0
+        }
+        return (global_k[-id] == 3 || global_k[-id] == 4 ||
+                global_k[-id] == 5) && global_mut[-id] == 0
+    }
+    if kind == "match" {
+        let mut arm = nnext[nchild[idx]]
+        while arm >= 0 {
+            let pat = nchild[arm]
+            let mut sh = shadow
+            if nkind[pat] == "call" {
+                let bind = nnext[nchild[pat]]
+                if bind >= 0 && nkind[bind] == "ident" &&
+                   ntext[bind] != "_" {
+                    sh = shadow + ntext[bind] + " "
+                }
+            }
+            if native_aliases_immutable(nnext[pat], sh) {
+                return true
+            }
+            arm = nnext[arm]
+        }
+        return false
+    }
+    if kind == "bin" && ntext[idx] == "=" {
+        return native_aliases_immutable(nnext[nchild[idx]], shadow)
+    }
+    return false
+}
+
+// Assignment expressions on the alias channel (a match arm or
+// the right side of an assignment) are checked by the checker as
+// part of the initializer or right side, before the enclosing
+// bind or assign alias check: let mut c = (b = a) reports the
+// assignment to b, not the bind of c. Walk that channel first
+// so the same error wins here, where the bind check otherwise
+// runs before the initializer is lowered (a match initializer
+// cannot be lowered at all, so its alias check cannot wait).
+fn native_check_assign_alias(idx: int, shadow: string) {
+    let kind = nkind[idx]
+    if kind == "match" {
+        native_check_assign_alias(nchild[idx], shadow)
+        let mut arm = nnext[nchild[idx]]
+        while arm >= 0 {
+            let pat = nchild[arm]
+            let mut sh = shadow
+            if nkind[pat] == "call" {
+                let bind = nnext[nchild[pat]]
+                if bind >= 0 && nkind[bind] == "ident" &&
+                   ntext[bind] != "_" {
+                    sh = shadow + ntext[bind] + " "
+                }
+            }
+            native_check_assign_alias(nnext[pat], sh)
+            arm = nnext[arm]
+        }
+    } else if kind == "bin" && ntext[idx] == "=" {
+        let a = nchild[idx]
+        let b = nnext[a]
+        if nkind[a] == "ident" {
+            if contains(shadow, " " + ntext[a] + " ") {
+                fail_native("assignment to immutable " + ntext[a])
+            }
+            check_mutable(ntext[a], "assignment to")
+            native_check_assign_alias(b, shadow)
+            if native_aliases_immutable(b, shadow) {
+                fail_native("cannot assign a mutable alias of an " +
+                            "immutable value to '" + ntext[a] + "'")
+            }
+        } else {
+            native_check_assign_alias(b, shadow)
+        }
+    }
+}
+
 // Arity of every builtin dispatched below; -1 for user functions.
 // Checked before any argument is lowered, so a wrong-arity call
 // rejects cleanly instead of reading an unset argument register.
@@ -1360,7 +1459,7 @@ fn native_arity(name: string) -> int {
        name == "parse_float" || name == "str_float" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
        name == "floor" || name == "ceil" || name == "sqrt" ||
-       name == "abs" ||
+       name == "abs" || name == "copy" ||
        name == "map_len" || name == "map_keys" { return 1 }
     if name == "push" || name == "byte_at" || name == "contains" ||
        name == "index_of" || name == "write_bytes" || name == "split" ||
@@ -1452,6 +1551,47 @@ fn call_native(i: int, stmt_pos: int) -> int {
         if k != 5 { fail_native("map_keys type") }
         emit_call(rt[32])
         return 4
+    } else if name == "copy" {
+        check_arity(name, nargs, 1)
+        if k == 2 {
+            // Strings are immutable; the value itself is the copy.
+            emit_mov_rr(rax, rdi)
+            return 2
+        }
+        if k == 5 {
+            // rt[35] is the copy(map) clone (see native_maps);
+            // a later builtins branch renumbers the rt table.
+            emit_call(rt[35])
+            return 5
+        }
+        if k != 3 && k != 4 { fail_native("copy type") }
+        emit_call(rt[18])
+        let dst = save_result()
+        let idx_slot = storage()
+        emit_mov_imm32(rax, 0)
+        emit_mov_store_rbp(idx_slot, rax)
+        let top = label_new()
+        let done = label_new()
+        label_define(top)
+        emit_mov_load_rbp(rax, idx_slot)
+        emit_mov_load_rbp(rcx, slot_disp(first))
+        emit_mov_load_mem(rcx, rcx, 0)
+        emit_cmp_rr(rax, rcx)
+        emit_jcc(13, done)
+        emit_mov_load_rbp(rdi, slot_disp(first))
+        emit_mov_load_rbp(rsi, idx_slot)
+        emit_call(rt[20])
+        emit_mov_load_mem(rax, rax, 0)
+        emit_mov_rr(rsi, rax)
+        emit_mov_load_rbp(rdi, dst)
+        emit_call(rt[19])
+        emit_mov_load_rbp(rax, idx_slot)
+        emit_add_imm8(rax, 1)
+        emit_mov_store_rbp(idx_slot, rax)
+        emit_jmp(top)
+        label_define(done)
+        emit_mov_load_rbp(rax, dst)
+        return k
     } else if name == "push" {
         check_arity(name, nargs, 2)
         check_stmt_call(name, stmt_pos)
@@ -1860,6 +2000,11 @@ fn stmt_native(i: int) {
         locals_truncate_native(saved)
     } else if k == "let" {
         check_decl_name(ntext[i])
+        native_check_assign_alias(a, " ")
+        if nflag[i] == 1 && native_aliases_immutable(a, " ") {
+            fail_native("cannot bind a mutable alias of an " +
+                        "immutable value to '" + ntext[i] + "'")
+        }
         let t = expr_native(a)
         if t == 7 { fail_native("void value") }
         native_local(ntext[i], t, save_result(), nflag[i])
@@ -2677,6 +2822,52 @@ fn native_maps() {
     label_define(sorted)
     emit_mov_load_rbp(rax, -16)
     emit_epilogue()
+
+    // rt[35]: copy(map) clone, mirroring the C backend's
+    // ache_copy_map. A fresh header [length, capacity, keys,
+    // values] with the same length and capacity, and fresh key
+    // and value buffers holding a word-for-word copy of the
+    // whole table (empty slots included, so probing and growth
+    // behave exactly as on the original). Key pointers are
+    // borrowed, as everywhere here: strings are immutable and
+    // never freed or moved. Slots: -8 source, -16 clone,
+    // -24 buffer bytes (capacity * 8).
+    label_define(rt[35])
+    emit_prologue(3)
+    emit_spill_args(1)
+    emit_mov_imm32(rdi, 32)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-16, rax)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rax, rcx, 0)
+    emit_mov_load_rbp(rcx, -16)
+    emit_mov_store_mem(rcx, 0, rax)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rax, rcx, 8)
+    emit_mov_load_rbp(rcx, -16)
+    emit_mov_store_mem(rcx, 8, rax)
+    emit_imul_imm8(rax, rax, 8)
+    emit_mov_store_rbp(-24, rax)
+    emit_mov_load_rbp(rdi, -24)
+    emit_call(rt[2])
+    emit_mov_load_rbp(rcx, -16)
+    emit_mov_store_mem(rcx, 16, rax)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rsi, rcx, 16)
+    emit_mov_load_rbp(rdx, -24)
+    emit_call(rt[3])
+    emit_mov_load_rbp(rdi, -24)
+    emit_call(rt[2])
+    emit_mov_load_rbp(rcx, -16)
+    emit_mov_store_mem(rcx, 24, rax)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rsi, rcx, 24)
+    emit_mov_load_rbp(rdx, -24)
+    emit_call(rt[3])
+    emit_mov_load_rbp(rax, -16)
+    emit_epilogue()
 }
 
 fn native_runtime() {
@@ -2907,7 +3098,9 @@ fn lower_fn_body(i: int) {
 
 fn lower_program(prog: int) {
     let mut i = 0
-    while i < 35 { push(rt, label_new()) i += 1 }
+    // rt[35], the last slot, is the copy(map) clone defined in
+    // native_maps; a later builtins branch renumbers this table.
+    while i < 36 { push(rt, label_new()) i += 1 }
     register_float_runtime()
     collect_native(prog)
     if cc_decl_count != 0 && cc_decl_count != 22 {
@@ -2948,6 +3141,12 @@ fn lower_program(prog: int) {
         if nkind[i] == "let" {
             g += 1
             init_global = g
+            native_check_assign_alias(nchild[i], " ")
+            if nflag[i] == 1 &&
+               native_aliases_immutable(nchild[i], " ") {
+                fail_native("cannot bind a mutable alias of an " +
+                            "immutable value to '" + ntext[i] + "'")
+            }
             let t = expr_native(nchild[i])
             if t == 7 { fail_native("void value") }
             global_k[g] = t
