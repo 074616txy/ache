@@ -7556,6 +7556,7 @@ reserved name 'never'|fn f(never: int) -> int { return never } fn main() -> int 
 reserved name 'array'|let array = 1; fn main() -> int { return 0 }
 reserved name 'void'|fn main() -> int { let void = 1; return 0 }
 reserved name 'Err'|fn main() -> int { for Err in 0..3 { print(Err) } return 0 }
+reserved name 'Future'|fn Future() -> int { return 1 }; fn main() -> int { return 0 }
 EOF
 echo "PASS native reserved word rejections"
 # Let annotations are validated by kind in lower, never ignored:

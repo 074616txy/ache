@@ -2658,6 +2658,22 @@ grep -qF '(ident Future)' "$T/ache-future.dump" || { echo "FAIL Future type lost
 "$T/ache-emit" "$T/ache-future.ache" > "$T/ache-future.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-future" "$T/ache-future.c"
 printf 'spawned\nhi\nc\na\n40\n40\n40\nbg\n70\n10\n' | diff - <("$T/ache-future")
+cat > "$T/ache-future-match.ache" <<'EOF'
+async fn a() -> int { return 1 }
+async fn b() -> int { return 2 }
+fn main() {
+    let f = match 2 { 1 => spawn a(), _ => spawn b() }
+    print(await f)
+    let c = match 1 { 1 => chan[int](1), _ => chan[int](2) }
+    send(c, 9)
+    print(match recv(c) { Some(n) => n, None => 0 })
+}
+EOF
+check_diff "$T/ache-future-match.ache"
+emit_diff "$T/ache-future-match.ache"
+"$T/ache-emit" "$T/ache-future-match.ache" > "$T/ache-future-match.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-future-match" "$T/ache-future-match.c"
+printf '2\n9\n' | diff - <("$T/ache-future-match")
 for src in \
   'async fn f() -> int { return 1 }; fn main() { print(await 1) }' \
   'fn f() -> int { return 1 }; fn main() { let x = spawn f(); print(await x) }' \
@@ -2672,7 +2688,10 @@ for src in \
   'async fn f() -> int { return 1 }; fn main() { let x = spawn f(); print(x == x) }' \
   'fn main() { let x: Future[int] = 1; print(1) }' \
   'fn main() { let x: Future[Future[int]] = 1; print(1) }' \
-  'enum E { A(Future[int]) }; fn main() { print(1) }'; do
+  'enum E { A(Future[int]) }; fn main() { print(1) }' \
+  'async fn a() -> int { return 1 }; async fn b() -> string { return "x" }; fn main() { let f = match 1 { 1 => spawn a(), _ => spawn b() }; print(await f) }' \
+  'async fn a() -> int { return 1 }; fn main() { let c = chan[int](1); select { send(c, await a()) => { print(1) } default => { print(2) } } }' \
+  'async fn a() -> int { return 1 }; fn main() { let c = chan[int](1); select { send(c, spawn a()) => { print(1) } default => { print(2) } } }'; do
     printf '%s\n' "$src" > "$T/ache-future-bad.ache"
     expect_fail 1 "bad future program accepted: $src" "$SEED" check "$T/ache-future-bad.ache" 2>/dev/null
     check_diff "$T/ache-future-bad.ache"

@@ -2848,6 +2848,12 @@ fn check_no_chan_ops(idx: int) {
     if nkind[idx] == "select" {
         check_die("nested channel operation in select arm:", "select")
     }
+    if nkind[idx] == "await" {
+        check_die("nested async operation in select arm:", "await")
+    }
+    if nkind[idx] == "spawn" {
+        check_die("nested async operation in select arm:", "spawn")
+    }
     if nkind[idx] == "call" {
         let f = nchild[idx]
         if nkind[f] == "ident" &&
@@ -8401,7 +8407,8 @@ fn check_expr_inner(idx: int) {
                 }
             } else if bt != 5 && bt != arm_ty {
                 check_die("match arms have different types in", "match")
-            } else if bt == 7 || bt == 10 || bt == 14 || bt == 15 || bt == 16 {
+            } else if bt == 7 || bt == 10 || bt == 14 || bt == 15 || bt == 16 ||
+                      bt == 17 || bt == 18 {
                 let btn = expr_type_name(body)
                 let merged = merge_type_name(arm_tn, btn)
                 if merged == "" && arm_tn != "" && btn != "" {
@@ -9907,6 +9914,7 @@ fn check_program(prog: int) {
     check_type_cycles()
     locals_truncate(0)
 }
+
 
 
 
