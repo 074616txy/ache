@@ -181,6 +181,159 @@ cmp "$tmp/reference.out" "$tmp/actual.out"
 printf '2\n-1\n0\n0\n-1\n-1\n0\nabc xyz\nAbC xYz\n@az[\\]^_`az\n5\nba\nhell0 w0rld\nabc\nabc\nabc\nmiSSiSSippi\nheLLo!\n' \
     | cmp - "$tmp/actual.out"
 echo "PASS native index_of lower replace differential"
+# sort and sort_strings sort in place, ascending, signed for
+# ints and strcmp unsigned-byte order for strings, matching
+# the C backend including empty, single, duplicate, already
+# sorted, reverse sorted and INT64_MIN/MAX cases. The probe
+# helper compares stdout, stderr and exit status against the
+# C reference.
+sort_probe() {
+    local name=$1
+    local want=${2:-0}
+    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.bin"
+    "$tmp/seed" check "$name.ache" >/dev/null
+    "$tmp/seed" emit-c "$name.ache" >"$name.c"
+    cc -O1 "$name.c" -o "$name.ref"
+    probe_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
+    probe_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" \
+        || probe_ref_status=$?
+    [[ $probe_status == "$want" && $probe_ref_status == "$want" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+}
+cat >sortints.ache <<'EOF'
+let mut g = [4, -1, 4, 0]
+fn show(a: int) {
+    print(a)
+}
+fn main() -> int {
+    let mut a = [5, 2, 9, 1, 7]
+    sort(a)
+    for x in a { show(x) }
+    let mut empty = []
+    sort(empty)
+    print(len(empty))
+    let mut one = [42]
+    sort(one)
+    print(one[0])
+    let mut sorted = [1, 2, 3]
+    sort(sorted)
+    for x in sorted { print(x) }
+    let mut rev = [9, 7, 5, 3, 1, -1]
+    sort(rev)
+    for x in rev { print(x) }
+    let mut dup = [3, 1, 3, 1, 3, 2, 2]
+    sort(dup)
+    for x in dup { print(x) }
+    let mut ext = [9223372036854775807, 0, -9223372036854775807 - 1, -1, 1]
+    sort(ext)
+    for x in ext { print(x) }
+    sort(g)
+    for x in g { print(x) }
+    let mut alias = [8, 6, 7]
+    let mut other = alias
+    sort(other)
+    print(alias[0])
+    print(alias[2])
+    let mut big = [0]
+    let mut seed = 123456789
+    let mut i = 0
+    let mut sum = 0
+    while i < 1000 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        push(big, seed % 100000 - 50000)
+        sum += big[i + 1]
+        i += 1
+    }
+    sort(big)
+    let mut ok = 1
+    let mut sum2 = 0
+    i = 0
+    while i < len(big) {
+        if i > 0 && big[i] < big[i - 1] { ok = 0 }
+        sum2 += big[i]
+        i += 1
+    }
+    print(ok)
+    print(sum == sum2)
+    print(big[0])
+    print(big[len(big) - 1])
+    sort(big)
+    print(big[0])
+    return 0
+}
+EOF
+sort_probe sortints
+printf '1\n2\n5\n7\n9\n0\n42\n1\n2\n3\n-1\n1\n3\n5\n7\n9\n1\n1\n2\n2\n3\n3\n3\n-9223372036854775808\n-1\n0\n1\n9223372036854775807\n-1\n0\n4\n4\n6\n8\n1\n1\n-49912\n49916\n-49912\n' \
+    | cmp - "$tmp/actual.out"
+echo "PASS native sort differential"
+cat >sortstrings.ache <<'EOF'
+fn main() -> int {
+    let mut w = ["pear", "apple", "Apple", "app", "", "apple", "banana"]
+    sort_strings(w)
+    for s in w { print("[" + s + "]") }
+    let mut none = split("", ",")
+    sort_strings(none)
+    print(len(none))
+    let mut one = ["only"]
+    sort_strings(one)
+    print(one[0])
+    let mut sorted = ["a", "b", "c"]
+    sort_strings(sorted)
+    for s in sorted { print(s) }
+    let mut rev = ["z", "m", "a"]
+    sort_strings(rev)
+    for s in rev { print(s) }
+    let mut bytes = [chr(255), chr(128), "z", chr(1), "A", chr(127)]
+    sort_strings(bytes)
+    for s in bytes { print(byte_at(s, 0)) }
+    let mut nums = split("", ",")
+    let mut i = 200
+    while i >= 0 {
+        push(nums, "n" + str(i))
+        i -= 1
+    }
+    sort_strings(nums)
+    print(len(nums))
+    print(nums[0])
+    print(nums[1])
+    print(nums[2])
+    print(nums[12])
+    print(nums[100])
+    print(nums[len(nums) - 1])
+    return 0
+}
+EOF
+sort_probe sortstrings
+printf '[]\n[Apple]\n[app]\n[apple]\n[apple]\n[banana]\n[pear]\n0\nonly\na\nb\nc\na\nm\nz\n1\n65\n122\n127\n128\n255\n201\nn0\nn1\nn10\nn109\nn189\nn99\n' \
+    | cmp - "$tmp/actual.out"
+echo "PASS native sort_strings differential"
+# sort returns void and needs a mutable place: an immutable
+# binding, a literal and a value position all reject cleanly,
+# as the checker rejects them.
+while IFS='|' read -r name msg src; do
+    printf '%s\n' "$src" >"sortrej.ache"
+    status=0
+    timeout 30 env -i PATH=/none ./N3 sortrej.ache sortrej.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e sortrej.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $msg" "$tmp/err"
+    if "$tmp/seed" check sortrej.ache </dev/null >/dev/null 2>&1; then
+        echo "seed checker accepted sort rejection $name"
+        exit 1
+    fi
+done <<'SORTREJ_EOF'
+immutable|sort on immutable a|fn main() -> int { let a = [2, 1] sort(a) return 0 }
+immutable-strings|sort_strings on immutable w|fn main() -> int { let w = ["b", "a"] sort_strings(w) return 0 }
+literal|sort target|fn main() -> int { sort([2, 1]) return 0 }
+void|sort returns void|fn main() -> int { let mut a = [2, 1] print(sort(a)) return 0 }
+void-strings|sort_strings returns void|fn main() -> int { let mut w = ["b"] let x = sort_strings(w) return 0 }
+SORTREJ_EOF
+echo "PASS native sort target and void rejections"
 # Wrong-arity calls reject cleanly (rc 1, no output), as the
 # checker rejects them, instead of reading unset registers.
 while IFS='|' read -r name src; do
@@ -216,6 +369,9 @@ read_file|fn main() -> int { print(read_file()) return 0 }
 write_bytes|fn main() -> int { print(write_bytes("x")) return 0 }
 make_executable|fn main() -> int { print(make_executable()) return 0 }
 join|fn main() -> int { print(join(split("", ","))) return 0 }
+sort|fn main() -> int { sort() return 0 }
+sort|fn main() -> int { let mut a = [1] sort(a, a) return 0 }
+sort_strings|fn main() -> int { sort_strings() return 0 }
 parse_float|fn main() -> int { print(parse_float()) return 0 }
 str_float|fn main() -> int { print(str_float(1.0, 2.0)) return 0 }
 eprint|fn main() -> int { eprint() return 0 }
@@ -241,6 +397,10 @@ index_of|fn main() -> int { print(index_of("hello", true)) return 0 }
 contains|fn main() -> int { print(contains("hello", 65)) return 0 }
 replace|fn main() -> int { print(replace("aaa", 65, "b")) return 0 }
 replace|fn main() -> int { print(replace("aaa", "a", 66)) return 0 }
+sort|fn main() -> int { let mut s = "x" sort(s) return 0 }
+sort|fn main() -> int { let mut w = ["b", "a"] sort(w) return 0 }
+sort_strings|fn main() -> int { let mut a = [2, 1] sort_strings(a) return 0 }
+sort_strings|fn main() -> int { let mut s = "x" sort_strings(s) return 0 }
 KIND_EOF
 echo "PASS native string kind rejections"
 # Maps: the example must match its expected output, and each probe
