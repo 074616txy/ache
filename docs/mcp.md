@@ -268,6 +268,93 @@ array `.length`, `.push`, `.pop`, `.join` (string arrays),
 | String ordering `<` | Refused (UTF-16 code-unit order vs bytes) |
 | Integer literals beyond 2^53-1 | Refused (`int-range`); already rounded in JS |
 
+### What converts today (Go)
+
+`language: "go"` (alias `"golang"`). Go is typed, so there is no
+inference guessing: declared types drive emission. Differential
+testing runs the original with `go run` (must be on `PATH`, or set
+`ACHE_GO`; a missing toolchain returns a `runtime-unavailable`
+diagnostic rather than a fake pass); conversion itself needs no Go
+toolchain. A package without `func main` converts as a library and
+gains an empty `fn main()` so the result checks as a program.
+
+Functions and module structure:
+
+- `package` clause (any name), imports of `fmt`, `strings`,
+  `strconv`, `sort`, `math` only.
+- Top-level functions with typed parameters and zero or one return
+  value; grouped parameters (`a, b int`); recursion.
+- Named struct types; value-receiver methods become
+  `Type_Method(self, ...)` functions; `obj.Method()` and
+  `obj.Field` rewrite accordingly.
+- Package-level `var`/`const` (grouped or single) become globals.
+- Locals colliding with Ache builtin names are renamed (`lower`
+  becomes `lower_v`), never refused.
+
+Types: `int`/`int64` → `int`, `float64` → `float`, `bool`,
+`string`, `byte`/`rune` → `int` (code points / bytes), `[]int` and
+`[]string` slices and `map[string]int` **inside one function**,
+struct types across boundaries. Untyped numeric constants adapt
+(`ratio(7, 2)` for `float64` parameters). Zero values are emitted
+explicitly (`var n int` → `let mut n = 0`, struct zero values field
+by field).
+
+Statements: `var`/`const` declarations, `:=` (including mixed
+new/existing), assignment (including swaps `a, b = b, a`),
+compound assignment, `++`/`--`, `if`/`else` (with init statement),
+`for` (condition, three-clause with correct `continue` semantics,
+range over slices with index and/or value, range over an integer),
+`switch` (tag and tagless, multi-value cases, `default`),
+`return`, `break`, `continue`.
+
+Expressions: arithmetic including bitwise and `&^`, comparisons,
+`&&`/`||`/`!`, indexing (slice, map, string byte), string slicing
+`s[lo:hi]`, composite literals (`[]int{...}`, `map[string]int{...}`,
+keyed and positional struct literals), conversions (`int(f)`
+truncates, `float64(i)`, `string(rune)`), `len`, `append` in
+assignment form, `make` for slices/maps, `min`/`max`.
+
+Package subsets:
+
+- `fmt.Println`/`Sprint`/`Sprintln` (Go spacing and formatting:
+  `true`/`false`, shortest float with `2` not `2.0`, `+Inf`/`NaN`),
+  `fmt.Printf`/`Sprintf` with `%d %s %v %t %q %f %g %%` (literal
+  format; `Printf` must end with `\n`).
+- `strings`: `ToUpper`, `ToLower`, `TrimSpace`, `Fields`, `Split`,
+  `Join`, `Contains`, `HasPrefix`, `HasSuffix`, `Index`,
+  `LastIndex`, `Count`, `Repeat`, `Replace`, `ReplaceAll`, and
+  `strings.Builder` (`WriteString`/`String`/`Len`/`Reset` on a
+  plain variable).
+- `strconv.Itoa`, and `n, _ := strconv.Atoi(s)` (invalid input
+  traps instead of returning an error).
+- `sort.Ints`, `sort.Strings`; `math.Abs/Sqrt/Floor/Ceil/Max/Min`,
+  `math.Pi`, `math.E`.
+
+### Go semantics traps (preserved or refused, not approximated)
+
+| Trap | Behavior |
+|---|---|
+| `-7 / 2 == -3`, `-7 % 2 == -1` (truncate toward zero) | Same in Ache; direct emission (opposite of Python) |
+| `fmt.Println(2.0)` → `2`, `1.0/3.0` → `0.3333333333333333`, `+Inf`, `NaN` | `go_ftoa` helper (shortest round-trip, strips `.0`) |
+| `fmt.Println(true)` → `true` | `go_bool_str` helper (Ache prints `1`) |
+| Missing map key reads as zero | Guarded hoist: `if map_has(...)` before the statement; comma-ok `v, ok := m[k]` converts directly |
+| Map iteration order is randomized | `range` over a map refused (`map-order`) except the collect-keys idiom, which becomes sorted `map_keys` (one order Go may produce) |
+| `s[i]` is a byte, `len(s)` is bytes | Same in Ache (`byte_at`); ASCII exact, UTF-8 passes through as bytes |
+| `range` over a string yields runes | Refused; use a byte index loop |
+| String ordering `<` | `go_strcmp` byte-order helper (Ache has no string ordering) |
+| `append` may reallocate / alias | Only `xs = append(xs, v)` (push) and copy-then-push forms convert; slice expressions refused except `xs = xs[:n]` truncation and string slicing |
+| Multiple return values, `(T, error)` | Refused (`multiple-returns`); return a struct. Only comma-ok map reads and blank-error `Atoi` convert |
+| Goroutines, channels, `select`, `defer`, `panic`/`recover` | Refused by name |
+| Interfaces, generics, pointers, methods on pointers, closures, reflection | Refused by name |
+| `int32`/`uint`/`float32`/complex widths | Refused (`unsupported-type`); Ache is int64/float64 |
+| `[]float64`, `[]bool`, maps other than `map[string]int` | Refused; Ache arrays hold int or string |
+| Slice/map parameters or returns | Refused (`container-boundary`); keep containers inside one function |
+| `fmt.Print` / `Printf` without trailing newline | Refused; Ache `print` always terminates the line |
+| Printing a slice/map/struct with `fmt` | Refused; loop and print elements/fields |
+| `delete(map, k)`, `cap`, `copy`, `clear` | Refused; no Ache equivalent yet |
+| Nil map/slice | Converts as an empty map/slice; writes succeed where Go would panic on a nil map |
+| Integer overflow | Wraps in both Go (int64) and Ache |
+
 ### What is refused, and why
 
 Every refusal is `{line, code, message}`. Common codes:
@@ -284,7 +371,10 @@ Every refusal is `{line, code, message}`. Common codes:
 | `reserved-name` | Name collides with an Ache builtin/keyword | Rename |
 | `int-range` | Literal outside int64 | Split the computation |
 | `syntax` | Source does not parse | Fix the source |
-| `unsupported-language` | Language not supported yet | `python` and `javascript` today |
+| `unsupported-language` | Language not supported yet | `python`, `javascript`, and `go` today |
+| `multiple-returns` | Go function returns several values | Return a struct |
+| `map-order` | Ranging over a Go map | Collect keys, sort, range over the slice |
+| `container-boundary` | Slice/map parameter or return | Keep containers inside one function |
 | `loose-equality` | JS `==`/`!=` | Use `===`/`!==` |
 | `const-reassign` | Assignment to a JS `const` | Use `let` |
 | `unknown-name` | Undeclared variable | Declare it; implicit globals are not converted |
@@ -321,7 +411,7 @@ Convert a library/dependency to Ache.
 
 Parameters:
 
-- `language` (string, required): `"python"` (alias `"py"`) or `"javascript"` (alias `"js"`).
+- `language` (string, required): `"python"` (alias `"py"`), `"javascript"` (alias `"js"`), or `"go"` (alias `"golang"`).
 - `code` (string, required): full source code.
 - `name` (string, optional): library name, for reporting.
 
@@ -394,8 +484,9 @@ Returns: `{topic, text}` or `{topics, text}`.
 The verification step: convert a program, run the original and
 the converted Ache, compare stdout and exit code byte for byte.
 The program needs a driver so both sides execute the same
-workload: a `__main__` block (Python) or top-level statements
-(JavaScript, run under `node`).
+workload: a `__main__` block (Python), top-level statements
+(JavaScript, run under `node`), or `func main` (Go, run under
+`go run`).
 
 Parameters: `language`, `code` (both required).
 Returns: `{ok, identical, original: {rc, stdout, stderr},
@@ -453,9 +544,14 @@ suite. Python: `numtheory.py` (loops, lists, floor semantics),
 (class → struct + methods). JavaScript: `numtheory.js` (int/float
 inference, `%`, `Math.*`), `textstats.js` (template literals,
 string methods, `parseInt`/`parseFloat`), `arrays.js` (internal
-arrays, string sort, explicit numeric sort loop). Each converts
-in milliseconds, passes check, and differential-tests identical
-(Python vs CPython, JavaScript vs node).
+arrays, string sort, explicit numeric sort loop). Go:
+`numtheory.go` (typed functions, truncating division, float
+printing), `textstats.go` (map zero-reads, `strings.*`,
+`Sprintf`), `arrays.go` (slices, sorted map keys, struct methods).
+Each converts in milliseconds and passes check; Python and
+JavaScript differential-test identical (vs CPython and node), Go
+samples run against pinned expected output and differential-test
+identical when a Go toolchain is present.
 
 ## Testing
 
