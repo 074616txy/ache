@@ -6224,4 +6224,39 @@ pe_elf=$(printf '/tmp/ache-pe-nodir\033/x')
 pe_expect "elf cannot write" 2 'error: cannot write /tmp/ache-pe-nodir\x1b/x' /tmp/ache-elf "$pe_elf"
 echo "PASS path escaping in diagnostics"
 
+# Echo rendering: map keys and quoted token/name text use the
+# same \xNN scheme as paths, in seed, mirrors and runtime.
+cat > /tmp/ache-ee-key.ache <<'EOF'
+fn main() -> int {
+    let mut m = map_new()
+    print(map_get(m, arg(1)))
+    return 0
+}
+EOF
+./seed/ache emit-c /tmp/ache-ee-key.ache > /tmp/ache-ee-seed.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-ee-seed /tmp/ache-ee-seed.c
+/tmp/ache-emit /tmp/ache-ee-key.ache > /tmp/ache-ee-mirror.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-ee-mirror /tmp/ache-ee-mirror.c
+ee_key=$(printf 'a\033[2Jb\nc')
+pe_expect "map key seed runtime" 1 'key not found: a\x1b[2Jb\x0ac' /tmp/ache-ee-seed "$ee_key"
+pe_expect "map key mirror runtime" 1 'key not found: a\x1b[2Jb\x0ac' /tmp/ache-ee-mirror "$ee_key"
+pe_expect "map key normal unchanged" 1 'key not found: plain-key_1' /tmp/ache-ee-seed 'plain-key_1'
+ee_utf=$(printf 'caf\303\251')
+pe_expect "map key utf8 unchanged" 1 "key not found: $ee_utf" /tmp/ache-ee-seed "$ee_utf"
+pe_expect "map key backslash" 1 'key not found: a\x5cx1bb' /tmp/ache-ee-seed 'a\x1bb'
+ee_c1=$(printf 'a\302\205b')
+pe_expect "map key C1" 1 'key not found: a\xc2\x85b' /tmp/ache-ee-seed "$ee_c1"
+ee_inv=$(printf 'a\377b')
+pe_expect "map key invalid utf8" 1 'key not found: a\xffb' /tmp/ache-ee-seed "$ee_inv"
+ee_bidi=$(printf 'a\342\200\256b')
+pe_expect "map key bidi" 1 'key not found: a\xe2\x80\xaeb' /tmp/ache-ee-mirror "$ee_bidi"
+pe_expect "map key empty" 1 'key not found: ' /tmp/ache-ee-seed ''
+# Token text quoting: backslash and C1 in a string literal.
+printf 'fn main() -> int { let s = "a\\nb" return 0 }\n' > /tmp/ache-ee-tok.ache
+./seed/ache lex /tmp/ache-ee-tok.ache > /tmp/ache-ee-seed.tokens
+/tmp/ache-lex /tmp/ache-ee-tok.ache > /tmp/ache-ee-mirror.tokens
+cmp /tmp/ache-ee-seed.tokens /tmp/ache-ee-mirror.tokens || { echo "FAIL echo-esc token dump seed/mirror"; exit 1; }
+grep -qx 'STRING 1:28 "a\\x5cnb"' /tmp/ache-ee-seed.tokens || { echo "FAIL echo-esc token backslash"; cat /tmp/ache-ee-seed.tokens; exit 1; }
+echo "PASS echo escaping in diagnostics and traps"
+
 echo "ALL TESTS PASS"
