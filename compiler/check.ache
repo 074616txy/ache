@@ -1746,8 +1746,7 @@ fn builtin_arity(name: string) -> int {
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "join" || name == "split" ||
-       name == "starts_with" || name == "contains" || name == "ends_with" ||
-       name == "index_of" || name == "last_index_of" || name == "count" ||
+       name == "starts_with" || name == "ends_with" ||
        name == "repeat" ||
        name == "trim_chars" ||
        name == "path_join" ||
@@ -1799,8 +1798,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         return 8
     }
     if name == "write_file" || name == "append_file" || name == "split" || name == "starts_with" ||
-       name == "contains" || name == "ends_with" || name == "index_of" ||
-       name == "last_index_of" || name == "count" ||
+       name == "ends_with" ||
        name == "trim_chars" || name == "replace" ||
        name == "path_join" || name == "rename_file" {
         return 3
@@ -2100,6 +2098,25 @@ fn check_call(idx: int) {
         let t = infer(nnext[f])
         if t != 6 && t != 9 && t != 8 && t != 3 && t != 5 {
             check_die("copy needs an array, map or string:", name)
+        }
+    } else if name == "contains" || name == "index_of" ||
+              name == "last_index_of" || name == "count" {
+        // Search names are polymorphic like len: a string searches
+        // for a substring, an array for an element of its own kind.
+        // Diagnostics match the old string-only table exactly.
+        if nargs != 2 {
+            check_die("wrong argument count for", name)
+        }
+        let a0 = nnext[f]
+        let t = infer(a0)
+        let vt = infer(nnext[a0])
+        let mut want = 3
+        if t == 6 {
+            want = 0
+        }
+        if (t != 3 && t != 6 && t != 9 && t != 5) ||
+           (vt != 5 && vt != want) {
+            check_die("argument type mismatch in call to", name)
         }
     } else if is_reserved(name) {
         let want_n = builtin_arity(name)
