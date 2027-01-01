@@ -1368,6 +1368,13 @@ fn infer_compute(idx: int) -> int {
             if ntext[f] == "copy" && nnext[f] >= 0 {
                 return infer(nnext[f])
             }
+            if ntext[f] == "slice" && nnext[f] >= 0 {
+                let st = infer(nnext[f])
+                if st == 6 || st == 9 {
+                    return st
+                }
+                return 3
+            }
             if (ntext[f] == "abs" || ntext[f] == "min" ||
                 ntext[f] == "max" || ntext[f] == "clamp") && nnext[f] >= 0 {
                 return infer(nnext[f])
@@ -1879,7 +1886,7 @@ fn builtin_arity(name: string) -> int {
        name == "rename_file" || name == "copy_file" {
         return 2
     }
-    if name == "slice" || name == "map_set" || name == "map_get_or" ||
+    if name == "map_set" || name == "map_get_or" ||
        name == "replace" ||
        name == "pad_left" || name == "pad_right" ||
        name == "index_of_from" {
@@ -1967,7 +1974,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         }
         return 3
     }
-    if name == "byte_at" || name == "slice" || name == "repeat" {
+    if name == "byte_at" || name == "repeat" {
         if ai == 0 {
             return 3
         }
@@ -2313,6 +2320,23 @@ fn check_call(idx: int) {
            (ta != 5 && tc != 5 && ta != tc) ||
            (tb != 5 && tc != 5 && tb != tc) {
             check_die("needs matching number types:", name)
+        }
+    } else if name == "slice" {
+        if nargs != 3 {
+            check_die("wrong argument count for", name)
+        }
+        let a0 = nnext[f]
+        let t = infer(a0)
+        if t != 3 && t != 6 && t != 9 && t != 5 {
+            check_die("slice needs a string or array:", name)
+        }
+        let at = infer(nnext[a0])
+        if at != 0 && at != 5 {
+            check_die("slice bounds need int:", name)
+        }
+        let bt = infer(nnext[nnext[a0]])
+        if bt != 0 && bt != 5 {
+            check_die("slice bounds need int:", name)
         }
     } else if is_reserved(name) {
         let want_n = builtin_arity(name)
@@ -4896,7 +4920,7 @@ fn gen_bin(idx: int, lt: string, rt: string) {
 
 fn is_passthrough_builtin(name: string) -> bool {
     return name == "read_file" || name == "write_file" || name == "arg" ||
-           name == "arg_count" || name == "byte_at" || name == "slice" ||
+           name == "arg_count" || name == "byte_at" ||
            name == "exit" || name == "map_new" || name == "map_get" ||
            name == "map_get_or" ||
            name == "map_has" || name == "map_set" || name == "map_remove" ||
@@ -5126,6 +5150,22 @@ fn gen_call(idx: int) {
         }
         w("ache_" + ntext[f] + "_" + suffix + "(")
         gen_arg_refs(nnext[f], seq)
+        w(")")
+        if seq {
+            w("; })")
+        }
+        return
+    }
+    if nkind[f] == "ident" && ntext[f] == "slice" {
+        let a0 = nnext[f]
+        let ty = infer(a0)
+        let mut fn_name = "ache_slice"
+        if ty == 6 || ty == 9 {
+            fn_name = "ache_slice_array"
+        }
+        let seq = gen_arg_temps(a0)
+        w(fn_name + "(")
+        gen_arg_refs(a0, seq)
         w(")")
         if seq {
             w("; })")
@@ -6382,6 +6422,23 @@ fn emit_prelude() {
     w("  for (int64_t i = 0; i < m->cap; i++) if (m->keys[i]) a->data[a->len++] = (int64_t)(uintptr_t)m->keys[i];\n")
     w("  ache_sort_str_array(a);\n")
     w("  return a;\n")
+    w("}\n")
+    w("/* slice on an array copies the half-open range [a, b) into a\n")
+    w("   fresh array, mirroring string slice: the same bounds trap\n")
+    w("   (\"slice out of bounds\"), an empty range at either end is\n")
+    w("   fine, and the result is independent of the source, so it\n")
+    w("   may be bound mutably even when the source is immutable,\n")
+    w("   like copy(). The barrier hides constant bounds from the C\n")
+    w("   compiler, like ache_slice: slice([1, 2], 0, 5) is a\n")
+    w("   runtime trap, not a -Werror rejection. */\n")
+    w("static __attribute__((unused)) AcheArray* ache_slice_array(AcheArray* arr, int64_t a, int64_t b) {\n")
+    w("  __asm__ volatile(\"\" : \"+r\"(a), \"+r\"(b));\n")
+    w("  if (a < 0 || b < a || b > arr->len) { fprintf(stderr, \"slice out of bounds\\n\"); exit(1); }\n")
+    w("  AcheArray* r = malloc(sizeof(AcheArray)); r->len = b - a;\n")
+    w("  r->cap = r->len > 8 ? r->len : 8;\n")
+    w("  r->data = malloc(sizeof(int64_t) * r->cap);\n")
+    w("  memcpy(r->data, arr->data + a, sizeof(int64_t) * r->len);\n")
+    w("  return r;\n")
     w("}\n")
     w("static __attribute__((unused)) AcheArray* ache_copy_array(AcheArray* a) {\n")
     w("  AcheArray* r = malloc(sizeof(AcheArray)); r->len = a->len;\n")

@@ -999,7 +999,10 @@ static int infer_compute(int idx) {
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"arg",3)) return TY_STR;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"arg_count",9)) return TY_INT;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"byte_at",7)) return TY_INT;
-                if (nodes[f].n==5 && !strncmp(nodes[f].s,"slice",5)) return TY_STR;
+                if (nodes[f].n==5 && !strncmp(nodes[f].s,"slice",5) && nodes[f].next >= 0) {
+                    int st = infer(nodes[f].next);
+                    return st == TY_ARR || st == TY_ARR_STR ? st : TY_STR;
+                }
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"write_file",10)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"env_get",7)) return TY_STR;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"env_has",7)) return TY_BOOL;
@@ -1927,6 +1930,15 @@ static void gen_expr(int idx) {
                        ty==TY_STR ? "ache_copy_string" : "ache_copy_array");
                 gen_expr(arg);
                 printf(")");
+            } else if (nodes[f].kind == N_IDENT && nodes[f].n==5 &&
+                       !strncmp(nodes[f].s,"slice",5)) {
+                int ty = infer(nodes[f].next);
+                int seq = gen_arg_temps(nodes[f].next);
+                printf("%s(", ty == TY_ARR || ty == TY_ARR_STR
+                       ? "ache_slice_array" : "ache_slice");
+                gen_arg_refs(nodes[f].next, seq);
+                printf(")");
+                if (seq) printf("; })");
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==7 &&
                        !strncmp(nodes[f].s,"map_len",7)) {
                 printf("("); gen_expr(nodes[f].next); printf(")->len");
@@ -1936,8 +1948,7 @@ static void gen_expr(int idx) {
                         (nodes[f].n==3 && !strncmp(nodes[f].s,"arg",3)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"arg_count",9)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"byte_at",7)) ||
-                        (nodes[f].n==5 && !strncmp(nodes[f].s,"slice",5)) ||
-                        (nodes[f].n==4 && !strncmp(nodes[f].s,"exit",4)) ||
+                                                (nodes[f].n==4 && !strncmp(nodes[f].s,"exit",4)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_new",7)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_get",7)) ||
                         (nodes[f].n==10 && !strncmp(nodes[f].s,"map_get_or",10)) ||
@@ -3323,11 +3334,24 @@ static void check_expr(int idx) {
                     (ta!=TY_UNKNOWN && tc!=TY_UNKNOWN && ta!=tc) ||
                     (tb!=TY_UNKNOWN && tc!=TY_UNKNOWN && tb!=tc))
                     check_die("needs matching number types:", name, n);
+            } else if (n==5 && !strncmp(name,"slice",5)) {
+                if (nargs != 3) check_die("wrong argument count for", name, n);
+                int a0 = nodes[f].next;
+                int t = infer(a0);
+                if (t!=TY_STR && t!=TY_ARR && t!=TY_ARR_STR &&
+                    t!=TY_UNKNOWN)
+                    check_die("slice needs a string or array:", name, n);
+                int at = infer(nodes[a0].next);
+                if (at!=TY_INT && at!=TY_UNKNOWN)
+                    check_die("slice bounds need int:", name, n);
+                int bt = infer(nodes[nodes[a0].next].next);
+                if (bt!=TY_INT && bt!=TY_UNKNOWN)
+                    check_die("slice bounds need int:", name, n);
             } else if (is_builtin_name(name, n)) {
                 static const struct { const char *name; int nargs; int tys[3]; } builtins[] = {
                     {"read_file",1,{TY_STR,0,0}}, {"write_file",2,{TY_STR,TY_STR,0}},
                     {"arg",1,{TY_INT,0,0}}, {"arg_count",0,{0,0,0}},
-                    {"byte_at",2,{TY_STR,TY_INT,0}}, {"slice",3,{TY_STR,TY_INT,TY_INT}},
+                    {"byte_at",2,{TY_STR,TY_INT,0}},
                     {"exit",1,{TY_INT,0,0}}, {"eprint",1,{-1,0,0}},
                     {"map_new",0,{0,0,0}}, {"map_len",1,{TY_MAP,0,0}},
                     {"map_keys",1,{TY_MAP,0,0}}, {"map_values",1,{TY_MAP,0,0}},
@@ -4613,6 +4637,23 @@ static void gen_program(int prog) {
            "  for (int64_t i = 0; i < m->cap; i++) if (m->keys[i]) a->data[a->len++] = (int64_t)(uintptr_t)m->keys[i];\n"
            "  ache_sort_str_array(a);\n"
            "  return a;\n"
+           "}\n"
+           "/* slice on an array copies the half-open range [a, b) into a\n"
+           "   fresh array, mirroring string slice: the same bounds trap\n"
+           "   (\"slice out of bounds\"), an empty range at either end is\n"
+           "   fine, and the result is independent of the source, so it\n"
+           "   may be bound mutably even when the source is immutable,\n"
+           "   like copy(). The barrier hides constant bounds from the C\n"
+           "   compiler, like ache_slice: slice([1, 2], 0, 5) is a\n"
+           "   runtime trap, not a -Werror rejection. */\n"
+           "static __attribute__((unused)) AcheArray* ache_slice_array(AcheArray* arr, int64_t a, int64_t b) {\n"
+           "  __asm__ volatile(\"\" : \"+r\"(a), \"+r\"(b));\n"
+           "  if (a < 0 || b < a || b > arr->len) { fprintf(stderr, \"slice out of bounds\\n\"); exit(1); }\n"
+           "  AcheArray* r = malloc(sizeof(AcheArray)); r->len = b - a;\n"
+           "  r->cap = r->len > 8 ? r->len : 8;\n"
+           "  r->data = malloc(sizeof(int64_t) * r->cap);\n"
+           "  memcpy(r->data, arr->data + a, sizeof(int64_t) * r->len);\n"
+           "  return r;\n"
            "}\n"
            "static __attribute__((unused)) AcheArray* ache_copy_array(AcheArray* a) {\n"
            "  AcheArray* r = malloc(sizeof(AcheArray)); r->len = a->len;\n"

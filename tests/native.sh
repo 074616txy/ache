@@ -6721,4 +6721,21 @@ cmp "$tmp/reference.out" "$tmp/actual.out"
 cmp "$tmp/reference.err" "$tmp/actual.err"
 printf '11\n' | cmp - "$tmp/actual.out"
 echo "PASS native read_file matches C reference"
+cat >slicearray.ache <<'EOF'
+fn main() -> int {
+    let xs = [10, 20, 30, 40]
+    let mid = slice(xs, 1, 3)
+    print(len(mid)) print(mid[0]) print(mid[1])
+    print(len(slice(xs, 4, 4)))
+    let words = ["ache", "blood", "ache"]
+    print(slice(words, 1, 3)[0])
+    return 0
+}
+EOF
+run_probe slicearray 0
+cat >slicebad.ache <<'EOF'
+fn main() -> int { print(len(slice([1, 2], 0, 5))) return 0 }
+EOF
+run_probe slicebad 1
+echo "PASS native array slice"
 echo "ALL NATIVE TESTS PASS"

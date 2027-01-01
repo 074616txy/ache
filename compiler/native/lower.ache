@@ -27,7 +27,7 @@
 // return, global initializer, match binding -- deep-copies it
 // first, so no two bindings ever alias the same object.
 let mut rt = []
-let mut rt_count = 142
+let mut rt_count = 143
 let mut rt_used = []
 let mut globals_native = [""]
 let mut global_k = [0]
@@ -1488,6 +1488,7 @@ fn close_rt() {
         rt_dep(138, 19)
         rt_dep(139, 18) rt_dep(139, 19) rt_dep(139, 30)
         rt_dep(139, 32)
+        rt_dep(142, 2) rt_dep(142, 3)
         rt_dep(140, 5) rt_dep(140, 7) rt_dep(140, 18)
         rt_dep(140, 19)
         pass += 1
@@ -2397,7 +2398,13 @@ fn call_native(i: int, stmt_pos: int) -> int {
         call_rt(8) return 2
     } else if name == "slice" {
         check_arity(name, nargs, 3)
-        if k != 2 || kinds[1] != 1 || kinds[2] != 1 {
+        if kinds[1] != 1 || kinds[2] != 1 {
+            fail_native("slice type")
+        }
+        if k == 3 || k == 4 {
+            call_rt(142) return k
+        }
+        if k != 2 {
             fail_native("slice type")
         }
         call_rt(9) return 2
@@ -3795,6 +3802,57 @@ fn native_arrays() {
     emit_mov_store_mem(rax, 0, rcx)
     emit_mov_store_mem(rax, 8, rcx)
     emit_mov_store_mem(rax, 16, rcx)
+    emit_epilogue()
+    }
+    // slice(array, a, b): fresh copy of [a, b), string slice's trap.
+    if rt_used[142] == 1 {
+    label_define(rt[142])
+    emit_prologue(5)
+    emit_spill_args(3)
+    emit_mov_load_rbp(rax, -16)
+    emit_test_rr(rax, rax)
+    emit_jcc(12, trap("slice out of bounds"))
+    emit_mov_load_rbp(rcx, -24)
+    emit_cmp_rr(rcx, rax)
+    emit_jcc(12, trap("slice out of bounds"))
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rcx, rdi, 0)
+    emit_mov_load_rbp(rax, -24)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(15, trap("slice out of bounds"))
+    emit_mov_imm32(rdi, 24)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-32, rax)
+    emit_mov_load_rbp(rcx, -24)
+    emit_mov_load_rbp(rax, -16)
+    emit_sub_rr(rcx, rax)
+    emit_mov_store_rbp(-40, rcx)
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_store_mem(rax, 0, rcx)
+    emit_mov_imm32(rcx, 8)
+    emit_mov_load_rbp(rax, -40)
+    emit_cmp_rr(rax, rcx)
+    let cap_ok = label_new()
+    emit_jcc(14, cap_ok)
+    emit_mov_rr(rcx, rax)
+    label_define(cap_ok)
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_store_mem(rax, 8, rcx)
+    emit_mov_rr(rdi, rcx)
+    emit_imul_imm8(rdi, rdi, 8)
+    emit_call(rt[2])
+    emit_mov_load_rbp(rcx, -32)
+    emit_mov_store_mem(rcx, 16, rax)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rsi, rcx, 16)
+    emit_mov_load_rbp(rcx, -16)
+    emit_imul_imm8(rcx, rcx, 8)
+    emit_add_rr(rsi, rcx)
+    emit_mov_load_rbp(rdx, -40)
+    emit_imul_imm8(rdx, rdx, 8)
+    emit_call(rt[3])
+    emit_mov_load_rbp(rax, -32)
     emit_epilogue()
     }
     if rt_used[19] == 1 {
