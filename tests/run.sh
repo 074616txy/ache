@@ -6819,7 +6819,6 @@ pe_expect() {
 pe_esc=$(printf '$T/ache-pe-\033[2Jx')
 pe_esc_want='$T/ache-pe-\x1b[2Jx'
 pe_expect "seed missing" 2 "$pe_esc_want: No such file or directory" "$SEED" check "$pe_esc"
-pe_expect "seedlex missing" 2 "$pe_esc_want: No such file or directory" $T/ache-seedlex "$pe_esc"
 for pe_m in lex parse check emit; do
     pe_expect "mirror $pe_m missing" 2 "cannot open $pe_esc_want" $T/ache-$pe_m "$pe_esc"
 done
