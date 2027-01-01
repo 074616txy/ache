@@ -9406,4 +9406,56 @@ printf 'fn main() { let mut s = "a" s <<= "b" }\n' > "$T/ache-cmpbitstr.ache"
 check_diff "$T/ache-cmpbitstr.ache"
 emit_diff "$T/ache-cmpbitstr.ache"
 
+# Formatter: tools/fmt.ache is a token-stream formatter that
+# preserves the author's line breaks and normalizes indent,
+# token spacing and blank lines. It must be idempotent on the
+# whole corpus, and formatting must not change the program:
+# seed parse carries no positions, so AST dumps must match
+# byte for byte, and the token stream must match modulo
+# positions. Examples are already canonical, so fmt is the
+# identity there; compiler sources differ only in
+# continuation alignment and collapsed blank lines.
+"$SEED" emit-c tools/fmt.ache > "$T/ache-fmt.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-fmt" "$T/ache-fmt.c"
+"$T/ache-fmt" --check tools/fmt.ache || { echo "FAIL fmt does not format itself"; exit 1; }
+for f in examples/*.ache examples/vision/hello.ache compiler/*.ache \
+         compiler/native/lower.ache tools/fmt.ache; do
+    $TO "$T/ache-fmt" "$f" > "$T/ache-fmt1.ache" 2> "$T/ache-fmt.err" \
+        || { echo "FAIL fmt exit: $f"; cat "$T/ache-fmt.err"; exit 1; }
+    [ ! -s "$T/ache-fmt.err" ] || { echo "FAIL fmt stderr: $f"; exit 1; }
+    $TO "$T/ache-fmt" "$T/ache-fmt1.ache" > "$T/ache-fmt2.ache"
+    cmp "$T/ache-fmt1.ache" "$T/ache-fmt2.ache" \
+        || { echo "FAIL fmt not idempotent: $f"; exit 1; }
+    "$SEED" parse "$f" > "$T/ache-fmt-seed.ast"
+    "$SEED" parse "$T/ache-fmt1.ache" > "$T/ache-fmt-out.ast"
+    cmp "$T/ache-fmt-seed.ast" "$T/ache-fmt-out.ast" \
+        || { echo "FAIL fmt changed AST: $f"; exit 1; }
+    "$SEED" lex "$f" | sed -E 's/^([A-Z]+) [0-9]+:[0-9]+ /\1 /' > "$T/ache-fmt-seed.tokens"
+    "$SEED" lex "$T/ache-fmt1.ache" | sed -E 's/^([A-Z]+) [0-9]+:[0-9]+ /\1 /' > "$T/ache-fmt-out.tokens"
+    cmp "$T/ache-fmt-seed.tokens" "$T/ache-fmt-out.tokens" \
+        || { echo "FAIL fmt changed tokens: $f"; exit 1; }
+    case "$f" in
+        examples/*.ache)
+            cmp "$f" "$T/ache-fmt1.ache" \
+                || { echo "FAIL fmt not identity on canonical example: $f"; exit 1; } ;;
+    esac
+done
+echo "PASS fmt corpus idempotence and AST preservation"
+printf 'fn   main( ) {\nlet x=1+2*3\nprint( x - -1 )\nlet xs=[1,2,3]\nprint(xs[ 0 ])\nfor i in 0..10 { print(i) }\n\n\n\n// note\nlet s="a{b}//c"\nprint(s)\n}\n' > "$T/ache-fmt-messy.ache"
+printf 'fn main() {\n    let x = 1 + 2 * 3\n    print(x - -1)\n    let xs = [1, 2, 3]\n    print(xs[0])\n    for i in 0..10 { print(i) }\n\n    // note\n    let s = "a{b}//c"\n    print(s)\n}\n' > "$T/ache-fmt-messy.expected"
+"$T/ache-fmt" "$T/ache-fmt-messy.ache" | diff - "$T/ache-fmt-messy.expected" \
+    || { echo "FAIL fmt messy fixture"; exit 1; }
+"$T/ache-fmt" --check "$T/ache-fmt-messy.expected" \
+    || { echo "FAIL fmt --check on formatted file"; exit 1; }
+expect_fail 1 "fmt --check on messy file" "$T/ache-fmt" --check "$T/ache-fmt-messy.ache" 2>/dev/null
+printf 'fn main() {\n    print(1 // nope\n    )\n}\n' > "$T/ache-fmt-badcomment.ache"
+expect_fail 1 "fmt comment inside parens" "$T/ache-fmt" "$T/ache-fmt-badcomment.ache" > "$T/ache-fmt-bad.out" 2>/dev/null
+[ ! -s "$T/ache-fmt-bad.out" ] || { echo "FAIL fmt refusal wrote stdout"; exit 1; }
+printf 'fn main() {\n    print(1)\n' > "$T/ache-fmt-unbalanced.ache"
+expect_fail 1 "fmt unbalanced delimiters" "$T/ache-fmt" "$T/ache-fmt-unbalanced.ache" > /dev/null 2>&1
+printf 'let x = "unterminated\n' > "$T/ache-fmt-badstr.ache"
+expect_fail 1 "fmt unterminated string" "$T/ache-fmt" "$T/ache-fmt-badstr.ache" > /dev/null 2>&1
+expect_fail 2 "fmt usage" "$T/ache-fmt" 2>/dev/null
+echo "PASS fmt fixtures"
+
 echo "ALL TESTS PASS"
