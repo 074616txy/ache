@@ -8,7 +8,8 @@ against the `text` block that follows it. Blocks tagged
 `ache-std-json`, `ache-std-csv`, `ache-std-builder`,
 `ache-std-test`, `ache-std-args`, `ache-std-text`,
 `ache-std-time`, `ache-std-path`, `ache-std-hash`,
-`ache-std-regex`, or `ache-std-collections` are run
+`ache-std-regex`, `ache-std-collections`,
+`ache-std-encoding`, or `ache-std-math` are run
 with the corresponding `std/` file concatenated above them,
 which is how the standard library is used today.
 
@@ -560,6 +561,31 @@ limits in detail; the short version:
   Python's `collections.deque`, `heapq`, `OrderedDict` and int
   bitsets where those exist; `collections_reset()` invalidates
   every handle.
+- `std/encoding.ache` -- hex, base64 (standard, URL-safe and
+  unpadded), RFC 3986 percent and form encoding, strict UTF-8
+  validation / counting / codepoint access, and LEB128 varints
+  with zigzag (`enc_hex_decode`, `enc_base64url_decode_nopad`,
+  `enc_url_encode`, `enc_form_decode`, `enc_utf8_valid`,
+  `enc_utf8_count`, `enc_varint_encode`, `enc_svarint_decode`).
+  Beside the trapping codecs in `std/hash.ache`, these decoders
+  return errors as values -- an `EncResult` with the message and
+  byte offset -- for untrusted input. Canonical-form strict:
+  base64 trailing bits, bare `%` and non-canonical varints are
+  errors; a result that would contain NUL is an error, so
+  varint 0 is unrepresentable.
+
+- `std/math.ache` -- transcendental and special functions beside
+  the `abs` / `min` / `max` / `floor` / `ceil` / `sqrt` builtins:
+  `math_exp` / `math_log` / `math_pow`, trig and inverse trig,
+  hyperbolics, `math_gamma` / `math_lgamma`, `math_erf` /
+  `math_erfc`, `math_hypot`, `math_cbrt`, `math_fmod` and
+  constants as functions (`math_pi()`, `math_e()`). Stateless
+  and reentrant. Semantics are IEEE/C style where Python's
+  `math` raises: a domain error is a value, so `math_log(0.0)`
+  is `-inf` and `math_log(-1.0)` is NaN, never a trap. Accurate
+  to a few ulp on ordinary arguments, and trig range reduction
+  stays exact for huge arguments (Payne-Hanek in integer
+  limbs), as the header states.
 
 ```ache-std-json
 fn main() {
@@ -784,6 +810,51 @@ first
 1
 2
 3
+```
+
+```ache-std-encoding
+fn main() {
+    print(enc_base64url_encode_nopad("hello?"))
+    print(enc_url_encode("a b+c/d"))
+    print(enc_form_decode("a+b%2Bc").value)
+    print(enc_utf8_count("héllo").value)
+    print(enc_hex_encode(enc_varint_encode(300).value))
+    let bad = enc_base64_decode("aGVsbG9=")
+    print(bad.ok)
+    print(bad.offset)
+}
+```
+
+```text
+aGVsbG8_
+a%20b%2Bc%2Fd
+a b+c
+5
+ac02
+0
+6
+```
+
+```ache-std-math
+fn main() {
+    print(math_sin(math_pi() / 2.0))
+    print(math_log(math_e()))
+    print(math_gamma(5.0))
+    print(math_hypot(3.0, 4.0))
+    print(math_pow(2.0, 10.0))
+    print(math_cbrt(-8.0))
+    print(math_log(0.0))
+}
+```
+
+```text
+1.0
+1.0
+24.0
+5.0
+1024.0
+-2.0
+-inf
 ```
 
 Handles in the json, csv and builder libraries are bare ints into
