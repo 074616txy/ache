@@ -963,6 +963,38 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_stmt_call(name, stmt_pos)
         if k != 1 { fail_native("sleep_ms type") }
         emit_call(rt[80])
+    } else if name == "abs" {
+        // Int only: there is no float kind here, so a float
+        // argument has already rejected. INT64_MIN traps with
+        // the seed's message instead of negating to itself.
+        check_arity(name, nargs, 1)
+        if k != 1 { fail_native("abs type") }
+        let trap = label_new()
+        let done = label_new()
+        let end = label_new()
+        emit_mov_imm64(rcx, 0, 0x80000000)
+        emit_cmp_rr(rdi, rcx)
+        emit_jcc(4, trap)
+        emit_mov_rr(rax, rdi)
+        emit_test_rr(rax, rax)
+        emit_jcc(13, done)
+        emit_neg_rr(rax)
+        label_define(done)
+        emit_jmp(end)
+        label_define(trap)
+        let msg = "abs: overflow\n"
+        emit_trap_stub(pool(msg), len(msg), rt[5])
+        label_define(end)
+    } else if name == "min" || name == "max" {
+        check_arity(name, nargs, 2)
+        if k != 1 || kinds[1] != 1 { fail_native(name + " type") }
+        let done = label_new()
+        emit_mov_rr(rax, rdi)
+        emit_cmp_rr(rdi, rsi)
+        if name == "min" { emit_jcc(14, done) }
+        else { emit_jcc(13, done) }
+        emit_mov_rr(rax, rsi)
+        label_define(done)
     } else if name == "exit" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("exit type") }
