@@ -3927,4 +3927,93 @@ if [ "${ACHE_NATIVE:-}" = "1" ]; then
 else
     echo "SKIP native suite (set ACHE_NATIVE=1 to run)"
 fi
+# --- lang-gap regression block (rebased onto 1bd0201) ---
+"$SEED" emit-c examples/methods.ache > $T/ache-methods.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-methods $T/ache-methods.c
+$T/ache-methods | diff - tests/methods.expected
+
+# method calls are sugar: recv.name(args) means name(recv, args),
+# for builtins and user functions alike. The receiver is the first
+# argument, so chains, struct/enum receivers, a local shadowing an
+# enum name, mutability and evaluation order all follow the free
+# call. An enum variant constructor E.A(v) is not sugar.
+printf 'enum Shape { Circle(float), Point }\nfn describe(s: Shape) -> string { return match s { Shape.Circle(r) => "circle", Shape.Point => "point" } }\nfn main() { print(Shape.Circle(2.0).describe()) let c = Shape.Point print(c.describe()) }\n' > $T/ache-method-enum.ache
+"$SEED" emit-c $T/ache-method-enum.ache > $T/ache-method-enum.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-method-enum $T/ache-method-enum.c
+[ "$($T/ache-method-enum)" = "circle
+point" ] || { echo "FAIL method call on enum value"; exit 1; }
+check_diff $T/ache-method-enum.ache
+emit_diff $T/ache-method-enum.ache
+printf 'enum E { A, B }\nfn main() { let E = "ache" print(E.len()) print(E.upper()) }\n' > $T/ache-method-shadow.ache
+"$SEED" emit-c $T/ache-method-shadow.ache > $T/ache-method-shadow.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-method-shadow $T/ache-method-shadow.c
+[ "$($T/ache-method-shadow)" = "4
+ACHE" ] || { echo "FAIL method call on local shadowing enum"; exit 1; }
+check_diff $T/ache-method-shadow.ache
+emit_diff $T/ache-method-shadow.ache
+# the receiver evaluates before the arguments, left to right
+printf 'let mut log = ""\nfn recv() -> string { log += "r" return "x" }\nfn argval() -> string { log += "a" return "y" }\nfn pair(a: string, b: string) -> string { return a + b }\nfn main() { print(recv().pair(argval())) print(log) }\n' > $T/ache-method-order.ache
+"$SEED" emit-c $T/ache-method-order.ache > $T/ache-method-order.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-method-order $T/ache-method-order.c
+[ "$($T/ache-method-order)" = "xy
+ra" ] || { echo "FAIL method receiver evaluation order"; exit 1; }
+emit_diff $T/ache-method-order.ache
+# a method call in a global initializer, builtin and user function
+printf 'fn shout(s: string) -> string { return s.upper() + "!" }\nlet greeting = "ache".shout()\nfn main() { print(greeting) }\n' > $T/ache-method-global.ache
+"$SEED" emit-c $T/ache-method-global.ache > $T/ache-method-global.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-method-global $T/ache-method-global.c
+[ "$($T/ache-method-global)" = "ACHE!" ] || { echo "FAIL method call in global initializer"; exit 1; }
+check_diff $T/ache-method-global.ache
+emit_diff $T/ache-method-global.ache
+# ...and the initializer reach walk follows it into the callee
+printf 'fn get(x: int) -> int { return later }\nlet a = 1.get()\nlet later = 42\nfn main() { print(a) }\n' > $T/ache-method-global-neg.ache
+expect_fail 1 "method global init reach accepted" "$SEED" check $T/ache-method-global-neg.ache 2>/dev/null
+check_diff $T/ache-method-global-neg.ache
+emit_diff $T/ache-method-global-neg.ache
+# errors are the free call's errors: unknown name, arity, type,
+# mutability through the receiver, calling main
+printf 'fn main() { let xs = [1] print(xs.foo()) }\n' > $T/ache-method-unknown.ache
+printf 'fn main() { print("ache".len(1)) }\n' > $T/ache-method-arity.ache
+printf 'fn main() { let xs = ["a"] print(xs.join(1)) }\n' > $T/ache-method-type.ache
+printf 'fn main() { let xs = [1] xs.push(2) }\n' > $T/ache-method-immut.ache
+printf 'fn main() { print(1.main()) }\n' > $T/ache-method-main.ache
+printf 'struct P { x: int }\nfn main() { let p = P(1) print(p.x()) }\n' > $T/ache-method-field.ache
+for f in unknown arity type immut main field; do
+    expect_fail 1 "method $f accepted" "$SEED" check $T/ache-method-$f.ache 2>/dev/null
+    check_diff $T/ache-method-$f.ache
+    emit_diff $T/ache-method-$f.ache
+done
+rc=0; "$SEED" check $T/ache-method-unknown.ache > /dev/null 2> $T/ache-method-unknown.err || rc=$?
+[ $rc -eq 1 ] && grep -q "undefined function 'foo'" $T/ache-method-unknown.err || { echo "FAIL unknown method diagnostic"; exit 1; }
+# a typo'd variant is still an unknown variant, not a method call
+printf 'enum Shape { Circle(float), Point }\nfn main() { let c = Shape.Circl(2.0) print(1) }\n' > $T/ache-method-variant-typo.ache
+expect_fail 1 "typo variant accepted" "$SEED" check $T/ache-method-variant-typo.ache 2>/dev/null
+rc=0; "$SEED" check $T/ache-method-variant-typo.ache > /dev/null 2> $T/ache-method-variant-typo.err || rc=$?
+[ $rc -eq 1 ] && grep -q "unknown variant 'Circl'" $T/ache-method-variant-typo.err || { echo "FAIL typo variant diagnostic"; exit 1; }
+check_diff $T/ache-method-variant-typo.ache
+emit_diff $T/ache-method-variant-typo.ache
+# ?. and lambdas stay unsupported through a method call: the try
+# node and the lambda survive the rewrite and check rejects them
+printf 'fn main() { let s = "ache" print(s?.len()) }\n' > $T/ache-method-optchain.ache
+expect_fail 1 "?. method accepted" "$SEED" check $T/ache-method-optchain.ache 2>/dev/null
+check_diff $T/ache-method-optchain.ache
+emit_diff $T/ache-method-optchain.ache
+printf 'fn main() { let xs = [1, 2] print(xs.filter(|x| x > 1)) }\n' > $T/ache-method-lambda.ache
+expect_fail 1 "lambda method argument accepted" "$SEED" check $T/ache-method-lambda.ache 2>/dev/null
+check_diff $T/ache-method-lambda.ache
+emit_diff $T/ache-method-lambda.ache
+# parse output keeps the field call as written; pack stores the
+# desugared free call (same program, first argument explicit)
+"$SEED" parse examples/methods.ache > $T/ache-methods.ast
+grep -q '(field join' $T/ache-methods.ast || { echo "FAIL parse lost method field node"; exit 1; }
+"$SEED" pack examples/methods.ache $T/ache-methods.acheb > /dev/null
+"$SEED" dump $T/ache-methods.acheb > $T/ache-methods.dump
+grep -q '(ident join)' $T/ache-methods.dump || { echo "FAIL pack did not store desugared call"; exit 1; }
+# a left-deep method chain hits the nesting guard cleanly in seed
+# and self-hosted tools alike, never a stack overflow in the rewrite
+{ printf 'fn main() { print("a"'; i=0; while [ $i -lt 600 ]; do printf '.trim()'; i=$((i+1)); done; printf ') }\n'; } > $T/ache-method-deep.ache
+expect_fail 1 "deep method chain accepted" "$SEED" check $T/ache-method-deep.ache 2>/dev/null
+check_diff $T/ache-method-deep.ache
+emit_diff $T/ache-method-deep.ache
+
 echo "ALL TESTS PASS"
