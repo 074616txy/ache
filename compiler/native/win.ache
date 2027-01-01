@@ -412,7 +412,12 @@ fn emit_rt_print_int() {
     emit_lea_mem(r13, rsp, 80)
     emit_alu_imm(5, r13, 1)
     emit_mov_imm32(rcx, 10)
-    emit_mov_store_byte(r13, 0)
+    // mov [r13], cl: mod 1 with a zero disp8, since
+    // mod 0 rm 5 would mean a disp32 absolute address.
+    emit_rex(false, false, false, true)
+    emit_u8(0x88)
+    emit_modrm(1, rcx, r13)
+    emit_u8(0)
     let digits = label_new()
     label_define(digits)
     emit_xor_rr(rdx, rdx)
@@ -423,7 +428,8 @@ fn emit_rt_print_int() {
     // mov [r13], dl
     emit_rex(false, false, false, true)
     emit_u8(0x88)
-    emit_modrm(0, rdx, r13)
+    emit_modrm(1, rdx, r13)
+    emit_u8(0)
     emit_alu_rr(0x85, rax, rax)
     emit_jcc(5, digits)
     let no_sign = label_new()
@@ -434,7 +440,8 @@ fn emit_rt_print_int() {
     // mov [r13], cl
     emit_rex(false, false, false, true)
     emit_u8(0x88)
-    emit_modrm(0, rcx, r13)
+    emit_modrm(1, rcx, r13)
+    emit_u8(0)
     label_define(no_sign)
     emit_lea_mem(rdx, rsp, 80)
     emit_alu_rr(0x29, rdx, r13)
