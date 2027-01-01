@@ -5352,9 +5352,9 @@ fn main() {
     // hang, writing to /dev/null would report success for an
     // executable that does not exist, and writing to
     // /dev/stdout would dump the binary before the chmod
-    // fails. A new path and an existing regular file (the
-    // usual overwrite) still proceed; a symlink to a regular
-    // file is followed, as write_bytes has no lstat probe.
+    // fails. Only a new path proceeds: write_bytes creates
+    // exclusively, so an existing file or symlink is refused
+    // by the write itself and left untouched.
     // The /dev/std* names are refused by name too: write_bytes
     // special-cases them to the standard streams even where
     // stat cannot see them.

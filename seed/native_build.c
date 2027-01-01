@@ -1692,15 +1692,24 @@ static __attribute__((unused)) AcheArray* ache_read_bytes(const char* path) {
 static __attribute__((unused)) bool ache_write_bytes(const char* path, AcheArray* bytes) {
   for (int64_t i = 0; i < bytes->len; i++)
     if (bytes->data[i] < 0 || bytes->data[i] > 255) { fprintf(stderr, "write_bytes: byte out of range\n"); exit(1); }
-  FILE* f = ache_open_write(path, "wb");
-  if (!f) return false;
+  if (!strcmp(path, "/dev/stdin")) return false;
+  int is_std = !strcmp(path, "/dev/stdout") || !strcmp(path, "/dev/stderr");
+  FILE* f = NULL; int fd = -1;
+  if (is_std) { f = ache_open_write(path, "wb"); if (!f) return false; }
+  else { fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600); if (fd < 0) return false; }
   unsigned char buf[8192]; size_t n = 0; int ok = 1;
-  for (int64_t i = 0; i < bytes->len; i++) {
-    buf[n++] = (unsigned char)bytes->data[i];
-    if (n == sizeof(buf)) { if (fwrite(buf, 1, n, f) != n) { ok = 0; break; } n = 0; }
+  for (int64_t i = 0; i <= bytes->len && ok; i++) {
+    if (i < bytes->len) buf[n++] = (unsigned char)bytes->data[i];
+    if (n == sizeof(buf) || (i == bytes->len && n)) {
+      if (is_std) { if (fwrite(buf, 1, n, f) != n) ok = 0; }
+      else { size_t off = 0; while (off < n) { ssize_t w = write(fd, buf + off, n - off); if (w < 0 && errno == EINTR) continue; if (w <= 0) { ok = 0; break; } off += (size_t)w; } }
+      n = 0;
+    }
   }
-  if (ok && n && fwrite(buf, 1, n, f) != n) ok = 0;
-  return ache_close_stream(f) == 0 && ok;
+  if (is_std) return ache_close_stream(f) == 0 && ok;
+  if (close(fd) != 0) ok = 0;
+  if (!ok) unlink(path);
+  return ok != 0;
 }
 /* to_bytes/from_bytes convert between a string and its byte array,
    the in-memory counterpart of write_bytes: to_bytes is O(n) where

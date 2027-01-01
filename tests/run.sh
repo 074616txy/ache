@@ -2930,6 +2930,20 @@ out=$("$T/ache-bytes") || { echo "FAIL write_bytes/make_executable builtin (rc=$
 out=$(od -An -tu1 "$T/ache-bytes.bin" | tr -s ' ') || { echo "FAIL write_bytes content (rc=$?)"; exit 1; }
 [ "$out" = " 0 1 255 65 0 10" ] || { echo "FAIL write_bytes content"; exit 1; }
 [ ! -s "$T/ache-empty.bin" ] || { echo "FAIL write_bytes empty"; exit 1; }
+# write_bytes creates exclusively, mode 0600: an existing path
+# and a symlink to one are false and untouched
+[ "$(stat -c %a "$T/ache-bytes.bin")" = "600" ] || { echo "FAIL write_bytes mode"; exit 1; }
+printf 'keep' > "$T/ache-bytes-target.bin"
+ln -s "$T/ache-bytes-target.bin" "$T/ache-bytes-link.bin"
+printf 'fn main() { print(write_bytes("'"$T"'/ache-bytes.bin", [67])) print(write_bytes("'"$T"'/ache-bytes-link.bin", [67])) }\n' > "$T/ache-bytes-excl.ache"
+"$SEED" emit-c "$T/ache-bytes-excl.ache" > "$T/ache-bytes-excl.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-bytes-excl" "$T/ache-bytes-excl.c"
+out=$("$T/ache-bytes-excl") || { echo "FAIL write_bytes exclusive (rc=$?)"; exit 1; }
+[ "$out" = "0
+0" ] || { echo "FAIL write_bytes exclusive"; exit 1; }
+out=$(cat "$T/ache-bytes-target.bin") || { echo "FAIL write_bytes symlink target"; exit 1; }
+[ "$out" = "keep" ] || { echo "FAIL write_bytes followed symlink"; exit 1; }
+emit_diff "$T/ache-bytes-excl.ache"
 out=$("$T/ache-script.sh") || { echo "FAIL make_executable did not chmod +x (rc=$?)"; exit 1; }
 [ "$out" = "from-script" ] || { echo "FAIL make_executable did not chmod +x"; exit 1; }
 check_diff "$T/ache-bytes.ache"

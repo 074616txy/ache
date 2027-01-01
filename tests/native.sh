@@ -96,6 +96,19 @@ timeout 30 env -i PATH="$shim" "$tmp/seed" build no-such.ache -o seed-missing.bi
     >"$tmp/cli.out" 2>"$tmp/cli.err" || status=$?
 [[ $status == 2 && ! -e seed-missing.bin && ! -s "$tmp/cli.out" ]]
 echo "PASS seed build uses native backend with no C toolchain"
+# The seed path gets the same output contract as the native
+# binary: mode 711 regardless of umask, and a broken symlink
+# squatting on the tmp name is skipped, never followed.
+(umask 022; timeout 30 env -i PATH=/none "$tmp/seed" build hello.ache -o seed-mode022.bin)
+[[ $(stat -c %a seed-mode022.bin) == 711 ]]
+(umask 000; timeout 30 env -i PATH=/none "$tmp/seed" build hello.ache -o seed-mode000.bin)
+[[ $(stat -c %a seed-mode000.bin) == 711 ]]
+ln -s seed-no-such-target seed-squat.bin.ache-tmp
+timeout 30 env -i PATH=/none "$tmp/seed" build hello.ache -o seed-squat.bin
+[[ -f seed-squat.bin && ! -L seed-squat.bin && -x seed-squat.bin ]]
+[[ -L seed-squat.bin.ache-tmp && ! -e seed-no-such-target ]]
+[[ ! -e seed-squat.bin.ache-tmp1 ]]
+echo "PASS seed build output mode and tmp symlink contract"
 # Compiler size and a cold self-compile of the native sources.
 [[ $(stat -c %s N1) -le 5242880 ]]
 [[ $(stat -c %s "$tmp/seed") -le 5242880 ]]
@@ -596,12 +609,11 @@ echo "PASS native stat probes against C reference"
 # write_bytes and make_executable: an IO failure is false
 # (never a trap), a byte outside 0..255 traps before the file
 # is touched, and make_executable adds the execute bits to the
-# current mode instead of forcing 0700. One divergence from
-# the C backend remains, by design: native write_bytes
-# creates a new file exclusively (mode 0600, the compiler
-# output protection the CLI tmp file relies on), so writing
-# an existing path is false and leaves it untouched, where C
-# truncates and rewrites. Both outcomes are pinned below.
+# current mode instead of forcing 0700. write_bytes creates
+# a new file exclusively (mode 0600, the compiler output
+# protection the CLI tmp file relies on) in both backends,
+# so writing an existing path is false and leaves it
+# untouched. Both outcomes are pinned below.
 cat >writebytes.ache <<'EOF'
 fn main() -> int {
     print(write_bytes("wb.bin", [65, 66]))
@@ -623,9 +635,9 @@ mkdir wb-native wb-cref
     >"$tmp/reference.out" 2>"$tmp/reference.err")
 cmp "$tmp/reference.err" "$tmp/actual.err"
 printf '1\n0\n0\n1\n1\n0\n' | cmp - "$tmp/actual.out"
-printf '1\n1\n0\n1\n1\n0\n' | cmp - "$tmp/reference.out"
+printf '1\n0\n0\n1\n1\n0\n' | cmp - "$tmp/reference.out"
 printf 'AB' | cmp - wb-native/wb.bin
-printf 'C' | cmp - wb-cref/wb.bin
+printf 'AB' | cmp - wb-cref/wb.bin
 [[ ! -s wb-native/empty.bin ]]
 [[ $(stat -c %a wb-native/wb.bin) == 711 ]]
 cat >writebad.ache <<'EOF'

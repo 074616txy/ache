@@ -4851,12 +4851,11 @@ fn native_io() {
     // validated and converted first, so a value outside 0..255
     // traps with C's message and exit 1 before the file is
     // touched, and open, write and close failures return false.
-    // Two divergences remain: the open is O_WRONLY|O_CREAT|O_EXCL
-    // mode 0600, creating a NEW output (compiler output
-    // protection; populate it before enabling execute), where C
-    // truncates an existing file -- here an existing path is an
-    // open failure and returns false, leaving it untouched; and
-    // a write or close failure unlinks the file this call just
+    // The open is O_WRONLY|O_CREAT|O_EXCL mode 0600, creating
+    // a NEW output (compiler output protection; populate it
+    // before enabling execute): an existing path is an open
+    // failure and returns false, leaving it untouched, and a
+    // write or close failure unlinks the file this call just
     // created (only ever its own, by O_EXCL) before returning
     // false, so no partial output is left behind. The
     // standard-stream names are the streams themselves, as
@@ -8207,8 +8206,8 @@ fn main() {
         exit(2)
     }
     // The output must be new, as the usage says. write_bytes
-    // itself truncates an existing file in every generation
-    // now, so this guard is the refusal: without it a fifo
+    // creates exclusively in every generation, and this guard
+    // gives the refusal its exit-2 message: without it a fifo
     // output hangs its write forever, /dev/null reports success
     // for an executable that does not exist, the
     // standard-stream names dump the ELF image to the terminal
@@ -8217,12 +8216,9 @@ fn main() {
     // Refuse all of those here, before reading anything, with
     // the same exit 2 in every generation. file_exists follows
     // symlinks, so a link to an existing file, fifo, device or
-    // directory is refused; a broken symlink still looks
-    // missing -- there is no lstat probe -- and writing through
-    // it creates its target. The check is before the write, so
-    // a path created in between races it; closing that needs
-    // open-flag control in main, which the language does not
-    // expose.
+    // directory is refused here; a broken symlink still looks
+    // missing to the probe, but the exclusive create refuses
+    // it without creating its target.
     if arg(2) == arg(1) {
         eprint("error: output is the input file: " + esc_path(arg(2)))
         exit(2)
