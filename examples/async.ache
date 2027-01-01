@@ -1,11 +1,17 @@
 // Cooperative async: an async fn runs as a task on a
 // single-threaded FIFO scheduler. spawn enqueues a task and
-// continues; yield hands the turn to the next ready task;
-// await enqueues the callee and suspends until it completes,
-// then resumes with its return value. Calling an async fn
-// any other way is an error. main may await and spawn, and
-// spawned tasks are drained before main exits. Interleaving
-// is deterministic: tasks switch only at yield and await.
+// returns a Future[T] for its result, where T is a scalar
+// type or void; as a statement it discards the future. yield
+// hands the turn to the next ready task. await takes a
+// future, or a direct call to an async fn, and suspends
+// until the task completes, then resumes with its value;
+// awaiting a completed future resumes at once, and a future
+// may be awaited more than once, by more than one task, and
+// stored, passed and returned like any other value. Calling
+// an async fn any other way is an error. main may await and
+// spawn, and spawned tasks are drained before main exits,
+// awaited or not. Interleaving is deterministic: tasks
+// switch only at yield and await.
 async fn worker(name: string, n: int) -> int {
     defer print(name + " done")
     let mut i = 0
@@ -33,5 +39,10 @@ async fn run() -> int {
 
 fn main() {
     print(await run())
+    let f: Future[int] = spawn double(10)
+    let g = spawn double(20)
+    print(await g)
+    print(await f)
+    print(await f)
     print("main done")
 }

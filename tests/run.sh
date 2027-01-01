@@ -2607,6 +2607,95 @@ emit_diff "$T/ache-async-drain.ache"
 "$T/ache-emit" "$T/ache-async-drain.ache" > "$T/ache-async-drain.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-async-drain" "$T/ache-async-drain.c"
 printf 'bg\n2\n1\n0\n' | diff - <("$T/ache-async-drain")
+# futures: spawn as an expression returns Future[T] for a
+# scalar or void result; await takes a future or a direct
+# async call, a completed future resumes at once, and one
+# future may be awaited twice and by two tasks. Futures are
+# values: annotated, stored in a struct field, passed,
+# returned, and carried through a generic parameter.
+cat > "$T/ache-future.ache" <<'EOF'
+struct Box { f: Future[int] }
+async fn work(n: int) -> int { yield; return n * 10 }
+async fn greet() -> string { yield; return "hi" }
+async fn bg() { yield; print("bg") }
+async fn waiter(f: Future[int], tag: string) -> int {
+    let v = await f
+    print(tag)
+    return v
+}
+async fn outer() -> Future[int] {
+    let f = spawn work(7)
+    return f
+}
+fn id[T](x: Future[T]) -> Future[T] { return x }
+fn main() {
+    let f: Future[int] = spawn work(4)
+    let g = spawn greet()
+    let b = Box(id(f))
+    let a = spawn waiter(b.f, "a")
+    let c = spawn waiter(f, "c")
+    print("spawned")
+    print(await g)
+    print(await a)
+    print(await c)
+    print(await f)
+    let v = spawn bg()
+    await v
+    let h = await outer()
+    print(await h)
+    print(await spawn work(1))
+}
+EOF
+check_diff "$T/ache-future.ache"
+emit_diff "$T/ache-future.ache"
+"$SEED" parse "$T/ache-future.ache" > "$T/ache-seed.ast"
+"$T/ache-parse" "$T/ache-future.ache" > "$T/ache-self.ast"
+diff "$T/ache-seed.ast" "$T/ache-self.ast"
+"$SEED" pack "$T/ache-future.ache" "$T/ache-future.acheb" > /dev/null
+"$SEED" dump "$T/ache-future.acheb" > "$T/ache-future.dump"
+diff "$T/ache-seed.ast" "$T/ache-future.dump"
+grep -qF '(ident Future)' "$T/ache-future.dump" || { echo "FAIL Future type lost in pack"; exit 1; }
+"$T/ache-emit" "$T/ache-future.ache" > "$T/ache-future.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-future" "$T/ache-future.c"
+printf 'spawned\nhi\nc\na\n40\n40\n40\nbg\n70\n10\n' | diff - <("$T/ache-future")
+for src in \
+  'async fn f() -> int { return 1 }; fn main() { print(await 1) }' \
+  'fn f() -> int { return 1 }; fn main() { let x = spawn f(); print(await x) }' \
+  'struct P { x: int }; async fn f() -> P { return P(1) }; fn main() { let x = spawn f(); print(1) }' \
+  'async fn f() -> [int] { return [1] }; fn main() { let x = spawn f(); print(1) }' \
+  'async fn f() -> int { return 1 }; fn main() { let x: Future[string] = spawn f(); print(await x) }' \
+  'async fn f() -> int { return 1 }; fn g() -> int { let x = spawn f(); return 1 }; fn main() { print(g()) }' \
+  'async fn f() -> int { return 1 }; async fn g() -> int { defer { let x = spawn f() } return 2 }; fn main() { print(await g()) }' \
+  'fn main() { let Future = 1 }' \
+  'struct Future { x: int }; fn main() { print(1) }' \
+  'async fn f() -> int { return 1 }; fn main() { let x = spawn f(); print(x) }' \
+  'async fn f() -> int { return 1 }; fn main() { let x = spawn f(); print(x == x) }' \
+  'fn main() { let x: Future[int] = 1; print(1) }' \
+  'fn main() { let x: Future[Future[int]] = 1; print(1) }' \
+  'enum E { A(Future[int]) }; fn main() { print(1) }'; do
+    printf '%s\n' "$src" > "$T/ache-future-bad.ache"
+    expect_fail 1 "bad future program accepted: $src" "$SEED" check "$T/ache-future-bad.ache" 2>/dev/null
+    check_diff "$T/ache-future-bad.ache"
+    emit_diff "$T/ache-future-bad.ache"
+done
+# awaiting a future whose task blocks forever is the same
+# deadlock trap as a direct await
+cat > "$T/ache-future-dead.ache" <<'EOF'
+async fn stuck(c: chan[int]) -> int {
+    return match recv(c) { Some(n) => n, None => 0 }
+}
+fn main() {
+    let c = chan[int](0)
+    let f = spawn stuck(c)
+    print(await f)
+}
+EOF
+check_diff "$T/ache-future-dead.ache"
+emit_diff "$T/ache-future-dead.ache"
+"$T/ache-emit" "$T/ache-future-dead.ache" > "$T/ache-future-dead.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-future-dead" "$T/ache-future-dead.c"
+expect_fail 1 "future deadlock not trapped" "$T/ache-future-dead" 2>"$T/ache-future-dead.err"
+grep -Fxq 'deadlock: tasks blocked' "$T/ache-future-dead.err"
 # channels: bounded FIFO queues on the cooperative scheduler;
 # capacity 0 is rendezvous, recv yields Option[T] with None
 # once closed and drained, select runs the first ready arm in

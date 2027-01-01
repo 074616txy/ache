@@ -7346,6 +7346,25 @@ timeout 30 env -i PATH=/none ./N3 build selbad.ache -o selbad.unsupported \
 [[ $status == 1 && ! -e selbad.unsupported && ! -s "$tmp/out" ]]
 grep -q '^native subset: ' "$tmp/err"
 echo "PASS native channel rejection"
+# Futures have no native lowering yet either: an async fn
+# spawning one names the async fn, and a Future parameter on
+# a plain fn names the type. Clean rejection, rc 1, no
+# output file, seed checker accepts both.
+printf '%s\n' 'async fn f() -> int { yield; return 1 }; fn main() -> int { let x = spawn f(); return await x }' >futbad.ache
+"$tmp/seed" check futbad.ache >/dev/null
+status=0
+timeout 30 env -i PATH=/none ./N3 build futbad.ache -o futbad.unsupported \
+    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -e futbad.unsupported && ! -s "$tmp/out" ]]
+grep -Fxq 'native subset: async function f' "$tmp/err"
+printf '%s\n' 'fn take(x: Future[int]) -> int { return 1 }; fn main() -> int { return 0 }' >futty.ache
+"$tmp/seed" check futty.ache >/dev/null
+status=0
+timeout 30 env -i PATH=/none ./N3 build futty.ache -o futty.unsupported \
+    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -e futty.unsupported && ! -s "$tmp/out" ]]
+grep -Fxq 'native subset: type Future' "$tmp/err"
+echo "PASS native future rejection"
 cat >intmin.ache <<'EOF'
 fn main() -> int {
     print(-9223372036854775808)

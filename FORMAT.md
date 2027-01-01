@@ -206,10 +206,11 @@ expression; it is anchored at the `defer` keyword. The `await`,
 bit 0 set (`pub` is stripped before packing, so the stored
 flag is 0 or 1). `await` appears
 only as an expression, carries no text, and holds exactly
-one child, the call it awaits; it is anchored at the
-`await` keyword. `spawn` appears only as a block child,
-carries no text, and holds exactly one child, the call it
-spawns; it is anchored at the `spawn` keyword. `yield`
+one child, the future or async call it awaits; it is
+anchored at the `await` keyword. `spawn` appears as a block
+child or as an expression, carries no text, and holds
+exactly one child, the call it spawns; it is anchored at
+the `spawn` keyword. `yield`
 appears only as a block child, carries no text, and holds
 no children; it is anchored at the `yield` keyword. The
 `select` and `selarm` kinds were appended the same way, after
@@ -221,7 +222,9 @@ body; it is anchored at the head's first token. A channel type
 `chan[T]` keeps the call shape of `Option[T]`: a call node whose
 callee ident is `chan` with one scalar (or, inside a generic
 declaration, type-parameter) ident argument, in annotation and
-parameter positions alike.
+parameter positions alike. A future type `Future[T]` keeps the
+same call shape, with a scalar, `void`, or type-parameter ident
+argument; no new kind was added for futures.
 
 
 | value | kind | text | children |
