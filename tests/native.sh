@@ -61,9 +61,19 @@ cc -O2 seed/ache.c seed/native_build.c -o "$tmp/seed"
 sed -e 's/^int main(int argc, char\*\* argv);$/int ache_native_main(int argc, char** argv);/' \
     -e 's/^int main(int argc, char\*\* argv) {/int ache_native_main(int argc, char** argv) {/' \
     "$tmp/N0.c" >"$tmp/N0.renamed.c"
-awk 'BEGIN{p=0} /^#ifndef _XOPEN_SOURCE/{p=1} p{print}' \
-    "$root/seed/native_build.c" >"$tmp/native_build.body.c"
-cmp "$tmp/N0.renamed.c" "$tmp/native_build.body.c"
+{
+    cat <<'EOF'
+/* Native compiler for `ache build`. Generated from the assembled
+   native sources (compiler/check.ache, compiler/elf.ache,
+   compiler/native/lower.ache, compiler/native/cli.ache) by
+   emit-c; the C entry point is renamed so the seed can call it.
+   Do not edit by hand. tests/native.sh checks this file against
+   a fresh emit-c of those sources.
+*/
+EOF
+    cat "$tmp/N0.renamed.c"
+} >"$tmp/native_build.expected.c"
+cmp "$tmp/native_build.expected.c" "$root/seed/native_build.c"
 cc -O1 "$tmp/N0.c" -o "$tmp/N0"
 cd "$w"
 "$tmp/N0" build native.ache -o N1
