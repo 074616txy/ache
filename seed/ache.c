@@ -362,13 +362,29 @@ static void dump_check(int idx, int depth) {
 static void dump(int idx, int depth) {
     if (depth == 0) dump_check(idx, 0);
     Node *nd = &nodes[idx];
-    for (int i=0;i<depth;i++) printf("  ");
+    /* One fwrite per indent, not one printf per level: a broad
+       tree at the depth cap otherwise spends billions of calls
+       printing spaces. */
+    static const char spaces[] =
+        "                                                                "
+        "                                                                "
+        "                                                                "
+        "                                                                ";
+    for (int i = depth * 2; i > 0; i -= (int)sizeof(spaces) - 1)
+        fwrite(spaces, 1,
+               i < (int)sizeof(spaces) - 1 ? (size_t)i
+                                           : sizeof(spaces) - 1,
+               stdout);
     printf("(%s", node_names[nd->kind]);
     if (nd->n) { printf(" "); print_escaped(stdout, nd->s, nd->n); }
     if (nd->child < 0) { printf(")\n"); return; }
     printf("\n");
     for (int c = nd->child; c >= 0; c = nodes[c].next) dump(c, depth+1);
-    for (int i=0;i<depth;i++) printf("  ");
+    for (int i = depth * 2; i > 0; i -= (int)sizeof(spaces) - 1)
+        fwrite(spaces, 1,
+               i < (int)sizeof(spaces) - 1 ? (size_t)i
+                                           : sizeof(spaces) - 1,
+               stdout);
     printf(")\n");
 }
 
@@ -2871,7 +2887,7 @@ static uint64_t str_hash(const char *s) {
 /* Returns 1 if key was already present; otherwise inserts it. */
 static int strset_add(StrSet *set, char *key) {
     if ((set->count + 1) * 2 >= set->cap) {
-        int cap = set->cap ? set->cap * 2 : 64;
+        int cap = set->cap ? set->cap * 2 : 8;
         char **slots = calloc(cap, sizeof(char *));
         if (!slots) { fprintf(stderr, "error: out of memory\n"); exit(1); }
         for (int i = 0; i < set->cap; i++) if (set->slots[i]) {
@@ -2916,7 +2932,7 @@ static uint64_t id_hash(const void *a, const void *b) {
 /* Returns 1 if the pair was already present; otherwise inserts. */
 static int idset_add(IdSet *set, const void *a, const void *b) {
     if ((set->count + 1) * 2 >= set->cap) {
-        int cap = set->cap ? set->cap * 2 : 64;
+        int cap = set->cap ? set->cap * 2 : 8;
         IdKey *slots = calloc(cap, sizeof(IdKey));
         if (!slots) { fprintf(stderr, "error: out of memory\n"); exit(1); }
         for (int i = 0; i < set->cap; i++) if (set->slots[i].a) {
@@ -2954,7 +2970,7 @@ static void idset_free(IdSet *set) {
 typedef struct { char **slots; uint64_t *hashes; int cap, count; } BStrSet;
 static int bstrset_add(BStrSet *set, char *key, uint64_t hash) {
     if ((set->count + 1) * 2 >= set->cap) {
-        int cap = set->cap ? set->cap * 2 : 64;
+        int cap = set->cap ? set->cap * 2 : 8;
         char **slots = calloc(cap, sizeof(char *));
         uint64_t *hashes = malloc(cap * sizeof(uint64_t));
         if (!slots || !hashes) { fprintf(stderr, "error: out of memory\n"); exit(1); }
@@ -7301,7 +7317,7 @@ static char *pattern_key_cached(int pat, int lit, uint64_t *hash_out) {
     const void *b = (const void *)(uintptr_t)
         (nodes[lit].kind * 2 + (lit != pat) + 1);
     if ((pat_cache_count + 1) * 2 >= pat_cache_cap) {
-        int cap = pat_cache_cap ? pat_cache_cap * 2 : 64;
+        int cap = pat_cache_cap ? pat_cache_cap * 2 : 8;
         PatEnt *slots = calloc(cap, sizeof(PatEnt));
         if (!slots) { fprintf(stderr, "error: out of memory\n"); exit(1); }
         for (int i = 0; i < pat_cache_cap; i++) if (pat_cache[i].a) {
