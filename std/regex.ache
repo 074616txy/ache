@@ -110,7 +110,8 @@ let mut regex_start_pc = -1
 // 1 char (a=byte)  2 any  3 class (a=set offset)  4 split
 // (a=preferred, b=other)  5 jmp (a=target)  6 save (a=slot)
 // 7 bol  8 eol  9 match  10 word boundary (a=1 negated)
-// 11 start-of-text  12 end-of-text. Epsilon instructions (save,
+// 11 start-of-text  12 end-of-text  14/15 loop check (greedy/
+// lazy; a=progress slot, b=loop body). Epsilon instructions (save,
 // anchors, boundary) fall through to the next instruction, which
 // the emitter always writes as a jmp to the continuation.
 let mut regex_op = [0]
@@ -720,6 +721,7 @@ fn regex_p_alt() -> int {
 // instruction cap turns (a{100}){100} into a compile error.
 
 let mut regex_emit_err = 0
+let mut regex_nprog = 0
 
 fn regex_ins(op: int, a: int, b: int) -> int {
     if len(regex_op) > 200000 {
@@ -787,31 +789,29 @@ fn regex_emit(node: int, cont: int) -> int {
         let right = regex_emit(b, cont)
         return regex_ins(4, left, right)
     }
-    if kind == 9 {
-        // star: split prefers the body (greedy) or the exit (lazy)
-        let sp = regex_ins(4, 0, 0)
-        let body = regex_emit(a, sp)
-        if b == 1 {
-            regex_ia[sp] = cont
-            regex_ib[sp] = body
-        } else {
-            regex_ia[sp] = body
-            regex_ib[sp] = cont
+    if kind == 9 || kind == 10 {
+        // star and plus share a progress guard: each iteration
+        // records where it started in a private capture slot,
+        // and the loop check at its end exits instead of looping
+        // when the iteration matched empty. That is Python's
+        // empty-iteration break, and it is what makes (a*)* on
+        // "b" report group 1 as matched-empty and (a*?)* on
+        // "aaa" match empty rather than consuming. Without the
+        // guard the epsilon cycle would also spin the closure.
+        let slot = 2 * (regex_ngroups + 1) + regex_nprog
+        regex_nprog = regex_nprog + 1
+        let chk = regex_ins(14 + b, slot, 0)
+        regex_ins(5, cont, 0)
+        let child = regex_emit(a, chk)
+        let body = regex_ins_eps(6, slot, child)
+        regex_ib[chk] = body
+        if kind == 10 {
+            return body
         }
-        return sp
-    }
-    if kind == 10 {
-        // plus: body once, then a split back to the body
-        let sp = regex_ins(4, 0, 0)
-        let body = regex_emit(a, sp)
         if b == 1 {
-            regex_ia[sp] = cont
-            regex_ib[sp] = body
-        } else {
-            regex_ia[sp] = body
-            regex_ib[sp] = cont
+            return regex_ins(4, cont, body)
         }
-        return body
+        return regex_ins(4, body, cont)
     }
     if kind == 11 {
         let body = regex_emit(a, cont)
@@ -889,6 +889,7 @@ fn regex_compile(pattern: string) -> int {
         return 0
     }
     regex_emit_err = 0
+    regex_nprog = 0
     let match_pc = regex_ins(9, 0, 0)
     let close = regex_ins_eps(6, 1, match_pc)
     let body = regex_emit(root, close)
@@ -914,7 +915,9 @@ fn regex_compile(pattern: string) -> int {
 
 let mut regex_caps_pool = [0]
 let mut regex_seen = [0]
+let mut regex_seen_caps = [0]
 let mut regex_gen = 0
+let mut regex_expand_budget = 0
 let mut regex_cur_pc = [0]
 let mut regex_cur_caps = [0]
 let mut regex_nxt_pc = [0]
@@ -960,9 +963,34 @@ fn regex_add_thread(list: int, pc: int, pos: int, caps: int) {
         pop(regex_stk_pc)
         pop(regex_stk_caps)
         if regex_seen[cur_pc] == regex_gen {
-            continue
+            // A revisit with identical captures adds nothing.
+            // A revisit whose captures differ must re-expand:
+            // in (a*)* on "aaa" the second, empty iteration
+            // reaches the loop check carrying group 1 = (3,3),
+            // and that thread outranks exiting after the first
+            // iteration with group 1 = (0,3), as in Python.
+            // The budget bounds closure work per position, so
+            // the simulation stays polynomial.
+            if regex_expand_budget <= 0 {
+                continue
+            }
+            let prev = regex_seen_caps[cur_pc]
+            let mut same = 1
+            let mut ci = 0
+            while ci < regex_cap_slots {
+                if regex_caps_pool[prev + ci] !=
+                        regex_caps_pool[cur_caps + ci] {
+                    same = 0
+                }
+                ci = ci + 1
+            }
+            if same == 1 {
+                continue
+            }
+            regex_expand_budget = regex_expand_budget - 1
         }
         regex_seen[cur_pc] = regex_gen
+        regex_seen_caps[cur_pc] = cur_caps
         let op = regex_op[cur_pc]
         if op == 4 {
             // Push the lower-priority branch first.
@@ -999,6 +1027,21 @@ fn regex_add_thread(list: int, pc: int, pos: int, caps: int) {
                 push(regex_stk_pc, cur_pc + 1)
                 push(regex_stk_caps, cur_caps)
             }
+        } else if op == 14 || op == 15 {
+            if regex_caps_pool[cur_caps + regex_ia[cur_pc]] == pos {
+                push(regex_stk_pc, cur_pc + 1)
+                push(regex_stk_caps, cur_caps)
+            } else if op == 14 {
+                push(regex_stk_pc, cur_pc + 1)
+                push(regex_stk_caps, cur_caps)
+                push(regex_stk_pc, regex_ib[cur_pc])
+                push(regex_stk_caps, cur_caps)
+            } else {
+                push(regex_stk_pc, regex_ib[cur_pc])
+                push(regex_stk_caps, cur_caps)
+                push(regex_stk_pc, cur_pc + 1)
+                push(regex_stk_caps, cur_caps)
+            }
         } else if op == 10 {
             let boundary = regex_word_at(pos - 1) !=
                 regex_word_at(pos)
@@ -1027,12 +1070,14 @@ fn regex_run(text: string, start: int, mode: int,
         forbid_empty_at: int) -> int {
     regex_vm_text = text
     regex_vm_len = len(text)
-    regex_cap_slots = 2 * (regex_ngroups + 1)
+    regex_cap_slots = 2 * (regex_ngroups + 1) + regex_nprog
     regex_caps_pool = [0]
     regex_seen = [0]
+    regex_seen_caps = [0]
     let mut i = 0
     while i < len(regex_op) {
         push(regex_seen, 0)
+        push(regex_seen_caps, 0)
         i = i + 1
     }
     regex_gen = 0
@@ -1045,12 +1090,14 @@ fn regex_run(text: string, start: int, mode: int,
         // until a match is recorded. Anchored modes inject once.
         if matched_caps < 0 && (mode == 0 || pos == start) {
             regex_gen = regex_gen + 1
+            regex_expand_budget = 8 * len(regex_op) + 64
             // The current list was built under the previous
             // generation; restamp its pcs so injection dedups
             // against threads already present.
             let mut k = 1
             while k < len(regex_cur_pc) {
                 regex_seen[regex_cur_pc[k]] = regex_gen
+                regex_seen_caps[regex_cur_pc[k]] = regex_cur_caps[k]
                 k = k + 1
             }
             regex_add_thread(0, regex_start_pc, pos,
@@ -1059,6 +1106,7 @@ fn regex_run(text: string, start: int, mode: int,
         regex_nxt_pc = [0]
         regex_nxt_caps = [0]
         regex_gen = regex_gen + 1
+        regex_expand_budget = 8 * len(regex_op) + 64
         let mut t = 1
         while t < len(regex_cur_pc) {
             let pc = regex_cur_pc[t]
