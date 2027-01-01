@@ -200,8 +200,16 @@ static Node *nodes; static int nnodes, nodes_cap;
 static int tp;
 static int new_node(int kind, const char *s, size_t n) {
     if (nnodes == nodes_cap) { nodes_cap = nodes_cap*2 + 256; nodes = realloc(nodes, nodes_cap*sizeof(Node)); }
-    int line = toks && tp < ntoks ? toks[tp].line : 0;
-    int col = toks && tp < ntoks ? toks[tp].col : 0;
+    /* Callers create a node just after consuming its head token
+       (the name, operator or keyword it stands for), so the node
+       is stamped with that token, not the one after it: stamping
+       the current token pointed every diagnostic at the following
+       token, and at the next line when the head ended a line.
+       The two nodes created before their first token (arm, expr)
+       are restamped at their creation sites. */
+    int at = tp > 0 ? tp - 1 : tp;
+    int line = toks && at < ntoks ? toks[at].line : 0;
+    int col = toks && at < ntoks ? toks[at].col : 0;
     nodes[nnodes] = (Node){kind, -1, -1, -1, 0, line, col, s, n};
     return nnodes++;
 }
@@ -289,6 +297,7 @@ static int parse_primary(void) {
         expect_op("{");
         while (!is_op("}")) {
             int arm = new_node(N_ARM, 0, 0);
+            nodes[arm].line = cur()->line; nodes[arm].col = cur()->col;
             if (is_op("-")) { /* negative literal pattern */
                 Token *t = cur(); tp++;
                 int pat = new_node(N_UN, t->s, t->n);
@@ -328,7 +337,9 @@ static int parse_postfix(void) {
             int opt = is_op("?."); tp++;
             Token *f = expect_ident();
             int node = new_node(N_FIELD, f->s, f->n);
-            if (opt) { int tr = new_node(N_TRY, "?.", 2); add_child(tr, e); e = tr; }
+            if (opt) { int tr = new_node(N_TRY, "?.", 2);
+                nodes[tr].line = toks[tp-2].line; nodes[tr].col = toks[tp-2].col;
+                add_child(tr, e); e = tr; }
             add_child(node, e); e = node;
         } else if (is_op("[")) {
             depth_enter();
@@ -414,11 +425,20 @@ static int parse_stmt(void) {
         if (!is_kw("in")) die("in");
         tp++;
         int node = new_node(N_FOR, name->s, name->n);
+        nodes[node].line = name->line; nodes[node].col = name->col;
         add_child(node, parse_expr()); add_child(node, parse_block());
         return node;
     }
-    if (is_kw("break")) { tp++; if (is_op(";")) tp++; return new_node(N_BREAK, 0, 0); }
-    if (is_kw("continue")) { tp++; if (is_op(";")) tp++; return new_node(N_CONTINUE, 0, 0); }
+    if (is_kw("break")) {
+        tp++; int node = new_node(N_BREAK, 0, 0);
+        if (is_op(";")) tp++;
+        return node;
+    }
+    if (is_kw("continue")) {
+        tp++; int node = new_node(N_CONTINUE, 0, 0);
+        if (is_op(";")) tp++;
+        return node;
+    }
     if (is_kw("return")) {
         tp++; int node = new_node(N_RETURN, 0, 0);
         if (!is_op("}") && !is_op(";")) add_child(node, parse_expr());
@@ -426,6 +446,7 @@ static int parse_stmt(void) {
         return node;
     }
     int node = new_node(N_EXPR, 0, 0);
+    nodes[node].line = cur()->line; nodes[node].col = cur()->col;
     add_child(node, parse_expr());
     if (is_op(";")) tp++;
     return node;
@@ -466,8 +487,8 @@ static int parse_program(void) {
                 }
             }
             expect_op(")");
-            if (is_op("->")) { tp++; Token *ty = expect_ident();
-                int ret = new_node(N_PARAM, "->", 2);
+            if (is_op("->")) { tp++; int ret = new_node(N_PARAM, "->", 2);
+                Token *ty = expect_ident();
                 add_child(ret, new_node(N_IDENT, ty->s, ty->n));
                 add_child(node, ret); }
             add_child(node, parse_block());
@@ -2100,8 +2121,10 @@ static void check_stmt(int idx) {
             if (is_builtin_name(nd->s, nd->n))
                 check_die("reserved builtin name", nd->s, nd->n);
             check_expr(nd->child);
-            if (infer(nd->child) == TY_VOID)
+            if (infer(nd->child) == TY_VOID) {
+                check_node = idx;
                 check_die("cannot bind a void value to", nd->s, nd->n);
+            }
             if (nd->flag && expr_aliases_immutable(nd->child, 0)) {
                 check_node = idx;
                 check_die("cannot bind a mutable alias of an immutable value to",
@@ -2114,16 +2137,20 @@ static void check_stmt(int idx) {
             break;
         case N_IF:
             check_expr(child_at(idx,0));
-            if (infer(child_at(idx,0)) != TY_BOOL && infer(child_at(idx,0)) != TY_UNKNOWN)
+            if (infer(child_at(idx,0)) != TY_BOOL && infer(child_at(idx,0)) != TY_UNKNOWN) {
+                check_node = idx;
                 check_die("if condition must be bool in", "if", 2);
+            }
             check_block(child_at(idx,1));
             { int e = child_at(idx,2);
               if (e >= 0) { if (nodes[e].kind==N_IF) check_stmt(e); else check_block(e); } }
             break;
         case N_WHILE:
             check_expr(child_at(idx,0));
-            if (infer(child_at(idx,0)) != TY_BOOL && infer(child_at(idx,0)) != TY_UNKNOWN)
+            if (infer(child_at(idx,0)) != TY_BOOL && infer(child_at(idx,0)) != TY_UNKNOWN) {
+                check_node = idx;
                 check_die("while condition must be bool in", "while", 5);
+            }
             check_loop_depth++; check_block(child_at(idx,1)); check_loop_depth--;
             break;
         case N_FOR: {
@@ -2136,6 +2163,7 @@ static void check_stmt(int idx) {
                                !strncmp(nodes[it0].s, "..", 2); }
             check_expr(child_at(idx,0));
             check_range_ok = 0;
+            check_node = idx;
             { int it = child_at(idx,0), tt = infer(it);
               int is_range = nodes[it].kind == N_BIN && nodes[it].n==2 &&
                              !strncmp(nodes[it].s, "..", 2);
