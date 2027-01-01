@@ -1550,21 +1550,21 @@ done
 printf 'fn f() -> int {\n return\n 5\n}\nfn main() { print(f()) }\n' > $T/ache-sep1.ache
 printf 'fn g() {\n return\n print(99)\n}\nfn main() { g(); print(2) }\n' > $T/ache-sep2.ache
 printf 'fn f() -> int { return 5 }\nfn main() { print(f()) }\n' > $T/ache-sep3.ache
-printf 'fn main() { let x = 1; let y = 2; print(x) }\n' > $T/ache-sep4.ache
-printf 'fn main() { print(1); print(2) }\n' > $T/ache-sep5.ache
+printf 'fn main() { let x = 1 let y = 2; print(x) }\n' > $T/ache-sep4.ache
+printf 'fn main() { print(1) print(2) }\n' > $T/ache-sep5.ache
 printf 'fn main() { print(1); print(2); }\n' > $T/ache-sep6.ache
 printf 'fn a() {} fn main() { if true { print(1) } print(2) }\n' > $T/ache-sep7.ache
 printf 'fn main() { if true { print(1) }; print(2) }\n' > $T/ache-sep8.ache
 printf 'fn main() { print(1);; print(2) }\n' > $T/ache-sep9.ache
 printf 'fn main() { if false { print(1) }; else { print(2) } }\n' > $T/ache-sep10.ache
 printf 'fn main() {\n if false { print(1) }\n else { print(2) }\n}\n' > $T/ache-sep11.ache
-printf 'let x = 1; fn main() { print(x) }\n' > $T/ache-sep12.ache
+printf 'let x = 1 fn main() { print(x) }\n' > $T/ache-sep12.ache
 printf 'let x = 1; fn main() { print(x) }\n' > $T/ache-sep13.ache
-printf 'fn main() { let x = match 1 { 1 => 10, 2 => 20, _ => 30 }\n print(x) }\n' > $T/ache-sep14.ache
+printf 'fn main() { let x = match 1 { 1 => 10 2 => 20 _ => 30 }\n print(x) }\n' > $T/ache-sep14.ache
 printf 'fn main() { let x = match 1 { 1 => 10, 2 => 20, _ => 30 }\n print(x) }\n' > $T/ache-sep15.ache
-printf 'struct P { x: int, y: int }\nfn main() { print(1) }\n' > $T/ache-sep16.ache
-printf 'enum E { A(int), B }\nfn main() { print(1) }\n' > $T/ache-sep17.ache
-printf 'fn main() { while true { break; print(1) } }\n' > $T/ache-sep18.ache
+printf 'struct P { x: int y: int }\nfn main() { print(1) }\n' > $T/ache-sep16.ache
+printf 'enum E { A(int) B }\nfn main() { print(1) }\n' > $T/ache-sep17.ache
+printf 'fn main() { while true { break print(1) } }\n' > $T/ache-sep18.ache
 printf 'fn g() {\n return\n let x = 5\n print(x)\n}\nfn main() { g() }\n' > $T/ache-sep19.ache
 printf 'fn main() { print(1) // hi\n print(2) }\n' > $T/ache-sep20.ache
 printf 'fn main() { return' > $T/ache-sep21.ache
