@@ -342,6 +342,20 @@ done
 printf 'fn main() { for i in 0..3 { print(i) } }\n' > /tmp/ache-rangefor.ache
 ./seed/ache pack /tmp/ache-rangefor.ache /tmp/ache-rangefor.acheb > /dev/null
 ./seed/ache info /tmp/ache-rangefor.acheb > /dev/null
+# an assignment target is an ident or a field/index chain rooted
+# at one: 1 = 2 and f().x += 1 are not pack output, while a
+# deep chain target loads
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\014\014\077\022\155\001\052\375\236\364\054\003\011\015\201\155\170\004\004\155\141\151\156\001\075\001\061\001\062\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\012\000\001\001\000\001\016\000\001\001\002\002\023\000\001\001\003\000\023\000\001\001\004\000\000\000\000\000\000\000\000\000\007' > /tmp/ache-assignlit.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\017\175\077\344\036\001\066\163\165\073\074\003\011\012\254\325\237\005\004\155\141\151\156\002\053\075\001\170\001\146\001\061\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\012\000\001\001\000\001\016\000\001\001\002\002\014\000\001\001\003\001\013\000\001\001\000\001\022\000\001\001\004\000\023\000\001\001\005\000\000\000\000\000\000\000\000\000\011' > /tmp/ache-assigncallbase.acheb
+for cmd in info dump; do
+    for f in assignlit assigncallbase; do
+        rc=0; ./seed/ache $cmd /tmp/ache-$f.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+        [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "bad node shape (bin)" /tmp/ache-corrupt.err || { echo "FAIL $f $cmd rc=$rc"; exit 1; }
+    done
+done
+printf 'struct P { x: int }\nstruct Q { p: P }\nfn main() { let mut a = Q(P(1)) a.p.x += 2 print(a.p.x) }\n' > /tmp/ache-assignchain.ache
+./seed/ache pack /tmp/ache-assignchain.ache /tmp/ache-assignchain.acheb > /dev/null
+./seed/ache info /tmp/ache-assignchain.acheb > /dev/null
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header

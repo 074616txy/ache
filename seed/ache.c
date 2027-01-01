@@ -4858,6 +4858,20 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
             }
             if (trydot && kind != N_FIELD) bad = 1;
             if (range && !(kind == N_FOR && i == 0)) bad = 1;
+            /* an assignment target is an ident or a field/index
+               chain rooted at one; 1 = 2, f().x = 1 and a?.x = 1
+               (the try node breaks the chain) are not trees the
+               checker lets pack write */
+            if (kind == N_BIN && i == 0 &&
+                ((n == 1 && text[0] == '=') ||
+                 (n == 2 && text[1] == '=' &&
+                  strchr("+-*/%", text[0])))) {
+                int base = c;
+                while (nodes[base].kind == N_FIELD ||
+                       nodes[base].kind == N_INDEX)
+                    base = nodes[base].child;
+                if (base < 0 || nodes[base].kind != N_IDENT) bad = 1;
+            }
         }
         if (bad) {
             fprintf(stderr, "corrupt .acheb: bad node shape (%s)\n",
