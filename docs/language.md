@@ -89,6 +89,11 @@ ache is here
 43
 ```
 
+String literals support exactly the escapes `\n`, `\t`, `\r`,
+`\\`, and `\"`; there are no char literals. Lengths and
+`slice`/`byte_at` indices are bytes, not characters, so they
+can split a multi-byte UTF-8 sequence.
+
 Building a long string with `s += chunk` in a loop copies the
 whole string every time. Use the builder in `std/builder.ache`
 for that (see the standard library section below).
@@ -140,7 +145,10 @@ sum ok
 ```
 
 Recursion is fine. A function whose return type is declared
-must return on every path; the checker enforces that.
+must return on every path; the checker enforces that. Keep a
+return value on the same line as `return`: a bare `return`
+followed by an expression on the next line returns that
+expression.
 
 ## Arrays
 
@@ -178,6 +186,12 @@ fn main() {
 9
 5
 ```
+
+An empty literal `[]` is an int array; an empty string array
+comes from `split("", ",")` or `map_keys` of an empty map.
+Iterating an array fixes the length at loop entry (pushing
+inside does not extend the loop), but element writes are seen
+by later iterations.
 
 Arrays are reference-like: binding another name to an array
 aliases the same storage, so a `push` through one name is
@@ -412,6 +426,13 @@ Files, paths, environment, time:
 - `now_ms() -> int`, `monotonic_ms() -> int`,
   `sleep_ms(n: int)`
 
+Failure behavior differs by builtin, and it matters:
+`read_file` and `list_dir` trap with exit code 2 when the path
+cannot be opened, while `write_file`, `append_file`,
+`mkdir`, and friends return `false`. `env_get` of an unset
+variable returns `""` (use `env_has` to distinguish), and
+`index_of` returns -1 when the substring is absent.
+
 A few of them in use:
 
 ```ache
@@ -553,7 +574,9 @@ builder: nothing is ever freed).
   compiler. A native x86-64 backend exists in
   `compiler/native/` and rebuilds itself byte-for-byte in the
   opt-in native test suite, but it covers a subset of the
-  language and has no user-facing build command yet.
+  language (no float, maps, structs, enums, or match), trusts
+  already-checked input instead of type-checking it, and has
+  no user-facing build command yet.
 - The `.acheb` module format (see `FORMAT.md`) is a checked
   binary form of one source file, not a linking format; its
   checksums detect corruption, they are not a trust mechanism.
