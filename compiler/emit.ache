@@ -1123,7 +1123,8 @@ fn builtin_ret(name: string) -> int {
     if name == "read_file" || name == "arg" || name == "slice" ||
        name == "chr" || name == "str" || name == "join" ||
        name == "trim" || name == "trim_chars" || name == "pad_left" ||
-       name == "pad_right" || name == "upper" ||
+       name == "pad_right" || name == "upper" || name == "strip_prefix" ||
+       name == "strip_suffix" ||
        name == "lower" || name == "replace" || name == "repeat" || name == "str_float" || name == "env_get" ||
        name == "read_line" || name == "read_stdin" ||
        name == "path_join" || name == "path_dir" || name == "path_base" ||
@@ -1490,7 +1491,7 @@ fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
+                 "chr", "str", "parse_int", "starts_with", "contains", "strip_prefix", "strip_suffix", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "upper", "lower",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
@@ -1746,6 +1747,7 @@ fn builtin_arity(name: string) -> int {
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "join" || name == "split" ||
        name == "starts_with" || name == "contains" || name == "ends_with" ||
+       name == "strip_prefix" || name == "strip_suffix" ||
        name == "index_of" || name == "last_index_of" || name == "count" ||
        name == "repeat" ||
        name == "trim_chars" ||
@@ -1798,7 +1800,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         return 8
     }
     if name == "write_file" || name == "append_file" || name == "split" || name == "starts_with" ||
-       name == "contains" || name == "ends_with" || name == "index_of" ||
+       name == "contains" || name == "ends_with" || name == "strip_prefix" ||
+       name == "strip_suffix" || name == "index_of" ||
        name == "last_index_of" || name == "count" ||
        name == "trim_chars" || name == "replace" ||
        name == "path_join" || name == "rename_file" {
@@ -4479,6 +4482,7 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "join" || name == "split" || name == "chr" ||
            name == "str" || name == "parse_int" ||
            name == "starts_with" || name == "contains" || name == "index_of" ||
+           name == "strip_prefix" || name == "strip_suffix" ||
            name == "last_index_of" || name == "index_of_from" ||
            name == "count" || name == "is_digit" || name == "is_alpha" || name == "is_space" ||
            name == "is_nan" || name == "is_inf" || name == "is_finite" ||
@@ -5776,6 +5780,22 @@ fn emit_prelude() {
     w("  return strtod(s, 0);\n")
     w("}\n")
     w("static __attribute__((unused)) bool ache_starts_with(const char* s, const char* p) { return !strncmp(s, p, (size_t)ache_str_len(p)); }\n")
+    w("/* strip_prefix/strip_suffix remove one exact affix, the\n")
+    w("   counterpart of starts_with/ends_with: a string without\n")
+    w("   the affix (an affix longer than the string included)\n")
+    w("   passes through unchanged, and an empty affix is the\n")
+    w("   identity, mirroring starts_with(s, \"\"). Byte semantics,\n")
+    w("   like slice. Removing the whole string gives \"\". */\n")
+    w("static __attribute__((unused)) const char* ache_strip_prefix(const char* s, const char* p) {\n")
+    w("  size_t n = (size_t)ache_str_len(s), m = (size_t)ache_str_len(p);\n")
+    w("  if (m > n || memcmp(s, p, m)) return s;\n")
+    w("  char* r = malloc(n - m + 1); memcpy(r, s + m, n - m); r[n - m] = 0; return r;\n")
+    w("}\n")
+    w("static __attribute__((unused)) const char* ache_strip_suffix(const char* s, const char* p) {\n")
+    w("  size_t n = (size_t)ache_str_len(s), m = (size_t)ache_str_len(p);\n")
+    w("  if (m > n || memcmp(s + n - m, p, m)) return s;\n")
+    w("  char* r = malloc(n - m + 1); memcpy(r, s, n - m); r[n - m] = 0; return r;\n")
+    w("}\n")
     w("static __attribute__((unused)) bool ache_contains(const char* s, const char* p) { return strstr(s, p) != 0; }\n")
     w("static __attribute__((unused)) int64_t ache_index_of(const char* s, const char* p) { const char* hit = strstr(s, p); return hit ? hit - s : -1; }\n")
     w("/* index_of_from(s, p, start): first hit at or after start,\n")

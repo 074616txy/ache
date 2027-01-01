@@ -1120,7 +1120,8 @@ fn builtin_ret(name: string) -> int {
     if name == "read_file" || name == "arg" || name == "slice" ||
        name == "chr" || name == "str" || name == "join" ||
        name == "trim" || name == "trim_chars" || name == "pad_left" ||
-       name == "pad_right" || name == "upper" ||
+       name == "pad_right" || name == "upper" || name == "strip_prefix" ||
+       name == "strip_suffix" ||
        name == "lower" || name == "replace" || name == "repeat" || name == "str_float" || name == "env_get" ||
        name == "read_line" || name == "read_stdin" ||
        name == "path_join" || name == "path_dir" || name == "path_base" ||
@@ -1487,7 +1488,7 @@ fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
+                 "chr", "str", "parse_int", "starts_with", "contains", "strip_prefix", "strip_suffix", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "upper", "lower",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
@@ -1743,6 +1744,7 @@ fn builtin_arity(name: string) -> int {
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "join" || name == "split" ||
        name == "starts_with" || name == "contains" || name == "ends_with" ||
+       name == "strip_prefix" || name == "strip_suffix" ||
        name == "index_of" || name == "last_index_of" || name == "count" ||
        name == "repeat" ||
        name == "trim_chars" ||
@@ -1795,7 +1797,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         return 8
     }
     if name == "write_file" || name == "append_file" || name == "split" || name == "starts_with" ||
-       name == "contains" || name == "ends_with" || name == "index_of" ||
+       name == "contains" || name == "ends_with" || name == "strip_prefix" ||
+       name == "strip_suffix" || name == "index_of" ||
        name == "last_index_of" || name == "count" ||
        name == "trim_chars" || name == "replace" ||
        name == "path_join" || name == "rename_file" {
