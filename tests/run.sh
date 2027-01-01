@@ -1504,6 +1504,23 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-mapgrow" "$T/ache-mapgrow.c"
 [ "$("$T/ache-mapgrow")" = "24995000
 5000" ] || { echo "FAIL map grow/update"; exit 1; }
 emit_diff "$T/ache-mapgrow.ache"
+# long keys: the same key object, an equal-but-distinct key, an
+# update through the distinct key, and growth over 2000 long keys
+# looked up through freshly built (distinct) key strings
+printf 'fn main() { let mut m = map_new() let k = repeat("k", 1000) map_set(m, k, 7) print(map_get(m, k)) print(map_get(m, repeat("k", 1000))) map_set(m, repeat("k", 1000), 9) print(map_get(m, k)) print(map_len(m)) print(map_has(m, k)) print(map_has(m, repeat("k", 999))) let pad = repeat("x", 200) for i in 0..2000 { map_set(m, pad + str(i), i) } let mut sum = 0 for i in 0..2000 { sum = sum + map_get(m, pad + str(i)) } print(sum) print(map_len(m)) print(len(map_keys(m))) }\n' > "$T/ache-maplongkey.ache"
+"$SEED" emit-c "$T/ache-maplongkey.ache" > "$T/ache-maplongkey.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-maplongkey" "$T/ache-maplongkey.c"
+[ "$("$T/ache-maplongkey")" = "7
+7
+9
+1
+1
+0
+1999000
+2001
+2001" ] || { echo "FAIL map long keys"; exit 1; }
+check_diff "$T/ache-maplongkey.ache"
+emit_diff "$T/ache-maplongkey.ache"
 # match arms may return arrays and maps, not only scalars
 printf 'fn main() { let x = 2 let ys = match x { 1 => [10, 20], _ => [30, 40, 50] } print(len(ys)) print(ys[2]) let ss = match x { 2 => ["a", "b"], _ => ["c"] } print(join(ss, "-")) let mut m = match x { 2 => map_new(), _ => map_new() } map_set(m, "k", 9) print(map_get(m, "k")) }\n' > "$T/ache-matcharr.ache"
 "$SEED" emit-c "$T/ache-matcharr.ache" > "$T/ache-matcharr.c"
