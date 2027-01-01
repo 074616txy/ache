@@ -1467,7 +1467,7 @@ cc -O2 -Wall -Wextra -Werror -o $T/ache-shadowctor $T/ache-shadowctor.c
 printf 'enum E { A(int), B } fn main() { let E = 5; let v = E.B; print(E) }\n' > $T/ache-shadowbare.ache
 check_diff $T/ache-shadowbare.ache
 "$SEED" check $T/ache-shadowbare.ache 2> $T/ache-seed.err || true
-printf "error 1:54: variant hidden by the local variable named 'E'\n" | diff - $T/ache-seed.err
+printf "error 1:55: variant hidden by the local variable named 'E'\n" | diff - $T/ache-seed.err
 # emitter written in Ache: output must match the seed emit-c byte for
 # byte (stdout, stderr and exit code) on every fixture below
 printf 'fn add(a: int, b: int) -> int { return a + b }\nfn greet(name: string) -> string { return "hi " + name }\nfn ratio(x: float) -> float { return x / 2.0 }\nfn neg(b: bool) -> bool { return !b }\nfn main() { print(add(1_000, 010)); print(greet("ache")); print(ratio(3.0)); print(neg(true)); print("a" == "a"); print("a" != "b"); print(7 %% 3); print(1 << 4); print(256 >> 2); print(-5); print(len("hello")); eprint(true); eprint(1.5); print(str(42) + chr(33)) }\n' > "$T/ache-emit1.ache"
