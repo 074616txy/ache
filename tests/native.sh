@@ -2331,6 +2331,31 @@ timeout 30 env -i PATH=/none ./N3 intmin.ache intmin.bin
 chmod 700 intmin.bin
 [[ $(./intmin.bin) == $'-9223372036854775808\n-9223372036854775808\n9223372036854775807' ]]
 echo "PASS native int literal range"
+# String match arms dedupe on decoded bytes through a map, and
+# an empty-string arm is a real arm, not a sentinel: two of
+# them reject as duplicates.
+cat >strdup.ache <<'EOF'
+fn main() -> int {
+    print(match "" { "" => 1, "a" => 2, "" => 3, _ => 4 })
+    return 0
+}
+EOF
+status=0
+timeout 30 env -i PATH=/none ./N3 strdup.ache strdup.unsupported \
+    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -e strdup.unsupported && ! -s "$tmp/out" ]]
+grep -Fxq "native subset: duplicate match arm" "$tmp/err"
+cat >strempty.ache <<'EOF'
+fn main() -> int {
+    print(match "" { "" => 1, "a" => 2, _ => 3 })
+    print(match "a" { "" => 1, "a" => 2, _ => 3 })
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 strempty.ache strempty.bin
+chmod 700 strempty.bin
+[[ $(./strempty.bin) == $'1\n2' ]]
+echo "PASS native string match arm dedupe"
 # The float runtime's own names are reserved here even though
 # the seed checker does not reserve them: a user declaration
 # with either runtime prefix rejects cleanly instead of
