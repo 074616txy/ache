@@ -4162,6 +4162,32 @@ reject "sqrt int arg" 'fn main() { print(sqrt(4)) }'
 check_diff "$T/ache-reject.ache"
 reject "sqrt redefinition" 'fn sqrt(x: float) -> float { return x } fn main() { }'
 check_diff "$T/ache-reject.ache"
+# The Newton approximation is corrected to the exact integer
+# root, so str_float spellings stay bit-exact across the whole
+# range: subnormals, the largest finite double, odd and even
+# exponents, and long sweeps up and down by 1.5x steps
+printf 'fn main() { print(str_float(sqrt(2.0))) print(str_float(sqrt(3.0))) print(str_float(sqrt(5.0))) print(str_float(sqrt(10.0))) print(str_float(sqrt(0.1))) print(str_float(sqrt(1e300))) print(str_float(sqrt(1e-300))) print(str_float(sqrt(parse_float(\"1.7976931348623157e308\")))) print(str_float(sqrt(parse_float(\"2.2250738585072014e-308\")))) print(str_float(sqrt(parse_float(\"5e-324\") * 3.0))) print(str_float(sqrt(parse_float(\"5e-324\") * 1000000.0))) print(str_float(sqrt(4503599627370496.0))) print(str_float(sqrt(9007199254740992.0))) print(str_float(sqrt(123456789.0 * 123456789.0))) let mut total = 0.0 for i in 1..100000 { total = total + sqrt(i * 0.37) } print(str_float(total)) let mut total2 = 0.0 let mut v = 1.0 for i in 0..600 { total2 = total2 + sqrt(v) v = v * 1.5 } print(str_float(total2)) let mut total3 = 0.0 let mut w = 1.0 for i in 0..600 { total3 = total3 + sqrt(w) w = w / 1.5 } print(str_float(total3)) }\n' > "$T/ache-sqrt-exact.ache"
+"$SEED" emit-c "$T/ache-sqrt-exact.ache" > "$T/ache-sqrt-exact.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-sqrt-exact" "$T/ache-sqrt-exact.c"
+[ "$("$T/ache-sqrt-exact")" = "1.4142135623730951
+1.7320508075688772
+2.23606797749979
+3.1622776601683795
+0.31622776601683794
+1e+150
+1e-150
+1.3407807929942596e+154
+1.4916681462400413e-154
+3.849931087076416e-162
+2.2227587494850775e-159
+67108864.0
+94906265.62425156
+123456789.0
+12823493.07115509
+2.990115241075116e+53
+5.449489742783176" ] || { echo "FAIL sqrt exact"; "$T/ache-sqrt-exact"; exit 1; }
+check_diff "$T/ache-sqrt-exact.ache"
+emit_diff "$T/ache-sqrt-exact.ache"
 # len/byte_at/slice share a one-entry string-length cache:
 # alternating strings must never see each other's length, and
 # bounds traps stay exact
