@@ -2406,6 +2406,62 @@ copy type|fn main() -> int { print(copy(1.5)) return 0 }
 copy type|fn main() -> int { print(copy(true)) return 0 }
 EOF
 echo "PASS native copy and immutable alias rejections"
+# Int literals range-check like the checker instead of wrapping:
+# one past the largest int spells the smallest int only directly
+# under a unary minus (decimal and hex, expression and match
+# pattern); every other out-of-range form rejects, including a
+# further digit after the one-past magnitude. String ordering
+# rejects too -- the checker allows only == and != on strings --
+# instead of silently ordering by strcmp.
+cat >intlit.ache <<'EOF'
+let G = -9223372036854775808
+fn main() -> int {
+    print(G)
+    print(-9223372036854775808)
+    print(-0x8000000000000000)
+    print(9223372036854775807)
+    print(0x7fffffffffffffff)
+    print(-9223372036854775807)
+    print(match G { -9223372036854775808 => "min", _ => "other" })
+    print("a" == "a")
+    print("a" != "b")
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 intlit.ache intlit.bin
+timeout 30 env -i PATH=/none ./intlit.bin >"$tmp/actual.out"
+"$tmp/seed" emit-c intlit.ache >"$tmp/intlit.c"
+cc -O1 "$tmp/intlit.c" -o "$tmp/intlit.ref"
+"$tmp/intlit.ref" >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >litbad.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 litbad.ache litbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e litbad.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $name" "$tmp/err"
+    if "$tmp/seed" check litbad.ache </dev/null >/dev/null 2>&1; then
+        echo "seed checker accepted literal/order shape: $src"
+        exit 1
+    fi
+done <<'EOF'
+integer literal out of range 9223372036854775808|fn main() -> int { print(9223372036854775808) return 0 }
+integer literal out of range 99999999999999999999999999|fn main() -> int { print(99999999999999999999999999) return 0 }
+integer literal out of range 9223372036854775809|fn main() -> int { print(-9223372036854775809) return 0 }
+integer literal out of range 92233720368547758080|fn main() -> int { print(-92233720368547758080) return 0 }
+integer literal out of range 0x8000000000000000|fn main() -> int { print(0x8000000000000000) return 0 }
+integer literal out of range 0xFFFFFFFFFFFFFFFF|fn main() -> int { print(0xFFFFFFFFFFFFFFFF) return 0 }
+integer literal out of range 9_223_372_036_854_775_808|fn main() -> int { print(9_223_372_036_854_775_808) return 0 }
+integer literal out of range 9223372036854775808|let x = 9223372036854775808 fn main() -> int { print(x) return 0 }
+integer literal out of range 92233720368547758080|fn main() -> int { let x = 1 print(match x { -92233720368547758080 => "a", _ => "b" }) return 0 }
+integer literal out of range 0x80000000000000000|fn main() -> int { let x = 1 print(match x { -0x80000000000000000 => "a", _ => "b" }) return 0 }
+operator < on string|fn main() -> int { print("a" < "b") return 0 }
+operator <= on string|fn main() -> int { let a = "a" print(a <= "b") return 0 }
+operator > on string|fn main() -> int { print("b" > "a") return 0 }
+operator >= on string|fn main() -> int { if "a" >= "b" { print(1) } return 0 }
+EOF
+echo "PASS native int literal and string ordering rejections"
 # check/emit used to reject on parse_float, the next
 # unsupported builtin in both files. With float support they
 # compile whole and agree with the seed: check accepts
