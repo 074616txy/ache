@@ -1066,14 +1066,15 @@ fn builtin_ret(name: string) -> int {
        name == "map_len" || name == "map_get" || name == "parse_int" ||
        name == "now_ms" || name == "monotonic_ms" || name == "file_size" ||
        name == "index_of" || name == "last_index_of" ||
-       name == "index_of_from" || name == "count" {
+       name == "index_of_from" || name == "count" ||
+       name == "pow_int" || name == "signum" {
         return 0
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
        name == "chr" || name == "str" || name == "join" ||
        name == "trim" || name == "trim_chars" || name == "pad_left" ||
        name == "pad_right" || name == "upper" ||
-       name == "lower" || name == "replace" || name == "repeat" || name == "str_float" || name == "env_get" ||
+       name == "lower" || name == "capitalize" || name == "replace" || name == "repeat" || name == "str_float" || name == "env_get" ||
        name == "read_line" || name == "read_stdin" ||
        name == "path_join" || name == "path_dir" || name == "path_base" ||
        name == "path_ext" || name == "path_stem" ||
@@ -1095,7 +1096,7 @@ fn builtin_ret(name: string) -> int {
        name == "remove_file" ||
        name == "rename_file" || name == "is_digit" ||
        name == "is_alpha" || name == "is_space" ||
-       name == "is_nan" || name == "is_inf" || name == "is_finite" {
+       name == "is_alnum" || name == "is_nan" || name == "is_inf" || name == "is_finite" {
         return 2
     }
     if name == "print" || name == "eprint" || name == "exit" ||
@@ -1229,7 +1230,7 @@ fn infer(idx: int) -> int {
         let f = nchild[idx]
         if nkind[f] == "ident" {
             if (ntext[f] == "abs" || ntext[f] == "min" ||
-                ntext[f] == "max") && nnext[f] >= 0 {
+                ntext[f] == "max" || ntext[f] == "clamp") && nnext[f] >= 0 {
                 return infer(nnext[f])
             }
             if ntext[f] == "pop" && nnext[f] >= 0 {
@@ -1442,7 +1443,8 @@ fn is_reserved(name: string) -> bool {
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
-                 "sleep_ms", "abs", "min", "max", "sort_strings",
+                 "sleep_ms", "abs", "min", "max", "clamp", "signum", "pow_int",
+                 "capitalize", "is_alnum", "sort_strings",
                  "reverse", "list_dir", "path_join", "path_dir",
                  "path_base", "path_ext", "path_stem", "to_bytes",
                  "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
@@ -1680,6 +1682,7 @@ fn builtin_arity(name: string) -> int {
        name == "file_exists" || name == "is_dir" || name == "is_file" ||
        name == "file_size" || name == "mkdir" || name == "remove_file" ||
        name == "is_digit" || name == "is_alpha" || name == "is_space" ||
+       name == "is_alnum" || name == "capitalize" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
        name == "floor" || name == "ceil" || name == "sqrt" {
         return 1
@@ -1688,7 +1691,7 @@ fn builtin_arity(name: string) -> int {
        name == "map_has" || name == "join" || name == "split" ||
        name == "starts_with" || name == "contains" || name == "ends_with" ||
        name == "index_of" || name == "last_index_of" || name == "count" ||
-       name == "repeat" ||
+       name == "repeat" || name == "pow_int" ||
        name == "trim_chars" ||
        name == "path_join" ||
        name == "rename_file" {
@@ -1713,7 +1716,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         return -1
     }
     if name == "read_file" || name == "parse_int" || name == "trim" ||
-       name == "upper" || name == "lower" ||
+       name == "upper" || name == "lower" || name == "capitalize" ||
        name == "parse_float" || name == "fields" || name == "env_get" ||
        name == "env_has" || name == "make_executable" || name == "list_dir" ||
        name == "path_dir" || name == "path_base" || name == "path_ext" ||
@@ -1727,7 +1730,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     }
     if name == "arg" || name == "exit" || name == "chr" || name == "str" ||
        name == "sleep_ms" || name == "is_digit" || name == "is_alpha" ||
-       name == "is_space" {
+       name == "is_space" || name == "is_alnum" || name == "pow_int" {
         return 0
     }
     if name == "str_float" || name == "is_nan" || name == "is_inf" ||
@@ -2031,6 +2034,32 @@ fn check_call(idx: int) {
             check_die("needs number operands:", name)
         }
         if ta != 5 && tb != 5 && ta != tb {
+            check_die("needs matching number types:", name)
+        }
+    } else if name == "signum" {
+        if nargs != 1 {
+            check_die("wrong argument count for", name)
+        }
+        let t = infer(nnext[f])
+        if t != 0 && t != 1 && t != 5 {
+            check_die("signum needs a number:", name)
+        }
+    } else if name == "clamp" {
+        if nargs != 3 {
+            check_die("wrong argument count for", name)
+        }
+        let a0 = nnext[f]
+        let ta = infer(a0)
+        let tb = infer(nnext[a0])
+        let tc = infer(nnext[nnext[a0]])
+        if (ta != 0 && ta != 1 && ta != 5) ||
+           (tb != 0 && tb != 1 && tb != 5) ||
+           (tc != 0 && tc != 1 && tc != 5) {
+            check_die("needs number operands:", name)
+        }
+        if (ta != 5 && tb != 5 && ta != tb) ||
+           (ta != 5 && tc != 5 && ta != tc) ||
+           (tb != 5 && tc != 5 && tb != tc) {
             check_die("needs matching number types:", name)
         }
     } else if is_reserved(name) {
