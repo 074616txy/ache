@@ -1220,12 +1220,22 @@ static void gen_expr(int idx) {
         case N_STRING: {
             /* A raw CR byte is legal in an Ache string but would
                break the C literal; emit it as the \r escape.
-               Escape sequences in the token are two ordinary
-               bytes here and pass through untouched. */
+               A trigraph spelling (??/ and friends) is ordinary
+               bytes in Ache but C would rewrite it, or warn it
+               into a -Werror failure; break it with the \?
+               escape between the two question marks, which
+               keeps the value byte for byte. Escape sequences
+               in the token are two ordinary bytes here and pass
+               through untouched. */
             size_t i;
             for (i = 0; i < nd->n; i++) {
                 if (nd->s[i] == '\r') printf("\\r");
-                else putchar((unsigned char)nd->s[i]);
+                else if (nd->s[i] == '?' && i + 2 < nd->n &&
+                         nd->s[i+1] == '?' &&
+                         strchr("=/'()!<>-", nd->s[i+2])) {
+                    printf("?\\?");
+                    i++;
+                } else putchar((unsigned char)nd->s[i]);
             }
             break;
         }

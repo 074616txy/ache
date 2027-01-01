@@ -3368,6 +3368,39 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-rawcr /tmp/ache-rawcr.c
 7" ] || { echo "FAIL raw CR string"; exit 1; }
 check_diff /tmp/ache-rawcr.ache
 emit_diff /tmp/ache-rawcr.ache
+# trigraphs are ordinary bytes in an Ache string, never C
+# trigraphs: ??/ must not become a backslash (which would turn
+# "??/n" into a newline and "a??/" into an unterminated C
+# string), and the other eight must survive byte for byte.
+# \047 is printf's spelling of the ' in ??' -- a bare ' would
+# end the single-quoted format string. Lex/parse/dump echo the
+# token verbatim; only the emitted C breaks the sequence.
+printf 'fn main() { print(len("??/n")) print("??/n") print(len("a??/")) print("a??/") print("???/") print(len("????/")) print("??=??(??)??!??<??>??-??\047") print(match "??/" { "??/" => 1, _ => 0 }) }\n' > /tmp/ache-trigraph.ache
+./seed/ache lex /tmp/ache-trigraph.ache > /tmp/ache-seed.tokens 2> /tmp/ache-seed.err
+[ ! -s /tmp/ache-seed.err ] || { echo "FAIL trigraph lex stderr not empty"; exit 1; }
+grep -qF '"??/n"' /tmp/ache-seed.tokens || { echo "FAIL trigraph token text"; exit 1; }
+/tmp/ache-lex /tmp/ache-trigraph.ache > /tmp/ache-self.tokens 2> /tmp/ache-self.err
+diff /tmp/ache-seed.tokens /tmp/ache-self.tokens
+diff /tmp/ache-seed.err /tmp/ache-self.err
+./seed/ache emit-c /tmp/ache-trigraph.ache > /tmp/ache-trigraph.c 2> /tmp/ache-seed.err
+[ ! -s /tmp/ache-seed.err ] || { echo "FAIL trigraph emit stderr not empty"; exit 1; }
+grep -qF '?\?/n' /tmp/ache-trigraph.c || { echo "FAIL trigraph not escaped in C"; exit 1; }
+printf '4\n??/n\n4\na??/\n???/\n5\n??=??(??)??!??<??>??-??\047\n1\n' > /tmp/ache-trigraph.expected
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-trigraph /tmp/ache-trigraph.c
+rc=0; /tmp/ache-trigraph > /tmp/ache-trigraph.out 2> /tmp/ache-trigraph.err || rc=$?
+[ $rc -eq 0 ] && [ ! -s /tmp/ache-trigraph.err ] || { echo "FAIL trigraph program rc=$rc"; cat /tmp/ache-trigraph.err; exit 1; }
+cmp /tmp/ache-trigraph.expected /tmp/ache-trigraph.out || { echo "FAIL trigraph string bytes"; od -An -c /tmp/ache-trigraph.out; exit 1; }
+# and with trigraph conversion actually enabled, not just warned about
+cc -O2 -Wall -Wextra -Werror -trigraphs -o /tmp/ache-trigraph-tri /tmp/ache-trigraph.c
+rc=0; /tmp/ache-trigraph-tri > /tmp/ache-trigraph.out 2> /tmp/ache-trigraph.err || rc=$?
+[ $rc -eq 0 ] && [ ! -s /tmp/ache-trigraph.err ] || { echo "FAIL trigraph program (-trigraphs) rc=$rc"; cat /tmp/ache-trigraph.err; exit 1; }
+cmp /tmp/ache-trigraph.expected /tmp/ache-trigraph.out || { echo "FAIL trigraph string bytes (-trigraphs)"; od -An -c /tmp/ache-trigraph.out; exit 1; }
+check_diff /tmp/ache-trigraph.ache
+emit_diff /tmp/ache-trigraph.ache
+# a long run of trigraphs must not send the self-hosted emitter
+# quadratic either; emit_diff byte-compares under the timeout
+{ printf 'fn main() { print(len("'; head -c 60000 /dev/zero | tr '\0' '?' | sed 's/???/??\//g'; printf '")) }\n'; } > /tmp/ache-longtri.ache
+emit_diff /tmp/ache-longtri.ache
 # a long literal containing one raw CR must not send the
 # self-hosted emitter quadratic (chr-by-chr += retained every
 # prefix); emit_diff runs it under the timeout and byte-compares

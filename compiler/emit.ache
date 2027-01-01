@@ -3506,12 +3506,17 @@ fn gen_expr(idx: int) {
     }
     if kind == "string" {
         // A raw CR byte is legal in an Ache string but would
-        // break the C literal; emit it as the \r escape. Slice
-        // the runs between CRs and join them: rebuilding chr by
+        // break the C literal; emit it as the \r escape. A
+        // trigraph spelling (two question marks and one of
+        // =/'()!<>-) is ordinary bytes in Ache but C would
+        // rewrite it, or warn it into a -Werror failure; break
+        // it with the \? escape between the question marks,
+        // which keeps the value byte for byte. Slice the runs
+        // between rewrites and join them: rebuilding chr by
         // chr with += copies the whole prefix each step, which
         // is quadratic time and retained memory on a long
         // literal that happens to contain one CR.
-        if index_of(text, "\r") < 0 {
+        if index_of(text, "\r") < 0 && index_of(text, "??") < 0 {
             w(text)
             return
         }
@@ -3525,6 +3530,15 @@ fn gen_expr(idx: int) {
                 }
                 push(parts, "\\r")
                 i += 1
+                run = i
+            } else if byte_at(text, i) == 63 && i + 2 < len(text) &&
+                      byte_at(text, i + 1) == 63 &&
+                      contains("=/'()!<>-", chr(byte_at(text, i + 2))) {
+                if run < i {
+                    push(parts, slice(text, run, i))
+                }
+                push(parts, "?\\?")
+                i += 2
                 run = i
             } else {
                 i += 1
