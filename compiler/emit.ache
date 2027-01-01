@@ -4821,7 +4821,7 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "arg_count" || name == "byte_at" || name == "slice" ||
            name == "exit" || name == "map_new" || name == "map_get" ||
            name == "map_get_or" ||
-           name == "map_has" || name == "map_set" ||
+           name == "map_has" || name == "map_set" || name == "map_remove" ||
            name == "join" || name == "split" || name == "split_once" ||
            name == "rsplit_once" || name == "chr" ||
            name == "str" || name == "parse_int" ||
