@@ -260,22 +260,77 @@ fn as_int(s: string) -> int {
     return v
 }
 
+// Decode a string token (quotes included) to its bytes. The
+// plain case is one slice. With escapes, slice the raw runs
+// between them and merge the pieces pairwise: chr-by-chr +=
+// retains every intermediate string in the arena, so a long
+// literal cost quadratic time and memory, and the runtime
+// join is the same loop over strcat. Pairwise merging keeps
+// each round at the decoded length. The scan itself runs on
+// chunk slices because byte_at rescans its string for the
+// length on every call: scanning the whole token byte by
+// byte is quadratic time even with the copies gone. A chunk
+// near sqrt(n) balances the per-chunk slice rescan of s
+// against the per-byte rescan of the chunk. An escape that
+// straddles a chunk boundary reads its second byte from s
+// and the next chunk starts after it.
 fn literal_bytes(s: string) -> string {
+    let n = len(s)
+    if n <= 2 { return "" }
+    if !contains(s, "\\") { return slice(s, 1, n - 1) }
+    let mut parts = split("", ",")
+    let mut chunk = 256
+    while chunk * chunk < n { chunk = chunk * 2 }
     let mut i = 1
-    let mut out = ""
-    while i < len(s) - 1 {
-        let mut c = byte_at(s, i)
-        i += 1
-        if c == 92 {
-            c = byte_at(s, i)
-            i += 1
-            if c == 110 { c = 10 }
-            else if c == 114 { c = 13 }
-            else if c == 116 { c = 9 }
+    while i < n - 1 {
+        let mut end = i + chunk
+        if end > n - 1 { end = n - 1 }
+        let piece = slice(s, i, end)
+        let m = end - i
+        let mut run = 0
+        let mut j = 0
+        let mut next = end
+        while j < m {
+            if byte_at(piece, j) == 92 {
+                if run < j { push(parts, slice(piece, run, j)) }
+                let mut c = 0
+                if j + 1 < m {
+                    c = byte_at(piece, j + 1)
+                    j += 2
+                } else {
+                    c = byte_at(s, end)
+                    j += 1
+                    next = end + 1
+                }
+                if c == 110 { c = 10 }
+                else if c == 114 { c = 13 }
+                else if c == 116 { c = 9 }
+                push(parts, chr(c))
+                run = j
+            } else {
+                j += 1
+            }
         }
-        out += chr(c)
+        if run < m { push(parts, slice(piece, run, m)) }
+        i = next
     }
-    return out
+    // split("", ",") is an empty array under the seed and a
+    // one-element [""] under the native subset; merging from
+    // index 0 is correct under both.
+    let mut nparts = len(parts)
+    while nparts > 1 {
+        let mut w = 0
+        let mut r = 0
+        while r + 1 < nparts {
+            parts[w] = parts[r] + parts[r + 1]
+            w += 1
+            r += 2
+        }
+        if r < nparts { parts[w] = parts[r] w += 1 }
+        nparts = w
+    }
+    if nparts == 1 { return parts[0] }
+    return ""
 }
 
 // 1 scalar, 2 string, 3 scalar array, 4 string array.
