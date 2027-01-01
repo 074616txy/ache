@@ -18,8 +18,6 @@ let mut live = 0
 let mut next_slot = 0
 let mut pool_words = [""]
 let mut pool_ids = [0]
-let mut pool_next = [0]
-let mut pool_buckets = []
 // Hash side-indexes over functions_native and globals_native,
 // built once by build_name_indexes after collect_native, in the
 // same chained-bucket shape as the locals index below. The
@@ -38,41 +36,10 @@ fn fail_native(msg: string) {
     exit(1)
 }
 
-// The string pool is deduplicated through the same chained
-// hash index as the name tables: pool_words/pool_ids stay the
-// truth source in first-use order, and a repeated literal
-// reuses the first label instead of emitting another copy.
 fn pool(s: string) -> int {
-    if len(pool_buckets) > 0 {
-        let mut i = pool_buckets[bucket_of(s, len(pool_buckets))]
-        while i > 0 {
-            if pool_words[i] == s { return pool_ids[i] }
-            i = pool_next[i]
-        }
-    }
-    if len(pool_buckets) < 2 * len(pool_words) {
-        let mut cap = len(pool_buckets)
-        if cap == 0 { cap = 64 }
-        while cap < 2 * len(pool_words) { cap = cap * 2 }
-        let mut buckets = []
-        let mut j = 0
-        while j < cap { push(buckets, 0) j += 1 }
-        j = 1
-        while j < len(pool_words) {
-            let b = bucket_of(pool_words[j], cap)
-            pool_next[j] = buckets[b]
-            buckets[b] = j
-            j += 1
-        }
-        pool_buckets = buckets
-    }
     let l = label_new()
     push(pool_words, s)
     push(pool_ids, l)
-    push(pool_next, 0)
-    let b = bucket_of(s, len(pool_buckets))
-    pool_next[len(pool_words) - 1] = pool_buckets[b]
-    pool_buckets[b] = len(pool_words) - 1
     return l
 }
 
@@ -104,8 +71,8 @@ fn name_hash(s: string) -> int {
     let mut h = 0 - 3750763034362895579
     let n = len(s)
     if n > 64 {
-        // Pool words can be long literals, and byte_at rescans
-        // the string for its length on every call, so hashing
+        // Names can be long, and byte_at rescans the string
+        // for its length on every call, so hashing
         // every byte is quadratic. Hash the length and the
         // first and last 64 bytes instead; equal strings still
         // hash equal, and the chain walk compares full strings,
