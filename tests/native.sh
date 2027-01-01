@@ -6553,7 +6553,7 @@ chmod 700 intmin.bin
 [[ $(./intmin.bin) == $'-9223372036854775808\n-9223372036854775808\n9223372036854775807' ]]
 # A long run of leading zeros is still a small literal, and
 # the chunked scan keeps it from costing quadratic time.
-printf 'fn main() -> int { print(%s1) print(-%s9223372036854775808) return 0 }\n' \
+printf 'fn main() -> int { print(%s1); print(-%s9223372036854775808) return 0 }\n' \
     "$(printf '0%.0s' $(seq 20000))" "$(printf '0%.0s' $(seq 20000))" >intzeros.ache
 timeout 30 env -i PATH=/none ./N3 build intzeros.ache -o intzeros.bin
 chmod 700 intzeros.bin

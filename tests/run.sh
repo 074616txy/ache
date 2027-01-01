@@ -3250,7 +3250,7 @@ check_diff "$T/ache-reject.ache"
 # IO failure is false like write_file, an empty array writes an
 # empty file. make_executable adds execute bits and reports a
 # missing file as false.
-printf 'fn main() { print(write_bytes("'"$T"'/ache-bytes.bin", [0, 1, 255, 65, 0, 10])) print(write_bytes("'"$T"'/ache-no-such-dir/x.bin", [1])) print(write_bytes("'"$T"'/ache-empty.bin", [])) print(write_file("'"$T"'/ache-script.sh", "#!/bin/sh\\necho from-script\\n")) print(make_executable("'"$T"'/ache-script.sh")) print(make_executable("'"$T"'/ache-no-such-file")) }\n' > "$T/ache-bytes.ache"
+printf 'fn main() { print(write_bytes("'"$T"'/ache-bytes.bin", [0, 1, 255, 65, 0, 10])); print(write_bytes("'"$T"'/ache-no-such-dir/x.bin", [1])); print(write_bytes("'"$T"'/ache-empty.bin", [])); print(write_file("'"$T"'/ache-script.sh", "#!/bin/sh\\necho from-script\\n")); print(make_executable("'"$T"'/ache-script.sh")); print(make_executable("'"$T"'/ache-no-such-file")) }\n' > "$T/ache-bytes.ache"
 "$SEED" emit-c "$T/ache-bytes.ache" > "$T/ache-bytes.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-bytes" "$T/ache-bytes.c"
 out=$("$T/ache-bytes") || { echo "FAIL write_bytes/make_executable builtin (rc=$?)"; exit 1; }
@@ -3269,7 +3269,7 @@ check_diff "$T/ache-bytes.ache"
 emit_diff "$T/ache-bytes.ache"
 # a byte outside 0..255 is a program bug: it traps before the file
 # is touched, so the previous content survives
-printf 'fn main() { print(write_file("'"$T"'/ache-bytes-keep.bin", "keep")) print(write_bytes("'"$T"'/ache-bytes-keep.bin", [65, 256])) }\n' > "$T/ache-bytes-bad.ache"
+printf 'fn main() { print(write_file("'"$T"'/ache-bytes-keep.bin", "keep")); print(write_bytes("'"$T"'/ache-bytes-keep.bin", [65, 256])) }\n' > "$T/ache-bytes-bad.ache"
 "$SEED" emit-c "$T/ache-bytes-bad.ache" > "$T/ache-bytes-bad.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-bytes-bad" "$T/ache-bytes-bad.c"
 rc=0; "$T/ache-bytes-bad" > /dev/null 2>&1 || rc=$?
@@ -3490,7 +3490,7 @@ check_diff "$T/ache-reject.ache"
 # empty directory is an empty array, a missing one traps.
 rm -rf "$T/ache-dirtest" && mkdir -p "$T/ache-dirtest/sub"
 touch "$T/ache-dirtest/b.txt" "$T/ache-dirtest/a.txt" "$T/ache-dirtest/.hidden"
-printf 'fn main() { print(join(list_dir("'"$T"'/ache-dirtest"), ",")) print(len(list_dir("'"$T"'/ache-dirtest/sub"))) }\n' > "$T/ache-listdir.ache"
+printf 'fn main() { print(join(list_dir("'"$T"'/ache-dirtest"), ",")); print(len(list_dir("'"$T"'/ache-dirtest/sub"))) }\n' > "$T/ache-listdir.ache"
 "$SEED" emit-c "$T/ache-listdir.ache" > "$T/ache-listdir.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-listdir" "$T/ache-listdir.c"
 out=$("$T/ache-listdir") || { echo "FAIL list_dir (rc=$?)"; exit 1; }
@@ -3604,7 +3604,7 @@ check_diff "$T/ache-reject.ache"
 # missing path; a directory exists and is_dir, a file exists only.
 mkdir -p "$T/ache-probe-dir"
 printf 'x' > "$T/ache-probe-dir/f.txt"
-printf 'fn main() { print(file_exists("'"$T"'/ache-probe-dir/f.txt")) print(is_dir("'"$T"'/ache-probe-dir/f.txt")) print(file_exists("'"$T"'/ache-probe-dir")) print(is_dir("'"$T"'/ache-probe-dir")) print(file_exists("'"$T"'/ache-no-such-path-xyz")) print(is_dir("'"$T"'/ache-no-such-path-xyz")) print(file_exists("")) }\n' > "$T/ache-probe.ache"
+printf 'fn main() { print(file_exists("'"$T"'/ache-probe-dir/f.txt")); print(is_dir("'"$T"'/ache-probe-dir/f.txt")); print(file_exists("'"$T"'/ache-probe-dir")); print(is_dir("'"$T"'/ache-probe-dir")); print(file_exists("'"$T"'/ache-no-such-path-xyz")); print(is_dir("'"$T"'/ache-no-such-path-xyz")); print(file_exists("")) }\n' > "$T/ache-probe.ache"
 "$SEED" emit-c "$T/ache-probe.ache" > "$T/ache-probe.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-probe" "$T/ache-probe.c"
 out=$("$T/ache-probe") || { echo "FAIL file_exists/is_dir (rc=$?)"; exit 1; }
@@ -3629,7 +3629,7 @@ printf 'x' > "$T/ache-isfile/f.txt"
 mkfifo "$T/ache-isfile/pipe"
 ln -s "$T/ache-isfile/f.txt" "$T/ache-isfile/link"
 ln -s "$T/ache-isfile/gone.txt" "$T/ache-isfile/broken"
-printf 'fn main() { print(is_file("'"$T"'/ache-isfile/f.txt")) print(is_file("'"$T"'/ache-isfile")) print(is_file("'"$T"'/ache-isfile/pipe")) print(is_file("'"$T"'/ache-isfile/link")) print(is_file("'"$T"'/ache-isfile/broken")) print(is_file("'"$T"'/ache-no-such-path-xyz")) print(is_file("")) }\n' > "$T/ache-isfile.ache"
+printf 'fn main() { print(is_file("'"$T"'/ache-isfile/f.txt")); print(is_file("'"$T"'/ache-isfile")); print(is_file("'"$T"'/ache-isfile/pipe")); print(is_file("'"$T"'/ache-isfile/link")); print(is_file("'"$T"'/ache-isfile/broken")); print(is_file("'"$T"'/ache-no-such-path-xyz")); print(is_file("")) }\n' > "$T/ache-isfile.ache"
 "$SEED" emit-c "$T/ache-isfile.ache" > "$T/ache-isfile.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-isfile-bin" "$T/ache-isfile.c"
 out=$("$T/ache-isfile-bin") || { echo "FAIL is_file (rc=$?)"; exit 1; }
@@ -3649,7 +3649,7 @@ check_diff "$T/ache-reject.ache"
 # file_readable: access(R_OK) following symlinks; a readable file
 # and directory are true, a broken symlink and a missing path are
 # false, never a trap. An unreadable file is false (root aside).
-printf 'fn main() { print(file_readable("'"$T"'/ache-isfile/f.txt")) print(file_readable("'"$T"'/ache-isfile")) print(file_readable("'"$T"'/ache-isfile/link")) print(file_readable("'"$T"'/ache-isfile/broken")) print(file_readable("'"$T"'/ache-no-such-path-xyz")) print(file_readable("")) }\n' > "$T/ache-freadable.ache"
+printf 'fn main() { print(file_readable("'"$T"'/ache-isfile/f.txt")); print(file_readable("'"$T"'/ache-isfile")); print(file_readable("'"$T"'/ache-isfile/link")); print(file_readable("'"$T"'/ache-isfile/broken")); print(file_readable("'"$T"'/ache-no-such-path-xyz")); print(file_readable("")) }\n' > "$T/ache-freadable.ache"
 "$SEED" emit-c "$T/ache-freadable.ache" > "$T/ache-freadable.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-freadable-bin" "$T/ache-freadable.c"
 [ "$("$T/ache-freadable-bin")" = "1
@@ -3669,7 +3669,7 @@ check_diff "$T/ache-reject.ache"
 # fifo, a broken symlink, a missing path, and the empty path.
 printf 'hello' > "$T/ache-isfile/five.txt"
 : > "$T/ache-isfile/empty.txt"
-printf 'fn main() { print(file_size("'"$T"'/ache-isfile/five.txt")) print(file_size("'"$T"'/ache-isfile/empty.txt")) print(file_size("'"$T"'/ache-isfile/link")) print(file_size("'"$T"'/ache-isfile")) print(file_size("'"$T"'/ache-isfile/pipe")) print(file_size("'"$T"'/ache-isfile/broken")) print(file_size("'"$T"'/ache-no-such-path-xyz")) print(file_size("")) }\n' > "$T/ache-fsize.ache"
+printf 'fn main() { print(file_size("'"$T"'/ache-isfile/five.txt")); print(file_size("'"$T"'/ache-isfile/empty.txt")); print(file_size("'"$T"'/ache-isfile/link")); print(file_size("'"$T"'/ache-isfile")); print(file_size("'"$T"'/ache-isfile/pipe")); print(file_size("'"$T"'/ache-isfile/broken")); print(file_size("'"$T"'/ache-no-such-path-xyz")); print(file_size("")) }\n' > "$T/ache-fsize.ache"
 "$SEED" emit-c "$T/ache-fsize.ache" > "$T/ache-fsize.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-fsize-bin" "$T/ache-fsize.c"
 out=$("$T/ache-fsize-bin") || { echo "FAIL file_size (rc=$?)"; exit 1; }
@@ -3729,7 +3729,7 @@ out=$("$T/ache-enum-builtin") || { echo "FAIL enum named like a builtin (rc=$?)"
 rm -rf "$T/ache-fsops" "$T/ache-fsops-link"
 printf 'keep' > "$T/ache-fsops-target.txt"
 ln -s "$T/ache-fsops-target.txt" "$T/ache-fsops-link"
-printf 'fn main() { print(mkdir("'"$T"'/ache-fsops")) print(mkdir("'"$T"'/ache-fsops")) print(mkdir("'"$T"'/ache-fsops/a/b")) print(is_dir("'"$T"'/ache-fsops")) print(write_file("'"$T"'/ache-fsops/f.txt", "x")) print(remove_file("'"$T"'/ache-fsops")) print(remove_file("'"$T"'/ache-fsops/f.txt")) print(remove_file("'"$T"'/ache-fsops/f.txt")) print(remove_file("'"$T"'/ache-fsops-link")) print(read_file("'"$T"'/ache-fsops-target.txt")) print(mkdir("")) print(remove_file("")) }\n' > "$T/ache-fsops.ache"
+printf 'fn main() { print(mkdir("'"$T"'/ache-fsops")); print(mkdir("'"$T"'/ache-fsops")); print(mkdir("'"$T"'/ache-fsops/a/b")); print(is_dir("'"$T"'/ache-fsops")); print(write_file("'"$T"'/ache-fsops/f.txt", "x")); print(remove_file("'"$T"'/ache-fsops")); print(remove_file("'"$T"'/ache-fsops/f.txt")); print(remove_file("'"$T"'/ache-fsops/f.txt")); print(remove_file("'"$T"'/ache-fsops-link")); print(read_file("'"$T"'/ache-fsops-target.txt")); print(mkdir("")); print(remove_file("")) }\n' > "$T/ache-fsops.ache"
 "$SEED" emit-c "$T/ache-fsops.ache" > "$T/ache-fsops.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-fsops-bin" "$T/ache-fsops.c"
 out=$("$T/ache-fsops-bin") || { echo "FAIL mkdir/remove_file (rc=$?)"; exit 1; }
@@ -3763,7 +3763,7 @@ mkdir -p "$T/ache-mkall-real"
 ln -s "$T/ache-mkall-real" "$T/ache-mkall-link"
 ln -s "$T/ache-mkall-gone" "$T/ache-mkall-broken"
 printf 'x' > "$T/ache-mkall-file"
-printf 'fn main() { print(mkdir_all("'"$T"'/ache-mkall/a/b/c")) print(mkdir_all("'"$T"'/ache-mkall/a/b/c")) print(is_dir("'"$T"'/ache-mkall/a/b/c")) print(mkdir_all("'"$T"'/ache-mkall/a/b/c/")) print(mkdir_all("'"$T"'/ache-mkall/x//y")) print(mkdir_all("")) print(mkdir_all(".")) print(mkdir_all("/")) print(mkdir_all("'"$T"'/ache-mkall-file")) print(mkdir_all("'"$T"'/ache-mkall-file/sub")) print(mkdir_all("'"$T"'/ache-mkall-link/sub")) print(is_dir("'"$T"'/ache-mkall-real/sub")) print(mkdir_all("'"$T"'/ache-mkall-broken")) print(mkdir_all("'"$T"'/ache-mkall-broken/sub")) print(mkdir_all("'"$T"'/ache-mkall/a/./d")) }\n' > "$T/ache-mkall.ache"
+printf 'fn main() { print(mkdir_all("'"$T"'/ache-mkall/a/b/c")); print(mkdir_all("'"$T"'/ache-mkall/a/b/c")); print(is_dir("'"$T"'/ache-mkall/a/b/c")); print(mkdir_all("'"$T"'/ache-mkall/a/b/c/")); print(mkdir_all("'"$T"'/ache-mkall/x//y")); print(mkdir_all("")); print(mkdir_all(".")); print(mkdir_all("/")); print(mkdir_all("'"$T"'/ache-mkall-file")); print(mkdir_all("'"$T"'/ache-mkall-file/sub")); print(mkdir_all("'"$T"'/ache-mkall-link/sub")); print(is_dir("'"$T"'/ache-mkall-real/sub")); print(mkdir_all("'"$T"'/ache-mkall-broken")); print(mkdir_all("'"$T"'/ache-mkall-broken/sub")); print(mkdir_all("'"$T"'/ache-mkall/a/./d")) }\n' > "$T/ache-mkall.ache"
 "$SEED" emit-c "$T/ache-mkall.ache" > "$T/ache-mkall.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-mkall-bin" "$T/ache-mkall.c"
 [ "$("$T/ache-mkall-bin")" = "1
@@ -3800,7 +3800,7 @@ printf 'old' > "$T/ache-rename/a.txt"
 printf 'victim' > "$T/ache-rename/b.txt"
 ln -s "$T/ache-rename/b.txt" "$T/ache-rename-link"
 ln -s "$T/ache-rename/no-such-target" "$T/ache-rename-broken"
-printf 'fn main() { print(rename_file("'"$T"'/ache-rename/a.txt", "'"$T"'/ache-rename/b.txt")) print(read_file("'"$T"'/ache-rename/b.txt")) print(file_exists("'"$T"'/ache-rename/a.txt")) print(rename_file("'"$T"'/ache-rename/sub", "'"$T"'/ache-rename/sub2")) print(is_dir("'"$T"'/ache-rename/sub")) print(rename_file("'"$T"'/ache-rename/b.txt", "'"$T"'/ache-rename/sub")) print(rename_file("'"$T"'/ache-rename-link", "'"$T"'/ache-rename/link2")) print(read_file("'"$T"'/ache-rename/link2")) print(rename_file("'"$T"'/ache-rename-broken", "'"$T"'/ache-rename/broken2")) print(remove_file("'"$T"'/ache-rename/broken2")) print(rename_file("'"$T"'/ache-rename/missing.txt", "'"$T"'/ache-rename/c.txt")) print(rename_file("", "'"$T"'/ache-rename/c.txt")) print(rename_file("'"$T"'/ache-rename/b.txt", "")) }\n' > "$T/ache-rename.ache"
+printf 'fn main() { print(rename_file("'"$T"'/ache-rename/a.txt", "'"$T"'/ache-rename/b.txt")); print(read_file("'"$T"'/ache-rename/b.txt")); print(file_exists("'"$T"'/ache-rename/a.txt")); print(rename_file("'"$T"'/ache-rename/sub", "'"$T"'/ache-rename/sub2")); print(is_dir("'"$T"'/ache-rename/sub")); print(rename_file("'"$T"'/ache-rename/b.txt", "'"$T"'/ache-rename/sub")); print(rename_file("'"$T"'/ache-rename-link", "'"$T"'/ache-rename/link2")); print(read_file("'"$T"'/ache-rename/link2")); print(rename_file("'"$T"'/ache-rename-broken", "'"$T"'/ache-rename/broken2")); print(remove_file("'"$T"'/ache-rename/broken2")); print(rename_file("'"$T"'/ache-rename/missing.txt", "'"$T"'/ache-rename/c.txt")); print(rename_file("", "'"$T"'/ache-rename/c.txt")); print(rename_file("'"$T"'/ache-rename/b.txt", "")) }\n' > "$T/ache-rename.ache"
 "$SEED" emit-c "$T/ache-rename.ache" > "$T/ache-rename.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-rename-bin" "$T/ache-rename.c"
 out=$("$T/ache-rename-bin") || { echo "FAIL rename_file (rc=$?)"; exit 1; }
@@ -3847,7 +3847,7 @@ ln -s "$T/ache-copy/target.bin" "$T/ache-copy/dst-link"
 ln -s "$T/ache-copy/broken-target.bin" "$T/ache-copy/broken-link"
 ln "$T/ache-copy/src.bin" "$T/ache-copy/src-hard"
 mkfifo "$T/ache-copy/pipe"
-printf 'fn main() { print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/dst.bin")) print(file_size("'"$T"'/ache-copy/dst.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/src.bin")) print(file_size("'"$T"'/ache-copy/src.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/src-hard")) print(copy_file("'"$T"'/ache-copy/big.bin", "'"$T"'/ache-copy/big2.bin")) print(file_size("'"$T"'/ache-copy/big2.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/existing.bin")) print(file_size("'"$T"'/ache-copy/existing.bin")) print(copy_file("'"$T"'/ache-copy/src-link", "'"$T"'/ache-copy/dst2.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/dst-link")) print(file_size("'"$T"'/ache-copy/target.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/broken-link")) print(file_size("'"$T"'/ache-copy/broken-target.bin")) print(copy_file("'"$T"'/ache-copy/missing.bin", "'"$T"'/ache-copy/x.bin")) print(file_exists("'"$T"'/ache-copy/x.bin")) print(copy_file("'"$T"'/ache-copy/sub", "'"$T"'/ache-copy/x.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/sub")) print(copy_file("'"$T"'/ache-copy/pipe", "'"$T"'/ache-copy/x.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/pipe")) print(copy_file("/dev/null", "'"$T"'/ache-copy/x.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "/dev/null")) print(copy_file("/dev/stdin", "'"$T"'/ache-copy/x.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "/dev/stdout")) print(copy_file("", "'"$T"'/ache-copy/x.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/no-dir/x.bin")) }\n' > "$T/ache-copy.ache"
+printf 'fn main() { print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/dst.bin")); print(file_size("'"$T"'/ache-copy/dst.bin")); print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/src.bin")); print(file_size("'"$T"'/ache-copy/src.bin")); print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/src-hard")); print(copy_file("'"$T"'/ache-copy/big.bin", "'"$T"'/ache-copy/big2.bin")); print(file_size("'"$T"'/ache-copy/big2.bin")); print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/existing.bin")); print(file_size("'"$T"'/ache-copy/existing.bin")); print(copy_file("'"$T"'/ache-copy/src-link", "'"$T"'/ache-copy/dst2.bin")); print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/dst-link")); print(file_size("'"$T"'/ache-copy/target.bin")); print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/broken-link")); print(file_size("'"$T"'/ache-copy/broken-target.bin")); print(copy_file("'"$T"'/ache-copy/missing.bin", "'"$T"'/ache-copy/x.bin")); print(file_exists("'"$T"'/ache-copy/x.bin")); print(copy_file("'"$T"'/ache-copy/sub", "'"$T"'/ache-copy/x.bin")); print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/sub")); print(copy_file("'"$T"'/ache-copy/pipe", "'"$T"'/ache-copy/x.bin")); print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/pipe")); print(copy_file("/dev/null", "'"$T"'/ache-copy/x.bin")); print(copy_file("'"$T"'/ache-copy/src.bin", "/dev/null")); print(copy_file("/dev/stdin", "'"$T"'/ache-copy/x.bin")); print(copy_file("'"$T"'/ache-copy/src.bin", "/dev/stdout")); print(copy_file("", "'"$T"'/ache-copy/x.bin")); print(copy_file("'"$T"'/ache-copy/src.bin", "")); print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/no-dir/x.bin")) }\n' > "$T/ache-copy.ache"
 "$SEED" emit-c "$T/ache-copy.ache" > "$T/ache-copy.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-copy-bin" "$T/ache-copy.c"
 [ "$("$T/ache-copy-bin")" = "1
@@ -4557,11 +4557,11 @@ diff "$T/ache-typename-cache-seed.c" "$T/ache-typename-cache-self.c" || { echo "
 # the cache is scope-sensitive: a shadowed name resolves through
 # the inner declaration inside the block and the outer one after
 # it, and a field only the outer type has is still rejected inside
-printf 'struct A { f: A2, x: int }\nstruct A2 { x: int }\nstruct B { f: B2, y: int }\nstruct B2 { y: int }\nfn main() { let v = A(A2(1), 2) print(v.f.x) if true { let v = B(B2(3), 4) print(v.f.y) } print(v.f.x) }\n' > "$T/ache-typename-shadow.ache"
+printf 'struct A { f: A2, x: int }\nstruct A2 { x: int }\nstruct B { f: B2, y: int }\nstruct B2 { y: int }\nfn main() { let v = A(A2(1), 2); print(v.f.x); if true { let v = B(B2(3), 4); print(v.f.y) } print(v.f.x) }\n' > "$T/ache-typename-shadow.ache"
 "$SEED" check "$T/ache-typename-shadow.ache" > /dev/null
 check_diff "$T/ache-typename-shadow.ache"
 emit_diff "$T/ache-typename-shadow.ache"
-printf 'struct A { f: A2, x: int }\nstruct A2 { x: int }\nstruct B { f: B2, y: int }\nstruct B2 { y: int }\nfn main() { let v = A(A2(1), 2) print(v.f.x) if true { let v = B(B2(3), 4) print(v.f.x) } }\n' > "$T/ache-typename-shadow-bad.ache"
+printf 'struct A { f: A2, x: int }\nstruct A2 { x: int }\nstruct B { f: B2, y: int }\nstruct B2 { y: int }\nfn main() { let v = A(A2(1), 2); print(v.f.x); if true { let v = B(B2(3), 4); print(v.f.x) } }\n' > "$T/ache-typename-shadow-bad.ache"
 expect_fail 1 "typename shadow bad" "$SEED" check "$T/ache-typename-shadow-bad.ache" 2> "$T/ache-typename-shadow-bad.err"
 grep -q "struct has no field 'x'" "$T/ache-typename-shadow-bad.err" || { echo "FAIL typename shadow bad diagnostic"; cat "$T/ache-typename-shadow-bad.err"; exit 1; }
 check_diff "$T/ache-typename-shadow-bad.ache"
@@ -5380,7 +5380,7 @@ emit_diff "$T/ache-floatbig.ache"
 expect_fail 1 "float underflow accepted" "$SEED" check "$T/ache-floattiny.ache" 2>/dev/null
 check_diff "$T/ache-floattiny.ache"
 emit_diff "$T/ache-floattiny.ache"
-{ printf 'fn main() { print(17976931348623157'; head -c 292 /dev/zero | tr '\0' 0; printf '.0) print(0.'; head -c 323 /dev/zero | tr '\0' 0; printf '5) }\n'; } > "$T/ache-floatbound.ache"
+{ printf 'fn main() { print(17976931348623157'; head -c 292 /dev/zero | tr '\0' 0; printf '.0); print(0.'; head -c 323 /dev/zero | tr '\0' 0; printf '5) }\n'; } > "$T/ache-floatbound.ache"
 "$SEED" emit-c "$T/ache-floatbound.ache" > "$T/ache-floatbound.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-floatbound" "$T/ache-floatbound.c"
 out=$("$T/ache-floatbound") || { echo "FAIL float boundary literals (rc=$?)"; exit 1; }
@@ -5750,7 +5750,7 @@ check_diff "$T/ache-reject.ache"
 # -- leaving cwd unchanged -- for a missing path, "", and a file;
 # pid is positive and stable within the process
 rm -rf "$T/ache-cwdtest" && mkdir -p "$T/ache-cwdtest/sub"
-printf "fn main() { print(pid() > 0) print(pid() == pid()) print(chdir(\"$T/ache-cwdtest\")) print(ends_with(cwd(), \"/ache-cwdtest\")) let before = cwd() print(chdir(\"sub\")) print(ends_with(cwd(), \"/ache-cwdtest/sub\")) print(ends_with(before, \"/ache-cwdtest\")) print(write_file(\"rel.txt\", \"hi\")) print(read_file(\"rel.txt\")) print(chdir(\"..\")) print(ends_with(cwd(), \"/ache-cwdtest\")) print(chdir(\"$T/ache-no-such-dir-xyz\")) print(chdir(\"\")) print(chdir(\"/etc/passwd\")) print(ends_with(cwd(), \"/ache-cwdtest\")) }\n" > "$T/ache-cwd.ache"
+printf "fn main() { print(pid() > 0); print(pid() == pid()); print(chdir(\"$T/ache-cwdtest\")); print(ends_with(cwd(), \"/ache-cwdtest\")); let before = cwd(); print(chdir(\"sub\")); print(ends_with(cwd(), \"/ache-cwdtest/sub\")); print(ends_with(before, \"/ache-cwdtest\")); print(write_file(\"rel.txt\", \"hi\")); print(read_file(\"rel.txt\")); print(chdir(\"..\")); print(ends_with(cwd(), \"/ache-cwdtest\")); print(chdir(\"$T/ache-no-such-dir-xyz\")); print(chdir(\"\")); print(chdir(\"/etc/passwd\")); print(ends_with(cwd(), \"/ache-cwdtest\")) }\n" > "$T/ache-cwd.ache"
 "$SEED" emit-c "$T/ache-cwd.ache" > "$T/ache-cwd.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-cwd" "$T/ache-cwd.c"
 [ "$("$T/ache-cwd")" = "1
@@ -5811,7 +5811,7 @@ emit_diff "$T/ache-noopstr.ache"
 # ...and at scale: no-op operations on a 200KB string in a loop
 # must not retain a fresh copy per iteration (5000 iterations
 # of five copying no-ops retained ~5GB before sharing)
-printf 'fn main() { let s = repeat("ABCDEFGH", 25000) let mut t = 0 let mut i = 0 while i < 5000 { t += len(trim(s)) + len(upper(s)) + len(replace(s, "z", "q")) + len(slice(s, 0, len(s))) + len(s + "") i += 1 } print(t) }\n' > "$T/ache-noopbig.ache"
+printf 'fn main() { let s = repeat("ABCDEFGH", 25000); let mut t = 0 let mut i = 0 while i < 5000 { t += len(trim(s)) + len(upper(s)) + len(replace(s, "z", "q")) + len(slice(s, 0, len(s))) + len(s + "") i += 1 } print(t) }\n' > "$T/ache-noopbig.ache"
 "$SEED" emit-c "$T/ache-noopbig.ache" > "$T/ache-noopbig.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-noopbig" "$T/ache-noopbig.c"
 [ "$($TO "$T/ache-noopbig")" = "5000000000" ] || { echo "FAIL no-op string sharing scale"; exit 1; }
@@ -5819,7 +5819,7 @@ emit_diff "$T/ache-noopbig.ache"
 # every two-byte operator and keyword still lexes the same in
 # the self-hosted compiler (byte-matched operators, direct
 # keyword comparisons instead of per-token array literals)
-printf 'enum E { A, B } fn f(x: int) -> int { return x } fn main() { let mut a = 8 let mut b = 2 a += b a -= 1 a *= 2 a /= 3 a %%= 4 print(a == 2) print(a != b) print(a <= b) print(a >= b) print(a > 0 && b > 0) print(a > 9 || b > 0) print(f(a << 2)) print(a >> 1) print(match E.B { E.A => 1, E.B => 2 }) for i in 0..3 { print(i) } let mut c = 12 c &= 10 c |= 3 c ^= 5 c <<= 1 c >>= 2 print(c) let mut s = "x" s += "y" print(s) }\n' > "$T/ache-ops2.ache"
+printf 'enum E { A, B } fn f(x: int) -> int { return x } fn main() { let mut a = 8 let mut b = 2 a += b a -= 1 a *= 2 a /= 3 a %%= 4 print(a == 2); print(a != b); print(a <= b); print(a >= b); print(a > 0 && b > 0); print(a > 9 || b > 0); print(f(a << 2)); print(a >> 1); print(match E.B { E.A => 1, E.B => 2 }); for i in 0..3 { print(i) } let mut c = 12 c &= 10 c |= 3 c ^= 5 c <<= 1 c >>= 2 print(c); let mut s = "x" s += "y" print(s) }\n' > "$T/ache-ops2.ache"
 "$SEED" emit-c "$T/ache-ops2.ache" > "$T/ache-ops2.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-ops2" "$T/ache-ops2.c"
 [ "$("$T/ache-ops2")" = "1
