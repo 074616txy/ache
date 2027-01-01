@@ -944,7 +944,25 @@ fn parse_program() -> int {
 
 // ---------- checker ----------
 // Type tags: 0 int, 1 float, 2 bool, 3 string, 4 void, 5 unknown,
-// 6 array, 7 struct, 8 map, 9 string array, 10 enum, 11 nil.
+// 6 array, 7 struct, 8 map, 9 string array, 10 enum, 11 nil,
+// 12 float array, 13 bool array.
+
+fn is_array_ty(t: int) -> bool {
+    return t == 6 || t == 9 || t == 12 || t == 13
+}
+
+fn array_elem_ty(t: int) -> int {
+    if t == 9 {
+        return 3
+    }
+    if t == 12 {
+        return 1
+    }
+    if t == 13 {
+        return 2
+    }
+    return 0
+}
 
 let mut sym_name = [""]
 let mut sym_ty = [0]
@@ -1216,7 +1234,7 @@ fn expr_aliases_immutable(idx: int, shadow: string) -> bool {
             return false
         }
         let t = infer(idx)
-        return (t == 6 || t == 9 || t == 8) &&
+        return (is_array_ty(t) || t == 8) &&
                lookup_mutable(ntext[idx]) == 0
     }
     if kind == "match" {
@@ -1450,8 +1468,18 @@ fn infer_compute(idx: int) -> int {
         return 0
     }
     if kind == "array" {
-        if nchild[idx] >= 0 && infer(nchild[idx]) == 3 {
+        if nchild[idx] < 0 {
+            return 6
+        }
+        let et = infer(nchild[idx])
+        if et == 3 {
             return 9
+        }
+        if et == 1 {
+            return 12
+        }
+        if et == 2 {
+            return 13
         }
         return 6
     }
@@ -1504,10 +1532,7 @@ fn infer_compute(idx: int) -> int {
         return 0
     }
     if kind == "index" {
-        if infer(nchild[idx]) == 9 {
-            return 3
-        }
-        return 0
+        return array_elem_ty(infer(nchild[idx]))
     }
     if kind == "call" {
         let f = nchild[idx]
@@ -1527,16 +1552,10 @@ fn infer_compute(idx: int) -> int {
                 return infer(nnext[f])
             }
             if ntext[f] == "pop" && nnext[f] >= 0 {
-                if infer(nnext[f]) == 9 {
-                    return 3
-                }
-                return 0
+                return array_elem_ty(infer(nnext[f]))
             }
             if ntext[f] == "remove_at" && nnext[f] >= 0 {
-                if infer(nnext[f]) == 9 {
-                    return 3
-                }
-                return 0
+                return array_elem_ty(infer(nnext[f]))
             }
             let r = builtin_ret(ntext[f])
             if r >= 0 {
@@ -1917,11 +1936,10 @@ fn check_mutable_place(a0: int, immut_msg: string, place_msg: string,
     }
 }
 
-// Let annotation types: the scalars and the two array types the
-// checker actually has. [float] and [bool] name nothing -- array
-// literals reject those elements and there is no tag for them --
-// and struct/enum/map annotations wait for the type foundation,
-// so all of those are unknown types here, spelled as written.
+// Let annotation types: the scalars and the four array types the
+// checker actually has. Struct/enum/map annotations wait for the
+// type foundation, so those are unknown types here, spelled as
+// written.
 fn annotation_spelling(annot: int) -> string {
     if nkind[annot] == "ident" {
         return ntext[annot]
@@ -1952,6 +1970,10 @@ fn let_annotation_ty(let_node: int) -> int {
         ty = 6
     } else if ntext[nchild[annot]] == "string" {
         ty = 9
+    } else if ntext[nchild[annot]] == "float" {
+        ty = 12
+    } else if ntext[nchild[annot]] == "bool" {
+        ty = 13
     }
     if ty == 5 {
         check_node = annot
@@ -2051,7 +2073,7 @@ fn check_stmt(idx: int) {
         check_node = it
         let tt = infer(it)
         let is_range = nkind[it] == "bin" && ntext[it] == ".."
-        if !is_range && tt != 6 && tt != 9 && tt != 5 {
+        if !is_range && !is_array_ty(tt) && tt != 5 {
             check_die("for needs a range or array in", "for")
         }
         if is_range {
@@ -2071,11 +2093,7 @@ fn check_stmt(idx: int) {
             check_die("reserved name", ntext[idx])
         }
         let saved = nsyms
-        let mut ty = 0
-        if infer(child_at(idx, 0)) == 9 {
-            ty = 3
-        }
-        sym_add(ntext[idx], ty, "", 0)
+        sym_add(ntext[idx], array_elem_ty(infer(child_at(idx, 0))), "", 0)
         loop_depth += 1
         check_block(child_at(idx, 1))
         loop_depth -= 1
@@ -2357,7 +2375,7 @@ fn check_call(idx: int) {
             check_die("wrong argument count for", name)
         }
         let t = infer(nnext[f])
-        if t == 6 || t == 9 || t == 8 || t == 7 || t == 10 || t == 4 {
+        if is_array_ty(t) || t == 8 || t == 7 || t == 10 || t == 4 {
             check_die("cannot print this type with", name)
         }
     } else if name == "len" {
@@ -2366,7 +2384,7 @@ fn check_call(idx: int) {
             check_die("wrong argument count for", name)
         }
         let t = infer(nnext[f])
-        if t != 3 && t != 6 && t != 9 && t != 5 {
+        if t != 3 && !is_array_ty(t) && t != 5 {
             check_die("len needs string or array:", name)
         }
     } else if name == "push" {
@@ -2379,14 +2397,11 @@ fn check_call(idx: int) {
                             "invalid push target:", name)
         check_node = f
         let t = infer(a0)
-        if t != 6 && t != 9 && t != 5 {
+        if !is_array_ty(t) && t != 5 {
             check_die("push needs an array:", name)
         }
         let vt = infer(nnext[a0])
-        let mut want = 0
-        if t == 9 {
-            want = 3
-        }
+        let want = array_elem_ty(t)
         if vt != want && vt != 5 {
             check_die("push value type mismatch:", name)
         }
@@ -2400,7 +2415,7 @@ fn check_call(idx: int) {
                             "invalid insert target:", name)
         check_node = f
         let t = infer(a0)
-        if t != 6 && t != 9 && t != 5 {
+        if !is_array_ty(t) && t != 5 {
             check_die("insert needs an array:", name)
         }
         let it = infer(nnext[a0])
@@ -2408,10 +2423,7 @@ fn check_call(idx: int) {
             check_die("insert index needs int:", name)
         }
         let vt = infer(nnext[nnext[a0]])
-        let mut want = 0
-        if t == 9 {
-            want = 3
-        }
+        let want = array_elem_ty(t)
         if vt != want && vt != 5 {
             check_die("insert value type mismatch:", name)
         }
@@ -2425,7 +2437,7 @@ fn check_call(idx: int) {
                             "invalid clear target:", name)
         check_node = f
         let t = infer(a0)
-        if t != 6 && t != 9 && t != 5 {
+        if !is_array_ty(t) && t != 5 {
             check_die("clear needs an array:", name)
         }
     } else if name == "truncate" {
@@ -2438,7 +2450,7 @@ fn check_call(idx: int) {
                             "invalid truncate target:", name)
         check_node = f
         let t = infer(a0)
-        if t != 6 && t != 9 && t != 5 {
+        if !is_array_ty(t) && t != 5 {
             check_die("truncate needs an array:", name)
         }
         let it = infer(nnext[a0])
@@ -2455,7 +2467,7 @@ fn check_call(idx: int) {
                             "invalid swap target:", name)
         check_node = f
         let t = infer(a0)
-        if t != 6 && t != 9 && t != 5 {
+        if !is_array_ty(t) && t != 5 {
             check_die("swap needs an array:", name)
         }
         let it = infer(nnext[a0])
@@ -2476,8 +2488,8 @@ fn check_call(idx: int) {
                             "invalid sort target:", name)
         check_node = f
         let t = infer(a0)
-        if t != 6 && t != 5 {
-            check_die("sort needs an int array:", name)
+        if t != 6 && t != 12 && t != 13 && t != 5 {
+            check_die("sort needs an int, float or bool array:", name)
         }
     } else if name == "sort_strings" {
         if nargs != 1 {
@@ -2502,7 +2514,7 @@ fn check_call(idx: int) {
                             "invalid reverse target:", name)
         check_node = f
         let t = infer(a0)
-        if t != 6 && t != 9 && t != 5 {
+        if !is_array_ty(t) && t != 5 {
             check_die("reverse needs an array:", name)
         }
     } else if name == "pop" {
@@ -2515,7 +2527,7 @@ fn check_call(idx: int) {
                             "invalid pop target:", name)
         check_node = f
         let t = infer(a0)
-        if t != 6 && t != 9 && t != 5 {
+        if !is_array_ty(t) && t != 5 {
             check_die("pop needs an array:", name)
         }
     } else if name == "remove_at" {
@@ -2528,7 +2540,7 @@ fn check_call(idx: int) {
                             "invalid remove_at target:", name)
         check_node = f
         let t = infer(a0)
-        if t != 6 && t != 9 && t != 5 {
+        if !is_array_ty(t) && t != 5 {
             check_die("remove_at needs an array:", name)
         }
         let it = infer(nnext[a0])
@@ -2565,7 +2577,7 @@ fn check_call(idx: int) {
             check_die("wrong argument count for", name)
         }
         let t = infer(nnext[f])
-        if t != 6 && t != 9 && t != 8 && t != 3 && t != 5 {
+        if !is_array_ty(t) && t != 8 && t != 3 && t != 5 {
             check_die("copy needs an array, map or string:", name)
         }
     } else if name == "signum" {
@@ -2647,7 +2659,7 @@ fn check_call(idx: int) {
             let want = builtin_arg_ty(name, ai)
             let t = infer(a)
             if want == -1 {
-                if t == 6 || t == 9 || t == 8 || t == 7 || t == 10 ||
+                if is_array_ty(t) || t == 8 || t == 7 || t == 10 ||
                    t == 4 {
                     check_die("cannot print this type with", name)
                 }
@@ -3224,7 +3236,7 @@ fn check_expr_inner(idx: int) {
         check_node = idx
         let bt = infer(nchild[idx])
         let it = infer(nnext[nchild[idx]])
-        if bt != 6 && bt != 9 && bt != 5 {
+        if !is_array_ty(bt) && bt != 5 {
             check_die("indexing non-array", "[]")
         }
         if it != 0 && it != 5 {
@@ -3241,10 +3253,10 @@ fn check_expr_inner(idx: int) {
             if elem_ty == 5 {
                 elem_ty = t
             }
-            if (t != 0 && t != 3 && t != 5) ||
+            if (t != 0 && t != 3 && t != 1 && t != 2 && t != 5) ||
                (elem_ty != 5 && t != 5 && t != elem_ty) {
                 check_node = c
-                check_die("array elements must be all int or all string", "[]")
+                check_die("array elements must be all one type: int, string, float or bool", "[]")
             }
             c = nnext[c]
         }
@@ -3341,7 +3353,7 @@ fn check_expr_inner(idx: int) {
                     if ta != tb {
                         check_die("comparing different types with", op)
                     }
-                    if ta == 7 || ta == 6 || ta == 9 ||
+                    if ta == 7 || is_array_ty(ta) ||
                        ta == 8 || ta == 4 {
                         check_die("values of this type cannot be compared with",
                                   op)
@@ -3937,7 +3949,7 @@ fn c_type(ty: int) -> string {
     if ty == 4 {
         return "void"
     }
-    if ty == 6 || ty == 9 {
+    if is_array_ty(ty) {
         return "AcheArray*"
     }
     if ty == 8 {
@@ -4672,7 +4684,11 @@ fn gen_expr(idx: int) {
         c = nchild[idx]
         let mut i = 0
         while c >= 0 {
-            w(", (int64_t)(uintptr_t)(")
+            if infer(idx) == 12 {
+                w(", ache_f2i(")
+            } else {
+                w(", (int64_t)(uintptr_t)(")
+            }
             if seq {
                 w("_a" + str(i))
             } else {
@@ -4706,6 +4722,10 @@ fn gen_expr(idx: int) {
         let is_str_arr = infer(a) == 9
         if is_str_arr {
             w("((const char*)(uintptr_t)")
+        } else if infer(a) == 12 {
+            w("ache_i2f(")
+        } else if infer(a) == 13 {
+            w("(bool)(")
         }
         let seq = gen_arg_temps(a)
         w("ache_arr_get(")
@@ -4720,7 +4740,7 @@ fn gen_expr(idx: int) {
         if seq {
             w("; })")
         }
-        if is_str_arr {
+        if is_str_arr || infer(a) == 12 || infer(a) == 13 {
             w(")")
         }
         return
@@ -4743,7 +4763,7 @@ fn gen_match(idx: int) {
         w("double _r = 0; ")
     } else if ty == 2 {
         w("bool _r = false; ")
-    } else if ty == 6 || ty == 9 {
+    } else if is_array_ty(ty) {
         w("AcheArray* _r = 0; ")
     } else if ty == 8 {
         w("AcheMap* _r = 0; ")
@@ -5049,15 +5069,26 @@ fn gen_bin(idx: int, lt: string, rt: string) {
         gen_expr(arr)
         w("; int64_t _i = ")
         gen_expr(nnext[arr])
-        w("; int64_t _v = (int64_t)(uintptr_t)(")
-        gen_operand(b, rt)
         // an assignment expression yields the stored value,
-        // like the compound form below
-        if infer(a) == 3 {
-            w("); ache_arr_set(_a, _i, _v); " +
-              "(const char*)(uintptr_t)_v; })")
-        } else {
+        // like the compound form below; float elements travel
+        // as raw bits in the int64 slot, bool as 0/1
+        if infer(a) == 1 {
+            w("; double _v = (")
+            gen_operand(b, rt)
+            w("); ache_arr_set(_a, _i, ache_f2i(_v)); _v; })")
+        } else if infer(a) == 2 {
+            w("; bool _v = (")
+            gen_operand(b, rt)
             w("); ache_arr_set(_a, _i, _v); _v; })")
+        } else {
+            w("; int64_t _v = (int64_t)(uintptr_t)(")
+            gen_operand(b, rt)
+            if infer(a) == 3 {
+                w("); ache_arr_set(_a, _i, _v); " +
+                  "(const char*)(uintptr_t)_v; })")
+            } else {
+                w("); ache_arr_set(_a, _i, _v); _v; })")
+            }
         }
         return
     }
@@ -5080,6 +5111,12 @@ fn gen_bin(idx: int, lt: string, rt: string) {
               "const char* _v = ache_strcat(_o, ")
             gen_operand(b, rt)
             w("); ache_arr_set(_a, _i, (int64_t)(uintptr_t)_v); _v; })")
+        } else if infer(a) == 1 && op != "%=" {
+            w("double _o = ache_i2f(ache_arr_get(_a, _i)); " +
+              "double _v = _o " + slice(op, 0, 1) + " ")
+            gen_operand(b, rt)
+            w("; ache_arr_set(_a, _i, ache_f2i(_v)); _v; })")
+        } else if infer(a) == 0 && op != "/=" && op != "%=" {
         } else if infer(a) == 0 && op != "/=" && op != "%=" && op != "<<=" &&
                   op != ">>=" {
             w("int64_t _o = ache_arr_get(_a, _i); " +
@@ -5369,7 +5406,16 @@ fn gen_call(idx: int) {
         let a = nnext[f]
         let seq = gen_arg_temps(a)
         w("ache_arr_push(")
-        if seq {
+        if infer(a) == 12 {
+            if seq {
+                w("_a0, ache_f2i(_a1))")
+            } else {
+                gen_expr(a)
+                w(", ache_f2i(")
+                gen_expr(nnext[a])
+                w("))")
+            }
+        } else if seq {
             w("_a0, (int64_t)(uintptr_t)(_a1))")
         } else {
             gen_expr(a)
@@ -5387,7 +5433,18 @@ fn gen_call(idx: int) {
         let b = nnext[a]
         let seq = gen_arg_temps(a)
         w("ache_arr_insert(")
-        if seq {
+        if infer(a) == 12 {
+            if seq {
+                w("_a0, _a1, ache_f2i(_a2))")
+            } else {
+                gen_expr(a)
+                w(", ")
+                gen_expr(b)
+                w(", ache_f2i(")
+                gen_expr(nnext[b])
+                w("))")
+            }
+        } else if seq {
             w("_a0, _a1, (int64_t)(uintptr_t)(_a2))")
         } else {
             gen_expr(a)
@@ -5450,11 +5507,15 @@ fn gen_call(idx: int) {
         let a = nnext[f]
         if infer(a) == 9 {
             w("((const char*)(uintptr_t)")
+        } else if infer(a) == 12 {
+            w("ache_i2f(")
+        } else if infer(a) == 13 {
+            w("(bool)(")
         }
         w("ache_arr_pop(")
         gen_expr(a)
         w(")")
-        if infer(a) == 9 {
+        if infer(a) == 9 || infer(a) == 12 || infer(a) == 13 {
             w(")")
         }
         return
@@ -5464,11 +5525,15 @@ fn gen_call(idx: int) {
         let seq = gen_arg_temps(a)
         if infer(a) == 9 {
             w("((const char*)(uintptr_t)")
+        } else if infer(a) == 12 {
+            w("ache_i2f(")
+        } else if infer(a) == 13 {
+            w("(bool)(")
         }
         w("ache_arr_remove_at(")
         gen_arg_refs(a, seq)
         w(")")
-        if infer(a) == 9 {
+        if infer(a) == 9 || infer(a) == 12 || infer(a) == 13 {
             w(")")
         }
         if seq {
@@ -5538,6 +5603,17 @@ fn gen_call(idx: int) {
         if seq {
             w("; })")
         }
+        return
+    }
+    if nkind[f] == "ident" && ntext[f] == "sort" {
+        let a = nnext[f]
+        if infer(a) == 12 {
+            w("ache_sort_float(")
+        } else {
+            w("ache_sort(")
+        }
+        gen_expr(a)
+        w(")")
         return
     }
     if nkind[f] == "ident" && is_passthrough_builtin(ntext[f]) {
@@ -5766,12 +5842,9 @@ fn gen_stmt(idx: int) {
 
 fn gen_for(idx: int) {
     let range = child_at(idx, 0)
-    if infer(range) == 6 || infer(range) == 9 {
+    if is_array_ty(infer(range)) {
         let saved = nsyms
-        let mut elem = 0
-        if infer(range) == 9 {
-            elem = 3
-        }
+        let elem = array_elem_ty(infer(range))
         let id = shadow_id(ntext[idx])
         let snap = gen_snap_depth
         gen_snap_depth += 1
@@ -5784,6 +5857,14 @@ fn gen_for(idx: int) {
             w("for (int64_t _i" + str(snap) + " = 0; _i" + str(snap) +
               " < _n" + str(snap) + "; _i" + str(snap) +
               "++) { const char* ")
+        } else if elem == 1 {
+            w("for (int64_t _i" + str(snap) + " = 0; _i" + str(snap) +
+              " < _n" + str(snap) + "; _i" + str(snap) +
+              "++) { double ")
+        } else if elem == 2 {
+            w("for (int64_t _i" + str(snap) + " = 0; _i" + str(snap) +
+              " < _n" + str(snap) + "; _i" + str(snap) +
+              "++) { bool ")
         } else {
             w("for (int64_t _i" + str(snap) + " = 0; _i" + str(snap) +
               " < _n" + str(snap) + "; _i" + str(snap) +
@@ -5793,6 +5874,10 @@ fn gen_for(idx: int) {
         if elem == 3 {
             w(" = (const char*)(uintptr_t)_a" + str(snap) +
               "->data[_i" + str(snap) + "]; (void)")
+        } else if elem == 1 {
+            w(" = ache_i2f(_a" + str(snap) + "->data[_i" + str(snap) + "]); (void)")
+        } else if elem == 2 {
+            w(" = (bool)_a" + str(snap) + "->data[_i" + str(snap) + "]; (void)")
         } else {
             w(" = _a" + str(snap) + "->data[_i" + str(snap) + "]; (void)")
         }
@@ -7643,6 +7728,14 @@ fn emit_prelude() {
     w("  size_t stop = dot ? (size_t)(dot - p) : end;\n")
     w("  return ache_path_dup(p + base, stop - base);\n")
     w("}\n")
+    w("/* Float array elements travel as raw binary64 bits in\n")
+    w("   the int64 slot, so -0.0 and NaN payloads survive. */\n")
+    w("static __attribute__((unused)) int64_t ache_f2i(double v) {\n")
+    w("  int64_t r; memcpy(&r, &v, sizeof r); return r;\n")
+    w("}\n")
+    w("static __attribute__((unused)) double ache_i2f(int64_t v) {\n")
+    w("  double r; memcpy(&r, &v, sizeof r); return r;\n")
+    w("}\n")
     w("static __attribute__((unused)) AcheArray* ache_arr_of(int n, ...) {\n")
     w("  AcheArray* a = malloc(sizeof(AcheArray));\n")
     w("  a->cap = n > 4 ? n : 4; a->len = n;\n")
@@ -7789,6 +7882,24 @@ fn emit_prelude() {
     w("    int64_t* tmp = src; src = dst; dst = tmp;\n")
     w("  }\n")
     w("  free(buf);\n")
+    w("}\n")
+    w("/* Float sort is a total order: -inf first, NaN last,\n")
+    w("   -0.0 and 0.0 equal. Bool slots are 0/1, so the int\n")
+    w("   sort already orders a bool array. */\n")
+    w("static __attribute__((unused)) int ache_cmp_float(const void* pa, const void* pb) {\n")
+    w("  double a = ache_i2f(*(const int64_t*)pa);\n")
+    w("  double b = ache_i2f(*(const int64_t*)pb);\n")
+    w("  if (a != a) return b != b ? 0 : 1;\n")
+    w("  if (b != b) return -1;\n")
+    w("  return (a > b) - (a < b);\n")
+    w("}\n")
+    w("static __attribute__((unused)) void ache_sort_float(AcheArray* a) {\n")
+    w("  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_float);\n")
+    w("}\n")
+    w("static __attribute__((unused)) int ache_cmp_str(const void* pa, const void* pb) {\n")
+    w("  const char* a = (const char*)(uintptr_t)*(const int64_t*)pa;\n")
+    w("  const char* b = (const char*)(uintptr_t)*(const int64_t*)pb;\n")
+    w("  return strcmp(a, b);\n")
     w("}\n")
     w("static __attribute__((unused)) void ache_sort_strings(AcheArray* a) {\n")
     w("  ache_sort_str_array(a);\n")
