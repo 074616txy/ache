@@ -117,7 +117,7 @@ fn trap(msg: string) -> int {
 // already fail as unsupported.
 fn check_reserved_word(name: string) {
     let names = ["map", "Option", "Result", "Ok", "Err",
-                 "void", "never", "array"]
+                 "Some", "None", "void", "never", "array"]
     for n in names {
         if n == name {
             fail_native("reserved name " + name)
@@ -1203,6 +1203,9 @@ fn native_type_node(tnode: int) -> int {
         }
         fail_native("type [" + inner + "]")
     }
+    if nkind[tnode] == "call" {
+        fail_native("type " + ntext[nchild[tnode]])
+    }
     fail_native("type " + ntext[tnode])
     return 0
 }
@@ -2267,6 +2270,9 @@ fn call_native(i: int, stmt_pos: int) -> int {
     if nkind[f] == "field" { return enum_ctor_native(i) }
     if nkind[f] != "ident" { fail_native("indirect call") }
     let name = ntext[f]
+    if name == "Some" || name == "Ok" || name == "Err" {
+        fail_native("constructor " + name)
+    }
     let sid = find_struct(name)
     if sid > 0 && !name_is_var(name) {
         return struct_ctor_native(i, sid)
@@ -3439,6 +3445,9 @@ fn expr_native(i: int) -> int {
         if s == "true" { emit_mov_imm32(rax, 1) } else { emit_mov_imm32(rax, 0) }
         return 6
     } else if k == "ident" {
+        if s == "None" {
+            fail_native("constructor None")
+        }
         let id = native_find(s)
         if id > 0 {
             emit_mov_load_rbp(rax, local_slots[id])
@@ -3626,6 +3635,8 @@ fn check_annotation_native(let_node: int, init_kind: int) -> int {
         } else if spelling == "bool" {
             want = 6
         }
+    } else if nkind[annot] == "call" {
+        fail_native("type " + ntext[nchild[annot]])
     } else {
         spelling = "[" + ntext[nchild[annot]] + "]"
         if ntext[nchild[annot]] == "int" {
