@@ -2420,6 +2420,15 @@ nb_path_probe() {
 # included. Arrays cannot be parameters in this subset, so the
 # show helper reads a global alias.
 nb_arr_probe() {
+# Stdin builtins: read_line and read_stdin share one buffered
+# reader, so identical stdin bytes fed to the native binary and
+# the seed C reference must produce identical stdout, stderr and
+# exit status, including interleaving the two, a partial final
+# line, empty input, NUL traps, lines far past the reader's
+# chunk size, and allocation churn between reads (the reader
+# state must survive arena growth). A closed stdin is the read
+# error trap, exit 2, for both.
+nb10_probe() {
     local name=$1
     timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
     "$tmp/seed" emit-c "$name.ache" >"$name.c"
@@ -4228,4 +4237,174 @@ for name in nb8-rej-env-get-int nb8-rej-env-has-arity \
     nb8_reject "$name"
 done
 echo "PASS native env/write rejections"
+}
+nb10_case() {
+    local name=$1
+    nb10_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        <"$tmp/nb10.in" >"$tmp/actual.out" 2>"$tmp/actual.err" \
+        || nb10_status=$?
+    nb10_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        <"$tmp/nb10.in" >"$tmp/reference.out" 2>"$tmp/reference.err" \
+        || nb10_ref_status=$?
+    [[ $nb10_status == "$nb10_ref_status" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+}
+cat >nb10-line.ache <<'EOF'
+fn main() {
+    let a = read_line()
+    print("a=[" + a + "] len=" + str(len(a)))
+    let b = read_line()
+    print("b=[" + b + "] len=" + str(len(b)))
+    print("c len=" + str(len(read_line())))
+}
+EOF
+cat >nb10-mix.ache <<'EOF'
+fn main() {
+    print("first=[" + read_line() + "]")
+    let rest = read_stdin()
+    print("rest=[" + rest + "] len=" + str(len(rest)))
+    print("after len=" + str(len(read_line())))
+    print("again len=" + str(len(read_stdin())))
+}
+EOF
+cat >nb10-all.ache <<'EOF'
+fn main() {
+    let s = read_stdin()
+    print("all=[" + s + "] len=" + str(len(s)))
+    print("after len=" + str(len(read_line())))
+}
+EOF
+cat >nb10-churn.ache <<'EOF'
+fn main() {
+    print("a=[" + read_line() + "]")
+    let mut xs = []
+    let mut i = 0
+    while i < 400000 {
+        push(xs, i)
+        i += 1
+    }
+    print(xs[399999])
+    print("b=[" + read_line() + "]")
+    print("rest=[" + read_stdin() + "]")
+}
+EOF
+cat >nb10-global.ache <<'EOF'
+let g = read_line()
+fn main() {
+    print("g=[" + g + "]")
+    print("next=[" + read_line() + "]")
+}
+EOF
+for name in nb10-line nb10-mix nb10-all nb10-churn nb10-global; do
+    nb10_probe "$name"
+done
+printf 'one\ntwo\n' >"$tmp/nb10.in"
+nb10_case nb10-line
+printf 'one\ntwo' >"$tmp/nb10.in"
+nb10_case nb10-line
+printf '' >"$tmp/nb10.in"
+nb10_case nb10-line
+nb10_case nb10-all
+nb10_case nb10-mix
+printf '\n\n' >"$tmp/nb10.in"
+nb10_case nb10-line
+printf 'first\nrest1\nrest2' >"$tmp/nb10.in"
+nb10_case nb10-mix
+printf 'only\n' >"$tmp/nb10.in"
+nb10_case nb10-mix
+printf 'a\nb\nc' >"$tmp/nb10.in"
+nb10_case nb10-all
+printf 'first\nsecond\nthird\n' >"$tmp/nb10.in"
+nb10_case nb10-churn
+printf 'glob\nsecond\n' >"$tmp/nb10.in"
+nb10_case nb10-global
+# A NUL past a newline traps on the read_line that reaches it,
+# after the first line has printed; in read_stdin any NUL traps.
+printf 'ok\nbad\0x\n' >"$tmp/nb10.in"
+nb10_case nb10-line
+[[ $nb10_status == 1 ]]
+printf 'read_line: NUL byte in input\n' | cmp - "$tmp/actual.err"
+printf 'ok\n\0rest\n' >"$tmp/nb10.in"
+nb10_case nb10-line
+[[ $nb10_status == 1 ]]
+printf 'a\0b' >"$tmp/nb10.in"
+nb10_case nb10-all
+[[ $nb10_status == 1 ]]
+printf 'read_stdin: NUL byte in input\n' | cmp - "$tmp/actual.err"
+# Lines and remainders far past the 8 KiB reader chunk, and a
+# newline landing on the chunk boundary.
+awk 'BEGIN { for (i = 0; i < 70000; i++) printf "x"; printf "\nrest\n" }' \
+    >"$tmp/nb10.in"
+nb10_case nb10-line
+awk 'BEGIN { for (i = 0; i < 70000; i++) printf "x";
+             printf "\n";
+             for (i = 0; i < 70000; i++) printf "q" }' >"$tmp/nb10.in"
+nb10_case nb10-mix
+awk 'BEGIN { for (i = 0; i < 8191; i++) printf "y"; printf "\nend\n" }' \
+    >"$tmp/nb10.in"
+nb10_case nb10-line
+awk 'BEGIN { for (i = 0; i < 8192; i++) printf "y"; printf "\nend\n" }' \
+    >"$tmp/nb10.in"
+nb10_case nb10-line
+# Closed stdin: the read error trap, exact message, exit 2.
+nb10_closed() {
+    local name=$1
+    local message=$2
+    nb10_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        <&- >"$tmp/actual.out" 2>"$tmp/actual.err" || nb10_status=$?
+    nb10_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        <&- >"$tmp/reference.out" 2>"$tmp/reference.err" \
+        || nb10_ref_status=$?
+    [[ $nb10_status == 2 && $nb10_ref_status == 2 ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+    printf '%s\n' "$message" | cmp - "$tmp/actual.err"
+}
+nb10_closed nb10-line 'read_line: cannot read stdin'
+nb10_closed nb10-all 'read_stdin: cannot read stdin'
+echo "PASS native stdin probes against C reference"
+# Float builtins have no native kind: dispatch rejects each with
+# the exact diagnostic the user-function fallthrough gave,
+# whatever the arity or argument kinds, and creates no output.
+nb10_reject() {
+    local source=$1
+    local message=$2
+    printf '%s\n' "$source" >nb10-reject.ache
+    local status=0
+    timeout 30 env -i PATH=/none ./N3 build nb10-reject.ache \
+        -o nb10-reject.unsupported \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e nb10-reject.unsupported &&
+       ! -e nb10-reject.unsupported.ache-tmp && ! -s "$tmp/out" ]]
+    printf '%s\n' "$message" | cmp - "$tmp/err"
+}
+nb10_reject 'fn main() { print(is_nan(1)) }' \
+    'native subset: unsupported function is_nan'
+nb10_reject 'fn main() { print(is_inf(1, 2)) }' \
+    'native subset: unsupported function is_inf'
+nb10_reject 'fn main() { print(is_finite()) }' \
+    'native subset: unsupported function is_finite'
+nb10_reject 'fn main() { print(floor("x")) }' \
+    'native subset: unsupported function floor'
+nb10_reject 'fn main() { print(ceil(1)) }' \
+    'native subset: unsupported function ceil'
+nb10_reject 'fn main() { print(sqrt()) }' \
+    'native subset: unsupported function sqrt'
+nb10_reject 'fn main() { print(parse_float("1.5")) }' \
+    'native subset: unsupported function parse_float'
+nb10_reject 'fn main() { print(str_float(1, 2)) }' \
+    'native subset: unsupported function str_float'
+nb10_reject 'let x = floor(1)
+fn main() { print(x) }' \
+    'native subset: function call in global initializer floor'
+nb10_reject 'fn main() { print(read_line(1)) }' \
+    'native subset: arity read_line'
+nb10_reject 'fn main() { print(read_stdin("x")) }' \
+    'native subset: arity read_stdin'
+echo "PASS native float builtin rejections"
 echo "ALL NATIVE TESTS PASS"
