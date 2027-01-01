@@ -181,6 +181,278 @@ cmp "$tmp/reference.out" "$tmp/actual.out"
 printf '2\n-1\n0\n0\n-1\n-1\n0\nabc xyz\nAbC xYz\n@az[\\]^_`az\n5\nba\nhell0 w0rld\nabc\nabc\nabc\nmiSSiSSippi\nheLLo!\n' \
     | cmp - "$tmp/actual.out"
 echo "PASS native index_of lower replace differential"
+# write_file, append_file, the stat probes, mkdir, remove_file,
+# rename_file and list_dir match the C backend: probes follow
+# symlinks and answer false/-1 (never trap) on a missing path, a
+# broken symlink, a fifo and the empty path; writes truncate or
+# append, create with the umask mode and answer false on any IO
+# failure; rename moves a symlink itself, replaces an existing
+# destination file and refuses a directory source; list_dir is
+# sorted bytewise with dotfiles included. Both backends run the
+# same program in twin fixture directories and the resulting
+# trees must match too.
+cat >fileops.ache <<'EOF'
+fn bit(b: bool) -> int {
+    if b { return 1 }
+    return 0
+}
+fn probe(p: string) {
+    print("[" + p + "]")
+    print(bit(file_exists(p)))
+    print(bit(is_dir(p)))
+    print(bit(is_file(p)))
+    print(file_size(p))
+}
+fn main() -> int {
+    probe("file.txt")
+    probe("sub")
+    probe("fifo1")
+    probe("link_file")
+    probe("link_dir")
+    probe("broken")
+    probe("missing")
+    probe("")
+    probe(".")
+    print(bit(write_file("out.txt", "abc")))
+    print(file_size("out.txt"))
+    print(read_file("out.txt"))
+    print(bit(write_file("out.txt", "x")))
+    print(file_size("out.txt"))
+    print(bit(append_file("out.txt", "yz")))
+    print(read_file("out.txt"))
+    print(bit(append_file("app.txt", "new")))
+    print(read_file("app.txt"))
+    print(bit(write_file("missing/out.txt", "x")))
+    print(bit(write_file("sub", "x")))
+    print(bit(write_file("", "x")))
+    print(bit(append_file("sub", "x")))
+    print(bit(write_file("/dev/stdin", "x")))
+    print(bit(append_file("/dev/stdin", "x")))
+    print(bit(mkdir("newdir")))
+    print(bit(mkdir("newdir")))
+    print(bit(mkdir("newdir/inner")))
+    print(bit(mkdir("missing/inner")))
+    print(bit(mkdir("file.txt")))
+    print(bit(is_dir("newdir/inner")))
+    let entries = list_dir("sub")
+    print(len(entries))
+    for e in entries { print(e) }
+    let inner = list_dir("newdir")
+    print(len(inner))
+    print(inner[0])
+    let via_link = list_dir("link_dir")
+    print(len(via_link))
+    print(via_link[0])
+    print(bit(mkdir("many")))
+    let mut i = 0
+    while i < 300 {
+        write_file("many/f" + str(i), "x")
+        i += 1
+    }
+    let many = list_dir("many")
+    print(len(many))
+    print(many[0])
+    print(many[1])
+    print(many[2])
+    print(many[299])
+    i = 0
+    while i < 300 {
+        remove_file("many/f" + str(i))
+        i += 1
+    }
+    print(len(list_dir("many")))
+    let mut long = ""
+    while len(long) < 200 { long += "n" }
+    long += ".txt"
+    print(bit(write_file(long, "L")))
+    print(file_size(long))
+    print(bit(remove_file(long)))
+    print(bit(rename_file("out.txt", "renamed.txt")))
+    print(bit(file_exists("out.txt")))
+    print(read_file("renamed.txt"))
+    print(bit(rename_file("missing", "x")))
+    print(bit(rename_file("sub", "sub2")))
+    print(bit(is_dir("sub")))
+    print(bit(rename_file("app.txt", "renamed.txt")))
+    print(read_file("renamed.txt"))
+    print(bit(rename_file("broken", "moved_link")))
+    print(bit(file_exists("moved_link")))
+    print(bit(is_file("moved_link")))
+    print(bit(rename_file("renamed.txt", "missing/renamed.txt")))
+    print(bit(file_exists("renamed.txt")))
+    print(bit(remove_file("renamed.txt")))
+    print(bit(remove_file("renamed.txt")))
+    print(bit(remove_file("sub")))
+    print(bit(remove_file("fifo1")))
+    print(bit(remove_file("link_file")))
+    print(bit(file_exists("file.txt")))
+    print(bit(remove_file("missing")))
+    print(bit(remove_file("")))
+    let top = list_dir(".")
+    print(len(top))
+    for e in top { print(e) }
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 fileops.ache fileops.bin
+"$tmp/seed" check fileops.ache >/dev/null
+"$tmp/seed" emit-c fileops.ache >"$tmp/fileops.c"
+cc -O1 "$tmp/fileops.c" -o "$tmp/fileops.ref"
+fileops_fixture() {
+    mkdir -p "$1/sub/subsub"
+    printf 'hello' >"$1/file.txt"
+    printf 'b' >"$1/sub/b.txt"
+    printf 'A' >"$1/sub/A.txt"
+    printf 'a' >"$1/sub/a.txt"
+    printf 'h' >"$1/sub/.hidden"
+    mkfifo "$1/fifo1"
+    ln -s file.txt "$1/link_file"
+    ln -s sub "$1/link_dir"
+    ln -s missing-target "$1/broken"
+}
+rm -rf fileops-nat fileops-ref
+fileops_fixture fileops-nat
+fileops_fixture fileops-ref
+(cd fileops-nat && timeout 30 env -i PATH=/none ../fileops.bin) \
+    >"$tmp/actual.out" 2>"$tmp/actual.err"
+(cd fileops-ref && timeout 30 env -i PATH=/none "$tmp/fileops.ref") \
+    >"$tmp/reference.out" 2>"$tmp/reference.err"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+(cd fileops-nat && find . | LC_ALL=C sort) >"$tmp/actual.tree"
+(cd fileops-ref && find . | LC_ALL=C sort) >"$tmp/reference.tree"
+cmp "$tmp/reference.tree" "$tmp/actual.tree"
+printf '[file.txt]\n1\n0\n1\n5\n[sub]\n1\n1\n0\n-1\n[fifo1]\n1\n0\n0\n-1\n[link_file]\n1\n0\n1\n5\n[link_dir]\n1\n1\n0\n-1\n[broken]\n0\n0\n0\n-1\n[missing]\n0\n0\n0\n-1\n[]\n0\n0\n0\n-1\n[.]\n1\n1\n0\n-1\n1\n3\nabc\n1\n1\n1\nxyz\n1\nnew\n0\n0\n0\n0\n0\n0\n1\n0\n1\n0\n0\n1\n5\n.hidden\nA.txt\na.txt\nb.txt\nsubsub\n1\ninner\n5\n.hidden\n1\n300\nf0\nf1\nf10\nf99\n0\n1\n1\n1\n1\n0\nxyz\n0\n0\n1\n1\nnew\n1\n0\n0\n0\n1\n1\n0\n0\n1\n1\n1\n0\n0\n6\nfile.txt\nlink_dir\nmany\nmoved_link\nnewdir\nsub\n' \
+    | cmp - "$tmp/actual.out"
+# /dev/stdout and /dev/stderr name the standard streams for
+# write_file and append_file, as in the C backend.
+cat >filedev.ache <<'EOF'
+fn bit(b: bool) -> int {
+    if b { return 1 }
+    return 0
+}
+fn main() -> int {
+    print("before")
+    print(bit(write_file("/dev/stdout", "to-stdout\n")))
+    print(bit(append_file("/dev/stdout", "appended\n")))
+    print(bit(write_file("/dev/stderr", "to-stderr\n")))
+    print(bit(append_file("/dev/stderr", "err-appended\n")))
+    print("after")
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 filedev.ache filedev.bin
+"$tmp/seed" check filedev.ache >/dev/null
+"$tmp/seed" emit-c filedev.ache >"$tmp/filedev.c"
+cc -O1 "$tmp/filedev.c" -o "$tmp/filedev.ref"
+timeout 30 env -i PATH=/none ./filedev.bin \
+    >"$tmp/actual.out" 2>"$tmp/actual.err"
+timeout 30 env -i PATH=/none "$tmp/filedev.ref" \
+    >"$tmp/reference.out" 2>"$tmp/reference.err"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+printf 'before\nto-stdout\n1\nappended\n1\n1\n1\nafter\n' \
+    | cmp - "$tmp/actual.out"
+printf 'to-stderr\nerr-appended\n' | cmp - "$tmp/actual.err"
+# list_dir on a missing path or a regular file traps with the C
+# backend's message and exit 2, stdout before it intact.
+for target in missing fileops.ache; do
+    printf 'fn main() -> int {\n    print("before")\n    let e = list_dir("%s")\n    print(len(e))\n    return 0\n}\n' \
+        "$target" >listtrap.ache
+    rm -f listtrap.bin
+    timeout 30 env -i PATH=/none ./N3 listtrap.ache listtrap.bin
+    "$tmp/seed" emit-c listtrap.ache >"$tmp/listtrap.c"
+    cc -O1 "$tmp/listtrap.c" -o "$tmp/listtrap.ref"
+    status=0
+    timeout 30 env -i PATH=/none ./listtrap.bin \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+    [[ $status == 2 ]]
+    status=0
+    timeout 30 env -i PATH=/none "$tmp/listtrap.ref" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" || status=$?
+    [[ $status == 2 ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+    printf 'before\n' | cmp - "$tmp/actual.out"
+    printf 'cannot open directory %s\n' "$target" \
+        | cmp - "$tmp/actual.err"
+done
+echo "PASS native file ops differential"
+# Symlink targets: writes and appends follow the link (a broken
+# link's target is created), rename replaces the destination
+# link itself rather than its target, removing a directory link
+# unlinks only the link, and created files/directories take the
+# umask mode in both backends. Names sort by unsigned byte, so a
+# leading space comes first and a 255 byte last.
+cat >filelink.ache <<'EOF'
+fn bit(b: bool) -> int {
+    if b { return 1 }
+    return 0
+}
+fn main() -> int {
+    print(bit(write_file("link", "new")))
+    print(read_file("target.txt"))
+    print(bit(append_file("link", "!")))
+    print(read_file("target.txt"))
+    print(bit(write_file("broken2", "made")))
+    print(read_file("created.txt"))
+    print(bit(is_file("broken2")))
+    print(bit(write_file("empty.txt", "")))
+    print(file_size("empty.txt"))
+    print(bit(append_file("empty.txt", "")))
+    print(file_size("empty.txt"))
+    print(bit(mkdir("dirlink")))
+    print(bit(mkdir("link")))
+    print(bit(mkdir("freshdir")))
+    print(bit(rename_file("empty.txt", "destlink")))
+    print(read_file("dest.txt"))
+    print(bit(is_file("destlink")))
+    print(file_size("destlink"))
+    print(bit(rename_file("target.txt", "realdir")))
+    print(bit(remove_file("dirlink")))
+    print(bit(is_dir("realdir")))
+    print(len(list_dir("realdir")))
+    print(bit(write_file(chr(255) + "z", "h")))
+    print(bit(write_file(" z", "s")))
+    let entries = list_dir(".")
+    print(len(entries))
+    print(byte_at(entries[0], 0))
+    print(byte_at(entries[len(entries) - 1], 0))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 filelink.ache filelink.bin
+"$tmp/seed" check filelink.ache >/dev/null
+"$tmp/seed" emit-c filelink.ache >"$tmp/filelink.c"
+cc -O1 "$tmp/filelink.c" -o "$tmp/filelink.ref"
+filelink_fixture() {
+    mkdir -p "$1/realdir"
+    printf 'old' >"$1/target.txt"
+    printf 'dest' >"$1/dest.txt"
+    ln -s target.txt "$1/link"
+    ln -s created.txt "$1/broken2"
+    ln -s realdir "$1/dirlink"
+    ln -s dest.txt "$1/destlink"
+}
+rm -rf filelink-nat filelink-ref
+filelink_fixture filelink-nat
+filelink_fixture filelink-ref
+(cd filelink-nat && timeout 30 env -i PATH=/none ../filelink.bin) \
+    >"$tmp/actual.out" 2>"$tmp/actual.err"
+(cd filelink-ref && timeout 30 env -i PATH=/none "$tmp/filelink.ref") \
+    >"$tmp/reference.out" 2>"$tmp/reference.err"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+(cd filelink-nat && find . | LC_ALL=C sort) >"$tmp/actual.tree"
+(cd filelink-ref && find . | LC_ALL=C sort) >"$tmp/reference.tree"
+cmp "$tmp/reference.tree" "$tmp/actual.tree"
+for f in created.txt destlink freshdir target.txt; do
+    [[ $(stat -c %a "filelink-nat/$f") == \
+       $(stat -c %a "filelink-ref/$f") ]]
+done
+printf '1\nnew\n1\nnew!\n1\nmade\n1\n1\n0\n1\n0\n0\n0\n1\n1\ndest\n1\n0\n0\n1\n1\n0\n1\n1\n10\n32\n255\n' \
+    | cmp - "$tmp/actual.out"
+echo "PASS native file symlink differential"
 # Wrong-arity calls reject cleanly (rc 1, no output), as the
 # checker rejects them, instead of reading unset registers.
 while IFS='|' read -r name src; do
@@ -215,6 +487,26 @@ arg|fn main() -> int { print(arg()) return 0 }
 read_file|fn main() -> int { print(read_file()) return 0 }
 write_bytes|fn main() -> int { print(write_bytes("x")) return 0 }
 make_executable|fn main() -> int { print(make_executable()) return 0 }
+write_file|fn main() -> int { print(write_file("x")) return 0 }
+write_file|fn main() -> int { print(write_file("x", "y", "z")) return 0 }
+append_file|fn main() -> int { print(append_file("x")) return 0 }
+append_file|fn main() -> int { print(append_file()) return 0 }
+file_exists|fn main() -> int { print(file_exists()) return 0 }
+file_exists|fn main() -> int { print(file_exists("x", "y")) return 0 }
+is_dir|fn main() -> int { print(is_dir()) return 0 }
+is_dir|fn main() -> int { print(is_dir("x", "y")) return 0 }
+is_file|fn main() -> int { print(is_file()) return 0 }
+is_file|fn main() -> int { print(is_file("x", "y")) return 0 }
+file_size|fn main() -> int { print(file_size()) return 0 }
+file_size|fn main() -> int { print(file_size("x", "y")) return 0 }
+mkdir|fn main() -> int { print(mkdir()) return 0 }
+mkdir|fn main() -> int { print(mkdir("x", "y")) return 0 }
+remove_file|fn main() -> int { print(remove_file()) return 0 }
+remove_file|fn main() -> int { print(remove_file("x", "y")) return 0 }
+rename_file|fn main() -> int { print(rename_file("x")) return 0 }
+rename_file|fn main() -> int { print(rename_file("x", "y", "z")) return 0 }
+list_dir|fn main() -> int { print(len(list_dir())) return 0 }
+list_dir|fn main() -> int { print(len(list_dir("x", "y"))) return 0 }
 join|fn main() -> int { print(join(split("", ","))) return 0 }
 parse_float|fn main() -> int { print(parse_float()) return 0 }
 str_float|fn main() -> int { print(str_float(1.0, 2.0)) return 0 }
@@ -241,6 +533,20 @@ index_of|fn main() -> int { print(index_of("hello", true)) return 0 }
 contains|fn main() -> int { print(contains("hello", 65)) return 0 }
 replace|fn main() -> int { print(replace("aaa", 65, "b")) return 0 }
 replace|fn main() -> int { print(replace("aaa", "a", 66)) return 0 }
+write_file|fn main() -> int { print(write_file(65, "x")) return 0 }
+write_file|fn main() -> int { print(write_file("x", 65)) return 0 }
+append_file|fn main() -> int { print(append_file(true, "x")) return 0 }
+append_file|fn main() -> int { print(append_file("x", 1.5)) return 0 }
+file_exists|fn main() -> int { print(file_exists(65)) return 0 }
+is_dir|fn main() -> int { print(is_dir(true)) return 0 }
+is_file|fn main() -> int { print(is_file(1.5)) return 0 }
+file_size|fn main() -> int { print(file_size(65)) return 0 }
+mkdir|fn main() -> int { print(mkdir(65)) return 0 }
+remove_file|fn main() -> int { print(remove_file(true)) return 0 }
+rename_file|fn main() -> int { print(rename_file(65, "x")) return 0 }
+rename_file|fn main() -> int { print(rename_file("x", 65)) return 0 }
+list_dir|fn main() -> int { print(len(list_dir(65))) return 0 }
+list_dir|fn main() -> int { print(len(list_dir(true))) return 0 }
 KIND_EOF
 echo "PASS native string kind rejections"
 # Maps: the example must match its expected output, and each probe
