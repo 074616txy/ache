@@ -1138,7 +1138,24 @@ fn parse_type_params(node: int) {
         let line = tline[tp]
         let col = tcol[tp]
         let name = expect_ident()
-        add_child(node, new_node_at("tparam", name, line, col))
+        let tp_node = new_node_at("tparam", name, line, col)
+        add_child(node, tp_node)
+        if is_op(":") {
+            tp += 1
+            let mut bmore = true
+            while bmore {
+                let bline = tline[tp]
+                let bcol = tcol[tp]
+                let bname = expect_ident()
+                add_child(tp_node,
+                          new_node_at("ident", bname, bline, bcol))
+                if is_op("+") {
+                    tp += 1
+                } else {
+                    bmore = false
+                }
+            }
+        }
         if is_op(",") {
             tp += 1
         } else {
@@ -1267,6 +1284,53 @@ fn parse_block() -> int {
     return node
 }
 
+
+// A trait method signature or impl method: fn name(params)
+// [-> type] with a body only in an impl. The checker rejects a
+// body in a trait and a missing body in an impl, so the parser
+// accepts both shapes in both places.
+fn parse_method(pub_flag: int) -> int {
+    tp += 1
+    let name = expect_ident()
+    let node = new_node("fn", name)
+    nflag[node] = pub_flag
+    parse_type_params(node)
+    expect_op("(")
+    if !is_op(")") {
+        let mut more = true
+        while more {
+            let param = new_node("param", expect_ident())
+            if is_op(":") {
+                tp += 1
+                add_child(param, parse_type_node())
+            }
+            add_child(node, param)
+            if is_op(",") {
+                tp += 1
+            } else {
+                more = false
+            }
+        }
+    }
+    expect_op(")")
+    if is_op("->") {
+        let aline = tline[tp]
+        let acol = tcol[tp]
+        tp += 1
+        let ret = new_node_at("param", "->", aline, acol)
+        add_child(ret, parse_type_node())
+        add_child(node, ret)
+    }
+    if is_op("{") {
+        add_child(node, parse_block())
+    }
+    return node
+}
+
+fn is_contextual(w: string) -> bool {
+    return cur_kind() == "IDENT" && cur_text() == w
+}
+
 fn parse_program() -> int {
     let prog = new_node("program", "")
     while cur_kind() != "EOF" {
@@ -1360,6 +1424,44 @@ fn parse_program() -> int {
             }
             tp += 1
             add_child(prog, node)
+        } else if is_contextual("trait") {
+            tp += 1
+            let name = expect_ident()
+            let node = new_node("trait", name)
+            nflag[node] = pub_flag
+            expect_op("{")
+            while !is_op("}") {
+                if !is_kw("fn") {
+                    die("fn")
+                }
+                add_child(node, parse_method(0))
+            }
+            tp += 1
+            add_child(prog, node)
+        } else if is_contextual("impl") {
+            let kline = tline[tp]
+            let kcol = tcol[tp]
+            tp += 1
+            let tr = expect_ident()
+            if !is_kw("for") {
+                die("for")
+            }
+            tp += 1
+            let tline2 = tline[tp]
+            let tcol2 = tcol[tp]
+            let target = expect_ident()
+            let node = new_node_at("impl", tr, kline, kcol)
+            nflag[node] = pub_flag
+            add_child(node, new_node_at("ident", target, tline2, tcol2))
+            expect_op("{")
+            while !is_op("}") {
+                if !is_kw("fn") {
+                    die("fn")
+                }
+                add_child(node, parse_method(0))
+            }
+            tp += 1
+            add_child(prog, node)
         } else if is_kw("let") {
             tp += 1
             let mut mut_flag = 0
@@ -1378,7 +1480,7 @@ fn parse_program() -> int {
             }
             add_child(prog, node)
         } else {
-            die("pub, use, fn, struct, enum or let")
+            die("pub, use, fn, struct, enum, trait, impl or let")
         }
         require_sep()
     }
@@ -2115,6 +2217,9 @@ let mut gen_node = [0]
 let mut gen_tp_start = [0]
 let mut gen_tp_count = [0]
 let mut gen_tp_name = [""]
+let mut gen_bound = [""]
+let mut gen_bound_node = [0]
+let mut gen_nbound = [0]
 let mut gen_idx = map_new()
 let mut cur_prog = -1
 let mut call_inst_name = [""]
@@ -2769,7 +2874,7 @@ fn expr_aliases_immutable(idx: int, shadow: string) -> bool {
         if (nkind[f] == "ident" && is_struct(ntext[f])) ||
            (call_inst_of(idx) != "" &&
             is_struct(call_inst_of(idx))) ||
-           nkind[f] == "field" {
+           (nkind[f] == "field" && call_inst_of(idx) == "") {
             let mut a = nnext[f]
             while a >= 0 {
                 if expr_aliases_immutable(a, shadow) {
@@ -3487,6 +3592,9 @@ fn collect_generic_names(prog: int) {
     gen_tp_start = [0]
     gen_tp_count = [0]
     gen_tp_name = [""]
+    gen_bound = [""]
+    gen_bound_node = [0]
+    gen_nbound = [0]
     gen_idx = map_new()
     call_inst_name = [""]
     ninstances = 0
@@ -3494,7 +3602,8 @@ fn collect_generic_names(prog: int) {
     let mut c = nchild[prog]
     while c >= 0 {
         if nkind[c] == "fn" || nkind[c] == "struct" ||
-           nkind[c] == "enum" || nkind[c] == "let" {
+           nkind[c] == "enum" || nkind[c] == "let" ||
+           nkind[c] == "trait" {
             map_set(top_name_idx, ntext[c], 1)
         }
         c = nnext[c]
@@ -3543,6 +3652,9 @@ fn collect_generic_names(prog: int) {
                         check_die("type name collides with global",
                                   ntext[c])
                     }
+                    if nkind[d] == "trait" {
+                        check_die("name collides with trait", ntext[c])
+                    }
                 }
                 d = nnext[d]
             }
@@ -3551,13 +3663,28 @@ fn collect_generic_names(prog: int) {
             push(gen_node, c)
             push(gen_tp_start, len(gen_tp_name))
             let mut ntps = 0
+            let mut bound = ""
+            let mut bound_node = -1
+            let mut nbound = 0
             let mut p = nchild[c]
             while p >= 0 && nkind[p] == "tparam" {
                 push(gen_tp_name, ntext[p])
                 ntps += 1
+                let mut b = nchild[p]
+                while b >= 0 {
+                    if bound == "" {
+                        bound = ntext[b]
+                        bound_node = b
+                    }
+                    nbound += 1
+                    b = nnext[b]
+                }
                 p = nnext[p]
             }
             push(gen_tp_count, ntps)
+            push(gen_bound, bound)
+            push(gen_bound_node, bound_node)
+            push(gen_nbound, nbound)
             map_set(gen_idx, ntext[c], len(gen_name) - 1)
         }
         c = nnext[c]
@@ -3648,6 +3775,32 @@ fn validate_generics() {
             p = nnext[p]
         }
         check_no_tp_shadow(c, decl)
+        if gen_nbound[decl] > 0 {
+            if gen_kind[decl] != "fn" || gen_tp_count[decl] != 1 ||
+               gen_nbound[decl] != 1 {
+                check_node = gen_bound_node[decl]
+                check_die("trait bound needs one type parameter and one trait in",
+                          ntext[c])
+            }
+            if trait_find(gen_bound[decl]) == 0 {
+                check_node = gen_bound_node[decl]
+                check_die("unknown trait", gen_bound[decl])
+            }
+            let tpname = gen_tp_name[gen_tp_start[decl]]
+            let mut pp = nchild[c]
+            while pp >= 0 {
+                if nkind[pp] == "param" && nchild[pp] >= 0 {
+                    let t = nchild[pp]
+                    if type_node_mentions(t, tpname) &&
+                       !(nkind[t] == "ident" && ntext[t] == tpname) {
+                        check_node = pp
+                        check_die("bound type parameter must stand alone in",
+                                  ntext[c])
+                    }
+                }
+                pp = nnext[pp]
+            }
+        }
         if gen_kind[decl] == "struct" {
             p = nchild[c]
             while p >= 0 {
@@ -3782,6 +3935,11 @@ fn instantiate_generic(decl: int, args: [string]) -> string {
         }
     } else if fn_find(spelling) > 0 {
         return spelling
+    }
+    if gen_nbound[decl] > 0 &&
+       !impl_exists(gen_bound[decl], args[1]) {
+        check_die("type does not implement trait '" +
+                  gen_bound[decl] + "':", args[1])
     }
     ninstances += 1
     if ninstances > 1024 {
@@ -3954,6 +4112,28 @@ fn bind_pattern(decl: int, pattern: int, argnode: int,
         if ti >= 0 && is_scalar_ty(infer(argnode)) {
             bind_scalar(decl, ti, scalar_ty_name(infer(argnode)),
                         bound, call)
+        } else if ti >= 0 && gen_nbound[decl] > 0 {
+            let tn = expr_type_name(argnode)
+            if tn != "" {
+                bind_scalar(decl, ti, tn, bound, call)
+            } else {
+                let at = infer(argnode)
+                let mut sp = ""
+                if at == 6 {
+                    sp = "[int]"
+                } else if at == 9 {
+                    sp = "[string]"
+                } else if at == 12 {
+                    sp = "[float]"
+                } else if at == 13 {
+                    sp = "[bool]"
+                } else if at == 8 {
+                    sp = "map[string,int]"
+                }
+                if sp != "" {
+                    bind_scalar(decl, ti, sp, bound, call)
+                }
+            }
         }
         return
     }
@@ -4032,6 +4212,8 @@ fn resolve_generic_call(call: int, f: int, nargs: int) -> string {
             if nkind[a] == "ident" &&
                is_scalar_ty(type_of_name(ntext[a])) {
                 aval = scalar_ty_name(type_of_name(ntext[a]))
+            } else if gen_nbound[decl] > 0 && nkind[a] == "ident" {
+                aval = ntext[a]
             }
             push(args, aval)
             ntargs += 1
@@ -4176,6 +4358,392 @@ fn check_type_cycles() {
                ": cyclic type definition (a struct cannot " +
                "contain itself by value)")
         exit(1)
+    }
+}
+
+
+// Traits: trait Show { fn show(self: Self) -> string },
+// impl Show for Point { fn show(self: Point) -> string { ... } },
+// fn render[T: Show](x: T) -> string { return x.show() }.
+// Static dispatch only: an impl method desugars to a synthetic
+// plain function Show@Point@show appended to the program, and a
+// bound type parameter instantiates only with a plain struct
+// that implements the bound.
+let mut trait_name = [""]
+let mut trait_node = [0]
+let mut trait_idx = map_new()
+let mut impl_idx = map_new()
+let mut method_idx = map_new()
+let mut method_synth_name = [""]
+
+fn trait_find(name: string) -> int {
+    if map_has(trait_idx, name) {
+        return map_get(trait_idx, name)
+    }
+    return 0
+}
+
+fn impl_exists(tr: string, target: string) -> bool {
+    return map_has(impl_idx, tr + "@" + target)
+}
+
+fn method_synth(target: string, method: string) -> string {
+    let key = target + "." + method
+    if map_has(method_idx, key) {
+        return method_synth_name[map_get(method_idx, key)]
+    }
+    return ""
+}
+
+fn is_arrow_param(p: int) -> bool {
+    return nkind[p] == "param" && ntext[p] == "->"
+}
+
+fn method_block(meth: int) -> int {
+    let mut c = nchild[meth]
+    while c >= 0 {
+        if nkind[c] == "block" {
+            return c
+        }
+        c = nnext[c]
+    }
+    return -1
+}
+
+fn method_ret_type(meth: int) -> int {
+    let mut c = nchild[meth]
+    while c >= 0 {
+        if is_arrow_param(c) {
+            return nchild[c]
+        }
+        c = nnext[c]
+    }
+    return -1
+}
+
+fn method_param_at(meth: int, want: int) -> int {
+    let mut i = 0
+    let mut c = nchild[meth]
+    while c >= 0 {
+        if nkind[c] == "param" && !is_arrow_param(c) {
+            if i == want {
+                return c
+            }
+            i += 1
+        }
+        c = nnext[c]
+    }
+    return -1
+}
+
+fn method_param_count(meth: int) -> int {
+    let mut n = 0
+    let mut c = nchild[meth]
+    while c >= 0 {
+        if nkind[c] == "param" && !is_arrow_param(c) {
+            n += 1
+        }
+        c = nnext[c]
+    }
+    return n
+}
+
+fn clone_plain(idx: int, depth: int) -> int {
+    if depth > 4096 {
+        eprint("error: nesting too deep")
+        exit(1)
+    }
+    let dup = new_node_at(nkind[idx], ntext[idx], nline[idx], ncol[idx])
+    nflag[dup] = nflag[idx]
+    nfile[dup] = nfile[idx]
+    let mut c = nchild[idx]
+    while c >= 0 {
+        add_child(dup, clone_plain(c, depth + 1))
+        c = nnext[c]
+    }
+    return dup
+}
+
+fn validate_trait_type(tnode: int, method: int, allow_self: bool) {
+    check_node = tnode
+    if allow_self && nkind[tnode] == "ident" && ntext[tnode] == "Self" {
+        return
+    }
+    if type_node_mentions(tnode, "Self") {
+        check_die("Self must stand alone in", ntext[method])
+    }
+    if decl_type_ty(tnode) == 5 {
+        check_die("unknown type", type_node_name(tnode))
+    }
+}
+
+fn validate_method_signature(meth: int, is_trait: bool, target: string) {
+    check_node = meth
+    if has_tparams(meth) {
+        if is_trait {
+            check_die("trait method cannot be generic:", ntext[meth])
+        }
+        check_die("impl method cannot be generic:", ntext[meth])
+    }
+    if is_reserved_word(ntext[meth]) {
+        check_die("reserved name", ntext[meth])
+    }
+    let first = method_param_at(meth, 0)
+    if first < 0 {
+        check_die("trait method needs a self parameter:", ntext[meth])
+    }
+    if ntext[first] != "self" {
+        check_node = first
+        check_die("trait method needs a self parameter:", ntext[meth])
+    }
+    let nparams = method_param_count(meth)
+    let mut i = 0
+    while i < nparams {
+        let param = method_param_at(meth, i)
+        check_node = param
+        if nchild[param] < 0 {
+            check_die("parameter needs a type:", ntext[param])
+        }
+        let mut j = 0
+        while j < i {
+            let other = method_param_at(meth, j)
+            if ntext[param] == ntext[other] {
+                check_die("duplicate parameter", ntext[param])
+            }
+            j += 1
+        }
+        if i == 0 {
+            let t = nchild[param]
+            let mut want = target
+            if is_trait {
+                want = "Self"
+            }
+            if nkind[t] != "ident" || ntext[t] != want {
+                check_node = param
+                if is_trait {
+                    check_die("self parameter must have type 'Self' in",
+                              ntext[meth])
+                }
+                check_die("method parameter type mismatch in", ntext[meth])
+            }
+        } else {
+            validate_trait_type(nchild[param], meth, is_trait)
+        }
+        i += 1
+    }
+    let ret = method_ret_type(meth)
+    if ret >= 0 {
+        validate_trait_type(ret, meth, is_trait)
+    }
+}
+
+fn trait_type_matches(trait_t: int, impl_t: int, target: string) -> bool {
+    let a = type_node_name(trait_t)
+    let b = type_node_name(impl_t)
+    if a == "Self" {
+        return b == target
+    }
+    return a == b
+}
+
+fn register_traits(prog: int) {
+    trait_name = [""]
+    trait_node = [0]
+    trait_idx = map_new()
+    impl_idx = map_new()
+    method_idx = map_new()
+    method_synth_name = [""]
+    let mut top = [0]
+    let mut c = nchild[prog]
+    while c >= 0 {
+        push(top, c)
+        c = nnext[c]
+    }
+    let mut ti = 1
+    while ti < len(top) {
+        c = top[ti]
+        if nkind[c] == "trait" || nkind[c] == "impl" {
+            check_node = c
+            if nflag[c] >= 2 {
+                if nkind[c] == "trait" {
+                    check_die("pub trait is not supported", "trait")
+                }
+                check_die("pub impl is not supported", "impl")
+            }
+        }
+        ti += 1
+    }
+    ti = 1
+    while ti < len(top) {
+        c = top[ti]
+        if nkind[c] == "trait" {
+            check_node = c
+            if is_reserved_type_name(ntext[c]) {
+                check_die("reserved type name", ntext[c])
+            }
+            if is_reserved_word(ntext[c]) {
+                check_die("reserved name", ntext[c])
+            }
+            if is_reserved(ntext[c]) {
+                check_die("reserved builtin name", ntext[c])
+            }
+            if trait_find(ntext[c]) > 0 {
+                check_die("duplicate trait", ntext[c])
+            }
+            let mut di = 1
+            while di < len(top) {
+                let d = top[di]
+                if d != c && ntext[d] == ntext[c] {
+                    if nkind[d] == "struct" || nkind[d] == "enum" {
+                        check_die("type name collides with trait",
+                                  ntext[c])
+                    }
+                    if nkind[d] == "fn" {
+                        check_die("function name collides with trait",
+                                  ntext[c])
+                    }
+                    if nkind[d] == "let" {
+                        check_die("global name collides with trait",
+                                  ntext[c])
+                    }
+                }
+                di += 1
+            }
+            push(trait_name, ntext[c])
+            push(trait_node, c)
+            map_set(trait_idx, ntext[c], len(trait_name) - 1)
+            let mut m = nchild[c]
+            while m >= 0 {
+                check_node = m
+                let mut q = nchild[c]
+                while q >= 0 && q != m {
+                    if ntext[m] == ntext[q] {
+                        check_die("duplicate method in trait", ntext[m])
+                    }
+                    q = nnext[q]
+                }
+                if method_block(m) >= 0 {
+                    check_die("trait method cannot have a body:", ntext[m])
+                }
+                validate_method_signature(m, true, "")
+                m = nnext[m]
+            }
+        }
+        ti += 1
+    }
+    ti = 1
+    while ti < len(top) {
+        c = top[ti]
+        if nkind[c] == "impl" {
+            check_node = c
+            let trait_i = trait_find(ntext[c])
+            if trait_i == 0 {
+                check_die("unknown trait", ntext[c])
+            }
+            let trait_decl = trait_node[trait_i]
+            let target_node = nchild[c]
+            let target = ntext[target_node]
+            if !is_struct(target) {
+                check_node = target_node
+                if is_enum(target) ||
+                   is_scalar_ty(type_of_name(target)) ||
+                   gen_find(target, "struct") > 0 ||
+                   trait_find(target) > 0 {
+                    check_die("impl target must be a struct type:", target)
+                }
+                check_die("unknown type", target)
+            }
+            if impl_exists(ntext[c], target) {
+                check_node = c
+                check_die("duplicate implementation",
+                          ntext[c] + " for " + target)
+            }
+            map_set(impl_idx, ntext[c] + "@" + target, 1)
+            let mut m = nnext[target_node]
+            while m >= 0 {
+                check_node = m
+                let mut q = nnext[target_node]
+                while q >= 0 && q != m {
+                    if ntext[m] == ntext[q] {
+                        check_die("duplicate method in impl", ntext[m])
+                    }
+                    q = nnext[q]
+                }
+                let mut sig = -1
+                q = nchild[trait_decl]
+                while q >= 0 {
+                    if ntext[m] == ntext[q] {
+                        sig = q
+                    }
+                    q = nnext[q]
+                }
+                if sig < 0 {
+                    check_die("method is not in trait '" + ntext[c] + "':",
+                              ntext[m])
+                }
+                if method_block(m) < 0 {
+                    check_die("impl method needs a body:", ntext[m])
+                }
+                validate_method_signature(m, false, target)
+                if method_param_count(m) != method_param_count(sig) {
+                    check_die("method parameter count mismatch in",
+                              ntext[m])
+                }
+                let mut i = 1
+                while i < method_param_count(m) {
+                    let sp = method_param_at(sig, i)
+                    let ip = method_param_at(m, i)
+                    if !trait_type_matches(nchild[sp], nchild[ip],
+                                           target) {
+                        check_die("method parameter type mismatch in",
+                                  ntext[m])
+                    }
+                    i += 1
+                }
+                let sret = method_ret_type(sig)
+                let iret = method_ret_type(m)
+                if (sret < 0 && iret >= 0) ||
+                   (sret >= 0 && iret < 0) ||
+                   (sret >= 0 && iret >= 0 &&
+                    !trait_type_matches(sret, iret, target)) {
+                    check_die("method return type mismatch in", ntext[m])
+                }
+                if fld_find(target, ntext[m]) > 0 {
+                    check_die("method name collides with field", ntext[m])
+                }
+                if method_synth(target, ntext[m]) != "" {
+                    check_die("duplicate method for type", ntext[m])
+                }
+                let synth = ntext[c] + "@" + target + "@" + ntext[m]
+                let clone = clone_plain(m, 0)
+                ntext[clone] = synth
+                nflag[clone] = 0
+                add_child(prog, clone)
+                push(method_synth_name, synth)
+                map_set(method_idx, target + "." + ntext[m],
+                        len(method_synth_name) - 1)
+                m = nnext[m]
+            }
+            let mut q = nchild[trait_decl]
+            while q >= 0 {
+                let mut found = false
+                m = nnext[target_node]
+                while m >= 0 {
+                    if ntext[m] == ntext[q] {
+                        found = true
+                    }
+                    m = nnext[m]
+                }
+                if !found {
+                    check_node = c
+                    check_die("implementation of '" + ntext[c] +
+                              "' for '" + target +
+                              "' is missing method:", ntext[q])
+                }
+                q = nnext[q]
+            }
+        }
+        ti += 1
     }
 }
 
@@ -4331,6 +4899,7 @@ fn register_structs(prog: int) {
         }
         c = nnext[c]
     }
+    register_traits(prog)
     validate_generics()
     // A struct cannot contain itself by value, directly or through
     // other types. Kahn over the same graph codegen sorts, so check
@@ -5466,14 +6035,31 @@ fn check_call(idx: int) {
     if nkind[f] == "field" {
         let base = nchild[f]
         check_node = f
-        if nkind[base] != "ident" || !is_enum(ntext[base]) {
-            check_die("unknown variant", ntext[f])
+        if nkind[base] == "ident" && is_enum(ntext[base]) &&
+           lookup_mutable(ntext[base]) < 0 &&
+           variant_tag(ntext[base], ntext[f]) >= 0 {
+            let pt = variant_payload(ntext[base], ntext[f])
+            let mut nargs = 0
+            let mut a = nnext[f]
+            while a >= 0 {
+                check_expr(a)
+                nargs += 1
+                a = nnext[a]
+            }
+            if pt == 4 {
+                check_die("variant takes no payload, write it without parentheses:",
+                          ntext[f])
+            }
+            if nargs != 1 {
+                check_die("variant takes exactly one payload argument:",
+                          ntext[f])
+            }
+            if !type_accepts(pt, nnext[f]) {
+                check_die("variant payload type mismatch:", ntext[f])
+            }
+            return
         }
-        let vi = var_find(ntext[base], ntext[f])
-        if vi == 0 {
-            check_die("unknown variant", ntext[f])
-        }
-        let pt = var_ty[vi]
+        check_expr(base)
         let mut nargs = 0
         let mut a = nnext[f]
         while a >= 0 {
@@ -5482,16 +6068,44 @@ fn check_call(idx: int) {
             a = nnext[a]
         }
         check_node = f
-        if pt == 4 {
-            check_die("variant takes no payload, write it without parentheses:",
-                      ntext[f])
+        let owner = expr_type_name(base)
+        let mut synth = ""
+        if owner != "" {
+            synth = method_synth(owner, ntext[f])
         }
-        if nargs != 1 {
-            check_die("variant takes exactly one payload argument:", ntext[f])
+        if synth == "" {
+            if nkind[base] == "ident" && is_enum(ntext[base]) &&
+               lookup_mutable(ntext[base]) < 0 {
+                check_die("unknown variant", ntext[f])
+            }
+            if owner != "" {
+                check_die("unknown method in '" + owner + "':", ntext[f])
+            }
+            check_die("unknown method", ntext[f])
         }
-        if !type_accepts(pt, nnext[f]) {
-            check_die("variant payload type mismatch:", ntext[f])
+        let fi = fn_find(synth)
+        if fi == 0 {
+            check_die("unknown method", ntext[f])
         }
+        if fn_arity_tab[fi] != nargs + 1 {
+            check_die("wrong argument count for", ntext[f])
+        }
+        let mut ai = 1
+        a = nnext[f]
+        while a >= 0 {
+            let pt = fn_params[fn_param_start[fi] + ai]
+            if !type_accepts(pt, a) {
+                check_die("argument type mismatch in call to", ntext[f])
+            }
+            if pt == 7 || pt == 10 || pt == 14 || pt == 15 || pt == 16 {
+                check_same_type_name(a,
+                    fn_param_tnames[fn_param_start[fi] + ai],
+                    "argument type mismatch in call to", ntext[f])
+            }
+            ai += 1
+            a = nnext[a]
+        }
+        call_inst_set(idx, synth)
         return
     }
     if nkind[f] != "ident" && nkind[f] != "typeapp" {
@@ -7567,6 +8181,9 @@ fn init_walk(idx: int) {
         }
     } else if kind == "call" {
         let f = nchild[idx]
+        if nkind[f] == "field" && call_inst_of(idx) != "" {
+            init_walk(nchild[f])
+        }
         let mut a = nnext[f]
         while a >= 0 {
             init_walk(a)
