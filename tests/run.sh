@@ -5318,6 +5318,238 @@ else
 fi
 echo "PASS wasm32-wasi target driver"
 
+# Linux riscv64 driver: compiler/native/riscv.ache
+# lowers the int/fn/print subset to a static riscv64
+# ELF, assembled by markers like the arm64 driver
+# (parser, the RV64 encoder and ELF writer in
+# riscvelf.ache, subset lowering) and seed-compiled.
+# Validation is structural (python3 ELF parse,
+# llvm-objdump disassembly when available, determinism,
+# CLI parity, clean subset rejection) plus real
+# execution under qemu-riscv64 when it is installed;
+# without qemu the execution check is skipped, not
+# faked.
+{
+    awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+    awk '/^let mut bytes/{on=1} /^fn main\(\)/{on=0} on' compiler/native/riscvelf.ache
+    cat compiler/native/riscv.ache
+} > "$T/ache-riscv.ache"
+"$SEED" check "$T/ache-riscv.ache" > /dev/null
+"$SEED" emit-c "$T/ache-riscv.ache" > "$T/ache-riscv.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-riscv" "$T/ache-riscv.c"
+cat > "$T/ache-riscv-fib.ache" <<'EOF'
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+let mut total = 0
+let greeting = "hello, riscv"
+fn main() -> int {
+    print(greeting)
+    let mut i = 0
+    while i < 10 {
+        print(fib(i))
+        i += 1
+    }
+    i = 1
+    while i <= 100 {
+        total += i
+        i += 1
+    }
+    print(total)
+    print(-9223372036854775808)
+    print(len(greeting))
+    print(greeting == "hello, riscv")
+    print(17 / 5)
+    print(17 % 5)
+    print(1 << 40)
+    eprint("to stderr")
+    return 7
+}
+EOF
+$TO "$T/ache-riscv" build --target linux-riscv64 \
+    "$T/ache-riscv-fib.ache" -o "$T/ache-riscv-fib"
+$TO "$T/ache-riscv" "$T/ache-riscv-fib.ache" "$T/ache-riscv-fib2"
+cmp "$T/ache-riscv-fib" "$T/ache-riscv-fib2"
+[ -x "$T/ache-riscv-fib" ] || { echo "FAIL riscv output not executable"; exit 1; }
+rc=0; "$T/ache-riscv" "$T/ache-riscv-fib.ache" \
+    "$T/ache-riscv-fib" > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL riscv overwrite rc=$rc"; exit 1; }
+$TO "$T/ache-riscv" build --target=linux-riscv64 \
+    "$T/ache-riscv-fib.ache" --output="$T/ache-riscv-fib" --force
+cmp "$T/ache-riscv-fib" "$T/ache-riscv-fib2"
+(cd "$T" && "$T/ache-riscv" --help > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL riscv --help rc"; exit 1; }
+grep -q "^usage: ache build --target linux-riscv64" "$T/ache-cli.out" || { echo "FAIL riscv --help output"; exit 1; }
+[ ! -e "$T/--help" ] || { echo "FAIL riscv --help wrote a file"; exit 1; }
+for flag in --version -V; do
+    (cd "$T" && "$T/ache-riscv" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL riscv $flag rc"; exit 1; }
+    [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL riscv $flag output"; exit 1; }
+done
+for args in "build" "build $T/ache-riscv-fib.ache" \
+    "build --target linux-arm64 $T/ache-riscv-fib.ache -o $T/ache-riscv-x" \
+    "build --target linux-riscv64 $T/ache-riscv-fib.ache" \
+    "build --target linux-riscv64 --target linux-riscv64 $T/ache-riscv-fib.ache -o $T/ache-riscv-x" \
+    "build --bogus $T/ache-riscv-fib.ache -o $T/ache-riscv-x" \
+    "$T/ache-riscv-fib.ache" \
+    "$T/ache-riscv-fib.ache $T/ache-riscv-fib.ache"; do
+    rc=0; "$T/ache-riscv" $args > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL riscv cli [$args] rc=$rc"; exit 1; }
+done
+[ ! -e "$T/ache-riscv-x" ] || { echo "FAIL riscv cli wrote output"; exit 1; }
+printf 'sentinel' > "$T/ache-riscv-keep"
+for src in \
+    'fn main() { print(1.5) }' \
+    'fn main() { let xs = [1, 2] print(xs[0]) }' \
+    'fn main() { print("a" + "b") }' \
+    'fn main() { for i in 0..3 { print(i) } }' \
+    'fn main() { print(nope) }' \
+    'fn main() { print(9223372036854775808) }' \
+    'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
+    'fn main(x: int) { print(x) }' \
+    'fn f() -> int { print(1) } fn main() { print(f()) }'; do
+    printf '%s\n' "$src" > "$T/ache-riscv-bad.ache"
+    rc=0; "$T/ache-riscv" build --target linux-riscv64 \
+        "$T/ache-riscv-bad.ache" -o "$T/ache-riscv-keep" \
+        --force > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL riscv reject [$src] rc=$rc"; exit 1; }
+    grep -q "^riscv subset: " "$T/ache-cli.err" || { echo "FAIL riscv reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
+    [ "$(cat "$T/ache-riscv-keep")" = "sentinel" ] || { echo "FAIL riscv reject [$src] clobbered output"; exit 1; }
+done
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-riscv-fib" <<'PYEOF5' || { echo "FAIL riscv structure"; exit 1; }
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+def fail(m):
+    print("riscv:", m, file=sys.stderr); sys.exit(1)
+def u16(off): return struct.unpack_from("<H", d, off)[0]
+def u32(off): return struct.unpack_from("<I", d, off)[0]
+def u64(off): return struct.unpack_from("<Q", d, off)[0]
+def eq(what, got, want):
+    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
+eq("magic", d[:4], b"\x7fELF")
+eq("class/data/version/osabi", list(d[4:8]), [2, 1, 1, 0])
+eq("type", u16(16), 2)
+eq("machine", u16(18), 243)
+eq("version", u32(20), 1)
+eq("entry", u64(24), 0x400400)
+eq("phoff", u64(32), 64)
+eq("shoff", u64(40), 0)
+eq("flags", u32(48), 5)
+eq("ehsize/phentsize/phnum", (u16(52), u16(54), u16(56)),
+   (64, 56, 3))
+eq("shentsize/shnum/shstrndx", (u16(58), u16(60), u16(62)),
+   (0, 0, 0))
+ph = []
+for i in range(3):
+    o = 64 + 56 * i
+    ph.append(dict(type=u32(o), flags=u32(o + 4),
+                   offset=u64(o + 8), vaddr=u64(o + 16),
+                   paddr=u64(o + 24), filesz=u64(o + 32),
+                   memsz=u64(o + 40), align=u64(o + 48)))
+eq("phdr types", [p["type"] for p in ph],
+   [1, 1, 0x6474E551])
+text, data_seg, stack = ph
+eq("text flags", text["flags"], 5)
+eq("data flags", data_seg["flags"], 6)
+eq("stack flags", stack["flags"], 6)
+eq("text offset/vaddr", (text["offset"], text["vaddr"]),
+   (0, 0x400000))
+for p in (text, data_seg):
+    eq("paddr==vaddr", p["paddr"], p["vaddr"])
+    eq("align", p["align"], 0x10000)
+    if p["vaddr"] % p["align"] != p["offset"] % p["align"]:
+        fail("segment vaddr/offset not congruent")
+    if p["offset"] + p["filesz"] > len(d):
+        fail("segment past end of file")
+    if p["filesz"] > p["memsz"]:
+        fail("filesz exceeds memsz")
+eq("data offset", data_seg["offset"], 0x10000)
+eq("data vaddr", data_seg["vaddr"], 0x410000)
+eq("file ends at data", len(d),
+   data_seg["offset"] + data_seg["filesz"])
+# Program strings and trap messages live in the RW
+# segment; the greeting must not be in the RX segment.
+data_bytes = d[data_seg["offset"]:
+               data_seg["offset"] + data_seg["filesz"]]
+text_bytes = d[0x400:text["filesz"]]
+for s in [b"hello, riscv", b"division by zero",
+          b"shift count out of range"]:
+    if s not in data_bytes:
+        fail(f"{s!r} not in data segment")
+if b"hello, riscv" in text_bytes:
+    fail("greeting leaked into text segment")
+words = [struct.unpack_from("<I", text_bytes, 4*i)[0]
+         for i in range(len(text_bytes) // 4)]
+if 0x00000073 not in words:
+    fail("no ecall in text segment")
+if 0xD4000001 in words:
+    fail("arm64 svc leaked into riscv image")
+jals = [w for w in words if w & 0x7F == 0x6F]
+if len(jals) < 5:
+    fail(f"too few jal instructions: {len(jals)}")
+auipcs = [w for w in words if w & 0x7F == 0x17]
+if len(auipcs) < 3:
+    fail(f"too few auipc instructions: {len(auipcs)}")
+PYEOF5
+else
+    echo "SKIP riscv structural (python3 not found)"
+fi
+LLVM_OBJDUMP=""
+if command -v llvm-objdump > /dev/null 2>&1; then
+    LLVM_OBJDUMP=llvm-objdump
+elif command -v llvm-objdump-23 > /dev/null 2>&1; then
+    LLVM_OBJDUMP=llvm-objdump-23
+fi
+if [ -n "$LLVM_OBJDUMP" ]; then
+    $LLVM_OBJDUMP -d --mattr=+m --start-address=0x400400 \
+        "$T/ache-riscv-fib" > "$T/ache-riscv.objdump" 2> /dev/null
+    grep -Eq 'ecall$' "$T/ache-riscv.objdump" || { echo "FAIL riscv objdump ecall"; exit 1; }
+    grep -Eq 'sd[[:space:]]+s0, 0x0\(sp\)' "$T/ache-riscv.objdump" || { echo "FAIL riscv objdump frame"; exit 1; }
+    grep -Eq 'div[[:space:]]+a0, a0, a1' "$T/ache-riscv.objdump" || { echo "FAIL riscv objdump div"; exit 1; }
+    if grep -q '<unknown>' "$T/ache-riscv.objdump"; then
+        echo "FAIL riscv objdump unknown instruction"; exit 1
+    fi
+else
+    echo "SKIP riscv objdump (llvm-objdump not found)"
+fi
+QEMU_RISCV=""
+if command -v qemu-riscv64 > /dev/null 2>&1; then
+    QEMU_RISCV=qemu-riscv64
+elif command -v qemu-riscv64-static > /dev/null 2>&1; then
+    QEMU_RISCV=qemu-riscv64-static
+fi
+if [ -n "$QEMU_RISCV" ]; then
+    rc=0; $TO "$QEMU_RISCV" "$T/ache-riscv-fib" \
+        > "$T/ache-riscv.out" 2> "$T/ache-riscv.err" || rc=$?
+    [ $rc -eq 7 ] || { echo "FAIL riscv qemu rc=$rc"; cat "$T/ache-riscv.err"; exit 1; }
+    cat > "$T/ache-riscv.expected" <<'EOF'
+hello, riscv
+0
+1
+1
+2
+3
+5
+8
+13
+21
+34
+5050
+-9223372036854775808
+13
+1
+3
+2
+1099511627776
+EOF
+    diff "$T/ache-riscv.expected" "$T/ache-riscv.out" || { echo "FAIL riscv qemu output"; exit 1; }
+    [ "$(cat "$T/ache-riscv.err")" = "to stderr" ] || { echo "FAIL riscv qemu stderr"; exit 1; }
+    echo "PASS riscv qemu execution"
+else
+    echo "SKIP riscv qemu execution (qemu-riscv64 not found)"
+fi
+echo "PASS linux-riscv64 target driver"
+
 
 
 # Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
