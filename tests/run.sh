@@ -5176,6 +5176,1131 @@ total = len(CASES) + len(ERRORS)
 print("regex differential: %d cases, %d failures" % (total, fails))
 sys.exit(1 if fails else 0)
 PYEOF
+# std/collections.ache is pure Ache with no main of its own; use
+# is by concatenation, so the driver below is the library plus a
+# main interpreting an op script from stdin (arg(1) picks the
+# structure), printing "<ret> [<snapshot>]" per op so a mismatch
+# localizes to one op. The python block generates seeded random
+# scripts and diffs every line against collections.deque, heapq
+# (with a sequence counter, pinning FIFO ties), an OrderedDict
+# LRU model, a reference union-find (partition only; root identity
+# is implementation-defined) and Python int as a bitset. The
+# divergences are pinned explicitly: deque index/remove report
+# absence as -1/false, priority ties are FIFO, bitset invert is
+# width-bounded, and empty-pop style programmer errors trap --
+# those are pinned in the trap table, one process each, calling
+# the library directly through the driver's trap mode.
+cat std/collections.ache > "$T/ache-collections-driver.ache"
+cat >> "$T/ache-collections-driver.ache" <<'EOF'
+
+fn bstr(b: bool) -> string {
+    if b {
+        return "1"
+    }
+    return "0"
+}
+
+fn snap_deque_int(d: int) -> string {
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < deque_len(d) {
+        push(parts, str(deque_int_get(d, i)))
+        i += 1
+    }
+    return "[" + join(parts, " ") + "]"
+}
+
+fn snap_deque_str(d: int) -> string {
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < deque_len(d) {
+        push(parts, deque_str_get(d, i))
+        i += 1
+    }
+    return "[" + join(parts, " ") + "]"
+}
+
+fn snap_lru(c: int) -> string {
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < lru_len(c) {
+        push(parts, lru_key_at(c, i) + "=" + str(lru_value_at(c, i)))
+        i += 1
+    }
+    return "[" + join(parts, " ") + "] h=" + str(lru_hits(c)) +
+        " m=" + str(lru_misses(c)) + " e=" + str(lru_evictions(c))
+}
+
+fn snap_bitset(h: int) -> string {
+    let mut parts = split("", ",")
+    let mut i = bitset_first(h)
+    while i != -1 {
+        push(parts, str(i))
+        i = bitset_next(h, i)
+    }
+    return "[" + join(parts, " ") + "]"
+}
+
+fn snap_dsu(u: int) -> string {
+    // Canonical partition: groups by root, members ascending,
+    // groups ordered by first member.
+    let n = dsu_len(u)
+    let mut seen = bitset_new()
+    let mut groups = split("", ",")
+    let mut i = 0
+    while i < n {
+        if !bitset_test(seen, i) {
+            let root = dsu_find(u, i)
+            let mut members = split("", ",")
+            let mut j = i
+            while j < n {
+                if dsu_find(u, j) == root {
+                    push(members, str(j))
+                    bitset_set_bit(seen, j)
+                }
+                j += 1
+            }
+            push(groups, join(members, ","))
+        }
+        i += 1
+    }
+    return "[" + join(groups, "|") + "] c=" + str(dsu_components(u))
+}
+
+// Trap cases call the library directly so the trap itself is what
+// the suite observes: rc 1, message on stderr, nothing on stdout.
+fn run_trap(name: string) -> int {
+    if name == "deque_pop" {
+        let d = deque_int_new(-1)
+        print(deque_int_pop(d))
+    } else if name == "deque_popleft" {
+        let d = deque_int_new(-1)
+        print(deque_int_popleft(d))
+    } else if name == "deque_insert_full" {
+        let d = deque_int_new(0)
+        deque_int_insert(d, 0, 1)
+    } else if name == "deque_bad_maxlen" {
+        print(deque_int_new(-2))
+    } else if name == "deque_get_oob" {
+        let d = deque_int_new(-1)
+        deque_int_append(d, 1)
+        print(deque_int_get(d, 1))
+    } else if name == "deque_bad_handle" {
+        print(deque_len(99))
+    } else if name == "deque_wrong_kind" {
+        let d = deque_str_new(-1)
+        deque_int_append(d, 1)
+    } else if name == "deque_str_pop" {
+        let d = deque_str_new(-1)
+        print(deque_str_pop(d))
+    } else if name == "heap_pop" {
+        let h = heap_new()
+        print(heap_pop(h))
+    } else if name == "heap_peek" {
+        let h = heap_new()
+        print(heap_peek(h))
+    } else if name == "heap_replace" {
+        let h = heap_new()
+        print(heap_replace(h, 1))
+    } else if name == "heap_dirty_pop" {
+        let h = heap_new()
+        heap_load_add(h, 1)
+        print(heap_pop(h))
+    } else if name == "heap_wrong_kind" {
+        let h = heap_new_pq()
+        heap_push(h, 1)
+    } else if name == "pq_pop" {
+        let h = heap_new_pq()
+        print(heap_pq_pop(h).item)
+    } else if name == "pq_dirty_push" {
+        let h = heap_new_pq()
+        heap_pq_load_add(h, 1, "a")
+        heap_pq_push(h, 2, "b")
+    } else if name == "dsu_bad_new" {
+        print(dsu_new(-1))
+    } else if name == "dsu_bad_handle" {
+        print(dsu_len(99))
+    } else if name == "lru_bad_cap" {
+        print(lru_new(-2))
+    } else if name == "lru_bad_handle" {
+        print(lru_len(99))
+    } else if name == "bitset_neg_set" {
+        let b = bitset_new()
+        bitset_set_bit(b, -1)
+    } else if name == "bitset_neg_test" {
+        let b = bitset_new()
+        print(bitset_test(b, -64))
+    } else if name == "bitset_neg_invert" {
+        let b = bitset_new()
+        bitset_invert(b, -1)
+    } else if name == "bitset_bad_handle" {
+        print(bitset_count(99))
+    } else {
+        return 2
+    }
+    return 0
+}
+
+fn main() -> int {
+    let mode = arg(1)
+    if mode == "trap" {
+        return run_trap(arg(2))
+    }
+    let lines = split(read_stdin(), "\n")
+    let mut d = 0
+    let mut h = 0
+    let mut u = 0
+    let mut c = 0
+    let mut ba = 0
+    let mut bb = 0
+    if mode == "bitset" {
+        ba = bitset_new()
+        bb = bitset_new()
+    }
+    let mut li = 0
+    while li < len(lines) {
+        let t = fields(lines[li])
+        if len(t) > 0 {
+            let op = t[0]
+            if mode == "deque" {
+                if op == "init" {
+                    d = deque_int_new(parse_int(t[1]))
+                    print("- " + snap_deque_int(d))
+                } else if op == "append" {
+                    deque_int_append(d, parse_int(t[1]))
+                    print("- " + snap_deque_int(d))
+                } else if op == "appendleft" {
+                    deque_int_appendleft(d, parse_int(t[1]))
+                    print("- " + snap_deque_int(d))
+                } else if op == "pop" {
+                    if deque_len(d) == 0 {
+                        print("ERR " + snap_deque_int(d))
+                    } else {
+                        print(str(deque_int_pop(d)) + " " +
+                              snap_deque_int(d))
+                    }
+                } else if op == "popleft" {
+                    if deque_len(d) == 0 {
+                        print("ERR " + snap_deque_int(d))
+                    } else {
+                        print(str(deque_int_popleft(d)) + " " +
+                              snap_deque_int(d))
+                    }
+                } else if op == "get" {
+                    let idx = parse_int(t[1])
+                    let mut norm = idx
+                    if norm < 0 {
+                        norm += deque_len(d)
+                    }
+                    if norm < 0 || norm >= deque_len(d) {
+                        print("ERR " + snap_deque_int(d))
+                    } else {
+                        print(str(deque_int_get(d, idx)) + " " +
+                              snap_deque_int(d))
+                    }
+                } else if op == "set" {
+                    let idx = parse_int(t[1])
+                    let mut norm = idx
+                    if norm < 0 {
+                        norm += deque_len(d)
+                    }
+                    if norm < 0 || norm >= deque_len(d) {
+                        print("ERR " + snap_deque_int(d))
+                    } else {
+                        deque_int_set(d, idx, parse_int(t[2]))
+                        print("- " + snap_deque_int(d))
+                    }
+                } else if op == "insert" {
+                    if deque_maxlen(d) >= 0 &&
+                       deque_len(d) >= deque_maxlen(d) {
+                        print("ERR " + snap_deque_int(d))
+                    } else {
+                        deque_int_insert(d, parse_int(t[1]),
+                                         parse_int(t[2]))
+                        print("- " + snap_deque_int(d))
+                    }
+                } else if op == "rotate" {
+                    deque_rotate(d, parse_int(t[1]))
+                    print("- " + snap_deque_int(d))
+                } else if op == "reverse" {
+                    deque_reverse(d)
+                    print("- " + snap_deque_int(d))
+                } else if op == "clear" {
+                    deque_clear(d)
+                    print("- " + snap_deque_int(d))
+                } else if op == "index" {
+                    print(str(deque_int_index(d, parse_int(t[1]))) +
+                          " " + snap_deque_int(d))
+                } else if op == "count" {
+                    print(str(deque_int_count(d, parse_int(t[1]))) +
+                          " " + snap_deque_int(d))
+                } else if op == "remove" {
+                    print(bstr(deque_int_remove(d, parse_int(t[1]))) +
+                          " " + snap_deque_int(d))
+                } else if op == "extend_self" {
+                    deque_int_extend(d, d)
+                    print("- " + snap_deque_int(d))
+                } else if op == "extendleft_self" {
+                    deque_int_extendleft(d, d)
+                    print("- " + snap_deque_int(d))
+                } else if op == "copy_eq" {
+                    let cp = deque_copy(d)
+                    print(bstr(deque_equal(d, cp)) + " " +
+                          snap_deque_int(d))
+                } else {
+                    return 2
+                }
+            } else if mode == "deque_str" {
+                if op == "init" {
+                    d = deque_str_new(parse_int(t[1]))
+                    print("- " + snap_deque_str(d))
+                } else if op == "append" {
+                    deque_str_append(d, t[1])
+                    print("- " + snap_deque_str(d))
+                } else if op == "appendleft" {
+                    deque_str_appendleft(d, t[1])
+                    print("- " + snap_deque_str(d))
+                } else if op == "pop" {
+                    if deque_len(d) == 0 {
+                        print("ERR " + snap_deque_str(d))
+                    } else {
+                        print(deque_str_pop(d) + " " +
+                              snap_deque_str(d))
+                    }
+                } else if op == "popleft" {
+                    if deque_len(d) == 0 {
+                        print("ERR " + snap_deque_str(d))
+                    } else {
+                        print(deque_str_popleft(d) + " " +
+                              snap_deque_str(d))
+                    }
+                } else if op == "rotate" {
+                    deque_rotate(d, parse_int(t[1]))
+                    print("- " + snap_deque_str(d))
+                } else if op == "index" {
+                    print(str(deque_str_index(d, t[1])) + " " +
+                          snap_deque_str(d))
+                } else if op == "remove" {
+                    print(bstr(deque_str_remove(d, t[1])) + " " +
+                          snap_deque_str(d))
+                } else if op == "extend_self" {
+                    deque_str_extend(d, d)
+                    print("- " + snap_deque_str(d))
+                } else if op == "clear" {
+                    deque_clear(d)
+                    print("- " + snap_deque_str(d))
+                } else {
+                    return 2
+                }
+            } else if mode == "heap" {
+                if op == "init" {
+                    h = heap_new()
+                    print("- len=0")
+                } else if op == "push" {
+                    heap_push(h, parse_int(t[1]))
+                    print("- len=" + str(heap_len(h)) + " peek=" +
+                          str(heap_peek(h)))
+                } else if op == "load" {
+                    heap_load_add(h, parse_int(t[1]))
+                    print("- len=" + str(heap_len(h)))
+                } else if op == "heapify" {
+                    heap_heapify(h)
+                    if heap_len(h) == 0 {
+                        print("- len=0")
+                    } else {
+                        print("- len=" + str(heap_len(h)) + " peek=" +
+                              str(heap_peek(h)))
+                    }
+                } else if op == "pop" {
+                    if heap_len(h) == 0 {
+                        print("ERR len=0")
+                    } else {
+                        let v = heap_pop(h)
+                        if heap_len(h) == 0 {
+                            print(str(v) + " len=0")
+                        } else {
+                            print(str(v) + " len=" +
+                                  str(heap_len(h)) + " peek=" +
+                                  str(heap_peek(h)))
+                        }
+                    }
+                } else if op == "pushpop" {
+                    let v = heap_pushpop(h, parse_int(t[1]))
+                    if heap_len(h) == 0 {
+                        print(str(v) + " len=0")
+                    } else {
+                        print(str(v) + " len=" + str(heap_len(h)) +
+                              " peek=" + str(heap_peek(h)))
+                    }
+                } else if op == "replace" {
+                    if heap_len(h) == 0 {
+                        print("ERR len=0")
+                    } else {
+                        let v = heap_replace(h, parse_int(t[1]))
+                        print(str(v) + " len=" + str(heap_len(h)) +
+                              " peek=" + str(heap_peek(h)))
+                    }
+                } else if op == "drain" {
+                    let mut parts = split("", ",")
+                    while heap_len(h) > 0 {
+                        push(parts, str(heap_pop(h)))
+                    }
+                    print("[" + join(parts, " ") + "] len=0")
+                } else if op == "clear" {
+                    heap_clear(h)
+                    print("- len=0")
+                } else {
+                    return 2
+                }
+            } else if mode == "pq" {
+                if op == "init" {
+                    h = heap_new_pq()
+                    print("- len=0")
+                } else if op == "push" {
+                    heap_pq_push(h, parse_int(t[1]), t[2])
+                    let e = heap_pq_peek(h)
+                    print("- len=" + str(heap_len(h)) + " peek=" +
+                          str(e.priority) + ":" + e.item)
+                } else if op == "load" {
+                    heap_pq_load_add(h, parse_int(t[1]), t[2])
+                    print("- len=" + str(heap_len(h)))
+                } else if op == "heapify" {
+                    heap_heapify(h)
+                    if heap_len(h) == 0 {
+                        print("- len=0")
+                    } else {
+                        let e = heap_pq_peek(h)
+                        print("- len=" + str(heap_len(h)) + " peek=" +
+                              str(e.priority) + ":" + e.item)
+                    }
+                } else if op == "pop" {
+                    if heap_len(h) == 0 {
+                        print("ERR len=0")
+                    } else {
+                        let e = heap_pq_pop(h)
+                        if heap_len(h) == 0 {
+                            print(str(e.priority) + ":" + e.item +
+                                  " len=0")
+                        } else {
+                            let p = heap_pq_peek(h)
+                            print(str(e.priority) + ":" + e.item +
+                                  " len=" + str(heap_len(h)) +
+                                  " peek=" + str(p.priority) + ":" +
+                                  p.item)
+                        }
+                    }
+                } else if op == "pushpop" {
+                    let e = heap_pq_pushpop(h, parse_int(t[1]), t[2])
+                    if heap_len(h) == 0 {
+                        print(str(e.priority) + ":" + e.item +
+                              " len=0")
+                    } else {
+                        let p = heap_pq_peek(h)
+                        print(str(e.priority) + ":" + e.item +
+                              " len=" + str(heap_len(h)) + " peek=" +
+                              str(p.priority) + ":" + p.item)
+                    }
+                } else if op == "replace" {
+                    if heap_len(h) == 0 {
+                        print("ERR len=0")
+                    } else {
+                        let e = heap_pq_replace(h, parse_int(t[1]),
+                                                t[2])
+                        let p = heap_pq_peek(h)
+                        print(str(e.priority) + ":" + e.item +
+                              " len=" + str(heap_len(h)) + " peek=" +
+                              str(p.priority) + ":" + p.item)
+                    }
+                } else if op == "drain" {
+                    let mut parts = split("", ",")
+                    while heap_len(h) > 0 {
+                        let e = heap_pq_pop(h)
+                        push(parts, str(e.priority) + ":" + e.item)
+                    }
+                    print("[" + join(parts, " ") + "] len=0")
+                } else if op == "clear" {
+                    heap_clear(h)
+                    print("- len=0")
+                } else {
+                    return 2
+                }
+            } else if mode == "dsu" {
+                if op == "init" {
+                    u = dsu_new(parse_int(t[1]))
+                    print("- " + snap_dsu(u))
+                } else if op == "add" {
+                    print(str(dsu_add(u)) + " " + snap_dsu(u))
+                } else if op == "ensure" {
+                    print(bstr(dsu_ensure(u, parse_int(t[1]))) + " " +
+                          snap_dsu(u))
+                } else if op == "union" {
+                    print(bstr(dsu_union(u, parse_int(t[1]),
+                                        parse_int(t[2]))) + " " +
+                          snap_dsu(u))
+                } else if op == "connected" {
+                    print(bstr(dsu_connected(u, parse_int(t[1]),
+                                            parse_int(t[2]))) + " " +
+                          snap_dsu(u))
+                } else if op == "find" {
+                    let x = parse_int(t[1])
+                    let r = dsu_find(u, x)
+                    let mut ok = 0
+                    if r >= 0 && dsu_find(u, r) == r {
+                        ok = 1
+                    }
+                    print(bstr(r >= 0) + "/" + str(ok) + " " +
+                          snap_dsu(u))
+                } else if op == "size" {
+                    print(str(dsu_component_size(u,
+                                                 parse_int(t[1]))) +
+                          " " + snap_dsu(u))
+                } else if op == "clear" {
+                    dsu_clear(u)
+                    print("- " + snap_dsu(u))
+                } else {
+                    return 2
+                }
+            } else if mode == "lru" {
+                if op == "init" {
+                    c = lru_new(parse_int(t[1]))
+                    print("- " + snap_lru(c))
+                } else if op == "get" {
+                    let r = lru_get(c, t[1])
+                    print(bstr(r.found) + ":" + str(r.value) + " " +
+                          snap_lru(c))
+                } else if op == "peek" {
+                    let r = lru_peek(c, t[1])
+                    print(bstr(r.found) + ":" + str(r.value) + " " +
+                          snap_lru(c))
+                } else if op == "put" {
+                    print(bstr(lru_put(c, t[1], parse_int(t[2]))) +
+                          " " + snap_lru(c))
+                } else if op == "has" {
+                    print(bstr(lru_has(c, t[1])) + " " + snap_lru(c))
+                } else if op == "remove" {
+                    print(bstr(lru_remove(c, t[1])) + " " +
+                          snap_lru(c))
+                } else if op == "clear" {
+                    lru_clear(c)
+                    print("- " + snap_lru(c))
+                } else {
+                    return 2
+                }
+            } else if mode == "bitset" {
+                if op == "set" {
+                    bitset_set_bit(ba, parse_int(t[1]))
+                    print("- " + snap_bitset(ba))
+                } else if op == "clear_bit" {
+                    bitset_clear_bit(ba, parse_int(t[1]))
+                    print("- " + snap_bitset(ba))
+                } else if op == "flip" {
+                    bitset_flip_bit(ba, parse_int(t[1]))
+                    print("- " + snap_bitset(ba))
+                } else if op == "test" {
+                    print(bstr(bitset_test(ba, parse_int(t[1]))) +
+                          " " + snap_bitset(ba))
+                } else if op == "setb" {
+                    bitset_set_bit(bb, parse_int(t[1]))
+                    print("- " + snap_bitset(ba) + " b=" +
+                          snap_bitset(bb))
+                } else if op == "clearb" {
+                    bitset_clear(bb)
+                    print("- " + snap_bitset(ba) + " b=" +
+                          snap_bitset(bb))
+                } else if op == "and" {
+                    bitset_and(ba, ba, bb)
+                    print("- " + snap_bitset(ba))
+                } else if op == "or" {
+                    bitset_or(ba, ba, bb)
+                    print("- " + snap_bitset(ba))
+                } else if op == "xor" {
+                    bitset_xor(ba, ba, bb)
+                    print("- " + snap_bitset(ba))
+                } else if op == "andnot" {
+                    bitset_andnot(ba, ba, bb)
+                    print("- " + snap_bitset(ba))
+                } else if op == "invert" {
+                    bitset_invert(ba, parse_int(t[1]))
+                    print("- " + snap_bitset(ba))
+                } else if op == "count" {
+                    print(str(bitset_count(ba)) + " " +
+                          snap_bitset(ba))
+                } else if op == "all" {
+                    print(bstr(bitset_all(ba, parse_int(t[1]))) +
+                          " " + snap_bitset(ba))
+                } else if op == "subset" {
+                    print(bstr(bitset_subset(ba, bb)) + " " +
+                          snap_bitset(ba))
+                } else if op == "disjoint" {
+                    print(bstr(bitset_disjoint(ba, bb)) + " " +
+                          snap_bitset(ba))
+                } else if op == "clear" {
+                    bitset_clear(ba)
+                    print("- " + snap_bitset(ba))
+                } else if op == "tostr" {
+                    print(bitset_to_string(ba) + " " +
+                          snap_bitset(ba))
+                } else {
+                    return 2
+                }
+            } else {
+                return 2
+            }
+        }
+        li += 1
+    }
+    return 0
+}
+EOF
+check_diff "$T/ache-collections-driver.ache"
+emit_diff "$T/ache-collections-driver.ache"
+"$SEED" emit-c "$T/ache-collections-driver.ache" > "$T/ache-collections-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-collections-driver" "$T/ache-collections-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL collections differential needs python3"; exit 1; }
+python3 - "$T/ache-collections-driver" <<'PYEOF' || { echo "FAIL collections differential"; exit 1; }
+import heapq, random, subprocess, sys
+from collections import deque, OrderedDict
+DRIVER = sys.argv[1]
+fails = 0
+total = 0
+
+def run_script(mode, ops, want_lines, label):
+    global fails, total
+    total += 1
+    script = "\n".join(ops) + "\n"
+    r = subprocess.run([DRIVER, mode], input=script.encode(),
+                       capture_output=True, timeout=30)
+    got = r.stdout.decode().splitlines()
+    if r.returncode != 0 or r.stderr or got != want_lines:
+        fails += 1
+        print("FAIL collections %s %s rc=%d err %r" %
+              (mode, label, r.returncode, r.stderr[:200]))
+        for i in range(max(len(got), len(want_lines))):
+            g = got[i] if i < len(got) else "<missing>"
+            w = want_lines[i] if i < len(want_lines) else "<extra>"
+            if g != w:
+                print("  op %d %r want %r got %r" %
+                      (i, ops[i] if i < len(ops) else "?", w, g))
+                break
+
+def snap_list(xs):
+    return "[" + " ".join(str(x) for x in xs) + "]"
+
+# ---- deque (int) ----
+def deque_script(rng, maxlen, nops):
+    d = deque(maxlen=None if maxlen < 0 else maxlen)
+    ops = ["init %d" % maxlen]
+    want = ["- []"]
+    for _ in range(nops):
+        r = rng.random()
+        if r < 0.30:
+            v = rng.randrange(10)
+            ops.append("append %d" % v); d.append(v); ret = "-"
+        elif r < 0.50:
+            v = rng.randrange(10)
+            ops.append("appendleft %d" % v); d.appendleft(v); ret = "-"
+        elif r < 0.62:
+            ops.append("pop")
+            ret = str(d.pop()) if d else "ERR"
+        elif r < 0.74:
+            ops.append("popleft")
+            ret = str(d.popleft()) if d else "ERR"
+        elif r < 0.78:
+            k = rng.randrange(-7, 8)
+            ops.append("rotate %d" % k); d.rotate(k); ret = "-"
+        elif r < 0.81:
+            ops.append("reverse"); d.reverse(); ret = "-"
+        elif r < 0.85:
+            v = rng.randrange(10)
+            ops.append("index %d" % v)
+            ret = str(d.index(v)) if v in d else "-1"
+        elif r < 0.88:
+            v = rng.randrange(10)
+            ops.append("count %d" % v); ret = str(d.count(v))
+        elif r < 0.92:
+            v = rng.randrange(10)
+            ops.append("remove %d" % v)
+            if v in d:
+                d.remove(v); ret = "1"
+            else:
+                ret = "0"
+        elif r < 0.95:
+            i = rng.randrange(-len(d) - 2, len(d) + 3)
+            v = rng.randrange(10)
+            ops.append("insert %d %d" % (i, v))
+            if maxlen >= 0 and len(d) >= maxlen:
+                ret = "ERR"
+            else:
+                d.insert(i, v); ret = "-"
+        elif r < 0.97:
+            i = rng.randrange(-len(d) - 2, len(d) + 2)
+            ops.append("get %d" % i)
+            try:
+                ret = str(d[i])
+            except IndexError:
+                ret = "ERR"
+        elif r < 0.98:
+            ops.append("extend_self"); d.extend(list(d)); ret = "-"
+        elif r < 0.99:
+            ops.append("extendleft_self")
+            d.extendleft(list(d)); ret = "-"
+        else:
+            ops.append("copy_eq"); ret = "1"
+        want.append("%s %s" % (ret, snap_list(d)))
+    ops.append("clear"); want.append("- []")
+    return ops, want
+
+for si, maxlen in enumerate([-1, 0, 1, 2, 3, 8, -1, 5]):
+    rng = random.Random(20270101 + si)
+    ops, want = deque_script(rng, maxlen, 200)
+    run_script("deque", ops, want, "random%d" % si)
+
+# Hand: growth while wrapped, rotate extremes, self-extend bounded.
+ops = ["init -1"] + ["append %d" % i for i in range(20)] + \
+      ["popleft"] * 15 + ["append %d" % i for i in range(20, 40)] + \
+      ["rotate 9223372036854775807", "rotate -9223372036854775808",
+       "get -1", "get 0", "insert -100 99", "insert 100 98",
+       "index 99", "remove 99", "copy_eq"]
+d = deque()
+want = ["- []"]
+for i in range(20):
+    d.append(i); want.append("- " + snap_list(d))
+for _ in range(15):
+    v = d.popleft(); want.append("%d %s" % (v, snap_list(d)))
+for i in range(20, 40):
+    d.append(i); want.append("- " + snap_list(d))
+d.rotate(9223372036854775807); want.append("- " + snap_list(d))
+d.rotate(-9223372036854775808); want.append("- " + snap_list(d))
+want.append("%d %s" % (d[-1], snap_list(d)))
+want.append("%d %s" % (d[0], snap_list(d)))
+d.insert(-100, 99); want.append("- " + snap_list(d))
+d.insert(100, 98); want.append("- " + snap_list(d))
+want.append("%d %s" % (d.index(99), snap_list(d)))
+d.remove(99); want.append("1 " + snap_list(d))
+want.append("1 " + snap_list(d))
+run_script("deque", ops, want, "hand-wrap")
+
+for maxlen, seq in [(3, [1, 2]), (3, [1, 2, 3]), (0, [1]), (1, [7])]:
+    for ext in ["extend_self", "extendleft_self"]:
+        d = deque(seq, maxlen=maxlen)
+        ops = ["init %d" % maxlen] + ["append %d" % v for v in seq]
+        dd = deque(maxlen=maxlen)
+        want = ["- []"]
+        for v in seq:
+            dd.append(v); want.append("- " + snap_list(dd))
+        if ext == "extend_self":
+            dd.extend(list(dd))
+        else:
+            dd.extendleft(list(dd))
+        ops.append(ext); want.append("- " + snap_list(dd))
+        run_script("deque", ops, want, "self-%s-%d" % (ext, maxlen))
+
+# ---- deque (string) ----
+def deque_str_script(rng, maxlen, nops):
+    pool = ["a", "bb", "ccc", "a", "x"]
+    d = deque(maxlen=None if maxlen < 0 else maxlen)
+    ops = ["init %d" % maxlen]; want = ["- []"]
+    for _ in range(nops):
+        r = rng.random()
+        if r < 0.35:
+            v = rng.choice(pool)
+            ops.append("append " + v); d.append(v); ret = "-"
+        elif r < 0.55:
+            v = rng.choice(pool)
+            ops.append("appendleft " + v); d.appendleft(v); ret = "-"
+        elif r < 0.70:
+            ops.append("pop"); ret = d.pop() if d else "ERR"
+        elif r < 0.85:
+            ops.append("popleft"); ret = d.popleft() if d else "ERR"
+        elif r < 0.90:
+            k = rng.randrange(-5, 6)
+            ops.append("rotate %d" % k); d.rotate(k); ret = "-"
+        elif r < 0.95:
+            v = rng.choice(pool)
+            ops.append("index " + v)
+            ret = str(d.index(v)) if v in d else "-1"
+        else:
+            v = rng.choice(pool)
+            ops.append("remove " + v)
+            if v in d:
+                d.remove(v); ret = "1"
+            else:
+                ret = "0"
+        want.append("%s %s" % (ret, snap_list(d)))
+    return ops, want
+
+for si, maxlen in enumerate([-1, 3, 0]):
+    rng = random.Random(20270201 + si)
+    ops, want = deque_str_script(rng, maxlen, 150)
+    run_script("deque_str", ops, want, "random%d" % si)
+
+# ---- heap (int) ----
+def heap_line(ret, h):
+    if h:
+        return "%s len=%d peek=%d" % (ret, len(h), h[0])
+    return "%s len=0" % ret
+
+# Bulk loads come in bursts followed by heapify: touching a dirty
+# heap any other way traps in the library, by design.
+def heap_script2(rng, nops):
+    h = []
+    ops = ["init"]; want = ["- len=0"]
+    i = 0
+    while i < nops:
+        r = rng.random()
+        if r < 0.15:
+            # bulk load burst then heapify
+            for _ in range(rng.randrange(1, 8)):
+                v = rng.randrange(-5, 20)
+                ops.append("load %d" % v); h.append(v)
+                want.append("- len=%d" % len(h)); i += 1
+            ops.append("heapify"); heapq.heapify(h)
+            want.append(heap_line("-", h)); i += 1
+            continue
+        if r < 0.55:
+            v = rng.choice([rng.randrange(-5, 20), -9223372036854775808,
+                            9223372036854775807, 0])
+            ops.append("push %d" % v); heapq.heappush(h, v)
+            want.append(heap_line("-", h))
+        elif r < 0.75:
+            ops.append("pop")
+            want.append(heap_line(str(heapq.heappop(h)), h) if h
+                        else "ERR len=0")
+        elif r < 0.85:
+            v = rng.randrange(-5, 20)
+            ops.append("pushpop %d" % v)
+            want.append(heap_line(str(heapq.heappushpop(h, v)), h))
+        elif r < 0.95:
+            v = rng.randrange(-5, 20)
+            ops.append("replace %d" % v)
+            want.append(heap_line(str(heapq.heapreplace(h, v)), h)
+                        if h else "ERR len=0")
+        else:
+            ops.append("clear"); h = []
+            want.append("- len=0")
+        i += 1
+    ops.append("drain")
+    out = []
+    while h:
+        out.append(heapq.heappop(h))
+    want.append("%s len=0" % snap_list(out))
+    return ops, want
+
+for si in range(6):
+    rng = random.Random(20270301 + si)
+    ops, want = heap_script2(rng, 200)
+    run_script("heap", ops, want, "random%d" % si)
+
+# ---- priority queue: oracle (prio, seq, item), FIFO ties ----
+def pq_line(ret, h):
+    if h:
+        return "%s len=%d peek=%d:%s" % (ret, len(h), h[0][0], h[0][2])
+    return "%s len=0" % ret
+
+def pq_script(rng, nops):
+    h = []; seq = 0
+    ops = ["init"]; want = ["- len=0"]
+    i = 0
+    while i < nops:
+        r = rng.random()
+        if r < 0.15:
+            for _ in range(rng.randrange(1, 8)):
+                p = rng.randrange(4); it = rng.choice("abcdef")
+                ops.append("load %d %s" % (p, it))
+                h.append((p, seq, it)); seq += 1
+                want.append("- len=%d" % len(h)); i += 1
+            ops.append("heapify"); heapq.heapify(h)
+            want.append(pq_line("-", h)); i += 1
+            continue
+        if r < 0.55:
+            p = rng.randrange(4); it = rng.choice("abcdef")
+            ops.append("push %d %s" % (p, it))
+            heapq.heappush(h, (p, seq, it)); seq += 1
+            want.append(pq_line("-", h))
+        elif r < 0.75:
+            ops.append("pop")
+            if h:
+                e = heapq.heappop(h)
+                want.append(pq_line("%d:%s" % (e[0], e[2]), h))
+            else:
+                want.append("ERR len=0")
+        elif r < 0.85:
+            p = rng.randrange(4); it = rng.choice("abcdef")
+            ops.append("pushpop %d %s" % (p, it))
+            e = heapq.heappushpop(h, (p, seq, it)); seq += 1
+            want.append(pq_line("%d:%s" % (e[0], e[2]), h))
+        elif r < 0.95:
+            p = rng.randrange(4); it = rng.choice("abcdef")
+            ops.append("replace %d %s" % (p, it))
+            if h:
+                e = heapq.heapreplace(h, (p, seq, it)); seq += 1
+                want.append(pq_line("%d:%s" % (e[0], e[2]), h))
+            else:
+                want.append("ERR len=0")
+        else:
+            ops.append("clear"); h = []; seq = 0
+            want.append("- len=0")
+        i += 1
+    ops.append("drain")
+    out = []
+    while h:
+        e = heapq.heappop(h); out.append("%d:%s" % (e[0], e[2]))
+    want.append("%s len=0" % snap_list(out))
+    return ops, want
+
+for si in range(6):
+    rng = random.Random(20270401 + si)
+    ops, want = pq_script(rng, 200)
+    run_script("pq", ops, want, "random%d" % si)
+
+# Tie torture: equal priorities, reverse-alpha items -> FIFO.
+ops = ["init", "push 1 b", "push 1 a", "push 1 c", "drain"]
+want = ["- len=0", "- len=1 peek=1:b", "- len=2 peek=1:b",
+        "- len=3 peek=1:b", "[1:b 1:a 1:c] len=0"]
+run_script("pq", ops, want, "tie-fifo")
+
+# ---- DSU: partition oracle ----
+class UF:
+    def __init__(self, n):
+        self.p = list(range(n)); self.s = [1] * n; self.c = n
+    def find(self, x):
+        if not 0 <= x < len(self.p):
+            return -1
+        r = x
+        while self.p[r] != r:
+            r = self.p[r]
+        while self.p[x] != r:
+            self.p[x], x = r, self.p[x]
+        return r
+    def union(self, a, b):
+        if not (0 <= a < len(self.p) and 0 <= b < len(self.p)):
+            return 0
+        ra, rb = self.find(a), self.find(b)
+        if ra == rb:
+            return 0
+        if self.s[ra] < self.s[rb] or \
+           (self.s[ra] == self.s[rb] and rb < ra):
+            ra, rb = rb, ra
+        self.p[rb] = ra; self.s[ra] += self.s[rb]; self.s[rb] = 0
+        self.c -= 1
+        return 1
+
+def snap_uf(u):
+    groups = {}
+    for i in range(len(u.p)):
+        groups.setdefault(u.find(i), []).append(i)
+    parts = sorted(groups.values(), key=lambda g: g[0])
+    return "[" + "|".join(",".join(str(x) for x in g)
+                           for g in parts) + "] c=%d" % u.c
+
+def dsu_script(rng, n0, nops):
+    u = UF(n0)
+    ops = ["init %d" % n0]; want = ["- " + snap_uf(u)]
+    for _ in range(nops):
+        n = len(u.p)
+        r = rng.random()
+        if r < 0.45:
+            a = rng.randrange(-2, n + 2); b = rng.randrange(-2, n + 2)
+            ops.append("union %d %d" % (a, b))
+            ret = str(u.union(a, b))
+        elif r < 0.60:
+            a = rng.randrange(-2, n + 2); b = rng.randrange(-2, n + 2)
+            ops.append("connected %d %d" % (a, b))
+            ok = 0 <= a < n and 0 <= b < n and u.find(a) == u.find(b)
+            ret = "1" if ok else "0"
+        elif r < 0.70:
+            a = rng.randrange(-2, n + 2)
+            ops.append("size %d" % a)
+            ret = str(u.s[u.find(a)]) if 0 <= a < n else "-1"
+        elif r < 0.78:
+            a = rng.randrange(-2, n + 2)
+            ops.append("find %d" % a)
+            ret = "1/1" if 0 <= a < n else "0/0"
+        elif r < 0.88:
+            ops.append("add")
+            ret = str(len(u.p))
+            u.p.append(len(u.p)); u.s.append(1); u.c += 1
+        elif r < 0.96:
+            k = rng.randrange(-1, n + 6)
+            ops.append("ensure %d" % k)
+            if k < 0:
+                ret = "0"
+            else:
+                while len(u.p) < k:
+                    u.p.append(len(u.p)); u.s.append(1); u.c += 1
+                ret = "1"
+        else:
+            ops.append("clear")
+            u = UF(0); ret = "-"
+        want.append("%s %s" % (ret, snap_uf(u)))
+    return ops, want
+
+for si, n0 in enumerate([0, 1, 5, 16, 16]):
+    rng = random.Random(20270501 + si)
+    ops, want = dsu_script(rng, n0, 200)
+    run_script("dsu", ops, want, "random%d" % si)
+
+# Kruskal hand case.
+ops = ["init 5", "union 0 1", "union 1 2", "union 0 2",
+       "union 2 3", "union 3 4", "union 1 4", "size 0"]
+u = UF(5); want = ["- " + snap_uf(u)]
+for a, b in [(0, 1), (1, 2), (0, 2), (2, 3), (3, 4), (1, 4)]:
+    want.append("%d %s" % (u.union(a, b), snap_uf(u)))
+want.append("5 " + snap_uf(u))
+run_script("dsu", ops, want, "kruskal")
+
+# ---- LRU: OrderedDict oracle ----
+class LRU:
+    def __init__(self, cap):
+        self.cap = cap; self.d = OrderedDict()
+        self.h = self.m = self.e = 0
+    def get(self, k):
+        if k in self.d:
+            self.h += 1; self.d.move_to_end(k)
+            return "1:%d" % self.d[k]
+        self.m += 1
+        return "0:0"
+    def peek(self, k):
+        return "1:%d" % self.d[k] if k in self.d else "0:0"
+    def put(self, k, v):
+        if self.cap == 0:
+            return "0"
+        self.d[k] = v; self.d.move_to_end(k)
+        if self.cap > 0 and len(self.d) > self.cap:
+            self.d.popitem(last=False); self.e += 1
+        return "1"
+    def snap(self):
+        inner = " ".join("%s=%d" % kv for kv in self.d.items())
+        return "[%s] h=%d m=%d e=%d" % (inner, self.h, self.m, self.e)
+
+def lru_script(rng, cap, nops):
+    c = LRU(cap)
+    pool = ["k%d" % i for i in range(max(3, (cap if cap > 0 else 4) * 3))]
+    ops = ["init %d" % cap]; want = ["- " + c.snap()]
+    for _ in range(nops):
+        r = rng.random(); k = rng.choice(pool)
+        if r < 0.45:
+            ops.append("get " + k); ret = c.get(k)
+        elif r < 0.85:
+            v = rng.choice([0, -1, rng.randrange(100)])
+            ops.append("put %s %d" % (k, v)); ret = c.put(k, v)
+        elif r < 0.90:
+            ops.append("peek " + k); ret = c.peek(k)
+        elif r < 0.94:
+            ops.append("has " + k); ret = "1" if k in c.d else "0"
+        elif r < 0.98:
+            ops.append("remove " + k)
+            if k in c.d:
+                del c.d[k]; ret = "1"
+            else:
+                ret = "0"
+        else:
+            ops.append("clear")
+            c.d.clear(); c.h = c.m = c.e = 0; ret = "-"
+        want.append("%s %s" % (ret, c.snap()))
+    return ops, want
+
+for si, cap in enumerate([0, 1, 2, 3, 5, 16, -1]):
+    rng = random.Random(20270601 + si)
+    ops, want = lru_script(rng, cap, 300)
+    run_script("lru", ops, want, "random%d" % si)
+
+# Tombstone stress: cap 3, 2000 distinct keys.
+ops = ["init 3"]; c = LRU(3); want = ["- " + c.snap()]
+for i in range(2000):
+    k = "key%d" % i
+    ops.append("put %s %d" % (k, i)); want.append("%s %s" % (c.put(k, i), c.snap()))
+    if i % 97 == 0:
+        ops.append("get key0"); want.append("%s %s" % (c.get("key0"), c.snap()))
+        ops.append("get " + k); want.append("%s %s" % (c.get(k), c.snap()))
+run_script("lru", ops, want, "tombstone")
+
+# ---- bitset: Python int oracle ----
+def snap_bits(x):
+    idx = [i for i in range(x.bit_length()) if (x >> i) & 1]
+    return snap_list(idx)
+
+def bitset_script(rng, nops):
+    a = 0; b = 0
+    ops = []; want = []
+    bounds = [0, 1, 62, 63, 64, 65, 127, 128, 129, 199, 200, 1000]
+    for _ in range(nops):
+        r = rng.random()
+        i = rng.choice(bounds) if rng.random() < 0.5 else rng.randrange(220)
+        if r < 0.30:
+            ops.append("set %d" % i); a |= 1 << i; ret = "-"
+            want.append("%s %s" % (ret, snap_bits(a)))
+        elif r < 0.42:
+            ops.append("clear_bit %d" % i); a &= ~(1 << i)
+            want.append("- " + snap_bits(a))
+        elif r < 0.54:
+            ops.append("flip %d" % i); a ^= 1 << i
+            want.append("- " + snap_bits(a))
+        elif r < 0.62:
+            ops.append("test %d" % i)
+            want.append("%d %s" % ((a >> i) & 1, snap_bits(a)))
+        elif r < 0.72:
+            ops.append("setb %d" % i); b |= 1 << i
+            want.append("- %s b=%s" % (snap_bits(a), snap_bits(b)))
+        elif r < 0.76:
+            ops.append("clearb"); b = 0
+            want.append("- %s b=%s" % (snap_bits(a), snap_bits(b)))
+        elif r < 0.84:
+            op = rng.choice(["and", "or", "xor", "andnot"])
+            ops.append(op)
+            a = {"and": a & b, "or": a | b, "xor": a ^ b,
+                 "andnot": a & ~b}[op]
+            want.append("- " + snap_bits(a))
+        elif r < 0.88:
+            n = rng.choice([0, 1, 63, 64, 65, 128, 201])
+            ops.append("invert %d" % n)
+            a = (a ^ ((1 << n) - 1)) & ((1 << n) - 1) if n else 0
+            want.append("- " + snap_bits(a))
+        elif r < 0.92:
+            ops.append("count")
+            want.append("%d %s" % (a.bit_count(), snap_bits(a)))
+        elif r < 0.95:
+            n = rng.choice([0, 1, 64, 65, 200])
+            ops.append("all %d" % n)
+            ok = a & ((1 << n) - 1) == (1 << n) - 1 if n else True
+            want.append("%d %s" % (1 if ok else 0, snap_bits(a)))
+        elif r < 0.97:
+            ops.append("subset")
+            want.append("%d %s" % (1 if a | b == b else 0, snap_bits(a)))
+        elif r < 0.99:
+            ops.append("disjoint")
+            want.append("%d %s" % (1 if a & b == 0 else 0, snap_bits(a)))
+        else:
+            ops.append("tostr")
+            want.append("%s %s" % (bin(a)[2:], snap_bits(a)))
+    return ops, want
+
+for si in range(6):
+    rng = random.Random(20270701 + si)
+    ops, want = bitset_script(rng, 200)
+    run_script("bitset", ops, want, "random%d" % si)
+
+# ---- traps: one process each, rc=1, stderr, empty stdout ----
+TRAPS = ["deque_pop", "deque_popleft", "deque_insert_full",
+         "deque_bad_maxlen", "deque_get_oob", "deque_bad_handle",
+         "deque_wrong_kind", "deque_str_pop", "heap_pop",
+         "heap_peek", "heap_replace", "heap_dirty_pop",
+         "heap_wrong_kind", "pq_pop", "pq_dirty_push",
+         "dsu_bad_new", "dsu_bad_handle", "lru_bad_cap",
+         "lru_bad_handle", "bitset_neg_set", "bitset_neg_test",
+         "bitset_neg_invert", "bitset_bad_handle"]
+for name in TRAPS:
+    total += 1
+    r = subprocess.run([DRIVER, "trap", name], input=b"",
+                       capture_output=True, timeout=30)
+    if r.returncode != 1 or not r.stderr or r.stdout:
+        fails += 1
+        print("FAIL collections trap %s rc=%d out %r err %r"
+              % (name, r.returncode, r.stdout, r.stderr))
+
+print("collections differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
 # Runnable example programs that do real work: examples/wc.ache is
 # standalone; examples/json-pretty.ache and examples/csv-sum.ache
 # are main-only files built by concatenation over std/json.ache
@@ -5310,7 +6435,8 @@ echo "PASS examples gallery"
 # and docs/language.md is executed here. Convention: an `ache`
 # block is a complete program, `ache-std-json`/`ache-std-csv`/
 # `ache-std-builder`/`ache-std-test`/`ache-std-args`/`ache-std-text`/
-# `ache-std-time`/`ache-std-path`/`ache-std-hash`/`ache-std-regex`
+# `ache-std-time`/`ache-std-path`/`ache-std-hash`/`ache-std-regex`/
+# `ache-std-collections`
 # prepend that std/ file (concatenation is
 # how the library is used), and a `sh` block runs with bash -e
 # in one shared scratch tree holding seed/ache.c and
@@ -5336,7 +6462,8 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
         if tag not in ("ache", "ache-std-json", "ache-std-csv",
                        "ache-std-builder", "ache-std-test",
                        "ache-std-args", "ache-std-text", "ache-std-time",
-                       "ache-std-path", "ache-std-hash", "ache-std-regex", "sh"):
+                       "ache-std-path", "ache-std-hash", "ache-std-regex",
+                       "ache-std-collections", "sh"):
             print("FAIL docs snippet: unknown fence tag %r in %s" % (tag, doc))
             sys.exit(1)
         if i + 1 >= len(blocks) or blocks[i + 1][0] != "text":
@@ -5352,8 +6479,8 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
             f.write(blocks[i + 1][1])
         manifest.append("%s %s %s" % (tag, src, exp))
         i += 2
-if len(manifest) != 22:
-    print("FAIL docs snippet count %d, want 22" % len(manifest))
+if len(manifest) != 23:
+    print("FAIL docs snippet count %d, want 23" % len(manifest))
     sys.exit(1)
 with open(os.path.join(out, "manifest"), "w") as f:
     f.write("\n".join(manifest) + "\n")
@@ -5389,6 +6516,7 @@ while read -r docs_tag docs_src docs_exp; do
                 ache-std-path) cat std/path.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-hash) cat std/hash.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-regex) cat std/regex.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-collections) cat std/collections.ache "$docs_src" > "$docs_src.ache" ;;
             esac
             "$SEED" emit-c "$docs_src.ache" > "$docs_src.c" \
                 || { echo "FAIL docs snippet emit $docs_src"; exit 1; }

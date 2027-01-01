@@ -7,8 +7,8 @@ that the test suite extracts, compiles, runs, and compares
 against the `text` block that follows it. Blocks tagged
 `ache-std-json`, `ache-std-csv`, `ache-std-builder`,
 `ache-std-test`, `ache-std-args`, `ache-std-text`,
-`ache-std-time`, `ache-std-path`, `ache-std-hash`, or
-`ache-std-regex` are run
+`ache-std-time`, `ache-std-path`, `ache-std-hash`,
+`ache-std-regex`, or `ache-std-collections` are run
 with the corresponding `std/` file concatenated above them,
 which is how the standard library is used today.
 
@@ -517,6 +517,16 @@ limits in detail; the short version:
   `regex_find_all` and `regex_replace`, with Python `re`
   leftmost-first semantics on byte strings. One compiled pattern
   at a time; no backreferences or lookahead.
+- `std/collections.ache` -- deques, heaps, disjoint-set union, an
+  LRU cache and bitsets behind int handles, so many can be live
+  at once: `deque_int_new` / `deque_str_new` (bounded or not),
+  `heap_new` and `heap_new_pq` (equal priorities pop FIFO),
+  `dsu_new` / `dsu_union`, `lru_new` / `lru_get` / `lru_put`
+  (string to int), and `bitset_new` with word-parallel
+  `bitset_and` / `bitset_or` / `bitset_xor`. Semantics follow
+  Python's `collections.deque`, `heapq`, `OrderedDict` and int
+  bitsets where those exist; `collections_reset()` invalidates
+  every handle.
 
 ```ache-std-json
 fn main() {
@@ -710,10 +720,43 @@ example
 a#b#
 ```
 
+```ache-std-collections
+fn main() {
+    let d = deque_int_new(3)
+    deque_int_append(d, 1)
+    deque_int_appendleft(d, 0)
+    deque_int_append(d, 2)
+    deque_int_append(d, 3)
+    print(deque_int_get(d, 0))
+    print(deque_int_pop(d))
+    let pq = heap_new_pq()
+    heap_pq_push(pq, 2, "later")
+    heap_pq_push(pq, 1, "first")
+    print(heap_pq_pop(pq).item)
+    let cache = lru_new(2)
+    lru_put(cache, "a", 1)
+    print(lru_get(cache, "a").value)
+    let bs = bitset_new()
+    bitset_set_bit(bs, 64)
+    bitset_set_bit(bs, 3)
+    print(bitset_count(bs))
+    print(bitset_first(bs))
+}
+```
+
+```text
+1
+3
+first
+1
+2
+3
+```
+
 Handles in the json, csv and builder libraries are bare ints into
 append-only arenas: old handles stay valid after later parses, and
-a `json_reset()` / `csv_reset()` / `builder_reset()` invalidates
-every handle. The headers state the honest limits (for JSON:
+a `json_reset()` / `csv_reset()` / `builder_reset()` /
+`collections_reset()` invalidates every handle. The headers state the honest limits (for JSON:
 int64 integers, no `\u0000`, nesting capped at 512; for CSV:
 stricter than Python's reader about stray quotes; for the
 builder: nothing is ever freed).
