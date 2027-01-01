@@ -508,6 +508,10 @@ class Converter:
             if t == "bool":
                 self.helpers.add("bool_str")
                 return "print(py_bool_str(%s))" % args[0]
+            if t == "float":
+                # Ache print(float) is %g; str_float is shortest
+                # round-trip, matching Python repr.
+                return "print(str_float(%s))" % args[0]
             return "print(%s)" % args[0]
         if name == "len":
             t = self.type_hint(node.args[0], env)

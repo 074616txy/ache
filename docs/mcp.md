@@ -189,9 +189,9 @@ Every refusal is `{line, code, message}`. Common codes:
 - **Strings are bytes.** `len`, indexing and slicing are byte
   operations. ASCII converts exactly; non-ASCII text passes
   through as UTF-8 bytes but character semantics differ.
-- **Float printing** uses Ache's `%g`-style formatting, not
-  Python's `repr`. Differential tests will catch programs that
-  print floats with many digits.
+- **Float printing** goes through `str_float` (shortest
+  round-trip, matching Python `repr`), never Ache's `%g`
+  `print(float)`.
 - **Dict values are int** (Ache maps are string → int). Dicts with
   other value types are refused at check time.
 - Conversion speed is milliseconds for small libraries (the
