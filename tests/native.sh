@@ -6447,7 +6447,6 @@ done <<'EOF'
 operator % on float|fn main() -> int { print(1.5 % 1.0) return 0 }
 operand types for ==|fn main() -> int { print(1.0 == 1) return 0 }
 operand types for +|fn main() -> int { print(true + 1.5) return 0 }
-array element type|fn main() -> int { let a = [1.5, 2.5] print(len(a)) return 0 }
 assignment type|fn main() -> int { let mut x = 1.0 x = 2 print(x) return 0 }
 assignment type|fn main() -> int { let mut x = 1 x = 2.0 print(x) return 0 }
 return type|fn f() -> float { return 1 } fn main() -> int { print(f()) return 0 }
@@ -6712,7 +6711,6 @@ let annotation type mismatch: 'float'|fn main() -> int { let x: float = 1 return
 let annotation type mismatch: '[string]'|fn main() -> int { let x: [string] = [1] return 0 }
 let annotation type mismatch: 'int'|let g: int = "hi" fn main() -> int { return 0 }
 unknown type 'Nope'|fn main() -> int { let x: Nope = 1 return 0 }
-unknown type '[float]'|fn main() -> int { let x: [float] = [1.5] return 0 }
 EOF
 printf '%s\n' 'fn main() -> int { let x: bool = true print(x) return 0 }' >annotbool.ache
 "$tmp/seed" check annotbool.ache >/dev/null
@@ -6720,6 +6718,51 @@ timeout 30 env -i PATH=/none ./N3 build annotbool.ache -o annotbool.bin
 timeout 30 env -i PATH=/none ./annotbool.bin >"$tmp/out"
 printf '1\n' | cmp - "$tmp/out"
 echo "PASS native let annotation validation"
+# Array parameters and returns lower for [int] and [string]; an
+# empty literal fits either at a call, return or assignment.
+# [float] and [bool] reject cleanly: lower has no float or bool
+# array kind yet. Provenance matches the checker (covered in
+# run.sh): a parameter is an immutable view and a call result
+# may alias one, so neither binds mutably; copy() is the way out.
+cat >arrayflow.ache <<'EOF'
+fn sum(xs: [int]) -> int { return xs[0] + xs[1] }
+fn names() -> [string] { return [] }
+fn first(xs: [string]) -> string { return xs[0] }
+fn take(xs: [string]) -> int { return len(xs) }
+fn make() -> [int] { return [1] }
+fn main() -> int {
+    let mut a = [3, 4]
+    print(sum(a))
+    print(len(names()))
+    print(first(["x", "y"]))
+    print(take([]))
+    let mut empty: [string] = []
+    empty = []
+    print(len(empty))
+    let mut made = copy(make())
+    push(made, 2)
+    print(len(made))
+    return 0
+}
+EOF
+"$tmp/seed" check arrayflow.ache >/dev/null
+timeout 30 env -i PATH=/none ./N3 build arrayflow.ache -o arrayflow.bin
+timeout 30 env -i PATH=/none ./arrayflow.bin >"$tmp/out"
+printf '7\n0\nx\n0\n0\n2\n' | cmp - "$tmp/out"
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >arraybad.ache
+    "$tmp/seed" check arraybad.ache >/dev/null
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build arraybad.ache -o arraybad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e arraybad.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $name" "$tmp/err"
+done <<'EOF'
+type [bool]|fn f(xs: [bool]) -> int { return len(xs) } fn main() -> int { return f([true]) }
+type [bool]|fn f() -> [bool] { return [true] } fn main() -> int { return len(f()) }
+type [float]|fn f(xs: [float]) -> int { return len(xs) } fn main() -> int { return f([1.5]) }
+EOF
+echo "PASS native array parameters and returns"
 # Legal programs outside the lowered subset: the checker accepts
 # them, so the lowerer must refuse by name instead of miscompiling.
 while IFS='|' read -r want src; do
