@@ -8,8 +8,8 @@ against the `text` block that follows it. Blocks tagged
 `ache-std-json`, `ache-std-csv`, `ache-std-builder`,
 `ache-std-test`, `ache-std-args`, `ache-std-text`,
 `ache-std-time`, `ache-std-path`, `ache-std-hash`,
-`ache-std-regex`, `ache-std-collections`, or
-`ache-std-encoding` are run
+`ache-std-regex`, `ache-std-collections`,
+`ache-std-encoding`, or `ache-std-math` are run
 with the corresponding `std/` file concatenated above them,
 which is how the standard library is used today.
 
@@ -541,6 +541,19 @@ limits in detail; the short version:
   errors; a result that would contain NUL is an error, so
   varint 0 is unrepresentable.
 
+- `std/math.ache` -- transcendental and special functions beside
+  the `abs` / `min` / `max` / `floor` / `ceil` / `sqrt` builtins:
+  `math_exp` / `math_log` / `math_pow`, trig and inverse trig,
+  hyperbolics, `math_gamma` / `math_lgamma`, `math_erf` /
+  `math_erfc`, `math_hypot`, `math_cbrt`, `math_fmod` and
+  constants as functions (`math_pi()`, `math_e()`). Stateless
+  and reentrant. Semantics are IEEE/C style where Python's
+  `math` raises: a domain error is a value, so `math_log(0.0)`
+  is `-inf` and `math_log(-1.0)` is NaN, never a trap. Accurate
+  to a few ulp on ordinary arguments, and trig range reduction
+  stays exact for huge arguments (Payne-Hanek in integer
+  limbs), as the header states.
+
 ```ache-std-json
 fn main() {
     let root = json_parse("{\"name\": \"ache\", \"n\": 42}")
@@ -787,6 +800,28 @@ a b+c
 ac02
 0
 6
+```
+
+```ache-std-math
+fn main() {
+    print(math_sin(math_pi() / 2.0))
+    print(math_log(math_e()))
+    print(math_gamma(5.0))
+    print(math_hypot(3.0, 4.0))
+    print(math_pow(2.0, 10.0))
+    print(math_cbrt(-8.0))
+    print(math_log(0.0))
+}
+```
+
+```text
+1
+1
+24
+5
+1024
+-2
+-inf
 ```
 
 Handles in the json, csv and builder libraries are bare ints into

@@ -6648,6 +6648,232 @@ check("svarint-enc 0", run("svarint-enc", "0"),
 print("encoding differential: %d cases, %d failures" % (total, fails))
 sys.exit(1 if fails else 0)
 PYEOF
+# std/math.ache is pure Ache with no main of its own; use is by
+# concatenation, so the driver below is the library plus a main
+# taking a mode and one or two float arguments, printing the
+# result with str_float (exact round-trip) so the python block
+# can diff numerically against Python's math module. Semantics
+# are IEEE/C style where Python raises: the oracle translates
+# ValueError/OverflowError into the documented nan/inf values,
+# and the pinned special cases (log(0) = -inf, gamma poles,
+# pow NaN exceptions, atan2 signed zeros, hypot(inf, nan) = inf)
+# are asserted explicitly. Transcendentals are compared at
+# 1e-12 relative (sin/cos/erf also pass on absolute error, since
+# they cross zero); measured worst cases are far tighter.
+cat std/math.ache > "$T/ache-math-driver.ache"
+cat >> "$T/ache-math-driver.ache" <<'EOF'
+
+fn show(v: float) {
+    print(str_float(v))
+}
+
+fn main() {
+    let mode = arg(1)
+    let x = parse_float(arg(2))
+    let mut y = 0.0
+    if arg_count() > 3 {
+        y = parse_float(arg(3))
+    }
+    if mode == "exp" { show(math_exp(x)) }
+    else if mode == "expm1" { show(math_expm1(x)) }
+    else if mode == "log" { show(math_log(x)) }
+    else if mode == "log2" { show(math_log2(x)) }
+    else if mode == "log10" { show(math_log10(x)) }
+    else if mode == "log1p" { show(math_log1p(x)) }
+    else if mode == "pow" { show(math_pow(x, y)) }
+    else if mode == "cbrt" { show(math_cbrt(x)) }
+    else if mode == "hypot" { show(math_hypot(x, y)) }
+    else if mode == "sin" { show(math_sin(x)) }
+    else if mode == "cos" { show(math_cos(x)) }
+    else if mode == "tan" { show(math_tan(x)) }
+    else if mode == "asin" { show(math_asin(x)) }
+    else if mode == "acos" { show(math_acos(x)) }
+    else if mode == "atan" { show(math_atan(x)) }
+    else if mode == "atan2" { show(math_atan2(x, y)) }
+    else if mode == "sinh" { show(math_sinh(x)) }
+    else if mode == "cosh" { show(math_cosh(x)) }
+    else if mode == "tanh" { show(math_tanh(x)) }
+    else if mode == "asinh" { show(math_asinh(x)) }
+    else if mode == "acosh" { show(math_acosh(x)) }
+    else if mode == "atanh" { show(math_atanh(x)) }
+    else if mode == "gamma" { show(math_gamma(x)) }
+    else if mode == "lgamma" { show(math_lgamma(x)) }
+    else if mode == "erf" { show(math_erf(x)) }
+    else if mode == "erfc" { show(math_erfc(x)) }
+    else if mode == "fmod" { show(math_fmod(x, y)) }
+    else if mode == "remainder" { show(math_remainder(x, y)) }
+    else if mode == "trunc" { show(math_trunc(x)) }
+    else if mode == "round" { show(math_round(x)) }
+    else if mode == "copysign" { show(math_copysign(x, y)) }
+    else if mode == "factorial" { show(math_factorial(parse_int(arg(2)))) }
+    else { eprint("unknown mode") exit(2) }
+}
+EOF
+check_diff "$T/ache-math-driver.ache"
+emit_diff "$T/ache-math-driver.ache"
+"$SEED" emit-c "$T/ache-math-driver.ache" > "$T/ache-math-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-math-driver" "$T/ache-math-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL math differential needs python3"; exit 1; }
+python3 - "$T/ache-math-driver" <<'PYEOF' || { echo "FAIL math differential"; exit 1; }
+import math, random, subprocess, sys
+
+DRIVER = sys.argv[1]
+random.seed(42)
+total = 0
+fails = 0
+
+def run(mode, *args):
+    argv = [DRIVER, mode] + [repr(a) for a in args]
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        return None
+    return float(r.stdout.strip())
+
+def check(mode, args, want, tol=2e-12):
+    global total, fails
+    total += 1
+    got = run(mode, *args)
+    if got is None:
+        fails += 1
+        print("FAIL math %s %r: driver failed" % (mode, args))
+        return
+    if math.isnan(want):
+        ok = math.isnan(got)
+    elif math.isinf(want):
+        ok = got == want
+    elif want == 0:
+        ok = got == 0 and math.copysign(1, got) == math.copysign(1, want)
+    else:
+        ok = (abs(got - want) <= tol * abs(want)
+              or abs(got - want) <= 1e-12)
+    if not ok:
+        fails += 1
+        print("FAIL math %s %r want %r got %r" % (mode, args, want, got))
+
+def py(f, *a):
+    try:
+        return f(*a)
+    except ValueError:
+        return math.nan
+    except OverflowError:
+        return math.inf
+
+unary = {
+ "exp": (math.exp, [random.uniform(-745, 709) for _ in range(60)]
+         + [0, -0.0, 1, -1, 709.782712893384, 710,
+            -745.1332191019411, -746, math.inf, -math.inf, math.nan]),
+ "expm1": (math.expm1, [random.uniform(-10, 10) for _ in range(40)]
+           + [0, -0.0, 1e-16, -1e-16, 710, -100]),
+ "log": (math.log, [10 ** random.uniform(-308, 308) for _ in range(60)]
+         + [1, 5e-324, math.inf, math.nan]),
+ "log2": (math.log2, [10 ** random.uniform(-300, 300) for _ in range(30)]
+          + [8, 0.5, 5e-324]),
+ "log10": (math.log10, [10 ** random.uniform(-300, 300) for _ in range(30)]
+           + [1000, 0.001]),
+ "log1p": (math.log1p, [random.uniform(-0.99, 10) for _ in range(40)]
+           + [0, -0.0, 1e-16]),
+ "cbrt": (math.cbrt, [random.uniform(-1e6, 1e6) for _ in range(40)]
+          + [-8, 27, 0, -0.0, 1e308, -1e308]),
+ "sin": (math.sin, [random.uniform(-1e6, 1e6) for _ in range(60)]
+         + [0, -0.0, math.pi, math.pi / 2, math.inf, math.nan]),
+ "cos": (math.cos, [random.uniform(-1e6, 1e6) for _ in range(60)]
+         + [0, math.pi, math.pi / 2]),
+ "tan": (math.tan, [random.uniform(-100, 100) for _ in range(60)]
+         + [0, -0.0, 1, math.pi / 4]),
+ "asin": (math.asin, [random.uniform(-1, 1) for _ in range(40)]
+          + [1, -1, 2, 0, -0.0]),
+ "acos": (math.acos, [random.uniform(-1, 1) for _ in range(40)]
+          + [1, -1, 0]),
+ "atan": (math.atan, [random.uniform(-1e6, 1e6) for _ in range(40)]
+          + [0, -0.0, 1, math.inf, -math.inf]),
+ "sinh": (math.sinh, [random.uniform(-710, 710) for _ in range(40)]
+          + [0, -0.0, 710.4758600739439, 711]),
+ "cosh": (math.cosh, [random.uniform(-710, 710) for _ in range(40)]
+          + [0, 711]),
+ "tanh": (math.tanh, [random.uniform(-30, 30) for _ in range(40)]
+          + [0, -0.0, 1e308, -1e308]),
+ "asinh": (math.asinh, [random.uniform(-1e6, 1e6) for _ in range(30)]
+           + [0, -0.0, 1e308, -1e308]),
+ "acosh": (math.acosh, [1 + random.uniform(0, 1e6) for _ in range(30)]
+           + [1, 0.5, 1e308]),
+ "atanh": (math.atanh, [random.uniform(-0.999, 0.999) for _ in range(30)]
+           + [0, -0.0, 2]),
+ "gamma": (math.gamma, [random.uniform(-30, 171) for _ in range(60)]
+           + [0.5, 5, 1, 2, -0.5, 171, 172, math.inf]),
+ "lgamma": (math.lgamma, [random.uniform(-30, 1000) for _ in range(40)]
+            + [0.5, 5, -0.5, 172, 1e308]),
+ "erf": (math.erf, [random.uniform(-6, 6) for _ in range(40)]
+         + [0, -0.0, 1, math.inf, -math.inf]),
+ "erfc": (math.erfc, [random.uniform(-6, 10) for _ in range(40)]
+          + [0, 1, 3, 10, 27]),
+ "trunc": (lambda v: math.copysign(math.floor(abs(v)), v),
+           [1.9, -1.9, 0.5, -0.5, 1e308]),
+}
+for mode, (f, xs) in unary.items():
+    for x in xs:
+        if mode in ("gamma", "lgamma") and math.isfinite(x) \
+                and abs(x - round(x)) < 0.05:
+            continue
+        check(mode, (x,), py(f, x))
+
+# IEEE-style domain results, pinned where Python raises.
+check("log", (0.0,), -math.inf)
+check("log", (-0.0,), -math.inf)
+check("log", (-1.0,), math.nan)
+check("log1p", (-1.0,), -math.inf)
+check("atanh", (1.0,), math.inf)
+check("atanh", (-1.0,), -math.inf)
+check("gamma", (0.0,), math.inf)
+check("gamma", (-0.0,), -math.inf)
+check("gamma", (-1.0,), math.nan)
+
+for a, b in [(2, 10), (-8, 3), (-8, 1 / 3), (0, 0), (0, -1),
+             (1, math.nan), (math.nan, 0), (10, 308), (10, 309),
+             (0.5, 1074), (0.5, 1075), (-0.0, 3), (-0.0, 2),
+             (1.5, 2.5), (0.9999999999999999, 1e16), (2, -3),
+             (1e308, 2), (-2, 0.5), (5, 0), (math.inf, -1),
+             (-math.inf, 3), (-math.inf, 2.5)]:
+    if a == 0 and b < 0:
+        want = math.inf
+    elif a < 0 and math.isfinite(a) and b != math.floor(b):
+        want = math.nan
+    else:
+        want = py(math.pow, a, b)
+    check("pow", (a, b), want)
+for a, b in [(3, 4), (3e200, 4e200), (3e-200, 4e-200),
+             (math.inf, math.nan), (0, 0), (5e-324, 5e-324)]:
+    check("hypot", (a, b), math.hypot(a, b))
+for a, b in [(1, 1), (1, -1), (-1, -1), (0, 0), (-0.0, 0), (0, -0.0),
+             (-0.0, -0.0), (math.inf, math.inf), (math.inf, -math.inf),
+             (1, 0), (-1, 0)]:
+    check("atan2", (a, b), math.atan2(a, b))
+for a, b in [(-5, 3), (5, -3), (5.5, 2), (math.inf, 2), (1, 0),
+             (1e308, 3), (1e308, 7), (5e-324, 2)]:
+    check("fmod", (a, b), py(math.fmod, a, b))
+for a, b in [(3, 2), (5, 2), (7, 2), (-3, 2), (1e308, 3),
+             (math.inf, 2), (1, 0)]:
+    check("remainder", (a, b), py(math.remainder, a, b))
+# Payne-Hanek path: trig stays accurate at huge arguments.
+for mode, f in [("sin", math.sin), ("cos", math.cos),
+                ("tan", math.tan)]:
+    for x in [1e16, 1e22, 1e100, 1e308, -1e308, 16777217.0]:
+        check(mode, (x,), f(x))
+for n in [0, 1, 5, 20, 170, 171, -1]:
+    if n < 0:
+        want = math.nan
+    elif n <= 170:
+        want = float(math.factorial(n))
+    else:
+        want = math.inf
+    check("factorial", (n,), want)
+# math_round is half away from zero, not Python's banker's rule.
+for x, want in [(2.5, 3.0), (-2.5, -3.0), (2.4, 2.0), (-2.4, -2.0)]:
+    check("round", (x,), want)
+
+print("math differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+echo "PASS math differential"
 # Runnable example programs that do real work: examples/wc.ache is
 # standalone; examples/json-pretty.ache and examples/csv-sum.ache
 # are main-only files built by concatenation over std/json.ache
@@ -6783,7 +7009,7 @@ echo "PASS examples gallery"
 # block is a complete program, `ache-std-json`/`ache-std-csv`/
 # `ache-std-builder`/`ache-std-test`/`ache-std-args`/`ache-std-text`/
 # `ache-std-time`/`ache-std-path`/`ache-std-hash`/`ache-std-regex`/
-# `ache-std-collections`/`ache-std-encoding`
+# `ache-std-collections`/`ache-std-encoding`/`ache-std-math`
 # prepend that std/ file (concatenation is
 # how the library is used), and a `sh` block runs with bash -e
 # in one shared scratch tree holding seed/ache.c and
@@ -6810,7 +7036,8 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
                        "ache-std-builder", "ache-std-test",
                        "ache-std-args", "ache-std-text", "ache-std-time",
                        "ache-std-path", "ache-std-hash", "ache-std-regex",
-                       "ache-std-collections", "ache-std-encoding", "sh"):
+                       "ache-std-collections", "ache-std-encoding",
+                       "ache-std-math", "sh"):
             print("FAIL docs snippet: unknown fence tag %r in %s" % (tag, doc))
             sys.exit(1)
         if i + 1 >= len(blocks) or blocks[i + 1][0] != "text":
@@ -6826,8 +7053,8 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
             f.write(blocks[i + 1][1])
         manifest.append("%s %s %s" % (tag, src, exp))
         i += 2
-if len(manifest) != 24:
-    print("FAIL docs snippet count %d, want 24" % len(manifest))
+if len(manifest) != 25:
+    print("FAIL docs snippet count %d, want 25" % len(manifest))
     sys.exit(1)
 with open(os.path.join(out, "manifest"), "w") as f:
     f.write("\n".join(manifest) + "\n")
@@ -6865,6 +7092,7 @@ while read -r docs_tag docs_src docs_exp; do
                 ache-std-regex) cat std/regex.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-collections) cat std/collections.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-encoding) cat std/encoding.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-math) cat std/math.ache "$docs_src" > "$docs_src.ache" ;;
             esac
             "$SEED" emit-c "$docs_src.ache" > "$docs_src.c" \
                 || { echo "FAIL docs snippet emit $docs_src"; exit 1; }
