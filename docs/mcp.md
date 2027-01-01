@@ -356,6 +356,121 @@ Package subsets:
 | Nil map/slice | Converts as an empty map/slice; writes succeed where Go would panic on a nil map |
 | Integer overflow | Wraps in both Go (int64) and Ache |
 
+### What converts today (Rust)
+
+`language: "rust"` (alias `"rs"`). Rust is typed, so there is no
+inference guessing: declared types drive emission. Differential
+testing compiles the original with
+`rustc --edition=2021 -O -C overflow-checks=off` (must be on
+`PATH`, or set `ACHE_RUSTC`; a missing toolchain returns a
+`runtime-unavailable` diagnostic rather than a fake pass, and a
+compile failure returns `rustc-compile-failed`); conversion itself
+needs no Rust toolchain. A file without `fn main` converts as a
+library and gains an empty `fn main()` so the result checks as a
+program. Single file only: no Cargo, no crates.
+
+Functions and module structure:
+
+- `use std::collections::HashMap;` is the only import (plus
+  `std::cmp::{min, max}`); everything else is
+  `unsupported-import`.
+- Top-level `fn` with typed parameters and zero or one return
+  value; tail expressions; recursion; `pub` is stripped.
+- Named/tuple/unit structs; inherent `impl` blocks: `&self` and
+  owned-`self` methods become `Type_method(self, ...)` functions,
+  associated functions `Type::new(...)` become `Type_new(...)`,
+  `Self` resolves to the type.
+- `&mut self` methods convert by return-and-writeback:
+  `c.bump();` becomes `c = Counter_bump(c)`, and a value-returning
+  `&mut self` method returns a generated wrapper struct so the
+  call site writes back and reads the value. Chained
+  `-> &mut Self` builder calls flatten into sequential
+  writebacks; binding the `&mut Self` result as an alias is
+  refused.
+- Enums with unit or single-scalar-payload variants; `match` as
+  expression or statement, literal/variant/wildcard patterns,
+  or-patterns; guards are refused.
+- Scalar `const` items become globals; associated consts become
+  `Type_NAME` globals. Locals colliding with Ache builtin names
+  are renamed (`lower` becomes `lower_v`), never refused.
+- `#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]` and
+  `#[allow(...)]` are accepted (each trait's *use* is converted
+  or refused at the use site); other attributes are refused.
+
+Types: `i64`/`isize` -> `int`, `f64` -> `float`, `bool`,
+`String`/`&str` -> `string`, `Vec<i64>`/`Vec<String>`/`Vec<&str>`
+and `HashMap<String, i64>` **inside one function**, structs and
+enums across boundaries. `usize` is only for lengths and indexes
+(`xs.len()`, `xs[i]`, `as` casts in index position); declaring a
+`usize` parameter is refused. Other widths (`i32`, `u64`, `f32`,
+`char`, `i128`) are refused (`unsupported-type`); Ache is
+int64/float64.
+
+Statements: `let`/`let mut` with optional annotation, shadowing,
+assignment and compound assignment (including field/index
+places), `if`/`else`, `while`, `loop` (including `break value`),
+`for` over ranges (`a..b`, `a..=b`, `.rev()`, `.step_by(k)`),
+`for &x in &vec`, `for b in s.bytes()`, `match`, `return`,
+`break`, `continue`. `if`/`match`/block/`loop` also convert in
+value position (`let x = if c { a } else { b };`) via
+destination-passing temporaries.
+
+Expressions: arithmetic including bitwise, comparisons,
+`&&`/`||`/`!` (bool `&`/`|` keep eager evaluation), indexing
+(Vec and HashMap), struct literals (keyed, shorthand,
+`..base` update), `as` casts (`i64 as f64` exact,
+`f64 as i64` saturating like Rust, `usize`/`i64` identity in
+index domain), `vec![...]` / `vec![x; n]`, `String::new/from`,
+`Vec::new`, `HashMap::new`, `i64::MAX/MIN`, `f64::INFINITY/NAN`.
+
+Std subsets:
+
+- `println!`/`eprintln!`/`format!` with `{}`, `{0}`, `{name}`,
+  `{:?}` for scalars and strings, `{:.n}` fixed float (exact
+  round-half-even on the binary value), `{:>n}`/`{:<n}`/`{:^n}`
+  padding; `print!` only with a trailing newline. Debug
+  formatting of containers/structs is refused.
+- String methods: `len`, `is_empty`, `contains`, `starts_with`,
+  `ends_with`, `trim`, `trim_start`, `trim_end`, `to_uppercase`,
+  `to_lowercase`, `to_ascii_uppercase/lowercase`, `replace`,
+  `replacen`, `repeat`, `push_str`, `push` (char literal),
+  `clear`, `clone`/`to_string`/`to_owned`/`as_str`,
+  `split_whitespace().collect()`, `split(c).collect()`,
+  `split_whitespace().next().unwrap_or(d)`, byte slicing
+  `&s[lo..hi]` with char-boundary checks.
+- Vec methods: `push`, `pop().unwrap()/unwrap_or(d)`, `insert`,
+  `remove`, `clear`, `truncate` (guarded: Rust no-ops past the
+  end), `len`, `is_empty`, `contains`, `sort`, `sort_unstable`,
+  `reverse`, `swap`, `clone` (deep copy), `join`,
+  `get(i).copied().unwrap_or(d)`, `first()/last().unwrap_or(d)`.
+- HashMap methods: `insert`, `get(k).copied().unwrap_or(d)`,
+  `m[k]`, `contains_key`, `len`, `is_empty`, `remove` (rebuild),
+  `clear`, `clone`, `keys().cloned().collect()` (sorted),
+  `*m.entry(k).or_insert(v) += x`, and
+  `if let Some(v) = m.get(k)`.
+- Numbers: `abs`, `pow`, `min`, `max`, `wrapping_add/sub/mul/
+  neg/div/rem`, `sqrt`, `floor`, `ceil`, `is_nan`, `is_infinite`,
+  `is_finite`, `powi`, `to_string`.
+
+### Rust semantics traps (preserved or refused, not approximated)
+
+| Trap | Behavior |
+|---|---|
+| Integer overflow: debug panics, release wraps | **Release semantics are pinned**: plain arithmetic wraps exactly like Ache int64, and differential testing compiles with `-O -C overflow-checks=off`. Debug panic-on-overflow is not reproduced. `checked_*`/`saturating_*`/`overflowing_*` are refused rather than approximated |
+| `-7 / 2 == -3`, `-7 % 2 == -1` (truncate toward zero) | Same in Ache; division/modulo by zero and `i64::MIN / -1`, `i64::MIN % -1` panic in every Rust profile, so int `/` and `%` go through `rs_div`/`rs_rem` helpers that exit 101 like a panic (Ache native `%` would return 0 for `MIN % -1`) |
+| Shifts `1 << 64`: debug panics, release masks the count | Masked via `rs_shl`/`rs_shr` (`n & 63`), matching the pinned release profile |
+| `f64 as i64` saturates (NaN -> 0, huge -> MAX) | `rs_f64_to_i64` exact saturating helper; `i64 as f64` is `(x * 1.0)`, same IEEE rounding |
+| `usize` casts | Identity in the index/length domain only; `usize` arithmetic beyond that and narrow casts (`as u8`, `as i32`) are refused |
+| `println!("{}", 2.0)` -> `2`, `1e20` prints in full, never an exponent; `{:?}` keeps `.0` | `rs_ftoa` (Display, always positional) and `rs_ftoa_debug` helpers; `{:.n}` is `rs_fixed`, exact round-half-even (2.5 -> `2`, 0.125 -> `0.12` at two places) |
+| `println!("{}", true)` -> `true` | `rs_bool_str` helper (Ache prints `1`) |
+| HashMap iteration order is randomized | Iteration refused (`map-order`) except `keys().cloned().collect()`, which becomes sorted `map_keys`; sort after collecting, as the samples do |
+| `m[k]` missing key panics; `get` returns `Option` | `map_get` traps (exit 1 vs panic 101, stdout identical); `get().copied().unwrap_or(d)` and `if let Some(v)` convert with a `map_has` guard |
+| `&s[lo..hi]` panics off char boundaries | `rs_slice` checks bounds and UTF-8 boundaries; string `len` is bytes in both |
+| Ownership, borrowing, lifetimes | Erased only where value semantics are provable (`&str` params, `&self`, `&vec` iteration, `contains(&v)`); reference parameters, `&mut` params, stored references, and lifetimes are refused |
+| Generics, traits, closures, iterators, async, unsafe, threads, macros beyond the supported set | Refused by name with per-line diagnostics |
+| `Option`/`Result` types, `?`, general `unwrap` | Refused, except the sanctioned `get`/`pop`/`first`/`last` Option shapes above |
+| Panic exit code 101 vs Ache trap exit 1 | Converter-generated panics (`panic!`, `assert!`, division helpers) exit 101; native traps (index, missing key) exit 1. Differential comparison is stdout + exit code, so panic-path programs report not identical |
+
 ### What is refused, and why
 
 Every refusal is `{line, code, message}`. Common codes:
@@ -372,7 +487,7 @@ Every refusal is `{line, code, message}`. Common codes:
 | `reserved-name` | Name collides with an Ache builtin/keyword | Rename |
 | `int-range` | Literal outside int64 | Split the computation |
 | `syntax` | Source does not parse | Fix the source |
-| `unsupported-language` | Language not supported yet | `python`, `javascript`, and `go` today |
+| `unsupported-language` | Language not supported yet | `python`, `javascript`, `go`, and `rust` today |
 | `multiple-returns` | Go function returns several values | Return a struct |
 | `map-order` | Ranging over a Go map | Collect keys, sort, range over the slice |
 | `container-boundary` | Slice/map parameter or return | Keep containers inside one function |
@@ -412,7 +527,7 @@ Convert a library/dependency to Ache.
 
 Parameters:
 
-- `language` (string, required): `"python"` (alias `"py"`), `"javascript"` (alias `"js"`), or `"go"` (alias `"golang"`).
+- `language` (string, required): `"python"` (alias `"py"`), `"javascript"` (alias `"js"`), `"go"` (alias `"golang"`), or `"rust"` (alias `"rs"`).
 - `code` (string, required): full source code.
 - `name` (string, optional): library name, for reporting.
 
@@ -552,7 +667,14 @@ printing), `textstats.go` (map zero-reads, `strings.*`,
 Each converts in milliseconds and passes check; Python and
 JavaScript differential-test identical (vs CPython and node), Go
 samples run against pinned expected output and differential-test
-identical when a Go toolchain is present.
+identical when a Go toolchain is present. Rust: `fib.rs`
+(recursion, truncating division), `vecstats.rs` (internal Vec),
+`wordcount.rs` (HashMap, sorted keys), `counter.rs`
+(struct + `&mut self` writeback), `shapes.rs` (enum + match),
+`textproc.rs` (string methods, `format!`), `floatfmt.rs`
+(Display vs `{:.n}`), `loops.rs` (if/loop/match expressions).
+Rust samples run against pinned expected output and
+differential-test identical when `rustc` is present.
 
 ## Testing
 
