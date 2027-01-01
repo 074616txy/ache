@@ -34,13 +34,18 @@ for f in seed/ache.c compiler/check.ache compiler/emit.ache; do
     grep -Eo 'init_depth > [0-9]+' "$f"
 done > /tmp/ache-init-depth.txt
 [ "$(sort -u /tmp/ache-init-depth.txt | wc -l)" -eq 1 ] && [ "$(wc -l < /tmp/ache-init-depth.txt)" -eq 3 ] || { echo "FAIL init_depth limit drift"; cat /tmp/ache-init-depth.txt; exit 1; }
-./seed/ache lex examples/hello.ache | diff - tests/hello.tokens
+# examples/vision/hello.ache is the not-yet-runnable vision
+# program (http/json modules, ?. and lambdas do not exist yet);
+# it carries lex/parse golden coverage only and must stay out of
+# the runnable examples set. examples/hello.ache actually runs
+# and is asserted below with the other runnable examples.
+./seed/ache lex examples/vision/hello.ache | diff - tests/vision-hello.tokens
 # the standalone seed lexer reads by looping like ache.c: a pipe has
 # no seekable size (ftell -1 used to become malloc(0) + SIZE_MAX
 # fread), a directory is a read error, and a NUL byte is rejected
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-seedlex seed/lex.c
-/tmp/ache-seedlex examples/hello.ache > /tmp/ache-seedlex.tokens
-grep -q '^EOF ' /tmp/ache-seedlex.tokens || { echo "FAIL seed lex hello"; exit 1; }
+/tmp/ache-seedlex examples/vision/hello.ache > /tmp/ache-seedlex.tokens
+grep -q '^EOF ' /tmp/ache-seedlex.tokens || { echo "FAIL seed lex vision hello"; exit 1; }
 rm -f /tmp/ache-lexfifo; mkfifo /tmp/ache-lexfifo
 printf 'fn main() { print(1) }\n' > /tmp/ache-lexfifo &
 /tmp/ache-seedlex /tmp/ache-lexfifo > /tmp/ache-seedlex-pipe.tokens
@@ -50,13 +55,17 @@ rc=0; /tmp/ache-seedlex examples > /dev/null 2>&1 || rc=$?
 printf 'fn main() {}\0garbage\n' > /tmp/ache-lexnul.ache
 rc=0; /tmp/ache-seedlex /tmp/ache-lexnul.ache > /dev/null 2>&1 || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL seed lex NUL rc=$rc"; exit 1; }
-./seed/ache parse examples/hello.ache | diff - tests/hello.ast
+./seed/ache parse examples/vision/hello.ache | diff - tests/vision-hello.ast
+expect_fail 1 "vision hello accepted as runnable" ./seed/ache check examples/vision/hello.ache 2>/dev/null
 ./seed/ache parse examples/types.ache | diff - tests/types.ast
 ./seed/ache parse examples/match.ache | diff - tests/match.ast
 printf 'let x = "unterminated\n' > /tmp/ache-bad.ache
 expect_fail 1 "bad string" ./seed/ache lex /tmp/ache-bad.ache 2>/dev/null
 printf 'fn main( { }\n' > /tmp/ache-bad3.ache
 expect_fail 1 "bad syntax" ./seed/ache parse /tmp/ache-bad3.ache 2>/dev/null
+./seed/ache emit-c examples/hello.ache > /tmp/ache-hello-ex.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-hello-ex /tmp/ache-hello-ex.c
+/tmp/ache-hello-ex | diff - tests/hello.expected
 ./seed/ache emit-c examples/fib.ache > /tmp/ache-fib.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-fib /tmp/ache-fib.c
 /tmp/ache-fib | diff - tests/fib.expected
@@ -368,11 +377,14 @@ done
 { echo 'fn main() {'; i=0; while [ $i -lt 300 ]; do echo '    print(-1)'; i=$((i+1)); done; echo '}'; } > /tmp/ache-unary.ache
 ./seed/ache parse /tmp/ache-unary.ache > /dev/null
 # compiler written in Ache: lexer and parser must match the seed exactly
+# (the vision fixture is named explicitly: examples/*.ache is the
+# runnable set and must not sweep it in, but its lex/parse
+# differential coverage stays)
 ./seed/ache emit-c compiler/lex.ache > /tmp/ache-lex.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-lex /tmp/ache-lex.c
 ./seed/ache emit-c compiler/parse.ache > /tmp/ache-parse.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-parse /tmp/ache-parse.c
-for f in examples/*.ache compiler/*.ache; do
+for f in examples/*.ache examples/vision/hello.ache compiler/*.ache; do
     ./seed/ache lex "$f" > /tmp/ache-seed.tokens
     /tmp/ache-lex "$f" > /tmp/ache-self.tokens
     diff /tmp/ache-seed.tokens /tmp/ache-self.tokens
@@ -483,7 +495,8 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-escapes /tmp/ache-escapes.c
 [ "$(/tmp/ache-escapes | od -An -c | tr -d ' \n')" = 'a\tb\rc\n' ] || { echo "FAIL tab/cr escapes"; exit 1; }
 # check command: accepts runnable programs, rejects name errors
 for f in examples/arrays.ache examples/enums.ache examples/fib.ache \
-         examples/globals.ache examples/io.ache examples/maps.ache \
+         examples/globals.ache examples/hello.ache examples/io.ache \
+         examples/maps.ache \
          examples/match.ache examples/strings.ache examples/structs.ache \
          examples/types.ache \
          compiler/lex.ache compiler/parse.ache; do
@@ -508,7 +521,7 @@ check_diff() {
     diff /tmp/ache-seed.out /tmp/ache-self.out
     diff /tmp/ache-seed.err /tmp/ache-self.err
 }
-for f in examples/*.ache compiler/*.ache; do check_diff "$f"; done
+for f in examples/*.ache examples/vision/hello.ache compiler/*.ache; do check_diff "$f"; done
 # diverging bodies satisfy definite return: while-true with no
 # escaping break, exit(...), and an if whose taken branch returns
 printf 'fn f() -> int { while true { return 1 } } fn main() { print(f()) }\n' > /tmp/ache-div1.ache
@@ -889,7 +902,7 @@ printf 'fn add(a: int, b: int) -> int { return a + b }\nfn greet(name: string) -
 emit_diff /tmp/ache-emit1.ache
 printf 'fn f() { return print(1) } fn main() { f() return print(2) }\n' > /tmp/ache-emit2.ache
 emit_diff /tmp/ache-emit2.ache
-for f in examples/*.ache compiler/*.ache; do emit_diff "$f"; done
+for f in examples/*.ache examples/vision/hello.ache compiler/*.ache; do emit_diff "$f"; done
 emit_diff /tmp/ache-cyclic.ache
 emit_diff /tmp/ache-neg50.ache
 emit_diff /tmp/ache-shadowcoll1.ache
