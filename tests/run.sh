@@ -1721,6 +1721,58 @@ check_diff "$T/ache-parsefloatty.ache"
 printf 'fn main() { print(parse_float("1", "2")) }\n' > "$T/ache-parsefloatarity.ache"
 expect_fail 1 "parse_float arity accepted" "$SEED" check "$T/ache-parsefloatarity.ache" 2>/dev/null
 check_diff "$T/ache-parsefloatarity.ache"
+# parse_int_or/parse_float_or are parse_int/parse_float with a
+# caller-supplied fallback instead of a trap (int) or a NaN that
+# is indistinguishable from parsing "nan" (float). The grammar is
+# exactly the strict one: whitespace and a sign are fine, partial
+# parses and out-of-range integers fall back, and a valid "nan"/
+# "inf" spelling still parses to nan/inf rather than the fallback.
+printf 'fn main() { print(parse_int_or("42", -1)) print(parse_int_or(" -7 ", -1)) print(parse_int_or("+8", -1)) print(parse_int_or("9223372036854775807", -1)) print(parse_int_or("-9223372036854775808", -1)) print(parse_int_or("", -1)) print(parse_int_or("abc", -1)) print(parse_int_or("42abc", -1)) print(parse_int_or("0x10", -1)) print(parse_int_or("9223372036854775808", -1)) print(parse_int_or("-9223372036854775809", -1)) print(parse_int_or("-", 7)) print(parse_float_or("1.5", 9.5)) print(parse_float_or(" -2.25e2 ", 9.5)) print(parse_float_or(".5", 9.5)) print(parse_float_or("", 9.5)) print(parse_float_or("abc", 9.5)) print(parse_float_or("1.5x", 9.5)) print(parse_float_or("1e", 9.5)) print(parse_float_or(".", 9.5)) print(str_float(parse_float_or("inf", 9.5))) print(str_float(parse_float_or("-inf", 9.5))) print(is_nan(parse_float_or("nan", 9.5))) print(str_float(parse_float_or("1e999", 9.5))) print(str_float(parse_float_or("-1e-999", 9.5))) }\n' > "$T/ache-parseor.ache"
+"$SEED" emit-c "$T/ache-parseor.ache" > "$T/ache-parseor.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-parseor" "$T/ache-parseor.c"
+[ "$("$T/ache-parseor")" = "42
+-7
+8
+9223372036854775807
+-9223372036854775808
+-1
+-1
+-1
+-1
+-1
+-1
+7
+1.5
+-225.0
+0.5
+9.5
+9.5
+9.5
+9.5
+9.5
+inf
+-inf
+1
+inf
+-0.0" ] || { echo "FAIL parse_int_or/parse_float_or"; "$T/ache-parseor"; exit 1; }
+check_diff "$T/ache-parseor.ache"
+emit_diff "$T/ache-parseor.ache"
+reject "parse_int_or float default" 'fn main() { print(parse_int_or("1", 1.5)) }'
+check_diff "$T/ache-reject.ache"
+reject "parse_float_or int default" 'fn main() { print(parse_float_or("1", 1)) }'
+check_diff "$T/ache-reject.ache"
+reject "parse_int_or int input" 'fn main() { print(parse_int_or(1, 2)) }'
+check_diff "$T/ache-reject.ache"
+reject "parse_int_or arity" 'fn main() { print(parse_int_or("1")) }'
+check_diff "$T/ache-reject.ache"
+reject "parse_float_or arity" 'fn main() { print(parse_float_or("1", 2.0, 3.0)) }'
+check_diff "$T/ache-reject.ache"
+reject "parse_int_or redefinition" 'fn parse_int_or(s: string, d: int) -> int { return d } fn main() { }'
+check_diff "$T/ache-reject.ache"
+reject "parse_float_or redefinition" 'fn parse_float_or(s: string, d: float) -> float { return d } fn main() { }'
+check_diff "$T/ache-reject.ache"
+reject "let shadows parse_int_or" 'fn main() { let parse_int_or = 1 print(parse_int_or) }'
+check_diff "$T/ache-reject.ache"
 # a trapping literal operand still sequences: the left trap fires
 # before the right side runs, and a struct assignment expression
 # keeps its type name when it becomes a sequenced argument
