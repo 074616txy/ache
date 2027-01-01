@@ -1790,7 +1790,7 @@ fn native_check_assign_alias(idx: int, shadow: string) {
 fn native_arity(name: string) -> int {
     if name == "arg_count" || name == "map_new" { return 0 }
     if name == "len" || name == "str" || name == "chr" ||
-       name == "is_digit" || name == "arg" || name == "read_file" ||
+       name == "is_digit" || name == "is_hex_digit" || name == "arg" || name == "read_file" ||
        name == "make_executable" || name == "exit" || name == "print" ||
        name == "file_exists" || name == "is_dir" || name == "is_file" ||
        name == "file_size" ||
@@ -2147,6 +2147,11 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("is_digit type") }
         emit_call(rt[16])
+        return 6
+    } else if name == "is_hex_digit" {
+        check_arity(name, nargs, 1)
+        if k != 1 { fail_native("is_hex_digit type") }
+        emit_call(rt[40])
         return 6
     } else if name == "contains" {
         check_arity(name, nargs, 2)
@@ -3618,6 +3623,8 @@ fn native_runtime() {
     emit_shift_checked(7, rt[1])
     label_define(rt[16])
     emit_is_digit()
+    label_define(rt[40])
+    emit_is_hex_digit()
     label_define(rt[17])
     emit_contains(rt[26])
     label_define(rt[26])
@@ -3925,7 +3932,7 @@ fn lower_program(prog: int) {
     // rt[35] is the copy(map) clone defined in native_maps and
     // rt[36..39] are the stat probes defined in native_io; a
     // later builtins branch renumbers this table.
-    while i < 40 { push(rt, label_new()) i += 1 }
+    while i < 41 { push(rt, label_new()) i += 1 }
     register_float_runtime()
     collect_native(prog)
     if cc_decl_count != 0 && cc_decl_count != 22 {

@@ -1558,6 +1558,26 @@ fn emit_is_digit() {
     emit_ret()
 }
 
+// is_hex_digit(c): digits plus both letter cases. The digit
+// range is the same unsigned test as is_digit; folding bit 5
+// maps A-F onto a-f, so (c | 32) - 97 <= 5 covers the letters
+// and nothing else (punctuation between the ranges folds out
+// of it, as in is_alpha). OR the two tests together.
+fn emit_is_hex_digit() {
+    emit_mov_rr(rcx, rdi)
+    emit_add_imm8(rcx, -48)
+    emit_cmp_imm8(rcx, 9)
+    emit_mov_imm32(rax, 0)
+    emit_setcc(6, rax)
+    emit_alu_imm32(1, rdi, 32)
+    emit_add_imm8(rdi, -97)
+    emit_cmp_imm8(rdi, 5)
+    emit_mov_imm32(rcx, 0)
+    emit_setcc(6, rcx)
+    emit_or_rr(rax, rcx)
+    emit_ret()
+}
+
 // is_alpha(c): the seed runtime's two ranges folded by
 // setting bit 5, which maps A-Z onto a-z, then one
 // unsigned range test: (c | 32) - 97 <= 25. The only
