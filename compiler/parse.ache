@@ -18,6 +18,7 @@ let mut nline = [0]
 let mut ncol = [0]
 
 let mut parse_depth = 0
+let mut bracket_depth = 0
 
 // Name of the source being lexed, for diagnostics. A driver
 // whose first argument is not the file (the native CLI's
@@ -345,6 +346,22 @@ fn require_comma_sep() {
     die("',' or newline")
 }
 
+// Greediness guard: at bracket depth 0 a line break ends an
+// expression. A continuation token starting the next line
+// (postfix '(' '[' '.' '?.' '?', a binary operator, an
+// assignment operator) never merges into the expression
+// before it, so 'let x = 1' then '-2' is a binding and a
+// unary statement, 'a' then '(b)' is two statements, and a
+// match arm value stops before a negative-pattern arm.
+// Continuation stays legal where it is unambiguous: after a
+// trailing operator, inside brackets, and in if/while/for
+// conditions and a match scrutinee, which are followed by
+// '{'. Match arm values and lambda bodies reset the depth,
+// so an enclosing bracket cannot re-enable the merge.
+fn continuation_blocked() -> bool {
+    return bracket_depth == 0 && tline[tp] != tline[tp - 1]
+}
+
 fn expect_op(op: string) {
     if !is_op(op) {
         die(op)
@@ -472,14 +489,17 @@ fn parse_primary() -> int {
     if is_op("(") {
         depth_enter()
         tp += 1
+        bracket_depth += 1
         let e = parse_expr()
         expect_op(")")
+        bracket_depth -= 1
         parse_depth -= 1
         return e
     }
     if is_op("[") {
         depth_enter()
         tp += 1
+        bracket_depth += 1
         let arr = new_node("array", "")
         if !is_op("]") {
             add_child(arr, parse_expr())
@@ -489,6 +509,7 @@ fn parse_primary() -> int {
             }
         }
         expect_op("]")
+        bracket_depth -= 1
         parse_depth -= 1
         return arr
     }
@@ -496,7 +517,9 @@ fn parse_primary() -> int {
         depth_enter()
         tp += 1
         let node = new_node("match", "")
+        bracket_depth += 1
         add_child(node, parse_expr())
+        bracket_depth -= 1
         expect_op("{")
         while !is_op("}") {
             let arm = new_node("arm", "")
@@ -511,7 +534,10 @@ fn parse_primary() -> int {
                 add_child(arm, parse_postfix())
             }
             expect_op("=>")
+            let saved_depth = bracket_depth
+            bracket_depth = 0
             add_child(arm, parse_expr())
+            bracket_depth = saved_depth
             add_child(node, arm)
             require_comma_sep()
         }
@@ -531,7 +557,10 @@ fn parse_primary() -> int {
             }
         }
         expect_op("|")
+        let saved_depth = bracket_depth
+        bracket_depth = 0
         add_child(lam, parse_expr())
+        bracket_depth = saved_depth
         parse_depth -= 1
         return lam
     }
@@ -542,10 +571,11 @@ fn parse_primary() -> int {
 fn parse_postfix() -> int {
     let mut e = parse_primary()
     let mut done = false
-    while !done {
+    while !done && !continuation_blocked() {
         if is_op("(") {
             depth_enter()
             tp += 1
+            bracket_depth += 1
             let call = new_node("call", "")
             add_child(call, e)
             if !is_op(")") {
@@ -556,6 +586,7 @@ fn parse_postfix() -> int {
                 }
             }
             expect_op(")")
+            bracket_depth -= 1
             parse_depth -= 1
             e = call
         } else if is_op(".") || is_op("?.") {
@@ -575,10 +606,12 @@ fn parse_postfix() -> int {
         } else if is_op("[") {
             depth_enter()
             tp += 1
+            bracket_depth += 1
             let node = new_node("index", "")
             add_child(node, e)
             add_child(node, parse_expr())
             expect_op("]")
+            bracket_depth -= 1
             parse_depth -= 1
             e = node
         } else if is_op("?") {
@@ -645,7 +678,8 @@ fn parse_level(level: int) -> int {
         return parse_unary()
     }
     let mut e = parse_level(level - 1)
-    while cur_kind() == "OP" && is_bin_op(level, cur_text()) {
+    while cur_kind() == "OP" && is_bin_op(level, cur_text()) &&
+          !continuation_blocked() {
         let op = cur_text()
         tp += 1
         let node = new_node("bin", op)
@@ -658,9 +692,10 @@ fn parse_level(level: int) -> int {
 
 fn parse_expr() -> int {
     let e = parse_level(10)
-    if is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") ||
-       is_op("%=") || is_op("&=") || is_op("|=") || is_op("^=") || is_op("<<=") ||
-       is_op(">>=") {
+    if !continuation_blocked() &&
+       (is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") ||
+        is_op("%=") || is_op("&=") || is_op("|=") || is_op("^=") || is_op("<<=") ||
+        is_op(">>=")) {
         depth_enter()
         let op = cur_text()
         tp += 1
@@ -697,7 +732,9 @@ fn parse_stmt() -> int {
     if is_kw("if") {
         tp += 1
         let node = new_node("if", "")
+        bracket_depth += 1
         add_child(node, parse_expr())
+        bracket_depth -= 1
         add_child(node, parse_block())
         if is_kw("else") {
             tp += 1
@@ -714,7 +751,9 @@ fn parse_stmt() -> int {
     if is_kw("while") {
         tp += 1
         let node = new_node("while", "")
+        bracket_depth += 1
         add_child(node, parse_expr())
+        bracket_depth -= 1
         add_child(node, parse_block())
         return node
     }
@@ -728,7 +767,9 @@ fn parse_stmt() -> int {
         let node = new_node("for", name)
         nline[node] = tline[tp - 2]
         ncol[node] = tcol[tp - 2]
+        bracket_depth += 1
         add_child(node, parse_expr())
+        bracket_depth -= 1
         add_child(node, parse_block())
         return node
     }

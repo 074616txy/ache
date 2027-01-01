@@ -360,6 +360,7 @@ static int parse_block(void);
 static int parse_postfix(void);
 
 static int parse_depth;
+static int bracket_depth;
 /* Every recursive parse path counts against one nesting budget:
    an unguarded construct (call arguments, array literals, match,
    lambda, index, assignment, else-if) recurses until the C stack
@@ -367,6 +368,21 @@ static int parse_depth;
    decrement again, so only true nesting is bounded. */
 static void depth_enter(void) {
     if (++parse_depth > 256) { fprintf(stderr, "error: nesting too deep\n"); exit(1); }
+}
+/* Greediness guard: at bracket depth 0 a line break ends an
+   expression. A continuation token starting the next line
+   (postfix '(' '[' '.' '?.' '?', a binary operator, an
+   assignment operator) never merges into the expression
+   before it, so 'let x = 1' then '-2' is a binding and a
+   unary statement, 'a' then '(b)' is two statements, and a
+   match arm value stops before a negative-pattern arm.
+   Continuation stays legal where it is unambiguous: after a
+   trailing operator, inside brackets, and in if/while/for
+   conditions and a match scrutinee, which are followed by
+   '{'. Match arm values and lambda bodies reset the depth,
+   so an enclosing bracket cannot re-enable the merge. */
+static int continuation_blocked(void) {
+    return bracket_depth == 0 && tp > 0 && cur()->line != toks[tp-1].line;
 }
 static int parse_primary(void) {
     Token *t = cur();
@@ -378,19 +394,20 @@ static int parse_primary(void) {
     if (is_kw("nil")) { tp++; return new_node(N_NIL, t->s, t->n); }
     if (is_op("(")) {
         depth_enter();
-        tp++; int e = parse_expr(); expect_op(")"); parse_depth--; return e;
+        tp++; bracket_depth++; int e = parse_expr(); expect_op(")");
+        bracket_depth--; parse_depth--; return e;
     }
     if (is_op("[")) {
         depth_enter();
-        tp++; int arr = new_node(N_ARRAY, 0, 0);
+        tp++; bracket_depth++; int arr = new_node(N_ARRAY, 0, 0);
         if (!is_op("]")) { add_child(arr, parse_expr());
             while (is_op(",")) { tp++; add_child(arr, parse_expr()); } }
-        expect_op("]"); parse_depth--; return arr;
+        expect_op("]"); bracket_depth--; parse_depth--; return arr;
     }
     if (is_kw("match")) {
         depth_enter();
         tp++; int node = new_node(N_MATCH, 0, 0);
-        add_child(node, parse_expr());
+        bracket_depth++; add_child(node, parse_expr()); bracket_depth--;
         expect_op("{");
         while (!is_op("}")) {
             int arm = new_node(N_ARM, 0, 0);
@@ -402,7 +419,8 @@ static int parse_primary(void) {
                 add_child(arm, pat);
             } else add_child(arm, parse_postfix()); /* pattern */
             expect_op("=>");
-            add_child(arm, parse_expr());
+            { int saved_depth = bracket_depth; bracket_depth = 0;
+              add_child(arm, parse_expr()); bracket_depth = saved_depth; }
             add_child(node, arm);
             require_comma_sep();
         }
@@ -416,7 +434,8 @@ static int parse_primary(void) {
             while (is_op(",")) { tp++; p = expect_ident();
                 add_child(lam, new_node(N_PARAM, p->s, p->n)); } }
         expect_op("|");
-        add_child(lam, parse_expr());
+        { int saved_depth = bracket_depth; bracket_depth = 0;
+          add_child(lam, parse_expr()); bracket_depth = saved_depth; }
         parse_depth--; return lam;
     }
     die("expression"); return -1;
@@ -424,12 +443,13 @@ static int parse_primary(void) {
 static int parse_postfix(void) {
     int e = parse_primary();
     for (;;) {
+        if (continuation_blocked()) break;
         if (is_op("(")) {
             depth_enter();
-            tp++; int call = new_node(N_CALL, 0, 0); add_child(call, e);
+            tp++; bracket_depth++; int call = new_node(N_CALL, 0, 0); add_child(call, e);
             if (!is_op(")")) { add_child(call, parse_expr());
                 while (is_op(",")) { tp++; add_child(call, parse_expr()); } }
-            expect_op(")"); parse_depth--; e = call;
+            expect_op(")"); bracket_depth--; parse_depth--; e = call;
         } else if (is_op(".") || is_op("?.")) {
             int opt = is_op("?."); tp++;
             Token *f = expect_ident();
@@ -440,9 +460,9 @@ static int parse_postfix(void) {
             add_child(node, e); e = node;
         } else if (is_op("[")) {
             depth_enter();
-            tp++; int node = new_node(N_INDEX, 0, 0);
+            tp++; bracket_depth++; int node = new_node(N_INDEX, 0, 0);
             add_child(node, e); add_child(node, parse_expr());
-            expect_op("]"); parse_depth--; e = node;
+            expect_op("]"); bracket_depth--; parse_depth--; e = node;
         } else if (is_op("?")) {
             tp++; int node = new_node(N_TRY, "?", 1); add_child(node, e); e = node;
         } else break;
@@ -461,6 +481,7 @@ static int parse_unary(void) {
 static int bin_level(int (*next)(void), const char **ops) {
     int e = next();
     for (;;) {
+        if (continuation_blocked()) return e;
         int hit = 0;
         for (int i=0; ops[i]; i++) if (is_op(ops[i])) {
             Token *t = cur(); tp++;
@@ -484,8 +505,14 @@ static int parse_and(void)   { const char *o[]={"&&",0}; return bin_level(parse_
 static int parse_or(void)    { const char *o[]={"||",0}; return bin_level(parse_and, o); }
 static int parse_expr(void) {
     int e = parse_or();
+<<<<<<< HEAD
     if (is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") ||
         is_op("%=") || is_op("&=") || is_op("|=") || is_op("^=") || is_op("<<=") || is_op(">>=")) {
+=======
+    if (!continuation_blocked() &&
+        (is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") ||
+         is_op("/=") || is_op("%="))) {
+>>>>>>> 5c03da6 (parse: a line break ends an expression at bracket depth 0)
         depth_enter();
         Token *t = cur(); tp++;
         int node = new_node(N_BIN, t->s, t->n);
@@ -509,7 +536,8 @@ static int parse_stmt(void) {
     if (is_kw("let")) return parse_let();
     if (is_kw("if")) {
         tp++; int node = new_node(N_IF, 0, 0);
-        add_child(node, parse_expr()); add_child(node, parse_block());
+        bracket_depth++; add_child(node, parse_expr()); bracket_depth--;
+        add_child(node, parse_block());
         if (is_kw("else")) { tp++;
             if (is_kw("if")) { depth_enter(); add_child(node, parse_stmt()); parse_depth--; }
             else add_child(node, parse_block()); }
@@ -517,7 +545,8 @@ static int parse_stmt(void) {
     }
     if (is_kw("while")) {
         tp++; int node = new_node(N_WHILE, 0, 0);
-        add_child(node, parse_expr()); add_child(node, parse_block());
+        bracket_depth++; add_child(node, parse_expr()); bracket_depth--;
+        add_child(node, parse_block());
         return node;
     }
     if (is_kw("for")) {
@@ -526,7 +555,8 @@ static int parse_stmt(void) {
         tp++;
         int node = new_node(N_FOR, name->s, name->n);
         nodes[node].line = name->line; nodes[node].col = name->col;
-        add_child(node, parse_expr()); add_child(node, parse_block());
+        bracket_depth++; add_child(node, parse_expr()); bracket_depth--;
+        add_child(node, parse_block());
         return node;
     }
     if (is_kw("break")) { tp++; return new_node(N_BREAK, 0, 0); }
