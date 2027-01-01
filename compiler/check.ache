@@ -1398,8 +1398,10 @@ fn expr_aliases_immutable(idx: int, shadow: string) -> bool {
         }
         let f = nchild[idx]
         if nkind[f] == "ident" {
-            let fresh = ["copy", "split", "map_keys", "fields",
-                         "list_dir", "to_bytes", "map_new"]
+            let fresh = ["copy", "split", "split_once",
+                         "rsplit_once", "map_keys", "map_values",
+                         "fields", "lines", "list_dir", "to_bytes",
+                         "read_bytes", "map_new"]
             for name in fresh {
                 if ntext[f] == name {
                     return false
