@@ -1411,8 +1411,8 @@ fn register_structs(prog: int) {
             // constructed through field access (E.A), so its name
             // may be a builtin.
             if nkind[c] == "struct" && is_reserved(ntext[c]) {
-                eprint("error: reserved builtin name '" + ntext[c] + "'")
-                exit(1)
+                check_node = c
+                check_die("reserved builtin name", ntext[c])
             }
             // A primitive type name in an annotation always means
             // the primitive (type_of_name checks it first), so a
@@ -1421,12 +1421,12 @@ fn register_structs(prog: int) {
             // type.
             if ntext[c] == "int" || ntext[c] == "float" ||
                ntext[c] == "bool" || ntext[c] == "string" {
-                eprint("error: reserved type name '" + ntext[c] + "'")
-                exit(1)
+                check_node = c
+                check_die("reserved type name", ntext[c])
             }
             if st_find(ntext[c]) > 0 {
-                eprint("error: duplicate type '" + ntext[c] + "'")
-                exit(1)
+                check_node = c
+                check_die("duplicate type", ntext[c])
             }
             let mut members = map_new()
             let mut nmembers = 0
@@ -1437,7 +1437,8 @@ fn register_structs(prog: int) {
                     if nkind[c] == "struct" {
                         what = "field"
                     }
-                    eprint("error: duplicate " + what + " '" + ntext[p] +
+                    eprint("error " + str(nline[p]) + ":" + str(ncol[p]) +
+                           ": duplicate " + what + " '" + ntext[p] +
                            "' in '" + ntext[c] + "'")
                     exit(1)
                 }
@@ -1791,6 +1792,7 @@ fn check_stmt(idx: int) {
     } else if kind == "return" {
         if nchild[idx] >= 0 {
             check_expr(nchild[idx])
+            check_node = idx
             let t = infer(nchild[idx])
             if cur_ret_ty != 5 && t != 5 && t != cur_ret_ty {
                 check_die("return type mismatch in", "return")
@@ -1994,6 +1996,7 @@ fn check_call(idx: int) {
     let f = nchild[idx]
     if nkind[f] == "field" {
         let base = nchild[f]
+        check_node = f
         if nkind[base] != "ident" || !is_enum(ntext[base]) {
             check_die("unknown variant", ntext[f])
         }
@@ -2047,6 +2050,7 @@ fn check_call(idx: int) {
         nargs += 1
         a = nnext[a]
     }
+    check_node = f
     let name = ntext[f]
     if name == "print" {
         if nargs != 1 {
@@ -2074,6 +2078,7 @@ fn check_call(idx: int) {
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot push to immutable",
                             "invalid push target:", name)
+        check_node = f
         let t = infer(a0)
         if t != 6 && t != 9 && t != 5 {
             check_die("push needs an array:", name)
@@ -2094,6 +2099,7 @@ fn check_call(idx: int) {
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot insert into immutable",
                             "invalid insert target:", name)
+        check_node = f
         let t = infer(a0)
         if t != 6 && t != 9 && t != 5 {
             check_die("insert needs an array:", name)
@@ -2118,6 +2124,7 @@ fn check_call(idx: int) {
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot clear immutable",
                             "invalid clear target:", name)
+        check_node = f
         let t = infer(a0)
         if t != 6 && t != 9 && t != 5 {
             check_die("clear needs an array:", name)
@@ -2130,6 +2137,7 @@ fn check_call(idx: int) {
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot truncate immutable",
                             "invalid truncate target:", name)
+        check_node = f
         let t = infer(a0)
         if t != 6 && t != 9 && t != 5 {
             check_die("truncate needs an array:", name)
@@ -2146,6 +2154,7 @@ fn check_call(idx: int) {
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot swap in immutable",
                             "invalid swap target:", name)
+        check_node = f
         let t = infer(a0)
         if t != 6 && t != 9 && t != 5 {
             check_die("swap needs an array:", name)
@@ -2166,6 +2175,7 @@ fn check_call(idx: int) {
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot sort immutable",
                             "invalid sort target:", name)
+        check_node = f
         let t = infer(a0)
         if t != 6 && t != 5 {
             check_die("sort needs an int array:", name)
@@ -2178,6 +2188,7 @@ fn check_call(idx: int) {
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot sort_strings immutable",
                             "invalid sort_strings target:", name)
+        check_node = f
         let t = infer(a0)
         if t != 9 && t != 5 {
             check_die("sort_strings needs a string array:", name)
@@ -2190,6 +2201,7 @@ fn check_call(idx: int) {
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot reverse immutable",
                             "invalid reverse target:", name)
+        check_node = f
         let t = infer(a0)
         if t != 6 && t != 9 && t != 5 {
             check_die("reverse needs an array:", name)
@@ -2202,6 +2214,7 @@ fn check_call(idx: int) {
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot pop from immutable",
                             "invalid pop target:", name)
+        check_node = f
         let t = infer(a0)
         if t != 6 && t != 9 && t != 5 {
             check_die("pop needs an array:", name)
@@ -2214,6 +2227,7 @@ fn check_call(idx: int) {
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot remove_at from immutable",
                             "invalid remove_at target:", name)
+        check_node = f
         let t = infer(a0)
         if t != 6 && t != 9 && t != 5 {
             check_die("remove_at needs an array:", name)
@@ -2305,6 +2319,7 @@ fn check_call(idx: int) {
             let a0 = nnext[f]
             check_mutable_place(a0, "cannot map_set on immutable",
                                 "invalid map_set target:", name)
+            check_node = f
         }
     } else if is_struct(name) {
         if struct_arity(name) != nargs {
@@ -2335,6 +2350,8 @@ fn check_call(idx: int) {
             ai += 1
             a = nnext[a]
         }
+    } else if is_enum(name) {
+        check_die("cannot call enum type, construct a variant of", name)
     } else {
         if name == "main" {
             check_node = f
@@ -2731,6 +2748,7 @@ fn check_expr_inner(idx: int) {
                 if nkind[pat] == "call" {
                     pf = nchild[pat]
                 }
+                check_node = pf
                 if nkind[pf] != "field" || nkind[nchild[pf]] != "ident" ||
                    !is_enum(ntext[nchild[pf]]) {
                     check_die("enum match pattern must be a variant:", "match")
@@ -2770,6 +2788,7 @@ fn check_expr_inner(idx: int) {
                     }
                     if ntext[bind] != "_" {
                         if is_reserved(ntext[bind]) {
+                            check_node = bind
                             check_die("reserved builtin name", ntext[bind])
                         }
                         sym_add(ntext[bind], pt, "", 0)
@@ -2790,6 +2809,7 @@ fn check_expr_inner(idx: int) {
                               "match")
                 }
                 check_expr(pat)
+                check_node = pat
                 let pt = infer(pat)
                 if sty != 5 && pt != sty {
                     check_die("match pattern type does not match subject in",
@@ -2802,6 +2822,7 @@ fn check_expr_inner(idx: int) {
                 map_set(seen, key, 1)
             }
             check_expr(body)
+            check_node = idx
             let bt = infer(body)
             if bt == 4 {
                 check_die("match arm cannot be void in", "match")
@@ -2909,6 +2930,7 @@ fn check_expr_inner(idx: int) {
                 check_die("invalid assignment target", op)
             }
             check_expr(b)
+            check_node = idx
             let ta = infer(a)
             let tb = infer(b)
             // compound arithmetic inherits the binary operator's
@@ -2933,7 +2955,7 @@ fn check_expr_inner(idx: int) {
             }
             if op == "=" && nkind[a] == "ident" &&
                expr_aliases_immutable(b, " ") {
-                check_node = idx
+                check_node = a
                 check_die("cannot assign a mutable alias of an immutable value to",
                           ntext[a])
             }
@@ -3262,6 +3284,7 @@ fn check_program(prog: int) {
     while c >= 0 {
         if nkind[c] == "let" {
             if global_find(ntext[c]) > 0 {
+                check_node = c
                 check_die("duplicate global", ntext[c])
             }
             push(g_name, ntext[c])
@@ -3299,12 +3322,14 @@ fn check_program(prog: int) {
     c = nchild[prog]
     while c >= 0 {
         if nkind[c] == "use" {
+            check_node = nchild[c]
             check_die("unknown module", ntext[nchild[c]])
         }
         if nkind[c] == "struct" {
             let mut p = nchild[c]
             while p >= 0 {
                 if type_of_name(ntext[nchild[p]]) == 5 {
+                    check_node = nchild[p]
                     check_die("unknown type", ntext[nchild[p]])
                 }
                 p = nnext[p]
@@ -3316,9 +3341,11 @@ fn check_program(prog: int) {
                 if nchild[p] >= 0 {
                     let pt = type_of_name(ntext[nchild[p]])
                     if pt == 5 {
+                        check_node = nchild[p]
                         check_die("unknown type", ntext[nchild[p]])
                     }
                     if pt == 7 || pt == 10 {
+                        check_node = nchild[p]
                         check_die("enum payload must be int, float, bool or string, not",
                                   ntext[nchild[p]])
                     }
@@ -3332,6 +3359,7 @@ fn check_program(prog: int) {
     c = nchild[prog]
     while c >= 0 {
         if nkind[c] == "fn" {
+            check_node = c
             if fn_arity(ntext[c]) >= 0 {
                 check_die("duplicate function", ntext[c])
             }
@@ -3354,9 +3382,11 @@ fn check_program(prog: int) {
             while p >= 0 {
                 if nkind[p] == "param" {
                     if nchild[p] < 0 {
+                        check_node = p
                         check_die("parameter needs a type:", ntext[p])
                     }
                     if type_of_name(ntext[nchild[p]]) == 5 {
+                        check_node = nchild[p]
                         check_die("unknown type", ntext[nchild[p]])
                     }
                     if ntext[p] == "->" {
@@ -3364,6 +3394,7 @@ fn check_program(prog: int) {
                         ret_name = ntext[nchild[p]]
                     } else {
                         if map_has(seen_params, ntext[p]) {
+                            check_node = p
                             check_die("duplicate parameter", ntext[p])
                         }
                         map_set(seen_params, ntext[p], 1)
@@ -3381,6 +3412,7 @@ fn check_program(prog: int) {
                 p = nnext[p]
             }
             if ntext[c] == "main" && ret != 4 && ret != 0 {
+                check_node = c
                 check_die("main must return int or nothing, not", ntext[c])
             }
             push(fn_name, ntext[c])
@@ -3392,6 +3424,7 @@ fn check_program(prog: int) {
             if ntext[c] == "main" {
                 mains += 1
                 if ar != 0 {
+                    check_node = c
                     check_die("main takes no arguments", ntext[c])
                 }
             }
@@ -3425,6 +3458,7 @@ fn check_program(prog: int) {
             infer_gen_bump()
             check_expr(nchild[c])
             if infer(nchild[c]) == 4 {
+                check_node = c
                 check_die("cannot bind a void value to", ntext[c])
             }
             if nflag[c] == 1 && expr_aliases_immutable(nchild[c], " ") {
@@ -3462,11 +3496,13 @@ fn check_program(prog: int) {
                     check_block(p)
                     if cur_ret_ty != 4 && cur_ret_ty != 5 &&
                        !block_returns(p) {
+                        check_node = c
                         check_die("function may finish without returning a value:",
                                   ntext[c])
                     }
                 } else if nkind[p] == "param" && ntext[p] != "->" {
                     if is_reserved(ntext[p]) {
+                        check_node = p
                         check_die("reserved builtin name", ntext[p])
                     }
                     let mut pt = 5

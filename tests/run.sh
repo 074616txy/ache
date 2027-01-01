@@ -793,12 +793,12 @@ cat "$T/ache-tn-pre.ache" > "$T/ache-tn5.ache"
 printf 'fn main() { print(E.P == F.P) }\n' >> "$T/ache-tn5.ache"
 cat "$T/ache-tn-pre.ache" > "$T/ache-tn6.ache"
 printf 'fn main() { let s = match 1 { 1 => A(1), _ => B(2) }\n    print(s.x) }\n' >> "$T/ache-tn6.ache"
-for spec in "1 error 7:26: argument type mismatch in call to 'take'" \
-            "2 error 7:30: field type mismatch in construction of 'Holder'" \
-            "3 error 7:27: return type mismatch in 'return'" \
-            "4 error 8:11: assignment type mismatch with '='" \
+for spec in "1 error 7:19: argument type mismatch in call to 'take'" \
+            "2 error 7:21: field type mismatch in construction of 'Holder'" \
+            "3 error 7:18: return type mismatch in 'return'" \
+            "4 error 8:7: assignment type mismatch with '='" \
             "5 error 7:28: comparing different enum types with '=='" \
-            "6 error 7:49: match arms have different types in 'match'"; do
+            "6 error 7:21: match arms have different types in 'match'"; do
     set -- $spec; n=$1; shift
     rc=0; "$SEED" check "$T/ache-tn$n.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
     [ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "$*" ] || { echo "FAIL type-name diagnostic $n rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
@@ -826,6 +826,18 @@ printf 'fn f(a: int) -> int { return a }\nfn main() {\n  print(f(\n1,\n2\n))\n}\
 printf 'fn main() {\n  for\ni\nin\n5\n  { print(i) }\n}\n' > "$T/ache-pos10.ache"
 printf 'fn main() {\n  let mut x = 1\n  (x + 1)\n=\n3\n}\n' > "$T/ache-pos11.ache"
 printf 'fn main() { print("s"\n+\n1) }\n' > "$T/ache-pos12.ache"
+printf 'fn main() {\n  let mut xs = [1]\n  push(\n    xs,\n    "s")\n}\n' > "$T/ache-pos13.ache"
+printf 'fn main() {\n  let mut x = 1\n  x\n  =\n  "a"\n  +\n  "b"\n}\n' > "$T/ache-pos14.ache"
+printf 'fn take(a: int, b: string) -> int { return a }\nfn main() {\n  print(take(\n    "bad",\n    "ok"))\n}\n' > "$T/ache-pos15.ache"
+printf 'fn f() -> int {\n  return\n    "s"\n}\nfn main() { print(f()) }\n' > "$T/ache-pos16.ache"
+printf 'let g =\n  print(\n    1\n  )\nfn main() { print(0) }\n' > "$T/ache-pos17.ache"
+printf 'enum Shape { Circle(float), Point }\nfn main() {\n  let s = Shape\n    .\n    Nope\n    (\n    1.0)\n  print(1)\n}\n' > "$T/ache-pos18.ache"
+printf 'enum Shape { Circle(float), Point }\nfn main() {\n  let s = Shape(1)\n  print(1)\n}\n' > "$T/ache-pos19.ache"
+printf 'fn f() {}\nfn f() {}\nfn main() {}\n' > "$T/ache-pos20.ache"
+printf 'fn g() { print(1 + 2) }\nfn f(print: int) {}\nfn main() {}\n' > "$T/ache-pos21.ache"
+printf 'fn f() -> int {\n  print(1 + 2)\n}\nfn main() {}\n' > "$T/ache-pos22.ache"
+printf 'struct S { x: int, y: int,\n  x: int }\nfn main() {}\n' > "$T/ache-pos23.ache"
+printf 'fn main() {\n  let mut m = map_new()\n  print(\n    map_set(\n      m,\n      "k", 1))\n}\n' > "$T/ache-pos24.ache"
 for spec in "1 error 2:11: undefined name 'nope'" \
             "2 error 1:10: undefined name 'nope'" \
             "3 error 2:12: undefined name 'nope'" \
@@ -837,7 +849,19 @@ for spec in "1 error 2:11: undefined name 'nope'" \
             "9 error 3:9: wrong argument count for 'f'" \
             "10 error 5:1: for needs a range or array in 'for'" \
             "11 error 3:3: invalid assignment target '='" \
-            "12 error 2:1: cannot add these types with '+'"; do
+            "12 error 2:1: cannot add these types with '+'" \
+            "13 error 3:3: push value type mismatch: 'push'" \
+            "14 error 4:3: assignment type mismatch with '='" \
+            "15 error 3:9: argument type mismatch in call to 'take'" \
+            "16 error 2:3: return type mismatch in 'return'" \
+            "17 error 1:5: cannot bind a void value to 'g'" \
+            "18 error 5:5: unknown variant 'Nope'" \
+            "19 error 3:11: cannot call enum type, construct a variant of 'Shape'" \
+            "20 error 2:4: duplicate function 'f'" \
+            "21 error 2:6: reserved builtin name 'print'" \
+            "22 error 1:4: function may finish without returning a value: 'f'" \
+            "23 error 2:3: duplicate field 'x' in 'S'" \
+            "24 error 3:3: cannot print this type with 'print'"; do
     set -- $spec; n=$1; shift
     rc=0; "$SEED" check "$T/ache-pos$n.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
     [ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "$*" ] || { echo "FAIL diagnostic position $n rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
