@@ -1117,7 +1117,8 @@ fn builtin_ret(name: string) -> int {
        name == "map_len" || name == "map_get" || name == "parse_int" ||
        name == "now_ms" || name == "monotonic_ms" || name == "file_size" ||
        name == "index_of" || name == "last_index_of" ||
-       name == "index_of_from" || name == "count" {
+       name == "index_of_from" || name == "count" ||
+       name == "to_int" {
         return 0
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
@@ -1135,7 +1136,7 @@ fn builtin_ret(name: string) -> int {
         return 6
     }
     if name == "parse_float" || name == "floor" || name == "ceil" ||
-       name == "sqrt" {
+       name == "sqrt" || name == "to_float" {
         return 1
     }
     if name == "write_file" || name == "map_has" || name == "contains" ||
@@ -1490,7 +1491,7 @@ fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
+                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "to_int", "to_float", "ends_with",
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "upper", "lower",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
@@ -1740,7 +1741,8 @@ fn builtin_arity(name: string) -> int {
        name == "file_size" || name == "mkdir" || name == "remove_file" ||
        name == "is_digit" || name == "is_alpha" || name == "is_space" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
-       name == "floor" || name == "ceil" || name == "sqrt" {
+       name == "floor" || name == "ceil" || name == "sqrt" ||
+       name == "to_int" || name == "to_float" {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
@@ -1786,12 +1788,12 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     }
     if name == "arg" || name == "exit" || name == "chr" || name == "str" ||
        name == "sleep_ms" || name == "is_digit" || name == "is_alpha" ||
-       name == "is_space" {
+       name == "is_space" || name == "to_float" {
         return 0
     }
     if name == "str_float" || name == "is_nan" || name == "is_inf" ||
        name == "is_finite" || name == "floor" || name == "ceil" ||
-       name == "sqrt" {
+       name == "sqrt" || name == "to_int" {
         return 1
     }
     if name == "map_len" || name == "map_keys" {
@@ -4483,6 +4485,7 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "count" || name == "is_digit" || name == "is_alpha" || name == "is_space" ||
            name == "is_nan" || name == "is_inf" || name == "is_finite" ||
            name == "floor" || name == "ceil" || name == "sqrt" ||
+           name == "to_int" || name == "to_float" ||
            name == "ends_with" || name == "replace" || name == "repeat" ||
            name == "trim_chars" || name == "pad_left" ||
            name == "pad_right" || name == "trim" ||
@@ -5927,6 +5930,18 @@ fn emit_prelude() {
     w("static __attribute__((unused)) bool ache_is_finite(double x) { return x - x == 0; }\n")
     w("static __attribute__((unused)) double ache_floor(double x) { if (!(x == x) || x == 0 || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x; double r = (double)(int64_t)x; return r > x ? r - 1 : r; }\n")
     w("static __attribute__((unused)) double ache_ceil(double x) { if (!(x == x) || x == 0 || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x; double r = (double)(int64_t)x; if (r < x) return r + 1; return r == 0 && x < 0 ? -0.0 : r; }\n")
+    w("/* to_int truncates toward zero, like integer division. nan,\n")
+    w("   inf and values outside int64 trap instead of invoking C's\n")
+    w("   undefined conversion, mirroring parse_int's range trap:\n")
+    w("   -2^63 is representable and converts to INT64_MIN, and the\n")
+    w("   first double past the top of the range is 2^63. to_float\n")
+    w("   rounds to nearest, so integers past 2^53 may not\n")
+    w("   round-trip. */\n")
+    w("static __attribute__((unused)) int64_t ache_to_int(double x) {\n")
+    w("  if (!(x >= -9223372036854775808.0 && x < 9223372036854775808.0)) { fprintf(stderr, \"to_int out of range\\n\"); exit(1); }\n")
+    w("  return (int64_t)x;\n")
+    w("}\n")
+    w("static __attribute__((unused)) double ache_to_float(int64_t v) { return (double)v; }\n")
     w("/* Correctly rounded sqrt without libm: integer square root of the\n")
     w("   scaled mantissa in __int128, rounded to nearest (a tie cannot\n")
     w("   occur). nan (payload kept), inf and both zeros pass through;\n")

@@ -1114,7 +1114,8 @@ fn builtin_ret(name: string) -> int {
        name == "map_len" || name == "map_get" || name == "parse_int" ||
        name == "now_ms" || name == "monotonic_ms" || name == "file_size" ||
        name == "index_of" || name == "last_index_of" ||
-       name == "index_of_from" || name == "count" {
+       name == "index_of_from" || name == "count" ||
+       name == "to_int" {
         return 0
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
@@ -1132,7 +1133,7 @@ fn builtin_ret(name: string) -> int {
         return 6
     }
     if name == "parse_float" || name == "floor" || name == "ceil" ||
-       name == "sqrt" {
+       name == "sqrt" || name == "to_float" {
         return 1
     }
     if name == "write_file" || name == "map_has" || name == "contains" ||
@@ -1487,7 +1488,7 @@ fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
+                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "to_int", "to_float", "ends_with",
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "upper", "lower",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
@@ -1737,7 +1738,8 @@ fn builtin_arity(name: string) -> int {
        name == "file_size" || name == "mkdir" || name == "remove_file" ||
        name == "is_digit" || name == "is_alpha" || name == "is_space" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
-       name == "floor" || name == "ceil" || name == "sqrt" {
+       name == "floor" || name == "ceil" || name == "sqrt" ||
+       name == "to_int" || name == "to_float" {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
@@ -1783,12 +1785,12 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     }
     if name == "arg" || name == "exit" || name == "chr" || name == "str" ||
        name == "sleep_ms" || name == "is_digit" || name == "is_alpha" ||
-       name == "is_space" {
+       name == "is_space" || name == "to_float" {
         return 0
     }
     if name == "str_float" || name == "is_nan" || name == "is_inf" ||
        name == "is_finite" || name == "floor" || name == "ceil" ||
-       name == "sqrt" {
+       name == "sqrt" || name == "to_int" {
         return 1
     }
     if name == "map_len" || name == "map_keys" {
