@@ -4224,7 +4224,8 @@ else
     echo "SKIP pe structural (python3 not found)"
 fi
 # Windows driver: compiler/native/win.ache lowers the
-# int/fn/print subset to a PE32+ executable, assembled by
+# int/fn/print/int-array subset to a PE32+ executable,
+# assembled by
 # markers like the ELF native compiler (parser, PE encoder
 # and writer, subset lowering) and seed-compiled. The
 # product cannot run here, so validation is structural: a
@@ -4264,6 +4265,22 @@ fn main() -> int {
     print(-9223372036854775808)
     print(len(greeting))
     print(greeting == "hello, windows")
+    let mut xs = [10, 20, 30]
+    push(xs, 40)
+    xs[1] += 5
+    let mut array_total = 0
+    for x in xs {
+        array_total += x
+        push(xs, 99)
+    }
+    print(array_total)
+    print(len(xs))
+    print(xs[3])
+    let ys = xs
+    print(ys[0])
+    let mut empty = []
+    push(empty, 9)
+    print(empty[0])
     return 7
 }
 EOF
@@ -4302,7 +4319,20 @@ done
 printf 'sentinel' > "$T/ache-win-keep.exe"
 for src in \
     'fn main() { print(1.5) }' \
-    'fn main() { let xs = [1, 2] print(xs[0]) }' \
+    'fn main() { let xs = ["a"] print(xs[0]) }' \
+    'fn main() { let xs = [true] print(xs[0]) }' \
+    'fn main() { let xs = [[1]] print(xs[0]) }' \
+    'fn main() { let xs = [1, "a"] print(xs[0]) }' \
+    'fn main() { let xs = [1] push(xs, 2) }' \
+    'fn main() { push([1], 2) }' \
+    'fn main() { let mut xs = [1] push(xs, "a") }' \
+    'fn main() { let xs = [1] xs[0] = 2 }' \
+    'fn main() { let xs = [1] let mut ys = xs print(ys[0]) }' \
+    'fn main() { let xs = [1] print(xs) }' \
+    'fn main() { let xs = [1] let ys = [1] print(xs == ys) }' \
+    'fn main() { let mut xs = [1] print(pop(xs)) }' \
+    'fn main() { let xs = [1] let ys = copy(xs) print(ys[0]) }' \
+    'let xs = [1, 2] fn main() { print(xs[0]) }' \
     'fn main() { print("a" + "b") }' \
     'fn main() { for i in 0..3 { print(i) } }' \
     'fn main() { print(nope) }' \
@@ -4355,6 +4385,10 @@ eq("section names", [s["name"] for s in secs],
 text, data_sec = secs
 eq(".text characteristics", text["chars"], 0x60000020)
 eq(".data characteristics", data_sec["chars"], 0xC0000040)
+eq("SizeOfUninitializedData", u32(opt + 12), 16777216)
+arena_tail = data_sec["vsize"] - data_sec["raw"]
+if not 16777216 - 512 < arena_tail <= 16777216:
+    fail(f".data zero-fill tail {arena_tail} is not the 16 MiB arena")
 def align_up(v, a):
     return (v + a - 1) // a * a
 eq(".data VA", data_sec["va"],
@@ -4400,7 +4434,9 @@ data_bytes = d[data_sec["ptr"]:
                data_sec["ptr"] + data_sec["vsize"]]
 text_bytes = d[text["ptr"]:text["ptr"] + text["vsize"]]
 for s in [b"hello, windows", b"division by zero",
-          b"shift count out of range"]:
+          b"shift count out of range",
+          b"index out of bounds: ", b" (len ",
+          b"out of memory"]:
     if s not in data_bytes:
         fail(f"{s!r} not in .data")
 if b"hello, windows" in text_bytes:
@@ -4440,6 +4476,10 @@ if command -v objdump > /dev/null 2>&1; then
     if grep -q '(bad)' "$T/ache-win.objdump-d"; then
         echo "FAIL win objdump bad instruction"; exit 1
     fi
+    objdump -d -M intel --no-show-raw-insn \
+        "$T/ache-win-fib.exe" > "$T/ache-win.objdump-full"
+    grep -Eq '\[[a-z0-9]+\+[a-z0-9]+\*8\+0x0\]' \
+        "$T/ache-win.objdump-full" || { echo "FAIL win objdump indexed addressing"; exit 1; }
 else
     echo "SKIP win objdump (objdump not found)"
 fi
@@ -4620,7 +4660,8 @@ else
 fi
 
 # macOS driver: compiler/native/mac.ache lowers the
-# int/fn/print subset to an arm64 Mach-O executable,
+# int/fn/print/int-array subset to an arm64 Mach-O
+# executable,
 # assembled by markers like the Windows driver (parser,
 # Mach-O encoder and writer, subset lowering) and
 # seed-compiled. The product cannot run here, so
@@ -4666,6 +4707,22 @@ fn main() -> int {
     print(17 % 5)
     print(1 << 40)
     eprint("to stderr")
+    let mut xs = [10, 20, 30]
+    push(xs, 40)
+    xs[1] += 5
+    let mut array_total = 0
+    for x in xs {
+        array_total += x
+        push(xs, 99)
+    }
+    print(array_total)
+    print(len(xs))
+    print(xs[3])
+    let ys = xs
+    print(ys[0])
+    let mut empty = []
+    push(empty, 9)
+    print(empty[0])
     return 7
 }
 EOF
@@ -4701,7 +4758,20 @@ done
 printf 'sentinel' > "$T/ache-mac-keep"
 for src in \
     'fn main() { print(1.5) }' \
-    'fn main() { let xs = [1, 2] print(xs[0]) }' \
+    'fn main() { let xs = ["a"] print(xs[0]) }' \
+    'fn main() { let xs = [true] print(xs[0]) }' \
+    'fn main() { let xs = [[1]] print(xs[0]) }' \
+    'fn main() { let xs = [1, "a"] print(xs[0]) }' \
+    'fn main() { let xs = [1] push(xs, 2) }' \
+    'fn main() { push([1], 2) }' \
+    'fn main() { let mut xs = [1] push(xs, "a") }' \
+    'fn main() { let xs = [1] xs[0] = 2 }' \
+    'fn main() { let xs = [1] let mut ys = xs print(ys[0]) }' \
+    'fn main() { let xs = [1] print(xs) }' \
+    'fn main() { let xs = [1] let ys = [1] print(xs == ys) }' \
+    'fn main() { let mut xs = [1] print(pop(xs)) }' \
+    'fn main() { let xs = [1] let ys = copy(xs) print(ys[0]) }' \
+    'let xs = [1, 2] fn main() { print(xs[0]) }' \
     'fn main() { print("a" + "b") }' \
     'fn main() { for i in 0..3 { print(i) } }' \
     'fn main() { print(nope) }' \
@@ -4733,7 +4803,7 @@ eq("cputype", u32(4), 0x0100000C)
 eq("filetype", u32(12), 2)
 ncmds, sizeofcmds = u32(16), u32(20)
 eq("ncmds", ncmds, 13)
-eq("sizeofcmds", sizeofcmds, 776)
+eq("sizeofcmds", sizeofcmds, 856)
 cmds = []
 off = 32
 for _ in range(ncmds):
@@ -4772,6 +4842,18 @@ eq("__LINKEDIT after __DATA", linkedit["fileoff"],
    data_seg["fileoff"] + data_seg["filesize"])
 eq("vmaddr delta", data_seg["vmaddr"] - data_seg["fileoff"],
    0x100000000)
+eq("__DATA sections",
+   [s["name"] for s in data_seg["secs"]], ["__data", "__bss"])
+bss = data_seg["secs"][1]
+eq("__bss flags", bss["flags"], 1)
+eq("__bss size", bss["size"], 16777216)
+eq("__bss offset", bss["offset"], 0)
+eq("__bss after __data", bss["addr"],
+   data_seg["secs"][0]["addr"] + data_seg["secs"][0]["size"])
+if data_seg["vmsize"] - data_seg["filesize"] < 16777216:
+    fail("__DATA vmsize does not cover the 16 MiB arena")
+if linkedit["vmaddr"] - data_seg["vmaddr"] <= 16777216:
+    fail("__LINKEDIT vmaddr overlaps the arena")
 by_cmd = {c: o for c, o, _ in cmds}
 o = by_cmd[0x80000028]
 eq("main entryoff", u64(o+8), 0x400)
@@ -4782,7 +4864,9 @@ data_bytes = d[data_seg["fileoff"]:
 text_bytes = d[text["secs"][0]["offset"]:
                text["secs"][0]["offset"] + text["secs"][0]["size"]]
 for s in [b"hello, macos", b"division by zero",
-          b"shift count out of range"]:
+          b"shift count out of range",
+          b"index out of bounds: ", b" (len ",
+          b"out of memory"]:
     if s not in data_bytes:
         fail(f"{s!r} not in __data")
 if b"hello, macos" in text_bytes:
@@ -4837,11 +4921,14 @@ if [ -n "$LLVM_OBJDUMP" ]; then
         > "$T/ache-mac.objdump"
     grep -Eq 'MH_MAGIC_64[[:space:]]+ARM64' "$T/ache-mac.objdump" || { echo "FAIL mac objdump header"; exit 1; }
     grep -Fq 'segname __DATA' "$T/ache-mac.objdump" || { echo "FAIL mac objdump __DATA"; exit 1; }
+    grep -Fq 'sectname __bss' "$T/ache-mac.objdump" || { echo "FAIL mac objdump __bss"; exit 1; }
     $LLVM_OBJDUMP --macho --disassemble "$T/ache-mac-fib" \
         > "$T/ache-mac.objdump-d"
     grep -Eq 'svc[[:space:]]+#0x80' "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump svc"; exit 1; }
     grep -Eq 'stp[[:space:]]+x29, x30' "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump frame"; exit 1; }
     grep -Eq 'sdiv[[:space:]]+x0, x0, x1' "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump sdiv"; exit 1; }
+    grep -Eq 'ldr[[:space:]]+x0, \[x1, x0, lsl #3\]' "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump indexed load"; exit 1; }
+    grep -Eq 'str[[:space:]]+x20, \[x1, x0, lsl #3\]' "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump indexed store"; exit 1; }
     if grep -q '<unknown>' "$T/ache-mac.objdump-d"; then
         echo "FAIL mac objdump unknown instruction"; exit 1
     fi
