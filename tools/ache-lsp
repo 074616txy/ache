@@ -104,6 +104,12 @@ BUILTINS = {
     "read_stdin": ("read_stdin() -> string", "read all of stdin"),
     "now_ms": ("now_ms() -> int", "wall clock milliseconds"),
     "monotonic_ms": ("monotonic_ms() -> int", "monotonic milliseconds"),
+    "pop": ("pop(mut xs) -> element", "remove and return last element; traps if empty"),
+    "remove_at": ("remove_at(mut xs, i: int) -> element", "remove and return element i"),
+    "abs": ("abs(x) -> same type", "absolute value (int or float)"),
+    "min": ("min(a, b) -> same type", "smaller of two ints or two floats"),
+    "max": ("max(a, b) -> same type", "larger of two ints or two floats"),
+    "copy": ("copy(x) -> same type", "shallow copy of array, map, or string"),
     "sleep_ms": ("sleep_ms(n: int)", "sleep n milliseconds"),
 }
 
@@ -214,6 +220,15 @@ class Server:
                 for line in (p.stderr or "").splitlines():
                     m = DIAG_RE.match(line.strip())
                     if not m:
+                        if line.strip().startswith("error:"):
+                            diags.append({
+                                "range": {"start": {"line": 0,
+                                                    "character": 0},
+                                          "end": {"line": 0,
+                                                  "character": 1}},
+                                "severity": 1, "source": "ache",
+                                "message": line.strip()[6:].strip(),
+                            })
                         continue
                     ln = max(0, int(m.group(1)) - 1)
                     col = max(0, int(m.group(2)) - 1)
