@@ -111,6 +111,21 @@ fn trap(msg: string) -> int {
     return trap_labels[i]
 }
 
+// Names held for the type foundation; the checker rejects them
+// in every declaration position, and lower repeats the guard so
+// unchecked source cannot slip a declaration past it. Match
+// binders and struct/enum declarations have no lowering yet and
+// already fail as unsupported.
+fn check_reserved_word(name: string) {
+    let names = ["map", "Option", "Result", "Ok", "Err",
+                 "void", "never", "array"]
+    for n in names {
+        if n == name {
+            fail_native("reserved name " + name)
+        }
+    }
+}
+
 fn pool(s: string) -> int {
     let l = label_new()
     push(pool_words, s)
@@ -1800,7 +1815,18 @@ fn bin_native(i: int) -> int {
         if op != "=" && k != 1 && k != 2 && k != 8 {
             fail_native("compound assignment type")
         }
-        if expr_native(b) != k { fail_native("assignment type") }
+        let rhs_k = expr_native(b)
+        if rhs_k != k {
+            // The checker promotes an int right side of a float
+            // compound assignment (f += 1 is f = f + 1), for
+            // += -= *= /= only; convert the int in rax to
+            // float bits before combine, as to_float does.
+            if op != "=" && op != "%=" && k == 8 && rhs_k == 1 {
+                emit_mov_rr(rdi, rax)
+                emit_cvtsi2sd(0, rdi)
+                emit_movq_gp_xmm(rax, 0)
+            } else { fail_native("assignment type") }
+        }
         if op != "=" {
             emit_mov_rr(rsi, rax)
             emit_mov_load_rbp(rdi, old)
@@ -3411,6 +3437,7 @@ fn loop_native(i: int) {
         when_zero(loop_end)
     } else {
         check_decl_name(ntext[i])
+        check_reserved_word(ntext[i])
         let range = nkind[a] == "bin" && ntext[a] == ".."
         let mut kind = 1
         let mut arr = 0
@@ -3476,6 +3503,55 @@ fn loop_native(i: int) {
     locals_truncate_native(saved)
 }
 
+// Let annotation validation. Kinds here: 1 int/bool, 2 string,
+// 3 float, 4 int array, 5 string array. An annotation is never
+// silently ignored: a kind mismatch fails, an unknown spelling
+// fails like an unknown parameter type, and a bool annotation
+// fails outright because kind 1 cannot tell bool from int, so
+// there is nothing honest to check it against. (The reverse
+// hole is inherited: an int annotation accepts a bool
+// initializer, as an int parameter already does; the checker
+// is the boundary for that.) An empty array literal takes the
+// annotation's array kind, matching the checker.
+fn check_annotation_native(let_node: int, init_kind: int) -> int {
+    let annot = nnext[nchild[let_node]]
+    if annot < 0 {
+        return init_kind
+    }
+    let mut want = -1
+    let mut spelling = ""
+    if nkind[annot] == "ident" {
+        spelling = ntext[annot]
+        if spelling == "int" {
+            want = 1
+        } else if spelling == "string" {
+            want = 2
+        } else if spelling == "float" {
+            want = 8
+        } else if spelling == "bool" {
+            want = 6
+        }
+    } else {
+        spelling = "[" + ntext[nchild[annot]] + "]"
+        if ntext[nchild[annot]] == "int" {
+            want = 3
+        } else if ntext[nchild[annot]] == "string" {
+            want = 4
+        }
+    }
+    if want < 0 {
+        fail_native("type " + spelling)
+    }
+    let init = nchild[let_node]
+    if (want == 3 || want == 4) && nkind[init] == "array" && nchild[init] < 0 {
+        return want
+    }
+    if init_kind != want {
+        fail_native("annotation type " + spelling)
+    }
+    return want
+}
+
 fn stmt_native(i: int) {
     let k = nkind[i]
     let a = nchild[i]
@@ -3489,12 +3565,13 @@ fn stmt_native(i: int) {
         locals_truncate_native(saved)
     } else if k == "let" {
         check_decl_name(ntext[i])
+        check_reserved_word(ntext[i])
         native_check_assign_alias(a, " ")
         if nflag[i] == 1 && native_aliases_immutable(a, " ") {
             fail_native("cannot bind a mutable alias of an " +
                         "immutable value to '" + ntext[i] + "'")
         }
-        let t = expr_native(a)
+        let t = check_annotation_native(i, expr_native(a))
         if t == 7 { fail_native("void value") }
         emit_copy_value(t)
         native_local(ntext[i], t, save_result(), nflag[i])
@@ -7876,6 +7953,7 @@ fn collect_native(prog: int) {
     while i >= 0 {
         if nkind[i] == "fn" {
             check_top_name(ntext[i])
+            check_reserved_word(ntext[i])
             push(functions_native, ntext[i])
             push(fn_labels, label_new())
             let mut ret = 7
@@ -7885,6 +7963,7 @@ fn collect_native(prog: int) {
                 if ntext[p] == "->" { ret = native_type(ntext[nchild[p]]) }
                 else {
                     check_decl_name(ntext[p])
+                    check_reserved_word(ntext[p])
                     ar += 1
                     push(param_kinds, native_type(ntext[nchild[p]]))
                 }
@@ -7896,6 +7975,7 @@ fn collect_native(prog: int) {
             push(fn_param_at, len(param_kinds) - ar)
         } else if nkind[i] == "let" {
             check_top_name(ntext[i])
+            check_reserved_word(ntext[i])
             push(globals_native, ntext[i])
             // Placeholder kind, replaced by the initializer's kind
             // during the init phase; the checker rejects reading a
@@ -8027,7 +8107,7 @@ fn lower_program(prog: int) {
                 fail_native("cannot bind a mutable alias of an " +
                             "immutable value to '" + ntext[i] + "'")
             }
-            let t = expr_native(nchild[i])
+            let t = check_annotation_native(i, expr_native(nchild[i]))
             if t == 7 { fail_native("void value") }
             emit_copy_value(t)
             global_k[g] = t

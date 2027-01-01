@@ -311,6 +311,12 @@ typedef struct {
     unsigned long long gen;
     signed char ty;
     unsigned char eff : 1, eff_valid : 1, obs : 1, obs_valid : 1;
+    /* expr_type_name memo, stamped like the infer entry: it
+       reads a subset of what infer reads, so the same bumps
+       invalidate it. tn may be NULL for "no type name". */
+    unsigned long long tn_gen;
+    const char *tn;
+    size_t tn_n;
 } NodeCache;
 static NodeCache *node_cache; static int node_cache_cap;
 static unsigned long long infer_generation = 1;
@@ -353,7 +359,7 @@ static int new_node(int kind, const char *s, size_t n) {
        append-only arena), but if the arena were ever reset, a
        recycled index must not inherit the old node's cache. */
     if (nnodes < node_cache_cap)
-        node_cache[nnodes] = (NodeCache){0, 0, 0, 0, 0, 0};
+        node_cache[nnodes] = (NodeCache){0};
     return nnodes++;
 }
 static void add_child(int parent, int child) {
@@ -544,6 +550,28 @@ static int parse_expr(void) {
     }
     return e;
 }
+/* Optional let annotation: `let x: int = ...`, `let xs: [string] = ...`.
+   The annotation is the let's second child, after the initializer,
+   so every existing reader of the first child keeps working: an
+   ident for a scalar type, an array node holding one ident for
+   [T]. Which spellings mean a type is the checker's call; the
+   parser only fixes the shape. Anchored at the type token (the
+   '[' for an array type), where its diagnostics point. */
+static int parse_annotation(void) {
+    if (!is_op(":")) return -1;
+    tp++;
+    if (is_op("[")) {
+        Token *lb = cur(); tp++;
+        Token *t = expect_ident();
+        int node = new_node(N_ARRAY, 0, 0);
+        nodes[node].line = lb->line; nodes[node].col = lb->col;
+        add_child(node, new_node(N_IDENT, t->s, t->n));
+        expect_op("]");
+        return node;
+    }
+    Token *t = expect_ident();
+    return new_node(N_IDENT, t->s, t->n);
+}
 /* One let declaration, statement or top level: the caller has
    checked the current token is "let". */
 static int parse_let(void) {
@@ -552,7 +580,9 @@ static int parse_let(void) {
     Token *name = expect_ident();
     int node = new_node(N_LET, name->s, name->n);
     nodes[node].flag = mut;
+    int annot = parse_annotation();
     expect_op("="); add_child(node, parse_expr());
+    if (annot >= 0) add_child(node, annot);
     if (is_op(";")) tp++;
     return node;
 }
@@ -2302,11 +2332,18 @@ static void gen_free_snaps(void) {
     for (int d = gen_snap_depth - 1; d >= 0; d--)
         printf("free(_a%d->data); free(_a%d); ", d, d);
 }
+static int let_annotation_ty(int let_node);
 static void gen_stmt(int idx) {
     Node *nd = &nodes[idx];
     switch (nd->kind) {
         case N_LET: {
             int ty = infer(nd->child);
+            /* The annotation, when present, is the binding's type:
+               [] infers as an int array, but annotated [string]
+               its elements are strings, and later index/print
+               codegen keys off the registered type. */
+            int annot_ty = let_annotation_ty(idx);
+            if (annot_ty >= 0) ty = annot_ty;
             if (ty == TY_UNKNOWN) ty = TY_INT;
             size_t tnn = 0; const char *tn = expr_type_name(nd->child, &tnn);
             int id = shadow_id(nd->s, nd->n);
@@ -2462,6 +2499,8 @@ static void check_die(const char *msg, const char *s, size_t n) {
 }
 static Sym *check_fns; static int ncheck_fns, check_fns_cap;
 static int is_builtin_name(const char *s, size_t n);
+static int is_reserved_word(const char *s, size_t n);
+static int is_reserved_type_name(const char *s, size_t n);
 static int **fn_param_tys;
 static const char ***fn_param_names;
 static size_t **fn_param_nlens;
@@ -2528,6 +2567,68 @@ static int expr_aliases_immutable(int idx, const ShadowName *shadow) {
         return expr_aliases_immutable(nodes[nd->child].next, shadow);
     return 0;
 }
+/* Let annotation types: the scalars and the two array types the
+   checker actually has. [float] and [bool] name nothing -- array
+   literals reject those elements and there is no tag for them --
+   and struct/enum/map annotations wait for the type foundation,
+   so all of those are unknown types here, spelled as written. */
+static void annotation_spelling(int annot, const char **out_s, size_t *out_n) {
+    if (nodes[annot].kind == N_IDENT) {
+        *out_s = nodes[annot].s; *out_n = nodes[annot].n; return;
+    }
+    int inner = nodes[annot].child;
+    char *buf = malloc(nodes[inner].n + 3);
+    if (!buf) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+    buf[0] = '[';
+    memcpy(buf + 1, nodes[inner].s, nodes[inner].n);
+    buf[nodes[inner].n + 1] = ']';
+    *out_s = buf; *out_n = nodes[inner].n + 2;
+}
+/* The annotation's type, or -1 for no annotation. An unknown
+   spelling dies here, before the initializer is checked, like an
+   unknown parameter type dies at registration. */
+static int let_annotation_ty(int let_node) {
+    int annot = nodes[nodes[let_node].child].next;
+    if (annot < 0) return -1;
+    int ty = TY_UNKNOWN;
+    if (nodes[annot].kind == N_IDENT) {
+        const char *t = nodes[annot].s; size_t n = nodes[annot].n;
+        if (n == 3 && !strncmp(t, "int", 3)) ty = TY_INT;
+        else if (n == 5 && !strncmp(t, "float", 5)) ty = TY_FLOAT;
+        else if (n == 4 && !strncmp(t, "bool", 4)) ty = TY_BOOL;
+        else if (n == 6 && !strncmp(t, "string", 6)) ty = TY_STR;
+    } else {
+        int inner = nodes[annot].child;
+        const char *t = nodes[inner].s; size_t n = nodes[inner].n;
+        if (n == 3 && !strncmp(t, "int", 3)) ty = TY_ARR;
+        else if (n == 6 && !strncmp(t, "string", 6)) ty = TY_ARR_STR;
+    }
+    if (ty == TY_UNKNOWN) {
+        const char *sp; size_t sn;
+        annotation_spelling(annot, &sp, &sn);
+        check_node = annot;
+        check_die("unknown type", sp, sn);
+    }
+    return ty;
+}
+/* Exact match, no coercion: assignment already rejects an int
+   value for a float variable, and an annotation is a binding,
+   not a conversion. The one literal with no element type of its
+   own is []: it infers as an int array, but annotated [string]
+   it binds as a string array, which is the annotation's job. */
+static int check_annotation_match(int let_node, int annot_ty, int init_ty) {
+    if (annot_ty < 0) return init_ty;
+    int init = nodes[let_node].child;
+    int empty_array = nodes[init].kind == N_ARRAY && nodes[init].child < 0;
+    if (!empty_array && init_ty != TY_UNKNOWN && init_ty != annot_ty) {
+        int annot = nodes[init].next;
+        const char *sp; size_t sn;
+        annotation_spelling(annot, &sp, &sn);
+        check_node = annot;
+        check_die("let annotation type mismatch:", sp, sn);
+    }
+    return annot_ty;
+}
 static void check_expr(int idx);
 static void check_block(int idx);
 static void check_stmt(int idx) {
@@ -2537,18 +2638,26 @@ static void check_stmt(int idx) {
         case N_LET:
             if (is_builtin_name(nd->s, nd->n))
                 check_die("reserved builtin name", nd->s, nd->n);
-            check_expr(nd->child);
-            if (infer(nd->child) == TY_VOID) {
-                check_node = idx;
-                check_die("cannot bind a void value to", nd->s, nd->n);
-            }
-            if (nd->flag && expr_aliases_immutable(nd->child, 0)) {
-                check_node = idx;
-                check_die("cannot bind a mutable alias of an immutable value to",
-                          nd->s, nd->n);
-            }
-            { size_t tnn; const char *tn = expr_type_name(nd->child, &tnn);
-              local_add(nd->s, nd->n, infer(nd->child));
+            if (is_reserved_word(nd->s, nd->n))
+                {
+                    check_node = idx;
+                    check_die("reserved name", nd->s, nd->n);
+                    }
+            { int annot_ty = let_annotation_ty(idx);
+              check_node = idx;
+              check_expr(nd->child);
+              if (infer(nd->child) == TY_VOID) {
+                  check_node = idx;
+                  check_die("cannot bind a void value to", nd->s, nd->n);
+              }
+              if (nd->flag && expr_aliases_immutable(nd->child, 0)) {
+                  check_node = idx;
+                  check_die("cannot bind a mutable alias of an immutable value to",
+                            nd->s, nd->n);
+              }
+              size_t tnn; const char *tn = expr_type_name(nd->child, &tnn);
+              local_add(nd->s, nd->n,
+                        check_annotation_match(idx, annot_ty, infer(nd->child)));
               syms[nsyms-1].mut = nd->flag ? 1 : 0;
               syms[nsyms-1].tname = tn; syms[nsyms-1].tn = tnn; }
             break;
@@ -2598,6 +2707,11 @@ static void check_stmt(int idx) {
             check_node = idx;
             if (is_builtin_name(nd->s, nd->n))
                 check_die("reserved builtin name", nd->s, nd->n);
+            if (is_reserved_word(nd->s, nd->n))
+                {
+                    check_node = idx;
+                    check_die("reserved name", nd->s, nd->n);
+                    }
             int saved = nsyms;
             local_add(nd->s, nd->n,
                     infer(child_at(idx,0)) == TY_ARR_STR ? TY_STR : TY_INT);
@@ -2635,7 +2749,7 @@ static void check_block(int idx) {
 }
 /* Name of the struct/enum type of an expression, or NULL. Identity
    matters: a Color is not a Shape even though both are TY_ENUM. */
-static const char *expr_type_name(int idx, size_t *out_n) {
+static const char *expr_type_name_compute(int idx, size_t *out_n) {
     Node *nd = &nodes[idx];
     *out_n = 0;
     if (nd->kind == N_IDENT) {
@@ -2681,6 +2795,23 @@ static const char *expr_type_name(int idx, size_t *out_n) {
         if (arm >= 0) return expr_type_name(nodes[nodes[arm].child].next, out_n);
     }
     return 0;
+}
+/* Memoized per node under the infer generation: checking a
+   field chain asks for the type name of every prefix, and each
+   uncached answer re-walked the chain to its root. The compute
+   step is pure, so the generation cannot advance under it.
+   cache_at is re-fetched after compute: recursion may have
+   reallocated the cache array. */
+static const char *expr_type_name(int idx, size_t *out_n) {
+    if (idx < 0) return expr_type_name_compute(idx, out_n);
+    NodeCache *c = cache_at(idx);
+    if (c->tn_gen == infer_generation) { *out_n = c->tn_n; return c->tn; }
+    size_t n;
+    const char *t = expr_type_name_compute(idx, &n);
+    c = cache_at(idx);
+    c->tn = t; c->tn_n = n; c->tn_gen = infer_generation;
+    *out_n = n;
+    return t;
 }
 /* The quoted name is the caller's context (the function called,
    the struct constructed, the operator, "return", "match"), the
@@ -3029,6 +3160,10 @@ static void check_expr(int idx) {
                             if (is_builtin_name(nodes[bind].s, nodes[bind].n)) {
                                 check_node = bind;
                                 check_die("reserved builtin name", nodes[bind].s, nodes[bind].n);
+                            }
+                            if (is_reserved_word(nodes[bind].s, nodes[bind].n)) {
+                                check_node = bind;
+                                check_die("reserved name", nodes[bind].s, nodes[bind].n);
                             }
                             local_add(nodes[bind].s, nodes[bind].n, pt);
                         }
@@ -3606,16 +3741,18 @@ static void register_structs(int prog) {
             check_node = c;
             check_die("reserved builtin name", nodes[c].s, nodes[c].n);
         }
-        /* A primitive type name in an annotation always means the
-           primitive (type_of_name checks it first), so a struct or
-           enum with that name could never be named as a type and
-           diagnostics would point at the wrong type. */
-        if ((nodes[c].n==3 && !strncmp(nodes[c].s,"int",3)) ||
-            (nodes[c].n==5 && !strncmp(nodes[c].s,"float",5)) ||
-            (nodes[c].n==4 && !strncmp(nodes[c].s,"bool",4)) ||
-            (nodes[c].n==6 && !strncmp(nodes[c].s,"string",6))) {
+        /* A reserved type name in an annotation always means
+           that type (type_of_name checks the primitives first),
+           so a struct or enum with that name could never be
+           named as a type and diagnostics would point at the
+           wrong type. */
+        if (is_reserved_type_name(nodes[c].s, nodes[c].n)) {
             check_node = c;
             check_die("reserved type name", nodes[c].s, nodes[c].n);
+        }
+        if (is_reserved_word(nodes[c].s, nodes[c].n)) {
+            check_node = c;
+            check_die("reserved name", nodes[c].s, nodes[c].n);
         }
         if (sym_index_find(&struct_idx, struct_syms, nstruct_syms,
                            0, 0, nodes[c].s, nodes[c].n) >= 0) {
@@ -3625,6 +3762,10 @@ static void register_structs(int prog) {
         StrSet members = {0, 0, 0};
         int nmembers = 0;
         for (int p = nodes[c].child; p >= 0; p = nodes[p].next, nmembers++) {
+            if (is_reserved_word(nodes[p].s, nodes[p].n)) {
+                check_node = p;
+                check_die("reserved name", nodes[p].s, nodes[p].n);
+            }
             char *key = malloc(nodes[p].n + 1);
             if (!key) { fprintf(stderr, "error: out of memory\n"); exit(1); }
             memcpy(key, nodes[p].s, nodes[p].n); key[nodes[p].n] = 0;
@@ -3739,6 +3880,35 @@ static int is_builtin_name(const char *s, size_t n) {
         case 15: return !memcmp(s, "make_executable", 15);
         default: return 0;
     }
+}
+/* Names held for the type foundation: the container and sum
+   types, their constructors, and the unit/bottom spellings.
+   They cannot be declared in any position -- function, type,
+   field, variant, parameter, local, global, loop variable or
+   match binder -- so when those types land, no user declaration
+   can shadow them. References are not declarations: a field
+   access or a call using one of these names fails the usual
+   unknown field/function checks until the types exist. */
+static int is_reserved_word(const char *s, size_t n) {
+    static const char *names[] = {
+        "map","Option","Result","Ok","Err","void","never","array",0
+    };
+    for (int i = 0; names[i]; i++)
+        if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
+    return 0;
+}
+/* Type names an annotation will always mean first, so a struct
+   or enum may not take one: the primitives today, plus the
+   foundation types above (Ok/Err are constructors, not types,
+   and are covered by is_reserved_word). */
+static int is_reserved_type_name(const char *s, size_t n) {
+    static const char *names[] = {
+        "int","float","bool","string",
+        "map","Option","Result","void","never","array",0
+    };
+    for (int i = 0; names[i]; i++)
+        if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
+    return 0;
 }
 static int block_returns(int idx);
 /* A literal true/false condition, spelled as the parser stores it. */
@@ -4016,6 +4186,11 @@ static void check_program(int prog) {
             check_die("duplicate function", nodes[c].s, nodes[c].n);
         if (is_builtin_name(nodes[c].s, nodes[c].n))
             check_die("reserved builtin name", nodes[c].s, nodes[c].n);
+        if (is_reserved_word(nodes[c].s, nodes[c].n))
+            {
+                check_node = c;
+                check_die("reserved name", nodes[c].s, nodes[c].n);
+                }
         if (is_struct(nodes[c].s, nodes[c].n) || is_enum(nodes[c].s, nodes[c].n))
             check_die("function name collides with type", nodes[c].s, nodes[c].n);
         int ar = 0;
@@ -4110,12 +4285,19 @@ static void check_program(int prog) {
             check_node = c;
             if (is_builtin_name(nodes[c].s, nodes[c].n))
                 check_die("reserved builtin name", nodes[c].s, nodes[c].n);
+            if (is_reserved_word(nodes[c].s, nodes[c].n))
+                {
+                    check_node = c;
+                    check_die("reserved name", nodes[c].s, nodes[c].n);
+                    }
             if (is_struct(nodes[c].s, nodes[c].n) || is_enum(nodes[c].s, nodes[c].n))
                 check_die("global name collides with type", nodes[c].s, nodes[c].n);
             if (fn_arity(nodes[c].s, nodes[c].n) >= 0)
                 check_die("global name collides with function", nodes[c].s, nodes[c].n);
             locals_truncate(0);
             set_globals_visible(gi);
+            int annot_ty = let_annotation_ty(c);
+            check_node = c;
             check_expr(nodes[c].child);
             if (infer(nodes[c].child) == TY_VOID) {
                 check_node = c;
@@ -4127,7 +4309,8 @@ static void check_program(int prog) {
                           nodes[c].s, nodes[c].n);
             }
             check_global_init_reach(nodes[c].child, gi);
-            global_syms[gi].ty = infer(nodes[c].child);
+            global_syms[gi].ty =
+                check_annotation_match(c, annot_ty, infer(nodes[c].child));
             size_t tnn; const char *tn = expr_type_name(nodes[c].child, &tnn);
             if (tn) { global_syms[gi].tname = tn; global_syms[gi].tn = tnn; }
             infer_generation_bump(); /* existing entry mutated in place */
@@ -4158,6 +4341,11 @@ static void check_program(int prog) {
                     check_node = p;
                     check_die("reserved builtin name", nodes[p].s, nodes[p].n);
                 }
+                if (is_reserved_word(nodes[p].s, nodes[p].n))
+                    {
+                        check_node = p;
+                        check_die("reserved name", nodes[p].s, nodes[p].n);
+                        }
                 local_add(nodes[p].s, nodes[p].n,
                         nodes[p].child >= 0 ? type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n) : TY_UNKNOWN);
                 if (nodes[p].child >= 0) {
@@ -6799,6 +6987,13 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
             for (int i = 0; ok && keywords[i]; i++)
                 if (strlen(keywords[i]) == n &&
                     !strncmp(keywords[i], text, n)) ok = 0;
+            /* A declaration name pack could never have written:
+               the checker rejects reserved words in every
+               declaration position, so a module declaring one
+               is not pack output. References (ident, field)
+               are exempt; they fail as unknown names instead. */
+            if (ok && kind != N_IDENT && kind != N_FIELD &&
+                is_reserved_word(text, n)) ok = 0;
             if (!ok) {
                 fprintf(stderr, "corrupt .acheb: bad node text (%s)\n",
                         node_names[kind]);
@@ -6942,7 +7137,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
             [N_BREAK]=0,[N_CONTINUE]=0 };
         static const int max_kids[] = {
             [N_PROGRAM]=-1,[N_USE]=-1,[N_FN]=-1,[N_PARAM]=1,[N_BLOCK]=-1,
-            [N_LET]=1,[N_IF]=3,[N_FOR]=2,[N_WHILE]=2,[N_RETURN]=1,
+            [N_LET]=2,[N_IF]=3,[N_FOR]=2,[N_WHILE]=2,[N_RETURN]=1,
             [N_EXPR]=1,[N_CALL]=-1,[N_FIELD]=1,[N_INDEX]=2,[N_BIN]=2,
             [N_UN]=1,[N_TRY]=1,[N_LAMBDA]=-1,[N_IDENT]=0,[N_INT]=0,
             [N_FLOAT]=0,[N_STRING]=0,[N_BOOL]=0,[N_NIL]=0,[N_ARRAY]=-1,
@@ -7015,8 +7210,45 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
                 break;
             }
             case N_MATCH: bad = i == 0 ? !expr : ck != N_ARM; break;
+            case N_LET:
+                /* the optional second child is the annotation:
+                   an ident naming a scalar type, or an array
+                   node holding one ident naming [int]/[string].
+                   Pack runs the checker first, so no other
+                   spelling is pack output. */
+                if (i == 0) bad = !expr;
+                else if (ck == N_IDENT) {
+                    static const char *const scalars[] = {
+                        "int", "float", "bool", "string", 0 };
+                    bad = 1;
+                    for (int j = 0; scalars[j]; j++)
+                        if (strlen(scalars[j]) == nodes[c].n &&
+                            !strncmp(scalars[j], nodes[c].s, nodes[c].n))
+                            bad = 0;
+                } else if (ck == N_ARRAY) {
+                    int inner = nodes[c].child;
+                    bad = inner < 0 || nodes[inner].next >= 0 ||
+                          nodes[inner].kind != N_IDENT ||
+                          !((nodes[inner].n == 3 &&
+                             !strncmp(nodes[inner].s, "int", 3)) ||
+                            (nodes[inner].n == 6 &&
+                             !strncmp(nodes[inner].s, "string", 6)));
+                } else bad = 1;
+                break;
             default: bad = !expr; break; /* let/return/expr/call/field/
                                             index/bin/un/try/array/arm */
+            }
+            /* a match binder is a declaration: the checker
+               rejects reserved words there, so a pattern
+               binding one is not pack output. The binder is
+               the ident after the variant field in the arm's
+               pattern call; other idents are references. */
+            if (kind == N_ARM && i == 0 && ck == N_CALL) {
+                int pf = nodes[c].child;
+                int bind = pf >= 0 ? nodes[pf].next : -1;
+                if (bind >= 0 && nodes[bind].kind == N_IDENT &&
+                    is_reserved_word(nodes[bind].s, nodes[bind].n))
+                    bad = 1;
             }
             if (trydot && kind != N_FIELD) bad = 1;
             if (range && !(kind == N_FOR && i == 0)) bad = 1;

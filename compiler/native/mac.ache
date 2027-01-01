@@ -266,6 +266,7 @@ fn is_reserved(name: string) -> bool {
         "remove_dir", "round", "rsplit_once", "signum",
         "split_once", "strip_prefix", "strip_suffix", "to_float",
         "to_int", "trim_end", "trim_start", "trunc",
+        "array", "never",
         "int", "string", "bool", "float", "void", "map",
         "Option", "Result", "Ok", "Err", "Some", "None"]
     for n in names {
@@ -3799,6 +3800,7 @@ fn stmt_mac(i: int) {
         return
     }
     if k == "let" {
+        if nnext[a] >= 0 { fail_mac("let annotation") }
         if nflag[i] == 1 {
             check_alias_mac(a)
         }
@@ -4250,6 +4252,7 @@ fn collect_mac(prog: int) {
                 p = nnext[p]
             }
         } else if k == "let" {
+            if nnext[nchild[i]] >= 0 { fail_mac("let annotation") }
             let name = ntext[i]
             if is_reserved(name) {
                 fail_mac("reserved name " + name)

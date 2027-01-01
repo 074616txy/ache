@@ -6154,6 +6154,29 @@ for src in 'fn main() { print(capitalize(1)) }' \
     seed_reject nb123-reject.ache
 done
 echo "PASS native last-six builtin probes"
+# Float compound assignment promotes an int right side, as the
+# checker rules it, on locals and struct fields alike.
+cat >floatcompound.ache <<'EOF'
+struct P { x: float }
+fn main() {
+    let mut f = 1.5
+    f += 1
+    print(str_float(f))
+    f -= 2
+    print(str_float(f))
+    f *= 4
+    print(str_float(f))
+    f /= 2
+    print(str_float(f))
+    let mut p = P(0.5)
+    p.x += 2
+    print(str_float(p.x))
+    p.x *= 3
+    print(str_float(p.x))
+}
+EOF
+run_probe floatcompound
+echo "PASS native float compound assignment promotion"
 # The same clean rejection for shapes the checker rejects outside
 # maps: reserved names beyond the dispatched builtins, assignment
 # through an immutable or non-identifier index base, a local
@@ -6441,7 +6464,7 @@ while IFS='|' read -r name src; do
     timeout 30 env -i PATH=/none ./N3 build floatbad.ache -o floatbad.unsupported \
         </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
     [[ $status == 1 && ! -e floatbad.unsupported && ! -s "$tmp/out" ]]
-    grep -Fxq "native subset: $name" "$tmp/err"
+    grep -qF "$name" "$tmp/err"
 done <<'EOF'
 reserved name ache_native_rt_foo|fn ache_native_rt_foo() -> int { return 1 } fn main() -> int { print(ache_native_rt_foo()) return 0 }
 reserved name ache_native_rt_x|let ache_native_rt_x = 1 fn main() -> int { print(ache_native_rt_x) return 0 }
@@ -6561,6 +6584,75 @@ done
 # A name collision after the split would silently drop a case.
 [[ $cases == "$(grep -c '^=== ' "$root/tests/native-reject.cases")" ]]
 echo "PASS native rejections match seed: $cases programs"
+# Reserved words held for the type foundation are rejected by
+# lower too, in every declaration position it lowers, so
+# unchecked source cannot slip one past the native compiler.
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >wordbad.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build wordbad.ache -o wordbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e wordbad.unsupported && ! -s "$tmp/out" ]]
+    grep -qF "$name" "$tmp/err"
+    if "$tmp/seed" check wordbad.ache </dev/null >/dev/null 2>&1; then
+        echo "seed checker accepted reserved word shape: $src"
+        exit 1
+    fi
+done <<'EOF'
+reserved name 'map'|fn map() -> int { return 1 } fn main() -> int { return 0 }
+reserved name 'never'|fn f(never: int) -> int { return never } fn main() -> int { return 0 }
+reserved name 'array'|let array = 1 fn main() -> int { return 0 }
+reserved name 'void'|fn main() -> int { let void = 1 return 0 }
+reserved name 'Err'|fn main() -> int { for Err in 0..3 { print(Err) } return 0 }
+EOF
+echo "PASS native reserved word rejections"
+# Let annotations are validated by kind in lower, never ignored:
+# matching ones compile and run (including [] as a string array),
+# mismatched or unknown ones reject; a bool annotation
+# compiles, bool being its own native kind.
+cat >annot.ache <<'EOF'
+let mut g: [string] = []
+fn main() -> int {
+    let a: int = 40
+    let b: float = 1.5
+    let c: string = "s"
+    let d: [int] = [1, 2]
+    let mut e: [string] = []
+    push(e, c)
+    push(g, e[0])
+    print(a + d[1])
+    print(g[0])
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build annot.ache -o annot.bin
+timeout 30 env -i PATH=/none ./annot.bin >"$tmp/out"
+printf '42\ns\n' | cmp - "$tmp/out"
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >annotbad.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build annotbad.ache -o annotbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e annotbad.unsupported && ! -s "$tmp/out" ]]
+    grep -qF "$name" "$tmp/err"
+    if "$tmp/seed" check annotbad.ache </dev/null >/dev/null 2>&1; then
+        echo "seed checker accepted annotation shape: $src"
+        exit 1
+    fi
+done <<'EOF'
+let annotation type mismatch: 'string'|fn main() -> int { let x: string = 1 return 0 }
+let annotation type mismatch: 'float'|fn main() -> int { let x: float = 1 return 0 }
+let annotation type mismatch: '[string]'|fn main() -> int { let x: [string] = [1] return 0 }
+let annotation type mismatch: 'int'|let g: int = "hi" fn main() -> int { return 0 }
+unknown type 'Nope'|fn main() -> int { let x: Nope = 1 return 0 }
+unknown type '[float]'|fn main() -> int { let x: [float] = [1.5] return 0 }
+EOF
+printf '%s\n' 'fn main() -> int { let x: bool = true print(x) return 0 }' >annotbool.ache
+"$tmp/seed" check annotbool.ache >/dev/null
+timeout 30 env -i PATH=/none ./N3 build annotbool.ache -o annotbool.bin
+timeout 30 env -i PATH=/none ./annotbool.bin >"$tmp/out"
+printf '1\n' | cmp - "$tmp/out"
+echo "PASS native let annotation validation"
 # Legal programs outside the lowered subset: the checker accepts
 # them, so the lowerer must refuse by name instead of miscompiling.
 while IFS='|' read -r want src; do

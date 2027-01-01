@@ -697,6 +697,33 @@ fn parse_expr() -> int {
     return e
 }
 
+// Optional let annotation: `let x: int = ...`, `let xs: [string] = ...`.
+// The annotation is the let's second child, after the initializer,
+// so every existing reader of the first child keeps working: an
+// ident for a scalar type, an array node holding one ident for
+// [T]. Which spellings mean a type is the checker's call; the
+// parser only fixes the shape. Anchored at the type token (the
+// '[' for an array type), where its diagnostics point.
+fn parse_annotation() -> int {
+    if !is_op(":") {
+        return -1
+    }
+    tp += 1
+    if is_op("[") {
+        let line = tline[tp]
+        let col = tcol[tp]
+        tp += 1
+        let name = expect_ident()
+        let node = new_node("array", "")
+        nline[node] = line
+        ncol[node] = col
+        add_child(node, new_node("ident", name))
+        expect_op("]")
+        return node
+    }
+    return new_node("ident", expect_ident())
+}
+
 // One let declaration, statement or top level: the caller has
 // checked the current token is "let".
 fn parse_let() -> int {
@@ -709,8 +736,12 @@ fn parse_let() -> int {
     let name = expect_ident()
     let node = new_node("let", name)
     nflag[node] = mut_flag
+    let annot = parse_annotation()
     expect_op("=")
     add_child(node, parse_expr())
+    if annot >= 0 {
+        add_child(node, annot)
+    }
     if is_op(";") {
         tp += 1
     }
@@ -946,6 +977,14 @@ let mut infer_epoch = 0
 // Per-local saved infer generation/epoch, parallel to sym_name.
 let mut sym_saved_gen = [0]
 let mut sym_saved_epoch = [0]
+// expr_type_name results, one slot per node index, stamped with
+// the same infer_gen: it reads a subset of what infer reads (the
+// local scope, the global table bounded by globals_visible, and
+// the fn/struct/field tables), so every bump that invalidates an
+// infer entry invalidates these too, and no other state can
+// change its result.
+let mut node_tn_cache = [""]
+let mut node_tn_gen = [0]
 let mut eff_cache = [0]
 let mut eff_valid = [0]
 let mut obs_cache = [0]
@@ -1537,15 +1576,18 @@ fn register_structs(prog: int) {
                 check_node = c
                 check_die("reserved builtin name", ntext[c])
             }
-            // A primitive type name in an annotation always means
-            // the primitive (type_of_name checks it first), so a
-            // struct or enum with that name could never be named
-            // as a type and diagnostics would point at the wrong
-            // type.
-            if ntext[c] == "int" || ntext[c] == "float" ||
-               ntext[c] == "bool" || ntext[c] == "string" {
+            // A reserved type name in an annotation always means
+            // that type (type_of_name checks the primitives
+            // first), so a struct or enum with that name could
+            // never be named as a type and diagnostics would
+            // point at the wrong type.
+            if is_reserved_type_name(ntext[c]) {
                 check_node = c
                 check_die("reserved type name", ntext[c])
+            }
+            if is_reserved_word(ntext[c]) {
+                check_node = c
+                check_die("reserved name", ntext[c])
             }
             if st_find(ntext[c]) > 0 {
                 check_node = c
@@ -1555,6 +1597,10 @@ fn register_structs(prog: int) {
             let mut nmembers = 0
             let mut p = nchild[c]
             while p >= 0 {
+                if is_reserved_word(ntext[p]) {
+                    check_node = p
+                    check_die("reserved name", ntext[p])
+                }
                 if map_has(members, ntext[p]) {
                     let mut what = "variant"
                     if nkind[c] == "struct" {
@@ -1722,9 +1768,60 @@ fn is_reserved(name: string) -> bool {
     return false
 }
 
+// Names held for the type foundation: the container and sum
+// types, their constructors, and the unit/bottom spellings. They
+// cannot be declared in any position -- function, type, field,
+// variant, parameter, local, global, loop variable or match
+// binder -- so when those types land, no user declaration can
+// shadow them. References are not declarations: a field access
+// or a call using one of these names fails the usual unknown
+// field/function checks until the types exist.
+fn is_reserved_word(name: string) -> bool {
+    let names = ["map", "Option", "Result", "Ok", "Err",
+                 "void", "never", "array"]
+    for n in names {
+        if n == name {
+            return true
+        }
+    }
+    return false
+}
+
+// Type names an annotation will always mean first, so a struct
+// or enum may not take one: the primitives today, plus the
+// foundation types above (Ok/Err are constructors, not types,
+// and are covered by is_reserved_word).
+fn is_reserved_type_name(name: string) -> bool {
+    let names = ["int", "float", "bool", "string",
+                 "map", "Option", "Result", "void", "never", "array"]
+    for n in names {
+        if n == name {
+            return true
+        }
+    }
+    return false
+}
+
 // Name of the struct/enum type of an expression, or "" if none.
 // Identity matters: a Color is not a Shape even though both are enums.
 fn expr_type_name(idx: int) -> string {
+    if idx < 0 {
+        return expr_type_name_compute(idx)
+    }
+    while len(node_tn_gen) < len(nkind) {
+        push(node_tn_cache, "")
+        push(node_tn_gen, 0)
+    }
+    if node_tn_gen[idx] == infer_gen {
+        return node_tn_cache[idx]
+    }
+    let t = expr_type_name_compute(idx)
+    node_tn_cache[idx] = t
+    node_tn_gen[idx] = infer_gen
+    return t
+}
+
+fn expr_type_name_compute(idx: int) -> string {
     let kind = nkind[idx]
     if kind == "ident" {
         let li = local_find(ntext[idx])
@@ -1821,6 +1918,70 @@ fn check_mutable_place(a0: int, immut_msg: string, place_msg: string,
     }
 }
 
+// Let annotation types: the scalars and the two array types the
+// checker actually has. [float] and [bool] name nothing -- array
+// literals reject those elements and there is no tag for them --
+// and struct/enum/map annotations wait for the type foundation,
+// so all of those are unknown types here, spelled as written.
+fn annotation_spelling(annot: int) -> string {
+    if nkind[annot] == "ident" {
+        return ntext[annot]
+    }
+    return "[" + ntext[nchild[annot]] + "]"
+}
+
+// The annotation's type tag, or -1 for no annotation. An unknown
+// spelling dies here, before the initializer is checked, like an
+// unknown parameter type dies at registration.
+fn let_annotation_ty(let_node: int) -> int {
+    let annot = nnext[nchild[let_node]]
+    if annot < 0 {
+        return -1
+    }
+    let mut ty = 5
+    if nkind[annot] == "ident" {
+        if ntext[annot] == "int" {
+            ty = 0
+        } else if ntext[annot] == "float" {
+            ty = 1
+        } else if ntext[annot] == "bool" {
+            ty = 2
+        } else if ntext[annot] == "string" {
+            ty = 3
+        }
+    } else if ntext[nchild[annot]] == "int" {
+        ty = 6
+    } else if ntext[nchild[annot]] == "string" {
+        ty = 9
+    }
+    if ty == 5 {
+        check_node = annot
+        check_die("unknown type", annotation_spelling(annot))
+    }
+    return ty
+}
+
+// Exact match, no coercion: assignment already rejects an int
+// value for a float variable, and an annotation is a binding,
+// not a conversion. The one literal with no element type of its
+// own is []: it infers as an int array, but annotated [string]
+// it binds as a string array, which is the annotation's job.
+fn check_annotation_match(let_node: int, annot_ty: int,
+                          init_ty: int) -> int {
+    if annot_ty < 0 {
+        return init_ty
+    }
+    let init = nchild[let_node]
+    let empty_array = nkind[init] == "array" && nchild[init] < 0
+    if !empty_array && init_ty != 5 && init_ty != annot_ty {
+        let annot = nnext[init]
+        check_node = annot
+        check_die("let annotation type mismatch:",
+                  annotation_spelling(annot))
+    }
+    return annot_ty
+}
+
 fn check_stmt(idx: int) {
     check_node = idx
     let kind = nkind[idx]
@@ -1828,6 +1989,12 @@ fn check_stmt(idx: int) {
         if is_reserved(ntext[idx]) {
             check_die("reserved builtin name", ntext[idx])
         }
+        if is_reserved_word(ntext[idx]) {
+            check_node = idx
+            check_die("reserved name", ntext[idx])
+        }
+        let annot_ty = let_annotation_ty(idx)
+        check_node = idx
         check_expr(nchild[idx])
         if infer(nchild[idx]) == 4 {
             check_node = idx
@@ -1838,7 +2005,7 @@ fn check_stmt(idx: int) {
             check_die("cannot bind a mutable alias of an immutable value to",
                       ntext[idx])
         }
-        let ty = infer(nchild[idx])
+        let ty = check_annotation_match(idx, annot_ty, infer(nchild[idx]))
         let tname = expr_type_name(nchild[idx])
         sym_add(ntext[idx], ty, tname, nflag[idx])
     } else if kind == "if" {
@@ -1899,6 +2066,10 @@ fn check_stmt(idx: int) {
         check_node = idx
         if is_reserved(ntext[idx]) {
             check_die("reserved builtin name", ntext[idx])
+        }
+        if is_reserved_word(ntext[idx]) {
+            check_node = idx
+            check_die("reserved name", ntext[idx])
         }
         let saved = nsyms
         let mut ty = 0
@@ -2972,6 +3143,10 @@ fn check_expr_inner(idx: int) {
                             check_node = bind
                             check_die("reserved builtin name", ntext[bind])
                         }
+                        if is_reserved_word(ntext[bind]) {
+                            check_node = bind
+                            check_die("reserved name", ntext[bind])
+                        }
                         sym_add(ntext[bind], pt, "", 0)
                     }
                 }
@@ -3545,6 +3720,10 @@ fn check_program(prog: int) {
             if is_reserved(ntext[c]) {
                 check_die("reserved builtin name", ntext[c])
             }
+            if is_reserved_word(ntext[c]) {
+                check_node = c
+                check_die("reserved name", ntext[c])
+            }
             if is_struct(ntext[c]) || is_enum(ntext[c]) {
                 check_die("function name collides with type", ntext[c])
             }
@@ -3627,6 +3806,10 @@ fn check_program(prog: int) {
             if is_reserved(ntext[c]) {
                 check_die("reserved builtin name", ntext[c])
             }
+            if is_reserved_word(ntext[c]) {
+                check_node = c
+                check_die("reserved name", ntext[c])
+            }
             if is_struct(ntext[c]) || is_enum(ntext[c]) {
                 check_die("global name collides with type", ntext[c])
             }
@@ -3638,6 +3821,8 @@ fn check_program(prog: int) {
             // Visibility widened and the previous global's type
             // was recorded since the last initializer was checked.
             infer_gen_bump()
+            let annot_ty = let_annotation_ty(c)
+            check_node = c
             check_expr(nchild[c])
             if infer(nchild[c]) == 4 {
                 check_node = c
@@ -3649,11 +3834,12 @@ fn check_program(prog: int) {
                           ntext[c])
             }
             check_global_init_reach(nchild[c], gi)
-            g_ty[gi] = infer(nchild[c])
+            g_ty[gi] = check_annotation_match(c, annot_ty, infer(nchild[c]))
             let tn = expr_type_name(nchild[c])
             if tn != "" {
                 g_tname[gi] = tn
             }
+            infer_gen_bump()
             gi += 1
         }
         c = nnext[c]
@@ -3685,6 +3871,10 @@ fn check_program(prog: int) {
                     if is_reserved(ntext[p]) {
                         check_node = p
                         check_die("reserved builtin name", ntext[p])
+                    }
+                    if is_reserved_word(ntext[p]) {
+                        check_node = p
+                        check_die("reserved name", ntext[p])
                     }
                     let mut pt = 5
                     let mut tname = ""
@@ -5510,6 +5700,14 @@ fn gen_stmt(idx: int) {
     }
     if kind == "let" {
         let mut ty = infer(nchild[idx])
+        // The annotation, when present, is the binding's type:
+        // [] infers as an int array, but annotated [string]
+        // its elements are strings, and later index/print
+        // codegen keys off the registered type.
+        let annot_ty = let_annotation_ty(idx)
+        if annot_ty >= 0 {
+            ty = annot_ty
+        }
         if ty == 5 {
             ty = 0
         }

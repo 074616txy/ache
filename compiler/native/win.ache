@@ -268,6 +268,7 @@ fn is_reserved(name: string) -> bool {
         "remove_dir", "round", "rsplit_once", "signum",
         "split_once", "strip_prefix", "strip_suffix", "to_float",
         "to_int", "trim_end", "trim_start", "trunc",
+        "array", "never",
         "int", "string", "bool", "float", "void", "map",
         "Option", "Result", "Ok", "Err", "Some", "None"]
     for n in names {
@@ -4057,6 +4058,7 @@ fn stmt_win(i: int) {
         return
     }
     if k == "let" {
+        if nnext[a] >= 0 { fail_win("let annotation") }
         if nflag[i] == 1 {
             check_alias_win(a)
         }
@@ -4519,6 +4521,7 @@ fn collect_win(prog: int) {
                 p = nnext[p]
             }
         } else if k == "let" {
+            if nnext[nchild[i]] >= 0 { fail_win("let annotation") }
             let name = ntext[i]
             if is_reserved(name) {
                 fail_win("reserved name " + name)
