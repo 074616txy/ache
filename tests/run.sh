@@ -2519,6 +2519,28 @@ reject "reverse is void" 'fn main() { let mut xs = [1] print(reverse(xs)) }'
 check_diff "$T/ache-reject.ache"
 reject "sort_strings redefinition" 'fn sort_strings(xs: int) { } fn main() { }'
 check_diff "$T/ache-reject.ache"
+# Past the radix threshold the decorated sort must agree with
+# strcmp order exactly: short keys, a 2000-string run sharing a
+# long prefix, 1000 duplicates, the empty string, and strings
+# straddling the eight-byte chunk boundary; map_keys shares it
+printf 'fn main() { let mut ws = [\"\"] print(len(pop(ws))) let mut x = 987654321 for i in 0..5000 { x = (x * 1103515245 + 12345) %% 2147483648 push(ws, \"key\" + str(x %% 100000)) } for i in 0..2000 { x = (x * 1103515245 + 12345) %% 2147483648 push(ws, \"common-prefix-group-\" + str(x %% 1000)) } for i in 0..1000 { push(ws, \"same-string-value\") } push(ws, \"\") push(ws, \"a\") push(ws, \"aaaaaaaa\") push(ws, \"aaaaaaaaa\") push(ws, \"aaaaaaa\") sort_strings(ws) print(len(ws)) print(ws[0]) print(ws[1]) print(ws[4000]) print(ws[len(ws) - 1]) let joined = join(ws, \",\") print(len(joined)) let mut sum = 0 for i in 0..len(joined) { sum = sum + byte_at(joined, i) * (i %% 251 + 1) } print(sum) reverse(ws) sort_strings(ws) print(join(ws, \",\") == joined) let mut m = map_new() for i in 0..5000 { map_set(m, \"k\" + str(i * 7919 %% 5000), i) } let keys = map_keys(m) print(len(keys)) print(keys[0]) print(keys[len(keys) - 1]) print(len(join(keys, \",\"))) }\n' > "$T/ache-sortstr-big.ache"
+"$SEED" emit-c "$T/ache-sortstr-big.ache" > "$T/ache-sortstr-big.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-sortstr-big" "$T/ache-sortstr-big.c"
+[ "$("$T/ache-sortstr-big")" = "0
+8005
+
+a
+key45285
+same-string-value
+110225
+1171054206
+1
+5000
+k0
+k999
+28889" ] || { echo "FAIL sort_strings big"; "$T/ache-sortstr-big"; exit 1; }
+check_diff "$T/ache-sortstr-big.ache"
+emit_diff "$T/ache-sortstr-big.ache"
 # pop removes and returns the last element of either array kind;
 # the element type follows the array, and an empty array traps
 # like an out-of-bounds index. It needs a mutable place, like push.
