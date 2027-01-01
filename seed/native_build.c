@@ -2596,6 +2596,8 @@ void ache_u_cli_remove(const char*);
 void ache_u_cli_cannot_write(const char*, const char*);
 const char* ache_u_cli_dir_prefix(const char*);
 const char* ache_u_cli_tmp_candidate(const char*, int64_t);
+const char* ache_u_cli_read_source(const char*);
+void ache_u_cli_check(const char*);
 void ache_u_cli_build(const char*, const char*);
 int ache_native_main(int argc, char** argv);
 bool ache_u_is_ident_start(__attribute__((unused)) int64_t ache_v_c) {
@@ -16335,7 +16337,7 @@ if ((!ache_make_executable(ache_v_output))) {
 }
 }
 const char* ache_u_cli_usage() {
-return "usage: ache build <file.ache> [-o <output>]\n       ache --version\n       ache --help";
+return "usage: ache build <file.ache> [-o <output>]\n       ache check <file.ache>\n       ache --version\n       ache --help";
 }
 void ache_u_cli_usage_error() {
 (void)(({ const char* _ache_eprint_v = ache_u_cli_usage(); fflush(stdout); fprintf(stderr, "%s\n", _ache_eprint_v); }));
@@ -16409,6 +16411,21 @@ if ((ache_v_n > 0LL)) {
 }
 return ache_v_cand;
 }
+const char* ache_u_cli_read_source(__attribute__((unused)) const char* ache_v_input) {
+if ((((!ache_is_file(ache_v_input)) || (!ache_file_readable(ache_v_input))) || (ache_file_size(ache_v_input) > 2097152LL))) {
+(void)(({ const char* _ache_eprint_v = ache_strcat("ache: cannot read ", ache_u_esc(ache_v_input)); fflush(stdout); fprintf(stderr, "%s\n", _ache_eprint_v); }));
+(void)(ache_exit(2LL));
+}
+return ache_read_file(ache_v_input);
+}
+void ache_u_cli_check(__attribute__((unused)) const char* ache_v_input) {
+const char* ache_v_src = ache_u_cli_read_source(ache_v_input); (void)ache_v_src;
+(void)(ache_u_lex_all(ache_v_src));
+int64_t ache_v_prog = ache_u_parse_program(); (void)ache_v_prog;
+(void)(ache_u_register_structs(ache_v_prog));
+(void)(ache_u_check_program(ache_v_prog));
+(void)(puts("ok"));
+}
 void ache_u_cli_build(__attribute__((unused)) const char* ache_v_input, __attribute__((unused)) const char* ache_v_output) {
 if (({ const char* _a0 = ache_u_cli_normalize(ache_v_input); const char* _a1 = ache_u_cli_normalize(ache_v_output); (strcmp(_a0, _a1) == 0); })) {
 (void)(({ const char* _ache_eprint_v = "ache: output is the input file"; fflush(stdout); fprintf(stderr, "%s\n", _ache_eprint_v); }));
@@ -16418,11 +16435,7 @@ if ((((((strcmp(ache_v_output, "") == 0) || (strcmp(ache_v_output, "/dev/stdin")
 (void)(({ const char* _ache_eprint_v = ache_strcat("ache: cannot write ", ache_u_esc(ache_v_output)); fflush(stdout); fprintf(stderr, "%s\n", _ache_eprint_v); }));
 (void)(ache_exit(2LL));
 }
-if ((((!ache_is_file(ache_v_input)) || (!ache_file_readable(ache_v_input))) || (ache_file_size(ache_v_input) > 2097152LL))) {
-(void)(({ const char* _ache_eprint_v = ache_strcat("ache: cannot read ", ache_u_esc(ache_v_input)); fflush(stdout); fprintf(stderr, "%s\n", _ache_eprint_v); }));
-(void)(ache_exit(2LL));
-}
-const char* ache_v_src = ache_read_file(ache_v_input); (void)ache_v_src;
+const char* ache_v_src = ache_u_cli_read_source(ache_v_input); (void)ache_v_src;
 int64_t ache_v_src_len = ache_str_len(ache_v_src); (void)ache_v_src_len;
 (void)(ache_u_lex_all(ache_v_src));
 int64_t ache_v_prog = ache_u_parse_program(); (void)ache_v_prog;
@@ -16639,6 +16652,17 @@ if ((ache_arg_count() != 2LL)) {
 (void)(ache_u_cli_usage_error());
 }
 (void)(puts(ache_u_cli_usage()));
+return ache_finish();
+}
+if ((strcmp(ache_v_cmd, "check") == 0)) {
+if ((ache_arg_count() != 3LL)) {
+(void)(ache_u_cli_usage_error());
+}
+const char* ache_v_input = ache_arg(2LL); (void)ache_v_input;
+if (ache_u_cli_is_flag(ache_v_input)) {
+(void)(ache_u_cli_unknown("flag", ache_v_input));
+}
+(void)(ache_u_cli_check(ache_v_input));
 return ache_finish();
 }
 if ((strcmp(ache_v_cmd, "build") != 0)) {
