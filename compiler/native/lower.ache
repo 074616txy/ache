@@ -874,6 +874,34 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 { fail_native("rename_file type") }
         emit_call(rt[37])
+    } else if name == "parse_int" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("parse_int type") }
+        emit_call(rt[38])
+    } else if name == "starts_with" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 { fail_native("starts_with type") }
+        emit_call(rt[41])
+    } else if name == "ends_with" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 { fail_native("ends_with type") }
+        emit_call(rt[42])
+    } else if name == "is_alpha" {
+        check_arity(name, nargs, 1)
+        if k != 1 { fail_native("is_alpha type") }
+        emit_call(rt[43])
+    } else if name == "is_space" {
+        check_arity(name, nargs, 1)
+        if k != 1 { fail_native("is_space type") }
+        emit_call(rt[44])
+    } else if name == "upper" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("upper type") }
+        emit_call(rt[45]) return 2
+    } else if name == "lower" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("lower type") }
+        emit_call(rt[46]) return 2
     } else if name == "exit" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("exit type") }
@@ -2054,6 +2082,35 @@ fn native_maps() {
     emit_epilogue()
 }
 
+// String builtins: parse_int with its two trap stubs (the C
+// runtime's exact messages), starts_with/ends_with over a shared
+// memcmp, the is_alpha/is_space predicates, and upper/lower.
+// rt[47] is memcmp, called only from starts_with/ends_with.
+fn native_str1() {
+    label_define(rt[38])
+    emit_parse_int(rt[39], rt[40])
+    label_define(rt[39])
+    let msg = "parse_int: invalid integer\n"
+    emit_trap_stub(pool(msg), len(msg), rt[5])
+    label_define(rt[40])
+    let msg2 = "parse_int: integer out of range\n"
+    emit_trap_stub(pool(msg2), len(msg2), rt[5])
+    label_define(rt[41])
+    emit_starts_with(rt[4], rt[47])
+    label_define(rt[42])
+    emit_ends_with(rt[4], rt[47])
+    label_define(rt[43])
+    emit_is_alpha()
+    label_define(rt[44])
+    emit_is_space()
+    label_define(rt[45])
+    emit_case(rt[4], rt[2], true)
+    label_define(rt[46])
+    emit_case(rt[4], rt[2], false)
+    label_define(rt[47])
+    emit_memcmp()
+}
+
 fn native_runtime() {
     label_define(rt[1])
     let msg = "native runtime: IO, allocation or range error\n"
@@ -2100,6 +2157,7 @@ fn native_runtime() {
     emit_contains(rt[26])
     label_define(rt[26])
     emit_index_of(rt[4], rt[2])
+    native_str1()
     native_arrays()
     native_io()
     native_maps()
