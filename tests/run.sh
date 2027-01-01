@@ -3041,6 +3041,30 @@ emit_diff "$T/ache-timers-drain.ache"
 "$T/ache-emit" "$T/ache-timers-drain.ache" > "$T/ache-timers-drain.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-timers-drain" "$T/ache-timers-drain.c"
 printf 'main\nnapper woke\n' | diff - <("$T/ache-timers-drain")
+# expired timers are promoted at every dispatch, so a task
+# yielding in a loop cannot starve a sleeper
+cat > "$T/ache-timers-yield.ache" <<'EOF'
+let mut done = false
+async fn yielder() {
+    while !done { yield }
+    print("yielder done")
+}
+async fn setter() {
+    sleep_ms(30)
+    done = true
+    print("setter woke")
+}
+fn main() {
+    spawn yielder()
+    spawn setter()
+    print("main")
+}
+EOF
+check_diff "$T/ache-timers-yield.ache"
+emit_diff "$T/ache-timers-yield.ache"
+"$T/ache-emit" "$T/ache-timers-yield.ache" > "$T/ache-timers-yield.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-timers-yield" "$T/ache-timers-yield.c"
+printf 'main\nsetter woke\nyielder done\n' | diff - <($TO "$T/ache-timers-yield")
 for src in \
   'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } timeout(5) => { print(2) } timeout(6) => { print(3) } } }' \
   'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } timeout(5) => { print(2) } default => { print(3) } } }' \
@@ -3052,7 +3076,9 @@ for src in \
   'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } x = timeout(5) => { print(2) } } }' \
   'fn main() { select { timeout(5) => { print(2) } } }' \
   'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } timeout(match recv(c) { Some(n) => n, None => 0 }) => { print(2) } } }' \
-  'async fn f(c: chan[int]) { select { recv(c) => { print(1) } timeout(await g()) => { print(2) } } } async fn g() -> int { return 5 } fn main() { print(1) }'; do
+  'async fn f(c: chan[int]) { select { recv(c) => { print(1) } timeout(await g()) => { print(2) } } }; async fn g() -> int { return 5 }; fn main() { print(1) }' \
+  'fn main() { let c = chan[int](1); select { send(c, sleep_ms(1)) => { print(1) } timeout(5) => { print(2) } } }' \
+  'fn main() { let c = chan[int](1); select { recv(c) => { print(1) } timeout(sleep_ms(1)) => { print(2) } } }'; do
     printf '%s\n' "$src" > "$T/ache-timers-bad.ache"
     expect_fail 1 "bad timer program accepted: $src" "$SEED" check "$T/ache-timers-bad.ache" 2>/dev/null
     check_diff "$T/ache-timers-bad.ache"

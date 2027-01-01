@@ -2896,6 +2896,10 @@ fn check_no_chan_ops(idx: int) {
             check_die("nested channel operation in select arm:",
                       ntext[f])
         }
+        if nkind[f] == "ident" && ntext[f] == "sleep_ms" {
+            check_die("nested async operation in select arm:",
+                      "sleep_ms")
+        }
     }
     let mut c = nchild[idx]
     while c >= 0 {
