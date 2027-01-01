@@ -471,6 +471,110 @@ Std subsets:
 | `Option`/`Result` types, `?`, general `unwrap` | Refused, except the sanctioned `get`/`pop`/`first`/`last` Option shapes above |
 | Panic exit code 101 vs Ache trap exit 1 | Converter-generated panics (`panic!`, `assert!`, division helpers) exit 101; native traps (index, missing key) exit 1. Differential comparison is stdout + exit code, so panic-path programs report not identical |
 
+### What converts today (C)
+
+`language: "c"`. C is typed, so declared types drive emission.
+Differential testing compiles the original with
+`cc -std=c11 -O2 -fwrapv ... -lm` (`cc` on `PATH`, or set
+`ACHE_CC`; a missing toolchain returns a `runtime-unavailable`
+diagnostic rather than a fake pass, and a compile failure returns
+`cc-compile-failed`); conversion itself needs no C toolchain. A
+file without `main` converts as a library and gains an empty
+`fn main()` so the result checks as a program. Single file only:
+`#include` is limited to `stdio.h`, `stdlib.h`, `string.h`,
+`math.h`, `stdbool.h`, `stdint.h`, `stddef.h`, `limits.h`,
+`ctype.h`, `assert.h`, `inttypes.h`; quoted includes and other
+headers are `unsupported-import`. Object-like `#define` macros
+expand; function-like macros are refused (write a function).
+
+Functions and module structure:
+
+- Top-level functions with typed parameters and zero or one
+  return value; prototypes, recursion, mutual recursion.
+- `int main(void)` and `int main(int argc, char **argv)`
+  (`argc` is `arg_count()`, `argv[i]` is `arg(i)`); the return
+  value is the exit code.
+- Structs (named or `typedef struct { ... } Name;`) pass and
+  return by value; positional, designated, and partial
+  initializers zero-fill. Nested structs convert; array fields
+  do not.
+- Enums become integer constants. Simple `typedef` aliases are
+  erased. Globals (mutable, `const`, `static`) and `static`
+  locals convert; global initializers must be constant.
+- Names colliding with Ache builtins are renamed (`len` becomes
+  `len_v`), never refused.
+
+Types: the pinned profile is LP64. `char`/`short`/`int` and
+their unsigned forms keep their C widths (the converter
+normalizes after every operation, so `int` overflow wraps at 32
+bits); `long`/`long long`/`size_t`/`int64_t` are Ache `int`;
+`double` is Ache `float`; `bool`/`_Bool` is an int 0/1;
+`char *`/`const char *` is an Ache string value; fixed arrays
+`int a[N]` and `char *names[N]` live inside one function or as
+globals; `char buf[N]` is a mutable string value. Refused
+(`unsupported-type`): `float`, `long double`, unsigned 64-bit,
+pointers other than `char *`, arrays of `double`/struct,
+multi-dimensional arrays. Array parameters are
+`container-boundary`.
+
+Statements: declarations with initializers, assignment and
+compound assignment (including field/index places), `if`/`else`,
+`while`, `do`/`while` (continue re-tests the condition), `for`
+(continue runs the increment), `switch` with exact fallthrough
+(including into and past `default`), `break`, `continue`,
+`return`. `goto` is refused.
+
+Expressions: arithmetic including bitwise and shifts,
+comparisons, `&&`/`||`/`!` (short-circuit, int 0/1 result),
+ternary, comma in statement/for positions, casts between
+numeric types and `char *`, `sizeof` for scalar types, fixed
+arrays, and string literals, indexing (arrays, `char *` bytes
+with `s[len]` reading 0), struct field access, string walking
+(`p++`, `*p`, `s + n`). Prefix/postfix `++`/`--` convert as
+statements and in `for` clauses, not nested inside expressions.
+Address-of, dereference of non-string pointers, pointer
+arithmetic beyond string walking, and function pointers are
+refused.
+
+Std subsets:
+
+- `printf`/`fprintf` (stdout/stderr)/`sprintf`/`snprintf` with
+  a literal format: `%d %i %u %x %X %o %c %s %f %e %E %g %G %%`,
+  flags `- + space 0 #`, width/precision including `*`, length
+  modifiers `hh h l ll z t`. `puts`, `putchar`, `fputs`, `fputc`.
+  Output without a trailing newline works.
+- `string.h`: `strlen`, `strcmp`, `strncmp`, `strcpy`, `strcat`,
+  `strncpy`, `strncat` (destination must be a local char buffer;
+  capacity is not modeled), `strchr`, `strrchr`, `strstr`
+  (suffix string, or `""` for NULL; `== NULL` tests convert
+  exactly), `strdup`.
+- `stdlib.h`: `atoi`, `atol`, `atoll`, `atof` (prefix parsing,
+  like C), `abs`, `labs`, `llabs`, `exit`. `malloc`/`calloc`/
+  `realloc`/`free` and `qsort` are refused.
+- `math.h`: `sqrt`, `floor`, `ceil`, `fabs`, and `pow` with a
+  small constant integer exponent or `0.5`. The rest of `math.h`
+  is refused.
+- `ctype.h`: `isdigit`, `isalpha`, `isspace`, `isalnum`,
+  `isupper`, `islower`, `toupper`, `tolower`. `assert` converts
+  to a trap with exit 1.
+
+### C semantics traps (preserved or refused, not approximated)
+
+| Trap | Behavior |
+|---|---|
+| Signed overflow is UB in C | **Wrap semantics are pinned**: widths normalize two's-complement (`int` at 32 bits, `long long` at 64), and differential testing compiles with `-fwrapv` to match. Code whose compiled meaning relied on the optimizer exploiting UB cannot be recovered |
+| Integer promotions and usual arithmetic conversions | Implemented in the converter: narrow types promote to `int`, `-1 < 1u` is false, `-1L < 1u` is true, `(unsigned char)255 + 1` is 256 |
+| `-7 / 2 == -3`, `-7 % 2 == -1` (truncate toward zero) | Same in Ache; division by zero and `INT_MIN / -1` trap with exit 1 via `c_div`/`c_div32` instead of SIGFPE. `INT_MIN % -1` is 0 |
+| Shifts with negative or too-large counts are UB | `c_shl`/`c_shr` trap with exit 1; counts are never masked. Right shift of negative values is arithmetic |
+| `printf("%f", 2.675)` prints `2.67`, `%.20f` of 0.1 prints the exact expansion | `c_fmt_float` expands the exact decimal value of the binary double and rounds half-even; shortest-repr digits are never rounded. `%g` selection happens after rounding |
+| `char` is signed on this profile; `buf[i]` past the end | Plain `char` reads sign-extend; `s[len(s)]` reads 0 like the NUL terminator; further out traps |
+| `char buf[N]` capacity, `strcpy` overflow | Capacity is not modeled: buffers grow as Ache strings. Defined C programs convert exactly; overflow-UB programs become safe instead of corrupting memory |
+| NULL strings | There is no null string: `strchr`/`strstr` misses and `return NULL` become `""`, so empty and null conflate except in `== NULL` tests on search calls, which convert exactly |
+| `float` (32-bit) precision | Refused rather than widened silently; use `double` |
+| Evaluation order of arguments/operands is unspecified in C | The converter sequences left to right with temporaries; unsequenced conflicting side effects (`i = i++`) are not detected and get the left-to-right meaning |
+| `printf` return value, `puts`/`putchar` returns | Byte counts, like glibc. `%c` with value 0 traps (Ache strings cannot hold NUL); `putchar(0)` writes the NUL byte |
+| Locale | The "C" locale is assumed; `setlocale` is refused |
+
 ### What is refused, and why
 
 Every refusal is `{line, code, message}`. Common codes:
@@ -487,7 +591,7 @@ Every refusal is `{line, code, message}`. Common codes:
 | `reserved-name` | Name collides with an Ache builtin/keyword | Rename |
 | `int-range` | Literal outside int64 | Split the computation |
 | `syntax` | Source does not parse | Fix the source |
-| `unsupported-language` | Language not supported yet | `python`, `javascript`, `go`, and `rust` today |
+| `unsupported-language` | Language not supported yet | `python`, `javascript`, `go`, `rust`, and `c` today |
 | `multiple-returns` | Go function returns several values | Return a struct |
 | `map-order` | Ranging over a Go map | Collect keys, sort, range over the slice |
 | `container-boundary` | Slice/map parameter or return | Keep containers inside one function |
@@ -527,7 +631,7 @@ Convert a library/dependency to Ache.
 
 Parameters:
 
-- `language` (string, required): `"python"` (alias `"py"`), `"javascript"` (alias `"js"`), `"go"` (alias `"golang"`), or `"rust"` (alias `"rs"`).
+- `language` (string, required): `"python"` (alias `"py"`), `"javascript"` (alias `"js"`), `"go"` (alias `"golang"`), `"rust"` (alias `"rs"`), or `"c"`.
 - `code` (string, required): full source code.
 - `name` (string, optional): library name, for reporting.
 
@@ -601,8 +705,9 @@ The verification step: convert a program, run the original and
 the converted Ache, compare stdout and exit code byte for byte.
 The program needs a driver so both sides execute the same
 workload: a `__main__` block (Python), top-level statements
-(JavaScript, run under `node`), or `func main` (Go, run under
-`go run`).
+(JavaScript, run under `node`), `func main` (Go, run under
+`go run`; Rust, compiled with `rustc -O -C overflow-checks=off`),
+or `int main` (C, compiled with `cc -std=c11 -O2 -fwrapv -lm`).
 
 Parameters: `language`, `code` (both required).
 Returns: `{ok, identical, original: {rc, stdout, stderr},
@@ -674,7 +779,16 @@ identical when a Go toolchain is present. Rust: `fib.rs`
 `textproc.rs` (string methods, `format!`), `floatfmt.rs`
 (Display vs `{:.n}`), `loops.rs` (if/loop/match expressions).
 Rust samples run against pinned expected output and
-differential-test identical when `rustc` is present.
+differential-test identical when `rustc` is present. C:
+`fib.c` (recursion, truncating division), `arrays.c` (fixed
+arrays, `sizeof`), `textstats.c` (char buffers, `string.h`),
+`shapes.c` (structs by value, switch fallthrough),
+`floatfmt.c` (exact `printf` float formatting), `loops.c`
+(do-while, globals, static locals), `numtheory.c` (integer
+widths, unsigned wrap, enum, macros), `wordcount.c` (string
+arrays, `strcmp`, `snprintf`). C samples run against pinned
+expected output and differential-test identical against `cc`
+unconditionally, since `cc` is a hard requirement.
 
 ## Testing
 
