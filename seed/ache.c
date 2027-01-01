@@ -2326,11 +2326,18 @@ static void gen_free_snaps(void) {
     for (int d = gen_snap_depth - 1; d >= 0; d--)
         printf("free(_a%d->data); free(_a%d); ", d, d);
 }
+static int let_annotation_ty(int let_node);
 static void gen_stmt(int idx) {
     Node *nd = &nodes[idx];
     switch (nd->kind) {
         case N_LET: {
             int ty = infer(nd->child);
+            /* The annotation, when present, is the binding's type:
+               [] infers as an int array, but annotated [string]
+               its elements are strings, and later index/print
+               codegen keys off the registered type. */
+            int annot_ty = let_annotation_ty(idx);
+            if (annot_ty >= 0) ty = annot_ty;
             if (ty == TY_UNKNOWN) ty = TY_INT;
             size_t tnn = 0; const char *tn = expr_type_name(nd->child, &tnn);
             int id = shadow_id(nd->s, nd->n);

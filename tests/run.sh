@@ -1614,7 +1614,7 @@ printf 'fn main() {\n    let x: Nope = 1\n    print(x)\n}\n' > "$T/ache-diag-ann
 diag_golden annotunknown 2:12 "$T/ache-diag-annotunknown.ache"
 # Annotated bindings that check: every included type, mut, a
 # global, and [] binding as a string array under its annotation.
-printf 'let mut g: [string] = []\nfn main() {\n    let a: int = 40\n    let b: float = 1.5\n    let c: bool = true\n    let d: string = "s"\n    let e: [int] = [1, 2]\n    let mut f: [string] = []\n    push(f, d)\n    push(g, f[0])\n    print(a + e[1])\n    print(g[0])\n}\n' > "$T/ache-annot-ok.ache"
+printf 'let mut g: [string] = []\nfn main() {\n    let a: int = 40\n    let b: float = 1.5\n    let c: bool = true\n    let d: string = "s"\n    let e: [int] = [1, 2]\n    let mut f: [string] = []\n    push(f, d)\n    push(g, f[0])\n    print(a + e[1])\n    print(f[0])\n    print(len(f[0]))\n    print(g[0])\n}\n' > "$T/ache-annot-ok.ache"
 check_diff "$T/ache-annot-ok.ache"
 emit_diff "$T/ache-annot-ok.ache"
 "$SEED" parse "$T/ache-annot-ok.ache" > "$T/ache-seed.ast"
@@ -1623,6 +1623,8 @@ diff "$T/ache-seed.ast" "$T/ache-self.ast"
 "$SEED" emit-c "$T/ache-annot-ok.ache" > "$T/ache-annot-ok.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-annot-ok" "$T/ache-annot-ok.c"
 [ "$("$T/ache-annot-ok")" = "42
+s
+1
 s" ] || { echo "FAIL annotated program output"; exit 1; }
 # Annotations survive pack: info and dump read them back, and a
 # crafted module whose annotation names no type is corrupt,

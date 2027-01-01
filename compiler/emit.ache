@@ -5669,6 +5669,14 @@ fn gen_stmt(idx: int) {
     }
     if kind == "let" {
         let mut ty = infer(nchild[idx])
+        // The annotation, when present, is the binding's type:
+        // [] infers as an int array, but annotated [string]
+        // its elements are strings, and later index/print
+        // codegen keys off the registered type.
+        let annot_ty = let_annotation_ty(idx)
+        if annot_ty >= 0 {
+            ty = annot_ty
+        }
         if ty == 5 {
             ty = 0
         }
