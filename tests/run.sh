@@ -4945,6 +4945,237 @@ total = len(CASES) + len(TRAPS)
 print("hash differential: %d cases, %d failures" % (total, fails))
 sys.exit(1 if fails else 0)
 PYEOF
+# std/regex.ache is pure Ache with no main of its own; use is by
+# concatenation, so the driver below is the library plus a main
+# taking the mode and pattern from argv and the subject from stdin
+# (stdin carries newlines argv cannot be trusted with). The
+# python block diffs against the re module: spans and groups for
+# search/match/fullmatch, spans for find_all, and re.subn for
+# replace. The corpus is ASCII, where Python codepoint spans are
+# byte spans; the divergences are pinned explicitly instead of
+# hidden: matching here is bytewise with ASCII \d \w \s and
+# boundaries (Python str patterns are Unicode-aware), and
+# backreferences, lookahead, named groups and inline flags are
+# compile errors here where Python accepts them. Pattern errors
+# are values, printed as ERR lines and diffed, not traps.
+cat std/regex.ache > "$T/ache-regex-driver.ache"
+cat >> "$T/ache-regex-driver.ache" <<'EOF'
+
+fn show_match(found: int) {
+    if found != 1 {
+        print(found)
+        return
+    }
+    let mut out = "1"
+    let mut i = 0
+    while i <= regex_group_count() {
+        out = out + " " + str(regex_span_start(i)) + " " +
+            str(regex_span_end(i)) + " [" + regex_group(i) + "]"
+        i = i + 1
+    }
+    print(out)
+}
+
+fn main() -> int {
+    let mode = arg(1)
+    let pattern = arg(2)
+    let s = read_stdin()
+    if regex_compile(pattern) == 0 {
+        print("ERR " + str(regex_error_offset()) + " " +
+            regex_error())
+        return 0
+    }
+    if mode == "search" {
+        show_match(regex_search(s))
+        return 0
+    }
+    if mode == "match" {
+        show_match(regex_match(s))
+        return 0
+    }
+    if mode == "full" {
+        show_match(regex_fullmatch(s))
+        return 0
+    }
+    if mode == "findall" {
+        let n = regex_find_all(s)
+        let mut out = str(n)
+        let mut i = 0
+        while i < n {
+            out = out + " " + str(regex_find_span_start(i)) + " " +
+                str(regex_find_span_end(i)) + " [" +
+                regex_find_item(i) + "]"
+            i = i + 1
+        }
+        print(out)
+        return 0
+    }
+    if mode == "replace" {
+        let r = regex_replace(s, arg(3))
+        print("[" + r + "] " + str(regex_replace_count()))
+        return 0
+    }
+    return 2
+}
+EOF
+check_diff "$T/ache-regex-driver.ache"
+emit_diff "$T/ache-regex-driver.ache"
+"$SEED" emit-c "$T/ache-regex-driver.ache" > "$T/ache-regex-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-regex-driver" "$T/ache-regex-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL regex differential needs python3"; exit 1; }
+python3 - "$T/ache-regex-driver" <<'PYEOF' || { echo "FAIL regex differential"; exit 1; }
+import re, subprocess, sys
+DRIVER = sys.argv[1]
+def run(argv, data):
+    return subprocess.run([DRIVER] + argv, input=data.encode(),
+                          capture_output=True, timeout=30)
+def fmt_match(m):
+    if m is None:
+        return "0\n"
+    out = "1"
+    for i in range(0, (m.re.groups or 0) + 1):
+        lo, hi = m.span(i)
+        out += " %d %d [%s]" % (lo, hi, m.group(i) or "")
+    return out + "\n"
+CASES = []
+def S(p, s): CASES.append(("search", p, s))
+def M(p, s): CASES.append(("match", p, s))
+def F(p, s): CASES.append(("full", p, s))
+def A(p, s): CASES.append(("findall", p, s))
+def R(p, s, r): CASES.append(("replace", p, s, r))
+for p, s in [
+    ("cat", "concatenate"), ("cat", "dog"), ("a.c", "abc"),
+    ("a.c", "a\nc"), ("a.c", "a c"), (r"a\.c", "a.c"),
+    (r"\d+", "abc123def"), (r"\w+", "  hi_1 !"),
+    (r"\s+", "a \t b"), (r"\D+", "123abc456"),
+    (r"\W+", "ab!!cd"), (r"\S+", "  hi there"),
+    ("a*", "baaa"), ("a+", "baaa"), ("a?", "b"), ("a*?", "aaa"),
+    ("a+?", "aaa"), ("<.*>", "<a><b>"), ("<.*?>", "<a><b>"),
+    ("a{2,3}", "aaaa"), ("a{2,3}?", "aaaa"), ("a{2,}", "aaaa"),
+    ("a{,2}", "aaaa"), ("a{2}", "aaaa"), ("(ab)+", "ababab"),
+    ("a|ab", "ab"), ("ab|a", "ab"), ("[abc]+", "cabd"),
+    ("[a-c]+", "xyzabc123"), ("[^a-c]+", "abcXYZ123"),
+    ("[]a]+", "]a]b"), ("[a-]+", "a-a-b"), ("[-a]+", "-a-b"),
+    ("[0-9a-f]+", "zz09afg"), ("[^0-9]+", "123abc456"),
+    ("[.]", "a.b"), ("[*+?]+", "a*+?b"),
+    ("[A-Z][a-z]+", "hello World"), ("^abc", "abcdef"),
+    ("^abc", "xabc"), ("abc$", "xyzabc"), ("abc$", "abc\n"),
+    ("abc$", "abc\n\n"), (r"abc\Z", "abc\n"), ("^$", ""),
+    ("^$", "\n"), (r"\bcat\b", "the cat sat"),
+    (r"\bcat\b", "concatenate"), (r"\Bcat", "concatenate"),
+    ("^a|b$", "xb"), (r"\Aabc", "\nabc"), ("(cat|dog)s?", "dogs"),
+    ("(a|ab)(c|bcd)", "abcd"), ("(a|ab)(c|bcd)(d*)", "abcd"),
+    ("((a)(b))", "ab"), ("(a(b(c)))", "abc"), ("(a+)(a*)", "aaa"),
+    ("(a+?)(a+)", "aaa"), ("(ab|a|b)+", "abab"),
+    ("(?:ab)+c", "ababc"), ("(a)|(b)", "b"), ("(a)?b", "b"),
+    ("(x*)y", "y"), ("()", "abc"), ("(a*)*", "b"),
+    ("(a*)*", "aaa"), ("(a*?)*", "aaa"), ("((a*)*)*", "aaa"),
+    ("(a*)+", "b"), ("(a|)*", "b"), ("a{0}", "aaa"),
+    ("a{0,0}", "aaa"), ("(a{2}){2}", "aaaa"),
+    ("x{3,5}?", "xxxxxx"), (r"[\d]+", "ab12"),
+    (r"[^\d]+", "12ab34"), (r"[\w-]+", "a-b c"),
+    (r"[]]", "a]b"), (r"[^]]+", "abc]d"), (r"a\+b", "a+b"),
+    (r"\(x\)", "(x)"), (r"\x41+", "xAAAy"),
+    ("colou?r", "color"), ("colou?r", "colour"),
+    ("(foo|foobar|fo)", "foobar"), (".*", "hello"), (".*", ""),
+    (".+", "\n"), ("a.c", "a\rc"), ("[a-cx-z]+", "mabxyzq"),
+    ("([a-z]+)@([a-z.]+)", "x bob@mail.com y"),
+    (r"(\d{4})-(\d{2})-(\d{2})", "on 2027-01-01 ok"),
+    ("(a+?)+$", "aaaa"), ("(a*?)*", "aaa"),
+    ("((a)|b)+", "abba"), ("^(a|b)*$", "abba"),
+    ("^(a|b)*$", "abca"), ("z*", "abc"), ("", "abc"),
+    ("|", "abc"), ("a|", "b"), ("|a", "b"),
+    (r"[\]]+", "]]a"), (r"[\-]", "-"), (r"[\^]", "^"),
+    ("a{,}", "a{,}"), ("a{x}", "a{x}"),
+    # Catastrophic for a backtracker, linear here: the NFA must
+    # answer no-match quickly instead of hanging.
+    ("(a+)+$", "a" * 30 + "b"), ("(a|aa)+$", "a" * 30 + "b"),
+    ("(a|a?)+$", "a" * 25 + "b"), ("(a+)+$", "a" * 30),
+]:
+    S(p, s)
+for p, s in [("abc", "abcdef"), ("abc", "xabc"), ("a*", "baaa"),
+             (r"\d+", "123abc"), ("a|ab", "ab")]:
+    M(p, s)
+for p, s in [("a|ab", "ab"), ("a+", "aaa"), ("a+", "aaab"),
+             ("[a-z]+", "hello"), ("a*", ""), ("(a|b)*", "abba")]:
+    F(p, s)
+for p, s in [("a*", "baab"), (r"\d*", "a1b"),
+             (r"\w+", "hello, world_1"), (".", "a\nb"),
+             ("a|ab", "abab"), ("x*", "axx"),
+             (r"\d+", "a1b22c333"), ("a*?", "aaa"),
+             ("(ab)+", "ababab"), ("[aeiou]", "sequoia"),
+             ("^a", "aaa"), ("a$", "aaa"), ("", "ab"),
+             ("z*", "abz")]:
+    A(p, s)
+for p, s, r in [(r"\d+", "a1b22c", "#"), ("(a)(b)", "abab", r"\2\1"),
+                ("x*", "axx", "-"), ("a*", "baab", "-"),
+                (r"\s+", "a  b\tc", " "), ("(a+?)b", "aaab", r"[\1]"),
+                (r"(\w+)@(\w+)", "bob@example", r"\g<2>@\g<1>"),
+                ("a", "aaa", r"\\"), ("a", "aaa", r"\n"),
+                ("(x)?y", "y", r"[\1]"), ("o", "foo bar", "0")]:
+    R(p, s, r)
+fails = 0
+for case in CASES:
+    mode, p, s = case[0], case[1], case[2]
+    argv = [mode, p] + ([case[3]] if mode == "replace" else [])
+    r = run(argv, s)
+    got = r.stdout.decode()
+    if mode == "search":
+        want = fmt_match(re.search(p, s))
+    elif mode == "match":
+        want = fmt_match(re.match(p, s))
+    elif mode == "full":
+        want = fmt_match(re.fullmatch(p, s))
+    elif mode == "findall":
+        ms = list(re.finditer(p, s))
+        want = str(len(ms))
+        for m in ms:
+            want += " %d %d [%s]" % (m.span()[0], m.span()[1],
+                                     m.group())
+        want += "\n"
+    else:
+        out, n = re.subn(p, case[3], s)
+        want = "[%s] %d\n" % (out, n)
+    if r.returncode != 0 or got != want or r.stderr:
+        fails += 1
+        print("FAIL regex %r want %r got %r rc=%d err %r"
+              % (case, want, got, r.returncode, r.stderr))
+# Pattern errors are values: ERR lines with a byte offset, pinned
+# exactly. Python raises re.error for most of these; backreferences,
+# named groups and inline flags are valid Python but outside this
+# subset, and must say so instead of approximating.
+ERRORS = [
+    ("(", "ERR 0 unterminated group\n"),
+    ("[a-", "ERR 0 unterminated character class\n"),
+    ("a**", "ERR 2 multiple repeat\n"),
+    ("*a", "ERR 0 nothing to repeat\n"),
+    ("a\\", "ERR 1 trailing backslash\n"),
+    ("[z-a]", "ERR 0 bad character range: start past end\n"),
+    (r"[\d-x]",
+     "ERR 0 bad character range: class escape as endpoint\n"),
+    ("(?i)a",
+     "ERR 0 unsupported group syntax: only (...) and (?:...)\n"),
+    ("(?P<n>a)",
+     "ERR 0 unsupported group syntax: only (...) and (?:...)\n"),
+    (r"(\w+) \1",
+     "ERR 6 backreferences are not supported "
+     "(not a regular language)\n"),
+    ("a{2,1}", "ERR 0 counted repeat minimum past maximum\n"),
+    ("a)", "ERR 1 unbalanced parenthesis\n"),
+    ("^*", "ERR 0 nothing to repeat\n"),
+    (r"\q", "ERR 0 bad escape\n"),
+]
+for p, want in ERRORS:
+    r = run(["search", p], "x")
+    got = r.stdout.decode()
+    if r.returncode != 0 or got != want or r.stderr:
+        fails += 1
+        print("FAIL regex error %r want %r got %r rc=%d err %r"
+              % (p, want, got, r.returncode, r.stderr))
+total = len(CASES) + len(ERRORS)
+print("regex differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
 # Runnable example programs that do real work: examples/wc.ache is
 # standalone; examples/json-pretty.ache and examples/csv-sum.ache
 # are main-only files built by concatenation over std/json.ache
@@ -5079,7 +5310,7 @@ echo "PASS examples gallery"
 # and docs/language.md is executed here. Convention: an `ache`
 # block is a complete program, `ache-std-json`/`ache-std-csv`/
 # `ache-std-builder`/`ache-std-test`/`ache-std-args`/`ache-std-text`/
-# `ache-std-time`/`ache-std-path`/`ache-std-hash`
+# `ache-std-time`/`ache-std-path`/`ache-std-hash`/`ache-std-regex`
 # prepend that std/ file (concatenation is
 # how the library is used), and a `sh` block runs with bash -e
 # in one shared scratch tree holding seed/ache.c and
@@ -5105,7 +5336,7 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
         if tag not in ("ache", "ache-std-json", "ache-std-csv",
                        "ache-std-builder", "ache-std-test",
                        "ache-std-args", "ache-std-text", "ache-std-time",
-                       "ache-std-path", "ache-std-hash", "sh"):
+                       "ache-std-path", "ache-std-hash", "ache-std-regex", "sh"):
             print("FAIL docs snippet: unknown fence tag %r in %s" % (tag, doc))
             sys.exit(1)
         if i + 1 >= len(blocks) or blocks[i + 1][0] != "text":
@@ -5121,8 +5352,8 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
             f.write(blocks[i + 1][1])
         manifest.append("%s %s %s" % (tag, src, exp))
         i += 2
-if len(manifest) != 21:
-    print("FAIL docs snippet count %d, want 21" % len(manifest))
+if len(manifest) != 22:
+    print("FAIL docs snippet count %d, want 22" % len(manifest))
     sys.exit(1)
 with open(os.path.join(out, "manifest"), "w") as f:
     f.write("\n".join(manifest) + "\n")
@@ -5157,6 +5388,7 @@ while read -r docs_tag docs_src docs_exp; do
                 ache-std-time) cat std/time.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-path) cat std/path.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-hash) cat std/hash.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-regex) cat std/regex.ache "$docs_src" > "$docs_src.ache" ;;
             esac
             "$SEED" emit-c "$docs_src.ache" > "$docs_src.c" \
                 || { echo "FAIL docs snippet emit $docs_src"; exit 1; }

@@ -7,7 +7,8 @@ that the test suite extracts, compiles, runs, and compares
 against the `text` block that follows it. Blocks tagged
 `ache-std-json`, `ache-std-csv`, `ache-std-builder`,
 `ache-std-test`, `ache-std-args`, `ache-std-text`,
-`ache-std-time`, `ache-std-path`, or `ache-std-hash` are run
+`ache-std-time`, `ache-std-path`, `ache-std-hash`, or
+`ache-std-regex` are run
 with the corresponding `std/` file concatenated above them,
 which is how the standard library is used today.
 
@@ -509,6 +510,13 @@ limits in detail; the short version:
   (`hash_hex_encode`, `hash_base64_decode`, URL-safe variants).
   Byte-string input, so no NUL bytes; decoders trap on invalid
   input and on a result that would contain NUL.
+- `std/regex.ache` -- regular expressions compiled to a Thompson
+  NFA and run with a Pike VM, so matching is linear-time with no
+  backtracking blow-up: `regex_compile`, `regex_search`,
+  `regex_match`, `regex_fullmatch`, `regex_group`,
+  `regex_find_all` and `regex_replace`, with Python `re`
+  leftmost-first semantics on byte strings. One compiled pattern
+  at a time; no backreferences or lookahead.
 
 ```ache-std-json
 fn main() {
@@ -678,6 +686,28 @@ fn main() {
 3421780262
 aGVsbG8=
 ache
+```
+
+```ache-std-regex
+fn main() {
+    print(regex_compile("([a-z]+)@([a-z]+)"))
+    print(regex_search("mail bob@example please"))
+    print(regex_group(1))
+    print(regex_group(2))
+    print(regex_compile("[0-9]+"))
+    print(regex_find_all("a1b22c333"))
+    print(regex_replace("a1b22", "#"))
+}
+```
+
+```text
+1
+1
+bob
+example
+1
+3
+a#b#
 ```
 
 Handles in the json, csv and builder libraries are bare ints into
