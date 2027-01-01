@@ -4111,6 +4111,8 @@ fn main() -> int {
     assert_eq_float(2.5, 5.0 / 2.0)
     assert_near_float(0.3, 0.1 + 0.2, 0.000001)
     assert_near_float(1.0 / 0.0, 1.0 / 0.0, 0.0)
+    assert_is_nan(0.0 / 0.0)
+    assert_is_inf(1.0 / 0.0)
     test_end()
     print(test_tests())
     print(test_failed_tests())
@@ -4128,9 +4130,9 @@ rc=0; $TO "$T/ache-test-pass" > "$T/ache-test-pass.out" 2> "$T/ache-test-pass.er
 cat > "$T/ache-test-pass.expected" <<'EOF'
 3
 0
-8
+10
 0
-test summary: 3 tests (3 passed, 0 failed), 8 assertions (8 passed, 0 failed)
+test summary: 3 tests (3 passed, 0 failed), 10 assertions (10 passed, 0 failed)
 EOF
 diff "$T/ache-test-pass.expected" "$T/ache-test-pass.out" || { echo "FAIL test pass output"; exit 1; }
 cat std/test.ache > "$T/ache-test-fail.ache"
@@ -4144,8 +4146,11 @@ fn main() -> int {
     assert_eq_bool(true, false)
     assert_near_float(1.0, 1.5, 0.1)
     assert_near_float(1.0, 1.0, -0.5)
+    assert_near_float(1.0, 1000000.0, 1.0 / 0.0)
     assert_eq_float(0.0 / 0.0, 0.0 / 0.0)
     test_end()
+    test_end()
+    test_begin("empty")
     test_end()
     test_begin("after")
     assert_true(true)
@@ -4162,10 +4167,12 @@ FAIL [broken] assert_eq_int: expected 5, got 4
 FAIL [broken] assert_eq_str: expected "a\nb", got "a\"b"
 FAIL [broken] assert_eq_bool: expected true, got false
 FAIL [broken] assert_near_float: expected 1.0 +/- 0.1, got 1.5
-FAIL [broken] assert_near_float: epsilon must be non-negative, got -0.5
+FAIL [broken] assert_near_float: epsilon must be finite and non-negative, got -0.5
+FAIL [broken] assert_near_float: epsilon must be finite and non-negative, got inf
 FAIL [broken] assert_eq_float: expected nan, got nan
 FAIL [<unnamed>] test_end: no test is open
-test summary: 2 tests (1 passed, 1 failed), 9 assertions (2 passed, 7 failed)
+FAIL [empty] empty test: no assertions ran
+test summary: 3 tests (1 passed, 2 failed), 10 assertions (2 passed, 8 failed)
 EOF
 diff "$T/ache-test-fail.expected" "$T/ache-test-fail.out" || { echo "FAIL test fail output"; exit 1; }
 [ ! -s "$T/ache-test-fail.err" ] || { echo "FAIL test fail stderr not empty"; cat "$T/ache-test-fail.err"; exit 1; }
