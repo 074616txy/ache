@@ -598,14 +598,35 @@ fn parse_primary() -> int {
         tp += 1
         let lam = new_node("lambda", "")
         if !is_op("|") {
-            add_child(lam, new_node("param", expect_ident()))
-            while is_op(",") {
-                tp += 1
-                add_child(lam, new_node("param", expect_ident()))
+            let mut done = false
+            while !done {
+                let param = new_node("param", expect_ident())
+                if is_op(":") {
+                    tp += 1
+                    add_child(param, parse_type_node())
+                }
+                add_child(lam, param)
+                if is_op(",") {
+                    tp += 1
+                } else {
+                    done = true
+                }
             }
         }
         expect_op("|")
-        add_child(lam, parse_expr())
+        if is_op("->") {
+            let line = tline[tp]
+            let col = tcol[tp]
+            tp += 1
+            let ret = new_node_at("param", "->", line, col)
+            add_child(ret, parse_type_node())
+            add_child(lam, ret)
+        }
+        if is_op("{") {
+            add_child(lam, parse_block())
+        } else {
+            add_child(lam, parse_expr())
+        }
         parse_depth -= 1
         return lam
     }
@@ -755,6 +776,26 @@ fn parse_expr() -> int {
 // type is the checker's call; the parser only fixes the shape.
 // Anchored at the type token (the '[' for an array type).
 fn parse_type_node() -> int {
+    if is_kw("fn") {
+        let line = tline[tp]
+        let col = tcol[tp]
+        tp += 1
+        let node = new_node_at("fntype", "", line, col)
+        expect_op("(")
+        if !is_op(")") {
+            add_child(node, parse_type_node())
+            while is_op(",") {
+                tp += 1
+                add_child(node, parse_type_node())
+            }
+        }
+        expect_op(")")
+        expect_op("->")
+        let ret = new_node("param", "->")
+        add_child(ret, parse_type_node())
+        add_child(node, ret)
+        return node
+    }
     if tkind[tp] == "IDENT" &&
        (ttext[tp] == "Option" || ttext[tp] == "Result" ||
         ttext[tp] == "map") {
