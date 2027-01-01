@@ -1,0 +1,1414 @@
+// Ache Linux riscv64 driver: compile the int/fn/print
+// subset to a static riscv64 ELF executable.
+//
+// Assembled by markers, like the arm64 driver:
+//   awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+//   awk '/^let mut bytes/{on=1} /^fn main\(\)/{on=0} on' compiler/native/riscvelf.ache
+//   cat compiler/native/riscv.ache
+// The result is one Ache program: parser, the RV64
+// encoder and ELF writer from riscvelf.ache, and this
+// lowering. Seed-compiled today. The encoder mirrors
+// the AArch64 slice's emit_* surface and logical
+// register numbering (see riscvelf.ache), so this file
+// is a close mirror of linux.ache; the differences are
+// the trap instruction, the data-address spelling, and
+// comments naming physical registers.
+//
+// Subset: int, bool and string values; functions with up
+// to six parameters (a0-a5); recursion; let/let mut
+// locals; constant-initialized globals in the RW segment;
+// if/else, while, break, continue, return; integer
+// arithmetic with the language's trap semantics (division
+// by zero, division overflow and out-of-range shifts
+// print a message to stderr and exit 1 -- riscv div/rem
+// and shifts do not trap in hardware, so the checks in
+// combine_int are what carry the semantics); string
+// equality; print/eprint of int, bool and string; len of
+// a string; exit. Everything else -- float, arrays, maps,
+// structs, enums, match, for, string concatenation, other
+// builtins -- is rejected at compile time with a
+// "riscv subset:" diagnostic and no output file. There is
+// no checker on this path, so this file re-checks kinds,
+// arity, mutability and literal ranges itself; source the
+// checker would reject must not silently miscompile here.
+//
+// Generated code is freestanding: write (64) and
+// exit_group (94) are raw Linux syscalls via ecall, the
+// number in a7, no libc, no interpreter. Output bytes
+// match the other backends: print adds one LF. Write
+// failures exit 2 after a stderr message, never silently
+// succeed. Known gaps vs the seed: no SIGPIPE ignore is
+// installed, so a closed pipe kills the process instead
+// of reaching the write-failure path, and deep recursion
+// dies with SIGSEGV instead of the seed's "stack
+// overflow" trap. Execution is proven only where
+// qemu-riscv64 or riscv64 hardware runs the product in
+// tests; otherwise validation is structural.
+
+fn fail_riscv(msg: string) {
+    eprint("riscv subset: " + msg)
+    exit(1)
+}
+
+// Kinds: 1 int, 2 string, 6 bool, 7 void.
+let mut fn_names = [""]
+let mut fn_labels = [0]
+let mut fn_ret = [0]
+let mut fn_nparam = [0]
+let mut fn_param_at = [0]
+let mut param_kinds = [0]
+let mut glob_names = [""]
+let mut glob_kinds = [0]
+let mut glob_mut = [0]
+let mut glob_labels = [0]
+let mut glob_str = [""]
+let mut local_names = [""]
+let mut local_kinds = [0]
+let mut local_mut = [0]
+let mut local_slots = [0]
+let mut cur_ret = 7
+let mut cur_frame = 0
+let mut next_slot = 0
+let mut epilogue = -1
+let mut loop_break = [0]
+let mut loop_cont = [0]
+let mut nl_label = -1
+let mut rt_write_label = -1
+let mut rt_print_int_label = -1
+let mut rt_print_str_label = -1
+let mut rt_strlen_label = -1
+let mut rt_strcmp_label = -1
+let mut rt_trap_label = -1
+let mut trap_div0 = -1
+let mut trap_divovf = -1
+let mut trap_shift = -1
+let mut trap_write = -1
+let mut glob_val = [0]
+
+fn kind_name(k: int) -> string {
+    if k == 1 { return "int" }
+    if k == 2 { return "string" }
+    if k == 6 { return "bool" }
+    return "void"
+}
+
+fn type_kind(name: string) -> int {
+    if name == "int" { return 1 }
+    if name == "string" { return 2 }
+    if name == "bool" { return 6 }
+    fail_riscv("type " + name)
+    return 0
+}
+
+fn is_reserved(name: string) -> bool {
+    let names = ["print", "len", "push", "pop", "remove_at",
+        "insert", "clear", "truncate", "swap", "read_file",
+        "write_file", "arg", "arg_count", "byte_at", "slice",
+        "eprint", "exit", "map_new", "map_set", "map_get",
+        "map_has", "map_len", "map_keys", "str", "chr",
+        "parse_int", "contains", "index_of", "starts_with",
+        "ends_with", "last_index_of", "index_of_from", "count",
+        "is_digit", "is_alpha", "is_space", "split", "join",
+        "repeat", "trim", "trim_chars", "pad_left", "pad_right",
+        "upper", "lower", "replace", "fields", "env_get",
+        "env_has", "append_file", "sort", "read_line",
+        "read_stdin", "now_ms", "monotonic_ms", "sleep_ms",
+        "sort_strings", "reverse", "list_dir", "path_join",
+        "path_dir", "path_base", "path_ext", "path_stem",
+        "to_bytes", "from_bytes", "file_exists", "is_dir",
+        "is_file", "file_size", "mkdir", "remove_file",
+        "rename_file", "copy", "write_bytes", "make_executable",
+        "int", "string", "bool", "float", "void", "map",
+        "Option", "Result", "Ok", "Err", "Some", "None"]
+    for n in names {
+        if n == name { return true }
+    }
+    return false
+}
+
+fn find_fn(name: string) -> int {
+    let mut i = 1
+    while i < len(fn_names) {
+        if fn_names[i] == name { return i }
+        i += 1
+    }
+    return -1
+}
+
+fn find_glob(name: string) -> int {
+    let mut i = 1
+    while i < len(glob_names) {
+        if glob_names[i] == name { return i }
+        i += 1
+    }
+    return -1
+}
+
+fn find_local(name: string) -> int {
+    let mut i = len(local_names) - 1
+    while i >= 1 {
+        if local_names[i] == name { return i }
+        i -= 1
+    }
+    return -1
+}
+
+// Integer literal with range check. Accumulates negatively
+// so the INT64_MIN magnitude is representable; allow_min
+// permits 9223372036854775808 (only under unary minus, where
+// negating the wrapped result gives INT64_MIN).
+fn int_literal(s: string, allow_min: bool) -> int {
+    let mut acc = 0
+    let mut base = 10
+    let mut i = 0
+    let mut limit = -9223372036854775807
+    if allow_min {
+        limit = -9223372036854775807 - 1
+    }
+    if len(s) >= 2 && byte_at(s, 0) == 48 &&
+       (byte_at(s, 1) == 120 || byte_at(s, 1) == 88) {
+        i = 2
+        base = 16
+    }
+    while i < len(s) {
+        let c = byte_at(s, i)
+        i += 1
+        if c != 95 {
+            let mut d = c - 48
+            if c >= 65 { d = (c | 32) - 87 }
+            if d < 0 || d >= base {
+                fail_riscv("bad integer " + s)
+            }
+            if acc < (limit + d) / base {
+                fail_riscv("integer literal out of range " + s)
+            }
+            acc = acc * base - d
+        }
+    }
+    return -acc
+}
+
+// Decode a string token (quotes included) to its bytes. The
+// lexer already validated the escapes; only \n \t \r \\ \"
+// reach here.
+fn literal_bytes(s: string) -> string {
+    let n = len(s)
+    if n <= 2 { return "" }
+    if !contains(s, "\\") { return slice(s, 1, n - 1) }
+    let mut parts = split("", ",")
+    let mut i = 1
+    let mut run = 1
+    while i < n - 1 {
+        if byte_at(s, i) == 92 {
+            if run < i { push(parts, slice(s, run, i)) }
+            let mut c = byte_at(s, i + 1)
+            if c == 110 { c = 10 }
+            else if c == 114 { c = 13 }
+            else if c == 116 { c = 9 }
+            push(parts, chr(c))
+            i += 2
+            run = i
+        } else {
+            i += 1
+        }
+    }
+    if run < n - 1 { push(parts, slice(s, run, n - 1)) }
+    return join(parts, "")
+}
+
+// Pool a decoded string in data segment, NUL-terminated, and return
+// its data label. No dedup: unobservable in the language.
+fn pool_string(s: string) -> int {
+    let l = dlabel_new()
+    dlabel_define(l)
+    data_bytes(s)
+    data_u8(0)
+    return l
+}
+
+fn pool_trap(msg: string) -> int {
+    return pool_string(msg)
+}
+
+// ---- runtime, emitted into text segment ----
+//
+// Logical register 0 (a0) is the expression result,
+// 1 (a1) the right operand. Runtime entries take
+// logical 0/1/2 and preserve the callee-saved s1-s3
+// (logical 19-21); sp is 16-byte aligned at every call
+// because expression pushes are 16-byte slots. Linux
+// syscalls take the number in a7 (logical 8) and ecall;
+// errors come back as a negative errno in a0. EINTR
+// (-4) retries, anything else is a write failure.
+
+fn emit_store_sp(rt: int, off: int) {
+    enc_s(off, rmap(rt), 2, 3)
+}
+
+fn emit_load_sp(rt: int, off: int) {
+    enc_i(off, 2, 3, rmap(rt), 0x03)
+}
+
+fn emit_rt_write() {
+    // in: a0 = ptr, a1 = len, a2 = 0 stdout / 1 stderr
+    label_define(rt_write_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(32)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_mov_rr(19, 0)
+    emit_mov_rr(20, 1)
+    emit_add_imm(21, 2, 1)
+    let loop_top = label_new()
+    let done = label_new()
+    let failed = label_new()
+    label_define(loop_top)
+    emit_cbz(20, done)
+    emit_mov_rr(0, 21)
+    emit_mov_rr(1, 19)
+    emit_mov_rr(2, 20)
+    emit_mov_imm(8, 64)
+    emit_ecall()
+    let wrote = label_new()
+    emit_cmp_imm(0, 0)
+    emit_bcond(10, wrote)
+    emit_mov_imm64(17, -4)
+    emit_cmp_rr(0, 17)
+    emit_bcond(0, loop_top)
+    emit_b(failed)
+    label_define(wrote)
+    emit_cbz(0, failed)
+    emit_add_rr(19, 19, 0)
+    emit_sub_rr(20, 20, 0)
+    emit_b(loop_top)
+    label_define(done)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_add_sp(32)
+    emit_ldp_fp_lr()
+    emit_ret()
+    label_define(failed)
+    // Report on stderr once (unless stderr is what
+    // failed), then exit 2: output loss is never
+    // reported as success.
+    let give_up = label_new()
+    emit_cmp_imm(21, 1)
+    emit_bcond(1, give_up)
+    emit_mov_imm(0, 2)
+    emit_data_addr(1, trap_write)
+    emit_mov_imm(2, 21)
+    emit_mov_imm(8, 64)
+    emit_ecall()
+    label_define(give_up)
+    emit_mov_imm(0, 2)
+    emit_mov_imm(8, 94)
+    emit_ecall()
+    emit_brk()
+}
+
+fn emit_rt_strlen() {
+    // in: a0 = ptr; out: a0 = length
+    label_define(rt_strlen_label)
+    emit_mov_imm(1, 0)
+    let top = label_new()
+    let done = label_new()
+    label_define(top)
+    emit_ldrb_reg(2, 0, 1)
+    emit_cbz(2, done)
+    emit_add_imm(1, 1, 1)
+    emit_b(top)
+    label_define(done)
+    emit_mov_rr(0, 1)
+    emit_ret()
+}
+
+fn emit_rt_strcmp() {
+    // in: a0, a1 = ptrs; out: a0 = -1, 0 or 1
+    label_define(rt_strcmp_label)
+    emit_mov_imm(2, 0)
+    let top = label_new()
+    let less = label_new()
+    let greater = label_new()
+    let done = label_new()
+    label_define(top)
+    emit_ldrb_reg(3, 0, 2)
+    emit_ldrb_reg(4, 1, 2)
+    emit_cmp_rr(3, 4)
+    emit_bcond(3, less)
+    emit_bcond(8, greater)
+    emit_cbz(3, done)
+    emit_add_imm(2, 2, 1)
+    emit_b(top)
+    label_define(less)
+    emit_mov_imm64(0, -1)
+    emit_ret()
+    label_define(greater)
+    emit_mov_imm(0, 1)
+    emit_ret()
+    label_define(done)
+    emit_mov_imm(0, 0)
+    emit_ret()
+}
+
+fn emit_rt_print_str() {
+    // in: a0 = ptr, a1 = which
+    label_define(rt_print_str_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(32)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_mov_rr(19, 0)
+    emit_mov_rr(20, 1)
+    emit_bl(rt_strlen_label)
+    emit_mov_rr(1, 0)
+    emit_mov_rr(0, 19)
+    emit_mov_rr(2, 20)
+    emit_bl(rt_write_label)
+    emit_data_addr(0, nl_label)
+    emit_mov_imm(1, 1)
+    emit_mov_rr(2, 20)
+    emit_bl(rt_write_label)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_add_sp(32)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_print_int() {
+    // in: a0 = value, a1 = which. Digits backwards into a
+    // stack buffer with the LF pre-placed; magnitude is
+    // unsigned so INT64_MIN spells correctly.
+    label_define(rt_print_int_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(64)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_mov_rr(19, 1)
+    emit_mov_imm(20, 0)
+    let positive = label_new()
+    emit_cmp_imm(0, 0)
+    emit_bcond(10, positive)
+    emit_mov_imm(20, 1)
+    emit_neg(0, 0)
+    label_define(positive)
+    emit_add_imm(21, 31, 63)
+    emit_mov_imm(2, 10)
+    emit_strb_reg(2, 21, 31)
+    let digits = label_new()
+    label_define(digits)
+    emit_mov_imm(2, 10)
+    emit_udiv_rr(3, 0, 2)
+    emit_msub(4, 3, 2, 0)
+    emit_add_imm(4, 4, 48)
+    emit_sub_imm(21, 21, 1)
+    emit_strb_reg(4, 21, 31)
+    emit_mov_rr(0, 3)
+    emit_cbnz(0, digits)
+    let no_sign = label_new()
+    emit_cbz(20, no_sign)
+    emit_sub_imm(21, 21, 1)
+    emit_mov_imm(2, 45)
+    emit_strb_reg(2, 21, 31)
+    label_define(no_sign)
+    emit_add_imm(1, 31, 64)
+    emit_sub_rr(1, 1, 21)
+    emit_mov_rr(0, 21)
+    emit_mov_rr(2, 19)
+    emit_bl(rt_write_label)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_add_sp(64)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_trap() {
+    // in: a0 = message ptr, a1 = length. Write to stderr
+    // (best effort) and exit 1.
+    label_define(rt_trap_label)
+    emit_mov_rr(2, 1)
+    emit_mov_rr(1, 0)
+    emit_mov_imm(0, 2)
+    emit_mov_imm(8, 64)
+    emit_ecall()
+    emit_mov_imm(0, 1)
+    emit_mov_imm(8, 94)
+    emit_ecall()
+    emit_brk()
+}
+
+fn emit_trap_call(msg: int, length: int) {
+    emit_data_addr(0, msg)
+    emit_mov_imm(1, length)
+    emit_bl(rt_trap_label)
+}
+
+// ---- expression lowering; result in a0, returns kind ----
+
+fn count_args(first: int) -> int {
+    let mut n = 0
+    let mut p = first
+    while p >= 0 {
+        n += 1
+        p = nnext[p]
+    }
+    return n
+}
+
+fn expr_riscv(i: int) -> int {
+    let k = nkind[i]
+    let s = ntext[i]
+    let a = nchild[i]
+    if k == "int" {
+        emit_mov_imm64(0, int_literal(s, false))
+        return 1
+    }
+    if k == "string" {
+        emit_data_addr(0, pool_string(literal_bytes(s)))
+        return 2
+    }
+    if k == "bool" {
+        if s == "true" {
+            emit_mov_imm(0, 1)
+        } else {
+            emit_mov_imm(0, 0)
+        }
+        return 6
+    }
+    if k == "ident" {
+        let li = find_local(s)
+        if li >= 0 {
+            emit_load_frame(0, -8 * local_slots[li])
+            return local_kinds[li]
+        }
+        let gi = find_glob(s)
+        if gi >= 0 {
+            emit_load_data(0, glob_labels[gi])
+            return glob_kinds[gi]
+        }
+        fail_riscv("undefined name " + s)
+    }
+    if k == "un" {
+        if s == "-" && nkind[a] == "int" {
+            let v = int_literal(ntext[a], true)
+            emit_mov_imm64(0, -v)
+            return 1
+        }
+        let t = expr_riscv(a)
+        if s == "-" {
+            if t != 1 { fail_riscv("unary operand type") }
+            emit_neg(0, 0)
+            return 1
+        }
+        if s == "~" {
+            if t != 1 { fail_riscv("unary operand type") }
+            emit_mvn(0, 0)
+            return 1
+        }
+        if s == "!" {
+            if t != 6 { fail_riscv("unary operand type") }
+            emit_eor_imm1(0, 0)
+            return 6
+        }
+        fail_riscv("unary " + s)
+    }
+    if k == "bin" {
+        return bin_riscv(i)
+    }
+    if k == "call" {
+        return call_riscv(i, false)
+    }
+    fail_riscv("expression " + k + " at line " + str(nline[i]))
+    return 0
+}
+
+fn store_ident(name: string, kind: int) {
+    let li = find_local(name)
+    if li >= 0 {
+        if local_mut[li] == 0 {
+            fail_riscv("assignment to immutable " + name)
+        }
+        if local_kinds[li] != kind {
+            fail_riscv("assignment type")
+        }
+        emit_store_frame(0, -8 * local_slots[li])
+        return
+    }
+    let gi = find_glob(name)
+    if gi >= 0 {
+        if glob_mut[gi] == 0 {
+            fail_riscv("assignment to immutable " + name)
+        }
+        if glob_kinds[gi] != kind {
+            fail_riscv("assignment type")
+        }
+        emit_store_data(glob_labels[gi], 0)
+        return
+    }
+    fail_riscv("undefined name " + name)
+}
+
+fn load_ident_kind(name: string) -> int {
+    let li = find_local(name)
+    if li >= 0 {
+        emit_load_frame(0, -8 * local_slots[li])
+        return local_kinds[li]
+    }
+    let gi = find_glob(name)
+    if gi >= 0 {
+        emit_load_data(0, glob_labels[gi])
+        return glob_kinds[gi]
+    }
+    fail_riscv("undefined name " + name)
+    return 0
+}
+// Combine a0 (left) with a1 (right) for an int operator.
+fn combine_int(op: string) {
+    if op == "+" {
+        emit_add_rr(0, 0, 1)
+    } else if op == "-" {
+        emit_sub_rr(0, 0, 1)
+    } else if op == "*" {
+        emit_mul_rr(0, 0, 1)
+    } else if op == "/" || op == "%" {
+        let ok = label_new()
+        emit_cbnz(1, ok)
+        emit_trap_call(trap_div0, 17)
+        label_define(ok)
+        if op == "/" {
+            // INT64_MIN / -1 traps as division overflow;
+            // sdiv itself would wrap to INT64_MIN.
+            let ok2 = label_new()
+            emit_mov_imm64(17, -1)
+            emit_cmp_rr(1, 17)
+            emit_bcond(1, ok2)
+            emit_mov_imm64(17, -9223372036854775807 - 1)
+            emit_cmp_rr(0, 17)
+            emit_bcond(1, ok2)
+            emit_trap_call(trap_divovf, 18)
+            label_define(ok2)
+            emit_sdiv_rr(0, 0, 1)
+        } else {
+            // INT64_MIN % -1 is 0: sdiv wraps to
+            // INT64_MIN and the msub remainder is 0.
+            emit_sdiv_rr(2, 0, 1)
+            emit_msub(0, 2, 1, 0)
+        }
+    } else if op == "<<" || op == ">>" {
+        let ok = label_new()
+        emit_cmp_imm(1, 63)
+        emit_bcond(9, ok)
+        emit_trap_call(trap_shift, 25)
+        label_define(ok)
+        if op == "<<" {
+            emit_lslv(0, 0, 1)
+        } else {
+            emit_asrv(0, 0, 1)
+        }
+    } else if op == "&" {
+        emit_and_rr(0, 0, 1)
+    } else if op == "|" {
+        emit_orr_rr(0, 0, 1)
+    } else if op == "^" {
+        emit_eor_rr(0, 0, 1)
+    } else {
+        fail_riscv("operator " + op)
+    }
+}
+
+fn bin_riscv(i: int) -> int {
+    let op = ntext[i]
+    let a = nchild[i]
+    let b = nnext[a]
+    if op == "=" {
+        if nkind[a] != "ident" {
+            fail_riscv("assignment target")
+        }
+        let t = expr_riscv(b)
+        store_ident(ntext[a], t)
+        return t
+    }
+    if op == "+=" || op == "-=" || op == "*=" ||
+       op == "/=" || op == "%=" {
+        if nkind[a] != "ident" {
+            fail_riscv("assignment target")
+        }
+        let lt = load_ident_kind(ntext[a])
+        if lt != 1 {
+            fail_riscv("compound assignment type")
+        }
+        emit_push(0)
+        let rt = expr_riscv(b)
+        if rt != 1 {
+            fail_riscv("assignment type")
+        }
+        emit_mov_rr(1, 0)
+        emit_pop(0)
+        combine_int(slice(op, 0, 1))
+        store_ident(ntext[a], 1)
+        return 1
+    }
+    if op == "&&" || op == "||" {
+        let lt = expr_riscv(a)
+        if lt != 6 {
+            fail_riscv("logical operand type")
+        }
+        let short = label_new()
+        let done = label_new()
+        if op == "&&" {
+            emit_cbz(0, short)
+        } else {
+            emit_cbnz(0, short)
+        }
+        let rt = expr_riscv(b)
+        if rt != 6 {
+            fail_riscv("logical operand type")
+        }
+        emit_b(done)
+        label_define(short)
+        if op == "&&" {
+            emit_mov_imm(0, 0)
+        } else {
+            emit_mov_imm(0, 1)
+        }
+        label_define(done)
+        return 6
+    }
+    if op == ".." {
+        fail_riscv("operator ..")
+    }
+    let lt = expr_riscv(a)
+    emit_push(0)
+    let rt = expr_riscv(b)
+    emit_mov_rr(1, 0)
+    emit_pop(0)
+    if op == "==" || op == "!=" {
+        if lt != rt {
+            fail_riscv("operand types for " + op)
+        }
+        if lt == 2 {
+            // a0 = left ptr, a1 = right ptr
+            emit_bl(rt_strcmp_label)
+            emit_cmp_imm(0, 0)
+        } else {
+            emit_cmp_rr(0, 1)
+        }
+        if op == "==" {
+            emit_cset(0, 0)
+        } else {
+            emit_cset(0, 1)
+        }
+        return 6
+    }
+    if op == "<" || op == ">" || op == "<=" || op == ">=" {
+        if lt != 1 || rt != 1 {
+            fail_riscv("ordering needs int operands")
+        }
+        emit_cmp_rr(0, 1)
+        if op == "<" { emit_cset(0, 11) }
+        else if op == ">" { emit_cset(0, 12) }
+        else if op == "<=" { emit_cset(0, 13) }
+        else { emit_cset(0, 10) }
+        return 6
+    }
+    if lt != 1 || rt != 1 {
+        if lt == 2 || rt == 2 {
+            fail_riscv("operator " + op + " on string")
+        }
+        fail_riscv("operand type mismatch")
+    }
+    combine_int(op)
+    return 1
+}
+
+fn call_riscv(i: int, stmt_pos: bool) -> int {
+    let f = nchild[i]
+    if nkind[f] != "ident" {
+        fail_riscv("indirect call")
+    }
+    let name = ntext[f]
+    let first_arg = nnext[f]
+    let nargs = count_args(first_arg)
+    if name == "print" || name == "eprint" {
+        if nargs != 1 {
+            fail_riscv("arity " + name)
+        }
+        if !stmt_pos {
+            fail_riscv(name + " returns void")
+        }
+        let t = expr_riscv(first_arg)
+        let mut which = 0
+        if name == "eprint" { which = 1 }
+        if t == 1 || t == 6 {
+            // Bool prints 1/0, matching the seed and the
+            // Windows driver.
+            emit_mov_imm(1, which)
+            emit_bl(rt_print_int_label)
+        } else if t == 2 {
+            emit_mov_imm(1, which)
+            emit_bl(rt_print_str_label)
+        } else {
+            fail_riscv("print type")
+        }
+        return 7
+    }
+    if name == "exit" {
+        if nargs != 1 {
+            fail_riscv("arity exit")
+        }
+        if !stmt_pos {
+            fail_riscv("exit returns void")
+        }
+        let t = expr_riscv(first_arg)
+        if t != 1 {
+            fail_riscv("exit type")
+        }
+        emit_mov_imm(8, 94)
+        emit_ecall()
+        emit_brk()
+        return 7
+    }
+    if name == "len" {
+        if nargs != 1 {
+            fail_riscv("arity len")
+        }
+        let t = expr_riscv(first_arg)
+        if t != 2 {
+            fail_riscv("len type")
+        }
+        emit_bl(rt_strlen_label)
+        return 1
+    }
+    if find_local(name) >= 0 {
+        fail_riscv("variable shadows function " + name)
+    }
+    let id = find_fn(name)
+    if id < 0 {
+        fail_riscv("unsupported function " + name)
+    }
+    if fn_nparam[id] != nargs {
+        fail_riscv("arity " + name)
+    }
+    // Evaluate arguments left to right, pushing each in a
+    // 16-byte slot; then load a0-a5 from the pushes.
+    let mut p = first_arg
+    let mut ai = 0
+    while p >= 0 {
+        let t = expr_riscv(p)
+        if t != param_kinds[fn_param_at[id] + ai] {
+            fail_riscv("argument type " + name)
+        }
+        emit_push(0)
+        ai += 1
+        p = nnext[p]
+    }
+    let mut ri = 0
+    while ri < nargs {
+        emit_load_sp(ri, 16 * (nargs - 1 - ri))
+        ri += 1
+    }
+    if nargs > 0 {
+        emit_add_sp(16 * nargs)
+    }
+    emit_bl(fn_labels[id])
+    return fn_ret[id]
+}
+
+// ---- statement lowering ----
+
+fn stmt_riscv(i: int) {
+    let k = nkind[i]
+    let a = nchild[i]
+    if k == "block" {
+        let saved = len(local_names)
+        let mut p = a
+        while p >= 0 {
+            stmt_riscv(p)
+            p = nnext[p]
+        }
+        truncate(local_names, saved)
+        truncate(local_kinds, saved)
+        truncate(local_mut, saved)
+        truncate(local_slots, saved)
+        return
+    }
+    if k == "let" {
+        let t = expr_riscv(a)
+        if t == 7 {
+            fail_riscv("void value")
+        }
+        next_slot += 1
+        push(local_names, ntext[i])
+        push(local_kinds, t)
+        push(local_mut, nflag[i])
+        push(local_slots, next_slot)
+        emit_store_frame(0, -8 * next_slot)
+        return
+    }
+    if k == "expr" {
+        if nkind[a] == "call" {
+            call_riscv(a, true)
+        } else {
+            expr_riscv(a)
+        }
+        return
+    }
+    if k == "if" {
+        let t = expr_riscv(a)
+        if t != 6 {
+            fail_riscv("if condition type")
+        }
+        let else_label = label_new()
+        let done = label_new()
+emit_cbz(0, else_label)
+        stmt_riscv(nnext[a])
+        emit_b(done)
+        label_define(else_label)
+        if nnext[nnext[a]] >= 0 {
+            stmt_riscv(nnext[nnext[a]])
+        }
+        label_define(done)
+        return
+    }
+    if k == "while" {
+        let top = label_new()
+        let done = label_new()
+        label_define(top)
+        let t = expr_riscv(a)
+        if t != 6 {
+            fail_riscv("while condition type")
+        }
+emit_cbz(0, done)
+        push(loop_break, done)
+        push(loop_cont, top)
+        stmt_riscv(nnext[a])
+        truncate(loop_break, len(loop_break) - 1)
+        truncate(loop_cont, len(loop_cont) - 1)
+        emit_b(top)
+        label_define(done)
+        return
+    }
+    if k == "break" {
+        if len(loop_break) <= 1 {
+            fail_riscv("statement break")
+        }
+        emit_b(loop_break[len(loop_break) - 1])
+        return
+    }
+    if k == "continue" {
+        if len(loop_cont) <= 1 {
+            fail_riscv("statement continue")
+        }
+        emit_b(loop_cont[len(loop_cont) - 1])
+        return
+    }
+    if k == "return" {
+        if a >= 0 {
+            if nkind[a] == "call" && cur_ret == 7 {
+                let t = call_riscv(a, true)
+                if t != 7 {
+                    fail_riscv("return type")
+                }
+                emit_mov_imm(0, 0)
+            } else {
+                let t = expr_riscv(a)
+                if t != cur_ret {
+                    fail_riscv("return type")
+                }
+            }
+        } else {
+            if cur_ret != 7 {
+                fail_riscv("return type")
+            }
+            emit_mov_imm(0, 0)
+        }
+        emit_b(epilogue)
+        return
+    }
+    fail_riscv("statement " + k)
+}
+
+fn always_returns(i: int) -> bool {
+    let k = nkind[i]
+    if k == "return" {
+        return true
+    }
+    if k == "block" {
+        let mut p = nchild[i]
+        let mut last = -1
+        while p >= 0 {
+            last = p
+            p = nnext[p]
+        }
+        if last < 0 {
+            return false
+        }
+        return always_returns(last)
+    }
+    if k == "if" {
+        let a = nchild[i]
+        if nnext[nnext[a]] < 0 {
+            return false
+        }
+        return always_returns(nnext[a]) &&
+               always_returns(nnext[nnext[a]])
+    }
+    return false
+}
+
+fn count_lets(i: int) -> int {
+    let mut n = 0
+    if nkind[i] == "let" {
+        n = 1
+    }
+    let mut p = nchild[i]
+    while p >= 0 {
+        n += count_lets(p)
+        p = nnext[p]
+    }
+    return n
+}
+
+fn lower_fn(node: int, id: int) {
+    label_define(fn_labels[id])
+    cur_ret = fn_ret[id]
+    epilogue = label_new()
+    truncate(local_names, 1)
+    truncate(local_kinds, 1)
+    truncate(local_mut, 1)
+    truncate(local_slots, 1)
+    next_slot = 0
+    let mut body = -1
+    let mut q = nchild[node]
+    while q >= 0 {
+        if nkind[q] == "block" {
+            body = q
+        }
+        q = nnext[q]
+    }
+    let slots = fn_nparam[id] + count_lets(body)
+    cur_frame = ((8 * slots + 15) / 16) * 16
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    if cur_frame > 0 {
+        emit_sub_sp(cur_frame)
+    }
+    // Bind parameters a0-a5 into frame slots below s0.
+    let mut p = nchild[node]
+    let mut pi = 0
+    while p >= 0 && nkind[p] == "param" &&
+          ntext[p] != "->" {
+        next_slot += 1
+        push(local_names, ntext[p])
+        push(local_kinds,
+            param_kinds[fn_param_at[id] + pi])
+        push(local_mut, 0)
+        push(local_slots, next_slot)
+        emit_store_frame(pi, -8 * next_slot)
+        pi += 1
+        p = nnext[p]
+    }
+    stmt_riscv(body)
+    if cur_ret != 7 && !always_returns(body) {
+        fail_riscv("missing return " + fn_names[id])
+    }
+    emit_mov_imm(0, 0)
+    label_define(epilogue)
+    if cur_frame > 0 {
+        emit_add_sp(cur_frame)
+    }
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+// ---- collection and program layout ----
+
+fn collect_riscv(prog: int) {
+    let mut i = nchild[prog]
+    while i >= 0 {
+        let k = nkind[i]
+        if k == "fn" {
+            let name = ntext[i]
+            if is_reserved(name) {
+                fail_riscv("reserved name " + name)
+            }
+            if find_fn(name) >= 0 || find_glob(name) >= 0 {
+                fail_riscv("duplicate declaration " + name)
+            }
+            push(fn_names, name)
+            push(fn_labels, label_new())
+            push(fn_ret, 7)
+            push(fn_nparam, 0)
+            push(fn_param_at, len(param_kinds))
+            let id = len(fn_names) - 1
+            let mut p = nchild[i]
+            while p >= 0 && nkind[p] == "param" {
+                if ntext[p] == "->" {
+                    fn_ret[id] = type_kind(ntext[nchild[p]])
+                } else {
+                    if is_reserved(ntext[p]) {
+                        fail_riscv("reserved name " + ntext[p])
+                    }
+                    if nchild[p] < 0 {
+                        fail_riscv("untyped parameter")
+                    }
+                    push(param_kinds,
+                        type_kind(ntext[nchild[p]]))
+                    fn_nparam[id] += 1
+                    if fn_nparam[id] > 6 {
+                        fail_riscv("more than six parameters")
+                    }
+                }
+                p = nnext[p]
+            }
+        } else if k == "let" {
+            let name = ntext[i]
+            if is_reserved(name) {
+                fail_riscv("reserved name " + name)
+            }
+            if find_fn(name) >= 0 || find_glob(name) >= 0 {
+                fail_riscv("duplicate declaration " + name)
+            }
+            let init = nchild[i]
+            push(glob_names, name)
+            push(glob_mut, nflag[i])
+            push(glob_labels, dlabel_new())
+            if nkind[init] == "int" {
+                push(glob_kinds, 1)
+                push(glob_str, "")
+                push(glob_val,
+                    int_literal(ntext[init], false))
+            } else if nkind[init] == "un" &&
+                      ntext[init] == "-" &&
+                      nkind[nchild[init]] == "int" {
+                push(glob_kinds, 1)
+                push(glob_str, "")
+                push(glob_val,
+                    -int_literal(ntext[nchild[init]], true))
+            } else if nkind[init] == "bool" {
+                push(glob_kinds, 6)
+                push(glob_str, "")
+                if ntext[init] == "true" {
+                    push(glob_val, 1)
+                } else {
+                    push(glob_val, 0)
+                }
+            } else if nkind[init] == "string" {
+                push(glob_kinds, 2)
+                push(glob_str, literal_bytes(ntext[init]))
+                push(glob_val, 0)
+            } else {
+                fail_riscv("global initializer " + name)
+            }
+        } else {
+            fail_riscv("declaration " + k)
+        }
+        i = nnext[i]
+    }
+    // Duplicate parameter names, checked per function.
+    i = nchild[prog]
+    while i >= 0 {
+        if nkind[i] == "fn" {
+            let mut p = nchild[i]
+            while p >= 0 && nkind[p] == "param" &&
+                  ntext[p] != "->" {
+                let mut q = nnext[p]
+                while q >= 0 && nkind[q] == "param" &&
+                      ntext[q] != "->" {
+                    if ntext[q] == ntext[p] {
+                        fail_riscv("duplicate parameter " +
+                            ntext[p])
+                    }
+                    q = nnext[q]
+                }
+                p = nnext[p]
+            }
+        }
+        i = nnext[i]
+    }
+}
+
+fn lower_program_riscv(prog: int) {
+    collect_riscv(prog)
+    let main_id = find_fn("main")
+    if main_id < 0 {
+        fail_riscv("unsupported function main")
+    }
+    if fn_nparam[main_id] != 0 {
+        fail_riscv("main expects no parameters")
+    }
+    if fn_ret[main_id] != 1 && fn_ret[main_id] != 7 {
+        fail_riscv("main return type")
+    }
+    // data segment layout: trap messages,
+    // globals, then string pool entries as lowering meets
+    // them. String globals get a slot here and their
+    // pointer from entry init code, so no relocation or
+    // rebase is needed.
+    nl_label = pool_string("\n")
+    trap_div0 = pool_trap("division by zero\n")
+    trap_divovf = pool_trap("division overflow\n")
+    trap_shift = pool_trap("shift count out of range\n")
+    trap_write = pool_trap("stdout: write failed\n")
+    let mut gi = 1
+    while gi < len(glob_names) {
+        data_align(8)
+        dlabel_define(glob_labels[gi])
+        if glob_kinds[gi] == 2 {
+            data_u64(0)
+        } else {
+            data_u64(glob_val[gi])
+        }
+        gi += 1
+    }
+    rt_write_label = label_new()
+    rt_print_int_label = label_new()
+    rt_print_str_label = label_new()
+    rt_strlen_label = label_new()
+    rt_strcmp_label = label_new()
+    rt_trap_label = label_new()
+    // Entry stub: _start. The kernel leaves argc, argv,
+    // envp and auxv on the stack at sp (16-byte aligned);
+    // this subset ignores them.
+    gi = 1
+    while gi < len(glob_names) {
+        if glob_kinds[gi] == 2 {
+            emit_data_addr(0, pool_string(glob_str[gi]))
+            emit_store_data(glob_labels[gi], 0)
+        }
+        gi += 1
+    }
+    emit_bl(fn_labels[main_id])
+    emit_mov_imm(8, 94)
+    emit_ecall()
+    emit_brk()
+    emit_rt_write()
+    emit_rt_strlen()
+    emit_rt_strcmp()
+    emit_rt_print_str()
+    emit_rt_print_int()
+    emit_rt_trap()
+    let mut i = nchild[prog]
+    while i >= 0 {
+        if nkind[i] == "fn" {
+            lower_fn(i, find_fn(ntext[i]))
+        }
+        i = nnext[i]
+    }
+}
+
+// ---- CLI ----
+//
+// usage: ache build --target linux-riscv64 <input.ache> -o <output>
+//        ache <input.ache> <output>
+//
+// The build form is the future seed CLI surface; the plain
+// two-positional form is driver-only. Arguments are fully
+// validated before any file is touched. Exit codes follow
+// the seed convention: 2 usage/IO, 1 source, 0 success
+// (silent). An existing output is refused without --force;
+// output == input, directories and non-regular outputs are
+// refused always. Bytes are compiled fully in memory, then
+// written to <output>.ache-tmp and renamed over the output,
+// so a failed compile never truncates an existing file.
+// Symlink/hardlink identity cannot be probed from Ache
+// (probes follow links); that gap closes when build lands
+// in the seed CLI with pack-grade lstat checks.
+
+fn usage_riscv() {
+    eprint("usage: ache build --target linux-riscv64 " +
+        "<input.ache> -o <output>")
+    eprint("       ache <input.ache> <output>")
+}
+
+fn sanitize(s: string) -> string {
+    let mut out = ""
+    let mut i = 0
+    while i < len(s) {
+        let c = byte_at(s, i)
+        if c < 32 || c > 126 {
+            out += "?"
+        } else {
+            out += chr(c)
+        }
+        i += 1
+    }
+    return out
+}
+
+fn main() {
+    let argc = arg_count()
+    if argc == 2 && (arg(1) == "--help" || arg(1) == "-h") {
+        print("usage: ache build --target linux-riscv64 " +
+            "<input.ache> -o <output>")
+        print("       ache <input.ache> <output>")
+        return
+    }
+    if argc == 2 && (arg(1) == "--version" ||
+                     arg(1) == "-V") {
+        print("ache 0.1.0-dev")
+        return
+    }
+    let mut input = ""
+    let mut output = ""
+    let mut target = ""
+    let mut force = false
+    let mut build_form = false
+    let mut i = 1
+    if argc >= 2 && arg(1) == "build" {
+        build_form = true
+        i = 2
+        if argc == 3 && (arg(2) == "--help" ||
+                         arg(2) == "-h") {
+            print("usage: ache build --target " +
+                "linux-riscv64 <input.ache> -o <output>")
+            return
+        }
+    }
+    let mut positional = 0
+    let mut no_more_flags = false
+    while i < argc {
+        let a = arg(i)
+        if !no_more_flags && a == "--" {
+            no_more_flags = true
+        } else if !no_more_flags && build_form &&
+                  (a == "--target" || a == "-o" ||
+                   a == "--output") {
+            if i + 1 >= argc {
+                usage_riscv()
+                exit(2)
+            }
+            let v = arg(i + 1)
+            if a == "--target" {
+                if target != "" {
+                    usage_riscv()
+                    exit(2)
+                }
+                target = v
+            } else {
+                if output != "" {
+                    usage_riscv()
+                    exit(2)
+                }
+                output = v
+            }
+            i += 1
+        } else if !no_more_flags && build_form &&
+                  starts_with(a, "--target=") {
+            if target != "" {
+                usage_riscv()
+                exit(2)
+            }
+            target = slice(a, 9, len(a))
+        } else if !no_more_flags && build_form &&
+                  starts_with(a, "--output=") {
+            if output != "" {
+                usage_riscv()
+                exit(2)
+            }
+            output = slice(a, 9, len(a))
+        } else if !no_more_flags &&
+                  (a == "-f" || a == "--force") {
+            if force {
+                usage_riscv()
+                exit(2)
+            }
+            force = true
+        } else if !no_more_flags && len(a) > 1 &&
+                  byte_at(a, 0) == 45 {
+            eprint("error: unknown option " + sanitize(a))
+            usage_riscv()
+            exit(2)
+        } else {
+            positional += 1
+            if positional == 1 {
+                input = a
+            } else if positional == 2 && !build_form {
+                output = a
+            } else {
+                usage_riscv()
+                exit(2)
+            }
+        }
+        i += 1
+    }
+    if build_form {
+        if target != "linux-riscv64" || input == "" ||
+           output == "" {
+            if target != "" && target != "linux-riscv64" {
+                eprint("error: unknown target " +
+                    sanitize(target))
+            }
+            usage_riscv()
+            exit(2)
+        }
+    } else {
+        if positional != 2 {
+            usage_riscv()
+            exit(2)
+        }
+    }
+    if input == "-" || output == "-" || input == "" ||
+       output == "" || output == "/dev/stdout" ||
+       output == "/dev/stderr" || output == "/dev/stdin" {
+        usage_riscv()
+        exit(2)
+    }
+    if output == input {
+        eprint("error: output is the input file")
+        exit(2)
+    }
+    if is_dir(output) {
+        eprint("error: output is a directory " + output)
+        exit(2)
+    }
+    if file_exists(output) && !is_file(output) {
+        eprint("error: output is not a regular file " +
+            output)
+        exit(2)
+    }
+    if file_exists(output) && !force {
+        eprint("error: output exists (use --force) " +
+            output)
+        exit(2)
+    }
+    let tmp = output + ".ache-tmp"
+    if file_exists(tmp) {
+        eprint("error: temporary file exists " + tmp)
+        exit(2)
+    }
+    lex_all(read_file(input))
+    let prog = parse_program()
+    dump_check(prog, 0)
+    lower_program_riscv(prog)
+    if !build() {
+        eprint("error: undefined or duplicate label")
+        exit(1)
+    }
+    if file_exists(output) && !force {
+        eprint("error: output exists (use --force) " +
+            output)
+        exit(2)
+    }
+    if !write_bytes(tmp, bytes) {
+        eprint("error: cannot write " + output)
+        exit(2)
+    }
+    if !rename_file(tmp, output) {
+        remove_file(tmp)
+        eprint("error: cannot write " + output)
+        exit(2)
+    }
+    if !make_executable(output) {
+        eprint("error: cannot make executable " + output)
+        exit(2)
+    }
+}
