@@ -2276,6 +2276,9 @@ echo "PASS native subset rejections"
 # working directory is still $w, holding ./N3 and the probe
 # sources written below.
 nb_str1_probe() {
+# pad_left, pad_right, replace and fields: each probe must match
+# the seed C backend byte for byte (stdout, stderr, exit status).
+nb_str3_probe() {
     local name=$1
     timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
     "$tmp/seed" emit-c "$name.ache" >"$name.c"
@@ -2497,4 +2500,236 @@ nb_str1_probe nb1-range-huge
 printf 'before\n' | cmp - "$tmp/actual.out"
 printf 'parse_int: integer out of range\n' | cmp - "$tmp/actual.err"
 echo "PASS native parse_int traps"
+# Cycling and truncated pads, width at/below the string length,
+# zero and negative widths, an empty string, an empty pad when no
+# padding is needed (no trap), and composition. Padding is by
+# byte, so a chr(200) pad is one byte per cycle.
+cat >nb3-pad.ache <<'EOF'
+let g = pad_left("g", 4, ".")
+fn main() {
+    print(g)
+    print(pad_left("ab", 7, "xy"))
+    print(pad_right("ab", 7, "xy"))
+    print(pad_left("ab", 5, "xyz"))
+    print(pad_right("ab", 5, "xyz"))
+    print(pad_left("ab", 3, "longpad"))
+    print(pad_right("ab", 3, "longpad"))
+    print(pad_left("abcdef", 6, "x"))
+    print(pad_right("abcdef", 3, "x"))
+    print(pad_left("abcdef", 0, "x"))
+    print(pad_right("ab", -5, "x"))
+    print(pad_left("ab", -9223372036854775807 - 1, ""))
+    print(pad_left("abcdef", 3, ""))
+    print(pad_right("abcdef", 6, ""))
+    print(pad_left("", 3, "0"))
+    print(pad_right("", 4, "ab"))
+    print(pad_left("", 0, ""))
+    print(pad_right("", -1, ""))
+    print(pad_left("x", 4, chr(200)))
+    print(len(pad_left("x", 4, chr(200))))
+    print(pad_left(pad_right("mid", 6, "-"), 9, "="))
+    print(pad_left("7", 3, "0") == "007")
+    print(len(pad_right("", 1000, "abc")))
+    print(slice(pad_right("", 1000, "abc"), 997, 1000))
+    print(slice(pad_left("", 1000, "abc"), 0, 3))
+}
+EOF
+nb_str3_probe nb3-pad
+# Non-overlapping left-to-right replacement: "aa" in "aaa" hits
+# once, a replacement that itself contains the needle is not
+# rescanned, an empty from returns the string, an empty to
+# deletes, and a miss or an over-long from returns a copy.
+cat >nb3-replace.ache <<'EOF'
+fn main() {
+    print(replace("aaa", "aa", "b"))
+    print(replace("aaaa", "aa", "bb"))
+    print(replace("aaaaa", "aa", "aaa"))
+    print(replace("ababab", "aba", "X"))
+    print(replace("aaaaab", "aaab", "X"))
+    print(replace("a", "a", "aa"))
+    print(replace("aa", "a", "aa"))
+    print(replace("hello", "", "x"))
+    print(replace("", "", "x"))
+    print(replace("", "a", "b"))
+    print(replace("abcabc", "abc", ""))
+    print(replace("xyz", "q", "w"))
+    print(replace("ab", "abc", "w"))
+    print(replace("whole", "whole", "replaced"))
+    print(replace("aabaa", "aa", "c"))
+    print(replace("one two one", "one", "three"))
+    print(replace(replace("a-b-c", "-", "_"), "_", "+"))
+    let mut big = ""
+    let mut i = 0
+    while i < 1000 {
+        big += "ab"
+        i += 1
+    }
+    print(len(replace(big, "ab", "xyz")))
+    print(len(replace(big, "ba", "")))
+    print(slice(replace(big, "ab", "xyz"), 0, 9))
+}
+EOF
+nb_str3_probe nb3-replace
+# fields splits on runs of space/tab/newline/CR only: empty and
+# all-space strings give an empty array, leading and trailing
+# runs are skipped, and vertical tab / form feed are ordinary
+# field bytes, as in C.
+cat >nb3-fields.ache <<'EOF'
+let g = fields("global fields here")
+fn show(s: string) {
+    let fs = fields(s)
+    print(len(fs))
+    for i in 0..len(fs) {
+        print("[" + fs[i] + "]")
+    }
+}
+fn main() {
+    print(len(g))
+    print(g[1])
+    show("")
+    show("   ")
+    show(" \t\n\r ")
+    show("one")
+    show("  one  two\tthree\nfour\rfive  ")
+    show("a\t\tb\n\nc\r\rd   e")
+    show("\tx\n")
+    show("a" + chr(11) + "b c" + chr(12) + "d")
+    let fs = fields("x yy zzz")
+    print(len(fs))
+    print(fs[0] + fs[1] + fs[2])
+    for w in fields("for in fields") {
+        print(w)
+    }
+    let mut mut_fs = fields("push onto me")
+    push(mut_fs, "!")
+    print(len(mut_fs))
+    print(mut_fs[3])
+    print(join(fields("join these fields"), ""))
+    print(fields(replace("a,b,c", ",", " "))[1])
+    print(fields(pad_right("pad", 7, " x"))[1])
+    let mut big = ""
+    let mut i = 0
+    while i < 1000 {
+        big += " w" + str(i)
+        i += 1
+    }
+    let many = fields(big)
+    print(len(many))
+    print(many[0])
+    print(many[999])
+}
+EOF
+nb_str3_probe nb3-fields
+echo "PASS native pad/replace/fields probes against C reference"
+# Pad traps: an empty pad traps only when padding is needed, and
+# a width past SIZE_MAX / 4 traps as too large before allocating.
+# (The replace too-large guard needs a hit count and growth whose
+# product overflows SIZE_MAX, unreachable with allocatable
+# strings, so it has no runtime probe.) Stdout before the trap is
+# preserved and the exit status is 1, exactly as in C.
+cat >nb3-pad-left-empty.ache <<'EOF'
+fn main() {
+    print("before")
+    print(pad_left("ab", 5, ""))
+    print("after")
+}
+EOF
+nb_str3_probe nb3-pad-left-empty
+[[ $probe_status == 1 ]]
+printf 'before\n' | cmp - "$tmp/actual.out"
+printf 'pad_left: empty pad\n' | cmp - "$tmp/actual.err"
+cat >nb3-pad-right-empty.ache <<'EOF'
+fn main() {
+    print("before")
+    print(pad_right("ab", 5, ""))
+    print("after")
+}
+EOF
+nb_str3_probe nb3-pad-right-empty
+[[ $probe_status == 1 ]]
+printf 'before\n' | cmp - "$tmp/actual.out"
+printf 'pad_right: empty pad\n' | cmp - "$tmp/actual.err"
+cat >nb3-pad-left-large.ache <<'EOF'
+fn main() {
+    print("before")
+    print(pad_left("ab", 4611686018427387904, "x"))
+    print("after")
+}
+EOF
+nb_str3_probe nb3-pad-left-large
+[[ $probe_status == 1 ]]
+printf 'before\n' | cmp - "$tmp/actual.out"
+printf 'pad_left: result too large\n' | cmp - "$tmp/actual.err"
+cat >nb3-pad-right-large.ache <<'EOF'
+fn main() {
+    print("before")
+    print(pad_right("ab", 4611686018427387904, "x"))
+    print("after")
+}
+EOF
+nb_str3_probe nb3-pad-right-large
+[[ $probe_status == 1 ]]
+printf 'before\n' | cmp - "$tmp/actual.out"
+printf 'pad_right: result too large\n' | cmp - "$tmp/actual.err"
+echo "PASS native pad traps"
+# Wrong arity or argument kinds must reject at compile time.
+nb3_reject() {
+    local name=$1
+    local status=0
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.unsupported" \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e "$name.unsupported" && ! -e "$name.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
+    grep -Eq '^native subset: .+' "$tmp/err"
+}
+cat >nb3-rej-pad-arity.ache <<'EOF'
+fn main() {
+    print(pad_left("a", 2))
+}
+EOF
+cat >nb3-rej-pad-string.ache <<'EOF'
+fn main() {
+    print(pad_left(1, 2, "x"))
+}
+EOF
+cat >nb3-rej-pad-width.ache <<'EOF'
+fn main() {
+    print(pad_right("a", "b", "x"))
+}
+EOF
+cat >nb3-rej-pad-pad.ache <<'EOF'
+fn main() {
+    print(pad_right("a", 2, 3))
+}
+EOF
+cat >nb3-rej-replace-arity.ache <<'EOF'
+fn main() {
+    print(replace("a", "b"))
+}
+EOF
+cat >nb3-rej-replace-from.ache <<'EOF'
+fn main() {
+    print(replace("a", 1, "b"))
+}
+EOF
+cat >nb3-rej-fields-arity.ache <<'EOF'
+fn main() {
+    print(len(fields("a", "b")))
+}
+EOF
+cat >nb3-rej-fields-type.ache <<'EOF'
+fn main() {
+    print(len(fields(1)))
+}
+EOF
+cat >nb3-rej-fields-print.ache <<'EOF'
+fn main() {
+    print(fields("a b"))
+}
+EOF
+for name in nb3-rej-pad-arity nb3-rej-pad-string nb3-rej-pad-width \
+            nb3-rej-pad-pad nb3-rej-replace-arity nb3-rej-replace-from \
+            nb3-rej-fields-arity nb3-rej-fields-type nb3-rej-fields-print; do
+    nb3_reject "$name"
+done
+echo "PASS native pad/replace/fields rejections"
 echo "ALL NATIVE TESTS PASS"
