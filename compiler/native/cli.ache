@@ -1,0 +1,159 @@
+// Command line driver for the native compiler. Assembly replaces
+// the tail main of compiler/native/lower.ache with this file, so
+// the parser (lex_all, parse_program, dump_check, src_name), the
+// encoder (bytes, patch_labels, build) and lower_program are the
+// ones already in scope; this file only drives them.
+//
+// Contract:
+//   ache build <file.ache> [-o <output>]
+//   ache --version | -V
+//   ache --help | -h
+// Usage errors print the usage text to stderr and exit 2; an
+// unknown command or flag first prints one line naming it, as
+// given. There is no "--" support: a build argument starting
+// with "-" is always a flag, and only -o is known. The -o value
+// is taken literally, even if it starts with "-". Source errors
+// keep the parser/lower diagnostics and their exit code.
+//
+// The output is compiled fully in memory before the filesystem
+// is touched, then written to <output>.ache-tmp, made
+// executable, and renamed over the output, so a failed build
+// never leaves a partial output behind. A pre-existing file at
+// the tmp path is removed first; concurrent builds to the same
+// output race on that one tmp name.
+
+fn cli_usage() -> string {
+    return "usage: ache build <file.ache> [-o <output>]\n       ache --version\n       ache --help"
+}
+
+fn cli_usage_error() {
+    eprint(cli_usage())
+    exit(2)
+}
+
+fn cli_unknown(what: string, name: string) {
+    eprint("ache: unknown " + what + " " + name)
+    cli_usage_error()
+}
+
+fn cli_is_flag(s: string) -> bool {
+    return len(s) > 0 && byte_at(s, 0) == 45
+}
+
+// Strip leading "./" repeatedly, so ./x and x compare equal.
+// Nothing else is normalized; the content check in cli_build
+// catches the remaining spellings of the input file.
+fn cli_normalize(p: string) -> string {
+    let mut s = p
+    while len(s) >= 2 && slice(s, 0, 2) == "./" {
+        s = slice(s, 2, len(s))
+    }
+    return s
+}
+
+// Default output: the input basename in the current directory,
+// with a trailing ".ache" stripped, or ".out" appended when
+// there is no such suffix. A basename of exactly ".ache" would
+// strip to nothing, so it becomes "a.out".
+fn cli_default_output(input: string) -> string {
+    let mut start = 0
+    let mut i = 0
+    while i < len(input) {
+        if byte_at(input, i) == 47 { start = i + 1 }
+        i += 1
+    }
+    let base = slice(input, start, len(input))
+    if base == ".ache" { return "a.out" }
+    if len(base) > 5 && slice(base, len(base) - 5, len(base)) == ".ache" {
+        return slice(base, 0, len(base) - 5)
+    }
+    return base + ".out"
+}
+
+fn cli_remove(p: string) {
+    if remove_file(p) { return }
+}
+
+fn cli_cannot_write(output: string, tmp: string) {
+    cli_remove(tmp)
+    eprint("ache: cannot write " + output)
+    exit(2)
+}
+
+fn cli_build(input: string, output: string) {
+    if cli_normalize(input) == cli_normalize(output) {
+        eprint("ache: output is the input file")
+        exit(2)
+    }
+    if !is_file(input) {
+        eprint("ache: cannot read " + input)
+        exit(2)
+    }
+    let src = read_file(input)
+    // Refuse to clobber the input under another spelling (a
+    // symlink or hardlink to it, or a path with redundant
+    // components): an existing output whose bytes are exactly
+    // the source is treated as the input. An identical copy is
+    // a false positive, accepted rather than risk the source.
+    if is_file(output) && file_size(output) == len(src) &&
+       read_file(output) == src {
+        eprint("ache: output is the input file")
+        exit(2)
+    }
+    src_name = input
+    lex_all(src)
+    let prog = parse_program()
+    dump_check(prog, 0)
+    lower_program(prog)
+    if !patch_labels() { fail_native("label fixup") }
+    build()
+    let tmp = output + ".ache-tmp"
+    cli_remove(tmp)
+    if !write_bytes(tmp, bytes) { cli_cannot_write(output, tmp) }
+    if !make_executable(tmp) { cli_cannot_write(output, tmp) }
+    if !rename_file(tmp, output) { cli_cannot_write(output, tmp) }
+}
+
+fn main() {
+    if arg_count() < 2 { cli_usage_error() }
+    let cmd = arg(1)
+    if cmd == "--version" || cmd == "-V" {
+        if arg_count() != 2 { cli_usage_error() }
+        print("ache 0.1.0-dev")
+        return
+    }
+    if cmd == "--help" || cmd == "-h" {
+        if arg_count() != 2 { cli_usage_error() }
+        print(cli_usage())
+        return
+    }
+    if cmd != "build" {
+        if cli_is_flag(cmd) { cli_unknown("flag", cmd) }
+        cli_unknown("command", cmd)
+    }
+    let mut input = ""
+    let mut output = ""
+    let mut have_input = false
+    let mut have_output = false
+    let mut i = 2
+    while i < arg_count() {
+        let a = arg(i)
+        if a == "-o" {
+            if have_output { cli_usage_error() }
+            if i + 1 >= arg_count() { cli_usage_error() }
+            output = arg(i + 1)
+            have_output = true
+            i += 2
+        } else if cli_is_flag(a) {
+            cli_unknown("flag", a)
+        } else {
+            if have_input { cli_usage_error() }
+            input = a
+            have_input = true
+            i += 1
+        }
+    }
+    if !have_input { cli_usage_error() }
+    if !have_output { output = cli_default_output(input) }
+    cli_build(input, output)
+}
