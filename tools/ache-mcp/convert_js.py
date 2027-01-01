@@ -752,6 +752,7 @@ class JsConverter:
         self.functions = {}   # name -> (param types, return type)
         self.func_nodes = {}
         self.globals = {}     # name -> type
+        self._global_clears = []
         self.global_consts = set()
 
     def diag(self, n, code, message):
@@ -1107,6 +1108,11 @@ class JsConverter:
         if t == "list-mixed":
             self.diag(n, "unsupported",
                       "mixed-type arrays are not converted")
+        if t in ("list-float", "list-bool"):
+            self.diag(n, "unsupported",
+                      "%s arrays are not converted (Ache arrays "
+                      "hold int or string elements today)"
+                      % t[5:])
         vals = []
         for e in n["elts"]:
             v = self.expr(e, env, consts)
@@ -1270,7 +1276,7 @@ class JsConverter:
         if name == "parseInt":
             if len(args) == 1:
                 self.helpers.add("parse_int")
-                return "js_parse_int(%s, 10)" % \
+                return "js_parse_int(%s, 0)" % \
                     self.expr(args[0], env, consts)
             if len(args) == 2 and args[1]["kind"] == "num":
                 self.helpers.add("parse_int")
@@ -1640,11 +1646,21 @@ class JsConverter:
     def declare(self, name, init, const, env, consts, pad, stmt_node):
         if init["kind"] == "array" and not init["elts"]:
             elem = self._empty_array_elem(name, stmt_node)
+            if elem in ("float", "bool"):
+                self.diag(stmt_node, "unsupported",
+                          "%s arrays are not converted (Ache "
+                          "arrays hold int or string elements "
+                          "today)" % elem)
             seed = {"int": "0", "string": '""', "float": "0.0",
                     "bool": "true"}[elem]
             env[name] = "list-" + elem
             if const:
                 consts.add(name)
+            if pad == "":
+                # clear() is not a top-level Ache statement;
+                # defer it to the start of main.
+                self._global_clears.append(name)
+                return ["let mut %s = [%s]" % (name, seed)]
             return ["%slet mut %s = [%s]" % (pad, name, seed),
                     "%sclear(%s)" % (pad, name)]
         t = self.type_hint(init, env)
@@ -2116,9 +2132,15 @@ class JsConverter:
             env, consts = {}, set(self.global_consts)
             self._cur_ret = None
             lines.append("fn main() {")
+            for nm in self._global_clears:
+                lines.append("    clear(%s)" % nm)
             for _, s in main_stmts:
                 lines += self.stmt(s, env, consts, 1)
             lines += ["}", ""]
+        if self._global_clears and not main_stmts:
+            self.diag({"line": 0}, "empty-list",
+                      "global empty array needs a main driver to "
+                      "clear its seed element")
         helper_lines = []
         for h in sorted(self.helpers):
             helper_lines += self.HELPERS[h]

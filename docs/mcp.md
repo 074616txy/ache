@@ -258,6 +258,8 @@ array `.length`, `.push`, `.pop`, `.join` (string arrays),
 | `Math.random`, `Math.log/exp/sin/...` | Refused (nondeterministic / no Ache builtin) |
 | Global `isNaN`/`isFinite` (coercing) | Refused; use `Number.isNaN` / `Number.isFinite` |
 | Array parameters/returns, `.includes/.indexOf/.slice` on arrays | Refused (`container-boundary`); arrays stay inside a function |
+| Float/bool arrays | Refused; Ache arrays hold int or string elements today |
+| String index out of bounds | Converts via `js_char_at`, returning `""` where JS yields `undefined` |
 | Out-of-bounds array index / `pop()` on empty | Converts, but Ache **traps** where JS yields `undefined` — guard indices |
 | `parseInt`/`parseFloat` with no digits | Converts, but the helper **traps** (exit 1) where JS yields `NaN` |
 | String indexing/length | Byte semantics; ASCII exact, non-ASCII differs from JS UTF-16 code units |
