@@ -1937,16 +1937,16 @@ deep_reject() {
   i=0; while [ $i -lt 300 ]; do printf ')'; i=$((i+1)); done; printf ') }\n'; } > "$T/ache-deepcall.ache"
 { printf 'fn main() { let x = '
   i=0; while [ $i -lt 300 ]; do printf '['; i=$((i+1)); done; printf '1'
-  i=0; while [ $i -lt 300 ]; do printf ']'; i=$((i+1)); done; printf ' print(1) }\n'; } > "$T/ache-deeparray.ache"
-{ printf 'fn main() { let mut xs = [1] print('
+  i=0; while [ $i -lt 300 ]; do printf ']'; i=$((i+1)); done; printf '; print(1) }\n'; } > "$T/ache-deeparray.ache"
+{ printf 'fn main() { let mut xs = [1]; print('
   i=0; while [ $i -lt 300 ]; do printf 'xs['; i=$((i+1)); done; printf '0'
   i=0; while [ $i -lt 300 ]; do printf ']'; i=$((i+1)); done; printf ') }\n'; } > "$T/ache-deepindex.ache"
 { printf 'fn main() { print('
   i=0; while [ $i -lt 300 ]; do printf 'match 1 { _ => '; i=$((i+1)); done; printf '1'
   i=0; while [ $i -lt 300 ]; do printf ' }'; i=$((i+1)); done; printf ') }\n'; } > "$T/ache-deepmatch.ache"
 { printf 'fn main() { let f = '
-  i=0; while [ $i -lt 300 ]; do printf '|x| '; i=$((i+1)); done; printf 'x print(1) }\n'; } > "$T/ache-deeplambda.ache"
-{ printf 'fn main() { let mut a = 0 '
+  i=0; while [ $i -lt 300 ]; do printf '|x| '; i=$((i+1)); done; printf 'x; print(1) }\n'; } > "$T/ache-deeplambda.ache"
+{ printf 'fn main() { let mut a = 0; '
   i=0; while [ $i -lt 300 ]; do printf 'a = '; i=$((i+1)); done; printf '1; print(a) }\n'; } > "$T/ache-deepassign.ache"
 { printf 'fn main() { '
   i=0; while [ $i -lt 300 ]; do printf 'if false { print(0) } else '; i=$((i+1)); done
