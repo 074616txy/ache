@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Native subset bootstrap: parser + encoder + lower, assembled by
-# markers, must rebuild itself byte for byte without a C toolchain
-# after the first generation. Linux x86-64 only.
+# Native subset bootstrap: parser + encoder + lower + CLI, assembled
+# by markers, must rebuild itself byte for byte without a C toolchain
+# after the first generation. The assembled binary is the ache CLI:
+# ache build <file.ache> [-o <output>], --help and --version.
+# Linux x86-64 only.
 set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
 root=$PWD
@@ -17,7 +19,9 @@ mkdir "$w"
     awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
     awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/elf.ache
     awk '/^\/\/ ---- ELF writer/{on=1} /^fn main\(\)/{on=0} on' compiler/elf.ache
-    cat compiler/native/lower.ache
+    awk '/^\/\/ ---- native compiler entry/{exit} {print}' \
+        compiler/native/lower.ache
+    cat compiler/native/cli.ache
 } >"$w/native.ache"
 cp compiler/lex.ache compiler/parse.ache compiler/check.ache \
    compiler/emit.ache compiler/elf.ache examples/*.ache "$w/"
@@ -26,16 +30,239 @@ cc -O2 seed/ache.c -o "$tmp/seed"
 "$tmp/seed" emit-c "$w/native.ache" >"$tmp/N0.c"
 cc -O1 "$tmp/N0.c" -o "$tmp/N0"
 cd "$w"
-"$tmp/N0" native.ache N1
+"$tmp/N0" build native.ache -o N1
 chmod 700 N1
-timeout 30 env -i PATH=/none ./N1 native.ache N2
-timeout 30 env -i PATH=/none ./N2 native.ache N3
+timeout 30 env -i PATH=/none ./N1 build native.ache -o N2
+timeout 30 env -i PATH=/none ./N2 build native.ache -o N3
 cmp N1 N2
 cmp N2 N3
 echo "PASS native fixed point: three identical generations"
+# CLI contract: the assembled binary is the ache CLI. Usage errors
+# print exactly the usage text to stderr and exit 2; --help prints
+# it to stdout and exits 0. Builds write <output>.ache-tmp and
+# rename it over the output, so a failed build never touches an
+# existing output and never leaves the temp file behind.
+mkdir cli
+cd cli
+cp ../arrays.ache .
+cat >hello.ache <<'EOF'
+fn main() {
+    print("hello")
+}
+EOF
+cat >recur.ache <<'EOF'
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+fn main() {
+    print(fib(20))
+}
+EOF
+printf '%s\n' \
+    'usage: ache build <file.ache> [-o <output>]' \
+    '       ache --help' \
+    '       ache --version' >"$tmp/cli-usage.expected"
+: >"$tmp/cli-empty.expected"
+cli_status=0
+run_cli() {
+    cli_status=0
+    timeout 30 env -i PATH=/none "$w/N3" "$@" \
+        >"$tmp/cli.out" 2>"$tmp/cli.err" || cli_status=$?
+}
+# expect_cli <status> <stdout-file> <stderr-file>, exact bytes.
+expect_cli() {
+    [[ $cli_status == "$1" ]]
+    cmp "$2" "$tmp/cli.out"
+    cmp "$3" "$tmp/cli.err"
+}
+expect_usage_error() {
+    run_cli "$@"
+    expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-usage.expected"
+}
+# --version/-V and --help/-h: exact stdout, empty stderr, rc 0.
+printf 'ache 0.1.0-dev\n' >"$tmp/cli-version.expected"
+for flag in --version -V; do
+    run_cli "$flag"
+    expect_cli 0 "$tmp/cli-version.expected" "$tmp/cli-empty.expected"
+done
+for flag in --help -h; do
+    run_cli "$flag"
+    expect_cli 0 "$tmp/cli-usage.expected" "$tmp/cli-empty.expected"
+done
+# Usage errors: no args, unknown command, unknown flag, build
+# with no input, -o without a value, extra positional, and an
+# unknown flag after build.
+expect_usage_error
+expect_usage_error frobnicate
+expect_usage_error --bogus
+expect_usage_error build
+expect_usage_error build hello.ache -o
+expect_usage_error build hello.ache recur.ache
+expect_usage_error build hello.ache --bogus
+echo "PASS native CLI version, help and usage errors"
+# Plain builds through the CLI, then run what was built.
+run_cli build hello.ache -o hello.bin
+expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
+[[ -x hello.bin && ! -e hello.bin.ache-tmp ]]
+timeout 30 env -i PATH=/none ./hello.bin >"$tmp/actual.out"
+printf 'hello\n' | cmp - "$tmp/actual.out"
+run_cli build recur.ache -o recur.bin
+expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
+timeout 30 env -i PATH=/none ./recur.bin >"$tmp/actual.out"
+printf '6765\n' | cmp - "$tmp/actual.out"
+run_cli build arrays.ache -o arrays.bin
+expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
+timeout 30 env -i PATH=/none ./arrays.bin >"$tmp/actual.out"
+cmp "$tmp/actual.out" "$root/tests/arrays.expected"
+echo "PASS native CLI builds hello, recursion and arrays"
+# Default output naming: foo.ache builds ./foo, an input in a
+# subdirectory builds into the current directory, and an input
+# without the .ache suffix gets .out appended.
+cat >foo.ache <<'EOF'
+fn main() {
+    print(1)
+}
+EOF
+run_cli build foo.ache
+expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
+[[ -x foo && ! -e foo.ache-tmp ]]
+timeout 30 env -i PATH=/none ./foo >"$tmp/actual.out"
+printf '1\n' | cmp - "$tmp/actual.out"
+mkdir sub
+cat >sub/bar.ache <<'EOF'
+fn main() {
+    print(2)
+}
+EOF
+run_cli build sub/bar.ache
+expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
+[[ -x bar && ! -e sub/bar && ! -e bar.ache-tmp ]]
+timeout 30 env -i PATH=/none ./bar >"$tmp/actual.out"
+printf '2\n' | cmp - "$tmp/actual.out"
+cat >prog <<'EOF'
+fn main() {
+    print(3)
+}
+EOF
+run_cli build prog
+expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
+[[ -x prog.out && ! -e prog.out.ache-tmp ]]
+timeout 30 env -i PATH=/none ./prog.out >"$tmp/actual.out"
+printf '3\n' | cmp - "$tmp/actual.out"
+echo "PASS native CLI default output naming"
+# Missing input and a directory as input: rc 2, exact stderr,
+# and no output or temp file created.
+printf 'ache: cannot read nope.ache\n' >"$tmp/cli-err.expected"
+run_cli build nope.ache -o nope.bin
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
+[[ ! -e nope.bin && ! -e nope.bin.ache-tmp ]]
+printf 'ache: cannot read ghost.ache\n' >"$tmp/cli-err.expected"
+run_cli build ghost.ache
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
+[[ ! -e ghost && ! -e ghost.ache-tmp ]]
+mkdir indir
+printf 'ache: cannot read indir\n' >"$tmp/cli-err.expected"
+run_cli build indir -o indir.bin
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
+[[ ! -e indir.bin && ! -e indir.bin.ache-tmp ]]
+echo "PASS native CLI unreadable input"
+# Bad source: rc 1 with the existing native subset diagnostic
+# (exact first line), empty stdout, a pre-existing output left
+# byte for byte untouched, and no temp file left behind.
+cat >bad.ache <<'EOF'
+fn main() {
+    print(1.5)
+}
+EOF
+printf 'sentinel\n' >bad.bin
+cp bad.bin "$tmp/cli-sentinel.expected"
+run_cli build bad.ache -o bad.bin
+[[ $cli_status == 1 && ! -s "$tmp/cli.out" && ! -e bad.bin.ache-tmp ]]
+head -n 1 "$tmp/cli.err" >"$tmp/cli-err-first.out"
+printf 'native subset: expression float at line 2\n' \
+    | cmp - "$tmp/cli-err-first.out"
+cmp bad.bin "$tmp/cli-sentinel.expected"
+run_cli build bad.ache -o bad2.bin
+[[ $cli_status == 1 && ! -e bad2.bin && ! -e bad2.bin.ache-tmp ]]
+echo "PASS native CLI bad source keeps existing output"
+# -o onto the input file itself, however it is spelled or
+# reached: rc 2, exact stderr, input byte for byte unchanged.
+cp hello.ache self.ache
+cp self.ache "$tmp/cli-self.expected"
+printf 'ache: output is the input file\n' >"$tmp/cli-err.expected"
+run_cli build self.ache -o self.ache
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
+cmp self.ache "$tmp/cli-self.expected"
+[[ ! -e self.ache.ache-tmp ]]
+run_cli build self.ache -o ./self.ache
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
+cmp self.ache "$tmp/cli-self.expected"
+[[ ! -e self.ache.ache-tmp ]]
+run_cli build ./self.ache -o self.ache
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
+cmp self.ache "$tmp/cli-self.expected"
+ln -s self.ache link.ache
+run_cli build self.ache -o link.ache
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
+cmp self.ache "$tmp/cli-self.expected"
+[[ -L link.ache && ! -e link.ache.ache-tmp ]]
+run_cli build link.ache -o self.ache
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
+cmp self.ache "$tmp/cli-self.expected"
+[[ -L link.ache ]]
+echo "PASS native CLI refuses output onto input"
+# A successful rebuild replaces an existing output (and makes
+# it executable), leaving no temp file behind.
+printf 'sentinel\n' >rebuild.bin
+run_cli build hello.ache -o rebuild.bin
+expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
+[[ -x rebuild.bin && ! -e rebuild.bin.ache-tmp ]]
+timeout 30 env -i PATH=/none ./rebuild.bin >"$tmp/actual.out"
+printf 'hello\n' | cmp - "$tmp/actual.out"
+# -o into a missing directory and -o onto an existing
+# directory: rc 2, exact stderr, nothing created or harmed,
+# no temp file left behind.
+printf 'ache: cannot write nodir/out.bin\n' >"$tmp/cli-err.expected"
+run_cli build hello.ache -o nodir/out.bin
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
+[[ ! -e nodir ]]
+mkdir outdir
+printf 'keep\n' >outdir/keep
+printf 'ache: cannot write outdir\n' >"$tmp/cli-err.expected"
+run_cli build hello.ache -o outdir
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
+[[ -d outdir && ! -e outdir.ache-tmp ]]
+printf 'keep\n' | cmp - outdir/keep
+echo "PASS native CLI rebuild and unwritable output"
+# No C toolchain: a cc shim that fails loudly sits alone on
+# PATH. The CLI still builds, and what it built still runs.
+# (The fixed-point generations above already ran under
+# env -i PATH=/none.)
+shim=$tmp/cc-shim
+mkdir "$shim"
+cat >"$shim/cc" <<'EOF'
+#!/bin/sh
+echo "cc shim invoked" >&2
+exit 99
+EOF
+chmod +x "$shim/cc"
+status=0
+timeout 30 env -i PATH="$shim" cc >"$tmp/cli.out" 2>"$tmp/cli.err" \
+    || status=$?
+[[ $status == 99 && ! -s "$tmp/cli.out" ]]
+printf 'cc shim invoked\n' | cmp - "$tmp/cli.err"
+timeout 30 env -i PATH="$shim" "$w/N3" build recur.ache -o nocc.bin \
+    >"$tmp/cli.out" 2>"$tmp/cli.err"
+[[ ! -s "$tmp/cli.out" && ! -s "$tmp/cli.err" && -x nocc.bin ]]
+timeout 30 env -i PATH="$shim" ./nocc.bin >"$tmp/actual.out" 2>"$tmp/cli.err"
+printf '6765\n' | cmp - "$tmp/actual.out"
+[[ ! -s "$tmp/cli.err" ]]
+echo "PASS native CLI builds and runs with no C toolchain"
+cd "$w"
 # Differential: native lex/parse against the seed.
 for op in lex parse; do
-    timeout 30 env -i PATH=/none ./N3 "$op.ache" "$op.bin"
+    timeout 30 env -i PATH=/none ./N3 build "$op.ache" -o "$op.bin"
     for f in lex.ache parse.ache check.ache emit.ache elf.ache native.ache \
              arrays.ache enums.ache fib.ache globals.ache hello.ache \
              io.ache maps.ache match.ache strings.ache structs.ache types.ache; do
@@ -55,10 +282,10 @@ fn main() -> int {
     return 0
 }
 EOF
-timeout 30 env -i PATH=/none ./N3 recur.ache recur.bin
+timeout 30 env -i PATH=/none ./N3 build recur.ache -o recur.bin
 timeout 30 env -i PATH=/none ./recur.bin >"$tmp/actual.out"
 printf '6765\n' | cmp - "$tmp/actual.out"
-timeout 30 env -i PATH=/none ./N3 arrays.ache arrays.bin
+timeout 30 env -i PATH=/none ./N3 build arrays.ache -o arrays.bin
 timeout 30 env -i PATH=/none ./arrays.bin >"$tmp/actual.out"
 cmp "$tmp/actual.out" "$root/tests/arrays.expected"
 echo "PASS native recursion and arrays"
@@ -78,7 +305,7 @@ fn main() -> int {
     return 3
 }
 EOF
-timeout 30 env -i PATH=/none ./N3 grow.ache grow.bin
+timeout 30 env -i PATH=/none ./N3 build grow.ache -o grow.bin
 status=0
 timeout 30 env -i PATH=/none ./grow.bin >"$tmp/actual.out" || status=$?
 [[ $status == 3 ]]
@@ -90,14 +317,14 @@ echo "PASS native index assignment after growth and main exit code"
 # rejects it -- so map_len is the only length probe and len(map)
 # is a rejection case below. Maps have no type annotation either,
 # so passing or returning one is likewise a rejection case.
-timeout 30 env -i PATH=/none ./N3 maps.ache maps.bin
+timeout 30 env -i PATH=/none ./N3 build maps.ache -o maps.bin
 timeout 30 env -i PATH=/none ./maps.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
 cmp "$tmp/actual.out" "$root/tests/maps.expected"
 [[ ! -s "$tmp/actual.err" ]]
 echo "PASS native maps example"
 map_probe() {
     local name=$1
-    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.bin"
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
     "$tmp/seed" emit-c "$name.ache" >"$name.c"
     cc -O1 "$name.c" -o "$name.ref"
     probe_status=0
@@ -340,9 +567,9 @@ echo "PASS native map_get miss"
 map_reject() {
     local name=$1
     local status=0
-    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.unsupported" \
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.unsupported" \
         >"$tmp/out" 2>"$tmp/err" || status=$?
-    [[ $status == 1 && ! -e "$name.unsupported" && ! -s "$tmp/out" ]]
+    [[ $status == 1 && ! -e "$name.unsupported" && ! -e "$name.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
     grep -Eq '^native subset: .+' "$tmp/err"
 }
 cat >rej-arity.ache <<'EOF'
@@ -487,20 +714,20 @@ echo "PASS native map rejections"
 # Structs: the example must match its expected output, and each
 # probe below must match the seed C backend byte for byte (stdout,
 # stderr and exit status).
-timeout 30 env -i PATH=/none ./N3 structs.ache structs.bin
+timeout 30 env -i PATH=/none ./N3 build structs.ache -o structs.bin
 timeout 30 env -i PATH=/none ./structs.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
 cmp "$tmp/actual.out" "$root/tests/structs.expected"
 [[ ! -s "$tmp/actual.err" ]]
 echo "PASS native structs example"
 # Globals mixing a struct value with maps and arrays.
-timeout 30 env -i PATH=/none ./N3 globals.ache globals.bin
+timeout 30 env -i PATH=/none ./N3 build globals.ache -o globals.bin
 timeout 30 env -i PATH=/none ./globals.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
 cmp "$tmp/actual.out" "$root/tests/globals.expected"
 [[ ! -s "$tmp/actual.err" ]]
 echo "PASS native globals example"
 struct_probe() {
     local name=$1
-    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.bin"
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
     "$tmp/seed" emit-c "$name.ache" >"$name.c"
     cc -O1 "$name.c" -o "$name.ref"
     probe_status=0
@@ -794,9 +1021,9 @@ echo "PASS native struct probes against C reference"
 struct_reject() {
     local name=$1
     local status=0
-    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.unsupported" \
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.unsupported" \
         >"$tmp/out" 2>"$tmp/err" || status=$?
-    [[ $status == 1 && ! -e "$name.unsupported" && ! -s "$tmp/out" ]]
+    [[ $status == 1 && ! -e "$name.unsupported" && ! -e "$name.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
     grep -Eq '^native subset: .+' "$tmp/err"
 }
 cat >srej-float.ache <<'EOF'
@@ -929,14 +1156,14 @@ echo "PASS native struct rejections"
 # int, string or bool in the native subset; float payloads are
 # subset rejections and struct/enum payloads are checker
 # rejections, both covered below.
-timeout 30 env -i PATH=/none ./N3 match.ache match.bin
+timeout 30 env -i PATH=/none ./N3 build match.ache -o match.bin
 timeout 30 env -i PATH=/none ./match.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
 cmp "$tmp/actual.out" "$root/tests/match.expected"
 [[ ! -s "$tmp/actual.err" ]]
 echo "PASS native match example"
 enum_probe() {
     local name=$1
-    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.bin"
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
     "$tmp/seed" emit-c "$name.ache" >"$name.c"
     cc -O1 "$name.c" -o "$name.ref"
     probe_status=0
@@ -1389,9 +1616,9 @@ echo "PASS native enum/match probes against C reference"
 enum_reject() {
     local name=$1
     local status=0
-    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.unsupported" \
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.unsupported" \
         >"$tmp/out" 2>"$tmp/err" || status=$?
-    [[ $status == 1 && ! -e "$name.unsupported" && ! -s "$tmp/out" ]]
+    [[ $status == 1 && ! -e "$name.unsupported" && ! -e "$name.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
     grep -Eq '^native subset: .+' "$tmp/err"
 }
 # Subset-only rejections: float payloads and float match. The
@@ -1753,9 +1980,9 @@ echo "PASS native enum/match rejections"
 # unsupported builtin in both files.
 for f in check emit fib; do
     status=0
-    timeout 30 env -i PATH=/none ./N3 "$f.ache" "$f.unsupported" \
+    timeout 30 env -i PATH=/none ./N3 build "$f.ache" -o "$f.unsupported" \
         >"$tmp/out" 2>"$tmp/err" || status=$?
-    [[ $status == 1 && ! -e "$f.unsupported" && ! -s "$tmp/out" ]]
+    [[ $status == 1 && ! -e "$f.unsupported" && ! -e "$f.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
     if [[ $f == fib ]]; then
         grep -Fxq 'native subset: expression float at line 21' "$tmp/err"
     else
