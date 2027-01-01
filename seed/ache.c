@@ -6749,6 +6749,14 @@ static uint64_t rvarint(Reader *r) {
     }
 }
 static StrEnt *loaded_strs; static int nloaded_strs, nseen_strs;
+/* Text validation is a pure function of the interned string and
+   the kind class asking, so each distinct string is scanned once
+   per class, not once per referencing node: one long literal
+   referenced by many nodes must not multiply loader time or
+   arena use past the module size cap. Slots per string id:
+   0 name, 1 string literal, 2 float, 3 int (INT64_MAX limit),
+   4 int (2^63 limit). */
+static char *text_ok_cache;
 static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
     if (depth > ACHE_MODULE_MAX_AST_DEPTH) { fprintf(stderr, "corrupt .acheb: nesting too deep\n"); exit(1); }
     if (r->at >= r->len) { fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1); }
@@ -6855,9 +6863,10 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
        marker; where that may sit is checked with the parent
        shape below. A fn named "else" or "ab d" is not pack
        output, however good the CRCs are. */
-    if (kind == N_FN || kind == N_PARAM || kind == N_LET ||
+    if ((kind == N_FN || kind == N_PARAM || kind == N_LET ||
         kind == N_FOR || kind == N_FIELD || kind == N_IDENT ||
-        kind == N_STRUCT || kind == N_ENUM) {
+        kind == N_STRUCT || kind == N_ENUM) &&
+        !(text_ok_cache && text_ok_cache[tid * 5])) {
         int arrow = kind == N_PARAM && n == 2 &&
                     text[0] == '-' && text[1] == '>';
         if (!arrow) {
@@ -6879,6 +6888,13 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
             }
         }
     }
+    /* The param "->" marker is not a name and is never cached:
+       the same string in an ident would have to fail. */
+    if (text_ok_cache && tid && !(n == 2 && text[0] == '-' && text[1] == '>') &&
+        (kind == N_FN || kind == N_PARAM || kind == N_LET ||
+        kind == N_FOR || kind == N_FIELD || kind == N_IDENT ||
+        kind == N_STRUCT || kind == N_ENUM))
+        text_ok_cache[tid * 5] = 1;
     /* Literal texts are the lexer's token spellings: an int is
        decimal digits/underscores or 0x hex with at least one hex
        digit, a float adds a fraction (digits only, no
@@ -6891,7 +6907,10 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
        direct child of a unary minus, where it spells INT64_MIN),
        and a float that neither overflows to inf nor underflows
        a nonzero literal to zero. */
-    if (kind == N_INT || kind == N_FLOAT || kind == N_STRING) {
+    if ((kind == N_INT || kind == N_FLOAT || kind == N_STRING) &&
+        !(text_ok_cache && text_ok_cache[tid * 5 +
+            (kind == N_STRING ? 1 : kind == N_FLOAT ? 2 :
+             int_lim > (uint64_t)INT64_MAX ? 4 : 3)])) {
         int ok = 0;
         if (kind == N_STRING) {
             ok = n >= 2 && text[0] == '"' && text[n-1] == '"';
@@ -6981,12 +7000,23 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
                     node_names[kind]);
             exit(1);
         }
+        if (text_ok_cache && tid)
+            text_ok_cache[tid * 5 + (kind == N_STRING ? 1 :
+                kind == N_FLOAT ? 2 :
+                int_lim > (uint64_t)INT64_MAX ? 4 : 3)] = 1;
     }
     int node = new_node(kind, text, n);
     nodes[node].flag = (int)flag;
     nodes[node].line = (int)line;
     nodes[node].col = (int)col;
     uint64_t kids = rvarint(r);
+    /* Every child node record is at least six section bytes
+       (kind, flag, line, col, text_id, child_count), so a child
+       count the remaining section cannot hold is corrupt before
+       any child is read. */
+    if (kids > (r->len - r->at) / 6) {
+        fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1);
+    }
     /* Only a unary minus hands its child the wider int limit,
        exactly as the checker grants it. */
     uint64_t child_lim = kind == N_UN && n == 1 && text[0] == '-'
@@ -7139,7 +7169,7 @@ static char *ctx_key(const char *prefix, const char *s, size_t n) {
     size_t pn = strlen(prefix);
     char *key = malloc(pn + n + 1);
     if (!key) { fprintf(stderr, "error: out of memory\n"); exit(1); }
-    memcpy(key, prefix, pn); memcpy(key + pn, s, n); key[pn + n] = 0;
+    memcpy(key, prefix, pn); if (n) memcpy(key + pn, s, n); key[pn + n] = 0;
     return key;
 }
 static int ctx_is_arrow(int p) {
@@ -7518,6 +7548,16 @@ static int load_module(const char *path, int dump_ast) {
        anything: a module whose AST is corrupt, or whose meta node
        count disagrees with the tree, is corrupt however good its
        CRCs are. */
+    /* Same six-byte floor for the whole tree: a meta node count
+       the AST section cannot hold is corrupt before parsing. */
+    if (meta_nodes > secs[1].len / 6) {
+        fprintf(stderr, "corrupt .acheb: node count mismatch "
+                        "(meta %llu, section too short)\n",
+                (unsigned long long)meta_nodes);
+        return 1;
+    }
+    text_ok_cache = calloc((size_t)nloaded_strs + 1, 5);
+    if (!text_ok_cache) { fprintf(stderr, "out of memory\n"); return 1; }
     int root;
     {
         Reader r = {buf + secs[1].off, (size_t)secs[1].len, 0};
