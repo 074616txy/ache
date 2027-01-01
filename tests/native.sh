@@ -6763,6 +6763,24 @@ type [bool]|fn f() -> [bool] { return [true] } fn main() -> int { return len(f()
 type [float]|fn f(xs: [float]) -> int { return len(xs) } fn main() -> int { return f([1.5]) }
 EOF
 echo "PASS native array parameters and returns"
+# Option and Result have no native lowering yet: every construct
+# rejects cleanly, rc 1, no output file, seed checker accepts.
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >optbad.ache
+    "$tmp/seed" check optbad.ache >/dev/null
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build optbad.ache -o optbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e optbad.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $name" "$tmp/err"
+done <<'EOF'
+type Option|fn f() -> Option[int] { return Some(1) } fn main() -> int { return 0 }
+type Option|fn f(o: Option[int]) -> int { return 0 } fn main() -> int { return f(None) }
+type Result|fn f() -> Result[int,string] { return Ok(1) } fn main() -> int { return 0 }
+constructor None|fn main() -> int { let x: Option[int] = None return 0 }
+constructor Some|fn main() -> int { let x = Some(1) return 0 }
+EOF
+echo "PASS native option result rejection"
 # Legal programs outside the lowered subset: the checker accepts
 # them, so the lowerer must refuse by name instead of miscompiling.
 while IFS='|' read -r want src; do

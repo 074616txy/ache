@@ -1757,6 +1757,54 @@ for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
     "$T/ache-parse" "$f" > "$T/ache-self.ast"
     diff "$T/ache-seed.ast" "$T/ache-self.ast"
 done
+# Option and Result over scalar payloads: constructors, match
+# exhaustiveness, annotations, parameters and returns. None, Ok
+# and Err carry only half their type, so they fit a typed
+# boundary that agrees with the half they carry and are refused
+# where nothing pins the other half down.
+printf 'fn pick(flag: bool) -> Option[int] { if flag { return Some(41) } return None }\nfn div(a: int, b: int) -> Result[int,string] { if b == 0 { return Err("zero") } return Ok(a / b) }\nfn half() -> Option[float] { return Some(1.5) }\nfn take(o: Option[string]) -> string { return match o { Some(v) => v None => "empty" } }\nlet g: Option[int] = None\nfn main() {\n    let x: Option[int] = pick(true)\n    print(match x { Some(v) => v + 1 None => 0 })\n    print(match div(1, 0) { Ok(v) => str(v) Err(e) => e })\n    print(match half() { Some(v) => v None => 0.0 })\n    print(take(None))\n    print(match g { Some(v) => v _ => 7 })\n    let mut r: Result[string,int] = Err(3)\n    r = Ok("hi")\n    print(match r { Ok(v) => v _ => "bad" })\n}\n' > "$T/ache-option.ache"
+check_diff "$T/ache-option.ache"
+emit_diff "$T/ache-option.ache"
+"$SEED" parse "$T/ache-option.ache" > "$T/ache-seed.ast"
+"$T/ache-parse" "$T/ache-option.ache" > "$T/ache-self.ast"
+diff "$T/ache-seed.ast" "$T/ache-self.ast"
+"$SEED" emit-c "$T/ache-option.ache" > "$T/ache-option.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-option" "$T/ache-option.c"
+[ "$("$T/ache-option")" = "42
+zero
+1.5
+empty
+7
+hi" ] || { echo "FAIL option output"; "$T/ache-option"; exit 1; }
+"$SEED" pack "$T/ache-option.ache" "$T/ache-option.acheb" > /dev/null
+"$SEED" info "$T/ache-option.acheb" > /dev/null
+"$SEED" dump "$T/ache-option.acheb" > "$T/ache-option.dump"
+grep -q '(ident Option)' "$T/ache-option.dump" || { echo "FAIL option type lost in pack"; exit 1; }
+grep -q '(ident Result)' "$T/ache-option.dump" || { echo "FAIL result type lost in pack"; exit 1; }
+for src in \
+  'fn main() { let x = None print(0) }' \
+  'fn main() { let x = Ok(1) print(0) }' \
+  'fn main() { let x: Option[int] = Some("s") print(0) }' \
+  'fn main() { let x: Option[int] = None print(match x { Some(v) => v }) }' \
+  'fn main() { let x: Option[int] = None print(match x { Some(v) => v Some(w) => w None => 0 }) }' \
+  'fn main() { let x = Some print(0) }' \
+  'fn main() { let x: Option[int] = None(1) print(0) }' \
+  'fn main() { let x = Some([1]) print(0) }' \
+  'fn main() { let x: Option[[int]] = None print(0) }' \
+  'fn f() -> Result[int] { return Ok(1) } fn main() { print(0) }' \
+  'struct S { x: Option[int] } fn main() { print(0) }' \
+  'enum E { A(Option[int]), B } fn main() { print(0) }' \
+  'fn main() { let x: Option[int] = Some(1) print(x) }' \
+  'fn main() { let x: Option[int] = Some(1) print(x == x) }' \
+  'fn f() -> Option[int] { return Some(1) } fn main() { let x = f()? print(x) }' \
+  'fn main() { let Some = 1 print(Some) }' \
+  'fn None() -> int { return 0 } fn main() { print(0) }' \
+  'fn main() { let x: Option[int] = None print(match x { Ok(v) => v Err(e) => 0 }) }'; do
+    printf '%s\n' "$src" > "$T/ache-option-bad.ache"
+    expect_fail 1 "bad option program accepted: $src" "$SEED" check "$T/ache-option-bad.ache" 2>/dev/null
+    check_diff "$T/ache-option-bad.ache"
+    emit_diff "$T/ache-option-bad.ache"
+done
 # a long call chain from a global initializer is not deep nesting
 { i=0; while [ $i -lt 199 ]; do echo "fn f$i() -> int { return f$((i+1))() }"; i=$((i+1)); done
   echo 'fn f199() -> int { return 42 }'; echo 'let a = f0()'; echo 'fn main() { print(a) }'; } > "$T/ache-chain.ache"
