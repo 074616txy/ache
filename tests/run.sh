@@ -5555,13 +5555,13 @@ eq("data offset", data_seg["offset"], 0x10000)
 eq("data vaddr", data_seg["vaddr"], 0x410000)
 eq("file ends at data", len(d),
    data_seg["offset"] + data_seg["filesz"])
+eq("arena tail", data_seg["memsz"] - data_seg["filesz"],
+   16777216)
 # Program strings and trap messages live in the RW
 # segment; the greeting must not be in the RX segment.
 data_bytes = d[data_seg["offset"]:
                data_seg["offset"] + data_seg["filesz"]]
 text_bytes = d[0x400:text["filesz"]]
-eq("arena tail", data_seg["memsz"] - data_seg["filesz"],
-   16777216)
 for s in [b"hello, aarch64", b"division by zero",
           b"shift count out of range",
           b"index out of bounds: ", b" (len ",
@@ -6105,7 +6105,7 @@ fi
 echo "PASS wasm32-wasi target driver"
 
 # Linux riscv64 driver: compiler/native/riscv.ache
-# lowers the int/fn/print subset to a static riscv64
+# lowers the arrays/strings/maps subset to a static riscv64
 # ELF, assembled by markers like the arm64 driver
 # (parser, the RV64 encoder and ELF writer in
 # riscvelf.ache, subset lowering) and seed-compiled.
@@ -6150,6 +6150,32 @@ fn main() -> int {
     print(17 % 5)
     print(1 << 40)
     eprint("to stderr")
+    let mut xs = [10, 20, 30]
+    push(xs, 40)
+    xs[1] += 5
+    let mut sum = 0
+    for x in xs {
+        sum += x
+        push(xs, 99)
+    }
+    print(sum)
+    print(len(xs))
+    let mut words = ["one", "two"]
+    push(words, "three")
+    words[0] += "!"
+    print(words[0] + words[2])
+    print(slice(greeting, 7, 10))
+    print(upper("aBc") + str(-42))
+    print(join(split("a,b", ","), "-"))
+    let mut m = map_new()
+    map_set(m, "apple", 5)
+    map_set(m, "apple", 7)
+    map_set(m, "banana", 2)
+    print(map_get(m, "apple"))
+    print(map_len(m))
+    for k in map_keys(m) {
+        print(k)
+    }
     return 7
 }
 EOF
@@ -6185,9 +6211,8 @@ done
 printf 'sentinel' > "$T/ache-riscv-keep"
 for src in \
     'fn main() { print(1.5) }' \
-    'fn main() { let xs = [1, 2] print(xs[0]) }' \
-    'fn main() { print("a" + "b") }' \
-    'fn main() { for i in 0..3 { print(i) } }' \
+    'struct P { x: int } fn main() { print(1) }' \
+    'fn main() { let xs = [[1]] print(xs[0]) }' \
     'fn main() { print(nope) }' \
     'fn main() { print(9223372036854775808) }' \
     'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
@@ -6253,6 +6278,8 @@ eq("data offset", data_seg["offset"], 0x10000)
 eq("data vaddr", data_seg["vaddr"], 0x410000)
 eq("file ends at data", len(d),
    data_seg["offset"] + data_seg["filesz"])
+eq("arena tail", data_seg["memsz"] - data_seg["filesz"],
+   16777216)
 # Program strings and trap messages live in the RW
 # segment; the greeting must not be in the RX segment.
 data_bytes = d[data_seg["offset"]:
@@ -6327,6 +6354,16 @@ hello, riscv
 3
 2
 1099511627776
+105
+8
+one!three
+ris
+ABC-42
+a-b
+7
+2
+apple
+banana
 EOF
     diff "$T/ache-riscv.expected" "$T/ache-riscv.out" || { echo "FAIL riscv qemu output"; exit 1; }
     [ "$(cat "$T/ache-riscv.err")" = "to stderr" ] || { echo "FAIL riscv qemu stderr"; exit 1; }
@@ -6337,8 +6374,8 @@ fi
 echo "PASS linux-riscv64 target driver"
 
 # FreeBSD x86-64 driver: compiler/native/freebsd.ache
-# lowers the int/fn/print subset to a static x86-64
-# ELF branded for FreeBSD (EI_OSABI 9 plus the ABI
+# lowers the arrays/strings/maps subset to a static
+# x86-64 ELF branded for FreeBSD (EI_OSABI 9 plus the ABI
 # note), assembled by markers like the arm64 driver
 # (parser, the x86-64 encoder shared with the Windows
 # driver in pe.ache, the ELF writer in bsdelf.ache,
@@ -6385,6 +6422,32 @@ fn main() -> int {
     print(17 % 5)
     print(1 << 40)
     eprint("to stderr")
+    let mut xs = [10, 20, 30]
+    push(xs, 40)
+    xs[1] += 5
+    let mut sum = 0
+    for x in xs {
+        sum += x
+        push(xs, 99)
+    }
+    print(sum)
+    print(len(xs))
+    let mut words = ["one", "two"]
+    push(words, "three")
+    words[0] += "!"
+    print(words[0] + words[2])
+    print(slice(greeting, 7, 10))
+    print(upper("aBc") + str(-42))
+    print(join(split("a,b", ","), "-"))
+    let mut m = map_new()
+    map_set(m, "apple", 5)
+    map_set(m, "apple", 7)
+    map_set(m, "banana", 2)
+    print(map_get(m, "apple"))
+    print(map_len(m))
+    for k in map_keys(m) {
+        print(k)
+    }
     return 7
 }
 EOF
@@ -6420,9 +6483,8 @@ done
 printf 'sentinel' > "$T/ache-freebsd-keep"
 for src in \
     'fn main() { print(1.5) }' \
-    'fn main() { let xs = [1, 2] print(xs[0]) }' \
-    'fn main() { print("a" + "b") }' \
-    'fn main() { for i in 0..3 { print(i) } }' \
+    'struct P { x: int } fn main() { print(1) }' \
+    'fn main() { let xs = [[1]] print(xs[0]) }' \
     'fn main() { print(nope) }' \
     'fn main() { print(9223372036854775808) }' \
     'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
@@ -6490,6 +6552,8 @@ eq("data offset", data_seg["offset"], 0x2000)
 eq("data vaddr", data_seg["vaddr"], 0x402000)
 eq("file ends at data", len(d),
    data_seg["offset"] + data_seg["filesz"])
+eq("arena tail", data_seg["memsz"] - data_seg["filesz"],
+   16777216)
 # The ABI note brands the binary for FreeBSD: namesz 8,
 # descsz 4, type 1, name "FreeBSD", low version word.
 eq("note offset/align", (note["offset"], note["align"]),
@@ -6570,6 +6634,16 @@ hello, freebsd
 3
 2
 1099511627776
+105
+8
+one!three
+fre
+ABC-42
+a-b
+7
+2
+apple
+banana
 EOF
     diff "$T/ache-freebsd.expected" "$T/ache-freebsd.out" || { echo "FAIL freebsd execution output"; exit 1; }
     [ "$(cat "$T/ache-freebsd.err")" = "to stderr" ] || { echo "FAIL freebsd execution stderr"; exit 1; }
@@ -6580,7 +6654,7 @@ fi
 echo "PASS freebsd-x86_64 target driver"
 
 # Android arm64 driver: compiler/native/android.ache
-# lowers the int/fn/print subset to an AArch64 ELF
+# lowers the arrays/strings/maps subset to an AArch64 ELF
 # position-independent executable (ET_DYN, PT_INTERP
 # /system/bin/linker64), assembled by markers like the
 # linux arm64 driver (parser, the shared AArch64 encoder
@@ -6630,6 +6704,32 @@ fn main() -> int {
     print(17 % 5)
     print(1 << 40)
     eprint("to stderr")
+    let mut xs = [10, 20, 30]
+    push(xs, 40)
+    xs[1] += 5
+    let mut sum = 0
+    for x in xs {
+        sum += x
+        push(xs, 99)
+    }
+    print(sum)
+    print(len(xs))
+    let mut words = ["one", "two"]
+    push(words, "three")
+    words[0] += "!"
+    print(words[0] + words[2])
+    print(slice(greeting, 7, 10))
+    print(upper("aBc") + str(-42))
+    print(join(split("a,b", ","), "-"))
+    let mut m = map_new()
+    map_set(m, "apple", 5)
+    map_set(m, "apple", 7)
+    map_set(m, "banana", 2)
+    print(map_get(m, "apple"))
+    print(map_len(m))
+    for k in map_keys(m) {
+        print(k)
+    }
     return 7
 }
 EOF
@@ -6665,9 +6765,8 @@ done
 printf 'sentinel' > "$T/ache-android-keep"
 for src in \
     'fn main() { print(1.5) }' \
-    'fn main() { let xs = [1, 2] print(xs[0]) }' \
-    'fn main() { print("a" + "b") }' \
-    'fn main() { for i in 0..3 { print(i) } }' \
+    'struct P { x: int } fn main() { print(1) }' \
+    'fn main() { let xs = [[1]] print(xs[0]) }' \
     'fn main() { print(nope) }' \
     'fn main() { print(9223372036854775808) }' \
     'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
@@ -6741,6 +6840,8 @@ eq("data offset", data_seg["offset"], 0x10000)
 eq("data vaddr", data_seg["vaddr"], 0x10000)
 eq("file ends at data", len(d),
    data_seg["offset"] + data_seg["filesz"])
+eq("arena tail", data_seg["memsz"] - data_seg["filesz"],
+   16777216)
 eq("dynamic offset/filesz", (dynamic["offset"],
    dynamic["filesz"]), (0x10000, 144))
 eq("note offset/filesz", (note["offset"],

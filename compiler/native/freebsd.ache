@@ -106,6 +106,8 @@ let mut rt_arr_push_label = -1
 let mut rt_arr_elem_label = -1
 let mut rt_write_int_label = -1
 let mut rt_strcat_label = -1
+let mut rt_split_label = -1
+let mut rt_join_label = -1
 let mut rt_slice_label = -1
 let mut rt_byte_at_label = -1
 let mut rt_chr_label = -1
@@ -827,6 +829,128 @@ fn emit_rt_strcat() {
     emit_xor_rr(rax, rax)
     emit_mov_store_byte(rcx, 0)
     emit_mov_rr(rax, r15)
+    emit_add_rsp(48)
+    emit_pop(r15)
+    emit_pop(r14)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
+fn emit_rt_join() {
+    // in: rcx = string array header, rdx = separator;
+    // out: rax = fresh arena string.
+    label_define(rt_join_label)
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_push(r14)
+    emit_push(r15)
+    emit_sub_rsp(48)
+    emit_mov_rr(rbx, rcx)
+    emit_mov_rr(r12, rdx)
+    emit_mov_imm32(rcx, 1)
+    emit_call_rel(rt_alloc_label)
+    emit_mov_rr(r14, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_byte(r14, 0)
+    emit_xor_rr(r13, r13)
+    let top = label_new()
+    let no_sep = label_new()
+    let done = label_new()
+    label_define(top)
+    emit_mov_load_mem(rax, rbx, 0)
+    emit_alu_rr(0x39, r13, rax)
+    emit_jcc(13, done)
+    emit_alu_rr(0x85, r13, r13)
+    emit_jcc(4, no_sep)
+    emit_mov_rr(rcx, r14)
+    emit_mov_rr(rdx, r12)
+    emit_call_rel(rt_strcat_label)
+    emit_mov_rr(r14, rax)
+    label_define(no_sep)
+    emit_mov_load_mem(rcx, rbx, 16)
+    emit_mov_load_indexed(rdx, rcx, r13, 3, 0)
+    emit_mov_rr(rcx, r14)
+    emit_call_rel(rt_strcat_label)
+    emit_mov_rr(r14, rax)
+    emit_alu_imm(0, r13, 1)
+    emit_jmp_rel(top)
+    label_define(done)
+    emit_mov_rr(rax, r14)
+    emit_add_rsp(48)
+    emit_pop(r15)
+    emit_pop(r14)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
+fn emit_rt_split() {
+    // in: rcx = s, rdx = separator; out: rax = string
+    // array header. Empty s gives an empty array; an
+    // empty separator gives [s]; otherwise pieces
+    // include empties, non-overlapping, like the seed.
+    label_define(rt_split_label)
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_push(r14)
+    emit_push(r15)
+    emit_sub_rsp(48)
+    emit_mov_rr(rbx, rcx)
+    emit_mov_rr(r12, rdx)
+    emit_call_rel(rt_arr_new_label)
+    emit_mov_rr(r13, rax)
+    emit_mov_rr(rcx, rbx)
+    emit_call_rel(rt_strlen_label)
+    emit_mov_rr(r14, rax)
+    emit_alu_rr(0x85, rax, rax)
+    let done = label_new()
+    emit_jcc(4, done)
+    emit_mov_rr(rcx, r12)
+    emit_call_rel(rt_strlen_label)
+    emit_mov_rr(r15, rax)
+    emit_alu_rr(0x85, rax, rax)
+    let loop_top = label_new()
+    let whole = label_new()
+    emit_jcc(4, whole)
+    // rbx = remaining string, r14 = its length.
+    label_define(loop_top)
+    emit_mov_rr(rcx, rbx)
+    emit_mov_rr(rdx, r12)
+    emit_call_rel(rt_find_label)
+    emit_alu_imm(7, rax, 0)
+    let last = label_new()
+    emit_jcc(12, last)
+    // piece = slice(rbx, 0, rax); push; advance.
+    emit_mov_rr(r8, rax)
+    emit_xor_rr(rdx, rdx)
+    emit_mov_rr(rcx, rbx)
+    // Save found index across slice/push in stack slot.
+    emit_mov_store_mem(rsp, 40, rax)
+    emit_call_rel(rt_slice_label)
+    emit_mov_rr(rdx, rax)
+    emit_mov_rr(rcx, r13)
+    emit_call_rel(rt_arr_push_label)
+    emit_mov_load_mem(rax, rsp, 40)
+    emit_alu_rr(0x01, rax, r15)
+    emit_alu_rr(0x01, rbx, rax)
+    emit_alu_rr(0x29, r14, rax)
+    emit_jmp_rel(loop_top)
+    label_define(last)
+    emit_mov_rr(rcx, r13)
+    emit_mov_rr(rdx, rbx)
+    emit_call_rel(rt_arr_push_label)
+    emit_jmp_rel(done)
+    label_define(whole)
+    emit_mov_rr(rcx, r13)
+    emit_mov_rr(rdx, rbx)
+    emit_call_rel(rt_arr_push_label)
+    label_define(done)
+    emit_mov_rr(rax, r13)
     emit_add_rsp(48)
     emit_pop(r15)
     emit_pop(r14)
@@ -2588,6 +2712,30 @@ fn call_freebsd(i: int, stmt_pos: bool) -> int {
         lower_pop(rcx)
         return 7
     }
+    if name == "split" || name == "join" {
+        if nargs != 2 {
+            fail_freebsd("arity " + name)
+        }
+        let t = expr_freebsd(first_arg)
+        lower_push(rax)
+        let t2 = expr_freebsd(nnext[first_arg])
+        if name == "split" {
+            if t != 2 || t2 != 2 {
+                fail_freebsd("argument type split")
+            }
+            emit_mov_rr(rdx, rax)
+            lower_pop(rcx)
+            emit_rt_call(rt_split_label)
+            return 4
+        }
+        if t != 4 || t2 != 2 {
+            fail_freebsd("argument type join")
+        }
+        emit_mov_rr(rdx, rax)
+        lower_pop(rcx)
+        emit_rt_call(rt_join_label)
+        return 2
+    }
     if name == "slice" || name == "byte_at" ||
        name == "chr" || name == "str" ||
        name == "upper" || name == "lower" ||
@@ -3199,6 +3347,8 @@ fn lower_program_freebsd(prog: int) {
     rt_arr_elem_label = label_new()
     rt_write_int_label = label_new()
     rt_strcat_label = label_new()
+    rt_split_label = label_new()
+    rt_join_label = label_new()
     rt_slice_label = label_new()
     rt_byte_at_label = label_new()
     rt_chr_label = label_new()
@@ -3254,6 +3404,8 @@ fn lower_program_freebsd(prog: int) {
     emit_rt_write_int()
     emit_rt_arr_elem()
     emit_rt_strcat()
+    emit_rt_split()
+    emit_rt_join()
     emit_rt_slice()
     emit_rt_byte_at()
     emit_rt_chr()
