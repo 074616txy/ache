@@ -5416,7 +5416,7 @@ for src in \
     [ "$(cat "$T/ache-riscv-keep")" = "sentinel" ] || { echo "FAIL riscv reject [$src] clobbered output"; exit 1; }
 done
 if command -v python3 > /dev/null 2>&1; then
-$TO python3 - "$T/ache-riscv-fib" <<'PYEOF5' || { echo "FAIL riscv structure"; exit 1; }
+$TO python3 - "$T/ache-riscv-fib" <<'PYEOF6' || { echo "FAIL riscv structure"; exit 1; }
 import struct, sys
 d = open(sys.argv[1], "rb").read()
 def fail(m):
@@ -5434,7 +5434,7 @@ eq("version", u32(20), 1)
 eq("entry", u64(24), 0x400400)
 eq("phoff", u64(32), 64)
 eq("shoff", u64(40), 0)
-eq("flags", u32(48), 5)
+eq("flags", u32(48), 0)
 eq("ehsize/phentsize/phnum", (u16(52), u16(54), u16(56)),
    (64, 56, 3))
 eq("shentsize/shnum/shstrndx", (u16(58), u16(60), u16(62)),
@@ -5490,7 +5490,7 @@ if len(jals) < 5:
 auipcs = [w for w in words if w & 0x7F == 0x17]
 if len(auipcs) < 3:
     fail(f"too few auipc instructions: {len(auipcs)}")
-PYEOF5
+PYEOF6
 else
     echo "SKIP riscv structural (python3 not found)"
 fi

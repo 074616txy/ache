@@ -643,10 +643,11 @@ fn build() -> bool {
     push_u64(elf_base + text_off)
     push_u64(64)
     push_u64(0)
-    // e_flags: RVC + double-float ABI, the rv64gc
-    // lp64d baseline Linux userspace assumes; the code
-    // itself uses neither compressed nor FP forms.
-    push_u32(5)
+    // e_flags: no compressed instructions are emitted
+    // and no floating-point registers are used, so the
+    // RVC and float-ABI bits stay clear; the M
+    // extension the code does use has no flag bit.
+    push_u32(0)
     push_u16(64)
     push_u16(56)
     push_u16(3)
