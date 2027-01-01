@@ -1083,7 +1083,7 @@ fn builtin_ret(name: string) -> int {
        name == "from_bytes" {
         return 3
     }
-    if name == "to_bytes" {
+    if name == "to_bytes" || name == "map_values" {
         return 6
     }
     if name == "parse_float" || name == "floor" || name == "ceil" ||
@@ -1451,7 +1451,7 @@ fn is_reserved(name: string) -> bool {
                  "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
                  "mkdir",
                  "remove_file",
-                 "rename_file"]
+                 "rename_file", "map_values"]
     for n in names {
         if n == name {
             return true
@@ -1675,7 +1675,7 @@ fn builtin_arity(name: string) -> int {
        name == "str" || name == "parse_int" || name == "trim" ||
        name == "upper" || name == "lower" ||
        name == "parse_float" || name == "str_float" ||
-       name == "map_keys" || name == "fields" || name == "env_get" ||
+       name == "map_keys" || name == "map_values" || name == "fields" || name == "env_get" ||
        name == "env_has" || name == "make_executable" || name == "sleep_ms" ||
        name == "list_dir" || name == "path_dir" || name == "path_base" ||
        name == "path_ext" || name == "path_stem" ||
@@ -1738,7 +1738,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "sqrt" {
         return 1
     }
-    if name == "map_len" || name == "map_keys" {
+    if name == "map_len" || name == "map_keys" || name == "map_values" {
         return 8
     }
     if name == "write_file" || name == "append_file" || name == "split" || name == "starts_with" ||
@@ -4016,6 +4016,7 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "trim_chars" || name == "pad_left" ||
            name == "pad_right" || name == "trim" ||
            name == "upper" || name == "lower" || name == "map_keys" ||
+           name == "map_values" ||
            name == "parse_float" || name == "str_float" || name == "fields" ||
            name == "env_get" || name == "env_has" || name == "append_file" ||
            name == "sort" || name == "read_line" || name == "read_stdin" ||
@@ -5137,6 +5138,17 @@ fn emit_prelude() {
     w("  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = m->len > 8 ? m->len : 8; a->data = malloc(sizeof(int64_t) * a->cap);\n")
     w("  for (int64_t i = 0; i < m->cap; i++) if (m->keys[i]) a->data[a->len++] = (int64_t)(uintptr_t)m->keys[i];\n")
     w("  qsort(a->data, a->len, sizeof(int64_t), ache_key_cmp);\n")
+    w("  return a;\n")
+    w("}\n")
+    w("/* map_values pairs with map_keys: the values in sorted-key\n")
+    w("   order, so map_keys(m)[i] and map_values(m)[i] are one entry.\n")
+    w("   The map has no insertion order to expose (hash order would\n")
+    w("   leak the per-process seed), and the snapshot array is\n")
+    w("   unaffected by later map_set calls. */\n")
+    w("static __attribute__((unused)) AcheArray* ache_map_values(AcheMap* m) {\n")
+    w("  AcheArray* a = ache_map_keys(m);\n")
+    w("  for (int64_t i = 0; i < a->len; i++)\n")
+    w("    a->data[i] = ache_map_get(m, (const char*)(uintptr_t)a->data[i]);\n")
     w("  return a;\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_chr(int64_t c) {\n")
