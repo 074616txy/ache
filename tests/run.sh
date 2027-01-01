@@ -820,6 +820,91 @@ if [ "$(uname -s)" = "Linux" ]; then
     rc=0; err=$( (ulimit -v 32768; exec $TO ./seed/ache check /tmp/ache-big.ache) 2>&1 >/dev/null ) || rc=$?
     [ $rc -eq 1 ] && [ "$err" = "error: out of memory" ] || { echo "FAIL seed oom rc=$rc err=$err"; exit 1; }
 fi
+# strcat/join/path_join size arithmetic is checked: la+lb+1 (and
+# join's running total) must trap "result too large" instead of
+# wrapping to a small malloc that the following memcpy overruns.
+# No Ache program can reach the wrap -- strcat/path_join operands
+# are resident, repeat caps at SIZE_MAX/2, and join aliasing
+# (N pointers to one L-byte string) tops out near M^2/32 bytes of
+# claimed total for M bytes of memory -- so drive the emitted
+# prelude directly with a fake strlen reporting huge lengths for
+# sentinel pointers. The values sit at SIZE_MAX on purpose: a
+# check that subtracts the huge operand from SIZE_MAX wraps
+# itself and misses exactly these cases.
+printf 'fn main() { print(1) }\n' > /tmp/ache-ovf.ache
+./seed/ache emit-c /tmp/ache-ovf.ache > /tmp/ache-ovf.c
+cat > /tmp/ache-ovf-head.c <<'EOF'
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdarg.h>
+#include <string.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <errno.h>
+#include <signal.h>
+#include <unistd.h>
+#include <dirent.h>
+static const char *ovf_s1, *ovf_s2;
+static size_t ovf_n1, ovf_n2;
+static size_t ovf_fake_strlen(const char* s) {
+  if (s == ovf_s1) return ovf_n1;
+  if (s == ovf_s2) return ovf_n2;
+  size_t n = 0; while (s[n]) n++; return n;
+}
+#define strlen ovf_fake_strlen
+EOF
+cat > /tmp/ache-ovf-tail.c <<'EOF'
+#undef strlen
+int main(int argc, char** argv) {
+  /* referenced, not installed: a pre-fix segfault must stay a
+     crash (139), not become the guard's rc-1 diagnostic */
+  (void)argc; (void)ache_install_stack_guard;
+  switch (argv[1][0]) {
+  case 'c':  /* strcat left huge: (SIZE_MAX-4)+8+1 wraps to 4 */
+    ovf_s1 = "a"; ovf_n1 = SIZE_MAX - 4;
+    ovf_s2 = "b"; ovf_n2 = 8;
+    printf("no trap %zu\n", strlen(ache_strcat(ovf_s1, ovf_s2))); break;
+  case 'C':  /* strcat right = SIZE_MAX */
+    ovf_s1 = "a"; ovf_n1 = 8;
+    ovf_s2 = "b"; ovf_n2 = SIZE_MAX;
+    printf("no trap %zu\n", strlen(ache_strcat(ovf_s1, ovf_s2))); break;
+  case 'j': {  /* join aliased huge elements */
+    ovf_s1 = "x"; ovf_n1 = SIZE_MAX / 2 + 2;
+    int64_t data[2] = { (int64_t)(uintptr_t)ovf_s1, (int64_t)(uintptr_t)ovf_s1 };
+    AcheArray a = { data, 2, 2 };
+    printf("no trap %zu\n", strlen(ache_join(&a, "-"))); break; }
+  case 'J': {  /* join huge separator: wrapped total is 1 */
+    ovf_s1 = "-"; ovf_n1 = SIZE_MAX / 2;
+    int64_t data[2] = { (int64_t)(uintptr_t)"x", (int64_t)(uintptr_t)"y" };
+    AcheArray a = { data, 2, 2 };
+    printf("no trap %zu\n", strlen(ache_join(&a, ovf_s1))); break; }
+  case 'p':  /* path_join right huge; left stays real because
+                the trim loop dereferences a[an-1] */
+    ovf_s2 = "b"; ovf_n2 = SIZE_MAX - 1;
+    printf("no trap %zu\n", strlen(ache_path_join("a", ovf_s2))); break;
+  default:   /* real lengths still work through the fake strlen */
+    printf("%s|%s\n", ache_strcat("ab", "cd"), ache_path_join("a", "b"));
+  }
+  return 0;
+}
+EOF
+{ cat /tmp/ache-ovf-head.c
+  grep -v '^#include' /tmp/ache-ovf.c | sed '/^int main(int argc/,$d'
+  cat /tmp/ache-ovf-tail.c
+} > /tmp/ache-ovf-harness.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-ovf-harness /tmp/ache-ovf-harness.c
+[ "$(/tmp/ache-ovf-harness n)" = "abcd|a/b" ] || { echo "FAIL ovf harness sanity"; exit 1; }
+for mode in c C j J p; do
+    case $mode in
+      c|C) want="strcat: result too large" ;;
+      j|J) want="join: result too large" ;;
+      p) want="path_join: result too large" ;;
+    esac
+    rc=0; $TO /tmp/ache-ovf-harness $mode > /tmp/ache-ovf.out 2> /tmp/ache-ovf.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-ovf.out ] && grep -qx "$want" /tmp/ache-ovf.err || { echo "FAIL ovf mode $mode rc=$rc err=$(cat /tmp/ache-ovf.err)"; exit 1; }
+done
 # read_file loops instead of fseek/ftell: pipes and /proc work,
 # a directory is an error, not an empty string
 printf 'fn main() { print(read_file("/dev/stdin")) }\n' > /tmp/ache-rfpipe.ache

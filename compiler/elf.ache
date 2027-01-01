@@ -1073,7 +1073,9 @@ fn emit_memcmp() {
 // every arena allocation. strcat preserves rbx/r12-r15 (five
 // pushes also keep rsp 16-aligned at its inner calls) and
 // takes the three runtime labels it calls, since labels are
-// resolved by the builder, not the emitter.
+// resolved by the builder, not the emitter. The size sum is
+// checked: na + nb + 1 overflowing traps out-of-memory rather
+// than wrapping to a small arena allocation the copies overrun.
 
 fn emit_strlen() {
     let loop_top = label_new()
@@ -1089,7 +1091,7 @@ fn emit_strlen() {
     emit_ret()
 }
 
-fn emit_strcat(strlen_fn: int, alloc_fn: int, memcpy_fn: int) {
+fn emit_strcat(strlen_fn: int, alloc_fn: int, memcpy_fn: int, trap_oom: int) {
     emit_push(rbx)
     emit_push(r12)
     emit_push(r13)
@@ -1105,7 +1107,9 @@ fn emit_strcat(strlen_fn: int, alloc_fn: int, memcpy_fn: int) {
     emit_mov_rr(r14, rax)
     emit_mov_rr(rdi, r13)
     emit_add_rr(rdi, r14)
+    emit_jcc(0, trap_oom)
     emit_add_imm8(rdi, 1)
+    emit_jcc(0, trap_oom)
     emit_call(alloc_fn)
     emit_mov_rr(r15, rax)
     emit_mov_rr(rdi, r15)
@@ -5010,7 +5014,7 @@ fn build_code() {
     label_define(strlen_fn)
     emit_strlen()
     label_define(strcat_fn)
-    emit_strcat(strlen_fn, alloc_fn, memcpy_fn)
+    emit_strcat(strlen_fn, alloc_fn, memcpy_fn, trap_oom)
     label_define(strcmp_fn)
     emit_strcmp()
     label_define(print_str_fn)
