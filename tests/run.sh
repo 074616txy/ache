@@ -2305,7 +2305,7 @@ emit_diff "$T/ache-selfcmp.ache"
 # assignment and rejects under -Werror (-Wparentheses-equality);
 # gcc does not warn, so this needs clang when it is available.
 # examples/arrays.ache (if x == 1) is the same shape
-printf 'fn main() { let mut i = 0 while i == 0 { i = 1 } if i == 1 { print(i) } let f = 1.5 if f == 1.5 { print(f) } let b = true if b == true { print(b) } }
+printf 'fn main() { let mut i = 0; while i == 0 { i = 1 }; if i == 1 { print(i) }; let f = 1.5; if f == 1.5 { print(f) }; let b = true; if b == true { print(b) } }
 ' > "$T/ache-eqcond.ache"
 "$SEED" emit-c "$T/ache-eqcond.ache" > "$T/ache-eqcond.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-eqcond" "$T/ache-eqcond.c"
