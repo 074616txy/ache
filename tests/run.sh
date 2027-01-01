@@ -5312,7 +5312,7 @@ fi
 echo "PASS macos target driver"
 
 # Linux arm64 driver: compiler/native/linux.ache lowers
-# the int/fn/print subset to a static AArch64 ELF,
+# the arrays/strings/maps subset to a static AArch64 ELF,
 # assembled by markers like the macOS driver (parser, the
 # shared AArch64 encoder from macho.ache, the ELF writer
 # in armelf.ache, subset lowering) and seed-compiled.
@@ -5336,7 +5336,8 @@ fn fib(n: int) -> int {
     return fib(n - 1) + fib(n - 2)
 }
 let mut total = 0
-let greeting = "hello, linux"
+let greeting = "hello, aarch64"
+let mut counts = map_new()
 fn main() -> int {
     print(greeting)
     let mut i = 0
@@ -5344,19 +5345,88 @@ fn main() -> int {
         print(fib(i))
         i += 1
     }
-    i = 1
-    while i <= 100 {
-        total += i
-        i += 1
-    }
+    total = fib(10)
     print(total)
-    print(-9223372036854775808)
+    print(-9223372036854775807 - 1)
     print(len(greeting))
-    print(greeting == "hello, linux")
+    print(greeting == "hello, aarch64")
     print(17 / 5)
     print(17 % 5)
     print(1 << 40)
     eprint("to stderr")
+    let mut xs = [10, 20, 30]
+    push(xs, 40)
+    xs[1] += 5
+    let mut sum = 0
+    for x in xs {
+        sum += x
+        push(xs, 99)
+    }
+    print(sum)
+    print(len(xs))
+    print(xs[3])
+    let ys = xs
+    print(ys[0])
+    let mut empty = []
+    push(empty, 9)
+    print(empty[0])
+    let mut words = ["one", "two"]
+    push(words, "three")
+    words[0] += "!"
+    words[1] = "TWO"
+    let mut seen = ""
+    for w in words {
+        seen += w
+        push(words, "late")
+        words[1] = "changed"
+    }
+    print(seen)
+    print(len(words))
+    print(words[2])
+    print(len(words[0]))
+    let mut joined = greeting + "!"
+    joined += "?"
+    print(joined)
+    print(slice(joined, 7, 14))
+    print(byte_at(joined, 0))
+    print(chr(65) + str(-42))
+    print(upper("aBc9") + lower("AbC9"))
+    print(trim("  pad\t"))
+    print(contains(joined, "llo"))
+    print(starts_with(joined, "hello"))
+    print(ends_with(joined, "!?"))
+    print(index_of(joined, "o"))
+    print(repeat("ab", 3))
+    print(join(split("a,b", ","), "-"))
+    print(len("hi"))
+    let mut m = map_new()
+    map_set(m, "banana", 2)
+    map_set(m, "apple", 5)
+    map_set(m, "cherry", 1)
+    map_set(m, "apple", 7)
+    print(map_get(m, "apple"))
+    print(map_has(m, "rust"))
+    print(map_len(m))
+    for k in map_keys(m) {
+        print(k + "=" + str(map_get(m, k)))
+    }
+    let mut j = 0
+    while j < 500 {
+        map_set(m, "k" + str(j), j * 2)
+        j += 1
+    }
+    print(map_len(m))
+    print(map_get(m, "k499"))
+    map_set(counts, "bumps", 1)
+    map_set(counts, "bumps", map_get(counts, "bumps") + 1)
+    print(map_get(counts, "bumps"))
+    let alias = m
+    print(map_len(alias))
+    let mut cloned = copy(m)
+    map_set(cloned, "apple", 99)
+    print(map_get(m, "apple"))
+    print(map_get(cloned, "apple"))
+    print(len(map_keys(map_new())))
     return 7
 }
 EOF
@@ -5392,8 +5462,33 @@ done
 printf 'sentinel' > "$T/ache-linux-keep"
 for src in \
     'fn main() { print(1.5) }' \
-    'fn main() { let xs = [1, 2] print(xs[0]) }' \
-    'fn main() { print("a" + "b") }' \
+    'fn main() { let xs = [1, "a"] print(xs[0]) }' \
+    'fn main() { let xs = [[1]] print(1) }' \
+    'fn main() { let xs = [true] print(1) }' \
+    'fn main() { let xs = [1] push(xs, 2) }' \
+    'fn main() { let xs = [1] let mut ys = xs print(ys[0]) }' \
+    'fn main() { let mut xs = [] push(xs, "a") }' \
+    'fn main() { let mut xs = ["a"] push(xs, 1) }' \
+    'fn main() { let xs = [1] print(xs) }' \
+    'fn main() { let xs = [1] print(xs == xs) }' \
+    'fn main() { let mut xs = [1] print(pop(xs)) }' \
+    'fn main() { let mut xs = [1] let ys = copy(xs) print(ys[0]) }' \
+    'fn main() { print("a" + 1) }' \
+    'fn main() { print("a" < "b") }' \
+    'fn main() { let s = "ab" print(s[0]) }' \
+    'fn main() { for c in "ab" { print(c) } }' \
+    'fn main() { print(slice("a", 1)) }' \
+    'fn main() { print(byte_at("a", "b")) }' \
+    'fn main() { print(chr("a")) }' \
+    'fn main() { print(len(1)) }' \
+    'fn main() { let m = map_new() map_set(m, "a", 1) }' \
+    'fn main() { map_set(map_new(), "a", 1) }' \
+    'fn main() { let m = map_new() let mut n = m print(map_len(n)) }' \
+    'fn main() { let mut m = map_new() print(m) }' \
+    'fn main() { let mut m = map_new() print(len(m)) }' \
+    'fn main() { let mut m = map_new() print(m["a"]) }' \
+    'fn main() { let mut m = map_new() print(map_get(m, 1)) }' \
+    'fn main() { let mut m = map_new() map_set(m, "a", "b") }' \
     'fn main() { for i in 0..3 { print(i) } }' \
     'fn main() { print(nope) }' \
     'fn main() { print(9223372036854775808) }' \
@@ -5465,11 +5560,18 @@ eq("file ends at data", len(d),
 data_bytes = d[data_seg["offset"]:
                data_seg["offset"] + data_seg["filesz"]]
 text_bytes = d[0x400:text["filesz"]]
-for s in [b"hello, linux", b"division by zero",
-          b"shift count out of range"]:
+eq("arena tail", data_seg["memsz"] - data_seg["filesz"],
+   16777216)
+for s in [b"hello, aarch64", b"division by zero",
+          b"shift count out of range",
+          b"index out of bounds: ", b" (len ",
+          b"index out of bounds\n", b"slice out of bounds",
+          b"byte index out of bounds", b"chr out of range",
+          b"repeat: result too large", b"key not found: ",
+          b"out of memory", b"banana", b"apple", b"three"]:
     if s not in data_bytes:
         fail(f"{s!r} not in data segment")
-if b"hello, linux" in text_bytes:
+if b"hello, aarch64" in text_bytes or b"three" in text_bytes:
     fail("greeting leaked into text segment")
 words = [struct.unpack_from("<I", text_bytes, 4*i)[0]
          for i in range(len(text_bytes) // 4)]
@@ -5496,6 +5598,9 @@ if [ -n "$LLVM_OBJDUMP" ]; then
     grep -Eq 'svc[[:space:]]+#0$' "$T/ache-linux.objdump" || { echo "FAIL linux objdump svc"; exit 1; }
     grep -Eq 'stp[[:space:]]+x29, x30' "$T/ache-linux.objdump" || { echo "FAIL linux objdump frame"; exit 1; }
     grep -Eq 'sdiv[[:space:]]+x0, x0, x1' "$T/ache-linux.objdump" || { echo "FAIL linux objdump sdiv"; exit 1; }
+    grep -Eq 'ldr[[:space:]]+x0, \[x1, x0, lsl #3\]' "$T/ache-linux.objdump" || { echo "FAIL linux objdump indexed ldr"; exit 1; }
+    grep -Eq 'ldrb[[:space:]]' "$T/ache-linux.objdump" || { echo "FAIL linux objdump ldrb"; exit 1; }
+    grep -Eq 'lsr[[:space:]]+x2, x0, #33' "$T/ache-linux.objdump" || { echo "FAIL linux objdump hash lsr"; exit 1; }
     if grep -q '<unknown>' "$T/ache-linux.objdump"; then
         echo "FAIL linux objdump unknown instruction"; exit 1
     fi
@@ -5513,7 +5618,7 @@ if [ -n "$QEMU_ARM64" ]; then
         > "$T/ache-linux.out" 2> "$T/ache-linux.err" || rc=$?
     [ $rc -eq 7 ] || { echo "FAIL linux qemu rc=$rc"; cat "$T/ache-linux.err"; exit 1; }
     cat > "$T/ache-linux.expected" <<'EOF'
-hello, linux
+hello, aarch64
 0
 1
 1
@@ -5524,16 +5629,66 @@ hello, linux
 13
 21
 34
-5050
+55
 -9223372036854775808
-12
+14
 1
 3
 2
 1099511627776
+105
+8
+40
+10
+9
+one!TWOthree
+6
+three
+4
+hello, aarch64!?
+aarch64
+104
+A-42
+ABC9abc9
+pad
+1
+1
+1
+4
+ababab
+a-b
+2
+7
+0
+3
+apple=7
+banana=2
+cherry=1
+503
+998
+2
+503
+7
+99
+0
 EOF
     diff "$T/ache-linux.expected" "$T/ache-linux.out" || { echo "FAIL linux qemu output"; exit 1; }
     [ "$(cat "$T/ache-linux.err")" = "to stderr" ] || { echo "FAIL linux qemu stderr"; exit 1; }
+    for spec in \
+        'fn main() -> int { let xs = [1, 2] print(xs[5]) return 0 }|index out of bounds: 5 (len 2)' \
+        'fn main() -> int { let mut xs = [1] xs[1] = 2 return 0 }|index out of bounds' \
+        'fn main() -> int { print(slice("abc", 2, 9)) return 0 }|slice out of bounds' \
+        'fn main() -> int { let m = map_new() print(map_get(m, "nope")) return 0 }|key not found: nope' \
+        'fn main() -> int { let mut s = "x" while true { s += s } return 0 }|out of memory'; do
+        src=${spec%%|*}; want=${spec#*|}
+        printf '%s\n' "$src" > "$T/ache-linux-trap.ache"
+        $TO "$T/ache-linux" build --target linux-arm64 \
+            "$T/ache-linux-trap.ache" -o "$T/ache-linux-trap" --force
+        rc=0; $TO "$QEMU_ARM64" "$T/ache-linux-trap" \
+            > "$T/ache-linux.out" 2> "$T/ache-linux.err" || rc=$?
+        [ $rc -eq 1 ] || { echo "FAIL linux trap [$src] rc=$rc"; cat "$T/ache-linux.err"; exit 1; }
+        [ "$(cat "$T/ache-linux.err")" = "$want" ] || { echo "FAIL linux trap [$src] message"; cat "$T/ache-linux.err"; exit 1; }
+    done
     echo "PASS linux qemu execution"
 else
     echo "SKIP linux qemu execution (qemu-aarch64 not found)"
@@ -5541,7 +5696,7 @@ fi
 echo "PASS linux-arm64 target driver"
 
 # Wasm driver: compiler/native/wasi.ache lowers the
-# int/fn/print subset to a wasm32 module for WASI
+# arrays/strings/maps subset to a wasm32 module for WASI
 # preview1 hosts, assembled by markers like the other
 # target drivers (parser, the module writer in
 # wasm.ache, subset lowering) and seed-compiled.
@@ -5573,7 +5728,8 @@ fn fib(n: int) -> int {
     return fib(n - 1) + fib(n - 2)
 }
 let mut total = 0
-let greeting = "hello, wasm"
+let greeting = "hello, wasm32!"
+let mut counts = map_new()
 fn main() -> int {
     print(greeting)
     let mut i = 0
@@ -5581,19 +5737,88 @@ fn main() -> int {
         print(fib(i))
         i += 1
     }
-    i = 1
-    while i <= 100 {
-        total += i
-        i += 1
-    }
+    total = fib(10)
     print(total)
-    print(-9223372036854775808)
+    print(-9223372036854775807 - 1)
     print(len(greeting))
-    print(greeting == "hello, wasm")
+    print(greeting == "hello, wasm32!")
     print(17 / 5)
     print(17 % 5)
     print(1 << 40)
     eprint("to stderr")
+    let mut xs = [10, 20, 30]
+    push(xs, 40)
+    xs[1] += 5
+    let mut sum = 0
+    for x in xs {
+        sum += x
+        push(xs, 99)
+    }
+    print(sum)
+    print(len(xs))
+    print(xs[3])
+    let ys = xs
+    print(ys[0])
+    let mut empty = []
+    push(empty, 9)
+    print(empty[0])
+    let mut words = ["one", "two"]
+    push(words, "three")
+    words[0] += "!"
+    words[1] = "TWO"
+    let mut seen = ""
+    for w in words {
+        seen += w
+        push(words, "late")
+        words[1] = "changed"
+    }
+    print(seen)
+    print(len(words))
+    print(words[2])
+    print(len(words[0]))
+    let mut joined = greeting + "!"
+    joined += "?"
+    print(joined)
+    print(slice(joined, 7, 14))
+    print(byte_at(joined, 0))
+    print(chr(65) + str(-42))
+    print(upper("aBc9") + lower("AbC9"))
+    print(trim("  pad\t"))
+    print(contains(joined, "llo"))
+    print(starts_with(joined, "hello"))
+    print(ends_with(joined, "!?"))
+    print(index_of(joined, "o"))
+    print(repeat("ab", 3))
+    print(join(split("a,b", ","), "-"))
+    print(len("hi"))
+    let mut m = map_new()
+    map_set(m, "banana", 2)
+    map_set(m, "apple", 5)
+    map_set(m, "cherry", 1)
+    map_set(m, "apple", 7)
+    print(map_get(m, "apple"))
+    print(map_has(m, "rust"))
+    print(map_len(m))
+    for k in map_keys(m) {
+        print(k + "=" + str(map_get(m, k)))
+    }
+    let mut j = 0
+    while j < 500 {
+        map_set(m, "k" + str(j), j * 2)
+        j += 1
+    }
+    print(map_len(m))
+    print(map_get(m, "k499"))
+    map_set(counts, "bumps", 1)
+    map_set(counts, "bumps", map_get(counts, "bumps") + 1)
+    print(map_get(counts, "bumps"))
+    let alias = m
+    print(map_len(alias))
+    let mut cloned = copy(m)
+    map_set(cloned, "apple", 99)
+    print(map_get(m, "apple"))
+    print(map_get(cloned, "apple"))
+    print(len(map_keys(map_new())))
     return 7
 }
 EOF
@@ -5629,8 +5854,33 @@ done
 printf 'sentinel' > "$T/ache-wasm-keep"
 for src in \
     'fn main() { print(1.5) }' \
-    'fn main() { let xs = [1, 2] print(xs[0]) }' \
-    'fn main() { print("a" + "b") }' \
+    'fn main() { let xs = [1, "a"] print(xs[0]) }' \
+    'fn main() { let xs = [[1]] print(1) }' \
+    'fn main() { let xs = [true] print(1) }' \
+    'fn main() { let xs = [1] push(xs, 2) }' \
+    'fn main() { let xs = [1] let mut ys = xs print(ys[0]) }' \
+    'fn main() { let mut xs = [] push(xs, "a") }' \
+    'fn main() { let mut xs = ["a"] push(xs, 1) }' \
+    'fn main() { let xs = [1] print(xs) }' \
+    'fn main() { let xs = [1] print(xs == xs) }' \
+    'fn main() { let mut xs = [1] print(pop(xs)) }' \
+    'fn main() { let mut xs = [1] let ys = copy(xs) print(ys[0]) }' \
+    'fn main() { print("a" + 1) }' \
+    'fn main() { print("a" < "b") }' \
+    'fn main() { let s = "ab" print(s[0]) }' \
+    'fn main() { for c in "ab" { print(c) } }' \
+    'fn main() { print(slice("a", 1)) }' \
+    'fn main() { print(byte_at("a", "b")) }' \
+    'fn main() { print(chr("a")) }' \
+    'fn main() { print(len(1)) }' \
+    'fn main() { let m = map_new() map_set(m, "a", 1) }' \
+    'fn main() { map_set(map_new(), "a", 1) }' \
+    'fn main() { let m = map_new() let mut n = m print(map_len(n)) }' \
+    'fn main() { let mut m = map_new() print(m) }' \
+    'fn main() { let mut m = map_new() print(len(m)) }' \
+    'fn main() { let mut m = map_new() print(m["a"]) }' \
+    'fn main() { let mut m = map_new() print(map_get(m, 1)) }' \
+    'fn main() { let mut m = map_new() map_set(m, "a", "b") }' \
     'fn main() { for i in 0..3 { print(i) } }' \
     'fn main() { print(nope) }' \
     'fn main() { print(9223372036854775808) }' \
@@ -5705,14 +5955,19 @@ eq("imports", imports,
 eq("exports", [e[:2] for e in exports],
    [("memory", 2), ("_start", 0)])
 eq("memory minimum pages", mem_min, 1)
-eq("function/code counts", (counts[3], counts[10]), (9, 9))
-eq("global count", counts[6], 2)
+eq("function/code counts", (counts[3], counts[10]), (37, 37))
+eq("global count", counts[6], 5)
 eq("data segments", counts[11], 1)
 if counts[1] < 7: fail("too few types")
-for s in [b"hello, wasm", b"division by zero",
+for s in [b"hello, wasm32!", b"division by zero",
           b"division overflow",
           b"shift count out of range",
-          b"stdout: write failed"]:
+          b"stdout: write failed",
+          b"index out of bounds: ", b" (len ",
+          b"slice out of bounds", b"byte index out of bounds",
+          b"chr out of range", b"repeat: result too large",
+          b"key not found: ", b"out of memory",
+          b"banana", b"apple", b"three"]:
     if s not in d: fail(f"{s!r} not in module")
 PYEOF5
 else
@@ -5743,7 +5998,7 @@ EOF
         2> "$T/ache-wasm.err" || rc=$?
     [ $rc -eq 7 ] || { echo "FAIL wasm node rc=$rc"; cat "$T/ache-wasm.err"; exit 1; }
     cat > "$T/ache-wasm.expected" <<'EOF'
-hello, wasm
+hello, wasm32!
 0
 1
 1
@@ -5754,13 +6009,48 @@ hello, wasm
 13
 21
 34
-5050
+55
 -9223372036854775808
-11
+14
 1
 3
 2
 1099511627776
+105
+8
+40
+10
+9
+one!TWOthree
+6
+three
+4
+hello, wasm32!!?
+wasm32!
+104
+A-42
+ABC9abc9
+pad
+1
+1
+1
+4
+ababab
+a-b
+2
+7
+0
+3
+apple=7
+banana=2
+cherry=1
+503
+998
+2
+503
+7
+99
+0
 EOF
     diff "$T/ache-wasm.expected" "$T/ache-wasm.out" || { echo "FAIL wasm node output"; exit 1; }
     [ "$(cat "$T/ache-wasm.err")" = "to stderr" ] || { echo "FAIL wasm node stderr"; exit 1; }
@@ -5773,6 +6063,41 @@ EOF
         2> "$T/ache-wasm.err" || rc=$?
     [ $rc -eq 1 ] || { echo "FAIL wasm trap rc=$rc"; exit 1; }
     [ "$(cat "$T/ache-wasm.err")" = "division by zero" ] || { echo "FAIL wasm trap message"; cat "$T/ache-wasm.err"; exit 1; }
+    # Runtime traps run, not just reject: exact stderr
+    # and rc 1 through proc_exit, never a host trap.
+    for spec in \
+        'fn main() -> int { let xs = [1, 2] print(xs[5]) return 0 }|index out of bounds: 5 (len 2)' \
+        'fn main() -> int { let xs = [1, 2] print(xs[-1]) return 0 }|index out of bounds: -1 (len 2)' \
+        'fn main() -> int { let mut xs = [1] xs[1] = 2 return 0 }|index out of bounds' \
+        'fn main() -> int { let mut xs = [1] xs[3] += 2 return 0 }|index out of bounds: 3 (len 1)' \
+        'fn main() -> int { print(slice("abc", 2, 9)) return 0 }|slice out of bounds' \
+        'fn main() -> int { print(byte_at("abc", 3)) return 0 }|byte index out of bounds' \
+        'fn main() -> int { print(chr(0)) return 0 }|chr out of range' \
+        'fn main() -> int { print(repeat("ab", 99999999)) return 0 }|repeat: result too large' \
+        'fn main() -> int { let m = map_new() print(map_get(m, "nope")) return 0 }|key not found: nope' \
+        'fn main() -> int { let mut s = "x" while true { s += s } return 0 }|out of memory'; do
+        src=${spec%%|*}; want=${spec#*|}
+        printf '%s\n' "$src" > "$T/ache-wasm-trap.ache"
+        $TO "$T/ache-wasi" build --target wasm32-wasi \
+            "$T/ache-wasm-trap.ache" -o "$T/ache-wasm-trap.wasm" --force
+        rc=0; $TO node --no-warnings "$T/ache-wasm-run.mjs" \
+            "$T/ache-wasm-trap.wasm" > "$T/ache-wasm.out" \
+            2> "$T/ache-wasm.err" || rc=$?
+        [ $rc -eq 1 ] || { echo "FAIL wasm trap [$src] rc=$rc"; cat "$T/ache-wasm.err"; exit 1; }
+        [ "$(cat "$T/ache-wasm.err")" = "$want" ] || { echo "FAIL wasm trap [$src] message"; cat "$T/ache-wasm.err"; exit 1; }
+    done
+    # Heap growth past the first page: 20000 pushes and
+    # a long concat must grow memory, not trap.
+    printf '%s\n' 'fn main() -> int { let mut xs = [] let mut i = 0 while i < 20000 { push(xs, i) i += 1 } print(len(xs)) print(xs[19999]) print(len(repeat("abcd", 30000))) return 0 }' > "$T/ache-wasm-grow.ache"
+    $TO "$T/ache-wasi" build --target wasm32-wasi \
+        "$T/ache-wasm-grow.ache" -o "$T/ache-wasm-grow.wasm"
+    rc=0; $TO node --no-warnings "$T/ache-wasm-run.mjs" \
+        "$T/ache-wasm-grow.wasm" > "$T/ache-wasm.out" \
+        2> "$T/ache-wasm.err" || rc=$?
+    [ $rc -eq 0 ] || { echo "FAIL wasm grow rc=$rc"; cat "$T/ache-wasm.err"; exit 1; }
+    [ "$(cat "$T/ache-wasm.out")" = "20000
+19999
+120000" ] || { echo "FAIL wasm grow output"; cat "$T/ache-wasm.out"; exit 1; }
     echo "PASS wasm node execution"
 else
     echo "SKIP wasm node execution (node not found)"
