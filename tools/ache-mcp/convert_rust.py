@@ -640,6 +640,7 @@ class Parser:
             mut = self.accept("mut")
             nt = self.peek()
             if nt.val == "(":
+                self.parse_pattern()
                 self.fail(nt.line, "unsupported",
                           "tuple destructuring is not converted; "
                           "return a struct and read its fields")
@@ -828,7 +829,7 @@ class Parser:
             self.no_struct_lit -= 1
             body = self.parse_block()
             return node("for", t.line, pat=pat, iter=it, body=body)
-        if t.val == "move" or t.val == "|":
+        if t.val == "move" or t.val in ("|", "||"):
             self.fail(t.line, "unsupported",
                       "closures are not converted; lift it to a "
                       "top-level fn")
@@ -987,9 +988,14 @@ class Parser:
                       "ref/mut patterns are not converted; match "
                       "on the whole value")
         if t.val == "(":
-            self.fail(t.line, "unsupported",
-                      "tuple destructuring is not converted; "
-                      "return a struct and read its fields")
+            self.next()
+            elems = []
+            while not self.at(")"):
+                elems.append(self.parse_pattern())
+                if not self.accept(","):
+                    break
+            self.expect(")")
+            return node("ptuple", t.line, elems=elems)
         if t.kind == "num" or t.kind == "str" or t.kind == "char" \
                 or t.val in ("true", "false") or t.val == "-":
             neg = False

@@ -155,6 +155,108 @@ def main():
         assert want_code in codes, (want_code, r)
     print("PASS go refusal diagnostics")
 
+    # Rust samples: convert + run against pinned expected
+    # output. No rustc is assumed; differential_test must then
+    # report runtime-unavailable instead of faking a pass.
+    rust_expected = {
+        "fib": "6765\n0 1 1 2 3 5 8 13 21 34\n21\n"
+               "true false\n343\n-3\n-1\n",
+        "vecstats": "8\n137\n-3 100\n17.125\n3 112\n"
+                    "-3 7 100\n-3,2,5,7,7,9,10,100\n"
+                    "100 7\ntrue\n",
+        "wordcount": "bird 1\ncat 2\ndog 1\nthe 3\n"
+                     "4 distinct, 7 total\n2 0\n"
+                     "true false\nthe\n",
+        "counter": "13\n20\ntrue\n40\n11 20\n",
+        "shapes": "12.56636\n9\n0\ncircle square point\n"
+                  "perfect\nsomewhere in between\n"
+                  "true false\n",
+        "textproc": "HELLO, ACHE!\n4\nsmall\n"
+                    "6 words, first: one\nbaNAna baNANA\n"
+                    "xxx true true true\nache-is-here\n"
+                    "ache 9\n",
+        "floatfmt": "3.5\n2\n0.30000000000000004\n"
+                    "3.14 3.142\n0.6667 2.00\n"
+                    "100000000000000000000\n0.0000001\n"
+                    "-0 -0.00\ninf -inf NaN\n1.414214\n"
+                    "2.5 2 3\n7 -7\n",
+        "loops": "odd even\n385\n0 3 6 9 12 15 18\n8 64\n"
+                 "735\n13 thirteen\n15\n",
+    }
+    for sample, want_out in rust_expected.items():
+        src = open(os.path.join(HERE, "samples",
+                                sample + ".rs")).read()
+        conv = tool("convert_library",
+                    {"language": "rust", "code": src,
+                     "name": sample})
+        assert conv["ok"], (sample, conv)
+        assert conv["check"]["ok"], (sample, conv)
+        ran = tool("run_ache", {"code": conv["ache_code"]})
+        assert ran["rc"] == 0 and ran["stdout"] == want_out, \
+            (sample, ran)
+        diff = tool("differential_test",
+                    {"language": "rust", "code": src})
+        if diff.get("identical") is not True:
+            assert diff["stage"] == "runtime", (sample, diff)
+            assert diff["diagnostics"][0]["code"] == \
+                "runtime-unavailable", (sample, diff)
+        print("PASS convert+run rust/%s (%.1fms, %d -> %d bytes)"
+              % (sample, conv["convert_ms"], conv["source_bytes"],
+                 conv["ache_bytes"]))
+
+    # Rust refusals: traits, generics, lifetimes, container
+    # boundary, narrow ints, reference params, tuple returns,
+    # closures, map order, match guards, Debug format, threads,
+    # print! without a newline, checked arithmetic.
+    rust_bad = [
+        ("trait Shape {\n    fn area(&self) -> f64;\n}\n"
+         "fn main() {}\n", "unsupported-type", 1),
+        ("fn id<T>(x: T) -> T { x }\nfn main() {}\n",
+         "unsupported", 1),
+        ("fn first<'a>(s: &'a str) -> &'a str { s }\n"
+         "fn main() {}\n", "unsupported", 1),
+        ("fn sum(xs: Vec<i64>) -> i64 { 0 }\n"
+         "fn main() {}\n", "container-boundary", 1),
+        ("fn f(x: i32) -> i32 { x }\nfn main() {}\n",
+         "unsupported-type", 1),
+        ("fn bump(p: &mut i64) { *p += 1; }\n"
+         "fn main() {}\n", "unsupported-type", 1),
+        ("fn pair() -> (i64, i64) { (1, 2) }\n"
+         "fn main() {}\n", "multiple-returns", 1),
+        ("fn main() {\n    let f = |x: i64| x + 1;\n"
+         "    println!(\"{}\", f(1));\n}\n", "unsupported", 2),
+        ("use std::collections::HashMap;\nfn main() {\n"
+         "    let mut counts = HashMap::new();\n"
+         "    counts.insert(\"a\".to_string(), 1);\n"
+         "    for (k, v) in &counts {\n"
+         "        println!(\"{} {}\", k, v);\n    }\n}\n",
+         "map-order", 5),
+        ("fn label(n: i64) -> i64 {\n    match n {\n"
+         "        x if x > 0 => 1,\n        _ => 0,\n"
+         "    }\n}\nfn main() {}\n", "unsupported", 3),
+        ("fn main() {\n    let xs = vec![1, 2];\n"
+         "    println!(\"{:?}\", xs);\n}\n",
+         "unsupported", 3),
+        ("fn main() {\n"
+         "    let h = std::thread::spawn(|| 1);\n"
+         "    println!(\"{}\", h.join().unwrap());\n}\n",
+         "unsupported", 2),
+        ("fn main() {\n    print!(\"hi\");\n}\n",
+         "unsupported", 2),
+        ("fn main() {\n    let x: i64 = 1;\n"
+         "    println!(\"{:?}\", x.checked_add(1));\n}\n",
+         "unsupported", 3),
+    ]
+    for code, want_code, want_line in rust_bad:
+        r = tool("convert_library",
+                 {"language": "rs", "code": code})
+        assert not r["ok"], r
+        assert any(d["code"] == want_code
+                   and d["line"] == want_line
+                   for d in r["diagnostics"]), \
+            (want_code, want_line, r)
+    print("PASS rust refusal diagnostics")
+
     # refusal is a clean diagnostic, not wrong code
     bad = tool("convert_library", {"language": "python", "code":
                "import os\n\ndef f(x):\n    return x + 1\n"})
