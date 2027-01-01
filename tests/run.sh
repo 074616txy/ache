@@ -1849,6 +1849,30 @@ for src in \
     check_diff /tmp/ache-matcharm-bad.ache
     emit_diff /tmp/ache-matcharm-bad.ache
 done
+# map[string,int] annotation: the one map type there is, in
+# let, parameter, return and global position. Other key/value
+# spellings are unknown types, spelled as written.
+printf 'let g: map[string,int] = map_new()\nfn take(m: map[string,int]) -> map[string,int] { return m }\nfn main() {\n    let m: map[string,int] = take(g)\n    print(map_len(m))\n    let mut n: map[string,int] = map_new()\n    map_set(n, "a", 7)\n    print(map_get(n, "a"))\n}\n' > /tmp/ache-mapann.ache
+check_diff /tmp/ache-mapann.ache
+emit_diff /tmp/ache-mapann.ache
+./seed/ache parse /tmp/ache-mapann.ache > /tmp/ache-seed.ast
+/tmp/ache-parse /tmp/ache-mapann.ache > /tmp/ache-self.ast
+diff /tmp/ache-seed.ast /tmp/ache-self.ast
+./seed/ache emit-c /tmp/ache-mapann.ache > /tmp/ache-mapann.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-mapann /tmp/ache-mapann.c
+[ "$(/tmp/ache-mapann)" = "0
+7" ] || { echo "FAIL map annotation output"; /tmp/ache-mapann; exit 1; }
+for src in \
+  'fn main() { let m: map[int,string] = map_new() print(0) }' \
+  'fn main() { let m: map[string,string] = map_new() print(0) }' \
+  'fn main() { let m: map[string] = map_new() print(0) }' \
+  'fn main() { let m: map[string,int] = 3 print(0) }' \
+  'fn f(m: map[int,int]) -> int { return 0 } fn main() { print(0) }'; do
+    printf '%s\n' "$src" > /tmp/ache-mapann-bad.ache
+    expect_fail 1 "bad map annotation accepted: $src" ./seed/ache check /tmp/ache-mapann-bad.ache 2>/dev/null
+    check_diff /tmp/ache-mapann-bad.ache
+    emit_diff /tmp/ache-mapann-bad.ache
+done
 # ? unwraps Some/Ok and returns None/Err from the enclosing
 # function: the payload type is independent of the function's
 # own, a Result's Err type must agree, and a half-known operand
