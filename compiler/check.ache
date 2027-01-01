@@ -1062,7 +1062,7 @@ fn child_at(idx: int, k: int) -> int {
 }
 
 fn builtin_ret(name: string) -> int {
-    if name == "len" || name == "arg_count" || name == "byte_at" ||
+    if name == "len" || name == "arg_count" || name == "byte_at" || name == "pid" ||
        name == "map_len" || name == "map_get" || name == "parse_int" ||
        name == "now_ms" || name == "monotonic_ms" || name == "file_size" ||
        name == "index_of" || name == "last_index_of" ||
@@ -1073,7 +1073,7 @@ fn builtin_ret(name: string) -> int {
        name == "chr" || name == "str" || name == "join" ||
        name == "trim" || name == "trim_chars" || name == "pad_left" ||
        name == "pad_right" || name == "upper" ||
-       name == "lower" || name == "replace" || name == "repeat" || name == "str_float" || name == "env_get" ||
+       name == "lower" || name == "replace" || name == "repeat" || name == "str_float" || name == "env_get" || name == "cwd" ||
        name == "read_line" || name == "read_stdin" ||
        name == "path_join" || name == "path_dir" || name == "path_base" ||
        name == "path_ext" || name == "path_stem" ||
@@ -1089,6 +1089,7 @@ fn builtin_ret(name: string) -> int {
     }
     if name == "write_file" || name == "map_has" || name == "contains" ||
        name == "starts_with" || name == "ends_with" || name == "env_has" ||
+       name == "env_set" || name == "env_unset" || name == "chdir" ||
        name == "append_file" || name == "write_bytes" ||
        name == "make_executable" || name == "file_exists" ||
        name == "is_dir" || name == "is_file" || name == "mkdir" ||
@@ -1440,7 +1441,8 @@ fn is_reserved(name: string) -> bool {
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "upper", "lower",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
-                 "env_has", "append_file", "sort", "read_line", "read_stdin",
+                 "env_has", "env_set", "env_unset", "cwd", "chdir", "pid",
+                 "append_file", "sort", "read_line", "read_stdin",
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
                  "sleep_ms", "abs", "min", "max", "sort_strings",
                  "reverse", "list_dir", "path_join", "path_dir",
@@ -1673,7 +1675,8 @@ fn builtin_arity(name: string) -> int {
        name == "upper" || name == "lower" ||
        name == "parse_float" || name == "str_float" ||
        name == "map_keys" || name == "fields" || name == "env_get" ||
-       name == "env_has" || name == "make_executable" || name == "sleep_ms" ||
+       name == "env_has" || name == "env_unset" || name == "chdir" ||
+       name == "make_executable" || name == "sleep_ms" ||
        name == "list_dir" || name == "path_dir" || name == "path_base" ||
        name == "path_ext" || name == "path_stem" ||
        name == "to_bytes" || name == "from_bytes" ||
@@ -1690,7 +1693,7 @@ fn builtin_arity(name: string) -> int {
        name == "index_of" || name == "last_index_of" || name == "count" ||
        name == "repeat" ||
        name == "trim_chars" ||
-       name == "path_join" ||
+       name == "path_join" || name == "env_set" ||
        name == "rename_file" {
         return 2
     }
@@ -1701,7 +1704,7 @@ fn builtin_arity(name: string) -> int {
     }
     if name == "arg_count" || name == "map_new" ||
        name == "read_line" || name == "read_stdin" || name == "now_ms" ||
-       name == "monotonic_ms" {
+       name == "monotonic_ms" || name == "cwd" || name == "pid" {
         return 0
     }
     return -1
@@ -1715,7 +1718,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     if name == "read_file" || name == "parse_int" || name == "trim" ||
        name == "upper" || name == "lower" ||
        name == "parse_float" || name == "fields" || name == "env_get" ||
-       name == "env_has" || name == "make_executable" || name == "list_dir" ||
+       name == "env_has" || name == "env_unset" || name == "chdir" ||
+       name == "make_executable" || name == "list_dir" ||
        name == "path_dir" || name == "path_base" || name == "path_ext" ||
        name == "path_stem" || name == "to_bytes" ||
        name == "file_exists" || name == "is_dir" || name == "is_file" ||
@@ -1742,7 +1746,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "contains" || name == "ends_with" || name == "index_of" ||
        name == "last_index_of" || name == "count" ||
        name == "trim_chars" || name == "replace" ||
-       name == "path_join" || name == "rename_file" {
+       name == "path_join" || name == "rename_file" || name == "env_set" {
         return 3
     }
     if name == "index_of_from" {
