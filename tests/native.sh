@@ -541,9 +541,9 @@ timeout 30 env -i PATH=/none ./statprobe.ref >"$tmp/reference.out"
 cmp "$tmp/reference.out" "$tmp/actual.out"
 printf '1\n1\n0\n5\n1\n1\n0\n-1\n1\n0\n0\n-1\n1\n1\n5\n0\n0\n-1\n0\n-1\n' \
     | cmp - "$tmp/actual.out"
-for src in 'fn main() -> int { print(file_exists()) return 0 }' \
-           'fn main() -> int { print(is_file("a", "b")) return 0 }' \
-           'fn main() -> int { print(file_size(3)) return 0 }'; do
+for src in 'fn main() -> int { print(file_exists()); return 0 }' \
+           'fn main() -> int { print(is_file("a", "b")); return 0 }' \
+           'fn main() -> int { print(file_size(3)); return 0 }'; do
     printf '%s\n' "$src" >statbad.ache
     seed_reject statbad.ache
 done
@@ -844,11 +844,11 @@ timeout 30 env -i PATH=/none ./closure.bin >"$tmp/actual.out"
 printf 'contains\nab\n1\n2\napplefigpear\n3.75\n0.1\n' | cmp - "$tmp/actual.out"
 # read_line alone must still pull the shared stdin body in
 # through rt[121]; read_stdin alone stands on its own.
-printf 'fn main() -> int { print(read_line()) return 0 }\n' >stdin-line.ache
+printf 'fn main() -> int { print(read_line()); return 0 }\n' >stdin-line.ache
 timeout 30 env -i PATH=/none ./N3 build stdin-line.ache -o stdin-line.bin
 printf 'only line\n' | timeout 30 env -i PATH=/none ./stdin-line.bin >"$tmp/actual.out"
 printf 'only line\n\n' | cmp - "$tmp/actual.out"
-printf 'fn main() -> int { print(read_stdin()) return 0 }\n' >stdin-all.ache
+printf 'fn main() -> int { print(read_stdin()); return 0 }\n' >stdin-all.ache
 timeout 30 env -i PATH=/none ./N3 build stdin-all.ache -o stdin-all.bin
 printf 'only stdin\n' | timeout 30 env -i PATH=/none ./stdin-all.bin >"$tmp/actual.out"
 printf 'only stdin\n\n' | cmp - "$tmp/actual.out"
@@ -1653,7 +1653,7 @@ KIND_EOF
 echo "PASS native string kind rejections"
 # sleep_ms returns void, so using its value rejects cleanly
 # instead of reading whatever the runtime left in rax.
-printf '%s\n' 'fn main() -> int { print(sleep_ms(0)) return 0 }' \
+printf '%s\n' 'fn main() -> int { print(sleep_ms(0)); return 0 }' \
     >voidsleep.ache
 seed_reject voidsleep.ache
 echo "PASS native sleep_ms void rejection"
@@ -5825,11 +5825,11 @@ fn main() {
 }
 EOF
 nb_str1_probe nb-boolvoid
-for src in 'fn main() { let mut a = [1] print(sort(a)) }' \
-           'fn main() { let mut a = [1] print(reverse(a)) }' \
-           'fn main() { let mut a = [1] print(truncate(a, 0)) }' \
-           'fn main() { let mut a = [1] print(swap(a, 0, 0)) }' \
-           'fn main() { let mut a = ["x"] print(sort_strings(a)) }' \
+for src in 'fn main() { let mut a = [1]; print(sort(a)) }' \
+           'fn main() { let mut a = [1]; print(reverse(a)) }' \
+           'fn main() { let mut a = [1]; print(truncate(a, 0)) }' \
+           'fn main() { let mut a = [1]; print(swap(a, 0, 0)) }' \
+           'fn main() { let mut a = ["x"]; print(sort_strings(a)) }' \
            'fn main() { print(starts_with("a", "a") + 1) }' \
            'fn main() { if env_has("PATH") + 1 { print(1) } }'; do
     printf '%s\n' "$src" >nb-boolvoid-reject.ache
