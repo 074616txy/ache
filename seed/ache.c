@@ -3216,7 +3216,7 @@ static void register_structs(int prog) {
 static int is_builtin_name(const char *s, size_t n) {
     static const char *names[] = {
         "print","len","push","pop","remove_at","insert","clear","truncate","swap","read_file","write_file","arg","arg_count",
-        "byte_at", "slice", "eprint", "exit", "map_new", "map_get", "map_get_or", "map_has", "map_set", "map_len", "join", "split", "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with", "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right", "upper", "lower", "map_keys", "parse_float", "str_float", "fields", "to_int", "to_float", "parse_int_or", "parse_float_or"
+        "byte_at", "slice", "eprint", "exit", "map_new", "map_get", "map_get_or", "map_has", "map_set", "map_len", "join", "split", "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with", "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right", "upper", "lower", "map_keys", "parse_float", "str_float", "fields", "to_int", "to_float", "parse_int_or", "parse_float_or",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","gcd","lcm","sort_strings","reverse","list_dir",
