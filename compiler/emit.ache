@@ -3280,16 +3280,48 @@ fn is_lit_bool(idx: int, want: string) -> bool {
     return idx >= 0 && nkind[idx] == "bool" && ntext[idx] == want
 }
 
+// Does a reachable break aimed at the loop around this subtree
+// exist? A nested loop or lambda shields its own breaks, a
+// literal if condition prunes the dead branch, and statements
+// after one that never falls through are unreachable, so a
+// break there cannot escape either.
 fn has_own_break(idx: int) -> bool {
-    let mut c = nchild[idx]
-    while c >= 0 {
-        if nkind[c] == "break" {
-            return true
+    if idx < 0 {
+        return false
+    }
+    if nkind[idx] == "break" {
+        return true
+    }
+    if nkind[idx] == "while" || nkind[idx] == "for" || nkind[idx] == "lambda" {
+        return false
+    }
+    if nkind[idx] == "if" {
+        let els = child_at(idx, 2)
+        if is_lit_bool(child_at(idx, 0), "true") {
+            return has_own_break(child_at(idx, 1))
         }
-        if nkind[c] != "while" && nkind[c] != "for" && nkind[c] != "lambda" {
+        if is_lit_bool(child_at(idx, 0), "false") {
+            return els >= 0 && has_own_break(els)
+        }
+        return has_own_break(child_at(idx, 1)) || (els >= 0 && has_own_break(els))
+    }
+    if nkind[idx] == "block" {
+        let mut c = nchild[idx]
+        while c >= 0 {
             if has_own_break(c) {
                 return true
             }
+            if stmt_returns(c) {
+                return false
+            }
+            c = nnext[c]
+        }
+        return false
+    }
+    let mut c = nchild[idx]
+    while c >= 0 {
+        if has_own_break(c) {
+            return true
         }
         c = nnext[c]
     }

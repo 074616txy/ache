@@ -4020,15 +4020,35 @@ static int is_lit_bool(int idx, const char *want) {
     return idx >= 0 && nodes[idx].kind == N_BOOL &&
            nodes[idx].n == n && !strncmp(nodes[idx].s, want, n);
 }
-/* Does this subtree hold a break aimed at the loop around it?
-   A nested loop or lambda shields its own breaks. */
+static int stmt_returns(int idx);
+/* Does a reachable break aimed at the loop around this subtree
+   exist? A nested loop or lambda shields its own breaks, a
+   literal if condition prunes the dead branch, and statements
+   after one that never falls through are unreachable, so a
+   break there cannot escape either. */
 static int has_own_break(int idx) {
-    for (int c = nodes[idx].child; c >= 0; c = nodes[c].next) {
-        if (nodes[c].kind == N_BREAK) return 1;
-        if (nodes[c].kind == N_WHILE || nodes[c].kind == N_FOR ||
-            nodes[c].kind == N_LAMBDA) continue;
-        if (has_own_break(c)) return 1;
+    if (idx < 0) return 0;
+    if (nodes[idx].kind == N_BREAK) return 1;
+    if (nodes[idx].kind == N_WHILE || nodes[idx].kind == N_FOR ||
+        nodes[idx].kind == N_LAMBDA) return 0;
+    if (nodes[idx].kind == N_IF) {
+        int els = child_at(idx, 2);
+        if (is_lit_bool(child_at(idx, 0), "true"))
+            return has_own_break(child_at(idx, 1));
+        if (is_lit_bool(child_at(idx, 0), "false"))
+            return els >= 0 && has_own_break(els);
+        return has_own_break(child_at(idx, 1)) ||
+               (els >= 0 && has_own_break(els));
     }
+    if (nodes[idx].kind == N_BLOCK) {
+        for (int c = nodes[idx].child; c >= 0; c = nodes[c].next) {
+            if (has_own_break(c)) return 1;
+            if (stmt_returns(c)) return 0;
+        }
+        return 0;
+    }
+    for (int c = nodes[idx].child; c >= 0; c = nodes[c].next)
+        if (has_own_break(c)) return 1;
     return 0;
 }
 /* Statements that never fall through count as returning: a
