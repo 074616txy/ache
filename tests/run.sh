@@ -3927,4 +3927,41 @@ if [ "${ACHE_NATIVE:-}" = "1" ]; then
 else
     echo "SKIP native suite (set ACHE_NATIVE=1 to run)"
 fi
+# --- round-trunc regression block (rebased onto 1bd0201) ---
+# round/trunc complete the floor/ceil family without libm: round
+# is half away from zero, trunc drops the fraction toward zero,
+# signed zero survives, 2^52-and-past values are already integral,
+# nan/inf pass through, subnormals round to a signed zero
+printf 'fn main() { print(round(2.5)) print(round(-2.5)) print(round(2.4)) print(round(-2.6)) print(round(0.5)) print(round(-0.5)) print(round(-0.4)) print(round(0.49999999999999994)) print(trunc(1.9)) print(trunc(-1.9)) print(trunc(-0.5)) print(trunc(0.5)) print(trunc(-0.0)) print(round(4503599627370495.5) == 4503599627370496.0) print(round(-4503599627370495.5) == -4503599627370496.0) print(trunc(parse_float("1e308"))) print(is_nan(round(0.0 / 0.0))) print(is_inf(trunc(parse_float("inf")))) print(round(parse_float("5e-324"))) print(round(parse_float("-5e-324"))) }\n' > $T/ache-roundtrunc.ache
+"$SEED" emit-c $T/ache-roundtrunc.ache > $T/ache-roundtrunc.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-roundtrunc $T/ache-roundtrunc.c
+[ "$($T/ache-roundtrunc)" = "3
+-3
+2
+-3
+1
+-1
+-0
+0
+1
+-1
+-0
+0
+-0
+1
+1
+1e+308
+1
+1
+0
+-0" ] || { echo "FAIL round/trunc"; $T/ache-roundtrunc; exit 1; }
+check_diff $T/ache-roundtrunc.ache
+emit_diff $T/ache-roundtrunc.ache
+reject "round int arg" 'fn main() { print(round(1)) }'
+check_diff $T/ache-reject.ache
+reject "trunc arity" 'fn main() { print(trunc(1.0, 2.0)) }'
+check_diff $T/ache-reject.ache
+reject "round redefinition" 'fn round(x: float) -> float { return x } fn main() { }'
+check_diff $T/ache-reject.ache
+
 echo "ALL TESTS PASS"
