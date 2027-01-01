@@ -60,7 +60,6 @@ class Refuse(Exception):
 def ache_str(s):
     out = []
     for ch in s:
-        o = ord(ch)
         if ch == '"':
             out.append('\\"')
         elif ch == "\\":
@@ -71,12 +70,13 @@ def ache_str(s):
             out.append("\\t")
         elif ch == "\r":
             out.append("\\r")
-        elif 32 <= o < 127:
-            out.append(ch)
         else:
-            for b in ch.encode("utf-8"):
-                out.append("\\x%02x" % b)
+            # Raw bytes: Ache literals accept raw control and
+            # UTF-8 bytes; only NUL is unrepresentable (refused
+            # at the literal site). Ache has no \x escape.
+            out.append(ch)
     return '"' + "".join(out) + '"'
+
 
 
 # ---------------- tokenizer ----------------
@@ -883,16 +883,97 @@ HELPERS = {
     # str_float is shortest-roundtrip with Python-style ".0".
     "go_ftoa": [
         "fn go_ftoa(x: float) -> string {",
-        "    if is_nan(x) { return \"NaN\" }",
+        "    if is_nan(x) {",
+        "        return \"NaN\"",
+        "    }",
         "    if is_inf(x) {",
-        "        if x > 0.0 { return \"+Inf\" }",
-        "        return \"-Inf\"",
+        "        if x < 0.0 {",
+        "            return \"-Inf\"",
+        "        }",
+        "        return \"+Inf\"",
+        "    }",
+        "    if x == 0.0 {",
+        "        if 1.0 / x < 0.0 {",
+        "            return \"-0\"",
+        "        }",
+        "        return \"0\"",
         "    }",
         "    let s = str_float(x)",
-        "    if ends_with(s, \".0\") {",
-        "        return slice(s, 0, len(s) - 2)",
+        "    let mut neg = false",
+        "    let mut body = s",
+        "    if starts_with(s, \"-\") {",
+        "        neg = true",
+        "        body = slice(s, 1, len(s))",
         "    }",
-        "    return s",
+        "    let mut digits = \"\"",
+        "    let mut exp = 0",
+        "    let epos = index_of(body, \"e\")",
+        "    if epos >= 0 {",
+        "        let mant = slice(body, 0, epos)",
+        "        exp = parse_int(slice(body, epos + 1, len(body)))",
+        "        let dot = index_of(mant, \".\")",
+        "        if dot >= 0 {",
+        "            digits = slice(mant, 0, dot) + slice(mant, dot + 1, len(mant))",
+        "        } else {",
+        "            digits = mant",
+        "        }",
+        "    } else {",
+        "        let dot = index_of(body, \".\")",
+        "        let intpart = slice(body, 0, dot)",
+        "        let frac = slice(body, dot + 1, len(body))",
+        "        if intpart != \"0\" {",
+        "            exp = len(intpart) - 1",
+        "            digits = intpart + frac",
+        "        } else {",
+        "            let mut z = 0",
+        "            while z < len(frac) && byte_at(frac, z) == 48 {",
+        "                z += 1",
+        "            }",
+        "            exp = -z - 1",
+        "            digits = slice(frac, z, len(frac))",
+        "        }",
+        "    }",
+        "    while len(digits) > 1 && byte_at(digits, len(digits) - 1) == 48 {",
+        "        digits = slice(digits, 0, len(digits) - 1)",
+        "    }",
+        "    if digits == \"0\" {",
+        "        if neg {",
+        "            return \"-0\"",
+        "        }",
+        "        return \"0\"",
+        "    }",
+        "    let mut out = \"\"",
+        "    if neg {",
+        "        out = \"-\"",
+        "    }",
+        "    if exp < -4 || exp >= 6 {",
+        "        out += slice(digits, 0, 1)",
+        "        if len(digits) > 1 {",
+        "            out += \".\" + slice(digits, 1, len(digits))",
+        "        }",
+        "        out += \"e\"",
+        "        if exp < 0 {",
+        "            out += \"-\"",
+        "        } else {",
+        "            out += \"+\"",
+        "        }",
+        "        let ae = abs(exp)",
+        "        if ae < 10 {",
+        "            out += \"0\"",
+        "        }",
+        "        out += str(ae)",
+        "        return out",
+        "    }",
+        "    if exp >= 0 {",
+        "        if len(digits) > exp + 1 {",
+        "            out += slice(digits, 0, exp + 1) + \".\" + slice(digits, exp + 1, len(digits))",
+        "        } else {",
+        "            out += digits + repeat(\"0\", exp + 1 - len(digits))",
+        "        }",
+        "        return out",
+        "    }",
+        "    out += \"0.\" + repeat(\"0\", -exp - 1) + digits",
+        "    return out",
         "}",
         "",
     ],
@@ -932,6 +1013,66 @@ HELPERS = {
         "fn go_trunc(x: float) -> int {",
         "    if x >= 0.0 { return int_of_float(floor(x)) }",
         "    return int_of_float(ceil(x))",
+        "}",
+        "",
+    ],
+    "go_div": [
+        "fn go_div(a: int, b: int) -> int {",
+        "    if a == 0 - 9223372036854775807 - 1 && b == 0 - 1 {",
+        "        return a",
+        "    }",
+        "    return a / b",
+        "}",
+        "",
+    ],
+    "go_shl": [
+        "fn go_shl(a: int, n: int) -> int {",
+        "    if n < 0 { exit(2) }",
+        "    if n >= 64 { return 0 }",
+        "    return a << n",
+        "}",
+        "",
+    ],
+    "go_shr": [
+        "fn go_shr(a: int, n: int) -> int {",
+        "    if n < 0 { exit(2) }",
+        "    if n >= 64 {",
+        "        if a < 0 { return 0 - 1 }",
+        "        return 0",
+        "    }",
+        "    return a >> n",
+        "}",
+        "",
+    ],
+    "go_rune_str": [
+        "fn go_rune_str(r: int) -> string {",
+        "    if r < 0 || r > 1114111 {",
+        "        return chr(239) + chr(191) + chr(189)",
+        "    }",
+        "    if r >= 55296 && r <= 57343 {",
+        "        return chr(239) + chr(191) + chr(189)",
+        "    }",
+        "    if r == 0 { exit(2) }",
+        "    if r < 128 { return chr(r) }",
+        "    if r < 2048 {",
+        "        return chr(192 + r / 64) + chr(128 + r % 64)",
+        "    }",
+        "    if r < 65536 {",
+        "        return chr(224 + r / 4096)",
+        "            + chr(128 + (r / 64) % 64)",
+        "            + chr(128 + r % 64)",
+        "    }",
+        "    return chr(240 + r / 262144)",
+        "        + chr(128 + (r / 4096) % 64)",
+        "        + chr(128 + (r / 64) % 64)",
+        "        + chr(128 + r % 64)",
+        "}",
+        "",
+    ],
+    "go_repeat": [
+        "fn go_repeat(s: string, n: int) -> string {",
+        "    if n < 0 { exit(2) }",
+        "    return repeat(s, n)",
         "}",
         "",
     ],
@@ -1836,8 +1977,15 @@ class Converter:
                 an = self.ache_name(lhs["name"])
                 lines.append("%s%s = %s & (0 - 1 ^ %s)"
                              % (pad, an, an, rcode))
-            elif s["op"] in ("+", "-", "*", "/", "%", "&", "|",
-                             "^", "<<", ">>"):
+            elif s["op"] in ("/", "<<", ">>"):
+                helper = {"/": "go_div", "<<": "go_shl",
+                          ">>": "go_shr"}[s["op"]]
+                self.helpers.add(helper)
+                an = self.ache_name(lhs["name"])
+                lines.append("%s%s = %s(%s, %s)"
+                             % (pad, an, helper, an, rcode))
+            elif s["op"] in ("+", "-", "*", "%", "&", "|",
+                             "^"):
                 lines.append("%s%s %s= %s"
                              % (pad, self.ache_name(lhs["name"]),
                                 s["op"], rcode))
@@ -2251,6 +2399,10 @@ class Converter:
         return str(val), "int"
 
     def e_str(self, e, env, stmt=False):
+        if "\x00" in e["text"]:
+            self.diag(e["line"], "string-nul",
+                      "string literal contains a NUL byte, "
+                      "which Ache strings cannot represent")
         return ache_str(e["text"]), "string"
 
     def e_rune(self, e, env, stmt=False):
@@ -2348,8 +2500,17 @@ class Converter:
                       "operator %s needs int operands" % op)
         if op == "&^":
             return "(%s & (0 - 1 ^ %s))" % (lcode, rcode), "int"
-        # Go int division/modulo truncate toward zero, exactly
-        # like Ache: direct emission.
+        if op == "/" and lty == "int":
+            # Truncation matches Ache, but MinInt64 / -1 wraps
+            # in Go and traps in Ache.
+            self.helpers.add("go_div")
+            return "go_div(%s, %s)" % (lcode, rcode), "int"
+        if op == "<<":
+            self.helpers.add("go_shl")
+            return "go_shl(%s, %s)" % (lcode, rcode), "int"
+        if op == ">>":
+            self.helpers.add("go_shr")
+            return "go_shr(%s, %s)" % (lcode, rcode), "int"
         return "(%s %s %s)" % (lcode, op, rcode), lty
 
     def e_index(self, e, env, stmt=False):
@@ -2622,8 +2783,10 @@ class Converter:
                       % ty)
         if name == "string":
             if ty == "int":
-                # string(rune) in Go.
-                return "chr(%s)" % code, "string"
+                # string(rune) in Go UTF-8-encodes the code
+                # point; chr() is a single raw byte.
+                self.helpers.add("go_rune_str")
+                return "go_rune_str(%s)" % code, "string"
             if ty == "string":
                 return code, "string"
             self.diag(e["line"], "unsupported",
@@ -3044,7 +3207,7 @@ class Converter:
             "HasSuffix": ("ends_with", 2),
             "Index": ("index_of", 2),
             "LastIndex": ("last_index_of", 2),
-            "Count": ("count", 2), "Repeat": ("repeat", 2),
+            "Count": ("count", 2),
             "ReplaceAll": ("replace", 3),
         }
         if name in simple:
@@ -3061,6 +3224,14 @@ class Converter:
                    "last_index_of": "int", "count": "int",
                    "repeat": "string", "replace": "string"}[fn]
             return "%s(%s)" % (fn, ", ".join(c for c, _ in codes)), ret
+        if name == "Repeat":
+            if len(args) != 2:
+                self.diag(e["line"], "syntax",
+                          "strings.Repeat takes 2 arguments")
+            codes = self.arg_codes(e, env)
+            self.helpers.add("go_repeat")
+            return "go_repeat(%s, %s)" % (codes[0][0],
+                                          codes[1][0]), "string"
         if name == "Split":
             if len(args) != 2:
                 self.diag(e["line"], "syntax",

@@ -334,14 +334,15 @@ Package subsets:
 
 | Trap | Behavior |
 |---|---|
-| `-7 / 2 == -3`, `-7 % 2 == -1` (truncate toward zero) | Same in Ache; direct emission (opposite of Python) |
-| `fmt.Println(2.0)` → `2`, `1.0/3.0` → `0.3333333333333333`, `+Inf`, `NaN` | `go_ftoa` helper (shortest round-trip, strips `.0`) |
+| `-7 / 2 == -3`, `-7 % 2 == -1` (truncate toward zero) | Same in Ache (opposite of Python); `MinInt64 / -1` wraps in Go but traps in Ache, so int division goes through `go_div`; shifts ≥ 64 yield 0/sign-fill in Go but trap in Ache, so `<<`/`>>` go through `go_shl`/`go_shr` |
+| `fmt.Println(2.0)` → `2`, `1234567.0` → `1.234567e+06` (Go exponent threshold is 1e6, not 1e16), `+Inf`, `NaN` | `go_ftoa` helper reformats shortest digits to Go `%g` thresholds |
 | `fmt.Println(true)` → `true` | `go_bool_str` helper (Ache prints `1`) |
 | Missing map key reads as zero | Guarded hoist: `if map_has(...)` before the statement; comma-ok `v, ok := m[k]` converts directly |
 | Map iteration order is randomized | `range` over a map refused (`map-order`) except the collect-keys idiom, which becomes sorted `map_keys` (one order Go may produce) |
 | `s[i]` is a byte, `len(s)` is bytes | Same in Ache (`byte_at`); ASCII exact, UTF-8 passes through as bytes |
 | `range` over a string yields runes | Refused; use a byte index loop |
 | String ordering `<` | `go_strcmp` byte-order helper (Ache has no string ordering) |
+| `string(rune)` UTF-8-encodes | `go_rune_str` encoder (invalid code points become U+FFFD, as in Go); NUL in a string literal refused (`string-nul`) |
 | `append` may reallocate / alias | Only `xs = append(xs, v)` (push) and copy-then-push forms convert; slice expressions refused except `xs = xs[:n]` truncation and string slicing |
 | Multiple return values, `(T, error)` | Refused (`multiple-returns`); return a struct. Only comma-ok map reads and blank-error `Atoi` convert |
 | Goroutines, channels, `select`, `defer`, `panic`/`recover` | Refused by name |
