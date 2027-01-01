@@ -5853,6 +5853,7 @@ static void gen_program(int prog) {
            "  uint64_t q = ua / ache_gcd_u(ua, ub);\n"
            "  if (q > (uint64_t)INT64_MAX / ub) { fprintf(stderr, \"lcm: overflow\\n\"); exit(1); }\n"
            "  return (int64_t)(q * ub);\n"
+           "}\n"
            "/* clamp is min(max(x, lo), hi), so float NaN propagates and the\n"
            "   signed-zero rules of min/max carry over; lo > hi traps instead\n"
            "   of silently picking a bound. signum returns -1, 0 or 1 (both\n"
