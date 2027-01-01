@@ -1458,16 +1458,16 @@ out=$("$T/ache-forshadow") || { echo "FAIL loop variable shadows enum in bound (
 # shadowing local (payload constructor and pattern), while a
 # bare variant is field access on the local and the diagnostic
 # names the shadow
-printf 'enum E { A(int), B } fn main() { let E = 100; print(E); print(match E.A(7) { E.A(x) => x, E.B => 0 }) }\n' > /tmp/ache-shadowctor.ache
-check_diff /tmp/ache-shadowctor.ache
-./seed/ache emit-c /tmp/ache-shadowctor.ache > /tmp/ache-shadowctor.c
-cc -O2 -Wall -Wextra -Werror -o /tmp/ache-shadowctor /tmp/ache-shadowctor.c
-[ "$(/tmp/ache-shadowctor)" = "100
+printf 'enum E { A(int), B } fn main() { let E = 100; print(E); print(match E.A(7) { E.A(x) => x, E.B => 0 }) }\n' > $T/ache-shadowctor.ache
+check_diff $T/ache-shadowctor.ache
+"$SEED" emit-c $T/ache-shadowctor.ache > $T/ache-shadowctor.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-shadowctor $T/ache-shadowctor.c
+[ "$($T/ache-shadowctor)" = "100
 7" ] || { echo "FAIL variant construction under shadow"; exit 1; }
-printf 'enum E { A(int), B } fn main() { let E = 5; let v = E.B; print(E) }\n' > /tmp/ache-shadowbare.ache
-check_diff /tmp/ache-shadowbare.ache
-./seed/ache check /tmp/ache-shadowbare.ache 2> /tmp/ache-seed.err || true
-printf "error 1:54: variant hidden by the local variable named 'E'\n" | diff - /tmp/ache-seed.err
+printf 'enum E { A(int), B } fn main() { let E = 5; let v = E.B; print(E) }\n' > $T/ache-shadowbare.ache
+check_diff $T/ache-shadowbare.ache
+"$SEED" check $T/ache-shadowbare.ache 2> $T/ache-seed.err || true
+printf "error 1:54: variant hidden by the local variable named 'E'\n" | diff - $T/ache-seed.err
 # emitter written in Ache: output must match the seed emit-c byte for
 # byte (stdout, stderr and exit code) on every fixture below
 printf 'fn add(a: int, b: int) -> int { return a + b }\nfn greet(name: string) -> string { return "hi " + name }\nfn ratio(x: float) -> float { return x / 2.0 }\nfn neg(b: bool) -> bool { return !b }\nfn main() { print(add(1_000, 010)); print(greet("ache")); print(ratio(3.0)); print(neg(true)); print("a" == "a"); print("a" != "b"); print(7 %% 3); print(1 << 4); print(256 >> 2); print(-5); print(len("hello")); eprint(true); eprint(1.5); print(str(42) + chr(33)) }\n' > "$T/ache-emit1.ache"
@@ -1547,47 +1547,47 @@ done
 # variants take ',' or a line break. A return at end of line is
 # bare: its operand must start on the return line, never greedy
 # over the break. All four parsers must agree byte for byte.
-printf 'fn f() -> int {\n return\n 5\n}\nfn main() { print(f()) }\n' > /tmp/ache-sep1.ache
-printf 'fn g() {\n return\n print(99)\n}\nfn main() { g(); print(2) }\n' > /tmp/ache-sep2.ache
-printf 'fn f() -> int { return 5 }\nfn main() { print(f()) }\n' > /tmp/ache-sep3.ache
-printf 'fn main() { let x = 1; let y = 2; print(x) }\n' > /tmp/ache-sep4.ache
-printf 'fn main() { print(1); print(2) }\n' > /tmp/ache-sep5.ache
-printf 'fn main() { print(1); print(2); }\n' > /tmp/ache-sep6.ache
-printf 'fn a() {} fn main() { if true { print(1) } print(2) }\n' > /tmp/ache-sep7.ache
-printf 'fn main() { if true { print(1) }; print(2) }\n' > /tmp/ache-sep8.ache
-printf 'fn main() { print(1);; print(2) }\n' > /tmp/ache-sep9.ache
-printf 'fn main() { if false { print(1) }; else { print(2) } }\n' > /tmp/ache-sep10.ache
-printf 'fn main() {\n if false { print(1) }\n else { print(2) }\n}\n' > /tmp/ache-sep11.ache
-printf 'let x = 1; fn main() { print(x) }\n' > /tmp/ache-sep12.ache
-printf 'let x = 1; fn main() { print(x) }\n' > /tmp/ache-sep13.ache
-printf 'fn main() { let x = match 1 { 1 => 10, 2 => 20, _ => 30 }\n print(x) }\n' > /tmp/ache-sep14.ache
-printf 'fn main() { let x = match 1 { 1 => 10, 2 => 20, _ => 30 }\n print(x) }\n' > /tmp/ache-sep15.ache
-printf 'struct P { x: int, y: int }\nfn main() { print(1) }\n' > /tmp/ache-sep16.ache
-printf 'enum E { A(int), B }\nfn main() { print(1) }\n' > /tmp/ache-sep17.ache
-printf 'fn main() { while true { break; print(1) } }\n' > /tmp/ache-sep18.ache
-printf 'fn g() {\n return\n let x = 5\n print(x)\n}\nfn main() { g() }\n' > /tmp/ache-sep19.ache
-printf 'fn main() { print(1) // hi\n print(2) }\n' > /tmp/ache-sep20.ache
-printf 'fn main() { return' > /tmp/ache-sep21.ache
+printf 'fn f() -> int {\n return\n 5\n}\nfn main() { print(f()) }\n' > $T/ache-sep1.ache
+printf 'fn g() {\n return\n print(99)\n}\nfn main() { g(); print(2) }\n' > $T/ache-sep2.ache
+printf 'fn f() -> int { return 5 }\nfn main() { print(f()) }\n' > $T/ache-sep3.ache
+printf 'fn main() { let x = 1; let y = 2; print(x) }\n' > $T/ache-sep4.ache
+printf 'fn main() { print(1); print(2) }\n' > $T/ache-sep5.ache
+printf 'fn main() { print(1); print(2); }\n' > $T/ache-sep6.ache
+printf 'fn a() {} fn main() { if true { print(1) } print(2) }\n' > $T/ache-sep7.ache
+printf 'fn main() { if true { print(1) }; print(2) }\n' > $T/ache-sep8.ache
+printf 'fn main() { print(1);; print(2) }\n' > $T/ache-sep9.ache
+printf 'fn main() { if false { print(1) }; else { print(2) } }\n' > $T/ache-sep10.ache
+printf 'fn main() {\n if false { print(1) }\n else { print(2) }\n}\n' > $T/ache-sep11.ache
+printf 'let x = 1; fn main() { print(x) }\n' > $T/ache-sep12.ache
+printf 'let x = 1; fn main() { print(x) }\n' > $T/ache-sep13.ache
+printf 'fn main() { let x = match 1 { 1 => 10, 2 => 20, _ => 30 }\n print(x) }\n' > $T/ache-sep14.ache
+printf 'fn main() { let x = match 1 { 1 => 10, 2 => 20, _ => 30 }\n print(x) }\n' > $T/ache-sep15.ache
+printf 'struct P { x: int, y: int }\nfn main() { print(1) }\n' > $T/ache-sep16.ache
+printf 'enum E { A(int), B }\nfn main() { print(1) }\n' > $T/ache-sep17.ache
+printf 'fn main() { while true { break; print(1) } }\n' > $T/ache-sep18.ache
+printf 'fn g() {\n return\n let x = 5\n print(x)\n}\nfn main() { g() }\n' > $T/ache-sep19.ache
+printf 'fn main() { print(1) // hi\n print(2) }\n' > $T/ache-sep20.ache
+printf 'fn main() { return' > $T/ache-sep21.ache
 for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21; do
-    check_diff /tmp/ache-sep$n.ache
-    emit_diff /tmp/ache-sep$n.ache
-    se=0; ./seed/ache parse /tmp/ache-sep$n.ache > /tmp/ache-seed.ast 2> /tmp/ache-seed.err || se=$?
-    ee=0; /tmp/ache-parse /tmp/ache-sep$n.ache > /tmp/ache-self.ast 2> /tmp/ache-self.err || ee=$?
+    check_diff $T/ache-sep$n.ache
+    emit_diff $T/ache-sep$n.ache
+    se=0; "$SEED" parse $T/ache-sep$n.ache > $T/ache-seed.ast 2> $T/ache-seed.err || se=$?
+    ee=0; $T/ache-parse $T/ache-sep$n.ache > $T/ache-self.ast 2> $T/ache-self.err || ee=$?
     [ $se -eq $ee ] || { echo "FAIL sep$n parse rc seed=$se self=$ee"; exit 1; }
-    diff /tmp/ache-seed.ast /tmp/ache-self.ast
-    diff /tmp/ache-seed.err /tmp/ache-self.err
+    diff $T/ache-seed.ast $T/ache-self.ast
+    diff $T/ache-seed.err $T/ache-self.err
 done
 for n in 2 3 6 7 8 11 13 15 19 20; do
-    ./seed/ache check /tmp/ache-sep$n.ache > /dev/null || { echo "FAIL sep$n rejected"; exit 1; }
+    "$SEED" check $T/ache-sep$n.ache > /dev/null || { echo "FAIL sep$n rejected"; exit 1; }
 done
 for n in 1 4 5 9 10 12 14 16 17 18 21; do
-    expect_fail 1 "sep$n accepted" ./seed/ache check /tmp/ache-sep$n.ache 2>/dev/null
+    expect_fail 1 "sep$n accepted" "$SEED" check $T/ache-sep$n.ache 2>/dev/null
 done
-./seed/ache check /tmp/ache-sep4.ache 2> /tmp/ache-seed.err || true
-printf "error 1:23 expected newline or ';', got 'let'\n" | diff - /tmp/ache-seed.err
-./seed/ache emit-c /tmp/ache-sep2.ache > /tmp/ache-sep2.c
-cc -O2 -Wall -Wextra -Werror -o /tmp/ache-sep2 /tmp/ache-sep2.c
-printf '2\n' | diff - <(/tmp/ache-sep2)
+"$SEED" check $T/ache-sep4.ache 2> $T/ache-seed.err || true
+printf "error 1:23 expected newline or ';', got 'let'\n" | diff - $T/ache-seed.err
+"$SEED" emit-c $T/ache-sep2.ache > $T/ache-sep2.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-sep2 $T/ache-sep2.c
+printf '2\n' | diff - <($T/ache-sep2)
 # Greediness guards: at bracket depth 0 a line break ends an
 # expression, so a continuation token starting the next line
 # (postfix, binary or assignment operator) never merges into
@@ -1596,55 +1596,55 @@ printf '2\n' | diff - <(/tmp/ache-sep2)
 # (followed by '{'); match arm values reset the depth, so a
 # negative-pattern arm is not eaten as subtraction. All four
 # parsers must agree byte for byte.
-printf 'fn main() {\n let x = 1\n -2\n print(x)\n}\n' > /tmp/ache-greedy1.ache
-printf 'fn main() {\n let x = match 0 - 1 {\n  1 => 10\n  -1 => 20\n  _ => 30\n }\n print(x)\n}\n' > /tmp/ache-greedy2.ache
-printf 'fn main() {\n let x = match 2 {\n  1 => 10\n  (2) => 20\n  _ => 30\n }\n print(x)\n}\n' > /tmp/ache-greedy3.ache
-printf 'fn main() {\n let xs = [1, 2]\n let y = xs\n [0]\n print(xs[1])\n}\n' > /tmp/ache-greedy4.ache
-printf 'fn main() {\n let x = 1 +\n 2\n print(x)\n}\n' > /tmp/ache-greedy5.ache
-printf 'fn main() {\n let x = (1\n -2)\n print(x)\n}\n' > /tmp/ache-greedy6.ache
-printf 'fn main() {\n print(1\n -2)\n}\n' > /tmp/ache-greedy7.ache
-printf 'fn main() {\n if true\n  && false {\n  print(1)\n } else {\n  print(2)\n }\n}\n' > /tmp/ache-greedy8.ache
-printf 'fn main() {\n let x = match 1\n  + 1 {\n  2 => 20\n  _ => 30\n }\n print(x)\n}\n' > /tmp/ache-greedy9.ache
-printf 'fn main() {\n print(match 0 - 1 {\n  1 => 10\n  -1 => 20\n  _ => 30\n })\n}\n' > /tmp/ache-greedy10.ache
-printf 'fn main() {\n let x = match 1 {\n  1 => 10 +\n   5\n  _ => 30\n }\n print(x)\n}\n' > /tmp/ache-greedy11.ache
-printf 'fn f() -> int {\n return 1\n -2\n}\nfn main() { print(f()) }\n' > /tmp/ache-greedy12.ache
-printf 'fn main() {\n if false { print(1) }\n else { print(2) }\n}\n' > /tmp/ache-greedy13.ache
-printf 'fn main() {\n for i in 0\n  ..3 {\n  print(i)\n }\n}\n' > /tmp/ache-greedy14.ache
-printf 'fn main() {\n let a = 1\n (2)\n print(a)\n}\n' > /tmp/ache-greedy15.ache
-printf 'fn main() {\n let x = 1\n\n // hi\n -2\n print(x)\n}\n' > /tmp/ache-greedy16.ache
-printf 'fn main() { let x = 1 - 2; print(x) }\n' > /tmp/ache-greedy17.ache
-printf 'struct P { x: int }\nfn main() {\n let p = P(1)\n let y = p\n .x\n print(y)\n}\n' > /tmp/ache-greedy18.ache
-printf 'fn main() {\n let x = 1\n +2\n print(x)\n}\n' > /tmp/ache-greedy19.ache
-printf 'fn main() {\n let mut x = 1\n x\n = 2\n print(x)\n}\n' > /tmp/ache-greedy20.ache
-printf 'fn main() {\n let x = match 1 {\n  1 => 10\n  + 5\n  _ => 30\n }\n print(x)\n}\n' > /tmp/ache-greedy21.ache
-printf 'fn main() {\n let xs = 0\n ..3\n print(1)\n}\n' > /tmp/ache-greedy22.ache
-printf 'fn main() {\n let x = 1\n ?\n print(x)\n}\n' > /tmp/ache-greedy23.ache
-printf 'let x = 1\n-2\nfn main() { print(x) }\n' > /tmp/ache-greedy24.ache
-printf 'struct P { x: int }\nfn main() {\n let p = P(1)\n let y = p\n ?.x\n print(y)\n}\n' > /tmp/ache-greedy25.ache
-printf 'fn main() {\n let mut i = 0\n while i < 1\n  && true {\n  i += 1\n }\n print(i)\n}\n' > /tmp/ache-greedy26.ache
+printf 'fn main() {\n let x = 1\n -2\n print(x)\n}\n' > $T/ache-greedy1.ache
+printf 'fn main() {\n let x = match 0 - 1 {\n  1 => 10\n  -1 => 20\n  _ => 30\n }\n print(x)\n}\n' > $T/ache-greedy2.ache
+printf 'fn main() {\n let x = match 2 {\n  1 => 10\n  (2) => 20\n  _ => 30\n }\n print(x)\n}\n' > $T/ache-greedy3.ache
+printf 'fn main() {\n let xs = [1, 2]\n let y = xs\n [0]\n print(xs[1])\n}\n' > $T/ache-greedy4.ache
+printf 'fn main() {\n let x = 1 +\n 2\n print(x)\n}\n' > $T/ache-greedy5.ache
+printf 'fn main() {\n let x = (1\n -2)\n print(x)\n}\n' > $T/ache-greedy6.ache
+printf 'fn main() {\n print(1\n -2)\n}\n' > $T/ache-greedy7.ache
+printf 'fn main() {\n if true\n  && false {\n  print(1)\n } else {\n  print(2)\n }\n}\n' > $T/ache-greedy8.ache
+printf 'fn main() {\n let x = match 1\n  + 1 {\n  2 => 20\n  _ => 30\n }\n print(x)\n}\n' > $T/ache-greedy9.ache
+printf 'fn main() {\n print(match 0 - 1 {\n  1 => 10\n  -1 => 20\n  _ => 30\n })\n}\n' > $T/ache-greedy10.ache
+printf 'fn main() {\n let x = match 1 {\n  1 => 10 +\n   5\n  _ => 30\n }\n print(x)\n}\n' > $T/ache-greedy11.ache
+printf 'fn f() -> int {\n return 1\n -2\n}\nfn main() { print(f()) }\n' > $T/ache-greedy12.ache
+printf 'fn main() {\n if false { print(1) }\n else { print(2) }\n}\n' > $T/ache-greedy13.ache
+printf 'fn main() {\n for i in 0\n  ..3 {\n  print(i)\n }\n}\n' > $T/ache-greedy14.ache
+printf 'fn main() {\n let a = 1\n (2)\n print(a)\n}\n' > $T/ache-greedy15.ache
+printf 'fn main() {\n let x = 1\n\n // hi\n -2\n print(x)\n}\n' > $T/ache-greedy16.ache
+printf 'fn main() { let x = 1 - 2; print(x) }\n' > $T/ache-greedy17.ache
+printf 'struct P { x: int }\nfn main() {\n let p = P(1)\n let y = p\n .x\n print(y)\n}\n' > $T/ache-greedy18.ache
+printf 'fn main() {\n let x = 1\n +2\n print(x)\n}\n' > $T/ache-greedy19.ache
+printf 'fn main() {\n let mut x = 1\n x\n = 2\n print(x)\n}\n' > $T/ache-greedy20.ache
+printf 'fn main() {\n let x = match 1 {\n  1 => 10\n  + 5\n  _ => 30\n }\n print(x)\n}\n' > $T/ache-greedy21.ache
+printf 'fn main() {\n let xs = 0\n ..3\n print(1)\n}\n' > $T/ache-greedy22.ache
+printf 'fn main() {\n let x = 1\n ?\n print(x)\n}\n' > $T/ache-greedy23.ache
+printf 'let x = 1\n-2\nfn main() { print(x) }\n' > $T/ache-greedy24.ache
+printf 'struct P { x: int }\nfn main() {\n let p = P(1)\n let y = p\n ?.x\n print(y)\n}\n' > $T/ache-greedy25.ache
+printf 'fn main() {\n let mut i = 0\n while i < 1\n  && true {\n  i += 1\n }\n print(i)\n}\n' > $T/ache-greedy26.ache
 for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26; do
-    check_diff /tmp/ache-greedy$n.ache
-    emit_diff /tmp/ache-greedy$n.ache
-    se=0; ./seed/ache parse /tmp/ache-greedy$n.ache > /tmp/ache-seed.ast 2> /tmp/ache-seed.err || se=$?
-    ee=0; /tmp/ache-parse /tmp/ache-greedy$n.ache > /tmp/ache-self.ast 2> /tmp/ache-self.err || ee=$?
+    check_diff $T/ache-greedy$n.ache
+    emit_diff $T/ache-greedy$n.ache
+    se=0; "$SEED" parse $T/ache-greedy$n.ache > $T/ache-seed.ast 2> $T/ache-seed.err || se=$?
+    ee=0; $T/ache-parse $T/ache-greedy$n.ache > $T/ache-self.ast 2> $T/ache-self.err || ee=$?
     [ $se -eq $ee ] && [ $se -le 1 ] || { echo "FAIL greedy$n parse rc seed=$se self=$ee"; exit 1; }
-    diff /tmp/ache-seed.ast /tmp/ache-self.ast
-    diff /tmp/ache-seed.err /tmp/ache-self.err
+    diff $T/ache-seed.ast $T/ache-self.ast
+    diff $T/ache-seed.err $T/ache-self.err
 done
 for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 26; do
-    ./seed/ache check /tmp/ache-greedy$n.ache > /dev/null || { echo "FAIL greedy$n rejected"; exit 1; }
+    "$SEED" check $T/ache-greedy$n.ache > /dev/null || { echo "FAIL greedy$n rejected"; exit 1; }
 done
 for n in 18 19 20 21 22 23 24 25; do
-    expect_fail 1 "greedy$n accepted" ./seed/ache check /tmp/ache-greedy$n.ache 2>/dev/null
+    expect_fail 1 "greedy$n accepted" "$SEED" check $T/ache-greedy$n.ache 2>/dev/null
 done
-./seed/ache check /tmp/ache-greedy19.ache 2> /tmp/ache-seed.err || true
-printf "error 3:2 expected expression, got '+'\n" | diff - /tmp/ache-seed.err
-./seed/ache emit-c /tmp/ache-greedy1.ache > /tmp/ache-greedy1.c
-cc -O2 -Wall -Wextra -Werror -o /tmp/ache-greedy1 /tmp/ache-greedy1.c
-printf '1\n' | diff - <(/tmp/ache-greedy1)
-./seed/ache emit-c /tmp/ache-greedy2.ache > /tmp/ache-greedy2.c
-cc -O2 -Wall -Wextra -Werror -o /tmp/ache-greedy2 /tmp/ache-greedy2.c
-printf '20\n' | diff - <(/tmp/ache-greedy2)
+"$SEED" check $T/ache-greedy19.ache 2> $T/ache-seed.err || true
+printf "error 3:2 expected expression, got '+'\n" | diff - $T/ache-seed.err
+"$SEED" emit-c $T/ache-greedy1.ache > $T/ache-greedy1.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-greedy1 $T/ache-greedy1.c
+printf '1\n' | diff - <($T/ache-greedy1)
+"$SEED" emit-c $T/ache-greedy2.ache > $T/ache-greedy2.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-greedy2 $T/ache-greedy2.c
+printf '20\n' | diff - <($T/ache-greedy2)
 # stage 2: the Ache-written emitter, compiled from its own output,
 # emits byte-identical C for itself again
 "$T/ache-emit" compiler/emit.ache > "$T/ache-stage2.c"
@@ -6465,112 +6465,112 @@ rm -f $T/ache-budget-data.bin $T/ache-budget-1024.ache $T/ache-budget-1025.ache
 # printable ASCII and valid UTF-8 pass through unchanged.
 pe_expect() {
     pe_label=$1; pe_rc_want=$2; pe_err_want=$3; shift 3
-    pe_rc=0; LC_ALL=C $TO "$@" > /tmp/ache-pe.out 2> /tmp/ache-pe.err || pe_rc=$?
+    pe_rc=0; LC_ALL=C $TO "$@" > $T/ache-pe.out 2> $T/ache-pe.err || pe_rc=$?
     [ $pe_rc -eq "$pe_rc_want" ] || { echo "FAIL path-esc $pe_label rc=$pe_rc want $pe_rc_want"; exit 1; }
-    printf '%s\n' "$pe_err_want" > /tmp/ache-pe.want
-    cmp /tmp/ache-pe.want /tmp/ache-pe.err || { echo "FAIL path-esc $pe_label err"; od -c /tmp/ache-pe.err | head -5; exit 1; }
+    printf '%s\n' "$pe_err_want" > $T/ache-pe.want
+    cmp $T/ache-pe.want $T/ache-pe.err || { echo "FAIL path-esc $pe_label err"; od -c $T/ache-pe.err | head -5; exit 1; }
 }
-pe_esc=$(printf '/tmp/ache-pe-\033[2Jx')
-pe_esc_want='/tmp/ache-pe-\x1b[2Jx'
-pe_expect "seed missing" 2 "$pe_esc_want: No such file or directory" ./seed/ache check "$pe_esc"
-pe_expect "seedlex missing" 2 "$pe_esc_want: No such file or directory" /tmp/ache-seedlex "$pe_esc"
+pe_esc=$(printf '$T/ache-pe-\033[2Jx')
+pe_esc_want='$T/ache-pe-\x1b[2Jx'
+pe_expect "seed missing" 2 "$pe_esc_want: No such file or directory" "$SEED" check "$pe_esc"
+pe_expect "seedlex missing" 2 "$pe_esc_want: No such file or directory" $T/ache-seedlex "$pe_esc"
 for pe_m in lex parse check emit; do
-    pe_expect "mirror $pe_m missing" 2 "cannot open $pe_esc_want" /tmp/ache-$pe_m "$pe_esc"
+    pe_expect "mirror $pe_m missing" 2 "cannot open $pe_esc_want" $T/ache-$pe_m "$pe_esc"
 done
-pe_nl=$(printf '/tmp/ache-pe-a\nb')
-pe_expect "seed newline" 2 '/tmp/ache-pe-a\x0ab: No such file or directory' ./seed/ache check "$pe_nl"
-pe_c1=$(printf '/tmp/ache-pe-\302\205x')
-pe_expect "seed C1" 2 '/tmp/ache-pe-\xc2\x85x: No such file or directory' ./seed/ache check "$pe_c1"
-pe_inv=$(printf '/tmp/ache-pe-\377\376')
-pe_expect "seed invalid utf8" 2 '/tmp/ache-pe-\xff\xfe: No such file or directory' ./seed/ache check "$pe_inv"
-pe_bidi=$(printf '/tmp/ache-pe-a\342\200\256b')
-pe_expect "seed bidi" 2 '/tmp/ache-pe-a\xe2\x80\xaeb: No such file or directory' ./seed/ache check "$pe_bidi"
-pe_bs='/tmp/ache-pe-a\x1bb'
-pe_expect "seed backslash" 2 '/tmp/ache-pe-a\x5cx1bb: No such file or directory' ./seed/ache check "$pe_bs"
-pe_utf=$(printf '/tmp/ache-pe-caf\303\251')
-pe_expect "seed utf8 unchanged" 2 "$pe_utf: No such file or directory" ./seed/ache check "$pe_utf"
-pe_expect "mirror utf8 unchanged" 2 "cannot open $pe_utf" /tmp/ache-check "$pe_utf"
+pe_nl=$(printf '$T/ache-pe-a\nb')
+pe_expect "seed newline" 2 '$T/ache-pe-a\x0ab: No such file or directory' "$SEED" check "$pe_nl"
+pe_c1=$(printf '$T/ache-pe-\302\205x')
+pe_expect "seed C1" 2 '$T/ache-pe-\xc2\x85x: No such file or directory' "$SEED" check "$pe_c1"
+pe_inv=$(printf '$T/ache-pe-\377\376')
+pe_expect "seed invalid utf8" 2 '$T/ache-pe-\xff\xfe: No such file or directory' "$SEED" check "$pe_inv"
+pe_bidi=$(printf '$T/ache-pe-a\342\200\256b')
+pe_expect "seed bidi" 2 '$T/ache-pe-a\xe2\x80\xaeb: No such file or directory' "$SEED" check "$pe_bidi"
+pe_bs='$T/ache-pe-a\x1bb'
+pe_expect "seed backslash" 2 '$T/ache-pe-a\x5cx1bb: No such file or directory' "$SEED" check "$pe_bs"
+pe_utf=$(printf '$T/ache-pe-caf\303\251')
+pe_expect "seed utf8 unchanged" 2 "$pe_utf: No such file or directory" "$SEED" check "$pe_utf"
+pe_expect "mirror utf8 unchanged" 2 "cannot open $pe_utf" $T/ache-check "$pe_utf"
 # NUL and source-too-large name the path identically everywhere.
-pe_nul=$(printf '/tmp/ache-pe-nul\033\007.ache')
+pe_nul=$(printf '$T/ache-pe-nul\033\007.ache')
 printf 'fn main() {}\0' > "$pe_nul"
-pe_expect "seed NUL" 1 'error: NUL byte in /tmp/ache-pe-nul\x1b\x07.ache' ./seed/ache check "$pe_nul"
+pe_expect "seed NUL" 1 'error: NUL byte in $T/ache-pe-nul\x1b\x07.ache' "$SEED" check "$pe_nul"
 for pe_m in lex parse check emit; do
-    pe_expect "mirror $pe_m NUL" 1 'error: NUL byte in /tmp/ache-pe-nul\x1b\x07.ache' /tmp/ache-$pe_m "$pe_nul"
+    pe_expect "mirror $pe_m NUL" 1 'error: NUL byte in $T/ache-pe-nul\x1b\x07.ache' $T/ache-$pe_m "$pe_nul"
 done
 rm -f "$pe_nul"
-pe_big=$(printf '/tmp/ache-pe-big\033.ache')
+pe_big=$(printf '$T/ache-pe-big\033.ache')
 { printf '//'; head -c 2000 /dev/zero | tr '\0' x; printf '\nfn main() {}\n'; } > "$pe_big"
-pe_rc=0; ACHE_MAX_SOURCE_BYTES=1024 ./seed/ache check "$pe_big" > /tmp/ache-pe.out 2> /tmp/ache-pe.err || pe_rc=$?
-[ $pe_rc -eq 2 ] && [ "$(cat /tmp/ache-pe.err)" = '/tmp/ache-pe-big\x1b.ache: source too large (limit 1024 bytes)' ] || { echo "FAIL path-esc seed too large rc=$pe_rc"; exit 1; }
+pe_rc=0; ACHE_MAX_SOURCE_BYTES=1024 "$SEED" check "$pe_big" > $T/ache-pe.out 2> $T/ache-pe.err || pe_rc=$?
+[ $pe_rc -eq 2 ] && [ "$(cat $T/ache-pe.err)" = '$T/ache-pe-big\x1b.ache: source too large (limit 1024 bytes)' ] || { echo "FAIL path-esc seed too large rc=$pe_rc"; exit 1; }
 for pe_m in lex parse check emit; do
-    pe_rc=0; ACHE_MAX_SOURCE_BYTES=1024 /tmp/ache-$pe_m "$pe_big" > /tmp/ache-pe.out 2> /tmp/ache-pe.err || pe_rc=$?
-    [ $pe_rc -eq 2 ] && [ "$(cat /tmp/ache-pe.err)" = '/tmp/ache-pe-big\x1b.ache: source too large (limit 1024 bytes)' ] || { echo "FAIL path-esc mirror $pe_m too large rc=$pe_rc"; exit 1; }
+    pe_rc=0; ACHE_MAX_SOURCE_BYTES=1024 $T/ache-$pe_m "$pe_big" > $T/ache-pe.out 2> $T/ache-pe.err || pe_rc=$?
+    [ $pe_rc -eq 2 ] && [ "$(cat $T/ache-pe.err)" = '$T/ache-pe-big\x1b.ache: source too large (limit 1024 bytes)' ] || { echo "FAIL path-esc mirror $pe_m too large rc=$pe_rc"; exit 1; }
 done
 rm -f "$pe_big"
 # Module, pack and usage surfaces.
-pe_mod=$(printf '/tmp/ache-pe-mod\033.acheb')
+pe_mod=$(printf '$T/ache-pe-mod\033.acheb')
 printf 'not a module at all' > "$pe_mod"
-pe_expect "info bad magic" 1 '/tmp/ache-pe-mod\x1b.acheb: not an ache module (bad magic)' ./seed/ache info "$pe_mod"
+pe_expect "info bad magic" 1 '$T/ache-pe-mod\x1b.acheb: not an ache module (bad magic)' "$SEED" info "$pe_mod"
 rm -f "$pe_mod"
-pe_link=$(printf '/tmp/ache-pe-link\033.acheb')
-ln -sf /tmp/ache-pe-target "$pe_link"
-pe_expect "pack symlink" 2 'pack: /tmp/ache-pe-link\x1b.acheb is a symlink; refusing to replace it' ./seed/ache pack examples/fib.ache "$pe_link"
+pe_link=$(printf '$T/ache-pe-link\033.acheb')
+ln -sf $T/ache-pe-target "$pe_link"
+pe_expect "pack symlink" 2 'pack: $T/ache-pe-link\x1b.acheb is a symlink; refusing to replace it' "$SEED" pack examples/fib.ache "$pe_link"
 rm -f "$pe_link"
-pe_out=$(printf '/tmp/ache-pe-out\033.acheb')
+pe_out=$(printf '$T/ache-pe-out\033.acheb')
 rm -f "$pe_out"
-./seed/ache pack examples/fib.ache "$pe_out" > /tmp/ache-pe.out 2> /tmp/ache-pe.err
-grep -q '^/tmp/ache-pe-out\\x1b\.acheb: ' /tmp/ache-pe.out || { echo "FAIL path-esc pack success line"; od -c /tmp/ache-pe.out | head -3; exit 1; }
+"$SEED" pack examples/fib.ache "$pe_out" > $T/ache-pe.out 2> $T/ache-pe.err
+grep -q '^$T/ache-pe-out\\x1b\.acheb: ' $T/ache-pe.out || { echo "FAIL path-esc pack success line"; od -c $T/ache-pe.out | head -3; exit 1; }
 rm -f "$pe_out"
 pe_cmd=$(printf 'bogus\033[2J')
-pe_rc=0; ./seed/ache "$pe_cmd" > /tmp/ache-pe.out 2> /tmp/ache-pe.err || pe_rc=$?
-[ $pe_rc -eq 2 ] && head -1 /tmp/ache-pe.err | grep -Fxq 'unknown command bogus\x1b[2J' || { echo "FAIL path-esc unknown command rc=$pe_rc"; exit 1; }
+pe_rc=0; "$SEED" "$pe_cmd" > $T/ache-pe.out 2> $T/ache-pe.err || pe_rc=$?
+[ $pe_rc -eq 2 ] && head -1 $T/ache-pe.err | grep -Fxq 'unknown command bogus\x1b[2J' || { echo "FAIL path-esc unknown command rc=$pe_rc"; exit 1; }
 # Runtime traps in generated programs.
-printf 'fn main() { print(read_file(arg(1))) }\n' > /tmp/ache-pe-rf.ache
-./seed/ache emit-c /tmp/ache-pe-rf.ache > /tmp/ache-pe-rf.c
-cc -O2 -Wall -Wextra -Werror -o /tmp/ache-pe-rf /tmp/ache-pe-rf.c
-pe_expect "runtime cannot open" 2 "cannot open $pe_esc_want" /tmp/ache-pe-rf "$pe_esc"
-printf 'fn main() { print(len(list_dir(arg(1)))) }\n' > /tmp/ache-pe-ld.ache
-./seed/ache emit-c /tmp/ache-pe-ld.ache > /tmp/ache-pe-ld.c
-cc -O2 -Wall -Wextra -Werror -o /tmp/ache-pe-ld /tmp/ache-pe-ld.c
-pe_expect "runtime cannot open directory" 2 "cannot open directory $pe_esc_want" /tmp/ache-pe-ld "$pe_esc"
+printf 'fn main() { print(read_file(arg(1))) }\n' > $T/ache-pe-rf.ache
+"$SEED" emit-c $T/ache-pe-rf.ache > $T/ache-pe-rf.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-pe-rf $T/ache-pe-rf.c
+pe_expect "runtime cannot open" 2 "cannot open $pe_esc_want" $T/ache-pe-rf "$pe_esc"
+printf 'fn main() { print(len(list_dir(arg(1)))) }\n' > $T/ache-pe-ld.ache
+"$SEED" emit-c $T/ache-pe-ld.ache > $T/ache-pe-ld.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-pe-ld $T/ache-pe-ld.c
+pe_expect "runtime cannot open directory" 2 "cannot open directory $pe_esc_want" $T/ache-pe-ld "$pe_esc"
 # elf demo cannot-write surface.
-pe_elf=$(printf '/tmp/ache-pe-nodir\033/x')
-pe_expect "elf cannot write" 2 'error: cannot write /tmp/ache-pe-nodir\x1b/x' /tmp/ache-elf "$pe_elf"
+pe_elf=$(printf '$T/ache-pe-nodir\033/x')
+pe_expect "elf cannot write" 2 'error: cannot write $T/ache-pe-nodir\x1b/x' $T/ache-elf "$pe_elf"
 echo "PASS path escaping in diagnostics"
 
 # Echo rendering: map keys and quoted token/name text use the
 # same \xNN scheme as paths, in seed, mirrors and runtime.
-cat > /tmp/ache-ee-key.ache <<'EOF'
+cat > $T/ache-ee-key.ache <<'EOF'
 fn main() -> int {
     let mut m = map_new()
     print(map_get(m, arg(1)))
     return 0
 }
 EOF
-./seed/ache emit-c /tmp/ache-ee-key.ache > /tmp/ache-ee-seed.c
-cc -O2 -Wall -Wextra -Werror -o /tmp/ache-ee-seed /tmp/ache-ee-seed.c
-/tmp/ache-emit /tmp/ache-ee-key.ache > /tmp/ache-ee-mirror.c
-cc -O2 -Wall -Wextra -Werror -o /tmp/ache-ee-mirror /tmp/ache-ee-mirror.c
+"$SEED" emit-c $T/ache-ee-key.ache > $T/ache-ee-seed.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-ee-seed $T/ache-ee-seed.c
+$T/ache-emit $T/ache-ee-key.ache > $T/ache-ee-mirror.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-ee-mirror $T/ache-ee-mirror.c
 ee_key=$(printf 'a\033[2Jb\nc')
-pe_expect "map key seed runtime" 1 'key not found: a\x1b[2Jb\x0ac' /tmp/ache-ee-seed "$ee_key"
-pe_expect "map key mirror runtime" 1 'key not found: a\x1b[2Jb\x0ac' /tmp/ache-ee-mirror "$ee_key"
-pe_expect "map key normal unchanged" 1 'key not found: plain-key_1' /tmp/ache-ee-seed 'plain-key_1'
+pe_expect "map key seed runtime" 1 'key not found: a\x1b[2Jb\x0ac' $T/ache-ee-seed "$ee_key"
+pe_expect "map key mirror runtime" 1 'key not found: a\x1b[2Jb\x0ac' $T/ache-ee-mirror "$ee_key"
+pe_expect "map key normal unchanged" 1 'key not found: plain-key_1' $T/ache-ee-seed 'plain-key_1'
 ee_utf=$(printf 'caf\303\251')
-pe_expect "map key utf8 unchanged" 1 "key not found: $ee_utf" /tmp/ache-ee-seed "$ee_utf"
-pe_expect "map key backslash" 1 'key not found: a\x5cx1bb' /tmp/ache-ee-seed 'a\x1bb'
+pe_expect "map key utf8 unchanged" 1 "key not found: $ee_utf" $T/ache-ee-seed "$ee_utf"
+pe_expect "map key backslash" 1 'key not found: a\x5cx1bb' $T/ache-ee-seed 'a\x1bb'
 ee_c1=$(printf 'a\302\205b')
-pe_expect "map key C1" 1 'key not found: a\xc2\x85b' /tmp/ache-ee-seed "$ee_c1"
+pe_expect "map key C1" 1 'key not found: a\xc2\x85b' $T/ache-ee-seed "$ee_c1"
 ee_inv=$(printf 'a\377b')
-pe_expect "map key invalid utf8" 1 'key not found: a\xffb' /tmp/ache-ee-seed "$ee_inv"
+pe_expect "map key invalid utf8" 1 'key not found: a\xffb' $T/ache-ee-seed "$ee_inv"
 ee_bidi=$(printf 'a\342\200\256b')
-pe_expect "map key bidi" 1 'key not found: a\xe2\x80\xaeb' /tmp/ache-ee-mirror "$ee_bidi"
-pe_expect "map key empty" 1 'key not found: ' /tmp/ache-ee-seed ''
+pe_expect "map key bidi" 1 'key not found: a\xe2\x80\xaeb' $T/ache-ee-mirror "$ee_bidi"
+pe_expect "map key empty" 1 'key not found: ' $T/ache-ee-seed ''
 # Token text quoting: backslash and C1 in a string literal.
-printf 'fn main() -> int { let s = "a\\nb"; return 0 }\n' > /tmp/ache-ee-tok.ache
-./seed/ache lex /tmp/ache-ee-tok.ache > /tmp/ache-ee-seed.tokens
-/tmp/ache-lex /tmp/ache-ee-tok.ache > /tmp/ache-ee-mirror.tokens
-cmp /tmp/ache-ee-seed.tokens /tmp/ache-ee-mirror.tokens || { echo "FAIL echo-esc token dump seed/mirror"; exit 1; }
-grep -qx 'STRING 1:28 "a\\x5cnb"' /tmp/ache-ee-seed.tokens || { echo "FAIL echo-esc token backslash"; cat /tmp/ache-ee-seed.tokens; exit 1; }
+printf 'fn main() -> int { let s = "a\\nb"; return 0 }\n' > $T/ache-ee-tok.ache
+"$SEED" lex $T/ache-ee-tok.ache > $T/ache-ee-seed.tokens
+$T/ache-lex $T/ache-ee-tok.ache > $T/ache-ee-mirror.tokens
+cmp $T/ache-ee-seed.tokens $T/ache-ee-mirror.tokens || { echo "FAIL echo-esc token dump seed/mirror"; exit 1; }
+grep -qx 'STRING 1:28 "a\\x5cnb"' $T/ache-ee-seed.tokens || { echo "FAIL echo-esc token backslash"; cat $T/ache-ee-seed.tokens; exit 1; }
 echo "PASS echo escaping in diagnostics and traps"
 
 # pack is deterministic: same source bytes, same module bytes,
@@ -6648,14 +6648,14 @@ if printf 'int main(void){return 0;}\n' > $T/ache-san-probe.c && \
     # loader validation sets and pattern-key cache)
     for spec in "check examples/match.ache" "check compiler/emit.ache" \
                 "emit-c compiler/emit.ache" \
-                "pack compiler/emit.ache /tmp/ache-san-emit.acheb" \
-                "info /tmp/ache-san-emit.acheb" \
-                "dump /tmp/ache-san-emit.acheb"; do
-        ASAN_OPTIONS=detect_leaks=1 $TO /tmp/ache-seed-asan $spec \
-            > /tmp/ache-san.out 2> /tmp/ache-san.err || {
-            echo "FAIL sanitizer leak gate: $spec"; head -20 /tmp/ache-san.err; exit 1; }
-        if grep -qiE 'sanitizer|runtime error' /tmp/ache-san.err; then
-            echo "FAIL sanitizer leak gate: $spec"; head -20 /tmp/ache-san.err; exit 1
+                "pack compiler/emit.ache $T/ache-san-emit.acheb" \
+                "info $T/ache-san-emit.acheb" \
+                "dump $T/ache-san-emit.acheb"; do
+        ASAN_OPTIONS=detect_leaks=1 $TO $T/ache-seed-asan $spec \
+            > $T/ache-san.out 2> $T/ache-san.err || {
+            echo "FAIL sanitizer leak gate: $spec"; head -20 $T/ache-san.err; exit 1; }
+        if grep -qiE 'sanitizer|runtime error' $T/ache-san.err; then
+            echo "FAIL sanitizer leak gate: $spec"; head -20 $T/ache-san.err; exit 1
         fi
     done
     if command -v python3 > /dev/null 2>&1; then
