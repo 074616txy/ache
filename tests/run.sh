@@ -10115,8 +10115,31 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-url-driver" "$T/ache-url-driver.c"
 command -v python3 > /dev/null 2>&1 || { echo "FAIL url differential needs python3"; exit 1; }
 python3 - "$T/ache-url-driver" <<'PYEOF' || { echo "FAIL url differential"; exit 1; }
 import random, subprocess, sys
-from urllib.parse import (urlsplit, urlunsplit, urljoin, quote,
-                          quote_plus, parse_qsl)
+import urllib.parse
+from urllib.parse import (urlsplit, urljoin, quote, quote_plus,
+                          parse_qsl, uses_netloc)
+
+# Python 3.13 changed urlunsplit: a netloc-using scheme no longer
+# forces "//" (and a leading slash) onto a bare relative path, so
+# urlunsplit(("http", "", "path", "", "")) is "http:path", not
+# "http:///path". std/url.ache follows the current rule; pin it
+# here so the differential does not depend on the host Python.
+def urlunsplit(parts):
+    scheme, netloc, url, query, fragment = parts
+    if netloc or (scheme and scheme in uses_netloc and
+                  (not url or url.startswith("/"))):
+        if netloc and url and not url.startswith("/"):
+            url = "/" + url
+        url = "//" + netloc + url
+    if scheme:
+        url = scheme + ":" + url
+    if query:
+        url = url + "?" + query
+    if fragment:
+        url = url + "#" + fragment
+    return url
+
+urllib.parse.urlunsplit = urlunsplit
 DRIVER = sys.argv[1]
 fails = 0
 total = 0

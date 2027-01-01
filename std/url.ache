@@ -34,8 +34,9 @@
 //   same. Only netloc bracket errors fail the split; a bad port is
 //   reported by url_port, not here, as Python raises lazily.
 // - url_unsplit(parts) -> string and url_build(scheme, netloc,
-//   path, query, fragment) -> string: Python urlunsplit. A netloc,
-//   or a scheme that uses one, puts "//" back; empty query and
+//   path, query, fragment) -> string: Python urlunsplit. A netloc
+//   puts "//" back, as does a netloc-using scheme with an empty
+//   or slash-led path; empty query and
 //   fragment markers are dropped, so split-then-unsplit can lose
 //   redundant delimiters but never component text.
 // - url_join(base, ref) -> string: Python urljoin, relative
@@ -506,9 +507,13 @@ fn url_split(s: string) -> UrlParts {
 fn url_build(scheme: string, netloc: string, path: string,
         query: string, fragment: string) -> string {
     let mut url = path
+    // The "//" comes back for a netloc, or for a scheme that uses
+    // one when the path is empty or slash-led; a bare relative
+    // path under such a scheme stays bare ("http:path"), which
+    // is the current Python urlunsplit rule.
     if netloc != "" || (scheme != "" && url_uses_netloc(scheme) &&
-            !starts_with(url, "//")) {
-        if url != "" && !starts_with(url, "/") {
+            (url == "" || starts_with(url, "/"))) {
+        if netloc != "" && url != "" && !starts_with(url, "/") {
             url = "/" + url
         }
         url = "//" + netloc + url
