@@ -4958,7 +4958,7 @@ fn build_code() {
     label_define(str_fn)
     emit_str(alloc_fn, memcpy_fn)
     label_define(parse_int_fn)
-    emit_parse_int(trap_parse_invalid, trap_parse_range)
+    emit_parse_int(trap_parse_invalid, trap_parse_range, false)
     label_define(trap_parse_invalid)
     emit_trap_stub(msg_parse_invalid, 27, write_fn)
     label_define(trap_parse_range)
