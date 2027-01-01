@@ -944,7 +944,25 @@ fn parse_program() -> int {
 
 // ---------- checker ----------
 // Type tags: 0 int, 1 float, 2 bool, 3 string, 4 void, 5 unknown,
-// 6 array, 7 struct, 8 map, 9 string array, 10 enum, 11 nil.
+// 6 array, 7 struct, 8 map, 9 string array, 10 enum, 11 nil,
+// 12 float array, 13 bool array.
+
+fn is_array_ty(t: int) -> bool {
+    return t == 6 || t == 9 || t == 12 || t == 13
+}
+
+fn array_elem_ty(t: int) -> int {
+    if t == 9 {
+        return 3
+    }
+    if t == 12 {
+        return 1
+    }
+    if t == 13 {
+        return 2
+    }
+    return 0
+}
 
 let mut sym_name = [""]
 let mut sym_ty = [0]
@@ -1218,7 +1236,7 @@ fn expr_aliases_immutable(idx: int, shadow: string) -> bool {
             return false
         }
         let t = infer(idx)
-        return (t == 6 || t == 9 || t == 8) &&
+        return (is_array_ty(t) || t == 8) &&
                lookup_mutable(ntext[idx]) == 0
     }
     if kind == "match" {
@@ -1448,8 +1466,18 @@ fn infer_compute(idx: int) -> int {
         return 0
     }
     if kind == "array" {
-        if nchild[idx] >= 0 && infer(nchild[idx]) == 3 {
+        if nchild[idx] < 0 {
+            return 6
+        }
+        let et = infer(nchild[idx])
+        if et == 3 {
             return 9
+        }
+        if et == 1 {
+            return 12
+        }
+        if et == 2 {
+            return 13
         }
         return 6
     }
@@ -1502,10 +1530,7 @@ fn infer_compute(idx: int) -> int {
         return 0
     }
     if kind == "index" {
-        if infer(nchild[idx]) == 9 {
-            return 3
-        }
-        return 0
+        return array_elem_ty(infer(nchild[idx]))
     }
     if kind == "call" {
         let f = nchild[idx]
@@ -1525,16 +1550,10 @@ fn infer_compute(idx: int) -> int {
                 return infer(nnext[f])
             }
             if ntext[f] == "pop" && nnext[f] >= 0 {
-                if infer(nnext[f]) == 9 {
-                    return 3
-                }
-                return 0
+                return array_elem_ty(infer(nnext[f]))
             }
             if ntext[f] == "remove_at" && nnext[f] >= 0 {
-                if infer(nnext[f]) == 9 {
-                    return 3
-                }
-                return 0
+                return array_elem_ty(infer(nnext[f]))
             }
             let r = builtin_ret(ntext[f])
             if r >= 0 {
@@ -1918,11 +1937,10 @@ fn check_mutable_place(a0: int, immut_msg: string, place_msg: string,
     }
 }
 
-// Let annotation types: the scalars and the two array types the
-// checker actually has. [float] and [bool] name nothing -- array
-// literals reject those elements and there is no tag for them --
-// and struct/enum/map annotations wait for the type foundation,
-// so all of those are unknown types here, spelled as written.
+// Let annotation types: the scalars and the four array types the
+// checker actually has. Struct/enum/map annotations wait for the
+// type foundation, so those are unknown types here, spelled as
+// written.
 fn annotation_spelling(annot: int) -> string {
     if nkind[annot] == "ident" {
         return ntext[annot]
@@ -1953,6 +1971,10 @@ fn let_annotation_ty(let_node: int) -> int {
         ty = 6
     } else if ntext[nchild[annot]] == "string" {
         ty = 9
+    } else if ntext[nchild[annot]] == "float" {
+        ty = 12
+    } else if ntext[nchild[annot]] == "bool" {
+        ty = 13
     }
     if ty == 5 {
         check_node = annot
@@ -2052,7 +2074,7 @@ fn check_stmt(idx: int) {
         check_node = it
         let tt = infer(it)
         let is_range = nkind[it] == "bin" && ntext[it] == ".."
-        if !is_range && tt != 6 && tt != 9 && tt != 5 {
+        if !is_range && !is_array_ty(tt) && tt != 5 {
             check_die("for needs a range or array in", "for")
         }
         if is_range {
@@ -2072,11 +2094,7 @@ fn check_stmt(idx: int) {
             check_die("reserved name", ntext[idx])
         }
         let saved = nsyms
-        let mut ty = 0
-        if infer(child_at(idx, 0)) == 9 {
-            ty = 3
-        }
-        sym_add(ntext[idx], ty, "", 0)
+        sym_add(ntext[idx], array_elem_ty(infer(child_at(idx, 0))), "", 0)
         loop_depth += 1
         check_block(child_at(idx, 1))
         loop_depth -= 1
@@ -2358,7 +2376,7 @@ fn check_call(idx: int) {
             check_die("wrong argument count for", name)
         }
         let t = infer(nnext[f])
-        if t == 6 || t == 9 || t == 8 || t == 7 || t == 10 || t == 4 {
+        if is_array_ty(t) || t == 8 || t == 7 || t == 10 || t == 4 {
             check_die("cannot print this type with", name)
         }
     } else if name == "len" {
@@ -2367,7 +2385,7 @@ fn check_call(idx: int) {
             check_die("wrong argument count for", name)
         }
         let t = infer(nnext[f])
-        if t != 3 && t != 6 && t != 9 && t != 5 {
+        if t != 3 && !is_array_ty(t) && t != 5 {
             check_die("len needs string or array:", name)
         }
     } else if name == "push" {
@@ -2380,14 +2398,11 @@ fn check_call(idx: int) {
                             "invalid push target:", name)
         check_node = f
         let t = infer(a0)
-        if t != 6 && t != 9 && t != 5 {
+        if !is_array_ty(t) && t != 5 {
             check_die("push needs an array:", name)
         }
         let vt = infer(nnext[a0])
-        let mut want = 0
-        if t == 9 {
-            want = 3
-        }
+        let want = array_elem_ty(t)
         if vt != want && vt != 5 {
             check_die("push value type mismatch:", name)
         }
@@ -2401,7 +2416,7 @@ fn check_call(idx: int) {
                             "invalid insert target:", name)
         check_node = f
         let t = infer(a0)
-        if t != 6 && t != 9 && t != 5 {
+        if !is_array_ty(t) && t != 5 {
             check_die("insert needs an array:", name)
         }
         let it = infer(nnext[a0])
@@ -2409,10 +2424,7 @@ fn check_call(idx: int) {
             check_die("insert index needs int:", name)
         }
         let vt = infer(nnext[nnext[a0]])
-        let mut want = 0
-        if t == 9 {
-            want = 3
-        }
+        let want = array_elem_ty(t)
         if vt != want && vt != 5 {
             check_die("insert value type mismatch:", name)
         }
@@ -2426,7 +2438,7 @@ fn check_call(idx: int) {
                             "invalid clear target:", name)
         check_node = f
         let t = infer(a0)
-        if t != 6 && t != 9 && t != 5 {
+        if !is_array_ty(t) && t != 5 {
             check_die("clear needs an array:", name)
         }
     } else if name == "truncate" {
@@ -2439,7 +2451,7 @@ fn check_call(idx: int) {
                             "invalid truncate target:", name)
         check_node = f
         let t = infer(a0)
-        if t != 6 && t != 9 && t != 5 {
+        if !is_array_ty(t) && t != 5 {
             check_die("truncate needs an array:", name)
         }
         let it = infer(nnext[a0])
@@ -2456,7 +2468,7 @@ fn check_call(idx: int) {
                             "invalid swap target:", name)
         check_node = f
         let t = infer(a0)
-        if t != 6 && t != 9 && t != 5 {
+        if !is_array_ty(t) && t != 5 {
             check_die("swap needs an array:", name)
         }
         let it = infer(nnext[a0])
@@ -2477,8 +2489,8 @@ fn check_call(idx: int) {
                             "invalid sort target:", name)
         check_node = f
         let t = infer(a0)
-        if t != 6 && t != 5 {
-            check_die("sort needs an int array:", name)
+        if t != 6 && t != 12 && t != 13 && t != 5 {
+            check_die("sort needs an int, float or bool array:", name)
         }
     } else if name == "sort_strings" {
         if nargs != 1 {
@@ -2503,7 +2515,7 @@ fn check_call(idx: int) {
                             "invalid reverse target:", name)
         check_node = f
         let t = infer(a0)
-        if t != 6 && t != 9 && t != 5 {
+        if !is_array_ty(t) && t != 5 {
             check_die("reverse needs an array:", name)
         }
     } else if name == "pop" {
@@ -2516,7 +2528,7 @@ fn check_call(idx: int) {
                             "invalid pop target:", name)
         check_node = f
         let t = infer(a0)
-        if t != 6 && t != 9 && t != 5 {
+        if !is_array_ty(t) && t != 5 {
             check_die("pop needs an array:", name)
         }
     } else if name == "remove_at" {
@@ -2529,7 +2541,7 @@ fn check_call(idx: int) {
                             "invalid remove_at target:", name)
         check_node = f
         let t = infer(a0)
-        if t != 6 && t != 9 && t != 5 {
+        if !is_array_ty(t) && t != 5 {
             check_die("remove_at needs an array:", name)
         }
         let it = infer(nnext[a0])
@@ -2566,7 +2578,7 @@ fn check_call(idx: int) {
             check_die("wrong argument count for", name)
         }
         let t = infer(nnext[f])
-        if t != 6 && t != 9 && t != 8 && t != 3 && t != 5 {
+        if !is_array_ty(t) && t != 8 && t != 3 && t != 5 {
             check_die("copy needs an array, map or string:", name)
         }
     } else if name == "signum" {
@@ -2648,7 +2660,7 @@ fn check_call(idx: int) {
             let want = builtin_arg_ty(name, ai)
             let t = infer(a)
             if want == -1 {
-                if t == 6 || t == 9 || t == 8 || t == 7 || t == 10 ||
+                if is_array_ty(t) || t == 8 || t == 7 || t == 10 ||
                    t == 4 {
                     check_die("cannot print this type with", name)
                 }
@@ -3221,7 +3233,7 @@ fn check_expr_inner(idx: int) {
         check_node = idx
         let bt = infer(nchild[idx])
         let it = infer(nnext[nchild[idx]])
-        if bt != 6 && bt != 9 && bt != 5 {
+        if !is_array_ty(bt) && bt != 5 {
             check_die("indexing non-array", "[]")
         }
         if it != 0 && it != 5 {
@@ -3238,10 +3250,10 @@ fn check_expr_inner(idx: int) {
             if elem_ty == 5 {
                 elem_ty = t
             }
-            if (t != 0 && t != 3 && t != 5) ||
+            if (t != 0 && t != 3 && t != 1 && t != 2 && t != 5) ||
                (elem_ty != 5 && t != 5 && t != elem_ty) {
                 check_node = c
-                check_die("array elements must be all int or all string", "[]")
+                check_die("array elements must be all one type: int, string, float or bool", "[]")
             }
             c = nnext[c]
         }
@@ -3338,7 +3350,7 @@ fn check_expr_inner(idx: int) {
                     if ta != tb {
                         check_die("comparing different types with", op)
                     }
-                    if ta == 7 || ta == 6 || ta == 9 ||
+                    if ta == 7 || is_array_ty(ta) ||
                        ta == 8 || ta == 4 {
                         check_die("values of this type cannot be compared with",
                                   op)
