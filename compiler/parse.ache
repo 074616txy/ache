@@ -523,18 +523,90 @@ fn dump_check(idx: int, depth: int) {
     }
 }
 
-fn dump(idx: int, depth: int) {
-    if depth == 0 {
-        dump_check(idx, 0)
+// Dump output is budgeted exactly as in the seed: the whole
+// dump stays within dump_budget bytes (ACHE_MAX_DUMP_BYTES,
+// parsed in main), eliding whole subtrees that no longer fit
+// and ending with one marker line. Line lengths are exact, so
+// seed parse, module dump and this mirror agree byte for byte.
+let mut dump_budget = 4194304
+let mut dump_emitted = 0
+let mut dump_elided_nodes = 0
+let mut dump_marker_reserve = 0
+let mut dump_eliding = 0
+let mut dump_bytes_acc = 0
+let mut dump_spaces = ""
+
+fn dump_line_len(idx: int, depth: int) -> int {
+    let mut n = depth * 2 + 1 + len(nkind[idx])
+    if ntext[idx] != "" {
+        n += 1 + len(esc(ntext[idx]))
     }
-    let mut indent = ""
-    for i in 0..depth {
-        indent += "  "
+    if nchild[idx] < 0 {
+        return n + 2
     }
+    return n + 1
+}
+
+fn dump_count_nodes(idx: int) -> int {
+    let mut n = 1
+    let mut c = nchild[idx]
+    while c >= 0 {
+        n += dump_count_nodes(c)
+        c = nnext[c]
+    }
+    return n
+}
+
+fn dump_measure(idx: int, depth: int) {
+    if dump_bytes_acc > dump_budget {
+        return
+    }
+    dump_bytes_acc += dump_line_len(idx, depth)
+    if nchild[idx] >= 0 {
+        let mut c = nchild[idx]
+        while c >= 0 {
+            dump_measure(c, depth + 1)
+            c = nnext[c]
+        }
+        dump_bytes_acc += depth * 2 + 2
+    }
+}
+
+fn dump_node(idx: int, depth: int, close_reserve: int) {
+    let mut future_close = close_reserve
+    if nchild[idx] >= 0 {
+        future_close += depth * 2 + 2
+    }
+    // Lower-bound check first, as in the seed: exact line
+    // length escapes the text, which elided nodes must not pay.
+    let mut line_lb = depth * 2 + 1 + len(nkind[idx])
+    if ntext[idx] != "" {
+        line_lb += 1 + len(ntext[idx])
+    }
+    if nchild[idx] < 0 {
+        line_lb += 2
+    } else {
+        line_lb += 1
+    }
+    if dump_eliding == 1 &&
+       dump_emitted + line_lb + future_close + dump_marker_reserve >
+           dump_budget {
+        dump_elided_nodes += dump_count_nodes(idx)
+        return
+    }
+    let line = dump_line_len(idx, depth)
+    if dump_eliding == 1 &&
+       dump_emitted + line + future_close + dump_marker_reserve >
+           dump_budget {
+        dump_elided_nodes += dump_count_nodes(idx)
+        return
+    }
+    let indent = slice(dump_spaces, 0, depth * 2)
     let mut head = indent + "(" + nkind[idx]
     if ntext[idx] != "" {
         head += " " + esc(ntext[idx])
     }
+    dump_emitted += line
     if nchild[idx] < 0 {
         print(head + ")")
         return
@@ -542,10 +614,40 @@ fn dump(idx: int, depth: int) {
     print(head)
     let mut c = nchild[idx]
     while c >= 0 {
-        dump(c, depth + 1)
+        dump_node(c, depth + 1, future_close)
         c = nnext[c]
     }
     print(indent + ")")
+    dump_emitted += depth * 2 + 2
+}
+
+fn dump(idx: int, depth: int) {
+    dump_check(idx, depth)
+    if len(dump_spaces) < 1024 {
+        dump_spaces = ""
+        for i in 0..512 {
+            dump_spaces += "  "
+        }
+    }
+    let total = dump_count_nodes(idx)
+    dump_bytes_acc = 0
+    dump_measure(idx, depth)
+    if dump_bytes_acc > dump_budget {
+        dump_eliding = 1
+    } else {
+        dump_eliding = 0
+    }
+    dump_marker_reserve = len("... (dump truncated: " + str(total) +
+        " of " + str(total) + " nodes elided; output budget " +
+        str(dump_budget) + " bytes, raise ACHE_MAX_DUMP_BYTES)") + 1
+    dump_emitted = 0
+    dump_elided_nodes = 0
+    dump_node(idx, depth, 0)
+    if dump_elided_nodes > 0 {
+        print("... (dump truncated: " + str(dump_elided_nodes) +
+            " of " + str(total) + " nodes elided; output budget " +
+            str(dump_budget) + " bytes, raise ACHE_MAX_DUMP_BYTES)")
+    }
 }
 
 // Every recursive parse path counts against one nesting budget,
@@ -1028,6 +1130,30 @@ fn main() {
             exit(2)
         }
         cap = v
+    }
+    // Dump output budget, same grammar and range as the seed:
+    // ACHE_MAX_DUMP_BYTES, at least 1024, clamped to 16 MiB.
+    if env_has("ACHE_MAX_DUMP_BYTES") {
+        let e = env_get("ACHE_MAX_DUMP_BYTES")
+        let mut i = 0
+        while i < len(e) && (byte_at(e, i) == 32 || byte_at(e, i) == 9 || byte_at(e, i) == 10 || byte_at(e, i) == 13) { i += 1 }
+        if i < len(e) && byte_at(e, i) == 43 { i += 1 }
+        let mut v = 0
+        let mut digits = 0
+        while i < len(e) && byte_at(e, i) >= 48 && byte_at(e, i) <= 57 {
+            if v < 16777216 {
+                v = v * 10 + byte_at(e, i) - 48
+                if v > 16777216 { v = 16777216 }
+            }
+            digits += 1
+            i += 1
+        }
+        while i < len(e) && (byte_at(e, i) == 32 || byte_at(e, i) == 9 || byte_at(e, i) == 10 || byte_at(e, i) == 13) { i += 1 }
+        if digits == 0 || i != len(e) || v < 1024 {
+            eprint("error: invalid ACHE_MAX_DUMP_BYTES (want decimal bytes from 1024 to 16777216)")
+            exit(2)
+        }
+        dump_budget = v
     }
     let src = read_file(arg(1))
     if len(src) > cap {

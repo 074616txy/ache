@@ -81,7 +81,19 @@ static void print_escaped_path_n(FILE *f, const char *s, size_t n) {
     size_t i = 0;
     while (i < n) {
         unsigned char c = (unsigned char)s[i];
-        if (c >= 0x20 && c <= 0x7e && c != 0x5c) { fputc(c, f); i++; continue; }
+        if (c >= 0x20 && c <= 0x7e && c != 0x5c) {
+            /* Plain runs go out in one fwrite, not a call per
+               byte: dump prints long literals in full. */
+            size_t j = i + 1;
+            while (j < n) {
+                unsigned char d = (unsigned char)s[j];
+                if (d < 0x20 || d > 0x7e || d == 0x5c) break;
+                j++;
+            }
+            fwrite(s + i, 1, j - i, f);
+            i = j;
+            continue;
+        }
         if (c < 0x80) { fprintf(f, "\\x%02x", c); i++; continue; }
         int len, lo2, hi2; long cp;
         if (c >= 0xc2 && c <= 0xdf) { len = 2; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x1f; }
@@ -359,9 +371,79 @@ static void dump_check(int idx, int depth) {
     for (int c = nodes[idx].child; c >= 0; c = nodes[c].next)
         dump_check(c, depth + 1);
 }
-static void dump(int idx, int depth) {
-    if (depth == 0) dump_check(idx, 0);
+/* Dump output is budgeted: indent at depth 512 and interned
+   text reprinted per referencing node amplify a small input
+   into gigabytes (a crafted module, far worse). The whole
+   dump -- indent, escaped text, closing lines and the elision
+   marker -- stays within dump_budget bytes (ACHE_MAX_DUMP_BYTES,
+   parsed in main for the parse and dump commands only). A tree
+   whose dump fits prints in full, byte for byte as before; a
+   larger one elides whole subtrees that no longer fit and ends
+   with one marker line naming the elided count. Elision is
+   decided from exact line lengths, so the seed, the parse
+   mirror and module dump agree byte for byte. */
+static size_t dump_budget = 4194304;
+static uint64_t dump_emitted;
+static int dump_elided_nodes;
+static size_t dump_marker_reserve;
+static int dump_eliding;
+/* Escaped length under the print_escaped scheme, counted
+   without printing. Must agree with print_escaped_path_n. */
+static uint64_t escaped_len(const char *s, size_t n) {
+    uint64_t out = 0;
+    size_t i = 0;
+    while (i < n) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 0x20 && c <= 0x7e && c != 0x5c) { out++; i++; continue; }
+        if (c < 0x80) { out += 4; i++; continue; }
+        int len, lo2, hi2; long cp;
+        if (c >= 0xc2 && c <= 0xdf) { len = 2; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x1f; }
+        else if (c == 0xe0) { len = 3; lo2 = 0xa0; hi2 = 0xbf; cp = c & 0x0f; }
+        else if (c >= 0xe1 && c <= 0xec) { len = 3; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x0f; }
+        else if (c == 0xed) { len = 3; lo2 = 0x80; hi2 = 0x9f; cp = c & 0x0f; }
+        else if (c >= 0xee && c <= 0xef) { len = 3; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x0f; }
+        else if (c == 0xf0) { len = 4; lo2 = 0x90; hi2 = 0xbf; cp = c & 0x07; }
+        else if (c >= 0xf1 && c <= 0xf3) { len = 4; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x07; }
+        else if (c == 0xf4) { len = 4; lo2 = 0x80; hi2 = 0x8f; cp = c & 0x07; }
+        else { out += 4; i++; continue; }
+        int ok = i + (size_t)len <= n &&
+                 (unsigned char)s[i+1] >= lo2 && (unsigned char)s[i+1] <= hi2;
+        for (int k = 2; ok && k < len; k++)
+            ok = ((unsigned char)s[i+k] & 0xc0) == 0x80;
+        if (!ok) { out += 4; i++; continue; }
+        for (int k = 1; k < len; k++) cp = (cp << 6) | ((unsigned char)s[i+k] & 0x3f);
+        out += path_cp_denied(cp) ? (uint64_t)4 * (uint64_t)len
+                                   : (uint64_t)len;
+        i += (size_t)len;
+    }
+    return out;
+}
+static uint64_t dump_line_len(int idx, int depth) {
     Node *nd = &nodes[idx];
+    uint64_t n = (uint64_t)depth * 2 + 1 + strlen(node_names[nd->kind]);
+    if (nd->n) n += 1 + escaped_len(nd->s, nd->n);
+    return n + (nd->child < 0 ? 2 : 1);
+}
+static int dump_count_nodes(int idx) {
+    int n = 1;
+    for (int c = nodes[idx].child; c >= 0; c = nodes[c].next)
+        n += dump_count_nodes(c);
+    return n;
+}
+/* Exact dump size, saturating just past the budget: counting
+   stops once the tree is known not to fit, so a repeated long
+   literal is scanned only until the budget is crossed. */
+static uint64_t dump_bytes_acc;
+static void dump_measure(int idx, int depth) {
+    if (dump_bytes_acc > dump_budget) return;
+    dump_bytes_acc += dump_line_len(idx, depth);
+    if (nodes[idx].child >= 0) {
+        for (int c = nodes[idx].child; c >= 0; c = nodes[c].next)
+            dump_measure(c, depth + 1);
+        dump_bytes_acc += (uint64_t)depth * 2 + 2;
+    }
+}
+static void dump_indent(int depth) {
     /* One fwrite per indent, not one printf per level: a broad
        tree at the depth cap otherwise spends billions of calls
        printing spaces. */
@@ -375,17 +457,66 @@ static void dump(int idx, int depth) {
                i < (int)sizeof(spaces) - 1 ? (size_t)i
                                            : sizeof(spaces) - 1,
                stdout);
+}
+/* close_reserve is the bytes the ancestors' closing lines
+   still owe; a node prints only if its line, those closings
+   and the elision marker all fit the budget. */
+static void dump_node(int idx, int depth, uint64_t close_reserve) {
+    if (ferror(stdout)) return;
+    Node *nd = &nodes[idx];
+    uint64_t future_close = close_reserve +
+        (nd->child >= 0 ? (uint64_t)depth * 2 + 2 : 0);
+    /* Lower-bound check first: exact line length scans the
+       escaped text, and doing that for every elided reference
+       to one long interned literal is the quadratic cost the
+       budget exists to stop. */
+    uint64_t line_lb = (uint64_t)depth * 2 + 1 +
+        strlen(node_names[nd->kind]) + (nd->n ? 1 + nd->n : 0) +
+        (nd->child < 0 ? 2 : 1);
+    if (dump_eliding &&
+        dump_emitted + line_lb + future_close + dump_marker_reserve >
+            dump_budget) {
+        dump_elided_nodes += dump_count_nodes(idx);
+        return;
+    }
+    uint64_t line = dump_line_len(idx, depth);
+    if (dump_eliding &&
+        dump_emitted + line + future_close + dump_marker_reserve >
+            dump_budget) {
+        dump_elided_nodes += dump_count_nodes(idx);
+        return;
+    }
+    dump_indent(depth);
     printf("(%s", node_names[nd->kind]);
     if (nd->n) { printf(" "); print_escaped(stdout, nd->s, nd->n); }
+    dump_emitted += line;
     if (nd->child < 0) { printf(")\n"); return; }
     printf("\n");
-    for (int c = nd->child; c >= 0; c = nodes[c].next) dump(c, depth+1);
-    for (int i = depth * 2; i > 0; i -= (int)sizeof(spaces) - 1)
-        fwrite(spaces, 1,
-               i < (int)sizeof(spaces) - 1 ? (size_t)i
-                                           : sizeof(spaces) - 1,
-               stdout);
+    for (int c = nodes[idx].child; c >= 0; c = nodes[c].next)
+        dump_node(c, depth + 1, future_close);
+    dump_indent(depth);
     printf(")\n");
+    dump_emitted += (uint64_t)depth * 2 + 2;
+}
+static void dump(int idx, int depth) {
+    dump_check(idx, depth);
+    int total = dump_count_nodes(idx);
+    dump_bytes_acc = 0;
+    dump_measure(idx, depth);
+    dump_eliding = dump_bytes_acc > dump_budget;
+    /* Reserve the marker at its widest (elided = total), so
+       the printed marker never pushes past the budget. */
+    dump_marker_reserve = (size_t)snprintf(0, 0,
+        "... (dump truncated: %d of %d nodes elided; "
+        "output budget %zu bytes, raise ACHE_MAX_DUMP_BYTES)\n",
+        total, total, dump_budget);
+    dump_emitted = 0;
+    dump_elided_nodes = 0;
+    dump_node(idx, depth, 0);
+    if (dump_elided_nodes > 0 && !ferror(stdout))
+        printf("... (dump truncated: %d of %d nodes elided; "
+               "output budget %zu bytes, raise ACHE_MAX_DUMP_BYTES)\n",
+               dump_elided_nodes, total, dump_budget);
 }
 
 /* ---------- parser: recursive descent ---------- */
@@ -6649,10 +6780,13 @@ static void gen_program(int prog) {
    bytes on any machine. Reader limits, enforced on pack too so a
    packed module is never one the reader calls corrupt: at most
    16 MiB in total, AST depth at most 512, at most 1,000,000
-   interned strings. */
+   interned strings, at most 1,000,000 AST nodes. The node cap
+   bounds loader memory: at six section bytes a node the size
+   limit alone would admit about 2.8 million nodes. */
 #define ACHE_MODULE_MAX_BYTES (16*1024*1024)
 #define ACHE_MODULE_MAX_AST_DEPTH 512
 #define ACHE_MODULE_MAX_STRINGS 1000000
+#define ACHE_MODULE_MAX_NODES 1000000
 static uint32_t crc32_of(const unsigned char *p, size_t n) {
     uint32_t crc = 0xFFFFFFFFu;
     for (size_t i = 0; i < n; i++) {
@@ -6780,7 +6914,8 @@ static int pack_module(int prog, const char *out_path) {
     }
     write_ast(&ast, prog);
     bu64(&meta, fnv1a64((const unsigned char*)src, srclen));
-    bvarint(&meta, (uint64_t)count_nodes(prog));
+    int nn = count_nodes(prog);
+    bvarint(&meta, (uint64_t)nn);
     Bytes *secs[3] = {&strs, &ast, &meta};
     uint32_t types[3] = {2, 1, 3};
     /* The reader size limit is on packed bytes, not source bytes:
@@ -6795,6 +6930,12 @@ static int pack_module(int prog, const char *out_path) {
         fprintf(stderr,
                 "pack: module too large for .acheb (%zu bytes, limit %d)\n",
                 total, ACHE_MODULE_MAX_BYTES);
+        free(strs.buf); free(ast.buf); free(meta.buf);
+        return 1;
+    }
+    if (nn > ACHE_MODULE_MAX_NODES) {
+        fprintf(stderr, "pack: too many nodes for .acheb (limit %d)\n",
+                ACHE_MODULE_MAX_NODES);
         free(strs.buf); free(ast.buf); free(meta.buf);
         return 1;
     }
@@ -6893,6 +7034,10 @@ static StrEnt *loaded_strs; static int nloaded_strs, nseen_strs;
 static char *text_ok_cache;
 static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
     if (depth > ACHE_MODULE_MAX_AST_DEPTH) { fprintf(stderr, "corrupt .acheb: nesting too deep\n"); exit(1); }
+    /* The node cap is enforced as nodes are read, not from the
+       meta count alone: meta can claim one node while the AST
+       section carries millions. */
+    if (nnodes >= ACHE_MODULE_MAX_NODES) { fprintf(stderr, "corrupt .acheb: too many nodes (limit %d)\n", ACHE_MODULE_MAX_NODES); exit(1); }
     if (r->at >= r->len) { fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1); }
     int kind = r->p[r->at++];
     if (kind > N_CONTINUE) { fprintf(stderr, "corrupt .acheb: bad node kind %d\n", kind); exit(1); }
@@ -7497,12 +7642,15 @@ static void validate_module_context(int prog) {
    stricter cap must not quietly get a looser one. The raw value
    is not echoed (it could carry terminal escapes). The mirror
    mains in the compiler mirrors parse the same grammar and
-   must agree byte for byte; the module cap is fixed. */
+   must agree byte for byte; the module cap is fixed.
+   ACHE_MAX_DUMP_BYTES is the same grammar and range for the
+   dump output budget, parsed only by the parse and dump
+   commands (and the parse mirror main). */
 #define ACHE_SOURCE_MAX_DEFAULT ((size_t)4 * 1024 * 1024)
 #define ACHE_SOURCE_MAX_MIN ((size_t)1024)
 #define ACHE_SOURCE_MAX_CEILING ((size_t)16 * 1024 * 1024)
-static size_t source_limit(void) {
-    const char *e = getenv("ACHE_MAX_SOURCE_BYTES");
+static size_t env_byte_budget(const char *name) {
+    const char *e = getenv(name);
     if (!e) return ACHE_SOURCE_MAX_DEFAULT;
     const char *p = e;
     while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
@@ -7519,11 +7667,18 @@ static size_t source_limit(void) {
     }
     while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
     if (!digits || *p || v < ACHE_SOURCE_MAX_MIN) {
-        fprintf(stderr, "error: invalid ACHE_MAX_SOURCE_BYTES "
-                        "(want decimal bytes from 1024 to 16777216)\n");
+        fprintf(stderr, "error: invalid %s "
+                        "(want decimal bytes from 1024 to 16777216)\n",
+                name);
         exit(2);
     }
     return v;
+}
+static size_t source_limit(void) {
+    return env_byte_budget("ACHE_MAX_SOURCE_BYTES");
+}
+static size_t dump_limit(void) {
+    return env_byte_budget("ACHE_MAX_DUMP_BYTES");
 }
 /* Report a read_whole_file failure: over the budget is its own
    diagnostic naming the limit, anything else keeps the usual
@@ -7732,6 +7887,11 @@ static int load_module(const char *path, int dump_ast) {
        anything: a module whose AST is corrupt, or whose meta node
        count disagrees with the tree, is corrupt however good its
        CRCs are. */
+    if (meta_nodes > ACHE_MODULE_MAX_NODES) {
+        fprintf(stderr, "corrupt .acheb: too many nodes (limit %d)\n",
+                ACHE_MODULE_MAX_NODES);
+        return 1;
+    }
     /* Same six-byte floor for the whole tree: a meta node count
        the AST section cannot hold is corrupt before parsing. */
     if (meta_nodes > secs[1].len / 6) {
@@ -7871,8 +8031,9 @@ int main(int argc, char **argv) {
         { int rc = pack_module(prog, argv[3]); return rc ? rc : finish_stdout(); }
     }
     if (argc == 3 && !strcmp(argv[1], "info")) { int rc = load_module(argv[2], 0); return rc ? rc : finish_stdout(); }
-    if (argc == 3 && !strcmp(argv[1], "dump")) { int rc = load_module(argv[2], 1); return rc ? rc : finish_stdout(); }
+    if (argc == 3 && !strcmp(argv[1], "dump")) { dump_budget = dump_limit(); int rc = load_module(argv[2], 1); return rc ? rc : finish_stdout(); }
     size_t sz, limit = source_limit();
+    if (!strcmp(argv[1], "parse")) dump_budget = dump_limit();
     char *buf = (char *)read_whole_file(argv[2], &sz, limit);
     if (!buf) return report_read_error(argv[2], "source", limit);
     src = buf; srclen = sz; src_path = argv[2];

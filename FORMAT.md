@@ -85,7 +85,8 @@ Section types:
   normalization. It is a provenance fingerprint: a reader has no
   source to check it against and accepts any value. The node
   count includes the root and must equal the number of AST
-  nodes; readers reject a mismatch.
+  nodes; readers reject a mismatch, and a count past the node
+  limit below.
 
 ## AST section
 
@@ -188,13 +189,16 @@ passes every rule here is not thereby type-correct.
 
 A module is at most 16 MiB (16,777,216 bytes) in total, its AST
 depth is at most 512 (the root is depth 0, so the deepest node
-sits 512 edges below it), and it holds at most 1,000,000
-interned strings. Readers reject a file past the size limit
-before parsing it and a module past either other limit as
+sits 512 edges below it), it holds at most 1,000,000
+interned strings, and it holds at most 1,000,000 AST nodes
+(the root included). Readers reject a file past the size limit
+before parsing it and a module past any other limit as
 corrupt, and `pack` refuses to write a module past any of the
-three limits. The size limit is on the packed bytes, not the
-source: dense source packs larger than itself, so a source
-inside the source limit can still be refused by `pack` here.
+four limits. The node limit is enforced while the AST is read,
+not from the meta count alone. The size limit is on the packed
+bytes, not the source: dense source packs larger than itself,
+so a source inside the source limit can still be refused by
+`pack` here.
 
 ## Trust
 
@@ -217,3 +221,15 @@ ache dump fib.acheb
 nothing if any step fails. `info` and `dump` validate the whole
 module before printing. Corrupt modules exit 1 with a diagnostic
 on stderr and empty stdout; usage and IO errors exit 2.
+
+`dump` output is budgeted, as is `ache parse` on source: the
+whole dump, indent and escaped text included, stays within
+4,194,304 bytes by default. `ACHE_MAX_DUMP_BYTES` overrides
+the budget (decimal bytes, at least 1024, clamped to
+16,777,216; a malformed value is a usage error). A tree whose
+dump fits prints in full; a larger one elides whole subtrees
+that no longer fit, keeps its closing lines balanced, ends
+with one `... (dump truncated: N of M nodes elided; ...)`
+marker line, and still exits 0. Elision is tool behavior, not
+module validity: an eliding module is valid, and `info` and
+`pack` are unaffected.
