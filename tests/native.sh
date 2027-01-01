@@ -6596,9 +6596,39 @@ while IFS='|' read -r want src; do
     printf 'native subset: %s\n' "$want" | cmp - "$tmp/err"
 done <<'EOF'
 more than six parameters|fn f(a: int, b: int, c: int, d: int, e: int, g: int, h: int) -> int { return a } fn main() { print(f(1, 2, 3, 4, 5, 6, 7)) }
-function call in global initializer f|fn f() -> int { return 1 } let g = f() fn main() { print(g) }
 EOF
 echo "PASS native subset rejections"
+# Global initializers may call user functions: the checker
+# proves the callee cannot touch an uninitialized global, so
+# lowering just runs the call in the init routine, in source
+# order, with the same side effects as the C backend.
+cat >globalinitcall.ache <<'EOF'
+let base = 40
+fn compute(x: int) -> int {
+    print("compute")
+    return base + x
+}
+let answer = compute(2)
+let mut counter = 0
+fn bump() -> int {
+    counter += 1
+    return counter
+}
+let first = bump()
+let second = bump()
+struct P { x: int }
+fn make() -> P { return P(answer) }
+let point = make()
+fn main() {
+    print(answer)
+    print(first)
+    print(second)
+    print(counter)
+    print(point.x)
+}
+EOF
+run_probe globalinitcall
+echo "PASS native global initializer user calls"
 # Shapes only the checker may judge: a function that cannot fall
 # off its end because it loops or exits, an inner binding that
 # shadows a local, a global or a function it never calls, and
