@@ -17,6 +17,9 @@ let mut nlast = [0]
 let mut nflag = [0]
 let mut nline = [0]
 let mut ncol = [0]
+let mut nfile = [0]
+let mut file_paths = [""]
+let mut cur_file = 0
 
 let mut parse_depth = 0
 
@@ -202,7 +205,10 @@ fn lex_all(src: string) {
     while i < n {
         let c = byte_at(src, i)
         if c == 0 {
-            eprint("error: NUL byte in " + esc(arg(1)))
+            if cur_file > 0 {
+                eprint("error: NUL byte in " + esc(file_paths[cur_file]))
+            } else {
+                eprint("error: NUL byte in " + esc(arg(1)))
             exit(1)
         } else if c == 10 {
             i += 1
@@ -399,7 +405,9 @@ fn is_kw(kw: string) -> bool {
 }
 
 fn die(what: string) {
-    eprint("error " + str(tline[tp]) + ":" + str(tcol[tp]) +
+    let mut where = ""
+    if cur_file > 0 { where = file_paths[cur_file] + ":" }
+    eprint("error " + where + str(tline[tp]) + ":" + str(tcol[tp]) +
            " expected " + what + ", got '" + esc(ttext[tp]) + "'")
     exit(1)
 }
@@ -441,6 +449,7 @@ fn new_node(kind: string, text: string) -> int {
     }
     push(nline, tline[at])
     push(ncol, tcol[at])
+    push(nfile, cur_file)
     return len(nkind) - 1
 }
 
@@ -640,7 +649,9 @@ fn parse_postfix() -> int {
             }
             add_child(node, e)
             e = node
-        } else if is_op("[") && nkind[e] == "ident" &&
+        } else if is_op("[") && (nkind[e] == "ident" ||
+                  (nkind[e] == "field" && nchild[e] >= 0 &&
+                   nkind[nchild[e]] == "ident")) &&
                   explicit_typeapp_ahead() {
             // Explicit instantiation id[int](x): the bracket list
             // is type arguments, not an index. The lookahead only
@@ -649,6 +660,14 @@ fn parse_postfix() -> int {
             // so indexing keeps its meaning everywhere else.
             tp += 1
             let node = new_node_at("typeapp", ntext[e], nline[e], ncol[e])
+            if nkind[e] == "field" {
+                // Qualified instantiation alias.id[int](x): the
+                // alias rides as a marker first child until
+                // module expansion resolves it.
+                add_child(node, new_node_at(
+                    "ident", "@" + ntext[nchild[e]],
+                    nline[nchild[e]], ncol[nchild[e]]))
+            }
             let mut more = true
             while more {
                 let aline = tline[tp]
@@ -839,15 +858,41 @@ fn parse_type_node() -> int {
         let line = tline[tp]
         let col = tcol[tp]
         tp += 1
-        let name = expect_ident()
-        let node = new_node("array", "")
-        nline[node] = line
-        ncol[node] = col
+        let mut name = expect_ident()
+        if is_op(".") {
+            tp += 1
+            name = name + "." + expect_ident()
+        }
+        let node = new_node_at("array", "", line, col)
         add_child(node, new_node("ident", name))
         expect_op("]")
         return node
     }
-    return new_node("ident", expect_ident())
+    let mut tname = expect_ident()
+    if is_op(".") {
+        tp += 1
+        tname = tname + "." + expect_ident()
+        if is_op("[") {
+            let line = tline[tp]
+            let col = tcol[tp]
+            parse_depth += 1
+            if parse_depth > 256 {
+                eprint("error: nesting too deep")
+                exit(1)
+            }
+            tp += 1
+            let node = new_node_at("typeapp", tname, line, col)
+            add_child(node, parse_type_node())
+            while is_op(",") {
+                tp += 1
+                add_child(node, parse_type_node())
+            }
+            expect_op("]")
+            parse_depth -= 1
+            return node
+        }
+    }
+    return new_node("ident", tname)
 }
 
 // Optional type parameter list after a fn/struct name:
@@ -1002,13 +1047,28 @@ fn parse_block() -> int {
 fn parse_program() -> int {
     let prog = new_node("program", "")
     while cur_kind() != "EOF" {
+        let mut pub_flag = 0
+        if cur_kind() == "IDENT" && cur_text() == "pub" {
+            pub_flag = 2
+            tp += 1
+        }
         if is_kw("use") {
             tp += 1
             let node = new_node("use", "")
-            add_child(node, new_node("ident", expect_ident()))
-            while is_op(",") {
+            nflag[node] = pub_flag
+            if cur_kind() == "STRING" {
+                add_child(node, new_node("string", cur_text()))
                 tp += 1
+                if cur_kind() == "IDENT" && cur_text() == "as" {
+                    tp += 1
+                    add_child(node, new_node("ident", expect_ident()))
+                }
+            } else {
                 add_child(node, new_node("ident", expect_ident()))
+                while is_op(",") {
+                    tp += 1
+                    add_child(node, new_node("ident", expect_ident()))
+                }
             }
             if is_op(";") {
                 tp += 1
@@ -1018,6 +1078,7 @@ fn parse_program() -> int {
             tp += 1
             let name = expect_ident()
             let node = new_node("fn", name)
+            nflag[node] = pub_flag
             parse_type_params(node)
             expect_op("(")
             if !is_op(")") {
@@ -1049,6 +1110,7 @@ fn parse_program() -> int {
             tp += 1
             let name = expect_ident()
             let node = new_node("struct", name)
+            nflag[node] = pub_flag
             parse_type_params(node)
             expect_op("{")
             while !is_op("}") {
@@ -1066,6 +1128,7 @@ fn parse_program() -> int {
             tp += 1
             let name = expect_ident()
             let node = new_node("enum", name)
+            nflag[node] = pub_flag
             expect_op("{")
             while !is_op("}") {
                 let variant = new_node("param", expect_ident())
@@ -1082,9 +1145,27 @@ fn parse_program() -> int {
             tp += 1
             add_child(prog, node)
         } else if is_kw("let") {
-            add_child(prog, parse_let())
+            tp += 1
+            let mut mut_flag = 0
+            if is_kw("mut") {
+                tp += 1
+                mut_flag = 1
+            }
+            let name = expect_ident()
+            let node = new_node("let", name)
+            nflag[node] = mut_flag + pub_flag
+            let annot = parse_annotation()
+            expect_op("=")
+            add_child(node, parse_expr())
+            if annot >= 0 {
+                add_child(node, annot)
+            }
+            if is_op(";") {
+                tp += 1
+            }
+            add_child(prog, node)
         } else {
-            die("use, fn, struct, enum or let")
+            die("pub, use, fn, struct, enum or let")
         }
     }
     return prog
@@ -1369,7 +1450,11 @@ let mut check_depth = 0
 
 fn check_die(msg: string, name: string) {
     if check_node >= 0 && nline[check_node] != 0 {
-        eprint("error " + str(nline[check_node]) + ":" + str(ncol[check_node]) +
+        let mut where = ""
+        if nfile[check_node] > 0 {
+            where = file_paths[nfile[check_node]] + ":"
+        }
+        eprint("error " + where + str(nline[check_node]) + ":" + str(ncol[check_node]) +
                ": " + msg + " '" + esc(name) + "'")
     } else {
         eprint("error: " + msg + " '" + esc(name) + "'")
@@ -6269,13 +6354,552 @@ fn check_program(prog: int) {
     locals_truncate(0)
 }
 
+
+// ---- source modules ----
+// use "path.ache" as alias imports a file relative to the
+// importing file. Only pub declarations are visible through
+// alias.member; private declarations stay reachable inside
+// their own module. Expansion flattens every module into the
+// entry program before checking: imported declarations are
+// renamed alias.name (pub) or alias~name (private), references
+// are rewritten to match, and dependencies come first so
+// global initializers run in dependency order. A module
+// reached again through another path (diamond) is included
+// once; a cycle is an error. The legacy bare form
+// (use http, json) is left in place for the checker to
+// reject as an unknown module, as before.
+
+let mut mod_seen = map_new()
+let mut mod_prefixes = [""]
+let mut mod_exports = [""]
+let mut mod_privates = [""]
+let mut mod_stack = [""]
+let mut mod_used_prefix = map_new()
+let mut rw_own = map_new()
+let mut rw_canon = [""]
+let mut rw_aliases = [""]
+let mut rw_prefixes = [""]
+let mut rw_exports = [""]
+let mut rw_privates = [""]
+let mut rw_locals = "\n"
+
+fn mod_die(node: int, msg: string, name: string) {
+    let mut where = ""
+    if nfile[node] > 0 {
+        where = file_paths[nfile[node]] + ":"
+    }
+    eprint("error " + where + str(nline[node]) + ":" +
+           str(ncol[node]) + ": " + msg + " '" + esc(name) + "'")
+    exit(1)
+}
+
+fn mod_has(set: string, name: string) -> bool {
+    return contains(set, "\n" + name + "\n")
+}
+
+fn mod_normalize(path: string) -> string {
+    let absolute = starts_with(path, "/")
+    let parts = split(path, "/")
+    let mut out = [""]
+    let mut n = 0
+    for p in parts {
+        if p == "" || p == "." {
+            // skip
+        } else if p == ".." {
+            if n > 0 && out[n] != ".." {
+                n -= 1
+            } else if !absolute {
+                n += 1
+                if n < len(out) { out[n] = p } else { push(out, p) }
+            }
+        } else {
+            n += 1
+            if n < len(out) { out[n] = p } else { push(out, p) }
+        }
+    }
+    let mut r = ""
+    if absolute { r = "/" }
+    let mut i = 1
+    while i <= n {
+        if i > 1 { r += "/" }
+        r += out[i]
+        i += 1
+    }
+    if r == "" { r = "." }
+    return r
+}
+
+fn mod_is_ident(s: string) -> bool {
+    if len(s) == 0 { return false }
+    let c0 = byte_at(s, 0)
+    if !is_ident_start(c0) { return false }
+    let mut i = 1
+    while i < len(s) {
+        let c = byte_at(s, i)
+        if !is_ident_start(c) && !is_digit(c) { return false }
+        i += 1
+    }
+    return true
+}
+
+fn mod_alias_reserved(alias: string) -> bool {
+    let names = ["map", "Option", "Result", "Ok", "Err", "Some",
+                 "None", "void", "never", "array", "int", "float",
+                 "bool", "string", "main", "pub"]
+    for n in names {
+        if n == alias { return true }
+    }
+    return false
+}
+
+// Resolve alias.member against the imports in scope. Returns
+// the canonical name, or "" after diagnosing private/unknown.
+fn mod_qualify(node: int, alias: string, member: string) -> string {
+    let mut i = 1
+    while i < len(rw_aliases) {
+        if rw_aliases[i] == alias {
+            if mod_has(rw_exports[i], member) {
+                return rw_prefixes[i] + "." + member
+            }
+            if mod_has(rw_privates[i], member) {
+                mod_die(node, "private member", alias + "." + member)
+            }
+            mod_die(node, "unknown member", alias + "." + member)
+        }
+        i += 1
+    }
+    return ""
+}
+
+fn rw_is_alias(name: string) -> bool {
+    let mut i = 1
+    while i < len(rw_aliases) {
+        if rw_aliases[i] == name { return true }
+        i += 1
+    }
+    return false
+}
+
+fn rw_walk(node: int) {
+    if node < 0 { return }
+    let kind = nkind[node]
+    if kind == "field" {
+        let base = nchild[node]
+        if base >= 0 && nkind[base] == "ident" &&
+           !mod_has(rw_locals, ntext[base]) &&
+           rw_is_alias(ntext[base]) {
+            let canon = mod_qualify(node, ntext[base], ntext[node])
+            nkind[node] = "ident"
+            ntext[node] = canon
+            nchild[node] = -1
+            nlast[node] = -1
+            return
+        }
+        rw_walk(base)
+        return
+    }
+    if kind == "ident" {
+        let name = ntext[node]
+        if mod_has(rw_locals, name) { return }
+        if map_has(rw_own, name) {
+            ntext[node] = rw_canon[map_get(rw_own, name)]
+            return
+        }
+        let dot = index_of(name, ".")
+        if dot > 0 {
+            let alias = slice(name, 0, dot)
+            if rw_is_alias(alias) {
+                ntext[node] = mod_qualify(node, alias,
+                                          slice(name, dot + 1, len(name)))
+            }
+        }
+        return
+    }
+    if kind == "typeapp" {
+        let first = nchild[node]
+        if first >= 0 && nkind[first] == "ident" &&
+           starts_with(ntext[first], "@") {
+            let alias = slice(ntext[first], 1, len(ntext[first]))
+            ntext[node] = mod_qualify(node, alias, ntext[node])
+            nchild[node] = nnext[first]
+            if nchild[node] < 0 { nlast[node] = -1 }
+        } else if map_has(rw_own, ntext[node]) &&
+                  !mod_has(rw_locals, ntext[node]) {
+            ntext[node] = rw_canon[map_get(rw_own, ntext[node])]
+        } else {
+            let dot = index_of(ntext[node], ".")
+            if dot > 0 {
+                let alias = slice(ntext[node], 0, dot)
+                if rw_is_alias(alias) {
+                    ntext[node] = mod_qualify(
+                        node, alias,
+                        slice(ntext[node], dot + 1, len(ntext[node])))
+                }
+            }
+        }
+        let mut c = nchild[node]
+        while c >= 0 {
+            let nxt = nnext[c]
+            rw_walk(c)
+            c = nxt
+        }
+        return
+    }
+    if kind == "fn" || kind == "lambda" {
+        let saved = rw_locals
+        let mut c = nchild[node]
+        while c >= 0 && (nkind[c] == "param" || nkind[c] == "tparam") {
+            if nkind[c] == "param" && nchild[c] >= 0 {
+                rw_walk(nchild[c])
+            }
+            if ntext[c] != "->" {
+                rw_locals += ntext[c] + "\n"
+            }
+            c = nnext[c]
+        }
+        while c >= 0 {
+            rw_walk(c)
+            c = nnext[c]
+        }
+        rw_locals = saved
+        return
+    }
+    if kind == "block" {
+        let saved = rw_locals
+        let mut c = nchild[node]
+        while c >= 0 {
+            if nkind[c] == "let" {
+                let mut d = nchild[c]
+                while d >= 0 {
+                    rw_walk(d)
+                    d = nnext[d]
+                }
+                rw_locals += ntext[c] + "\n"
+            } else {
+                rw_walk(c)
+            }
+            c = nnext[c]
+        }
+        rw_locals = saved
+        return
+    }
+    if kind == "for" {
+        let iter = nchild[node]
+        rw_walk(iter)
+        let saved = rw_locals
+        rw_locals += ntext[node] + "\n"
+        if iter >= 0 { rw_walk(nnext[iter]) }
+        rw_locals = saved
+        return
+    }
+    if kind == "match" {
+        let subj = nchild[node]
+        rw_walk(subj)
+        let mut arm = -1
+        if subj >= 0 { arm = nnext[subj] }
+        while arm >= 0 {
+            let pat = nchild[arm]
+            let saved = rw_locals
+            if pat >= 0 {
+                if nkind[pat] == "call" {
+                    let callee = nchild[pat]
+                    rw_walk(callee)
+                    let mut b = -1
+                    if callee >= 0 { b = nnext[callee] }
+                    while b >= 0 {
+                        if nkind[b] == "ident" {
+                            rw_locals += ntext[b] + "\n"
+                        }
+                        b = nnext[b]
+                    }
+                } else if nkind[pat] == "field" {
+                    rw_walk(pat)
+                }
+                rw_walk(nnext[pat])
+            }
+            rw_locals = saved
+            arm = nnext[arm]
+        }
+        return
+    }
+    if kind == "struct" || kind == "enum" {
+        let saved = rw_locals
+        let mut c = nchild[node]
+        while c >= 0 {
+            if nkind[c] == "tparam" {
+                rw_locals += ntext[c] + "\n"
+            }
+            c = nnext[c]
+        }
+        c = nchild[node]
+        while c >= 0 {
+            if nkind[c] == "param" && nchild[c] >= 0 {
+                rw_walk(nchild[c])
+            }
+            c = nnext[c]
+        }
+        rw_locals = saved
+        return
+    }
+    let mut c = nchild[node]
+    while c >= 0 {
+        let nxt = nnext[c]
+        rw_walk(c)
+        c = nxt
+    }
+}
+
+fn expand_module(prog: int, path: string, prefix: string,
+                 is_entry: bool) -> int {
+    // Own declarations and their canonical names.
+    let mut own_names = [""]
+    let mut exports = "\n"
+    let mut privates = "\n"
+    let mut c = nchild[prog]
+    while c >= 0 {
+        let k = nkind[c]
+        if k == "fn" || k == "struct" || k == "enum" || k == "let" {
+            push(own_names, ntext[c])
+            if !is_entry && ntext[c] == "main" && k == "fn" {
+                mod_die(c, "imported module defines", "main")
+            }
+            if nflag[c] >= 2 {
+                exports += ntext[c] + "\n"
+            } else {
+                privates += ntext[c] + "\n"
+            }
+        }
+        c = nnext[c]
+    }
+    // Imports, in use order.
+    let mut aliases = [""]
+    let mut prefixes = [""]
+    let mut exp_sets = [""]
+    let mut priv_sets = [""]
+    let mut dep_children = [0]
+    let mut has_use = false
+    c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "use" && nchild[c] >= 0 &&
+           nkind[nchild[c]] == "string" {
+            has_use = true
+            if nflag[c] >= 2 {
+                mod_die(c, "pub use is not supported", "use")
+            }
+            let raw = ntext[nchild[c]]
+            let rel = slice(raw, 1, len(raw) - 1)
+            if contains(rel, "\\") || rel == "" {
+                mod_die(nchild[c], "bad module path", rel)
+            }
+            let mut alias = ""
+            let second = nnext[nchild[c]]
+            if second >= 0 {
+                alias = ntext[second]
+            } else {
+                alias = path_stem(path_base(rel))
+            }
+            if !mod_is_ident(alias) || mod_alias_reserved(alias) {
+                mod_die(c, "bad module alias", alias)
+            }
+            let mut dup = false
+            let mut i = 1
+            while i < len(aliases) {
+                if aliases[i] == alias { dup = true }
+                i += 1
+            }
+            if dup {
+                mod_die(c, "duplicate module alias", alias)
+            }
+            for name in own_names {
+                if name == alias {
+                    mod_die(c, "module alias collides with declaration",
+                            alias)
+                }
+            }
+            let mut resolved = rel
+            if !starts_with(rel, "/") {
+                resolved = path_join(path_dir(path), rel)
+            }
+            resolved = mod_normalize(resolved)
+            for s in mod_stack {
+                if s == resolved {
+                    mod_die(c, "import cycle", resolved)
+                }
+            }
+            if len(mod_stack) > 64 {
+                mod_die(c, "import depth exceeded", resolved)
+            }
+            push(aliases, alias)
+            if map_has(mod_seen, resolved) {
+                let id = map_get(mod_seen, resolved)
+                push(prefixes, mod_prefixes[id])
+                push(exp_sets, mod_exports[id])
+                push(priv_sets, mod_privates[id])
+            } else {
+                if !is_file(resolved) {
+                    eprint("cannot open " + esc(resolved))
+                    exit(2)
+                }
+                let mut myprefix = alias
+                if map_has(mod_used_prefix, myprefix) {
+                    myprefix = alias + "#" + str(len(mod_prefixes))
+                }
+                map_set(mod_used_prefix, myprefix, 1)
+                push(mod_stack, resolved)
+                let saved_tkind = copy(tkind)
+                let saved_ttext = copy(ttext)
+                let saved_tline = copy(tline)
+                let saved_tcol = copy(tcol)
+                let saved_tp = tp
+                let saved_file = cur_file
+                tkind = [""]
+                ttext = [""]
+                tline = [0]
+                tcol = [0]
+                tp = 1
+                push(file_paths, resolved)
+                cur_file = len(file_paths) - 1
+                lex_all(read_file(resolved))
+                let sub = parse_program()
+                let expanded = expand_module(sub, resolved,
+                                             myprefix, false)
+                tkind = copy(saved_tkind)
+                ttext = copy(saved_ttext)
+                tline = copy(saved_tline)
+                tcol = copy(saved_tcol)
+                tp = saved_tp
+                cur_file = saved_file
+                // Pop the import stack.
+                let mut kept = [""]
+                let mut i2 = 0
+                while i2 < len(mod_stack) - 1 {
+                    push(kept, mod_stack[i2])
+                    i2 += 1
+                }
+                mod_stack = kept
+                let id = len(mod_prefixes)
+                map_set(mod_seen, resolved, id)
+                push(mod_prefixes, myprefix)
+                // Exports of the submodule were stashed by the
+                // recursive call in the rw globals; recompute
+                // from its renamed declarations instead.
+                let mut sub_exp = "\n"
+                let mut sub_priv = "\n"
+                let mut d = nchild[expanded]
+                while d >= 0 {
+                    let dk = nkind[d]
+                    if dk == "fn" || dk == "struct" ||
+                       dk == "enum" || dk == "let" {
+                        let dn = ntext[d]
+                        if starts_with(dn, myprefix + ".") {
+                            sub_exp += slice(dn, len(myprefix) + 1,
+                                             len(dn)) + "\n"
+                        } else if starts_with(dn, myprefix + "~") {
+                            sub_priv += slice(dn, len(myprefix) + 1,
+                                              len(dn)) + "\n"
+                        }
+                    }
+                    d = nnext[d]
+                }
+                push(mod_exports, sub_exp)
+                push(mod_privates, sub_priv)
+                push(prefixes, myprefix)
+                push(exp_sets, sub_exp)
+                push(priv_sets, sub_priv)
+                let mut d2 = nchild[expanded]
+                while d2 >= 0 {
+                    push(dep_children, d2)
+                    d2 = nnext[d2]
+                }
+            }
+        }
+        c = nnext[c]
+    }
+    if is_entry && !has_use {
+        // Single file: only strip pub markers.
+        c = nchild[prog]
+        while c >= 0 {
+            if nflag[c] >= 2 { nflag[c] -= 2 }
+            c = nnext[c]
+        }
+        return prog
+    }
+    // Rewrite own declarations and references.
+    rw_own = map_new()
+    rw_canon = [""]
+    let mut i = 1
+    while i < len(own_names) {
+        let name = own_names[i]
+        let mut canon = name
+        if !is_entry {
+            if mod_has(exports, name) {
+                canon = prefix + "." + name
+            } else {
+                canon = prefix + "~" + name
+            }
+        }
+        if !map_has(rw_own, name) {
+            push(rw_canon, canon)
+            map_set(rw_own, name, len(rw_canon) - 1)
+        }
+        i += 1
+    }
+    rw_aliases = aliases
+    rw_prefixes = prefixes
+    rw_exports = exp_sets
+    rw_privates = priv_sets
+    rw_locals = "\n"
+    let mut own_children = [0]
+    c = nchild[prog]
+    while c >= 0 {
+        let nxt = nnext[c]
+        let k = nkind[c]
+        if k == "use" && nchild[c] >= 0 &&
+           nkind[nchild[c]] == "string" {
+            // dropped; dependencies spliced below
+        } else {
+            if k == "fn" || k == "struct" || k == "enum" ||
+               k == "let" {
+                if map_has(rw_own, ntext[c]) {
+                    ntext[c] = rw_canon[map_get(rw_own, ntext[c])]
+                }
+                if nflag[c] >= 2 { nflag[c] -= 2 }
+                rw_walk(c)
+            }
+            push(own_children, c)
+        }
+        c = nxt
+    }
+    // Relink: dependencies first, then own declarations.
+    nchild[prog] = -1
+    nlast[prog] = -1
+    i = 1
+    while i < len(dep_children) {
+        nnext[dep_children[i]] = -1
+        add_child(prog, dep_children[i])
+        i += 1
+    }
+    i = 1
+    while i < len(own_children) {
+        nnext[own_children[i]] = -1
+        add_child(prog, own_children[i])
+        i += 1
+    }
+    return prog
+}
+
+fn expand_imports(prog: int, entry_path: string) -> int {
+    mod_stack = ["", mod_normalize(entry_path)]
+    return expand_module(prog, entry_path, "", true)
+}
+
 fn main() {
     if arg_count() != 2 {
         eprint("usage: check <file>")
         exit(2)
     }
     lex_all(read_file(arg(1)))
-    let prog = parse_program()
+    let prog = expand_imports(parse_program(), arg(1))
     register_structs(prog)
     check_program(prog)
     print("ok")

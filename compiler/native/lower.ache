@@ -9590,7 +9590,7 @@ fn lower_program(prog: int) {
 // read_file), not subset rejections (exit 1).
 fn compile_to(input: string, output: string) {
     lex_all(read_file(input))
-    let prog = parse_program()
+    let prog = expand_imports(parse_program(), input)
     register_structs(prog)
     check_program(prog)
     lower_program(prog)

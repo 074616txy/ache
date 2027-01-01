@@ -280,7 +280,9 @@ static const char *node_names[] = {
     "float","string","bool","nil","array","struct","enum","match","arm","break","continue","fntype",
     "tparam","typeapp"
 };
-typedef struct { int kind, child, next, last, flag, line, col; const char *s; size_t n; } Node;
+typedef struct { int kind, child, next, last, flag, line, col, file; const char *s; size_t n; } Node;
+static char **file_paths; static int nfile_paths, file_paths_cap;
+static int cur_file;
 static Node *nodes; static int nnodes, nodes_cap;
 /* Per-node memo caches for infer(), expr_has_effect() and
    expr_observable(), indexed by node index and grown with the node
@@ -356,7 +358,7 @@ static int new_node(int kind, const char *s, size_t n) {
     int at = tp > 0 ? tp - 1 : tp;
     int line = toks && at < ntoks ? toks[at].line : 0;
     int col = toks && at < ntoks ? toks[at].col : 0;
-    nodes[nnodes] = (Node){kind, -1, -1, -1, 0, line, col, s, n};
+    nodes[nnodes] = (Node){kind, -1, -1, -1, 0, line, col, cur_file, s, n};
     /* Node indices are never reused in one process (one command,
        append-only arena), but if the arena were ever reset, a
        recycled index must not inherit the old node's cache. */
@@ -404,8 +406,12 @@ static int tok_is(const char *op) {
 static int is_op(const char *op) { return cur()->kind == T_OP && tok_is(op); }
 static int is_kw(const char *kw) { return cur()->kind == T_KW && tok_is(kw); }
 static void die(const char *what) {
-    fprintf(stderr, "error %d:%d expected %s, got '",
-            cur()->line, cur()->col, what);
+    if (cur_file > 0)
+        fprintf(stderr, "error %s:%d:%d expected %s, got '",
+                file_paths[cur_file], cur()->line, cur()->col, what);
+    else
+        fprintf(stderr, "error %d:%d expected %s, got '",
+                cur()->line, cur()->col, what);
     print_escaped(stderr, cur()->s, cur()->n);
     fprintf(stderr, "'\n");
     exit(1);
@@ -517,7 +523,10 @@ static int parse_postfix(void) {
                 nodes[tr].line = toks[tp-2].line; nodes[tr].col = toks[tp-2].col;
                 add_child(tr, e); e = tr; }
             add_child(node, e); e = node;
-        } else if (is_op("[") && nodes[e].kind == N_IDENT &&
+        } else if (is_op("[") &&
+                   (nodes[e].kind == N_IDENT ||
+                    (nodes[e].kind == N_FIELD &&
+                     nodes[nodes[e].child].kind == N_IDENT)) &&
                    explicit_typeapp_ahead()) {
             /* Explicit instantiation id[int](x): the bracket list
                is type arguments, not an index. The lookahead only
@@ -526,6 +535,20 @@ static int parse_postfix(void) {
                so indexing keeps its meaning everywhere else. */
             tp++; int node = new_node(N_TYPEAPP, nodes[e].s, nodes[e].n);
             nodes[node].line = nodes[e].line; nodes[node].col = nodes[e].col;
+            if (nodes[e].kind == N_FIELD) {
+                /* Qualified instantiation alias.id[int](x): the
+                   alias rides as a marker first child until
+                   module expansion resolves it. */
+                int base = nodes[e].child;
+                char *mark = malloc(nodes[base].n + 2);
+                mark[0] = '@';
+                memcpy(mark + 1, nodes[base].s, nodes[base].n);
+                mark[nodes[base].n + 1] = 0;
+                int arg = new_node(N_IDENT, mark, nodes[base].n + 1);
+                nodes[arg].line = nodes[base].line;
+                nodes[arg].col = nodes[base].col;
+                add_child(node, arg);
+            }
             for (;;) {
                 Token *t = expect_ident();
                 int arg = new_node(N_IDENT, t->s, t->n);
@@ -653,13 +676,45 @@ static int parse_type_node(void) {
     if (is_op("[")) {
         Token *lb = cur(); tp++;
         Token *t = expect_ident();
+        const char *name = t->s; size_t nn = t->n;
+        if (is_op(".")) {
+            tp++; Token *m = expect_ident();
+            char *joined = malloc(t->n + m->n + 2);
+            memcpy(joined, t->s, t->n);
+            joined[t->n] = '.';
+            memcpy(joined + t->n + 1, m->s, m->n);
+            joined[t->n + m->n + 1] = 0;
+            name = joined; nn = t->n + m->n + 1;
+        }
         int node = new_node(N_ARRAY, 0, 0);
         nodes[node].line = lb->line; nodes[node].col = lb->col;
-        add_child(node, new_node(N_IDENT, t->s, t->n));
+        add_child(node, new_node(N_IDENT, name, nn));
         expect_op("]");
         return node;
     }
     Token *t = expect_ident();
+    if (is_op(".")) {
+        tp++; Token *m = expect_ident();
+        char *joined = malloc(t->n + m->n + 2);
+        memcpy(joined, t->s, t->n);
+        joined[t->n] = '.';
+        memcpy(joined + t->n + 1, m->s, m->n);
+        joined[t->n + m->n + 1] = 0;
+        size_t nn = t->n + m->n + 1;
+        if (is_op("[")) {
+            depth_enter();
+            tp++;
+            int node = new_node(N_TYPEAPP, joined, nn);
+            nodes[node].line = t->line; nodes[node].col = t->col;
+            add_child(node, parse_type_node());
+            while (is_op(",")) { tp++;
+                add_child(node, parse_type_node()); }
+            expect_op("]");
+            parse_depth--;
+            return node;
+        }
+        return new_node(N_IDENT, joined, nn);
+    }
     return new_node(N_IDENT, t->s, t->n);
 }
 /* Optional type parameter list after a fn/struct name:
@@ -756,16 +811,34 @@ static int parse_block(void) {
 static int parse_program(void) {
     int prog = new_node(N_PROGRAM, 0, 0);
     while (cur()->kind != T_EOF) {
+        int pub_flag = 0;
+        if (cur()->kind == T_IDENT && cur()->n == 3 &&
+            !strncmp(cur()->s, "pub", 3)) {
+            pub_flag = 2; tp++;
+        }
         if (is_kw("use")) {
             tp++; int node = new_node(N_USE, 0, 0);
-            Token *m = expect_ident(); add_child(node, new_node(N_IDENT, m->s, m->n));
-            while (is_op(",")) { tp++; m = expect_ident();
-                add_child(node, new_node(N_IDENT, m->s, m->n)); }
+            nodes[node].flag = pub_flag;
+            if (cur()->kind == T_STRING) {
+                Token *m = cur(); tp++;
+                add_child(node, new_node(N_STRING, m->s, m->n));
+                if (cur()->kind == T_IDENT && cur()->n == 2 &&
+                    !strncmp(cur()->s, "as", 2)) {
+                    tp++; Token *a = expect_ident();
+                    add_child(node, new_node(N_IDENT, a->s, a->n));
+                }
+            } else {
+                Token *m = expect_ident();
+                add_child(node, new_node(N_IDENT, m->s, m->n));
+                while (is_op(",")) { tp++; m = expect_ident();
+                    add_child(node, new_node(N_IDENT, m->s, m->n)); }
+            }
             if (is_op(";")) tp++;
             add_child(prog, node);
         } else if (is_kw("fn")) {
             tp++; Token *name = expect_ident();
             int node = new_node(N_FN, name->s, name->n);
+            nodes[node].flag = pub_flag;
             parse_type_params(node);
             expect_op("(");
             if (!is_op(")")) {
@@ -791,6 +864,7 @@ static int parse_program(void) {
         } else if (is_kw("struct")) {
             tp++; Token *name = expect_ident();
             int node = new_node(N_STRUCT, name->s, name->n);
+            nodes[node].flag = pub_flag;
             parse_type_params(node);
             expect_op("{");
             while (!is_op("}")) {
@@ -805,6 +879,7 @@ static int parse_program(void) {
         } else if (is_kw("enum")) {
             tp++; Token *name = expect_ident();
             int node = new_node(N_ENUM, name->s, name->n);
+            nodes[node].flag = pub_flag;
             expect_op("{");
             while (!is_op("}")) {
                 Token *v = expect_ident();
@@ -817,8 +892,17 @@ static int parse_program(void) {
             }
             tp++; add_child(prog, node);
         } else if (is_kw("let")) {
-            add_child(prog, parse_let());
-        } else die("use, fn, struct, enum or let");
+            tp++; int mut = 0;
+            if (is_kw("mut")) { tp++; mut = 1; }
+            Token *name = expect_ident();
+            int node = new_node(N_LET, name->s, name->n);
+            nodes[node].flag = mut + pub_flag;
+            int annot = parse_annotation();
+            expect_op("="); add_child(node, parse_expr());
+            if (annot >= 0) add_child(node, annot);
+            if (is_op(";")) tp++;
+            add_child(prog, node);
+        } else die("pub, use, fn, struct, enum or let");
     }
     return prog;
 }
@@ -1560,7 +1644,18 @@ static void print_sym_name(const char *name, size_t n, int id) {
        (ache_v_1_x): identifiers never start with a digit, so this
        can never collide with a literal name like x_1. */
     if (id) printf("ache_v_%d_%.*s", id, (int)n, name);
-    else printf("ache_v_%.*s", (int)n, name);
+    else if (memchr(name, '.', n) || memchr(name, '~', n) ||
+             memchr(name, '#', n)) {
+        printf("ache_w_");
+        for (size_t i = 0; i < n; i++) {
+            char c = name[i];
+            if (c == '_') printf("__");
+            else if (c == '.') printf("_d");
+            else if (c == '~') printf("_t");
+            else if (c == '#') printf("_h");
+            else putchar(c);
+        }
+    } else printf("ache_v_%.*s", (int)n, name);
 }
 /* C name for a user function or type. Plain names keep the
    historical ache_u_ prefix byte for byte. A generic instance
@@ -1569,7 +1664,8 @@ static void print_sym_name(const char *name, size_t n, int id) {
    into the disjoint ache_g_ class: _ doubles, [ ] , become
    _l _r _c. The encoding is injective over spellings. */
 static void print_c_name(const char *name, size_t n) {
-    if (!memchr(name, '[', n)) {
+    if (!memchr(name, '[', n) && !memchr(name, '.', n) &&
+        !memchr(name, '~', n) && !memchr(name, '#', n)) {
         printf("ache_u_%.*s", (int)n, name);
         return;
     }
@@ -1580,6 +1676,25 @@ static void print_c_name(const char *name, size_t n) {
         else if (c == '[') printf("_l");
         else if (c == ']') printf("_r");
         else if (c == ',') printf("_c");
+        else if (c == '.') printf("_d");
+        else if (c == '~') printf("_t");
+        else if (c == '#') printf("_h");
+        else putchar(c);
+    }
+}
+static void print_eq_name(const char *name, size_t n) {
+    if (!memchr(name, '.', n) && !memchr(name, '~', n) &&
+        !memchr(name, '#', n)) {
+        printf("ache_eq_%.*s", (int)n, name);
+        return;
+    }
+    printf("ache_q_");
+    for (size_t i = 0; i < n; i++) {
+        char c = name[i];
+        if (c == '_') printf("__");
+        else if (c == '.') printf("_d");
+        else if (c == '~') printf("_t");
+        else if (c == '#') printf("_h");
         else putchar(c);
     }
 }
@@ -2004,7 +2119,9 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
         size_t tnn = 0;
         const char *tn = expr_type_name(a, &tnn);
         if (!tn) cg_die("enum comparison without known type", idx);
-        printf("(%sache_eq_%.*s(", nd->s[0]=='!' ? "!" : "", (int)tnn, tn);
+        printf("(%s", nd->s[0]=='!' ? "!" : "");
+        print_eq_name(tn, tnn);
+        printf("(");
         gen_operand(a, lt); printf(", "); gen_operand(b, rt); printf("))");
     } else if (nd->n==2 && !strncmp(nd->s,"+=",2) && infer(a)==TY_STR &&
                nodes[a].kind!=N_INDEX) {
@@ -2569,9 +2686,11 @@ static void gen_expr(int idx) {
                 int pt = vi >= 0 ? variant_syms[vi].ty : TY_UNKNOWN;
                 const char *field = pt==TY_FLOAT ? "f" : pt==TY_STR ? "s" :
                                     is_array_ty(pt) ? "a" : "i";
-                printf("((ache_u_%.*s){%d, {.%s = ",
-                       (int)nodes[nodes[f].child].n, nodes[nodes[f].child].s,
-                       vi >= 0 ? variant_syms[vi].mut : -1, field);
+                printf("((");
+                print_c_name(nodes[nodes[f].child].s,
+                             nodes[nodes[f].child].n);
+                printf("){%d, {.%s = ",
+                       variant_tag(nodes[nodes[f].child].s, nodes[nodes[f].child].n, nodes[f].s, nodes[f].n), field);
                 gen_expr(nodes[f].next);
                 printf("}})");
             } else if ((nodes[f].kind == N_IDENT && is_struct(nodes[f].s, nodes[f].n)) ||
@@ -2677,8 +2796,9 @@ static void gen_expr(int idx) {
             if (nodes[nd->child].kind == N_IDENT &&
                 is_enum(nodes[nd->child].s, nodes[nd->child].n) &&
                 lookup_mutable(nodes[nd->child].s, nodes[nd->child].n) < 0) {
-                printf("((ache_u_%.*s){%d, {.i = 0}})",
-                       (int)nodes[nd->child].n, nodes[nd->child].s,
+                printf("((");
+                print_c_name(nodes[nd->child].s, nodes[nd->child].n);
+                printf("){%d, {.i = 0}})",
                        variant_tag(nodes[nd->child].s, nodes[nd->child].n, nd->s, nd->n));
             } else {
                 gen_expr(nd->child);
@@ -3054,7 +3174,12 @@ static void gen_block(int idx) {
 /* ---------- check: names, scope, mutability, arity ---------- */
 static int check_node = -1;
 static void check_die(const char *msg, const char *s, size_t n) {
-    if (check_node >= 0 && nodes[check_node].line)
+    if (check_node >= 0 && nodes[check_node].line &&
+        nodes[check_node].file > 0)
+        fprintf(stderr, "error %s:%d:%d: %s '",
+                file_paths[nodes[check_node].file],
+                nodes[check_node].line, nodes[check_node].col, msg);
+    else if (check_node >= 0 && nodes[check_node].line)
         fprintf(stderr, "error %d:%d: %s '",
                 nodes[check_node].line, nodes[check_node].col, msg);
     else fprintf(stderr, "error: %s '", msg);
@@ -8874,15 +8999,19 @@ static void gen_program(int prog) {
         for (int oi = 0; oi < total; oi++) {
             int c = tnodes[order[oi]];
             if (nodes[c].kind == N_ENUM) {
-                printf("typedef struct { int64_t tag; union { int64_t i; double f; const char* s; AcheArray* a; } v; } ache_u_%.*s;\n",
-                       (int)nodes[c].n, nodes[c].s);
+                printf("typedef struct { int64_t tag; union { int64_t i; double f; const char* s; AcheArray* a; } v; } ");
+                print_c_name(nodes[c].s, nodes[c].n);
+                printf(";\n");
                 /* enum equality: same tag, and equal payloads.
                    A float payload compares with ==, so NaN is
                    unequal to itself, like float equality. */
-                printf("static __attribute__((unused)) int ache_eq_%.*s(ache_u_%.*s a, ache_u_%.*s b) {\n",
-                       (int)nodes[c].n, nodes[c].s,
-                       (int)nodes[c].n, nodes[c].s,
-                       (int)nodes[c].n, nodes[c].s);
+                printf("static __attribute__((unused)) int ");
+                print_eq_name(nodes[c].s, nodes[c].n);
+                printf("(");
+                print_c_name(nodes[c].s, nodes[c].n);
+                printf(" a, ");
+                print_c_name(nodes[c].s, nodes[c].n);
+                printf(" b) {\n");
                 printf("  if (a.tag != b.tag) return 0;\n  switch (a.tag) {\n");
                 int tag = 0;
                 for (int p = nodes[c].child; p >= 0; p = nodes[p].next, tag++) {
@@ -8947,11 +9076,15 @@ static void gen_program(int prog) {
           if (gi >= 0) { tn = global_syms[gi].tname; tnn = global_syms[gi].tn; } }
         if ((ty == TY_STRUCT || ty == TY_ENUM) && tn) {
             print_c_name(tn, tnn);
-            printf(" ache_v_%.*s;\n", (int)nodes[c].n, nodes[c].s);
+            printf(" ");
+            print_sym_name(nodes[c].s, nodes[c].n, 0);
+            printf(";\n");
         }
-        else
-            printf("%s ache_v_%.*s;\n", c_type(ty),
-                   (int)nodes[c].n, nodes[c].s);
+        else {
+            printf("%s ", c_type(ty));
+            print_sym_name(nodes[c].s, nodes[c].n, 0);
+            printf(";\n");
+        }
     }
     /* lambda env structs and lifted prototypes */
     for (int i = 0; i < nnodes; i++) {
@@ -9106,7 +9239,8 @@ static void gen_program(int prog) {
             printf("{ signal(SIGPIPE, SIG_IGN); signal(SIGXFSZ, SIG_IGN); ache_install_stack_guard(); ache_argc = argc; ache_argv = argv;\n");
             for (int g = nodes[prog].child; g >= 0; g = nodes[g].next) {
                 if (nodes[g].kind != N_LET) continue;
-                printf("ache_v_%.*s = ", (int)nodes[g].n, nodes[g].s);
+                print_sym_name(nodes[g].s, nodes[g].n, 0);
+                printf(" = ");
                 gen_expr(nodes[g].child);
                 printf(";\n");
             }
@@ -9734,7 +9868,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
             case N_PROGRAM:
                 bad = !(ck == N_USE || ck == N_FN || ck == N_STRUCT ||
                         ck == N_ENUM || ck == N_LET); break;
-            case N_USE: bad = ck != N_IDENT; break;
+            case N_USE: bad = ck != N_IDENT && ck != N_STRING; break;
             case N_PARAM:
                 /* A param's one child is its type, in the shapes
                    loader_type_shape names. Pack runs the checker
@@ -10110,6 +10244,577 @@ static int finish_stdout(void) {
     return 0;
 }
 
+
+/* ---------- source modules ----------
+   use "path.ache" as alias imports a file relative to the
+   importing file. Only pub declarations are visible through
+   alias.member; private declarations stay reachable inside
+   their own module. Expansion flattens every module into the
+   entry program before checking: imported declarations are
+   renamed alias.name (pub) or alias~name (private), references
+   are rewritten to match, and dependencies come first so
+   global initializers run in dependency order. A module
+   reached again through another path (diamond) is included
+   once; a cycle is an error. The legacy bare form
+   (use http, json) is left in place for the checker to
+   reject as an unknown module, as before. This mirrors the
+   expansion in compiler/parse.ache, check.ache and emit.ache. */
+typedef struct { char *alias, *prefix, *exports, *privates; } ModImp;
+static char **mod_paths, **mod_prefixes, **mod_exports, **mod_privates;
+static int nmods, mods_cap;
+static char **mod_stack; static int nmod_stack, mod_stack_cap;
+static char **mod_used; static int nmod_used, mod_used_cap;
+static char **rw_own_names, **rw_own_canon; static int nrw_own;
+static ModImp *rw_imps; static int nrw_imps;
+static char *rw_locals;
+
+static char *mod_dupn(const char *s, size_t n) {
+    char *r = malloc(n + 1);
+    if (!r) exit(1);
+    memcpy(r, s, n); r[n] = 0; return r;
+}
+static char *mod_dup(const char *s) { return mod_dupn(s, strlen(s)); }
+static char *mod_cat(const char *a, const char *b) {
+    char *r = malloc(strlen(a) + strlen(b) + 1);
+    if (!r) exit(1);
+    strcpy(r, a); strcat(r, b); return r;
+}
+static char *mod_cat3(const char *a, const char *b, const char *c) {
+    char *t = mod_cat(a, b); char *r = mod_cat(t, c); free(t); return r;
+}
+static void mod_die(int node, const char *msg, const char *name) {
+    if (nodes[node].file > 0)
+        fprintf(stderr, "error %s:%d:%d: %s '",
+                file_paths[nodes[node].file],
+                nodes[node].line, nodes[node].col, msg);
+    else
+        fprintf(stderr, "error %d:%d: %s '",
+                nodes[node].line, nodes[node].col, msg);
+    print_escaped(stderr, name, strlen(name));
+    fprintf(stderr, "'\n");
+    exit(1);
+}
+static int mod_has(const char *set, const char *name) {
+    char *needle = mod_cat3("\n", name, "\n");
+    int r = strstr(set, needle) != 0;
+    free(needle); return r;
+}
+static char *mod_set_add(char *set, const char *name) {
+    char *r = mod_cat3(set, name, "\n");
+    free(set); return r;
+}
+static char *mod_normalize(const char *path) {
+    int absolute = path[0] == '/';
+    char **parts = 0; int nparts = 0, cap = 0;
+    const char *p = path;
+    for (;;) {
+        const char *slash = strchr(p, '/');
+        size_t len = slash ? (size_t)(slash - p) : strlen(p);
+        char *part = mod_dupn(p, len);
+        if (!strcmp(part, "") || !strcmp(part, ".")) {
+            free(part);
+        } else if (!strcmp(part, "..")) {
+            if (nparts > 0 && strcmp(parts[nparts - 1], ".."))
+                free(parts[--nparts]);
+            else if (!absolute) {
+                if (nparts == cap) { cap = cap * 2 + 8;
+                    parts = realloc(parts, sizeof(char*) * cap); }
+                parts[nparts++] = part;
+            } else free(part);
+        } else {
+            if (nparts == cap) { cap = cap * 2 + 8;
+                parts = realloc(parts, sizeof(char*) * cap); }
+            parts[nparts++] = part;
+        }
+        if (!slash) break;
+        p = slash + 1;
+    }
+    char *r = mod_dup(absolute ? "/" : "");
+    for (int i = 0; i < nparts; i++) {
+        if (i > 0) { char *t = mod_cat(r, "/"); free(r); r = t; }
+        char *t = mod_cat(r, parts[i]); free(r); r = t;
+        free(parts[i]);
+    }
+    free(parts);
+    if (!r[0]) { free(r); r = mod_dup("."); }
+    return r;
+}
+static int mod_is_ident(const char *s) {
+    if (!s[0] || !(isalpha((unsigned char)s[0]) || s[0] == '_'))
+        return 0;
+    for (int i = 1; s[i]; i++)
+        if (!isalnum((unsigned char)s[i]) && s[i] != '_') return 0;
+    return 1;
+}
+static int mod_alias_reserved(const char *alias) {
+    static const char *names[] = {"map","Option","Result","Ok","Err",
+        "Some","None","void","never","array","int","float","bool",
+        "string","main","pub",0};
+    for (int i = 0; names[i]; i++)
+        if (!strcmp(names[i], alias)) return 1;
+    return 0;
+}
+static int rw_is_alias(const char *name) {
+    for (int i = 0; i < nrw_imps; i++)
+        if (!strcmp(rw_imps[i].alias, name)) return 1;
+    return 0;
+}
+static char *mod_qualify(int node, const char *alias,
+                         const char *member) {
+    for (int i = 0; i < nrw_imps; i++) {
+        if (strcmp(rw_imps[i].alias, alias)) continue;
+        if (mod_has(rw_imps[i].exports, member))
+            return mod_cat3(rw_imps[i].prefix, ".", member);
+        char *full = mod_cat3(alias, ".", member);
+        if (mod_has(rw_imps[i].privates, member))
+            mod_die(node, "private member", full);
+        mod_die(node, "unknown member", full);
+    }
+    return 0;
+}
+static const char *rw_own_lookup(const char *name) {
+    for (int i = 0; i < nrw_own; i++)
+        if (!strcmp(rw_own_names[i], name)) return rw_own_canon[i];
+    return 0;
+}
+static void rw_walk(int node) {
+    if (node < 0) return;
+    int kind = nodes[node].kind;
+    if (kind == N_FIELD) {
+        int base = nodes[node].child;
+        if (base >= 0 && nodes[base].kind == N_IDENT) {
+            char *bname = mod_dupn(nodes[base].s, nodes[base].n);
+            if (!mod_has(rw_locals, bname) && rw_is_alias(bname)) {
+                char *member = mod_dupn(nodes[node].s, nodes[node].n);
+                char *canon = mod_qualify(node, bname, member);
+                nodes[node].kind = N_IDENT;
+                nodes[node].s = canon;
+                nodes[node].n = strlen(canon);
+                nodes[node].child = -1;
+                nodes[node].last = -1;
+                free(bname); free(member);
+                return;
+            }
+            free(bname);
+        }
+        rw_walk(base);
+        return;
+    }
+    if (kind == N_IDENT) {
+        char *name = mod_dupn(nodes[node].s, nodes[node].n);
+        if (!mod_has(rw_locals, name)) {
+            const char *canon = rw_own_lookup(name);
+            if (canon) {
+                nodes[node].s = canon;
+                nodes[node].n = strlen(canon);
+            } else {
+                char *dot = strchr(name, '.');
+                if (dot && dot != name) {
+                    char *alias = mod_dupn(name, dot - name);
+                    if (rw_is_alias(alias)) {
+                        char *q = mod_qualify(node, alias, dot + 1);
+                        nodes[node].s = q;
+                        nodes[node].n = strlen(q);
+                    }
+                    free(alias);
+                }
+            }
+        }
+        free(name);
+        return;
+    }
+    if (kind == N_TYPEAPP) {
+        int first = nodes[node].child;
+        if (first >= 0 && nodes[first].kind == N_IDENT &&
+            nodes[first].n > 0 && nodes[first].s[0] == '@') {
+            char *alias = mod_dupn(nodes[first].s + 1,
+                                   nodes[first].n - 1);
+            char *member = mod_dupn(nodes[node].s, nodes[node].n);
+            char *q = mod_qualify(node, alias, member);
+            nodes[node].s = q;
+            nodes[node].n = strlen(q);
+            nodes[node].child = nodes[first].next;
+            if (nodes[node].child < 0) nodes[node].last = -1;
+            free(alias); free(member);
+        } else {
+            char *name = mod_dupn(nodes[node].s, nodes[node].n);
+            const char *canon = mod_has(rw_locals, name) ? 0
+                                : rw_own_lookup(name);
+            if (canon) {
+                nodes[node].s = canon;
+                nodes[node].n = strlen(canon);
+            } else {
+                char *dot = strchr(name, '.');
+                if (dot && dot != name) {
+                    char *alias = mod_dupn(name, dot - name);
+                    if (rw_is_alias(alias)) {
+                        char *q = mod_qualify(node, alias, dot + 1);
+                        nodes[node].s = q;
+                        nodes[node].n = strlen(q);
+                    }
+                    free(alias);
+                }
+            }
+            free(name);
+        }
+        for (int c = nodes[node].child; c >= 0; ) {
+            int nxt = nodes[c].next; rw_walk(c); c = nxt;
+        }
+        return;
+    }
+    if (kind == N_FN || kind == N_LAMBDA) {
+        char *saved = rw_locals;
+        rw_locals = mod_dup(saved);
+        int c = nodes[node].child;
+        while (c >= 0 && (nodes[c].kind == N_PARAM ||
+                          nodes[c].kind == N_TPARAM)) {
+            if (nodes[c].kind == N_PARAM && nodes[c].child >= 0)
+                rw_walk(nodes[c].child);
+            if (!(nodes[c].n == 2 && !strncmp(nodes[c].s, "->", 2))) {
+                char *nm = mod_dupn(nodes[c].s, nodes[c].n);
+                rw_locals = mod_set_add(rw_locals, nm);
+                free(nm);
+            }
+            c = nodes[c].next;
+        }
+        while (c >= 0) { rw_walk(c); c = nodes[c].next; }
+        free(rw_locals); rw_locals = saved;
+        return;
+    }
+    if (kind == N_BLOCK) {
+        char *saved = rw_locals;
+        rw_locals = mod_dup(saved);
+        for (int c = nodes[node].child; c >= 0; c = nodes[c].next) {
+            if (nodes[c].kind == N_LET) {
+                for (int d = nodes[c].child; d >= 0; d = nodes[d].next)
+                    rw_walk(d);
+                char *nm = mod_dupn(nodes[c].s, nodes[c].n);
+                rw_locals = mod_set_add(rw_locals, nm);
+                free(nm);
+            } else rw_walk(c);
+        }
+        free(rw_locals); rw_locals = saved;
+        return;
+    }
+    if (kind == N_FOR) {
+        int iter = nodes[node].child;
+        rw_walk(iter);
+        char *saved = rw_locals;
+        rw_locals = mod_dup(saved);
+        char *nm = mod_dupn(nodes[node].s, nodes[node].n);
+        rw_locals = mod_set_add(rw_locals, nm);
+        free(nm);
+        if (iter >= 0) rw_walk(nodes[iter].next);
+        free(rw_locals); rw_locals = saved;
+        return;
+    }
+    if (kind == N_MATCH) {
+        int subj = nodes[node].child;
+        rw_walk(subj);
+        int arm = subj >= 0 ? nodes[subj].next : -1;
+        while (arm >= 0) {
+            int pat = nodes[arm].child;
+            char *saved = rw_locals;
+            rw_locals = mod_dup(saved);
+            if (pat >= 0) {
+                if (nodes[pat].kind == N_CALL) {
+                    int callee = nodes[pat].child;
+                    rw_walk(callee);
+                    int b = callee >= 0 ? nodes[callee].next : -1;
+                    while (b >= 0) {
+                        if (nodes[b].kind == N_IDENT) {
+                            char *nm = mod_dupn(nodes[b].s,
+                                                nodes[b].n);
+                            rw_locals = mod_set_add(rw_locals, nm);
+                            free(nm);
+                        }
+                        b = nodes[b].next;
+                    }
+                } else if (nodes[pat].kind == N_FIELD) {
+                    rw_walk(pat);
+                }
+                rw_walk(nodes[pat].next);
+            }
+            free(rw_locals); rw_locals = saved;
+            arm = nodes[arm].next;
+        }
+        return;
+    }
+    if (kind == N_STRUCT || kind == N_ENUM) {
+        char *saved = rw_locals;
+        rw_locals = mod_dup(saved);
+        for (int c = nodes[node].child; c >= 0; c = nodes[c].next)
+            if (nodes[c].kind == N_TPARAM) {
+                char *nm = mod_dupn(nodes[c].s, nodes[c].n);
+                rw_locals = mod_set_add(rw_locals, nm);
+                free(nm);
+            }
+        for (int c = nodes[node].child; c >= 0; c = nodes[c].next)
+            if (nodes[c].kind == N_PARAM && nodes[c].child >= 0)
+                rw_walk(nodes[c].child);
+        free(rw_locals); rw_locals = saved;
+        return;
+    }
+    for (int c = nodes[node].child; c >= 0; ) {
+        int nxt = nodes[c].next; rw_walk(c); c = nxt;
+    }
+}
+static int expand_module(int prog, const char *path,
+                         const char *prefix, int is_entry) {
+    char **own_names = 0; int nown = 0, own_cap = 0;
+    char *exports = mod_dup("\n"), *privates = mod_dup("\n");
+    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
+        int k = nodes[c].kind;
+        if (k == N_FN || k == N_STRUCT || k == N_ENUM || k == N_LET) {
+            char *name = mod_dupn(nodes[c].s, nodes[c].n);
+            if (nown == own_cap) { own_cap = own_cap * 2 + 8;
+                own_names = realloc(own_names,
+                                    sizeof(char*) * own_cap); }
+            own_names[nown++] = name;
+            if (!is_entry && k == N_FN && !strcmp(name, "main"))
+                mod_die(c, "imported module defines", "main");
+            if (nodes[c].flag >= 2) exports = mod_set_add(exports, name);
+            else privates = mod_set_add(privates, name);
+        }
+    }
+    ModImp *imps = 0; int nimps = 0, imps_cap = 0;
+    int *dep_children = 0; int ndeps = 0, deps_cap = 0;
+    int has_use = 0;
+    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
+        if (nodes[c].kind != N_USE || nodes[c].child < 0 ||
+            nodes[nodes[c].child].kind != N_STRING) continue;
+        has_use = 1;
+        if (nodes[c].flag >= 2)
+            mod_die(c, "pub use is not supported", "use");
+        int str_node = nodes[c].child;
+        char *rel = mod_dupn(nodes[str_node].s + 1,
+                             nodes[str_node].n - 2);
+        if (strchr(rel, '\\') || !rel[0])
+            mod_die(str_node, "bad module path", rel);
+        char *alias;
+        int second = nodes[str_node].next;
+        if (second >= 0) {
+            alias = mod_dupn(nodes[second].s, nodes[second].n);
+        } else {
+            const char *base = strrchr(rel, '/');
+            base = base ? base + 1 : rel;
+            const char *dot = strrchr(base, '.');
+            alias = dot && dot != base
+                ? mod_dupn(base, dot - base) : mod_dup(base);
+        }
+        if (!mod_is_ident(alias) || mod_alias_reserved(alias))
+            mod_die(c, "bad module alias", alias);
+        for (int i = 0; i < nimps; i++)
+            if (!strcmp(imps[i].alias, alias))
+                mod_die(c, "duplicate module alias", alias);
+        for (int i = 0; i < nown; i++)
+            if (!strcmp(own_names[i], alias))
+                mod_die(c, "module alias collides with declaration",
+                        alias);
+        char *resolved;
+        if (rel[0] == '/') resolved = mod_dup(rel);
+        else {
+            const char *slash = strrchr(path, '/');
+            if (!slash) resolved = mod_dup(rel);
+            else if (slash == path)
+                resolved = mod_cat("/", rel);
+            else {
+                char *dir = mod_dupn(path, slash - path);
+                resolved = mod_cat3(dir, "/", rel);
+                free(dir);
+            }
+        }
+        char *norm = mod_normalize(resolved);
+        free(resolved); resolved = norm;
+        for (int i = 0; i < nmod_stack; i++)
+            if (!strcmp(mod_stack[i], resolved))
+                mod_die(c, "import cycle", resolved);
+        if (nmod_stack + 1 > 64)
+            mod_die(c, "import depth exceeded", resolved);
+        if (nimps == imps_cap) { imps_cap = imps_cap * 2 + 4;
+            imps = realloc(imps, sizeof(ModImp) * imps_cap); }
+        imps[nimps].alias = alias;
+        int seen = -1;
+        for (int i = 0; i < nmods; i++)
+            if (!strcmp(mod_paths[i], resolved)) seen = i;
+        if (seen >= 0) {
+            imps[nimps].prefix = mod_prefixes[seen];
+            imps[nimps].exports = mod_exports[seen];
+            imps[nimps].privates = mod_privates[seen];
+            nimps++;
+        } else {
+            struct stat st;
+            if (stat(resolved, &st) != 0 || !S_ISREG(st.st_mode)) {
+                fprintf(stderr, "cannot open ");
+                print_escaped(stderr, resolved, strlen(resolved));
+                fprintf(stderr, "\n");
+                exit(2);
+            }
+            char *myprefix = mod_dup(alias);
+            int used = 0;
+            for (int i = 0; i < nmod_used; i++)
+                if (!strcmp(mod_used[i], myprefix)) used = 1;
+            if (used) {
+                free(myprefix);
+                myprefix = malloc(strlen(alias) + 24);
+                sprintf(myprefix, "%s#%d", alias, nmods + 1);
+            }
+            if (nmod_used == mod_used_cap) {
+                mod_used_cap = mod_used_cap * 2 + 8;
+                mod_used = realloc(mod_used,
+                                   sizeof(char*) * mod_used_cap);
+            }
+            mod_used[nmod_used++] = mod_dup(myprefix);
+            if (nmod_stack == mod_stack_cap) {
+                mod_stack_cap = mod_stack_cap * 2 + 8;
+                mod_stack = realloc(mod_stack,
+                                    sizeof(char*) * mod_stack_cap);
+            }
+            mod_stack[nmod_stack++] = mod_dup(resolved);
+            size_t sz;
+            char *buf = (char *)read_whole_file(resolved, &sz);
+            if (!buf) {
+                fprintf(stderr, "cannot open ");
+                print_escaped(stderr, resolved, strlen(resolved));
+                fprintf(stderr, "\n");
+                exit(2);
+            }
+            Token *saved_toks = toks; int saved_ntoks = ntoks;
+            int saved_cap = toks_cap, saved_tp = tp;
+            const char *saved_src = src, *saved_path = src_path;
+            size_t saved_pos = pos, saved_len = srclen;
+            int saved_line = line_no, saved_col = col_no;
+            int saved_depth = parse_depth, saved_file = cur_file;
+            toks = 0; ntoks = 0; toks_cap = 0; tp = 0;
+            src = buf; srclen = sz; src_path = resolved;
+            pos = 0; line_no = 1; col_no = 1; parse_depth = 0;
+            if (nfile_paths == file_paths_cap) {
+                file_paths_cap = file_paths_cap * 2 + 8;
+                file_paths = realloc(file_paths,
+                                     sizeof(char*) * file_paths_cap);
+            }
+            file_paths[nfile_paths] = mod_dup(resolved);
+            cur_file = nfile_paths++;
+            lex_all();
+            int sub = parse_program();
+            int expanded = expand_module(sub, resolved, myprefix, 0);
+            toks = saved_toks; ntoks = saved_ntoks;
+            toks_cap = saved_cap; tp = saved_tp;
+            src = saved_src; src_path = saved_path;
+            pos = saved_pos; srclen = saved_len;
+            line_no = saved_line; col_no = saved_col;
+            parse_depth = saved_depth; cur_file = saved_file;
+            nmod_stack--;
+            if (nmods == mods_cap) {
+                mods_cap = mods_cap * 2 + 8;
+                mod_paths = realloc(mod_paths,
+                                    sizeof(char*) * mods_cap);
+                mod_prefixes = realloc(mod_prefixes,
+                                       sizeof(char*) * mods_cap);
+                mod_exports = realloc(mod_exports,
+                                      sizeof(char*) * mods_cap);
+                mod_privates = realloc(mod_privates,
+                                       sizeof(char*) * mods_cap);
+            }
+            char *sub_exp = mod_dup("\n"), *sub_priv = mod_dup("\n");
+            for (int d = nodes[expanded].child; d >= 0;
+                 d = nodes[d].next) {
+                int dk = nodes[d].kind;
+                if (dk != N_FN && dk != N_STRUCT && dk != N_ENUM &&
+                    dk != N_LET) continue;
+                char *dn = mod_dupn(nodes[d].s, nodes[d].n);
+                size_t pl = strlen(myprefix);
+                if (!strncmp(dn, myprefix, pl) && dn[pl] == '.')
+                    sub_exp = mod_set_add(sub_exp, dn + pl + 1);
+                else if (!strncmp(dn, myprefix, pl) && dn[pl] == '~')
+                    sub_priv = mod_set_add(sub_priv, dn + pl + 1);
+                free(dn);
+            }
+            mod_paths[nmods] = mod_dup(resolved);
+            mod_prefixes[nmods] = myprefix;
+            mod_exports[nmods] = sub_exp;
+            mod_privates[nmods] = sub_priv;
+            nmods++;
+            imps[nimps].prefix = myprefix;
+            imps[nimps].exports = sub_exp;
+            imps[nimps].privates = sub_priv;
+            nimps++;
+            for (int d = nodes[expanded].child; d >= 0;
+                 d = nodes[d].next) {
+                if (ndeps == deps_cap) { deps_cap = deps_cap * 2 + 16;
+                    dep_children = realloc(dep_children,
+                                           sizeof(int) * deps_cap); }
+                dep_children[ndeps++] = d;
+            }
+        }
+        free(rel); free(resolved);
+    }
+    if (is_entry && !has_use) {
+        for (int c = nodes[prog].child; c >= 0; c = nodes[c].next)
+            if (nodes[c].flag >= 2) nodes[c].flag -= 2;
+        return prog;
+    }
+    rw_own_names = own_names;
+    rw_own_canon = malloc(sizeof(char*) * (nown ? nown : 1));
+    nrw_own = nown;
+    for (int i = 0; i < nown; i++) {
+        if (is_entry) rw_own_canon[i] = own_names[i];
+        else if (mod_has(exports, own_names[i]))
+            rw_own_canon[i] = mod_cat3(prefix, ".", own_names[i]);
+        else
+            rw_own_canon[i] = mod_cat3(prefix, "~", own_names[i]);
+    }
+    rw_imps = imps; nrw_imps = nimps;
+    rw_locals = mod_dup("\n");
+    int *own_children = 0; int nown_ch = 0, own_ch_cap = 0;
+    for (int c = nodes[prog].child; c >= 0; ) {
+        int nxt = nodes[c].next;
+        int k = nodes[c].kind;
+        int is_str_use = k == N_USE && nodes[c].child >= 0 &&
+            nodes[nodes[c].child].kind == N_STRING;
+        if (!is_str_use) {
+            if (k == N_FN || k == N_STRUCT || k == N_ENUM ||
+                k == N_LET) {
+                char *name = mod_dupn(nodes[c].s, nodes[c].n);
+                const char *canon = rw_own_lookup(name);
+                if (canon) {
+                    nodes[c].s = canon;
+                    nodes[c].n = strlen(canon);
+                }
+                free(name);
+                if (nodes[c].flag >= 2) nodes[c].flag -= 2;
+                rw_walk(c);
+            }
+            if (nown_ch == own_ch_cap) {
+                own_ch_cap = own_ch_cap * 2 + 16;
+                own_children = realloc(own_children,
+                                       sizeof(int) * own_ch_cap);
+            }
+            own_children[nown_ch++] = c;
+        }
+        c = nxt;
+    }
+    nodes[prog].child = -1;
+    nodes[prog].last = -1;
+    for (int i = 0; i < ndeps; i++) {
+        nodes[dep_children[i]].next = -1;
+        add_child(prog, dep_children[i]);
+    }
+    for (int i = 0; i < nown_ch; i++) {
+        nodes[own_children[i]].next = -1;
+        add_child(prog, own_children[i]);
+    }
+    return prog;
+}
+static int expand_imports(int prog, const char *entry_path) {
+    char *norm = mod_normalize(entry_path);
+    mod_stack_cap = 8;
+    mod_stack = malloc(sizeof(char*) * mod_stack_cap);
+    mod_stack[0] = norm;
+    nmod_stack = 1;
+    return expand_module(prog, entry_path, "", 1);
+}
+
 int main(int argc, char **argv) {
     /* A closed pipe or a file-size limit must reach
        finish_stdout as an IO error (exit 2 with a diagnostic),
@@ -10192,7 +10897,7 @@ int main(int argc, char **argv) {
         if (!buf) { perror_escaped(argv[2]); return 2; }
         src = buf; srclen = sz; src_path = argv[2];
         lex_all();
-        int prog = parse_program();
+        int prog = expand_imports(parse_program(), argv[2]);
         /* Checking instantiates generics by appending instance
            clones to the program; the module stores the source
            tree, so restore the original child list and node
@@ -10225,7 +10930,7 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(argv[1], "parse")) { dump(parse_program(), 0); return finish_stdout(); }
     if (!strcmp(argv[1], "check")) {
-        int prog = parse_program();
+        int prog = expand_imports(parse_program(), argv[2]);
         register_structs(prog);
         check_program(prog);
         printf("ok\n");
@@ -10239,7 +10944,7 @@ int main(int argc, char **argv) {
         if (!ms) { perror("open_memstream"); return 2; }
         FILE *real_stdout = stdout;
         stdout = ms;
-        gen_program(parse_program());
+        gen_program(expand_imports(parse_program(), argv[2]));
         fclose(ms);
         stdout = real_stdout;
         fwrite(out, 1, out_len, stdout);
