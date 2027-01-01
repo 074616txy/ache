@@ -287,6 +287,12 @@ fn emit_rt_write() {
     emit_call(0)
     emit_op(0xAD)
     emit_local_set(4)
+    // EINTR (27) retries the same chunk; any other
+    // errno is a write failure.
+    emit_local_get(4)
+    emit_i64_const(27)
+    emit_op(0x51)
+    emit_op_uleb(0x0D, 0)
     emit_local_get(4)
     emit_op(0xA7)
     emit_op_uleb(0x0D, 1)
@@ -294,8 +300,15 @@ fn emit_rt_write() {
     emit_mem(0x28, 0)
     emit_op(0xAD)
     emit_local_set(5)
+    // Zero progress, or a host reporting more bytes
+    // than the chunk held, is a write failure rather
+    // than a spin or an underflowing length.
     emit_local_get(5)
     emit_op(0x50)
+    emit_op_uleb(0x0D, 1)
+    emit_local_get(5)
+    emit_local_get(3)
+    emit_op(0x55)
     emit_op_uleb(0x0D, 1)
     emit_local_get(0)
     emit_local_get(5)
@@ -306,6 +319,7 @@ fn emit_rt_write() {
     emit_op(0x7D)
     emit_local_set(1)
     emit_op_uleb(0x0C, 0)
+    emit_op(0x0B)
     emit_op(0x0B)
     // Write failure: report on stderr once (unless
     // stderr is what failed), then exit 2.
@@ -328,7 +342,6 @@ fn emit_rt_write() {
     emit_i32_const(2)
     emit_call(1)
     emit_op(0x00)
-    emit_op(0x0B)
     emit_op(0x0B)
     end_body()
 }
