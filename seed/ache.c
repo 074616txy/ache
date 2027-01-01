@@ -505,14 +505,10 @@ static int parse_and(void)   { const char *o[]={"&&",0}; return bin_level(parse_
 static int parse_or(void)    { const char *o[]={"||",0}; return bin_level(parse_and, o); }
 static int parse_expr(void) {
     int e = parse_or();
-<<<<<<< HEAD
-    if (is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") ||
-        is_op("%=") || is_op("&=") || is_op("|=") || is_op("^=") || is_op("<<=") || is_op(">>=")) {
-=======
     if (!continuation_blocked() &&
-        (is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") ||
-         is_op("/=") || is_op("%="))) {
->>>>>>> 5c03da6 (parse: a line break ends an expression at bracket depth 0)
+        (is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/") ||
+         is_op("%=") || is_op("&=") || is_op("|=") || is_op("^=") || is_op("<<=") ||
+         is_op(">>="))) {
         depth_enter();
         Token *t = cur(); tp++;
         int node = new_node(N_BIN, t->s, t->n);
