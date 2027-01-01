@@ -677,7 +677,7 @@ fn native_runtime() {
     label_define(rt[5])
     emit_write_all()
     label_define(rt[6])
-    emit_strcat(rt[4], rt[2], rt[3])
+    emit_strcat(rt[4], rt[2], rt[3], rt[1])
     label_define(rt[7])
     emit_strcmp()
     label_define(rt[8])
