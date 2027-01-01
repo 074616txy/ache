@@ -6620,7 +6620,7 @@ EOF
 [[ ! -e trap.out && $traps == 21 ]]
 # A trap naming a path or key escapes control bytes, as in the
 # C backend, instead of handing raw ESC/BEL/DEL to the terminal.
-printf 'fn main() { let m = map_new() print(map_get(m, "A\033]52;c;aGVsbG8=\007B\177C")) }\n' >ctrlkey.ache
+printf 'fn main() { let m = map_new(); print(map_get(m, "A\033]52;c;aGVsbG8=\007B\177C")) }\n' >ctrlkey.ache
 run_probe ctrlkey 1
 printf 'fn main() { print(read_file("no\033[31msuch")) }\n' >ctrlpath.ache
 run_probe ctrlpath 2

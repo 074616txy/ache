@@ -721,7 +721,7 @@ grep -qF "invalid escape sequence '\\\\x1b'" "$T/ache-seed.err" || grep -qF 'x1b
 # traps and by the seed CLI: an argv path or a string value can
 # carry ESC/BEL just like a literal can, and the error message
 # must not hand them raw to the terminal either
-printf 'fn main() { let m = map_new() print(map_get(m, "A\033]52;c;aGVsbG8=\007B")) }\n' > "$T/ache-ctrlkey.ache"
+printf 'fn main() { let m = map_new(); print(map_get(m, "A\033]52;c;aGVsbG8=\007B")) }\n' > "$T/ache-ctrlkey.ache"
 "$SEED" emit-c "$T/ache-ctrlkey.ache" > "$T/ache-ctrlkey.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-ctrlkey" "$T/ache-ctrlkey.c"
 rc=0; "$T/ache-ctrlkey" > /dev/null 2> "$T/ache-ctrl.err" || rc=$?
@@ -1470,7 +1470,7 @@ check_diff /tmp/ache-shadowbare.ache
 printf "error 1:54: variant hidden by the local variable named 'E'\n" | diff - /tmp/ache-seed.err
 # emitter written in Ache: output must match the seed emit-c byte for
 # byte (stdout, stderr and exit code) on every fixture below
-printf 'fn add(a: int, b: int) -> int { return a + b }\nfn greet(name: string) -> string { return "hi " + name }\nfn ratio(x: float) -> float { return x / 2.0 }\nfn neg(b: bool) -> bool { return !b }\nfn main() { print(add(1_000, 010)) print(greet("ache")) print(ratio(3.0)) print(neg(true)) print("a" == "a") print("a" != "b") print(7 %% 3) print(1 << 4) print(256 >> 2) print(-5) print(len("hello")) eprint(true) eprint(1.5) print(str(42) + chr(33)) }\n' > "$T/ache-emit1.ache"
+printf 'fn add(a: int, b: int) -> int { return a + b }\nfn greet(name: string) -> string { return "hi " + name }\nfn ratio(x: float) -> float { return x / 2.0 }\nfn neg(b: bool) -> bool { return !b }\nfn main() { print(add(1_000, 010)); print(greet("ache")); print(ratio(3.0)); print(neg(true)); print("a" == "a"); print("a" != "b"); print(7 %% 3); print(1 << 4); print(256 >> 2); print(-5); print(len("hello")); eprint(true); eprint(1.5); print(str(42) + chr(33)) }\n' > "$T/ache-emit1.ache"
 emit_diff "$T/ache-emit1.ache"
 printf 'fn f() { return print(1) } fn main() { f(); return print(2) }\n' > "$T/ache-emit2.ache"
 emit_diff "$T/ache-emit2.ache"
@@ -1810,7 +1810,7 @@ ab" ] || { echo "FAIL compound index read order"; exit 1; }
 emit_diff "$T/ache-cmpread.ache"
 # %= completes the arithmetic compound assignments: int-only like
 # binary %, same ache_mod trap, target read before the right side
-printf 'struct G { s: int }\nlet mut g = G(29)\nlet mut n = 0\nfn idx() -> int { n = n + 1 return n }\nfn main() { let mut x = 17 x %%= 5 print(x) print(x %%= 1) let mut y = 0 - 17 y %%= 5 print(y) g.s %%= 7 print(g.s) let mut xs = [10, 23, 30] xs[idx()] %%= 6 print(xs[0]) print(xs[1]) print(xs[2]) print(n) let mut m = 0 - 9223372036854775807 - 1 m %%= 0 - 1 print(m) }\n' > "$T/ache-cmpmod.ache"
+printf 'struct G { s: int }\nlet mut g = G(29)\nlet mut n = 0\nfn idx() -> int { n = n + 1; return n }\nfn main() { let mut x = 17; x %%= 5; print(x); print(x %%= 1); let mut y = 0 - 17; y %%= 5; print(y); g.s %%= 7; print(g.s); let mut xs = [10, 23, 30]; xs[idx()] %%= 6; print(xs[0]); print(xs[1]); print(xs[2]); print(n); let mut m = 0 - 9223372036854775807 - 1; m %%= 0 - 1; print(m) }\n' > "$T/ache-cmpmod.ache"
 "$SEED" emit-c "$T/ache-cmpmod.ache" > "$T/ache-cmpmod.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-cmpmod" "$T/ache-cmpmod.c"
 out=$("$T/ache-cmpmod") || { echo "FAIL compound modulo assignment (rc=$?)"; exit 1; }
@@ -1825,17 +1825,17 @@ out=$("$T/ache-cmpmod") || { echo "FAIL compound modulo assignment (rc=$?)"; exi
 0" ] || { echo "FAIL compound modulo assignment"; exit 1; }
 check_diff "$T/ache-cmpmod.ache"
 emit_diff "$T/ache-cmpmod.ache"
-printf 'fn main() { let mut x = 5 x %%= 0 print(x) }\n' > "$T/ache-cmpmod0.ache"
+printf 'fn main() { let mut x = 5; x %%= 0; print(x) }\n' > "$T/ache-cmpmod0.ache"
 "$SEED" emit-c "$T/ache-cmpmod0.ache" > "$T/ache-cmpmod0.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-cmpmod0" "$T/ache-cmpmod0.c"
 rc=0; "$T/ache-cmpmod0" > "$T/ache-cmpmod0.out" 2> "$T/ache-cmpmod0.err" || rc=$?
 [ $rc -eq 1 ] && [ ! -s "$T/ache-cmpmod0.out" ] && grep -q "division by zero" "$T/ache-cmpmod0.err" || { echo "FAIL compound modulo zero trap rc=$rc"; exit 1; }
-printf 'fn main() { let mut f = 5.5 f %%= 2.0 print(f) }\n' > "$T/ache-cmpmodfloat.ache"
+printf 'fn main() { let mut f = 5.5; f %%= 2.0; print(f) }\n' > "$T/ache-cmpmodfloat.ache"
 rc=0; "$SEED" check "$T/ache-cmpmodfloat.ache" 2> "$T/ache-cmpmodfloat.err" || rc=$?
 [ $rc -eq 1 ] && grep -qF "operator needs int operands: '%='" "$T/ache-cmpmodfloat.err" || { echo "FAIL float compound modulo rc=$rc"; exit 1; }
 check_diff "$T/ache-cmpmodfloat.ache"
 emit_diff "$T/ache-cmpmodfloat.ache"
-printf 'fn main() { let mut s = "a" s %%= "b" }\n' > "$T/ache-cmpmodstr.ache"
+printf 'fn main() { let mut s = "a"; s %%= "b" }\n' > "$T/ache-cmpmodstr.ache"
 check_diff "$T/ache-cmpmodstr.ache"
 emit_diff "$T/ache-cmpmodstr.ache"
 # an assignment expression has the type of its target, not always int
@@ -2149,7 +2149,7 @@ emit_diff "$T/ache-mapcopy.ache"
 # the table has no tombstones, so deletion backward-shifts the
 # probe cluster -- removing half of 5000 keys (and keys from a
 # small, dense table) must leave every survivor findable
-printf 'fn main() { let mut m = map_new() map_set(m, "a", 1) map_set(m, "b", 2) print(map_remove(m, "a")) print(map_has(m, "a")) print(map_get(m, "b")) print(map_len(m)) print(map_remove(m, "a")) print(map_remove(m, "zz")) map_set(m, "a", 9) print(map_get(m, "a")) print(map_len(m)) let mut big = map_new() for i in 0..5000 { map_set(big, "k" + str(i), i) } for i in 0..5000 { if i %% 2 == 0 { map_remove(big, "k" + str(i)) } } print(map_len(big)) let mut sum = 0 let mut missing = 0 for i in 0..5000 { if i %% 2 == 0 { if map_has(big, "k" + str(i)) { missing += 1 } } else { sum = sum + map_get(big, "k" + str(i)) } } print(sum) print(missing) for i in 0..5000 { map_remove(big, "k" + str(i)) } print(map_len(big)) print(map_remove(big, "k1")) map_set(big, "k1", 42) print(map_get(big, "k1")) let mut small = map_new() for i in 0..11 { map_set(small, "s" + str(i), i) } for i in 0..11 { map_remove(small, "s" + str(i)) let mut left = 0 for j in i + 1..11 { left = left + map_get(small, "s" + str(j)) } print(left) } print(map_len(small)) }' > "$T/ache-mapremove.ache"
+printf 'fn main() { let mut m = map_new(); map_set(m, "a", 1); map_set(m, "b", 2); print(map_remove(m, "a")); print(map_has(m, "a")); print(map_get(m, "b")); print(map_len(m)); print(map_remove(m, "a")); print(map_remove(m, "zz")); map_set(m, "a", 9); print(map_get(m, "a")); print(map_len(m)); let mut big = map_new(); for i in 0..5000 { map_set(big, "k" + str(i), i) } for i in 0..5000 { if i %% 2 == 0 { map_remove(big, "k" + str(i)) } } print(map_len(big)); let mut sum = 0; let mut missing = 0; for i in 0..5000 { if i %% 2 == 0 { if map_has(big, "k" + str(i)) { missing += 1 } } else { sum = sum + map_get(big, "k" + str(i)) } } print(sum); print(missing); for i in 0..5000 { map_remove(big, "k" + str(i)) } print(map_len(big)); print(map_remove(big, "k1")); map_set(big, "k1", 42); print(map_get(big, "k1")); let mut small = map_new(); for i in 0..11 { map_set(small, "s" + str(i), i) } for i in 0..11 { map_remove(small, "s" + str(i)); let mut left = 0; for j in i + 1..11 { left = left + map_get(small, "s" + str(j)) } print(left) } print(map_len(small)) }' > "$T/ache-mapremove.ache"
 "$SEED" emit-c "$T/ache-mapremove.ache" > "$T/ache-mapremove.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-mapremove" "$T/ache-mapremove.c"
 [ "$("$T/ache-mapremove")" = "1
@@ -2642,7 +2642,7 @@ emit_diff "$T/ache-traporder.ache"
 # provably safe constant divisor/shift drops the runtime trap
 # check -- but a divisor of -1 keeps ache_div (INT64_MIN / -1
 # traps), and trapping constants stay runtime traps
-printf '%s\n' 'fn main() { print(1 + 2 * 3) print(100 / 7) print(1 << 10) print("hello" + " " + "world") print(len("hello")) print(byte_at("hello", 1)) print(9223372036854775807 + 1) let mut x = 41 print(x / 2) print(x % 2) print(x << 3) x /= 4 print(x) print(x / -1) let a = [1, 2, 3] print(len(a)) print(2 < 3) print("abc" == "abc") }' > "$T/ache-fold.ache"
+printf '%s\n' 'fn main() { print(1 + 2 * 3); print(100 / 7); print(1 << 10); print("hello" + " " + "world"); print(len("hello")); print(byte_at("hello", 1)); print(9223372036854775807 + 1) let mut x = 41; print(x / 2); print(x % 2); print(x << 3) x /= 4; print(x); print(x / -1) let a = [1, 2, 3]; print(len(a)); print(2 < 3); print("abc" == "abc") }' > "$T/ache-fold.ache"
 "$SEED" emit-c "$T/ache-fold.ache" > "$T/ache-fold.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-fold" "$T/ache-fold.c"
 out=$("$T/ache-fold") || { echo "FAIL constant folding (rc=$?)"; exit 1; }
@@ -3080,7 +3080,7 @@ emit_diff "$T/ache-sort.ache"
 # sort at scale: 5004 pseudo-random values with duplicates and both
 # int64 extremes must come out non-decreasing with the same checksum,
 # and sizes around the small/large threshold sort exactly
-printf 'fn main() { let mut a = [] let mut x = 123456789 for i in 0..5000 { x = (x * 1103515245 + 12345) %% 2147483648 push(a, x - 1073741824) } push(a, -9223372036854775807 - 1) push(a, 9223372036854775807) push(a, 0) push(a, 0) sort(a) let mut ok = true let mut sum = 0 for i in 1..len(a) { if a[i - 1] > a[i] { ok = false } } for v in a { sum = sum + v %% 1000 } print(ok) print(a[0]) print(a[len(a) - 1]) print(sum) for n in [511, 512, 513] { let mut b = [] for i in 0..n { push(b, n - i) } sort(b) print(b[0]) print(b[n - 1]) } }\n' > "$T/ache-sortbig.ache"
+printf 'fn main() { let mut a = []; let mut x = 123456789; for i in 0..5000 { x = (x * 1103515245 + 12345) %% 2147483648; push(a, x - 1073741824) } push(a, -9223372036854775807 - 1); push(a, 9223372036854775807); push(a, 0); push(a, 0); sort(a); let mut ok = true; let mut sum = 0; for i in 1..len(a) { if a[i - 1] > a[i] { ok = false } } for v in a { sum = sum + v %% 1000 } print(ok); print(a[0]); print(a[len(a) - 1]); print(sum); for n in [511, 512, 513] { let mut b = []; for i in 0..n { push(b, n - i) } sort(b); print(b[0]); print(b[n - 1]) } }\n' > "$T/ache-sortbig.ache"
 "$SEED" emit-c "$T/ache-sortbig.ache" > "$T/ache-sortbig.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-sortbig" "$T/ache-sortbig.c"
 [ "$("$T/ache-sortbig")" = "1
@@ -4791,7 +4791,7 @@ check_diff "$T/ache-reject.ache"
 # root, so str_float spellings stay bit-exact across the whole
 # range: subnormals, the largest finite double, odd and even
 # exponents, and long sweeps up and down by 1.5x steps
-printf 'fn main() { print(str_float(sqrt(2.0))) print(str_float(sqrt(3.0))) print(str_float(sqrt(5.0))) print(str_float(sqrt(10.0))) print(str_float(sqrt(0.1))) print(str_float(sqrt(1e300))) print(str_float(sqrt(1e-300))) print(str_float(sqrt(parse_float(\"1.7976931348623157e308\")))) print(str_float(sqrt(parse_float(\"2.2250738585072014e-308\")))) print(str_float(sqrt(parse_float(\"5e-324\") * 3.0))) print(str_float(sqrt(parse_float(\"5e-324\") * 1000000.0))) print(str_float(sqrt(4503599627370496.0))) print(str_float(sqrt(9007199254740992.0))) print(str_float(sqrt(123456789.0 * 123456789.0))) let mut total = 0.0 for i in 1..100000 { total = total + sqrt(i * 0.37) } print(str_float(total)) let mut total2 = 0.0 let mut v = 1.0 for i in 0..600 { total2 = total2 + sqrt(v) v = v * 1.5 } print(str_float(total2)) let mut total3 = 0.0 let mut w = 1.0 for i in 0..600 { total3 = total3 + sqrt(w) w = w / 1.5 } print(str_float(total3)) }\n' > "$T/ache-sqrt-exact.ache"
+printf 'fn main() { print(str_float(sqrt(2.0))); print(str_float(sqrt(3.0))); print(str_float(sqrt(5.0))); print(str_float(sqrt(10.0))); print(str_float(sqrt(0.1))); print(str_float(sqrt(1e300))); print(str_float(sqrt(1e-300))); print(str_float(sqrt(parse_float(\"1.7976931348623157e308\")))); print(str_float(sqrt(parse_float(\"2.2250738585072014e-308\")))); print(str_float(sqrt(parse_float(\"5e-324\") * 3.0))); print(str_float(sqrt(parse_float(\"5e-324\") * 1000000.0))); print(str_float(sqrt(4503599627370496.0))); print(str_float(sqrt(9007199254740992.0))); print(str_float(sqrt(123456789.0 * 123456789.0))) let mut total = 0.0; for i in 1..100000 { total = total + sqrt(i * 0.37) }; print(str_float(total)) let mut total2 = 0.0; let mut v = 1.0; for i in 0..600 { total2 = total2 + sqrt(v); v = v * 1.5 }; print(str_float(total2)) let mut total3 = 0.0; let mut w = 1.0; for i in 0..600 { total3 = total3 + sqrt(w); w = w / 1.5 }; print(str_float(total3)) }\n' > "$T/ache-sqrt-exact.ache"
 "$SEED" emit-c "$T/ache-sqrt-exact.ache" > "$T/ache-sqrt-exact.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-sqrt-exact" "$T/ache-sqrt-exact.c"
 [ "$("$T/ache-sqrt-exact")" = "1.4142135623730951
@@ -5252,7 +5252,7 @@ emit_diff "$T/ache-rawcr.ache"
 # \047 is printf's spelling of the ' in ??' -- a bare ' would
 # end the single-quoted format string. Lex/parse/dump echo the
 # token verbatim; only the emitted C breaks the sequence.
-printf 'fn main() { print(len("??/n")) print("??/n") print(len("a??/")) print("a??/") print("???/") print(len("????/")) print("??=??(??)??!??<??>??-??\047") print(match "??/" { "??/" => 1, _ => 0 }) }\n' > "$T/ache-trigraph.ache"
+printf 'fn main() { print(len("??/n")); print("??/n"); print(len("a??/")); print("a??/"); print("???/"); print(len("????/")); print("??=??(??)??!??<??>??-??\047"); print(match "??/" { "??/" => 1, _ => 0 }) }\n' > "$T/ache-trigraph.ache"
 "$SEED" lex "$T/ache-trigraph.ache" > "$T/ache-seed.tokens" 2> "$T/ache-seed.err"
 [ ! -s "$T/ache-seed.err" ] || { echo "FAIL trigraph lex stderr not empty"; exit 1; }
 grep -qF '"??/n"' "$T/ache-seed.tokens" || { echo "FAIL trigraph token text"; exit 1; }
@@ -6168,7 +6168,7 @@ reject "float compound string rhs" 'fn main() { let mut f = 1.5; f += "s" }'
 # compound arithmetic promotes an int right side for a float target,
 # exactly like the binary operator it desugars to (f += 1 is f = f + 1);
 # the target is still read before the right side runs
-printf 'struct G { f: float }\nlet mut g = G(1.5)\nlet mut gf = 0.5\nfn bump() -> int { g.f = 99.5 return 2 }\nfn main() { let mut f = 1.5 f += 1 print(f) print(f -= 1) f *= 3 print(f) f /= 3 print(f) gf += 2 print(gf) g.f += bump() print(g.f) }\n' > $T/ache-cmppromo.ache
+printf 'struct G { f: float }\nlet mut g = G(1.5)\nlet mut gf = 0.5\nfn bump() -> int { g.f = 99.5; return 2 }\nfn main() { let mut f = 1.5; f += 1; print(f); print(f -= 1) f *= 3; print(f) f /= 3; print(f) gf += 2; print(gf) g.f += bump(); print(g.f) }\n' > $T/ache-cmppromo.ache
 "$SEED" emit-c $T/ache-cmppromo.ache > $T/ache-cmppromo.c
 cc -O2 -Wall -Wextra -Werror -o $T/ache-cmppromo $T/ache-cmppromo.c
 [ "$($T/ache-cmppromo)" = "2.5
