@@ -30,10 +30,6 @@ fn is_ident_start(c: int) -> bool {
     return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
 }
 
-fn is_hex_digit(c: int) -> bool {
-    return is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
-}
-
 fn is_keyword(w: string) -> bool {
     let kws = ["fn", "let", "mut", "if", "else", "while", "for", "in",
         "return", "use", "struct", "enum", "match", "true",
