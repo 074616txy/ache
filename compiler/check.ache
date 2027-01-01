@@ -591,6 +591,22 @@ fn parse_primary() -> int {
     return -1
 }
 
+// At a "[": does [ident(,ident)*]( follow? That is an explicit
+// generic instantiation callee, never an index.
+fn explicit_typeapp_ahead() -> bool {
+    let mut i = tp + 1
+    if i >= len(tkind) || tkind[i] != "IDENT" {
+        return false
+    }
+    i += 1
+    while i + 1 < len(tkind) && tkind[i] == "OP" && ttext[i] == "," &&
+          tkind[i + 1] == "IDENT" {
+        i += 2
+    }
+    return i + 1 < len(tkind) && tkind[i] == "OP" && ttext[i] == "]" &&
+           tkind[i + 1] == "OP" && ttext[i + 1] == "("
+}
+
 fn parse_postfix() -> int {
     let mut e = parse_primary()
     let mut done = false
@@ -623,6 +639,29 @@ fn parse_postfix() -> int {
                 e = tr
             }
             add_child(node, e)
+            e = node
+        } else if is_op("[") && nkind[e] == "ident" &&
+                  explicit_typeapp_ahead() {
+            // Explicit instantiation id[int](x): the bracket list
+            // is type arguments, not an index. The lookahead only
+            // fires on ident[,ident]*]( -- a shape no valid index
+            // call can take, since arrays cannot hold functions --
+            // so indexing keeps its meaning everywhere else.
+            tp += 1
+            let node = new_node_at("typeapp", ntext[e], nline[e], ncol[e])
+            let mut more = true
+            while more {
+                let aline = tline[tp]
+                let acol = tcol[tp]
+                let aname = expect_ident()
+                add_child(node, new_node_at("ident", aname, aline, acol))
+                if is_op(",") {
+                    tp += 1
+                } else {
+                    more = false
+                }
+            }
+            expect_op("]")
             e = node
         } else if is_op("[") {
             depth_enter()
@@ -734,6 +773,11 @@ fn parse_expr() -> int {
 // Anchored at the type token (the '[' for an array type).
 fn parse_type_node() -> int {
     if is_kw("fn") {
+        parse_depth += 1
+        if parse_depth > 256 {
+            eprint("error: nesting too deep")
+            exit(1)
+        }
         let line = tline[tp]
         let col = tcol[tp]
         tp += 1
@@ -751,27 +795,44 @@ fn parse_type_node() -> int {
         let ret = new_node("param", "->")
         add_child(ret, parse_type_node())
         add_child(node, ret)
+        parse_depth -= 1
         return node
     }
-    if tkind[tp] == "IDENT" &&
-       (ttext[tp] == "Option" || ttext[tp] == "Result" ||
-        ttext[tp] == "map") {
+    if tkind[tp] == "IDENT" && tp + 1 < len(tkind) &&
+       tkind[tp + 1] == "OP" && ttext[tp + 1] == "[" {
         let name = ttext[tp]
         let line = tline[tp]
         let col = tcol[tp]
-        tp += 1
-        if !is_op("[") {
-            return new_node_at("ident", name, line, col)
+        let builtin = name == "Option" || name == "Result" ||
+                      name == "map"
+        parse_depth += 1
+        if parse_depth > 256 {
+            eprint("error: nesting too deep")
+            exit(1)
         }
-        tp += 1
-        let node = new_node_at("call", "", line, col)
-        add_child(node, new_node_at("ident", name, line, col))
+        tp += 2
+        if builtin {
+            // Option[T] / Result[T,E] / map[K,V] keep their
+            // historical call shape; user generics are typeapp.
+            let node = new_node_at("call", "", line, col)
+            add_child(node, new_node_at("ident", name, line, col))
+            add_child(node, parse_type_node())
+            if is_op(",") {
+                tp += 1
+                add_child(node, parse_type_node())
+            }
+            expect_op("]")
+            parse_depth -= 1
+            return node
+        }
+        let node = new_node_at("typeapp", name, line, col)
         add_child(node, parse_type_node())
-        if is_op(",") {
+        while is_op(",") {
             tp += 1
             add_child(node, parse_type_node())
         }
         expect_op("]")
+        parse_depth -= 1
         return node
     }
     if is_op("[") {
@@ -787,6 +848,29 @@ fn parse_type_node() -> int {
         return node
     }
     return new_node("ident", expect_ident())
+}
+
+// Optional type parameter list after a fn/struct name:
+// fn id[T, U](...) / struct Pair[T, U] { ... }. The tparam
+// children lead the declaration, before params or fields.
+fn parse_type_params(node: int) {
+    if !is_op("[") {
+        return
+    }
+    tp += 1
+    let mut more = true
+    while more {
+        let line = tline[tp]
+        let col = tcol[tp]
+        let name = expect_ident()
+        add_child(node, new_node_at("tparam", name, line, col))
+        if is_op(",") {
+            tp += 1
+        } else {
+            more = false
+        }
+    }
+    expect_op("]")
 }
 
 fn parse_annotation() -> int {
@@ -934,6 +1018,7 @@ fn parse_program() -> int {
             tp += 1
             let name = expect_ident()
             let node = new_node("fn", name)
+            parse_type_params(node)
             expect_op("(")
             if !is_op(")") {
                 let mut more = true
@@ -964,6 +1049,7 @@ fn parse_program() -> int {
             tp += 1
             let name = expect_ident()
             let node = new_node("struct", name)
+            parse_type_params(node)
             expect_op("{")
             while !is_op("}") {
                 let field = new_node("param", expect_ident())
@@ -1064,6 +1150,7 @@ let mut fld_name = [""]
 let mut fld_ty = [0]
 let mut fld_owner = [""]
 let mut fld_aux = [""]
+let mut fld_type_node = [0]
 let mut var_name = [""]
 let mut var_owner = [""]
 let mut var_ty = [0]
@@ -1074,6 +1161,24 @@ let mut st_first_fld = [0]
 let mut st_first_var = [0]
 let mut fld_next = [0]
 let mut var_next = [0]
+let mut st_node = [0]
+
+// Generic templates and their instances (see the generics core
+// below): templates by name, type parameter names in one flat
+// table, and the instance spelling each generic call resolved to.
+let mut gen_name = [""]
+let mut gen_kind = [""]
+let mut gen_node = [0]
+let mut gen_tp_start = [0]
+let mut gen_tp_count = [0]
+let mut gen_tp_name = [""]
+let mut gen_idx = map_new()
+let mut cur_prog = -1
+let mut call_inst_name = [""]
+let mut ninstances = 0
+let mut top_name_idx = map_new()
+let mut bind_bound = [""]
+let mut cycle_visited = [0]
 
 // Hash indexes over the top-level tables (name -> 1-based position,
 // 0 = absent), so lookup stays near-constant as programs grow; a
@@ -1393,6 +1498,39 @@ fn decl_type_ty(tnode: int) -> int {
         }
         return 5
     }
+    if nkind[tnode] == "typeapp" {
+        let decl = gen_find(ntext[tnode], "struct")
+        if decl == 0 {
+            return 5
+        }
+        let mut args = [""]
+        let mut nargs = 0
+        let mut a = nchild[tnode]
+        while a >= 0 {
+            let mut aval = ""
+            if nkind[a] == "ident" &&
+               is_scalar_ty(type_of_name(ntext[a])) {
+                aval = scalar_ty_name(type_of_name(ntext[a]))
+            }
+            push(args, aval)
+            nargs += 1
+            a = nnext[a]
+        }
+        check_node = tnode
+        if nargs != gen_tp_count[decl] {
+            check_die("wrong type argument count for", ntext[tnode])
+        }
+        let mut i = 1
+        while i <= nargs {
+            if args[i] == "" {
+                check_die("type argument must be a scalar type in",
+                          type_node_name(tnode))
+            }
+            i += 1
+        }
+        instantiate_generic(decl, args)
+        return 7
+    }
     if nkind[tnode] == "call" {
         let f = nchild[tnode]
         if f < 0 || nkind[f] != "ident" {
@@ -1482,6 +1620,20 @@ fn type_node_name(tnode: int) -> string {
             out += type_node_name(ret)
         }
         return out
+    }
+    if nkind[tnode] == "typeapp" {
+        let mut out = ntext[tnode] + "["
+        let mut c = nchild[tnode]
+        let mut first = true
+        while c >= 0 {
+            if !first {
+                out += ","
+            }
+            out += type_node_name(c)
+            first = false
+            c = nnext[c]
+        }
+        return out + "]"
     }
     if nkind[tnode] == "call" {
         let f = nchild[tnode]
@@ -1649,6 +1801,8 @@ fn expr_aliases_immutable(idx: int, shadow: string) -> bool {
             }
         }
         if (nkind[f] == "ident" && is_struct(ntext[f])) ||
+           (call_inst_of(idx) != "" &&
+            is_struct(call_inst_of(idx))) ||
            nkind[f] == "field" {
             let mut a = nnext[f]
             while a >= 0 {
@@ -2063,6 +2217,17 @@ fn infer_compute(idx: int) -> int {
     }
     if kind == "call" {
         let f = nchild[idx]
+        let inst = call_inst_of(idx)
+        if inst != "" {
+            if is_struct(inst) {
+                return 7
+            }
+            let fi = fn_find(inst)
+            if fi > 0 {
+                return fn_ret[fi]
+            }
+            return 5
+        }
         if infer(f) == 16 {
             return fn_spelling_ty(expr_type_name(f), -1)
         }
@@ -2114,13 +2279,925 @@ fn infer_compute(idx: int) -> int {
     return 5
 }
 
+// ---------- generics: scalar type parameters, monomorphized ----------
+// fn id[T](x: T) -> T and struct Box[T] { v: T } are templates.
+// A use site (inferred id(1) / Box(1), explicit id[int](1) /
+// Box[int](1), or a type Box[int]) instantiates the template with
+// scalar type arguments only: the declaration is cloned with each
+// type parameter substituted, registered under its canonical
+// spelling "id[int]" / "Box[int]", appended to the program, and
+// checked like any concrete declaration. The call node records
+// its instance spelling in call_inst_name so infer, expr_type_name
+// and codegen resolve the same instance the checker chose.
+// Scalar-only arguments keep the instance set finite: same-T
+// recursion dedups, and a call that would need a non-scalar
+// argument is a clean inference error, never a new instance.
+
+fn has_tparams(node: int) -> bool {
+    return nchild[node] >= 0 && nkind[nchild[node]] == "tparam"
+}
+
+fn gen_find(name: string, kind: string) -> int {
+    if !map_has(gen_idx, name) {
+        return 0
+    }
+    let i = map_get(gen_idx, name)
+    if kind != "" && gen_kind[i] != kind {
+        return 0
+    }
+    return i
+}
+
+fn call_inst_of(idx: int) -> string {
+    if idx >= 0 && idx < len(call_inst_name) {
+        return call_inst_name[idx]
+    }
+    return ""
+}
+
+fn call_inst_set(idx: int, spelling: string) {
+    while len(call_inst_name) <= idx {
+        push(call_inst_name, "")
+    }
+    call_inst_name[idx] = spelling
+}
+
+fn tp_index(decl: int, name: string) -> int {
+    let mut i = 0
+    while i < gen_tp_count[decl] {
+        if gen_tp_name[gen_tp_start[decl] + i] == name {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn type_node_mentions(tnode: int, name: string) -> bool {
+    if nkind[tnode] == "ident" {
+        return ntext[tnode] == name
+    }
+    let mut c = nchild[tnode]
+    while c >= 0 {
+        if type_node_mentions(c, name) {
+            return true
+        }
+        c = nnext[c]
+    }
+    return false
+}
+
+// A type node inside a generic declaration: type parameters and
+// scalars bare, generic structs applied to type parameters or
+// scalars, plain struct/enum names, and the container spellings
+// over those. Anything else is the same unknown type the concrete
+// checker would report after substitution, reported here so an
+// unused template still has a valid signature.
+fn validate_generic_type(tnode: int, decl: int) {
+    check_node = tnode
+    if nkind[tnode] == "ident" {
+        if tp_index(decl, ntext[tnode]) >= 0 {
+            return
+        }
+        if is_scalar_ty(type_of_name(ntext[tnode])) {
+            return
+        }
+        if is_struct(ntext[tnode]) || is_enum(ntext[tnode]) {
+            return
+        }
+        if gen_find(ntext[tnode], "struct") > 0 {
+            check_die("generic type needs type arguments:", ntext[tnode])
+        }
+        check_die("unknown type", ntext[tnode])
+    }
+    if nkind[tnode] == "array" {
+        let inner = nchild[tnode]
+        if inner < 0 || nkind[inner] != "ident" ||
+           (tp_index(decl, ntext[inner]) < 0 &&
+            !is_scalar_ty(type_of_name(ntext[inner]))) {
+            check_die("unknown type", type_node_name(tnode))
+        }
+        return
+    }
+    if nkind[tnode] == "typeapp" {
+        let target = gen_find(ntext[tnode], "struct")
+        if target == 0 {
+            check_die("unknown type", type_node_name(tnode))
+        }
+        let mut nargs = 0
+        let mut a = nchild[tnode]
+        while a >= 0 {
+            nargs += 1
+            a = nnext[a]
+        }
+        if nargs != gen_tp_count[target] {
+            check_die("wrong type argument count for", ntext[tnode])
+        }
+        a = nchild[tnode]
+        while a >= 0 {
+            if nkind[a] != "ident" ||
+               (tp_index(decl, ntext[a]) < 0 &&
+                !is_scalar_ty(type_of_name(ntext[a]))) {
+                check_die("type argument must be a scalar type in",
+                          type_node_name(tnode))
+            }
+            a = nnext[a]
+        }
+        return
+    }
+    if nkind[tnode] == "call" {
+        // Option[T] / Result[T,U] / map[string,T]
+        let f = nchild[tnode]
+        let mut head = ""
+        if f >= 0 {
+            head = ntext[f]
+        }
+        let mut nargs = 0
+        let mut a = -1
+        if f >= 0 {
+            a = nnext[f]
+        }
+        while a >= 0 {
+            nargs += 1
+            a = nnext[a]
+        }
+        let mut ok = (head == "Option" && nargs == 1) ||
+                     ((head == "Result" || head == "map") && nargs == 2)
+        if ok {
+            let mut ai = 0
+            a = nnext[f]
+            while a >= 0 {
+                if nkind[a] != "ident" {
+                    ok = false
+                } else if head == "map" && ai == 0 {
+                    if ntext[a] != "string" {
+                        ok = false
+                    }
+                } else if tp_index(decl, ntext[a]) < 0 &&
+                          !is_scalar_ty(type_of_name(ntext[a])) {
+                    ok = false
+                }
+                ai += 1
+                a = nnext[a]
+            }
+        }
+        if !ok {
+            check_die("unknown type", type_node_name(tnode))
+        }
+        return
+    }
+    if nkind[tnode] == "fntype" {
+        let mut c = nchild[tnode]
+        while c >= 0 {
+            let mut t = c
+            if nkind[c] == "param" {
+                t = nchild[c]
+            }
+            if nkind[c] == "param" && nkind[t] == "ident" &&
+               ntext[t] == "void" {
+                // the one void spelling a fn type allows
+            } else if nkind[t] == "fntype" {
+                validate_generic_type(t, decl)
+            } else if nkind[t] != "ident" ||
+                      (tp_index(decl, ntext[t]) < 0 &&
+                       !is_scalar_ty(type_of_name(ntext[t]))) {
+                check_die("unknown type", type_node_name(tnode))
+            }
+            c = nnext[c]
+        }
+        return
+    }
+    check_die("unknown type", type_node_name(tnode))
+}
+
+// No value binding inside a generic declaration may reuse a type
+// parameter's name: substitution rewrites ident nodes by name, so
+// a shadow would silently change meaning per instantiation.
+fn check_no_tp_shadow(idx: int, decl: int) {
+    if idx < 0 {
+        return
+    }
+    let kind = nkind[idx]
+    if (kind == "param" || kind == "let" || kind == "for") &&
+       tp_index(decl, ntext[idx]) >= 0 {
+        check_node = idx
+        check_die("name shadows type parameter", ntext[idx])
+    }
+    if kind == "arm" {
+        let pat = nchild[idx]
+        if pat >= 0 && nkind[pat] == "call" {
+            let bind = nnext[nchild[pat]]
+            if bind >= 0 && nkind[bind] == "ident" &&
+               tp_index(decl, ntext[bind]) >= 0 {
+                check_node = bind
+                check_die("name shadows type parameter", ntext[bind])
+            }
+        }
+    }
+    let mut c = nchild[idx]
+    while c >= 0 {
+        check_no_tp_shadow(c, decl)
+        c = nnext[c]
+    }
+}
+
+fn collect_generic_names(prog: int) {
+    cur_prog = prog
+    gen_name = [""]
+    gen_kind = [""]
+    gen_node = [0]
+    gen_tp_start = [0]
+    gen_tp_count = [0]
+    gen_tp_name = [""]
+    gen_idx = map_new()
+    call_inst_name = [""]
+    ninstances = 0
+    top_name_idx = map_new()
+    let mut c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "fn" || nkind[c] == "struct" ||
+           nkind[c] == "enum" || nkind[c] == "let" {
+            map_set(top_name_idx, ntext[c], 1)
+        }
+        c = nnext[c]
+    }
+    // First pass: register every template name, so signatures can
+    // reference generic types declared later in the file.
+    c = nchild[prog]
+    while c >= 0 {
+        if (nkind[c] == "fn" || nkind[c] == "struct") &&
+           has_tparams(c) {
+            check_node = c
+            if nkind[c] == "fn" && ntext[c] == "main" {
+                check_die("main cannot be generic:", ntext[c])
+            }
+            if is_reserved(ntext[c]) {
+                check_die("reserved builtin name", ntext[c])
+            }
+            if is_reserved_type_name(ntext[c]) {
+                check_die("reserved type name", ntext[c])
+            }
+            if is_reserved_word(ntext[c]) {
+                check_die("reserved name", ntext[c])
+            }
+            let mut d = nchild[prog]
+            while d >= 0 {
+                if d != c && ntext[d] == ntext[c] {
+                    if nkind[d] == "struct" || nkind[d] == "enum" {
+                        if nkind[c] == "struct" {
+                            check_die("duplicate type", ntext[c])
+                        }
+                        check_die("function name collides with type",
+                                  ntext[c])
+                    }
+                    if nkind[d] == "fn" {
+                        if nkind[c] == "fn" {
+                            check_die("duplicate function", ntext[c])
+                        }
+                        check_die("type name collides with function",
+                                  ntext[c])
+                    }
+                    if nkind[d] == "let" {
+                        if nkind[c] == "fn" {
+                            check_die("function name collides with global",
+                                      ntext[c])
+                        }
+                        check_die("type name collides with global",
+                                  ntext[c])
+                    }
+                }
+                d = nnext[d]
+            }
+            push(gen_name, ntext[c])
+            push(gen_kind, nkind[c])
+            push(gen_node, c)
+            push(gen_tp_start, len(gen_tp_name))
+            let mut ntps = 0
+            let mut p = nchild[c]
+            while p >= 0 && nkind[p] == "tparam" {
+                push(gen_tp_name, ntext[p])
+                ntps += 1
+                p = nnext[p]
+            }
+            push(gen_tp_count, ntps)
+            map_set(gen_idx, ntext[c], len(gen_name) - 1)
+        }
+        c = nnext[c]
+    }
+}
+
+// A generic struct that contains itself by value, directly or
+// through plain or generic types, is cyclic for every
+// instantiation, like a plain cyclic struct: reject the
+// template, not just the first instance.
+fn generic_cycle_dfs(origin: int, node: int) -> bool {
+    let mut p = nchild[node]
+    while p >= 0 {
+        if nkind[p] == "param" && nchild[p] >= 0 {
+            let t = nchild[p]
+            if nkind[t] == "ident" || nkind[t] == "typeapp" {
+                let decl = gen_find(ntext[t], "struct")
+                let mut target = -1
+                if decl > 0 {
+                    target = gen_node[decl]
+                } else {
+                    let mut d = nchild[cur_prog]
+                    while d >= 0 && target < 0 {
+                        if (nkind[d] == "struct" ||
+                            nkind[d] == "enum") &&
+                           ntext[d] == ntext[t] {
+                            target = d
+                        }
+                        d = nnext[d]
+                    }
+                }
+                if target == origin {
+                    return true
+                }
+                if target > 0 && nkind[target] == "struct" {
+                    let mut seen = false
+                    let mut vi = 1
+                    while vi < len(cycle_visited) {
+                        if cycle_visited[vi] == target {
+                            seen = true
+                        }
+                        vi += 1
+                    }
+                    if !seen {
+                        push(cycle_visited, target)
+                        if generic_cycle_dfs(origin, target) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        p = nnext[p]
+    }
+    return false
+}
+
+// Validate type parameters and signatures. Plain struct/enum
+// names are registered by now, so signature types resolve.
+fn validate_generics() {
+    let mut decl = 1
+    while decl < len(gen_name) {
+        let c = gen_node[decl]
+        let mut ti = 0
+        let mut p = nchild[c]
+        while p >= 0 && nkind[p] == "tparam" {
+            check_node = p
+            if is_reserved_type_name(ntext[p]) {
+                check_die("reserved type name", ntext[p])
+            }
+            if is_reserved_word(ntext[p]) {
+                check_die("reserved name", ntext[p])
+            }
+            if is_reserved(ntext[p]) {
+                check_die("reserved builtin name", ntext[p])
+            }
+            let mut j = 0
+            while j < ti {
+                if gen_tp_name[gen_tp_start[decl] + j] == ntext[p] {
+                    check_die("duplicate type parameter", ntext[p])
+                }
+                j += 1
+            }
+            if map_has(top_name_idx, ntext[p]) {
+                check_die("type parameter shadows declaration", ntext[p])
+            }
+            ti += 1
+            p = nnext[p]
+        }
+        check_no_tp_shadow(c, decl)
+        if gen_kind[decl] == "struct" {
+            p = nchild[c]
+            while p >= 0 {
+                if nkind[p] == "param" {
+                    validate_generic_type(nchild[p], decl)
+                }
+                p = nnext[p]
+            }
+            // duplicate fields, like a plain struct
+            let mut seen = map_new()
+            p = nchild[c]
+            while p >= 0 {
+                if nkind[p] == "param" {
+                    if map_has(seen, ntext[p]) {
+                        eprint("error " + str(nline[p]) + ":" +
+                               str(ncol[p]) + ": duplicate field '" +
+                               esc(ntext[p]) + "' in '" +
+                               esc(ntext[c]) + "'")
+                        exit(1)
+                    }
+                    map_set(seen, ntext[p], 1)
+                }
+                p = nnext[p]
+            }
+        } else {
+            let mut seen = map_new()
+            p = nchild[c]
+            while p >= 0 {
+                if nkind[p] == "param" {
+                    check_node = p
+                    if nchild[p] < 0 {
+                        check_die("parameter needs a type:", ntext[p])
+                    }
+                    validate_generic_type(nchild[p], decl)
+                    if ntext[p] != "->" {
+                        if map_has(seen, ntext[p]) {
+                            check_die("duplicate parameter", ntext[p])
+                        }
+                        map_set(seen, ntext[p], 1)
+                    }
+                }
+                p = nnext[p]
+            }
+        }
+        // Every type parameter must be determined by a value: a
+        // parameter type for a function, a field type for a struct.
+        // Return-only and phantom parameters cannot be inferred.
+        let mut i = 0
+        while i < gen_tp_count[decl] {
+            let tpname = gen_tp_name[gen_tp_start[decl] + i]
+            let mut used = false
+            p = nchild[c]
+            while p >= 0 && !used {
+                if nkind[p] == "param" &&
+                   !(gen_kind[decl] == "fn" && ntext[p] == "->") &&
+                   nchild[p] >= 0 &&
+                   type_node_mentions(nchild[p], tpname) {
+                    used = true
+                }
+                p = nnext[p]
+            }
+            if !used {
+                let mut q = nchild[c]
+                let mut j = 0
+                while j < i {
+                    q = nnext[q]
+                    j += 1
+                }
+                check_node = q
+                check_die("type parameter must appear in a parameter or field:",
+                          tpname)
+            }
+            i += 1
+        }
+        if gen_kind[decl] == "struct" {
+            cycle_visited = [0, c]
+            if generic_cycle_dfs(c, c) {
+                eprint("error " + str(nline[c]) + ":" + str(ncol[c]) +
+                       ": cyclic type definition (a struct cannot " +
+                       "contain itself by value)")
+                exit(1)
+            }
+        }
+        decl += 1
+    }
+}
+
+fn generic_spelling(decl: int, args: [string]) -> string {
+    let mut out = gen_name[decl] + "["
+    let mut i = 0
+    while i < gen_tp_count[decl] {
+        if i > 0 {
+            out += ","
+        }
+        out += args[i + 1]
+        i += 1
+    }
+    return out + "]"
+}
+
+fn clone_subst(idx: int, decl: int, args: [string],
+               depth: int) -> int {
+    if depth > 4096 {
+        eprint("error: nesting too deep")
+        exit(1)
+    }
+    let mut text = ntext[idx]
+    if nkind[idx] == "ident" {
+        let ti = tp_index(decl, text)
+        if ti >= 0 {
+            text = args[ti + 1]
+        }
+    }
+    let dup = new_node_at(nkind[idx], text, nline[idx], ncol[idx])
+    nflag[dup] = nflag[idx]
+    let mut c = nchild[idx]
+    while c >= 0 {
+        add_child(dup, clone_subst(c, decl, args, depth + 1))
+        c = nnext[c]
+    }
+    return dup
+}
+
+// Instantiate a template with scalar arguments (args[1..]).
+// Returns the canonical instance spelling. An existing instance
+// is reused, so recursion terminates.
+fn instantiate_generic(decl: int, args: [string]) -> string {
+    let spelling = generic_spelling(decl, args)
+    if gen_kind[decl] == "struct" {
+        if st_find(spelling) > 0 {
+            return spelling
+        }
+    } else if fn_find(spelling) > 0 {
+        return spelling
+    }
+    ninstances += 1
+    if ninstances > 1024 {
+        check_die("generic instantiation limit exceeded for",
+                  gen_name[decl])
+    }
+    let tmpl = gen_node[decl]
+    let clone = new_node_at(gen_kind[decl], spelling,
+                            nline[tmpl], ncol[tmpl])
+    let mut c = nchild[tmpl]
+    while c >= 0 {
+        if nkind[c] != "tparam" {
+            add_child(clone, clone_subst(c, decl, args, 0))
+        }
+        c = nnext[c]
+    }
+    if cur_prog >= 0 {
+        add_child(cur_prog, clone)
+    }
+    if gen_kind[decl] == "struct" {
+        let mut nfields = 0
+        let mut p = nchild[clone]
+        while p >= 0 {
+            nfields += 1
+            p = nnext[p]
+        }
+        push(st_name, spelling)
+        push(st_arity, nfields)
+        push(st_var_count, nfields)
+        push(st_node, clone)
+        map_set(st_idx, spelling, len(st_name) - 1)
+        // Register every field before resolving any field type:
+        // resolving a nested generic field instantiates it and
+        // appends its fields, which must not split this
+        // instance's consecutive field block.
+        let first_field = len(fld_name)
+        p = nchild[clone]
+        while p >= 0 {
+            push(fld_name, ntext[p])
+            push(fld_ty, 5)
+            push(fld_owner, spelling)
+            push(fld_aux, "")
+            push(fld_type_node, nchild[p])
+            let fi = len(fld_name) - 1
+            map_set(fld_idx, spelling + "." + ntext[p], fi)
+            if !map_has(fld_name_idx, ntext[p]) {
+                map_set(fld_name_idx, ntext[p], fi)
+            }
+            if !map_has(fld_owner_idx, spelling) {
+                map_set(fld_owner_idx, spelling, fi)
+            }
+            p = nnext[p]
+        }
+        let mut fi = first_field
+        p = nchild[clone]
+        while p >= 0 {
+            let ty = decl_type_ty(nchild[p])
+            if ty == 5 || ty == 14 || ty == 15 {
+                check_node = nchild[p]
+                check_die("unknown type", type_node_name(nchild[p]))
+            }
+            fld_ty[fi] = ty
+            fld_aux[fi] = type_node_name(nchild[p])
+            fi += 1
+            p = nnext[p]
+        }
+    } else {
+        push(fn_param_start, len(fn_params))
+        let mut ret = 4
+        let mut ret_name = ""
+        let mut ar = 0
+        let mut p = nchild[clone]
+        while p >= 0 {
+            if nkind[p] == "param" {
+                check_node = nchild[p]
+                if decl_type_ty(nchild[p]) == 5 {
+                    check_die("unknown type",
+                              type_node_name(nchild[p]))
+                }
+                if ntext[p] == "->" {
+                    ret = decl_type_ty(nchild[p])
+                    ret_name = type_node_name(nchild[p])
+                } else {
+                    push(fn_params, decl_type_ty(nchild[p]))
+                    push(fn_param_tnames, type_node_name(nchild[p]))
+                    ar += 1
+                }
+            }
+            p = nnext[p]
+        }
+        push(fn_name, spelling)
+        push(fn_arity_tab, ar)
+        push(fn_ret, ret)
+        push(fn_ret_name, ret_name)
+        push(fn_node, clone)
+        map_set(fn_idx, spelling, len(fn_name) - 1)
+    }
+    return spelling
+}
+
+// Bind type parameters from one argument against its declared
+// type pattern. bound[i + 1] is a scalar name or ""; a
+// conflicting second binding is an error at the call.
+fn bind_scalar(decl: int, ti: int, scalar: string,
+               bound: [string], call: int) {
+    if bind_bound[ti + 1] != "" && bind_bound[ti + 1] != scalar {
+        check_node = call
+        check_die("conflicting type arguments in call to",
+                  gen_name[decl])
+    }
+    bind_bound[ti + 1] = scalar
+}
+
+fn bind_from_spelling(decl: int, pattern: int, sp: string,
+                      bound: [string], call: int) {
+    // pattern Box[T,U] / Option[T] / Result[T,U] against a
+    // canonical spelling "Box[int,string]"
+    let mut head = ""
+    let mut first_arg = -1
+    if nkind[pattern] == "typeapp" {
+        head = ntext[pattern]
+        first_arg = nchild[pattern]
+    } else {
+        let f = nchild[pattern]
+        if f < 0 {
+            return
+        }
+        head = ntext[f]
+        first_arg = nnext[f]
+    }
+    if len(sp) <= len(head) + 2 ||
+       slice(sp, 0, len(head) + 1) != head + "[" ||
+       byte_at(sp, len(sp) - 1) != 93 {
+        return
+    }
+    let inner = slice(sp, len(head) + 1, len(sp) - 1)
+    let parts = split(inner, ",")
+    let mut ai = 0
+    let mut a = first_arg
+    while a >= 0 {
+        if ai < len(parts) && nkind[a] == "ident" {
+            let ti = tp_index(decl, ntext[a])
+            if ti >= 0 && is_scalar_ty(type_of_name(parts[ai])) {
+                bind_scalar(decl, ti,
+                            scalar_ty_name(type_of_name(parts[ai])),
+                            bound, call)
+            }
+        }
+        ai += 1
+        a = nnext[a]
+    }
+}
+
+fn bind_pattern(decl: int, pattern: int, argnode: int,
+                bound: [string], call: int) {
+    if nkind[pattern] == "ident" {
+        let ti = tp_index(decl, ntext[pattern])
+        if ti >= 0 && is_scalar_ty(infer(argnode)) {
+            bind_scalar(decl, ti, scalar_ty_name(infer(argnode)),
+                        bound, call)
+        }
+        return
+    }
+    if nkind[pattern] == "array" {
+        let inner = nchild[pattern]
+        if inner >= 0 {
+            let ti = tp_index(decl, ntext[inner])
+            if ti >= 0 && is_array_ty(infer(argnode)) {
+                bind_scalar(decl, ti,
+                            scalar_ty_name(array_elem_ty(infer(argnode))),
+                            bound, call)
+            }
+        }
+        return
+    }
+    if nkind[pattern] == "typeapp" || nkind[pattern] == "call" {
+        let sp = expr_type_name(argnode)
+        if sp != "" {
+            bind_from_spelling(decl, pattern, sp, bound, call)
+        }
+        return
+    }
+    if nkind[pattern] == "fntype" {
+        let sp = expr_type_name(argnode)
+        if sp == "" {
+            return
+        }
+        let mut ai = 0
+        let mut c = nchild[pattern]
+        while c >= 0 {
+            let mut t = c
+            let mut which = ai
+            if nkind[c] == "param" {
+                t = nchild[c]
+                which = -1
+            } else {
+                ai += 1
+            }
+            if nkind[t] == "ident" {
+                let ti = tp_index(decl, ntext[t])
+                if ti >= 0 {
+                    let part = fn_spelling_part(sp, which)
+                    if is_scalar_ty(type_of_name(part)) {
+                        bind_scalar(decl, ti,
+                                    scalar_ty_name(type_of_name(part)),
+                                    bound, call)
+                    }
+                }
+            }
+            c = nnext[c]
+        }
+        return
+    }
+}
+
+// Resolve a call whose callee names a generic function or struct,
+// inferred or explicit. Returns the instance spelling, or ""
+// when the callee is not generic. Arguments are already checked.
+fn resolve_generic_call(call: int, f: int, nargs: int) -> string {
+    let explicit = nkind[f] == "typeapp"
+    let name = ntext[f]
+    let decl = gen_find(name, "")
+    if decl == 0 {
+        if explicit {
+            check_node = call
+            check_die("undefined function", name)
+        }
+        return ""
+    }
+    if explicit {
+        let mut args = [""]
+        let mut ntargs = 0
+        let mut a = nchild[f]
+        while a >= 0 {
+            let mut aval = ""
+            if nkind[a] == "ident" &&
+               is_scalar_ty(type_of_name(ntext[a])) {
+                aval = scalar_ty_name(type_of_name(ntext[a]))
+            }
+            push(args, aval)
+            ntargs += 1
+            a = nnext[a]
+        }
+        check_node = call
+        if ntargs != gen_tp_count[decl] {
+            check_die("wrong type argument count for", name)
+        }
+        let mut i = 1
+        while i <= ntargs {
+            if args[i] == "" {
+                check_die("type argument must be a scalar type in",
+                          type_node_name(f))
+            }
+            i += 1
+        }
+        let spelling = instantiate_generic(decl, args)
+        call_inst_set(call, spelling)
+        return spelling
+    }
+    // inferred: arity first, then bind from argument types
+    let mut want = 0
+    let mut p = nchild[gen_node[decl]]
+    while p >= 0 {
+        if nkind[p] == "param" &&
+           !(gen_kind[decl] == "fn" && ntext[p] == "->") {
+            want += 1
+        }
+        p = nnext[p]
+    }
+    check_node = call
+    if nargs != want {
+        if gen_kind[decl] == "struct" {
+            check_die("wrong field count for", name)
+        }
+        check_die("wrong argument count for", name)
+    }
+    let mut bound = [""]
+    let mut i = 0
+    while i < gen_tp_count[decl] {
+        push(bound, "")
+        i += 1
+    }
+    bind_bound = bound
+    let mut argnode = nnext[f]
+    p = nchild[gen_node[decl]]
+    while p >= 0 && argnode >= 0 {
+        if nkind[p] == "param" &&
+           !(gen_kind[decl] == "fn" && ntext[p] == "->") {
+            bind_pattern(decl, nchild[p], argnode, bound, call)
+            argnode = nnext[argnode]
+        }
+        p = nnext[p]
+    }
+    bound = bind_bound
+    i = 1
+    while i <= gen_tp_count[decl] {
+        if bound[i] == "" {
+            check_die("cannot infer type argument for", name)
+        }
+        i += 1
+    }
+    let spelling = instantiate_generic(decl, bound)
+    call_inst_set(call, spelling)
+    return spelling
+}
+
+// By-value cycles can close through instances (Node[T] holding
+// Node[T], or a plain struct holding Box[int] holding it back),
+// which registration-time Kahn cannot see. Re-run it over every
+// registered type once checking has discovered all instances.
+fn check_type_cycles() {
+    let total = len(st_name) - 1
+    if total <= 0 {
+        return
+    }
+    let mut indeg = [0]
+    let mut head = [0]
+    let mut i = 0
+    while i < total {
+        push(indeg, 0)
+        push(head, -1)
+        i += 1
+    }
+    let mut eto = [0]
+    let mut enext = [0]
+    let mut fi = 1
+    while fi < len(fld_name) {
+        if fld_ty[fi] == 7 || fld_ty[fi] == 10 {
+            let owner = st_find(fld_owner[fi])
+            let dep = st_find(fld_aux[fi])
+            if owner > 0 && dep > 0 {
+                push(eto, owner)
+                push(enext, head[dep])
+                head[dep] = len(eto) - 1
+                indeg[owner] += 1
+            }
+        }
+        fi += 1
+    }
+    let mut queue = [0]
+    i = 1
+    while i <= total {
+        if indeg[i] == 0 {
+            push(queue, i)
+        }
+        i += 1
+    }
+    let mut qh = 1
+    let mut done = 0
+    while qh < len(queue) {
+        let d = queue[qh]
+        qh += 1
+        done += 1
+        let mut e = head[d]
+        while e > 0 {
+            indeg[eto[e]] -= 1
+            if indeg[eto[e]] == 0 {
+                push(queue, eto[e])
+            }
+            e = enext[e]
+        }
+    }
+    if done < total {
+        let mut line = 1
+        let mut col = 1
+        i = 1
+        while i <= total {
+            if indeg[i] > 0 {
+                let node = st_node[i]
+                if node > 0 {
+                    line = nline[node]
+                    col = ncol[node]
+                }
+                i = total + 1
+            } else {
+                i += 1
+            }
+        }
+        eprint("error " + str(line) + ":" + str(col) +
+               ": cyclic type definition (a struct cannot " +
+               "contain itself by value)")
+        exit(1)
+    }
+}
+
 fn register_structs(prog: int) {
+    collect_generic_names(prog)
     // Type names first, so fields and payloads can reference types
     // declared later in the file. Duplicate checks run in declaration
     // order, so the first duplicate reported is unchanged.
     let mut c = nchild[prog]
     while c >= 0 {
-        if nkind[c] == "struct" || nkind[c] == "enum" {
+        if (nkind[c] == "struct" || nkind[c] == "enum") &&
+           !has_tparams(c) {
             // A struct is constructed by calling its name, and a call
             // to a builtin name always dispatches to the builtin, so
             // such a struct could never be constructed. An enum is
@@ -2178,19 +3255,25 @@ fn register_structs(prog: int) {
             push(st_var_count, nmembers)
             push(st_first_fld, 0)
             push(st_first_var, 0)
+            push(st_node, c)
             map_set(st_idx, ntext[c], len(st_name) - 1)
         }
         c = nnext[c]
     }
     c = nchild[prog]
     while c >= 0 {
-        if nkind[c] == "struct" {
+        // Templates never register fields; instances registered
+        // theirs at instantiation (and are appended to the
+        // program, so this loop would otherwise meet them).
+        if nkind[c] == "struct" && !has_tparams(c) &&
+           !contains(ntext[c], "[") {
             let mut p = nchild[c]
             while p >= 0 {
                 push(fld_name, ntext[p])
-                push(fld_ty, decl_type_ty(nchild[p]))
+                push(fld_ty, 5)
                 push(fld_owner, ntext[c])
-                push(fld_aux, type_node_name(nchild[p]))
+                push(fld_aux, "")
+                push(fld_type_node, nchild[p])
                 let fi = len(fld_name) - 1
                 if st_first_fld[st_find(ntext[c])] == 0 {
                     st_first_fld[st_find(ntext[c])] = fi
@@ -2213,6 +3296,17 @@ fn register_structs(prog: int) {
             }
         }
         c = nnext[c]
+    }
+    // Resolve plain field types only after every plain field is
+    // registered: a generic field type instantiates and appends
+    // the instance's fields, which must not split a plain
+    // struct's consecutive field block.
+    let plain_fields = len(fld_name)
+    let mut pfi = 1
+    while pfi < plain_fields {
+        fld_ty[pfi] = decl_type_ty(fld_type_node[pfi])
+        fld_aux[pfi] = type_node_name(fld_type_node[pfi])
+        pfi += 1
     }
     c = nchild[prog]
     while c >= 0 {
@@ -2246,6 +3340,7 @@ fn register_structs(prog: int) {
         }
         c = nnext[c]
     }
+    validate_generics()
     // A struct cannot contain itself by value, directly or through
     // other types. Kahn over the same graph codegen sorts, so check
     // rejects exactly what emit-c would.
@@ -2436,6 +3531,17 @@ fn expr_type_name_compute(idx: int) -> string {
     }
     if kind == "call" {
         let f = nchild[idx]
+        let inst = call_inst_of(idx)
+        if inst != "" {
+            if is_struct(inst) {
+                return inst
+            }
+            let fi = fn_find(inst)
+            if fi > 0 {
+                return fn_ret_name[fi]
+            }
+            return ""
+        }
         if nkind[f] == "field" {
             let base = nchild[f]
             if nkind[base] == "ident" {
@@ -2579,7 +3685,8 @@ fn let_annotation_ty(let_node: int) -> int {
         return -1
     }
     let mut ty = 5
-    if nkind[annot] == "call" || nkind[annot] == "fntype" {
+    if nkind[annot] == "call" || nkind[annot] == "fntype" ||
+       nkind[annot] == "typeapp" {
         ty = decl_type_ty(annot)
     } else if nkind[annot] == "ident" {
         if ntext[annot] == "int" {
@@ -2626,7 +3733,9 @@ fn check_annotation_match(let_node: int, annot_ty: int,
         check_die("let annotation type mismatch:",
                   annotation_spelling(annot))
     }
-    if (annot_ty == 14 || annot_ty == 15 || annot_ty == 16) && !empty_array {
+    if (annot_ty == 14 || annot_ty == 15 || annot_ty == 16 ||
+         (annot_ty == 7 &&
+          nkind[nnext[init]] == "typeapp")) && !empty_array {
         let annot = nnext[init]
         let got = expr_type_name(init)
         if got != "" && annot_ty == 16 &&
@@ -2635,7 +3744,13 @@ fn check_annotation_match(let_node: int, annot_ty: int,
             check_die("let annotation type mismatch:",
                       annotation_spelling(annot))
         }
-        if got != "" && annot_ty != 16 &&
+        if got != "" && annot_ty == 7 &&
+           got != annotation_spelling(annot) {
+            check_node = annot
+            check_die("let annotation type mismatch:",
+                      annotation_spelling(annot))
+        }
+        if got != "" && annot_ty != 16 && annot_ty != 7 &&
            !opt_spelling_fits(got, annotation_spelling(annot)) {
             check_node = annot
             check_die("let annotation type mismatch:",
@@ -2676,7 +3791,8 @@ fn check_stmt(idx: int) {
         }
         let ty = check_annotation_match(idx, annot_ty, infer(nchild[idx]))
         let mut tname = expr_type_name(nchild[idx])
-        if annot_ty == 14 || annot_ty == 15 || annot_ty == 16 {
+        if annot_ty == 14 || annot_ty == 15 || annot_ty == 16 ||
+           annot_ty == 7 {
             tname = annotation_spelling(nnext[nchild[idx]])
         }
         sym_add(ntext[idx], ty, tname, nflag[idx])
@@ -3387,7 +4503,7 @@ fn check_call(idx: int) {
         }
         return
     }
-    if nkind[f] != "ident" {
+    if nkind[f] != "ident" && nkind[f] != "typeapp" {
         check_expr(f)
         let mut nargs2 = 0
         let mut a = nnext[f]
@@ -3430,7 +4546,7 @@ fn check_call(idx: int) {
         a = nnext[a]
     }
     check_node = f
-    let name = ntext[f]
+    let mut name = ntext[f]
     if name == "Some" || name == "Ok" || name == "Err" {
         if nargs != 1 {
             check_die("constructor takes exactly one payload argument:",
@@ -3468,6 +4584,10 @@ fn check_call(idx: int) {
     }
     if lookup_mutable(ntext[f]) >= 0 && !is_reserved(ntext[f]) {
         check_die("variable shadows the function or type", ntext[f])
+    }
+    let inst = resolve_generic_call(idx, f, nargs)
+    if inst != "" {
+        name = inst
     }
     if name == "print" {
         if nargs != 1 {
@@ -3799,7 +4919,7 @@ fn check_call(idx: int) {
                 if !type_accepts(fld_ty[fi], a) {
                     check_die("field type mismatch in construction of", name)
                 }
-                if fld_ty[fi] == 7 || fld_ty[fi] == 10 || fld_ty[fi] == 16 {
+                if fld_ty[fi] == 7 || fld_ty[fi] == 10 || fld_ty[fi] == 16 || fld_ty[fi] == 14 || fld_ty[fi] == 15 {
                     check_same_type_name(a, fld_aux[fi],
                                          "field type mismatch in construction of",
                                          name)
@@ -4772,13 +5892,19 @@ fn init_walk(idx: int) {
             init_walk(a)
             a = nnext[a]
         }
-        if nkind[f] == "ident" && !is_reserved(ntext[f]) &&
+        if call_inst_of(idx) != "" {
+            let fi = fn_find(call_inst_of(idx))
+            if fi > 0 {
+                init_walk_fn(fn_node[fi])
+            }
+        } else if nkind[f] == "ident" && !is_reserved(ntext[f]) &&
            !is_struct(ntext[f]) {
             let fi = fn_find(ntext[f])
             if fi > 0 {
                 init_walk_fn(fn_node[fi])
             }
-        } else if nkind[f] != "ident" && nkind[f] != "field" {
+        } else if nkind[f] != "ident" && nkind[f] != "field" &&
+                  nkind[f] != "typeapp" {
             init_walk(f)
         }
     } else if kind == "field" {
@@ -4896,9 +6022,13 @@ fn check_program(prog: int) {
             check_node = nchild[c]
             check_die("unknown module", ntext[nchild[c]])
         }
-        if nkind[c] == "struct" {
+        if nkind[c] == "struct" && !has_tparams(c) {
             let mut p = nchild[c]
             while p >= 0 {
+                if nkind[p] != "param" {
+                    p = nnext[p]
+                    continue
+                }
                 if decl_type_ty(nchild[p]) == 5 ||
                    decl_type_ty(nchild[p]) == 14 ||
                    decl_type_ty(nchild[p]) == 15 {
@@ -4931,7 +6061,9 @@ fn check_program(prog: int) {
     let mut mains = 0
     c = nchild[prog]
     while c >= 0 {
-        if nkind[c] == "fn" {
+        // Templates register per instance; instances already did.
+        if nkind[c] == "fn" && !has_tparams(c) &&
+           !contains(ntext[c], "[") {
             check_node = c
             if fn_arity(ntext[c]) >= 0 {
                 check_die("duplicate function", ntext[c])
@@ -5063,7 +6195,8 @@ fn check_program(prog: int) {
             check_global_init_reach(nchild[c], gi)
             g_ty[gi] = check_annotation_match(c, annot_ty, infer(nchild[c]))
             let mut tn = expr_type_name(nchild[c])
-            if annot_ty == 14 || annot_ty == 15 || annot_ty == 16 {
+            if annot_ty == 14 || annot_ty == 15 || annot_ty == 16 ||
+               annot_ty == 7 {
                 tn = annotation_spelling(nnext[nchild[c]])
             }
             if tn != "" {
@@ -5076,7 +6209,8 @@ fn check_program(prog: int) {
     }
     c = nchild[prog]
     while c >= 0 {
-        if nkind[c] == "fn" {
+        // Template bodies check per instance.
+        if nkind[c] == "fn" && !has_tparams(c) {
             locals_truncate(0)
             globals_visible = len(g_name) - 1
             infer_gen_bump()
@@ -5119,6 +6253,7 @@ fn check_program(prog: int) {
         }
         c = nnext[c]
     }
+    check_type_cycles()
     locals_truncate(0)
 }
 

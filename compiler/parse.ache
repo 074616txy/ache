@@ -634,6 +634,22 @@ fn parse_primary() -> int {
     return -1
 }
 
+// At a "[": does [ident(,ident)*]( follow? That is an explicit
+// generic instantiation callee, never an index.
+fn explicit_typeapp_ahead() -> bool {
+    let mut i = tp + 1
+    if i >= len(tkind) || tkind[i] != "IDENT" {
+        return false
+    }
+    i += 1
+    while i + 1 < len(tkind) && tkind[i] == "OP" && ttext[i] == "," &&
+          tkind[i + 1] == "IDENT" {
+        i += 2
+    }
+    return i + 1 < len(tkind) && tkind[i] == "OP" && ttext[i] == "]" &&
+           tkind[i + 1] == "OP" && ttext[i + 1] == "("
+}
+
 fn parse_postfix() -> int {
     let mut e = parse_primary()
     let mut done = false
@@ -666,6 +682,29 @@ fn parse_postfix() -> int {
                 e = tr
             }
             add_child(node, e)
+            e = node
+        } else if is_op("[") && nkind[e] == "ident" &&
+                  explicit_typeapp_ahead() {
+            // Explicit instantiation id[int](x): the bracket list
+            // is type arguments, not an index. The lookahead only
+            // fires on ident[,ident]*]( -- a shape no valid index
+            // call can take, since arrays cannot hold functions --
+            // so indexing keeps its meaning everywhere else.
+            tp += 1
+            let node = new_node_at("typeapp", ntext[e], nline[e], ncol[e])
+            let mut more = true
+            while more {
+                let aline = tline[tp]
+                let acol = tcol[tp]
+                let aname = expect_ident()
+                add_child(node, new_node_at("ident", aname, aline, acol))
+                if is_op(",") {
+                    tp += 1
+                } else {
+                    more = false
+                }
+            }
+            expect_op("]")
             e = node
         } else if is_op("[") {
             depth_enter()
@@ -777,6 +816,11 @@ fn parse_expr() -> int {
 // Anchored at the type token (the '[' for an array type).
 fn parse_type_node() -> int {
     if is_kw("fn") {
+        parse_depth += 1
+        if parse_depth > 256 {
+            eprint("error: nesting too deep")
+            exit(1)
+        }
         let line = tline[tp]
         let col = tcol[tp]
         tp += 1
@@ -794,27 +838,44 @@ fn parse_type_node() -> int {
         let ret = new_node("param", "->")
         add_child(ret, parse_type_node())
         add_child(node, ret)
+        parse_depth -= 1
         return node
     }
-    if tkind[tp] == "IDENT" &&
-       (ttext[tp] == "Option" || ttext[tp] == "Result" ||
-        ttext[tp] == "map") {
+    if tkind[tp] == "IDENT" && tp + 1 < len(tkind) &&
+       tkind[tp + 1] == "OP" && ttext[tp + 1] == "[" {
         let name = ttext[tp]
         let line = tline[tp]
         let col = tcol[tp]
-        tp += 1
-        if !is_op("[") {
-            return new_node_at("ident", name, line, col)
+        let builtin = name == "Option" || name == "Result" ||
+                      name == "map"
+        parse_depth += 1
+        if parse_depth > 256 {
+            eprint("error: nesting too deep")
+            exit(1)
         }
-        tp += 1
-        let node = new_node_at("call", "", line, col)
-        add_child(node, new_node_at("ident", name, line, col))
+        tp += 2
+        if builtin {
+            // Option[T] / Result[T,E] / map[K,V] keep their
+            // historical call shape; user generics are typeapp.
+            let node = new_node_at("call", "", line, col)
+            add_child(node, new_node_at("ident", name, line, col))
+            add_child(node, parse_type_node())
+            if is_op(",") {
+                tp += 1
+                add_child(node, parse_type_node())
+            }
+            expect_op("]")
+            parse_depth -= 1
+            return node
+        }
+        let node = new_node_at("typeapp", name, line, col)
         add_child(node, parse_type_node())
-        if is_op(",") {
+        while is_op(",") {
             tp += 1
             add_child(node, parse_type_node())
         }
         expect_op("]")
+        parse_depth -= 1
         return node
     }
     if is_op("[") {
@@ -830,6 +891,29 @@ fn parse_type_node() -> int {
         return node
     }
     return new_node("ident", expect_ident())
+}
+
+// Optional type parameter list after a fn/struct name:
+// fn id[T, U](...) / struct Pair[T, U] { ... }. The tparam
+// children lead the declaration, before params or fields.
+fn parse_type_params(node: int) {
+    if !is_op("[") {
+        return
+    }
+    tp += 1
+    let mut more = true
+    while more {
+        let line = tline[tp]
+        let col = tcol[tp]
+        let name = expect_ident()
+        add_child(node, new_node_at("tparam", name, line, col))
+        if is_op(",") {
+            tp += 1
+        } else {
+            more = false
+        }
+    }
+    expect_op("]")
 }
 
 fn parse_annotation() -> int {
@@ -977,6 +1061,7 @@ fn parse_program() -> int {
             tp += 1
             let name = expect_ident()
             let node = new_node("fn", name)
+            parse_type_params(node)
             expect_op("(")
             if !is_op(")") {
                 let mut more = true
@@ -1007,6 +1092,7 @@ fn parse_program() -> int {
             tp += 1
             let name = expect_ident()
             let node = new_node("struct", name)
+            parse_type_params(node)
             expect_op("{")
             while !is_op("}") {
                 let field = new_node("param", expect_ident())
