@@ -2113,7 +2113,8 @@ fn check_call(idx: int) {
 }
 
 // Canonical key for a literal match pattern, so duplicates are
-// caught by value, not spelling: 01, 1_0 and 10 collide, as do
+// caught by value, not spelling: 010, 0_010, 1_0 and 10
+// collide (leading zeros are decimal, never octal), as do
 // 1.50 and 1.5, and -0 is 0. Floats compare as decimal text, so
 // two spellings that round to the same double but differ as
 // decimals are not caught.
@@ -3462,9 +3463,22 @@ fn gen_expr(idx: int) {
            (byte_at(text, 1) == 120 || byte_at(text, 1) == 88) {
             hex = true
         }
-        if kind == "int" && !hex {
-            while i + 1 < len(text) && byte_at(text, i) == 48 {
+        if !hex {
+            // Decimal literals have no octal form: underscores
+            // are separators and leading zeros are decimal, so
+            // 0_010 is ten and 0_08 is eight. Skip zeros and
+            // underscores alike up to the first nonzero digit
+            // (skipping zeros alone left 010 behind the
+            // underscore, which C read as octal); an integer
+            // part of nothing but zeros and underscores, as in
+            // 0_ or 0_.5, emits one zero, never a bare LL.
+            while i < len(text) &&
+                  (byte_at(text, i) == 48 || byte_at(text, i) == 95) {
                 i += 1
+            }
+            if i == len(text) || byte_at(text, i) == 46 ||
+               byte_at(text, i) == 101 || byte_at(text, i) == 69 {
+                w("0")
             }
         }
         // Underscores removed in bulk: rebuilding chr by chr

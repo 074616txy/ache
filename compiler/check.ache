@@ -2110,7 +2110,8 @@ fn check_call(idx: int) {
 }
 
 // Canonical key for a literal match pattern, so duplicates are
-// caught by value, not spelling: 01, 1_0 and 10 collide, as do
+// caught by value, not spelling: 010, 0_010, 1_0 and 10
+// collide (leading zeros are decimal, never octal), as do
 // 1.50 and 1.5, and -0 is 0. Floats compare as decimal text, so
 // two spellings that round to the same double but differ as
 // decimals are not caught.

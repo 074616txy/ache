@@ -1177,9 +1177,23 @@ static void gen_expr(int idx) {
     switch (nd->kind) {
         case N_INT: case N_FLOAT: {
             size_t i = 0;
-            if (nd->kind == N_INT &&
-                !(nd->n > 2 && nd->s[0]=='0' && (nd->s[1]=='x' || nd->s[1]=='X')))
-                while (i + 1 < nd->n && nd->s[i] == '0') i++;
+            int hex = nd->kind == N_INT && nd->n > 2 &&
+                      nd->s[0]=='0' && (nd->s[1]=='x' || nd->s[1]=='X');
+            if (!hex) {
+                /* Decimal literals have no octal form: underscores
+                   are separators and leading zeros are decimal, so
+                   0_010 is ten and 0_08 is eight. Skip zeros and
+                   underscores alike up to the first nonzero digit
+                   (skipping zeros alone left 010 behind the
+                   underscore, which C read as octal); an integer
+                   part of nothing but zeros and underscores, as in
+                   0_ or 0_.5, emits one zero, never a bare LL. */
+                while (i < nd->n && (nd->s[i] == '0' || nd->s[i] == '_'))
+                    i++;
+                if (i == nd->n || nd->s[i] == '.' ||
+                    nd->s[i] == 'e' || nd->s[i] == 'E')
+                    putchar('0');
+            }
             for (; i < nd->n; i++)
                 if (nd->s[i] != '_') putchar(nd->s[i]);
             if (nd->kind == N_INT) printf("LL");
@@ -1847,7 +1861,8 @@ static void check_mutable_place(int a0, const char *immut_msg,
         check_die(immut_msg, nodes[base].s, nodes[base].n);
 }
 /* Canonical key for a literal match pattern, so duplicates are
-   caught by value, not spelling: 01, 1_0 and 10 collide, as do
+   caught by value, not spelling: 010, 0_010, 1_0 and 10
+   collide (leading zeros are decimal, never octal), as do
    1.50 and 1.5, and -0 is 0. Floats compare as decimal text, so
    two spellings that round to the same double but differ as
    decimals are not caught. Caller frees. */

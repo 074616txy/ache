@@ -3024,6 +3024,72 @@ reject "pad_right string width" 'fn main() { print(pad_right("a", "5", "x")) }'
 check_diff /tmp/ache-reject.ache
 reject "pad_left redefinition" 'fn pad_left(s: string, w: int, p: string) -> string { return s } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# underscore and leading-zero decimal literals: underscores are
+# separators and leading zeros are decimal, never C octal, so
+# 0_010 and 010 are ten (not eight), 0_08 is eight, and an
+# all-zero spelling like 0_ is zero, never a bare LL in the
+# emitted C. Match arms key and compare by that same decimal
+# value, and pack keeps the source spelling for the loader.
+printf 'fn main() { print(0_010) print(0_08) print(0_) print(000_) print(00_010) print(0__010) print(010) print(-0_010) print(0_0) print(0_010.5) print(0_.5) print(0_0e1_0) print(0x_010) print(-0_9223372036854775808) print(match 10 { 0_010 => 1, _ => 2 }) print(match 8 { 010 => 1, 0_08 => 2, _ => 3 }) }\n' > /tmp/ache-zerolit.ache
+./seed/ache emit-c /tmp/ache-zerolit.ache > /tmp/ache-zerolit.c 2> /tmp/ache-zerolit.err
+[ ! -s /tmp/ache-zerolit.err ] || { echo "FAIL zerolit emit stderr"; cat /tmp/ache-zerolit.err; exit 1; }
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-zerolit /tmp/ache-zerolit.c
+[ "$(/tmp/ache-zerolit 2> /tmp/ache-zerolit-run.err)" = "10
+8
+0
+0
+10
+10
+10
+-10
+0
+10.5
+0.5
+0
+16
+-9223372036854775808
+1
+2" ] && [ ! -s /tmp/ache-zerolit-run.err ] || { echo "FAIL underscore leading-zero literals"; /tmp/ache-zerolit; exit 1; }
+./seed/ache lex /tmp/ache-zerolit.ache > /tmp/ache-seed.tokens
+/tmp/ache-lex /tmp/ache-zerolit.ache > /tmp/ache-self.tokens
+diff /tmp/ache-seed.tokens /tmp/ache-self.tokens
+./seed/ache parse /tmp/ache-zerolit.ache > /tmp/ache-seed.ast
+/tmp/ache-parse /tmp/ache-zerolit.ache > /tmp/ache-self.ast
+diff /tmp/ache-seed.ast /tmp/ache-self.ast
+check_diff /tmp/ache-zerolit.ache
+emit_diff /tmp/ache-zerolit.ache
+./seed/ache pack /tmp/ache-zerolit.ache /tmp/ache-zerolit.acheb > /dev/null
+./seed/ache info /tmp/ache-zerolit.acheb > /dev/null
+./seed/ache dump /tmp/ache-zerolit.acheb > /tmp/ache-zerolit.dump
+diff /tmp/ache-seed.ast /tmp/ache-zerolit.dump
+# duplicate arms by decimal value: 0_010 duplicates 10 and 010,
+# 0_ duplicates 0 and -0_; exact rc, empty stdout, exact stderr
+printf 'fn main() { print(match 10 { 0_010 => 1, 10 => 2, _ => 3 }) }\n' > /tmp/ache-zerolitdup.ache
+rc=0; ./seed/ache check /tmp/ache-zerolitdup.ache > /tmp/ache-seed.out 2> /tmp/ache-seed.err || rc=$?
+[ $rc -eq 1 ] && [ ! -s /tmp/ache-seed.out ] && [ "$(cat /tmp/ache-seed.err)" = "error 1:45: duplicate match arm in 'match'" ] || { echo "FAIL zerolit duplicate rc=$rc"; cat /tmp/ache-seed.out /tmp/ache-seed.err; exit 1; }
+check_diff /tmp/ache-zerolitdup.ache
+emit_diff /tmp/ache-zerolitdup.ache
+for dup in 'match 10 { 010 => 1, 0_010 => 2, _ => 3 }' \
+           'match 0 { 0_ => 1, 0 => 2, _ => 3 }' \
+           'match 0 { -0_ => 1, 0_0 => 2, _ => 3 }' \
+           'match 0 - 9223372036854775807 - 1 { -0_9223372036854775808 => 1, -9223372036854775808 => 2, _ => 3 }'; do
+    printf 'fn main() { print(%s) }\n' "$dup" > /tmp/ache-zerolitdup.ache
+    expect_fail 1 "duplicate zerolit pattern accepted: $dup" ./seed/ache check /tmp/ache-zerolitdup.ache 2>/dev/null
+    check_diff /tmp/ache-zerolitdup.ache
+    emit_diff /tmp/ache-zerolitdup.ache
+done
+# the range check reads the same decimal value: the one-past
+# magnitude is out of range bare and under a minus alike
+reject "zerolit out of range" 'fn main() { print(0_9223372036854775808) }'
+check_diff /tmp/ache-reject.ache
+emit_diff /tmp/ache-reject.ache
+reject "zerolit negative out of range" 'fn main() { print(-0_9223372036854775809) }'
+check_diff /tmp/ache-reject.ache
+emit_diff /tmp/ache-reject.ache
+# a long run of zeros and underscores still emits in bulk
+{ printf 'fn main() { print(0_'; head -c 200000 /dev/zero | tr '\0' '0'; printf '_1) }\n'; } > /tmp/ache-zerolitlong.ache
+check_diff /tmp/ache-zerolitlong.ache
+emit_diff /tmp/ache-zerolitlong.ache
 # hex integer literals: 0x/0X, underscores between digits, value
 # capped at int64 max like decimal; match patterns key by value,
 # so 0x10 duplicates 16 and -0x0 duplicates 0
