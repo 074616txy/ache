@@ -1752,14 +1752,17 @@ fn native_arity(name: string) -> int {
        name == "parse_float" || name == "str_float" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
        name == "floor" || name == "ceil" || name == "sqrt" ||
-       name == "abs" || name == "copy" ||
+       name == "abs" || name == "copy" || name == "parse_int" ||
        name == "map_len" || name == "map_keys" { return 1 }
     if name == "push" || name == "byte_at" || name == "contains" ||
        name == "index_of" || name == "write_bytes" || name == "split" ||
        name == "join" || name == "map_get" || name == "min" ||
-       name == "max" ||
+       name == "max" || name == "starts_with" ||
+       name == "ends_with" || name == "repeat" ||
        name == "map_has" { return 2 }
     if name == "slice" || name == "replace" ||
+       name == "index_of_from" || name == "pad_left" ||
+       name == "pad_right" ||
        name == "map_set" { return 3 }
     return -1
 }
@@ -2111,6 +2114,34 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 { fail_native("index_of type") }
         emit_call(rt[26])
+    } else if name == "starts_with" || name == "ends_with" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 { fail_native(name + " type") }
+        if name == "starts_with" { emit_call(rt[36]) }
+        else { emit_call(rt[37]) }
+        return 6
+    } else if name == "index_of_from" {
+        check_arity(name, nargs, 3)
+        if k != 2 || kinds[1] != 2 || kinds[2] != 1 {
+            fail_native("index_of_from type")
+        }
+        emit_call(rt[38])
+    } else if name == "repeat" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 1 { fail_native("repeat type") }
+        emit_call(rt[39]) return 2
+    } else if name == "pad_left" || name == "pad_right" {
+        check_arity(name, nargs, 3)
+        if k != 2 || kinds[1] != 1 || kinds[2] != 2 {
+            fail_native(name + " type")
+        }
+        if name == "pad_left" { emit_call(rt[40]) }
+        else { emit_call(rt[41]) }
+        return 2
+    } else if name == "parse_int" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("parse_int type") }
+        emit_call(rt[42])
     } else if name == "lower" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("lower type") }
@@ -3561,6 +3592,72 @@ fn native_runtime() {
     emit_replace(rt[4], rt[2], rt[3], replace_trap)
     label_define(replace_trap)
     emit_trap_stub(pool("replace: result too large\n"), 26, rt[5])
+    // String search/build family. The encoder helpers carry
+    // the C semantics; each trap stub prints the C backend's
+    // exact message for its cause, like replace above. The
+    // memcmp starts_with/ends_with call is a local label,
+    // not an rt slot: nothing else dispatches to it.
+    let memcmp_fn = label_new()
+    label_define(memcmp_fn)
+    emit_memcmp()
+    label_define(rt[36])
+    emit_starts_with(rt[4], memcmp_fn)
+    label_define(rt[37])
+    emit_ends_with(rt[4], memcmp_fn)
+    let index_of_from_trap = label_new()
+    label_define(rt[38])
+    emit_index_of_from(rt[4], rt[26], index_of_from_trap)
+    label_define(index_of_from_trap)
+    let index_of_from_msg = "index_of_from out of bounds\n"
+    emit_trap_stub(pool(index_of_from_msg),
+                   len(index_of_from_msg), rt[5])
+    let repeat_trap = label_new()
+    label_define(rt[39])
+    emit_repeat(rt[4], rt[2], rt[3], repeat_trap, pool(""))
+    label_define(repeat_trap)
+    let repeat_msg = "repeat: result too large\n"
+    emit_trap_stub(pool(repeat_msg), len(repeat_msg), rt[5])
+    // pad_left and pad_right trap under their own names, so
+    // each gets its own empty-pad and too-large stubs; the
+    // helper checks empty before large, as the C code does.
+    let pad_left_empty = label_new()
+    let pad_left_large = label_new()
+    label_define(rt[40])
+    emit_pad(rt[4], rt[2], rt[3],
+             pad_left_empty, pad_left_large, true)
+    label_define(pad_left_empty)
+    let pad_left_empty_msg = "pad_left: empty pad\n"
+    emit_trap_stub(pool(pad_left_empty_msg),
+                   len(pad_left_empty_msg), rt[5])
+    label_define(pad_left_large)
+    let pad_left_large_msg = "pad_left: result too large\n"
+    emit_trap_stub(pool(pad_left_large_msg),
+                   len(pad_left_large_msg), rt[5])
+    let pad_right_empty = label_new()
+    let pad_right_large = label_new()
+    label_define(rt[41])
+    emit_pad(rt[4], rt[2], rt[3],
+             pad_right_empty, pad_right_large, false)
+    label_define(pad_right_empty)
+    let pad_right_empty_msg = "pad_right: empty pad\n"
+    emit_trap_stub(pool(pad_right_empty_msg),
+                   len(pad_right_empty_msg), rt[5])
+    label_define(pad_right_large)
+    let pad_right_large_msg = "pad_right: result too large\n"
+    emit_trap_stub(pool(pad_right_large_msg),
+                   len(pad_right_large_msg), rt[5])
+    let parse_int_invalid = label_new()
+    let parse_int_range = label_new()
+    label_define(rt[42])
+    emit_parse_int(parse_int_invalid, parse_int_range)
+    label_define(parse_int_invalid)
+    let parse_int_invalid_msg = "parse_int: invalid integer\n"
+    emit_trap_stub(pool(parse_int_invalid_msg),
+                   len(parse_int_invalid_msg), rt[5])
+    label_define(parse_int_range)
+    let parse_int_range_msg = "parse_int: integer out of range\n"
+    emit_trap_stub(pool(parse_int_range_msg),
+                   len(parse_int_range_msg), rt[5])
     native_arrays()
     native_io()
     native_maps()
@@ -3854,9 +3951,12 @@ fn lower_fn_body(i: int) {
 
 fn lower_program(prog: int) {
     let mut i = 0
-    // rt[35], the last slot, is the copy(map) clone defined in
-    // native_maps; a later builtins branch renumbers this table.
-    while i < 36 { push(rt, label_new()) i += 1 }
+    // rt[35] is the copy(map) clone defined in native_maps;
+    // rt[36..42] are starts_with, ends_with, index_of_from,
+    // repeat, pad_left, pad_right and parse_int, defined in
+    // native_runtime. A later builtins branch renumbers
+    // this table.
+    while i < 43 { push(rt, label_new()) i += 1 }
     register_float_runtime()
     collect_native(prog)
     if cc_decl_count != 0 && cc_decl_count != 22 {
