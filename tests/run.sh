@@ -929,13 +929,7 @@ expect_fail 1 "if-false return accepted as returning" "$SEED" check "$T/ache-div
 for n in 1 2 3 4 5; do
     "$SEED" emit-c "$T/ache-div$n.ache" > "$T/ache-div$n.c"
     cc -O2 -Wall -Wextra -Werror -o "$T/ache-div$n" "$T/ache-div$n.c"
-printf 'fn f() -> int { while true { return 1 } } fn main() { print(f()) }\n' > $T/ache-div1.ache
-printf 'fn f() -> int { exit(1) } fn main() { print(f()) }\n' > $T/ache-div2.ache
-printf 'fn f() -> int { if true { return 1 } } fn main() { print(f()) }\n' > $T/ache-div3.ache
-printf 'fn f() -> int { if false { print(1) } else { return 2 } } fn main() { print(f()) }\n' > $T/ache-div4.ache
-printf 'fn f() -> int { while true { for i in 0..3 { break } return 1 } } fn main() { print(f()) }\n' > $T/ache-div5.ache
-printf 'fn f() -> int { while true { break } } fn main() { print(f()) }\n' > $T/ache-div6.ache
-printf 'fn f() -> int { if false { return 1 } } fn main() { print(f()) }\n' > $T/ache-div7.ache
+done
 # a break that cannot execute does not defeat divergence: dead
 # branch, after a return or exit, or after a diverging loop;
 # a reachable conditional break still does
