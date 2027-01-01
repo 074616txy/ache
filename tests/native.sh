@@ -4456,7 +4456,7 @@ nb5_probe() {
 }
 cat >nb5-absminmax.ache <<'EOF'
 let mut n = 0
-fn bump(v: int) -> int { n += 1 return v + n }
+fn bump(v: int) -> int { n += 1; return v + n }
 fn main() {
     print(abs(0))
     print(abs(7))
@@ -4655,7 +4655,7 @@ fn main() {
     print(len(m))
     let mut sum = 0
     i = 0
-    while i < len(m) { sum += m[i] i += 1 }
+    while i < len(m) { sum += m[i]; i += 1 }
     print(sum)
     let mut total = 0
     while len(h) > 0 { total += pop(h) }
