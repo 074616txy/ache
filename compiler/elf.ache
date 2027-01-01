@@ -109,7 +109,7 @@ fn push_zeros(n: int) {
 // Escape C0 controls and DEL as \xNN at display time only,
 // exactly like the seed's print_escaped; bytes >= 0x80 pass
 // through so UTF-8 string contents stay readable.
-fn esc(s: string) -> string {
+fn esc_path(s: string) -> string {
     // Most text has nothing to escape; hand it back as-is
     // instead of rebuilding it byte by byte.
     let n = len(s)
@@ -5343,11 +5343,11 @@ fn main() {
     }
     build()
     if !write_bytes(arg(1), bytes) {
-        eprint("error: cannot write " + esc(arg(1)))
+        eprint("error: cannot write " + esc_path(arg(1)))
         exit(2)
     }
     if !make_executable(arg(1)) {
-        eprint("error: cannot make executable " + esc(arg(1)))
+        eprint("error: cannot make executable " + esc_path(arg(1)))
         exit(2)
     }
 }
