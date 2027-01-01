@@ -1,0 +1,120 @@
+{
+  "name": "ache",
+  "displayName": "Ache",
+  "description": "Ache language support: syntax highlighting, snippets, and LSP diagnostics, hover, symbols, and formatting.",
+  "version": "0.1.0",
+  "publisher": "ache-lang",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ache-lang/ache.git"
+  },
+  "homepage": "https://github.com/ache-lang/ache",
+  "bugs": {
+    "url": "https://github.com/ache-lang/ache/issues"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Formatters",
+    "Linters"
+  ],
+  "keywords": [
+    "ache",
+    "lsp",
+    "language server"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:ache"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "restrictedConfigurations": [
+        "ache.lsp.path",
+        "ache.lsp.args"
+      ],
+      "description": "Syntax highlighting and snippets work in untrusted workspaces. The language server does not start until the workspace is trusted, because its path setting names a program to run."
+    }
+  },
+  "scripts": {
+    "check": "node --check extension.js",
+    "test": "python3 test/check_grammar.py"
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "ache",
+        "aliases": [
+          "Ache",
+          "ache"
+        ],
+        "extensions": [
+          ".ache"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "ache",
+        "scopeName": "source.ache",
+        "path": "./syntaxes/ache.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "ache",
+        "path": "./snippets/ache.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "ache.lsp.restart",
+        "title": "Restart Language Server",
+        "category": "Ache"
+      }
+    ],
+    "configuration": {
+      "title": "Ache",
+      "properties": {
+        "ache.lsp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "markdownDescription": "Start the Ache language server for `.ache` files. When off, syntax highlighting and snippets still work; diagnostics, hover, symbols, and formatting do not."
+        },
+        "ache.lsp.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "Path to the `ache-lsp` server. Leave empty to auto-discover `tools/ache-lsp` in the workspace, then `ache-lsp` on your `PATH`. Supports `${workspaceFolder}` and a leading `~/`. A path ending in `.py`, or the in-repo `tools/ache-lsp` script, is run with `python3`."
+        },
+        "ache.lsp.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "machine-overridable",
+          "markdownDescription": "Extra arguments passed to the language server. The current `ache-lsp` takes none."
+        },
+        "ache.lsp.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "scope": "window",
+          "markdownDescription": "Log language-server traffic to the **Ache Language Server** output channel."
+        }
+      }
+    }
+  }
+}
