@@ -936,6 +936,7 @@ static int infer(int idx) {
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"split",5)) return TY_ARR_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"list_dir",8)) return TY_ARR_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"map_keys",8)) return TY_ARR_STR;
+                if (nodes[f].n==10 && !strncmp(nodes[f].s,"map_values",10)) return TY_ARR;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"fields",6)) return TY_ARR_STR;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"lines",5)) return TY_ARR_STR;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) return TY_STR;
@@ -1709,6 +1710,7 @@ static void gen_expr(int idx) {
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"upper",5)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"lower",5)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"map_keys",8)) ||
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"map_values",10)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"fields",6)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"lines",5)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"env_get",7)) ||
@@ -2991,7 +2993,7 @@ static void check_expr(int idx) {
                     {"byte_at",2,{TY_STR,TY_INT,0}}, {"slice",3,{TY_STR,TY_INT,TY_INT}},
                     {"exit",1,{TY_INT,0,0}}, {"eprint",1,{-1,0,0}},
                     {"map_new",0,{0,0,0}}, {"map_len",1,{TY_MAP,0,0}},
-                    {"map_keys",1,{TY_MAP,0,0}},
+                    {"map_keys",1,{TY_MAP,0,0}}, {"map_values",1,{TY_MAP,0,0}},
                     {"map_get",2,{TY_MAP,TY_STR,0}}, {"map_has",2,{TY_MAP,TY_STR,0}},
                     {"map_get_or",3,{TY_MAP,TY_STR,TY_INT}},
                     {"map_set",3,{TY_MAP,TY_STR,TY_INT}},
@@ -3246,8 +3248,9 @@ static int is_builtin_name(const char *s, size_t n) {
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","gcd","lcm","sort_strings","reverse","list_dir",
         "path_join","path_dir","path_base","path_ext","path_stem",
-        "to_bytes","from_bytes","file_exists","is_dir","is_file","file_size","mkdir","mkdir_all","remove_file",
-        "rename_file","copy_file","copy",0
+        "to_bytes", "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
+        "mkdir", "mkdir_all", "remove_file", "rename_file", "copy_file", "copy",
+        "map_values",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -4090,6 +4093,17 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) const char* ache_copy_string(const char* s) {\n"
            "  size_t n = strlen(s); char* r = malloc(n + 1);\n"
            "  memcpy(r, s, n + 1); return r;\n"
+           "}\n"
+           "/* map_values pairs with map_keys: the values in sorted-key\n"
+           "   order, so map_keys(m)[i] and map_values(m)[i] are one entry.\n"
+           "   The map has no insertion order to expose (hash order would\n"
+           "   leak the per-process seed), and the snapshot array is\n"
+           "   unaffected by later map_set calls. */\n"
+           "static __attribute__((unused)) AcheArray* ache_map_values(AcheMap* m) {\n"
+           "  AcheArray* a = ache_map_keys(m);\n"
+           "  for (int64_t i = 0; i < a->len; i++)\n"
+           "    a->data[i] = ache_map_get(m, (const char*)(uintptr_t)a->data[i]);\n"
+           "  return a;\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_chr(int64_t c) {\n"
            "  if (c < 1 || c > 255) { fprintf(stderr, \"chr out of range\\n\"); exit(1); }\n"
