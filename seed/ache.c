@@ -170,11 +170,16 @@ static void lex_all(void) {
             if (peek() != '"') { fprintf(stderr, "error %d:%d unterminated string\n", l, cc); exit(1); }
             adv(); push_tok(T_STRING, l, cc, src+start, pos-start);
         } else {
-            const char *ops2[] = {"==","!=","<=",">=","&&","||","->","=>","?.","..","+=","-=","*=","/=","%=","<<",">>",0};
-            int matched = 0;
-            if (peek2()) for (int i=0; ops2[i]; i++)
-                if (src[pos]==ops2[i][0] && src[pos+1]==ops2[i][1]) matched = 1;
-            if (matched) { adv(); adv(); }
+            /* longest match first: <<= and >>= are single tokens,
+               never << or >> followed by = */
+            const char *ops3[] = {"<<=",">>=",0};
+            const char *ops2[] = {"==","!=","<=",">=","&&","||","->","=>","?.","..","+=","-=","*=","/=","%=","&=","|=","^=","<<",">>",0};
+            int oplen = 0;
+            if (pos + 2 < srclen) for (int i=0; ops3[i]; i++)
+                if (!strncmp(src+pos, ops3[i], 3)) oplen = 3;
+            if (!oplen && peek2()) for (int i=0; ops2[i]; i++)
+                if (src[pos]==ops2[i][0] && src[pos+1]==ops2[i][1]) oplen = 2;
+            if (oplen) { for (int i=0; i<oplen; i++) adv(); }
             else if (strchr("(){}[],:;.=<>+-*/%!?|&^~", c)) adv();
             else { fprintf(stderr, "error %d:%d unexpected character '", l, cc);
                    print_escaped(stderr, src + start, 1);
@@ -376,7 +381,8 @@ static int parse_and(void)   { const char *o[]={"&&",0}; return bin_level(parse_
 static int parse_or(void)    { const char *o[]={"||",0}; return bin_level(parse_and, o); }
 static int parse_expr(void) {
     int e = parse_or();
-    if (is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") || is_op("%=")) {
+    if (is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") ||
+        is_op("%=") || is_op("&=") || is_op("|=") || is_op("^=") || is_op("<<=") || is_op(">>=")) {
         depth_enter();
         Token *t = cur(); tp++;
         int node = new_node(N_BIN, t->s, t->n);
@@ -767,6 +773,14 @@ static void cg_die(const char *what, int idx) {
 }
 static const char *expr_type_name(int idx, size_t *out_n);
 static int lookup_mutable(const char *s, size_t n);
+/* compound assignment operators: the arithmetic four plus the
+   bitwise/shift family, whose semantics are inherited from the
+   corresponding binary operators (int-only, shift traps) */
+static int is_compound_op(const char *s, size_t n) {
+    return (n==2 && s[1]=='=' && strchr("+-*/%&|^", s[0])) ||
+           (n==3 && s[2]=='=' &&
+            ((s[0]=='<' && s[1]=='<') || (s[0]=='>' && s[1]=='>')));
+}
 static int infer(int idx) {
     Node *nd = &nodes[idx];
     switch (nd->kind) {
@@ -790,8 +804,7 @@ static int infer(int idx) {
             int a = infer(nd->child), b = infer(nodes[nd->child].next);
             /* an assignment expression has the type of its target;
                the checker already requires both sides to agree */
-            if ((nd->n==1 && nd->s[0]=='=') ||
-                (nd->n==2 && nd->s[1]=='=' && strchr("+-*/%", nd->s[0])))
+            if ((nd->n==1 && nd->s[0]=='=') || is_compound_op(nd->s, nd->n))
                 return a;
             if (nd->n==1 && nd->s[0]=='+' && (a==TY_STR || b==TY_STR)) return TY_STR;
             if ((nd->n==2 && (!strncmp(nd->s,"<<",2) || !strncmp(nd->s,">>",2))) ||
@@ -979,8 +992,8 @@ static int expr_has_effect(int idx) {
     if (nd->kind == N_CALL || nd->kind == N_INDEX) return 1;
     if (nd->kind == N_BIN &&
         ((nd->n == 1 && strchr("=/%", nd->s[0])) ||
-         (nd->n == 2 && ((nd->s[1] == '=' && strchr("+-*/%", nd->s[0])) ||
-                         !strncmp(nd->s, "<<", 2) ||
+         is_compound_op(nd->s, nd->n) ||
+         (nd->n == 2 && (!strncmp(nd->s, "<<", 2) ||
                          !strncmp(nd->s, ">>", 2)))))
         return 1;
     for (int c = nd->child; c >= 0; c = nodes[c].next)
@@ -1062,7 +1075,7 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
        right into temporaries when the order is observable */
     if (!lt && args_need_seq(a) &&
         !((nd->n==1 && nd->s[0]=='=') ||
-          (nd->n==2 && nd->s[1]=='=' && strchr("+-*/%", nd->s[0])) ||
+          is_compound_op(nd->s, nd->n) ||
           (nd->n==2 && (!strncmp(nd->s,"&&",2) ||
                        !strncmp(nd->s,"||",2))))) {
         gen_arg_temps(a);
@@ -1103,8 +1116,7 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
                    "(const char*)(uintptr_t)_v; })");
         else
             printf("); ache_arr_set(_a, _i, _v); _v; })");
-    } else if (nd->n==2 && nd->s[1]=='=' && strchr("+-*/%", nd->s[0]) &&
-               nodes[a].kind==N_INDEX) {
+    } else if (is_compound_op(nd->s, nd->n) && nodes[a].kind==N_INDEX) {
         /* the array, index, and current element evaluate exactly
            once, in order, before the right side: reading the
            element inside the arithmetic would leave its order
@@ -1118,16 +1130,17 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
                    "const char* _v = ache_strcat(_o, ");
             gen_operand(b, rt);
             printf("); ache_arr_set(_a, _i, (int64_t)(uintptr_t)_v); _v; })");
-        } else if (infer(a)==TY_INT && strchr("+-*", nd->s[0])) {
+        } else if (infer(a)==TY_INT && nd->n==2 && strchr("+-*&|^", nd->s[0])) {
             printf("int64_t _o = ache_arr_get(_a, _i); "
                    "int64_t _v = (int64_t)((uint64_t)(_o) %c (uint64_t)(",
                    nd->s[0]);
             gen_operand(b, rt);
             printf(")); ache_arr_set(_a, _i, _v); _v; })");
-        } else if (infer(a)==TY_INT && (nd->s[0]=='/' || nd->s[0]=='%')) {
+        } else if (infer(a)==TY_INT &&
+                   (nd->s[0]=='/' || nd->s[0]=='%' || nd->n==3)) {
             printf("int64_t _o = ache_arr_get(_a, _i); "
                    "int64_t _v = ache_%s(_o, ",
-                   nd->s[0]=='/' ? "div" : "mod");
+                   nd->s[0]=='/' ? "div" : nd->s[0]=='%' ? "mod" : nd->s[0]=='<' ? "shl" : "shr");
             gen_operand(b, rt);
             printf("); ache_arr_set(_a, _i, _v); _v; })");
         } else {
@@ -1137,14 +1150,15 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
             printf("); ache_arr_set(_a, _i, _v); _v; })");
         }
     } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_INT &&
-               strchr("+-*", nd->s[0])) {
+               strchr("+-*&|^", nd->s[0])) {
         printf("({ int64_t _v = "); gen_operand(a, lt);
         printf("; _v = (int64_t)((uint64_t)(_v) %c (uint64_t)(", nd->s[0]);
         gen_operand(b, rt); printf(")); "); gen_operand(a, lt); printf(" = _v; _v; })");
-    } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_INT &&
-               (nd->s[0]=='/' || nd->s[0]=='%')) {
+    } else if (is_compound_op(nd->s, nd->n) && infer(a) == TY_INT &&
+               (nd->s[0]=='/' || nd->s[0]=='%' || nd->n==3)) {
         printf("({ int64_t _v = "); gen_operand(a, lt);
-        printf("; _v = ache_%s(_v, ", nd->s[0]=='/' ? "div" : "mod");
+        printf("; _v = ache_%s(_v, ",
+               nd->s[0]=='/' ? "div" : nd->s[0]=='%' ? "mod" : nd->s[0]=='<' ? "shl" : "shr");
         gen_operand(b, rt);
         printf("); "); gen_operand(a, lt); printf(" = _v; _v; })");
     } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_FLOAT &&
@@ -1883,8 +1897,7 @@ static const char *expr_type_name(int idx, size_t *out_n) {
         return 0;
     }
     if (nd->kind == N_BIN &&
-        ((nd->n == 1 && nd->s[0] == '=') ||
-         (nd->n == 2 && nd->s[1] == '=' && strchr("+-*/%", nd->s[0]))))
+        ((nd->n == 1 && nd->s[0] == '=') || is_compound_op(nd->s, nd->n)))
         return expr_type_name(nd->child, out_n);
     if (nd->kind == N_MATCH) {
         int arm = nodes[nd->child].next;
@@ -2298,7 +2311,7 @@ static void check_expr(int idx) {
         case N_BIN: {
             int a = nd->child, b = nodes[a].next;
             int is_assign = (nd->n==1 && nd->s[0]=='=') ||
-                (nd->n==2 && nd->s[1]=='=' && strchr("+-*/%", nd->s[0]));
+                is_compound_op(nd->s, nd->n);
             if (is_assign) {
                 if (nodes[a].kind == N_IDENT) {
                     int m = lookup_mutable(nodes[a].s, nodes[a].n);
@@ -2320,13 +2333,15 @@ static void check_expr(int idx) {
                 int ta = infer(a), tb = infer(b);
                 if (ta != TY_UNKNOWN && tb != TY_UNKNOWN && ta != tb)
                     check_die("assignment type mismatch with", nd->s, nd->n);
-                if (nd->n==2 && ta != TY_UNKNOWN && ta != TY_INT &&
+                if (nd->n>1 && ta != TY_UNKNOWN && ta != TY_INT &&
                     ta != TY_FLOAT && ta != TY_STR)
                     check_die("compound assignment needs a number or string with", nd->s, nd->n);
-                if (nd->n==2 && nd->s[0] != '+' && ta == TY_STR)
+                if (nd->n>1 && !(nd->n==2 && nd->s[0] == '+') && ta == TY_STR)
                     check_die("only += works on strings, not", nd->s, nd->n);
-                if (nd->n==2 && nd->s[0] == '%' && ta != TY_UNKNOWN &&
-                    ta != TY_INT)
+                /* bitwise/shift compound assignment is int-only,
+                   like the binary operators it desugars to */
+                if (((nd->n==2 && strchr("%&|^", nd->s[0])) || nd->n==3) &&
+                    ta != TY_UNKNOWN && ta != TY_INT)
                     check_die("operator needs int operands:", nd->s, nd->n);
                 if (ta == TY_STRUCT || ta == TY_ENUM) {
                     size_t wn; const char *want = expr_type_name(a, &wn);
@@ -4698,10 +4713,11 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
        the parser can produce. Anything else (a bool reading
        "yes", a bin op "@@") is not pack's output either. */
     {
-        static const char *const fixed[][26] = {
+        static const char *const fixed[][31] = {
             [N_BIN] = {"*","/","%","+","-","<<",">>","..","<",">",
                        "<=",">=","==","!=","&","^","|","&&","||",
-                       "=","+=","-=","*=","/=","%=",0},
+                       "=","+=","-=","*=","/=","%=","&=","|=","^=",
+                       "<<=",">>=",0},
             [N_UN] = {"-","!","~",0},
             [N_TRY] = {"?","?.",0},
             [N_BOOL] = {"true","false",0},
@@ -4964,9 +4980,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
                (the try node breaks the chain) are not trees the
                checker lets pack write */
             if (kind == N_BIN && i == 0 &&
-                ((n == 1 && text[0] == '=') ||
-                 (n == 2 && text[1] == '=' &&
-                  strchr("+-*/%", text[0])))) {
+                ((n == 1 && text[0] == '=') || is_compound_op(text, n))) {
                 int base = c;
                 while (nodes[base].kind == N_FIELD ||
                        nodes[base].kind == N_INDEX)
