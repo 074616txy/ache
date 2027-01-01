@@ -1680,19 +1680,14 @@ fn emit_trim(strlen_fn: int, alloc_fn: int, memcpy_fn: int) {
     emit_ret()
 }
 
-// index_of(s, p): the seed runtime's strstr offset, or
-// -1; an empty needle matches at 0. Knuth-Morris-Pratt
-// with the prefix table in the arena (one qword per
-// needle byte), so repetitive text stays linear where
-// rescanning from every start is quadratic -- the same
-// reason the seed's last_index_of is KMP. j is the
-// matched length, so fallback reads pi[j - 1], guarded
-// by j > 0 before any read; on a full match the answer
-// is i + 1 - m and p[j] is never read at j == m. Five
-// pushes preserve rbx/r12-r15 and keep rsp 16-aligned
-// at the inner calls; i/j live in caller-saved r8/r9
-// after the last call.
-fn emit_index_of(strlen_fn: int, alloc_fn: int) {
+// One KMP scan behind index_of / last_index_of / count, which
+// differ only in the empty-needle answer, what a full match
+// records, and the scan-end answer: mode 0 returns the first
+// hit (or -1), mode 1 keeps the last hit in r10 (or -1), mode 2
+// counts non-overlapping hits in r10. The mode branches run at
+// code-generation time, so each mode emits exactly the bytes
+// its former standalone copy did.
+fn emit_kmp(strlen_fn: int, alloc_fn: int, mode: int) {
     let not_found = label_new()
     let done = label_new()
     let build = label_new()
@@ -1705,6 +1700,9 @@ fn emit_index_of(strlen_fn: int, alloc_fn: int) {
     let scan_cmp = label_new()
     let scan_next = label_new()
     let measure_n = label_new()
+    let scan_done = label_new()
+    let scan_done_count = label_new()
+    let zero = label_new()
     emit_push(rbx)
     emit_push(r12)
     emit_push(r13)
@@ -1717,14 +1715,29 @@ fn emit_index_of(strlen_fn: int, alloc_fn: int) {
     emit_mov_rr(r14, rax)
     emit_test_rr(r14, r14)
     emit_jcc(5, measure_n)
-    emit_mov_imm32(rax, 0)
-    emit_jmp(done)
+    if mode == 0 {
+        emit_mov_imm32(rax, 0)
+        emit_jmp(done)
+    } else {
+        emit_mov_rr(rdi, rbx)
+        emit_call(strlen_fn)
+        if mode == 2 {
+            emit_inc_rr(rax)
+            emit_jmp(scan_done)
+        } else {
+            emit_jmp(done)
+        }
+    }
     label_define(measure_n)
     emit_mov_rr(rdi, rbx)
     emit_call(strlen_fn)
     emit_mov_rr(r13, rax)
     emit_cmp_rr(r14, r13)
-    emit_jcc(15, not_found)
+    if mode == 2 {
+        emit_jcc(15, zero)
+    } else {
+        emit_jcc(15, not_found)
+    }
     emit_mov_rr(rdi, r14)
     emit_shift_imm8(4, rdi, 3)
     emit_call(alloc_fn)
@@ -1758,9 +1771,21 @@ fn emit_index_of(strlen_fn: int, alloc_fn: int) {
     label_define(scan_init)
     emit_xor_rr(r8, r8)
     emit_xor_rr(r9, r9)
+    if mode == 1 {
+        emit_mov_imm(r10, -1)
+    }
+    if mode == 2 {
+        emit_xor_rr(r10, r10)
+    }
     label_define(scan)
     emit_cmp_rr(r8, r13)
-    emit_jcc(13, not_found)
+    if mode == 0 {
+        emit_jcc(13, not_found)
+    } else if mode == 1 {
+        emit_jcc(13, scan_done)
+    } else {
+        emit_jcc(13, scan_done_count)
+    }
     label_define(scan_fallback)
     emit_test_rr(r9, r9)
     emit_jcc(4, scan_cmp)
@@ -1778,22 +1803,61 @@ fn emit_index_of(strlen_fn: int, alloc_fn: int) {
     emit_inc_rr(r9)
     emit_cmp_rr(r9, r14)
     emit_jcc(5, scan_next)
-    emit_mov_rr(rax, r8)
-    emit_inc_rr(rax)
-    emit_sub_rr(rax, r14)
-    emit_jmp(done)
+    if mode == 0 {
+        emit_mov_rr(rax, r8)
+        emit_inc_rr(rax)
+        emit_sub_rr(rax, r14)
+        emit_jmp(done)
+    } else if mode == 1 {
+        emit_mov_rr(r10, r8)
+        emit_inc_rr(r10)
+        emit_sub_rr(r10, r14)
+        emit_mov_load_indexed(r9, r15, r9, 3, -8)
+    } else {
+        emit_inc_rr(r10)
+        emit_xor_rr(r9, r9)
+    }
     label_define(scan_next)
     emit_inc_rr(r8)
     emit_jmp(scan)
-    label_define(not_found)
-    emit_mov_imm(rax, -1)
-    label_define(done)
+    if mode == 1 {
+        label_define(scan_done)
+        emit_mov_rr(rax, r10)
+        emit_jmp(done)
+    }
+    if mode == 2 {
+        label_define(zero)
+        emit_xor_rr(r10, r10)
+        label_define(scan_done_count)
+        emit_mov_rr(rax, r10)
+        label_define(scan_done)
+    } else {
+        label_define(not_found)
+        emit_mov_imm(rax, -1)
+        label_define(done)
+    }
     emit_pop(r15)
     emit_pop(r14)
     emit_pop(r13)
     emit_pop(r12)
     emit_pop(rbx)
     emit_ret()
+}
+
+// index_of(s, p): the seed runtime's strstr offset, or
+// -1; an empty needle matches at 0. Knuth-Morris-Pratt
+// with the prefix table in the arena (one qword per
+// needle byte), so repetitive text stays linear where
+// rescanning from every start is quadratic -- the same
+// reason the seed's last_index_of is KMP. j is the
+// matched length, so fallback reads pi[j - 1], guarded
+// by j > 0 before any read; on a full match the answer
+// is i + 1 - m and p[j] is never read at j == m. Five
+// pushes preserve rbx/r12-r15 and keep rsp 16-aligned
+// at the inner calls; i/j live in caller-saved r8/r9
+// after the last call.
+fn emit_index_of(strlen_fn: int, alloc_fn: int) {
+    emit_kmp(strlen_fn, alloc_fn, 0)
 }
 
 // contains(s, p): the seed runtime's strstr(s, p) != 0,
@@ -1858,113 +1922,7 @@ fn emit_index_of_from(strlen_fn: int, index_of_fn: int, trap_oob: int) {
 // index_of, and the five pushes keep rsp 16-aligned at
 // the inner calls.
 fn emit_last_index_of(strlen_fn: int, alloc_fn: int) {
-    let not_found = label_new()
-    let done = label_new()
-    let build = label_new()
-    let build_fallback = label_new()
-    let build_cmp = label_new()
-    let build_store = label_new()
-    let scan_init = label_new()
-    let scan = label_new()
-    let scan_fallback = label_new()
-    let scan_cmp = label_new()
-    let scan_next = label_new()
-    let measure_n = label_new()
-    let scan_done = label_new()
-    emit_push(rbx)
-    emit_push(r12)
-    emit_push(r13)
-    emit_push(r14)
-    emit_push(r15)
-    emit_mov_rr(rbx, rdi)
-    emit_mov_rr(r12, rsi)
-    emit_mov_rr(rdi, r12)
-    emit_call(strlen_fn)
-    emit_mov_rr(r14, rax)
-    emit_test_rr(r14, r14)
-    emit_jcc(5, measure_n)
-    emit_mov_rr(rdi, rbx)
-    emit_call(strlen_fn)
-    emit_jmp(done)
-    label_define(measure_n)
-    emit_mov_rr(rdi, rbx)
-    emit_call(strlen_fn)
-    emit_mov_rr(r13, rax)
-    emit_cmp_rr(r14, r13)
-    emit_jcc(15, not_found)
-    emit_mov_rr(rdi, r14)
-    emit_shift_imm8(4, rdi, 3)
-    emit_call(alloc_fn)
-    emit_mov_rr(r15, rax)
-    emit_xor_rr(rax, rax)
-    emit_mov_store_indexed(r15, rax, 3, 0, rax)
-    emit_mov_imm32(r8, 1)
-    emit_xor_rr(r9, r9)
-    label_define(build)
-    emit_cmp_rr(r8, r14)
-    emit_jcc(13, scan_init)
-    label_define(build_fallback)
-    emit_test_rr(r9, r9)
-    emit_jcc(4, build_cmp)
-    emit_movzx_byte_indexed(rax, r12, r8, 0, 0)
-    emit_movzx_byte_indexed(rcx, r12, r9, 0, 0)
-    emit_cmp_rr(rax, rcx)
-    emit_jcc(4, build_cmp)
-    emit_mov_load_indexed(r9, r15, r9, 3, -8)
-    emit_jmp(build_fallback)
-    label_define(build_cmp)
-    emit_movzx_byte_indexed(rax, r12, r8, 0, 0)
-    emit_movzx_byte_indexed(rcx, r12, r9, 0, 0)
-    emit_cmp_rr(rax, rcx)
-    emit_jcc(5, build_store)
-    emit_inc_rr(r9)
-    label_define(build_store)
-    emit_mov_store_indexed(r15, r8, 3, 0, r9)
-    emit_inc_rr(r8)
-    emit_jmp(build)
-    label_define(scan_init)
-    emit_xor_rr(r8, r8)
-    emit_xor_rr(r9, r9)
-    emit_mov_imm(r10, -1)
-    label_define(scan)
-    emit_cmp_rr(r8, r13)
-    emit_jcc(13, scan_done)
-    label_define(scan_fallback)
-    emit_test_rr(r9, r9)
-    emit_jcc(4, scan_cmp)
-    emit_movzx_byte_indexed(rax, rbx, r8, 0, 0)
-    emit_movzx_byte_indexed(rcx, r12, r9, 0, 0)
-    emit_cmp_rr(rax, rcx)
-    emit_jcc(4, scan_cmp)
-    emit_mov_load_indexed(r9, r15, r9, 3, -8)
-    emit_jmp(scan_fallback)
-    label_define(scan_cmp)
-    emit_movzx_byte_indexed(rax, rbx, r8, 0, 0)
-    emit_movzx_byte_indexed(rcx, r12, r9, 0, 0)
-    emit_cmp_rr(rax, rcx)
-    emit_jcc(5, scan_next)
-    emit_inc_rr(r9)
-    emit_cmp_rr(r9, r14)
-    emit_jcc(5, scan_next)
-    emit_mov_rr(r10, r8)
-    emit_inc_rr(r10)
-    emit_sub_rr(r10, r14)
-    emit_mov_load_indexed(r9, r15, r9, 3, -8)
-    label_define(scan_next)
-    emit_inc_rr(r8)
-    emit_jmp(scan)
-    label_define(scan_done)
-    emit_mov_rr(rax, r10)
-    emit_jmp(done)
-    label_define(not_found)
-    emit_mov_imm(rax, -1)
-    label_define(done)
-    emit_pop(r15)
-    emit_pop(r14)
-    emit_pop(r13)
-    emit_pop(r12)
-    emit_pop(rbx)
-    emit_ret()
+    emit_kmp(strlen_fn, alloc_fn, 1)
 }
 
 // count(s, p): the seed runtime's non-overlapping
@@ -1982,111 +1940,7 @@ fn emit_last_index_of(strlen_fn: int, alloc_fn: int) {
 // and the five pushes keep rsp 16-aligned at the inner
 // calls.
 fn emit_count(strlen_fn: int, alloc_fn: int) {
-    let build = label_new()
-    let build_fallback = label_new()
-    let build_cmp = label_new()
-    let build_store = label_new()
-    let scan_init = label_new()
-    let scan = label_new()
-    let scan_fallback = label_new()
-    let scan_cmp = label_new()
-    let scan_next = label_new()
-    let measure_n = label_new()
-    let scan_done = label_new()
-    let scan_done_count = label_new()
-    let zero = label_new()
-    emit_push(rbx)
-    emit_push(r12)
-    emit_push(r13)
-    emit_push(r14)
-    emit_push(r15)
-    emit_mov_rr(rbx, rdi)
-    emit_mov_rr(r12, rsi)
-    emit_mov_rr(rdi, r12)
-    emit_call(strlen_fn)
-    emit_mov_rr(r14, rax)
-    emit_test_rr(r14, r14)
-    emit_jcc(5, measure_n)
-    emit_mov_rr(rdi, rbx)
-    emit_call(strlen_fn)
-    emit_inc_rr(rax)
-    emit_jmp(scan_done)
-    label_define(measure_n)
-    emit_mov_rr(rdi, rbx)
-    emit_call(strlen_fn)
-    emit_mov_rr(r13, rax)
-    emit_cmp_rr(r14, r13)
-    emit_jcc(15, zero)
-    emit_mov_rr(rdi, r14)
-    emit_shift_imm8(4, rdi, 3)
-    emit_call(alloc_fn)
-    emit_mov_rr(r15, rax)
-    emit_xor_rr(rax, rax)
-    emit_mov_store_indexed(r15, rax, 3, 0, rax)
-    emit_mov_imm32(r8, 1)
-    emit_xor_rr(r9, r9)
-    label_define(build)
-    emit_cmp_rr(r8, r14)
-    emit_jcc(13, scan_init)
-    label_define(build_fallback)
-    emit_test_rr(r9, r9)
-    emit_jcc(4, build_cmp)
-    emit_movzx_byte_indexed(rax, r12, r8, 0, 0)
-    emit_movzx_byte_indexed(rcx, r12, r9, 0, 0)
-    emit_cmp_rr(rax, rcx)
-    emit_jcc(4, build_cmp)
-    emit_mov_load_indexed(r9, r15, r9, 3, -8)
-    emit_jmp(build_fallback)
-    label_define(build_cmp)
-    emit_movzx_byte_indexed(rax, r12, r8, 0, 0)
-    emit_movzx_byte_indexed(rcx, r12, r9, 0, 0)
-    emit_cmp_rr(rax, rcx)
-    emit_jcc(5, build_store)
-    emit_inc_rr(r9)
-    label_define(build_store)
-    emit_mov_store_indexed(r15, r8, 3, 0, r9)
-    emit_inc_rr(r8)
-    emit_jmp(build)
-    label_define(scan_init)
-    emit_xor_rr(r8, r8)
-    emit_xor_rr(r9, r9)
-    emit_xor_rr(r10, r10)
-    label_define(scan)
-    emit_cmp_rr(r8, r13)
-    emit_jcc(13, scan_done_count)
-    label_define(scan_fallback)
-    emit_test_rr(r9, r9)
-    emit_jcc(4, scan_cmp)
-    emit_movzx_byte_indexed(rax, rbx, r8, 0, 0)
-    emit_movzx_byte_indexed(rcx, r12, r9, 0, 0)
-    emit_cmp_rr(rax, rcx)
-    emit_jcc(4, scan_cmp)
-    emit_mov_load_indexed(r9, r15, r9, 3, -8)
-    emit_jmp(scan_fallback)
-    label_define(scan_cmp)
-    emit_movzx_byte_indexed(rax, rbx, r8, 0, 0)
-    emit_movzx_byte_indexed(rcx, r12, r9, 0, 0)
-    emit_cmp_rr(rax, rcx)
-    emit_jcc(5, scan_next)
-    emit_inc_rr(r9)
-    emit_cmp_rr(r9, r14)
-    emit_jcc(5, scan_next)
-    emit_inc_rr(r10)
-    emit_xor_rr(r9, r9)
-    label_define(scan_next)
-    emit_inc_rr(r8)
-    emit_jmp(scan)
-    label_define(zero)
-    emit_xor_rr(r10, r10)
-    label_define(scan_done_count)
-    emit_mov_rr(rax, r10)
-    label_define(scan_done)
-    emit_pop(r15)
-    emit_pop(r14)
-    emit_pop(r13)
-    emit_pop(r12)
-    emit_pop(rbx)
-    emit_ret()
+    emit_kmp(strlen_fn, alloc_fn, 2)
 }
 
 // repeat(s, n): the seed runtime's arena copy of s
