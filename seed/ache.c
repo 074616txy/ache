@@ -1006,6 +1006,11 @@ static int infer_compute(int idx) {
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"write_file",10)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"env_get",7)) return TY_STR;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"env_has",7)) return TY_BOOL;
+                if (nodes[f].n==7 && !strncmp(nodes[f].s,"env_set",7)) return TY_BOOL;
+                if (nodes[f].n==9 && !strncmp(nodes[f].s,"env_unset",9)) return TY_BOOL;
+                if (nodes[f].n==3 && !strncmp(nodes[f].s,"cwd",3)) return TY_STR;
+                if (nodes[f].n==5 && !strncmp(nodes[f].s,"chdir",5)) return TY_BOOL;
+                if (nodes[f].n==3 && !strncmp(nodes[f].s,"pid",3)) return TY_INT;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"append_file",11)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"write_bytes",11)) return TY_BOOL;
                 if (nodes[f].n==15 && !strncmp(nodes[f].s,"make_executable",15)) return TY_BOOL;
@@ -2013,6 +2018,11 @@ static void gen_expr(int idx) {
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"lines",5)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"env_get",7)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"env_has",7)) ||
+                        (nodes[f].n==7 && !strncmp(nodes[f].s,"env_set",7)) ||
+                        (nodes[f].n==9 && !strncmp(nodes[f].s,"env_unset",9)) ||
+                        (nodes[f].n==3 && !strncmp(nodes[f].s,"cwd",3)) ||
+                        (nodes[f].n==5 && !strncmp(nodes[f].s,"chdir",5)) ||
+                        (nodes[f].n==3 && !strncmp(nodes[f].s,"pid",3)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"append_file",11)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"write_bytes",11)) ||
                         (nodes[f].n==15 && !strncmp(nodes[f].s,"make_executable",15)) ||
@@ -3409,6 +3419,9 @@ static void check_expr(int idx) {
                     {"upper",1,{TY_STR,0,0}}, {"lower",1,{TY_STR,0,0}},
                     {"capitalize",1,{TY_STR,0,0}},
                     {"env_get",1,{TY_STR,0,0}}, {"env_has",1,{TY_STR,0,0}},
+                    {"env_set",2,{TY_STR,TY_STR,0}}, {"env_unset",1,{TY_STR,0,0}},
+                    {"cwd",0,{0,0,0}}, {"chdir",1,{TY_STR,0,0}},
+                    {"pid",0,{0,0,0}},
                     {"append_file",2,{TY_STR,TY_STR,0}},
                     {"write_bytes",2,{TY_STR,TY_ARR,0}},
                     {"make_executable",1,{TY_STR,0,0}},
@@ -3641,13 +3654,13 @@ static void register_structs(int prog) {
    table listed; the self-hosted checker keeps its own copy. */
 static int is_builtin_name(const char *s, size_t n) {
     switch (n) {
-        case 3: return !memcmp(s, "len", 3) || !memcmp(s, "pop", 3) || !memcmp(s, "arg", 3) || !memcmp(s, "chr", 3) || !memcmp(s, "str", 3) || !memcmp(s, "abs", 3) || !memcmp(s, "min", 3) || !memcmp(s, "max", 3) || !memcmp(s, "gcd", 3) || !memcmp(s, "lcm", 3);
+        case 3: return !memcmp(s, "len", 3) || !memcmp(s, "pop", 3) || !memcmp(s, "arg", 3) || !memcmp(s, "chr", 3) || !memcmp(s, "str", 3) || !memcmp(s, "abs", 3) || !memcmp(s, "min", 3) || !memcmp(s, "max", 3) || !memcmp(s, "gcd", 3) || !memcmp(s, "lcm", 3) || !memcmp(s, "cwd", 3) || !memcmp(s, "pid", 3);
         case 4: return !memcmp(s, "push", 4) || !memcmp(s, "swap", 4) || !memcmp(s, "exit", 4) || !memcmp(s, "join", 4) || !memcmp(s, "ceil", 4) || !memcmp(s, "sqrt", 4) || !memcmp(s, "trim", 4) || !memcmp(s, "sort", 4) || !memcmp(s, "copy", 4);
-        case 5: return !memcmp(s, "print", 5) || !memcmp(s, "clear", 5) || !memcmp(s, "slice", 5) || !memcmp(s, "split", 5) || !memcmp(s, "count", 5) || !memcmp(s, "floor", 5) || !memcmp(s, "upper", 5) || !memcmp(s, "lower", 5) || !memcmp(s, "round", 5) || !memcmp(s, "trunc", 5) || !memcmp(s, "lines", 5) || !memcmp(s, "mkdir", 5) || !memcmp(s, "clamp", 5);
+        case 5: return !memcmp(s, "print", 5) || !memcmp(s, "clear", 5) || !memcmp(s, "slice", 5) || !memcmp(s, "split", 5) || !memcmp(s, "count", 5) || !memcmp(s, "floor", 5) || !memcmp(s, "upper", 5) || !memcmp(s, "lower", 5) || !memcmp(s, "round", 5) || !memcmp(s, "trunc", 5) || !memcmp(s, "lines", 5) || !memcmp(s, "mkdir", 5) || !memcmp(s, "clamp", 5) || !memcmp(s, "chdir", 5);
         case 6: return !memcmp(s, "insert", 6) || !memcmp(s, "eprint", 6) || !memcmp(s, "is_nan", 6) || !memcmp(s, "is_inf", 6) || !memcmp(s, "repeat", 6) || !memcmp(s, "fields", 6) || !memcmp(s, "to_int", 6) || !memcmp(s, "now_ms", 6) || !memcmp(s, "is_dir", 6) || !memcmp(s, "signum", 6);
-        case 7: return !memcmp(s, "byte_at", 7) || !memcmp(s, "map_new", 7) || !memcmp(s, "map_get", 7) || !memcmp(s, "map_has", 7) || !memcmp(s, "map_set", 7) || !memcmp(s, "map_len", 7) || !memcmp(s, "replace", 7) || !memcmp(s, "env_get", 7) || !memcmp(s, "env_has", 7) || !memcmp(s, "reverse", 7) || !memcmp(s, "is_file", 7) || !memcmp(s, "pow_int", 7);
+        case 7: return !memcmp(s, "byte_at", 7) || !memcmp(s, "map_new", 7) || !memcmp(s, "map_get", 7) || !memcmp(s, "map_has", 7) || !memcmp(s, "map_set", 7) || !memcmp(s, "map_len", 7) || !memcmp(s, "replace", 7) || !memcmp(s, "env_get", 7) || !memcmp(s, "env_has", 7) || !memcmp(s, "reverse", 7) || !memcmp(s, "is_file", 7) || !memcmp(s, "pow_int", 7) || !memcmp(s, "env_set", 7);
         case 8: return !memcmp(s, "truncate", 8) || !memcmp(s, "contains", 8) || !memcmp(s, "index_of", 8) || !memcmp(s, "is_digit", 8) || !memcmp(s, "is_alpha", 8) || !memcmp(s, "is_space", 8) || !memcmp(s, "is_upper", 8) || !memcmp(s, "is_lower", 8) || !memcmp(s, "pad_left", 8) || !memcmp(s, "map_keys", 8) || !memcmp(s, "to_float", 8) || !memcmp(s, "trim_end", 8) || !memcmp(s, "sleep_ms", 8) || !memcmp(s, "list_dir", 8) || !memcmp(s, "path_dir", 8) || !memcmp(s, "path_ext", 8) || !memcmp(s, "to_bytes", 8) || !memcmp(s, "is_alnum", 8);
-        case 9: return !memcmp(s, "remove_at", 9) || !memcmp(s, "read_file", 9) || !memcmp(s, "arg_count", 9) || !memcmp(s, "parse_int", 9) || !memcmp(s, "is_finite", 9) || !memcmp(s, "ends_with", 9) || !memcmp(s, "pad_right", 9) || !memcmp(s, "str_float", 9) || !memcmp(s, "read_line", 9) || !memcmp(s, "path_join", 9) || !memcmp(s, "path_base", 9) || !memcmp(s, "path_stem", 9) || !memcmp(s, "file_size", 9) || !memcmp(s, "mkdir_all", 9) || !memcmp(s, "copy_file", 9);
+        case 9: return !memcmp(s, "remove_at", 9) || !memcmp(s, "read_file", 9) || !memcmp(s, "arg_count", 9) || !memcmp(s, "parse_int", 9) || !memcmp(s, "is_finite", 9) || !memcmp(s, "ends_with", 9) || !memcmp(s, "pad_right", 9) || !memcmp(s, "str_float", 9) || !memcmp(s, "read_line", 9) || !memcmp(s, "path_join", 9) || !memcmp(s, "path_base", 9) || !memcmp(s, "path_stem", 9) || !memcmp(s, "file_size", 9) || !memcmp(s, "mkdir_all", 9) || !memcmp(s, "copy_file", 9) || !memcmp(s, "env_unset", 9);
         case 10: return !memcmp(s, "write_file", 10) || !memcmp(s, "map_get_or", 10) || !memcmp(s, "trim_chars", 10) || !memcmp(s, "trim_start", 10) || !memcmp(s, "split_once", 10) || !memcmp(s, "read_stdin", 10) || !memcmp(s, "from_bytes", 10) || !memcmp(s, "map_values", 10) || !memcmp(s, "read_bytes", 10) || !memcmp(s, "remove_dir", 10) || !memcmp(s, "map_remove", 10) || !memcmp(s, "capitalize", 10);
         case 11: return !memcmp(s, "starts_with", 11) || !memcmp(s, "parse_float", 11) || !memcmp(s, "rsplit_once", 11) || !memcmp(s, "append_file", 11) || !memcmp(s, "write_bytes", 11) || !memcmp(s, "file_exists", 11) || !memcmp(s, "remove_file", 11) || !memcmp(s, "rename_file", 11);
         case 12: return !memcmp(s, "is_hex_digit", 12) || !memcmp(s, "parse_int_or", 12) || !memcmp(s, "strip_prefix", 12) || !memcmp(s, "strip_suffix", 12) || !memcmp(s, "monotonic_ms", 12) || !memcmp(s, "sort_strings", 12);
@@ -4286,12 +4299,55 @@ static void gen_program(int prog) {
            "  int ok = fwrite(data, 1, n, f) == n;\n"
            "  return ache_close_stream(f) == 0 && ok;\n"
            "}\n"
+           "/* env_get copies the value: env_set/env_unset may\n"
+           "   invalidate the pointer getenv returns, and Ache\n"
+           "   strings are immutable snapshots that are never\n"
+           "   freed (the length cache below relies on that). A\n"
+           "   missing variable reads as \"\", env_has tells it\n"
+           "   apart from set-but-empty. env_set replaces any\n"
+           "   existing value; an empty name or one containing\n"
+           "   '=' is false, never a trap, like write_file.\n"
+           "   env_unset of a missing variable is true (the\n"
+           "   variable is gone either way); an invalid name is\n"
+           "   false. Both affect only this process. */\n"
            "static __attribute__((unused)) const char* ache_env_get(const char* name) {\n"
            "  const char* v = getenv(name);\n"
-           "  return v ? v : \"\";\n"
+           "  if (!v) return \"\";\n"
+           "  size_t n = strlen(v);\n"
+           "  char* r = malloc(n + 1); memcpy(r, v, n + 1); return r;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_env_has(const char* name) {\n"
            "  return getenv(name) != NULL;\n"
+           "}\n"
+           "static __attribute__((unused)) bool ache_env_set(const char* name, const char* value) {\n"
+           "  return setenv(name, value, 1) == 0;\n"
+           "}\n"
+           "static __attribute__((unused)) bool ache_env_unset(const char* name) {\n"
+           "  return unsetenv(name) == 0;\n"
+           "}\n"
+           "/* cwd is a snapshot of the working directory, \"\" if it\n"
+           "   cannot be read (for example it was deleted); chdir\n"
+           "   changes it for this process and is false on any\n"
+           "   failure (missing, not a directory, empty), never a\n"
+           "   trap, like mkdir. Relative paths in the file\n"
+           "   builtins resolve against it. pid is this process's\n"
+           "   id, for log lines and per-process temp names. */\n"
+           "static __attribute__((unused)) const char* ache_cwd(void) {\n"
+           "  size_t cap = 256;\n"
+           "  for (;;) {\n"
+           "    char* buf = malloc(cap);\n"
+           "    if (getcwd(buf, cap)) return buf;\n"
+           "    int e = errno;\n"
+           "    free(buf);\n"
+           "    if (e != ERANGE || cap >= 1048576) return \"\";\n"
+           "    cap *= 2;\n"
+           "  }\n"
+           "}\n"
+           "static __attribute__((unused)) bool ache_chdir(const char* path) {\n"
+           "  return chdir(path) == 0;\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_pid(void) {\n"
+           "  return (int64_t)getpid();\n"
            "}\n"
            "/* Strings are immutable and never freed, so a length\n"
            "   cache is sound; the s[n] check keeps it honest\n"
