@@ -7245,7 +7245,7 @@ echo "PASS native evaluation order"
 arity_reject() {
     printf '%s\n' "$2" >arityprobe.ache
     status=0
-    timeout 30 env -i PATH=/none ./N3 arityprobe.ache arityprobe.unsupported \
+    timeout 30 env -i PATH=/none ./N3 build arityprobe.ache -o arityprobe.unsupported \
         >"$tmp/out" 2>"$tmp/err" || status=$?
     [[ $status == 1 && ! -e arityprobe.unsupported && ! -s "$tmp/out" ]]
     grep -Fxq "native subset: arity $1" "$tmp/err"
