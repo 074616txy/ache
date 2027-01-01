@@ -2637,8 +2637,10 @@ static void check_stmt(int idx) {
             { int annot_ty = let_annotation_ty(idx);
               check_node = idx;
               check_expr(nd->child);
-              if (infer(nd->child) == TY_VOID)
+              if (infer(nd->child) == TY_VOID) {
+                  check_node = idx;
                   check_die("cannot bind a void value to", nd->s, nd->n);
+              }
               if (nd->flag && expr_aliases_immutable(nd->child, 0)) {
                   check_node = idx;
                   check_die("cannot bind a mutable alias of an immutable value to",
