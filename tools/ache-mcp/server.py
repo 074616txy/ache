@@ -91,12 +91,15 @@ def run_limited(argv, stdin="", timeout=10, cwd=None,
         argv = [bwrap, "--ro-bind", "/usr", "/usr",
                 "--ro-bind", "/lib", "/lib",
                 "--ro-bind", "/lib64", "/lib64",
-                "--tmpfs", "/tmp",
+                "--tmpfs", "/tmp", "--proc", "/proc",
                 "--bind", cwd, "/work", "--chdir", "/work",
                 "--unshare-all", "--die-with-parent"] + inner
         env["HOME"] = "/work"
         env["GOCACHE"] = "/work/.gocache"
         env["GOPATH"] = "/work/.gopath"
+        env["GOTOOLCHAIN"] = "local"
+        if os.path.isdir("/usr/local/go"):
+            env["GOROOT"] = "/usr/local/go"
         cwd = None
     t0 = time.perf_counter()
     with tempfile.TemporaryFile() as out_f, \
