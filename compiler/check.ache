@@ -1614,6 +1614,38 @@ fn opt_spelling_fits(got: string, want: string) -> bool {
     return true
 }
 
+// Unify two arm type names: a "?" part takes the other side's
+// known part, so None then Some("x") is Option[string], never
+// Option[?] fitting an unrelated annotation. "" on conflict
+// (both sides know a part and disagree, or names differ).
+fn merge_type_name(a: string, b: string) -> string {
+    if a == "" {
+        return b
+    }
+    if b == "" || a == b {
+        return a
+    }
+    if !opt_spelling_fits(a, b) {
+        return ""
+    }
+    let pa = opt_payload_ty(a, 0)
+    let pb = opt_payload_ty(b, 0)
+    let mut first = scalar_ty_name(pb)
+    if pa != 5 {
+        first = scalar_ty_name(pa)
+    }
+    if starts_with(a, "Result[") {
+        let ea = opt_payload_ty(a, 1)
+        let eb = opt_payload_ty(b, 1)
+        let mut second = scalar_ty_name(eb)
+        if ea != 5 {
+            second = scalar_ty_name(ea)
+        }
+        return "Result[" + first + "," + second + "]"
+    }
+    return "Option[" + first + "]"
+}
+
 fn child_at(idx: int, k: int) -> int {
     let mut c = nchild[idx]
     let mut i = k
@@ -1785,9 +1817,15 @@ fn infer_compute(idx: int) -> int {
         return 6
     }
     if kind == "match" {
-        let arm = nnext[nchild[idx]]
+        // first arm with a determined type: a leading [] has
+        // no element type, the next array arm pins it
+        let mut arm = nnext[nchild[idx]]
         if arm < 0 {
             return 5
+        }
+        while nnext[arm] >= 0 && nkind[nnext[nchild[arm]]] == "array" &&
+              nchild[nnext[nchild[arm]]] < 0 {
+            arm = nnext[arm]
         }
         let pat = nchild[arm]
         let body = nnext[pat]
@@ -2233,10 +2271,16 @@ fn expr_type_name_compute(idx: int) -> string {
         return expr_type_name(nchild[idx])
     }
     if kind == "match" {
-        let arm = nnext[nchild[idx]]
-        if arm >= 0 {
-            return expr_type_name(nnext[nchild[arm]])
+        // the unified arm type, not the first arm's: a leading
+        // None must not spell the whole match Option[?]
+        let mut merged = ""
+        let mut arm = nnext[nchild[idx]]
+        while arm >= 0 {
+            merged = merge_type_name(merged,
+                                     expr_type_name(nnext[nchild[arm]]))
+            arm = nnext[arm]
         }
+        return merged
     }
     return ""
 }
@@ -3650,15 +3694,23 @@ fn check_expr_inner(idx: int) {
             if bt == 4 {
                 check_die("match arm cannot be void in", "match")
             }
+            // [] has no element type of its own: it fits any
+            // array arm, like None fits any Option
+            let empty_arr = nkind[body] == "array" && nchild[body] < 0
             if arm_ty == 5 {
-                arm_ty = bt
+                if !empty_arr {
+                    arm_ty = bt
+                }
                 arm_tn = expr_type_name(body)
-            } else if bt != 5 && bt != arm_ty {
+            } else if !empty_arr && bt != 5 && bt != arm_ty {
                 check_die("match arms have different types in", "match")
             } else if bt == 7 || bt == 10 || bt == 14 || bt == 15 {
-                check_same_type_name(body, arm_tn,
-                                     "match arms have different types in",
-                                     "match")
+                let btn = expr_type_name(body)
+                let merged = merge_type_name(arm_tn, btn)
+                if merged == "" && arm_tn != "" && btn != "" {
+                    check_die("match arms have different types in", btn)
+                }
+                arm_tn = merged
             }
             locals_truncate(saved)
             arm = nnext[arm]
