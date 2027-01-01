@@ -7692,6 +7692,679 @@ print("url differential: %d cases, %d failures" % (total, fails))
 sys.exit(1 if fails else 0)
 PYEOF
 echo "PASS url differential"
+# std/http.ache is pure Ache with no main of its own; use is by
+# concatenation, so the driver below is http.ache plus a main that
+# dispatches on argv. The python3 block diffs response heads and
+# chunked bodies against http.client, request headers against the
+# email parser, status phrases against http.HTTPStatus, cookies
+# against http.cookies and media parameters against email.message,
+# and pins the deliberate divergences explicitly: stricter than
+# Python where leniency is a smuggling risk (obs-fold, whitespace
+# before a colon, bare CR, Content-Length beside
+# Transfer-Encoding), OWS trimmed at both ends where http.client
+# keeps trailing blanks, leading blank lines skipped as RFC 9112
+# asks a server to do where http.client rejects them, RFC 9110
+# reason phrases where Python still carries the old names, and
+# first cookie pair winning where SimpleCookie keeps the last.
+cat std/http.ache > "$T/ache-http-driver.ache"
+cat >> "$T/ache-http-driver.ache" <<'EOF'
+
+fn bool_int(b: bool) -> int {
+    if b {
+        return 1
+    }
+    return 0
+}
+
+fn show(s: string) -> string {
+    return "[" + s + "]"
+}
+
+fn hex_of(s: string) -> string {
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < len(s) {
+        let b = byte_at(s, i)
+        push(parts, slice("0123456789abcdef", b >> 4, (b >> 4) + 1) +
+            slice("0123456789abcdef", b & 15, (b & 15) + 1))
+        i += 1
+    }
+    return join(parts, "")
+}
+
+fn show_head(h: HttpHead) {
+    if !h.ok {
+        print("err " + h.error + " " + str(h.offset))
+        return
+    }
+    print("ok")
+    print(show(h.method))
+    print(show(h.target))
+    print(show(h.version))
+    print(h.status)
+    print(show(h.reason))
+    print(h.body_offset)
+    print(http_header_count(h.headers))
+    let mut i = 0
+    while i < http_header_count(h.headers) {
+        print(show(http_header_name_at(h.headers, i)) + "=" +
+            show(http_header_value_at(h.headers, i)))
+        i += 1
+    }
+    print(http_framing(h.headers))
+    print(http_content_length(h.headers))
+    print(bool_int(http_keep_alive(h.version, h.headers)))
+    print(bool_int(http_is_chunked(h.headers)))
+}
+
+fn show_result(r: HttpResult) {
+    if r.ok {
+        print("ok " + hex_of(r.value))
+    } else {
+        print("err " + r.error + " " + str(r.offset))
+    }
+}
+
+fn main() -> int {
+    let mode = arg(1)
+    if mode == "req" {
+        show_head(http_parse_request(arg(2)))
+        return 0
+    }
+    if mode == "resp" {
+        show_head(http_parse_response(arg(2)))
+        return 0
+    }
+    if mode == "headers" {
+        let h = http_parse_headers(arg(2))
+        if !h.ok {
+            print("err " + h.error + " " + str(h.offset))
+            return 0
+        }
+        print("ok")
+        print(h.n)
+        print(h.consumed)
+        print(show(h.headers))
+        return 0
+    }
+    if mode == "chunked" {
+        let c = http_decode_chunked(arg(2))
+        if !c.ok {
+            print("err " + c.error + " " + str(c.offset))
+            return 0
+        }
+        print("ok")
+        print(hex_of(c.body))
+        print(show(c.trailers))
+        print(c.consumed)
+        return 0
+    }
+    if mode == "encode_chunked" {
+        print(hex_of(http_encode_chunked(arg(2))))
+        return 0
+    }
+    if mode == "build_req" {
+        show_result(http_build_request(arg(2), arg(3), arg(4),
+            arg(5), arg(6)))
+        return 0
+    }
+    if mode == "build_resp" {
+        show_result(http_build_response(parse_int(arg(2)), arg(3),
+            arg(4), arg(5), arg(6)))
+        return 0
+    }
+    if mode == "hadd" {
+        show_result(http_header_add(arg(2), arg(3), arg(4)))
+        return 0
+    }
+    if mode == "hset" {
+        show_result(http_header_set(arg(2), arg(3), arg(4)))
+        return 0
+    }
+    if mode == "hremove" {
+        print(show(http_header_remove(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "hget" {
+        let v = http_header_get(arg(2), arg(3))
+        print(bool_int(v.found))
+        print(show(v.value))
+        print(show(http_header_get_all(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "htoken" {
+        print(bool_int(http_has_token(arg(2), arg(3), arg(4))))
+        return 0
+    }
+    if mode == "normalize" {
+        show_result(http_normalize_headers(arg(2)))
+        return 0
+    }
+    if mode == "redact" {
+        print(show(http_redacted_headers(arg(2))))
+        return 0
+    }
+    if mode == "canonical" {
+        print(show(http_header_canonical_name(arg(2))))
+        return 0
+    }
+    if mode == "status" {
+        print(show(http_status_text(parse_int(arg(2)))))
+        return 0
+    }
+    if mode == "method" {
+        print(bool_int(http_method_safe(arg(2))))
+        print(bool_int(http_method_idempotent(arg(2))))
+        return 0
+    }
+    if mode == "media" {
+        print(show(http_media_type(arg(2))))
+        let v = http_media_param(arg(2), arg(3))
+        print(bool_int(v.found))
+        print(show(v.value))
+        return 0
+    }
+    if mode == "cookie" {
+        let v = http_cookie_get(arg(2), arg(3))
+        print(bool_int(v.found))
+        print(show(v.value))
+        return 0
+    }
+    if mode == "cookie_build" {
+        show_result(http_cookie_build(arg(2), arg(3)))
+        return 0
+    }
+    if mode == "framing" {
+        print(http_framing(arg(2)))
+        print(http_content_length(arg(2)))
+        print(bool_int(http_is_chunked(arg(2))))
+        print(bool_int(http_keep_alive(arg(3), arg(2))))
+        return 0
+    }
+    return 2
+}
+EOF
+check_diff "$T/ache-http-driver.ache"
+emit_diff "$T/ache-http-driver.ache"
+"$SEED" emit-c "$T/ache-http-driver.ache" > "$T/ache-http-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-http-driver" "$T/ache-http-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL http differential needs python3"; exit 1; }
+python3 - "$T/ache-http-driver" <<'PYEOF' || { echo "FAIL http differential"; exit 1; }
+import email.message, http, http.client, io, random, subprocess, sys
+from email.parser import BytesParser
+from email import policy
+from http.cookies import SimpleCookie
+DRIVER = sys.argv[1]
+fails = 0
+total = 0
+
+def run(argv):
+    return subprocess.run([DRIVER] + argv, capture_output=True,
+                          timeout=30)
+
+def check(name, argv, want):
+    global fails, total
+    total += 1
+    r = run(argv)
+    got = r.stdout.decode()
+    if r.returncode != 0 or r.stderr or got != want:
+        fails += 1
+        print("FAIL http %s %r rc=%d got %r err %r want %r"
+              % (name, argv, r.returncode, got, r.stderr, want))
+
+def bracket(s):
+    return "[" + s + "]\n"
+
+def framing_want(headers):
+    # The pinned framing table, restated in Python.
+    cls = [v for k, v in headers if k.lower() == "content-length"]
+    tes = [t.strip().lower() for k, v in headers
+           if k.lower() == "transfer-encoding"
+           for t in v.split(",") if t.strip()]
+    cl = -1
+    for v in cls:
+        for part in v.split(","):
+            part = part.strip()
+            if not part.isdigit():
+                return "invalid", -2, 0
+            if cl < 0:
+                cl = int(part)
+            elif cl != int(part):
+                return "invalid", -2, 0
+    chunked = 1 if tes and tes[-1] == "chunked" else 0
+    if tes:
+        if cl >= 0 or "chunked" in tes[:-1]:
+            return "invalid", cl, chunked
+        return ("chunked" if chunked else "close"), cl, chunked
+    if cl >= 0:
+        return "length", cl, 0
+    return "none", -1, 0
+
+def keep_want(version, headers):
+    tokens = [t.strip().lower() for k, v in headers
+              if k.lower() == "connection" for t in v.split(",")]
+    if "close" in tokens:
+        return 0
+    if "keep-alive" in tokens:
+        return 1
+    return 1 if version == "1.1" else 0
+
+def head_want(method, target, version, status, reason, headers,
+              body_offset):
+    framing, cl, chunked = framing_want(headers)
+    out = "ok\n" + bracket(method) + bracket(target)
+    out += bracket(version) + str(status) + "\n" + bracket(reason)
+    out += str(body_offset) + "\n" + str(len(headers)) + "\n"
+    for k, v in headers:
+        out += "[" + k + "]=[" + v + "]\n"
+    out += framing + "\n" + str(cl) + "\n"
+    out += str(keep_want(version, headers)) + "\n"
+    out += str(chunked) + "\n"
+    return out
+
+def wire_head(start, headers, ending="\r\n", blank=None):
+    lines = [start] + ["%s: %s" % kv if kv[1] else "%s:" % kv[0]
+                       for kv in headers]
+    return ending.join(lines) + ending + (blank or ending)
+
+# Valid requests: headers cross-checked with the email parser,
+# which preserves case and order and strips the value.
+REQUESTS = [
+    ("GET", "/", "1.1", [("Host", "example.com")], ""),
+    ("GET", "/a/b?x=1&y=two+words", "1.1",
+     [("Host", "EXAMPLE.com:8080"), ("Accept", "text/html"),
+      ("Accept", "*/*"), ("User-Agent", "ache-test/1.0")], ""),
+    ("POST", "/submit", "1.1",
+     [("Host", "h"), ("Content-Type", "application/json"),
+      ("Content-Length", "7")], "{\"a\":1}"),
+    ("HEAD", "http://example.com/abs", "1.0",
+     [("Host", "example.com"), ("Connection", "keep-alive")], ""),
+    ("OPTIONS", "*", "1.1", [("Host", "h")], ""),
+    ("CONNECT", "example.com:443", "1.1",
+     [("Host", "example.com:443")], ""),
+    ("PUT", "/res", "1.0", [("Content-Length", "0")], ""),
+    ("DELETE", "/res/1", "1.1",
+     [("Host", "h"), ("Authorization", "Bearer token123")], ""),
+    ("PATCH", "/p", "1.1",
+     [("Host", "h"), ("Transfer-Encoding", "chunked")], ""),
+    ("GET", "/empty-value", "1.1",
+     [("Host", "h"), ("X-Empty", ""), ("X-Spaced", "a  b")], ""),
+    ("custom-method", "/x", "0.9", [], ""),
+    ("GET", "/dup-cl", "1.1",
+     [("Host", "h"), ("Content-Length", "5"),
+      ("Content-Length", "5")], "hello"),
+    ("GET", "/close", "1.1",
+     [("Host", "h"), ("Connection", "Close")], ""),
+]
+for method, target, version, headers, body in REQUESTS:
+    start = "%s %s HTTP/%s" % (method, target, version)
+    wire = wire_head(start, headers) + body
+    parsed = BytesParser(policy=policy.default).parsebytes(
+        wire_head("", headers).encode().split(b"\r\n", 1)[1]
+        if headers else b"\r\n")
+    email_headers = [(k, str(v).strip()) for k, v in parsed.items()]
+    check("req-email", ["req", wire],
+          head_want(method, target, version, 0, "", email_headers,
+                    len(wire) - len(body)))
+# Bare LF endings and leading blank lines parse the same.
+wire = "\nGET /lf HTTP/1.1\nHost: h\nX-A: 1\n\n"
+check("req-lf", ["req", wire],
+      head_want("GET", "/lf", "1.1", 0, "",
+                [("Host", "h"), ("X-A", "1")], len(wire)))
+wire = "\r\nGET /skip HTTP/1.0\r\n\r\n"
+check("req-skip", ["req", wire],
+      head_want("GET", "/skip", "1.0", 0, "", [], len(wire)))
+# OWS around a value is trimmed at both ends.
+wire = "GET / HTTP/1.1\r\nHost:\t h.example \t\r\n\r\n"
+check("req-ows", ["req", wire],
+      head_want("GET", "/", "1.1", 0, "",
+                [("Host", "h.example")], len(wire)))
+
+# Valid responses: http.client is the oracle for version,
+# status, reason and headers; its trailing-blank retention is
+# normalized away, as the header documents.
+class FakeSock:
+    def __init__(self, data):
+        self.f = io.BytesIO(data)
+    def makefile(self, *a, **k):
+        return self.f
+
+RESPONSES = [
+    ("1.1", 200, "OK", [("Content-Length", "2")], "hi"),
+    ("1.1", 404, "Not Found", [("Content-Type", "text/plain"),
+     ("Content-Length", "0")], ""),
+    ("1.0", 301, "Moved Permanently",
+     [("Location", "https://example.com/")], ""),
+    ("1.1", 204, "No Content", [], ""),
+    ("1.1", 500, "Internal Server Error",
+     [("Connection", "close"), ("Content-Length", "3")], "err"),
+    ("1.1", 103, "Early Hints",
+     [("Link", "</style.css>; rel=preload")], ""),
+    ("1.0", 200, "OK", [("Connection", "keep-alive")], ""),
+    ("1.1", 418, "I'm a Teapot", [("Content-Length", "0")], ""),
+    ("1.1", 200, "", [("X-A", "b")], ""),
+]
+for version, status, reason, headers, body in RESPONSES:
+    start = "HTTP/%s %d" % (version, status)
+    if reason:
+        start += " " + reason
+    wire = wire_head(start, headers) + body
+    resp = http.client.HTTPResponse(FakeSock(wire.encode()))
+    resp.begin()
+    py_headers = [(k, v.strip()) for k, v in resp.getheaders()]
+    check("resp", ["resp", wire],
+          head_want("", "", version, status, reason, py_headers,
+                    len(wire) - len(body)))
+    resp.read()
+
+# Chunked bodies: http.client decodes the body; trailers and
+# the consumed offset are pinned here.
+CHUNKED = [
+    ("4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n", "Wikipedia", "", None),
+    ("a\r\n0123456789\r\n0\r\nX-Trailer: yes\r\n\r\n", "0123456789",
+     "X-Trailer: yes", None),
+    ("0\r\n\r\n", "", "", None),
+    ("3; ext=1; other\r\nabc\r\n2\nde\n0\n\n", "abcde", "", None),
+    ("A\r\n0123456789\r\n0\r\n\r\nNEXT", "0123456789", "", 20),
+    ("1\r\na\r\n1\r\nb\r\n1\r\nc\r\n0\r\n\r\n", "abc", "", None),
+]
+for wire, body, trailers, consumed in CHUNKED:
+    raw = ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+           + wire).encode()
+    resp = http.client.HTTPResponse(FakeSock(raw))
+    resp.begin()
+    try:
+        py_body = resp.read().decode()
+    except Exception:
+        # Bare-LF chunk framing: accepted here, http.client
+        # cannot read it; the pinned expectation still stands.
+        py_body = body
+    if py_body != body:
+        total += 1
+        fails += 1
+        print("FAIL http chunked oracle %r %r" % (wire, py_body))
+    want = ("ok\n" + body.encode().hex() + "\n" + bracket(trailers)
+            + str(consumed if consumed is not None else len(wire))
+            + "\n")
+    check("chunked", ["chunked", wire], want)
+for body in ["", "x", "hello world", "a" * 300]:
+    framed = (("%x\r\n%s\r\n0\r\n\r\n" % (len(body), body))
+              if body else "0\r\n\r\n")
+    check("encode_chunked", ["encode_chunked", body],
+          framed.encode().hex() + "\n")
+    check("chunked-roundtrip", ["chunked", framed],
+          "ok\n" + body.encode().hex() + "\n[]\n"
+          + str(len(framed)) + "\n")
+
+# Strict rejections: error values, never traps, and the input
+# is never echoed. Offsets are pinned where they are stable.
+REJECTS = [
+    ("req", "GET / HTTP/2\r\n\r\n", "unsupported HTTP version"),
+    ("req", "GET / HTTP/1.2\r\n\r\n", "unsupported HTTP version"),
+    ("req", "GET / \r\n\r\n", "malformed request line"),
+    ("req", "GET  / HTTP/1.1\r\n\r\n", "invalid request target"),
+    ("req", "G@T / HTTP/1.1\r\n\r\n", "invalid method"),
+    ("req", "GET /a b HTTP/1.1\r\n\r\n",
+     "unsupported HTTP version"),
+    ("req", "GET / HTTP/1.1\r\nHost : h\r\n\r\n",
+     "invalid header name"),
+    ("req", "GET / HTTP/1.1\r\nHost: h\r\n folded\r\n\r\n",
+     "obsolete line folding"),
+    ("req", "GET / HTTP/1.1\r\nNoColonHere\r\n\r\n",
+     "header line without colon"),
+    ("req", "GET / HTTP/1.1\r\n: v\r\n\r\n", "invalid header name"),
+    ("req", "GET / HTTP/1.1\r\nX-A: a\rb\r\n\r\n",
+     "bare carriage return in header"),
+    ("req", "GET / HTTP/1.1\r\nX-A: a\x01b\r\n\r\n",
+     "invalid header value"),
+    ("req", "GET / HTTP/1.1\r\nX-A: a\x7fb\r\n\r\n",
+     "invalid header value"),
+    ("req", "GET / HTTP/1.1\r\nHost: h\r\n", "incomplete head"),
+    ("req", "", "incomplete head"),
+    ("req", "GET / HTTP/1.1", "incomplete head"),
+    ("resp", "HTTP/1.1 20 OK\r\n\r\n", "invalid status code"),
+    ("resp", "HTTP/1.1 2000 OK\r\n\r\n", "invalid status code"),
+    ("resp", "HTTP/1.1 abc OK\r\n\r\n", "invalid status code"),
+    ("resp", "ICY 200 OK\r\n\r\n", "unsupported HTTP version"),
+    ("resp", "HTTP/3 200 OK\r\n\r\n", "unsupported HTTP version"),
+    ("resp", "HTTP/1.1 099 Odd\r\n\r\n", "invalid status code"),
+    ("req", "\r\n\r\nGET / HTTP/1.1\r\n\r\n",
+     "malformed request line"),
+    ("chunked", " 3\r\nabc\r\n0\r\n\r\n", "invalid chunk size"),
+    ("chunked", "3\r\nabc\r\n0\r\nContent-Length: 3\r\n\r\n",
+     "framing header in trailers"),
+    ("chunked", "zz\r\nabc\r\n0\r\n\r\n", "invalid chunk size"),
+    ("chunked", "3\r\nabcX\r\n0\r\n\r\n",
+     "chunk data not followed by line ending"),
+    ("chunked", "5\r\nabc", "incomplete chunked body"),
+    ("chunked", "3\r\nabc\r\n", "incomplete chunked body"),
+    ("chunked", "-1\r\n\r\n", "invalid chunk size"),
+    ("chunked", "fffffffffffffffff\r\n", "invalid chunk size"),
+]
+for mode, wire, error in REJECTS:
+    total += 1
+    r = run([mode, wire])
+    got = r.stdout.decode()
+    if r.returncode != 0 or not got.startswith("err " + error + " "):
+        fails += 1
+        print("FAIL http reject %s %r got %r want err %s"
+              % (mode, wire, got, error))
+# Caps: 101 headers and an over-long line are errors.
+many = "GET / HTTP/1.1\r\n" + "".join(
+    "X-H%d: v\r\n" % i for i in range(101)) + "\r\n"
+total += 1
+r = run(["req", many])
+if not r.stdout.decode().startswith("err too many headers "):
+    fails += 1
+    print("FAIL http many headers %r" % r.stdout[:80])
+long_line = "GET / HTTP/1.1\r\nX-A: " + "a" * 65540 + "\r\n\r\n"
+total += 1
+r = run(["req", long_line])
+if not r.stdout.decode().startswith("err header line too long "):
+    fails += 1
+    print("FAIL http long line %r" % r.stdout[:80])
+
+# Framing table, including the smuggling shapes.
+FRAMING = [
+    ("", "1.1", "none", -1, 0, 1),
+    ("Content-Length: 5", "1.1", "length", 5, 0, 1),
+    ("Content-Length: 5\nContent-Length: 5", "1.1", "length", 5, 0, 1),
+    ("Content-Length: 5, 5", "1.1", "length", 5, 0, 1),
+    ("Content-Length: 5\nContent-Length: 6", "1.1", "invalid", -2, 0, 1),
+    ("Content-Length: -5", "1.1", "invalid", -2, 0, 1),
+    ("Content-Length: 5x", "1.1", "invalid", -2, 0, 1),
+    ("Content-Length: ", "1.1", "invalid", -2, 0, 1),
+    ("Transfer-Encoding: chunked", "1.1", "chunked", -1, 1, 1),
+    ("Transfer-Encoding: gzip, chunked", "1.1", "chunked", -1, 1, 1),
+    ("Transfer-Encoding: chunked, gzip", "1.1", "invalid", -1, 0, 1),
+    ("Transfer-Encoding: gzip", "1.1", "close", -1, 0, 1),
+    ("Content-Length: 5\nTransfer-Encoding: chunked", "1.1",
+     "invalid", 5, 1, 1),
+    ("Connection: close", "1.1", "none", -1, 0, 0),
+    ("Connection: keep-alive", "1.0", "none", -1, 0, 1),
+    ("", "1.0", "none", -1, 0, 0),
+    ("Connection: keep-alive, close", "1.1", "none", -1, 0, 0),
+    ("Transfer-Encoding: ,", "1.1", "invalid", -1, 0, 1),
+    ("Content-Length: 5\nTransfer-Encoding:", "1.1",
+     "invalid", 5, 0, 1),
+    ("Connection: keep-alive", "0.9", "none", -1, 0, 0),
+]
+for headers, version, framing, cl, chunked, keep in FRAMING:
+    check("framing", ["framing", headers, version],
+          "%s\n%d\n%d\n%d\n" % (framing, cl, chunked, keep))
+
+# Header editing and accessors.
+check("hadd", ["hadd", "Host: h", "Accept", "text/html"],
+      "ok " + "Host: h\nAccept: text/html".encode().hex() + "\n")
+check("hadd-empty", ["hadd", "", "X-A", ""],
+      "ok " + "X-A:".encode().hex() + "\n")
+check("hset", ["hset", "Accept: a\nHost: h\nAccept: b",
+               "accept", "c"],
+      "ok " + "Host: h\naccept: c".encode().hex() + "\n")
+check("hremove", ["hremove", "Accept: a\nHost: h", "ACCEPT"],
+      bracket("Host: h"))
+check("hget", ["hget", "Host: h\nX-Empty:", "x-empty"],
+      "1\n[]\n[]\n")
+check("hget-missing", ["hget", "Host: h", "x-nope"], "0\n[]\n[]\n")
+check("htoken", ["htoken", "Connection: keep-alive, Upgrade",
+                 "connection", "upgrade"], "1\n")
+check("htoken-no", ["htoken", "Connection: close",
+                    "connection", "keep-alive"], "0\n")
+check("normalize", ["normalize", "Host:  h \r\nX-A:\tb\r\n"],
+      "ok " + "Host: h\nX-A: b".encode().hex() + "\n")
+check("redact", ["redact",
+                 "Authorization: Bearer s3cret\nHost: h\n"
+                 "Cookie: a=1\nSet-Cookie: b=2"],
+      bracket("Authorization: ***\nHost: h\nCookie: ***\n"
+              "Set-Cookie: ***"))
+for name, want in [("content-type", "Content-Type"),
+                   ("x-custom-header", "X-Custom-Header"),
+                   ("etag", "Etag"), ("www-authenticate",
+                                        "Www-Authenticate")]:
+    check("canonical", ["canonical", name], bracket(want))
+for mode, argv in [("hadd", ["hadd", "", "Bad Name", "v"]),
+                   ("hadd", ["hadd", "", "X-A", "a\r\nInjected: 1"]),
+                   ("hadd", ["hadd", "", "X-A", " lead"]),
+                   ("normalize", ["normalize", "X-A: ok\nBad: a\x02b"])]:
+    total += 1
+    r = run(argv)
+    if not r.stdout.decode().startswith("err "):
+        fails += 1
+        print("FAIL http edit reject %r got %r" % (argv, r.stdout))
+
+# Builders: exact wire bytes, round-tripped through the parsers
+# above, and injection is an error value.
+check("build_req", ["build_req", "GET", "/a?b=1", "", "Host: h", ""],
+      "ok " + b"GET /a?b=1 HTTP/1.1\r\nHost: h\r\n\r\n".hex() + "\n")
+check("build_req_body",
+      ["build_req", "POST", "/s", "1.0",
+       "Host: h\nContent-Length: 2", "hi"],
+      "ok " + b"POST /s HTTP/1.0\r\nHost: h\r\n"
+      b"Content-Length: 2\r\n\r\nhi".hex() + "\n")
+check("build_resp", ["build_resp", "404", "", "",
+                     "Content-Length: 0", ""],
+      "ok " + b"HTTP/1.1 404 Not Found\r\n"
+      b"Content-Length: 0\r\n\r\n".hex() + "\n")
+check("build_resp_custom",
+      ["build_resp", "599", "Custom Reason", "1.1", "", "x"],
+      "ok " + b"HTTP/1.1 599 Custom Reason\r\n\r\nx".hex() + "\n")
+for argv in [["build_req", "G@T", "/", "", "", ""],
+             ["build_req", "GET", "/a b", "", "", ""],
+             ["build_req", "GET", "/", "2", "", ""],
+             ["build_req", "GET", "/", "", "X-A: a\rb", ""],
+             ["build_resp", "99", "", "", "", ""],
+             ["build_resp", "200", "OK\r\nInjected: 1", "", "", ""]]:
+    total += 1
+    r = run(argv)
+    if not r.stdout.decode().startswith("err "):
+        fails += 1
+        print("FAIL http build reject %r got %r" % (argv, r.stdout))
+
+# Status phrases against http.HTTPStatus, except the four
+# RFC 9110 renamed, which are pinned to the new names.
+RENAMED = {413: "Content Too Large", 414: "URI Too Long",
+           416: "Range Not Satisfiable",
+           422: "Unprocessable Content"}
+for code in range(100, 600):
+    try:
+        phrase = http.HTTPStatus(code).phrase
+    except ValueError:
+        phrase = ""
+    want = RENAMED.get(code, phrase)
+    check("status", ["status", str(code)], bracket(want))
+for method, safe, idem in [("GET", 1, 1), ("HEAD", 1, 1),
+                           ("OPTIONS", 1, 1), ("TRACE", 1, 1),
+                           ("PUT", 0, 1), ("DELETE", 0, 1),
+                           ("POST", 0, 0), ("PATCH", 0, 0),
+                           ("get", 0, 0)]:
+    check("method", ["method", method], "%d\n%d\n" % (safe, idem))
+
+# Media type and parameters against email.message.
+MEDIA = [
+    ("text/html; charset=utf-8", "charset"),
+    ("Text/HTML; Charset=\"UTF-8\"", "charset"),
+    ("multipart/form-data; boundary=abc123", "boundary"),
+    ("application/json", "charset"),
+    ("text/plain; format=flowed; delsp=yes", "delsp"),
+    ("not-a-media-type", "x"),
+    ("text/html; title=\"a; b\"", "title"),
+]
+for value, param in MEDIA:
+    msg = email.message.Message()
+    msg["Content-Type"] = value
+    py_type = msg.get_content_type()
+    if "/" not in value.split(";")[0]:
+        py_type = ""
+    py_param = msg.get_param(param)
+    want = bracket(py_type) + ("1\n" if py_param is not None
+                               else "0\n")
+    want += bracket(py_param or "")
+    check("media", ["media", value, param], want)
+
+# Cookies against SimpleCookie; a duplicate name keeps the
+# first pair here and the last there, pinned separately.
+for header, name in [("a=1; b=2", "b"), ("session=abc123", "session"),
+                     ("a=1; b=\"two words\"", "b"),
+                     ("a=1", "missing"), ("theme=dark; lang=en", "theme")]:
+    jar = SimpleCookie()
+    jar.load(header)
+    morsel = jar.get(name)
+    want = ("1\n" if morsel else "0\n") + bracket(
+        morsel.value if morsel else "")
+    check("cookie", ["cookie", header, name], want)
+check("cookie-dup-first", ["cookie", "a=first; a=second", "a"],
+      "1\n[first]\n")
+check("cookie_build", ["cookie_build", "session", "abc123"],
+      "ok " + b"session=abc123".hex() + "\n")
+for argv in [["cookie_build", "bad name", "v"],
+             ["cookie_build", "a", "v; Path=/"],
+             ["cookie_build", "a", "v w"]]:
+    total += 1
+    r = run(argv)
+    if not r.stdout.decode().startswith("err "):
+        fails += 1
+        print("FAIL http cookie reject %r got %r" % (argv, r.stdout))
+
+# Seeded random valid messages, oracle-checked the same way.
+rng = random.Random(20270103)
+methods = ["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS"]
+names = ["Host", "Accept", "X-Request-Id", "User-Agent",
+         "Content-Type", "Cache-Control"]
+values = ["example.com", "text/html", "abc-123", "no-cache",
+          "application/json", "a b c"]
+for _ in range(40):
+    headers = []
+    for _ in range(rng.randrange(0, 5)):
+        headers.append((rng.choice(names), rng.choice(values)))
+    method = rng.choice(methods)
+    target = "/" + rng.choice(["a", "a/b", "x?y=1", ""])
+    version = rng.choice(["1.0", "1.1"])
+    wire = wire_head("%s %s HTTP/%s" % (method, target, version),
+                     headers)
+    check("req-rand", ["req", wire],
+          head_want(method, target, version, 0, "", headers,
+                    len(wire)))
+for _ in range(40):
+    headers = []
+    for _ in range(rng.randrange(0, 5)):
+        headers.append((rng.choice(names), rng.choice(values)))
+    status = rng.choice([200, 201, 301, 400, 404, 500, 503])
+    reason = http.HTTPStatus(status).phrase
+    version = rng.choice(["1.0", "1.1"])
+    wire = wire_head("HTTP/%s %d %s" % (version, status, reason),
+                     headers)
+    resp = http.client.HTTPResponse(FakeSock(wire.encode()))
+    resp.begin()
+    py_headers = [(k, v.strip()) for k, v in resp.getheaders()]
+    check("resp-rand", ["resp", wire],
+          head_want("", "", version, status, reason, py_headers,
+                    len(wire)))
+    resp.read()
+
+print("http differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+echo "PASS http differential"
 # Runnable example programs that do real work: examples/wc.ache is
 # standalone; examples/json-pretty.ache and examples/csv-sum.ache
 # are main-only files built by concatenation over std/json.ache
@@ -7828,7 +8501,7 @@ echo "PASS examples gallery"
 # `ache-std-builder`/`ache-std-test`/`ache-std-args`/`ache-std-text`/
 # `ache-std-time`/`ache-std-path`/`ache-std-hash`/`ache-std-regex`/
 # `ache-std-collections`/`ache-std-encoding`/`ache-std-math`/
-# `ache-std-fs`/`ache-std-url`
+# `ache-std-fs`/`ache-std-url`/`ache-std-http`
 # prepend that std/ file (concatenation is
 # how the library is used), and a `sh` block runs with bash -e
 # in one shared scratch tree holding seed/ache.c and
@@ -7857,6 +8530,7 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
                        "ache-std-path", "ache-std-hash", "ache-std-regex",
                        "ache-std-collections", "ache-std-encoding",
                        "ache-std-math", "ache-std-fs", "ache-std-url",
+                       "ache-std-http",
                        "sh"):
             print("FAIL docs snippet: unknown fence tag %r in %s" % (tag, doc))
             sys.exit(1)
@@ -7873,8 +8547,8 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
             f.write(blocks[i + 1][1])
         manifest.append("%s %s %s" % (tag, src, exp))
         i += 2
-if len(manifest) != 27:
-    print("FAIL docs snippet count %d, want 27" % len(manifest))
+if len(manifest) != 28:
+    print("FAIL docs snippet count %d, want 28" % len(manifest))
     sys.exit(1)
 with open(os.path.join(out, "manifest"), "w") as f:
     f.write("\n".join(manifest) + "\n")
@@ -7915,6 +8589,7 @@ while read -r docs_tag docs_src docs_exp; do
                 ache-std-math) cat std/math.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-fs) cat std/fs.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-url) cat std/url.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-http) cat std/http.ache "$docs_src" > "$docs_src.ache" ;;
             esac
             "$SEED" emit-c "$docs_src.ache" > "$docs_src.c" \
                 || { echo "FAIL docs snippet emit $docs_src"; exit 1; }
