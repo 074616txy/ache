@@ -891,6 +891,7 @@ static int infer(int idx) {
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"path_ext",8)) return TY_STR;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"path_stem",9)) return TY_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"to_bytes",8)) return TY_ARR;
+                if (nodes[f].n==10 && !strncmp(nodes[f].s,"read_bytes",10)) return TY_ARR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"from_bytes",10)) return TY_STR;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"file_exists",11)) return TY_BOOL;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"is_dir",6)) return TY_BOOL;
@@ -898,6 +899,7 @@ static int infer(int idx) {
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"file_size",9)) return TY_INT;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"mkdir",5)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) return TY_BOOL;
+                if (nodes[f].n==10 && !strncmp(nodes[f].s,"remove_dir",10)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"ends_with",9)) return TY_BOOL;
@@ -1404,6 +1406,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"file_size",9)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"mkdir",5)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) ||
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"read_bytes",10)) ||
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"remove_dir",10)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)))) {
                 int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
@@ -2585,7 +2589,8 @@ static void check_expr(int idx) {
                     {"from_bytes",1,{TY_ARR,0,0}}, {"file_exists",1,{TY_STR,0,0}},
                     {"is_dir",1,{TY_STR,0,0}}, {"is_file",1,{TY_STR,0,0}}, {"file_size",1,{TY_STR,0,0}},
                     {"mkdir",1,{TY_STR,0,0}},
-                    {"remove_file",1,{TY_STR,0,0}},
+                    {"remove_file",1,{TY_STR,0,0}}, {"read_bytes",1,{TY_STR,0,0}},
+                    {"remove_dir",1,{TY_STR,0,0}},
                     {"rename_file",2,{TY_STR,TY_STR,0}},
                     {0,0,{0,0,0}}
                 };
@@ -2793,7 +2798,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","sort_strings","reverse","list_dir",
         "path_join","path_dir","path_base","path_ext","path_stem",
-        "to_bytes","from_bytes","file_exists","is_dir","is_file","file_size","mkdir","remove_file","rename_file",0
+        "to_bytes","from_bytes","file_exists","is_dir","is_file","file_size","mkdir","remove_file","rename_file","read_bytes","remove_dir",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -4014,6 +4019,34 @@ static void gen_program(int prog) {
            "  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_str);\n"
            "  return a;\n"
            "}\n"
+           "/* read_bytes is the input counterpart of write_bytes: the whole\n"
+           "   file as byte values 0..255, NUL included, where read_file\n"
+           "   refuses a NUL because a string cannot hold one. The failure\n"
+           "   contract is read_file's: a path that cannot be opened or read\n"
+           "   (a directory included) is a message and exit 2, never an empty\n"
+           "   array a program could mistake for an empty file. /dev/stdin\n"
+           "   reads the standard stream itself, like read_file. */\n"
+           "static __attribute__((unused)) AcheArray* ache_read_bytes(const char* path) {\n"
+           "  FILE* f = ache_open_read(path);\n"
+           "  if (!f) { fprintf(stderr, \"cannot open %%s\\n\", path); exit(2); }\n"
+           "  AcheArray* a = malloc(sizeof(AcheArray));\n"
+           "  a->len = 0; a->cap = 64; a->data = malloc(sizeof(int64_t) * a->cap);\n"
+           "  unsigned char buf[4096];\n"
+           "  for (;;) {\n"
+           "    size_t r = fread(buf, 1, sizeof(buf), f);\n"
+           "    if (a->len + (int64_t)r > a->cap) {\n"
+           "      while (a->len + (int64_t)r > a->cap) a->cap *= 2;\n"
+           "      a->data = realloc(a->data, sizeof(int64_t) * (size_t)a->cap);\n"
+           "    }\n"
+           "    for (size_t i = 0; i < r; i++) a->data[a->len++] = buf[i];\n"
+           "    if (r < sizeof(buf)) {\n"
+           "      if (ferror(f)) { fprintf(stderr, \"cannot read %%s\\n\", path); ache_close_stream(f); exit(2); }\n"
+           "      break;\n"
+           "    }\n"
+           "  }\n"
+           "  ache_close_stream(f);\n"
+           "  return a;\n"
+           "}\n"
            /* write_bytes is how a program emits binary output (an ELF
               image, say): strings cannot hold NUL, an int array can.
               A byte outside 0..255 is a program bug and traps before
@@ -4082,13 +4115,20 @@ static void gen_program(int prog) {
            "}\n"
            "/* mkdir creates a single directory level (false if it already\n"
            "   exists or the parent is missing); remove_file unlinks a file\n"
-           "   or a symlink itself and refuses directories. Both return\n"
-           "   false on any failure, never trap, like write_file. */\n"
+           "   or a symlink itself and refuses directories; remove_dir\n"
+           "   removes an empty directory and nothing else (a non-empty\n"
+           "   directory, a file, a symlink even to a directory, and a\n"
+           "   missing path are all false, and there is no recursive form,\n"
+           "   so a program can only remove a directory it emptied itself).\n"
+           "   All return false on any failure, never trap, like write_file. */\n"
            "static __attribute__((unused)) bool ache_mkdir(const char* path) {\n"
            "  return mkdir(path, 0777) == 0;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_remove_file(const char* path) {\n"
            "  return unlink(path) == 0;\n"
+           "}\n"
+           "static __attribute__((unused)) bool ache_remove_dir(const char* path) {\n"
+           "  return rmdir(path) == 0;\n"
            "}\n"
            "/* rename_file moves a file or a symlink itself (the target is\n"
            "   not followed, a broken symlink moves too) and refuses a\n"
