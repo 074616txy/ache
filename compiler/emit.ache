@@ -1080,7 +1080,7 @@ fn builtin_ret(name: string) -> int {
        name == "sqrt" {
         return 1
     }
-    if name == "write_file" || name == "map_has" || name == "contains" ||
+    if name == "write_file" || name == "map_has" || name == "map_remove" || name == "contains" ||
        name == "starts_with" || name == "ends_with" || name == "env_has" ||
        name == "append_file" || name == "write_bytes" ||
        name == "make_executable" || name == "file_exists" ||
@@ -1428,7 +1428,7 @@ fn fn_arity(name: string) -> int {
 fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
-                 "map_get", "map_has", "map_set", "map_len", "join", "split",
+                 "map_get", "map_has", "map_set", "map_len", "map_remove", "join", "split",
                  "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "upper", "lower",
@@ -1678,7 +1678,7 @@ fn builtin_arity(name: string) -> int {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
-       name == "map_has" || name == "join" || name == "split" ||
+       name == "map_has" || name == "map_remove" || name == "join" || name == "split" ||
        name == "starts_with" || name == "contains" || name == "ends_with" ||
        name == "index_of" || name == "last_index_of" || name == "count" ||
        name == "repeat" ||
@@ -1756,7 +1756,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         }
         return 0
     }
-    if name == "map_get" || name == "map_has" {
+    if name == "map_get" || name == "map_has" || name == "map_remove" {
         if ai == 0 {
             return 8
         }
@@ -2054,6 +2054,11 @@ fn check_call(idx: int) {
             let a0 = nnext[f]
             check_mutable_place(a0, "cannot map_set on immutable",
                                 "invalid map_set target:", name)
+        }
+        if name == "map_remove" {
+            let a0 = nnext[f]
+            check_mutable_place(a0, "cannot map_remove on immutable",
+                                "invalid map_remove target:", name)
         }
     } else if is_struct(name) {
         if struct_arity(name) != nargs {
@@ -3966,6 +3971,7 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "arg_count" || name == "byte_at" || name == "slice" ||
            name == "exit" || name == "map_new" || name == "map_get" ||
            name == "map_has" || name == "map_set" || name == "map_len" ||
+           name == "map_remove" ||
            name == "join" || name == "split" || name == "chr" ||
            name == "str" || name == "parse_int" ||
            name == "starts_with" || name == "contains" || name == "index_of" ||
@@ -5014,6 +5020,33 @@ fn emit_prelude() {
     w("  fprintf(stderr, \"key not found: %s\\n\", k); exit(1);\n")
     w("}\n")
     w("static __attribute__((unused)) int64_t ache_map_len(AcheMap* m) { return m->len; }\n")
+    w("/* map_remove deletes by backward shift (Knuth 6.4R): the table\n")
+    w("   has no tombstones, so an entry after the hole whose probe chain\n")
+    w("   crosses it must slide back, or later lookups would stop at the\n")
+    w("   hole and miss it. Returns whether the key was present. */\n")
+    w("static __attribute__((unused)) bool ache_map_remove(AcheMap* m, const char* k) {\n")
+    w("  int64_t mask = m->cap - 1;\n")
+    w("  int64_t h = (int64_t)(ache_hash(k) & (uint64_t)mask);\n")
+    w("  while (m->keys[h]) { if (!strcmp(m->keys[h], k)) break; h = (h + 1) & mask; }\n")
+    w("  if (!m->keys[h]) return false;\n")
+    w("  int64_t hole = h;\n")
+    w("  for (;;) {\n")
+    w("    m->keys[hole] = 0; m->vals[hole] = 0;\n")
+    w("    int64_t j = hole;\n")
+    w("    for (;;) {\n")
+    w("      j = (j + 1) & mask;\n")
+    w("      if (!m->keys[j]) { m->len--; return true; }\n")
+    w("      int64_t home = (int64_t)(ache_hash(m->keys[j]) & (uint64_t)mask);\n")
+    w("      /* j moves into the hole iff its probe chain from home to j\n")
+    w("         crosses the hole, i.e. home is not cyclically in (hole, j]. */\n")
+    w("      if (((home - hole) & mask) == 0 || ((home - hole) & mask) > ((j - hole) & mask)) {\n")
+    w("        m->keys[hole] = m->keys[j]; m->vals[hole] = m->vals[j];\n")
+    w("        hole = j;\n")
+    w("        break;\n")
+    w("      }\n")
+    w("    }\n")
+    w("  }\n")
+    w("}\n")
     w("typedef struct { int64_t *data; int64_t len, cap; } AcheArray;\n")
     w("static __attribute__((unused)) const char* ache_join(AcheArray* a, const char* sep) {\n")
     w("  size_t total = 1, sl = strlen(sep);\n")

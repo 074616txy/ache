@@ -845,6 +845,7 @@ static int infer(int idx) {
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_len",7)) return TY_INT;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_set",7)) return TY_VOID;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_has",7)) return TY_BOOL;
+                if (nodes[f].n==10 && !strncmp(nodes[f].s,"map_remove",10)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_get",7)) return TY_INT;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_new",7)) return TY_MAP;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)) return TY_BOOL;
@@ -1301,6 +1302,7 @@ static void gen_expr(int idx) {
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_has",7)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_set",7)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_len",7)) ||
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"map_remove",10)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"split",5)) ||
                         (nodes[f].n==3 && !strncmp(nodes[f].s,"chr",3)) ||
@@ -2480,6 +2482,7 @@ static void check_expr(int idx) {
                     {"map_new",0,{0,0,0}}, {"map_len",1,{TY_MAP,0,0}},
                     {"map_keys",1,{TY_MAP,0,0}},
                     {"map_get",2,{TY_MAP,TY_STR,0}}, {"map_has",2,{TY_MAP,TY_STR,0}},
+                    {"map_remove",2,{TY_MAP,TY_STR,0}},
                     {"map_set",3,{TY_MAP,TY_STR,TY_INT}},
                     {"join",2,{TY_ARR_STR,TY_STR,0}}, {"split",2,{TY_STR,TY_STR,0}},
                     {"chr",1,{TY_INT,0,0}}, {"str",1,{TY_INT,0,0}},
@@ -2537,6 +2540,11 @@ static void check_expr(int idx) {
                     int a0 = nodes[f].next;
                     check_mutable_place(a0, "cannot map_set on immutable",
                                         "invalid map_set target:", name, n);
+                }
+                if (n==10 && !strncmp(name,"map_remove",10)) {
+                    int a0 = nodes[f].next;
+                    check_mutable_place(a0, "cannot map_remove on immutable",
+                                        "invalid map_remove target:", name, n);
                 }
             } else if (is_struct(name, n)) {
                 if (struct_arity(name, n) != nargs)
@@ -2715,7 +2723,7 @@ static int is_builtin_name(const char *s, size_t n) {
     static const char *names[] = {
         "print","len","push","pop","remove_at","insert","clear","truncate","swap","read_file","write_file","arg","arg_count",
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
-        "map_set","map_len","join","split","chr","str","parse_int",
+        "map_set","map_len","map_remove","join","split","chr","str","parse_int",
         "starts_with","contains","index_of","last_index_of","index_of_from","count","is_digit","is_alpha","is_space","is_nan","is_inf","is_finite","floor","ceil","sqrt","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
@@ -3405,6 +3413,33 @@ static void gen_program(int prog) {
            "  fprintf(stderr, \"key not found: %%s\\n\", k); exit(1);\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_map_len(AcheMap* m) { return m->len; }\n"
+           "/* map_remove deletes by backward shift (Knuth 6.4R): the table\n"
+           "   has no tombstones, so an entry after the hole whose probe chain\n"
+           "   crosses it must slide back, or later lookups would stop at the\n"
+           "   hole and miss it. Returns whether the key was present. */\n"
+           "static __attribute__((unused)) bool ache_map_remove(AcheMap* m, const char* k) {\n"
+           "  int64_t mask = m->cap - 1;\n"
+           "  int64_t h = (int64_t)(ache_hash(k) & (uint64_t)mask);\n"
+           "  while (m->keys[h]) { if (!strcmp(m->keys[h], k)) break; h = (h + 1) & mask; }\n"
+           "  if (!m->keys[h]) return false;\n"
+           "  int64_t hole = h;\n"
+           "  for (;;) {\n"
+           "    m->keys[hole] = 0; m->vals[hole] = 0;\n"
+           "    int64_t j = hole;\n"
+           "    for (;;) {\n"
+           "      j = (j + 1) & mask;\n"
+           "      if (!m->keys[j]) { m->len--; return true; }\n"
+           "      int64_t home = (int64_t)(ache_hash(m->keys[j]) & (uint64_t)mask);\n"
+           "      /* j moves into the hole iff its probe chain from home to j\n"
+           "         crosses the hole, i.e. home is not cyclically in (hole, j]. */\n"
+           "      if (((home - hole) & mask) == 0 || ((home - hole) & mask) > ((j - hole) & mask)) {\n"
+           "        m->keys[hole] = m->keys[j]; m->vals[hole] = m->vals[j];\n"
+           "        hole = j;\n"
+           "        break;\n"
+           "      }\n"
+           "    }\n"
+           "  }\n"
+           "}\n"
            "typedef struct { int64_t *data; int64_t len, cap; } AcheArray;\n"
            "static __attribute__((unused)) const char* ache_join(AcheArray* a, const char* sep) {\n"
            "  size_t total = 1, sl = strlen(sep);\n"

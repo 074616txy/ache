@@ -1077,7 +1077,7 @@ fn builtin_ret(name: string) -> int {
        name == "sqrt" {
         return 1
     }
-    if name == "write_file" || name == "map_has" || name == "contains" ||
+    if name == "write_file" || name == "map_has" || name == "map_remove" || name == "contains" ||
        name == "starts_with" || name == "ends_with" || name == "env_has" ||
        name == "append_file" || name == "write_bytes" ||
        name == "make_executable" || name == "file_exists" ||
@@ -1425,7 +1425,7 @@ fn fn_arity(name: string) -> int {
 fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
-                 "map_get", "map_has", "map_set", "map_len", "join", "split",
+                 "map_get", "map_has", "map_set", "map_len", "map_remove", "join", "split",
                  "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "upper", "lower",
@@ -1675,7 +1675,7 @@ fn builtin_arity(name: string) -> int {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
-       name == "map_has" || name == "join" || name == "split" ||
+       name == "map_has" || name == "map_remove" || name == "join" || name == "split" ||
        name == "starts_with" || name == "contains" || name == "ends_with" ||
        name == "index_of" || name == "last_index_of" || name == "count" ||
        name == "repeat" ||
@@ -1753,7 +1753,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         }
         return 0
     }
-    if name == "map_get" || name == "map_has" {
+    if name == "map_get" || name == "map_has" || name == "map_remove" {
         if ai == 0 {
             return 8
         }
@@ -2051,6 +2051,11 @@ fn check_call(idx: int) {
             let a0 = nnext[f]
             check_mutable_place(a0, "cannot map_set on immutable",
                                 "invalid map_set target:", name)
+        }
+        if name == "map_remove" {
+            let a0 = nnext[f]
+            check_mutable_place(a0, "cannot map_remove on immutable",
+                                "invalid map_remove target:", name)
         }
     } else if is_struct(name) {
         if struct_arity(name) != nargs {

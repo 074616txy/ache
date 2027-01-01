@@ -1288,6 +1288,49 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-mapgrow /tmp/ache-mapgrow.c
 [ "$(/tmp/ache-mapgrow)" = "24995000
 5000" ] || { echo "FAIL map grow/update"; exit 1; }
 emit_diff /tmp/ache-mapgrow.ache
+# map_remove deletes a key and reports whether it was present;
+# the table has no tombstones, so deletion backward-shifts the
+# probe cluster -- removing half of 5000 keys (and keys from a
+# small, dense table) must leave every survivor findable
+printf 'fn main() { let mut m = map_new() map_set(m, "a", 1) map_set(m, "b", 2) print(map_remove(m, "a")) print(map_has(m, "a")) print(map_get(m, "b")) print(map_len(m)) print(map_remove(m, "a")) print(map_remove(m, "zz")) map_set(m, "a", 9) print(map_get(m, "a")) print(map_len(m)) let mut big = map_new() for i in 0..5000 { map_set(big, "k" + str(i), i) } for i in 0..5000 { if i %% 2 == 0 { map_remove(big, "k" + str(i)) } } print(map_len(big)) let mut sum = 0 let mut missing = 0 for i in 0..5000 { if i %% 2 == 0 { if map_has(big, "k" + str(i)) { missing += 1 } } else { sum = sum + map_get(big, "k" + str(i)) } } print(sum) print(missing) for i in 0..5000 { map_remove(big, "k" + str(i)) } print(map_len(big)) print(map_remove(big, "k1")) map_set(big, "k1", 42) print(map_get(big, "k1")) let mut small = map_new() for i in 0..11 { map_set(small, "s" + str(i), i) } for i in 0..11 { map_remove(small, "s" + str(i)) let mut left = 0 for j in i + 1..11 { left = left + map_get(small, "s" + str(j)) } print(left) } print(map_len(small)) }' > /tmp/ache-mapremove.ache
+./seed/ache emit-c /tmp/ache-mapremove.ache > /tmp/ache-mapremove.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-mapremove /tmp/ache-mapremove.c
+[ "$(/tmp/ache-mapremove)" = "1
+0
+2
+1
+0
+0
+9
+2
+2500
+6250000
+0
+0
+0
+42
+55
+54
+52
+49
+45
+40
+34
+27
+19
+10
+0
+0" ] || { echo "FAIL map_remove"; /tmp/ache-mapremove; exit 1; }
+check_diff /tmp/ache-mapremove.ache
+emit_diff /tmp/ache-mapremove.ache
+reject "map_remove immutable" 'fn main() { let m = map_new() print(map_remove(m, "k")) }'
+check_diff /tmp/ache-reject.ache
+reject "map_remove key type" 'fn main() { let mut m = map_new() print(map_remove(m, 1)) }'
+check_diff /tmp/ache-reject.ache
+reject "map_remove arity" 'fn main() { let mut m = map_new() print(map_remove(m)) }'
+check_diff /tmp/ache-reject.ache
+reject "map_remove redefinition" 'fn map_remove(m: int, k: string) -> bool { return true } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # match arms may return arrays and maps, not only scalars
 printf 'fn main() { let x = 2 let ys = match x { 1 => [10, 20], _ => [30, 40, 50] } print(len(ys)) print(ys[2]) let ss = match x { 2 => ["a", "b"], _ => ["c"] } print(join(ss, "-")) let mut m = match x { 2 => map_new(), _ => map_new() } map_set(m, "k", 9) print(map_get(m, "k")) }\n' > /tmp/ache-matcharr.ache
 ./seed/ache emit-c /tmp/ache-matcharr.ache > /tmp/ache-matcharr.c
