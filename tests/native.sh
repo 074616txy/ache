@@ -181,6 +181,61 @@ cmp "$tmp/reference.out" "$tmp/actual.out"
 printf '2\n-1\n0\n0\n-1\n-1\n0\nabc xyz\nAbC xYz\n@az[\\]^_`az\n5\nba\nhell0 w0rld\nabc\nabc\nabc\nmiSSiSSippi\nheLLo!\n' \
     | cmp - "$tmp/actual.out"
 echo "PASS native index_of lower replace differential"
+# The search family is polymorphic like the C backend: strings
+# search for a substring (last_index_of and count included,
+# empty-needle and non-overlapping-count cases), arrays for an
+# element of their own kind, empty arrays included.
+cat >search.ache <<'EOF'
+fn main() -> int {
+    print(last_index_of("abca", "a"))
+    print(last_index_of("abca", "z"))
+    print(last_index_of("abc", ""))
+    print(last_index_of("", ""))
+    print(last_index_of("", "a"))
+    print(last_index_of("aaaa", "aa"))
+    print(count("aaa", "aa"))
+    print(count("aaaa", "aa"))
+    print(count("abc", ""))
+    print(count("", ""))
+    print(count("", "a"))
+    print(count("mississippi", "ss"))
+    let a = [5, 6, 5, 6, 5]
+    print(contains(a, 6))
+    print(contains(a, 9))
+    print(index_of(a, 5))
+    print(index_of(a, 9))
+    print(last_index_of(a, 5))
+    print(last_index_of(a, 9))
+    print(count(a, 5))
+    print(count(a, 9))
+    let s = ["x", "y", "x"]
+    print(contains(s, "y"))
+    print(contains(s, "z"))
+    print(index_of(s, "x"))
+    print(last_index_of(s, "x"))
+    print(count(s, "x"))
+    print(contains([], 1))
+    print(index_of([], 1))
+    print(last_index_of([], 1))
+    print(count([], 1))
+    print(contains(split("", ","), "x"))
+    print(count(split("", ","), "x"))
+    let mut big = [0]
+    let mut i = 0
+    while i < 10000 { push(big, i % 7) i += 1 }
+    print(count(big, 3))
+    print(last_index_of(big, 6))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 search.ache search.bin
+timeout 30 env -i PATH=/none ./search.bin >"$tmp/actual.out"
+"$tmp/seed" check search.ache >/dev/null
+"$tmp/seed" emit-c search.ache >"$tmp/search.c"
+cc -O1 "$tmp/search.c" -o "$tmp/search.ref"
+"$tmp/search.ref" >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+echo "PASS native search family differential"
 # Wrong-arity calls reject cleanly (rc 1, no output), as the
 # checker rejects them, instead of reading unset registers.
 while IFS='|' read -r name src; do
@@ -199,6 +254,8 @@ len|fn main() -> int { print(len()) return 0 }
 len|fn main() -> int { print(len("a", "b")) return 0 }
 push|fn main() -> int { let mut a = [1] push(a) return 0 }
 index_of|fn main() -> int { print(index_of("a")) return 0 }
+last_index_of|fn main() -> int { print(last_index_of("a")) return 0 }
+count|fn main() -> int { print(count("a", "b", "c")) return 0 }
 replace|fn main() -> int { print(replace("a", "b")) return 0 }
 lower|fn main() -> int { print(lower("a", "b")) return 0 }
 split|fn main() -> int { print(len(split(""))) return 0 }
@@ -239,6 +296,10 @@ done <<'KIND_EOF'
 index_of|fn main() -> int { print(index_of("hello", 65)) return 0 }
 index_of|fn main() -> int { print(index_of("hello", true)) return 0 }
 contains|fn main() -> int { print(contains("hello", 65)) return 0 }
+contains|fn main() -> int { print(contains([1, 2], "a")) return 0 }
+index_of|fn main() -> int { print(index_of(["a"], 65)) return 0 }
+last_index_of|fn main() -> int { print(last_index_of(65, "a")) return 0 }
+count|fn main() -> int { print(count([1, 2], true)) return 0 }
 replace|fn main() -> int { print(replace("aaa", 65, "b")) return 0 }
 replace|fn main() -> int { print(replace("aaa", "a", 66)) return 0 }
 KIND_EOF
