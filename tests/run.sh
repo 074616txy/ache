@@ -9471,5 +9471,28 @@ else
     python3 tests/pkg_driver.py "$SEED" "$T" \
         || { echo "FAIL pkg driver"; exit 1; }
 fi
+# VS Code extension: manifest paths exist, JSON is strict, and the
+# TextMate grammar tokenizes its fixtures to the asserted scopes.
+# python3/node checks are guarded like the pty check above; the
+# file checks run everywhere.
+for f in editors/vscode/package.json \
+         editors/vscode/extension.js \
+         editors/vscode/language-configuration.json \
+         editors/vscode/syntaxes/ache.tmLanguage.json \
+         editors/vscode/snippets/ache.json; do
+    [ -f "$f" ] || { echo "FAIL vscode extension missing $f"; exit 1; }
+done
+grep -Fq '"id": "ache"' editors/vscode/package.json \
+    || { echo "FAIL vscode extension language id"; exit 1; }
+grep -Fq '"path": "./syntaxes/ache.tmLanguage.json"' editors/vscode/package.json \
+    || { echo "FAIL vscode extension grammar path"; exit 1; }
+if command -v python3 > /dev/null 2>&1; then
+    $TO python3 editors/vscode/test/check_grammar.py \
+        || { echo "FAIL vscode grammar"; exit 1; }
+fi
+if command -v node > /dev/null 2>&1; then
+    node --check editors/vscode/extension.js \
+        || { echo "FAIL vscode extension.js syntax"; exit 1; }
+fi
 
 echo "ALL TESTS PASS"
