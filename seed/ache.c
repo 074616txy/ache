@@ -892,6 +892,8 @@ static int infer(int idx) {
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"floor",5)) return TY_FLOAT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"ceil",4)) return TY_FLOAT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"sqrt",4)) return TY_FLOAT;
+                if (nodes[f].n==6 && !strncmp(nodes[f].s,"to_int",6)) return TY_INT;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"to_float",8)) return TY_FLOAT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) return TY_STR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"trim_chars",10)) return TY_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"pad_left",8)) return TY_STR;
@@ -1672,6 +1674,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"floor",5)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"ceil",4)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"sqrt",4)) ||
+                        (nodes[f].n==6 && !strncmp(nodes[f].s,"to_int",6)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"to_float",8)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"ends_with",9)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"repeat",6)) ||
@@ -2957,6 +2961,7 @@ static void check_expr(int idx) {
                     {"is_finite",1,{TY_FLOAT,0,0}},
                     {"floor",1,{TY_FLOAT,0,0}}, {"ceil",1,{TY_FLOAT,0,0}},
                     {"sqrt",1,{TY_FLOAT,0,0}},
+                    {"to_int",1,{TY_FLOAT,0,0}}, {"to_float",1,{TY_INT,0,0}},
                     {"ends_with",2,{TY_STR,TY_STR,0}},
                     {"replace",3,{TY_STR,TY_STR,TY_STR}},
                     {"repeat",2,{TY_STR,TY_INT,0}},
@@ -3180,7 +3185,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "print","len","push","pop","remove_at","insert","clear","truncate","swap","read_file","write_file","arg","arg_count",
         "byte_at","slice","eprint","exit","map_new","map_get","map_get_or","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
-        "starts_with","contains","index_of","last_index_of","index_of_from","count","is_digit","is_alpha","is_space","is_upper","is_lower","is_hex_digit","is_nan","is_inf","is_finite","floor","ceil","sqrt","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
+        "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with", "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right", "upper", "lower", "map_keys", "parse_float", "str_float", "fields", "to_int", "to_float"
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","sort_strings","reverse","list_dir",
@@ -4259,6 +4264,18 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) bool ache_is_finite(double x) { return x - x == 0; }\n"
            "static __attribute__((unused)) double ache_floor(double x) { if (!(x == x) || x == 0 || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x; double r = (double)(int64_t)x; return r > x ? r - 1 : r; }\n"
            "static __attribute__((unused)) double ache_ceil(double x) { if (!(x == x) || x == 0 || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x; double r = (double)(int64_t)x; if (r < x) return r + 1; return r == 0 && x < 0 ? -0.0 : r; }\n"
+           "/* to_int truncates toward zero, like integer division. nan,\n"
+           "   inf and values outside int64 trap instead of invoking C's\n"
+           "   undefined conversion, mirroring parse_int's range trap:\n"
+           "   -2^63 is representable and converts to INT64_MIN, and the\n"
+           "   first double past the top of the range is 2^63. to_float\n"
+           "   rounds to nearest, so integers past 2^53 may not\n"
+           "   round-trip. */\n"
+           "static __attribute__((unused)) int64_t ache_to_int(double x) {\n"
+           "  if (!(x >= -9223372036854775808.0 && x < 9223372036854775808.0)) { fprintf(stderr, \"to_int out of range\\n\"); exit(1); }\n"
+           "  return (int64_t)x;\n"
+           "}\n"
+           "static __attribute__((unused)) double ache_to_float(int64_t v) { return (double)v; }\n"
            "/* Correctly rounded sqrt without libm: integer square root of the\n"
            "   scaled mantissa in __int128, rounded to nearest (a tie cannot\n"
            "   occur). nan (payload kept), inf and both zeros pass through;\n"
