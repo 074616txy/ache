@@ -1613,6 +1613,7 @@ class Converter:
         self.tmp = 0
         self.cur_ret = "void"
         self.cur_func = ""
+        self.cur_params = set()
         self.has_main = False
         self.static_locals = []
 
@@ -2200,6 +2201,7 @@ class Converter:
     def emit_func(self, name):
         entry = self.funcs[name]
         self.cur_func = name
+        self.cur_params = {p for p, _t in entry["params"]}
         self.cur_ret = entry["ret"]
         self.scopes = [{}]
         self.ctx = []
@@ -2259,6 +2261,13 @@ class Converter:
                     and e.get("op") in ("++", "--") \
                     and e["operand"].get("kind") == "ident":
                 out.add(e["operand"]["name"])
+            if e.get("kind") == "call" \
+                    and e["func"].get("name") in (
+                        "strcpy", "strcat", "strncpy", "strncat",
+                        "sprintf", "snprintf") \
+                    and e["args"] \
+                    and e["args"][0].get("kind") == "ident":
+                out.add(e["args"][0]["name"])
             for v in e.values():
                 self._collect_assigned(v, out)
         elif isinstance(e, (list, tuple)):
@@ -3100,6 +3109,18 @@ class Converter:
                             lambda code, p=place: \
                             "%s = %s" % (p, code)
                     if ty.startswith("charbuf") or ty == "string":
+                        if ty == "string":
+                            self.diag(
+                                target["line"], "unsupported",
+                                "writing through a char * alias "
+                                "is not converted; use a local "
+                                "char buffer")
+                        if base["name"] in self.cur_params:
+                            self.diag(
+                                target["line"], "unsupported",
+                                "writing through a char * "
+                                "parameter is not converted; "
+                                "return the string instead")
                         self.helper("c_byte")
                         read = "c_byte(%s, %s)" % (ache, icode)
 
@@ -3418,11 +3439,19 @@ class Converter:
     def _str_copy(self, name, e, indent):
         line = e["line"]
         dst = e["args"][0]
-        read, ty, write = self.place(dst, indent)
-        if ty != "string" and not ty.startswith("charbuf"):
-            self.diag(line, "type-mismatch",
-                      "%s destination must be a char buffer"
+        if dst["kind"] == "ident" \
+                and dst["name"] in self.cur_params:
+            self.diag(line, "unsupported",
+                      "%s into a char * parameter is an "
+                      "out-parameter buffer and is not "
+                      "converted; return the string instead"
                       % name)
+        read, ty, write = self.place(dst, indent)
+        if not ty.startswith("charbuf"):
+            self.diag(line, "unsupported",
+                      "%s destination must be a local char "
+                      "buffer; writing through a char * alias "
+                      "is not converted" % name)
         src_code, src_ty = self.emit_expr(e["args"][1], indent)
         src = self.convert(src_code, src_ty, "string", line)
         if name == "strcpy":
@@ -3533,11 +3562,18 @@ class Converter:
             pieces = ['""']
         text = " + ".join(pieces)
         if dst is not None:
+            if dst["kind"] == "ident" \
+                    and dst["name"] in self.cur_params:
+                self.diag(line, "unsupported",
+                          "sprintf into a char * parameter is "
+                          "an out-parameter buffer and is not "
+                          "converted; return the string instead")
             read, ty, write = self.place(dst, indent)
-            if ty != "string" and not ty.startswith("charbuf"):
-                self.diag(line, "type-mismatch",
-                          "sprintf destination must be a char "
-                          "buffer")
+            if not ty.startswith("charbuf"):
+                self.diag(line, "unsupported",
+                          "sprintf destination must be a local "
+                          "char buffer; writing through a char * "
+                          "alias is not converted")
             tmp = self.fresh()
             self.hoist(indent, "let %s = %s" % (tmp, text))
             if size_code is not None:
