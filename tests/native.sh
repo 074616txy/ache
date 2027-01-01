@@ -111,6 +111,8 @@ fn main() -> int {
     print(index_of("hello", "ll"))
     print(index_of("hello", "z"))
     print(index_of("hello", ""))
+    print(index_of("", ""))
+    print(index_of("", "a"))
     print(index_of("ab", "abc"))
     print(index_of("aaaa", "aa"))
     let s = "AbC xYz"
@@ -135,7 +137,7 @@ timeout 30 env -i PATH=/none ./strbuiltins.bin >"$tmp/actual.out"
 cc -O1 "$tmp/strbuiltins.c" -o "$tmp/strbuiltins.ref"
 "$tmp/strbuiltins.ref" >"$tmp/reference.out"
 cmp "$tmp/reference.out" "$tmp/actual.out"
-printf '2\n-1\n0\n-1\n0\nabc xyz\nAbC xYz\n@az[\\]^_`az\n5\nba\nhell0 w0rld\nabc\nabc\nabc\nmiSSiSSippi\nheLLo!\n' \
+printf '2\n-1\n0\n0\n-1\n-1\n0\nabc xyz\nAbC xYz\n@az[\\]^_`az\n5\nba\nhell0 w0rld\nabc\nabc\nabc\nmiSSiSSippi\nheLLo!\n' \
     | cmp - "$tmp/actual.out"
 echo "PASS native index_of lower replace differential"
 # Wrong-arity calls reject cleanly (rc 1, no output), as the
