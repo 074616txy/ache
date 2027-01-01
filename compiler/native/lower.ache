@@ -93,7 +93,7 @@ let mut trap_texts = [""]
 let mut trap_labels = [0]
 
 fn fail_native(msg: string) {
-    eprint("native subset: " + msg)
+    eprint("native subset: " + esc_path(msg))
     exit(1)
 }
 

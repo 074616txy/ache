@@ -52,40 +52,11 @@ fn is_keyword(w: string) -> bool {
 // diagnostics quoting a token) may carry raw control bytes --
 // a string literal can hold ESC, BEL, CR and friends, which a
 // terminal would obey (OSC 52 clipboard writes included).
-// Escape C0 controls and DEL as \xNN at display time only,
-// exactly like the seed's print_escaped; bytes >= 0x80 pass
-// through so UTF-8 string contents stay readable.
+// Escape at display time only with the same \xNN scheme
+// as esc_path below (controls, DEL, backslash, C1, bidi
+// and invalid UTF-8 escaped; ordinary UTF-8 readable).
 fn esc(s: string) -> string {
-    // Most text has nothing to escape; hand it back as-is
-    // instead of rebuilding it byte by byte.
-    let n = len(s)
-    let mut i = 0
-    while i < n {
-        let c = byte_at(s, i)
-        if c < 32 || c == 127 { break }
-        i += 1
-    }
-    if i == n { return s }
-    // Keep the clean runs as slices and join once at the end.
-    // Appending a byte at a time copies the whole prefix on
-    // every step, which turned a long literal into an OOM.
-    let hex = "0123456789abcdef"
-    let mut parts = split("", ",")
-    let mut start = 0
-    while i < n {
-        let c = byte_at(s, i)
-        if c < 32 || c == 127 {
-            if i > start { push(parts, slice(s, start, i)) }
-            push(parts, "\\x" + slice(hex, c / 16, c / 16 + 1) +
-                        slice(hex, c % 16, c % 16 + 1))
-            i += 1
-            start = i
-        } else {
-            i += 1
-        }
-    }
-    if start < n { push(parts, slice(s, start, n)) }
-    return join(parts, "")
+    return esc_path(s)
 }
 
 // Paths shown to the user come from argv or program strings and
@@ -1145,9 +1116,9 @@ let mut check_depth = 0
 fn check_die(msg: string, name: string) {
     if check_node >= 0 && nline[check_node] != 0 {
         eprint("error " + str(nline[check_node]) + ":" + str(ncol[check_node]) +
-               ": " + msg + " '" + esc(name) + "'")
+               ": " + msg + " '" + esc_path(name) + "'")
     } else {
-        eprint("error: " + msg + " '" + esc(name) + "'")
+        eprint("error: " + msg + " '" + esc_path(name) + "'")
     }
     exit(1)
 }
@@ -1645,8 +1616,8 @@ fn register_structs(prog: int) {
                         what = "field"
                     }
                     eprint("error " + str(nline[p]) + ":" + str(ncol[p]) +
-                           ": duplicate " + what + " '" + ntext[p] +
-                           "' in '" + ntext[c] + "'")
+                           ": duplicate " + what + " '" + esc_path(ntext[p]) +
+                           "' in '" + esc_path(ntext[c]) + "'")
                     exit(1)
                 }
                 map_set(members, ntext[p], 1)
@@ -6518,7 +6489,7 @@ fn emit_prelude() {
     w("  uint64_t hash = ache_hash(k);\n")
     w("  uint64_t h = hash & (uint64_t)(m->cap - 1);\n")
     w("  while (m->keys[h]) { if (m->keys[h] == k || (m->hashes[h] == hash && !strcmp(m->keys[h], k))) return m->vals[h]; h = (h + 1) & (uint64_t)(m->cap - 1); }\n")
-    w("  fprintf(stderr, \"key not found: \"); ache_fprint_escaped(stderr, k); fprintf(stderr, \"\\n\"); exit(1);\n")
+    w("  fputs(\"key not found: \", stderr); ache_print_escaped_path(k); fputc(10, stderr); exit(1);\n")
     w("}\n")
     w("/* map_get_or is map_get with a fallback instead of the\n")
     w("   missing-key trap, in one probe: counting is\n")
