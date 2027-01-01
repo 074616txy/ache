@@ -1744,7 +1744,8 @@ fn native_check_assign_alias(idx: int, shadow: string) {
 // Checked before any argument is lowered, so a wrong-arity call
 // rejects cleanly instead of reading an unset argument register.
 fn native_arity(name: string) -> int {
-    if name == "arg_count" || name == "map_new" { return 0 }
+    if name == "arg_count" || name == "map_new" ||
+       name == "read_line" || name == "read_stdin" { return 0 }
     if name == "len" || name == "str" || name == "chr" ||
        name == "is_digit" || name == "arg" || name == "read_file" ||
        name == "make_executable" || name == "exit" || name == "print" ||
@@ -1752,7 +1753,8 @@ fn native_arity(name: string) -> int {
        name == "parse_float" || name == "str_float" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
        name == "floor" || name == "ceil" || name == "sqrt" ||
-       name == "abs" || name == "copy" ||
+       name == "abs" || name == "copy" || name == "fields" ||
+       name == "to_bytes" || name == "from_bytes" ||
        name == "map_len" || name == "map_keys" { return 1 }
     if name == "push" || name == "byte_at" || name == "contains" ||
        name == "index_of" || name == "write_bytes" || name == "split" ||
@@ -1764,9 +1766,8 @@ fn native_arity(name: string) -> int {
     return -1
 }
 
-// Builtins used by the compiler, plus the map builtins. The upstream
-// parser only needs split("", ",") and join(parts, ""); do not
-// generalize these cases. Every builtin checks arity and argument
+// Builtins used by the compiler, plus the map builtins. Every
+// builtin checks arity and argument
 // kinds here, so a map (or anything else) in the wrong position is
 // a clean subset rejection, never silently wrong code.
 fn check_arity(name: string, nargs: int, want: int) {
@@ -2169,18 +2170,34 @@ fn call_native(i: int, stmt_pos: int) -> int {
         else { emit_mov_imm32(rsi, 2) }
         emit_call(rt[24])
         return 7
+    } else if name == "read_line" || name == "read_stdin" {
+        check_arity(name, nargs, 0)
+        if name == "read_line" { emit_call(rt[36]) }
+        else { emit_call(rt[37]) }
+        return 2
+    } else if name == "fields" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("fields type") }
+        emit_call(rt[40])
+        return 4
+    } else if name == "to_bytes" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("to_bytes type") }
+        emit_call(rt[38])
+        return 3
+    } else if name == "from_bytes" {
+        check_arity(name, nargs, 1)
+        if k != 3 { fail_native("from_bytes type") }
+        emit_call(rt[39])
+        return 2
     } else if name == "split" {
-        if nargs != 2 || k != 2 || kinds[1] != 2 ||
-           ntext[nnext[f]] != "\"\"" || ntext[nnext[nnext[f]]] != "\",\"" {
-            fail_native("split outside compiler subset")
-        }
-        // split("", ",") is the empty array, as in the C backend;
-        // the compiler sources use it as an empty string array.
-        emit_call(rt[18])
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 { fail_native("split type") }
+        emit_call(rt[41])
         return 4
     } else if name == "join" {
-        if nargs != 2 || k != 4 || kinds[1] != 2 ||
-           ntext[nnext[nnext[f]]] != "\"\"" { fail_native("nonempty separator") }
+        check_arity(name, nargs, 2)
+        if k != 4 || kinds[1] != 2 { fail_native("join type") }
         emit_call(rt[25])
         return 2
     } else {
@@ -2868,6 +2885,578 @@ fn native_io() {
     emit_call(rt[5])
     emit_test_rr(rax, rax)
     emit_jcc(5, rt[1])
+    emit_epilogue()
+}
+
+// Stdin, byte-array and text-splitting family: read_line,
+// read_stdin, to_bytes, from_bytes, fields and split, plus the
+// general join at rt[25] below. Semantics follow the C backend
+// (ache_read_line and friends in emit.ache). Print is already
+// unbuffered here -- every print is a write syscall -- so the
+// C fflush(stdout) before reading has nothing to flush.
+//
+// Both readers share one buffered stdin state, an arena struct
+// [buffer, pos, len] whose pointer lives at BSS +64, the free
+// slot ahead of the globals (which start at +72). Buffering
+// matters twice: read_line must not over-read past its newline
+// into bytes a later read_stdin should see, and a byte-at-a-
+// time read syscall per input byte would make long lines cost
+// a syscall each. EOF is not latched: a call that finds the
+// buffer empty reads again, so after a terminal Ctrl-D the
+// next call can still deliver input, like the C clearerr.
+// EINTR retries; any other read failure traps with the C
+// message and exit 2, a NUL byte with its message and exit 1.
+
+// emit_trap_stub with a chosen exit code: the stdin read-error
+// traps exit 2 in C, everything else here exits 1.
+fn emit_trap_stub_code(msg: int, n: int, write_fn: int,
+                       code: int) {
+    emit_mov_imm32(rdi, 2)
+    emit_lea_rip(rsi, msg)
+    emit_mov_imm32(rdx, n)
+    emit_call(write_fn)
+    emit_mov_imm32(rdi, code)
+    emit_mov_imm32(rax, 60)
+    emit_syscall()
+}
+
+// Leave the stdin state pointer in the given frame slot,
+// allocating the state and its 8192-byte buffer on first use.
+fn emit_stdin_ensure(slot: int) {
+    let have = label_new()
+    emit_mov_load_rip_add(rax, rt[0], 64)
+    emit_mov_store_rbp(slot, rax)
+    emit_test_rr(rax, rax)
+    emit_jcc(5, have)
+    emit_mov_imm32(rdi, 24)
+    emit_call(rt[2])
+    emit_mov_store_rbp(slot, rax)
+    emit_mov_store_rip_add(rax, rt[0], 64)
+    emit_mov_imm32(rdi, 8192)
+    emit_call(rt[2])
+    emit_mov_load_rbp(rcx, slot)
+    emit_mov_store_mem(rcx, 0, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_mem(rcx, 8, rax)
+    emit_mov_store_mem(rcx, 16, rax)
+    label_define(have)
+}
+
+// Refill the stdin buffer (pos >= len on entry): read(0, buf,
+// 8192), retrying EINTR, jumping to eof on a zero read and to
+// error on any other failure. On success len is the byte
+// count and pos is 0.
+fn emit_stdin_refill(slot: int, eof: int, error: int) {
+    let retry = label_new()
+    label_define(retry)
+    emit_mov_imm32(rdi, 0)
+    emit_mov_load_rbp(rcx, slot)
+    emit_mov_load_mem(rsi, rcx, 0)
+    emit_mov_imm32(rdx, 8192)
+    emit_mov_imm32(rax, 0)
+    emit_syscall()
+    emit_cmp_imm8(rax, -4)
+    emit_jcc(4, retry)
+    emit_test_rr(rax, rax)
+    emit_jcc(12, error)
+    emit_jcc(4, eof)
+    emit_mov_load_rbp(rcx, slot)
+    emit_mov_store_mem(rcx, 16, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_mem(rcx, 8, rax)
+}
+
+// Grow the reader result buffer (slots -16 buffer, -24
+// length, -32 capacity, -40 need, -48 grown buffer, the frame
+// both readers share) until it holds the need bytes, doubling
+// from its current capacity and copying the live prefix; the
+// old buffer is abandoned to the arena, never freed. A need
+// past 2^62 bytes jumps to oom instead of wrapping the
+// doubling; the arena's own failure trap covers real
+// exhaustion below that.
+fn emit_result_reserve(oom: int) {
+    let buf_slot = -16
+    let len_slot = -24
+    let cap_slot = -32
+    let need_slot = -40
+    let new_slot = -48
+    let grow = label_new()
+    let done = label_new()
+    emit_mov_load_rbp(rax, cap_slot)
+    emit_mov_load_rbp(rcx, need_slot)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, done)
+    label_define(grow)
+    emit_mov_imm(rcx, 2305843009213693952)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(15, oom)
+    emit_add_rr(rax, rax)
+    emit_mov_load_rbp(rcx, need_slot)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(12, grow)
+    emit_mov_store_rbp(cap_slot, rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(rt[2])
+    emit_mov_store_rbp(new_slot, rax)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_rbp(rsi, buf_slot)
+    emit_mov_load_rbp(rdx, len_slot)
+    emit_call(rt[3])
+    emit_mov_load_rbp(rax, new_slot)
+    emit_mov_store_rbp(buf_slot, rax)
+    label_define(done)
+}
+
+// Copy the take bytes (slot -56) from the stdin buffer at its
+// pos onto the end of the result buffer, growing it first,
+// and advance both lengths. Both readers use the same frame
+// slots, state at -8 through take at -56.
+fn emit_stdin_append(oom: int) {
+    let state = -8
+    let buf_slot = -16
+    let len_slot = -24
+    let cap_slot = -32
+    let need_slot = -40
+    let new_slot = -48
+    let take_slot = -56
+    emit_mov_load_rbp(rax, len_slot)
+    emit_mov_load_rbp(rcx, take_slot)
+    emit_add_rr(rax, rcx)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(need_slot, rax)
+    emit_result_reserve(oom)
+    emit_mov_load_rbp(rdi, buf_slot)
+    emit_mov_load_rbp(rax, len_slot)
+    emit_add_rr(rdi, rax)
+    emit_mov_load_rbp(rcx, state)
+    emit_mov_load_mem(rsi, rcx, 0)
+    emit_mov_load_mem(rax, rcx, 8)
+    emit_add_rr(rsi, rax)
+    emit_mov_load_rbp(rdx, take_slot)
+    emit_call(rt[3])
+    emit_mov_load_rbp(rax, len_slot)
+    emit_mov_load_rbp(rcx, take_slot)
+    emit_add_rr(rax, rcx)
+    emit_mov_store_rbp(len_slot, rax)
+    emit_mov_load_rbp(rcx, state)
+    emit_mov_load_mem(rax, rcx, 8)
+    emit_mov_load_rbp(rdx, take_slot)
+    emit_add_rr(rax, rdx)
+    emit_mov_store_mem(rcx, 8, rax)
+}
+
+// Jump to target when the byte in rax is a fields separator:
+// space, tab, newline or carriage return, the C set exactly
+// (vertical tab and form feed are ordinary bytes).
+fn emit_field_sep_jump(target: int) {
+    emit_cmp_imm8(rax, 32)
+    emit_jcc(4, target)
+    emit_cmp_imm8(rax, 9)
+    emit_jcc(4, target)
+    emit_cmp_imm8(rax, 10)
+    emit_jcc(4, target)
+    emit_cmp_imm8(rax, 13)
+    emit_jcc(4, target)
+}
+
+// Push a fresh NUL-terminated copy of the len_slot bytes at
+// src_slot onto the string array in arr_slot. The copy is the
+// C behaviour; pieces never alias the source string.
+fn emit_push_piece(arr_slot: int, src_slot: int, len_slot: int,
+                   piece_slot: int) {
+    emit_mov_load_rbp(rdi, len_slot)
+    emit_inc_rr(rdi)
+    emit_call(rt[2])
+    emit_mov_store_rbp(piece_slot, rax)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_rbp(rsi, src_slot)
+    emit_mov_load_rbp(rdx, len_slot)
+    emit_call(rt[3])
+    emit_mov_load_rbp(rcx, piece_slot)
+    emit_mov_load_rbp(rax, len_slot)
+    emit_add_rr(rcx, rax)
+    emit_mov_byte_mem_imm(rcx, 0)
+    emit_mov_load_rbp(rdi, arr_slot)
+    emit_mov_load_rbp(rsi, piece_slot)
+    emit_call(rt[19])
+}
+
+fn native_io_bytes() {
+    // read_line() -> string: bytes up to and including the
+    // next newline, a partial final line as-is, "" at EOF.
+    // Slots: -8 state, -16 result, -24 length, -32 capacity,
+    // -40 need, -48 grown buffer, -56 take, -64 newline flag.
+    let line_nul = label_new()
+    let line_error = label_new()
+    let line_oom = label_new()
+    label_define(rt[36])
+    emit_prologue(8)
+    emit_stdin_ensure(-8)
+    emit_mov_imm32(rdi, 64)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-16, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-24, rax)
+    emit_mov_imm32(rax, 64)
+    emit_mov_store_rbp(-32, rax)
+    let line_loop = label_new()
+    let line_have = label_new()
+    let line_done = label_new()
+    label_define(line_loop)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rax, rcx, 8)
+    emit_mov_load_mem(rcx, rcx, 16)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(12, line_have)
+    emit_stdin_refill(-8, line_done, line_error)
+    label_define(line_have)
+    // Scan the buffered chunk for a newline or NUL: rcx walks
+    // pos..len over the buffer in r8, no calls in the loop.
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(r8, rcx, 0)
+    emit_mov_load_mem(rdx, rcx, 16)
+    emit_mov_load_mem(rcx, rcx, 8)
+    let line_scan = label_new()
+    let line_found = label_new()
+    let line_scanned = label_new()
+    label_define(line_scan)
+    emit_cmp_rr(rcx, rdx)
+    emit_jcc(13, line_scanned)
+    emit_movzx_byte_indexed(rax, r8, rcx, 0, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, line_nul)
+    emit_cmp_imm8(rax, 10)
+    emit_jcc(4, line_found)
+    emit_inc_rr(rcx)
+    emit_jmp(line_scan)
+    label_define(line_found)
+    emit_inc_rr(rcx)
+    emit_mov_imm32(rax, 1)
+    emit_mov_store_rbp(-64, rax)
+    let line_take = label_new()
+    emit_jmp(line_take)
+    label_define(line_scanned)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-64, rax)
+    label_define(line_take)
+    emit_mov_rr(rax, rcx)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rcx, rcx, 8)
+    emit_sub_rr(rax, rcx)
+    emit_mov_store_rbp(-56, rax)
+    emit_stdin_append(line_oom)
+    emit_mov_load_rbp(rax, -64)
+    emit_test_rr(rax, rax)
+    emit_jcc(5, line_done)
+    emit_jmp(line_loop)
+    label_define(line_done)
+    emit_mov_load_rbp(rcx, -16)
+    emit_mov_load_rbp(rax, -24)
+    emit_add_rr(rcx, rax)
+    emit_mov_byte_mem_imm(rcx, 0)
+    emit_mov_load_rbp(rax, -16)
+    emit_epilogue()
+    label_define(line_nul)
+    let line_nul_msg = "read_line: NUL byte in input\n"
+    emit_trap_stub(pool(line_nul_msg), len(line_nul_msg), rt[5])
+    label_define(line_error)
+    let line_error_msg = "read_line: cannot read stdin\n"
+    emit_trap_stub_code(pool(line_error_msg),
+                        len(line_error_msg), rt[5], 2)
+    label_define(line_oom)
+    let line_oom_msg = "read_line: out of memory\n"
+    emit_trap_stub(pool(line_oom_msg), len(line_oom_msg), rt[5])
+
+    // read_stdin() -> string: everything left on stdin,
+    // draining any bytes read_line buffered first. Same slots
+    // as read_line minus the newline flag.
+    let stdin_nul = label_new()
+    let stdin_error = label_new()
+    let stdin_oom = label_new()
+    label_define(rt[37])
+    emit_prologue(8)
+    emit_stdin_ensure(-8)
+    emit_mov_imm32(rdi, 4096)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-16, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-24, rax)
+    emit_mov_imm32(rax, 4096)
+    emit_mov_store_rbp(-32, rax)
+    let stdin_loop = label_new()
+    let stdin_have = label_new()
+    let stdin_done = label_new()
+    label_define(stdin_loop)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rax, rcx, 8)
+    emit_mov_load_mem(rcx, rcx, 16)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(12, stdin_have)
+    emit_stdin_refill(-8, stdin_done, stdin_error)
+    label_define(stdin_have)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(r8, rcx, 0)
+    emit_mov_load_mem(rdx, rcx, 16)
+    emit_mov_load_mem(rcx, rcx, 8)
+    let stdin_scan = label_new()
+    let stdin_scanned = label_new()
+    label_define(stdin_scan)
+    emit_cmp_rr(rcx, rdx)
+    emit_jcc(13, stdin_scanned)
+    emit_movzx_byte_indexed(rax, r8, rcx, 0, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, stdin_nul)
+    emit_inc_rr(rcx)
+    emit_jmp(stdin_scan)
+    label_define(stdin_scanned)
+    emit_mov_rr(rax, rcx)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rcx, rcx, 8)
+    emit_sub_rr(rax, rcx)
+    emit_mov_store_rbp(-56, rax)
+    emit_stdin_append(stdin_oom)
+    emit_jmp(stdin_loop)
+    label_define(stdin_done)
+    emit_mov_load_rbp(rcx, -16)
+    emit_mov_load_rbp(rax, -24)
+    emit_add_rr(rcx, rax)
+    emit_mov_byte_mem_imm(rcx, 0)
+    emit_mov_load_rbp(rax, -16)
+    emit_epilogue()
+    label_define(stdin_nul)
+    let stdin_nul_msg = "read_stdin: NUL byte in input\n"
+    emit_trap_stub(pool(stdin_nul_msg), len(stdin_nul_msg),
+                   rt[5])
+    label_define(stdin_error)
+    let stdin_error_msg = "read_stdin: cannot read stdin\n"
+    emit_trap_stub_code(pool(stdin_error_msg),
+                        len(stdin_error_msg), rt[5], 2)
+    label_define(stdin_oom)
+    let stdin_oom_msg = "read_stdin: out of memory\n"
+    emit_trap_stub(pool(stdin_oom_msg), len(stdin_oom_msg),
+                   rt[5])
+
+    // to_bytes(s) -> int array of the string's unsigned bytes.
+    // Slots: -8 string, -16 array, -24 length, -32 index.
+    label_define(rt[38])
+    emit_prologue(4)
+    emit_spill_args(1)
+    emit_call(rt[4])
+    emit_mov_store_rbp(-24, rax)
+    emit_call(rt[18])
+    emit_mov_store_rbp(-16, rax)
+    emit_mov_load_rbp(rdi, -24)
+    emit_shift_imm8(4, rdi, 3)
+    emit_call(rt[2])
+    emit_mov_load_rbp(rcx, -16)
+    emit_mov_store_mem(rcx, 16, rax)
+    emit_mov_load_rbp(rax, -24)
+    emit_mov_store_mem(rcx, 0, rax)
+    emit_mov_store_mem(rcx, 8, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-32, rax)
+    let bytes_loop = label_new()
+    let bytes_done = label_new()
+    label_define(bytes_loop)
+    emit_mov_load_rbp(rcx, -32)
+    emit_mov_load_rbp(rax, -24)
+    emit_cmp_rr(rcx, rax)
+    emit_jcc(13, bytes_done)
+    emit_mov_load_rbp(r8, -8)
+    emit_movzx_byte_indexed(rax, r8, rcx, 0, 0)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_store_indexed(rdi, rcx, 3, 0, rax)
+    emit_inc_rr(rcx)
+    emit_mov_store_rbp(-32, rcx)
+    emit_jmp(bytes_loop)
+    label_define(bytes_done)
+    emit_mov_load_rbp(rax, -16)
+    emit_epilogue()
+
+    // from_bytes(bytes) -> string: every element must lie in
+    // 1..255 (a string cannot hold NUL), checked before the
+    // result is built, trapping with the C message.
+    // Slots: -8 array, -16 result, -24 length, -32 index.
+    let from_trap = label_new()
+    label_define(rt[39])
+    emit_prologue(4)
+    emit_spill_args(1)
+    emit_mov_load_mem(rax, rdi, 0)
+    emit_mov_store_rbp(-24, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-32, rax)
+    let from_check = label_new()
+    let from_checked = label_new()
+    label_define(from_check)
+    emit_mov_load_rbp(rcx, -32)
+    emit_mov_load_rbp(rax, -24)
+    emit_cmp_rr(rcx, rax)
+    emit_jcc(13, from_checked)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_cmp_imm8(rax, 1)
+    emit_jcc(12, from_trap)
+    emit_alu_imm32(7, rax, 255)
+    emit_jcc(15, from_trap)
+    emit_inc_rr(rcx)
+    emit_mov_store_rbp(-32, rcx)
+    emit_jmp(from_check)
+    label_define(from_checked)
+    emit_mov_load_rbp(rdi, -24)
+    emit_inc_rr(rdi)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-16, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-32, rax)
+    let from_loop = label_new()
+    let from_done = label_new()
+    label_define(from_loop)
+    emit_mov_load_rbp(rcx, -32)
+    emit_mov_load_rbp(rax, -24)
+    emit_cmp_rr(rcx, rax)
+    emit_jcc(13, from_done)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_mov_load_rbp(r8, -16)
+    emit_add_rr(r8, rcx)
+    emit_mov_byte_mem_reg(r8, rax)
+    emit_inc_rr(rcx)
+    emit_mov_store_rbp(-32, rcx)
+    emit_jmp(from_loop)
+    label_define(from_done)
+    emit_mov_load_rbp(rcx, -16)
+    emit_mov_load_rbp(rax, -24)
+    emit_add_rr(rcx, rax)
+    emit_mov_byte_mem_imm(rcx, 0)
+    emit_mov_load_rbp(rax, -16)
+    emit_epilogue()
+    label_define(from_trap)
+    let from_msg = "from_bytes: byte out of range\n"
+    emit_trap_stub(pool(from_msg), len(from_msg), rt[5])
+
+    // fields(s) -> string array: maximal runs of non-separator
+    // bytes, separators being space, tab, newline and carriage
+    // return; leading, trailing and repeated separators yield
+    // no empty fields. Slots: -8 string, -16 array, -24 pos,
+    // -32 start, -40 piece source, -48 piece length, -56 piece.
+    label_define(rt[40])
+    emit_prologue(7)
+    emit_spill_args(1)
+    emit_call(rt[18])
+    emit_mov_store_rbp(-16, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-24, rax)
+    let fields_skip = label_new()
+    let fields_skip_inc = label_new()
+    let fields_start = label_new()
+    let fields_scan = label_new()
+    let fields_piece = label_new()
+    let fields_done = label_new()
+    label_define(fields_skip)
+    emit_mov_load_rbp(r8, -8)
+    emit_mov_load_rbp(rcx, -24)
+    emit_movzx_byte_indexed(rax, r8, rcx, 0, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, fields_done)
+    emit_field_sep_jump(fields_skip_inc)
+    emit_jmp(fields_start)
+    label_define(fields_skip_inc)
+    emit_mov_load_rbp(rax, -24)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-24, rax)
+    emit_jmp(fields_skip)
+    label_define(fields_start)
+    emit_mov_load_rbp(rax, -24)
+    emit_mov_store_rbp(-32, rax)
+    label_define(fields_scan)
+    emit_mov_load_rbp(r8, -8)
+    emit_mov_load_rbp(rcx, -24)
+    emit_movzx_byte_indexed(rax, r8, rcx, 0, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, fields_piece)
+    emit_field_sep_jump(fields_piece)
+    emit_mov_load_rbp(rax, -24)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-24, rax)
+    emit_jmp(fields_scan)
+    label_define(fields_piece)
+    emit_mov_load_rbp(rax, -8)
+    emit_mov_load_rbp(rcx, -32)
+    emit_add_rr(rax, rcx)
+    emit_mov_store_rbp(-40, rax)
+    emit_mov_load_rbp(rax, -24)
+    emit_sub_rr(rax, rcx)
+    emit_mov_store_rbp(-48, rax)
+    emit_push_piece(-16, -40, -48, -56)
+    emit_jmp(fields_skip)
+    label_define(fields_done)
+    emit_mov_load_rbp(rax, -16)
+    emit_epilogue()
+
+    // split(s, sep) -> string array: an empty s is the empty
+    // array whatever the separator, an empty separator yields
+    // [s], otherwise the pieces between non-overlapping
+    // separator hits, empty pieces included. The search reuses
+    // index_of on the remaining suffix. Slots: -8 string,
+    // -16 separator, -24 array, -32 pos, -40 separator length,
+    // -48 hit, -56 piece source, -64 piece length, -72 piece.
+    label_define(rt[41])
+    emit_prologue(9)
+    emit_spill_args(2)
+    emit_call(rt[18])
+    emit_mov_store_rbp(-24, rax)
+    emit_mov_load_rbp(r8, -8)
+    emit_movzx_byte_mem(rax, r8, 0)
+    emit_test_rr(rax, rax)
+    let split_done = label_new()
+    emit_jcc(4, split_done)
+    emit_mov_load_rbp(rdi, -16)
+    emit_call(rt[4])
+    emit_mov_store_rbp(-40, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-32, rax)
+    emit_mov_load_rbp(rax, -40)
+    emit_test_rr(rax, rax)
+    let split_loop = label_new()
+    emit_jcc(5, split_loop)
+    emit_mov_load_rbp(rax, -8)
+    emit_mov_store_rbp(-56, rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(rt[4])
+    emit_mov_store_rbp(-64, rax)
+    emit_push_piece(-24, -56, -64, -72)
+    emit_jmp(split_done)
+    label_define(split_loop)
+    emit_mov_load_rbp(rax, -8)
+    emit_mov_load_rbp(rcx, -32)
+    emit_add_rr(rax, rcx)
+    emit_mov_store_rbp(-56, rax)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_rbp(rsi, -16)
+    emit_call(rt[26])
+    emit_mov_store_rbp(-48, rax)
+    emit_test_rr(rax, rax)
+    let split_last = label_new()
+    emit_jcc(12, split_last)
+    emit_mov_store_rbp(-64, rax)
+    emit_push_piece(-24, -56, -64, -72)
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_load_rbp(rcx, -48)
+    emit_add_rr(rax, rcx)
+    emit_mov_load_rbp(rcx, -40)
+    emit_add_rr(rax, rcx)
+    emit_mov_store_rbp(-32, rax)
+    emit_jmp(split_loop)
+    label_define(split_last)
+    emit_mov_load_rbp(rdi, -56)
+    emit_call(rt[4])
+    emit_mov_store_rbp(-64, rax)
+    emit_push_piece(-24, -56, -64, -72)
+    label_define(split_done)
+    emit_mov_load_rbp(rax, -24)
     emit_epilogue()
 }
 
@@ -3564,32 +4153,113 @@ fn native_runtime() {
     native_arrays()
     native_io()
     native_maps()
+    native_io_bytes()
+    // join(array, sep) -> string: the elements with sep
+    // between them, sized in one pass first. The total follows
+    // the C accounting (1 plus each element and one separator
+    // per element) with unsigned wrap checks trapping
+    // "join: result too large" as in C. Slots: -8 array,
+    // -16 separator, -24 total, -32 index, -40 result,
+    // -48 offset, -56 separator length, -64 element,
+    // -72 element length.
+    let join_trap = label_new()
     label_define(rt[25])
-    emit_prologue(4)
-    emit_spill_args(1)
-    emit_lea_rip(rax, pool(""))
-    emit_mov_store_rbp(-16, rax)
-    emit_xor_rr(rcx, rcx)
-    let more = label_new()
-    let done = label_new()
-    label_define(more)
-    emit_mov_load_rbp(rdi, -8)
-    emit_mov_load_mem(rax, rdi, 0)
-    emit_cmp_rr(rcx, rax)
-    emit_jcc(3, done)
-    emit_mov_rr(rsi, rcx)
-    emit_inc_rr(rcx)
-    emit_mov_store_rbp(-24, rcx)
-    emit_call(rt[20])
-    emit_mov_load_mem(rsi, rax, 0)
+    emit_prologue(9)
+    emit_spill_args(2)
     emit_mov_load_rbp(rdi, -16)
-    emit_call(rt[6])
-    emit_mov_store_rbp(-16, rax)
+    emit_call(rt[4])
+    emit_mov_store_rbp(-56, rax)
+    emit_mov_imm32(rax, 1)
+    emit_mov_store_rbp(-24, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-32, rax)
+    let join_sum = label_new()
+    let join_alloc = label_new()
+    label_define(join_sum)
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rcx, rcx, 0)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, join_alloc)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_indexed(rdi, rdi, rax, 3, 0)
+    emit_call(rt[4])
     emit_mov_load_rbp(rcx, -24)
-    emit_jmp(more)
-    label_define(done)
-    emit_mov_load_rbp(rax, -16)
+    emit_add_rr(rcx, rax)
+    emit_mov_load_rbp(rax, -24)
+    emit_cmp_rr(rcx, rax)
+    emit_jcc(2, join_trap)
+    emit_mov_load_rbp(rax, -56)
+    emit_add_rr(rax, rcx)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(2, join_trap)
+    emit_mov_store_rbp(-24, rax)
+    emit_mov_load_rbp(rax, -32)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-32, rax)
+    emit_jmp(join_sum)
+    label_define(join_alloc)
+    emit_mov_load_rbp(rdi, -24)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-40, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-48, rax)
+    emit_mov_store_rbp(-32, rax)
+    let join_copy = label_new()
+    let join_elem = label_new()
+    let join_done = label_new()
+    label_define(join_copy)
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rcx, rcx, 0)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, join_done)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, join_elem)
+    emit_mov_load_rbp(rdi, -40)
+    emit_mov_load_rbp(rax, -48)
+    emit_add_rr(rdi, rax)
+    emit_mov_load_rbp(rsi, -16)
+    emit_mov_load_rbp(rdx, -56)
+    emit_call(rt[3])
+    emit_mov_load_rbp(rax, -48)
+    emit_mov_load_rbp(rcx, -56)
+    emit_add_rr(rax, rcx)
+    emit_mov_store_rbp(-48, rax)
+    label_define(join_elem)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_rbp(rcx, -32)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_mov_store_rbp(-64, rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(rt[4])
+    emit_mov_store_rbp(-72, rax)
+    emit_mov_load_rbp(rdi, -40)
+    emit_mov_load_rbp(rax, -48)
+    emit_add_rr(rdi, rax)
+    emit_mov_load_rbp(rsi, -64)
+    emit_mov_load_rbp(rdx, -72)
+    emit_call(rt[3])
+    emit_mov_load_rbp(rax, -48)
+    emit_mov_load_rbp(rcx, -72)
+    emit_add_rr(rax, rcx)
+    emit_mov_store_rbp(-48, rax)
+    emit_mov_load_rbp(rax, -32)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-32, rax)
+    emit_jmp(join_copy)
+    label_define(join_done)
+    emit_mov_load_rbp(rcx, -40)
+    emit_mov_load_rbp(rax, -48)
+    emit_add_rr(rcx, rax)
+    emit_mov_byte_mem_imm(rcx, 0)
+    emit_mov_load_rbp(rax, -40)
     emit_epilogue()
+    label_define(join_trap)
+    let join_msg = "join: result too large\n"
+    emit_trap_stub(pool(join_msg), len(join_msg), rt[5])
 }
 
 fn reserve_frame() -> int {
@@ -3854,9 +4524,12 @@ fn lower_fn_body(i: int) {
 
 fn lower_program(prog: int) {
     let mut i = 0
-    // rt[35], the last slot, is the copy(map) clone defined in
-    // native_maps; a later builtins branch renumbers this table.
-    while i < 36 { push(rt, label_new()) i += 1 }
+    // rt[35] is the copy(map) clone defined in native_maps;
+    // rt[36..41] are read_line, read_stdin, to_bytes,
+    // from_bytes, fields and split, defined in native_io_bytes
+    // (join stays at rt[25], now general). A later builtins
+    // branch renumbers this table.
+    while i < 42 { push(rt, label_new()) i += 1 }
     register_float_runtime()
     collect_native(prog)
     if cc_decl_count != 0 && cc_decl_count != 22 {
