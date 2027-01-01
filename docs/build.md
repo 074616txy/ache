@@ -71,10 +71,34 @@ The other drivers validate their own subset and
 reject anything outside it, including every reserved
 builtin name they do not dispatch.
 
-Only the `linux-x86_64` output and the `wasm32-wasi`
-module (under a WASI host) are executed by the test
-suite on a Linux x86-64 machine. The Windows, macOS,
-Linux arm64, riscv64, FreeBSD and Android outputs are
-validated structurally (format parsing, disassembly,
-determinism, CLI and rejection parity); running them
-on their own systems is not proven by these tests.
+## Verification status
+
+Emitting a binary for a target is not the same as
+that binary being proven to run. In the test suite,
+`linux-x86_64` output is executed on the host.
+`linux-arm64` and `linux-riscv64` output is executed
+under qemu user-mode emulation when qemu is
+installed, and `wasm32-wasi` output under Node's
+WASI preview1 host when Node is installed; when
+those tools are absent the execution checks are
+skipped, not faked -- check the `PASS`/`SKIP ...
+execution` lines in the test log. `freebsd-x86_64`
+output is executed only when the test host is
+FreeBSD amd64. `windows-x86_64`, `macos-arm64`, and
+`android-arm64` output is validated structurally
+only (format parsing, signature-hash recomputation
+for macOS, disassembly spot-checks, determinism,
+subset rejection): no Windows machine, Mac, or
+Android device/emulator has run these binaries yet,
+and loader acceptance is unproven. The macOS binary
+is ad-hoc signed by the compiler itself; the Android
+binary is a standalone PIE for shell-style contexts
+(adb shell, Termux), not an app-embeddable artifact.
+
+Every target except `linux-x86_64` compiles a subset
+of the language (see each driver header under
+`compiler/native/`): at most six parameters, a fixed
+16 MiB allocation arena that is never freed, and no
+file IO or most builtins. Programs outside a
+target's subset are rejected before any output is
+written.

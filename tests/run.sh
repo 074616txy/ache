@@ -8730,6 +8730,48 @@ rc=0; "$T/ache" build --target linux-riscv64 \
     echo "FAIL unified reject clobbered output"; exit 1; }
 [ ! -e "$T/ache-uni-keep.out.ache-tmp" ] || {
     echo "FAIL unified reject left tmp"; exit 1; }
+# Dispatcher guards ported from the native CLI: a ./
+# spelling of the input as output is refused with the
+# source intact, an existing output byte-identical to
+# the source is refused even with --force, a squatted
+# tmp candidate is skipped (never removed), a fifo
+# input is refused instead of blocking, and a long
+# output basename still builds via the fallback tmp.
+cp "$T/ache-uni.ache" "$T/ache-uni-alias.ache"
+rc=0; (cd "$T" && "$T/ache" build --target linux-x86_64 \
+    ./ache-uni-alias.ache -o ache-uni-alias.ache --force) \
+    > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL unified ./ alias rc=$rc"; exit 1; }
+cmp "$T/ache-uni.ache" "$T/ache-uni-alias.ache" || {
+    echo "FAIL unified ./ alias clobbered source"; exit 1; }
+cp "$T/ache-uni.ache" "$T/ache-uni-copy.out"
+rc=0; "$T/ache" build --target linux-x86_64 \
+    "$T/ache-uni.ache" -o "$T/ache-uni-copy.out" --force \
+    > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL unified identical copy rc=$rc"; exit 1; }
+cmp "$T/ache-uni.ache" "$T/ache-uni-copy.out" || {
+    echo "FAIL unified identical copy clobbered"; exit 1; }
+printf 'squatter' > "$T/ache-uni-squat.out.ache-tmp"
+"$T/ache" build --target linux-x86_64 "$T/ache-uni.ache" \
+    -o "$T/ache-uni-squat.out" || {
+    echo "FAIL unified squatted tmp build"; exit 1; }
+[ "$(cat "$T/ache-uni-squat.out.ache-tmp")" = "squatter" ] || {
+    echo "FAIL unified squatted tmp removed"; exit 1; }
+[ -x "$T/ache-uni-squat.out" ] || {
+    echo "FAIL unified squatted tmp output"; exit 1; }
+rm -f "$T/ache-uni-fifo"; mkfifo "$T/ache-uni-fifo"
+rc=0; $TO "$T/ache" build --target linux-x86_64 \
+    "$T/ache-uni-fifo" -o "$T/ache-uni-fifo.out" \
+    > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL unified fifo input rc=$rc"; exit 1; }
+[ ! -e "$T/ache-uni-fifo.out" ] || {
+    echo "FAIL unified fifo wrote output"; exit 1; }
+long_base=$(printf 'a%.0s' $(seq 1 250))
+"$T/ache" build --target linux-x86_64 "$T/ache-uni.ache" \
+    -o "$T/$long_base" || {
+    echo "FAIL unified long basename build"; exit 1; }
+[ -x "$T/$long_base" ] || {
+    echo "FAIL unified long basename output"; exit 1; }
 echo "PASS unified build dispatch"
 else
 echo "SKIP unified build dispatch (python3 not found)"

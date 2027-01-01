@@ -22,11 +22,22 @@
 // Exit codes follow the seed convention: 2 usage/IO,
 // 1 source, 0 success (silent). Arguments are fully
 // validated before any file is touched. An existing
-// output is refused without --force; output == input,
-// directories and non-regular outputs are refused
-// always. Bytes are compiled fully in memory, written
-// to <output>.ache-tmp, and renamed over the output,
-// so a failed compile never truncates an existing file.
+// output is refused without --force; output == input
+// (including ./ spellings and, checked again just
+// before the rename, an existing output whose bytes
+// are exactly the source), directories and
+// non-regular outputs are refused always. Bytes are
+// compiled fully in memory, written to a fresh
+// <output>.ache-tmp candidate beside the output, made
+// executable there, and renamed over the output, so a
+// failed compile never truncates an existing file and
+// a failed write leaves no partial tmp behind. One
+// gap remains versus the native bootstrap CLI: the
+// seed-compiled dispatcher's write is not an
+// exclusive create, so a broken symlink squatting on
+// a tmp candidate (invisible to file_exists) would be
+// written through; the native CLI's write_bytes
+// creates exclusively and skips such names.
 
 fn usage_build() {
     eprint("usage: ache build --target <target> " +
@@ -66,6 +77,47 @@ fn known_target(t: string) -> bool {
 // standalone drivers; every ELF/Mach-O output is.
 fn target_chmod(t: string) -> bool {
     return t != "windows-x86_64" && t != "wasm32-wasi"
+}
+
+
+// Strip leading "./" repeatedly, so ./x and x compare
+// equal. Nothing else is normalized; the content check
+// before the rename catches the remaining spellings of
+// the input file.
+fn normalize_build(p: string) -> string {
+    let mut s = p
+    while len(s) >= 2 && slice(s, 0, 2) == "./" {
+        s = slice(s, 2, len(s))
+    }
+    return s
+}
+
+// Directory prefix of a path, up to and including the
+// last "/", or "" when there is none.
+fn dir_prefix_build(p: string) -> string {
+    let mut cut = 0
+    let mut i = 0
+    while i < len(p) {
+        if byte_at(p, i) == 47 { cut = i + 1 }
+        i += 1
+    }
+    return slice(p, 0, cut)
+}
+
+// Temp candidate n beside the output. The usual name
+// is the output plus ".ache-tmp" plus a suffix number
+// when that name is taken; a basename over 244 bytes
+// would overflow the 255-byte name limit, so those
+// outputs get a plain .ache-tmp name in the same
+// directory instead.
+fn tmp_candidate_build(output: string, n: int) -> string {
+    let prefix = dir_prefix_build(output)
+    let mut cand = output + ".ache-tmp"
+    if len(output) - len(prefix) > 244 {
+        cand = prefix + ".ache-tmp"
+    }
+    if n > 0 { cand = cand + str(n) }
+    return cand
 }
 
 fn main() {
@@ -190,27 +242,48 @@ fn main() {
         usage_build()
         exit(2)
     }
-    if output == input {
+    if normalize_build(output) == normalize_build(input) {
         eprint("error: output is the input file")
         exit(2)
     }
     if is_dir(output) {
-        eprint("error: output is a directory " + output)
+        eprint("error: output is a directory " + esc(output))
         exit(2)
     }
     if file_exists(output) && !is_file(output) {
         eprint("error: output is not a regular file " +
-            output)
+            esc(output))
         exit(2)
     }
     if file_exists(output) && !force {
         eprint("error: output exists (use --force) " +
-            output)
+            esc(output))
         exit(2)
     }
-    let tmp = output + ".ache-tmp"
-    if file_exists(tmp) {
-        eprint("error: temporary file exists " + tmp)
+    // Probe the input before any driver reads it: a
+    // fifo would block read_file forever, and a missing
+    // or unreadable input is a usage/IO error here, not
+    // a driver trap.
+    if !is_file(input) || !file_readable(input) {
+        eprint("error: cannot read " + esc(input))
+        exit(2)
+    }
+    let src = read_file(input)
+    // Pick a tmp candidate beside the output that is
+    // not taken and is not the input itself; an existing
+    // file is never removed to claim a name.
+    let mut tmp = ""
+    let mut n = 0
+    while n < 100 && tmp == "" {
+        let cand = tmp_candidate_build(output, n)
+        n += 1
+        if normalize_build(cand) != normalize_build(input) &&
+           !file_exists(cand) {
+            tmp = cand
+        }
+    }
+    if tmp == "" {
+        eprint("error: cannot write " + esc(output))
         exit(2)
     }
     let mut rc = 0
@@ -232,6 +305,7 @@ fn main() {
         rc = android_compile_to(input, tmp)
     }
     if rc == 1 {
+        if file_exists(tmp) { remove_file(tmp) }
         if target == "wasm32-wasi" {
             eprint("error: inconsistent module")
         } else {
@@ -239,23 +313,44 @@ fn main() {
         }
         exit(1)
     }
+    if rc == 2 {
+        // A partial tmp from a failed write is ours (the
+        // candidate was free before compiling); remove it
+        // so a retry is not blocked by our own leftover.
+        if file_exists(tmp) { remove_file(tmp) }
+        eprint("error: cannot write " + esc(output))
+        exit(2)
+    }
+    // Refuse to clobber the input under another spelling
+    // (a symlink or hardlink to it, or a path with
+    // redundant components): an existing output whose
+    // bytes are exactly the source is treated as the
+    // input. An identical copy is a false positive,
+    // accepted rather than risk the source.
+    if is_file(output) && file_readable(output) &&
+       file_size(output) == len(src) &&
+       read_file(output) == src {
+        remove_file(tmp)
+        eprint("error: output is the input file")
+        exit(2)
+    }
     if file_exists(output) && !force {
         remove_file(tmp)
         eprint("error: output exists (use --force) " +
-            output)
+            esc(output))
         exit(2)
     }
-    if rc == 2 {
-        eprint("error: cannot write " + output)
+    // Chmod the tmp before the rename, so a chmod
+    // failure leaves no output behind and the rename
+    // never publishes a non-executable binary.
+    if target_chmod(target) && !make_executable(tmp) {
+        remove_file(tmp)
+        eprint("error: cannot make executable " + esc(output))
         exit(2)
     }
     if !rename_file(tmp, output) {
         remove_file(tmp)
-        eprint("error: cannot write " + output)
-        exit(2)
-    }
-    if target_chmod(target) && !make_executable(output) {
-        eprint("error: cannot make executable " + output)
+        eprint("error: cannot write " + esc(output))
         exit(2)
     }
 }
