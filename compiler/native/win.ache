@@ -4835,7 +4835,8 @@ fn lower_program_win(prog: int) {
 // usage: ache build --target windows-x86_64 <input.ache> -o <output.exe>
 //        ache <input.ache> <output.exe>
 //
-// The build form is the future seed CLI surface; the plain
+// The build form matches the unified dispatcher in
+// compiler/native/build.ache; the plain
 // two-positional form is driver-only. Arguments are fully
 // validated before any file is touched. Exit codes follow
 // the seed convention: 2 usage/IO, 1 source, 0 success

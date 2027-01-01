@@ -173,7 +173,9 @@ fn is_reserved(name: string) -> bool {
         "to_bytes", "from_bytes", "file_exists", "is_dir",
         "is_file", "file_size", "mkdir", "remove_file",
         "rename_file", "copy", "write_bytes", "make_executable",
-        "int", "string", "bool", "float", "void", "map",
+        "abs", "ceil", "floor", "is_finite", "is_inf",
+        "is_nan", "max", "min", "parse_float", "sqrt",
+        "str_float", "int", "string", "bool", "float", "void", "map",
         "Option", "Result", "Ok", "Err", "Some", "None"]
     for n in names {
         if n == name { return true }
@@ -3445,7 +3447,8 @@ fn lower_program_freebsd(prog: int) {
 // usage: ache build --target freebsd-x86_64 <input.ache> -o <output>
 //        ache <input.ache> <output>
 //
-// The build form is the future seed CLI surface; the plain
+// The build form matches the unified dispatcher in
+// compiler/native/build.ache; the plain
 // two-positional form is driver-only. Arguments are fully
 // validated before any file is touched. Exit codes follow
 // the seed convention: 2 usage/IO, 1 source, 0 success

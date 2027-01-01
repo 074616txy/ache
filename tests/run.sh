@@ -7041,6 +7041,30 @@ rc=0; "$T/ache" build --target bogus "$T/ache-uni.ache" \
 [ $rc -eq 2 ] && grep -q "error: unknown target bogus" \
     "$T/ache-cli.err" || {
     echo "FAIL unified unknown target message"; exit 1; }
+# An empty first value does not disarm duplicate
+# detection, and reserved builtin names reject on the
+# subset targets that do not dispatch them.
+for args in "build --target= --target linux-x86_64 $T/ache-uni.ache -o $T/ache-uni-x.out" \
+    "build --target linux-x86_64 $T/ache-uni.ache --output= -o $T/ache-uni-x.out"; do
+    rc=0; "$T/ache" $args > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    if [ $rc -ne 2 ]; then
+        echo "FAIL unified empty duplicate [$args] rc=$rc"; exit 1
+    fi
+done
+[ ! -e "$T/ache-uni-x.out" ] || {
+    echo "FAIL unified empty duplicate wrote output"; exit 1; }
+cat > "$T/ache-uni-reserved.ache" <<'EOF'
+fn sqrt(x: int) -> int { return x }
+fn main() -> int { print(sqrt(4)) return 0 }
+EOF
+rc=0; "$T/ache" build --target linux-riscv64 \
+    "$T/ache-uni-reserved.ache" -o "$T/ache-uni-x.out" \
+    > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 1 ] && grep -q "reserved name sqrt" \
+    "$T/ache-cli.err" || {
+    echo "FAIL unified reserved sqrt rc=$rc"; exit 1; }
+[ ! -e "$T/ache-uni-x.out" ] || {
+    echo "FAIL unified reserved wrote output"; exit 1; }
 # Existing output is refused without --force, and a
 # subset rejection preserves it byte for byte.
 printf 'sentinel' > "$T/ache-uni-keep.out"
