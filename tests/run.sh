@@ -4224,7 +4224,7 @@ else
     echo "SKIP pe structural (python3 not found)"
 fi
 # Windows driver: compiler/native/win.ache lowers the
-# int/fn/print/int-array subset to a PE32+ executable,
+# int/fn/print/array/string subset to a PE32+ executable,
 # assembled by
 # markers like the ELF native compiler (parser, PE encoder
 # and writer, subset lowering) and seed-compiled. The
@@ -4281,6 +4281,33 @@ fn main() -> int {
     let mut empty = []
     push(empty, 9)
     print(empty[0])
+    let mut joined = greeting + "!"
+    joined += "?"
+    print(joined)
+    print(slice(joined, 7, 14))
+    print(byte_at(joined, 0))
+    print(chr(65) + str(-42))
+    print(upper("aBc9") + lower("AbC9"))
+    print(trim("  pad\t"))
+    print(contains(joined, "ello"))
+    print(starts_with(joined, "hell"))
+    print(ends_with(joined, "!?"))
+    print(index_of(joined, "o"))
+    print(repeat("ab", 3))
+    let mut words = ["one", "two"]
+    push(words, "three")
+    words[0] += "!"
+    words[1] = "TWO"
+    let mut seen = ""
+    for w in words {
+        seen += w
+        push(words, "late")
+        words[1] = "changed"
+    }
+    print(seen)
+    print(len(words))
+    print(words[2] == "three")
+    print(len(words[0]))
     return 7
 }
 EOF
@@ -4319,7 +4346,6 @@ done
 printf 'sentinel' > "$T/ache-win-keep.exe"
 for src in \
     'fn main() { print(1.5) }' \
-    'fn main() { let xs = ["a"] print(xs[0]) }' \
     'fn main() { let xs = [true] print(xs[0]) }' \
     'fn main() { let xs = [[1]] print(xs[0]) }' \
     'fn main() { let xs = [1, "a"] print(xs[0]) }' \
@@ -4333,7 +4359,26 @@ for src in \
     'fn main() { let mut xs = [1] print(pop(xs)) }' \
     'fn main() { let xs = [1] let ys = copy(xs) print(ys[0]) }' \
     'let xs = [1, 2] fn main() { print(xs[0]) }' \
-    'fn main() { print("a" + "b") }' \
+    'fn main() { let xs = ["a", 1] print(xs[0]) }' \
+    'fn main() { let xs = [["a"]] print(xs[0]) }' \
+    'fn main() { let mut xs = [] push(xs, "a") }' \
+    'fn main() { let mut xs = ["a"] push(xs, 1) }' \
+    'fn main() { let mut xs = ["a"] xs[0] = 1 }' \
+    'fn main() { let xs = ["a"] let ys = ["a"] print(xs == ys) }' \
+    'fn main() { let xs = ["a"] print(xs) }' \
+    'fn main() { let xs = ["a"] let mut ys = xs print(ys[0]) }' \
+    'let xs = ["a"] fn main() { print(xs[0]) }' \
+    'fn main() { print("a" + 1) }' \
+    'fn main() { print("a" < "b") }' \
+    'fn main() { let s = "ab" print(s[0]) }' \
+    'fn main() { for c in "ab" { print(c) } }' \
+    'fn main() { print(slice("a", 1)) }' \
+    'fn main() { print(byte_at("a", "b")) }' \
+    'fn main() { print(chr("a")) }' \
+    'fn main() { let mut s = "a" s += 1 print(s) }' \
+    'fn main() { let xs = ["a"] push(xs, "b") }' \
+    'fn main() { let xs = ["a"] xs[0] = "b" }' \
+    'fn main() { print(len(1)) }' \
     'fn main() { for i in 0..3 { print(i) } }' \
     'fn main() { print(nope) }' \
     'fn main() { print(9223372036854775808) }' \
@@ -4436,11 +4481,18 @@ text_bytes = d[text["ptr"]:text["ptr"] + text["vsize"]]
 for s in [b"hello, windows", b"division by zero",
           b"shift count out of range",
           b"index out of bounds: ", b" (len ",
+          b"slice out of bounds",
+          b"byte index out of bounds",
+          b"chr out of range",
+          b"repeat: result too large",
+          b"one", b"three", b"changed",
           b"out of memory"]:
     if s not in data_bytes:
         fail(f"{s!r} not in .data")
 if b"hello, windows" in text_bytes:
     fail("greeting leaked into .text")
+if b"three" in text_bytes:
+    fail("string literal leaked into .text")
 # Entry stub: sub rsp, 40 then GetStdHandle(-11) through
 # the IAT, and an ExitProcess call through the IAT exists.
 eq("entry sub rsp,40", text_bytes[:4],
@@ -4480,6 +4532,10 @@ if command -v objdump > /dev/null 2>&1; then
         "$T/ache-win-fib.exe" > "$T/ache-win.objdump-full"
     grep -Eq '\[[a-z0-9]+\+[a-z0-9]+\*8\+0x0\]' \
         "$T/ache-win.objdump-full" || { echo "FAIL win objdump indexed addressing"; exit 1; }
+    grep -Eq 'movzx[[:space:]]+r8d,BYTE PTR \[r14\+rax\*1\+0x0\]' \
+        "$T/ache-win.objdump-full" || { echo "FAIL win objdump byte load"; exit 1; }
+    grep -Eq 'mov[[:space:]]+BYTE PTR \[r14\+rax\*1\+0x0\],r8b' \
+        "$T/ache-win.objdump-full" || { echo "FAIL win objdump byte store"; exit 1; }
 else
     echo "SKIP win objdump (objdump not found)"
 fi
@@ -4660,7 +4716,7 @@ else
 fi
 
 # macOS driver: compiler/native/mac.ache lowers the
-# int/fn/print/int-array subset to an arm64 Mach-O
+# int/fn/print/array/string subset to an arm64 Mach-O
 # executable,
 # assembled by markers like the Windows driver (parser,
 # Mach-O encoder and writer, subset lowering) and
@@ -4723,6 +4779,33 @@ fn main() -> int {
     let mut empty = []
     push(empty, 9)
     print(empty[0])
+    let mut joined = greeting + "!"
+    joined += "?"
+    print(joined)
+    print(slice(joined, 7, 14))
+    print(byte_at(joined, 0))
+    print(chr(65) + str(-42))
+    print(upper("aBc9") + lower("AbC9"))
+    print(trim("  pad\t"))
+    print(contains(joined, "ello"))
+    print(starts_with(joined, "hell"))
+    print(ends_with(joined, "!?"))
+    print(index_of(joined, "o"))
+    print(repeat("ab", 3))
+    let mut words = ["one", "two"]
+    push(words, "three")
+    words[0] += "!"
+    words[1] = "TWO"
+    let mut seen = ""
+    for w in words {
+        seen += w
+        push(words, "late")
+        words[1] = "changed"
+    }
+    print(seen)
+    print(len(words))
+    print(words[2] == "three")
+    print(len(words[0]))
     return 7
 }
 EOF
@@ -4758,7 +4841,6 @@ done
 printf 'sentinel' > "$T/ache-mac-keep"
 for src in \
     'fn main() { print(1.5) }' \
-    'fn main() { let xs = ["a"] print(xs[0]) }' \
     'fn main() { let xs = [true] print(xs[0]) }' \
     'fn main() { let xs = [[1]] print(xs[0]) }' \
     'fn main() { let xs = [1, "a"] print(xs[0]) }' \
@@ -4772,7 +4854,26 @@ for src in \
     'fn main() { let mut xs = [1] print(pop(xs)) }' \
     'fn main() { let xs = [1] let ys = copy(xs) print(ys[0]) }' \
     'let xs = [1, 2] fn main() { print(xs[0]) }' \
-    'fn main() { print("a" + "b") }' \
+    'fn main() { let xs = ["a", 1] print(xs[0]) }' \
+    'fn main() { let xs = [["a"]] print(xs[0]) }' \
+    'fn main() { let mut xs = [] push(xs, "a") }' \
+    'fn main() { let mut xs = ["a"] push(xs, 1) }' \
+    'fn main() { let mut xs = ["a"] xs[0] = 1 }' \
+    'fn main() { let xs = ["a"] let ys = ["a"] print(xs == ys) }' \
+    'fn main() { let xs = ["a"] print(xs) }' \
+    'fn main() { let xs = ["a"] let mut ys = xs print(ys[0]) }' \
+    'let xs = ["a"] fn main() { print(xs[0]) }' \
+    'fn main() { print("a" + 1) }' \
+    'fn main() { print("a" < "b") }' \
+    'fn main() { let s = "ab" print(s[0]) }' \
+    'fn main() { for c in "ab" { print(c) } }' \
+    'fn main() { print(slice("a", 1)) }' \
+    'fn main() { print(byte_at("a", "b")) }' \
+    'fn main() { print(chr("a")) }' \
+    'fn main() { let mut s = "a" s += 1 print(s) }' \
+    'fn main() { let xs = ["a"] push(xs, "b") }' \
+    'fn main() { let xs = ["a"] xs[0] = "b" }' \
+    'fn main() { print(len(1)) }' \
     'fn main() { for i in 0..3 { print(i) } }' \
     'fn main() { print(nope) }' \
     'fn main() { print(9223372036854775808) }' \
@@ -4866,11 +4967,18 @@ text_bytes = d[text["secs"][0]["offset"]:
 for s in [b"hello, macos", b"division by zero",
           b"shift count out of range",
           b"index out of bounds: ", b" (len ",
+          b"slice out of bounds",
+          b"byte index out of bounds",
+          b"chr out of range",
+          b"repeat: result too large",
+          b"one", b"three", b"changed",
           b"out of memory"]:
     if s not in data_bytes:
         fail(f"{s!r} not in __data")
 if b"hello, macos" in text_bytes:
     fail("greeting leaked into __text")
+if b"three" in text_bytes:
+    fail("string literal leaked into __text")
 # Entry stub initializes the string global, calls main,
 # then exits via svc: first bl targets inside __text and
 # an svc #0x80 word exists.
@@ -4929,6 +5037,10 @@ if [ -n "$LLVM_OBJDUMP" ]; then
     grep -Eq 'sdiv[[:space:]]+x0, x0, x1' "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump sdiv"; exit 1; }
     grep -Eq 'ldr[[:space:]]+x0, \[x1, x0, lsl #3\]' "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump indexed load"; exit 1; }
     grep -Eq 'str[[:space:]]+x20, \[x1, x0, lsl #3\]' "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump indexed store"; exit 1; }
+    grep -Eq 'ldrb[[:space:]]+w[0-9]+, \[x[0-9]+, x[0-9]+\]' \
+        "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump byte load"; exit 1; }
+    grep -Eq 'strb[[:space:]]+w[0-9]+, \[x[0-9]+, x[0-9]+\]' \
+        "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump byte store"; exit 1; }
     if grep -q '<unknown>' "$T/ache-mac.objdump-d"; then
         echo "FAIL mac objdump unknown instruction"; exit 1
     fi
