@@ -95,7 +95,15 @@ text content block containing a JSON object; parse it.
 ## The conversion contract
 
 `convert_library` either returns Ache code that passes
-`check_ache`, or refuses with per-line diagnostics. It never
+`check_ache`, or refuses. Python and JavaScript libraries need
+a driver: a `main` (Python: an `if __name__ == "__main__":`
+block or a top-level driver the converter turns into `main`;
+JavaScript: top-level driver code). Without one the result is
+`ok: false` with code `converted-code-fails-check` and the
+converted code still present in `ache_code` for inspection.
+Go, Rust and C libraries gain an empty `fn main()` instead.
+A refusal proper carries per-line diagnostics and
+`ache_code: null`. It never
 guesses and never emits silently-wrong code. A refusal is a
 successful, useful answer: it tells the agent exactly which line
 and construct to rewrite, inline, or annotate, after which

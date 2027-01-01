@@ -389,6 +389,55 @@ def tool_language_reference(a):
                                 for kv in sorted(REFERENCE.items()))}
 
 
+def diff_verdict(orig, conv_run, conv):
+    """Timeout on either side is inconclusive, never identical."""
+    if orig.get("timed_out") or conv_run.get("timed_out") \
+            or orig.get("sandbox_unavailable") \
+            or conv_run.get("sandbox_unavailable"):
+        return {"ok": False, "identical": False,
+                "stage": "timeout" if (orig.get("timed_out")
+                                       or conv_run.get(
+                                           "timed_out"))
+                else "runtime",
+                "diagnostics": [{
+                    "line": 0, "code": "inconclusive",
+                    "message": "a side timed out or the sandbox "
+                               "is unavailable; equality is "
+                               "not proven"}],
+                "original": {"rc": orig["rc"],
+                             "stdout": orig["stdout"],
+                             "stderr": orig["stderr"]},
+                "converted": {"rc": conv_run.get("rc"),
+                              "stdout": conv_run.get("stdout"),
+                              "stderr": conv_run.get("stderr")},
+                "ache_code": conv["ache_code"],
+                "convert_ms": conv["convert_ms"]}
+    same = orig["stdout"] == conv_run.get("stdout") and \
+        orig["rc"] == conv_run.get("rc") and \
+        not orig.get("output_truncated") and \
+        not conv_run.get("output_truncated")
+    return {"ok": same, "identical": same,
+            "original": {"rc": orig["rc"],
+                         "stdout": orig["stdout"],
+                         "stderr": orig["stderr"]},
+            "converted": {"rc": conv_run.get("rc"),
+                          "stdout": conv_run.get("stdout"),
+                          "stderr": conv_run.get("stderr")},
+            "ache_code": conv["ache_code"],
+            "convert_ms": conv["convert_ms"]}
+
+
+def tool_path(env_name, prog):
+    """Resolve a toolchain: env override must be a real
+    executable file, bare names resolve through PATH."""
+    v = os.environ.get(env_name)
+    if v:
+        if os.path.isfile(v) and os.access(v, os.X_OK):
+            return v
+        return shutil.which(v) if os.sep not in v else None
+    return shutil.which(prog)
+
+
 def tool_differential_test(a):
     lang = (a.get("language") or "python").lower()
     code = a.get("code") or ""
@@ -398,8 +447,8 @@ def tool_differential_test(a):
                 "diagnostics": conv["diagnostics"]}
     with tempfile.TemporaryDirectory(prefix="ache-mcp-") as d:
         if lang == "c":
-            cc = os.environ.get("ACHE_CC") or shutil.which("cc")
-            if not cc or not os.access(cc, os.X_OK):
+            cc = tool_path("ACHE_CC", "cc")
+            if not cc:
                 return {"ok": False, "stage": "runtime",
                         "diagnostics": [{
                             "line": 0,
@@ -425,21 +474,10 @@ def tool_differential_test(a):
             orig = run_limited([exe_path], timeout=30, cwd=d,
                                isolate=True)
             conv_run = tool_run_ache({"code": conv["ache_code"]})
-            same = orig["stdout"] == conv_run.get("stdout") and \
-                orig["rc"] == conv_run.get("rc")
-            return {"ok": same, "identical": same,
-                    "original": {"rc": orig["rc"],
-                                 "stdout": orig["stdout"],
-                                 "stderr": orig["stderr"]},
-                    "converted": {"rc": conv_run.get("rc"),
-                                  "stdout": conv_run.get("stdout"),
-                                  "stderr": conv_run.get("stderr")},
-                    "ache_code": conv["ache_code"],
-                    "convert_ms": conv["convert_ms"]}
+            return diff_verdict(orig, conv_run, conv)
         if lang in ("rust", "rs"):
-            rustc = os.environ.get("ACHE_RUSTC") or \
-                shutil.which("rustc")
-            if not rustc or not os.access(rustc, os.X_OK):
+            rustc = tool_path("ACHE_RUSTC", "rustc")
+            if not rustc:
                 return {"ok": False, "stage": "runtime",
                         "diagnostics": [{
                             "line": 0,
@@ -467,19 +505,9 @@ def tool_differential_test(a):
             orig = run_limited(argv, timeout=30, cwd=d,
                                isolate=True)
             conv_run = tool_run_ache({"code": conv["ache_code"]})
-            same = orig["stdout"] == conv_run.get("stdout") and \
-                orig["rc"] == conv_run.get("rc")
-            return {"ok": same, "identical": same,
-                    "original": {"rc": orig["rc"],
-                                 "stdout": orig["stdout"],
-                                 "stderr": orig["stderr"]},
-                    "converted": {"rc": conv_run.get("rc"),
-                                  "stdout": conv_run.get("stdout"),
-                                  "stderr": conv_run.get("stderr")},
-                    "ache_code": conv["ache_code"],
-                    "convert_ms": conv["convert_ms"]}
+            return diff_verdict(orig, conv_run, conv)
         if lang in ("go", "golang"):
-            go = os.environ.get("ACHE_GO") or shutil.which("go")
+            go = tool_path("ACHE_GO", "go")
             if not go:
                 return {"ok": False, "stage": "runtime",
                         "diagnostics": [{
@@ -490,10 +518,10 @@ def tool_differential_test(a):
                                        "differential-test go "
                                        "(set ACHE_GO)"}]}
             orig_path = os.path.join(d, "main.go")
-            argv = [go, "run", orig_path]
+            argv = [go, "build", "-o", os.path.join(d, "orig"),
+                    orig_path]
         elif lang in ("javascript", "js"):
-            node = os.environ.get("ACHE_NODE") or \
-                shutil.which("node")
+            node = tool_path("ACHE_NODE", "node")
             if not node:
                 return {"ok": False, "stage": "runtime",
                         "diagnostics": [{
@@ -508,6 +536,17 @@ def tool_differential_test(a):
             argv = [sys.executable, orig_path]
         with open(orig_path, "w") as f:
             f.write(code)
+        if lang in ("go", "golang"):
+            comp = run_limited(argv, timeout=60, cwd=d,
+                               isolate=True, as_limit=8 << 30)
+            if comp["rc"] != 0:
+                return {"ok": False, "stage": "runtime",
+                        "diagnostics": [{
+                            "line": 0,
+                            "code": "go-compile-failed",
+                            "message": comp["stderr"][:2000]}],
+                        "ache_code": conv["ache_code"]}
+            argv = [os.path.join(d, "orig")]
         # Node/V8 reserves >1GB of virtual address space
         # before running; the Python/Ache limit OOMs it.
         orig = run_limited(
@@ -515,16 +554,7 @@ def tool_differential_test(a):
             as_limit=(8 << 30)
             if argv[0].endswith(("node", "go")) else (1 << 30))
     conv_run = tool_run_ache({"code": conv["ache_code"]})
-    same = orig["stdout"] == conv_run.get("stdout") and \
-        orig["rc"] == conv_run.get("rc")
-    return {"ok": same, "identical": same,
-            "original": {"rc": orig["rc"], "stdout": orig["stdout"],
-                         "stderr": orig["stderr"]},
-            "converted": {"rc": conv_run.get("rc"),
-                          "stdout": conv_run.get("stdout"),
-                          "stderr": conv_run.get("stderr")},
-            "ache_code": conv["ache_code"],
-            "convert_ms": conv["convert_ms"]}
+    return diff_verdict(orig, conv_run, conv)
 
 
 def tool_estimate_footprint(a):
