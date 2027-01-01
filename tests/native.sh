@@ -727,6 +727,74 @@ cmp "$tmp/reference.out" "$tmp/actual.out"
 printf '[a/b]\n[a/b]\n[/b]\n[/b]\n[/b]\n[b]\n[a]\n[a]\n[/]\n[]\n[/]\n[a/b/c]\n[a/b/..]\n[./b]\n[a/.]\n[/x]\n[a/b/]\n[/a/b]\n[a]\n[]\n[/]\n[a]\n[a]\n[/]\n[/]\n[]\n[a/b]\n[/a]\n[]\n[/]\n[a]\n[b.txt]\n[b]\n[]\n[]\n[b.txt]\n[a]\n[.]\n[..]\n[.txt]\n[]\n[]\n[]\n[]\n[]\n[.gz]\n[.]\n[.b]\n[]\n[.d]\n[.z]\n[]\n[]\n[]\n[b]\n[b]\n[.gitignore]\n[a.tar]\n[a]\n[.a]\n[..]\n[]\n[]\n[c]\n[y]\n[..txt]\n[.a]\n' \
     | cmp - "$tmp/actual.out"
 echo "PASS native path_join path_dir path_base path_ext path_stem differential"
+# env_get and env_has match the C backend's getenv wrappers: a
+# missing name reads as "" and false without trapping, a
+# set-but-empty value reads as "" and true, and a value may
+# itself contain '='. now_ms is wall-clock epoch milliseconds,
+# monotonic_ms never goes backwards, and sleep_ms waits at
+# least roughly the requested time (lower bound only, since
+# scheduling may overshoot). The clock values themselves cannot
+# be pinned, so both binaries must print the same properties.
+cat >envtime.ache <<'EOF'
+fn main() -> int {
+    print("[" + env_get("ACHE_NATIVE_SET") + "]")
+    print(env_has("ACHE_NATIVE_SET"))
+    print(len(env_get("ACHE_NATIVE_EMPTY")))
+    print(env_has("ACHE_NATIVE_EMPTY"))
+    print(len(env_get("ACHE_NATIVE_MISSING_XYZ")))
+    print(env_has("ACHE_NATIVE_MISSING_XYZ"))
+    print("[" + env_get("ACHE_NATIVE_EQ") + "]")
+    print(env_has("ACHE_NATIVE"))
+    print(env_has("ACHE_NATIVE_SETX"))
+    print(len(env_get("")))
+    print(env_has(""))
+    print(now_ms() > 1700000000000)
+    let a = monotonic_ms()
+    sleep_ms(30)
+    let b = monotonic_ms()
+    print(b >= a)
+    print(b - a >= 10)
+    sleep_ms(0)
+    print(now_ms() >= now_ms() - 1000)
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 envtime.ache envtime.bin
+timeout 30 env -i PATH=/none ACHE_NATIVE_SET=hello ACHE_NATIVE_EMPTY= \
+    ACHE_NATIVE_EQ=a=b ./envtime.bin >"$tmp/actual.out"
+"$tmp/seed" check envtime.ache >/dev/null
+"$tmp/seed" emit-c envtime.ache >"$tmp/envtime.c"
+cc -O1 "$tmp/envtime.c" -o "$tmp/envtime.ref"
+timeout 30 env -i PATH=/none ACHE_NATIVE_SET=hello ACHE_NATIVE_EMPTY= \
+    ACHE_NATIVE_EQ=a=b "$tmp/envtime.ref" >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+printf '[hello]\n1\n0\n1\n0\n0\n[a=b]\n0\n0\n0\n0\n1\n1\n1\n1\n' \
+    | cmp - "$tmp/actual.out"
+echo "PASS native env_get env_has now_ms monotonic_ms sleep_ms differential"
+# A negative sleep traps with the C backend's exact message and
+# exit code, before sleeping.
+cat >sleepneg.ache <<'EOF'
+fn main() -> int {
+    sleep_ms(0 - 1)
+    print("unreachable")
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 sleepneg.ache sleepneg.bin
+status=0
+timeout 30 env -i PATH=/none ./sleepneg.bin \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+[[ $status == 1 && ! -s "$tmp/actual.out" ]]
+printf 'sleep_ms: negative duration\n' | cmp - "$tmp/actual.err"
+"$tmp/seed" emit-c sleepneg.ache >"$tmp/sleepneg.c"
+cc -O1 "$tmp/sleepneg.c" -o "$tmp/sleepneg.ref"
+status=0
+"$tmp/sleepneg.ref" >"$tmp/reference.out" 2>"$tmp/reference.err" \
+    || status=$?
+[[ $status == 1 ]]
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+echo "PASS native sleep_ms negative duration trap"
 # Wrong-arity calls reject cleanly (rc 1, no output), as the
 # checker rejects them, instead of reading unset registers.
 while IFS='|' read -r name src; do
@@ -769,6 +837,14 @@ path_ext|fn main() -> int { print(path_ext()) return 0 }
 path_ext|fn main() -> int { print(path_ext("a", "b")) return 0 }
 path_stem|fn main() -> int { print(path_stem()) return 0 }
 path_stem|fn main() -> int { print(path_stem("a", "b")) return 0 }
+env_get|fn main() -> int { print(env_get()) return 0 }
+env_get|fn main() -> int { print(env_get("a", "b")) return 0 }
+env_has|fn main() -> int { print(env_has()) return 0 }
+env_has|fn main() -> int { print(env_has("a", "b")) return 0 }
+now_ms|fn main() -> int { print(now_ms(1)) return 0 }
+monotonic_ms|fn main() -> int { print(monotonic_ms(1)) return 0 }
+sleep_ms|fn main() -> int { sleep_ms() return 0 }
+sleep_ms|fn main() -> int { sleep_ms(1, 2) return 0 }
 split|fn main() -> int { print(len(split(""))) return 0 }
 arg_count|fn main() -> int { print(arg_count(1)) return 0 }
 print|fn main() -> int { print() return 0 }
@@ -849,8 +925,27 @@ path_dir|fn main() -> int { print(path_dir(65)) return 0 }
 path_base|fn main() -> int { print(path_base(65)) return 0 }
 path_ext|fn main() -> int { print(path_ext(true)) return 0 }
 path_stem|fn main() -> int { print(path_stem(1.5)) return 0 }
+env_get|fn main() -> int { print(env_get(65)) return 0 }
+env_get|fn main() -> int { print(env_get(true)) return 0 }
+env_has|fn main() -> int { print(env_has(65)) return 0 }
+sleep_ms|fn main() -> int { sleep_ms("x") return 0 }
+sleep_ms|fn main() -> int { sleep_ms(1.5) return 0 }
 KIND_EOF
 echo "PASS native string kind rejections"
+# sleep_ms returns void, so using its value rejects cleanly
+# instead of reading whatever the runtime left in rax.
+printf '%s\n' 'fn main() -> int { print(sleep_ms(0)) return 0 }' \
+    >voidsleep.ache
+status=0
+timeout 30 env -i PATH=/none ./N3 voidsleep.ache voidsleep.unsupported \
+    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -e voidsleep.unsupported && ! -s "$tmp/out" ]]
+grep -Fxq "native subset: sleep_ms returns void" "$tmp/err"
+if "$tmp/seed" check voidsleep.ache </dev/null >/dev/null 2>&1; then
+    echo "seed checker accepted print(sleep_ms(0))"
+    exit 1
+fi
+echo "PASS native sleep_ms void rejection"
 # Maps: the example must match its expected output, and each probe
 # below must match the seed C backend byte for byte (stdout, stderr
 # and exit status). len(map) is not in the language, so map_len is

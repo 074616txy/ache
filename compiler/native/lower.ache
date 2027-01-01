@@ -1753,7 +1753,8 @@ fn native_check_assign_alias(idx: int, shadow: string) {
 // Checked before any argument is lowered, so a wrong-arity call
 // rejects cleanly instead of reading an unset argument register.
 fn native_arity(name: string) -> int {
-    if name == "arg_count" || name == "map_new" { return 0 }
+    if name == "arg_count" || name == "map_new" ||
+       name == "now_ms" || name == "monotonic_ms" { return 0 }
     if name == "len" || name == "str" || name == "chr" ||
        name == "is_digit" || name == "is_hex_digit" || name == "arg" || name == "read_file" ||
        name == "make_executable" || name == "exit" || name == "print" ||
@@ -1763,6 +1764,7 @@ fn native_arity(name: string) -> int {
        name == "trim" || name == "is_alpha" || name == "is_space" ||
        name == "path_dir" || name == "path_base" ||
        name == "path_ext" || name == "path_stem" ||
+       name == "env_get" || name == "env_has" || name == "sleep_ms" ||
        name == "parse_float" || name == "str_float" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
        name == "floor" || name == "ceil" || name == "sqrt" ||
@@ -2283,6 +2285,37 @@ fn call_native(i: int, stmt_pos: int) -> int {
         else if name == "path_ext" { emit_call(rt[59]) }
         else { emit_call(rt[60]) }
         return 2
+    } else if name == "env_get" || name == "env_has" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native(name + " type") }
+        // rt[61] is the shared environment lookup: the value
+        // pointer, or 0 when the name is not set. env_get reads
+        // a missing name as "" and env_has as false, exactly as
+        // the C backend's getenv wrappers do; a set-but-empty
+        // value is "" and true.
+        emit_call(rt[61])
+        if name == "env_has" {
+            emit_test_rr(rax, rax)
+            emit_mov_imm32(rax, 0)
+            emit_setcc(5, rax)
+            return 6
+        }
+        let present = label_new()
+        emit_test_rr(rax, rax)
+        emit_jcc(5, present)
+        emit_lea_rip(rax, pool(""))
+        label_define(present)
+        return 2
+    } else if name == "now_ms" || name == "monotonic_ms" {
+        check_arity(name, nargs, 0)
+        if name == "now_ms" { emit_call(rt[62]) }
+        else { emit_call(rt[63]) }
+    } else if name == "sleep_ms" {
+        check_arity(name, nargs, 1)
+        check_stmt_call(name, stmt_pos)
+        if k != 1 { fail_native("sleep_ms type") }
+        emit_call(rt[64])
+        return 7
     } else if name == "arg_count" {
         check_arity(name, nargs, 0)        emit_mov_load_rip_add(rax, rt[0], 16)
     } else if name == "arg" {
@@ -3782,6 +3815,62 @@ fn native_maps() {
     emit_epilogue()
 }
 
+// Environment lookup for env_get/env_has: name in rdi, the
+// value pointer in rax, or 0 when the name is not set. There is
+// no libc here, so this walks the envp array the kernel left on
+// the initial stack: argv sits at BSS +24 with argc at +16, and
+// envp follows argv and its null terminator -- the same walk
+// the map hash seed makes to reach auxv. The first entry whose
+// bytes match the name up to an '=' wins, as with getenv; the
+// value is borrowed in place, like an argv string, since
+// strings here are immutable and never freed or moved. An
+// entry with no '=' never matches, and neither does a name
+// that is a proper prefix of an entry's name; an empty name
+// never matches either, as with getenv, even against an
+// entry that starts with '='. No calls, so only caller-saved
+// registers are spent.
+fn emit_env_lookup() {
+    let next_entry = label_new()
+    let compare = label_new()
+    let name_done = label_new()
+    let advance = label_new()
+    let miss = label_new()
+    emit_movzx_byte_mem(rax, rdi, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, miss)
+    emit_mov_load_rip_add(rax, rt[0], 16)
+    emit_inc_rr(rax)
+    emit_imul_imm8(rax, rax, 8)
+    emit_mov_load_rip_add(rcx, rt[0], 24)
+    emit_add_rr(rax, rcx)
+    label_define(next_entry)
+    emit_mov_load_mem(rsi, rax, 0)
+    emit_test_rr(rsi, rsi)
+    emit_jcc(4, miss)
+    emit_xor_rr(rcx, rcx)
+    label_define(compare)
+    emit_movzx_byte_indexed(rdx, rdi, rcx, 0, 0)
+    emit_test_rr(rdx, rdx)
+    emit_jcc(4, name_done)
+    emit_movzx_byte_indexed(r8, rsi, rcx, 0, 0)
+    emit_cmp_rr(rdx, r8)
+    emit_jcc(5, advance)
+    emit_inc_rr(rcx)
+    emit_jmp(compare)
+    label_define(name_done)
+    emit_movzx_byte_indexed(rdx, rsi, rcx, 0, 0)
+    emit_cmp_imm8(rdx, 61)
+    emit_jcc(5, advance)
+    emit_lea_indexed(rax, rsi, rcx, 0, 1)
+    emit_ret()
+    label_define(advance)
+    emit_add_imm8(rax, 8)
+    emit_jmp(next_entry)
+    label_define(miss)
+    emit_xor_rr(rax, rax)
+    emit_ret()
+}
+
 fn native_runtime() {
     label_define(rt[2])
     emit_arena_alloc(rt[0], 0, trap("out of memory"))
@@ -3951,6 +4040,32 @@ fn native_runtime() {
     emit_path_ext_stem(rt[4], rt[9], false)
     label_define(rt[60])
     emit_path_ext_stem(rt[4], rt[9], true)
+    label_define(rt[61])
+    emit_env_lookup()
+    let now_fail = label_new()
+    let now_range = label_new()
+    label_define(rt[62])
+    emit_clock_ms(0, now_fail, now_range)
+    label_define(now_fail)
+    emit_trap_stub(pool("now_ms: clock failed\n"), 21, rt[5])
+    label_define(now_range)
+    emit_trap_stub(pool("now_ms: out of range\n"), 21, rt[5])
+    let mono_fail = label_new()
+    let mono_range = label_new()
+    label_define(rt[63])
+    emit_clock_ms(1, mono_fail, mono_range)
+    label_define(mono_fail)
+    emit_trap_stub(pool("monotonic_ms: clock failed\n"), 27, rt[5])
+    label_define(mono_range)
+    emit_trap_stub(pool("monotonic_ms: out of range\n"), 27, rt[5])
+    let sleep_neg = label_new()
+    let sleep_fail = label_new()
+    label_define(rt[64])
+    emit_sleep_ms(sleep_neg, sleep_fail)
+    label_define(sleep_neg)
+    emit_trap_stub(pool("sleep_ms: negative duration\n"), 28, rt[5])
+    label_define(sleep_fail)
+    emit_trap_stub(pool("sleep_ms: sleep failed\n"), 23, rt[5])
     native_arrays()
     native_io()
     native_maps()
@@ -4265,9 +4380,11 @@ fn lower_program(prog: int) {
     // the string last_index_of and count, rt[44..48] are upper,
     // trim, trim_chars, is_alpha and is_space, rt[49..55] are
     // starts_with, ends_with, index_of_from, repeat, pad_left,
-    // pad_right and parse_int, and rt[56..60] are path_join,
-    // path_dir, path_base, path_ext and path_stem.
-    while i < 61 { push(rt, label_new()) i += 1 }
+    // pad_right and parse_int, rt[56..60] are path_join,
+    // path_dir, path_base, path_ext and path_stem, rt[61] is
+    // the shared env_get/env_has lookup, and rt[62..64] are
+    // now_ms, monotonic_ms and sleep_ms.
+    while i < 65 { push(rt, label_new()) i += 1 }
     register_float_runtime()
     collect_native(prog)
     if cc_decl_count != 0 && cc_decl_count != 22 {
