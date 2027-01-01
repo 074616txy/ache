@@ -1524,16 +1524,18 @@ static void gen_expr(int idx) {
                 int ty = infer(arg);
                 if (ty == TY_STR) {
                     printf("puts("); gen_expr(arg); printf(")");
+                } else if (ty == TY_INT || ty == TY_UNKNOWN) {
+                    printf("ache_print_int((int64_t)(");
+                    gen_expr(arg);
+                    printf("))");
                 } else {
                     /* a float prints exactly as str_float formats it
                        (shortest round-trip), never %g's six digits */
-                    const char *fmt = ty==TY_FLOAT ? "%s" :
-                                      ty==TY_BOOL ? "%d" : "%lld";
+                    const char *fmt = ty==TY_FLOAT ? "%s" : "%d";
                     printf("printf(\"%s\\n\", ", fmt);
                     if (ty==TY_FLOAT) printf("ache_str_float(");
-                    if (ty==TY_INT || ty==TY_UNKNOWN) printf("(long long)(");
                     gen_expr(arg);
-                    if (ty==TY_FLOAT || ty==TY_INT || ty==TY_UNKNOWN) printf(")");
+                    if (ty==TY_FLOAT) printf(")");
                     printf(")");
                 }
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==3 && !strncmp(nodes[f].s,"len",3)) {
@@ -1687,16 +1689,23 @@ static void gen_expr(int idx) {
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==6 && !strncmp(nodes[f].s,"eprint",6)) {
                 int arg = nodes[f].next;
                 int ty = infer(arg);
-                const char *fmt = ty==TY_STR || ty==TY_FLOAT ? "%s" : "%lld";
-                const char *ety = ty==TY_STR || ty==TY_FLOAT ? "const char*" : "long long";
-                /* flush stdout first so print/eprint keep their
-                   order when both streams land in one file */
-                printf("({ %s _ache_eprint_v = ", ety);
-                if (ty==TY_FLOAT) printf("ache_str_float(");
-                else if (ty!=TY_STR) printf("(long long)(");
-                gen_expr(arg);
-                if (ty!=TY_STR) printf(")");
-                printf("; fflush(stdout); fprintf(stderr, \"%s\\n\", _ache_eprint_v); })", fmt);
+                if (ty == TY_INT || ty == TY_UNKNOWN) {
+                    /* ache_eprint_int flushes stdout after the
+                       argument has evaluated, keeping print/eprint
+                       order when both streams land in one file */
+                    printf("ache_eprint_int((int64_t)(");
+                    gen_expr(arg);
+                    printf("))");
+                } else {
+                    const char *fmt = ty==TY_STR || ty==TY_FLOAT ? "%s" : "%lld";
+                    const char *ety = ty==TY_STR || ty==TY_FLOAT ? "const char*" : "long long";
+                    printf("({ %s _ache_eprint_v = ", ety);
+                    if (ty==TY_FLOAT) printf("ache_str_float(");
+                    else if (ty!=TY_STR) printf("(long long)(");
+                    gen_expr(arg);
+                    if (ty!=TY_STR) printf(")");
+                    printf("; fflush(stdout); fprintf(stderr, \"%s\\n\", _ache_eprint_v); })", fmt);
+                }
             } else if (nodes[f].kind == N_FIELD) {
                 int pt = variant_payload(nodes[nodes[f].child].s, nodes[nodes[f].child].n, nodes[f].s, nodes[f].n);
                 const char *field = pt==TY_FLOAT ? "f" : pt==TY_STR ? "s" : "i";
@@ -3897,7 +3906,62 @@ static void gen_program(int prog) {
            "  if (c < 1 || c > 255) { fprintf(stderr, \"chr out of range\\n\"); exit(1); }\n"
            "  char* r = malloc(2); r[0] = (char)c; r[1] = 0; return r;\n"
            "}\n"
-           "static __attribute__((unused)) const char* ache_str(int64_t v) { char* r = malloc(32); snprintf(r, 32, \"%%lld\", (long long)v); return r; }\n"
+           "/* Integer formatting by hand: snprintf(\"%%lld\") and\n"
+           "   printf(\"%%lld\\n\") cost 100ns and 50ns a call in format parsing\n"
+           "   alone, and str() and print(int) are the two most common ways\n"
+           "   a program turns a number into text. Digits are generated\n"
+           "   least-significant first into a stack buffer; print writes\n"
+           "   the buffer and its newline in one fwrite. */\n"
+           "static int ache_fmt_int(int64_t v, char* buf) {\n"
+           "  static const char pairs[] =\n"
+           "    \"0001020304050607080910111213141516171819\"\n"
+           "    \"2021222324252627282930313233343536373839\"\n"
+           "    \"4041424344454647484950515253545556575859\"\n"
+           "    \"6061626364656667686970717273747576777879\"\n"
+           "    \"8081828384858687888990919293949596979899\";\n"
+           "  char tmp[20]; int n = 0;\n"
+           "  uint64_t u = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;\n"
+           "  while (u >= 100) {\n"
+           "    uint64_t q = u / 100;\n"
+           "    unsigned r = (unsigned)(u - q * 100);\n"
+           "    tmp[n++] = pairs[r * 2 + 1];\n"
+           "    tmp[n++] = pairs[r * 2];\n"
+           "    u = q;\n"
+           "  }\n"
+           "  if (u >= 10) {\n"
+           "    tmp[n++] = pairs[u * 2 + 1];\n"
+           "    tmp[n++] = pairs[u * 2];\n"
+           "  } else {\n"
+           "    tmp[n++] = (char)('0' + u);\n"
+           "  }\n"
+           "  char* o = buf;\n"
+           "  if (v < 0) *o++ = '-';\n"
+           "  while (n) *o++ = tmp[--n];\n"
+           "  *o = 0;\n"
+           "  return (int)(o - buf);\n"
+           "}\n"
+           "static __attribute__((unused)) const char* ache_str(int64_t v) {\n"
+           "  char buf[24];\n"
+           "  int n = ache_fmt_int(v, buf);\n"
+           "  char* r = malloc((size_t)n + 1);\n"
+           "  memcpy(r, buf, (size_t)n + 1);\n"
+           "  return r;\n"
+           "}\n"
+           "static __attribute__((unused)) int ache_print_int(int64_t v) {\n"
+           "  char buf[24];\n"
+           "  int n = ache_fmt_int(v, buf);\n"
+           "  buf[n] = '\\n';\n"
+           "  return (int)fwrite(buf, 1, (size_t)n + 1, stdout);\n"
+           "}\n"
+           "static __attribute__((unused)) int ache_eprint_int(int64_t v) {\n"
+           "  /* flush stdout first so print/eprint keep their order when\n"
+           "     both streams land in one file, as the fprintf form did */\n"
+           "  fflush(stdout);\n"
+           "  char buf[24];\n"
+           "  int n = ache_fmt_int(v, buf);\n"
+           "  buf[n] = '\\n';\n"
+           "  return (int)fwrite(buf, 1, (size_t)n + 1, stderr);\n"
+           "}\n"
            "static __attribute__((unused)) int64_t ache_parse_int(const char* s) {\n"
            "  const char* p = s;\n"
            "  while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n"
