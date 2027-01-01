@@ -1099,6 +1099,22 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("path_stem type") }
         emit_call(rt[72]) return 2
+    } else if name == "env_get" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("env_get type") }
+        emit_call(rt[98]) return 2
+    } else if name == "env_has" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("env_has type") }
+        emit_call(rt[99])
+    } else if name == "write_file" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 { fail_native("write_file type") }
+        emit_call(rt[100])
+    } else if name == "append_file" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 { fail_native("append_file type") }
+        emit_call(rt[101])
     } else if name == "exit" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("exit type") }
@@ -3200,6 +3216,180 @@ fn native_path() {
     emit_path_ext_stem(rt[4], rt[9], true)
 }
 
+// env_get/env_has and write_file/append_file, as in C. The
+// lookup helper (rt[102]) takes the name in rdi and returns a
+// pointer to the value after '=' in the first matching envp
+// entry, or 0 when absent; envp follows argv and its null, so
+// it is argv + (argc + 1) * 8 from the BSS slots the entry
+// stored. Matching is getenv's: an empty name never matches,
+// otherwise the name must match the entry byte for byte and be
+// followed by '=' -- so a name containing '=' can still match
+// an entry like "A=B=value", exactly as glibc getenv does, and
+// a present-but-empty value returns a pointer to the null byte.
+fn native_env() {
+    // Slots: -8 name, -16 envp cursor, -24 entry.
+    label_define(rt[102])
+    emit_prologue(4)
+    emit_mov_store_rbp(-8, rdi)
+    let absent = label_new()
+    emit_movzx_byte_mem(rax, rdi, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, absent)
+    emit_mov_load_rip_add(rax, rt[0], 16)
+    emit_inc_rr(rax)
+    emit_imul_imm8(rax, rax, 8)
+    emit_mov_load_rip_add(rcx, rt[0], 24)
+    emit_add_rr(rax, rcx)
+    emit_mov_store_rbp(-16, rax)
+    let next_entry = label_new()
+    let compare = label_new()
+    let mismatch = label_new()
+    let matched = label_new()
+    label_define(next_entry)
+    emit_mov_load_rbp(rcx, -16)
+    emit_mov_load_mem(rax, rcx, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, absent)
+    emit_mov_store_rbp(-24, rax)
+    emit_xor_rr(rcx, rcx)
+    label_define(compare)
+    emit_mov_load_rbp(rdi, -8)
+    emit_movzx_byte_indexed(rax, rdi, rcx, 0, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, matched)
+    emit_mov_load_rbp(rsi, -24)
+    emit_movzx_byte_indexed(rdx, rsi, rcx, 0, 0)
+    emit_cmp_rr(rax, rdx)
+    emit_jcc(5, mismatch)
+    emit_inc_rr(rcx)
+    emit_jmp(compare)
+    label_define(matched)
+    emit_mov_load_rbp(rsi, -24)
+    emit_movzx_byte_indexed(rax, rsi, rcx, 0, 0)
+    emit_cmp_imm8(rax, 61)
+    emit_jcc(5, mismatch)
+    emit_mov_load_rbp(rax, -24)
+    emit_add_rr(rax, rcx)
+    emit_inc_rr(rax)
+    emit_epilogue()
+    label_define(mismatch)
+    emit_mov_load_rbp(rax, -16)
+    emit_add_imm8(rax, 8)
+    emit_mov_store_rbp(-16, rax)
+    emit_jmp(next_entry)
+    label_define(absent)
+    emit_xor_rr(rax, rax)
+    emit_epilogue()
+
+    // env_get: the value, or "" when absent, as in C.
+    label_define(rt[98])
+    emit_call(rt[102])
+    emit_test_rr(rax, rax)
+    let have_value = label_new()
+    emit_jcc(5, have_value)
+    emit_lea_rip(rax, pool(""))
+    label_define(have_value)
+    emit_ret()
+
+    // env_has: presence only, an empty value still counts.
+    label_define(rt[99])
+    emit_call(rt[102])
+    emit_test_rr(rax, rax)
+    emit_mov_imm32(rax, 0)
+    emit_setcc(5, rax)
+    emit_ret()
+
+    // write_file truncates like C's fopen "wb" (unlike the
+    // deliberate O_EXCL of write_bytes); append_file is "ab".
+    // Both share the helper in rt[103] with the open flags in
+    // rdx: O_WRONLY|O_CREAT|O_TRUNC, resp. O_APPEND for O_TRUNC.
+    label_define(rt[100])
+    emit_mov_imm32(rdx, 577)
+    emit_jmp(rt[103])
+    label_define(rt[101])
+    emit_mov_imm32(rdx, 1089)
+    emit_jmp(rt[103])
+
+    // Slots: -8 path, -16 data, -24 flags, -32 fd, -40 owned
+    // (close it when done), -48 write_all result. As in C,
+    // /dev/stdout and /dev/stderr name the standard streams
+    // themselves -- written directly, never closed, and no
+    // stdout flush is needed before stderr because print is
+    // unbuffered here -- while /dev/stdin is refused. Any
+    // open, write or close failure is false, never a trap; a
+    // failed write still closes an owned fd.
+    label_define(rt[103])
+    emit_prologue(6)
+    emit_spill_args(3)
+    let fail = label_new()
+    let not_stdout = label_new()
+    let not_stderr = label_new()
+    let do_write = label_new()
+    let finish = label_new()
+    emit_mov_load_rbp(rdi, -8)
+    emit_lea_rip(rsi, pool("/dev/stdout"))
+    emit_call(rt[7])
+    emit_test_rr(rax, rax)
+    emit_jcc(5, not_stdout)
+    emit_mov_imm32(rax, 1)
+    emit_mov_store_rbp(-32, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-40, rax)
+    emit_jmp(do_write)
+    label_define(not_stdout)
+    emit_mov_load_rbp(rdi, -8)
+    emit_lea_rip(rsi, pool("/dev/stderr"))
+    emit_call(rt[7])
+    emit_test_rr(rax, rax)
+    emit_jcc(5, not_stderr)
+    emit_mov_imm32(rax, 2)
+    emit_mov_store_rbp(-32, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-40, rax)
+    emit_jmp(do_write)
+    label_define(not_stderr)
+    emit_mov_load_rbp(rdi, -8)
+    emit_lea_rip(rsi, pool("/dev/stdin"))
+    emit_call(rt[7])
+    emit_test_rr(rax, rax)
+    emit_jcc(4, fail)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_rbp(rsi, -24)
+    emit_mov_imm32(rdx, 438)
+    emit_mov_imm32(rax, 2)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(12, fail)
+    emit_mov_store_rbp(-32, rax)
+    emit_mov_imm32(rax, 1)
+    emit_mov_store_rbp(-40, rax)
+    label_define(do_write)
+    emit_mov_load_rbp(rdi, -16)
+    emit_call(rt[4])
+    emit_mov_rr(rdx, rax)
+    emit_mov_load_rbp(rdi, -32)
+    emit_mov_load_rbp(rsi, -16)
+    emit_call(rt[5])
+    emit_mov_store_rbp(-48, rax)
+    emit_mov_load_rbp(rax, -40)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, finish)
+    emit_mov_load_rbp(rdi, -32)
+    emit_mov_imm32(rax, 3)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(5, fail)
+    label_define(finish)
+    emit_mov_load_rbp(rax, -48)
+    emit_test_rr(rax, rax)
+    emit_mov_imm32(rax, 0)
+    emit_setcc(4, rax)
+    emit_epilogue()
+    label_define(fail)
+    emit_mov_imm32(rax, 0)
+    emit_epilogue()
+}
+
 fn native_runtime() {
     label_define(rt[1])
     let msg = "native runtime: IO, allocation or range error\n"
@@ -3254,6 +3444,7 @@ fn native_runtime() {
     native_dir()
     native_path()
     native_arr()
+    native_env()
     native_arrays()
     native_io()
     native_maps()
