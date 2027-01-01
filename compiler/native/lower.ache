@@ -2183,15 +2183,14 @@ fn call_native(i: int, stmt_pos: int) -> int {
     let mut nargs = 0
     let mut q = p
     while q >= 0 { nargs += 1 q = nnext[q] }
-    if nargs > 6 { fail_native("more than six arguments") }
     let want = native_arity(name)
     if want >= 0 && want != nargs { fail_native("arity " + name) }
     let first = next_slot
     next_slot += nargs
     let mut j = 0
-    let mut kinds = [0, 0, 0, 0, 0, 0]
+    let mut kinds = []
     while p >= 0 {
-        kinds[j] = expr_native(p)
+        push(kinds, expr_native(p))
         // Copy a struct/enum argument now, before later
         // arguments run and can mutate the source object.
         emit_copy_value(kinds[j])
@@ -2199,9 +2198,10 @@ fn call_native(i: int, stmt_pos: int) -> int {
         j += 1
         p = nnext[p]
     }
-    let k = kinds[0]
+    let mut k = 0
+    if nargs > 0 { k = kinds[0] }
     j = 0
-    while j < nargs {
+    while j < nargs && j < 6 {
         emit_mov_load_rbp(arg_reg(j), slot_disp(first + j))
         j += 1
     }
@@ -3111,7 +3111,24 @@ fn call_native(i: int, stmt_pos: int) -> int {
             }
             j += 1
         }
+        // Arguments past the sixth travel on the stack, last
+        // pushed first so the seventh sits at [rsp]; an odd
+        // count gets one pad slot so rsp stays 16-aligned at
+        // the call, and the caller cleans both up.
+        let stack_n = nargs - 6
+        if stack_n > 0 {
+            if stack_n % 2 == 1 { emit_push(rax) }
+            let mut sj = nargs - 1
+            while sj >= 6 {
+                emit_mov_load_rbp(rax, slot_disp(first + sj))
+                emit_push(rax)
+                sj -= 1
+            }
+        }
         emit_call(fn_labels[id])
+        if stack_n > 0 {
+            emit_add_rsp((stack_n + stack_n % 2) * 8)
+        }
         return fn_types[id]
     }
     return 1
@@ -7970,7 +7987,6 @@ fn collect_native(prog: int) {
                 }
                 p = nnext[p]
             }
-            if ar > 6 { fail_native("more than six parameters") }
             push(fn_types, ret)
             push(fn_counts, ar)
             push(fn_param_at, len(param_kinds) - ar)
@@ -8041,6 +8057,14 @@ fn lower_fn_body(i: int) {
     label_define(fn_labels[id])
     let patch = reserve_frame()
     emit_spill_args(fn_counts[id])
+    // Parameters past the sixth arrive on the stack above the
+    // return address; spill them into their home slots too.
+    let mut si = 6
+    while si < fn_counts[id] {
+        emit_mov_load_mem(rax, rbp, stack_arg_disp(si))
+        emit_mov_store_rbp(slot_disp(si), rax)
+        si += 1
+    }
     let mut p = nchild[i]
     while p >= 0 && nkind[p] == "param" {
         if ntext[p] != "->" {

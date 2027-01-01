@@ -6699,7 +6699,9 @@ timeout 30 env -i PATH=/none ./annotbool.bin >"$tmp/out"
 printf '1\n' | cmp - "$tmp/out"
 echo "PASS native let annotation validation"
 # Legal programs outside the lowered subset: the checker accepts
-# them, so the lowerer must refuse by name instead of miscompiling.
+# them, so the lowerer must refuse by name instead of
+# miscompiling. The list is empty today; the harness stays so a
+# future subset gap gets pinned here by name.
 while IFS='|' read -r want src; do
     printf '%s\n' "$src" >subset.ache
     "$tmp/seed" check subset.ache >/dev/null
@@ -6709,9 +6711,43 @@ while IFS='|' read -r want src; do
     [[ $status == 1 && ! -e subset.unsupported && ! -s "$tmp/out" ]]
     printf 'native subset: %s\n' "$want" | cmp - "$tmp/err"
 done <<'EOF'
-more than six parameters|fn f(a: int, b: int, c: int, d: int, e: int, g: int, h: int) -> int { return a } fn main() { print(f(1, 2, 3, 4, 5, 6, 7)) }
 EOF
 echo "PASS native subset rejections"
+# More than six parameters: the seventh and later arguments
+# travel on the stack, for int, string, float and struct
+# parameters alike, nested and recursive calls included.
+cat >manyparams.ache <<'EOF'
+fn sum7(a: int, b: int, c: int, d: int, e: int, f: int,
+        g: int) -> int {
+    return a + b + c + d + e + f + g
+}
+fn sum12(a: int, b: int, c: int, d: int, e: int, f: int,
+         g: int, h: int, i: int, j: int, k: int,
+         l: int) -> int {
+    return sum7(a, b, c, d, e, f, g) + h + i + j + k + l
+}
+struct P { x: int }
+fn mixed(a: int, b: string, c: float, d: bool, e: int,
+         f: string, g: P, h: float) -> string {
+    print(a + e + g.x)
+    print(str_float(c + h))
+    print(d)
+    return b + f
+}
+fn countdown(n: int, a: int, b: int, c: int, d: int, e: int,
+             f: int, g: int) -> int {
+    if n == 0 { return a + b + c + d + e + f + g }
+    return countdown(n - 1, a + 1, b, c, d, e, f, g)
+}
+fn main() {
+    print(sum7(1, 2, 3, 4, 5, 6, 7))
+    print(sum12(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
+    print(mixed(1, "ab", 1.5, true, 2, "cd", P(3), 2.5))
+    print(countdown(100, 0, 1, 2, 3, 4, 5, 6))
+}
+EOF
+run_probe manyparams
+echo "PASS native more than six parameters"
 # Global initializers may call user functions: the checker
 # proves the callee cannot touch an uninitialized global, so
 # lowering just runs the call in the init routine, in source
