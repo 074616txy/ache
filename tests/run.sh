@@ -1845,6 +1845,27 @@ err1
 out2
 42" ] || { echo "FAIL print/eprint order"; cat "$T/ache-eprintorder.out"; exit 1; }
 emit_diff "$T/ache-eprintorder.ache"
+# str/print/eprint of ints format by hand, not snprintf/printf;
+# the spellings, including INT64_MIN, and the stream order stay
+printf 'fn main() { print(str(0)) print(str(-1)) print(str(9223372036854775807)) print(str(-9223372036854775807 - 1)) print(0) print(-42) print(9223372036854775807) print(-9223372036854775807 - 1) print("out") eprint(-7) eprint(9223372036854775807) print(true) eprint(false) }\n' > "$T/ache-intfmt.ache"
+"$SEED" emit-c "$T/ache-intfmt.ache" > "$T/ache-intfmt.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-intfmt" "$T/ache-intfmt.c"
+"$T/ache-intfmt" > "$T/ache-intfmt.out" 2>&1
+[ "$(cat "$T/ache-intfmt.out")" = "0
+-1
+9223372036854775807
+-9223372036854775808
+0
+-42
+9223372036854775807
+-9223372036854775808
+out
+-7
+9223372036854775807
+1
+0" ] || { echo "FAIL int formatting"; cat "$T/ache-intfmt.out"; exit 1; }
+check_diff "$T/ache-intfmt.ache"
+emit_diff "$T/ache-intfmt.ache"
 # parse_int is strict like parse_float: surrounding whitespace and a
 # sign are fine, anything else traps instead of silently returning a
 # partial or saturated value; parse_float accepts +inf like -inf
