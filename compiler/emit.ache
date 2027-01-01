@@ -2025,6 +2025,7 @@ fn infer_compute(idx: int) -> int {
 }
 
 fn register_structs(prog: int) {
+    init_gen_bump() // summary tables reset below
     // Type names first, so fields and payloads can reference types
     // declared later in the file. Duplicate checks run in declaration
     // order, so the first duplicate reported is unchanged.
@@ -4157,8 +4158,11 @@ fn block_returns(idx: int) -> bool {
 // parameters, loop variables and match binders shadow globals.
 let mut init_current = 0
 let mut init_depth = 0
-let mut init_visited = [0]
-let mut init_nvisited = 0
+// Visited functions for the current reach, as a generation stamp
+// per declaration node: membership was a linear scan, so a reach
+// over F functions cost F^2 comparisons on top of the walk.
+let mut init_stamp = [0]
+let mut init_stamp_gen = 1
 let mut init_scope = [""]
 let mut init_nscope = 0
 let mut init_frame_base = 0 // scope entries at or below this belong to callers
@@ -4183,20 +4187,18 @@ fn init_in_scope(name: string) -> bool {
     return false
 }
 
-fn init_walk_fn(fidx: int) {
-    let mut i = 1
-    while i <= init_nvisited {
-        if init_visited[i] == fidx {
-            return
-        }
-        i += 1
+fn init_stamp_mark(fn_idx: int) {
+    while len(init_stamp) <= fn_idx {
+        push(init_stamp, 0)
     }
-    init_nvisited += 1
-    if init_nvisited == len(init_visited) {
-        push(init_visited, fidx)
-    } else {
-        init_visited[init_nvisited] = fidx
+    init_stamp[fn_idx] = init_stamp_gen
+}
+
+fn init_walk_fn(fn_idx: int) {
+    if fn_idx < len(init_stamp) && init_stamp[fn_idx] == init_stamp_gen {
+        return
     }
+    init_stamp_mark(fn_idx)
     let saved = init_nscope
     let saved_base = init_frame_base
     init_frame_base = saved
@@ -4216,6 +4218,476 @@ fn init_walk_fn(fidx: int) {
     }
     init_nscope = saved
     init_frame_base = saved_base
+}
+
+
+// Per-function summaries for the reach walk, computed once per
+// program after registration completes. Rewalking the reachable
+// call graph for every global initializer made checking quadratic
+// in globals x functions (2000 globals calling a 600-deep chain
+// took over a second of seed CPU, almost all of it re-walking
+// bodies that had already passed at a stricter threshold).
+//
+// For each function: init_sum_max is the largest global index it
+// can touch, directly or through callees, counting only
+// references its own frame does not shadow; init_sum_bound is a
+// sound upper bound on the init_depth expansion of walking its
+// body. A call from an initializer may skip the body when
+// init_sum_max < init_current (no reference can violate) and the
+// depth bound fits under the 4096 guard; otherwise the exact
+// walk below runs unchanged, so the first diagnostic, its
+// position, and depth-guard deaths are byte-identical to the
+// uncached walk. A pruned call still stamps visited, exactly as
+// expansion does: a later deeper call in the same reach is a
+// no-op in the original walk, and re-expanding it here could die
+// on depth the original never reached. Cycles are handled by
+// condensing strongly connected components: a naive memo would
+// cache a function whose walk pruned a back-edge and miss the
+// globals behind it. Summaries depend only on the AST and the
+// global/function/struct name tables, all final before the init
+// loop; init_gen is bumped at register_structs and check_program
+// entry and again before the init loop, so no summary computed
+// against partial tables can be reused. infer_gen cannot key
+// this: it bumps between every pair of reaches.
+let mut init_gen = 1
+let mut init_sum_gen = 0
+let mut init_sum_max = [0]
+let mut init_sum_bound = [0]
+
+fn init_gen_bump() {
+    init_gen += 1
+}
+
+// Scope for the summary walk: one frame at a time, name -> count
+// in a map (the exact walk keeps its linear scan; it only scans
+// when a reference is already at or past init_current, while the
+// summary walk checks every global reference in every body once,
+// where a scan per reference is quadratic in lets).
+let mut sum_scope_map = map_new()
+let mut sum_scope = [""]
+let mut sum_nscope = 0
+
+fn sum_in_scope(name: string) -> bool {
+    return map_has(sum_scope_map, name) && map_get(sum_scope_map, name) > 0
+}
+
+fn sum_scope_push(name: string) {
+    sum_nscope += 1
+    if sum_nscope == len(sum_scope) {
+        push(sum_scope, name)
+    } else {
+        sum_scope[sum_nscope] = name
+    }
+    let mut cnt = 0
+    if map_has(sum_scope_map, name) {
+        cnt = map_get(sum_scope_map, name)
+    }
+    map_set(sum_scope_map, name, cnt + 1)
+}
+
+fn sum_scope_truncate(to: int) {
+    while sum_nscope > to {
+        let name = sum_scope[sum_nscope]
+        map_set(sum_scope_map, name, map_get(sum_scope_map, name) - 1)
+        sum_nscope -= 1
+    }
+}
+
+// Call-graph edges for the summary computation.
+let mut sum_edge_head = [0]
+let mut sum_edge_to = [0]
+let mut sum_edge_next = [0]
+let mut sum_redge_head = [0]
+let mut sum_redge_to = [0]
+let mut sum_redge_next = [0]
+let mut sum_nedge = 0
+let mut sum_cur = 0
+let mut sum_direct = 0
+let mut sum_unknown = 0
+let mut sum_depth = 0
+let mut sum_lcall = 0
+
+fn sum_add_edge(from: int, to: int) {
+    sum_nedge += 1
+    while len(sum_edge_to) <= sum_nedge {
+        push(sum_edge_to, 0)
+        push(sum_edge_next, 0)
+        push(sum_redge_to, 0)
+        push(sum_redge_next, 0)
+    }
+    sum_edge_to[sum_nedge] = to
+    sum_edge_next[sum_nedge] = sum_edge_head[from]
+    sum_edge_head[from] = sum_nedge
+    sum_redge_to[sum_nedge] = from
+    sum_redge_next[sum_nedge] = sum_redge_head[to]
+    sum_redge_head[to] = sum_nedge
+}
+
+// Walk one function body the way init_walk would, but collect
+// instead of dying: the largest unshadowed global index touched,
+// an edge per user-function call (shadow-blind, exactly as the
+// exact walk expands by callee name), and the body's own walk
+// height (callee expansions excluded). Returns the height. A
+// body nested past the depth guard marks the summary unknown
+// rather than dying: unreachable functions must not error, and a
+// reachable one falls back to the exact walk, which dies as
+// before.
+fn sum_walk(idx: int) -> int {
+    if idx < 0 {
+        return 0
+    }
+    sum_depth += 1
+    if sum_depth > 4096 {
+        sum_unknown = 1
+        sum_depth -= 1
+        return 100000
+    }
+    let kind = nkind[idx]
+    let mut h = 1
+    if kind == "ident" {
+        let gi = global_find(ntext[idx])
+        if gi > sum_direct && !sum_in_scope(ntext[idx]) {
+            sum_direct = gi
+        }
+    } else if kind == "call" {
+        let f = nchild[idx]
+        let mut a = nnext[f]
+        while a >= 0 {
+            let ch = 1 + sum_walk(a)
+            if ch > h {
+                h = ch
+            }
+            a = nnext[a]
+        }
+        if nkind[f] == "ident" && !is_reserved(ntext[f]) &&
+           !is_struct(ntext[f]) {
+            let fi = fn_find(ntext[f])
+            if fi > 0 {
+                sum_add_edge(sum_cur, fi)
+                if sum_depth > sum_lcall {
+                    sum_lcall = sum_depth
+                }
+            }
+        } else if nkind[f] != "ident" && nkind[f] != "field" {
+            let ch = 1 + sum_walk(f)
+            if ch > h {
+                h = ch
+            }
+        }
+    } else if kind == "field" {
+        let ch = 1 + sum_walk(nchild[idx])
+        if ch > h {
+            h = ch
+        }
+    } else if kind == "match" {
+        let ch = 1 + sum_walk(nchild[idx])
+        if ch > h {
+            h = ch
+        }
+        let mut arm = nnext[nchild[idx]]
+        while arm >= 0 {
+            let pat = nchild[arm]
+            let saved = sum_nscope
+            if nkind[pat] == "call" {
+                let bind = nnext[nchild[pat]]
+                if bind >= 0 && nkind[bind] == "ident" &&
+                   ntext[bind] != "_" {
+                    sum_scope_push(ntext[bind])
+                }
+            }
+            let ch2 = 1 + sum_walk(nnext[pat])
+            if ch2 > h {
+                h = ch2
+            }
+            sum_scope_truncate(saved)
+            arm = nnext[arm]
+        }
+    } else if kind == "let" {
+        let ch = 1 + sum_walk(nchild[idx])
+        if ch > h {
+            h = ch
+        }
+        sum_scope_push(ntext[idx])
+    } else if kind == "block" {
+        let saved = sum_nscope
+        let mut c = nchild[idx]
+        while c >= 0 {
+            let ch = 1 + sum_walk(c)
+            if ch > h {
+                h = ch
+            }
+            c = nnext[c]
+        }
+        sum_scope_truncate(saved)
+    } else if kind == "for" {
+        let saved = sum_nscope
+        let ch = 1 + sum_walk(child_at(idx, 0))
+        if ch > h {
+            h = ch
+        }
+        sum_scope_push(ntext[idx])
+        let ch2 = 1 + sum_walk(child_at(idx, 1))
+        if ch2 > h {
+            h = ch2
+        }
+        sum_scope_truncate(saved)
+    } else if kind == "lambda" {
+        // not walked, exactly as in init_walk
+    } else if kind == "param" || kind == "int" || kind == "float" ||
+              kind == "string" || kind == "bool" || kind == "nil" ||
+              kind == "break" || kind == "continue" {
+        // leaf: nothing to walk
+    } else {
+        let mut c = nchild[idx]
+        while c >= 0 {
+            let ch = 1 + sum_walk(c)
+            if ch > h {
+                h = ch
+            }
+            c = nnext[c]
+        }
+    }
+    sum_depth -= 1
+    if h > 100000 {
+        return 100000
+    }
+    return h
+}
+
+fn init_summaries_compute() {
+    if init_sum_gen == init_gen {
+        return
+    }
+    let n = len(fn_name) - 1
+    let mut direct = [0]
+    let mut local_leaf = [0]
+    let mut local_call = [0]
+    init_sum_max = [0]
+    init_sum_bound = [0]
+    sum_edge_head = [0]
+    sum_redge_head = [0]
+    sum_edge_to = [0]
+    sum_edge_next = [0]
+    sum_redge_to = [0]
+    sum_redge_next = [0]
+    sum_nedge = 0
+    let mut fi = 1
+    while fi <= n {
+        push(direct, 0)
+        push(local_leaf, 0)
+        push(local_call, 0)
+        push(init_sum_max, 0)
+        push(init_sum_bound, 0)
+        push(sum_edge_head, 0)
+        push(sum_redge_head, 0)
+        fi += 1
+    }
+    fi = 1
+    while fi <= n {
+        let fn_idx = fn_node[fi]
+        sum_cur = fi
+        sum_direct = 0
+        sum_unknown = 0
+        sum_depth = 0
+        sum_lcall = 0
+        sum_nscope = 0
+        let mut p = nchild[fn_idx]
+        while p >= 0 {
+            if nkind[p] == "param" && ntext[p] != "->" {
+                sum_scope_push(ntext[p])
+            }
+            p = nnext[p]
+        }
+        let mut h = 0
+        p = nchild[fn_idx]
+        while p >= 0 {
+            if nkind[p] == "block" {
+                let bh = sum_walk(p)
+                if bh > h {
+                    h = bh
+                }
+            }
+            p = nnext[p]
+        }
+        sum_scope_truncate(0)
+        if sum_unknown > 0 {
+            direct[fi] = 100000
+            local_leaf[fi] = 100000
+            local_call[fi] = 100000
+        } else {
+            direct[fi] = sum_direct
+            local_leaf[fi] = h
+            local_call[fi] = sum_lcall
+        }
+        fi += 1
+    }
+    // Kosaraju: finishing order on the call graph, then
+    // components on the reversed graph, both iterative (a
+    // 100k-deep call chain must not overflow the stack here;
+    // the exact walk only ever recurses under its depth guard).
+    // Components come out in topological order (callers before
+    // callees), so the DP below runs from the last component
+    // backwards and every successor is already summarized.
+    let mut seen = [0]
+    let mut order = [0]
+    let mut comp = [0]
+    let mut members = [0]
+    let mut stack_v = [0]
+    let mut stack_e = [0]
+    fi = 1
+    while fi <= n {
+        push(seen, 0)
+        push(order, 0)
+        push(comp, 0)
+        push(members, 0)
+        push(stack_v, 0)
+        push(stack_e, 0)
+        fi += 1
+    }
+    let mut norder = 0
+    let mut s = 1
+    while s <= n {
+        if seen[s] == 0 {
+            let mut sp = 1
+            seen[s] = 1
+            stack_v[sp] = s
+            stack_e[sp] = sum_edge_head[s]
+            while sp > 0 {
+                let v = stack_v[sp]
+                let e = stack_e[sp]
+                if e > 0 {
+                    stack_e[sp] = sum_edge_next[e]
+                    let to = sum_edge_to[e]
+                    if seen[to] == 0 {
+                        seen[to] = 1
+                        sp += 1
+                        stack_v[sp] = to
+                        stack_e[sp] = sum_edge_head[to]
+                    }
+                } else {
+                    norder += 1
+                    order[norder] = v
+                    sp -= 1
+                }
+            }
+        }
+        s += 1
+    }
+    let mut comp_start = [0]
+    let mut comp_max = [0]
+    let mut comp_bound = [0]
+    fi = 1
+    while fi <= n + 1 {
+        push(comp_start, 0)
+        push(comp_max, 0)
+        push(comp_bound, 0)
+        fi += 1
+    }
+    let mut ncomp = 0
+    let mut nmembers = 0
+    let mut oi = n
+    while oi >= 1 {
+        let v = order[oi]
+        if comp[v] == 0 {
+            ncomp += 1
+            comp_start[ncomp] = nmembers
+            let mut sp = 1
+            comp[v] = ncomp
+            stack_v[sp] = v
+            while sp > 0 {
+                let x = stack_v[sp]
+                sp -= 1
+                nmembers += 1
+                members[nmembers] = x
+                let mut e = sum_redge_head[x]
+                while e > 0 {
+                    let from = sum_redge_to[e]
+                    if comp[from] == 0 {
+                        comp[from] = ncomp
+                        sp += 1
+                        stack_v[sp] = from
+                    }
+                    e = sum_redge_next[e]
+                }
+            }
+        }
+        oi -= 1
+    }
+    comp_start[ncomp + 1] = nmembers
+    let mut ci = ncomp
+    while ci >= 1 {
+        let mut cmax = 0
+        let mut sum_call = 0
+        let mut max_leaf = 0
+        let mut succ_bound = 0
+        let mut cyclic = 0
+        if comp_start[ci + 1] - comp_start[ci] > 1 {
+            cyclic = 1
+        }
+        let mut mi = comp_start[ci] + 1
+        while mi <= comp_start[ci + 1] {
+            let m = members[mi]
+            if direct[m] > cmax {
+                cmax = direct[m]
+            }
+            if local_leaf[m] > max_leaf {
+                max_leaf = local_leaf[m]
+            }
+            sum_call += local_call[m]
+            if sum_call > 100000 {
+                sum_call = 100000
+            }
+            let mut e = sum_edge_head[m]
+            while e > 0 {
+                let cw = comp[sum_edge_to[e]]
+                if cw == ci {
+                    cyclic = 1
+                } else {
+                    if comp_max[cw] > cmax {
+                        cmax = comp_max[cw]
+                    }
+                    if comp_bound[cw] > succ_bound {
+                        succ_bound = comp_bound[cw]
+                    }
+                }
+                e = sum_edge_next[e]
+            }
+            mi += 1
+        }
+        comp_max[ci] = cmax
+        // Depth bound, split so a deep leaf in one member does
+        // not multiply across a cycle: an expansion path visits
+        // each component member at most once (visited stamp), so
+        // internal call sites contribute their call depths once
+        // each, the final leaf contributes the largest leaf
+        // height, and an exit edge adds the successor bound. A
+        // lone acyclic function is the tight special case.
+        let mut bound = 0
+        if cyclic > 0 {
+            let mut tail = max_leaf
+            if succ_bound > tail {
+                tail = succ_bound
+            }
+            bound = sum_call + tail
+        } else {
+            bound = sum_call + succ_bound
+            if max_leaf > bound {
+                bound = max_leaf
+            }
+        }
+        if bound > 100000 {
+            bound = 100000
+        }
+        comp_bound[ci] = bound
+        ci -= 1
+    }
+    fi = 1
+    while fi <= n {
+        init_sum_max[fi] = comp_max[comp[fi]]
+        init_sum_bound[fi] = comp_bound[comp[fi]]
+        fi += 1
+    }
+    init_sum_gen = init_gen
 }
 
 fn init_walk(idx: int) {
@@ -4244,7 +4716,14 @@ fn init_walk(idx: int) {
         if nkind[f] == "ident" && !is_reserved(ntext[f]) &&
            !is_struct(ntext[f]) {
             let fi = fn_find(ntext[f])
-            if fi > 0 {
+            // Skip the body only when the summary proves no
+            // reference can violate and the depth bound fits;
+            // anything else takes the exact walk. A pruned call
+            // still stamps visited, exactly as expansion does.
+            if fi > 0 && init_sum_max[fi] < init_current &&
+               init_depth + init_sum_bound[fi] <= 4096 {
+                init_stamp_mark(fn_node[fi])
+            } else if fi > 0 {
                 init_walk_fn(fn_node[fi])
             }
         } else if nkind[f] != "ident" && nkind[f] != "field" {
@@ -4310,13 +4789,15 @@ fn init_walk(idx: int) {
 fn check_global_init_reach(init: int, gi: int) {
     init_current = gi
     init_depth = 0
-    init_nvisited = 0
+    init_stamp_gen += 1
     init_nscope = 0
     init_frame_base = 0
+    init_summaries_compute()
     init_walk(init)
 }
 
 fn check_program(prog: int) {
+    init_gen_bump() // fn/global tables reset below
     globals_visible = 0
     infer_gen_bump()
     locals_truncate(0)
@@ -4479,6 +4960,7 @@ fn check_program(prog: int) {
         eprint("error: program needs exactly one main")
         exit(1)
     }
+    init_gen_bump() // registration complete: summaries may compute
     // Global and function tables are complete; invalidate any
     // infer entries from before registration.
     infer_gen_bump()
