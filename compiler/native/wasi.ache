@@ -1,0 +1,1594 @@
+// Ache WASI driver: compile the int/fn/print subset to
+// a wasm32 module for WASI preview1 hosts.
+//
+// Assembled by markers, like the other target drivers:
+//   awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+//   awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/native/wasm.ache
+//   awk '/^\/\/ ---- Wasm writer/{on=1} /^fn main\(\)/{on=0} on' compiler/native/wasm.ache
+//   cat compiler/native/wasi.ache
+// The result is one Ache program: parser, the module
+// writer in wasm.ache, and this lowering. Seed-compiled
+// today.
+//
+// Subset: int, bool and string values; functions with up
+// to six parameters; recursion; let/let mut locals;
+// constant-initialized globals (wasm globals, string
+// globals initialized to their pooled offset); if/else,
+// while, break, continue, return; integer arithmetic
+// with the language's trap semantics (division by zero,
+// division overflow and out-of-range shifts are checked
+// in emitted code, print a message to stderr through
+// fd_write and exit 1 through proc_exit, never reaching
+// the host's opaque wasm trap); string equality;
+// print/eprint of int, bool and string; len of a string;
+// exit. Everything else -- float, arrays, maps, structs,
+// enums, match, for, string concatenation, other
+// builtins -- is rejected at compile time with a
+// "wasm subset:" diagnostic and no output file. There is
+// no checker on this path, so this file re-checks kinds,
+// arity, mutability and literal ranges itself; source
+// the checker would reject must not silently miscompile
+// here.
+//
+// Generated code imports only fd_write and proc_exit
+// from wasi_snapshot_preview1 and exports memory and
+// _start. Bool values are i64 0/1 like the other
+// backends; comparisons extend their i32 result. Output
+// bytes match the other backends: print adds one LF,
+// bool prints 1/0. Write failures exit 2 after a stderr
+// message, never silently succeed. Known gap vs the
+// seed: deep recursion hits the host call-stack limit
+// and traps in the host instead of printing the seed's
+// "stack overflow" message, matching the Linux and
+// Windows drivers' unguarded recursion. Execution is
+// proven only where a WASI host runs the product in
+// tests; otherwise validation is structural.
+
+fn fail_wasm(msg: string) {
+    eprint("wasm subset: " + msg)
+    exit(1)
+}
+
+// Kinds: 1 int, 2 string, 6 bool, 7 void.
+// Function indices: 0 fd_write, 1 proc_exit, 2 rt_write,
+// 3 rt_strlen, 4 rt_strcmp, 5 rt_print_str,
+// 6 rt_print_int, 7 rt_trap, then user functions, then
+// _start. Type indices: 0 fd_write, 1 proc_exit,
+// 2 (i64,i64,i64)->(), 3 (i64)->i64, 4 (i64,i64)->i64,
+// 5 (i64,i64)->(), 6 ()->() for _start, then one type
+// per distinct user signature (all parameters i64).
+let mut fn_names = [""]
+let mut fn_ret = [0]
+let mut fn_nparam = [0]
+let mut fn_param_at = [0]
+let mut fn_type = [0]
+let mut param_kinds = [0]
+let mut glob_names = [""]
+let mut glob_kinds = [0]
+let mut glob_mut = [0]
+let mut glob_str = [""]
+let mut glob_val = [0]
+let mut local_names = [""]
+let mut local_kinds = [0]
+let mut local_mut = [0]
+let mut local_slots = [0]
+let mut cur_ret = 7
+let mut cur_nparam = 0
+let mut tmp_local = 0
+let mut tmp2_local = 0
+let mut next_slot = 0
+let mut cur_depth = 0
+let mut loop_break = [0]
+let mut loop_cont = [0]
+let mut nl_off = 0
+let mut trap_div0 = 0
+let mut trap_divovf = 0
+let mut trap_shift = 0
+let mut trap_write = 0
+
+fn kind_name(k: int) -> string {
+    if k == 1 { return "int" }
+    if k == 2 { return "string" }
+    if k == 6 { return "bool" }
+    return "void"
+}
+
+fn type_kind(name: string) -> int {
+    if name == "int" { return 1 }
+    if name == "string" { return 2 }
+    if name == "bool" { return 6 }
+    fail_wasm("type " + name)
+    return 0
+}
+
+fn is_reserved(name: string) -> bool {
+    let names = ["print", "len", "push", "pop", "remove_at",
+        "insert", "clear", "truncate", "swap", "read_file",
+        "write_file", "arg", "arg_count", "byte_at", "slice",
+        "eprint", "exit", "map_new", "map_set", "map_get",
+        "map_has", "map_len", "map_keys", "str", "chr",
+        "parse_int", "contains", "index_of", "starts_with",
+        "ends_with", "last_index_of", "index_of_from", "count",
+        "is_digit", "is_alpha", "is_space", "split", "join",
+        "repeat", "trim", "trim_chars", "pad_left", "pad_right",
+        "upper", "lower", "replace", "fields", "env_get",
+        "env_has", "append_file", "sort", "read_line",
+        "read_stdin", "now_ms", "monotonic_ms", "sleep_ms",
+        "sort_strings", "reverse", "list_dir", "path_join",
+        "path_dir", "path_base", "path_ext", "path_stem",
+        "to_bytes", "from_bytes", "file_exists", "is_dir",
+        "is_file", "file_size", "mkdir", "remove_file",
+        "rename_file", "copy", "write_bytes", "make_executable",
+        "int", "string", "bool", "float", "void", "map",
+        "Option", "Result", "Ok", "Err", "Some", "None"]
+    for n in names {
+        if n == name { return true }
+    }
+    return false
+}
+
+fn find_fn(name: string) -> int {
+    let mut i = 1
+    while i < len(fn_names) {
+        if fn_names[i] == name { return i }
+        i += 1
+    }
+    return -1
+}
+
+fn find_glob(name: string) -> int {
+    let mut i = 1
+    while i < len(glob_names) {
+        if glob_names[i] == name { return i }
+        i += 1
+    }
+    return -1
+}
+
+fn find_local(name: string) -> int {
+    let mut i = len(local_names) - 1
+    while i >= 1 {
+        if local_names[i] == name { return i }
+        i -= 1
+    }
+    return -1
+}
+
+// Integer literal with range check. Accumulates negatively
+// so the INT64_MIN magnitude is representable; allow_min
+// permits 9223372036854775808 (only under unary minus).
+fn int_literal(s: string, allow_min: bool) -> int {
+    let mut acc = 0
+    let mut base = 10
+    let mut i = 0
+    let mut limit = -9223372036854775807
+    if allow_min {
+        limit = -9223372036854775807 - 1
+    }
+    if len(s) >= 2 && byte_at(s, 0) == 48 &&
+       (byte_at(s, 1) == 120 || byte_at(s, 1) == 88) {
+        i = 2
+        base = 16
+    }
+    while i < len(s) {
+        let c = byte_at(s, i)
+        i += 1
+        if c != 95 {
+            let mut d = c - 48
+            if c >= 65 { d = (c | 32) - 87 }
+            if d < 0 || d >= base {
+                fail_wasm("bad integer " + s)
+            }
+            if acc < (limit + d) / base {
+                fail_wasm("integer literal out of range " + s)
+            }
+            acc = acc * base - d
+        }
+    }
+    return -acc
+}
+
+// Decode a string token (quotes included) to its bytes. The
+// lexer already validated the escapes; only \n \t \r \\ \"
+// reach here.
+fn literal_bytes(s: string) -> string {
+    let n = len(s)
+    if n <= 2 { return "" }
+    if !contains(s, "\\") { return slice(s, 1, n - 1) }
+    let mut parts = split("", ",")
+    let mut i = 1
+    let mut run = 1
+    while i < n - 1 {
+        if byte_at(s, i) == 92 {
+            if run < i { push(parts, slice(s, run, i)) }
+            let mut c = byte_at(s, i + 1)
+            if c == 110 { c = 10 }
+            else if c == 114 { c = 13 }
+            else if c == 116 { c = 9 }
+            push(parts, chr(c))
+            i += 2
+            run = i
+        } else {
+            i += 1
+        }
+    }
+    if run < n - 1 { push(parts, slice(s, run, n - 1)) }
+    return join(parts, "")
+}
+
+// ---- function body framing ----
+
+fn begin_body(extra_locals: int) {
+    body = []
+    if extra_locals > 0 {
+        body_uleb(1)
+        body_uleb(extra_locals)
+        body_u8(0x7E)
+    } else {
+        body_uleb(0)
+    }
+}
+
+fn end_body() {
+    emit_op(0x0B)
+    sect = []
+    sect_uleb(len(body))
+    src_arr = body
+    dst_arr = sect
+    append_src_to_dst()
+    src_arr = sect
+    dst_arr = code_payload
+    append_src_to_dst()
+    code_count += 1
+}
+
+// ---- runtime, emitted as defined functions ----
+// Scratch memory: iovec at 0, bytes-written at 8, digit
+// buffer at 16..64. All runtime locals are i64; values
+// wrap to i32 only at the fd_write boundary.
+
+fn emit_rt_write() {
+    // (ptr, len, which) -> (); which 0 stdout, 1 stderr.
+    // Locals: 3 chunk, 4 errno, 5 written.
+    begin_body(3)
+    emit_op_uleb(0x02, 0x40)
+    emit_op_uleb(0x02, 0x40)
+    emit_op_uleb(0x03, 0x40)
+    emit_local_get(1)
+    emit_op(0x50)
+    emit_op_uleb(0x0D, 2)
+    // chunk = min(len, 1 << 30), so the i32 length in
+    // the iovec can never truncate.
+    emit_local_get(1)
+    emit_i64_const(1073741824)
+    emit_op(0x55)
+    emit_op_uleb(0x04, 0x40)
+    emit_i64_const(1073741824)
+    emit_local_set(3)
+    emit_op(0x05)
+    emit_local_get(1)
+    emit_local_set(3)
+    emit_op(0x0B)
+    emit_i32_const(0)
+    emit_local_get(0)
+    emit_op(0xA7)
+    emit_mem(0x36, 0)
+    emit_i32_const(0)
+    emit_local_get(3)
+    emit_op(0xA7)
+    emit_mem(0x36, 4)
+    emit_local_get(2)
+    emit_op(0xA7)
+    emit_i32_const(1)
+    emit_op(0x6A)
+    emit_i32_const(0)
+    emit_i32_const(1)
+    emit_i32_const(8)
+    emit_call(0)
+    emit_op(0xAD)
+    emit_local_set(4)
+    emit_local_get(4)
+    emit_op(0xA7)
+    emit_op_uleb(0x0D, 1)
+    emit_i32_const(8)
+    emit_mem(0x28, 0)
+    emit_op(0xAD)
+    emit_local_set(5)
+    emit_local_get(5)
+    emit_op(0x50)
+    emit_op_uleb(0x0D, 1)
+    emit_local_get(0)
+    emit_local_get(5)
+    emit_op(0x7C)
+    emit_local_set(0)
+    emit_local_get(1)
+    emit_local_get(5)
+    emit_op(0x7D)
+    emit_local_set(1)
+    emit_op_uleb(0x0C, 0)
+    emit_op(0x0B)
+    // Write failure: report on stderr once (unless
+    // stderr is what failed), then exit 2.
+    emit_local_get(2)
+    emit_op(0x50)
+    emit_op_uleb(0x04, 0x40)
+    emit_i32_const(0)
+    emit_i32_const(trap_write)
+    emit_mem(0x36, 0)
+    emit_i32_const(0)
+    emit_i32_const(21)
+    emit_mem(0x36, 4)
+    emit_i32_const(2)
+    emit_i32_const(0)
+    emit_i32_const(1)
+    emit_i32_const(8)
+    emit_call(0)
+    emit_op(0x1A)
+    emit_op(0x0B)
+    emit_i32_const(2)
+    emit_call(1)
+    emit_op(0x00)
+    emit_op(0x0B)
+    emit_op(0x0B)
+    end_body()
+}
+
+fn emit_rt_strlen() {
+    // (ptr) -> len. Local 1 is the count.
+    begin_body(1)
+    emit_op_uleb(0x02, 0x40)
+    emit_op_uleb(0x03, 0x40)
+    emit_local_get(0)
+    emit_local_get(1)
+    emit_op(0x7C)
+    emit_op(0xA7)
+    emit_mem(0x2C, 0)
+    emit_op(0x45)
+    emit_op_uleb(0x0D, 1)
+    emit_local_get(1)
+    emit_i64_const(1)
+    emit_op(0x7C)
+    emit_local_set(1)
+    emit_op_uleb(0x0C, 0)
+    emit_op(0x0B)
+    emit_op(0x0B)
+    emit_local_get(1)
+    end_body()
+}
+
+fn emit_rt_strcmp() {
+    // (a, b) -> -1, 0 or 1. Locals: 2 index, 3 ca, 4 cb.
+    begin_body(3)
+    emit_op_uleb(0x03, 0x40)
+    emit_local_get(0)
+    emit_local_get(2)
+    emit_op(0x7C)
+    emit_op(0xA7)
+    emit_mem(0x2C, 0)
+    emit_op(0xAD)
+    emit_local_set(3)
+    emit_local_get(1)
+    emit_local_get(2)
+    emit_op(0x7C)
+    emit_op(0xA7)
+    emit_mem(0x2C, 0)
+    emit_op(0xAD)
+    emit_local_set(4)
+    emit_local_get(3)
+    emit_local_get(4)
+    emit_op(0x53)
+    emit_op_uleb(0x04, 0x40)
+    emit_i64_const(-1)
+    emit_op(0x0F)
+    emit_op(0x0B)
+    emit_local_get(3)
+    emit_local_get(4)
+    emit_op(0x55)
+    emit_op_uleb(0x04, 0x40)
+    emit_i64_const(1)
+    emit_op(0x0F)
+    emit_op(0x0B)
+    emit_local_get(3)
+    emit_op(0x50)
+    emit_op_uleb(0x04, 0x40)
+    emit_i64_const(0)
+    emit_op(0x0F)
+    emit_op(0x0B)
+    emit_local_get(2)
+    emit_i64_const(1)
+    emit_op(0x7C)
+    emit_local_set(2)
+    emit_op_uleb(0x0C, 0)
+    emit_op(0x0B)
+    emit_i64_const(0)
+    end_body()
+}
+
+fn emit_rt_print_str() {
+    // (ptr, which) -> ()
+    begin_body(0)
+    emit_local_get(0)
+    emit_local_get(0)
+    emit_call(3)
+    emit_local_get(1)
+    emit_call(2)
+    emit_i64_const(nl_off)
+    emit_i64_const(1)
+    emit_local_get(1)
+    emit_call(2)
+    end_body()
+}
+
+fn emit_rt_print_int() {
+    // (value, which) -> (). Digits backwards into the
+    // scratch buffer with the LF pre-placed at 63;
+    // magnitude is unsigned so INT64_MIN spells right.
+    // Locals: 2 negative flag, 3 position.
+    begin_body(2)
+    emit_local_get(0)
+    emit_i64_const(0)
+    emit_op(0x53)
+    emit_op_uleb(0x04, 0x40)
+    emit_i64_const(1)
+    emit_local_set(2)
+    emit_i64_const(0)
+    emit_local_get(0)
+    emit_op(0x7D)
+    emit_local_set(0)
+    emit_op(0x0B)
+    emit_i64_const(63)
+    emit_local_set(3)
+    emit_i32_const(63)
+    emit_i32_const(10)
+    emit_mem(0x3A, 0)
+    emit_op_uleb(0x03, 0x40)
+    emit_local_get(3)
+    emit_i64_const(1)
+    emit_op(0x7D)
+    emit_local_set(3)
+    emit_local_get(3)
+    emit_op(0xA7)
+    emit_local_get(0)
+    emit_i64_const(10)
+    emit_op(0x82)
+    emit_i64_const(48)
+    emit_op(0x7C)
+    emit_op(0xA7)
+    emit_mem(0x3A, 0)
+    emit_local_get(0)
+    emit_i64_const(10)
+    emit_op(0x80)
+    emit_local_set(0)
+    emit_local_get(0)
+    emit_op(0xA7)
+    emit_op_uleb(0x0D, 0)
+    emit_op(0x0B)
+    emit_local_get(2)
+    emit_op(0xA7)
+    emit_op_uleb(0x04, 0x40)
+    emit_local_get(3)
+    emit_i64_const(1)
+    emit_op(0x7D)
+    emit_local_set(3)
+    emit_local_get(3)
+    emit_op(0xA7)
+    emit_i32_const(45)
+    emit_mem(0x3A, 0)
+    emit_op(0x0B)
+    emit_local_get(3)
+    emit_i64_const(64)
+    emit_local_get(3)
+    emit_op(0x7D)
+    emit_local_get(1)
+    emit_call(2)
+    end_body()
+}
+
+fn emit_rt_trap() {
+    // (ptr, len) -> (): write to stderr, exit 1.
+    begin_body(0)
+    emit_i32_const(0)
+    emit_local_get(0)
+    emit_op(0xA7)
+    emit_mem(0x36, 0)
+    emit_i32_const(0)
+    emit_local_get(1)
+    emit_op(0xA7)
+    emit_mem(0x36, 4)
+    emit_i32_const(2)
+    emit_i32_const(0)
+    emit_i32_const(1)
+    emit_i32_const(8)
+    emit_call(0)
+    emit_op(0x1A)
+    emit_i32_const(1)
+    emit_call(1)
+    emit_op(0x00)
+    end_body()
+}
+
+fn emit_trap_call(off: int, length: int) {
+    emit_i64_const(off)
+    emit_i64_const(length)
+    emit_call(7)
+}
+
+// ---- expression lowering; result on the stack ----
+
+fn count_args(first: int) -> int {
+    let mut n = 0
+    let mut p = first
+    while p >= 0 {
+        n += 1
+        p = nnext[p]
+    }
+    return n
+}
+
+fn local_index(li: int) -> int {
+    return cur_nparam + local_slots[li] - 1
+}
+
+fn expr_wasm(i: int) -> int {
+    let k = nkind[i]
+    let s = ntext[i]
+    let a = nchild[i]
+    if k == "int" {
+        emit_i64_const(int_literal(s, false))
+        return 1
+    }
+    if k == "string" {
+        emit_i64_const(pool_data_string(literal_bytes(s)))
+        return 2
+    }
+    if k == "bool" {
+        if s == "true" {
+            emit_i64_const(1)
+        } else {
+            emit_i64_const(0)
+        }
+        return 6
+    }
+    if k == "ident" {
+        let li = find_local(s)
+        if li >= 0 {
+            emit_local_get(local_index(li))
+            return local_kinds[li]
+        }
+        let gi = find_glob(s)
+        if gi >= 0 {
+            emit_global_get(gi - 1)
+            return glob_kinds[gi]
+        }
+        fail_wasm("undefined name " + s)
+    }
+    if k == "un" {
+        if s == "-" && nkind[a] == "int" {
+            let v = int_literal(ntext[a], true)
+            emit_i64_const(-v)
+            return 1
+        }
+        let t = expr_wasm(a)
+        if s == "-" {
+            if t != 1 { fail_wasm("unary operand type") }
+            emit_i64_const(-1)
+            emit_op(0x7E)
+            return 1
+        }
+        if s == "~" {
+            if t != 1 { fail_wasm("unary operand type") }
+            emit_i64_const(-1)
+            emit_op(0x85)
+            return 1
+        }
+        if s == "!" {
+            if t != 6 { fail_wasm("unary operand type") }
+            emit_op(0x50)
+            emit_op(0xAD)
+            return 6
+        }
+        fail_wasm("unary " + s)
+    }
+    if k == "bin" {
+        return bin_wasm(i)
+    }
+    if k == "call" {
+        return call_wasm(i, false)
+    }
+    fail_wasm("expression " + k + " at line " + str(nline[i]))
+    return 0
+}
+
+// Store the stack top into name, leaving the value on
+// the stack: assignment is an expression.
+fn store_ident_keep(name: string, kind: int) {
+    let li = find_local(name)
+    if li >= 0 {
+        if local_mut[li] == 0 {
+            fail_wasm("assignment to immutable " + name)
+        }
+        if local_kinds[li] != kind {
+            fail_wasm("assignment type")
+        }
+        emit_local_tee(local_index(li))
+        return
+    }
+    let gi = find_glob(name)
+    if gi >= 0 {
+        if glob_mut[gi] == 0 {
+            fail_wasm("assignment to immutable " + name)
+        }
+        if glob_kinds[gi] != kind {
+            fail_wasm("assignment type")
+        }
+        emit_local_tee(tmp_local)
+        emit_global_set(gi - 1)
+        emit_local_get(tmp_local)
+        return
+    }
+    fail_wasm("undefined name " + name)
+}
+
+fn load_ident_kind(name: string) -> int {
+    let li = find_local(name)
+    if li >= 0 {
+        emit_local_get(local_index(li))
+        return local_kinds[li]
+    }
+    let gi = find_glob(name)
+    if gi >= 0 {
+        emit_global_get(gi - 1)
+        return glob_kinds[gi]
+    }
+    fail_wasm("undefined name " + name)
+    return 0
+}
+
+// Combine the left operand on the stack with the right
+// operand in tmp_local for an int operator. The left
+// operand moves to tmp2_local first: values below a
+// structured block frame are not reachable inside it,
+// and the trap checks are if blocks. Checks run before
+// the wasm instruction that would otherwise trap in the
+// host or mask the shift count.
+fn combine_int(op: string) {
+    emit_local_set(tmp2_local)
+    if op == "+" || op == "-" || op == "*" ||
+       op == "&" || op == "|" || op == "^" {
+        emit_local_get(tmp2_local)
+        emit_local_get(tmp_local)
+        if op == "+" { emit_op(0x7C) }
+        else if op == "-" { emit_op(0x7D) }
+        else if op == "*" { emit_op(0x7E) }
+        else if op == "&" { emit_op(0x83) }
+        else if op == "|" { emit_op(0x84) }
+        else { emit_op(0x85) }
+    } else if op == "/" || op == "%" {
+        emit_local_get(tmp_local)
+        emit_op(0x50)
+        emit_op_uleb(0x04, 0x40)
+        emit_trap_call(trap_div0, 17)
+        emit_op(0x0B)
+        if op == "/" {
+            // INT64_MIN / -1 traps as division overflow;
+            // wasm div_s would trap in the host.
+            emit_local_get(tmp2_local)
+            emit_i64_const(-9223372036854775807 - 1)
+            emit_op(0x51)
+            emit_local_get(tmp_local)
+            emit_i64_const(-1)
+            emit_op(0x51)
+            emit_op(0x71)
+            emit_op_uleb(0x04, 0x40)
+            emit_trap_call(trap_divovf, 18)
+            emit_op(0x0B)
+            emit_local_get(tmp2_local)
+            emit_local_get(tmp_local)
+            emit_op(0x7F)
+        } else {
+            // INT64_MIN % -1 is 0 in wasm rem_s, matching
+            // the language; only the zero check is needed.
+            emit_local_get(tmp2_local)
+            emit_local_get(tmp_local)
+            emit_op(0x81)
+        }
+    } else if op == "<<" || op == ">>" {
+        emit_local_get(tmp_local)
+        emit_i64_const(63)
+        emit_op(0x56)
+        emit_op_uleb(0x04, 0x40)
+        emit_trap_call(trap_shift, 25)
+        emit_op(0x0B)
+        emit_local_get(tmp2_local)
+        emit_local_get(tmp_local)
+        if op == "<<" {
+            emit_op(0x86)
+        } else {
+            emit_op(0x87)
+        }
+    } else {
+        fail_wasm("operator " + op)
+    }
+}
+
+fn bin_wasm(i: int) -> int {
+    let op = ntext[i]
+    let a = nchild[i]
+    let b = nnext[a]
+    if op == "=" {
+        if nkind[a] != "ident" {
+            fail_wasm("assignment target")
+        }
+        let t = expr_wasm(b)
+        store_ident_keep(ntext[a], t)
+        return t
+    }
+    if op == "+=" || op == "-=" || op == "*=" ||
+       op == "/=" || op == "%=" {
+        if nkind[a] != "ident" {
+            fail_wasm("assignment target")
+        }
+        let lt = load_ident_kind(ntext[a])
+        if lt != 1 {
+            fail_wasm("compound assignment type")
+        }
+        let rt = expr_wasm(b)
+        if rt != 1 {
+            fail_wasm("assignment type")
+        }
+        emit_local_set(tmp_local)
+        combine_int(slice(op, 0, 1))
+        store_ident_keep(ntext[a], 1)
+        return 1
+    }
+    if op == "&&" || op == "||" {
+        let lt = expr_wasm(a)
+        if lt != 6 {
+            fail_wasm("logical operand type")
+        }
+        emit_op(0xA7)
+        emit_op_uleb(0x04, 0x7E)
+        cur_depth += 1
+        if op == "&&" {
+            let rt = expr_wasm(b)
+            if rt != 6 {
+                fail_wasm("logical operand type")
+            }
+            emit_op(0x05)
+            emit_i64_const(0)
+        } else {
+            emit_i64_const(1)
+            emit_op(0x05)
+            let rt = expr_wasm(b)
+            if rt != 6 {
+                fail_wasm("logical operand type")
+            }
+        }
+        cur_depth -= 1
+        emit_op(0x0B)
+        return 6
+    }
+    if op == ".." {
+        fail_wasm("operator ..")
+    }
+    let lt = expr_wasm(a)
+    let rt = expr_wasm(b)
+    if op == "==" || op == "!=" {
+        if lt != rt {
+            fail_wasm("operand types for " + op)
+        }
+        if lt == 2 {
+            emit_call(4)
+            emit_op(0x50)
+        } else if op == "==" {
+            emit_op(0x51)
+        } else {
+            emit_op(0x52)
+        }
+        if lt == 2 && op == "!=" {
+            emit_op(0x45)
+        }
+        emit_op(0xAD)
+        return 6
+    }
+    if op == "<" || op == ">" || op == "<=" || op == ">=" {
+        if lt != 1 || rt != 1 {
+            fail_wasm("ordering needs int operands")
+        }
+        if op == "<" { emit_op(0x53) }
+        else if op == ">" { emit_op(0x55) }
+        else if op == "<=" { emit_op(0x57) }
+        else { emit_op(0x59) }
+        emit_op(0xAD)
+        return 6
+    }
+    if lt != 1 || rt != 1 {
+        if lt == 2 || rt == 2 {
+            fail_wasm("operator " + op + " on string")
+        }
+        fail_wasm("operand type mismatch")
+    }
+    emit_local_set(tmp_local)
+    combine_int(op)
+    return 1
+}
+
+fn call_wasm(i: int, stmt_pos: bool) -> int {
+    let f = nchild[i]
+    if nkind[f] != "ident" {
+        fail_wasm("indirect call")
+    }
+    let name = ntext[f]
+    let first_arg = nnext[f]
+    let nargs = count_args(first_arg)
+    if name == "print" || name == "eprint" {
+        if nargs != 1 {
+            fail_wasm("arity " + name)
+        }
+        if !stmt_pos {
+            fail_wasm(name + " returns void")
+        }
+        let t = expr_wasm(first_arg)
+        let mut which = 0
+        if name == "eprint" { which = 1 }
+        if t == 1 || t == 6 {
+            // Bool prints 1/0, matching the seed and the
+            // other target drivers.
+            emit_i64_const(which)
+            emit_call(6)
+        } else if t == 2 {
+            emit_i64_const(which)
+            emit_call(5)
+        } else {
+            fail_wasm("print type")
+        }
+        return 7
+    }
+    if name == "exit" {
+        if nargs != 1 {
+            fail_wasm("arity exit")
+        }
+        if !stmt_pos {
+            fail_wasm("exit returns void")
+        }
+        let t = expr_wasm(first_arg)
+        if t != 1 {
+            fail_wasm("exit type")
+        }
+        emit_op(0xA7)
+        emit_call(1)
+        emit_op(0x00)
+        return 7
+    }
+    if name == "len" {
+        if nargs != 1 {
+            fail_wasm("arity len")
+        }
+        let t = expr_wasm(first_arg)
+        if t != 2 {
+            fail_wasm("len type")
+        }
+        emit_call(3)
+        return 1
+    }
+    if find_local(name) >= 0 {
+        fail_wasm("variable shadows function " + name)
+    }
+    let id = find_fn(name)
+    if id < 0 {
+        fail_wasm("unsupported function " + name)
+    }
+    if fn_nparam[id] != nargs {
+        fail_wasm("arity " + name)
+    }
+    // Arguments evaluate left to right onto the stack;
+    // the call consumes them in order.
+    let mut p = first_arg
+    let mut ai = 0
+    while p >= 0 {
+        let t = expr_wasm(p)
+        if t != param_kinds[fn_param_at[id] + ai] {
+            fail_wasm("argument type " + name)
+        }
+        ai += 1
+        p = nnext[p]
+    }
+    emit_call(7 + id)
+    return fn_ret[id]
+}
+
+// ---- statement lowering ----
+
+fn stmt_wasm(i: int) {
+    let k = nkind[i]
+    let a = nchild[i]
+    if k == "block" {
+        let saved = len(local_names)
+        let mut p = a
+        while p >= 0 {
+            stmt_wasm(p)
+            p = nnext[p]
+        }
+        truncate(local_names, saved)
+        truncate(local_kinds, saved)
+        truncate(local_mut, saved)
+        truncate(local_slots, saved)
+        return
+    }
+    if k == "let" {
+        let t = expr_wasm(a)
+        if t == 7 {
+            fail_wasm("void value")
+        }
+        next_slot += 1
+        push(local_names, ntext[i])
+        push(local_kinds, t)
+        push(local_mut, nflag[i])
+        push(local_slots, next_slot)
+        emit_local_set(cur_nparam + next_slot - 1)
+        return
+    }
+    if k == "expr" {
+        if nkind[a] == "call" {
+            let t = call_wasm(a, true)
+            if t != 7 {
+                emit_op(0x1A)
+            }
+        } else {
+            let t = expr_wasm(a)
+            if t != 7 {
+                emit_op(0x1A)
+            }
+        }
+        return
+    }
+    if k == "if" {
+        let t = expr_wasm(a)
+        if t != 6 {
+            fail_wasm("if condition type")
+        }
+        emit_op(0xA7)
+        emit_op_uleb(0x04, 0x40)
+        cur_depth += 1
+        stmt_wasm(nnext[a])
+        emit_op(0x05)
+        if nnext[nnext[a]] >= 0 {
+            stmt_wasm(nnext[nnext[a]])
+        }
+        cur_depth -= 1
+        emit_op(0x0B)
+        return
+    }
+    if k == "while" {
+        emit_op_uleb(0x02, 0x40)
+        cur_depth += 1
+        let block_depth = cur_depth
+        emit_op_uleb(0x03, 0x40)
+        cur_depth += 1
+        let t = expr_wasm(a)
+        if t != 6 {
+            fail_wasm("while condition type")
+        }
+        emit_op(0xA7)
+        emit_op(0x45)
+        emit_op_uleb(0x0D, 1)
+        push(loop_break, block_depth)
+        push(loop_cont, block_depth + 1)
+        stmt_wasm(nnext[a])
+        truncate(loop_break, len(loop_break) - 1)
+        truncate(loop_cont, len(loop_cont) - 1)
+        emit_op_uleb(0x0C, 0)
+        cur_depth -= 1
+        emit_op(0x0B)
+        cur_depth -= 1
+        emit_op(0x0B)
+        return
+    }
+    if k == "break" {
+        if len(loop_break) <= 1 {
+            fail_wasm("statement break")
+        }
+        emit_op_uleb(0x0C,
+            cur_depth - loop_break[len(loop_break) - 1])
+        return
+    }
+    if k == "continue" {
+        if len(loop_cont) <= 1 {
+            fail_wasm("statement continue")
+        }
+        emit_op_uleb(0x0C,
+            cur_depth - loop_cont[len(loop_cont) - 1])
+        return
+    }
+    if k == "return" {
+        if a >= 0 {
+            if nkind[a] == "call" && cur_ret == 7 {
+                let t = call_wasm(a, true)
+                if t != 7 {
+                    fail_wasm("return type")
+                }
+            } else {
+                let t = expr_wasm(a)
+                if t != cur_ret {
+                    fail_wasm("return type")
+                }
+            }
+        } else {
+            if cur_ret != 7 {
+                fail_wasm("return type")
+            }
+        }
+        emit_op(0x0F)
+        return
+    }
+    fail_wasm("statement " + k)
+}
+
+fn always_returns(i: int) -> bool {
+    let k = nkind[i]
+    if k == "return" {
+        return true
+    }
+    if k == "block" {
+        let mut p = nchild[i]
+        let mut last = -1
+        while p >= 0 {
+            last = p
+            p = nnext[p]
+        }
+        if last < 0 {
+            return false
+        }
+        return always_returns(last)
+    }
+    if k == "if" {
+        let a = nchild[i]
+        if nnext[nnext[a]] < 0 {
+            return false
+        }
+        return always_returns(nnext[a]) &&
+               always_returns(nnext[nnext[a]])
+    }
+    return false
+}
+
+fn count_lets(i: int) -> int {
+    let mut n = 0
+    if nkind[i] == "let" {
+        n = 1
+    }
+    let mut p = nchild[i]
+    while p >= 0 {
+        n += count_lets(p)
+        p = nnext[p]
+    }
+    return n
+}
+
+fn lower_fn(node: int, id: int) {
+    cur_ret = fn_ret[id]
+    cur_nparam = fn_nparam[id]
+    truncate(local_names, 1)
+    truncate(local_kinds, 1)
+    truncate(local_mut, 1)
+    truncate(local_slots, 1)
+    truncate(loop_break, 1)
+    truncate(loop_cont, 1)
+    next_slot = 0
+    cur_depth = 0
+    let mut body_node = -1
+    let mut q = nchild[node]
+    while q >= 0 {
+        if nkind[q] == "block" {
+            body_node = q
+        }
+        q = nnext[q]
+    }
+    let lets = count_lets(body_node)
+    tmp_local = cur_nparam + lets
+    tmp2_local = tmp_local + 1
+    begin_body(lets + 2)
+    // Parameters are locals 0..n-1 already; register
+    // them so name lookup finds them before globals.
+    let mut p = nchild[node]
+    let mut pi = 0
+    while p >= 0 && nkind[p] == "param" &&
+          ntext[p] != "->" {
+        next_slot += 1
+        push(local_names, ntext[p])
+        push(local_kinds,
+            param_kinds[fn_param_at[id] + pi])
+        push(local_mut, 0)
+        push(local_slots, pi + 1 - cur_nparam)
+        pi += 1
+        p = nnext[p]
+    }
+    next_slot = 0
+    stmt_wasm(body_node)
+    if cur_ret != 7 && !always_returns(body_node) {
+        fail_wasm("missing return " + fn_names[id])
+    }
+    if cur_ret != 7 {
+        emit_i64_const(0)
+    }
+    end_body()
+}
+
+// ---- collection and program layout ----
+
+fn collect_wasm(prog: int) {
+    let mut i = nchild[prog]
+    while i >= 0 {
+        let k = nkind[i]
+        if k == "fn" {
+            let name = ntext[i]
+            if is_reserved(name) {
+                fail_wasm("reserved name " + name)
+            }
+            if find_fn(name) >= 0 || find_glob(name) >= 0 {
+                fail_wasm("duplicate declaration " + name)
+            }
+            push(fn_names, name)
+            push(fn_ret, 7)
+            push(fn_nparam, 0)
+            push(fn_param_at, len(param_kinds))
+            push(fn_type, 0)
+            let id = len(fn_names) - 1
+            let mut p = nchild[i]
+            while p >= 0 && nkind[p] == "param" {
+                if ntext[p] == "->" {
+                    fn_ret[id] = type_kind(ntext[nchild[p]])
+                } else {
+                    if is_reserved(ntext[p]) {
+                        fail_wasm("reserved name " + ntext[p])
+                    }
+                    if nchild[p] < 0 {
+                        fail_wasm("untyped parameter")
+                    }
+                    push(param_kinds,
+                        type_kind(ntext[nchild[p]]))
+                    fn_nparam[id] += 1
+                    if fn_nparam[id] > 6 {
+                        fail_wasm("more than six parameters")
+                    }
+                }
+                p = nnext[p]
+            }
+        } else if k == "let" {
+            let name = ntext[i]
+            if is_reserved(name) {
+                fail_wasm("reserved name " + name)
+            }
+            if find_fn(name) >= 0 || find_glob(name) >= 0 {
+                fail_wasm("duplicate declaration " + name)
+            }
+            let init = nchild[i]
+            push(glob_names, name)
+            push(glob_mut, nflag[i])
+            if nkind[init] == "int" {
+                push(glob_kinds, 1)
+                push(glob_str, "")
+                push(glob_val,
+                    int_literal(ntext[init], false))
+            } else if nkind[init] == "un" &&
+                      ntext[init] == "-" &&
+                      nkind[nchild[init]] == "int" {
+                push(glob_kinds, 1)
+                push(glob_str, "")
+                push(glob_val,
+                    -int_literal(ntext[nchild[init]], true))
+            } else if nkind[init] == "bool" {
+                push(glob_kinds, 6)
+                push(glob_str, "")
+                if ntext[init] == "true" {
+                    push(glob_val, 1)
+                } else {
+                    push(glob_val, 0)
+                }
+            } else if nkind[init] == "string" {
+                push(glob_kinds, 2)
+                push(glob_str, literal_bytes(ntext[init]))
+                push(glob_val, 0)
+            } else {
+                fail_wasm("global initializer " + name)
+            }
+        } else {
+            fail_wasm("declaration " + k)
+        }
+        i = nnext[i]
+    }
+    // Duplicate parameter names, checked per function.
+    i = nchild[prog]
+    while i >= 0 {
+        if nkind[i] == "fn" {
+            let mut p = nchild[i]
+            while p >= 0 && nkind[p] == "param" &&
+                  ntext[p] != "->" {
+                let mut q = nnext[p]
+                while q >= 0 && nkind[q] == "param" &&
+                      ntext[q] != "->" {
+                    if ntext[q] == ntext[p] {
+                        fail_wasm("duplicate parameter " +
+                            ntext[p])
+                    }
+                    q = nnext[q]
+                }
+                p = nnext[p]
+            }
+        }
+        i = nnext[i]
+    }
+}
+
+// One type entry: nparam i64 parameters, optional i64
+// result. Appended to the type payload.
+fn add_type(nparam: int, has_result: bool) {
+    sect = []
+    sect_u8(0x60)
+    sect_uleb(nparam)
+    let mut i = 0
+    while i < nparam {
+        sect_u8(0x7E)
+        i += 1
+    }
+    if has_result {
+        sect_uleb(1)
+        sect_u8(0x7E)
+    } else {
+        sect_uleb(0)
+    }
+    src_arr = sect
+    dst_arr = type_payload
+    append_src_to_dst()
+    type_count += 1
+}
+
+fn lower_program_wasm(prog: int) {
+    collect_wasm(prog)
+    let main_id = find_fn("main")
+    if main_id < 0 {
+        fail_wasm("unsupported function main")
+    }
+    if fn_nparam[main_id] != 0 {
+        fail_wasm("main expects no parameters")
+    }
+    if fn_ret[main_id] != 1 && fn_ret[main_id] != 7 {
+        fail_wasm("main return type")
+    }
+    // Data layout: newline, trap messages, string
+    // globals, then string literals as lowering meets
+    // them. String globals initialize to their pooled
+    // offset in the global section; no entry code fills
+    // pointer slots, so nothing needs relocation.
+    nl_off = pool_data_string("\n")
+    trap_div0 = pool_data_string("division by zero\n")
+    trap_divovf = pool_data_string("division overflow\n")
+    trap_shift = pool_data_string("shift count out of range\n")
+    trap_write = pool_data_string("stdout: write failed\n")
+    let mut gi = 1
+    while gi < len(glob_names) {
+        if glob_kinds[gi] == 2 {
+            glob_val[gi] = pool_data_string(glob_str[gi])
+        }
+        gi += 1
+    }
+    // Types 0 and 1 are the imports; 2..6 are the
+    // runtime and _start shapes; user signatures follow,
+    // deduplicated by (parameter count, has result)
+    // because every parameter and result is i64.
+    sect = []
+    sect_u8(0x60)
+    sect_uleb(4)
+    sect_u8(0x7F)
+    sect_u8(0x7F)
+    sect_u8(0x7F)
+    sect_u8(0x7F)
+    sect_uleb(1)
+    sect_u8(0x7F)
+    sect_u8(0x60)
+    sect_uleb(1)
+    sect_u8(0x7F)
+    sect_uleb(0)
+    src_arr = sect
+    dst_arr = type_payload
+    append_src_to_dst()
+    type_count = 2
+    add_type(3, false)
+    add_type(1, true)
+    add_type(2, true)
+    add_type(2, false)
+    add_type(0, false)
+    let mut seen_keys = [0]
+    let mut seen_types = [0]
+    let mut fi = 1
+    while fi < len(fn_names) {
+        let mut key = fn_nparam[fi] * 2
+        if fn_ret[fi] != 7 {
+            key += 1
+        }
+        let mut found = -1
+        let mut si = 1
+        while si < len(seen_keys) {
+            if seen_keys[si] == key {
+                found = seen_types[si]
+            }
+            si += 1
+        }
+        if found < 0 {
+            found = type_count
+            add_type(fn_nparam[fi], fn_ret[fi] != 7)
+            push(seen_keys, key)
+            push(seen_types, found)
+        }
+        fn_type[fi] = found
+        fi += 1
+    }
+    // Function section: runtime, user functions, _start.
+    sect = []
+    sect_uleb(2)
+    sect_uleb(3)
+    sect_uleb(4)
+    sect_uleb(5)
+    sect_uleb(5)
+    sect_uleb(5)
+    fi = 1
+    while fi < len(fn_names) {
+        sect_uleb(fn_type[fi])
+        fi += 1
+    }
+    sect_uleb(6)
+    src_arr = sect
+    dst_arr = func_payload
+    append_src_to_dst()
+    func_count = 6 + (len(fn_names) - 1) + 1
+    mod_start = 7 + len(fn_names)
+    // Global section: mutable i64, constant initializer.
+    gi = 1
+    while gi < len(glob_names) {
+        sect = []
+        sect_u8(0x7E)
+        sect_u8(1)
+        sect_u8(0x42)
+        sect_sleb(glob_val[gi])
+        sect_u8(0x0B)
+        src_arr = sect
+        dst_arr = glob_payload
+        append_src_to_dst()
+        glob_count += 1
+        gi += 1
+    }
+    // Code section: runtime, user functions, _start.
+    emit_rt_write()
+    emit_rt_strlen()
+    emit_rt_strcmp()
+    emit_rt_print_str()
+    emit_rt_print_int()
+    emit_rt_trap()
+    let mut i = nchild[prog]
+    while i >= 0 {
+        if nkind[i] == "fn" {
+            lower_fn(i, find_fn(ntext[i]))
+        }
+        i = nnext[i]
+    }
+    begin_body(0)
+    emit_call(7 + main_id)
+    if fn_ret[main_id] == 1 {
+        emit_op(0xA7)
+    } else {
+        emit_i32_const(0)
+    }
+    emit_call(1)
+    emit_op(0x00)
+    end_body()
+    mod_pages = (data_base + len(data) + 65535) / 65536
+    if mod_pages < 1 {
+        mod_pages = 1
+    }
+}
+
+// ---- CLI ----
+//
+// usage: ache build --target wasm32-wasi <input.ache> -o <output.wasm>
+//        ache <input.ache> <output.wasm>
+//
+// The build form is the future seed CLI surface; the plain
+// two-positional form is driver-only. Arguments are fully
+// validated before any file is touched. Exit codes follow
+// the seed convention: 2 usage/IO, 1 source, 0 success
+// (silent). An existing output is refused without --force;
+// output == input, directories and non-regular outputs are
+// refused always. Bytes are compiled fully in memory, then
+// written to <output>.ache-tmp and renamed over the output,
+// so a failed compile never truncates an existing file.
+// The output is a module for a WASI host, not an
+// executable, so no executable bit is set. Symlink and
+// hardlink identity cannot be probed from Ache (probes
+// follow links); that gap closes when build lands in the
+// seed CLI with pack-grade lstat checks.
+
+fn usage_wasm() {
+    eprint("usage: ache build --target wasm32-wasi " +
+        "<input.ache> -o <output.wasm>")
+    eprint("       ache <input.ache> <output.wasm>")
+}
+
+fn sanitize(s: string) -> string {
+    let mut out = ""
+    let mut i = 0
+    while i < len(s) {
+        let c = byte_at(s, i)
+        if c < 32 || c > 126 {
+            out += "?"
+        } else {
+            out += chr(c)
+        }
+        i += 1
+    }
+    return out
+}
+
+fn main() {
+    let argc = arg_count()
+    if argc == 2 && (arg(1) == "--help" || arg(1) == "-h") {
+        print("usage: ache build --target wasm32-wasi " +
+            "<input.ache> -o <output.wasm>")
+        print("       ache <input.ache> <output.wasm>")
+        return
+    }
+    if argc == 2 && (arg(1) == "--version" ||
+                     arg(1) == "-V") {
+        print("ache 0.1.0-dev")
+        return
+    }
+    let mut input = ""
+    let mut output = ""
+    let mut target = ""
+    let mut force = false
+    let mut build_form = false
+    let mut i = 1
+    if argc >= 2 && arg(1) == "build" {
+        build_form = true
+        i = 2
+        if argc == 3 && (arg(2) == "--help" ||
+                         arg(2) == "-h") {
+            print("usage: ache build --target " +
+                "wasm32-wasi <input.ache> -o <output.wasm>")
+            return
+        }
+    }
+    let mut positional = 0
+    let mut no_more_flags = false
+    while i < argc {
+        let a = arg(i)
+        if !no_more_flags && a == "--" {
+            no_more_flags = true
+        } else if !no_more_flags && build_form &&
+                  (a == "--target" || a == "-o" ||
+                   a == "--output") {
+            if i + 1 >= argc {
+                usage_wasm()
+                exit(2)
+            }
+            let v = arg(i + 1)
+            if a == "--target" {
+                if target != "" {
+                    usage_wasm()
+                    exit(2)
+                }
+                target = v
+            } else {
+                if output != "" {
+                    usage_wasm()
+                    exit(2)
+                }
+                output = v
+            }
+            i += 1
+        } else if !no_more_flags && build_form &&
+                  starts_with(a, "--target=") {
+            if target != "" {
+                usage_wasm()
+                exit(2)
+            }
+            target = slice(a, 9, len(a))
+        } else if !no_more_flags && build_form &&
+                  starts_with(a, "--output=") {
+            if output != "" {
+                usage_wasm()
+                exit(2)
+            }
+            output = slice(a, 9, len(a))
+        } else if !no_more_flags &&
+                  (a == "-f" || a == "--force") {
+            if force {
+                usage_wasm()
+                exit(2)
+            }
+            force = true
+        } else if !no_more_flags && len(a) > 1 &&
+                  byte_at(a, 0) == 45 {
+            eprint("error: unknown option " + sanitize(a))
+            usage_wasm()
+            exit(2)
+        } else {
+            positional += 1
+            if positional == 1 {
+                input = a
+            } else if positional == 2 && !build_form {
+                output = a
+            } else {
+                usage_wasm()
+                exit(2)
+            }
+        }
+        i += 1
+    }
+    if build_form {
+        if target != "wasm32-wasi" || input == "" ||
+           output == "" {
+            if target != "" && target != "wasm32-wasi" {
+                eprint("error: unknown target " +
+                    sanitize(target))
+            }
+            usage_wasm()
+            exit(2)
+        }
+    } else {
+        if positional != 2 {
+            usage_wasm()
+            exit(2)
+        }
+    }
+    if input == "-" || output == "-" || input == "" ||
+       output == "" || output == "/dev/stdout" ||
+       output == "/dev/stderr" || output == "/dev/stdin" {
+        usage_wasm()
+        exit(2)
+    }
+    if output == input {
+        eprint("error: output is the input file")
+        exit(2)
+    }
+    if is_dir(output) {
+        eprint("error: output is a directory " + output)
+        exit(2)
+    }
+    if file_exists(output) && !is_file(output) {
+        eprint("error: output is not a regular file " +
+            output)
+        exit(2)
+    }
+    if file_exists(output) && !force {
+        eprint("error: output exists (use --force) " +
+            output)
+        exit(2)
+    }
+    let tmp = output + ".ache-tmp"
+    if file_exists(tmp) {
+        eprint("error: temporary file exists " + tmp)
+        exit(2)
+    }
+    lex_all(read_file(input))
+    let prog = parse_program()
+    dump_check(prog, 0)
+    lower_program_wasm(prog)
+    if !build() {
+        eprint("error: inconsistent module")
+        exit(1)
+    }
+    if file_exists(output) && !force {
+        eprint("error: output exists (use --force) " +
+            output)
+        exit(2)
+    }
+    if !write_bytes(tmp, bytes) {
+        eprint("error: cannot write " + output)
+        exit(2)
+    }
+    if !rename_file(tmp, output) {
+        remove_file(tmp)
+        eprint("error: cannot write " + output)
+        exit(2)
+    }
+}
