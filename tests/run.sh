@@ -4602,6 +4602,64 @@ printf 'struct A { f: A2, x: int }\nstruct A2 { x: int }\nstruct B { f: B2, y: i
 expect_fail 1 "typename shadow bad" "$SEED" check "$T/ache-typename-shadow-bad.ache" 2> "$T/ache-typename-shadow-bad.err"
 grep -q "struct has no field 'x'" "$T/ache-typename-shadow-bad.err" || { echo "FAIL typename shadow bad diagnostic"; cat "$T/ache-typename-shadow-bad.err"; exit 1; }
 check_diff "$T/ache-typename-shadow-bad.ache"
+# global-initializer reachability is summarized per function, not
+# re-walked per global: 2000 globals each calling the head of a
+# 600-deep chain is quadratic without the summaries (every
+# initializer re-walks all 600 bodies and linear-scans the visited
+# list) and linear with them. Budgets are user CPU, several times
+# above the summarized time and several times below the quadratic
+# time on this input (measured base/new CPU: seed check
+# 1.29/0.01s, ache check ~1.7/0.02s, ache emit ~1.9/0.02s).
+awk 'BEGIN { print "let g0 = 1";
+             for (i = 0; i < 600; i++)
+                 printf "fn f%d() -> int { return %s + g0 }\n", i, \
+                     (i < 599 ? ("f" (i + 1) "()") : "g0");
+             for (i = 1; i <= 2000; i++) printf "let g%d = f0()\n", i;
+             print "fn main() { print(g1) }" }' > "$T/ache-init-summary.ache"
+init_summary_leg() {
+    budget=$1; label=$2; out=$3; shift 3
+    rc=0
+    ( export LC_ALL=C; TIMEFORMAT=%U
+      { time $TO "$@" > "$out" 2> "$out.err"; } 2> "$T/ache-init-summary.time" ) || rc=$?
+    cpu=$(cat "$T/ache-init-summary.time")
+    [ $rc -eq 0 ] || { echo "FAIL init summary $label rc=$rc (user CPU ${cpu}s)"; exit 1; }
+    [ ! -s "$out.err" ] || { echo "FAIL init summary $label wrote stderr"; cat "$out.err"; exit 1; }
+    awk -v cpu="$cpu" -v budget="$budget" 'BEGIN { exit !(cpu < budget) }' \
+        || { echo "FAIL init summary $label took ${cpu}s user CPU, budget ${budget}s"; exit 1; }
+    echo "init summary $label: ${cpu}s user CPU (budget ${budget}s)"
+}
+init_summary_leg 0.2 "seed check" "$T/ache-init-summary-seed-check.out" "$SEED" check "$T/ache-init-summary.ache"
+init_summary_leg 0.5 "ache check" "$T/ache-init-summary-self-check.out" "$T/ache-check" "$T/ache-init-summary.ache"
+init_summary_leg 0.5 "ache emit" "$T/ache-init-summary-self.c" "$T/ache-emit" "$T/ache-init-summary.ache"
+[ "$(cat "$T/ache-init-summary-seed-check.out")" = "ok" ] || { echo "FAIL init summary seed check output"; exit 1; }
+[ "$(cat "$T/ache-init-summary-self-check.out")" = "ok" ] || { echo "FAIL init summary ache check output"; exit 1; }
+# the summaries must not change any diagnostic: caller locals do
+# not shadow inside a callee, a shadowed callee name still expands
+# by name, and a pruned call still stamps visited (the deep second
+# reach of f below is a no-op in the original walk; re-expanding
+# it would die on depth). A 600-ring with a deep leaf pins the
+# split depth bound: summing whole local heights across the cycle
+# would never prune it.
+printf 'fn f() -> int { return late }\nfn g() -> int { let late = 1 return f() }\nlet a = g()\nlet late = 2\nfn main() { print(a) }\n' > "$T/ache-init-frame.ache"
+check_diff "$T/ache-init-frame.ache"
+printf 'fn g() -> int { return late }\nfn f() -> int { let g = 1 return g() }\nlet a = f()\nlet late = 2\nfn main() { print(a) }\n' > "$T/ache-init-shadowblind.ache"
+check_diff "$T/ache-init-shadowblind.ache"
+awk 'BEGIN { print "fn f() -> int { return h0() }";
+             for (i = 0; i < 700; i++)
+                 printf "fn h%d() -> int { return %s }\n", i, \
+                     (i < 699 ? ("h" (i + 1) "()") : "1");
+             for (i = 0; i < 700; i++)
+                 printf "fn g%d() -> int { return %s }\n", i, \
+                     (i < 699 ? ("g" (i + 1) "()") : "f()");
+             print "let a = f() + g0()";
+             print "fn main() { print(a) }" }' > "$T/ache-init-stamp.ache"
+check_diff "$T/ache-init-stamp.ache"
+awk 'BEGIN { print "let g0 = 1";
+             for (i = 0; i < 600; i++)
+                 printf "fn r%d() -> int { if g0 > 100 { return r%d() } return 1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1 }\n", i, (i + 1) % 600;
+             for (i = 1; i <= 50; i++) printf "let g%d = r0()\n", i;
+             print "fn main() { print(g1) }" }' > "$T/ache-init-ring.ache"
+check_diff "$T/ache-init-ring.ache"
 # a match arm spelled with 200k leading zeros must not send the
 # self-hosted pattern_key quadratic (chr-by-chr concat retained
 # every prefix and never finished); it still duplicates 1
