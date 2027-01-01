@@ -4036,6 +4036,12 @@ static void check_expr(int idx) {
                         check_node = nodes[c].child;
                         check_die("unknown type", ts, tn);
                     }
+                    if (!is_scalar_ty(rt) && rt != TY_VOID && rt != TY_FN) {
+                        size_t tn; const char *ts =
+                            type_node_name(nodes[c].child, &tn);
+                        check_node = nodes[c].child;
+                        check_die("lambda return must be a scalar or fn type, not", ts, tn);
+                    }
                     continue;
                 }
                 check_node = c;
@@ -4255,7 +4261,7 @@ static void check_expr(int idx) {
                     arm_tn = expr_type_name(body, &arm_tn_n);
                 } else if (!empty_arr && bt != TY_UNKNOWN && bt != arm_ty)
                     check_die("match arms have different types in", "match", 5);
-                else if (bt == TY_STRUCT || bt == TY_ENUM || bt == TY_OPTION || bt == TY_RESULT) {
+                else if (bt == TY_STRUCT || bt == TY_ENUM || bt == TY_OPTION || bt == TY_RESULT || bt == TY_FN) {
                     size_t bn = 0;
                     const char *btn = expr_type_name(body, &bn);
                     int conflict = 0;
@@ -4369,7 +4375,7 @@ static void check_expr(int idx) {
                               nodes[a].s,
                               nodes[a].n);
                 }
-                if (ta == TY_STRUCT || ta == TY_ENUM || ta == TY_OPTION || ta == TY_RESULT) {
+                if (ta == TY_STRUCT || ta == TY_ENUM || ta == TY_OPTION || ta == TY_RESULT || ta == TY_FN) {
                     size_t wn; const char *want = expr_type_name(a, &wn);
                     check_same_type_name(b, want, wn,
                                          "assignment type mismatch with",
@@ -4395,7 +4401,7 @@ static void check_expr(int idx) {
                     if (ta != tb)
                         check_die("comparing different types with", nd->s, nd->n);
                     if (ta==TY_STRUCT || is_array_ty(ta) ||
-                        ta==TY_MAP || ta==TY_OPTION || ta==TY_RESULT || ta==TY_VOID)
+                        ta==TY_MAP || ta==TY_OPTION || ta==TY_RESULT || ta==TY_VOID || ta==TY_FN)
                         check_die("values of this type cannot be compared with", nd->s, nd->n);
                     if (ta == TY_ENUM) {
                         check_node = b;
@@ -4811,7 +4817,7 @@ static void check_expr(int idx) {
                         strncmp(field_syms[fi].tname, name, n)) break;
                     if (!type_accepts(field_syms[fi].ty, a))
                         check_die("field type mismatch in construction of", name, n);
-                    if (field_syms[fi].ty == TY_STRUCT || field_syms[fi].ty == TY_ENUM)
+                    if (field_syms[fi].ty == TY_STRUCT || field_syms[fi].ty == TY_ENUM || field_syms[fi].ty == TY_FN)
                         check_same_type_name(a, field_syms[fi].aux, field_syms[fi].auxn,
                                              "field type mismatch in construction of",
                                              name, n);
@@ -5298,7 +5304,7 @@ static void check_program(int prog) {
                     check_die("unknown type", ts, tn);
                 }
                 if (pt == TY_STRUCT || pt == TY_ENUM ||
-                    pt == TY_OPTION || pt == TY_RESULT) {
+                    pt == TY_OPTION || pt == TY_RESULT || pt == TY_FN) {
                     size_t tn; const char *ts = type_node_name(t, &tn);
                     check_die("enum payload must be a scalar or array type, not", ts, tn);
                 }

@@ -1975,7 +1975,14 @@ for src in \
   'fn apply(f: fn(int) -> int) -> int { return f("s") } fn main() { print(apply(|x: int| -> int { return x })) }' \
   'fn main() { let f = |x: int| -> int { return nope } print(f(1)) }' \
   'fn main() { let f = |print: int| -> int { return print } print(f(1)) }' \
-  'fn main() { print(|x: int| -> int { return x }) }'; do
+  'fn main() { print(|x: int| -> int { return x }) }' \
+  'fn main() { let mut f = |x: int| -> int { return x } f = |s: string| -> int { return len(s) } print(f(1)) }' \
+  'fn main() { let f = |x: int| -> int { return x } print(f == f) }' \
+  'fn main() { let f = |x: int| -> int { return x } print(f != f) }' \
+  'struct S { f: fn(int) -> int } fn main() { let s = S(|s: string| -> int { return len(s) }) print(1) }' \
+  'enum E { F(fn(int) -> int), N } fn main() { let e = E.F(|x: int| -> int { return x }) print(1) }' \
+  'fn main() { let f = match 1 { 1 => |x: int| -> int { return x }, _ => |s: string| -> int { return len(s) } } print(f(1)) }' \
+  'struct S { x: int } fn main() { let f = |x: int| -> S { return S(x) } print(f(1).x) }'; do
     printf '%s\n' "$src" > "$T/ache-lambda-bad.ache"
     expect_fail 1 "bad lambda program accepted: $src" "$SEED" check "$T/ache-lambda-bad.ache" 2>/dev/null
     check_diff "$T/ache-lambda-bad.ache"
