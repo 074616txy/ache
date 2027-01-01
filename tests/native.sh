@@ -181,6 +181,231 @@ cmp "$tmp/reference.out" "$tmp/actual.out"
 printf '2\n-1\n0\n0\n-1\n-1\n0\nabc xyz\nAbC xYz\n@az[\\]^_`az\n5\nba\nhell0 w0rld\nabc\nabc\nabc\nmiSSiSSippi\nheLLo!\n' \
     | cmp - "$tmp/actual.out"
 echo "PASS native index_of lower replace differential"
+# read_line, read_stdin, to_bytes, from_bytes and fields, and
+# the general split/join (previously only split("", ",") and
+# an empty join separator), match the C backend. The probe
+# helper feeds both binaries the same stdin file and compares
+# stdout, stderr and exit status, so the trap cases below pin
+# all three.
+io_probe() {
+    local name=$1
+    local want=${2:-0}
+    local input=${3:-/dev/null}
+    rm -f "$name.bin"
+    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.bin"
+    "$tmp/seed" check "$name.ache" >/dev/null
+    "$tmp/seed" emit-c "$name.ache" >"$name.c"
+    cc -O1 "$name.c" -o "$name.ref"
+    probe_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        <"$input" >"$tmp/actual.out" 2>"$tmp/actual.err" \
+        || probe_status=$?
+    probe_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        <"$input" >"$tmp/reference.out" 2>"$tmp/reference.err" \
+        || probe_ref_status=$?
+    [[ $probe_status == "$want" && $probe_ref_status == "$want" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+}
+cat >iobytes.ache <<'EOF'
+fn main() -> int {
+    print(len(to_bytes("")))
+    let b = to_bytes("Hello")
+    print(len(b))
+    for x in b { print(x) }
+    let hi = to_bytes(chr(200) + chr(255) + chr(1))
+    for x in hi { print(x) }
+    print(from_bytes([72, 105, 33]))
+    print(len(from_bytes([])))
+    print(from_bytes(to_bytes("round trip")) == "round trip")
+    let mut mut_bytes = to_bytes("abc")
+    mut_bytes[0] = 122
+    print(from_bytes(mut_bytes))
+    let f = fields("  the quick\tbrown\nfox\r\n jumps  ")
+    print(len(f))
+    print(join(f, "|"))
+    print(len(fields("")))
+    print(len(fields("   \t\n\r ")))
+    print(join(fields("one"), "|"))
+    let vt = fields("a" + chr(11) + "b c")
+    print(len(vt))
+    print(len(vt[0]))
+    print(byte_at(vt[0], 1))
+    print(len(split("", ",")))
+    print(join(split("a,b,,c,", ","), "|"))
+    print(len(split("a,b,,c,", ",")))
+    print(join(split("abc", ""), "|"))
+    print(len(split("", "")))
+    print(len(split("aaaa", "aa")))
+    print(join(split("aaaa", "aa"), "|"))
+    print(join(split("abc", "abcd"), "|"))
+    print(join(split(",a,", ","), "|"))
+    print(join(split("aXXbXXc", "XX"), "|"))
+    print(join(split("aaa", "aa"), "|"))
+    print(len(join(split("", ","), ",")))
+    print(join(["a"], "--"))
+    print(join(["a", "", "b"], "-"))
+    print(join(["a", "b"], ""))
+    print(join(fields("x  y z"), ", "))
+    let mut many = split("", ",")
+    let mut i = 0
+    while i < 1000 {
+        push(many, "x")
+        i += 1
+    }
+    print(len(join(many, ",")))
+    print(len(join(many, "")))
+    return 0
+}
+EOF
+io_probe iobytes
+printf '0\n5\n72\n101\n108\n108\n111\n200\n255\n1\nHi!\n0\n1\nzbc\n5\nthe|quick|brown|fox|jumps\n0\n0\none\n2\n3\n11\n0\na|b||c|\n5\nabc\n0\n3\n||\nabc\n|a|\na|b|c\n|a\n0\na\na--b\nab\nx, y, z\n1999\n1000\n' \
+    | cmp - "$tmp/actual.out"
+echo "PASS native bytes fields split join differential"
+cat >readlines.ache <<'EOF'
+fn main() -> int {
+    let a = read_line()
+    print(len(a))
+    print("[" + a + "]")
+    let b = read_line()
+    print(len(b))
+    print("[" + b + "]")
+    let c = read_line()
+    print(len(c))
+    return 0
+}
+EOF
+printf 'hello\nworld' >"$tmp/lines.in"
+io_probe readlines 0 "$tmp/lines.in"
+printf '6\n[hello\n]\n5\n[world]\n0\n' | cmp - "$tmp/actual.out"
+printf '' >"$tmp/empty.in"
+io_probe readlines 0 "$tmp/empty.in"
+printf '0\n[]\n0\n[]\n0\n' | cmp - "$tmp/actual.out"
+printf '\n\nx\n' >"$tmp/blank.in"
+io_probe readlines 0 "$tmp/blank.in"
+printf '1\n[\n]\n1\n[\n]\n2\n' | cmp - "$tmp/actual.out"
+printf 'a\r\nb\r\n' >"$tmp/crlf.in"
+io_probe readlines 0 "$tmp/crlf.in"
+printf '3\n[a\r\n]\n3\n[b\r\n]\n0\n' | cmp - "$tmp/actual.out"
+awk 'BEGIN { for (i = 0; i < 20000; i++) printf "x";
+              printf "\nshort\n" }' >"$tmp/long.in"
+io_probe readlines 0 "$tmp/long.in"
+head -c 7 "$tmp/actual.out" >"$tmp/long.head"
+printf '20001\n[' | cmp - "$tmp/long.head"
+echo "PASS native read_line differential"
+cat >readstdin.ache <<'EOF'
+fn main() -> int {
+    let a = read_line()
+    print(len(a))
+    let rest = read_stdin()
+    print(len(rest))
+    print("[" + rest + "]")
+    let b = read_line()
+    print(len(b))
+    let more = read_stdin()
+    print(len(more))
+    return 0
+}
+EOF
+printf 'first\nrest1\nrest2\n' >"$tmp/mixed.in"
+io_probe readstdin 0 "$tmp/mixed.in"
+printf '6\n12\n[rest1\nrest2\n]\n0\n0\n' | cmp - "$tmp/actual.out"
+printf '' >"$tmp/empty.in"
+io_probe readstdin 0 "$tmp/empty.in"
+printf '0\n0\n[]\n0\n0\n' | cmp - "$tmp/actual.out"
+printf 'only line no newline' >"$tmp/one.in"
+io_probe readstdin 0 "$tmp/one.in"
+printf '20\n0\n[]\n0\n0\n' | cmp - "$tmp/actual.out"
+awk 'BEGIN { for (i = 0; i < 50000; i++) printf "y" }' \
+    >"$tmp/big.in"
+cat >readbig.ache <<'EOF'
+fn main() -> int {
+    let all = read_stdin()
+    print(len(all))
+    print(byte_at(all, 0))
+    print(byte_at(all, 49999))
+    return 0
+}
+EOF
+io_probe readbig 0 "$tmp/big.in"
+printf '50000\n121\n121\n' | cmp - "$tmp/actual.out"
+echo "PASS native read_stdin differential"
+# Runtime traps print the C backend's exact message and exit
+# status, after whatever stdout already went out: a byte
+# outside 1..255 for from_bytes, and a NUL byte on stdin for
+# both readers.
+while IFS='|' read -r name msg src; do
+    printf '%s\n' "$src" >"iotrap-$name.ache"
+    io_probe "iotrap-$name" 1
+    printf 'before\n' | cmp - "$tmp/actual.out"
+    printf '%s\n' "$msg" | cmp - "$tmp/actual.err"
+done <<'IOTRAP_EOF'
+from-zero|from_bytes: byte out of range|fn main() -> int { print("before") print(from_bytes([0])) return 0 }
+from-high|from_bytes: byte out of range|fn main() -> int { print("before") print(from_bytes([256])) return 0 }
+from-neg|from_bytes: byte out of range|fn main() -> int { print("before") print(from_bytes([-1])) return 0 }
+from-late|from_bytes: byte out of range|fn main() -> int { print("before") print(from_bytes([65, 66, 0])) return 0 }
+IOTRAP_EOF
+cat >nuline.ache <<'EOF'
+fn main() -> int {
+    print("before")
+    print(read_line())
+    return 0
+}
+EOF
+printf 'ab\0cd\n' >"$tmp/nul.in"
+io_probe nuline 1 "$tmp/nul.in"
+printf 'before\n' | cmp - "$tmp/actual.out"
+printf 'read_line: NUL byte in input\n' | cmp - "$tmp/actual.err"
+cat >nustdin.ache <<'EOF'
+fn main() -> int {
+    print(read_line())
+    print(read_stdin())
+    return 0
+}
+EOF
+printf 'ok\n\0tail' >"$tmp/nul2.in"
+io_probe nustdin 1 "$tmp/nul2.in"
+printf 'ok\n\n' | cmp - "$tmp/actual.out"
+printf 'read_stdin: NUL byte in input\n' | cmp - "$tmp/actual.err"
+# A stdin that cannot be read (a directory) traps with the C
+# message and exit 2 for both readers.
+cat >dirline.ache <<'EOF'
+fn main() -> int {
+    print(read_line())
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 dirline.ache dirline.bin
+"$tmp/seed" emit-c dirline.ache >dirline.c
+cc -O1 dirline.c -o dirline.ref
+probe_status=0
+timeout 30 env -i PATH=/none ./dirline.bin \
+    <. >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
+probe_ref_status=0
+timeout 30 env -i PATH=/none ./dirline.ref \
+    <. >"$tmp/reference.out" 2>"$tmp/reference.err" \
+    || probe_ref_status=$?
+[[ $probe_status == 2 && $probe_ref_status == 2 ]]
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+printf 'read_line: cannot read stdin\n' | cmp - "$tmp/actual.err"
+sed 's/read_line/read_stdin/' dirline.ache >dirstdin.ache
+timeout 30 env -i PATH=/none ./N3 dirstdin.ache dirstdin.bin
+"$tmp/seed" emit-c dirstdin.ache >dirstdin.c
+cc -O1 dirstdin.c -o dirstdin.ref
+probe_status=0
+timeout 30 env -i PATH=/none ./dirstdin.bin \
+    <. >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
+probe_ref_status=0
+timeout 30 env -i PATH=/none ./dirstdin.ref \
+    <. >"$tmp/reference.out" 2>"$tmp/reference.err" \
+    || probe_ref_status=$?
+[[ $probe_status == 2 && $probe_ref_status == 2 ]]
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+printf 'read_stdin: cannot read stdin\n' | cmp - "$tmp/actual.err"
+echo "PASS native io bytes traps"
 # Wrong-arity calls reject cleanly (rc 1, no output), as the
 # checker rejects them, instead of reading unset registers.
 while IFS='|' read -r name src; do
@@ -216,6 +441,13 @@ read_file|fn main() -> int { print(read_file()) return 0 }
 write_bytes|fn main() -> int { print(write_bytes("x")) return 0 }
 make_executable|fn main() -> int { print(make_executable()) return 0 }
 join|fn main() -> int { print(join(split("", ","))) return 0 }
+read_line|fn main() -> int { print(read_line(1)) return 0 }
+read_stdin|fn main() -> int { print(read_stdin(1)) return 0 }
+fields|fn main() -> int { print(len(fields())) return 0 }
+to_bytes|fn main() -> int { print(len(to_bytes())) return 0 }
+from_bytes|fn main() -> int { print(from_bytes([65], [66])) return 0 }
+split|fn main() -> int { print(len(split("a", ",", "b"))) return 0 }
+join|fn main() -> int { print(join(["a"], ",", "b")) return 0 }
 parse_float|fn main() -> int { print(parse_float()) return 0 }
 str_float|fn main() -> int { print(str_float(1.0, 2.0)) return 0 }
 eprint|fn main() -> int { eprint() return 0 }
@@ -241,6 +473,15 @@ index_of|fn main() -> int { print(index_of("hello", true)) return 0 }
 contains|fn main() -> int { print(contains("hello", 65)) return 0 }
 replace|fn main() -> int { print(replace("aaa", 65, "b")) return 0 }
 replace|fn main() -> int { print(replace("aaa", "a", 66)) return 0 }
+fields|fn main() -> int { print(len(fields(65))) return 0 }
+to_bytes|fn main() -> int { print(len(to_bytes(65))) return 0 }
+from_bytes|fn main() -> int { print(from_bytes("a")) return 0 }
+from_bytes|fn main() -> int { print(from_bytes(["a"])) return 0 }
+split|fn main() -> int { print(len(split(65, ","))) return 0 }
+split|fn main() -> int { print(len(split("a", 44))) return 0 }
+join|fn main() -> int { print(join("a", ",")) return 0 }
+join|fn main() -> int { print(join([1, 2], ",")) return 0 }
+join|fn main() -> int { print(join(["a"], 44)) return 0 }
 KIND_EOF
 echo "PASS native string kind rejections"
 # Maps: the example must match its expected output, and each probe
