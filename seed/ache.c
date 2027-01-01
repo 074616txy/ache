@@ -855,6 +855,11 @@ static int infer(int idx) {
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"write_file",10)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"env_get",7)) return TY_STR;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"env_has",7)) return TY_BOOL;
+                if (nodes[f].n==7 && !strncmp(nodes[f].s,"env_set",7)) return TY_BOOL;
+                if (nodes[f].n==9 && !strncmp(nodes[f].s,"env_unset",9)) return TY_BOOL;
+                if (nodes[f].n==3 && !strncmp(nodes[f].s,"cwd",3)) return TY_STR;
+                if (nodes[f].n==5 && !strncmp(nodes[f].s,"chdir",5)) return TY_BOOL;
+                if (nodes[f].n==3 && !strncmp(nodes[f].s,"pid",3)) return TY_INT;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"append_file",11)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"write_bytes",11)) return TY_BOOL;
                 if (nodes[f].n==15 && !strncmp(nodes[f].s,"make_executable",15)) return TY_BOOL;
@@ -1379,6 +1384,11 @@ static void gen_expr(int idx) {
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"fields",6)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"env_get",7)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"env_has",7)) ||
+                        (nodes[f].n==7 && !strncmp(nodes[f].s,"env_set",7)) ||
+                        (nodes[f].n==9 && !strncmp(nodes[f].s,"env_unset",9)) ||
+                        (nodes[f].n==3 && !strncmp(nodes[f].s,"cwd",3)) ||
+                        (nodes[f].n==5 && !strncmp(nodes[f].s,"chdir",5)) ||
+                        (nodes[f].n==3 && !strncmp(nodes[f].s,"pid",3)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"append_file",11)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"write_bytes",11)) ||
                         (nodes[f].n==15 && !strncmp(nodes[f].s,"make_executable",15)) ||
@@ -2573,6 +2583,9 @@ static void check_expr(int idx) {
                     {"trim",1,{TY_STR,0,0}}, {"trim_chars",2,{TY_STR,TY_STR,0}}, {"pad_left",3,{TY_STR,TY_INT,TY_STR}}, {"pad_right",3,{TY_STR,TY_INT,TY_STR}}, {"fields",1,{TY_STR,0,0}},
                     {"upper",1,{TY_STR,0,0}}, {"lower",1,{TY_STR,0,0}},
                     {"env_get",1,{TY_STR,0,0}}, {"env_has",1,{TY_STR,0,0}},
+                    {"env_set",2,{TY_STR,TY_STR,0}}, {"env_unset",1,{TY_STR,0,0}},
+                    {"cwd",0,{0,0,0}}, {"chdir",1,{TY_STR,0,0}},
+                    {"pid",0,{0,0,0}},
                     {"append_file",2,{TY_STR,TY_STR,0}},
                     {"write_bytes",2,{TY_STR,TY_ARR,0}},
                     {"make_executable",1,{TY_STR,0,0}},
@@ -2789,7 +2802,8 @@ static int is_builtin_name(const char *s, size_t n) {
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
         "starts_with","contains","index_of","last_index_of","index_of_from","count","is_digit","is_alpha","is_space","is_nan","is_inf","is_finite","floor","ceil","sqrt","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
-        "env_get","env_has","append_file","sort","read_line","read_stdin",
+        "env_get","env_has","env_set","env_unset","cwd","chdir","pid",
+        "append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","sort_strings","reverse","list_dir",
         "path_join","path_dir","path_base","path_ext","path_stem",
@@ -3334,12 +3348,54 @@ static void gen_program(int prog) {
            "  int ok = fwrite(data, 1, n, f) == n;\n"
            "  return ache_close_stream(f) == 0 && ok;\n"
            "}\n"
+           "/* env_get copies the value: env_set/env_unset may\n"
+           "   invalidate the pointer getenv returns, and Ache\n"
+           "   strings are immutable snapshots that are never\n"
+           "   freed (the length cache below relies on that). A\n"
+           "   missing variable reads as \"\", env_has tells it\n"
+           "   apart from set-but-empty. env_set replaces any\n"
+           "   existing value; an empty name or one containing\n"
+           "   '=' is false, never a trap, like write_file.\n"
+           "   env_unset of a missing variable is true (the\n"
+           "   variable is gone either way); an invalid name is\n"
+           "   false. Both affect only this process. */\n"
            "static __attribute__((unused)) const char* ache_env_get(const char* name) {\n"
            "  const char* v = getenv(name);\n"
-           "  return v ? v : \"\";\n"
+           "  if (!v) return \"\";\n"
+           "  size_t n = strlen(v);\n"
+           "  char* r = malloc(n + 1); memcpy(r, v, n + 1); return r;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_env_has(const char* name) {\n"
            "  return getenv(name) != NULL;\n"
+           "}\n"
+           "static __attribute__((unused)) bool ache_env_set(const char* name, const char* value) {\n"
+           "  return setenv(name, value, 1) == 0;\n"
+           "}\n"
+           "static __attribute__((unused)) bool ache_env_unset(const char* name) {\n"
+           "  return unsetenv(name) == 0;\n"
+           "}\n"
+           "/* cwd is a snapshot of the working directory, \"\" if it\n"
+           "   cannot be read (for example it was deleted); chdir\n"
+           "   changes it for this process and is false on any\n"
+           "   failure (missing, not a directory, empty), never a\n"
+           "   trap, like mkdir. Relative paths in the file\n"
+           "   builtins resolve against it. pid is this process's\n"
+           "   id, for log lines and per-process temp names. */\n"
+           "static __attribute__((unused)) const char* ache_cwd(void) {\n"
+           "  size_t cap = 256;\n"
+           "  for (;;) {\n"
+           "    char* buf = malloc(cap);\n"
+           "    if (getcwd(buf, cap)) return buf;\n"
+           "    free(buf);\n"
+           "    if (errno != ERANGE || cap >= 1048576) return \"\";\n"
+           "    cap *= 2;\n"
+           "  }\n"
+           "}\n"
+           "static __attribute__((unused)) bool ache_chdir(const char* path) {\n"
+           "  return chdir(path) == 0;\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_pid(void) {\n"
+           "  return (int64_t)getpid();\n"
            "}\n"
            "/* Strings are immutable and never freed, so a length\n"
            "   cache is sound; the s[n] check keeps it honest\n"
