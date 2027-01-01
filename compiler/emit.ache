@@ -6465,7 +6465,7 @@ fn emit_prelude() {
     w("  uint64_t c0;\n")
     w("  if ((p == 16 || sub) && tail == scale / 2) {\n")
     w("    char buf[64];\n")
-    w("    snprintf(buf, sizeof buf, \"%.*e\", p - 1, x);\n")
+    w("    snprintf(buf, sizeof buf, \"%.*e\", (p - 1) & 31, x);\n")
     w("    const char* t = buf;\n")
     w("    if (*t == '-') t++;\n")
     w("    uint64_t d = 0;\n")

@@ -4724,7 +4724,7 @@ static void gen_program(int prog) {
            "  uint64_t c0;\n"
            "  if ((p == 16 || sub) && tail == scale / 2) {\n"
            "    char buf[64];\n"
-           "    snprintf(buf, sizeof buf, \"%%.*e\", p - 1, x);\n"
+           "    snprintf(buf, sizeof buf, \"%%.*e\", (p - 1) & 31, x);\n"
            "    const char* t = buf;\n"
            "    if (*t == '-') t++;\n"
            "    uint64_t d = 0;\n"
