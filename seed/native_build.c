@@ -2460,6 +2460,8 @@ int64_t ache_v_loop_depth;
 int64_t ache_v_in_defer;
 int64_t ache_v_range_ok;
 int64_t ache_v_cur_ret_ty;
+int64_t ache_v_cur_async;
+int64_t ache_v_allow_async_call;
 const char* ache_v_cur_ret_name;
 int64_t ache_v_check_depth;
 AcheArray* ache_v_trait_name;
@@ -2691,6 +2693,7 @@ void ache_u_depth_enter();
 int64_t ache_u_parse_primary();
 bool ache_u_explicit_typeapp_ahead();
 int64_t ache_u_parse_postfix();
+bool ache_u_is_ctx(const char*);
 int64_t ache_u_parse_unary();
 bool ache_u_is_bin_op(int64_t, const char*);
 int64_t ache_u_op_id(const char*);
@@ -2728,6 +2731,8 @@ int64_t ache_u_fn_find(const char*);
 int64_t ache_u_st_find(const char*);
 int64_t ache_u_fld_find(const char*, const char*);
 int64_t ache_u_var_find(const char*, const char*);
+bool ache_u_fn_is_async(const char*);
+bool ache_u_async_call_target(int64_t);
 void ache_u_check_die(const char*, const char*);
 int64_t ache_u_local_find(const char*);
 bool ache_u_arena_ptr_ty(int64_t);
@@ -4298,7 +4303,25 @@ else {
 return ache_v_e;
 fflush(stdout); fprintf(stderr, "function finished without returning a value\n"); ache_exit(1);
 }
+bool ache_u_is_ctx(__attribute__((unused)) const char* ache_v_w) {
+return ((strcmp(ache_u_cur_kind(), "IDENT") == 0) && ({ const char* _a0 = ache_u_cur_text(); const char* _a1 = ache_v_w; (strcmp(_a0, _a1) == 0); }));
+fflush(stdout); fprintf(stderr, "function finished without returning a value\n"); ache_exit(1);
+}
 int64_t ache_u_parse_unary() {
+if (ache_u_is_ctx("await")) {
+(void)(({ int64_t _v = ache_v_parse_depth; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_parse_depth = _v; _v; }));
+if ((ache_v_parse_depth > 256LL)) {
+(void)(({ const char* _ache_eprint_v = "error: nesting too deep"; fflush(stdout); fprintf(stderr, "%s\n", _ache_eprint_v); }));
+(void)(ache_exit(1LL));
+}
+int64_t ache_v_aline = ache_arr_get(ache_v_tline, ache_v_tp); (void)ache_v_aline;
+int64_t ache_v_acol = ache_arr_get(ache_v_tcol, ache_v_tp); (void)ache_v_acol;
+(void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
+int64_t ache_v_node = ache_u_new_node_at("await", "", ache_v_aline, ache_v_acol); (void)ache_v_node;
+(void)(({ int64_t _a0 = ache_v_node; int64_t _a1 = ache_u_parse_unary(); ache_u_add_child(_a0, _a1); }));
+(void)(({ int64_t _v = ache_v_parse_depth; _v = (int64_t)((uint64_t)(_v) - (uint64_t)(1LL)); ache_v_parse_depth = _v; _v; }));
+return ache_v_node;
+}
 if (((ache_u_is_op("-") || ache_u_is_op("!")) || ache_u_is_op("~"))) {
 (void)(ache_u_depth_enter());
 const char* ache_v_op = ache_u_cur_text(); (void)ache_v_op;
@@ -4709,6 +4732,27 @@ if (ache_u_is_kw("continue")) {
 (void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
 return ache_u_new_node("continue", "");
 }
+if (ache_u_is_ctx("spawn")) {
+int64_t ache_v_sline = ache_arr_get(ache_v_tline, ache_v_tp); (void)ache_v_sline;
+int64_t ache_v_scol = ache_arr_get(ache_v_tcol, ache_v_tp); (void)ache_v_scol;
+(void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
+int64_t ache_v_node = ache_u_new_node_at("spawn", "", ache_v_sline, ache_v_scol); (void)ache_v_node;
+(void)(({ int64_t _a0 = ache_v_node; int64_t _a1 = ache_u_parse_expr(); ache_u_add_child(_a0, _a1); }));
+if (ache_u_is_op(";")) {
+(void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
+}
+return ache_v_node;
+}
+if (ache_u_is_ctx("yield")) {
+int64_t ache_v_yline = ache_arr_get(ache_v_tline, ache_v_tp); (void)ache_v_yline;
+int64_t ache_v_ycol = ache_arr_get(ache_v_tcol, ache_v_tp); (void)ache_v_ycol;
+(void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
+int64_t ache_v_node = ache_u_new_node_at("yield", "", ache_v_yline, ache_v_ycol); (void)ache_v_node;
+if (ache_u_is_op(";")) {
+(void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
+}
+return ache_v_node;
+}
 if (ache_u_is_kw("defer")) {
 (void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
 int64_t ache_v_node = ache_u_new_node("defer", ""); (void)ache_v_node;
@@ -4806,6 +4850,11 @@ if (((strcmp(ache_u_cur_kind(), "IDENT") == 0) && (strcmp(ache_u_cur_text(), "pu
 (void)(({ int64_t _v = 2LL; ache_v_pub_flag = _v; _v; }));
 (void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
 }
+int64_t ache_v_async_flag = 0LL; (void)ache_v_async_flag;
+if (ache_u_is_ctx("async")) {
+(void)(({ int64_t _v = 1LL; ache_v_async_flag = _v; _v; }));
+(void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
+}
 if (ache_u_is_kw("use")) {
 (void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
 int64_t ache_v_node = ache_u_new_node("use", ""); (void)ache_v_node;
@@ -4831,7 +4880,7 @@ else if (ache_u_is_kw("fn")) {
 (void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
 const char* ache_v_name = ache_u_expect_ident(); (void)ache_v_name;
 int64_t ache_v_node = ache_u_new_node("fn", ache_v_name); (void)ache_v_node;
-(void)(({ AcheArray* _a = ache_v_nflag; int64_t _i = ache_v_node; int64_t _v = (int64_t)(uintptr_t)(ache_v_pub_flag); ache_arr_set(_a, _i, _v); _v; }));
+(void)(({ AcheArray* _a = ache_v_nflag; int64_t _i = ache_v_node; int64_t _v = (int64_t)(uintptr_t)(((int64_t)((uint64_t)(ache_v_pub_flag) + (uint64_t)(ache_v_async_flag)))); ache_arr_set(_a, _i, _v); _v; }));
 (void)(ache_u_parse_type_params(ache_v_node));
 (void)(ache_u_expect_op("("));
 if ((!ache_u_is_op(")"))) {
@@ -5751,6 +5800,22 @@ return ache_v_vi;
 return 0LL;
 fflush(stdout); fprintf(stderr, "function finished without returning a value\n"); ache_exit(1);
 }
+bool ache_u_fn_is_async(__attribute__((unused)) const char* ache_v_name) {
+int64_t ache_v_fi = ache_u_fn_find(ache_v_name); (void)ache_v_fi;
+if (((ache_v_fi > 0LL) && ((({ AcheArray* _a0 = ache_v_nflag; int64_t _a1 = ache_arr_get(ache_v_fn_node, ache_v_fi); ache_arr_get(_a0, _a1); }) % 2LL) == 1LL))) {
+return true;
+}
+return false;
+fflush(stdout); fprintf(stderr, "function finished without returning a value\n"); ache_exit(1);
+}
+bool ache_u_async_call_target(__attribute__((unused)) int64_t ache_v_idx) {
+if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_idx)), "call") != 0)) {
+return false;
+}
+int64_t ache_v_f = ache_arr_get(ache_v_nchild, ache_v_idx); (void)ache_v_f;
+return ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_f)), "ident") == 0) && ache_u_fn_is_async(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_f))));
+fflush(stdout); fprintf(stderr, "function finished without returning a value\n"); ache_exit(1);
+}
 void ache_u_check_die(__attribute__((unused)) const char* ache_v_msg, __attribute__((unused)) const char* ache_v_name) {
 if (((ache_v_check_node >= 0LL) && (ache_arr_get(ache_v_nline, ache_v_check_node) != 0LL))) {
 const char* ache_v_where = ""; (void)ache_v_where;
@@ -6530,6 +6595,9 @@ return ache_u_infer(ache_arr_get(ache_v_nchild, ache_v_idx));
 }
 if ((strcmp(ache_v_kind, "lambda") == 0)) {
 return 16LL;
+}
+if ((strcmp(ache_v_kind, "await") == 0)) {
+return ache_u_infer(ache_arr_get(ache_v_nchild, ache_v_idx));
 }
 if ((strcmp(ache_v_kind, "try") == 0)) {
 if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_idx)), "?") != 0)) {
@@ -8148,7 +8216,7 @@ return ache_map_has(ache_v_reserved_idx, ache_v_name);
 fflush(stdout); fprintf(stderr, "function finished without returning a value\n"); ache_exit(1);
 }
 bool ache_u_is_reserved_word(__attribute__((unused)) const char* ache_v_name) {
-AcheArray* ache_v_names = ache_arr_of(10, (int64_t)(uintptr_t)("map"), (int64_t)(uintptr_t)("Option"), (int64_t)(uintptr_t)("Result"), (int64_t)(uintptr_t)("Ok"), (int64_t)(uintptr_t)("Err"), (int64_t)(uintptr_t)("Some"), (int64_t)(uintptr_t)("None"), (int64_t)(uintptr_t)("void"), (int64_t)(uintptr_t)("never"), (int64_t)(uintptr_t)("array")); (void)ache_v_names;
+AcheArray* ache_v_names = ache_arr_of(14, (int64_t)(uintptr_t)("map"), (int64_t)(uintptr_t)("Option"), (int64_t)(uintptr_t)("Result"), (int64_t)(uintptr_t)("Ok"), (int64_t)(uintptr_t)("Err"), (int64_t)(uintptr_t)("Some"), (int64_t)(uintptr_t)("None"), (int64_t)(uintptr_t)("void"), (int64_t)(uintptr_t)("never"), (int64_t)(uintptr_t)("array"), (int64_t)(uintptr_t)("async"), (int64_t)(uintptr_t)("await"), (int64_t)(uintptr_t)("spawn"), (int64_t)(uintptr_t)("yield")); (void)ache_v_names;
 { AcheArray* _a0 = ache_arr_snapshot(ache_v_names); int64_t _n0 = _a0->len;
 for (int64_t _i0 = 0; _i0 < _n0; _i0++) { const char* ache_v_n = (const char*)(uintptr_t)_a0->data[_i0]; (void)ache_v_n;
 if ((strcmp(ache_v_n, ache_v_name) == 0)) {
@@ -8188,6 +8256,9 @@ fflush(stdout); fprintf(stderr, "function finished without returning a value\n")
 }
 const char* ache_u_expr_type_name_compute(__attribute__((unused)) int64_t ache_v_idx) {
 const char* ache_v_kind = ((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_idx)); (void)ache_v_kind;
+if ((strcmp(ache_v_kind, "await") == 0)) {
+return ache_u_expr_type_name(ache_arr_get(ache_v_nchild, ache_v_idx));
+}
 if ((strcmp(ache_v_kind, "ident") == 0)) {
 if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_idx)), "None") == 0)) {
 return "Option[?]";
@@ -8525,6 +8596,28 @@ int64_t ache_v_saved = ache_v_nsyms; (void)ache_v_saved;
 (void)(ache_u_check_block(ache_u_child_at(ache_v_idx, 1LL)));
 (void)(({ int64_t _v = ache_v_loop_depth; _v = (int64_t)((uint64_t)(_v) - (uint64_t)(1LL)); ache_v_loop_depth = _v; _v; }));
 (void)(ache_u_locals_truncate(ache_v_saved));
+}
+else if ((strcmp(ache_v_kind, "spawn") == 0)) {
+if ((ache_v_in_defer > 0LL)) {
+(void)(ache_u_check_die("spawn inside defer:", "spawn"));
+}
+if ((ache_v_cur_async == 0LL)) {
+(void)(ache_u_check_die("spawn outside async function:", "spawn"));
+}
+if ((!ache_u_async_call_target(ache_arr_get(ache_v_nchild, ache_v_idx)))) {
+(void)(ache_u_check_die("spawn needs a call to an async function:", "spawn"));
+}
+(void)(({ int64_t _v = ache_v_allow_async_call; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_allow_async_call = _v; _v; }));
+(void)(ache_u_check_expr(ache_arr_get(ache_v_nchild, ache_v_idx)));
+(void)(({ int64_t _v = ache_v_allow_async_call; _v = (int64_t)((uint64_t)(_v) - (uint64_t)(1LL)); ache_v_allow_async_call = _v; _v; }));
+}
+else if ((strcmp(ache_v_kind, "yield") == 0)) {
+if ((ache_v_in_defer > 0LL)) {
+(void)(ache_u_check_die("yield inside defer:", "yield"));
+}
+if ((ache_v_cur_async != 1LL)) {
+(void)(ache_u_check_die("yield outside async function:", "yield"));
+}
 }
 else if ((strcmp(ache_v_kind, "defer") == 0)) {
 int64_t ache_v_saved_loop = ache_v_loop_depth; (void)ache_v_saved_loop;
@@ -9058,6 +9151,8 @@ int64_t ache_v_saved_ret = ache_v_cur_ret_ty; (void)ache_v_saved_ret;
 const char* ache_v_saved_rn = ache_v_cur_ret_name; (void)ache_v_saved_rn;
 int64_t ache_v_saved_loop = ache_v_loop_depth; (void)ache_v_saved_loop;
 int64_t ache_v_saved_defer = ache_v_in_defer; (void)ache_v_saved_defer;
+int64_t ache_v_saved_async = ache_v_cur_async; (void)ache_v_saved_async;
+(void)(({ int64_t _v = 0LL; ache_v_cur_async = _v; _v; }));
 (void)(({ int64_t _v = ache_u_lambda_ret_ty(ache_v_idx); ache_v_cur_ret_ty = _v; _v; }));
 int64_t ache_v_r = ache_u_lambda_ret_node(ache_v_idx); (void)ache_v_r;
 if ((ache_v_r >= 0LL)) {
@@ -9090,6 +9185,7 @@ if (((ache_v_cur_ret_ty == 16LL) && (ache_v_r >= 0LL))) {
 (void)(({ const char* _v = ache_v_saved_rn; ache_v_cur_ret_name = _v; _v; }));
 (void)(({ int64_t _v = ache_v_saved_loop; ache_v_loop_depth = _v; _v; }));
 (void)(({ int64_t _v = ache_v_saved_defer; ache_v_in_defer = _v; _v; }));
+(void)(({ int64_t _v = ache_v_saved_async; ache_v_cur_async = _v; _v; }));
 (void)(ache_u_locals_truncate(ache_v_saved));
 }
 void ache_u_check_call(__attribute__((unused)) int64_t ache_v_idx) {
@@ -9241,6 +9337,9 @@ return;
 }
 if (((ache_u_lookup_mutable(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_f))) >= 0LL) && (!ache_u_is_reserved(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_f)))))) {
 (void)(ache_u_check_die("variable shadows the function or type", ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_f))));
+}
+if (((ache_v_allow_async_call == 0LL) && ache_u_fn_is_async(ache_v_name))) {
+(void)(ache_u_check_die("async function must be awaited or spawned:", ache_v_name));
 }
 const char* ache_v_inst = ache_u_resolve_generic_call(ache_v_idx, ache_v_f, ache_v_nargs); (void)ache_v_inst;
 if ((strcmp(ache_v_inst, "") != 0)) {
@@ -10024,6 +10123,21 @@ if ((((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_idx)), 
 (void)(ache_u_check_die("unary - needs a number, not", "-"));
 }
 }
+return;
+}
+if ((strcmp(ache_v_kind, "await") == 0)) {
+if ((ache_v_in_defer > 0LL)) {
+(void)(ache_u_check_die("await inside defer:", "await"));
+}
+if ((ache_v_cur_async == 0LL)) {
+(void)(ache_u_check_die("await outside async function:", "await"));
+}
+if ((!ache_u_async_call_target(ache_arr_get(ache_v_nchild, ache_v_idx)))) {
+(void)(ache_u_check_die("await needs a call to an async function:", "await"));
+}
+(void)(({ int64_t _v = ache_v_allow_async_call; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_allow_async_call = _v; _v; }));
+(void)(ache_u_check_expr(ache_arr_get(ache_v_nchild, ache_v_idx)));
+(void)(({ int64_t _v = ache_v_allow_async_call; _v = (int64_t)((uint64_t)(_v) - (uint64_t)(1LL)); ache_v_allow_async_call = _v; _v; }));
 return;
 }
 if ((strcmp(ache_v_kind, "try") == 0)) {
@@ -11465,6 +11579,18 @@ if ((((((ache_v_pt == 7LL) || (ache_v_pt == 10LL)) || (ache_v_pt == 14LL)) || (a
 }
 (void)(({ int64_t _v = ache_arr_get(ache_v_nnext, ache_v_c); ache_v_c = _v; _v; }));
 }
+(void)(({ int64_t _v = ache_arr_get(ache_v_nchild, ache_v_prog); ache_v_c = _v; _v; }));
+while ((ache_v_c >= 0LL)) {
+if ((((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_c)), "fn") == 0) && ((ache_arr_get(ache_v_nflag, ache_v_c) % 2LL) == 1LL)) && ache_u_has_tparams(ache_v_c))) {
+(void)(({ int64_t _v = ache_v_c; ache_v_check_node = _v; _v; }));
+(void)(ache_u_check_die("async generic function is not supported:", ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_c))));
+}
+if ((((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_c)), "fn") == 0) && ((ache_arr_get(ache_v_nflag, ache_v_c) % 2LL) == 1LL)) && (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_c)), "main") == 0))) {
+(void)(({ int64_t _v = ache_v_c; ache_v_check_node = _v; _v; }));
+(void)(ache_u_check_die("main cannot be async:", ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_c))));
+}
+(void)(({ int64_t _v = ache_arr_get(ache_v_nnext, ache_v_c); ache_v_c = _v; _v; }));
+}
 int64_t ache_v_mains = 0LL; (void)ache_v_mains;
 (void)(({ int64_t _v = ache_arr_get(ache_v_nchild, ache_v_prog); ache_v_c = _v; _v; }));
 while ((ache_v_c >= 0LL)) {
@@ -11551,6 +11677,7 @@ if ((ache_v_mains != 1LL)) {
 (void)(({ int64_t _v = 5LL; ache_v_cur_ret_ty = _v; _v; }));
 (void)(({ const char* _v = ""; ache_v_cur_ret_name = _v; _v; }));
 (void)(ache_u_init_gen_bump());
+(void)(({ int64_t _v = 0LL; ache_v_cur_async = _v; _v; }));
 int64_t ache_v_gi = 1LL; (void)ache_v_gi;
 (void)(({ int64_t _v = ache_arr_get(ache_v_nchild, ache_v_prog); ache_v_c = _v; _v; }));
 while ((ache_v_c >= 0LL)) {
@@ -11605,6 +11732,15 @@ while ((ache_v_c >= 0LL)) {
 if (((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_c)), "fn") == 0) && (!ache_u_has_tparams(ache_v_c)))) {
 (void)(ache_u_locals_truncate(0LL));
 (void)(({ int64_t _v = ((int64_t)((uint64_t)((ache_v_g_name)->len) - (uint64_t)(1LL))); ache_v_globals_visible = _v; _v; }));
+if (((ache_arr_get(ache_v_nflag, ache_v_c) % 2LL) == 1LL)) {
+(void)(({ int64_t _v = 1LL; ache_v_cur_async = _v; _v; }));
+}
+else if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_c)), "main") == 0)) {
+(void)(({ int64_t _v = 2LL; ache_v_cur_async = _v; _v; }));
+}
+else {
+(void)(({ int64_t _v = 0LL; ache_v_cur_async = _v; _v; }));
+}
 (void)(ache_u_infer_gen_bump());
 (void)(({ int64_t _v = 5LL; ache_v_cur_ret_ty = _v; _v; }));
 (void)(({ const char* _v = ""; ache_v_cur_ret_name = _v; _v; }));
@@ -14225,7 +14361,7 @@ return ache_arr_get(ache_v_trap_labels, ache_v_i);
 fflush(stdout); fprintf(stderr, "function finished without returning a value\n"); ache_exit(1);
 }
 void ache_u_check_reserved_word(__attribute__((unused)) const char* ache_v_name) {
-AcheArray* ache_v_names = ache_arr_of(10, (int64_t)(uintptr_t)("map"), (int64_t)(uintptr_t)("Option"), (int64_t)(uintptr_t)("Result"), (int64_t)(uintptr_t)("Ok"), (int64_t)(uintptr_t)("Err"), (int64_t)(uintptr_t)("Some"), (int64_t)(uintptr_t)("None"), (int64_t)(uintptr_t)("void"), (int64_t)(uintptr_t)("never"), (int64_t)(uintptr_t)("array")); (void)ache_v_names;
+AcheArray* ache_v_names = ache_arr_of(14, (int64_t)(uintptr_t)("map"), (int64_t)(uintptr_t)("Option"), (int64_t)(uintptr_t)("Result"), (int64_t)(uintptr_t)("Ok"), (int64_t)(uintptr_t)("Err"), (int64_t)(uintptr_t)("Some"), (int64_t)(uintptr_t)("None"), (int64_t)(uintptr_t)("void"), (int64_t)(uintptr_t)("never"), (int64_t)(uintptr_t)("array"), (int64_t)(uintptr_t)("async"), (int64_t)(uintptr_t)("await"), (int64_t)(uintptr_t)("spawn"), (int64_t)(uintptr_t)("yield")); (void)ache_v_names;
 { AcheArray* _a0 = ache_arr_snapshot(ache_v_names); int64_t _n0 = _a0->len;
 for (int64_t _i0 = 0; _i0 < _n0; _i0++) { const char* ache_v_n = (const char*)(uintptr_t)_a0->data[_i0]; (void)ache_v_n;
 if ((strcmp(ache_v_n, ache_v_name) == 0)) {
@@ -25795,6 +25931,9 @@ while ((ache_v_i >= 0LL)) {
 if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_i)), "fn") == 0)) {
 (void)(ache_u_check_top_name(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_i))));
 (void)(ache_u_check_reserved_word(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_i))));
+if (((ache_arr_get(ache_v_nflag, ache_v_i) % 2LL) == 1LL)) {
+(void)(ache_u_fail_native(ache_strcat("async function ", ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_i)))));
+}
 if (((ache_arr_get(ache_v_nchild, ache_v_i) >= 0LL) && (strcmp(((const char*)(uintptr_t)({ AcheArray* _a0 = ache_v_nkind; int64_t _a1 = ache_arr_get(ache_v_nchild, ache_v_i); ache_arr_get(_a0, _a1); })), "tparam") == 0))) {
 (void)(ache_u_fail_native(ache_strcat("generic function ", ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_i)))));
 }
@@ -26466,6 +26605,8 @@ ache_v_loop_depth = 0LL;
 ache_v_in_defer = 0LL;
 ache_v_range_ok = 0LL;
 ache_v_cur_ret_ty = 5LL;
+ache_v_cur_async = 0LL;
+ache_v_allow_async_call = 0LL;
 ache_v_cur_ret_name = "";
 ache_v_check_depth = 0LL;
 ache_v_trait_name = ache_arr_of(1, (int64_t)(uintptr_t)(""));

@@ -891,7 +891,7 @@ for f in examples/arrays.ache examples/enums.ache examples/fib.ache \
          examples/maps.ache \
          examples/match.ache examples/strings.ache examples/structs.ache \
          examples/types.ache examples/lambdas.ache examples/generics.ache \
-         examples/traits.ache examples/patterns.ache examples/interp.ache examples/defer.ache \
+         examples/traits.ache examples/patterns.ache examples/interp.ache examples/defer.ache examples/async.ache \
          compiler/lex.ache compiler/parse.ache; do
     "$SEED" check "$f" > /dev/null
 done
@@ -2676,6 +2676,66 @@ for src in \
     check_diff "$T/ache-defer-bad.ache"
     emit_diff "$T/ache-defer-bad.ache"
 done
+# async: cooperative tasks on a single-threaded FIFO
+# scheduler; spawn enqueues, yield switches, await suspends
+# until the callee completes. Deterministic interleaving,
+# main drains spawned tasks before exiting.
+check_diff examples/async.ache
+emit_diff examples/async.ache
+"$SEED" parse examples/async.ache > "$T/ache-seed.ast"
+"$T/ache-parse" examples/async.ache > "$T/ache-self.ast"
+diff "$T/ache-seed.ast" "$T/ache-self.ast"
+"$SEED" pack examples/async.ache "$T/ache-async.acheb" > /dev/null
+"$SEED" dump "$T/ache-async.acheb" > "$T/ache-async.dump"
+diff "$T/ache-seed.ast" "$T/ache-async.dump"
+grep -qF '(await' "$T/ache-async.dump" || { echo "FAIL await node lost in pack"; exit 1; }
+grep -qF '(spawn' "$T/ache-async.dump" || { echo "FAIL spawn node lost in pack"; exit 1; }
+grep -qF '(yield' "$T/ache-async.dump" || { echo "FAIL yield node lost in pack"; exit 1; }
+printf '%s\n' 'fn f() -> int { return 1 }; fn main() { print(await f()) }' > "$T/ache-diag-async.ache"
+diag_golden async 1:47 "$T/ache-diag-async.ache"
+for src in \
+  'async fn f() -> int { return 1 }; fn g() -> int { return await f() }; fn main() { print(g()) }' \
+  'async fn f() -> int { return 1 }; fn main() { print(f()) }' \
+  'fn f() -> int { return 1 }; fn main() { spawn f() }' \
+  'fn main() { yield }' \
+  'async fn main() { print(1) }' \
+  'async fn id[T](x: T) -> T { return x }; fn main() { print(1) }' \
+  'async fn f() -> int { defer { yield } return 1 }; fn main() { print(await f()) }' \
+  'async fn f() -> int { return 1 }; async fn g() -> int { defer { print(await f()) } return 2 }; fn main() { print(await g()) }' \
+  'async fn f() -> int { return 1 }; async fn g() -> int { let h = |x: int| -> int { return await f() } return h(1) }; fn main() { print(await g()) }' \
+  'fn main() { let async = 1 }' \
+  'fn main() { let await = 1 }' \
+  'fn main() { let spawn = 1 }' \
+  'fn main() { let yield = 1 }'; do
+    printf '%s\n' "$src" > "$T/ache-async-bad.ache"
+    expect_fail 1 "bad async program accepted: $src" "$SEED" check "$T/ache-async-bad.ache" 2>/dev/null
+    check_diff "$T/ache-async-bad.ache"
+    emit_diff "$T/ache-async-bad.ache"
+done
+# spawned tasks drain on an explicit main return too, and a
+# recursive async fn awaits itself
+cat > "$T/ache-async-drain.ache" <<'EOF'
+async fn tick(n: int) -> int {
+    if n == 0 { return 0 }
+    yield
+    print(n)
+    return await tick(n - 1)
+}
+async fn bg() {
+    yield
+    print("bg")
+}
+fn main() -> int {
+    spawn bg()
+    print(await tick(2))
+    return 0
+}
+EOF
+check_diff "$T/ache-async-drain.ache"
+emit_diff "$T/ache-async-drain.ache"
+"$SEED" emit-c "$T/ache-async-drain.ache" > "$T/ache-async-drain.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-async-drain" "$T/ache-async-drain.c"
+printf 'bg\n2\n1\n0\n' | diff - <("$T/ache-async-drain")
 # exit paths beyond the example: ? propagation, return value
 # saved before defers, nested defer, lambda isolation
 cat > "$T/ache-defer-order.ache" <<'EOF'
