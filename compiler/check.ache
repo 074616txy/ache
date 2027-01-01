@@ -1061,7 +1061,8 @@ fn builtin_ret(name: string) -> int {
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
        name == "chr" || name == "str" || name == "join" ||
-       name == "trim" || name == "trim_chars" || name == "pad_left" ||
+       name == "trim" || name == "trim_start" || name == "trim_end" ||
+       name == "trim_chars" || name == "pad_left" ||
        name == "pad_right" || name == "upper" ||
        name == "lower" || name == "replace" || name == "repeat" || name == "str_float" || name == "env_get" ||
        name == "read_line" || name == "read_stdin" ||
@@ -1427,7 +1428,8 @@ fn is_reserved(name: string) -> bool {
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
                  "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
-                 "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
+                 "replace", "repeat", "trim", "trim_start", "trim_end", "trim_chars",
+                 "pad_left", "pad_right",
                  "upper", "lower",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
@@ -1660,6 +1662,7 @@ fn builtin_arity(name: string) -> int {
     if name == "read_file" || name == "arg" || name == "exit" ||
        name == "eprint" || name == "map_len" || name == "chr" ||
        name == "str" || name == "parse_int" || name == "trim" ||
+       name == "trim_start" || name == "trim_end" ||
        name == "upper" || name == "lower" ||
        name == "parse_float" || name == "str_float" ||
        name == "map_keys" || name == "fields" || name == "env_get" ||
@@ -1703,6 +1706,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         return -1
     }
     if name == "read_file" || name == "parse_int" || name == "trim" ||
+       name == "trim_start" || name == "trim_end" ||
        name == "upper" || name == "lower" ||
        name == "parse_float" || name == "fields" || name == "env_get" ||
        name == "env_has" || name == "make_executable" || name == "list_dir" ||
