@@ -6786,7 +6786,7 @@ let annotation type mismatch: 'int'|let g: int = "hi"; fn main() -> int { return
 unknown type 'Nope'|fn main() -> int { let x: Nope = 1; return 0 }
 unknown type '[float]'|fn main() -> int { let x: [float] = [1.5]; return 0 }
 EOF
-printf '%s\n' 'fn main() -> int { let x: bool = true print(x); return 0 }' >annotbool.ache
+printf '%s\n' 'fn main() -> int { let x: bool = true; print(x); return 0 }' >annotbool.ache
 "$tmp/seed" check annotbool.ache >/dev/null
 timeout 30 env -i PATH=/none ./N3 build annotbool.ache -o annotbool.bin
 timeout 30 env -i PATH=/none ./annotbool.bin >"$tmp/out"
