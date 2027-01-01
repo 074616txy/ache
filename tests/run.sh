@@ -480,7 +480,7 @@ for spec in "break_outside break outside loop" "continue_outside continue outsid
         [ $rc -eq 1 ] && [ ! -s $T/ache-corrupt.out ] && grep -qF "$*" $T/ache-corrupt.err || { echo "FAIL $name $cmd rc=$rc"; exit 1; }
     done
 done
-printf 'struct P { x: int }\nenum E { A, B(int) }\nfn main() { let mut i = 0; while true { i += 1; if i > 2 { break } } print(match B(3) { A => 1, B(v) => v }) }\n' > $T/ache-ctxok.ache
+printf 'struct P { x: int }\nenum E { A, B(int) }\nfn main() { let mut i = 0; while true { i += 1; if i > 2 { break } } print(match E.B(3) { E.A => 1, E.B(v) => v }) }\n' > $T/ache-ctxok.ache
 "$SEED" pack $T/ache-ctxok.ache $T/ache-ctxok.acheb > /dev/null
 "$SEED" info $T/ache-ctxok.acheb > /dev/null
 echo "PASS loader context validation"
