@@ -122,6 +122,9 @@ fn check_decl_name(name: string) {
        name == "is_digit" || name == "contains" ||
        name == "arg_count" || name == "arg" || name == "read_file" ||
        name == "write_bytes" || name == "make_executable" ||
+       name == "file_exists" || name == "is_file" ||
+       name == "file_size" || name == "remove_file" ||
+       name == "rename_file" ||
        name == "exit" || name == "print" || name == "eprint" ||
        name == "split" || name == "join" || name == "map_new" ||
        name == "map_set" || name == "map_get" || name == "map_has" ||
@@ -826,6 +829,26 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("make_executable type") }
         emit_call(rt[23])
+    } else if name == "file_exists" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("file_exists type") }
+        emit_call(rt[33])
+    } else if name == "is_file" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("is_file type") }
+        emit_call(rt[34])
+    } else if name == "file_size" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("file_size type") }
+        emit_call(rt[35])
+    } else if name == "remove_file" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("remove_file type") }
+        emit_call(rt[36])
+    } else if name == "rename_file" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 { fail_native("rename_file type") }
+        emit_call(rt[37])
     } else if name == "exit" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("exit type") }
@@ -1352,6 +1375,21 @@ fn native_io() {
     emit_mov_imm32(rax, 0)
     emit_setcc(4, rax)
     emit_ret()
+
+    // The seed runtime's stat probes and filesystem mutations:
+    // path in rdi (rename's target in rsi), result in rax, a
+    // missing path or a refused operation is false (or -1 for
+    // size), never a trap. The emitters live in elf.ache.
+    label_define(rt[33])
+    emit_stat_probe(0)
+    label_define(rt[34])
+    emit_stat_probe(2)
+    label_define(rt[35])
+    emit_stat_probe(3)
+    label_define(rt[36])
+    emit_fs_op(1)
+    label_define(rt[37])
+    emit_fs_op(2)
 
     label_define(rt[24])
     emit_prologue(2)
@@ -2230,7 +2268,7 @@ fn collect_native(prog: int) {
 
 fn lower_program(prog: int) {
     let mut i = 0
-    while i < 33 { push(rt, label_new()) i += 1 }
+    while i < 38 { push(rt, label_new()) i += 1 }
     collect_native(prog)
     let entry = native_fn("main")
     if fn_counts[entry] != 0 { fail_native("main expects no parameters") }
@@ -2301,6 +2339,7 @@ fn lower_program(prog: int) {
     bss_len = 64 + 8 * len(globals_native)
 }
 
+// ---- native compiler entry
 fn main() {
     if arg_count() != 3 {
         eprint("usage: native input.ache NEW-output")
