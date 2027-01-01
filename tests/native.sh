@@ -7210,7 +7210,7 @@ fn main() {
     eprint("err")
 }
 EOF
-timeout 30 env -i PATH=/none ./N3 evalorder.ache evalorder.bin
+timeout 30 env -i PATH=/none ./N3 build evalorder.ache -o evalorder.bin
 timeout 30 env -i PATH=/none ./evalorder.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
 printf '12\n345\n101\n100\n67\n1\n10\n2\n0\n11\nbcde\n99\n100\nout\n' | cmp - "$tmp/actual.out"
 printf 'err\n' | cmp - "$tmp/actual.err"
@@ -7219,14 +7219,14 @@ let mut xs = [1]
 fn grow() -> int { push(xs, 2); return 7 }
 fn main() { xs[1] = grow(); print(xs[1]) }
 EOF
-timeout 30 env -i PATH=/none ./N3 evalgrow.ache evalgrow.bin
+timeout 30 env -i PATH=/none ./N3 build evalgrow.ache -o evalgrow.bin
 timeout 30 env -i PATH=/none ./evalgrow.bin >"$tmp/actual.out"
 printf '7\n' | cmp - "$tmp/actual.out"
 cat >evaltrap.ache <<'EOF'
 fn t(v: int) -> int { print(v); return v }
 fn main() { let mut xs = [1, 2]; xs[5] += t(7); print(99) }
 EOF
-timeout 30 env -i PATH=/none ./N3 evaltrap.ache evaltrap.bin
+timeout 30 env -i PATH=/none ./N3 build evaltrap.ache -o evaltrap.bin
 status=0
 timeout 30 env -i PATH=/none ./evaltrap.bin >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
 [[ $status == 1 && ! -s "$tmp/actual.out" ]]
@@ -7234,7 +7234,7 @@ cat >evaltrap.ache <<'EOF'
 fn t(v: int) -> int { print(v); return v }
 fn main() { let mut xs = [1, 2]; xs[5] = t(7); print(99) }
 EOF
-timeout 30 env -i PATH=/none ./N3 evaltrap.ache evaltrap2.bin
+timeout 30 env -i PATH=/none ./N3 build evaltrap.ache -o evaltrap2.bin
 status=0
 timeout 30 env -i PATH=/none ./evaltrap2.bin >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
 [[ $status == 1 ]]
