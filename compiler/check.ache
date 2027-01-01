@@ -1112,6 +1112,7 @@ fn child_at(idx: int, k: int) -> int {
 fn builtin_ret(name: string) -> int {
     if name == "len" || name == "arg_count" || name == "byte_at" ||
        name == "map_len" || name == "map_get" || name == "parse_int" ||
+       name == "parse_int_or" ||
        name == "now_ms" || name == "monotonic_ms" || name == "file_size" ||
        name == "index_of" || name == "last_index_of" ||
        name == "index_of_from" || name == "count" {
@@ -1131,8 +1132,8 @@ fn builtin_ret(name: string) -> int {
     if name == "to_bytes" {
         return 6
     }
-    if name == "parse_float" || name == "floor" || name == "ceil" ||
-       name == "sqrt" {
+    if name == "parse_float" || name == "parse_float_or" ||
+       name == "floor" || name == "ceil" || name == "sqrt" {
         return 1
     }
     if name == "write_file" || name == "map_has" || name == "contains" ||
@@ -1487,7 +1488,7 @@ fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
+                 "chr", "str", "parse_int", "parse_int_or", "parse_float_or", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "upper", "lower",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
@@ -1743,7 +1744,8 @@ fn builtin_arity(name: string) -> int {
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "join" || name == "split" ||
        name == "starts_with" || name == "ends_with" ||
-       name == "repeat" ||
+       name == "repeat" || name == "parse_int_or" ||
+       name == "parse_float_or" ||
        name == "trim_chars" ||
        name == "path_join" ||
        name == "rename_file" {
@@ -1798,6 +1800,18 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "trim_chars" || name == "replace" ||
        name == "path_join" || name == "rename_file" {
         return 3
+    }
+    if name == "parse_int_or" {
+        if ai == 0 {
+            return 3
+        }
+        return 0
+    }
+    if name == "parse_float_or" {
+        if ai == 0 {
+            return 3
+        }
+        return 1
     }
     if name == "index_of_from" {
         if ai == 2 {

@@ -1115,6 +1115,7 @@ fn child_at(idx: int, k: int) -> int {
 fn builtin_ret(name: string) -> int {
     if name == "len" || name == "arg_count" || name == "byte_at" ||
        name == "map_len" || name == "map_get" || name == "parse_int" ||
+       name == "parse_int_or" ||
        name == "now_ms" || name == "monotonic_ms" || name == "file_size" ||
        name == "index_of" || name == "last_index_of" ||
        name == "index_of_from" || name == "count" {
@@ -1134,8 +1135,8 @@ fn builtin_ret(name: string) -> int {
     if name == "to_bytes" {
         return 6
     }
-    if name == "parse_float" || name == "floor" || name == "ceil" ||
-       name == "sqrt" {
+    if name == "parse_float" || name == "parse_float_or" ||
+       name == "floor" || name == "ceil" || name == "sqrt" {
         return 1
     }
     if name == "write_file" || name == "map_has" || name == "contains" ||
@@ -1490,7 +1491,7 @@ fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
+                 "chr", "str", "parse_int", "parse_int_or", "parse_float_or", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "upper", "lower",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
@@ -1746,7 +1747,8 @@ fn builtin_arity(name: string) -> int {
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "join" || name == "split" ||
        name == "starts_with" || name == "ends_with" ||
-       name == "repeat" ||
+       name == "repeat" || name == "parse_int_or" ||
+       name == "parse_float_or" ||
        name == "trim_chars" ||
        name == "path_join" ||
        name == "rename_file" {
@@ -1801,6 +1803,18 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "trim_chars" || name == "replace" ||
        name == "path_join" || name == "rename_file" {
         return 3
+    }
+    if name == "parse_int_or" {
+        if ai == 0 {
+            return 3
+        }
+        return 0
+    }
+    if name == "parse_float_or" {
+        if ai == 0 {
+            return 3
+        }
+        return 1
     }
     if name == "index_of_from" {
         if ai == 2 {
@@ -4495,6 +4509,7 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "map_has" || name == "map_set" ||
            name == "join" || name == "split" || name == "chr" ||
            name == "str" || name == "parse_int" ||
+           name == "parse_int_or" || name == "parse_float_or" ||
            name == "starts_with" || name == "contains" || name == "index_of" ||
            name == "last_index_of" || name == "index_of_from" ||
            name == "count" || name == "is_digit" || name == "is_alpha" || name == "is_space" ||
@@ -5707,23 +5722,43 @@ fn emit_prelude() {
     w("  char* r = malloc(2); r[0] = (char)c; r[1] = 0; return r;\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_str(int64_t v) { char* r = malloc(32); snprintf(r, 32, \"%lld\", (long long)v); return r; }\n")
-    w("static __attribute__((unused)) int64_t ache_parse_int(const char* s) {\n")
+    w("/* parse_int_or(s, d) is parse_int with a fallback instead of a\n")
+    w("   trap: the same strict grammar (surrounding whitespace and a\n")
+    w("   sign, nothing else), and d for anything parse_int rejects,\n")
+    w("   out-of-range included. One try-helper backs both, so the\n")
+    w("   grammar cannot drift; *range tells the trap which of its\n")
+    w("   two messages to print. */\n")
+    w("static bool ache_try_parse_int(const char* s, int64_t* out, int* range) {\n")
     w("  const char* p = s;\n")
+    w("  *range = 0;\n")
     w("  while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n")
     w("  int neg = 0;\n")
     w("  if (*p == '+' || *p == '-') { neg = *p == '-'; p++; }\n")
-    w("  if (*p < '0' || *p > '9') { fprintf(stderr, \"parse_int: invalid integer\\n\"); exit(1); }\n")
+    w("  if (*p < '0' || *p > '9') return false;\n")
     w("  uint64_t lim = neg ? 9223372036854775808ULL : 9223372036854775807ULL;\n")
     w("  uint64_t v = 0;\n")
     w("  while (*p >= '0' && *p <= '9') {\n")
     w("    uint64_t d = (uint64_t)(*p++ - '0');\n")
-    w("    if (v > (lim - d) / 10) { fprintf(stderr, \"parse_int: integer out of range\\n\"); exit(1); }\n")
+    w("    if (v > (lim - d) / 10) { *range = 1; return false; }\n")
     w("    v = v * 10 + d;\n")
     w("  }\n")
     w("  while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n")
-    w("  if (*p) { fprintf(stderr, \"parse_int: invalid integer\\n\"); exit(1); }\n")
-    w("  if (neg) return v == 9223372036854775808ULL ? INT64_MIN : -(int64_t)v;\n")
-    w("  return (int64_t)v;\n")
+    w("  if (*p) return false;\n")
+    w("  if (neg) *out = v == 9223372036854775808ULL ? INT64_MIN : -(int64_t)v;\n")
+    w("  else *out = (int64_t)v;\n")
+    w("  return true;\n")
+    w("}\n")
+    w("static __attribute__((unused)) int64_t ache_parse_int(const char* s) {\n")
+    w("  int64_t v; int range;\n")
+    w("  if (!ache_try_parse_int(s, &v, &range)) {\n")
+    w("    fprintf(stderr, range ? \"parse_int: integer out of range\\n\" : \"parse_int: invalid integer\\n\");\n")
+    w("    exit(1);\n")
+    w("  }\n")
+    w("  return v;\n")
+    w("}\n")
+    w("static __attribute__((unused)) int64_t ache_parse_int_or(const char* s, int64_t d) {\n")
+    w("  int64_t v; int range;\n")
+    w("  return ache_try_parse_int(s, &v, &range) ? v : d;\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_str_float(double x) {\n")
     w("  char* r = malloc(64);\n")
@@ -5790,18 +5825,22 @@ fn emit_prelude() {
     w("  *o = 0;\n")
     w("  return r;\n")
     w("}\n")
-    w("static __attribute__((unused)) double ache_parse_float(const char* s) {\n")
+    w("/* parse_float_or(s, d) is parse_float with a fallback instead\n")
+    w("   of NaN -- which parse_float also returns for the valid\n")
+    w("   spelling \"nan\", so a caller could not tell a failed parse\n")
+    w("   from a parsed NaN. One try-helper backs both: a valid\n")
+    w("   \"nan\"/\"inf\" still parses to nan/inf, only invalid input\n")
+    w("   falls back. */\n")
+    w("static bool ache_try_parse_float(const char* s, double* out) {\n")
     w("  const char* p = s;\n")
     w("  while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n")
     w("  const char* q = p;\n")
     w("  while (*q) q++;\n")
     w("  while (q > p && (q[-1] == ' ' || q[-1] == '\\t' || q[-1] == '\\n' || q[-1] == '\\r')) q--;\n")
-    w("  uint64_t bits = 0x7ff8000000000000ULL;\n")
-    w("  double nan_v;\n")
-    w("  memcpy(&nan_v, &bits, 8);\n")
-    w("  if ((q - p == 3 && !strncmp(p, \"inf\", 3)) || (q - p == 4 && !strncmp(p, \"+inf\", 4))) { bits = 0x7ff0000000000000ULL; memcpy(&nan_v, &bits, 8); return nan_v; }\n")
-    w("  if (q - p == 4 && !strncmp(p, \"-inf\", 4)) { bits = 0xfff0000000000000ULL; memcpy(&nan_v, &bits, 8); return nan_v; }\n")
-    w("  if (q - p == 3 && !strncmp(p, \"nan\", 3)) return nan_v;\n")
+    w("  uint64_t bits;\n")
+    w("  if ((q - p == 3 && !strncmp(p, \"inf\", 3)) || (q - p == 4 && !strncmp(p, \"+inf\", 4))) { bits = 0x7ff0000000000000ULL; memcpy(out, &bits, 8); return true; }\n")
+    w("  if (q - p == 4 && !strncmp(p, \"-inf\", 4)) { bits = 0xfff0000000000000ULL; memcpy(out, &bits, 8); return true; }\n")
+    w("  if (q - p == 3 && !strncmp(p, \"nan\", 3)) { bits = 0x7ff8000000000000ULL; memcpy(out, &bits, 8); return true; }\n")
     w("  const char* t = p;\n")
     w("  if (t < q && (*t == '+' || *t == '-')) t++;\n")
     w("  int ndig = 0;\n")
@@ -5810,16 +5849,28 @@ fn emit_prelude() {
     w("    t++;\n")
     w("    while (t < q && *t >= '0' && *t <= '9') { t++; ndig++; }\n")
     w("  }\n")
-    w("  if (!ndig) return nan_v;\n")
+    w("  if (!ndig) return false;\n")
     w("  if (t < q && (*t == 'e' || *t == 'E')) {\n")
     w("    t++;\n")
     w("    if (t < q && (*t == '+' || *t == '-')) t++;\n")
     w("    int edig = 0;\n")
     w("    while (t < q && *t >= '0' && *t <= '9') { t++; edig++; }\n")
-    w("    if (!edig) return nan_v;\n")
+    w("    if (!edig) return false;\n")
     w("  }\n")
-    w("  if (t != q) return nan_v;\n")
-    w("  return strtod(s, 0);\n")
+    w("  if (t != q) return false;\n")
+    w("  *out = strtod(s, 0);\n")
+    w("  return true;\n")
+    w("}\n")
+    w("static __attribute__((unused)) double ache_parse_float(const char* s) {\n")
+    w("  double v;\n")
+    w("  if (ache_try_parse_float(s, &v)) return v;\n")
+    w("  uint64_t bits = 0x7ff8000000000000ULL;\n")
+    w("  memcpy(&v, &bits, 8);\n")
+    w("  return v;\n")
+    w("}\n")
+    w("static __attribute__((unused)) double ache_parse_float_or(const char* s, double d) {\n")
+    w("  double v;\n")
+    w("  return ache_try_parse_float(s, &v) ? v : d;\n")
     w("}\n")
     w("static __attribute__((unused)) bool ache_starts_with(const char* s, const char* p) { return !strncmp(s, p, (size_t)ache_str_len(p)); }\n")
     w("static __attribute__((unused)) bool ache_contains(const char* s, const char* p) { return strstr(s, p) != 0; }\n")
