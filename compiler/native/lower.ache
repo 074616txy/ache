@@ -262,6 +262,22 @@ fn bin_native(i: int) -> int {
     return combine(op, left)
 }
 
+// Arity of every builtin dispatched below; -1 for user functions.
+// Checked before any argument is lowered, so a wrong-arity call
+// rejects cleanly instead of reading an unset argument register.
+fn native_arity(name: string) -> int {
+    if name == "arg_count" { return 0 }
+    if name == "len" || name == "str" || name == "chr" ||
+       name == "is_digit" || name == "arg" || name == "read_file" ||
+       name == "make_executable" || name == "exit" || name == "print" ||
+       name == "eprint" || name == "lower" { return 1 }
+    if name == "push" || name == "byte_at" || name == "contains" ||
+       name == "index_of" || name == "write_bytes" || name == "split" ||
+       name == "join" { return 2 }
+    if name == "slice" || name == "replace" { return 3 }
+    return -1
+}
+
 // Builtins used by the compiler. The upstream parser only needs
 // split("", ",") and join(parts, ""); do not generalize these cases.
 fn call_native(i: int) -> int {
@@ -273,6 +289,8 @@ fn call_native(i: int) -> int {
     let mut q = p
     while q >= 0 { nargs += 1 q = nnext[q] }
     if nargs > 6 { fail_native("more than six arguments") }
+    let want = native_arity(name)
+    if want >= 0 && want != nargs { fail_native("arity " + name) }
     let first = next_slot
     next_slot += nargs
     let mut j = 0
@@ -300,6 +318,18 @@ fn call_native(i: int) -> int {
     else if name == "chr" { emit_call(rt[11]) return 2 }
     else if name == "is_digit" { emit_call(rt[16]) }
     else if name == "contains" { emit_call(rt[17]) }
+    else if name == "index_of" {
+        if k != 2 { fail_native("index_of type") }
+        emit_call(rt[26])
+    } else if name == "lower" {
+        if k != 2 { fail_native("lower type") }
+        emit_call(rt[27])
+        return 2
+    } else if name == "replace" {
+        if k != 2 { fail_native("replace type") }
+        emit_call(rt[28])
+        return 2
+    }
     else if name == "arg_count" {
         emit_mov_load_rip_add(rax, rt[0], 16)
     } else if name == "arg" {
@@ -320,16 +350,15 @@ fn call_native(i: int) -> int {
         else { emit_mov_imm32(rsi, 2) }
         emit_call(rt[24])
     } else if name == "split" {
-        if nargs != 2 || ntext[nnext[f]] != "\"\"" || ntext[nnext[nnext[f]]] != "\",\"" {
+        if ntext[nnext[f]] != "\"\"" || ntext[nnext[nnext[f]]] != "\",\"" {
             fail_native("split outside compiler subset")
         }
+        // split("", ",") is the empty array, as in the C backend;
+        // the compiler sources use it as an empty string array.
         emit_call(rt[18])
-        emit_mov_rr(rdi, rax)
-        emit_lea_rip(rsi, pool(""))
-        emit_call(rt[19])
         return 4
     } else if name == "join" {
-        if nargs != 2 || ntext[nnext[nnext[f]]] != "\"\"" { fail_native("nonempty separator") }
+        if ntext[nnext[nnext[f]]] != "\"\"" { fail_native("nonempty separator") }
         emit_call(rt[25])
         return 2
     } else {
@@ -702,6 +731,13 @@ fn native_runtime() {
     emit_contains(rt[26])
     label_define(rt[26])
     emit_index_of(rt[4], rt[2])
+    label_define(rt[27])
+    emit_case(rt[4], rt[2], false)
+    let replace_trap = label_new()
+    label_define(rt[28])
+    emit_replace(rt[4], rt[2], rt[3], replace_trap)
+    label_define(replace_trap)
+    emit_trap_stub(pool("replace: result too large\n"), 26, rt[5])
     native_arrays()
     native_io()
     label_define(rt[25])
@@ -777,7 +813,7 @@ fn collect_native(prog: int) {
 
 fn lower_program(prog: int) {
     let mut i = 0
-    while i < 27 { push(rt, label_new()) i += 1 }
+    while i < 29 { push(rt, label_new()) i += 1 }
     collect_native(prog)
     let entry = native_fn("main")
     if fn_counts[entry] != 0 { fail_native("main expects no parameters") }
