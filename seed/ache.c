@@ -7473,15 +7473,31 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
                 bad = ck != N_PARAM || arrow ||
                       nodes[c].child < 0; break;
             case N_ENUM: {
-                /* a variant payload is int, float, bool or string:
-                   the checker lets pack write no other type name */
+                /* a variant payload is a scalar or an array of a
+                   scalar element type: the checker lets pack
+                   write no other type name */
                 int t = ck == N_PARAM ? nodes[c].child : -1;
-                bad = ck != N_PARAM || arrow ||
-                      (t >= 0 && (nodes[t].kind != N_IDENT ||
-                       (!(nodes[t].n == 3 && !strncmp(nodes[t].s, "int", 3)) &&
-                        !(nodes[t].n == 5 && !strncmp(nodes[t].s, "float", 5)) &&
-                        !(nodes[t].n == 4 && !strncmp(nodes[t].s, "bool", 4)) &&
-                        !(nodes[t].n == 6 && !strncmp(nodes[t].s, "string", 6)))));
+                bad = ck != N_PARAM || arrow;
+                if (!bad && t >= 0) {
+                    if (nodes[t].kind == N_IDENT)
+                        bad = !(nodes[t].n == 3 && !strncmp(nodes[t].s, "int", 3)) &&
+                              !(nodes[t].n == 5 && !strncmp(nodes[t].s, "float", 5)) &&
+                              !(nodes[t].n == 4 && !strncmp(nodes[t].s, "bool", 4)) &&
+                              !(nodes[t].n == 6 && !strncmp(nodes[t].s, "string", 6));
+                    else if (nodes[t].kind == N_ARRAY) {
+                        int inner = nodes[t].child;
+                        bad = inner < 0 || nodes[inner].next >= 0 ||
+                              nodes[inner].kind != N_IDENT ||
+                              !((nodes[inner].n == 3 &&
+                                 !strncmp(nodes[inner].s, "int", 3)) ||
+                                (nodes[inner].n == 6 &&
+                                 !strncmp(nodes[inner].s, "string", 6)) ||
+                                (nodes[inner].n == 5 &&
+                                 !strncmp(nodes[inner].s, "float", 5)) ||
+                                (nodes[inner].n == 4 &&
+                                 !strncmp(nodes[inner].s, "bool", 4)));
+                    } else bad = 1;
+                }
                 break;
             }
             case N_MATCH: bad = i == 0 ? !expr : ck != N_ARM; break;
