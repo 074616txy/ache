@@ -439,6 +439,22 @@ done
 printf 'enum E { A, B(int), C(float), D(bool), F(string) }\nfn main() { print(1) }\n' > "$T/ache-payloads.ache"
 "$SEED" pack "$T/ache-payloads.ache" "$T/ache-payloads.acheb" > /dev/null
 "$SEED" info "$T/ache-payloads.acheb" > /dev/null
+# break/continue only ever appear inside a for/while body: a
+# bare break, a bare continue, and a break nested in an if with
+# no loop around it are not pack output, while break/continue
+# in while and for bodies (nested through an if) load fine
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\006\276\306\162\021\001\030\216\347\361\365\003\011\267\320\144\341\001\004\155\141\151\156\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\035\000\001\001\000\000\000\000\000\000\000\000\000\000\004' > "$T/ache-barebreak.acheb"
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\006\276\306\162\021\001\030\040\225\145\163\003\011\267\320\144\341\001\004\155\141\151\156\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\036\000\001\001\000\000\000\000\000\000\000\000\000\000\004' > "$T/ache-barecontinue.acheb"
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\013\314\074\205\216\001\052\272\121\031\143\003\011\015\201\155\170\002\004\155\141\151\156\004\164\162\165\145\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\006\000\001\001\000\002\026\000\001\001\002\000\004\000\001\001\000\001\035\000\001\001\000\000\000\000\000\000\000\000\000\000\007' > "$T/ache-ifbreak.acheb"
+for bad in barebreak barecontinue ifbreak; do
+  for cmd in info dump; do
+    rc=0; "$SEED" $cmd "$T/ache-$bad.acheb" > "$T/ache-corrupt.out" 2> "$T/ache-corrupt.err" || rc=$?
+    [ $rc -eq 1 ] && [ ! -s "$T/ache-corrupt.out" ] && grep -q "break/continue outside loop" "$T/ache-corrupt.err" || { echo "FAIL $bad $cmd rc=$rc"; exit 1; }
+  done
+done
+printf 'fn main() { while true { break } for i in 0..3 { if i == 1 { continue } print(i) } }\n' > "$T/ache-loopbreak.ache"
+"$SEED" pack "$T/ache-loopbreak.ache" "$T/ache-loopbreak.acheb" > /dev/null
+"$SEED" info "$T/ache-loopbreak.acheb" > /dev/null
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header
@@ -800,12 +816,28 @@ printf 'fn f() -> int {\n    return nope\n}\nfn main() { print(f()) }\n' > "$T/a
 printf 'fn main() {\n    for print in 0..2 { print(1) }\n}\n' > "$T/ache-pos4.ache"
 printf 'fn main() {\n    let v = print(1)\n}\n' > "$T/ache-pos5.ache"
 printf 'fn main() {\n    if 1 { print(1) }\n}\n' > "$T/ache-pos6.ache"
+# the same rule for errors raised after checking children: the
+# position must be reset to the node the message names (the field,
+# the callee, the iterable, the target, the operator), not left on
+# the last child checked
+printf 'struct P { x: int }\nfn main() {\n  let p = P(1)\n  print(p\n.\nnosuch\n)\n}\n' > "$T/ache-pos7.ache"
+printf 'fn main() {\n  nosuchfn\n(\n1\n)\n}\n' > "$T/ache-pos8.ache"
+printf 'fn f(a: int) -> int { return a }\nfn main() {\n  print(f(\n1,\n2\n))\n}\n' > "$T/ache-pos9.ache"
+printf 'fn main() {\n  for\ni\nin\n5\n  { print(i) }\n}\n' > "$T/ache-pos10.ache"
+printf 'fn main() {\n  let mut x = 1\n  (x + 1)\n=\n3\n}\n' > "$T/ache-pos11.ache"
+printf 'fn main() { print("s"\n+\n1) }\n' > "$T/ache-pos12.ache"
 for spec in "1 error 2:11: undefined name 'nope'" \
             "2 error 1:10: undefined name 'nope'" \
             "3 error 2:12: undefined name 'nope'" \
             "4 error 2:9: reserved builtin name 'print'" \
             "5 error 2:9: cannot bind a void value to 'v'" \
-            "6 error 2:5: if condition must be bool in 'if'"; do
+            "6 error 2:5: if condition must be bool in 'if'" \
+            "7 error 6:1: struct has no field 'nosuch'" \
+            "8 error 2:3: undefined function 'nosuchfn'" \
+            "9 error 3:9: wrong argument count for 'f'" \
+            "10 error 5:1: for needs a range or array in 'for'" \
+            "11 error 3:3: invalid assignment target '='" \
+            "12 error 2:1: cannot add these types with '+'"; do
     set -- $spec; n=$1; shift
     rc=0; "$SEED" check "$T/ache-pos$n.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
     [ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "$*" ] || { echo "FAIL diagnostic position $n rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }

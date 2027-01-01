@@ -2489,7 +2489,10 @@ static void check_stmt(int idx) {
                                !strncmp(nodes[it0].s, "..", 2); }
             check_expr(child_at(idx,0));
             check_range_ok = 0;
-            check_node = idx;
+            /* iterable errors point at the iterable; the for node
+               itself is stamped with the variable name, which the
+               reserved-name check below points at */
+            check_node = child_at(idx,0);
             { int it = child_at(idx,0), tt = infer(it);
               int is_range = nodes[it].kind == N_BIN && nodes[it].n==2 &&
                              !strncmp(nodes[it].s, "..", 2);
@@ -2501,6 +2504,7 @@ static void check_stmt(int idx) {
                       (infer(hi) != TY_INT && infer(hi) != TY_UNKNOWN))
                       check_die("range bounds must be int in", "for", 3);
               } }
+            check_node = idx;
             if (is_builtin_name(nd->s, nd->n))
                 check_die("reserved builtin name", nd->s, nd->n);
             int saved = nsyms;
@@ -2608,7 +2612,9 @@ static void check_mutable_place(int a0, const char *immut_msg,
     int base = a0;
     while (nodes[base].kind == N_FIELD || nodes[base].kind == N_INDEX)
         base = nodes[base].child;
+    check_node = a0;
     if (nodes[base].kind != N_IDENT) check_die(place_msg, name, n);
+    check_node = base;
     if (lookup_mutable(nodes[base].s, nodes[base].n) == 0)
         check_die(immut_msg, nodes[base].s, nodes[base].n);
 }
@@ -2826,6 +2832,7 @@ static void check_expr(int idx) {
                 check_int_lit(nd->child, (uint64_t)INT64_MAX + 1);
                 check_node = idx;
             } else check_expr(nd->child);
+            check_node = idx;
             int t = infer(nd->child);
             if (t != TY_UNKNOWN) {
                 if (nd->s[0]=='!' && t != TY_BOOL)
@@ -2863,6 +2870,7 @@ static void check_expr(int idx) {
                     check_die("variant needs a payload argument:", nd->s, nd->n);
             } else {
                 check_expr(nd->child);
+                check_node = idx;
                 int bt = infer(nd->child);
                 if (bt != TY_STRUCT && bt != TY_UNKNOWN)
                     check_die("field access on non-struct value:", nd->s, nd->n);
@@ -2875,6 +2883,7 @@ static void check_expr(int idx) {
             break;
         case N_MATCH: {
             check_expr(nd->child);
+            check_node = idx;
             int sty = infer(nd->child);
             if (sty != TY_INT && sty != TY_FLOAT && sty != TY_BOOL &&
                 sty != TY_STR && sty != TY_ENUM && sty != TY_UNKNOWN)
@@ -2979,6 +2988,7 @@ static void check_expr(int idx) {
         }
         case N_INDEX: {
             check_expr(nd->child); check_expr(nodes[nd->child].next);
+            check_node = idx;
             int bt = infer(nd->child), it = infer(nodes[nd->child].next);
             if (bt != TY_ARR && bt != TY_ARR_STR && bt != TY_UNKNOWN)
                 check_die("indexing non-array", "[]", 2);
@@ -2993,8 +3003,10 @@ static void check_expr(int idx) {
                 int t = infer(c);
                 if (elem_ty == TY_UNKNOWN) elem_ty = t;
                 if ((t != TY_INT && t != TY_STR && t != TY_UNKNOWN) ||
-                    (elem_ty != TY_UNKNOWN && t != TY_UNKNOWN && t != elem_ty))
+                    (elem_ty != TY_UNKNOWN && t != TY_UNKNOWN && t != elem_ty)) {
+                    check_node = c;
                     check_die("array elements must be all int or all string", "[]", 2);
+                }
             }
             break;
         }
@@ -3003,6 +3015,7 @@ static void check_expr(int idx) {
             int is_assign = (nd->n==1 && nd->s[0]=='=') ||
                 is_compound_op(nd->s, nd->n);
             if (is_assign) {
+                check_node = a;
                 if (nodes[a].kind == N_IDENT) {
                     int m = lookup_mutable(nodes[a].s, nodes[a].n);
                     if (m < 0) check_die("undefined name", nodes[a].s, nodes[a].n);
@@ -3013,6 +3026,7 @@ static void check_expr(int idx) {
                         base = nodes[base].child;
                     if (nodes[base].kind != N_IDENT)
                         check_die("invalid assignment target", nd->s, nd->n);
+                    check_node = base;
                     int m = lookup_mutable(nodes[base].s, nodes[base].n);
                     if (m < 0) check_die("undefined name", nodes[base].s, nodes[base].n);
                     if (m == 0) check_die("cannot assign through immutable",
@@ -3058,6 +3072,7 @@ static void check_expr(int idx) {
                     check_range_ok = 0; /* bounds may not nest a range */
                 }
                 check_expr(a); check_expr(b);
+                check_node = idx;
                 int ta = infer(a), tb = infer(b);
                 int known = ta != TY_UNKNOWN && tb != TY_UNKNOWN;
                 int numeric = (ta==TY_INT || ta==TY_FLOAT) &&
@@ -3073,6 +3088,7 @@ static void check_expr(int idx) {
                         ta==TY_ARR_STR || ta==TY_MAP || ta==TY_VOID)
                         check_die("values of this type cannot be compared with", nd->s, nd->n);
                     if (ta == TY_ENUM) {
+                        check_node = b;
                         size_t wn; const char *want = expr_type_name(a, &wn);
                         check_same_type_name(b, want, wn,
                                              "comparing different enum types with",
@@ -3111,6 +3127,7 @@ static void check_expr(int idx) {
                 int pt = variant_syms[vi].ty;
                 int nargs = 0;
                 for (int a = nodes[f].next; a >= 0; a = nodes[a].next) { check_expr(a); nargs++; }
+                check_node = f;
                 if (pt == TY_VOID)
                     check_die("variant takes no payload, write it without parentheses:", nodes[f].s, nodes[f].n);
                 if (nargs != 1)
@@ -3132,23 +3149,25 @@ static void check_expr(int idx) {
                 check_die("call target must be a function name in", "call", 4);
             }
             if (lookup_mutable(nodes[f].s, nodes[f].n) >= 0 &&
-                !is_builtin_name(nodes[f].s, nodes[f].n))
+                !is_builtin_name(nodes[f].s, nodes[f].n)) {
+                check_node = f;
                 check_die("variable shadows the function or type", nodes[f].s, nodes[f].n);
+            }
             int nargs = 0;
             for (int a = nodes[f].next; a >= 0; a = nodes[a].next) { check_expr(a); nargs++; }
             const char *name = nodes[f].s; size_t n = nodes[f].n;
             if (n==5 && !strncmp(name,"print",5)) {
-                if (nargs != 1) check_die("wrong argument count for", name, n);
+                if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
                 int t = infer(nodes[f].next);
                 if (t==TY_ARR || t==TY_ARR_STR || t==TY_MAP || t==TY_STRUCT || t==TY_ENUM || t==TY_VOID)
                     check_die("cannot print this type with", name, n);
             } else if (n==3 && !strncmp(name,"len",3)) {
-                if (nargs != 1) check_die("wrong argument count for", name, n);
+                if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
                 int t = infer(nodes[f].next);
                 if (t!=TY_STR && t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
                     check_die("len needs string or array:", name, n);
             } else if (n==4 && !strncmp(name,"push",4)) {
-                if (nargs != 2) check_die("wrong argument count for", name, n);
+                if (nargs != 2) check_node = f, check_die("wrong argument count for", name, n);
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot push to immutable",
                                     "invalid push target:", name, n);
@@ -3160,7 +3179,7 @@ static void check_expr(int idx) {
                 if (vt!=want && vt!=TY_UNKNOWN)
                     check_die("push value type mismatch:", name, n);
             } else if (n==6 && !strncmp(name,"insert",6)) {
-                if (nargs != 3) check_die("wrong argument count for", name, n);
+                if (nargs != 3) check_node = f, check_die("wrong argument count for", name, n);
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot insert into immutable",
                                     "invalid insert target:", name, n);
@@ -3175,7 +3194,7 @@ static void check_expr(int idx) {
                 if (vt!=want && vt!=TY_UNKNOWN)
                     check_die("insert value type mismatch:", name, n);
             } else if (n==5 && !strncmp(name,"clear",5)) {
-                if (nargs != 1) check_die("wrong argument count for", name, n);
+                if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot clear immutable",
                                     "invalid clear target:", name, n);
@@ -3183,7 +3202,7 @@ static void check_expr(int idx) {
                 if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
                     check_die("clear needs an array:", name, n);
             } else if (n==8 && !strncmp(name,"truncate",8)) {
-                if (nargs != 2) check_die("wrong argument count for", name, n);
+                if (nargs != 2) check_node = f, check_die("wrong argument count for", name, n);
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot truncate immutable",
                                     "invalid truncate target:", name, n);
@@ -3194,7 +3213,7 @@ static void check_expr(int idx) {
                 if (it!=TY_INT && it!=TY_UNKNOWN)
                     check_die("truncate length needs int:", name, n);
             } else if (n==4 && !strncmp(name,"swap",4)) {
-                if (nargs != 3) check_die("wrong argument count for", name, n);
+                if (nargs != 3) check_node = f, check_die("wrong argument count for", name, n);
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot swap in immutable",
                                     "invalid swap target:", name, n);
@@ -3208,7 +3227,7 @@ static void check_expr(int idx) {
                 if (jt!=TY_INT && jt!=TY_UNKNOWN)
                     check_die("swap index needs int:", name, n);
             } else if (n==4 && !strncmp(name,"sort",4)) {
-                if (nargs != 1) check_die("wrong argument count for", name, n);
+                if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot sort immutable",
                                     "invalid sort target:", name, n);
@@ -3216,7 +3235,7 @@ static void check_expr(int idx) {
                 if (t!=TY_ARR && t!=TY_UNKNOWN)
                     check_die("sort needs an int array:", name, n);
             } else if (n==12 && !strncmp(name,"sort_strings",12)) {
-                if (nargs != 1) check_die("wrong argument count for", name, n);
+                if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot sort_strings immutable",
                                     "invalid sort_strings target:", name, n);
@@ -3224,7 +3243,7 @@ static void check_expr(int idx) {
                 if (t!=TY_ARR_STR && t!=TY_UNKNOWN)
                     check_die("sort_strings needs a string array:", name, n);
             } else if (n==7 && !strncmp(name,"reverse",7)) {
-                if (nargs != 1) check_die("wrong argument count for", name, n);
+                if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot reverse immutable",
                                     "invalid reverse target:", name, n);
@@ -3232,7 +3251,7 @@ static void check_expr(int idx) {
                 if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
                     check_die("reverse needs an array:", name, n);
             } else if (n==3 && !strncmp(name,"pop",3)) {
-                if (nargs != 1) check_die("wrong argument count for", name, n);
+                if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot pop from immutable",
                                     "invalid pop target:", name, n);
@@ -3240,7 +3259,7 @@ static void check_expr(int idx) {
                 if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
                     check_die("pop needs an array:", name, n);
             } else if (n==9 && !strncmp(name,"remove_at",9)) {
-                if (nargs != 2) check_die("wrong argument count for", name, n);
+                if (nargs != 2) check_node = f, check_die("wrong argument count for", name, n);
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot remove_at from immutable",
                                     "invalid remove_at target:", name, n);
@@ -3251,12 +3270,12 @@ static void check_expr(int idx) {
                 if (it!=TY_INT && it!=TY_UNKNOWN)
                     check_die("remove_at index needs int:", name, n);
             } else if (n==3 && !strncmp(name,"abs",3)) {
-                if (nargs != 1) check_die("wrong argument count for", name, n);
+                if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
                 int t = infer(nodes[f].next);
                 if (t!=TY_INT && t!=TY_FLOAT && t!=TY_UNKNOWN)
                     check_die("abs needs a number:", name, n);
             } else if (n==3 && (!strncmp(name,"min",3) || !strncmp(name,"max",3))) {
-                if (nargs != 2) check_die("wrong argument count for", name, n);
+                if (nargs != 2) check_node = f, check_die("wrong argument count for", name, n);
                 int a0 = nodes[f].next;
                 int ta = infer(a0), tb = infer(nodes[a0].next);
                 if ((ta!=TY_INT && ta!=TY_FLOAT && ta!=TY_UNKNOWN) ||
@@ -3265,7 +3284,7 @@ static void check_expr(int idx) {
                 if (ta!=TY_UNKNOWN && tb!=TY_UNKNOWN && ta!=tb)
                     check_die("needs matching number types:", name, n);
             } else if (n==4 && !strncmp(name,"copy",4)) {
-                if (nargs != 1) check_die("wrong argument count for", name, n);
+                if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
                 int t = infer(nodes[f].next);
                 if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_MAP && t!=TY_STR &&
                     t!=TY_UNKNOWN)
@@ -3278,7 +3297,7 @@ static void check_expr(int idx) {
                    searches for a substring, an array for an element
                    of its own kind. Diagnostics match the old
                    string-only table exactly. */
-                if (nargs != 2) check_die("wrong argument count for", name, n);
+                if (nargs != 2) check_node = f, check_die("wrong argument count for", name, n);
                 int a0 = nodes[f].next;
                 int t = infer(a0), vt = infer(nodes[a0].next);
                 int want = t==TY_ARR ? TY_INT : TY_STR;
@@ -3371,9 +3390,9 @@ static void check_expr(int idx) {
                 int bi = -1;
                 for (int i = 0; builtins[i].name; i++)
                     if (strlen(builtins[i].name) == n && !strncmp(name, builtins[i].name, n)) { bi = i; break; }
-                if (bi < 0) check_die("undefined function", name, n);
+                if (bi < 0) check_node = f, check_die("undefined function", name, n);
                 if (nargs != builtins[bi].nargs)
-                    check_die("wrong argument count for", name, n);
+                    check_node = f, check_die("wrong argument count for", name, n);
                 int ai = 0;
                 for (int a = nodes[f].next; a >= 0; a = nodes[a].next, ai++) {
                     int want = builtins[bi].tys[ai], t = infer(a);
@@ -3396,7 +3415,7 @@ static void check_expr(int idx) {
                 }
             } else if (is_struct(name, n)) {
                 if (struct_arity(name, n) != nargs)
-                    check_die("wrong field count for", name, n);
+                    check_node = f, check_die("wrong field count for", name, n);
                 int first_fi = sym_index_find(&field_owner_idx, field_syms,
                                               nfield_syms, name, n, 0, 0);
                 int ai = 0;
@@ -3415,10 +3434,10 @@ static void check_expr(int idx) {
                 }
             } else {
                 if (n==4 && !strncmp(name,"main",4))
-                    check_die("cannot call", name, n);
+                    check_node = f, check_die("cannot call", name, n);
                 int ar = fn_arity(name, n);
-                if (ar < 0) check_die("undefined function", name, n);
-                if (ar != nargs) check_die("wrong argument count for", name, n);
+                if (ar < 0) check_node = f, check_die("undefined function", name, n);
+                if (ar != nargs) check_node = f, check_die("wrong argument count for", name, n);
                 int fi = sym_index_find(&check_fn_idx, check_fns, ncheck_fns,
                                         0, 0, name, n);
                 int ai = 0;
@@ -6393,7 +6412,7 @@ static uint64_t rvarint(Reader *r) {
     }
 }
 static StrEnt *loaded_strs; static int nloaded_strs, nseen_strs;
-static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
+static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
     if (depth > ACHE_MODULE_MAX_AST_DEPTH) { fprintf(stderr, "corrupt .acheb: nesting too deep\n"); exit(1); }
     if (r->at >= r->len) { fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1); }
     int kind = r->p[r->at++];
@@ -6408,6 +6427,13 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
     }
     if (depth > 0 && kind == N_PROGRAM) {
         fprintf(stderr, "corrupt .acheb: nested program node\n"); exit(1);
+    }
+    /* The checker only lets pack write break/continue inside a
+       for/while body, so one anywhere else is not pack output. */
+    if ((kind == N_BREAK || kind == N_CONTINUE) && !in_loop) {
+        fprintf(stderr, "corrupt .acheb: break/continue outside loop (%s)\n",
+                node_names[kind]);
+        exit(1);
     }
     uint64_t flag = rvarint(r);
     if (flag > 1 || (flag && kind != N_LET)) {
@@ -6628,8 +6654,14 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
        exactly as the checker grants it. */
     uint64_t child_lim = kind == N_UN && n == 1 && text[0] == '-'
         ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX;
-    for (uint64_t i = 0; i < kids; i++)
-        add_child(node, read_ast_depth(r, depth + 1, child_lim));
+    for (uint64_t i = 0; i < kids; i++) {
+        /* Only a for/while body block (child 1) is inside the
+           loop; the condition/iterable is not, and a fn or
+           lambda body starts fresh, as in the checker. */
+        int child_loop = (kind == N_FOR || kind == N_WHILE) && i == 1 ? 1
+            : kind == N_FN || kind == N_LAMBDA ? 0 : in_loop;
+        add_child(node, read_ast_depth(r, depth + 1, child_lim, child_loop));
+    }
     /* Child count and child kinds are fixed by the grammar too:
        a bin with no operands, a fn with no body block, a leaf
        carrying a child, or a block at program level is not a
@@ -6935,7 +6967,7 @@ static int load_module(const char *path, int dump_ast) {
     {
         Reader r = {buf + secs[1].off, (size_t)secs[1].len, 0};
         nseen_strs = 0;
-        root = read_ast_depth(&r, 0, (uint64_t)INT64_MAX);
+        root = read_ast_depth(&r, 0, (uint64_t)INT64_MAX, 0);
         if (r.at != r.len) {
             fprintf(stderr, "corrupt .acheb: AST section has trailing bytes\n");
             return 1;
