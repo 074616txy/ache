@@ -1279,6 +1279,13 @@ fn infer(idx: int) -> int {
             if ntext[f] == "copy" && nnext[f] >= 0 {
                 return infer(nnext[f])
             }
+            if ntext[f] == "slice" && nnext[f] >= 0 {
+                let st = infer(nnext[f])
+                if st == 6 || st == 9 {
+                    return st
+                }
+                return 3
+            }
             if (ntext[f] == "abs" || ntext[f] == "min" ||
                 ntext[f] == "max") && nnext[f] >= 0 {
                 return infer(nnext[f])
@@ -1750,7 +1757,7 @@ fn builtin_arity(name: string) -> int {
        name == "rename_file" {
         return 2
     }
-    if name == "slice" || name == "map_set" || name == "replace" ||
+    if name == "map_set" || name == "replace" ||
        name == "pad_left" || name == "pad_right" ||
        name == "index_of_from" {
         return 3
@@ -1813,7 +1820,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         }
         return 3
     }
-    if name == "byte_at" || name == "slice" || name == "repeat" {
+    if name == "byte_at" || name == "repeat" {
         if ai == 0 {
             return 3
         }
@@ -2096,6 +2103,23 @@ fn check_call(idx: int) {
         let t = infer(nnext[f])
         if t != 6 && t != 9 && t != 8 && t != 3 && t != 5 {
             check_die("copy needs an array, map or string:", name)
+        }
+    } else if name == "slice" {
+        if nargs != 3 {
+            check_die("wrong argument count for", name)
+        }
+        let a0 = nnext[f]
+        let t = infer(a0)
+        if t != 3 && t != 6 && t != 9 && t != 5 {
+            check_die("slice needs a string or array:", name)
+        }
+        let at = infer(nnext[a0])
+        if at != 0 && at != 5 {
+            check_die("slice bounds need int:", name)
+        }
+        let bt = infer(nnext[nnext[a0]])
+        if bt != 0 && bt != 5 {
+            check_die("slice bounds need int:", name)
         }
     } else if is_reserved(name) {
         let want_n = builtin_arity(name)
