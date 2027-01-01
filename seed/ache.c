@@ -5310,8 +5310,18 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
                    enum variants and fn params may have none */
                 bad = ck != N_PARAM || arrow ||
                       nodes[c].child < 0; break;
-            case N_ENUM:
-                bad = ck != N_PARAM || arrow; break;
+            case N_ENUM: {
+                /* a variant payload is int, float, bool or string:
+                   the checker lets pack write no other type name */
+                int t = ck == N_PARAM ? nodes[c].child : -1;
+                bad = ck != N_PARAM || arrow ||
+                      (t >= 0 && (nodes[t].kind != N_IDENT ||
+                       (!(nodes[t].n == 3 && !strncmp(nodes[t].s, "int", 3)) &&
+                        !(nodes[t].n == 5 && !strncmp(nodes[t].s, "float", 5)) &&
+                        !(nodes[t].n == 4 && !strncmp(nodes[t].s, "bool", 4)) &&
+                        !(nodes[t].n == 6 && !strncmp(nodes[t].s, "string", 6)))));
+                break;
+            }
             case N_MATCH: bad = i == 0 ? !expr : ck != N_ARM; break;
             default: bad = !expr; break; /* let/return/expr/call/field/
                                             index/bin/un/try/array/arm */

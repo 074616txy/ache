@@ -402,6 +402,17 @@ done
 printf 'fn main() { print(match 1 { 1 => 10, _ => 20 }) }\n' > "$T/ache-wildlast.ache"
 "$SEED" pack "$T/ache-wildlast.ache" "$T/ache-wildlast.acheb" > /dev/null
 "$SEED" info "$T/ache-wildlast.acheb" > /dev/null
+# an enum variant payload is int, float, bool or string: a
+# payload type reading "xyz" is not pack output, while every
+# legal payload type (and none) loads fine
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\041\121\116\360\321\001\116\057\306\157\263\003\011\334\004\047\122\011\001\105\001\101\001\102\003\170\171\172\001\103\006\163\164\162\151\156\147\004\155\141\151\156\005\160\162\151\156\164\001\061\000\000\001\001\000\002\032\000\001\010\001\003\003\000\001\013\002\000\003\000\001\016\003\001\022\000\001\022\004\000\003\000\001\026\005\001\022\000\001\035\006\000\002\000\002\010\007\001\004\000\002\015\000\001\012\000\002\015\000\001\013\000\002\023\000\002\022\000\002\022\010\000\023\000\002\024\011\000\350\345\347\111\324\145\174\222\015' > "$T/ache-badpayload.acheb"
+for cmd in info dump; do
+    rc=0; "$SEED" $cmd "$T/ache-badpayload.acheb" > "$T/ache-corrupt.out" 2> "$T/ache-corrupt.err" || rc=$?
+    [ $rc -eq 1 ] && [ ! -s "$T/ache-corrupt.out" ] && grep -q "bad node shape (enum)" "$T/ache-corrupt.err" || { echo "FAIL badpayload $cmd rc=$rc"; exit 1; }
+done
+printf 'enum E { A, B(int), C(float), D(bool), F(string) }\nfn main() { print(1) }\n' > "$T/ache-payloads.ache"
+"$SEED" pack "$T/ache-payloads.ache" "$T/ache-payloads.acheb" > /dev/null
+"$SEED" info "$T/ache-payloads.acheb" > /dev/null
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header
