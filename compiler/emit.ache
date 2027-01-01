@@ -4211,12 +4211,118 @@ fn gen_operand(idx: int, temp: string) {
     }
 }
 
+
+// A string + chain (a + b + c + ...) flattens into one
+// ache_concat over its leaves instead of nested ache_strcat
+// calls copying the growing prefix per operand. Leaves keep
+// left-to-right evaluation: when the order is observable they
+// are sequenced into temporaries first, the same rule as call
+// arguments. A two-operand + stays ache_strcat, and a chain
+// already sequenced into _a0/_a1 by a parent construct is left
+// alone -- its left half is a value by then, not a tree.
+fn is_concat_node(idx: int) -> bool {
+    return nkind[idx] == "bin" && ntext[idx] == "+" &&
+           infer(nchild[idx]) == 3 && infer(nnext[nchild[idx]]) == 3
+}
+
+fn gen_concat_chain(idx: int) -> bool {
+    let mut leaves = [0]
+    clear(leaves)
+    let mut stack = [idx]
+    while len(stack) > 0 {
+        let cur = pop(stack)
+        if is_concat_node(cur) {
+            push(stack, nnext[nchild[cur]])
+            push(stack, nchild[cur])
+        } else {
+            push(leaves, cur)
+        }
+    }
+    // Adjacent string literals merge into one part, emitted as
+    // adjacent C literals: flattening "x" + "y" + s into three
+    // parts would undo the literal folding the nested form got
+    // for free. Fewer than three parts is plain ache_strcat.
+    let mut parts = 0
+    let mut i = 0
+    while i < len(leaves) {
+        if i == 0 || nkind[leaves[i]] != "string" ||
+           nkind[leaves[i - 1]] != "string" {
+            parts += 1
+        }
+        i += 1
+    }
+    if parts < 3 {
+        return false
+    }
+    let mut observable = 0
+    let mut effect = false
+    for leaf in leaves {
+        if expr_observable(leaf) || expr_has_effect(leaf) {
+            observable += 1
+        }
+        if expr_has_effect(leaf) {
+            effect = true
+        }
+    }
+    let seq = observable >= 2 && effect
+    if seq {
+        w("({ ")
+        let mut part = 0
+        let mut j = 0
+        while j < len(leaves) {
+            if j > 0 && nkind[leaves[j]] == "string" &&
+               nkind[leaves[j - 1]] == "string" {
+                j += 1
+                continue
+            }
+            if nkind[leaves[j]] != "string" {
+                gen_temp_decl(leaves[j], "_a" + str(part))
+            }
+            part += 1
+            j += 1
+        }
+    }
+    w("ache_concat(" + str(parts) + ", (const char*[]){")
+    let mut part = 0
+    let mut j = 0
+    while j < len(leaves) {
+        let literal = nkind[leaves[j]] == "string"
+        if literal && j > 0 && nkind[leaves[j - 1]] == "string" {
+            w(" ")
+            gen_expr(leaves[j])
+            j += 1
+            continue
+        }
+        if part > 0 {
+            w(", ")
+        }
+        if seq && !literal {
+            w("_a" + str(part))
+        } else {
+            gen_expr(leaves[j])
+        }
+        part += 1
+        j += 1
+    }
+    w("})")
+    if seq {
+        w("; })")
+    }
+    return true
+}
+
 fn gen_bin(idx: int, lt: string, rt: string) {
     let op = ntext[idx]
     let a = nchild[idx]
     let b = nnext[a]
     if op == ".." {
         cg_die("range outside for", idx)
+    }
+    if lt == "" && op == "+" && infer(a) == 3 && infer(b) == 3 &&
+       (is_concat_node(a) || is_concat_node(b)) {
+        if gen_concat_chain(idx) {
+            return
+        }
     }
     // short-circuit and assignment forms sequence themselves;
     // every other operator evaluates its operands left to right
@@ -6329,6 +6435,32 @@ fn emit_prelude() {
     w("  size_t la=strlen(a), lb=strlen(b);\n")
     w("  if (lb >= SIZE_MAX - la) { fprintf(stderr, \"strcat: result too large\\n\"); exit(1); }\n")
     w("  char* r=malloc(la+lb+1); memcpy(r,a,la); memcpy(r+la,b,lb+1); return r;\n")
+    w("}\n")
+    w("/* A + chain joins in one allocation through ache_concat: the\n")
+    w("   nested ache_strcat form copied the growing prefix once per\n")
+    w("   operand and allocated every intermediate, so building a\n")
+    w("   string from eight pieces copied it about four times over.\n")
+    w("   Lengths are measured once and kept (on the stack for the\n")
+    w("   usual short chain) so each piece is copied exactly once. */\n")
+    w("static __attribute__((unused)) const char* ache_concat(int n, const char** parts) {\n")
+    w("  size_t lens_buf[16];\n")
+    w("  size_t* lens = lens_buf;\n")
+    w("  if (n > 16) lens = malloc(sizeof(size_t) * (size_t)n);\n")
+    w("  size_t total = 0;\n")
+    w("  for (int i = 0; i < n; i++) {\n")
+    w("    lens[i] = strlen(parts[i]);\n")
+    w("    if (lens[i] >= SIZE_MAX - total) { fprintf(stderr, \"strcat: result too large\\n\"); exit(1); }\n")
+    w("    total += lens[i];\n")
+    w("  }\n")
+    w("  char* r = malloc(total + 1);\n")
+    w("  size_t off = 0;\n")
+    w("  for (int i = 0; i < n; i++) {\n")
+    w("    memcpy(r + off, parts[i], lens[i]);\n")
+    w("    off += lens[i];\n")
+    w("  }\n")
+    w("  r[off] = 0;\n")
+    w("  if (lens != lens_buf) free(lens);\n")
+    w("  return r;\n")
     w("}\n")
 }
 
