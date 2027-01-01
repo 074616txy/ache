@@ -10374,13 +10374,33 @@ if (({ const char* _a0 = ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ach
 if ((ache_u_native_arity(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_f))) >= 0LL)) {
 return false;
 }
+if ((ache_u_find_struct(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_f))) > 0LL)) {
+int64_t ache_v_a = ache_arr_get(ache_v_nnext, ache_v_f); (void)ache_v_a;
+while ((ache_v_a >= 0LL)) {
+if (ache_u_native_aliases_immutable(ache_v_a, ache_v_shadow)) {
+return true;
+}
+(void)((ache_v_a = ache_arr_get(ache_v_nnext, ache_v_a)));
+}
+return false;
+}
 int64_t ache_v_id = 1LL; (void)ache_v_id;
 while (({ int64_t _a0 = ache_v_id; int64_t _a1 = (ache_v_functions_native)->len; (_a0 < _a1); })) {
 if (({ const char* _a0 = ((const char*)(uintptr_t)ache_arr_get(ache_v_functions_native, ache_v_id)); const char* _a1 = ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_f)); (strcmp(_a0, _a1) == 0); })) {
-return ache_u_is_array_kind(ache_arr_get(ache_v_fn_types, ache_v_id));
+return ((ache_u_is_array_kind(ache_arr_get(ache_v_fn_types, ache_v_id)) || (ache_arr_get(ache_v_fn_types, ache_v_id) == 5LL)) || (ache_arr_get(ache_v_fn_types, ache_v_id) >= 100LL));
 }
 (void)(({ int64_t _v = ache_v_id; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_id = _v; _v; }));
 }
+}
+if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_f)), "field") == 0)) {
+int64_t ache_v_a = ache_arr_get(ache_v_nnext, ache_v_f); (void)ache_v_a;
+while ((ache_v_a >= 0LL)) {
+if (ache_u_native_aliases_immutable(ache_v_a, ache_v_shadow)) {
+return true;
+}
+(void)((ache_v_a = ache_arr_get(ache_v_nnext, ache_v_a)));
+}
+return false;
 }
 return true;
 }

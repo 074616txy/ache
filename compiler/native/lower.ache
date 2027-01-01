@@ -1976,13 +1976,36 @@ fn native_aliases_immutable(idx: int, shadow: string) -> bool {
                 // container (above) or returns no array at all.
                 return false
             }
+            if find_struct(ntext[f]) > 0 {
+                // Construction is transparent: it aliases exactly
+                // what its arguments alias.
+                let mut a = nnext[f]
+                while a >= 0 {
+                    if native_aliases_immutable(a, shadow) {
+                        return true
+                    }
+                    a = nnext[a]
+                }
+                return false
+            }
             let mut id = 1
             while id < len(functions_native) {
                 if functions_native[id] == ntext[f] {
-                    return is_array_kind(fn_types[id])
+                    return is_array_kind(fn_types[id]) ||
+                           fn_types[id] == 5 || fn_types[id] >= 100
                 }
                 id += 1
             }
+        }
+        if nkind[f] == "field" {
+            let mut a = nnext[f]
+            while a >= 0 {
+                if native_aliases_immutable(a, shadow) {
+                    return true
+                }
+                a = nnext[a]
+            }
+            return false
         }
         return true
     }
