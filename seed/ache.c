@@ -932,6 +932,7 @@ static const char *expr_type_name(int idx, size_t *out_n);
 static void check_same_type_name(int expr, const char *want, size_t want_n, const char *what);
 static int gen_name_seq;
 static int gen_in_main;
+static int gen_snap_depth;
 static int shadow_id(const char *name, size_t n) {
     if (local_find(name, n) >= 0 || global_lookup(name, n) >= 0)
         return ++gen_name_seq;
@@ -1524,6 +1525,13 @@ static void gen_expr(int idx) {
     }
 }
 static void gen_block(int idx);
+/* Free the enclosing for-in snapshots, innermost first. A
+   return inside a loop body would otherwise leak every
+   snapshot it jumps over. */
+static void gen_free_snaps(void) {
+    for (int d = gen_snap_depth - 1; d >= 0; d--)
+        printf("free(_a%d->data); free(_a%d); ", d, d);
+}
 static void gen_stmt(int idx) {
     Node *nd = &nodes[idx];
     switch (nd->kind) {
@@ -1562,9 +1570,19 @@ static void gen_stmt(int idx) {
                main must still return an int exit code. */
             if (nd->child >= 0 && infer(nd->child) == TY_VOID) {
                 gen_expr(nd->child);
-                printf("; return%s;\n", gen_in_main ? " ache_finish()" : "");
-            } else if (nd->child < 0) {
+                printf("; "); gen_free_snaps();
                 printf("return%s;\n", gen_in_main ? " ache_finish()" : "");
+            } else if (nd->child < 0) {
+                gen_free_snaps();
+                printf("return%s;\n", gen_in_main ? " ache_finish()" : "");
+            } else if (gen_snap_depth > 0) {
+                /* Evaluate first: the value may read the loop
+                   variable or the array being walked. */
+                printf("{ __auto_type _r = (");
+                gen_expr(nd->child);
+                printf("); "); gen_free_snaps();
+                printf(gen_in_main ? "return ache_finish_code(_r); }\n"
+                                   : "return _r; }\n");
             } else if (gen_in_main) {
                 /* A valued return from main is an exit code like
                    any other: 0 (or 256, which the OS also reports
@@ -1597,30 +1615,35 @@ static void gen_stmt(int idx) {
                 /* Snapshot the elements, not just the length: the
                    body may mutate the array it is walking, and a
                    live view would skip, repeat or stale-read. */
-                printf("{ AcheArray* _a = ache_arr_snapshot(");
+                int snap = gen_snap_depth++;
+                printf("{ AcheArray* _a%d = ache_arr_snapshot(", snap);
                 gen_expr(range);
                 local_add(nd->s, nd->n, elem);
                 syms[nsyms-1].id = id;
-                printf("); int64_t _n = _a->len;\n");
+                printf("); int64_t _n%d = _a%d->len;\n", snap, snap);
                 if (elem == TY_STR)
-                    printf("for (int64_t _i = 0; _i < _n; _i++) { const char* ");
+                    printf("for (int64_t _i%d = 0; _i%d < _n%d; _i%d++) { const char* ",
+                           snap, snap, snap, snap);
                 else
-                    printf("for (int64_t _i = 0; _i < _n; _i++) { int64_t ");
+                    printf("for (int64_t _i%d = 0; _i%d < _n%d; _i%d++) { int64_t ",
+                           snap, snap, snap, snap);
                 print_sym_name(nd->s, nd->n, id);
                 if (elem == TY_STR)
-                    printf(" = (const char*)(uintptr_t)_a->data[_i]; (void)");
+                    printf(" = (const char*)(uintptr_t)_a%d->data[_i%d]; (void)",
+                           snap, snap);
                 else
-                    printf(" = _a->data[_i]; (void)");
+                    printf(" = _a%d->data[_i%d]; (void)", snap, snap);
                 print_sym_name(nd->s, nd->n, id);
                 printf(";\n");
                 int blk = child_at(idx,1);
                 int saved2 = nsyms;
                 for (int c = nodes[blk].child; c >= 0; c = nodes[c].next) gen_stmt(c);
                 locals_truncate(saved2);
+                gen_snap_depth--;
                 /* The snapshot never escapes, so free it on the
                    way out: a hot loop must not leak a copy of the
                    array on every entry. */
-                printf("} free(_a->data); free(_a); }\n");
+                printf("} free(_a%d->data); free(_a%d); }\n", snap, snap);
                 locals_truncate(saved);
                 break;
             }

@@ -1706,6 +1706,16 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-forsnap-nested /tmp/ache-forsnap-neste
 2" ] || { echo "FAIL for snapshot nested"; /tmp/ache-forsnap-nested; exit 1; }
 check_diff /tmp/ache-forsnap-nested.ache
 emit_diff /tmp/ache-forsnap-nested.ache
+# a return inside nested for-in loops frees both snapshots,
+# innermost first, after evaluating the returned value
+printf 'fn search() -> int { let mut xs = [10, 20, 30] for x in xs { for y in xs { if y == 20 { return x + y } } } return 0 - 1 } fn main() { print(search()) print(search()) }\n' > /tmp/ache-forsnap-ret.ache
+./seed/ache emit-c /tmp/ache-forsnap-ret.ache > /tmp/ache-forsnap-ret.c
+grep -q "free(_a1->data); free(_a1); free(_a0->data); free(_a0); return _r;" /tmp/ache-forsnap-ret.c || { echo "FAIL for snapshot return frees"; exit 1; }
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-forsnap-ret /tmp/ache-forsnap-ret.c
+[ "$(/tmp/ache-forsnap-ret)" = "30
+30" ] || { echo "FAIL for snapshot return"; /tmp/ache-forsnap-ret; exit 1; }
+check_diff /tmp/ache-forsnap-ret.ache
+emit_diff /tmp/ache-forsnap-ret.ache
 # the same element snapshot holds for string arrays
 printf 'fn main() { let mut ws = ["red", "green", "blue", "gold"] for w in ws { print(w) remove_at(ws, 0) } print(len(ws)) }\n' > /tmp/ache-forsnap-str.ache
 ./seed/ache emit-c /tmp/ache-forsnap-str.ache > /tmp/ache-forsnap-str.c

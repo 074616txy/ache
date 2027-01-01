@@ -3203,6 +3203,7 @@ let mut out_big = [""]
 let mut gen_name_seq = 0
 let mut gen_skip_sym = -1
 let mut gen_in_main = 0
+let mut gen_snap_depth = 0
 
 fn w(s: string) {
     push(out_chunks, s)
@@ -4231,6 +4232,17 @@ fn gen_call(idx: int) {
     cg_die("call target", idx)
 }
 
+// Free the enclosing for-in snapshots, innermost first. A
+// return inside a loop body would otherwise leak every
+// snapshot it jumps over.
+fn gen_free_snaps() {
+    let mut d = gen_snap_depth - 1
+    while d >= 0 {
+        w("free(_a" + str(d) + "->data); free(_a" + str(d) + "); ")
+        d -= 1
+    }
+}
+
 fn gen_stmt(idx: int) {
     let kind = nkind[idx]
     if kind == "expr" {
@@ -4256,16 +4268,31 @@ fn gen_stmt(idx: int) {
         // main must still return an int exit code.
         if nchild[idx] >= 0 && infer(nchild[idx]) == 4 {
             gen_expr(nchild[idx])
-            if gen_in_main != 0 {
-                w("; return ache_finish();\n")
-            } else {
-                w("; return;\n")
-            }
-        } else if nchild[idx] < 0 {
+            w("; ")
+            gen_free_snaps()
             if gen_in_main != 0 {
                 w("return ache_finish();\n")
             } else {
                 w("return;\n")
+            }
+        } else if nchild[idx] < 0 {
+            gen_free_snaps()
+            if gen_in_main != 0 {
+                w("return ache_finish();\n")
+            } else {
+                w("return;\n")
+            }
+        } else if gen_snap_depth > 0 {
+            // Evaluate first: the value may read the loop
+            // variable or the array being walked.
+            w("{ __auto_type _r = (")
+            gen_expr(nchild[idx])
+            w("); ")
+            gen_free_snaps()
+            if gen_in_main != 0 {
+                w("return ache_finish_code(_r); }\n")
+            } else {
+                w("return _r; }\n")
             }
         } else if gen_in_main != 0 {
             // A valued return from main is an exit code like
@@ -4349,21 +4376,28 @@ fn gen_for(idx: int) {
             elem = 3
         }
         let id = shadow_id(ntext[idx])
-        w("{ AcheArray* _a = ache_arr_snapshot(")
+        let snap = gen_snap_depth
+        gen_snap_depth += 1
+        w("{ AcheArray* _a" + str(snap) + " = ache_arr_snapshot(")
         gen_expr(range)
         sym_add(ntext[idx], elem, "", 0)
         sym_id[nsyms] = id
-        w("); int64_t _n = _a->len;\n")
+        w("); int64_t _n" + str(snap) + " = _a" + str(snap) + "->len;\n")
         if elem == 3 {
-            w("for (int64_t _i = 0; _i < _n; _i++) { const char* ")
+            w("for (int64_t _i" + str(snap) + " = 0; _i" + str(snap) +
+              " < _n" + str(snap) + "; _i" + str(snap) +
+              "++) { const char* ")
         } else {
-            w("for (int64_t _i = 0; _i < _n; _i++) { int64_t ")
+            w("for (int64_t _i" + str(snap) + " = 0; _i" + str(snap) +
+              " < _n" + str(snap) + "; _i" + str(snap) +
+              "++) { int64_t ")
         }
         w_sym_name(ntext[idx], id)
         if elem == 3 {
-            w(" = (const char*)(uintptr_t)_a->data[_i]; (void)")
+            w(" = (const char*)(uintptr_t)_a" + str(snap) +
+              "->data[_i" + str(snap) + "]; (void)")
         } else {
-            w(" = _a->data[_i]; (void)")
+            w(" = _a" + str(snap) + "->data[_i" + str(snap) + "]; (void)")
         }
         w_sym_name(ntext[idx], id)
         w(";\n")
@@ -4375,7 +4409,8 @@ fn gen_for(idx: int) {
             c = nnext[c]
         }
         locals_truncate(saved2)
-        w("} free(_a->data); free(_a); }\n")
+        gen_snap_depth -= 1
+        w("} free(_a" + str(snap) + "->data); free(_a" + str(snap) + "); }\n")
         locals_truncate(saved)
         return
     }
