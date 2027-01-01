@@ -950,6 +950,10 @@ fn call_native(i: int, stmt_pos: int) -> int {
             fail_native("replace type")
         }
         emit_call(rt[64]) return 2
+    } else if name == "fields" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("fields type") }
+        emit_call(rt[66]) return 4
     } else if name == "exit" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("exit type") }
@@ -2196,6 +2200,12 @@ fn native_str2() {
 // traps only when padding is actually needed; replace is
 // non-overlapping left to right and an empty from returns the
 // string itself. Trap messages and exit code match C exactly.
+// fields has no elf.ache emitter, so it is written here in the
+// native_arrays/native_maps idiom: split on runs of space, tab,
+// newline and carriage return (only those four bytes, as in C),
+// skipping leading and trailing runs, so an empty or all-space
+// string yields an empty array. Each field is a fresh slice
+// pushed onto a fresh array header.
 fn native_str3() {
     label_define(rt[58])
     emit_pad(rt[4], rt[2], rt[3], rt[59], rt[60], true)
@@ -2218,6 +2228,79 @@ fn native_str3() {
     label_define(rt[65])
     msg = "replace: result too large\n"
     emit_trap_stub(pool(msg), len(msg), rt[5])
+    // fields(s) -> [string]. Slots: -8 s, -16 array, -24 field
+    // start cursor, -32 field end cursor. Both cursors walk the
+    // string itself; slice(start, 0, end - start) copies the
+    // field out, and its bounds check cannot fire because the
+    // end cursor stops at a space byte or the terminator.
+    label_define(rt[66])
+    emit_prologue(4)
+    emit_spill_args(1)
+    emit_call(rt[18])
+    emit_mov_store_rbp(-16, rax)
+    emit_mov_load_rbp(rax, -8)
+    emit_mov_store_rbp(-24, rax)
+    let skip = label_new()
+    let skip_adv = label_new()
+    let scan = label_new()
+    let take = label_new()
+    let done = label_new()
+    label_define(skip)
+    emit_mov_load_rbp(rcx, -24)
+    emit_movzx_byte_mem(rax, rcx, 0)
+    emit_cmp_imm8(rax, 32)
+    emit_jcc(4, skip_adv)
+    emit_cmp_imm8(rax, 9)
+    emit_jcc(4, skip_adv)
+    emit_cmp_imm8(rax, 10)
+    emit_jcc(4, skip_adv)
+    emit_cmp_imm8(rax, 13)
+    emit_jcc(5, scan)
+    label_define(skip_adv)
+    emit_mov_load_rbp(rax, -24)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-24, rax)
+    emit_jmp(skip)
+    label_define(scan)
+    emit_mov_load_rbp(rax, -24)
+    emit_mov_store_rbp(-32, rax)
+    let scan_loop = label_new()
+    label_define(scan_loop)
+    emit_mov_load_rbp(rcx, -32)
+    emit_movzx_byte_mem(rax, rcx, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, take)
+    emit_cmp_imm8(rax, 32)
+    emit_jcc(4, take)
+    emit_cmp_imm8(rax, 9)
+    emit_jcc(4, take)
+    emit_cmp_imm8(rax, 10)
+    emit_jcc(4, take)
+    emit_cmp_imm8(rax, 13)
+    emit_jcc(4, take)
+    emit_mov_load_rbp(rax, -32)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-32, rax)
+    emit_jmp(scan_loop)
+    label_define(take)
+    emit_mov_load_rbp(rax, -24)
+    emit_mov_load_rbp(rcx, -32)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(4, done)
+    emit_mov_rr(rdx, rcx)
+    emit_sub_rr(rdx, rax)
+    emit_mov_rr(rdi, rax)
+    emit_xor_rr(rsi, rsi)
+    emit_call(rt[9])
+    emit_mov_rr(rsi, rax)
+    emit_mov_load_rbp(rdi, -16)
+    emit_call(rt[19])
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_store_rbp(-24, rax)
+    emit_jmp(skip)
+    label_define(done)
+    emit_mov_load_rbp(rax, -16)
+    emit_epilogue()
 }
 
 fn native_runtime() {
