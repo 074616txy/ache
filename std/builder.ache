@@ -8,7 +8,7 @@
 // building an n-byte string from small pieces costs O(n^2) copied
 // bytes and leaks every intermediate. A builder instead remembers
 // the pieces and joins them once in builder_build, which is linear
-// in the final size. Single bytes appended with builder_append_char is coalesced into a small pending piece
+// in the final size. Single bytes appended with builder_append_char are coalesced into a small pending piece
 // first, so byte-at-a-time building does not retain a heap string
 // per byte.
 //
@@ -43,9 +43,9 @@
 //   handle silently operates on the new builder that reused its
 //   index. There is no privilege boundary here -- concatenated
 //   code can touch the builder_* globals directly anyway.
-// - Strings are NUL-free byte strings: builder_append_char(0)
-//   traps in chr, exactly like
-//   building the same string by concatenation. Binary data belongs
+// - Strings are NUL-free byte strings: builder_append_char takes
+//   one byte, 1..255, and returns false (changing nothing) outside
+//   that range, 0 included. Binary data belongs
 //   in byte arrays and write_bytes, not in a builder. There is
 //   no builder_append_bytes: array types cannot appear in
 //   parameter position yet, so loop builder_append_char over a
@@ -174,7 +174,7 @@ fn builder_append_int(b: int, v: int) -> bool {
 }
 
 fn builder_append_char(b: int, c: int) -> bool {
-    if !builder_valid(b) {
+    if !builder_valid(b) || c < 1 || c > 255 {
         return false
     }
     if builder_total[b] == 9223372036854775807 {

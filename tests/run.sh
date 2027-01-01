@@ -3926,6 +3926,9 @@ fn main() {
     print(builder_len(a))
     print("[" + builder_build(a) + "]")
     print(builder_append(0, "no"))
+    print(builder_append_char(b, 0))
+    print(builder_append_char(b, 256))
+    print(builder_len(b))
     print(builder_len(99))
     print(builder_reserve(b, 1000000))
     print(builder_reserve(b, -1))
@@ -3953,6 +3956,9 @@ hello 42! again
 0
 []
 0
+0
+0
+203
 -1
 1
 0
