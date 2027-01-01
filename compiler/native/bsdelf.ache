@@ -1,0 +1,183 @@
+// Ache FreeBSD backend, written in Ache.
+// An ELF64 writer for x86-64 FreeBSD: a static ET_EXEC
+// with a read+execute PT_LOAD holding the headers, the
+// FreeBSD ABI note and the encoded code, a read+write
+// PT_LOAD holding strings and globals, and a
+// PT_GNU_STACK marking the stack non-executable. No
+// linker, no interpreter, no relocations: every byte is
+// laid out here and written with write_bytes. All
+// addressing is RIP-relative and the image holds no
+// absolute pointers, so nothing needs patching at load
+// time; string globals get their pointer from entry
+// init code.
+//
+// Branding is belt and braces: EI_OSABI is 9
+// (ELFOSABI_FREEBSD) and a PT_NOTE carries the
+// .note.ABI-tag (namesz 8 "FreeBSD", descsz 4, type 1)
+// with a low descriptor version, 1300000, since the
+// subset uses only write and exit, syscalls older than
+// any supported kernel. Either mark alone may brand
+// the binary; emitting both sidesteps the question.
+// The note sits in the first page, inside the RX load
+// segment, where the kernel's brand check scans.
+//
+// Layout: base 0x400000, code at file offset 0x1000
+// (matching the encoder's text_rva), data at the next
+// page-aligned offset after the code, so no page is
+// writable and executable and p_vaddr stays congruent
+// to p_offset. The entry point is the first code byte;
+// the kernel leaves argc/argv/envp on the stack and
+// there is no return address, so generated code never
+// returns from _start. Padding bytes are zero and no
+// timestamp or build id is stored, so two runs write
+// identical bytes.
+//
+// Assembled by markers, like the arm64 driver:
+//   awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+//   awk '/^let mut bytes/{on=1} /^\/\/ ---- imports/{on=0} on' compiler/native/pe.ache
+//   awk '/^\/\/ ---- ELF writer/{on=1} /^fn main\(\)/{on=0} on' compiler/native/bsdelf.ache
+//   cat compiler/native/freebsd.ache
+// The x86-64 encoder is shared with the Windows driver
+// (pe.ache); this file is only the ELF writer slice
+// plus the standalone demo below, which writes
+// "hello\n" and exits 42. Loader acceptance on a real
+// FreeBSD is not proven here; validation is structural
+// (see tests/run.sh).
+
+// ---- ELF writer ----
+
+let elf_base = 0x400000
+let elf_align = 0x1000
+let note_off = 288
+
+fn align_up(v: int, a: int) -> int {
+    return ((v + a - 1) / a) * a
+}
+
+// The syscall instruction; the number goes in rax and
+// arguments in rdi, rsi, rdx, r10, r8, r9. It clobbers
+// rcx and r11. FreeBSD reports errors with the carry
+// flag set and a positive errno in rax, unlike Linux.
+fn emit_syscall() {
+    emit_u8(0x0F)
+    emit_u8(0x05)
+}
+
+fn push_phdr(ptype: int, flags: int, offset: int,
+        vaddr: int, filesz: int, memsz: int, align: int) {
+    push_u32(ptype)
+    push_u32(flags)
+    push_u64(offset)
+    push_u64(vaddr)
+    push_u64(vaddr)
+    push_u64(filesz)
+    push_u64(memsz)
+    push_u64(align)
+}
+
+fn build() -> bool {
+    let text_end = text_rva + len(code)
+    let data_off = align_up(text_end, elf_align)
+    data_rva = data_off
+    if !patch_labels() {
+        return false
+    }
+    // e_ident: magic, 64-bit, little-endian, version,
+    // EI_OSABI 9 (FreeBSD), ABI version 0, padding.
+    push_u8(0x7F)
+    push_bytes("ELF")
+    push_u8(2)
+    push_u8(1)
+    push_u8(1)
+    push_u8(9)
+    push_zeros(8)
+    push_u16(2)
+    push_u16(62)
+    push_u32(1)
+    push_u64(elf_base + text_rva)
+    push_u64(64)
+    push_u64(0)
+    push_u32(0)
+    push_u16(64)
+    push_u16(56)
+    push_u16(4)
+    push_u16(0)
+    push_u16(0)
+    push_u16(0)
+    // PT_LOAD RX: headers, note and code
+    push_phdr(1, 5, 0, elf_base, text_end, text_end,
+        elf_align)
+    // PT_LOAD RW: data segment
+    push_phdr(1, 6, data_off, elf_base + data_off,
+        len(data), len(data), elf_align)
+    // PT_NOTE: the FreeBSD ABI tag in the first page
+    push_phdr(4, 4, note_off, elf_base + note_off,
+        24, 24, 4)
+    // PT_GNU_STACK: stack readable/writable, never exec
+    push_phdr(0x6474E551, 6, 0, 0, 0, 0, 0x10)
+    // .note.ABI-tag: namesz, descsz, type, name, desc.
+    push_u32(8)
+    push_u32(4)
+    push_u32(1)
+    push_bytes("FreeBSD")
+    push_u8(0)
+    push_u32(1300000)
+    // Code, zero-pad to the data page, data. The file
+    // ends at the last data byte; only the inter-segment
+    // padding is stored, no trailing pad.
+    push_pad_to(text_rva)
+    let mut i = 0
+    while i < len(code) {
+        push_u8(code[i])
+        i += 1
+    }
+    push_pad_to(data_off)
+    i = 0
+    while i < len(data) {
+        push_u8(data[i])
+        i += 1
+    }
+    return len(bytes) == data_off + len(data)
+}
+
+fn main() {
+    if arg_count() != 2 {
+        eprint("usage: bsdelf <output>")
+        exit(2)
+    }
+    if arg(1) == "--help" || arg(1) == "-h" {
+        print("usage: bsdelf <output>")
+        return
+    }
+    if arg(1) == "--version" || arg(1) == "-V" {
+        print("ache 0.1.0-dev")
+        return
+    }
+    let msg = dlabel_new()
+    dlabel_define(msg)
+    data_bytes("hello\n")
+    // write(1, msg, 6), syscall 4
+    emit_mov_imm32(rax, 4)
+    emit_mov_imm32(rdi, 1)
+    emit_lea_data(rsi, msg)
+    emit_mov_imm32(rdx, 6)
+    emit_u8(0xF8)
+    emit_syscall()
+    // exit(42), syscall 1
+    emit_mov_imm32(rax, 1)
+    emit_mov_imm32(rdi, 42)
+    emit_syscall()
+    emit_u8(0xCC)
+    if !build() {
+        eprint("error: undefined or duplicate label")
+        exit(1)
+    }
+    if !write_bytes(arg(1), bytes) {
+        eprint("error: cannot write " + arg(1))
+        exit(2)
+    }
+    if !make_executable(arg(1)) {
+        eprint("error: cannot make executable " + arg(1))
+        exit(2)
+    }
+}
