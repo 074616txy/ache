@@ -995,6 +995,24 @@ fn call_native(i: int, stmt_pos: int) -> int {
         else { emit_jcc(13, done) }
         emit_mov_rr(rax, rsi)
         label_define(done)
+    } else if name == "sort" {
+        check_arity(name, nargs, 1)
+        check_stmt_call(name, stmt_pos)
+        check_target(name, f)
+        if k != 3 { fail_native("sort type") }
+        emit_call(rt[92])
+    } else if name == "sort_strings" {
+        check_arity(name, nargs, 1)
+        check_stmt_call(name, stmt_pos)
+        check_target(name, f)
+        if k != 4 { fail_native("sort_strings type") }
+        emit_call(rt[93])
+    } else if name == "reverse" {
+        check_arity(name, nargs, 1)
+        check_stmt_call(name, stmt_pos)
+        check_target(name, f)
+        if k != 3 && k != 4 { fail_native("reverse type") }
+        emit_call(rt[94])
     } else if name == "exit" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("exit type") }
@@ -1399,6 +1417,154 @@ fn native_time() {
     label_define(sleep_fail)
     let msg_sleep_fail = "sleep_ms: sleep failed\n"
     emit_trap_stub(pool(msg_sleep_fail), len(msg_sleep_fail), rt[5])
+}
+
+// Iterative sift-down for the int heapsort, emitted inline at
+// each use. Same frame slots as the string sift-down in
+// native_maps: -16 array, -32 root, -40 limit (the heap is
+// elements [0, limit)), -48 child. Signed word order, as in C:
+// the larger child rises, and a root already at least its child
+// stays, so duplicates and the int64 extremes need no special
+// case and no subtraction can overflow.
+fn emit_sift_down_int() {
+    let loop_top = label_new()
+    let chosen = label_new()
+    let done = label_new()
+    label_define(loop_top)
+    emit_mov_load_rbp(rax, -32)
+    emit_add_rr(rax, rax)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-48, rax)
+    emit_mov_load_rbp(rcx, -40)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, done)
+    emit_inc_rr(rax)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, chosen)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_rbp(rcx, -48)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_inc_rr(rcx)
+    emit_mov_load_indexed(rcx, rdi, rcx, 3, 0)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, chosen)
+    emit_mov_load_rbp(rax, -48)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-48, rax)
+    label_define(chosen)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_rbp(rcx, -32)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_mov_load_rbp(rcx, -48)
+    emit_mov_load_indexed(rcx, rdi, rcx, 3, 0)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, done)
+    emit_elem_swap(-16, -32, -48)
+    emit_mov_load_rbp(rax, -48)
+    emit_mov_store_rbp(-32, rax)
+    emit_jmp(loop_top)
+    label_define(done)
+}
+
+// Heapsort body shared by sort and sort_strings, emitted inline
+// at each entry: iterative, in place, no auxiliary storage, so
+// empty and single-element arrays fall through both loops and
+// no input order can deepen a recursion. Frame slots as in
+// map_keys: -8 array argument, -16 the same header for the
+// sift-down and swap helpers, -24 cursor, -32 root, -40 heap
+// limit, -48 child. String order is strcmp's unsigned-byte
+// order through rt[7], as in C.
+fn emit_heapsort(is_string: int) {
+    emit_prologue(6)
+    emit_spill_args(1)
+    emit_mov_load_rbp(rax, -8)
+    emit_mov_store_rbp(-16, rax)
+    emit_mov_load_mem(rax, rax, 0)
+    emit_shift_imm8(5, rax, 1)
+    emit_dec_rr(rax)
+    emit_mov_store_rbp(-24, rax)
+    let heapify = label_new()
+    let extract = label_new()
+    let sorted = label_new()
+    label_define(heapify)
+    emit_mov_load_rbp(rax, -24)
+    emit_test_rr(rax, rax)
+    emit_jcc(12, extract)
+    emit_mov_store_rbp(-32, rax)
+    emit_mov_load_rbp(rax, -16)
+    emit_mov_load_mem(rax, rax, 0)
+    emit_mov_store_rbp(-40, rax)
+    if is_string == 1 { emit_sift_down() } else { emit_sift_down_int() }
+    emit_mov_load_rbp(rax, -24)
+    emit_dec_rr(rax)
+    emit_mov_store_rbp(-24, rax)
+    emit_jmp(heapify)
+    label_define(extract)
+    emit_mov_load_rbp(rax, -16)
+    emit_mov_load_mem(rax, rax, 0)
+    emit_dec_rr(rax)
+    emit_mov_store_rbp(-24, rax)
+    let extract_loop = label_new()
+    label_define(extract_loop)
+    emit_mov_load_rbp(rax, -24)
+    emit_cmp_imm8(rax, 1)
+    emit_jcc(12, sorted)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-48, rax)
+    emit_elem_swap(-16, -48, -24)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-32, rax)
+    emit_mov_load_rbp(rax, -24)
+    emit_mov_store_rbp(-40, rax)
+    if is_string == 1 { emit_sift_down() } else { emit_sift_down_int() }
+    emit_mov_load_rbp(rax, -24)
+    emit_dec_rr(rax)
+    emit_mov_store_rbp(-24, rax)
+    emit_jmp(extract_loop)
+    label_define(sorted)
+    emit_xor_rr(rax, rax)
+    emit_epilogue()
+}
+
+fn native_sort() {
+    // sort(array): ascending signed order, in place, as in C.
+    label_define(rt[92])
+    emit_heapsort(0)
+    // sort_strings(array): ascending strcmp order, in place.
+    label_define(rt[93])
+    emit_heapsort(1)
+    // reverse(array): either element kind, in place; the two
+    // cursors meet in the middle, so empty and single-element
+    // arrays are no-ops. Slots: -8 array, -16 left, -24 right.
+    label_define(rt[94])
+    emit_prologue(3)
+    emit_spill_args(1)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-16, rax)
+    emit_mov_load_rbp(rax, -8)
+    emit_mov_load_mem(rax, rax, 0)
+    emit_dec_rr(rax)
+    emit_mov_store_rbp(-24, rax)
+    let swap_loop = label_new()
+    let done = label_new()
+    label_define(swap_loop)
+    emit_mov_load_rbp(rax, -16)
+    emit_mov_load_rbp(rcx, -24)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, done)
+    emit_elem_swap(-8, -16, -24)
+    emit_mov_load_rbp(rax, -16)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-16, rax)
+    emit_mov_load_rbp(rax, -24)
+    emit_dec_rr(rax)
+    emit_mov_store_rbp(-24, rax)
+    emit_jmp(swap_loop)
+    label_define(done)
+    emit_xor_rr(rax, rax)
+    emit_epilogue()
 }
 
 // Stable array header [length, capacity, elements]. Preserve the header
@@ -2427,6 +2593,7 @@ fn native_runtime() {
     native_str2()
     native_str3()
     native_time()
+    native_sort()
     native_arrays()
     native_io()
     native_maps()
