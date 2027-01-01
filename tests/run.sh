@@ -1598,6 +1598,12 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-eqcond" "$T/ache-eqcond.c"
 1.5
 1" ] || { echo "FAIL equality condition"; exit 1; }
 if command -v clang > /dev/null 2>&1; then
+    # the documented seed build is cc -O2 -Wall -Wextra -Werror;
+    # where cc is clang that must work too: a label followed by a
+    # declaration (a C23 extension) and a set-but-unused global
+    # both failed it while gcc stayed silent
+    clang -O2 -Wall -Wextra -Werror -o "$T/ache-seed-clang" seed/ache.c
+    "$T/ache-seed-clang" check examples/hello.ache > /dev/null
     clang -O2 -Wall -Wextra -Werror -o "$T/ache-eqcond-clang" "$T/ache-eqcond.c"
     [ "$("$T/ache-eqcond-clang")" = "1
 1.5
@@ -1606,6 +1612,14 @@ if command -v clang > /dev/null 2>&1; then
     clang -O2 -Wall -Wextra -Werror -o "$T/ache-arrays-clang" "$T/ache-arrays-clang.c"
     "$T/ache-arrays-clang" | diff - tests/arrays.expected
 fi
+# generated C is POSIX C, not GNU C: under a strict -std=c11 the
+# headers hide stack_t/sigaltstack/nanosleep and friends unless
+# the prelude asks for POSIX 2008 with XSI first
+# (_XOPEN_SOURCE 700; sigaltstack/SA_ONSTACK are XSI)
+cc -std=c11 -O2 -Wall -Wextra -Werror -o "$T/ache-eqcond-c11" "$T/ache-eqcond.c"
+[ "$("$T/ache-eqcond-c11")" = "1
+1.5
+1" ] || { echo "FAIL equality condition (strict C11)"; exit 1; }
 check_diff "$T/ache-eqcond.ache"
 emit_diff "$T/ache-eqcond.ache"
 # a constant out-of-bounds byte_at/slice is a runtime trap, not
