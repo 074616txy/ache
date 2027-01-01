@@ -66,6 +66,18 @@ done > "$T/ache-init-depth.txt"
 out=$(sort -u "$T/ache-init-depth.txt" | wc -l) || { echo "FAIL init_depth limit drift (rc=$?)"; exit 1; }
 out2=$(wc -l < "$T/ache-init-depth.txt") || { echo "FAIL init_depth limit drift (rc=$?)"; exit 1; }
 [ "$out" -eq 1 ] && [ "$out2" -eq 3 ] || { echo "FAIL init_depth limit drift"; cat "$T/ache-init-depth.txt"; exit 1; }
+# Same drift guard for the .acheb format constants: FORMAT.md is
+# the specification independent readers are written from, so its
+# kind table, magic, version, CRC/FNV parameters and caps must
+# match the seed exactly. python3 is optional in this suite, so
+# absence skips loudly (ACHE_REQUIRE_PYTHON3=1 makes it fatal).
+if command -v python3 > /dev/null 2>&1; then
+    $TO python3 tests/format_constants.py seed/ache.c FORMAT.md
+elif [ -n "${ACHE_REQUIRE_PYTHON3:-}" ]; then
+    echo "FAIL format constants: python3 required but not found"; exit 1
+else
+    echo "SKIP format constants: python3 not found"
+fi
 # examples/vision/hello.ache is a lex/parse fixture only:
 # check rejects it, and it must stay out of the runnable
 # examples set. examples/hello.ache actually runs and is
@@ -6314,4 +6326,18 @@ cmp /tmp/ache-ee-seed.tokens /tmp/ache-ee-mirror.tokens || { echo "FAIL echo-esc
 grep -qx 'STRING 1:28 "a\\x5cnb"' /tmp/ache-ee-seed.tokens || { echo "FAIL echo-esc token backslash"; cat /tmp/ache-ee-seed.tokens; exit 1; }
 echo "PASS echo escaping in diagnostics and traps"
 
+# pack is deterministic: same source bytes, same module bytes,
+# whatever the output path (no paths are stored)
+"$SEED" pack examples/fib.ache "$T/ache-fib2.acheb" > /dev/null
+cmp "$T/ache-fib.acheb" "$T/ache-fib2.acheb" || { echo "FAIL pack determinism"; exit 1; }
+# bounded deterministic mutation fuzz over the loader: truncations,
+# flips, splices and checksum-repaired payload flips must exit 0
+# or 1 only, never crash or hang, with empty stdout on rejection
+if command -v python3 > /dev/null 2>&1; then
+    $TO python3 tests/acheb_fuzz.py "$SEED" "$T/ache-fib.acheb" "$T/ache-ctxok.acheb"
+elif [ -n "${ACHE_REQUIRE_PYTHON3:-}" ]; then
+    echo "FAIL acheb fuzz: python3 required but not found"; exit 1
+else
+    echo "SKIP acheb fuzz: python3 not found"
+fi
 echo "ALL TESTS PASS"
