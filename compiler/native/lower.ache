@@ -1748,6 +1748,8 @@ fn native_arity(name: string) -> int {
     if name == "len" || name == "str" || name == "chr" ||
        name == "is_digit" || name == "arg" || name == "read_file" ||
        name == "make_executable" || name == "exit" || name == "print" ||
+       name == "file_exists" || name == "is_dir" || name == "is_file" ||
+       name == "file_size" ||
        name == "eprint" || name == "lower" ||
        name == "parse_float" || name == "str_float" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
@@ -2147,6 +2149,15 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("make_executable type") }
         emit_call(rt[23])
+        return 6
+    } else if name == "file_exists" || name == "is_dir" ||
+              name == "is_file" || name == "file_size" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native(name + " type") }
+        if name == "file_exists" { emit_call(rt[36]) }
+        else if name == "is_dir" { emit_call(rt[37]) }
+        else if name == "is_file" { emit_call(rt[38]) }
+        else { emit_call(rt[39]) return 1 }
         return 6
     } else if name == "exit" {
         check_arity(name, nargs, 1)
@@ -2851,6 +2862,18 @@ fn native_io() {
     emit_mov_imm32(rax, 0)
     emit_setcc(4, rax)
     emit_ret()
+
+    // The stat probes share the encoder's emit_stat_probe, the
+    // C backend's contract: follow symlinks, a missing path or a
+    // broken symlink is false (or -1 for size), never a trap.
+    label_define(rt[36])
+    emit_stat_probe(0)
+    label_define(rt[37])
+    emit_stat_probe(1)
+    label_define(rt[38])
+    emit_stat_probe(2)
+    label_define(rt[39])
+    emit_stat_probe(3)
 
     label_define(rt[24])
     emit_prologue(2)
@@ -3854,9 +3877,10 @@ fn lower_fn_body(i: int) {
 
 fn lower_program(prog: int) {
     let mut i = 0
-    // rt[35], the last slot, is the copy(map) clone defined in
-    // native_maps; a later builtins branch renumbers this table.
-    while i < 36 { push(rt, label_new()) i += 1 }
+    // rt[35] is the copy(map) clone defined in native_maps and
+    // rt[36..39] are the stat probes defined in native_io; a
+    // later builtins branch renumbers this table.
+    while i < 40 { push(rt, label_new()) i += 1 }
     register_float_runtime()
     collect_native(prog)
     if cc_decl_count != 0 && cc_decl_count != 22 {
@@ -3979,12 +4003,47 @@ fn main() {
         eprint("usage: native input.ache NEW-output")
         exit(2)
     }
+    // The output must be new, as the usage says. The native
+    // runtime's write_bytes already creates it O_EXCL, so a
+    // native-built compiler refuses an existing output -- but
+    // with a generic runtime trap, and the C-built bootstrap
+    // generation truncates instead: a fifo output hangs its
+    // write forever, /dev/null reports success for an executable
+    // that does not exist, the standard-stream names dump the
+    // ELF image to the terminal (the C write_bytes special-cases
+    // them), and naming the input as the output replaces the
+    // source with the binary. Refuse all of those here, before
+    // reading anything, with the same exit 2 in every
+    // generation. file_exists follows symlinks, so a link to an
+    // existing file, fifo, device or directory is refused; a
+    // broken symlink still looks missing -- there is no lstat
+    // probe -- and writing through it creates its target. The
+    // check is before the write, so a path created in between
+    // races it; closing that needs open-flag control in main,
+    // which the language does not expose.
+    if arg(2) == arg(1) {
+        eprint("error: output is the input file: " + arg(2))
+        exit(2)
+    }
+    if arg(2) == "/dev/stdin" || arg(2) == "/dev/stdout"
+        || arg(2) == "/dev/stderr" || file_exists(arg(2)) {
+        eprint("error: output already exists: " + arg(2))
+        exit(2)
+    }
     lex_all(read_file(arg(1)))
     let prog = parse_program()
     dump_check(prog, 0)
     lower_program(prog)
     if !patch_labels() { fail_native("label fixup") }
     build()
-    if !write_bytes(arg(2), bytes) { fail_native("write failed") }
-    if !make_executable(arg(2)) { fail_native("chmod failed") }
+    // Write/chmod failures are IO errors (exit 2, like the usage
+    // error and read_file), not subset rejections (exit 1).
+    if !write_bytes(arg(2), bytes) {
+        eprint("error: cannot write " + arg(2))
+        exit(2)
+    }
+    if !make_executable(arg(2)) {
+        eprint("error: cannot make executable " + arg(2))
+        exit(2)
+    }
 }
