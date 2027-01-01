@@ -3297,10 +3297,40 @@ static const char *expr_type_name_compute(int idx, size_t *out_n) {
         /* the unified arm type, not the first arm's: a leading
            None must not spell the whole match Option[?] */
         const char *merged = 0; size_t merged_n = 0;
+        size_t snn = 0;
+        const char *sn = expr_type_name(nd->child, &snn);
         for (int arm = nodes[nd->child].next; arm >= 0;
              arm = nodes[arm].next) {
+            /* rebind the pattern name, or Some(v) => Some(v)
+               spells Option[?] and fits any annotation */
+            int pat = nodes[arm].child, bound = 0;
+            if (nodes[pat].kind == N_CALL) {
+                int pf = nodes[pat].child;
+                int bind = pf >= 0 ? nodes[pf].next : -1;
+                if (bind >= 0 && nodes[bind].kind == N_IDENT &&
+                    !(nodes[bind].n == 1 && nodes[bind].s[0] == '_')) {
+                    if (nodes[pf].kind == N_FIELD &&
+                        nodes[nodes[pf].child].kind == N_IDENT) {
+                        int base = nodes[pf].child;
+                        local_add(nodes[bind].s, nodes[bind].n,
+                                  variant_payload(nodes[base].s, nodes[base].n,
+                                                  nodes[pf].s, nodes[pf].n));
+                        bound = 1;
+                    } else if (nodes[pf].kind == N_IDENT &&
+                               (is_ctor_name(nodes[pf].s, nodes[pf].n, "Some") ||
+                                is_ctor_name(nodes[pf].s, nodes[pf].n, "Ok") ||
+                                is_ctor_name(nodes[pf].s, nodes[pf].n, "Err"))) {
+                        int pt = sn ? opt_payload_ty(sn, snn,
+                            is_ctor_name(nodes[pf].s, nodes[pf].n, "Err")
+                                ? 1 : 0) : TY_UNKNOWN;
+                        local_add(nodes[bind].s, nodes[bind].n, pt);
+                        bound = 1;
+                    }
+                }
+            }
             size_t bn = 0;
             const char *bt = expr_type_name(nodes[nodes[arm].child].next, &bn);
+            if (bound) locals_truncate(nsyms - 1);
             int conflict = 0;
             merged = merge_type_name(merged, merged_n, bt, bn,
                                      &merged_n, &conflict);
@@ -3755,6 +3785,8 @@ static void check_expr(int idx) {
                                 check_die("reserved name", nodes[bind].s, nodes[bind].n);
                             }
                             int pt = en ? opt_payload_ty(en, enn, which) : TY_UNKNOWN;
+                            if (pt == TY_UNKNOWN)
+                                check_die("match binder needs a fully known payload type in", cname, cn);
                             local_add(nodes[bind].s, nodes[bind].n, pt);
                         }
                     }
