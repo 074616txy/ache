@@ -6967,7 +6967,7 @@ if printf 'int main(void){return 0;}\n' > $T/ache-san-probe.c && \
       -o $T/ache-san-probe $T/ache-san-probe.c 2>/dev/null && \
    ASAN_OPTIONS=detect_leaks=0 $T/ache-san-probe; then
     SAN="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"
-    cc $SAN -o $T/ache-seed-asan seed/ache.c -lm
+    cc $SAN -o $T/ache-seed-asan seed/ache.c seed/native_build.c -lm
     for f in examples/*.ache compiler/*.ache compiler/native/lower.ache; do
         for cmd in lex parse check emit-c; do
             ASAN_OPTIONS=detect_leaks=0 $TO $T/ache-seed-asan $cmd "$f" \
