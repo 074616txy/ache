@@ -200,7 +200,7 @@ fn trap(msg: string) -> int {
 fn check_reserved_word(name: string) {
     let names = ["map", "Option", "Result", "Ok", "Err",
                  "Some", "None", "void", "never", "array", "async",
-                 "await", "spawn", "yield"]
+                 "await", "spawn", "yield", "chan", "select"]
     for n in names {
         if n == name {
             fail_native("reserved name " + name)

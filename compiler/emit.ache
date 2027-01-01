@@ -1260,8 +1260,8 @@ fn parse_type_node() -> int {
         let name = ttext[tp]
         let line = tline[tp]
         let col = tcol[tp]
-        let builtin = name == "Option" || name == "Result" ||
-                      name == "map"
+        let builtin = name == "Option" || name == "map" ||
+                      name == "chan" || name == "Result"
         parse_depth += 1
         if parse_depth > 256 {
             eprint("error: nesting too deep")
@@ -1269,7 +1269,7 @@ fn parse_type_node() -> int {
         }
         tp += 2
         if builtin {
-            // Option[T] / Result[T,E] / map[K,V] keep their
+            // Option[T] / Result[T,E] / map[K,V] / chan[T] keep their
             // historical call shape; user generics are typeapp.
             let node = new_node_at("call", "", line, col)
             add_child(node, new_node_at("ident", name, line, col))
@@ -1457,6 +1457,31 @@ fn parse_stmt() -> int {
     if is_kw("continue") {
         tp += 1
         return new_node("continue", "")
+    }
+    if is_ctx("select") {
+        parse_depth += 1
+        if parse_depth > 256 {
+            eprint("error: nesting too deep")
+            exit(1)
+        }
+        let sline = tline[tp]
+        let scol = tcol[tp]
+        tp += 1
+        let node = new_node_at("select", "", sline, scol)
+        expect_op("{")
+        while !is_op("}") {
+            if cur_kind() == "EOF" {
+                die("}")
+            }
+            let arm = new_node_at("selarm", "", tline[tp], tcol[tp])
+            add_child(arm, parse_expr())
+            expect_op("=>")
+            add_child(arm, parse_block())
+            add_child(node, arm)
+        }
+        tp += 1
+        parse_depth -= 1
+        return node
     }
     if is_ctx("spawn") {
         let sline = tline[tp]
@@ -2033,6 +2058,28 @@ fn async_call_target(idx: int) -> bool {
     let f = nchild[idx]
     return nkind[f] == "ident" && fn_is_async(ntext[f])
 }
+
+fn check_no_chan_ops(idx: int) {
+    if idx < 0 {
+        return
+    }
+    if nkind[idx] == "select" {
+        check_die("nested channel operation in select arm:", "select")
+    }
+    if nkind[idx] == "call" {
+        let f = nchild[idx]
+        if nkind[f] == "ident" &&
+           (ntext[f] == "send" || ntext[f] == "recv") {
+            check_die("nested channel operation in select arm:",
+                      ntext[f])
+        }
+    }
+    let mut c = nchild[idx]
+    while c >= 0 {
+        check_no_chan_ops(c)
+        c = nnext[c]
+    }
+}
 let mut cur_ret_name = ""
 let mut check_depth = 0
 
@@ -2377,6 +2424,12 @@ fn decl_type_ty(tnode: int) -> int {
                 return 5
             }
             return 8
+        }
+        if ntext[f] == "chan" {
+            if nnext[a] < 0 {
+                return 17
+            }
+            return 5
         }
         if ntext[f] == "Result" {
             let b = nnext[a]
@@ -3102,6 +3155,12 @@ fn infer_compute(idx: int) -> int {
             return fn_spelling_ty(expr_type_name(f), -1)
         }
         if nkind[f] == "ident" {
+            if ntext[f] == "send" || ntext[f] == "close" {
+                return 4
+            }
+            if ntext[f] == "recv" {
+                return 14
+            }
             if ntext[f] == "Some" {
                 return 14
             }
@@ -3140,6 +3199,9 @@ fn infer_compute(idx: int) -> int {
                 return fn_ret[fi]
             }
             return 5
+        }
+        if nkind[f] == "typeapp" && ntext[f] == "chan" {
+            return 17
         }
         if nkind[f] == "field" {
             return 10
@@ -3276,7 +3338,7 @@ fn validate_generic_type(tnode: int, decl: int) {
         return
     }
     if nkind[tnode] == "call" {
-        // Option[T] / Result[T,U] / map[string,T]
+        // Option[T] / Result[T,U] / map[string,T] / chan[T]
         let f = nchild[tnode]
         let mut head = ""
         if f >= 0 {
@@ -3291,7 +3353,8 @@ fn validate_generic_type(tnode: int, decl: int) {
             nargs += 1
             a = nnext[a]
         }
-        let mut ok = (head == "Option" && nargs == 1) ||
+        let mut ok = ((head == "Option" || head == "chan") &&
+                      nargs == 1) ||
                      ((head == "Result" || head == "map") && nargs == 2)
         if ok {
             let mut ai = 0
@@ -4781,7 +4844,7 @@ fn is_reserved(name: string) -> bool {
                  "remove_file",
                  "rename_file", "copy_file", "copy", "map_values",
                  "read_bytes", "remove_dir", "random_bytes", "arena_mark",
-                 "arena_reset", "arena_promote"]
+                 "arena_reset", "arena_promote", "send", "recv", "close"]
     for n in names {
         if n == name {
             return true
@@ -4801,7 +4864,7 @@ fn is_reserved(name: string) -> bool {
 fn is_reserved_word(name: string) -> bool {
     let names = ["map", "Option", "Result", "Ok", "Err", "Some",
                  "None", "void", "never", "array", "async", "await",
-                 "spawn", "yield"]
+                 "spawn", "yield", "chan", "select"]
     for n in names {
         if n == name {
             return true
@@ -4816,7 +4879,8 @@ fn is_reserved_word(name: string) -> bool {
 // and are covered by is_reserved_word).
 fn is_reserved_type_name(name: string) -> bool {
     let names = ["int", "float", "bool", "string",
-                 "map", "Option", "Result", "void", "never", "array"]
+                 "map", "Option", "Result", "void", "never", "array",
+                 "chan"]
     for n in names {
         if n == name {
             return true
@@ -4892,6 +4956,14 @@ fn expr_type_name_compute(idx: int) -> string {
             }
             return ""
         }
+        if nkind[f] == "typeapp" && ntext[f] == "chan" {
+            let a = nchild[f]
+            let mut pn = "?"
+            if a >= 0 {
+                pn = ntext[a]
+            }
+            return "chan[" + pn + "]"
+        }
         if nkind[f] == "field" {
             let base = nchild[f]
             if nkind[base] == "ident" {
@@ -4900,6 +4972,15 @@ fn expr_type_name_compute(idx: int) -> string {
             return ""
         }
         if nkind[f] == "ident" {
+            if ntext[f] == "recv" {
+                let a = nnext[f]
+                let mut cs = ""
+                if a >= 0 {
+                    cs = expr_type_name(a)
+                }
+                let pt = opt_payload_ty(cs, 0)
+                return "Option[" + scalar_ty_name(pt) + "]"
+            }
             if ntext[f] == "Some" || ntext[f] == "Ok" ||
                ntext[f] == "Err" {
                 let a = nnext[f]
@@ -5085,11 +5166,12 @@ fn check_annotation_match(let_node: int, annot_ty: int,
                   annotation_spelling(annot))
     }
     if (annot_ty == 14 || annot_ty == 15 || annot_ty == 16 ||
+         annot_ty == 17 ||
          (annot_ty == 7 &&
           nkind[nnext[init]] == "typeapp")) && !empty_array {
         let annot = nnext[init]
         let got = expr_type_name(init)
-        if got != "" && annot_ty == 16 &&
+        if got != "" && (annot_ty == 16 || annot_ty == 17) &&
            got != annotation_spelling(annot) {
             check_node = annot
             check_die("let annotation type mismatch:",
@@ -5101,7 +5183,8 @@ fn check_annotation_match(let_node: int, annot_ty: int,
             check_die("let annotation type mismatch:",
                       annotation_spelling(annot))
         }
-        if got != "" && annot_ty != 16 && annot_ty != 7 &&
+        if got != "" && annot_ty != 16 && annot_ty != 17 &&
+           annot_ty != 7 &&
            !opt_spelling_fits(got, annotation_spelling(annot)) {
             check_node = annot
             check_die("let annotation type mismatch:",
@@ -5148,7 +5231,7 @@ fn check_stmt(idx: int) {
         let ty = check_annotation_match(idx, annot_ty, infer(nchild[idx]))
         let mut tname = expr_type_name(nchild[idx])
         if annot_ty == 14 || annot_ty == 15 || annot_ty == 16 ||
-           annot_ty == 7 {
+           annot_ty == 17 || annot_ty == 7 {
             tname = annotation_spelling(nnext[nchild[idx]])
         }
         sym_add(ntext[idx], ty, tname, nflag[idx])
@@ -5240,6 +5323,93 @@ fn check_stmt(idx: int) {
         check_block(child_at(idx, 1))
         loop_depth -= 1
         locals_truncate(saved)
+    } else if kind == "select" {
+        if in_defer > 0 {
+            check_die("select inside defer:", "select")
+        }
+        if cur_async == 0 {
+            check_die("select outside async function:", "select")
+        }
+        let mut narms = 0
+        let mut ndefault = 0
+        let mut ncomm = 0
+        let mut arm = nchild[idx]
+        while arm >= 0 {
+            narms += 1
+            let head = nchild[arm]
+            let block = nnext[head]
+            let is_default = nkind[head] == "ident" &&
+                             ntext[head] == "default"
+            if is_default {
+                ndefault += 1
+                if nnext[arm] >= 0 {
+                    check_die("default arm must be last in", "select")
+                }
+                check_block(block)
+            } else {
+                ncomm += 1
+                // head shapes: recv(c), send(c, v), name = recv(c)
+                let mut call = head
+                let mut binder = -1
+                if nkind[head] == "bin" && ntext[head] == "=" {
+                    binder = nchild[head]
+                    call = nnext[binder]
+                    if nkind[binder] != "ident" {
+                        check_die("select binder must be a name in",
+                                  "select")
+                    }
+                }
+                if nkind[call] != "call" {
+                    check_die("select arm must send or receive in",
+                              "select")
+                }
+                let cf = nchild[call]
+                let is_recv = nkind[cf] == "ident" &&
+                              ntext[cf] == "recv"
+                let is_send = nkind[cf] == "ident" &&
+                              ntext[cf] == "send"
+                if !is_recv && !is_send {
+                    check_die("select arm must send or receive in",
+                              "select")
+                }
+                if binder >= 0 && !is_recv {
+                    check_die("only a receive arm binds a name in",
+                              "select")
+                }
+                let mut a = nnext[cf]
+                while a >= 0 {
+                    check_no_chan_ops(a)
+                    a = nnext[a]
+                }
+                check_expr(call)
+                let saved = nsyms
+                if binder >= 0 && ntext[binder] != "_" {
+                    if is_reserved(ntext[binder]) {
+                        check_die("reserved builtin name",
+                                  ntext[binder])
+                    }
+                    if is_reserved_word(ntext[binder]) {
+                        check_die("reserved name", ntext[binder])
+                    }
+                    sym_add(ntext[binder], 14,
+                            expr_type_name(call), 0)
+                }
+                check_block(block)
+                locals_truncate(saved)
+            }
+            arm = nnext[arm]
+        }
+        if narms == 0 {
+            check_die("select needs at least one arm in", "select")
+        }
+        if ndefault > 1 {
+            check_die("select has more than one default arm in",
+                      "select")
+        }
+        if ncomm == 0 {
+            check_die("select needs a send or receive arm in",
+                      "select")
+        }
     } else if kind == "spawn" {
         if in_defer > 0 {
             check_die("spawn inside defer:", "spawn")
@@ -5292,7 +5462,7 @@ fn check_stmt(idx: int) {
             if !type_accepts(cur_ret_ty, nchild[idx]) {
                 check_die("return type mismatch in", "return")
             }
-            if cur_ret_ty == 7 || cur_ret_ty == 10 || cur_ret_ty == 14 || cur_ret_ty == 15 || cur_ret_ty == 16 {
+            if cur_ret_ty == 7 || cur_ret_ty == 10 || cur_ret_ty == 14 || cur_ret_ty == 15 || cur_ret_ty == 16 || cur_ret_ty == 17 {
                 check_same_type_name(nchild[idx], cur_ret_name,
                                      "return type mismatch in", "return")
             }
@@ -5984,7 +6154,7 @@ fn check_call(idx: int) {
             if !type_accepts(pt, a) {
                 check_die("argument type mismatch in call to", ntext[f])
             }
-            if pt == 7 || pt == 8 || pt == 10 || pt == 14 || pt == 15 || pt == 16 {
+            if pt == 7 || pt == 8 || pt == 10 || pt == 14 || pt == 15 || pt == 16 || pt == 17 {
                 check_same_type_name(a,
                     fn_param_tnames[fn_param_start[fi] + ai],
                     "argument type mismatch in call to", ntext[f])
@@ -6039,6 +6209,70 @@ fn check_call(idx: int) {
     }
     check_node = f
     let mut name = ntext[f]
+    if nkind[f] == "typeapp" && name == "chan" {
+        let a0 = nchild[f]
+        if a0 < 0 || nnext[a0] >= 0 || nkind[a0] != "ident" ||
+           !is_scalar_ty(type_of_name(ntext[a0])) {
+            check_die("channel element must be a scalar type in",
+                      name)
+        }
+        if nargs != 1 {
+            check_die("wrong argument count for", name)
+        }
+        if infer(nnext[f]) != 0 && infer(nnext[f]) != 5 {
+            check_die("channel capacity must be int in", name)
+        }
+        return
+    }
+    if name == "send" || name == "recv" || name == "close" {
+        let is_send = name == "send"
+        let is_recv = name == "recv"
+        if is_send || is_recv {
+            if in_defer > 0 {
+                if is_send {
+                    check_die("send inside defer:", name)
+                } else {
+                    check_die("recv inside defer:", name)
+                }
+            }
+            if cur_async == 0 {
+                if is_send {
+                    check_die("send outside async function:", name)
+                } else {
+                    check_die("recv outside async function:", name)
+                }
+            }
+        }
+        let mut want_nargs = 1
+        if is_send {
+            want_nargs = 2
+        }
+        if nargs != want_nargs {
+            check_die("wrong argument count for", name)
+        }
+        let a0 = nnext[f]
+        if infer(a0) != 17 && infer(a0) != 5 {
+            if is_send {
+                check_die("send needs a channel:", name)
+            } else if is_recv {
+                check_die("recv needs a channel:", name)
+            } else {
+                check_die("close needs a channel:", name)
+            }
+        }
+        if is_send {
+            let cs = expr_type_name(a0)
+            let mut want = 5
+            if cs != "" {
+                want = opt_payload_ty(cs, 0)
+            }
+            let vt = infer(nnext[a0])
+            if want != 5 && vt != 5 && vt != want {
+                check_die("send value type mismatch:", name)
+            }
+        }
+        return
+    }
     if name == "Some" || name == "Ok" || name == "Err" {
         if nargs != 1 {
             check_die("constructor takes exactly one payload argument:",
@@ -6150,7 +6384,7 @@ fn check_call(idx: int) {
             check_die("wrong argument count for", name)
         }
         let t = infer(nnext[f])
-        if is_array_ty(t) || t == 8 || t == 7 || t == 10 || t == 14 || t == 15 || t == 4 || t == 16 {
+        if is_array_ty(t) || t == 8 || t == 7 || t == 10 || t == 14 || t == 15 || t == 4 || t == 16 || t == 17 {
             check_die("cannot print this type with", name)
         }
     } else if name == "len" {
@@ -6435,7 +6669,7 @@ fn check_call(idx: int) {
             let t = infer(a)
             if want == -1 {
                 if is_array_ty(t) || t == 8 || t == 7 || t == 10 ||
-                   t == 14 || t == 15 || t == 4 || t == 16 {
+                   t == 14 || t == 15 || t == 4 || t == 16 || t == 17 {
                     check_die("cannot print this type with", name)
                 }
             } else if t != 5 && t != want {
@@ -6474,7 +6708,7 @@ fn check_call(idx: int) {
                 if !type_accepts(fld_ty[fi], a) {
                     check_die("field type mismatch in construction of", name)
                 }
-                if fld_ty[fi] == 7 || fld_ty[fi] == 10 || fld_ty[fi] == 16 || fld_ty[fi] == 14 || fld_ty[fi] == 15 {
+                if fld_ty[fi] == 7 || fld_ty[fi] == 10 || fld_ty[fi] == 16 || fld_ty[fi] == 14 || fld_ty[fi] == 15 || fld_ty[fi] == 17 {
                     check_same_type_name(a, fld_aux[fi],
                                          "field type mismatch in construction of",
                                          name)
@@ -6507,7 +6741,7 @@ fn check_call(idx: int) {
             if !type_accepts(pt, a) {
                 check_die("argument type mismatch in call to", name)
             }
-            if pt == 7 || pt == 10 || pt == 14 || pt == 15 || pt == 16 {
+            if pt == 7 || pt == 10 || pt == 14 || pt == 15 || pt == 16 || pt == 17 {
                 check_same_type_name(a, fn_param_tnames[fn_param_start[fi] + ai],
                                      "argument type mismatch in call to",
                                      name)
@@ -7475,7 +7709,7 @@ fn check_expr_inner(idx: int) {
                 check_die("cannot assign a mutable alias of an immutable value to",
                           ntext[a])
             }
-            if ta == 7 || ta == 10 || ta == 14 || ta == 15 || ta == 16 {
+            if ta == 7 || ta == 10 || ta == 14 || ta == 15 || ta == 16 || ta == 17 {
                 check_same_type_name(b, expr_type_name(a),
                                      "assignment type mismatch with", op)
             }
@@ -7509,7 +7743,7 @@ fn check_expr_inner(idx: int) {
                         check_die("comparing different types with", op)
                     }
                     if ta == 7 || is_array_ty(ta) ||
-                       ta == 8 || ta == 14 || ta == 15 || ta == 4 || ta == 16 {
+                       ta == 8 || ta == 14 || ta == 15 || ta == 4 || ta == 16 || ta == 17 {
                         check_die("values of this type cannot be compared with",
                                   op)
                     }
@@ -8608,7 +8842,7 @@ fn check_program(prog: int) {
                         check_node = nchild[p]
                         check_die("unknown type", type_node_name(nchild[p]))
                     }
-                    if pt == 7 || pt == 10 || pt == 14 || pt == 15 || pt == 16 {
+                    if pt == 7 || pt == 10 || pt == 14 || pt == 15 || pt == 16 || pt == 17 {
                         check_node = nchild[p]
                         check_die("enum payload must be a scalar or array type, not",
                                   type_node_name(nchild[p]))
@@ -8771,7 +9005,7 @@ fn check_program(prog: int) {
             g_ty[gi] = check_annotation_match(c, annot_ty, infer(nchild[c]))
             let mut tn = expr_type_name(nchild[c])
             if annot_ty == 14 || annot_ty == 15 || annot_ty == 16 ||
-               annot_ty == 7 {
+               annot_ty == 17 || annot_ty == 7 {
                 tn = annotation_spelling(nnext[nchild[c]])
             }
             if tn != "" {
@@ -8947,6 +9181,9 @@ fn c_type(ty: int) -> string {
     }
     if ty == 16 {
         return "AcheFn"
+    }
+    if ty == 17 {
+        return "AcheChan*"
     }
     return "int64_t"
 }
@@ -10905,6 +11142,60 @@ fn gen_call(idx: int) {
         w("})")
         return
     }
+    if nkind[f] == "typeapp" && ntext[f] == "chan" {
+        w("ache_chan_new(")
+        gen_expr(nnext[f])
+        w(")")
+        return
+    }
+    if nkind[f] == "ident" && ntext[f] == "send" {
+        let a = nnext[f]
+        let b = nnext[a]
+        let cs = expr_type_name(a)
+        let mut et = infer(b)
+        if cs != "" {
+            et = opt_payload_ty(cs, 0)
+        }
+        let seq = gen_arg_temps(a)
+        w("ache_chan_send(")
+        if seq {
+            w("_a0, ")
+        } else {
+            gen_expr(a)
+            w(", ")
+        }
+        if et == 1 {
+            if seq {
+                w("ache_f2i(_a1))")
+            } else {
+                w("ache_f2i(")
+                gen_expr(b)
+                w("))")
+            }
+        } else if seq {
+            w("(int64_t)(uintptr_t)(_a1))")
+        } else {
+            w("(int64_t)(uintptr_t)(")
+            gen_expr(b)
+            w("))")
+        }
+        if seq {
+            w("; })")
+        }
+        return
+    }
+    if nkind[f] == "ident" && ntext[f] == "recv" {
+        w("ache_chan_recv(")
+        gen_expr(nnext[f])
+        w(")")
+        return
+    }
+    if nkind[f] == "ident" && ntext[f] == "close" {
+        w("ache_chan_close(")
+        gen_expr(nnext[f])
+        w(")")
+        return
+    }
     if nkind[f] == "ident" && ntext[f] == "print" {
         let argi = nnext[f]
         if argi < 0 || nnext[argi] >= 0 {
@@ -11355,6 +11646,133 @@ fn gen_stmt(idx: int) {
         w(");\n")
         return
     }
+    if kind == "select" {
+        gen_name_seq += 1
+        let seq = gen_name_seq
+        let mut ncomm = 0
+        let mut has_default = 0
+        w("{\n")
+        let mut arm = nchild[idx]
+        while arm >= 0 {
+            let head = nchild[arm]
+            if nkind[head] == "ident" && ntext[head] == "default" {
+                has_default = 1
+            } else {
+                let mut call = head
+                if nkind[head] == "bin" {
+                    call = nnext[nchild[head]]
+                }
+                let cf = nchild[call]
+                let is_send = ntext[cf] == "send"
+                let a0 = nnext[cf]
+                w("AcheChan* _sel_c" + str(seq) + "_" + str(ncomm) +
+                  " = ")
+                gen_expr(a0)
+                w(";\n")
+                if is_send {
+                    let b = nnext[a0]
+                    let cs = expr_type_name(a0)
+                    let mut et = infer(b)
+                    if cs != "" {
+                        et = opt_payload_ty(cs, 0)
+                    }
+                    w("int64_t _sel_v" + str(seq) + "_" +
+                      str(ncomm) + " = ")
+                    if et == 1 {
+                        w("ache_f2i(")
+                        gen_expr(b)
+                        w(")")
+                    } else {
+                        w("(int64_t)(uintptr_t)(")
+                        gen_expr(b)
+                        w(")")
+                    }
+                    w(";\n")
+                }
+                ncomm += 1
+            }
+            arm = nnext[arm]
+        }
+        w("AcheSelCase _sel_cases" + str(seq) + "[] = {")
+        let mut ci = 0
+        arm = nchild[idx]
+        while arm >= 0 {
+            let head = nchild[arm]
+            if nkind[head] != "ident" || ntext[head] != "default" {
+                let mut call = head
+                if nkind[head] == "bin" {
+                    call = nnext[nchild[head]]
+                }
+                let cf = nchild[call]
+                let mut is_send = 0
+                if ntext[cf] == "send" {
+                    is_send = 1
+                }
+                if ci > 0 {
+                    w(", ")
+                }
+                w("{_sel_c" + str(seq) + "_" + str(ci) + ", " +
+                  str(is_send) + ", ")
+                if is_send == 1 {
+                    w("_sel_v" + str(seq) + "_" + str(ci) + "}")
+                } else {
+                    w("0}")
+                }
+                ci += 1
+            }
+            arm = nnext[arm]
+        }
+        w("};\n")
+        w("AcheOpt _sel_out" + str(seq) + " = {0, 0};\n")
+        w("int _sel_chosen" + str(seq) + " = ache_select(_sel_cases" +
+          str(seq) + ", " + str(ncomm) + ", " + str(has_default) +
+          ", &_sel_out" + str(seq) + ");\n")
+        ci = 0
+        let mut first = true
+        arm = nchild[idx]
+        while arm >= 0 {
+            let head = nchild[arm]
+            let block = nnext[head]
+            if nkind[head] == "ident" && ntext[head] == "default" {
+                if !first {
+                    w("else ")
+                }
+                w("if (_sel_chosen" + str(seq) + " < 0) ")
+                gen_block(block)
+                first = false
+            } else {
+                if !first {
+                    w("else ")
+                }
+                w("if (_sel_chosen" + str(seq) + " == " + str(ci) +
+                  ") {\n")
+                let saved = nsyms
+                if nkind[head] == "bin" {
+                    let binder = nchild[head]
+                    let call = nnext[binder]
+                    if ntext[binder] != "_" {
+                        let id = shadow_id(ntext[binder])
+                        w("AcheOpt ")
+                        w_sym_name(ntext[binder], id)
+                        w(" = _sel_out" + str(seq) + "; (void)")
+                        w_sym_name(ntext[binder], id)
+                        w(";\n")
+                        sym_add(ntext[binder], 14,
+                                expr_type_name(call), 0)
+                        sym_id[nsyms] = id
+                    }
+                }
+                gen_block(block)
+                locals_truncate(saved)
+                w("}\n")
+                first = false
+                ci += 1
+            }
+            arm = nnext[arm]
+        }
+        w("}\n")
+        return
+    }
     if kind == "spawn" {
         let call = nchild[idx]
         let f = nchild[call]
@@ -11511,7 +11929,7 @@ fn gen_stmt(idx: int) {
         }
         let mut tn = expr_type_name(nchild[idx])
         if annot_ty == 14 || annot_ty == 15 || annot_ty == 16 ||
-           annot_ty == 7 {
+           annot_ty == 17 || annot_ty == 7 {
             tn = annotation_spelling(nnext[nchild[idx]])
         }
         let id = shadow_id(ntext[idx])
@@ -11981,7 +12399,7 @@ fn emit_async_runtime(prog: int) {
     w("  while (w) { AcheTask* nx = w->next; ache_enqueue(w); w = nx; }\n")
     w("  swapcontext(&t->ctx, &ache_sched_ctx);\n")
     w("}\n")
-    w("static AcheTask* ache_task_new(void (*start)(void*), void* arg, int detached) {\n")
+    w("static __attribute__((unused)) AcheTask* ache_task_new(void (*start)(void*), void* arg, int detached) {\n")
     w("  if (ache_live_tasks >= 65536) { fprintf(stderr, \"too many tasks\\n\"); exit(1); }\n")
     w("  AcheTask* t = calloc(1, sizeof(AcheTask));\n")
     w("  t->stack = malloc(1048576); t->start = start; t->arg = arg; t->detached = detached;\n")
@@ -12012,7 +12430,7 @@ fn emit_async_runtime(prog: int) {
     w("    if (t->done && t->detached) { free(t->stack); free(t); }\n")
     w("  }\n")
     w("}\n")
-    w("static void ache_task_wait(AcheTask* target) {\n")
+    w("static __attribute__((unused)) void ache_task_wait(AcheTask* target) {\n")
     w("  if (target->done) return;\n")
     w("  if (!ache_current) { ache_sched_drive(target); return; }\n")
     w("  AcheTask* self = ache_current;\n")
@@ -12024,6 +12442,188 @@ fn emit_async_runtime(prog: int) {
     w("  if (!self) return;\n")
     w("  ache_enqueue(self);\n")
     w("  swapcontext(&self->ctx, &ache_sched_ctx);\n")
+    w("}\n")
+    w("/* Channels: bounded FIFO queues (capacity 0 is rendezvous) on\n")
+    w("   the cooperative scheduler. A send or receive that cannot\n")
+    w("   proceed parks the current task as a waiter; a matching\n")
+    w("   operation claims the waiter, transfers the value at claim\n")
+    w("   time, and only enqueues the task, so no ready task can steal\n")
+    w("   a promised value and interleaving stays deterministic.\n")
+    w("   Select registers one waiter per arm, linked as siblings:\n")
+    w("   claiming one arm unlinks the rest. Main has no context to\n")
+    w("   park, so a blocking operation there drives the scheduler\n")
+    w("   until its waiter is claimed. */\n")
+    w("typedef struct AcheWait AcheWait;\n")
+    w("struct AcheChan {\n")
+    w("  int64_t* buf; int64_t cap; int64_t len; int64_t head; int closed;\n")
+    w("  AcheWait* send_head; AcheWait* send_tail;\n")
+    w("  AcheWait* recv_head; AcheWait* recv_tail;\n")
+    w("};\n")
+    w("struct AcheWait {\n")
+    w("  AcheTask* task; AcheChan* chan; int is_send; int64_t value;\n")
+    w("  int state; AcheOpt result;\n")
+    w("  AcheWait* prev; AcheWait* next; AcheWait* sibling;\n")
+    w("  int* chosen; int arm;\n")
+    w("};\n")
+    w("typedef struct { AcheChan* chan; int is_send; int64_t value; } AcheSelCase;\n")
+    w("static void ache_chan_trap(const char* msg) {\n")
+    w("  fflush(stdout); fprintf(stderr, \"%s\\n\", msg); exit(1);\n")
+    w("}\n")
+    w("static __attribute__((unused)) AcheChan* ache_chan_new(int64_t cap) {\n")
+    w("  if (cap < 0 || cap > 1048576)\n")
+    w("    ache_chan_trap(\"channel capacity out of range\");\n")
+    w("  AcheChan* c = calloc(1, sizeof(AcheChan));\n")
+    w("  c->cap = cap;\n")
+    w("  if (cap > 0) c->buf = malloc(sizeof(int64_t) * (size_t)cap);\n")
+    w("  return c;\n")
+    w("}\n")
+    w("static void ache_wait_push(AcheWait* w) {\n")
+    w("  AcheChan* c = w->chan;\n")
+    w("  w->prev = w->is_send ? c->send_tail : c->recv_tail;\n")
+    w("  w->next = 0;\n")
+    w("  if (w->prev) w->prev->next = w;\n")
+    w("  else if (w->is_send) c->send_head = w; else c->recv_head = w;\n")
+    w("  if (w->is_send) c->send_tail = w; else c->recv_tail = w;\n")
+    w("}\n")
+    w("static void ache_wait_unlink(AcheWait* w) {\n")
+    w("  AcheChan* c = w->chan;\n")
+    w("  if (w->prev) w->prev->next = w->next;\n")
+    w("  else if (w->is_send) { if (c->send_head == w) c->send_head = w->next; }\n")
+    w("  else if (c->recv_head == w) c->recv_head = w->next;\n")
+    w("  if (w->next) w->next->prev = w->prev;\n")
+    w("  else if (w->is_send) { if (c->send_tail == w) c->send_tail = w->prev; }\n")
+    w("  else if (c->recv_tail == w) c->recv_tail = w->prev;\n")
+    w("  w->prev = 0; w->next = 0;\n")
+    w("}\n")
+    w("static int ache_wait_claim(AcheWait* w, int state, AcheOpt result) {\n")
+    w("  if (w->chosen && *w->chosen >= 0) return 0;\n")
+    w("  if (w->chosen) *w->chosen = w->arm;\n")
+    w("  w->state = state; w->result = result;\n")
+    w("  ache_wait_unlink(w);\n")
+    w("  AcheWait* s = w->sibling;\n")
+    w("  while (s != w) { AcheWait* nx = s->sibling; ache_wait_unlink(s); s = nx; }\n")
+    w("  if (w->task) ache_enqueue(w->task);\n")
+    w("  return 1;\n")
+    w("}\n")
+    w("static int ache_chan_try_send(AcheChan* c, int64_t v) {\n")
+    w("  if (c->closed) ache_chan_trap(\"send on closed channel\");\n")
+    w("  if (c->recv_head) {\n")
+    w("    AcheOpt r = {1, v};\n")
+    w("    ache_wait_claim(c->recv_head, 1, r);\n")
+    w("    return 1;\n")
+    w("  }\n")
+    w("  if (c->len < c->cap) {\n")
+    w("    c->buf[(c->head + c->len) % c->cap] = v;\n")
+    w("    c->len++;\n")
+    w("    return 1;\n")
+    w("  }\n")
+    w("  return 0;\n")
+    w("}\n")
+    w("static int ache_chan_try_recv(AcheChan* c, AcheOpt* out) {\n")
+    w("  if (c->len > 0) {\n")
+    w("    out->tag = 1; out->v = c->buf[c->head];\n")
+    w("    c->head = (c->head + 1) % c->cap;\n")
+    w("    c->len--;\n")
+    w("    if (c->send_head) {\n")
+    w("      AcheWait* w = c->send_head;\n")
+    w("      c->buf[(c->head + c->len) % c->cap] = w->value;\n")
+    w("      c->len++;\n")
+    w("      AcheOpt r = {0, 0};\n")
+    w("      ache_wait_claim(w, 1, r);\n")
+    w("    }\n")
+    w("    return 1;\n")
+    w("  }\n")
+    w("  if (c->send_head) {\n")
+    w("    AcheWait* w = c->send_head;\n")
+    w("    out->tag = 1; out->v = w->value;\n")
+    w("    AcheOpt r = {0, 0};\n")
+    w("    ache_wait_claim(w, 1, r);\n")
+    w("    return 1;\n")
+    w("  }\n")
+    w("  if (c->closed) { out->tag = 0; out->v = 0; return 1; }\n")
+    w("  return 0;\n")
+    w("}\n")
+    w("static void ache_block_until(int* done) {\n")
+    w("  if (ache_current) {\n")
+    w("    AcheTask* self = ache_current;\n")
+    w("    swapcontext(&self->ctx, &ache_sched_ctx);\n")
+    w("    return;\n")
+    w("  }\n")
+    w("  while (!*done) {\n")
+    w("    AcheTask* t = ache_dequeue();\n")
+    w("    if (!t) ache_chan_trap(\"deadlock: tasks blocked\");\n")
+    w("    ache_current = t;\n")
+    w("    swapcontext(&ache_sched_ctx, &t->ctx);\n")
+    w("    ache_current = 0;\n")
+    w("    if (t->done && t->detached) { free(t->stack); free(t); }\n")
+    w("  }\n")
+    w("}\n")
+    w("static __attribute__((unused)) void ache_chan_send(AcheChan* c, int64_t v) {\n")
+    w("  if (ache_chan_try_send(c, v)) return;\n")
+    w("  AcheWait w = {0};\n")
+    w("  w.task = ache_current; w.chan = c; w.is_send = 1; w.value = v;\n")
+    w("  w.sibling = &w;\n")
+    w("  ache_wait_push(&w);\n")
+    w("  ache_block_until(&w.state);\n")
+    w("  if (w.state == 2) ache_chan_trap(\"send on closed channel\");\n")
+    w("}\n")
+    w("static __attribute__((unused)) AcheOpt ache_chan_recv(AcheChan* c) {\n")
+    w("  AcheOpt out = {0, 0};\n")
+    w("  if (ache_chan_try_recv(c, &out)) return out;\n")
+    w("  AcheWait w = {0};\n")
+    w("  w.task = ache_current; w.chan = c; w.sibling = &w;\n")
+    w("  ache_wait_push(&w);\n")
+    w("  ache_block_until(&w.state);\n")
+    w("  return w.result;\n")
+    w("}\n")
+    w("static __attribute__((unused)) void ache_chan_close(AcheChan* c) {\n")
+    w("  if (c->closed) ache_chan_trap(\"close of closed channel\");\n")
+    w("  c->closed = 1;\n")
+    w("  AcheOpt none = {0, 0};\n")
+    w("  while (c->recv_head) ache_wait_claim(c->recv_head, 1, none);\n")
+    w("  while (c->send_head) ache_wait_claim(c->send_head, 2, none);\n")
+    w("}\n")
+    w("static __attribute__((unused)) int ache_select(AcheSelCase* cases, int n,\n")
+    w("                                                int has_default,\n")
+    w("                                                AcheOpt* out) {\n")
+    w("  for (int i = 0; i < n; i++) {\n")
+    w("    if (cases[i].is_send) {\n")
+    w("      if (ache_chan_try_send(cases[i].chan, cases[i].value)) return i;\n")
+    w("    } else if (ache_chan_try_recv(cases[i].chan, out)) return i;\n")
+    w("  }\n")
+    w("  if (has_default) return -1;\n")
+    w("  AcheWait* waits = calloc((size_t)n, sizeof(AcheWait));\n")
+    w("  int chosen = -1;\n")
+    w("  for (int i = 0; i < n; i++) {\n")
+    w("    waits[i].task = ache_current;\n")
+    w("    waits[i].chan = cases[i].chan;\n")
+    w("    waits[i].is_send = cases[i].is_send;\n")
+    w("    waits[i].value = cases[i].value;\n")
+    w("    waits[i].chosen = &chosen;\n")
+    w("    waits[i].arm = i;\n")
+    w("    waits[i].sibling = &waits[(i + 1) % n];\n")
+    w("    ache_wait_push(&waits[i]);\n")
+    w("  }\n")
+    w("  if (ache_current) {\n")
+    w("    AcheTask* self = ache_current;\n")
+    w("    swapcontext(&self->ctx, &ache_sched_ctx);\n")
+    w("  } else {\n")
+    w("    while (chosen < 0) {\n")
+    w("      AcheTask* t = ache_dequeue();\n")
+    w("      if (!t) ache_chan_trap(\"deadlock: tasks blocked\");\n")
+    w("      ache_current = t;\n")
+    w("      swapcontext(&ache_sched_ctx, &t->ctx);\n")
+    w("      ache_current = 0;\n")
+    w("      if (t->done && t->detached) { free(t->stack); free(t); }\n")
+    w("    }\n")
+    w("  }\n")
+    w("  if (waits[chosen].is_send && waits[chosen].state == 2) {\n")
+    w("    free(waits);\n")
+    w("    ache_chan_trap(\"send on closed channel\");\n")
+    w("  }\n")
+    w("  *out = waits[chosen].result;\n")
+    w("  free(waits);\n")
+    w("  return chosen;\n")
     w("}\n")
     let mut c = nchild[prog]
     while c >= 0 {
@@ -12159,6 +12759,25 @@ fn gen_program(prog: int) {
             gen_has_async = 1
         }
         ac = nnext[ac]
+    }
+    // Channels need the scheduler even with no async fn: a
+    // blocking operation in main drives it.
+    let mut ni = 0
+    while ni < len(nkind) && gen_has_async == 0 {
+        if nkind[ni] == "select" {
+            gen_has_async = 1
+        } else if nkind[ni] == "call" {
+            let f = nchild[ni]
+            if f >= 0 && nkind[f] == "typeapp" &&
+               ntext[f] == "chan" {
+                gen_has_async = 1
+            } else if f >= 0 && nkind[f] == "ident" &&
+                      (ntext[f] == "send" || ntext[f] == "recv" ||
+                       ntext[f] == "close") {
+                gen_has_async = 1
+            }
+        }
+        ni += 1
     }
     emit_prelude()
     gen_typedefs(prog)
@@ -13050,6 +13669,7 @@ fn emit_prelude() {
     w("typedef struct { int64_t *data; int64_t len, cap; } AcheArray;\n")
     w("typedef struct { int64_t tag; int64_t v; } AcheOpt;\n")
     w("typedef struct { void* fn; void* env; } AcheFn;\n")
+    w("typedef struct AcheChan AcheChan;\n")
     w("static __attribute__((unused)) const char* ache_join(AcheArray* a, const char* sep) {\n")
     w("  size_t total = 1, sl = strlen(sep);\n")
     w("  for (int64_t i = 0; i < a->len; i++) {\n")
@@ -14910,7 +15530,7 @@ fn mod_is_ident(s: string) -> bool {
 fn mod_alias_reserved(alias: string) -> bool {
     let names = ["map", "Option", "Result", "Ok", "Err", "Some",
                  "None", "void", "never", "array", "int", "float",
-                 "bool", "string", "main", "pub"]
+                 "bool", "string", "main", "pub", "chan", "select"]
     for n in names {
         if n == alias { return true }
     }

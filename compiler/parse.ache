@@ -1459,7 +1459,7 @@ fn parse_type_node() -> int {
         let line = tline[tp]
         let col = tcol[tp]
         let builtin = name == "Option" || name == "Result" ||
-                      name == "map"
+                      name == "map" || name == "chan"
         parse_depth += 1
         if parse_depth > 256 {
             eprint("error: nesting too deep")
@@ -1467,7 +1467,7 @@ fn parse_type_node() -> int {
         }
         tp += 2
         if builtin {
-            // Option[T] / Result[T,E] / map[K,V] keep their
+            // Option[T] / Result[T,E] / map[K,V] / chan[T] keep their
             // historical call shape; user generics are typeapp.
             let node = new_node_at("call", "", line, col)
             add_child(node, new_node_at("ident", name, line, col))
@@ -1655,6 +1655,31 @@ fn parse_stmt() -> int {
     if is_kw("continue") {
         tp += 1
         return new_node("continue", "")
+    }
+    if is_ctx("select") {
+        parse_depth += 1
+        if parse_depth > 256 {
+            eprint("error: nesting too deep")
+            exit(1)
+        }
+        let sline = tline[tp]
+        let scol = tcol[tp]
+        tp += 1
+        let node = new_node_at("select", "", sline, scol)
+        expect_op("{")
+        while !is_op("}") {
+            if cur_kind() == "EOF" {
+                die("}")
+            }
+            let arm = new_node_at("selarm", "", tline[tp], tcol[tp])
+            add_child(arm, parse_expr())
+            expect_op("=>")
+            add_child(arm, parse_block())
+            add_child(node, arm)
+        }
+        tp += 1
+        parse_depth -= 1
+        return node
     }
     if is_ctx("spawn") {
         let sline = tline[tp]

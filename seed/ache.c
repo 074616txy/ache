@@ -447,12 +447,12 @@ enum { N_PROGRAM, N_USE, N_FN, N_PARAM, N_BLOCK, N_LET, N_IF, N_FOR, N_WHILE,
        N_LAMBDA, N_IDENT, N_INT, N_FLOAT, N_STRING, N_BOOL, N_NIL, N_ARRAY,
        N_STRUCT, N_ENUM, N_MATCH, N_ARM, N_BREAK, N_CONTINUE, N_FNTYPE,
        N_TPARAM, N_TYPEAPP, N_TRAIT, N_IMPL, N_ORPAT, N_INTERP, N_DEFER,
-       N_AWAIT, N_SPAWN, N_YIELD };
+       N_AWAIT, N_SPAWN, N_YIELD, N_SELECT, N_SELARM };
 static const char *node_names[] = {
     "program","use","fn","param","block","let","if","for","while","return",
     "expr","call","field","index","bin","un","try","lambda","ident","int",
     "float","string","bool","nil","array","struct","enum","match","arm","break","continue","fntype",
-    "tparam","typeapp","trait","impl","orpat","interp","defer","await","spawn","yield"
+    "tparam","typeapp","trait","impl","orpat","interp","defer","await","spawn","yield","select","selarm"
 };
 typedef struct { int kind, child, next, last, flag, line, col, file; const char *s; size_t n; } Node;
 static char **file_paths; static int nfile_paths, file_paths_cap;
@@ -1136,6 +1136,7 @@ static int parse_type_node(void) {
         Token *t = cur(); tp++;
         int builtin = (t->n == 6 && !strncmp(t->s, "Option", 6)) ||
                       (t->n == 3 && !strncmp(t->s, "map", 3)) ||
+                      (t->n == 4 && !strncmp(t->s, "chan", 4)) ||
                       (t->n == 6 && !strncmp(t->s, "Result", 6));
         depth_enter();
         tp++;
@@ -1274,6 +1275,24 @@ static int parse_stmt(void) {
         bracket_depth++; add_child(node, parse_expr()); bracket_depth--;
         add_child(node, parse_block());
         return node;
+    }
+    if (is_ctx("select")) {
+        depth_enter();
+        Token *t = cur(); tp++;
+        int node = new_node(N_SELECT, 0, 0);
+        nodes[node].line = t->line; nodes[node].col = t->col;
+        expect_op("{");
+        while (!is_op("}")) {
+            if (cur()->kind == T_EOF) die("}");
+            int arm = new_node(N_SELARM, 0, 0);
+            /* anchor at the arm head's first token */
+            nodes[arm].line = cur()->line; nodes[arm].col = cur()->col;
+            add_child(arm, parse_expr());
+            expect_op("=>");
+            add_child(arm, parse_block());
+            add_child(node, arm);
+        }
+        tp++; parse_depth--; return node;
     }
     if (is_ctx("spawn")) {
         Token *t = cur(); tp++; int node = new_node(N_SPAWN, 0, 0);
@@ -1486,7 +1505,7 @@ static int parse_program(void) {
 /* ---------- codegen: Ache core subset -> C ----------
    Types: int (int64), float (double), bool, string (const char*).
    Anything outside the subset is a hard error, never silent bad code. */
-enum { TY_INT, TY_FLOAT, TY_BOOL, TY_STR, TY_VOID, TY_UNKNOWN, TY_ARR, TY_STRUCT, TY_MAP, TY_ARR_STR, TY_ENUM, TY_NIL, TY_ARR_FLOAT, TY_ARR_BOOL, TY_OPTION, TY_RESULT, TY_FN };
+enum { TY_INT, TY_FLOAT, TY_BOOL, TY_STR, TY_VOID, TY_UNKNOWN, TY_ARR, TY_STRUCT, TY_MAP, TY_ARR_STR, TY_ENUM, TY_NIL, TY_ARR_FLOAT, TY_ARR_BOOL, TY_OPTION, TY_RESULT, TY_FN, TY_CHAN };
 typedef struct { const char *name; size_t n; int ty; const char *tname; size_t tn; } Cap;
 static Cap *lam_caps; static int *lam_cap_start; static int *lam_cap_count;
 static int lam_caps_cap, lam_nodes_cap, nlam_caps;
@@ -1501,6 +1520,7 @@ static const char *c_type(int ty) {
         case TY_MAP: return "AcheMap*";
         case TY_OPTION: case TY_RESULT: return "AcheOpt";
         case TY_FN: return "AcheFn";
+        case TY_CHAN: return "AcheChan*";
         default: return "int64_t";
     }
 }
@@ -2123,6 +2143,9 @@ static int infer_compute(int idx) {
                     size_t sn; const char *sp = expr_type_name(f, &sn);
                     return sp ? fn_spelling_ty(sp, sn, -1) : TY_UNKNOWN;
                 }
+                if (nodes[f].n==4 && !strncmp(nodes[f].s,"send",4)) return TY_VOID;
+                if (nodes[f].n==5 && !strncmp(nodes[f].s,"close",5)) return TY_VOID;
+                if (nodes[f].n==4 && !strncmp(nodes[f].s,"recv",4)) return TY_OPTION;
                 if (is_ctor_name(nodes[f].s, nodes[f].n, "Some")) return TY_OPTION;
                 if (is_ctor_name(nodes[f].s, nodes[f].n, "Ok") ||
                     is_ctor_name(nodes[f].s, nodes[f].n, "Err")) return TY_RESULT;
@@ -2266,6 +2289,8 @@ static int infer_compute(int idx) {
                                           nodes[f].s, nodes[f].n);
                   return fi >= 0 ? fn_syms[fi].ty : TY_UNKNOWN; }
             }
+            if (nodes[f].kind == N_TYPEAPP && nodes[f].n == 4 &&
+                !strncmp(nodes[f].s, "chan", 4)) return TY_CHAN;
             if (nodes[f].kind == N_FIELD) return TY_ENUM;
             if (infer(f) == TY_FN) {
                 size_t sn; const char *sp = expr_type_name(f, &sn);
@@ -3258,6 +3283,30 @@ static void gen_expr(int idx) {
                 else if (infer(arg) == TY_STR) { printf("(int64_t)(uintptr_t)("); gen_expr(arg); printf(")"); }
                 else { printf("(int64_t)("); gen_expr(arg); printf(")"); }
                 printf("})");
+            } else if (nodes[f].kind == N_TYPEAPP && nodes[f].n==4 &&
+                       !strncmp(nodes[f].s,"chan",4)) {
+                printf("ache_chan_new("); gen_expr(nodes[f].next); printf(")");
+            } else if (nodes[f].kind == N_IDENT && nodes[f].n==4 &&
+                       !strncmp(nodes[f].s,"send",4)) {
+                int a = nodes[f].next, b = nodes[a].next;
+                size_t cn; const char *cs = expr_type_name(a, &cn);
+                int et = cs ? opt_payload_ty(cs, cn, 0) : infer(b);
+                int seq = gen_arg_temps(a);
+                printf("ache_chan_send(");
+                if (seq) printf("_a0, ");
+                else { gen_expr(a); printf(", "); }
+                if (et == TY_FLOAT) {
+                    if (seq) printf("ache_f2i(_a1))");
+                    else { printf("ache_f2i("); gen_expr(b); printf("))"); }
+                } else if (seq) printf("(int64_t)(uintptr_t)(_a1))");
+                else { printf("(int64_t)(uintptr_t)("); gen_expr(b); printf("))"); }
+                if (seq) printf("; })");
+            } else if (nodes[f].kind == N_IDENT && nodes[f].n==4 &&
+                       !strncmp(nodes[f].s,"recv",4)) {
+                printf("ache_chan_recv("); gen_expr(nodes[f].next); printf(")");
+            } else if (nodes[f].kind == N_IDENT && nodes[f].n==5 &&
+                       !strncmp(nodes[f].s,"close",5)) {
+                printf("ache_chan_close("); gen_expr(nodes[f].next); printf(")");
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==5 && !strncmp(nodes[f].s,"print",5)) {
                 int arg = nodes[f].next;
                 if (arg < 0 || nodes[arg].next >= 0) cg_die("print takes exactly one argument", idx);
@@ -3916,7 +3965,7 @@ static void gen_stmt(int idx) {
             if (annot_ty >= 0) ty = annot_ty;
             if (ty == TY_UNKNOWN) ty = TY_INT;
             size_t tnn = 0; const char *tn = expr_type_name(nd->child, &tnn);
-            if (annot_ty == TY_OPTION || annot_ty == TY_RESULT || annot_ty == TY_FN ||
+            if (annot_ty == TY_OPTION || annot_ty == TY_RESULT || annot_ty == TY_FN || annot_ty == TY_CHAN ||
                   annot_ty == TY_STRUCT) {
                 int annot = nodes[nd->child].next;
                 annotation_spelling(annot, &tn, &tnn);
@@ -3944,6 +3993,107 @@ static void gen_stmt(int idx) {
                may still trap (1 / 0;), so it must be evaluated. */
             printf("(void)("); gen_expr(nd->child); printf(");\n");
             break;
+        case N_SELECT: {
+            int seq = ++gen_name_seq;
+            int ncomm = 0, has_default = 0;
+            printf("{\n");
+            for (int arm = nd->child; arm >= 0; arm = nodes[arm].next) {
+                int head = nodes[arm].child;
+                if (nodes[head].kind == N_IDENT && nodes[head].n == 7 &&
+                    !strncmp(nodes[head].s, "default", 7)) {
+                    has_default = 1; continue;
+                }
+                int call = head;
+                if (nodes[head].kind == N_BIN)
+                    call = nodes[nodes[head].child].next;
+                int cf = nodes[call].child;
+                int is_send = nodes[cf].n == 4 &&
+                    !strncmp(nodes[cf].s, "send", 4);
+                int a0 = nodes[cf].next;
+                printf("AcheChan* _sel_c%d_%d = ", seq, ncomm);
+                gen_expr(a0); printf(";\n");
+                if (is_send) {
+                    int b = nodes[a0].next;
+                    size_t cn; const char *cs = expr_type_name(a0, &cn);
+                    int et = cs ? opt_payload_ty(cs, cn, 0) : infer(b);
+                    printf("int64_t _sel_v%d_%d = ", seq, ncomm);
+                    if (et == TY_FLOAT) {
+                        printf("ache_f2i("); gen_expr(b); printf(")");
+                    } else {
+                        printf("(int64_t)(uintptr_t)(");
+                        gen_expr(b); printf(")");
+                    }
+                    printf(";\n");
+                }
+                ncomm++;
+            }
+            printf("AcheSelCase _sel_cases%d[] = {", seq);
+            int ci = 0;
+            for (int arm = nd->child; arm >= 0; arm = nodes[arm].next) {
+                int head = nodes[arm].child;
+                if (nodes[head].kind == N_IDENT && nodes[head].n == 7 &&
+                    !strncmp(nodes[head].s, "default", 7)) continue;
+                int call = head;
+                if (nodes[head].kind == N_BIN)
+                    call = nodes[nodes[head].child].next;
+                int cf = nodes[call].child;
+                int is_send = nodes[cf].n == 4 &&
+                    !strncmp(nodes[cf].s, "send", 4);
+                printf("%s{_sel_c%d_%d, %d, ", ci ? ", " : "",
+                       seq, ci, is_send);
+                if (is_send) printf("_sel_v%d_%d}", seq, ci);
+                else printf("0}");
+                ci++;
+            }
+            printf("};\n");
+            printf("AcheOpt _sel_out%d = {0, 0};\n", seq);
+            printf("int _sel_chosen%d = ache_select(_sel_cases%d, %d, %d, &_sel_out%d);\n",
+                   seq, seq, ncomm, has_default, seq);
+            ci = 0;
+            int first = 1;
+            for (int arm = nd->child; arm >= 0; arm = nodes[arm].next) {
+                int head = nodes[arm].child;
+                int block = nodes[head].next;
+                if (nodes[head].kind == N_IDENT && nodes[head].n == 7 &&
+                    !strncmp(nodes[head].s, "default", 7)) {
+                    printf("%sif (_sel_chosen%d < 0) ", first ? "" : "else ",
+                           seq);
+                    gen_block(block);
+                    first = 0;
+                    continue;
+                }
+                printf("%sif (_sel_chosen%d == %d) {\n",
+                       first ? "" : "else ", seq, ci);
+                int saved = nsyms;
+                if (nodes[head].kind == N_BIN) {
+                    int binder = nodes[head].child;
+                    int call = nodes[binder].next;
+                    if (!(nodes[binder].n == 1 &&
+                          nodes[binder].s[0] == '_')) {
+                        int id = shadow_id(nodes[binder].s, nodes[binder].n);
+                        printf("AcheOpt ");
+                        print_sym_name(nodes[binder].s, nodes[binder].n, id);
+                        printf(" = _sel_out%d; (void)", seq);
+                        print_sym_name(nodes[binder].s, nodes[binder].n, id);
+                        printf(";\n");
+                        size_t tnn; const char *tn =
+                            expr_type_name(call, &tnn);
+                        local_add(nodes[binder].s, nodes[binder].n,
+                                  TY_OPTION);
+                        syms[nsyms-1].id = id;
+                        syms[nsyms-1].tname = tn;
+                        syms[nsyms-1].tn = tnn;
+                    }
+                }
+                gen_block(block);
+                locals_truncate(saved);
+                printf("}\n");
+                first = 0;
+                ci++;
+            }
+            printf("}\n");
+            break;
+        }
         case N_SPAWN: {
             int call = nd->child, f = nodes[call].child;
             int seq = gen_arg_temps(nodes[f].next);
@@ -4319,6 +4469,22 @@ static int async_call_target(int idx) {
     int f = nodes[idx].child;
     return nodes[f].kind == N_IDENT && fn_is_async(nodes[f].s, nodes[f].n);
 }
+static void check_die(const char *msg, const char *s, size_t n);
+static void check_no_chan_ops(int idx) {
+    if (idx < 0) return;
+    if (nodes[idx].kind == N_SELECT)
+        check_die("nested channel operation in select arm:", "select", 6);
+    if (nodes[idx].kind == N_CALL) {
+        int f = nodes[idx].child;
+        if (nodes[f].kind == N_IDENT &&
+            ((nodes[f].n == 4 && !strncmp(nodes[f].s, "send", 4)) ||
+             (nodes[f].n == 4 && !strncmp(nodes[f].s, "recv", 4))))
+            check_die("nested channel operation in select arm:",
+                      nodes[f].s, nodes[f].n);
+    }
+    for (int c = nodes[idx].child; c >= 0; c = nodes[c].next)
+        check_no_chan_ops(c);
+}
 static int fn_arity(const char *s, size_t n) {
     int i = sym_index_find(&check_fn_idx, check_fns, ncheck_fns, 0, 0, s, n);
     return i >= 0 ? check_fns[i].ty : -1;
@@ -4398,6 +4564,8 @@ static int decl_type_ty(int tnode) {
                 return TY_UNKNOWN;
             return TY_MAP;
         }
+        if (is_ctor_name(nodes[f].s, nodes[f].n, "chan"))
+            return nodes[a].next < 0 ? TY_CHAN : TY_UNKNOWN;
         if (is_ctor_name(nodes[f].s, nodes[f].n, "Result")) {
             int b = nodes[a].next;
             if (b < 0 || nodes[b].next >= 0 || nodes[b].kind != N_IDENT ||
@@ -4759,14 +4927,14 @@ static int check_annotation_match(int let_node, int annot_ty, int init_ty) {
         check_node = annot;
         check_die("let annotation type mismatch:", sp, sn);
     }
-    if ((annot_ty == TY_OPTION || annot_ty == TY_RESULT || annot_ty == TY_FN ||
+    if ((annot_ty == TY_OPTION || annot_ty == TY_RESULT || annot_ty == TY_FN || annot_ty == TY_CHAN ||
          (annot_ty == TY_STRUCT &&
           nodes[nodes[init].next].kind == N_TYPEAPP)) && !empty_array) {
         int annot = nodes[init].next;
         const char *sp; size_t sn;
         annotation_spelling(annot, &sp, &sn);
         size_t gn; const char *got = expr_type_name(init, &gn);
-        if (got && annot_ty == TY_FN && (gn != sn || strncmp(got, sp, sn))) {
+        if (got && (annot_ty == TY_FN || annot_ty == TY_CHAN) && (gn != sn || strncmp(got, sp, sn))) {
             check_node = annot;
             check_die("let annotation type mismatch:", sp, sn);
         }
@@ -4775,7 +4943,7 @@ static int check_annotation_match(int let_node, int annot_ty, int init_ty) {
             check_node = annot;
             check_die("let annotation type mismatch:", sp, sn);
         }
-        if (got && annot_ty != TY_FN && annot_ty != TY_STRUCT &&
+        if (got && annot_ty != TY_FN && annot_ty != TY_CHAN && annot_ty != TY_STRUCT &&
             !opt_spelling_fits(got, gn, sp, sn)) {
             check_node = annot;
             check_die("let annotation type mismatch:", sp, sn);
@@ -4822,7 +4990,7 @@ static void check_stmt(int idx) {
                             nd->s, nd->n);
               }
               size_t tnn; const char *tn = expr_type_name(nd->child, &tnn);
-              if (annot_ty == TY_OPTION || annot_ty == TY_RESULT || annot_ty == TY_FN ||
+              if (annot_ty == TY_OPTION || annot_ty == TY_RESULT || annot_ty == TY_FN || annot_ty == TY_CHAN ||
                   annot_ty == TY_STRUCT) {
                   int annot = nodes[nd->child].next;
                   annotation_spelling(annot, &tn, &tnn);
@@ -4904,6 +5072,74 @@ static void check_stmt(int idx) {
             locals_truncate(saved);
             break;
         }
+        case N_SELECT: {
+            if (check_in_defer)
+                check_die("select inside defer:", "select", 6);
+            if (!cur_async)
+                check_die("select outside async function:", "select", 6);
+            int narms = 0, ndefault = 0, ncomm = 0;
+            for (int arm = nd->child; arm >= 0; arm = nodes[arm].next) {
+                narms++;
+                int head = nodes[arm].child;
+                int block = nodes[head].next;
+                int is_default = nodes[head].kind == N_IDENT &&
+                    nodes[head].n == 7 &&
+                    !strncmp(nodes[head].s, "default", 7);
+                if (is_default) {
+                    ndefault++;
+                    if (nodes[arm].next >= 0)
+                        check_die("default arm must be last in", "select", 6);
+                    check_block(block);
+                    continue;
+                }
+                ncomm++;
+                /* head shapes: recv(c), send(c, v), name = recv(c) */
+                int call = head, binder = -1;
+                if (nodes[head].kind == N_BIN && nodes[head].n == 1 &&
+                    nodes[head].s[0] == '=') {
+                    binder = nodes[head].child;
+                    call = nodes[binder].next;
+                    if (nodes[binder].kind != N_IDENT)
+                        check_die("select binder must be a name in", "select", 6);
+                }
+                if (nodes[call].kind != N_CALL)
+                    check_die("select arm must send or receive in", "select", 6);
+                int cf = nodes[call].child;
+                int is_recv = nodes[cf].kind == N_IDENT &&
+                    nodes[cf].n == 4 && !strncmp(nodes[cf].s, "recv", 4);
+                int is_send = nodes[cf].kind == N_IDENT &&
+                    nodes[cf].n == 4 && !strncmp(nodes[cf].s, "send", 4);
+                if (!is_recv && !is_send)
+                    check_die("select arm must send or receive in", "select", 6);
+                if (binder >= 0 && !is_recv)
+                    check_die("only a receive arm binds a name in", "select", 6);
+                for (int a = nodes[cf].next; a >= 0; a = nodes[a].next)
+                    check_no_chan_ops(a);
+                check_expr(call);
+                int saved = nsyms;
+                if (binder >= 0 &&
+                    !(nodes[binder].n == 1 && nodes[binder].s[0] == '_')) {
+                    if (is_builtin_name(nodes[binder].s, nodes[binder].n))
+                        check_die("reserved builtin name",
+                                  nodes[binder].s, nodes[binder].n);
+                    if (is_reserved_word(nodes[binder].s, nodes[binder].n))
+                        check_die("reserved name",
+                                  nodes[binder].s, nodes[binder].n);
+                    size_t tnn; const char *tn = expr_type_name(call, &tnn);
+                    local_add(nodes[binder].s, nodes[binder].n, TY_OPTION);
+                    syms[nsyms-1].tname = tn; syms[nsyms-1].tn = tnn;
+                }
+                check_block(block);
+                locals_truncate(saved);
+            }
+            if (narms == 0)
+                check_die("select needs at least one arm in", "select", 6);
+            if (ndefault > 1)
+                check_die("select has more than one default arm in", "select", 6);
+            if (ncomm == 0)
+                check_die("select needs a send or receive arm in", "select", 6);
+            break;
+        }
         case N_SPAWN:
             if (check_in_defer)
                 check_die("spawn inside defer:", "spawn", 5);
@@ -4950,7 +5186,7 @@ static void check_stmt(int idx) {
                 check_node = idx;
                 if (!type_accepts(cur_ret_ty, nd->child))
                     check_die("return type mismatch in", "return", 6);
-                if (cur_ret_ty == TY_STRUCT || cur_ret_ty == TY_ENUM || cur_ret_ty == TY_OPTION || cur_ret_ty == TY_RESULT || cur_ret_ty == TY_FN)
+                if (cur_ret_ty == TY_STRUCT || cur_ret_ty == TY_ENUM || cur_ret_ty == TY_OPTION || cur_ret_ty == TY_RESULT || cur_ret_ty == TY_FN || cur_ret_ty == TY_CHAN)
                     check_same_type_name(nd->child, cur_ret_tname, cur_ret_tn,
                                          "return type mismatch in", "return", 6);
             } else if (cur_ret_ty != TY_VOID && cur_ret_ty != TY_UNKNOWN)
@@ -5025,12 +5261,30 @@ static const char *expr_type_name_compute(int idx, size_t *out_n) {
               if (fi >= 0) { *out_n = check_fns[fi].tn; return check_fns[fi].tname; }
               return 0;
           } }
+        if (nodes[f].kind == N_TYPEAPP && nodes[f].n == 4 &&
+            !strncmp(nodes[f].s, "chan", 4)) {
+            int a = nodes[f].child;
+            const char *pn = a >= 0 ? nodes[a].s : "?";
+            size_t pn_n = a >= 0 ? nodes[a].n : 1;
+            char *sp = malloc(pn_n + 8);
+            if (!sp) exit(1);
+            sprintf(sp, "chan[%.*s]", (int)pn_n, pn);
+            *out_n = strlen(sp); return sp;
+        }
         if (nodes[f].kind == N_FIELD) {
             int base = nodes[f].child;
             if (nodes[base].kind == N_IDENT) { *out_n = nodes[base].n; return nodes[base].s; }
             return 0;
         }
         if (nodes[f].kind == N_IDENT) {
+            if (nodes[f].n == 4 && !strncmp(nodes[f].s, "recv", 4)) {
+                int a = nodes[f].next;
+                size_t cn = 0;
+                const char *cs = a >= 0 ? expr_type_name(a, &cn) : 0;
+                int pt = cs ? opt_payload_ty(cs, cn, 0) : TY_UNKNOWN;
+                char *sp = opt_spelling(0, scalar_ty_name(pt), 0);
+                *out_n = strlen(sp); return sp;
+            }
             if (is_ctor_name(nodes[f].s, nodes[f].n, "Some") ||
                 is_ctor_name(nodes[f].s, nodes[f].n, "Ok") ||
                 is_ctor_name(nodes[f].s, nodes[f].n, "Err")) {
@@ -6390,7 +6644,7 @@ static void check_expr(int idx) {
                               nodes[a].s,
                               nodes[a].n);
                 }
-                if (ta == TY_STRUCT || ta == TY_ENUM || ta == TY_OPTION || ta == TY_RESULT || ta == TY_FN) {
+                if (ta == TY_STRUCT || ta == TY_ENUM || ta == TY_OPTION || ta == TY_RESULT || ta == TY_FN || ta == TY_CHAN) {
                     size_t wn; const char *want = expr_type_name(a, &wn);
                     check_same_type_name(b, want, wn,
                                          "assignment type mismatch with",
@@ -6425,7 +6679,7 @@ static void check_expr(int idx) {
                     if (ta != tb)
                         check_die("comparing different types with", nd->s, nd->n);
                     if (ta==TY_STRUCT || is_array_ty(ta) ||
-                        ta==TY_MAP || ta==TY_OPTION || ta==TY_RESULT || ta==TY_VOID || ta==TY_FN)
+                        ta==TY_MAP || ta==TY_OPTION || ta==TY_RESULT || ta==TY_VOID || ta==TY_FN || ta==TY_CHAN)
                         check_die("values of this type cannot be compared with", nd->s, nd->n);
                     if (ta == TY_ENUM) {
                         check_node = b;
@@ -6506,7 +6760,7 @@ static void check_expr(int idx) {
                     int pt = fn_param_tys[fi][ai];
                     if (!type_accepts(pt, a))
                         check_die("argument type mismatch in call to", nodes[f].s, nodes[f].n);
-                    if (pt == TY_STRUCT || pt == TY_ENUM || pt == TY_OPTION || pt == TY_RESULT || pt == TY_FN)
+                    if (pt == TY_STRUCT || pt == TY_ENUM || pt == TY_OPTION || pt == TY_RESULT || pt == TY_FN || pt == TY_CHAN)
                         check_same_type_name(a, fn_param_names[fi][ai],
                                              fn_param_nlens[fi][ai],
                                              "argument type mismatch in call to",
@@ -6550,6 +6804,49 @@ static void check_expr(int idx) {
             for (int a = nodes[f].next; a >= 0; a = nodes[a].next) { check_expr(a); nargs++; }
             check_node = f;
             const char *name = nodes[f].s; size_t n = nodes[f].n;
+            if (nodes[f].kind == N_TYPEAPP && n == 4 &&
+                !strncmp(name, "chan", 4)) {
+                int a = nodes[f].child;
+                if (a < 0 || nodes[a].next >= 0 ||
+                    nodes[a].kind != N_IDENT ||
+                    !is_scalar_ty(type_of_name(nodes[a].s, nodes[a].n)))
+                    check_die("channel element must be a scalar type in", name, n);
+                if (nargs != 1)
+                    check_die("wrong argument count for", name, n);
+                if (infer(nodes[f].next) != TY_INT &&
+                    infer(nodes[f].next) != TY_UNKNOWN)
+                    check_die("channel capacity must be int in", name, n);
+                break;
+            }
+            if ((n==4 && !strncmp(name,"send",4)) ||
+                (n==4 && !strncmp(name,"recv",4)) ||
+                (n==5 && !strncmp(name,"close",5))) {
+                int is_send = n==4 && name[0]=='s';
+                int is_recv = n==4 && name[0]=='r';
+                if (is_send || is_recv) {
+                    if (check_in_defer)
+                        check_die(is_send ? "send inside defer:" :
+                                  "recv inside defer:", name, n);
+                    if (!cur_async)
+                        check_die(is_send ? "send outside async function:" :
+                                  "recv outside async function:", name, n);
+                }
+                if (nargs != (is_send ? 2 : 1))
+                    check_die("wrong argument count for", name, n);
+                int a0 = nodes[f].next;
+                if (infer(a0) != TY_CHAN && infer(a0) != TY_UNKNOWN)
+                    check_die(is_send ? "send needs a channel:" :
+                              is_recv ? "recv needs a channel:" :
+                              "close needs a channel:", name, n);
+                if (is_send) {
+                    size_t cn; const char *cs = expr_type_name(a0, &cn);
+                    int want = cs ? opt_payload_ty(cs, cn, 0) : TY_UNKNOWN;
+                    int vt = infer(nodes[a0].next);
+                    if (want != TY_UNKNOWN && vt != TY_UNKNOWN && vt != want)
+                        check_die("send value type mismatch:", name, n);
+                }
+                break;
+            }
             if (is_ctor_name(name, n, "Some") || is_ctor_name(name, n, "Ok") ||
                 is_ctor_name(name, n, "Err")) {
                 if (nargs != 1)
@@ -6650,7 +6947,7 @@ static void check_expr(int idx) {
                               name, n);
                 if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
                 int t = infer(nodes[f].next);
-                if (is_array_ty(t) || t==TY_MAP || t==TY_STRUCT || t==TY_ENUM || t==TY_OPTION || t==TY_RESULT || t==TY_VOID || t==TY_FN)
+                if (is_array_ty(t) || t==TY_MAP || t==TY_STRUCT || t==TY_ENUM || t==TY_OPTION || t==TY_RESULT || t==TY_VOID || t==TY_FN || t==TY_CHAN)
                     check_die("cannot print this type with", name, n);
             } else if (n==3 && !strncmp(name,"len",3)) {
                 if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
@@ -6920,7 +7217,7 @@ static void check_expr(int idx) {
                     int want = builtins[bi].tys[ai], t = infer(a);
                     if (want == -1) { /* eprint: any scalar */
                         if (is_array_ty(t) || t==TY_MAP ||
-                            t==TY_STRUCT || t==TY_ENUM || t==TY_OPTION || t==TY_RESULT || t==TY_VOID || t==TY_FN)
+                            t==TY_STRUCT || t==TY_ENUM || t==TY_OPTION || t==TY_RESULT || t==TY_VOID || t==TY_FN || t==TY_CHAN)
                             check_die("cannot print this type with", name, n);
                     } else if (t != TY_UNKNOWN && t != want)
                         check_die("argument type mismatch in call to", name, n);
@@ -6949,7 +7246,7 @@ static void check_expr(int idx) {
                         strncmp(field_syms[fi].tname, name, n)) break;
                     if (!type_accepts(field_syms[fi].ty, a))
                         check_die("field type mismatch in construction of", name, n);
-                    if (field_syms[fi].ty == TY_STRUCT || field_syms[fi].ty == TY_ENUM || field_syms[fi].ty == TY_FN || field_syms[fi].ty == TY_OPTION || field_syms[fi].ty == TY_RESULT)
+                    if (field_syms[fi].ty == TY_STRUCT || field_syms[fi].ty == TY_ENUM || field_syms[fi].ty == TY_FN || field_syms[fi].ty == TY_OPTION || field_syms[fi].ty == TY_RESULT || field_syms[fi].ty == TY_CHAN)
                         check_same_type_name(a, field_syms[fi].aux, field_syms[fi].auxn,
                                              "field type mismatch in construction of",
                                              name, n);
@@ -6970,7 +7267,7 @@ static void check_expr(int idx) {
                     int pt = fn_param_tys[fi][ai];
                     if (!type_accepts(pt, a))
                         check_die("argument type mismatch in call to", name, n);
-                    if (pt == TY_STRUCT || pt == TY_ENUM || pt == TY_OPTION || pt == TY_RESULT || pt == TY_FN)
+                    if (pt == TY_STRUCT || pt == TY_ENUM || pt == TY_OPTION || pt == TY_RESULT || pt == TY_FN || pt == TY_CHAN)
                         check_same_type_name(a, fn_param_names[fi][ai],
                                              fn_param_nlens[fi][ai],
                                              "argument type mismatch in call to",
@@ -7054,10 +7351,11 @@ static void validate_generic_type(int tnode, GenDecl *g) {
         int is_opt = f >= 0 && is_ctor_name(nodes[f].s, nodes[f].n, "Option");
         int is_res = f >= 0 && is_ctor_name(nodes[f].s, nodes[f].n, "Result");
         int is_map = f >= 0 && is_ctor_name(nodes[f].s, nodes[f].n, "map");
+        int is_chan = f >= 0 && is_ctor_name(nodes[f].s, nodes[f].n, "chan");
         int nargs = 0;
         for (int a = f >= 0 ? nodes[f].next : -1; a >= 0; a = nodes[a].next)
             nargs++;
-        int ok = (is_opt && nargs == 1) ||
+        int ok = ((is_opt || is_chan) && nargs == 1) ||
                  ((is_res || is_map) && nargs == 2);
         if (ok) {
             int ai = 0;
@@ -8331,8 +8629,8 @@ static void register_structs(int prog) {
 static int is_builtin_name(const char *s, size_t n) {
     switch (n) {
         case 3: return !memcmp(s, "len", 3) || !memcmp(s, "pop", 3) || !memcmp(s, "arg", 3) || !memcmp(s, "chr", 3) || !memcmp(s, "str", 3) || !memcmp(s, "abs", 3) || !memcmp(s, "min", 3) || !memcmp(s, "max", 3) || !memcmp(s, "gcd", 3) || !memcmp(s, "lcm", 3) || !memcmp(s, "cwd", 3) || !memcmp(s, "pid", 3);
-        case 4: return !memcmp(s, "push", 4) || !memcmp(s, "swap", 4) || !memcmp(s, "exit", 4) || !memcmp(s, "join", 4) || !memcmp(s, "ceil", 4) || !memcmp(s, "sqrt", 4) || !memcmp(s, "trim", 4) || !memcmp(s, "sort", 4) || !memcmp(s, "copy", 4);
-        case 5: return !memcmp(s, "print", 5) || !memcmp(s, "clear", 5) || !memcmp(s, "slice", 5) || !memcmp(s, "split", 5) || !memcmp(s, "count", 5) || !memcmp(s, "floor", 5) || !memcmp(s, "upper", 5) || !memcmp(s, "lower", 5) || !memcmp(s, "round", 5) || !memcmp(s, "trunc", 5) || !memcmp(s, "lines", 5) || !memcmp(s, "mkdir", 5) || !memcmp(s, "clamp", 5) || !memcmp(s, "chdir", 5);
+        case 4: return !memcmp(s, "push", 4) || !memcmp(s, "swap", 4) || !memcmp(s, "exit", 4) || !memcmp(s, "join", 4) || !memcmp(s, "ceil", 4) || !memcmp(s, "sqrt", 4) || !memcmp(s, "trim", 4) || !memcmp(s, "sort", 4) || !memcmp(s, "copy", 4) || !memcmp(s, "send", 4) || !memcmp(s, "recv", 4);
+        case 5: return !memcmp(s, "print", 5) || !memcmp(s, "clear", 5) || !memcmp(s, "slice", 5) || !memcmp(s, "split", 5) || !memcmp(s, "count", 5) || !memcmp(s, "floor", 5) || !memcmp(s, "upper", 5) || !memcmp(s, "lower", 5) || !memcmp(s, "round", 5) || !memcmp(s, "trunc", 5) || !memcmp(s, "lines", 5) || !memcmp(s, "mkdir", 5) || !memcmp(s, "clamp", 5) || !memcmp(s, "chdir", 5) || !memcmp(s, "close", 5);
         case 6: return !memcmp(s, "insert", 6) || !memcmp(s, "eprint", 6) || !memcmp(s, "is_nan", 6) || !memcmp(s, "is_inf", 6) || !memcmp(s, "repeat", 6) || !memcmp(s, "fields", 6) || !memcmp(s, "to_int", 6) || !memcmp(s, "now_ms", 6) || !memcmp(s, "is_dir", 6) || !memcmp(s, "signum", 6);
         case 7: return !memcmp(s, "byte_at", 7) || !memcmp(s, "map_new", 7) || !memcmp(s, "map_get", 7) || !memcmp(s, "map_has", 7) || !memcmp(s, "map_set", 7) || !memcmp(s, "map_len", 7) || !memcmp(s, "replace", 7) || !memcmp(s, "env_get", 7) || !memcmp(s, "env_has", 7) || !memcmp(s, "reverse", 7) || !memcmp(s, "is_file", 7) || !memcmp(s, "pow_int", 7) || !memcmp(s, "env_set", 7);
         case 8: return !memcmp(s, "truncate", 8) || !memcmp(s, "contains", 8) || !memcmp(s, "index_of", 8) || !memcmp(s, "is_digit", 8) || !memcmp(s, "is_alpha", 8) || !memcmp(s, "is_space", 8) || !memcmp(s, "is_upper", 8) || !memcmp(s, "is_lower", 8) || !memcmp(s, "pad_left", 8) || !memcmp(s, "map_keys", 8) || !memcmp(s, "to_float", 8) || !memcmp(s, "trim_end", 8) || !memcmp(s, "sleep_ms", 8) || !memcmp(s, "list_dir", 8) || !memcmp(s, "path_dir", 8) || !memcmp(s, "path_ext", 8) || !memcmp(s, "to_bytes", 8) || !memcmp(s, "is_alnum", 8);
@@ -8356,7 +8654,7 @@ static int is_builtin_name(const char *s, size_t n) {
    unknown field/function checks until the types exist. */
 static int is_reserved_word(const char *s, size_t n) {
     static const char *names[] = {
-        "map","Option","Result","Ok","Err","Some","None","void","never","array","async","await","spawn","yield",0
+        "map","Option","Result","Ok","Err","Some","None","void","never","array","async","await","spawn","yield","chan","select",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -8369,7 +8667,7 @@ static int is_reserved_word(const char *s, size_t n) {
 static int is_reserved_type_name(const char *s, size_t n) {
     static const char *names[] = {
         "int","float","bool","string",
-        "map","Option","Result","void","never","array",0
+        "map","Option","Result","void","never","array","chan",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -9333,7 +9631,7 @@ static void check_program(int prog) {
                 }
                 if (pt == TY_STRUCT || pt == TY_ENUM ||
                     pt == TY_MAP || pt == TY_OPTION ||
-                    pt == TY_RESULT || pt == TY_FN) {
+                    pt == TY_RESULT || pt == TY_FN || pt == TY_CHAN) {
                     size_t tn; const char *ts = type_node_name(t, &tn);
                     check_die("enum payload must be a scalar or array type, not", ts, tn);
                 }
@@ -9498,7 +9796,7 @@ static void check_program(int prog) {
             global_syms[gi].ty =
                 check_annotation_match(c, annot_ty, infer(nodes[c].child));
             size_t tnn; const char *tn = expr_type_name(nodes[c].child, &tnn);
-            if (annot_ty == TY_OPTION || annot_ty == TY_RESULT || annot_ty == TY_FN ||
+            if (annot_ty == TY_OPTION || annot_ty == TY_RESULT || annot_ty == TY_FN || annot_ty == TY_CHAN ||
                   annot_ty == TY_STRUCT) {
                 int annot = nodes[nodes[c].child].next;
                 annotation_spelling(annot, &tn, &tnn);
@@ -9564,6 +9862,24 @@ static void gen_program(int prog) {
     gen_has_async = 0;
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next)
         if (nodes[c].kind == N_FN && (nodes[c].flag & 1)) gen_has_async = 1;
+    /* Channels need the scheduler even with no async fn: a
+       blocking operation in main drives it. */
+    for (int i = 0; i < nnodes && !gen_has_async; i++) {
+        if (nodes[i].kind == N_SELECT) gen_has_async = 1;
+        else if (nodes[i].kind == N_CALL) {
+            int f = nodes[i].child;
+            if (f >= 0 && nodes[f].kind == N_TYPEAPP &&
+                nodes[f].n == 4 && !strncmp(nodes[f].s, "chan", 4))
+                gen_has_async = 1;
+            else if (f >= 0 && nodes[f].kind == N_IDENT &&
+                     ((nodes[f].n == 4 &&
+                       (!strncmp(nodes[f].s, "send", 4) ||
+                        !strncmp(nodes[f].s, "recv", 4))) ||
+                      (nodes[f].n == 5 &&
+                       !strncmp(nodes[f].s, "close", 5))))
+                gen_has_async = 1;
+        }
+    }
     /* The prelude is POSIX C (sigaltstack, nanosleep, dirent, ...):
        under a strict -std=c11 the headers hide those declarations
        unless the feature-test macro asks for POSIX 2008
@@ -10215,6 +10531,7 @@ static void gen_program(int prog) {
            "typedef struct { int64_t *data; int64_t len, cap; } AcheArray;\n"
            "typedef struct { int64_t tag; int64_t v; } AcheOpt;\n"
            "typedef struct { void* fn; void* env; } AcheFn;\n"
+           "typedef struct AcheChan AcheChan;\n"
            "static __attribute__((unused)) const char* ache_join(AcheArray* a, const char* sep) {\n"
            "  size_t total = 1, sl = strlen(sep);\n"
            "  for (int64_t i = 0; i < a->len; i++) {\n"
@@ -12174,7 +12491,7 @@ static void gen_program(int prog) {
         "  while (w) { AcheTask* nx = w->next; ache_enqueue(w); w = nx; }\n"
         "  swapcontext(&t->ctx, &ache_sched_ctx);\n"
         "}\n"
-        "static AcheTask* ache_task_new(void (*start)(void*), void* arg, int detached) {\n"
+        "static __attribute__((unused)) AcheTask* ache_task_new(void (*start)(void*), void* arg, int detached) {\n"
         "  if (ache_live_tasks >= 65536) { fprintf(stderr, \"too many tasks\\n\"); exit(1); }\n"
         "  AcheTask* t = calloc(1, sizeof(AcheTask));\n"
         "  t->stack = malloc(1048576); t->start = start; t->arg = arg; t->detached = detached;\n"
@@ -12205,7 +12522,7 @@ static void gen_program(int prog) {
         "    if (t->done && t->detached) { free(t->stack); free(t); }\n"
         "  }\n"
         "}\n"
-        "static void ache_task_wait(AcheTask* target) {\n"
+        "static __attribute__((unused)) void ache_task_wait(AcheTask* target) {\n"
         "  if (target->done) return;\n"
         "  if (!ache_current) { ache_sched_drive(target); return; }\n"
         "  AcheTask* self = ache_current;\n"
@@ -12217,6 +12534,189 @@ static void gen_program(int prog) {
         "  if (!self) return;\n"
         "  ache_enqueue(self);\n"
         "  swapcontext(&self->ctx, &ache_sched_ctx);\n"
+        "}\n");
+        printf(
+        "/* Channels: bounded FIFO queues (capacity 0 is rendezvous) on\n"
+        "   the cooperative scheduler. A send or receive that cannot\n"
+        "   proceed parks the current task as a waiter; a matching\n"
+        "   operation claims the waiter, transfers the value at claim\n"
+        "   time, and only enqueues the task, so no ready task can steal\n"
+        "   a promised value and interleaving stays deterministic.\n"
+        "   Select registers one waiter per arm, linked as siblings:\n"
+        "   claiming one arm unlinks the rest. Main has no context to\n"
+        "   park, so a blocking operation there drives the scheduler\n"
+        "   until its waiter is claimed. */\n"
+        "typedef struct AcheWait AcheWait;\n"
+        "struct AcheChan {\n"
+        "  int64_t* buf; int64_t cap; int64_t len; int64_t head; int closed;\n"
+        "  AcheWait* send_head; AcheWait* send_tail;\n"
+        "  AcheWait* recv_head; AcheWait* recv_tail;\n"
+        "};\n"
+        "struct AcheWait {\n"
+        "  AcheTask* task; AcheChan* chan; int is_send; int64_t value;\n"
+        "  int state; AcheOpt result;\n"
+        "  AcheWait* prev; AcheWait* next; AcheWait* sibling;\n"
+        "  int* chosen; int arm;\n"
+        "};\n"
+        "typedef struct { AcheChan* chan; int is_send; int64_t value; } AcheSelCase;\n"
+        "static void ache_chan_trap(const char* msg) {\n"
+        "  fflush(stdout); fprintf(stderr, \"%%s\\n\", msg); exit(1);\n"
+        "}\n"
+        "static __attribute__((unused)) AcheChan* ache_chan_new(int64_t cap) {\n"
+        "  if (cap < 0 || cap > 1048576)\n"
+        "    ache_chan_trap(\"channel capacity out of range\");\n"
+        "  AcheChan* c = calloc(1, sizeof(AcheChan));\n"
+        "  c->cap = cap;\n"
+        "  if (cap > 0) c->buf = malloc(sizeof(int64_t) * (size_t)cap);\n"
+        "  return c;\n"
+        "}\n"
+        "static void ache_wait_push(AcheWait* w) {\n"
+        "  AcheChan* c = w->chan;\n"
+        "  w->prev = w->is_send ? c->send_tail : c->recv_tail;\n"
+        "  w->next = 0;\n"
+        "  if (w->prev) w->prev->next = w;\n"
+        "  else if (w->is_send) c->send_head = w; else c->recv_head = w;\n"
+        "  if (w->is_send) c->send_tail = w; else c->recv_tail = w;\n"
+        "}\n"
+        "static void ache_wait_unlink(AcheWait* w) {\n"
+        "  AcheChan* c = w->chan;\n"
+        "  if (w->prev) w->prev->next = w->next;\n"
+        "  else if (w->is_send) { if (c->send_head == w) c->send_head = w->next; }\n"
+        "  else if (c->recv_head == w) c->recv_head = w->next;\n"
+        "  if (w->next) w->next->prev = w->prev;\n"
+        "  else if (w->is_send) { if (c->send_tail == w) c->send_tail = w->prev; }\n"
+        "  else if (c->recv_tail == w) c->recv_tail = w->prev;\n"
+        "  w->prev = 0; w->next = 0;\n"
+        "}\n"
+        "static int ache_wait_claim(AcheWait* w, int state, AcheOpt result) {\n"
+        "  if (w->chosen && *w->chosen >= 0) return 0;\n"
+        "  if (w->chosen) *w->chosen = w->arm;\n"
+        "  w->state = state; w->result = result;\n"
+        "  ache_wait_unlink(w);\n"
+        "  AcheWait* s = w->sibling;\n"
+        "  while (s != w) { AcheWait* nx = s->sibling; ache_wait_unlink(s); s = nx; }\n"
+        "  if (w->task) ache_enqueue(w->task);\n"
+        "  return 1;\n"
+        "}\n"
+        "static int ache_chan_try_send(AcheChan* c, int64_t v) {\n"
+        "  if (c->closed) ache_chan_trap(\"send on closed channel\");\n"
+        "  if (c->recv_head) {\n"
+        "    AcheOpt r = {1, v};\n"
+        "    ache_wait_claim(c->recv_head, 1, r);\n"
+        "    return 1;\n"
+        "  }\n"
+        "  if (c->len < c->cap) {\n"
+        "    c->buf[(c->head + c->len) %% c->cap] = v;\n"
+        "    c->len++;\n"
+        "    return 1;\n"
+        "  }\n"
+        "  return 0;\n"
+        "}\n"
+        "static int ache_chan_try_recv(AcheChan* c, AcheOpt* out) {\n"
+        "  if (c->len > 0) {\n"
+        "    out->tag = 1; out->v = c->buf[c->head];\n"
+        "    c->head = (c->head + 1) %% c->cap;\n"
+        "    c->len--;\n"
+        "    if (c->send_head) {\n"
+        "      AcheWait* w = c->send_head;\n"
+        "      c->buf[(c->head + c->len) %% c->cap] = w->value;\n"
+        "      c->len++;\n"
+        "      AcheOpt r = {0, 0};\n"
+        "      ache_wait_claim(w, 1, r);\n"
+        "    }\n"
+        "    return 1;\n"
+        "  }\n"
+        "  if (c->send_head) {\n"
+        "    AcheWait* w = c->send_head;\n"
+        "    out->tag = 1; out->v = w->value;\n"
+        "    AcheOpt r = {0, 0};\n"
+        "    ache_wait_claim(w, 1, r);\n"
+        "    return 1;\n"
+        "  }\n"
+        "  if (c->closed) { out->tag = 0; out->v = 0; return 1; }\n"
+        "  return 0;\n"
+        "}\n"
+        "static void ache_block_until(int* done) {\n"
+        "  if (ache_current) {\n"
+        "    AcheTask* self = ache_current;\n"
+        "    swapcontext(&self->ctx, &ache_sched_ctx);\n"
+        "    return;\n"
+        "  }\n"
+        "  while (!*done) {\n"
+        "    AcheTask* t = ache_dequeue();\n"
+        "    if (!t) ache_chan_trap(\"deadlock: tasks blocked\");\n"
+        "    ache_current = t;\n"
+        "    swapcontext(&ache_sched_ctx, &t->ctx);\n"
+        "    ache_current = 0;\n"
+        "    if (t->done && t->detached) { free(t->stack); free(t); }\n"
+        "  }\n"
+        "}\n"
+        "static __attribute__((unused)) void ache_chan_send(AcheChan* c, int64_t v) {\n"
+        "  if (ache_chan_try_send(c, v)) return;\n"
+        "  AcheWait w = {0};\n"
+        "  w.task = ache_current; w.chan = c; w.is_send = 1; w.value = v;\n"
+        "  w.sibling = &w;\n"
+        "  ache_wait_push(&w);\n"
+        "  ache_block_until(&w.state);\n"
+        "  if (w.state == 2) ache_chan_trap(\"send on closed channel\");\n"
+        "}\n"
+        "static __attribute__((unused)) AcheOpt ache_chan_recv(AcheChan* c) {\n"
+        "  AcheOpt out = {0, 0};\n"
+        "  if (ache_chan_try_recv(c, &out)) return out;\n"
+        "  AcheWait w = {0};\n"
+        "  w.task = ache_current; w.chan = c; w.sibling = &w;\n"
+        "  ache_wait_push(&w);\n"
+        "  ache_block_until(&w.state);\n"
+        "  return w.result;\n"
+        "}\n"
+        "static __attribute__((unused)) void ache_chan_close(AcheChan* c) {\n"
+        "  if (c->closed) ache_chan_trap(\"close of closed channel\");\n"
+        "  c->closed = 1;\n"
+        "  AcheOpt none = {0, 0};\n"
+        "  while (c->recv_head) ache_wait_claim(c->recv_head, 1, none);\n"
+        "  while (c->send_head) ache_wait_claim(c->send_head, 2, none);\n"
+        "}\n"
+        "static __attribute__((unused)) int ache_select(AcheSelCase* cases, int n,\n"
+        "                                                int has_default,\n"
+        "                                                AcheOpt* out) {\n"
+        "  for (int i = 0; i < n; i++) {\n"
+        "    if (cases[i].is_send) {\n"
+        "      if (ache_chan_try_send(cases[i].chan, cases[i].value)) return i;\n"
+        "    } else if (ache_chan_try_recv(cases[i].chan, out)) return i;\n"
+        "  }\n"
+        "  if (has_default) return -1;\n"
+        "  AcheWait* waits = calloc((size_t)n, sizeof(AcheWait));\n"
+        "  int chosen = -1;\n"
+        "  for (int i = 0; i < n; i++) {\n"
+        "    waits[i].task = ache_current;\n"
+        "    waits[i].chan = cases[i].chan;\n"
+        "    waits[i].is_send = cases[i].is_send;\n"
+        "    waits[i].value = cases[i].value;\n"
+        "    waits[i].chosen = &chosen;\n"
+        "    waits[i].arm = i;\n"
+        "    waits[i].sibling = &waits[(i + 1) %% n];\n"
+        "    ache_wait_push(&waits[i]);\n"
+        "  }\n"
+        "  if (ache_current) {\n"
+        "    AcheTask* self = ache_current;\n"
+        "    swapcontext(&self->ctx, &ache_sched_ctx);\n"
+        "  } else {\n"
+        "    while (chosen < 0) {\n"
+        "      AcheTask* t = ache_dequeue();\n"
+        "      if (!t) ache_chan_trap(\"deadlock: tasks blocked\");\n"
+        "      ache_current = t;\n"
+        "      swapcontext(&ache_sched_ctx, &t->ctx);\n"
+        "      ache_current = 0;\n"
+        "      if (t->done && t->detached) { free(t->stack); free(t); }\n"
+        "    }\n"
+        "  }\n"
+        "  if (waits[chosen].is_send && waits[chosen].state == 2) {\n"
+        "    free(waits);\n"
+        "    ache_chan_trap(\"send on closed channel\");\n"
+        "  }\n"
+        "  *out = waits[chosen].result;\n"
+        "  free(waits);\n"
+        "  return chosen;\n"
         "}\n");
         /* per-async-fn argument block, starter, await/spawn wrappers */
         for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
@@ -12770,6 +13270,9 @@ static int loader_type_shape(int c, int annotation_only, int generic_ctx) {
         int f = nodes[c].child;
         if (f < 0 || nodes[f].kind != N_IDENT) return 0;
         int a = nodes[f].next;
+        if (nodes[f].n == 4 && !strncmp(nodes[f].s, "chan", 4))
+            return loader_scalar_or_param(a, generic_ctx) &&
+                   nodes[a].next < 0;
         if (is_ctor_name(nodes[f].s, nodes[f].n, "Option"))
             return loader_scalar_or_param(a, generic_ctx) &&
                    nodes[a].next < 0;
@@ -12800,7 +13303,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
     if (nnodes >= ACHE_MODULE_MAX_NODES) { fprintf(stderr, "corrupt .acheb: too many nodes (limit %d)\n", ACHE_MODULE_MAX_NODES); exit(1); }
     if (r->at >= r->len) { fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1); }
     int kind = r->p[r->at++];
-    if (kind > N_YIELD) { fprintf(stderr, "corrupt .acheb: bad node kind %d\n", kind); exit(1); }
+    if (kind > N_SELARM) { fprintf(stderr, "corrupt .acheb: bad node kind %d\n", kind); exit(1); }
     /* pack writes a program root, a mut flag (0 or 1, and 1 only
        on a let), and 1-based positions that fit the int fields
        they are read back into. Anything else is not a module
@@ -12954,13 +13457,16 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
                declaration position, so a module declaring one
                is not pack output. References (ident, field)
                are exempt; they fail as unknown names instead. */
-            if (ok && kind != N_IDENT && kind != N_FIELD &&
+            int chan_head = kind == N_TYPEAPP && n == 4 &&
+                            !strncmp(text, "chan", 4);
+            if (ok && !chan_head && kind != N_IDENT && kind != N_FIELD &&
                 is_reserved_word(text, n)) ok = 0;
             /* A type parameter or generic head pack could never
                have written: the checker rejects reserved type
                names and builtin names in both positions, and
                Option/Result/map applications keep call shape. */
-            if (ok && (kind == N_TPARAM || kind == N_TYPEAPP) &&
+            if (ok && !chan_head &&
+                (kind == N_TPARAM || kind == N_TYPEAPP) &&
                 (is_reserved_type_name(text, n) ||
                  is_builtin_name(text, n))) ok = 0;
             if (ok && kind == N_TRAIT &&
@@ -13132,7 +13638,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
             [N_FLOAT]=0,[N_STRING]=0,[N_BOOL]=0,[N_NIL]=0,[N_ARRAY]=0,
             [N_STRUCT]=0,[N_ENUM]=0,[N_MATCH]=2,[N_ARM]=2,
             [N_BREAK]=0,[N_CONTINUE]=0,[N_FNTYPE]=1,
-            [N_TPARAM]=0,[N_TYPEAPP]=1,[N_TRAIT]=0,[N_IMPL]=1,[N_ORPAT]=2,[N_INTERP]=1,[N_DEFER]=1,[N_AWAIT]=1,[N_SPAWN]=1,[N_YIELD]=0 };
+            [N_TPARAM]=0,[N_TYPEAPP]=1,[N_TRAIT]=0,[N_IMPL]=1,[N_ORPAT]=2,[N_INTERP]=1,[N_DEFER]=1,[N_AWAIT]=1,[N_SPAWN]=1,[N_YIELD]=0,[N_SELECT]=1,[N_SELARM]=2 };
         static const int max_kids[] = {
             [N_PROGRAM]=-1,[N_USE]=-1,[N_FN]=-1,[N_PARAM]=1,[N_BLOCK]=-1,
             [N_LET]=2,[N_IF]=3,[N_FOR]=2,[N_WHILE]=2,[N_RETURN]=1,
@@ -13141,7 +13647,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
             [N_FLOAT]=0,[N_STRING]=0,[N_BOOL]=0,[N_NIL]=0,[N_ARRAY]=-1,
             [N_STRUCT]=-1,[N_ENUM]=-1,[N_MATCH]=-1,[N_ARM]=3,
             [N_BREAK]=0,[N_CONTINUE]=0,[N_FNTYPE]=-1,
-            [N_TPARAM]=-1,[N_TYPEAPP]=-1,[N_TRAIT]=-1,[N_IMPL]=-1,[N_ORPAT]=-1,[N_INTERP]=1,[N_DEFER]=1,[N_AWAIT]=1,[N_SPAWN]=1,[N_YIELD]=0 };
+            [N_TPARAM]=-1,[N_TYPEAPP]=-1,[N_TRAIT]=-1,[N_IMPL]=-1,[N_ORPAT]=-1,[N_INTERP]=1,[N_DEFER]=1,[N_AWAIT]=1,[N_SPAWN]=1,[N_YIELD]=0,[N_SELECT]=-1,[N_SELARM]=2 };
         int bad = kids < (uint64_t)min_kids[kind] ||
                   (max_kids[kind] >= 0 && kids > (uint64_t)max_kids[kind]);
         int i = 0;
@@ -13205,7 +13711,8 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
                 bad = !(ck == N_LET || ck == N_IF || ck == N_FOR ||
                         ck == N_WHILE || ck == N_RETURN || ck == N_EXPR ||
                         ck == N_BREAK || ck == N_CONTINUE ||
-                        ck == N_DEFER || ck == N_SPAWN || ck == N_YIELD); break;
+                        ck == N_DEFER || ck == N_SPAWN || ck == N_YIELD ||
+                        ck == N_SELECT); break;
             case N_DEFER:
                 /* one child: a block body or a deferred expression */
                 bad = !(expr || ck == N_BLOCK); break;
@@ -13266,6 +13773,8 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
                 }
                 break;
             }
+            case N_SELECT: bad = ck != N_SELARM; break;
+            case N_SELARM: bad = i == 0 ? !expr : ck != N_BLOCK; break;
             case N_MATCH: bad = i == 0 ? !expr : ck != N_ARM; break;
             case N_ARM: bad = i == 0 ? !(expr || ck == N_ORPAT) : !expr; break;
             case N_ORPAT: bad = !expr; break;
@@ -13311,6 +13820,13 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
                                 bad = 1;
                         }
                     }
+            }
+            if (kind == N_SELARM && i == 0 && ck == N_BIN &&
+                nodes[c].n == 1 && nodes[c].s[0] == '=') {
+                int bind = nodes[c].child;
+                if (nodes[bind].kind == N_IDENT &&
+                    is_reserved_word(nodes[bind].s, nodes[bind].n))
+                    bad = 1;
             }
             if (trydot && kind != N_FIELD) bad = 1;
             if (range && !(kind == N_FOR && i == 0)) bad = 1;
@@ -14118,7 +14634,7 @@ static int mod_is_ident(const char *s) {
 static int mod_alias_reserved(const char *alias) {
     static const char *names[] = {"map","Option","Result","Ok","Err",
         "Some","None","void","never","array","int","float","bool",
-        "string","main","pub",0};
+        "string","main","pub","chan","select",0};
     for (int i = 0; names[i]; i++)
         if (!strcmp(names[i], alias)) return 1;
     return 0;
