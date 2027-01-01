@@ -829,7 +829,7 @@ echo "PASS native recursion and arrays"
 # guard is not a depth limit.
 sg_probe() {
     local name=$1
-    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.bin"
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
     "$tmp/seed" emit-c "$name.ache" >"$name.c"
     cc -O1 "$name.c" -o "$name.ref"
     probe_status=0
