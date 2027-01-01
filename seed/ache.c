@@ -2889,6 +2889,15 @@ static int strset_add(StrSet *set, char *key) {
     set->slots[j] = key; set->count++;
     return 0;
 }
+static int strset_has(StrSet *set, const char *key) {
+    if (!set->cap) return 0;
+    size_t j = str_hash(key) & (set->cap - 1);
+    while (set->slots[j]) {
+        if (!strcmp(set->slots[j], key)) return 1;
+        j = (j + 1) & (set->cap - 1);
+    }
+    return 0;
+}
 static int check_depth;
 /* An int literal's magnitude must fit lim: INT64_MAX normally,
    or 2^63 directly under a unary minus, where it spells
@@ -7115,6 +7124,151 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
     }
     return node;
 }
+/* Context the shape check cannot see: pack runs the checker
+   first, so a module holding a break outside a loop, a reserved
+   name in a binding position, a duplicate declaration or
+   member, or a match arm the checker would refuse is not a
+   tree pack could have written, however good the CRCs are.
+   Only rules that need no types are mirrored here; undefined
+   names and type mismatches stay the checker's business. */
+static void corrupt_ctx(const char *what) {
+    fprintf(stderr, "corrupt .acheb: %s\n", what);
+    exit(1);
+}
+static char *ctx_key(const char *prefix, const char *s, size_t n) {
+    size_t pn = strlen(prefix);
+    char *key = malloc(pn + n + 1);
+    if (!key) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+    memcpy(key, prefix, pn); memcpy(key + pn, s, n); key[pn + n] = 0;
+    return key;
+}
+static int ctx_is_arrow(int p) {
+    return nodes[p].n == 2 && !strncmp(nodes[p].s, "->", 2);
+}
+static void validate_match_arms(int idx) {
+    StrSet seen = {0, 0, 0};
+    int narms = 0;
+    for (int arm = nodes[nodes[idx].child].next; arm >= 0;
+         arm = nodes[arm].next) {
+        narms++;
+        int pat = nodes[arm].child;
+        int wild = nodes[pat].kind == N_IDENT && nodes[pat].n == 1 &&
+                   nodes[pat].s[0] == '_';
+        int lit = pat;
+        if (nodes[lit].kind == N_UN && nodes[lit].n == 1 &&
+            nodes[lit].s[0] == '-')
+            lit = nodes[lit].child;
+        if (wild) continue; /* last-arm shape checked while reading */
+        if (nodes[lit].kind == N_INT || nodes[lit].kind == N_FLOAT ||
+            nodes[lit].kind == N_STRING || nodes[lit].kind == N_BOOL) {
+            if (lit != pat && nodes[lit].kind != N_INT &&
+                nodes[lit].kind != N_FLOAT)
+                corrupt_ctx("bad match pattern");
+            if (strset_add(&seen, pattern_key(pat)))
+                corrupt_ctx("duplicate match arm");
+            continue;
+        }
+        /* A variant pattern is E.A or E.A(binder), one binder. */
+        int pf = nodes[pat].kind == N_CALL ? nodes[pat].child : pat;
+        if (nodes[pf].kind != N_FIELD ||
+            nodes[nodes[pf].child].kind != N_IDENT)
+            corrupt_ctx("bad match pattern");
+        if (nodes[pat].kind == N_CALL) {
+            int bind = nodes[pf].next;
+            if (bind < 0 || nodes[bind].next >= 0 ||
+                nodes[bind].kind != N_IDENT)
+                corrupt_ctx("bad match pattern");
+            if (!(nodes[bind].n == 1 && nodes[bind].s[0] == '_') &&
+                is_builtin_name(nodes[bind].s, nodes[bind].n))
+                corrupt_ctx("reserved builtin name");
+        }
+        int base = nodes[pf].child;
+        size_t bn = nodes[base].n, fn = nodes[pf].n;
+        char *key = malloc(bn + fn + 3);
+        if (!key) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+        memcpy(key, nodes[base].s, bn); key[bn] = '.';
+        memcpy(key + bn + 1, nodes[pf].s, fn); key[bn + fn + 1] = 0;
+        if (strset_add(&seen, key)) corrupt_ctx("duplicate match arm");
+    }
+    if (!narms) corrupt_ctx("match needs at least one arm");
+}
+static void validate_context(int idx, int loop_depth) {
+    Node *nd = &nodes[idx];
+    if (nd->kind == N_BREAK && !loop_depth)
+        corrupt_ctx("break outside loop");
+    if (nd->kind == N_CONTINUE && !loop_depth)
+        corrupt_ctx("continue outside loop");
+    if ((nd->kind == N_LET || nd->kind == N_FOR) &&
+        is_builtin_name(nd->s, nd->n))
+        corrupt_ctx("reserved builtin name");
+    if (nd->kind == N_MATCH) validate_match_arms(idx);
+    if (nd->kind == N_FN) {
+        StrSet params = {0, 0, 0};
+        for (int p = nd->child; p >= 0; p = nodes[p].next) {
+            if (nodes[p].kind != N_PARAM || ctx_is_arrow(p)) continue;
+            if (is_builtin_name(nodes[p].s, nodes[p].n))
+                corrupt_ctx("reserved builtin name");
+            if (strset_add(&params, ctx_key("", nodes[p].s, nodes[p].n)))
+                corrupt_ctx("duplicate parameter");
+        }
+    }
+    for (int c = nd->child; c >= 0; c = nodes[c].next) {
+        int depth = loop_depth;
+        if ((nd->kind == N_WHILE || nd->kind == N_FOR) &&
+            nodes[c].kind == N_BLOCK)
+            depth++;
+        if (nd->kind == N_FN || nd->kind == N_LAMBDA) depth = 0;
+        validate_context(c, depth);
+    }
+}
+static void validate_module_context(int prog) {
+    StrSet types = {0, 0, 0}, fns = {0, 0, 0}, globals = {0, 0, 0};
+    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
+        if (nodes[c].kind != N_STRUCT && nodes[c].kind != N_ENUM) continue;
+        if ((nodes[c].n == 3 && !strncmp(nodes[c].s, "int", 3)) ||
+            (nodes[c].n == 5 && !strncmp(nodes[c].s, "float", 5)) ||
+            (nodes[c].n == 4 && !strncmp(nodes[c].s, "bool", 4)) ||
+            (nodes[c].n == 6 && !strncmp(nodes[c].s, "string", 6)))
+            corrupt_ctx("reserved type name");
+        /* A struct is constructed by calling its name, so it may
+           not take a builtin name; an enum is reached through
+           field access and may. Same rule as the checker. */
+        if (nodes[c].kind == N_STRUCT &&
+            is_builtin_name(nodes[c].s, nodes[c].n))
+            corrupt_ctx("reserved builtin name");
+        if (strset_add(&types, ctx_key("", nodes[c].s, nodes[c].n)))
+            corrupt_ctx("duplicate type");
+        StrSet members = {0, 0, 0};
+        for (int p = nodes[c].child; p >= 0; p = nodes[p].next)
+            if (strset_add(&members, ctx_key("", nodes[p].s, nodes[p].n)))
+                corrupt_ctx(nodes[c].kind == N_STRUCT
+                                ? "duplicate field" : "duplicate variant");
+    }
+    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
+        if (nodes[c].kind == N_FN) {
+            if (is_builtin_name(nodes[c].s, nodes[c].n))
+                corrupt_ctx("reserved builtin name");
+            if (strset_add(&fns, ctx_key("", nodes[c].s, nodes[c].n)))
+                corrupt_ctx("duplicate function");
+        } else if (nodes[c].kind == N_LET) {
+            if (strset_add(&globals, ctx_key("", nodes[c].s, nodes[c].n)))
+                corrupt_ctx("duplicate global");
+        }
+    }
+    /* Collisions across declaration kinds, checked after every
+       name is known so declaration order cannot hide one. */
+    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
+        char *key = ctx_key("", nodes[c].s, nodes[c].n);
+        if (nodes[c].kind == N_FN && strset_has(&types, key))
+            corrupt_ctx("function name collides with type");
+        if (nodes[c].kind == N_LET && strset_has(&types, key))
+            corrupt_ctx("global name collides with type");
+        if (nodes[c].kind == N_LET && strset_has(&fns, key))
+            corrupt_ctx("global name collides with function");
+        free(key);
+    }
+    validate_context(prog, 0);
+}
 /* Input budgets: a source file is at most 4 MiB by default and a
    module at most 16 MiB (four times the default source cap).
    Without a cap an endless input (/dev/zero, a pipe that never
@@ -7384,6 +7538,7 @@ static int load_module(const char *path, int dump_ast) {
                 (unsigned long long)meta_nodes, count_nodes(root));
         return 1;
     }
+    validate_module_context(root);
     if (!dump_ast) {
         printf("  module version: %d\n", version);
         for (uint32_t i = 0; i < nsec; i++)
