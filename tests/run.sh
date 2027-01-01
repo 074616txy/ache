@@ -1567,7 +1567,8 @@ printf 'enum E { A(int) B }\nfn main() { print(1) }\n' > /tmp/ache-sep17.ache
 printf 'fn main() { while true { break print(1) } }\n' > /tmp/ache-sep18.ache
 printf 'fn g() {\n return\n let x = 5\n print(x)\n}\nfn main() { g() }\n' > /tmp/ache-sep19.ache
 printf 'fn main() { print(1) // hi\n print(2) }\n' > /tmp/ache-sep20.ache
-for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+printf 'fn main() { return' > /tmp/ache-sep21.ache
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21; do
     check_diff /tmp/ache-sep$n.ache
     emit_diff /tmp/ache-sep$n.ache
     se=0; ./seed/ache parse /tmp/ache-sep$n.ache > /tmp/ache-seed.ast 2> /tmp/ache-seed.err || se=$?
@@ -1579,7 +1580,7 @@ done
 for n in 2 3 6 7 8 11 13 15 19 20; do
     ./seed/ache check /tmp/ache-sep$n.ache > /dev/null || { echo "FAIL sep$n rejected"; exit 1; }
 done
-for n in 1 4 5 9 10 12 14 16 17 18; do
+for n in 1 4 5 9 10 12 14 16 17 18 21; do
     expect_fail 1 "sep$n accepted" ./seed/ache check /tmp/ache-sep$n.ache 2>/dev/null
 done
 ./seed/ache check /tmp/ache-sep4.ache 2> /tmp/ache-seed.err || true

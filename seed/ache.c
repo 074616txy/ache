@@ -764,7 +764,8 @@ static int parse_stmt(void) {
         tp++; int node = new_node(N_RETURN, 0, 0);
         /* the operand must start on the return line: a return at
            end of line is bare, never greedy over the break */
-        if (!is_op("}") && !is_op(";") && cur()->line == ret_line)
+        if (!is_op("}") && !is_op(";") && cur()->kind != T_EOF &&
+            cur()->line == ret_line)
             add_child(node, parse_expr());
         return node;
     }
