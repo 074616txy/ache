@@ -218,7 +218,11 @@ no children; it is anchored at the `yield` keyword. The
 no text, and holds one or more `selarm` children; it is anchored
 at the `select` keyword. A `selarm` carries no text and holds
 exactly two children, the arm head expression and its block
-body; it is anchored at the head's first token. A channel type
+body; it is anchored at the head's first token. Arm heads keep
+their source shapes: a `recv` or `send` call, a `name = recv`
+assignment, the bare ident `default`, or a `timeout(ms)` call
+whose single child is the duration expression; no new kind was
+added for timeout arms. A channel type
 `chan[T]` keeps the call shape of `Option[T]`: a call node whose
 callee ident is `chan` with one scalar (or, inside a generic
 declaration, type-parameter) ident argument, in annotation and

@@ -5399,6 +5399,7 @@ fn check_stmt(idx: int) {
         let mut narms = 0
         let mut ndefault = 0
         let mut ncomm = 0
+        let mut ntimeout = 0
         let mut arm = nchild[idx]
         while arm >= 0 {
             narms += 1
@@ -5406,10 +5407,27 @@ fn check_stmt(idx: int) {
             let block = nnext[head]
             let is_default = nkind[head] == "ident" &&
                              ntext[head] == "default"
+            let is_timeout = nkind[head] == "call" &&
+                             nkind[nchild[head]] == "ident" &&
+                             ntext[nchild[head]] == "timeout"
             if is_default {
                 ndefault += 1
                 if nnext[arm] >= 0 {
                     check_die("default arm must be last in", "select")
+                }
+                check_block(block)
+            } else if is_timeout {
+                ntimeout += 1
+                let targ = nnext[nchild[head]]
+                if targ < 0 || nnext[targ] >= 0 {
+                    check_die("timeout arm needs one duration in",
+                              "select")
+                }
+                check_no_chan_ops(targ)
+                check_expr(targ)
+                if infer(targ) != 0 {
+                    check_die("timeout duration must be int in",
+                              "select")
                 }
                 check_block(block)
             } else {
@@ -5471,6 +5489,14 @@ fn check_stmt(idx: int) {
         if ndefault > 1 {
             check_die("select has more than one default arm in",
                       "select")
+        }
+        if ntimeout > 1 {
+            check_die("select has more than one timeout arm in",
+                      "select")
+        }
+        if ndefault > 0 && ntimeout > 0 {
+            check_die("select cannot have both default and " +
+                      "timeout arms in", "select")
         }
         if ncomm == 0 {
             check_die("select needs a send or receive arm in",
@@ -11804,12 +11830,20 @@ fn gen_stmt(idx: int) {
         let seq = gen_name_seq
         let mut ncomm = 0
         let mut has_default = 0
+        let mut has_timeout = 0
         w("{\n")
         let mut arm = nchild[idx]
         while arm >= 0 {
             let head = nchild[arm]
             if nkind[head] == "ident" && ntext[head] == "default" {
                 has_default = 1
+            } else if nkind[head] == "call" &&
+                      nkind[nchild[head]] == "ident" &&
+                      ntext[nchild[head]] == "timeout" {
+                has_timeout = 1
+                w("int64_t _sel_t" + str(seq) + " = ")
+                gen_expr(nnext[nchild[head]])
+                w(";\n")
             } else {
                 let mut call = head
                 if nkind[head] == "bin" {
@@ -11851,7 +11885,11 @@ fn gen_stmt(idx: int) {
         arm = nchild[idx]
         while arm >= 0 {
             let head = nchild[arm]
-            if nkind[head] != "ident" || ntext[head] != "default" {
+            let is_timeout = nkind[head] == "call" &&
+                             nkind[nchild[head]] == "ident" &&
+                             ntext[nchild[head]] == "timeout"
+            if (nkind[head] != "ident" || ntext[head] != "default") &&
+               !is_timeout {
                 let mut call = head
                 if nkind[head] == "bin" {
                     call = nnext[nchild[head]]
@@ -11877,9 +11915,17 @@ fn gen_stmt(idx: int) {
         }
         w("};\n")
         w("AcheOpt _sel_out" + str(seq) + " = {0, 0};\n")
-        w("int _sel_chosen" + str(seq) + " = ache_select(_sel_cases" +
-          str(seq) + ", " + str(ncomm) + ", " + str(has_default) +
-          ", &_sel_out" + str(seq) + ");\n")
+        if has_timeout == 1 {
+            w("int _sel_chosen" + str(seq) +
+              " = ache_select(_sel_cases" + str(seq) + ", " +
+              str(ncomm) + ", " + str(has_default) + ", 1, _sel_t" +
+              str(seq) + ", &_sel_out" + str(seq) + ");\n")
+        } else {
+            w("int _sel_chosen" + str(seq) +
+              " = ache_select(_sel_cases" + str(seq) + ", " +
+              str(ncomm) + ", " + str(has_default) +
+              ", 0, 0, &_sel_out" + str(seq) + ");\n")
+        }
         ci = 0
         let mut first = true
         arm = nchild[idx]
@@ -11891,6 +11937,15 @@ fn gen_stmt(idx: int) {
                     w("else ")
                 }
                 w("if (_sel_chosen" + str(seq) + " < 0) ")
+                gen_block(block)
+                first = false
+            } else if nkind[head] == "call" &&
+                      nkind[nchild[head]] == "ident" &&
+                      ntext[nchild[head]] == "timeout" {
+                if !first {
+                    w("else ")
+                }
+                w("if (_sel_chosen" + str(seq) + " == -2) ")
                 gen_block(block)
                 first = false
             } else {
@@ -12524,7 +12579,12 @@ fn emit_async_runtime(prog: int) {
     w("/* Cooperative scheduler: single-threaded, FIFO ready queue.\n")
     w("   A task runs until it yields, awaits an unfinished task, or\n")
     w("   completes; spawn and wake only enqueue, never run inline,\n")
-    w("   so interleaving is deterministic. Traps and exit() stay\n")
+    w("   so interleaving is deterministic. Timers (sleep_ms in a\n")
+    w("   task or in main, and select timeout arms) park on a\n")
+    w("   deadline list: when no task is ready the scheduler sleeps\n")
+    w("   until the earliest deadline and wakes what expired, in\n")
+    w("   registration order; a busy task delays timers, as with\n")
+    w("   every cooperative switch. Traps and exit() stay\n")
     w("   process-fatal and skip defers, as everywhere else. */\n")
     w("typedef struct AcheTask {\n")
     w("  ucontext_t ctx; char* stack; int done; int started;\n")
@@ -12544,6 +12604,69 @@ fn emit_async_runtime(prog: int) {
     w("  AcheTask* t = ache_ready_head;\n")
     w("  if (t) { ache_ready_head = t->next; if (!ache_ready_head) ache_ready_tail = 0; t->next = 0; }\n")
     w("  return t;\n")
+    w("}\n")
+    w("typedef struct AcheTimer {\n")
+    w("  int64_t deadline; AcheTask* task; int* chosen; int arm; int* flag;\n")
+    w("  struct AcheTimer* next;\n")
+    w("} AcheTimer;\n")
+    w("static AcheTimer* ache_timers;\n")
+    w("static int64_t ache_deadline(int64_t ms) {\n")
+    w("  int64_t now = ache_monotonic_ms();\n")
+    w("  if (ms > INT64_MAX - now) return INT64_MAX;\n")
+    w("  return now + ms;\n")
+    w("}\n")
+    w("static AcheTimer* ache_timer_add(int64_t deadline, AcheTask* task,\n")
+    w("                                 int* chosen, int arm, int* flag) {\n")
+    w("  AcheTimer* tm = malloc(sizeof(AcheTimer));\n")
+    w("  tm->deadline = deadline; tm->task = task; tm->chosen = chosen;\n")
+    w("  tm->arm = arm; tm->flag = flag; tm->next = 0;\n")
+    w("  AcheTimer** pp = &ache_timers;\n")
+    w("  while (*pp) pp = &(*pp)->next;\n")
+    w("  *pp = tm;\n")
+    w("  return tm;\n")
+    w("}\n")
+    w("static void ache_timer_cancel(AcheTimer* tm) {\n")
+    w("  AcheTimer** pp = &ache_timers;\n")
+    w("  while (*pp && *pp != tm) pp = &(*pp)->next;\n")
+    w("  if (*pp) { *pp = tm->next; free(tm); }\n")
+    w("}\n")
+    w("static void ache_sched_step(void) {\n")
+    w("  AcheTask* t = ache_dequeue();\n")
+    w("  if (!t) {\n")
+    w("    int64_t earliest = 0; int have = 0;\n")
+    w("    for (AcheTimer* tm = ache_timers; tm; tm = tm->next)\n")
+    w("      if (!have || tm->deadline < earliest) {\n")
+    w("        earliest = tm->deadline; have = 1;\n")
+    w("      }\n")
+    w("    if (!have) {\n")
+    w("      fflush(stdout);\n")
+    w("      fprintf(stderr, \"deadlock: tasks blocked\\n\"); exit(1);\n")
+    w("    }\n")
+    w("    int64_t now = ache_monotonic_ms();\n")
+    w("    if (earliest > now) ache_sleep_ms_blocking(earliest - now);\n")
+    w("    /* Fire one deadline batch at a time, earliest first, so\n")
+    w("       wake order follows deadlines even when the sleep above\n")
+    w("       overshot several of them. */\n")
+    w("    AcheTimer** pp = &ache_timers;\n")
+    w("    while (*pp) {\n")
+    w("      AcheTimer* tm = *pp;\n")
+    w("      if (tm->deadline == earliest) {\n")
+    w("        *pp = tm->next;\n")
+    w("        if (tm->chosen && *tm->chosen == -1) *tm->chosen = tm->arm;\n")
+    w("        if (tm->flag) *tm->flag = 1;\n")
+    w("        if (tm->task) ache_enqueue(tm->task);\n")
+    w("        free(tm);\n")
+    w("      } else pp = &tm->next;\n")
+    w("    }\n")
+    w("    return;\n")
+    w("  }\n")
+    w("  ache_current = t;\n")
+    w("  swapcontext(&ache_sched_ctx, &t->ctx);\n")
+    w("  ache_current = 0;\n")
+    w("  if (t->done && t->detached == 1) { free(t->stack); free(t); }\n")
+    w("  else if (t->done && t->detached == 2 && t->stack) {\n")
+    w("    free(t->stack); t->stack = 0;\n")
+    w("  }\n")
     w("}\n")
     w("static void ache_task_trampoline(void) {\n")
     w("  AcheTask* t = ache_current;\n")
@@ -12565,24 +12688,10 @@ fn emit_async_runtime(prog: int) {
     w("  ache_live_tasks++; ache_enqueue(t); return t;\n")
     w("}\n")
     w("static void ache_sched_drive(AcheTask* target) {\n")
-    w("  while (!target->done) {\n")
-    w("    AcheTask* t = ache_dequeue();\n")
-    w("    if (!t) { fprintf(stderr, \"deadlock: tasks blocked\\n\"); exit(1); }\n")
-    w("    ache_current = t;\n")
-    w("    swapcontext(&ache_sched_ctx, &t->ctx);\n")
-    w("    ache_current = 0;\n")
-    w("    if (t->done && t->detached == 1) { free(t->stack); free(t); } else if (t->done && t->detached == 2 && t->stack) { free(t->stack); t->stack = 0; }\n")
-    w("  }\n")
+    w("  while (!target->done) ache_sched_step();\n")
     w("}\n")
     w("static __attribute__((unused)) void ache_sched_drain(void) {\n")
-    w("  while (ache_live_tasks > 0) {\n")
-    w("    AcheTask* t = ache_dequeue();\n")
-    w("    if (!t) { fprintf(stderr, \"deadlock: tasks blocked\\n\"); exit(1); }\n")
-    w("    ache_current = t;\n")
-    w("    swapcontext(&ache_sched_ctx, &t->ctx);\n")
-    w("    ache_current = 0;\n")
-    w("    if (t->done && t->detached == 1) { free(t->stack); free(t); } else if (t->done && t->detached == 2 && t->stack) { free(t->stack); t->stack = 0; }\n")
-    w("  }\n")
+    w("  while (ache_live_tasks > 0) ache_sched_step();\n")
     w("}\n")
     w("static __attribute__((unused)) void ache_task_wait(AcheTask* target) {\n")
     w("  if (target->done) return;\n")
@@ -12596,6 +12705,21 @@ fn emit_async_runtime(prog: int) {
     w("  if (!self) return;\n")
     w("  ache_enqueue(self);\n")
     w("  swapcontext(&self->ctx, &ache_sched_ctx);\n")
+    w("}\n")
+    w("static __attribute__((unused)) void ache_sleep_ms(int64_t ms) {\n")
+    w("  if (ms < 0) {\n")
+    w("    fprintf(stderr, \"sleep_ms: negative duration\\n\"); exit(1);\n")
+    w("  }\n")
+    w("  int64_t deadline = ache_deadline(ms);\n")
+    w("  if (ache_current) {\n")
+    w("    AcheTask* self = ache_current;\n")
+    w("    ache_timer_add(deadline, self, 0, 0, 0);\n")
+    w("    swapcontext(&self->ctx, &ache_sched_ctx);\n")
+    w("    return;\n")
+    w("  }\n")
+    w("  int done = 0;\n")
+    w("  ache_timer_add(deadline, 0, 0, 0, &done);\n")
+    w("  while (!done) ache_sched_step();\n")
     w("}\n")
     w("/* Channels: bounded FIFO queues (capacity 0 is rendezvous) on\n")
     w("   the cooperative scheduler. A send or receive that cannot\n")
@@ -12703,14 +12827,7 @@ fn emit_async_runtime(prog: int) {
     w("    swapcontext(&self->ctx, &ache_sched_ctx);\n")
     w("    return;\n")
     w("  }\n")
-    w("  while (!*done) {\n")
-    w("    AcheTask* t = ache_dequeue();\n")
-    w("    if (!t) ache_chan_trap(\"deadlock: tasks blocked\");\n")
-    w("    ache_current = t;\n")
-    w("    swapcontext(&ache_sched_ctx, &t->ctx);\n")
-    w("    ache_current = 0;\n")
-    w("    if (t->done && t->detached == 1) { free(t->stack); free(t); } else if (t->done && t->detached == 2 && t->stack) { free(t->stack); t->stack = 0; }\n")
-    w("  }\n")
+    w("  while (!*done) ache_sched_step();\n")
     w("}\n")
     w("static __attribute__((unused)) void ache_chan_send(AcheChan* c, int64_t v) {\n")
     w("  if (ache_chan_try_send(c, v)) return;\n")
@@ -12739,13 +12856,18 @@ fn emit_async_runtime(prog: int) {
     w("}\n")
     w("static __attribute__((unused)) int ache_select(AcheSelCase* cases, int n,\n")
     w("                                                int has_default,\n")
+    w("                                                int has_timeout,\n")
+    w("                                                int64_t timeout_ms,\n")
     w("                                                AcheOpt* out) {\n")
+    w("  if (has_timeout && timeout_ms < 0)\n")
+    w("    ache_chan_trap(\"select timeout: negative duration\");\n")
     w("  for (int i = 0; i < n; i++) {\n")
     w("    if (cases[i].is_send) {\n")
     w("      if (ache_chan_try_send(cases[i].chan, cases[i].value)) return i;\n")
     w("    } else if (ache_chan_try_recv(cases[i].chan, out)) return i;\n")
     w("  }\n")
     w("  if (has_default) return -1;\n")
+    w("  if (has_timeout && timeout_ms == 0) return -2;\n")
     w("  AcheWait* waits = calloc((size_t)n, sizeof(AcheWait));\n")
     w("  int chosen = -1;\n")
     w("  for (int i = 0; i < n; i++) {\n")
@@ -12758,19 +12880,19 @@ fn emit_async_runtime(prog: int) {
     w("    waits[i].sibling = &waits[(i + 1) % n];\n")
     w("    ache_wait_push(&waits[i]);\n")
     w("  }\n")
+    w("  AcheTimer* timer = 0;\n")
+    w("  if (has_timeout)\n")
+    w("    timer = ache_timer_add(ache_deadline(timeout_ms), ache_current,\n")
+    w("                           &chosen, -2, 0);\n")
     w("  if (ache_current) {\n")
     w("    AcheTask* self = ache_current;\n")
     w("    swapcontext(&self->ctx, &ache_sched_ctx);\n")
     w("  } else {\n")
-    w("    while (chosen < 0) {\n")
-    w("      AcheTask* t = ache_dequeue();\n")
-    w("      if (!t) ache_chan_trap(\"deadlock: tasks blocked\");\n")
-    w("      ache_current = t;\n")
-    w("      swapcontext(&ache_sched_ctx, &t->ctx);\n")
-    w("      ache_current = 0;\n")
-    w("      if (t->done && t->detached == 1) { free(t->stack); free(t); } else if (t->done && t->detached == 2 && t->stack) { free(t->stack); t->stack = 0; }\n")
-    w("    }\n")
+    w("    while (chosen == -1) ache_sched_step();\n")
     w("  }\n")
+    w("  if (timer && chosen != -2) ache_timer_cancel(timer);\n")
+    w("  if (chosen == -2)\n")
+    w("    for (int i = 0; i < n; i++) ache_wait_unlink(&waits[i]);\n")
     w("  if (waits[chosen].is_send && waits[chosen].state == 2) {\n")
     w("    free(waits);\n")
     w("    ache_chan_trap(\"send on closed channel\");\n")
@@ -15738,8 +15860,15 @@ fn emit_prelude() {
     w("  if (ts.tv_sec > (INT64_MAX - 999) / 1000) { fflush(stdout); fprintf(stderr, \"monotonic_ms: out of range\\n\"); exit(1); }\n")
     w("  return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;\n")
     w("}\n")
-    w("static __attribute__((unused)) void ache_sleep_ms(int64_t ms) {\n")
-    w("  if (ms < 0) { fflush(stdout); fprintf(stderr, \"sleep_ms: negative duration\\n\"); exit(1); }\n")
+    if gen_has_async != 0 {
+        w("static __attribute__((unused)) void ache_sleep_ms_blocking(int64_t ms) {
+")
+    } else {
+        w("static __attribute__((unused)) void ache_sleep_ms(int64_t ms) {
+")
+    }
+    w("  if (ms < 0) { fflush(stdout); fprintf(stderr, \"sleep_ms: negative duration\n\"); exit(1); }
+")
     w("  struct timespec req;\n")
     w("  req.tv_sec = (time_t)(ms / 1000); req.tv_nsec = (long)(ms % 1000) * 1000000L;\n")
     w("  while (nanosleep(&req, &req) != 0) {\n")

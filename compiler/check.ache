@@ -6188,6 +6188,7 @@ fn check_stmt(idx: int) {
         let mut narms = 0
         let mut ndefault = 0
         let mut ncomm = 0
+        let mut ntimeout = 0
         let mut arm = nchild[idx]
         while arm >= 0 {
             narms += 1
@@ -6195,10 +6196,27 @@ fn check_stmt(idx: int) {
             let block = nnext[head]
             let is_default = nkind[head] == "ident" &&
                              ntext[head] == "default"
+            let is_timeout = nkind[head] == "call" &&
+                             nkind[nchild[head]] == "ident" &&
+                             ntext[nchild[head]] == "timeout"
             if is_default {
                 ndefault += 1
                 if nnext[arm] >= 0 {
                     check_die("default arm must be last in", "select")
+                }
+                check_block(block)
+            } else if is_timeout {
+                ntimeout += 1
+                let targ = nnext[nchild[head]]
+                if targ < 0 || nnext[targ] >= 0 {
+                    check_die("timeout arm needs one duration in",
+                              "select")
+                }
+                check_no_chan_ops(targ)
+                check_expr(targ)
+                if infer(targ) != 0 {
+                    check_die("timeout duration must be int in",
+                              "select")
                 }
                 check_block(block)
             } else {
@@ -6260,6 +6278,14 @@ fn check_stmt(idx: int) {
         if ndefault > 1 {
             check_die("select has more than one default arm in",
                       "select")
+        }
+        if ntimeout > 1 {
+            check_die("select has more than one timeout arm in",
+                      "select")
+        }
+        if ndefault > 0 && ntimeout > 0 {
+            check_die("select cannot have both default and " +
+                      "timeout arms in", "select")
         }
         if ncomm == 0 {
             check_die("select needs a send or receive arm in",
