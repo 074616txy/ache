@@ -9,25 +9,31 @@
 // The result is one Ache program: parser, PE encoder and
 // writer, and this lowering. It is seed-compiled today.
 //
-// Subset: int, bool, string and int-array values;
+// Subset: int, bool, string and int/string-array values;
 // functions with up to six parameters (Win64 rcx, rdx,
 // r8, r9, then stack); recursion; let/let mut locals;
 // constant-initialized globals in .data; if/else, while,
-// for-in over an int array (snapshot at entry), break,
+// for-in over an array (snapshot at entry), break,
 // continue, return; integer arithmetic with the
 // language's trap semantics (division by zero, division
 // overflow, out-of-range shifts and out-of-bounds
 // indexing print a message to stderr and exit 1);
-// string equality; print/eprint of int, bool and string;
-// len of a string or int array; push; exit. Int arrays
-// are locals only (the language has no array type
+// string equality, concatenation (+ and +=, including
+// on a string-array element); print/eprint of int, bool
+// and string; len of a string or array; push; exit;
+// string builtins slice, byte_at, chr, str, upper,
+// lower, trim, contains, starts_with, ends_with,
+// index_of and repeat, with the seed's trap messages.
+// Arrays are locals only (the language has no array type
 // annotation, so they cannot be parameters, returns or
 // globals here) and live in a fixed 16 MiB zero-fill
 // arena in .data: bump allocation, never freed, and
 // exhaustion traps "out of memory" and exits 1, the
-// same ceiling as the macOS driver. Everything else --
-// float, string arrays, maps, structs, enums, match,
-// range for, string concatenation, other builtins --
+// same ceiling as the macOS driver. String results draw
+// from the same arena, so a concatenation loop exhausts
+// it sooner than the seed's malloc would. Everything
+// else -- float, maps, structs, enums, match, range
+// for, string ordering, other builtins --
 // is rejected at compile time with a
 // "windows subset:" diagnostic and no output file. There is
 // no checker on this path, so this file re-checks kinds,
@@ -47,7 +53,8 @@ fn fail_win(msg: string) {
     exit(1)
 }
 
-// Kinds: 1 int, 2 string, 3 int array, 6 bool, 7 void.
+// Kinds: 1 int, 2 string, 3 int array, 4 string array,
+// 6 bool, 7 void. Element kind of an array is kind - 2.
 let mut fn_names = [""]
 let mut fn_labels = [0]
 let mut fn_ret = [0]
@@ -93,6 +100,21 @@ let mut rt_arr_new_label = -1
 let mut rt_arr_push_label = -1
 let mut rt_arr_elem_label = -1
 let mut rt_write_int_label = -1
+let mut rt_strcat_label = -1
+let mut rt_slice_label = -1
+let mut rt_byte_at_label = -1
+let mut rt_chr_label = -1
+let mut rt_str_int_label = -1
+let mut rt_case_label = -1
+let mut rt_trim_label = -1
+let mut rt_find_label = -1
+let mut rt_starts_label = -1
+let mut rt_ends_label = -1
+let mut rt_repeat_label = -1
+let mut trap_slice = -1
+let mut trap_byte = -1
+let mut trap_chr = -1
+let mut trap_repeat = -1
 let mut arena_base_label = -1
 let mut arena_off_label = -1
 let mut push_depth = 0
@@ -102,6 +124,7 @@ fn kind_name(k: int) -> string {
     if k == 1 { return "int" }
     if k == 2 { return "string" }
     if k == 3 { return "int array" }
+    if k == 4 { return "string array" }
     if k == 6 { return "bool" }
     return "void"
 }
@@ -753,6 +776,605 @@ fn emit_rt_arr_elem() {
     emit_call_rel(rt_trap_label)
 }
 
+// Byte load/store with a register index, hand-encoded
+// like emit_rt_strcmp: the pe encoder has no such helper.
+fn emit_load_byte(dst: int, base: int, index: int) {
+    // movzx dst, byte [base + index]
+    emit_rex(false, dst >= 8, index >= 8, base >= 8)
+    emit_u8(0x0F)
+    emit_u8(0xB6)
+    emit_modrm(2, dst, 4)
+    emit_sib(0, index, base)
+    emit_u32(0)
+}
+
+fn emit_store_byte_at(base: int, index: int, src: int) {
+    // mov [base + index], src8; REX is always emitted so
+    // src 4..7 means the low byte, not ah/ch/dh/bh.
+    emit_rex(false, src >= 8, index >= 8, base >= 8)
+    emit_u8(0x88)
+    emit_modrm(2, src, 4)
+    emit_sib(0, index, base)
+    emit_u32(0)
+}
+
+fn emit_rt_strcat() {
+    // in: rcx = left, rdx = right; out: rax = fresh
+    // arena string. Inputs are never modified, so
+    // s = s + s and pooled literals are safe.
+    label_define(rt_strcat_label)
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_push(r14)
+    emit_push(r15)
+    // 5 pushes: rsp % 16 == 0; sub 48 keeps it there.
+    emit_sub_rsp(48)
+    emit_mov_rr(rbx, rcx)
+    emit_mov_rr(r12, rdx)
+    emit_call_rel(rt_strlen_label)
+    emit_mov_rr(r13, rax)
+    emit_mov_rr(rcx, r12)
+    emit_call_rel(rt_strlen_label)
+    emit_mov_rr(r14, rax)
+    emit_mov_rr(rcx, r13)
+    emit_alu_rr(0x01, rcx, r14)
+    emit_alu_imm(0, rcx, 1)
+    emit_call_rel(rt_alloc_label)
+    emit_mov_rr(r15, rax)
+    emit_mov_rr(rcx, r15)
+    emit_mov_rr(rdx, rbx)
+    emit_mov_rr(r8, r13)
+    emit_call_rel(rt_memcpy_label)
+    emit_lea_indexed(rcx, r15, r13, 0, 0)
+    emit_mov_rr(rdx, r12)
+    emit_mov_rr(r8, r14)
+    emit_call_rel(rt_memcpy_label)
+    emit_lea_indexed(rcx, r15, r13, 0, 0)
+    emit_alu_rr(0x01, rcx, r14)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_byte(rcx, 0)
+    emit_mov_rr(rax, r15)
+    emit_add_rsp(48)
+    emit_pop(r15)
+    emit_pop(r14)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
+fn emit_rt_slice() {
+    // in: rcx = s, rdx = a, r8 = b; out: rax = s[a..b]
+    // as a fresh string. Bounds are the seed's: trap
+    // unless 0 <= a <= b <= len(s), no clamping.
+    label_define(rt_slice_label)
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_push(r14)
+    emit_sub_rsp(56)
+    emit_mov_rr(rbx, rcx)
+    emit_mov_rr(r12, rdx)
+    emit_mov_rr(r13, r8)
+    emit_call_rel(rt_strlen_label)
+    emit_mov_rr(r14, rax)
+    let bad = label_new()
+    emit_alu_rr(0x39, r12, r14)
+    emit_jcc(7, bad)
+    emit_alu_rr(0x39, r13, r12)
+    emit_jcc(12, bad)
+    emit_alu_rr(0x39, r13, r14)
+    emit_jcc(15, bad)
+    emit_mov_rr(rcx, r13)
+    emit_alu_rr(0x29, rcx, r12)
+    emit_alu_imm(0, rcx, 1)
+    emit_call_rel(rt_alloc_label)
+    emit_mov_rr(r14, rax)
+    emit_mov_rr(rcx, r14)
+    emit_lea_indexed(rdx, rbx, r12, 0, 0)
+    emit_mov_rr(r8, r13)
+    emit_alu_rr(0x29, r8, r12)
+    emit_call_rel(rt_memcpy_label)
+    emit_lea_indexed(rcx, r14, r13, 0, 0)
+    emit_alu_rr(0x29, rcx, r12)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_byte(rcx, 0)
+    emit_mov_rr(rax, r14)
+    emit_add_rsp(56)
+    emit_pop(r14)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+    label_define(bad)
+    emit_lea_data(rcx, trap_slice)
+    emit_mov_imm32(rdx, 21)
+    emit_call_rel(rt_trap_label)
+}
+
+fn emit_rt_byte_at() {
+    // in: rcx = s, rdx = index; out: rax = unsigned byte
+    label_define(rt_byte_at_label)
+    emit_push(rbx)
+    emit_push(r12)
+    emit_sub_rsp(40)
+    emit_mov_rr(rbx, rcx)
+    emit_mov_rr(r12, rdx)
+    emit_call_rel(rt_strlen_label)
+    emit_alu_rr(0x39, r12, rax)
+    let ok = label_new()
+    emit_jcc(2, ok)
+    emit_lea_data(rcx, trap_byte)
+    emit_mov_imm32(rdx, 25)
+    emit_call_rel(rt_trap_label)
+    label_define(ok)
+    emit_load_byte(rax, rbx, r12)
+    emit_add_rsp(40)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
+fn emit_rt_chr() {
+    // in: rcx = code 1..255; out: rax = one-byte string
+    label_define(rt_chr_label)
+    emit_push(rbx)
+    emit_sub_rsp(32)
+    emit_mov_rr(rbx, rcx)
+    emit_mov_rr(rax, rbx)
+    emit_alu_imm(5, rax, 1)
+    emit_alu_imm(7, rax, 254)
+    let ok = label_new()
+    emit_jcc(6, ok)
+    emit_lea_data(rcx, trap_chr)
+    emit_mov_imm32(rdx, 17)
+    emit_call_rel(rt_trap_label)
+    label_define(ok)
+    emit_mov_imm32(rcx, 2)
+    emit_call_rel(rt_alloc_label)
+    emit_mov_rr(rdx, rax)
+    emit_mov_rr(rax, rbx)
+    emit_mov_store_byte(rdx, 0)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_byte(rdx, 1)
+    emit_mov_rr(rax, rdx)
+    emit_add_rsp(32)
+    emit_pop(rbx)
+    emit_ret()
+}
+
+fn emit_rt_str_int() {
+    // in: rcx = value; out: rax = decimal spelling as a
+    // fresh string, INT64_MIN included. Digits are built
+    // backwards in a stack buffer, then copied out.
+    label_define(rt_str_int_label)
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_sub_rsp(80)
+    emit_mov_rr(rax, rcx)
+    emit_xor_rr(r12, r12)
+    let positive = label_new()
+    emit_alu_rr(0x85, rax, rax)
+    emit_jcc(13, positive)
+    emit_mov_imm32(r12, 1)
+    emit_unary(3, rax)
+    label_define(positive)
+    emit_lea_mem(r13, rsp, 80)
+    emit_mov_imm32(rcx, 10)
+    let digits = label_new()
+    label_define(digits)
+    emit_xor_rr(rdx, rdx)
+    emit_unary(6, rcx)
+    emit_alu_imm(5, r13, 1)
+    emit_alu_imm(0, rdx, 48)
+    emit_rex(false, false, false, true)
+    emit_u8(0x88)
+    emit_modrm(1, rdx, r13)
+    emit_u8(0)
+    emit_alu_rr(0x85, rax, rax)
+    emit_jcc(5, digits)
+    let no_sign = label_new()
+    emit_alu_rr(0x85, r12, r12)
+    emit_jcc(4, no_sign)
+    emit_alu_imm(5, r13, 1)
+    emit_mov_imm32(rcx, 45)
+    emit_rex(false, false, false, true)
+    emit_u8(0x88)
+    emit_modrm(1, rcx, r13)
+    emit_u8(0)
+    label_define(no_sign)
+    emit_lea_mem(rbx, rsp, 80)
+    emit_alu_rr(0x29, rbx, r13)
+    emit_mov_rr(rcx, rbx)
+    emit_alu_imm(0, rcx, 1)
+    emit_call_rel(rt_alloc_label)
+    emit_mov_rr(r12, rax)
+    emit_mov_rr(rcx, r12)
+    emit_mov_rr(rdx, r13)
+    emit_mov_rr(r8, rbx)
+    emit_call_rel(rt_memcpy_label)
+    emit_lea_indexed(rcx, r12, rbx, 0, 0)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_byte(rcx, 0)
+    emit_mov_rr(rax, r12)
+    emit_add_rsp(80)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
+fn emit_rt_case() {
+    // in: rcx = s, rdx = 1 upper / 0 lower; out: rax =
+    // fresh string, ASCII letters only, other bytes
+    // (including UTF-8) unchanged.
+    label_define(rt_case_label)
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_push(r14)
+    emit_sub_rsp(56)
+    emit_mov_rr(rbx, rcx)
+    emit_mov_rr(r12, rdx)
+    emit_call_rel(rt_strlen_label)
+    emit_mov_rr(r13, rax)
+    emit_mov_rr(rcx, r13)
+    emit_alu_imm(0, rcx, 1)
+    emit_call_rel(rt_alloc_label)
+    emit_mov_rr(r14, rax)
+    emit_mov_rr(rcx, r14)
+    emit_mov_rr(rdx, rbx)
+    emit_mov_rr(r8, r13)
+    emit_call_rel(rt_memcpy_label)
+    emit_xor_rr(rax, rax)
+    let top = label_new()
+    let done = label_new()
+    let upper_path = label_new()
+    let store = label_new()
+    let next = label_new()
+    label_define(top)
+    emit_alu_rr(0x39, rax, r13)
+    emit_jcc(3, done)
+    emit_load_byte(r8, r14, rax)
+    emit_alu_rr(0x85, r12, r12)
+    emit_jcc(5, upper_path)
+    emit_alu_imm(7, r8, 65)
+    emit_jcc(2, next)
+    emit_alu_imm(7, r8, 90)
+    emit_jcc(7, next)
+    emit_alu_imm(0, r8, 32)
+    emit_jmp_rel(store)
+    label_define(upper_path)
+    emit_alu_imm(7, r8, 97)
+    emit_jcc(2, next)
+    emit_alu_imm(7, r8, 122)
+    emit_jcc(7, next)
+    emit_alu_imm(5, r8, 32)
+    label_define(store)
+    emit_store_byte_at(r14, rax, r8)
+    label_define(next)
+    emit_alu_imm(0, rax, 1)
+    emit_jmp_rel(top)
+    label_define(done)
+    emit_lea_indexed(rcx, r14, r13, 0, 0)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_byte(rcx, 0)
+    emit_mov_rr(rax, r14)
+    emit_add_rsp(56)
+    emit_pop(r14)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
+fn emit_rt_trim() {
+    // in: rcx = s; out: rax = fresh string with space,
+    // tab, LF and CR stripped from both ends.
+    label_define(rt_trim_label)
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_push(r14)
+    emit_push(r15)
+    emit_sub_rsp(48)
+    emit_mov_rr(rbx, rcx)
+    emit_call_rel(rt_strlen_label)
+    emit_mov_rr(r13, rax)
+    emit_xor_rr(r12, r12)
+    let lead = label_new()
+    let lead_done = label_new()
+    let lead_adv = label_new()
+    label_define(lead)
+    emit_alu_rr(0x39, r12, r13)
+    emit_jcc(3, lead_done)
+    emit_load_byte(r8, rbx, r12)
+    emit_alu_imm(7, r8, 32)
+    emit_jcc(4, lead_adv)
+    emit_alu_imm(7, r8, 9)
+    emit_jcc(4, lead_adv)
+    emit_alu_imm(7, r8, 10)
+    emit_jcc(4, lead_adv)
+    emit_alu_imm(7, r8, 13)
+    emit_jcc(5, lead_done)
+    label_define(lead_adv)
+    emit_alu_imm(0, r12, 1)
+    emit_jmp_rel(lead)
+    label_define(lead_done)
+    emit_mov_rr(r14, r13)
+    let trail = label_new()
+    let trail_done = label_new()
+    let trail_adv = label_new()
+    label_define(trail)
+    emit_alu_rr(0x39, r14, r12)
+    emit_jcc(6, trail_done)
+    emit_mov_rr(rax, r14)
+    emit_alu_imm(5, rax, 1)
+    emit_load_byte(r8, rbx, rax)
+    emit_alu_imm(7, r8, 32)
+    emit_jcc(4, trail_adv)
+    emit_alu_imm(7, r8, 9)
+    emit_jcc(4, trail_adv)
+    emit_alu_imm(7, r8, 10)
+    emit_jcc(4, trail_adv)
+    emit_alu_imm(7, r8, 13)
+    emit_jcc(5, trail_done)
+    label_define(trail_adv)
+    emit_alu_imm(5, r14, 1)
+    emit_jmp_rel(trail)
+    label_define(trail_done)
+    emit_mov_rr(rcx, r14)
+    emit_alu_rr(0x29, rcx, r12)
+    emit_alu_imm(0, rcx, 1)
+    emit_call_rel(rt_alloc_label)
+    emit_mov_rr(r15, rax)
+    emit_mov_rr(rcx, r15)
+    emit_lea_indexed(rdx, rbx, r12, 0, 0)
+    emit_mov_rr(r8, r14)
+    emit_alu_rr(0x29, r8, r12)
+    emit_call_rel(rt_memcpy_label)
+    emit_lea_indexed(rcx, r15, r14, 0, 0)
+    emit_alu_rr(0x29, rcx, r12)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_byte(rcx, 0)
+    emit_mov_rr(rax, r15)
+    emit_add_rsp(48)
+    emit_pop(r15)
+    emit_pop(r14)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
+fn emit_rt_find() {
+    // in: rcx = s, rdx = needle; out: rax = first byte
+    // offset or -1. Empty needle matches at 0. Naive
+    // scan: subset strings are arena-bounded.
+    label_define(rt_find_label)
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_push(r14)
+    emit_push(r15)
+    emit_sub_rsp(48)
+    emit_mov_rr(rbx, rcx)
+    emit_mov_rr(r12, rdx)
+    emit_call_rel(rt_strlen_label)
+    emit_mov_rr(r13, rax)
+    emit_mov_rr(rcx, r12)
+    emit_call_rel(rt_strlen_label)
+    emit_mov_rr(r14, rax)
+    emit_xor_rr(r15, r15)
+    let outer = label_new()
+    let inner = label_new()
+    let found = label_new()
+    let next_i = label_new()
+    let missing = label_new()
+    let done = label_new()
+    label_define(outer)
+    emit_mov_rr(rax, r13)
+    emit_alu_rr(0x29, rax, r14)
+    emit_alu_rr(0x39, r15, rax)
+    emit_jcc(15, missing)
+    emit_xor_rr(rcx, rcx)
+    label_define(inner)
+    emit_alu_rr(0x39, rcx, r14)
+    emit_jcc(3, found)
+    emit_mov_rr(rax, r15)
+    emit_alu_rr(0x01, rax, rcx)
+    emit_load_byte(r8, rbx, rax)
+    emit_load_byte(r9, r12, rcx)
+    emit_alu_rr(0x39, r8, r9)
+    emit_jcc(5, next_i)
+    emit_alu_imm(0, rcx, 1)
+    emit_jmp_rel(inner)
+    label_define(next_i)
+    emit_alu_imm(0, r15, 1)
+    emit_jmp_rel(outer)
+    label_define(found)
+    emit_mov_rr(rax, r15)
+    emit_jmp_rel(done)
+    label_define(missing)
+    emit_mov_imm(rax, -1)
+    label_define(done)
+    emit_add_rsp(48)
+    emit_pop(r15)
+    emit_pop(r14)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
+fn emit_rt_starts() {
+    // in: rcx = s, rdx = prefix; out: rax = 1 or 0
+    label_define(rt_starts_label)
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_sub_rsp(48)
+    emit_mov_rr(rbx, rcx)
+    emit_mov_rr(r12, rdx)
+    emit_mov_rr(rcx, r12)
+    emit_call_rel(rt_strlen_label)
+    emit_mov_rr(r13, rax)
+    emit_xor_rr(rax, rax)
+    let top = label_new()
+    let yes = label_new()
+    let no = label_new()
+    let done = label_new()
+    label_define(top)
+    emit_alu_rr(0x39, rax, r13)
+    emit_jcc(3, yes)
+    emit_load_byte(r8, rbx, rax)
+    emit_load_byte(r9, r12, rax)
+    emit_alu_rr(0x39, r8, r9)
+    emit_jcc(5, no)
+    emit_alu_imm(0, rax, 1)
+    emit_jmp_rel(top)
+    label_define(yes)
+    emit_mov_imm32(rax, 1)
+    emit_jmp_rel(done)
+    label_define(no)
+    emit_xor_rr(rax, rax)
+    label_define(done)
+    emit_add_rsp(48)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
+fn emit_rt_ends() {
+    // in: rcx = s, rdx = suffix; out: rax = 1 or 0
+    label_define(rt_ends_label)
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_push(r14)
+    emit_sub_rsp(56)
+    emit_mov_rr(rbx, rcx)
+    emit_mov_rr(r12, rdx)
+    emit_call_rel(rt_strlen_label)
+    emit_mov_rr(r13, rax)
+    emit_mov_rr(rcx, r12)
+    emit_call_rel(rt_strlen_label)
+    emit_mov_rr(r14, rax)
+    emit_alu_rr(0x39, r14, r13)
+    let no = label_new()
+    emit_jcc(7, no)
+    emit_alu_rr(0x29, r13, r14)
+    emit_xor_rr(rax, rax)
+    let top = label_new()
+    let yes = label_new()
+    let done = label_new()
+    label_define(top)
+    emit_alu_rr(0x39, rax, r14)
+    emit_jcc(3, yes)
+    emit_mov_rr(rcx, r13)
+    emit_alu_rr(0x01, rcx, rax)
+    emit_load_byte(r8, rbx, rcx)
+    emit_load_byte(r9, r12, rax)
+    emit_alu_rr(0x39, r8, r9)
+    emit_jcc(5, no)
+    emit_alu_imm(0, rax, 1)
+    emit_jmp_rel(top)
+    label_define(yes)
+    emit_mov_imm32(rax, 1)
+    emit_jmp_rel(done)
+    label_define(no)
+    emit_xor_rr(rax, rax)
+    label_define(done)
+    emit_add_rsp(56)
+    emit_pop(r14)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
+fn emit_rt_repeat() {
+    // in: rcx = s, rdx = n; out: rax = s repeated n
+    // times. n <= 0 or empty s gives "". A result past
+    // the arena traps with the seed's message.
+    label_define(rt_repeat_label)
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_push(r14)
+    emit_push(r15)
+    emit_sub_rsp(48)
+    emit_mov_rr(rbx, rcx)
+    emit_mov_rr(r12, rdx)
+    let empty = label_new()
+    emit_alu_rr(0x85, r12, r12)
+    emit_jcc(14, empty)
+    emit_mov_rr(rcx, rbx)
+    emit_call_rel(rt_strlen_label)
+    emit_mov_rr(r13, rax)
+    emit_alu_rr(0x85, r13, r13)
+    emit_jcc(4, empty)
+    emit_mov_imm32(rax, 16777216)
+    emit_xor_rr(rdx, rdx)
+    emit_unary(6, r13)
+    emit_alu_rr(0x39, r12, rax)
+    let fits = label_new()
+    emit_jcc(6, fits)
+    emit_lea_data(rcx, trap_repeat)
+    emit_mov_imm32(rdx, 25)
+    emit_call_rel(rt_trap_label)
+    label_define(fits)
+    emit_mov_rr(r14, r13)
+    emit_imul_rr(r14, r12)
+    emit_mov_rr(rcx, r14)
+    emit_alu_imm(0, rcx, 1)
+    emit_call_rel(rt_alloc_label)
+    emit_mov_rr(r15, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_mem(rsp, 40, rax)
+    let top = label_new()
+    let done = label_new()
+    label_define(top)
+    emit_mov_load_mem(rax, rsp, 40)
+    emit_alu_rr(0x39, rax, r12)
+    emit_jcc(3, done)
+    emit_mov_rr(rcx, rax)
+    emit_imul_rr(rcx, r13)
+    emit_alu_rr(0x01, rcx, r15)
+    emit_mov_rr(rdx, rbx)
+    emit_mov_rr(r8, r13)
+    emit_call_rel(rt_memcpy_label)
+    emit_mov_load_mem(rax, rsp, 40)
+    emit_alu_imm(0, rax, 1)
+    emit_mov_store_mem(rsp, 40, rax)
+    emit_jmp_rel(top)
+    label_define(done)
+    emit_lea_indexed(rcx, r15, r14, 0, 0)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_byte(rcx, 0)
+    emit_mov_rr(rax, r15)
+    emit_add_rsp(48)
+    emit_pop(r15)
+    emit_pop(r14)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+    label_define(empty)
+    emit_mov_imm32(rcx, 1)
+    emit_call_rel(rt_alloc_label)
+    emit_add_rsp(48)
+    emit_pop(r15)
+    emit_pop(r14)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
 fn emit_trap_call(msg: int, length: int) {
     if push_depth % 2 != 0 {
         emit_sub_rsp(8)
@@ -840,12 +1462,23 @@ fn expr_win(i: int) -> int {
     if k == "array" {
         // Header first, then each element evaluated left
         // to right and pushed, like the native backend.
+        // The first element decides int vs string array;
+        // an empty literal stays an int array, matching
+        // the checker (no empty string array spelling).
         emit_rt_call(rt_arr_new_label)
         lower_push(rax)
+        let mut elem = 1
+        let mut seen = false
         let mut p = a
         while p >= 0 {
             let t = expr_win(p)
-            if t != 1 {
+            if !seen {
+                if t != 1 && t != 2 {
+                    fail_win("array element type")
+                }
+                elem = t
+                seen = true
+            } else if t != elem {
                 fail_win("array element type")
             }
             emit_mov_rr(rdx, rax)
@@ -854,11 +1487,11 @@ fn expr_win(i: int) -> int {
             p = nnext[p]
         }
         lower_pop(rax)
-        return 3
+        return elem + 2
     }
     if k == "index" {
         let bt = expr_win(a)
-        if bt != 3 {
+        if bt != 3 && bt != 4 {
             fail_win("indexing non-array")
         }
         lower_push(rax)
@@ -872,7 +1505,7 @@ fn expr_win(i: int) -> int {
         emit_rt_call(rt_arr_elem_label)
         emit_mov_load_mem(rax, rax, 0)
         lower_pop(rcx)
-        return 1
+        return bt - 2
     }
     fail_win("expression " + k + " at line " + str(nline[i]))
     return 0
@@ -888,8 +1521,8 @@ fn check_alias_win(rhs: int) {
         return
     }
     let li = find_local(ntext[rhs])
-    if li >= 0 && local_kinds[li] == 3 &&
-       local_mut[li] == 0 {
+    if li >= 0 && (local_kinds[li] == 3 ||
+       local_kinds[li] == 4) && local_mut[li] == 0 {
         fail_win("mutable alias of immutable " +
             ntext[rhs])
     }
@@ -1015,9 +1648,11 @@ fn index_assign_win(a: int, b: int, cop: string) -> int {
         fail_win("assignment target")
     }
     let li = find_local(ntext[base])
-    if li < 0 || local_kinds[li] != 3 {
+    if li < 0 || (local_kinds[li] != 3 &&
+       local_kinds[li] != 4) {
         fail_win("assignment target")
     }
+    let elem = local_kinds[li] - 2
     if local_mut[li] == 0 {
         fail_win("assignment to immutable " + ntext[base])
     }
@@ -1036,15 +1671,24 @@ fn index_assign_win(a: int, b: int, cop: string) -> int {
         emit_mov_load_mem(rax, rax, 0)
         lower_push(rax)
         let rt = expr_win(b)
-        if rt != 1 {
+        if rt != elem {
             fail_win("assignment type")
         }
-        emit_mov_rr(rcx, rax)
-        lower_pop(rax)
-        combine_int(cop)
+        if elem == 2 {
+            if cop != "+" {
+                fail_win("compound assignment type")
+            }
+            emit_mov_rr(rdx, rax)
+            lower_pop(rcx)
+            emit_rt_call(rt_strcat_label)
+        } else {
+            emit_mov_rr(rcx, rax)
+            lower_pop(rax)
+            combine_int(cop)
+        }
     } else {
         let rt = expr_win(b)
-        if rt != 1 {
+        if rt != elem {
             fail_win("assignment type")
         }
     }
@@ -1059,7 +1703,7 @@ fn index_assign_win(a: int, b: int, cop: string) -> int {
     lower_pop(rcx)
     lower_pop(rcx)
     lower_pop(rcx)
-    return 1
+    return elem
 }
 
 fn bin_win(i: int) -> int {
@@ -1090,6 +1734,19 @@ fn bin_win(i: int) -> int {
             fail_win("assignment target")
         }
         let lt = load_ident_kind(ntext[a])
+        if lt == 2 && op == "+=" {
+            // Target read once, before the right side.
+            lower_push(rax)
+            let rt = expr_win(b)
+            if rt != 2 {
+                fail_win("assignment type")
+            }
+            emit_mov_rr(rdx, rax)
+            lower_pop(rcx)
+            emit_rt_call(rt_strcat_label)
+            store_ident(ntext[a], 2)
+            return 2
+        }
         if lt != 1 {
             fail_win("compound assignment type")
         }
@@ -1140,14 +1797,14 @@ fn bin_win(i: int) -> int {
     emit_mov_rr(rcx, rax)
     lower_pop(rax)
     if op == "==" || op == "!=" {
-        if lt != rt || lt == 3 {
+        if lt != rt || lt == 3 || lt == 4 {
             fail_win("operand types for " + op)
         }
         if lt == 2 {
             // rax = left ptr, rcx = right ptr
             emit_mov_rr(rdx, rcx)
             emit_mov_rr(rcx, rax)
-            emit_call_rel(rt_strcmp_label)
+            emit_rt_call(rt_strcmp_label)
             emit_alu_rr(0x85, rax, rax)
         } else {
             emit_alu_rr(0x39, rax, rcx)
@@ -1171,6 +1828,12 @@ fn bin_win(i: int) -> int {
         else { emit_setcc(13, rax) }
         emit_movzx_byte(rax, rax)
         return 6
+    }
+    if op == "+" && lt == 2 && rt == 2 {
+        emit_mov_rr(rdx, rcx)
+        emit_mov_rr(rcx, rax)
+        emit_rt_call(rt_strcat_label)
+        return 2
     }
     if lt != 1 || rt != 1 {
         if lt == 2 || rt == 2 {
@@ -1254,7 +1917,7 @@ fn call_win(i: int, stmt_pos: bool) -> int {
             fail_win("arity len")
         }
         let t = expr_win(first_arg)
-        if t == 3 {
+        if t == 3 || t == 4 {
             emit_mov_load_mem(rax, rax, 0)
             return 1
         }
@@ -1276,9 +1939,11 @@ fn call_win(i: int, stmt_pos: bool) -> int {
             fail_win("push target")
         }
         let li = find_local(ntext[first_arg])
-        if li < 0 || local_kinds[li] != 3 {
+        if li < 0 || (local_kinds[li] != 3 &&
+           local_kinds[li] != 4) {
             fail_win("push target")
         }
+        let elem = local_kinds[li] - 2
         if local_mut[li] == 0 {
             fail_win("push to immutable " +
                 ntext[first_arg])
@@ -1289,7 +1954,7 @@ fn call_win(i: int, stmt_pos: bool) -> int {
         expr_win(first_arg)
         lower_push(rax)
         let t = expr_win(nnext[first_arg])
-        if t != 1 {
+        if t != elem {
             fail_win("push value type")
         }
         emit_mov_rr(rdx, rax)
@@ -1297,6 +1962,91 @@ fn call_win(i: int, stmt_pos: bool) -> int {
         emit_rt_call(rt_arr_push_label)
         lower_pop(rcx)
         return 7
+    }
+
+    if name == "slice" || name == "byte_at" ||
+       name == "chr" || name == "str" ||
+       name == "upper" || name == "lower" ||
+       name == "trim" || name == "contains" ||
+       name == "starts_with" || name == "ends_with" ||
+       name == "index_of" || name == "repeat" {
+        // Arguments evaluate left to right and are pushed,
+        // then loaded into rcx/rdx/r8 for the runtime.
+        let mut want = 1
+        if name == "slice" { want = 3 }
+        if name == "byte_at" || name == "contains" ||
+           name == "starts_with" || name == "ends_with" ||
+           name == "index_of" || name == "repeat" {
+            want = 2
+        }
+        if nargs != want {
+            fail_win("arity " + name)
+        }
+        let mut p = first_arg
+        let mut ai = 0
+        while p >= 0 {
+            let t = expr_win(p)
+            let mut need = 2
+            if name == "chr" || name == "str" {
+                need = 1
+            }
+            if name == "slice" && ai > 0 { need = 1 }
+            if name == "byte_at" && ai == 1 { need = 1 }
+            if name == "repeat" && ai == 1 { need = 1 }
+            if t != need {
+                fail_win("argument type " + name)
+            }
+            lower_push(rax)
+            ai += 1
+            p = nnext[p]
+        }
+        emit_mov_load_mem(rcx, rsp, 8 * (want - 1))
+        if want > 1 {
+            emit_mov_load_mem(rdx, rsp, 8 * (want - 2))
+        }
+        if want > 2 {
+            emit_mov_load_mem(r8, rsp, 0)
+        }
+        if name == "slice" {
+            emit_rt_call(rt_slice_label)
+        } else if name == "byte_at" {
+            emit_rt_call(rt_byte_at_label)
+        } else if name == "chr" {
+            emit_rt_call(rt_chr_label)
+        } else if name == "str" {
+            emit_rt_call(rt_str_int_label)
+        } else if name == "upper" {
+            emit_mov_imm32(rdx, 1)
+            emit_rt_call(rt_case_label)
+        } else if name == "lower" {
+            emit_xor_rr(rdx, rdx)
+            emit_rt_call(rt_case_label)
+        } else if name == "trim" {
+            emit_rt_call(rt_trim_label)
+        } else if name == "contains" {
+            emit_rt_call(rt_find_label)
+            emit_alu_imm(7, rax, 0)
+            emit_setcc(13, rax)
+            emit_movzx_byte(rax, rax)
+        } else if name == "index_of" {
+            emit_rt_call(rt_find_label)
+        } else if name == "starts_with" {
+            emit_rt_call(rt_starts_label)
+        } else if name == "ends_with" {
+            emit_rt_call(rt_ends_label)
+        } else {
+            emit_rt_call(rt_repeat_label)
+        }
+        emit_add_rsp(8 * want)
+        push_depth -= want
+        if name == "byte_at" || name == "index_of" {
+            return 1
+        }
+        if name == "contains" || name == "starts_with" ||
+           name == "ends_with" {
+            return 6
+        }
+        return 2
     }
     if find_local(name) >= 0 {
         fail_win("variable shadows function " + name)
@@ -1444,8 +2194,8 @@ fn stmt_win(i: int) {
             fail_win("reserved name " + ntext[i])
         }
         let t = expr_win(a)
-        if t != 3 {
-            fail_win("for needs int array")
+        if t != 3 && t != 4 {
+            fail_win("for needs array")
         }
         next_slot += 1
         let snap_slot = next_slot
@@ -1475,7 +2225,7 @@ fn stmt_win(i: int) {
         next_slot += 1
         let saved = len(local_names)
         push(local_names, ntext[i])
-        push(local_kinds, 1)
+        push(local_kinds, t - 2)
         push(local_mut, 0)
         push(local_slots, next_slot)
         let top = label_new()
@@ -1796,6 +2546,10 @@ fn lower_program_win(prog: int) {
     trap_index_mid = pool_trap(" (len ")
     trap_index_end = pool_trap(")\n")
     trap_index_plain = pool_trap("index out of bounds\n")
+    trap_slice = pool_trap("slice out of bounds\n")
+    trap_byte = pool_trap("byte index out of bounds\n")
+    trap_chr = pool_trap("chr out of range\n")
+    trap_repeat = pool_trap("repeat: result too large\n")
     let mut gi = 1
     while gi < len(glob_names) {
         data_align(8)
@@ -1819,6 +2573,17 @@ fn lower_program_win(prog: int) {
     rt_arr_push_label = label_new()
     rt_arr_elem_label = label_new()
     rt_write_int_label = label_new()
+    rt_strcat_label = label_new()
+    rt_slice_label = label_new()
+    rt_byte_at_label = label_new()
+    rt_chr_label = label_new()
+    rt_str_int_label = label_new()
+    rt_case_label = label_new()
+    rt_trim_label = label_new()
+    rt_find_label = label_new()
+    rt_starts_label = label_new()
+    rt_ends_label = label_new()
+    rt_repeat_label = label_new()
     // Entry stub: rsp % 16 == 8 from the loader; sub 40
     // makes rsp % 16 == 0 with shadow space for imports.
     emit_sub_rsp(40)
@@ -1852,6 +2617,17 @@ fn lower_program_win(prog: int) {
     emit_rt_arr_push()
     emit_rt_write_int()
     emit_rt_arr_elem()
+    emit_rt_strcat()
+    emit_rt_slice()
+    emit_rt_byte_at()
+    emit_rt_chr()
+    emit_rt_str_int()
+    emit_rt_case()
+    emit_rt_trim()
+    emit_rt_find()
+    emit_rt_starts()
+    emit_rt_ends()
+    emit_rt_repeat()
     let mut i = nchild[prog]
     while i >= 0 {
         if nkind[i] == "fn" {
