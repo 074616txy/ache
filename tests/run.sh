@@ -1585,6 +1585,29 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-selfcmp" "$T/ache-selfcmp.c"
 1" ] || { echo "FAIL self-comparison"; exit 1; }
 check_diff "$T/ache-selfcmp.ache"
 emit_diff "$T/ache-selfcmp.ache"
+# an equality condition is emitted parenthesised like every other
+# operator -- if ((x == 1)) -- which clang reads as a mistyped
+# assignment and rejects under -Werror (-Wparentheses-equality);
+# gcc does not warn, so this needs clang when it is available.
+# examples/arrays.ache (if x == 1) is the same shape
+printf 'fn main() { let mut i = 0 while i == 0 { i = 1 } if i == 1 { print(i) } let f = 1.5 if f == 1.5 { print(f) } let b = true if b == true { print(b) } }
+' > "$T/ache-eqcond.ache"
+"$SEED" emit-c "$T/ache-eqcond.ache" > "$T/ache-eqcond.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-eqcond" "$T/ache-eqcond.c"
+[ "$("$T/ache-eqcond")" = "1
+1.5
+1" ] || { echo "FAIL equality condition"; exit 1; }
+if command -v clang > /dev/null 2>&1; then
+    clang -O2 -Wall -Wextra -Werror -o "$T/ache-eqcond-clang" "$T/ache-eqcond.c"
+    [ "$("$T/ache-eqcond-clang")" = "1
+1.5
+1" ] || { echo "FAIL equality condition (clang)"; exit 1; }
+    "$SEED" emit-c examples/arrays.ache > "$T/ache-arrays-clang.c"
+    clang -O2 -Wall -Wextra -Werror -o "$T/ache-arrays-clang" "$T/ache-arrays-clang.c"
+    "$T/ache-arrays-clang" | diff - tests/arrays.expected
+fi
+check_diff "$T/ache-eqcond.ache"
+emit_diff "$T/ache-eqcond.ache"
 # a constant out-of-bounds byte_at/slice is a runtime trap, not
 # a compile error: inlined into main, the C compiler can prove
 # the access out of bounds and -Werror array-bounds would
@@ -1692,6 +1715,40 @@ expect_fail 1 "trap order ran" "$T/ache-traporder" > "$T/ache-traporder.out" 2> 
 [ ! -s "$T/ache-traporder.out" ] || { echo "FAIL right side ran before left trap"; exit 1; }
 grep -q "division by zero" "$T/ache-traporder.err" || { echo "FAIL trap order message"; exit 1; }
 emit_diff "$T/ache-traporder.ache"
+# constant folding: pure constant subtrees fold to one literal,
+# literal string concatenation becomes adjacent C literals, and a
+# provably safe constant divisor/shift drops the runtime trap
+# check -- but a divisor of -1 keeps ache_div (INT64_MIN / -1
+# traps), and trapping constants stay runtime traps
+printf '%s\n' 'fn main() { print(1 + 2 * 3) print(100 / 7) print(1 << 10) print("hello" + " " + "world") print(len("hello")) print(byte_at("hello", 1)) print(9223372036854775807 + 1) let mut x = 41 print(x / 2) print(x % 2) print(x << 3) x /= 4 print(x) print(x / -1) let a = [1, 2, 3] print(len(a)) print(2 < 3) print("abc" == "abc") }' > "$T/ache-fold.ache"
+"$SEED" emit-c "$T/ache-fold.ache" > "$T/ache-fold.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-fold" "$T/ache-fold.c"
+[ "$("$T/ache-fold")" = "7
+14
+1024
+hello world
+5
+101
+-9223372036854775808
+20
+1
+328
+10
+-10
+3
+1
+1" ] || { echo "FAIL constant folding"; "$T/ache-fold"; exit 1; }
+grep -qF 'puts("hello" " " "world")' "$T/ache-fold.c" || { echo "FAIL literal concat not adjacent literals"; exit 1; }
+grep -qF '(ache_v_x / 2LL)' "$T/ache-fold.c" || { echo "FAIL safe divisor kept ache_div"; exit 1; }
+grep -qF 'ache_div(ache_v_x, -1LL)' "$T/ache-fold.c" || { echo "FAIL divisor -1 lost its trap check"; exit 1; }
+grep -qF 'INT64_MIN' "$T/ache-fold.c" || { echo "FAIL folded INT64_MIN spelling"; exit 1; }
+emit_diff "$T/ache-fold.ache"
+printf 'fn main() { print(1 << 64) }\n' > "$T/ache-foldtrap.ache"
+"$SEED" emit-c "$T/ache-foldtrap.ache" > "$T/ache-foldtrap.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-foldtrap" "$T/ache-foldtrap.c"
+expect_fail 1 "constant shift trap folded away" "$T/ache-foldtrap" > "$T/ache-foldtrap.out" 2> "$T/ache-foldtrap.err"
+grep -q "shift count out of range" "$T/ache-foldtrap.err" || { echo "FAIL constant shift trap message"; exit 1; }
+emit_diff "$T/ache-foldtrap.ache"
 printf 'struct Point { x: int, y: int }\nlet mut n = 0\nfn next() -> int { n = n + 1 return n }\nfn take(p: Point, k: int) -> int { return p.x * 10 + p.y + k }\nfn main() { let mut q = Point(0, 0) let p = Point(3, 4) print(take(q = p, next())) print(take(match next() { 2 => q = Point(5, 6), _ => Point(9, 9) }, next())) }\n' > "$T/ache-assignarg.ache"
 "$SEED" emit-c "$T/ache-assignarg.ache" > "$T/ache-assignarg.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-assignarg" "$T/ache-assignarg.c"
