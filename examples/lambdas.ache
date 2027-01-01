@@ -1,0 +1,18 @@
+fn apply(f: fn(int) -> int, x: int) -> int {
+    return f(x)
+}
+
+fn adder(n: int) -> fn(int) -> int {
+    return |x: int| -> int { return x + n }
+}
+
+fn main() {
+    let mut base = 10
+    let add = |x: int| -> int { return x + base }
+    base = 99
+    print(add(1))
+    print(apply(add, 2))
+    let add5 = adder(5)
+    print(add5(3))
+    print((|x: int| x * 2)(21))
+}

@@ -772,7 +772,7 @@ for op in lex parse; do
     timeout 30 env -i PATH=/none ./N3 build "$op.ache" -o "$op.bin"
     for f in lex.ache parse.ache check.ache emit.ache elf.ache native.ache \
              arrays.ache enums.ache fib.ache globals.ache hello.ache \
-             io.ache maps.ache match.ache strings.ache structs.ache types.ache \
+             io.ache lambdas.ache maps.ache match.ache strings.ache structs.ache types.ache \
              vision-hello.ache; do
         "$tmp/seed" "$op" "$f" >"$tmp/reference.out"
         timeout 30 env -i PATH=/none "./$op.bin" "$f" >"$tmp/actual.out"
@@ -6515,6 +6515,25 @@ integer literal out of range 9223372036854775808_0|fn main() -> int { print(-922
 integer literal out of range 0x80000000000000000|fn main() -> int { print(match 0 { -0x80000000000000000 => 1, _ => 2 }) return 0 }
 EOF
 cat >intmin.ache <<'EOF'
+
+# Lambda and fn-type shapes reject cleanly in the native subset:
+# rc 1, no output file, named diagnostic.
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >lambdabad.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 lambdabad.ache lambdabad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e lambdabad.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $name" "$tmp/err"
+done <<'EOF'
+type fn|fn apply(f: fn(int) -> int) -> int { return f(1) } fn main() -> int { print(apply(|x: int| -> int { return x })) return 0 }
+unknown variable f|fn main() -> int { let f = |x: int| -> int { return x + 1 } print(f(1)) return 0 }
+EOF
+echo "PASS native lambda rejections"
+# copy() duplicates arrays (int and string) and strings; a mutable
+# binding may not alias an immutable array, and pushing to an
+# immutable array rejects, matching the checker.
+cat >copy.ache <<'EOF'
 fn main() -> int {
     print(-9223372036854775808)
     print(-0x8000000000000000)

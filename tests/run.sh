@@ -802,7 +802,7 @@ for f in examples/arrays.ache examples/enums.ache examples/fib.ache \
          examples/globals.ache examples/hello.ache examples/io.ache \
          examples/maps.ache \
          examples/match.ache examples/strings.ache examples/structs.ache \
-         examples/types.ache \
+         examples/types.ache examples/lambdas.ache \
          compiler/lex.ache compiler/parse.ache; do
     "$SEED" check "$f" > /dev/null
 done
@@ -1586,6 +1586,12 @@ printf 'fn f(r: Result[int,string]) -> Result[int,int] {\n    let x = r?\n    re
 diag_golden tryerr 2:14 "$T/ache-diag-tryerr.ache"
 printf 'fn f() -> Option[int] {\n    return Some(None?)\n}\nfn main() { print(0) }\n' > "$T/ache-diag-trynone.ache"
 diag_golden trynone 2:21 "$T/ache-diag-trynone.ache"
+diag_golden immut 3:7 "$T/ache-diag-immut.ache"
+diag_golden armtype 4:9 "$T/ache-diag-armtype.ache"
+diag_golden arrelem 2:14 "$T/ache-diag-arrelem.ache"
+diag_golden lambda 2:14 "$T/ache-diag-lambda.ache"
+diag_golden cyclic 1:8 "$T/ache-diag-cyclic.ache"
+diag_golden nomain 1:1 "$T/ache-diag-nomain.ache"
 # Reserved words held for the type foundation (map, Option,
 # Result, Ok, Err, void, never, array) are rejected in every
 # declaration position, anchored at the name; the type names
@@ -1921,6 +1927,66 @@ for src in \
     expect_fail 1 "bad try program accepted: $src" "$SEED" check "$T/ache-try-bad.ache" 2>/dev/null
     check_diff "$T/ache-try-bad.ache"
     emit_diff "$T/ache-try-bad.ache"
+done
+# lambda foundation: typed params, fn type annotations, snapshot
+# captures (mutation after creation is not observed), call through
+# a variable, fn parameters and returns, nested capture
+printf '%s\n' 'fn apply(f: fn(int) -> int, x: int) -> int { return f(x) }' \
+  'fn adder(n: int) -> fn(int) -> int { return |x: int| -> int { return x + n } }' \
+  'fn main() {' \
+  '    let mut base = 10' \
+  '    let add: fn(int) -> int = |x: int| -> int { return x + base }' \
+  '    base = 99' \
+  '    print(add(1))' \
+  '    print(apply(add, 2))' \
+  '    print(adder(5)(3))' \
+  '    let twice = |f: fn(int) -> int| -> fn(int) -> int { return |x: int| -> int { return f(f(x)) } }' \
+  '    print(twice(add)(0))' \
+  '    print((|x: int| x * 2)(21))' \
+  '    let greet = |name: string| -> string { return "hi " + name }' \
+  '    print(greet("ache"))' \
+  '}' > "$T/ache-lambda-ok.ache"
+check_diff "$T/ache-lambda-ok.ache"
+emit_diff "$T/ache-lambda-ok.ache"
+"$SEED" emit-c "$T/ache-lambda-ok.ache" > "$T/ache-lambda-ok.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-lambda-ok" "$T/ache-lambda-ok.c"
+[ "$($TO "$T/ache-lambda-ok")" = "11
+12
+8
+20
+42
+hi ache" ] || { echo "FAIL lambda output"; $TO "$T/ache-lambda-ok"; exit 1; }
+"$SEED" pack "$T/ache-lambda-ok.ache" "$T/ache-lambda-ok.acheb" > /dev/null
+"$SEED" dump "$T/ache-lambda-ok.acheb" > "$T/ache-lambda-ok.dump"
+"$SEED" parse "$T/ache-lambda-ok.ache" > "$T/ache-seed.ast"
+diff "$T/ache-seed.ast" "$T/ache-lambda-ok.dump"
+grep -qF '(lambda' "$T/ache-lambda-ok.dump" || { echo "FAIL lambda node lost in pack"; exit 1; }
+grep -qF '(fntype' "$T/ache-lambda-ok.dump" || { echo "FAIL fntype node lost in pack"; exit 1; }
+for src in \
+  'fn main() { let f = |x| x + 1 print(f(1)) }' \
+  'fn main() { let f = |x: int, x: int| -> int { return x } print(f(1, 2)) }' \
+  'fn main() { let f = |x: int| -> int { return x } print(f(1, 2)) }' \
+  'fn main() { let f = |x: int| -> int { return x } print(f("s")) }' \
+  'fn main() { let f: fn(string) -> int = |x: int| -> int { return x } print(f("s")) }' \
+  'fn main() { let xs = [1] let f = |x: int| -> int { return x + xs[0] } print(f(1)) }' \
+  'fn main() { let mut n = 1 let f = |x: int| -> int { n = 2 return x } print(f(1)) }' \
+  'fn main() { let f = |x: int| -> string { return x } print(f(1)) }' \
+  'fn main() { let f = |x: [int]| -> int { return x[0] } print(f([1])) }' \
+  'fn apply(f: fn(int) -> int) -> int { return f("s") } fn main() { print(apply(|x: int| -> int { return x })) }' \
+  'fn main() { let f = |x: int| -> int { return nope } print(f(1)) }' \
+  'fn main() { let f = |print: int| -> int { return print } print(f(1)) }' \
+  'fn main() { print(|x: int| -> int { return x }) }'; do
+    printf '%s\n' "$src" > "$T/ache-lambda-bad.ache"
+    expect_fail 1 "bad lambda program accepted: $src" "$SEED" check "$T/ache-lambda-bad.ache" 2>/dev/null
+    check_diff "$T/ache-lambda-bad.ache"
+    emit_diff "$T/ache-lambda-bad.ache"
+done
+for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
+         "$T/ache-diag-wordenum.ache" "$T/ache-diag-wordfield.ache" \
+         "$T/ache-diag-wordvariant.ache" "$T/ache-diag-wordbind.ache"; do
+    "$SEED" parse "$f" > "$T/ache-seed.ast"
+    "$T/ache-parse" "$f" > "$T/ache-self.ast"
+    diff "$T/ache-seed.ast" "$T/ache-self.ast"
 done
 # a long call chain from a global initializer is not deep nesting
 { i=0; while [ $i -lt 199 ]; do echo "fn f$i() -> int { return f$((i+1))() }"; i=$((i+1)); done
