@@ -1492,6 +1492,34 @@ check_diff "$T/ache-mapkeysty.ache"
 printf 'fn main() { let mut m = map_new() print(map_keys(m, m)) }\n' > "$T/ache-mapkeysarity.ache"
 expect_fail 1 "map_keys arity accepted" "$SEED" check "$T/ache-mapkeysarity.ache" 2>/dev/null
 check_diff "$T/ache-mapkeysarity.ache"
+# map_values builtin: the values in map_keys (sorted-key) order,
+# so keys[i] and values[i] are one entry; empty map, zero and
+# negative values, and a snapshot later map_set cannot reach
+printf 'fn main() { let mut counts = map_new() map_set(counts, "banana", 2) map_set(counts, "apple", 5) map_set(counts, "cherry", 1) map_set(counts, "apple", 7) let ks = map_keys(counts) let vs = map_values(counts) print(len(vs)) for i in 0..len(ks) { print(ks[i] + "=" + str(vs[i])) } print(len(map_values(map_new()))) let mut m = map_new() map_set(m, "b", 0) map_set(m, "a", -3) let snap = map_values(m) print(snap[0]) print(snap[1]) map_set(m, "a", 99) map_set(m, "c", 4) print(snap[0]) print(len(snap)) print(map_values(m)[0]) print(len(map_values(m))) }\n' > "$T/ache-mapvalues.ache"
+"$SEED" emit-c "$T/ache-mapvalues.ache" > "$T/ache-mapvalues.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-mapvalues" "$T/ache-mapvalues.c"
+[ "$("$T/ache-mapvalues")" = "3
+apple=7
+banana=2
+cherry=1
+0
+-3
+0
+-3
+2
+99
+3" ] || { echo "FAIL map_values builtin"; exit 1; }
+[ "$(ACHE_HASH_SEED=1 "$T/ache-mapvalues")" = "$(ACHE_HASH_SEED=999999 "$T/ache-mapvalues")" ] || { echo "FAIL map_values depends on hash seed"; exit 1; }
+check_diff "$T/ache-mapvalues.ache"
+emit_diff "$T/ache-mapvalues.ache"
+reject "map_values type" 'fn main() { print(len(map_values(1))) }'
+check_diff "$T/ache-reject.ache"
+reject "map_values arity" 'fn main() { let mut m = map_new() print(len(map_values(m, m))) }'
+check_diff "$T/ache-reject.ache"
+reject "map_values redefinition" 'fn map_values(m: int) -> int { return m } fn main() { print(1) }'
+check_diff "$T/ache-reject.ache"
+reject "let shadows map_values" 'fn main() { let map_values = 1 print(map_values) }'
+check_diff "$T/ache-reject.ache"
 # map growth across many doublings, then updating every existing key:
 # updates must not lose entries or grow the map, and the old tables
 # are freed on grow (the sum pins the values, map_len pins the count)
