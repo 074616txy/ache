@@ -2244,6 +2244,51 @@ reject "env_has arity" 'fn main() { print(env_has("A", "B")) }'
 check_diff "$T/ache-reject.ache"
 reject "env_get redefinition" 'fn env_get(s: string) -> string { return s } fn main() { print(env_get("A")) }'
 check_diff "$T/ache-reject.ache"
+# arg/arg_count: arg_count includes the program name, arg(0) is
+# that name as invoked, arg(1..) are the arguments (an empty one
+# stays empty), and an index outside 0..arg_count-1 -- negative
+# or past the end -- traps with the exact message, keeping the
+# stdout already written
+printf 'fn main() { print(arg_count()) print(arg(0) == "'"$T"'/ache-arg") print(arg(1)) print(len(arg(2))) print(arg(3)) }\n' > "$T/ache-arg.ache"
+"$SEED" emit-c "$T/ache-arg.ache" > "$T/ache-arg.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-arg" "$T/ache-arg.c"
+[ "$("$T/ache-arg" hello "" world)" = "4
+1
+hello
+0
+world" ] || { echo "FAIL arg builtins"; "$T/ache-arg" hello "" world; exit 1; }
+printf 'fn main() { print(arg_count()) }\n' > "$T/ache-argcount.ache"
+"$SEED" emit-c "$T/ache-argcount.ache" > "$T/ache-argcount.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-argcount" "$T/ache-argcount.c"
+[ "$("$T/ache-argcount")" = "1" ] || { echo "FAIL arg_count with no arguments"; exit 1; }
+check_diff "$T/ache-arg.ache"
+emit_diff "$T/ache-arg.ache"
+printf 'fn main() { print("before") print(arg(1)) print("after") }\n' > "$T/ache-argoob.ache"
+"$SEED" emit-c "$T/ache-argoob.ache" > "$T/ache-argoob.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-argoob" "$T/ache-argoob.c"
+rc=0; "$T/ache-argoob" > "$T/ache-argoob.out" 2> "$T/ache-argoob.err" || rc=$?
+[ $rc -eq 1 ] && [ "$(cat "$T/ache-argoob.out")" = "before" ] && [ "$(cat "$T/ache-argoob.err")" = "arg index out of bounds" ] || { echo "FAIL arg past end rc=$rc"; exit 1; }
+emit_diff "$T/ache-argoob.ache"
+printf 'fn main() { print(arg(0 - 1)) }\n' > "$T/ache-argneg.ache"
+"$SEED" emit-c "$T/ache-argneg.ache" > "$T/ache-argneg.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-argneg" "$T/ache-argneg.c"
+rc=0; "$T/ache-argneg" x > "$T/ache-argneg.out" 2> "$T/ache-argneg.err" || rc=$?
+[ $rc -eq 1 ] && [ ! -s "$T/ache-argneg.out" ] && [ "$(cat "$T/ache-argneg.err")" = "arg index out of bounds" ] || { echo "FAIL arg negative rc=$rc"; exit 1; }
+printf 'fn main() { print(arg(arg_count())) }\n' > "$T/ache-argpast.ache"
+"$SEED" emit-c "$T/ache-argpast.ache" > "$T/ache-argpast.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-argpast" "$T/ache-argpast.c"
+rc=0; "$T/ache-argpast" x > /dev/null 2> "$T/ache-argpast.err" || rc=$?
+[ $rc -eq 1 ] && [ "$(cat "$T/ache-argpast.err")" = "arg index out of bounds" ] || { echo "FAIL arg at arg_count rc=$rc"; exit 1; }
+reject "arg arity" 'fn main() { print(arg()) }'
+check_diff "$T/ache-reject.ache"
+reject "arg string index" 'fn main() { print(arg("1")) }'
+check_diff "$T/ache-reject.ache"
+reject "arg_count arity" 'fn main() { print(arg_count(1)) }'
+check_diff "$T/ache-reject.ache"
+reject "arg redefinition" 'fn arg(i: int) -> string { return "x" } fn main() { print(arg(1)) }'
+check_diff "$T/ache-reject.ache"
+reject "arg_count redefinition" 'fn arg_count() -> int { return 0 } fn main() { print(arg_count()) }'
+check_diff "$T/ache-reject.ache"
 # append_file: creates, then appends without truncating; failure is
 # false, not a trap (same contract as write_file)
 printf 'fn main() { print(write_file("'"$T"'/ache-append.txt", "one\\n")) print(append_file("'"$T"'/ache-append.txt", "two\\n")) print(append_file("'"$T"'/ache-append.txt", "three\\n")) print(read_file("'"$T"'/ache-append.txt")) print(append_file("'"$T"'/ache-no-such-dir/x.txt", "x")) }\n' > "$T/ache-append.ache"
