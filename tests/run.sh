@@ -2961,6 +2961,114 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-chan-trap" "$T/ache-chan-trap.c"
 expect_fail 1 "blocked sender survived close" "$T/ache-chan-trap" > "$T/ache-chan-trap.out" 2> "$T/ache-chan-trap.err"
 printf 'main\nclosed\n' | diff - "$T/ache-chan-trap.out"
 grep -Fxq 'send on closed channel' "$T/ache-chan-trap.err"
+# timers: sleep_ms suspends the calling task (or main) on the
+# scheduler when the program has tasks, and a select timeout
+# arm fires when no arm is ready in time. Wake order follows
+# deadlines, equal deadlines wake in registration order, and
+# a ready arm always beats the timeout. Durations are far
+# apart and assertions are exact stdout order, never elapsed
+# wall time, so scheduler jitter cannot flip them.
+cat > "$T/ache-timers.ache" <<'EOF'
+async fn sleeper(c: chan[string], name: string, ms: int) {
+    sleep_ms(ms)
+    send(c, name)
+}
+async fn ticker(c: chan[int]) {
+    sleep_ms(30)
+    send(c, 1)
+    sleep_ms(30)
+    send(c, 2)
+}
+async fn peer() { print("peer") }
+async fn deferred() {
+    defer { sleep_ms(20) print("deferred woke") }
+    print("deferred body")
+}
+fn main() {
+    let c = chan[string](2)
+    spawn sleeper(c, "long", 300)
+    spawn sleeper(c, "short", 30)
+    print("spawned")
+    print(match recv(c) { Some(s) => s, None => "none" })
+    print(match recv(c) { Some(s) => s, None => "none" })
+    let eq = chan[string](2)
+    spawn sleeper(eq, "first", 40)
+    spawn sleeper(eq, "second", 40)
+    print(match recv(eq) { Some(s) => s, None => "none" })
+    print(match recv(eq) { Some(s) => s, None => "none" })
+    let slow = chan[int](1)
+    spawn ticker(slow)
+    select {
+        v = recv(slow) => { print("early") }
+        timeout(10) => { print("timed out") }
+    }
+    print(match recv(slow) { Some(n) => n, None => -1 })
+    select {
+        v = recv(slow) => { print(match v { Some(n) => n, None => -1 }) }
+        timeout(1000) => { print("late timeout") }
+    }
+    let ready = chan[int](1)
+    send(ready, 7)
+    select {
+        timeout(0) => { print("timeout0") }
+        v = recv(ready) => { print(match v { Some(n) => n, None => -1 }) }
+    }
+    select {
+        timeout(9223372036854775807) => { print("huge timeout") }
+        v = recv(ready) => { print("empty") }
+        send(ready, 8) => { print("sent8") }
+    }
+    spawn peer()
+    sleep_ms(0)
+    print("main after 0")
+    spawn deferred()
+    print("main done")
+}
+EOF
+check_diff "$T/ache-timers.ache"
+emit_diff "$T/ache-timers.ache"
+"$T/ache-emit" "$T/ache-timers.ache" > "$T/ache-timers.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-timers" "$T/ache-timers.c"
+printf 'spawned\nshort\nlong\nfirst\nsecond\ntimed out\n1\n2\n7\nsent8\npeer\nmain after 0\nmain done\ndeferred body\ndeferred woke\n' | diff - <("$T/ache-timers")
+# a lone sleeper is not a deadlock: main returns and the drain
+# waits for the deadline
+cat > "$T/ache-timers-drain.ache" <<'EOF'
+async fn napper() { sleep_ms(30) print("napper woke") }
+fn main() { spawn napper() print("main") }
+EOF
+check_diff "$T/ache-timers-drain.ache"
+emit_diff "$T/ache-timers-drain.ache"
+"$T/ache-emit" "$T/ache-timers-drain.ache" > "$T/ache-timers-drain.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-timers-drain" "$T/ache-timers-drain.c"
+printf 'main\nnapper woke\n' | diff - <("$T/ache-timers-drain")
+for src in \
+  'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } timeout(5) => { print(2) } timeout(6) => { print(3) } } }' \
+  'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } timeout(5) => { print(2) } default => { print(3) } } }' \
+  'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } default => { print(3) } timeout(5) => { print(2) } } }' \
+  'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } timeout() => { print(2) } } }' \
+  'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } timeout(5, 6) => { print(2) } } }' \
+  'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } timeout("x") => { print(2) } } }' \
+  'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } timeout(1.5) => { print(2) } } }' \
+  'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } x = timeout(5) => { print(2) } } }' \
+  'fn main() { select { timeout(5) => { print(2) } } }' \
+  'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } timeout(match recv(c) { Some(n) => n, None => 0 }) => { print(2) } } }' \
+  'async fn f(c: chan[int]) { select { recv(c) => { print(1) } timeout(await g()) => { print(2) } } } async fn g() -> int { return 5 } fn main() { print(1) }'; do
+    printf '%s\n' "$src" > "$T/ache-timers-bad.ache"
+    expect_fail 1 "bad timer program accepted: $src" "$SEED" check "$T/ache-timers-bad.ache" 2>/dev/null
+    check_diff "$T/ache-timers-bad.ache"
+    emit_diff "$T/ache-timers-bad.ache"
+done
+for spec in \
+  'async fn f() { sleep_ms(-1) } fn main() { spawn f() }|sleep_ms: negative duration' \
+  'fn main() { let c = chan[int](0) select { recv(c) => { print(1) } timeout(-1) => { print(2) } } }|select timeout: negative duration'; do
+    printf '%s\n' "${spec%%|*}" > "$T/ache-timers-trap.ache"
+    check_diff "$T/ache-timers-trap.ache"
+    emit_diff "$T/ache-timers-trap.ache"
+    "$T/ache-emit" "$T/ache-timers-trap.ache" > "$T/ache-timers-trap.c"
+    cc -O2 -Wall -Wextra -Werror -o "$T/ache-timers-trap" "$T/ache-timers-trap.c"
+    expect_fail 1 "timer trap did not fire: $spec" "$T/ache-timers-trap" 2> "$T/ache-timers-trap.err"
+    grep -Fxq "${spec##*|}" "$T/ache-timers-trap.err" || { echo "FAIL timer trap message: $spec"; cat "$T/ache-timers-trap.err"; exit 1; }
+done
 # exit paths beyond the example: ? propagation, return value
 # saved before defers, nested defer, lambda isolation
 cat > "$T/ache-defer-order.ache" <<'EOF'

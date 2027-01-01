@@ -10,8 +10,13 @@
 // stored, passed and returned like any other value. Calling
 // an async fn any other way is an error. main may await and
 // spawn, and spawned tasks are drained before main exits,
-// awaited or not. Interleaving is deterministic: tasks
-// switch only at yield and await.
+// awaited or not. sleep_ms suspends the calling task (or
+// main, driving the scheduler) until its deadline instead of
+// blocking the thread, whenever the program has tasks; in a
+// program without async it simply blocks. Tasks wake in
+// deadline order, equal deadlines in registration order.
+// Interleaving is otherwise deterministic: tasks switch only
+// at yield, await, blocking channel operations, and sleep.
 async fn worker(name: string, n: int) -> int {
     defer print(name + " done")
     let mut i = 0
@@ -37,6 +42,11 @@ async fn run() -> int {
     return await double(21)
 }
 
+async fn napper() {
+    sleep_ms(20)
+    print("napper woke")
+}
+
 fn main() {
     print(await run())
     let f: Future[int] = spawn double(10)
@@ -44,5 +54,8 @@ fn main() {
     print(await g)
     print(await f)
     print(await f)
+    spawn napper()
+    sleep_ms(80)
+    print("main slept")
     print("main done")
 }

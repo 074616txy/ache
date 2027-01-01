@@ -8,9 +8,12 @@
 // None; sending on a closed channel traps. select waits on
 // several sends and receives at once and runs the first ready
 // arm in source order; a default arm runs instead of blocking
-// when no arm is ready. Arm operands are evaluated once, in
-// source order, whether or not their arm runs. Interleaving
-// is deterministic, as with yield and await.
+// when no arm is ready, and a timeout(ms) arm runs when no
+// arm becomes ready within ms milliseconds (a ready arm
+// always beats the timeout, and timeout(0) never blocks).
+// Arm operands are evaluated once, in source order, whether
+// or not their arm runs. Interleaving is deterministic, as
+// with yield and await.
 async fn producer(c: chan[int]) {
     send(c, 1)
     send(c, 2)
@@ -52,6 +55,11 @@ fn main() {
                 })
         }
         default => { print("empty") }
+    }
+    let slow = chan[int](0)
+    select {
+        v = recv(slow) => { print("never") }
+        timeout(20) => { print("timed out") }
     }
     print("main done")
 }
