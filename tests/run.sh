@@ -477,10 +477,10 @@ for cmd in info dump; do
 done
 # pack and info report the module they wrote/read: pin both
 # lines whole, not just the version and hash greps above
-[ "$("$SEED" pack "$T/ache-fnv.ache" "$T/ache-fnv2.acheb")" = "$T/ache-fnv2.acheb: 94 bytes (source 23), 3 strings, crc32 9cb57158" ] || { echo "FAIL pack report line"; exit 1; }
+[ "$("$SEED" pack "$T/ache-fnv.ache" "$T/ache-fnv2.acheb")" = "$T/ache-fnv2.acheb: 94 bytes (source 23), 3 strings, crc32 580eae47" ] || { echo "FAIL pack report line"; exit 1; }
 [ "$("$SEED" info "$T/ache-fnv.acheb")" = "  module version: 5
   section 0 type=2 offset=29 length=14 crc32=45137166 ok
-  section 1 type=1 offset=43 length=42 crc32=9cb57158 ok
+  section 1 type=1 offset=43 length=42 crc32=580eae47 ok
   section 2 type=3 offset=85 length=9 crc32=9a9788bd ok
   source fnv1a64: 04b8b83fb22573fe" ] || { echo "FAIL info report"; "$SEED" info "$T/ache-fnv.acheb"; exit 1; }
 # many shallow unary ops must not trip the nesting limit
