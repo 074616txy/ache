@@ -5903,11 +5903,10 @@ done
 echo "PASS native last-eleven arity/kind rejections"
 # Coverage: reserved builtin names against the dispatch arms in
 # call_native (split/join keep their restricted compiler forms),
-# extracted from the source under test. Twelve reserved
-# builtins are not dispatched by the native backend yet; they are
-# pinned by name below so the gap is explicit, never silent:
-# a program using one passes the checker and is then refused
-# cleanly by lowering.
+# extracted from the source under test. Every reserved builtin
+# is dispatched by the native backend; the empty undispatched
+# set is pinned so a future reserved name cannot slip in
+# silently without a native arm.
 awk '/let names = \["print", "len"/{on=1} on{print} \
      on && /for n in names/{exit}' \
     "$root/compiler/check.ache" \
@@ -5917,15 +5916,128 @@ awk '/^fn call_native/{on=1} /^\/\/ Bits of a float literal/{on=0} on' \
     | grep -o 'name == "[a-z_]*"' | sed 's/name == "//;s/"//' \
     | sort -u >"$tmp/dispatch.txt"
 [[ $(wc -l <"$tmp/reserved.txt") == 112 ]]
-[[ $(wc -l <"$tmp/dispatch.txt") == 100 ]]
+[[ $(wc -l <"$tmp/dispatch.txt") == 112 ]]
 comm -23 "$tmp/reserved.txt" "$tmp/dispatch.txt" >"$tmp/undispatched.txt"
-printf '%s\n' lines map_values read_bytes remove_dir round \
-    rsplit_once split_once strip_prefix strip_suffix trim_end \
-    trim_start trunc \
-    >"$tmp/undispatched.expected"
+printf '' >"$tmp/undispatched.expected"
 cmp "$tmp/undispatched.expected" "$tmp/undispatched.txt"
 [[ -z $(comm -13 "$tmp/reserved.txt" "$tmp/dispatch.txt") ]]
-echo "PASS native builtin coverage: 100 of 112 reserved names dispatched"
+echo "PASS native builtin coverage: 112 of 112 reserved names dispatched"
+# The final twelve reserved builtins, differentially against
+# the C backend: trim sides, strip affixes, split_once pair,
+# lines, map_values, round/trunc; read_bytes/remove_dir in
+# twin directories below.
+cat >nb112-pure.ache <<'EOF'
+let mut cur = split("", ",")
+fn show() {
+    print(len(cur))
+    let mut i = 0
+    while i < len(cur) { print("[" + cur[i] + "]") i += 1 }
+}
+fn main() {
+    print("[" + trim_start("  ab  ") + "]")
+    print("[" + trim_end("  ab  ") + "]")
+    print("[" + trim_start("") + "]")
+    print("[" + trim_end("\t\r\n") + "]")
+    print(strip_prefix("foobar", "foo"))
+    print(strip_prefix("foobar", "bar"))
+    print(strip_prefix("foo", "foobar"))
+    print("[" + strip_prefix("foo", "") + "]")
+    print("[" + strip_prefix("foo", "foo") + "]")
+    print(strip_suffix("foobar", "bar"))
+    print(strip_suffix("foobar", "foo"))
+    print("[" + strip_suffix("foo", "foo") + "]")
+    cur = split_once("a=b=c", "=")
+    show()
+    cur = split_once("abc", "=")
+    show()
+    cur = split_once("=abc", "=")
+    show()
+    cur = split_once("abc", "")
+    show()
+    cur = rsplit_once("a=b=c", "=")
+    show()
+    cur = rsplit_once("abc", "")
+    show()
+    cur = lines("a\nb\n")
+    show()
+    cur = lines("a\r\nb\r\n")
+    show()
+    cur = lines("")
+    show()
+    cur = lines("\n")
+    show()
+    cur = lines("a\rb\n")
+    show()
+    cur = lines("a\n\nb")
+    show()
+    let mut m = map_new()
+    map_set(m, "b", 2)
+    map_set(m, "a", 1)
+    map_set(m, "c", 3)
+    let vs = map_values(m)
+    print(len(vs))
+    print(vs[0] + vs[1] * 10 + vs[2] * 100)
+    print(len(map_values(map_new())))
+    print(str_float(trunc(2.75)))
+    print(str_float(trunc(-2.75)))
+    print(str_float(trunc(-0.5)))
+    print(str_float(round(2.5)))
+    print(str_float(round(-2.5)))
+    print(str_float(round(2.4)))
+    print(str_float(round(-0.4)))
+    print(str_float(round(0.5)))
+    print(str_float(round(4503599627370496.0)))
+    print(str_float(round(parse_float("inf"))))
+    print(str_float(trunc(parse_float("nan"))))
+}
+EOF
+run_probe nb112-pure
+cat >nb112-fs.ache <<'EOF'
+fn main() {
+    let bs = read_bytes("data.bin")
+    print(len(bs))
+    let mut i = 0
+    let mut sum = 0
+    while i < len(bs) { sum += bs[i] * (i + 1) i += 1 }
+    print(sum)
+    print(len(read_bytes("empty.bin")))
+    print(mkdir("d1"))
+    print(remove_dir("d1"))
+    print(remove_dir("d1"))
+    print(write_file("f.txt", "x"))
+    print(remove_dir("f.txt"))
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build nb112-fs.ache -o nb112-fs.bin
+"$tmp/seed" emit-c nb112-fs.ache >nb112-fs.c
+cc -O1 nb112-fs.c -o nb112-fs.ref
+mkdir nb112-native nb112-ref
+for d in nb112-native nb112-ref; do
+    printf 'A\0B\xff\n' >"$d/data.bin"
+    : >"$d/empty.bin"
+done
+cp nb112-fs.bin nb112-native/prog
+cp nb112-fs.ref nb112-ref/prog
+(cd nb112-native && timeout 30 env -i PATH=/none ./prog) \
+    >"$tmp/actual.out" 2>"$tmp/actual.err"
+(cd nb112-ref && timeout 30 env -i PATH=/none ./prog) \
+    >"$tmp/reference.out" 2>"$tmp/reference.err"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+[[ ! -e nb112-native/d1 && ! -e nb112-ref/d1 ]]
+for src in 'fn main() { print(lines(1)) }' \
+           'fn main() { print(trim_start("a", "b")) }' \
+           'fn main() { print(strip_prefix("a")) }' \
+           'fn main() { print(split_once("a", 1)) }' \
+           'fn main() { print(map_values(1)) }' \
+           'fn main() { print(read_bytes(1)) }' \
+           'fn main() { print(remove_dir(1)) }' \
+           'fn main() { print(round(1)) }' \
+           'fn main() { print(trunc("x")) }'; do
+    printf '%s\n' "$src" >nb112-reject.ache
+    seed_reject nb112-reject.ache
+done
+echo "PASS native final-twelve builtin probes"
 # The same clean rejection for shapes the checker rejects outside
 # maps: reserved names beyond the dispatched builtins, assignment
 # through an immutable or non-identifier index base, a local
