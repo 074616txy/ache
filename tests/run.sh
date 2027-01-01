@@ -5079,6 +5079,246 @@ else
 fi
 echo "PASS linux-arm64 target driver"
 
+# Wasm driver: compiler/native/wasi.ache lowers the
+# int/fn/print subset to a wasm32 module for WASI
+# preview1 hosts, assembled by markers like the other
+# target drivers (parser, the module writer in
+# wasm.ache, subset lowering) and seed-compiled.
+# Validation is structural (python3 module parse,
+# determinism, CLI parity, clean subset rejection) plus
+# real execution under node WASI when node is installed;
+# without node the execution check is skipped, not
+# faked. Node execution proves the module instantiates
+# and runs under a WASI host; it does not prove browser
+# acceptance, which has no WASI imports.
+"$SEED" check compiler/native/wasm.ache > /dev/null
+"$SEED" emit-c compiler/native/wasm.ache > "$T/ache-wasm-demo.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-wasm-demo" "$T/ache-wasm-demo.c"
+$TO "$T/ache-wasm-demo" "$T/ache-wasm-hello.wasm"
+$TO "$T/ache-wasm-demo" "$T/ache-wasm-hello2.wasm"
+cmp "$T/ache-wasm-hello.wasm" "$T/ache-wasm-hello2.wasm"
+{
+    awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+    awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/native/wasm.ache
+    awk '/^\/\/ ---- Wasm writer/{on=1} /^fn main\(\)/{on=0} on' compiler/native/wasm.ache
+    cat compiler/native/wasi.ache
+} > "$T/ache-wasi.ache"
+"$SEED" check "$T/ache-wasi.ache" > /dev/null
+"$SEED" emit-c "$T/ache-wasi.ache" > "$T/ache-wasi.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-wasi" "$T/ache-wasi.c"
+cat > "$T/ache-wasm-fib.ache" <<'EOF'
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+let mut total = 0
+let greeting = "hello, wasm"
+fn main() -> int {
+    print(greeting)
+    let mut i = 0
+    while i < 10 {
+        print(fib(i))
+        i += 1
+    }
+    i = 1
+    while i <= 100 {
+        total += i
+        i += 1
+    }
+    print(total)
+    print(-9223372036854775808)
+    print(len(greeting))
+    print(greeting == "hello, wasm")
+    print(17 / 5)
+    print(17 % 5)
+    print(1 << 40)
+    eprint("to stderr")
+    return 7
+}
+EOF
+$TO "$T/ache-wasi" build --target wasm32-wasi \
+    "$T/ache-wasm-fib.ache" -o "$T/ache-wasm-fib.wasm"
+$TO "$T/ache-wasi" "$T/ache-wasm-fib.ache" "$T/ache-wasm-fib2.wasm"
+cmp "$T/ache-wasm-fib.wasm" "$T/ache-wasm-fib2.wasm"
+[ -s "$T/ache-wasm-fib.wasm" ] || { echo "FAIL wasm output empty"; exit 1; }
+rc=0; "$T/ache-wasi" "$T/ache-wasm-fib.ache" \
+    "$T/ache-wasm-fib.wasm" > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL wasm overwrite rc=$rc"; exit 1; }
+$TO "$T/ache-wasi" build --target=wasm32-wasi \
+    "$T/ache-wasm-fib.ache" --output="$T/ache-wasm-fib.wasm" --force
+cmp "$T/ache-wasm-fib.wasm" "$T/ache-wasm-fib2.wasm"
+(cd "$T" && "$T/ache-wasi" --help > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL wasm --help rc"; exit 1; }
+grep -q "^usage: ache build --target wasm32-wasi" "$T/ache-cli.out" || { echo "FAIL wasm --help output"; exit 1; }
+[ ! -e "$T/--help" ] || { echo "FAIL wasm --help wrote a file"; exit 1; }
+for flag in --version -V; do
+    (cd "$T" && "$T/ache-wasi" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL wasm $flag rc"; exit 1; }
+    [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL wasm $flag output"; exit 1; }
+done
+for args in "build" "build $T/ache-wasm-fib.ache" \
+    "build --target linux-arm64 $T/ache-wasm-fib.ache -o $T/ache-wasm-x.wasm" \
+    "build --target wasm32-wasi $T/ache-wasm-fib.ache" \
+    "build --target wasm32-wasi --target wasm32-wasi $T/ache-wasm-fib.ache -o $T/ache-wasm-x.wasm" \
+    "build --bogus $T/ache-wasm-fib.ache -o $T/ache-wasm-x.wasm" \
+    "$T/ache-wasm-fib.ache" \
+    "$T/ache-wasm-fib.ache $T/ache-wasm-fib.ache"; do
+    rc=0; "$T/ache-wasi" $args > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL wasm cli [$args] rc=$rc"; exit 1; }
+done
+[ ! -e "$T/ache-wasm-x.wasm" ] || { echo "FAIL wasm cli wrote output"; exit 1; }
+printf 'sentinel' > "$T/ache-wasm-keep"
+for src in \
+    'fn main() { print(1.5) }' \
+    'fn main() { let xs = [1, 2] print(xs[0]) }' \
+    'fn main() { print("a" + "b") }' \
+    'fn main() { for i in 0..3 { print(i) } }' \
+    'fn main() { print(nope) }' \
+    'fn main() { print(9223372036854775808) }' \
+    'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
+    'fn main(x: int) { print(x) }' \
+    'fn f() -> int { print(1) } fn main() { print(f()) }'; do
+    printf '%s\n' "$src" > "$T/ache-wasm-bad.ache"
+    rc=0; "$T/ache-wasi" build --target wasm32-wasi \
+        "$T/ache-wasm-bad.ache" -o "$T/ache-wasm-keep" \
+        --force > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL wasm reject [$src] rc=$rc"; exit 1; }
+    grep -q "^wasm subset: " "$T/ache-cli.err" || { echo "FAIL wasm reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
+    [ "$(cat "$T/ache-wasm-keep")" = "sentinel" ] || { echo "FAIL wasm reject [$src] clobbered output"; exit 1; }
+done
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-wasm-fib.wasm" <<'PYEOF5' || { echo "FAIL wasm structure"; exit 1; }
+import sys
+d = open(sys.argv[1], "rb").read()
+def fail(m):
+    print("wasm:", m, file=sys.stderr); sys.exit(1)
+def eq(what, got, want):
+    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
+pos = 0
+def need(n):
+    if pos + n > len(d): fail("truncated module")
+def u8():
+    global pos
+    need(1); v = d[pos]; pos += 1; return v
+def uleb():
+    global pos
+    v = 0; shift = 0
+    while True:
+        b = u8(); v |= (b & 0x7F) << shift; shift += 7
+        if not b & 0x80: return v
+        if shift > 35: fail("uleb too long")
+def name():
+    global pos
+    n = uleb(); need(n)
+    s = d[pos:pos+n]; pos += n
+    return s.decode()
+eq("magic", d[:4], b"\0asm")
+eq("version", list(d[4:8]), [1, 0, 0, 0])
+pos = 8
+sections = []
+counts = {}
+imports = []
+exports = []
+mem_min = None
+while pos < len(d):
+    sid = u8(); size = uleb()
+    start = pos
+    if start + size > len(d): fail("section past end of file")
+    sections.append(sid)
+    if sid in (1, 2, 3, 5, 6, 7, 10, 11):
+        counts[sid] = uleb()
+    if sid == 2:
+        for _ in range(counts[sid]):
+            mod = name(); nm = name(); kind = u8(); uleb()
+            imports.append((mod, nm, kind))
+    if sid == 5:
+        flags = u8(); mem_min = uleb()
+        eq("memory flags", flags, 0)
+    if sid == 7:
+        for _ in range(counts[sid]):
+            nm = name(); kind = u8(); idx = uleb()
+            exports.append((nm, kind, idx))
+    pos = start + size
+eq("section order", sections, [1, 2, 3, 5, 6, 7, 10, 11])
+eq("imports", imports,
+   [("wasi_snapshot_preview1", "fd_write", 0),
+    ("wasi_snapshot_preview1", "proc_exit", 0)])
+eq("exports", [e[:2] for e in exports],
+   [("memory", 2), ("_start", 0)])
+eq("memory minimum pages", mem_min, 1)
+eq("function/code counts", (counts[3], counts[10]), (9, 9))
+eq("global count", counts[6], 2)
+eq("data segments", counts[11], 1)
+if counts[1] < 7: fail("too few types")
+for s in [b"hello, wasm", b"division by zero",
+          b"division overflow",
+          b"shift count out of range",
+          b"stdout: write failed"]:
+    if s not in d: fail(f"{s!r} not in module")
+PYEOF5
+else
+    echo "SKIP wasm structural (python3 not found)"
+fi
+if command -v node > /dev/null 2>&1; then
+    cat > "$T/ache-wasm-run.mjs" <<'EOF'
+import { WASI } from 'node:wasi';
+import { readFile } from 'node:fs/promises';
+const wasi = new WASI({ version: 'preview1',
+    args: [process.argv[2]], env: {}, returnOnExit: true });
+const bytes = await readFile(process.argv[2]);
+if (!WebAssembly.validate(bytes)) {
+    console.error('invalid module');
+    process.exit(1);
+}
+const { instance } = await WebAssembly.instantiate(bytes,
+    { wasi_snapshot_preview1: wasi.wasiImport });
+process.exitCode = wasi.start(instance);
+EOF
+    rc=0; $TO node --no-warnings "$T/ache-wasm-run.mjs" \
+        "$T/ache-wasm-hello.wasm" > "$T/ache-wasm.out" \
+        2> "$T/ache-wasm.err" || rc=$?
+    [ $rc -eq 42 ] || { echo "FAIL wasm demo rc=$rc"; cat "$T/ache-wasm.err"; exit 1; }
+    [ "$(cat "$T/ache-wasm.out")" = "hello" ] || { echo "FAIL wasm demo output"; exit 1; }
+    rc=0; $TO node --no-warnings "$T/ache-wasm-run.mjs" \
+        "$T/ache-wasm-fib.wasm" > "$T/ache-wasm.out" \
+        2> "$T/ache-wasm.err" || rc=$?
+    [ $rc -eq 7 ] || { echo "FAIL wasm node rc=$rc"; cat "$T/ache-wasm.err"; exit 1; }
+    cat > "$T/ache-wasm.expected" <<'EOF'
+hello, wasm
+0
+1
+1
+2
+3
+5
+8
+13
+21
+34
+5050
+-9223372036854775808
+11
+1
+3
+2
+1099511627776
+EOF
+    diff "$T/ache-wasm.expected" "$T/ache-wasm.out" || { echo "FAIL wasm node output"; exit 1; }
+    [ "$(cat "$T/ache-wasm.err")" = "to stderr" ] || { echo "FAIL wasm node stderr"; exit 1; }
+    printf 'fn main() -> int { print(1 / 0) return 0 }\n' \
+        > "$T/ache-wasm-trap.ache"
+    $TO "$T/ache-wasi" build --target wasm32-wasi \
+        "$T/ache-wasm-trap.ache" -o "$T/ache-wasm-trap.wasm"
+    rc=0; $TO node --no-warnings "$T/ache-wasm-run.mjs" \
+        "$T/ache-wasm-trap.wasm" > "$T/ache-wasm.out" \
+        2> "$T/ache-wasm.err" || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL wasm trap rc=$rc"; exit 1; }
+    [ "$(cat "$T/ache-wasm.err")" = "division by zero" ] || { echo "FAIL wasm trap message"; cat "$T/ache-wasm.err"; exit 1; }
+    echo "PASS wasm node execution"
+else
+    echo "SKIP wasm node execution (node not found)"
+fi
+echo "PASS wasm32-wasi target driver"
+
+
 
 # Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
 # Linux x86-64, so the default suite stays portable. Opting in
