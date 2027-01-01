@@ -6154,6 +6154,29 @@ for src in 'fn main() { print(capitalize(1)) }' \
     seed_reject nb123-reject.ache
 done
 echo "PASS native last-six builtin probes"
+# Float compound assignment promotes an int right side, as the
+# checker rules it, on locals and struct fields alike.
+cat >floatcompound.ache <<'EOF'
+struct P { x: float }
+fn main() {
+    let mut f = 1.5
+    f += 1
+    print(str_float(f))
+    f -= 2
+    print(str_float(f))
+    f *= 4
+    print(str_float(f))
+    f /= 2
+    print(str_float(f))
+    let mut p = P(0.5)
+    p.x += 2
+    print(str_float(p.x))
+    p.x *= 3
+    print(str_float(p.x))
+}
+EOF
+run_probe floatcompound
+echo "PASS native float compound assignment promotion"
 # The same clean rejection for shapes the checker rejects outside
 # maps: reserved names beyond the dispatched builtins, assignment
 # through an immutable or non-identifier index base, a local

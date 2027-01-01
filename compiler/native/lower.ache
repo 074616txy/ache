@@ -1800,7 +1800,18 @@ fn bin_native(i: int) -> int {
         if op != "=" && k != 1 && k != 2 && k != 8 {
             fail_native("compound assignment type")
         }
-        if expr_native(b) != k { fail_native("assignment type") }
+        let rhs_k = expr_native(b)
+        if rhs_k != k {
+            // The checker promotes an int right side of a float
+            // compound assignment (f += 1 is f = f + 1), for
+            // += -= *= /= only; convert the int in rax to
+            // float bits before combine, as to_float does.
+            if op != "=" && op != "%=" && k == 8 && rhs_k == 1 {
+                emit_mov_rr(rdi, rax)
+                emit_cvtsi2sd(0, rdi)
+                emit_movq_gp_xmm(rax, 0)
+            } else { fail_native("assignment type") }
+        }
         if op != "=" {
             emit_mov_rr(rsi, rax)
             emit_mov_load_rbp(rdi, old)
