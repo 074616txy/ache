@@ -1,0 +1,267 @@
+// text.ache -- text utilities in pure Ache.
+//
+// There is no module system yet, so use this file by concatenation:
+// put its contents above your own code in one .ache file. It defines
+// no main of its own.
+//
+// Padding and counting partly exist already: pad_left, pad_right
+// and count are builtins, not defined here. This file adds what is
+// missing next to them: text_pad_center, text_wrap, text_title,
+// text_dedupe_lines and text_count_overlapping. Every function is
+// stateless and reentrant; there are no globals, no handles and
+// nothing to reset. Arrays cannot be returned, so wrapping and
+// deduping are string in, string out; recover lines with
+// split(result, "\n").
+//
+// Byte semantics, like the builtins: strings are NUL-free byte
+// strings, widths and lengths are bytes, no UTF-8 validation is
+// done, and case folding is ASCII only. A CJK character is three
+// bytes here, not two columns; nothing in this file knows display
+// width. The one UTF-8 courtesy is in text_wrap: a hard cut never
+// splits a multi-byte sequence, backing off over continuation
+// bytes instead, so wrapped output stays valid where the input
+// was.
+//
+// Semantics follow Python where a reference exists, quirks
+// included, with the divergences listed under Limits:
+// - text_pad_center matches str.center, including which side gets
+//   the odd extra pad byte. The pad string cycles and truncates
+//   on each side independently, like pad_left/pad_right; Python
+//   requires a one-character fill and raises otherwise.
+// - text_wrap is greedy word wrap over whitespace-separated
+//   words, single-space joins, lines joined with "\n" and no
+//   trailing newline. A long word hard-breaks, filling the
+//   current line's remainder first, like textwrap. There is no
+//   tab expansion, no preserved indent, no paragraph keeping and
+//   no break after hyphens: whitespace runs collapse, and
+//   well-known stays one word unless it alone exceeds the width.
+// - text_title matches str.title for ASCII, apostrophe quirk and
+//   all: "don't" becomes "Don'T". Bytes at or above 128 are
+//   never folded but count as letters for the boundary test, so
+//   a word starting with a multi-byte letter is not capitalized
+//   mid-sequence.
+// - text_dedupe_lines keeps the first occurrence of each line,
+//   exact byte equality, first blank line kept in place. LF,
+//   CRLF and lone CR all terminate a line; output is LF only and
+//   ends with "\n" exactly when the input ended with a
+//   terminator. Python's splitlines also breaks on VT, FF and
+//   Unicode line boundaries; this does not.
+// - text_count_overlapping counts overlapping occurrences, which
+//   neither count nor Python's str.count does: "aaa" contains
+//   "aa" twice here, once there. An empty needle counts
+//   len(s) + 1, matching the builtin.
+//
+// Limits, honestly stated:
+// - Widths are bytes. Wrapping CJK text at width 10 gives lines
+//   of about three characters, not ten columns.
+// - text_wrap loses leading indent, multi-space runs and
+//   paragraph breaks. Split into paragraphs first and wrap each
+//   one if that matters.
+// - text_title is ASCII only; accented and other non-ASCII
+//   letters pass through unchanged, where Python would fold
+//   them.
+// - text_count_overlapping is quadratic in the worst case
+//   (repetitive text, short needle). The count builtin is the
+//   fast non-overlapping path.
+// - Nothing is freed, as everywhere in Ache; the intermediate
+//   pieces live until the process exits.
+//
+// Errors: programmer errors trap like builtin traps, a message on
+// stderr and exit 1, uncatchable. text_wrap with width below 1
+// and text_pad_center with an empty pad when padding is actually
+// needed are the two cases. Everything else always succeeds.
+
+fn text_trap(message: string) -> string {
+    eprint(message)
+    exit(1)
+    return ""
+}
+
+fn text_pad_center(s: string, width: int, pad: string) -> string {
+    let n = len(s)
+    if width <= n {
+        return s
+    }
+    if pad == "" {
+        return text_trap("text_pad_center: empty pad")
+    }
+    let marg = width - n
+    let left = marg / 2 + (marg % 2) * (width % 2)
+    let right = marg - left
+    return pad_left("", left, pad) + s + pad_right("", right, pad)
+}
+
+// Bytes of the UTF-8 sequence starting at i, capped so the cut
+// never lands inside a sequence. Invalid bytes count as one.
+fn text_seq_len(s: string, i: int) -> int {
+    let b = byte_at(s, i)
+    let mut want = 1
+    if b >= 240 {
+        want = 4
+    } else {
+        if b >= 224 {
+            want = 3
+        } else {
+            if b >= 192 {
+                want = 2
+            }
+        }
+    }
+    let mut k = 1
+    while k < want && i + k < len(s) {
+        let c = byte_at(s, i + k)
+        if c < 128 || c > 191 {
+            return k
+        }
+        k += 1
+    }
+    return k
+}
+
+// Largest cut at or before limit bytes into s that does not split
+// a sequence; at least one whole sequence, even past the limit.
+fn text_cut(s: string, limit: int) -> int {
+    let mut i = 0
+    while i < len(s) {
+        let step = text_seq_len(s, i)
+        if i > 0 && i + step > limit {
+            return i
+        }
+        i += step
+        if i >= limit {
+            return i
+        }
+    }
+    return i
+}
+
+fn text_wrap(s: string, width: int) -> string {
+    if width < 1 {
+        return text_trap("text_wrap: invalid width")
+    }
+    let words = fields(s)
+    let mut rows = split("", ",")
+    let mut cur = ""
+    let mut wi = 0
+    while wi < len(words) {
+        let mut word = words[wi]
+        while true {
+            if cur == "" {
+                if len(word) <= width {
+                    cur = word
+                    break
+                }
+                let cut = text_cut(word, width)
+                push(rows, slice(word, 0, cut))
+                word = slice(word, cut, len(word))
+            } else {
+                if len(cur) + 1 + len(word) <= width {
+                    cur = cur + " " + word
+                    break
+                }
+                let room = width - len(cur) - 1
+                if len(word) > width && room >= 1 {
+                    let cut = text_cut(word, room)
+                    if cut <= room {
+                        push(rows, cur + " " + slice(word, 0, cut))
+                        word = slice(word, cut, len(word))
+                        cur = ""
+                    } else {
+                        push(rows, cur)
+                        cur = ""
+                    }
+                } else {
+                    push(rows, cur)
+                    cur = ""
+                }
+            }
+        }
+        wi += 1
+    }
+    if cur != "" {
+        push(rows, cur)
+    }
+    return join(rows, "\n")
+}
+
+fn text_is_letter(b: int) -> bool {
+    if b >= 128 {
+        return true
+    }
+    return is_alpha(b)
+}
+
+fn text_title(s: string) -> string {
+    let mut parts = split("", ",")
+    let mut i = 0
+    let mut prev_letter = false
+    while i < len(s) {
+        let b = byte_at(s, i)
+        if text_is_letter(b) {
+            let mut j = i
+            while j < len(s) && text_is_letter(byte_at(s, j)) {
+                j += 1
+            }
+            let word = slice(s, i, j)
+            if prev_letter {
+                push(parts, lower(word))
+            } else {
+                push(parts, upper(slice(word, 0, 1)) +
+                    lower(slice(word, 1, len(word))))
+            }
+            prev_letter = true
+            i = j
+        } else {
+            push(parts, slice(s, i, i + 1))
+            prev_letter = false
+            i += 1
+        }
+    }
+    return join(parts, "")
+}
+
+fn text_dedupe_lines(s: string) -> string {
+    if s == "" {
+        return ""
+    }
+    let mut norm = replace(s, "\r\n", "\n")
+    norm = replace(norm, "\r", "\n")
+    let trailing = ends_with(norm, "\n")
+    let rows = split(norm, "\n")
+    let mut seen = map_new()
+    let mut kept = split("", ",")
+    let mut i = 0
+    let total = len(rows)
+    while i < total {
+        if !(trailing && i == total - 1) {
+            let row = rows[i]
+            if !map_has(seen, row) {
+                map_set(seen, row, 1)
+                push(kept, row)
+            }
+        }
+        i += 1
+    }
+    let joined = join(kept, "\n")
+    if trailing {
+        return joined + "\n"
+    }
+    return joined
+}
+
+fn text_count_overlapping(s: string, sub: string) -> int {
+    if sub == "" {
+        return len(s) + 1
+    }
+    let mut total = 0
+    let mut pos = 0
+    while pos <= len(s) {
+        let hit = index_of_from(s, sub, pos)
+        if hit < 0 {
+            return total
+        }
+        total += 1
+        pos = hit + 1
+    }
+    return total
+}

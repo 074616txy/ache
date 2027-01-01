@@ -1204,7 +1204,7 @@ static inline void ache_fill_cycle(char* r, const char* s, size_t sl, size_t tot
   }
   if (sl >= 8) {
     size_t full = total - total % sl, done = 0;
-    while (done < full) { memcpy(r + done, s, sl); done += sl; }
+    while (done < full) { size_t chunk = sl < total - done ? sl : total - done; memcpy(r + done, s, chunk); done += sl; }
     if (done < total) memcpy(r + done, s, total - done);
     return;
   }

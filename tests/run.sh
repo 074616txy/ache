@@ -4998,7 +4998,7 @@ emit_diff "$T/ache-lencache.ache"
 # pad_left/pad_right: byte width, pad string cycles and truncates;
 # already-wide and negative widths pass through, an empty pad traps
 # only when padding is needed, huge widths trap instead of wrapping
-printf 'fn main() { print(pad_left("42", 5, "0")) print(pad_right("ab", 5, "xy")) print(pad_left("hello", 3, "0")) print(pad_right("hi", -1, "x")) print(pad_left("hi", 2, "")) print(pad_left("", 3, "ab")) }\n' > "$T/ache-pad.ache"
+printf 'fn pad_row(width: int, s: string) -> string { return pad_left("", width + 2, " ") + s + pad_right(s, width, " ") }\nfn main() { print(pad_left("42", 5, "0")) print(pad_right("ab", 5, "xy")) print(pad_left("hello", 3, "0")) print(pad_right("hi", -1, "x")) print(pad_left("hi", 2, "")) print(pad_left("", 3, "ab")) print("[" + pad_row(4, "hi") + "]") }\n' > "$T/ache-pad.ache"
 "$SEED" emit-c "$T/ache-pad.ache" > "$T/ache-pad.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-pad" "$T/ache-pad.c"
 out=$("$T/ache-pad") || { echo "FAIL pad (rc=$?)"; exit 1; }
@@ -5007,7 +5007,8 @@ abxyx
 hello
 hi
 hi
-aba" ] || { echo "FAIL pad"; exit 1; }
+aba
+[      hihi  ]" ] || { echo "FAIL pad"; exit 1; }
 check_diff "$T/ache-pad.ache"
 emit_diff "$T/ache-pad.ache"
 printf 'fn main() { print(pad_left("a", 5, "")) }\n' > "$T/ache-pad-empty.ache"
@@ -6708,6 +6709,396 @@ if status != 0 or out != b"4000000\n200000\n":
 print("builder perf: %.3f s CPU (budget 2 s)" % cpu)
 sys.exit(0 if cpu < 2.0 else 1)
 PYEOF
+# std/test.ache is pure Ache with no main of its own; use is by
+# concatenation, so the drivers below are test.ache plus a main.
+# The passing driver covers every assertion kind and pins the
+# all-green summary with exit 0; the failing driver pins that a
+# failed assertion is reported with its test name and
+# expected/got values, later assertions still run, the summary
+# counts tests and assertions separately, and the process exits
+# exactly 1 -- a trap or crash would not satisfy either. The
+# example suite in examples/testing.ache is run the same way.
+cat std/test.ache > "$T/ache-test-pass.ache"
+cat >> "$T/ache-test-pass.ache" <<'EOF'
+
+fn main() -> int {
+    test_begin("arithmetic")
+    assert_eq_int(4, 2 + 2)
+    assert_true(3 > 2)
+    assert_false(3 < 2)
+    assert_eq_bool(true, 1 == 1)
+    test_end()
+    test_begin("strings")
+    assert_eq_str("ache", "ach" + "e")
+    test_end()
+    test_begin("floats")
+    assert_eq_float(2.5, 5.0 / 2.0)
+    assert_near_float(0.3, 0.1 + 0.2, 0.000001)
+    assert_near_float(1.0 / 0.0, 1.0 / 0.0, 0.0)
+    assert_is_nan(0.0 / 0.0)
+    assert_is_inf(1.0 / 0.0)
+    test_end()
+    print(test_tests())
+    print(test_failed_tests())
+    print(test_assertions())
+    print(test_failed_assertions())
+    return test_summary()
+}
+EOF
+check_diff "$T/ache-test-pass.ache"
+emit_diff "$T/ache-test-pass.ache"
+"$SEED" emit-c "$T/ache-test-pass.ache" > "$T/ache-test-pass.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-test-pass" "$T/ache-test-pass.c"
+rc=0; $TO "$T/ache-test-pass" > "$T/ache-test-pass.out" 2> "$T/ache-test-pass.err" || rc=$?
+[ $rc -eq 0 ] || { echo "FAIL test pass rc=$rc"; cat "$T/ache-test-pass.err"; exit 1; }
+cat > "$T/ache-test-pass.expected" <<'EOF'
+3
+0
+10
+0
+test summary: 3 tests (3 passed, 0 failed), 10 assertions (10 passed, 0 failed)
+EOF
+diff "$T/ache-test-pass.expected" "$T/ache-test-pass.out" || { echo "FAIL test pass output"; exit 1; }
+cat std/test.ache > "$T/ache-test-fail.ache"
+cat >> "$T/ache-test-fail.ache" <<'EOF'
+
+fn main() -> int {
+    assert_true(true)
+    test_begin("broken")
+    assert_eq_int(5, 2 + 2)
+    assert_eq_str("a\nb", "a\"b")
+    assert_eq_bool(true, false)
+    assert_near_float(1.0, 1.5, 0.1)
+    assert_near_float(1.0, 1.0, -0.5)
+    assert_near_float(1.0, 1000000.0, 1.0 / 0.0)
+    assert_eq_float(0.0 / 0.0, 0.0 / 0.0)
+    test_end()
+    test_end()
+    test_begin("empty")
+    test_end()
+    test_begin("after")
+    assert_true(true)
+    return test_summary()
+}
+EOF
+check_diff "$T/ache-test-fail.ache"
+emit_diff "$T/ache-test-fail.ache"
+"$SEED" emit-c "$T/ache-test-fail.ache" > "$T/ache-test-fail.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-test-fail" "$T/ache-test-fail.c"
+expect_fail 1 "test failing suite" "$T/ache-test-fail" > "$T/ache-test-fail.out" 2> "$T/ache-test-fail.err"
+cat > "$T/ache-test-fail.expected" <<'EOF'
+FAIL [broken] assert_eq_int: expected 5, got 4
+FAIL [broken] assert_eq_str: expected "a\nb", got "a\"b"
+FAIL [broken] assert_eq_bool: expected true, got false
+FAIL [broken] assert_near_float: expected 1.0 +/- 0.1, got 1.5
+FAIL [broken] assert_near_float: epsilon must be finite and non-negative, got -0.5
+FAIL [broken] assert_near_float: epsilon must be finite and non-negative, got inf
+FAIL [broken] assert_eq_float: expected nan, got nan
+FAIL [<unnamed>] test_end: no test is open
+FAIL [empty] empty test: no assertions ran
+test summary: 3 tests (1 passed, 2 failed), 10 assertions (2 passed, 8 failed)
+EOF
+diff "$T/ache-test-fail.expected" "$T/ache-test-fail.out" || { echo "FAIL test fail output"; exit 1; }
+[ ! -s "$T/ache-test-fail.err" ] || { echo "FAIL test fail stderr not empty"; cat "$T/ache-test-fail.err"; exit 1; }
+cat std/test.ache examples/testing.ache > "$T/ache-ex-testing.ache"
+check_diff "$T/ache-ex-testing.ache"
+emit_diff "$T/ache-ex-testing.ache"
+"$SEED" emit-c "$T/ache-ex-testing.ache" > "$T/ache-ex-testing.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-ex-testing" "$T/ache-ex-testing.c"
+rc=0; $TO "$T/ache-ex-testing" > "$T/ache-ex-testing.out" 2> "$T/ache-ex-testing.err" || rc=$?
+[ $rc -eq 0 ] || { echo "FAIL testing example rc=$rc"; cat "$T/ache-ex-testing.err"; exit 1; }
+printf 'test summary: 3 tests (3 passed, 0 failed), 8 assertions (8 passed, 0 failed)\n' > "$T/ache-ex-testing.expected"
+diff "$T/ache-ex-testing.expected" "$T/ache-ex-testing.out" || { echo "FAIL testing example output"; exit 1; }
+# std/args.ache and std/text.ache are pure Ache with no main of
+# their own; use is by concatenation, so the drivers below are the
+# library plus a main. The args driver registers a fixed spec and
+# prints a canonical result; the python block diffs it against
+# hand-pinned expectations for the documented grammar, including
+# the deliberate divergences from argparse (no abbreviation,
+# intermixed positionals, strict int grammar, help precedence).
+# The text driver dispatches on argv and transforms stdin; the
+# python block diffs it against str.center, str.title, textwrap
+# and a dict.fromkeys dedupe where the semantics agree, and pins
+# the byte-width divergences explicitly where they do not.
+cat std/args.ache > "$T/ache-args-driver.ache"
+cat >> "$T/ache-args-driver.ache" <<'EOF'
+
+fn main() -> int {
+    args_prog("demo", "demo program")
+    args_set_version("demo 1.0")
+    args_counter("verbose", "v", "more output")
+    args_flag("quiet", "q", "less output")
+    args_string("output", "o", "", "write to FILE")
+    args_int("count", "n", 1, "repeat count")
+    args_float("ratio", "", 0.5, "scale ratio")
+    args_list("tag", "", "add a tag")
+    args_rest("files", "input files")
+    let rc = args_parse()
+    if rc == 1 { print("HELP"); return 0 }
+    if rc == 3 { print("VERSION"); return 0 }
+    if rc != 0 {
+        print("ERR " + str(args_error_kind()) + " " + args_error())
+        return 2
+    }
+    print("verbose=" + str(args_get_count("verbose")))
+    if args_get_flag("quiet") {
+        print("quiet=1")
+    } else {
+        print("quiet=0")
+    }
+    if args_present("output") {
+        print("output=[" + args_get_string("output") + "]")
+    } else {
+        print("output=-")
+    }
+    print("count=" + str(args_get_int("count")))
+    print("ratio=" + str_float(args_get_float("ratio")))
+    let mut i = 0
+    while i < args_list_count("tag") {
+        print("tag=[" + args_list_get("tag", i) + "]")
+        i += 1
+    }
+    i = 0
+    while i < args_rest_count() {
+        print("file=[" + args_rest_get(i) + "]")
+        i += 1
+    }
+    return 0
+}
+EOF
+check_diff "$T/ache-args-driver.ache"
+emit_diff "$T/ache-args-driver.ache"
+"$SEED" emit-c "$T/ache-args-driver.ache" > "$T/ache-args-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-args-driver" "$T/ache-args-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL args differential needs python3"; exit 1; }
+python3 - "$T/ache-args-driver" <<'PYEOF' || { echo "FAIL args differential"; exit 1; }
+import subprocess, sys
+DRIVER = sys.argv[1]
+def ok(verbose=0, quiet=0, output="-", count=1, ratio="0.5", tags=(), files=()):
+    lines = ["verbose=%d" % verbose, "quiet=%d" % quiet,
+             "output=%s" % output, "count=%d" % count, "ratio=%s" % ratio]
+    lines += ["tag=[%s]" % t for t in tags]
+    lines += ["file=[%s]" % f for f in files]
+    return "\n".join(lines) + "\n"
+CASES = [
+    ([], ok(), 0),
+    (["f"], ok(files=["f"]), 0),
+    (["a", "b"], ok(files=["a", "b"]), 0),
+    (["-"], ok(files=["-"]), 0),
+    (["--"], ok(), 0),
+    (["--", "-v"], ok(files=["-v"]), 0),
+    (["--", "--help"], ok(files=["--help"]), 0),
+    (["--", "--"], ok(files=["--"]), 0),
+    (["f", "--", "-o"], ok(files=["f", "-o"]), 0),
+    (["-v"], ok(verbose=1), 0),
+    (["-vv"], ok(verbose=2), 0),
+    (["-vq"], ok(verbose=1, quiet=1), 0),
+    (["-qv"], ok(verbose=1, quiet=1), 0),
+    (["-vqv"], ok(verbose=2, quiet=1), 0),
+    (["-q", "-q"], ok(quiet=1), 0),
+    (["-o", "out"], ok(output="[out]"), 0),
+    (["-oout"], ok(output="[out]"), 0),
+    (["-o=out"], ok(output="[out]"), 0),
+    (["-vo", "out"], ok(verbose=1, output="[out]"), 0),
+    (["-voout"], ok(verbose=1, output="[out]"), 0),
+    (["-ov"], ok(output="[v]"), 0),
+    (["-o", "-"], ok(output="[-]"), 0),
+    (["-n", "42"], ok(count=42), 0),
+    (["-n42"], ok(count=42), 0),
+    (["-n-5"], ok(count=-5), 0),
+    (["-vn", "7"], ok(verbose=1, count=7), 0),
+    (["-o", "a=b"], ok(output="[a=b]"), 0),
+    (["-o", ""], ok(output="[]"), 0),
+    (["--verbose", "--verbose"], ok(verbose=2), 0),
+    (["--quiet"], ok(quiet=1), 0),
+    (["--output", "out"], ok(output="[out]"), 0),
+    (["--output=out"], ok(output="[out]"), 0),
+    (["--output="], ok(output="[]"), 0),
+    (["--output=-v"], ok(output="[-v]"), 0),
+    (["--count=-5"], ok(count=-5), 0),
+    (["--count", "-5"], ok(count=-5), 0),
+    (["--tag", "a", "--tag=b"], ok(tags=["a", "b"]), 0),
+    (["--output", "a", "--output", "b"], ok(output="[b]"), 0),
+    (["--tag="], ok(tags=[""]), 0),
+    (["--ratio", "1.5"], ok(ratio="1.5"), 0),
+    (["--ratio=.25"], ok(ratio="0.25"), 0),
+    (["--ratio", "-2e3"], ok(ratio="-2000.0"), 0),
+    (["f", "-v", "g"], ok(verbose=1, files=["f", "g"]), 0),
+    (["-v", "f", "-o", "out", "g"],
+     ok(verbose=1, output="[out]", files=["f", "g"]), 0),
+    (["--tag", "a", "f", "--tag", "b"],
+     ok(tags=["a", "b"], files=["f"]), 0),
+    (["f", "-5"], ok(files=["f", "-5"]), 0),
+    (["-5"], ok(files=["-5"]), 0),
+    (["--count", "007"], ok(count=7), 0),
+    (["--count", "-0"], ok(count=0), 0),
+    (["--count", "9223372036854775807"],
+     ok(count=9223372036854775807), 0),
+    (["--count", "-9223372036854775808"],
+     ok(count=-9223372036854775808), 0),
+    (["-h"], "HELP\n", 0),
+    (["--help"], "HELP\n", 0),
+    (["-v", "-h"], "HELP\n", 0),
+    (["-h", "--unknown"], "HELP\n", 0),
+    (["--version"], "VERSION\n", 0),
+    (["--output=a=b=c"], ok(output="[a=b=c]"), 0),
+    (["a b"], ok(files=["a b"]), 0),
+    ([""], ok(files=[""]), 0),
+]
+ERRORS = [
+    (["-o"], 2), (["-o", "-v"], 2), (["-o", "--"], 2),
+    (["--output"], 2), (["--output", "-v"], 2),
+    (["--verb"], 1), (["--verbos"], 1), (["--unknown"], 1),
+    (["--unknown=x"], 1), (["-x"], 1), (["-vx"], 1), (["-xv"], 1),
+    (["---"], 1), (["---x"], 1), (["--=x"], 1), (["--="], 1),
+    (["-v=2"], 4), (["--verbose=true"], 4), (["--quiet="], 4),
+    (["--count", "9223372036854775808"], 3),
+    (["--count", "-9223372036854775809"], 3),
+    (["--count=+7"], 3), (["--count=7_000"], 3),
+    (["--count= 7"], 3), (["--count=7 "], 3),
+    (["--count=0x10"], 3), (["--count=3.5"], 3),
+    (["--count="], 3), (["--count=abc"], 3),
+    (["--ratio=inf"], 3), (["--ratio=nan"], 3),
+    (["--ratio=1e999"], 3), (["--ratio=."], 3),
+    (["--unknown", "-h"], 1), (["-o", "-h"], 2),
+]
+fails = 0
+for argv, want, wantrc in CASES:
+    r = subprocess.run([DRIVER] + argv, capture_output=True,
+                       timeout=30)
+    got = r.stdout.decode()
+    if r.returncode != wantrc or got != want or r.stderr:
+        fails += 1
+        print("FAIL args %r rc=%d want %r got %r err %r"
+              % (argv, r.returncode, want, got, r.stderr))
+for argv, kind in ERRORS:
+    r = subprocess.run([DRIVER] + argv, capture_output=True,
+                       timeout=30)
+    got = r.stdout.decode()
+    if r.returncode != 2 or not got.startswith("ERR %d " % kind) \
+            or r.stderr:
+        fails += 1
+        print("FAIL args-err %r rc=%d want kind %d got %r"
+              % (argv, r.returncode, kind, got))
+# The suggestion is part of the diagnostic contract.
+r = subprocess.run([DRIVER, "--verbos"], capture_output=True, timeout=30)
+if b"did you mean '--verbose'" not in r.stdout:
+    fails += 1
+    print("FAIL args suggestion: %r" % r.stdout)
+total = len(CASES) + len(ERRORS) + 1
+print("args differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+cat std/text.ache > "$T/ache-text-driver.ache"
+cat >> "$T/ache-text-driver.ache" <<'EOF'
+
+fn main() -> int {
+    let mode = arg(1)
+    let input = read_stdin()
+    if mode == "center" {
+        print(text_pad_center(input, parse_int(arg(2)), arg(3)))
+        return 0
+    }
+    if mode == "wrap" {
+        print(text_wrap(input, parse_int(arg(2))))
+        return 0
+    }
+    if mode == "title" {
+        print(text_title(input))
+        return 0
+    }
+    if mode == "dedupe" {
+        print(text_dedupe_lines(input))
+        return 0
+    }
+    if mode == "count" {
+        print(text_count_overlapping(input, arg(2)))
+        return 0
+    }
+    return 2
+}
+EOF
+check_diff "$T/ache-text-driver.ache"
+emit_diff "$T/ache-text-driver.ache"
+"$SEED" emit-c "$T/ache-text-driver.ache" > "$T/ache-text-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-text-driver" "$T/ache-text-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL text differential needs python3"; exit 1; }
+python3 - "$T/ache-text-driver" <<'PYEOF' || { echo "FAIL text differential"; exit 1; }
+import subprocess, sys, textwrap
+DRIVER = sys.argv[1]
+def run(argv, data):
+    r = subprocess.run([DRIVER] + argv, input=data.encode(),
+                       capture_output=True, timeout=30)
+    return r
+CASES = []
+# center vs str.center (single-char pad, ASCII): exact agreement.
+for s, w in [("hi", 5), ("hi", 6), ("hi", 7), ("x", 4), ("xxx", 4),
+             ("xxxx", 5), ("hello", 3), ("hello", 5), ("", 5),
+             ("hi", 0), ("hi", -3), ("a b", 7)]:
+    CASES.append((["center", str(w), "*"], s, s.center(w, "*") + "\n"))
+# Cycling multi-char pad is an Ache extension, pinned by hand.
+CASES.append((["center", "7", "ab"], "hi", "abahiab\n"))
+CASES.append((["center", "2", ""], "hi", "hi\n"))
+# title vs str.title on ASCII: exact, quirks included.
+for s in ["they're bill's friends", "don't STOP", "abc2def",
+          "hello_world", "McDonald", "'quoted'", "hello-world",
+          "2hello", "HELLO WORLD", "a/b c", ""]:
+    CASES.append((["title"], s, s.title() + "\n"))
+# wrap vs textwrap.fill where semantics agree (no hyphen break,
+# no long-word fill difference, single spaces).
+for s, w in [("hello world", 5), ("hello world", 11),
+             ("a b c d e", 3), ("one", 3), ("hello world again", 10),
+             ("the quick brown fox jumps", 10),
+             ("hello extraordinarilylongword bye", 10),
+             ("short verylongwordindeed", 10),
+             ("abcdefghij", 4), ("x" * 100, 10)]:
+    CASES.append((["wrap", str(w)], s,
+                  textwrap.fill(s, w) + "\n"))
+# Wrap divergences pinned by hand: whitespace collapse, no hyphen
+# break, empty input.
+CASES.append((["wrap", "10"], "a\tb c d e f", "a b c d e\nf\n"))
+CASES.append((["wrap", "10"], "a well-known fact here",
+              "a\nwell-known\nfact here\n"))
+CASES.append((["wrap", "10"], "", "\n"))
+CASES.append((["wrap", "10"], "   ", "\n"))
+CASES.append((["wrap", "6"], "para one here\n\npara two here",
+              "para\none\nher" + "e\npara\ntwo\nhere\n"))
+# dedupe vs dict.fromkeys, trailing-newline rule pinned.
+for s in ["a\nb\na\n", "a\n\nb\n\na\n", "a\na", "x\ny\nx\nz\ny\n",
+          "a \na\na \n", "A\na\nA\n"]:
+    lines = list(dict.fromkeys(s.splitlines()))
+    want = "\n".join(lines) + ("\n" if s.endswith("\n") else "")
+    CASES.append((["dedupe"], s, want + "\n"))
+CASES.append((["dedupe"], "", "\n"))
+CASES.append((["dedupe"], "\n", "\n\n"))
+CASES.append((["dedupe"], "a\r\na\r\n", "a\n\n"))
+CASES.append((["dedupe"], "a\rb\ra", "a\nb\n"))
+# overlapping count, hand-pinned; empty needle matches builtin.
+for s, sub, want in [("aaa", "aa", 2), ("aaaa", "aa", 3),
+                     ("ababab", "aba", 2), ("abc", "", 4),
+                     ("", "", 1), ("", "a", 0), ("hello", "l", 2)]:
+    CASES.append((["count", sub], s, "%d\n" % want))
+fails = 0
+for argv, data, want in CASES:
+    r = run(argv, data)
+    got = r.stdout.decode()
+    if r.returncode != 0 or got != want or r.stderr:
+        fails += 1
+        print("FAIL text %r %r rc=%d want %r got %r"
+              % (argv, data, r.returncode, want, got))
+# Traps: invalid width and empty pad exit 1 with a message.
+for argv, data in [(["wrap", "0"], "hello"),
+                   (["wrap", "-1"], "hello"),
+                   (["center", "5", ""], "hi")]:
+    r = run(argv, data)
+    if r.returncode != 1 or not r.stderr:
+        fails += 1
+        print("FAIL text trap %r rc=%d err %r"
+              % (argv, r.returncode, r.stderr))
+total = len(CASES) + 3
+print("text differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
 # Runnable example programs that do real work: examples/wc.ache is
 # standalone; examples/json-pretty.ache and examples/csv-sum.ache
 # are main-only files built by concatenation over std/json.ache
@@ -6846,7 +7237,8 @@ echo "PASS examples gallery"
 # Docs snippets: every fenced block in docs/getting-started.md
 # and docs/language.md is executed here. Convention: an `ache`
 # block is a complete program, `ache-std-json`/`ache-std-csv`/
-# `ache-std-builder` prepend that std/ file (concatenation is
+# `ache-std-builder`/`ache-std-test`/`ache-std-args`/`ache-std-text`
+# prepend that std/ file (concatenation is
 # how the library is used), and a `sh` block runs with bash -e
 # in one shared scratch tree holding seed/ache.c and
 # examples/hello.ache, in document order, so the getting-started
@@ -6869,7 +7261,8 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
     while i < len(blocks):
         tag, body = blocks[i]
         if tag not in ("ache", "ache-std-json", "ache-std-csv",
-                       "ache-std-builder", "sh"):
+                       "ache-std-builder", "ache-std-test",
+                       "ache-std-args", "ache-std-text", "sh"):
             print("FAIL docs snippet: unknown fence tag %r in %s" % (tag, doc))
             sys.exit(1)
         if i + 1 >= len(blocks) or blocks[i + 1][0] != "text":
@@ -6885,8 +7278,8 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
             f.write(blocks[i + 1][1])
         manifest.append("%s %s %s" % (tag, src, exp))
         i += 2
-if len(manifest) != 15:
-    print("FAIL docs snippet count %d, want 15" % len(manifest))
+if len(manifest) != 18:
+    print("FAIL docs snippet count %d, want 18" % len(manifest))
     sys.exit(1)
 with open(os.path.join(out, "manifest"), "w") as f:
     f.write("\n".join(manifest) + "\n")
@@ -6915,6 +7308,9 @@ while read -r docs_tag docs_src docs_exp; do
                 ache-std-json) cat std/json.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-csv) cat std/csv.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-builder) cat std/builder.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-test) cat std/test.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-args) cat std/args.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-text) cat std/text.ache "$docs_src" > "$docs_src.ache" ;;
             esac
             "$SEED" emit-c "$docs_src.ache" > "$docs_src.c" \
                 || { echo "FAIL docs snippet emit $docs_src"; exit 1; }
