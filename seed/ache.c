@@ -311,6 +311,12 @@ typedef struct {
     unsigned long long gen;
     signed char ty;
     unsigned char eff : 1, eff_valid : 1, obs : 1, obs_valid : 1;
+    /* expr_type_name memo, stamped like the infer entry: it
+       reads a subset of what infer reads, so the same bumps
+       invalidate it. tn may be NULL for "no type name". */
+    unsigned long long tn_gen;
+    const char *tn;
+    size_t tn_n;
 } NodeCache;
 static NodeCache *node_cache; static int node_cache_cap;
 static unsigned long long infer_generation = 1;
@@ -353,7 +359,7 @@ static int new_node(int kind, const char *s, size_t n) {
        append-only arena), but if the arena were ever reset, a
        recycled index must not inherit the old node's cache. */
     if (nnodes < node_cache_cap)
-        node_cache[nnodes] = (NodeCache){0, 0, 0, 0, 0, 0};
+        node_cache[nnodes] = (NodeCache){0};
     return nnodes++;
 }
 static void add_child(int parent, int child) {
@@ -2743,7 +2749,7 @@ static void check_block(int idx) {
 }
 /* Name of the struct/enum type of an expression, or NULL. Identity
    matters: a Color is not a Shape even though both are TY_ENUM. */
-static const char *expr_type_name(int idx, size_t *out_n) {
+static const char *expr_type_name_compute(int idx, size_t *out_n) {
     Node *nd = &nodes[idx];
     *out_n = 0;
     if (nd->kind == N_IDENT) {
@@ -2789,6 +2795,23 @@ static const char *expr_type_name(int idx, size_t *out_n) {
         if (arm >= 0) return expr_type_name(nodes[nodes[arm].child].next, out_n);
     }
     return 0;
+}
+/* Memoized per node under the infer generation: checking a
+   field chain asks for the type name of every prefix, and each
+   uncached answer re-walked the chain to its root. The compute
+   step is pure, so the generation cannot advance under it.
+   cache_at is re-fetched after compute: recursion may have
+   reallocated the cache array. */
+static const char *expr_type_name(int idx, size_t *out_n) {
+    if (idx < 0) return expr_type_name_compute(idx, out_n);
+    NodeCache *c = cache_at(idx);
+    if (c->tn_gen == infer_generation) { *out_n = c->tn_n; return c->tn; }
+    size_t n;
+    const char *t = expr_type_name_compute(idx, &n);
+    c = cache_at(idx);
+    c->tn = t; c->tn_n = n; c->tn_gen = infer_generation;
+    *out_n = n;
+    return t;
 }
 /* The quoted name is the caller's context (the function called,
    the struct constructed, the operator, "return", "match"), the

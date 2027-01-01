@@ -5903,11 +5903,9 @@ done
 echo "PASS native last-eleven arity/kind rejections"
 # Coverage: reserved builtin names against the dispatch arms in
 # call_native (split/join keep their restricted compiler forms),
-# extracted from the source under test. Six reserved
-# builtins are not dispatched by the native backend yet; they are
-# pinned by name below so the gap is explicit, never silent:
-# a program using one passes the checker and is then refused
-# cleanly by lowering.
+# extracted from the source under test. Every reserved builtin
+# is dispatched by the native backend; the undispatched set is
+# pinned empty so a future builtin cannot slip in silently.
 awk '/let names = \["print", "len"/{on=1} on{print} \
      on && /for n in names/{exit}' \
     "$root/compiler/check.ache" \
@@ -5917,12 +5915,12 @@ awk '/^fn call_native/{on=1} /^\/\/ Bits of a float literal/{on=0} on' \
     | grep -o 'name == "[a-z_]*"' | sed 's/name == "//;s/"//' \
     | sort -u >"$tmp/dispatch.txt"
 [[ $(wc -l <"$tmp/reserved.txt") == 123 ]]
-[[ $(wc -l <"$tmp/dispatch.txt") == 117 ]]
+[[ $(wc -l <"$tmp/dispatch.txt") == 123 ]]
 comm -23 "$tmp/reserved.txt" "$tmp/dispatch.txt" >"$tmp/undispatched.txt"
-printf '%s\n' capitalize clamp is_alnum map_remove pow_int signum >"$tmp/undispatched.expected"
+: >"$tmp/undispatched.expected"
 cmp "$tmp/undispatched.expected" "$tmp/undispatched.txt"
 [[ -z $(comm -13 "$tmp/reserved.txt" "$tmp/dispatch.txt") ]]
-echo "PASS native builtin coverage: 117 of 123 reserved names dispatched"
+echo "PASS native builtin coverage: 123 of 123 reserved names dispatched"
 # The final twelve reserved builtins, differentially against
 # the C backend: trim sides, strip affixes, split_once pair,
 # lines, map_values, round/trunc; read_bytes/remove_dir in
@@ -6039,6 +6037,146 @@ for src in 'fn main() { print(lines(1)) }' \
     seed_reject nb112-reject.ache
 done
 echo "PASS native final-twelve builtin probes"
+# The last six reserved builtins, differentially against the C
+# backend: capitalize, clamp, is_alnum, map_remove, pow_int and
+# signum, including float clamp/signum and a map_remove cluster
+# large enough to force probe-chain slides.
+cat >nb123-pure.ache <<'EOF'
+fn main() {
+    print(capitalize("hello"))
+    print(capitalize("Hello"))
+    print(capitalize(""))
+    print(capitalize("9lives"))
+    print(capitalize("aBC"))
+    print(clamp(5, 1, 10))
+    print(clamp(-5, 1, 10))
+    print(clamp(50, 1, 10))
+    print(clamp(3, 3, 3))
+    print(str_float(clamp(2.5, 0.0, 2.0)))
+    print(str_float(clamp(-1.5, 0.0, 2.0)))
+    print(str_float(clamp(parse_float("nan"), 0.0, 2.0)))
+    print(str_float(clamp(1.0, parse_float("nan"), 2.0)))
+    print(is_alnum(48))
+    print(is_alnum(57))
+    print(is_alnum(65))
+    print(is_alnum(90))
+    print(is_alnum(97))
+    print(is_alnum(122))
+    print(is_alnum(47))
+    print(is_alnum(58))
+    print(is_alnum(64))
+    print(is_alnum(91))
+    print(is_alnum(96))
+    print(is_alnum(123))
+    print(is_alnum(-1))
+    print(is_alnum(256))
+    print(pow_int(2, 10))
+    print(pow_int(2, 0))
+    print(pow_int(0, 0))
+    print(pow_int(0, 5))
+    print(pow_int(-3, 3))
+    print(pow_int(-3, 4))
+    print(pow_int(1, 1000000))
+    print(pow_int(-1, 999999))
+    print(pow_int(3037000499, 2))
+    print(signum(42))
+    print(signum(-42))
+    print(signum(0))
+    print(signum(2.5))
+    print(signum(-2.5))
+    print(signum(0.0))
+    print(signum(-0.0))
+    print(signum(parse_float("inf")))
+    print(signum(parse_float("-inf")))
+    let mut m = map_new()
+    let mut i = 0
+    while i < 200 {
+        map_set(m, "k" + str(i), i * 3)
+        i += 1
+    }
+    print(map_len(m))
+    print(map_remove(m, "k0"))
+    print(map_remove(m, "k0"))
+    print(map_remove(m, "nope"))
+    i = 0
+    let mut removed = 0
+    while i < 200 {
+        if i % 2 == 0 {
+            if map_remove(m, "k" + str(i)) { removed += 1 }
+        }
+        i += 1
+    }
+    print(removed)
+    print(map_len(m))
+    i = 1
+    let mut sum = 0
+    while i < 200 {
+        sum += map_get(m, "k" + str(i))
+        i += 2
+    }
+    print(sum)
+    print(map_has(m, "k2"))
+    print(map_has(m, "k3"))
+    map_set(m, "k2", 777)
+    print(map_get(m, "k2"))
+    print(map_len(m))
+}
+EOF
+run_probe nb123-pure
+cat >nb123-clamp-trap.ache <<'EOF'
+fn main() { print(clamp(1, 5, 2)) }
+EOF
+run_probe nb123-clamp-trap 1
+cat >nb123-clamp-float-trap.ache <<'EOF'
+fn main() { print(str_float(clamp(1.0, 5.0, 2.0))) }
+EOF
+run_probe nb123-clamp-float-trap 1
+cat >nb123-signum-nan.ache <<'EOF'
+fn main() { print(signum(parse_float("nan"))) }
+EOF
+run_probe nb123-signum-nan 1
+cat >nb123-pow-neg.ache <<'EOF'
+fn main() { print(pow_int(2, -1)) }
+EOF
+run_probe nb123-pow-neg 1
+cat >nb123-pow-overflow.ache <<'EOF'
+fn main() { print(pow_int(2, 63)) }
+EOF
+run_probe nb123-pow-overflow 1
+for src in 'fn main() { print(capitalize(1)) }' \
+           'fn main() { print(clamp(1, 2)) }' \
+           'fn main() { print(clamp(1, 2.0, 3)) }' \
+           'fn main() { print(is_alnum("a")) }' \
+           'fn main() { print(pow_int(2.0, 3)) }' \
+           'fn main() { print(signum("x")) }' \
+           'fn main() { let m = map_new() print(map_remove(m, "a")) }'; do
+    printf '%s\n' "$src" >nb123-reject.ache
+    seed_reject nb123-reject.ache
+done
+echo "PASS native last-six builtin probes"
+# Float compound assignment promotes an int right side, as the
+# checker rules it, on locals and struct fields alike.
+cat >floatcompound.ache <<'EOF'
+struct P { x: float }
+fn main() {
+    let mut f = 1.5
+    f += 1
+    print(str_float(f))
+    f -= 2
+    print(str_float(f))
+    f *= 4
+    print(str_float(f))
+    f /= 2
+    print(str_float(f))
+    let mut p = P(0.5)
+    p.x += 2
+    print(str_float(p.x))
+    p.x *= 3
+    print(str_float(p.x))
+}
+EOF
+run_probe floatcompound
+echo "PASS native float compound assignment promotion"
 # The same clean rejection for shapes the checker rejects outside
 # maps: reserved names beyond the dispatched builtins, assignment
 # through an immutable or non-identifier index base, a local
