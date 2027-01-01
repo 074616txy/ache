@@ -6902,7 +6902,7 @@ status=0
 timeout 30 env -i PATH=/none ./N3 build no-such.ache -o none.bin 2>"$tmp/err" || status=$?
 [[ $status == 2 && ! -e none.bin ]]
 printf 'ache: cannot read no-such.ache\n' | cmp - "$tmp/err"
-head -c 2097153 /dev/zero | tr '\0' ' ' >big.ache
+head -c 4194305 /dev/zero | tr '\0' ' ' >big.ache
 status=0
 timeout 30 env -i PATH=/none ./N3 build big.ache -o big.bin 2>"$tmp/err" || status=$?
 [[ $status == 2 && ! -e big.bin ]]
