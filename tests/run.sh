@@ -2595,7 +2595,7 @@ for src in \
   'fn main() { print(f"{ }") }' \
   'fn main() { print(f"{1:>5}") }' \
   'fn main() { print(f"{1!r}") }' \
-  'fn main() { print(f"\\{1}") }' \
+  'fn main() { print(f"\{1}") }' \
   'fn main() { print(f"{[1]}") }' \
   'fn main() { print(match 1 { f"a" => 1, _ => 2 }) }' \
   'fn main() { print(f"{1 // x}") }' \
