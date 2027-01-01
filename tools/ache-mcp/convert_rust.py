@@ -705,7 +705,8 @@ class Parser:
             return node("exprstmt", t.line, expr=e)
         if self.at("}"):
             return node("tail", t.line, expr=e)
-        if e["kind"] in ("if", "match", "loop", "block"):
+        if e["kind"] in ("if", "match", "loop", "block",
+                         "iflet"):
             return node("exprstmt", t.line, expr=e)
         self.fail(self.peek().line, "syntax",
                   "expected ';', got %r" % (self.peek().val,))
@@ -762,6 +763,12 @@ class Parser:
             if self.accept(")"):
                 return node("unit", t.line)
             e = self.parse_expr()
+            if self.at("..") or self.at("..="):
+                op = self.next()
+                hi = self.parse_expr()
+                self.expect(")")
+                return node("range", t.line, lo=e, hi=hi,
+                            inclusive=(op.val == "..="))
             if self.accept(","):
                 # tuple literal: parse rest, refuse at emit
                 elems = [e]
@@ -2660,13 +2667,15 @@ class Converter:
         # try emitting into scratch to learn type
         save_hoist = self.hoist
         save_helpers = set(self.helpers)
+        save_diags = len(self.diags)
         self.hoist = []
         try:
             code, ty = self.emit_expr(e, env)
         except Refuse:
             self.hoist = save_hoist
             self.helpers = save_helpers
-            raise
+            del self.diags[save_diags:]
+            return None
         self.hoist = save_hoist
         return ty
 
