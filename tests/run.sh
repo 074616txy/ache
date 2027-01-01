@@ -1661,6 +1661,87 @@ for f in badannot1 badannot2; do
     expect_fail 1 "crafted bad annotation accepted" "$SEED" info "$T/ache-"$f.acheb 2>/dev/null
     expect_fail 1 "crafted bad annotation dumped" "$SEED" dump "$T/ache-"$f.acheb 2>/dev/null
 done
+# Arrays flow through parameters, returns, struct fields and enum
+# payloads in every element type. They are reference values: no
+# copy at any of those boundaries, a struct copy shares its array
+# fields, and an enum payload shares its array. An empty literal
+# fits any array type at a typed boundary.
+printf 'struct Bag { xs: [int], names: [string], fs: [float], bs: [bool] }\nenum E { V([int]), S([string]), F([float]), B([bool]), N }\nfn sum(xs: [int]) -> int { return xs[0] + xs[1] }\nfn greet(xs: [string]) -> string { return xs[0] }\nfn ratio(xs: [float]) -> float { return xs[0] }\nfn flag(xs: [bool]) -> bool { return xs[0] }\nfn ints() -> [int] { return [7] }\nfn strings() -> [string] { return [] }\nfn floats(xs: [float]) -> [float] { return xs }\nfn bools() -> [bool] { return [true] }\nfn take_names(xs: [string]) -> int { return len(xs) }\nfn main() {\n    let mut a = [3, 4]\n    print(sum(a))\n    print(greet(["hi"]))\n    print(ratio([1.5]))\n    print(flag([true]))\n    print(ints()[0])\n    print(len(strings()))\n    print(floats([2.5])[0])\n    print(bools()[0])\n    print(take_names([]))\n    let mut bag = Bag(a, [], [0.5], [false])\n    push(bag.xs, 5)\n    print(len(a))\n    print(bag.xs[2])\n    let bag2 = bag\n    print(len(bag2.names))\n    print(bag2.fs[0])\n    print(bag2.bs[0])\n    let e = E.V(a)\n    print(match e { E.V(xs) => len(xs), _ => 0 })\n    print(match E.S(["x"]) { E.S(xs) => xs[0], _ => "no" })\n    print(match E.F([3.5]) { E.F(xs) => xs[0], _ => 0.0 })\n    print(match E.B([true]) { E.B(xs) => xs[0], _ => false })\n    print(E.V([1, 2]) == E.V([1, 2]))\n    print(E.V([1, 2]) == E.V([1, 3]))\n    print(E.S(["x"]) == E.S(["x"]))\n    print(E.F([1.5]) == E.F([1.5]))\n    print(E.B([true]) == E.B([false]))\n    print(E.N == E.N)\n    let mut empty: [string] = []\n    empty = []\n    print(len(empty))\n    let mut made = copy(ints())\n    push(made, 8)\n    print(len(made))\n    let mut fresh = Bag([1], [], [], [])\n    push(fresh.xs, 2)\n    print(len(fresh.xs))\n}\n' > "$T/ache-arrayflow.ache"
+check_diff "$T/ache-arrayflow.ache"
+emit_diff "$T/ache-arrayflow.ache"
+"$SEED" parse "$T/ache-arrayflow.ache" > "$T/ache-seed.ast"
+"$T/ache-parse" "$T/ache-arrayflow.ache" > "$T/ache-self.ast"
+diff "$T/ache-seed.ast" "$T/ache-self.ast"
+"$SEED" emit-c "$T/ache-arrayflow.ache" > "$T/ache-arrayflow.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-arrayflow" "$T/ache-arrayflow.c"
+[ "$("$T/ache-arrayflow")"  = "7
+hi
+1.5
+1
+7
+0
+2.5
+1
+0
+3
+5
+0
+0.5
+0
+3
+x
+3.5
+1
+1
+0
+1
+1
+0
+1
+0
+2
+2" ] || { echo "FAIL array flow output"; "$T/ache-arrayflow"; exit 1; }
+# The array type shape survives pack in every declaration
+# position, and a crafted module whose parameter array names no
+# scalar element type is corrupt, however good its checksums are.
+"$SEED" pack "$T/ache-arrayflow.ache" "$T/ache-arrayflow.acheb" > /dev/null
+"$SEED" info "$T/ache-arrayflow.acheb" > /dev/null
+"$SEED" dump "$T/ache-arrayflow.acheb" > "$T/ache-arrayflow.dump"
+grep -q '(param xs' "$T/ache-arrayflow.dump" || { echo "FAIL array parameter lost in pack"; exit 1; }
+grep -q '(array' "$T/ache-arrayflow.dump" || { echo "FAIL array type lost in pack"; exit 1; }
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\036\214\143\130\216\001\176\344\233\163\271\003\011\065\266\034\147\010\001\146\002\170\163\003\172\172\172\002\055\076\003\154\145\156\004\155\141\151\156\005\160\162\151\156\164\001\061\000\000\001\001\000\002\002\000\001\004\001\003\003\000\001\006\002\001\030\000\001\012\000\001\022\000\001\013\003\000\003\000\001\021\004\001\022\000\001\024\003\000\004\000\001\030\000\001\012\000\001\022\000\001\011\003\000\003\000\001\041\000\002\022\000\001\041\005\000\022\000\001\045\002\000\002\000\002\004\006\001\004\000\002\013\000\001\012\000\002\015\000\001\013\000\002\015\000\002\022\000\002\015\007\000\013\000\002\023\000\002\022\000\002\023\001\000\030\000\002\025\000\001\023\000\002\026\010\000\233\030\020\040\352\357\153\046\025' > "$T/ache-badparam.acheb"
+expect_fail 1 "crafted bad parameter type accepted" "$SEED" info "$T/ache-badparam.acheb" 2>/dev/null
+expect_fail 1 "crafted bad parameter type dumped" "$SEED" dump "$T/ache-badparam.acheb" 2>/dev/null
+# Unknown array element types anchor at the bracket in every
+# position; mismatches anchor at the boundary they cross. A
+# struct/enum payload is still not a payload, and main still
+# returns int or nothing.
+printf 'fn f(xs: [Nope]) -> int { return 0 }\nfn main() { print(0) }\n' > "$T/ache-diag-arrparam.ache"
+diag_golden arrparam 1:10 "$T/ache-diag-arrparam.ache"
+printf 'fn f() -> [Nope] { return [] }\nfn main() { print(0) }\n' > "$T/ache-diag-arrreturn.ache"
+diag_golden arrreturn 1:11 "$T/ache-diag-arrreturn.ache"
+printf 'struct Bag { xs: [Nope] }\nfn main() { print(0) }\n' > "$T/ache-diag-arrfield.ache"
+diag_golden arrfield 1:18 "$T/ache-diag-arrfield.ache"
+printf 'enum E { V([Nope]), N }\nfn main() { print(0) }\n' > "$T/ache-diag-arrpayload.ache"
+diag_golden arrpayload 1:12 "$T/ache-diag-arrpayload.ache"
+printf 'struct P { x: int }\nenum E { V(P), N }\nfn main() { print(0) }\n' > "$T/ache-diag-payloadstruct.ache"
+diag_golden payloadstruct 2:12 "$T/ache-diag-payloadstruct.ache"
+printf 'fn f(xs: [string]) -> int { return len(xs) }\nfn main() { print(f([1])) }\n' > "$T/ache-diag-arrarg.ache"
+diag_golden arrarg 2:19 "$T/ache-diag-arrarg.ache"
+printf 'fn f() -> [string] { return [1] }\nfn main() { print(len(f())) }\n' > "$T/ache-diag-arrret.ache"
+diag_golden arrret 1:22 "$T/ache-diag-arrret.ache"
+printf 'struct Bag { xs: [string] }\nfn main() { let b = Bag([1]) print(len(b.xs)) }\n' > "$T/ache-diag-arrctor.ache"
+diag_golden arrctor 2:21 "$T/ache-diag-arrctor.ache"
+printf 'enum E { V([string]), N }\nfn main() { let e = E.V([1]) print(0) }\n' > "$T/ache-diag-arrvariant.ache"
+diag_golden arrvariant 2:23 "$T/ache-diag-arrvariant.ache"
+printf 'fn main() -> [int] { return [1] }\n' > "$T/ache-diag-arrmain.ache"
+diag_golden arrmain 1:4 "$T/ache-diag-arrmain.ache"
+# Nested array types are not a type yet: the inner bracket is a
+# parse error, identically in every front end.
+printf 'fn f(xs: [[int]]) -> int { return 0 }\nfn main() { print(0) }\n' > "$T/ache-arrnested.ache"
+expect_fail 1 "nested array type accepted" "$SEED" check "$T/ache-arrnested.ache" 2>/dev/null
+check_diff "$T/ache-arrnested.ache"
+emit_diff "$T/ache-arrnested.ache"
 for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
          "$T/ache-diag-wordenum.ache" "$T/ache-diag-wordfield.ache" \
          "$T/ache-diag-wordvariant.ache" "$T/ache-diag-wordbind.ache"; do
@@ -5540,6 +5621,60 @@ reject "copy float arg" 'fn main() { print(copy(1.5)) }'
 check_diff "$T/ache-reject.ache"
 reject "copy bool arg" 'fn main() { print(copy(true)) }'
 check_diff "$T/ache-reject.ache"
+# Provenance follows arrays through every new channel: a
+# parameter is an immutable view, a call result may alias a
+# parameter or global, construction is transparent to its
+# arguments, a field extraction hands back the stored reference,
+# and a match binder views its payload. None of them may be
+# bound or assigned mutably; copy() is the way out.
+printf 'struct Bag { xs: [int] }\nenum E { V([int]), N }\nfn view(xs: [int]) -> int { return len(xs) }\nfn main() {\n    let mut a = [1, 2]\n    let mut b = Bag(a)\n    push(b.xs, 3)\n    print(len(a))\n    let mut c = b\n    push(c.xs, 4)\n    print(len(a))\n    print(view(a))\n    print(match E.V(a) { E.V(xs) => len(xs), E.N => 0 })\n    let mut parts = split("a,b", ",")\n    push(parts, "c")\n    print(join(parts, "-"))\n    let mut copied = copy(b.xs)\n    push(copied, 9)\n    print(len(a))\n    print(len(copied))\n}\n' > "$T/ache-arrayalias.ache"
+check_diff "$T/ache-arrayalias.ache"
+emit_diff "$T/ache-arrayalias.ache"
+"$SEED" emit-c "$T/ache-arrayalias.ache" > "$T/ache-arrayalias.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-arrayalias" "$T/ache-arrayalias.c"
+[ "$("$T/ache-arrayalias")"  = "3
+4
+4
+4
+a-b-c
+4
+5" ] || { echo "FAIL array aliasing output"; "$T/ache-arrayalias"; exit 1; }
+reject "push array parameter" 'fn f(xs: [int]) -> int { push(xs, 2) return len(xs) } fn main() { print(f([1])) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "assign through array parameter" 'fn f(xs: [int]) -> int { xs[0] = 2 return xs[0] } fn main() { print(f([1])) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias parameter" 'fn f(xs: [int]) -> int { let mut ys = xs push(ys, 2) return len(ys) } fn main() { print(f([1])) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias call result" 'fn make() -> [int] { return [1] } fn main() { let mut xs = make() push(xs, 2) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias returned parameter" 'fn id(xs: [int]) -> [int] { return xs } fn main() { let a = [1] let mut b = id(a) push(b, 2) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias struct construction" 'struct Bag { xs: [int] } fn main() { let a = [1] let mut b = Bag(a) push(b.xs, 2) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias nested construction" 'struct Inner { xs: [int] } struct Outer { inner: Inner } fn main() { let a = [1] let mut o = Outer(Inner(a)) push(o.inner.xs, 2) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias field assignment" 'struct Bag { xs: [int] } fn main() { let a = [1] let mut b = Bag([0]) b.xs = a push(b.xs, 2) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias payload construction" 'enum E { V([int]), N } fn main() { let a = [1] let mut e = E.V(a) print(0) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias field extraction" 'struct Bag { xs: [int] } fn main() { let mut b = Bag([1]) let mut xs = b.xs push(xs, 2) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias match binder" 'enum E { V([int]), N } fn main() { let e = E.V([1]) let mut xs = match e { E.V(ys) => ys, E.N => [0] } push(xs, 2) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias call assignment" 'fn make() -> [int] { return [1] } fn main() { let mut xs = [0] xs = make() push(xs, 2) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
 # native backend: compiler/elf.ache encodes x86-64 itself (labels
 # with rel32 fixups), lays out an ELF64 executable around the code
 # (no cc/as/ld) and writes it with write_bytes. The demo program

@@ -6652,6 +6652,51 @@ timeout 30 env -i PATH=/none ./N3 build annotbool.ache -o annotbool.bin
 timeout 30 env -i PATH=/none ./annotbool.bin >"$tmp/out"
 printf '1\n' | cmp - "$tmp/out"
 echo "PASS native let annotation validation"
+# Array parameters and returns lower for [int] and [string]; an
+# empty literal fits either at a call, return or assignment.
+# [float] and [bool] reject cleanly: lower has no float or bool
+# array kind yet. Provenance matches the checker (covered in
+# run.sh): a parameter is an immutable view and a call result
+# may alias one, so neither binds mutably; copy() is the way out.
+cat >arrayflow.ache <<'EOF'
+fn sum(xs: [int]) -> int { return xs[0] + xs[1] }
+fn names() -> [string] { return [] }
+fn first(xs: [string]) -> string { return xs[0] }
+fn take(xs: [string]) -> int { return len(xs) }
+fn make() -> [int] { return [1] }
+fn main() -> int {
+    let mut a = [3, 4]
+    print(sum(a))
+    print(len(names()))
+    print(first(["x", "y"]))
+    print(take([]))
+    let mut empty: [string] = []
+    empty = []
+    print(len(empty))
+    let mut made = copy(make())
+    push(made, 2)
+    print(len(made))
+    return 0
+}
+EOF
+"$tmp/seed" check arrayflow.ache >/dev/null
+timeout 30 env -i PATH=/none ./N3 build arrayflow.ache -o arrayflow.bin
+timeout 30 env -i PATH=/none ./arrayflow.bin >"$tmp/out"
+printf '7\n0\nx\n0\n0\n2\n' | cmp - "$tmp/out"
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >arraybad.ache
+    "$tmp/seed" check arraybad.ache >/dev/null
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build arraybad.ache -o arraybad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e arraybad.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $name" "$tmp/err"
+done <<'EOF'
+type [bool]|fn f(xs: [bool]) -> int { return len(xs) } fn main() -> int { return f([true]) }
+type [bool]|fn f() -> [bool] { return [true] } fn main() -> int { return len(f()) }
+type [float]|fn f(xs: [float]) -> int { return len(xs) } fn main() -> int { return f([1.5]) }
+EOF
+echo "PASS native array parameters and returns"
 # Legal programs outside the lowered subset: the checker accepts
 # them, so the lowerer must refuse by name instead of miscompiling.
 while IFS='|' read -r want src; do
