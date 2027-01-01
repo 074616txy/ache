@@ -128,7 +128,32 @@ fn check_decl_name(name: string) {
        name == "exit" || name == "print" || name == "eprint" ||
        name == "split" || name == "join" || name == "map_new" ||
        name == "map_set" || name == "map_get" || name == "map_has" ||
-       name == "map_len" || name == "map_keys" {
+       name == "map_len" || name == "map_keys" ||
+       name == "pop" || name == "remove_at" || name == "insert" ||
+       name == "clear" || name == "truncate" || name == "swap" ||
+       name == "write_file" || name == "parse_int" ||
+       name == "starts_with" || name == "index_of" ||
+       name == "last_index_of" || name == "index_of_from" ||
+       name == "count" || name == "is_alpha" || name == "is_space" ||
+       name == "is_nan" || name == "is_inf" || name == "is_finite" ||
+       name == "floor" || name == "ceil" || name == "sqrt" ||
+       name == "ends_with" || name == "replace" || name == "repeat" ||
+       name == "trim" || name == "trim_chars" ||
+       name == "pad_left" || name == "pad_right" ||
+       name == "upper" || name == "lower" ||
+       name == "parse_float" || name == "str_float" ||
+       name == "fields" || name == "env_get" || name == "env_has" ||
+       name == "append_file" || name == "sort" ||
+       name == "read_line" || name == "read_stdin" ||
+       name == "now_ms" || name == "monotonic_ms" ||
+       name == "sleep_ms" || name == "abs" || name == "min" ||
+       name == "max" || name == "sort_strings" ||
+       name == "reverse" || name == "list_dir" ||
+       name == "path_join" || name == "path_dir" ||
+       name == "path_base" || name == "path_ext" ||
+       name == "path_stem" || name == "to_bytes" ||
+       name == "from_bytes" || name == "is_dir" ||
+       name == "mkdir" {
         fail_native("reserved name " + name)
     }
 }
@@ -2296,7 +2321,7 @@ fn collect_native(prog: int) {
 
 fn lower_program(prog: int) {
     let mut i = 0
-    while i < 38 { push(rt, label_new()) i += 1 }
+    while i < 124 { push(rt, label_new()) i += 1 }
     collect_native(prog)
     let entry = native_fn("main")
     if fn_counts[entry] != 0 { fail_native("main expects no parameters") }
