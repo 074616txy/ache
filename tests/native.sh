@@ -3618,6 +3618,119 @@ echo "PASS native path builtins"
 # compile time: rc 1, no output file, empty stdout, the exact
 # native subset diagnostic.
 nb_path_reject() {
+# env_get/env_has and write_file/append_file, differentially
+# against the C backend. The environment is controlled exactly
+# (env -i plus named variables) for both binaries: a set value,
+# a present-but-empty value, a missing name, the empty name,
+# and names containing '=', which getenv matches against
+# entries like "A=B=val" exactly as the native scan must.
+cat >nb8-env.ache <<'EOF'
+fn main() {
+    print("[" + env_get("NB8_A") + "]")
+    print(env_has("NB8_A"))
+    print(len(env_get("NB8_EMPTY")))
+    print(env_has("NB8_EMPTY"))
+    print(len(env_get("NB8_MISSING")))
+    print(env_has("NB8_MISSING"))
+    print(len(env_get("")))
+    print(env_has(""))
+    print("[" + env_get("A=B") + "]")
+    print(env_has("A=B"))
+    print("[" + env_get("A") + "]")
+    print("[" + env_get("=x") + "]")
+    print(env_has("="))
+    print(env_has("PATH"))
+    print(env_get("NB8_A") + env_get("NB8_A"))
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build nb8-env.ache -o nb8-env.bin
+"$tmp/seed" emit-c nb8-env.ache >nb8-env.c
+cc -O1 nb8-env.c -o nb8-env.ref
+for nb8_env in controlled bare; do
+    nb8_status=0
+    nb8_ref_status=0
+    if [[ $nb8_env == controlled ]]; then
+        timeout 30 env -i PATH=/none NB8_A=hello NB8_EMPTY= \
+            'A=B=val' '=x=eq' ./nb8-env.bin \
+            >"$tmp/actual.out" 2>"$tmp/actual.err" || nb8_status=$?
+        timeout 30 env -i PATH=/none NB8_A=hello NB8_EMPTY= \
+            'A=B=val' '=x=eq' ./nb8-env.ref \
+            >"$tmp/reference.out" 2>"$tmp/reference.err" \
+            || nb8_ref_status=$?
+    else
+        timeout 30 env -i ./nb8-env.bin \
+            >"$tmp/actual.out" 2>"$tmp/actual.err" || nb8_status=$?
+        timeout 30 env -i ./nb8-env.ref \
+            >"$tmp/reference.out" 2>"$tmp/reference.err" \
+            || nb8_ref_status=$?
+    fi
+    [[ $nb8_status == "$nb8_ref_status" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+done
+echo "PASS native env_get/env_has against C reference"
+# write_file truncates an existing file (unlike write_bytes'
+# O_EXCL), append_file appends and creates; /dev/stdout and
+# /dev/stderr write the streams, /dev/stdin is refused, and a
+# missing directory, a directory path, /dev/full and the empty
+# path are false, never a trap. Twin directories, then compare
+# stdout, stderr, exit code, resulting files and created mode.
+cat >nb8-file.ache <<'EOF'
+fn main() {
+    print(write_file("nb8-a.txt", "hello"))
+    print(read_file("nb8-a.txt"))
+    print(write_file("nb8-a.txt", "x"))
+    print(read_file("nb8-a.txt"))
+    print(append_file("nb8-a.txt", "yz"))
+    print(read_file("nb8-a.txt"))
+    print(append_file("nb8-new.txt", "born-append"))
+    print(read_file("nb8-new.txt"))
+    print(write_file("nb8-a.txt", ""))
+    print(len(read_file("nb8-a.txt")))
+    print(append_file("nb8-a.txt", "again"))
+    print(read_file("nb8-a.txt"))
+    print(write_file("no-dir/x.txt", "x"))
+    print(append_file("no-dir/x.txt", "x"))
+    print(write_file("sub", "x"))
+    print(append_file("sub", "x"))
+    print(write_file("/dev/full", "data"))
+    print(append_file("/dev/full", "data"))
+    print(write_file("/dev/full", ""))
+    print(write_file("/dev/stdin", "x"))
+    print(append_file("/dev/stdin", "x"))
+    print(write_file("/dev/stdout", "to-stdout"))
+    print(append_file("/dev/stdout", "append-stdout"))
+    print(write_file("/dev/stderr", "to-stderr"))
+    print(append_file("/dev/stderr", "append-stderr"))
+    print(write_file("", "x"))
+    print(append_file("", "x"))
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build nb8-file.ache -o nb8-file.bin
+"$tmp/seed" emit-c nb8-file.ache >nb8-file.c
+cc -O1 nb8-file.c -o nb8-file.ref
+mkdir nb8native nb8ref
+cp nb8-file.bin nb8native/
+cp nb8-file.ref nb8ref/
+mkdir nb8native/sub nb8ref/sub
+printf 'pre-existing longer content' >nb8native/nb8-a.txt
+printf 'pre-existing longer content' >nb8ref/nb8-a.txt
+nb8_status=0
+(cd nb8native && timeout 30 env -i PATH=/none ./nb8-file.bin) \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || nb8_status=$?
+nb8_ref_status=0
+(cd nb8ref && timeout 30 env -i PATH=/none ./nb8-file.ref) \
+    >"$tmp/reference.out" 2>"$tmp/reference.err" || nb8_ref_status=$?
+[[ $nb8_status == "$nb8_ref_status" ]]
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+diff -r nb8ref nb8native -x 'nb8-file.*'
+[[ $(stat -c %a nb8native/nb8-new.txt) == \
+   $(stat -c %a nb8ref/nb8-new.txt) ]]
+echo "PASS native write_file/append_file against C reference"
+# Wrong arity or argument kinds reject at compile time: rc 1,
+# no output file, empty stdout, a native subset diagnostic.
+nb8_reject() {
     local name=$1
     local status=0
     timeout 30 env -i PATH=/none ./N3 build "$name.ache" \
@@ -4096,4 +4209,23 @@ for name in nb6-rej-immutable-pop nb6-rej-immutable-remove-at \
     nb_arr_reject "$name"
 done
 echo "PASS native array mutators"
+printf 'fn main() { print(env_get(1)) }\n' >nb8-rej-env-get-int.ache
+printf 'fn main() { print(env_has()) }\n' >nb8-rej-env-has-arity.ache
+printf 'fn main() { print(env_get("A", "B")) }\n' \
+    >nb8-rej-env-get-arity.ache
+printf 'fn main() { print(write_file("x", 1)) }\n' \
+    >nb8-rej-write-int.ache
+printf 'fn main() { print(append_file(1, "x")) }\n' \
+    >nb8-rej-append-int.ache
+printf 'fn main() { print(write_file("x")) }\n' \
+    >nb8-rej-write-arity.ache
+printf 'fn main() { print(append_file("x", "y", "z")) }\n' \
+    >nb8-rej-append-arity.ache
+for name in nb8-rej-env-get-int nb8-rej-env-has-arity \
+            nb8-rej-env-get-arity nb8-rej-write-int \
+            nb8-rej-append-int nb8-rej-write-arity \
+            nb8-rej-append-arity; do
+    nb8_reject "$name"
+done
+echo "PASS native env/write rejections"
 echo "ALL NATIVE TESTS PASS"
