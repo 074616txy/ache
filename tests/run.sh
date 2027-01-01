@@ -6723,7 +6723,7 @@ expect_fail 1 "module at cap bad magic" "$SEED" info $T/ache-budget-mod.acheb 2>
 rm -f $T/ache-budget-mod.acheb
 # dense source packs several times larger than itself: pack
 # refuses a module past the reader cap, output untouched
-awk 'BEGIN{printf "let a = ["; for(i=0;i<700000;i++) printf "1+1,"; print "1] fn main() { print(a[0]) }"}' > $T/ache-budget-dense.ache
+awk 'BEGIN{printf "let a = ["; for(i=0;i<700000;i++) printf "1+1,"; print "1]; fn main() { print(a[0]) }"}' > $T/ache-budget-dense.ache
 printf 'sentinel\n' > $T/ache-budget.acheb
 rc=0; $TO "$SEED" pack $T/ache-budget-dense.ache $T/ache-budget.acheb > $T/ache-budget.out 2> $T/ache-budget.err || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL budget pack dense rc=$rc"; exit 1; }
