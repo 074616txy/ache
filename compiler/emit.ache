@@ -24,9 +24,6 @@ fn is_ident_start(c: int) -> bool {
     return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
 }
 
-fn is_hex_digit(c: int) -> bool {
-    return is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
-}
 
 fn hex_value(c: int) -> int {
     if c >= 97 {
@@ -113,7 +110,7 @@ fn lex_all(src: string) {
     while i < n {
         let c = byte_at(src, i)
         if c == 0 {
-            eprint("error: NUL byte in " + arg(1))
+            eprint("error: NUL byte in " + esc(arg(1)))
             exit(1)
         } else if c == 10 {
             i += 1
@@ -1096,10 +1093,11 @@ fn child_at(idx: int, k: int) -> int {
 
 fn builtin_ret(name: string) -> int {
     if name == "len" || name == "arg_count" || name == "byte_at" ||
-       name == "map_len" || name == "map_get" || name == "parse_int" ||
+       name == "map_len" || name == "map_get" || name == "map_get_or" || name == "parse_int" || name == "parse_int_or" ||
        name == "now_ms" || name == "monotonic_ms" || name == "file_size" ||
        name == "index_of" || name == "last_index_of" ||
-       name == "index_of_from" || name == "count" {
+       name == "index_of_from" || name == "count" ||
+       name == "to_int" || name == "gcd" || name == "lcm" {
         return 0
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
@@ -1116,8 +1114,9 @@ fn builtin_ret(name: string) -> int {
     if name == "to_bytes" {
         return 6
     }
-    if name == "parse_float" || name == "floor" || name == "ceil" ||
-       name == "sqrt" {
+    if name == "parse_float" || name == "parse_float_or" ||
+       name == "floor" || name == "ceil" || name == "sqrt" ||
+       name == "to_float" {
         return 1
     }
     if name == "write_file" || name == "map_has" || name == "contains" ||
@@ -1125,10 +1124,12 @@ fn builtin_ret(name: string) -> int {
        name == "append_file" || name == "write_bytes" ||
        name == "make_executable" || name == "file_exists" ||
        name == "is_dir" || name == "is_file" || name == "mkdir" ||
-       name == "file_readable" ||
+       name == "file_readable" || name == "mkdir_all" ||
        name == "remove_file" ||
-       name == "rename_file" || name == "is_digit" ||
+       name == "rename_file" || name == "copy_file" || name == "is_digit" ||
        name == "is_alpha" || name == "is_space" ||
+       name == "is_upper" || name == "is_lower" ||
+       name == "is_hex_digit" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" {
         return 2
     }
@@ -1495,20 +1496,19 @@ fn fn_arity(name: string) -> int {
 fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
-                 "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
+                 "map_get", "map_has", "map_set", "map_len", "join", "split", "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with", "map_get_or", "to_int", "to_float", "parse_int_or", "parse_float_or",
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "upper", "lower",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
-                 "sleep_ms", "abs", "min", "max", "sort_strings",
+                 "sleep_ms", "abs", "min", "max", "gcd", "lcm", "sort_strings",
                  "reverse", "list_dir", "path_join", "path_dir",
                  "path_base", "path_ext", "path_stem", "to_bytes",
                  "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
-                 "file_readable", "mkdir",
+                 "file_readable", "mkdir", "mkdir_all",
                  "remove_file",
-                 "rename_file", "copy"]
+                 "rename_file", "copy_file", "copy"]
     for n in names {
         if n == name {
             return true
@@ -1580,13 +1580,20 @@ fn expr_type_name(idx: int) -> string {
     return ""
 }
 
-fn check_same_type_name(expr: int, want: string, what: string) {
+// The quoted name is the caller's context (the function called,
+// the struct constructed, the operator, "return", "match"), the
+// same name the scalar type-mismatch check beside each caller
+// quotes. Quoting the type that was passed instead read as if
+// it were that context: "argument type mismatch in call to 'B'"
+// for f(B(1)) where f takes an A.
+fn check_same_type_name(expr: int, want: string, what: string,
+                        ctx: string) {
     if want == "" {
         return
     }
     let got = expr_type_name(expr)
     if got != "" && got != want {
-        check_die(what, got)
+        check_die(what, ctx)
     }
 }
 
@@ -1697,7 +1704,7 @@ fn check_stmt(idx: int) {
             }
             if cur_ret_ty == 7 || cur_ret_ty == 10 {
                 check_same_type_name(nchild[idx], cur_ret_name,
-                                     "return type mismatch in")
+                                     "return type mismatch in", "return")
             }
         } else if cur_ret_ty != 4 && cur_ret_ty != 5 {
             check_die("missing return value in", "return")
@@ -1743,23 +1750,27 @@ fn builtin_arity(name: string) -> int {
        name == "path_ext" || name == "path_stem" ||
        name == "to_bytes" || name == "from_bytes" ||
        name == "file_exists" || name == "is_dir" || name == "is_file" ||
-       name == "file_size" || name == "mkdir" || name == "remove_file" ||
-       name == "file_readable" ||
+       name == "file_size" || name == "mkdir" || name == "mkdir_all" ||
+       name == "remove_file" || name == "file_readable" ||
        name == "is_digit" || name == "is_alpha" || name == "is_space" ||
+       name == "is_upper" || name == "is_lower" ||
+       name == "is_hex_digit" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
-       name == "floor" || name == "ceil" || name == "sqrt" {
+       name == "floor" || name == "ceil" || name == "sqrt" ||
+       name == "to_int" || name == "to_float" {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "join" || name == "split" ||
        name == "starts_with" || name == "ends_with" ||
-       name == "repeat" ||
+       name == "repeat" || name == "parse_int_or" || name == "parse_float_or" || name == "gcd" || name == "lcm" ||
        name == "trim_chars" ||
        name == "path_join" ||
-       name == "rename_file" {
+       name == "rename_file" || name == "copy_file" {
         return 2
     }
-    if name == "slice" || name == "map_set" || name == "replace" ||
+    if name == "slice" || name == "map_set" || name == "map_get_or" ||
+       name == "replace" ||
        name == "pad_left" || name == "pad_right" ||
        name == "index_of_from" {
         return 3
@@ -1784,8 +1795,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "path_dir" || name == "path_base" || name == "path_ext" ||
        name == "path_stem" || name == "to_bytes" ||
        name == "file_exists" || name == "is_dir" || name == "is_file" ||
-       name == "file_size" || name == "mkdir" || name == "remove_file" ||
-       name == "file_readable" {
+       name == "file_size" || name == "mkdir" || name == "mkdir_all" ||
+       name == "remove_file" || name == "file_readable" {
         return 3
     }
     if name == "from_bytes" {
@@ -1793,12 +1804,13 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     }
     if name == "arg" || name == "exit" || name == "chr" || name == "str" ||
        name == "sleep_ms" || name == "is_digit" || name == "is_alpha" ||
-       name == "is_space" {
+       name == "is_space" || name == "is_upper" || name == "is_lower" ||
+       name == "is_hex_digit" || name == "to_float" {
         return 0
     }
     if name == "str_float" || name == "is_nan" || name == "is_inf" ||
        name == "is_finite" || name == "floor" || name == "ceil" ||
-       name == "sqrt" {
+       name == "sqrt" || name == "to_int" {
         return 1
     }
     if name == "map_len" || name == "map_keys" {
@@ -1807,8 +1819,23 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     if name == "write_file" || name == "append_file" || name == "split" || name == "starts_with" ||
        name == "ends_with" ||
        name == "trim_chars" || name == "replace" ||
-       name == "path_join" || name == "rename_file" {
+       name == "path_join" || name == "rename_file" || name == "copy_file" {
         return 3
+    }
+    if name == "parse_int_or" {
+        if ai == 0 {
+            return 3
+        }
+        return 0
+    }
+    if name == "parse_float_or" {
+        if ai == 0 {
+            return 3
+        }
+        return 1
+    }
+    if name == "gcd" || name == "lcm" {
+        return 0
     }
     if name == "index_of_from" {
         if ai == 2 {
@@ -1834,7 +1861,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         }
         return 3
     }
-    if name == "map_set" {
+    if name == "map_set" || name == "map_get_or" {
         if ai == 0 {
             return 8
         }
@@ -2175,7 +2202,8 @@ fn check_call(idx: int) {
                 }
                 if fld_ty[fi] == 7 || fld_ty[fi] == 10 {
                     check_same_type_name(a, fld_aux[fi],
-                                         "field type mismatch in construction of")
+                                         "field type mismatch in construction of",
+                                         name)
                 }
             }
             ai += 1
@@ -2203,7 +2231,8 @@ fn check_call(idx: int) {
             }
             if pt == 7 || pt == 10 {
                 check_same_type_name(a, fn_param_tnames[fn_param_start[fi] + ai],
-                                     "argument type mismatch in call to")
+                                     "argument type mismatch in call to",
+                                     name)
             }
             ai += 1
             a = nnext[a]
@@ -2656,7 +2685,8 @@ fn check_expr_inner(idx: int) {
                 check_die("match arms have different types in", "match")
             } else if bt == 7 || bt == 10 {
                 check_same_type_name(body, arm_tn,
-                                     "match arms have different types in")
+                                     "match arms have different types in",
+                                     "match")
             }
             locals_truncate(saved)
             arm = nnext[arm]
@@ -2769,7 +2799,7 @@ fn check_expr_inner(idx: int) {
             }
             if ta == 7 || ta == 10 {
                 check_same_type_name(b, expr_type_name(a),
-                                     "assignment type mismatch with")
+                                     "assignment type mismatch with", op)
             }
         } else {
             if op == ".." {
@@ -2800,7 +2830,8 @@ fn check_expr_inner(idx: int) {
                     }
                     if ta == 10 {
                         check_same_type_name(b, expr_type_name(a),
-                                             "comparing different enum types with")
+                                             "comparing different enum types with",
+                                             op)
                     }
                 } else if op == "<" || op == ">" || op == "<=" ||
                           op == ">=" {
@@ -4549,15 +4580,21 @@ fn is_passthrough_builtin(name: string) -> bool {
     return name == "read_file" || name == "write_file" || name == "arg" ||
            name == "arg_count" || name == "byte_at" || name == "slice" ||
            name == "exit" || name == "map_new" || name == "map_get" ||
+           name == "map_get_or" ||
            name == "map_has" || name == "map_set" ||
            name == "join" || name == "split" || name == "chr" ||
            name == "str" || name == "parse_int" ||
+           name == "parse_int_or" || name == "parse_float_or" ||
            name == "starts_with" || name == "contains" || name == "index_of" ||
            name == "last_index_of" || name == "index_of_from" ||
            name == "count" || name == "is_digit" || name == "is_alpha" || name == "is_space" ||
+           name == "is_upper" || name == "is_lower" ||
+           name == "is_hex_digit" ||
            name == "is_nan" || name == "is_inf" || name == "is_finite" ||
            name == "floor" || name == "ceil" || name == "sqrt" ||
+           name == "to_int" || name == "to_float" ||
            name == "ends_with" || name == "replace" || name == "repeat" ||
+           name == "gcd" || name == "lcm" ||
            name == "trim_chars" || name == "pad_left" ||
            name == "pad_right" || name == "trim" ||
            name == "upper" || name == "lower" || name == "map_keys" ||
@@ -4571,9 +4608,10 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "path_ext" || name == "path_stem" ||
            name == "to_bytes" || name == "from_bytes" ||
            name == "file_exists" || name == "is_dir" || name == "is_file" ||
-           name == "file_size" || name == "mkdir" ||
+           name == "file_size" || name == "mkdir" || name == "mkdir_all" ||
            name == "file_readable" ||
-           name == "remove_file" || name == "rename_file"
+           name == "remove_file" || name == "rename_file" ||
+           name == "copy_file"
 }
 
 fn gen_call(idx: int) {
@@ -4590,23 +4628,24 @@ fn gen_call(idx: int) {
             w(")")
             return
         }
+        if ty == 0 || ty == 5 {
+            w("ache_print_int((int64_t)(")
+            gen_expr(argi)
+            w("))")
+            return
+        }
         // a float prints exactly as str_float formats it
         // (shortest round-trip), never %g's six digits
-        let mut fmt = "%lld"
+        let mut fmt = "%d"
         if ty == 1 {
             fmt = "%s"
-        } else if ty == 2 {
-            fmt = "%d"
         }
         w("printf(\"" + fmt + "\\n\", ")
         if ty == 1 {
             w("ache_str_float(")
         }
-        if ty == 0 || ty == 5 {
-            w("(long long)(")
-        }
         gen_expr(argi)
-        if ty == 1 || ty == 0 || ty == 5 {
+        if ty == 1 {
             w(")")
         }
         w(")")
@@ -4810,6 +4849,15 @@ fn gen_call(idx: int) {
     if nkind[f] == "ident" && ntext[f] == "eprint" {
         let argi = nnext[f]
         let ty = infer(argi)
+        if ty == 0 || ty == 5 {
+            // ache_eprint_int flushes stdout after the argument
+            // has evaluated, keeping print/eprint order when
+            // both streams land in one file
+            w("ache_eprint_int((int64_t)(")
+            gen_expr(argi)
+            w("))")
+            return
+        }
         let mut fmt = "%lld"
         if ty == 3 || ty == 1 {
             fmt = "%s"
@@ -5402,6 +5450,13 @@ fn gen_program(prog: int) {
 
 // Runtime prelude, byte-identical to the seed gen_program header.
 fn emit_prelude() {
+    // The prelude is POSIX C (sigaltstack, nanosleep, dirent, ...):
+    // under a strict -std=c11 the headers hide those declarations
+    // unless the feature-test macro asks for POSIX 2008
+    // with XSI first (sigaltstack/SA_ONSTACK are XSI).
+    w("#ifndef _XOPEN_SOURCE\n")
+    w("#define _XOPEN_SOURCE 700\n")
+    w("#endif\n")
     w("#include <stdio.h>\n")
     w("#include <stdint.h>\n")
     w("#include <stdbool.h>\n")
@@ -5482,6 +5537,19 @@ fn emit_prelude() {
     w("  sa.sa_flags = SA_ONSTACK;\n")
     w("  sigaction(SIGSEGV, &sa, NULL);\n")
     w("}\n")
+    w("/* Error messages quote paths and map keys, which may carry\n")
+    w("   raw control bytes (ESC/BEL/CR from an argv path or a\n")
+    w("   string value) that a terminal would obey -- OSC 52\n")
+    w("   clipboard writes included. Escape C0 controls and DEL\n")
+    w("   as \\xNN at display time only, like the compiler's own\n")
+    w("   diagnostics; bytes >= 0x80 pass through so UTF-8 names\n")
+    w("   stay readable. The value itself is untouched. */\n")
+    w("static void ache_fprint_escaped(FILE* f, const char* s) {\n")
+    w("  for (const unsigned char* p = (const unsigned char*)s; *p; p++) {\n")
+    w("    if (*p < 0x20 || *p == 0x7f) fprintf(f, \"\\\\x%02x\", *p);\n")
+    w("    else fputc(*p, f);\n")
+    w("  }\n")
+    w("}\n")
     w("static int ache_argc; static char **ache_argv;\n")
     w("static __attribute__((unused)) int64_t ache_arg_count(void) { return ache_argc; }\n")
     w("static __attribute__((unused)) const char* ache_arg(int64_t i) {\n")
@@ -5514,23 +5582,52 @@ fn emit_prelude() {
     w("}\n")
     w("static __attribute__((unused)) const char* ache_read_file(const char* path) {\n")
     w("  FILE* f = ache_open_read(path);\n")
-    w("  if (!f) { fprintf(stderr, \"cannot open %s\\n\", path); exit(2); }\n")
+    w("  if (!f) { fprintf(stderr, \"cannot open \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); exit(2); }\n")
     w("  size_t cap = 8192, n = 0;\n")
     w("  char* buf = malloc(cap);\n")
+    w("  /* Reading in 4KB chunks made a large file pay a fread per\n")
+    w("     4KB plus a doubling realloc copy of everything read so\n")
+    w("     far. Chunks are 64KB now, and the first time the buffer\n")
+    w("     fills, a regular file is stat-ed once and the buffer\n")
+    w("     presized to its size (capped, so a sparse or since-grown\n")
+    w("     file cannot force a giant allocation; growth covers the\n")
+    w("     rest). The stat is lazy and only a hint: a small file\n")
+    w("     never pays for it, /dev/stdin, pipes and directories take\n")
+    w("     the doubling path, and the bytes read decide the result.\n")
+    w("     The presize leaves a chunk of slack so the final short\n")
+    w("     fread does not trigger one last doubling copy, and an\n")
+    w("     over-grown buffer is shrunk back, since strings are\n")
+    w("     never freed and the slack would stay retained. */\n")
+    w("  int sized = 0;\n")
     w("  for (;;) {\n")
-    w("    if (n + 4097 > cap) { cap *= 2; buf = realloc(buf, cap); }\n")
+    w("    if (cap - n < 4097) {\n")
+    w("      size_t ncap = cap * 2;\n")
+    w("      if (!sized) {\n")
+    w("        sized = 1;\n")
+    w("        struct stat st;\n")
+    w("        if (stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {\n")
+    w("          size_t want = st.st_size > 67108864 ? 67108865 : (size_t)st.st_size + 4097;\n")
+    w("          if (want > ncap) ncap = want;\n")
+    w("        }\n")
+    w("      }\n")
+    w("      while (ncap - n < 65537) ncap *= 2;\n")
+    w("      cap = ncap; buf = realloc(buf, cap);\n")
+    w("    }\n")
     w("    if (!buf) { ache_close_stream(f); exit(1); }\n")
-    w("    size_t r = fread(buf + n, 1, 4096, f);\n")
+    w("    size_t want = cap - n - 1;\n")
+    w("    if (want > 65536) want = 65536;\n")
+    w("    size_t r = fread(buf + n, 1, want, f);\n")
     w("    n += r;\n")
-    w("    if (r < 4096) {\n")
-    w("      if (ferror(f)) { fprintf(stderr, \"cannot read %s\\n\", path); ache_close_stream(f); exit(2); }\n")
+    w("    if (r < want) {\n")
+    w("      if (ferror(f)) { fprintf(stderr, \"cannot read \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); ache_close_stream(f); exit(2); }\n")
     w("      break;\n")
     w("    }\n")
     w("  }\n")
+    w("  if (cap - n > 65537) { char* nb = realloc(buf, n + 1); if (nb) buf = nb; }\n")
     // strings cannot hold NUL: fail like the seed lexer
     // instead of silently truncating at the first NUL
     w("  ache_close_stream(f);\n")
-    w("  if (memchr(buf, 0, n)) { fprintf(stderr, \"error: NUL byte in %s\\n\", path); exit(1); }\n")
+    w("  if (memchr(buf, 0, n)) { fprintf(stderr, \"error: NUL byte in \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); exit(1); }\n")
     w("  buf[n] = 0; return buf;\n")
     w("}\n")
     w("static __attribute__((unused)) bool ache_write_file(const char* path, const char* data) {\n")
@@ -5687,7 +5784,17 @@ fn emit_prelude() {
     w("static __attribute__((unused)) int64_t ache_map_get(AcheMap* m, const char* k) {\n")
     w("  uint64_t h = ache_hash(k) & (m->cap - 1);\n")
     w("  while (m->keys[h]) { if (!strcmp(m->keys[h], k)) return m->vals[h]; h = (h + 1) & (m->cap - 1); }\n")
-    w("  fprintf(stderr, \"key not found: %s\\n\", k); exit(1);\n")
+    w("  fprintf(stderr, \"key not found: \"); ache_fprint_escaped(stderr, k); fprintf(stderr, \"\\n\"); exit(1);\n")
+    w("}\n")
+    w("/* map_get_or is map_get with a fallback instead of the\n")
+    w("   missing-key trap, in one probe: counting is\n")
+    w("   map_set(m, k, map_get_or(m, k, 0) + 1) without hashing\n")
+    w("   the key twice for a map_has/map_get pair. The default is\n")
+    w("   an ordinary argument, evaluated by the caller. */\n")
+    w("static __attribute__((unused)) int64_t ache_map_get_or(AcheMap* m, const char* k, int64_t dflt) {\n")
+    w("  uint64_t h = ache_hash(k) & (m->cap - 1);\n")
+    w("  while (m->keys[h]) { if (!strcmp(m->keys[h], k)) return m->vals[h]; h = (h + 1) & (m->cap - 1); }\n")
+    w("  return dflt;\n")
     w("}\n")
     w("static __attribute__((unused)) int64_t ache_map_len(AcheMap* m) { return m->len; }\n")
     w("typedef struct { int64_t *data; int64_t len, cap; } AcheArray;\n")
@@ -5770,24 +5877,99 @@ fn emit_prelude() {
     w("  if (c < 1 || c > 255) { fprintf(stderr, \"chr out of range\\n\"); exit(1); }\n")
     w("  char* r = malloc(2); r[0] = (char)c; r[1] = 0; return r;\n")
     w("}\n")
-    w("static __attribute__((unused)) const char* ache_str(int64_t v) { char* r = malloc(32); snprintf(r, 32, \"%lld\", (long long)v); return r; }\n")
-    w("static __attribute__((unused)) int64_t ache_parse_int(const char* s) {\n")
+    w("/* Integer formatting by hand: snprintf(\"%lld\") and\n")
+    w("   printf(\"%lld\\n\") cost 100ns and 50ns a call in format parsing\n")
+    w("   alone, and str() and print(int) are the two most common ways\n")
+    w("   a program turns a number into text. Digits are generated\n")
+    w("   least-significant first into a stack buffer; print writes\n")
+    w("   the buffer and its newline in one fwrite. */\n")
+    w("static int ache_fmt_int(int64_t v, char* buf) {\n")
+    w("  static const char pairs[] =\n")
+    w("    \"0001020304050607080910111213141516171819\"\n")
+    w("    \"2021222324252627282930313233343536373839\"\n")
+    w("    \"4041424344454647484950515253545556575859\"\n")
+    w("    \"6061626364656667686970717273747576777879\"\n")
+    w("    \"8081828384858687888990919293949596979899\";\n")
+    w("  char tmp[20]; int n = 0;\n")
+    w("  uint64_t u = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;\n")
+    w("  while (u >= 100) {\n")
+    w("    uint64_t q = u / 100;\n")
+    w("    unsigned r = (unsigned)(u - q * 100);\n")
+    w("    tmp[n++] = pairs[r * 2 + 1];\n")
+    w("    tmp[n++] = pairs[r * 2];\n")
+    w("    u = q;\n")
+    w("  }\n")
+    w("  if (u >= 10) {\n")
+    w("    tmp[n++] = pairs[u * 2 + 1];\n")
+    w("    tmp[n++] = pairs[u * 2];\n")
+    w("  } else {\n")
+    w("    tmp[n++] = (char)('0' + u);\n")
+    w("  }\n")
+    w("  char* o = buf;\n")
+    w("  if (v < 0) *o++ = '-';\n")
+    w("  while (n) *o++ = tmp[--n];\n")
+    w("  *o = 0;\n")
+    w("  return (int)(o - buf);\n")
+    w("}\n")
+    w("static __attribute__((unused)) const char* ache_str(int64_t v) {\n")
+    w("  char buf[24];\n")
+    w("  int n = ache_fmt_int(v, buf);\n")
+    w("  char* r = malloc((size_t)n + 1);\n")
+    w("  memcpy(r, buf, (size_t)n + 1);\n")
+    w("  return r;\n")
+    w("}\n")
+    w("static __attribute__((unused)) int ache_print_int(int64_t v) {\n")
+    w("  char buf[24];\n")
+    w("  int n = ache_fmt_int(v, buf);\n")
+    w("  buf[n] = '\\n';\n")
+    w("  return (int)fwrite(buf, 1, (size_t)n + 1, stdout);\n")
+    w("}\n")
+    w("static __attribute__((unused)) int ache_eprint_int(int64_t v) {\n")
+    w("  /* flush stdout first so print/eprint keep their order when\n")
+    w("     both streams land in one file, as the fprintf form did */\n")
+    w("  fflush(stdout);\n")
+    w("  char buf[24];\n")
+    w("  int n = ache_fmt_int(v, buf);\n")
+    w("  buf[n] = '\\n';\n")
+    w("  return (int)fwrite(buf, 1, (size_t)n + 1, stderr);\n")
+    w("}\n")
+    w("/* parse_int_or(s, d) is parse_int with a fallback instead of a\n")
+    w("   trap: the same strict grammar (surrounding whitespace and a\n")
+    w("   sign, nothing else), and d for anything parse_int rejects,\n")
+    w("   out-of-range included. One try-helper backs both, so the\n")
+    w("   grammar cannot drift; *range tells the trap which of its\n")
+    w("   two messages to print. */\n")
+    w("static bool ache_try_parse_int(const char* s, int64_t* out, int* range) {\n")
     w("  const char* p = s;\n")
+    w("  *range = 0;\n")
     w("  while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n")
     w("  int neg = 0;\n")
     w("  if (*p == '+' || *p == '-') { neg = *p == '-'; p++; }\n")
-    w("  if (*p < '0' || *p > '9') { fprintf(stderr, \"parse_int: invalid integer\\n\"); exit(1); }\n")
+    w("  if (*p < '0' || *p > '9') return false;\n")
     w("  uint64_t lim = neg ? 9223372036854775808ULL : 9223372036854775807ULL;\n")
     w("  uint64_t v = 0;\n")
     w("  while (*p >= '0' && *p <= '9') {\n")
     w("    uint64_t d = (uint64_t)(*p++ - '0');\n")
-    w("    if (v > (lim - d) / 10) { fprintf(stderr, \"parse_int: integer out of range\\n\"); exit(1); }\n")
+    w("    if (v > (lim - d) / 10) { *range = 1; return false; }\n")
     w("    v = v * 10 + d;\n")
     w("  }\n")
     w("  while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n")
-    w("  if (*p) { fprintf(stderr, \"parse_int: invalid integer\\n\"); exit(1); }\n")
-    w("  if (neg) return v == 9223372036854775808ULL ? INT64_MIN : -(int64_t)v;\n")
-    w("  return (int64_t)v;\n")
+    w("  if (*p) return false;\n")
+    w("  if (neg) *out = v == 9223372036854775808ULL ? INT64_MIN : -(int64_t)v;\n")
+    w("  else *out = (int64_t)v;\n")
+    w("  return true;\n")
+    w("}\n")
+    w("static __attribute__((unused)) int64_t ache_parse_int(const char* s) {\n")
+    w("  int64_t v; int range;\n")
+    w("  if (!ache_try_parse_int(s, &v, &range)) {\n")
+    w("    fprintf(stderr, range ? \"parse_int: integer out of range\\n\" : \"parse_int: invalid integer\\n\");\n")
+    w("    exit(1);\n")
+    w("  }\n")
+    w("  return v;\n")
+    w("}\n")
+    w("static __attribute__((unused)) int64_t ache_parse_int_or(const char* s, int64_t d) {\n")
+    w("  int64_t v; int range;\n")
+    w("  return ache_try_parse_int(s, &v, &range) ? v : d;\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_str_float(double x) {\n")
     w("  char* r = malloc(64);\n")
@@ -5858,18 +6040,22 @@ fn emit_prelude() {
     w("  *o = 0;\n")
     w("  return r;\n")
     w("}\n")
-    w("static __attribute__((unused)) double ache_parse_float(const char* s) {\n")
+    w("/* parse_float_or(s, d) is parse_float with a fallback instead\n")
+    w("   of NaN -- which parse_float also returns for the valid\n")
+    w("   spelling \"nan\", so a caller could not tell a failed parse\n")
+    w("   from a parsed NaN. One try-helper backs both: a valid\n")
+    w("   \"nan\"/\"inf\" still parses to nan/inf, only invalid input\n")
+    w("   falls back. */\n")
+    w("static bool ache_try_parse_float(const char* s, double* out) {\n")
     w("  const char* p = s;\n")
     w("  while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n")
     w("  const char* q = p;\n")
     w("  while (*q) q++;\n")
     w("  while (q > p && (q[-1] == ' ' || q[-1] == '\\t' || q[-1] == '\\n' || q[-1] == '\\r')) q--;\n")
-    w("  uint64_t bits = 0x7ff8000000000000ULL;\n")
-    w("  double nan_v;\n")
-    w("  memcpy(&nan_v, &bits, 8);\n")
-    w("  if ((q - p == 3 && !strncmp(p, \"inf\", 3)) || (q - p == 4 && !strncmp(p, \"+inf\", 4))) { bits = 0x7ff0000000000000ULL; memcpy(&nan_v, &bits, 8); return nan_v; }\n")
-    w("  if (q - p == 4 && !strncmp(p, \"-inf\", 4)) { bits = 0xfff0000000000000ULL; memcpy(&nan_v, &bits, 8); return nan_v; }\n")
-    w("  if (q - p == 3 && !strncmp(p, \"nan\", 3)) return nan_v;\n")
+    w("  uint64_t bits;\n")
+    w("  if ((q - p == 3 && !strncmp(p, \"inf\", 3)) || (q - p == 4 && !strncmp(p, \"+inf\", 4))) { bits = 0x7ff0000000000000ULL; memcpy(out, &bits, 8); return true; }\n")
+    w("  if (q - p == 4 && !strncmp(p, \"-inf\", 4)) { bits = 0xfff0000000000000ULL; memcpy(out, &bits, 8); return true; }\n")
+    w("  if (q - p == 3 && !strncmp(p, \"nan\", 3)) { bits = 0x7ff8000000000000ULL; memcpy(out, &bits, 8); return true; }\n")
     w("  const char* t = p;\n")
     w("  if (t < q && (*t == '+' || *t == '-')) t++;\n")
     w("  int ndig = 0;\n")
@@ -5878,16 +6064,28 @@ fn emit_prelude() {
     w("    t++;\n")
     w("    while (t < q && *t >= '0' && *t <= '9') { t++; ndig++; }\n")
     w("  }\n")
-    w("  if (!ndig) return nan_v;\n")
+    w("  if (!ndig) return false;\n")
     w("  if (t < q && (*t == 'e' || *t == 'E')) {\n")
     w("    t++;\n")
     w("    if (t < q && (*t == '+' || *t == '-')) t++;\n")
     w("    int edig = 0;\n")
     w("    while (t < q && *t >= '0' && *t <= '9') { t++; edig++; }\n")
-    w("    if (!edig) return nan_v;\n")
+    w("    if (!edig) return false;\n")
     w("  }\n")
-    w("  if (t != q) return nan_v;\n")
-    w("  return strtod(s, 0);\n")
+    w("  if (t != q) return false;\n")
+    w("  *out = strtod(s, 0);\n")
+    w("  return true;\n")
+    w("}\n")
+    w("static __attribute__((unused)) double ache_parse_float(const char* s) {\n")
+    w("  double v;\n")
+    w("  if (ache_try_parse_float(s, &v)) return v;\n")
+    w("  uint64_t bits = 0x7ff8000000000000ULL;\n")
+    w("  memcpy(&v, &bits, 8);\n")
+    w("  return v;\n")
+    w("}\n")
+    w("static __attribute__((unused)) double ache_parse_float_or(const char* s, double d) {\n")
+    w("  double v;\n")
+    w("  return ache_try_parse_float(s, &v) ? v : d;\n")
     w("}\n")
     w("static __attribute__((unused)) bool ache_starts_with(const char* s, const char* p) { return !strncmp(s, p, (size_t)ache_str_len(p)); }\n")
     w("static __attribute__((unused)) bool ache_contains(const char* s, const char* p) { return strstr(s, p) != 0; }\n")
@@ -5969,14 +6167,45 @@ fn emit_prelude() {
     w("  strcpy(o, p);\n")
     w("  return r;\n")
     w("}\n")
+    w("/* Filling a buffer with a cycling pattern (repeat, pad) by\n")
+    w("   doubling memcpy: each step copies everything written so\n")
+    w("   far, so a 100KB fill is ~17 memcpys instead of one memcpy\n")
+    w("   per copy (repeat) or a modulo per byte (pad). A one-byte\n")
+    w("   pattern is memset, a pattern of eight bytes or more copies\n")
+    w("   directly (doubling would copy the result twice for no\n")
+    w("   call saving worth having), and a short fill cycles by index, which\n")
+    w("   beats both the modulo and the call setup. Plain inline,\n   not always_inline: forcing it makes gcc's fortified memcpy\n   claim a zero-size destination on constant-folded pad calls. */\n")
+    w("static inline void ache_fill_cycle(char* r, const char* s, size_t sl, size_t total) {\n")
+    w("  if (sl == 1) { memset(r, (unsigned char)s[0], total); return; }\n")
+    w("  if (total <= 32) {\n")
+    w("    size_t j = 0;\n")
+    w("    for (size_t i = 0; i < total; i++) { r[i] = s[j]; if (++j == sl) j = 0; }\n")
+    w("    return;\n")
+    w("  }\n")
+    w("  if (sl >= 8) {\n")
+    w("    size_t full = total - total % sl, done = 0;\n")
+    w("    while (done < full) { memcpy(r + done, s, sl); done += sl; }\n")
+    w("    if (done < total) memcpy(r + done, s, total - done);\n")
+    w("    return;\n")
+    w("  }\n")
+    w("  size_t done = sl < total ? sl : total;\n")
+    w("  memcpy(r, s, done);\n")
+    w("  while (done < total) {\n")
+    w("    size_t chunk = done < total - done ? done : total - done;\n")
+    w("    memcpy(r + done, r, chunk);\n")
+    w("    done += chunk;\n")
+    w("  }\n")
+    w("}\n")
     w("static __attribute__((unused)) const char* ache_repeat(const char* s, int64_t n) {\n")
     w("  size_t sl = strlen(s);\n")
     w("  if (n <= 0 || !sl) return \"\";\n")
     w("  if ((uint64_t)n > (SIZE_MAX / 2 - 1) / sl) { fprintf(stderr, \"repeat: result too large\\n\"); exit(1); }\n")
-    w("  char* r = malloc(sl * (size_t)n + 1);\n")
+    w("  size_t total = sl * (size_t)n;\n")
+    w("  char* r = malloc(total + 1);\n")
     w("  if (!r) { fprintf(stderr, \"repeat: result too large\\n\"); exit(1); }\n")
-    w("  for (int64_t i = 0; i < n; i++) memcpy(r + sl * (size_t)i, s, sl);\n")
-    w("  r[sl * (size_t)n] = 0;\n")
+    w("  if (sl >= 8) { for (int64_t i = 0; i < n; i++) memcpy(r + sl * (size_t)i, s, sl); }\n")
+    w("  else ache_fill_cycle(r, s, sl, total);\n")
+    w("  r[total] = 0;\n")
     w("  return r;\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_trim(const char* s) {\n")
@@ -6009,8 +6238,8 @@ fn emit_prelude() {
     w("  size_t need = (size_t)w - sl;\n")
     w("  char* r = malloc(need + sl + 1);\n")
     w("  if (!r) { fprintf(stderr, \"%s: result too large\\n\", who); exit(1); }\n")
-    w("  if (left) { for (size_t i = 0; i < need; i++) r[i] = pad[i % pl]; memcpy(r + need, s, sl); }\n")
-    w("  else { memcpy(r, s, sl); for (size_t i = 0; i < need; i++) r[sl + i] = pad[i % pl]; }\n")
+    w("  if (left) { ache_fill_cycle(r, pad, pl, need); memcpy(r + need, s, sl); }\n")
+    w("  else { memcpy(r, s, sl); ache_fill_cycle(r + sl, pad, pl, need); }\n")
     w("  r[need + sl] = 0;\n")
     w("  return r;\n")
     w("}\n")
@@ -6033,11 +6262,26 @@ fn emit_prelude() {
     w("static __attribute__((unused)) bool ache_is_digit(int64_t c) { return c >= 48 && c <= 57; }\n")
     w("static __attribute__((unused)) bool ache_is_alpha(int64_t c) { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122); }\n")
     w("static __attribute__((unused)) bool ache_is_space(int64_t c) { return c == 32 || c == 9 || c == 10 || c == 13; }\n")
+    w("static __attribute__((unused)) bool ache_is_upper(int64_t c) { return c >= 65 && c <= 90; }\n")
+    w("static __attribute__((unused)) bool ache_is_lower(int64_t c) { return c >= 97 && c <= 122; }\n")
+    w("static __attribute__((unused)) bool ache_is_hex_digit(int64_t c) { return (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102); }\n")
     w("static __attribute__((unused)) bool ache_is_nan(double x) { return x != x; }\n")
     w("static __attribute__((unused)) bool ache_is_inf(double x) { return x != 0 && x * 2 == x; }\n")
     w("static __attribute__((unused)) bool ache_is_finite(double x) { return x - x == 0; }\n")
     w("static __attribute__((unused)) double ache_floor(double x) { if (!(x == x) || x == 0 || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x; double r = (double)(int64_t)x; return r > x ? r - 1 : r; }\n")
     w("static __attribute__((unused)) double ache_ceil(double x) { if (!(x == x) || x == 0 || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x; double r = (double)(int64_t)x; if (r < x) return r + 1; return r == 0 && x < 0 ? -0.0 : r; }\n")
+    w("/* to_int truncates toward zero, like integer division. nan,\n")
+    w("   inf and values outside int64 trap instead of invoking C's\n")
+    w("   undefined conversion, mirroring parse_int's range trap:\n")
+    w("   -2^63 is representable and converts to INT64_MIN, and the\n")
+    w("   first double past the top of the range is 2^63. to_float\n")
+    w("   rounds to nearest, so integers past 2^53 may not\n")
+    w("   round-trip. */\n")
+    w("static __attribute__((unused)) int64_t ache_to_int(double x) {\n")
+    w("  if (!(x >= -9223372036854775808.0 && x < 9223372036854775808.0)) { fprintf(stderr, \"to_int out of range\\n\"); exit(1); }\n")
+    w("  return (int64_t)x;\n")
+    w("}\n")
+    w("static __attribute__((unused)) double ache_to_float(int64_t v) { return (double)v; }\n")
     w("/* Correctly rounded sqrt without libm: integer square root of the\n")
     w("   scaled mantissa in __int128, rounded to nearest (a tie cannot\n")
     w("   occur). nan (payload kept), inf and both zeros pass through;\n")
@@ -6236,15 +6480,53 @@ fn emit_prelude() {
     w("}\n")
     w("static __attribute__((unused)) int64_t ache_arr_len(AcheArray* a) { return a->len; }\n")
     w("static __attribute__((unused)) void ache_arr_set(AcheArray* a, int64_t i, int64_t v) {\n")
-    w("  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds\\n\"); exit(1); }\n")
+    w("  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds: %lld (len %lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n")
     w("  a->data[i] = v;\n")
     w("}\n")
     w("static __attribute__((unused)) int ache_cmp_int64(const void* pa, const void* pb) {\n")
     w("  int64_t a = *(const int64_t*)pa, b = *(const int64_t*)pb;\n")
     w("  return (a > b) - (a < b);\n")
     w("}\n")
+    w("/* sort is LSD radix for large arrays: six 11-bit counting\n")
+    w("   passes over the sign-flipped key, so the order is the\n")
+    w("   signed order and the cost is linear with a small constant\n")
+    w("   -- no comparator call per comparison, which is where\n")
+    w("   qsort spends its time on plain int64 keys. Small arrays\n")
+    w("   keep qsort: the auxiliary buffer (one extra array plus\n")
+    w("   the counters, freed before returning) is not worth\n")
+    w("   allocating for them. Six passes is even, so the result\n")
+    w("   lands back in a->data with no copy-back pass. Equal keys\n")
+    w("   are indistinguishable ints, so stability is unobservable\n")
+    w("   either way. */\n")
     w("static __attribute__((unused)) void ache_sort(AcheArray* a) {\n")
-    w("  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_int64);\n")
+    w("  int64_t n = a->len;\n")
+    w("  if (n < 512) {\n")
+    w("    if (n > 1) qsort(a->data, (size_t)n, sizeof(int64_t), ache_cmp_int64);\n")
+    w("    return;\n")
+    w("  }\n")
+    w("  if ((uint64_t)n > (SIZE_MAX - 2048 * sizeof(size_t)) / sizeof(int64_t)) {\n")
+    w("    qsort(a->data, (size_t)n, sizeof(int64_t), ache_cmp_int64);\n")
+    w("    return;\n")
+    w("  }\n")
+    w("  char* buf = malloc(sizeof(int64_t) * (size_t)n + 2048 * sizeof(size_t));\n")
+    w("  if (!buf) { qsort(a->data, (size_t)n, sizeof(int64_t), ache_cmp_int64); return; }\n")
+    w("  int64_t* aux = (int64_t*)buf;\n")
+    w("  size_t* cnt = (size_t*)(buf + sizeof(int64_t) * (size_t)n);\n")
+    w("  int64_t* src = a->data;\n")
+    w("  int64_t* dst = aux;\n")
+    w("  for (int shift = 0; shift < 64; shift += 11) {\n")
+    w("    memset(cnt, 0, 2048 * sizeof(size_t));\n")
+    w("    for (int64_t i = 0; i < n; i++)\n")
+    w("      cnt[(((uint64_t)src[i] ^ 0x8000000000000000ULL) >> shift) & 2047]++;\n")
+    w("    size_t sum = 0;\n")
+    w("    for (int d = 0; d < 2048; d++) { size_t c = cnt[d]; cnt[d] = sum; sum += c; }\n")
+    w("    for (int64_t i = 0; i < n; i++) {\n")
+    w("      uint64_t key = (uint64_t)src[i] ^ 0x8000000000000000ULL;\n")
+    w("      dst[cnt[(key >> shift) & 2047]++] = src[i];\n")
+    w("    }\n")
+    w("    int64_t* tmp = src; src = dst; dst = tmp;\n")
+    w("  }\n")
+    w("  free(buf);\n")
     w("}\n")
     w("static __attribute__((unused)) int ache_cmp_str(const void* pa, const void* pb) {\n")
     w("  const char* a = (const char*)(uintptr_t)*(const int64_t*)pa;\n")
@@ -6264,7 +6546,7 @@ fn emit_prelude() {
     w("   like read_file, instead of looking like an empty one. */\n")
     w("static __attribute__((unused)) AcheArray* ache_list_dir(const char* path) {\n")
     w("  DIR* d = opendir(path);\n")
-    w("  if (!d) { fprintf(stderr, \"cannot open directory %s\\n\", path); exit(2); }\n")
+    w("  if (!d) { fprintf(stderr, \"cannot open directory \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); exit(2); }\n")
     w("  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n")
     w("  struct dirent* e;\n")
     w("  errno = 0;\n")
@@ -6277,7 +6559,7 @@ fn emit_prelude() {
     w("    }\n")
     w("    errno = 0;\n")
     w("  }\n")
-    w("  if (errno != 0) { fprintf(stderr, \"cannot read directory %s\\n\", path); closedir(d); exit(2); }\n")
+    w("  if (errno != 0) { fprintf(stderr, \"cannot read directory \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); closedir(d); exit(2); }\n")
     w("  closedir(d);\n")
     w("  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_str);\n")
     w("  return a;\n")
@@ -6363,6 +6645,40 @@ fn emit_prelude() {
     w("static __attribute__((unused)) bool ache_mkdir(const char* path) {\n")
     w("  return mkdir(path, 0777) == 0;\n")
     w("}\n")
+    w("/* mkdir_all creates path and every missing parent, like\n")
+    w("   mkdir -p: true when path is a directory afterwards, so an\n")
+    w("   already-existing directory (or a symlink to one, or \".\"\n")
+    w("   or \"/\") is true, unlike mkdir. False, never a trap, when\n")
+    w("   the path is empty, a component is not a directory (a file\n")
+    w("   or a broken symlink), or creation fails. Trailing and\n")
+    w("   repeated slashes are fine. */\n")
+    w("static __attribute__((unused)) bool ache_mkdir_all(const char* path) {\n")
+    w("  if (!path[0]) return false;\n")
+    w("  size_t n = strlen(path);\n")
+    w("  char* buf = malloc(n + 1);\n")
+    w("  if (!buf) return false;\n")
+    w("  memcpy(buf, path, n + 1);\n")
+    w("  while (n > 1 && buf[n - 1] == '/') buf[--n] = 0;\n")
+    w("  for (size_t i = 1; i <= n; i++) {\n")
+    w("    if (buf[i] != '/' && buf[i] != 0) continue;\n")
+    w("    char save = buf[i];\n")
+    w("    buf[i] = 0;\n")
+    w("    struct stat st;\n")
+    w("    if (stat(buf, &st) != 0) {\n")
+    w("      if (mkdir(buf, 0777) != 0 &&\n")
+    w("          (stat(buf, &st) != 0 || !S_ISDIR(st.st_mode))) {\n")
+    w("        free(buf);\n")
+    w("        return false;\n")
+    w("      }\n")
+    w("    } else if (!S_ISDIR(st.st_mode)) {\n")
+    w("      free(buf);\n")
+    w("      return false;\n")
+    w("    }\n")
+    w("    buf[i] = save;\n")
+    w("  }\n")
+    w("  free(buf);\n")
+    w("  return true;\n")
+    w("}\n")
     w("static __attribute__((unused)) bool ache_remove_file(const char* path) {\n")
     w("  return unlink(path) == 0;\n")
     w("}\n")
@@ -6377,6 +6693,50 @@ fn emit_prelude() {
     w("  struct stat st;\n")
     w("  if (lstat(from, &st) != 0 || S_ISDIR(st.st_mode)) return false;\n")
     w("  return rename(from, to) == 0;\n")
+    w("}\n")
+    w("/* copy_file copies a regular file byte for byte, NUL bytes\n")
+    w("   included, streaming in chunks so size is not bounded by\n")
+    w("   memory: the binary counterpart rename_file cannot be\n")
+    w("   across filesystems and read_file/write_file cannot be at\n")
+    w("   all (a string holds no NUL). Both paths follow symlinks,\n")
+    w("   like read_file/write_file. The source must be a regular\n")
+    w("   file and an existing destination must be one too, so a\n")
+    w("   fifo never blocks and a device never reports success for\n")
+    w("   a copy that went nowhere; the standard-stream names are\n")
+    w("   refused outright, as in ache_open_read/write. Copying a\n")
+    w("   file onto itself -- same path, a hard link, or a symlink\n")
+    w("   to the source -- is false and leaves it untouched, never\n")
+    w("   a truncation. A new destination takes the source's\n")
+    w("   permission bits (an executable stays executable); an\n")
+    w("   existing destination keeps its own, like write_file. A\n")
+    w("   failure part-way leaves a partial destination, also like\n")
+    w("   write_file: there is no temp-file rename, which would\n")
+    w("   break symlink destinations. False on any failure, never\n")
+    w("   a trap. The checks are best-effort under a racing swap,\n")
+    w("   like rename_file. */\n")
+    w("static __attribute__((unused)) bool ache_copy_file(const char* from, const char* to) {\n")
+    w("  if (!strcmp(from, \"/dev/stdin\") || !strcmp(from, \"/dev/stdout\") || !strcmp(from, \"/dev/stderr\") ||\n")
+    w("      !strcmp(to, \"/dev/stdin\") || !strcmp(to, \"/dev/stdout\") || !strcmp(to, \"/dev/stderr\")) return false;\n")
+    w("  struct stat sf, st;\n")
+    w("  if (stat(from, &sf) != 0 || !S_ISREG(sf.st_mode)) return false;\n")
+    w("  int existed = stat(to, &st) == 0;\n")
+    w("  if (existed && !S_ISREG(st.st_mode)) return false;\n")
+    w("  if (existed && st.st_dev == sf.st_dev && st.st_ino == sf.st_ino) return false;\n")
+    w("  FILE* in = fopen(from, \"rb\");\n")
+    w("  if (!in) return false;\n")
+    w("  FILE* out = fopen(to, \"wb\");\n")
+    w("  if (!out) { fclose(in); return false; }\n")
+    w("  char buf[16384];\n")
+    w("  int ok = 1;\n")
+    w("  for (;;) {\n")
+    w("    size_t n = fread(buf, 1, sizeof(buf), in);\n")
+    w("    if (n && fwrite(buf, 1, n, out) != n) { ok = 0; break; }\n")
+    w("    if (n < sizeof(buf)) { if (ferror(in)) ok = 0; break; }\n")
+    w("  }\n")
+    w("  if (fclose(in) != 0) ok = 0;\n")
+    w("  if (fclose(out) != 0) ok = 0;\n")
+    w("  if (ok && !existed && chmod(to, sf.st_mode & 0777) != 0) ok = 0;\n")
+    w("  return ok;\n")
     w("}\n")
     w("static __attribute__((unused)) bool ache_make_executable(const char* path) {\n")
     w("  struct stat st;\n")
@@ -6406,16 +6766,21 @@ fn emit_prelude() {
     w("}\n")
     w("static __attribute__((unused)) const char* ache_read_stdin(void) {\n")
     w("  fflush(stdout);\n")
-    w("  size_t cap = 4096, len = 0;\n")
+    w("  size_t cap = 8192, len = 0;\n")
     w("  char* buf = malloc(cap);\n")
     w("  if (!buf) { fprintf(stderr, \"read_stdin: out of memory\\n\"); exit(1); }\n")
+    w("  /* 64KB chunks, like read_file; the buffer doubles only when\n")
+    w("     it fills, and an over-grown one shrinks back at the end. */\n")
     w("  for (;;) {\n")
-    w("    if (len + 4097 > cap) { while (len + 4097 > cap) cap *= 2; char* nb = realloc(buf, cap); if (!nb) { fprintf(stderr, \"read_stdin: out of memory\\n\"); exit(1); } buf = nb; }\n")
-    w("    size_t n = fread(buf + len, 1, 4096, stdin);\n")
+    w("    if (cap - len < 4097) { while (cap - len < 65537) cap *= 2; char* nb = realloc(buf, cap); if (!nb) { fprintf(stderr, \"read_stdin: out of memory\\n\"); exit(1); } buf = nb; }\n")
+    w("    size_t want = cap - len - 1;\n")
+    w("    if (want > 65536) want = 65536;\n")
+    w("    size_t n = fread(buf + len, 1, want, stdin);\n")
     w("    if (memchr(buf + len, 0, n)) { fprintf(stderr, \"read_stdin: NUL byte in input\\n\"); exit(1); }\n")
     w("    len += n;\n")
-    w("    if (n < 4096) break;\n")
+    w("    if (n < want) break;\n")
     w("  }\n")
+    w("  if (cap - len > 65537) { char* nb = realloc(buf, len + 1); if (nb) buf = nb; }\n")
     w("  if (ferror(stdin)) { fprintf(stderr, \"read_stdin: cannot read stdin\\n\"); exit(2); }\n")
     w("  clearerr(stdin);\n")
     w("  buf[len] = 0;\n")
@@ -6467,6 +6832,30 @@ fn emit_prelude() {
     w("  /* equal: 0.0 is the maximum of the two zeros */\n")
     w("  if (a == 0 && (1 / a > 0 || 1 / b > 0)) return 0.0;\n")
     w("  return a;\n")
+    w("}\n")
+    w("/* gcd/lcm are exact integer math next to abs/min/max: signs\n")
+    w("   are ignored (the work is done on unsigned magnitudes, so\n")
+    w("   INT64_MIN is an ordinary input), gcd(0, 0) is 0 and\n")
+    w("   lcm(0, x) is 0. A result of 2^63 -- only reachable through\n")
+    w("   INT64_MIN -- traps like abs(INT64_MIN) instead of wrapping;\n")
+    w("   lcm divides before it multiplies, so a representable\n")
+    w("   result never overflows on the way. */\n")
+    w("static uint64_t ache_abs_u(int64_t x) { return x < 0 ? (uint64_t)(-(x + 1)) + 1 : (uint64_t)x; }\n")
+    w("static uint64_t ache_gcd_u(uint64_t a, uint64_t b) {\n")
+    w("  while (b) { uint64_t t = a % b; a = b; b = t; }\n")
+    w("  return a;\n")
+    w("}\n")
+    w("static __attribute__((unused)) int64_t ache_gcd(int64_t a, int64_t b) {\n")
+    w("  uint64_t g = ache_gcd_u(ache_abs_u(a), ache_abs_u(b));\n")
+    w("  if (g > (uint64_t)INT64_MAX) { fprintf(stderr, \"gcd: overflow\\n\"); exit(1); }\n")
+    w("  return (int64_t)g;\n")
+    w("}\n")
+    w("static __attribute__((unused)) int64_t ache_lcm(int64_t a, int64_t b) {\n")
+    w("  if (!a || !b) return 0;\n")
+    w("  uint64_t ua = ache_abs_u(a), ub = ache_abs_u(b);\n")
+    w("  uint64_t q = ua / ache_gcd_u(ua, ub);\n")
+    w("  if (q > (uint64_t)INT64_MAX / ub) { fprintf(stderr, \"lcm: overflow\\n\"); exit(1); }\n")
+    w("  return (int64_t)(q * ub);\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {\n")
     w("  size_t la=strlen(a), lb=strlen(b);\n")

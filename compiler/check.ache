@@ -24,9 +24,6 @@ fn is_ident_start(c: int) -> bool {
     return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
 }
 
-fn is_hex_digit(c: int) -> bool {
-    return is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
-}
 
 fn hex_value(c: int) -> int {
     if c >= 97 {
@@ -113,7 +110,7 @@ fn lex_all(src: string) {
     while i < n {
         let c = byte_at(src, i)
         if c == 0 {
-            eprint("error: NUL byte in " + arg(1))
+            eprint("error: NUL byte in " + esc(arg(1)))
             exit(1)
         } else if c == 10 {
             i += 1
@@ -1097,10 +1094,11 @@ fn child_at(idx: int, k: int) -> int {
 
 fn builtin_ret(name: string) -> int {
     if name == "len" || name == "arg_count" || name == "byte_at" ||
-       name == "map_len" || name == "map_get" || name == "parse_int" ||
+       name == "map_len" || name == "map_get" || name == "map_get_or" || name == "parse_int" || name == "parse_int_or" ||
        name == "now_ms" || name == "monotonic_ms" || name == "file_size" ||
        name == "index_of" || name == "last_index_of" ||
-       name == "index_of_from" || name == "count" {
+       name == "index_of_from" || name == "count" ||
+       name == "to_int" || name == "gcd" || name == "lcm" {
         return 0
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
@@ -1117,8 +1115,9 @@ fn builtin_ret(name: string) -> int {
     if name == "to_bytes" {
         return 6
     }
-    if name == "parse_float" || name == "floor" || name == "ceil" ||
-       name == "sqrt" {
+    if name == "parse_float" || name == "parse_float_or" ||
+       name == "floor" || name == "ceil" || name == "sqrt" ||
+       name == "to_float" {
         return 1
     }
     if name == "write_file" || name == "map_has" || name == "contains" ||
@@ -1126,10 +1125,12 @@ fn builtin_ret(name: string) -> int {
        name == "append_file" || name == "write_bytes" ||
        name == "make_executable" || name == "file_exists" ||
        name == "is_dir" || name == "is_file" || name == "mkdir" ||
-       name == "file_readable" ||
+       name == "file_readable" || name == "mkdir_all" ||
        name == "remove_file" ||
-       name == "rename_file" || name == "is_digit" ||
+       name == "rename_file" || name == "copy_file" || name == "is_digit" ||
        name == "is_alpha" || name == "is_space" ||
+       name == "is_upper" || name == "is_lower" ||
+       name == "is_hex_digit" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" {
         return 2
     }
@@ -1497,20 +1498,19 @@ fn is_reserved(name: string) -> bool {
     if map_len(reserved_idx) > 0 { return map_has(reserved_idx, name) }
     let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
-                 "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
+                 "map_get", "map_has", "map_set", "map_len", "join", "split", "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with", "map_get_or", "to_int", "to_float", "parse_int_or", "parse_float_or",
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "upper", "lower",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
                  "env_has", "append_file", "sort", "read_line", "read_stdin",
                  "write_bytes", "make_executable", "now_ms", "monotonic_ms",
-                 "sleep_ms", "abs", "min", "max", "sort_strings",
+                 "sleep_ms", "abs", "min", "max", "gcd", "lcm", "sort_strings",
                  "reverse", "list_dir", "path_join", "path_dir",
                  "path_base", "path_ext", "path_stem", "to_bytes",
                  "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
-                 "file_readable", "mkdir",
+                 "file_readable", "mkdir", "mkdir_all",
                  "remove_file",
-                 "rename_file", "copy"]
+                 "rename_file", "copy_file", "copy"]
     for n in names {
         map_set(reserved_idx, n, 1)
     }
@@ -1580,13 +1580,20 @@ fn expr_type_name(idx: int) -> string {
     return ""
 }
 
-fn check_same_type_name(expr: int, want: string, what: string) {
+// The quoted name is the caller's context (the function called,
+// the struct constructed, the operator, "return", "match"), the
+// same name the scalar type-mismatch check beside each caller
+// quotes. Quoting the type that was passed instead read as if
+// it were that context: "argument type mismatch in call to 'B'"
+// for f(B(1)) where f takes an A.
+fn check_same_type_name(expr: int, want: string, what: string,
+                        ctx: string) {
     if want == "" {
         return
     }
     let got = expr_type_name(expr)
     if got != "" && got != want {
-        check_die(what, got)
+        check_die(what, ctx)
     }
 }
 
@@ -1697,7 +1704,7 @@ fn check_stmt(idx: int) {
             }
             if cur_ret_ty == 7 || cur_ret_ty == 10 {
                 check_same_type_name(nchild[idx], cur_ret_name,
-                                     "return type mismatch in")
+                                     "return type mismatch in", "return")
             }
         } else if cur_ret_ty != 4 && cur_ret_ty != 5 {
             check_die("missing return value in", "return")
@@ -1743,23 +1750,27 @@ fn builtin_arity(name: string) -> int {
        name == "path_ext" || name == "path_stem" ||
        name == "to_bytes" || name == "from_bytes" ||
        name == "file_exists" || name == "is_dir" || name == "is_file" ||
-       name == "file_size" || name == "mkdir" || name == "remove_file" ||
-       name == "file_readable" ||
+       name == "file_size" || name == "mkdir" || name == "mkdir_all" ||
+       name == "remove_file" || name == "file_readable" ||
        name == "is_digit" || name == "is_alpha" || name == "is_space" ||
+       name == "is_upper" || name == "is_lower" ||
+       name == "is_hex_digit" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
-       name == "floor" || name == "ceil" || name == "sqrt" {
+       name == "floor" || name == "ceil" || name == "sqrt" ||
+       name == "to_int" || name == "to_float" {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "join" || name == "split" ||
        name == "starts_with" || name == "ends_with" ||
-       name == "repeat" ||
+       name == "repeat" || name == "parse_int_or" || name == "parse_float_or" || name == "gcd" || name == "lcm" ||
        name == "trim_chars" ||
        name == "path_join" ||
-       name == "rename_file" {
+       name == "rename_file" || name == "copy_file" {
         return 2
     }
-    if name == "slice" || name == "map_set" || name == "replace" ||
+    if name == "slice" || name == "map_set" || name == "map_get_or" ||
+       name == "replace" ||
        name == "pad_left" || name == "pad_right" ||
        name == "index_of_from" {
         return 3
@@ -1784,8 +1795,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "path_dir" || name == "path_base" || name == "path_ext" ||
        name == "path_stem" || name == "to_bytes" ||
        name == "file_exists" || name == "is_dir" || name == "is_file" ||
-       name == "file_size" || name == "mkdir" || name == "remove_file" ||
-       name == "file_readable" {
+       name == "file_size" || name == "mkdir" || name == "mkdir_all" ||
+       name == "remove_file" || name == "file_readable" {
         return 3
     }
     if name == "from_bytes" {
@@ -1793,12 +1804,13 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     }
     if name == "arg" || name == "exit" || name == "chr" || name == "str" ||
        name == "sleep_ms" || name == "is_digit" || name == "is_alpha" ||
-       name == "is_space" {
+       name == "is_space" || name == "is_upper" || name == "is_lower" ||
+       name == "is_hex_digit" || name == "to_float" {
         return 0
     }
     if name == "str_float" || name == "is_nan" || name == "is_inf" ||
        name == "is_finite" || name == "floor" || name == "ceil" ||
-       name == "sqrt" {
+       name == "sqrt" || name == "to_int" {
         return 1
     }
     if name == "map_len" || name == "map_keys" {
@@ -1807,8 +1819,23 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     if name == "write_file" || name == "append_file" || name == "split" || name == "starts_with" ||
        name == "ends_with" ||
        name == "trim_chars" || name == "replace" ||
-       name == "path_join" || name == "rename_file" {
+       name == "path_join" || name == "rename_file" || name == "copy_file" {
         return 3
+    }
+    if name == "parse_int_or" {
+        if ai == 0 {
+            return 3
+        }
+        return 0
+    }
+    if name == "parse_float_or" {
+        if ai == 0 {
+            return 3
+        }
+        return 1
+    }
+    if name == "gcd" || name == "lcm" {
+        return 0
     }
     if name == "index_of_from" {
         if ai == 2 {
@@ -1834,7 +1861,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         }
         return 3
     }
-    if name == "map_set" {
+    if name == "map_set" || name == "map_get_or" {
         if ai == 0 {
             return 8
         }
@@ -2175,7 +2202,8 @@ fn check_call(idx: int) {
                 }
                 if fld_ty[fi] == 7 || fld_ty[fi] == 10 {
                     check_same_type_name(a, fld_aux[fi],
-                                         "field type mismatch in construction of")
+                                         "field type mismatch in construction of",
+                                         name)
                 }
             }
             ai += 1
@@ -2203,7 +2231,8 @@ fn check_call(idx: int) {
             }
             if pt == 7 || pt == 10 {
                 check_same_type_name(a, fn_param_tnames[fn_param_start[fi] + ai],
-                                     "argument type mismatch in call to")
+                                     "argument type mismatch in call to",
+                                     name)
             }
             ai += 1
             a = nnext[a]
@@ -2652,7 +2681,8 @@ fn check_expr_inner(idx: int) {
                 check_die("match arms have different types in", "match")
             } else if bt == 7 || bt == 10 {
                 check_same_type_name(body, arm_tn,
-                                     "match arms have different types in")
+                                     "match arms have different types in",
+                                     "match")
             }
             locals_truncate(saved)
             arm = nnext[arm]
@@ -2765,7 +2795,7 @@ fn check_expr_inner(idx: int) {
             }
             if ta == 7 || ta == 10 {
                 check_same_type_name(b, expr_type_name(a),
-                                     "assignment type mismatch with")
+                                     "assignment type mismatch with", op)
             }
         } else {
             if op == ".." {
@@ -2796,7 +2826,8 @@ fn check_expr_inner(idx: int) {
                     }
                     if ta == 10 {
                         check_same_type_name(b, expr_type_name(a),
-                                             "comparing different enum types with")
+                                             "comparing different enum types with",
+                                             op)
                     }
                 } else if op == "<" || op == ">" || op == "<=" ||
                           op == ">=" {

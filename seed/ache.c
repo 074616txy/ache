@@ -52,6 +52,18 @@ static void print_escaped(FILE *f, const char *s, size_t n) {
         else fputc(c, f);
     }
 }
+/* Paths from argv get the same treatment wherever an error or the
+   pack summary quotes one: a file name can carry ESC/BEL/CR just
+   like a string literal can. perror would print it raw, so spell
+   out its "<path>: <strerror>" shape with the path escaped. */
+static void print_escaped_str(FILE *f, const char *s) {
+    print_escaped(f, s, strlen(s));
+}
+static void perror_escaped(const char *path) {
+    int e = errno;
+    print_escaped_str(stderr, path);
+    fprintf(stderr, ": %s\n", strerror(e));
+}
 
 /* ---------- arena: bump allocator over chunks that never move ----------
    Chunks are never reallocated or freed: pointers handed out stay
@@ -110,7 +122,7 @@ static void lex_all(void) {
     if (srclen >= 3 && (unsigned char)src[0]==0xEF &&
         (unsigned char)src[1]==0xBB && (unsigned char)src[2]==0xBF) pos = 3;
     for (size_t i = pos; i < srclen; i++)
-        if (src[i] == 0) { fprintf(stderr, "error: NUL byte in %s\n", src_path); exit(1); }
+        if (src[i] == 0) { fprintf(stderr, "error: NUL byte in "); print_escaped_str(stderr, src_path); fprintf(stderr, "\n"); exit(1); }
     while (peek()) {
         int c = peek();
         if (c==' '||c=='\t'||c=='\r'||c=='\n') { adv(); continue; }
@@ -920,6 +932,7 @@ static int infer_compute(int idx) {
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_set",7)) return TY_VOID;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_has",7)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_get",7)) return TY_INT;
+                if (nodes[f].n==10 && !strncmp(nodes[f].s,"map_get_or",10)) return TY_INT;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_new",7)) return TY_MAP;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)) return TY_BOOL;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"index_of",8)) return TY_INT;
@@ -929,12 +942,19 @@ static int infer_compute(int idx) {
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"is_digit",8)) return TY_BOOL;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"is_alpha",8)) return TY_BOOL;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"is_space",8)) return TY_BOOL;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"is_upper",8)) return TY_BOOL;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"is_lower",8)) return TY_BOOL;
+                if (nodes[f].n==12 && !strncmp(nodes[f].s,"is_hex_digit",12)) return TY_BOOL;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"is_nan",6)) return TY_BOOL;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"is_inf",6)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"is_finite",9)) return TY_BOOL;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"floor",5)) return TY_FLOAT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"ceil",4)) return TY_FLOAT;
+                if (nodes[f].n==3 && !strncmp(nodes[f].s,"gcd",3)) return TY_INT;
+                if (nodes[f].n==3 && !strncmp(nodes[f].s,"lcm",3)) return TY_INT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"sqrt",4)) return TY_FLOAT;
+                if (nodes[f].n==6 && !strncmp(nodes[f].s,"to_int",6)) return TY_INT;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"to_float",8)) return TY_FLOAT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) return TY_STR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"trim_chars",10)) return TY_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"pad_left",8)) return TY_STR;
@@ -954,13 +974,17 @@ static int infer_compute(int idx) {
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"file_size",9)) return TY_INT;
                 if (nodes[f].n==13 && !strncmp(nodes[f].s,"file_readable",13)) return TY_BOOL;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"mkdir",5)) return TY_BOOL;
+                if (nodes[f].n==9 && !strncmp(nodes[f].s,"mkdir_all",9)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)) return TY_BOOL;
+                if (nodes[f].n==9 && !strncmp(nodes[f].s,"copy_file",9)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"ends_with",9)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) return TY_STR;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"repeat",6)) return TY_STR;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"parse_int",9)) return TY_INT;
+                if (nodes[f].n==12 && !strncmp(nodes[f].s,"parse_int_or",12)) return TY_INT;
+                if (nodes[f].n==14 && !strncmp(nodes[f].s,"parse_float_or",14)) return TY_FLOAT;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"parse_float",11)) return TY_FLOAT;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"str_float",9)) return TY_STR;
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"chr",3)) return TY_STR;
@@ -1019,7 +1043,8 @@ static int infer(int idx) {
     return ty;
 }
 static const char *expr_type_name(int idx, size_t *out_n);
-static void check_same_type_name(int expr, const char *want, size_t want_n, const char *what);
+static void check_same_type_name(int expr, const char *want, size_t want_n,
+                                 const char *what, const char *ctx, size_t ctx_n);
 static int gen_name_seq;
 static int gen_in_main;
 static int gen_snap_depth;
@@ -1616,16 +1641,18 @@ static void gen_expr(int idx) {
                 int ty = infer(arg);
                 if (ty == TY_STR) {
                     printf("puts("); gen_expr(arg); printf(")");
+                } else if (ty == TY_INT || ty == TY_UNKNOWN) {
+                    printf("ache_print_int((int64_t)(");
+                    gen_expr(arg);
+                    printf("))");
                 } else {
                     /* a float prints exactly as str_float formats it
                        (shortest round-trip), never %g's six digits */
-                    const char *fmt = ty==TY_FLOAT ? "%s" :
-                                      ty==TY_BOOL ? "%d" : "%lld";
+                    const char *fmt = ty==TY_FLOAT ? "%s" : "%d";
                     printf("printf(\"%s\\n\", ", fmt);
                     if (ty==TY_FLOAT) printf("ache_str_float(");
-                    if (ty==TY_INT || ty==TY_UNKNOWN) printf("(long long)(");
                     gen_expr(arg);
-                    if (ty==TY_FLOAT || ty==TY_INT || ty==TY_UNKNOWN) printf(")");
+                    if (ty==TY_FLOAT) printf(")");
                     printf(")");
                 }
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==3 && !strncmp(nodes[f].s,"len",3)) {
@@ -1723,6 +1750,7 @@ static void gen_expr(int idx) {
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"exit",4)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_new",7)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_get",7)) ||
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"map_get_or",10)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_has",7)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_set",7)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) ||
@@ -1730,6 +1758,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==3 && !strncmp(nodes[f].s,"chr",3)) ||
                         (nodes[f].n==3 && !strncmp(nodes[f].s,"str",3)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"parse_int",9)) ||
+                        (nodes[f].n==12 && !strncmp(nodes[f].s,"parse_int_or",12)) ||
+                        (nodes[f].n==14 && !strncmp(nodes[f].s,"parse_float_or",14)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"parse_float",11)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"str_float",9)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) ||
@@ -1741,12 +1771,19 @@ static void gen_expr(int idx) {
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"is_digit",8)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"is_alpha",8)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"is_space",8)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"is_upper",8)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"is_lower",8)) ||
+                        (nodes[f].n==12 && !strncmp(nodes[f].s,"is_hex_digit",12)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"is_nan",6)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"is_inf",6)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"is_finite",9)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"floor",5)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"ceil",4)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"sqrt",4)) ||
+                        (nodes[f].n==6 && !strncmp(nodes[f].s,"to_int",6)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"to_float",8)) ||
+                        (nodes[f].n==3 && !strncmp(nodes[f].s,"gcd",3)) ||
+                        (nodes[f].n==3 && !strncmp(nodes[f].s,"lcm",3)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"ends_with",9)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"repeat",6)) ||
@@ -1785,8 +1822,10 @@ static void gen_expr(int idx) {
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"file_size",9)) ||
                         (nodes[f].n==13 && !strncmp(nodes[f].s,"file_readable",13)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"mkdir",5)) ||
+                        (nodes[f].n==9 && !strncmp(nodes[f].s,"mkdir_all",9)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) ||
-                        (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)))) {
+                        (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)) ||
+                        (nodes[f].n==9 && !strncmp(nodes[f].s,"copy_file",9)))) {
                 int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
                 gen_arg_refs(nodes[f].next, seq);
@@ -1795,16 +1834,23 @@ static void gen_expr(int idx) {
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==6 && !strncmp(nodes[f].s,"eprint",6)) {
                 int arg = nodes[f].next;
                 int ty = infer(arg);
-                const char *fmt = ty==TY_STR || ty==TY_FLOAT ? "%s" : "%lld";
-                const char *ety = ty==TY_STR || ty==TY_FLOAT ? "const char*" : "long long";
-                /* flush stdout first so print/eprint keep their
-                   order when both streams land in one file */
-                printf("({ %s _ache_eprint_v = ", ety);
-                if (ty==TY_FLOAT) printf("ache_str_float(");
-                else if (ty!=TY_STR) printf("(long long)(");
-                gen_expr(arg);
-                if (ty!=TY_STR) printf(")");
-                printf("; fflush(stdout); fprintf(stderr, \"%s\\n\", _ache_eprint_v); })", fmt);
+                if (ty == TY_INT || ty == TY_UNKNOWN) {
+                    /* ache_eprint_int flushes stdout after the
+                       argument has evaluated, keeping print/eprint
+                       order when both streams land in one file */
+                    printf("ache_eprint_int((int64_t)(");
+                    gen_expr(arg);
+                    printf("))");
+                } else {
+                    const char *fmt = ty==TY_STR || ty==TY_FLOAT ? "%s" : "%lld";
+                    const char *ety = ty==TY_STR || ty==TY_FLOAT ? "const char*" : "long long";
+                    printf("({ %s _ache_eprint_v = ", ety);
+                    if (ty==TY_FLOAT) printf("ache_str_float(");
+                    else if (ty!=TY_STR) printf("(long long)(");
+                    gen_expr(arg);
+                    if (ty!=TY_STR) printf(")");
+                    printf("; fflush(stdout); fprintf(stderr, \"%s\\n\", _ache_eprint_v); })", fmt);
+                }
             } else if (nodes[f].kind == N_FIELD) {
                 int pt = variant_payload(nodes[nodes[f].child].s, nodes[nodes[f].child].n, nodes[f].s, nodes[f].n);
                 const char *field = pt==TY_FLOAT ? "f" : pt==TY_STR ? "s" : "i";
@@ -2257,7 +2303,7 @@ static void check_stmt(int idx) {
                     check_die("return type mismatch in", "return", 6);
                 if (cur_ret_ty == TY_STRUCT || cur_ret_ty == TY_ENUM)
                     check_same_type_name(nd->child, cur_ret_tname, cur_ret_tn,
-                                         "return type mismatch in");
+                                         "return type mismatch in", "return", 6);
             } else if (cur_ret_ty != TY_VOID && cur_ret_ty != TY_UNKNOWN)
                 check_die("missing return value in", "return", 6);
             break;
@@ -2326,11 +2372,18 @@ static const char *expr_type_name(int idx, size_t *out_n) {
     }
     return 0;
 }
-static void check_same_type_name(int expr, const char *want, size_t want_n, const char *what) {
+/* The quoted name is the caller's context (the function called,
+   the struct constructed, the operator, "return", "match"), the
+   same name the scalar type-mismatch check beside each caller
+   quotes. Quoting the type that was passed instead read as if
+   it were that context: "argument type mismatch in call to 'B'"
+   for f(B(1)) where f takes an A. */
+static void check_same_type_name(int expr, const char *want, size_t want_n,
+                                 const char *what, const char *ctx, size_t ctx_n) {
     if (!want) return;
     size_t gn; const char *got = expr_type_name(expr, &gn);
     if (got && (gn != want_n || strncmp(got, want, want_n)))
-        check_die(what, got, gn);
+        check_die(what, ctx, ctx_n);
 }
 /* push/map_set/sort mutate through their first argument, so it must be a
    place rooted at a mutable variable; mutating a temporary (a literal,
@@ -2689,7 +2742,8 @@ static void check_expr(int idx) {
                     check_die("match arms have different types in", "match", 5);
                 else if (bt == TY_STRUCT || bt == TY_ENUM)
                     check_same_type_name(body, arm_tn, arm_tn_n,
-                                         "match arms have different types in");
+                                         "match arms have different types in",
+                                         "match", 5);
                 locals_truncate(saved);
             }
             check_node = idx;
@@ -2718,7 +2772,7 @@ static void check_expr(int idx) {
                 check_die("array index must be int", "[]", 2);
             break;
         }
-        case N_ARRAY:
+        case N_ARRAY: {
             int elem_ty = TY_UNKNOWN;
             for (int c = nd->child; c >= 0; c = nodes[c].next) {
                 check_expr(c);
@@ -2729,6 +2783,7 @@ static void check_expr(int idx) {
                     check_die("array elements must be all int or all string", "[]", 2);
             }
             break;
+        }
         case N_BIN: {
             int a = nd->child, b = nodes[a].next;
             int is_assign = (nd->n==1 && nd->s[0]=='=') ||
@@ -2770,7 +2825,9 @@ static void check_expr(int idx) {
                 }
                 if (ta == TY_STRUCT || ta == TY_ENUM) {
                     size_t wn; const char *want = expr_type_name(a, &wn);
-                    check_same_type_name(b, want, wn, "assignment type mismatch with");
+                    check_same_type_name(b, want, wn,
+                                         "assignment type mismatch with",
+                                         nd->s, nd->n);
                 }
             } else {
                 if (nd->n==2 && !strncmp(nd->s, "..", 2)) {
@@ -2796,7 +2853,8 @@ static void check_expr(int idx) {
                     if (ta == TY_ENUM) {
                         size_t wn; const char *want = expr_type_name(a, &wn);
                         check_same_type_name(b, want, wn,
-                                             "comparing different enum types with");
+                                             "comparing different enum types with",
+                                             nd->s, nd->n);
                     }
                 } else if ((nd->n==1 && (nd->s[0]=='<' || nd->s[0]=='>')) ||
                            (nd->n==2 && (!strncmp(nd->s,"<=",2) || !strncmp(nd->s,">=",2)))) {
@@ -3014,19 +3072,25 @@ static void check_expr(int idx) {
                     {"map_new",0,{0,0,0}}, {"map_len",1,{TY_MAP,0,0}},
                     {"map_keys",1,{TY_MAP,0,0}},
                     {"map_get",2,{TY_MAP,TY_STR,0}}, {"map_has",2,{TY_MAP,TY_STR,0}},
+                    {"map_get_or",3,{TY_MAP,TY_STR,TY_INT}},
                     {"map_set",3,{TY_MAP,TY_STR,TY_INT}},
                     {"join",2,{TY_ARR_STR,TY_STR,0}}, {"split",2,{TY_STR,TY_STR,0}},
                     {"chr",1,{TY_INT,0,0}}, {"str",1,{TY_INT,0,0}},
                     {"parse_int",1,{TY_STR,0,0}}, {"parse_float",1,{TY_STR,0,0}},
+                    {"parse_int_or",2,{TY_STR,TY_INT,0}}, {"parse_float_or",2,{TY_STR,TY_FLOAT,0}},
                     {"str_float",1,{TY_FLOAT,0,0}},
                     {"starts_with",2,{TY_STR,TY_STR,0}},
                     {"index_of_from",3,{TY_STR,TY_STR,TY_INT}},
                     {"is_digit",1,{TY_INT,0,0}}, {"is_alpha",1,{TY_INT,0,0}},
                     {"is_space",1,{TY_INT,0,0}},
+                    {"is_upper",1,{TY_INT,0,0}}, {"is_lower",1,{TY_INT,0,0}},
+                    {"is_hex_digit",1,{TY_INT,0,0}},
                     {"is_nan",1,{TY_FLOAT,0,0}}, {"is_inf",1,{TY_FLOAT,0,0}},
                     {"is_finite",1,{TY_FLOAT,0,0}},
                     {"floor",1,{TY_FLOAT,0,0}}, {"ceil",1,{TY_FLOAT,0,0}},
+                    {"gcd",2,{TY_INT,TY_INT,0}}, {"lcm",2,{TY_INT,TY_INT,0}},
                     {"sqrt",1,{TY_FLOAT,0,0}},
+                    {"to_int",1,{TY_FLOAT,0,0}}, {"to_float",1,{TY_INT,0,0}},
                     {"ends_with",2,{TY_STR,TY_STR,0}},
                     {"replace",3,{TY_STR,TY_STR,TY_STR}},
                     {"repeat",2,{TY_STR,TY_INT,0}},
@@ -3046,8 +3110,10 @@ static void check_expr(int idx) {
                     {"is_dir",1,{TY_STR,0,0}}, {"is_file",1,{TY_STR,0,0}}, {"file_size",1,{TY_STR,0,0}},
                     {"file_readable",1,{TY_STR,0,0}},
                     {"mkdir",1,{TY_STR,0,0}},
+                    {"mkdir_all",1,{TY_STR,0,0}},
                     {"remove_file",1,{TY_STR,0,0}},
                     {"rename_file",2,{TY_STR,TY_STR,0}},
+                    {"copy_file",2,{TY_STR,TY_STR,0}},
                     {0,0,{0,0,0}}
                 };
                 int bi = -1;
@@ -3087,7 +3153,8 @@ static void check_expr(int idx) {
                         check_die("field type mismatch in construction of", name, n);
                     if (field_syms[fi].ty == TY_STRUCT || field_syms[fi].ty == TY_ENUM)
                         check_same_type_name(a, field_syms[fi].aux, field_syms[fi].auxn,
-                                             "field type mismatch in construction of");
+                                             "field type mismatch in construction of",
+                                             name, n);
                 }
             } else {
                 if (n==4 && !strncmp(name,"main",4))
@@ -3105,7 +3172,8 @@ static void check_expr(int idx) {
                     if (pt == TY_STRUCT || pt == TY_ENUM)
                         check_same_type_name(a, fn_param_names[fi][ai],
                                              fn_param_nlens[fi][ai],
-                                             "argument type mismatch in call to");
+                                             "argument type mismatch in call to",
+                                             name, n);
                 }
             }
             break;
@@ -3248,14 +3316,13 @@ static void register_structs(int prog) {
 static int is_builtin_name(const char *s, size_t n) {
     static const char *names[] = {
         "print","len","push","pop","remove_at","insert","clear","truncate","swap","read_file","write_file","arg","arg_count",
-        "byte_at","slice","eprint","exit","map_new","map_get","map_has",
-        "map_set","map_len","join","split","chr","str","parse_int",
-        "starts_with","contains","index_of","last_index_of","index_of_from","count","is_digit","is_alpha","is_space","is_nan","is_inf","is_finite","floor","ceil","sqrt","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
+        "byte_at", "slice", "eprint", "exit", "map_new", "map_get", "map_get_or", "map_has", "map_set", "map_len", "join", "split", "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with", "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right", "upper", "lower", "map_keys", "parse_float", "str_float", "fields", "to_int", "to_float", "parse_int_or", "parse_float_or",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
-        "abs","min","max","sort_strings","reverse","list_dir",
+        "abs","min","max","gcd","lcm","sort_strings","reverse","list_dir",
         "path_join","path_dir","path_base","path_ext","path_stem",
-        "to_bytes","from_bytes","file_exists","is_dir","is_file","file_size","file_readable","mkdir","remove_file","rename_file","copy",0
+        "to_bytes","from_bytes","file_exists","is_dir","is_file","file_size","file_readable","mkdir","mkdir_all","remove_file",
+        "rename_file","copy_file","copy",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -3667,7 +3734,12 @@ static void check_program(int prog) {
 static void gen_program(int prog) {
     register_structs(prog);
     check_program(prog); /* also registers fn return types for infer() */
-    printf("#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdarg.h>\n"
+    /* The prelude is POSIX C (sigaltstack, nanosleep, dirent, ...):
+       under a strict -std=c11 the headers hide those declarations
+       unless the feature-test macro asks for POSIX 2008
+       with XSI first (sigaltstack/SA_ONSTACK are XSI). */
+    printf("#ifndef _XOPEN_SOURCE\n#define _XOPEN_SOURCE 700\n#endif\n"
+           "#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdarg.h>\n"
            "#include <string.h>\n#include <stdlib.h>\n#include <sys/stat.h>\n"
            "#include <time.h>\n#include <errno.h>\n"
            "#include <signal.h>\n"
@@ -3741,6 +3813,19 @@ static void gen_program(int prog) {
            "  sa.sa_flags = SA_ONSTACK;\n"
            "  sigaction(SIGSEGV, &sa, NULL);\n"
            "}\n"
+           "/* Error messages quote paths and map keys, which may carry\n"
+           "   raw control bytes (ESC/BEL/CR from an argv path or a\n"
+           "   string value) that a terminal would obey -- OSC 52\n"
+           "   clipboard writes included. Escape C0 controls and DEL\n"
+           "   as \\xNN at display time only, like the compiler's own\n"
+           "   diagnostics; bytes >= 0x80 pass through so UTF-8 names\n"
+           "   stay readable. The value itself is untouched. */\n"
+           "static void ache_fprint_escaped(FILE* f, const char* s) {\n"
+           "  for (const unsigned char* p = (const unsigned char*)s; *p; p++) {\n"
+           "    if (*p < 0x20 || *p == 0x7f) fprintf(f, \"\\\\x%%02x\", *p);\n"
+           "    else fputc(*p, f);\n"
+           "  }\n"
+           "}\n"
            "static int ache_argc; static char **ache_argv;\n"
            "static __attribute__((unused)) int64_t ache_arg_count(void) { return ache_argc; }\n"
            "static __attribute__((unused)) const char* ache_arg(int64_t i) {\n"
@@ -3773,23 +3858,52 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) const char* ache_read_file(const char* path) {\n"
            "  FILE* f = ache_open_read(path);\n"
-           "  if (!f) { fprintf(stderr, \"cannot open %%s\\n\", path); exit(2); }\n"
+           "  if (!f) { fprintf(stderr, \"cannot open \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); exit(2); }\n"
            "  size_t cap = 8192, n = 0;\n"
            "  char* buf = malloc(cap);\n"
+           "  /* Reading in 4KB chunks made a large file pay a fread per\n"
+           "     4KB plus a doubling realloc copy of everything read so\n"
+           "     far. Chunks are 64KB now, and the first time the buffer\n"
+           "     fills, a regular file is stat-ed once and the buffer\n"
+           "     presized to its size (capped, so a sparse or since-grown\n"
+           "     file cannot force a giant allocation; growth covers the\n"
+           "     rest). The stat is lazy and only a hint: a small file\n"
+           "     never pays for it, /dev/stdin, pipes and directories take\n"
+           "     the doubling path, and the bytes read decide the result.\n"
+           "     The presize leaves a chunk of slack so the final short\n"
+           "     fread does not trigger one last doubling copy, and an\n"
+           "     over-grown buffer is shrunk back, since strings are\n"
+           "     never freed and the slack would stay retained. */\n"
+           "  int sized = 0;\n"
            "  for (;;) {\n"
-           "    if (n + 4097 > cap) { cap *= 2; buf = realloc(buf, cap); }\n"
+           "    if (cap - n < 4097) {\n"
+           "      size_t ncap = cap * 2;\n"
+           "      if (!sized) {\n"
+           "        sized = 1;\n"
+           "        struct stat st;\n"
+           "        if (stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {\n"
+           "          size_t want = st.st_size > 67108864 ? 67108865 : (size_t)st.st_size + 4097;\n"
+           "          if (want > ncap) ncap = want;\n"
+           "        }\n"
+           "      }\n"
+           "      while (ncap - n < 65537) ncap *= 2;\n"
+           "      cap = ncap; buf = realloc(buf, cap);\n"
+           "    }\n"
            "    if (!buf) { ache_close_stream(f); exit(1); }\n"
-           "    size_t r = fread(buf + n, 1, 4096, f);\n"
+           "    size_t want = cap - n - 1;\n"
+           "    if (want > 65536) want = 65536;\n"
+           "    size_t r = fread(buf + n, 1, want, f);\n"
            "    n += r;\n"
-           "    if (r < 4096) {\n"
-           "      if (ferror(f)) { fprintf(stderr, \"cannot read %%s\\n\", path); ache_close_stream(f); exit(2); }\n"
+           "    if (r < want) {\n"
+           "      if (ferror(f)) { fprintf(stderr, \"cannot read \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); ache_close_stream(f); exit(2); }\n"
            "      break;\n"
            "    }\n"
            "  }\n"
+            "  if (cap - n > 65537) { char* nb = realloc(buf, n + 1); if (nb) buf = nb; }\n"
            /* strings cannot hold NUL: fail like the seed lexer
               instead of silently truncating at the first NUL */
            "  ache_close_stream(f);\n"
-           "  if (memchr(buf, 0, n)) { fprintf(stderr, \"error: NUL byte in %%s\\n\", path); exit(1); }\n"
+           "  if (memchr(buf, 0, n)) { fprintf(stderr, \"error: NUL byte in \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); exit(1); }\n"
            "  buf[n] = 0; return buf;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_write_file(const char* path, const char* data) {\n"
@@ -3946,7 +4060,17 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) int64_t ache_map_get(AcheMap* m, const char* k) {\n"
            "  uint64_t h = ache_hash(k) & (m->cap - 1);\n"
            "  while (m->keys[h]) { if (!strcmp(m->keys[h], k)) return m->vals[h]; h = (h + 1) & (m->cap - 1); }\n"
-           "  fprintf(stderr, \"key not found: %%s\\n\", k); exit(1);\n"
+           "  fprintf(stderr, \"key not found: \"); ache_fprint_escaped(stderr, k); fprintf(stderr, \"\\n\"); exit(1);\n"
+           "}\n"
+           "/* map_get_or is map_get with a fallback instead of the\n"
+           "   missing-key trap, in one probe: counting is\n"
+           "   map_set(m, k, map_get_or(m, k, 0) + 1) without hashing\n"
+           "   the key twice for a map_has/map_get pair. The default is\n"
+           "   an ordinary argument, evaluated by the caller. */\n"
+           "static __attribute__((unused)) int64_t ache_map_get_or(AcheMap* m, const char* k, int64_t dflt) {\n"
+           "  uint64_t h = ache_hash(k) & (m->cap - 1);\n"
+           "  while (m->keys[h]) { if (!strcmp(m->keys[h], k)) return m->vals[h]; h = (h + 1) & (m->cap - 1); }\n"
+           "  return dflt;\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_map_len(AcheMap* m) { return m->len; }\n"
            "typedef struct { int64_t *data; int64_t len, cap; } AcheArray;\n"
@@ -4029,24 +4153,99 @@ static void gen_program(int prog) {
            "  if (c < 1 || c > 255) { fprintf(stderr, \"chr out of range\\n\"); exit(1); }\n"
            "  char* r = malloc(2); r[0] = (char)c; r[1] = 0; return r;\n"
            "}\n"
-           "static __attribute__((unused)) const char* ache_str(int64_t v) { char* r = malloc(32); snprintf(r, 32, \"%%lld\", (long long)v); return r; }\n"
-           "static __attribute__((unused)) int64_t ache_parse_int(const char* s) {\n"
+           "/* Integer formatting by hand: snprintf(\"%%lld\") and\n"
+           "   printf(\"%%lld\\n\") cost 100ns and 50ns a call in format parsing\n"
+           "   alone, and str() and print(int) are the two most common ways\n"
+           "   a program turns a number into text. Digits are generated\n"
+           "   least-significant first into a stack buffer; print writes\n"
+           "   the buffer and its newline in one fwrite. */\n"
+           "static int ache_fmt_int(int64_t v, char* buf) {\n"
+           "  static const char pairs[] =\n"
+           "    \"0001020304050607080910111213141516171819\"\n"
+           "    \"2021222324252627282930313233343536373839\"\n"
+           "    \"4041424344454647484950515253545556575859\"\n"
+           "    \"6061626364656667686970717273747576777879\"\n"
+           "    \"8081828384858687888990919293949596979899\";\n"
+           "  char tmp[20]; int n = 0;\n"
+           "  uint64_t u = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;\n"
+           "  while (u >= 100) {\n"
+           "    uint64_t q = u / 100;\n"
+           "    unsigned r = (unsigned)(u - q * 100);\n"
+           "    tmp[n++] = pairs[r * 2 + 1];\n"
+           "    tmp[n++] = pairs[r * 2];\n"
+           "    u = q;\n"
+           "  }\n"
+           "  if (u >= 10) {\n"
+           "    tmp[n++] = pairs[u * 2 + 1];\n"
+           "    tmp[n++] = pairs[u * 2];\n"
+           "  } else {\n"
+           "    tmp[n++] = (char)('0' + u);\n"
+           "  }\n"
+           "  char* o = buf;\n"
+           "  if (v < 0) *o++ = '-';\n"
+           "  while (n) *o++ = tmp[--n];\n"
+           "  *o = 0;\n"
+           "  return (int)(o - buf);\n"
+           "}\n"
+           "static __attribute__((unused)) const char* ache_str(int64_t v) {\n"
+           "  char buf[24];\n"
+           "  int n = ache_fmt_int(v, buf);\n"
+           "  char* r = malloc((size_t)n + 1);\n"
+           "  memcpy(r, buf, (size_t)n + 1);\n"
+           "  return r;\n"
+           "}\n"
+           "static __attribute__((unused)) int ache_print_int(int64_t v) {\n"
+           "  char buf[24];\n"
+           "  int n = ache_fmt_int(v, buf);\n"
+           "  buf[n] = '\\n';\n"
+           "  return (int)fwrite(buf, 1, (size_t)n + 1, stdout);\n"
+           "}\n"
+           "static __attribute__((unused)) int ache_eprint_int(int64_t v) {\n"
+           "  /* flush stdout first so print/eprint keep their order when\n"
+           "     both streams land in one file, as the fprintf form did */\n"
+           "  fflush(stdout);\n"
+           "  char buf[24];\n"
+           "  int n = ache_fmt_int(v, buf);\n"
+           "  buf[n] = '\\n';\n"
+           "  return (int)fwrite(buf, 1, (size_t)n + 1, stderr);\n"
+           "}\n"
+           "/* parse_int_or(s, d) is parse_int with a fallback instead of a\n"
+           "   trap: the same strict grammar (surrounding whitespace and a\n"
+           "   sign, nothing else), and d for anything parse_int rejects,\n"
+           "   out-of-range included. One try-helper backs both, so the\n"
+           "   grammar cannot drift; *range tells the trap which of its\n"
+           "   two messages to print. */\n"
+           "static bool ache_try_parse_int(const char* s, int64_t* out, int* range) {\n"
            "  const char* p = s;\n"
+           "  *range = 0;\n"
            "  while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n"
            "  int neg = 0;\n"
            "  if (*p == '+' || *p == '-') { neg = *p == '-'; p++; }\n"
-           "  if (*p < '0' || *p > '9') { fprintf(stderr, \"parse_int: invalid integer\\n\"); exit(1); }\n"
+           "  if (*p < '0' || *p > '9') return false;\n"
            "  uint64_t lim = neg ? 9223372036854775808ULL : 9223372036854775807ULL;\n"
            "  uint64_t v = 0;\n"
            "  while (*p >= '0' && *p <= '9') {\n"
            "    uint64_t d = (uint64_t)(*p++ - '0');\n"
-           "    if (v > (lim - d) / 10) { fprintf(stderr, \"parse_int: integer out of range\\n\"); exit(1); }\n"
+           "    if (v > (lim - d) / 10) { *range = 1; return false; }\n"
            "    v = v * 10 + d;\n"
            "  }\n"
            "  while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n"
-           "  if (*p) { fprintf(stderr, \"parse_int: invalid integer\\n\"); exit(1); }\n"
-           "  if (neg) return v == 9223372036854775808ULL ? INT64_MIN : -(int64_t)v;\n"
-           "  return (int64_t)v;\n"
+           "  if (*p) return false;\n"
+           "  if (neg) *out = v == 9223372036854775808ULL ? INT64_MIN : -(int64_t)v;\n"
+           "  else *out = (int64_t)v;\n"
+           "  return true;\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_parse_int(const char* s) {\n"
+           "  int64_t v; int range;\n"
+           "  if (!ache_try_parse_int(s, &v, &range)) {\n"
+           "    fprintf(stderr, range ? \"parse_int: integer out of range\\n\" : \"parse_int: invalid integer\\n\");\n"
+           "    exit(1);\n"
+           "  }\n"
+           "  return v;\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_parse_int_or(const char* s, int64_t d) {\n"
+           "  int64_t v; int range;\n"
+           "  return ache_try_parse_int(s, &v, &range) ? v : d;\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_str_float(double x) {\n"
            "  char* r = malloc(64);\n"
@@ -4117,18 +4316,22 @@ static void gen_program(int prog) {
            "  *o = 0;\n"
            "  return r;\n"
            "}\n"
-           "static __attribute__((unused)) double ache_parse_float(const char* s) {\n"
+           "/* parse_float_or(s, d) is parse_float with a fallback instead\n"
+           "   of NaN -- which parse_float also returns for the valid\n"
+           "   spelling \"nan\", so a caller could not tell a failed parse\n"
+           "   from a parsed NaN. One try-helper backs both: a valid\n"
+           "   \"nan\"/\"inf\" still parses to nan/inf, only invalid input\n"
+           "   falls back. */\n"
+           "static bool ache_try_parse_float(const char* s, double* out) {\n"
            "  const char* p = s;\n"
            "  while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n"
            "  const char* q = p;\n"
            "  while (*q) q++;\n"
            "  while (q > p && (q[-1] == ' ' || q[-1] == '\\t' || q[-1] == '\\n' || q[-1] == '\\r')) q--;\n"
-           "  uint64_t bits = 0x7ff8000000000000ULL;\n"
-           "  double nan_v;\n"
-           "  memcpy(&nan_v, &bits, 8);\n"
-           "  if ((q - p == 3 && !strncmp(p, \"inf\", 3)) || (q - p == 4 && !strncmp(p, \"+inf\", 4))) { bits = 0x7ff0000000000000ULL; memcpy(&nan_v, &bits, 8); return nan_v; }\n"
-           "  if (q - p == 4 && !strncmp(p, \"-inf\", 4)) { bits = 0xfff0000000000000ULL; memcpy(&nan_v, &bits, 8); return nan_v; }\n"
-           "  if (q - p == 3 && !strncmp(p, \"nan\", 3)) return nan_v;\n"
+           "  uint64_t bits;\n"
+           "  if ((q - p == 3 && !strncmp(p, \"inf\", 3)) || (q - p == 4 && !strncmp(p, \"+inf\", 4))) { bits = 0x7ff0000000000000ULL; memcpy(out, &bits, 8); return true; }\n"
+           "  if (q - p == 4 && !strncmp(p, \"-inf\", 4)) { bits = 0xfff0000000000000ULL; memcpy(out, &bits, 8); return true; }\n"
+           "  if (q - p == 3 && !strncmp(p, \"nan\", 3)) { bits = 0x7ff8000000000000ULL; memcpy(out, &bits, 8); return true; }\n"
            "  const char* t = p;\n"
            "  if (t < q && (*t == '+' || *t == '-')) t++;\n"
            "  int ndig = 0;\n"
@@ -4137,16 +4340,28 @@ static void gen_program(int prog) {
            "    t++;\n"
            "    while (t < q && *t >= '0' && *t <= '9') { t++; ndig++; }\n"
            "  }\n"
-           "  if (!ndig) return nan_v;\n"
+           "  if (!ndig) return false;\n"
            "  if (t < q && (*t == 'e' || *t == 'E')) {\n"
            "    t++;\n"
            "    if (t < q && (*t == '+' || *t == '-')) t++;\n"
            "    int edig = 0;\n"
            "    while (t < q && *t >= '0' && *t <= '9') { t++; edig++; }\n"
-           "    if (!edig) return nan_v;\n"
+           "    if (!edig) return false;\n"
            "  }\n"
-           "  if (t != q) return nan_v;\n"
-           "  return strtod(s, 0);\n"
+           "  if (t != q) return false;\n"
+           "  *out = strtod(s, 0);\n"
+           "  return true;\n"
+           "}\n"
+           "static __attribute__((unused)) double ache_parse_float(const char* s) {\n"
+           "  double v;\n"
+           "  if (ache_try_parse_float(s, &v)) return v;\n"
+           "  uint64_t bits = 0x7ff8000000000000ULL;\n"
+           "  memcpy(&v, &bits, 8);\n"
+           "  return v;\n"
+           "}\n"
+           "static __attribute__((unused)) double ache_parse_float_or(const char* s, double d) {\n"
+           "  double v;\n"
+           "  return ache_try_parse_float(s, &v) ? v : d;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_starts_with(const char* s, const char* p) { return !strncmp(s, p, (size_t)ache_str_len(p)); }\n"
            "static __attribute__((unused)) bool ache_contains(const char* s, const char* p) { return strstr(s, p) != 0; }\n"
@@ -4230,14 +4445,45 @@ static void gen_program(int prog) {
            "  strcpy(o, p);\n"
            "  return r;\n"
            "}\n"
+           "/* Filling a buffer with a cycling pattern (repeat, pad) by\n"
+           "   doubling memcpy: each step copies everything written so\n"
+           "   far, so a 100KB fill is ~17 memcpys instead of one memcpy\n"
+           "   per copy (repeat) or a modulo per byte (pad). A one-byte\n"
+           "   pattern is memset, a pattern of eight bytes or more copies\n"
+           "   directly (doubling would copy the result twice for no\n"
+           "   call saving worth having), and a short fill cycles by index, which\n"
+           "   beats both the modulo and the call setup. Plain inline,\n   not always_inline: forcing it makes gcc's fortified memcpy\n   claim a zero-size destination on constant-folded pad calls. */\n"
+           "static inline void ache_fill_cycle(char* r, const char* s, size_t sl, size_t total) {\n"
+           "  if (sl == 1) { memset(r, (unsigned char)s[0], total); return; }\n"
+           "  if (total <= 32) {\n"
+           "    size_t j = 0;\n"
+           "    for (size_t i = 0; i < total; i++) { r[i] = s[j]; if (++j == sl) j = 0; }\n"
+           "    return;\n"
+           "  }\n"
+           "  if (sl >= 8) {\n"
+           "    size_t full = total - total %% sl, done = 0;\n"
+           "    while (done < full) { memcpy(r + done, s, sl); done += sl; }\n"
+           "    if (done < total) memcpy(r + done, s, total - done);\n"
+           "    return;\n"
+           "  }\n"
+           "  size_t done = sl < total ? sl : total;\n"
+           "  memcpy(r, s, done);\n"
+           "  while (done < total) {\n"
+           "    size_t chunk = done < total - done ? done : total - done;\n"
+           "    memcpy(r + done, r, chunk);\n"
+           "    done += chunk;\n"
+           "  }\n"
+           "}\n"
            "static __attribute__((unused)) const char* ache_repeat(const char* s, int64_t n) {\n"
            "  size_t sl = strlen(s);\n"
            "  if (n <= 0 || !sl) return \"\";\n"
            "  if ((uint64_t)n > (SIZE_MAX / 2 - 1) / sl) { fprintf(stderr, \"repeat: result too large\\n\"); exit(1); }\n"
-           "  char* r = malloc(sl * (size_t)n + 1);\n"
+           "  size_t total = sl * (size_t)n;\n"
+           "  char* r = malloc(total + 1);\n"
            "  if (!r) { fprintf(stderr, \"repeat: result too large\\n\"); exit(1); }\n"
-           "  for (int64_t i = 0; i < n; i++) memcpy(r + sl * (size_t)i, s, sl);\n"
-           "  r[sl * (size_t)n] = 0;\n"
+           "  if (sl >= 8) { for (int64_t i = 0; i < n; i++) memcpy(r + sl * (size_t)i, s, sl); }\n"
+           "  else ache_fill_cycle(r, s, sl, total);\n"
+           "  r[total] = 0;\n"
            "  return r;\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_trim(const char* s) {\n"
@@ -4270,8 +4516,8 @@ static void gen_program(int prog) {
            "  size_t need = (size_t)w - sl;\n"
            "  char* r = malloc(need + sl + 1);\n"
            "  if (!r) { fprintf(stderr, \"%%s: result too large\\n\", who); exit(1); }\n"
-           "  if (left) { for (size_t i = 0; i < need; i++) r[i] = pad[i %% pl]; memcpy(r + need, s, sl); }\n"
-           "  else { memcpy(r, s, sl); for (size_t i = 0; i < need; i++) r[sl + i] = pad[i %% pl]; }\n"
+           "  if (left) { ache_fill_cycle(r, pad, pl, need); memcpy(r + need, s, sl); }\n"
+           "  else { memcpy(r, s, sl); ache_fill_cycle(r + sl, pad, pl, need); }\n"
            "  r[need + sl] = 0;\n"
            "  return r;\n"
            "}\n"
@@ -4294,11 +4540,26 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) bool ache_is_digit(int64_t c) { return c >= 48 && c <= 57; }\n"
            "static __attribute__((unused)) bool ache_is_alpha(int64_t c) { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122); }\n"
            "static __attribute__((unused)) bool ache_is_space(int64_t c) { return c == 32 || c == 9 || c == 10 || c == 13; }\n"
+           "static __attribute__((unused)) bool ache_is_upper(int64_t c) { return c >= 65 && c <= 90; }\n"
+           "static __attribute__((unused)) bool ache_is_lower(int64_t c) { return c >= 97 && c <= 122; }\n"
+           "static __attribute__((unused)) bool ache_is_hex_digit(int64_t c) { return (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102); }\n"
            "static __attribute__((unused)) bool ache_is_nan(double x) { return x != x; }\n"
            "static __attribute__((unused)) bool ache_is_inf(double x) { return x != 0 && x * 2 == x; }\n"
            "static __attribute__((unused)) bool ache_is_finite(double x) { return x - x == 0; }\n"
            "static __attribute__((unused)) double ache_floor(double x) { if (!(x == x) || x == 0 || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x; double r = (double)(int64_t)x; return r > x ? r - 1 : r; }\n"
            "static __attribute__((unused)) double ache_ceil(double x) { if (!(x == x) || x == 0 || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x; double r = (double)(int64_t)x; if (r < x) return r + 1; return r == 0 && x < 0 ? -0.0 : r; }\n"
+           "/* to_int truncates toward zero, like integer division. nan,\n"
+           "   inf and values outside int64 trap instead of invoking C's\n"
+           "   undefined conversion, mirroring parse_int's range trap:\n"
+           "   -2^63 is representable and converts to INT64_MIN, and the\n"
+           "   first double past the top of the range is 2^63. to_float\n"
+           "   rounds to nearest, so integers past 2^53 may not\n"
+           "   round-trip. */\n"
+           "static __attribute__((unused)) int64_t ache_to_int(double x) {\n"
+           "  if (!(x >= -9223372036854775808.0 && x < 9223372036854775808.0)) { fprintf(stderr, \"to_int out of range\\n\"); exit(1); }\n"
+           "  return (int64_t)x;\n"
+           "}\n"
+           "static __attribute__((unused)) double ache_to_float(int64_t v) { return (double)v; }\n"
            "/* Correctly rounded sqrt without libm: integer square root of the\n"
            "   scaled mantissa in __int128, rounded to nearest (a tie cannot\n"
            "   occur). nan (payload kept), inf and both zeros pass through;\n"
@@ -4497,15 +4758,53 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) int64_t ache_arr_len(AcheArray* a) { return a->len; }\n"
            "static __attribute__((unused)) void ache_arr_set(AcheArray* a, int64_t i, int64_t v) {\n"
-           "  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds\\n\"); exit(1); }\n"
+           "  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
            "  a->data[i] = v;\n"
            "}\n"
            "static __attribute__((unused)) int ache_cmp_int64(const void* pa, const void* pb) {\n"
            "  int64_t a = *(const int64_t*)pa, b = *(const int64_t*)pb;\n"
            "  return (a > b) - (a < b);\n"
            "}\n"
+           "/* sort is LSD radix for large arrays: six 11-bit counting\n"
+           "   passes over the sign-flipped key, so the order is the\n"
+           "   signed order and the cost is linear with a small constant\n"
+           "   -- no comparator call per comparison, which is where\n"
+           "   qsort spends its time on plain int64 keys. Small arrays\n"
+           "   keep qsort: the auxiliary buffer (one extra array plus\n"
+           "   the counters, freed before returning) is not worth\n"
+           "   allocating for them. Six passes is even, so the result\n"
+           "   lands back in a->data with no copy-back pass. Equal keys\n"
+           "   are indistinguishable ints, so stability is unobservable\n"
+           "   either way. */\n"
            "static __attribute__((unused)) void ache_sort(AcheArray* a) {\n"
-           "  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_int64);\n"
+           "  int64_t n = a->len;\n"
+           "  if (n < 512) {\n"
+           "    if (n > 1) qsort(a->data, (size_t)n, sizeof(int64_t), ache_cmp_int64);\n"
+           "    return;\n"
+           "  }\n"
+           "  if ((uint64_t)n > (SIZE_MAX - 2048 * sizeof(size_t)) / sizeof(int64_t)) {\n"
+           "    qsort(a->data, (size_t)n, sizeof(int64_t), ache_cmp_int64);\n"
+           "    return;\n"
+           "  }\n"
+            "  char* buf = malloc(sizeof(int64_t) * (size_t)n + 2048 * sizeof(size_t));\n"
+           "  if (!buf) { qsort(a->data, (size_t)n, sizeof(int64_t), ache_cmp_int64); return; }\n"
+           "  int64_t* aux = (int64_t*)buf;\n"
+           "  size_t* cnt = (size_t*)(buf + sizeof(int64_t) * (size_t)n);\n"
+           "  int64_t* src = a->data;\n"
+           "  int64_t* dst = aux;\n"
+           "  for (int shift = 0; shift < 64; shift += 11) {\n"
+           "    memset(cnt, 0, 2048 * sizeof(size_t));\n"
+           "    for (int64_t i = 0; i < n; i++)\n"
+           "      cnt[(((uint64_t)src[i] ^ 0x8000000000000000ULL) >> shift) & 2047]++;\n"
+           "    size_t sum = 0;\n"
+           "    for (int d = 0; d < 2048; d++) { size_t c = cnt[d]; cnt[d] = sum; sum += c; }\n"
+           "    for (int64_t i = 0; i < n; i++) {\n"
+           "      uint64_t key = (uint64_t)src[i] ^ 0x8000000000000000ULL;\n"
+           "      dst[cnt[(key >> shift) & 2047]++] = src[i];\n"
+           "    }\n"
+           "    int64_t* tmp = src; src = dst; dst = tmp;\n"
+           "  }\n"
+           "  free(buf);\n"
            "}\n"
            "static __attribute__((unused)) int ache_cmp_str(const void* pa, const void* pb) {\n"
            "  const char* a = (const char*)(uintptr_t)*(const int64_t*)pa;\n"
@@ -4525,7 +4824,7 @@ static void gen_program(int prog) {
            "   like read_file, instead of looking like an empty one. */\n"
            "static __attribute__((unused)) AcheArray* ache_list_dir(const char* path) {\n"
            "  DIR* d = opendir(path);\n"
-           "  if (!d) { fprintf(stderr, \"cannot open directory %%s\\n\", path); exit(2); }\n"
+           "  if (!d) { fprintf(stderr, \"cannot open directory \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); exit(2); }\n"
            "  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n"
            "  struct dirent* e;\n"
            "  errno = 0;\n"
@@ -4538,7 +4837,7 @@ static void gen_program(int prog) {
            "    }\n"
            "    errno = 0;\n"
            "  }\n"
-           "  if (errno != 0) { fprintf(stderr, \"cannot read directory %%s\\n\", path); closedir(d); exit(2); }\n"
+           "  if (errno != 0) { fprintf(stderr, \"cannot read directory \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); closedir(d); exit(2); }\n"
            "  closedir(d);\n"
            "  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_str);\n"
            "  return a;\n"
@@ -4624,6 +4923,40 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) bool ache_mkdir(const char* path) {\n"
            "  return mkdir(path, 0777) == 0;\n"
            "}\n"
+           "/* mkdir_all creates path and every missing parent, like\n"
+           "   mkdir -p: true when path is a directory afterwards, so an\n"
+           "   already-existing directory (or a symlink to one, or \".\"\n"
+           "   or \"/\") is true, unlike mkdir. False, never a trap, when\n"
+           "   the path is empty, a component is not a directory (a file\n"
+           "   or a broken symlink), or creation fails. Trailing and\n"
+           "   repeated slashes are fine. */\n"
+           "static __attribute__((unused)) bool ache_mkdir_all(const char* path) {\n"
+           "  if (!path[0]) return false;\n"
+           "  size_t n = strlen(path);\n"
+           "  char* buf = malloc(n + 1);\n"
+           "  if (!buf) return false;\n"
+           "  memcpy(buf, path, n + 1);\n"
+           "  while (n > 1 && buf[n - 1] == '/') buf[--n] = 0;\n"
+           "  for (size_t i = 1; i <= n; i++) {\n"
+           "    if (buf[i] != '/' && buf[i] != 0) continue;\n"
+           "    char save = buf[i];\n"
+           "    buf[i] = 0;\n"
+           "    struct stat st;\n"
+           "    if (stat(buf, &st) != 0) {\n"
+           "      if (mkdir(buf, 0777) != 0 &&\n"
+           "          (stat(buf, &st) != 0 || !S_ISDIR(st.st_mode))) {\n"
+           "        free(buf);\n"
+           "        return false;\n"
+           "      }\n"
+           "    } else if (!S_ISDIR(st.st_mode)) {\n"
+           "      free(buf);\n"
+           "      return false;\n"
+           "    }\n"
+           "    buf[i] = save;\n"
+           "  }\n"
+           "  free(buf);\n"
+           "  return true;\n"
+           "}\n"
            "static __attribute__((unused)) bool ache_remove_file(const char* path) {\n"
            "  return unlink(path) == 0;\n"
            "}\n"
@@ -4638,6 +4971,50 @@ static void gen_program(int prog) {
            "  struct stat st;\n"
            "  if (lstat(from, &st) != 0 || S_ISDIR(st.st_mode)) return false;\n"
            "  return rename(from, to) == 0;\n"
+           "}\n"
+           "/* copy_file copies a regular file byte for byte, NUL bytes\n"
+           "   included, streaming in chunks so size is not bounded by\n"
+           "   memory: the binary counterpart rename_file cannot be\n"
+           "   across filesystems and read_file/write_file cannot be at\n"
+           "   all (a string holds no NUL). Both paths follow symlinks,\n"
+           "   like read_file/write_file. The source must be a regular\n"
+           "   file and an existing destination must be one too, so a\n"
+           "   fifo never blocks and a device never reports success for\n"
+           "   a copy that went nowhere; the standard-stream names are\n"
+           "   refused outright, as in ache_open_read/write. Copying a\n"
+           "   file onto itself -- same path, a hard link, or a symlink\n"
+           "   to the source -- is false and leaves it untouched, never\n"
+           "   a truncation. A new destination takes the source's\n"
+           "   permission bits (an executable stays executable); an\n"
+           "   existing destination keeps its own, like write_file. A\n"
+           "   failure part-way leaves a partial destination, also like\n"
+           "   write_file: there is no temp-file rename, which would\n"
+           "   break symlink destinations. False on any failure, never\n"
+           "   a trap. The checks are best-effort under a racing swap,\n"
+           "   like rename_file. */\n"
+           "static __attribute__((unused)) bool ache_copy_file(const char* from, const char* to) {\n"
+           "  if (!strcmp(from, \"/dev/stdin\") || !strcmp(from, \"/dev/stdout\") || !strcmp(from, \"/dev/stderr\") ||\n"
+           "      !strcmp(to, \"/dev/stdin\") || !strcmp(to, \"/dev/stdout\") || !strcmp(to, \"/dev/stderr\")) return false;\n"
+           "  struct stat sf, st;\n"
+           "  if (stat(from, &sf) != 0 || !S_ISREG(sf.st_mode)) return false;\n"
+           "  int existed = stat(to, &st) == 0;\n"
+           "  if (existed && !S_ISREG(st.st_mode)) return false;\n"
+           "  if (existed && st.st_dev == sf.st_dev && st.st_ino == sf.st_ino) return false;\n"
+           "  FILE* in = fopen(from, \"rb\");\n"
+           "  if (!in) return false;\n"
+           "  FILE* out = fopen(to, \"wb\");\n"
+           "  if (!out) { fclose(in); return false; }\n"
+           "  char buf[16384];\n"
+           "  int ok = 1;\n"
+           "  for (;;) {\n"
+           "    size_t n = fread(buf, 1, sizeof(buf), in);\n"
+           "    if (n && fwrite(buf, 1, n, out) != n) { ok = 0; break; }\n"
+           "    if (n < sizeof(buf)) { if (ferror(in)) ok = 0; break; }\n"
+           "  }\n"
+           "  if (fclose(in) != 0) ok = 0;\n"
+           "  if (fclose(out) != 0) ok = 0;\n"
+           "  if (ok && !existed && chmod(to, sf.st_mode & 0777) != 0) ok = 0;\n"
+           "  return ok;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_make_executable(const char* path) {\n"
            "  struct stat st;\n"
@@ -4667,16 +5044,21 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) const char* ache_read_stdin(void) {\n"
            "  fflush(stdout);\n"
-           "  size_t cap = 4096, len = 0;\n"
+           "  size_t cap = 8192, len = 0;\n"
            "  char* buf = malloc(cap);\n"
            "  if (!buf) { fprintf(stderr, \"read_stdin: out of memory\\n\"); exit(1); }\n"
+           "  /* 64KB chunks, like read_file; the buffer doubles only when\n"
+           "     it fills, and an over-grown one shrinks back at the end. */\n"
            "  for (;;) {\n"
-           "    if (len + 4097 > cap) { while (len + 4097 > cap) cap *= 2; char* nb = realloc(buf, cap); if (!nb) { fprintf(stderr, \"read_stdin: out of memory\\n\"); exit(1); } buf = nb; }\n"
-           "    size_t n = fread(buf + len, 1, 4096, stdin);\n"
+           "    if (cap - len < 4097) { while (cap - len < 65537) cap *= 2; char* nb = realloc(buf, cap); if (!nb) { fprintf(stderr, \"read_stdin: out of memory\\n\"); exit(1); } buf = nb; }\n"
+           "    size_t want = cap - len - 1;\n"
+           "    if (want > 65536) want = 65536;\n"
+           "    size_t n = fread(buf + len, 1, want, stdin);\n"
            "    if (memchr(buf + len, 0, n)) { fprintf(stderr, \"read_stdin: NUL byte in input\\n\"); exit(1); }\n"
            "    len += n;\n"
-           "    if (n < 4096) break;\n"
+           "    if (n < want) break;\n"
            "  }\n"
+            "  if (cap - len > 65537) { char* nb = realloc(buf, len + 1); if (nb) buf = nb; }\n"
            "  if (ferror(stdin)) { fprintf(stderr, \"read_stdin: cannot read stdin\\n\"); exit(2); }\n"
            "  clearerr(stdin);\n"
            "  buf[len] = 0;\n"
@@ -4728,6 +5110,30 @@ static void gen_program(int prog) {
            "  /* equal: 0.0 is the maximum of the two zeros */\n"
            "  if (a == 0 && (1 / a > 0 || 1 / b > 0)) return 0.0;\n"
            "  return a;\n"
+           "}\n"
+           "/* gcd/lcm are exact integer math next to abs/min/max: signs\n"
+           "   are ignored (the work is done on unsigned magnitudes, so\n"
+           "   INT64_MIN is an ordinary input), gcd(0, 0) is 0 and\n"
+           "   lcm(0, x) is 0. A result of 2^63 -- only reachable through\n"
+           "   INT64_MIN -- traps like abs(INT64_MIN) instead of wrapping;\n"
+           "   lcm divides before it multiplies, so a representable\n"
+           "   result never overflows on the way. */\n"
+           "static uint64_t ache_abs_u(int64_t x) { return x < 0 ? (uint64_t)(-(x + 1)) + 1 : (uint64_t)x; }\n"
+           "static uint64_t ache_gcd_u(uint64_t a, uint64_t b) {\n"
+           "  while (b) { uint64_t t = a %% b; a = b; b = t; }\n"
+           "  return a;\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_gcd(int64_t a, int64_t b) {\n"
+           "  uint64_t g = ache_gcd_u(ache_abs_u(a), ache_abs_u(b));\n"
+           "  if (g > (uint64_t)INT64_MAX) { fprintf(stderr, \"gcd: overflow\\n\"); exit(1); }\n"
+           "  return (int64_t)g;\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_lcm(int64_t a, int64_t b) {\n"
+           "  if (!a || !b) return 0;\n"
+           "  uint64_t ua = ache_abs_u(a), ub = ache_abs_u(b);\n"
+           "  uint64_t q = ua / ache_gcd_u(ua, ub);\n"
+           "  if (q > (uint64_t)INT64_MAX / ub) { fprintf(stderr, \"lcm: overflow\\n\"); exit(1); }\n"
+           "  return (int64_t)(q * ub);\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {\n"
            "  size_t la=strlen(a), lb=strlen(b);\n"
@@ -5114,10 +5520,10 @@ static int pack_module(int prog, const char *out_path) {
     char tmp_path[4096];
     if (snprintf(tmp_path, sizeof(tmp_path), "%s.tmpXXXXXX", out_path)
             >= (int)sizeof(tmp_path)) {
-        fprintf(stderr, "%s: path too long\n", out_path); return 2;
+        print_escaped_str(stderr, out_path); fprintf(stderr, ": path too long\n"); return 2;
     }
     int fd = mkstemp(tmp_path);
-    if (fd < 0) { perror(tmp_path); return 2; }
+    if (fd < 0) { perror_escaped(tmp_path); return 2; }
     /* Replacing an existing file keeps its permissions: widening a
        private 0600 output to the umask default would expose it. */
     struct stat old_st;
@@ -5128,16 +5534,17 @@ static int pack_module(int prog, const char *out_path) {
         if (fchmod(fd, 0666 & ~mask) != 0) { /* keep mkstemp's 0600 */ }
     }
     FILE *f = fdopen(fd, "wb");
-    if (!f) { close(fd); remove(tmp_path); perror(tmp_path); return 2; }
+    if (!f) { close(fd); remove(tmp_path); perror_escaped(tmp_path); return 2; }
     if (fwrite(out.buf, 1, out.len, f) != out.len) {
         fclose(f); remove(tmp_path);
-        fprintf(stderr, "%s: write failed\n", out_path); return 2;
+        print_escaped_str(stderr, out_path); fprintf(stderr, ": write failed\n"); return 2;
     }
     if (fclose(f) != 0 || rename(tmp_path, out_path) != 0) {
-        remove(tmp_path); perror(out_path); return 2;
+        remove(tmp_path); perror_escaped(out_path); return 2;
     }
-    printf("%s: %zu bytes (source %zu), %d strings, crc32 %08x\n",
-           out_path, out.len, srclen, nstrtab, crc32_of(ast.buf, ast.len));
+    print_escaped_str(stdout, out_path);
+    printf(": %zu bytes (source %zu), %d strings, crc32 %08x\n",
+           out.len, srclen, nstrtab, crc32_of(ast.buf, ast.len));
     return 0;
 }
 typedef struct { const unsigned char *p; size_t len, at; } Reader;
@@ -5568,17 +5975,17 @@ static unsigned char *read_whole_file(const char *path, size_t *out_len) {
 static int load_module(const char *path, int dump_ast) {
     size_t sz;
     unsigned char *buf = read_whole_file(path, &sz);
-    if (!buf) { perror(path); return 2; } /* IO errors are 2, like every command */
+    if (!buf) { perror_escaped(path); return 2; } /* IO errors are 2, like every command */
     static const unsigned char magic[8] = {0x89,'A','C','H','E',0x0D,0x0A,0x1A};
     if (sz < 16 || memcmp(buf, magic, 8)) {
-        fprintf(stderr, "%s: not an ache module (bad magic)\n", path); return 1;
+        print_escaped_str(stderr, path); fprintf(stderr, ": not an ache module (bad magic)\n"); return 1;
     }
     int version = buf[8];
     if (buf[9] != 0) {
-        fprintf(stderr, "%s: unknown module flags %d\n", path, buf[9]); return 1;
+        print_escaped_str(stderr, path); fprintf(stderr, ": unknown module flags %d\n", buf[9]); return 1;
     }
     if (version != 5) {
-        fprintf(stderr, "%s: unsupported module version %d\n", path, version); return 1;
+        print_escaped_str(stderr, path); fprintf(stderr, ": unsupported module version %d\n", version); return 1;
     }
     Reader hr = {buf, sz, 10};
     uint64_t nsec64 = rvarint(&hr);
@@ -5809,22 +6216,22 @@ int main(int argc, char **argv) {
         struct stat in_st, out_st;
         if (lstat(argv[3], &out_st) == 0) {
             if (S_ISLNK(out_st.st_mode)) {
-                fprintf(stderr, "pack: %s is a symlink; refusing to replace it\n", argv[3]);
+                fprintf(stderr, "pack: "); print_escaped_str(stderr, argv[3]); fprintf(stderr, " is a symlink; refusing to replace it\n");
                 return 2;
             }
             if (!S_ISREG(out_st.st_mode)) {
-                fprintf(stderr, "pack: %s is not a regular file\n", argv[3]);
+                fprintf(stderr, "pack: "); print_escaped_str(stderr, argv[3]); fprintf(stderr, " is not a regular file\n");
                 return 2;
             }
             if (stat(argv[2], &in_st) == 0 &&
                 in_st.st_dev == out_st.st_dev && in_st.st_ino == out_st.st_ino) {
-                fprintf(stderr, "pack: output %s is the input file\n", argv[3]);
+                fprintf(stderr, "pack: output "); print_escaped_str(stderr, argv[3]); fprintf(stderr, " is the input file\n");
                 return 2;
             }
         }
         size_t sz;
         char *buf = (char *)read_whole_file(argv[2], &sz);
-        if (!buf) { perror(argv[2]); return 2; }
+        if (!buf) { perror_escaped(argv[2]); return 2; }
         src = buf; srclen = sz; src_path = argv[2];
         lex_all();
         int prog = parse_program();
@@ -5836,7 +6243,7 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "dump")) { int rc = load_module(argv[2], 1); return rc ? rc : finish_stdout(); }
     size_t sz;
     char *buf = (char *)read_whole_file(argv[2], &sz);
-    if (!buf) { perror(argv[2]); return 2; }
+    if (!buf) { perror_escaped(argv[2]); return 2; }
     src = buf; srclen = sz; src_path = argv[2];
     lex_all();
     if (!strcmp(argv[1], "lex")) {

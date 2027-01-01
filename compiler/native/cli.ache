@@ -130,7 +130,13 @@ fn cli_build(input: string, output: string) {
         eprint("ache: output is the input file")
         exit(2)
     }
-    if output == "" || (file_exists(output) && !is_file(output)) {
+    // The standard-stream names are never a build output:
+    // is_file follows them to whatever fd 1 or 2 points at,
+    // which can be a regular file, and the tmp-plus-rename
+    // would replace the stream name itself.
+    if output == "" || output == "/dev/stdin" ||
+       output == "/dev/stdout" || output == "/dev/stderr" ||
+       (file_exists(output) && !is_file(output)) {
         eprint("ache: cannot write " + esc(output))
         exit(2)
     }

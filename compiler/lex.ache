@@ -12,9 +12,6 @@ fn is_ident_start(c: int) -> bool {
     return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
 }
 
-fn is_hex_digit(c: int) -> bool {
-    return is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
-}
 
 fn is_keyword(w: string) -> bool {
     let kws = ["fn", "let", "mut", "if", "else", "while", "for", "in",
@@ -91,7 +88,7 @@ fn main() {
     while i < n {
         let c = byte_at(src, i)
         if c == 0 {
-            eprint("error: NUL byte in " + arg(1))
+            eprint("error: NUL byte in " + esc(arg(1)))
             exit(1)
         } else if c == 10 {
             i += 1

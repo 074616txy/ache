@@ -452,6 +452,220 @@ seed_reject() {
         exit 1
     fi
 }
+# A non-regular output (fifo, device, directory), a
+# standard-stream name, or the input itself is refused before
+# anything is read or written: without the guard a fifo output
+# would hang, /dev/null would report success, the ELF image
+# would dump to /dev/stdout, and input == output would replace
+# the source. All are IO errors (exit 2) with no binary on
+# stdout, and the source survives. An existing regular output
+# is replaced atomically (the rebuild rule), and a new output
+# compiles and runs.
+cat >outguard.ache <<'EOF'
+fn main() -> int {
+    print("guard")
+    return 0
+}
+EOF
+mkfifo outguard.fifo
+mkdir outguard.dir
+printf 'old\n' >outguard.old
+for out in outguard.fifo /dev/null /dev/stdout /dev/stderr \
+           outguard.dir; do
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build outguard.ache -o "$out" \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 2 && ! -s "$tmp/out" ]]
+    grep -Fxq "ache: cannot write $out" "$tmp/err"
+done
+printf 'old\n' | cmp - outguard.old
+timeout 30 env -i PATH=/none ./N3 build outguard.ache -o outguard.old
+timeout 30 env -i PATH=/none ./outguard.old >"$tmp/actual.out"
+printf 'guard\n' | cmp - "$tmp/actual.out"
+status=0
+timeout 30 env -i PATH=/none ./N3 build outguard.ache -o outguard.ache \
+    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 2 && ! -s "$tmp/out" ]]
+grep -Fxq "ache: output is the input file" "$tmp/err"
+grep -Fq 'print("guard")' outguard.ache
+mkdir "outguard$(printf '\033')[31m.dir"
+status=0
+timeout 30 env -i PATH=/none ./N3 build outguard.ache \
+    -o "outguard$(printf '\033')[31m.dir" \
+    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 2 && ! -s "$tmp/out" ]]
+printf 'ache: cannot write outguard\\x1b[31m.dir\n' \
+    | cmp - "$tmp/err"
+timeout 30 env -i PATH=/none ./N3 build outguard.ache -o outguard.bin
+timeout 30 env -i PATH=/none ./outguard.bin >"$tmp/actual.out"
+printf 'guard\n' | cmp - "$tmp/actual.out"
+echo "PASS native output path guard"
+# The stat probes the guard uses are native builtins now, with
+# the C backend's contract: follow symlinks, a missing path or
+# broken symlink is false (or -1 for size), never a trap.
+printf 'abcde' >statprobe.txt
+mkdir statprobe.dir
+mkfifo statprobe.fifo
+ln -s statprobe.txt statprobe.link
+ln -s no-such-target statprobe.broken
+cat >statprobe.ache <<'EOF'
+fn main() -> int {
+    print(file_exists("statprobe.txt"))
+    print(is_file("statprobe.txt"))
+    print(is_dir("statprobe.txt"))
+    print(file_size("statprobe.txt"))
+    print(file_exists("statprobe.dir"))
+    print(is_dir("statprobe.dir"))
+    print(is_file("statprobe.dir"))
+    print(file_size("statprobe.dir"))
+    print(file_exists("statprobe.fifo"))
+    print(is_file("statprobe.fifo"))
+    print(is_dir("statprobe.fifo"))
+    print(file_size("statprobe.fifo"))
+    print(file_exists("statprobe.link"))
+    print(is_file("statprobe.link"))
+    print(file_size("statprobe.link"))
+    print(file_exists("statprobe.broken"))
+    print(is_file("statprobe.broken"))
+    print(file_size("statprobe.broken"))
+    print(file_exists("statprobe.missing"))
+    print(file_size("statprobe.missing"))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build statprobe.ache -o statprobe.bin
+"$tmp/seed" emit-c statprobe.ache >statprobe.c
+cc -O1 statprobe.c -o statprobe.ref
+timeout 30 env -i PATH=/none ./statprobe.bin >"$tmp/actual.out"
+timeout 30 env -i PATH=/none ./statprobe.ref >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+printf '1\n1\n0\n5\n1\n1\n0\n-1\n1\n0\n0\n-1\n1\n1\n5\n0\n0\n-1\n0\n-1\n' \
+    | cmp - "$tmp/actual.out"
+for src in 'fn main() -> int { print(file_exists()) return 0 }' \
+           'fn main() -> int { print(is_file("a", "b")) return 0 }' \
+           'fn main() -> int { print(file_size(3)) return 0 }'; do
+    printf '%s\n' "$src" >statbad.ache
+    seed_reject statbad.ache
+done
+echo "PASS native stat probes against C reference"
+# write_bytes and make_executable: an IO failure is false
+# (never a trap), a byte outside 0..255 traps before the file
+# is touched, and make_executable adds the execute bits to the
+# current mode instead of forcing 0700. One divergence from
+# the C backend remains, by design: native write_bytes
+# creates a new file exclusively (mode 0600, the compiler
+# output protection the CLI tmp file relies on), so writing
+# an existing path is false and leaves it untouched, where C
+# truncates and rewrites. Both outcomes are pinned below.
+cat >writebytes.ache <<'EOF'
+fn main() -> int {
+    print(write_bytes("wb.bin", [65, 66]))
+    print(write_bytes("wb.bin", [67]))
+    print(write_bytes("no-dir/x.bin", [65]))
+    print(write_bytes("empty.bin", []))
+    print(make_executable("wb.bin"))
+    print(make_executable("missing"))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build writebytes.ache -o writebytes.bin
+"$tmp/seed" emit-c writebytes.ache >writebytes.c
+cc -O1 writebytes.c -o writebytes.ref
+mkdir wb-native wb-cref
+(cd wb-native && timeout 30 env -i PATH=/none ../writebytes.bin \
+    >"$tmp/actual.out" 2>"$tmp/actual.err")
+(cd wb-cref && timeout 30 env -i PATH=/none ../writebytes.ref \
+    >"$tmp/reference.out" 2>"$tmp/reference.err")
+cmp "$tmp/reference.err" "$tmp/actual.err"
+printf '1\n0\n0\n1\n1\n0\n' | cmp - "$tmp/actual.out"
+printf '1\n1\n0\n1\n1\n0\n' | cmp - "$tmp/reference.out"
+printf 'AB' | cmp - wb-native/wb.bin
+printf 'C' | cmp - wb-cref/wb.bin
+[[ ! -s wb-native/empty.bin ]]
+[[ $(stat -c %a wb-native/wb.bin) == 711 ]]
+cat >writebad.ache <<'EOF'
+fn main() -> int {
+    print(write_bytes("bad.bin", [65, 256]))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build writebad.ache -o writebad.bin
+"$tmp/seed" emit-c writebad.ache >writebad.c
+cc -O1 writebad.c -o writebad.ref
+for d in wb-native wb-cref; do
+    printf 'keep' >"$d/bad.bin"
+done
+status=0
+(cd wb-native && timeout 30 env -i PATH=/none ../writebad.bin \
+    >"$tmp/actual.out" 2>"$tmp/actual.err") || status=$?
+[[ $status == 1 && ! -s "$tmp/actual.out" ]]
+printf 'write_bytes: byte out of range\n' | cmp - "$tmp/actual.err"
+printf 'keep' | cmp - wb-native/bad.bin
+status=0
+(cd wb-cref && timeout 30 env -i PATH=/none ../writebad.ref \
+    >"$tmp/reference.out" 2>"$tmp/reference.err") || status=$?
+[[ $status == 1 ]]
+cmp "$tmp/reference.err" "$tmp/actual.err"
+printf 'keep' | cmp - wb-cref/bad.bin
+cat >makeexec.ache <<'EOF'
+fn main() -> int {
+    print(make_executable("f600"))
+    print(make_executable("f644"))
+    print(make_executable("f777"))
+    print(make_executable("f444"))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build makeexec.ache -o makeexec.bin
+"$tmp/seed" emit-c makeexec.ache >makeexec.c
+cc -O1 makeexec.c -o makeexec.ref
+for d in wb-native wb-cref; do
+    for m in 600 644 777 444; do
+        printf 'x' >"$d/f$m"
+        chmod "$m" "$d/f$m"
+    done
+done
+(cd wb-native && timeout 30 env -i PATH=/none ../makeexec.bin \
+    >"$tmp/actual.out" 2>"$tmp/actual.err")
+(cd wb-cref && timeout 30 env -i PATH=/none ../makeexec.ref \
+    >"$tmp/reference.out" 2>"$tmp/reference.err")
+cmp "$tmp/reference.out" "$tmp/actual.out"
+for m in 600 644 777 444; do
+    [[ $(stat -c %a "wb-native/f$m") == $(stat -c %a "wb-cref/f$m") ]]
+done
+[[ $(stat -c %a wb-native/f600) == 711 ]]
+[[ $(stat -c %a wb-native/f644) == 755 ]]
+[[ $(stat -c %a wb-native/f777) == 777 ]]
+[[ $(stat -c %a wb-native/f444) == 555 ]]
+# The standard-stream names are the streams themselves, as in
+# the C backend: /dev/stdout and /dev/stderr write to fd 1 and
+# 2 without reopening (a redirected file must not be truncated),
+# and /dev/stdin is false with the input file untouched.
+cat >writestd.ache <<'EOF'
+fn main() -> int {
+    print("before")
+    print(write_bytes("/dev/stdout", [88, 10]))
+    print(write_bytes("/dev/stderr", [89, 10]))
+    print(write_bytes("/dev/stdin", [90, 10]))
+    print("after")
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build writestd.ache -o writestd.bin
+"$tmp/seed" emit-c writestd.ache >writestd.c
+cc -O1 writestd.c -o writestd.ref
+printf 'stdin-data\n' >wb-native/stdin.txt
+printf 'stdin-data\n' >wb-cref/stdin.txt
+(cd wb-native && timeout 30 env -i PATH=/none ../writestd.bin \
+    <stdin.txt >"$tmp/actual.out" 2>"$tmp/actual.err")
+(cd wb-cref && timeout 30 env -i PATH=/none ../writestd.ref \
+    <stdin.txt >"$tmp/reference.out" 2>"$tmp/reference.err")
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+printf 'before\nX\n1\n1\n0\nafter\n' | cmp - "$tmp/actual.out"
+printf 'Y\n' | cmp - "$tmp/actual.err"
+printf 'stdin-data\n' | cmp - wb-native/stdin.txt
+echo "PASS native write_bytes and make_executable against C reference"
 # Differential: native lex/parse against the seed.
 for op in lex parse; do
     timeout 30 env -i PATH=/none ./N3 build "$op.ache" -o "$op.bin"
@@ -4982,10 +5196,13 @@ for src in 'fn main() { let mut a = [1] print(sort(a)) }' \
     seed_reject nb-boolvoid-reject.ache
 done
 echo "PASS native bool/void builtin positions"
-# Coverage: every reserved builtin name has a dispatch arm in
-# call_native (split/join keep their restricted compiler forms).
-# Compare the reserved list in the checker's is_reserved against the
-# dispatched names, extracted from the source under test.
+# Coverage: reserved builtin names against the dispatch arms in
+# call_native (split/join keep their restricted compiler forms),
+# extracted from the source under test. Upstream added eleven
+# builtins the native backend does not dispatch yet; they are
+# pinned by name below so the gap is explicit, never silent:
+# a program using one passes the checker and is then refused
+# cleanly by lowering, exactly as upstream native behaves.
 awk '/let names = \["print", "len"/{on=1} on{print} \
      on && /for n in names/{exit}' \
     "$root/compiler/check.ache" \
@@ -4994,9 +5211,15 @@ awk '/^fn call_native/{on=1} /^\/\/ Bits of a float literal/{on=0} on' \
     "$root/compiler/native/lower.ache" \
     | grep -o 'name == "[a-z_]*"' | sed 's/name == "//;s/"//' \
     | sort -u >"$tmp/dispatch.txt"
-[[ $(wc -l <"$tmp/reserved.txt") == 88 ]]
-cmp "$tmp/reserved.txt" "$tmp/dispatch.txt"
-echo "PASS native builtin coverage: 88 reserved names dispatched"
+[[ $(wc -l <"$tmp/reserved.txt") == 100 ]]
+[[ $(wc -l <"$tmp/dispatch.txt") == 89 ]]
+comm -23 "$tmp/reserved.txt" "$tmp/dispatch.txt" >"$tmp/undispatched.txt"
+printf '%s\n' copy_file gcd is_lower is_upper lcm map_get_or \
+    mkdir_all parse_float_or parse_int_or to_float to_int \
+    >"$tmp/undispatched.expected"
+cmp "$tmp/undispatched.expected" "$tmp/undispatched.txt"
+[[ -z $(comm -13 "$tmp/reserved.txt" "$tmp/dispatch.txt") ]]
+echo "PASS native builtin coverage: 89 of 100 reserved names dispatched"
 # The same clean rejection for shapes the checker rejects outside
 # maps: reserved names beyond the dispatched builtins, assignment
 # through an immutable or non-identifier index base, a local
@@ -5497,6 +5720,12 @@ done <<'EOF'
 1|fn f(n: int) -> int { let s = str(f(n + 1)) return len(s) } fn main() { print(f(0)) }
 EOF
 [[ ! -e trap.out && $traps == 21 ]]
+# A trap naming a path or key escapes control bytes, as in the
+# C backend, instead of handing raw ESC/BEL/DEL to the terminal.
+printf 'fn main() { let m = map_new() print(map_get(m, "A\033]52;c;aGVsbG8=\007B\177C")) }\n' >ctrlkey.ache
+run_probe ctrlkey 1
+printf 'fn main() { print(read_file("no\033[31msuch")) }\n' >ctrlpath.ache
+run_probe ctrlpath 2
 # Address space is capped so that the doubling fails early.
 cat >oom.ache <<'EOF'
 fn main() {

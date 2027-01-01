@@ -1382,7 +1382,7 @@ fn close_rt() {
         rt_dep(20, 4) rt_dep(20, 5) rt_dep(20, 8)
         rt_dep(127, 20)
         rt_dep(21, 2) rt_dep(21, 4) rt_dep(21, 5)
-        rt_dep(22, 2) rt_dep(22, 5)
+        rt_dep(22, 2) rt_dep(22, 5) rt_dep(22, 7)
         rt_dep(24, 1) rt_dep(24, 4) rt_dep(24, 5)
         rt_dep(25, 2) rt_dep(25, 3) rt_dep(25, 4)
         rt_dep(26, 2) rt_dep(26, 4)
@@ -1909,8 +1909,10 @@ fn native_arity(name: string) -> int {
        name == "now_ms" || name == "monotonic_ms" ||
        name == "read_line" || name == "read_stdin" { return 0 }
     if name == "len" || name == "str" || name == "chr" ||
-       name == "is_digit" || name == "arg" || name == "read_file" ||
+       name == "is_digit" || name == "is_hex_digit" || name == "arg" || name == "read_file" ||
        name == "make_executable" || name == "exit" || name == "print" ||
+       name == "file_exists" || name == "is_dir" || name == "is_file" ||
+       name == "file_size" ||
        name == "eprint" || name == "lower" ||
        name == "parse_float" || name == "str_float" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
@@ -2338,6 +2340,11 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("is_digit type") }
         call_rt(16)
+        return 6
+    } else if name == "is_hex_digit" {
+        check_arity(name, nargs, 1)
+        if k != 1 { fail_native("is_hex_digit type") }
+        call_rt(60)
         return 6
     } else if name == "contains" {
         check_arity(name, nargs, 2)
@@ -3594,9 +3601,11 @@ fn native_arrays() {
     label_define(rt[20])
     let outside = label_new()
     emit_element_address(outside)
-    // A failed store names no index, as in the C backend.
+    // A failed store names the index and length too, as in
+    // the C backend: same entry shape, same trap. The entry
+    // keeps this branch's rt[127] slot.
     label_define(rt[127])
-    emit_element_address(trap("index out of bounds"))
+    emit_element_address(outside)
     label_define(outside)
     emit_prologue(2)
     emit_mov_store_rbp(-16, rcx)
@@ -3990,10 +3999,66 @@ fn emit_exit(status: int) {
     emit_syscall()
 }
 
-// A trap that names the string in the given slot.
+// The string in the given slot, written to stderr with C0
+// controls and DEL escaped as \xNN, like the C backend: a path
+// or key can carry raw ESC/BEL a terminal would obey. Bytes
+// >= 0x80 pass through so UTF-8 names stay readable.
+fn emit_err_escaped(slot: int) {
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_mov_load_rbp(rbx, slot)
+    emit_xor_rr(r12, r12)
+    let loop = label_new()
+    let done = label_new()
+    let escape = label_new()
+    let next = label_new()
+    label_define(loop)
+    emit_mov_rr(rcx, rbx)
+    emit_add_rr(rcx, r12)
+    emit_movzx_byte_mem(rax, rcx, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, done)
+    emit_alu_imm32(7, rax, 32)
+    emit_jcc(2, escape)
+    emit_alu_imm32(7, rax, 127)
+    emit_jcc(4, escape)
+    emit_mov_rr(rsi, rbx)
+    emit_add_rr(rsi, r12)
+    emit_mov_imm32(rdi, 2)
+    emit_mov_imm32(rdx, 1)
+    emit_call(rt[5])
+    emit_jmp(next)
+    label_define(escape)
+    emit_mov_rr(r13, rax)
+    emit_err_text("\\x")
+    emit_mov_rr(rax, r13)
+    emit_shift_imm8(5, rax, 4)
+    emit_lea_rip(rsi, pool("0123456789abcdef"))
+    emit_add_rr(rsi, rax)
+    emit_mov_imm32(rdi, 2)
+    emit_mov_imm32(rdx, 1)
+    emit_call(rt[5])
+    emit_mov_rr(rax, r13)
+    emit_alu_imm32(4, rax, 15)
+    emit_lea_rip(rsi, pool("0123456789abcdef"))
+    emit_add_rr(rsi, rax)
+    emit_mov_imm32(rdi, 2)
+    emit_mov_imm32(rdx, 1)
+    emit_call(rt[5])
+    label_define(next)
+    emit_inc_rr(r12)
+    emit_jmp(loop)
+    label_define(done)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+}
+
+// A trap that names the string in the given slot, escaped.
 fn emit_exit_naming(msg: string, slot: int, status: int) {
     emit_err_text(msg)
-    emit_err_slot(slot)
+    emit_err_escaped(slot)
     emit_err_text("\n")
     emit_exit(status)
 }
@@ -4091,11 +4156,16 @@ fn native_io() {
     // open failure and returns false, leaving it untouched; and
     // a write or close failure unlinks the file this call just
     // created (only ever its own, by O_EXCL) before returning
-    // false, so no partial output is left behind.
-    // Slots: -8 bytes array, -16 fd, -24 path, -32 buffer.
+    // false, so no partial output is left behind. The
+    // standard-stream names are the streams themselves, as
+    // in the C backend: /dev/stdout and /dev/stderr write to
+    // fd 1 and 2 (never reopened, closed or unlinked) and
+    // /dev/stdin is false.
+    // Slots: -8 bytes array, -16 fd, -24 path, -32 buffer,
+    // -40 close-the-fd flag (0 for the standard streams).
     if rt_used[22] == 1 {
     label_define(rt[22])
-    emit_prologue(4)
+    emit_prologue(5)
     emit_mov_store_rbp(-8, rsi)
     emit_mov_store_rbp(-24, rdi)
     emit_mov_load_mem(rdi, rsi, 0)
@@ -4114,6 +4184,8 @@ fn native_io() {
     emit_cmp_rr(rcx, rdx)
     emit_jcc(3, converted)
     emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    // The range check runs while converting, before the open,
+    // so a bad byte traps with the file still untouched.
     emit_alu_imm32(7, rax, 255)
     emit_jcc(7, trap("write_bytes: byte out of range"))
     emit_mov_rr(r8, rsi)
@@ -4122,6 +4194,27 @@ fn native_io() {
     emit_inc_rr(rcx)
     emit_jmp(convert)
     label_define(converted)
+    let std_out = label_new()
+    let std_err = label_new()
+    let do_write = label_new()
+    let done_true = label_new()
+    emit_mov_imm32(rax, 1)
+    emit_mov_store_rbp(-40, rax)
+    emit_mov_load_rbp(rdi, -24)
+    emit_lea_rip(rsi, pool("/dev/stdin"))
+    emit_call(rt[7])
+    emit_test_rr(rax, rax)
+    emit_jcc(4, open_fail)
+    emit_mov_load_rbp(rdi, -24)
+    emit_lea_rip(rsi, pool("/dev/stdout"))
+    emit_call(rt[7])
+    emit_test_rr(rax, rax)
+    emit_jcc(4, std_out)
+    emit_mov_load_rbp(rdi, -24)
+    emit_lea_rip(rsi, pool("/dev/stderr"))
+    emit_call(rt[7])
+    emit_test_rr(rax, rax)
+    emit_jcc(4, std_err)
     emit_mov_load_rbp(rdi, -24)
     emit_mov_imm32(rsi, 193)
     emit_mov_imm32(rdx, 384)
@@ -4129,6 +4222,17 @@ fn native_io() {
     emit_syscall()
     emit_test_rr(rax, rax)
     emit_jcc(12, open_fail)
+    emit_jmp(do_write)
+    label_define(std_out)
+    emit_mov_imm32(rax, 0)
+    emit_mov_store_rbp(-40, rax)
+    emit_mov_imm32(rax, 1)
+    emit_jmp(do_write)
+    label_define(std_err)
+    emit_mov_imm32(rax, 0)
+    emit_mov_store_rbp(-40, rax)
+    emit_mov_imm32(rax, 2)
+    label_define(do_write)
     emit_mov_store_rbp(-16, rax)
     emit_mov_rr(rdi, rax)
     emit_mov_load_rbp(rsi, -32)
@@ -4137,6 +4241,9 @@ fn native_io() {
     emit_call(rt[5])
     emit_test_rr(rax, rax)
     emit_jcc(5, write_fail)
+    emit_mov_load_rbp(rax, -40)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, done_true)
     emit_mov_load_rbp(rdi, -16)
     emit_mov_imm32(rax, 3)
     emit_syscall()
@@ -4149,6 +4256,9 @@ fn native_io() {
     // close failure after a failed write lands here too, with
     // the fd already closed -- the second close just fails.
     label_define(write_fail)
+    emit_mov_load_rbp(rax, -40)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, open_fail)
     emit_mov_load_rbp(rdi, -16)
     emit_mov_imm32(rax, 3)
     emit_syscall()
@@ -4157,6 +4267,9 @@ fn native_io() {
     emit_syscall()
     label_define(open_fail)
     emit_mov_imm32(rax, 0)
+    emit_epilogue()
+    label_define(done_true)
+    emit_mov_imm32(rax, 1)
     emit_epilogue()
     }
     // make_executable matches the C backend: stat, then chmod
@@ -5752,6 +5865,10 @@ fn native_runtime() {
     label_define(rt[16])
     emit_is_digit()
     }
+    if rt_used[60] == 1 {
+    label_define(rt[60])
+    emit_is_hex_digit()
+    }
     if rt_used[17] == 1 {
     label_define(rt[17])
     emit_contains(rt[26])
@@ -6093,7 +6210,8 @@ fn lower_program(prog: int) {
     // helpers follow from rt[42] (their branch numbering shifted
     // by four), with a few spare slots left undefined. rt[127]
     // is the index-store address entry in native_arrays, whose
-    // upstream number rt[36] is a file builtin here.
+    // upstream number rt[36] is a file builtin here, and
+    // rt[60] is is_hex_digit (upstream rt[41]).
     while i < rt_count { push(rt, label_new()) push(rt_used, 0) i += 1 }
     register_float_runtime()
     collect_native(prog)
@@ -6214,6 +6332,32 @@ fn main() {
         eprint("usage: native input.ache NEW-output")
         exit(2)
     }
+    // The output must be new, as the usage says. write_bytes
+    // itself truncates an existing file in every generation
+    // now, so this guard is the refusal: without it a fifo
+    // output hangs its write forever, /dev/null reports success
+    // for an executable that does not exist, the
+    // standard-stream names dump the ELF image to the terminal
+    // (the C write_bytes special-cases them), and naming the
+    // input as the output replaces the source with the binary.
+    // Refuse all of those here, before reading anything, with
+    // the same exit 2 in every generation. file_exists follows
+    // symlinks, so a link to an existing file, fifo, device or
+    // directory is refused; a broken symlink still looks
+    // missing -- there is no lstat probe -- and writing through
+    // it creates its target. The check is before the write, so
+    // a path created in between races it; closing that needs
+    // open-flag control in main, which the language does not
+    // expose.
+    if arg(2) == arg(1) {
+        eprint("error: output is the input file: " + esc_path(arg(2)))
+        exit(2)
+    }
+    if arg(2) == "/dev/stdin" || arg(2) == "/dev/stdout"
+        || arg(2) == "/dev/stderr" || file_exists(arg(2)) {
+        eprint("error: output already exists: " + esc_path(arg(2)))
+        exit(2)
+    }
     lex_all(read_file(arg(1)))
     let prog = parse_program()
     register_structs(prog)
@@ -6221,6 +6365,14 @@ fn main() {
     lower_program(prog)
     if !patch_labels() { fail_native("label fixup") }
     build()
-    if !write_bytes(arg(2), bytes) { fail_native("write failed") }
-    if !make_executable(arg(2)) { fail_native("chmod failed") }
+    // Write/chmod failures are IO errors (exit 2, like the usage
+    // error and read_file), not subset rejections (exit 1).
+    if !write_bytes(arg(2), bytes) {
+        eprint("error: cannot write " + esc_path(arg(2)))
+        exit(2)
+    }
+    if !make_executable(arg(2)) {
+        eprint("error: cannot make executable " + esc_path(arg(2)))
+        exit(2)
+    }
 }

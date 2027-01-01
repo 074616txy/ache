@@ -103,6 +103,46 @@ fn push_zeros(n: int) {
     }
 }
 
+// A path quoted in an error may carry raw control bytes --
+// a string literal can hold ESC, BEL, CR and friends, which a
+// terminal would obey (OSC 52 clipboard writes included).
+// Escape C0 controls and DEL as \xNN at display time only,
+// exactly like the seed's print_escaped; bytes >= 0x80 pass
+// through so UTF-8 string contents stay readable.
+fn esc_path(s: string) -> string {
+    // Most text has nothing to escape; hand it back as-is
+    // instead of rebuilding it byte by byte.
+    let n = len(s)
+    let mut i = 0
+    while i < n {
+        let c = byte_at(s, i)
+        if c < 32 || c == 127 { break }
+        i += 1
+    }
+    if i == n { return s }
+    // Keep the clean runs as slices and join once at the end.
+    // Appending a byte at a time copies the whole prefix on
+    // every step, which turned a long literal into an OOM.
+    let hex = "0123456789abcdef"
+    let mut parts = split("", ",")
+    let mut start = 0
+    while i < n {
+        let c = byte_at(s, i)
+        if c < 32 || c == 127 {
+            if i > start { push(parts, slice(s, start, i)) }
+            push(parts, "\\x" + slice(hex, c / 16, c / 16 + 1) +
+                        slice(hex, c % 16, c % 16 + 1))
+            i += 1
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    if start < n { push(parts, slice(s, start, n)) }
+    return join(parts, "")
+}
+
+
 // ---- encoder ----
 
 fn emit_u8(v: int) {
@@ -1515,6 +1555,26 @@ fn emit_is_digit() {
     emit_cmp_imm8(rdi, 9)
     emit_mov_imm32(rax, 0)
     emit_setcc(6, rax)
+    emit_ret()
+}
+
+// is_hex_digit(c): digits plus both letter cases. The digit
+// range is the same unsigned test as is_digit; folding bit 5
+// maps A-F onto a-f, so (c | 32) - 97 <= 5 covers the letters
+// and nothing else (punctuation between the ranges folds out
+// of it, as in is_alpha). OR the two tests together.
+fn emit_is_hex_digit() {
+    emit_mov_rr(rcx, rdi)
+    emit_add_imm8(rcx, -48)
+    emit_cmp_imm8(rcx, 9)
+    emit_mov_imm32(rax, 0)
+    emit_setcc(6, rax)
+    emit_alu_imm32(1, rdi, 32)
+    emit_add_imm8(rdi, -97)
+    emit_cmp_imm8(rdi, 5)
+    emit_mov_imm32(rcx, 0)
+    emit_setcc(6, rcx)
+    emit_or_rr(rax, rcx)
     emit_ret()
 }
 
@@ -5303,11 +5363,11 @@ fn main() {
     }
     build()
     if !write_bytes(arg(1), bytes) {
-        eprint("error: cannot write " + arg(1))
+        eprint("error: cannot write " + esc_path(arg(1)))
         exit(2)
     }
     if !make_executable(arg(1)) {
-        eprint("error: cannot make executable " + arg(1))
+        eprint("error: cannot make executable " + esc_path(arg(1)))
         exit(2)
     }
 }
