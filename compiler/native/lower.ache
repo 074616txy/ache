@@ -804,6 +804,52 @@ fn call_native(i: int, stmt_pos: int) -> int {
             fail_native("push type")
         }
         emit_call(rt[19])
+    } else if name == "pop" {
+        check_arity(name, nargs, 1)
+        check_target(name, f)
+        if k != 3 && k != 4 { fail_native("pop type") }
+        emit_call(rt[82])
+        return k - 2
+    } else if name == "remove_at" {
+        check_arity(name, nargs, 2)
+        check_target(name, f)
+        if (k != 3 && k != 4) || kinds[1] != 1 {
+            fail_native("remove_at type")
+        }
+        emit_call(rt[83])
+        return k - 2
+    } else if name == "insert" {
+        check_arity(name, nargs, 3)
+        check_stmt_call(name, stmt_pos)
+        check_target(name, f)
+        if (k != 3 && k != 4) || kinds[1] != 1 ||
+           kinds[2] != k - 2 {
+            fail_native("insert type")
+        }
+        emit_call(rt[84])
+    } else if name == "clear" {
+        check_arity(name, nargs, 1)
+        check_stmt_call(name, stmt_pos)
+        check_target(name, f)
+        if k != 3 && k != 4 { fail_native("clear type") }
+        emit_call(rt[85])
+    } else if name == "truncate" {
+        check_arity(name, nargs, 2)
+        check_stmt_call(name, stmt_pos)
+        check_target(name, f)
+        if (k != 3 && k != 4) || kinds[1] != 1 {
+            fail_native("truncate type")
+        }
+        emit_call(rt[86])
+    } else if name == "swap" {
+        check_arity(name, nargs, 3)
+        check_stmt_call(name, stmt_pos)
+        check_target(name, f)
+        if (k != 3 && k != 4) || kinds[1] != 1 ||
+           kinds[2] != 1 {
+            fail_native("swap type")
+        }
+        emit_call(rt[87])
     } else if name == "str" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("str type") }
@@ -1657,6 +1703,227 @@ fn native_arrays() {
     emit_mov_load_mem(rdx, rdi, 16)
     emit_lea_indexed(rax, rdx, rsi, 3, 0)
     emit_ret()
+}
+
+// Write the null-terminated string in frame slot to stderr.
+// Clobbers caller-saved registers only.
+fn emit_stderr_cstr(slot: int) {
+    emit_mov_load_rbp(rdi, slot)
+    emit_call(rt[4])
+    emit_mov_rr(rdx, rax)
+    emit_mov_load_rbp(rsi, slot)
+    emit_mov_imm32(rdi, 2)
+    emit_call(rt[5])
+}
+
+// The array mutators, on the [length, capacity, elements] header
+// above, with the C backend's traps byte for byte: pop on an
+// empty array, and a formatted bounds message naming the index
+// and the length. Bounds tests are unsigned, so a negative index
+// is a huge value and one compare covers both ends. insert grows
+// exactly like push (capacity doubles, plus eight) and shifts
+// the tail right from the back; remove_at shifts it left with
+// the forward memcpy, safe because the destination is below the
+// source. clear and truncate keep the capacity. Arguments arrive
+// already evaluated left to right, so a mutating argument (a pop
+// computing an index, say) has run before these see the array.
+fn native_arr() {
+    // pop(array) -> element
+    label_define(rt[82])
+    emit_mov_load_mem(rcx, rdi, 0)
+    emit_test_rr(rcx, rcx)
+    emit_jcc(4, rt[88])
+    emit_dec_rr(rcx)
+    emit_mov_store_mem(rdi, 0, rcx)
+    emit_mov_load_mem(rdx, rdi, 16)
+    emit_mov_load_indexed(rax, rdx, rcx, 3, 0)
+    emit_ret()
+    // remove_at(array, index) -> element.
+    // Slots: -8 array, -16 index, -24 removed value.
+    label_define(rt[83])
+    emit_prologue(4)
+    emit_spill_args(2)
+    let remove_oob = label_new()
+    emit_mov_load_mem(rcx, rdi, 0)
+    emit_cmp_rr(rsi, rcx)
+    emit_jcc(3, remove_oob)
+    emit_mov_load_mem(rdx, rdi, 16)
+    emit_mov_load_indexed(rax, rdx, rsi, 3, 0)
+    emit_mov_store_rbp(-24, rax)
+    emit_lea_indexed(rdi, rdx, rsi, 3, 0)
+    emit_lea_indexed(rsi, rdx, rsi, 3, 8)
+    emit_mov_load_rbp(rax, -8)
+    emit_mov_load_mem(rdx, rax, 0)
+    emit_mov_load_rbp(rcx, -16)
+    emit_sub_rr(rdx, rcx)
+    emit_dec_rr(rdx)
+    emit_imul_imm8(rdx, rdx, 8)
+    emit_call(rt[3])
+    emit_mov_load_rbp(rax, -8)
+    emit_mov_load_mem(rcx, rax, 0)
+    emit_dec_rr(rcx)
+    emit_mov_store_mem(rax, 0, rcx)
+    emit_mov_load_rbp(rax, -24)
+    emit_epilogue()
+    label_define(remove_oob)
+    emit_leave()
+    emit_mov_rr(rdi, rsi)
+    emit_mov_rr(rsi, rcx)
+    emit_jmp(rt[89])
+    // insert(array, index, value), index == length appends.
+    // Slots: -8 array, -16 index, -24 value, -32 shift cursor.
+    label_define(rt[84])
+    emit_prologue(4)
+    emit_spill_args(3)
+    let insert_oob = label_new()
+    let insert_enough = label_new()
+    let insert_shift = label_new()
+    let insert_done = label_new()
+    emit_mov_load_mem(rcx, rdi, 0)
+    emit_cmp_rr(rsi, rcx)
+    emit_jcc(7, insert_oob)
+    emit_mov_load_mem(rax, rdi, 0)
+    emit_mov_load_mem(rcx, rdi, 8)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(2, insert_enough)
+    emit_alu_imm32(7, rcx, 16777216)
+    emit_jcc(3, rt[1])
+    emit_add_rr(rcx, rcx)
+    emit_add_imm8(rcx, 8)
+    emit_mov_store_mem(rdi, 8, rcx)
+    emit_imul_imm8(rdi, rcx, 8)
+    emit_call(rt[2])
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rsi, rcx, 16)
+    emit_mov_load_mem(rdx, rcx, 0)
+    emit_imul_imm8(rdx, rdx, 8)
+    emit_mov_store_mem(rcx, 16, rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(rt[3])
+    label_define(insert_enough)
+    emit_mov_load_rbp(rax, -8)
+    emit_mov_load_mem(rax, rax, 0)
+    emit_mov_store_rbp(-32, rax)
+    label_define(insert_shift)
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_load_rbp(rcx, -16)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(6, insert_done)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdx, rdi, 16)
+    emit_mov_load_rbp(rcx, -32)
+    emit_dec_rr(rcx)
+    emit_mov_load_indexed(rax, rdx, rcx, 3, 0)
+    emit_mov_load_rbp(rcx, -32)
+    emit_mov_store_indexed(rdx, rcx, 3, 0, rax)
+    emit_mov_load_rbp(rax, -32)
+    emit_dec_rr(rax)
+    emit_mov_store_rbp(-32, rax)
+    emit_jmp(insert_shift)
+    label_define(insert_done)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdx, rdi, 16)
+    emit_mov_load_rbp(rcx, -16)
+    emit_mov_load_rbp(rax, -24)
+    emit_mov_store_indexed(rdx, rcx, 3, 0, rax)
+    emit_mov_load_mem(rcx, rdi, 0)
+    emit_inc_rr(rcx)
+    emit_mov_store_mem(rdi, 0, rcx)
+    emit_epilogue()
+    label_define(insert_oob)
+    emit_leave()
+    emit_mov_rr(rdi, rsi)
+    emit_mov_rr(rsi, rcx)
+    emit_jmp(rt[89])
+    // clear(array): length 0, capacity kept.
+    label_define(rt[85])
+    emit_xor_rr(rcx, rcx)
+    emit_mov_store_mem(rdi, 0, rcx)
+    emit_ret()
+    // truncate(array, length): length kept, capacity kept.
+    label_define(rt[86])
+    let truncate_oob = label_new()
+    emit_mov_load_mem(rcx, rdi, 0)
+    emit_cmp_rr(rsi, rcx)
+    emit_jcc(7, truncate_oob)
+    emit_mov_store_mem(rdi, 0, rsi)
+    emit_ret()
+    label_define(truncate_oob)
+    emit_mov_rr(rdi, rsi)
+    emit_mov_rr(rsi, rcx)
+    emit_jmp(rt[90])
+    // swap(array, i, j): i is checked before j, as in C.
+    label_define(rt[87])
+    let swap_oob_i = label_new()
+    let swap_oob_j = label_new()
+    emit_mov_load_mem(rcx, rdi, 0)
+    emit_cmp_rr(rsi, rcx)
+    emit_jcc(3, swap_oob_i)
+    emit_cmp_rr(rdx, rcx)
+    emit_jcc(3, swap_oob_j)
+    emit_mov_load_mem(rax, rdi, 16)
+    emit_mov_load_indexed(r8, rax, rsi, 3, 0)
+    emit_mov_load_indexed(r9, rax, rdx, 3, 0)
+    emit_mov_store_indexed(rax, rsi, 3, 0, r9)
+    emit_mov_store_indexed(rax, rdx, 3, 0, r8)
+    emit_ret()
+    label_define(swap_oob_i)
+    emit_mov_rr(rdi, rsi)
+    emit_mov_rr(rsi, rcx)
+    emit_jmp(rt[89])
+    label_define(swap_oob_j)
+    emit_mov_rr(rdi, rdx)
+    emit_mov_rr(rsi, rcx)
+    emit_jmp(rt[89])
+    // pop on an empty array.
+    label_define(rt[88])
+    let pop_msg = "pop from empty array\n"
+    emit_trap_stub(pool(pop_msg), len(pop_msg), rt[5])
+    // Formatted bounds traps: rt[89] and rt[90] take the index
+    // in rdi and the length in rsi, add their prefix in rdx/rcx
+    // and fall into the shared printer rt[91], which writes
+    // prefix, index, " (len ", length, ")\n" to stderr and
+    // exits 1, matching the C fprintf byte for byte.
+    label_define(rt[89])
+    let index_msg = "index out of bounds: "
+    emit_lea_rip(rdx, pool(index_msg))
+    emit_mov_imm32(rcx, len(index_msg))
+    emit_jmp(rt[91])
+    label_define(rt[90])
+    let truncate_msg = "truncate out of bounds: "
+    emit_lea_rip(rdx, pool(truncate_msg))
+    emit_mov_imm32(rcx, len(truncate_msg))
+    emit_jmp(rt[91])
+    // Slots: -8 index, -16 length, -24 prefix, -32 prefix
+    // length, -40 the formatted number being written.
+    label_define(rt[91])
+    emit_prologue(6)
+    emit_spill_args(4)
+    emit_mov_imm32(rdi, 2)
+    emit_mov_load_rbp(rsi, -24)
+    emit_mov_load_rbp(rdx, -32)
+    emit_call(rt[5])
+    emit_mov_load_rbp(rdi, -8)
+    emit_call(rt[8])
+    emit_mov_store_rbp(-40, rax)
+    emit_stderr_cstr(-40)
+    let mid_msg = " (len "
+    emit_mov_imm32(rdi, 2)
+    emit_lea_rip(rsi, pool(mid_msg))
+    emit_mov_imm32(rdx, len(mid_msg))
+    emit_call(rt[5])
+    emit_mov_load_rbp(rdi, -16)
+    emit_call(rt[8])
+    emit_mov_store_rbp(-40, rax)
+    emit_stderr_cstr(-40)
+    let end_msg = ")\n"
+    emit_mov_imm32(rdi, 2)
+    emit_lea_rip(rsi, pool(end_msg))
+    emit_mov_imm32(rdx, len(end_msg))
+    emit_call(rt[5])
+    emit_mov_imm32(rdi, 1)
+    emit_mov_imm32(rax, 60)
+    emit_syscall()
 }
 
 fn native_io() {
@@ -2986,6 +3253,7 @@ fn native_runtime() {
     native_sort()
     native_dir()
     native_path()
+    native_arr()
     native_arrays()
     native_io()
     native_maps()
