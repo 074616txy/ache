@@ -46,11 +46,17 @@ a `let` has one child (its initializer) or two, the
   ident naming one of those for `[int]` / `[string]` /
   `[float]` / `[bool]`, or a call node spelling
   `Option[scalar]` / `Result[scalar,scalar]` (callee ident
-  `Option` or `Result`, arguments scalar idents); a `param`
-  node (function parameter, return marker, struct field, enum
-  variant) likewise carries at most one child, its type, in
-  the same shapes, the ident there naming a scalar, struct or
-  enum type.
+  `Option` or `Result`, arguments scalar idents), or a
+  `fntype` node spelling `fn(T,...) -> U` (parameter type
+  nodes, then a `->` param carrying the return type; each
+  `T`/`U` is a scalar ident, `void` for `U`, or a nested
+  `fntype`); a `param`
+  node (function or lambda parameter, return marker, struct
+  field, enum variant) likewise carries at most one child,
+  its type, in the same shapes, the ident there naming a
+  scalar, struct or enum type. A `lambda` node holds its
+  parameter params, an optional `->` return param, and a
+  block or expression body.
   Declaration names (function, type, field, variant,
   parameter, let, for variable, match binder) are never one of
   the reserved words `map`, `Option`, `Result`, `Ok`, `Err`,
