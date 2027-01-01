@@ -6806,4 +6806,23 @@ timeout 30 env -i PATH=/none ./N3 build envprobe.ache -o envprobe.bin
 timeout 30 env -i PATH=/none ACHE_BUDGET_PROBE=hello ./envprobe.bin >"$tmp/actual.out"
 printf '1\nhello\n0\n0\n' | cmp - "$tmp/actual.out"
 echo "PASS native source budget and env"
+
+# Path escaping, native-compiled: lex.bin carries esc_path, so a
+# crafted filename in its NUL and source-budget diagnostics is
+# rendered \xNN, never raw terminal bytes.
+pe_nul=$(printf 'pe-nul\033\007.ache')
+printf 'fn main() {}\0' >"$pe_nul"
+status=0
+timeout 30 env -i PATH=/none ./lex.bin "$pe_nul" >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 ]]
+grep -Fxq 'error: NUL byte in pe-nul\x1b\x07.ache' "$tmp/err"
+pe_big=$(printf 'pe-big\033.ache')
+{ printf '//'; head -c 2000 /dev/zero | tr '\0' x; printf '\nfn main() {}\n'; } >"$pe_big"
+status=0
+timeout 30 env -i PATH=/none ACHE_MAX_SOURCE_BYTES=1024 ./lex.bin "$pe_big" \
+    >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 2 ]]
+grep -Fxq 'pe-big\x1b.ache: source too large (limit 1024 bytes)' "$tmp/err"
+rm -f "$pe_nul" "$pe_big"
+echo "PASS native path escaping"
 echo "ALL NATIVE TESTS PASS"
