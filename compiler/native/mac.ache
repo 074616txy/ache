@@ -9,17 +9,25 @@
 // The result is one Ache program: parser, Mach-O encoder
 // and writer, and this lowering. It is seed-compiled today.
 //
-// Subset: int, bool and string values; functions with up
-// to six parameters (x0-x5); recursion; let/let mut
-// locals; constant-initialized globals in __data;
-// if/else, while, break, continue, return; integer
+// Subset: int, bool, string and int-array values;
+// functions with up to six parameters (x0-x5); recursion;
+// let/let mut locals; constant-initialized globals in
+// __data; if/else, while, for-in over an int array
+// (snapshot at entry), break, continue, return; integer
 // arithmetic with the language's trap semantics (division
-// by zero, division overflow and out-of-range shifts
-// print a message to stderr and exit 1); string equality;
-// print/eprint of int, bool and string; len of a string;
-// exit. Everything else -- float, arrays, maps, structs,
-// enums, match, for, string concatenation, other
-// builtins -- is rejected at compile time with a
+// by zero, division overflow, out-of-range shifts and
+// out-of-bounds indexing print a message to stderr and
+// exit 1); string equality; print/eprint of int, bool
+// and string; len of a string or int array; push; exit.
+// Int arrays are locals only (the language has no array
+// type annotation, so they cannot be parameters, returns
+// or globals here) and live in a fixed 16 MiB zero-fill
+// arena in __bss: bump allocation, never freed, and
+// exhaustion traps "out of memory" and exits 1, the
+// same ceiling as the Windows driver. Everything else --
+// float, string arrays, maps, structs, enums, match,
+// range for, string concatenation, other builtins --
+// is rejected at compile time with a
 // "macos subset:" diagnostic and no output file. There is
 // no checker on this path, so this file re-checks kinds,
 // arity, mutability and literal ranges itself; source the
@@ -37,7 +45,7 @@ fn fail_mac(msg: string) {
     exit(1)
 }
 
-// Kinds: 1 int, 2 string, 6 bool, 7 void.
+// Kinds: 1 int, 2 string, 3 int array, 6 bool, 7 void.
 let mut fn_names = [""]
 let mut fn_labels = [0]
 let mut fn_ret = [0]
@@ -70,11 +78,25 @@ let mut trap_div0 = -1
 let mut trap_divovf = -1
 let mut trap_shift = -1
 let mut trap_write = -1
+let mut trap_oom = -1
+let mut trap_index_pre = -1
+let mut trap_index_mid = -1
+let mut trap_index_end = -1
+let mut trap_index_plain = -1
+let mut rt_alloc_label = -1
+let mut rt_memcpy_label = -1
+let mut rt_arr_new_label = -1
+let mut rt_arr_push_label = -1
+let mut rt_arr_elem_label = -1
+let mut rt_write_int_label = -1
+let mut arena_base_label = -1
+let mut arena_off_label = -1
 let mut glob_val = [0]
 
 fn kind_name(k: int) -> string {
     if k == 1 { return "int" }
     if k == 2 { return "string" }
+    if k == 3 { return "int array" }
     if k == 6 { return "bool" }
     return "void"
 }
@@ -428,6 +450,235 @@ fn emit_rt_trap() {
     emit_brk()
 }
 
+fn emit_rt_alloc() {
+    // in: x0 = size; out: x0 = ptr. Bump allocation in
+    // the 16 MiB zero-fill arena; never freed, memory is
+    // zero-initialized, exhaustion traps. Sizes round up
+    // to 16 and zero still takes a slot, so no allocation
+    // returns null or one-past-the-end.
+    label_define(rt_alloc_label)
+    let oom = label_new()
+    let nonzero = label_new()
+    emit_mov_imm64(1, 16777216)
+    emit_cmp_rr(0, 1)
+    emit_bcond(8, oom)
+    emit_add_imm(1, 0, 15)
+    emit_mov_imm64(2, -16)
+    emit_and_rr(1, 1, 2)
+    emit_cbnz(1, nonzero)
+    emit_mov_imm(1, 16)
+    label_define(nonzero)
+    emit_load_data(2, arena_off_label)
+    emit_add_rr(3, 2, 1)
+    emit_mov_imm64(4, 16777216)
+    emit_cmp_rr(3, 4)
+    emit_bcond(8, oom)
+    emit_store_data(arena_off_label, 3)
+    emit_adrp_data(0, arena_base_label)
+    emit_add_rr(0, 0, 2)
+    emit_ret()
+    label_define(oom)
+    emit_adrp_data(0, trap_oom)
+    emit_mov_imm(1, 14)
+    emit_b(rt_trap_label)
+}
+
+fn emit_rt_memcpy() {
+    // in: x0 = dst, x1 = src, x2 = bytes. Word loop with
+    // a byte tail; clobbers x0-x4.
+    label_define(rt_memcpy_label)
+    let words = label_new()
+    let bytes_top = label_new()
+    let done = label_new()
+    label_define(words)
+    emit_cmp_imm(2, 8)
+    emit_bcond(3, bytes_top)
+    emit_ldr_imm(3, 1, 0)
+    emit_str_imm(3, 0, 0)
+    emit_add_imm(0, 0, 8)
+    emit_add_imm(1, 1, 8)
+    emit_sub_imm(2, 2, 8)
+    emit_b(words)
+    label_define(bytes_top)
+    emit_cbz(2, done)
+    emit_mov_imm(4, 0)
+    emit_ldrb_reg(3, 1, 4)
+    emit_strb_reg(3, 0, 4)
+    emit_add_imm(0, 0, 1)
+    emit_add_imm(1, 1, 1)
+    emit_sub_imm(2, 2, 1)
+    emit_b(bytes_top)
+    label_define(done)
+    emit_ret()
+}
+
+fn emit_rt_arr_new() {
+    // out: x0 = header [len, cap, elems], all zero. The
+    // header never moves; growth replaces only elems, so
+    // aliases stay valid across push.
+    label_define(rt_arr_new_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_mov_imm(0, 24)
+    emit_bl(rt_alloc_label)
+    emit_str_imm(31, 0, 0)
+    emit_str_imm(31, 0, 8)
+    emit_str_imm(31, 0, 16)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_arr_push() {
+    // in: x0 = header, x1 = value. Growth doubles the
+    // capacity (2*cap + 8, the native backend's formula)
+    // and leaks the old buffer into the arena. The new
+    // buffer is allocated and copied before cap/elems are
+    // published, so a failed growth changes nothing.
+    label_define(rt_arr_push_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(32)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_store_sp(22, 24)
+    emit_mov_rr(19, 0)
+    emit_mov_rr(20, 1)
+    let store = label_new()
+    emit_ldr_imm(0, 19, 0)
+    emit_ldr_imm(1, 19, 8)
+    emit_cmp_rr(0, 1)
+    emit_bcond(3, store)
+    emit_mov_imm64(2, 16777216)
+    emit_cmp_rr(1, 2)
+    let grow = label_new()
+    emit_bcond(3, grow)
+    emit_adrp_data(0, trap_oom)
+    emit_mov_imm(1, 14)
+    emit_bl(rt_trap_label)
+    label_define(grow)
+    emit_add_rr(21, 1, 1)
+    emit_add_imm(21, 21, 8)
+    emit_add_rr(0, 21, 21)
+    emit_add_rr(0, 0, 0)
+    emit_add_rr(0, 0, 0)
+    emit_bl(rt_alloc_label)
+    emit_mov_rr(22, 0)
+    emit_ldr_imm(1, 19, 16)
+    emit_ldr_imm(2, 19, 0)
+    emit_add_rr(2, 2, 2)
+    emit_add_rr(2, 2, 2)
+    emit_add_rr(2, 2, 2)
+    emit_bl(rt_memcpy_label)
+    emit_str_imm(21, 19, 8)
+    emit_str_imm(22, 19, 16)
+    label_define(store)
+    emit_ldr_imm(0, 19, 0)
+    emit_ldr_imm(1, 19, 16)
+    emit_str_indexed(20, 1, 0)
+    emit_add_imm(0, 0, 1)
+    emit_str_imm(0, 19, 0)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_load_sp(22, 24)
+    emit_add_sp(32)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_write_int() {
+    // in: x0 = value. Write the decimal spelling to
+    // stderr with no LF, for composing trap messages.
+    label_define(rt_write_int_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(64)
+    emit_store_sp(20, 0)
+    emit_store_sp(21, 8)
+    emit_mov_imm(20, 0)
+    let positive = label_new()
+    emit_cmp_imm(0, 0)
+    emit_bcond(10, positive)
+    emit_mov_imm(20, 1)
+    emit_neg(0, 0)
+    label_define(positive)
+    emit_add_imm(21, 31, 64)
+    let digits = label_new()
+    label_define(digits)
+    emit_mov_imm(2, 10)
+    emit_udiv_rr(3, 0, 2)
+    emit_msub(4, 3, 2, 0)
+    emit_add_imm(4, 4, 48)
+    emit_sub_imm(21, 21, 1)
+    emit_strb_reg(4, 21, 31)
+    emit_mov_rr(0, 3)
+    emit_cbnz(0, digits)
+    let no_sign = label_new()
+    emit_cbz(20, no_sign)
+    emit_sub_imm(21, 21, 1)
+    emit_mov_imm(2, 45)
+    emit_strb_reg(2, 21, 31)
+    label_define(no_sign)
+    emit_add_imm(1, 31, 64)
+    emit_sub_rr(1, 1, 21)
+    emit_mov_rr(0, 21)
+    emit_mov_imm(2, 1)
+    emit_bl(rt_write_label)
+    emit_load_sp(20, 0)
+    emit_load_sp(21, 8)
+    emit_add_sp(64)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+fn emit_rt_arr_elem() {
+    // in: x0 = header, x1 = index, x2 = detailed (1 for
+    // the read spelling with index and length, 0 for the
+    // plain write spelling, matching the seed backend).
+    // out: x0 = element address. One unsigned compare
+    // covers negative and past-the-end indices.
+    label_define(rt_arr_elem_label)
+    emit_ldr_imm(3, 0, 0)
+    emit_cmp_rr(1, 3)
+    let bad = label_new()
+    emit_bcond(2, bad)
+    emit_ldr_imm(0, 0, 16)
+    emit_add_indexed(0, 0, 1)
+    emit_ret()
+    label_define(bad)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(32)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_mov_rr(19, 1)
+    emit_mov_rr(20, 3)
+    emit_mov_rr(21, 2)
+    let detailed = label_new()
+    emit_cbnz(21, detailed)
+    emit_adrp_data(0, trap_index_plain)
+    emit_mov_imm(1, 20)
+    emit_bl(rt_trap_label)
+    label_define(detailed)
+    emit_adrp_data(0, trap_index_pre)
+    emit_mov_imm(1, 21)
+    emit_mov_imm(2, 1)
+    emit_bl(rt_write_label)
+    emit_mov_rr(0, 19)
+    emit_bl(rt_write_int_label)
+    emit_adrp_data(0, trap_index_mid)
+    emit_mov_imm(1, 6)
+    emit_mov_imm(2, 1)
+    emit_bl(rt_write_label)
+    emit_mov_rr(0, 20)
+    emit_bl(rt_write_int_label)
+    emit_adrp_data(0, trap_index_end)
+    emit_mov_imm(1, 2)
+    emit_bl(rt_trap_label)
+}
+
 fn emit_trap_call(msg: int, length: int) {
     emit_adrp_data(0, msg)
     emit_mov_imm(1, length)
@@ -509,8 +760,62 @@ fn expr_mac(i: int) -> int {
     if k == "call" {
         return call_mac(i, false)
     }
+    if k == "array" {
+        // Header first, then each element evaluated left
+        // to right and pushed, like the native backend.
+        emit_bl(rt_arr_new_label)
+        emit_push(0)
+        let mut p = a
+        while p >= 0 {
+            let t = expr_mac(p)
+            if t != 1 {
+                fail_mac("array element type")
+            }
+            emit_mov_rr(1, 0)
+            emit_load_sp(0, 0)
+            emit_bl(rt_arr_push_label)
+            p = nnext[p]
+        }
+        emit_pop(0)
+        return 3
+    }
+    if k == "index" {
+        let bt = expr_mac(a)
+        if bt != 3 {
+            fail_mac("indexing non-array")
+        }
+        emit_push(0)
+        let it = expr_mac(nnext[a])
+        if it != 1 {
+            fail_mac("array index type")
+        }
+        emit_mov_rr(1, 0)
+        emit_load_sp(0, 0)
+        emit_mov_imm(2, 1)
+        emit_bl(rt_arr_elem_label)
+        emit_ldr_imm(0, 0, 0)
+        emit_pop(1)
+        return 1
+    }
     fail_mac("expression " + k + " at line " + str(nline[i]))
     return 0
+}
+
+// A mutable binding may not alias an immutable array:
+// push and index assignment through it would mutate a
+// value the checker promised was immutable. Direct
+// identifier right-hand sides are the only alias source
+// in this subset (no copy, match or array returns).
+fn check_alias_mac(rhs: int) {
+    if nkind[rhs] != "ident" {
+        return
+    }
+    let li = find_local(ntext[rhs])
+    if li >= 0 && local_kinds[li] == 3 &&
+       local_mut[li] == 0 {
+        fail_mac("mutable alias of immutable " +
+            ntext[rhs])
+    }
 }
 
 fn store_ident(name: string, kind: int) {
@@ -607,13 +912,78 @@ fn combine_int(op: string) {
     }
 }
 
+// xs[i] = rhs and xs[i] op= rhs. The base must be a
+// mutable local array. Header and index are captured
+// before the right side runs; the element address is
+// resolved after it, since the right side may push and
+// move the buffer. Compound reads the old value first
+// (detailed trap), then re-resolves for the store
+// (plain trap), matching the seed backend.
+fn index_assign_mac(a: int, b: int, cop: string) -> int {
+    let base = nchild[a]
+    if nkind[base] != "ident" {
+        fail_mac("assignment target")
+    }
+    let li = find_local(ntext[base])
+    if li < 0 || local_kinds[li] != 3 {
+        fail_mac("assignment target")
+    }
+    if local_mut[li] == 0 {
+        fail_mac("assignment to immutable " + ntext[base])
+    }
+    expr_mac(base)
+    emit_push(0)
+    let it = expr_mac(nnext[base])
+    if it != 1 {
+        fail_mac("array index type")
+    }
+    emit_push(0)
+    if cop != "" {
+        emit_load_sp(0, 16)
+        emit_load_sp(1, 0)
+        emit_mov_imm(2, 1)
+        emit_bl(rt_arr_elem_label)
+        emit_ldr_imm(0, 0, 0)
+        emit_push(0)
+        let rt = expr_mac(b)
+        if rt != 1 {
+            fail_mac("assignment type")
+        }
+        emit_mov_rr(1, 0)
+        emit_pop(0)
+        combine_int(cop)
+    } else {
+        let rt = expr_mac(b)
+        if rt != 1 {
+            fail_mac("assignment type")
+        }
+    }
+    emit_push(0)
+    emit_load_sp(0, 32)
+    emit_load_sp(1, 16)
+    emit_mov_imm(2, 0)
+    emit_bl(rt_arr_elem_label)
+    emit_load_sp(1, 0)
+    emit_str_imm(1, 0, 0)
+    emit_mov_rr(0, 1)
+    emit_add_sp(48)
+    return 1
+}
+
 fn bin_mac(i: int) -> int {
     let op = ntext[i]
     let a = nchild[i]
     let b = nnext[a]
     if op == "=" {
+        if nkind[a] == "index" {
+            return index_assign_mac(a, b, "")
+        }
         if nkind[a] != "ident" {
             fail_mac("assignment target")
+        }
+        let li = find_local(ntext[a])
+        if li >= 0 && local_mut[li] == 1 {
+            check_alias_mac(b)
         }
         let t = expr_mac(b)
         store_ident(ntext[a], t)
@@ -621,6 +991,9 @@ fn bin_mac(i: int) -> int {
     }
     if op == "+=" || op == "-=" || op == "*=" ||
        op == "/=" || op == "%=" {
+        if nkind[a] == "index" {
+            return index_assign_mac(a, b, slice(op, 0, 1))
+        }
         if nkind[a] != "ident" {
             fail_mac("assignment target")
         }
@@ -674,7 +1047,7 @@ fn bin_mac(i: int) -> int {
     emit_mov_rr(1, 0)
     emit_pop(0)
     if op == "==" || op == "!=" {
-        if lt != rt {
+        if lt != rt || lt == 3 {
             fail_mac("operand types for " + op)
         }
         if lt == 2 {
@@ -764,11 +1137,48 @@ fn call_mac(i: int, stmt_pos: bool) -> int {
             fail_mac("arity len")
         }
         let t = expr_mac(first_arg)
+        if t == 3 {
+            emit_ldr_imm(0, 0, 0)
+            return 1
+        }
         if t != 2 {
             fail_mac("len type")
         }
         emit_bl(rt_strlen_label)
         return 1
+    }
+    if name == "push" {
+        if nargs != 2 {
+            fail_mac("arity push")
+        }
+        if !stmt_pos {
+            fail_mac("push returns void")
+        }
+        if nkind[first_arg] != "ident" {
+            fail_mac("push target")
+        }
+        let li = find_local(ntext[first_arg])
+        if li < 0 || local_kinds[li] != 3 {
+            fail_mac("push target")
+        }
+        if local_mut[li] == 0 {
+            fail_mac("push to immutable " +
+                ntext[first_arg])
+        }
+        // Header captured before the value runs, so a
+        // value that rebinds the variable still pushes
+        // onto the array it named.
+        expr_mac(first_arg)
+        emit_push(0)
+        let t = expr_mac(nnext[first_arg])
+        if t != 1 {
+            fail_mac("push value type")
+        }
+        emit_mov_rr(1, 0)
+        emit_load_sp(0, 0)
+        emit_bl(rt_arr_push_label)
+        emit_pop(1)
+        return 7
     }
     if find_local(name) >= 0 {
         fail_mac("variable shadows function " + name)
@@ -824,6 +1234,9 @@ fn stmt_mac(i: int) {
         return
     }
     if k == "let" {
+        if nflag[i] == 1 {
+            check_alias_mac(a)
+        }
         let t = expr_mac(a)
         if t == 7 {
             fail_mac("void value")
@@ -877,6 +1290,81 @@ emit_cbz(0, done)
         truncate(loop_cont, len(loop_cont) - 1)
         emit_b(top)
         label_define(done)
+        return
+    }
+    if k == "for" {
+        // for x in xs: snapshot the elements at entry, so
+        // pushing, writing or rebinding inside the body
+        // cannot change what is visited. Range form stays
+        // rejected. Four frame slots: snapshot, limit,
+        // index, binder (counted in count_lets).
+        if nkind[a] == "bin" && ntext[a] == ".." {
+            fail_mac("operator ..")
+        }
+        if is_reserved(ntext[i]) {
+            fail_mac("reserved name " + ntext[i])
+        }
+        let t = expr_mac(a)
+        if t != 3 {
+            fail_mac("for needs int array")
+        }
+        next_slot += 1
+        let snap_slot = next_slot
+        next_slot += 1
+        let limit_slot = next_slot
+        next_slot += 1
+        let index_slot = next_slot
+        emit_ldr_imm(1, 0, 0)
+        emit_store_frame(1, -8 * limit_slot)
+        emit_add_rr(1, 1, 1)
+        emit_add_rr(1, 1, 1)
+        emit_add_rr(1, 1, 1)
+        emit_push(0)
+        emit_mov_rr(0, 1)
+        emit_bl(rt_alloc_label)
+        emit_store_frame(0, -8 * snap_slot)
+        emit_load_sp(1, 0)
+        emit_ldr_imm(1, 1, 16)
+        emit_load_frame(2, -8 * limit_slot)
+        emit_add_rr(2, 2, 2)
+        emit_add_rr(2, 2, 2)
+        emit_add_rr(2, 2, 2)
+        emit_bl(rt_memcpy_label)
+        emit_pop(1)
+        emit_mov_imm(0, 0)
+        emit_store_frame(0, -8 * index_slot)
+        next_slot += 1
+        let saved = len(local_names)
+        push(local_names, ntext[i])
+        push(local_kinds, 1)
+        push(local_mut, 0)
+        push(local_slots, next_slot)
+        let top = label_new()
+        let cont = label_new()
+        let done = label_new()
+        label_define(top)
+        emit_load_frame(0, -8 * index_slot)
+        emit_load_frame(1, -8 * limit_slot)
+        emit_cmp_rr(0, 1)
+        emit_bcond(10, done)
+        emit_load_frame(1, -8 * snap_slot)
+        emit_ldr_indexed(0, 1, 0)
+        emit_store_frame(0, -8 * next_slot)
+        push(loop_break, done)
+        push(loop_cont, cont)
+        stmt_mac(nnext[a])
+        truncate(loop_break, len(loop_break) - 1)
+        truncate(loop_cont, len(loop_cont) - 1)
+        label_define(cont)
+        emit_load_frame(0, -8 * index_slot)
+        emit_add_imm(0, 0, 1)
+        emit_store_frame(0, -8 * index_slot)
+        emit_b(top)
+        label_define(done)
+        truncate(local_names, saved)
+        truncate(local_kinds, saved)
+        truncate(local_mut, saved)
+        truncate(local_slots, saved)
         return
     }
     if k == "break" {
@@ -951,6 +1439,10 @@ fn count_lets(i: int) -> int {
     let mut n = 0
     if nkind[i] == "let" {
         n = 1
+    }
+    if nkind[i] == "for" {
+        // snapshot, limit, index, binder
+        n = 4
     }
     let mut p = nchild[i]
     while p >= 0 {
@@ -1136,11 +1628,20 @@ fn lower_program_mac(prog: int) {
     // them. String globals get a slot here and their
     // pointer from entry init code, so no relocation or
     // rebase is needed.
+    arena_off_label = dlabel_new()
+    dlabel_define(arena_off_label)
+    data_u64(0)
+    arena_base_label = dlabel_new()
     nl_label = pool_string("\n")
     trap_div0 = pool_trap("division by zero\n")
     trap_divovf = pool_trap("division overflow\n")
     trap_shift = pool_trap("shift count out of range\n")
     trap_write = pool_trap("stdout: write failed\n")
+    trap_oom = pool_trap("out of memory\n")
+    trap_index_pre = pool_trap("index out of bounds: ")
+    trap_index_mid = pool_trap(" (len ")
+    trap_index_end = pool_trap(")\n")
+    trap_index_plain = pool_trap("index out of bounds\n")
     let mut gi = 1
     while gi < len(glob_names) {
         data_align(8)
@@ -1158,6 +1659,12 @@ fn lower_program_mac(prog: int) {
     rt_strlen_label = label_new()
     rt_strcmp_label = label_new()
     rt_trap_label = label_new()
+    rt_alloc_label = label_new()
+    rt_memcpy_label = label_new()
+    rt_arr_new_label = label_new()
+    rt_arr_push_label = label_new()
+    rt_arr_elem_label = label_new()
+    rt_write_int_label = label_new()
     // Entry stub: LC_MAIN lands here with dyld's argc,
     // argv, envp and apple pointers in x0-x3, ignored.
     gi = 1
@@ -1178,6 +1685,12 @@ fn lower_program_mac(prog: int) {
     emit_rt_print_str()
     emit_rt_print_int()
     emit_rt_trap()
+    emit_rt_alloc()
+    emit_rt_memcpy()
+    emit_rt_arr_new()
+    emit_rt_arr_push()
+    emit_rt_write_int()
+    emit_rt_arr_elem()
     let mut i = nchild[prog]
     while i >= 0 {
         if nkind[i] == "fn" {
@@ -1185,6 +1698,12 @@ fn lower_program_mac(prog: int) {
         }
         i = nnext[i]
     }
+    // The arena base is defined last, after every pool
+    // string lowering appended, at the end of __data;
+    // the writer adds a 16 MiB __bss section there.
+    data_align(16)
+    dlabel_define(arena_base_label)
+    arena_bytes = 16777216
 }
 
 // ---- CLI ----
