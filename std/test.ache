@@ -1,0 +1,242 @@
+// test.ache -- assertions and a tiny test runner in pure Ache.
+//
+// There is no module system yet, so use this file by concatenation:
+// put its contents above your own code in one .ache file. It defines
+// no main of its own.
+//
+// A suite is a sequence of named tests. test_begin(name) starts a
+// test, assertions record pass/fail without aborting, test_end()
+// closes the test, and test_summary() prints the counts and returns
+// the process exit code: 0 when every assertion passed, 1 when any
+// failed. The intended main is one line:
+//
+//   fn main() -> int {
+//       test_begin("addition")
+//       assert_eq_int(4, 2 + 2)
+//       test_end()
+//       return test_summary()
+//   }
+//
+// test_finish() is the same summary followed by exit(code), for a
+// void main. Passing assertions print nothing; a failed assertion
+// prints one line at the moment it fails, naming the open test:
+//
+//   FAIL [addition] assert_eq_int: expected 5, got 4
+//
+// and the summary is one deterministic line:
+//
+//   test summary: 3 tests (2 passed, 1 failed), 12 assertions (10 passed, 2 failed)
+//
+// Registry, honestly: there are no first-class functions yet, so
+// tests cannot be registered as callbacks and run later. The
+// registry is the counters plus the currently open test; tests run
+// in the order the code reaches them, and a test is failed when any
+// assertion inside it failed. test_begin while a test is open closes
+// the previous test first. Assertions outside any test are counted
+// under the name <unnamed> and still fail the suite. test_end with
+// no open test records a failure, so a stray test_end is visible
+// instead of silent. test_summary closes an open test before
+// counting. test_reset() zeroes every counter and closes any open
+// test, for running several suites in one process; the accessors
+// test_tests(), test_failed_tests(), test_assertions() and
+// test_failed_assertions() read the counters without printing.
+//
+// Assertion arguments are expected first, actual second:
+// assert_eq_int(expected, actual), assert_eq_str, assert_eq_bool
+// and assert_eq_float likewise, and assert_near_float(expected,
+// actual, epsilon) passes when the two are exactly equal (same-sign
+// infinities and -0.0 vs 0.0 included) or within epsilon. A NaN on
+// either side fails both float assertions, including NaN vs NaN; a
+// negative or NaN epsilon fails assert_near_float itself. String
+// values in failure lines are quoted and escaped (backslash, quote,
+// newline, tab, carriage return), so one failure is always one
+// line; other control bytes pass through raw.
+//
+// Limits, honestly stated:
+// - Expecting a trap is impossible from inside the language: a trap
+//   (division by zero, index out of bounds, a missing map key, ...)
+//   ends the process, and no assertion here can catch it. Test trap
+//   behavior from outside, by running the program and checking its
+//   exit code and stderr, the way tests/run.sh does.
+// - A failed assertion does not stop the test, so code after it must
+//   still be safe to run; there is no assert-and-abort variant,
+//   because exit() inside a suite would skip the summary.
+// - State is global and singular: one suite per process unless
+//   test_reset() separates them, and the counters are plain globals
+//   the concatenated code can touch directly. There is no
+//   privilege boundary here.
+// - Counts are int64 and failure lines are built by concatenation,
+//   so a suite with millions of failures prints millions of lines;
+//   nothing is sampled or capped.
+// - Float messages use str_float (shortest round-trip), so the
+//   printed expected/got values parse back to the exact doubles.
+
+let mut test_state_tests = 0
+let mut test_state_failed_tests = 0
+let mut test_state_assertions = 0
+let mut test_state_failed_assertions = 0
+let mut test_state_name = ""
+let mut test_state_open = 0
+let mut test_state_current_failed = 0
+
+fn test_escape(s: string) -> string {
+    let mut out = replace(s, "\\", "\\\\")
+    out = replace(out, "\"", "\\\"")
+    out = replace(out, "\n", "\\n")
+    out = replace(out, "\t", "\\t")
+    out = replace(out, "\r", "\\r")
+    return out
+}
+
+fn test_label() -> string {
+    if test_state_open == 1 {
+        return test_escape(test_state_name)
+    }
+    return "<unnamed>"
+}
+
+fn test_record(ok: bool, message: string) {
+    test_state_assertions += 1
+    if ok {
+        return
+    }
+    test_state_failed_assertions += 1
+    if test_state_open == 1 {
+        test_state_current_failed = 1
+    }
+    print("FAIL [" + test_label() + "] " + message)
+}
+
+fn test_close() {
+    if test_state_open == 1 {
+        if test_state_current_failed == 1 {
+            test_state_failed_tests += 1
+        }
+        test_state_open = 0
+        test_state_current_failed = 0
+        test_state_name = ""
+    }
+}
+
+fn test_reset() {
+    test_state_tests = 0
+    test_state_failed_tests = 0
+    test_state_assertions = 0
+    test_state_failed_assertions = 0
+    test_state_name = ""
+    test_state_open = 0
+    test_state_current_failed = 0
+}
+
+fn test_begin(name: string) {
+    test_close()
+    test_state_tests += 1
+    test_state_name = name
+    test_state_open = 1
+    test_state_current_failed = 0
+}
+
+fn test_end() {
+    if test_state_open == 0 {
+        test_record(false, "test_end: no test is open")
+        return
+    }
+    test_close()
+}
+
+fn test_tests() -> int {
+    return test_state_tests
+}
+
+fn test_failed_tests() -> int {
+    return test_state_failed_tests
+}
+
+fn test_assertions() -> int {
+    return test_state_assertions
+}
+
+fn test_failed_assertions() -> int {
+    return test_state_failed_assertions
+}
+
+fn assert_fail(message: string) {
+    test_record(false, "assert_fail: " + message)
+}
+
+fn assert_true(cond: bool) {
+    test_record(cond, "assert_true: expected true, got false")
+}
+
+fn assert_false(cond: bool) {
+    test_record(!cond, "assert_false: expected false, got true")
+}
+
+fn test_bool_text(v: bool) -> string {
+    if v {
+        return "true"
+    }
+    return "false"
+}
+
+fn assert_eq_bool(expected: bool, actual: bool) {
+    test_record(expected == actual,
+        "assert_eq_bool: expected " + test_bool_text(expected) +
+        ", got " + test_bool_text(actual))
+}
+
+fn assert_eq_int(expected: int, actual: int) {
+    test_record(expected == actual,
+        "assert_eq_int: expected " + str(expected) +
+        ", got " + str(actual))
+}
+
+fn assert_eq_str(expected: string, actual: string) {
+    test_record(expected == actual,
+        "assert_eq_str: expected \"" + test_escape(expected) +
+        "\", got \"" + test_escape(actual) + "\"")
+}
+
+fn assert_eq_float(expected: float, actual: float) {
+    test_record(expected == actual,
+        "assert_eq_float: expected " + str_float(expected) +
+        ", got " + str_float(actual))
+}
+
+fn assert_near_float(expected: float, actual: float, epsilon: float) {
+    if is_nan(epsilon) || epsilon < 0.0 {
+        test_record(false,
+            "assert_near_float: epsilon must be non-negative, got " +
+            str_float(epsilon))
+        return
+    }
+    let mut ok = expected == actual
+    if !ok && !is_nan(expected) && !is_nan(actual) {
+        ok = abs(actual - expected) <= epsilon
+    }
+    test_record(ok,
+        "assert_near_float: expected " + str_float(expected) +
+        " +/- " + str_float(epsilon) +
+        ", got " + str_float(actual))
+}
+
+fn test_summary() -> int {
+    test_close()
+    let passed_tests = test_state_tests - test_state_failed_tests
+    let passed_assertions =
+        test_state_assertions - test_state_failed_assertions
+    print("test summary: " + str(test_state_tests) + " tests (" +
+        str(passed_tests) + " passed, " +
+        str(test_state_failed_tests) + " failed), " +
+        str(test_state_assertions) + " assertions (" +
+        str(passed_assertions) + " passed, " +
+        str(test_state_failed_assertions) + " failed)")
+    if test_state_failed_assertions > 0 {
+        return 1
+    }
+    return 0
+}
+
+fn test_finish() {
+    exit(test_summary())
+}
