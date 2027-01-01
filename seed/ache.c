@@ -222,30 +222,39 @@ static Node *nodes; static int nnodes, nodes_cap;
    entries never need invalidation. infer() also reads the local,
    global, function, struct, field, variant and check-function
    tables plus globals_visible, so its entries are tagged with a
-   generation that bumps on every mutation of that state: sym_add
-   (every table addition, locals included), locals_truncate,
-   globals_visible writes, the table resets in register_structs and
-   check_program, and the global type fill-in after registration.
-   The remaining direct field writes to a table entry happen
-   straight after its sym_add, before any infer() can observe the
-   half-filled entry in the new generation. Generation equality
-   therefore means the tables are exactly as they were when the
-   entry was stored; a match binder added and truncated inside one
-   infer() bumps twice, so entries stored under the binder are
-   never hit outside it, while the match node itself is stored
-   under the restored outer generation. */
+   generation identifying exactly that state. Permanent mutations
+   (registration table additions, globals_visible writes, the table
+   resets in register_structs and check_program, and the global type
+   fill-in after registration) move to a fresh generation and advance
+   the epoch. Locals are a balanced stack instead: local_add saves
+   the current generation and epoch on the new entry and moves to a
+   fresh generation, and locals_truncate restores the saved
+   generation, because popping restores the outer tables exactly.
+   That keeps entries stored before a match binder (or any local)
+   valid after it pops, instead of invalidating the whole left spine
+   of an enclosing expression on every arm; entries stored under
+   the binder carry its unique generation and are never hit outside
+   it. The restore is skipped when the epoch advanced while the
+   local was live, so a permanent mutation inside a scope can never
+   revive entries from before it. Generation values come from a
+   monotonic 64-bit counter and are never reused. The remaining
+   direct field writes to a table entry happen straight after its
+   addition, before any infer() can observe the half-filled entry
+   in the new generation. */
 typedef struct {
-    unsigned gen;
+    unsigned long long gen;
     signed char ty;
     unsigned char eff : 1, eff_valid : 1, obs : 1, obs_valid : 1;
 } NodeCache;
 static NodeCache *node_cache; static int node_cache_cap;
-static unsigned infer_generation = 1;
+static unsigned long long infer_generation = 1;
+static unsigned long long infer_gen_counter = 1;
+static unsigned long long infer_epoch = 0;
+/* Permanent table mutation: fresh generation, epoch advances so no
+   enclosing local scope restores past it. */
 static void infer_generation_bump(void) {
-    if (++infer_generation == 0) {
-        for (int i = 0; i < node_cache_cap; i++) node_cache[i].gen = 0;
-        infer_generation = 1;
-    }
+    infer_epoch++;
+    infer_generation = ++infer_gen_counter;
 }
 static NodeCache *cache_at(int idx) {
     if (idx >= node_cache_cap) {
@@ -596,6 +605,8 @@ static const char *c_type(int ty) {
 }
 typedef struct { const char *name; size_t n; int ty; const char *tname; size_t tn; int mut; const char *aux; size_t auxn; int id; int next; } Sym;
 static Sym *syms; static int nsyms, syms_cap;
+/* Per-local saved infer generation/epoch, parallel to syms. */
+static unsigned long long *sym_saved_gen, *sym_saved_epoch;
 static void sym_add(Sym **tab, int *n, int *cap, const char *s, size_t len, int ty);
 static Sym *global_syms; static int nglobal_syms, global_syms_cap;
 /* Globals are not copied into the local scope: copying them into
@@ -616,13 +627,18 @@ static void reset_locals(void) {
     set_globals_visible(nglobal_syms);
 }
 static Sym *fn_syms; static int nfn_syms, fn_syms_cap;
-static void sym_add(Sym **tab, int *n, int *cap, const char *s, size_t len, int ty) {
+static void sym_push(Sym **tab, int *n, int *cap, const char *s, size_t len, int ty) {
     if (*n == *cap) {
         *cap = *cap*2 + 64;
         *tab = realloc(*tab, *cap * sizeof(Sym));
         if (!*tab) { fprintf(stderr, "out of memory\n"); exit(1); }
     }
     (*tab)[*n] = (Sym){s, len, ty, 0, 0, 0, 0, 0, 0, 0}; (*n)++;
+}
+/* Registration tables only; locals go through local_add, whose
+   balanced push/pop restores the outer generation instead. */
+static void sym_add(Sym **tab, int *n, int *cap, const char *s, size_t len, int ty) {
+    sym_push(tab, n, cap, s, len, ty);
     infer_generation_bump(); /* every table addition invalidates infer() */
 }
 /* Hash index over the local scope, so looking up a local stays
@@ -689,13 +705,33 @@ static void local_add(const char *s, size_t n, int ty) {
         }
         free(local_buckets); local_buckets = buckets; local_buckets_cap = cap;
     }
-    sym_add(&syms, &nsyms, &syms_cap, s, n, ty);
+    if (nsyms == syms_cap) {
+        sym_saved_gen = realloc(sym_saved_gen,
+                                (syms_cap*2 + 64) * sizeof *sym_saved_gen);
+        sym_saved_epoch = realloc(sym_saved_epoch,
+                                  (syms_cap*2 + 64) * sizeof *sym_saved_epoch);
+        if (!sym_saved_gen || !sym_saved_epoch) {
+            fprintf(stderr, "out of memory\n"); exit(1);
+        }
+    }
+    sym_saved_gen[nsyms] = infer_generation;
+    sym_saved_epoch[nsyms] = infer_epoch;
+    sym_push(&syms, &nsyms, &syms_cap, s, n, ty);
+    infer_generation = ++infer_gen_counter; /* fresh scope generation */
     size_t j = local_hash(s, n) & (local_buckets_cap - 1);
     syms[nsyms - 1].next = local_buckets[j];
     local_buckets[j] = nsyms;
 }
 static void locals_truncate(int saved) {
-    if (saved < nsyms) infer_generation_bump(); /* scope actually pops */
+    if (saved < nsyms) {
+        /* Popping restores the outer tables exactly, so restore the
+           generation saved by the earliest popped local too -- unless
+           a permanent mutation advanced the epoch while it was live. */
+        if (sym_saved_epoch[saved] == infer_epoch)
+            infer_generation = sym_saved_gen[saved];
+        else
+            infer_generation = ++infer_gen_counter;
+    }
     while (nsyms > saved) {
         nsyms--;
         size_t j = local_hash(syms[nsyms].name, syms[nsyms].n) &
