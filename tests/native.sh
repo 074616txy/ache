@@ -6777,4 +6777,33 @@ fn main() -> int {
 EOF
 run_probe envproc 0
 echo "PASS native env_set/env_unset/cwd/chdir/pid"
+
+# Source budget: the native read cap matches the seed default
+# (4 MiB), endless input rejects cleanly, and env_get/env_has
+# work so the mirror mains honor ACHE_MAX_SOURCE_BYTES.
+{ printf '//'; head -c 4194278 /dev/zero | tr '\0' x; printf '\nfn main() { print(1) }\n'; } >budget-exact.ache
+timeout 30 env -i PATH=/none ./N3 build budget-exact.ache -o budget-exact.bin
+timeout 30 env -i PATH=/none ./budget-exact.bin >"$tmp/actual.out"
+printf '1\n' | cmp - "$tmp/actual.out"
+{ printf '//'; head -c 4194279 /dev/zero | tr '\0' x; printf '\nfn main() { print(1) }\n'; } >budget-over.ache
+status=0
+timeout 30 env -i PATH=/none ./N3 build budget-over.ache -o budget-over.bin \
+    >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 2 && ! -e budget-over.bin ]]
+status=0
+timeout 30 env -i PATH=/none ./N3 build /dev/zero -o budget-zero.bin \
+    >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 2 && ! -e budget-zero.bin ]]
+cat >envprobe.ache <<'EOF'
+fn main() {
+    print(env_has("ACHE_BUDGET_PROBE"))
+    print(env_get("ACHE_BUDGET_PROBE"))
+    print(env_has("ACHE_BUDGET_ABSENT_XYZ"))
+    print(len(env_get("ACHE_BUDGET_ABSENT_XYZ")))
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build envprobe.ache -o envprobe.bin
+timeout 30 env -i PATH=/none ACHE_BUDGET_PROBE=hello ./envprobe.bin >"$tmp/actual.out"
+printf '1\nhello\n0\n0\n' | cmp - "$tmp/actual.out"
+echo "PASS native source budget and env"
 echo "ALL NATIVE TESTS PASS"

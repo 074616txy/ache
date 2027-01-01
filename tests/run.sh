@@ -5937,5 +5937,108 @@ emit_diff $T/ache-cmpbitfloat.ache
 printf 'fn main() { let mut s = "a" s <<= "b" }\n' > $T/ache-cmpbitstr.ache
 check_diff $T/ache-cmpbitstr.ache
 emit_diff $T/ache-cmpbitstr.ache
+# Input budgets: endless or oversized input is rejected with a
+# diagnostic (exit 2), never drained or grown until OOM. Source
+# cap 4 MiB (ACHE_MAX_SOURCE_BYTES overrides, 1024..16 MiB),
+# module cap 16 MiB, runtime reads 64 MiB per operation.
+TO5=""
+command -v timeout > /dev/null 2>&1 && TO5="timeout 5"
+budget_reject() {
+    label=$1; want=$2; shift 2
+    rc=0; $TO5 "$@" > $T/ache-budget.out 2> $T/ache-budget.err || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL budget $label rc=$rc"; exit 1; }
+    [ ! -s $T/ache-budget.out ] || { echo "FAIL budget $label stdout not empty"; exit 1; }
+    [ "$(cat $T/ache-budget.err)" = "$want" ] || { echo "FAIL budget $label err=$(cat $T/ache-budget.err)"; exit 1; }
+}
+# the cap literal is spelled in each mirror main; drift is silent
+# without a guard, like the builtin-name guard at the top
+for f in compiler/lex.ache compiler/parse.ache compiler/check.ache compiler/emit.ache; do
+    [ "$(grep -c 'let mut cap = 4194304' $f)" -eq 1 ] || { echo "FAIL budget cap literal drift: $f"; exit 1; }
+done
+budget_reject "seed lex /dev/zero" "/dev/zero: source too large (limit 4194304 bytes)" "$SEED" lex /dev/zero
+budget_reject "seed check /dev/zero" "/dev/zero: source too large (limit 4194304 bytes)" "$SEED" check /dev/zero
+budget_reject "seedlex /dev/zero" "/dev/zero: source too large (limit 4194304 bytes)" $T/ache-lex /dev/zero
+budget_reject "info /dev/zero" "/dev/zero: module too large (limit 16777216 bytes)" "$SEED" info /dev/zero
+budget_reject "dump /dev/zero" "/dev/zero: module too large (limit 16777216 bytes)" "$SEED" dump /dev/zero
+rm -f $T/ache-budget.acheb
+budget_reject "pack /dev/zero" "/dev/zero: source too large (limit 4194304 bytes)" "$SEED" pack /dev/zero $T/ache-budget.acheb
+[ ! -e $T/ache-budget.acheb ] || { echo "FAIL budget pack left output"; exit 1; }
+printf 'sentinel\n' > $T/ache-budget.acheb
+budget_reject "pack /dev/zero sentinel" "/dev/zero: source too large (limit 4194304 bytes)" "$SEED" pack /dev/zero $T/ache-budget.acheb
+[ "$(cat $T/ache-budget.acheb)" = "sentinel" ] || { echo "FAIL budget pack clobbered output"; exit 1; }
+# exact boundary at the default cap, then one byte past it
+{ printf '//'; head -c 4194288 /dev/zero | tr '\0' x; printf '\nfn main() {}\n'; } > $T/ache-budget-exact.ache
+[ "$(wc -c < $T/ache-budget-exact.ache)" -eq 4194304 ] || { echo "FAIL budget exact fixture size"; exit 1; }
+$TO "$SEED" check $T/ache-budget-exact.ache > /dev/null || { echo "FAIL budget exact cap rejected"; exit 1; }
+{ printf '//'; head -c 4194289 /dev/zero | tr '\0' x; printf '\nfn main() {}\n'; } > $T/ache-budget-over.ache
+budget_reject "seed cap+1" "$T/ache-budget-over.ache: source too large (limit 4194304 bytes)" "$SEED" check $T/ache-budget-over.ache
+ACHE_MAX_SOURCE_BYTES=4194305 $TO "$SEED" check $T/ache-budget-over.ache > /dev/null || { echo "FAIL budget env exact-fit rejected"; exit 1; }
+# the env ceiling clamps: a huge value still rejects past 16 MiB
+{ printf '//'; head -c 16777201 /dev/zero | tr '\0' x; printf '\nfn main() {}\n'; } > $T/ache-budget-huge.ache
+budget_reject "env clamp" "$T/ache-budget-huge.ache: source too large (limit 16777216 bytes)" env ACHE_MAX_SOURCE_BYTES=99999999999999999 "$SEED" check $T/ache-budget-huge.ache
+rm -f $T/ache-budget-huge.ache
+# small env cap: cheap exact boundary in seed and every mirror,
+# with byte-identical stderr
+{ printf '//'; head -c 1008 /dev/zero | tr '\0' x; printf '\nfn main() {}\n'; } > $T/ache-budget-1024.ache
+{ printf '//'; head -c 1009 /dev/zero | tr '\0' x; printf '\nfn main() {}\n'; } > $T/ache-budget-1025.ache
+ACHE_MAX_SOURCE_BYTES=1024 $TO "$SEED" check $T/ache-budget-1024.ache > /dev/null || { echo "FAIL budget env exact rejected"; exit 1; }
+ACHE_MAX_SOURCE_BYTES=1024 $TO $T/ache-check $T/ache-budget-1024.ache > /dev/null || { echo "FAIL budget mirror env exact rejected"; exit 1; }
+budget_reject "seed env cap+1" "$T/ache-budget-1025.ache: source too large (limit 1024 bytes)" env ACHE_MAX_SOURCE_BYTES=1024 "$SEED" check $T/ache-budget-1025.ache
+cp $T/ache-budget.err $T/ache-budget-seed.err
+for tool in $T/ache-lex $T/ache-parse $T/ache-check $T/ache-emit; do
+    budget_reject "mirror env cap+1 $tool" "$T/ache-budget-1025.ache: source too large (limit 1024 bytes)" env ACHE_MAX_SOURCE_BYTES=1024 $tool $T/ache-budget-1025.ache
+    diff $T/ache-budget-seed.err $T/ache-budget.err
+done
+budget_reject "seedlex env cap+1" "$T/ache-budget-1025.ache: source too large (limit 1024 bytes)" env ACHE_MAX_SOURCE_BYTES=1024 $T/ache-lex $T/ache-budget-1025.ache
+# malformed env is a usage error in seed and mirror alike, and
+# the raw value is never echoed
+for bad in "" abc 12x 0 512 -5 4MiB; do
+    budget_reject "seed bad env [$bad]" "error: invalid ACHE_MAX_SOURCE_BYTES (want decimal bytes from 1024 to 16777216)" env ACHE_MAX_SOURCE_BYTES="$bad" "$SEED" check examples/fib.ache
+    budget_reject "mirror bad env [$bad]" "error: invalid ACHE_MAX_SOURCE_BYTES (want decimal bytes from 1024 to 16777216)" env ACHE_MAX_SOURCE_BYTES="$bad" $T/ache-check examples/fib.ache
+done
+ACHE_MAX_SOURCE_BYTES=" +0001024 " $TO "$SEED" check $T/ache-budget-1024.ache > /dev/null || { echo "FAIL budget env grammar rejected"; exit 1; }
+ACHE_MAX_SOURCE_BYTES=" +0001024 " $TO $T/ache-check $T/ache-budget-1024.ache > /dev/null || { echo "FAIL budget mirror env grammar rejected"; exit 1; }
+# a mirror reading an endless source hits the runtime cap first:
+# bounded and exit 2, with the runtime wording
+budget_reject "mirror /dev/zero" "read_file: input too large (limit 67108864 bytes): /dev/zero" $T/ache-check /dev/zero
+# module size is judged before magic; exactly at the cap the
+# existing bad-magic error takes over
+dd if=/dev/zero of=$T/ache-budget-mod.acheb bs=1 seek=16777216 count=1 2>/dev/null
+budget_reject "module cap+1" "$T/ache-budget-mod.acheb: module too large (limit 16777216 bytes)" "$SEED" info $T/ache-budget-mod.acheb
+truncate -s 16777216 $T/ache-budget-mod.acheb
+expect_fail 1 "module at cap bad magic" "$SEED" info $T/ache-budget-mod.acheb 2>/dev/null
+rm -f $T/ache-budget-mod.acheb
+# dense source packs several times larger than itself: pack
+# refuses a module past the reader cap, output untouched
+awk 'BEGIN{printf "let a = ["; for(i=0;i<700000;i++) printf "1+1,"; print "1] fn main() { print(a[0]) }"}' > $T/ache-budget-dense.ache
+printf 'sentinel\n' > $T/ache-budget.acheb
+rc=0; $TO "$SEED" pack $T/ache-budget-dense.ache $T/ache-budget.acheb > $T/ache-budget.out 2> $T/ache-budget.err || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL budget pack dense rc=$rc"; exit 1; }
+grep -Eq '^pack: module too large for \.acheb \([0-9]+ bytes, limit 16777216\)$' $T/ache-budget.err || { echo "FAIL budget pack dense err=$(cat $T/ache-budget.err)"; exit 1; }
+[ "$(cat $T/ache-budget.acheb)" = "sentinel" ] || { echo "FAIL budget pack dense clobbered output"; exit 1; }
+rm -f $T/ache-budget-dense.ache $T/ache-budget-exact.ache $T/ache-budget-over.ache
+# runtime reads: 64 MiB per operation, endless pipes rejected
+# without draining, legit reads unaffected
+printf 'fn main() { print(len(read_stdin())) }\n' > $T/ache-budget-rs.ache
+"$SEED" emit-c $T/ache-budget-rs.ache > $T/ache-budget-rs.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-budget-rs $T/ache-budget-rs.c
+rc=0; { yes || true; } | $TO5 $T/ache-budget-rs > $T/ache-budget.out 2> $T/ache-budget.err || rc=$?
+[ $rc -eq 2 ] && [ "$(cat $T/ache-budget.err)" = "read_stdin: input too large (limit 67108864 bytes)" ] || { echo "FAIL budget read_stdin rc=$rc err=$(cat $T/ache-budget.err)"; exit 1; }
+printf 'fn main() { print(len(read_line())) }\n' > $T/ache-budget-rl.ache
+"$SEED" emit-c $T/ache-budget-rl.ache > $T/ache-budget-rl.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-budget-rl $T/ache-budget-rl.c
+rc=0; { yes || true; } | tr -d '\n' | $TO5 $T/ache-budget-rl > $T/ache-budget.out 2> $T/ache-budget.err || rc=$?
+[ $rc -eq 2 ] && [ "$(cat $T/ache-budget.err)" = "read_line: input too large (limit 67108864 bytes)" ] || { echo "FAIL budget read_line rc=$rc err=$(cat $T/ache-budget.err)"; exit 1; }
+printf 'fn main() { print(len(read_file("$T/ache-budget-data.bin"))) }\n' > $T/ache-budget-rf.ache
+"$SEED" emit-c $T/ache-budget-rf.ache > $T/ache-budget-rf.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-budget-rf $T/ache-budget-rf.c
+dd if=/dev/zero of=$T/ache-budget-data.bin bs=1 seek=67108864 count=1 2>/dev/null
+budget_reject "read_file cap+1" "read_file: input too large (limit 67108864 bytes): $T/ache-budget-data.bin" $T/ache-budget-rf
+truncate -s 67108864 $T/ache-budget-data.bin
+rc=0; $TO5 $T/ache-budget-rf > $T/ache-budget.out 2> $T/ache-budget.err || rc=$?
+[ $rc -eq 1 ] && [ "$(cat $T/ache-budget.err)" = "error: NUL byte in $T/ache-budget-data.bin" ] || { echo "FAIL budget read_file at cap rc=$rc err=$(cat $T/ache-budget.err)"; exit 1; }
+{ head -c 1048576 /dev/zero | tr '\0' y; } > $T/ache-budget-data.bin
+[ "$($TO $T/ache-budget-rf)" = "1048576" ] || { echo "FAIL budget read_file legit"; exit 1; }
+rm -f $T/ache-budget-data.bin $T/ache-budget-1024.ache $T/ache-budget-1025.ache
 
 echo "ALL TESTS PASS"
