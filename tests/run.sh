@@ -1460,6 +1460,63 @@ printf "error 1:23 expected newline or ';', got 'let'\n" | diff - /tmp/ache-seed
 ./seed/ache emit-c /tmp/ache-sep2.ache > /tmp/ache-sep2.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-sep2 /tmp/ache-sep2.c
 printf '2\n' | diff - <(/tmp/ache-sep2)
+# Greediness guards: at bracket depth 0 a line break ends an
+# expression, so a continuation token starting the next line
+# (postfix, binary or assignment operator) never merges into
+# it. Continuation stays legal after a trailing operator,
+# inside brackets, and in conditions and a match scrutinee
+# (followed by '{'); match arm values reset the depth, so a
+# negative-pattern arm is not eaten as subtraction. All four
+# parsers must agree byte for byte.
+printf 'fn main() {\n let x = 1\n -2\n print(x)\n}\n' > /tmp/ache-greedy1.ache
+printf 'fn main() {\n let x = match 0 - 1 {\n  1 => 10\n  -1 => 20\n  _ => 30\n }\n print(x)\n}\n' > /tmp/ache-greedy2.ache
+printf 'fn main() {\n let x = match 2 {\n  1 => 10\n  (2) => 20\n  _ => 30\n }\n print(x)\n}\n' > /tmp/ache-greedy3.ache
+printf 'fn main() {\n let xs = [1, 2]\n let y = xs\n [0]\n print(xs[1])\n}\n' > /tmp/ache-greedy4.ache
+printf 'fn main() {\n let x = 1 +\n 2\n print(x)\n}\n' > /tmp/ache-greedy5.ache
+printf 'fn main() {\n let x = (1\n -2)\n print(x)\n}\n' > /tmp/ache-greedy6.ache
+printf 'fn main() {\n print(1\n -2)\n}\n' > /tmp/ache-greedy7.ache
+printf 'fn main() {\n if true\n  && false {\n  print(1)\n } else {\n  print(2)\n }\n}\n' > /tmp/ache-greedy8.ache
+printf 'fn main() {\n let x = match 1\n  + 1 {\n  2 => 20\n  _ => 30\n }\n print(x)\n}\n' > /tmp/ache-greedy9.ache
+printf 'fn main() {\n print(match 0 - 1 {\n  1 => 10\n  -1 => 20\n  _ => 30\n })\n}\n' > /tmp/ache-greedy10.ache
+printf 'fn main() {\n let x = match 1 {\n  1 => 10 +\n   5\n  _ => 30\n }\n print(x)\n}\n' > /tmp/ache-greedy11.ache
+printf 'fn f() -> int {\n return 1\n -2\n}\nfn main() { print(f()) }\n' > /tmp/ache-greedy12.ache
+printf 'fn main() {\n if false { print(1) }\n else { print(2) }\n}\n' > /tmp/ache-greedy13.ache
+printf 'fn main() {\n for i in 0\n  ..3 {\n  print(i)\n }\n}\n' > /tmp/ache-greedy14.ache
+printf 'fn main() {\n let a = 1\n (2)\n print(a)\n}\n' > /tmp/ache-greedy15.ache
+printf 'fn main() {\n let x = 1\n\n // hi\n -2\n print(x)\n}\n' > /tmp/ache-greedy16.ache
+printf 'fn main() { let x = 1 - 2; print(x) }\n' > /tmp/ache-greedy17.ache
+printf 'struct P { x: int }\nfn main() {\n let p = P(1)\n let y = p\n .x\n print(y)\n}\n' > /tmp/ache-greedy18.ache
+printf 'fn main() {\n let x = 1\n +2\n print(x)\n}\n' > /tmp/ache-greedy19.ache
+printf 'fn main() {\n let mut x = 1\n x\n = 2\n print(x)\n}\n' > /tmp/ache-greedy20.ache
+printf 'fn main() {\n let x = match 1 {\n  1 => 10\n  + 5\n  _ => 30\n }\n print(x)\n}\n' > /tmp/ache-greedy21.ache
+printf 'fn main() {\n let xs = 0\n ..3\n print(1)\n}\n' > /tmp/ache-greedy22.ache
+printf 'fn main() {\n let x = 1\n ?\n print(x)\n}\n' > /tmp/ache-greedy23.ache
+printf 'let x = 1\n-2\nfn main() { print(x) }\n' > /tmp/ache-greedy24.ache
+printf 'struct P { x: int }\nfn main() {\n let p = P(1)\n let y = p\n ?.x\n print(y)\n}\n' > /tmp/ache-greedy25.ache
+printf 'fn main() {\n let mut i = 0\n while i < 1\n  && true {\n  i += 1\n }\n print(i)\n}\n' > /tmp/ache-greedy26.ache
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26; do
+    check_diff /tmp/ache-greedy$n.ache
+    emit_diff /tmp/ache-greedy$n.ache
+    se=0; ./seed/ache parse /tmp/ache-greedy$n.ache > /tmp/ache-seed.ast 2> /tmp/ache-seed.err || se=$?
+    ee=0; /tmp/ache-parse /tmp/ache-greedy$n.ache > /tmp/ache-self.ast 2> /tmp/ache-self.err || ee=$?
+    [ $se -eq $ee ] && [ $se -le 1 ] || { echo "FAIL greedy$n parse rc seed=$se self=$ee"; exit 1; }
+    diff /tmp/ache-seed.ast /tmp/ache-self.ast
+    diff /tmp/ache-seed.err /tmp/ache-self.err
+done
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 26; do
+    ./seed/ache check /tmp/ache-greedy$n.ache > /dev/null || { echo "FAIL greedy$n rejected"; exit 1; }
+done
+for n in 18 19 20 21 22 23 24 25; do
+    expect_fail 1 "greedy$n accepted" ./seed/ache check /tmp/ache-greedy$n.ache 2>/dev/null
+done
+./seed/ache check /tmp/ache-greedy19.ache 2> /tmp/ache-seed.err || true
+printf "error 3:2 expected expression, got '+'\n" | diff - /tmp/ache-seed.err
+./seed/ache emit-c /tmp/ache-greedy1.ache > /tmp/ache-greedy1.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-greedy1 /tmp/ache-greedy1.c
+printf '1\n' | diff - <(/tmp/ache-greedy1)
+./seed/ache emit-c /tmp/ache-greedy2.ache > /tmp/ache-greedy2.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-greedy2 /tmp/ache-greedy2.c
+printf '20\n' | diff - <(/tmp/ache-greedy2)
 # stage 2: the Ache-written emitter, compiled from its own output,
 # emits byte-identical C for itself again
 "$T/ache-emit" compiler/emit.ache > "$T/ache-stage2.c"
