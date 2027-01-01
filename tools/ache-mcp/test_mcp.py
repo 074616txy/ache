@@ -98,6 +98,63 @@ def main():
     assert amb["diagnostics"][0]["code"] == "ambiguous-type", amb
     print("PASS js refusal diagnostics")
 
+    # Go samples: convert + run against pinned expected output.
+    # No Go toolchain is assumed; differential_test must then
+    # report runtime-unavailable instead of faking a pass.
+    go_expected = {
+        "numtheory": "21\ntrue false\n343\n-3\n-1\n3.5 2\n",
+        "textstats": "4\nACHE!\nsmall\nthe\n"
+                     "6 words, top: three\nbaNAna baNANA\n"
+                     "xxx true true\n",
+        "arrays": "banana,fig,pear\n2 100 3\n121\n"
+                  "banana;fig;pear;\nbanana 1\nfig 2\npear 3\n"
+                  "12\n48\n7\n",
+    }
+    for sample, want_out in go_expected.items():
+        src = open(os.path.join(HERE, "samples",
+                                sample + ".go")).read()
+        conv = tool("convert_library",
+                    {"language": "go", "code": src,
+                     "name": sample})
+        assert conv["ok"], (sample, conv)
+        assert conv["check"]["ok"], (sample, conv)
+        ran = tool("run_ache", {"code": conv["ache_code"]})
+        assert ran["rc"] == 0 and ran["stdout"] == want_out, \
+            (sample, ran)
+        diff = tool("differential_test",
+                    {"language": "go", "code": src})
+        if diff.get("identical") is not True:
+            assert diff["stage"] == "runtime", (sample, diff)
+            assert diff["diagnostics"][0]["code"] == \
+                "runtime-unavailable", (sample, diff)
+        print("PASS convert+run go/%s (%.1fms, %d -> %d bytes)"
+              % (sample, conv["convert_ms"], conv["source_bytes"],
+                 conv["ache_bytes"]))
+
+    # Go refusals: goroutines, multiple returns, map order,
+    # pointers, interfaces.
+    go_bad = [
+        ("package main\nfunc main() { go f() }\n"
+         "func f() {}\n", "unsupported"),
+        ("package main\nfunc f() (int, int) { return 1, 2 }\n"
+         "func main() {}\n", "multiple-returns"),
+        ("package main\nimport \"fmt\"\nfunc main() {\n"
+         " m := map[string]int{\"a\": 1}\n"
+         " for k, v := range m { fmt.Println(k, v) }\n}\n",
+         "map-order"),
+        ("package main\nfunc f(p *int) {}\n"
+         "func main() {}\n", "unsupported-type"),
+        ("package main\ntype I interface{ M() }\n"
+         "func main() {}\n", "unsupported-type"),
+    ]
+    for code, want_code in go_bad:
+        r = tool("convert_library",
+                 {"language": "golang", "code": code})
+        assert not r["ok"], r
+        codes = [d["code"] for d in r["diagnostics"]]
+        assert want_code in codes, (want_code, r)
+    print("PASS go refusal diagnostics")
+
     # refusal is a clean diagnostic, not wrong code
     bad = tool("convert_library", {"language": "python", "code":
                "import os\n\ndef f(x):\n    return x + 1\n"})

@@ -20,6 +20,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from convert import convert_python, BUILTINS  # noqa: E402
 from convert_js import convert_javascript  # noqa: E402
+from convert_go import convert_go  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", ".."))
@@ -85,14 +86,20 @@ def with_source(code, fn):
 def tool_convert_library(a):
     lang = (a.get("language") or "").lower()
     code = a.get("code") or ""
-    if lang not in ("python", "py", "javascript", "js"):
+    if lang not in ("python", "py", "javascript", "js",
+                    "go", "golang"):
         return {"ok": False, "ache_code": None, "diagnostics": [{
             "line": 0, "code": "unsupported-language",
             "message": "language %r is not supported yet; "
-                       "supported: python, javascript" % lang}]}
+                       "supported: python, javascript, go"
+                       % lang}]}
     t0 = time.perf_counter()
-    convert = convert_javascript if lang in ("javascript", "js") \
-        else convert_python
+    if lang in ("javascript", "js"):
+        convert = convert_javascript
+    elif lang in ("go", "golang"):
+        convert = convert_go
+    else:
+        convert = convert_python
     r = convert(code, a.get("name") or "library")
     r["convert_ms"] = round((time.perf_counter() - t0) * 1000, 1)
     r["source_bytes"] = len(code.encode())
@@ -266,8 +273,16 @@ REFERENCE = {
     "traps": "Division/modulo by zero, out-of-bounds index, "
              "missing map key, chr out of range: print a message "
              "to stderr and exit 1. IO/usage errors exit 2.",
-    "conversion": "convert_library supports Python and "
-                  "JavaScript. Python: scalar functions, internal "
+    "conversion": "convert_library supports Python, "
+                  "JavaScript, and Go. Go: typed functions and "
+                  "value-receiver methods, structs, internal "
+                  "[]int/[]string slices and map[string]int, "
+                  "fmt/strings/strconv/sort/math subsets, "
+                  "truncating int division preserved, map "
+                  "zero-value reads and comma-ok, collect-keys "
+                  "map range only; goroutines, channels, "
+                  "interfaces, generics, pointers, and multiple "
+                  "returns refused. Python: scalar functions, internal "
                   "lists/dicts, simple classes as structs, "
                   "f-strings, floor-division/modulo semantics "
                   "preserved. JavaScript: function declarations, "
@@ -297,7 +312,20 @@ def tool_differential_test(a):
         return {"ok": False, "stage": "convert",
                 "diagnostics": conv["diagnostics"]}
     with tempfile.TemporaryDirectory(prefix="ache-mcp-") as d:
-        if lang in ("javascript", "js"):
+        if lang in ("go", "golang"):
+            go = os.environ.get("ACHE_GO") or shutil.which("go")
+            if not go:
+                return {"ok": False, "stage": "runtime",
+                        "diagnostics": [{
+                            "line": 0,
+                            "code": "runtime-unavailable",
+                            "message": "go toolchain not found on "
+                                       "PATH; cannot "
+                                       "differential-test go "
+                                       "(set ACHE_GO)"}]}
+            orig_path = os.path.join(d, "main.go")
+            argv = [go, "run", orig_path]
+        elif lang in ("javascript", "js"):
             node = os.environ.get("ACHE_NODE") or \
                 shutil.which("node")
             if not node:
@@ -319,7 +347,7 @@ def tool_differential_test(a):
         orig = run_limited(
             argv, timeout=30, cwd=d,
             as_limit=(8 << 30)
-            if argv[0].endswith("node") else (1 << 30))
+            if argv[0].endswith(("node", "go")) else (1 << 30))
     conv_run = tool_run_ache({"code": conv["ache_code"]})
     same = orig["stdout"] == conv_run.get("stdout") and \
         orig["rc"] == conv_run.get("rc")
@@ -350,7 +378,7 @@ TOOLS = [
      "Returns Ache code or per-line diagnostics for constructs that "
      "cannot be converted provably. Never guesses.",
      {"language": {"type": "string",
-                   "description": "Source language: python or javascript"},
+                   "description": "Source language: python, javascript, or go"},
       "code": {"type": "string", "description": "Full source code"},
       "name": {"type": "string", "description": "Library name"}},
      ["language", "code"], tool_convert_library),
