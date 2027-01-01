@@ -6,7 +6,7 @@ fn main() {
     let words: Vec<&str> = text.split_whitespace().collect();
     let mut counts: HashMap<String, i64> = HashMap::new();
     for w in &words {
-        *counts.entry(w.clone()).or_insert(0) += 1;
+        *counts.entry(w.to_string()).or_insert(0) += 1;
     }
     let mut keys: Vec<String> = counts.keys().cloned().collect();
     keys.sort();
@@ -21,9 +21,9 @@ fn main() {
     let mut best = "";
     let mut best_n = 0;
     for w in &words {
-        if counts[w] > best_n {
-            best = w;
-            best_n = counts[w];
+        if counts[*w] > best_n {
+            best = *w;
+            best_n = counts[*w];
         }
     }
     println!("{}", best);
