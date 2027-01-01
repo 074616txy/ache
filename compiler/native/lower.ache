@@ -27,7 +27,7 @@
 // return, global initializer, match binding -- deep-copies it
 // first, so no two bindings ever alias the same object.
 let mut rt = []
-let mut rt_count = 143
+let mut rt_count = 144
 let mut rt_used = []
 let mut globals_native = [""]
 let mut global_k = [0]
@@ -1399,7 +1399,7 @@ fn close_rt() {
         rt_dep(21, 2) rt_dep(21, 3) rt_dep(21, 4) rt_dep(21, 5) rt_dep(21, 7)
         rt_dep(22, 2) rt_dep(22, 5) rt_dep(22, 7)
         rt_dep(24, 1) rt_dep(24, 4) rt_dep(24, 5)
-        rt_dep(25, 2) rt_dep(25, 3) rt_dep(25, 4)
+        rt_dep(25, 2) rt_dep(25, 3) rt_dep(25, 4) rt_dep(25, 5)
         rt_dep(26, 2) rt_dep(26, 4)
         rt_dep(28, 2)
         rt_dep(29, 1) rt_dep(29, 2) rt_dep(29, 7) rt_dep(29, 27)
@@ -1489,6 +1489,8 @@ fn close_rt() {
         rt_dep(139, 18) rt_dep(139, 19) rt_dep(139, 30)
         rt_dep(139, 32)
         rt_dep(142, 2) rt_dep(142, 3)
+        rt_dep(143, 2) rt_dep(143, 3) rt_dep(143, 4) rt_dep(143, 18)
+        rt_dep(143, 19) rt_dep(143, 26)
         rt_dep(140, 5) rt_dep(140, 7) rt_dep(140, 18)
         rt_dep(140, 19)
         pass += 1
@@ -1996,8 +1998,7 @@ fn native_arity(name: string) -> int {
 }
 
 // Builtins used by the compiler, plus the map builtins. The upstream
-// parser only needs split("", ",") and join(parts, ""); do not
-// generalize these cases. Every builtin checks arity and argument
+// Every builtin checks arity and argument
 // kinds here, so a map (or anything else) in the wrong position is
 // a clean subset rejection, never silently wrong code.
 fn check_arity(name: string, nargs: int, want: int) {
@@ -2869,17 +2870,13 @@ fn call_native(i: int, stmt_pos: int) -> int {
             "ache_native_rt_" + name + "_float")])
         return 8
     } else if name == "split" {
-        if nargs != 2 || k != 2 || kinds[1] != 2 ||
-           ntext[nnext[f]] != "\"\"" || ntext[nnext[nnext[f]]] != "\",\"" {
-            fail_native("split outside compiler subset")
-        }
-        // split("", ",") is the empty array, as in the C backend;
-        // the compiler sources use it as an empty string array.
-        call_rt(18)
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 { fail_native("split type") }
+        call_rt(143)
         return 4
     } else if name == "join" {
-        if nargs != 2 || k != 4 || kinds[1] != 2 ||
-           ntext[nnext[nnext[f]]] != "\"\"" { fail_native("nonempty separator") }
+        check_arity(name, nargs, 2)
+        if k != 4 || kinds[1] != 2 { fail_native("join type") }
         call_rt(25)
         return 2
     } else {
@@ -3792,6 +3789,95 @@ fn native_stdin() {
 
 // Stable array header [length, capacity, elements]. Preserve the header
 // when the bump allocator grows the element buffer.
+// Push a fresh NUL-terminated copy of the len_slot bytes at
+// src_slot onto the string array in arr_slot. The copy is the
+// C behaviour; pieces never alias the source string.
+fn emit_push_piece(arr_slot: int, src_slot: int, len_slot: int,
+                   piece_slot: int) {
+    emit_mov_load_rbp(rdi, len_slot)
+    emit_inc_rr(rdi)
+    emit_call(rt[2])
+    emit_mov_store_rbp(piece_slot, rax)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_rbp(rsi, src_slot)
+    emit_mov_load_rbp(rdx, len_slot)
+    emit_call(rt[3])
+    emit_mov_load_rbp(rcx, piece_slot)
+    emit_mov_load_rbp(rax, len_slot)
+    emit_add_rr(rcx, rax)
+    emit_mov_byte_mem_imm(rcx, 0)
+    emit_mov_load_rbp(rdi, arr_slot)
+    emit_mov_load_rbp(rsi, piece_slot)
+    emit_call(rt[19])
+}
+
+fn native_split() {
+    // split(s, sep) -> string array: an empty s is the empty
+    // array whatever the separator, an empty separator yields
+    // [s], otherwise the pieces between non-overlapping
+    // separator hits, empty pieces included. The search reuses
+    // index_of on the remaining suffix. Slots: -8 string,
+    // -16 separator, -24 array, -32 pos, -40 separator length,
+    // -48 hit, -56 piece source, -64 piece length, -72 piece.
+    if rt_used[143] == 1 {
+    label_define(rt[143])
+    emit_prologue(9)
+    emit_spill_args(2)
+    emit_call(rt[18])
+    emit_mov_store_rbp(-24, rax)
+    emit_mov_load_rbp(r8, -8)
+    emit_movzx_byte_mem(rax, r8, 0)
+    emit_test_rr(rax, rax)
+    let split_done = label_new()
+    emit_jcc(4, split_done)
+    emit_mov_load_rbp(rdi, -16)
+    emit_call(rt[4])
+    emit_mov_store_rbp(-40, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-32, rax)
+    emit_mov_load_rbp(rax, -40)
+    emit_test_rr(rax, rax)
+    let split_loop = label_new()
+    emit_jcc(5, split_loop)
+    emit_mov_load_rbp(rax, -8)
+    emit_mov_store_rbp(-56, rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(rt[4])
+    emit_mov_store_rbp(-64, rax)
+    emit_push_piece(-24, -56, -64, -72)
+    emit_jmp(split_done)
+    label_define(split_loop)
+    emit_mov_load_rbp(rax, -8)
+    emit_mov_load_rbp(rcx, -32)
+    emit_add_rr(rax, rcx)
+    emit_mov_store_rbp(-56, rax)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_rbp(rsi, -16)
+    emit_call(rt[26])
+    emit_mov_store_rbp(-48, rax)
+    emit_test_rr(rax, rax)
+    let split_last = label_new()
+    emit_jcc(12, split_last)
+    emit_mov_store_rbp(-64, rax)
+    emit_push_piece(-24, -56, -64, -72)
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_load_rbp(rcx, -48)
+    emit_add_rr(rax, rcx)
+    emit_mov_load_rbp(rcx, -40)
+    emit_add_rr(rax, rcx)
+    emit_mov_store_rbp(-32, rax)
+    emit_jmp(split_loop)
+    label_define(split_last)
+    emit_mov_load_rbp(rdi, -56)
+    emit_call(rt[4])
+    emit_mov_store_rbp(-64, rax)
+    emit_push_piece(-24, -56, -64, -72)
+    label_define(split_done)
+    emit_mov_load_rbp(rax, -24)
+    emit_epilogue()
+    }
+}
+
 fn native_arrays() {
     if rt_used[18] == 1 {
     label_define(rt[18])
@@ -6987,53 +7073,111 @@ fn native_runtime() {
     native_dir()
     native_stdin()
     native_arrays()
+    native_split()
     native_io()
     native_maps()
-    // join(parts, ""): size first, then one allocation and one copy
-    // per part. Appending part by part copied the whole prefix each
-    // time and the arena kept every copy. Slots: -8 array, -16
-    // index, -24 total length, -32 result, -40 write cursor.
     if rt_used[25] == 1 {
+    // join(array, sep) -> string: the elements with sep
+    // between them, sized in one pass first. The total follows
+    // the C accounting (1 plus each element and one separator
+    // per element) with unsigned wrap checks trapping
+    // "join: result too large" as in C. Slots: -8 array,
+    // -16 separator, -24 total, -32 index, -40 result,
+    // -48 offset, -56 separator length, -64 element,
+    // -72 element length.
     label_define(rt[25])
-    emit_prologue(6)
-    emit_spill_args(1)
-    emit_xor_rr(rcx, rcx)
-    emit_mov_store_rbp(-16, rcx)
-    emit_mov_store_rbp(-24, rcx)
-    let measure = label_new()
-    let measured = label_new()
-    label_define(measure)
-    emit_join_part(measured)
+    emit_prologue(9)
+    emit_spill_args(2)
+    emit_mov_load_rbp(rdi, -16)
+    emit_call(rt[4])
+    emit_mov_store_rbp(-56, rax)
+    emit_mov_imm32(rax, 1)
+    emit_mov_store_rbp(-24, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-32, rax)
+    let join_sum = label_new()
+    let join_alloc = label_new()
+    label_define(join_sum)
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rcx, rcx, 0)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, join_alloc)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_indexed(rdi, rdi, rax, 3, 0)
     emit_call(rt[4])
     emit_mov_load_rbp(rcx, -24)
     emit_add_rr(rcx, rax)
-    emit_mov_store_rbp(-24, rcx)
-    emit_jmp(measure)
-    label_define(measured)
-    emit_mov_load_rbp(rdi, -24)
-    emit_inc_rr(rdi)
-    emit_call(rt[2])
-    emit_mov_store_rbp(-32, rax)
-    emit_mov_store_rbp(-40, rax)
-    emit_xor_rr(rcx, rcx)
-    emit_mov_store_rbp(-16, rcx)
-    let copy_loop = label_new()
-    let copied = label_new()
-    label_define(copy_loop)
-    emit_join_part(copied)
-    emit_mov_rr(rsi, rdi)
-    emit_call(rt[4])
-    emit_mov_rr(rdx, rax)
-    emit_mov_load_rbp(rdi, -40)
-    emit_mov_rr(rcx, rdi)
-    emit_add_rr(rcx, rax)
-    emit_mov_store_rbp(-40, rcx)
-    emit_call(rt[3])
-    emit_jmp(copy_loop)
-    label_define(copied)
-    emit_mov_load_rbp(rcx, -40)
-    emit_mov_byte_mem_imm(rcx, 0)
+    emit_mov_load_rbp(rax, -24)
+    emit_cmp_rr(rcx, rax)
+    emit_jcc(2, trap("join: result too large"))
+    emit_mov_load_rbp(rax, -56)
+    emit_add_rr(rax, rcx)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(2, trap("join: result too large"))
+    emit_mov_store_rbp(-24, rax)
     emit_mov_load_rbp(rax, -32)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-32, rax)
+    emit_jmp(join_sum)
+    label_define(join_alloc)
+    emit_mov_load_rbp(rdi, -24)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-40, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-48, rax)
+    emit_mov_store_rbp(-32, rax)
+    let join_copy = label_new()
+    let join_elem = label_new()
+    let join_done = label_new()
+    label_define(join_copy)
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rcx, rcx, 0)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, join_done)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, join_elem)
+    emit_mov_load_rbp(rdi, -40)
+    emit_mov_load_rbp(rax, -48)
+    emit_add_rr(rdi, rax)
+    emit_mov_load_rbp(rsi, -16)
+    emit_mov_load_rbp(rdx, -56)
+    emit_call(rt[3])
+    emit_mov_load_rbp(rax, -48)
+    emit_mov_load_rbp(rcx, -56)
+    emit_add_rr(rax, rcx)
+    emit_mov_store_rbp(-48, rax)
+    label_define(join_elem)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_rbp(rcx, -32)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_mov_store_rbp(-64, rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(rt[4])
+    emit_mov_store_rbp(-72, rax)
+    emit_mov_load_rbp(rdi, -40)
+    emit_mov_load_rbp(rax, -48)
+    emit_add_rr(rdi, rax)
+    emit_mov_load_rbp(rsi, -64)
+    emit_mov_load_rbp(rdx, -72)
+    emit_call(rt[3])
+    emit_mov_load_rbp(rax, -48)
+    emit_mov_load_rbp(rcx, -72)
+    emit_add_rr(rax, rcx)
+    emit_mov_store_rbp(-48, rax)
+    emit_mov_load_rbp(rax, -32)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-32, rax)
+    emit_jmp(join_copy)
+    label_define(join_done)
+    emit_mov_load_rbp(rcx, -40)
+    emit_mov_load_rbp(rax, -48)
+    emit_add_rr(rcx, rax)
+    emit_mov_byte_mem_imm(rcx, 0)
+    emit_mov_load_rbp(rax, -40)
     emit_epilogue()
     }
     // Deep recursion must fail with a diagnostic, as in the C
@@ -7078,19 +7222,6 @@ fn native_runtime() {
 // 65536-byte alternate signal stack.
 fn alt_stack_at() -> int {
     return 64 + 8 * len(globals_native) + 1024
-}
-
-// Load the next part into rdi and advance, or jump to done.
-fn emit_join_part(done: int) {
-    emit_mov_load_rbp(rdi, -8)
-    emit_mov_load_rbp(rcx, -16)
-    emit_mov_load_mem(rax, rdi, 0)
-    emit_cmp_rr(rcx, rax)
-    emit_jcc(13, done)
-    emit_mov_load_mem(rdi, rdi, 16)
-    emit_mov_load_indexed(rdi, rdi, rcx, 3, 0)
-    emit_inc_rr(rcx)
-    emit_mov_store_rbp(-16, rcx)
 }
 
 fn reserve_frame() -> int {
