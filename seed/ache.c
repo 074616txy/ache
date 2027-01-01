@@ -921,6 +921,8 @@ static int infer(int idx) {
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) return TY_STR;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"repeat",6)) return TY_STR;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"parse_int",9)) return TY_INT;
+                if (nodes[f].n==12 && !strncmp(nodes[f].s,"parse_int_or",12)) return TY_INT;
+                if (nodes[f].n==14 && !strncmp(nodes[f].s,"parse_float_or",14)) return TY_FLOAT;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"parse_float",11)) return TY_FLOAT;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"str_float",9)) return TY_STR;
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"chr",3)) return TY_STR;
@@ -1656,6 +1658,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==3 && !strncmp(nodes[f].s,"chr",3)) ||
                         (nodes[f].n==3 && !strncmp(nodes[f].s,"str",3)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"parse_int",9)) ||
+                        (nodes[f].n==12 && !strncmp(nodes[f].s,"parse_int_or",12)) ||
+                        (nodes[f].n==14 && !strncmp(nodes[f].s,"parse_float_or",14)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"parse_float",11)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"str_float",9)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) ||
@@ -2959,6 +2963,7 @@ static void check_expr(int idx) {
                     {"join",2,{TY_ARR_STR,TY_STR,0}}, {"split",2,{TY_STR,TY_STR,0}},
                     {"chr",1,{TY_INT,0,0}}, {"str",1,{TY_INT,0,0}},
                     {"parse_int",1,{TY_STR,0,0}}, {"parse_float",1,{TY_STR,0,0}},
+                    {"parse_int_or",2,{TY_STR,TY_INT,0}}, {"parse_float_or",2,{TY_STR,TY_FLOAT,0}},
                     {"str_float",1,{TY_FLOAT,0,0}},
                     {"starts_with",2,{TY_STR,TY_STR,0}},
                     {"index_of_from",3,{TY_STR,TY_STR,TY_INT}},
@@ -3192,9 +3197,7 @@ static void register_structs(int prog) {
 static int is_builtin_name(const char *s, size_t n) {
     static const char *names[] = {
         "print","len","push","pop","remove_at","insert","clear","truncate","swap","read_file","write_file","arg","arg_count",
-        "byte_at","slice","eprint","exit","map_new","map_get","map_get_or","map_has",
-        "map_set","map_len","join","split","chr","str","parse_int",
-        "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with", "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right", "upper", "lower", "map_keys", "parse_float", "str_float", "fields", "to_int", "to_float"
+        "byte_at", "slice", "eprint", "exit", "map_new", "map_get", "map_get_or", "map_has", "map_set", "map_len", "join", "split", "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with", "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right", "upper", "lower", "map_keys", "parse_float", "str_float", "fields", "to_int", "to_float", "parse_int_or", "parse_float_or"
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","sort_strings","reverse","list_dir",
@@ -4057,22 +4060,44 @@ static void gen_program(int prog) {
            "  return (int)fwrite(buf, 1, (size_t)n + 1, stderr);\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_parse_int(const char* s) {\n"
+           "static __attribute__((unused)) const char* ache_str(int64_t v) { char* r = malloc(32); snprintf(r, 32, \"%%lld\", (long long)v); return r; }\n"
+           "/* parse_int_or(s, d) is parse_int with a fallback instead of a\n"
+           "   trap: the same strict grammar (surrounding whitespace and a\n"
+           "   sign, nothing else), and d for anything parse_int rejects,\n"
+           "   out-of-range included. One try-helper backs both, so the\n"
+           "   grammar cannot drift; *range tells the trap which of its\n"
+           "   two messages to print. */\n"
+           "static bool ache_try_parse_int(const char* s, int64_t* out, int* range) {\n"
            "  const char* p = s;\n"
+           "  *range = 0;\n"
            "  while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n"
            "  int neg = 0;\n"
            "  if (*p == '+' || *p == '-') { neg = *p == '-'; p++; }\n"
-           "  if (*p < '0' || *p > '9') { fprintf(stderr, \"parse_int: invalid integer\\n\"); exit(1); }\n"
+           "  if (*p < '0' || *p > '9') return false;\n"
            "  uint64_t lim = neg ? 9223372036854775808ULL : 9223372036854775807ULL;\n"
            "  uint64_t v = 0;\n"
            "  while (*p >= '0' && *p <= '9') {\n"
            "    uint64_t d = (uint64_t)(*p++ - '0');\n"
-           "    if (v > (lim - d) / 10) { fprintf(stderr, \"parse_int: integer out of range\\n\"); exit(1); }\n"
+           "    if (v > (lim - d) / 10) { *range = 1; return false; }\n"
            "    v = v * 10 + d;\n"
            "  }\n"
            "  while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n"
-           "  if (*p) { fprintf(stderr, \"parse_int: invalid integer\\n\"); exit(1); }\n"
-           "  if (neg) return v == 9223372036854775808ULL ? INT64_MIN : -(int64_t)v;\n"
-           "  return (int64_t)v;\n"
+           "  if (*p) return false;\n"
+           "  if (neg) *out = v == 9223372036854775808ULL ? INT64_MIN : -(int64_t)v;\n"
+           "  else *out = (int64_t)v;\n"
+           "  return true;\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_parse_int(const char* s) {\n"
+           "  int64_t v; int range;\n"
+           "  if (!ache_try_parse_int(s, &v, &range)) {\n"
+           "    fprintf(stderr, range ? \"parse_int: integer out of range\\n\" : \"parse_int: invalid integer\\n\");\n"
+           "    exit(1);\n"
+           "  }\n"
+           "  return v;\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_parse_int_or(const char* s, int64_t d) {\n"
+           "  int64_t v; int range;\n"
+           "  return ache_try_parse_int(s, &v, &range) ? v : d;\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_str_float(double x) {\n"
            "  char* r = malloc(64);\n"
@@ -4143,18 +4168,22 @@ static void gen_program(int prog) {
            "  *o = 0;\n"
            "  return r;\n"
            "}\n"
-           "static __attribute__((unused)) double ache_parse_float(const char* s) {\n"
+           "/* parse_float_or(s, d) is parse_float with a fallback instead\n"
+           "   of NaN -- which parse_float also returns for the valid\n"
+           "   spelling \"nan\", so a caller could not tell a failed parse\n"
+           "   from a parsed NaN. One try-helper backs both: a valid\n"
+           "   \"nan\"/\"inf\" still parses to nan/inf, only invalid input\n"
+           "   falls back. */\n"
+           "static bool ache_try_parse_float(const char* s, double* out) {\n"
            "  const char* p = s;\n"
            "  while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n"
            "  const char* q = p;\n"
            "  while (*q) q++;\n"
            "  while (q > p && (q[-1] == ' ' || q[-1] == '\\t' || q[-1] == '\\n' || q[-1] == '\\r')) q--;\n"
-           "  uint64_t bits = 0x7ff8000000000000ULL;\n"
-           "  double nan_v;\n"
-           "  memcpy(&nan_v, &bits, 8);\n"
-           "  if ((q - p == 3 && !strncmp(p, \"inf\", 3)) || (q - p == 4 && !strncmp(p, \"+inf\", 4))) { bits = 0x7ff0000000000000ULL; memcpy(&nan_v, &bits, 8); return nan_v; }\n"
-           "  if (q - p == 4 && !strncmp(p, \"-inf\", 4)) { bits = 0xfff0000000000000ULL; memcpy(&nan_v, &bits, 8); return nan_v; }\n"
-           "  if (q - p == 3 && !strncmp(p, \"nan\", 3)) return nan_v;\n"
+           "  uint64_t bits;\n"
+           "  if ((q - p == 3 && !strncmp(p, \"inf\", 3)) || (q - p == 4 && !strncmp(p, \"+inf\", 4))) { bits = 0x7ff0000000000000ULL; memcpy(out, &bits, 8); return true; }\n"
+           "  if (q - p == 4 && !strncmp(p, \"-inf\", 4)) { bits = 0xfff0000000000000ULL; memcpy(out, &bits, 8); return true; }\n"
+           "  if (q - p == 3 && !strncmp(p, \"nan\", 3)) { bits = 0x7ff8000000000000ULL; memcpy(out, &bits, 8); return true; }\n"
            "  const char* t = p;\n"
            "  if (t < q && (*t == '+' || *t == '-')) t++;\n"
            "  int ndig = 0;\n"
@@ -4163,16 +4192,28 @@ static void gen_program(int prog) {
            "    t++;\n"
            "    while (t < q && *t >= '0' && *t <= '9') { t++; ndig++; }\n"
            "  }\n"
-           "  if (!ndig) return nan_v;\n"
+           "  if (!ndig) return false;\n"
            "  if (t < q && (*t == 'e' || *t == 'E')) {\n"
            "    t++;\n"
            "    if (t < q && (*t == '+' || *t == '-')) t++;\n"
            "    int edig = 0;\n"
            "    while (t < q && *t >= '0' && *t <= '9') { t++; edig++; }\n"
-           "    if (!edig) return nan_v;\n"
+           "    if (!edig) return false;\n"
            "  }\n"
-           "  if (t != q) return nan_v;\n"
-           "  return strtod(s, 0);\n"
+           "  if (t != q) return false;\n"
+           "  *out = strtod(s, 0);\n"
+           "  return true;\n"
+           "}\n"
+           "static __attribute__((unused)) double ache_parse_float(const char* s) {\n"
+           "  double v;\n"
+           "  if (ache_try_parse_float(s, &v)) return v;\n"
+           "  uint64_t bits = 0x7ff8000000000000ULL;\n"
+           "  memcpy(&v, &bits, 8);\n"
+           "  return v;\n"
+           "}\n"
+           "static __attribute__((unused)) double ache_parse_float_or(const char* s, double d) {\n"
+           "  double v;\n"
+           "  return ache_try_parse_float(s, &v) ? v : d;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_starts_with(const char* s, const char* p) { return !strncmp(s, p, (size_t)ache_str_len(p)); }\n"
            "static __attribute__((unused)) bool ache_contains(const char* s, const char* p) { return strstr(s, p) != 0; }\n"
