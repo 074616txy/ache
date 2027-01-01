@@ -74,7 +74,7 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-structs /tmp/ache-structs.c
 /tmp/ache-structs | diff - tests/structs.expected
 ./seed/ache emit-c examples/io.ache > /tmp/ache-io.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-io /tmp/ache-io.c
-/tmp/ache-io 2>/dev/null | diff - tests/io.expected
+(cd /tmp && /tmp/ache-io) 2>/dev/null | diff - tests/io.expected
 ./seed/ache emit-c examples/maps.ache > /tmp/ache-maps.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-maps /tmp/ache-maps.c
 /tmp/ache-maps | diff - tests/maps.expected
@@ -3176,7 +3176,7 @@ expect_fail 1 "duplicate label accepted" /tmp/ache-elf-dup /tmp/ache-dup-out 2>/
 if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
     rmdir /tmp/ache-native-demo-dir 2>/dev/null || true
     rm -f /tmp/ache-native-demo-file /tmp/ache-native-demo-moved
-    rc=0; out=$(/tmp/ache-hello) || rc=$?
+    rc=0; out=$(cd /tmp && /tmp/ache-hello) || rc=$?
     [ "$out" = "hello
 55
 42

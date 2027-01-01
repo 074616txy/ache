@@ -1,8 +1,8 @@
 fn main() {
     print(arg_count() >= 1)
-    let ok = write_file("/tmp/ache-io-test.txt", "ache io works")
+    let ok = write_file("ache-io-test.txt", "ache io works")
     print(ok)
-    let data = read_file("/tmp/ache-io-test.txt")
+    let data = read_file("ache-io-test.txt")
     print(data)
     print(len(data))
     print(byte_at(data, 0))
