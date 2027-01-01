@@ -4224,7 +4224,7 @@ else
     echo "SKIP pe structural (python3 not found)"
 fi
 # Windows driver: compiler/native/win.ache lowers the
-# int/fn/print/array/string subset to a PE32+ executable,
+# int/fn/print/array/string/map subset to a PE32+ executable,
 # assembled by
 # markers like the ELF native compiler (parser, PE encoder
 # and writer, subset lowering) and seed-compiled. The
@@ -4249,6 +4249,7 @@ fn fib(n: int) -> int {
 }
 let mut total = 0
 let greeting = "hello, windows"
+let mut counts = map_new()
 fn main() -> int {
     print(greeting)
     let mut i = 0
@@ -4308,6 +4309,34 @@ fn main() -> int {
     print(len(words))
     print(words[2] == "three")
     print(len(words[0]))
+    let mut m = map_new()
+    map_set(m, "banana", 2)
+    map_set(m, "apple", 5)
+    map_set(m, "cherry", 1)
+    map_set(m, "apple", 7)
+    print(map_get(m, "apple"))
+    print(map_has(m, "rust"))
+    print(map_len(m))
+    for k in map_keys(m) {
+        print(k + "=" + str(map_get(m, k)))
+    }
+    i = 0
+    while i < 500 {
+        map_set(m, "k" + str(i), i * 2)
+        i += 1
+    }
+    print(map_len(m))
+    print(map_get(m, "k499"))
+    map_set(counts, "bumps", 1)
+    map_set(counts, "bumps", map_get(counts, "bumps") + 1)
+    print(map_get(counts, "bumps"))
+    let alias = m
+    print(map_len(alias))
+    let mut cloned = copy(m)
+    map_set(cloned, "apple", 99)
+    print(map_get(m, "apple"))
+    print(map_get(cloned, "apple"))
+    print(len(map_keys(map_new())))
     return 7
 }
 EOF
@@ -4375,6 +4404,22 @@ for src in \
     'fn main() { print(slice("a", 1)) }' \
     'fn main() { print(byte_at("a", "b")) }' \
     'fn main() { print(chr("a")) }' \
+    'fn main() { let m = map_new() map_set(m, "a", 1) }' \
+    'fn main() { map_set(map_new(), "a", 1) }' \
+    'let g = map_new() fn main() { map_set(g, "a", 1) }' \
+    'fn main() { let m = map_new() let mut n = m map_set(n, "a", 1) }' \
+    'let g = map_new() fn main() { let mut n = g map_set(n, "a", 1) }' \
+    'fn main() { let mut m = map_new() print(m) }' \
+    'fn main() { let mut m = map_new() let n = map_new() print(m == n) }' \
+    'fn main() { let mut m = map_new() print(len(m)) }' \
+    'fn main() { let mut m = map_new() print(m["a"]) }' \
+    'fn main() { let mut m = map_new() for k in m { print(k) } }' \
+    'fn main() { let mut m = map_new() print(map_get(m, 1)) }' \
+    'fn main() { let mut m = map_new() print(map_get(m)) }' \
+    'fn main() { let mut m = map_new() map_set(m, "a", "b") }' \
+    'fn main() { print(map_keys(1)) }' \
+    'fn main() { let mut xs = [1] map_set(xs, "a", 1) }' \
+    'fn main() { let mut m = map_new() print(map_set(m, "a", 1)) }' \
     'fn main() { let mut s = "a" s += 1 print(s) }' \
     'fn main() { let xs = ["a"] push(xs, "b") }' \
     'fn main() { let xs = ["a"] xs[0] = "b" }' \
@@ -4485,6 +4530,7 @@ for s in [b"hello, windows", b"division by zero",
           b"byte index out of bounds",
           b"chr out of range",
           b"repeat: result too large",
+          b"key not found: ", b"banana", b"apple",
           b"one", b"three", b"changed",
           b"out of memory"]:
     if s not in data_bytes:
@@ -4534,6 +4580,8 @@ if command -v objdump > /dev/null 2>&1; then
         "$T/ache-win.objdump-full" || { echo "FAIL win objdump indexed addressing"; exit 1; }
     grep -Eq 'movzx[[:space:]]+r8d,BYTE PTR \[r14\+rax\*1\+0x0\]' \
         "$T/ache-win.objdump-full" || { echo "FAIL win objdump byte load"; exit 1; }
+    grep -Eq 'shr[[:space:]]+r8,0x21' \
+        "$T/ache-win.objdump-full" || { echo "FAIL win objdump hash shift"; exit 1; }
     grep -Eq 'mov[[:space:]]+BYTE PTR \[r14\+rax\*1\+0x0\],r8b' \
         "$T/ache-win.objdump-full" || { echo "FAIL win objdump byte store"; exit 1; }
 else
@@ -4716,7 +4764,7 @@ else
 fi
 
 # macOS driver: compiler/native/mac.ache lowers the
-# int/fn/print/array/string subset to an arm64 Mach-O
+# int/fn/print/array/string/map subset to an arm64 Mach-O
 # executable,
 # assembled by markers like the Windows driver (parser,
 # Mach-O encoder and writer, subset lowering) and
@@ -4743,6 +4791,7 @@ fn fib(n: int) -> int {
 }
 let mut total = 0
 let greeting = "hello, macos"
+let mut counts = map_new()
 fn main() -> int {
     print(greeting)
     let mut i = 0
@@ -4806,6 +4855,34 @@ fn main() -> int {
     print(len(words))
     print(words[2] == "three")
     print(len(words[0]))
+    let mut m = map_new()
+    map_set(m, "banana", 2)
+    map_set(m, "apple", 5)
+    map_set(m, "cherry", 1)
+    map_set(m, "apple", 7)
+    print(map_get(m, "apple"))
+    print(map_has(m, "rust"))
+    print(map_len(m))
+    for k in map_keys(m) {
+        print(k + "=" + str(map_get(m, k)))
+    }
+    i = 0
+    while i < 500 {
+        map_set(m, "k" + str(i), i * 2)
+        i += 1
+    }
+    print(map_len(m))
+    print(map_get(m, "k499"))
+    map_set(counts, "bumps", 1)
+    map_set(counts, "bumps", map_get(counts, "bumps") + 1)
+    print(map_get(counts, "bumps"))
+    let alias = m
+    print(map_len(alias))
+    let mut cloned = copy(m)
+    map_set(cloned, "apple", 99)
+    print(map_get(m, "apple"))
+    print(map_get(cloned, "apple"))
+    print(len(map_keys(map_new())))
     return 7
 }
 EOF
@@ -4870,6 +4947,22 @@ for src in \
     'fn main() { print(slice("a", 1)) }' \
     'fn main() { print(byte_at("a", "b")) }' \
     'fn main() { print(chr("a")) }' \
+    'fn main() { let m = map_new() map_set(m, "a", 1) }' \
+    'fn main() { map_set(map_new(), "a", 1) }' \
+    'let g = map_new() fn main() { map_set(g, "a", 1) }' \
+    'fn main() { let m = map_new() let mut n = m map_set(n, "a", 1) }' \
+    'let g = map_new() fn main() { let mut n = g map_set(n, "a", 1) }' \
+    'fn main() { let mut m = map_new() print(m) }' \
+    'fn main() { let mut m = map_new() let n = map_new() print(m == n) }' \
+    'fn main() { let mut m = map_new() print(len(m)) }' \
+    'fn main() { let mut m = map_new() print(m["a"]) }' \
+    'fn main() { let mut m = map_new() for k in m { print(k) } }' \
+    'fn main() { let mut m = map_new() print(map_get(m, 1)) }' \
+    'fn main() { let mut m = map_new() print(map_get(m)) }' \
+    'fn main() { let mut m = map_new() map_set(m, "a", "b") }' \
+    'fn main() { print(map_keys(1)) }' \
+    'fn main() { let mut xs = [1] map_set(xs, "a", 1) }' \
+    'fn main() { let mut m = map_new() print(map_set(m, "a", 1)) }' \
     'fn main() { let mut s = "a" s += 1 print(s) }' \
     'fn main() { let xs = ["a"] push(xs, "b") }' \
     'fn main() { let xs = ["a"] xs[0] = "b" }' \
@@ -4971,6 +5064,7 @@ for s in [b"hello, macos", b"division by zero",
           b"byte index out of bounds",
           b"chr out of range",
           b"repeat: result too large",
+          b"key not found: ", b"banana", b"apple",
           b"one", b"three", b"changed",
           b"out of memory"]:
     if s not in data_bytes:
@@ -5041,6 +5135,8 @@ if [ -n "$LLVM_OBJDUMP" ]; then
         "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump byte load"; exit 1; }
     grep -Eq 'strb[[:space:]]+w[0-9]+, \[x[0-9]+, x[0-9]+\]' \
         "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump byte store"; exit 1; }
+    grep -Eq 'lsr[[:space:]]+x2, x0, #33' \
+        "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump hash shift"; exit 1; }
     if grep -q '<unknown>' "$T/ache-mac.objdump-d"; then
         echo "FAIL mac objdump unknown instruction"; exit 1
     fi
