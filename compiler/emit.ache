@@ -3999,20 +3999,23 @@ fn gen_call(idx: int) {
             cg_die("print takes exactly one argument", idx)
         }
         let ty = infer(argi)
+        // a float prints exactly as str_float formats it
+        // (shortest round-trip), never %g's six digits
         let mut fmt = "%lld"
-        if ty == 3 {
+        if ty == 3 || ty == 1 {
             fmt = "%s"
-        } else if ty == 1 {
-            fmt = "%g"
         } else if ty == 2 {
             fmt = "%d"
         }
         w("printf(\"" + fmt + "\\n\", ")
+        if ty == 1 {
+            w("ache_str_float(")
+        }
         if ty == 0 || ty == 5 {
             w("(long long)(")
         }
         gen_expr(argi)
-        if ty == 0 || ty == 5 {
+        if ty == 1 || ty == 0 || ty == 5 {
             w(")")
         }
         w(")")
@@ -4171,23 +4174,21 @@ fn gen_call(idx: int) {
         let argi = nnext[f]
         let ty = infer(argi)
         let mut fmt = "%lld"
-        if ty == 3 {
+        if ty == 3 || ty == 1 {
             fmt = "%s"
-        } else if ty == 1 {
-            fmt = "%g"
         }
         let mut ety = "long long"
-        if ty == 3 {
+        if ty == 3 || ty == 1 {
             ety = "const char*"
-        } else if ty == 1 {
-            ety = "double"
         }
         w("({ " + ety + " _ache_eprint_v = ")
-        if ty != 3 && ty != 1 {
+        if ty == 1 {
+            w("ache_str_float(")
+        } else if ty != 3 {
             w("(long long)(")
         }
         gen_expr(argi)
-        if ty != 3 && ty != 1 {
+        if ty != 3 {
             w(")")
         }
         w("; fflush(stdout); fprintf(stderr, \"" + fmt + "\\n\", _ache_eprint_v); })")
