@@ -405,6 +405,84 @@ printf 'fn main() { print("a\\qb") }\n' > /tmp/ache-badesc.ache
 expect_fail 1 "seed lexer accepted bad escape" ./seed/ache lex /tmp/ache-badesc.ache > /dev/null 2>&1
 expect_fail 1 "ache lexer accepted bad escape" /tmp/ache-lex /tmp/ache-badesc.ache > /dev/null 2>&1
 expect_fail 1 "ache parser accepted bad escape" /tmp/ache-parse /tmp/ache-badesc.ache > /dev/null 2>&1
+# CR is a line terminator, not plain whitespace: a // comment ended
+# by CR alone must not swallow the rest of the program, and LF, CR
+# and CRLF (counted once) all give the same tokens, diagnostics and
+# line numbers in seed and Ache lexer/parser alike
+printf '// comment\r fn main() { print(42) }\r' > /tmp/ache-crcomment.ache
+./seed/ache lex /tmp/ache-crcomment.ache > /tmp/ache-seed.tokens 2> /tmp/ache-seed.err
+[ ! -s /tmp/ache-seed.err ] || { echo "FAIL CR comment stderr not empty"; exit 1; }
+printf 'KW 2:2 fn\nIDENT 2:5 main\nOP 2:9 (\nOP 2:10 )\nOP 2:12 {\nIDENT 2:14 print\nOP 2:19 (\nINT 2:20 42\nOP 2:22 )\nOP 2:24 }\nEOF 3:1 \n' | diff - /tmp/ache-seed.tokens
+/tmp/ache-lex /tmp/ache-crcomment.ache > /tmp/ache-self.tokens 2> /tmp/ache-self.err
+diff /tmp/ache-seed.tokens /tmp/ache-self.tokens
+diff /tmp/ache-seed.err /tmp/ache-self.err
+./seed/ache parse /tmp/ache-crcomment.ache > /tmp/ache-seed.ast 2> /tmp/ache-seed.err
+/tmp/ache-parse /tmp/ache-crcomment.ache > /tmp/ache-self.ast 2> /tmp/ache-self.err
+diff /tmp/ache-seed.ast /tmp/ache-self.ast
+diff /tmp/ache-seed.err /tmp/ache-self.err
+/tmp/ache-seedlex /tmp/ache-crcomment.ache > /tmp/ache-seedlex.tokens
+printf 'KW 2:2 fn\nIDENT 2:5 main\nOP 2:9 (\nOP 2:10 )\nOP 2:12 {\nIDENT 2:14 print\nOP 2:19 (\nINT 2:20 42\nOP 2:22 )\nOP 2:24 }\nEOF 3:1\n' | diff - /tmp/ache-seedlex.tokens
+# a CR-only program lexes exactly like its LF and CRLF spellings
+# (CRLF is one terminator, never two lines) and runs
+printf 'fn main() {\r print(42)\r}\r' > /tmp/ache-cronly.ache
+printf 'fn main() {\n print(42)\n}\n' > /tmp/ache-lfonly.ache
+printf 'fn main() {\r\n print(42)\r\n}\r\n' > /tmp/ache-crlf.ache
+./seed/ache lex /tmp/ache-cronly.ache > /tmp/ache-cr.tokens 2> /tmp/ache-seed.err
+[ ! -s /tmp/ache-seed.err ] || { echo "FAIL CR-only stderr not empty"; exit 1; }
+printf 'KW 1:1 fn\nIDENT 1:4 main\nOP 1:8 (\nOP 1:9 )\nOP 1:11 {\nIDENT 2:2 print\nOP 2:7 (\nINT 2:8 42\nOP 2:10 )\nOP 3:1 }\nEOF 4:1 \n' | diff - /tmp/ache-cr.tokens
+./seed/ache lex /tmp/ache-lfonly.ache | diff - /tmp/ache-cr.tokens
+./seed/ache lex /tmp/ache-crlf.ache | diff - /tmp/ache-cr.tokens
+/tmp/ache-lex /tmp/ache-cronly.ache | diff - /tmp/ache-cr.tokens
+/tmp/ache-lex /tmp/ache-crlf.ache | diff - /tmp/ache-cr.tokens
+./seed/ache emit-c /tmp/ache-cronly.ache > /tmp/ache-cronly.c 2> /tmp/ache-seed.err
+[ ! -s /tmp/ache-seed.err ] || { echo "FAIL CR-only emit stderr not empty"; exit 1; }
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-cronly /tmp/ache-cronly.c
+[ "$(/tmp/ache-cronly 2> /tmp/ache-cronly.err)" = "42" ] && [ ! -s /tmp/ache-cronly.err ] || { echo "FAIL CR-only program output"; exit 1; }
+./seed/ache emit-c /tmp/ache-crcomment.ache > /tmp/ache-crcomment.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-crcomment /tmp/ache-crcomment.c
+[ "$(/tmp/ache-crcomment)" = "42" ] || { echo "FAIL CR comment program output"; exit 1; }
+# diagnostics after CR, CRLF and mixed terminators name the same
+# line:col in seed and Ache alike, exit 1, nothing on stdout
+printf 'fn main() {\r print(@)\r}\r' > /tmp/ache-crdiag.ache
+printf 'fn main() {\r\n print(@)\r\n}\r\n' > /tmp/ache-crlfdiag.ache
+printf '// c\r// d\r\nfn main() { print(@) }\n' > /tmp/ache-mixdiag.ache
+printf '\r\r\n\nfn main() { print(@) }' > /tmp/ache-linesdiag.ache
+for spec in 'crdiag 2:8' 'crlfdiag 2:8' 'mixdiag 3:19' 'linesdiag 4:19'; do
+    set -- $spec
+    se=0; ./seed/ache lex /tmp/ache-$1.ache > /tmp/ache-seed.out 2> /tmp/ache-seed.err || se=$?
+    ee=0; /tmp/ache-lex /tmp/ache-$1.ache > /tmp/ache-self.out 2> /tmp/ache-self.err || ee=$?
+    [ $se -eq 1 ] && [ $ee -eq 1 ] || { echo "FAIL $1 exit ($se/$ee)"; exit 1; }
+    [ ! -s /tmp/ache-seed.out ] && [ ! -s /tmp/ache-self.out ] || { echo "FAIL $1 stdout not empty"; exit 1; }
+    printf "error $2 unexpected character '@'\n" | diff - /tmp/ache-seed.err
+    diff /tmp/ache-seed.err /tmp/ache-self.err
+done
+# inside a string a raw CR stays data (the \\r escape spells the
+# same byte): it neither terminates the string nor advances the
+# line, only the column, in seed and Ache alike. A raw CRLF still
+# hits the LF and is unterminated, and a backslash before a raw
+# CR is an invalid escape, not a line continuation.
+printf 'fn main() { print("a\rb") }\r' > /tmp/ache-crstring.ache
+./seed/ache lex /tmp/ache-crstring.ache > /tmp/ache-seed.tokens 2> /tmp/ache-seed.err
+[ ! -s /tmp/ache-seed.err ] || { echo "FAIL CR string stderr not empty"; exit 1; }
+grep -qx 'STRING 1:19 "a\\x0db"' /tmp/ache-seed.tokens || { echo "FAIL CR string token"; cat /tmp/ache-seed.tokens; exit 1; }
+grep -qx 'EOF 2:1 ' /tmp/ache-seed.tokens || { echo "FAIL CR string EOF position"; cat /tmp/ache-seed.tokens; exit 1; }
+/tmp/ache-lex /tmp/ache-crstring.ache > /tmp/ache-self.tokens 2> /tmp/ache-self.err
+diff /tmp/ache-seed.tokens /tmp/ache-self.tokens
+diff /tmp/ache-seed.err /tmp/ache-self.err
+printf 'fn main() { print("a\r\nb") }\n' > /tmp/ache-rawcrlf.ache
+se=0; ./seed/ache lex /tmp/ache-rawcrlf.ache > /tmp/ache-seed.out 2> /tmp/ache-seed.err || se=$?
+ee=0; /tmp/ache-lex /tmp/ache-rawcrlf.ache > /tmp/ache-self.out 2> /tmp/ache-self.err || ee=$?
+[ $se -eq 1 ] && [ $ee -eq 1 ] || { echo "FAIL rawcrlf exit ($se/$ee)"; exit 1; }
+[ ! -s /tmp/ache-seed.out ] && [ ! -s /tmp/ache-self.out ] || { echo "FAIL rawcrlf stdout not empty"; exit 1; }
+printf 'error 1:19 unterminated string\n' | diff - /tmp/ache-seed.err
+diff /tmp/ache-seed.err /tmp/ache-self.err
+printf 'fn main() { print("a\\\rb") }\n' > /tmp/ache-bscr.ache
+se=0; ./seed/ache lex /tmp/ache-bscr.ache > /tmp/ache-seed.out 2> /tmp/ache-seed.err || se=$?
+ee=0; /tmp/ache-lex /tmp/ache-bscr.ache > /tmp/ache-self.out 2> /tmp/ache-self.err || ee=$?
+[ $se -eq 1 ] && [ $ee -eq 1 ] || { echo "FAIL bscr exit ($se/$ee)"; exit 1; }
+[ ! -s /tmp/ache-seed.out ] && [ ! -s /tmp/ache-self.out ] || { echo "FAIL bscr stdout not empty"; exit 1; }
+printf '%s\n' "error 1:21 invalid escape sequence '\\\\x0d'" | diff - /tmp/ache-seed.err
+diff /tmp/ache-seed.err /tmp/ache-self.err
 # a UTF-8 BOM is skipped, and characters outside the operator whitelist
 # are lex errors: seed and Ache lexer agree on stdout, stderr and exit
 printf '\357\273\277fn main() { print(1) }\n' > /tmp/ache-bom.ache
@@ -1001,6 +1079,11 @@ emit_diff /tmp/ache-exprtrap.ache
 check_diff /tmp/ache-badesc.ache
 emit_diff /tmp/ache-badesc.ache
 emit_diff /tmp/ache-escapes.ache
+# the checker and emitter mirrors scan CR line endings the same way
+for f in crcomment cronly crlf crdiag crstring; do
+    check_diff /tmp/ache-$f.ache
+    emit_diff /tmp/ache-$f.ache
+done
 # stage 2: the Ache-written emitter, compiled from its own output,
 # emits byte-identical C for itself again
 /tmp/ache-emit compiler/emit.ache > /tmp/ache-stage2.c

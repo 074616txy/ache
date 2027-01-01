@@ -83,7 +83,25 @@ static const char *keywords[] = {
 };
 static int peek(void) { return pos < srclen ? (unsigned char)src[pos] : 0; }
 static int peek2(void) { return pos + 1 < srclen ? (unsigned char)src[pos+1] : 0; }
-static int adv(void) { int c = peek(); if (c) { pos++; if (c=='\n') { line_no++; col_no=1; } else col_no++; } return c; }
+/* Line terminators are LF, CR, and CRLF counted once: a CR
+   ends the line, and an LF immediately after it is the second
+   half of the same terminator, not another line. */
+static int prev_cr;
+static int adv(void) {
+    int c = peek();
+    if (c) {
+        pos++;
+        if (c == '\r') { line_no++; col_no = 1; }
+        else if (c == '\n') { if (!prev_cr) line_no++; col_no = 1; }
+        else col_no++;
+        prev_cr = c == '\r';
+    }
+    return c;
+}
+/* Inside a string a raw CR is data, not a terminator (the \r
+   escape spells the same byte), so it advances the column only,
+   exactly as the Ache lexer mirrors count it. */
+static void adv_col(void) { if (peek()) { pos++; col_no++; prev_cr = 0; } }
 static void push_tok(int kind, int l, int c, const char *s, size_t n) {
     if (ntoks == toks_cap) { toks_cap = toks_cap*2 + 256; toks = realloc(toks, toks_cap*sizeof(Token)); }
     toks[ntoks++] = (Token){kind, l, c, s, n};
@@ -96,7 +114,7 @@ static void lex_all(void) {
     while (peek()) {
         int c = peek();
         if (c==' '||c=='\t'||c=='\r'||c=='\n') { adv(); continue; }
-        if (c=='/' && peek2()=='/') { while (peek() && peek()!='\n') adv(); continue; }
+        if (c=='/' && peek2()=='/') { while (peek() && peek()!='\n' && peek()!='\r') adv(); continue; }
         int l = line_no, cc = col_no; size_t start = pos;
         if (isalpha(c) || c=='_') {
             while (isalnum(peek()) || peek()=='_') adv();
@@ -145,9 +163,9 @@ static void lex_all(void) {
                         fprintf(stderr, "'\n");
                         exit(1);
                     }
-                    adv();
+                    adv_col();
                 }
-                if (peek() && peek()!='\n') adv();
+                if (peek() && peek()!='\n') adv_col();
             }
             if (peek() != '"') { fprintf(stderr, "error %d:%d unterminated string\n", l, cc); exit(1); }
             adv(); push_tok(T_STRING, l, cc, src+start, pos-start);

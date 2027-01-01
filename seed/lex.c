@@ -13,9 +13,17 @@ static int line = 1, col = 1;
 
 static int peek(void) { return pos < len ? (unsigned char)src[pos] : 0; }
 static int peek2(void) { return pos + 1 < len ? (unsigned char)src[pos + 1] : 0; }
+/* Line terminators are LF, CR, and CRLF counted once. */
+static int prev_cr;
 static int adv(void) {
     int c = peek();
-    if (c) { pos++; if (c == '\n') { line++; col = 1; } else col++; }
+    if (c) {
+        pos++;
+        if (c == '\r') { line++; col = 1; }
+        else if (c == '\n') { if (!prev_cr) line++; col = 1; }
+        else col++;
+        prev_cr = c == '\r';
+    }
     return c;
 }
 
@@ -86,7 +94,7 @@ int main(int argc, char **argv) {
     while (peek()) {
         int c = peek();
         if (c==' '||c=='\t'||c=='\r'||c=='\n') { adv(); continue; }
-        if (c=='/' && peek2()=='/') { while (peek() && peek()!='\n') adv(); continue; }
+        if (c=='/' && peek2()=='/') { while (peek() && peek()!='\n' && peek()!='\r') adv(); continue; }
         int l = line, cc = col; size_t start = pos;
         if (isalpha(c) || c=='_') {
             while (isalnum(peek()) || peek()=='_') adv();
