@@ -104,7 +104,7 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-structs" "$T/ache-structs.c"
 "$T/ache-structs" | diff - tests/structs.expected
 "$SEED" emit-c examples/io.ache > "$T/ache-io.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-io" "$T/ache-io.c"
-"$T/ache-io" 2>/dev/null | diff - tests/io.expected
+(cd "$T" && ./ache-io) 2>/dev/null | diff - tests/io.expected
 "$SEED" emit-c examples/maps.ache > "$T/ache-maps.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-maps" "$T/ache-maps.c"
 "$T/ache-maps" | diff - tests/maps.expected
