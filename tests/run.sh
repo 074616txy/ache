@@ -6672,7 +6672,6 @@ for f in compiler/lex.ache compiler/parse.ache compiler/check.ache compiler/emit
 done
 budget_reject "seed lex /dev/zero" "/dev/zero: source too large (limit 4194304 bytes)" "$SEED" lex /dev/zero
 budget_reject "seed check /dev/zero" "/dev/zero: source too large (limit 4194304 bytes)" "$SEED" check /dev/zero
-budget_reject "seedlex /dev/zero" "/dev/zero: source too large (limit 4194304 bytes)" $T/ache-lex /dev/zero
 budget_reject "info /dev/zero" "/dev/zero: module too large (limit 16777216 bytes)" "$SEED" info /dev/zero
 budget_reject "dump /dev/zero" "/dev/zero: module too large (limit 16777216 bytes)" "$SEED" dump /dev/zero
 rm -f $T/ache-budget.acheb
@@ -6704,7 +6703,6 @@ for tool in $T/ache-lex $T/ache-parse $T/ache-check $T/ache-emit; do
     budget_reject "mirror env cap+1 $tool" "$T/ache-budget-1025.ache: source too large (limit 1024 bytes)" env ACHE_MAX_SOURCE_BYTES=1024 $tool $T/ache-budget-1025.ache
     diff $T/ache-budget-seed.err $T/ache-budget.err
 done
-budget_reject "seedlex env cap+1" "$T/ache-budget-1025.ache: source too large (limit 1024 bytes)" env ACHE_MAX_SOURCE_BYTES=1024 $T/ache-lex $T/ache-budget-1025.ache
 # malformed env is a usage error in seed and mirror alike, and
 # the raw value is never echoed
 for bad in "" abc 12x 0 512 -5 4MiB; do
