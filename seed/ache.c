@@ -4687,6 +4687,25 @@ static int init_current, init_depth;
 static unsigned *init_stamp;
 static int init_stamp_cap;
 static unsigned init_stamp_gen = 1;
+/* Visit sequence numbers, and proven heights: the SCC depth bound
+   is loose inside cycles (exact height there is longest-simple-
+   path), so a safe function whose bound never fits would exact-
+   walk for every global. A successful exact expansion records
+   its measured peak height in init_proven[fi], which then prunes
+   like the bound. Recording is sound only when no callee was
+   skipped for a visit that predates the frame (that skip hides
+   height a standalone expansion would pay); visit sequence
+   numbers tell the two apart, and pruned callees contribute
+   their bound to the peak instead. */
+static unsigned long long *init_stamp_seq;
+static unsigned long long init_visit_seq;
+static int *init_proven;
+typedef struct {
+    int fi, entry_depth, peak;
+    unsigned long long entry_seq, min_skip_seq;
+} InitFrame;
+static InitFrame *init_frames;
+static int init_nframes, init_frames_cap;
 static const char **init_scope;
 static size_t *init_scope_n;
 static int init_nscope, init_scope_cap;
@@ -4713,19 +4732,39 @@ static void init_stamp_mark(int fn) {
         int cap = init_stamp_cap ? init_stamp_cap : 256;
         while (cap <= fn) cap *= 2;
         init_stamp = realloc(init_stamp, sizeof(unsigned) * cap);
-        if (!init_stamp) { fprintf(stderr, "out of memory\n"); exit(1); }
+        init_stamp_seq = realloc(init_stamp_seq,
+                                 sizeof(unsigned long long) * cap);
+        if (!init_stamp || !init_stamp_seq) {
+            fprintf(stderr, "out of memory\n"); exit(1);
+        }
         memset(init_stamp + init_stamp_cap, 0,
                sizeof(unsigned) * (cap - init_stamp_cap));
         init_stamp_cap = cap;
     }
     init_stamp[fn] = init_stamp_gen;
+    init_stamp_seq[fn] = ++init_visit_seq;
 }
 static int init_stamped(int fn) {
     return fn < init_stamp_cap && init_stamp[fn] == init_stamp_gen;
 }
-static void init_walk_fn(int fn) {
+static void init_walk_fn(int fi) {
+    int fn = check_fns[fi].id;
     if (init_stamped(fn)) return;
     init_stamp_mark(fn);
+    if (init_nframes == init_frames_cap) {
+        init_frames_cap = init_frames_cap ? init_frames_cap * 2 : 64;
+        init_frames = realloc(init_frames,
+                              sizeof(InitFrame) * init_frames_cap);
+        if (!init_frames) { fprintf(stderr, "out of memory\n"); exit(1); }
+    }
+    int frame_idx = init_nframes++;
+    init_frames[frame_idx].fi = fi;
+    init_frames[frame_idx].entry_depth = init_depth;
+    init_frames[frame_idx].peak = 0;
+    /* Own stamp is init_visit_seq; skips of this same function
+       repeat standalone, so they must not block recording. */
+    init_frames[frame_idx].entry_seq = init_visit_seq - 1;
+    init_frames[frame_idx].min_skip_seq = ~0ULL;
     int saved = init_nscope;
     int saved_base = init_frame_base;
     init_frame_base = saved;
@@ -4737,6 +4776,19 @@ static void init_walk_fn(int fn) {
         if (nodes[p].kind == N_BLOCK) init_walk(p);
     init_nscope = saved;
     init_frame_base = saved_base;
+    init_nframes--;
+    /* init_frames may have been reallocated by nested expansions;
+       frame_idx stays valid, a saved pointer would not. */
+    InitFrame done = init_frames[frame_idx];
+    if (done.min_skip_seq > done.entry_seq && done.peak < init_proven[fi])
+        init_proven[fi] = done.peak;
+    if (init_nframes > 0) {
+        InitFrame *up = &init_frames[init_nframes - 1];
+        int via = done.entry_depth - up->entry_depth + done.peak;
+        if (via > up->peak) up->peak = via;
+        if (done.min_skip_seq < up->min_skip_seq)
+            up->min_skip_seq = done.min_skip_seq;
+    }
 }
 
 /* Per-function summaries for the reach walk, computed once per
@@ -4776,6 +4828,7 @@ static int *init_sum_max, *init_sum_bound, init_sum_cap;
    safe-but-too-deep path, by walking reverse call edges from the
    callee to any pruned root. */
 static unsigned *init_root_stamp, *init_cover_stamp;
+static unsigned long long *init_root_seq;
 static unsigned init_cover_gen;
 static int *init_cover_stack, init_cover_stack_cap;
 static void init_gen_bump(void) { if (++init_gen == 0) init_gen = 1; }
@@ -5010,8 +5063,12 @@ static void init_summaries_compute(void) {
         sum_redge_head = realloc(sum_redge_head, sizeof(int) * cap);
         init_root_stamp = realloc(init_root_stamp, sizeof(unsigned) * cap);
         init_cover_stamp = realloc(init_cover_stamp, sizeof(unsigned) * cap);
+        init_root_seq = realloc(init_root_seq,
+                                sizeof(unsigned long long) * cap);
+        init_proven = realloc(init_proven, sizeof(int) * cap);
         if (!init_sum_max || !init_sum_bound || !sum_edge_head || !sum_redge_head ||
-            !init_root_stamp || !init_cover_stamp) {
+            !init_root_stamp || !init_cover_stamp || !init_root_seq ||
+            !init_proven) {
             fprintf(stderr, "out of memory\n"); exit(1);
         }
         memset(init_root_stamp + init_sum_cap, 0,
@@ -5026,6 +5083,7 @@ static void init_summaries_compute(void) {
         fprintf(stderr, "out of memory\n"); exit(1);
     }
     for (int i = 0; i < n; i++) sum_edge_head[i] = sum_redge_head[i] = -1;
+    for (int i = 0; i < n; i++) init_proven[i] = INIT_SUM_BIG;
     sum_nedge = 0;
     for (int fi = 0; fi < n; fi++) {
         int fn = check_fns[fi].id;
@@ -5170,11 +5228,12 @@ static void init_summaries_compute(void) {
     init_sum_gen = init_gen;
 }
 
-/* True when some pruned root of this reach can reach fi: the
-   original walk expanded that root and marked fi visited, so a
-   call here is a no-op there even when fi's own depth bound does
-   not fit. Reverse-edge search, paid only on that path. */
-static int init_covered(int fi) {
+/* Visit sequence of a pruned root of this reach that can reach
+   fi, or 0 when none does: the original walk expanded that root
+   and marked fi visited, so a call here is a no-op there even
+   when fi's own depth bound does not fit. Reverse-edge search,
+   paid only on that path. */
+static unsigned long long init_covered(int fi) {
     if (++init_cover_gen == 0) {
         memset(init_cover_stamp, 0, sizeof(unsigned) * init_sum_cap);
         init_cover_gen = 1;
@@ -5191,7 +5250,7 @@ static int init_covered(int fi) {
     init_cover_stack[sp++] = fi;
     while (sp > 0) {
         int x = init_cover_stack[--sp];
-        if (init_root_stamp[x] == init_stamp_gen) return 1;
+        if (init_root_stamp[x] == init_stamp_gen) return init_root_seq[x];
         for (int e = sum_redge_head[x]; e >= 0; e = sum_redge_next[e]) {
             int from = sum_redge_to[e];
             if (init_cover_stamp[from] != init_cover_gen) {
@@ -5208,6 +5267,11 @@ static void init_walk(int idx) {
     if (++init_depth > 4096) { /* call chains count here, not just nesting */
         fprintf(stderr, "error: expression nesting too deep\n");
         exit(1);
+    }
+    if (init_nframes > 0) {
+        InitFrame *top = &init_frames[init_nframes - 1];
+        int rel = init_depth - top->entry_depth;
+        if (rel > top->peak) top->peak = rel;
     }
     Node *nd = &nodes[idx];
     switch (nd->kind) {
@@ -5238,16 +5302,41 @@ static void init_walk(int idx) {
                    to a covered callee is a no-op in the original
                    walk, and re-expanding it here could die on
                    depth the original never reached. */
-                if (fi >= 0 && init_sum_max[fi] < init_current &&
-                    init_depth + init_sum_bound[fi] <= 4096) {
+                unsigned long long cover_seq = 0;
+                if (fi >= 0 && init_stamped(check_fns[fi].id)) {
+                    if (init_nframes > 0) {
+                        InitFrame *top = &init_frames[init_nframes - 1];
+                        unsigned long long seq =
+                            init_stamp_seq[check_fns[fi].id];
+                        if (seq < top->min_skip_seq)
+                            top->min_skip_seq = seq;
+                    }
+                } else if (fi >= 0 && init_sum_max[fi] < init_current &&
+                    init_depth + (init_sum_bound[fi] < init_proven[fi]
+                                      ? init_sum_bound[fi]
+                                      : init_proven[fi]) <= 4096) {
                     init_stamp_mark(check_fns[fi].id);
                     init_root_stamp[fi] = init_stamp_gen;
+                    init_root_seq[fi] = init_visit_seq;
+                    if (init_nframes > 0) {
+                        InitFrame *top = &init_frames[init_nframes - 1];
+                        int eff = init_sum_bound[fi] < init_proven[fi]
+                                      ? init_sum_bound[fi]
+                                      : init_proven[fi];
+                        int via = init_depth - top->entry_depth + eff;
+                        if (via > INIT_SUM_BIG) via = INIT_SUM_BIG;
+                        if (via > top->peak) top->peak = via;
+                    }
                 } else if (fi >= 0 && init_sum_max[fi] < init_current &&
-                           !init_stamped(check_fns[fi].id) &&
-                           init_covered(fi)) {
+                           (cover_seq = init_covered(fi)) != 0) {
                     init_stamp_mark(check_fns[fi].id);
+                    if (init_nframes > 0) {
+                        InitFrame *top = &init_frames[init_nframes - 1];
+                        if (cover_seq < top->min_skip_seq)
+                            top->min_skip_seq = cover_seq;
+                    }
                 } else if (fi >= 0)
-                    init_walk_fn(check_fns[fi].id);
+                    init_walk_fn(fi);
             } else if (nodes[f].kind != N_IDENT && nodes[f].kind != N_FIELD) {
                 init_walk(f);
             }
@@ -5318,6 +5407,7 @@ static void check_global_init_reach(int init, int gi) {
     }
     init_nscope = 0;
     init_frame_base = 0;
+    init_nframes = 0;
     init_summaries_compute();
     init_walk(init);
 }
