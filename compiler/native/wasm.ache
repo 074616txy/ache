@@ -1,0 +1,444 @@
+// Ache WebAssembly backend, written in Ache.
+// A wasm32 module writer for WASI preview1 hosts: the
+// module imports fd_write and proc_exit from
+// wasi_snapshot_preview1, exports its linear memory and
+// a _start entry point, and carries one active data
+// segment. No linker and no name section: every byte is
+// laid out here and written with write_bytes, and two
+// runs over the same input write identical bytes.
+//
+// Assembled by markers, like the other target drivers:
+//   awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+//   awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/native/wasm.ache
+//   awk '/^\/\/ ---- Wasm writer/{on=1} /^fn main\(\)/{on=0} on' compiler/native/wasm.ache
+//   cat compiler/native/wasi.ache
+// The result is one Ache program: parser, this encoder
+// and module writer, and the subset lowering in
+// wasi.ache. Seed-compiled today.
+//
+// Linear memory layout: the first 1024 bytes are runtime
+// scratch (the fd_write iovec at 0, the bytes-written
+// slot at 8, the print_int digit buffer at 16..64) and
+// never hold program data. Pooled strings and trap
+// messages live in the data segment at data_base onward,
+// NUL-terminated, addressed by i64 pointer values that
+// are plain memory offsets. Globals are wasm globals,
+// initialized from constants, so no entry stub has to
+// fill pointer slots. Memory is exported with the
+// minimum page count that covers scratch plus data and
+// no maximum; the subset never grows it.
+//
+// The standalone demo below (assembled without the
+// driver) writes "hello\n" through fd_write and exits
+// 42 through proc_exit. Execution is proven where a
+// WASI host runs the product in tests (node --experimental
+// WASI today); otherwise validation is structural.
+
+let mut bytes = []
+let mut sect = []
+let mut body = []
+let mut data = []
+let mut src_arr = [0]
+let mut dst_arr = [0]
+
+// Section payloads, filled by the driver (or the demo)
+// before build() frames them. Counts are the vector
+// lengths written at the head of each payload's section.
+let mut type_payload = []
+let mut type_count = 0
+let mut func_payload = []
+let mut func_count = 0
+let mut glob_payload = []
+let mut glob_count = 0
+let mut code_payload = []
+let mut code_count = 0
+let mut mod_start = 0
+let mut mod_pages = 1
+
+let data_base = 1024
+
+// ---- byte array helpers (file image) ----
+
+fn push_u8(v: int) {
+    push(bytes, v & 0xFF)
+}
+
+fn push_uleb(v: int) {
+    let mut x = v
+    while true {
+        let b = x & 0x7F
+        x = x >> 7
+        if x == 0 {
+            push_u8(b)
+            return
+        }
+        push_u8(b | 0x80)
+    }
+}
+
+fn push_bytes(s: string) {
+    let mut i = 0
+    while i < len(s) {
+        push_u8(byte_at(s, i))
+        i += 1
+    }
+}
+
+// ---- section scratch helpers ----
+// One entry at a time is built in sect, then appended to
+// a section payload; section sizes are variable-length
+// LEB128, so payloads are complete before framing.
+
+fn sect_u8(v: int) {
+    push(sect, v & 0xFF)
+}
+
+fn sect_uleb(v: int) {
+    let mut x = v
+    while true {
+        let b = x & 0x7F
+        x = x >> 7
+        if x == 0 {
+            sect_u8(b)
+            return
+        }
+        sect_u8(b | 0x80)
+    }
+}
+
+fn sect_sleb(v: int) {
+    let mut x = v
+    while true {
+        let mut b = x & 0x7F
+        x = x >> 7
+        if (x == 0 && (b & 0x40) == 0) ||
+           (x == -1 && (b & 0x40) != 0) {
+            sect_u8(b)
+            return
+        }
+        sect_u8(b | 0x80)
+    }
+}
+
+fn sect_bytes(s: string) {
+    let mut i = 0
+    while i < len(s) {
+        sect_u8(byte_at(s, i))
+        i += 1
+    }
+}
+
+// A wasm name: length-prefixed UTF-8, no NUL terminator.
+fn sect_name(s: string) {
+    sect_uleb(len(s))
+    sect_bytes(s)
+}
+
+fn append_src_to_dst() {
+    let mut i = 0
+    while i < len(src_arr) {
+        push(dst_arr, src_arr[i])
+        i += 1
+    }
+}
+
+// ---- function body helpers ----
+// Instructions for one function accumulate in body; the
+// driver prefixes the body size and appends it to the
+// code payload.
+
+fn body_u8(v: int) {
+    push(body, v & 0xFF)
+}
+
+fn body_uleb(v: int) {
+    let mut x = v
+    while true {
+        let b = x & 0x7F
+        x = x >> 7
+        if x == 0 {
+            body_u8(b)
+            return
+        }
+        body_u8(b | 0x80)
+    }
+}
+
+fn body_sleb(v: int) {
+    let mut x = v
+    while true {
+        let mut b = x & 0x7F
+        x = x >> 7
+        if (x == 0 && (b & 0x40) == 0) ||
+           (x == -1 && (b & 0x40) != 0) {
+            body_u8(b)
+            return
+        }
+        body_u8(b | 0x80)
+    }
+}
+
+fn emit_op(op: int) {
+    body_u8(op)
+}
+
+fn emit_op_uleb(op: int, v: int) {
+    body_u8(op)
+    body_uleb(v)
+}
+
+fn emit_i32_const(v: int) {
+    body_u8(0x41)
+    body_sleb(v)
+}
+
+fn emit_i64_const(v: int) {
+    body_u8(0x42)
+    body_sleb(v)
+}
+
+fn emit_local_get(i: int) {
+    emit_op_uleb(0x20, i)
+}
+
+fn emit_local_set(i: int) {
+    emit_op_uleb(0x21, i)
+}
+
+fn emit_local_tee(i: int) {
+    emit_op_uleb(0x22, i)
+}
+
+fn emit_global_get(i: int) {
+    emit_op_uleb(0x23, i)
+}
+
+fn emit_global_set(i: int) {
+    emit_op_uleb(0x24, i)
+}
+
+fn emit_call(f: int) {
+    emit_op_uleb(0x10, f)
+}
+
+// Memory access with align 0: always valid, and the
+// subset's addresses are not provably aligned anyway.
+fn emit_mem(op: int, offset: int) {
+    body_u8(op)
+    body_uleb(0)
+    body_uleb(offset)
+}
+
+// ---- data segment helpers ----
+
+fn data_u8(v: int) {
+    push(data, v & 0xFF)
+}
+
+fn data_bytes(s: string) {
+    let mut i = 0
+    while i < len(s) {
+        data_u8(byte_at(s, i))
+        i += 1
+    }
+}
+
+// Pool a NUL-terminated string in the data segment and
+// return its memory offset. No dedup: unobservable.
+fn pool_data_string(s: string) -> int {
+    let off = data_base + len(data)
+    data_bytes(s)
+    data_u8(0)
+    return off
+}
+
+// ---- the demo program ----
+// A hand-built module: fd_write "hello\n", proc_exit 42.
+// Only the demo main below uses it; driver assembly
+// strips everything from here to the writer marker.
+
+fn demo_module() {
+    // Types: 0 fd_write, 1 proc_exit, 2 _start.
+    sect = []
+    sect_u8(0x60)
+    sect_uleb(4)
+    sect_u8(0x7F)
+    sect_u8(0x7F)
+    sect_u8(0x7F)
+    sect_u8(0x7F)
+    sect_uleb(1)
+    sect_u8(0x7F)
+    sect_u8(0x60)
+    sect_uleb(1)
+    sect_u8(0x7F)
+    sect_uleb(0)
+    sect_u8(0x60)
+    sect_uleb(0)
+    sect_uleb(0)
+    src_arr = sect
+    dst_arr = type_payload
+    append_src_to_dst()
+    type_count = 3
+    // One defined function, _start, type 2. Imports take
+    // function indices 0 and 1, so _start is index 2.
+    sect = []
+    sect_uleb(2)
+    src_arr = sect
+    dst_arr = func_payload
+    append_src_to_dst()
+    func_count = 1
+    mod_start = 2
+    mod_pages = 1
+    let msg = pool_data_string("hello\n")
+    // _start body: iovec at 0, nwritten at 8.
+    body = []
+    body_uleb(0)
+    emit_i32_const(0)
+    emit_i32_const(msg)
+    emit_mem(0x36, 0)
+    emit_i32_const(0)
+    emit_i32_const(6)
+    emit_mem(0x36, 4)
+    emit_i32_const(1)
+    emit_i32_const(0)
+    emit_i32_const(1)
+    emit_i32_const(8)
+    emit_call(0)
+    emit_op(0x1A)
+    emit_i32_const(42)
+    emit_call(1)
+    emit_op(0x00)
+    emit_op(0x0B)
+    sect = []
+    sect_uleb(len(body))
+    src_arr = body
+    dst_arr = sect
+    append_src_to_dst()
+    src_arr = sect
+    dst_arr = code_payload
+    append_src_to_dst()
+    code_count = 1
+}
+
+// ---- Wasm writer ----
+
+fn push_section(id: int) {
+    push_u8(id)
+    push_uleb(len(sect))
+    let mut i = 0
+    while i < len(sect) {
+        push_u8(sect[i])
+        i += 1
+    }
+}
+
+fn build() -> bool {
+    // Magic and version 1.
+    push_u8(0)
+    push_bytes("asm")
+    push_u8(1)
+    push_u8(0)
+    push_u8(0)
+    push_u8(0)
+    // Type section.
+    sect = []
+    sect_uleb(type_count)
+    src_arr = type_payload
+    dst_arr = sect
+    append_src_to_dst()
+    push_section(1)
+    // Import section: fd_write and proc_exit, always
+    // function indices 0 and 1 with types 0 and 1.
+    sect = []
+    sect_uleb(2)
+    sect_name("wasi_snapshot_preview1")
+    sect_name("fd_write")
+    sect_u8(0)
+    sect_uleb(0)
+    sect_name("wasi_snapshot_preview1")
+    sect_name("proc_exit")
+    sect_u8(0)
+    sect_uleb(1)
+    push_section(2)
+    // Function section.
+    sect = []
+    sect_uleb(func_count)
+    src_arr = func_payload
+    dst_arr = sect
+    append_src_to_dst()
+    push_section(3)
+    // Memory section: one memory, minimum pages, no max.
+    sect = []
+    sect_uleb(1)
+    sect_u8(0)
+    sect_uleb(mod_pages)
+    push_section(5)
+    // Global section, omitted when there are no globals.
+    if glob_count > 0 {
+        sect = []
+        sect_uleb(glob_count)
+        src_arr = glob_payload
+        dst_arr = sect
+        append_src_to_dst()
+        push_section(6)
+    }
+    // Export section: memory and _start.
+    sect = []
+    sect_uleb(2)
+    sect_name("memory")
+    sect_u8(2)
+    sect_uleb(0)
+    sect_name("_start")
+    sect_u8(0)
+    sect_uleb(mod_start)
+    push_section(7)
+    // Code section.
+    sect = []
+    sect_uleb(code_count)
+    src_arr = code_payload
+    dst_arr = sect
+    append_src_to_dst()
+    push_section(10)
+    // Data section: one active segment at data_base,
+    // omitted when nothing was pooled.
+    if len(data) > 0 {
+        sect = []
+        sect_uleb(1)
+        sect_uleb(0)
+        sect_u8(0x41)
+        sect_sleb(data_base)
+        sect_u8(0x0B)
+        sect_uleb(len(data))
+        let mut i = 0
+        while i < len(data) {
+            sect_u8(data[i])
+            i += 1
+        }
+        push_section(11)
+    }
+    return func_count == code_count && type_count >= 2
+}
+
+fn main() {
+    if arg_count() != 2 {
+        eprint("usage: wasm <output.wasm>")
+        exit(2)
+    }
+    if arg(1) == "--help" || arg(1) == "-h" {
+        print("usage: wasm <output.wasm>")
+        return
+    }
+    if arg(1) == "--version" || arg(1) == "-V" {
+        print("ache 0.1.0-dev")
+        return
+    }
+    demo_module()
+    if !build() {
+        eprint("error: inconsistent module")
+        exit(1)
+    }
+    if !write_bytes(arg(1), bytes) {
+        eprint("error: cannot write " + arg(1))
+        exit(2)
+    }
+}
