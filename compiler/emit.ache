@@ -1157,7 +1157,8 @@ fn builtin_ret(name: string) -> int {
     if name == "map_new" {
         return 8
     }
-    if name == "split" || name == "map_keys" || name == "fields" ||
+    if name == "split" || name == "split_once" ||
+       name == "rsplit_once" || name == "map_keys" || name == "fields" ||
        name == "list_dir" {
         return 9
     }
@@ -1490,6 +1491,7 @@ fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
+                 "split_once", "rsplit_once",
                  "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "upper", "lower",
@@ -1745,6 +1747,7 @@ fn builtin_arity(name: string) -> int {
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "join" || name == "split" ||
+       name == "split_once" || name == "rsplit_once" ||
        name == "starts_with" || name == "ends_with" ||
        name == "repeat" ||
        name == "trim_chars" ||
@@ -1796,7 +1799,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     if name == "map_len" || name == "map_keys" {
         return 8
     }
-    if name == "write_file" || name == "append_file" || name == "split" || name == "starts_with" ||
+    if name == "write_file" || name == "append_file" || name == "split" ||
+       name == "split_once" || name == "rsplit_once" || name == "starts_with" ||
        name == "ends_with" ||
        name == "trim_chars" || name == "replace" ||
        name == "path_join" || name == "rename_file" {
@@ -4493,7 +4497,8 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "arg_count" || name == "byte_at" || name == "slice" ||
            name == "exit" || name == "map_new" || name == "map_get" ||
            name == "map_has" || name == "map_set" ||
-           name == "join" || name == "split" || name == "chr" ||
+           name == "join" || name == "split" || name == "split_once" ||
+           name == "rsplit_once" || name == "chr" ||
            name == "str" || name == "parse_int" ||
            name == "starts_with" || name == "contains" || name == "index_of" ||
            name == "last_index_of" || name == "index_of_from" ||
@@ -5873,6 +5878,29 @@ fn emit_prelude() {
     w("  }\n")
     w("  free(pi);\n")
     w("  return last;\n")
+    w("}\n")
+    w("/* split_once/rsplit_once cut at the first/last separator only:\n")
+    w("   two pieces when it occurs (the far piece keeps any further\n")
+    w("   separators), one piece -- the whole string -- when it does\n")
+    w("   not, so len == 2 is the found test and no piece is ever a\n")
+    w("   sentinel. An empty separator matches at the start/end,\n")
+    w("   mirroring index_of/last_index_of, whose search both reuse. */\n")
+    w("static AcheArray* ache_split_once_at(const char* s, const char* sep, int64_t at) {\n")
+    w("  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n")
+    w("  if (at < 0) {\n")
+    w("    a->data[a->len++] = (int64_t)(uintptr_t)s;\n")
+    w("    return a;\n")
+    w("  }\n")
+    w("  char* head = malloc(at + 1); memcpy(head, s, at); head[at] = 0;\n")
+    w("  a->data[a->len++] = (int64_t)(uintptr_t)head;\n")
+    w("  a->data[a->len++] = (int64_t)(uintptr_t)(s + at + (int64_t)strlen(sep));\n")
+    w("  return a;\n")
+    w("}\n")
+    w("static __attribute__((unused)) AcheArray* ache_split_once(const char* s, const char* sep) {\n")
+    w("  return ache_split_once_at(s, sep, ache_index_of(s, sep));\n")
+    w("}\n")
+    w("static __attribute__((unused)) AcheArray* ache_rsplit_once(const char* s, const char* sep) {\n")
+    w("  return ache_split_once_at(s, sep, ache_last_index_of(s, sep));\n")
     w("}\n")
     w("static __attribute__((unused)) int64_t ache_count(const char* s, const char* p) {\n")
     w("  size_t m = strlen(p);\n")
