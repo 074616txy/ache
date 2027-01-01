@@ -469,7 +469,20 @@ fn emit_bcond(cond: int, label: int) {
         enc_b(8, a, b, 7)
     } else if cond == 9 {
         enc_b(8, a, b, 6)
+    } else if cond == 2 {
+        // unsigned >=: skip when a <u b (bltu)
+        enc_b(8, b, a, 6)
+    } else if cond == 11 {
+        // signed <: skip when a >= b (bge)
+        enc_b(8, b, a, 5)
+    } else if cond == 12 {
+        // signed >: skip when a <= b (bge b, a)
+        enc_b(8, a, b, 5)
+    } else if cond == 13 {
+        // signed <=: skip when a > b (blt b, a)
+        enc_b(8, a, b, 4)
     } else {
+        // cond 10, signed >=: skip when a < b (blt)
         enc_b(8, b, a, 4)
     }
     emit_b(label)
@@ -615,7 +628,10 @@ fn emit_ldr_imm(rt: int, rn: int, off: int) {
 }
 
 fn emit_str_imm(rt: int, rn: int, off: int) {
-    enc_s(off, rmap(rt), rmap(rn), 3)
+    // Logical 31 as the value is xzr (zero), not sp.
+    let mut v = rmap(rt)
+    if rt == 31 { v = 0 }
+    enc_s(off, v, rmap(rn), 3)
 }
 
 fn emit_ldr_indexed(rt: int, rn: int, rm: int) {
