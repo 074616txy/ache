@@ -6435,6 +6435,17 @@ awk '/^=== /{close(f); f = $2; gsub("/", "-", f); f = "reject/" f ".ache"
 cases=0
 for f in reject/*.ache; do
     seed_reject "$f"
+    status=0
+    timeout 30 env -i PATH=/none ./check.bin "$f" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+    [[ $status == 1 ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+    cases=$((cases + 1))
+done
+# A name collision after the split would silently drop a case.
+[[ $cases == "$(grep -c '^=== ' "$root/tests/native-reject.cases")" ]]
+echo "PASS native rejections match seed: $cases programs"
 # Reserved words held for the type foundation are rejected by
 # lower too, in every declaration position it lowers, so
 # unchecked source cannot slip one past the native compiler.
@@ -6459,9 +6470,8 @@ EOF
 echo "PASS native reserved word rejections"
 # Let annotations are validated by kind in lower, never ignored:
 # matching ones compile and run (including [] as a string array),
-# mismatched or unknown ones reject, and a bool annotation
-# rejects because kind 1 cannot tell bool from int -- the seed
-# checker accepts that one, so it is not in the table below.
+# mismatched or unknown ones reject; a bool annotation
+# compiles, bool being its own native kind.
 cat >annot.ache <<'EOF'
 let mut g: [string] = []
 fn main() -> int {
@@ -6477,13 +6487,13 @@ fn main() -> int {
     return 0
 }
 EOF
-timeout 30 env -i PATH=/none ./N3 annot.ache annot.bin
+timeout 30 env -i PATH=/none ./N3 build annot.ache -o annot.bin
 timeout 30 env -i PATH=/none ./annot.bin >"$tmp/out"
 printf '42\ns\n' | cmp - "$tmp/out"
 while IFS='|' read -r name src; do
     printf '%s\n' "$src" >annotbad.ache
     status=0
-    timeout 30 env -i PATH=/none ./N3 annotbad.ache annotbad.unsupported \
+    timeout 30 env -i PATH=/none ./N3 build annotbad.ache -o annotbad.unsupported \
         </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
     [[ $status == 1 && ! -e annotbad.unsupported && ! -s "$tmp/out" ]]
     grep -Fxq "native subset: $name" "$tmp/err"
@@ -6499,27 +6509,12 @@ annotation type int|let g: int = "hi" fn main() -> int { return 0 }
 type Nope|fn main() -> int { let x: Nope = 1 return 0 }
 type [float]|fn main() -> int { let x: [float] = [1.5] return 0 }
 EOF
-printf '%s\n' 'fn main() -> int { let x: bool = true return 0 }' >annotbool.ache
+printf '%s\n' 'fn main() -> int { let x: bool = true print(x) return 0 }' >annotbool.ache
 "$tmp/seed" check annotbool.ache >/dev/null
-status=0
-timeout 30 env -i PATH=/none ./N3 annotbool.ache annotbool.unsupported \
-    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
-[[ $status == 1 && ! -e annotbool.unsupported && ! -s "$tmp/out" ]]
-grep -Fxq 'native subset: bool annotation' "$tmp/err"
+timeout 30 env -i PATH=/none ./N3 build annotbool.ache -o annotbool.bin
+timeout 30 env -i PATH=/none ./annotbool.bin >"$tmp/out"
+printf 'true\n' | cmp - "$tmp/out"
 echo "PASS native let annotation validation"
-# Known subset limits must reject cleanly: rc 1, no output file.
-for f in check emit; do
-    status=0
-    timeout 30 env -i PATH=/none ./check.bin "$f" \
-        >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
-    [[ $status == 1 ]]
-    cmp "$tmp/reference.out" "$tmp/actual.out"
-    cmp "$tmp/reference.err" "$tmp/actual.err"
-    cases=$((cases + 1))
-done
-# A name collision after the split would silently drop a case.
-[[ $cases == "$(grep -c '^=== ' "$root/tests/native-reject.cases")" ]]
-echo "PASS native rejections match seed: $cases programs"
 # Legal programs outside the lowered subset: the checker accepts
 # them, so the lowerer must refuse by name instead of miscompiling.
 while IFS='|' read -r want src; do
