@@ -235,14 +235,25 @@ fn main() {
                 two = slice(src, i, i + 2)
             }
             let ops2 = ["==", "!=", "<=", ">=", "&&", "||", "->", "=>",
-                        "?.", "..", "+=", "-=", "*=", "/=", "%=", "<<", ">>"]
+                        "?.", "..", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+                        "<<", ">>"]
             let mut matched = false
             for op in ops2 {
                 if op == two {
                     matched = true
                 }
             }
-            if matched {
+            // longest match first: <<= and >>= are single tokens,
+            // never << or >> followed by =
+            let mut three = ""
+            if i + 2 < n {
+                three = slice(src, i, i + 3)
+            }
+            if three == "<<=" || three == ">>=" {
+                emit("OP", line, scol, three)
+                i += 3
+                col += 3
+            } else if matched {
                 emit("OP", line, scol, two)
                 i += 2
                 col += 2
