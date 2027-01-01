@@ -3927,4 +3927,26 @@ if [ "${ACHE_NATIVE:-}" = "1" ]; then
 else
     echo "SKIP native suite (set ACHE_NATIVE=1 to run)"
 fi
+# --- promotion2 regression block (rebased onto 1bd0201) ---
+reject "int compound float rhs" 'fn main() { let mut x = 1 x += 1.5 }'
+reject "plain assign int to float" 'fn main() { let mut f = 1.5 f = 2 }'
+reject "float compound string rhs" 'fn main() { let mut f = 1.5 f += "s" }'
+# compound arithmetic promotes an int right side for a float target,
+# exactly like the binary operator it desugars to (f += 1 is f = f + 1);
+# the target is still read before the right side runs
+printf 'struct G { f: float }\nlet mut g = G(1.5)\nlet mut gf = 0.5\nfn bump() -> int { g.f = 99.5 return 2 }\nfn main() { let mut f = 1.5 f += 1 print(f) print(f -= 1) f *= 3 print(f) f /= 3 print(f) gf += 2 print(gf) g.f += bump() print(g.f) }\n' > $T/ache-cmppromo.ache
+"$SEED" emit-c $T/ache-cmppromo.ache > $T/ache-cmppromo.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-cmppromo $T/ache-cmppromo.c
+[ "$($T/ache-cmppromo)" = "2.5
+1.5
+4.5
+1.5
+2.5
+3.5" ] || { echo "FAIL compound int-to-float promotion"; exit 1; }
+check_diff $T/ache-cmppromo.ache
+emit_diff $T/ache-cmppromo.ache
+printf 'fn main() { let mut x = 1 x += 1.5 print(x) }\n' > $T/ache-cmppromoneg.ache
+check_diff $T/ache-cmppromoneg.ache
+emit_diff $T/ache-cmppromoneg.ache
+
 echo "ALL TESTS PASS"
