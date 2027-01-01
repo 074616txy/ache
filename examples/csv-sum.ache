@@ -1,0 +1,90 @@
+// csv-sum -- sum one numeric column of a CSV document.
+//
+// Usage: csv-sum COLUMN [file]
+// Reads CSV from the named file, or standard input with no file
+// argument. The first row is a header; COLUMN names the column to
+// sum. Every later row contributes its field in that column, parsed
+// as a float, and the total is printed in shortest round-trip form
+// (6.0, not 6), as Python's repr of the float sum would print it.
+// Completely empty rows are skipped. A row too short to have the
+// column, an empty field, or a field that is not a finite number
+// is an error: a message to stderr and exit 1. A missing column or
+// a usage error exits 2.
+//
+// There is no module system yet, so build by concatenation --
+// std/csv.ache first, then this file:
+//
+//   cat std/csv.ache examples/csv-sum.ache > csv-sum-full.ache
+//
+// and compile csv-sum-full.ache. This file alone does not compile:
+// csv_parse and friends live in std/csv.ache.
+//
+// Limits, honestly stated:
+// - The sum is a float64 accumulated left to right, so very large
+//   or very precise inputs lose integer precision exactly as a
+//   Python float sum would; there is no decimal or bigint mode.
+// - Fields like "inf" and "nan" are rejected as non-finite, where
+//   Python's float() would accept them.
+// - Stricter than Python's csv reader, via std/csv.ache: an
+//   unterminated quoted field, a bare quote in an unquoted field,
+//   or junk after a closing quote is an error, as is a NUL byte.
+// - The whole input is held in memory.
+
+fn main() {
+    if arg_count() < 2 || arg_count() > 3 {
+        eprint("usage: csv-sum COLUMN [file]")
+        exit(2)
+    }
+    let column = arg(1)
+    let mut data = ""
+    if arg_count() == 3 {
+        data = read_file(arg(2))
+    } else {
+        data = read_stdin()
+    }
+    let doc = csv_parse(data)
+    if doc == -1 {
+        eprint("csv-sum: " + csv_error_message() + " at byte " +
+               str(csv_error_offset()))
+        exit(1)
+    }
+    if csv_rows(doc) == 0 {
+        eprint("csv-sum: empty input, no header row")
+        exit(2)
+    }
+    let mut col = -1
+    let mut c = 0
+    while c < csv_cols(doc, 0) {
+        if csv_field(doc, 0, c) == column {
+            col = c
+            c = csv_cols(doc, 0)
+        } else {
+            c += 1
+        }
+    }
+    if col == -1 {
+        eprint("csv-sum: no column named " + column)
+        exit(2)
+    }
+    let mut total = 0.0
+    let mut row = 1
+    while row < csv_rows(doc) {
+        if csv_cols(doc, row) > 0 {
+            if col >= csv_cols(doc, row) {
+                eprint("csv-sum: row " + str(row + 1) +
+                       " has no field in column " + column)
+                exit(1)
+            }
+            let field = csv_field(doc, row, col)
+            let value = parse_float(field)
+            if field == "" || is_nan(value) || is_inf(value) {
+                eprint("csv-sum: row " + str(row + 1) +
+                       " is not a finite number: " + field)
+                exit(1)
+            }
+            total += value
+        }
+        row += 1
+    }
+    print(str_float(total))
+}
