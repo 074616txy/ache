@@ -2285,10 +2285,43 @@ fn expr_type_name_compute(idx: int) -> string {
         // the unified arm type, not the first arm's: a leading
         // None must not spell the whole match Option[?]
         let mut merged = ""
+        let sn = expr_type_name(nchild[idx])
         let mut arm = nnext[nchild[idx]]
         while arm >= 0 {
+            // rebind the pattern name, or Some(v) => Some(v)
+            // spells Option[?] and fits any annotation
+            let pat = nchild[arm]
+            let mut bound = false
+            if nkind[pat] == "call" {
+                let pf = nchild[pat]
+                let bind = nnext[pf]
+                if bind >= 0 && nkind[bind] == "ident" &&
+                   ntext[bind] != "_" {
+                    if nkind[pf] == "field" &&
+                       nkind[nchild[pf]] == "ident" {
+                        sym_add(ntext[bind],
+                                variant_payload(ntext[nchild[pf]],
+                                                ntext[pf]), "", 0)
+                        bound = true
+                    } else if nkind[pf] == "ident" &&
+                              (ntext[pf] == "Some" ||
+                               ntext[pf] == "Ok" ||
+                               ntext[pf] == "Err") {
+                        let mut which = 0
+                        if ntext[pf] == "Err" {
+                            which = 1
+                        }
+                        sym_add(ntext[bind],
+                                opt_payload_ty(sn, which), "", 0)
+                        bound = true
+                    }
+                }
+            }
             merged = merge_type_name(merged,
                                      expr_type_name(nnext[nchild[arm]]))
+            if bound {
+                locals_truncate(nsyms - 1)
+            }
             arm = nnext[arm]
         }
         return merged
@@ -3667,6 +3700,10 @@ fn check_expr_inner(idx: int) {
                         let mut which = 0
                         if is_err {
                             which = 1
+                        }
+                        if opt_payload_ty(en, which) == 5 {
+                            check_die("match binder needs a fully known payload type in",
+                                      cname)
                         }
                         sym_add(ntext[bind], opt_payload_ty(en, which),
                                 "", 0)
