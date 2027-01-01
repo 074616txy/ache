@@ -2475,6 +2475,75 @@ out
 0" ] || { echo "FAIL int formatting"; cat "$T/ache-intfmt.out"; exit 1; }
 check_diff "$T/ache-intfmt.ache"
 emit_diff "$T/ache-intfmt.ache"
+42" ] || { echo "FAIL print/eprint order"; cat $T/ache-eprintorder.out; exit 1; }
+emit_diff $T/ache-eprintorder.ache
+# a runtime trap keeps program order against earlier print
+# output when both streams land in one file, like eprint:
+# the trap flushes stdout before writing its diagnostic, and
+# stdout is line-buffered when it is the same file as stderr,
+# so even the stack-overflow handler (which cannot flush)
+# cannot overtake or lose a printed line
+printf 'fn main() { print("A"); print("C"); let z = 0; print(1 / z) }\n' > $T/ache-trapmerged.ache
+"$SEED" emit-c $T/ache-trapmerged.ache > $T/ache-trapmerged.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-trapmerged $T/ache-trapmerged.c
+rc=0; $T/ache-trapmerged > $T/ache-trapmerged.out 2>&1 || rc=$?
+[ $rc -eq 1 ] && [ "$(cat $T/ache-trapmerged.out)" = "A
+C
+division by zero" ] || { echo "FAIL trap merged order rc=$rc"; cat $T/ache-trapmerged.out; exit 1; }
+emit_diff $T/ache-trapmerged.ache
+printf 'fn main() { print("before"); let xs = [1, 2]; print(xs[5]) }\n' > $T/ache-trapmerged.ache
+"$SEED" emit-c $T/ache-trapmerged.ache > $T/ache-trapmerged.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-trapmerged $T/ache-trapmerged.c
+rc=0; $T/ache-trapmerged > $T/ache-trapmerged.out 2>&1 || rc=$?
+[ $rc -eq 1 ] && [ "$(cat $T/ache-trapmerged.out)" = "before
+index out of bounds: 5 (len 2)" ] || { echo "FAIL index trap merged order rc=$rc"; cat $T/ache-trapmerged.out; exit 1; }
+printf 'fn f(n: int) -> int { let xs = [n]; return f(n + 1) + xs[0] }\nfn main() { print("A"); print(f(0)) }\n' > $T/ache-trapmerged.ache
+"$SEED" emit-c $T/ache-trapmerged.ache > $T/ache-trapmerged.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-trapmerged $T/ache-trapmerged.c
+rc=0; $T/ache-trapmerged > $T/ache-trapmerged.out 2>&1 || rc=$?
+[ $rc -eq 1 ] && [ "$(cat $T/ache-trapmerged.out)" = "A
+stack overflow" ] || { echo "FAIL stack overflow merged order rc=$rc"; cat $T/ache-trapmerged.out; exit 1; }
+emit_diff $T/ache-trapmerged.ache
+# chained assignment to the same ident or field stages the
+# right side into a typed temporary: the bare C form is two
+# unsequenced stores to one object and fails -Werror
+printf 'struct P { x: int, y: int }\nenum E { A(int), B }\nlet mut x = 0\nlet mut s = "a"\nlet mut f = 0.5\nlet mut p = P(1, 2)\nlet mut e = E.B\nlet mut xs = [1]\nfn main() { x = x = 42; print(x); print(x = x = 7); s = s = "z"; print(s); f = f = 2.5; print(f); p.x = p.x = 42; print(p.x); p = p = P(3, 4); print(p.x + p.y); e = e = E.A(9); print(match e { E.A(v) => v, E.B => 0 }); xs = xs = [5, 6]; print(xs[1]); let mut y = 0; y = y = 11; print(y) }\n' > $T/ache-chainassign.ache
+"$SEED" emit-c $T/ache-chainassign.ache > $T/ache-chainassign.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-chainassign $T/ache-chainassign.c
+[ "$($T/ache-chainassign)" = "42
+7
+z
+2.5
+42
+7
+9
+6
+11" ] || { echo "FAIL chained assignment"; $T/ache-chainassign; exit 1; }
+check_diff $T/ache-chainassign.ache
+emit_diff $T/ache-chainassign.ache
+# print/eprint of a float use the str_float shortest round-trip
+# spelling, never a lossy %g: integral floats keep .0, inexact
+# sums keep every digit that round-trips, -0.0 keeps its sign,
+# and a NaN prints as canonical nan. The eprint argument still
+# runs before stdout is flushed, so merged streams stay ordered.
+printf 'fn side() -> float { print("in"); return 0.1 + 0.2 }\nfn main() { print(5.0); print(0.1 + 0.2); print(999999999999999.0); print(-0.0); print(0.0 / 0.0); print(parse_float("inf")); print(1.0 / 3.0); eprint(1.0 / 3.0); print("out1"); eprint(side()); print(str_float(0.1 + 0.2)) }\n' > $T/ache-floatprint.ache
+"$SEED" emit-c $T/ache-floatprint.ache > $T/ache-floatprint.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-floatprint $T/ache-floatprint.c
+$T/ache-floatprint > $T/ache-floatprint.out 2>&1
+[ "$(cat $T/ache-floatprint.out)" = "5.0
+0.30000000000000004
+999999999999999.0
+-0.0
+nan
+inf
+0.3333333333333333
+0.3333333333333333
+out1
+in
+0.30000000000000004
+0.30000000000000004" ] || { echo "FAIL exact float print"; cat $T/ache-floatprint.out; exit 1; }
+check_diff $T/ache-floatprint.ache
+emit_diff $T/ache-floatprint.ache
 # parse_int is strict like parse_float: surrounding whitespace and a
 # sign are fine, anything else traps instead of silently returning a
 # partial or saturated value; parse_float accepts +inf like -inf

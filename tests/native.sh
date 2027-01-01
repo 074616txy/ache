@@ -6906,6 +6906,91 @@ timeout 30 env -i PATH=/none ACHE_MAX_SOURCE_BYTES=1024 ./lex.bin "$pe_big" \
 grep -Fxq 'pe-big\x1b.ache: source too large (limit 1024 bytes)' "$tmp/err"
 rm -f "$pe_nul" "$pe_big"
 echo "PASS native path escaping"
+# Evaluation order is left to right in the native subset too:
+# call arguments, binary operands, array elements and index
+# operands stage into slots in source order, short-circuit
+# skips the right side, compound assignment reads the old
+# value before the right side, and a target captured before
+# a reseating argument keeps the old array. Plain index
+# assignment bounds-checks after the right side (it may grow
+# the array); compound reads the old element first and traps
+# before the right side runs.
+cat >evalorder.ache <<'EOF'
+let mut n = 0
+let mut x = 10
+let mut xs = [10, 20]
+fn next() -> int { n = n + 1; return n }
+fn pair(a: int, b: int) -> int { return a * 10 + b }
+fn bump() -> int { x = 99; return 1 }
+fn reseat() -> int { xs = [99, 99]; return 0 }
+fn main() {
+    print(pair(next(), next()))
+    let ys = [next(), next(), next()]
+    print(ys[0] * 100 + ys[1] * 10 + ys[2])
+    print(pair(x, bump()))
+    print(x + bump())
+    print(next() * 10 + next())
+    print(true || bump() == 1)
+    print(xs[reseat()])
+    let mut zs = [1]
+    push(zs, reseat())
+    print(len(zs))
+    print(zs[1])
+    let mut ws = [10, 20]
+    ws[0] += bump()
+    print(ws[0])
+    print(slice("abcdef", next() - 7, next() - 4))
+    for i in x..x + 2 { print(i) }
+    print("out")
+    eprint("err")
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 evalorder.ache evalorder.bin
+timeout 30 env -i PATH=/none ./evalorder.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
+printf '12\n345\n101\n100\n67\n1\n10\n2\n0\n11\nbcde\n99\n100\nout\n' | cmp - "$tmp/actual.out"
+printf 'err\n' | cmp - "$tmp/actual.err"
+cat >evalgrow.ache <<'EOF'
+let mut xs = [1]
+fn grow() -> int { push(xs, 2); return 7 }
+fn main() { xs[1] = grow(); print(xs[1]) }
+EOF
+timeout 30 env -i PATH=/none ./N3 evalgrow.ache evalgrow.bin
+timeout 30 env -i PATH=/none ./evalgrow.bin >"$tmp/actual.out"
+printf '7\n' | cmp - "$tmp/actual.out"
+cat >evaltrap.ache <<'EOF'
+fn t(v: int) -> int { print(v); return v }
+fn main() { let mut xs = [1, 2]; xs[5] += t(7); print(99) }
+EOF
+timeout 30 env -i PATH=/none ./N3 evaltrap.ache evaltrap.bin
+status=0
+timeout 30 env -i PATH=/none ./evaltrap.bin >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+[[ $status == 1 && ! -s "$tmp/actual.out" ]]
+cat >evaltrap.ache <<'EOF'
+fn t(v: int) -> int { print(v); return v }
+fn main() { let mut xs = [1, 2]; xs[5] = t(7); print(99) }
+EOF
+timeout 30 env -i PATH=/none ./N3 evaltrap.ache evaltrap2.bin
+status=0
+timeout 30 env -i PATH=/none ./evaltrap2.bin >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+[[ $status == 1 ]]
+printf '7\n' | cmp - "$tmp/actual.out"
+echo "PASS native evaluation order"
+# Wrong-arity builtin calls reject at compile time instead of
+# staging garbage registers or dropping arguments.
+arity_reject() {
+    printf '%s\n' "$2" >arityprobe.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 arityprobe.ache arityprobe.unsupported \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e arityprobe.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: arity $1" "$tmp/err"
+}
+arity_reject push 'fn main() { let mut xs = [1, 2]; push(xs); print(len(xs)) }'
+arity_reject print 'fn main() { print(1, 2) }'
+arity_reject slice 'fn main() { print(slice("abcdef", 1)) }'
+arity_reject arg_count 'fn main() { print(arg_count(1)) }'
+arity_reject exit 'fn main() { exit() }'
+echo "PASS native builtin arity"
 # Bounded deterministic differential fuzz over generated
 # native-subset programs: native-compiled output and exit code
 # must match the seed emit-c + cc reference, trap stderr aside
