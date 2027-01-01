@@ -4217,7 +4217,11 @@ fn main() -> int {
         return 2
     }
     print("verbose=" + str(args_get_count("verbose")))
-    print("quiet=" + str(args_get_flag("quiet")))
+    if args_get_flag("quiet") {
+        print("quiet=1")
+    } else {
+        print("quiet=0")
+    }
     if args_present("output") {
         print("output=[" + args_get_string("output") + "]")
     } else {
