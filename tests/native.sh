@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Native subset bootstrap: parser + encoder + lower, assembled by
+# Native subset bootstrap: checker + encoder + lower, assembled by
 # markers, must rebuild itself byte for byte without a C toolchain
 # after the first generation. Linux x86-64 only.
 set -euo pipefail
@@ -17,7 +17,7 @@ trap 'rc=$?; rm -rf -- "$tmp" || true; exit "$rc"' EXIT
 w=$tmp/work
 mkdir "$w"
 {
-    awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+    awk '/^fn main\(\)/{exit} {print}' compiler/check.ache
     awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/elf.ache
     awk '/^\/\/ ---- ELF writer/{on=1} /^fn main\(\)/{on=0} on' compiler/elf.ache
     cat compiler/native/lower.ache
@@ -40,6 +40,24 @@ timeout 30 env -i PATH=/none ./N2 native.ache N3
 cmp N1 N2
 cmp N2 N3
 echo "PASS native fixed point: three identical generations"
+# The checker decides what is legal: a program the seed rejects must
+# come back from the native compiler with the same stdout, stderr
+# and exit status, and leave no output file.
+seed_reject() {
+    local want=0 got=0
+    "$tmp/seed" check "$1" </dev/null \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" || want=$?
+    rm -f rejected.bin
+    timeout 30 env -i PATH=/none ./N3 "$1" rejected.bin </dev/null \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || got=$?
+    if [[ $want != 1 || $got != 1 || -e rejected.bin ]] ||
+       ! cmp "$tmp/reference.out" "$tmp/actual.out" ||
+       ! cmp "$tmp/reference.err" "$tmp/actual.err"; then
+        echo "FAIL native rejection of $1: status $got, seed $want"
+        cat "$tmp/reference.err" "$tmp/actual.err"
+        exit 1
+    fi
+}
 # Differential: native lex/parse against the seed.
 for op in lex parse; do
     timeout 30 env -i PATH=/none ./N3 "$op.ache" "$op.bin"
@@ -181,80 +199,16 @@ cmp "$tmp/reference.out" "$tmp/actual.out"
 printf '2\n-1\n0\n0\n-1\n-1\n0\nabc xyz\nAbC xYz\n@az[\\]^_`az\n5\nba\nhell0 w0rld\nabc\nabc\nabc\nmiSSiSSippi\nheLLo!\n' \
     | cmp - "$tmp/actual.out"
 echo "PASS native index_of lower replace differential"
-# Wrong-arity calls reject cleanly (rc 1, no output), as the
-# checker rejects them, instead of reading unset registers.
-while IFS='|' read -r name src; do
-    printf '%s\n' "$src" >arity.ache
-    status=0
-    timeout 30 env -i PATH=/none ./N3 arity.ache arity.unsupported \
-        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
-    [[ $status == 1 && ! -e arity.unsupported && ! -s "$tmp/out" ]]
-    grep -Fxq "native subset: arity $name" "$tmp/err"
-    if "$tmp/seed" check arity.ache </dev/null >/dev/null 2>&1; then
-        echo "seed checker accepted wrong-arity $name"
-        exit 1
-    fi
-done <<'EOF'
-len|fn main() -> int { print(len()) return 0 }
-len|fn main() -> int { print(len("a", "b")) return 0 }
-push|fn main() -> int { let mut a = [1] push(a) return 0 }
-index_of|fn main() -> int { print(index_of("a")) return 0 }
-replace|fn main() -> int { print(replace("a", "b")) return 0 }
-lower|fn main() -> int { print(lower("a", "b")) return 0 }
-split|fn main() -> int { print(len(split(""))) return 0 }
-arg_count|fn main() -> int { print(arg_count(1)) return 0 }
-print|fn main() -> int { print() return 0 }
-exit|fn main() -> int { exit() return 0 }
-slice|fn main() -> int { print(slice("abc", 1)) return 0 }
-byte_at|fn main() -> int { print(byte_at("a")) return 0 }
-contains|fn main() -> int { print(contains("a")) return 0 }
-str|fn main() -> int { print(str()) return 0 }
-chr|fn main() -> int { print(chr(65, 66)) return 0 }
-is_digit|fn main() -> int { print(is_digit()) return 0 }
-arg|fn main() -> int { print(arg()) return 0 }
-read_file|fn main() -> int { print(read_file()) return 0 }
-write_bytes|fn main() -> int { print(write_bytes("x")) return 0 }
-make_executable|fn main() -> int { print(make_executable()) return 0 }
-join|fn main() -> int { print(join(split("", ","))) return 0 }
-parse_float|fn main() -> int { print(parse_float()) return 0 }
-str_float|fn main() -> int { print(str_float(1.0, 2.0)) return 0 }
-eprint|fn main() -> int { eprint() return 0 }
-f|fn f(x: int) -> int { return x } fn main() -> int { print(f()) return 0 }
-EOF
-echo "PASS native arity rejections"
-# Wrong-kind string arguments reject cleanly too, in every
-# position, instead of reaching the runtime as raw pointers.
-while IFS='|' read -r name src; do
-    printf '%s\n' "$src" >kind.ache
-    status=0
-    timeout 30 env -i PATH=/none ./N3 kind.ache kind.unsupported \
-        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
-    [[ $status == 1 && ! -e kind.unsupported && ! -s "$tmp/out" ]]
-    grep -Fxq "native subset: $name type" "$tmp/err"
-    if "$tmp/seed" check kind.ache </dev/null >/dev/null 2>&1; then
-        echo "seed checker accepted wrong-kind $name"
-        exit 1
-    fi
-done <<'KIND_EOF'
-index_of|fn main() -> int { print(index_of("hello", 65)) return 0 }
-index_of|fn main() -> int { print(index_of("hello", true)) return 0 }
-contains|fn main() -> int { print(contains("hello", 65)) return 0 }
-replace|fn main() -> int { print(replace("aaa", 65, "b")) return 0 }
-replace|fn main() -> int { print(replace("aaa", "a", 66)) return 0 }
-KIND_EOF
-echo "PASS native string kind rejections"
 # Maps: the example must match its expected output, and each probe
 # below must match the seed C backend byte for byte (stdout, stderr
-# and exit status). len(map) is not in the language -- the checker
-# rejects it -- so map_len is the only length probe and len(map)
-# is a rejection case below. Maps have no type annotation either,
-# so passing or returning one is likewise a rejection case.
+# and exit status). len(map) is not in the language, so map_len is
+# the only length probe.
 timeout 30 env -i PATH=/none ./N3 maps.ache maps.bin
 timeout 30 env -i PATH=/none ./maps.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
 cmp "$tmp/actual.out" "$root/tests/maps.expected"
 [[ ! -s "$tmp/actual.err" ]]
 echo "PASS native maps example"
-map_probe() {
+run_probe() {
     local name=$1
     local want=${2:-0}
     timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.bin"
@@ -318,7 +272,7 @@ fn main() {
     print(map_len(alias))
 }
 EOF
-map_probe mapbasic
+run_probe mapbasic
 # map_keys is sorted by unsigned byte, so chr(128) and chr(255)
 # come after "z"; also covers an empty map and the empty-string key.
 cat >mapkeys.ache <<'EOF'
@@ -356,7 +310,7 @@ fn main() {
     print(byte_at(ks[len(ks) - 1], 0))
 }
 EOF
-map_probe mapkeys
+run_probe mapkeys
 # Hash seeds may differ between runs; sorted output must not.
 timeout 30 env -i PATH=/none ./mapkeys.bin \
     >"$tmp/keys-again.out" 2>"$tmp/keys-again.err"
@@ -453,7 +407,7 @@ fn main() {
     print(map_has(c, big + "y"))
 }
 EOF
-map_probe mapgrow
+run_probe mapgrow
 # Empty-string key and the full int64 value range.
 cat >mapvalues.ache <<'EOF'
 fn main() {
@@ -473,7 +427,7 @@ fn main() {
     print(map_len(m))
 }
 EOF
-map_probe mapvalues
+run_probe mapvalues
 echo "PASS native map probes against C reference"
 # A map_get miss exits 1 with exactly this stderr, and stdout
 # written before the miss is preserved.
@@ -487,24 +441,18 @@ fn main() {
     print("after")
 }
 EOF
-map_probe mapmiss 1
+run_probe mapmiss 1
 [[ $probe_status == 1 ]]
 printf '1\nbefore\n' | cmp - "$tmp/actual.out"
 printf 'key not found: nope\n' | cmp - "$tmp/actual.err"
 echo "PASS native map_get miss"
 # Unsupported map shapes must reject at compile time: rc 1, no
-# output file, empty stdout, a native subset diagnostic. The
-# native path has no checker, so it must reject these itself.
+# output file, and the seed checker's diagnostic byte for byte:
+# the grafted checker decides legality before lowering.
 # That includes len(map) and map_set used as a value: map_set is
 # void, statement position only.
 map_reject() {
-    local name=$1
-    local status=0
-    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.unsupported" \
-        >"$tmp/out" 2>"$tmp/err" || status=$?
-    [[ $status == 1 && ! -e "$name.unsupported" && ! -s "$tmp/out" ]]
-    grep -Eq '^native subset: .+' "$tmp/err"
-    [[ $(wc -l <"$tmp/err") == 1 ]]
+    seed_reject "$1.ache"
 }
 cat >rej-arity.ache <<'EOF'
 fn main() {
@@ -944,20 +892,15 @@ EOF
 struct_probe structshadow
 echo "PASS native struct probes against C reference"
 # Unsupported struct shapes must reject at compile time: rc 1, no
-# output file, empty stdout, a native subset diagnostic. The
-# native path has no checker, so it must reject these itself.
+# output file, and the seed checker's diagnostic byte for byte:
+# the grafted checker decides legality before lowering.
 # Every case here is already rejected by the checker -- unknown
 # field, wrong
 # construction arity or field kind, print(struct), struct ==
 # struct, writing through an immutable binding, and an array of
 # structs (array elements are int or string only).
 struct_reject() {
-    local name=$1
-    local status=0
-    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.unsupported" \
-        >"$tmp/out" 2>"$tmp/err" || status=$?
-    [[ $status == 1 && ! -e "$name.unsupported" && ! -s "$tmp/out" ]]
-    grep -Eq '^native subset: .+' "$tmp/err"
+    seed_reject "$1.ache"
 }
 cat >srej-unknown-field.ache <<'EOF'
 struct Point {
@@ -1537,18 +1480,12 @@ EOF
 enum_probe enumflip
 echo "PASS native enum/match probes against C reference"
 # Unsupported or invalid enum/match shapes must reject at compile
-# time: rc 1, no output file, empty stdout, a native subset
-# diagnostic. These are checker rejections, which the seed
-# checker rejects and the native path (which has no checker)
-# must therefore reject itself. Non-exhaustive match is a
+# time: rc 1, no output file, and the seed checker's
+# diagnostic byte for byte. These are checker rejections.
+# Non-exhaustive match is a
 # checker rejection, not a subset limit.
 enum_reject() {
-    local name=$1
-    local status=0
-    timeout 30 env -i PATH=/none ./N3 "$name.ache" "$name.unsupported" \
-        >"$tmp/out" 2>"$tmp/err" || status=$?
-    [[ $status == 1 && ! -e "$name.unsupported" && ! -s "$tmp/out" ]]
-    grep -Eq '^native subset: .+' "$tmp/err"
+    seed_reject "$1.ache"
 }
 # Checker rejections: struct/enum payload, unknown variant in a
 # constructor and in a pattern, a pattern from a different enum,
@@ -2106,57 +2043,10 @@ timeout 30 env -i PATH=/none ./N3 boolvoid.ache boolvoid.bin
 timeout 30 env -i PATH=/none ./boolvoid.bin >"$tmp/actual.out"
 printf '1\n1\n0\n9\n' | cmp - "$tmp/actual.out"
 echo "PASS native bool and void shapes"
-cat >rej-bool-value.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    map_set(m, "a", true)
-}
-EOF
-cat >rej-int-condition.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    if map_len(m) {
-        print(1)
-    }
-}
-EOF
-cat >rej-void-value.ache <<'EOF'
-fn g() {
-    print(9)
-}
-fn main() {
-    let x = g()
-    print(x)
-}
-EOF
-cat >rej-void-return-int.ache <<'EOF'
-fn g() {
-    return 5
-}
-fn main() {
-    g()
-}
-EOF
-cat >rej-missing-return.ache <<'EOF'
-fn f() -> string {
-}
-fn main() {
-    print(f())
-}
-EOF
-cat >rej-main-bool.ache <<'EOF'
-fn main() -> bool {
-    return true
-}
-EOF
-for name in rej-bool-value rej-int-condition rej-void-value \
-            rej-void-return-int rej-missing-return rej-main-bool; do
-    map_reject "$name"
-done
-echo "PASS native bool and void rejections"
 # A NUL byte in a file read at runtime traps instead of becoming
 # a string that map keys would conflate with its prefix, and a
-# NUL in source rejects at compile time like the seed.
+# NUL in source rejects at compile time, both exactly like the
+# seed.
 cat >nulkey.ache <<'EOF'
 fn main() {
     let mut m = map_new()
@@ -2166,15 +2056,9 @@ fn main() {
 }
 EOF
 printf 'a\0b' >nuldata.bin
-timeout 30 env -i PATH=/none ./N3 nulkey.ache nulkey.bin
-status=0
-timeout 30 env -i PATH=/none ./nulkey.bin >"$tmp/out" 2>"$tmp/err" || status=$?
-[[ $status == 1 && ! -s "$tmp/out" ]]
+run_probe nulkey 1
 printf 'fn main() { print("a\0b") }\n' >nulsrc.ache
-status=0
-timeout 30 env -i PATH=/none ./N3 nulsrc.ache nulsrc.unsupported \
-    >"$tmp/out" 2>"$tmp/err" || status=$?
-[[ $status == 1 && ! -e nulsrc.unsupported ]]
+seed_reject nulsrc.ache
 echo "PASS native NUL byte rejections"
 # Float: literals, arithmetic, comparisons, parse/str/print and
 # the math builtins match the C backend bit for bit, including
@@ -2265,39 +2149,6 @@ cmp "$tmp/reference.out" "$tmp/actual.out"
 printf 'hello ache\n0\n1\n1\n2\n3\n5\n8\n13\n21\n34\n5050\n6\n1\n' \
     | cmp - "$tmp/actual.out"
 echo "PASS native fib example"
-# Float shapes the checker rejects reject here too: rc 1, no
-# output, instead of reinterpreting bits. There is no float
-# array kind, so a float array literal rejects like the checker.
-while IFS='|' read -r name src; do
-    printf '%s\n' "$src" >floatbad.ache
-    status=0
-    timeout 30 env -i PATH=/none ./N3 floatbad.ache floatbad.unsupported \
-        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
-    [[ $status == 1 && ! -e floatbad.unsupported && ! -s "$tmp/out" ]]
-    grep -Fxq "native subset: $name" "$tmp/err"
-    if "$tmp/seed" check floatbad.ache </dev/null >/dev/null 2>&1; then
-        echo "seed checker accepted float shape: $src"
-        exit 1
-    fi
-done <<'EOF'
-operator % on float|fn main() -> int { print(1.5 % 1.0) return 0 }
-operand types for ==|fn main() -> int { print(1.0 == 1) return 0 }
-operand types for +|fn main() -> int { print(true + 1.5) return 0 }
-array element type|fn main() -> int { let a = [1.5, 2.5] print(len(a)) return 0 }
-assignment type|fn main() -> int { let mut x = 1.0 x = 2 print(x) return 0 }
-assignment type|fn main() -> int { let mut x = 1 x = 2.0 print(x) return 0 }
-return type|fn f() -> float { return 1 } fn main() -> int { print(f()) return 0 }
-argument type f|fn f(x: float) -> float { return x } fn main() -> int { print(f(1)) return 0 }
-str_float type|fn main() -> int { print(str_float(1)) return 0 }
-parse_float type|fn main() -> int { print(parse_float(1.5)) return 0 }
-abs type|fn main() -> int { print(abs(true)) return 0 }
-float literal out of range 1e999|fn main() -> int { print(1e999) return 0 }
-float literal out of range 1e-999|fn main() -> int { print(1e-999) return 0 }
-if condition type|fn main() -> int { if 1.5 { print(1) } return 0 }
-unary operand type|fn main() -> int { print(~1.5) return 0 }
-main return type|fn main() -> float { return 1.5 }
-EOF
-echo "PASS native float rejections"
 # The float runtime's own names are reserved here even though
 # the seed checker does not reserve them: a user declaration
 # with either runtime prefix rejects cleanly instead of
@@ -2381,15 +2232,7 @@ cc -O1 "$tmp/copy.c" -o "$tmp/copy.ref"
 cmp "$tmp/reference.out" "$tmp/actual.out"
 while IFS='|' read -r name src; do
     printf '%s\n' "$src" >aliasbad.ache
-    status=0
-    timeout 30 env -i PATH=/none ./N3 aliasbad.ache aliasbad.unsupported \
-        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
-    [[ $status == 1 && ! -e aliasbad.unsupported && ! -s "$tmp/out" ]]
-    grep -Fxq "native subset: $name" "$tmp/err"
-    if "$tmp/seed" check aliasbad.ache </dev/null >/dev/null 2>&1; then
-        echo "seed checker accepted alias shape: $src"
-        exit 1
-    fi
+    seed_reject aliasbad.ache
 done <<'EOF'
 cannot bind a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1] let mut b = a push(b, 2) return 0 }
 cannot assign a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1] let mut b = [0] b = a push(b, 2) return 0 }
@@ -2417,6 +2260,169 @@ timeout 30 env -i PATH=/none ./N3 emit.ache emit.bin
 timeout 30 env -i PATH=/none ./emit.bin float.ache >"$tmp/actual.out"
 cmp "$tmp/float.c" "$tmp/actual.out"
 echo "PASS native check/emit compile and match seed"
+# The negative corpus: one program per "=== name" block. The
+# natively compiled check.ache must agree with the seed as well.
+mkdir reject
+awk '/^=== /{close(f); f = $2; gsub("/", "-", f); f = "reject/" f ".ache"
+              printf "" >f; next} {print >f}' "$root/tests/native-reject.cases"
+cases=0
+for f in reject/*.ache; do
+    seed_reject "$f"
+    status=0
+    timeout 30 env -i PATH=/none ./check.bin "$f" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+    [[ $status == 1 ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+    cases=$((cases + 1))
+done
+# A name collision after the split would silently drop a case.
+[[ $cases == "$(grep -c '^=== ' "$root/tests/native-reject.cases")" ]]
+echo "PASS native rejections match seed: $cases programs"
+# Legal programs outside the lowered subset: the checker accepts
+# them, so the lowerer must refuse by name instead of miscompiling.
+while IFS='|' read -r want src; do
+    printf '%s\n' "$src" >subset.ache
+    "$tmp/seed" check subset.ache >/dev/null
+    status=0
+    timeout 30 env -i PATH=/none ./N3 subset.ache subset.unsupported \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e subset.unsupported && ! -s "$tmp/out" ]]
+    printf 'native subset: %s\n' "$want" | cmp - "$tmp/err"
+done <<'EOF'
+unsupported function parse_int|fn main() { print(parse_int("7")) }
+unsupported function pop|fn main() { let mut a = [1] print(pop(a)) }
+unsupported function trim|fn main() { print(trim(" a ")) }
+split outside compiler subset|fn main() { print(len(split("a b", " "))) }
+nonempty separator|fn main() { print(join(["a", "b"], "-")) }
+more than six parameters|fn f(a: int, b: int, c: int, d: int, e: int, g: int, h: int) -> int { return a } fn main() { print(f(1, 2, 3, 4, 5, 6, 7)) }
+function call in global initializer f|fn f() -> int { return 1 } let g = f() fn main() { print(g) }
+EOF
+echo "PASS native subset rejections"
+# Shapes only the checker may judge: a function that cannot fall
+# off its end because it loops or exits, an inner binding that
+# shadows a local, a global or a function it never calls, and
+# nesting as deep as the checker allows.
+cat >legal.ache <<'EOF'
+let g = 1
+fn spin(n: int) -> int {
+    let mut i = n
+    while true {
+        i += 1
+        if i > 9 { return i }
+    }
+}
+fn quit() -> int {
+    exit(4)
+}
+fn unused() -> int { return 1 }
+fn main() -> int {
+    let x = 1
+    if true {
+        let x = "inner"
+        let g = 2.5
+        let unused = true
+        print(x)
+        print(g)
+        print(unused)
+    }
+    print(x + g)
+    print(spin(0))
+    return quit()
+}
+EOF
+run_probe legal 4
+awk 'BEGIN {
+    printf "fn main() {\n"
+    for (i = 0; i < 250; i++) printf "if true {"
+    printf "print(1"
+    for (i = 0; i < 400; i++) printf " + 1"
+    printf ")"
+    for (i = 0; i < 250; i++) printf "}"
+    printf "\n}\n"
+}' >deep.ache
+run_probe deep
+echo "PASS native legal shapes the checker accepts"
+# Runtime traps carry the C backend's text and exit status.
+traps=0
+while IFS='|' read -r want src; do
+    printf '%s\n' "$src" >trap.ache
+    rm -f trap.bin
+    run_probe trap "$want"
+    [[ -s "$tmp/actual.err" ]]
+    traps=$((traps + 1))
+done <<'EOF'
+1|fn main() { let z = 0 print(1) print(1 / z) }
+1|fn main() { let z = 0 print(1 % z) }
+1|fn main() { let m = -9223372036854775807 - 1 let d = -1 print(m / d) }
+1|fn main() { let n = 64 print(1 << n) }
+1|fn main() { let n = -1 print(1 >> n) }
+1|fn main() { print(byte_at("abc", 3)) }
+1|fn main() { print(byte_at("abc", -1)) }
+1|fn main() { print(slice("abc", 2, 1)) }
+1|fn main() { print(slice("abc", 0, 4)) }
+1|fn main() { print(chr(0)) }
+1|fn main() { print(chr(256)) }
+1|fn main() { let a = [1, 2] print(a[2]) }
+1|fn main() { let a = ["x"] print(a[-9223372036854775807 - 1]) }
+1|fn main() { let mut a = [1, 2] a[5] = 1 }
+1|fn main() { let mut a = [1, 2] a[5] += 1 }
+1|fn main() { print(abs(-9223372036854775807 - 1)) }
+1|fn main() { print(arg(1)) }
+1|fn main() { print(write_bytes("trap.out", [1, 256])) }
+2|fn main() { print(read_file("no-such-file")) }
+2|fn main() { print(read_file(".")) }
+1|fn f(n: int) -> int { let s = str(f(n + 1)) return len(s) } fn main() { print(f(0)) }
+EOF
+[[ ! -e trap.out && $traps == 21 ]]
+# Address space is capped so that the doubling fails early.
+cat >oom.ache <<'EOF'
+fn main() {
+    let mut s = "0123456789abcdef"
+    while true { s += s }
+}
+EOF
+(ulimit -v 200000; run_probe oom 1; [[ -s "$tmp/actual.err" ]])
+# A source or output the native compiler cannot use is named too.
+status=0
+timeout 30 env -i PATH=/none ./N3 no-such.ache none.bin 2>"$tmp/err" || status=$?
+[[ $status == 2 ]]
+printf 'cannot open no-such.ache\n' | cmp - "$tmp/err"
+status=0
+timeout 30 env -i PATH=/none ./N3 legal.ache legal.bin 2>"$tmp/err" || status=$?
+[[ $status == 1 ]]
+printf 'native subset: write failed\n' | cmp - "$tmp/err"
+head -c 2097153 /dev/zero | tr '\0' ' ' >big.ache
+status=0
+timeout 30 env -i PATH=/none ./N3 big.ache big.bin 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -e big.bin ]]
+printf 'native runtime: over 2 MiB: big.ache\n' | cmp - "$tmp/err"
+echo "PASS native runtime traps match C reference"
+# join sizes its result once: a prefix copied per part would need
+# gigabytes here. The strings also outnumber the slots of the
+# length cache, so a stale entry would show.
+cat >joinlen.ache <<'EOF'
+fn main() {
+    let mut parts = split("", ",")
+    print(len(join(parts, "")))
+    let mut unit = ""
+    for i in 0..20000 {
+        if i % 97 == 0 { unit = "" }
+        unit += chr(97 + i % 26)
+        push(parts, unit)
+    }
+    let all = join(parts, "")
+    print(len(all))
+    let mut sum = 0
+    for p in parts { sum += len(p) + byte_at(p, len(p) - 1) }
+    for p in parts { sum += len(p) * 3 }
+    print(sum)
+    print(slice(all, 0, 200))
+    print(slice(all, len(all) - 200, len(all)))
+}
+EOF
+(ulimit -v 2000000; run_probe joinlen)
+echo "PASS native join and length cache"
 # Quadratic regressions. A wall-clock timeout alone cannot lock
 # these out: on a loaded machine wall time inflates roughly tenfold
 # while the indexed compile needs well under a second of CPU, so a
@@ -2489,4 +2495,13 @@ compile_budget longlit.ache longlit.bin 3
 timeout 30 env -i PATH=/none ./longlit.bin >"$tmp/actual.out"
 cmp "$tmp/longlit.expected" "$tmp/actual.out"
 echo "PASS native long-literal compile is not quadratic"
+# The checker reads number literals bytewise: 200000 digits each.
+awk 'BEGIN {
+    for (i = 0; i < 200000; i++) z = z "0"
+    printf "fn main() {\n    print(%s7)\n    print(0x%s7)\n    print(1.%s5)\n}\n", z, z, z
+}' >longnum.ache
+compile_budget longnum.ache longnum.bin 3
+timeout 30 env -i PATH=/none ./longnum.bin >"$tmp/actual.out"
+printf '7\n7\n1\n' | cmp - "$tmp/actual.out"
+echo "PASS native long-number compile is not quadratic"
 echo "ALL NATIVE TESTS PASS"
