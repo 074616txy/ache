@@ -57,13 +57,12 @@ args = ["/path/to/ache/tools/ache-lsp"]
 
 ## VS Code
 
-There is no marketplace extension yet. With a generic LSP client
-extension, register a server for language id `ache` (files
-`*.ache`) running:
-
-```
-python3 /path/to/ache/tools/ache-lsp
-```
+An extension lives in `editors/vscode`: syntax highlighting,
+snippets, and a built-in client for this server. It is
+install-from-source only, not on the Marketplace; see
+`editors/vscode/README.md` for packaging and settings. Inside this
+repository it finds `tools/ache-lsp` automatically; elsewhere set
+`ache.lsp.path`.
 
 ## Notes
 
