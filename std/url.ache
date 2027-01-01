@@ -1,0 +1,1086 @@
+// url.ache -- URL splitting, building, joining, percent-encoding
+// and query strings in pure Ache, with errors as values.
+//
+// There is no module system yet, so use this file by concatenation:
+// put its contents above your own code in one .ache file. It defines
+// no main of its own. The url_ prefix is reserved by this file,
+// along with the UrlParts, UrlResult and UrlQueryValue structs.
+// Everything is stateless and reentrant; there are no globals and
+// nothing to reset. Inputs are byte strings.
+//
+// Why beside encoding.ache, which also has percent codecs: those
+// are single-value codecs with no safe set (enc_url_encode is
+// quote with safe=""), and a std file may not assume another was
+// concatenated above it. This file carries its own small codec
+// under url_ names, with the per-component safe sets URL work
+// needs; the two files can be concatenated together in any order.
+// For a standalone value codec with no URL around it, the enc_
+// pair is still the one to reach for.
+//
+// Splitting is not decoding: components keep their percent escapes
+// exactly as written, so %2F in a path never becomes a separator
+// when the parts are rejoined or split again. Decode a component
+// explicitly, with url_unquote or the query accessors, when the
+// value itself is what you want.
+//
+// What is here:
+// - url_split(s) -> UrlParts: scheme, netloc, path, query and
+//   fragment, as Python urllib.parse.urlsplit. url_split_with(s,
+//   default_scheme, allow_fragments) is the same with Python's two
+//   extra arguments. On failure ok is false, error says why and
+//   offset is a byte offset into the sanitized input; the component
+//   fields are then empty. Absent and empty are not distinguished,
+//   exactly as in Python: "http://h/p?" and "http://h/p" split the
+//   same. Only netloc bracket errors fail the split; a bad port is
+//   reported by url_port, not here, as Python raises lazily.
+// - url_unsplit(parts) -> string and url_build(scheme, netloc,
+//   path, query, fragment) -> string: Python urlunsplit. A netloc
+//   puts "//" back, as does a netloc-using scheme with an empty
+//   or slash-led path; empty query and
+//   fragment markers are dropped, so split-then-unsplit can lose
+//   redundant delimiters but never component text.
+// - url_join(base, ref) -> string: Python urljoin, relative
+//   resolution with its scheme tables and quirks (same-scheme refs
+//   resolve as relative, "//host" gains no trailing slash, an
+//   empty ref returns the base verbatim, fragment included). A ref
+//   whose netloc brackets are invalid is returned verbatim, where
+//   Python raises; check with url_split first if that matters.
+// - url_username(netloc) / url_password(netloc) -> string, with
+//   url_has_userinfo(netloc) / url_has_password(netloc) -> bool
+//   telling absent from empty: the last "@" splits userinfo from
+//   host, the first ":" inside it splits user from password, and
+//   neither is percent-decoded.
+// - url_hostname(netloc) -> string: brackets stripped, ASCII
+//   lowercased up to the first "%" (so an IPv6 zone keeps its
+//   case), "" when there is no host. url_port(netloc) -> int: the
+//   port, -1 when absent or a bare trailing colon, -2 when present
+//   but not a decimal in 0..65535. Python raises on access for the
+//   -2 case; here it is a value, and it never poisons the other
+//   accessors. url_default_port(scheme) -> int is 80 for http/ws,
+//   443 for https/wss, 21 for ftp, else -1.
+// - url_netloc_build(username, password, has_userinfo,
+//   has_password, host, port) -> string: assembles a netloc,
+//   bracketing a host that contains ":". Components are written
+//   verbatim; encode userinfo first if it needs it. A port of -1
+//   writes no colon; any other value is written as given.
+// - url_quote(s, safe) -> string: percent-encode every byte but
+//   the unreserved A-Za-z0-9-._~ and the bytes listed in safe,
+//   uppercase hex; Python quote. url_quote_plus(s, safe) is the
+//   form variant, space as "+"; Python quote_plus. Presets:
+//   url_quote_component(s) is safe="", url_quote_path(s) is
+//   safe="/" (Python's quote default), url_quote_form(s) is
+//   quote_plus with safe="". Encoding never fails.
+// - url_unquote(s) -> UrlResult and url_unquote_plus(s) ->
+//   UrlResult: strict percent-decoding, "+" literal in the first
+//   and a space in the second. A bare or truncated "%" is an
+//   error here, where Python unquote passes it through; that is
+//   the encoding.ache rule and it is deliberate. The result is
+//   bytes: no UTF-8 validation is done or implied.
+// - Query strings, form rules throughout ("+" is a space, "&" is
+//   the only separator, blank values are kept, empty fields from
+//   "&&" are skipped, order and duplicates survive):
+//   url_query_count(q) -> int; url_query_key_at(q, i) and
+//   url_query_value_at(q, i) -> string, decoded, "" when i is out
+//   of range; url_query_get(q, key) -> UrlQueryValue, the first
+//   match, found telling absent from blank; url_query_has(q,
+//   key) -> bool. Decoding here is lenient where url_unquote is
+//   strict, matching Python parse_qsl: an invalid escape stays
+//   literal, and "%00" stays literal too, since a decoded NUL
+//   cannot be held in a string. url_query_append(q, key, value)
+//   and url_query_set(q, key, value) -> string encode the pair
+//   with form rules and join it on; set removes every existing
+//   pair with that key first, so the pair lands at the end.
+//   url_query_remove(q, key) -> string drops matching pairs and
+//   keeps the surviving fields byte for byte. Keys are compared
+//   after decoding, so "a+b" and "a%20b" are the same key.
+// - url_is_absolute(s) -> bool: a scheme is present.
+// - url_redacted(s) -> string: the URL with any password replaced
+//   by "***", for logs. "" when the split fails, so a malformed
+//   URL cannot leak its credentials through an error path.
+//
+// Semantics follow Python's urllib.parse where a reference exists,
+// with the divergences listed under Limits. That includes the
+// sanitization Python inherited from WHATWG: leading bytes up to
+// space are stripped, and tab, carriage return and newline are
+// deleted everywhere, even inside the scheme and host. Trailing
+// space is kept. A backslash is an ordinary byte, never a
+// separator; browsers disagree, so a URL validated here and then
+// handed to a browser is not the same URL there. Pass on the
+// url_unsplit result, not the original text, when that matters.
+//
+// Limits, honestly stated:
+// - Strings cannot contain NUL, so a "%00" decode is an error
+//   result from url_unquote and stays literal in query accessors,
+//   never a truncation.
+// - Byte strings throughout: no IDNA or punycode, no UTF-8
+//   validation, hostname lowercasing is ASCII only. A non-ASCII
+//   host passes through raw, as in Python; turning it into
+//   xn-- form is another module's job. Compose with
+//   enc_utf8_valid from encoding.ache if text matters.
+// - The netloc NFKC check is a deny table, not normalization:
+//   the fullwidth slash, question mark, hash, at sign and colon,
+//   and U+2100, are rejected in a netloc, as Python rejects them;
+//   rarer codepoints whose NFKC form introduces a delimiter are
+//   not caught. Bracketed hosts are fully checked: IPv6 (zone
+//   included) or IPvFuture, never a bracketed IPv4 or name.
+// - No validation beyond Python's: spaces and control bytes in a
+//   path or host, an empty host with a port, "http:example.com"
+//   with no slashes, all split successfully. This is a parser,
+//   not an allowlist; scheme and host policy is the caller's.
+// - One-shot only: a URL is held in one string, builders assemble
+//   with parts plus one join, and query accessors rescan the
+//   query each call, which is linear in its size per call.
+// - The native subset has no structs, so this file is for the
+//   C backend, like encoding.ache and time.ache.
+//
+// Errors: malformed URL text is a value, never a trap. Error
+// strings name the problem and carry an offset, and never echo
+// the input, so a password or token in a bad URL stays out of
+// logs. Encoders and builders never fail on string input.
+
+struct UrlParts {
+    ok: bool,
+    scheme: string,
+    netloc: string,
+    path: string,
+    query: string,
+    fragment: string,
+    error: string,
+    offset: int
+}
+
+struct UrlResult {
+    ok: bool,
+    value: string,
+    error: string,
+    offset: int
+}
+
+struct UrlQueryValue {
+    found: bool,
+    value: string
+}
+
+fn url_parts_err(error: string, offset: int) -> UrlParts {
+    return UrlParts(false, "", "", "", "", "", error, offset)
+}
+
+fn url_result_ok(value: string) -> UrlResult {
+    return UrlResult(true, value, "", -1)
+}
+
+fn url_result_err(error: string, offset: int) -> UrlResult {
+    return UrlResult(false, "", error, offset)
+}
+
+fn url_is_alpha(b: int) -> bool {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+fn url_is_digit(b: int) -> bool {
+    return b >= 48 && b <= 57
+}
+
+fn url_hex_value(b: int) -> int {
+    if url_is_digit(b) {
+        return b - 48
+    }
+    if b >= 97 && b <= 102 {
+        return b - 87
+    }
+    if b >= 65 && b <= 70 {
+        return b - 55
+    }
+    return -1
+}
+
+fn url_hex_digit(n: int) -> string {
+    return slice("0123456789ABCDEF", n, n + 1)
+}
+
+// Python's sanitization: strip leading bytes up to space, then
+// delete tab, carriage return and newline wherever they are.
+fn url_sanitize(s: string) -> string {
+    let n = len(s)
+    let mut i = 0
+    while i < n && byte_at(s, i) <= 32 {
+        i += 1
+    }
+    let mut parts = split("", ",")
+    let mut start = i
+    while i < n {
+        let b = byte_at(s, i)
+        if b == 9 || b == 10 || b == 13 {
+            if i > start {
+                push(parts, slice(s, start, i))
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    if n > start {
+        push(parts, slice(s, start, n))
+    }
+    return join(parts, "")
+}
+
+fn url_sanitize_scheme(s: string) -> string {
+    // The default-scheme argument is stripped at both ends.
+    let mut t = url_sanitize(s)
+    let mut n = len(t)
+    while n > 0 && byte_at(t, n - 1) <= 32 {
+        n -= 1
+    }
+    if n < len(t) {
+        t = slice(t, 0, n)
+    }
+    return t
+}
+
+fn url_in_table(table: string, scheme: string) -> bool {
+    return contains(table, "," + scheme + ",")
+}
+
+fn url_uses_netloc(scheme: string) -> bool {
+    return scheme == "" || url_in_table(",file,ftp,git,git+ssh,gopher,http,https," +
+        "imap,itms-services,mms,nfs,nntp,prospero,rsync,rtsp," +
+        "rtsps,rtspu,sftp,shttp,snews,svn,svn+ssh,telnet,wais," +
+        "ws,wss,", scheme)
+}
+
+fn url_uses_relative(scheme: string) -> bool {
+    return scheme == "" || url_in_table(",file,ftp,gopher,http," +
+        "https,imap,mms,nntp,prospero,rtsp,rtsps,rtspu,sftp," +
+        "shttp,svn,svn+ssh,wais,ws,wss,", scheme)
+}
+
+fn url_uses_params(scheme: string) -> bool {
+    return scheme == "" || url_in_table(",ftp,hdl,http,https," +
+        "imap,mms,prospero,rtsp,rtsps,rtspu,sftp,shttp,sip," +
+        "sips,tel,", scheme)
+}
+
+fn url_ipv4_valid(s: string) -> bool {
+    let parts = split(s, ".")
+    if len(parts) != 4 {
+        return false
+    }
+    let mut i = 0
+    while i < 4 {
+        let p = parts[i]
+        if len(p) == 0 || len(p) > 3 {
+            return false
+        }
+        if len(p) > 1 && byte_at(p, 0) == 48 {
+            return false
+        }
+        let mut v = 0
+        let mut j = 0
+        while j < len(p) {
+            let b = byte_at(p, j)
+            if !url_is_digit(b) {
+                return false
+            }
+            v = v * 10 + b - 48
+            j += 1
+        }
+        if v > 255 {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn url_ipv6_valid(s: string) -> bool {
+    // Zone: "%25" or a bare "%" before a non-empty zone name with
+    // no second "%" in it, as Python's ipaddress accepts.
+    let mut addr = s
+    let pct = index_of(s, "%")
+    if pct >= 0 {
+        addr = slice(s, 0, pct)
+        let mut zone = slice(s, pct + 1, len(s))
+        if starts_with(zone, "25") {
+            zone = slice(zone, 2, len(zone))
+        }
+        if zone == "" || contains(zone, "%") {
+            return false
+        }
+    }
+    if addr == "" || contains(addr, ":::") {
+        return false
+    }
+    let dc = index_of(addr, "::")
+    if dc >= 0 && index_of_from(addr, "::", dc + 2) >= 0 {
+        return false
+    }
+    let parts = split(addr, ":")
+    let mut groups = 0
+    let mut i = 0
+    while i < len(parts) {
+        let p = parts[i]
+        if p != "" {
+            if contains(p, ".") {
+                // An embedded IPv4 tail counts as two groups and
+                // must be the last piece.
+                if i != len(parts) - 1 || !url_ipv4_valid(p) {
+                    return false
+                }
+                groups += 2
+            } else {
+                if len(p) > 4 {
+                    return false
+                }
+                let mut j = 0
+                while j < len(p) {
+                    if url_hex_value(byte_at(p, j)) < 0 {
+                        return false
+                    }
+                    j += 1
+                }
+                groups += 1
+            }
+        }
+        i += 1
+    }
+    if dc >= 0 {
+        // "::" stands for at least one group of zeros. A lone
+        // leading or trailing ":" is caught because split then
+        // yields an empty piece the "::" does not explain.
+        if groups > 7 {
+            return false
+        }
+        if starts_with(addr, ":") && !starts_with(addr, "::") {
+            return false
+        }
+        if ends_with(addr, ":") && !ends_with(addr, "::") {
+            return false
+        }
+        return true
+    }
+    return groups == 8
+}
+
+fn url_bracketed_host_valid(host: string) -> bool {
+    if starts_with(host, "v") {
+        // IPvFuture: v, hex digits, a dot, then anything.
+        let dot = index_of(host, ".")
+        if dot < 2 || dot == len(host) - 1 {
+            return false
+        }
+        let mut i = 1
+        while i < dot {
+            if url_hex_value(byte_at(host, i)) < 0 {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+    return url_ipv6_valid(host)
+}
+
+// The deny table for Python's NFKC netloc check: UTF-8 for the
+// fullwidth slash, question mark, hash, at sign and colon, and
+// for U+2100, whose NFKC form contains a slash.
+fn url_netloc_nfkc_bad(netloc: string) -> bool {
+    return contains(netloc, chr(239) + chr(188) + chr(143)) ||
+        contains(netloc, chr(239) + chr(188) + chr(159)) ||
+        contains(netloc, chr(239) + chr(188) + chr(131)) ||
+        contains(netloc, chr(239) + chr(188) + chr(160)) ||
+        contains(netloc, chr(239) + chr(188) + chr(154)) ||
+        contains(netloc, chr(226) + chr(132) + chr(128))
+}
+
+// "" when the netloc passes Python's bracket and NFKC checks.
+fn url_check_netloc(netloc: string) -> string {
+    let open = index_of(netloc, "[")
+    let close = index_of(netloc, "]")
+    if (open >= 0 && close < 0) || (close >= 0 && open < 0) {
+        return "invalid IPv6 URL"
+    }
+    if open >= 0 {
+        let at = last_index_of(netloc, "@")
+        let mut hostport = netloc
+        if at >= 0 {
+            hostport = slice(netloc, at + 1, len(netloc))
+        }
+        let bracket = index_of(hostport, "[")
+        if bracket < 0 {
+            // Brackets only in the userinfo: Python still checks
+            // the host as a bracketed host, and a name fails.
+            let colon = index_of(hostport, ":")
+            let mut host = hostport
+            if colon >= 0 {
+                host = slice(hostport, 0, colon)
+            }
+            if !url_bracketed_host_valid(host) {
+                return "invalid IPv6 URL"
+            }
+        } else {
+            if bracket > 0 {
+                return "invalid IPv6 URL"
+            }
+            let end = index_of(hostport, "]")
+            let host = slice(hostport, 1, end)
+            let rest = slice(hostport, end + 1, len(hostport))
+            if rest != "" && !starts_with(rest, ":") {
+                return "invalid IPv6 URL"
+            }
+            if !url_bracketed_host_valid(host) {
+                return "invalid IPv6 URL"
+            }
+        }
+    }
+    if url_netloc_nfkc_bad(netloc) {
+        return "netloc contains invalid characters"
+    }
+    return ""
+}
+
+fn url_split_with(s: string, default_scheme: string,
+        allow_fragments: bool) -> UrlParts {
+    let clean = url_sanitize(s)
+    let mut rest = clean
+    let mut scheme = url_sanitize_scheme(default_scheme)
+    let colon = index_of(rest, ":")
+    if colon > 0 && url_is_alpha(byte_at(rest, 0)) {
+        let mut ok = true
+        let mut i = 0
+        while i < colon {
+            let b = byte_at(rest, i)
+            if !url_is_alpha(b) && !url_is_digit(b) && b != 43 &&
+                    b != 45 && b != 46 {
+                ok = false
+            }
+            i += 1
+        }
+        if ok {
+            scheme = lower(slice(rest, 0, colon))
+            rest = slice(rest, colon + 1, len(rest))
+        }
+    }
+    let mut netloc = ""
+    let mut netloc_at = 0
+    if starts_with(rest, "//") {
+        let mut end = len(rest)
+        let mut i = 2
+        while i < len(rest) {
+            let b = byte_at(rest, i)
+            if b == 47 || b == 63 || b == 35 {
+                end = i
+                i = len(rest)
+            } else {
+                i += 1
+            }
+        }
+        netloc = slice(rest, 2, end)
+        netloc_at = len(clean) - len(rest) + 2
+        rest = slice(rest, end, len(rest))
+        let bad = url_check_netloc(netloc)
+        if bad != "" {
+            return url_parts_err(bad, netloc_at)
+        }
+    }
+    let mut fragment = ""
+    if allow_fragments {
+        let hash = index_of(rest, "#")
+        if hash >= 0 {
+            fragment = slice(rest, hash + 1, len(rest))
+            rest = slice(rest, 0, hash)
+        }
+    }
+    let mut query = ""
+    let q = index_of(rest, "?")
+    if q >= 0 {
+        query = slice(rest, q + 1, len(rest))
+        rest = slice(rest, 0, q)
+    }
+    return UrlParts(true, scheme, netloc, rest, query, fragment,
+        "", -1)
+}
+
+fn url_split(s: string) -> UrlParts {
+    return url_split_with(s, "", true)
+}
+
+fn url_build(scheme: string, netloc: string, path: string,
+        query: string, fragment: string) -> string {
+    let mut url = path
+    // The "//" comes back for a netloc, or for a scheme that uses
+    // one when the path is empty or slash-led; a bare relative
+    // path under such a scheme stays bare ("http:path"), which
+    // is the current Python urlunsplit rule.
+    if netloc != "" || (scheme != "" && url_uses_netloc(scheme) &&
+            (url == "" || starts_with(url, "/"))) {
+        if netloc != "" && url != "" && !starts_with(url, "/") {
+            url = "/" + url
+        }
+        url = "//" + netloc + url
+    }
+    if scheme != "" {
+        url = scheme + ":" + url
+    }
+    if query != "" {
+        url = url + "?" + query
+    }
+    if fragment != "" {
+        url = url + "#" + fragment
+    }
+    return url
+}
+
+fn url_unsplit(parts: UrlParts) -> string {
+    return url_build(parts.scheme, parts.netloc, parts.path,
+        parts.query, parts.fragment)
+}
+
+fn url_is_absolute(s: string) -> bool {
+    let p = url_split(s)
+    return p.ok && p.scheme != ""
+}
+
+fn url_hostport(netloc: string) -> string {
+    let at = last_index_of(netloc, "@")
+    if at < 0 {
+        return netloc
+    }
+    return slice(netloc, at + 1, len(netloc))
+}
+
+fn url_userinfo(netloc: string) -> string {
+    let at = last_index_of(netloc, "@")
+    if at < 0 {
+        return ""
+    }
+    return slice(netloc, 0, at)
+}
+
+fn url_has_userinfo(netloc: string) -> bool {
+    return last_index_of(netloc, "@") >= 0
+}
+
+fn url_username(netloc: string) -> string {
+    if !url_has_userinfo(netloc) {
+        return ""
+    }
+    let info = url_userinfo(netloc)
+    let colon = index_of(info, ":")
+    if colon < 0 {
+        return info
+    }
+    return slice(info, 0, colon)
+}
+
+fn url_has_password(netloc: string) -> bool {
+    if !url_has_userinfo(netloc) {
+        return false
+    }
+    return index_of(url_userinfo(netloc), ":") >= 0
+}
+
+fn url_password(netloc: string) -> string {
+    if !url_has_password(netloc) {
+        return ""
+    }
+    let info = url_userinfo(netloc)
+    let colon = index_of(info, ":")
+    return slice(info, colon + 1, len(info))
+}
+
+fn url_hostname(netloc: string) -> string {
+    let hostport = url_hostport(netloc)
+    let mut host = hostport
+    if starts_with(hostport, "[") {
+        let end = index_of(hostport, "]")
+        if end >= 0 {
+            host = slice(hostport, 1, end)
+        }
+    } else {
+        let colon = index_of(hostport, ":")
+        if colon >= 0 {
+            host = slice(hostport, 0, colon)
+        }
+    }
+    // Lowercase only up to the first "%", so a zone keeps its case.
+    let pct = index_of(host, "%")
+    if pct < 0 {
+        return lower(host)
+    }
+    return lower(slice(host, 0, pct)) +
+        slice(host, pct, len(host))
+}
+
+fn url_port(netloc: string) -> int {
+    let hostport = url_hostport(netloc)
+    let mut port = ""
+    if starts_with(hostport, "[") {
+        let end = index_of(hostport, "]")
+        if end < 0 {
+            return -2
+        }
+        let rest = slice(hostport, end + 1, len(hostport))
+        if rest == "" {
+            return -1
+        }
+        if !starts_with(rest, ":") {
+            return -2
+        }
+        port = slice(rest, 1, len(rest))
+    } else {
+        let colon = index_of(hostport, ":")
+        if colon < 0 {
+            return -1
+        }
+        port = slice(hostport, colon + 1, len(hostport))
+    }
+    if port == "" {
+        return -1
+    }
+    let mut i = 0
+    while i < len(port) && byte_at(port, i) == 48 {
+        i += 1
+    }
+    if len(port) - i > 5 {
+        return -2
+    }
+    let mut v = 0
+    while i < len(port) {
+        let b = byte_at(port, i)
+        if !url_is_digit(b) {
+            return -2
+        }
+        v = v * 10 + b - 48
+        i += 1
+    }
+    if v > 65535 {
+        return -2
+    }
+    return v
+}
+
+fn url_default_port(scheme: string) -> int {
+    let s = lower(scheme)
+    if s == "http" || s == "ws" {
+        return 80
+    }
+    if s == "https" || s == "wss" {
+        return 443
+    }
+    if s == "ftp" {
+        return 21
+    }
+    return -1
+}
+
+fn url_netloc_build(username: string, password: string,
+        has_userinfo: bool, has_password: bool, host: string,
+        port: int) -> string {
+    let mut parts = split("", ",")
+    if has_userinfo {
+        push(parts, username)
+        if has_password {
+            push(parts, ":" + password)
+        }
+        push(parts, "@")
+    }
+    if contains(host, ":") && !starts_with(host, "[") {
+        push(parts, "[" + host + "]")
+    } else {
+        push(parts, host)
+    }
+    if port >= 0 {
+        push(parts, ":" + str(port))
+    }
+    return join(parts, "")
+}
+
+fn url_unreserved(b: int) -> bool {
+    // A-Za-z0-9 and - . _ ~
+    return url_is_alpha(b) || url_is_digit(b) || b == 45 ||
+        b == 46 || b == 95 || b == 126
+}
+
+fn url_quote_as(s: string, safe: string, form: bool) -> string {
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < len(s) {
+        let b = byte_at(s, i)
+        if url_unreserved(b) || contains(safe, chr(b)) {
+            push(parts, chr(b))
+        } else if form && b == 32 {
+            push(parts, "+")
+        } else {
+            push(parts, "%" + url_hex_digit(b >> 4) +
+                url_hex_digit(b & 15))
+        }
+        i += 1
+    }
+    return join(parts, "")
+}
+
+fn url_quote(s: string, safe: string) -> string {
+    return url_quote_as(s, safe, false)
+}
+
+fn url_quote_plus(s: string, safe: string) -> string {
+    // A space in safe does not stop "+" winning, as in Python.
+    let mut kept = ""
+    let mut i = 0
+    while i < len(safe) {
+        if byte_at(safe, i) != 32 {
+            kept = kept + chr(byte_at(safe, i))
+        }
+        i += 1
+    }
+    return url_quote_as(s, kept, true)
+}
+
+fn url_quote_component(s: string) -> string {
+    return url_quote(s, "")
+}
+
+fn url_quote_path(s: string) -> string {
+    return url_quote(s, "/")
+}
+
+fn url_quote_form(s: string) -> string {
+    return url_quote_plus(s, "")
+}
+
+fn url_unquote_as(s: string, form: bool) -> UrlResult {
+    let mut parts = split("", ",")
+    let n = len(s)
+    let mut i = 0
+    while i < n {
+        let b = byte_at(s, i)
+        if b == 37 {
+            if i + 2 >= n {
+                return url_result_err("truncated percent escape", i)
+            }
+            let hi = url_hex_value(byte_at(s, i + 1))
+            if hi < 0 {
+                return url_result_err("invalid percent escape",
+                    i + 1)
+            }
+            let lo = url_hex_value(byte_at(s, i + 2))
+            if lo < 0 {
+                return url_result_err("invalid percent escape",
+                    i + 2)
+            }
+            let v = hi * 16 + lo
+            if v == 0 {
+                return url_result_err(
+                    "result contains a NUL byte", i)
+            }
+            push(parts, chr(v))
+            i += 3
+        } else if form && b == 43 {
+            push(parts, " ")
+            i += 1
+        } else {
+            push(parts, chr(b))
+            i += 1
+        }
+    }
+    return url_result_ok(join(parts, ""))
+}
+
+fn url_unquote(s: string) -> UrlResult {
+    return url_unquote_as(s, false)
+}
+
+fn url_unquote_plus(s: string) -> UrlResult {
+    return url_unquote_as(s, true)
+}
+
+// Lenient form decoding for query fields, as Python parse_qsl: an
+// invalid escape stays literal, and "%00" stays literal because a
+// decoded NUL cannot be held.
+fn url_form_decode_lenient(s: string) -> string {
+    let mut parts = split("", ",")
+    let n = len(s)
+    let mut i = 0
+    while i < n {
+        let b = byte_at(s, i)
+        if b == 37 && i + 2 < n {
+            let hi = url_hex_value(byte_at(s, i + 1))
+            let lo = url_hex_value(byte_at(s, i + 2))
+            if hi >= 0 && lo >= 0 && hi * 16 + lo != 0 {
+                push(parts, chr(hi * 16 + lo))
+                i += 3
+            } else {
+                push(parts, chr(b))
+                i += 1
+            }
+        } else if b == 43 {
+            push(parts, " ")
+            i += 1
+        } else {
+            push(parts, chr(b))
+            i += 1
+        }
+    }
+    return join(parts, "")
+}
+
+// The i-th non-empty &-field of a query, raw; "" when there is
+// no such field. A field is never "" itself, so "" is a safe
+// sentinel here.
+fn url_query_field_at(q: string, want: int) -> string {
+    let items = split(q, "&")
+    let mut seen = 0
+    let mut i = 0
+    while i < len(items) {
+        if items[i] != "" {
+            if seen == want {
+                return items[i]
+            }
+            seen += 1
+        }
+        i += 1
+    }
+    return ""
+}
+
+fn url_query_count(q: string) -> int {
+    let items = split(q, "&")
+    let mut n = 0
+    let mut i = 0
+    while i < len(items) {
+        if items[i] != "" {
+            n += 1
+        }
+        i += 1
+    }
+    return n
+}
+
+fn url_query_raw_key(field: string) -> string {
+    let eq = index_of(field, "=")
+    if eq < 0 {
+        return field
+    }
+    return slice(field, 0, eq)
+}
+
+fn url_query_raw_value(field: string) -> string {
+    let eq = index_of(field, "=")
+    if eq < 0 {
+        return ""
+    }
+    return slice(field, eq + 1, len(field))
+}
+
+fn url_query_key_at(q: string, i: int) -> string {
+    let field = url_query_field_at(q, i)
+    if field == "" {
+        return ""
+    }
+    return url_form_decode_lenient(url_query_raw_key(field))
+}
+
+fn url_query_value_at(q: string, i: int) -> string {
+    let field = url_query_field_at(q, i)
+    if field == "" {
+        return ""
+    }
+    return url_form_decode_lenient(url_query_raw_value(field))
+}
+
+fn url_query_get(q: string, key: string) -> UrlQueryValue {
+    let mut i = 0
+    while i < url_query_count(q) {
+        if url_query_key_at(q, i) == key {
+            return UrlQueryValue(true, url_query_value_at(q, i))
+        }
+        i += 1
+    }
+    return UrlQueryValue(false, "")
+}
+
+fn url_query_has(q: string, key: string) -> bool {
+    return url_query_get(q, key).found
+}
+
+fn url_query_append(q: string, key: string,
+        value: string) -> string {
+    let pair = url_quote_form(key) + "=" + url_quote_form(value)
+    if q == "" {
+        return pair
+    }
+    if ends_with(q, "&") {
+        return q + pair
+    }
+    return q + "&" + pair
+}
+
+fn url_query_remove(q: string, key: string) -> string {
+    let items = split(q, "&")
+    let mut kept = split("", ",")
+    let mut i = 0
+    while i < len(items) {
+        let field = items[i]
+        if field != "" && url_form_decode_lenient(
+                url_query_raw_key(field)) != key {
+            push(kept, field)
+        }
+        i += 1
+    }
+    return join(kept, "&")
+}
+
+fn url_query_set(q: string, key: string,
+        value: string) -> string {
+    return url_query_append(url_query_remove(q, key), key, value)
+}
+
+// Split ";params" off the last path segment, as Python urlparse
+// does for the schemes that use params. Returns the path; the
+// params come back through url_params_of on the same input.
+fn url_path_without_params(path: string) -> string {
+    let slash = last_index_of(path, "/")
+    let semi = index_of_from(path, ";", slash + 1)
+    if semi < 0 {
+        return path
+    }
+    return slice(path, 0, semi)
+}
+
+fn url_params_of(path: string) -> string {
+    let slash = last_index_of(path, "/")
+    let semi = index_of_from(path, ";", slash + 1)
+    if semi < 0 {
+        return ""
+    }
+    return slice(path, semi + 1, len(path))
+}
+
+fn url_join(base: string, ref: string) -> string {
+    if base == "" {
+        return ref
+    }
+    if ref == "" {
+        return base
+    }
+    let b = url_split(base)
+    let r = url_split_with(ref, b.scheme, true)
+    if !b.ok || !r.ok {
+        return ref
+    }
+    if r.scheme != b.scheme || !url_uses_relative(r.scheme) {
+        return ref
+    }
+    let mut netloc = r.netloc
+    if url_uses_netloc(r.scheme) {
+        if netloc != "" {
+            return url_build(r.scheme, netloc, r.path, r.query,
+                r.fragment)
+        }
+        netloc = b.netloc
+    }
+    let mut bpath = b.path
+    let mut bparams = ""
+    if url_uses_params(b.scheme) {
+        bparams = url_params_of(bpath)
+        bpath = url_path_without_params(bpath)
+    }
+    let mut path = r.path
+    let mut params = ""
+    if url_uses_params(r.scheme) {
+        params = url_params_of(path)
+        path = url_path_without_params(path)
+    }
+    if path == "" && params == "" {
+        let mut query = r.query
+        if query == "" {
+            query = b.query
+        }
+        let mut joined = bpath
+        if bparams != "" {
+            joined = joined + ";" + bparams
+        }
+        return url_build(r.scheme, netloc, joined, query,
+            r.fragment)
+    }
+    // Segment-stack resolution, mirroring Python: an absolute ref
+    // path keeps its empty segments, a merged one drops interior
+    // empties, "." drops, ".." pops and clamps at the root.
+    let mut segments = split("", ",")
+    if starts_with(path, "/") {
+        segments = split(path, "/")
+    } else {
+        let mut base_parts = split(bpath, "/")
+        if bpath == "" {
+            // Python "".split("/") is [""], Ache split gives [];
+            // the empty segment is what makes an empty base path
+            // resolve relative refs under the root.
+            push(base_parts, "")
+        }
+        let mut keep = len(base_parts)
+        if keep > 0 && base_parts[keep - 1] != "" {
+            keep -= 1
+        }
+        let mut ref_parts = split(path, "/")
+        if path == "" {
+            // Python "".split("/") is [""], Ache split gives [].
+            push(ref_parts, "")
+        }
+        let total = keep + len(ref_parts)
+        let mut i = 0
+        while i < total {
+            let mut seg = ""
+            if i < keep {
+                seg = base_parts[i]
+            } else {
+                seg = ref_parts[i - keep]
+            }
+            if i == 0 || i == total - 1 || seg != "" {
+                push(segments, seg)
+            }
+            i += 1
+        }
+    }
+    let mut resolved = split("", ",")
+    let mut i = 0
+    while i < len(segments) {
+        let seg = segments[i]
+        if seg == ".." {
+            if len(resolved) > 0 {
+                pop(resolved)
+            }
+        } else if seg != "." {
+            push(resolved, seg)
+        }
+        i += 1
+    }
+    if len(segments) > 0 {
+        let last = segments[len(segments) - 1]
+        if last == "." || last == ".." {
+            push(resolved, "")
+        }
+    }
+    let mut joined = join(resolved, "/")
+    if joined == "" {
+        joined = "/"
+    }
+    if params != "" {
+        joined = joined + ";" + params
+    }
+    return url_build(r.scheme, netloc, joined, r.query,
+        r.fragment)
+}
+
+fn url_redacted(s: string) -> string {
+    let p = url_split(s)
+    if !p.ok {
+        return ""
+    }
+    if !url_has_password(p.netloc) {
+        return url_unsplit(p)
+    }
+    let netloc = url_username(p.netloc) + ":***@" +
+        url_hostport(p.netloc)
+    return url_build(p.scheme, netloc, p.path, p.query,
+        p.fragment)
+}

@@ -1,0 +1,1415 @@
+// http.ache -- HTTP/1.x message heads, headers, chunked bodies
+// and message building in pure Ache, with errors as values.
+//
+// There is no module system yet, so use this file by concatenation:
+// put its contents above your own code in one .ache file. It defines
+// no main of its own. The http_ prefix is reserved by this file,
+// along with the HttpHead, HttpHeaders, HttpHeaderValue, HttpResult
+// and HttpChunked structs. Everything is stateless and reentrant;
+// there are no globals and nothing to reset. Inputs are byte
+// strings. This file is parse and build only: there is no socket
+// builtin to wrap, so moving bytes is the caller's job, and a head
+// is parsed from a string the caller already holds.
+//
+// Why beside url.ache: that file splits and joins URLs, this one
+// parses and builds the messages that carry them; a request target
+// from here can be handed to url_split there. A std file may not
+// assume another was concatenated above it, so the few small
+// helpers both need (trimming, case folding, token checks) are
+// carried here under http_ names, and the two files can be
+// concatenated together in any order.
+//
+// Headers are one normalized string, because arrays cannot be
+// returned: "Name: value" lines joined by "\n" with no trailing
+// newline, the name's case as sent, the value with leading and
+// trailing spaces and tabs removed, an empty value written as
+// "Name:". The empty string is zero headers. Recover entries with
+// the http_header_* accessors, which rescan the block each call;
+// split(block, "\n") also works, and a value can never contain a
+// newline, so the encoding is unambiguous. Order and duplicates
+// survive, exactly as sent.
+//
+// What is here:
+// - http_parse_request(s) -> HttpHead and
+//   http_parse_response(s) -> HttpHead: parse a start line and
+//   header block at the front of s. On success ok is true,
+//   body_offset is where the body begins (just past the blank
+//   line), and the fields for the other message kind are empty
+//   (status 0 and reason "" for a request, method and target ""
+//   for a response). version is "0.9", "1.0" or "1.1" without
+//   the "HTTP/" prefix. Empty lines before the start line are
+//   skipped, as RFC 9112 asks a server to do. On failure ok is
+//   false, error names the problem, offset is a byte offset into
+//   s, and the other fields are empty. "incomplete head" means
+//   the blank line has not arrived yet; a caller reading from a
+//   socket can append more bytes and retry, and any other error
+//   is final. The body itself is not read or checked here.
+// - http_parse_headers(s) -> HttpHeaders: the same header block
+//   with no start line, for trailers and standalone blocks.
+//   consumed is the offset just past the blank line, or len(s)
+//   when the block runs to the end of the string with no blank
+//   line. A blank first line is zero headers.
+// - Header accessors over a normalized block:
+//   http_header_count(headers) -> int;
+//   http_header_name_at(headers, i) and
+//   http_header_value_at(headers, i) -> string, "" out of range;
+//   http_header_get(headers, name) -> HttpHeaderValue, the first
+//   match, found telling absent from empty, name matched case
+//   insensitively; http_header_get_all(headers, name) -> string,
+//   every matching value joined by "\n", "" when none;
+//   http_header_has(headers, name) -> bool;
+//   The accessors assume a normalized block from the parser
+//   or the editors below; a hand-written block goes through
+//   http_normalize_headers first.
+//   http_has_token(headers, name, token) -> bool, for list
+//   headers such as Connection and Transfer-Encoding: comma
+//   separated tokens across every matching line, case
+//   insensitive, quoted strings not unfolded.
+// - Header editing, returning a new block:
+//   http_header_add(headers, name, value) -> HttpResult and
+//   http_header_set(headers, name, value) -> HttpResult (set
+//   removes every existing line of that name first, so the pair
+//   lands at the end), both validating name and value, and the
+//   value must already be trimmed of leading and trailing
+//   blanks;
+//   http_header_remove(headers, name) -> string, which never
+//   fails. http_normalize_headers(headers) -> HttpResult checks
+//   a hand-written block (lines separated by "\n" or "\r\n", a
+//   blank line ends it and the rest is ignored) and returns it
+//   normalized. http_header_canonical_name(name) -> string
+//   capitalizes each hyphen segment ("content-type" becomes
+//   "Content-Type"; "www-authenticate" becomes
+//   "Www-Authenticate", there is no special-case table).
+//   http_redacted_headers(headers) -> string masks the values
+//   of Authorization, Proxy-Authorization, Cookie and
+//   Set-Cookie with "***", for logs.
+// - Body framing: http_content_length(headers) -> int is the
+//   declared length, -1 when absent, -2 when present but not
+//   one consistent non-negative decimal (duplicates and comma
+//   lists are accepted only when every value agrees).
+//   http_is_chunked(headers) -> bool is whether
+//   Transfer-Encoding ends in the chunked token.
+//   http_framing(headers) -> string is "chunked", "length",
+//   "none" (no length and no encoding; the body runs to close,
+//   or there is no body), "close" (a transfer encoding without
+//   chunked), or "invalid": a bad Content-Length, chunked not
+//   in final position, or Content-Length together with
+//   Transfer-Encoding, which is rejected rather than resolved
+//   by precedence, because the two readings are how request
+//   smuggling happens. http_keep_alive(version, headers) ->
+//   bool applies the Connection tokens over the version
+//   default (1.1 keeps alive, 1.0 closes unless asked, 0.9
+//   always closes). Framing is headers only: the no-body
+//   rules for HEAD responses and 1xx, 204 and 304 statuses
+//   are the caller's to apply before reading a body.
+// - Chunked bodies: http_decode_chunked(s) -> HttpChunked and
+//   http_decode_chunked_at(s, offset) -> HttpChunked decode a
+//   whole chunked body starting at offset (pass a head's
+//   body_offset). On success body is the decoded bytes,
+//   trailers is a normalized header block, and consumed is the
+//   offset just past the final blank line, so a pipelined next
+//   message starts there. Chunk extensions after ";" are
+//   checked for control bytes and ignored. Trailers carrying
+//   Content-Length, Transfer-Encoding, Host or Trailer are
+//   rejected, here and in http_chunk_end. "incomplete
+//   chunked body" is the retry-with-more-bytes error, as with
+//   heads. http_encode_chunked(body) -> string frames a whole
+//   body as one chunk plus the terminator (an empty body is
+//   just the terminator); http_encode_chunk(data) -> string is
+//   one frame, "" for empty data, and
+//   http_chunk_end(trailers) -> HttpResult is the terminating
+//   zero chunk with a validated trailer block, for streaming
+//   writers.
+// - Building: http_build_request(method, target, version,
+//   headers, body) -> HttpResult and
+//   http_build_response(status, reason, version, headers,
+//   body) -> HttpResult assemble a whole message with CRLF
+//   line endings. version "" means "1.1"; reason "" means
+//   http_status_text(status). Headers are validated and
+//   normalized, and nothing is added for you: no Host, no
+//   Content-Length, no Date. Add them with http_header_add, or
+//   frame the body with http_encode_chunked and declare
+//   Transfer-Encoding yourself. Unlike the url.ache builders
+//   these can fail, because a method, target, reason or header
+//   carrying CR or LF must never be emitted verbatim; that is
+//   response splitting, and it is an error value here.
+// - http_status_text(status) -> string is the RFC 9110 reason
+//   phrase for the registered codes, "" for an unregistered
+//   one. http_method_safe(method) and
+//   http_method_idempotent(method) -> bool follow RFC 9110;
+//   method names are case sensitive, so "get" is neither.
+// - Content-Type helpers: http_media_type(value) -> string is
+//   the lowercased type/subtype before any ";", trimmed, ""
+//   when the value has no "/". http_media_param(value, name)
+//   -> HttpHeaderValue reads a "; name=value" parameter, name
+//   case insensitive, a quoted value unquoted with backslash
+//   escapes resolved.
+// - Cookie helpers: http_cookie_get(cookie_header, name) ->
+//   HttpHeaderValue reads one pair from a Cookie header value,
+//   first match wins, a quoted value is unquoted.
+//   http_cookie_build(name, value) -> HttpResult is one
+//   "name=value" pair, validating both sides; attributes such
+//   as Path and Expires are appended by the caller.
+// - Validators: http_is_token(s) -> bool (the RFC 9110 token
+//   rule, used for methods and header names),
+//   http_valid_header_name(s), http_valid_header_value(s) and
+//   http_valid_target(s) -> bool state the exact rules the
+//   parser and builders enforce.
+//
+// Semantics follow RFC 9112 (HTTP/1.1 message syntax) and
+// RFC 9110 (semantics), checked against Python's http.client,
+// http.server, http.cookies and email parsers where a reference
+// exists, with the divergences listed under Limits. The parser
+// is deliberately stricter than Python's where leniency is a
+// smuggling risk: no whitespace before a header colon, no
+// obsolete line folding, no bare CR, no control bytes in a
+// header value, no Content-Length beside Transfer-Encoding.
+// The other divergences are small and named: a value's
+// trailing blanks are trimmed where http.client keeps them,
+// empty lines before the start line are skipped where
+// http.client rejects them, the four reason phrases RFC 9110
+// renamed (413, 414, 416, 422) use the new names where
+// Python's http.HTTPStatus still carries the old ones, and a
+// repeated cookie name keeps the first pair where
+// http.cookies keeps the last.
+//
+// Limits, honestly stated:
+// - Strings cannot contain NUL, so a body or header value with
+//   a NUL byte cannot be held or parsed here at all; the byte
+//   is unrepresentable, never a truncation. Other control
+//   bytes in a body are fine; only heads are checked.
+// - One-shot only: a head or chunked body is held in one
+//   string. There is no incremental parser state; the
+//   incomplete errors are the retry signal, and reparsing a
+//   growing buffer is quadratic in the worst case. Header
+//   accessors rescan the block each call, linear in its size.
+// - Caps, in the spirit of Python's http.client limits: a
+//   start line or
+//   header line over 65536 bytes and more than 100 header
+//   lines are errors, as is a whole head over 1048576 bytes.
+//   Trailer blocks get the same line and count caps. A chunk
+//   size line over 8192 bytes is an error.
+// - Line endings: CRLF is what builders emit. The parser also
+//   accepts a bare LF, as RFC 9112 permits a recipient to do
+//   and Python does; a CR not followed by LF is an error
+//   wherever it appears in a head or chunk framing.
+// - Versions are 0.9, 1.0 and 1.1 only. HTTP/2 and HTTP/3 are
+//   binary framings with no start line to parse, and a head
+//   claiming them is an error, where Python raises
+//   UnknownProtocol. A 0.9 head is accepted syntactically even
+//   though a real 0.9 response has no head at all; the
+//   two-word simple-request form with no version is not.
+// - Header values are bytes: obs-text (bytes from 0x80 up)
+//   passes through raw, with no charset decoding and no
+//   RFC 8187 parameter decoding. Header names are tokens, so
+//   a non-ASCII name is an error.
+// - This is a parser, not an allowlist: any token is a method,
+//   any visible-ASCII run is a target, unknown status codes
+//   and unknown headers parse fine. Method, target and header
+//   policy is the caller's.
+// - This file is C-backend only today: the native subset has
+//   no structs, so concatenating it excludes a program from
+//   that subset even if the http functions go unused, like
+//   url.ache and encoding.ache.
+//
+// Errors: malformed message text is a value, never a trap.
+// Error strings name the problem and carry an offset, and never
+// echo the input, so an Authorization or Cookie header in a bad
+// message stays out of logs.
+
+struct HttpHead {
+    ok: bool,
+    method: string,
+    target: string,
+    version: string,
+    status: int,
+    reason: string,
+    headers: string,
+    body_offset: int,
+    error: string,
+    offset: int
+}
+
+struct HttpHeaders {
+    ok: bool,
+    headers: string,
+    n: int,
+    consumed: int,
+    error: string,
+    offset: int
+}
+
+struct HttpHeaderValue {
+    found: bool,
+    value: string
+}
+
+struct HttpResult {
+    ok: bool,
+    value: string,
+    error: string,
+    offset: int
+}
+
+struct HttpChunked {
+    ok: bool,
+    body: string,
+    trailers: string,
+    consumed: int,
+    error: string,
+    offset: int
+}
+
+fn http_head_err(error: string, offset: int) -> HttpHead {
+    return HttpHead(false, "", "", "", 0, "", "", -1, error, offset)
+}
+
+fn http_headers_err(error: string, offset: int) -> HttpHeaders {
+    return HttpHeaders(false, "", 0, -1, error, offset)
+}
+
+fn http_result_ok(value: string) -> HttpResult {
+    return HttpResult(true, value, "", -1)
+}
+
+fn http_result_err(error: string, offset: int) -> HttpResult {
+    return HttpResult(false, "", error, offset)
+}
+
+fn http_chunked_err(error: string, offset: int) -> HttpChunked {
+    return HttpChunked(false, "", "", -1, error, offset)
+}
+
+fn http_is_digit(b: int) -> bool {
+    return b >= 48 && b <= 57
+}
+
+fn http_is_alpha(b: int) -> bool {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+// RFC 9110 tchar: "!" / "#" / "$" / "%" / "&" / "'" / "*" /
+// "+" / "-" / "." / "^" / "_" / "`" / "|" / "~" / DIGIT / ALPHA.
+fn http_is_tchar(b: int) -> bool {
+    if http_is_alpha(b) || http_is_digit(b) {
+        return true
+    }
+    return b == 33 || b == 35 || b == 36 || b == 37 || b == 38 ||
+        b == 39 || b == 42 || b == 43 || b == 45 || b == 46 ||
+        b == 94 || b == 95 || b == 96 || b == 124 || b == 126
+}
+
+fn http_is_token(s: string) -> bool {
+    if len(s) == 0 {
+        return false
+    }
+    let mut i = 0
+    while i < len(s) {
+        if !http_is_tchar(byte_at(s, i)) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn http_valid_header_name(s: string) -> bool {
+    return http_is_token(s)
+}
+
+// A field value: HTAB, space, visible ASCII and obs-text, with
+// no leading or trailing space or tab left to trim. The empty
+// value is valid.
+fn http_valid_header_value(s: string) -> bool {
+    let n = len(s)
+    if n > 0 {
+        let first = byte_at(s, 0)
+        let last = byte_at(s, n - 1)
+        if first == 32 || first == 9 || last == 32 || last == 9 {
+            return false
+        }
+    }
+    let mut i = 0
+    while i < n {
+        let b = byte_at(s, i)
+        if !(b == 9 || (b >= 32 && b <= 126) || b >= 128) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// A request target: visible ASCII and obs-text, no spaces or
+// controls, never empty. "*", origin, absolute and authority
+// forms are all just this shape; telling them apart is the
+// caller's job, with url.ache beside this file.
+fn http_valid_target(s: string) -> bool {
+    if len(s) == 0 {
+        return false
+    }
+    let mut i = 0
+    while i < len(s) {
+        let b = byte_at(s, i)
+        if !((b >= 33 && b <= 126) || b >= 128) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn http_trim_ows(s: string) -> string {
+    let mut lo = 0
+    let mut hi = len(s)
+    while lo < hi {
+        let b = byte_at(s, lo)
+        if b != 32 && b != 9 {
+            break
+        }
+        lo += 1
+    }
+    while hi > lo {
+        let b = byte_at(s, hi - 1)
+        if b != 32 && b != 9 {
+            break
+        }
+        hi -= 1
+    }
+    return slice(s, lo, hi)
+}
+
+// The line starting at pos, without its ending, or "" with the
+// next offset -1 when no LF remains. A CR immediately before
+// the LF is part of the ending; any other CR stays in the line
+// for the caller to reject.
+fn http_line_at(s: string, pos: int) -> string {
+    let lf = index_of_from(s, "\n", pos)
+    if lf < 0 {
+        return ""
+    }
+    let mut end = lf
+    if end > pos && byte_at(s, end - 1) == 13 {
+        end -= 1
+    }
+    return slice(s, pos, end)
+}
+
+fn http_line_next(s: string, pos: int) -> int {
+    let lf = index_of_from(s, "\n", pos)
+    if lf < 0 {
+        return -1
+    }
+    return lf + 1
+}
+
+fn http_has_bare_cr(s: string) -> bool {
+    return contains(s, "\r")
+}
+
+// Parse header lines from pos until a blank line or the end of
+// the string. Returns the normalized block; the count and the
+// offset past the blank line travel in the struct. When
+// need_blank is true, running out of string first is the
+// incomplete error; otherwise the block may end at len(s).
+fn http_parse_header_lines(s: string, pos: int,
+        need_blank: bool) -> HttpHeaders {
+    let mut parts = split("", ",")
+    let mut nheaders = 0
+    let mut p = pos
+    while true {
+        if p >= len(s) {
+            if need_blank {
+                return http_headers_err("incomplete head", p)
+            }
+            return HttpHeaders(true, join(parts, "\n"), nheaders, p,
+                "", -1)
+        }
+        let next = http_line_next(s, p)
+        if next < 0 {
+            if need_blank {
+                return http_headers_err("incomplete head", p)
+            }
+            // A final line with no ending: still a header line.
+            let line = slice(s, p, len(s))
+            let r = http_check_header_line(line, p)
+            if !r.ok {
+                return http_headers_err(r.error, r.offset)
+            }
+            push(parts, r.value)
+            nheaders += 1
+            if nheaders > 100 {
+                return http_headers_err("too many headers", p)
+            }
+            return HttpHeaders(true, join(parts, "\n"), nheaders,
+                len(s), "", -1)
+        }
+        let line = http_line_at(s, p)
+        if len(line) > 65536 {
+            return http_headers_err("header line too long", p)
+        }
+        if line == "" {
+            return HttpHeaders(true, join(parts, "\n"), nheaders,
+                next, "", -1)
+        }
+        let r = http_check_header_line(line, p)
+        if !r.ok {
+            return http_headers_err(r.error, r.offset)
+        }
+        push(parts, r.value)
+        nheaders += 1
+        if nheaders > 100 {
+            return http_headers_err("too many headers", p)
+        }
+        p = next
+    }
+    return http_headers_err("incomplete head", p)
+}
+
+// One header line to its normalized "Name: value" form. The
+// offset in an error is the line's start plus the bad byte.
+fn http_check_header_line(line: string, base: int) -> HttpResult {
+    if http_has_bare_cr(line) {
+        return http_result_err("bare carriage return in header",
+            base + index_of(line, "\r"))
+    }
+    let first = byte_at(line, 0)
+    if first == 32 || first == 9 {
+        return http_result_err("obsolete line folding", base)
+    }
+    let colon = index_of(line, ":")
+    if colon < 0 {
+        return http_result_err("header line without colon", base)
+    }
+    let name = slice(line, 0, colon)
+    if !http_is_token(name) {
+        return http_result_err("invalid header name", base)
+    }
+    let value = http_trim_ows(slice(line, colon + 1, len(line)))
+    if !http_valid_header_value(value) {
+        return http_result_err("invalid header value", base + colon + 1)
+    }
+    if value == "" {
+        return http_result_ok(name + ":")
+    }
+    return http_result_ok(name + ": " + value)
+}
+
+fn http_parse_headers(s: string) -> HttpHeaders {
+    return http_parse_header_lines(s, 0, false)
+}
+
+// The version after "HTTP/", or "" when it is not one this
+// file speaks. The whole token must match.
+fn http_version_of(token: string) -> string {
+    if token == "HTTP/0.9" {
+        return "0.9"
+    }
+    if token == "HTTP/1.0" {
+        return "1.0"
+    }
+    if token == "HTTP/1.1" {
+        return "1.1"
+    }
+    return ""
+}
+
+fn http_valid_version(v: string) -> bool {
+    return v == "0.9" || v == "1.0" || v == "1.1"
+}
+
+// Skip empty lines before the start line, then hand back the
+// offset of the first non-empty line, or -1 when the string is
+// only empty lines or runs out mid-line.
+fn http_start_offset(s: string) -> int {
+    // At most one empty line is skipped, the RFC 9112 minimum;
+    // a second one is the start line, and it will not parse.
+    if len(s) == 0 {
+        return -1
+    }
+    let next = http_line_next(s, 0)
+    if next >= 0 && http_line_at(s, 0) == "" {
+        if next >= len(s) {
+            return -1
+        }
+        return next
+    }
+    return 0
+}
+
+fn http_parse_request(s: string) -> HttpHead {
+    let start = http_start_offset(s)
+    if start < 0 {
+        return http_head_err("incomplete head", len(s))
+    }
+    let next = http_line_next(s, start)
+    if next < 0 {
+        return http_head_err("incomplete head", start)
+    }
+    let line = http_line_at(s, start)
+    if len(line) > 65536 {
+        return http_head_err("start line too long", start)
+    }
+    if http_has_bare_cr(line) {
+        return http_head_err("bare carriage return in start line",
+            start + index_of(line, "\r"))
+    }
+    let sp1 = index_of(line, " ")
+    if sp1 <= 0 {
+        return http_head_err("malformed request line", start)
+    }
+    let sp2 = index_of_from(line, " ", sp1 + 1)
+    if sp2 < 0 {
+        return http_head_err("malformed request line", start)
+    }
+    let method = slice(line, 0, sp1)
+    let target = slice(line, sp1 + 1, sp2)
+    let version_token = slice(line, sp2 + 1, len(line))
+    if !http_is_token(method) {
+        return http_head_err("invalid method", start)
+    }
+    if !http_valid_target(target) {
+        return http_head_err("invalid request target", start + sp1 + 1)
+    }
+    if version_token == "" {
+        return http_head_err("malformed request line", start)
+    }
+    let version = http_version_of(version_token)
+    if version == "" {
+        return http_head_err("unsupported HTTP version",
+            start + sp2 + 1)
+    }
+    let h = http_parse_header_lines(s, next, true)
+    if !h.ok {
+        return http_head_err(h.error, h.offset)
+    }
+    if h.consumed > 1048576 {
+        return http_head_err("head too large", 1048576)
+    }
+    return HttpHead(true, method, target, version, 0, "",
+        h.headers, h.consumed, "", -1)
+}
+
+fn http_parse_response(s: string) -> HttpHead {
+    let start = http_start_offset(s)
+    if start < 0 {
+        return http_head_err("incomplete head", len(s))
+    }
+    let next = http_line_next(s, start)
+    if next < 0 {
+        return http_head_err("incomplete head", start)
+    }
+    let line = http_line_at(s, start)
+    if len(line) > 65536 {
+        return http_head_err("start line too long", start)
+    }
+    if http_has_bare_cr(line) {
+        return http_head_err("bare carriage return in start line",
+            start + index_of(line, "\r"))
+    }
+    let sp1 = index_of(line, " ")
+    if sp1 <= 0 {
+        return http_head_err("malformed status line", start)
+    }
+    let version = http_version_of(slice(line, 0, sp1))
+    if version == "" {
+        return http_head_err("unsupported HTTP version", start)
+    }
+    let rest = slice(line, sp1 + 1, len(line))
+    if len(rest) < 3 || !http_is_digit(byte_at(rest, 0)) ||
+            !http_is_digit(byte_at(rest, 1)) ||
+            !http_is_digit(byte_at(rest, 2)) {
+        return http_head_err("invalid status code", start + sp1 + 1)
+    }
+    let status = (byte_at(rest, 0) - 48) * 100 +
+        (byte_at(rest, 1) - 48) * 10 + byte_at(rest, 2) - 48
+    if status < 100 {
+        return http_head_err("invalid status code", start + sp1 + 1)
+    }
+    let mut reason = ""
+    if len(rest) > 3 {
+        if byte_at(rest, 3) != 32 {
+            return http_head_err("invalid status code",
+                start + sp1 + 1)
+        }
+        reason = slice(rest, 4, len(rest))
+        if !http_valid_header_value(http_trim_ows(reason)) ||
+                reason != http_trim_ows(reason) {
+            // A reason phrase is field-value shaped; leading or
+            // trailing blanks beyond the one separator are
+            // trimmed by recipients, so accept and trim them.
+            if !http_valid_header_value(http_trim_ows(reason)) {
+                return http_head_err("invalid reason phrase",
+                    start + sp1 + 5)
+            }
+            reason = http_trim_ows(reason)
+        }
+    }
+    let h = http_parse_header_lines(s, next, true)
+    if !h.ok {
+        return http_head_err(h.error, h.offset)
+    }
+    if h.consumed > 1048576 {
+        return http_head_err("head too large", 1048576)
+    }
+    return HttpHead(true, "", "", version, status, reason,
+        h.headers, h.consumed, "", -1)
+}
+
+// --- header block accessors ---
+
+// The i-th line of a normalized block, "" out of range. The
+// accessors rescan from the top each call; arrays cannot be
+// returned, so there is no line list to hand back.
+fn http_header_line_at(headers: string, want: int) -> string {
+    if headers == "" || want < 0 {
+        return ""
+    }
+    let mut start = 0
+    let mut i = 0
+    while true {
+        let lf = index_of_from(headers, "\n", start)
+        let mut end = len(headers)
+        if lf >= 0 {
+            end = lf
+        }
+        if i == want {
+            return slice(headers, start, end)
+        }
+        if lf < 0 {
+            return ""
+        }
+        start = lf + 1
+        i += 1
+    }
+    return ""
+}
+
+fn http_header_count(headers: string) -> int {
+    if headers == "" {
+        return 0
+    }
+    return count(headers, "\n") + 1
+}
+
+fn http_header_name_at(headers: string, i: int) -> string {
+    let line = http_header_line_at(headers, i)
+    if line == "" {
+        return ""
+    }
+    return slice(line, 0, index_of(line, ":"))
+}
+
+fn http_header_value_at(headers: string, i: int) -> string {
+    let line = http_header_line_at(headers, i)
+    if line == "" {
+        return ""
+    }
+    let colon = index_of(line, ":")
+    return http_trim_ows(slice(line, colon + 1, len(line)))
+}
+
+fn http_header_get(headers: string,
+        name: string) -> HttpHeaderValue {
+    let want = lower(name)
+    let mut i = 0
+    while i < http_header_count(headers) {
+        if lower(http_header_name_at(headers, i)) == want {
+            return HttpHeaderValue(true,
+                http_header_value_at(headers, i))
+        }
+        i += 1
+    }
+    return HttpHeaderValue(false, "")
+}
+
+fn http_header_get_all(headers: string, name: string) -> string {
+    let want = lower(name)
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < http_header_count(headers) {
+        if lower(http_header_name_at(headers, i)) == want {
+            push(parts, http_header_value_at(headers, i))
+        }
+        i += 1
+    }
+    return join(parts, "\n")
+}
+
+fn http_header_has(headers: string, name: string) -> bool {
+    return http_header_get(headers, name).found
+}
+
+// Comma-separated list tokens of one header, lowercased and
+// trimmed, across every matching line, joined by "\n".
+fn http_header_tokens(headers: string, name: string) -> string {
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < http_header_count(headers) {
+        if lower(http_header_name_at(headers, i)) == lower(name) {
+            let value = http_header_value_at(headers, i)
+            let items = split(value, ",")
+            let mut j = 0
+            while j < len(items) {
+                let token = lower(http_trim_ows(items[j]))
+                if token != "" {
+                    push(parts, token)
+                }
+                j += 1
+            }
+        }
+        i += 1
+    }
+    return join(parts, "\n")
+}
+
+fn http_has_token(headers: string, name: string,
+        token: string) -> bool {
+    let tokens = http_header_tokens(headers, name)
+    if tokens == "" {
+        return false
+    }
+    let items = split(tokens, "\n")
+    let mut i = 0
+    while i < len(items) {
+        if items[i] == lower(token) {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+fn http_header_remove(headers: string, name: string) -> string {
+    let want = lower(name)
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < http_header_count(headers) {
+        if lower(http_header_name_at(headers, i)) != want {
+            push(parts, http_header_line_at(headers, i))
+        }
+        i += 1
+    }
+    return join(parts, "\n")
+}
+
+fn http_header_add(headers: string, name: string,
+        value: string) -> HttpResult {
+    if !http_valid_header_name(name) {
+        return http_result_err("invalid header name", 0)
+    }
+    let trimmed = http_trim_ows(value)
+    if !http_valid_header_value(trimmed) || trimmed != value {
+        return http_result_err("invalid header value", 0)
+    }
+    let mut line = name + ":"
+    if value != "" {
+        line = name + ": " + value
+    }
+    if headers == "" {
+        return http_result_ok(line)
+    }
+    return http_result_ok(headers + "\n" + line)
+}
+
+fn http_header_set(headers: string, name: string,
+        value: string) -> HttpResult {
+    let stripped = http_header_remove(headers, name)
+    return http_header_add(stripped, name, value)
+}
+
+fn http_normalize_headers(headers: string) -> HttpResult {
+    let h = http_parse_header_lines(headers, 0, false)
+    if !h.ok {
+        return http_result_err(h.error, h.offset)
+    }
+    return http_result_ok(h.headers)
+}
+
+fn http_header_canonical_name(name: string) -> string {
+    let lower_name = lower(name)
+    let mut parts = split("", ",")
+    let mut i = 0
+    let mut cap_next = true
+    while i < len(lower_name) {
+        let b = byte_at(lower_name, i)
+        if cap_next && b >= 97 && b <= 122 {
+            push(parts, chr(b - 32))
+        } else {
+            push(parts, slice(lower_name, i, i + 1))
+        }
+        cap_next = b == 45
+        i += 1
+    }
+    return join(parts, "")
+}
+
+fn http_redacted_headers(headers: string) -> string {
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < http_header_count(headers) {
+        let name = http_header_name_at(headers, i)
+        let lname = lower(name)
+        if lname == "authorization" ||
+                lname == "proxy-authorization" ||
+                lname == "cookie" || lname == "set-cookie" {
+            push(parts, name + ": ***")
+        } else {
+            push(parts, http_header_line_at(headers, i))
+        }
+        i += 1
+    }
+    return join(parts, "\n")
+}
+
+// --- body framing ---
+
+fn http_content_length(headers: string) -> int {
+    let mut result = -1
+    let mut i = 0
+    while i < http_header_count(headers) {
+        if lower(http_header_name_at(headers, i)) ==
+                "content-length" {
+            let value = http_header_value_at(headers, i)
+            if value == "" {
+                return -2
+            }
+            let items = split(value, ",")
+            let mut j = 0
+            while j < len(items) {
+                let field = http_trim_ows(items[j])
+                if field == "" {
+                    return -2
+                }
+                let mut v = 0
+                let mut k = 0
+                while k < len(field) {
+                    let b = byte_at(field, k)
+                    if !http_is_digit(b) {
+                        return -2
+                    }
+                    if v > 461168601842738790 {
+                        return -2
+                    }
+                    v = v * 10 + b - 48
+                    k += 1
+                }
+                if result < 0 {
+                    result = v
+                } else if result != v {
+                    return -2
+                }
+                j += 1
+            }
+        }
+        i += 1
+    }
+    return result
+}
+
+fn http_is_chunked(headers: string) -> bool {
+    let tokens = http_header_tokens(headers,
+        "transfer-encoding")
+    if tokens == "" {
+        return false
+    }
+    let items = split(tokens, "\n")
+    return items[len(items) - 1] == "chunked"
+}
+
+fn http_framing(headers: string) -> string {
+    let cl = http_content_length(headers)
+    if cl == -2 {
+        return "invalid"
+    }
+    let te = http_header_tokens(headers, "transfer-encoding")
+    if http_header_has(headers, "transfer-encoding") && te == "" {
+        return "invalid"
+    }
+    if te != "" {
+        if cl >= 0 {
+            return "invalid"
+        }
+        let items = split(te, "\n")
+        let mut i = 0
+        while i < len(items) {
+            if items[i] == "chunked" && i != len(items) - 1 {
+                return "invalid"
+            }
+            if !http_is_token(items[i]) {
+                return "invalid"
+            }
+            i += 1
+        }
+        if items[len(items) - 1] == "chunked" {
+            return "chunked"
+        }
+        return "close"
+    }
+    if cl >= 0 {
+        return "length"
+    }
+    return "none"
+}
+
+fn http_keep_alive(version: string, headers: string) -> bool {
+    if version == "0.9" {
+        return false
+    }
+    if http_has_token(headers, "connection", "close") {
+        return false
+    }
+    if http_has_token(headers, "connection", "keep-alive") {
+        return true
+    }
+    return version == "1.1"
+}
+
+// --- chunked bodies ---
+
+fn http_hex_value(b: int) -> int {
+    if http_is_digit(b) {
+        return b - 48
+    }
+    if b >= 97 && b <= 102 {
+        return b - 87
+    }
+    if b >= 65 && b <= 70 {
+        return b - 55
+    }
+    return -1
+}
+
+fn http_hex_of(n: int) -> string {
+    if n == 0 {
+        return "0"
+    }
+    let mut parts = split("", ",")
+    let mut v = n
+    while v > 0 {
+        push(parts, slice("0123456789abcdef", v & 15,
+            (v & 15) + 1))
+        v = v >> 4
+    }
+    reverse(parts)
+    return join(parts, "")
+}
+
+fn http_decode_chunked_at(s: string, offset: int) -> HttpChunked {
+    if offset < 0 || offset > len(s) {
+        return http_chunked_err("offset out of range", offset)
+    }
+    let mut parts = split("", ",")
+    let mut p = offset
+    while true {
+        let next = http_line_next(s, p)
+        if next < 0 {
+            return http_chunked_err("incomplete chunked body", p)
+        }
+        let line = http_line_at(s, p)
+        if len(line) > 8192 {
+            return http_chunked_err("chunk size line too long", p)
+        }
+        if http_has_bare_cr(line) {
+            return http_chunked_err(
+                "bare carriage return in chunk size", p)
+        }
+        if len(line) > 0 {
+            let first = byte_at(line, 0)
+            let last = byte_at(line, len(line) - 1)
+            if first == 32 || first == 9 || last == 32 ||
+                    last == 9 {
+                return http_chunked_err("invalid chunk size", p)
+            }
+        }
+        let semi = index_of(line, ";")
+        let mut size_text = line
+        if semi >= 0 {
+            size_text = http_trim_ows(slice(line, 0, semi))
+            let ext = slice(line, semi + 1, len(line))
+            let mut i = 0
+            while i < len(ext) {
+                let b = byte_at(ext, i)
+                if !(b == 9 || (b >= 32 && b <= 126) || b >= 128) {
+                    return http_chunked_err(
+                        "invalid chunk extension", p + semi + 1 + i)
+                }
+                i += 1
+            }
+        } else {
+            size_text = http_trim_ows(line)
+        }
+        if size_text == "" || len(size_text) > 16 {
+            return http_chunked_err("invalid chunk size", p)
+        }
+        let mut size = 0
+        let mut i = 0
+        while i < len(size_text) {
+            let d = http_hex_value(byte_at(size_text, i))
+            if d < 0 {
+                return http_chunked_err("invalid chunk size", p + i)
+            }
+            if size > 288230376151711743 {
+                return http_chunked_err("chunk size too large", p)
+            }
+            size = size * 16 + d
+            i += 1
+        }
+        p = next
+        if size == 0 {
+            let h = http_parse_header_lines(s, p, true)
+            if !h.ok {
+                if h.error == "incomplete head" {
+                    return http_chunked_err(
+                        "incomplete chunked body", h.offset)
+                }
+                return http_chunked_err(h.error, h.offset)
+            }
+            if http_trailer_framing(h.headers) {
+                return http_chunked_err(
+                    "framing header in trailers", p)
+            }
+            return HttpChunked(true, join(parts, ""), h.headers,
+                h.consumed, "", -1)
+        }
+        if p + size > len(s) {
+            return http_chunked_err("incomplete chunked body", p)
+        }
+        push(parts, slice(s, p, p + size))
+        p += size
+        // The data is followed by CRLF, or a bare LF.
+        if p < len(s) && byte_at(s, p) == 13 {
+            p += 1
+        }
+        if p >= len(s) {
+            return http_chunked_err("incomplete chunked body", p)
+        }
+        if byte_at(s, p) != 10 {
+            return http_chunked_err(
+                "chunk data not followed by line ending", p)
+        }
+        p += 1
+    }
+    return http_chunked_err("incomplete chunked body", p)
+}
+
+fn http_decode_chunked(s: string) -> HttpChunked {
+    return http_decode_chunked_at(s, 0)
+}
+
+fn http_encode_chunk(data: string) -> string {
+    if data == "" {
+        return ""
+    }
+    return http_hex_of(len(data)) + "\r\n" + data + "\r\n"
+}
+
+// Trailers must not carry framing or routing fields; a
+// trailer Content-Length must never retroactively change the
+// body length a reader already consumed.
+fn http_trailer_framing(headers: string) -> bool {
+    return http_header_has(headers, "content-length") ||
+        http_header_has(headers, "transfer-encoding") ||
+        http_header_has(headers, "host") ||
+        http_header_has(headers, "trailer")
+}
+
+fn http_chunk_end(trailers: string) -> HttpResult {
+    let h = http_normalize_headers(trailers)
+    if !h.ok {
+        return h
+    }
+    if http_trailer_framing(h.value) {
+        return http_result_err("framing header in trailers", 0)
+    }
+    if h.value == "" {
+        return http_result_ok("0\r\n\r\n")
+    }
+    let rows = split(h.value, "\n")
+    return http_result_ok("0\r\n" + join(rows, "\r\n") + "\r\n\r\n")
+}
+
+fn http_encode_chunked(body: string) -> string {
+    return http_encode_chunk(body) + "0\r\n\r\n"
+}
+
+// --- building ---
+
+fn http_headers_wire(headers: string) -> string {
+    if headers == "" {
+        return ""
+    }
+    let rows = split(headers, "\n")
+    return join(rows, "\r\n") + "\r\n"
+}
+
+fn http_build_request(method: string, target: string,
+        version: string, headers: string,
+        body: string) -> HttpResult {
+    if !http_is_token(method) {
+        return http_result_err("invalid method", 0)
+    }
+    if !http_valid_target(target) {
+        return http_result_err("invalid request target", 0)
+    }
+    let mut v = version
+    if v == "" {
+        v = "1.1"
+    }
+    if !http_valid_version(v) {
+        return http_result_err("unsupported HTTP version", 0)
+    }
+    let h = http_normalize_headers(headers)
+    if !h.ok {
+        return h
+    }
+    return http_result_ok(method + " " + target + " HTTP/" + v +
+        "\r\n" + http_headers_wire(h.value) + "\r\n" + body)
+}
+
+fn http_build_response(status: int, reason: string,
+        version: string, headers: string,
+        body: string) -> HttpResult {
+    if status < 100 || status > 999 {
+        return http_result_err("invalid status code", 0)
+    }
+    let mut r = reason
+    if r == "" {
+        r = http_status_text(status)
+    }
+    if !http_valid_header_value(r) {
+        return http_result_err("invalid reason phrase", 0)
+    }
+    let mut v = version
+    if v == "" {
+        v = "1.1"
+    }
+    if !http_valid_version(v) {
+        return http_result_err("unsupported HTTP version", 0)
+    }
+    let h = http_normalize_headers(headers)
+    if !h.ok {
+        return h
+    }
+    let mut start = "HTTP/" + v + " " + str(status)
+    if r != "" {
+        start = start + " " + r
+    }
+    return http_result_ok(start + "\r\n" +
+        http_headers_wire(h.value) + "\r\n" + body)
+}
+
+// --- status and methods ---
+
+fn http_status_text(status: int) -> string {
+    if status == 100 { return "Continue" }
+    if status == 101 { return "Switching Protocols" }
+    if status == 102 { return "Processing" }
+    if status == 103 { return "Early Hints" }
+    if status == 200 { return "OK" }
+    if status == 201 { return "Created" }
+    if status == 202 { return "Accepted" }
+    if status == 203 { return "Non-Authoritative Information" }
+    if status == 204 { return "No Content" }
+    if status == 205 { return "Reset Content" }
+    if status == 206 { return "Partial Content" }
+    if status == 207 { return "Multi-Status" }
+    if status == 208 { return "Already Reported" }
+    if status == 226 { return "IM Used" }
+    if status == 300 { return "Multiple Choices" }
+    if status == 301 { return "Moved Permanently" }
+    if status == 302 { return "Found" }
+    if status == 303 { return "See Other" }
+    if status == 304 { return "Not Modified" }
+    if status == 305 { return "Use Proxy" }
+    if status == 307 { return "Temporary Redirect" }
+    if status == 308 { return "Permanent Redirect" }
+    if status == 400 { return "Bad Request" }
+    if status == 401 { return "Unauthorized" }
+    if status == 402 { return "Payment Required" }
+    if status == 403 { return "Forbidden" }
+    if status == 404 { return "Not Found" }
+    if status == 405 { return "Method Not Allowed" }
+    if status == 406 { return "Not Acceptable" }
+    if status == 407 { return "Proxy Authentication Required" }
+    if status == 408 { return "Request Timeout" }
+    if status == 409 { return "Conflict" }
+    if status == 410 { return "Gone" }
+    if status == 411 { return "Length Required" }
+    if status == 412 { return "Precondition Failed" }
+    if status == 413 { return "Content Too Large" }
+    if status == 414 { return "URI Too Long" }
+    if status == 415 { return "Unsupported Media Type" }
+    if status == 416 { return "Range Not Satisfiable" }
+    if status == 417 { return "Expectation Failed" }
+    if status == 418 { return "I'm a Teapot" }
+    if status == 421 { return "Misdirected Request" }
+    if status == 422 { return "Unprocessable Content" }
+    if status == 423 { return "Locked" }
+    if status == 424 { return "Failed Dependency" }
+    if status == 425 { return "Too Early" }
+    if status == 426 { return "Upgrade Required" }
+    if status == 428 { return "Precondition Required" }
+    if status == 429 { return "Too Many Requests" }
+    if status == 431 { return "Request Header Fields Too Large" }
+    if status == 451 { return "Unavailable For Legal Reasons" }
+    if status == 500 { return "Internal Server Error" }
+    if status == 501 { return "Not Implemented" }
+    if status == 502 { return "Bad Gateway" }
+    if status == 503 { return "Service Unavailable" }
+    if status == 504 { return "Gateway Timeout" }
+    if status == 505 { return "HTTP Version Not Supported" }
+    if status == 506 { return "Variant Also Negotiates" }
+    if status == 507 { return "Insufficient Storage" }
+    if status == 508 { return "Loop Detected" }
+    if status == 510 { return "Not Extended" }
+    if status == 511 { return "Network Authentication Required" }
+    return ""
+}
+
+fn http_method_safe(method: string) -> bool {
+    return method == "GET" || method == "HEAD" ||
+        method == "OPTIONS" || method == "TRACE"
+}
+
+fn http_method_idempotent(method: string) -> bool {
+    return http_method_safe(method) || method == "PUT" ||
+        method == "DELETE"
+}
+
+// --- content type and cookies ---
+
+fn http_media_type(value: string) -> string {
+    let semi = index_of(value, ";")
+    let mut head = value
+    if semi >= 0 {
+        head = slice(value, 0, semi)
+    }
+    let mt = lower(http_trim_ows(head))
+    let slash = index_of(mt, "/")
+    if slash <= 0 || slash == len(mt) - 1 {
+        return ""
+    }
+    if !http_is_token(slice(mt, 0, slash)) ||
+            !http_is_token(slice(mt, slash + 1, len(mt))) {
+        return ""
+    }
+    return mt
+}
+
+// One "; name=value" parameter of a header value, or one
+// "name=value" pair of a cookie header; the two grammars share
+// the pair shape, so they share this scan. A quoted value is
+// unquoted and backslash escapes inside it are resolved.
+// The end of the pair starting at start: the next ";" outside
+// a quoted string, or len(value).
+fn http_pair_end(value: string, start: int) -> int {
+    let mut i = start
+    let mut quoted = false
+    while i < len(value) {
+        let b = byte_at(value, i)
+        if quoted && b == 92 {
+            i += 1
+        } else if b == 34 {
+            quoted = !quoted
+        } else if b == 59 && !quoted {
+            return i
+        }
+        i += 1
+    }
+    return len(value)
+}
+
+fn http_pair_get(value: string, name: string,
+        skip_first: bool) -> HttpHeaderValue {
+    let mut start = 0
+    if skip_first {
+        start = http_pair_end(value, 0) + 1
+    }
+    while start <= len(value) {
+        let end = http_pair_end(value, start)
+        let field = http_trim_ows(slice(value, start, end))
+        let eq = index_of(field, "=")
+        if eq > 0 {
+            let key = http_trim_ows(slice(field, 0, eq))
+            if lower(key) == lower(name) {
+                let mut v = http_trim_ows(
+                    slice(field, eq + 1, len(field)))
+                if len(v) >= 2 && byte_at(v, 0) == 34 &&
+                        byte_at(v, len(v) - 1) == 34 {
+                    v = http_unquote_pair(
+                        slice(v, 1, len(v) - 1))
+                }
+                return HttpHeaderValue(true, v)
+            }
+        }
+        if end >= len(value) {
+            break
+        }
+        start = end + 1
+    }
+    return HttpHeaderValue(false, "")
+}
+
+fn http_unquote_pair(s: string) -> string {
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < len(s) {
+        if byte_at(s, i) == 92 && i + 1 < len(s) {
+            i += 1
+        }
+        push(parts, slice(s, i, i + 1))
+        i += 1
+    }
+    return join(parts, "")
+}
+
+fn http_media_param(value: string,
+        name: string) -> HttpHeaderValue {
+    return http_pair_get(value, name, true)
+}
+
+fn http_cookie_get(cookie_header: string,
+        name: string) -> HttpHeaderValue {
+    // Cookie names are case sensitive, unlike header and
+    // parameter names, so this scan compares exactly.
+    let items = split(cookie_header, ";")
+    let mut i = 0
+    while i < len(items) {
+        let field = http_trim_ows(items[i])
+        let eq = index_of(field, "=")
+        if eq > 0 {
+            let key = http_trim_ows(slice(field, 0, eq))
+            if key == name {
+                let mut v = http_trim_ows(
+                    slice(field, eq + 1, len(field)))
+                if len(v) >= 2 && byte_at(v, 0) == 34 &&
+                        byte_at(v, len(v) - 1) == 34 {
+                    v = http_unquote_pair(
+                        slice(v, 1, len(v) - 1))
+                }
+                return HttpHeaderValue(true, v)
+            }
+        }
+        i += 1
+    }
+    return HttpHeaderValue(false, "")
+}
+
+fn http_cookie_build(name: string, value: string) -> HttpResult {
+    if !http_is_token(name) {
+        return http_result_err("invalid cookie name", 0)
+    }
+    let mut i = 0
+    while i < len(value) {
+        let b = byte_at(value, i)
+        // Cookie-octet: visible ASCII but quote, comma,
+        // semicolon and backslash, plus obs-text.
+        if !((b >= 33 && b <= 126 && b != 34 && b != 44 &&
+                b != 59 && b != 92) || b >= 128) {
+            return http_result_err("invalid cookie value", i)
+        }
+        i += 1
+    }
+    return http_result_ok(name + "=" + value)
+}

@@ -1,0 +1,39 @@
+// testing -- a small suite written with std/test.ache.
+//
+// There is no module system yet, so build by concatenation --
+// std/test.ache first, then this file:
+//
+//   cat std/test.ache examples/testing.ache > testing-full.ache
+//
+// and compile testing-full.ache. This file alone does not compile:
+// test_begin and friends live in std/test.ache. The suite prints
+// one summary line and exits 0 when every assertion passes, 1 when
+// any fails, so it drops into a shell script or CI step as-is.
+
+fn fib(n: int) -> int {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn main() -> int {
+    test_begin("arithmetic")
+    assert_eq_int(4, 2 + 2)
+    assert_eq_int(55, fib(10))
+    assert_true(3 > 2)
+    assert_false(3 < 2)
+    test_end()
+
+    test_begin("strings")
+    assert_eq_str("ache", "ach" + "e")
+    assert_eq_int(5, len("story"))
+    test_end()
+
+    test_begin("floats")
+    assert_eq_float(2.5, 5.0 / 2.0)
+    assert_near_float(0.3, 0.1 + 0.2, 0.000001)
+    test_end()
+
+    return test_summary()
+}

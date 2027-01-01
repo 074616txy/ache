@@ -6128,7 +6128,7 @@ static void gen_program(int prog) {
            "  }\n"
            "  if (sl >= 8) {\n"
            "    size_t full = total - total %% sl, done = 0;\n"
-           "    while (done < full) { memcpy(r + done, s, sl); done += sl; }\n"
+           "    while (done < full) { size_t chunk = sl < total - done ? sl : total - done; memcpy(r + done, s, chunk); done += sl; }\n"
            "    if (done < total) memcpy(r + done, s, total - done);\n"
            "    return;\n"
            "  }\n"
