@@ -9502,11 +9502,11 @@ fi
 # MCP server: agents convert libraries and drive the toolchain
 # through tools/ache-mcp. The test spawns the real server over
 # stdio and differential-tests the sample libraries.
-if command -v python3 > /dev/null 2>&1; then
+if command -v python3 > /dev/null 2>&1 && command -v bwrap > /dev/null 2>&1; then
     ACHE_SEED="$SEED" python3 tools/ache-mcp/test_mcp.py > "$T/ache-mcp-test.log" 2>&1 || { cat "$T/ache-mcp-test.log"; echo "FAIL mcp server"; exit 1; }
     grep -Fxq 'ALL MCP TESTS PASS' "$T/ache-mcp-test.log" || { cat "$T/ache-mcp-test.log"; echo "FAIL mcp server (no PASS line)"; exit 1; }
     echo "PASS mcp server"
 else
-    echo "SKIP mcp server (no python3)"
+    echo "SKIP mcp server (needs python3 and bubblewrap)"
 fi
 echo "ALL TESTS PASS"

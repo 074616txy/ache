@@ -41,6 +41,12 @@ jobs:
           done < <(git ls-files -s -- '*.sh')
           exit "$fail"
 
+      - name: Install bubblewrap for the MCP sandbox tests
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
       - name: Show gcc version
         run: gcc --version
 
