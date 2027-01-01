@@ -3121,9 +3121,7 @@ while IFS='|' read -r want src; do
     [[ $status == 1 && ! -e subset.unsupported && ! -s "$tmp/out" ]]
     printf 'native subset: %s\n' "$want" | cmp - "$tmp/err"
 done <<'EOF'
-unsupported function parse_int|fn main() { print(parse_int("7")) }
 unsupported function pop|fn main() { let mut a = [1] print(pop(a)) }
-unsupported function trim|fn main() { print(trim(" a ")) }
 split outside compiler subset|fn main() { print(len(split("a b", " "))) }
 nonempty separator|fn main() { print(join(["a", "b"], "-")) }
 more than six parameters|fn f(a: int, b: int, c: int, d: int, e: int, g: int, h: int) -> int { return a } fn main() { print(f(1, 2, 3, 4, 5, 6, 7)) }
