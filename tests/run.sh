@@ -2851,6 +2851,58 @@ reject "replace int arg" 'fn main() { print(replace("a", "b", 1)) }'
 check_diff "$T/ache-reject.ache"
 reject "replace redefinition" 'fn replace(a: string, b: string, c: string) -> string { return a } fn main() { }'
 check_diff "$T/ache-reject.ache"
+# split: empty pieces are kept (adjacent, leading and trailing
+# separators), an empty separator and a separator longer than
+# the string give the whole string as the one piece, and
+# overlapping separator hits consume left to right; only the
+# empty string splits to no pieces at all. starts_with: an
+# empty prefix matches, a longer prefix does not, comparison
+# is case-sensitive -- the mirror of the ends_with cases above
+printf 'fn main() { print(len(split("", ","))) print(join(split("a,,b", ","), "|")) print(len(split("a,,b", ","))) print(join(split(",a,", ","), "|")) print(len(split(",a,", ","))) print(join(split("abc", ""), "|")) print(len(split("abc", ""))) print(join(split("abc", "abcd"), "|")) print(join(split("aaa", "aa"), "|")) print(len(split("aaa", "aa"))) print(join(split("aaaa", "aa"), "|")) print(len(split("aaaa", "aa"))) print(join(split(",", ","), "|")) print(len(split(",", ","))) print(join(split("aXXbXXc", "XX"), "|")) }\n' > "$T/ache-splitedges.ache"
+"$SEED" emit-c "$T/ache-splitedges.ache" > "$T/ache-splitedges.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-splitedges" "$T/ache-splitedges.c"
+[ "$("$T/ache-splitedges")" = "0
+a||b
+3
+|a|
+3
+abc
+1
+abc
+|a
+2
+||
+3
+|
+2
+a|b|c" ] || { echo "FAIL split edges"; "$T/ache-splitedges"; exit 1; }
+check_diff "$T/ache-splitedges.ache"
+emit_diff "$T/ache-splitedges.ache"
+printf 'fn main() { print(starts_with("hello", "")) print(starts_with("", "")) print(starts_with("", "a")) print(starts_with("hi", "hello")) print(starts_with("hello", "hello")) print(starts_with("Hello", "hello")) print(starts_with("hello", "helloo")) print(starts_with("hello.ache", "hello")) }\n' > "$T/ache-startswith.ache"
+"$SEED" emit-c "$T/ache-startswith.ache" > "$T/ache-startswith.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-startswith" "$T/ache-startswith.c"
+[ "$("$T/ache-startswith")" = "1
+1
+0
+0
+1
+0
+0
+1" ] || { echo "FAIL starts_with edges"; "$T/ache-startswith"; exit 1; }
+check_diff "$T/ache-startswith.ache"
+emit_diff "$T/ache-startswith.ache"
+reject "split arity" 'fn main() { print(len(split("a"))) }'
+check_diff "$T/ache-reject.ache"
+reject "split int separator" 'fn main() { print(len(split("a", 1))) }'
+check_diff "$T/ache-reject.ache"
+reject "split redefinition" 'fn split(s: string, sep: string) -> string { return s } fn main() { print(len(split("a", ","))) }'
+check_diff "$T/ache-reject.ache"
+reject "starts_with arity" 'fn main() { print(starts_with("a")) }'
+check_diff "$T/ache-reject.ache"
+reject "starts_with int arg" 'fn main() { print(starts_with("a", 1)) }'
+check_diff "$T/ache-reject.ache"
+reject "starts_with redefinition" 'fn starts_with(a: string, b: string) -> bool { return true } fn main() { }'
+check_diff "$T/ache-reject.ache"
 # index_of: byte index of the first hit (consistent with byte_at
 # and slice), -1 when absent, 0 for an empty needle like contains
 printf 'fn main() { print(index_of("hello world", "world")) print(index_of("hello", "z")) print(index_of("hello", "")) print(index_of("", "")) print(index_of("", "a")) print(index_of("aaa", "aa")) print(index_of("abcabc", "bc")) print(index_of("hello", "hello!")) print(slice("hello world", index_of("hello world", "world"), 11)) }\n' > "$T/ache-indexof.ache"
