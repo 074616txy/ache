@@ -886,6 +886,8 @@ fn match_native(i: int) -> int {
     let mut wild = 0
     let mut seen_true = 0
     let mut seen_false = 0
+    let mut seen_ints = [0]
+    let mut seen_strs = [""]
     let mut covered = [0]
     if sk >= 100000 {
         let mut ci = 0
@@ -942,12 +944,28 @@ fn match_native(i: int) -> int {
             let mut v = 0
             if nkind[pat] == "int" { v = as_int(ntext[pat]) }
             else { v = 0 - as_int(ntext[nchild[pat]]) }
+            let mut di = 1
+            while di < len(seen_ints) {
+                if seen_ints[di] == v {
+                    fail_native("duplicate match arm")
+                }
+                di += 1
+            }
+            push(seen_ints, v)
             emit_mov_load_rbp(rax, slot)
             emit_mov_imm(rcx, v)
             emit_cmp_rr(rax, rcx)
             emit_jcc(5, next)
         } else if nkind[pat] == "string" {
             if sk != 2 { fail_native("match pattern type") }
+            let mut di = 1
+            while di < len(seen_strs) {
+                if seen_strs[di] == literal_bytes(ntext[pat]) {
+                    fail_native("duplicate match arm")
+                }
+                di += 1
+            }
+            push(seen_strs, literal_bytes(ntext[pat]))
             emit_mov_load_rbp(rdi, slot)
             emit_lea_rip(rsi, pool(literal_bytes(ntext[pat])))
             emit_call(rt[7])
@@ -956,8 +974,13 @@ fn match_native(i: int) -> int {
         } else if nkind[pat] == "bool" {
             if sk != 1 { fail_native("match pattern type") }
             emit_mov_load_rbp(rax, slot)
-            if ntext[pat] == "true" { seen_true = 1 emit_cmp_imm8(rax, 1) }
-            else { seen_false = 1 emit_cmp_imm8(rax, 0) }
+            if ntext[pat] == "true" {
+                if seen_true == 1 { fail_native("duplicate match arm") }
+                seen_true = 1 emit_cmp_imm8(rax, 1)
+            } else {
+                if seen_false == 1 { fail_native("duplicate match arm") }
+                seen_false = 1 emit_cmp_imm8(rax, 0)
+            }
             emit_jcc(5, next)
         } else { fail_native("match pattern " + nkind[pat]) }
         let bk = expr_native(body)
