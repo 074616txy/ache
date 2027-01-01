@@ -4582,6 +4582,9 @@ grep -q "not a regular file" "$T/ache-cli.err" || { echo "FAIL elf /dev/null out
 mkdir "$T/ache-elf-dir"
 expect_fail 2 "elf directory output" "$T/ache-elf" "$T/ache-elf-dir" > /dev/null 2> "$T/ache-cli.err"
 grep -q "not a regular file" "$T/ache-cli.err" || { echo "FAIL elf directory output message"; exit 1; }
+mkdir "$T/ache-elf$(printf '\033')[31m.dir"
+expect_fail 2 "elf esc directory output" "$T/ache-elf" "$T/ache-elf$(printf '\033')[31m.dir" > /dev/null 2> "$T/ache-cli.err"
+printf 'error: output is not a regular file: %s\n' "$T/ache-elf\x1b[31m.dir" | cmp - "$T/ache-cli.err" || { echo "FAIL elf esc directory message"; exit 1; }
 expect_fail 2 "elf /dev/stdout output" "$T/ache-elf" /dev/stdout > "$T/ache-cli.out" 2> "$T/ache-cli.err"
 grep -q "not a regular file" "$T/ache-cli.err" || { echo "FAIL elf /dev/stdout output message"; exit 1; }
 [ ! -s "$T/ache-cli.out" ] || { echo "FAIL elf /dev/stdout wrote binary"; exit 1; }
