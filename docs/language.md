@@ -9,7 +9,8 @@ against the `text` block that follows it. Blocks tagged
 `ache-std-test`, `ache-std-args`, `ache-std-text`,
 `ache-std-time`, `ache-std-path`, `ache-std-hash`,
 `ache-std-regex`, `ache-std-collections`,
-`ache-std-encoding`, or `ache-std-math` are run
+`ache-std-encoding`, `ache-std-math`,
+`ache-std-fs`, or `ache-std-url` are run
 with the corresponding `std/` file concatenated above them,
 which is how the standard library is used today.
 
@@ -587,6 +588,31 @@ limits in detail; the short version:
   stays exact for huge arguments (Payne-Hanek in integer
   limbs), as the header states.
 
+- `std/fs.ache` -- filesystem and process helpers beside the
+  `read_file` / `write_file` / `mkdir` / `list_dir` builtins:
+  `fs_ensure_dir` (mkdir -p), `fs_write_atomic`, `fs_copy_text`,
+  `fs_move`, `fs_walk` / `fs_find_ext` / `fs_dir_size`,
+  `fs_glob`, `fs_join_under`, `fs_expand_user`, and
+  `fs_env_int_or` / `fs_env_bool_or` style fallbacks. Stateless,
+  errors as values: filesystem failure is `false`, `""` or the
+  caller's fallback, never a trap. Listings are newline-joined
+  strings, probes follow symlinks, and there is deliberately no
+  recursive delete, because without an lstat builtin it would
+  delete through a symlinked directory.
+
+- `std/url.ache` -- URL splitting, building, joining,
+  percent-encoding and query strings: `url_split` /
+  `url_unsplit` into a `UrlParts` struct, `url_join` relative
+  resolution, netloc accessors (`url_hostname`, `url_port`,
+  `url_username`), `url_quote` / `url_unquote` with per-component
+  safe sets, and ordered query accessors (`url_query_get`,
+  `url_query_set`). Stateless, errors as values. Semantics follow
+  Python's `urllib.parse`, quirks included; the deliberate
+  divergences are strict percent-decoding (a bare `%` is an
+  error), query blanks kept, and an invalid port reported as -2
+  instead of raising. No IDNA: a non-ASCII host passes through
+  raw, as in Python.
+
 ```ache-std-json
 fn main() {
     let root = json_parse("{\"name\": \"ache\", \"n\": 42}")
@@ -855,6 +881,49 @@ fn main() {
 1024.0
 -2.0
 -inf
+```
+
+```ache-std-fs
+fn main() {
+    print(fs_write_lines("ache-fs-snippet.txt", "one\ntwo"))
+    print(fs_count_lines(read_file("ache-fs-snippet.txt")))
+    print(fs_append_line("ache-fs-snippet.txt", "three"))
+    print(fs_kind("ache-fs-snippet.txt"))
+    print(fs_read_or("ache-fs-snippet-missing.txt", "fallback"))
+    print(remove_file("ache-fs-snippet.txt"))
+    print(fs_kind("ache-fs-snippet.txt"))
+}
+```
+
+```text
+1
+2
+1
+file
+fallback
+1
+missing
+```
+
+```ache-std-url
+fn main() {
+    let p = url_split("https://user:secret@EXAMPLE.com:8443/a/b?x=1&y=two+words#top")
+    print(p.scheme)
+    print(url_hostname(p.netloc))
+    print(url_port(p.netloc))
+    print(url_query_get(p.query, "y").value)
+    print(url_join("https://example.com/a/b/c", "../d"))
+    print(url_redacted("https://user:secret@example.com/"))
+}
+```
+
+```text
+https
+example.com
+8443
+two words
+https://example.com/a/d
+https://user:***@example.com/
 ```
 
 Handles in the json, csv and builder libraries are bare ints into

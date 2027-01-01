@@ -1,0 +1,680 @@
+// fs.ache -- filesystem and process helpers in pure Ache, with
+// errors as values.
+//
+// There is no module system yet, so use this file by concatenation:
+// put its contents above your own code in one .ache file. It defines
+// no main of its own. The fs_ prefix is reserved by this file.
+//
+// The single-step operations partly exist already: read_file,
+// write_file, append_file, write_bytes, file_exists, is_file,
+// is_dir, file_size, list_dir, mkdir, remove_file, rename_file and
+// make_executable are builtins, not defined here, and the lexical
+// path work (path_join, path_dir, path_base, path_ext, path_stem,
+// and std/path.ache beside them) is not repeated either. This file
+// adds what is missing next to them: mkdir -p, atomic write, text
+// copy and move with a cross-device fallback, directory listing
+// and walking, glob matching, a lexical join-under-root check,
+// home/temp/tilde handling, and environment and argument helpers
+// with fallbacks. Everything is stateless and reentrant; there are
+// no globals and nothing to reset. Arrays cannot be returned, so
+// listings are string out, one path per line with no trailing
+// newline; recover entries with split(result, "\n"), and note the
+// empty string means both "no entries" and "not a directory" --
+// fs_kind tells those apart. A name containing a newline cannot
+// survive that encoding; such names are passed through verbatim
+// and will look like two entries.
+//
+// What is here:
+// - fs_kind(p) -> string: "file", "dir", "other" or "missing".
+//   Probes follow symlinks, so a broken symlink is "missing" and
+//   a fifo or device is "other".
+// - fs_read_or(p, fallback) -> string: the file's text, or the
+//   fallback when p is not a regular file. An empty file returns
+//   "" with no fallback involved.
+// - fs_write_lines(p, text) -> bool: write_file, first appending
+//   a newline when text is non-empty and lacks one.
+// - fs_append_line(p, line) -> bool: appends line plus "\n";
+//   pass the line without its newline. Creates the file.
+// - fs_count_lines(text) -> int: lines in a string; "" is 0 and
+//   a final line without a newline still counts.
+// - fs_touch(p) -> bool: creates an empty file when missing,
+//   true when a regular file is there afterwards. It does not
+//   promise a fresh modification time; there is no utime builtin.
+// - fs_ensure_dir(p) -> bool: mkdir -p. True when p is a
+//   directory afterwards, including when it already was one;
+//   false when a component is a non-directory or creation fails.
+// - fs_ensure_parent(p) -> bool: fs_ensure_dir of path_dir(p);
+//   a bare name has no parent to ensure and is true.
+// - fs_write_mkdirs(p, text) -> bool: ensure the parent, then
+//   write_file.
+// - fs_write_atomic(p, text) -> bool: writes a sibling temporary
+//   file and renames it over p, so a reader sees the old file or
+//   the new one, never a half-written one. The temporary name is
+//   p plus a timestamp suffix; if that name already exists the
+//   call fails rather than clobbering it.
+// - fs_copy_text(src, dst) -> bool: copies a regular file's text.
+//   Copying a path onto itself is true and changes nothing.
+// - fs_move(src, dst) -> bool: rename_file, falling back to copy
+//   plus remove for a regular file when the rename fails, which
+//   is the cross-filesystem case. Files only; directories do not
+//   move. The fallback is not atomic, and if the remove half
+//   fails both copies exist and the result is false.
+// - fs_list(dir) -> string: entry names, sorted, dotfiles
+//   included, one per line. "" when dir is not a directory or
+//   is empty.
+// - fs_list_files(dir, ext) -> string: full paths of the regular
+//   files directly in dir, one per line, sorted by name. ext is
+//   matched by the path_ext rule, with or without its dot, case
+//   sensitively; "" means every regular file.
+// - fs_walk(root, max_depth) -> string: every entry under root,
+//   files and directories, depth-first with siblings in sorted
+//   order, root itself excluded, one full path per line.
+//   max_depth 1 lists only root's own entries. "" when root is
+//   not a directory or has no entries within the depth.
+// - fs_find_ext(root, ext, max_depth) -> string: the regular
+//   files in fs_walk whose extension matches, as fs_list_files.
+// - fs_dir_size(root, max_depth) -> int: total byte size of the
+//   regular files under root within the depth; -1 when root is
+//   not a directory. The sum wraps like all int arithmetic.
+// - fs_is_empty_dir(p) -> bool.
+// - fs_glob_match(pattern, name) -> bool: "*" matches any run of
+//   bytes, "?" exactly one byte, everything else is literal.
+//   Python fnmatch semantics: "*" matches dotfiles too, and
+//   there are no character classes, so "[a]" matches "[a]".
+// - fs_glob(dir, pattern) -> string: full paths of dir's entries
+//   whose names match, sorted, one per line. One level only;
+//   the pattern is matched against names, never against paths.
+// - fs_join_under(root, rel) -> string: the lexical sandbox
+//   join. rel must be relative and the normalized result must
+//   stay at or under the normalized root, or the result is ""
+//   (which is never a valid answer). The result is the
+//   normalized spelling, so fs_join_under("a/b", "c/../d") is
+//   "a/b/d", fs_join_under("a/b", "../c") is "" because a/c is
+//   not under a/b, and fs_join_under("a", "") is "a".
+// - fs_home() -> string: $HOME, or "" when unset or empty.
+// - fs_temp_dir() -> string: $TMPDIR when set and non-empty,
+//   else "/tmp".
+// - fs_expand_user(p) -> string: a leading "~" or "~/" expands
+//   to fs_home(); "~user" is not expanded, and when there is no
+//   home the path comes back unchanged.
+// - fs_env_or(name, fallback) -> string: the fallback only when
+//   the variable is unset; set-but-empty returns "".
+// - fs_env_nonempty_or(name, fallback) -> string: the fallback
+//   when unset or empty.
+// - fs_env_int_or(name, fallback) -> int: the value trimmed and
+//   parsed as a whole signed decimal integer; anything else,
+//   including overflow past int64, gives the fallback.
+// - fs_env_bool_or(name, fallback) -> bool: 1/true/yes/on and
+//   0/false/no/off, case-insensitively, after trimming; unset
+//   or unrecognized gives the fallback.
+// - fs_program_name() -> string: path_base of arg(0), or ""
+//   when there are no arguments at all.
+// - fs_arg_or(i, fallback) -> string: the i-th user argument,
+//   0-based past the program name; out of range is the fallback
+//   instead of arg's trap. For real flag parsing use
+//   std/args.ache; this is only the no-trap accessor.
+//
+// Semantics follow Python's os, shutil and fnmatch where a
+// reference exists, with the divergences listed under Limits.
+// Paths are POSIX byte strings: "/" is the only separator and
+// backslash, drive letters and "~" are ordinary bytes except
+// where fs_expand_user says otherwise. Nothing here consults a
+// current directory itself (cwd/chdir exist but are not used
+// here), so relative paths mean whatever they mean to the
+// process that opens them.
+//
+// Limits, honestly stated:
+// - Symlinks are followed by every probe and there is no lstat
+//   builtin, so nothing here can see a symlink as itself. A walk
+//   descends into a symlinked directory, and a symlink cycle is
+//   stopped only by max_depth, which is why the depth is a
+//   required argument with no default. For the same reason there
+//   is deliberately no recursive delete or copy-tree: it would
+//   delete through a symlinked directory into its target.
+//   fs_join_under is lexical only and is not a sandbox against
+//   symlinks: a component inside root that links outside it
+//   escapes, undetectably.
+// - Text is whole-file and NUL-free. fs_copy_text and
+//   fs_read_or read with read_file, so a file containing a NUL
+//   byte traps with exit 1 instead of copying; for binary data
+//   use the read_bytes/write_bytes builtins or copy_file
+//   directly. Memory use is proportional to the file size, and
+//   strings are never freed.
+// - The trapping builtins are pre-probed, not tamed. read_file
+//   and list_dir trap with exit 2 when a path cannot be opened;
+//   the probes here narrow that window but a path deleted,
+//   replaced or made unreadable between probe and use still
+//   traps, uncatchably. Likewise the bool builtins carry no
+//   errno, so false never says whether the cause was missing,
+//   permission, or not-a-directory; fs_kind before the call is
+//   the only diagnosis available.
+// - fs_write_atomic replaces a symlink destination itself
+//   instead of writing through it, the new file gets default
+//   permissions rather than the old file's, and there is no
+//   fsync, so a crash can still lose the new contents. The
+//   temporary name is timestamped, not reserved: a collision
+//   fails the call instead of clobbering, by design.
+// - Metadata stops at kind and size. There is no modification
+//   time, mode, owner or inode builtin, so "newer than", real
+//   touch, and deduplication by identity cannot be written.
+// - fs_walk builds its result by joining subtree strings, so a
+//   very large or deep tree copies path text repeatedly; it is
+//   a listing helper, not a streaming iterator, and there is
+//   no callback form because the language has no function
+//   values to pass one.
+//
+// Errors: filesystem failure is data, so it is a value -- false,
+// "", -1 or the caller's fallback -- never a trap. The only
+// traps are programmer errors: a negative max_depth to fs_walk,
+// fs_find_ext or fs_dir_size traps like a builtin trap, a
+// message on stderr and exit 1, uncatchable, plus the residual
+// read_file/list_dir window described under Limits.
+
+fn fs_trap(message: string) -> string {
+    eprint(message)
+    exit(1)
+    return ""
+}
+
+fn fs_trap_int(message: string) -> int {
+    eprint(message)
+    exit(1)
+    return 0
+}
+
+fn fs_kind(p: string) -> string {
+    if is_file(p) {
+        return "file"
+    }
+    if is_dir(p) {
+        return "dir"
+    }
+    if file_exists(p) {
+        return "other"
+    }
+    return "missing"
+}
+
+fn fs_read_or(p: string, fallback: string) -> string {
+    if is_file(p) {
+        return read_file(p)
+    }
+    return fallback
+}
+
+fn fs_write_lines(p: string, text: string) -> bool {
+    if text == "" || ends_with(text, "\n") {
+        return write_file(p, text)
+    }
+    return write_file(p, text + "\n")
+}
+
+fn fs_append_line(p: string, line: string) -> bool {
+    return append_file(p, line + "\n")
+}
+
+fn fs_count_lines(text: string) -> int {
+    if text == "" {
+        return 0
+    }
+    let n = count(text, "\n")
+    if ends_with(text, "\n") {
+        return n
+    }
+    return n + 1
+}
+
+fn fs_touch(p: string) -> bool {
+    if is_file(p) {
+        return true
+    }
+    if file_exists(p) {
+        return false
+    }
+    return append_file(p, "") && is_file(p)
+}
+
+fn fs_ensure_dir(p: string) -> bool {
+    if p == "" {
+        return false
+    }
+    if is_dir(p) {
+        return true
+    }
+    if file_exists(p) {
+        return false
+    }
+    let absolute = starts_with(p, "/")
+    let parts = split(p, "/")
+    let mut prefix = ""
+    if absolute {
+        prefix = "/"
+    }
+    let mut i = 0
+    while i < len(parts) {
+        let part = parts[i]
+        if part != "" && part != "." {
+            if prefix == "" {
+                prefix = part
+            } else {
+                prefix = path_join(prefix, part)
+            }
+            if !is_dir(prefix) {
+                if file_exists(prefix) {
+                    return false
+                }
+                if !mkdir(prefix) && !is_dir(prefix) {
+                    return false
+                }
+            }
+        }
+        i += 1
+    }
+    return is_dir(p)
+}
+
+fn fs_ensure_parent(p: string) -> bool {
+    let dir = path_dir(p)
+    if dir == "" {
+        return true
+    }
+    return fs_ensure_dir(dir)
+}
+
+fn fs_write_mkdirs(p: string, text: string) -> bool {
+    if !fs_ensure_parent(p) {
+        return false
+    }
+    return write_file(p, text)
+}
+
+fn fs_write_atomic(p: string, text: string) -> bool {
+    let tmp = p + ".tmp" + str(now_ms()) + "-" +
+              str(monotonic_ms())
+    if file_exists(tmp) {
+        return false
+    }
+    if !write_file(tmp, text) {
+        remove_file(tmp)
+        return false
+    }
+    if !rename_file(tmp, p) {
+        remove_file(tmp)
+        return false
+    }
+    return true
+}
+
+fn fs_copy_text(src: string, dst: string) -> bool {
+    if !is_file(src) {
+        return false
+    }
+    if src == dst {
+        return true
+    }
+    return write_file(dst, read_file(src))
+}
+
+fn fs_move(src: string, dst: string) -> bool {
+    if rename_file(src, dst) {
+        return true
+    }
+    if !is_file(src) {
+        return false
+    }
+    if !fs_copy_text(src, dst) {
+        return false
+    }
+    return remove_file(src)
+}
+
+fn fs_list(dir: string) -> string {
+    if !is_dir(dir) {
+        return ""
+    }
+    return join(list_dir(dir), "\n")
+}
+
+// The extension argument with its dot, or "" for no filter.
+fn fs_ext_filter(ext: string) -> string {
+    if ext == "" || starts_with(ext, ".") {
+        return ext
+    }
+    return "." + ext
+}
+
+fn fs_list_files(dir: string, ext: string) -> string {
+    if !is_dir(dir) {
+        return ""
+    }
+    let want = fs_ext_filter(ext)
+    let names = list_dir(dir)
+    let mut out = split("", ",")
+    let mut i = 0
+    while i < len(names) {
+        let name = names[i]
+        if want == "" || path_ext(name) == want {
+            let full = path_join(dir, name)
+            if is_file(full) {
+                push(out, full)
+            }
+        }
+        i += 1
+    }
+    return join(out, "\n")
+}
+
+fn fs_walk_into(dir: string, depth_left: int) -> string {
+    let names = list_dir(dir)
+    let mut out = split("", ",")
+    let mut i = 0
+    while i < len(names) {
+        let full = path_join(dir, names[i])
+        push(out, full)
+        if depth_left > 1 && is_dir(full) {
+            let sub = fs_walk_into(full, depth_left - 1)
+            if sub != "" {
+                push(out, sub)
+            }
+        }
+        i += 1
+    }
+    return join(out, "\n")
+}
+
+fn fs_walk(root: string, max_depth: int) -> string {
+    if max_depth < 0 {
+        return fs_trap("fs_walk: negative max_depth")
+    }
+    if max_depth == 0 || !is_dir(root) {
+        return ""
+    }
+    return fs_walk_into(root, max_depth)
+}
+
+fn fs_find_ext(root: string, ext: string,
+               max_depth: int) -> string {
+    if max_depth < 0 {
+        return fs_trap("fs_find_ext: negative max_depth")
+    }
+    let want = fs_ext_filter(ext)
+    let walked = fs_walk(root, max_depth)
+    if walked == "" {
+        return ""
+    }
+    let paths = split(walked, "\n")
+    let mut out = split("", ",")
+    let mut i = 0
+    while i < len(paths) {
+        if (want == "" || path_ext(paths[i]) == want) &&
+           is_file(paths[i]) {
+            push(out, paths[i])
+        }
+        i += 1
+    }
+    return join(out, "\n")
+}
+
+fn fs_dir_size_into(dir: string, depth_left: int) -> int {
+    let names = list_dir(dir)
+    let mut total = 0
+    let mut i = 0
+    while i < len(names) {
+        let full = path_join(dir, names[i])
+        if is_file(full) {
+            total += file_size(full)
+        } else {
+            if depth_left > 1 && is_dir(full) {
+                total += fs_dir_size_into(full, depth_left - 1)
+            }
+        }
+        i += 1
+    }
+    return total
+}
+
+fn fs_dir_size(root: string, max_depth: int) -> int {
+    if max_depth < 0 {
+        return fs_trap_int("fs_dir_size: negative max_depth")
+    }
+    if !is_dir(root) {
+        return -1
+    }
+    if max_depth == 0 {
+        return 0
+    }
+    return fs_dir_size_into(root, max_depth)
+}
+
+fn fs_is_empty_dir(p: string) -> bool {
+    if !is_dir(p) {
+        return false
+    }
+    return len(list_dir(p)) == 0
+}
+
+fn fs_glob_match(pattern: string, name: string) -> bool {
+    let plen = len(pattern)
+    let nlen = len(name)
+    let mut p = 0
+    let mut n = 0
+    let mut star_p = -1
+    let mut star_n = 0
+    while n < nlen {
+        if p < plen && (byte_at(pattern, p) == 63 ||
+                        byte_at(pattern, p) == byte_at(name, n)) {
+            p += 1
+            n += 1
+        } else {
+            if p < plen && byte_at(pattern, p) == 42 {
+                star_p = p
+                star_n = n
+                p += 1
+            } else {
+                if star_p >= 0 {
+                    p = star_p + 1
+                    star_n += 1
+                    n = star_n
+                } else {
+                    return false
+                }
+            }
+        }
+    }
+    while p < plen && byte_at(pattern, p) == 42 {
+        p += 1
+    }
+    return p == plen
+}
+
+fn fs_glob(dir: string, pattern: string) -> string {
+    if !is_dir(dir) {
+        return ""
+    }
+    let names = list_dir(dir)
+    let mut out = split("", ",")
+    let mut i = 0
+    while i < len(names) {
+        if fs_glob_match(pattern, names[i]) {
+            push(out, path_join(dir, names[i]))
+        }
+        i += 1
+    }
+    return join(out, "\n")
+}
+
+// Lexical normalization with the same rules as std/path.ache's
+// path_normalize, carried here because no std file may assume
+// another was concatenated above it.
+fn fs_lexical_normalize(p: string) -> string {
+    let absolute = starts_with(p, "/")
+    let parts = split(p, "/")
+    let mut stack = split("", ",")
+    let mut i = 0
+    while i < len(parts) {
+        let part = parts[i]
+        if part == "" || part == "." {
+            i += 1
+            continue
+        }
+        if part == ".." {
+            if len(stack) > 0 && stack[len(stack) - 1] != ".." {
+                pop(stack)
+            } else {
+                if !absolute {
+                    push(stack, part)
+                }
+            }
+        } else {
+            push(stack, part)
+        }
+        i += 1
+    }
+    if absolute {
+        return "/" + join(stack, "/")
+    }
+    if len(stack) == 0 {
+        return "."
+    }
+    return join(stack, "/")
+}
+
+fn fs_join_under(root: string, rel: string) -> string {
+    if root == "" || starts_with(rel, "/") {
+        return ""
+    }
+    let nr = fs_lexical_normalize(root)
+    let joined = fs_lexical_normalize(path_join(root, rel))
+    if nr == "/" {
+        return joined
+    }
+    if nr == "." {
+        if joined == ".." || starts_with(joined, "../") {
+            return ""
+        }
+        return joined
+    }
+    if joined == nr || starts_with(joined, nr + "/") {
+        return joined
+    }
+    return ""
+}
+
+fn fs_env_or(name: string, fallback: string) -> string {
+    if env_has(name) {
+        return env_get(name)
+    }
+    return fallback
+}
+
+fn fs_env_nonempty_or(name: string, fallback: string) -> string {
+    let value = fs_env_or(name, "")
+    if value == "" {
+        return fallback
+    }
+    return value
+}
+
+fn fs_home() -> string {
+    return fs_env_nonempty_or("HOME", "")
+}
+
+fn fs_temp_dir() -> string {
+    return fs_env_nonempty_or("TMPDIR", "/tmp")
+}
+
+fn fs_expand_user(p: string) -> string {
+    if p != "~" && !starts_with(p, "~/") {
+        return p
+    }
+    let home = fs_home()
+    if home == "" {
+        return p
+    }
+    if p == "~" {
+        return home
+    }
+    let mut rest = slice(p, 2, len(p))
+    while starts_with(rest, "/") {
+        rest = slice(rest, 1, len(rest))
+    }
+    if rest == "" {
+        return home
+    }
+    return path_join(home, rest)
+}
+
+fn fs_env_int_or(name: string, fallback: int) -> int {
+    if !env_has(name) {
+        return fallback
+    }
+    let text = trim(env_get(name))
+    let n = len(text)
+    if n == 0 {
+        return fallback
+    }
+    let mut i = 0
+    let mut negative = false
+    if byte_at(text, 0) == 43 || byte_at(text, 0) == 45 {
+        negative = byte_at(text, 0) == 45
+        i = 1
+        if n == 1 {
+            return fallback
+        }
+    }
+    let mut value = 0
+    while i < n {
+        let digit = byte_at(text, i) - 48
+        if digit < 0 || digit > 9 {
+            return fallback
+        }
+        if value > 922337203685477580 ||
+           (value == 922337203685477580 && digit > 8) {
+            return fallback
+        }
+        value = value * 10 + digit
+        i += 1
+        if value < 0 && i < n {
+            return fallback
+        }
+    }
+    if negative {
+        // The one wrapped magnitude is int64 min itself, and
+        // negating it wraps back to the same correct value.
+        return 0 - value
+    }
+    if value < 0 {
+        return fallback
+    }
+    return value
+}
+
+fn fs_env_bool_or(name: string, fallback: bool) -> bool {
+    if !env_has(name) {
+        return fallback
+    }
+    let text = lower(trim(env_get(name)))
+    if text == "1" || text == "true" || text == "yes" ||
+       text == "on" {
+        return true
+    }
+    if text == "0" || text == "false" || text == "no" ||
+       text == "off" {
+        return false
+    }
+    return fallback
+}
+
+fn fs_program_name() -> string {
+    if arg_count() == 0 {
+        return ""
+    }
+    return path_base(arg(0))
+}
+
+fn fs_arg_or(i: int, fallback: string) -> string {
+    if i < 0 || i + 1 >= arg_count() {
+        return fallback
+    }
+    return arg(i + 1)
+}
