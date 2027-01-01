@@ -866,7 +866,7 @@ for f in examples/arrays.ache examples/enums.ache examples/fib.ache \
          examples/maps.ache \
          examples/match.ache examples/strings.ache examples/structs.ache \
          examples/types.ache examples/lambdas.ache examples/generics.ache \
-         examples/traits.ache examples/patterns.ache \
+         examples/traits.ache examples/patterns.ache examples/interp.ache \
          compiler/lex.ache compiler/parse.ache; do
     "$SEED" check "$f" > /dev/null
 done
@@ -2570,6 +2570,52 @@ for src in \
     emit_diff "$T/ache-patterns-bad.ache"
 done
 
+
+# string interpolation: f"..." holes are scalar-only and render
+# string/int/float/bool as themselves, str(), str_float() and
+# true/false; {{ and }} are literal braces, holes evaluate
+# left to right once each, and a hole-free f-string is still
+# not a match-pattern literal.
+check_diff examples/interp.ache
+emit_diff examples/interp.ache
+"$SEED" parse examples/interp.ache > "$T/ache-seed.ast"
+"$T/ache-parse" examples/interp.ache > "$T/ache-self.ast"
+diff "$T/ache-seed.ast" "$T/ache-self.ast"
+"$SEED" pack examples/interp.ache "$T/ache-interp.acheb" > /dev/null
+"$SEED" dump "$T/ache-interp.acheb" > "$T/ache-interp.dump"
+diff "$T/ache-seed.ast" "$T/ache-interp.dump"
+grep -qF '(interp' "$T/ache-interp.dump" || { echo "FAIL interp node lost in pack"; exit 1; }
+printf '%s\n' \
+  'struct P { x: int } fn main() { print(f"{P(1)}") }' \
+  > "$T/ache-diag-interp.ache"
+diag_golden interp 1:42 "$T/ache-diag-interp.ache"
+for src in \
+  'fn main() { print(f"}") }' \
+  'fn main() { print(f"{}") }' \
+  'fn main() { print(f"{ }") }' \
+  'fn main() { print(f"{1:>5}") }' \
+  'fn main() { print(f"{1!r}") }' \
+  'fn main() { print(f"\\{1}") }' \
+  'fn main() { print(f"{[1]}") }' \
+  'fn main() { print(match 1 { f"a" => 1, _ => 2 }) }' \
+  'fn main() { print(f"{1 // x}") }' \
+  'fn main() { print(f"{undefined}") }' \
+  'enum E { A, B } fn main() { print(f"{E.A}") }' \
+  'fn v() { } fn main() { print(f"{v()}") }' \
+  'fn main() { print(f"{nil}") }' \
+  'fn main() { let m = map_new(); print(f"{m}") }'; do
+    printf '%s\n' "$src" > "$T/ache-interp-bad.ache"
+    expect_fail 1 "bad interp program accepted: $src" "$SEED" check "$T/ache-interp-bad.ache" 2>/dev/null
+    check_diff "$T/ache-interp-bad.ache"
+    emit_diff "$T/ache-interp-bad.ache"
+done
+# f stays an ordinary identifier; only zero-gap f" is a prefix
+printf '%s\n' \
+  'fn apply(f: fn(int) -> int, x: int) -> int { return f(x) }' \
+  'fn main() { let f = 3; print(f); print(apply(|y: int| -> int { return y + f }, 4)) }' \
+  > "$T/ache-interp-f.ache"
+check_diff "$T/ache-interp-f.ache"
+emit_diff "$T/ache-interp-f.ache"
 
 # source modules: use "path.ache" as alias, pub visibility,
 # alias.member access, transitive and diamond imports flattened

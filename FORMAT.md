@@ -175,13 +175,20 @@ node's token and fit in a signed 32-bit int; no end position or
 byte offset is stored.
 
 Node kinds, with the text each carries and its children:
-The `orpat` kind was appended after the existing kinds, so
-the module version stays 5: a reader that predates it rejects
-the kind as corrupt instead of misreading the tree. A match
-arm is `[pattern, body]` or `[pattern, body, guard]`; an
-`orpat` pattern holds two or more alternative patterns, and a
-constructor pattern's payload slot holds a nested pattern (a
-name, `_`, a literal, or an or of literals).
+The `trait` and `impl` node kinds were appended after the
+existing kinds, so the module version stays 5: a reader that
+predates traits rejects those kinds as corrupt instead of
+misreading the tree, and a module without traits is byte for
+byte what it was before. The `orpat` kind was appended the
+same way. A match arm is `[pattern, body]` or
+`[pattern, body, guard]`; an `orpat` pattern holds two or
+more alternative patterns, and a constructor pattern's payload
+slot holds a nested pattern (a name, `_`, a literal, or an or
+of literals). The `interp` kind was appended the same way: an
+f-string is stored as a left-folded `+` chain of string chunks
+and `interp` nodes, each `interp` holding exactly one child,
+the hole expression; a hole-free f-string wraps its single
+chunk in `interp`.
 
 
 | value | kind | text | children |
@@ -223,10 +230,11 @@ name, `_`, a literal, or an or of literals).
 | 34 | trait | name | `fn` signature children |
 | 35 | impl | trait name | `ident` target, `fn` method children |
 | 36 | orpat | - | 2+ alternative patterns |
+| 37 | interp | - | hole expression |
 
 Expression kinds are `call`, `field`, `index`, `bin`, `un`,
 `try`, `lambda`, `ident`, `int`, `float`, `string`, `bool`,
-`nil`, `array`, and `match`. Kind values above 36 are corrupt.
+`nil`, `array`, `match`, and `interp`. Kind values above 37 are corrupt.
 The `"->"` param of a `fn` or `lambda` sits immediately
 before the body and always carries its return type node;
 fn parameters and struct fields always carry a type node,
