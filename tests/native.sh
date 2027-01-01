@@ -175,21 +175,132 @@ read_file|fn main() -> int { print(read_file()) return 0 }
 write_bytes|fn main() -> int { print(write_bytes("x")) return 0 }
 make_executable|fn main() -> int { print(make_executable()) return 0 }
 join|fn main() -> int { print(join(split("", ","))) return 0 }
+parse_float|fn main() -> int { print(parse_float()) return 0 }
+str_float|fn main() -> int { print(str_float(1.0, 2.0)) return 0 }
 eprint|fn main() -> int { eprint() return 0 }
 f|fn f(x: int) -> int { return x } fn main() -> int { print(f()) return 0 }
 EOF
 echo "PASS native arity rejections"
+# Float: literals, arithmetic, comparisons, parse/str/print and
+# the math builtins match the C backend bit for bit, including
+# NaN unordered comparisons, signed zero, subnormals and the
+# int-to-float promotion precision of the C backend.
+cat >float.ache <<'EOF'
+fn area(r: float) -> float {
+    return 3.141592653589793 * r * r
+}
+let mut g = 1.5
+let h = parse_float("2.25")
+fn main() -> int {
+    print(1.5 * 4.0)
+    print(area(2.0))
+    print(0.1 + 0.2)
+    print(str_float(0.1 + 0.2))
+    print(parse_float("2.5e-324"))
+    print(str_float(parse_float("5e-324")))
+    print(str_float(parse_float("1.7976931348623157e308")))
+    print(str_float(parse_float("2.2250738585072011e-308")))
+    let x = parse_float("nan")
+    print(x == x)
+    print(x != x)
+    print(x < 1.0)
+    print(x <= x)
+    print(x >= x)
+    print(-0.0 == 0.0)
+    print(str_float(-0.0))
+    print(1.0 / 0.0)
+    print(-1.0 / 0.0)
+    print(0.0 / 0.0)
+    print(-x)
+    g += 0.5
+    print(g)
+    print(1 + 0.5)
+    print(9007199254740993 > 9007199254740992.0)
+    print(9007199254740993 < 9007199254740994.0)
+    print(floor(-1.5))
+    print(ceil(-1.5))
+    print(floor(4503599627370496.0))
+    print(sqrt(2.0))
+    print(str_float(sqrt(2.0)))
+    print(sqrt(-1.0))
+    print(is_nan(x))
+    print(is_inf(1.0 / 0.0))
+    print(is_finite(1.0))
+    print(abs(-2.5))
+    print(str_float(min(0.0, -0.0)))
+    print(str_float(max(0.0, -0.0)))
+    print(min(x, 1.0))
+    print(h)
+    print(abs(-5))
+    print(min(3, 7))
+    print(max(3, 7))
+    let cases = ["0.1", "1e16", "1e15", "0.0001", "0.00001",
+                 "123456789.123456789", "5e-324", "4.9e-324",
+                 "2.4703282292062328e-324", "1.8e308", "-1.8e308",
+                 "abc", "", "1.5.5", "0x1p4", " 2.5 ", ".5", "5.",
+                 "1e", "infinity", "NaN", "-0", "0e999"]
+    for c in cases {
+        let v = parse_float(c)
+        print(str_float(v))
+        print(v)
+    }
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 float.ache float.bin
+timeout 30 env -i PATH=/none ./float.bin >"$tmp/actual.out"
+"$tmp/seed" check float.ache >/dev/null
+"$tmp/seed" emit-c float.ache >"$tmp/float.c"
+cc -O1 "$tmp/float.c" -o "$tmp/float.ref"
+"$tmp/float.ref" >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+echo "PASS native float differential"
+# fib.ache prints a float product; it compiles and runs now.
+timeout 30 env -i PATH=/none ./N3 fib.ache fib.bin
+timeout 30 env -i PATH=/none ./fib.bin >"$tmp/actual.out"
+"$tmp/seed" emit-c fib.ache >"$tmp/fib.c"
+cc -O1 "$tmp/fib.c" -o "$tmp/fib.ref"
+"$tmp/fib.ref" >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+printf 'hello ache\n0\n1\n1\n2\n3\n5\n8\n13\n21\n34\n5050\n6\n1\n' \
+    | cmp - "$tmp/actual.out"
+echo "PASS native fib example"
+# Float shapes the checker rejects reject here too: rc 1, no
+# output, instead of reinterpreting bits.
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >floatbad.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 floatbad.ache floatbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e floatbad.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $name" "$tmp/err"
+    if "$tmp/seed" check floatbad.ache </dev/null >/dev/null 2>&1; then
+        echo "seed checker accepted float shape: $src"
+        exit 1
+    fi
+done <<'EOF'
+operator % on float|fn main() -> int { print(1.5 % 1.0) return 0 }
+operand types for ==|fn main() -> int { print(1.0 == 1) return 0 }
+assignment type|fn main() -> int { let mut x = 1.0 x = 2 print(x) return 0 }
+assignment type|fn main() -> int { let mut x = 1 x = 2.0 print(x) return 0 }
+return type|fn f() -> float { return 1 } fn main() -> int { print(f()) return 0 }
+argument type f|fn f(x: float) -> float { return x } fn main() -> int { print(f(1)) return 0 }
+str_float type|fn main() -> int { print(str_float(1)) return 0 }
+parse_float type|fn main() -> int { print(parse_float(1.5)) return 0 }
+float literal out of range 1e999|fn main() -> int { print(1e999) return 0 }
+float literal out of range 1e-999|fn main() -> int { print(1e-999) return 0 }
+condition type|fn main() -> int { if 1.5 { print(1) } return 0 }
+unary type|fn main() -> int { print(~1.5) return 0 }
+main return type|fn main() -> float { return 1.5 }
+EOF
+echo "PASS native float rejections"
 # Known subset limits must reject cleanly: rc 1, no output file.
-for f in check emit fib; do
+for f in check emit; do
     status=0
     timeout 30 env -i PATH=/none ./N3 "$f.ache" "$f.unsupported" \
         >"$tmp/out" 2>"$tmp/err" || status=$?
     [[ $status == 1 && ! -e "$f.unsupported" && ! -s "$tmp/out" ]]
-    if [[ $f == fib ]]; then
-        grep -Fxq 'native subset: expression float at line 21' "$tmp/err"
-    else
-        grep -Fxq 'native subset: unsupported function map_new' "$tmp/err"
-    fi
+    grep -Fxq 'native subset: unsupported function map_new' "$tmp/err"
 done
 echo "PASS native subset rejections"
 echo "ALL NATIVE TESTS PASS"
