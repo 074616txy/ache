@@ -4850,6 +4850,235 @@ else
 fi
 echo "PASS macos target driver"
 
+# Linux arm64 driver: compiler/native/linux.ache lowers
+# the int/fn/print subset to a static AArch64 ELF,
+# assembled by markers like the macOS driver (parser, the
+# shared AArch64 encoder from macho.ache, the ELF writer
+# in armelf.ache, subset lowering) and seed-compiled.
+# Validation is structural (python3 ELF parse, llvm-objdump
+# disassembly when available, determinism, CLI parity,
+# clean subset rejection) plus real execution under
+# qemu-aarch64 when it is installed; without qemu the
+# execution check is skipped, not faked.
+{
+    awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+    awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/native/macho.ache
+    awk '/^\/\/ ---- ELF writer/{on=1} /^fn main\(\)/{on=0} on' compiler/native/armelf.ache
+    cat compiler/native/linux.ache
+} > "$T/ache-linux.ache"
+"$SEED" check "$T/ache-linux.ache" > /dev/null
+"$SEED" emit-c "$T/ache-linux.ache" > "$T/ache-linux.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-linux" "$T/ache-linux.c"
+cat > "$T/ache-linux-fib.ache" <<'EOF'
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+let mut total = 0
+let greeting = "hello, linux"
+fn main() -> int {
+    print(greeting)
+    let mut i = 0
+    while i < 10 {
+        print(fib(i))
+        i += 1
+    }
+    i = 1
+    while i <= 100 {
+        total += i
+        i += 1
+    }
+    print(total)
+    print(-9223372036854775808)
+    print(len(greeting))
+    print(greeting == "hello, linux")
+    print(17 / 5)
+    print(17 % 5)
+    print(1 << 40)
+    eprint("to stderr")
+    return 7
+}
+EOF
+$TO "$T/ache-linux" build --target linux-arm64 \
+    "$T/ache-linux-fib.ache" -o "$T/ache-linux-fib"
+$TO "$T/ache-linux" "$T/ache-linux-fib.ache" "$T/ache-linux-fib2"
+cmp "$T/ache-linux-fib" "$T/ache-linux-fib2"
+[ -x "$T/ache-linux-fib" ] || { echo "FAIL linux output not executable"; exit 1; }
+rc=0; "$T/ache-linux" "$T/ache-linux-fib.ache" \
+    "$T/ache-linux-fib" > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL linux overwrite rc=$rc"; exit 1; }
+$TO "$T/ache-linux" build --target=linux-arm64 \
+    "$T/ache-linux-fib.ache" --output="$T/ache-linux-fib" --force
+cmp "$T/ache-linux-fib" "$T/ache-linux-fib2"
+(cd "$T" && "$T/ache-linux" --help > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL linux --help rc"; exit 1; }
+grep -q "^usage: ache build --target linux-arm64" "$T/ache-cli.out" || { echo "FAIL linux --help output"; exit 1; }
+[ ! -e "$T/--help" ] || { echo "FAIL linux --help wrote a file"; exit 1; }
+for flag in --version -V; do
+    (cd "$T" && "$T/ache-linux" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL linux $flag rc"; exit 1; }
+    [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL linux $flag output"; exit 1; }
+done
+for args in "build" "build $T/ache-linux-fib.ache" \
+    "build --target linux-x86_64 $T/ache-linux-fib.ache -o $T/ache-linux-x" \
+    "build --target linux-arm64 $T/ache-linux-fib.ache" \
+    "build --target linux-arm64 --target linux-arm64 $T/ache-linux-fib.ache -o $T/ache-linux-x" \
+    "build --bogus $T/ache-linux-fib.ache -o $T/ache-linux-x" \
+    "$T/ache-linux-fib.ache" \
+    "$T/ache-linux-fib.ache $T/ache-linux-fib.ache"; do
+    rc=0; "$T/ache-linux" $args > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL linux cli [$args] rc=$rc"; exit 1; }
+done
+[ ! -e "$T/ache-linux-x" ] || { echo "FAIL linux cli wrote output"; exit 1; }
+printf 'sentinel' > "$T/ache-linux-keep"
+for src in \
+    'fn main() { print(1.5) }' \
+    'fn main() { let xs = [1, 2] print(xs[0]) }' \
+    'fn main() { print("a" + "b") }' \
+    'fn main() { for i in 0..3 { print(i) } }' \
+    'fn main() { print(nope) }' \
+    'fn main() { print(9223372036854775808) }' \
+    'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
+    'fn main(x: int) { print(x) }' \
+    'fn f() -> int { print(1) } fn main() { print(f()) }'; do
+    printf '%s\n' "$src" > "$T/ache-linux-bad.ache"
+    rc=0; "$T/ache-linux" build --target linux-arm64 \
+        "$T/ache-linux-bad.ache" -o "$T/ache-linux-keep" \
+        --force > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL linux reject [$src] rc=$rc"; exit 1; }
+    grep -q "^linux subset: " "$T/ache-cli.err" || { echo "FAIL linux reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
+    [ "$(cat "$T/ache-linux-keep")" = "sentinel" ] || { echo "FAIL linux reject [$src] clobbered output"; exit 1; }
+done
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-linux-fib" <<'PYEOF4' || { echo "FAIL linux structure"; exit 1; }
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+def fail(m):
+    print("linux:", m, file=sys.stderr); sys.exit(1)
+def u16(off): return struct.unpack_from("<H", d, off)[0]
+def u32(off): return struct.unpack_from("<I", d, off)[0]
+def u64(off): return struct.unpack_from("<Q", d, off)[0]
+def eq(what, got, want):
+    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
+eq("magic", d[:4], b"\x7fELF")
+eq("class/data/version/osabi", list(d[4:8]), [2, 1, 1, 0])
+eq("type", u16(16), 2)
+eq("machine", u16(18), 183)
+eq("version", u32(20), 1)
+eq("entry", u64(24), 0x400400)
+eq("phoff", u64(32), 64)
+eq("shoff", u64(40), 0)
+eq("flags", u32(48), 0)
+eq("ehsize/phentsize/phnum", (u16(52), u16(54), u16(56)),
+   (64, 56, 3))
+eq("shentsize/shnum/shstrndx", (u16(58), u16(60), u16(62)),
+   (0, 0, 0))
+ph = []
+for i in range(3):
+    o = 64 + 56 * i
+    ph.append(dict(type=u32(o), flags=u32(o + 4),
+                   offset=u64(o + 8), vaddr=u64(o + 16),
+                   paddr=u64(o + 24), filesz=u64(o + 32),
+                   memsz=u64(o + 40), align=u64(o + 48)))
+eq("phdr types", [p["type"] for p in ph],
+   [1, 1, 0x6474E551])
+text, data_seg, stack = ph
+eq("text flags", text["flags"], 5)
+eq("data flags", data_seg["flags"], 6)
+eq("stack flags", stack["flags"], 6)
+eq("text offset/vaddr", (text["offset"], text["vaddr"]),
+   (0, 0x400000))
+for p in (text, data_seg):
+    eq("paddr==vaddr", p["paddr"], p["vaddr"])
+    eq("align", p["align"], 0x10000)
+    if p["vaddr"] % p["align"] != p["offset"] % p["align"]:
+        fail("segment vaddr/offset not congruent")
+    if p["offset"] + p["filesz"] > len(d):
+        fail("segment past end of file")
+    if p["filesz"] > p["memsz"]:
+        fail("filesz exceeds memsz")
+eq("data offset", data_seg["offset"], 0x10000)
+eq("data vaddr", data_seg["vaddr"], 0x410000)
+eq("file ends at data", len(d),
+   data_seg["offset"] + data_seg["filesz"])
+# Program strings and trap messages live in the RW
+# segment; the greeting must not be in the RX segment.
+data_bytes = d[data_seg["offset"]:
+               data_seg["offset"] + data_seg["filesz"]]
+text_bytes = d[0x400:text["filesz"]]
+for s in [b"hello, linux", b"division by zero",
+          b"shift count out of range"]:
+    if s not in data_bytes:
+        fail(f"{s!r} not in data segment")
+if b"hello, linux" in text_bytes:
+    fail("greeting leaked into text segment")
+words = [struct.unpack_from("<I", text_bytes, 4*i)[0]
+         for i in range(len(text_bytes) // 4)]
+if 0xD4000001 not in words:
+    fail("no svc #0 in text segment")
+if 0xD4001001 in words:
+    fail("BSD svc #0x80 leaked into linux image")
+bls = [w for w in words if w & 0xFC000000 == 0x94000000]
+if len(bls) < 5:
+    fail(f"too few bl instructions: {len(bls)}")
+PYEOF4
+else
+    echo "SKIP linux structural (python3 not found)"
+fi
+LLVM_OBJDUMP=""
+if command -v llvm-objdump > /dev/null 2>&1; then
+    LLVM_OBJDUMP=llvm-objdump
+elif command -v llvm-objdump-23 > /dev/null 2>&1; then
+    LLVM_OBJDUMP=llvm-objdump-23
+fi
+if [ -n "$LLVM_OBJDUMP" ]; then
+    $LLVM_OBJDUMP -d --start-address=0x400400 \
+        "$T/ache-linux-fib" > "$T/ache-linux.objdump" 2> /dev/null
+    grep -Eq 'svc[[:space:]]+#0$' "$T/ache-linux.objdump" || { echo "FAIL linux objdump svc"; exit 1; }
+    grep -Eq 'stp[[:space:]]+x29, x30' "$T/ache-linux.objdump" || { echo "FAIL linux objdump frame"; exit 1; }
+    grep -Eq 'sdiv[[:space:]]+x0, x0, x1' "$T/ache-linux.objdump" || { echo "FAIL linux objdump sdiv"; exit 1; }
+    if grep -q '<unknown>' "$T/ache-linux.objdump"; then
+        echo "FAIL linux objdump unknown instruction"; exit 1
+    fi
+else
+    echo "SKIP linux objdump (llvm-objdump not found)"
+fi
+QEMU_ARM64=""
+if command -v qemu-aarch64 > /dev/null 2>&1; then
+    QEMU_ARM64=qemu-aarch64
+elif command -v qemu-aarch64-static > /dev/null 2>&1; then
+    QEMU_ARM64=qemu-aarch64-static
+fi
+if [ -n "$QEMU_ARM64" ]; then
+    rc=0; $TO "$QEMU_ARM64" "$T/ache-linux-fib" \
+        > "$T/ache-linux.out" 2> "$T/ache-linux.err" || rc=$?
+    [ $rc -eq 7 ] || { echo "FAIL linux qemu rc=$rc"; cat "$T/ache-linux.err"; exit 1; }
+    cat > "$T/ache-linux.expected" <<'EOF'
+hello, linux
+0
+1
+1
+2
+3
+5
+8
+13
+21
+34
+5050
+-9223372036854775808
+12
+1
+3
+2
+1099511627776
+EOF
+    diff "$T/ache-linux.expected" "$T/ache-linux.out" || { echo "FAIL linux qemu output"; exit 1; }
+    [ "$(cat "$T/ache-linux.err")" = "to stderr" ] || { echo "FAIL linux qemu stderr"; exit 1; }
+    echo "PASS linux qemu execution"
+else
+    echo "SKIP linux qemu execution (qemu-aarch64 not found)"
+fi
+echo "PASS linux-arm64 target driver"
+
 
 # Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
 # Linux x86-64, so the default suite stays portable. Opting in
