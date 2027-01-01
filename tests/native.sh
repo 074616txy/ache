@@ -2288,6 +2288,10 @@ nb_str3_probe() {
 # there is no float kind in the native subset, so a float
 # argument rejects like any other float expression.
 nb5_probe() {
+# sort, sort_strings and reverse: each probe must match the seed
+# C backend byte for byte (stdout, stderr and exit status), like
+# the map probes above.
+nb_sort_probe() {
     local name=$1
     timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
     "$tmp/seed" emit-c "$name.ache" >"$name.c"
@@ -2779,6 +2783,243 @@ EOF
 for name in nb5-rej-now-arity nb5-rej-sleep-value \
             nb5-rej-abs-type nb5-rej-min-arity; do
     status=0
+# Duplicates, negatives and both int64 extremes, already-sorted
+# and reverse-sorted input, empty and single-element no-ops, an
+# alias seeing the sorted order, a global sorted in a function,
+# and sorting again after a push.
+cat >nb7-sort.ache <<'EOF'
+let mut g = [9, -9, 9, 0]
+fn sort_g() {
+    sort(g)
+}
+fn main() {
+    let mut xs = [5, -1, 3, 3, 0, 9223372036854775807,
+                  -9223372036854775807 - 1, -5, 9223372036854775807,
+                  -9223372036854775807 - 1]
+    sort(xs)
+    print(len(xs))
+    for x in xs { print(x) }
+    let mut sorted = [-3, -3, 0, 7, 7, 100]
+    sort(sorted)
+    for x in sorted { print(x) }
+    let mut backwards = [100, 7, 7, 0, -3, -3]
+    sort(backwards)
+    for x in backwards { print(x) }
+    let mut empty = []
+    sort(empty)
+    print(len(empty))
+    let mut one = [42]
+    sort(one)
+    print(one[0])
+    let mut ys = [3, 1, 2]
+    let zs = ys
+    sort(ys)
+    print(zs[0])
+    print(zs[1])
+    print(zs[2])
+    sort_g()
+    for x in g { print(x) }
+    push(ys, 0)
+    push(ys, 2)
+    sort(ys)
+    print(len(ys))
+    for x in ys { print(x) }
+}
+EOF
+nb_sort_probe nb7-sort
+# Bytewise string order: the empty string and prefixes first,
+# case-sensitive, duplicates kept, chr(127) before chr(128) and
+# chr(255) last; empty (from map_keys) and single-element
+# no-ops, and an alias seeing the sorted order.
+cat >nb7-sortstrings.ache <<'EOF'
+fn main() {
+    let mut ws = ["pear", "Apple", "apple", "pear", "", "app",
+                  "apple", "Z", "z", "10", "2", "_x", "a", "aa", "aA"]
+    sort_strings(ws)
+    print(len(ws))
+    for w in ws { print(w) }
+    let mut hi = [chr(255), "z", chr(128), chr(127), "zz"]
+    sort_strings(hi)
+    print(len(hi))
+    for w in hi { print(byte_at(w, 0)) }
+    let mut m = map_new()
+    let mut none = map_keys(m)
+    sort_strings(none)
+    print(len(none))
+    let mut one = ["x"]
+    sort_strings(one)
+    print(one[0])
+    let mut ys = ["c", "a", "b"]
+    let zs = ys
+    sort_strings(ys)
+    print(zs[0])
+    print(zs[1])
+    print(zs[2])
+    push(ys, "aa")
+    sort_strings(ys)
+    for w in ys { print(w) }
+}
+EOF
+nb_sort_probe nb7-sortstrings
+# Reverse either array kind in place: even and odd lengths,
+# empty and single-element no-ops, reversing twice restores the
+# original, an alias sees the reversal, and a global reversed
+# in a function.
+cat >nb7-reverse.ache <<'EOF'
+let mut g = [1, 2, 3]
+fn reverse_g() {
+    reverse(g)
+}
+fn main() {
+    let mut xs = [1, 2, 3, 4]
+    reverse(xs)
+    for x in xs { print(x) }
+    let mut ys = [1, 2, 3]
+    reverse(ys)
+    for y in ys { print(y) }
+    reverse(ys)
+    for y in ys { print(y) }
+    let mut empty = []
+    reverse(empty)
+    print(len(empty))
+    let mut one = [42]
+    reverse(one)
+    print(one[0])
+    let mut ws = ["a", "b", "c", "d", "e"]
+    reverse(ws)
+    for w in ws { print(w) }
+    let mut m = map_new()
+    let mut none = map_keys(m)
+    reverse(none)
+    print(len(none))
+    let mut one_s = ["x"]
+    reverse(one_s)
+    print(one_s[0])
+    let mut zs = [10, 20, 30]
+    let alias = zs
+    reverse(zs)
+    print(alias[0])
+    print(alias[2])
+    reverse_g()
+    for x in g { print(x) }
+    let mut extremes = [9223372036854775807, 0,
+                        -9223372036854775807 - 1]
+    sort(extremes)
+    reverse(extremes)
+    for x in extremes { print(x) }
+}
+EOF
+nb_sort_probe nb7-reverse
+# 1000-element deterministic pseudo-random inputs: wide-range
+# ints, narrow-range ints (heavy duplicates), ascending and
+# descending ints, and shuffled strings. Sortedness is checked
+# in the program itself, so a wrong order prints a nonzero
+# violation count even where the endpoints happen to match,
+# and every shuffled string is printed so the byte-for-byte
+# comparison covers the full order; the large int array is
+# then reversed and checked descending.
+cat >nb7-large.ache <<'EOF'
+fn main() {
+    let mut big = []
+    let mut s = 123456789
+    let mut i = 0
+    while i < 1000 {
+        s = (s * 1103515245 + 12345) % 2000000000
+        push(big, s - 1000000000)
+        i += 1
+    }
+    sort(big)
+    print(len(big))
+    let mut bad = 0
+    let mut sum = 0
+    i = 0
+    while i < len(big) {
+        if i > 0 && big[i] < big[i - 1] { bad += 1 }
+        sum += big[i]
+        i += 1
+    }
+    print(bad)
+    print(sum)
+    print(big[0])
+    print(big[1])
+    print(big[500])
+    print(big[998])
+    print(big[999])
+    reverse(big)
+    bad = 0
+    i = 1
+    while i < len(big) {
+        if big[i] > big[i - 1] { bad += 1 }
+        i += 1
+    }
+    print(bad)
+    print(big[0])
+    print(big[999])
+    let mut narrow = []
+    s = 987654321
+    i = 0
+    while i < 1000 {
+        s = (s * 1103515245 + 12345) % 2000000000
+        push(narrow, s % 7 - 3)
+        i += 1
+    }
+    sort(narrow)
+    bad = 0
+    sum = 0
+    i = 0
+    while i < len(narrow) {
+        if i > 0 && narrow[i] < narrow[i - 1] { bad += 1 }
+        sum += narrow[i] * (i + 1)
+        i += 1
+    }
+    print(bad)
+    print(sum)
+    print(narrow[0])
+    print(narrow[999])
+    let mut asc = []
+    let mut desc = []
+    i = 0
+    while i < 1000 {
+        push(asc, i - 500)
+        push(desc, 499 - i)
+        i += 1
+    }
+    sort(asc)
+    sort(desc)
+    bad = 0
+    i = 0
+    while i < 1000 {
+        if asc[i] != i - 500 { bad += 1 }
+        if desc[i] != i - 500 { bad += 1 }
+        i += 1
+    }
+    print(bad)
+    print(asc[0])
+    print(desc[999])
+    let mut ws = ["k0"]
+    i = 1
+    while i < 1000 {
+        push(ws, "k" + str((i * 7919) % 1000))
+        i += 1
+    }
+    sort_strings(ws)
+    print(len(ws))
+    for w in ws { print(w) }
+    reverse(ws)
+    print(ws[0])
+    print(ws[1])
+    print(ws[500])
+    print(ws[999])
+}
+EOF
+nb_sort_probe nb7-large
+echo "PASS native sort/sort_strings/reverse probes against C reference"
+# Wrong kinds, immutable or temporary targets, wrong arity and
+# void use must reject at compile time: rc 1, no output file,
+# empty stdout, a native subset diagnostic.
+nb_sort_reject() {
+    local name=$1
+    local status=0
     timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.unsupported" \
         >"$tmp/out" 2>"$tmp/err" || status=$?
     [[ $status == 1 && ! -e "$name.unsupported" && ! -e "$name.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
@@ -2837,4 +3078,119 @@ done
 echo "PASS native pad/replace/fields rejections"
 done
 echo "PASS native time and abs/min/max probes against C reference"
+cat >nb7-rej-sort-strings.ache <<'EOF'
+fn main() {
+    let mut xs = ["b", "a"]
+    sort(xs)
+}
+EOF
+cat >nb7-rej-sortstrings-ints.ache <<'EOF'
+fn main() {
+    let mut xs = [2, 1]
+    sort_strings(xs)
+}
+EOF
+cat >nb7-rej-reverse-string.ache <<'EOF'
+fn main() {
+    let mut s = "ab"
+    reverse(s)
+}
+EOF
+cat >nb7-rej-reverse-int.ache <<'EOF'
+fn main() {
+    let mut x = 1
+    reverse(x)
+}
+EOF
+cat >nb7-rej-sort-map.ache <<'EOF'
+fn main() {
+    let mut m = map_new()
+    sort(m)
+}
+EOF
+cat >nb7-rej-reverse-map.ache <<'EOF'
+fn main() {
+    let mut m = map_new()
+    reverse(m)
+}
+EOF
+cat >nb7-rej-sort-immutable.ache <<'EOF'
+fn main() {
+    let xs = [2, 1]
+    sort(xs)
+}
+EOF
+cat >nb7-rej-sortstrings-immutable.ache <<'EOF'
+fn main() {
+    let ws = ["b", "a"]
+    sort_strings(ws)
+}
+EOF
+cat >nb7-rej-reverse-immutable.ache <<'EOF'
+fn main() {
+    let xs = [1, 2]
+    reverse(xs)
+}
+EOF
+cat >nb7-rej-sort-temporary.ache <<'EOF'
+fn main() {
+    sort([2, 1])
+}
+EOF
+cat >nb7-rej-reverse-temporary.ache <<'EOF'
+fn main() {
+    reverse([1, 2])
+}
+EOF
+cat >nb7-rej-sort-arity0.ache <<'EOF'
+fn main() {
+    sort()
+}
+EOF
+cat >nb7-rej-sort-arity2.ache <<'EOF'
+fn main() {
+    let mut xs = [2, 1]
+    sort(xs, xs)
+}
+EOF
+cat >nb7-rej-reverse-arity2.ache <<'EOF'
+fn main() {
+    let mut xs = [1, 2]
+    reverse(xs, xs)
+}
+EOF
+cat >nb7-rej-sort-void.ache <<'EOF'
+fn main() {
+    let mut xs = [2, 1]
+    print(sort(xs))
+}
+EOF
+cat >nb7-rej-sortstrings-void.ache <<'EOF'
+fn main() {
+    let mut ws = ["b", "a"]
+    print(sort_strings(ws))
+}
+EOF
+cat >nb7-rej-reverse-void.ache <<'EOF'
+fn main() {
+    let mut xs = [1, 2]
+    print(reverse(xs))
+}
+EOF
+cat >nb7-rej-sort-redefine.ache <<'EOF'
+fn sort(xs: int) { }
+fn main() { }
+EOF
+for name in nb7-rej-sort-strings nb7-rej-sortstrings-ints \
+            nb7-rej-reverse-string nb7-rej-reverse-int \
+            nb7-rej-sort-map nb7-rej-reverse-map \
+            nb7-rej-sort-immutable nb7-rej-sortstrings-immutable \
+            nb7-rej-reverse-immutable nb7-rej-sort-temporary \
+            nb7-rej-reverse-temporary nb7-rej-sort-arity0 \
+            nb7-rej-sort-arity2 nb7-rej-reverse-arity2 \
+            nb7-rej-sort-void nb7-rej-sortstrings-void \
+            nb7-rej-reverse-void nb7-rej-sort-redefine; do
+    nb_sort_reject "$name"
+done
+echo "PASS native sort/sort_strings/reverse rejections"
 echo "ALL NATIVE TESTS PASS"
