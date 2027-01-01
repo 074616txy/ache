@@ -570,6 +570,42 @@ ee=0; "$T/ache-lex" "$T/ache-ctrl4.ache" > /dev/null 2> "$T/ache-self.err" || ee
 [ $se -eq 1 ] && [ $ee -eq 1 ] || { echo "FAIL ctrl bad escape exit ($se/$ee)"; exit 1; }
 diff "$T/ache-seed.err" "$T/ache-self.err"
 grep -qF "invalid escape sequence '\\\\x1b'" "$T/ache-seed.err" || grep -qF 'x1b' "$T/ache-seed.err" || { echo "FAIL invalid escape not escaped"; exit 1; }
+# the same escaping covers paths and map keys quoted by runtime
+# traps and by the seed CLI: an argv path or a string value can
+# carry ESC/BEL just like a literal can, and the error message
+# must not hand them raw to the terminal either
+printf 'fn main() { let m = map_new() print(map_get(m, "A\033]52;c;aGVsbG8=\007B")) }\n' > "$T/ache-ctrlkey.ache"
+"$SEED" emit-c "$T/ache-ctrlkey.ache" > "$T/ache-ctrlkey.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-ctrlkey" "$T/ache-ctrlkey.c"
+rc=0; "$T/ache-ctrlkey" > /dev/null 2> "$T/ache-ctrl.err" || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL ctrl key exit rc=$rc"; exit 1; }
+grep -qF 'key not found: A\x1b]52;c;aGVsbG8=\x07B' "$T/ache-ctrl.err" || { echo "FAIL map key not escaped"; cat "$T/ache-ctrl.err"; exit 1; }
+if grep -q "$(printf '\033')" "$T/ache-ctrl.err"; then echo "FAIL map key raw ESC"; exit 1; fi
+printf 'fn main() { print(read_file("no\033[31msuch")) }\n' > "$T/ache-ctrlpath.ache"
+"$SEED" emit-c "$T/ache-ctrlpath.ache" > "$T/ache-ctrlpath.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-ctrlpath" "$T/ache-ctrlpath.c"
+rc=0; "$T/ache-ctrlpath" > /dev/null 2> "$T/ache-ctrl.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL ctrl path exit rc=$rc"; exit 1; }
+grep -qF 'cannot open no\x1b[31msuch' "$T/ache-ctrl.err" || { echo "FAIL read_file path not escaped"; cat "$T/ache-ctrl.err"; exit 1; }
+if grep -q "$(printf '\033')" "$T/ache-ctrl.err"; then echo "FAIL read_file raw ESC"; exit 1; fi
+# seed CLI: a missing input, a bad module and a pack refusal all
+# quote the argv path, escaped
+rc=0; "$SEED" check "$T/no$(printf '\033')[31msuch.ache" > /dev/null 2> "$T/ache-ctrl.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL ctrl cli exit rc=$rc"; exit 1; }
+grep -qF 'no\x1b[31msuch.ache: No such file or directory' "$T/ache-ctrl.err" || { echo "FAIL cli path not escaped"; cat "$T/ache-ctrl.err"; exit 1; }
+if grep -q "$(printf '\033')" "$T/ache-ctrl.err"; then echo "FAIL cli raw ESC"; exit 1; fi
+printf 'not a module\n' > "$T/bad$(printf '\033')[31m.acheb"
+rc=0; "$SEED" info "$T/bad$(printf '\033')[31m.acheb" > /dev/null 2> "$T/ache-ctrl.err" || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL ctrl info exit rc=$rc"; exit 1; }
+grep -qF 'bad\x1b[31m.acheb: not an ache module' "$T/ache-ctrl.err" || { echo "FAIL info path not escaped"; cat "$T/ache-ctrl.err"; exit 1; }
+# self-hosted tools agree with the seed on a NUL file whose name
+# carries ESC (the NUL diagnostic quotes the path)
+printf 'a\0b\n' > "$T/nul$(printf '\033')[31m.ache"
+se=0; "$SEED" lex "$T/nul$(printf '\033')[31m.ache" > /dev/null 2> "$T/ache-seed.err" || se=$?
+ee=0; "$T/ache-lex" "$T/nul$(printf '\033')[31m.ache" > /dev/null 2> "$T/ache-self.err" || ee=$?
+[ $se -eq 1 ] && [ $ee -eq 1 ] || { echo "FAIL ctrl NUL exit ($se/$ee)"; exit 1; }
+diff "$T/ache-seed.err" "$T/ache-self.err"
+grep -qF 'nul\x1b[31m.ache' "$T/ache-seed.err" || { echo "FAIL NUL path not escaped"; cat "$T/ache-seed.err"; exit 1; }
 # escaping must stay linear: a 200k literal (clean, and with one
 # ESC near the end) lexes fast in the Ache tools too -- rebuilding
 # the displayed text byte by byte used to copy the whole prefix
