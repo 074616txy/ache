@@ -707,18 +707,14 @@ fn parse_expr() -> int {
     return e
 }
 
-// Optional let annotation: `let x: int = ...`, `let xs: [string] = ...`.
-// The annotation is the let's second child, after the initializer,
-// so every existing reader of the first child keeps working: an
-// ident for a scalar type, an array node holding one ident for
-// [T]. Which spellings mean a type is the checker's call; the
-// parser only fixes the shape. Anchored at the type token (the
-// '[' for an array type), where its diagnostics point.
-fn parse_annotation() -> int {
-    if !is_op(":") {
-        return -1
-    }
-    tp += 1
+// A type in declaration position: an ident naming a scalar,
+// struct or enum type, or [T] for an array of a scalar element
+// type. The shape is the let's annotation shape (an ident, or an
+// array node holding one ident), so every reader of a type node
+// handles both spellings the same way. Which spellings mean a
+// type is the checker's call; the parser only fixes the shape.
+// Anchored at the type token (the '[' for an array type).
+fn parse_type_node() -> int {
     if is_op("[") {
         let line = tline[tp]
         let col = tcol[tp]
@@ -732,6 +728,14 @@ fn parse_annotation() -> int {
         return node
     }
     return new_node("ident", expect_ident())
+}
+
+fn parse_annotation() -> int {
+    if !is_op(":") {
+        return -1
+    }
+    tp += 1
+    return parse_type_node()
 }
 
 // One let declaration, statement or top level: the caller has
@@ -878,7 +882,7 @@ fn parse_program() -> int {
                     let param = new_node("param", expect_ident())
                     if is_op(":") {
                         tp += 1
-                        add_child(param, new_node("ident", expect_ident()))
+                        add_child(param, parse_type_node())
                     }
                     add_child(node, param)
                     if is_op(",") {
@@ -892,7 +896,7 @@ fn parse_program() -> int {
             if is_op("->") {
                 tp += 1
                 let ret = new_node("param", "->")
-                add_child(ret, new_node("ident", expect_ident()))
+                add_child(ret, parse_type_node())
                 add_child(node, ret)
             }
             add_child(node, parse_block())
@@ -905,7 +909,7 @@ fn parse_program() -> int {
             while !is_op("}") {
                 let field = new_node("param", expect_ident())
                 expect_op(":")
-                add_child(field, new_node("ident", expect_ident()))
+                add_child(field, parse_type_node())
                 add_child(node, field)
                 if is_op(",") {
                     tp += 1
@@ -922,7 +926,7 @@ fn parse_program() -> int {
                 let variant = new_node("param", expect_ident())
                 if is_op("(") {
                     tp += 1
-                    add_child(variant, new_node("ident", expect_ident()))
+                    add_child(variant, parse_type_node())
                     expect_op(")")
                 }
                 add_child(node, variant)
@@ -1215,26 +1219,136 @@ fn lookup_mutable(name: string) -> int {
     return -1
 }
 
+// The type a declaration type node names: an ident is a scalar,
+// struct or enum type; [T] is an array of a scalar element type.
+// Tag 5 (unknown) for any other spelling, which the caller
+// reports as an unknown type at the node.
+fn decl_type_ty(tnode: int) -> int {
+    if nkind[tnode] == "ident" {
+        return type_of_name(ntext[tnode])
+    }
+    if nkind[tnode] == "array" {
+        let inner = nchild[tnode]
+        if inner < 0 || nnext[inner] >= 0 || nkind[inner] != "ident" {
+            return 5
+        }
+        if ntext[inner] == "int" {
+            return 6
+        }
+        if ntext[inner] == "string" {
+            return 9
+        }
+        if ntext[inner] == "float" {
+            return 12
+        }
+        if ntext[inner] == "bool" {
+            return 13
+        }
+    }
+    return 5
+}
+
+// The spelling of a declaration type node, for diagnostics and
+// for the type-name slots that carry a struct/enum identity:
+// an array type spells "[int]" and so on.
+fn type_node_name(tnode: int) -> string {
+    if nkind[tnode] == "ident" {
+        return ntext[tnode]
+    }
+    return "[" + ntext[nchild[tnode]] + "]"
+}
+
+// Does a struct/enum type hold an array anywhere inside it,
+// directly or through nested struct/enum fields? Payloads are
+// scalar or array, so only fields nest. Cyclic types are
+// rejected at registration; the depth cap only guards this
+// walk against a pathological chain, answering conservatively.
+fn type_contains_array(name: string, depth: int) -> bool {
+    if depth > 64 {
+        return true
+    }
+    let mut i = 1
+    while i < len(fld_name) {
+        if fld_owner[i] == name {
+            if is_array_ty(fld_ty[i]) {
+                return true
+            }
+            if (fld_ty[i] == 7 || fld_ty[i] == 10) &&
+               type_contains_array(fld_aux[i], depth + 1) {
+                return true
+            }
+        }
+        i += 1
+    }
+    i = 1
+    while i < len(var_name) {
+        if var_owner[i] == name && is_array_ty(var_ty[i]) {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+// Does this expression's value hold container storage an array
+// could alias through: an array or map itself, or a struct/enum
+// with an array inside?
+fn expr_holds_array(idx: int) -> bool {
+    let t = infer(idx)
+    if is_array_ty(t) || t == 8 {
+        return true
+    }
+    if t == 7 || t == 10 {
+        let name = expr_type_name(idx)
+        return name != "" && type_contains_array(name, 0)
+    }
+    return false
+}
+
+// An empty array literal has no element type of its own, so it
+// fits any array type at a typed boundary (argument, return,
+// field, payload, assignment), the same way an annotation binds
+// it. Every other value must match exactly.
+fn type_accepts(want: int, expr: int) -> bool {
+    let t = infer(expr)
+    if t == 5 || want == 5 || t == want {
+        return true
+    }
+    return is_array_ty(want) && nkind[expr] == "array" &&
+           nchild[expr] < 0
+}
+
 // Does this expression's value alias an array or map owned by an
-// immutable binding? Containers cannot flow through parameters,
-// returns, struct fields, enum payloads, array elements or map
-// values (all scalar or string typed), so the only channels are
-// a name, a match arm and an assignment expression. A mutable
-// binding may only receive a value that does not alias immutable
-// storage; copy() is the way to get a mutable value out of an
-// immutable one. Shadow is the space-joined set of match binders
-// in scope for the arm body (scalar or string, never a
-// container), bracketed by spaces, that may hide an outer
-// container name; it is a set, not one name, because a nested
-// match's binder does not un-shadow an enclosing match's binder.
+// immutable binding? Arrays flow through parameters, returns,
+// struct fields and enum payloads by reference, so every channel
+// that can hand back storage owned elsewhere counts: a name, a
+// match arm, an assignment expression, a field extraction, a
+// match binder, and a call. A mutable binding may only receive a
+// value that does not alias immutable storage: otherwise push
+// through the new name would mutate the immutable original.
+// copy() is the way to get a mutable value out of an immutable
+// one, and the builtins that build a fresh container (split,
+// map_keys, fields, list_dir, to_bytes, map_new) are fresh by
+// construction. A user call whose result holds an array is
+// treated as aliasing: the callee may return a parameter or a
+// global, and the checker does not track which. Construction is
+// transparent: a struct/enum value aliases exactly what its
+// arguments alias. Shadow is the list of match binders in scope
+// for the arm body, encoded " name=0 name=1 " in binding order;
+// the flag says whether the binder's payload holds an array, in
+// which case the binder itself is an immutable view of that
+// storage. It is a list, not one name, because a nested match's
+// binder does not un-shadow an enclosing binder.
 fn expr_aliases_immutable(idx: int, shadow: string) -> bool {
     let kind = nkind[idx]
     if kind == "ident" {
-        if contains(shadow, " " + ntext[idx] + " ") {
-            return false
+        // innermost binder wins: the later entry in the list
+        let yes = last_index_of(shadow, " " + ntext[idx] + "=1 ")
+        let no = last_index_of(shadow, " " + ntext[idx] + "=0 ")
+        if yes >= 0 || no >= 0 {
+            return yes > no
         }
-        let t = infer(idx)
-        return (is_array_ty(t) || t == 8) &&
+        return expr_holds_array(idx) &&
                lookup_mutable(ntext[idx]) == 0
     }
     if kind == "match" {
@@ -1243,11 +1357,20 @@ fn expr_aliases_immutable(idx: int, shadow: string) -> bool {
             let pat = nchild[arm]
             let body = nnext[pat]
             let mut sh = shadow
-            if nkind[pat] == "call" {
-                let bind = nnext[nchild[pat]]
+                        if nkind[pat] == "call" {
+                let pf = nchild[pat]
+                let bind = nnext[pf]
                 if bind >= 0 && nkind[bind] == "ident" &&
                    ntext[bind] != "_" {
-                    sh = shadow + ntext[bind] + " "
+                    let mut sha = "0"
+                    if nkind[pf] == "field" &&
+                       nkind[nchild[pf]] == "ident" {
+                        if is_array_ty(
+                            variant_payload(ntext[nchild[pf]], ntext[pf])) {
+                            sha = "1"
+                        }
+                    }
+                    sh = shadow + ntext[bind] + "=" + sha + " "
                 }
             }
             if expr_aliases_immutable(body, sh) {
@@ -1259,6 +1382,39 @@ fn expr_aliases_immutable(idx: int, shadow: string) -> bool {
     }
     if kind == "bin" && ntext[idx] == "=" {
         return expr_aliases_immutable(nnext[nchild[idx]], shadow)
+    }
+    if kind == "field" {
+        // Extracting an array (or a struct/enum holding one) from
+        // a field hands back the stored reference, whoever put
+        // it there.
+        return expr_holds_array(idx)
+    }
+    if kind == "call" {
+        if !expr_holds_array(idx) {
+            return false
+        }
+        let f = nchild[idx]
+        if nkind[f] == "ident" {
+            let fresh = ["copy", "split", "map_keys", "fields",
+                         "list_dir", "to_bytes", "map_new"]
+            for name in fresh {
+                if ntext[f] == name {
+                    return false
+                }
+            }
+        }
+        if (nkind[f] == "ident" && is_struct(ntext[f])) ||
+           nkind[f] == "field" {
+            let mut a = nnext[f]
+            while a >= 0 {
+                if expr_aliases_immutable(a, shadow) {
+                    return true
+                }
+                a = nnext[a]
+            }
+            return false
+        }
+        return true
     }
     return false
 }
@@ -1650,9 +1806,9 @@ fn register_structs(prog: int) {
             let mut p = nchild[c]
             while p >= 0 {
                 push(fld_name, ntext[p])
-                push(fld_ty, type_of_name(ntext[nchild[p]]))
+                push(fld_ty, decl_type_ty(nchild[p]))
                 push(fld_owner, ntext[c])
-                push(fld_aux, ntext[nchild[p]])
+                push(fld_aux, type_node_name(nchild[p]))
                 let fi = len(fld_name) - 1
                 map_set(fld_idx, ntext[c] + "." + ntext[p], fi)
                 if !map_has(fld_name_idx, ntext[p]) {
@@ -1674,7 +1830,7 @@ fn register_structs(prog: int) {
             while p >= 0 {
                 let mut pt = 4
                 if nchild[p] >= 0 {
-                    pt = type_of_name(ntext[nchild[p]])
+                    pt = decl_type_ty(nchild[p])
                 }
                 push(var_name, ntext[p])
                 push(var_ty, pt)
@@ -2102,8 +2258,7 @@ fn check_stmt(idx: int) {
         if nchild[idx] >= 0 {
             check_expr(nchild[idx])
             check_node = idx
-            let t = infer(nchild[idx])
-            if cur_ret_ty != 5 && t != 5 && t != cur_ret_ty {
+            if !type_accepts(cur_ret_ty, nchild[idx]) {
                 check_die("return type mismatch in", "return")
             }
             if cur_ret_ty == 7 || cur_ret_ty == 10 {
@@ -2336,8 +2491,7 @@ fn check_call(idx: int) {
         if nargs != 1 {
             check_die("variant takes exactly one payload argument:", ntext[f])
         }
-        let at = infer(nnext[f])
-        if at != 5 && at != pt {
+        if !type_accepts(pt, nnext[f]) {
             check_die("variant payload type mismatch:", ntext[f])
         }
         return
@@ -2696,8 +2850,7 @@ fn check_call(idx: int) {
         while a >= 0 {
             let fi = first_fi + ai
             if first_fi > 0 && fi < len(fld_name) && fld_owner[fi] == name {
-                let t = infer(a)
-                if t != 5 && t != fld_ty[fi] {
+                if !type_accepts(fld_ty[fi], a) {
                     check_die("field type mismatch in construction of", name)
                 }
                 if fld_ty[fi] == 7 || fld_ty[fi] == 10 {
@@ -2729,9 +2882,8 @@ fn check_call(idx: int) {
         let mut ai = 0
         a = nnext[f]
         while a >= 0 {
-            let t = infer(a)
             let pt = fn_params[fn_param_start[fi] + ai]
-            if t != 5 && pt != 5 && t != pt {
+            if !type_accepts(pt, a) {
                 check_die("argument type mismatch in call to", name)
             }
             if pt == 7 || pt == 10 {
@@ -3302,10 +3454,12 @@ fn check_expr_inner(idx: int) {
             let tb = infer(b)
             // compound arithmetic inherits the binary operator's
             // int-to-float promotion: f += 1 is f = f + 1.
-            // Plain assignment does not promote.
-            let promotes = (op == "+=" || op == "-=" || op == "*=" ||
-                            op == "/=") && ta == 1 && tb == 0
-            if ta != 5 && tb != 5 && ta != tb && !promotes {
+            // Plain assignment does not promote, but an empty
+            // array literal fits any array target.
+            let promotes = len(op) == 2 &&
+                           contains("+-*/", slice(op, 0, 1)) &&
+                           ta == 1 && tb == 0
+            if !promotes && !type_accepts(ta, b) {
                 check_die("assignment type mismatch with", op)
             }
             if len(op) > 1 && ta != 5 && ta != 0 && ta != 1 && ta != 3 {
@@ -3320,9 +3474,10 @@ fn check_expr_inner(idx: int) {
                 op == ">>=") && ta != 5 && ta != 0 {
                 check_die("operator needs int operands:", op)
             }
-            if op == "=" && nkind[a] == "ident" &&
+            if op == "=" && (nkind[a] == "ident" ||
+                             nkind[a] == "field") &&
                expr_aliases_immutable(b, " ") {
-                check_node = a
+                check_node = idx
                 check_die("cannot assign a mutable alias of an immutable value to",
                           ntext[a])
             }
@@ -3693,9 +3848,9 @@ fn check_program(prog: int) {
         if nkind[c] == "struct" {
             let mut p = nchild[c]
             while p >= 0 {
-                if type_of_name(ntext[nchild[p]]) == 5 {
+                if decl_type_ty(nchild[p]) == 5 {
                     check_node = nchild[p]
-                    check_die("unknown type", ntext[nchild[p]])
+                    check_die("unknown type", type_node_name(nchild[p]))
                 }
                 p = nnext[p]
             }
@@ -3704,14 +3859,14 @@ fn check_program(prog: int) {
             let mut p = nchild[c]
             while p >= 0 {
                 if nchild[p] >= 0 {
-                    let pt = type_of_name(ntext[nchild[p]])
+                    let pt = decl_type_ty(nchild[p])
                     if pt == 5 {
                         check_node = nchild[p]
-                        check_die("unknown type", ntext[nchild[p]])
+                        check_die("unknown type", type_node_name(nchild[p]))
                     }
                     if pt == 7 || pt == 10 {
                         check_node = nchild[p]
-                        check_die("enum payload must be int, float, bool or string, not",
+                        check_die("enum payload must be a scalar or array type, not",
                                   ntext[nchild[p]])
                     }
                 }
@@ -3754,13 +3909,13 @@ fn check_program(prog: int) {
                         check_node = p
                         check_die("parameter needs a type:", ntext[p])
                     }
-                    if type_of_name(ntext[nchild[p]]) == 5 {
+                    if decl_type_ty(nchild[p]) == 5 {
                         check_node = nchild[p]
-                        check_die("unknown type", ntext[nchild[p]])
+                        check_die("unknown type", type_node_name(nchild[p]))
                     }
                     if ntext[p] == "->" {
-                        ret = type_of_name(ntext[nchild[p]])
-                        ret_name = ntext[nchild[p]]
+                        ret = decl_type_ty(nchild[p])
+                        ret_name = type_node_name(nchild[p])
                     } else {
                         if map_has(seen_params, ntext[p]) {
                             check_node = p
@@ -3770,8 +3925,8 @@ fn check_program(prog: int) {
                         let mut pt = 5
                         let mut ptname = ""
                         if nchild[p] >= 0 {
-                            pt = type_of_name(ntext[nchild[p]])
-                            ptname = ntext[nchild[p]]
+                            pt = decl_type_ty(nchild[p])
+                            ptname = type_node_name(nchild[p])
                         }
                         push(fn_params, pt)
                         push(fn_param_tnames, ptname)
@@ -3890,8 +4045,8 @@ fn check_program(prog: int) {
                     let mut pt = 5
                     let mut tname = ""
                     if nchild[p] >= 0 {
-                        pt = type_of_name(ntext[nchild[p]])
-                        tname = ntext[nchild[p]]
+                        pt = decl_type_ty(nchild[p])
+                        tname = type_node_name(nchild[p])
                     }
                     sym_add(ntext[p], pt, tname, 0)
                 }
@@ -4849,6 +5004,8 @@ fn gen_match(idx: int) {
                     w("const char* ")
                 } else if pt == 2 {
                     w("bool ")
+                } else if is_array_ty(pt) {
+                    w("AcheArray* ")
                 } else {
                     w("int64_t ")
                 }
@@ -4857,6 +5014,8 @@ fn gen_match(idx: int) {
                     w(" = _m.v.f; ")
                 } else if pt == 3 {
                     w(" = _m.v.s; ")
+                } else if is_array_ty(pt) {
+                    w(" = _m.v.a; ")
                 } else {
                     w(" = _m.v.i; ")
                 }
@@ -5667,6 +5826,8 @@ fn gen_call(idx: int) {
             field = "f"
         } else if pt == 3 {
             field = "s"
+        } else if is_array_ty(pt) {
+            field = "a"
         }
         w("((ache_u_" + owner + "){" +
           str(variant_tag(owner, ntext[f])) + ", {." + field + " = ")
@@ -5963,7 +6124,7 @@ fn gen_typedefs(prog: int) {
             let mut f = nchild[c]
             while f >= 0 {
                 let t = nchild[f]
-                let ty = type_of_name(ntext[t])
+                let ty = decl_type_ty(t)
                 if ty == 7 || ty == 10 {
                     let dep = st_find(ntext[t]) - 1
                     if dep >= 0 {
@@ -6049,7 +6210,7 @@ fn gen_typedefs(prog: int) {
         oi += 1
         if nkind[c] == "enum" {
             w("typedef struct { int64_t tag; union { int64_t i; " +
-              "double f; const char* s; } v; } ache_u_" +
+              "double f; const char* s; AcheArray* a; } v; } ache_u_" +
               ntext[c] + ";\n")
             // enum equality: same tag, and equal payloads.
             // A float payload compares with ==, so NaN is
@@ -6062,13 +6223,31 @@ fn gen_typedefs(prog: int) {
             let mut p = nchild[c]
             while p >= 0 {
                 if nchild[p] >= 0 {
-                    let pt = type_of_name(ntext[nchild[p]])
+                    let pt = decl_type_ty(nchild[p])
                     if pt == 3 {
                         w("    case " + str(tag) +
                           ": return strcmp(a.v.s, b.v.s) == 0;\n")
                     } else if pt == 1 {
                         w("    case " + str(tag) +
                           ": return a.v.f == b.v.f;\n")
+                    } else if is_array_ty(pt) {
+                        // Array payloads compare element by
+                        // element, like the scalar payloads:
+                        // strings by content, floats by == (NaN
+                        // unequal), the rest by slot value.
+                        w("    case " + str(tag) +
+                          ": { if (a.v.a->len != b.v.a->len) return 0; " +
+                          "for (int64_t i = 0; i < a.v.a->len; i++) ")
+                        if pt == 9 {
+                            w("if (strcmp((const char*)(uintptr_t)a.v.a->data[i], " +
+                              "(const char*)(uintptr_t)b.v.a->data[i])) return 0; ")
+                        } else if pt == 12 {
+                            w("if (!(ache_i2f(a.v.a->data[i]) == " +
+                              "ache_i2f(b.v.a->data[i]))) return 0; ")
+                        } else {
+                            w("if (a.v.a->data[i] != b.v.a->data[i]) return 0; ")
+                        }
+                        w("return 1; }\n")
                     } else {
                         w("    case " + str(tag) +
                           ": return a.v.i == b.v.i;\n")
@@ -6082,7 +6261,7 @@ fn gen_typedefs(prog: int) {
             w("typedef struct {\n")
             let mut f = nchild[c]
             while f >= 0 {
-                let ty = type_of_name(ntext[nchild[f]])
+                let ty = decl_type_ty(nchild[f])
                 if ty == 7 || ty == 10 {
                     w("  ache_u_" + ntext[nchild[f]] + " ache_u_" +
                       ntext[f] + ";\n")
@@ -6125,7 +6304,7 @@ fn w_fn_header(c: int) {
 
 fn param_ty(p: int) -> int {
     if nchild[p] >= 0 {
-        return type_of_name(ntext[nchild[p]])
+        return decl_type_ty(nchild[p])
     }
     return 0
 }
