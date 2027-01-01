@@ -236,6 +236,34 @@ done
 [[ $(stat -c %a wb-native/f644) == 755 ]]
 [[ $(stat -c %a wb-native/f777) == 777 ]]
 [[ $(stat -c %a wb-native/f444) == 555 ]]
+# The standard-stream names are the streams themselves, as in
+# the C backend: /dev/stdout and /dev/stderr write to fd 1 and
+# 2 without reopening (a redirected file must not be truncated),
+# and /dev/stdin is false with the input file untouched.
+cat >writestd.ache <<'EOF'
+fn main() -> int {
+    print("before")
+    print(write_bytes("/dev/stdout", [88, 10]))
+    print(write_bytes("/dev/stderr", [89, 10]))
+    print(write_bytes("/dev/stdin", [90, 10]))
+    print("after")
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 writestd.ache writestd.bin
+"$tmp/seed" emit-c writestd.ache >writestd.c
+cc -O1 writestd.c -o writestd.ref
+printf 'stdin-data\n' >wb-native/stdin.txt
+printf 'stdin-data\n' >wb-cref/stdin.txt
+(cd wb-native && timeout 30 env -i PATH=/none ../writestd.bin \
+    <stdin.txt >"$tmp/actual.out" 2>"$tmp/actual.err")
+(cd wb-cref && timeout 30 env -i PATH=/none ../writestd.ref \
+    <stdin.txt >"$tmp/reference.out" 2>"$tmp/reference.err")
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+printf 'before\nX\n1\n1\n0\nafter\n' | cmp - "$tmp/actual.out"
+printf 'Y\n' | cmp - "$tmp/actual.err"
+printf 'stdin-data\n' | cmp - wb-native/stdin.txt
 echo "PASS native write_bytes and make_executable against C reference"
 # Differential: native lex/parse against the seed.
 for op in lex parse; do

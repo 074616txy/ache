@@ -1126,6 +1126,7 @@ cat > "$T/ache-ovf-head.c" <<'EOF'
 #include <signal.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <fcntl.h>
 static const char *ovf_s1, *ovf_s2;
 static size_t ovf_n1, ovf_n2;
 static size_t ovf_fake_strlen(const char* s) {
@@ -2517,6 +2518,23 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-sortbig" "$T/ache-sortbig.c"
 513" ] || { echo "FAIL sort at scale"; exit 1; }
 check_diff "$T/ache-sortbig.ache"
 emit_diff "$T/ache-sortbig.ache"
+# sort's radix auxiliary buffer is optional: when it cannot be
+# allocated, sort falls back to qsort instead of exiting out of
+# memory. The limit leaves room for the array (8MB at capacity)
+# and the runtime but not for a second 8MB buffer, so only the
+# fallback can finish. ulimit -v is only enforced on Linux.
+printf 'fn main() { let mut a = [] for i in 0..1000001 { push(a, 1000001 - i) } sort(a) print(a[0]) print(a[500000]) print(a[1000000]) }\n' > "$T/ache-sortoom.ache"
+"$SEED" emit-c "$T/ache-sortoom.ache" > "$T/ache-sortoom.c"
+grep -q 'buf = ache_try_malloc' "$T/ache-sortoom.c" || { echo "FAIL sort aux buffer not optional"; exit 1; }
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-sortoom" "$T/ache-sortoom.c"
+if [ "$(uname -s)" = "Linux" ]; then
+    out=$( (ulimit -v 16000; exec $TO "$T/ache-sortoom") ) || { echo "FAIL sort oom fallback (rc=$?)"; exit 1; }
+    [ "$out" = "1
+500001
+1000001" ] || { echo "FAIL sort oom fallback"; exit 1; }
+fi
+check_diff "$T/ache-sortoom.ache"
+emit_diff "$T/ache-sortoom.ache"
 reject "sort string array" 'fn main() { let mut xs = ["b", "a"] sort(xs) }'
 check_diff "$T/ache-reject.ache"
 reject "sort immutable" 'fn main() { let xs = [2, 1] sort(xs) }'
@@ -3031,6 +3049,19 @@ cmp "$T/ache-copy/big.bin" "$T/ache-copy/big2.bin" || { echo "FAIL copy_file big
 [ "$(stat -c %a "$T/ache-copy/dst.bin")" = "751" ] || { echo "FAIL copy_file new mode"; exit 1; }
 [ "$(stat -c %a "$T/ache-copy/existing.bin")" = "600" ] || { echo "FAIL copy_file existing mode"; exit 1; }
 [ -L "$T/ache-copy/dst-link" ] || { echo "FAIL copy_file symlink state"; exit 1; }
+# a copy that fails part-way (file-size limit) leaves a partial
+# destination that already carries the source's 0600, never the
+# umask default: the mode is set before the first byte is written.
+# umask 000 makes the old create-then-chmod order leave 0666 here.
+head -c 100000 /dev/zero | tr '\0' s > "$T/ache-copy/secret.bin"
+chmod 600 "$T/ache-copy/secret.bin"
+printf 'fn main() { print(copy_file("'"$T"'/ache-copy/secret.bin", "'"$T"'/ache-copy/partial.bin")) }\n' > "$T/ache-copy-partial.ache"
+"$SEED" emit-c "$T/ache-copy-partial.ache" > "$T/ache-copy-partial.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-copy-partial" "$T/ache-copy-partial.c"
+out=$( (umask 000; ulimit -f 1; exec $TO "$T/ache-copy-partial") ) || { echo "FAIL copy_file partial (rc=$?)"; exit 1; }
+[ "$out" = "0" ] || { echo "FAIL copy_file partial result"; exit 1; }
+[ -s "$T/ache-copy/partial.bin" ] || { echo "FAIL copy_file partial empty"; exit 1; }
+[ "$(stat -c %a "$T/ache-copy/partial.bin")" = "600" ] || { echo "FAIL copy_file partial mode"; exit 1; }
 check_diff "$T/ache-copy.ache"
 emit_diff "$T/ache-copy.ache"
 reject "copy_file type" 'fn main() { print(copy_file("a", 1)) }'
@@ -4733,6 +4764,9 @@ grep -q "not a regular file" "$T/ache-cli.err" || { echo "FAIL elf /dev/null out
 mkdir "$T/ache-elf-dir"
 expect_fail 2 "elf directory output" "$T/ache-elf" "$T/ache-elf-dir" > /dev/null 2> "$T/ache-cli.err"
 grep -q "not a regular file" "$T/ache-cli.err" || { echo "FAIL elf directory output message"; exit 1; }
+mkdir "$T/ache-elf$(printf '\033')[31m.dir"
+expect_fail 2 "elf esc directory output" "$T/ache-elf" "$T/ache-elf$(printf '\033')[31m.dir" > /dev/null 2> "$T/ache-cli.err"
+printf 'error: output is not a regular file: %s\n' "$T/ache-elf\x1b[31m.dir" | cmp - "$T/ache-cli.err" || { echo "FAIL elf esc directory message"; exit 1; }
 expect_fail 2 "elf /dev/stdout output" "$T/ache-elf" /dev/stdout > "$T/ache-cli.out" 2> "$T/ache-cli.err"
 grep -q "not a regular file" "$T/ache-cli.err" || { echo "FAIL elf /dev/stdout output message"; exit 1; }
 [ ! -s "$T/ache-cli.out" ] || { echo "FAIL elf /dev/stdout wrote binary"; exit 1; }
