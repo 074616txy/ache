@@ -1689,9 +1689,11 @@ fn check_mutable_place(a0: int, immut_msg: string, place_msg: string,
     while nkind[base] == "field" || nkind[base] == "index" {
         base = nchild[base]
     }
+    check_node = a0
     if nkind[base] != "ident" {
         check_die(place_msg, name)
     }
+    check_node = base
     if lookup_mutable(ntext[base]) == 0 {
         check_die(immut_msg, ntext[base])
     }
@@ -1755,7 +1757,10 @@ fn check_stmt(idx: int) {
         }
         check_expr(it)
         range_ok = 0
-        check_node = idx
+        // iterable errors point at the iterable; the for node
+        // itself is stamped with the variable name, which the
+        // reserved-name check below points at
+        check_node = it
         let tt = infer(it)
         let is_range = nkind[it] == "bin" && ntext[it] == ".."
         if !is_range && tt != 6 && tt != 9 && tt != 5 {
@@ -1769,6 +1774,7 @@ fn check_stmt(idx: int) {
                 check_die("range bounds must be int in", "for")
             }
         }
+        check_node = idx
         if is_reserved(ntext[idx]) {
             check_die("reserved builtin name", ntext[idx])
         }
@@ -2002,6 +2008,7 @@ fn check_call(idx: int) {
             nargs += 1
             a = nnext[a]
         }
+        check_node = f
         if pt == 4 {
             check_die("variant takes no payload, write it without parentheses:",
                       ntext[f])
@@ -2030,6 +2037,7 @@ fn check_call(idx: int) {
         return
     }
     if lookup_mutable(ntext[f]) >= 0 && !is_reserved(ntext[f]) {
+        check_node = f
         check_die("variable shadows the function or type", ntext[f])
     }
     let mut nargs = 0
@@ -2042,6 +2050,7 @@ fn check_call(idx: int) {
     let name = ntext[f]
     if name == "print" {
         if nargs != 1 {
+            check_node = f
             check_die("wrong argument count for", name)
         }
         let t = infer(nnext[f])
@@ -2050,6 +2059,7 @@ fn check_call(idx: int) {
         }
     } else if name == "len" {
         if nargs != 1 {
+            check_node = f
             check_die("wrong argument count for", name)
         }
         let t = infer(nnext[f])
@@ -2058,6 +2068,7 @@ fn check_call(idx: int) {
         }
     } else if name == "push" {
         if nargs != 2 {
+            check_node = f
             check_die("wrong argument count for", name)
         }
         let a0 = nnext[f]
@@ -2077,6 +2088,7 @@ fn check_call(idx: int) {
         }
     } else if name == "insert" {
         if nargs != 3 {
+            check_node = f
             check_die("wrong argument count for", name)
         }
         let a0 = nnext[f]
@@ -2100,6 +2112,7 @@ fn check_call(idx: int) {
         }
     } else if name == "clear" {
         if nargs != 1 {
+            check_node = f
             check_die("wrong argument count for", name)
         }
         let a0 = nnext[f]
@@ -2111,6 +2124,7 @@ fn check_call(idx: int) {
         }
     } else if name == "truncate" {
         if nargs != 2 {
+            check_node = f
             check_die("wrong argument count for", name)
         }
         let a0 = nnext[f]
@@ -2126,6 +2140,7 @@ fn check_call(idx: int) {
         }
     } else if name == "swap" {
         if nargs != 3 {
+            check_node = f
             check_die("wrong argument count for", name)
         }
         let a0 = nnext[f]
@@ -2145,6 +2160,7 @@ fn check_call(idx: int) {
         }
     } else if name == "sort" {
         if nargs != 1 {
+            check_node = f
             check_die("wrong argument count for", name)
         }
         let a0 = nnext[f]
@@ -2156,6 +2172,7 @@ fn check_call(idx: int) {
         }
     } else if name == "sort_strings" {
         if nargs != 1 {
+            check_node = f
             check_die("wrong argument count for", name)
         }
         let a0 = nnext[f]
@@ -2167,6 +2184,7 @@ fn check_call(idx: int) {
         }
     } else if name == "reverse" {
         if nargs != 1 {
+            check_node = f
             check_die("wrong argument count for", name)
         }
         let a0 = nnext[f]
@@ -2178,6 +2196,7 @@ fn check_call(idx: int) {
         }
     } else if name == "pop" {
         if nargs != 1 {
+            check_node = f
             check_die("wrong argument count for", name)
         }
         let a0 = nnext[f]
@@ -2189,6 +2208,7 @@ fn check_call(idx: int) {
         }
     } else if name == "remove_at" {
         if nargs != 2 {
+            check_node = f
             check_die("wrong argument count for", name)
         }
         let a0 = nnext[f]
@@ -2204,6 +2224,7 @@ fn check_call(idx: int) {
         }
     } else if name == "abs" {
         if nargs != 1 {
+            check_node = f
             check_die("wrong argument count for", name)
         }
         let t = infer(nnext[f])
@@ -2212,6 +2233,7 @@ fn check_call(idx: int) {
         }
     } else if name == "min" || name == "max" {
         if nargs != 2 {
+            check_node = f
             check_die("wrong argument count for", name)
         }
         let a0 = nnext[f]
@@ -2226,6 +2248,7 @@ fn check_call(idx: int) {
         }
     } else if name == "copy" {
         if nargs != 1 {
+            check_node = f
             check_die("wrong argument count for", name)
         }
         let t = infer(nnext[f])
@@ -2238,6 +2261,7 @@ fn check_call(idx: int) {
         // for a substring, an array for an element of its own kind.
         // Diagnostics match the old string-only table exactly.
         if nargs != 2 {
+            check_node = f
             check_die("wrong argument count for", name)
         }
         let a0 = nnext[f]
@@ -2254,9 +2278,11 @@ fn check_call(idx: int) {
     } else if is_reserved(name) {
         let want_n = builtin_arity(name)
         if want_n < 0 {
+            check_node = f
             check_die("undefined function", name)
         }
         if nargs != want_n {
+            check_node = f
             check_die("wrong argument count for", name)
         }
         let mut ai = 0
@@ -2282,6 +2308,7 @@ fn check_call(idx: int) {
         }
     } else if is_struct(name) {
         if struct_arity(name) != nargs {
+            check_node = f
             check_die("wrong field count for", name)
         }
         // Fields of one struct are registered consecutively, so the
@@ -2310,13 +2337,16 @@ fn check_call(idx: int) {
         }
     } else {
         if name == "main" {
+            check_node = f
             check_die("cannot call", name)
         }
         let ar = fn_arity(name)
         if ar < 0 {
+            check_node = f
             check_die("undefined function", name)
         }
         if ar != nargs {
+            check_node = f
             check_die("wrong argument count for", name)
         }
         let fi = fn_find(name)
@@ -2617,6 +2647,7 @@ fn check_expr_inner(idx: int) {
         } else {
             check_expr(nchild[idx])
         }
+        check_node = idx
         let t = infer(nchild[idx])
         if t != 5 {
             if ntext[idx] == "!" && t != 2 {
@@ -2652,6 +2683,7 @@ fn check_expr_inner(idx: int) {
             }
         } else {
             check_expr(base)
+            check_node = idx
             let bt = infer(base)
             if bt != 7 && bt != 5 {
                 check_die("field access on non-struct value:", ntext[idx])
@@ -2665,6 +2697,7 @@ fn check_expr_inner(idx: int) {
     }
     if kind == "match" {
         check_expr(nchild[idx])
+        check_node = idx
         let sty = infer(nchild[idx])
         if sty != 0 && sty != 1 && sty != 2 && sty != 3 && sty != 10 &&
            sty != 5 {
@@ -2812,6 +2845,7 @@ fn check_expr_inner(idx: int) {
     if kind == "index" {
         check_expr(nchild[idx])
         check_expr(nnext[nchild[idx]])
+        check_node = idx
         let bt = infer(nchild[idx])
         let it = infer(nnext[nchild[idx]])
         if bt != 6 && bt != 9 && bt != 5 {
@@ -2833,6 +2867,7 @@ fn check_expr_inner(idx: int) {
             }
             if (t != 0 && t != 3 && t != 5) ||
                (elem_ty != 5 && t != 5 && t != elem_ty) {
+                check_node = c
                 check_die("array elements must be all int or all string", "[]")
             }
             c = nnext[c]
@@ -2844,6 +2879,7 @@ fn check_expr_inner(idx: int) {
         let b = nnext[a]
         let op = ntext[idx]
         if is_assign_op(op) {
+            check_node = a
             if nkind[a] == "ident" {
                 let m = lookup_mutable(ntext[a])
                 if m < 0 {
@@ -2860,6 +2896,7 @@ fn check_expr_inner(idx: int) {
                 if nkind[base] != "ident" {
                     check_die("invalid assignment target", op)
                 }
+                check_node = base
                 let m = lookup_mutable(ntext[base])
                 if m < 0 {
                     check_die("undefined name", ntext[base])
@@ -2913,6 +2950,7 @@ fn check_expr_inner(idx: int) {
             }
             check_expr(a)
             check_expr(b)
+            check_node = idx
             let ta = infer(a)
             let tb = infer(b)
             let known = ta != 5 && tb != 5
@@ -2932,6 +2970,7 @@ fn check_expr_inner(idx: int) {
                                   op)
                     }
                     if ta == 10 {
+                        check_node = b
                         check_same_type_name(b, expr_type_name(a),
                                              "comparing different enum types with",
                                              op)

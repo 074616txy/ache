@@ -816,12 +816,28 @@ printf 'fn f() -> int {\n    return nope\n}\nfn main() { print(f()) }\n' > "$T/a
 printf 'fn main() {\n    for print in 0..2 { print(1) }\n}\n' > "$T/ache-pos4.ache"
 printf 'fn main() {\n    let v = print(1)\n}\n' > "$T/ache-pos5.ache"
 printf 'fn main() {\n    if 1 { print(1) }\n}\n' > "$T/ache-pos6.ache"
+# the same rule for errors raised after checking children: the
+# position must be reset to the node the message names (the field,
+# the callee, the iterable, the target, the operator), not left on
+# the last child checked
+printf 'struct P { x: int }\nfn main() {\n  let p = P(1)\n  print(p\n.\nnosuch\n)\n}\n' > "$T/ache-pos7.ache"
+printf 'fn main() {\n  nosuchfn\n(\n1\n)\n}\n' > "$T/ache-pos8.ache"
+printf 'fn f(a: int) -> int { return a }\nfn main() {\n  print(f(\n1,\n2\n))\n}\n' > "$T/ache-pos9.ache"
+printf 'fn main() {\n  for\ni\nin\n5\n  { print(i) }\n}\n' > "$T/ache-pos10.ache"
+printf 'fn main() {\n  let mut x = 1\n  (x + 1)\n=\n3\n}\n' > "$T/ache-pos11.ache"
+printf 'fn main() { print("s"\n+\n1) }\n' > "$T/ache-pos12.ache"
 for spec in "1 error 2:11: undefined name 'nope'" \
             "2 error 1:10: undefined name 'nope'" \
             "3 error 2:12: undefined name 'nope'" \
             "4 error 2:9: reserved builtin name 'print'" \
             "5 error 2:9: cannot bind a void value to 'v'" \
-            "6 error 2:5: if condition must be bool in 'if'"; do
+            "6 error 2:5: if condition must be bool in 'if'" \
+            "7 error 6:1: struct has no field 'nosuch'" \
+            "8 error 2:3: undefined function 'nosuchfn'" \
+            "9 error 3:9: wrong argument count for 'f'" \
+            "10 error 5:1: for needs a range or array in 'for'" \
+            "11 error 3:3: invalid assignment target '='" \
+            "12 error 2:1: cannot add these types with '+'"; do
     set -- $spec; n=$1; shift
     rc=0; "$SEED" check "$T/ache-pos$n.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
     [ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "$*" ] || { echo "FAIL diagnostic position $n rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
