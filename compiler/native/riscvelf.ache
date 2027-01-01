@@ -606,8 +606,46 @@ fn emit_strb_reg(rt: int, rn: int, rm: int) {
     enc_s(0, rmap(rt), 6, 0)
 }
 
+// Word load/store at a byte offset, and indexed by an
+// element number (scaled by 8 through the t1 scratch),
+// mirroring the arm64 encoder surface the widened
+// driver uses for arrays and maps.
+fn emit_ldr_imm(rt: int, rn: int, off: int) {
+    enc_i(off, rmap(rn), 3, rmap(rt), 0x03)
+}
+
+fn emit_str_imm(rt: int, rn: int, off: int) {
+    enc_s(off, rmap(rt), rmap(rn), 3)
+}
+
+fn emit_ldr_indexed(rt: int, rn: int, rm: int) {
+    enc_i(3, rmap(rm), 1, 6, 0x13)
+    enc_r(0, 6, rmap(rn), 0, 6, 0x33)
+    enc_i(0, 6, 3, rmap(rt), 0x03)
+}
+
+fn emit_str_indexed(rt: int, rn: int, rm: int) {
+    enc_i(3, rmap(rm), 1, 6, 0x13)
+    enc_r(0, 6, rmap(rn), 0, 6, 0x33)
+    enc_s(0, rmap(rt), 6, 3)
+}
+
+fn emit_add_indexed(rd: int, rn: int, rm: int) {
+    enc_i(3, rmap(rm), 1, 6, 0x13)
+    enc_r(0, 6, rmap(rn), 0, rmap(rd), 0x33)
+}
+
+fn emit_lsl_imm(rd: int, rn: int, imm: int) {
+    enc_i(imm, rmap(rn), 1, rmap(rd), 0x13)
+}
+
+fn emit_lsr_imm(rd: int, rn: int, imm: int) {
+    enc_i(imm, rmap(rn), 5, rmap(rd), 0x13)
+}
+
 // ---- ELF writer ----
 
+let mut arena_bytes = 0
 let elf_base = 0x400000
 let elf_align = 0x10000
 
@@ -659,7 +697,7 @@ fn build() -> bool {
         elf_align)
     // PT_LOAD RW: data segment
     push_phdr(1, 6, data_off, elf_base + data_off,
-        len(data), len(data), elf_align)
+        len(data), len(data) + arena_bytes, elf_align)
     // PT_GNU_STACK: stack readable/writable, never exec
     push_phdr(0x6474E551, 6, 0, 0, 0, 0, 0x10)
     // Code, zero-pad to the data page, data. The file
