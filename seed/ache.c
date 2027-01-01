@@ -911,6 +911,8 @@ static int infer(int idx) {
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"chr",3)) return TY_STR;
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"str",3)) return TY_STR;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"split",5)) return TY_ARR_STR;
+                if (nodes[f].n==10 && !strncmp(nodes[f].s,"split_once",10)) return TY_ARR_STR;
+                if (nodes[f].n==11 && !strncmp(nodes[f].s,"rsplit_once",11)) return TY_ARR_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"list_dir",8)) return TY_ARR_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"map_keys",8)) return TY_ARR_STR;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"fields",6)) return TY_ARR_STR;
@@ -1635,6 +1637,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_set",7)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"split",5)) ||
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"split_once",10)) ||
+                        (nodes[f].n==11 && !strncmp(nodes[f].s,"rsplit_once",11)) ||
                         (nodes[f].n==3 && !strncmp(nodes[f].s,"chr",3)) ||
                         (nodes[f].n==3 && !strncmp(nodes[f].s,"str",3)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"parse_int",9)) ||
@@ -2923,6 +2927,7 @@ static void check_expr(int idx) {
                     {"map_get",2,{TY_MAP,TY_STR,0}}, {"map_has",2,{TY_MAP,TY_STR,0}},
                     {"map_set",3,{TY_MAP,TY_STR,TY_INT}},
                     {"join",2,{TY_ARR_STR,TY_STR,0}}, {"split",2,{TY_STR,TY_STR,0}},
+                    {"split_once",2,{TY_STR,TY_STR,0}}, {"rsplit_once",2,{TY_STR,TY_STR,0}},
                     {"chr",1,{TY_INT,0,0}}, {"str",1,{TY_INT,0,0}},
                     {"parse_int",1,{TY_STR,0,0}}, {"parse_float",1,{TY_STR,0,0}},
                     {"str_float",1,{TY_FLOAT,0,0}},
@@ -3154,7 +3159,7 @@ static int is_builtin_name(const char *s, size_t n) {
     static const char *names[] = {
         "print","len","push","pop","remove_at","insert","clear","truncate","swap","read_file","write_file","arg","arg_count",
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
-        "map_set","map_len","join","split","chr","str","parse_int",
+        "map_set","map_len","join","split","split_once","rsplit_once","chr","str","parse_int",
         "starts_with","contains","index_of","last_index_of","index_of_from","count","is_digit","is_alpha","is_space","is_nan","is_inf","is_finite","floor","ceil","sqrt","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
@@ -4093,6 +4098,29 @@ static void gen_program(int prog) {
            "  }\n"
            "  free(pi);\n"
            "  return last;\n"
+           "}\n"
+           "/* split_once/rsplit_once cut at the first/last separator only:\n"
+           "   two pieces when it occurs (the far piece keeps any further\n"
+           "   separators), one piece -- the whole string -- when it does\n"
+           "   not, so len == 2 is the found test and no piece is ever a\n"
+           "   sentinel. An empty separator matches at the start/end,\n"
+           "   mirroring index_of/last_index_of, whose search both reuse. */\n"
+           "static AcheArray* ache_split_once_at(const char* s, const char* sep, int64_t at) {\n"
+           "  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n"
+           "  if (at < 0) {\n"
+           "    a->data[a->len++] = (int64_t)(uintptr_t)s;\n"
+           "    return a;\n"
+           "  }\n"
+           "  char* head = malloc(at + 1); memcpy(head, s, at); head[at] = 0;\n"
+           "  a->data[a->len++] = (int64_t)(uintptr_t)head;\n"
+           "  a->data[a->len++] = (int64_t)(uintptr_t)(s + at + (int64_t)strlen(sep));\n"
+           "  return a;\n"
+           "}\n"
+           "static __attribute__((unused)) AcheArray* ache_split_once(const char* s, const char* sep) {\n"
+           "  return ache_split_once_at(s, sep, ache_index_of(s, sep));\n"
+           "}\n"
+           "static __attribute__((unused)) AcheArray* ache_rsplit_once(const char* s, const char* sep) {\n"
+           "  return ache_split_once_at(s, sep, ache_last_index_of(s, sep));\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_count(const char* s, const char* p) {\n"
            "  size_t m = strlen(p);\n"
