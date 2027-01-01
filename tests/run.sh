@@ -4085,6 +4085,99 @@ if status != 0 or out != b"4000000\n200000\n":
 print("builder perf: %.3f s CPU (budget 2 s)" % cpu)
 sys.exit(0 if cpu < 2.0 else 1)
 PYEOF
+# std/test.ache is pure Ache with no main of its own; use is by
+# concatenation, so the drivers below are test.ache plus a main.
+# The passing driver covers every assertion kind and pins the
+# all-green summary with exit 0; the failing driver pins that a
+# failed assertion is reported with its test name and
+# expected/got values, later assertions still run, the summary
+# counts tests and assertions separately, and the process exits
+# exactly 1 -- a trap or crash would not satisfy either. The
+# example suite in examples/testing.ache is run the same way.
+cat std/test.ache > "$T/ache-test-pass.ache"
+cat >> "$T/ache-test-pass.ache" <<'EOF'
+
+fn main() -> int {
+    test_begin("arithmetic")
+    assert_eq_int(4, 2 + 2)
+    assert_true(3 > 2)
+    assert_false(3 < 2)
+    assert_eq_bool(true, 1 == 1)
+    test_end()
+    test_begin("strings")
+    assert_eq_str("ache", "ach" + "e")
+    test_end()
+    test_begin("floats")
+    assert_eq_float(2.5, 5.0 / 2.0)
+    assert_near_float(0.3, 0.1 + 0.2, 0.000001)
+    assert_near_float(1.0 / 0.0, 1.0 / 0.0, 0.0)
+    test_end()
+    print(test_tests())
+    print(test_failed_tests())
+    print(test_assertions())
+    print(test_failed_assertions())
+    return test_summary()
+}
+EOF
+check_diff "$T/ache-test-pass.ache"
+emit_diff "$T/ache-test-pass.ache"
+"$SEED" emit-c "$T/ache-test-pass.ache" > "$T/ache-test-pass.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-test-pass" "$T/ache-test-pass.c"
+rc=0; $TO "$T/ache-test-pass" > "$T/ache-test-pass.out" 2> "$T/ache-test-pass.err" || rc=$?
+[ $rc -eq 0 ] || { echo "FAIL test pass rc=$rc"; cat "$T/ache-test-pass.err"; exit 1; }
+cat > "$T/ache-test-pass.expected" <<'EOF'
+3
+0
+8
+0
+test summary: 3 tests (3 passed, 0 failed), 8 assertions (8 passed, 0 failed)
+EOF
+diff "$T/ache-test-pass.expected" "$T/ache-test-pass.out" || { echo "FAIL test pass output"; exit 1; }
+cat std/test.ache > "$T/ache-test-fail.ache"
+cat >> "$T/ache-test-fail.ache" <<'EOF'
+
+fn main() -> int {
+    assert_true(true)
+    test_begin("broken")
+    assert_eq_int(5, 2 + 2)
+    assert_eq_str("a\nb", "a\"b")
+    assert_eq_bool(true, false)
+    assert_near_float(1.0, 1.5, 0.1)
+    assert_near_float(1.0, 1.0, -0.5)
+    assert_eq_float(0.0 / 0.0, 0.0 / 0.0)
+    test_end()
+    test_end()
+    test_begin("after")
+    assert_true(true)
+    return test_summary()
+}
+EOF
+check_diff "$T/ache-test-fail.ache"
+emit_diff "$T/ache-test-fail.ache"
+"$SEED" emit-c "$T/ache-test-fail.ache" > "$T/ache-test-fail.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-test-fail" "$T/ache-test-fail.c"
+expect_fail 1 "test failing suite" "$T/ache-test-fail" > "$T/ache-test-fail.out" 2> "$T/ache-test-fail.err"
+cat > "$T/ache-test-fail.expected" <<'EOF'
+FAIL [broken] assert_eq_int: expected 5, got 4
+FAIL [broken] assert_eq_str: expected "a\nb", got "a\"b"
+FAIL [broken] assert_eq_bool: expected true, got false
+FAIL [broken] assert_near_float: expected 1.0 +/- 0.1, got 1.5
+FAIL [broken] assert_near_float: epsilon must be non-negative, got -0.5
+FAIL [broken] assert_eq_float: expected nan, got nan
+FAIL [<unnamed>] test_end: no test is open
+test summary: 2 tests (1 passed, 1 failed), 9 assertions (2 passed, 7 failed)
+EOF
+diff "$T/ache-test-fail.expected" "$T/ache-test-fail.out" || { echo "FAIL test fail output"; exit 1; }
+[ ! -s "$T/ache-test-fail.err" ] || { echo "FAIL test fail stderr not empty"; cat "$T/ache-test-fail.err"; exit 1; }
+cat std/test.ache examples/testing.ache > "$T/ache-ex-testing.ache"
+check_diff "$T/ache-ex-testing.ache"
+emit_diff "$T/ache-ex-testing.ache"
+"$SEED" emit-c "$T/ache-ex-testing.ache" > "$T/ache-ex-testing.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-ex-testing" "$T/ache-ex-testing.c"
+rc=0; $TO "$T/ache-ex-testing" > "$T/ache-ex-testing.out" 2> "$T/ache-ex-testing.err" || rc=$?
+[ $rc -eq 0 ] || { echo "FAIL testing example rc=$rc"; cat "$T/ache-ex-testing.err"; exit 1; }
+printf 'test summary: 3 tests (3 passed, 0 failed), 8 assertions (8 passed, 0 failed)\n' > "$T/ache-ex-testing.expected"
+diff "$T/ache-ex-testing.expected" "$T/ache-ex-testing.out" || { echo "FAIL testing example output"; exit 1; }
 # Runnable example programs that do real work: examples/wc.ache is
 # standalone; examples/json-pretty.ache and examples/csv-sum.ache
 # are main-only files built by concatenation over std/json.ache
@@ -4218,7 +4311,7 @@ echo "PASS examples gallery"
 # Docs snippets: every fenced block in docs/getting-started.md
 # and docs/language.md is executed here. Convention: an `ache`
 # block is a complete program, `ache-std-json`/`ache-std-csv`/
-# `ache-std-builder` prepend that std/ file (concatenation is
+# `ache-std-builder`/`ache-std-test` prepend that std/ file (concatenation is
 # how the library is used), and a `sh` block runs with bash -e
 # in one shared scratch tree holding seed/ache.c and
 # examples/hello.ache, in document order, so the getting-started
@@ -4241,7 +4334,7 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
     while i < len(blocks):
         tag, body = blocks[i]
         if tag not in ("ache", "ache-std-json", "ache-std-csv",
-                       "ache-std-builder", "sh"):
+                       "ache-std-builder", "ache-std-test", "sh"):
             print("FAIL docs snippet: unknown fence tag %r in %s" % (tag, doc))
             sys.exit(1)
         if i + 1 >= len(blocks) or blocks[i + 1][0] != "text":
@@ -4257,8 +4350,8 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
             f.write(blocks[i + 1][1])
         manifest.append("%s %s %s" % (tag, src, exp))
         i += 2
-if len(manifest) != 15:
-    print("FAIL docs snippet count %d, want 15" % len(manifest))
+if len(manifest) != 16:
+    print("FAIL docs snippet count %d, want 16" % len(manifest))
     sys.exit(1)
 with open(os.path.join(out, "manifest"), "w") as f:
     f.write("\n".join(manifest) + "\n")
@@ -4287,6 +4380,7 @@ while read -r docs_tag docs_src docs_exp; do
                 ache-std-json) cat std/json.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-csv) cat std/csv.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-builder) cat std/builder.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-test) cat std/test.ache "$docs_src" > "$docs_src.ache" ;;
             esac
             "$SEED" emit-c "$docs_src.ache" > "$docs_src.c" \
                 || { echo "FAIL docs snippet emit $docs_src"; exit 1; }
