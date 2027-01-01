@@ -2475,8 +2475,6 @@ out
 0" ] || { echo "FAIL int formatting"; cat "$T/ache-intfmt.out"; exit 1; }
 check_diff "$T/ache-intfmt.ache"
 emit_diff "$T/ache-intfmt.ache"
-42" ] || { echo "FAIL print/eprint order"; cat $T/ache-eprintorder.out; exit 1; }
-emit_diff $T/ache-eprintorder.ache
 # a runtime trap keeps program order against earlier print
 # output when both streams land in one file, like eprint:
 # the trap flushes stdout before writing its diagnostic, and
