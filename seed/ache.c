@@ -333,6 +333,26 @@ static void die(const char *what) {
     exit(1);
 }
 static void expect_op(const char *op) { if (!is_op(op)) die(op); tp++; }
+/* Separator discipline: between two items (statements in a block,
+   top-level declarations) a line break or one ';' is required,
+   unless the previous item ends in '}', which delimits itself.
+   Match arms, struct fields and enum variants take ',' or a line
+   break instead. No token spans a counted line (a raw CR inside a
+   string is data), so comparing start lines of the last consumed
+   token and the current token detects a line break exactly. */
+static void require_sep(void) {
+    if (is_op(";")) { tp++; return; }
+    if (is_op("}") || cur()->kind == T_EOF) return;
+    if (cur()->line != toks[tp-1].line) return;
+    if (toks[tp-1].kind == T_OP && toks[tp-1].n == 1 && toks[tp-1].s[0] == '}') return;
+    die("newline or ';'");
+}
+static void require_comma_sep(void) {
+    if (is_op(",")) { tp++; return; }
+    if (is_op("}")) return;
+    if (cur()->line != toks[tp-1].line) return;
+    die("',' or newline");
+}
 static Token *expect_ident(void) { if (cur()->kind != T_IDENT) die("identifier"); return &toks[tp++]; }
 
 static int parse_expr(void);
@@ -384,7 +404,7 @@ static int parse_primary(void) {
             expect_op("=>");
             add_child(arm, parse_expr());
             add_child(node, arm);
-            if (is_op(",")) tp++;
+            require_comma_sep();
         }
         tp++; parse_depth--; return node;
     }
@@ -483,7 +503,6 @@ static int parse_let(void) {
     int node = new_node(N_LET, name->s, name->n);
     nodes[node].flag = mut;
     expect_op("="); add_child(node, parse_expr());
-    if (is_op(";")) tp++;
     return node;
 }
 static int parse_stmt(void) {
@@ -510,26 +529,20 @@ static int parse_stmt(void) {
         add_child(node, parse_expr()); add_child(node, parse_block());
         return node;
     }
-    if (is_kw("break")) {
-        tp++; int node = new_node(N_BREAK, 0, 0);
-        if (is_op(";")) tp++;
-        return node;
-    }
-    if (is_kw("continue")) {
-        tp++; int node = new_node(N_CONTINUE, 0, 0);
-        if (is_op(";")) tp++;
-        return node;
-    }
+    if (is_kw("break")) { tp++; return new_node(N_BREAK, 0, 0); }
+    if (is_kw("continue")) { tp++; return new_node(N_CONTINUE, 0, 0); }
     if (is_kw("return")) {
+        int ret_line = cur()->line;
         tp++; int node = new_node(N_RETURN, 0, 0);
-        if (!is_op("}") && !is_op(";")) add_child(node, parse_expr());
-        if (is_op(";")) tp++;
+        /* the operand must start on the return line: a return at
+           end of line is bare, never greedy over the break */
+        if (!is_op("}") && !is_op(";") && cur()->line == ret_line)
+            add_child(node, parse_expr());
         return node;
     }
     int node = new_node(N_EXPR, 0, 0);
     nodes[node].line = cur()->line; nodes[node].col = cur()->col;
     add_child(node, parse_expr());
-    if (is_op(";")) tp++;
     return node;
 }
 static int parse_block(void) {
@@ -539,6 +552,7 @@ static int parse_block(void) {
     while (!is_op("}")) {
         if (cur()->kind == T_EOF) die("}");
         add_child(node, parse_stmt());
+        require_sep();
     }
     tp++; parse_depth--; return node;
 }
@@ -550,7 +564,6 @@ static int parse_program(void) {
             Token *m = expect_ident(); add_child(node, new_node(N_IDENT, m->s, m->n));
             while (is_op(",")) { tp++; m = expect_ident();
                 add_child(node, new_node(N_IDENT, m->s, m->n)); }
-            if (is_op(";")) tp++;
             add_child(prog, node);
         } else if (is_kw("fn")) {
             tp++; Token *name = expect_ident();
@@ -584,7 +597,7 @@ static int parse_program(void) {
                 expect_op(":"); Token *ty = expect_ident();
                 add_child(field, new_node(N_IDENT, ty->s, ty->n));
                 add_child(node, field);
-                if (is_op(",")) tp++;
+                require_comma_sep();
             }
             tp++; add_child(prog, node);
         } else if (is_kw("enum")) {
@@ -598,12 +611,13 @@ static int parse_program(void) {
                     add_child(var, new_node(N_IDENT, ty->s, ty->n));
                     expect_op(")"); }
                 add_child(node, var);
-                if (is_op(",")) tp++;
+                require_comma_sep();
             }
             tp++; add_child(prog, node);
         } else if (is_kw("let")) {
             add_child(prog, parse_let());
         } else die("use, fn, struct, enum or let");
+        require_sep();
     }
     return prog;
 }

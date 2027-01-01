@@ -1414,6 +1414,52 @@ for f in crcomment cronly crlf crdiag crstring; do
     check_diff "$T/ache-"$f.ache
     emit_diff "$T/ache-"$f.ache
 done
+# Separator discipline: between statements and top-level items a
+# line break or one ';' is required, unless the previous item ends
+# in '}', which delimits itself; match arms, struct fields and enum
+# variants take ',' or a line break. A return at end of line is
+# bare: its operand must start on the return line, never greedy
+# over the break. All four parsers must agree byte for byte.
+printf 'fn f() -> int {\n return\n 5\n}\nfn main() { print(f()) }\n' > /tmp/ache-sep1.ache
+printf 'fn g() {\n return\n print(99)\n}\nfn main() { g(); print(2) }\n' > /tmp/ache-sep2.ache
+printf 'fn f() -> int { return 5 }\nfn main() { print(f()) }\n' > /tmp/ache-sep3.ache
+printf 'fn main() { let x = 1 let y = 2; print(x) }\n' > /tmp/ache-sep4.ache
+printf 'fn main() { print(1) print(2) }\n' > /tmp/ache-sep5.ache
+printf 'fn main() { print(1); print(2); }\n' > /tmp/ache-sep6.ache
+printf 'fn a() {} fn main() { if true { print(1) } print(2) }\n' > /tmp/ache-sep7.ache
+printf 'fn main() { if true { print(1) }; print(2) }\n' > /tmp/ache-sep8.ache
+printf 'fn main() { print(1);; print(2) }\n' > /tmp/ache-sep9.ache
+printf 'fn main() { if false { print(1) }; else { print(2) } }\n' > /tmp/ache-sep10.ache
+printf 'fn main() {\n if false { print(1) }\n else { print(2) }\n}\n' > /tmp/ache-sep11.ache
+printf 'let x = 1 fn main() { print(x) }\n' > /tmp/ache-sep12.ache
+printf 'let x = 1; fn main() { print(x) }\n' > /tmp/ache-sep13.ache
+printf 'fn main() { let x = match 1 { 1 => 10 2 => 20 _ => 30 }\n print(x) }\n' > /tmp/ache-sep14.ache
+printf 'fn main() { let x = match 1 { 1 => 10, 2 => 20, _ => 30 }\n print(x) }\n' > /tmp/ache-sep15.ache
+printf 'struct P { x: int y: int }\nfn main() { print(1) }\n' > /tmp/ache-sep16.ache
+printf 'enum E { A(int) B }\nfn main() { print(1) }\n' > /tmp/ache-sep17.ache
+printf 'fn main() { while true { break print(1) } }\n' > /tmp/ache-sep18.ache
+printf 'fn g() {\n return\n let x = 5\n print(x)\n}\nfn main() { g() }\n' > /tmp/ache-sep19.ache
+printf 'fn main() { print(1) // hi\n print(2) }\n' > /tmp/ache-sep20.ache
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    check_diff /tmp/ache-sep$n.ache
+    emit_diff /tmp/ache-sep$n.ache
+    se=0; ./seed/ache parse /tmp/ache-sep$n.ache > /tmp/ache-seed.ast 2> /tmp/ache-seed.err || se=$?
+    ee=0; /tmp/ache-parse /tmp/ache-sep$n.ache > /tmp/ache-self.ast 2> /tmp/ache-self.err || ee=$?
+    [ $se -eq $ee ] || { echo "FAIL sep$n parse rc seed=$se self=$ee"; exit 1; }
+    diff /tmp/ache-seed.ast /tmp/ache-self.ast
+    diff /tmp/ache-seed.err /tmp/ache-self.err
+done
+for n in 2 3 6 7 8 11 13 15 19 20; do
+    ./seed/ache check /tmp/ache-sep$n.ache > /dev/null || { echo "FAIL sep$n rejected"; exit 1; }
+done
+for n in 1 4 5 9 10 12 14 16 17 18; do
+    expect_fail 1 "sep$n accepted" ./seed/ache check /tmp/ache-sep$n.ache 2>/dev/null
+done
+./seed/ache check /tmp/ache-sep4.ache 2> /tmp/ache-seed.err || true
+printf "error 1:23 expected newline or ';', got 'let'\n" | diff - /tmp/ache-seed.err
+./seed/ache emit-c /tmp/ache-sep2.ache > /tmp/ache-sep2.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-sep2 /tmp/ache-sep2.c
+printf '2\n' | diff - <(/tmp/ache-sep2)
 # stage 2: the Ache-written emitter, compiled from its own output,
 # emits byte-identical C for itself again
 "$T/ache-emit" compiler/emit.ache > "$T/ache-stage2.c"

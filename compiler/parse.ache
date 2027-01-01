@@ -306,6 +306,45 @@ fn die(what: string) {
     exit(1)
 }
 
+// Separator discipline: between two items (statements in a
+// block, top-level declarations) a line break or one ';' is
+// required, unless the previous item ends in '}', which
+// delimits itself. Match arms, struct fields and enum
+// variants take ',' or a line break instead. No token spans
+// a counted line (a raw CR inside a string is data), so
+// comparing start lines of the last consumed token and the
+// current token detects a line break exactly.
+fn require_sep() {
+    if is_op(";") {
+        tp += 1
+        return
+    }
+    if is_op("}") || cur_kind() == "EOF" {
+        return
+    }
+    if tline[tp] != tline[tp - 1] {
+        return
+    }
+    if tkind[tp - 1] == "OP" && ttext[tp - 1] == "}" {
+        return
+    }
+    die("newline or ';'")
+}
+
+fn require_comma_sep() {
+    if is_op(",") {
+        tp += 1
+        return
+    }
+    if is_op("}") {
+        return
+    }
+    if tline[tp] != tline[tp - 1] {
+        return
+    }
+    die("',' or newline")
+}
+
 fn expect_op(op: string) {
     if !is_op(op) {
         die(op)
@@ -474,9 +513,7 @@ fn parse_primary() -> int {
             expect_op("=>")
             add_child(arm, parse_expr())
             add_child(node, arm)
-            if is_op(",") {
-                tp += 1
-            }
+            require_comma_sep()
         }
         tp += 1
         parse_depth -= 1
@@ -650,9 +687,6 @@ fn parse_let() -> int {
     nflag[node] = mut_flag
     expect_op("=")
     add_child(node, parse_expr())
-    if is_op(";") {
-        tp += 1
-    }
     return node
 }
 
@@ -700,28 +734,20 @@ fn parse_stmt() -> int {
     }
     if is_kw("break") {
         tp += 1
-        let node = new_node("break", "")
-        if is_op(";") {
-            tp += 1
-        }
-        return node
+        return new_node("break", "")
     }
     if is_kw("continue") {
         tp += 1
-        let node = new_node("continue", "")
-        if is_op(";") {
-            tp += 1
-        }
-        return node
+        return new_node("continue", "")
     }
     if is_kw("return") {
+        let ret_line = tline[tp]
         tp += 1
         let node = new_node("return", "")
-        if !is_op("}") && !is_op(";") {
+        // the operand must start on the return line: a return
+        // at end of line is bare, never greedy over the break
+        if !is_op("}") && !is_op(";") && tline[tp] == ret_line {
             add_child(node, parse_expr())
-        }
-        if is_op(";") {
-            tp += 1
         }
         return node
     }
@@ -729,9 +755,6 @@ fn parse_stmt() -> int {
     nline[node] = tline[tp]
     ncol[node] = tcol[tp]
     add_child(node, parse_expr())
-    if is_op(";") {
-        tp += 1
-    }
     return node
 }
 
@@ -744,6 +767,7 @@ fn parse_block() -> int {
             die("}")
         }
         add_child(node, parse_stmt())
+        require_sep()
     }
     tp += 1
     parse_depth -= 1
@@ -760,9 +784,6 @@ fn parse_program() -> int {
             while is_op(",") {
                 tp += 1
                 add_child(node, new_node("ident", expect_ident()))
-            }
-            if is_op(";") {
-                tp += 1
             }
             add_child(prog, node)
         } else if is_kw("fn") {
@@ -805,9 +826,7 @@ fn parse_program() -> int {
                 expect_op(":")
                 add_child(field, new_node("ident", expect_ident()))
                 add_child(node, field)
-                if is_op(",") {
-                    tp += 1
-                }
+                require_comma_sep()
             }
             tp += 1
             add_child(prog, node)
@@ -824,9 +843,7 @@ fn parse_program() -> int {
                     expect_op(")")
                 }
                 add_child(node, variant)
-                if is_op(",") {
-                    tp += 1
-                }
+                require_comma_sep()
             }
             tp += 1
             add_child(prog, node)
@@ -835,6 +852,7 @@ fn parse_program() -> int {
         } else {
             die("use, fn, struct, enum or let")
         }
+        require_sep()
     }
     return prog
 }
