@@ -44,18 +44,16 @@ expect_fail() {
 }
 SEED="$T/seed"
 cc -O2 -Wall -Wextra -Werror -o "$SEED" seed/ache.c
-# Sync guard: the builtin name set is written four times (seed
-# is_builtin_name, is_reserved in check.ache and emit.ache, and
-# check_decl_name in compiler/native/lower.ache). Adding a builtin
-# to fewer than all four must fail here, not drift silently.
+# Sync guard: the builtin name set is written three times (seed
+# is_builtin_name, is_reserved in check.ache and emit.ache). The
+# native compiler runs the checker, so lower.ache keeps no copy.
+# Adding a builtin to fewer than all three must fail here.
 # (Prelude byte-identity is already locked by emit_diff below.)
 awk '/static int is_builtin_name/,/^}/' seed/ache.c | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-seed.txt"
 awk '/fn is_reserved/,/^}/' compiler/check.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-check.txt"
 awk '/fn is_reserved/,/^}/' compiler/emit.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-emit.txt"
-awk '/fn check_decl_name/,/^}/' compiler/native/lower.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-lower.txt"
 diff "$T/ache-names-seed.txt" "$T/ache-names-check.txt" || { echo "FAIL builtin names drift: seed vs check.ache"; exit 1; }
 diff "$T/ache-names-seed.txt" "$T/ache-names-emit.txt" || { echo "FAIL builtin names drift: seed vs emit.ache"; exit 1; }
-diff "$T/ache-names-seed.txt" "$T/ache-names-lower.txt" || { echo "FAIL builtin names drift: seed vs lower.ache"; exit 1; }
 [ -z "$(uniq -d "$T/ache-names-seed.txt")" ] || { echo "FAIL duplicate builtin name"; exit 1; }
 # Same drift guard for the global-initializer walk depth limit, which
 # is also written three times (seed, check.ache, emit.ache): a long
