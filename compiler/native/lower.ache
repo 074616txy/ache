@@ -1752,7 +1752,8 @@ fn native_arity(name: string) -> int {
        name == "parse_float" || name == "str_float" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
        name == "floor" || name == "ceil" || name == "sqrt" ||
-       name == "abs" || name == "copy" ||
+       name == "abs" || name == "copy" || name == "sort" ||
+       name == "sort_strings" ||
        name == "map_len" || name == "map_keys" { return 1 }
     if name == "push" || name == "byte_at" || name == "contains" ||
        name == "index_of" || name == "write_bytes" || name == "split" ||
@@ -1783,6 +1784,22 @@ fn check_target(name: string, f: int) {
     let a = nnext[f]
     if nkind[a] != "ident" { fail_native(name + " target") }
     check_mutable(ntext[a], name + " on")
+}
+
+// sort and sort_strings mutate in place and return void, like
+// the C backend's ache_sort/ache_sort_strings. The checker
+// requires a mutable place: an identifier, or a field/index
+// chain rooted at one. The array header pointer is already in
+// its argument slot, so sorting through it is visible through
+// every alias of the same array; only the place shape and the
+// root binding's mutability need checking here.
+fn check_sort_target(name: string, f: int) {
+    let mut base = nnext[f]
+    while nkind[base] == "field" || nkind[base] == "index" {
+        base = nchild[base]
+    }
+    if nkind[base] != "ident" { fail_native(name + " target") }
+    check_mutable(ntext[base], name + " on")
 }
 
 fn name_is_var(name: string) -> bool {
@@ -1989,6 +2006,18 @@ fn call_native(i: int, stmt_pos: int) -> int {
             fail_native("push type")
         }
         emit_call(rt[19])
+        return 7
+    } else if name == "sort" || name == "sort_strings" {
+        check_arity(name, nargs, 1)
+        check_stmt_call(name, stmt_pos)
+        check_sort_target(name, f)
+        if name == "sort" {
+            if k != 3 { fail_native("sort type") }
+            emit_call(rt[36])
+        } else {
+            if k != 4 { fail_native("sort_strings type") }
+            emit_call(rt[37])
+        }
         return 7
     } else if name == "parse_float" {
         check_arity(name, nargs, 1)
@@ -2997,6 +3026,128 @@ fn emit_sift_down() {
     label_define(done)
 }
 
+// Iterative sift-down for the sort heapsort, the int twin of
+// emit_sift_down above: same frame slots (-16 array, -32 root,
+// -40 limit, -48 child), signed element compares where the
+// string form calls strcmp.
+fn emit_sift_down_int() {
+    let loop_top = label_new()
+    let chosen = label_new()
+    let done = label_new()
+    label_define(loop_top)
+    emit_mov_load_rbp(rax, -32)
+    emit_add_rr(rax, rax)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-48, rax)
+    emit_mov_load_rbp(rcx, -40)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, done)
+    emit_inc_rr(rax)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, chosen)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_rbp(rcx, -48)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_inc_rr(rcx)
+    emit_mov_load_indexed(rsi, rdi, rcx, 3, 0)
+    emit_cmp_rr(rax, rsi)
+    emit_jcc(13, chosen)
+    emit_mov_load_rbp(rax, -48)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-48, rax)
+    label_define(chosen)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_rbp(rcx, -32)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_mov_load_rbp(rcx, -48)
+    emit_mov_load_indexed(rsi, rdi, rcx, 3, 0)
+    emit_cmp_rr(rax, rsi)
+    emit_jcc(13, done)
+    emit_elem_swap(-16, -32, -48)
+    emit_mov_load_rbp(rax, -48)
+    emit_mov_store_rbp(-32, rax)
+    emit_jmp(loop_top)
+    label_define(done)
+}
+
+// Heapsort the array in slot -16 in place, the map_keys heap
+// driver with the element compare chosen by strings: heapify
+// from the last parent down, then repeatedly swap the maximum
+// to the end of the shrinking heap. Iterative, no auxiliary
+// storage, O(n log n) comparisons; equal elements are
+// indistinguishable, so stability does not arise. Slots:
+// -16 array, -24 cursor, -32 root, -40 heap limit, -48 child.
+// Length 0 and 1 fall through both loops untouched.
+fn emit_heapsort(strings: bool) {
+    emit_mov_load_rbp(rax, -16)
+    emit_mov_load_mem(rax, rax, 0)
+    emit_shift_imm8(5, rax, 1)
+    emit_dec_rr(rax)
+    emit_mov_store_rbp(-24, rax)
+    let heapify = label_new()
+    let extract = label_new()
+    let sorted = label_new()
+    label_define(heapify)
+    emit_mov_load_rbp(rax, -24)
+    emit_test_rr(rax, rax)
+    emit_jcc(12, extract)
+    emit_mov_store_rbp(-32, rax)
+    emit_mov_load_rbp(rax, -16)
+    emit_mov_load_mem(rax, rax, 0)
+    emit_mov_store_rbp(-40, rax)
+    if strings { emit_sift_down() } else { emit_sift_down_int() }
+    emit_mov_load_rbp(rax, -24)
+    emit_dec_rr(rax)
+    emit_mov_store_rbp(-24, rax)
+    emit_jmp(heapify)
+    label_define(extract)
+    emit_mov_load_rbp(rax, -16)
+    emit_mov_load_mem(rax, rax, 0)
+    emit_dec_rr(rax)
+    emit_mov_store_rbp(-24, rax)
+    let extract_loop = label_new()
+    label_define(extract_loop)
+    emit_mov_load_rbp(rax, -24)
+    emit_cmp_imm8(rax, 1)
+    emit_jcc(12, sorted)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-48, rax)
+    emit_elem_swap(-16, -48, -24)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-32, rax)
+    emit_mov_load_rbp(rax, -24)
+    emit_mov_store_rbp(-40, rax)
+    if strings { emit_sift_down() } else { emit_sift_down_int() }
+    emit_mov_load_rbp(rax, -24)
+    emit_dec_rr(rax)
+    emit_mov_store_rbp(-24, rax)
+    emit_jmp(extract_loop)
+    label_define(sorted)
+}
+
+// sort(array) and sort_strings(array): in place, ascending,
+// signed for ints and strcmp unsigned-byte order for strings,
+// as in C. The header never moves, so every alias sees the
+// sorted elements; length and capacity are untouched.
+fn native_sort() {
+    label_define(rt[36])
+    emit_prologue(6)
+    emit_spill_args(1)
+    emit_mov_load_rbp(rax, -8)
+    emit_mov_store_rbp(-16, rax)
+    emit_heapsort(false)
+    emit_epilogue()
+    label_define(rt[37])
+    emit_prologue(6)
+    emit_spill_args(1)
+    emit_mov_load_rbp(rax, -8)
+    emit_mov_store_rbp(-16, rax)
+    emit_heapsort(true)
+    emit_epilogue()
+}
+
 fn native_maps() {
     // hash(key) -> rax. Slots: -8 key, -24/-16 timespec, -32 the
     // envp/auxv cursor while seeding. The lazy seed init assumes
@@ -3564,6 +3715,7 @@ fn native_runtime() {
     native_arrays()
     native_io()
     native_maps()
+    native_sort()
     label_define(rt[25])
     emit_prologue(4)
     emit_spill_args(1)
@@ -3854,9 +4006,11 @@ fn lower_fn_body(i: int) {
 
 fn lower_program(prog: int) {
     let mut i = 0
-    // rt[35], the last slot, is the copy(map) clone defined in
-    // native_maps; a later builtins branch renumbers this table.
-    while i < 36 { push(rt, label_new()) i += 1 }
+    // rt[35] is the copy(map) clone defined in native_maps;
+    // rt[36] and rt[37] are sort and sort_strings, defined in
+    // native_sort. A later builtins branch renumbers this
+    // table.
+    while i < 38 { push(rt, label_new()) i += 1 }
     register_float_runtime()
     collect_native(prog)
     if cc_decl_count != 0 && cc_decl_count != 22 {
