@@ -6792,7 +6792,7 @@ printf 'fn main() { print(len(read_line())) }\n' > $T/ache-budget-rl.ache
 cc -O2 -Wall -Wextra -Werror -o $T/ache-budget-rl $T/ache-budget-rl.c
 rc=0; { yes || true; } | tr -d '\n' | $TO5 $T/ache-budget-rl > $T/ache-budget.out 2> $T/ache-budget.err || rc=$?
 [ $rc -eq 2 ] && [ "$(cat $T/ache-budget.err)" = "read_line: input too large (limit 67108864 bytes)" ] || { echo "FAIL budget read_line rc=$rc err=$(cat $T/ache-budget.err)"; exit 1; }
-printf 'fn main() { print(len(read_file("$T/ache-budget-data.bin"))) }\n' > $T/ache-budget-rf.ache
+printf 'fn main() { print(len(read_file("'"$T"'/ache-budget-data.bin"))) }\n' > $T/ache-budget-rf.ache
 "$SEED" emit-c $T/ache-budget-rf.ache > $T/ache-budget-rf.c
 cc -O2 -Wall -Wextra -Werror -o $T/ache-budget-rf $T/ache-budget-rf.c
 dd if=/dev/zero of=$T/ache-budget-data.bin bs=1 seek=67108864 count=1 2>/dev/null
