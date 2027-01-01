@@ -1,0 +1,721 @@
+// Ache Linux riscv64 backend, written in Ache.
+// An RV64 encoder plus an ELF64 writer for static
+// riscv64 Linux executables: ET_EXEC, e_machine
+// EM_RISCV (243), no interpreter, no section headers,
+// two PT_LOAD segments (RX text including the headers,
+// RW data) plus a PT_GNU_STACK marking the stack
+// non-executable. No linker: every byte is laid out
+// here and written with write_bytes.
+//
+// The encoder deliberately mirrors the AArch64 slice's
+// emit_* surface and logical register numbering, so the
+// subset driver in riscv.ache is a close mirror of the
+// arm64 driver in linux.ache. Logical registers map to
+// physical ones in rmap(): 0-5 are a0-a5 (parameters and
+// result), 8 is a7 (the syscall number), 17 is t0
+// (scratch), 19-21 are s1-s3 (callee-saved runtime
+// state), 31 is sp. t1/t2 are encoder-private scratch
+// for compare immediates and wide offsets; generated
+// code never names them. There are no condition flags
+// on riscv, so emit_cmp_* records the operands and the
+// following emit_bcond/emit_cset compares them again;
+// one compare may feed several branches (the strcmp
+// runtime relies on that). Conditional branches are an
+// inverted B-type skip over a jal, so every conditional
+// reaches as far as jal does (+-1 MiB) instead of the
+// B-type +-4 KiB. Data addresses are an auipc+addi pair
+// (PC-relative, sign-adjusted split). Assembled by
+// markers:
+//   awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+//   awk '/^let mut bytes/{on=1} /^fn main\(\)/{on=0} on' compiler/native/riscvelf.ache
+//   cat compiler/native/riscv.ache
+//
+// Layout: base vaddr 0x400000, ELF header and program
+// headers in the first page, code at file offset 0x400
+// (text_off), RW data in the next 64 KiB-aligned page
+// after the text. Segments are 64 KiB aligned so
+// p_vaddr and p_offset stay congruent on any page size;
+// the cost is zero padding in the file between segments.
+// Every segment maps file offset N at 0x400000 + N, so
+// label arithmetic is plain file-offset arithmetic. No
+// absolute pointers are stored in the data segment
+// (string globals are filled at entry), so no
+// relocations are needed. Entry is _start at
+// 0x400000 + text_off; the kernel leaves argc/argv/envp
+// at sp, 16-byte aligned, with no return address:
+// generated code exits via the exit_group syscall and
+// never returns from _start. Only base RV64I plus the
+// M extension (mul/div/divu) is emitted, all 4-byte
+// instructions, no compressed forms, no floating point.
+//
+// The standalone demo below (assembled with the encoder
+// slice, without the driver) writes "hello\n" and exits
+// 42. Execution is proven only where qemu-riscv64 or
+// riscv64 hardware runs the product; otherwise
+// validation is structural (see tests/run.sh).
+
+let mut bytes = []
+let mut code = []
+let mut data = []
+let mut labels = []
+let mut dlabels = []
+let mut fix_pos = []
+let mut fix_label = []
+let mut fix_kind = []
+let mut label_error = false
+let mut cmp_a = 0
+let mut cmp_b = 0
+
+let text_off = 0x400
+
+// ---- byte array helpers (file image) ----
+
+fn push_u8(v: int) {
+    push(bytes, v & 0xFF)
+}
+
+fn push_u16(v: int) {
+    push_u8(v)
+    push_u8(v >> 8)
+}
+
+fn push_u32(v: int) {
+    push_u16(v)
+    push_u16(v >> 16)
+}
+
+fn push_u64(v: int) {
+    push_u32(v)
+    push_u32(v >> 32)
+}
+
+fn push_zeros(n: int) {
+    let mut i = 0
+    while i < n {
+        push_u8(0)
+        i += 1
+    }
+}
+
+fn push_bytes(s: string) {
+    let mut i = 0
+    while i < len(s) {
+        push_u8(byte_at(s, i))
+        i += 1
+    }
+}
+
+// Pad the file image with zeros up to an absolute offset.
+fn push_pad_to(off: int) {
+    while len(bytes) < off {
+        push_u8(0)
+    }
+}
+
+fn align_up(v: int, a: int) -> int {
+    return (v + a - 1) / a * a
+}
+
+// ---- data array helpers ----
+
+fn data_u8(v: int) {
+    push(data, v & 0xFF)
+}
+
+fn data_u64(v: int) {
+    let mut i = 0
+    while i < 8 {
+        data_u8(v >> (i * 8))
+        i += 1
+    }
+}
+
+fn data_bytes(s: string) {
+    let mut i = 0
+    while i < len(s) {
+        data_u8(byte_at(s, i))
+        i += 1
+    }
+}
+
+fn data_align(a: int) {
+    while len(data) % a != 0 {
+        data_u8(0)
+    }
+}
+
+// ---- RV64 encoder ----
+//
+// Logical to physical register map (see header). The
+// compare-immediate scratch is t1 (6) and the wide
+// offset / msub scratch is t2 (7); neither is reachable
+// through rmap, so driver code cannot clobber them
+// between a compare and its branch.
+
+fn rmap(r: int) -> int {
+    if r >= 0 && r <= 6 { return 10 + r }
+    if r == 8 { return 17 }
+    if r == 17 { return 5 }
+    if r == 19 { return 9 }
+    if r == 20 { return 18 }
+    if r == 21 { return 19 }
+    if r == 31 { return 2 }
+    if r == -1 { return 6 }
+    return r
+}
+
+fn emit_word(w: int) {
+    push(code, w & 0xFF)
+    push(code, (w >> 8) & 0xFF)
+    push(code, (w >> 16) & 0xFF)
+    push(code, (w >> 24) & 0xFF)
+}
+
+fn label_new() -> int {
+    push(labels, -1)
+    return len(labels) - 1
+}
+
+fn dlabel_new() -> int {
+    push(dlabels, -1)
+    return len(dlabels) - 1
+}
+
+fn label_define(id: int) {
+    if labels[id] >= 0 {
+        label_error = true
+    }
+    labels[id] = len(code)
+}
+
+fn dlabel_define(id: int) {
+    if dlabels[id] >= 0 {
+        label_error = true
+    }
+    dlabels[id] = len(data)
+}
+
+// kind 1: jal rel21 to a code label
+// kind 3: auipc+addi pair to a data label
+fn emit_fixup(kind: int, label: int) {
+    push(fix_pos, len(code))
+    push(fix_label, label)
+    push(fix_kind, kind)
+}
+
+fn patch_word(pos: int, v: int) {
+    code[pos] = v & 0xFF
+    code[pos + 1] = (v >> 8) & 0xFF
+    code[pos + 2] = (v >> 16) & 0xFF
+    code[pos + 3] = (v >> 24) & 0xFF
+}
+
+fn patch_labels(data_off: int) -> bool {
+    let mut i = 0
+    while i < len(fix_pos) {
+        let pos = fix_pos[i]
+        let kind = fix_kind[i]
+        let id = fix_label[i]
+        let mut target = 0
+        if kind == 3 {
+            if id >= len(dlabels) || dlabels[id] < 0 {
+                return false
+            }
+            target = data_off + dlabels[id]
+        } else {
+            if id >= len(labels) || labels[id] < 0 {
+                return false
+            }
+            target = text_off + labels[id]
+        }
+        let pc = text_off + pos
+        let delta = target - pc
+        if kind == 1 {
+            // jal: signed 21-bit byte offset, low bit
+            // implicit zero.
+            if delta % 2 != 0 ||
+               delta < -1048576 || delta > 1048574 {
+                return false
+            }
+            let w = code[pos] | (code[pos + 1] << 8) |
+                (code[pos + 2] << 16) |
+                (code[pos + 3] << 24)
+            let v = (w & 0xFFF) |
+                ((delta & 0x100000) << 11) |
+                ((delta & 0x7FE) << 20) |
+                ((delta & 0x800) << 9) |
+                (delta & 0xFF000)
+            patch_word(pos, v)
+        } else {
+            // auipc rd, hi; addi rd, rd, lo with the
+            // sign-adjusted split: lo is a signed
+            // 12-bit value, hi carries the borrow.
+            let rd = ((code[pos] >> 7) |
+                (code[pos + 1] << 1)) & 0x1F
+            let hi = (delta + 0x800) >> 12
+            let lo = delta - (hi << 12)
+            patch_word(pos, ((hi & 0xFFFFF) << 12) |
+                (rd << 7) | 0x17)
+            patch_word(pos + 4, ((lo & 0xFFF) << 20) |
+                (rd << 15) | (rd << 7) | 0x13)
+        }
+        i += 1
+    }
+    return !label_error
+}
+
+fn enc_r(f7: int, rs2: int, rs1: int, f3: int,
+        rd: int, op: int) {
+    emit_word((f7 << 25) | (rs2 << 20) | (rs1 << 15) |
+        (f3 << 12) | (rd << 7) | op)
+}
+
+fn enc_i(imm: int, rs1: int, f3: int, rd: int,
+        op: int) {
+    emit_word(((imm & 0xFFF) << 20) | (rs1 << 15) |
+        (f3 << 12) | (rd << 7) | op)
+}
+
+fn enc_s(imm: int, rs2: int, rs1: int, f3: int) {
+    emit_word((((imm >> 5) & 0x7F) << 25) |
+        (rs2 << 20) | (rs1 << 15) | (f3 << 12) |
+        ((imm & 0x1F) << 7) | 0x23)
+}
+
+// Branch with a small known offset (the +8 skip over a
+// jal in emit_bcond/emit_cbz/emit_cbnz).
+fn enc_b(imm: int, rs2: int, rs1: int, f3: int) {
+    emit_word(((imm & 0x1000) << 19) |
+        (((imm >> 5) & 0x3F) << 25) | (rs2 << 20) |
+        (rs1 << 15) | (f3 << 12) |
+        (((imm >> 1) & 0xF) << 8) |
+        ((imm & 0x800) >> 4) | 0x63)
+}
+
+// Materialize any int64 in a physical register. Small
+// values are one addi; larger ones build 11-bit chunks
+// (each chunk is a non-negative imm12, so no sign
+// adjustment anywhere) with slli between them.
+fn emit_li_phys(rd: int, imm: int) {
+    if imm >= -2048 && imm <= 2047 {
+        enc_i(imm, 0, 0, rd, 0x13)
+        return
+    }
+    let mut shift = 55
+    while shift > 0 && ((imm >> shift) & 0x7FF) == 0 &&
+          (((imm >> shift) >> 11) == 0 ||
+           ((imm >> shift) >> 11) == -1) {
+        shift -= 11
+    }
+    enc_i((imm >> shift) & 0x7FF, 0, 0, rd, 0x13)
+    while shift > 0 {
+        shift -= 11
+        enc_i(11, rd, 1, rd, 0x13)
+        let chunk = (imm >> shift) & 0x7FF
+        if chunk != 0 {
+            enc_i(chunk, rd, 0, rd, 0x13)
+        }
+    }
+}
+
+fn emit_mov_imm(rd: int, imm: int) {
+    emit_li_phys(rmap(rd), imm)
+}
+
+fn emit_mov_imm64(rd: int, imm: int) {
+    emit_li_phys(rmap(rd), imm)
+}
+
+fn emit_mov_rr(rd: int, rm: int) {
+    enc_i(0, rmap(rm), 0, rmap(rd), 0x13)
+}
+
+fn emit_add_rr(rd: int, rn: int, rm: int) {
+    enc_r(0, rmap(rm), rmap(rn), 0, rmap(rd), 0x33)
+}
+
+fn emit_sub_rr(rd: int, rn: int, rm: int) {
+    enc_r(0x20, rmap(rm), rmap(rn), 0, rmap(rd), 0x33)
+}
+
+fn emit_mul_rr(rd: int, rn: int, rm: int) {
+    enc_r(1, rmap(rm), rmap(rn), 0, rmap(rd), 0x33)
+}
+
+fn emit_sdiv_rr(rd: int, rn: int, rm: int) {
+    enc_r(1, rmap(rm), rmap(rn), 4, rmap(rd), 0x33)
+}
+
+fn emit_udiv_rr(rd: int, rn: int, rm: int) {
+    enc_r(1, rmap(rm), rmap(rn), 5, rmap(rd), 0x33)
+}
+
+// rd = ra - rn * rm, through the t2 scratch.
+fn emit_msub(rd: int, rn: int, rm: int, ra: int) {
+    enc_r(1, rmap(rm), rmap(rn), 0, 7, 0x33)
+    enc_r(0x20, 7, rmap(ra), 0, rmap(rd), 0x33)
+}
+
+fn emit_and_rr(rd: int, rn: int, rm: int) {
+    enc_r(0, rmap(rm), rmap(rn), 7, rmap(rd), 0x33)
+}
+
+fn emit_orr_rr(rd: int, rn: int, rm: int) {
+    enc_r(0, rmap(rm), rmap(rn), 6, rmap(rd), 0x33)
+}
+
+fn emit_eor_rr(rd: int, rn: int, rm: int) {
+    enc_r(0, rmap(rm), rmap(rn), 4, rmap(rd), 0x33)
+}
+
+// Variable shifts mask the count to 6 bits in hardware;
+// the driver range-checks the count before these.
+fn emit_lslv(rd: int, rn: int, rm: int) {
+    enc_r(0, rmap(rm), rmap(rn), 1, rmap(rd), 0x33)
+}
+
+fn emit_asrv(rd: int, rn: int, rm: int) {
+    enc_r(0x20, rmap(rm), rmap(rn), 5, rmap(rd), 0x33)
+}
+
+fn emit_neg(rd: int, rm: int) {
+    enc_r(0x20, rmap(rm), 0, 0, rmap(rd), 0x33)
+}
+
+fn emit_mvn(rd: int, rm: int) {
+    enc_i(-1, rmap(rm), 4, rmap(rd), 0x13)
+}
+
+fn emit_eor_imm1(rd: int, rn: int) {
+    enc_i(1, rmap(rn), 4, rmap(rd), 0x13)
+}
+
+fn emit_add_imm(rd: int, rn: int, imm: int) {
+    if imm >= -2048 && imm <= 2047 {
+        enc_i(imm, rmap(rn), 0, rmap(rd), 0x13)
+    } else {
+        emit_li_phys(6, imm)
+        enc_r(0, 6, rmap(rn), 0, rmap(rd), 0x33)
+    }
+}
+
+fn emit_sub_imm(rd: int, rn: int, imm: int) {
+    emit_add_imm(rd, rn, -imm)
+}
+
+// No flags: record the operands for the next
+// emit_bcond/emit_cset. An immediate goes to t1 first
+// (cmp_b = -1 names it through rmap).
+fn emit_cmp_rr(rn: int, rm: int) {
+    cmp_a = rn
+    cmp_b = rm
+}
+
+fn emit_cmp_imm(rn: int, imm: int) {
+    emit_li_phys(6, imm)
+    cmp_a = rn
+    cmp_b = -1
+}
+
+// cset rd, cond over the recorded compare. Condition
+// numbers are the AArch64 ones the driver uses:
+// 0 eq, 1 ne, 10 ge, 11 lt, 12 gt, 13 le (signed).
+fn emit_cset(rd: int, cond: int) {
+    let a = rmap(cmp_a)
+    let b = rmap(cmp_b)
+    let d = rmap(rd)
+    if cond == 0 {
+        enc_r(0x20, b, a, 0, 7, 0x33)
+        enc_i(1, 7, 3, d, 0x13)
+    } else if cond == 1 {
+        enc_r(0x20, b, a, 0, 7, 0x33)
+        enc_r(0, 7, 0, 3, d, 0x33)
+    } else if cond == 11 {
+        enc_r(0, b, a, 2, d, 0x33)
+    } else if cond == 12 {
+        enc_r(0, a, b, 2, d, 0x33)
+    } else if cond == 13 {
+        enc_r(0, a, b, 2, d, 0x33)
+        enc_i(1, d, 4, d, 0x13)
+    } else {
+        enc_r(0, b, a, 2, d, 0x33)
+        enc_i(1, d, 4, d, 0x13)
+    }
+}
+
+fn emit_b(label: int) {
+    emit_fixup(1, label)
+    emit_word(0x6F)
+}
+
+fn emit_bl(label: int) {
+    emit_fixup(1, label)
+    emit_word((1 << 7) | 0x6F)
+}
+
+// Conditional branch to a label: inverted B-type skip
+// over a jal. Conditions: 0 eq, 1 ne, 3 lo (unsigned
+// <), 8 hi (unsigned >), 9 ls (unsigned <=), 10 ge.
+fn emit_bcond(cond: int, label: int) {
+    let a = rmap(cmp_a)
+    let b = rmap(cmp_b)
+    if cond == 0 {
+        enc_b(8, b, a, 1)
+    } else if cond == 1 {
+        enc_b(8, b, a, 0)
+    } else if cond == 3 {
+        enc_b(8, b, a, 7)
+    } else if cond == 8 {
+        enc_b(8, a, b, 7)
+    } else if cond == 9 {
+        enc_b(8, a, b, 6)
+    } else {
+        enc_b(8, b, a, 4)
+    }
+    emit_b(label)
+}
+
+fn emit_cbz(rt: int, label: int) {
+    enc_b(8, 0, rmap(rt), 1)
+    emit_b(label)
+}
+
+fn emit_cbnz(rt: int, label: int) {
+    enc_b(8, 0, rmap(rt), 0)
+    emit_b(label)
+}
+
+fn emit_ret() {
+    enc_i(0, 1, 0, 0, 0x67)
+}
+
+// ecall, the Linux trap; the number is in a7 (logical
+// register 8) and arguments in a0-a2.
+fn emit_ecall() {
+    emit_word(0x73)
+}
+
+fn emit_brk() {
+    emit_word(0x00100073)
+}
+
+// Frame and stack traffic. s0 is the frame pointer, ra
+// the link register, sp stays 16-byte aligned at every
+// call boundary. The saved pair sits at 0(s0)/8(s0) and
+// local slot k at -8k(s0), the arm64 layout.
+fn emit_stp_fp_lr() {
+    enc_i(-16, 2, 0, 2, 0x13)
+    enc_s(0, 8, 2, 3)
+    enc_s(8, 1, 2, 3)
+}
+
+fn emit_ldp_fp_lr() {
+    enc_i(0, 2, 3, 8, 0x03)
+    enc_i(8, 2, 3, 1, 0x03)
+    enc_i(16, 2, 0, 2, 0x13)
+}
+
+fn emit_mov_fp_sp() {
+    enc_i(0, 2, 0, 8, 0x13)
+}
+
+fn emit_sub_sp(imm: int) {
+    if imm <= 2047 {
+        enc_i(-imm, 2, 0, 2, 0x13)
+    } else {
+        emit_li_phys(6, imm)
+        enc_r(0x20, 6, 2, 0, 2, 0x33)
+    }
+}
+
+fn emit_add_sp(imm: int) {
+    if imm <= 2047 {
+        enc_i(imm, 2, 0, 2, 0x13)
+    } else {
+        emit_li_phys(6, imm)
+        enc_r(0, 6, 2, 0, 2, 0x33)
+    }
+}
+
+// sd/ld with a signed 12-bit offset from s0; wider
+// offsets go through t1 so any frame size works.
+fn emit_store_frame(rt: int, off: int) {
+    if off >= -2048 && off <= 2047 {
+        enc_s(off, rmap(rt), 8, 3)
+    } else {
+        emit_li_phys(6, off)
+        enc_r(0, 6, 8, 0, 6, 0x33)
+        enc_s(0, rmap(rt), 6, 3)
+    }
+}
+
+fn emit_load_frame(rt: int, off: int) {
+    if off >= -2048 && off <= 2047 {
+        enc_i(off, 8, 3, rmap(rt), 0x03)
+    } else {
+        emit_li_phys(6, off)
+        enc_r(0, 6, 8, 0, 6, 0x33)
+        enc_i(0, 6, 3, rmap(rt), 0x03)
+    }
+}
+
+// Expression stack: one 16-byte slot per push keeps sp
+// 16-byte aligned however deep evaluation nests.
+fn emit_push(reg: int) {
+    enc_i(-16, 2, 0, 2, 0x13)
+    enc_s(0, rmap(reg), 2, 3)
+}
+
+fn emit_pop(reg: int) {
+    enc_i(0, 2, 3, rmap(reg), 0x03)
+    enc_i(16, 2, 0, 2, 0x13)
+}
+
+// auipc+addi pair materializing a data address.
+fn emit_data_addr(rd: int, label: int) {
+    emit_fixup(3, label)
+    emit_word((rmap(rd) << 7) | 0x17)
+    emit_word((rmap(rd) << 15) | (rmap(rd) << 7) | 0x13)
+}
+
+fn emit_load_data(rd: int, label: int) {
+    emit_data_addr(17, label)
+    enc_i(0, 5, 3, rmap(rd), 0x03)
+}
+
+fn emit_store_data(label: int, rt: int) {
+    emit_data_addr(17, label)
+    enc_s(0, rmap(rt), 5, 3)
+}
+
+// Byte load/store with register offset, for the runtime
+// string and digit loops. Logical 31 as the offset
+// register means zero (the arm64 xzr spelling the
+// driver uses), not sp. lbu zero-extends.
+fn emit_ldrb_reg(rt: int, rn: int, rm: int) {
+    let mut m = rmap(rm)
+    if rm == 31 { m = 0 }
+    enc_r(0, m, rmap(rn), 0, 6, 0x33)
+    enc_i(0, 6, 4, rmap(rt), 0x03)
+}
+
+fn emit_strb_reg(rt: int, rn: int, rm: int) {
+    let mut m = rmap(rm)
+    if rm == 31 { m = 0 }
+    enc_r(0, m, rmap(rn), 0, 6, 0x33)
+    enc_s(0, rmap(rt), 6, 0)
+}
+
+// ---- ELF writer ----
+
+let elf_base = 0x400000
+let elf_align = 0x10000
+
+fn push_phdr(ptype: int, flags: int, offset: int,
+        vaddr: int, filesz: int, memsz: int, align: int) {
+    push_u32(ptype)
+    push_u32(flags)
+    push_u64(offset)
+    push_u64(vaddr)
+    push_u64(vaddr)
+    push_u64(filesz)
+    push_u64(memsz)
+    push_u64(align)
+}
+
+fn build() -> bool {
+    let text_end = text_off + len(code)
+    let data_off = align_up(text_end, elf_align)
+    if !patch_labels(data_off) {
+        return false
+    }
+    // e_ident
+    push_u8(0x7F)
+    push_bytes("ELF")
+    push_u8(2)
+    push_u8(1)
+    push_u8(1)
+    push_u8(0)
+    push_zeros(8)
+    push_u16(2)
+    push_u16(243)
+    push_u32(1)
+    push_u64(elf_base + text_off)
+    push_u64(64)
+    push_u64(0)
+    // e_flags: RVC + double-float ABI, the rv64gc
+    // lp64d baseline Linux userspace assumes; the code
+    // itself uses neither compressed nor FP forms.
+    push_u32(5)
+    push_u16(64)
+    push_u16(56)
+    push_u16(3)
+    push_u16(0)
+    push_u16(0)
+    push_u16(0)
+    // PT_LOAD RX: headers and code
+    push_phdr(1, 5, 0, elf_base, text_end, text_end,
+        elf_align)
+    // PT_LOAD RW: data segment
+    push_phdr(1, 6, data_off, elf_base + data_off,
+        len(data), len(data), elf_align)
+    // PT_GNU_STACK: stack readable/writable, never exec
+    push_phdr(0x6474E551, 6, 0, 0, 0, 0, 0x10)
+    // Code, zero-pad to the data page, data. The file
+    // ends at the last data byte; only the inter-segment
+    // padding is stored, no trailing pad.
+    push_pad_to(text_off)
+    let mut i = 0
+    while i < len(code) {
+        push_u8(code[i])
+        i += 1
+    }
+    push_pad_to(data_off)
+    i = 0
+    while i < len(data) {
+        push_u8(data[i])
+        i += 1
+    }
+    return len(bytes) == data_off + len(data)
+}
+
+fn main() {
+    if arg_count() != 2 {
+        eprint("usage: riscvelf <output>")
+        exit(2)
+    }
+    if arg(1) == "--help" || arg(1) == "-h" {
+        print("usage: riscvelf <output>")
+        return
+    }
+    if arg(1) == "--version" || arg(1) == "-V" {
+        print("ache 0.1.0-dev")
+        return
+    }
+    let msg = dlabel_new()
+    dlabel_define(msg)
+    data_bytes("hello\n")
+    // write(1, msg, 6)
+    emit_mov_imm(0, 1)
+    emit_data_addr(1, msg)
+    emit_mov_imm(2, 6)
+    emit_mov_imm(8, 64)
+    emit_ecall()
+    // exit_group(42)
+    emit_mov_imm(0, 42)
+    emit_mov_imm(8, 94)
+    emit_ecall()
+    emit_brk()
+    if !build() {
+        eprint("error: undefined or duplicate label")
+        exit(1)
+    }
+    if !write_bytes(arg(1), bytes) {
+        eprint("error: cannot write " + arg(1))
+        exit(2)
+    }
+    if !make_executable(arg(1)) {
+        eprint("error: cannot make executable " + arg(1))
+        exit(2)
+    }
+}
