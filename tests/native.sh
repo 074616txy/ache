@@ -38,7 +38,7 @@ for op in lex parse; do
     timeout 30 env -i PATH=/none ./N3 "$op.ache" "$op.bin"
     for f in lex.ache parse.ache check.ache emit.ache elf.ache native.ache \
              arrays.ache enums.ache fib.ache globals.ache hello.ache \
-             io.ache maps.ache match.ache strbuiltins.ache structs.ache types.ache; do
+             io.ache maps.ache match.ache strings.ache structs.ache types.ache; do
         "$tmp/seed" "$op" "$f" >"$tmp/reference.out"
         timeout 30 env -i PATH=/none "./$op.bin" "$f" >"$tmp/actual.out"
         cmp "$tmp/reference.out" "$tmp/actual.out"
