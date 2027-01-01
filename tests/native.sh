@@ -2292,6 +2292,121 @@ nb5_probe() {
 # C backend byte for byte (stdout, stderr and exit status), like
 # the map probes above.
 nb_sort_probe() {
+# Directory and byte-array builtins against the C backend.
+# list_dir runs in twin directories (the fsprobe shape):
+# dotfiles, a subdirectory, symlinks to a directory, a file
+# and nothing, a name past "z" in unsigned byte order, and
+# 300 entries created in reverse order, so the sorted output
+# must match qsort byte for byte. mkdir is probed for
+# success, an existing directory, an existing file and a
+# missing parent, and the created mode must match under the
+# same umask.
+cat >nb9-dir.ache <<'EOF'
+fn main() {
+    print(is_dir("d"))
+    print(is_dir("d/a.txt"))
+    print(is_dir("nope"))
+    print(is_dir("."))
+    print(is_dir("d/linkdir"))
+    print(is_dir("d/linkfile"))
+    print(is_dir("d/broken"))
+    let here = list_dir(".")
+    print(len(here))
+    for n in here { print(n) }
+    print(len(list_dir("d/")))
+    let mut names = list_dir("d")
+    print(len(names))
+    for n in names { print(n) }
+    push(names, "zzz")
+    print(len(names))
+    print(names[len(names) - 1])
+    print(mkdir("d/newdir"))
+    print(is_dir("d/newdir"))
+    print(mkdir("d/newdir"))
+    print(mkdir("d/a.txt"))
+    print(mkdir("nope/sub"))
+    print(len(list_dir("d/newdir")))
+    let many = list_dir("many")
+    print(len(many))
+    print(many[0])
+    print(many[len(many) - 1])
+    for n in many { print(n) }
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build nb9-dir.ache -o nb9-dir.bin
+"$tmp/seed" emit-c nb9-dir.ache >nb9-dir.c
+cc -O1 nb9-dir.c -o nb9-dir.ref
+nb9_setup() {
+    mkdir -p "$1/d/sub" "$1/many"
+    : >"$1/d/a.txt"
+    : >"$1/d/B.txt"
+    : >"$1/d/.hidden"
+    : >"$1/d/z"
+    local nb9_utf
+    nb9_utf=$(printf '\303\251.txt')
+    : >"$1/d/$nb9_utf"
+    ln -s sub "$1/d/linkdir"
+    ln -s a.txt "$1/d/linkfile"
+    ln -s nope "$1/d/broken"
+    local i
+    for i in $(seq 299 -1 0); do
+        printf -v nb9_name 'f%03d' "$i"
+        : >"$1/many/$nb9_name"
+    done
+}
+mkdir nb9-native nb9-ref
+nb9_setup nb9-native
+nb9_setup nb9-ref
+cp nb9-dir.bin nb9-native/prog
+cp nb9-dir.ref nb9-ref/prog
+status=0
+(cd nb9-native && timeout 30 env -i PATH=/none ./prog) \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+[[ $status == 0 ]]
+status=0
+(cd nb9-ref && timeout 30 env -i PATH=/none ./prog) \
+    >"$tmp/reference.out" 2>"$tmp/reference.err" || status=$?
+[[ $status == 0 ]]
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+[[ $(stat -c %a nb9-native/d/newdir) == \
+   $(stat -c %a nb9-ref/d/newdir) ]]
+echo "PASS native list_dir/is_dir/mkdir against C reference"
+# A missing directory, a regular file and the empty path all
+# trap like the C backend: the exact message with the path,
+# exit 2, and output before the trap still delivered.
+cat >nb9-open.ache <<'EOF'
+fn main() {
+    print("before")
+    let names = list_dir(arg(1))
+    print(len(names))
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build nb9-open.ache -o nb9-open.bin
+"$tmp/seed" emit-c nb9-open.ache >nb9-open.c
+cc -O1 nb9-open.c -o nb9-open.ref
+for nb9_arg in nope d/a.txt ""; do
+    status=0
+    (cd nb9-native && timeout 30 env -i PATH=/none \
+        ../nb9-open.bin "$nb9_arg") \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+    [[ $status == 2 ]]
+    status=0
+    (cd nb9-ref && timeout 30 env -i PATH=/none \
+        ../nb9-open.ref "$nb9_arg") \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" || status=$?
+    [[ $status == 2 ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+    printf 'cannot open directory %s\n' "$nb9_arg" | \
+        cmp - "$tmp/actual.err"
+    printf 'before\n' | cmp - "$tmp/actual.out"
+done
+echo "PASS native list_dir open trap against C reference"
+# to_bytes/from_bytes roundtrip, including the empty string,
+# bytes past 127, a mutated array, a global initializer and
+# every value 1..255 in both directions.
+nb9_probe() {
     local name=$1
     timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
     "$tmp/seed" emit-c "$name.ache" >"$name.c"
@@ -3193,4 +3308,134 @@ for name in nb7-rej-sort-strings nb7-rej-sortstrings-ints \
     nb_sort_reject "$name"
 done
 echo "PASS native sort/sort_strings/reverse rejections"
+cat >nb9-bytes.ache <<'EOF'
+let mut g = to_bytes("hi")
+fn main() {
+    print(len(g))
+    print(g[0])
+    print(from_bytes(g))
+    let b = to_bytes("Hello")
+    print(len(b))
+    let mut sum = 0
+    for v in b { sum += v }
+    print(sum)
+    print(b[0])
+    print(b[4])
+    print(from_bytes(b))
+    print(len(to_bytes("")))
+    print(len(from_bytes(to_bytes(""))))
+    let hi = to_bytes(chr(195) + chr(169))
+    print(len(hi))
+    print(hi[0])
+    print(hi[1])
+    print(from_bytes(hi))
+    print(from_bytes([255, 1, 65]))
+    let mut c = [72, 105]
+    push(c, 33)
+    print(from_bytes(c))
+    let mut all = []
+    let mut i = 1
+    while i <= 255 { push(all, i) i += 1 }
+    let s = from_bytes(all)
+    let back = to_bytes(s)
+    print(len(s))
+    print(len(back))
+    print(back[0])
+    print(back[254])
+    let mut bad = 0
+    i = 0
+    while i < 255 {
+        if back[i] != i + 1 { bad += 1 }
+        i += 1
+    }
+    print(bad)
+}
+EOF
+nb9_probe nb9-bytes
+[[ $probe_status == 0 ]]
+echo "PASS native to_bytes/from_bytes against C reference"
+# from_bytes traps on a value outside 1..255, after a valid
+# prefix, with the C backend's exact message and exit 1.
+for nb9_v in 0 256 -1 1000000; do
+    cat >nb9-trap.ache <<EOF
+fn main() {
+    print("before")
+    print(from_bytes([65, $nb9_v]))
+    print("after")
+}
+EOF
+    nb9_probe nb9-trap
+    [[ $probe_status == 1 ]]
+    printf 'from_bytes: byte out of range\n' | cmp - "$tmp/actual.err"
+    printf 'before\n' | cmp - "$tmp/actual.out"
+done
+echo "PASS native from_bytes range trap against C reference"
+# Wrong kinds and arities reject at compile time: rc 1, no
+# output file, as do declarations taking a builtin's name.
+nb9_reject() {
+    local name=$1
+    local status=0
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" \
+        -o "$name.unsupported" \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e "$name.unsupported" && \
+       ! -e "$name.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
+    grep -Eq '^native subset: .+' "$tmp/err"
+}
+cat >nb9-rej-list-int.ache <<'EOF'
+fn main() {
+    print(len(list_dir(1)))
+}
+EOF
+cat >nb9-rej-list-arity.ache <<'EOF'
+fn main() {
+    print(len(list_dir()))
+}
+EOF
+cat >nb9-rej-list-arity2.ache <<'EOF'
+fn main() {
+    print(len(list_dir("d", "d")))
+}
+EOF
+cat >nb9-rej-isdir-int.ache <<'EOF'
+fn main() {
+    print(is_dir(1))
+}
+EOF
+cat >nb9-rej-mkdir-arity.ache <<'EOF'
+fn main() {
+    print(mkdir())
+}
+EOF
+cat >nb9-rej-tobytes-array.ache <<'EOF'
+fn main() {
+    print(len(to_bytes([1])))
+}
+EOF
+cat >nb9-rej-frombytes-string.ache <<'EOF'
+fn main() {
+    print(from_bytes("hi"))
+}
+EOF
+cat >nb9-rej-frombytes-strings.ache <<'EOF'
+fn main() {
+    print(from_bytes(["a"]))
+}
+EOF
+cat >nb9-rej-reserved.ache <<'EOF'
+fn mkdir(p: string) -> bool {
+    return true
+}
+fn main() {
+    print(mkdir("d"))
+}
+EOF
+for name in nb9-rej-list-int nb9-rej-list-arity \
+            nb9-rej-list-arity2 nb9-rej-isdir-int \
+            nb9-rej-mkdir-arity nb9-rej-tobytes-array \
+            nb9-rej-frombytes-string nb9-rej-frombytes-strings \
+            nb9-rej-reserved; do
+    nb9_reject "$name"
+done
+echo "PASS native directory/byte rejections"
 echo "ALL NATIVE TESTS PASS"
