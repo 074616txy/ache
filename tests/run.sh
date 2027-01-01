@@ -32,6 +32,8 @@ trap 'exit 143' TERM
 # where it is absent (stock macOS) the checks simply run unwrapped.
 TO=""
 command -v timeout > /dev/null 2>&1 && TO="timeout 30"
+TO_LONG=""
+command -v timeout > /dev/null 2>&1 && TO_LONG="timeout 180"
 # A negative test passes only on the exact expected exit code:
 # 1 is a source/module error or a runtime trap, 2 is usage/IO.
 # Anything else -- a crash (128+signal), timeout's 124, a missing
@@ -6430,7 +6432,9 @@ if printf 'int main(void){return 0;}\n' > $T/ache-san-probe.c && \
     done
     if command -v python3 > /dev/null 2>&1; then
         ASAN_OPTIONS=detect_leaks=0 $T/ache-seed-asan pack examples/fib.ache $T/ache-san-fib.acheb > /dev/null
-        ASAN_OPTIONS=detect_leaks=0 $TO python3 tests/acheb_fuzz.py $T/ache-seed-asan $T/ache-san-fib.acheb > $T/ache-san-fuzz.out
+        # the whole fuzz under ASan is hundreds of process starts:
+        # a hang guard, not a 30s wall budget under parallel load
+        ASAN_OPTIONS=detect_leaks=0 $TO_LONG python3 tests/acheb_fuzz.py $T/ache-seed-asan $T/ache-san-fib.acheb > $T/ache-san-fuzz.out
         grep -q '^PASS acheb fuzz' $T/ache-san-fuzz.out || { echo "FAIL sanitizer acheb fuzz"; cat $T/ache-san-fuzz.out; exit 1; }
     fi
     echo "PASS sanitizer seed, generated C and loader fuzz"
