@@ -1029,13 +1029,20 @@ let mut var_ty = [0]
 let mut var_tag = [0]
 let mut fn_node = [0]
 let mut st_var_count = [0]
+let mut st_first_fld = [0]
+let mut st_first_var = [0]
+let mut fld_next = [0]
+let mut var_next = [0]
 
 // Hash indexes over the top-level tables (name -> 1-based position,
 // 0 = absent), so lookup stays near-constant as programs grow; a
 // scan per reference made checking quadratic. Fields and variants
-// are keyed by owner + "." + name (identifiers never contain ".").
-// The first entry with a key wins, matching the old scans;
-// duplicates are rejected during registration anyway. Globals are
+// are scoped to their owner: members register contiguously, so a
+// lookup scans the owner's member range, or walks the same-name
+// chain (fld_next/var_next) when that is shorter -- building an
+// owner + "." + name key per lookup allocated twice and hashed
+// twice. Duplicates are rejected during registration anyway.
+// Globals are
 // not copied into every scope: lookup checks locals first, then
 // falls back to g_idx, bounded by globals_visible while global
 // initializers are checked in source order.
@@ -1043,10 +1050,12 @@ let mut g_idx = map_new()
 let mut globals_visible = 0
 let mut fn_idx = map_new()
 let mut st_idx = map_new()
-let mut fld_idx = map_new()
 let mut fld_name_idx = map_new()
 let mut fld_owner_idx = map_new()
-let mut var_idx = map_new()
+let mut fld_chain_idx = map_new()
+let mut fld_chain_cnt = map_new()
+let mut var_chain_idx = map_new()
+let mut var_chain_cnt = map_new()
 // Local scope index: name -> innermost (1-based) position,
 // 0 = absent, so looking up a local stays near-constant as a
 // function grows (scanning the scope backwards per reference
@@ -1130,17 +1139,77 @@ fn st_find(name: string) -> int {
 }
 
 fn fld_find(owner: string, name: string) -> int {
-    let key = owner + "." + name
-    if map_has(fld_idx, key) {
-        return map_get(fld_idx, key)
+    // Few fields share this name: walking the chain compares owners
+    // directly and never hashes the owner string at all.
+    let fcnt = map_get_or(fld_chain_cnt, name, 0)
+    if fcnt > 0 && fcnt <= 8 {
+        let mut fi = map_get(fld_chain_idx, name)
+        while fi > 0 {
+            if fld_owner[fi] == owner {
+                return fi
+            }
+            fi = fld_next[fi]
+        }
+        return 0
+    }
+    let si = st_find(owner)
+    if si == 0 || st_arity[si] <= 0 {
+        return 0
+    }
+    if st_arity[si] > 32 && fcnt > 0 && fcnt < st_arity[si] {
+        let mut fi = map_get(fld_chain_idx, name)
+        while fi > 0 {
+            if fld_owner[fi] == owner {
+                return fi
+            }
+            fi = fld_next[fi]
+        }
+        return 0
+    }
+    let mut fi = st_first_fld[si]
+    let end = fi + st_arity[si]
+    while fi < end {
+        if fld_name[fi] == name {
+            return fi
+        }
+        fi += 1
     }
     return 0
 }
 
 fn var_find(owner: string, name: string) -> int {
-    let key = owner + "." + name
-    if map_has(var_idx, key) {
-        return map_get(var_idx, key)
+    let vcnt = map_get_or(var_chain_cnt, name, 0)
+    if vcnt > 0 && vcnt <= 8 {
+        let mut vi = map_get(var_chain_idx, name)
+        while vi > 0 {
+            if var_owner[vi] == owner {
+                return vi
+            }
+            vi = var_next[vi]
+        }
+        return 0
+    }
+    let si = st_find(owner)
+    if si == 0 || st_arity[si] != -2 {
+        return 0
+    }
+    if st_var_count[si] > 32 && vcnt > 0 && vcnt < st_var_count[si] {
+        let mut vi = map_get(var_chain_idx, name)
+        while vi > 0 {
+            if var_owner[vi] == owner {
+                return vi
+            }
+            vi = var_next[vi]
+        }
+        return 0
+    }
+    let mut vi = st_first_var[si]
+    let end = vi + st_var_count[si]
+    while vi < end {
+        if var_name[vi] == name {
+            return vi
+        }
+        vi += 1
     }
     return 0
 }
@@ -1550,10 +1619,11 @@ fn type_of_name(name: string) -> int {
     if name == "string" {
         return 3
     }
-    if is_struct(name) {
+    let ar = struct_arity(name)
+    if ar >= 0 {
         return 7
     }
-    if is_enum(name) {
+    if ar == -2 {
         return 10
     }
     return 5
@@ -2008,6 +2078,8 @@ fn register_structs(prog: int) {
                 push(st_arity, -2)
             }
             push(st_var_count, nmembers)
+            push(st_first_fld, 0)
+            push(st_first_var, 0)
             map_set(st_idx, ntext[c], len(st_name) - 1)
         }
         c = nnext[c]
@@ -2022,7 +2094,17 @@ fn register_structs(prog: int) {
                 push(fld_owner, ntext[c])
                 push(fld_aux, type_node_name(nchild[p]))
                 let fi = len(fld_name) - 1
-                map_set(fld_idx, ntext[c] + "." + ntext[p], fi)
+                if st_first_fld[st_find(ntext[c])] == 0 {
+                    st_first_fld[st_find(ntext[c])] = fi
+                }
+                let fcnt = map_get_or(fld_chain_cnt, ntext[p], 0)
+                if fcnt > 0 {
+                    push(fld_next, map_get(fld_chain_idx, ntext[p]))
+                } else {
+                    push(fld_next, 0)
+                }
+                map_set(fld_chain_cnt, ntext[p], fcnt + 1)
+                map_set(fld_chain_idx, ntext[p], fi)
                 if !map_has(fld_name_idx, ntext[p]) {
                     map_set(fld_name_idx, ntext[p], fi)
                 }
@@ -2048,7 +2130,18 @@ fn register_structs(prog: int) {
                 push(var_owner, ntext[c])
                 push(var_ty, pt)
                 push(var_tag, tag)
-                map_set(var_idx, ntext[c] + "." + ntext[p], len(var_name) - 1)
+                let vi = len(var_name) - 1
+                if st_first_var[st_find(ntext[c])] == 0 {
+                    st_first_var[st_find(ntext[c])] = vi
+                }
+                let vcnt = map_get_or(var_chain_cnt, ntext[p], 0)
+                if vcnt > 0 {
+                    push(var_next, map_get(var_chain_idx, ntext[p]))
+                } else {
+                    push(var_next, 0)
+                }
+                map_set(var_chain_cnt, ntext[p], vcnt + 1)
+                map_set(var_chain_idx, ntext[p], vi)
                 tag += 1
                 p = nnext[p]
             }
@@ -2764,10 +2857,11 @@ fn check_call(idx: int) {
         if nkind[base] != "ident" || !is_enum(ntext[base]) {
             check_die("unknown variant", ntext[f])
         }
-        if variant_tag(ntext[base], ntext[f]) < 0 {
+        let vi = var_find(ntext[base], ntext[f])
+        if vi == 0 {
             check_die("unknown variant", ntext[f])
         }
-        let pt = variant_payload(ntext[base], ntext[f])
+        let pt = var_ty[vi]
         let mut nargs = 0
         let mut a = nnext[f]
         while a >= 0 {
@@ -3174,16 +3268,15 @@ fn check_call(idx: int) {
             check_node = f
             check_die("cannot call", name)
         }
-        let ar = fn_arity(name)
-        if ar < 0 {
+        let fi = fn_find(name)
+        if fi == 0 {
             check_node = f
             check_die("undefined function", name)
         }
-        if ar != nargs {
+        if fn_arity_tab[fi] != nargs {
             check_node = f
             check_die("wrong argument count for", name)
         }
-        let fi = fn_find(name)
         let mut ai = 0
         a = nnext[f]
         while a >= 0 {
@@ -3541,10 +3634,11 @@ fn check_expr_inner(idx: int) {
         let base = nchild[idx]
         if nkind[base] == "ident" && is_enum(ntext[base]) &&
            lookup_mutable(ntext[base]) < 0 {
-            if variant_tag(ntext[base], ntext[idx]) < 0 {
+            let vi = var_find(ntext[base], ntext[idx])
+            if vi == 0 {
                 check_die("unknown variant", ntext[idx])
             }
-            if variant_payload(ntext[base], ntext[idx]) != 4 {
+            if var_ty[vi] != 4 {
                 check_die("variant needs a payload argument:", ntext[idx])
             }
         } else {
@@ -3607,17 +3701,18 @@ fn check_expr_inner(idx: int) {
                     check_die("pattern is a variant of a different enum:",
                               ntext[pf])
                 }
-                let tag = variant_tag(ntext[base], ntext[pf])
-                if tag < 0 {
+                let vi = var_find(ntext[base], ntext[pf])
+                if vi == 0 {
                     check_die("unknown variant", ntext[pf])
                 }
+                let tag = var_tag[vi]
                 // hash set, not a scan of previous arms: duplicate
                 // checking must stay near-linear in the arm count
                 if map_has(seen, "v:" + str(tag)) {
                     check_die("duplicate match arm for variant", ntext[pf])
                 }
                 map_set(seen, "v:" + str(tag), 1)
-                let pt = variant_payload(ntext[base], ntext[pf])
+                let pt = var_ty[vi]
                 if nkind[pat] != "call" && pt != 4 {
                     // a bare payload variant would silently drop
                     // the payload; (_) says so explicitly
@@ -4306,7 +4401,7 @@ fn check_program(prog: int) {
                 check_node = c
                 check_die("reserved name", ntext[c])
             }
-            if is_struct(ntext[c]) || is_enum(ntext[c]) {
+            if struct_arity(ntext[c]) != -1 {
                 check_die("function name collides with type", ntext[c])
             }
             let mut ar = 0
@@ -4396,7 +4491,7 @@ fn check_program(prog: int) {
                 check_node = c
                 check_die("reserved name", ntext[c])
             }
-            if is_struct(ntext[c]) || is_enum(ntext[c]) {
+            if struct_arity(ntext[c]) != -1 {
                 check_die("global name collides with type", ntext[c])
             }
             if fn_arity(ntext[c]) >= 0 {
