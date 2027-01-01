@@ -40,21 +40,18 @@ done > /tmp/ache-init-depth.txt
 # the runnable examples set. examples/hello.ache actually runs
 # and is asserted below with the other runnable examples.
 ./seed/ache lex examples/vision/hello.ache | diff - tests/vision-hello.tokens
-# the standalone seed lexer reads by looping like ache.c: a pipe has
-# no seekable size (ftell -1 used to become malloc(0) + SIZE_MAX
-# fread), a directory is a read error, and a NUL byte is rejected
-cc -O2 -Wall -Wextra -Werror -o /tmp/ache-seedlex seed/lex.c
-/tmp/ache-seedlex examples/vision/hello.ache > /tmp/ache-seedlex.tokens
-grep -q '^EOF ' /tmp/ache-seedlex.tokens || { echo "FAIL seed lex vision hello"; exit 1; }
+# the product lexer reads by looping: a pipe has no seekable
+# size (ftell -1 used to become malloc(0) + SIZE_MAX fread), a
+# directory is a read error, and a NUL byte is rejected
 rm -f /tmp/ache-lexfifo; mkfifo /tmp/ache-lexfifo
 printf 'fn main() { print(1) }\n' > /tmp/ache-lexfifo &
-/tmp/ache-seedlex /tmp/ache-lexfifo > /tmp/ache-seedlex-pipe.tokens
-grep -q '^EOF ' /tmp/ache-seedlex-pipe.tokens || { echo "FAIL seed lex pipe"; exit 1; }
-rc=0; /tmp/ache-seedlex examples > /dev/null 2>&1 || rc=$?
-[ $rc -eq 2 ] || { echo "FAIL seed lex directory rc=$rc"; exit 1; }
+./seed/ache lex /tmp/ache-lexfifo > /tmp/ache-lex-pipe.tokens
+grep -q '^EOF ' /tmp/ache-lex-pipe.tokens || { echo "FAIL ache lex pipe"; exit 1; }
+rc=0; ./seed/ache lex examples > /dev/null 2>&1 || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL ache lex directory rc=$rc"; exit 1; }
 printf 'fn main() {}\0garbage\n' > /tmp/ache-lexnul.ache
-rc=0; /tmp/ache-seedlex /tmp/ache-lexnul.ache > /dev/null 2>&1 || rc=$?
-[ $rc -eq 1 ] || { echo "FAIL seed lex NUL rc=$rc"; exit 1; }
+rc=0; ./seed/ache lex /tmp/ache-lexnul.ache > /dev/null 2>&1 || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL ache lex NUL rc=$rc"; exit 1; }
 ./seed/ache parse examples/vision/hello.ache | diff - tests/vision-hello.ast
 expect_fail 1 "vision hello accepted as runnable" ./seed/ache check examples/vision/hello.ache 2>/dev/null
 ./seed/ache parse examples/types.ache | diff - tests/types.ast
@@ -2997,8 +2994,8 @@ for prog in /tmp/ache-wfull /tmp/ache-wfull5 /tmp/ache-wfull6 /tmp/ache-wfull7; 
     $prog > /dev/null 2>/dev/null || { echo "FAIL $prog normal exit"; exit 1; }
 done
 # a closed pipe is the same IO error, not a SIGPIPE death (141)
-# with no diagnostic: seed CLI, generated program and the
-# standalone seed lexer all ignore SIGPIPE and report exit 2.
+# with no diagnostic: seed CLI (emit-c and lex alike) and the
+# generated program all ignore SIGPIPE and report exit 2.
 # pipefail (set at the top) makes rc the failing side's status.
 rc=0; ./seed/ache emit-c compiler/emit.ache 2> /tmp/ache-pipe.err | head -c 10 > /dev/null || rc=$?
 [ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL seed closed pipe rc=$rc"; exit 1; }
@@ -3007,25 +3004,23 @@ printf 'fn main() { for i in 0..20000 { print("0123456789") } }\n' > /tmp/ache-s
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-spam /tmp/ache-spam.c
 rc=0; /tmp/ache-spam 2> /tmp/ache-pipe.err | head -c 10 > /dev/null || rc=$?
 [ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL generated closed pipe rc=$rc"; exit 1; }
-# (a generated file, not compiler/emit.ache: the standalone
-# lexer predates ^ and cannot tokenize the emitter at all)
 { i=0; while [ $i -lt 5000 ]; do printf 'fn f%d() { print(12345) }\n' $i; i=$((i+1)); done; } > /tmp/ache-biglex.ache
-rc=0; /tmp/ache-seedlex /tmp/ache-biglex.ache 2> /tmp/ache-pipe.err | head -c 10 > /dev/null || rc=$?
-[ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL seed lex closed pipe rc=$rc"; exit 1; }
+rc=0; ./seed/ache lex /tmp/ache-biglex.ache 2> /tmp/ache-pipe.err | head -c 10 > /dev/null || rc=$?
+[ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL ache lex closed pipe rc=$rc"; exit 1; }
 if [ -w /dev/full ]; then
-    rc=0; /tmp/ache-seedlex examples/hello.ache > /dev/full 2> /tmp/ache-pipe.err || rc=$?
-    [ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL seed lex /dev/full rc=$rc"; exit 1; }
+    rc=0; ./seed/ache lex examples/vision/hello.ache > /dev/full 2> /tmp/ache-pipe.err || rc=$?
+    [ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL ache lex /dev/full rc=$rc"; exit 1; }
 fi
 # a file-size limit is the same IO error, not a SIGXFSZ death
-# (153) with no diagnostic: all three ignore SIGXFSZ too.
+# (153) with no diagnostic: all of them ignore SIGXFSZ too.
 # ulimit -f units vary (512 or 1024 bytes); either is far below
 # the output these produce.
 rc=0; ( ulimit -f 1; ./seed/ache emit-c compiler/emit.ache > /tmp/ache-xfsz.out 2> /tmp/ache-pipe.err ) || rc=$?
 [ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL seed file-size limit rc=$rc"; exit 1; }
 rc=0; ( ulimit -f 1; /tmp/ache-spam > /tmp/ache-xfsz.out 2> /tmp/ache-pipe.err ) || rc=$?
 [ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL generated file-size limit rc=$rc"; exit 1; }
-rc=0; ( ulimit -f 1; /tmp/ache-seedlex /tmp/ache-biglex.ache > /tmp/ache-xfsz.out 2> /tmp/ache-pipe.err ) || rc=$?
-[ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL seed lex file-size limit rc=$rc"; exit 1; }
+rc=0; ( ulimit -f 1; ./seed/ache lex /tmp/ache-biglex.ache > /tmp/ache-xfsz.out 2> /tmp/ache-pipe.err ) || rc=$?
+[ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL ache lex file-size limit rc=$rc"; exit 1; }
 # a raw CR byte inside a string is legal and keeps its value;
 # codegen escapes it so the C literal stays valid under -Werror
 printf 'fn main() { print(len("a\rb")) print("a\rb" == "a\\rb") print(match "x\ry" { "x\\ry" => 7, _ => 0 }) }\n' > /tmp/ache-rawcr.ache
