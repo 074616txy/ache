@@ -777,16 +777,38 @@ cat "$T/ache-tn-pre.ache" > "$T/ache-tn5.ache"
 printf 'fn main() { print(E.P == F.P) }\n' >> "$T/ache-tn5.ache"
 cat "$T/ache-tn-pre.ache" > "$T/ache-tn6.ache"
 printf 'fn main() { let s = match 1 { 1 => A(1), _ => B(2) }\n    print(s.x) }\n' >> "$T/ache-tn6.ache"
-for spec in "1 error 7:27: argument type mismatch in call to 'take'" \
-            "2 error 7:31: field type mismatch in construction of 'Holder'" \
-            "3 error 7:28: return type mismatch in 'return'" \
-            "4 error 8:12: assignment type mismatch with '='" \
-            "5 error 7:29: comparing different enum types with '=='" \
-            "6 error 7:50: match arms have different types in 'match'"; do
+for spec in "1 error 7:26: argument type mismatch in call to 'take'" \
+            "2 error 7:30: field type mismatch in construction of 'Holder'" \
+            "3 error 7:27: return type mismatch in 'return'" \
+            "4 error 8:11: assignment type mismatch with '='" \
+            "5 error 7:28: comparing different enum types with '=='" \
+            "6 error 7:49: match arms have different types in 'match'"; do
     set -- $spec; n=$1; shift
     rc=0; "$SEED" check "$T/ache-tn$n.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
     [ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "$*" ] || { echo "FAIL type-name diagnostic $n rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
     check_diff "$T/ache-tn$n.ache"
+# diagnostic positions name the offending token, not the one after
+# it: nodes are stamped with their head token (the name, operator
+# or keyword), so an undefined name at the end of a line is not
+# reported on the next line, and a for variable, a let name and
+# an if keyword are pointed at themselves. Exact stderr, and
+# check_diff holds the self-hosted checker to the same positions.
+printf 'fn main() {\n    print(nope + 1)\n}\n' > "$T/ache-pos1.ache"
+printf 'let a = -nope\nfn main() { print(a) }\n' > "$T/ache-pos2.ache"
+printf 'fn f() -> int {\n    return nope\n}\nfn main() { print(f()) }\n' > "$T/ache-pos3.ache"
+printf 'fn main() {\n    for print in 0..2 { print(1) }\n}\n' > "$T/ache-pos4.ache"
+printf 'fn main() {\n    let v = print(1)\n}\n' > "$T/ache-pos5.ache"
+printf 'fn main() {\n    if 1 { print(1) }\n}\n' > "$T/ache-pos6.ache"
+for spec in "1 error 2:11: undefined name 'nope'" \
+            "2 error 1:10: undefined name 'nope'" \
+            "3 error 2:12: undefined name 'nope'" \
+            "4 error 2:9: reserved builtin name 'print'" \
+            "5 error 2:9: cannot bind a void value to 'v'" \
+            "6 error 2:5: if condition must be bool in 'if'"; do
+    set -- $spec; n=$1; shift
+    rc=0; "$SEED" check "$T/ache-pos$n.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
+    [ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "$*" ] || { echo "FAIL diagnostic position $n rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
+    check_diff "$T/ache-pos$n.ache"
 done
 # diverging bodies satisfy definite return: while-true with no
 # escaping break, exit(...), and an if whose taken branch returns
@@ -4409,7 +4431,7 @@ diff "$T/ache-seed.ast" "$T/ache-zerolit.dump"
 # 0_ duplicates 0 and -0_; exact rc, empty stdout, exact stderr
 printf 'fn main() { print(match 10 { 0_010 => 1, 10 => 2, _ => 3 }) }\n' > "$T/ache-zerolitdup.ache"
 rc=0; "$SEED" check "$T/ache-zerolitdup.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
-[ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "error 1:45: duplicate match arm in 'match'" ] || { echo "FAIL zerolit duplicate rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
+[ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "error 1:42: duplicate match arm in 'match'" ] || { echo "FAIL zerolit duplicate rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
 check_diff "$T/ache-zerolitdup.ache"
 emit_diff "$T/ache-zerolitdup.ache"
 for dup in 'match 10 { 010 => 1, 0_010 => 2, _ => 3 }' \
