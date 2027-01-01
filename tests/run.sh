@@ -2444,6 +2444,12 @@ emit_diff "$T/ache-sortbig.ache"
 printf 'fn main() { let mut a = [] for i in 0..1000001 { push(a, 1000001 - i) } sort(a) print(a[0]) print(a[500000]) print(a[1000000]) }\n' > "$T/ache-sortoom.ache"
 "$SEED" emit-c "$T/ache-sortoom.ache" > "$T/ache-sortoom.c"
 grep -q 'buf = ache_try_malloc' "$T/ache-sortoom.c" || { echo "FAIL sort aux buffer not optional"; exit 1; }
+# The other fallback allocations must bypass the checked wrappers
+# too: plain malloc/realloc expand to ache_xmalloc/ache_xrealloc,
+# which exit before any NULL check can run.
+grep -q 'buf = ache_try_malloc(n + 1)' "$T/ache-sortoom.c" || { echo "FAIL mkdir_all buffer not optional"; exit 1; }
+grep -q 'nb = ache_try_realloc(buf, n + 1)' "$T/ache-sortoom.c" || { echo "FAIL read_file shrink not optional"; exit 1; }
+grep -q 'nb = ache_try_realloc(buf, len + 1)' "$T/ache-sortoom.c" || { echo "FAIL read_stdin shrink not optional"; exit 1; }
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-sortoom" "$T/ache-sortoom.c"
 if [ "$(uname -s)" = "Linux" ]; then
     out=$( (ulimit -v 16000; exec $TO "$T/ache-sortoom") ) || { echo "FAIL sort oom fallback (rc=$?)"; exit 1; }
