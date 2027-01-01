@@ -371,6 +371,16 @@ done
 printf 'fn main() { print(match 1 { 1 => 10, _ => 20 }) }\n' > /tmp/ache-wildlast.ache
 ./seed/ache pack /tmp/ache-wildlast.ache /tmp/ache-wildlast.acheb > /dev/null
 ./seed/ache info /tmp/ache-wildlast.acheb > /dev/null
+# a match has at least one arm: match 1 {} is not pack output,
+# while a single-arm match loads fine
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\010\246\321\322\217\001\044\340\000\227\340\003\011\233\261\152\017\002\004\155\141\151\156\001\061\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\012\000\001\001\000\001\033\000\001\001\000\001\023\000\001\001\002\000\000\000\000\000\000\000\000\000\006' > /tmp/ache-matchnoarms.acheb
+for cmd in info dump; do
+    rc=0; ./seed/ache $cmd /tmp/ache-matchnoarms.acheb > /tmp/ache-corrupt.out 2> /tmp/ache-corrupt.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-corrupt.out ] && grep -q "bad node shape (match)" /tmp/ache-corrupt.err || { echo "FAIL matchnoarms $cmd rc=$rc"; exit 1; }
+done
+printf 'fn main() { print(match 1 { _ => 20 }) }\n' > /tmp/ache-matchonearm.ache
+./seed/ache pack /tmp/ache-matchonearm.ache /tmp/ache-matchonearm.acheb > /dev/null
+./seed/ache info /tmp/ache-matchonearm.acheb > /dev/null
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header
