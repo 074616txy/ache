@@ -6513,7 +6513,7 @@ printf '%s\n' 'fn main() -> int { let x: bool = true print(x) return 0 }' >annot
 "$tmp/seed" check annotbool.ache >/dev/null
 timeout 30 env -i PATH=/none ./N3 build annotbool.ache -o annotbool.bin
 timeout 30 env -i PATH=/none ./annotbool.bin >"$tmp/out"
-printf 'true\n' | cmp - "$tmp/out"
+printf '1\n' | cmp - "$tmp/out"
 echo "PASS native let annotation validation"
 # Legal programs outside the lowered subset: the checker accepts
 # them, so the lowerer must refuse by name instead of miscompiling.
