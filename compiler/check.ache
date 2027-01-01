@@ -4211,6 +4211,24 @@ let mut init_depth = 0
 // over F functions cost F^2 comparisons on top of the walk.
 let mut init_stamp = [0]
 let mut init_stamp_gen = 1
+// Visit sequence numbers, and proven heights: the SCC depth bound
+// is loose inside cycles (exact height there is longest-simple-
+// path), so a safe function whose bound never fits would exact-
+// walk for every global. A successful exact expansion records
+// its measured peak height in init_proven[fi], which then prunes
+// like the bound. Recording is sound only when no callee was
+// skipped for a visit that predates the frame (that skip hides
+// height a standalone expansion would pay); visit sequence
+// numbers tell the two apart, and pruned callees contribute
+// their bound to the peak instead.
+let mut init_stamp_seq = [0]
+let mut init_visit_seq = 0
+let mut init_proven = [0]
+let mut init_nframes = 0
+let mut frame_entry_depth = [0]
+let mut frame_peak = [0]
+let mut frame_entry_seq = [0]
+let mut frame_min_skip_seq = [0]
 let mut init_scope = [""]
 let mut init_nscope = 0
 let mut init_frame_base = 0 // scope entries at or below this belong to callers
@@ -4238,15 +4256,33 @@ fn init_in_scope(name: string) -> bool {
 fn init_stamp_mark(fn_idx: int) {
     while len(init_stamp) <= fn_idx {
         push(init_stamp, 0)
+        push(init_stamp_seq, 0)
     }
     init_stamp[fn_idx] = init_stamp_gen
+    init_visit_seq += 1
+    init_stamp_seq[fn_idx] = init_visit_seq
 }
 
-fn init_walk_fn(fn_idx: int) {
+fn init_walk_fn(fi: int) {
+    let fn_idx = fn_node[fi]
     if fn_idx < len(init_stamp) && init_stamp[fn_idx] == init_stamp_gen {
         return
     }
     init_stamp_mark(fn_idx)
+    init_nframes += 1
+    let frame_idx = init_nframes
+    while len(frame_entry_depth) <= frame_idx {
+        push(frame_entry_depth, 0)
+        push(frame_peak, 0)
+        push(frame_entry_seq, 0)
+        push(frame_min_skip_seq, 0)
+    }
+    frame_entry_depth[frame_idx] = init_depth
+    frame_peak[frame_idx] = 0
+    // Own stamp is init_visit_seq; skips of this same function
+    // repeat standalone, so they must not block recording.
+    frame_entry_seq[frame_idx] = init_visit_seq - 1
+    frame_min_skip_seq[frame_idx] = 1000000000
     let saved = init_nscope
     let saved_base = init_frame_base
     init_frame_base = saved
@@ -4266,6 +4302,23 @@ fn init_walk_fn(fn_idx: int) {
     }
     init_nscope = saved
     init_frame_base = saved_base
+    init_nframes -= 1
+    if frame_min_skip_seq[frame_idx] > frame_entry_seq[frame_idx] &&
+       frame_peak[frame_idx] < init_proven[fi] {
+        init_proven[fi] = frame_peak[frame_idx]
+    }
+    if init_nframes > 0 {
+        let via = frame_entry_depth[frame_idx] -
+                  frame_entry_depth[init_nframes] + frame_peak[frame_idx]
+        if via > frame_peak[init_nframes] {
+            frame_peak[init_nframes] = via
+        }
+        if frame_min_skip_seq[frame_idx] <
+           frame_min_skip_seq[init_nframes] {
+            frame_min_skip_seq[init_nframes] =
+                frame_min_skip_seq[frame_idx]
+        }
+    }
 }
 
 
@@ -4306,6 +4359,7 @@ let mut init_sum_bound = [0]
 // Pruned roots for the current reach, stamped by function index
 // with init_stamp_gen; cover stamps mark one init_covered search.
 let mut init_root_stamp = [0]
+let mut init_root_seq = [0]
 let mut init_cover_stamp = [0]
 let mut init_cover_gen = 0
 
@@ -4518,7 +4572,9 @@ fn init_summaries_compute() {
     init_sum_max = [0]
     init_sum_bound = [0]
     init_root_stamp = [0]
+    init_root_seq = [0]
     init_cover_stamp = [0]
+    init_proven = [0]
     sum_edge_head = [0]
     sum_redge_head = [0]
     sum_edge_to = [0]
@@ -4534,7 +4590,9 @@ fn init_summaries_compute() {
         push(init_sum_max, 0)
         push(init_sum_bound, 0)
         push(init_root_stamp, 0)
+        push(init_root_seq, 0)
         push(init_cover_stamp, 0)
+        push(init_proven, 100000)
         push(sum_edge_head, 0)
         push(sum_redge_head, 0)
         fi += 1
@@ -4763,11 +4821,12 @@ fn init_summaries_compute() {
     init_sum_gen = init_gen
 }
 
-// True when some pruned root of this reach can reach fi: the
-// original walk expanded that root and marked fi visited, so a
-// call here is a no-op there even when fi's own depth bound does
-// not fit. Reverse-edge search, paid only on that path.
-fn init_covered(fi: int) -> bool {
+// Visit sequence of a pruned root of this reach that can reach
+// fi, or 0 when none does: the original walk expanded that root
+// and marked fi visited, so a call here is a no-op there even
+// when fi's own depth bound does not fit. Reverse-edge search,
+// paid only on that path.
+fn init_covered(fi: int) -> int {
     init_cover_gen += 1
     let mut stack = [0]
     let mut sp = 0
@@ -4778,7 +4837,7 @@ fn init_covered(fi: int) -> bool {
         sp -= 1
         let x = stack[sp]
         if init_root_stamp[x] == init_stamp_gen {
-            return true
+            return init_root_seq[x]
         }
         let mut e = sum_redge_head[x]
         while e > 0 {
@@ -4795,7 +4854,7 @@ fn init_covered(fi: int) -> bool {
             e = sum_redge_next[e]
         }
     }
-    return false
+    return 0
 }
 
 fn init_walk(idx: int) {
@@ -4806,6 +4865,12 @@ fn init_walk(idx: int) {
     if init_depth > 4096 { // call chains count here, not just nesting
         eprint("error: expression nesting too deep")
         exit(1)
+    }
+    if init_nframes > 0 {
+        let rel = init_depth - frame_entry_depth[init_nframes]
+        if rel > frame_peak[init_nframes] {
+            frame_peak[init_nframes] = rel
+        }
     }
     let kind = nkind[idx]
     if kind == "ident" {
@@ -4825,21 +4890,54 @@ fn init_walk(idx: int) {
            !is_struct(ntext[f]) {
             let fi = fn_find(ntext[f])
             // Skip the body only when the summary proves no
-            // reference can violate and the depth bound fits;
-            // anything else takes the exact walk. A pruned call
-            // stamps visited and records a pruned root, so a
-            // covered callee stays visited too (init_covered).
-            if fi > 0 && init_sum_max[fi] < init_current &&
-               init_depth + init_sum_bound[fi] <= 4096 {
+            // reference can violate and the depth bound (or a
+            // proven height) fits; anything else takes the exact
+            // walk. A pruned call stamps visited and records a
+            // pruned root, so a covered callee stays visited too
+            // (init_covered).
+            let mut eff = 100000
+            if fi > 0 {
+                eff = init_sum_bound[fi]
+                if init_proven[fi] < eff {
+                    eff = init_proven[fi]
+                }
+            }
+            if fi > 0 && fn_node[fi] < len(init_stamp) &&
+               init_stamp[fn_node[fi]] == init_stamp_gen {
+                if init_nframes > 0 &&
+                   init_stamp_seq[fn_node[fi]] <
+                       frame_min_skip_seq[init_nframes] {
+                    frame_min_skip_seq[init_nframes] =
+                        init_stamp_seq[fn_node[fi]]
+                }
+            } else if fi > 0 && init_sum_max[fi] < init_current &&
+                      init_depth + eff <= 4096 {
                 init_stamp_mark(fn_node[fi])
                 init_root_stamp[fi] = init_stamp_gen
-            } else if fi > 0 && init_sum_max[fi] < init_current &&
-                      !(fn_node[fi] < len(init_stamp) &&
-                        init_stamp[fn_node[fi]] == init_stamp_gen) &&
-                      init_covered(fi) {
-                init_stamp_mark(fn_node[fi])
+                init_root_seq[fi] = init_visit_seq
+                if init_nframes > 0 {
+                    let mut via = init_depth -
+                        frame_entry_depth[init_nframes] + eff
+                    if via > 100000 {
+                        via = 100000
+                    }
+                    if via > frame_peak[init_nframes] {
+                        frame_peak[init_nframes] = via
+                    }
+                }
+            } else if fi > 0 && init_sum_max[fi] < init_current {
+                let cover_seq = init_covered(fi)
+                if cover_seq > 0 {
+                    init_stamp_mark(fn_node[fi])
+                    if init_nframes > 0 &&
+                       cover_seq < frame_min_skip_seq[init_nframes] {
+                        frame_min_skip_seq[init_nframes] = cover_seq
+                    }
+                } else {
+                    init_walk_fn(fi)
+                }
             } else if fi > 0 {
-                init_walk_fn(fn_node[fi])
+                init_walk_fn(fi)
             }
         } else if nkind[f] != "ident" && nkind[f] != "field" {
             init_walk(f)
@@ -4907,6 +5005,7 @@ fn check_global_init_reach(init: int, gi: int) {
     init_stamp_gen += 1
     init_nscope = 0
     init_frame_base = 0
+    init_nframes = 0
     init_summaries_compute()
     init_walk(init)
 }
