@@ -896,6 +896,8 @@ static int infer(int idx) {
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"sqrt",4)) return TY_FLOAT;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"to_int",6)) return TY_INT;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"to_float",8)) return TY_FLOAT;
+                if (nodes[f].n==5 && !strncmp(nodes[f].s,"round",5)) return TY_FLOAT;
+                if (nodes[f].n==5 && !strncmp(nodes[f].s,"trunc",5)) return TY_FLOAT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) return TY_STR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"trim_start",10)) return TY_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"trim_end",8)) return TY_STR;
@@ -1692,6 +1694,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"to_float",8)) ||
                         (nodes[f].n==3 && !strncmp(nodes[f].s,"gcd",3)) ||
                         (nodes[f].n==3 && !strncmp(nodes[f].s,"lcm",3)) ||
+                        (nodes[f].n==5 && !strncmp(nodes[f].s,"round",5)) ||
+                        (nodes[f].n==5 && !strncmp(nodes[f].s,"trunc",5)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"ends_with",9)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"repeat",6)) ||
@@ -3006,6 +3010,7 @@ static void check_expr(int idx) {
                     {"gcd",2,{TY_INT,TY_INT,0}}, {"lcm",2,{TY_INT,TY_INT,0}},
                     {"sqrt",1,{TY_FLOAT,0,0}},
                     {"to_int",1,{TY_FLOAT,0,0}}, {"to_float",1,{TY_INT,0,0}},
+                    {"round",1,{TY_FLOAT,0,0}}, {"trunc",1,{TY_FLOAT,0,0}},
                     {"ends_with",2,{TY_STR,TY_STR,0}},
                     {"replace",3,{TY_STR,TY_STR,TY_STR}},
                     {"repeat",2,{TY_STR,TY_INT,0}},
@@ -3232,6 +3237,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "print","len","push","pop","remove_at","insert","clear","truncate","swap","read_file","write_file","arg","arg_count",
         "byte_at", "slice", "eprint", "exit", "map_new", "map_get", "map_get_or", "map_has", "map_set", "map_len", "join", "split", "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with", "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right", "upper", "lower", "map_keys", "parse_float", "str_float", "fields", "to_int", "to_float", "parse_int_or", "parse_float_or",
         "trim_start", "trim_end",
+        "round", "trunc",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","gcd","lcm","sort_strings","reverse","list_dir",
@@ -4479,6 +4485,18 @@ static void gen_program(int prog) {
            "  return (int64_t)x;\n"
            "}\n"
            "static __attribute__((unused)) double ache_to_float(int64_t v) { return (double)v; }\n"
+           "/* trunc drops the fraction toward zero; round is half away from\n"
+           "   zero, like C round. Both build on floor/ceil so no libm is\n"
+           "   needed, signed zero survives (trunc(-0.5) and round(-0.4) are\n"
+           "   -0), and values at and past 2^52 are already integral. */\n"
+           "static __attribute__((unused)) double ache_trunc(double x) { return x < 0 ? ache_ceil(x) : ache_floor(x); }\n"
+           "static __attribute__((unused)) double ache_round(double x) {\n"
+           "  if (!(x == x) || x == 0 || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x;\n"
+           "  double f = ache_floor(x);\n"
+           "  double d = x - f;\n"
+           "  double r = d < 0.5 ? f : d > 0.5 ? f + 1 : (x < 0 ? f : f + 1);\n"
+           "  return r == 0 && x < 0 ? -0.0 : r;\n"
+           "}\n"
            "/* Correctly rounded sqrt without libm: integer square root of the\n"
            "   scaled mantissa in __int128, rounded to nearest (a tie cannot\n"
            "   occur). nan (payload kept), inf and both zeros pass through;\n"

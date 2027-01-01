@@ -1095,9 +1095,9 @@ fn builtin_ret(name: string) -> int {
     if name == "to_bytes" {
         return 6
     }
-    if name == "parse_float" || name == "parse_float_or" ||
-       name == "floor" || name == "ceil" || name == "sqrt" ||
-       name == "to_float" {
+    if name == "parse_float" || name == "parse_float_or" || name == "floor" ||
+       name == "ceil" || name == "sqrt" || name == "to_float" ||
+       name == "round" || name == "trunc" {
         return 1
     }
     if name == "write_file" || name == "map_has" || name == "contains" ||
@@ -1454,6 +1454,7 @@ fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split", "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with", "map_get_or", "to_int", "to_float", "parse_int_or", "parse_float_or",
+                 "round", "trunc",
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "trim_start", "trim_end",
                  "upper", "lower",
@@ -1716,7 +1717,8 @@ fn builtin_arity(name: string) -> int {
        name == "is_hex_digit" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
        name == "floor" || name == "ceil" || name == "sqrt" ||
-       name == "to_int" || name == "to_float" {
+       name == "to_int" || name == "to_float" || name == "round" ||
+       name == "trunc" {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
@@ -1770,7 +1772,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     }
     if name == "str_float" || name == "is_nan" || name == "is_inf" ||
        name == "is_finite" || name == "floor" || name == "ceil" ||
-       name == "sqrt" || name == "to_int" {
+       name == "sqrt" || name == "to_int" || name == "round" ||
+       name == "trunc" {
         return 1
     }
     if name == "map_len" || name == "map_keys" {
@@ -4512,7 +4515,8 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "is_hex_digit" ||
            name == "is_nan" || name == "is_inf" || name == "is_finite" ||
            name == "floor" || name == "ceil" || name == "sqrt" ||
-           name == "to_int" || name == "to_float" ||
+           name == "to_int" || name == "to_float" || name == "round" ||
+           name == "trunc" ||
            name == "ends_with" || name == "replace" || name == "repeat" ||
            name == "gcd" || name == "lcm" ||
            name == "trim_chars" || name == "pad_left" ||
@@ -6208,6 +6212,18 @@ fn emit_prelude() {
     w("  return (int64_t)x;\n")
     w("}\n")
     w("static __attribute__((unused)) double ache_to_float(int64_t v) { return (double)v; }\n")
+    w("/* trunc drops the fraction toward zero; round is half away from\n")
+    w("   zero, like C round. Both build on floor/ceil so no libm is\n")
+    w("   needed, signed zero survives (trunc(-0.5) and round(-0.4) are\n")
+    w("   -0), and values at and past 2^52 are already integral. */\n")
+    w("static __attribute__((unused)) double ache_trunc(double x) { return x < 0 ? ache_ceil(x) : ache_floor(x); }\n")
+    w("static __attribute__((unused)) double ache_round(double x) {\n")
+    w("  if (!(x == x) || x == 0 || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x;\n")
+    w("  double f = ache_floor(x);\n")
+    w("  double d = x - f;\n")
+    w("  double r = d < 0.5 ? f : d > 0.5 ? f + 1 : (x < 0 ? f : f + 1);\n")
+    w("  return r == 0 && x < 0 ? -0.0 : r;\n")
+    w("}\n")
     w("/* Correctly rounded sqrt without libm: integer square root of the\n")
     w("   scaled mantissa in __int128, rounded to nearest (a tie cannot\n")
     w("   occur). nan (payload kept), inf and both zeros pass through;\n")
