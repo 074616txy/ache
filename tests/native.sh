@@ -433,6 +433,81 @@ cc -O1 "$tmp/search.c" -o "$tmp/search.ref"
 "$tmp/search.ref" >"$tmp/reference.out"
 cmp "$tmp/reference.out" "$tmp/actual.out"
 echo "PASS native search family differential"
+# upper, trim, trim_chars, is_alpha and is_space match the C
+# backend: ASCII-only case folding (high bytes pass through),
+# the trim/is_space set is exactly {space, tab, LF, CR} --
+# vertical tab and form feed are not space -- an empty cutset
+# is the identity, and the predicates answer false outside
+# their byte ranges, negative and oversized inputs included.
+cat >trimcase.ache <<'EOF'
+fn bit(b: bool) -> int {
+    if b { return 1 }
+    return 0
+}
+fn main() -> int {
+    print("[" + upper("") + "]")
+    let s = "AbC xYz09!@"
+    print(upper(s))
+    print(s)
+    print(upper("@az[\\]^_`az{"))
+    let hi = upper(chr(200) + "a" + chr(255) + "z")
+    print(len(hi))
+    print(byte_at(hi, 0))
+    print(byte_at(hi, 1))
+    print(byte_at(hi, 2))
+    print(byte_at(hi, 3))
+    print("[" + trim("") + "]")
+    print(len(trim(" \t\n\r ")))
+    print("[" + trim(" \t hello world \r\n") + "]")
+    print("[" + trim("  a b  ") + "]")
+    let vt = trim(chr(11) + "x" + chr(12))
+    print(len(vt))
+    print(byte_at(vt, 0))
+    print(byte_at(vt, 2))
+    print("[" + trim_chars("", "xy") + "]")
+    print("[" + trim_chars(" hello ", "") + "]")
+    print("[" + trim_chars("xyxhelloxy", "xy") + "]")
+    print(len(trim_chars("aaa", "a")))
+    print("[" + trim_chars("aabbaa", "ab") + "]")
+    print("[" + trim_chars("abca", "ac") + "]")
+    print("[" + trim_chars(" \t a \t", " \t") + "]")
+    print(bit(is_alpha(64)))
+    print(bit(is_alpha(65)))
+    print(bit(is_alpha(90)))
+    print(bit(is_alpha(91)))
+    print(bit(is_alpha(96)))
+    print(bit(is_alpha(97)))
+    print(bit(is_alpha(122)))
+    print(bit(is_alpha(123)))
+    print(bit(is_alpha(48)))
+    print(bit(is_alpha(0)))
+    print(bit(is_alpha(0 - 1)))
+    print(bit(is_alpha(256)))
+    print(bit(is_space(8)))
+    print(bit(is_space(9)))
+    print(bit(is_space(10)))
+    print(bit(is_space(11)))
+    print(bit(is_space(12)))
+    print(bit(is_space(13)))
+    print(bit(is_space(31)))
+    print(bit(is_space(32)))
+    print(bit(is_space(33)))
+    print(bit(is_space(0)))
+    print(bit(is_space(0 - 32)))
+    print(bit(is_space(288)))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 trimcase.ache trimcase.bin
+timeout 30 env -i PATH=/none ./trimcase.bin >"$tmp/actual.out"
+"$tmp/seed" check trimcase.ache >/dev/null
+"$tmp/seed" emit-c trimcase.ache >"$tmp/trimcase.c"
+cc -O1 "$tmp/trimcase.c" -o "$tmp/trimcase.ref"
+"$tmp/trimcase.ref" >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+printf '[]\nABC XYZ09!@\nAbC xYz09!@\n@AZ[\\]^_`AZ{\n4\n200\n65\n255\n90\n[]\n0\n[hello world]\n[a b]\n3\n11\n12\n[]\n[ hello ]\n[hello]\n0\n[]\n[b]\n[a]\n0\n1\n1\n0\n0\n1\n1\n0\n0\n0\n0\n0\n0\n1\n1\n0\n0\n1\n0\n1\n0\n0\n0\n0\n' \
+    | cmp - "$tmp/actual.out"
+echo "PASS native upper trim trim_chars is_alpha is_space differential"
 # Wrong-arity calls reject cleanly (rc 1, no output), as the
 # checker rejects them, instead of reading unset registers.
 while IFS='|' read -r name src; do
@@ -455,6 +530,16 @@ last_index_of|fn main() -> int { print(last_index_of("a")) return 0 }
 count|fn main() -> int { print(count("a", "b", "c")) return 0 }
 replace|fn main() -> int { print(replace("a", "b")) return 0 }
 lower|fn main() -> int { print(lower("a", "b")) return 0 }
+upper|fn main() -> int { print(upper("a", "b")) return 0 }
+upper|fn main() -> int { print(upper()) return 0 }
+trim|fn main() -> int { print(trim()) return 0 }
+trim|fn main() -> int { print(trim("a", "b")) return 0 }
+trim_chars|fn main() -> int { print(trim_chars("a")) return 0 }
+trim_chars|fn main() -> int { print(trim_chars("a", "b", "c")) return 0 }
+is_alpha|fn main() -> int { print(is_alpha()) return 0 }
+is_alpha|fn main() -> int { print(is_alpha(65, 66)) return 0 }
+is_space|fn main() -> int { print(is_space()) return 0 }
+is_space|fn main() -> int { print(is_space(32, 9)) return 0 }
 split|fn main() -> int { print(len(split(""))) return 0 }
 arg_count|fn main() -> int { print(arg_count(1)) return 0 }
 print|fn main() -> int { print() return 0 }
@@ -499,6 +584,15 @@ last_index_of|fn main() -> int { print(last_index_of(65, "a")) return 0 }
 count|fn main() -> int { print(count([1, 2], true)) return 0 }
 replace|fn main() -> int { print(replace("aaa", 65, "b")) return 0 }
 replace|fn main() -> int { print(replace("aaa", "a", 66)) return 0 }
+upper|fn main() -> int { print(upper(65)) return 0 }
+upper|fn main() -> int { print(upper(true)) return 0 }
+trim|fn main() -> int { print(trim(65)) return 0 }
+trim_chars|fn main() -> int { print(trim_chars(65, "a")) return 0 }
+trim_chars|fn main() -> int { print(trim_chars("aaa", 65)) return 0 }
+is_alpha|fn main() -> int { print(is_alpha("a")) return 0 }
+is_alpha|fn main() -> int { print(is_alpha(true)) return 0 }
+is_space|fn main() -> int { print(is_space(" ")) return 0 }
+is_space|fn main() -> int { print(is_space(1.5)) return 0 }
 KIND_EOF
 echo "PASS native string kind rejections"
 # Maps: the example must match its expected output, and each probe

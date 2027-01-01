@@ -1759,7 +1759,8 @@ fn native_arity(name: string) -> int {
        name == "make_executable" || name == "exit" || name == "print" ||
        name == "file_exists" || name == "is_dir" || name == "is_file" ||
        name == "file_size" ||
-       name == "eprint" || name == "lower" ||
+       name == "eprint" || name == "lower" || name == "upper" ||
+       name == "trim" || name == "is_alpha" || name == "is_space" ||
        name == "parse_float" || name == "str_float" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
        name == "floor" || name == "ceil" || name == "sqrt" ||
@@ -1767,7 +1768,8 @@ fn native_arity(name: string) -> int {
        name == "map_len" || name == "map_keys" { return 1 }
     if name == "push" || name == "byte_at" || name == "contains" ||
        name == "index_of" || name == "last_index_of" ||
-       name == "count" || name == "write_bytes" || name == "split" ||
+       name == "count" || name == "trim_chars" ||
+       name == "write_bytes" || name == "split" ||
        name == "join" || name == "map_get" || name == "min" ||
        name == "max" ||
        name == "map_has" { return 2 }
@@ -2206,11 +2208,27 @@ fn call_native(i: int, stmt_pos: int) -> int {
         } else {
             fail_native(name + " type")
         }
-    } else if name == "lower" {
+    } else if name == "lower" || name == "upper" ||
+              name == "trim" {
         check_arity(name, nargs, 1)
-        if k != 2 { fail_native("lower type") }
-        emit_call(rt[33])
+        if k != 2 { fail_native(name + " type") }
+        if name == "lower" { emit_call(rt[33]) }
+        else if name == "upper" { emit_call(rt[44]) }
+        else { emit_call(rt[45]) }
         return 2
+    } else if name == "trim_chars" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 {
+            fail_native("trim_chars type")
+        }
+        emit_call(rt[46])
+        return 2
+    } else if name == "is_alpha" || name == "is_space" {
+        check_arity(name, nargs, 1)
+        if k != 1 { fail_native(name + " type") }
+        if name == "is_alpha" { emit_call(rt[47]) }
+        else { emit_call(rt[48]) }
+        return 6
     } else if name == "replace" {
         check_arity(name, nargs, 3)
         if k != 2 || kinds[1] != 2 || kinds[2] != 2 {
@@ -3797,6 +3815,16 @@ fn native_runtime() {
     emit_case(rt[4], rt[2], false)
     label_define(rt[34])
     emit_replace(rt[4], rt[2], rt[3], trap("replace: result too large"))
+    label_define(rt[44])
+    emit_case(rt[4], rt[2], true)
+    label_define(rt[45])
+    emit_trim(rt[4], rt[2], rt[3])
+    label_define(rt[46])
+    emit_trim_chars(rt[4], rt[2], rt[3])
+    label_define(rt[47])
+    emit_is_alpha()
+    label_define(rt[48])
+    emit_is_space()
     native_arrays()
     native_io()
     native_maps()
@@ -4107,9 +4135,10 @@ fn lower_program(prog: int) {
     // rt[35] is the copy(map) clone defined in native_maps;
     // rt[36] is the index-store address entry in native_arrays,
     // rt[37..40] are the stat probes defined in native_io,
-    // rt[41] is is_hex_digit in native_runtime, and rt[42..43]
-    // are the string last_index_of and count.
-    while i < 44 { push(rt, label_new()) i += 1 }
+    // rt[41] is is_hex_digit in native_runtime, rt[42..43] are
+    // the string last_index_of and count, and rt[44..48] are
+    // upper, trim, trim_chars, is_alpha and is_space.
+    while i < 49 { push(rt, label_new()) i += 1 }
     register_float_runtime()
     collect_native(prog)
     if cc_decl_count != 0 && cc_decl_count != 22 {
