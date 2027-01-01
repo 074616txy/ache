@@ -5311,6 +5311,13 @@ fn gen_program(prog: int) {
 
 // Runtime prelude, byte-identical to the seed gen_program header.
 fn emit_prelude() {
+    // The prelude is POSIX C (sigaltstack, nanosleep, dirent, ...):
+    // under a strict -std=c11 the headers hide those declarations
+    // unless the feature-test macro asks for POSIX 2008
+    // with XSI first (sigaltstack/SA_ONSTACK are XSI).
+    w("#ifndef _XOPEN_SOURCE\n")
+    w("#define _XOPEN_SOURCE 700\n")
+    w("#endif\n")
     w("#include <stdio.h>\n")
     w("#include <stdint.h>\n")
     w("#include <stdbool.h>\n")

@@ -2642,7 +2642,7 @@ static void check_expr(int idx) {
                 check_die("array index must be int", "[]", 2);
             break;
         }
-        case N_ARRAY:
+        case N_ARRAY: {
             int elem_ty = TY_UNKNOWN;
             for (int c = nd->child; c >= 0; c = nodes[c].next) {
                 check_expr(c);
@@ -2653,6 +2653,7 @@ static void check_expr(int idx) {
                     check_die("array elements must be all int or all string", "[]", 2);
             }
             break;
+        }
         case N_BIN: {
             int a = nd->child, b = nodes[a].next;
             int is_assign = (nd->n==1 && nd->s[0]=='=') ||
@@ -3592,7 +3593,12 @@ static void check_program(int prog) {
 static void gen_program(int prog) {
     register_structs(prog);
     check_program(prog); /* also registers fn return types for infer() */
-    printf("#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdarg.h>\n"
+    /* The prelude is POSIX C (sigaltstack, nanosleep, dirent, ...):
+       under a strict -std=c11 the headers hide those declarations
+       unless the feature-test macro asks for POSIX 2008
+       with XSI first (sigaltstack/SA_ONSTACK are XSI). */
+    printf("#ifndef _XOPEN_SOURCE\n#define _XOPEN_SOURCE 700\n#endif\n"
+           "#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdarg.h>\n"
            "#include <string.h>\n#include <stdlib.h>\n#include <sys/stat.h>\n"
            "#include <time.h>\n#include <errno.h>\n"
            "#include <signal.h>\n"
