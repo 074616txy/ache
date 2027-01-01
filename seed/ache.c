@@ -4432,7 +4432,9 @@ static void check_expr(int idx) {
     }
     check_depth--;
 }
+static void init_gen_bump(void); /* defined with the init summaries */
 static void register_structs(int prog) {
+    init_gen_bump(); /* summary tables reset below */
     infer_generation_bump(); /* struct/field/variant tables reset below */
     nstruct_syms = 0; nfield_syms = 0; nvariant_syms = 0;
     sym_index_reset(&struct_idx); sym_index_reset(&field_idx);
@@ -4679,7 +4681,12 @@ static int block_returns(int idx) {
    (index >= init_current), directly or through further calls. Locals,
    parameters, loop variables and match binders shadow globals. */
 static int init_current, init_depth;
-static int *init_visited, init_nvisited, init_visited_cap;
+/* Visited functions for the current reach, as a generation stamp
+   per declaration node: membership was a linear scan, so a reach
+   over F functions cost F^2 comparisons on top of the walk. */
+static unsigned *init_stamp;
+static int init_stamp_cap;
+static unsigned init_stamp_gen = 1;
 static const char **init_scope;
 static size_t *init_scope_n;
 static int init_nscope, init_scope_cap;
@@ -4701,15 +4708,24 @@ static int init_in_scope(const char *s, size_t n) {
     return 0;
 }
 static void init_walk(int idx);
-static void init_walk_fn(int fn) {
-    for (int i = 0; i < init_nvisited; i++)
-        if (init_visited[i] == fn) return;
-    if (init_nvisited == init_visited_cap) {
-        init_visited_cap = init_visited_cap ? init_visited_cap * 2 : 64;
-        init_visited = realloc(init_visited, sizeof(int) * init_visited_cap);
-        if (!init_visited) exit(1);
+static void init_stamp_mark(int fn) {
+    if (fn >= init_stamp_cap) {
+        int cap = init_stamp_cap ? init_stamp_cap : 256;
+        while (cap <= fn) cap *= 2;
+        init_stamp = realloc(init_stamp, sizeof(unsigned) * cap);
+        if (!init_stamp) { fprintf(stderr, "out of memory\n"); exit(1); }
+        memset(init_stamp + init_stamp_cap, 0,
+               sizeof(unsigned) * (cap - init_stamp_cap));
+        init_stamp_cap = cap;
     }
-    init_visited[init_nvisited++] = fn;
+    init_stamp[fn] = init_stamp_gen;
+}
+static int init_stamped(int fn) {
+    return fn < init_stamp_cap && init_stamp[fn] == init_stamp_gen;
+}
+static void init_walk_fn(int fn) {
+    if (init_stamped(fn)) return;
+    init_stamp_mark(fn);
     int saved = init_nscope;
     int saved_base = init_frame_base;
     init_frame_base = saved;
@@ -4722,6 +4738,408 @@ static void init_walk_fn(int fn) {
     init_nscope = saved;
     init_frame_base = saved_base;
 }
+
+/* Per-function summaries for the reach walk, computed once per
+   program after registration completes. Rewalking the reachable
+   call graph for every global initializer made checking quadratic
+   in globals x functions (2000 globals calling a 600-deep chain
+   took ~1.2s of seed CPU, almost all of it re-walking bodies that
+   had already passed at a stricter threshold).
+
+   For each function: sum_max is the largest global index it can
+   touch, directly or through callees, counting only references
+   its own frame does not shadow; sum_bound is a sound upper bound
+   on the init_depth expansion of walking its body. A call from an
+   initializer may skip the body when sum_max < init_current (no
+   reference can violate) and the depth bound fits under the 4096
+   guard; otherwise the exact walk below runs unchanged, so the
+   first diagnostic, its position, and depth-guard deaths are
+   byte-identical to the uncached walk. Cycles are handled by
+   condensing strongly connected components: a naive memo would
+   cache a function whose walk pruned a back-edge and miss the
+   globals behind it. Summaries depend only on the AST and the
+   global/function/struct name tables, all final before the init
+   loop; init_gen is bumped at register_structs and check_program
+   entry and again before the init loop, so no summary computed
+   against partial tables can be reused. infer_generation cannot
+   key this: it bumps between every pair of reaches. */
+#define INIT_SUM_BIG 100000
+static unsigned init_gen = 1;
+static unsigned init_sum_gen;
+static int *init_sum_max, *init_sum_bound, init_sum_cap;
+static void init_gen_bump(void) { if (++init_gen == 0) init_gen = 1; }
+
+/* Scope for the summary walk: one frame at a time, name -> count
+   in a hash table (the exact walk keeps its linear scan; it only
+   scans when a reference is already at or past init_current,
+   while the summary walk checks every global reference in every
+   body once, where a scan per reference is quadratic in lets). */
+typedef struct { const char *s; size_t n; int count; } InitScopeEnt;
+static InitScopeEnt *sum_scope_tab;
+static int sum_scope_cap, sum_scope_used;
+static const char **sum_scope;
+static size_t *sum_scope_n;
+static int sum_nscope, sum_scope_stack_cap;
+static unsigned long long sum_name_hash(const char *s, size_t n) {
+    unsigned long long h = 1469598103934665603ULL ^ n;
+    for (size_t i = 0; i < n; i++) {
+        h ^= (unsigned char)s[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+static InitScopeEnt *sum_scope_slot(const char *s, size_t n, int create) {
+    if (!sum_scope_cap) {
+        if (!create) return 0;
+        sum_scope_cap = 256;
+        sum_scope_tab = calloc(sum_scope_cap, sizeof(InitScopeEnt));
+        if (!sum_scope_tab) { fprintf(stderr, "out of memory\n"); exit(1); }
+    }
+    if (create && (sum_scope_used + 1) * 2 > sum_scope_cap) {
+        int cap = sum_scope_cap * 2;
+        InitScopeEnt *tab = calloc(cap, sizeof(InitScopeEnt));
+        if (!tab) { fprintf(stderr, "out of memory\n"); exit(1); }
+        for (int i = 0; i < sum_scope_cap; i++) {
+            if (!sum_scope_tab[i].s || !sum_scope_tab[i].count) continue;
+            unsigned long long h = sum_name_hash(sum_scope_tab[i].s,
+                                                 sum_scope_tab[i].n);
+            int j = (int)(h & (unsigned)(cap - 1));
+            while (tab[j].s) j = (j + 1) & (cap - 1);
+            tab[j] = sum_scope_tab[i];
+        }
+        free(sum_scope_tab);
+        sum_scope_tab = tab;
+        sum_scope_cap = cap;
+        sum_scope_used = 0;
+        for (int i = 0; i < cap; i++) if (tab[i].s) sum_scope_used++;
+    }
+    unsigned long long h = sum_name_hash(s, n);
+    int i = (int)(h & (unsigned)(sum_scope_cap - 1));
+    while (sum_scope_tab[i].s) {
+        if (sum_scope_tab[i].n == n &&
+            !strncmp(sum_scope_tab[i].s, s, n))
+            return &sum_scope_tab[i];
+        i = (i + 1) & (sum_scope_cap - 1);
+    }
+    if (!create) return 0;
+    sum_scope_tab[i].s = s;
+    sum_scope_tab[i].n = n;
+    sum_scope_tab[i].count = 0;
+    sum_scope_used++;
+    return &sum_scope_tab[i];
+}
+static int sum_in_scope(const char *s, size_t n) {
+    InitScopeEnt *e = sum_scope_slot(s, n, 0);
+    return e && e->count > 0;
+}
+static void sum_scope_push(const char *s, size_t n) {
+    if (sum_nscope == sum_scope_stack_cap) {
+        sum_scope_stack_cap = sum_scope_stack_cap ? sum_scope_stack_cap * 2 : 64;
+        sum_scope = realloc(sum_scope, sizeof(char*) * sum_scope_stack_cap);
+        sum_scope_n = realloc(sum_scope_n, sizeof(size_t) * sum_scope_stack_cap);
+        if (!sum_scope || !sum_scope_n) {
+            fprintf(stderr, "out of memory\n"); exit(1);
+        }
+    }
+    sum_scope[sum_nscope] = s;
+    sum_scope_n[sum_nscope] = n;
+    sum_nscope++;
+    sum_scope_slot(s, n, 1)->count++;
+}
+static void sum_scope_truncate(int to) {
+    while (sum_nscope > to) {
+        sum_nscope--;
+        sum_scope_slot(sum_scope[sum_nscope], sum_scope_n[sum_nscope], 0)->count--;
+    }
+}
+
+/* Call-graph edges for the summary computation. */
+static int *sum_edge_head, *sum_edge_to, *sum_edge_next;
+static int *sum_redge_head, *sum_redge_to, *sum_redge_next;
+static int sum_nedge, sum_edge_cap;
+static int sum_cur, sum_direct, sum_unknown, sum_depth, sum_lcall;
+static void sum_add_edge(int from, int to) {
+    if (sum_nedge == sum_edge_cap) {
+        sum_edge_cap = sum_edge_cap ? sum_edge_cap * 2 : 256;
+        sum_edge_to = realloc(sum_edge_to, sizeof(int) * sum_edge_cap);
+        sum_edge_next = realloc(sum_edge_next, sizeof(int) * sum_edge_cap);
+        sum_redge_to = realloc(sum_redge_to, sizeof(int) * sum_edge_cap);
+        sum_redge_next = realloc(sum_redge_next, sizeof(int) * sum_edge_cap);
+        if (!sum_edge_to || !sum_edge_next || !sum_redge_to || !sum_redge_next) {
+            fprintf(stderr, "out of memory\n"); exit(1);
+        }
+    }
+    sum_edge_to[sum_nedge] = to;
+    sum_edge_next[sum_nedge] = sum_edge_head[from];
+    sum_edge_head[from] = sum_nedge;
+    sum_redge_to[sum_nedge] = from;
+    sum_redge_next[sum_nedge] = sum_redge_head[to];
+    sum_redge_head[to] = sum_nedge;
+    sum_nedge++;
+}
+/* Walk one function body the way init_walk would, but collect
+   instead of dying: the largest unshadowed global index touched,
+   an edge per user-function call, and the body's own walk height
+   (callee expansions excluded). Returns the height. A body nested
+   past the depth guard marks the summary unknown rather than
+   dying: unreachable functions must not error, and a reachable
+   one falls back to the exact walk, which dies as before. */
+static int sum_walk(int idx) {
+    if (idx < 0) return 0;
+    if (++sum_depth > 4096) {
+        sum_unknown = 1;
+        sum_depth--;
+        return INIT_SUM_BIG;
+    }
+    Node *nd = &nodes[idx];
+    int h = 1;
+    switch (nd->kind) {
+        case N_IDENT: {
+            int gi = sym_index_find(&global_idx, global_syms, nglobal_syms,
+                                    0, 0, nd->s, nd->n);
+            if (gi > sum_direct && !sum_in_scope(nd->s, nd->n))
+                sum_direct = gi;
+            break;
+        }
+        case N_CALL: {
+            int f = nd->child;
+            for (int a = nodes[f].next; a >= 0; a = nodes[a].next) {
+                int ch = 1 + sum_walk(a);
+                if (ch > h) h = ch;
+            }
+            if (nodes[f].kind == N_IDENT &&
+                !is_builtin_name(nodes[f].s, nodes[f].n) &&
+                !is_struct(nodes[f].s, nodes[f].n)) {
+                int fi = sym_index_find(&check_fn_idx, check_fns, ncheck_fns,
+                                        0, 0, nodes[f].s, nodes[f].n);
+                if (fi >= 0) {
+                    sum_add_edge(sum_cur, fi);
+                    if (sum_depth > sum_lcall) sum_lcall = sum_depth;
+                }
+            } else if (nodes[f].kind != N_IDENT && nodes[f].kind != N_FIELD) {
+                int ch = 1 + sum_walk(f);
+                if (ch > h) h = ch;
+            }
+            break;
+        }
+        case N_FIELD: {
+            int ch = 1 + sum_walk(nd->child);
+            if (ch > h) h = ch;
+            break;
+        }
+        case N_MATCH: {
+            int ch = 1 + sum_walk(nd->child);
+            if (ch > h) h = ch;
+            for (int arm = nodes[nd->child].next; arm >= 0; arm = nodes[arm].next) {
+                int pat = nodes[arm].child, body = nodes[pat].next;
+                int saved = sum_nscope;
+                if (nodes[pat].kind == N_CALL) {
+                    int bind = nodes[nodes[pat].child].next;
+                    if (bind >= 0 && nodes[bind].kind == N_IDENT &&
+                        !(nodes[bind].n == 1 && nodes[bind].s[0] == '_'))
+                        sum_scope_push(nodes[bind].s, nodes[bind].n);
+                }
+                ch = 1 + sum_walk(body);
+                if (ch > h) h = ch;
+                sum_scope_truncate(saved);
+            }
+            break;
+        }
+        case N_LET: {
+            int ch = 1 + sum_walk(nd->child);
+            if (ch > h) h = ch;
+            sum_scope_push(nd->s, nd->n);
+            break;
+        }
+        case N_BLOCK: {
+            int saved = sum_nscope;
+            for (int c = nd->child; c >= 0; c = nodes[c].next) {
+                int ch = 1 + sum_walk(c);
+                if (ch > h) h = ch;
+            }
+            sum_scope_truncate(saved);
+            break;
+        }
+        case N_FOR: {
+            int saved = sum_nscope;
+            int ch = 1 + sum_walk(child_at(idx, 0));
+            if (ch > h) h = ch;
+            sum_scope_push(nd->s, nd->n);
+            ch = 1 + sum_walk(child_at(idx, 1));
+            if (ch > h) h = ch;
+            sum_scope_truncate(saved);
+            break;
+        }
+        case N_LAMBDA:
+            break; /* not walked, exactly as in init_walk */
+        case N_PARAM: case N_INT: case N_FLOAT: case N_STRING:
+        case N_BOOL: case N_NIL: case N_BREAK: case N_CONTINUE:
+            break;
+        default:
+            for (int c = nd->child; c >= 0; c = nodes[c].next) {
+                int ch = 1 + sum_walk(c);
+                if (ch > h) h = ch;
+            }
+            break;
+    }
+    sum_depth--;
+    return h > INIT_SUM_BIG ? INIT_SUM_BIG : h;
+}
+static void init_summaries_compute(void) {
+    if (init_sum_gen == init_gen) return;
+    int n = ncheck_fns;
+    if (n > init_sum_cap) {
+        int cap = init_sum_cap ? init_sum_cap : 64;
+        while (cap < n) cap *= 2;
+        init_sum_max = realloc(init_sum_max, sizeof(int) * cap);
+        init_sum_bound = realloc(init_sum_bound, sizeof(int) * cap);
+        sum_edge_head = realloc(sum_edge_head, sizeof(int) * cap);
+        sum_redge_head = realloc(sum_redge_head, sizeof(int) * cap);
+        if (!init_sum_max || !init_sum_bound || !sum_edge_head || !sum_redge_head) {
+            fprintf(stderr, "out of memory\n"); exit(1);
+        }
+        init_sum_cap = cap;
+    }
+    int *direct = malloc(sizeof(int) * (n ? n : 1));
+    int *local_leaf = malloc(sizeof(int) * (n ? n : 1));
+    int *local_call = malloc(sizeof(int) * (n ? n : 1));
+    if (!direct || !local_leaf || !local_call) {
+        fprintf(stderr, "out of memory\n"); exit(1);
+    }
+    for (int i = 0; i < n; i++) sum_edge_head[i] = sum_redge_head[i] = -1;
+    sum_nedge = 0;
+    for (int fi = 0; fi < n; fi++) {
+        int fn = check_fns[fi].id;
+        sum_cur = fi;
+        sum_direct = -1;
+        sum_unknown = 0;
+        sum_depth = 0;
+        sum_lcall = 0;
+        sum_nscope = 0;
+        for (int p = nodes[fn].child; p >= 0; p = nodes[p].next)
+            if (nodes[p].kind == N_PARAM &&
+                !(nodes[p].n == 2 && !strncmp(nodes[p].s, "->", 2)))
+                sum_scope_push(nodes[p].s, nodes[p].n);
+        int h = 0;
+        for (int p = nodes[fn].child; p >= 0; p = nodes[p].next)
+            if (nodes[p].kind == N_BLOCK) {
+                int bh = sum_walk(p);
+                if (bh > h) h = bh;
+            }
+        sum_scope_truncate(0);
+        direct[fi] = sum_unknown ? INIT_SUM_BIG : sum_direct;
+        local_leaf[fi] = sum_unknown ? INIT_SUM_BIG : h;
+        local_call[fi] = sum_unknown ? INIT_SUM_BIG : sum_lcall;
+    }
+    /* Kosaraju: finishing order on the call graph, then components
+       on the reversed graph. Components come out in topological
+       order (callers before callees), so the DP below runs from
+       the last component backwards and every successor component
+       is already summarized. */
+    char *seen = calloc(n ? n : 1, 1);
+    int *order = malloc(sizeof(int) * (n ? n : 1));
+    int *comp = malloc(sizeof(int) * (n ? n : 1));
+    int *members = malloc(sizeof(int) * (n ? n : 1));
+    int *stack_v = malloc(sizeof(int) * (n ? n : 1));
+    int *stack_e = malloc(sizeof(int) * (n ? n : 1));
+    if (!seen || !order || !comp || !members || !stack_v || !stack_e) {
+        fprintf(stderr, "out of memory\n"); exit(1);
+    }
+    int norder = 0;
+    for (int s = 0; s < n; s++) {
+        if (seen[s]) continue;
+        int sp = 0;
+        seen[s] = 1;
+        stack_v[sp] = s; stack_e[sp] = sum_edge_head[s]; sp++;
+        while (sp > 0) {
+            int v = stack_v[sp - 1];
+            int e = stack_e[sp - 1];
+            if (e >= 0) {
+                stack_e[sp - 1] = sum_edge_next[e];
+                int to = sum_edge_to[e];
+                if (!seen[to]) {
+                    seen[to] = 1;
+                    stack_v[sp] = to; stack_e[sp] = sum_edge_head[to]; sp++;
+                }
+            } else {
+                order[norder++] = v;
+                sp--;
+            }
+        }
+    }
+    for (int i = 0; i < n; i++) comp[i] = -1;
+    int *comp_start = malloc(sizeof(int) * (n + 1));
+    int *comp_max = malloc(sizeof(int) * (n ? n : 1));
+    int *comp_bound = malloc(sizeof(int) * (n ? n : 1));
+    if (!comp_start || !comp_max || !comp_bound) {
+        fprintf(stderr, "out of memory\n"); exit(1);
+    }
+    int ncomp = 0, nmembers = 0;
+    for (int oi = n - 1; oi >= 0; oi--) {
+        int v = order[oi];
+        if (comp[v] >= 0) continue;
+        comp_start[ncomp] = nmembers;
+        int sp = 0;
+        comp[v] = ncomp;
+        stack_v[sp++] = v;
+        while (sp > 0) {
+            int x = stack_v[--sp];
+            members[nmembers++] = x;
+            for (int e = sum_redge_head[x]; e >= 0; e = sum_redge_next[e]) {
+                int from = sum_redge_to[e];
+                if (comp[from] < 0) {
+                    comp[from] = ncomp;
+                    stack_v[sp++] = from;
+                }
+            }
+        }
+        ncomp++;
+    }
+    comp_start[ncomp] = nmembers;
+    for (int ci = ncomp - 1; ci >= 0; ci--) {
+        int cmax = -1, sum_call = 0, max_leaf = 0, succ_bound = 0;
+        int cyclic = comp_start[ci + 1] - comp_start[ci] > 1;
+        for (int mi = comp_start[ci]; mi < comp_start[ci + 1]; mi++) {
+            int m = members[mi];
+            if (direct[m] > cmax) cmax = direct[m];
+            if (local_leaf[m] > max_leaf) max_leaf = local_leaf[m];
+            sum_call += local_call[m];
+            if (sum_call > INIT_SUM_BIG) sum_call = INIT_SUM_BIG;
+            for (int e = sum_edge_head[m]; e >= 0; e = sum_edge_next[e]) {
+                int cw = comp[sum_edge_to[e]];
+                if (cw == ci) { cyclic = 1; continue; }
+                if (comp_max[cw] > cmax) cmax = comp_max[cw];
+                if (comp_bound[cw] > succ_bound) succ_bound = comp_bound[cw];
+            }
+        }
+        comp_max[ci] = cmax;
+        /* Depth bound, split so a deep leaf in one member does
+           not multiply across a cycle: an expansion path visits
+           each component member at most once (visited stamp), so
+           internal call sites contribute their call depths once
+           each, the final leaf contributes the largest leaf
+           height, and an exit edge adds the successor bound.
+           A lone acyclic function is the tight special case. */
+        int bound;
+        if (cyclic) {
+            int tail = max_leaf > succ_bound ? max_leaf : succ_bound;
+            bound = sum_call + tail;
+        } else {
+            int via_call = sum_call + succ_bound;
+            bound = max_leaf > via_call ? max_leaf : via_call;
+        }
+        comp_bound[ci] = bound > INIT_SUM_BIG ? INIT_SUM_BIG : bound;
+    }
+    for (int fi = 0; fi < n; fi++) {
+        init_sum_max[fi] = comp_max[comp[fi]];
+        init_sum_bound[fi] = comp_bound[comp[fi]];
+    }
+    free(direct); free(local_leaf); free(local_call); free(seen); free(order); free(comp);
+    free(members); free(stack_v); free(stack_e);
+    free(comp_start); free(comp_max); free(comp_bound);
+    init_sum_gen = init_gen;
+}
+
 static void init_walk(int idx) {
     if (idx < 0) return;
     if (++init_depth > 4096) { /* call chains count here, not just nesting */
@@ -4748,7 +5166,18 @@ static void init_walk(int idx) {
                 !is_struct(nodes[f].s, nodes[f].n)) {
                 int fi = sym_index_find(&check_fn_idx, check_fns, ncheck_fns,
                                         0, 0, nodes[f].s, nodes[f].n);
-                if (fi >= 0) init_walk_fn(check_fns[fi].id);
+                /* Skip the body only when the summary proves no
+                   reference can violate and the depth bound fits;
+                   anything else takes the exact walk. A pruned call
+                   still stamps visited, exactly as expansion does:
+                   a later deeper call in the same reach is a no-op
+                   in the original walk, and re-expanding it here
+                   could die on depth the original never reached. */
+                if (fi >= 0 && init_sum_max[fi] < init_current &&
+                    init_depth + init_sum_bound[fi] <= 4096)
+                    init_stamp_mark(check_fns[fi].id);
+                else if (fi >= 0)
+                    init_walk_fn(check_fns[fi].id);
             } else if (nodes[f].kind != N_IDENT && nodes[f].kind != N_FIELD) {
                 init_walk(f);
             }
@@ -4812,12 +5241,17 @@ static void init_walk(int idx) {
 static void check_global_init_reach(int init, int gi) {
     init_current = gi;
     init_depth = 0;
-    init_nvisited = 0;
+    if (++init_stamp_gen == 0) {
+        memset(init_stamp, 0, sizeof(unsigned) * init_stamp_cap);
+        init_stamp_gen = 1;
+    }
     init_nscope = 0;
     init_frame_base = 0;
+    init_summaries_compute();
     init_walk(init);
 }
 static void check_program(int prog) {
+    init_gen_bump(); /* check-fn/fn/global tables reset below */
     infer_generation_bump(); /* check-fn/fn/global tables reset below */
     ncheck_fns = 0;
     nfn_syms = 0;
@@ -4995,6 +5429,7 @@ static void check_program(int prog) {
         }
     }
     if (mains != 1) { fprintf(stderr, "error: program needs exactly one main\n"); exit(1); }
+    init_gen_bump(); /* registration complete: summaries may compute */
     /* Global initializers run in source order at the top of main, so
        each may reference earlier globals (already initialized) but not
        later ones. Check them in that order and record the real type. */
