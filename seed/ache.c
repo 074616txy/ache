@@ -93,6 +93,42 @@ static const char *keywords[] = {
     "fn","let","mut","if","else","while","for","in","return","use",
     "struct","enum","match","true","false","nil","break","continue",0
 };
+static int is_keyword(const char *s, size_t n) {
+    /* Length, then first byte: within a length the first byte
+       names at most one keyword (if/in and else/enum split on
+       the second), so a non-keyword exits on the switch instead
+       of walking every memcmp in its bucket. */
+    switch (n) {
+    case 2: switch (s[0]) {
+        case 'f': return s[1] == 'n';
+        case 'i': return s[1] == 'f' || s[1] == 'n';
+        default: return 0; }
+    case 3: switch (s[0]) {
+        case 'l': return !memcmp(s + 1, "et", 2);
+        case 'm': return !memcmp(s + 1, "ut", 2);
+        case 'f': return !memcmp(s + 1, "or", 2);
+        case 'u': return !memcmp(s + 1, "se", 2);
+        case 'n': return !memcmp(s + 1, "il", 2);
+        default: return 0; }
+    case 4: switch (s[0]) {
+        case 'e': return s[1] == 'l' ? !memcmp(s + 2, "se", 2)
+                                     : s[1] == 'n' && !memcmp(s + 2, "um", 2);
+        case 't': return !memcmp(s + 1, "rue", 3);
+        default: return 0; }
+    case 5: switch (s[0]) {
+        case 'w': return !memcmp(s + 1, "hile", 4);
+        case 'm': return !memcmp(s + 1, "atch", 4);
+        case 'f': return !memcmp(s + 1, "alse", 4);
+        case 'b': return !memcmp(s + 1, "reak", 4);
+        default: return 0; }
+    case 6: switch (s[0]) {
+        case 'r': return !memcmp(s + 1, "eturn", 5);
+        case 's': return !memcmp(s + 1, "truct", 5);
+        default: return 0; }
+    case 8: return !memcmp(s, "continue", 8);
+    default: return 0;
+    }
+}
 static int peek(void) { return pos < srclen ? (unsigned char)src[pos] : 0; }
 static int peek2(void) { return pos + 1 < srclen ? (unsigned char)src[pos+1] : 0; }
 /* Line terminators are LF, CR, and CRLF counted once: a CR
@@ -114,6 +150,35 @@ static int adv(void) {
    escape spells the same byte), so it advances the column only,
    exactly as the Ache lexer mirrors count it. */
 static void adv_col(void) { if (peek()) { pos++; col_no++; prev_cr = 0; } }
+/* Operator dispatch on bytes: no ops arrays rebuilt on the
+   stack per operator token, no strchr scans. The two-byte set
+   includes &= |= ^= and the three-byte <<= >>=, longest first. */
+static int is_ops2(int c, int d) {
+    switch (c) {
+    case '=': return d == '=' || d == '>';
+    case '!': return d == '=';
+    case '<': return d == '=' || d == '<';
+    case '>': return d == '=' || d == '>';
+    case '&': return d == '&' || d == '=';
+    case '|': return d == '|' || d == '=';
+    case '^': return d == '=';
+    case '-': return d == '>' || d == '=';
+    case '?': return d == '.';
+    case '.': return d == '.';
+    case '+': case '*': case '/': case '%': return d == '=';
+    default: return 0;
+    }
+}
+static int is_single_op(int c) {
+    switch (c) {
+    case '(': case ')': case '{': case '}': case '[': case ']':
+    case ',': case ':': case ';': case '.': case '=': case '<':
+    case '>': case '+': case '-': case '*': case '/': case '%':
+    case '!': case '?': case '|': case '&': case '^': case '~':
+        return 1;
+    default: return 0;
+    }
+}
 static void push_tok(int kind, int l, int c, const char *s, size_t n) {
     if (ntoks == toks_cap) { toks_cap = toks_cap*2 + 256; toks = realloc(toks, toks_cap*sizeof(Token)); }
     toks[ntoks++] = (Token){kind, l, c, s, n};
@@ -121,8 +186,15 @@ static void push_tok(int kind, int l, int c, const char *s, size_t n) {
 static void lex_all(void) {
     if (srclen >= 3 && (unsigned char)src[0]==0xEF &&
         (unsigned char)src[1]==0xBB && (unsigned char)src[2]==0xBF) pos = 3;
-    for (size_t i = pos; i < srclen; i++)
-        if (src[i] == 0) { fprintf(stderr, "error: NUL byte in "); print_escaped_str(stderr, src_path); fprintf(stderr, "\n"); exit(1); }
+    if (memchr(src + pos, 0, srclen - pos)) {
+        fprintf(stderr, "error: NUL byte in "); print_escaped_str(stderr, src_path); fprintf(stderr, "\n"); exit(1);
+    }
+    if (!toks) {
+        size_t est = srclen / 4 + 256;
+        if (est > (size_t)1 << 20) est = (size_t)1 << 20;
+        toks_cap = (int)est;
+        toks = malloc(toks_cap * sizeof(Token));
+    }
     while (peek()) {
         int c = peek();
         if (c==' '||c=='\t'||c=='\r'||c=='\n') { adv(); continue; }
@@ -130,10 +202,8 @@ static void lex_all(void) {
         int l = line_no, cc = col_no; size_t start = pos;
         if (isalpha(c) || c=='_') {
             while (isalnum(peek()) || peek()=='_') adv();
-            int kw = 0;
-            for (int i=0; keywords[i]; i++)
-                if (strlen(keywords[i]) == pos-start && !strncmp(src+start, keywords[i], pos-start)) kw = 1;
-            push_tok(kw ? T_KW : T_IDENT, l, cc, src+start, pos-start);
+            push_tok(is_keyword(src+start, pos-start) ? T_KW : T_IDENT,
+                     l, cc, src+start, pos-start);
         } else if (isdigit(c)) {
             int fl = 0;
             if (c=='0' && (peek2()=='x' || peek2()=='X')) {
@@ -169,7 +239,7 @@ static void lex_all(void) {
             while (peek() && peek()!='"' && peek()!='\n') {
                 if (peek()=='\\') {
                     int e = peek2();
-                    if (e && e!='\n' && !strchr("ntr\\\"", e)) {
+                    if (e && e!='\n' && e!='n' && e!='t' && e!='r' && e!='\\' && e!='\"') {
                         fprintf(stderr, "error %d:%d invalid escape sequence '\\", line_no, col_no);
                         print_escaped(stderr, src + pos + 1, 1);
                         fprintf(stderr, "'\n");
@@ -184,15 +254,11 @@ static void lex_all(void) {
         } else {
             /* longest match first: <<= and >>= are single tokens,
                never << or >> followed by = */
-            const char *ops3[] = {"<<=",">>=",0};
-            const char *ops2[] = {"==","!=","<=",">=","&&","||","->","=>","?.","..","+=","-=","*=","/=","%=","&=","|=","^=","<<",">>",0};
             int oplen = 0;
-            if (pos + 2 < srclen) for (int i=0; ops3[i]; i++)
-                if (!strncmp(src+pos, ops3[i], 3)) oplen = 3;
-            if (!oplen && peek2()) for (int i=0; ops2[i]; i++)
-                if (src[pos]==ops2[i][0] && src[pos+1]==ops2[i][1]) oplen = 2;
+            if ((c=='<' || c=='>') && peek2()==c && pos+2<srclen && src[pos+2]=='=') oplen = 3;
+            else if (is_ops2(c, peek2())) oplen = 2;
             if (oplen) { for (int i=0; i<oplen; i++) adv(); }
-            else if (strchr("(){}[],:;.=<>+-*/%!?|&^~", c)) adv();
+            else if (is_single_op(c)) adv();
             else { fprintf(stderr, "error %d:%d unexpected character '", l, cc);
                    print_escaped(stderr, src + start, 1);
                    fprintf(stderr, "'\n"); exit(1); }
@@ -319,12 +385,16 @@ static void dump(int idx, int depth) {
 
 /* ---------- parser: recursive descent ---------- */
 static Token *cur(void) { return &toks[tp]; }
-static int is_op(const char *op) {
-    return cur()->kind == T_OP && cur()->n == strlen(op) && !strncmp(cur()->s, op, cur()->n);
+static int tok_is(const char *op) {
+    size_t n = cur()->n;
+    if (n == 1) return op[0] == cur()->s[0] && !op[1];
+    if (n == 2) return op[0] == cur()->s[0] && op[1] == cur()->s[1] && !op[2];
+    if (n == 3) return op[0] == cur()->s[0] && op[1] == cur()->s[1] &&
+                       op[2] == cur()->s[2] && !op[3];
+    return !strncmp(cur()->s, op, n) && !op[n];
 }
-static int is_kw(const char *kw) {
-    return cur()->kind == T_KW && cur()->n == strlen(kw) && !strncmp(cur()->s, kw, cur()->n);
-}
+static int is_op(const char *op) { return cur()->kind == T_OP && tok_is(op); }
+static int is_kw(const char *kw) { return cur()->kind == T_KW && tok_is(kw); }
 static void die(const char *what) {
     fprintf(stderr, "error %d:%d expected %s, got '",
             cur()->line, cur()->col, what);

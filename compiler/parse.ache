@@ -30,16 +30,118 @@ fn is_ident_start(c: int) -> bool {
 }
 
 
-fn is_keyword(w: string) -> bool {
-    // Direct comparisons, not an array literal: the literal
-    // built a fresh 18-element array (two mallocs, retained
-    // forever) for every identifier the lexer scanned.
-    return w == "fn" || w == "let" || w == "mut" || w == "if" ||
-           w == "else" || w == "while" || w == "for" || w == "in" ||
-           w == "return" || w == "use" || w == "struct" ||
-           w == "enum" || w == "match" || w == "true" ||
-           w == "false" || w == "nil" || w == "break" ||
-           w == "continue"
+// The keyword spelling for the word at src[start..start+word_len],
+// or "" if it is an identifier. Dispatch is by length, then first
+// byte, verifying the remaining bytes in place: building a keyword
+// table per identifier allocated an array (and slicing the word
+// first allocated a string) only to compare against literals.
+// Returning the literal also means a keyword token's text needs
+// no slice at all; only identifiers are sliced out of the source.
+fn keyword_text(src: string, start: int, word_len: int, first: int) -> string {
+    // Lengths 1, 7 and 9+ hold no keyword (the set spans 2..8
+    // with a hole at 7); reject before reading any byte. The
+    // caller passes the first byte it already holds.
+    if word_len > 8 || word_len < 2 { return "" }
+    if word_len == 2 {
+        let a = first
+        if a == 102 {
+            if byte_at(src, start + 1) == 110 { return "fn" }
+        } else if a == 105 {
+            let b = byte_at(src, start + 1)
+            if b == 102 { return "if" }
+            if b == 110 { return "in" }
+        }
+    } else if word_len == 3 {
+        let a = first
+        if a == 108 {
+            if byte_at(src, start + 1) == 101 &&
+               byte_at(src, start + 2) == 116 { return "let" }
+        } else if a == 109 {
+            if byte_at(src, start + 1) == 117 &&
+               byte_at(src, start + 2) == 116 { return "mut" }
+        } else if a == 102 {
+            if byte_at(src, start + 1) == 111 &&
+               byte_at(src, start + 2) == 114 { return "for" }
+        } else if a == 117 {
+            if byte_at(src, start + 1) == 115 &&
+               byte_at(src, start + 2) == 101 { return "use" }
+        } else if a == 110 {
+            if byte_at(src, start + 1) == 105 &&
+               byte_at(src, start + 2) == 108 { return "nil" }
+        }
+    } else if word_len == 4 {
+        let a = first
+        if a == 101 {
+            let b = byte_at(src, start + 1)
+            if b == 108 {
+                if byte_at(src, start + 2) == 115 &&
+                   byte_at(src, start + 3) == 101 { return "else" }
+            } else if b == 110 {
+                if byte_at(src, start + 2) == 117 &&
+                   byte_at(src, start + 3) == 109 { return "enum" }
+            }
+        } else if a == 116 {
+            if byte_at(src, start + 1) == 114 &&
+               byte_at(src, start + 2) == 117 &&
+               byte_at(src, start + 3) == 101 { return "true" }
+        }
+    } else if word_len == 5 {
+        let a = first
+        if a == 119 {
+            if byte_at(src, start + 1) == 104 &&
+               byte_at(src, start + 2) == 105 &&
+               byte_at(src, start + 3) == 108 &&
+               byte_at(src, start + 4) == 101 { return "while" }
+        } else if a == 109 {
+            if byte_at(src, start + 1) == 97 &&
+               byte_at(src, start + 2) == 116 &&
+               byte_at(src, start + 3) == 99 &&
+               byte_at(src, start + 4) == 104 { return "match" }
+        } else if a == 102 {
+            if byte_at(src, start + 1) == 97 &&
+               byte_at(src, start + 2) == 108 &&
+               byte_at(src, start + 3) == 115 &&
+               byte_at(src, start + 4) == 101 { return "false" }
+        } else if a == 98 {
+            if byte_at(src, start + 1) == 114 &&
+               byte_at(src, start + 2) == 101 &&
+               byte_at(src, start + 3) == 97 &&
+               byte_at(src, start + 4) == 107 { return "break" }
+        }
+    } else if word_len == 6 {
+        let a = first
+        if a == 114 {
+            if byte_at(src, start + 1) == 101 &&
+               byte_at(src, start + 2) == 116 &&
+               byte_at(src, start + 3) == 117 &&
+               byte_at(src, start + 4) == 114 &&
+               byte_at(src, start + 5) == 110 { return "return" }
+        } else if a == 115 {
+            if byte_at(src, start + 1) == 116 &&
+               byte_at(src, start + 2) == 114 &&
+               byte_at(src, start + 3) == 117 &&
+               byte_at(src, start + 4) == 99 &&
+               byte_at(src, start + 5) == 116 { return "struct" }
+        }
+    } else if word_len == 8 {
+        if first == 99 &&
+           byte_at(src, start + 1) == 111 &&
+           byte_at(src, start + 2) == 110 &&
+           byte_at(src, start + 3) == 116 &&
+           byte_at(src, start + 4) == 105 &&
+           byte_at(src, start + 5) == 110 &&
+           byte_at(src, start + 6) == 117 &&
+           byte_at(src, start + 7) == 101 { return "continue" }
+    }
+    return ""
+}
+
+// Single-character operators by byte range, not a contains
+// scan building chr(c) for every punctuation token.
+fn is_single_op(c: int) -> bool {
+    return c == 33 || (c >= 37 && c <= 47 && c != 39) ||
+           (c >= 58 && c <= 63) || c == 91 || c == 93 || c == 94 ||
+           c == 123 || c == 124 || c == 125 || c == 126
 }
 
 // Source text shown to the user (lex/parse output and
@@ -139,11 +241,11 @@ fn lex_all(src: string) {
                 i += 1
                 col += 1
             }
-            let word = slice(src, start, i)
-            if is_keyword(word) {
-                push_tok("KW", line, scol, word)
+            let kw = keyword_text(src, start, i - start, c)
+            if kw != "" {
+                push_tok("KW", line, scol, kw)
             } else {
-                push_tok("IDENT", line, scol, word)
+                push_tok("IDENT", line, scol, slice(src, start, i))
             }
         } else if is_digit(c) {
             let start = i
@@ -277,7 +379,7 @@ fn lex_all(src: string) {
                 push_tok("OP", line, scol, slice(src, i, i + 2))
                 i += 2
                 col += 2
-            } else if contains("(){}[],:;.=<>+-*/%!?|&^~", chr(c)) {
+            } else if is_single_op(c) {
                 push_tok("OP", line, scol, chr(c))
                 i += 1
                 col += 1
