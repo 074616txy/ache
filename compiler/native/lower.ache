@@ -1,10 +1,17 @@
 
-// Native bootstrap experiment for Ache 5df2887. Linux/AMD64, trusted,
-// already checked source only. Slots hold a signed word, a pointer,
-// or raw binary64 bits for a float; float arithmetic moves bits
-// through xmm registers only for the operation itself, so the
-// calling convention and frame layout stay integer-shaped.
-// The parser and encoder above come directly from the upstream sources.
+// Native bootstrap experiment for Ache 5df2887. Linux/AMD64. The
+// checker above accepts a program before any of it is lowered, so
+// names, scope, mutability, shadowing, definite return and every
+// other language rule are its job alone and are not repeated here.
+// What this file still rejects, with a "native subset:" diagnostic,
+// is legal Ache it cannot lower yet; operand kinds are tracked and
+// verified because they select the code to emit. Slots hold a
+// signed word, a pointer, or raw binary64 bits for a float; float
+// arithmetic moves bits through xmm registers only for the
+// operation itself, so the calling convention and frame layout
+// stay integer-shaped.
+// The parser, checker and encoder above come directly from the
+// upstream sources.
 // Maps are string -> int only, as in the C backend: map_new, map_set,
 // map_get, map_has, map_len, map_keys (sorted) and copy(map). There
 // is no map type annotation in the language, so a map reaches a
@@ -36,7 +43,7 @@ let mut local_mut = [0]
 let mut local_slots = [0]
 let mut void_ok = 0
 let mut init_phase = 0
-let mut init_global = 0
+let mut init_global = -1
 let mut local_next = [0]
 let mut local_buckets = []
 let mut live = 0
@@ -79,10 +86,27 @@ let mut struct_idx = map_new()
 let mut enum_idx = map_new()
 let mut field_idx = map_new()
 let mut variant_idx = map_new()
+// One stub per distinct trap message; trap() hands out its label.
+let mut trap_texts = [""]
+let mut trap_labels = [0]
 
 fn fail_native(msg: string) {
     eprint("native subset: " + msg)
     exit(1)
+}
+
+// The label of the stub that prints msg and exits 1. Messages are
+// the C backend's; "native runtime:" marks a limit only this
+// runtime has.
+fn trap(msg: string) -> int {
+    let mut i = 1
+    while i < len(trap_texts) {
+        if trap_texts[i] == msg { return trap_labels[i] }
+        i += 1
+    }
+    push(trap_texts, msg)
+    push(trap_labels, label_new())
+    return trap_labels[i]
 }
 
 fn pool(s: string) -> int {
@@ -90,31 +114,6 @@ fn pool(s: string) -> int {
     push(pool_words, s)
     push(pool_ids, l)
     return l
-}
-
-// Emit one pool word from chunk slices: len and byte_at both
-// rescan the string for its length, so a byte-at-a-time loop
-// over a long literal is quadratic time. A chunk near sqrt(n)
-// balances the per-chunk slice rescan of s against the
-// per-byte rescan of the chunk. The emitted bytes are the
-// same as emit_bytes; this lives here, not in elf.ache, so
-// the elf source and its compiled output stay unchanged.
-fn emit_pool_word(s: string) {
-    let n = len(s)
-    let mut chunk = 256
-    while chunk * chunk < n { chunk = chunk * 2 }
-    let mut i = 0
-    while i < n {
-        let mut end = i + chunk
-        if end > n { end = n }
-        let piece = slice(s, i, end)
-        let mut j = 0
-        while j < end - i {
-            emit_u8(byte_at(piece, j))
-            j += 1
-        }
-        i = end
-    }
 }
 
 fn storage() -> int {
@@ -251,12 +250,7 @@ fn native_find(s: string) -> int {
     if len(glob_buckets) > 0 {
         i = glob_buckets[bucket_of(s, len(glob_buckets))]
         while i > 0 {
-            if globals_native[i] == s {
-                if init_phase == 1 && i >= init_global {
-                    fail_native("global used before initialization " + s)
-                }
-                return -i
-            }
+            if globals_native[i] == s { return -i }
             i = glob_next[i]
         }
     }
@@ -264,11 +258,6 @@ fn native_find(s: string) -> int {
     return 0
 }
 
-// A declaration may not take a builtin's name: dispatch checks
-// builtins first, so such a declaration would be silently
-// unreachable. This is the checker's full reserved list, not just
-// the builtins dispatched below: a name the checker reserves must
-// reject here too, even if this subset does not implement it yet.
 // The compiler-side float helpers declared below. Keep this list
 // and the count checked in lower_program in sync with them.
 fn is_cc_name(name: string) -> bool {
@@ -298,35 +287,11 @@ fn has_rt_prefix(name: string) -> bool {
     return head == "ache_native_rt_" || head == "ache_native_cc_"
 }
 
-let mut reserved_names = map_new()
+// The float runtime's names are an implementation detail of this
+// backend, not reserved words of the language, so the checker lets
+// them through and the collision is rejected here.
 fn check_decl_name(name: string) {
     if has_rt_prefix(name) {
-        fail_native("reserved name " + name)
-    }
-    // Built once into a map: this runs per declaration, and a
-    // linear scan of the list is quadratic on many-symbol sources.
-    if map_len(reserved_names) == 0 {
-        let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
-                 "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
-                 "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
-                 "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
-                 "upper", "lower",
-                 "map_keys", "parse_float", "str_float", "fields", "env_get",
-                 "env_has", "append_file", "sort", "read_line", "read_stdin",
-                 "write_bytes", "make_executable", "now_ms", "monotonic_ms",
-                 "sleep_ms", "abs", "min", "max", "sort_strings",
-                 "reverse", "list_dir", "path_join", "path_dir",
-                 "path_base", "path_ext", "path_stem", "to_bytes",
-                 "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
-                 "mkdir",
-                 "remove_file",
-                 "rename_file", "copy"]
-        for n in names {
-            map_set(reserved_names, n, 1)
-        }
-    }
-    if map_has(reserved_names, name) {
         fail_native("reserved name " + name)
     }
 }
@@ -400,25 +365,70 @@ fn build_name_indexes() {
     }
 }
 
-fn as_int(s: string) -> int {
-    let mut v = 0
+// Value of an int literal, range-checked the way the checker
+// checks it: the magnitude must fit the largest int, or one
+// past it directly under a unary minus, where it spells the
+// smallest int. The one-past magnitude wraps negative as it
+// accumulates, so any digit after it is out of range too:
+// without that guard the wrapped value slips past the limit
+// checks below and further digits wrap it back into range.
+// The scan runs on chunk slices near sqrt(n), like
+// literal_bytes: byte_at rescans its string for the length on
+// every call, so a long run of leading zeros scanned whole
+// is quadratic.
+fn parse_int_literal(text: string, neg: bool) -> int {
+    let n = len(text)
     let mut base = 10
     let mut i = 0
-    if len(s) >= 2 && byte_at(s, 0) == 48 && (byte_at(s, 1) == 120 || byte_at(s, 1) == 88) {
+    if n >= 2 && byte_at(text, 0) == 48 &&
+       (byte_at(text, 1) == 120 || byte_at(text, 1) == 88) {
         i = 2
         base = 16
     }
-    while i < len(s) {
-        let c = byte_at(s, i)
-        i += 1
-        if c != 95 {
-            let mut d = c - 48
-            if c >= 65 { d = (c | 32) - 87 }
-            if d < 0 || d >= base { fail_native("bad integer") }
-            v = v * base + d
+    let mut chunk = 256
+    while chunk * chunk < n { chunk = chunk * 2 }
+    let mut v = 0
+    while i < n {
+        let mut end = i + chunk
+        if end > n { end = n }
+        let piece = slice(text, i, end)
+        let m = end - i
+        let mut j = 0
+        while j < m {
+            let c = byte_at(piece, j)
+            j += 1
+            if c != 95 {
+                let mut d = c - 48
+                if c >= 65 { d = (c | 32) - 87 }
+                if d < 0 || d >= base { fail_native("bad integer") }
+                if v < 0 {
+                    fail_native("integer literal out of range " + text)
+                }
+                if base == 10 {
+                    let mut lim_digit = 7
+                    if neg { lim_digit = 8 }
+                    if v > 922337203685477580 ||
+                       (v == 922337203685477580 && d > lim_digit) {
+                        fail_native("integer literal out of range " + text)
+                    }
+                } else if v > 576460752303423487 &&
+                          !(neg && v == 576460752303423488 && d == 0) {
+                    fail_native("integer literal out of range " + text)
+                }
+                v = v * base + d
+            }
         }
+        i = end
+    }
+    if neg {
+        if v < 0 { return v }
+        return 0 - v
     }
     return v
+}
+
+fn as_int(s: string) -> int {
+    return parse_int_literal(s, false)
 }
 
 // Decode a string token (quotes included) to its bytes. The
@@ -1541,13 +1551,9 @@ fn bin_native(i: int) -> int {
             // assignment bounds-checks after the right side too.
             // A compound assignment reads the old value first.
             let base = nchild[a]
-            // The checker only assigns through a mutable identifier
-            // binding: map_keys(m)[0] = "z" and ks[0] = "z" with an
-            // immutable ks both reject there, so both reject here.
             if nkind[base] != "ident" {
                 fail_native("assignment target")
             }
-            check_mutable(ntext[base], "assignment through")
             let t = expr_native(base)
             if t != 3 && t != 4 { fail_native("index on non-array") }
             k = t - 2
@@ -1614,7 +1620,7 @@ fn bin_native(i: int) -> int {
             let val = save_result()
             emit_mov_load_rbp(rdi, arr)
             emit_mov_load_rbp(rsi, idx)
-            emit_call(rt[20])
+            emit_call(rt[36])
             emit_mov_load_rbp(rcx, val)
             emit_mov_store_mem(rax, 0, rcx)
             emit_mov_rr(rax, rcx)
@@ -1920,7 +1926,6 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "map_set" {
         check_arity(name, nargs, 3)
         check_stmt_call(name, stmt_pos)
-        check_target(name, f)
         if k != 5 || kinds[1] != 2 || kinds[2] != 1 {
             fail_native("map_set type")
         }
@@ -1984,7 +1989,6 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "push" {
         check_arity(name, nargs, 2)
         check_stmt_call(name, stmt_pos)
-        check_target(name, f)
         if (k != 3 && k != 4) || kinds[1] != k - 2 {
             fail_native("push type")
         }
@@ -2030,7 +2034,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
         emit_jcc(13, done)
         emit_neg_rr(rax)
         emit_test_rr(rax, rax)
-        emit_jcc(12, rt[1])
+        emit_jcc(12, trap("abs: overflow"))
         label_define(done)
     } else if name == "min" || name == "max" {
         check_arity(name, nargs, 2)
@@ -2130,7 +2134,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
         if k != 1 { fail_native("arg type") }
         emit_mov_load_rip_add(rcx, rt[0], 16)
         emit_cmp_rr(rdi, rcx)
-        emit_jcc(3, rt[1])
+        emit_jcc(3, trap("arg index out of bounds"))
         emit_mov_load_rip_add(rcx, rt[0], 24)
         emit_mov_load_indexed(rax, rcx, rdi, 3, 0)
         return 2
@@ -2187,9 +2191,6 @@ fn call_native(i: int, stmt_pos: int) -> int {
         if init_phase == 1 {
             fail_native("function call in global initializer " + name)
         }
-        if local_shadows(name) {
-            fail_native("variable shadows function " + name)
-        }
         let id = native_fn(name)
         if fn_counts[id] != nargs { fail_native("arity " + name) }
         j = 0
@@ -2232,11 +2233,9 @@ fn float_literal_bits(text: string, neg: bool) -> int {
     return bits
 }
 
-// Value of an int match pattern, range-checked the way the
-// checker checks it: the magnitude must fit the largest int, or
-// one past it directly under a unary minus, where it spells the
-// smallest int. An out-of-range pattern rejects here instead of
-// wrapping to a different value that could match.
+// Value of an int match pattern. An out-of-range pattern
+// rejects in parse_int_literal instead of wrapping to a
+// different value that could match.
 fn match_int_value(pat: int) -> int {
     let mut neg = false
     let mut lit = pat
@@ -2244,43 +2243,7 @@ fn match_int_value(pat: int) -> int {
         neg = true
         lit = nchild[lit]
     }
-    let text = ntext[lit]
-    let mut base = 10
-    let mut i = 0
-    if len(text) >= 2 && byte_at(text, 0) == 48 &&
-       (byte_at(text, 1) == 120 || byte_at(text, 1) == 88) {
-        i = 2
-        base = 16
-    }
-    let mut v = 0
-    while i < len(text) {
-        let c = byte_at(text, i)
-        i += 1
-        if c != 95 {
-            let mut d = c - 48
-            if c >= 65 { d = (c | 32) - 87 }
-            if d < 0 || d >= base { fail_native("bad integer") }
-            if base == 10 {
-                let mut lim_digit = 7
-                if neg { lim_digit = 8 }
-                if v > 922337203685477580 ||
-                   (v == 922337203685477580 && d > lim_digit) {
-                    fail_native("integer literal out of range " + text)
-                }
-            } else if v > 576460752303423487 &&
-                      !(neg && v == 576460752303423488 && d == 0) {
-                fail_native("integer literal out of range " + text)
-            }
-            v = v * base + d
-        }
-    }
-    if neg {
-        // The one-past magnitude wrapped to the smallest int
-        // itself; every other magnitude negates plainly.
-        if v < 0 { return v }
-        return 0 - v
-    }
-    return v
+    return parse_int_literal(ntext[lit], neg)
 }
 
 fn match_native(i: int) -> int {
@@ -2301,7 +2264,7 @@ fn match_native(i: int) -> int {
     let mut seen_false = 0
     let mut seen_ints = map_new()
     let mut seen_floats = map_new()
-    let mut seen_strs = [""]
+    let mut seen_strs = map_new()
     let mut covered = [0]
     if sk >= 100000 {
         let mut ci = 0
@@ -2396,16 +2359,16 @@ fn match_native(i: int) -> int {
             emit_jcc(4, next)
         } else if nkind[pat] == "string" {
             if sk != 2 { fail_native("match pattern type") }
-            let mut di = 1
-            while di < len(seen_strs) {
-                if seen_strs[di] == literal_bytes(ntext[pat]) {
-                    fail_native("duplicate match arm")
-                }
-                di += 1
+            // Decode once and dedupe through a map: rescanning
+            // every earlier arm (and re-decoding this literal
+            // per comparison) made long string matches quadratic.
+            let pat_bytes = literal_bytes(ntext[pat])
+            if map_has(seen_strs, pat_bytes) {
+                fail_native("duplicate match arm")
             }
-            push(seen_strs, literal_bytes(ntext[pat]))
+            map_set(seen_strs, pat_bytes, 1)
             emit_mov_load_rbp(rdi, slot)
-            emit_lea_rip(rsi, pool(literal_bytes(ntext[pat])))
+            emit_lea_rip(rsi, pool(pat_bytes))
             emit_call(rt[7])
             emit_test_rr(rax, rax)
             emit_jcc(5, next)
@@ -2522,6 +2485,12 @@ fn expr_native(i: int) -> int {
         emit_mov_load_rbp(rax, home)
         return t + 2
     } else if k == "un" {
+        // A negated int literal may carry the one-past magnitude
+        // as the smallest int; match_int_value range-checks it.
+        if s == "-" && nkind[a] == "int" {
+            emit_mov_imm(rax, match_int_value(i))
+            return 1
+        }
         let t = expr_native(a)
         if s == "!" {
             if t != 6 { fail_native("unary operand type") }
@@ -2701,7 +2670,7 @@ fn native_arrays() {
     emit_cmp_rr(rax, rcx)
     emit_jcc(2, enough)
     emit_alu_imm32(7, rcx, 16777216)
-    emit_jcc(3, rt[1])
+    emit_jcc(3, trap("native runtime: array too large"))
     emit_add_rr(rcx, rcx)
     emit_add_imm8(rcx, 8)
     emit_mov_store_mem(rdi, 8, rcx)
@@ -2724,23 +2693,80 @@ fn native_arrays() {
     emit_mov_store_mem(rax, 0, rcx)
     emit_epilogue()
     label_define(rt[20])
+    let outside = label_new()
+    emit_element_address(outside)
+    // A failed store names no index, as in the C backend.
+    label_define(rt[36])
+    emit_element_address(trap("index out of bounds"))
+    label_define(outside)
+    emit_prologue(2)
+    emit_mov_store_rbp(-16, rcx)
+    emit_mov_rr(rdi, rsi)
+    emit_call(rt[8])
+    emit_mov_store_rbp(-8, rax)
+    emit_mov_load_rbp(rdi, -16)
+    emit_call(rt[8])
+    emit_mov_store_rbp(-16, rax)
+    emit_err_text("index out of bounds: ")
+    emit_err_slot(-8)
+    emit_err_text(" (len ")
+    emit_err_slot(-16)
+    emit_err_text(")\n")
+    emit_exit(1)
+}
+
+fn emit_element_address(outside: int) {
     emit_mov_load_mem(rcx, rdi, 0)
     emit_cmp_rr(rsi, rcx)
-    emit_jcc(3, rt[1])
+    emit_jcc(3, outside)
     emit_mov_load_mem(rdx, rdi, 16)
     emit_lea_indexed(rax, rdx, rsi, 3, 0)
     emit_ret()
+}
+
+fn emit_err_text(msg: string) {
+    emit_mov_imm32(rdi, 2)
+    emit_lea_rip(rsi, pool(msg))
+    emit_mov_imm32(rdx, len(msg))
+    emit_call(rt[5])
+}
+
+fn emit_err_slot(slot: int) {
+    emit_mov_load_rbp(rdi, slot)
+    emit_call(rt[4])
+    emit_mov_rr(rdx, rax)
+    emit_mov_imm32(rdi, 2)
+    emit_mov_load_rbp(rsi, slot)
+    emit_call(rt[5])
+}
+
+fn emit_exit(status: int) {
+    emit_mov_imm32(rdi, status)
+    emit_mov_imm32(rax, 60)
+    emit_syscall()
+}
+
+// A trap that names the string in the given slot.
+fn emit_exit_naming(msg: string, slot: int, status: int) {
+    emit_err_text(msg)
+    emit_err_slot(slot)
+    emit_err_text("\n")
+    emit_exit(status)
 }
 
 fn native_io() {
     // read_file: accept a single regular source up to 2 MiB.
     label_define(rt[21])
     emit_prologue(4)
+    emit_mov_store_rbp(-32, rdi)
     emit_mov_imm32(rax, 2)
     emit_mov_imm32(rsi, 0)
     emit_syscall()
+    let unopened = label_new()
+    let unreadable = label_new()
+    let oversized = label_new()
     emit_test_rr(rax, rax)
-    emit_jcc(12, rt[1])
+    emit_jcc(12, unopened)
     emit_mov_store_rbp(-8, rax)
     emit_mov_imm32(rdi, 2097153)
     emit_call(rt[2])
@@ -2761,21 +2787,22 @@ fn native_io() {
     emit_cmp_imm8(rax, -4)
     emit_jcc(4, rd)
     emit_test_rr(rax, rax)
-    emit_jcc(12, rt[1])
+    emit_jcc(12, unreadable)
     emit_jcc(4, done)
     emit_mov_load_rbp(rcx, -24)
     emit_add_rr(rcx, rax)
     emit_alu_imm32(7, rcx, 2097152)
-    emit_jcc(7, rt[1])
+    emit_jcc(7, oversized)
     emit_mov_store_rbp(-24, rcx)
     emit_jmp(rd)
     label_define(done)
     emit_mov_load_rbp(rdi, -8)
     emit_mov_imm32(rax, 3)
     emit_syscall()
-    // Strings may not contain NUL: the C backend rejects the file,
-    // and borrowed C-string map keys would silently conflate
-    // "a\0b" with "a" here. Trap on any NUL byte read.
+    // Strings may not contain NUL: borrowed C-string map keys would
+    // silently conflate "a\0b" with "a" here. Any NUL byte read is
+    // the C backend's (and the seed's) exact message and exit code.
+    let nul = label_new()
     let scan = label_new()
     let scanned = label_new()
     emit_xor_rr(rcx, rcx)
@@ -2787,9 +2814,17 @@ fn native_io() {
     emit_add_rr(r8, rcx)
     emit_movzx_byte_mem(rax, r8, 0)
     emit_test_rr(rax, rax)
-    emit_jcc(4, rt[1])
+    emit_jcc(4, nul)
     emit_inc_rr(rcx)
     emit_jmp(scan)
+    label_define(unopened)
+    emit_exit_naming("cannot open ", -32, 2)
+    label_define(unreadable)
+    emit_exit_naming("cannot read ", -32, 2)
+    label_define(oversized)
+    emit_exit_naming("native runtime: over 2 MiB: ", -32, 1)
+    label_define(nul)
+    emit_exit_naming("error: NUL byte in ", -32, 1)
     label_define(scanned)
     emit_mov_load_rbp(rax, -16)
     emit_mov_load_rbp(rcx, -24)
@@ -2802,19 +2837,12 @@ fn native_io() {
     // write_bytes creates a NEW output. Populate it before enabling execute.
     label_define(rt[22])
     emit_prologue(4)
-    emit_mov_store_rbp(-8, rsi)
-    emit_mov_imm32(rsi, 193)
-    emit_mov_imm32(rdx, 384)
-    emit_mov_imm32(rax, 2)
-    emit_syscall()
-    emit_test_rr(rax, rax)
-    emit_jcc(12, rt[1])
-    emit_mov_store_rbp(-16, rax)
-    emit_mov_load_rbp(rcx, -8)
-    emit_mov_load_mem(rdi, rcx, 0)
+    emit_spill_args(2)
+    emit_mov_load_mem(rdi, rsi, 0)
     emit_call(rt[2])
+    emit_mov_store_rbp(-24, rax)
     emit_mov_rr(rsi, rax)
-    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_rbp(rcx, -16)
     emit_mov_load_mem(rdx, rcx, 0)
     emit_mov_load_mem(rdi, rcx, 16)
     emit_xor_rr(rcx, rcx)
@@ -2825,23 +2853,39 @@ fn native_io() {
     emit_jcc(3, converted)
     emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
     emit_alu_imm32(7, rax, 255)
-    emit_jcc(7, rt[1])
+    emit_jcc(7, trap("write_bytes: byte out of range"))
     emit_mov_rr(r8, rsi)
     emit_add_rr(r8, rcx)
     emit_mov_byte_mem_reg(r8, rax)
     emit_inc_rr(rcx)
     emit_jmp(convert)
     label_define(converted)
-    emit_mov_load_rbp(rdi, -16)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_imm32(rsi, 193)
+    emit_mov_imm32(rdx, 384)
+    emit_mov_imm32(rax, 2)
+    emit_syscall()
+    // IO failure is false, as in the C backend, not a trap.
+    let failed = label_new()
+    emit_test_rr(rax, rax)
+    emit_jcc(12, failed)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_rbp(rcx, -16)
+    emit_mov_store_rbp(-16, rax)
+    emit_mov_load_rbp(rsi, -24)
+    emit_mov_load_mem(rdx, rcx, 0)
     emit_call(rt[5])
     emit_test_rr(rax, rax)
-    emit_jcc(5, rt[1])
+    emit_jcc(5, failed)
     emit_mov_load_rbp(rdi, -16)
     emit_mov_imm32(rax, 3)
     emit_syscall()
     emit_test_rr(rax, rax)
     emit_mov_imm32(rax, 0)
     emit_setcc(4, rax)
+    emit_epilogue()
+    label_define(failed)
+    emit_xor_rr(rax, rax)
     emit_epilogue()
     label_define(rt[23])
     emit_mov_imm32(rax, 90)
@@ -2861,13 +2905,13 @@ fn native_io() {
     emit_mov_load_rbp(rdi, -16)
     emit_call(rt[5])
     emit_test_rr(rax, rax)
-    emit_jcc(5, rt[1])
+    emit_jcc(5, trap("native runtime: write failed"))
     emit_mov_load_rbp(rdi, -16)
     emit_lea_rip(rsi, pool("\n"))
     emit_mov_imm32(rdx, 1)
     emit_call(rt[5])
     emit_test_rr(rax, rax)
-    emit_jcc(5, rt[1])
+    emit_jcc(5, trap("native runtime: write failed"))
     emit_epilogue()
 }
 
@@ -3218,7 +3262,7 @@ fn native_maps() {
     emit_mov_load_rbp(rcx, -8)
     emit_mov_load_mem(rcx, rcx, 8)
     emit_alu_imm32(7, rcx, 16777216)
-    emit_jcc(3, rt[1])
+    emit_jcc(3, trap("native runtime: map too large"))
     emit_add_rr(rcx, rcx)
     emit_mov_store_rbp(-40, rcx)
     emit_imul_imm8(rdi, rcx, 8)
@@ -3347,23 +3391,7 @@ fn native_maps() {
     emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
     emit_epilogue()
     label_define(miss)
-    emit_mov_imm32(rdi, 2)
-    emit_lea_rip(rsi, pool("key not found: "))
-    emit_mov_imm32(rdx, 15)
-    emit_call(rt[5])
-    emit_mov_load_rbp(rdi, -16)
-    emit_call(rt[4])
-    emit_mov_rr(rdx, rax)
-    emit_mov_imm32(rdi, 2)
-    emit_mov_load_rbp(rsi, -16)
-    emit_call(rt[5])
-    emit_mov_imm32(rdi, 2)
-    emit_lea_rip(rsi, pool("\n"))
-    emit_mov_imm32(rdx, 1)
-    emit_call(rt[5])
-    emit_mov_imm32(rdi, 1)
-    emit_mov_imm32(rax, 60)
-    emit_syscall()
+    emit_exit_naming("key not found: ", -16, 1)
 
     // map_has(map, key)
     label_define(rt[31])
@@ -3509,11 +3537,8 @@ fn native_maps() {
 }
 
 fn native_runtime() {
-    label_define(rt[1])
-    let msg = "native runtime: IO, allocation or range error\n"
-    emit_trap_stub(pool(msg), len(msg), rt[5])
     label_define(rt[2])
-    emit_arena_alloc(rt[0], 0, rt[1])
+    emit_arena_alloc(rt[0], 0, trap("out of memory"))
     label_define(rt[3])
     emit_memcpy()
     label_define(rt[4])
@@ -3525,29 +3550,56 @@ fn native_runtime() {
     emit_mov_load_rip_add(rax, rt[0], 40)
     emit_ret()
     label_define(slow)
+    // Strings are immutable and never freed, so lengths are cached
+    // in 64 direct-mapped (pointer, length) slots past the globals,
+    // as in the C backend: byte_at and slice ask for the length on
+    // every call, and rescanning made each loop over a long literal
+    // quadratic. Only rax and rcx are touched, like the plain scan.
+    let scan = label_new()
+    let strlen_scan = label_new()
+    emit_mov_imm64(rcx, 0x7f4a7c15, 0x9e3779b9)
+    emit_imul_rr(rcx, rdi)
+    emit_shift_imm8(5, rcx, 58)
+    emit_shift_imm8(4, rcx, 4)
+    emit_lea_rip_add(rax, rt[0], 64 + 8 * len(globals_native))
+    emit_add_rr(rcx, rax)
+    emit_mov_load_mem(rax, rcx, 0)
+    emit_cmp_rr(rax, rdi)
+    emit_jcc(5, scan)
+    emit_mov_load_mem(rax, rcx, 8)
+    emit_ret()
+    label_define(scan)
+    emit_push(rcx)
+    emit_call(strlen_scan)
+    emit_pop(rcx)
+    emit_mov_store_mem(rcx, 0, rdi)
+    emit_mov_store_mem(rcx, 8, rax)
+    emit_ret()
+    label_define(strlen_scan)
     emit_strlen()
     label_define(rt[5])
     emit_write_all()
     label_define(rt[6])
-    emit_strcat(rt[4], rt[2], rt[3], rt[1])
+    emit_strcat(rt[4], rt[2], rt[3],
+                trap("strcat: result too large"))
     label_define(rt[7])
     emit_strcmp()
     label_define(rt[8])
     emit_str(rt[2], rt[3])
     label_define(rt[9])
-    emit_slice(rt[4], rt[2], rt[3], rt[1])
+    emit_slice(rt[4], rt[2], rt[3], trap("slice out of bounds"))
     label_define(rt[10])
-    emit_byte_at(rt[4], rt[1])
+    emit_byte_at(rt[4], trap("byte index out of bounds"))
     label_define(rt[11])
-    emit_chr(rt[2], rt[1])
+    emit_chr(rt[2], trap("chr out of range"))
     label_define(rt[12])
-    emit_div_checked(rt[1], rt[1])
+    emit_div_checked(trap("division by zero"), trap("division overflow"))
     label_define(rt[13])
-    emit_mod_checked(rt[1])
+    emit_mod_checked(trap("division by zero"))
     label_define(rt[14])
-    emit_shift_checked(4, rt[1])
+    emit_shift_checked(4, trap("shift count out of range"))
     label_define(rt[15])
-    emit_shift_checked(7, rt[1])
+    emit_shift_checked(7, trap("shift count out of range"))
     label_define(rt[16])
     emit_is_digit()
     label_define(rt[17])
@@ -3556,40 +3608,111 @@ fn native_runtime() {
     emit_index_of(rt[4], rt[2])
     label_define(rt[33])
     emit_case(rt[4], rt[2], false)
-    let replace_trap = label_new()
     label_define(rt[34])
-    emit_replace(rt[4], rt[2], rt[3], replace_trap)
-    label_define(replace_trap)
-    emit_trap_stub(pool("replace: result too large\n"), 26, rt[5])
+    emit_replace(rt[4], rt[2], rt[3], trap("replace: result too large"))
     native_arrays()
     native_io()
     native_maps()
+    // join(parts, ""): size first, then one allocation and one copy
+    // per part. Appending part by part copied the whole prefix each
+    // time and the arena kept every copy. Slots: -8 array, -16
+    // index, -24 total length, -32 result, -40 write cursor.
     label_define(rt[25])
-    emit_prologue(4)
+    emit_prologue(6)
     emit_spill_args(1)
-    emit_lea_rip(rax, pool(""))
-    emit_mov_store_rbp(-16, rax)
     emit_xor_rr(rcx, rcx)
-    let more = label_new()
-    let done = label_new()
-    label_define(more)
+    emit_mov_store_rbp(-16, rcx)
+    emit_mov_store_rbp(-24, rcx)
+    let measure = label_new()
+    let measured = label_new()
+    label_define(measure)
+    emit_join_part(measured)
+    emit_call(rt[4])
+    emit_mov_load_rbp(rcx, -24)
+    emit_add_rr(rcx, rax)
+    emit_mov_store_rbp(-24, rcx)
+    emit_jmp(measure)
+    label_define(measured)
+    emit_mov_load_rbp(rdi, -24)
+    emit_inc_rr(rdi)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-32, rax)
+    emit_mov_store_rbp(-40, rax)
+    emit_xor_rr(rcx, rcx)
+    emit_mov_store_rbp(-16, rcx)
+    let copy_loop = label_new()
+    let copied = label_new()
+    label_define(copy_loop)
+    emit_join_part(copied)
+    emit_mov_rr(rsi, rdi)
+    emit_call(rt[4])
+    emit_mov_rr(rdx, rax)
+    emit_mov_load_rbp(rdi, -40)
+    emit_mov_rr(rcx, rdi)
+    emit_add_rr(rcx, rax)
+    emit_mov_store_rbp(-40, rcx)
+    emit_call(rt[3])
+    emit_jmp(copy_loop)
+    label_define(copied)
+    emit_mov_load_rbp(rcx, -40)
+    emit_mov_byte_mem_imm(rcx, 0)
+    emit_mov_load_rbp(rax, -32)
+    emit_epilogue()
+    // Deep recursion must fail with a diagnostic, as in the C
+    // backend: SIGSEGV runs the trap stub on the alternate stack at
+    // the end of BSS. The stub never returns, so it doubles as the
+    // restorer the kernel insists on. Slots from -32 hold stack_t,
+    // then the kernel's sigaction; flags are ONSTACK | RESTORER.
+    label_define(rt[1])
+    emit_prologue(4)
+    emit_lea_rip_add(rax, rt[0], alt_stack_at())
+    emit_mov_store_rbp(-32, rax)
+    emit_xor_rr(rsi, rsi)
+    emit_mov_store_rbp(-24, rsi)
+    emit_mov_store_rbp(-8, rsi)
+    emit_mov_imm32(rax, 65536)
+    emit_mov_store_rbp(-16, rax)
+    emit_lea_rbp(rdi, -32)
+    emit_mov_imm32(rax, 131)
+    emit_syscall()
+    emit_lea_rip(rax, trap("stack overflow"))
+    emit_mov_store_rbp(-32, rax)
+    emit_mov_store_rbp(-16, rax)
+    emit_mov_imm32(rax, 0x0C000000)
+    emit_mov_store_rbp(-24, rax)
+    emit_mov_imm32(rdi, 11)
+    emit_lea_rbp(rsi, -32)
+    emit_xor_rr(rdx, rdx)
+    emit_mov_imm32(r10, 8)
+    emit_mov_imm32(rax, 13)
+    emit_syscall()
+    emit_epilogue()
+    let mut i = 1
+    while i < len(trap_texts) {
+        label_define(trap_labels[i])
+        let msg = trap_texts[i] + "\n"
+        emit_trap_stub(pool(msg), len(msg), rt[5])
+        i += 1
+    }
+}
+
+// BSS past the globals: 1024 bytes of strlen cache, then the
+// 65536-byte alternate signal stack.
+fn alt_stack_at() -> int {
+    return 64 + 8 * len(globals_native) + 1024
+}
+
+// Load the next part into rdi and advance, or jump to done.
+fn emit_join_part(done: int) {
     emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_rbp(rcx, -16)
     emit_mov_load_mem(rax, rdi, 0)
     emit_cmp_rr(rcx, rax)
-    emit_jcc(3, done)
-    emit_mov_rr(rsi, rcx)
+    emit_jcc(13, done)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_indexed(rdi, rdi, rcx, 3, 0)
     emit_inc_rr(rcx)
-    emit_mov_store_rbp(-24, rcx)
-    emit_call(rt[20])
-    emit_mov_load_mem(rsi, rax, 0)
-    emit_mov_load_rbp(rdi, -16)
-    emit_call(rt[6])
-    emit_mov_store_rbp(-16, rax)
-    emit_mov_load_rbp(rcx, -24)
-    emit_jmp(more)
-    label_define(done)
-    emit_mov_load_rbp(rax, -16)
-    emit_epilogue()
+    emit_mov_store_rbp(-16, rcx)
 }
 
 fn reserve_frame() -> int {
@@ -3611,19 +3734,13 @@ fn close_frame(pos: int) {
 }
 
 let mut top_names = map_new()
+
 fn check_top_name(name: string) {
     if has_rt_prefix(name) && is_cc_name(name) {
         cc_decl_count += 1
     } else {
         check_decl_name(name)
     }
-    // One map for functions and globals together: scanning both
-    // lists per declaration made collecting declarations quadratic
-    // even though lookups through the indexes are not.
-    if map_has(top_names, name) {
-        fail_native("duplicate declaration " + name)
-    }
-    map_set(top_names, name, 1)
 }
 
 // A struct may not contain itself by value, directly or through
@@ -3705,24 +3822,13 @@ fn collect_native(prog: int) {
             push(fn_labels, label_new())
             let mut ret = 7
             let mut ar = 0
-            let mut seen = [""]
             let mut p = nchild[i]
             while p >= 0 && nkind[p] == "param" {
                 if ntext[p] == "->" { ret = native_type(ntext[nchild[p]]) }
                 else {
                     check_decl_name(ntext[p])
-                    let mut j = 1
-                    while j < len(seen) {
-                        if seen[j] == ntext[p] {
-                            fail_native("duplicate parameter " + ntext[p])
-                        }
-                        j += 1
-                    }
-                    push(seen, ntext[p])
                     ar += 1
-                    if nchild[p] >= 0 {
-                        push(param_kinds, native_type(ntext[nchild[p]]))
-                    } else { push(param_kinds, 0) }
+                    push(param_kinds, native_type(ntext[nchild[p]]))
                 }
                 p = nnext[p]
             }
@@ -3734,8 +3840,8 @@ fn collect_native(prog: int) {
             check_top_name(ntext[i])
             push(globals_native, ntext[i])
             // Placeholder kind, replaced by the initializer's kind
-            // during the init phase; reading a global before its
-            // own initializer has run rejects in native_find.
+            // during the init phase; the checker rejects reading a
+            // global before its own initializer has run.
             push(global_k, 1)
             push(global_mut, nflag[i])
         } else if nkind[i] == "struct" || nkind[i] == "enum" {
@@ -3791,45 +3897,6 @@ fn collect_native(prog: int) {
     }
 }
 
-// Definite-return analysis, matching the checker: a valued
-// function whose body can fall through rejects instead of
-// returning whatever rax happened to hold. A literal true
-// condition takes its branch for this purpose, as in the checker.
-fn always_returns(i: int) -> bool {
-    if nkind[i] == "return" { return true }
-    if nkind[i] == "block" {
-        let mut c = nchild[i]
-        while c >= 0 {
-            if always_returns(c) { return true }
-            c = nnext[c]
-        }
-        return false
-    }
-    if nkind[i] == "if" {
-        let a = nchild[i]
-        if nkind[a] == "bool" {
-            if ntext[a] == "true" {
-                return always_returns(nnext[a])
-            }
-            if nnext[nnext[a]] >= 0 {
-                return always_returns(nnext[nnext[a]])
-            }
-            return false
-        }
-        if nnext[nnext[a]] < 0 { return false }
-        return always_returns(nnext[a]) &&
-               always_returns(nnext[nnext[a]])
-    }
-    if nkind[i] == "while" {
-        let a = nchild[i]
-        if nkind[a] == "bool" && ntext[a] == "true" {
-            return always_returns(nnext[a])
-        }
-        return false
-    }
-    return false
-}
-
 fn lower_fn_body(i: int) {
     let id = native_fn(ntext[i])
     label_define(fn_labels[id])
@@ -3838,7 +3905,6 @@ fn lower_fn_body(i: int) {
     let mut p = nchild[i]
     while p >= 0 && nkind[p] == "param" {
         if ntext[p] != "->" {
-            if nchild[p] < 0 { fail_native("untyped parameter") }
             native_local(ntext[p], native_type(ntext[nchild[p]]),
                          storage(), 0)
         }
@@ -3846,17 +3912,14 @@ fn lower_fn_body(i: int) {
     }
     cur_ret = fn_types[id]
     stmt_native(p)
-    if cur_ret != 7 && !always_returns(p) {
-        fail_native("missing return " + ntext[i])
-    }
     close_frame(patch)
 }
 
 fn lower_program(prog: int) {
     let mut i = 0
-    // rt[35], the last slot, is the copy(map) clone defined in
-    // native_maps; a later builtins branch renumbers this table.
-    while i < 36 { push(rt, label_new()) i += 1 }
+    // rt[35] is the copy(map) clone defined in native_maps;
+    // rt[36] is the index-store address entry in native_arrays.
+    while i < 37 { push(rt, label_new()) i += 1 }
     register_float_runtime()
     collect_native(prog)
     if cc_decl_count != 0 && cc_decl_count != 22 {
@@ -3864,15 +3927,12 @@ fn lower_program(prog: int) {
     }
     build_name_indexes()
     let entry = native_fn("main")
-    if fn_counts[entry] != 0 { fail_native("main expects no parameters") }
-    if fn_types[entry] != 1 && fn_types[entry] != 7 {
-        fail_native("main return type")
-    }
     let init = label_new()
     emit_mov_load_mem(rax, rsp, 0)
     emit_mov_store_rip_add(rax, rt[0], 16)
     emit_lea_mem(rax, rsp, 8)
     emit_mov_store_rip_add(rax, rt[0], 24)
+    emit_call(rt[1])
     emit_call(init)
     emit_call(fn_labels[entry])
     emit_mov_rr(rdi, rax)
@@ -3931,7 +3991,6 @@ fn lower_program(prog: int) {
             tp = 1
             lex_all(chunks[ci])
             let chunk_prog = parse_program()
-            dump_check(chunk_prog, 0)
             i = nchild[chunk_prog]
             while i >= 0 {
                 if nkind[i] == "fn" {
@@ -3961,7 +4020,7 @@ fn lower_program(prog: int) {
     i = 1
     while i < len(pool_ids) {
         label_define(pool_ids[i])
-        emit_pool_word(pool_words[i])
+        emit_bytes(pool_words[i])
         emit_u8(0)
         i += 1
     }
@@ -3971,7 +4030,7 @@ fn lower_program(prog: int) {
     label_define(rt[0])
     emit_u64(0)
     data_len = 8
-    bss_len = 64 + 8 * len(globals_native)
+    bss_len = alt_stack_at() + 65536
 }
 
 fn main() {
@@ -3981,7 +4040,8 @@ fn main() {
     }
     lex_all(read_file(arg(1)))
     let prog = parse_program()
-    dump_check(prog, 0)
+    register_structs(prog)
+    check_program(prog)
     lower_program(prog)
     if !patch_labels() { fail_native("label fixup") }
     build()

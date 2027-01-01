@@ -44,18 +44,16 @@ expect_fail() {
 }
 SEED="$T/seed"
 cc -O2 -Wall -Wextra -Werror -o "$SEED" seed/ache.c
-# Sync guard: the builtin name set is written four times (seed
-# is_builtin_name, is_reserved in check.ache and emit.ache, and
-# check_decl_name in compiler/native/lower.ache). Adding a builtin
-# to fewer than all four must fail here, not drift silently.
+# Sync guard: the builtin name set is written three times (seed
+# is_builtin_name, is_reserved in check.ache and emit.ache). The
+# native compiler runs the checker, so lower.ache keeps no copy.
+# Adding a builtin to fewer than all three must fail here.
 # (Prelude byte-identity is already locked by emit_diff below.)
 awk '/static int is_builtin_name/,/^}/' seed/ache.c | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-seed.txt"
 awk '/fn is_reserved/,/^}/' compiler/check.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-check.txt"
 awk '/fn is_reserved/,/^}/' compiler/emit.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-emit.txt"
-awk '/fn check_decl_name/,/^}/' compiler/native/lower.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-lower.txt"
 diff "$T/ache-names-seed.txt" "$T/ache-names-check.txt" || { echo "FAIL builtin names drift: seed vs check.ache"; exit 1; }
 diff "$T/ache-names-seed.txt" "$T/ache-names-emit.txt" || { echo "FAIL builtin names drift: seed vs emit.ache"; exit 1; }
-diff "$T/ache-names-seed.txt" "$T/ache-names-lower.txt" || { echo "FAIL builtin names drift: seed vs lower.ache"; exit 1; }
 out=$(uniq -d "$T/ache-names-seed.txt") || { echo "FAIL duplicate builtin name (rc=$?)"; exit 1; }
 [ -z "$out" ] || { echo "FAIL duplicate builtin name"; exit 1; }
 # Same drift guard for the global-initializer walk depth limit, which
@@ -405,6 +403,17 @@ done
 printf 'fn main() { print(match 1 { 1 => 10, _ => 20 }) }\n' > "$T/ache-wildlast.ache"
 "$SEED" pack "$T/ache-wildlast.ache" "$T/ache-wildlast.acheb" > /dev/null
 "$SEED" info "$T/ache-wildlast.acheb" > /dev/null
+# an enum variant payload is int, float, bool or string: a
+# payload type reading "xyz" is not pack output, while every
+# legal payload type (and none) loads fine
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\041\121\116\360\321\001\116\057\306\157\263\003\011\334\004\047\122\011\001\105\001\101\001\102\003\170\171\172\001\103\006\163\164\162\151\156\147\004\155\141\151\156\005\160\162\151\156\164\001\061\000\000\001\001\000\002\032\000\001\010\001\003\003\000\001\013\002\000\003\000\001\016\003\001\022\000\001\022\004\000\003\000\001\026\005\001\022\000\001\035\006\000\002\000\002\010\007\001\004\000\002\015\000\001\012\000\002\015\000\001\013\000\002\023\000\002\022\000\002\022\010\000\023\000\002\024\011\000\350\345\347\111\324\145\174\222\015' > "$T/ache-badpayload.acheb"
+for cmd in info dump; do
+    rc=0; "$SEED" $cmd "$T/ache-badpayload.acheb" > "$T/ache-corrupt.out" 2> "$T/ache-corrupt.err" || rc=$?
+    [ $rc -eq 1 ] && [ ! -s "$T/ache-corrupt.out" ] && grep -q "bad node shape (enum)" "$T/ache-corrupt.err" || { echo "FAIL badpayload $cmd rc=$rc"; exit 1; }
+done
+printf 'enum E { A, B(int), C(float), D(bool), F(string) }\nfn main() { print(1) }\n' > "$T/ache-payloads.ache"
+"$SEED" pack "$T/ache-payloads.ache" "$T/ache-payloads.acheb" > /dev/null
+"$SEED" info "$T/ache-payloads.acheb" > /dev/null
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header
@@ -1735,6 +1744,17 @@ out=$("$T/ache-floatpow2") || { echo "FAIL str_float power of two (rc=$?)"; exit
 5.858190679279809e-244
 1" ] || { echo "FAIL str_float power of two"; "$T/ache-floatpow2"; exit 1; }
 emit_diff "$T/ache-floatpow2.ache"
+# generated C must stay -Werror clean under a sanitizer build too:
+# at -O1 with UBSan, gcc inlines ache_str_float into main and loses
+# the p <= 17 loop bound, so the neighbour-candidate snprintf used
+# to fail -Werror=format-truncation (the %0* width looked unbounded)
+printf 'int main(void) { return 0; }\n' > "$T/ache-ubsan-probe.c"
+if cc -O1 -fsanitize=undefined -o "$T/ache-ubsan-probe" "$T/ache-ubsan-probe.c" 2>/dev/null; then
+    cc -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -o "$T/ache-floats-ubsan" "$T/ache-floats.c"
+    [ "$("$T/ache-floats-ubsan")" = "$("$T/ache-floats")" ] || { echo "FAIL str_float ubsan output"; exit 1; }
+    "$SEED" emit-c compiler/emit.ache > "$T/ache-selfemit-ubsan.c"
+    cc -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -o "$T/ache-selfemit-ubsan" "$T/ache-selfemit-ubsan.c"
+fi
 # print and eprint keep their order when both streams land in
 # one file: stdout is fully buffered there, stderr is not, so
 # eprint flushes stdout before writing
