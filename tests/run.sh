@@ -4789,6 +4789,162 @@ total = len(CASES) + 3
 print("path differential: %d cases, %d failures" % (total, fails))
 sys.exit(1 if fails else 0)
 PYEOF
+# std/hash.ache is pure Ache with no main of its own; use is by
+# concatenation, so the driver below is the library plus a main
+# that reads the input from stdin (argv cannot carry arbitrary
+# bytes, and Ache strings cannot hold NUL, so the corpus is bytes
+# 1..255, UTF-8 text, and the padding-boundary lengths). The
+# python block diffs against hashlib, binascii.crc32, a hand-rolled
+# FNV, and base64 with validate=True; the divergences are pinned
+# explicitly: decoders here also reject nonzero trailing bits and
+# the other alphabet's characters, where Python accepts both, and
+# a decode that would produce a NUL byte traps.
+cat std/hash.ache > "$T/ache-hash-driver.ache"
+cat >> "$T/ache-hash-driver.ache" <<'EOF'
+
+fn main() -> int {
+    let mode = arg(1)
+    let s = read_stdin()
+    if mode == "sha256" {
+        print(hash_sha256(s))
+        return 0
+    }
+    if mode == "sha1" {
+        print(hash_sha1(s))
+        return 0
+    }
+    if mode == "crc32" {
+        print(hash_crc32(s))
+        return 0
+    }
+    if mode == "fnv" {
+        print(str(hash_fnv1_32(s)) + " " + str(hash_fnv1a_32(s)) +
+              " " + str(hash_fnv1_64(s)) + " " +
+              str(hash_fnv1a_64(s)))
+        return 0
+    }
+    if mode == "hexenc" {
+        print("[" + hash_hex_encode(s) + "]")
+        return 0
+    }
+    if mode == "hexdec" {
+        print("[" + hash_hex_decode(s) + "]")
+        return 0
+    }
+    if mode == "b64enc" {
+        print("[" + hash_base64_encode(s) + "]")
+        return 0
+    }
+    if mode == "b64dec" {
+        print("[" + hash_base64_decode(s) + "]")
+        return 0
+    }
+    if mode == "b64uenc" {
+        print("[" + hash_base64url_encode(s) + "]")
+        return 0
+    }
+    if mode == "b64udec" {
+        print("[" + hash_base64url_decode(s) + "]")
+        return 0
+    }
+    return 2
+}
+EOF
+check_diff "$T/ache-hash-driver.ache"
+emit_diff "$T/ache-hash-driver.ache"
+"$SEED" emit-c "$T/ache-hash-driver.ache" > "$T/ache-hash-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-hash-driver" "$T/ache-hash-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL hash differential needs python3"; exit 1; }
+python3 - "$T/ache-hash-driver" <<'PYEOF' || { echo "FAIL hash differential"; exit 1; }
+import base64, binascii, hashlib, subprocess, sys
+DRIVER = sys.argv[1]
+def run(mode, data):
+    return subprocess.run([DRIVER, mode], input=data,
+                          capture_output=True, timeout=30)
+def fnv(data, bits, a):
+    h = 2166136261 if bits == 32 else 14695981039346656037
+    p = 16777619 if bits == 32 else 1099511628211
+    m = (1 << bits) - 1
+    for c in data:
+        if a:
+            h = ((h ^ c) * p) & m
+        else:
+            h = ((h * p) & m) ^ c
+    if bits == 64 and h >> 63:
+        h -= 1 << 64
+    return h
+INPUTS = [b"", b"a", b"abc", b"hello world",
+          b"The quick brown fox jumps over the lazy dog",
+          "héllo wörld".encode(),
+          bytes(range(1, 256)),
+          b"\xff\x80\x01\x7f"]
+for n in [54, 55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 129,
+          1000]:
+    INPUTS.append(b"a" * n)
+CASES = []
+for data in INPUTS:
+    CASES.append(("sha256", data,
+                  hashlib.sha256(data).hexdigest() + "\n"))
+    CASES.append(("sha1", data,
+                  hashlib.sha1(data).hexdigest() + "\n"))
+    CASES.append(("crc32", data,
+                  "%d\n" % (binascii.crc32(data) & 0xffffffff)))
+    CASES.append(("fnv", data, "%d %d %d %d\n" % (
+        fnv(data, 32, False), fnv(data, 32, True),
+        fnv(data, 64, False), fnv(data, 64, True))))
+    CASES.append(("hexenc", data,
+                  "[" + data.hex() + "]\n"))
+    CASES.append(("b64enc", data, "[" +
+                  base64.b64encode(data).decode() + "]\n"))
+    CASES.append(("b64uenc", data, "[" +
+                  base64.urlsafe_b64encode(data).decode() + "]\n"))
+    if b"\x00" not in data:
+        CASES.append(("hexdec", data.hex().encode(),
+                      "[" + data.decode("latin1") + "]\n"))
+        CASES.append(("hexdec", data.hex().upper().encode(),
+                      "[" + data.decode("latin1") + "]\n"))
+        CASES.append(("b64dec", base64.b64encode(data),
+                      "[" + data.decode("latin1") + "]\n"))
+        CASES.append(("b64udec", base64.urlsafe_b64encode(data),
+                      "[" + data.decode("latin1") + "]\n"))
+# RFC 4648 vectors, hand-pinned.
+for raw, enc in [(b"", ""), (b"f", "Zg=="), (b"fo", "Zm8="),
+                 (b"foo", "Zm9v"), (b"foob", "Zm9vYg=="),
+                 (b"fooba", "Zm9vYmE="), (b"foobar", "Zm9vYmFy")]:
+    CASES.append(("b64enc", raw, "[" + enc + "]\n"))
+    CASES.append(("b64dec", enc.encode(),
+                  "[" + raw.decode() + "]\n"))
+fails = 0
+for mode, data, want in CASES:
+    r = run(mode, data)
+    got = r.stdout.decode("latin1")
+    if r.returncode != 0 or got != want or r.stderr:
+        fails += 1
+        print("FAIL hash %s %r rc=%d want %r got %r err %r"
+              % (mode, data[:40], r.returncode, want[:80],
+                 got[:80], r.stderr))
+# Traps: strict decoding. Python accepts Zh== and Zm9= (nonzero
+# trailing bits) and urlsafe_b64decode accepts +/; here both trap.
+TRAPS = [("hexdec", b"0"), ("hexdec", b"zz"), ("hexdec", b"0x41"),
+         ("hexdec", b"41 "), ("hexdec", b"00"),
+         ("hexdec", b"4100"),
+         ("b64dec", b"Zg"), ("b64dec", b"Zg==="),
+         ("b64dec", b"===="), ("b64dec", b"Zg==Zg=="),
+         ("b64dec", b"Zh=="), ("b64dec", b"Zm9="),
+         ("b64dec", b"Zm 9v"), ("b64dec", b"Zm9-"),
+         ("b64dec", b"AA=="), ("b64dec", b"AAA="),
+         ("b64udec", b"+/8="), ("b64udec", b"Zg"),
+         ("b64udec", b"Zh==")]
+for mode, data in TRAPS:
+    r = run(mode, data)
+    if r.returncode != 1 or not r.stderr or r.stdout:
+        fails += 1
+        print("FAIL hash trap %s %r rc=%d out %r err %r"
+              % (mode, data, r.returncode, r.stdout, r.stderr))
+total = len(CASES) + len(TRAPS)
+print("hash differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
 # Runnable example programs that do real work: examples/wc.ache is
 # standalone; examples/json-pretty.ache and examples/csv-sum.ache
 # are main-only files built by concatenation over std/json.ache
@@ -4923,7 +5079,7 @@ echo "PASS examples gallery"
 # and docs/language.md is executed here. Convention: an `ache`
 # block is a complete program, `ache-std-json`/`ache-std-csv`/
 # `ache-std-builder`/`ache-std-test`/`ache-std-args`/`ache-std-text`/
-# `ache-std-time`/`ache-std-path`
+# `ache-std-time`/`ache-std-path`/`ache-std-hash`
 # prepend that std/ file (concatenation is
 # how the library is used), and a `sh` block runs with bash -e
 # in one shared scratch tree holding seed/ache.c and
@@ -4949,7 +5105,7 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
         if tag not in ("ache", "ache-std-json", "ache-std-csv",
                        "ache-std-builder", "ache-std-test",
                        "ache-std-args", "ache-std-text", "ache-std-time",
-                       "ache-std-path", "sh"):
+                       "ache-std-path", "ache-std-hash", "sh"):
             print("FAIL docs snippet: unknown fence tag %r in %s" % (tag, doc))
             sys.exit(1)
         if i + 1 >= len(blocks) or blocks[i + 1][0] != "text":
@@ -4965,8 +5121,8 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
             f.write(blocks[i + 1][1])
         manifest.append("%s %s %s" % (tag, src, exp))
         i += 2
-if len(manifest) != 20:
-    print("FAIL docs snippet count %d, want 20" % len(manifest))
+if len(manifest) != 21:
+    print("FAIL docs snippet count %d, want 21" % len(manifest))
     sys.exit(1)
 with open(os.path.join(out, "manifest"), "w") as f:
     f.write("\n".join(manifest) + "\n")
@@ -5000,6 +5156,7 @@ while read -r docs_tag docs_src docs_exp; do
                 ache-std-text) cat std/text.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-time) cat std/time.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-path) cat std/path.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-hash) cat std/hash.ache "$docs_src" > "$docs_src.ache" ;;
             esac
             "$SEED" emit-c "$docs_src.ache" > "$docs_src.c" \
                 || { echo "FAIL docs snippet emit $docs_src"; exit 1; }

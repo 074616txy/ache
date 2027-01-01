@@ -7,7 +7,7 @@ that the test suite extracts, compiles, runs, and compares
 against the `text` block that follows it. Blocks tagged
 `ache-std-json`, `ache-std-csv`, `ache-std-builder`,
 `ache-std-test`, `ache-std-args`, `ache-std-text`,
-`ache-std-time`, or `ache-std-path` are run
+`ache-std-time`, `ache-std-path`, or `ache-std-hash` are run
 with the corresponding `std/` file concatenated above them,
 which is how the standard library is used today.
 
@@ -503,6 +503,12 @@ limits in detail; the short version:
   `path_normalize`, `path_relative`, `path_is_absolute` and
   `path_with_ext`. Pure string operations; no filesystem, no
   symlink or current-directory lookup.
+- `std/hash.ache` -- SHA-256 (`hash_sha256`, hex digest), legacy
+  SHA-1 for interoperability only, `hash_crc32`, FNV-1/1a in 32
+  and 64 bits, and strict hex/base64 codecs
+  (`hash_hex_encode`, `hash_base64_decode`, URL-safe variants).
+  Byte-string input, so no NUL bytes; decoders trap on invalid
+  input and on a result that would contain NUL.
 
 ```ache-std-json
 fn main() {
@@ -656,6 +662,22 @@ a/c
 ../b
 docs/language.txt
 1
+```
+
+```ache-std-hash
+fn main() {
+    print(hash_sha256("ache"))
+    print(hash_crc32("123456789"))
+    print(hash_base64_encode("hello"))
+    print(hash_hex_decode("61636865"))
+}
+```
+
+```text
+8f7111e5e2ef50b5711db6b1c556f45ec59db01e1ae0900ad1d2104b95bb30d2
+3421780262
+aGVsbG8=
+ache
 ```
 
 Handles in the json, csv and builder libraries are bare ints into
