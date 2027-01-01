@@ -7167,6 +7167,24 @@ done <<'EOF'
 more than six parameters|fn f(a: int, b: int, c: int, d: int, e: int, g: int, h: int) -> int { return a } fn main() { print(f(1, 2, 3, 4, 5, 6, 7)) }
 EOF
 echo "PASS native subset rejections"
+# Source modules lower natively: pub fn/global through an alias,
+# private state reachable only inside the module.
+cat >modlib.ache <<'EOF'
+pub let base = 40
+let secret = 2
+pub fn add_secret(x: int) -> int { return x + secret }
+EOF
+cat >modmain.ache <<'EOF'
+use "modlib.ache" as lib
+fn main() -> int {
+    print(lib.base + lib.add_secret(1))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build modmain.ache -o modmain.bin
+timeout 30 env -i PATH=/none ./modmain.bin >"$tmp/actual.out"
+printf '43\n' | cmp - "$tmp/actual.out"
+echo "PASS native source modules"
 # Global initializers may call user functions: the checker
 # proves the callee cannot touch an uninitialized global, so
 # lowering just runs the call in the init routine, in source

@@ -2092,6 +2092,97 @@ for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
     "$T/ache-parse" "$f" > "$T/ache-self.ast"
     diff "$T/ache-seed.ast" "$T/ache-self.ast"
 done
+# source modules: use "path.ache" as alias, pub visibility,
+# alias.member access, transitive and diamond imports flattened
+# once in dependency order, cycles rejected. Fixtures live in a
+# scratch tree so relative resolution is exercised for real.
+rm -rf "$T/ache-modtest"
+mkdir -p "$T/ache-modtest/sub"
+printf '%s\n' 'pub let base = 40' 'let secret = 2' \
+  'pub let mut counter = 0' \
+  'pub fn add_secret(x: int) -> int { return x + secret }' \
+  'pub fn id[T](x: T) -> T { return x }' \
+  'pub struct Point { x: int, y: int }' \
+  'pub enum Shape { Dot, Box(int) }' \
+  'fn hidden() -> int { return 9 }' > "$T/ache-modtest/math.ache"
+printf '%s\n' 'use "../math.ache" as math' \
+  'pub fn area(p: math.Point) -> int { return p.x * p.y }' \
+  > "$T/ache-modtest/sub/geom.ache"
+printf '%s\n' 'use "math.ache" as math' \
+  'use "sub/geom.ache" as geom' \
+  'use "sub/../math.ache" as again' \
+  'fn main() -> int {' \
+  '    let p = math.Point(3, 4)' \
+  '    let s = math.Shape.Box(5)' \
+  '    math.counter = math.counter + 1' \
+  '    print(math.base + math.add_secret(p.x))' \
+  '    print(geom.area(p))' \
+  '    print(again.id[int](7))' \
+  '    print(math.id("hi"))' \
+  '    print(match s { math.Shape.Box(v) => v, _ => 0 })' \
+  '    print(math.Shape.Dot == math.Shape.Dot)' \
+  '    print(math.counter)' \
+  '    return 0' '}' > "$T/ache-modtest/main.ache"
+check_diff "$T/ache-modtest/main.ache"
+emit_diff "$T/ache-modtest/main.ache"
+"$SEED" emit-c "$T/ache-modtest/main.ache" > "$T/ache-modtest/main.c"
+"$SEED" emit-c "$T/ache-modtest/main.ache" > "$T/ache-modtest/main2.c"
+cmp "$T/ache-modtest/main.c" "$T/ache-modtest/main2.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-modtest/main" "$T/ache-modtest/main.c"
+printf '45\n12\n7\nhi\n5\n1\n1\n' > "$T/ache-modtest/expected.txt"
+"$T/ache-modtest/main" | diff - "$T/ache-modtest/expected.txt"
+# resolution is relative to the importing file, not the cwd
+(cd / && "$OLDPWD/seed/ache" check tmp/ache-modtest/main.ache > /dev/null) || { echo "FAIL module resolution from foreign cwd"; exit 1; }
+# default alias is the file stem
+printf 'use "math.ache"\nfn main() { print(math.base) }\n' > "$T/ache-modtest/default.ache"
+check_diff "$T/ache-modtest/default.ache"
+emit_diff "$T/ache-modtest/default.ache"
+# pack stores the flattened program; dump shows qualified names
+"$SEED" pack "$T/ache-modtest/main.ache" "$T/ache-modtest/main.acheb" > /dev/null
+"$SEED" dump "$T/ache-modtest/main.acheb" > "$T/ache-modtest/main.ast"
+grep -q 'math\.add_secret' "$T/ache-modtest/main.ast" || { echo "FAIL pack did not flatten modules"; exit 1; }
+# the shipped example stays runnable
+check_diff examples/modules/main.ache
+emit_diff examples/modules/main.ache
+# module negatives: private and unknown members, cycles,
+# duplicate/colliding aliases, imported main, pub use
+printf 'use "math.ache" as math\nfn main() { print(math.secret) }\n' > "$T/ache-modtest/bad-private.ache"
+printf 'use "math.ache" as math\nfn main() { print(math.nope) }\n' > "$T/ache-modtest/bad-unknown.ache"
+printf 'use "math.ache" as math\nfn main() { print(math.hidden()) }\n' > "$T/ache-modtest/bad-hidden.ache"
+printf 'use "b.ache" as b\npub fn fa() -> int { return 1 }\nfn main() { print(b.fb()) }\n' > "$T/ache-modtest/a.ache"
+printf 'use "a.ache" as a\npub fn fb() -> int { return a.fa() }\n' > "$T/ache-modtest/b.ache"
+printf 'use "self.ache" as me\nfn main() { print(1) }\n' > "$T/ache-modtest/self.ache"
+printf 'use "math.ache" as math\nuse "sub/geom.ache" as math\nfn main() { print(1) }\n' > "$T/ache-modtest/bad-dupalias.ache"
+printf 'use "math.ache" as math\nfn math() -> int { return 1 }\nfn main() { print(1) }\n' > "$T/ache-modtest/bad-collide.ache"
+printf 'pub fn main() { print(1) }\n' > "$T/ache-modtest/withmain.ache"
+printf 'use "withmain.ache" as w\nfn main() { print(1) }\n' > "$T/ache-modtest/bad-main.ache"
+printf 'pub use "math.ache" as math\nfn main() { print(math.base) }\n' > "$T/ache-modtest/bad-pubuse.ache"
+printf 'use "math.ache" as Option\nfn main() { print(1) }\n' > "$T/ache-modtest/bad-alias.ache"
+printf 'use "math.ache" as math\nfn main() { let math = 3 print(math) }\n' > "$T/ache-modtest/shadow.ache"
+for f in bad-private bad-unknown bad-hidden a self bad-dupalias \
+         bad-collide bad-main bad-pubuse bad-alias shadow; do
+    check_diff "$T/ache-modtest/$f.ache"
+    emit_diff "$T/ache-modtest/$f.ache"
+done
+expect_fail 1 "private member accepted" "$SEED" check "$T/ache-modtest/bad-private.ache" 2>/dev/null
+expect_fail 1 "import cycle accepted" "$SEED" check "$T/ache-modtest/a.ache" 2>/dev/null
+"$SEED" check "$T/ache-modtest/shadow.ache" > /dev/null || { echo "FAIL local shadowing module alias"; exit 1; }
+# a missing module file is an IO error (exit 2) in every front end
+printf 'use "nope.ache" as nope\nfn main() { print(1) }\n' > "$T/ache-modtest/missing.ache"
+expect_fail 2 "missing module not IO error" "$SEED" check "$T/ache-modtest/missing.ache" 2>/dev/null
+expect_fail 2 "missing module not IO error (self check)" "$T/ache-check" "$T/ache-modtest/missing.ache" 2>/dev/null
+expect_fail 2 "missing module not IO error (self emit)" "$T/ache-emit" "$T/ache-modtest/missing.ache" 2>/dev/null
+"$SEED" check "$T/ache-modtest/missing.ache" 2> "$T/ache-modtest/miss-seed.txt" || true
+"$T/ache-check" "$T/ache-modtest/missing.ache" 2> "$T/ache-modtest/miss-self.txt" || true
+diff "$T/ache-modtest/miss-seed.txt" "$T/ache-modtest/miss-self.txt"
+echo "PASS source modules"
+for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
+         "$T/ache-diag-wordenum.ache" "$T/ache-diag-wordfield.ache" \
+         "$T/ache-diag-wordvariant.ache" "$T/ache-diag-wordbind.ache"; do
+    "$SEED" parse "$f" > "$T/ache-seed.ast"
+    "$T/ache-parse" "$f" > "$T/ache-self.ast"
+    diff "$T/ache-seed.ast" "$T/ache-self.ast"
+done
 # a long call chain from a global initializer is not deep nesting
 { i=0; while [ $i -lt 199 ]; do echo "fn f$i() -> int { return f$((i+1))() }"; i=$((i+1)); done
   echo 'fn f199() -> int { return 42 }'; echo 'let a = f0()'; echo 'fn main() { print(a) }'; } > "$T/ache-chain.ache"

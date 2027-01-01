@@ -6369,13 +6369,13 @@ fn check_program(prog: int) {
 // (use http, json) is left in place for the checker to
 // reject as an unknown module, as before.
 
-let mut mod_seen = map_new()
+let mut mod_seen_paths = "\n"
 let mut mod_prefixes = [""]
 let mut mod_exports = [""]
 let mut mod_privates = [""]
 let mut mod_stack = [""]
-let mut mod_used_prefix = map_new()
-let mut rw_own = map_new()
+let mut mod_used_prefix = "\n"
+let mut rw_names = "\n"
 let mut rw_canon = [""]
 let mut rw_aliases = [""]
 let mut rw_prefixes = [""]
@@ -6397,9 +6397,72 @@ fn mod_has(set: string, name: string) -> bool {
     return contains(set, "\n" + name + "\n")
 }
 
+// Linear lookups only: this expansion also runs inside the
+// native compiler, whose subset has no maps or path builtins.
+fn mod_starts(s: string, pre: string) -> bool {
+    if len(s) < len(pre) { return false }
+    return slice(s, 0, len(pre)) == pre
+}
+
+fn mod_index(list: string, name: string) -> int {
+    // index into the parallel array, or -1; list is the
+    // newline-joined names with a leading empty slot
+    let mut i = 1
+    let mut at = 1
+    while at < len(list) {
+        let mut j = at
+        while j < len(list) && byte_at(list, j) != 10 {
+            j += 1
+        }
+        if slice(list, at, j) == name { return i }
+        i += 1
+        at = j + 1
+    }
+    return -1
+}
+
+fn mod_dir(path: string) -> string {
+    let mut i = len(path) - 1
+    while i >= 0 {
+        if byte_at(path, i) == 47 {
+            if i == 0 { return "/" }
+            return slice(path, 0, i)
+        }
+        i -= 1
+    }
+    return ""
+}
+
+fn mod_stem(rel: string) -> string {
+    let mut base = rel
+    let mut i = len(rel) - 1
+    while i >= 0 {
+        if byte_at(rel, i) == 47 {
+            base = slice(rel, i + 1, len(rel))
+            i = -1
+        } else {
+            i -= 1
+        }
+    }
+    if len(base) > 5 &&
+       slice(base, len(base) - 5, len(base)) == ".ache" {
+        base = slice(base, 0, len(base) - 5)
+    }
+    return base
+}
+
 fn mod_normalize(path: string) -> string {
-    let absolute = starts_with(path, "/")
-    let parts = split(path, "/")
+    let absolute = mod_starts(path, "/")
+    let mut parts = [""]
+    let mut pi = 0
+    let mut pstart = 0
+    while pi <= len(path) {
+        if pi == len(path) || byte_at(path, pi) == 47 {
+            push(parts, slice(path, pstart, pi))
+            pstart = pi + 1
+        }
+        pi += 1
+    }
     let mut out = [""]
     let mut n = 0
     for p in parts {
@@ -6501,8 +6564,9 @@ fn rw_walk(node: int) {
     if kind == "ident" {
         let name = ntext[node]
         if mod_has(rw_locals, name) { return }
-        if map_has(rw_own, name) {
-            ntext[node] = rw_canon[map_get(rw_own, name)]
+        let own_i = mod_index(rw_names, name)
+        if own_i > 0 {
+            ntext[node] = rw_canon[own_i]
             return
         }
         let dot = index_of(name, ".")
@@ -6518,14 +6582,14 @@ fn rw_walk(node: int) {
     if kind == "typeapp" {
         let first = nchild[node]
         if first >= 0 && nkind[first] == "ident" &&
-           starts_with(ntext[first], "@") {
+           mod_starts(ntext[first], "@") {
             let alias = slice(ntext[first], 1, len(ntext[first]))
             ntext[node] = mod_qualify(node, alias, ntext[node])
             nchild[node] = nnext[first]
             if nchild[node] < 0 { nlast[node] = -1 }
-        } else if map_has(rw_own, ntext[node]) &&
+        } else if mod_index(rw_names, ntext[node]) > 0 &&
                   !mod_has(rw_locals, ntext[node]) {
-            ntext[node] = rw_canon[map_get(rw_own, ntext[node])]
+            ntext[node] = rw_canon[mod_index(rw_names, ntext[node])]
         } else {
             let dot = index_of(ntext[node], ".")
             if dot > 0 {
@@ -6696,7 +6760,7 @@ fn expand_module(prog: int, path: string, prefix: string,
             if second >= 0 {
                 alias = ntext[second]
             } else {
-                alias = path_stem(path_base(rel))
+                alias = mod_stem(rel)
             }
             if !mod_is_ident(alias) || mod_alias_reserved(alias) {
                 mod_die(c, "bad module alias", alias)
@@ -6717,8 +6781,15 @@ fn expand_module(prog: int, path: string, prefix: string,
                 }
             }
             let mut resolved = rel
-            if !starts_with(rel, "/") {
-                resolved = path_join(path_dir(path), rel)
+            if !mod_starts(rel, "/") {
+                let dir = mod_dir(path)
+                if dir == "" {
+                    resolved = rel
+                } else if dir == "/" {
+                    resolved = "/" + rel
+                } else {
+                    resolved = dir + "/" + rel
+                }
             }
             resolved = mod_normalize(resolved)
             for s in mod_stack {
@@ -6730,26 +6801,31 @@ fn expand_module(prog: int, path: string, prefix: string,
                 mod_die(c, "import depth exceeded", resolved)
             }
             push(aliases, alias)
-            if map_has(mod_seen, resolved) {
-                let id = map_get(mod_seen, resolved)
+            let seen_id = mod_index(mod_seen_paths, resolved)
+            if seen_id > 0 {
+                let id = seen_id
                 push(prefixes, mod_prefixes[id])
                 push(exp_sets, mod_exports[id])
                 push(priv_sets, mod_privates[id])
             } else {
-                if !is_file(resolved) {
-                    eprint("cannot open " + esc(resolved))
-                    exit(2)
-                }
                 let mut myprefix = alias
-                if map_has(mod_used_prefix, myprefix) {
+                if mod_has(mod_used_prefix, myprefix) {
                     myprefix = alias + "#" + str(len(mod_prefixes))
                 }
-                map_set(mod_used_prefix, myprefix, 1)
+                mod_used_prefix += myprefix + "\n"
                 push(mod_stack, resolved)
-                let saved_tkind = copy(tkind)
-                let saved_ttext = copy(ttext)
-                let saved_tline = copy(tline)
-                let saved_tcol = copy(tcol)
+                let mut saved_tkind = [""]
+                let mut saved_ttext = [""]
+                let mut saved_tline = [0]
+                let mut saved_tcol = [0]
+                let mut si = 1
+                while si < len(tkind) {
+                    push(saved_tkind, tkind[si])
+                    push(saved_ttext, ttext[si])
+                    push(saved_tline, tline[si])
+                    push(saved_tcol, tcol[si])
+                    si += 1
+                }
                 let saved_tp = tp
                 let saved_file = cur_file
                 tkind = [""]
@@ -6763,10 +6839,18 @@ fn expand_module(prog: int, path: string, prefix: string,
                 let sub = parse_program()
                 let expanded = expand_module(sub, resolved,
                                              myprefix, false)
-                tkind = copy(saved_tkind)
-                ttext = copy(saved_ttext)
-                tline = copy(saved_tline)
-                tcol = copy(saved_tcol)
+                tkind = [""]
+                ttext = [""]
+                tline = [0]
+                tcol = [0]
+                let mut ri = 1
+                while ri < len(saved_tkind) {
+                    push(tkind, saved_tkind[ri])
+                    push(ttext, saved_ttext[ri])
+                    push(tline, saved_tline[ri])
+                    push(tcol, saved_tcol[ri])
+                    ri += 1
+                }
                 tp = saved_tp
                 cur_file = saved_file
                 // Pop the import stack.
@@ -6777,8 +6861,7 @@ fn expand_module(prog: int, path: string, prefix: string,
                     i2 += 1
                 }
                 mod_stack = kept
-                let id = len(mod_prefixes)
-                map_set(mod_seen, resolved, id)
+                mod_seen_paths += resolved + "\n"
                 push(mod_prefixes, myprefix)
                 // Exports of the submodule were stashed by the
                 // recursive call in the rw globals; recompute
@@ -6791,10 +6874,10 @@ fn expand_module(prog: int, path: string, prefix: string,
                     if dk == "fn" || dk == "struct" ||
                        dk == "enum" || dk == "let" {
                         let dn = ntext[d]
-                        if starts_with(dn, myprefix + ".") {
+                        if mod_starts(dn, myprefix + ".") {
                             sub_exp += slice(dn, len(myprefix) + 1,
                                              len(dn)) + "\n"
-                        } else if starts_with(dn, myprefix + "~") {
+                        } else if mod_starts(dn, myprefix + "~") {
                             sub_priv += slice(dn, len(myprefix) + 1,
                                               len(dn)) + "\n"
                         }
@@ -6825,7 +6908,7 @@ fn expand_module(prog: int, path: string, prefix: string,
         return prog
     }
     // Rewrite own declarations and references.
-    rw_own = map_new()
+    rw_names = "\n"
     rw_canon = [""]
     let mut i = 1
     while i < len(own_names) {
@@ -6838,9 +6921,9 @@ fn expand_module(prog: int, path: string, prefix: string,
                 canon = prefix + "~" + name
             }
         }
-        if !map_has(rw_own, name) {
+        if mod_index(rw_names, name) < 0 {
+            rw_names += name + "\n"
             push(rw_canon, canon)
-            map_set(rw_own, name, len(rw_canon) - 1)
         }
         i += 1
     }
@@ -6860,8 +6943,9 @@ fn expand_module(prog: int, path: string, prefix: string,
         } else {
             if k == "fn" || k == "struct" || k == "enum" ||
                k == "let" {
-                if map_has(rw_own, ntext[c]) {
-                    ntext[c] = rw_canon[map_get(rw_own, ntext[c])]
+                let own_i2 = mod_index(rw_names, ntext[c])
+                if own_i2 > 0 {
+                    ntext[c] = rw_canon[own_i2]
                 }
                 if nflag[c] >= 2 { nflag[c] -= 2 }
                 rw_walk(c)

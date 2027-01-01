@@ -9662,7 +9662,35 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
                     text[0] == '-' && text[1] == '>';
         if (!arrow) {
             int ok = n > 0;
-            for (size_t i = 0; ok && i < n; i++) {
+            /* Flattened module names: alias.member (pub),
+               alias~member (private), alias#N.member when an
+               alias was already taken by another module. Only
+               declaration/reference kinds carry them. */
+            int qualified = 0;
+            if (kind == N_FN || kind == N_LET || kind == N_IDENT ||
+                kind == N_STRUCT || kind == N_ENUM ||
+                kind == N_TYPEAPP) {
+                size_t i = 0;
+                while (i < n && (isalnum((unsigned char)text[i]) ||
+                                 text[i] == '_')) i++;
+                if (i > 0 && i < n && text[i] == '#') {
+                    size_t j = i + 1;
+                    while (j < n && isdigit((unsigned char)text[j])) j++;
+                    if (j > i + 1) i = j;
+                }
+                if (i > 0 && i + 1 < n &&
+                    (text[i] == '.' || text[i] == '~')) {
+                    size_t j = i + 1;
+                    int member_ok = isalpha((unsigned char)text[j]) ||
+                                    text[j] == '_';
+                    while (j < n && (isalnum((unsigned char)text[j]) ||
+                                     text[j] == '_')) j++;
+                    qualified = member_ok && j == n;
+                }
+            }
+            if (qualified) {
+                /* member spelling checked above */
+            } else for (size_t i = 0; ok && i < n; i++) {
                 unsigned char c = (unsigned char)text[i];
                 int alpha = (c >= 'a' && c <= 'z') ||
                             (c >= 'A' && c <= 'Z') || c == '_';
@@ -10807,6 +10835,11 @@ static int expand_module(int prog, const char *path,
     return prog;
 }
 static int expand_imports(int prog, const char *entry_path) {
+    if (nfile_paths == 0) {
+        file_paths_cap = 8;
+        file_paths = malloc(sizeof(char*) * file_paths_cap);
+        file_paths[nfile_paths++] = "";
+    }
     char *norm = mod_normalize(entry_path);
     mod_stack_cap = 8;
     mod_stack = malloc(sizeof(char*) * mod_stack_cap);

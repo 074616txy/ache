@@ -99,6 +99,17 @@ checksums before producing output.
 
 No file paths are stored.
 
+Source modules (`use "path.ache" as alias`, with `pub`
+declarations visible as `alias.member`) are flattened before
+packing: the stored program is the merged declaration list,
+dependencies first, with imported declarations renamed
+`alias.name` (pub) or `alias~name` (private; `alias#N` when an
+alias was already taken by another module). Declaration and
+reference name texts may therefore carry that qualified
+spelling. A `use` node itself only appears in a hand-crafted
+module: ident children for the legacy bare form, or a string
+child (the path) with an optional ident child (the alias).
+
 Limits: AST depth at most 512 and at most 1,000,000 interned
 strings. Readers reject modules past either limit as corrupt, and
 `pack` refuses to write one.
