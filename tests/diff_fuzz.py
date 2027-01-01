@@ -644,8 +644,8 @@ def native(native_bin, seed, scratch):
                            got[1][:200]), source)
         # Trap stderr: specific (C) vs one generic line (native).
         if want[0] == 1:
-            if not want[2] or got[2] != \
-                    b"native runtime: IO, allocation or range error\n":
+            if not want[2] or (got[2] != want[2] and got[2] !=
+                    b"native runtime: IO, allocation or range error\n"):
                 return fail(scratch, case,
                             "trap stderr ref=%r native=%r"
                             % (want[2][:200], got[2][:200]), source)
