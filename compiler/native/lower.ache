@@ -1749,13 +1749,16 @@ fn native_arity(name: string) -> int {
        name == "is_digit" || name == "arg" || name == "read_file" ||
        name == "make_executable" || name == "exit" || name == "print" ||
        name == "eprint" || name == "lower" ||
+       name == "path_dir" || name == "path_base" ||
+       name == "path_ext" || name == "path_stem" ||
        name == "parse_float" || name == "str_float" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
        name == "floor" || name == "ceil" || name == "sqrt" ||
        name == "abs" || name == "copy" ||
        name == "map_len" || name == "map_keys" { return 1 }
     if name == "push" || name == "byte_at" || name == "contains" ||
-       name == "index_of" || name == "write_bytes" || name == "split" ||
+       name == "index_of" || name == "path_join" ||
+       name == "write_bytes" || name == "split" ||
        name == "join" || name == "map_get" || name == "min" ||
        name == "max" ||
        name == "map_has" { return 2 }
@@ -2122,6 +2125,20 @@ fn call_native(i: int, stmt_pos: int) -> int {
             fail_native("replace type")
         }
         emit_call(rt[34])
+        return 2
+    } else if name == "path_join" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 { fail_native("path_join type") }
+        emit_call(rt[36])
+        return 2
+    } else if name == "path_dir" || name == "path_base" ||
+              name == "path_ext" || name == "path_stem" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native(name + " type") }
+        if name == "path_dir" { emit_call(rt[37]) }
+        else if name == "path_base" { emit_call(rt[38]) }
+        else if name == "path_ext" { emit_call(rt[39]) }
+        else { emit_call(rt[40]) }
         return 2
     } else if name == "arg_count" {
         check_arity(name, nargs, 0)        emit_mov_load_rip_add(rax, rt[0], 16)
@@ -3561,6 +3578,19 @@ fn native_runtime() {
     emit_replace(rt[4], rt[2], rt[3], replace_trap)
     label_define(replace_trap)
     emit_trap_stub(pool("replace: result too large\n"), 26, rt[5])
+    let path_join_trap = label_new()
+    label_define(rt[36])
+    emit_path_join(rt[4], rt[2], rt[3], path_join_trap)
+    label_define(path_join_trap)
+    emit_trap_stub(pool("path_join: result too large\n"), 28, rt[5])
+    label_define(rt[37])
+    emit_path_dir(rt[4], rt[9])
+    label_define(rt[38])
+    emit_path_base(rt[4], rt[9])
+    label_define(rt[39])
+    emit_path_ext_stem(rt[4], rt[9], false)
+    label_define(rt[40])
+    emit_path_ext_stem(rt[4], rt[9], true)
     native_arrays()
     native_io()
     native_maps()
@@ -3854,9 +3884,10 @@ fn lower_fn_body(i: int) {
 
 fn lower_program(prog: int) {
     let mut i = 0
-    // rt[35], the last slot, is the copy(map) clone defined in
-    // native_maps; a later builtins branch renumbers this table.
-    while i < 36 { push(rt, label_new()) i += 1 }
+    // rt[35] is the copy(map) clone defined in native_maps;
+    // rt[36..40] are path_join, path_dir, path_base, path_ext
+    // and path_stem. A later builtins branch renumbers this table.
+    while i < 41 { push(rt, label_new()) i += 1 }
     register_float_runtime()
     collect_native(prog)
     if cc_decl_count != 0 && cc_decl_count != 22 {
