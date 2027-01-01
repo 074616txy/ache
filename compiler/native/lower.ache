@@ -3644,6 +3644,10 @@ fn check_annotation_native(let_node: int, init_kind: int) -> int {
         }
     } else if nkind[annot] == "call" {
         fail_native("type " + ntext[nchild[annot]])
+    } else if nkind[annot] == "fntype" {
+        fail_native("type fn")
+    } else if nkind[annot] != "array" {
+        fail_native("type " + nkind[annot])
     } else {
         spelling = "[" + ntext[nchild[annot]] + "]"
         if ntext[nchild[annot]] == "int" {

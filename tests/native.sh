@@ -6518,7 +6518,7 @@ cat >intmin.ache <<'EOF'
 
 # Lambda and fn-type shapes reject cleanly in the native subset:
 # rc 1, no output file, named diagnostic.
-while IFS='|' read -r name src; do
+while IFS='@' read -r name src; do
     printf '%s\n' "$src" >lambdabad.ache
     status=0
     timeout 30 env -i PATH=/none ./N3 lambdabad.ache lambdabad.unsupported \
@@ -6526,8 +6526,10 @@ while IFS='|' read -r name src; do
     [[ $status == 1 && ! -e lambdabad.unsupported && ! -s "$tmp/out" ]]
     grep -Fxq "native subset: $name" "$tmp/err"
 done <<'EOF'
-type fn|fn apply(f: fn(int) -> int) -> int { return f(1) } fn main() -> int { print(apply(|x: int| -> int { return x })) return 0 }
-unknown variable f|fn main() -> int { let f = |x: int| -> int { return x + 1 } print(f(1)) return 0 }
+type fn@fn apply(f: fn(int) -> int) -> int { return f(1) } fn main() -> int { print(apply(|x: int| -> int { return x })) return 0 }
+expression lambda at line 1@fn main() -> int { let f = |x: int| -> int { return x + 1 } print(f(1)) return 0 }
+expression lambda at line 1@fn main() -> int { let f: fn(int) -> int = |x: int| -> int { return x } print(f(1)) return 0 }
+type fn@fn main() -> int { let f: fn(int) -> int = [1] print(1) return 0 }
 EOF
 echo "PASS native lambda rejections"
 # copy() duplicates arrays (int and string) and strings; a mutable
