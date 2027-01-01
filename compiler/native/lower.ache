@@ -1941,8 +1941,9 @@ fn native_aliases_immutable(idx: int, shadow: string) -> bool {
                 let bind = nnext[nchild[pat]]
                 if bind >= 0 && nkind[bind] == "ident" &&
                    ntext[bind] != "_" {
-                    let mut sha = "0"
-                    if nkind[nchild[pat]] == "field" { sha = "1" }
+                    // The checker tracks array-payload binders;
+                    // lower cannot tell payload kind here.
+                    let sha = "0"
                     sh = shadow + ntext[bind] + "=" + sha + " "
                 }
             }
