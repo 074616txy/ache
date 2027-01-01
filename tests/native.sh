@@ -2318,6 +2318,12 @@ integer literal out of range 99999999999999999999999999|fn main() -> int { print
 integer literal out of range 0x8000000000000000|fn main() -> int { print(0x8000000000000000) return 0 }
 integer literal out of range 0xFFFF_FFFF_FFFF_FFFF|fn main() -> int { print(0xFFFF_FFFF_FFFF_FFFF) return 0 }
 integer literal out of range 9223372036854775809|fn main() -> int { print(-9223372036854775809) return 0 }
+integer literal out of range 92233720368547758080|fn main() -> int { print(-92233720368547758080) return 0 }
+integer literal out of range 0x80000000000000000|fn main() -> int { print(-0x80000000000000000) return 0 }
+integer literal out of range 92233720368547758080|fn main() -> int { print(match 0 { -92233720368547758080 => 1, _ => 2 }) return 0 }
+integer literal out of range 92233720368547758081|fn main() -> int { print(-92233720368547758081) return 0 }
+integer literal out of range 9223372036854775808_0|fn main() -> int { print(-9223372036854775808_0) return 0 }
+integer literal out of range 0x80000000000000000|fn main() -> int { print(match 0 { -0x80000000000000000 => 1, _ => 2 }) return 0 }
 EOF
 cat >intmin.ache <<'EOF'
 fn main() -> int {
@@ -2330,6 +2336,13 @@ EOF
 timeout 30 env -i PATH=/none ./N3 intmin.ache intmin.bin
 chmod 700 intmin.bin
 [[ $(./intmin.bin) == $'-9223372036854775808\n-9223372036854775808\n9223372036854775807' ]]
+# A long run of leading zeros is still a small literal, and
+# the chunked scan keeps it from costing quadratic time.
+printf 'fn main() -> int { print(%s1) print(-%s9223372036854775808) return 0 }\n' \
+    "$(printf '0%.0s' $(seq 20000))" "$(printf '0%.0s' $(seq 20000))" >intzeros.ache
+timeout 30 env -i PATH=/none ./N3 intzeros.ache intzeros.bin
+chmod 700 intzeros.bin
+[[ $(./intzeros.bin) == $'1\n-9223372036854775808' ]]
 echo "PASS native int literal range"
 # String match arms dedupe on decoded bytes through a map, and
 # an empty-string arm is a real arm, not a sentinel: two of
