@@ -455,6 +455,143 @@ timeout 30 env -i PATH=/none ./N3 build hello.ache -o hello.bin
 timeout 30 env -i PATH=/none ./hello.bin >"$tmp/actual.out"
 cmp "$tmp/actual.out" "$root/tests/hello.expected"
 echo "PASS native recursion, arrays and hello"
+# Selective runtime emission: a product carries only the rt
+# helpers it reaches, closed over helper-to-helper references.
+# File size cannot show this for small programs (the data page
+# pads every product to 4104 bytes), so assert on the RX
+# segment's p_filesz, the first program header's size field.
+# Before selective emission recur's RX segment was about
+# 21.5 KB and hello's about 21.2 KB (the full 114-helper
+# runtime); the bounds below sit far under those and above
+# the selective sizes (recur about 1.6 KB, hello about
+# 1.2 KB) with margin on both sides.
+rx_size() {
+    local phoff
+    phoff=$(od -An -tu8 -j 32 -N 8 "$1" | tr -d ' ')
+    od -An -tu8 -j $((phoff + 32)) -N 8 "$1" | tr -d ' '
+}
+cat >hello-small.ache <<'EOF'
+fn main() -> int { print("hi") return 0 }
+EOF
+timeout 30 env -i PATH=/none ./N3 build hello-small.ache -o hello-small.bin
+timeout 30 env -i PATH=/none ./hello-small.bin >"$tmp/actual.out"
+printf 'hi\n' | cmp - "$tmp/actual.out"
+[[ $(rx_size recur.bin) -lt 3000 ]]
+[[ $(rx_size hello-small.bin) -lt 2000 ]]
+# File size only moves at page crossings: a 1500-byte literal
+# plus the full runtime spills past one page; with only print
+# retained it fits one page again.
+awk 'BEGIN { printf "fn main() -> int { print(\""; for (i = 0; i < 1500; i++) printf "a"; print "\") return 0 }" }' >biglit.ache
+timeout 30 env -i PATH=/none ./N3 build biglit.ache -o biglit.bin
+timeout 30 env -i PATH=/none ./biglit.bin >"$tmp/actual.out"
+[[ $(wc -c <"$tmp/actual.out") == 1501 ]]
+[[ $(wc -c <biglit.bin) == 4104 ]]
+echo "PASS native selective runtime sizes"
+# Closure probes: each program reaches a helper only through
+# another helper, so a missing dependency edge either fails
+# the compile (undefined label) or breaks the run. contains
+# delegates to index_of, join walks the array and
+# concatenates, copy(map) clones through alloc and memcpy,
+# sort_strings compares through strcmp, env_has shares the
+# env lookup helper, and the float print path runs through
+# the registered float runtime into the string helpers.
+cat >closure.ache <<'EOF'
+fn main() -> int {
+    if contains("hello", "ell") { print("contains") }
+    let parts = ["a", "b"]
+    print(join(parts, ""))
+    let mut m = map_new()
+    map_set(m, "a", 1)
+    let mut c = copy(m)
+    map_set(c, "a", 2)
+    print(map_get(m, "a"))
+    print(map_get(c, "a"))
+    let mut words = ["pear", "apple", "fig"]
+    sort_strings(words)
+    print(join(words, ""))
+    print(parse_float("2.5") + 1.25)
+    print(str_float(0.1))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build closure.ache -o closure.bin
+timeout 30 env -i PATH=/none ./closure.bin >"$tmp/actual.out"
+printf 'contains\nab\n1\n2\napplefigpear\n3.75\n0.1\n' | cmp - "$tmp/actual.out"
+# read_line alone must still pull the shared stdin body in
+# through rt[121]; read_stdin alone stands on its own.
+printf 'fn main() -> int { print(read_line()) return 0 }\n' >stdin-line.ache
+timeout 30 env -i PATH=/none ./N3 build stdin-line.ache -o stdin-line.bin
+printf 'only line\n' | timeout 30 env -i PATH=/none ./stdin-line.bin >"$tmp/actual.out"
+printf 'only line\n\n' | cmp - "$tmp/actual.out"
+printf 'fn main() -> int { print(read_stdin()) return 0 }\n' >stdin-all.ache
+timeout 30 env -i PATH=/none ./N3 build stdin-all.ache -o stdin-all.bin
+printf 'only stdin\n' | timeout 30 env -i PATH=/none ./stdin-all.bin >"$tmp/actual.out"
+printf 'only stdin\n\n' | cmp - "$tmp/actual.out"
+# Trap-only paths, print-free so print cannot pull the trap
+# stub in through its own edge: arg marks the stub directly
+# and div reaches it by closure alone. The index probe's
+# array construction already reaches the stub through alloc,
+# so it checks the trap runs, not the index edge itself.
+for probe in index arg div; do
+    case $probe in
+        index) body='let a = [1] return a[5]' ;;
+        arg) body='let s = arg(9) return 0' ;;
+        div) body='return 1 / 0' ;;
+    esac
+    printf 'fn main() -> int { %s return 0 }\n' "$body" >trap-$probe.ache
+    timeout 30 env -i PATH=/none ./N3 build trap-$probe.ache -o trap-$probe.bin
+    status=0
+    timeout 30 env -i PATH=/none ./trap-$probe.bin \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status != 0 ]]
+    grep -Fq 'native runtime' "$tmp/err"
+done
+echo "PASS native selective runtime closure"
+# A program that reaches many helpers keeps a large runtime:
+# its RX segment stays well above the small-program bounds,
+# guarding against over-pruning.
+cat >everything.ache <<'EOF'
+fn main() -> int {
+    let mut a = [10, 20, 30]
+    push(a, 40)
+    print(a[0] + a[3])
+    print(len(a))
+    let s = "hello" + " world"
+    print(s)
+    print(len(s))
+    if s == "hello world" { print("eq") }
+    print(str(42))
+    print(slice(s, 0, 5))
+    print(byte_at(s, 1))
+    print(chr(65))
+    print(17 / 5)
+    print(17 % 5)
+    print(1 << 4)
+    print(256 >> 4)
+    if is_digit(53) { print("digit") }
+    if contains(s, "wor") { print("contains") }
+    let mut parts = split("", ",")
+    push(parts, "x")
+    push(parts, "y")
+    print(join(parts, ""))
+    print(arg_count())
+    print(arg(0))
+    print(read_file("everything-input.txt"))
+    let mut out = [72, 105, 10]
+    if write_bytes("everything-out.bin", out) { print("wrote") }
+    if make_executable("everything-out.bin") { print("chmod") }
+    eprint("to stderr")
+    return 0
+}
+EOF
+printf 'file-content' >everything-input.txt
+timeout 30 env -i PATH=/none ./N3 build everything.ache -o everything.bin
+timeout 30 env -i PATH=/none ./everything.bin >"$tmp/actual.out" 2>"$tmp/err"
+grep -Fxq 'xy' "$tmp/actual.out"
+grep -Fxq 'file-content' "$tmp/actual.out"
+grep -Fxq 'to stderr' "$tmp/err"
+[[ $(rx_size everything.bin) -gt 4000 ]]
+echo "PASS native everything program keeps full runtime"
 # An index assignment resolves its element after the right side
 # runs (a push there may move the buffer), and main's int return
 # is the process exit code.
