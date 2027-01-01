@@ -639,6 +639,94 @@ pad-left-empty-large|pad_left: empty pad|fn main() -> int { print("before") prin
 pad-right-empty-large|pad_right: empty pad|fn main() -> int { print("before") print(pad_right("x", 4611686018427387904, "")) return 0 }
 TRAP_EOF
 echo "PASS native string search/build traps"
+# path_join, path_dir, path_base, path_ext and path_stem match
+# the C backend: pure '/' string work with no "." or ".."
+# normalization, an absolute second argument replaces the
+# first, trailing slashes trim before dir/base/ext/stem scan,
+# repeated slashes before the base collapse in path_dir, and
+# leading dots of the base name are not an extension.
+cat >pathbuiltins.ache <<'EOF'
+fn main() -> int {
+    print("[" + path_join("a", "b") + "]")
+    print("[" + path_join("a//", "b") + "]")
+    print("[" + path_join("/", "b") + "]")
+    print("[" + path_join("//", "b") + "]")
+    print("[" + path_join("a", "/b") + "]")
+    print("[" + path_join("", "b") + "]")
+    print("[" + path_join("a", "") + "]")
+    print("[" + path_join("a//", "") + "]")
+    print("[" + path_join("/", "") + "]")
+    print("[" + path_join("", "") + "]")
+    print("[" + path_join("", "/") + "]")
+    print("[" + path_join("a", "b/c") + "]")
+    print("[" + path_join("a/b", "..") + "]")
+    print("[" + path_join(".", "b") + "]")
+    print("[" + path_join("a", ".") + "]")
+    print("[" + path_join("//", "/x") + "]")
+    print("[" + path_join("a", "b/") + "]")
+    print("[" + path_join("/a/", "b") + "]")
+    print("[" + path_dir("a/b.txt") + "]")
+    print("[" + path_dir("b.txt") + "]")
+    print("[" + path_dir("/b.txt") + "]")
+    print("[" + path_dir("a/b/") + "]")
+    print("[" + path_dir("a//b") + "]")
+    print("[" + path_dir("/") + "]")
+    print("[" + path_dir("//") + "]")
+    print("[" + path_dir("") + "]")
+    print("[" + path_dir("a/b/c") + "]")
+    print("[" + path_dir("/a/b") + "]")
+    print("[" + path_dir("a//") + "]")
+    print("[" + path_dir("///a") + "]")
+    print("[" + path_dir("a///b///") + "]")
+    print("[" + path_base("a/b.txt") + "]")
+    print("[" + path_base("a/b/") + "]")
+    print("[" + path_base("/") + "]")
+    print("[" + path_base("") + "]")
+    print("[" + path_base("b.txt") + "]")
+    print("[" + path_base("//a//") + "]")
+    print("[" + path_base(".") + "]")
+    print("[" + path_base("..") + "]")
+    print("[" + path_ext("a/b.txt") + "]")
+    print("[" + path_ext("a/b") + "]")
+    print("[" + path_ext(".gitignore") + "]")
+    print("[" + path_ext("a/.gitignore") + "]")
+    print("[" + path_ext("..") + "]")
+    print("[" + path_ext("a/..txt") + "]")
+    print("[" + path_ext("a.tar.gz") + "]")
+    print("[" + path_ext("a.") + "]")
+    print("[" + path_ext(".a.b") + "]")
+    print("[" + path_ext("a.b/c") + "]")
+    print("[" + path_ext("a.b/c.d") + "]")
+    print("[" + path_ext("x/y.z/") + "]")
+    print("[" + path_ext("") + "]")
+    print("[" + path_ext("/") + "]")
+    print("[" + path_ext(".a") + "]")
+    print("[" + path_stem("a/b.txt") + "]")
+    print("[" + path_stem("a/b") + "]")
+    print("[" + path_stem(".gitignore") + "]")
+    print("[" + path_stem("a.tar.gz") + "]")
+    print("[" + path_stem("a.") + "]")
+    print("[" + path_stem(".a.b") + "]")
+    print("[" + path_stem("..") + "]")
+    print("[" + path_stem("") + "]")
+    print("[" + path_stem("/") + "]")
+    print("[" + path_stem("a.b/c") + "]")
+    print("[" + path_stem("x/y.z/") + "]")
+    print("[" + path_stem("..txt") + "]")
+    print("[" + path_stem(".a") + "]")
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 pathbuiltins.ache pathbuiltins.bin
+timeout 30 env -i PATH=/none ./pathbuiltins.bin >"$tmp/actual.out"
+"$tmp/seed" check pathbuiltins.ache >/dev/null
+"$tmp/seed" emit-c pathbuiltins.ache >"$tmp/pathbuiltins.c"
+cc -O1 "$tmp/pathbuiltins.c" -o "$tmp/pathbuiltins.ref"
+"$tmp/pathbuiltins.ref" >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+printf '[a/b]\n[a/b]\n[/b]\n[/b]\n[/b]\n[b]\n[a]\n[a]\n[/]\n[]\n[/]\n[a/b/c]\n[a/b/..]\n[./b]\n[a/.]\n[/x]\n[a/b/]\n[/a/b]\n[a]\n[]\n[/]\n[a]\n[a]\n[/]\n[/]\n[]\n[a/b]\n[/a]\n[]\n[/]\n[a]\n[b.txt]\n[b]\n[]\n[]\n[b.txt]\n[a]\n[.]\n[..]\n[.txt]\n[]\n[]\n[]\n[]\n[]\n[.gz]\n[.]\n[.b]\n[]\n[.d]\n[.z]\n[]\n[]\n[]\n[b]\n[b]\n[.gitignore]\n[a.tar]\n[a]\n[.a]\n[..]\n[]\n[]\n[c]\n[y]\n[..txt]\n[.a]\n' \
+    | cmp - "$tmp/actual.out"
+echo "PASS native path_join path_dir path_base path_ext path_stem differential"
 # Wrong-arity calls reject cleanly (rc 1, no output), as the
 # checker rejects them, instead of reading unset registers.
 while IFS='|' read -r name src; do
@@ -671,6 +759,16 @@ is_alpha|fn main() -> int { print(is_alpha()) return 0 }
 is_alpha|fn main() -> int { print(is_alpha(65, 66)) return 0 }
 is_space|fn main() -> int { print(is_space()) return 0 }
 is_space|fn main() -> int { print(is_space(32, 9)) return 0 }
+path_join|fn main() -> int { print(path_join("a")) return 0 }
+path_join|fn main() -> int { print(path_join("a", "b", "c")) return 0 }
+path_dir|fn main() -> int { print(path_dir()) return 0 }
+path_dir|fn main() -> int { print(path_dir("a", "b")) return 0 }
+path_base|fn main() -> int { print(path_base()) return 0 }
+path_base|fn main() -> int { print(path_base("a", "b")) return 0 }
+path_ext|fn main() -> int { print(path_ext()) return 0 }
+path_ext|fn main() -> int { print(path_ext("a", "b")) return 0 }
+path_stem|fn main() -> int { print(path_stem()) return 0 }
+path_stem|fn main() -> int { print(path_stem("a", "b")) return 0 }
 split|fn main() -> int { print(len(split(""))) return 0 }
 arg_count|fn main() -> int { print(arg_count(1)) return 0 }
 print|fn main() -> int { print() return 0 }
@@ -744,6 +842,13 @@ pad_left|fn main() -> int { print(pad_left("a", 5, 65)) return 0 }
 pad_right|fn main() -> int { print(pad_right(65, 5, "0")) return 0 }
 parse_int|fn main() -> int { print(parse_int(65)) return 0 }
 parse_int|fn main() -> int { print(parse_int(true)) return 0 }
+path_join|fn main() -> int { print(path_join(65, "b")) return 0 }
+path_join|fn main() -> int { print(path_join("a", 65)) return 0 }
+path_join|fn main() -> int { print(path_join(true, "b")) return 0 }
+path_dir|fn main() -> int { print(path_dir(65)) return 0 }
+path_base|fn main() -> int { print(path_base(65)) return 0 }
+path_ext|fn main() -> int { print(path_ext(true)) return 0 }
+path_stem|fn main() -> int { print(path_stem(1.5)) return 0 }
 KIND_EOF
 echo "PASS native string kind rejections"
 # Maps: the example must match its expected output, and each probe
