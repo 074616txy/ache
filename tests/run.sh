@@ -3484,4 +3484,19 @@ b
         [ $rc -eq 1 ] && [ "$(cat /tmp/ache-elf-$name.err)" = "$want" ] || { echo "FAIL elf $name rc=$rc err=$(cat /tmp/ache-elf-$name.err)"; exit 1; }
     done
 fi
+# Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
+# Linux x86-64, so the default suite stays portable. Opting in
+# must never false-green: a SKIP, or any run without the
+# fixed-point PASS line, fails here instead of passing.
+# compiler/native/lower.ache lives in a subdirectory on purpose
+# so the compiler/*.ache diff globs above never pick it up
+# alone; this block is its only gate.
+if [ "${ACHE_NATIVE:-}" = "1" ]; then
+    rc=0; native_out=$(./tests/native.sh 2>&1) || rc=$?
+    printf '%s\n' "$native_out"
+    [ $rc -eq 0 ] || { echo "FAIL native suite (rc=$rc)"; exit 1; }
+    printf '%s\n' "$native_out" | grep -Fxq 'PASS native fixed point: three identical generations' \
+        && printf '%s\n' "$native_out" | grep -Fxq 'ALL NATIVE TESTS PASS' \
+        || { echo "FAIL native suite skipped or incomplete (ACHE_NATIVE=1 requires Linux x86-64)"; exit 1; }
+fi
 echo "ALL TESTS PASS"
