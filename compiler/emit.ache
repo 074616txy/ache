@@ -999,54 +999,6 @@ fn lookup_mutable(name: string) -> int {
     return -1
 }
 
-// Does this expression's value alias an array or map owned by an
-// immutable binding? Containers cannot flow through parameters,
-// returns, struct fields, enum payloads, array elements or map
-// values (all scalar or string typed), so the only channels are
-// a name, a match arm and an assignment expression. A mutable
-// binding may only receive a value that does not alias immutable
-// storage; copy() is the way to get a mutable value out of an
-// immutable one. Shadow is the space-joined set of match binders
-// in scope for the arm body (scalar or string, never a
-// container), bracketed by spaces, that may hide an outer
-// container name; it is a set, not one name, because a nested
-// match's binder does not un-shadow an enclosing match's binder.
-fn expr_aliases_immutable(idx: int, shadow: string) -> bool {
-    let kind = nkind[idx]
-    if kind == "ident" {
-        if contains(shadow, " " + ntext[idx] + " ") {
-            return false
-        }
-        let t = infer(idx)
-        return (t == 6 || t == 9 || t == 8) &&
-               lookup_mutable(ntext[idx]) == 0
-    }
-    if kind == "match" {
-        let mut arm = nnext[nchild[idx]]
-        while arm >= 0 {
-            let pat = nchild[arm]
-            let body = nnext[pat]
-            let mut sh = shadow
-            if nkind[pat] == "call" {
-                let bind = nnext[nchild[pat]]
-                if bind >= 0 && nkind[bind] == "ident" &&
-                   ntext[bind] != "_" {
-                    sh = shadow + ntext[bind] + " "
-                }
-            }
-            if expr_aliases_immutable(body, sh) {
-                return true
-            }
-            arm = nnext[arm]
-        }
-        return false
-    }
-    if kind == "bin" && ntext[idx] == "=" {
-        return expr_aliases_immutable(nnext[nchild[idx]], shadow)
-    }
-    return false
-}
-
 fn struct_arity(name: string) -> int {
     let i = st_find(name)
     if i > 0 {
@@ -1144,7 +1096,7 @@ fn builtin_ret(name: string) -> int {
        name == "make_executable" || name == "file_exists" ||
        name == "is_dir" || name == "is_file" || name == "mkdir" ||
        name == "remove_file" ||
-       name == "rename_file" || name == "is_digit" ||
+       name == "rename_file" || name == "copy_file" || name == "is_digit" ||
        name == "is_alpha" || name == "is_space" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" {
         return 2
@@ -1279,9 +1231,6 @@ fn infer(idx: int) -> int {
     if kind == "call" {
         let f = nchild[idx]
         if nkind[f] == "ident" {
-            if ntext[f] == "copy" && nnext[f] >= 0 {
-                return infer(nnext[f])
-            }
             if (ntext[f] == "abs" || ntext[f] == "min" ||
                 ntext[f] == "max") && nnext[f] >= 0 {
                 return infer(nnext[f])
@@ -1502,7 +1451,7 @@ fn is_reserved(name: string) -> bool {
                  "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
                  "mkdir",
                  "remove_file",
-                 "rename_file", "copy"]
+                 "rename_file", "copy_file"]
     for n in names {
         if n == name {
             return true
@@ -1611,11 +1560,6 @@ fn check_stmt(idx: int) {
         check_expr(nchild[idx])
         if infer(nchild[idx]) == 4 {
             check_die("cannot bind a void value to", ntext[idx])
-        }
-        if nflag[idx] == 1 && expr_aliases_immutable(nchild[idx], " ") {
-            check_node = idx
-            check_die("cannot bind a mutable alias of an immutable value to",
-                      ntext[idx])
         }
         let ty = infer(nchild[idx])
         let tname = expr_type_name(nchild[idx])
@@ -1750,7 +1694,7 @@ fn builtin_arity(name: string) -> int {
        name == "repeat" ||
        name == "trim_chars" ||
        name == "path_join" ||
-       name == "rename_file" {
+       name == "rename_file" || name == "copy_file" {
         return 2
     }
     if name == "slice" || name == "map_set" || name == "replace" ||
@@ -1801,7 +1745,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "contains" || name == "ends_with" || name == "index_of" ||
        name == "last_index_of" || name == "count" ||
        name == "trim_chars" || name == "replace" ||
-       name == "path_join" || name == "rename_file" {
+       name == "path_join" || name == "rename_file" || name == "copy_file" {
         return 3
     }
     if name == "index_of_from" {
@@ -2091,14 +2035,6 @@ fn check_call(idx: int) {
         }
         if ta != 5 && tb != 5 && ta != tb {
             check_die("needs matching number types:", name)
-        }
-    } else if name == "copy" {
-        if nargs != 1 {
-            check_die("wrong argument count for", name)
-        }
-        let t = infer(nnext[f])
-        if t != 6 && t != 9 && t != 8 && t != 3 && t != 5 {
-            check_die("copy needs an array, map or string:", name)
         }
     } else if is_reserved(name) {
         let want_n = builtin_arity(name)
@@ -2736,12 +2672,6 @@ fn check_expr_inner(idx: int) {
             if op == "%=" && ta != 5 && ta != 0 {
                 check_die("operator needs int operands:", op)
             }
-            if op == "=" && nkind[a] == "ident" &&
-               expr_aliases_immutable(b, " ") {
-                check_node = idx
-                check_die("cannot assign a mutable alias of an immutable value to",
-                          ntext[a])
-            }
             if ta == 7 || ta == 10 {
                 check_same_type_name(b, expr_type_name(a),
                                      "assignment type mismatch with")
@@ -3224,11 +3154,6 @@ fn check_program(prog: int) {
             check_expr(nchild[c])
             if infer(nchild[c]) == 4 {
                 check_die("cannot bind a void value to", ntext[c])
-            }
-            if nflag[c] == 1 && expr_aliases_immutable(nchild[c], " ") {
-                check_node = c
-                check_die("cannot bind a mutable alias of an immutable value to",
-                          ntext[c])
             }
             check_global_init_reach(prog, nchild[c], gi)
             g_ty[gi] = infer(nchild[c])
@@ -4498,7 +4423,8 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "to_bytes" || name == "from_bytes" ||
            name == "file_exists" || name == "is_dir" || name == "is_file" ||
            name == "file_size" || name == "mkdir" ||
-           name == "remove_file" || name == "rename_file"
+           name == "remove_file" || name == "rename_file" ||
+           name == "copy_file"
 }
 
 fn gen_call(idx: int) {
@@ -4543,20 +4469,6 @@ fn gen_call(idx: int) {
             gen_expr(argi)
             w(")->len")
         }
-        return
-    }
-    if nkind[f] == "ident" && ntext[f] == "copy" {
-        let argi = nnext[f]
-        let ty = infer(argi)
-        let mut fn_name = "ache_copy_array"
-        if ty == 8 {
-            fn_name = "ache_copy_map"
-        } else if ty == 3 {
-            fn_name = "ache_copy_string"
-        }
-        w(fn_name + "(")
-        gen_expr(argi)
-        w(")")
         return
     }
     if nkind[f] == "ident" && ntext[f] == "push" {
@@ -5638,24 +5550,6 @@ fn emit_prelude() {
     w("  qsort(a->data, a->len, sizeof(int64_t), ache_key_cmp);\n")
     w("  return a;\n")
     w("}\n")
-    w("static __attribute__((unused)) AcheArray* ache_copy_array(AcheArray* a) {\n")
-    w("  AcheArray* r = malloc(sizeof(AcheArray)); r->len = a->len;\n")
-    w("  r->cap = a->len > 8 ? a->len : 8;\n")
-    w("  r->data = malloc(sizeof(int64_t) * r->cap);\n")
-    w("  memcpy(r->data, a->data, sizeof(int64_t) * a->len);\n")
-    w("  return r;\n")
-    w("}\n")
-    w("static __attribute__((unused)) AcheMap* ache_copy_map(AcheMap* m) {\n")
-    w("  AcheMap* r = malloc(sizeof(AcheMap)); r->cap = m->cap; r->len = m->len;\n")
-    w("  r->keys = calloc(r->cap, sizeof(char*)); r->vals = calloc(r->cap, sizeof(int64_t));\n")
-    w("  memcpy(r->keys, m->keys, sizeof(char*) * m->cap);\n")
-    w("  memcpy(r->vals, m->vals, sizeof(int64_t) * m->cap);\n")
-    w("  return r;\n")
-    w("}\n")
-    w("static __attribute__((unused)) const char* ache_copy_string(const char* s) {\n")
-    w("  size_t n = strlen(s); char* r = malloc(n + 1);\n")
-    w("  memcpy(r, s, n + 1); return r;\n")
-    w("}\n")
     w("static __attribute__((unused)) const char* ache_chr(int64_t c) {\n")
     w("  if (c < 1 || c > 255) { fprintf(stderr, \"chr out of range\\n\"); exit(1); }\n")
     w("  char* r = malloc(2); r[0] = (char)c; r[1] = 0; return r;\n")
@@ -6231,6 +6125,50 @@ fn emit_prelude() {
     w("  struct stat st;\n")
     w("  if (lstat(from, &st) != 0 || S_ISDIR(st.st_mode)) return false;\n")
     w("  return rename(from, to) == 0;\n")
+    w("}\n")
+    w("/* copy_file copies a regular file byte for byte, NUL bytes\n")
+    w("   included, streaming in chunks so size is not bounded by\n")
+    w("   memory: the binary counterpart rename_file cannot be\n")
+    w("   across filesystems and read_file/write_file cannot be at\n")
+    w("   all (a string holds no NUL). Both paths follow symlinks,\n")
+    w("   like read_file/write_file. The source must be a regular\n")
+    w("   file and an existing destination must be one too, so a\n")
+    w("   fifo never blocks and a device never reports success for\n")
+    w("   a copy that went nowhere; the standard-stream names are\n")
+    w("   refused outright, as in ache_open_read/write. Copying a\n")
+    w("   file onto itself -- same path, a hard link, or a symlink\n")
+    w("   to the source -- is false and leaves it untouched, never\n")
+    w("   a truncation. A new destination takes the source's\n")
+    w("   permission bits (an executable stays executable); an\n")
+    w("   existing destination keeps its own, like write_file. A\n")
+    w("   failure part-way leaves a partial destination, also like\n")
+    w("   write_file: there is no temp-file rename, which would\n")
+    w("   break symlink destinations. False on any failure, never\n")
+    w("   a trap. The checks are best-effort under a racing swap,\n")
+    w("   like rename_file. */\n")
+    w("static __attribute__((unused)) bool ache_copy_file(const char* from, const char* to) {\n")
+    w("  if (!strcmp(from, \"/dev/stdin\") || !strcmp(from, \"/dev/stdout\") || !strcmp(from, \"/dev/stderr\") ||\n")
+    w("      !strcmp(to, \"/dev/stdin\") || !strcmp(to, \"/dev/stdout\") || !strcmp(to, \"/dev/stderr\")) return false;\n")
+    w("  struct stat sf, st;\n")
+    w("  if (stat(from, &sf) != 0 || !S_ISREG(sf.st_mode)) return false;\n")
+    w("  int existed = stat(to, &st) == 0;\n")
+    w("  if (existed && !S_ISREG(st.st_mode)) return false;\n")
+    w("  if (existed && st.st_dev == sf.st_dev && st.st_ino == sf.st_ino) return false;\n")
+    w("  FILE* in = fopen(from, \"rb\");\n")
+    w("  if (!in) return false;\n")
+    w("  FILE* out = fopen(to, \"wb\");\n")
+    w("  if (!out) { fclose(in); return false; }\n")
+    w("  char buf[16384];\n")
+    w("  int ok = 1;\n")
+    w("  for (;;) {\n")
+    w("    size_t n = fread(buf, 1, sizeof(buf), in);\n")
+    w("    if (n && fwrite(buf, 1, n, out) != n) { ok = 0; break; }\n")
+    w("    if (n < sizeof(buf)) { if (ferror(in)) ok = 0; break; }\n")
+    w("  }\n")
+    w("  if (fclose(in) != 0) ok = 0;\n")
+    w("  if (fclose(out) != 0) ok = 0;\n")
+    w("  if (ok && !existed && chmod(to, sf.st_mode & 0777) != 0) ok = 0;\n")
+    w("  return ok;\n")
     w("}\n")
     w("static __attribute__((unused)) bool ache_make_executable(const char* path) {\n")
     w("  struct stat st;\n")
