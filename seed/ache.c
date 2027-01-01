@@ -879,6 +879,8 @@ static int infer(int idx) {
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"floor",5)) return TY_FLOAT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"ceil",4)) return TY_FLOAT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"sqrt",4)) return TY_FLOAT;
+                if (nodes[f].n==5 && !strncmp(nodes[f].s,"round",5)) return TY_FLOAT;
+                if (nodes[f].n==5 && !strncmp(nodes[f].s,"trunc",5)) return TY_FLOAT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) return TY_STR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"trim_chars",10)) return TY_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"pad_left",8)) return TY_STR;
@@ -1366,6 +1368,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"floor",5)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"ceil",4)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"sqrt",4)) ||
+                        (nodes[f].n==5 && !strncmp(nodes[f].s,"round",5)) ||
+                        (nodes[f].n==5 && !strncmp(nodes[f].s,"trunc",5)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"ends_with",9)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"repeat",6)) ||
@@ -2567,6 +2571,7 @@ static void check_expr(int idx) {
                     {"is_finite",1,{TY_FLOAT,0,0}},
                     {"floor",1,{TY_FLOAT,0,0}}, {"ceil",1,{TY_FLOAT,0,0}},
                     {"sqrt",1,{TY_FLOAT,0,0}},
+                    {"round",1,{TY_FLOAT,0,0}}, {"trunc",1,{TY_FLOAT,0,0}},
                     {"ends_with",2,{TY_STR,TY_STR,0}},
                     {"replace",3,{TY_STR,TY_STR,TY_STR}},
                     {"repeat",2,{TY_STR,TY_INT,0}},
@@ -2788,7 +2793,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "print","len","push","pop","remove_at","insert","clear","truncate","swap","read_file","write_file","arg","arg_count",
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
-        "starts_with","contains","index_of","last_index_of","index_of_from","count","is_digit","is_alpha","is_space","is_nan","is_inf","is_finite","floor","ceil","sqrt","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
+        "starts_with","contains","index_of","last_index_of","index_of_from","count","is_digit","is_alpha","is_space","is_nan","is_inf","is_finite","floor","ceil","sqrt","round","trunc","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","sort_strings","reverse","list_dir",
@@ -3794,6 +3799,18 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) bool ache_is_finite(double x) { return x - x == 0; }\n"
            "static __attribute__((unused)) double ache_floor(double x) { if (!(x == x) || x == 0 || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x; double r = (double)(int64_t)x; return r > x ? r - 1 : r; }\n"
            "static __attribute__((unused)) double ache_ceil(double x) { if (!(x == x) || x == 0 || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x; double r = (double)(int64_t)x; if (r < x) return r + 1; return r == 0 && x < 0 ? -0.0 : r; }\n"
+           "/* trunc drops the fraction toward zero; round is half away from\n"
+           "   zero, like C round. Both build on floor/ceil so no libm is\n"
+           "   needed, signed zero survives (trunc(-0.5) and round(-0.4) are\n"
+           "   -0), and values at and past 2^52 are already integral. */\n"
+           "static __attribute__((unused)) double ache_trunc(double x) { return x < 0 ? ache_ceil(x) : ache_floor(x); }\n"
+           "static __attribute__((unused)) double ache_round(double x) {\n"
+           "  if (!(x == x) || x == 0 || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x;\n"
+           "  double f = ache_floor(x);\n"
+           "  double d = x - f;\n"
+           "  double r = d < 0.5 ? f : d > 0.5 ? f + 1 : (x < 0 ? f : f + 1);\n"
+           "  return r == 0 && x < 0 ? -0.0 : r;\n"
+           "}\n"
            "/* Correctly rounded sqrt without libm: integer square root of the\n"
            "   scaled mantissa in __int128, rounded to nearest (a tie cannot\n"
            "   occur). nan (payload kept), inf and both zeros pass through;\n"
