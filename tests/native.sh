@@ -61,8 +61,8 @@ fn main() {
 EOF
 printf '%s\n' \
     'usage: ache build <file.ache> [-o <output>]' \
-    '       ache --help' \
-    '       ache --version' >"$tmp/cli-usage.expected"
+    '       ache --version' \
+    '       ache --help' >"$tmp/cli-usage.expected"
 : >"$tmp/cli-empty.expected"
 cli_status=0
 run_cli() {
@@ -94,12 +94,20 @@ done
 # with no input, -o without a value, extra positional, and an
 # unknown flag after build.
 expect_usage_error
-expect_usage_error frobnicate
-expect_usage_error --bogus
 expect_usage_error build
 expect_usage_error build hello.ache -o
 expect_usage_error build hello.ache recur.ache
-expect_usage_error build hello.ache --bogus
+# Unknown command/flag: one naming line, then the usage text.
+printf 'ache: unknown command frobnicate\n' >"$tmp/cli-err.expected"
+cat "$tmp/cli-usage.expected" >>"$tmp/cli-err.expected"
+run_cli frobnicate
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
+printf 'ache: unknown flag --bogus\n' >"$tmp/cli-err.expected"
+cat "$tmp/cli-usage.expected" >>"$tmp/cli-err.expected"
+run_cli --bogus
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
+run_cli build hello.ache --bogus
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
 echo "PASS native CLI version, help and usage errors"
 # Plain builds through the CLI, then run what was built.
 run_cli build hello.ache -o hello.bin
@@ -211,6 +219,37 @@ run_cli build link.ache -o self.ache
 expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
 cmp self.ache "$tmp/cli-self.expected"
 [[ -L link.ache ]]
+ln self.ache hard.ache
+run_cli build self.ache -o hard.ache
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
+cmp self.ache "$tmp/cli-self.expected"
+# The temp name must not be the input either: building
+# prog.ache-tmp to prog would otherwise delete the source.
+cp hello.ache prog.ache-tmp
+run_cli build prog.ache-tmp -o prog
+expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
+cmp prog.ache-tmp "$tmp/cli-self.expected"
+timeout 30 env -i PATH=/none ./prog >"$tmp/actual.out"
+printf 'hello\n' | cmp - "$tmp/actual.out"
+[[ ! -e prog.ache-tmp1 ]]
+# A pre-existing file at the temp name is left alone; the
+# build takes the next suffix and cleans it up by renaming.
+printf 'keep\n' >keep.bin.ache-tmp
+run_cli build hello.ache -o keep.bin
+expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
+printf 'keep\n' | cmp - keep.bin.ache-tmp
+[[ -x keep.bin && ! -e keep.bin.ache-tmp1 ]]
+# A fifo as input is refused promptly, never opened.
+mkfifo in.fifo
+printf 'ache: cannot read in.fifo\n' >"$tmp/cli-err.expected"
+run_cli build in.fifo -o fifo.bin
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
+[[ ! -e fifo.bin ]]
+# Paths echoed in diagnostics are escaped: no raw control
+# bytes reach the terminal.
+printf 'ache: cannot read miss\\x1b[31m.ache\n' >"$tmp/cli-err.expected"
+run_cli build "$(printf 'miss\033[31m.ache')" -o evil.bin
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
 echo "PASS native CLI refuses output onto input"
 # A successful rebuild replaces an existing output (and makes
 # it executable), leaving no temp file behind.
@@ -241,20 +280,42 @@ echo "PASS native CLI rebuild and unwritable output"
 # env -i PATH=/none.)
 shim=$tmp/cc-shim
 mkdir "$shim"
-cat >"$shim/cc" <<'EOF'
+for tool in cc gcc clang tcc as ld objcopy strip; do
+    cat >"$shim/$tool" <<EOF
 #!/bin/sh
+printf '%s\n' "\$0" >>"$tmp/cc-marker"
 echo "cc shim invoked" >&2
 exit 99
 EOF
-chmod +x "$shim/cc"
+    chmod +x "$shim/$tool"
+done
 status=0
 timeout 30 env -i PATH="$shim" cc >"$tmp/cli.out" 2>"$tmp/cli.err" \
     || status=$?
 [[ $status == 99 && ! -s "$tmp/cli.out" ]]
 printf 'cc shim invoked\n' | cmp - "$tmp/cli.err"
+[[ -e "$tmp/cc-marker" ]]
+rm "$tmp/cc-marker"
 timeout 30 env -i PATH="$shim" "$w/N3" build recur.ache -o nocc.bin \
     >"$tmp/cli.out" 2>"$tmp/cli.err"
 [[ ! -s "$tmp/cli.out" && ! -s "$tmp/cli.err" && -x nocc.bin ]]
+[[ ! -e "$tmp/cc-marker" ]]
+# A rejected build must not fall back to a toolchain either.
+status=0
+timeout 30 env -i PATH="$shim" "$w/N3" build bad.ache -o nocc-bad.bin \
+    >"$tmp/cli.out" 2>"$tmp/cli.err" || status=$?
+[[ $status == 1 && ! -e nocc-bad.bin && ! -e "$tmp/cc-marker" ]]
+# Strongest check, when strace is available: the CLI process
+# execs nothing and forks nothing.
+if command -v strace >/dev/null; then
+    strace_bin=$(command -v strace)
+    timeout 30 env -i PATH=/none "$strace_bin" -f \
+        -e trace=execve,execveat,fork,vfork,clone,clone3 \
+        -o "$tmp/strace.log" "$w/N3" build recur.ache -o traced.bin
+    [[ $(grep -c 'execve' "$tmp/strace.log") == 1 ]]
+    ! grep -Eq 'fork|clone' "$tmp/strace.log"
+    [[ -x traced.bin ]]
+fi
 timeout 30 env -i PATH="$shim" ./nocc.bin >"$tmp/actual.out" 2>"$tmp/cli.err"
 printf '6765\n' | cmp - "$tmp/actual.out"
 [[ ! -s "$tmp/cli.err" ]]

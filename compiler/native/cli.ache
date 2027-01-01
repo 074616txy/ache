@@ -16,11 +16,14 @@
 // keep the parser/lower diagnostics and their exit code.
 //
 // The output is compiled fully in memory before the filesystem
-// is touched, then written to <output>.ache-tmp, made
-// executable, and renamed over the output, so a failed build
-// never leaves a partial output behind. A pre-existing file at
-// the tmp path is removed first; concurrent builds to the same
-// output race on that one tmp name.
+// is touched, then written to a fresh <output>.ache-tmp name
+// (a numeric suffix is added while that name is taken; an
+// existing file there is never removed), made executable, and
+// renamed over the output, so a failed build never leaves a
+// partial output behind and an existing output is replaced
+// only by a complete one. The rename replaces a symlink output
+// itself rather than writing through it. Replacement is atomic
+// for visibility, not crash-durable: nothing is fsynced.
 
 fn cli_usage() -> string {
     return "usage: ache build <file.ache> [-o <output>]\n       ache --version\n       ache --help"
@@ -32,7 +35,7 @@ fn cli_usage_error() {
 }
 
 fn cli_unknown(what: string, name: string) {
-    eprint("ache: unknown " + what + " " + name)
+    eprint("ache: unknown " + what + " " + esc(name))
     cli_usage_error()
 }
 
@@ -65,7 +68,9 @@ fn cli_default_output(input: string) -> string {
     let base = slice(input, start, len(input))
     if base == ".ache" { return "a.out" }
     if len(base) > 5 && slice(base, len(base) - 5, len(base)) == ".ache" {
-        return slice(base, 0, len(base) - 5)
+        let stem = slice(base, 0, len(base) - 5)
+        if stem == "." || stem == ".." { return "a.out" }
+        return stem
     }
     return base + ".out"
 }
@@ -76,7 +81,7 @@ fn cli_remove(p: string) {
 
 fn cli_cannot_write(output: string, tmp: string) {
     cli_remove(tmp)
-    eprint("ache: cannot write " + output)
+    eprint("ache: cannot write " + esc(output))
     exit(2)
 }
 
@@ -85,21 +90,16 @@ fn cli_build(input: string, output: string) {
         eprint("ache: output is the input file")
         exit(2)
     }
+    if output == "" || (file_exists(output) && !is_file(output)) {
+        eprint("ache: cannot write " + esc(output))
+        exit(2)
+    }
     if !is_file(input) {
-        eprint("ache: cannot read " + input)
+        eprint("ache: cannot read " + esc(input))
         exit(2)
     }
     let src = read_file(input)
-    // Refuse to clobber the input under another spelling (a
-    // symlink or hardlink to it, or a path with redundant
-    // components): an existing output whose bytes are exactly
-    // the source is treated as the input. An identical copy is
-    // a false positive, accepted rather than risk the source.
-    if is_file(output) && file_size(output) == len(src) &&
-       read_file(output) == src {
-        eprint("ache: output is the input file")
-        exit(2)
-    }
+    let src_len = len(src)
     src_name = input
     lex_all(src)
     let prog = parse_program()
@@ -107,9 +107,42 @@ fn cli_build(input: string, output: string) {
     lower_program(prog)
     if !patch_labels() { fail_native("label fixup") }
     build()
-    let tmp = output + ".ache-tmp"
-    cli_remove(tmp)
-    if !write_bytes(tmp, bytes) { cli_cannot_write(output, tmp) }
+    // Refuse to clobber the input under another spelling (a
+    // symlink or hardlink to it, or a path with redundant
+    // components): an existing output whose bytes are exactly
+    // the source is treated as the input. An identical copy is
+    // a false positive, accepted rather than risk the source.
+    // Checked after compiling so the guard's read cannot disturb
+    // the lexer's view of the source, and as late as possible.
+    if is_file(output) && file_size(output) == src_len &&
+       read_file(output) == src {
+        eprint("ache: output is the input file")
+        exit(2)
+    }
+    // Pick a tmp name beside the output that is not taken and
+    // is not the input itself; never remove an existing file
+    // to claim one. Losing a race for the name is a plain
+    // cannot-write, with the winner's tmp left alone.
+    let mut tmp = ""
+    let mut n = 0
+    while n < 100 {
+        let mut cand = output + ".ache-tmp"
+        if n > 0 { cand = cand + str(n) }
+        if cli_normalize(cand) != cli_normalize(input) &&
+           !file_exists(cand) {
+            tmp = cand
+            break
+        }
+        n += 1
+    }
+    if tmp == "" {
+        eprint("ache: cannot write " + esc(output))
+        exit(2)
+    }
+    if !write_bytes(tmp, bytes) {
+        eprint("ache: cannot write " + esc(output))
+        exit(2)
+    }
     if !make_executable(tmp) { cli_cannot_write(output, tmp) }
     if !rename_file(tmp, output) { cli_cannot_write(output, tmp) }
 }

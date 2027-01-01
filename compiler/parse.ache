@@ -109,9 +109,9 @@ fn lex_all(src: string) {
         let c = byte_at(src, i)
         if c == 0 {
             if src_name != "" {
-                eprint("error: NUL byte in " + src_name)
+                eprint("error: NUL byte in " + esc(src_name))
             } else {
-                eprint("error: NUL byte in " + arg(1))
+                eprint("error: NUL byte in " + esc(arg(1)))
             }
             exit(1)
         } else if c == 10 {
