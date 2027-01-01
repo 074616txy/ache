@@ -794,6 +794,22 @@ let mut sym_id = [0]
 let mut sym_prev = [0]
 let mut nsyms = 0
 
+// Memo tables for infer and the effect/observable walks, indexed
+// by node and grown lazily to the node count. infer depends on the
+// symbol environment, so its entries carry a generation stamp: an
+// entry is valid only while infer_gen still equals its stamp, and
+// every environment mutation (sym_add, locals_truncate, table
+// registration, globals_visible changes) bumps the generation.
+// The effect/observable walks read only node kind/text/links,
+// which never change after parsing, so a plain valid bit suffices.
+let mut infer_cache = [0]
+let mut infer_stamp = [0]
+let mut infer_gen = 1
+let mut eff_cache = [0]
+let mut eff_valid = [0]
+let mut obs_cache = [0]
+let mut obs_valid = [0]
+
 let mut g_name = [""]
 let mut g_ty = [0]
 let mut g_tname = [""]
@@ -919,6 +935,9 @@ fn local_find(name: string) -> int {
 }
 
 fn locals_truncate(saved: int) {
+    if nsyms > saved {
+        infer_gen += 1
+    }
     while nsyms > saved {
         map_set(sym_idx, sym_name[nsyms], sym_prev[nsyms])
         nsyms -= 1
@@ -926,6 +945,7 @@ fn locals_truncate(saved: int) {
 }
 
 fn sym_add(name: string, ty: int, tname: string, mut_flag: int) {
+    infer_gen += 1
     let prev = local_find(name)
     nsyms += 1
     if nsyms == len(sym_name) {
@@ -1117,7 +1137,8 @@ fn builtin_ret(name: string) -> int {
        name == "append_file" || name == "write_bytes" ||
        name == "make_executable" || name == "file_exists" ||
        name == "is_dir" || name == "is_file" || name == "mkdir" ||
-       name == "mkdir_all" || name == "remove_file" || name == "rename_file" ||
+       name == "file_readable" || name == "mkdir_all" ||
+       name == "remove_file" || name == "rename_file" ||
        name == "copy_file" || name == "is_digit" || name == "remove_dir" ||
        name == "is_alpha" || name == "is_space" ||
        name == "is_upper" || name == "is_lower" ||
@@ -1142,6 +1163,27 @@ fn builtin_ret(name: string) -> int {
 }
 
 fn infer(idx: int) -> int {
+    if idx < 0 {
+        return infer_compute(idx)
+    }
+    while len(infer_cache) <= idx {
+        push(infer_cache, 0)
+        push(infer_stamp, 0)
+    }
+    if infer_stamp[idx] == infer_gen {
+        return infer_cache[idx]
+    }
+    let t = infer_compute(idx)
+    infer_cache[idx] = t
+    // Stamp the generation current at store time, not entry:
+    // infer_compute's only environment mutation is the balanced
+    // match-binding push/pop, so the environment at return is the
+    // entry environment even though the counter advanced.
+    infer_stamp[idx] = infer_gen
+    return t
+}
+
+fn infer_compute(idx: int) -> int {
     let kind = nkind[idx]
     if kind == "int" {
         return 0
@@ -1453,6 +1495,9 @@ fn register_structs(prog: int) {
                "contain itself by value)")
         exit(1)
     }
+    // Struct/enum/field/variant tables are complete; invalidate
+    // any infer entries from before registration.
+    infer_gen += 1
 }
 
 fn fn_arity(name: string) -> int {
@@ -1481,7 +1526,7 @@ fn is_reserved(name: string) -> bool {
                  "reverse", "list_dir", "path_join", "path_dir",
                  "path_base", "path_ext", "path_stem", "to_bytes",
                  "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
-                 "mkdir", "mkdir_all",
+                 "file_readable", "mkdir", "mkdir_all",
                  "remove_file",
                  "rename_file", "copy_file", "copy", "map_values",
                  "read_bytes", "remove_dir"]
@@ -1730,7 +1775,8 @@ fn builtin_arity(name: string) -> int {
        name == "to_bytes" || name == "from_bytes" ||
        name == "file_exists" || name == "is_dir" || name == "is_file" ||
        name == "file_size" || name == "mkdir" || name == "mkdir_all" ||
-       name == "remove_file" || name == "read_bytes" || name == "remove_dir" ||
+       name == "remove_file" || name == "read_bytes" ||
+       name == "remove_dir" || name == "file_readable" ||
        name == "is_digit" || name == "is_alpha" || name == "is_space" ||
        name == "is_upper" || name == "is_lower" ||
        name == "is_hex_digit" ||
@@ -1780,7 +1826,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "path_stem" || name == "to_bytes" ||
        name == "file_exists" || name == "is_dir" || name == "is_file" ||
        name == "file_size" || name == "mkdir" || name == "mkdir_all" ||
-       name == "remove_file" || name == "read_bytes" || name == "remove_dir" {
+       name == "remove_file" || name == "read_bytes" ||
+       name == "remove_dir" || name == "file_readable" {
         return 3
     }
     if name == "from_bytes" {
@@ -3108,6 +3155,7 @@ fn check_global_init_reach(init: int, gi: int) {
 
 fn check_program(prog: int) {
     globals_visible = 0
+    infer_gen += 1
     locals_truncate(0)
     let mut c = nchild[prog]
     while c >= 0 {
@@ -3251,6 +3299,9 @@ fn check_program(prog: int) {
         eprint("error: program needs exactly one main")
         exit(1)
     }
+    // Global and function tables are complete; invalidate any
+    // infer entries from before registration.
+    infer_gen += 1
     // Global initializers run in source order at the top of main, so
     // each may reference earlier globals but not later ones.
     let mut gi = 1
@@ -3269,6 +3320,9 @@ fn check_program(prog: int) {
             }
             locals_truncate(0)
             globals_visible = gi - 1
+            // Visibility widened and the previous global's type
+            // was recorded since the last initializer was checked.
+            infer_gen += 1
             check_expr(nchild[c])
             if infer(nchild[c]) == 4 {
                 check_die("cannot bind a void value to", ntext[c])
@@ -3293,6 +3347,7 @@ fn check_program(prog: int) {
         if nkind[c] == "fn" {
             locals_truncate(0)
             globals_visible = len(g_name) - 1
+            infer_gen += 1
             cur_ret_ty = 5
             cur_ret_name = ""
             let fi = fn_find(ntext[c])
@@ -3414,6 +3469,7 @@ fn w_sym_name(name: string, id: int) {
 fn reset_locals() {
     locals_truncate(0)
     globals_visible = len(g_name) - 1
+    infer_gen += 1
 }
 
 fn fn_ret_ty(name: string) -> int {
@@ -3441,6 +3497,27 @@ fn fn_ret_tname(name: string) -> string {
 // a trapping operator) and at least one other reads or effects
 // something. Pure literal neighbours need no temporaries.
 fn expr_has_effect(idx: int) -> bool {
+    if idx < 0 {
+        return expr_has_effect_compute(idx)
+    }
+    while len(eff_cache) <= idx {
+        push(eff_cache, 0)
+        push(eff_valid, 0)
+    }
+    if eff_valid[idx] != 0 {
+        return eff_cache[idx] != 0
+    }
+    let r = expr_has_effect_compute(idx)
+    if r {
+        eff_cache[idx] = 1
+    } else {
+        eff_cache[idx] = 0
+    }
+    eff_valid[idx] = 1
+    return r
+}
+
+fn expr_has_effect_compute(idx: int) -> bool {
     let kind = nkind[idx]
     if kind == "call" || kind == "index" {
         return true
@@ -3464,6 +3541,27 @@ fn expr_has_effect(idx: int) -> bool {
 }
 
 fn expr_observable(idx: int) -> bool {
+    if idx < 0 {
+        return expr_observable_compute(idx)
+    }
+    while len(obs_cache) <= idx {
+        push(obs_cache, 0)
+        push(obs_valid, 0)
+    }
+    if obs_valid[idx] != 0 {
+        return obs_cache[idx] != 0
+    }
+    let r = expr_observable_compute(idx)
+    if r {
+        obs_cache[idx] = 1
+    } else {
+        obs_cache[idx] = 0
+    }
+    obs_valid[idx] = 1
+    return r
+}
+
+fn expr_observable_compute(idx: int) -> bool {
     let kind = nkind[idx]
     if kind == "int" || kind == "float" || kind == "string" ||
        kind == "bool" || kind == "nil" {
@@ -4580,8 +4678,10 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "to_bytes" || name == "from_bytes" ||
            name == "file_exists" || name == "is_dir" || name == "is_file" ||
            name == "file_size" || name == "mkdir" || name == "mkdir_all" ||
-           name == "remove_file" || name == "rename_file" || name == "copy_file" ||
-           name == "read_bytes" || name == "remove_dir"
+           name == "file_readable" ||
+           name == "remove_file" || name == "rename_file" ||
+           name == "copy_file" || name == "read_bytes" ||
+           name == "remove_dir"
 }
 
 fn gen_call(idx: int) {
@@ -5465,9 +5565,10 @@ fn emit_prelude() {
     w("   cannot collide), and a future allocation site cannot\n")
     w("   forget the check. Zero sizes round up: realloc(p, 0) may\n")
     w("   return NULL on success, which is not out of memory. The\n")
-    w("   one unchecked allocation is ache_try_malloc, for sort's\n")
-    w("   optional auxiliary buffer: failure there falls back to\n")
-    w("   qsort, which needs no extra memory, instead of exiting. */\n")
+    w("   unchecked allocations are ache_try_malloc and\n")
+    w("   ache_try_realloc, where a fallback exists: sort's\n")
+    w("   auxiliary buffer falls back to qsort, a buffer shrink\n")
+    w("   keeps the old buffer, and mkdir_all returns false. */\n")
     w("static void* ache_xmalloc(size_t n) {\n")
     w("  void* p = malloc(n ? n : 1);\n")
     w("  if (!p) { fprintf(stderr, \"out of memory\\n\"); exit(1); }\n")
@@ -5485,6 +5586,9 @@ fn emit_prelude() {
     w("}\n")
     w("static void* ache_try_malloc(size_t n) {\n")
     w("  return malloc(n ? n : 1);\n")
+    w("}\n")
+    w("static void* ache_try_realloc(void* p, size_t n) {\n")
+    w("  return realloc(p, n ? n : 1);\n")
     w("}\n")
     w("#define malloc ache_xmalloc\n")
     w("#define calloc ache_xcalloc\n")
@@ -5600,7 +5704,7 @@ fn emit_prelude() {
     w("      break;\n")
     w("    }\n")
     w("  }\n")
-    w("  if (cap - n > 65537) { char* nb = realloc(buf, n + 1); if (nb) buf = nb; }\n")
+    w("  if (cap - n > 65537) { char* nb = ache_try_realloc(buf, n + 1); if (nb) buf = nb; }\n")
     // strings cannot hold NUL: fail like the seed lexer
     // instead of silently truncating at the first NUL
     w("  ache_close_stream(f);\n")
@@ -6727,6 +6831,14 @@ fn emit_prelude() {
     w("  if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return -1;\n")
     w("  return (int64_t)st.st_size;\n")
     w("}\n")
+    w("/* file_readable is true when the path can be opened for\n")
+    w("   reading (access R_OK, following symlinks): the probe a\n")
+    w("   program makes before read_file when an unreadable file\n")
+    w("   must be a clean false, not read_file's trap. A directory\n")
+    w("   with read permission is readable; pair with is_file. */\n")
+    w("static __attribute__((unused)) bool ache_file_readable(const char* path) {\n")
+    w("  return access(path, R_OK) == 0;\n")
+    w("}\n")
     w("/* mkdir creates a single directory level (false if it already\n")
     w("   exists or the parent is missing); remove_file unlinks a file\n")
     w("   or a symlink itself and refuses directories; remove_dir\n")
@@ -6748,7 +6860,7 @@ fn emit_prelude() {
     w("static __attribute__((unused)) bool ache_mkdir_all(const char* path) {\n")
     w("  if (!path[0]) return false;\n")
     w("  size_t n = strlen(path);\n")
-    w("  char* buf = malloc(n + 1);\n")
+    w("  char* buf = ache_try_malloc(n + 1);\n")
     w("  if (!buf) return false;\n")
     w("  memcpy(buf, path, n + 1);\n")
     w("  while (n > 1 && buf[n - 1] == '/') buf[--n] = 0;\n")
@@ -6892,7 +7004,7 @@ fn emit_prelude() {
     w("    len += n;\n")
     w("    if (n < want) break;\n")
     w("  }\n")
-    w("  if (cap - len > 65537) { char* nb = realloc(buf, len + 1); if (nb) buf = nb; }\n")
+    w("  if (cap - len > 65537) { char* nb = ache_try_realloc(buf, len + 1); if (nb) buf = nb; }\n")
     w("  if (ferror(stdin)) { fprintf(stderr, \"read_stdin: cannot read stdin\\n\"); exit(2); }\n")
     w("  clearerr(stdin);\n")
     w("  buf[len] = 0;\n")

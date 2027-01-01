@@ -1,0 +1,31 @@
+name: Security contact request
+description: Ask for a private contact to report a vulnerability. No details here.
+title: "[Security contact request]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template only when GitHub's private vulnerability
+        reporting on the Security tab is unavailable, as described
+        in [SECURITY.md](https://github.com/ache-lang/ache/blob/main/SECURITY.md).
+
+        Do not post exploit details, proof-of-concept code, or other
+        sensitive information in this public issue. A maintainer will
+        reply with a private contact; send the details there.
+  - type: input
+    id: contact
+    attributes:
+      label: How can a maintainer reach you privately?
+      description: >-
+        Optional. An email address or another private channel. If you
+        leave this empty, a maintainer will reply on this issue.
+      placeholder: e.g. you@example.com
+  - type: checkboxes
+    id: no-details
+    attributes:
+      label: No details in public
+      options:
+        - label: >-
+            This issue contains no exploit details, proof-of-concept
+            code, or other sensitive information.
+          required: true

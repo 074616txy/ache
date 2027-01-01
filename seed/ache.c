@@ -214,12 +214,63 @@ static const char *node_names[] = {
 };
 typedef struct { int kind, child, next, last, flag, line, col; const char *s; size_t n; } Node;
 static Node *nodes; static int nnodes, nodes_cap;
+/* Per-node memo caches for infer(), expr_has_effect() and
+   expr_observable(), indexed by node index and grown with the node
+   arena. Effect/observable are pure functions of the subtree (node
+   kind, operator text and child links only; no symbol table is
+   read), and nodes are immutable once parsing finishes, so those
+   entries never need invalidation. infer() also reads the local,
+   global, function, struct, field, variant and check-function
+   tables plus globals_visible, so its entries are tagged with a
+   generation that bumps on every mutation of that state: sym_add
+   (every table addition, locals included), locals_truncate,
+   globals_visible writes, the table resets in register_structs and
+   check_program, and the global type fill-in after registration.
+   The remaining direct field writes to a table entry happen
+   straight after its sym_add, before any infer() can observe the
+   half-filled entry in the new generation. Generation equality
+   therefore means the tables are exactly as they were when the
+   entry was stored; a match binder added and truncated inside one
+   infer() bumps twice, so entries stored under the binder are
+   never hit outside it, while the match node itself is stored
+   under the restored outer generation. */
+typedef struct {
+    unsigned gen;
+    signed char ty;
+    unsigned char eff : 1, eff_valid : 1, obs : 1, obs_valid : 1;
+} NodeCache;
+static NodeCache *node_cache; static int node_cache_cap;
+static unsigned infer_generation = 1;
+static void infer_generation_bump(void) {
+    if (++infer_generation == 0) {
+        for (int i = 0; i < node_cache_cap; i++) node_cache[i].gen = 0;
+        infer_generation = 1;
+    }
+}
+static NodeCache *cache_at(int idx) {
+    if (idx >= node_cache_cap) {
+        int cap = node_cache_cap ? node_cache_cap : 256;
+        if (cap < nodes_cap) cap = nodes_cap;
+        while (cap <= idx) cap *= 2;
+        node_cache = realloc(node_cache, cap * sizeof(NodeCache));
+        if (!node_cache) { fprintf(stderr, "out of memory\n"); exit(1); }
+        memset(node_cache + node_cache_cap, 0,
+               (cap - node_cache_cap) * sizeof(NodeCache));
+        node_cache_cap = cap;
+    }
+    return &node_cache[idx];
+}
 static int tp;
 static int new_node(int kind, const char *s, size_t n) {
     if (nnodes == nodes_cap) { nodes_cap = nodes_cap*2 + 256; nodes = realloc(nodes, nodes_cap*sizeof(Node)); }
     int line = toks && tp < ntoks ? toks[tp].line : 0;
     int col = toks && tp < ntoks ? toks[tp].col : 0;
     nodes[nnodes] = (Node){kind, -1, -1, -1, 0, line, col, s, n};
+    /* Node indices are never reused in one process (one command,
+       append-only arena), but if the arena were ever reset, a
+       recycled index must not inherit the old node's cache. */
+    if (nnodes < node_cache_cap)
+        node_cache[nnodes] = (NodeCache){0, 0, 0, 0, 0, 0};
     return nnodes++;
 }
 static void add_child(int parent, int child) {
@@ -555,10 +606,14 @@ static Sym *global_syms; static int nglobal_syms, global_syms_cap;
    checked in source order: an initializer may only name earlier
    globals. Everywhere else all globals are visible. */
 static int globals_visible;
+static void set_globals_visible(int v) {
+    globals_visible = v;
+    infer_generation_bump();
+}
 static void locals_truncate(int saved);
 static void reset_locals(void) {
     locals_truncate(0);
-    globals_visible = nglobal_syms;
+    set_globals_visible(nglobal_syms);
 }
 static Sym *fn_syms; static int nfn_syms, fn_syms_cap;
 static void sym_add(Sym **tab, int *n, int *cap, const char *s, size_t len, int ty) {
@@ -568,6 +623,7 @@ static void sym_add(Sym **tab, int *n, int *cap, const char *s, size_t len, int 
         if (!*tab) { fprintf(stderr, "out of memory\n"); exit(1); }
     }
     (*tab)[*n] = (Sym){s, len, ty, 0, 0, 0, 0, 0, 0, 0}; (*n)++;
+    infer_generation_bump(); /* every table addition invalidates infer() */
 }
 /* Hash index over the local scope, so looking up a local stays
    near-constant as a function grows (scanning the scope backwards
@@ -639,6 +695,7 @@ static void local_add(const char *s, size_t n, int ty) {
     local_buckets[j] = nsyms;
 }
 static void locals_truncate(int saved) {
+    if (saved < nsyms) infer_generation_bump(); /* scope actually pops */
     while (nsyms > saved) {
         nsyms--;
         size_t j = local_hash(syms[nsyms].name, syms[nsyms].n) &
@@ -789,7 +846,8 @@ static int is_compound_op(const char *s, size_t n) {
            (n==3 && s[2]=='=' &&
             ((s[0]=='<' && s[1]=='<') || (s[0]=='>' && s[1]=='>')));
 }
-static int infer(int idx) {
+static int infer(int idx); /* memoizing wrapper below */
+static int infer_compute(int idx) {
     Node *nd = &nodes[idx];
     switch (nd->kind) {
         case N_INT: return TY_INT;
@@ -932,6 +990,7 @@ static int infer(int idx) {
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"is_dir",6)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"is_file",7)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"file_size",9)) return TY_INT;
+                if (nodes[f].n==13 && !strncmp(nodes[f].s,"file_readable",13)) return TY_BOOL;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"mkdir",5)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"mkdir_all",9)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) return TY_BOOL;
@@ -993,6 +1052,21 @@ static int infer(int idx) {
         default: return TY_UNKNOWN;
     }
 }
+/* Store only after computing, tagged with the generation at
+   completion: a match binder pushed and popped during the compute
+   leaves the outer tables restored, so the result is valid for
+   exactly that generation. The cache pointer is re-fetched after
+   the recursive compute, which may have grown (moved) the array. */
+static int infer(int idx) {
+    if (idx < 0) return infer_compute(idx);
+    NodeCache *c = cache_at(idx);
+    if (c->gen == infer_generation) return c->ty;
+    int ty = infer_compute(idx);
+    c = cache_at(idx);
+    c->ty = (signed char)ty;
+    c->gen = infer_generation;
+    return ty;
+}
 static const char *expr_type_name(int idx, size_t *out_n);
 static void check_same_type_name(int expr, const char *want, size_t want_n,
                                  const char *what, const char *ctx, size_t ctx_n);
@@ -1022,7 +1096,8 @@ static void gen_expr(int idx);
    subexpression has an effect (a call, an assignment, an index, or
    a trapping operator) and at least one other reads or effects
    something. Pure literal neighbours need no temporaries. */
-static int expr_has_effect(int idx) {
+static int expr_has_effect(int idx); /* memoizing wrapper below */
+static int expr_has_effect_compute(int idx) {
     Node *nd = &nodes[idx];
     if (nd->kind == N_CALL || nd->kind == N_INDEX) return 1;
     if (nd->kind == N_BIN &&
@@ -1035,7 +1110,18 @@ static int expr_has_effect(int idx) {
         if (expr_has_effect(c)) return 1;
     return 0;
 }
-static int expr_observable(int idx) {
+static int expr_has_effect(int idx) {
+    if (idx < 0) return expr_has_effect_compute(idx);
+    NodeCache *c = cache_at(idx);
+    if (c->eff_valid) return c->eff;
+    int v = expr_has_effect_compute(idx);
+    c = cache_at(idx);
+    c->eff = (unsigned char)v;
+    c->eff_valid = 1;
+    return v;
+}
+static int expr_observable(int idx); /* memoizing wrapper below */
+static int expr_observable_compute(int idx) {
     Node *nd = &nodes[idx];
     if (nd->kind == N_INT || nd->kind == N_FLOAT ||
         nd->kind == N_STRING || nd->kind == N_BOOL || nd->kind == N_NIL)
@@ -1047,6 +1133,16 @@ static int expr_observable(int idx) {
     for (int c = nd->child; c >= 0; c = nodes[c].next)
         if (expr_observable(c)) return 1;
     return 0;
+}
+static int expr_observable(int idx) {
+    if (idx < 0) return expr_observable_compute(idx);
+    NodeCache *c = cache_at(idx);
+    if (c->obs_valid) return c->obs;
+    int v = expr_observable_compute(idx);
+    c = cache_at(idx);
+    c->obs = (unsigned char)v;
+    c->obs_valid = 1;
+    return v;
 }
 static int args_need_seq(int first) {
     int observable = 0, effect = 0;
@@ -1763,6 +1859,7 @@ static void gen_expr(int idx) {
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"is_dir",6)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"is_file",7)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"file_size",9)) ||
+                        (nodes[f].n==13 && !strncmp(nodes[f].s,"file_readable",13)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"mkdir",5)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"mkdir_all",9)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) ||
@@ -3064,6 +3161,7 @@ static void check_expr(int idx) {
                     {"path_stem",1,{TY_STR,0,0}}, {"to_bytes",1,{TY_STR,0,0}},
                     {"from_bytes",1,{TY_ARR,0,0}}, {"file_exists",1,{TY_STR,0,0}},
                     {"is_dir",1,{TY_STR,0,0}}, {"is_file",1,{TY_STR,0,0}}, {"file_size",1,{TY_STR,0,0}},
+                    {"file_readable",1,{TY_STR,0,0}},
                     {"mkdir",1,{TY_STR,0,0}},
                     {"mkdir_all",1,{TY_STR,0,0}},
                     {"remove_file",1,{TY_STR,0,0}},
@@ -3140,6 +3238,7 @@ static void check_expr(int idx) {
     check_depth--;
 }
 static void register_structs(int prog) {
+    infer_generation_bump(); /* struct/field/variant tables reset below */
     nstruct_syms = 0; nfield_syms = 0; nvariant_syms = 0;
     sym_index_reset(&struct_idx); sym_index_reset(&field_idx);
     sym_index_reset(&field_name_idx); sym_index_reset(&field_owner_idx);
@@ -3283,8 +3382,8 @@ static int is_builtin_name(const char *s, size_t n) {
         "abs","min","max","gcd","lcm","sort_strings","reverse","list_dir",
         "path_join","path_dir","path_base","path_ext","path_stem",
         "to_bytes", "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
-        "mkdir", "mkdir_all", "remove_file", "rename_file", "copy_file", "copy",
-        "map_values", "read_bytes", "remove_dir",0
+        "file_readable", "mkdir", "mkdir_all", "remove_file", "rename_file",
+        "copy_file", "copy", "map_values", "read_bytes", "remove_dir",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -3487,6 +3586,7 @@ static void check_global_init_reach(int init, int gi) {
     init_walk(init);
 }
 static void check_program(int prog) {
+    infer_generation_bump(); /* check-fn/fn/global tables reset below */
     ncheck_fns = 0;
     nfn_syms = 0;
     nglobal_syms = 0;
@@ -3494,7 +3594,7 @@ static void check_program(int prog) {
     sym_index_reset(&fn_idx);
     sym_index_reset(&global_idx);
     locals_truncate(0);
-    globals_visible = 0;
+    set_globals_visible(0);
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_LET) continue;
         if (sym_index_find(&global_idx, global_syms, nglobal_syms,
@@ -3643,7 +3743,7 @@ static void check_program(int prog) {
             if (fn_arity(nodes[c].s, nodes[c].n) >= 0)
                 check_die("global name collides with function", nodes[c].s, nodes[c].n);
             locals_truncate(0);
-            globals_visible = gi;
+            set_globals_visible(gi);
             check_expr(nodes[c].child);
             if (infer(nodes[c].child) == TY_VOID)
                 check_die("cannot bind a void value to", nodes[c].s, nodes[c].n);
@@ -3656,6 +3756,7 @@ static void check_program(int prog) {
             global_syms[gi].ty = infer(nodes[c].child);
             size_t tnn; const char *tn = expr_type_name(nodes[c].child, &tnn);
             if (tn) { global_syms[gi].tname = tn; global_syms[gi].tn = tnn; }
+            infer_generation_bump(); /* existing entry mutated in place */
             gi++;
         }
     }
@@ -3730,9 +3831,10 @@ static void gen_program(int prog) {
            "   cannot collide), and a future allocation site cannot\n"
            "   forget the check. Zero sizes round up: realloc(p, 0) may\n"
            "   return NULL on success, which is not out of memory. The\n"
-           "   one unchecked allocation is ache_try_malloc, for sort's\n"
-           "   optional auxiliary buffer: failure there falls back to\n"
-           "   qsort, which needs no extra memory, instead of exiting. */\n"
+           "   unchecked allocations are ache_try_malloc and\n"
+           "   ache_try_realloc, where a fallback exists: sort's\n"
+           "   auxiliary buffer falls back to qsort, a buffer shrink\n"
+           "   keeps the old buffer, and mkdir_all returns false. */\n"
            "static void* ache_xmalloc(size_t n) {\n"
            "  void* p = malloc(n ? n : 1);\n"
            "  if (!p) { fprintf(stderr, \"out of memory\\n\"); exit(1); }\n"
@@ -3750,6 +3852,9 @@ static void gen_program(int prog) {
            "}\n"
            "static void* ache_try_malloc(size_t n) {\n"
            "  return malloc(n ? n : 1);\n"
+           "}\n"
+           "static void* ache_try_realloc(void* p, size_t n) {\n"
+           "  return realloc(p, n ? n : 1);\n"
            "}\n"
            "#define malloc ache_xmalloc\n"
            "#define calloc ache_xcalloc\n"
@@ -3865,7 +3970,7 @@ static void gen_program(int prog) {
            "      break;\n"
            "    }\n"
            "  }\n"
-            "  if (cap - n > 65537) { char* nb = realloc(buf, n + 1); if (nb) buf = nb; }\n"
+            "  if (cap - n > 65537) { char* nb = ache_try_realloc(buf, n + 1); if (nb) buf = nb; }\n"
            /* strings cannot hold NUL: fail like the seed lexer
               instead of silently truncating at the first NUL */
            "  ache_close_stream(f);\n"
@@ -4994,6 +5099,14 @@ static void gen_program(int prog) {
            "  if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return -1;\n"
            "  return (int64_t)st.st_size;\n"
            "}\n"
+           "/* file_readable is true when the path can be opened for\n"
+           "   reading (access R_OK, following symlinks): the probe a\n"
+           "   program makes before read_file when an unreadable file\n"
+           "   must be a clean false, not read_file's trap. A directory\n"
+           "   with read permission is readable; pair with is_file. */\n"
+           "static __attribute__((unused)) bool ache_file_readable(const char* path) {\n"
+           "  return access(path, R_OK) == 0;\n"
+           "}\n"
            "/* mkdir creates a single directory level (false if it already\n"
            "   exists or the parent is missing); remove_file unlinks a file\n"
            "   or a symlink itself and refuses directories; remove_dir\n"
@@ -5015,7 +5128,7 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) bool ache_mkdir_all(const char* path) {\n"
            "  if (!path[0]) return false;\n"
            "  size_t n = strlen(path);\n"
-           "  char* buf = malloc(n + 1);\n"
+           "  char* buf = ache_try_malloc(n + 1);\n"
            "  if (!buf) return false;\n"
            "  memcpy(buf, path, n + 1);\n"
            "  while (n > 1 && buf[n - 1] == '/') buf[--n] = 0;\n"
@@ -5159,7 +5272,7 @@ static void gen_program(int prog) {
            "    len += n;\n"
            "    if (n < want) break;\n"
            "  }\n"
-            "  if (cap - len > 65537) { char* nb = realloc(buf, len + 1); if (nb) buf = nb; }\n"
+            "  if (cap - len > 65537) { char* nb = ache_try_realloc(buf, len + 1); if (nb) buf = nb; }\n"
            "  if (ferror(stdin)) { fprintf(stderr, \"read_stdin: cannot read stdin\\n\"); exit(2); }\n"
            "  clearerr(stdin);\n"
            "  buf[len] = 0;\n"
@@ -5922,7 +6035,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
             [N_EXPR]=1,[N_CALL]=1,[N_FIELD]=1,[N_INDEX]=2,[N_BIN]=2,
             [N_UN]=1,[N_TRY]=1,[N_LAMBDA]=1,[N_IDENT]=0,[N_INT]=0,
             [N_FLOAT]=0,[N_STRING]=0,[N_BOOL]=0,[N_NIL]=0,[N_ARRAY]=0,
-            [N_STRUCT]=0,[N_ENUM]=0,[N_MATCH]=1,[N_ARM]=2,
+            [N_STRUCT]=0,[N_ENUM]=0,[N_MATCH]=2,[N_ARM]=2,
             [N_BREAK]=0,[N_CONTINUE]=0 };
         static const int max_kids[] = {
             [N_PROGRAM]=-1,[N_USE]=-1,[N_FN]=-1,[N_PARAM]=1,[N_BLOCK]=-1,
@@ -5960,12 +6073,11 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
                         ck == N_ENUM || ck == N_LET); break;
             case N_USE: case N_PARAM: bad = ck != N_IDENT; break;
             case N_FN:
-                /* the "->" return marker sits just before the
-                   body and always carries its type ident */
+                /* parameters always carry their type ident, and
+                   the "->" return marker sits just before the body */
                 bad = last ? ck != N_BLOCK
-                           : ck != N_PARAM ||
-                             (arrow && ((uint64_t)(i + 2) != kids ||
-                                        nodes[c].child < 0));
+                           : ck != N_PARAM || nodes[c].child < 0 ||
+                             (arrow && (uint64_t)(i + 2) != kids);
                 break;
             case N_BLOCK:
                 bad = !(ck == N_LET || ck == N_IF || ck == N_FOR ||
@@ -5984,7 +6096,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim) {
                 break;
             case N_STRUCT:
                 /* struct fields always carry their type ident;
-                   enum variants and fn params may have none */
+                   only enum variants may have none */
                 bad = ck != N_PARAM || arrow ||
                       nodes[c].child < 0; break;
             case N_ENUM: {

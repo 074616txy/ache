@@ -408,6 +408,26 @@ done
 printf 'fn main() { print(match 1 { 1 => 10, _ => 20 }) }\n' > "$T/ache-wildlast.ache"
 "$SEED" pack "$T/ache-wildlast.ache" "$T/ache-wildlast.acheb" > /dev/null
 "$SEED" info "$T/ache-wildlast.acheb" > /dev/null
+# a match has at least one arm: match 1 {} is not pack output,
+# while a single-arm match loads fine
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\010\246\321\322\217\001\044\340\000\227\340\003\011\233\261\152\017\002\004\155\141\151\156\001\061\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\012\000\001\001\000\001\033\000\001\001\000\001\023\000\001\001\002\000\000\000\000\000\000\000\000\000\006' > "$T/ache-matchnoarms.acheb"
+for cmd in info dump; do
+    rc=0; "$SEED" $cmd "$T/ache-matchnoarms.acheb" > "$T/ache-corrupt.out" 2> "$T/ache-corrupt.err" || rc=$?
+    [ $rc -eq 1 ] && [ ! -s "$T/ache-corrupt.out" ] && grep -q "bad node shape (match)" "$T/ache-corrupt.err" || { echo "FAIL matchnoarms $cmd rc=$rc"; exit 1; }
+done
+printf 'fn main() { print(match 1 { _ => 20 }) }\n' > "$T/ache-matchonearm.ache"
+"$SEED" pack "$T/ache-matchonearm.ache" "$T/ache-matchonearm.acheb" > /dev/null
+"$SEED" info "$T/ache-matchonearm.acheb" > /dev/null
+# fn parameters always carry their type: fn main(x) {} is not
+# pack output, while a typed parameter loads fine
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\010\222\050\322\200\001\030\125\075\050\374\003\011\267\320\144\341\002\004\155\141\151\156\001\170\000\000\001\001\000\001\002\000\001\001\001\002\003\000\001\001\002\000\004\000\001\001\000\000\000\000\000\000\000\000\000\000\004' > "$T/ache-paramnotype.acheb"
+for cmd in info dump; do
+    rc=0; "$SEED" $cmd "$T/ache-paramnotype.acheb" > "$T/ache-corrupt.out" 2> "$T/ache-corrupt.err" || rc=$?
+    [ $rc -eq 1 ] && [ ! -s "$T/ache-corrupt.out" ] && grep -q "bad node shape (fn)" "$T/ache-corrupt.err" || { echo "FAIL paramnotype $cmd rc=$rc"; exit 1; }
+done
+printf 'fn f(x: int) -> int { return x }\nfn main() { print(f(1)) }\n' > "$T/ache-paramtype.ache"
+"$SEED" pack "$T/ache-paramtype.ache" "$T/ache-paramtype.acheb" > /dev/null
+"$SEED" info "$T/ache-paramtype.acheb" > /dev/null
 # an enum variant payload is int, float, bool or string: a
 # payload type reading "xyz" is not pack output, while every
 # legal payload type (and none) loads fine
@@ -1290,6 +1310,13 @@ emit_diff "$T/ache-neg50.ache"
 emit_diff "$T/ache-shadowcoll1.ache"
 emit_diff "$T/ache-shadowcoll2.ache"
 emit_diff "$T/ache-shadowcoll3.ache"
+# the shadowing fixtures above the emitter build only ever ran the
+# seed; diff them too, plus a name shadowed by a different type and
+# used again after the block, so a stale per-node type cannot hide
+for f in "$T/ache-shadow.ache" "$T/ache-fieldowner.ache" "$T/ache-enumshadow.ache" "$T/ache-typename.ache" "$T/ache-forshadow.ache"; do check_diff "$f"; emit_diff "$f"; done
+printf 'let x = 1\nfn main() { if true { let x = "s" print(x + "!") } print(x + 1) for x in ["a"] { print(x + "b") } print(x + 2) }\n' > "$T/ache-shadowty.ache"
+check_diff "$T/ache-shadowty.ache"
+emit_diff "$T/ache-shadowty.ache"
 printf 'fn main() { let mut xs = [1] match 1 { 1 => push(xs, 42), _ => push(xs, 0) } print(xs[0]) }\n' > "$T/ache-voidarm.ache"
 check_diff "$T/ache-voidarm.ache"
 emit_diff "$T/ache-voidarm.ache"
@@ -2526,6 +2553,12 @@ emit_diff "$T/ache-sortbig.ache"
 printf 'fn main() { let mut a = [] for i in 0..1000001 { push(a, 1000001 - i) } sort(a) print(a[0]) print(a[500000]) print(a[1000000]) }\n' > "$T/ache-sortoom.ache"
 "$SEED" emit-c "$T/ache-sortoom.ache" > "$T/ache-sortoom.c"
 grep -q 'buf = ache_try_malloc' "$T/ache-sortoom.c" || { echo "FAIL sort aux buffer not optional"; exit 1; }
+# The other fallback allocations must bypass the checked wrappers
+# too: plain malloc/realloc expand to ache_xmalloc/ache_xrealloc,
+# which exit before any NULL check can run.
+grep -q 'buf = ache_try_malloc(n + 1)' "$T/ache-sortoom.c" || { echo "FAIL mkdir_all buffer not optional"; exit 1; }
+grep -q 'nb = ache_try_realloc(buf, n + 1)' "$T/ache-sortoom.c" || { echo "FAIL read_file shrink not optional"; exit 1; }
+grep -q 'nb = ache_try_realloc(buf, len + 1)' "$T/ache-sortoom.c" || { echo "FAIL read_stdin shrink not optional"; exit 1; }
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-sortoom" "$T/ache-sortoom.c"
 if [ "$(uname -s)" = "Linux" ]; then
     out=$( (ulimit -v 16000; exec $TO "$T/ache-sortoom") ) || { echo "FAIL sort oom fallback (rc=$?)"; exit 1; }
@@ -2830,6 +2863,24 @@ emit_diff "$T/ache-isfile.ache"
 reject "is_file type" 'fn main() { print(is_file(1)) }'
 check_diff "$T/ache-reject.ache"
 reject "is_file redefinition" 'fn is_file(p: string) -> bool { return true } fn main() { print(1) }'
+check_diff "$T/ache-reject.ache"
+# file_readable: access(R_OK) following symlinks; a readable file
+# and directory are true, a broken symlink and a missing path are
+# false, never a trap. An unreadable file is false (root aside).
+printf 'fn main() { print(file_readable("'"$T"'/ache-isfile/f.txt")) print(file_readable("'"$T"'/ache-isfile")) print(file_readable("'"$T"'/ache-isfile/link")) print(file_readable("'"$T"'/ache-isfile/broken")) print(file_readable("'"$T"'/ache-no-such-path-xyz")) print(file_readable("")) }\n' > "$T/ache-freadable.ache"
+"$SEED" emit-c "$T/ache-freadable.ache" > "$T/ache-freadable.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-freadable-bin" "$T/ache-freadable.c"
+[ "$("$T/ache-freadable-bin")" = "1
+1
+1
+0
+0
+0" ] || { echo "FAIL file_readable"; exit 1; }
+check_diff "$T/ache-freadable.ache"
+emit_diff "$T/ache-freadable.ache"
+reject "file_readable type" 'fn main() { print(file_readable(1)) }'
+check_diff "$T/ache-reject.ache"
+reject "file_readable redefinition" 'fn file_readable(p: string) -> bool { return true } fn main() { print(1) }'
 check_diff "$T/ache-reject.ache"
 # file_size: byte size of a regular file (empty file is 0, symlink
 # follows to the target size); -1, never a trap, for a directory, a
@@ -3577,6 +3628,43 @@ awk 'BEGIN { printf "fn f(";
 rc=0; "$SEED" check "$T/ache-manyparams-dup.ache" > /dev/null 2>&1 || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL duplicate param among many rc=$rc"; exit 1; }
 check_diff "$T/ache-manyparams-dup.ache"
+# infer and the effect/observable walks are memoized per node, not
+# re-walked per enclosing operator: 200 left-deep chains of 500
+# terms (just under the 512 nesting limit, so one chain alone is
+# too small to time) are quadratic without the caches -- every +
+# re-infers and re-scans its whole left subtree -- and linear with
+# them. Budgets are user CPU (TIMEFORMAT=%U), not wall clock, so a
+# loaded machine cannot flake them; each sits several times above
+# the linear time and several times below the quadratic time on
+# this input (measured base/new CPU: seed check 0.43/0.03s, seed
+# emit-c 2.25/0.07s, ache check 2.31/0.11s, ache emit 10.26/0.21s),
+# so a missing cache fails here instead of hanging the suite. The
+# outputs must still be exactly right: both checkers say ok and
+# both emitters agree byte for byte on all 200 prints.
+awk 'BEGIN { print "fn main() {";
+             for (m = 0; m < 200; m++) { printf "print(1";
+                 for (i = 1; i < 500; i++) printf "+1"; print ")" }
+             print "}" }' > "$T/ache-infer-cache.ache"
+infer_cache_leg() {
+    budget=$1; label=$2; out=$3; shift 3
+    rc=0
+    ( export LC_ALL=C; TIMEFORMAT=%U
+      { time $TO "$@" > "$out" 2> "$out.err"; } 2> "$T/ache-infer-cache.time" ) || rc=$?
+    cpu=$(cat "$T/ache-infer-cache.time")
+    [ $rc -eq 0 ] || { echo "FAIL infer cache $label rc=$rc (user CPU ${cpu}s)"; exit 1; }
+    [ ! -s "$out.err" ] || { echo "FAIL infer cache $label wrote stderr"; cat "$out.err"; exit 1; }
+    awk -v cpu="$cpu" -v budget="$budget" 'BEGIN { exit !(cpu < budget) }' \
+        || { echo "FAIL infer cache $label took ${cpu}s user CPU, budget ${budget}s"; exit 1; }
+    echo "infer cache $label: ${cpu}s user CPU (budget ${budget}s)"
+}
+infer_cache_leg 0.2 "seed check" "$T/ache-infer-cache-seed-check.out" "$SEED" check "$T/ache-infer-cache.ache"
+infer_cache_leg 0.5 "seed emit-c" "$T/ache-infer-cache-seed.c" "$SEED" emit-c "$T/ache-infer-cache.ache"
+infer_cache_leg 0.5 "ache check" "$T/ache-infer-cache-self-check.out" "$T/ache-check" "$T/ache-infer-cache.ache"
+infer_cache_leg 1 "ache emit" "$T/ache-infer-cache-self.c" "$T/ache-emit" "$T/ache-infer-cache.ache"
+[ "$(cat "$T/ache-infer-cache-seed-check.out")" = "ok" ] || { echo "FAIL infer cache seed check output"; exit 1; }
+[ "$(cat "$T/ache-infer-cache-self-check.out")" = "ok" ] || { echo "FAIL infer cache ache check output"; exit 1; }
+diff "$T/ache-infer-cache-seed.c" "$T/ache-infer-cache-self.c" || { echo "FAIL infer cache emit differs"; exit 1; }
+[ "$(grep -c 'ache_print_int((int64_t)' "$T/ache-infer-cache-seed.c")" -eq 200 ] || { echo "FAIL infer cache print count"; exit 1; }
 # a match arm spelled with 200k leading zeros must not send the
 # self-hosted pattern_key quadratic (chr-by-chr concat retained
 # every prefix and never finished); it still duplicates 1
@@ -5095,7 +5183,7 @@ b
         "$SEED" emit-c "$T/ache-elf-$name.ache" > "$T/ache-elf-$name.c"
         cc -O2 -Wall -Wextra -Werror -o "$T/ache-elf-$name" "$T/ache-elf-$name.c"
         "$T/ache-elf-$name" "$T/ache-elf-$name.bin"
-        rc=0; "$T/ache-elf-$name.bin" > /dev/null 2> "$T/ache-elf-$name.err" || rc=$?
+        rc=0; (cd "$T" && "$T/ache-elf-$name.bin") > /dev/null 2> "$T/ache-elf-$name.err" || rc=$?
         [ $rc -eq 1 ] && [ "$(cat "$T/ache-elf-$name.err")" = "$want" ] || { echo "FAIL elf $name rc=$rc err=$(cat "$T/ache-elf-$name.err")"; exit 1; }
     done
 fi
