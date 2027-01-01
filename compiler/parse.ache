@@ -748,6 +748,26 @@ fn parse_expr() -> int {
 // type is the checker's call; the parser only fixes the shape.
 // Anchored at the type token (the '[' for an array type).
 fn parse_type_node() -> int {
+    if tkind[tp] == "IDENT" &&
+       (ttext[tp] == "Option" || ttext[tp] == "Result") {
+        let name = ttext[tp]
+        let line = tline[tp]
+        let col = tcol[tp]
+        tp += 1
+        if !is_op("[") {
+            return new_node_at("ident", name, line, col)
+        }
+        tp += 1
+        let node = new_node_at("call", "", line, col)
+        add_child(node, new_node_at("ident", name, line, col))
+        add_child(node, parse_type_node())
+        if is_op(",") {
+            tp += 1
+            add_child(node, parse_type_node())
+        }
+        expect_op("]")
+        return node
+    }
     if is_op("[") {
         let line = tline[tp]
         let col = tcol[tp]
