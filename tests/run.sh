@@ -6759,12 +6759,17 @@ wc_cases = [
     bytes(range(1, 128)),
 ]
 env = dict(os.environ, LC_ALL="C")
+# The UTF-8 and control-byte cases pin the POSIX word definition
+# (non-whitespace bytes) directly: GNU wc before coreutils 9.7
+# counted only printable ASCII runs in the C locale, so its
+# answer for those two inputs depends on the host version.
+wc_pinned = {8: [1, 2, 10], 10: [1, 3, 127]}
 for i, data in enumerate(wc_cases):
     mine = run([wc_bin], data)
     ref = subprocess.run(["wc"], input=data, capture_output=True,
                          timeout=30, env=env)
     got = [int(x) for x in mine.stdout.split()]
-    want = [int(x) for x in ref.stdout.split()]
+    want = wc_pinned.get(i, [int(x) for x in ref.stdout.split()])
     check("wc stdin %d" % i, mine.returncode == 0 and got == want,
           mine.stdout + b" vs " + ref.stdout)
 path = os.path.join(scratch, "ache-ex-wc-input.txt")

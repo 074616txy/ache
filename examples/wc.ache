@@ -6,14 +6,14 @@
 // "lines words bytes" separated by single spaces (wc pads its
 // columns; the numbers are the same).
 //
-// A word is a maximal run of printable ASCII bytes (33 to 126),
-// which is what wc counts in the C locale: whitespace and control
-// bytes delimit words and never form one. Lines are newline
-// bytes, so a final line without a newline is not counted,
-// exactly as wc counts it. In a UTF-8 locale wc also counts
-// multibyte characters as word characters -- "cafe" with an
-// accented e and a euro sign is two words there, one here (the
-// accented bytes delimit, the euro bytes form no word).
+// A word is a maximal run of non-whitespace bytes, the POSIX
+// definition: space, tab, newline, vertical tab, form feed and
+// carriage return delimit words, and every other byte --
+// control bytes and the bytes of a UTF-8 sequence included --
+// is a word byte. Lines are newline bytes, so a final line
+// without a newline is not counted, exactly as wc counts it.
+// Older GNU wc in the C locale counted only printable ASCII
+// runs; current coreutils counts as here.
 //
 // Limits, honestly stated:
 // - The whole input is read into memory; there is no streaming.
@@ -46,7 +46,7 @@ fn main() {
         if c == 10 {
             nlines += 1
         }
-        if c <= 32 || c >= 127 {
+        if c == 32 || (c >= 9 && c <= 13) {
             in_word = false
         } else if !in_word {
             in_word = true
