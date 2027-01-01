@@ -3910,6 +3910,130 @@ b
         [ $rc -eq 1 ] && [ "$(cat "$T/ache-elf-$name.err")" = "$want" ] || { echo "FAIL elf $name rc=$rc err=$(cat "$T/ache-elf-$name.err")"; exit 1; }
     done
 fi
+# --- coverage additions: CLI parity, pack determinism, arg/exit ---
+# -h is a help flag like --help; a directory argument is an IO
+# error (exit 2) for every command, not only check
+./seed/ache -h > /tmp/ache-cli.out 2> /tmp/ache-cli.err || { echo "FAIL -h rc"; exit 1; }
+grep -q "^usage:" /tmp/ache-cli.out || { echo "FAIL -h output"; exit 1; }
+[ ! -s /tmp/ache-cli.err ] || { echo "FAIL -h wrote stderr"; exit 1; }
+for cmd in lex parse emit-c info dump; do
+    rc=0; ./seed/ache $cmd /tmp > /dev/null 2>&1 || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL $cmd directory rc=$rc"; exit 1; }
+done
+# the self-hosted tools report IO failures with exit 2 like the
+# seed, instead of the read_file trap's exit 1; stdout stays empty
+for tool in /tmp/ache-lex /tmp/ache-parse /tmp/ache-check /tmp/ache-emit; do
+    rc=0; $tool /tmp/ache-no-such-file > /tmp/ache-cli.out 2> /tmp/ache-cli.err || rc=$?
+    [ $rc -eq 2 ] && [ ! -s /tmp/ache-cli.out ] && [ -s /tmp/ache-cli.err ] || { echo "FAIL $tool missing file rc=$rc"; exit 1; }
+    rc=0; $tool /tmp > /tmp/ache-cli.out 2> /tmp/ache-cli.err || rc=$?
+    [ $rc -eq 2 ] && [ ! -s /tmp/ache-cli.out ] && [ -s /tmp/ache-cli.err ] || { echo "FAIL $tool directory rc=$rc"; exit 1; }
+done
+# the elf builder rejects extra arguments like every other
+# self-hosted tool, and writes nothing when it does
+rm -f /tmp/ache-elf-extra-out
+rc=0; /tmp/ache-elf /tmp/ache-elf-extra-out extra > /dev/null 2> /tmp/ache-cli.err || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL elf extra argument rc=$rc"; exit 1; }
+grep -q "^usage:" /tmp/ache-cli.err || { echo "FAIL elf extra argument message"; exit 1; }
+[ ! -e /tmp/ache-elf-extra-out ] || { echo "FAIL elf extra argument wrote output"; exit 1; }
+# pack is deterministic (FORMAT.md: same source, same bytes) and
+# dump reproduces parse for every packable source, not only fib;
+# pack requires exactly one main, so hello/match/types are out
+for f in compiler/lex.ache compiler/parse.ache compiler/check.ache \
+         compiler/emit.ache compiler/elf.ache \
+         examples/arrays.ache examples/enums.ache examples/fib.ache \
+         examples/globals.ache examples/io.ache examples/maps.ache \
+         examples/strings.ache examples/structs.ache; do
+    ./seed/ache pack "$f" /tmp/ache-pack-a.acheb > /dev/null
+    ./seed/ache pack "$f" /tmp/ache-pack-b.acheb > /dev/null
+    cmp /tmp/ache-pack-a.acheb /tmp/ache-pack-b.acheb || { echo "FAIL pack not deterministic: $f"; exit 1; }
+    ./seed/ache info /tmp/ache-pack-a.acheb > /dev/null
+    ./seed/ache dump /tmp/ache-pack-a.acheb > /tmp/ache-pack.dump
+    ./seed/ache parse "$f" > /tmp/ache-pack.ast
+    diff /tmp/ache-pack.dump /tmp/ache-pack.ast || { echo "FAIL dump != parse: $f"; exit 1; }
+done
+# a failed pack creates no output and leaves an existing output
+# byte-identical, whatever the failure (bad syntax, no main)
+printf 'sentinel\n' > /tmp/ache-pack-keep.acheb
+rc=0; ./seed/ache pack /tmp/ache-bad3.ache /tmp/ache-pack-keep.acheb > /dev/null 2>&1 || rc=$?
+[ $rc -eq 1 ] && [ "$(cat /tmp/ache-pack-keep.acheb)" = "sentinel" ] || { echo "FAIL pack bad syntax clobbered output rc=$rc"; exit 1; }
+rm -f /tmp/ache-pack-none.acheb
+rc=0; ./seed/ache pack /tmp/ache-bad3.ache /tmp/ache-pack-none.acheb > /dev/null 2>&1 || rc=$?
+[ $rc -eq 1 ] && [ ! -e /tmp/ache-pack-none.acheb ] || { echo "FAIL pack bad syntax created output rc=$rc"; exit 1; }
+printf 'fn f() -> int { return 1 }\n' > /tmp/ache-nomain.ache
+rc=0; ./seed/ache pack /tmp/ache-nomain.ache /tmp/ache-pack-keep.acheb > /dev/null 2> /tmp/ache-cli.err || rc=$?
+[ $rc -eq 1 ] && [ "$(cat /tmp/ache-pack-keep.acheb)" = "sentinel" ] || { echo "FAIL pack no-main clobbered output rc=$rc"; exit 1; }
+grep -q "exactly one main" /tmp/ache-cli.err || { echo "FAIL pack no-main message"; exit 1; }
+# an empty program parses, but check/emit-c/pack all require main
+: > /tmp/ache-empty.ache
+[ "$(./seed/ache parse /tmp/ache-empty.ache)" = "(program)" ] || { echo "FAIL empty parse"; exit 1; }
+for cmd in check emit-c; do
+    rc=0; ./seed/ache $cmd /tmp/ache-empty.ache > /tmp/ache-cli.out 2> /tmp/ache-cli.err || rc=$?
+    [ $rc -eq 1 ] && [ ! -s /tmp/ache-cli.out ] || { echo "FAIL empty $cmd rc=$rc"; exit 1; }
+    grep -q "exactly one main" /tmp/ache-cli.err || { echo "FAIL empty $cmd message"; exit 1; }
+done
+# arg/arg_count/exit at runtime: arg_count includes the program
+# name, an empty argument is a real argument, out-of-range arg
+# traps with exit 1, exit(n) stops the program with code n
+printf 'fn main() { print(arg_count()) print(arg(1)) print(len(arg(2))) print(arg(3)) }\n' > /tmp/ache-args.ache
+./seed/ache emit-c /tmp/ache-args.ache > /tmp/ache-args.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-args /tmp/ache-args.c
+[ "$(/tmp/ache-args hello '' 'two words')" = "4
+hello
+0
+two words" ] || { echo "FAIL arg/arg_count"; exit 1; }
+check_diff /tmp/ache-args.ache
+emit_diff /tmp/ache-args.ache
+printf 'fn main() { print(arg(arg_count())) }\n' > /tmp/ache-argoob.ache
+./seed/ache emit-c /tmp/ache-argoob.ache > /tmp/ache-argoob.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-argoob /tmp/ache-argoob.c
+rc=0; err=$(/tmp/ache-argoob x 2>&1 > /dev/null) || rc=$?
+[ $rc -eq 1 ] && [ "$err" = "arg index out of bounds" ] || { echo "FAIL arg out of bounds rc=$rc err=$err"; exit 1; }
+printf 'fn main() { print(arg(0 - 1)) }\n' > /tmp/ache-argneg.ache
+./seed/ache emit-c /tmp/ache-argneg.ache > /tmp/ache-argneg.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-argneg /tmp/ache-argneg.c
+rc=0; /tmp/ache-argneg > /dev/null 2>&1 || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL arg negative rc=$rc"; exit 1; }
+printf 'fn main() { print("before") exit(3) print("after") }\n' > /tmp/ache-exit3.ache
+./seed/ache emit-c /tmp/ache-exit3.ache > /tmp/ache-exit3.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-exit3 /tmp/ache-exit3.c
+rc=0; out=$(/tmp/ache-exit3) || rc=$?
+[ $rc -eq 3 ] && [ "$out" = "before" ] || { echo "FAIL exit(3) rc=$rc out=$out"; exit 1; }
+check_diff /tmp/ache-exit3.ache
+emit_diff /tmp/ache-exit3.ache
+reject "arg string index" 'fn main() { print(arg("1")) }'
+check_diff /tmp/ache-reject.ache
+reject "arg arity" 'fn main() { print(arg(1, 2)) }'
+check_diff /tmp/ache-reject.ache
+reject "arg_count arity" 'fn main() { print(arg_count(1)) }'
+check_diff /tmp/ache-reject.ache
+reject "exit string code" 'fn main() { exit("3") }'
+check_diff /tmp/ache-reject.ache
+reject "exit arity" 'fn main() { exit() }'
+check_diff /tmp/ache-reject.ache
+reject "arg redefinition" 'fn arg(i: int) -> string { return "" } fn main() { print(arg(1)) }'
+check_diff /tmp/ache-reject.ache
+# CRLF source (a Windows checkout) lexes, checks and runs exactly
+# like the LF original; token positions do not shift
+printf 'fn main() {\r\n    print(1 + 2)\r\n}\r\n' > /tmp/ache-crlf.ache
+printf 'fn main() {\n    print(1 + 2)\n}\n' > /tmp/ache-lf.ache
+./seed/ache lex /tmp/ache-crlf.ache > /tmp/ache-seed.tokens
+./seed/ache lex /tmp/ache-lf.ache > /tmp/ache-self.tokens
+diff /tmp/ache-seed.tokens /tmp/ache-self.tokens
+/tmp/ache-lex /tmp/ache-crlf.ache > /tmp/ache-self.tokens
+diff /tmp/ache-seed.tokens /tmp/ache-self.tokens
+./seed/ache emit-c /tmp/ache-crlf.ache > /tmp/ache-crlf.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-crlf /tmp/ache-crlf.c
+[ "$(/tmp/ache-crlf)" = "3" ] || { echo "FAIL CRLF source"; exit 1; }
+check_diff /tmp/ache-crlf.ache
+emit_diff /tmp/ache-crlf.ache
+# lex/parse/emit-c read a pipe through /dev/stdin like check does;
+# guarded because some sandboxes have no /dev/stdin at all
+if [ -e /dev/stdin ]; then
+    printf 'fn main() { print(1) }\n' | ./seed/ache lex /dev/stdin > /dev/null || { echo "FAIL seed lex pipe"; exit 1; }
+    printf 'fn main() { print(1) }\n' | ./seed/ache parse /dev/stdin > /dev/null || { echo "FAIL seed parse pipe"; exit 1; }
+    printf 'fn main() { print(1) }\n' | ./seed/ache emit-c /dev/stdin > /dev/null || { echo "FAIL seed emit-c pipe"; exit 1; }
+    printf 'fn main() { print(1) }\n' | /tmp/ache-lex /dev/stdin > /dev/null || { echo "FAIL ache lex pipe"; exit 1; }
+fi
 # Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
 # Linux x86-64, so the default suite stays portable. Opting in
 # must never false-green: a SKIP, or any run without the
