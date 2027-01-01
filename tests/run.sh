@@ -3545,7 +3545,8 @@ fn main() {
     }
 }
 EOF
-"$SEED" check "$T/ache-json-driver.ache" > /dev/null
+check_diff "$T/ache-json-driver.ache"
+emit_diff "$T/ache-json-driver.ache"
 "$SEED" emit-c "$T/ache-json-driver.ache" > "$T/ache-json-driver.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-json-driver" "$T/ache-json-driver.c"
 cat std/json.ache > "$T/ache-json-api.ache"
@@ -3604,7 +3605,7 @@ null
 invalid literal
 EOF
 diff "$T/ache-json-api.expected" "$T/ache-json-api.out" || { echo "FAIL json api"; exit 1; }
-if command -v python3 > /dev/null 2>&1; then
+command -v python3 > /dev/null 2>&1 || { echo "FAIL json differential needs python3"; exit 1; }
 python3 - "$T/ache-json-driver" <<'PYEOF' || { echo "FAIL json differential"; exit 1; }
 import json, math, subprocess, sys
 
@@ -3644,7 +3645,7 @@ PY_ACCEPTS_ACHE_REJECTS = [
     ('"\\ud800"', 1), ('"\\udc00"', 1), ('"\\u0000"', 1),
     ('"\\ud83dX"', 1), ('"\\ud83d\\u0041"', 1),
     ("1e400", 0), ("-1e400", 0),
-    ("[" * 300 + "1" + "]" * 300, 256),
+    ("[" * 600 + "1" + "]" * 600, 512),
 ]
 
 # Integer beyond int64: Ache parses as float (documented lossy).
@@ -3663,7 +3664,9 @@ INVALID = [
     ('{"a"}', 4), ("[}", 1), ("{]", 1), ("nul", 3),
     ("fals", 4), ("1e", 2), ("1e+", 3), ("--1", 1),
     ('"\\u12"', 6),
-    ('["é",]', 6), ("﻿{}", 0),
+    ('["é",]', 6), ("﻿{}", 0), ("-01", 2), ("0x10", 1),
+    ("1_000", 1), ('"a\tb"', 2), ('"a\nb"', 2),
+    ("\x0b[]", 0), ("\x0c[]", 0), ("[,1]", 1), ("{a:1}", 1),
 ]
 
 def run_driver(text):
@@ -3723,7 +3726,6 @@ total = len(VALID) + len(PY_ACCEPTS_ACHE_REJECTS) + len(BIGINT) + len(INVALID)
 print("json differential: %d cases, %d failures" % (total, fails))
 sys.exit(1 if fails else 0)
 PYEOF
-fi
 # Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
 # Linux x86-64, so the default suite stays portable. Opting in
 # must never false-green: a SKIP, or any run without the

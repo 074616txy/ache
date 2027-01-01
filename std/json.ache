@@ -26,9 +26,12 @@
 //   escapes are rejected. Raw input must be valid UTF-8; a BOM is
 //   rejected. Duplicate object keys keep the first position and the
 //   last value.
-// - Nesting deeper than 256 containers is rejected.
+// - Nesting deeper than 512 containers is rejected.
 // - json_parse and json_stringify are not reentrant (parser and
 //   output builder state are module globals).
+// - json_stringify emits non-ASCII and DEL bytes raw (UTF-8 out);
+//   strings handed to the builder are assumed to be valid UTF-8,
+//   as json_parse guarantees for parsed values.
 // - Building a float node from NaN or infinity yields a null node,
 //   matching JSON.stringify in JavaScript.
 //
@@ -268,6 +271,38 @@ fn json_get(node: int, key: string) -> int {
         cur = json_arena_next[cur]
     }
     return -1
+}
+
+fn json_equal(a: int, b: int) -> bool {
+    if json_arena_kind[a] != json_arena_kind[b] {
+        return false
+    }
+    let kind = json_arena_kind[a]
+    if kind == 0 {
+        return true
+    }
+    if kind == 1 || kind == 2 {
+        return json_arena_int[a] == json_arena_int[b]
+    }
+    if kind == 3 || kind == 4 {
+        return json_arena_text[a] == json_arena_text[b]
+    }
+    if json_arena_count[a] != json_arena_count[b] {
+        return false
+    }
+    let mut ca = json_arena_first[a]
+    let mut cb = json_arena_first[b]
+    while ca != -1 {
+        if kind == 6 && json_arena_key[ca] != json_arena_key[cb] {
+            return false
+        }
+        if !json_equal(ca, cb) {
+            return false
+        }
+        ca = json_arena_next[ca]
+        cb = json_arena_next[cb]
+    }
+    return true
 }
 
 fn json_error_offset() -> int {
@@ -730,8 +765,8 @@ fn json_parse_value(depth: int) -> int {
 
 fn json_parse_array(depth: int) -> int {
     let open = json_pos
-    if depth >= 256 {
-        return json_fail(open, "nesting deeper than 256")
+    if depth >= 512 {
+        return json_fail(open, "nesting deeper than 512")
     }
     json_pos = json_pos + 1
     let arr = json_node(5)
@@ -765,8 +800,8 @@ fn json_parse_array(depth: int) -> int {
 
 fn json_parse_object(depth: int) -> int {
     let open = json_pos
-    if depth >= 256 {
-        return json_fail(open, "nesting deeper than 256")
+    if depth >= 512 {
+        return json_fail(open, "nesting deeper than 512")
     }
     json_pos = json_pos + 1
     let obj = json_node(6)
