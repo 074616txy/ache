@@ -3884,6 +3884,201 @@ total = len(VALID) + len(PY_ACCEPTS_ACHE_REJECTS) + len(INVALID)
 print("csv differential: %d cases, %d failures" % (total, fails))
 sys.exit(1 if fails else 0)
 PYEOF
+# std/builder.ache is pure Ache with no main of its own; use is by
+# concatenation, so the drivers below are builder.ache plus a main.
+# The API driver pins handle/sentinel/clear/reset behavior and that
+# builders interleave; the differential driver diffs builder output
+# against naive s += concatenation on a deterministic pseudo-random
+# append sequence; the perf driver pins the point of the module:
+# building megabytes from small pieces stays linear, where the
+# naive loop is quadratic in time and leaked memory. Unlike the
+# json/csv drivers, the builder driver also native-compiles on
+# this base (only len/push/str/chr/join with an empty separator),
+# verified by hand against the native subset compiler; the suite
+# gate for that stays tests/native.sh's fixed point, not here.
+cat std/builder.ache > "$T/ache-builder-api.ache"
+cat >> "$T/ache-builder-api.ache" <<'EOF'
+
+fn main() {
+    let a = builder_new()
+    let b = builder_new()
+    builder_append(a, "hello")
+    builder_append(b, "X")
+    builder_append(a, " ")
+    builder_append_int(a, 42)
+    builder_append_char(a, 33)
+    builder_append_char(b, 89)
+    builder_append_char(b, 90)
+    print(builder_build(a))
+    print(builder_len(a))
+    print(builder_build(b))
+    builder_append(a, " again")
+    print(builder_build(a))
+    print(builder_build(a))
+    let mut i = 0
+    while i < 200 {
+        builder_append_char(b, 97)
+        i += 1
+    }
+    print(builder_len(b))
+    print(len(builder_build(b)))
+    builder_clear(a)
+    print(builder_len(a))
+    print("[" + builder_build(a) + "]")
+    print(builder_append(0, "no"))
+    print(builder_len(99))
+    print(builder_reserve(b, 1000000))
+    print(builder_reserve(b, -1))
+    print(len(builder_build(b)))
+    builder_reset()
+    let c = builder_new()
+    builder_append(c, "fresh")
+    print(builder_build(c))
+    print(builder_len(0))
+}
+EOF
+check_diff "$T/ache-builder-api.ache"
+emit_diff "$T/ache-builder-api.ache"
+"$SEED" emit-c "$T/ache-builder-api.ache" > "$T/ache-builder-api.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-builder-api" "$T/ache-builder-api.c"
+"$T/ache-builder-api" > "$T/ache-builder-api.out"
+cat > "$T/ache-builder-api.expected" <<'EOF'
+hello 42!
+9
+XYZ
+hello 42! again
+hello 42! again
+203
+203
+0
+[]
+0
+-1
+1
+0
+203
+fresh
+-1
+EOF
+diff "$T/ache-builder-api.expected" "$T/ache-builder-api.out" || { echo "FAIL builder api"; exit 1; }
+cat std/builder.ache > "$T/ache-builder-diff.ache"
+cat >> "$T/ache-builder-diff.ache" <<'EOF'
+
+fn main() {
+    let chunks = ["", "a", "hello ", "0123456789", "é", "xyz", " ", "longer chunk of text", "\t", "42"]
+    let a = builder_new()
+    let b = builder_new()
+    let mut naive_a = ""
+    let mut naive_b = ""
+    let mut state = 123456789
+    let mut i = 0
+    while i < 3000 {
+        state = (state * 1103515245 + 12345) % 2147483648
+        let pick = state % 10
+        state = (state * 1103515245 + 12345) % 2147483648
+        let mode = state % 4
+        if i % 2 == 0 {
+            if mode == 0 {
+                builder_append_int(a, i - 1500)
+                naive_a += str(i - 1500)
+            } else if mode == 1 {
+                builder_append_char(a, 33 + pick)
+                naive_a += chr(33 + pick)
+            } else {
+                builder_append(a, chunks[pick])
+                naive_a += chunks[pick]
+            }
+        } else {
+            if mode == 0 {
+                builder_append_int(b, 0 - i)
+                naive_b += str(0 - i)
+            } else if mode == 1 {
+                builder_append_char(b, 97 + pick)
+                naive_b += chr(97 + pick)
+            } else {
+                builder_append(b, chunks[pick])
+                naive_b += chunks[pick]
+            }
+        }
+        i += 1
+    }
+    print(builder_build(a) == naive_a)
+    print(builder_build(b) == naive_b)
+    print(builder_len(a) == len(naive_a))
+    print(builder_len(b) == len(naive_b))
+    builder_append(a, "tail")
+    naive_a += "tail"
+    print(builder_build(a) == naive_a)
+    print(builder_build(a) == builder_build(a))
+    builder_clear(b)
+    print(builder_len(b))
+    print(builder_build(b) == "")
+    print("builder differential ok")
+}
+EOF
+check_diff "$T/ache-builder-diff.ache"
+emit_diff "$T/ache-builder-diff.ache"
+"$SEED" emit-c "$T/ache-builder-diff.ache" > "$T/ache-builder-diff.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-builder-diff" "$T/ache-builder-diff.c"
+"$T/ache-builder-diff" > "$T/ache-builder-diff.out"
+printf '1\n1\n1\n1\n1\n1\n0\n1\nbuilder differential ok\n' > "$T/ache-builder-diff.expected"
+diff "$T/ache-builder-diff.expected" "$T/ache-builder-diff.out" || { echo "FAIL builder differential"; exit 1; }
+cat std/builder.ache > "$T/ache-builder-perf.ache"
+cat >> "$T/ache-builder-perf.ache" <<'EOF'
+
+fn main() {
+    let b = builder_new()
+    let mut i = 0
+    while i < 400000 {
+        builder_append(b, "0123456789")
+        i += 1
+    }
+    print(len(builder_build(b)))
+    let c = builder_new()
+    let mut j = 0
+    while j < 200000 {
+        builder_append_char(c, 97)
+        j += 1
+    }
+    print(len(builder_build(c)))
+}
+EOF
+"$SEED" emit-c "$T/ache-builder-perf.ache" > "$T/ache-builder-perf.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-builder-perf" "$T/ache-builder-perf.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL builder perf budget needs python3"; exit 1; }
+python3 - "$T/ache-builder-perf" <<'PYEOF' || { echo "FAIL builder perf budget"; exit 1; }
+import os, sys
+
+# CPU time (rusage), not wall clock, so a loaded machine cannot
+# flake this. Measured on the development machine: 4 MB from
+# 400k appends plus 200k char appends is well under 0.1 s CPU;
+# the same shape with s += is quadratic and leaks every
+# intermediate (100 KB built that way already took ~0.4 s CPU
+# and ~480 MB RSS), so a 2 s budget separates linear from
+# quadratic with a wide margin on either side.
+r, w = os.pipe()
+pid = os.fork()
+if pid == 0:
+    os.dup2(w, 1)
+    os.close(r)
+    os.close(w)
+    os.execv(sys.argv[1], [sys.argv[1]])
+os.close(w)
+out = b""
+while True:
+    chunk = os.read(r, 4096)
+    if not chunk:
+        break
+    out += chunk
+os.close(r)
+_, status, ru = os.wait4(pid, 0)
+cpu = ru.ru_utime + ru.ru_stime
+if status != 0 or out != b"4000000\n200000\n":
+    print("FAIL builder perf output", status, out)
+    sys.exit(1)
+print("builder perf: %.3f s CPU (budget 2 s)" % cpu)
+sys.exit(0 if cpu < 2.0 else 1)
+PYEOF
 # Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
 # Linux x86-64, so the default suite stays portable. Opting in
 # must never false-green: a SKIP, or any run without the
