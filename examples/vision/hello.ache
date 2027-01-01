@@ -1,0 +1,11 @@
+// Lex/parse fixture: check must reject this program.
+use http, json
+
+fn main() {
+    let users = http.get("https://api.example.com/users")?.json()?
+    let adults = users.filter(|u| u.age >= 18)
+    print(adults.map(|u| u.name).join(", "))
+    for i in 0..10 {
+        if i % 2 == 0 && i != 0 { print(i * 1.5) }
+    }
+}

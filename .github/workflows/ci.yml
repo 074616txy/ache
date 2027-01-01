@@ -1,0 +1,58 @@
+name: CI
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Check shell scripts are executable in the git index
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in tests/run.sh tests/native.sh; do
+            git ls-files --error-unmatch -- "$f" >/dev/null
+          done
+          fail=0
+          while IFS=$'\t' read -r meta path; do
+            mode=${meta%% *}
+            if [ "$mode" != "100755" ]; then
+              echo "::error file=$path::$path must be mode 100755 in the git index (got $mode); fix: git update-index --chmod=+x $path"
+              fail=1
+            elif [ ! -x "$path" ]; then
+              echo "::error file=$path::$path is 100755 in the index but not executable in the checkout"
+              fail=1
+            fi
+          done < <(git ls-files -s -- '*.sh')
+          exit "$fail"
+
+      - name: Show gcc version
+        run: gcc --version
+
+      - name: Run tests
+        run: ./tests/run.sh
+
+      # native.sh skips (exit 0) off Linux x86-64; in CI that skip
+      # must be a failure, not a pass, so require its PASS lines.
+      - name: Run native tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./tests/native.sh 2>&1 | tee "$RUNNER_TEMP/native.log"
+          grep -Fxq 'PASS native fixed point: three identical generations' "$RUNNER_TEMP/native.log"
+          grep -Fxq 'ALL NATIVE TESTS PASS' "$RUNNER_TEMP/native.log"

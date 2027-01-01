@@ -34,29 +34,35 @@ for f in seed/ache.c compiler/check.ache compiler/emit.ache; do
     grep -Eo 'init_depth > [0-9]+' "$f"
 done > /tmp/ache-init-depth.txt
 [ "$(sort -u /tmp/ache-init-depth.txt | wc -l)" -eq 1 ] && [ "$(wc -l < /tmp/ache-init-depth.txt)" -eq 3 ] || { echo "FAIL init_depth limit drift"; cat /tmp/ache-init-depth.txt; exit 1; }
-./seed/ache lex examples/hello.ache | diff - tests/hello.tokens
-# the standalone seed lexer reads by looping like ache.c: a pipe has
-# no seekable size (ftell -1 used to become malloc(0) + SIZE_MAX
-# fread), a directory is a read error, and a NUL byte is rejected
-cc -O2 -Wall -Wextra -Werror -o /tmp/ache-seedlex seed/lex.c
-/tmp/ache-seedlex examples/hello.ache > /tmp/ache-seedlex.tokens
-grep -q '^EOF ' /tmp/ache-seedlex.tokens || { echo "FAIL seed lex hello"; exit 1; }
+# examples/vision/hello.ache is the not-yet-runnable vision
+# program (http/json modules, ?. and lambdas do not exist yet);
+# it carries lex/parse golden coverage only and must stay out of
+# the runnable examples set. examples/hello.ache actually runs
+# and is asserted below with the other runnable examples.
+./seed/ache lex examples/vision/hello.ache | diff - tests/vision-hello.tokens
+# the product lexer reads by looping: a pipe has no seekable
+# size (ftell -1 used to become malloc(0) + SIZE_MAX fread), a
+# directory is a read error, and a NUL byte is rejected
 rm -f /tmp/ache-lexfifo; mkfifo /tmp/ache-lexfifo
 printf 'fn main() { print(1) }\n' > /tmp/ache-lexfifo &
-/tmp/ache-seedlex /tmp/ache-lexfifo > /tmp/ache-seedlex-pipe.tokens
-grep -q '^EOF ' /tmp/ache-seedlex-pipe.tokens || { echo "FAIL seed lex pipe"; exit 1; }
-rc=0; /tmp/ache-seedlex examples > /dev/null 2>&1 || rc=$?
-[ $rc -eq 2 ] || { echo "FAIL seed lex directory rc=$rc"; exit 1; }
+./seed/ache lex /tmp/ache-lexfifo > /tmp/ache-lex-pipe.tokens
+grep -q '^EOF ' /tmp/ache-lex-pipe.tokens || { echo "FAIL ache lex pipe"; exit 1; }
+rc=0; ./seed/ache lex examples > /dev/null 2>&1 || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL ache lex directory rc=$rc"; exit 1; }
 printf 'fn main() {}\0garbage\n' > /tmp/ache-lexnul.ache
-rc=0; /tmp/ache-seedlex /tmp/ache-lexnul.ache > /dev/null 2>&1 || rc=$?
-[ $rc -eq 1 ] || { echo "FAIL seed lex NUL rc=$rc"; exit 1; }
-./seed/ache parse examples/hello.ache | diff - tests/hello.ast
+rc=0; ./seed/ache lex /tmp/ache-lexnul.ache > /dev/null 2>&1 || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL ache lex NUL rc=$rc"; exit 1; }
+./seed/ache parse examples/vision/hello.ache | diff - tests/vision-hello.ast
+expect_fail 1 "vision hello accepted as runnable" ./seed/ache check examples/vision/hello.ache 2>/dev/null
 ./seed/ache parse examples/types.ache | diff - tests/types.ast
 ./seed/ache parse examples/match.ache | diff - tests/match.ast
 printf 'let x = "unterminated\n' > /tmp/ache-bad.ache
 expect_fail 1 "bad string" ./seed/ache lex /tmp/ache-bad.ache 2>/dev/null
 printf 'fn main( { }\n' > /tmp/ache-bad3.ache
 expect_fail 1 "bad syntax" ./seed/ache parse /tmp/ache-bad3.ache 2>/dev/null
+./seed/ache emit-c examples/hello.ache > /tmp/ache-hello-ex.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-hello-ex /tmp/ache-hello-ex.c
+/tmp/ache-hello-ex | diff - tests/hello.expected
 ./seed/ache emit-c examples/fib.ache > /tmp/ache-fib.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-fib /tmp/ache-fib.c
 /tmp/ache-fib | diff - tests/fib.expected
@@ -378,11 +384,14 @@ done
 { echo 'fn main() {'; i=0; while [ $i -lt 300 ]; do echo '    print(-1)'; i=$((i+1)); done; echo '}'; } > /tmp/ache-unary.ache
 ./seed/ache parse /tmp/ache-unary.ache > /dev/null
 # compiler written in Ache: lexer and parser must match the seed exactly
+# (the vision fixture is named explicitly: examples/*.ache is the
+# runnable set and must not sweep it in, but its lex/parse
+# differential coverage stays)
 ./seed/ache emit-c compiler/lex.ache > /tmp/ache-lex.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-lex /tmp/ache-lex.c
 ./seed/ache emit-c compiler/parse.ache > /tmp/ache-parse.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-parse /tmp/ache-parse.c
-for f in examples/*.ache compiler/*.ache; do
+for f in examples/*.ache examples/vision/hello.ache compiler/*.ache; do
     ./seed/ache lex "$f" > /tmp/ache-seed.tokens
     /tmp/ache-lex "$f" > /tmp/ache-self.tokens
     diff /tmp/ache-seed.tokens /tmp/ache-self.tokens
@@ -493,7 +502,8 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-escapes /tmp/ache-escapes.c
 [ "$(/tmp/ache-escapes | od -An -c | tr -d ' \n')" = 'a\tb\rc\n' ] || { echo "FAIL tab/cr escapes"; exit 1; }
 # check command: accepts runnable programs, rejects name errors
 for f in examples/arrays.ache examples/enums.ache examples/fib.ache \
-         examples/globals.ache examples/io.ache examples/maps.ache \
+         examples/globals.ache examples/hello.ache examples/io.ache \
+         examples/maps.ache \
          examples/match.ache examples/strings.ache examples/structs.ache \
          examples/types.ache \
          compiler/lex.ache compiler/parse.ache; do
@@ -518,7 +528,7 @@ check_diff() {
     diff /tmp/ache-seed.out /tmp/ache-self.out
     diff /tmp/ache-seed.err /tmp/ache-self.err
 }
-for f in examples/*.ache compiler/*.ache; do check_diff "$f"; done
+for f in examples/*.ache examples/vision/hello.ache compiler/*.ache; do check_diff "$f"; done
 # diverging bodies satisfy definite return: while-true with no
 # escaping break, exit(...), and an if whose taken branch returns
 printf 'fn f() -> int { while true { return 1 } } fn main() { print(f()) }\n' > /tmp/ache-div1.ache
@@ -899,7 +909,7 @@ printf 'fn add(a: int, b: int) -> int { return a + b }\nfn greet(name: string) -
 emit_diff /tmp/ache-emit1.ache
 printf 'fn f() { return print(1) } fn main() { f() return print(2) }\n' > /tmp/ache-emit2.ache
 emit_diff /tmp/ache-emit2.ache
-for f in examples/*.ache compiler/*.ache; do emit_diff "$f"; done
+for f in examples/*.ache examples/vision/hello.ache compiler/*.ache; do emit_diff "$f"; done
 emit_diff /tmp/ache-cyclic.ache
 emit_diff /tmp/ache-neg50.ache
 emit_diff /tmp/ache-shadowcoll1.ache
@@ -2994,8 +3004,8 @@ for prog in /tmp/ache-wfull /tmp/ache-wfull5 /tmp/ache-wfull6 /tmp/ache-wfull7; 
     $prog > /dev/null 2>/dev/null || { echo "FAIL $prog normal exit"; exit 1; }
 done
 # a closed pipe is the same IO error, not a SIGPIPE death (141)
-# with no diagnostic: seed CLI, generated program and the
-# standalone seed lexer all ignore SIGPIPE and report exit 2.
+# with no diagnostic: seed CLI (emit-c and lex alike) and the
+# generated program all ignore SIGPIPE and report exit 2.
 # pipefail (set at the top) makes rc the failing side's status.
 rc=0; ./seed/ache emit-c compiler/emit.ache 2> /tmp/ache-pipe.err | head -c 10 > /dev/null || rc=$?
 [ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL seed closed pipe rc=$rc"; exit 1; }
@@ -3004,25 +3014,23 @@ printf 'fn main() { for i in 0..20000 { print("0123456789") } }\n' > /tmp/ache-s
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-spam /tmp/ache-spam.c
 rc=0; /tmp/ache-spam 2> /tmp/ache-pipe.err | head -c 10 > /dev/null || rc=$?
 [ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL generated closed pipe rc=$rc"; exit 1; }
-# (a generated file, not compiler/emit.ache: the standalone
-# lexer predates ^ and cannot tokenize the emitter at all)
 { i=0; while [ $i -lt 5000 ]; do printf 'fn f%d() { print(12345) }\n' $i; i=$((i+1)); done; } > /tmp/ache-biglex.ache
-rc=0; /tmp/ache-seedlex /tmp/ache-biglex.ache 2> /tmp/ache-pipe.err | head -c 10 > /dev/null || rc=$?
-[ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL seed lex closed pipe rc=$rc"; exit 1; }
+rc=0; ./seed/ache lex /tmp/ache-biglex.ache 2> /tmp/ache-pipe.err | head -c 10 > /dev/null || rc=$?
+[ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL ache lex closed pipe rc=$rc"; exit 1; }
 if [ -w /dev/full ]; then
-    rc=0; /tmp/ache-seedlex examples/hello.ache > /dev/full 2> /tmp/ache-pipe.err || rc=$?
-    [ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL seed lex /dev/full rc=$rc"; exit 1; }
+    rc=0; ./seed/ache lex examples/vision/hello.ache > /dev/full 2> /tmp/ache-pipe.err || rc=$?
+    [ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL ache lex /dev/full rc=$rc"; exit 1; }
 fi
 # a file-size limit is the same IO error, not a SIGXFSZ death
-# (153) with no diagnostic: all three ignore SIGXFSZ too.
+# (153) with no diagnostic: all of them ignore SIGXFSZ too.
 # ulimit -f units vary (512 or 1024 bytes); either is far below
 # the output these produce.
 rc=0; ( ulimit -f 1; ./seed/ache emit-c compiler/emit.ache > /tmp/ache-xfsz.out 2> /tmp/ache-pipe.err ) || rc=$?
 [ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL seed file-size limit rc=$rc"; exit 1; }
 rc=0; ( ulimit -f 1; /tmp/ache-spam > /tmp/ache-xfsz.out 2> /tmp/ache-pipe.err ) || rc=$?
 [ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL generated file-size limit rc=$rc"; exit 1; }
-rc=0; ( ulimit -f 1; /tmp/ache-seedlex /tmp/ache-biglex.ache > /tmp/ache-xfsz.out 2> /tmp/ache-pipe.err ) || rc=$?
-[ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL seed lex file-size limit rc=$rc"; exit 1; }
+rc=0; ( ulimit -f 1; ./seed/ache lex /tmp/ache-biglex.ache > /tmp/ache-xfsz.out 2> /tmp/ache-pipe.err ) || rc=$?
+[ $rc -eq 2 ] && grep -q "stdout: write failed" /tmp/ache-pipe.err || { echo "FAIL ache lex file-size limit rc=$rc"; exit 1; }
 # a raw CR byte inside a string is legal and keeps its value;
 # codegen escapes it so the C literal stays valid under -Werror
 printf 'fn main() { print(len("a\rb")) print("a\rb" == "a\\rb") print(match "x\ry" { "x\\ry" => 7, _ => 0 }) }\n' > /tmp/ache-rawcr.ache
@@ -3493,5 +3501,20 @@ b
         rc=0; /tmp/ache-elf-$name.bin > /dev/null 2> /tmp/ache-elf-$name.err || rc=$?
         [ $rc -eq 1 ] && [ "$(cat /tmp/ache-elf-$name.err)" = "$want" ] || { echo "FAIL elf $name rc=$rc err=$(cat /tmp/ache-elf-$name.err)"; exit 1; }
     done
+fi
+# Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
+# Linux x86-64, so the default suite stays portable. Opting in
+# must never false-green: a SKIP, or any run without the
+# fixed-point PASS line, fails here instead of passing.
+# compiler/native/lower.ache lives in a subdirectory on purpose
+# so the compiler/*.ache diff globs above never pick it up
+# alone; this block is its only gate.
+if [ "${ACHE_NATIVE:-}" = "1" ]; then
+    rc=0; native_out=$(./tests/native.sh 2>&1) || rc=$?
+    printf '%s\n' "$native_out"
+    [ $rc -eq 0 ] || { echo "FAIL native suite (rc=$rc)"; exit 1; }
+    printf '%s\n' "$native_out" | grep -Fxq 'PASS native fixed point: three identical generations' \
+        && printf '%s\n' "$native_out" | grep -Fxq 'ALL NATIVE TESTS PASS' \
+        || { echo "FAIL native suite skipped or incomplete (ACHE_NATIVE=1 requires Linux x86-64)"; exit 1; }
 fi
 echo "ALL TESTS PASS"

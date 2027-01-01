@@ -21,6 +21,10 @@ mkdir "$w"
 } >"$w/native.ache"
 cp compiler/lex.ache compiler/parse.ache compiler/check.ache \
    compiler/emit.ache compiler/elf.ache examples/*.ache "$w/"
+# The vision fixture is staged under a distinct name for lex/parse
+# differential coverage only; it is not runnable and must never
+# collide with the real examples/hello.ache staged above.
+cp examples/vision/hello.ache "$w/vision-hello.ache"
 cc -O2 seed/ache.c -o "$tmp/seed"
 "$tmp/seed" check "$w/native.ache"
 "$tmp/seed" emit-c "$w/native.ache" >"$tmp/N0.c"
@@ -38,7 +42,8 @@ for op in lex parse; do
     timeout 30 env -i PATH=/none ./N3 "$op.ache" "$op.bin"
     for f in lex.ache parse.ache check.ache emit.ache elf.ache native.ache \
              arrays.ache enums.ache fib.ache globals.ache hello.ache \
-             io.ache maps.ache match.ache strings.ache structs.ache types.ache; do
+             io.ache maps.ache match.ache strings.ache structs.ache types.ache \
+             vision-hello.ache; do
         "$tmp/seed" "$op" "$f" >"$tmp/reference.out"
         timeout 30 env -i PATH=/none "./$op.bin" "$f" >"$tmp/actual.out"
         cmp "$tmp/reference.out" "$tmp/actual.out"
@@ -61,7 +66,10 @@ printf '6765\n' | cmp - "$tmp/actual.out"
 timeout 30 env -i PATH=/none ./N3 arrays.ache arrays.bin
 timeout 30 env -i PATH=/none ./arrays.bin >"$tmp/actual.out"
 cmp "$tmp/actual.out" "$root/tests/arrays.expected"
-echo "PASS native recursion and arrays"
+timeout 30 env -i PATH=/none ./N3 hello.ache hello.bin
+timeout 30 env -i PATH=/none ./hello.bin >"$tmp/actual.out"
+cmp "$tmp/actual.out" "$root/tests/hello.expected"
+echo "PASS native recursion, arrays and hello"
 # An index assignment resolves its element after the right side
 # runs (a push there may move the buffer), and main's int return
 # is the process exit code.
