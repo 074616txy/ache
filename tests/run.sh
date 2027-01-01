@@ -531,6 +531,16 @@ for f in examples/*.ache examples/vision/hello.ache compiler/*.ache; do
     "$T/ache-parse" "$f" > "$T/ache-self.ast"
     diff "$T/ache-seed.ast" "$T/ache-self.ast"
 done
+# every keyword is KW and every near miss is IDENT, in seed and
+# self-hosted lexers alike: length+first-byte dispatch must not
+# accept a prefix, a suffix, a case change or a same-length twin
+printf '%s\n' 'fn let mut if else while for in return use struct enum match true false nil break continue' > "$T/ache-kwdispatch.ache"
+printf '%s\n' 'fnx _fn fn1 FN continu continuex Continue letx elsex whilx returx strucx le els tru whil fo ig elsf enun continuf lxt exse int float string bool' >> "$T/ache-kwdispatch.ache"
+"$SEED" lex "$T/ache-kwdispatch.ache" > "$T/ache-kwdispatch-seed.tokens"
+"$T/ache-lex" "$T/ache-kwdispatch.ache" > "$T/ache-kwdispatch-self.tokens"
+diff "$T/ache-kwdispatch-seed.tokens" "$T/ache-kwdispatch-self.tokens"
+[ "$(grep -c '^KW ' "$T/ache-kwdispatch-seed.tokens")" -eq 18 ] || { echo "FAIL keyword count"; exit 1; }
+[ "$(grep -c '^IDENT ' "$T/ache-kwdispatch-seed.tokens")" -eq 27 ] || { echo "FAIL near-miss ident count"; exit 1; }
 expect_fail 1 "ache parser accepted bad syntax" "$T/ache-parse" "$T/ache-bad3.ache" 2>/dev/null
 printf 'fn main() { print("a\\"b\\\\c") }\n' > "$T/ache-esc.ache"
 "$SEED" parse "$T/ache-esc.ache" > "$T/ache-seed.ast"
