@@ -4767,6 +4767,17 @@ static void init_walk_fn(int fn) {
 static unsigned init_gen = 1;
 static unsigned init_sum_gen;
 static int *init_sum_max, *init_sum_bound, init_sum_cap;
+/* Pruned roots for the current reach, stamped by function index
+   with init_stamp_gen. Expansion marks the whole reachable
+   closure visited; pruning marks only the root, so a later deep
+   call to a covered callee must still see it as visited (the
+   original walk would not re-expand it, and re-expanding could
+   die on depth). init_covered checks that lazily, only on the
+   safe-but-too-deep path, by walking reverse call edges from the
+   callee to any pruned root. */
+static unsigned *init_root_stamp, *init_cover_stamp;
+static unsigned init_cover_gen;
+static int *init_cover_stack, init_cover_stack_cap;
 static void init_gen_bump(void) { if (++init_gen == 0) init_gen = 1; }
 
 /* Scope for the summary walk: one frame at a time, name -> count
@@ -4995,9 +5006,16 @@ static void init_summaries_compute(void) {
         init_sum_bound = realloc(init_sum_bound, sizeof(int) * cap);
         sum_edge_head = realloc(sum_edge_head, sizeof(int) * cap);
         sum_redge_head = realloc(sum_redge_head, sizeof(int) * cap);
-        if (!init_sum_max || !init_sum_bound || !sum_edge_head || !sum_redge_head) {
+        init_root_stamp = realloc(init_root_stamp, sizeof(unsigned) * cap);
+        init_cover_stamp = realloc(init_cover_stamp, sizeof(unsigned) * cap);
+        if (!init_sum_max || !init_sum_bound || !sum_edge_head || !sum_redge_head ||
+            !init_root_stamp || !init_cover_stamp) {
             fprintf(stderr, "out of memory\n"); exit(1);
         }
+        memset(init_root_stamp + init_sum_cap, 0,
+               sizeof(unsigned) * (cap - init_sum_cap));
+        memset(init_cover_stamp + init_sum_cap, 0,
+               sizeof(unsigned) * (cap - init_sum_cap));
         init_sum_cap = cap;
     }
     int *direct = malloc(sizeof(int) * (n ? n : 1));
@@ -5140,6 +5158,39 @@ static void init_summaries_compute(void) {
     init_sum_gen = init_gen;
 }
 
+/* True when some pruned root of this reach can reach fi: the
+   original walk expanded that root and marked fi visited, so a
+   call here is a no-op there even when fi's own depth bound does
+   not fit. Reverse-edge search, paid only on that path. */
+static int init_covered(int fi) {
+    if (++init_cover_gen == 0) {
+        memset(init_cover_stamp, 0, sizeof(unsigned) * init_sum_cap);
+        init_cover_gen = 1;
+    }
+    if (ncheck_fns > init_cover_stack_cap) {
+        int cap = init_cover_stack_cap ? init_cover_stack_cap : 256;
+        while (cap < ncheck_fns) cap *= 2;
+        init_cover_stack = realloc(init_cover_stack, sizeof(int) * cap);
+        if (!init_cover_stack) { fprintf(stderr, "out of memory\n"); exit(1); }
+        init_cover_stack_cap = cap;
+    }
+    int sp = 0;
+    init_cover_stamp[fi] = init_cover_gen;
+    init_cover_stack[sp++] = fi;
+    while (sp > 0) {
+        int x = init_cover_stack[--sp];
+        if (init_root_stamp[x] == init_stamp_gen) return 1;
+        for (int e = sum_redge_head[x]; e >= 0; e = sum_redge_next[e]) {
+            int from = sum_redge_to[e];
+            if (init_cover_stamp[from] != init_cover_gen) {
+                init_cover_stamp[from] = init_cover_gen;
+                init_cover_stack[sp++] = from;
+            }
+        }
+    }
+    return 0;
+}
+
 static void init_walk(int idx) {
     if (idx < 0) return;
     if (++init_depth > 4096) { /* call chains count here, not just nesting */
@@ -5169,14 +5220,21 @@ static void init_walk(int idx) {
                 /* Skip the body only when the summary proves no
                    reference can violate and the depth bound fits;
                    anything else takes the exact walk. A pruned call
-                   still stamps visited, exactly as expansion does:
-                   a later deeper call in the same reach is a no-op
-                   in the original walk, and re-expanding it here
-                   could die on depth the original never reached. */
+                   still stamps visited and records a pruned root:
+                   expansion would have marked the whole reachable
+                   closure, so a later deeper call to the root or
+                   to a covered callee is a no-op in the original
+                   walk, and re-expanding it here could die on
+                   depth the original never reached. */
                 if (fi >= 0 && init_sum_max[fi] < init_current &&
-                    init_depth + init_sum_bound[fi] <= 4096)
+                    init_depth + init_sum_bound[fi] <= 4096) {
                     init_stamp_mark(check_fns[fi].id);
-                else if (fi >= 0)
+                    init_root_stamp[fi] = init_stamp_gen;
+                } else if (fi >= 0 && init_sum_max[fi] < init_current &&
+                           !init_stamped(check_fns[fi].id) &&
+                           init_covered(fi)) {
+                    init_stamp_mark(check_fns[fi].id);
+                } else if (fi >= 0)
                     init_walk_fn(check_fns[fi].id);
             } else if (nodes[f].kind != N_IDENT && nodes[f].kind != N_FIELD) {
                 init_walk(f);
@@ -5243,6 +5301,7 @@ static void check_global_init_reach(int init, int gi) {
     init_depth = 0;
     if (++init_stamp_gen == 0) {
         memset(init_stamp, 0, sizeof(unsigned) * init_stamp_cap);
+        memset(init_root_stamp, 0, sizeof(unsigned) * init_sum_cap);
         init_stamp_gen = 1;
     }
     init_nscope = 0;
