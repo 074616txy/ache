@@ -801,6 +801,19 @@ fn main() -> int {
     print(parse_float("2.5") + 1.25)
     print(str_float(0.1))
     return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build closure.ache -o closure.bin
+timeout 30 env -i PATH=/none ./closure.bin >"$tmp/actual.out"
+printf 'contains\nab\n1\n2\napplefigpear\n3.75\n0.1\n' | cmp - "$tmp/actual.out"
+printf 'fn main() -> int { print(read_line()); return 0 }\n' >stdin-line.ache
+timeout 30 env -i PATH=/none ./N3 build stdin-line.ache -o stdin-line.bin
+printf 'only line\n' | timeout 30 env -i PATH=/none ./stdin-line.bin >"$tmp/actual.out"
+printf 'only line\n\n' | cmp - "$tmp/actual.out"
+printf 'fn main() -> int { print(read_stdin()); return 0 }\n' >stdin-all.ache
+timeout 30 env -i PATH=/none ./N3 build stdin-all.ache -o stdin-all.bin
+printf 'only stdin\n' | timeout 30 env -i PATH=/none ./stdin-all.bin >"$tmp/actual.out"
+printf 'only stdin\n\n' | cmp - "$tmp/actual.out"
 echo "PASS native recursion and arrays"
 # Deep recursion fails with a diagnostic, not a bare SIGSEGV:
 # the native runtime installs the seed C runtime's SIGSEGV
