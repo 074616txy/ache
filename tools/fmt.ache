@@ -260,7 +260,7 @@ fn lex_all(src: string) {
                     col += 1
                 }
             }
-            if!closed {
+            if !closed {
                 eprint("error " + str(line) + ":" + str(scol) +
                     " unterminated string")
                 exit(1)
@@ -469,7 +469,7 @@ fn space_between(p: int, c: int) -> bool {
     } else if pt == "}" {
         space = true
     }
-    if!space && relex_hazard(pt, ct) {
+    if !space && relex_hazard(pt, ct) {
         space = true
     }
     return space
@@ -582,7 +582,7 @@ fn render() -> string {
         eprint("error fmt: unbalanced delimiters")
         exit(1)
     }
-    if!started {
+    if !started {
         // No tokens: still exactly one final newline.
         return "\n"
     }

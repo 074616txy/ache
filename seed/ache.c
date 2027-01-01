@@ -12567,7 +12567,7 @@ static void gen_program(int prog) {
         "    ache_chan_trap(\"channel capacity out of range\");\n"
         "  AcheChan* c = calloc(1, sizeof(AcheChan));\n"
         "  c->cap = cap;\n"
-        "  if (cap > 0) c->buf = malloc(sizeof(int64_t) * (size_t)cap);\n"
+        "  if (cap > 0) c->buf = calloc((size_t)cap, sizeof(int64_t));\n"
         "  return c;\n"
         "}\n"
         "static void ache_wait_push(AcheWait* w) {\n"

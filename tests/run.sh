@@ -2872,13 +2872,19 @@ fn main() {
     }
     print(i)
     print(match recv(a) { Some(n) => n, None => -1 })
+    while true {
+        select {
+            v = recv(a) => { print("got") break }
+            default => { print("default") break }
+        }
+    }
 }
 EOF
 check_diff "$T/ache-chan-select.ache"
 emit_diff "$T/ache-chan-select.ache"
 "$SEED" emit-c "$T/ache-chan-select.ache" > "$T/ache-chan-select.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-chan-select" "$T/ache-chan-select.c"
-printf '1\n2\ndefault\nfed\n3\n4\nsent\n0\n0\n' | diff - <("$T/ache-chan-select")
+printf '1\n2\ndefault\nfed\n3\n4\nsent\n0\n0\ndefault\n' | diff - <("$T/ache-chan-select")
 # claiming unlinks sibling waiters (a later send is not stolen
 # by a finished select), receivers wake FIFO, and closing a
 # channel with both select arms on it fires the receive arm

@@ -12474,7 +12474,7 @@ fn emit_async_runtime(prog: int) {
     w("    ache_chan_trap(\"channel capacity out of range\");\n")
     w("  AcheChan* c = calloc(1, sizeof(AcheChan));\n")
     w("  c->cap = cap;\n")
-    w("  if (cap > 0) c->buf = malloc(sizeof(int64_t) * (size_t)cap);\n")
+    w("  if (cap > 0) c->buf = calloc((size_t)cap, sizeof(int64_t));\n")
     w("  return c;\n")
     w("}\n")
     w("static void ache_wait_push(AcheWait* w) {\n")
