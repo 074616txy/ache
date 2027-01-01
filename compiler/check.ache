@@ -2657,7 +2657,12 @@ fn check_expr_inner(idx: int) {
             check_expr(b)
             let ta = infer(a)
             let tb = infer(b)
-            if ta != 5 && tb != 5 && ta != tb {
+            // compound arithmetic inherits the binary operator's
+            // int-to-float promotion: f += 1 is f = f + 1.
+            // Plain assignment does not promote.
+            let promotes = (op == "+=" || op == "-=" || op == "*=" ||
+                            op == "/=") && ta == 1 && tb == 0
+            if ta != 5 && tb != 5 && ta != tb && !promotes {
                 check_die("assignment type mismatch with", op)
             }
             if len(op) == 2 && ta != 5 && ta != 0 && ta != 1 && ta != 3 {
