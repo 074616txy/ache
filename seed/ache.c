@@ -105,12 +105,12 @@ static void print_escaped_path_n(FILE *f, const char *s, size_t n) {
         else if (c >= 0xf1 && c <= 0xf3) { len = 4; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x07; }
         else if (c == 0xf4) { len = 4; lo2 = 0x80; hi2 = 0x8f; cp = c & 0x07; }
         else { fprintf(f, "\\x%02x", c); i++; continue; }
-        "    int ok = 0;\n"
-        "    if (i + (size_t)len <= n) {\n"
-        "      ok = (unsigned char)s[i+1] >= lo2 && (unsigned char)s[i+1] <= hi2;\n"
-        "      for (int k = 2; ok && k < len; k++)\n"
-        "        ok = ((unsigned char)s[i+k] & 0xc0) == 0x80;\n"
-        "    }\n"
+    int ok = 0;
+    if (i + (size_t)len <= n) {
+      ok = (unsigned char)s[i+1] >= lo2 && (unsigned char)s[i+1] <= hi2;
+      for (int k = 2; ok && k < len; k++)
+        ok = ((unsigned char)s[i+k] & 0xc0) == 0x80;
+    }
         if (!ok) { fprintf(f, "\\x%02x", c); i++; continue; }
         for (int k = 1; k < len; k++) cp = (cp << 6) | ((unsigned char)s[i+k] & 0x3f);
         if (path_cp_denied(cp)) {
@@ -480,12 +480,12 @@ static uint64_t escaped_len(const char *s, size_t n) {
         else if (c >= 0xf1 && c <= 0xf3) { len = 4; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x07; }
         else if (c == 0xf4) { len = 4; lo2 = 0x80; hi2 = 0x8f; cp = c & 0x07; }
         else { out += 4; i++; continue; }
-        "    int ok = 0;\n"
-        "    if (i + (size_t)len <= n) {\n"
-        "      ok = (unsigned char)s[i+1] >= lo2 && (unsigned char)s[i+1] <= hi2;\n"
-        "      for (int k = 2; ok && k < len; k++)\n"
-        "        ok = ((unsigned char)s[i+k] & 0xc0) == 0x80;\n"
-        "    }\n"
+    int ok = 0;
+    if (i + (size_t)len <= n) {
+      ok = (unsigned char)s[i+1] >= lo2 && (unsigned char)s[i+1] <= hi2;
+      for (int k = 2; ok && k < len; k++)
+        ok = ((unsigned char)s[i+k] & 0xc0) == 0x80;
+    }
         if (!ok) { out += 4; i++; continue; }
         for (int k = 1; k < len; k++) cp = (cp << 6) | ((unsigned char)s[i+k] & 0x3f);
         out += path_cp_denied(cp) ? (uint64_t)4 * (uint64_t)len
