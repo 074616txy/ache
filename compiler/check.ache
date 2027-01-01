@@ -1132,7 +1132,7 @@ fn builtin_ret(name: string) -> int {
        name == "now_ms" || name == "monotonic_ms" || name == "file_size" ||
        name == "index_of" || name == "last_index_of" ||
        name == "index_of_from" || name == "count" ||
-       name == "to_int" || name == "gcd" || name == "lcm" {
+       name == "to_int" || name == "gcd" || name == "lcm" ||
        name == "pow_int" || name == "signum" {
         return 0
     }
@@ -1170,7 +1170,7 @@ fn builtin_ret(name: string) -> int {
        name == "is_alpha" || name == "is_space" ||
        name == "is_upper" || name == "is_lower" ||
        name == "is_hex_digit" ||
-       name == "is_nan" || name == "is_inf" || name == "is_finite" {
+       name == "is_nan" || name == "is_inf" || name == "is_finite" ||
        name == "is_alnum" || name == "is_nan" || name == "is_inf" || name == "is_finite" {
         return 2
     }
@@ -1875,7 +1875,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     if name == "arg" || name == "exit" || name == "chr" || name == "str" ||
        name == "sleep_ms" || name == "is_digit" || name == "is_alpha" ||
        name == "is_space" || name == "is_upper" || name == "is_lower" ||
-       name == "is_hex_digit" || name == "to_float" {
+       name == "is_hex_digit" || name == "to_float" ||
        name == "is_space" || name == "is_alnum" || name == "pow_int" {
         return 0
     }
@@ -2199,13 +2199,20 @@ fn check_call(idx: int) {
             check_die("needs matching number types:", name)
         }
     } else if name == "copy" {
-    } else if name == "signum" {
         if nargs != 1 {
             check_die("wrong argument count for", name)
         }
         let t = infer(nnext[f])
         if t != 6 && t != 9 && t != 8 && t != 3 && t != 5 {
             check_die("copy needs an array, map or string:", name)
+        }
+    } else if name == "signum" {
+        if nargs != 1 {
+            check_die("wrong argument count for", name)
+        }
+        let t = infer(nnext[f])
+        if t != 0 && t != 1 && t != 5 {
+            check_die("signum needs a number:", name)
         }
     } else if name == "contains" || name == "index_of" ||
               name == "last_index_of" || name == "count" {
@@ -2225,8 +2232,6 @@ fn check_call(idx: int) {
         if (t != 3 && t != 6 && t != 9 && t != 5) ||
            (vt != 5 && vt != want) {
             check_die("argument type mismatch in call to", name)
-        if t != 0 && t != 1 && t != 5 {
-            check_die("signum needs a number:", name)
         }
     } else if name == "clamp" {
         if nargs != 3 {
