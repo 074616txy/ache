@@ -7248,7 +7248,7 @@ arity_reject() {
     timeout 30 env -i PATH=/none ./N3 build arityprobe.ache -o arityprobe.unsupported \
         >"$tmp/out" 2>"$tmp/err" || status=$?
     [[ $status == 1 && ! -e arityprobe.unsupported && ! -s "$tmp/out" ]]
-    grep -Fxq "native subset: arity $1" "$tmp/err"
+    grep -q "wrong argument count for '$1'" "$tmp/err"
 }
 arity_reject push 'fn main() { let mut xs = [1, 2]; push(xs); print(len(xs)) }'
 arity_reject print 'fn main() { print(1, 2) }'
