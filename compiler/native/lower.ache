@@ -44,7 +44,6 @@ let mut local_k = [0]
 let mut local_mut = [0]
 let mut local_slots = [0]
 let mut void_ok = 0
-let mut init_phase = 0
 let mut init_global = -1
 let mut local_next = [0]
 let mut local_buckets = []
@@ -3098,9 +3097,11 @@ fn call_native(i: int, stmt_pos: int) -> int {
         call_rt(25)
         return 2
     } else {
-        if init_phase == 1 {
-            fail_native("function call in global initializer " + name)
-        }
+        // A user call in a global initializer is fine: the
+        // checker already proved the callee cannot touch a
+        // global whose initializer has not run yet, and the
+        // init routine runs before main with every function
+        // label already assigned.
         let id = native_fn(name)
         if fn_counts[id] != nargs { fail_native("arity " + name) }
         j = 0
@@ -8096,7 +8097,6 @@ fn lower_program(prog: int) {
     emit_mov_store_rip_add(rax, rt[0], 72)
     i = nchild[prog]
     let mut g = 3
-    init_phase = 1
     while i >= 0 {
         if nkind[i] == "let" {
             g += 1
@@ -8115,7 +8115,6 @@ fn lower_program(prog: int) {
         }
         i = nnext[i]
     }
-    init_phase = 0
     close_frame(start_patch)
     i = nchild[prog]
     while i >= 0 {

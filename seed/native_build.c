@@ -2193,7 +2193,6 @@ AcheArray* ache_v_local_k;
 AcheArray* ache_v_local_mut;
 AcheArray* ache_v_local_slots;
 int64_t ache_v_void_ok;
-int64_t ache_v_init_phase;
 int64_t ache_v_init_global;
 AcheArray* ache_v_local_next;
 AcheArray* ache_v_local_buckets;
@@ -11639,9 +11638,6 @@ if (((ache_v_k != 4LL) || (ache_arr_get(ache_v_kinds, 1LL) != 2LL))) {
 return 2LL;
 }
 else {
-if ((ache_v_init_phase == 1LL)) {
-(void)(ache_u_fail_native(ache_strcat("function call in global initializer ", ache_v_name)));
-}
 int64_t ache_v_id = ache_u_native_fn(ache_v_name); (void)ache_v_id;
 if (({ int64_t _a0 = ache_arr_get(ache_v_fn_counts, ache_v_id); int64_t _a1 = ache_v_nargs; (_a0 != _a1); })) {
 (void)(ache_u_fail_native(ache_strcat("arity ", ache_v_name)));
@@ -16234,7 +16230,6 @@ int64_t ache_v_pool_home = ache_u_save_result(); (void)ache_v_pool_home;
 (void)(({ int64_t _a0 = ache_v_rax; int64_t _a1 = ache_arr_get(ache_v_rt, 0LL); int64_t _a2 = 72LL; ache_u_emit_mov_store_rip_add(_a0, _a1, _a2); }));
 (void)((ache_v_i = ache_arr_get(ache_v_nchild, ache_v_prog)));
 int64_t ache_v_g = 3LL; (void)ache_v_g;
-(void)((ache_v_init_phase = 1LL));
 while ((ache_v_i >= 0LL)) {
 if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_i)), "let") == 0)) {
 (void)(({ int64_t _v = ache_v_g; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_g = _v; _v; }));
@@ -16253,7 +16248,6 @@ if ((ache_v_t == 7LL)) {
 }
 (void)((ache_v_i = ache_arr_get(ache_v_nnext, ache_v_i)));
 }
-(void)((ache_v_init_phase = 0LL));
 (void)(ache_u_close_frame(ache_v_start_patch));
 (void)((ache_v_i = ache_arr_get(ache_v_nchild, ache_v_prog)));
 while ((ache_v_i >= 0LL)) {
@@ -16579,7 +16573,6 @@ ache_v_local_k = ache_arr_of(1, (int64_t)(uintptr_t)(0LL));
 ache_v_local_mut = ache_arr_of(1, (int64_t)(uintptr_t)(0LL));
 ache_v_local_slots = ache_arr_of(1, (int64_t)(uintptr_t)(0LL));
 ache_v_void_ok = 0LL;
-ache_v_init_phase = 0LL;
 ache_v_init_global = -1LL;
 ache_v_local_next = ache_arr_of(1, (int64_t)(uintptr_t)(0LL));
 ache_v_local_buckets = ache_arr_of(0);
