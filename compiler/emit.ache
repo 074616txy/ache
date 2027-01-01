@@ -3212,6 +3212,8 @@ fn check_program(prog: int) {
 let mut out_chunks = [""]
 let mut out_big = [""]
 let mut gen_name_seq = 0
+let mut const_val = 0
+let mut const_bool_val = false
 let mut gen_skip_sym = -1
 let mut gen_in_main = 0
 let mut gen_snap_depth = 0
@@ -3464,9 +3466,352 @@ fn int_lit_is_min_magnitude(idx: int) -> bool {
     return v == -9223372036854775807 - 1
 }
 
+// Constant folding for generated C. Only pure, non-trapping
+// expressions fold: a constant 1 / 0, byte_at("ab", 5),
+// abs(INT64_MIN) or 1 << 64 is a runtime trap by design (trap
+// order is observable), so those stay runtime calls and trap
+// exactly as before. Integer arithmetic wraps modulo 2^64,
+// matching the uint64 casts in the unfolded emission. Float
+// expressions never fold: rounding, -0.0 and NaN make the C
+// compiler the safer folder there. Results land in const_val /
+// const_bool_val; callers copy them out before recursing again.
+fn lit_int_value(text: string) -> int {
+    let mut hex = false
+    let mut i = 0
+    if len(text) > 2 && byte_at(text, 0) == 48 &&
+       (byte_at(text, 1) == 120 || byte_at(text, 1) == 88) {
+        hex = true
+        i = 2
+    }
+    let mut v = 0
+    while i < len(text) {
+        let c = byte_at(text, i)
+        if c != 95 {
+            if hex {
+                v = v * 16 + hex_value(c)
+            } else {
+                v = v * 10 + (c - 48)
+            }
+        }
+        i += 1
+    }
+    return v
+}
+
+// Decoded byte length of a string literal, or of a + tree of
+// literals; -1 when the node is anything else. The only escapes
+// are \n \t \r \\ \" (lexer-enforced), each one byte decoded.
+fn str_lit_len(idx: int) -> int {
+    if nkind[idx] == "string" {
+        let text = ntext[idx]
+        let mut n = 0
+        let mut i = 1
+        while i + 1 < len(text) {
+            if byte_at(text, i) == 92 {
+                i += 1
+            }
+            i += 1
+            n += 1
+        }
+        return n
+    }
+    if nkind[idx] == "bin" && ntext[idx] == "+" {
+        let l = str_lit_len(nchild[idx])
+        if l < 0 {
+            return -1
+        }
+        let r = str_lit_len(nnext[nchild[idx]])
+        if r < 0 {
+            return -1
+        }
+        return l + r
+    }
+    return -1
+}
+
+fn str_lit_byte(idx: int, pos: int) -> int {
+    if nkind[idx] == "string" {
+        let text = ntext[idx]
+        let mut n = 0
+        let mut i = 1
+        while i + 1 < len(text) {
+            let mut c = byte_at(text, i)
+            if c == 92 {
+                i += 1
+                c = byte_at(text, i)
+                if c == 110 {
+                    c = 10
+                } else if c == 116 {
+                    c = 9
+                } else if c == 114 {
+                    c = 13
+                }
+            }
+            if n == pos {
+                return c
+            }
+            n += 1
+            i += 1
+        }
+        return -1
+    }
+    if nkind[idx] == "bin" && ntext[idx] == "+" {
+        let l = str_lit_len(nchild[idx])
+        if l < 0 {
+            return -1
+        }
+        if pos < l {
+            return str_lit_byte(nchild[idx], pos)
+        }
+        return str_lit_byte(nnext[nchild[idx]], pos - l)
+    }
+    return -1
+}
+
+fn const_int(idx: int) -> bool {
+    let kind = nkind[idx]
+    let text = ntext[idx]
+    if kind == "int" {
+        const_val = lit_int_value(text)
+        return true
+    }
+    if kind == "un" && (text == "-" || text == "~") {
+        if !const_int(nchild[idx]) {
+            return false
+        }
+        if text == "-" {
+            const_val = 0 - const_val
+        } else {
+            const_val = ~const_val
+        }
+        return true
+    }
+    if kind == "bin" {
+        let a = nchild[idx]
+        let b = nnext[a]
+        if text == "+" || text == "-" || text == "*" || text == "^" ||
+           text == "&" || text == "|" || text == "/" || text == "%" ||
+           text == "<<" || text == ">>" {
+            if !const_int(a) {
+                return false
+            }
+            let x = const_val
+            if !const_int(b) {
+                return false
+            }
+            let y = const_val
+            if text == "+" {
+                const_val = x + y
+            } else if text == "-" {
+                const_val = x - y
+            } else if text == "*" {
+                const_val = x * y
+            } else if text == "^" {
+                const_val = x ^ y
+            } else if text == "&" {
+                const_val = x & y
+            } else if text == "|" {
+                const_val = x | y
+            } else if text == "/" {
+                if y == 0 || (x < -9223372036854775807 && y == -1) {
+                    return false
+                }
+                const_val = x / y
+            } else if text == "%" {
+                if y == 0 {
+                    return false
+                }
+                const_val = x % y
+            } else if text == "<<" {
+                if y < 0 || y > 63 {
+                    return false
+                }
+                const_val = x << y
+            } else {
+                if y < 0 || y > 63 {
+                    return false
+                }
+                const_val = x >> y
+            }
+            return true
+        }
+        return false
+    }
+    if kind == "call" {
+        let f = nchild[idx]
+        if nkind[f] != "ident" {
+            return false
+        }
+        let a = nnext[f]
+        if a < 0 {
+            return false
+        }
+        if ntext[f] == "len" {
+            let n = str_lit_len(a)
+            if n < 0 {
+                return false
+            }
+            const_val = n
+            return true
+        }
+        if ntext[f] == "byte_at" {
+            if !const_int(nnext[a]) {
+                return false
+            }
+            let c = str_lit_byte(a, const_val)
+            if c < 0 {
+                return false
+            }
+            const_val = c
+            return true
+        }
+        if (ntext[f] == "abs" || ntext[f] == "min" ||
+            ntext[f] == "max") && infer(a) == 0 {
+            if !const_int(a) {
+                return false
+            }
+            let x = const_val
+            if ntext[f] == "abs" {
+                if x < -9223372036854775807 {
+                    return false
+                }
+                if x < 0 {
+                    const_val = 0 - x
+                } else {
+                    const_val = x
+                }
+                return true
+            }
+            if !const_int(nnext[a]) {
+                return false
+            }
+            if ntext[f] == "min" {
+                if x < const_val {
+                    const_val = x
+                }
+            } else if x > const_val {
+                const_val = x
+            }
+            return true
+        }
+        return false
+    }
+    return false
+}
+
+fn const_bool(idx: int) -> bool {
+    let kind = nkind[idx]
+    let text = ntext[idx]
+    if kind == "bool" {
+        const_bool_val = text == "true"
+        return true
+    }
+    if kind == "un" && text == "!" {
+        if !const_bool(nchild[idx]) {
+            return false
+        }
+        const_bool_val = !const_bool_val
+        return true
+    }
+    if kind != "bin" {
+        return false
+    }
+    let a = nchild[idx]
+    let b = nnext[a]
+    if text == "&&" || text == "||" {
+        if !const_bool(a) {
+            return false
+        }
+        let x = const_bool_val
+        if !const_bool(b) {
+            return false
+        }
+        if text == "&&" {
+            const_bool_val = x && const_bool_val
+        } else {
+            const_bool_val = x || const_bool_val
+        }
+        return true
+    }
+    if text == "==" || text == "!=" {
+        if nkind[a] == "string" && nkind[b] == "string" &&
+           ntext[a] == ntext[b] {
+            const_bool_val = text == "=="
+            return true
+        }
+        if const_bool(a) {
+            let x = const_bool_val
+            if const_bool(b) {
+                if text == "==" {
+                    const_bool_val = x == const_bool_val
+                } else {
+                    const_bool_val = x != const_bool_val
+                }
+                return true
+            }
+        }
+    }
+    if text == "<" || text == ">" || text == "<=" || text == ">=" ||
+       text == "==" || text == "!=" {
+        if !const_int(a) {
+            return false
+        }
+        let p = const_val
+        if !const_int(b) {
+            return false
+        }
+        if text == "<" {
+            const_bool_val = p < const_val
+        } else if text == ">" {
+            const_bool_val = p > const_val
+        } else if text == "<=" {
+            const_bool_val = p <= const_val
+        } else if text == ">=" {
+            const_bool_val = p >= const_val
+        } else if text == "==" {
+            const_bool_val = p == const_val
+        } else {
+            const_bool_val = p != const_val
+        }
+        return true
+    }
+    return false
+}
+
+fn gen_const_int(v: int) {
+    if v < -9223372036854775807 {
+        w("INT64_MIN")
+    } else {
+        w(str(v) + "LL")
+    }
+}
+
 fn gen_expr(idx: int) {
     let kind = nkind[idx]
     let text = ntext[idx]
+    // Fold pure constant subtrees to one literal. Plain literals
+    // keep their spelling; trapping constants do not fold (see
+    // const_int). A + tree of string literals becomes adjacent C
+    // literals, which the C compiler concatenates: no ache_strcat
+    // allocation for text known at compile time.
+    if kind != "int" && const_int(idx) {
+        gen_const_int(const_val)
+        return
+    }
+    if kind != "bool" && const_bool(idx) {
+        if const_bool_val {
+            w("true")
+        } else {
+            w("false")
+        }
+        return
+    }
+    if kind == "bin" && text == "+" && str_lit_len(idx) >= 0 {
+        gen_expr(nchild[idx])
+        w(" ")
+        gen_expr(nnext[nchild[idx]])
+        return
+    }
     if kind == "int" || kind == "float" {
         let mut i = 0
         let mut hex = false
@@ -3905,15 +4250,26 @@ fn gen_bin(idx: int, lt: string, rt: string) {
             gen_operand(b, rt)
             w(")); ache_arr_set(_a, _i, _v); _v; })")
         } else if infer(a) == 0 && (op == "/=" || op == "%=") {
-            if op == "/=" {
+            if rt == "" && const_int(b) && const_val != 0 &&
+               const_val != -1 {
+                // a constant divisor other than 0/-1 can neither
+                // divide by zero nor overflow, so the trap check
+                // in ache_div/ache_mod is provably dead
                 w("int64_t _o = ache_arr_get(_a, _i); " +
-                  "int64_t _v = ache_div(_o, ")
+                  "int64_t _v = (_o " + slice(op, 0, 1) + " ")
+                gen_const_int(const_val)
+                w("); ache_arr_set(_a, _i, _v); _v; })")
             } else {
-                w("int64_t _o = ache_arr_get(_a, _i); " +
-                  "int64_t _v = ache_mod(_o, ")
+                if op == "/=" {
+                    w("int64_t _o = ache_arr_get(_a, _i); " +
+                      "int64_t _v = ache_div(_o, ")
+                } else {
+                    w("int64_t _o = ache_arr_get(_a, _i); " +
+                      "int64_t _v = ache_mod(_o, ")
+                }
+                gen_operand(b, rt)
+                w("); ache_arr_set(_a, _i, _v); _v; })")
             }
-            gen_operand(b, rt)
-            w("); ache_arr_set(_a, _i, _v); _v; })")
         } else {
             w("int64_t _o = ache_arr_get(_a, _i); " +
               "int64_t _v = (_o " + slice(op, 0, 1) + " ")
@@ -3936,13 +4292,20 @@ fn gen_bin(idx: int, lt: string, rt: string) {
     if (op == "/=" || op == "%=") && infer(a) == 0 {
         w("({ int64_t _v = ")
         gen_operand(a, lt)
-        if op == "/=" {
-            w("; _v = ache_div(_v, ")
+        if rt == "" && const_int(b) && const_val != 0 &&
+           const_val != -1 {
+            w("; _v = (_v " + slice(op, 0, 1) + " ")
+            gen_const_int(const_val)
+            w("); ")
         } else {
-            w("; _v = ache_mod(_v, ")
+            if op == "/=" {
+                w("; _v = ache_div(_v, ")
+            } else {
+                w("; _v = ache_mod(_v, ")
+            }
+            gen_operand(b, rt)
+            w("); ")
         }
-        gen_operand(b, rt)
-        w("); ")
         gen_operand(a, lt)
         w(" = _v; _v; })")
         return
@@ -3970,27 +4333,60 @@ fn gen_bin(idx: int, lt: string, rt: string) {
         return
     }
     if infer(a) == 0 && infer(b) == 0 && (op == "/" || op == "%") {
-        if op == "/" {
-            w("ache_div(")
+        if lt == "" && const_int(b) && const_val != 0 &&
+           const_val != -1 {
+            // constant divisor other than 0/-1: neither trap in
+            // ache_div/ache_mod can fire, emit plain C division
+            // (which the C compiler strength-reduces)
+            let dv = const_val
+            w("(")
+            gen_expr(a)
+            w(" " + op + " ")
+            gen_const_int(dv)
+            w(")")
         } else {
-            w("ache_mod(")
+            if op == "/" {
+                w("ache_div(")
+            } else {
+                w("ache_mod(")
+            }
+            gen_operand(a, lt)
+            w(", ")
+            gen_operand(b, rt)
+            w(")")
         }
-        gen_operand(a, lt)
-        w(", ")
-        gen_operand(b, rt)
-        w(")")
         return
     }
     if op == "<<" || op == ">>" {
-        if op == "<<" {
-            w("ache_shl(")
+        if lt == "" && infer(a) == 0 && const_int(b) &&
+           const_val >= 0 && const_val <= 63 {
+            // constant shift count in range: the ache_shl/shr
+            // range trap is provably dead
+            let dv = const_val
+            if op == "<<" {
+                w("((int64_t)((uint64_t)(")
+                gen_expr(a)
+                w(") << ")
+                gen_const_int(dv)
+                w("))")
+            } else {
+                w("(")
+                gen_expr(a)
+                w(" >> ")
+                gen_const_int(dv)
+                w(")")
+            }
         } else {
-            w("ache_shr(")
+            if op == "<<" {
+                w("ache_shl(")
+            } else {
+                w("ache_shr(")
+            }
+            gen_operand(a, lt)
+            w(", ")
+            gen_operand(b, rt)
+            w(")")
         }
-        gen_operand(a, lt)
-        w(", ")
-        gen_operand(b, rt)
-        w(")")
         return
     }
     w("(")
@@ -4004,7 +4400,7 @@ fn is_passthrough_builtin(name: string) -> bool {
     return name == "read_file" || name == "write_file" || name == "arg" ||
            name == "arg_count" || name == "byte_at" || name == "slice" ||
            name == "exit" || name == "map_new" || name == "map_get" ||
-           name == "map_has" || name == "map_set" || name == "map_len" ||
+           name == "map_has" || name == "map_set" ||
            name == "join" || name == "split" || name == "chr" ||
            name == "str" || name == "parse_int" ||
            name == "starts_with" || name == "contains" || name == "index_of" ||
@@ -4038,10 +4434,14 @@ fn gen_call(idx: int) {
             cg_die("print takes exactly one argument", idx)
         }
         let ty = infer(argi)
-        let mut fmt = "%lld"
         if ty == 3 {
-            fmt = "%s"
-        } else if ty == 1 {
+            w("puts(")
+            gen_expr(argi)
+            w(")")
+            return
+        }
+        let mut fmt = "%lld"
+        if ty == 1 {
             fmt = "%g"
         } else if ty == 2 {
             fmt = "%d"
@@ -4064,9 +4464,9 @@ fn gen_call(idx: int) {
             gen_expr(argi)
             w(")")
         } else {
-            w("ache_arr_len(")
+            w("(")
             gen_expr(argi)
-            w(")")
+            w(")->len")
         }
         return
     }
@@ -4194,6 +4594,12 @@ fn gen_call(idx: int) {
         if seq {
             w("; })")
         }
+        return
+    }
+    if nkind[f] == "ident" && ntext[f] == "map_len" {
+        w("(")
+        gen_expr(nnext[f])
+        w(")->len")
         return
     }
     if nkind[f] == "ident" && is_passthrough_builtin(ntext[f]) {
@@ -5268,8 +5674,12 @@ fn emit_prelude() {
     w("/* index_of_from(s, p, start): first hit at or after start,\n")
     w("   -1 when absent; an empty needle matches at start,\n")
     w("   mirroring index_of at 0. start must lie in 0..len(s),\n")
-    w("   trapping like slice outside it. */\n")
+    w("   trapping like slice outside it. The barrier hides a\n")
+    w("   constant start from the C compiler, like byte_at:\n")
+    w("   index_of_from(\"hello\", \"l\", 6) is a runtime trap,\n")
+    w("   not a -Werror array-bounds rejection. */\n")
     w("static __attribute__((unused)) int64_t ache_index_of_from(const char* s, const char* p, int64_t start) {\n")
+    w("  __asm__ volatile(\"\" : \"+r\"(start));\n")
     w("  if (start < 0 || start > ache_str_len(s)) { fprintf(stderr, \"index_of_from out of bounds\\n\"); exit(1); }\n")
     w("  const char* hit = strstr(s + start, p);\n")
     w("  return hit ? hit - s : -1;\n")

@@ -1053,6 +1053,199 @@ static void gen_operand(int idx, const char *temp) {
     if (temp) printf("%s", temp);
     else gen_expr(idx);
 }
+/* Constant folding for generated C. Only pure, non-trapping
+   expressions fold: a constant 1 / 0, byte_at("ab", 5),
+   abs(INT64_MIN) or 1 << 64 is a runtime trap by design (trap
+   order is observable), so those stay runtime calls and trap
+   exactly as before. Integer arithmetic wraps modulo 2^64,
+   matching the uint64 casts in the unfolded emission. Float
+   expressions never fold: rounding, -0.0 and NaN make the C
+   compiler the safer folder there. */
+static int64_t lit_int_value(Node *nd) {
+    int hex = nd->n > 2 && nd->s[0] == '0' &&
+              (nd->s[1] == 'x' || nd->s[1] == 'X');
+    uint64_t v = 0;
+    for (size_t i = hex ? 2 : 0; i < nd->n; i++) {
+        if (nd->s[i] == '_') continue;
+        int d = !hex ? nd->s[i] - '0' :
+                nd->s[i] >= 'a' ? nd->s[i] - 'a' + 10 :
+                nd->s[i] >= 'A' ? nd->s[i] - 'A' + 10 :
+                nd->s[i] - '0';
+        v = v * (hex ? 16 : 10) + (uint64_t)d;
+    }
+    return (int64_t)v;
+}
+/* Decoded byte length of a string literal, or of a + tree of
+   literals; -1 when the node is anything else. The only escapes
+   are \n \t \r \\ \" (lexer-enforced), each one byte decoded. */
+static int64_t str_lit_len(int idx) {
+    Node *nd = &nodes[idx];
+    if (nd->kind == N_STRING) {
+        int64_t n = 0;
+        for (size_t i = 1; i + 1 < nd->n; i++) {
+            if (nd->s[i] == '\\') i++;
+            n++;
+        }
+        return n;
+    }
+    if (nd->kind == N_BIN && nd->n == 1 && nd->s[0] == '+') {
+        int64_t l = str_lit_len(nd->child);
+        if (l < 0) return -1;
+        int64_t r = str_lit_len(nodes[nd->child].next);
+        if (r < 0) return -1;
+        return l + r;
+    }
+    return -1;
+}
+static int str_lit_byte(int idx, int64_t pos) {
+    Node *nd = &nodes[idx];
+    if (nd->kind == N_STRING) {
+        int64_t n = 0;
+        for (size_t i = 1; i + 1 < nd->n; i++) {
+            int c = (unsigned char)nd->s[i];
+            if (c == '\\') {
+                i++;
+                c = nd->s[i] == 'n' ? '\n' : nd->s[i] == 't' ? '\t' :
+                    nd->s[i] == 'r' ? '\r' : (unsigned char)nd->s[i];
+            }
+            if (n == pos) return c;
+            n++;
+        }
+        return -1;
+    }
+    if (nd->kind == N_BIN && nd->n == 1 && nd->s[0] == '+') {
+        int64_t l = str_lit_len(nd->child);
+        if (l < 0) return -1;
+        if (pos < l) return str_lit_byte(nd->child, pos);
+        return str_lit_byte(nodes[nd->child].next, pos - l);
+    }
+    return -1;
+}
+static int const_int(int idx, int64_t *out) {
+    Node *nd = &nodes[idx];
+    if (nd->kind == N_INT) { *out = lit_int_value(nd); return 1; }
+    if (nd->kind == N_UN && nd->n == 1 &&
+        (nd->s[0] == '-' || nd->s[0] == '~')) {
+        int64_t a;
+        if (!const_int(nd->child, &a)) return 0;
+        *out = nd->s[0] == '-' ? (int64_t)(0 - (uint64_t)a) : ~a;
+        return 1;
+    }
+    if (nd->kind == N_BIN) {
+        int a = nd->child, b = nodes[a].next;
+        int64_t x, y;
+        if (nd->n == 1 && strchr("+-*^&|/%", nd->s[0])) {
+            if (!const_int(a, &x) || !const_int(b, &y)) return 0;
+            switch (nd->s[0]) {
+                case '+': *out = (int64_t)((uint64_t)x + (uint64_t)y); return 1;
+                case '-': *out = (int64_t)((uint64_t)x - (uint64_t)y); return 1;
+                case '*': *out = (int64_t)((uint64_t)x * (uint64_t)y); return 1;
+                case '^': *out = x ^ y; return 1;
+                case '&': *out = x & y; return 1;
+                case '|': *out = x | y; return 1;
+                case '/':
+                    if (!y || (x == INT64_MIN && y == -1)) return 0;
+                    *out = x / y; return 1;
+                case '%':
+                    if (!y) return 0;
+                    *out = (x == INT64_MIN && y == -1) ? 0 : x % y;
+                    return 1;
+            }
+        }
+        if (nd->n == 2 && (!strncmp(nd->s, "<<", 2) ||
+                           !strncmp(nd->s, ">>", 2))) {
+            if (!const_int(a, &x) || !const_int(b, &y)) return 0;
+            if (y < 0 || y > 63) return 0;
+            *out = nd->s[0] == '<' ? (int64_t)((uint64_t)x << y) : x >> y;
+            return 1;
+        }
+        return 0;
+    }
+    if (nd->kind == N_CALL) {
+        int f = nd->child;
+        if (nodes[f].kind != N_IDENT) return 0;
+        int a = nodes[f].next;
+        if (a < 0) return 0;
+        if (nodes[f].n == 3 && !strncmp(nodes[f].s, "len", 3)) {
+            int64_t n = str_lit_len(a);
+            if (n < 0) return 0;
+            *out = n; return 1;
+        }
+        if (nodes[f].n == 7 && !strncmp(nodes[f].s, "byte_at", 7)) {
+            int64_t pos;
+            if (!const_int(nodes[a].next, &pos)) return 0;
+            int c = str_lit_byte(a, pos);
+            if (c < 0) return 0;
+            *out = c; return 1;
+        }
+        if (nodes[f].n == 3 && (!strncmp(nodes[f].s, "abs", 3) ||
+                                !strncmp(nodes[f].s, "min", 3) ||
+                                !strncmp(nodes[f].s, "max", 3)) &&
+            infer(a) == TY_INT) {
+            int64_t x, y;
+            if (!const_int(a, &x)) return 0;
+            if (nodes[f].s[0] == 'a') {
+                if (x == INT64_MIN) return 0; /* abs overflow traps */
+                *out = x < 0 ? -x : x; return 1;
+            }
+            if (!const_int(nodes[a].next, &y)) return 0;
+            *out = nodes[f].s[1] == 'i' ? (x < y ? x : y)
+                                        : (x > y ? x : y);
+            return 1;
+        }
+        return 0;
+    }
+    return 0;
+}
+static int const_bool(int idx, int *out) {
+    Node *nd = &nodes[idx];
+    if (nd->kind == N_BOOL) { *out = nd->s[0] == 't'; return 1; }
+    if (nd->kind == N_UN && nd->n == 1 && nd->s[0] == '!') {
+        int a;
+        if (!const_bool(nd->child, &a)) return 0;
+        *out = !a; return 1;
+    }
+    if (nd->kind != N_BIN) return 0;
+    int a = nd->child, b = nodes[a].next, x, y;
+    if (nd->n == 2 && (!strncmp(nd->s, "&&", 2) ||
+                       !strncmp(nd->s, "||", 2))) {
+        if (!const_bool(a, &x) || !const_bool(b, &y)) return 0;
+        *out = nd->s[0] == '&' ? (x && y) : (x || y);
+        return 1;
+    }
+    if (nd->n == 2 && (!strncmp(nd->s, "==", 2) ||
+                       !strncmp(nd->s, "!=", 2))) {
+        if (nodes[a].kind == N_STRING && nodes[b].kind == N_STRING &&
+            nodes[a].n == nodes[b].n &&
+            !memcmp(nodes[a].s, nodes[b].s, nodes[a].n)) {
+            *out = nd->s[0] == '=';
+            return 1;
+        }
+        if (const_bool(a, &x) && const_bool(b, &y)) {
+            *out = nd->s[0] == '=' ? (x == y) : (x != y);
+            return 1;
+        }
+    }
+    if ((nd->n == 1 && (nd->s[0] == '<' || nd->s[0] == '>')) ||
+        (nd->n == 2 && (!strncmp(nd->s, "<=", 2) ||
+                        !strncmp(nd->s, ">=", 2) ||
+                        !strncmp(nd->s, "==", 2) ||
+                        !strncmp(nd->s, "!=", 2)))) {
+        int64_t p, q;
+        if (!const_int(a, &p) || !const_int(b, &q)) return 0;
+        if (nd->n == 1) *out = nd->s[0] == '<' ? p < q : p > q;
+        else if (nd->s[0] == '<') *out = p <= q;
+        else if (nd->s[0] == '>') *out = p >= q;
+        else if (nd->s[0] == '=') *out = p == q;
+        else *out = p != q;
+        return 1;
+    }
+    return 0;
+}
+static void gen_const_int(int64_t v) {
+    if (v == INT64_MIN) printf("INT64_MIN");
+    else printf("%lldLL", (long long)v);
+}
 static void gen_bin(int idx, const char *lt, const char *rt) {
     Node *nd = &nodes[idx];
     int a = nd->child, b = nodes[a].next;
@@ -1125,11 +1318,22 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
             gen_operand(b, rt);
             printf(")); ache_arr_set(_a, _i, _v); _v; })");
         } else if (infer(a)==TY_INT && (nd->s[0]=='/' || nd->s[0]=='%')) {
-            printf("int64_t _o = ache_arr_get(_a, _i); "
-                   "int64_t _v = ache_%s(_o, ",
-                   nd->s[0]=='/' ? "div" : "mod");
-            gen_operand(b, rt);
-            printf("); ache_arr_set(_a, _i, _v); _v; })");
+            int64_t dv;
+            if (!rt && const_int(b, &dv) && dv != 0 && dv != -1) {
+                /* a constant divisor other than 0/-1 can neither
+                   divide by zero nor overflow, so the trap check
+                   in ache_div/ache_mod is provably dead */
+                printf("int64_t _o = ache_arr_get(_a, _i); "
+                       "int64_t _v = (_o %c ", nd->s[0]);
+                gen_const_int(dv);
+                printf("); ache_arr_set(_a, _i, _v); _v; })");
+            } else {
+                printf("int64_t _o = ache_arr_get(_a, _i); "
+                       "int64_t _v = ache_%s(_o, ",
+                       nd->s[0]=='/' ? "div" : "mod");
+                gen_operand(b, rt);
+                printf("); ache_arr_set(_a, _i, _v); _v; })");
+            }
         } else {
             printf("int64_t _o = ache_arr_get(_a, _i); "
                    "int64_t _v = (_o %c ", nd->s[0]);
@@ -1143,10 +1347,18 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
         gen_operand(b, rt); printf(")); "); gen_operand(a, lt); printf(" = _v; _v; })");
     } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_INT &&
                (nd->s[0]=='/' || nd->s[0]=='%')) {
+        int64_t dv;
         printf("({ int64_t _v = "); gen_operand(a, lt);
-        printf("; _v = ache_%s(_v, ", nd->s[0]=='/' ? "div" : "mod");
-        gen_operand(b, rt);
-        printf("); "); gen_operand(a, lt); printf(" = _v; _v; })");
+        if (!rt && const_int(b, &dv) && dv != 0 && dv != -1) {
+            printf("; _v = (_v %c ", nd->s[0]);
+            gen_const_int(dv);
+            printf("); ");
+        } else {
+            printf("; _v = ache_%s(_v, ", nd->s[0]=='/' ? "div" : "mod");
+            gen_operand(b, rt);
+            printf("); ");
+        }
+        gen_operand(a, lt); printf(" = _v; _v; })");
     } else if (nd->n==2 && nd->s[1]=='=' && infer(a) == TY_FLOAT &&
                strchr("+-*/", nd->s[0])) {
         printf("({ double _v = "); gen_operand(a, lt);
@@ -1160,11 +1372,34 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
         printf(") %c (uint64_t)(", nd->s[0]); gen_operand(b, rt); printf(")))");
     } else if (infer(a) == TY_INT && infer(b) == TY_INT && nd->n==1 &&
                (nd->s[0]=='/' || nd->s[0]=='%')) {
-        printf("ache_%s(", nd->s[0]=='/' ? "div" : "mod");
-        gen_operand(a, lt); printf(", "); gen_operand(b, rt); printf(")");
+        int64_t dv;
+        if (!lt && const_int(b, &dv) && dv != 0 && dv != -1) {
+            /* constant divisor other than 0/-1: neither trap in
+               ache_div/ache_mod can fire, emit plain C division
+               (which the C compiler strength-reduces) */
+            printf("("); gen_expr(a);
+            printf(" %c ", nd->s[0]); gen_const_int(dv); printf(")");
+        } else {
+            printf("ache_%s(", nd->s[0]=='/' ? "div" : "mod");
+            gen_operand(a, lt); printf(", "); gen_operand(b, rt); printf(")");
+        }
     } else if (nd->n==2 && (!strncmp(nd->s,"<<",2) || !strncmp(nd->s,">>",2))) {
-        printf("ache_%s(", nd->s[0]=='<' ? "shl" : "shr");
-        gen_operand(a, lt); printf(", "); gen_operand(b, rt); printf(")");
+        int64_t dv;
+        if (!lt && infer(a) == TY_INT && const_int(b, &dv) &&
+            dv >= 0 && dv <= 63) {
+            /* constant shift count in range: the ache_shl/shr
+               range trap is provably dead */
+            if (nd->s[0] == '<') {
+                printf("((int64_t)((uint64_t)("); gen_expr(a);
+                printf(") << "); gen_const_int(dv); printf("))");
+            } else {
+                printf("("); gen_expr(a);
+                printf(" >> "); gen_const_int(dv); printf(")");
+            }
+        } else {
+            printf("ache_%s(", nd->s[0]=='<' ? "shl" : "shr");
+            gen_operand(a, lt); printf(", "); gen_operand(b, rt); printf(")");
+        }
     } else {
         printf("("); gen_operand(a, lt);
         printf(" %.*s ", (int)nd->n, nd->s); gen_operand(b, rt); printf(")");
@@ -1193,6 +1428,26 @@ static int int_lit_is_min_magnitude(int idx) {
 }
 static void gen_expr(int idx) {
     Node *nd = &nodes[idx];
+    /* Fold pure constant subtrees to one literal. Plain literals
+       keep their spelling; trapping constants do not fold (see
+       const_int). A + tree of string literals becomes adjacent C
+       literals, which the C compiler concatenates: no ache_strcat
+       allocation for text known at compile time. */
+    if (nd->kind != N_INT) {
+        int64_t cv;
+        if (const_int(idx, &cv)) { gen_const_int(cv); return; }
+    }
+    if (nd->kind != N_BOOL) {
+        int cb;
+        if (const_bool(idx, &cb)) { printf(cb ? "true" : "false"); return; }
+    }
+    if (nd->kind == N_BIN && nd->n == 1 && nd->s[0] == '+' &&
+        str_lit_len(idx) >= 0) {
+        gen_expr(nd->child);
+        printf(" ");
+        gen_expr(nodes[nd->child].next);
+        return;
+    }
     switch (nd->kind) {
         case N_INT: case N_FLOAT: {
             size_t i = 0;
@@ -1265,17 +1520,21 @@ static void gen_expr(int idx) {
                 int arg = nodes[f].next;
                 if (arg < 0 || nodes[arg].next >= 0) cg_die("print takes exactly one argument", idx);
                 int ty = infer(arg);
-                const char *fmt = ty==TY_STR ? "%s" : ty==TY_FLOAT ? "%g" :
-                                  ty==TY_BOOL ? "%d" : "%lld";
-                printf("printf(\"%s\\n\", ", fmt);
-                if (ty==TY_INT || ty==TY_UNKNOWN) printf("(long long)(");
-                gen_expr(arg);
-                if (ty==TY_INT || ty==TY_UNKNOWN) printf(")");
-                printf(")");
+                if (ty == TY_STR) {
+                    printf("puts("); gen_expr(arg); printf(")");
+                } else {
+                    const char *fmt = ty==TY_FLOAT ? "%g" :
+                                      ty==TY_BOOL ? "%d" : "%lld";
+                    printf("printf(\"%s\\n\", ", fmt);
+                    if (ty==TY_INT || ty==TY_UNKNOWN) printf("(long long)(");
+                    gen_expr(arg);
+                    if (ty==TY_INT || ty==TY_UNKNOWN) printf(")");
+                    printf(")");
+                }
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==3 && !strncmp(nodes[f].s,"len",3)) {
                 int arg = nodes[f].next;
                 if (infer(arg) == TY_STR) { printf("ache_str_len("); gen_expr(arg); printf(")"); }
-                else { printf("ache_arr_len("); gen_expr(arg); printf(")"); }
+                else { printf("("); gen_expr(arg); printf(")->len"); }
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==4 && !strncmp(nodes[f].s,"push",4)) {
                 int a = nodes[f].next, b = nodes[a].next;
                 int seq = gen_arg_temps(a);
@@ -1331,6 +1590,9 @@ static void gen_expr(int idx) {
                 gen_arg_refs(nodes[f].next, seq);
                 printf(")");
                 if (seq) printf("; })");
+            } else if (nodes[f].kind == N_IDENT && nodes[f].n==7 &&
+                       !strncmp(nodes[f].s,"map_len",7)) {
+                printf("("); gen_expr(nodes[f].next); printf(")->len");
             } else if (nodes[f].kind == N_IDENT &&
                        ((nodes[f].n==9 && !strncmp(nodes[f].s,"read_file",9)) ||
                         (nodes[f].n==10 && !strncmp(nodes[f].s,"write_file",10)) ||
@@ -1343,7 +1605,6 @@ static void gen_expr(int idx) {
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_get",7)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_has",7)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_set",7)) ||
-                        (nodes[f].n==7 && !strncmp(nodes[f].s,"map_len",7)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"split",5)) ||
                         (nodes[f].n==3 && !strncmp(nodes[f].s,"chr",3)) ||
@@ -3657,8 +3918,12 @@ static void gen_program(int prog) {
            "/* index_of_from(s, p, start): first hit at or after start,\n"
            "   -1 when absent; an empty needle matches at start,\n"
            "   mirroring index_of at 0. start must lie in 0..len(s),\n"
-           "   trapping like slice outside it. */\n"
+           "   trapping like slice outside it. The barrier hides a\n"
+           "   constant start from the C compiler, like byte_at:\n"
+           "   index_of_from(\"hello\", \"l\", 6) is a runtime trap,\n"
+           "   not a -Werror array-bounds rejection. */\n"
            "static __attribute__((unused)) int64_t ache_index_of_from(const char* s, const char* p, int64_t start) {\n"
+           "  __asm__ volatile(\"\" : \"+r\"(start));\n"
            "  if (start < 0 || start > ache_str_len(s)) { fprintf(stderr, \"index_of_from out of bounds\\n\"); exit(1); }\n"
            "  const char* hit = strstr(s + start, p);\n"
            "  return hit ? hit - s : -1;\n"
