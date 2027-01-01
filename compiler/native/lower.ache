@@ -1614,7 +1614,9 @@ fn bin_native(i: int) -> int {
             let val = save_result()
             emit_mov_load_rbp(rdi, arr)
             emit_mov_load_rbp(rsi, idx)
-            emit_call(rt[20])
+            // The C setter's trap is the plain message; only
+            // the getter's carries the index and length.
+            emit_call(rt[46])
             emit_mov_load_rbp(rcx, val)
             emit_mov_store_mem(rax, 0, rcx)
             emit_mov_rr(rax, rcx)
@@ -2030,7 +2032,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
         emit_jcc(13, done)
         emit_neg_rr(rax)
         emit_test_rr(rax, rax)
-        emit_jcc(12, rt[1])
+        emit_jcc(12, rt[42])
         label_define(done)
     } else if name == "min" || name == "max" {
         check_arity(name, nargs, 2)
@@ -2130,7 +2132,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
         if k != 1 { fail_native("arg type") }
         emit_mov_load_rip_add(rcx, rt[0], 16)
         emit_cmp_rr(rdi, rcx)
-        emit_jcc(3, rt[1])
+        emit_jcc(3, rt[43])
         emit_mov_load_rip_add(rcx, rt[0], 24)
         emit_mov_load_indexed(rax, rcx, rdi, 3, 0)
         return 2
@@ -2726,7 +2728,16 @@ fn native_arrays() {
     label_define(rt[20])
     emit_mov_load_mem(rcx, rdi, 0)
     emit_cmp_rr(rsi, rcx)
-    emit_jcc(3, rt[1])
+    emit_jcc(3, rt[45])
+    emit_mov_load_mem(rdx, rdi, 16)
+    emit_lea_indexed(rax, rdx, rsi, 3, 0)
+    emit_ret()
+    // rt[46]: the same element address for a store, whose C
+    // trap (ache_arr_set) is the plain message (rt[47]).
+    label_define(rt[46])
+    emit_mov_load_mem(rcx, rdi, 0)
+    emit_cmp_rr(rsi, rcx)
+    emit_jcc(3, rt[47])
     emit_mov_load_mem(rdx, rdi, 16)
     emit_lea_indexed(rax, rdx, rsi, 3, 0)
     emit_ret()
@@ -3509,11 +3520,76 @@ fn native_maps() {
 }
 
 fn native_runtime() {
+    // rt[1] stays the generic trap for IO failures with no C
+    // counterpart message; every checked operation whose C
+    // runtime prints a specific message gets its own stub
+    // (rt[36..47]) so stderr and the exit code match the C
+    // backend byte for byte, as map_get's miss already did.
     label_define(rt[1])
     let msg = "native runtime: IO, allocation or range error\n"
     emit_trap_stub(pool(msg), len(msg), rt[5])
+    label_define(rt[36])
+    emit_trap_stub(pool("division by zero\n"), 17, rt[5])
+    label_define(rt[37])
+    emit_trap_stub(pool("division overflow\n"), 18, rt[5])
+    label_define(rt[38])
+    emit_trap_stub(pool("shift count out of range\n"), 25, rt[5])
+    label_define(rt[39])
+    emit_trap_stub(pool("slice out of bounds\n"), 20, rt[5])
+    label_define(rt[40])
+    emit_trap_stub(pool("byte index out of bounds\n"), 25, rt[5])
+    label_define(rt[41])
+    emit_trap_stub(pool("chr out of range\n"), 17, rt[5])
+    label_define(rt[42])
+    emit_trap_stub(pool("abs: overflow\n"), 14, rt[5])
+    label_define(rt[43])
+    emit_trap_stub(pool("arg index out of bounds\n"), 24, rt[5])
+    label_define(rt[44])
+    emit_trap_stub(pool("out of memory\n"), 14, rt[5])
+    label_define(rt[47])
+    emit_trap_stub(pool("index out of bounds\n"), 20, rt[5])
+    // rt[45]: array index trap, entered from rt[20] with the
+    // index in rsi and the length in rcx; the C message
+    // carries both numbers.
+    label_define(rt[45])
+    emit_prologue(2)
+    emit_mov_store_rbp(-8, rsi)
+    emit_mov_store_rbp(-16, rcx)
+    emit_mov_imm32(rdi, 2)
+    emit_lea_rip(rsi, pool("index out of bounds: "))
+    emit_mov_imm32(rdx, 21)
+    emit_call(rt[5])
+    emit_mov_load_rbp(rdi, -8)
+    emit_call(rt[8])
+    emit_mov_store_rbp(-8, rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(rt[4])
+    emit_mov_rr(rdx, rax)
+    emit_mov_imm32(rdi, 2)
+    emit_mov_load_rbp(rsi, -8)
+    emit_call(rt[5])
+    emit_mov_imm32(rdi, 2)
+    emit_lea_rip(rsi, pool(" (len "))
+    emit_mov_imm32(rdx, 6)
+    emit_call(rt[5])
+    emit_mov_load_rbp(rdi, -16)
+    emit_call(rt[8])
+    emit_mov_store_rbp(-16, rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(rt[4])
+    emit_mov_rr(rdx, rax)
+    emit_mov_imm32(rdi, 2)
+    emit_mov_load_rbp(rsi, -16)
+    emit_call(rt[5])
+    emit_mov_imm32(rdi, 2)
+    emit_lea_rip(rsi, pool(")\n"))
+    emit_mov_imm32(rdx, 2)
+    emit_call(rt[5])
+    emit_mov_imm32(rdi, 1)
+    emit_mov_imm32(rax, 60)
+    emit_syscall()
     label_define(rt[2])
-    emit_arena_alloc(rt[0], 0, rt[1])
+    emit_arena_alloc(rt[0], 0, rt[44])
     label_define(rt[3])
     emit_memcpy()
     label_define(rt[4])
@@ -3529,25 +3605,25 @@ fn native_runtime() {
     label_define(rt[5])
     emit_write_all()
     label_define(rt[6])
-    emit_strcat(rt[4], rt[2], rt[3], rt[1])
+    emit_strcat(rt[4], rt[2], rt[3], rt[44])
     label_define(rt[7])
     emit_strcmp()
     label_define(rt[8])
     emit_str(rt[2], rt[3])
     label_define(rt[9])
-    emit_slice(rt[4], rt[2], rt[3], rt[1])
+    emit_slice(rt[4], rt[2], rt[3], rt[39])
     label_define(rt[10])
-    emit_byte_at(rt[4], rt[1])
+    emit_byte_at(rt[4], rt[40])
     label_define(rt[11])
-    emit_chr(rt[2], rt[1])
+    emit_chr(rt[2], rt[41])
     label_define(rt[12])
-    emit_div_checked(rt[1], rt[1])
+    emit_div_checked(rt[36], rt[37])
     label_define(rt[13])
-    emit_mod_checked(rt[1])
+    emit_mod_checked(rt[36])
     label_define(rt[14])
-    emit_shift_checked(4, rt[1])
+    emit_shift_checked(4, rt[38])
     label_define(rt[15])
-    emit_shift_checked(7, rt[1])
+    emit_shift_checked(7, rt[38])
     label_define(rt[16])
     emit_is_digit()
     label_define(rt[17])
@@ -3854,9 +3930,11 @@ fn lower_fn_body(i: int) {
 
 fn lower_program(prog: int) {
     let mut i = 0
-    // rt[35], the last slot, is the copy(map) clone defined in
-    // native_maps; a later builtins branch renumbers this table.
-    while i < 36 { push(rt, label_new()) i += 1 }
+    // rt[35] is the copy(map) clone defined in native_maps;
+    // rt[36..47] are the per-cause trap stubs defined in
+    // native_runtime. A later builtins branch renumbers this
+    // table.
+    while i < 48 { push(rt, label_new()) i += 1 }
     register_float_runtime()
     collect_native(prog)
     if cc_decl_count != 0 && cc_decl_count != 22 {
