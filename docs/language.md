@@ -474,6 +474,14 @@ limits in detail; the short version:
   document is an int handle; rows and fields are read by index.
 - `std/builder.ache` -- amortized string building, so assembling
   a large string stays linear instead of quadratic.
+- `std/test.ache` -- assertions and a tiny test runner:
+  `test_begin(name)` / `test_end()` bracket a test,
+  `assert_true`, `assert_false`, `assert_eq_int`, `assert_eq_str`,
+  `assert_eq_bool`, `assert_eq_float` and `assert_near_float`
+  (expected first) record failures without aborting, and
+  `return test_summary()` prints the counts and exits 0 or 1.
+  Expecting a trap is impossible from inside the language; test
+  trap behavior from outside by exit code and stderr.
 
 ```ache-std-json
 fn main() {
@@ -534,9 +542,23 @@ fn main() {
 ache 0; ache 1; ache 2; ache 3; ache 4; 
 ```
 
-Handles in all three libraries are bare ints into append-only
-arenas: old handles stay valid after later parses, and a
-`json_reset()` / `csv_reset()` / `builder_reset()` invalidates
+```ache-std-test
+fn main() -> int {
+    test_begin("addition")
+    assert_eq_int(4, 2 + 2)
+    assert_near_float(0.3, 0.1 + 0.2, 0.000001)
+    test_end()
+    return test_summary()
+}
+```
+
+```text
+test summary: 1 tests (1 passed, 0 failed), 2 assertions (2 passed, 0 failed)
+```
+
+Handles in the json, csv and builder libraries are bare ints into
+append-only arenas: old handles stay valid after later parses, and
+a `json_reset()` / `csv_reset()` / `builder_reset()` invalidates
 every handle. The headers state the honest limits (for JSON:
 int64 integers, no `\u0000`, nesting capped at 512; for CSV:
 stricter than Python's reader about stray quotes; for the
