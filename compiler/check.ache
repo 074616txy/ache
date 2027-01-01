@@ -4285,10 +4285,12 @@ fn init_walk_fn(fn_idx: int) {
 // depth bound fits under the 4096 guard; otherwise the exact
 // walk below runs unchanged, so the first diagnostic, its
 // position, and depth-guard deaths are byte-identical to the
-// uncached walk. A pruned call still stamps visited, exactly as
-// expansion does: a later deeper call in the same reach is a
-// no-op in the original walk, and re-expanding it here could die
-// on depth the original never reached. Cycles are handled by
+// uncached walk. A pruned call stamps visited and records a
+// pruned root: expansion would have marked the whole reachable
+// closure, so a later deeper call to the root or to a covered
+// callee is a no-op in the original walk, and re-expanding it
+// here could die on depth the original never reached (see
+// init_covered). Cycles are handled by
 // condensing strongly connected components: a naive memo would
 // cache a function whose walk pruned a back-edge and miss the
 // globals behind it. Summaries depend only on the AST and the
@@ -4301,6 +4303,11 @@ let mut init_gen = 1
 let mut init_sum_gen = 0
 let mut init_sum_max = [0]
 let mut init_sum_bound = [0]
+// Pruned roots for the current reach, stamped by function index
+// with init_stamp_gen; cover stamps mark one init_covered search.
+let mut init_root_stamp = [0]
+let mut init_cover_stamp = [0]
+let mut init_cover_gen = 0
 
 fn init_gen_bump() {
     init_gen += 1
@@ -4512,6 +4519,8 @@ fn init_summaries_compute() {
     let mut local_call = [0]
     init_sum_max = [0]
     init_sum_bound = [0]
+    init_root_stamp = [0]
+    init_cover_stamp = [0]
     sum_edge_head = [0]
     sum_redge_head = [0]
     sum_edge_to = [0]
@@ -4526,6 +4535,8 @@ fn init_summaries_compute() {
         push(local_call, 0)
         push(init_sum_max, 0)
         push(init_sum_bound, 0)
+        push(init_root_stamp, 0)
+        push(init_cover_stamp, 0)
         push(sum_edge_head, 0)
         push(sum_redge_head, 0)
         fi += 1
@@ -4738,6 +4749,41 @@ fn init_summaries_compute() {
     init_sum_gen = init_gen
 }
 
+// True when some pruned root of this reach can reach fi: the
+// original walk expanded that root and marked fi visited, so a
+// call here is a no-op there even when fi's own depth bound does
+// not fit. Reverse-edge search, paid only on that path.
+fn init_covered(fi: int) -> bool {
+    init_cover_gen += 1
+    let mut stack = [0]
+    let mut sp = 0
+    init_cover_stamp[fi] = init_cover_gen
+    stack[sp] = fi
+    sp += 1
+    while sp > 0 {
+        sp -= 1
+        let x = stack[sp]
+        if init_root_stamp[x] == init_stamp_gen {
+            return true
+        }
+        let mut e = sum_redge_head[x]
+        while e > 0 {
+            let from = sum_redge_to[e]
+            if init_cover_stamp[from] != init_cover_gen {
+                init_cover_stamp[from] = init_cover_gen
+                if sp == len(stack) {
+                    push(stack, from)
+                } else {
+                    stack[sp] = from
+                }
+                sp += 1
+            }
+            e = sum_redge_next[e]
+        }
+    }
+    return false
+}
+
 fn init_walk(idx: int) {
     if idx < 0 {
         return
@@ -4767,9 +4813,16 @@ fn init_walk(idx: int) {
             // Skip the body only when the summary proves no
             // reference can violate and the depth bound fits;
             // anything else takes the exact walk. A pruned call
-            // still stamps visited, exactly as expansion does.
+            // stamps visited and records a pruned root, so a
+            // covered callee stays visited too (init_covered).
             if fi > 0 && init_sum_max[fi] < init_current &&
                init_depth + init_sum_bound[fi] <= 4096 {
+                init_stamp_mark(fn_node[fi])
+                init_root_stamp[fi] = init_stamp_gen
+            } else if fi > 0 && init_sum_max[fi] < init_current &&
+                      !(fn_node[fi] < len(init_stamp) &&
+                        init_stamp[fn_node[fi]] == init_stamp_gen) &&
+                      init_covered(fi) {
                 init_stamp_mark(fn_node[fi])
             } else if fi > 0 {
                 init_walk_fn(fn_node[fi])
