@@ -1156,8 +1156,8 @@ let mut float_runtime_chunks = [
 
 // 1 int, 2 string, 3 int array, 4 string array, 5 map, 6 bool,
 // 7 void, 8 float (raw binary64 bits in the word), 100+sid
-// struct, 100000+eid enum. There is no float array kind: the
-// checker rejects float array literals, so an element of kind 8
+// struct, 100000+eid enum. There is no float array kind yet:
+// float and bool arrays reject in lower, so an element of kind 8
 // rejects below too. Annotations only name 1, 2, 6, 8 and the
 // declared struct/enum kinds: no array or map annotation exists,
 // and a missing annotation means void, not int. Bool and void
@@ -3503,16 +3503,13 @@ fn loop_native(i: int) {
     locals_truncate_native(saved)
 }
 
-// Let annotation validation. Kinds here: 1 int/bool, 2 string,
-// 3 float, 4 int array, 5 string array. An annotation is never
-// silently ignored: a kind mismatch fails, an unknown spelling
-// fails like an unknown parameter type, and a bool annotation
-// fails outright because kind 1 cannot tell bool from int, so
-// there is nothing honest to check it against. (The reverse
-// hole is inherited: an int annotation accepts a bool
-// initializer, as an int parameter already does; the checker
-// is the boundary for that.) An empty array literal takes the
-// annotation's array kind, matching the checker.
+// Let annotation validation. Native kinds: 1 int, 2 string,
+// 3 int array, 4 string array, 6 bool, 8 float. An annotation
+// is never silently ignored: a kind mismatch fails, an unknown
+// spelling fails like an unknown parameter type, and [float] /
+// [bool] fail because lower has no float or bool array kind yet.
+// An empty array literal takes the annotation's array kind,
+// matching the checker.
 fn check_annotation_native(let_node: int, init_kind: int) -> int {
     let annot = nnext[nchild[let_node]]
     if annot < 0 {
