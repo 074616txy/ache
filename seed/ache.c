@@ -385,17 +385,20 @@ static int parse_expr(void) {
     }
     return e;
 }
+/* One let declaration, statement or top level: the caller has
+   checked the current token is "let". */
+static int parse_let(void) {
+    tp++; int mut = 0;
+    if (is_kw("mut")) { tp++; mut = 1; }
+    Token *name = expect_ident();
+    int node = new_node(N_LET, name->s, name->n);
+    nodes[node].flag = mut;
+    expect_op("="); add_child(node, parse_expr());
+    if (is_op(";")) tp++;
+    return node;
+}
 static int parse_stmt(void) {
-    if (is_kw("let")) {
-        tp++; int mut = 0;
-        if (is_kw("mut")) { tp++; mut = 1; }
-        Token *name = expect_ident();
-        int node = new_node(N_LET, name->s, name->n);
-        nodes[node].flag = mut;
-        expect_op("="); add_child(node, parse_expr());
-        if (is_op(";")) tp++;
-        return node;
-    }
+    if (is_kw("let")) return parse_let();
     if (is_kw("if")) {
         tp++; int node = new_node(N_IF, 0, 0);
         add_child(node, parse_expr()); add_child(node, parse_block());
@@ -500,14 +503,7 @@ static int parse_program(void) {
             }
             tp++; add_child(prog, node);
         } else if (is_kw("let")) {
-            tp++; int mut = 0;
-            if (is_kw("mut")) { tp++; mut = 1; }
-            Token *name = expect_ident();
-            int node = new_node(N_LET, name->s, name->n);
-            nodes[node].flag = mut;
-            expect_op("="); add_child(node, parse_expr());
-            if (is_op(";")) tp++;
-            add_child(prog, node);
+            add_child(prog, parse_let());
         } else die("use, fn, struct, enum or let");
     }
     return prog;
@@ -2856,7 +2852,7 @@ static int block_returns(int idx) {
    initializer must not touch a global that is not initialized yet
    (index >= init_current), directly or through further calls. Locals,
    parameters, loop variables and match binders shadow globals. */
-static int init_prog, init_current, init_depth;
+static int init_current, init_depth;
 static int *init_visited, init_nvisited, init_visited_cap;
 static const char **init_scope;
 static size_t *init_scope_n;
@@ -2987,8 +2983,7 @@ static void init_walk(int idx) {
     }
     init_depth--;
 }
-static void check_global_init_reach(int prog, int init, int gi) {
-    init_prog = prog;
+static void check_global_init_reach(int init, int gi) {
     init_current = gi;
     init_depth = 0;
     init_nvisited = 0;
@@ -3157,7 +3152,7 @@ static void check_program(int prog) {
             check_expr(nodes[c].child);
             if (infer(nodes[c].child) == TY_VOID)
                 check_die("cannot bind a void value to", nodes[c].s, nodes[c].n);
-            check_global_init_reach(prog, nodes[c].child, gi);
+            check_global_init_reach(nodes[c].child, gi);
             global_syms[gi].ty = infer(nodes[c].child);
             size_t tnn; const char *tn = expr_type_name(nodes[c].child, &tnn);
             if (tn) { global_syms[gi].tname = tn; global_syms[gi].tn = tnn; }
