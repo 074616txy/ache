@@ -772,7 +772,7 @@ for op in lex parse; do
     timeout 30 env -i PATH=/none ./N3 build "$op.ache" -o "$op.bin"
     for f in lex.ache parse.ache check.ache emit.ache elf.ache native.ache \
              arrays.ache enums.ache fib.ache globals.ache hello.ache \
-             io.ache lambdas.ache maps.ache match.ache strings.ache structs.ache types.ache \
+             io.ache lambdas.ache maps.ache match.ache strings.ache structs.ache types.ache generics.ache \
              vision-hello.ache; do
         "$tmp/seed" "$op" "$f" >"$tmp/reference.out"
         timeout 30 env -i PATH=/none "./$op.bin" "$f" >"$tmp/actual.out"
@@ -6825,6 +6825,28 @@ expression lambda at line 1@fn main() -> int { let f: fn(int) -> int = |x: int| 
 type fn@fn apply(f: fn(int) -> int) -> int { return f(1) } fn main() -> int { print(0) return 0 }
 EOF
 echo "PASS native lambda rejections"
+
+# Generics have no native lowering yet: every construct rejects
+# cleanly, rc 1, no output file, seed checker accepts.
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >genbad.ache
+    "$tmp/seed" check genbad.ache >/dev/null
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build genbad.ache -o genbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e genbad.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $name" "$tmp/err"
+done <<'EOF'
+generic function id|fn id[T](x: T) -> T { return x } fn main() -> int { return id(1) }
+declaration struct|struct Box[T] { v: T } fn main() -> int { return Box(1).v }
+type Box|fn f(b: Box[int]) -> int { return 1 } struct Box[T] { v: T } fn main() -> int { return 0 }
+declaration struct|fn main() -> int { let b: Box[int] = Box(1) return b.v } struct Box[T] { v: T }
+EOF
+echo "PASS native generics rejections"
+# copy() duplicates arrays (int and string) and strings; a mutable
+# binding may not alias an immutable array, and pushing to an
+# immutable array rejects, matching the checker.
+cat >copy.ache <<'EOF'
 cat >intmin.ache <<'EOF'
 fn main() -> int {
     print(-9223372036854775808)

@@ -802,7 +802,7 @@ for f in examples/arrays.ache examples/enums.ache examples/fib.ache \
          examples/globals.ache examples/hello.ache examples/io.ache \
          examples/maps.ache \
          examples/match.ache examples/strings.ache examples/structs.ache \
-         examples/types.ache examples/lambdas.ache \
+         examples/types.ache examples/lambdas.ache examples/generics.ache \
          compiler/lex.ache compiler/parse.ache; do
     "$SEED" check "$f" > /dev/null
 done
@@ -1985,6 +1985,106 @@ for src in \
     check_diff "$T/ache-lambda-bad.ache"
     emit_diff "$T/ache-lambda-bad.ache"
 done
+for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
+         "$T/ache-diag-wordenum.ache" "$T/ache-diag-wordfield.ache" \
+         "$T/ache-diag-wordvariant.ache" "$T/ache-diag-wordbind.ache"; do
+    "$SEED" parse "$f" > "$T/ache-seed.ast"
+    "$T/ache-parse" "$f" > "$T/ache-self.ast"
+    diff "$T/ache-seed.ast" "$T/ache-self.ast"
+done
+# generics foundation: scalar type parameters, monomorphized.
+# Inferred and explicit instantiation, generic structs, forwarding
+# between templates, and a plain struct holding a generic field.
+printf '%s\n' 'fn id[T](x: T) -> T { return x }' \
+  'struct Box[T] { v: T }' \
+  'struct Pair[T, U] { a: T, b: U }' \
+  'struct Wrap { b: Box[int] }' \
+  'fn unbox[T](b: Box[T]) -> T { return b.v }' \
+  'fn flip[T, U](p: Pair[T, U]) -> Pair[U, T] { return Pair(p.b, p.a) }' \
+  'fn twice[T](x: T) -> T { return id(id(x)) }' \
+  'let g = id(5)' \
+  'fn main() {' \
+  '    print(id(1))' \
+  '    print(id("hi"))' \
+  '    print(id[int](2))' \
+  '    print(twice(3))' \
+  '    print(g)' \
+  '    let b = Box(3)' \
+  '    print(unbox(b))' \
+  '    let c: Box[string] = Box("x")' \
+  '    print(c.v)' \
+  '    let q = flip(Pair(1, "y"))' \
+  '    print(q.a)' \
+  '    print(q.b)' \
+  '    print(Wrap(Box(4)).b.v)' \
+  '    print(Box[int](6).v)' \
+  '    let Box = [10, 20]' \
+  '    let int = 1' \
+  '    print(Box[int])' \
+  '}' > "$T/ache-generics-ok.ache"
+check_diff "$T/ache-generics-ok.ache"
+emit_diff "$T/ache-generics-ok.ache"
+"$SEED" parse "$T/ache-generics-ok.ache" > "$T/ache-seed.ast"
+"$T/ache-parse" "$T/ache-generics-ok.ache" > "$T/ache-self.ast"
+diff "$T/ache-seed.ast" "$T/ache-self.ast"
+"$SEED" emit-c "$T/ache-generics-ok.ache" > "$T/ache-generics-ok.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-generics-ok" "$T/ache-generics-ok.c"
+[ "$($TO "$T/ache-generics-ok")" = "1
+hi
+2
+3
+5
+3
+x
+y
+1
+4
+6
+20" ] || { echo "FAIL generics output"; $TO "$T/ache-generics-ok"; exit 1; }
+"$SEED" pack "$T/ache-generics-ok.ache" "$T/ache-generics-ok.acheb" > /dev/null
+"$SEED" info "$T/ache-generics-ok.acheb" > /dev/null
+"$SEED" dump "$T/ache-generics-ok.acheb" > "$T/ache-generics-ok.dump"
+diff "$T/ache-seed.ast" "$T/ache-generics-ok.dump"
+grep -qF '(tparam' "$T/ache-generics-ok.dump" || { echo "FAIL tparam node lost in pack"; exit 1; }
+grep -qF '(typeapp' "$T/ache-generics-ok.dump" || { echo "FAIL typeapp node lost in pack"; exit 1; }
+# a map annotation packs and reads back (the loader once omitted
+# the map type shape and called its own module corrupt)
+printf 'fn main() { let m: map[string,int] = map_new() print(map_len(m)) }\n' > "$T/ache-mapann.ache"
+check_diff "$T/ache-mapann.ache"
+emit_diff "$T/ache-mapann.ache"
+"$SEED" pack "$T/ache-mapann.ache" "$T/ache-mapann.acheb" > /dev/null
+"$SEED" info "$T/ache-mapann.acheb" > /dev/null
+for src in \
+  'fn same[T](x: T, y: T) -> T { return x } fn main() { print(same(1, "s")) }' \
+  'fn get[T](o: Option[T]) -> int { return 0 } fn main() { print(get(None)) }' \
+  'fn make[T](x: int) -> T { return x } fn main() { print(1) }' \
+  'struct Box[T] { v: int } fn main() { print(1) }' \
+  'struct Box[T] { v: T } fn main() { let b: Box[Box[int]] = Box(Box(1)) print(b.v.v) }' \
+  'fn id[T](x: T) -> T { return x } fn main() { print(id[int,string](1)) }' \
+  'struct Box[T] { v: T } fn f(b: Box) -> int { return 1 } fn main() { print(1) }' \
+  'fn id[T](x: Nope) -> T { return x } fn main() { print(1) }' \
+  'fn id[T,T](x: T) -> T { return x } fn main() { print(1) }' \
+  'fn id[int](x: int) -> int { return x } fn main() { print(1) }' \
+  'struct T { v: int } fn id[T](x: T) -> T { return x } fn main() { print(1) }' \
+  'fn id[T](x: T) -> T { let T = 1 return x } fn main() { print(id(1)) }' \
+  'struct Node[T] { next: Node[T], v: T } fn main() { print(1) }' \
+  'struct Box[T] { v: T } fn main() { let b: Box[int] = Box("s") print(b.v) }' \
+  'struct Box[T] { v: T } fn f(b: Box[int]) -> int { return b.v } fn main() { print(f(Box("s"))) }' \
+  'fn id[T](x: T) -> T { return x } fn main() { print(id[int]("s")) }' \
+  'fn inc[T](x: T) -> T { return x + 1 } fn main() { print(inc("s")) }' \
+  'fn main[T](x: T) { print(1) }' \
+  'fn id[T](x: T) -> T { return x } fn id(x: int) -> int { return x } fn main() { print(1) }' \
+  'fn main() { print(nope[int](1)) }' \
+  'struct Pair[T,U] { a: T, b: U } fn main() { let p = Pair(1) print(p.a) }' \
+  'struct Box[T] { v: Option[T] } fn main() { let b = Box(Some(1)) print(1) }' \
+  'fn get[T](x: T) -> T { return later } let a = get(1) let later = 2 fn main() { print(a) }'; do
+    printf '%s\n' "$src" > "$T/ache-generics-bad.ache"
+    expect_fail 1 "bad generics program accepted: $src" "$SEED" check "$T/ache-generics-bad.ache" 2>/dev/null
+    check_diff "$T/ache-generics-bad.ache"
+    emit_diff "$T/ache-generics-bad.ache"
+done
+printf 'fn same[T](x: T, y: T) -> T {\n    return x\n}\nfn main() {\n    print(same(1, "s"))\n}\n' > "$T/ache-diag-generics.ache"
+diag_golden generics 5:11 "$T/ache-diag-generics.ache"
 for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
          "$T/ache-diag-wordenum.ache" "$T/ache-diag-wordfield.ache" \
          "$T/ache-diag-wordvariant.ache" "$T/ache-diag-wordbind.ache"; do
