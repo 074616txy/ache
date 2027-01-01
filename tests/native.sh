@@ -6457,6 +6457,56 @@ reserved name void|fn main() -> int { let void = 1 return 0 }
 reserved name Err|fn main() -> int { for Err in 0..3 { print(Err) } return 0 }
 EOF
 echo "PASS native reserved word rejections"
+# Let annotations are validated by kind in lower, never ignored:
+# matching ones compile and run (including [] as a string array),
+# mismatched or unknown ones reject, and a bool annotation
+# rejects because kind 1 cannot tell bool from int -- the seed
+# checker accepts that one, so it is not in the table below.
+cat >annot.ache <<'EOF'
+let mut g: [string] = []
+fn main() -> int {
+    let a: int = 40
+    let b: float = 1.5
+    let c: string = "s"
+    let d: [int] = [1, 2]
+    let mut e: [string] = []
+    push(e, c)
+    push(g, e[0])
+    print(a + d[1])
+    print(g[0])
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 annot.ache annot.bin
+timeout 30 env -i PATH=/none ./annot.bin >"$tmp/out"
+printf '42\ns\n' | cmp - "$tmp/out"
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >annotbad.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 annotbad.ache annotbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e annotbad.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $name" "$tmp/err"
+    if "$tmp/seed" check annotbad.ache </dev/null >/dev/null 2>&1; then
+        echo "seed checker accepted annotation shape: $src"
+        exit 1
+    fi
+done <<'EOF'
+annotation type string|fn main() -> int { let x: string = 1 return 0 }
+annotation type float|fn main() -> int { let x: float = 1 return 0 }
+annotation type [string]|fn main() -> int { let x: [string] = [1] return 0 }
+annotation type int|let g: int = "hi" fn main() -> int { return 0 }
+type Nope|fn main() -> int { let x: Nope = 1 return 0 }
+type [float]|fn main() -> int { let x: [float] = [1.5] return 0 }
+EOF
+printf '%s\n' 'fn main() -> int { let x: bool = true return 0 }' >annotbool.ache
+"$tmp/seed" check annotbool.ache >/dev/null
+status=0
+timeout 30 env -i PATH=/none ./N3 annotbool.ache annotbool.unsupported \
+    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -e annotbool.unsupported && ! -s "$tmp/out" ]]
+grep -Fxq 'native subset: bool annotation' "$tmp/err"
+echo "PASS native let annotation validation"
 # Known subset limits must reject cleanly: rc 1, no output file.
 for f in check emit; do
     status=0

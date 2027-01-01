@@ -1598,6 +1598,45 @@ printf 'enum E {\n    A(int),\n    B\n}\nfn main() {\n    let e = E.A(1)\n    pr
 diag_golden wordbind 8:13 "$T/ache-diag-wordbind.ache"
 printf 'enum E {\n    A(int),\n    B\n}\nfn main() {\n    let e = E.A(1)\n    print(match e {\n        E.A(len) => len,\n        E.B => 0\n    })\n}\n' > "$T/ache-diag-reservedbind.ache"
 diag_golden reservedbind 8:13 "$T/ache-diag-reservedbind.ache"
+# Let annotations: exact match, no coercion (an int value does
+# not bind to a float annotation, as assignment already rules),
+# anchored at the type token. [float]/[bool] and struct/map
+# spellings are unknown types: no tag exists for them yet.
+printf 'fn main() {\n    let x: float = 1\n    print(x)\n}\n' > "$T/ache-diag-annotmismatch.ache"
+diag_golden annotmismatch 2:12 "$T/ache-diag-annotmismatch.ache"
+printf 'fn main() {\n    let xs: [float] = [1.5]\n    print(xs[0])\n}\n' > "$T/ache-diag-annotarrfloat.ache"
+diag_golden annotarrfloat 2:13 "$T/ache-diag-annotarrfloat.ache"
+printf 'let g: int = "hi"\nfn main() {\n    print(g)\n}\n' > "$T/ache-diag-annotglobal.ache"
+diag_golden annotglobal 1:8 "$T/ache-diag-annotglobal.ache"
+printf 'struct P { x: int }\nfn main() {\n    let p: P = P(1)\n    print(p.x)\n}\n' > "$T/ache-diag-annotstruct.ache"
+diag_golden annotstruct 3:12 "$T/ache-diag-annotstruct.ache"
+printf 'fn main() {\n    let x: Nope = 1\n    print(x)\n}\n' > "$T/ache-diag-annotunknown.ache"
+diag_golden annotunknown 2:12 "$T/ache-diag-annotunknown.ache"
+# Annotated bindings that check: every included type, mut, a
+# global, and [] binding as a string array under its annotation.
+printf 'let mut g: [string] = []\nfn main() {\n    let a: int = 40\n    let b: float = 1.5\n    let c: bool = true\n    let d: string = "s"\n    let e: [int] = [1, 2]\n    let mut f: [string] = []\n    push(f, d)\n    push(g, f[0])\n    print(a + e[1])\n    print(g[0])\n}\n' > "$T/ache-annot-ok.ache"
+check_diff "$T/ache-annot-ok.ache"
+emit_diff "$T/ache-annot-ok.ache"
+"$SEED" parse "$T/ache-annot-ok.ache" > "$T/ache-seed.ast"
+"$T/ache-parse" "$T/ache-annot-ok.ache" > "$T/ache-self.ast"
+diff "$T/ache-seed.ast" "$T/ache-self.ast"
+"$SEED" emit-c "$T/ache-annot-ok.ache" > "$T/ache-annot-ok.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-annot-ok" "$T/ache-annot-ok.c"
+[ "$("$T/ache-annot-ok")" = "42
+s" ] || { echo "FAIL annotated program output"; exit 1; }
+# Annotations survive pack: info and dump read them back, and a
+# crafted module whose annotation names no type is corrupt,
+# however good its checksums are.
+"$SEED" pack "$T/ache-annot-ok.ache" "$T/ache-annot-ok.acheb" > /dev/null
+"$SEED" info "$T/ache-annot-ok.acheb" > /dev/null
+"$SEED" dump "$T/ache-annot-ok.acheb" > "$T/ache-annot-ok.dump"
+grep -q '(ident string)' "$T/ache-annot-ok.dump" || { echo "FAIL annotation lost in pack"; exit 1; }
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\012\135\173\005\326\001\030\174\224\311\321\003\011\077\167\047\254\003\001\170\001\061\004\116\157\160\145\000\000\001\001\000\001\005\000\001\005\001\002\023\000\001\011\002\000\022\000\001\010\003\000\064\022\000\000\000\000\000\000\004' > "$T/ache-badannot1.acheb"
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\013\135\113\050\313\001\036\315\133\073\176\003\011\251\107\040\333\003\001\170\001\061\005\146\154\157\141\164\000\000\001\001\000\001\005\000\001\005\001\002\023\000\001\011\002\000\030\000\001\010\000\001\022\000\001\011\003\000\064\022\000\000\000\000\000\000\005' > "$T/ache-badannot2.acheb"
+for f in badannot1 badannot2; do
+    expect_fail 1 "crafted bad annotation accepted" "$SEED" info "$T/ache-"$f.acheb 2>/dev/null
+    expect_fail 1 "crafted bad annotation dumped" "$SEED" dump "$T/ache-"$f.acheb 2>/dev/null
+done
 for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
          "$T/ache-diag-wordenum.ache" "$T/ache-diag-wordfield.ache" \
          "$T/ache-diag-wordvariant.ache" "$T/ache-diag-wordbind.ache"; do
