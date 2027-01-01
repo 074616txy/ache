@@ -429,6 +429,42 @@ for cmd in info dump; do
     rc=0; "$SEED" $cmd "$T/ache-padvarint.acheb" > "$T/ache-corrupt.out" 2> "$T/ache-corrupt.err" || rc=$?
     [ $rc -eq 1 ] && [ ! -s "$T/ache-corrupt.out" ] && grep -q "non-canonical varint" "$T/ache-corrupt.err" || { echo "FAIL padvarint $cmd rc=$rc"; exit 1; }
 done
+# the header bytes are not CRC-covered, so they are the only guard
+# against reading a future format as this one: a version other
+# than 5 and any nonzero flags byte reject for info and dump
+# alike, with empty stdout, however good the sections are.
+# Trailing bytes after the last section and a file too short to
+# hold a header reject the same way, and a string count past the
+# 1,000,000 limit FORMAT.md states is corrupt however short the
+# section claiming it is
+cp "$T/ache-fib.acheb" "$T/ache-version6.acheb"
+printf '\006' | dd of="$T/ache-version6.acheb" bs=1 seek=8 conv=notrunc 2>/dev/null
+cp "$T/ache-fib.acheb" "$T/ache-flags1.acheb"
+printf '\001' | dd of="$T/ache-flags1.acheb" bs=1 seek=9 conv=notrunc 2>/dev/null
+cp "$T/ache-fib.acheb" "$T/ache-trailing.acheb"
+printf 'X' >> "$T/ache-trailing.acheb"
+head -c 8 "$T/ache-fib.acheb" > "$T/ache-magiconly.acheb"
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\003\073\064\253\150\001\006\361\254\274\010\003\011\070\044\016\221\301\204\075\000\000\001\001\000\000\000\000\000\000\000\000\000\000\001' > "$T/ache-bigcount.acheb"
+for cmd in info dump; do
+    rc=0; "$SEED" $cmd "$T/ache-version6.acheb" > "$T/ache-corrupt.out" 2> "$T/ache-corrupt.err" || rc=$?
+    [ $rc -eq 1 ] && [ ! -s "$T/ache-corrupt.out" ] && grep -q "unsupported module version 6" "$T/ache-corrupt.err" || { echo "FAIL module version $cmd rc=$rc"; exit 1; }
+    rc=0; "$SEED" $cmd "$T/ache-flags1.acheb" > "$T/ache-corrupt.out" 2> "$T/ache-corrupt.err" || rc=$?
+    [ $rc -eq 1 ] && [ ! -s "$T/ache-corrupt.out" ] && grep -q "unknown module flags 1" "$T/ache-corrupt.err" || { echo "FAIL module flags $cmd rc=$rc"; exit 1; }
+    rc=0; "$SEED" $cmd "$T/ache-trailing.acheb" > "$T/ache-corrupt.out" 2> "$T/ache-corrupt.err" || rc=$?
+    [ $rc -eq 1 ] && [ ! -s "$T/ache-corrupt.out" ] && grep -q "trailing bytes" "$T/ache-corrupt.err" || { echo "FAIL module trailing $cmd rc=$rc"; exit 1; }
+    rc=0; "$SEED" $cmd "$T/ache-magiconly.acheb" > "$T/ache-corrupt.out" 2> "$T/ache-corrupt.err" || rc=$?
+    [ $rc -eq 1 ] && [ ! -s "$T/ache-corrupt.out" ] && [ -s "$T/ache-corrupt.err" ] || { echo "FAIL module truncated $cmd rc=$rc"; exit 1; }
+    rc=0; "$SEED" $cmd "$T/ache-bigcount.acheb" > "$T/ache-corrupt.out" 2> "$T/ache-corrupt.err" || rc=$?
+    [ $rc -eq 1 ] && [ ! -s "$T/ache-corrupt.out" ] && grep -q "string count" "$T/ache-corrupt.err" || { echo "FAIL module string count $cmd rc=$rc"; exit 1; }
+done
+# pack and info report the module they wrote/read: pin both
+# lines whole, not just the version and hash greps above
+[ "$("$SEED" pack "$T/ache-fnv.ache" "$T/ache-fnv2.acheb")" = "$T/ache-fnv2.acheb: 94 bytes (source 23), 3 strings, crc32 9cb57158" ] || { echo "FAIL pack report line"; exit 1; }
+[ "$("$SEED" info "$T/ache-fnv.acheb")" = "  module version: 5
+  section 0 type=2 offset=29 length=14 crc32=45137166 ok
+  section 1 type=1 offset=43 length=42 crc32=9cb57158 ok
+  section 2 type=3 offset=85 length=9 crc32=9a9788bd ok
+  source fnv1a64: 04b8b83fb22573fe" ] || { echo "FAIL info report"; "$SEED" info "$T/ache-fnv.acheb"; exit 1; }
 # many shallow unary ops must not trip the nesting limit
 { echo 'fn main() {'; i=0; while [ $i -lt 300 ]; do echo '    print(-1)'; i=$((i+1)); done; echo '}'; } > "$T/ache-unary.ache"
 "$SEED" parse "$T/ache-unary.ache" > /dev/null
