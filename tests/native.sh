@@ -6435,6 +6435,30 @@ awk '/^=== /{close(f); f = $2; gsub("/", "-", f); f = "reject/" f ".ache"
 cases=0
 for f in reject/*.ache; do
     seed_reject "$f"
+# Reserved words held for the type foundation are rejected by
+# lower too, in every declaration position it lowers, so
+# unchecked source cannot slip one past the native compiler.
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >wordbad.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build wordbad.ache -o wordbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e wordbad.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $name" "$tmp/err"
+    if "$tmp/seed" check wordbad.ache </dev/null >/dev/null 2>&1; then
+        echo "seed checker accepted reserved word shape: $src"
+        exit 1
+    fi
+done <<'EOF'
+reserved name map|fn map() -> int { return 1 } fn main() -> int { return 0 }
+reserved name never|fn f(never: int) -> int { return never } fn main() -> int { return 0 }
+reserved name array|let array = 1 fn main() -> int { return 0 }
+reserved name void|fn main() -> int { let void = 1 return 0 }
+reserved name Err|fn main() -> int { for Err in 0..3 { print(Err) } return 0 }
+EOF
+echo "PASS native reserved word rejections"
+# Known subset limits must reject cleanly: rc 1, no output file.
+for f in check emit; do
     status=0
     timeout 30 env -i PATH=/none ./check.bin "$f" \
         >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?

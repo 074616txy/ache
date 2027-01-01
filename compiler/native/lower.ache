@@ -111,6 +111,21 @@ fn trap(msg: string) -> int {
     return trap_labels[i]
 }
 
+// Names held for the type foundation; the checker rejects them
+// in every declaration position, and lower repeats the guard so
+// unchecked source cannot slip a declaration past it. Match
+// binders and struct/enum declarations have no lowering yet and
+// already fail as unsupported.
+fn check_reserved_word(name: string) {
+    let names = ["map", "Option", "Result", "Ok", "Err",
+                 "void", "never", "array"]
+    for n in names {
+        if n == name {
+            fail_native("reserved name " + name)
+        }
+    }
+}
+
 fn pool(s: string) -> int {
     let l = label_new()
     push(pool_words, s)
@@ -3245,6 +3260,7 @@ fn loop_native(i: int) {
         when_zero(loop_end)
     } else {
         check_decl_name(ntext[i])
+        check_reserved_word(ntext[i])
         let range = nkind[a] == "bin" && ntext[a] == ".."
         let mut kind = 1
         let mut arr = 0
@@ -3323,6 +3339,7 @@ fn stmt_native(i: int) {
         locals_truncate_native(saved)
     } else if k == "let" {
         check_decl_name(ntext[i])
+        check_reserved_word(ntext[i])
         native_check_assign_alias(a, " ")
         if nflag[i] == 1 && native_aliases_immutable(a, " ") {
             fail_native("cannot bind a mutable alias of an " +
@@ -7562,6 +7579,7 @@ fn collect_native(prog: int) {
     while i >= 0 {
         if nkind[i] == "fn" {
             check_top_name(ntext[i])
+            check_reserved_word(ntext[i])
             push(functions_native, ntext[i])
             push(fn_labels, label_new())
             let mut ret = 7
@@ -7571,6 +7589,7 @@ fn collect_native(prog: int) {
                 if ntext[p] == "->" { ret = native_type(ntext[nchild[p]]) }
                 else {
                     check_decl_name(ntext[p])
+                    check_reserved_word(ntext[p])
                     ar += 1
                     push(param_kinds, native_type(ntext[nchild[p]]))
                 }
@@ -7582,6 +7601,7 @@ fn collect_native(prog: int) {
             push(fn_param_at, len(param_kinds) - ar)
         } else if nkind[i] == "let" {
             check_top_name(ntext[i])
+            check_reserved_word(ntext[i])
             push(globals_native, ntext[i])
             // Placeholder kind, replaced by the initializer's kind
             // during the init phase; the checker rejects reading a
