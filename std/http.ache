@@ -98,7 +98,10 @@
 //   by precedence, because the two readings are how request
 //   smuggling happens. http_keep_alive(version, headers) ->
 //   bool applies the Connection tokens over the version
-//   default (1.1 keeps alive, 1.0 and 0.9 close).
+//   default (1.1 keeps alive, 1.0 closes unless asked, 0.9
+//   always closes). Framing is headers only: the no-body
+//   rules for HEAD responses and 1xx, 204 and 304 statuses
+//   are the caller's to apply before reading a body.
 // - Chunked bodies: http_decode_chunked(s) -> HttpChunked and
 //   http_decode_chunked_at(s, offset) -> HttpChunked decode a
 //   whole chunked body starting at offset (pass a head's
@@ -106,7 +109,9 @@
 //   trailers is a normalized header block, and consumed is the
 //   offset just past the final blank line, so a pipelined next
 //   message starts there. Chunk extensions after ";" are
-//   checked for control bytes and ignored. "incomplete
+//   checked for control bytes and ignored. Trailers carrying
+//   Content-Length, Transfer-Encoding, Host or Trailer are
+//   rejected, here and in http_chunk_end. "incomplete
 //   chunked body" is the retry-with-more-bytes error, as with
 //   heads. http_encode_chunked(body) -> string frames a whole
 //   body as one chunk plus the terminator (an empty body is
@@ -178,7 +183,8 @@
 //   incomplete errors are the retry signal, and reparsing a
 //   growing buffer is quadratic in the worst case. Header
 //   accessors rescan the block each call, linear in its size.
-// - Caps, mirroring Python's http.client: a start line or
+// - Caps, in the spirit of Python's http.client limits: a
+//   start line or
 //   header line over 65536 bytes and more than 100 header
 //   lines are errors, as is a whole head over 1048576 bytes.
 //   Trailer blocks get the same line and count caps. A chunk
@@ -191,7 +197,8 @@
 //   binary framings with no start line to parse, and a head
 //   claiming them is an error, where Python raises
 //   UnknownProtocol. A 0.9 head is accepted syntactically even
-//   though a real 0.9 response has no head at all.
+//   though a real 0.9 response has no head at all; the
+//   two-word simple-request form with no version is not.
 // - Header values are bytes: obs-text (bytes from 0x80 up)
 //   passes through raw, with no charset decoding and no
 //   RFC 8187 parameter decoding. Header names are tokens, so
@@ -200,8 +207,10 @@
 //   any visible-ASCII run is a target, unknown status codes
 //   and unknown headers parse fine. Method, target and header
 //   policy is the caller's.
-// - The native subset has no structs, so this file is for the
-//   C backend, like url.ache and encoding.ache.
+// - This file is C-backend only today: the native subset has
+//   no structs, so concatenating it excludes a program from
+//   that subset even if the http functions go unused, like
+//   url.ache and encoding.ache.
 //
 // Errors: malformed message text is a value, never a trap.
 // Error strings name the problem and carry an offset, and never
@@ -513,18 +522,19 @@ fn http_valid_version(v: string) -> bool {
 // offset of the first non-empty line, or -1 when the string is
 // only empty lines or runs out mid-line.
 fn http_start_offset(s: string) -> int {
-    let mut p = 0
-    while p < len(s) {
-        let next = http_line_next(s, p)
-        if next < 0 {
-            return p
-        }
-        if http_line_at(s, p) != "" {
-            return p
-        }
-        p = next
+    // At most one empty line is skipped, the RFC 9112 minimum;
+    // a second one is the start line, and it will not parse.
+    if len(s) == 0 {
+        return -1
     }
-    return -1
+    let next = http_line_next(s, 0)
+    if next >= 0 && http_line_at(s, 0) == "" {
+        if next >= len(s) {
+            return -1
+        }
+        return next
+    }
+    return 0
 }
 
 fn http_parse_request(s: string) -> HttpHead {
@@ -613,6 +623,9 @@ fn http_parse_response(s: string) -> HttpHead {
     }
     let status = (byte_at(rest, 0) - 48) * 100 +
         (byte_at(rest, 1) - 48) * 10 + byte_at(rest, 2) - 48
+    if status < 100 {
+        return http_head_err("invalid status code", start + sp1 + 1)
+    }
     let mut reason = ""
     if len(rest) > 3 {
         if byte_at(rest, 3) != 32 {
@@ -910,6 +923,9 @@ fn http_framing(headers: string) -> string {
         return "invalid"
     }
     let te = http_header_tokens(headers, "transfer-encoding")
+    if http_header_has(headers, "transfer-encoding") && te == "" {
+        return "invalid"
+    }
     if te != "" {
         if cl >= 0 {
             return "invalid"
@@ -937,6 +953,9 @@ fn http_framing(headers: string) -> string {
 }
 
 fn http_keep_alive(version: string, headers: string) -> bool {
+    if version == "0.9" {
+        return false
+    }
     if http_has_token(headers, "connection", "close") {
         return false
     }
@@ -995,6 +1014,14 @@ fn http_decode_chunked_at(s: string, offset: int) -> HttpChunked {
             return http_chunked_err(
                 "bare carriage return in chunk size", p)
         }
+        if len(line) > 0 {
+            let first = byte_at(line, 0)
+            let last = byte_at(line, len(line) - 1)
+            if first == 32 || first == 9 || last == 32 ||
+                    last == 9 {
+                return http_chunked_err("invalid chunk size", p)
+            }
+        }
         let semi = index_of(line, ";")
         let mut size_text = line
         if semi >= 0 {
@@ -1038,6 +1065,10 @@ fn http_decode_chunked_at(s: string, offset: int) -> HttpChunked {
                 }
                 return http_chunked_err(h.error, h.offset)
             }
+            if http_trailer_framing(h.headers) {
+                return http_chunked_err(
+                    "framing header in trailers", p)
+            }
             return HttpChunked(true, join(parts, ""), h.headers,
                 h.consumed, "", -1)
         }
@@ -1073,10 +1104,23 @@ fn http_encode_chunk(data: string) -> string {
     return http_hex_of(len(data)) + "\r\n" + data + "\r\n"
 }
 
+// Trailers must not carry framing or routing fields; a
+// trailer Content-Length must never retroactively change the
+// body length a reader already consumed.
+fn http_trailer_framing(headers: string) -> bool {
+    return http_header_has(headers, "content-length") ||
+        http_header_has(headers, "transfer-encoding") ||
+        http_header_has(headers, "host") ||
+        http_header_has(headers, "trailer")
+}
+
 fn http_chunk_end(trailers: string) -> HttpResult {
     let h = http_normalize_headers(trailers)
     if !h.ok {
         return h
+    }
+    if http_trailer_framing(h.value) {
+        return http_result_err("framing header in trailers", 0)
     }
     if h.value == "" {
         return http_result_ok("0\r\n\r\n")
