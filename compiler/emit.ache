@@ -4515,23 +4515,24 @@ fn gen_call(idx: int) {
             w(")")
             return
         }
+        if ty == 0 || ty == 5 {
+            w("ache_print_int((int64_t)(")
+            gen_expr(argi)
+            w("))")
+            return
+        }
         // a float prints exactly as str_float formats it
         // (shortest round-trip), never %g's six digits
-        let mut fmt = "%lld"
+        let mut fmt = "%d"
         if ty == 1 {
             fmt = "%s"
-        } else if ty == 2 {
-            fmt = "%d"
         }
         w("printf(\"" + fmt + "\\n\", ")
         if ty == 1 {
             w("ache_str_float(")
         }
-        if ty == 0 || ty == 5 {
-            w("(long long)(")
-        }
         gen_expr(argi)
-        if ty == 1 || ty == 0 || ty == 5 {
+        if ty == 1 {
             w(")")
         }
         w(")")
@@ -4709,6 +4710,15 @@ fn gen_call(idx: int) {
     if nkind[f] == "ident" && ntext[f] == "eprint" {
         let argi = nnext[f]
         let ty = infer(argi)
+        if ty == 0 || ty == 5 {
+            // ache_eprint_int flushes stdout after the argument
+            // has evaluated, keeping print/eprint order when
+            // both streams land in one file
+            w("ache_eprint_int((int64_t)(")
+            gen_expr(argi)
+            w("))")
+            return
+        }
         let mut fmt = "%lld"
         if ty == 3 || ty == 1 {
             fmt = "%s"
@@ -5663,7 +5673,62 @@ fn emit_prelude() {
     w("  if (c < 1 || c > 255) { fprintf(stderr, \"chr out of range\\n\"); exit(1); }\n")
     w("  char* r = malloc(2); r[0] = (char)c; r[1] = 0; return r;\n")
     w("}\n")
-    w("static __attribute__((unused)) const char* ache_str(int64_t v) { char* r = malloc(32); snprintf(r, 32, \"%lld\", (long long)v); return r; }\n")
+    w("/* Integer formatting by hand: snprintf(\"%lld\") and\n")
+    w("   printf(\"%lld\\n\") cost 100ns and 50ns a call in format parsing\n")
+    w("   alone, and str() and print(int) are the two most common ways\n")
+    w("   a program turns a number into text. Digits are generated\n")
+    w("   least-significant first into a stack buffer; print writes\n")
+    w("   the buffer and its newline in one fwrite. */\n")
+    w("static int ache_fmt_int(int64_t v, char* buf) {\n")
+    w("  static const char pairs[] =\n")
+    w("    \"0001020304050607080910111213141516171819\"\n")
+    w("    \"2021222324252627282930313233343536373839\"\n")
+    w("    \"4041424344454647484950515253545556575859\"\n")
+    w("    \"6061626364656667686970717273747576777879\"\n")
+    w("    \"8081828384858687888990919293949596979899\";\n")
+    w("  char tmp[20]; int n = 0;\n")
+    w("  uint64_t u = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;\n")
+    w("  while (u >= 100) {\n")
+    w("    uint64_t q = u / 100;\n")
+    w("    unsigned r = (unsigned)(u - q * 100);\n")
+    w("    tmp[n++] = pairs[r * 2 + 1];\n")
+    w("    tmp[n++] = pairs[r * 2];\n")
+    w("    u = q;\n")
+    w("  }\n")
+    w("  if (u >= 10) {\n")
+    w("    tmp[n++] = pairs[u * 2 + 1];\n")
+    w("    tmp[n++] = pairs[u * 2];\n")
+    w("  } else {\n")
+    w("    tmp[n++] = (char)('0' + u);\n")
+    w("  }\n")
+    w("  char* o = buf;\n")
+    w("  if (v < 0) *o++ = '-';\n")
+    w("  while (n) *o++ = tmp[--n];\n")
+    w("  *o = 0;\n")
+    w("  return (int)(o - buf);\n")
+    w("}\n")
+    w("static __attribute__((unused)) const char* ache_str(int64_t v) {\n")
+    w("  char buf[24];\n")
+    w("  int n = ache_fmt_int(v, buf);\n")
+    w("  char* r = malloc((size_t)n + 1);\n")
+    w("  memcpy(r, buf, (size_t)n + 1);\n")
+    w("  return r;\n")
+    w("}\n")
+    w("static __attribute__((unused)) int ache_print_int(int64_t v) {\n")
+    w("  char buf[24];\n")
+    w("  int n = ache_fmt_int(v, buf);\n")
+    w("  buf[n] = '\\n';\n")
+    w("  return (int)fwrite(buf, 1, (size_t)n + 1, stdout);\n")
+    w("}\n")
+    w("static __attribute__((unused)) int ache_eprint_int(int64_t v) {\n")
+    w("  /* flush stdout first so print/eprint keep their order when\n")
+    w("     both streams land in one file, as the fprintf form did */\n")
+    w("  fflush(stdout);\n")
+    w("  char buf[24];\n")
+    w("  int n = ache_fmt_int(v, buf);\n")
+    w("  buf[n] = '\\n';\n")
+    w("  return (int)fwrite(buf, 1, (size_t)n + 1, stderr);\n")
+    w("}\n")
     w("static __attribute__((unused)) int64_t ache_parse_int(const char* s) {\n")
     w("  const char* p = s;\n")
     w("  while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n")
