@@ -924,6 +924,8 @@ static int infer(int idx) {
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"remove_dir",10)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"copy_file",9)) return TY_BOOL;
+                if (nodes[f].n==12 && !strncmp(nodes[f].s,"strip_prefix",12)) return TY_STR;
+                if (nodes[f].n==12 && !strncmp(nodes[f].s,"strip_suffix",12)) return TY_STR;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"ends_with",9)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) return TY_STR;
@@ -1676,6 +1678,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==14 && !strncmp(nodes[f].s,"parse_float_or",14)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"parse_float",11)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"str_float",9)) ||
+                        (nodes[f].n==12 && !strncmp(nodes[f].s,"strip_prefix",12)) ||
+                        (nodes[f].n==12 && !strncmp(nodes[f].s,"strip_suffix",12)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"starts_with",11)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"contains",8)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"index_of",8)) ||
@@ -3008,6 +3012,7 @@ static void check_expr(int idx) {
                     {"parse_int_or",2,{TY_STR,TY_INT,0}}, {"parse_float_or",2,{TY_STR,TY_FLOAT,0}},
                     {"str_float",1,{TY_FLOAT,0,0}},
                     {"starts_with",2,{TY_STR,TY_STR,0}},
+                    {"strip_prefix",2,{TY_STR,TY_STR,0}}, {"strip_suffix",2,{TY_STR,TY_STR,0}},
                     {"index_of_from",3,{TY_STR,TY_STR,TY_INT}},
                     {"is_digit",1,{TY_INT,0,0}}, {"is_alpha",1,{TY_INT,0,0}},
                     {"is_space",1,{TY_INT,0,0}},
@@ -3250,6 +3255,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "trim_start", "trim_end",
         "round", "trunc",
         "lines",
+        "strip_prefix", "strip_suffix",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","gcd","lcm","sort_strings","reverse","list_dir",
@@ -4326,6 +4332,22 @@ static void gen_program(int prog) {
            "  return ache_try_parse_float(s, &v) ? v : d;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_starts_with(const char* s, const char* p) { return !strncmp(s, p, (size_t)ache_str_len(p)); }\n"
+           "/* strip_prefix/strip_suffix remove one exact affix, the\n"
+           "   counterpart of starts_with/ends_with: a string without\n"
+           "   the affix (an affix longer than the string included)\n"
+           "   passes through unchanged, and an empty affix is the\n"
+           "   identity, mirroring starts_with(s, \"\"). Byte semantics,\n"
+           "   like slice. Removing the whole string gives \"\". */\n"
+           "static __attribute__((unused)) const char* ache_strip_prefix(const char* s, const char* p) {\n"
+           "  size_t n = (size_t)ache_str_len(s), m = (size_t)ache_str_len(p);\n"
+           "  if (m > n || memcmp(s, p, m)) return s;\n"
+           "  char* r = malloc(n - m + 1); memcpy(r, s + m, n - m); r[n - m] = 0; return r;\n"
+           "}\n"
+           "static __attribute__((unused)) const char* ache_strip_suffix(const char* s, const char* p) {\n"
+           "  size_t n = (size_t)ache_str_len(s), m = (size_t)ache_str_len(p);\n"
+           "  if (m > n || memcmp(s + n - m, p, m)) return s;\n"
+           "  char* r = malloc(n - m + 1); memcpy(r, s, n - m); r[n - m] = 0; return r;\n"
+           "}\n"
            "static __attribute__((unused)) bool ache_contains(const char* s, const char* p) { return strstr(s, p) != 0; }\n"
            "static __attribute__((unused)) int64_t ache_index_of(const char* s, const char* p) { const char* hit = strstr(s, p); return hit ? hit - s : -1; }\n"
            "/* index_of_from(s, p, start): first hit at or after start,\n"

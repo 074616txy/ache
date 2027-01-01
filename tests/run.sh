@@ -3606,6 +3606,42 @@ check_diff "$T/ache-reject.ache"
 reject "starts_with int arg" 'fn main() { print(starts_with("a", 1)) }'
 check_diff "$T/ache-reject.ache"
 reject "starts_with redefinition" 'fn starts_with(a: string, b: string) -> bool { return true } fn main() { }'
+# strip_prefix/strip_suffix remove one exact affix: a miss, an
+# over-long affix and an empty affix all pass the string through
+# unchanged, the whole string strips to empty, only one copy of a
+# repeated affix goes, and matching is case-sensitive byte work.
+printf 'fn main() { print(strip_prefix("hello.ache", "hello.")) print(strip_prefix("hello", "x")) print(strip_prefix("hi", "hello")) print(strip_prefix("hello", "")) print(len(strip_prefix("hello", "hello"))) print(strip_prefix("aaa", "a")) print(strip_prefix("Hello", "hello")) print(len(strip_prefix("", ""))) print(strip_suffix("hello.ache", ".ache")) print(strip_suffix("hello", "x")) print(strip_suffix("hi", "hello")) print(strip_suffix("hello", "")) print(len(strip_suffix("hello", "hello"))) print(strip_suffix("aaa", "a")) print(strip_suffix("file.tar.gz", ".gz")) print(strip_prefix(strip_suffix("src/main.ache", ".ache"), "src/")) }\n' > "$T/ache-strip.ache"
+"$SEED" emit-c "$T/ache-strip.ache" > "$T/ache-strip.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-strip" "$T/ache-strip.c"
+[ "$("$T/ache-strip")" = "ache
+hello
+hi
+hello
+0
+aa
+Hello
+0
+hello
+hello
+hi
+hello
+0
+aa
+file.tar
+main" ] || { echo "FAIL strip_prefix/strip_suffix"; exit 1; }
+check_diff "$T/ache-strip.ache"
+emit_diff "$T/ache-strip.ache"
+reject "strip_prefix arity" 'fn main() { print(strip_prefix("a")) }'
+check_diff "$T/ache-reject.ache"
+reject "strip_prefix int arg" 'fn main() { print(strip_prefix("a", 1)) }'
+check_diff "$T/ache-reject.ache"
+reject "strip_prefix redefinition" 'fn strip_prefix(a: string, b: string) -> string { return a } fn main() { }'
+check_diff "$T/ache-reject.ache"
+reject "strip_suffix arity" 'fn main() { print(strip_suffix("a")) }'
+check_diff "$T/ache-reject.ache"
+reject "strip_suffix int arg" 'fn main() { print(strip_suffix("a", 1)) }'
+check_diff "$T/ache-reject.ache"
+reject "strip_suffix redefinition" 'fn strip_suffix(a: string, b: string) -> string { return a } fn main() { }'
 check_diff "$T/ache-reject.ache"
 # index_of: byte index of the first hit (consistent with byte_at
 # and slice), -1 when absent, 0 for an empty needle like contains

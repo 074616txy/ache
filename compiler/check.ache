@@ -1080,8 +1080,8 @@ fn builtin_ret(name: string) -> int {
     if name == "read_file" || name == "arg" || name == "slice" ||
        name == "chr" || name == "str" || name == "join" ||
        name == "trim" || name == "trim_start" || name == "trim_end" ||
-       name == "trim_chars" || name == "pad_left" ||
-       name == "pad_right" || name == "upper" ||
+       name == "trim_chars" || name == "pad_left" || name == "pad_right" ||
+       name == "upper" || name == "strip_prefix" || name == "strip_suffix" ||
        name == "lower" || name == "replace" || name == "repeat" || name == "str_float" || name == "env_get" ||
        name == "read_line" || name == "read_stdin" ||
        name == "path_join" || name == "path_dir" || name == "path_base" ||
@@ -1457,6 +1457,7 @@ fn is_reserved(name: string) -> bool {
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split", "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with", "map_get_or", "to_int", "to_float", "parse_int_or", "parse_float_or",
                  "round", "trunc",
+                 "strip_prefix", "strip_suffix",
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "trim_start", "trim_end",
                  "upper", "lower",
@@ -1726,8 +1727,9 @@ fn builtin_arity(name: string) -> int {
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "join" || name == "split" ||
-       name == "starts_with" || name == "ends_with" ||
-       name == "repeat" || name == "parse_int_or" || name == "parse_float_or" || name == "gcd" || name == "lcm" ||
+       name == "starts_with" || name == "ends_with" || name == "repeat" ||
+       name == "parse_int_or" || name == "parse_float_or" || name == "gcd" ||
+       name == "lcm" || name == "strip_prefix" || name == "strip_suffix" ||
        name == "trim_chars" ||
        name == "path_join" ||
        name == "rename_file" || name == "copy_file" {
@@ -1784,7 +1786,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         return 8
     }
     if name == "write_file" || name == "append_file" || name == "split" || name == "starts_with" ||
-       name == "ends_with" ||
+       name == "ends_with" || name == "strip_prefix" || name == "strip_suffix" ||
        name == "trim_chars" || name == "replace" ||
        name == "path_join" || name == "rename_file" || name == "copy_file" {
         return 3
