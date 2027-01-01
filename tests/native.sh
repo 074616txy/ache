@@ -62,6 +62,104 @@ timeout 30 env -i PATH=/none ./N3 arrays.ache arrays.bin
 timeout 30 env -i PATH=/none ./arrays.bin >"$tmp/actual.out"
 cmp "$tmp/actual.out" "$root/tests/arrays.expected"
 echo "PASS native recursion and arrays"
+# Selective runtime emission: a product carries only the rt
+# helpers it reaches, closed over helper-to-helper calls. File
+# size cannot show this for small programs (the data page pads
+# every product to 4104 bytes), so assert on the RX segment's
+# p_filesz, the first program header's size field. Before
+# selective emission recur's RX segment was 3079 bytes and
+# hello's 2825; the bounds below sit between those and the
+# selective sizes with margin on both sides.
+rx_size() {
+    local phoff
+    phoff=$(od -An -tu8 -j 32 -N 8 "$1" | tr -d ' ')
+    od -An -tu8 -j $((phoff + 32)) -N 8 "$1" | tr -d ' '
+}
+cat >hello-small.ache <<'EOF'
+fn main() -> int { print("hi") return 0 }
+EOF
+timeout 30 env -i PATH=/none ./N3 hello-small.ache hello-small.bin
+timeout 30 env -i PATH=/none ./hello-small.bin >"$tmp/actual.out"
+printf 'hi\n' | cmp - "$tmp/actual.out"
+[[ $(rx_size recur.bin) -lt 2000 ]]
+[[ $(rx_size hello-small.bin) -lt 1200 ]]
+echo "PASS native selective runtime sizes"
+# Closure probes: each program reaches a helper only through
+# another helper, so a missing dependency edge either fails
+# the compile (undefined label) or breaks the run.
+cat >closure.ache <<'EOF'
+fn main() -> int {
+    if contains("hello", "ell") { print("contains") }
+    let parts = ["a", "b"]
+    print(join(parts, ""))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 closure.ache closure.bin
+timeout 30 env -i PATH=/none ./closure.bin >"$tmp/actual.out"
+printf 'contains\nab\n' | cmp - "$tmp/actual.out"
+# Trap-only paths: index, arg and div reach the trap stub
+# without any print of their own, so the stub and write_all
+# must be pulled in by closure alone.
+for probe in index arg div; do
+    case $probe in
+        index) body='let a = [1] print(a[5])' ;;
+        arg) body='print(arg(9))' ;;
+        div) body='print(1 / 0)' ;;
+    esac
+    printf 'fn main() -> int { %s return 0 }\n' "$body" >trap-$probe.ache
+    timeout 30 env -i PATH=/none ./N3 trap-$probe.ache trap-$probe.bin
+    status=0
+    timeout 30 env -i PATH=/none ./trap-$probe.bin \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status != 0 ]]
+    grep -Fq 'native runtime' "$tmp/err"
+done
+echo "PASS native selective runtime closure"
+# A program that reaches every helper keeps the whole runtime:
+# its RX segment stays large, guarding against over-pruning.
+cat >everything.ache <<'EOF'
+fn main() -> int {
+    let mut a = [10, 20, 30]
+    push(a, 40)
+    print(a[0] + a[3])
+    print(len(a))
+    let s = "hello" + " world"
+    print(s)
+    print(len(s))
+    if s == "hello world" { print("eq") }
+    print(str(42))
+    print(slice(s, 0, 5))
+    print(byte_at(s, 1))
+    print(chr(65))
+    print(17 / 5)
+    print(17 % 5)
+    print(1 << 4)
+    print(256 >> 4)
+    if is_digit(53) { print("digit") }
+    if contains(s, "wor") { print("contains") }
+    let parts = split("", ",")
+    push(parts, "x")
+    push(parts, "y")
+    print(join(parts, ""))
+    print(arg_count())
+    print(arg(0))
+    print(read_file("everything-input.txt"))
+    let mut out = [72, 105, 10]
+    if write_bytes("everything-out.bin", out) { print("wrote") }
+    if make_executable("everything-out.bin") { print("chmod") }
+    eprint("to stderr")
+    return 0
+}
+EOF
+printf 'file-content' >everything-input.txt
+timeout 30 env -i PATH=/none ./N3 everything.ache everything.bin
+timeout 30 env -i PATH=/none ./everything.bin >"$tmp/actual.out" 2>"$tmp/err"
+grep -Fxq 'xy' "$tmp/actual.out"
+grep -Fxq 'file-content' "$tmp/actual.out"
+grep -Fxq 'to stderr' "$tmp/err"
+[[ $(rx_size everything.bin) -gt 4000 ]]
+echo "PASS native everything program keeps full runtime"
 # An index assignment resolves its element after the right side
 # runs (a push there may move the buffer), and main's int return
 # is the process exit code.
