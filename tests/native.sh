@@ -83,6 +83,15 @@ timeout 30 env -i PATH=/none ./hello-small.bin >"$tmp/actual.out"
 printf 'hi\n' | cmp - "$tmp/actual.out"
 [[ $(rx_size recur.bin) -lt 2000 ]]
 [[ $(rx_size hello-small.bin) -lt 1200 ]]
+# File size only moves at page crossings: a 1500-byte literal
+# plus the full runtime spills to a second page (8200 bytes
+# before selective emission); with only print retained it
+# fits one page again.
+awk 'BEGIN { printf "fn main() -> int { print(\""; for (i = 0; i < 1500; i++) printf "a"; print "\") return 0 }" }' >biglit.ache
+timeout 30 env -i PATH=/none ./N3 biglit.ache biglit.bin
+timeout 30 env -i PATH=/none ./biglit.bin >"$tmp/actual.out"
+[[ $(wc -c <"$tmp/actual.out") == 1501 ]]
+[[ $(wc -c <biglit.bin) == 4104 ]]
 echo "PASS native selective runtime sizes"
 # Closure probes: each program reaches a helper only through
 # another helper, so a missing dependency edge either fails
@@ -98,14 +107,16 @@ EOF
 timeout 30 env -i PATH=/none ./N3 closure.ache closure.bin
 timeout 30 env -i PATH=/none ./closure.bin >"$tmp/actual.out"
 printf 'contains\nab\n' | cmp - "$tmp/actual.out"
-# Trap-only paths: index, arg and div reach the trap stub
-# without any print of their own, so the stub and write_all
-# must be pulled in by closure alone.
+# Trap-only paths, print-free so print cannot pull the trap
+# stub in through its own edge: arg marks the stub directly
+# and div reaches it by closure alone. The index probe's
+# array construction already reaches the stub through alloc,
+# so it checks the trap runs, not the index edge itself.
 for probe in index arg div; do
     case $probe in
-        index) body='let a = [1] print(a[5])' ;;
-        arg) body='print(arg(9))' ;;
-        div) body='print(1 / 0)' ;;
+        index) body='let a = [1] return a[5]' ;;
+        arg) body='let s = arg(9) return 0' ;;
+        div) body='return 1 / 0' ;;
     esac
     printf 'fn main() -> int { %s return 0 }\n' "$body" >trap-$probe.ache
     timeout 30 env -i PATH=/none ./N3 trap-$probe.ache trap-$probe.bin
