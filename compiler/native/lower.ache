@@ -902,6 +902,36 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("lower type") }
         emit_call(rt[46]) return 2
+    } else if name == "index_of" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 { fail_native("index_of type") }
+        emit_call(rt[26])
+    } else if name == "last_index_of" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 { fail_native("last_index_of type") }
+        emit_call(rt[48])
+    } else if name == "index_of_from" {
+        check_arity(name, nargs, 3)
+        if k != 2 || kinds[1] != 2 || kinds[2] != 1 {
+            fail_native("index_of_from type")
+        }
+        emit_call(rt[49])
+    } else if name == "count" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 { fail_native("count type") }
+        emit_call(rt[51])
+    } else if name == "repeat" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 1 { fail_native("repeat type") }
+        emit_call(rt[52]) return 2
+    } else if name == "trim" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("trim type") }
+        emit_call(rt[54]) return 2
+    } else if name == "trim_chars" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 { fail_native("trim_chars type") }
+        emit_call(rt[55]) return 2
     } else if name == "exit" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("exit type") }
@@ -2111,6 +2141,36 @@ fn native_str1() {
     emit_memcmp()
 }
 
+// String search and shaping builtins, seed semantics: an empty
+// needle matches at 0 for index_of, at the end for last_index_of
+// and at start for index_of_from; count is non-overlapping and
+// counts an empty needle len(s) + 1 times; repeat of a
+// non-positive count or an empty string is empty; trim strips
+// space, tab, newline and carriage return; trim_chars with an
+// empty cutset is the identity. index_of_from traps outside
+// 0..len(s) and repeat traps on a result too large to build,
+// both with the seed runtime's message and exit code 1.
+fn native_str2() {
+    label_define(rt[48])
+    emit_last_index_of(rt[4], rt[2])
+    label_define(rt[49])
+    emit_index_of_from(rt[4], rt[26], rt[50])
+    label_define(rt[50])
+    let msg_from = "index_of_from out of bounds\n"
+    emit_trap_stub(pool(msg_from), len(msg_from), rt[5])
+    label_define(rt[51])
+    emit_count(rt[4], rt[2])
+    label_define(rt[52])
+    emit_repeat(rt[4], rt[2], rt[3], rt[53], pool(""))
+    label_define(rt[53])
+    let msg_repeat = "repeat: result too large\n"
+    emit_trap_stub(pool(msg_repeat), len(msg_repeat), rt[5])
+    label_define(rt[54])
+    emit_trim(rt[4], rt[2], rt[3])
+    label_define(rt[55])
+    emit_trim_chars(rt[4], rt[2], rt[3])
+}
+
 fn native_runtime() {
     label_define(rt[1])
     let msg = "native runtime: IO, allocation or range error\n"
@@ -2158,6 +2218,7 @@ fn native_runtime() {
     label_define(rt[26])
     emit_index_of(rt[4], rt[2])
     native_str1()
+    native_str2()
     native_arrays()
     native_io()
     native_maps()
