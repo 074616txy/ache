@@ -7680,12 +7680,31 @@ fn native_runtime() {
     }
     if rt_used[4] == 1 {
     label_define(rt[4])
-    // The lexer reads the source bytewise. Cache its immutable size.
+    // The lexer reads the source bytewise. Cache its immutable
+    // size in the BSS pair at +32/+40 (read_file is the only
+    // writer). Like the C backend's ache_str_len, trust the
+    // cached length only while the bytes still agree with it:
+    // s[cn] must be the terminator and, for a nonempty string,
+    // s[cn - 1] must not be one, so a stale entry can never
+    // report a length the scan would not.
     let slow = label_new()
+    let hit = label_new()
     emit_mov_load_rip_add(rax, rt[0], 32)
     emit_cmp_rr(rdi, rax)
     emit_jcc(5, slow)
-    emit_mov_load_rip_add(rax, rt[0], 40)
+    emit_mov_load_rip_add(rcx, rt[0], 40)
+    emit_movzx_byte_indexed(rax, rdi, rcx, 0, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(5, slow)
+    emit_test_rr(rcx, rcx)
+    emit_jcc(4, hit)
+    emit_mov_rr(rax, rcx)
+    emit_dec_rr(rax)
+    emit_movzx_byte_indexed(rax, rdi, rax, 0, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, slow)
+    label_define(hit)
+    emit_mov_rr(rax, rcx)
     emit_ret()
     label_define(slow)
     // Strings are immutable and never freed, so lengths are cached
