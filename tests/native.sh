@@ -2279,6 +2279,15 @@ nb_str1_probe() {
 # pad_left, pad_right, replace and fields: each probe must match
 # the seed C backend byte for byte (stdout, stderr, exit status).
 nb_str3_probe() {
+# Time and int abs/min/max, differentially against the seed C
+# backend (stdout, stderr and exit status byte for byte). Raw
+# clock readings differ between the two runs, so the clock
+# probe prints only booleans both backends must agree on:
+# now_ms past a fixed epoch bound and monotonic_ms never going
+# backwards across a sleep. abs/min/max are int only here --
+# there is no float kind in the native subset, so a float
+# argument rejects like any other float expression.
+nb5_probe() {
     local name=$1
     timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
     "$tmp/seed" emit-c "$name.ache" >"$name.c"
@@ -2676,6 +2685,100 @@ echo "PASS native pad traps"
 nb3_reject() {
     local name=$1
     local status=0
+    nb5_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || nb5_status=$?
+    nb5_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" || nb5_ref_status=$?
+    [[ $nb5_status == "$nb5_ref_status" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+}
+cat >nb5-absminmax.ache <<'EOF'
+let mut n = 0
+fn bump(v: int) -> int { n += 1 return v + n }
+fn main() {
+    print(abs(0))
+    print(abs(7))
+    print(abs(-7))
+    print(abs(9223372036854775807))
+    print(abs(-9223372036854775807))
+    print(min(3, 9))
+    print(min(9, 3))
+    print(min(-5, -5))
+    print(min(0, -1))
+    print(max(3, 9))
+    print(max(9, 3))
+    print(max(-5, -5))
+    print(max(0, -1))
+    print(min(-9223372036854775807 - 1, 9223372036854775807))
+    print(max(-9223372036854775807 - 1, 9223372036854775807))
+    print(abs(min(-3, 2)))
+    print(max(abs(-10), min(4, 20)))
+    print(min(bump(10), bump(0)))
+    print(n)
+    print(max(bump(0), bump(10)))
+    print(n)
+}
+EOF
+nb5_probe nb5-absminmax
+# abs of the smallest int traps with the seed's message and
+# exit 1, after the earlier output.
+cat >nb5-abs-overflow.ache <<'EOF'
+fn main() {
+    print(1)
+    print(abs(-9223372036854775807 - 1))
+    print(2)
+}
+EOF
+nb5_probe nb5-abs-overflow
+cat >nb5-sleep.ache <<'EOF'
+fn main() {
+    sleep_ms(0)
+    print(1)
+    sleep_ms(5)
+    print(2)
+}
+EOF
+nb5_probe nb5-sleep
+cat >nb5-sleep-negative.ache <<'EOF'
+fn main() {
+    print(1)
+    sleep_ms(-1)
+    print(2)
+}
+EOF
+nb5_probe nb5-sleep-negative
+cat >nb5-clock.ache <<'EOF'
+fn main() {
+    print(now_ms() > 1700000000000)
+    let a = monotonic_ms()
+    sleep_ms(5)
+    let b = monotonic_ms()
+    print(b >= a)
+    print(monotonic_ms() >= b)
+    print(now_ms() > 1700000000000)
+}
+EOF
+nb5_probe nb5-clock
+# Arity, kind and void-position misuse reject at compile time:
+# rc 1, no output file, a native subset diagnostic.
+cat >nb5-rej-now-arity.ache <<'EOF'
+fn main() { print(now_ms(1)) }
+EOF
+cat >nb5-rej-sleep-value.ache <<'EOF'
+fn main() { let x = sleep_ms(1) print(x) }
+EOF
+cat >nb5-rej-abs-type.ache <<'EOF'
+fn main() { print(abs("x")) }
+EOF
+cat >nb5-rej-min-arity.ache <<'EOF'
+fn main() { print(min(1)) }
+EOF
+for name in nb5-rej-now-arity nb5-rej-sleep-value \
+            nb5-rej-abs-type nb5-rej-min-arity; do
+    status=0
     timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.unsupported" \
         >"$tmp/out" 2>"$tmp/err" || status=$?
     [[ $status == 1 && ! -e "$name.unsupported" && ! -e "$name.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
@@ -2732,4 +2835,6 @@ for name in nb3-rej-pad-arity nb3-rej-pad-string nb3-rej-pad-width \
     nb3_reject "$name"
 done
 echo "PASS native pad/replace/fields rejections"
+done
+echo "PASS native time and abs/min/max probes against C reference"
 echo "ALL NATIVE TESTS PASS"
