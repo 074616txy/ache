@@ -323,10 +323,9 @@ fn call_native(i: int) -> int {
         if nargs != 2 || ntext[nnext[f]] != "\"\"" || ntext[nnext[nnext[f]]] != "\",\"" {
             fail_native("split outside compiler subset")
         }
+        // split("", ",") is the empty array, as in the C backend;
+        // the compiler sources use it as an empty string array.
         emit_call(rt[18])
-        emit_mov_rr(rdi, rax)
-        emit_lea_rip(rsi, pool(""))
-        emit_call(rt[19])
         return 4
     } else if name == "join" {
         if nargs != 2 || ntext[nnext[nnext[f]]] != "\"\"" { fail_native("nonempty separator") }

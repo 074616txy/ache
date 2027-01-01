@@ -84,6 +84,26 @@ timeout 30 env -i PATH=/none ./grow.bin >"$tmp/actual.out" || status=$?
 [[ $status == 3 ]]
 printf '99\n' | cmp - "$tmp/actual.out"
 echo "PASS native index assignment after growth and main exit code"
+# split("", ",") is the empty array, matching the C backend.
+cat >split.ache <<'EOF'
+fn main() -> int {
+    let mut parts = split("", ",")
+    print(len(parts))
+    push(parts, "x")
+    print(len(parts))
+    print(join(parts, ""))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 split.ache split.bin
+timeout 30 env -i PATH=/none ./split.bin >"$tmp/actual.out"
+"$tmp/seed" check split.ache >/dev/null
+"$tmp/seed" emit-c split.ache >"$tmp/split.c"
+cc -O1 "$tmp/split.c" -o "$tmp/split.ref"
+"$tmp/split.ref" >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+printf '0\n1\nx\n' | cmp - "$tmp/actual.out"
+echo "PASS native split empty string differential"
 # Known subset limits must reject cleanly: rc 1, no output file.
 for f in check emit fib; do
     status=0
