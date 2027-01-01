@@ -70,7 +70,19 @@ Section types:
   colliding across those declaration kinds, and every match
   pattern is a wildcard, a literal
   (optionally negated), or a variant with at most one binder,
-  with no duplicate arm. Readers reject anything else.
+  with no duplicate arm. A `let` has one child (its
+  initializer) or two, the second being its type annotation
+  -- an ident naming `int`, `float`, `bool` or `string`, or
+  an array node holding one ident naming `int` or `string`
+  for `[int]` / `[string]`. Declaration names are never one
+  of the reserved words `map`, `Option`, `Result`, `Ok`,
+  `Err`, `void`, `never` or `array`; references may still
+  spell them. Readers reject anything else. Line and col
+  anchor the node at the token it was created for (a name, an
+  operator, a keyword, the callee of a call, the first token
+  of a match arm or expression statement; the program node
+  anchors at 1:1), so a diagnostic about a node points at
+  that token.
 - `2` strings: count varint, then each length varint + bytes,
   in first-appearance order. Lengths are byte counts; entries
   are raw bytes with no encoding validation. Entries are

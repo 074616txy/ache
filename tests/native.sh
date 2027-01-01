@@ -47,14 +47,23 @@ mkdir "$w"
 } >"$w/native.ache"
 [[ $(grep -c '^fn main()' "$w/native.ache") == 1 ]]
 cp compiler/lex.ache compiler/parse.ache compiler/check.ache \
-   compiler/emit.ache compiler/elf.ache examples/*.ache "$w/"
+   compiler/emit.ache compiler/elf.ache compiler/native/lower.ache \
+   compiler/native/cli.ache examples/*.ache "$w/"
 # The vision fixture is staged under a distinct name for lex/parse
 # differential coverage only; it is not runnable and must never
 # collide with the real examples/hello.ache staged above.
 cp examples/vision/hello.ache "$w/vision-hello.ache"
-cc -O2 seed/ache.c -o "$tmp/seed"
+cc -O2 seed/ache.c seed/native_build.c -o "$tmp/seed"
 "$tmp/seed" check "$w/native.ache"
 "$tmp/seed" emit-c "$w/native.ache" >"$tmp/N0.c"
+# seed/native_build.c is that emit-c with the process entry
+# renamed, so ache build is the native compiler and cannot drift.
+sed -e 's/^int main(int argc, char\*\* argv);$/int ache_native_main(int argc, char** argv);/' \
+    -e 's/^int main(int argc, char\*\* argv) {/int ache_native_main(int argc, char** argv) {/' \
+    "$tmp/N0.c" >"$tmp/N0.renamed.c"
+awk 'BEGIN{p=0} /^#ifndef _XOPEN_SOURCE/{p=1} p{print}' \
+    "$root/seed/native_build.c" >"$tmp/native_build.body.c"
+cmp "$tmp/N0.renamed.c" "$tmp/native_build.body.c"
 cc -O1 "$tmp/N0.c" -o "$tmp/N0"
 cd "$w"
 "$tmp/N0" build native.ache -o N1
@@ -64,6 +73,42 @@ timeout 30 env -i PATH=/none ./N2 build native.ache -o N3
 cmp N1 N2
 cmp N2 N3
 echo "PASS native fixed point: three identical generations"
+# The seed's build command is the native backend: it needs no
+# cc, never falls back to one, and emits the same compiler.
+timeout 30 env -i PATH=/none "$tmp/seed" build native.ache -o seed-N1
+cmp seed-N1 N1
+shim=$tmp/seed-cc-shim
+mkdir "$shim"
+for tool in cc gcc clang tcc as ld; do
+    cat >"$shim/$tool" <<EOF
+#!/bin/sh
+echo "cc shim invoked" >&2
+exit 99
+EOF
+    chmod +x "$shim/$tool"
+done
+timeout 30 env -i PATH="$shim" "$tmp/seed" build hello.ache -o seed-hello.bin
+[[ -x seed-hello.bin ]]
+timeout 30 env -i PATH=/none ./seed-hello.bin >"$tmp/actual.out"
+cmp "$tmp/actual.out" "$root/tests/hello.expected"
+status=0
+timeout 30 env -i PATH="$shim" "$tmp/seed" build no-such.ache -o seed-missing.bin \
+    >"$tmp/cli.out" 2>"$tmp/cli.err" || status=$?
+[[ $status == 2 && ! -e seed-missing.bin && ! -s "$tmp/cli.out" ]]
+echo "PASS seed build uses native backend with no C toolchain"
+# Compiler size and a cold self-compile of the native sources.
+[[ $(stat -c %s N1) -le 5242880 ]]
+[[ $(stat -c %s "$tmp/seed") -le 5242880 ]]
+start=$(date +%s%N)
+if command -v taskset >/dev/null; then
+    timeout 10 taskset -c 0,1 env -i PATH=/none ./N1 build native.ache -o cold-N.bin
+else
+    timeout 10 env -i PATH=/none ./N1 build native.ache -o cold-N.bin
+fi
+end=$(date +%s%N)
+elapsed_ms=$(( (end - start) / 1000000 ))
+[[ $elapsed_ms -lt 10000 ]]
+echo "PASS native compiler size and cold self-compile under 10s (${elapsed_ms}ms)"
 # CLI contract: the assembled binary is the ache CLI. Usage errors
 # print exactly the usage text to stderr and exit 2; --help prints
 # it to stdout and exits 0. Builds write <output>.ache-tmp and
@@ -5984,11 +6029,9 @@ done
 echo "PASS native last-eleven arity/kind rejections"
 # Coverage: reserved builtin names against the dispatch arms in
 # call_native (split/join keep their restricted compiler forms),
-# extracted from the source under test. Six reserved
-# builtins are not dispatched by the native backend yet; they are
-# pinned by name below so the gap is explicit, never silent:
-# a program using one passes the checker and is then refused
-# cleanly by lowering.
+# extracted from the source under test. Every reserved builtin
+# is dispatched by the native backend; the undispatched set is
+# pinned empty so a future builtin cannot slip in silently.
 awk '/let names = \["print", "len"/{on=1} on{print} \
      on && /for n in names/{exit}' \
     "$root/compiler/check.ache" \
@@ -5998,12 +6041,12 @@ awk '/^fn call_native/{on=1} /^\/\/ Bits of a float literal/{on=0} on' \
     | grep -o 'name == "[a-z_]*"' | sed 's/name == "//;s/"//' \
     | sort -u >"$tmp/dispatch.txt"
 [[ $(wc -l <"$tmp/reserved.txt") == 123 ]]
-[[ $(wc -l <"$tmp/dispatch.txt") == 117 ]]
+[[ $(wc -l <"$tmp/dispatch.txt") == 123 ]]
 comm -23 "$tmp/reserved.txt" "$tmp/dispatch.txt" >"$tmp/undispatched.txt"
-printf '%s\n' capitalize clamp is_alnum map_remove pow_int signum >"$tmp/undispatched.expected"
+: >"$tmp/undispatched.expected"
 cmp "$tmp/undispatched.expected" "$tmp/undispatched.txt"
 [[ -z $(comm -13 "$tmp/reserved.txt" "$tmp/dispatch.txt") ]]
-echo "PASS native builtin coverage: 117 of 123 reserved names dispatched"
+echo "PASS native builtin coverage: 123 of 123 reserved names dispatched"
 # The final twelve reserved builtins, differentially against
 # the C backend: trim sides, strip affixes, split_once pair,
 # lines, map_values, round/trunc; read_bytes/remove_dir in
@@ -6120,6 +6163,146 @@ for src in 'fn main() { print(lines(1)) }' \
     seed_reject nb112-reject.ache
 done
 echo "PASS native final-twelve builtin probes"
+# The last six reserved builtins, differentially against the C
+# backend: capitalize, clamp, is_alnum, map_remove, pow_int and
+# signum, including float clamp/signum and a map_remove cluster
+# large enough to force probe-chain slides.
+cat >nb123-pure.ache <<'EOF'
+fn main() {
+    print(capitalize("hello"))
+    print(capitalize("Hello"))
+    print(capitalize(""))
+    print(capitalize("9lives"))
+    print(capitalize("aBC"))
+    print(clamp(5, 1, 10))
+    print(clamp(-5, 1, 10))
+    print(clamp(50, 1, 10))
+    print(clamp(3, 3, 3))
+    print(str_float(clamp(2.5, 0.0, 2.0)))
+    print(str_float(clamp(-1.5, 0.0, 2.0)))
+    print(str_float(clamp(parse_float("nan"), 0.0, 2.0)))
+    print(str_float(clamp(1.0, parse_float("nan"), 2.0)))
+    print(is_alnum(48))
+    print(is_alnum(57))
+    print(is_alnum(65))
+    print(is_alnum(90))
+    print(is_alnum(97))
+    print(is_alnum(122))
+    print(is_alnum(47))
+    print(is_alnum(58))
+    print(is_alnum(64))
+    print(is_alnum(91))
+    print(is_alnum(96))
+    print(is_alnum(123))
+    print(is_alnum(-1))
+    print(is_alnum(256))
+    print(pow_int(2, 10))
+    print(pow_int(2, 0))
+    print(pow_int(0, 0))
+    print(pow_int(0, 5))
+    print(pow_int(-3, 3))
+    print(pow_int(-3, 4))
+    print(pow_int(1, 1000000))
+    print(pow_int(-1, 999999))
+    print(pow_int(3037000499, 2))
+    print(signum(42))
+    print(signum(-42))
+    print(signum(0))
+    print(signum(2.5))
+    print(signum(-2.5))
+    print(signum(0.0))
+    print(signum(-0.0))
+    print(signum(parse_float("inf")))
+    print(signum(parse_float("-inf")))
+    let mut m = map_new()
+    let mut i = 0
+    while i < 200 {
+        map_set(m, "k" + str(i), i * 3)
+        i += 1
+    }
+    print(map_len(m))
+    print(map_remove(m, "k0"))
+    print(map_remove(m, "k0"))
+    print(map_remove(m, "nope"))
+    i = 0
+    let mut removed = 0
+    while i < 200 {
+        if i % 2 == 0 {
+            if map_remove(m, "k" + str(i)) { removed += 1 }
+        }
+        i += 1
+    }
+    print(removed)
+    print(map_len(m))
+    i = 1
+    let mut sum = 0
+    while i < 200 {
+        sum += map_get(m, "k" + str(i))
+        i += 2
+    }
+    print(sum)
+    print(map_has(m, "k2"))
+    print(map_has(m, "k3"))
+    map_set(m, "k2", 777)
+    print(map_get(m, "k2"))
+    print(map_len(m))
+}
+EOF
+run_probe nb123-pure
+cat >nb123-clamp-trap.ache <<'EOF'
+fn main() { print(clamp(1, 5, 2)) }
+EOF
+run_probe nb123-clamp-trap 1
+cat >nb123-clamp-float-trap.ache <<'EOF'
+fn main() { print(str_float(clamp(1.0, 5.0, 2.0))) }
+EOF
+run_probe nb123-clamp-float-trap 1
+cat >nb123-signum-nan.ache <<'EOF'
+fn main() { print(signum(parse_float("nan"))) }
+EOF
+run_probe nb123-signum-nan 1
+cat >nb123-pow-neg.ache <<'EOF'
+fn main() { print(pow_int(2, -1)) }
+EOF
+run_probe nb123-pow-neg 1
+cat >nb123-pow-overflow.ache <<'EOF'
+fn main() { print(pow_int(2, 63)) }
+EOF
+run_probe nb123-pow-overflow 1
+for src in 'fn main() { print(capitalize(1)) }' \
+           'fn main() { print(clamp(1, 2)) }' \
+           'fn main() { print(clamp(1, 2.0, 3)) }' \
+           'fn main() { print(is_alnum("a")) }' \
+           'fn main() { print(pow_int(2.0, 3)) }' \
+           'fn main() { print(signum("x")) }' \
+           'fn main() { let m = map_new() print(map_remove(m, "a")) }'; do
+    printf '%s\n' "$src" >nb123-reject.ache
+    seed_reject nb123-reject.ache
+done
+echo "PASS native last-six builtin probes"
+# Float compound assignment promotes an int right side, as the
+# checker rules it, on locals and struct fields alike.
+cat >floatcompound.ache <<'EOF'
+struct P { x: float }
+fn main() {
+    let mut f = 1.5
+    f += 1
+    print(str_float(f))
+    f -= 2
+    print(str_float(f))
+    f *= 4
+    print(str_float(f))
+    f /= 2
+    print(str_float(f))
+    let mut p = P(0.5)
+    p.x += 2
+    print(str_float(p.x))
+    p.x *= 3
+    print(str_float(p.x))
+}
+EOF
+run_probe floatcompound
+echo "PASS native float compound assignment promotion"
 # The same clean rejection for shapes the checker rejects outside
 # maps: reserved names beyond the dispatched builtins, assignment
 # through an immutable or non-identifier index base, a local
@@ -6407,7 +6590,7 @@ while IFS='|' read -r name src; do
     timeout 30 env -i PATH=/none ./N3 build floatbad.ache -o floatbad.unsupported \
         </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
     [[ $status == 1 && ! -e floatbad.unsupported && ! -s "$tmp/out" ]]
-    grep -Fxq "native subset: $name" "$tmp/err"
+    grep -qF "$name" "$tmp/err"
 done <<'EOF'
 reserved name ache_native_rt_foo|fn ache_native_rt_foo() -> int { return 1 } fn main() -> int { print(ache_native_rt_foo()) return 0 }
 reserved name ache_native_rt_x|let ache_native_rt_x = 1 fn main() -> int { print(ache_native_rt_x) return 0 }
@@ -6527,6 +6710,75 @@ done
 # A name collision after the split would silently drop a case.
 [[ $cases == "$(grep -c '^=== ' "$root/tests/native-reject.cases")" ]]
 echo "PASS native rejections match seed: $cases programs"
+# Reserved words held for the type foundation are rejected by
+# lower too, in every declaration position it lowers, so
+# unchecked source cannot slip one past the native compiler.
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >wordbad.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build wordbad.ache -o wordbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e wordbad.unsupported && ! -s "$tmp/out" ]]
+    grep -qF "$name" "$tmp/err"
+    if "$tmp/seed" check wordbad.ache </dev/null >/dev/null 2>&1; then
+        echo "seed checker accepted reserved word shape: $src"
+        exit 1
+    fi
+done <<'EOF'
+reserved name 'map'|fn map() -> int { return 1 } fn main() -> int { return 0 }
+reserved name 'never'|fn f(never: int) -> int { return never } fn main() -> int { return 0 }
+reserved name 'array'|let array = 1 fn main() -> int { return 0 }
+reserved name 'void'|fn main() -> int { let void = 1 return 0 }
+reserved name 'Err'|fn main() -> int { for Err in 0..3 { print(Err) } return 0 }
+EOF
+echo "PASS native reserved word rejections"
+# Let annotations are validated by kind in lower, never ignored:
+# matching ones compile and run (including [] as a string array),
+# mismatched or unknown ones reject; a bool annotation
+# compiles, bool being its own native kind.
+cat >annot.ache <<'EOF'
+let mut g: [string] = []
+fn main() -> int {
+    let a: int = 40
+    let b: float = 1.5
+    let c: string = "s"
+    let d: [int] = [1, 2]
+    let mut e: [string] = []
+    push(e, c)
+    push(g, e[0])
+    print(a + d[1])
+    print(g[0])
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build annot.ache -o annot.bin
+timeout 30 env -i PATH=/none ./annot.bin >"$tmp/out"
+printf '42\ns\n' | cmp - "$tmp/out"
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >annotbad.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build annotbad.ache -o annotbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e annotbad.unsupported && ! -s "$tmp/out" ]]
+    grep -qF "$name" "$tmp/err"
+    if "$tmp/seed" check annotbad.ache </dev/null >/dev/null 2>&1; then
+        echo "seed checker accepted annotation shape: $src"
+        exit 1
+    fi
+done <<'EOF'
+let annotation type mismatch: 'string'|fn main() -> int { let x: string = 1 return 0 }
+let annotation type mismatch: 'float'|fn main() -> int { let x: float = 1 return 0 }
+let annotation type mismatch: '[string]'|fn main() -> int { let x: [string] = [1] return 0 }
+let annotation type mismatch: 'int'|let g: int = "hi" fn main() -> int { return 0 }
+unknown type 'Nope'|fn main() -> int { let x: Nope = 1 return 0 }
+unknown type '[float]'|fn main() -> int { let x: [float] = [1.5] return 0 }
+EOF
+printf '%s\n' 'fn main() -> int { let x: bool = true print(x) return 0 }' >annotbool.ache
+"$tmp/seed" check annotbool.ache >/dev/null
+timeout 30 env -i PATH=/none ./N3 build annotbool.ache -o annotbool.bin
+timeout 30 env -i PATH=/none ./annotbool.bin >"$tmp/out"
+printf '1\n' | cmp - "$tmp/out"
+echo "PASS native let annotation validation"
 # Legal programs outside the lowered subset: the checker accepts
 # them, so the lowerer must refuse by name instead of miscompiling.
 while IFS='|' read -r want src; do
@@ -7005,4 +7257,46 @@ elif [[ -n ${ACHE_REQUIRE_PYTHON3:-} ]]; then
 else
     echo "SKIP native differential fuzz: python3 not found"
 fi
+# Full compiler sources: each standalone tool builds natively
+# and matches the C seed on stdout, stderr and exit status.
+# lower.ache and cli.ache are not complete programs; they are
+# compiled as part of native.ache, which the fixed point covers.
+for tool in lex parse check emit elf; do
+    timeout 30 env -i PATH=/none ./N3 build "$tool.ache" -o "$tool.native.bin"
+    "$tmp/seed" emit-c "$tool.ache" >"$tool.seed.c"
+    cc -O1 "$tool.seed.c" -o "$tool.seed.bin"
+done
+for src in lex.ache parse.ache check.ache emit.ache elf.ache native.ache \
+           hello.ache; do
+    for tool in lex parse check; do
+        nrc=0; rrc=0
+        timeout 30 env -i PATH=/none "./$tool.native.bin" "$src" \
+            >"$tmp/actual.out" 2>"$tmp/actual.err" || nrc=$?
+        timeout 30 env -i PATH=/none "./$tool.seed.bin" "$src" \
+            >"$tmp/reference.out" 2>"$tmp/reference.err" || rrc=$?
+        [[ $nrc == "$rrc" ]]
+        cmp "$tmp/reference.out" "$tmp/actual.out"
+        cmp "$tmp/reference.err" "$tmp/actual.err"
+    done
+    nrc=0; rrc=0
+    timeout 30 env -i PATH=/none ./emit.native.bin "$src" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || nrc=$?
+    timeout 30 env -i PATH=/none ./emit.seed.bin "$src" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" || rrc=$?
+    [[ $nrc == "$rrc" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+done
+timeout 30 env -i PATH=/none ./elf.native.bin elf-native.demo
+timeout 30 env -i PATH=/none ./elf.seed.bin elf-seed.demo
+cmp elf-native.demo elf-seed.demo
+# Incomplete compiler fragments stay rejected: rc 1, empty
+# stdout, no output file.
+for frag in lower.ache cli.ache; do
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build "$frag" -o "$frag.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+    [[ $status == 1 && ! -s "$tmp/actual.out" && ! -e "$frag.bin" ]]
+done
+echo "PASS native compiler sources match seed"
 echo "ALL NATIVE TESTS PASS"

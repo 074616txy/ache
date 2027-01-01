@@ -27,7 +27,7 @@
 // return, global initializer, match binding -- deep-copies it
 // first, so no two bindings ever alias the same object.
 let mut rt = []
-let mut rt_count = 149
+let mut rt_count = 151
 let mut rt_used = []
 let mut globals_native = [""]
 let mut global_k = [0]
@@ -109,6 +109,21 @@ fn trap(msg: string) -> int {
     push(trap_texts, msg)
     push(trap_labels, label_new())
     return trap_labels[i]
+}
+
+// Names held for the type foundation; the checker rejects them
+// in every declaration position, and lower repeats the guard so
+// unchecked source cannot slip a declaration past it. Match
+// binders and struct/enum declarations have no lowering yet and
+// already fail as unsupported.
+fn check_reserved_word(name: string) {
+    let names = ["map", "Option", "Result", "Ok", "Err",
+                 "void", "never", "array"]
+    for n in names {
+        if n == name {
+            fail_native("reserved name " + name)
+        }
+    }
 }
 
 fn pool(s: string) -> int {
@@ -369,7 +384,7 @@ fn build_name_indexes() {
     let mut cap = 64
     while cap < 2 * len(functions_native) { cap = cap * 2 }
     let mut j = 0
-    while j < cap { push(fn_buckets, 0) j += 1 }
+    while j < cap { push(fn_buckets, 0); j += 1 }
     while len(fn_next) < len(functions_native) { push(fn_next, 0) }
     let mut i = len(functions_native) - 1
     while i > 0 {
@@ -381,7 +396,7 @@ fn build_name_indexes() {
     cap = 64
     while cap < 2 * len(globals_native) { cap = cap * 2 }
     j = 0
-    while j < cap { push(glob_buckets, 0) j += 1 }
+    while j < cap { push(glob_buckets, 0); j += 1 }
     while len(glob_next) < len(globals_native) { push(glob_next, 0) }
     i = 1
     while i < len(globals_native) {
@@ -523,7 +538,7 @@ fn literal_bytes(s: string) -> string {
             w += 1
             r += 2
         }
-        if r < nparts { parts[w] = parts[r] w += 1 }
+        if r < nparts { parts[w] = parts[r]; w += 1 }
         nparts = w
     }
     if nparts == 1 { return parts[0] }
@@ -1382,120 +1397,122 @@ fn close_rt() {
     while pass < rt_count {
         rt_dep(1, 5)
         rt_dep(2, 1)
-        rt_dep(6, 1) rt_dep(6, 2) rt_dep(6, 3) rt_dep(6, 4)
-        rt_dep(8, 2) rt_dep(8, 3)
-        rt_dep(9, 1) rt_dep(9, 2) rt_dep(9, 3) rt_dep(9, 4)
-        rt_dep(10, 1) rt_dep(10, 4)
-        rt_dep(11, 1) rt_dep(11, 2)
+        rt_dep(6, 1); rt_dep(6, 2); rt_dep(6, 3); rt_dep(6, 4)
+        rt_dep(8, 2); rt_dep(8, 3)
+        rt_dep(9, 1); rt_dep(9, 2); rt_dep(9, 3); rt_dep(9, 4)
+        rt_dep(10, 1); rt_dep(10, 4)
+        rt_dep(11, 1); rt_dep(11, 2)
         rt_dep(12, 1)
         rt_dep(13, 1)
         rt_dep(14, 1)
         rt_dep(15, 1)
         rt_dep(17, 26)
         rt_dep(18, 2)
-        rt_dep(19, 1) rt_dep(19, 2) rt_dep(19, 3)
-        rt_dep(20, 4) rt_dep(20, 5) rt_dep(20, 8)
+        rt_dep(19, 1); rt_dep(19, 2); rt_dep(19, 3)
+        rt_dep(20, 4); rt_dep(20, 5); rt_dep(20, 8)
         rt_dep(127, 20)
-        rt_dep(21, 2) rt_dep(21, 3) rt_dep(21, 4) rt_dep(21, 5) rt_dep(21, 7)
-        rt_dep(22, 2) rt_dep(22, 5) rt_dep(22, 7)
-        rt_dep(24, 1) rt_dep(24, 4) rt_dep(24, 5)
-        rt_dep(25, 2) rt_dep(25, 3) rt_dep(25, 4) rt_dep(25, 5)
-        rt_dep(26, 2) rt_dep(26, 4)
+        rt_dep(21, 2); rt_dep(21, 3); rt_dep(21, 4); rt_dep(21, 5); rt_dep(21, 7)
+        rt_dep(22, 2); rt_dep(22, 5); rt_dep(22, 7)
+        rt_dep(24, 1); rt_dep(24, 4); rt_dep(24, 5)
+        rt_dep(25, 2); rt_dep(25, 3); rt_dep(25, 4); rt_dep(25, 5)
+        rt_dep(26, 2); rt_dep(26, 4)
         rt_dep(28, 2)
-        rt_dep(29, 1) rt_dep(29, 2) rt_dep(29, 7) rt_dep(29, 27)
-        rt_dep(30, 4) rt_dep(30, 5) rt_dep(30, 7) rt_dep(30, 27)
-        rt_dep(31, 7) rt_dep(31, 27)
-        rt_dep(32, 7) rt_dep(32, 18) rt_dep(32, 19)
-        rt_dep(33, 2) rt_dep(33, 4)
-        rt_dep(34, 2) rt_dep(34, 3) rt_dep(34, 4) rt_dep(34, 5)
-        rt_dep(35, 2) rt_dep(35, 3)
-        rt_dep(42, 43) rt_dep(42, 44)
+        rt_dep(29, 1); rt_dep(29, 2); rt_dep(29, 7); rt_dep(29, 27)
+        rt_dep(30, 4); rt_dep(30, 5); rt_dep(30, 7); rt_dep(30, 27)
+        rt_dep(31, 7); rt_dep(31, 27)
+        rt_dep(32, 7); rt_dep(32, 18); rt_dep(32, 19)
+        rt_dep(33, 2); rt_dep(33, 4)
+        rt_dep(34, 2); rt_dep(34, 3); rt_dep(34, 4); rt_dep(34, 5)
+        rt_dep(35, 2); rt_dep(35, 3)
+        rt_dep(42, 43); rt_dep(42, 44)
         rt_dep(43, 5)
         rt_dep(44, 5)
-        rt_dep(45, 4) rt_dep(45, 51)
-        rt_dep(46, 4) rt_dep(46, 51)
-        rt_dep(49, 2) rt_dep(49, 4)
-        rt_dep(50, 2) rt_dep(50, 4)
-        rt_dep(52, 2) rt_dep(52, 4)
-        rt_dep(53, 4) rt_dep(53, 26) rt_dep(53, 54)
+        rt_dep(45, 4); rt_dep(45, 51)
+        rt_dep(46, 4); rt_dep(46, 51)
+        rt_dep(49, 2); rt_dep(49, 4)
+        rt_dep(50, 2); rt_dep(50, 4)
+        rt_dep(52, 2); rt_dep(52, 4)
+        rt_dep(53, 4); rt_dep(53, 26); rt_dep(53, 54)
         rt_dep(54, 5)
-        rt_dep(55, 2) rt_dep(55, 4)
-        rt_dep(56, 2) rt_dep(56, 3) rt_dep(56, 4) rt_dep(56, 57)
+        rt_dep(55, 2); rt_dep(55, 4)
+        rt_dep(56, 2); rt_dep(56, 3); rt_dep(56, 4); rt_dep(56, 57)
         rt_dep(57, 5)
-        rt_dep(58, 2) rt_dep(58, 3) rt_dep(58, 4)
-        rt_dep(59, 2) rt_dep(59, 3) rt_dep(59, 4)
-        rt_dep(62, 2) rt_dep(62, 3) rt_dep(62, 4) rt_dep(62, 63) rt_dep(62, 64)
+        rt_dep(58, 2); rt_dep(58, 3); rt_dep(58, 4)
+        rt_dep(59, 2); rt_dep(59, 3); rt_dep(59, 4)
+        rt_dep(62, 2); rt_dep(62, 3); rt_dep(62, 4); rt_dep(62, 63); rt_dep(62, 64)
         rt_dep(63, 5)
         rt_dep(64, 5)
-        rt_dep(65, 2) rt_dep(65, 3) rt_dep(65, 4) rt_dep(65, 66) rt_dep(65, 67)
+        rt_dep(65, 2); rt_dep(65, 3); rt_dep(65, 4); rt_dep(65, 66); rt_dep(65, 67)
         rt_dep(66, 5)
         rt_dep(67, 5)
-        rt_dep(68, 2) rt_dep(68, 3) rt_dep(68, 4) rt_dep(68, 69)
+        rt_dep(68, 2); rt_dep(68, 3); rt_dep(68, 4); rt_dep(68, 69)
         rt_dep(69, 5)
-        rt_dep(70, 9) rt_dep(70, 18) rt_dep(70, 19)
-        rt_dep(72, 1) rt_dep(72, 2) rt_dep(72, 3) rt_dep(72, 4)
-        rt_dep(73, 4) rt_dep(73, 9)
-        rt_dep(74, 4) rt_dep(74, 9)
-        rt_dep(75, 4) rt_dep(75, 9)
-        rt_dep(76, 4) rt_dep(76, 9)
-        rt_dep(78, 79) rt_dep(78, 80)
+        rt_dep(70, 9); rt_dep(70, 18); rt_dep(70, 19)
+        rt_dep(72, 1); rt_dep(72, 2); rt_dep(72, 3); rt_dep(72, 4)
+        rt_dep(73, 4); rt_dep(73, 9)
+        rt_dep(74, 4); rt_dep(74, 9)
+        rt_dep(75, 4); rt_dep(75, 9)
+        rt_dep(76, 4); rt_dep(76, 9)
+        rt_dep(78, 79); rt_dep(78, 80)
         rt_dep(79, 5)
         rt_dep(80, 5)
-        rt_dep(81, 82) rt_dep(81, 83)
+        rt_dep(81, 82); rt_dep(81, 83)
         rt_dep(82, 5)
         rt_dep(83, 5)
         rt_dep(84, 85)
         rt_dep(85, 5)
         rt_dep(86, 92)
-        rt_dep(87, 3) rt_dep(87, 93)
-        rt_dep(88, 1) rt_dep(88, 2) rt_dep(88, 3) rt_dep(88, 93)
+        rt_dep(87, 3); rt_dep(87, 93)
+        rt_dep(88, 1); rt_dep(88, 2); rt_dep(88, 3); rt_dep(88, 93)
         rt_dep(90, 94)
         rt_dep(91, 93)
         rt_dep(92, 5)
         rt_dep(93, 95)
         rt_dep(94, 95)
-        rt_dep(95, 4) rt_dep(95, 5) rt_dep(95, 8)
+        rt_dep(95, 4); rt_dep(95, 5); rt_dep(95, 8)
         rt_dep(97, 7)
         rt_dep(102, 106)
         rt_dep(103, 106)
         rt_dep(104, 107)
         rt_dep(105, 107)
-        rt_dep(107, 4) rt_dep(107, 5) rt_dep(107, 7)
-        rt_dep(110, 2) rt_dep(110, 3) rt_dep(110, 7) rt_dep(110, 18) rt_dep(110, 19) rt_dep(110, 116)
-        rt_dep(113, 4) rt_dep(113, 18) rt_dep(113, 19)
-        rt_dep(114, 2) rt_dep(114, 115)
+        rt_dep(107, 4); rt_dep(107, 5); rt_dep(107, 7)
+        rt_dep(110, 2); rt_dep(110, 3); rt_dep(110, 7); rt_dep(110, 18); rt_dep(110, 19); rt_dep(110, 116)
+        rt_dep(113, 4); rt_dep(113, 18); rt_dep(113, 19)
+        rt_dep(114, 2); rt_dep(114, 115)
         rt_dep(115, 5)
-        rt_dep(116, 4) rt_dep(116, 5)
+        rt_dep(116, 4); rt_dep(116, 5)
         rt_dep(120, 121)
-        rt_dep(121, 1) rt_dep(121, 2) rt_dep(121, 3) rt_dep(121, 122) rt_dep(121, 123) rt_dep(121, 124) rt_dep(121, 125)
+        rt_dep(121, 1); rt_dep(121, 2); rt_dep(121, 3); rt_dep(121, 122); rt_dep(121, 123); rt_dep(121, 124); rt_dep(121, 125)
         rt_dep(122, 5)
         rt_dep(123, 5)
         rt_dep(124, 5)
         rt_dep(125, 5)
         rt_dep(126, 7)
-        rt_dep(128, 7) rt_dep(128, 27)
-        rt_dep(130, 2) rt_dep(130, 3) rt_dep(130, 4)
-        rt_dep(131, 2) rt_dep(131, 7)
-        rt_dep(132, 2) rt_dep(132, 3) rt_dep(132, 4)
-        rt_dep(133, 2) rt_dep(133, 3) rt_dep(133, 4)
-        rt_dep(134, 4) rt_dep(134, 9) rt_dep(134, 51)
-        rt_dep(135, 4) rt_dep(135, 9) rt_dep(135, 51)
-        rt_dep(136, 4) rt_dep(136, 9) rt_dep(136, 18)
-        rt_dep(136, 19) rt_dep(136, 26)
-        rt_dep(137, 4) rt_dep(137, 9) rt_dep(137, 18)
-        rt_dep(137, 19) rt_dep(137, 52)
-        rt_dep(138, 4) rt_dep(138, 9) rt_dep(138, 18)
+        rt_dep(128, 7); rt_dep(128, 27)
+        rt_dep(130, 2); rt_dep(130, 3); rt_dep(130, 4)
+        rt_dep(131, 2); rt_dep(131, 7)
+        rt_dep(132, 2); rt_dep(132, 3); rt_dep(132, 4)
+        rt_dep(133, 2); rt_dep(133, 3); rt_dep(133, 4)
+        rt_dep(134, 4); rt_dep(134, 9); rt_dep(134, 51)
+        rt_dep(135, 4); rt_dep(135, 9); rt_dep(135, 51)
+        rt_dep(136, 4); rt_dep(136, 9); rt_dep(136, 18)
+        rt_dep(136, 19); rt_dep(136, 26)
+        rt_dep(137, 4); rt_dep(137, 9); rt_dep(137, 18)
+        rt_dep(137, 19); rt_dep(137, 52)
+        rt_dep(138, 4); rt_dep(138, 9); rt_dep(138, 18)
         rt_dep(138, 19)
-        rt_dep(139, 18) rt_dep(139, 19) rt_dep(139, 30)
+        rt_dep(139, 18); rt_dep(139, 19); rt_dep(139, 30)
         rt_dep(139, 32)
-        rt_dep(142, 2) rt_dep(142, 3)
-        rt_dep(143, 2) rt_dep(143, 3) rt_dep(143, 4) rt_dep(143, 18)
-        rt_dep(143, 19) rt_dep(143, 26)
-        rt_dep(144, 2) rt_dep(144, 3) rt_dep(144, 4) rt_dep(144, 18)
-        rt_dep(144, 19) rt_dep(144, 26) rt_dep(145, 2) rt_dep(145, 3) rt_dep(145, 4)
-        rt_dep(145, 18) rt_dep(145, 19) rt_dep(145, 26) rt_dep(146, 2)
-        rt_dep(140, 5) rt_dep(140, 7) rt_dep(140, 18)
+        rt_dep(142, 2); rt_dep(142, 3)
+        rt_dep(143, 2); rt_dep(143, 3); rt_dep(143, 4); rt_dep(143, 18)
+        rt_dep(143, 19); rt_dep(143, 26)
+        rt_dep(144, 2); rt_dep(144, 3); rt_dep(144, 4); rt_dep(144, 18)
+        rt_dep(144, 19); rt_dep(144, 26); rt_dep(145, 2); rt_dep(145, 3); rt_dep(145, 4)
+        rt_dep(145, 18); rt_dep(145, 19); rt_dep(145, 26); rt_dep(146, 2)
+        rt_dep(140, 5); rt_dep(140, 7); rt_dep(140, 18)
         rt_dep(140, 19)
+        rt_dep(149, 7); rt_dep(149, 27)
+        rt_dep(150, 2); rt_dep(150, 3); rt_dep(150, 4)
         pass += 1
     }
 }
@@ -1645,7 +1662,7 @@ fn combine(s: string, lk: int, rk: int) -> int {
     if k == 6 && s != "==" && s != "!=" {
         fail_native("operator " + s + " on bool")
     }
-    if s == "+" && k == 2 { call_rt(6) return 2 }
+    if s == "+" && k == 2 { call_rt(6); return 2 }
     if k == 2 && s != "==" && s != "!=" && s != "<" && s != ">=" &&
        s != "<=" && s != ">" {
         fail_native("operator " + s + " on string")
@@ -1798,7 +1815,18 @@ fn bin_native(i: int) -> int {
         if op != "=" && k != 1 && k != 2 && k != 8 {
             fail_native("compound assignment type")
         }
-        if expr_native(b) != k { fail_native("assignment type") }
+        let rhs_k = expr_native(b)
+        if rhs_k != k {
+            // The checker promotes an int right side of a float
+            // compound assignment (f += 1 is f = f + 1), for
+            // += -= *= /= only; convert the int in rax to
+            // float bits before combine, as to_float does.
+            if op != "=" && op != "%=" && k == 8 && rhs_k == 1 {
+                emit_mov_rr(rdi, rax)
+                emit_cvtsi2sd(0, rdi)
+                emit_movq_gp_xmm(rax, 0)
+            } else { fail_native("assignment type") }
+        }
         if op != "=" {
             emit_mov_rr(rsi, rax)
             emit_mov_load_rbp(rdi, old)
@@ -1979,7 +2007,8 @@ fn native_arity(name: string) -> int {
        name == "trim_end" || name == "lines" ||
        name == "map_values" || name == "read_bytes" ||
        name == "remove_dir" || name == "round" ||
-       name == "trunc" { return 1 }
+       name == "trunc" || name == "capitalize" ||
+       name == "is_alnum" || name == "signum" { return 1 }
     if name == "push" || name == "byte_at" || name == "contains" ||
        name == "index_of" || name == "write_bytes" || name == "split" ||
        name == "join" || name == "map_get" || name == "min" ||
@@ -1994,11 +2023,13 @@ fn native_arity(name: string) -> int {
        name == "copy_file" || name == "parse_int_or" ||
        name == "parse_float_or" || name == "strip_prefix" ||
        name == "strip_suffix" || name == "split_once" ||
-       name == "rsplit_once" || name == "env_set" { return 2 }
+       name == "rsplit_once" || name == "env_set" ||
+       name == "map_remove" || name == "pow_int" { return 2 }
     if name == "slice" || name == "replace" ||
        name == "insert" || name == "swap" || name == "pad_left" ||
        name == "pad_right" || name == "index_of_from" ||
-       name == "map_set" || name == "map_get_or" { return 3 }
+       name == "map_set" || name == "map_get_or" ||
+       name == "clamp" { return 3 }
     return -1
 }
 
@@ -2152,7 +2183,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
     let mut p = nnext[f]
     let mut nargs = 0
     let mut q = p
-    while q >= 0 { nargs += 1 q = nnext[q] }
+    while q >= 0 { nargs += 1; q = nnext[q] }
     if nargs > 6 { fail_native("more than six arguments") }
     let want = native_arity(name)
     if want >= 0 && want != nargs { fail_native("arity " + name) }
@@ -2196,7 +2227,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 2)
         if k != 5 || kinds[1] != 2 { fail_native(name + " type") }
         if name == "map_get" { call_rt(30) }
-        else { call_rt(31) return 6 }
+        else { call_rt(31); return 6 }
     } else if name == "map_len" {
         check_arity(name, nargs, 1)
         if k != 5 { fail_native("map_len type") }
@@ -2401,19 +2432,19 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "str" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("str type") }
-        call_rt(8) return 2
+        call_rt(8); return 2
     } else if name == "slice" {
         check_arity(name, nargs, 3)
         if kinds[1] != 1 || kinds[2] != 1 {
             fail_native("slice type")
         }
         if k == 3 || k == 4 {
-            call_rt(142) return k
+            call_rt(142); return k
         }
         if k != 2 {
             fail_native("slice type")
         }
-        call_rt(9) return 2
+        call_rt(9); return 2
     } else if name == "byte_at" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 1 { fail_native("byte_at type") }
@@ -2421,7 +2452,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "chr" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("chr type") }
-        call_rt(11) return 2
+        call_rt(11); return 2
     } else if name == "is_digit" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("is_digit type") }
@@ -2434,7 +2465,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
         return 6
     } else if name == "contains" {
         check_arity(name, nargs, 2)
-        if k == 2 && kinds[1] == 2 { call_rt(17) return 6 }
+        if k == 2 && kinds[1] == 2 { call_rt(17); return 6 }
         if (k == 3 || k == 4) && kinds[1] == k - 2 {
             emit_mov_imm32(rdx, k - 3)
             emit_mov_imm32(rcx, 0)
@@ -2463,7 +2494,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
         call_rt(34)
         return 2
     } else if name == "arg_count" {
-        check_arity(name, nargs, 0)        emit_mov_load_rip_add(rax, rt[0], 16)
+        check_arity(name, nargs, 0); emit_mov_load_rip_add(rax, rt[0], 16)
     } else if name == "arg" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("arg type") }
@@ -2476,7 +2507,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "read_file" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("read_file type") }
-        call_rt(21) return 2
+        call_rt(21); return 2
     } else if name == "write_bytes" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 3 { fail_native("write_bytes type") }
@@ -2544,7 +2575,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "upper" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("upper type") }
-        call_rt(49) return 2
+        call_rt(49); return 2
     } else if name == "last_index_of" {
         check_arity(name, nargs, 2)
         if k == 2 && kinds[1] == 2 { call_rt(52) }
@@ -2570,51 +2601,51 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "repeat" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 1 { fail_native("repeat type") }
-        call_rt(56) return 2
+        call_rt(56); return 2
     } else if name == "trim" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("trim type") }
-        call_rt(58) return 2
+        call_rt(58); return 2
     } else if name == "trim_chars" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 { fail_native("trim_chars type") }
-        call_rt(59) return 2
+        call_rt(59); return 2
     } else if name == "pad_left" {
         check_arity(name, nargs, 3)
         if k != 2 || kinds[1] != 1 || kinds[2] != 2 {
             fail_native("pad_left type")
         }
-        call_rt(62) return 2
+        call_rt(62); return 2
     } else if name == "pad_right" {
         check_arity(name, nargs, 3)
         if k != 2 || kinds[1] != 1 || kinds[2] != 2 {
             fail_native("pad_right type")
         }
-        call_rt(65) return 2
+        call_rt(65); return 2
     } else if name == "fields" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("fields type") }
-        call_rt(70) return 4
+        call_rt(70); return 4
     } else if name == "path_join" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 { fail_native("path_join type") }
-        call_rt(72) return 2
+        call_rt(72); return 2
     } else if name == "path_dir" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("path_dir type") }
-        call_rt(73) return 2
+        call_rt(73); return 2
     } else if name == "path_base" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("path_base type") }
-        call_rt(74) return 2
+        call_rt(74); return 2
     } else if name == "path_ext" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("path_ext type") }
-        call_rt(75) return 2
+        call_rt(75); return 2
     } else if name == "path_stem" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("path_stem type") }
-        call_rt(76) return 2
+        call_rt(76); return 2
     } else if name == "now_ms" || name == "monotonic_ms" {
         check_arity(name, nargs, 0)
         if name == "now_ms" { call_rt(78) }
@@ -2649,7 +2680,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "env_get" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("env_get type") }
-        call_rt(102) return 2
+        call_rt(102); return 2
     } else if name == "env_has" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("env_has type") }
@@ -2667,7 +2698,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
         return 6
     } else if name == "cwd" {
         check_arity(name, nargs, 0)
-        call_rt(146) return 2
+        call_rt(146); return 2
     } else if name == "chdir" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("chdir type") }
@@ -2675,7 +2706,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
         return 6
     } else if name == "pid" {
         check_arity(name, nargs, 0)
-        call_rt(148) return 1
+        call_rt(148); return 1
     } else if name == "write_file" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 { fail_native("write_file type") }
@@ -2689,7 +2720,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "list_dir" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("list_dir type") }
-        call_rt(110) return 4
+        call_rt(110); return 4
     } else if name == "is_dir" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("is_dir type") }
@@ -2703,27 +2734,27 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "to_bytes" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("to_bytes type") }
-        call_rt(113) return 3
+        call_rt(113); return 3
     } else if name == "from_bytes" {
         check_arity(name, nargs, 1)
         if k != 3 { fail_native("from_bytes type") }
-        call_rt(114) return 2
+        call_rt(114); return 2
     } else if name == "read_line" {
         check_arity(name, nargs, 0)
-        call_rt(120) return 2
+        call_rt(120); return 2
     } else if name == "read_stdin" {
         check_arity(name, nargs, 0)
-        call_rt(121) return 2
+        call_rt(121); return 2
     } else if name == "exit" {
         check_arity(name, nargs, 1)
         check_stmt_call(name, stmt_pos)
         if k != 1 { fail_native("exit type") }
-        emit_mov_imm32(rax, 60) emit_syscall()
+        emit_mov_imm32(rax, 60); emit_syscall()
         return 7
     } else if name == "print" || name == "eprint" {
         check_arity(name, nargs, 1)
         check_stmt_call(name, stmt_pos)
-        if k == 1 || k == 6 { call_rt(8) emit_mov_rr(rdi, rax) }
+        if k == 1 || k == 6 { call_rt(8); emit_mov_rr(rdi, rax) }
         else if k == 8 {
             runtime_needed = true
             emit_call(fn_labels[native_fn(
@@ -2791,6 +2822,167 @@ fn call_native(i: int, stmt_pos: int) -> int {
         label_define(zero)
         emit_xor_rr(rax, rax)
         label_define(done)
+    } else if name == "is_alnum" {
+        check_arity(name, nargs, 1)
+        if k != 1 { fail_native("is_alnum type") }
+        emit_mov_rr(rax, rdi)
+        emit_add_imm8(rax, -48)
+        emit_cmp_imm8(rax, 9)
+        emit_mov_imm32(rax, 0)
+        emit_setcc(6, rax)
+        emit_mov_rr(rcx, rdi)
+        emit_mov_imm32(rdx, 32)
+        emit_or_rr(rcx, rdx)
+        emit_add_imm8(rcx, -97)
+        emit_cmp_imm8(rcx, 25)
+        emit_mov_imm32(rdx, 0)
+        emit_setcc(6, rdx)
+        emit_or_rr(rax, rdx)
+        return 6
+    } else if name == "capitalize" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("capitalize type") }
+        call_rt(150)
+        return 2
+    } else if name == "map_remove" {
+        check_arity(name, nargs, 2)
+        check_target(name, f)
+        if k != 5 || kinds[1] != 2 { fail_native("map_remove type") }
+        call_rt(149)
+        return 6
+    } else if name == "signum" {
+        check_arity(name, nargs, 1)
+        let neg = label_new()
+        let done = label_new()
+        if k == 8 {
+            // NaN traps; both zeros are 0; the sign bit decides
+            // every other value, infinities included.
+            emit_mov_rr(rax, rdi)
+            emit_mov_imm(rcx, 9223372036854775807)
+            emit_and_rr(rax, rcx)
+            emit_mov_imm(rcx, 9218868437227405312)
+            emit_cmp_rr(rax, rcx)
+            emit_jcc(7, trap("signum: nan"))
+            emit_test_rr(rax, rax)
+            emit_mov_imm32(rax, 0)
+            emit_jcc(4, done)
+            emit_test_rr(rdi, rdi)
+            emit_jcc(12, neg)
+            emit_mov_imm32(rax, 1)
+            emit_jmp(done)
+            label_define(neg)
+            emit_mov_imm(rax, -1)
+            label_define(done)
+            return 1
+        }
+        if k != 1 { fail_native("signum type") }
+        emit_test_rr(rdi, rdi)
+        emit_mov_imm32(rax, 0)
+        emit_jcc(4, done)
+        emit_jcc(12, neg)
+        emit_mov_imm32(rax, 1)
+        emit_jmp(done)
+        label_define(neg)
+        emit_mov_imm(rax, -1)
+        label_define(done)
+    } else if name == "clamp" {
+        check_arity(name, nargs, 3)
+        if k == 8 && kinds[1] == 8 && kinds[2] == 8 {
+            // lo > hi traps, unless either bound is NaN (the C
+            // comparison is false then and min/max propagate
+            // the NaN instead).
+            runtime_needed = true
+            let ordered = label_new()
+            emit_mov_load_rbp(rax, slot_disp(first + 1))
+            emit_mov_imm(rcx, 9223372036854775807)
+            emit_and_rr(rax, rcx)
+            emit_mov_imm(rcx, 9218868437227405312)
+            emit_cmp_rr(rax, rcx)
+            emit_jcc(7, ordered)
+            emit_mov_load_rbp(rax, slot_disp(first + 2))
+            emit_mov_imm(rcx, 9223372036854775807)
+            emit_and_rr(rax, rcx)
+            emit_mov_imm(rcx, 9218868437227405312)
+            emit_cmp_rr(rax, rcx)
+            emit_jcc(7, ordered)
+            emit_mov_load_rbp(rdi, slot_disp(first + 1))
+            emit_mov_load_rbp(rsi, slot_disp(first + 2))
+            emit_call(fn_labels[native_fn(
+                "ache_native_rt_float_cmp")])
+            emit_test_rr(rax, rax)
+            emit_jcc(15, trap("clamp: lo > hi"))
+            label_define(ordered)
+            emit_mov_load_rbp(rdi, slot_disp(first))
+            emit_mov_load_rbp(rsi, slot_disp(first + 1))
+            emit_call(fn_labels[native_fn(
+                "ache_native_rt_max_float")])
+            emit_mov_rr(rdi, rax)
+            emit_mov_load_rbp(rsi, slot_disp(first + 2))
+            emit_call(fn_labels[native_fn(
+                "ache_native_rt_min_float")])
+            return 8
+        }
+        if k != 1 || kinds[1] != 1 || kinds[2] != 1 {
+            fail_native("clamp type")
+        }
+        emit_cmp_rr(rsi, rdx)
+        emit_jcc(15, trap("clamp: lo > hi"))
+        emit_mov_rr(rax, rdi)
+        let hi_check = label_new()
+        let done = label_new()
+        emit_cmp_rr(rax, rsi)
+        emit_jcc(13, hi_check)
+        emit_mov_rr(rax, rsi)
+        label_define(hi_check)
+        emit_cmp_rr(rax, rdx)
+        emit_jcc(14, done)
+        emit_mov_rr(rax, rdx)
+        label_define(done)
+    } else if name == "pow_int" {
+        check_arity(name, nargs, 2)
+        if k != 1 || kinds[1] != 1 { fail_native("pow_int type") }
+        // Exact power by squaring; 0^0 is 1, a negative
+        // exponent traps, and any intermediate outside int64
+        // traps instead of wrapping (imul sets OF).
+        emit_test_rr(rsi, rsi)
+        emit_jcc(12, trap("pow_int: negative exponent"))
+        let base_s = storage()
+        let exp_s = storage()
+        let res_s = storage()
+        emit_mov_store_rbp(base_s, rdi)
+        emit_mov_store_rbp(exp_s, rsi)
+        emit_mov_imm32(rax, 1)
+        emit_mov_store_rbp(res_s, rax)
+        let top = label_new()
+        let even = label_new()
+        let done = label_new()
+        label_define(top)
+        emit_mov_load_rbp(rax, exp_s)
+        emit_test_rr(rax, rax)
+        emit_jcc(4, done)
+        emit_mov_imm32(rcx, 1)
+        emit_and_rr(rax, rcx)
+        emit_test_rr(rax, rax)
+        emit_jcc(4, even)
+        emit_mov_load_rbp(rax, res_s)
+        emit_mov_load_rbp(rcx, base_s)
+        emit_imul_rr(rax, rcx)
+        emit_jcc(0, trap("pow_int: overflow"))
+        emit_mov_store_rbp(res_s, rax)
+        label_define(even)
+        emit_mov_load_rbp(rax, exp_s)
+        emit_shift_imm8(5, rax, 1)
+        emit_mov_store_rbp(exp_s, rax)
+        emit_test_rr(rax, rax)
+        emit_jcc(4, top)
+        emit_mov_load_rbp(rax, base_s)
+        emit_mov_rr(rcx, rax)
+        emit_imul_rr(rax, rcx)
+        emit_jcc(0, trap("pow_int: overflow"))
+        emit_mov_store_rbp(base_s, rax)
+        emit_jmp(top)
+        label_define(done)
+        emit_mov_load_rbp(rax, res_s)
     } else if name == "to_float" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("to_float type") }
@@ -2845,49 +3037,49 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "trim_start" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("trim_start type") }
-        call_rt(132) return 2
+        call_rt(132); return 2
     } else if name == "trim_end" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("trim_end type") }
-        call_rt(133) return 2
+        call_rt(133); return 2
     } else if name == "strip_prefix" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 {
             fail_native("strip_prefix type")
         }
-        call_rt(134) return 2
+        call_rt(134); return 2
     } else if name == "strip_suffix" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 {
             fail_native("strip_suffix type")
         }
-        call_rt(135) return 2
+        call_rt(135); return 2
     } else if name == "split_once" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 { fail_native("split_once type") }
-        call_rt(136) return 4
+        call_rt(136); return 4
     } else if name == "rsplit_once" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 {
             fail_native("rsplit_once type")
         }
-        call_rt(137) return 4
+        call_rt(137); return 4
     } else if name == "lines" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("lines type") }
-        call_rt(138) return 4
+        call_rt(138); return 4
     } else if name == "map_values" {
         check_arity(name, nargs, 1)
         if k != 5 { fail_native("map_values type") }
-        call_rt(139) return 3
+        call_rt(139); return 3
     } else if name == "read_bytes" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("read_bytes type") }
-        call_rt(140) return 3
+        call_rt(140); return 3
     } else if name == "remove_dir" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("remove_dir type") }
-        call_rt(141) return 6
+        call_rt(141); return 6
     } else if name == "trunc" || name == "round" {
         check_arity(name, nargs, 1)
         if k != 8 { fail_native(name + " type") }
@@ -2986,7 +3178,7 @@ fn match_native(i: int) -> int {
     let mut covered = [0]
     if sk >= 100000 {
         let mut ci = 0
-        while ci < enum_var_count[sk - 100000] { push(covered, 0) ci += 1 }
+        while ci < enum_var_count[sk - 100000] { push(covered, 0); ci += 1 }
     }
     let mut arm = nnext[scrut]
     if arm < 0 { fail_native("match with no arms") }
@@ -3095,10 +3287,10 @@ fn match_native(i: int) -> int {
             emit_mov_load_rbp(rax, slot)
             if ntext[pat] == "true" {
                 if seen_true == 1 { fail_native("duplicate match arm") }
-                seen_true = 1 emit_cmp_imm8(rax, 1)
+                seen_true = 1; emit_cmp_imm8(rax, 1)
             } else {
                 if seen_false == 1 { fail_native("duplicate match arm") }
-                seen_false = 1 emit_cmp_imm8(rax, 0)
+                seen_false = 1; emit_cmp_imm8(rax, 0)
             }
             emit_jcc(5, next)
         } else { fail_native("match pattern " + nkind[pat]) }
@@ -3144,7 +3336,7 @@ fn expr_native(i: int) -> int {
         emit_mov_imm(rax, float_literal_bits(s, false))
         return 8
     }
-    else if k == "string" { emit_lea_rip(rax, pool(literal_bytes(s))) return 2 }
+    else if k == "string" { emit_lea_rip(rax, pool(literal_bytes(s))); return 2 }
     else if k == "bool" {
         if s == "true" { emit_mov_imm32(rax, 1) } else { emit_mov_imm32(rax, 0) }
         return 6
@@ -3245,6 +3437,7 @@ fn loop_native(i: int) {
         when_zero(loop_end)
     } else {
         check_decl_name(ntext[i])
+        check_reserved_word(ntext[i])
         let range = nkind[a] == "bin" && ntext[a] == ".."
         let mut kind = 1
         let mut arr = 0
@@ -3310,6 +3503,55 @@ fn loop_native(i: int) {
     locals_truncate_native(saved)
 }
 
+// Let annotation validation. Kinds here: 1 int/bool, 2 string,
+// 3 float, 4 int array, 5 string array. An annotation is never
+// silently ignored: a kind mismatch fails, an unknown spelling
+// fails like an unknown parameter type, and a bool annotation
+// fails outright because kind 1 cannot tell bool from int, so
+// there is nothing honest to check it against. (The reverse
+// hole is inherited: an int annotation accepts a bool
+// initializer, as an int parameter already does; the checker
+// is the boundary for that.) An empty array literal takes the
+// annotation's array kind, matching the checker.
+fn check_annotation_native(let_node: int, init_kind: int) -> int {
+    let annot = nnext[nchild[let_node]]
+    if annot < 0 {
+        return init_kind
+    }
+    let mut want = -1
+    let mut spelling = ""
+    if nkind[annot] == "ident" {
+        spelling = ntext[annot]
+        if spelling == "int" {
+            want = 1
+        } else if spelling == "string" {
+            want = 2
+        } else if spelling == "float" {
+            want = 8
+        } else if spelling == "bool" {
+            want = 6
+        }
+    } else {
+        spelling = "[" + ntext[nchild[annot]] + "]"
+        if ntext[nchild[annot]] == "int" {
+            want = 3
+        } else if ntext[nchild[annot]] == "string" {
+            want = 4
+        }
+    }
+    if want < 0 {
+        fail_native("type " + spelling)
+    }
+    let init = nchild[let_node]
+    if (want == 3 || want == 4) && nkind[init] == "array" && nchild[init] < 0 {
+        return want
+    }
+    if init_kind != want {
+        fail_native("annotation type " + spelling)
+    }
+    return want
+}
+
 fn stmt_native(i: int) {
     let k = nkind[i]
     let a = nchild[i]
@@ -3323,12 +3565,13 @@ fn stmt_native(i: int) {
         locals_truncate_native(saved)
     } else if k == "let" {
         check_decl_name(ntext[i])
+        check_reserved_word(ntext[i])
         native_check_assign_alias(a, " ")
         if nflag[i] == 1 && native_aliases_immutable(a, " ") {
             fail_native("cannot bind a mutable alias of an " +
                         "immutable value to '" + ntext[i] + "'")
         }
-        let t = expr_native(a)
+        let t = check_annotation_native(i, expr_native(a))
         if t == 7 { fail_native("void value") }
         emit_copy_value(t)
         native_local(ntext[i], t, save_result(), nflag[i])
@@ -5714,6 +5957,154 @@ fn native_maps() {
     emit_epilogue()
     }
 
+    // map_remove(map, key) -> bool: backward-shift deletion
+    // (Knuth 6.4R), as in the C backend, except the home slot
+    // is recomputed by hashing because this table stores no
+    // cached hashes. Slots: -8 map, -16 key, -24 hole,
+    // -32 scan index, -40 mask, -48 candidate key.
+    if rt_used[149] == 1 {
+    label_define(rt[149])
+    emit_prologue(6)
+    emit_spill_args(2)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rcx, rcx, 8)
+    emit_dec_rr(rcx)
+    emit_mov_store_rbp(-40, rcx)
+    emit_mov_load_rbp(rdi, -16)
+    emit_call(rt[27])
+    emit_mov_load_rbp(rcx, -40)
+    emit_and_rr(rax, rcx)
+    emit_mov_store_rbp(-24, rax)
+    let rm_probe = label_new()
+    let rm_absent = label_new()
+    let rm_found = label_new()
+    let rm_outer = label_new()
+    let rm_inner = label_new()
+    let rm_move = label_new()
+    let rm_done = label_new()
+    label_define(rm_probe)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_rbp(rcx, -24)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, rm_absent)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_rbp(rsi, -16)
+    emit_call(rt[7])
+    emit_test_rr(rax, rax)
+    emit_jcc(4, rm_found)
+    emit_mov_load_rbp(rax, -24)
+    emit_inc_rr(rax)
+    emit_mov_load_rbp(rcx, -40)
+    emit_and_rr(rax, rcx)
+    emit_mov_store_rbp(-24, rax)
+    emit_jmp(rm_probe)
+    label_define(rm_absent)
+    emit_xor_rr(rax, rax)
+    emit_epilogue()
+    label_define(rm_found)
+    label_define(rm_outer)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_rbp(rcx, -24)
+    emit_xor_rr(rsi, rsi)
+    emit_mov_store_indexed(rdi, rcx, 3, 0, rsi)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 24)
+    emit_mov_store_indexed(rdi, rcx, 3, 0, rsi)
+    emit_mov_load_rbp(rax, -24)
+    emit_mov_store_rbp(-32, rax)
+    label_define(rm_inner)
+    emit_mov_load_rbp(rax, -32)
+    emit_inc_rr(rax)
+    emit_mov_load_rbp(rcx, -40)
+    emit_and_rr(rax, rcx)
+    emit_mov_store_rbp(-32, rax)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_rbp(rcx, -32)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, rm_done)
+    emit_mov_store_rbp(-48, rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(rt[27])
+    emit_mov_load_rbp(rcx, -40)
+    emit_and_rr(rax, rcx)
+    emit_mov_load_rbp(rcx, -24)
+    emit_sub_rr(rax, rcx)
+    emit_mov_load_rbp(rcx, -40)
+    emit_and_rr(rax, rcx)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, rm_move)
+    emit_mov_load_rbp(rcx, -32)
+    emit_mov_load_rbp(rdx, -24)
+    emit_sub_rr(rcx, rdx)
+    emit_mov_load_rbp(rdx, -40)
+    emit_and_rr(rcx, rdx)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(7, rm_move)
+    emit_jmp(rm_inner)
+    label_define(rm_move)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_rbp(rcx, -24)
+    emit_mov_load_rbp(rsi, -48)
+    emit_mov_store_indexed(rdi, rcx, 3, 0, rsi)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 24)
+    emit_mov_load_rbp(rcx, -32)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_mov_load_rbp(rcx, -24)
+    emit_mov_rr(rsi, rax)
+    emit_mov_store_indexed(rdi, rcx, 3, 0, rsi)
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_store_rbp(-24, rax)
+    emit_jmp(rm_outer)
+    label_define(rm_done)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rax, rdi, 0)
+    emit_dec_rr(rax)
+    emit_mov_store_mem(rdi, 0, rax)
+    emit_mov_imm32(rax, 1)
+    emit_epilogue()
+    }
+
+    // capitalize(s): a fresh copy with only the first byte
+    // folded from a-z to A-Z; the rest is untouched and the
+    // empty string stays empty. Slots: -8 source, -16 copy,
+    // -24 length.
+    if rt_used[150] == 1 {
+    label_define(rt[150])
+    emit_prologue(3)
+    emit_spill_args(1)
+    emit_mov_load_rbp(rdi, -8)
+    emit_call(rt[4])
+    emit_mov_store_rbp(-24, rax)
+    emit_inc_rr(rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-16, rax)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_rbp(rsi, -8)
+    emit_mov_load_rbp(rdx, -24)
+    emit_inc_rr(rdx)
+    emit_call(rt[3])
+    emit_mov_load_rbp(rdi, -16)
+    emit_movzx_byte_mem(rax, rdi, 0)
+    emit_mov_rr(rcx, rax)
+    emit_add_imm8(rcx, -97)
+    emit_cmp_imm8(rcx, 25)
+    let cap_done = label_new()
+    emit_jcc(7, cap_done)
+    emit_add_imm8(rax, -32)
+    emit_mov_byte_store_mem_reg(rdi, 0, rax)
+    label_define(cap_done)
+    emit_mov_load_rbp(rax, -16)
+    emit_epilogue()
+    }
+
     // map_get_or(map, key, d): map_get with d on a miss
     // instead of the trap. Slots: -8 map, -16 key, -24 the
     // lookup index, -32 the default (moved out of the index
@@ -7562,6 +7953,7 @@ fn collect_native(prog: int) {
     while i >= 0 {
         if nkind[i] == "fn" {
             check_top_name(ntext[i])
+            check_reserved_word(ntext[i])
             push(functions_native, ntext[i])
             push(fn_labels, label_new())
             let mut ret = 7
@@ -7571,6 +7963,7 @@ fn collect_native(prog: int) {
                 if ntext[p] == "->" { ret = native_type(ntext[nchild[p]]) }
                 else {
                     check_decl_name(ntext[p])
+                    check_reserved_word(ntext[p])
                     ar += 1
                     push(param_kinds, native_type(ntext[nchild[p]]))
                 }
@@ -7582,6 +7975,7 @@ fn collect_native(prog: int) {
             push(fn_param_at, len(param_kinds) - ar)
         } else if nkind[i] == "let" {
             check_top_name(ntext[i])
+            check_reserved_word(ntext[i])
             push(globals_native, ntext[i])
             // Placeholder kind, replaced by the initializer's kind
             // during the init phase; the checker rejects reading a
@@ -7669,7 +8063,7 @@ fn lower_program(prog: int) {
     // is the index-store address entry in native_arrays, whose
     // upstream number rt[36] is a file builtin here, and
     // rt[60] is is_hex_digit (upstream rt[41]).
-    while i < rt_count { push(rt, label_new()) push(rt_used, 0) i += 1 }
+    while i < rt_count { push(rt, label_new()); push(rt_used, 0); i += 1 }
     register_float_runtime()
     collect_native(prog)
     if cc_decl_count != 0 && cc_decl_count != 22 {
@@ -7713,7 +8107,7 @@ fn lower_program(prog: int) {
                 fail_native("cannot bind a mutable alias of an " +
                             "immutable value to '" + ntext[i] + "'")
             }
-            let t = expr_native(nchild[i])
+            let t = check_annotation_native(i, expr_native(nchild[i]))
             if t == 7 { fail_native("void value") }
             emit_copy_value(t)
             global_k[g] = t

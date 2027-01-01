@@ -36,16 +36,118 @@ fn hex_value(c: int) -> int {
     return c - 48
 }
 
-fn is_keyword(w: string) -> bool {
-    let kws = ["fn", "let", "mut", "if", "else", "while", "for", "in",
-               "return", "use", "struct", "enum", "match", "true",
-               "false", "nil", "break", "continue"]
-    for k in kws {
-        if k == w {
-            return true
+// The keyword spelling for the word at src[start..start+word_len],
+// or "" if it is an identifier. Dispatch is by length, then first
+// byte, verifying the remaining bytes in place: building a keyword
+// table per identifier allocated an array (and slicing the word
+// first allocated a string) only to compare against literals.
+// Returning the literal also means a keyword token's text needs
+// no slice at all; only identifiers are sliced out of the source.
+fn keyword_text(src: string, start: int, word_len: int, first: int) -> string {
+    // Lengths 1, 7 and 9+ hold no keyword (the set spans 2..8
+    // with a hole at 7); reject before reading any byte. The
+    // caller passes the first byte it already holds.
+    if word_len > 8 || word_len < 2 { return "" }
+    if word_len == 2 {
+        let a = first
+        if a == 102 {
+            if byte_at(src, start + 1) == 110 { return "fn" }
+        } else if a == 105 {
+            let b = byte_at(src, start + 1)
+            if b == 102 { return "if" }
+            if b == 110 { return "in" }
         }
+    } else if word_len == 3 {
+        let a = first
+        if a == 108 {
+            if byte_at(src, start + 1) == 101 &&
+               byte_at(src, start + 2) == 116 { return "let" }
+        } else if a == 109 {
+            if byte_at(src, start + 1) == 117 &&
+               byte_at(src, start + 2) == 116 { return "mut" }
+        } else if a == 102 {
+            if byte_at(src, start + 1) == 111 &&
+               byte_at(src, start + 2) == 114 { return "for" }
+        } else if a == 117 {
+            if byte_at(src, start + 1) == 115 &&
+               byte_at(src, start + 2) == 101 { return "use" }
+        } else if a == 110 {
+            if byte_at(src, start + 1) == 105 &&
+               byte_at(src, start + 2) == 108 { return "nil" }
+        }
+    } else if word_len == 4 {
+        let a = first
+        if a == 101 {
+            let b = byte_at(src, start + 1)
+            if b == 108 {
+                if byte_at(src, start + 2) == 115 &&
+                   byte_at(src, start + 3) == 101 { return "else" }
+            } else if b == 110 {
+                if byte_at(src, start + 2) == 117 &&
+                   byte_at(src, start + 3) == 109 { return "enum" }
+            }
+        } else if a == 116 {
+            if byte_at(src, start + 1) == 114 &&
+               byte_at(src, start + 2) == 117 &&
+               byte_at(src, start + 3) == 101 { return "true" }
+        }
+    } else if word_len == 5 {
+        let a = first
+        if a == 119 {
+            if byte_at(src, start + 1) == 104 &&
+               byte_at(src, start + 2) == 105 &&
+               byte_at(src, start + 3) == 108 &&
+               byte_at(src, start + 4) == 101 { return "while" }
+        } else if a == 109 {
+            if byte_at(src, start + 1) == 97 &&
+               byte_at(src, start + 2) == 116 &&
+               byte_at(src, start + 3) == 99 &&
+               byte_at(src, start + 4) == 104 { return "match" }
+        } else if a == 102 {
+            if byte_at(src, start + 1) == 97 &&
+               byte_at(src, start + 2) == 108 &&
+               byte_at(src, start + 3) == 115 &&
+               byte_at(src, start + 4) == 101 { return "false" }
+        } else if a == 98 {
+            if byte_at(src, start + 1) == 114 &&
+               byte_at(src, start + 2) == 101 &&
+               byte_at(src, start + 3) == 97 &&
+               byte_at(src, start + 4) == 107 { return "break" }
+        }
+    } else if word_len == 6 {
+        let a = first
+        if a == 114 {
+            if byte_at(src, start + 1) == 101 &&
+               byte_at(src, start + 2) == 116 &&
+               byte_at(src, start + 3) == 117 &&
+               byte_at(src, start + 4) == 114 &&
+               byte_at(src, start + 5) == 110 { return "return" }
+        } else if a == 115 {
+            if byte_at(src, start + 1) == 116 &&
+               byte_at(src, start + 2) == 114 &&
+               byte_at(src, start + 3) == 117 &&
+               byte_at(src, start + 4) == 99 &&
+               byte_at(src, start + 5) == 116 { return "struct" }
+        }
+    } else if word_len == 8 {
+        if first == 99 &&
+           byte_at(src, start + 1) == 111 &&
+           byte_at(src, start + 2) == 110 &&
+           byte_at(src, start + 3) == 116 &&
+           byte_at(src, start + 4) == 105 &&
+           byte_at(src, start + 5) == 110 &&
+           byte_at(src, start + 6) == 117 &&
+           byte_at(src, start + 7) == 101 { return "continue" }
     }
-    return false
+    return ""
+}
+
+// Single-character operators by byte range, not a contains
+// scan building chr(c) for every punctuation token.
+fn is_single_op(c: int) -> bool {
+    return c == 33 || (c >= 37 && c <= 47 && c != 39) ||
+           (c >= 58 && c <= 63) || c == 91 || c == 93 || c == 94 ||
+           c == 123 || c == 124 || c == 125 || c == 126
 }
 
 // Source text shown to the user (lex/parse output and
@@ -245,11 +347,11 @@ fn lex_all(src: string) {
                 i += 1
                 col += 1
             }
-            let word = slice(src, start, i)
-            if is_keyword(word) {
-                push_tok("KW", line, scol, word)
+            let kw = keyword_text(src, start, i - start, c)
+            if kw != "" {
+                push_tok("KW", line, scol, kw)
             } else {
-                push_tok("IDENT", line, scol, word)
+                push_tok("IDENT", line, scol, slice(src, start, i))
             }
         } else if is_digit(c) {
             let start = i
@@ -351,34 +453,39 @@ fn lex_all(src: string) {
             push_tok("STRING", line, scol, slice(src, start, i))
         } else {
             let scol = col
-            let mut two = ""
+            // Match operators on the bytes: slicing candidate
+            // strings and building the operator table as an
+            // array literal allocated for every punctuation
+            // token.
+            let mut d = 0
             if i + 1 < n {
-                two = slice(src, i, i + 2)
+                d = byte_at(src, i + 1)
             }
-            let ops2 = ["==", "!=", "<=", ">=", "&&", "||", "->", "=>",
-                        "?.", "..", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
-                        "<<", ">>"]
-            let mut matched = false
-            for op in ops2 {
-                if op == two {
-                    matched = true
-                }
-            }
+            let matched = (c == 61 && d == 61) || (c == 33 && d == 61) ||
+                          (c == 60 && d == 61) || (c == 62 && d == 61) ||
+                          (c == 38 && d == 38) || (c == 124 && d == 124) ||
+                          (c == 45 && d == 62) || (c == 61 && d == 62) ||
+                          (c == 63 && d == 46) || (c == 46 && d == 46) ||
+                          (c == 43 && d == 61) || (c == 45 && d == 61) ||
+                          (c == 42 && d == 61) || (c == 47 && d == 61) ||
+                          (c == 37 && d == 61) || (c == 38 && d == 61) ||
+                          (c == 124 && d == 61) || (c == 94 && d == 61) ||
+                          (c == 60 && d == 60) || (c == 62 && d == 62)
             // longest match first: <<= and >>= are single tokens,
             // never << or >> followed by =
-            let mut three = ""
+            let mut e = 0
             if i + 2 < n {
-                three = slice(src, i, i + 3)
+                e = byte_at(src, i + 2)
             }
-            if three == "<<=" || three == ">>=" {
-                push_tok("OP", line, scol, three)
+            if (c == 60 || c == 62) && d == c && e == 61 {
+                push_tok("OP", line, scol, slice(src, i, i + 3))
                 i += 3
                 col += 3
             } else if matched {
-                push_tok("OP", line, scol, two)
+                push_tok("OP", line, scol, slice(src, i, i + 2))
                 i += 2
                 col += 2
-            } else if contains("(){}[],:;.=<>+-*/%!?|&^~", chr(c)) {
+            } else if is_single_op(c) {
                 push_tok("OP", line, scol, chr(c))
                 i += 1
                 col += 1
@@ -776,6 +883,33 @@ fn parse_expr() -> int {
     return e
 }
 
+// Optional let annotation: `let x: int = ...`, `let xs: [string] = ...`.
+// The annotation is the let's second child, after the initializer,
+// so every existing reader of the first child keeps working: an
+// ident for a scalar type, an array node holding one ident for
+// [T]. Which spellings mean a type is the checker's call; the
+// parser only fixes the shape. Anchored at the type token (the
+// '[' for an array type), where its diagnostics point.
+fn parse_annotation() -> int {
+    if !is_op(":") {
+        return -1
+    }
+    tp += 1
+    if is_op("[") {
+        let line = tline[tp]
+        let col = tcol[tp]
+        tp += 1
+        let name = expect_ident()
+        let node = new_node("array", "")
+        nline[node] = line
+        ncol[node] = col
+        add_child(node, new_node("ident", name))
+        expect_op("]")
+        return node
+    }
+    return new_node("ident", expect_ident())
+}
+
 // One let declaration, statement or top level: the caller has
 // checked the current token is "let".
 fn parse_let() -> int {
@@ -788,8 +922,12 @@ fn parse_let() -> int {
     let name = expect_ident()
     let node = new_node("let", name)
     nflag[node] = mut_flag
+    let annot = parse_annotation()
     expect_op("=")
     add_child(node, parse_expr())
+    if annot >= 0 {
+        add_child(node, annot)
+    }
     return node
 }
 
@@ -1001,6 +1139,14 @@ let mut infer_epoch = 0
 // Per-local saved infer generation/epoch, parallel to sym_name.
 let mut sym_saved_gen = [0]
 let mut sym_saved_epoch = [0]
+// expr_type_name results, one slot per node index, stamped with
+// the same infer_gen: it reads a subset of what infer reads (the
+// local scope, the global table bounded by globals_visible, and
+// the fn/struct/field tables), so every bump that invalidates an
+// infer entry invalidates these too, and no other state can
+// change its result.
+let mut node_tn_cache = [""]
+let mut node_tn_gen = [0]
 let mut eff_cache = [0]
 let mut eff_valid = [0]
 let mut obs_cache = [0]
@@ -1604,15 +1750,18 @@ fn register_structs(prog: int) {
                 check_node = c
                 check_die("reserved builtin name", ntext[c])
             }
-            // A primitive type name in an annotation always means
-            // the primitive (type_of_name checks it first), so a
-            // struct or enum with that name could never be named
-            // as a type and diagnostics would point at the wrong
-            // type.
-            if ntext[c] == "int" || ntext[c] == "float" ||
-               ntext[c] == "bool" || ntext[c] == "string" {
+            // A reserved type name in an annotation always means
+            // that type (type_of_name checks the primitives
+            // first), so a struct or enum with that name could
+            // never be named as a type and diagnostics would
+            // point at the wrong type.
+            if is_reserved_type_name(ntext[c]) {
                 check_node = c
                 check_die("reserved type name", ntext[c])
+            }
+            if is_reserved_word(ntext[c]) {
+                check_node = c
+                check_die("reserved name", ntext[c])
             }
             if st_find(ntext[c]) > 0 {
                 check_node = c
@@ -1622,6 +1771,10 @@ fn register_structs(prog: int) {
             let mut nmembers = 0
             let mut p = nchild[c]
             while p >= 0 {
+                if is_reserved_word(ntext[p]) {
+                    check_node = p
+                    check_die("reserved name", ntext[p])
+                }
                 if map_has(members, ntext[p]) {
                     let mut what = "variant"
                     if nkind[c] == "struct" {
@@ -1789,9 +1942,60 @@ fn is_reserved(name: string) -> bool {
     return false
 }
 
+// Names held for the type foundation: the container and sum
+// types, their constructors, and the unit/bottom spellings. They
+// cannot be declared in any position -- function, type, field,
+// variant, parameter, local, global, loop variable or match
+// binder -- so when those types land, no user declaration can
+// shadow them. References are not declarations: a field access
+// or a call using one of these names fails the usual unknown
+// field/function checks until the types exist.
+fn is_reserved_word(name: string) -> bool {
+    let names = ["map", "Option", "Result", "Ok", "Err",
+                 "void", "never", "array"]
+    for n in names {
+        if n == name {
+            return true
+        }
+    }
+    return false
+}
+
+// Type names an annotation will always mean first, so a struct
+// or enum may not take one: the primitives today, plus the
+// foundation types above (Ok/Err are constructors, not types,
+// and are covered by is_reserved_word).
+fn is_reserved_type_name(name: string) -> bool {
+    let names = ["int", "float", "bool", "string",
+                 "map", "Option", "Result", "void", "never", "array"]
+    for n in names {
+        if n == name {
+            return true
+        }
+    }
+    return false
+}
+
 // Name of the struct/enum type of an expression, or "" if none.
 // Identity matters: a Color is not a Shape even though both are enums.
 fn expr_type_name(idx: int) -> string {
+    if idx < 0 {
+        return expr_type_name_compute(idx)
+    }
+    while len(node_tn_gen) < len(nkind) {
+        push(node_tn_cache, "")
+        push(node_tn_gen, 0)
+    }
+    if node_tn_gen[idx] == infer_gen {
+        return node_tn_cache[idx]
+    }
+    let t = expr_type_name_compute(idx)
+    node_tn_cache[idx] = t
+    node_tn_gen[idx] = infer_gen
+    return t
+}
+
+fn expr_type_name_compute(idx: int) -> string {
     let kind = nkind[idx]
     if kind == "ident" {
         let li = local_find(ntext[idx])
@@ -1888,6 +2092,70 @@ fn check_mutable_place(a0: int, immut_msg: string, place_msg: string,
     }
 }
 
+// Let annotation types: the scalars and the two array types the
+// checker actually has. [float] and [bool] name nothing -- array
+// literals reject those elements and there is no tag for them --
+// and struct/enum/map annotations wait for the type foundation,
+// so all of those are unknown types here, spelled as written.
+fn annotation_spelling(annot: int) -> string {
+    if nkind[annot] == "ident" {
+        return ntext[annot]
+    }
+    return "[" + ntext[nchild[annot]] + "]"
+}
+
+// The annotation's type tag, or -1 for no annotation. An unknown
+// spelling dies here, before the initializer is checked, like an
+// unknown parameter type dies at registration.
+fn let_annotation_ty(let_node: int) -> int {
+    let annot = nnext[nchild[let_node]]
+    if annot < 0 {
+        return -1
+    }
+    let mut ty = 5
+    if nkind[annot] == "ident" {
+        if ntext[annot] == "int" {
+            ty = 0
+        } else if ntext[annot] == "float" {
+            ty = 1
+        } else if ntext[annot] == "bool" {
+            ty = 2
+        } else if ntext[annot] == "string" {
+            ty = 3
+        }
+    } else if ntext[nchild[annot]] == "int" {
+        ty = 6
+    } else if ntext[nchild[annot]] == "string" {
+        ty = 9
+    }
+    if ty == 5 {
+        check_node = annot
+        check_die("unknown type", annotation_spelling(annot))
+    }
+    return ty
+}
+
+// Exact match, no coercion: assignment already rejects an int
+// value for a float variable, and an annotation is a binding,
+// not a conversion. The one literal with no element type of its
+// own is []: it infers as an int array, but annotated [string]
+// it binds as a string array, which is the annotation's job.
+fn check_annotation_match(let_node: int, annot_ty: int,
+                          init_ty: int) -> int {
+    if annot_ty < 0 {
+        return init_ty
+    }
+    let init = nchild[let_node]
+    let empty_array = nkind[init] == "array" && nchild[init] < 0
+    if !empty_array && init_ty != 5 && init_ty != annot_ty {
+        let annot = nnext[init]
+        check_node = annot
+        check_die("let annotation type mismatch:",
+                  annotation_spelling(annot))
+    }
+    return annot_ty
+}
+
 fn check_stmt(idx: int) {
     check_node = idx
     let kind = nkind[idx]
@@ -1895,6 +2163,12 @@ fn check_stmt(idx: int) {
         if is_reserved(ntext[idx]) {
             check_die("reserved builtin name", ntext[idx])
         }
+        if is_reserved_word(ntext[idx]) {
+            check_node = idx
+            check_die("reserved name", ntext[idx])
+        }
+        let annot_ty = let_annotation_ty(idx)
+        check_node = idx
         check_expr(nchild[idx])
         if infer(nchild[idx]) == 4 {
             check_node = idx
@@ -1905,7 +2179,7 @@ fn check_stmt(idx: int) {
             check_die("cannot bind a mutable alias of an immutable value to",
                       ntext[idx])
         }
-        let ty = infer(nchild[idx])
+        let ty = check_annotation_match(idx, annot_ty, infer(nchild[idx]))
         let tname = expr_type_name(nchild[idx])
         sym_add(ntext[idx], ty, tname, nflag[idx])
     } else if kind == "if" {
@@ -1966,6 +2240,10 @@ fn check_stmt(idx: int) {
         check_node = idx
         if is_reserved(ntext[idx]) {
             check_die("reserved builtin name", ntext[idx])
+        }
+        if is_reserved_word(ntext[idx]) {
+            check_node = idx
+            check_die("reserved name", ntext[idx])
         }
         let saved = nsyms
         let mut ty = 0
@@ -3054,6 +3332,10 @@ fn check_expr_inner(idx: int) {
                             check_node = bind
                             check_die("reserved builtin name", ntext[bind])
                         }
+                        if is_reserved_word(ntext[bind]) {
+                            check_node = bind
+                            check_die("reserved name", ntext[bind])
+                        }
                         sym_add(ntext[bind], pt, "", 0)
                     }
                 }
@@ -3671,6 +3953,10 @@ fn check_program(prog: int) {
             if is_reserved(ntext[c]) {
                 check_die("reserved builtin name", ntext[c])
             }
+            if is_reserved_word(ntext[c]) {
+                check_node = c
+                check_die("reserved name", ntext[c])
+            }
             if is_struct(ntext[c]) || is_enum(ntext[c]) {
                 check_die("function name collides with type", ntext[c])
             }
@@ -3753,6 +4039,10 @@ fn check_program(prog: int) {
             if is_reserved(ntext[c]) {
                 check_die("reserved builtin name", ntext[c])
             }
+            if is_reserved_word(ntext[c]) {
+                check_node = c
+                check_die("reserved name", ntext[c])
+            }
             if is_struct(ntext[c]) || is_enum(ntext[c]) {
                 check_die("global name collides with type", ntext[c])
             }
@@ -3764,6 +4054,8 @@ fn check_program(prog: int) {
             // Visibility widened and the previous global's type
             // was recorded since the last initializer was checked.
             infer_gen_bump()
+            let annot_ty = let_annotation_ty(c)
+            check_node = c
             check_expr(nchild[c])
             if infer(nchild[c]) == 4 {
                 check_node = c
@@ -3775,11 +4067,12 @@ fn check_program(prog: int) {
                           ntext[c])
             }
             check_global_init_reach(nchild[c], gi)
-            g_ty[gi] = infer(nchild[c])
+            g_ty[gi] = check_annotation_match(c, annot_ty, infer(nchild[c]))
             let tn = expr_type_name(nchild[c])
             if tn != "" {
                 g_tname[gi] = tn
             }
+            infer_gen_bump()
             gi += 1
         }
         c = nnext[c]
@@ -3811,6 +4104,10 @@ fn check_program(prog: int) {
                     if is_reserved(ntext[p]) {
                         check_node = p
                         check_die("reserved builtin name", ntext[p])
+                    }
+                    if is_reserved_word(ntext[p]) {
+                        check_node = p
+                        check_die("reserved name", ntext[p])
                     }
                     let mut pt = 5
                     let mut tname = ""
@@ -5687,6 +5984,14 @@ fn gen_stmt(idx: int) {
     }
     if kind == "let" {
         let mut ty = infer(nchild[idx])
+        // The annotation, when present, is the binding's type:
+        // [] infers as an int array, but annotated [string]
+        // its elements are strings, and later index/print
+        // codegen keys off the registered type.
+        let annot_ty = let_annotation_ty(idx)
+        if annot_ty >= 0 {
+            ty = annot_ty
+        }
         if ty == 5 {
             ty = 0
         }
@@ -6501,11 +6806,24 @@ fn emit_prelude() {
     w("   direct-mapped slots, because one entry thrashes as\n")
     w("   soon as two long strings alternate (len(slice(...))\n")
     w("   in a scan, byte_at over two buffers). */\n")
+    w("static const char* ache_len_cs[64]; static int64_t ache_len_cn[64];\n")
+    w("static size_t ache_len_slot(const char* s) {\n")
+    w("  return (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 58);\n")
+    w("}\n")
+    w("/* Producers that already know the length they just built\n")
+    w("   record it here, so the next len/byte_at/strcat on the\n")
+    w("   result does not rescan it. In a s += x builder loop that\n")
+    w("   rescan is a second quadratic pass over the prefix (the\n")
+    w("   copy is the first), and join would otherwise strlen every\n")
+    w("   part twice. Only remember a finished, never-realloc'd\n")
+    w("   buffer whose length is its strlen. */\n")
+    w("static void ache_len_remember(const char* s, int64_t n) {\n")
+    w("  size_t h = ache_len_slot(s); ache_len_cs[h] = s; ache_len_cn[h] = n;\n")
+    w("}\n")
     w("static __attribute__((unused)) int64_t ache_str_len(const char* s) {\n")
-    w("  static const char* cs[64]; static int64_t cn[64];\n")
-    w("  size_t h = (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 58);\n")
-    w("  if (s == cs[h] && s[cn[h]] == 0 && (cn[h] == 0 || s[cn[h] - 1] != 0)) return cn[h];\n")
-    w("  cs[h] = s; cn[h] = (int64_t)strlen(s); return cn[h];\n")
+    w("  size_t h = ache_len_slot(s);\n")
+    w("  if (s == ache_len_cs[h] && s[ache_len_cn[h]] == 0 && (ache_len_cn[h] == 0 || s[ache_len_cn[h] - 1] != 0)) return ache_len_cn[h];\n")
+    w("  ache_len_cs[h] = s; ache_len_cn[h] = (int64_t)strlen(s); return ache_len_cn[h];\n")
     w("}\n")
     w("/* The optimizer barriers in byte_at/slice hide the\n")
     w("   index from constant propagation: byte_at(\"ab\", 5)\n")
@@ -6519,11 +6837,20 @@ fn emit_prelude() {
     w("  if (i < 0 || i >= ache_str_len(s)) { fflush(stdout); fprintf(stderr, \"byte index out of bounds\\n\"); exit(1); }\n")
     w("  return (unsigned char)s[i];\n")
     w("}\n")
+    w("/* A no-op string operation hands its input back instead of\n")
+    w("   copying it: strings are immutable and never freed, so\n")
+    w("   sharing is unobservable (== compares contents, there is\n")
+    w("   no identity to observe), while a fresh copy per call is\n")
+    w("   retained forever. slice, trim, trim_chars, case,\n")
+    w("   replace, repeat and strcat all do this. */\n")
     w("static __attribute__((unused)) const char* ache_slice(const char* s, int64_t a, int64_t b) {\n")
     w("  __asm__ volatile(\"\" : \"+r\"(a), \"+r\"(b));\n")
     w("  int64_t n = ache_str_len(s);\n")
     w("  if (a < 0 || b < a || b > n) { fflush(stdout); fprintf(stderr, \"slice out of bounds\\n\"); exit(1); }\n")
-    w("  char* r = malloc(b - a + 1); memcpy(r, s + a, b - a); r[b - a] = 0; return r;\n")
+    w("  if (a == 0 && b == n) return s;\n")
+    w("  if (a == b) return \"\";\n")
+    w("  char* r = malloc(b - a + 1); memcpy(r, s + a, b - a); r[b - a] = 0;\n")
+    w("  ache_len_remember(r, b - a); return r;\n")
     w("}\n")
     w("/* A program that produced output but could not deliver it\n")
     w("   (full disk, closed pipe) has not succeeded: main returns\n")
@@ -6707,7 +7034,7 @@ fn emit_prelude() {
     w("    const char* s = (const char*)(uintptr_t)a->data[i]; size_t n = strlen(s);\n")
     w("    memcpy(r + off, s, n); off += n;\n")
     w("  }\n")
-    w("  r[off] = 0; return r;\n")
+    w("  r[off] = 0; ache_len_remember(r, (int64_t)off); return r;\n")
     w("}\n")
     w("/* split/fields copy the input once and terminate each part\n")
     w("   in place in that copy: strings are immutable and never\n")
@@ -6722,6 +7049,7 @@ fn emit_prelude() {
     w("  char* buf = malloc(strlen(s) + 1); strcpy(buf, s);\n")
     w("  char* p = buf;\n")
     w("  for (;;) { char* q = sl ? strstr(p, sep) : 0;\n")
+    w("    ache_len_remember(p, q ? (int64_t)(q - p) : (int64_t)strlen(p));\n")
     w("    if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n")
     w("    a->data[a->len++] = (int64_t)(uintptr_t)p;\n")
     w("    if (!q) break;\n")
@@ -6736,6 +7064,7 @@ fn emit_prelude() {
     w("    if (!*p) break;\n")
     w("    char* q = p;\n")
     w("    while (*q && *q != ' ' && *q != '\\t' && *q != '\\n' && *q != '\\r') q++;\n")
+    w("    ache_len_remember(p, (int64_t)(q - p));\n")
     w("    if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n")
     w("    a->data[a->len++] = (int64_t)(uintptr_t)p;\n")
     w("    if (!*q) break;\n")
@@ -6754,6 +7083,7 @@ fn emit_prelude() {
     w("    size_t n = q ? (size_t)(q - p) : strlen(p);\n")
     w("    if (n && p[n - 1] == '\\r') n--;\n")
     w("    char* part = malloc(n + 1); memcpy(part, p, n); part[n] = 0;\n")
+    w("    ache_len_remember(part, (int64_t)n);\n")
     w("    if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n")
     w("    a->data[a->len++] = (int64_t)(uintptr_t)part;\n")
     w("    if (!q) break;\n")
@@ -6934,7 +7264,13 @@ fn emit_prelude() {
     w("}\n")
     w("static __attribute__((unused)) const char* ache_chr(int64_t c) {\n")
     w("  if (c < 1 || c > 255) { fflush(stdout); fprintf(stderr, \"chr out of range\\n\"); exit(1); }\n")
-    w("  char* r = malloc(2); r[0] = (char)c; r[1] = 0; return r;\n")
+    w("  /* One-byte strings are interned: chr in a scan (the\n")
+    w("     self-hosted lexer makes one per punctuation token)\n")
+    w("     otherwise mallocs a fresh 2-byte string per call, and\n")
+    w("     every one is retained for the life of the process. */\n")
+    w("  static char tab[256][2];\n")
+    w("  if (!tab[c][0]) { tab[c][0] = (char)c; ache_len_remember(tab[c], 1); }\n")
+    w("  return tab[c];\n")
     w("}\n")
     w("/* Integer formatting by hand: snprintf(\"%lld\") and\n")
     w("   printf(\"%lld\\n\") cost 100ns and 50ns a call in format parsing\n")
@@ -6975,7 +7311,7 @@ fn emit_prelude() {
     w("  int n = ache_fmt_int(v, buf);\n")
     w("  char* r = malloc((size_t)n + 1);\n")
     w("  memcpy(r, buf, (size_t)n + 1);\n")
-    w("  return r;\n")
+    w("  ache_len_remember(r, n); return r;\n")
     w("}\n")
     w("static __attribute__((unused)) int ache_print_int(int64_t v) {\n")
     w("  char buf[24];\n")
@@ -7339,6 +7675,8 @@ fn emit_prelude() {
     w("  size_t fl = strlen(from);\n")
     w("  if (!fl) return s;\n")
     w("  size_t tl = strlen(to), sl = strlen(s);\n")
+    w("  if (!strcmp(from, to)) return s;\n")
+    w("  if (!strstr(s, from)) return s;\n")
     w("  /* A potentially huge growing result keeps the old count-first\n")
     w("     exact allocation: growing into it by doubling would touch\n")
     w("     (and copy) gigabytes before the allocation that the exact\n")
@@ -7358,7 +7696,7 @@ fn emit_prelude() {
     w("      p = hit + fl;\n")
     w("    }\n")
     w("    strcpy(o, p);\n")
-    w("    return r;\n")
+    w("    ache_len_remember(r, (int64_t)strlen(r)); return r;\n")
     w("  }\n")
     w("  /* One strstr pass into a growing buffer, instead of counting\n")
     w("     matches with a first pass and rescanning with a second: the\n")
@@ -7388,7 +7726,7 @@ fn emit_prelude() {
     w("  if (len + tail + 1 > cap) { cap = len + tail + 1; r = realloc(r, cap); }\n")
     w("  memcpy(r + len, p, tail + 1);\n")
     w("  if (cap > 2 * (len + tail + 1)) { char* nb = ache_try_realloc(r, len + tail + 1); if (nb) r = nb; }\n")
-    w("  return r;\n")
+    w("  ache_len_remember(r, (int64_t)(len + tail)); return r;\n")
     w("}\n")
     w("/* Filling a buffer with a cycling pattern (repeat, pad) by\n")
     w("   doubling memcpy: each step copies everything written so\n")
@@ -7422,6 +7760,7 @@ fn emit_prelude() {
     w("static __attribute__((unused)) const char* ache_repeat(const char* s, int64_t n) {\n")
     w("  size_t sl = strlen(s);\n")
     w("  if (n <= 0 || !sl) return \"\";\n")
+    w("  if (n == 1) return s;\n")
     w("  if ((uint64_t)n > (SIZE_MAX / 2 - 1) / sl) { fprintf(stderr, \"repeat: result too large\\n\"); exit(1); }\n")
     w("  size_t total = sl * (size_t)n;\n")
     w("  char* r = malloc(total + 1);\n")
@@ -7429,16 +7768,20 @@ fn emit_prelude() {
     w("  if (sl >= 8) { for (int64_t i = 0; i < n; i++) memcpy(r + sl * (size_t)i, s, sl); }\n")
     w("  else ache_fill_cycle(r, s, sl, total);\n")
     w("  r[total] = 0;\n")
-    w("  return r;\n")
+    w("  ache_len_remember(r, (int64_t)total); return r;\n")
     w("}\n")
     w("/* trim, trim_start and trim_end share one whitespace set\n")
     w("   (space, tab, LF, CR -- the is_space set); trim_start and\n")
     w("   trim_end leave the other end untouched. */\n")
     w("static const char* ache_trim_side(const char* s, int start, int end) {\n")
+    w("  const char* orig = s;\n")
     w("  if (start) while (*s == ' ' || *s == '\\t' || *s == '\\n' || *s == '\\r') s++;\n")
-    w("  size_t n = strlen(s);\n")
+    w("  size_t full = strlen(s), n = full;\n")
     w("  if (end) while (n && (s[n-1] == ' ' || s[n-1] == '\\t' || s[n-1] == '\\n' || s[n-1] == '\\r')) n--;\n")
-    w("  char* r = malloc(n + 1); memcpy(r, s, n); r[n] = 0; return r;\n")
+    w("  if (s == orig && n == full) return s;\n")
+    w("  if (n == full) return s;\n")
+    w("  char* r = malloc(n + 1); memcpy(r, s, n); r[n] = 0;\n")
+    w("  ache_len_remember(r, (int64_t)n); return r;\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_trim(const char* s) { return ache_trim_side(s, 1, 1); }\n")
     w("static __attribute__((unused)) const char* ache_trim_start(const char* s) { return ache_trim_side(s, 1, 0); }\n")
@@ -7451,9 +7794,11 @@ fn emit_prelude() {
     w("  bool in_cut[256] = {0};\n")
     w("  for (const unsigned char* c = (const unsigned char*)cut; *c; c++) in_cut[*c] = true;\n")
     w("  while (*s && in_cut[(unsigned char)*s]) s++;\n")
-    w("  size_t n = strlen(s);\n")
+    w("  size_t full = strlen(s), n = full;\n")
     w("  while (n && in_cut[(unsigned char)s[n-1]]) n--;\n")
-    w("  char* r = malloc(n + 1); memcpy(r, s, n); r[n] = 0; return r;\n")
+    w("  if (n == full) return s;\n")
+    w("  char* r = malloc(n + 1); memcpy(r, s, n); r[n] = 0;\n")
+    w("  ache_len_remember(r, (int64_t)n); return r;\n")
     w("}\n")
     w("/* pad_left/pad_right pad to a byte width, cycling the pad\n")
     w("   string and truncating it; already-wide strings pass through.\n")
@@ -7470,23 +7815,27 @@ fn emit_prelude() {
     w("  if (left) { ache_fill_cycle(r, pad, pl, need); memcpy(r + need, s, sl); }\n")
     w("  else { memcpy(r, s, sl); ache_fill_cycle(r + sl, pad, pl, need); }\n")
     w("  r[need + sl] = 0;\n")
-    w("  return r;\n")
+    w("  ache_len_remember(r, (int64_t)(need + sl)); return r;\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_pad_left(const char* s, int64_t w, const char* pad) { return ache_pad(s, w, pad, 1, \"pad_left\"); }\n")
     w("static __attribute__((unused)) const char* ache_pad_right(const char* s, int64_t w, const char* pad) { return ache_pad(s, w, pad, 0, \"pad_right\"); }\n")
     w("/* upper/lower fold ASCII letters only; every other byte,\n")
     w("   including UTF-8 sequences, passes through unchanged. */\n")
     w("static __attribute__((unused)) const char* ache_case(const char* s, int up) {\n")
-    w("  size_t n = strlen(s);\n")
+    w("  size_t n = strlen(s), i = 0;\n")
+    w("  if (up) { while (i < n && !(s[i] >= 'a' && s[i] <= 'z')) i++; }\n")
+    w("  else { while (i < n && !(s[i] >= 'A' && s[i] <= 'Z')) i++; }\n")
+    w("  if (i == n) return s;\n")
     w("  char* r = malloc(n + 1);\n")
-    w("  for (size_t i = 0; i < n; i++) {\n")
+    w("  memcpy(r, s, i);\n")
+    w("  for (; i < n; i++) {\n")
     w("    char c = s[i];\n")
     w("    if (up && c >= 'a' && c <= 'z') c -= 'a' - 'A';\n")
     w("    if (!up && c >= 'A' && c <= 'Z') c += 'a' - 'A';\n")
     w("    r[i] = c;\n")
     w("  }\n")
     w("  r[n] = 0;\n")
-    w("  return r;\n")
+    w("  ache_len_remember(r, (int64_t)n); return r;\n")
     w("}\n")
     w("static __attribute__((unused)) bool ache_is_digit(int64_t c) { return c >= 48 && c <= 57; }\n")
     w("static __attribute__((unused)) bool ache_is_alpha(int64_t c) { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122); }\n")
@@ -7598,10 +7947,11 @@ fn emit_prelude() {
     w("/* capitalize folds only the first byte (ASCII a-z to A-Z) and\n")
     w("   leaves the rest untouched, unlike Python; empty stays empty. */\n")
     w("static __attribute__((unused)) const char* ache_capitalize(const char* s) {\n")
+    w("  if (!(s[0] >= 'a' && s[0] <= 'z')) return s;\n")
     w("  size_t n = strlen(s);\n")
     w("  char* r = malloc(n + 1); memcpy(r, s, n + 1);\n")
-    w("  if (r[0] >= 'a' && r[0] <= 'z') r[0] -= 'a' - 'A';\n")
-    w("  return r;\n")
+    w("  r[0] -= 'a' - 'A';\n")
+    w("  ache_len_remember(r, (int64_t)n); return r;\n")
     w("}\n")
     w("/* Path helpers are pure string operations on '/' only: no \".\" or\n")
     w("   \"..\" normalization, and path_join is not a sandbox -- an absolute\n")
@@ -8239,9 +8589,13 @@ fn emit_prelude() {
     w("  return r;\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {\n")
-    w("  size_t la=strlen(a), lb=strlen(b);\n")
+    w("  size_t la = strlen(a), lb = strlen(b);\n")
+    w("  if (!la) return b;\n")
+    w("  if (!lb) return a;\n")
     w("  if (lb >= SIZE_MAX - la) { fflush(stdout); fprintf(stderr, \"strcat: result too large\\n\"); exit(1); }\n")
-    w("  char* r=malloc(la+lb+1); memcpy(r,a,la); memcpy(r+la,b,lb+1); return r;\n")
+    w("  char* r = malloc(la + lb + 1);\n")
+    w("  memcpy(r, a, la); memcpy(r + la, b, lb + 1);\n")
+    w("  ache_len_remember(r, (int64_t)(la + lb)); return r;\n")
     w("}\n")
     w("/* A + chain joins in one allocation through ache_concat: the\n")
     w("   nested ache_strcat form copied the growing prefix once per\n")
@@ -8267,7 +8621,7 @@ fn emit_prelude() {
     w("  }\n")
     w("  r[off] = 0;\n")
     w("  if (lens != lens_buf) free(lens);\n")
-    w("  return r;\n")
+    w("  ache_len_remember(r, (int64_t)off); return r;\n")
     w("}\n")
 }
 
