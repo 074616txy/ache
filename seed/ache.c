@@ -1215,7 +1215,11 @@ static int infer_compute(int idx) {
             /* Owner type from the base expression as a whole (variable,
                constructor, function call, nested field, match): picking
                the first same-named field of any struct miscompiles. A
-               local may shadow an enum name. */
+               local may shadow an enum name: in value position
+               (bare name, field access) the local wins, while
+               qualified-variant position (payload constructor,
+               match pattern) can only denote a variant, so the
+               enum name wins there. */
             if (nodes[nd->child].kind == N_IDENT &&
                 is_enum(nodes[nd->child].s, nodes[nd->child].n) &&
                 lookup_mutable(nodes[nd->child].s, nodes[nd->child].n) < 0)
@@ -3245,13 +3249,30 @@ static void check_expr(int idx) {
                 check_expr(nd->child);
                 check_node = idx;
                 int bt = infer(nd->child);
-                if (bt != TY_STRUCT && bt != TY_UNKNOWN)
+                /* A bare variant under a shadowing local is field
+                   access; when that fails, name the shadow instead
+                   of leaving the user to guess why E.A(x) worked. */
+                int shadow_variant =
+                    nodes[nd->child].kind == N_IDENT &&
+                    is_enum(nodes[nd->child].s, nodes[nd->child].n) &&
+                    lookup_mutable(nodes[nd->child].s, nodes[nd->child].n) >= 0 &&
+                    variant_tag(nodes[nd->child].s, nodes[nd->child].n,
+                                nd->s, nd->n) >= 0;
+                if (bt != TY_STRUCT && bt != TY_UNKNOWN) {
+                    if (shadow_variant)
+                        check_die("variant hidden by the local variable named",
+                                  nodes[nd->child].s, nodes[nd->child].n);
                     check_die("field access on non-struct value:", nd->s, nd->n);
+                }
                 size_t on; const char *owner = expr_type_name(nd->child, &on);
                 if (owner &&
                     sym_index_find(&field_idx, field_syms, nfield_syms,
-                                   owner, on, nd->s, nd->n) < 0)
+                                   owner, on, nd->s, nd->n) < 0) {
+                    if (shadow_variant)
+                        check_die("variant hidden by the local variable named",
+                                  nodes[nd->child].s, nodes[nd->child].n);
                     check_die("struct has no field", nd->s, nd->n);
+                }
             }
             break;
         case N_MATCH: {

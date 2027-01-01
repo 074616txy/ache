@@ -1454,6 +1454,20 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-forshadow" "$T/ache-forshadow.c"
 out=$("$T/ache-forshadow") || { echo "FAIL loop variable shadows enum in bound (rc=$?)"; exit 1; }
 [ "$out" = "0
 1" ] || { echo "FAIL loop variable shadows enum in bound"; exit 1; }
+# qualified-variant position still resolves to the enum under a
+# shadowing local (payload constructor and pattern), while a
+# bare variant is field access on the local and the diagnostic
+# names the shadow
+printf 'enum E { A(int), B } fn main() { let E = 100; print(E); print(match E.A(7) { E.A(x) => x, E.B => 0 }) }\n' > /tmp/ache-shadowctor.ache
+check_diff /tmp/ache-shadowctor.ache
+./seed/ache emit-c /tmp/ache-shadowctor.ache > /tmp/ache-shadowctor.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-shadowctor /tmp/ache-shadowctor.c
+[ "$(/tmp/ache-shadowctor)" = "100
+7" ] || { echo "FAIL variant construction under shadow"; exit 1; }
+printf 'enum E { A(int), B } fn main() { let E = 5; let v = E.B; print(E) }\n' > /tmp/ache-shadowbare.ache
+check_diff /tmp/ache-shadowbare.ache
+./seed/ache check /tmp/ache-shadowbare.ache 2> /tmp/ache-seed.err || true
+printf "error 1:54: variant hidden by the local variable named 'E'\n" | diff - /tmp/ache-seed.err
 # emitter written in Ache: output must match the seed emit-c byte for
 # byte (stdout, stderr and exit code) on every fixture below
 printf 'fn add(a: int, b: int) -> int { return a + b }\nfn greet(name: string) -> string { return "hi " + name }\nfn ratio(x: float) -> float { return x / 2.0 }\nfn neg(b: bool) -> bool { return !b }\nfn main() { print(add(1_000, 010)) print(greet("ache")) print(ratio(3.0)) print(neg(true)) print("a" == "a") print("a" != "b") print(7 %% 3) print(1 << 4) print(256 >> 2) print(-5) print(len("hello")) eprint(true) eprint(1.5) print(str(42) + chr(33)) }\n' > "$T/ache-emit1.ache"
@@ -1484,6 +1498,44 @@ emit_diff "$T/ache-exprtrap.ache"
 check_diff "$T/ache-badesc.ache"
 emit_diff "$T/ache-badesc.ache"
 emit_diff "$T/ache-escapes.ache"
+"$SEED" emit-c compiler/emit.ache > $T/ache-emit.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-emit $T/ache-emit.c
+emit_diff() {
+    se=0; $TO "$SEED" emit-c "$1" > $T/ache-seed.c 2> $T/ache-seed.err || se=$?
+    ee=0; $TO $T/ache-emit "$1" > $T/ache-self.c 2> $T/ache-self.err || ee=$?
+    if [ $se -ne $ee ]; then echo "FAIL emit exit differs: $1"; exit 1; fi
+    # Equal is not enough: both sides crashing, hanging or missing
+    # identically must not pass. Fixtures exist, so 2 (usage/IO) is
+    # a harness error here too; only 0 (accept) and 1 (reject) pass.
+    [ $se -le 1 ] || { echo "FAIL emit exit not clean: $1 (rc=$se)"; exit 1; }
+    diff $T/ache-seed.c $T/ache-self.c
+    diff $T/ache-seed.err $T/ache-self.err
+}
+printf 'fn add(a: int, b: int) -> int { return a + b }\nfn greet(name: string) -> string { return "hi " + name }\nfn ratio(x: float) -> float { return x / 2.0 }\nfn neg(b: bool) -> bool { return !b }\nfn main() { print(add(1_000, 010)); print(greet("ache")); print(ratio(3.0)); print(neg(true)); print("a" == "a"); print("a" != "b"); print(7 %% 3); print(1 << 4); print(256 >> 2); print(-5); print(len("hello")); eprint(true); eprint(1.5); print(str(42) + chr(33)) }\n' > $T/ache-emit1.ache
+emit_diff $T/ache-emit1.ache
+printf 'fn f() { return print(1) } fn main() { f(); return print(2) }\n' > $T/ache-emit2.ache
+emit_diff $T/ache-emit2.ache
+emit_diff $T/ache-falltrap.ache
+emit_diff $T/ache-div8.ache
+emit_diff $T/ache-shadowctor.ache
+emit_diff $T/ache-shadowbare.ache
+for f in examples/*.ache compiler/*.ache; do emit_diff "$f"; done
+emit_diff $T/ache-cyclic.ache
+emit_diff $T/ache-neg50.ache
+emit_diff $T/ache-shadowcoll1.ache
+emit_diff $T/ache-shadowcoll2.ache
+emit_diff $T/ache-shadowcoll3.ache
+printf 'fn main() { let mut xs = [1]; match 1 { 1 => push(xs, 42), _ => push(xs, 0) } print(xs[0]) }\n' > $T/ache-voidarm.ache
+check_diff $T/ache-voidarm.ache
+emit_diff $T/ache-voidarm.ache
+emit_diff $T/ache-boolmatch.ache
+emit_diff $T/ache-badcallee.ache
+emit_diff $T/ache-lambda.ache
+emit_diff $T/ache-exprstmt.ache
+emit_diff $T/ache-exprtrap.ache
+check_diff $T/ache-badesc.ache
+emit_diff $T/ache-badesc.ache
+emit_diff $T/ache-escapes.ache
 # the checker and emitter mirrors scan CR line endings the same way
 for f in crcomment cronly crlf crdiag crstring; do
     check_diff "$T/ache-"$f.ache

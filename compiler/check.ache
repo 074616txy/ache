@@ -1499,7 +1499,10 @@ fn infer_compute(idx: int) -> int {
         // Owner type from the base expression as a whole (variable,
         // constructor, function call, nested field, match): picking the
         // first same-named field of any struct miscompiles. A local may
-        // shadow an enum name.
+        // shadow an enum name: in value position (bare name, field
+        // access) the local wins, while qualified-variant position
+        // (payload constructor, match pattern) can only denote a
+        // variant, so the enum name wins there.
         if nkind[base] == "ident" && is_enum(ntext[base]) &&
            lookup_mutable(ntext[base]) < 0 {
             return 10
@@ -2935,11 +2938,25 @@ fn check_expr_inner(idx: int) {
             check_expr(base)
             check_node = idx
             let bt = infer(base)
+            // A bare variant under a shadowing local is field
+            // access; when that fails, name the shadow instead
+            // of leaving the user to guess why E.A(x) worked.
+            let shadow_variant = nkind[base] == "ident" && is_enum(ntext[base]) &&
+                lookup_mutable(ntext[base]) >= 0 &&
+                variant_tag(ntext[base], ntext[idx]) >= 0
             if bt != 7 && bt != 5 {
+                if shadow_variant {
+                    check_die("variant hidden by the local variable named",
+                              ntext[base])
+                }
                 check_die("field access on non-struct value:", ntext[idx])
             }
             let owner = expr_type_name(base)
             if owner != "" && fld_find(owner, ntext[idx]) == 0 {
+                if shadow_variant {
+                    check_die("variant hidden by the local variable named",
+                              ntext[base])
+                }
                 check_die("struct has no field", ntext[idx])
             }
         }
