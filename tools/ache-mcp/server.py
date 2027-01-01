@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""Ache MCP server: the agent-facing surface for Ache conversion
+and tooling. Stdio JSON-RPC per the Model Context Protocol.
+
+Conversion is MCP-only by design: agents call convert_library, get
+Ache code plus per-line diagnostics for anything that cannot be
+converted provably, then check/build/run/differential-test through
+the same server. See docs/mcp.md for the full manual.
+"""
+
+import json
+import os
+import resource
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from convert import convert_python, BUILTINS  # noqa: E402
+
+REPO = os.path.abspath(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+PROTOCOL = "2024-11-05"
+_seed_cache = None
+
+
+def seed_binary():
+    """Locate or build the seed compiler. ACHE_SEED overrides."""
+    global _seed_cache
+    if _seed_cache and os.path.exists(_seed_cache):
+        return _seed_cache
+    env = os.environ.get("ACHE_SEED")
+    if env and os.path.exists(env):
+        _seed_cache = env
+        return env
+    built = os.path.join(REPO, "seed", "ache")
+    if os.path.exists(built):
+        _seed_cache = built
+        return built
+    out = os.path.join(tempfile.gettempdir(), "ache-mcp-seed")
+    subprocess.run(["cc", "-O2", "-o", out,
+                    os.path.join(REPO, "seed", "ache.c")],
+                   check=True, capture_output=True, timeout=300)
+    _seed_cache = out
+    return out
+
+
+def run_limited(argv, stdin="", timeout=10, cwd=None):
+    def limits():
+        resource.setrlimit(resource.RLIMIT_CPU,
+                           (int(timeout) + 2, int(timeout) + 5))
+        resource.setrlimit(resource.RLIMIT_AS,
+                           (1 << 30, 1 << 30))
+        resource.setrlimit(resource.RLIMIT_FSIZE,
+                           (16 << 20, 16 << 20))
+    t0 = time.perf_counter()
+    try:
+        p = subprocess.run(argv, input=stdin, capture_output=True,
+                           text=True, timeout=timeout, cwd=cwd,
+                           preexec_fn=limits,
+                           env={"PATH": "/usr/bin:/bin",
+                                "LC_ALL": "C"})
+        return {"rc": p.returncode, "stdout": p.stdout,
+                "stderr": p.stderr,
+                "ms": round((time.perf_counter() - t0) * 1000, 1)}
+    except subprocess.TimeoutExpired as e:
+        return {"rc": None, "stdout": e.stdout or "",
+                "stderr": "timeout after %ss" % timeout,
+                "ms": round((time.perf_counter() - t0) * 1000, 1),
+                "timed_out": True}
+
+
+def with_source(code, fn):
+    with tempfile.TemporaryDirectory(prefix="ache-mcp-") as d:
+        src = os.path.join(d, "prog.ache")
+        with open(src, "w") as f:
+            f.write(code)
+        return fn(d, src)
+
+
+def tool_convert_library(a):
+    lang = (a.get("language") or "").lower()
+    code = a.get("code") or ""
+    if lang not in ("python", "py"):
+        return {"ok": False, "ache_code": None, "diagnostics": [{
+            "line": 0, "code": "unsupported-language",
+            "message": "language %r is not supported yet; "
+                       "supported: python" % lang}]}
+    t0 = time.perf_counter()
+    r = convert_python(code, a.get("name") or "library")
+    r["convert_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+    r["source_bytes"] = len(code.encode())
+    r["ache_bytes"] = len((r["ache_code"] or "").encode())
+    if r["ok"]:
+        chk = tool_check_ache({"code": r["ache_code"]})
+        r["check"] = chk
+        if not chk["ok"]:
+            r["ok"] = False
+            r["diagnostics"] = [{
+                "line": 0, "code": "converted-code-fails-check",
+                "message": chk["stderr"].strip()}]
+    return r
+
+
+def tool_check_ache(a):
+    code = a.get("code") or ""
+
+    def go(d, src):
+        r = run_limited([seed_binary(), "check", src], timeout=30)
+        return {"ok": r["rc"] == 0, "rc": r["rc"],
+                "stdout": r["stdout"], "stderr": r["stderr"],
+                "ms": r["ms"]}
+    return with_source(code, go)
+
+
+def build(code, d, src):
+    cfile = os.path.join(d, "prog.c")
+    exe = os.path.join(d, "prog")
+    t0 = time.perf_counter()
+    r = run_limited([seed_binary(), "emit-c", src], timeout=60)
+    if r["rc"] != 0:
+        return None, {"ok": False, "stage": "emit-c", **r}
+    with open(cfile, "w") as f:
+        f.write(r["stdout"])
+    r2 = run_limited(["cc", "-O2", "-o", exe, cfile], timeout=120)
+    if r2["rc"] != 0:
+        return None, {"ok": False, "stage": "cc", **r2}
+    return exe, {"ok": True,
+                 "binary_bytes": os.path.getsize(exe),
+                 "c_bytes": os.path.getsize(cfile),
+                 "build_ms": round(
+                     (time.perf_counter() - t0) * 1000, 1)}
+
+
+def tool_build_ache(a):
+    return with_source(a.get("code") or "",
+                       lambda d, src: build(a.get("code") or "",
+                                            d, src)[1])
+
+
+def tool_run_ache(a):
+    code = a.get("code") or ""
+    timeout = min(float(a.get("timeout_ms") or 5000) / 1000.0, 60)
+
+    def go(d, src):
+        exe, info = build(code, d, src)
+        if exe is None:
+            return info
+        r = run_limited([exe], stdin=a.get("stdin") or "",
+                        timeout=timeout, cwd=d)
+        r["binary_bytes"] = info["binary_bytes"]
+        r["build_ms"] = info["build_ms"]
+        return r
+    return with_source(code, go)
+
+
+def tool_format_ache(a):
+    """Brace-depth reindent; preserves line contents and blanks.
+    Refuses (returns input) if braces are unbalanced outside
+    strings/comments."""
+    code = a.get("code") or ""
+    out = []
+    depth = 0
+    for raw in code.split("\n"):
+        line = raw.strip()
+        if not line:
+            out.append("")
+            continue
+        d = depth - (1 if line.startswith("}") else 0)
+        out.append("    " * max(d, 0) + line)
+        # count braces outside strings and // comments
+        i = 0
+        while i < len(line):
+            c = line[i]
+            if c == '"':
+                i += 1
+                while i < len(line) and line[i] != '"':
+                    i += 2 if line[i] == "\\" else 1
+            elif line.startswith("//", i):
+                break
+            elif c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+            i += 1
+        if depth < 0:
+            return {"ok": False, "code": code,
+                    "error": "unbalanced braces"}
+    if depth != 0:
+        return {"ok": False, "code": code,
+                "error": "unbalanced braces"}
+    return {"ok": True, "code": "\n".join(out).rstrip() + "\n"}
+
+
+EXPLANATIONS = [
+    ("unknown type", "The named type does not exist. Parameters and "
+     "returns may be int, float, bool, string, or a struct/enum "
+     "declared in the file. Arrays and maps cannot cross a function "
+     "boundary yet."),
+    ("parameter needs a type", "Every parameter needs an explicit "
+     "type: fn f(x: int) -> int."),
+    ("cannot assign to immutable", "Bindings are immutable unless "
+     "declared let mut. Parameters are always immutable; shadow "
+     "with let mut x = x to reassign."),
+    ("undefined function", "No function or builtin with that name. "
+     "Call list_builtins for the builtin set."),
+    ("argument type mismatch", "An argument's type does not match "
+     "the parameter. Ache does not coerce; convert explicitly "
+     "(str(x), parse_int(s), x * 1.0)."),
+    ("needs exactly one main", "A runnable program needs exactly "
+     "one fn main(). Library files without main check as modules "
+     "only through convert_library's driver."),
+    ("division by zero", "Runtime trap: integer division or modulo "
+     "by zero. Guard the divisor."),
+    ("index out of bounds", "Runtime trap: array/string index "
+     "outside [0, len)."),
+    ("key not found", "Runtime trap: map_get on a missing key. "
+     "Guard with map_has."),
+]
+
+
+def tool_explain_diagnostic(a):
+    msg = a.get("message") or ""
+    for needle, text in EXPLANATIONS:
+        if needle in msg:
+            return {"matched": needle, "explanation": text}
+    return {"matched": None,
+            "explanation": "No canned explanation. Read the message "
+                           "literally: Ache diagnostics name the "
+                           "construct and line; check the types on "
+                           "that line against language_reference."}
+
+
+def tool_list_builtins(a):
+    return {"builtins": sorted(BUILTINS), "count": len(BUILTINS)}
+
+
+REFERENCE = {
+    "types": "int (int64, wrapping), float (double), bool, string "
+             "(bytes), arrays [1, 2] / [\"a\"], maps via map_new() "
+             "(string -> int), structs, enums with payloads. "
+             "Parameters/returns: scalars and structs/enums only; "
+             "arrays/maps stay inside a function or global.",
+    "functions": "fn name(x: int, s: string) -> int { ... } "
+                 "Parameters immutable. Recursion fine. Exactly "
+                 "one fn main() for a program.",
+    "control": "if cond { } else { }, while cond { }, "
+               "for i in 0..n { }, for x in xs { }, break, "
+               "continue, return. Conditions must be bool; no "
+               "truthiness.",
+    "strings": "Concat with +, len, slice(s, lo, hi), byte_at, "
+               "split/join/fields, upper/lower/trim, replace, "
+               "starts_with/ends_with/contains, index_of, repeat, "
+               "str(int), str_float(float), parse_int/parse_float.",
+    "maps": "let mut m = map_new(); map_set(m, k, v); "
+            "map_get(m, k) traps on missing key; map_has, "
+            "map_len, map_keys (sorted). Values are int.",
+    "arrays": "let mut xs = [1, 2]; push/pop/insert/remove_at/"
+              "clear/sort/reverse; xs[i] bounds-checked; len(xs).",
+    "traps": "Division/modulo by zero, out-of-bounds index, "
+             "missing map key, chr out of range: print a message "
+             "to stderr and exit 1. IO/usage errors exit 2.",
+    "conversion": "convert_library supports Python today: scalar "
+                  "functions, internal lists/dicts, simple classes "
+                  "as structs, f-strings, floor-division/modulo "
+                  "semantics preserved. Refuses with per-line "
+                  "diagnostics rather than guessing.",
+}
+
+
+def tool_language_reference(a):
+    topic = (a.get("topic") or "").lower()
+    if topic in REFERENCE:
+        return {"topic": topic, "text": REFERENCE[topic]}
+    return {"topics": sorted(REFERENCE),
+            "text": "\n\n".join("%s: %s" % kv
+                                for kv in sorted(REFERENCE.items()))}
+
+
+def tool_differential_test(a):
+    lang = (a.get("language") or "python").lower()
+    code = a.get("code") or ""
+    conv = tool_convert_library({"language": lang, "code": code})
+    if not conv["ok"]:
+        return {"ok": False, "stage": "convert",
+                "diagnostics": conv["diagnostics"]}
+    with tempfile.TemporaryDirectory(prefix="ache-mcp-") as d:
+        py = os.path.join(d, "orig.py")
+        with open(py, "w") as f:
+            f.write(code)
+        orig = run_limited([sys.executable, py], timeout=30, cwd=d)
+    conv_run = tool_run_ache({"code": conv["ache_code"]})
+    same = orig["stdout"] == conv_run.get("stdout") and \
+        orig["rc"] == conv_run.get("rc")
+    return {"ok": same, "identical": same,
+            "original": {"rc": orig["rc"], "stdout": orig["stdout"],
+                         "stderr": orig["stderr"]},
+            "converted": {"rc": conv_run.get("rc"),
+                          "stdout": conv_run.get("stdout"),
+                          "stderr": conv_run.get("stderr")},
+            "ache_code": conv["ache_code"],
+            "convert_ms": conv["convert_ms"]}
+
+
+def tool_estimate_footprint(a):
+    code = a.get("code") or ""
+    chk = tool_check_ache({"code": code})
+    built = tool_build_ache({"code": code})
+    return {"source_bytes": len(code.encode()),
+            "check_ms": chk["ms"], "check_ok": chk["ok"],
+            "binary_bytes": built.get("binary_bytes"),
+            "c_bytes": built.get("c_bytes"),
+            "build_ms": built.get("build_ms")}
+
+
+TOOLS = [
+    ("convert_library",
+     "Convert a library/dependency from another language to Ache. "
+     "Returns Ache code or per-line diagnostics for constructs that "
+     "cannot be converted provably. Never guesses.",
+     {"language": {"type": "string",
+                   "description": "Source language: python"},
+      "code": {"type": "string", "description": "Full source code"},
+      "name": {"type": "string", "description": "Library name"}},
+     ["language", "code"], tool_convert_library),
+    ("check_ache", "Type-check Ache code with the seed compiler.",
+     {"code": {"type": "string"}}, ["code"], tool_check_ache),
+    ("build_ache", "Compile Ache code to a native binary; report "
+     "binary size and build time.",
+     {"code": {"type": "string"}}, ["code"], tool_build_ache),
+    ("run_ache", "Build and run Ache code sandboxed (timeout, "
+     "memory/file limits, temp cwd).",
+     {"code": {"type": "string"},
+      "stdin": {"type": "string"},
+      "timeout_ms": {"type": "integer"}},
+     ["code"], tool_run_ache),
+    ("format_ache", "Reindent Ache code by brace depth.",
+     {"code": {"type": "string"}}, ["code"], tool_format_ache),
+    ("explain_diagnostic", "Explain an Ache compiler/runtime "
+     "diagnostic message.",
+     {"message": {"type": "string"}}, ["message"],
+     tool_explain_diagnostic),
+    ("list_builtins", "List every Ache builtin function name.",
+     {}, [], tool_list_builtins),
+    ("language_reference", "Query the Ache language reference by "
+     "topic (types, functions, control, strings, maps, arrays, "
+     "traps, conversion).",
+     {"topic": {"type": "string"}}, [], tool_language_reference),
+    ("differential_test", "Convert a program and run original vs "
+     "converted, comparing stdout and exit code byte for byte.",
+     {"language": {"type": "string"}, "code": {"type": "string"}},
+     ["language", "code"], tool_differential_test),
+    ("estimate_footprint", "Source size, check time, binary size "
+     "and build time for Ache code.",
+     {"code": {"type": "string"}}, ["code"],
+     tool_estimate_footprint),
+]
+TOOL_MAP = {t[0]: t[4] for t in TOOLS}
+
+
+def handle(msg):
+    method = msg.get("method")
+    mid = msg.get("id")
+    if method == "initialize":
+        return {"jsonrpc": "2.0", "id": mid, "result": {
+            "protocolVersion": PROTOCOL,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "ache-mcp", "version": "0.1.0"}}}
+    if method in ("notifications/initialized", "notifications/cancelled"):
+        return None
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": mid, "result": {}}
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": mid, "result": {"tools": [
+            {"name": name, "description": desc,
+             "inputSchema": {"type": "object", "properties": props,
+                             "required": req}}
+            for name, desc, props, req, _ in TOOLS]}}
+    if method == "tools/call":
+        params = msg.get("params") or {}
+        name = params.get("name")
+        args = params.get("arguments") or {}
+        fn = TOOL_MAP.get(name)
+        if fn is None:
+            return {"jsonrpc": "2.0", "id": mid, "error": {
+                "code": -32602, "message": "unknown tool %r" % name}}
+        try:
+            result = fn(args)
+            is_error = result.get("ok") is False and \
+                name not in ("convert_library", "differential_test")
+        except Exception as e:  # tool errors are data, not crashes
+            result = {"ok": False, "error": "%s: %s"
+                      % (type(e).__name__, e)}
+            is_error = True
+        return {"jsonrpc": "2.0", "id": mid, "result": {
+            "content": [{"type": "text",
+                         "text": json.dumps(result, indent=2)}],
+            "isError": bool(is_error)}}
+    if mid is not None:
+        return {"jsonrpc": "2.0", "id": mid, "error": {
+            "code": -32601, "message": "unknown method %r" % method}}
+    return None
+
+
+def main():
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        resp = handle(msg)
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()
