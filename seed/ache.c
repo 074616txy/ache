@@ -3702,6 +3702,7 @@ static void register_structs(int prog) {
         if (nodes[c].kind == N_STRUCT && is_builtin_name(nodes[c].s, nodes[c].n)) {
             check_node = c;
             check_die("reserved builtin name", nodes[c].s, nodes[c].n);
+        }
         /* A reserved type name in an annotation always means
            that type (type_of_name checks the primitives first),
            so a struct or enum with that name could never be

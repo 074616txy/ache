@@ -740,6 +740,31 @@ fn parse_expr() -> int {
     return e
 }
 
+// Optional let annotation: `let x: int = ...`, `let xs: [string] = ...`.
+// The annotation is the let's second child, after the initializer,
+// so every existing reader of the first child keeps working: an
+// ident for a scalar type, an array node holding one ident for
+// [T]. Which spellings mean a type is the checker's call; the
+// parser only fixes the shape. Anchored at the type token (the
+// '[' for an array type), where its diagnostics point.
+fn parse_annotation() -> int {
+    if !is_op(":") {
+        return -1
+    }
+    tp += 1
+    if is_op("[") {
+        let line = tline[tp]
+        let col = tcol[tp]
+        tp += 1
+        let name = expect_ident()
+        let node = new_node_at("array", "", line, col)
+        add_child(node, new_node("ident", name))
+        expect_op("]")
+        return node
+    }
+    return new_node("ident", expect_ident())
+}
+
 // One let declaration, statement or top level: the caller has
 // checked the current token is "let".
 fn parse_let() -> int {
@@ -752,8 +777,12 @@ fn parse_let() -> int {
     let name = expect_ident()
     let node = new_node("let", name)
     nflag[node] = mut_flag
+    let annot = parse_annotation()
     expect_op("=")
     add_child(node, parse_expr())
+    if annot >= 0 {
+        add_child(node, annot)
+    }
     if is_op(";") {
         tp += 1
     }

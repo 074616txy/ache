@@ -707,6 +707,31 @@ fn parse_expr() -> int {
     return e
 }
 
+// Optional let annotation: `let x: int = ...`, `let xs: [string] = ...`.
+// The annotation is the let's second child, after the initializer,
+// so every existing reader of the first child keeps working: an
+// ident for a scalar type, an array node holding one ident for
+// [T]. Which spellings mean a type is the checker's call; the
+// parser only fixes the shape. Anchored at the type token (the
+// '[' for an array type), where its diagnostics point.
+fn parse_annotation() -> int {
+    if !is_op(":") {
+        return -1
+    }
+    tp += 1
+    if is_op("[") {
+        let line = tline[tp]
+        let col = tcol[tp]
+        tp += 1
+        let name = expect_ident()
+        let node = new_node_at("array", "", line, col)
+        add_child(node, new_node("ident", name))
+        expect_op("]")
+        return node
+    }
+    return new_node("ident", expect_ident())
+}
+
 // One let declaration, statement or top level: the caller has
 // checked the current token is "let".
 fn parse_let() -> int {
@@ -719,8 +744,12 @@ fn parse_let() -> int {
     let name = expect_ident()
     let node = new_node("let", name)
     nflag[node] = mut_flag
+    let annot = parse_annotation()
     expect_op("=")
     add_child(node, parse_expr())
+    if annot >= 0 {
+        add_child(node, annot)
+    }
     if is_op(";") {
         tp += 1
     }
@@ -1862,6 +1891,70 @@ fn check_mutable_place(a0: int, immut_msg: string, place_msg: string,
     }
 }
 
+// Let annotation types: the scalars and the two array types the
+// checker actually has. [float] and [bool] name nothing -- array
+// literals reject those elements and there is no tag for them --
+// and struct/enum/map annotations wait for the type foundation,
+// so all of those are unknown types here, spelled as written.
+fn annotation_spelling(annot: int) -> string {
+    if nkind[annot] == "ident" {
+        return ntext[annot]
+    }
+    return "[" + ntext[nchild[annot]] + "]"
+}
+
+// The annotation's type tag, or -1 for no annotation. An unknown
+// spelling dies here, before the initializer is checked, like an
+// unknown parameter type dies at registration.
+fn let_annotation_ty(let_node: int) -> int {
+    let annot = nnext[nchild[let_node]]
+    if annot < 0 {
+        return -1
+    }
+    let mut ty = 5
+    if nkind[annot] == "ident" {
+        if ntext[annot] == "int" {
+            ty = 0
+        } else if ntext[annot] == "float" {
+            ty = 1
+        } else if ntext[annot] == "bool" {
+            ty = 2
+        } else if ntext[annot] == "string" {
+            ty = 3
+        }
+    } else if ntext[nchild[annot]] == "int" {
+        ty = 6
+    } else if ntext[nchild[annot]] == "string" {
+        ty = 9
+    }
+    if ty == 5 {
+        check_node = annot
+        check_die("unknown type", annotation_spelling(annot))
+    }
+    return ty
+}
+
+// Exact match, no coercion: assignment already rejects an int
+// value for a float variable, and an annotation is a binding,
+// not a conversion. The one literal with no element type of its
+// own is []: it infers as an int array, but annotated [string]
+// it binds as a string array, which is the annotation's job.
+fn check_annotation_match(let_node: int, annot_ty: int,
+                          init_ty: int) -> int {
+    if annot_ty < 0 {
+        return init_ty
+    }
+    let init = nchild[let_node]
+    let empty_array = nkind[init] == "array" && nchild[init] < 0
+    if !empty_array && init_ty != 5 && init_ty != annot_ty {
+        let annot = nnext[init]
+        check_node = annot
+        check_die("let annotation type mismatch:",
+                  annotation_spelling(annot))
+    }
+    return annot_ty
+}
+
 fn check_stmt(idx: int) {
     check_node = idx
     let kind = nkind[idx]
@@ -1872,6 +1965,8 @@ fn check_stmt(idx: int) {
         if is_reserved_word(ntext[idx]) {
             check_die("reserved name", ntext[idx])
         }
+        let annot_ty = let_annotation_ty(idx)
+        check_node = idx
         check_expr(nchild[idx])
         if infer(nchild[idx]) == 4 {
             check_node = idx
@@ -1882,7 +1977,7 @@ fn check_stmt(idx: int) {
             check_die("cannot bind a mutable alias of an immutable value to",
                       ntext[idx])
         }
-        let ty = infer(nchild[idx])
+        let ty = check_annotation_match(idx, annot_ty, infer(nchild[idx]))
         let tname = expr_type_name(nchild[idx])
         sym_add(ntext[idx], ty, tname, nflag[idx])
     } else if kind == "if" {
@@ -3690,6 +3785,8 @@ fn check_program(prog: int) {
             locals_truncate(0)
             globals_visible = gi - 1
             infer_gen_bump()
+            let annot_ty = let_annotation_ty(c)
+            check_node = c
             check_expr(nchild[c])
             if infer(nchild[c]) == 4 {
                 check_node = c
@@ -3701,7 +3798,7 @@ fn check_program(prog: int) {
                           ntext[c])
             }
             check_global_init_reach(nchild[c], gi)
-            g_ty[gi] = infer(nchild[c])
+            g_ty[gi] = check_annotation_match(c, annot_ty, infer(nchild[c]))
             let tn = expr_type_name(nchild[c])
             if tn != "" {
                 g_tname[gi] = tn
