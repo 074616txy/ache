@@ -385,17 +385,20 @@ static int parse_expr(void) {
     }
     return e;
 }
+/* One let declaration, statement or top level: the caller has
+   checked the current token is "let". */
+static int parse_let(void) {
+    tp++; int mut = 0;
+    if (is_kw("mut")) { tp++; mut = 1; }
+    Token *name = expect_ident();
+    int node = new_node(N_LET, name->s, name->n);
+    nodes[node].flag = mut;
+    expect_op("="); add_child(node, parse_expr());
+    if (is_op(";")) tp++;
+    return node;
+}
 static int parse_stmt(void) {
-    if (is_kw("let")) {
-        tp++; int mut = 0;
-        if (is_kw("mut")) { tp++; mut = 1; }
-        Token *name = expect_ident();
-        int node = new_node(N_LET, name->s, name->n);
-        nodes[node].flag = mut;
-        expect_op("="); add_child(node, parse_expr());
-        if (is_op(";")) tp++;
-        return node;
-    }
+    if (is_kw("let")) return parse_let();
     if (is_kw("if")) {
         tp++; int node = new_node(N_IF, 0, 0);
         add_child(node, parse_expr()); add_child(node, parse_block());
@@ -500,14 +503,7 @@ static int parse_program(void) {
             }
             tp++; add_child(prog, node);
         } else if (is_kw("let")) {
-            tp++; int mut = 0;
-            if (is_kw("mut")) { tp++; mut = 1; }
-            Token *name = expect_ident();
-            int node = new_node(N_LET, name->s, name->n);
-            nodes[node].flag = mut;
-            expect_op("="); add_child(node, parse_expr());
-            if (is_op(";")) tp++;
-            add_child(prog, node);
+            add_child(prog, parse_let());
         } else die("use, fn, struct, enum or let");
     }
     return prog;
@@ -3223,7 +3219,7 @@ static int block_returns(int idx) {
    initializer must not touch a global that is not initialized yet
    (index >= init_current), directly or through further calls. Locals,
    parameters, loop variables and match binders shadow globals. */
-static int init_prog, init_current, init_depth;
+static int init_current, init_depth;
 static int *init_visited, init_nvisited, init_visited_cap;
 static const char **init_scope;
 static size_t *init_scope_n;
@@ -3354,8 +3350,7 @@ static void init_walk(int idx) {
     }
     init_depth--;
 }
-static void check_global_init_reach(int prog, int init, int gi) {
-    init_prog = prog;
+static void check_global_init_reach(int init, int gi) {
     init_current = gi;
     init_depth = 0;
     init_nvisited = 0;
@@ -3529,7 +3524,7 @@ static void check_program(int prog) {
                 check_die("cannot bind a mutable alias of an immutable value to",
                           nodes[c].s, nodes[c].n);
             }
-            check_global_init_reach(prog, nodes[c].child, gi);
+            check_global_init_reach(nodes[c].child, gi);
             global_syms[gi].ty = infer(nodes[c].child);
             size_t tnn; const char *tn = expr_type_name(nodes[c].child, &tnn);
             if (tn) { global_syms[gi].tname = tn; global_syms[gi].tn = tnn; }
@@ -3869,30 +3864,37 @@ static void gen_program(int prog) {
            "  }\n"
            "  r[off] = 0; return r;\n"
            "}\n"
+           "/* split/fields copy the input once and terminate each part\n"
+           "   in place in that copy: strings are immutable and never\n"
+           "   freed, so parts sharing one buffer is unobservable, and\n"
+           "   a part cannot outlive-or-outretain anything the input\n"
+           "   did not already retain. One allocation replaces one per\n"
+           "   part (20000 parts: ~4M small mallocs per 200 splits). */\n"
            "static __attribute__((unused)) AcheArray* ache_split(const char* s, const char* sep) {\n"
            "  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n"
            "  if (!s[0]) return a;\n"
-           "  size_t sl = strlen(sep); const char* p = s;\n"
-           "  for (;;) { const char* q = sl ? strstr(p, sep) : 0;\n"
-           "    size_t n = q ? (size_t)(q - p) : strlen(p);\n"
-           "    char* part = malloc(n + 1); memcpy(part, p, n); part[n] = 0;\n"
+           "  size_t sl = strlen(sep);\n"
+           "  char* buf = malloc(strlen(s) + 1); strcpy(buf, s);\n"
+           "  char* p = buf;\n"
+           "  for (;;) { char* q = sl ? strstr(p, sep) : 0;\n"
            "    if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n"
-           "    a->data[a->len++] = (int64_t)(uintptr_t)part;\n"
-           "    if (!q) break;\n    p = q + sl; }\n"
+           "    a->data[a->len++] = (int64_t)(uintptr_t)p;\n"
+           "    if (!q) break;\n"
+           "    *q = 0; p = q + sl; }\n"
            "  return a;\n"
            "}\n"
            "static __attribute__((unused)) AcheArray* ache_fields(const char* s) {\n"
            "  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n"
-           "  const char* p = s;\n"
+           "  char* buf = malloc(strlen(s) + 1); strcpy(buf, s);\n"
+           "  char* p = buf;\n"
            "  for (;;) { while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n"
            "    if (!*p) break;\n"
-           "    const char* q = p;\n"
+           "    char* q = p;\n"
            "    while (*q && *q != ' ' && *q != '\\t' && *q != '\\n' && *q != '\\r') q++;\n"
-           "    size_t n = (size_t)(q - p);\n"
-           "    char* part = malloc(n + 1); memcpy(part, p, n); part[n] = 0;\n"
            "    if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n"
-           "    a->data[a->len++] = (int64_t)(uintptr_t)part;\n"
-           "    p = q; }\n"
+           "    a->data[a->len++] = (int64_t)(uintptr_t)p;\n"
+           "    if (!*q) break;\n"
+           "    *q = 0; p = q + 1; }\n"
            "  return a;\n"
            "}\n"
            "static int ache_key_cmp(const void* a, const void* b) {\n"
