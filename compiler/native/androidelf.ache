@@ -63,6 +63,7 @@
 
 // ---- ELF writer ----
 
+let mut arena_bytes = 0
 let elf_align = 0x10000
 let interp_off = 0x1C8
 let note_off = 0x1E0
@@ -126,7 +127,8 @@ fn build() -> bool {
         elf_align)
     // PT_LOAD RW: dynamic table, then data
     push_phdr(1, 6, rw_off, rw_off,
-        dyn_size + len(data), dyn_size + len(data),
+        dyn_size + len(data),
+        dyn_size + len(data) + arena_bytes,
         elf_align)
     // PT_DYNAMIC at the head of the RW segment
     push_phdr(2, 6, rw_off, rw_off, dyn_size, dyn_size,
