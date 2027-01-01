@@ -856,8 +856,8 @@ printf 'only stdin\n\n' | cmp - "$tmp/actual.out"
 # message, as in the C backend.
 for probe in index arg div; do
     case $probe in
-        index) body='let a = [1] return a[5]' want='index out of bounds: 5 (len 1)' ;;
-        arg) body='let s = arg(9) return 0' want='arg index out of bounds' ;;
+        index) body='let a = [1]; return a[5]' want='index out of bounds: 5 (len 1)' ;;
+        arg) body='let s = arg(9); return 0' want='arg index out of bounds' ;;
         div) body='return 1 / 0' want='division by zero' ;;
     esac
     printf 'fn main() -> int { %s return 0 }\n' "$body" >trap-$probe.ache

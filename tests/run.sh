@@ -2642,7 +2642,7 @@ emit_diff "$T/ache-traporder.ache"
 # provably safe constant divisor/shift drops the runtime trap
 # check -- but a divisor of -1 keeps ache_div (INT64_MIN / -1
 # traps), and trapping constants stay runtime traps
-printf '%s\n' 'fn main() { print(1 + 2 * 3); print(100 / 7); print(1 << 10); print("hello" + " " + "world"); print(len("hello")); print(byte_at("hello", 1)); print(9223372036854775807 + 1) let mut x = 41; print(x / 2); print(x % 2); print(x << 3) x /= 4; print(x); print(x / -1) let a = [1, 2, 3]; print(len(a)); print(2 < 3); print("abc" == "abc") }' > "$T/ache-fold.ache"
+printf '%s\n' 'fn main() { print(1 + 2 * 3); print(100 / 7); print(1 << 10); print("hello" + " " + "world"); print(len("hello")); print(byte_at("hello", 1)); print(9223372036854775807 + 1); let mut x = 41; print(x / 2); print(x % 2); print(x << 3); x /= 4; print(x); print(x / -1); let a = [1, 2, 3]; print(len(a)); print(2 < 3); print("abc" == "abc") }' > "$T/ache-fold.ache"
 "$SEED" emit-c "$T/ache-fold.ache" > "$T/ache-fold.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-fold" "$T/ache-fold.c"
 out=$("$T/ache-fold") || { echo "FAIL constant folding (rc=$?)"; exit 1; }
