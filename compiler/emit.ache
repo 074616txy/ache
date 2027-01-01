@@ -713,7 +713,8 @@ fn parse_expr() -> int {
 // Anchored at the type token (the '[' for an array type).
 fn parse_type_node() -> int {
     if tkind[tp] == "IDENT" &&
-       (ttext[tp] == "Option" || ttext[tp] == "Result") {
+       (ttext[tp] == "Option" || ttext[tp] == "Result" ||
+        ttext[tp] == "map") {
         let name = ttext[tp]
         let line = tline[tp]
         let col = tcol[tp]
@@ -1268,6 +1269,16 @@ fn decl_type_ty(tnode: int) -> int {
                 return 14
             }
             return 5
+        }
+        if ntext[f] == "map" {
+            // the one map type there is: string keys, int values
+            let b = nnext[a]
+            if b < 0 || nnext[b] >= 0 || nkind[b] != "ident" ||
+               type_of_name(ntext[a]) != 3 ||
+               type_of_name(ntext[b]) != 0 {
+                return 5
+            }
+            return 8
         }
         if ntext[f] == "Result" {
             let b = nnext[a]
