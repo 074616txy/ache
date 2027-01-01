@@ -1,0 +1,57 @@
+// Channels carry scalar values between cooperative tasks.
+// chan[T](cap) makes a channel: capacity 0 is rendezvous, a
+// positive capacity buffers that many values. send blocks
+// while the channel is full, recv blocks while it is empty
+// and open, and both are allowed in async functions and in
+// main. recv returns Option[T]: Some(value), or None once the
+// channel is closed and drained. close wakes receivers with
+// None; sending on a closed channel traps. select waits on
+// several sends and receives at once and runs the first ready
+// arm in source order; a default arm runs instead of blocking
+// when no arm is ready. Arm operands are evaluated once, in
+// source order, whether or not their arm runs. Interleaving
+// is deterministic, as with yield and await.
+async fn producer(c: chan[int]) {
+    send(c, 1)
+    send(c, 2)
+    close(c)
+    print("producer done")
+}
+
+fn main() {
+    let c = chan[int](0)
+    spawn producer(c)
+    print("spawned")
+    let mut done = false
+    while !done {
+        select {
+            v = recv(c) => {
+                let x = match v {
+                    Some(n) => n,
+                    None => -1
+                }
+                if x < 0 {
+                    print("closed")
+                    done = true
+                } else {
+                    print(x)
+                }
+            }
+        }
+    }
+    let ready = chan[string](1)
+    select {
+        send(ready, "ready") => { print("sent") }
+        default => { print("blocked") }
+    }
+    select {
+        v = recv(ready) => {
+            print(match v {
+                    Some(s) => s,
+                    None => "none"
+                })
+        }
+        default => { print("empty") }
+    }
+    print("main done")
+}

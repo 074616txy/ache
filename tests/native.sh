@@ -785,7 +785,7 @@ for op in lex parse; do
     for f in lex.ache parse.ache check.ache emit.ache elf.ache native.ache \
              arrays.ache enums.ache fib.ache globals.ache hello.ache \
              io.ache lambdas.ache maps.ache match.ache strings.ache structs.ache types.ache generics.ache \
-             traits.ache patterns.ache interp.ache defer.ache async.ache vision-hello.ache; do
+             traits.ache patterns.ache interp.ache defer.ache async.ache channels.ache vision-hello.ache; do
         "$tmp/seed" "$op" "$f" >"$tmp/reference.out"
         timeout 30 env -i PATH=/none "./$op.bin" "$f" >"$tmp/actual.out"
         cmp "$tmp/reference.out" "$tmp/actual.out"
@@ -7299,6 +7299,23 @@ timeout 30 env -i PATH=/none ./N3 build asyncbad.ache -o asyncbad.unsupported \
 [[ $status == 1 && ! -e asyncbad.unsupported && ! -s "$tmp/out" ]]
 grep -Fxq 'native subset: async function f' "$tmp/err"
 echo "PASS native async rejection"
+# Channels and select have no native lowering yet either:
+# clean rejection, rc 1, no output file, seed checker accepts.
+printf '%s\n' 'fn main() -> int { let c = chan[int](1); send(c, 1) return 0 }' >chanbad.ache
+"$tmp/seed" check chanbad.ache >/dev/null
+status=0
+timeout 30 env -i PATH=/none ./N3 build chanbad.ache -o chanbad.unsupported \
+    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -e chanbad.unsupported && ! -s "$tmp/out" ]]
+grep -q '^native subset: ' "$tmp/err"
+printf '%s\n' 'fn main() -> int { let c = chan[int](1); select { recv(c) => { print(1) } default => { print(2) } } return 0 }' >selbad.ache
+"$tmp/seed" check selbad.ache >/dev/null
+status=0
+timeout 30 env -i PATH=/none ./N3 build selbad.ache -o selbad.unsupported \
+    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -e selbad.unsupported && ! -s "$tmp/out" ]]
+grep -q '^native subset: ' "$tmp/err"
+echo "PASS native channel rejection"
 cat >intmin.ache <<'EOF'
 fn main() -> int {
     print(-9223372036854775808)

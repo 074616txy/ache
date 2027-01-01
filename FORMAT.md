@@ -47,7 +47,7 @@ Section types:
 - `1` AST: preorder nodes. Each node is kind u8, flag varint, line varint, col varint, text_id varint
   (0 = none, else string index + 1), child_count varint, children.
   The root is a program node and no other node is; flag is 0 or
-  1, and 1 only on a `let` (the mut bit); a bin node's
+  1, and 1 only on a `let` (the mut bit) or a `fn` (the async bit; `pub` is stripped before packing); a bin node's
   in-memory operator id is not stored and is re-derived
   from its spelling on load; line and col are 1-based and
   fit in a signed 32-bit int; text is present exactly on
@@ -202,15 +202,25 @@ and holds exactly one child, a block body or a deferred
 expression; it is anchored at the `defer` keyword. The `await`,
 `spawn` and `yield` kinds were appended the same way, after
 `defer`. An `async fn` is an ordinary `fn` node with flag
-bit 0 set (`pub async fn` carries flag 3: bit 1 is `pub`);
-the loader accepts flag 0..3 on `fn` nodes. `await` appears
+bit 0 set (`pub` is stripped before packing, so the stored
+flag is 0 or 1). `await` appears
 only as an expression, carries no text, and holds exactly
 one child, the call it awaits; it is anchored at the
 `await` keyword. `spawn` appears only as a block child,
 carries no text, and holds exactly one child, the call it
 spawns; it is anchored at the `spawn` keyword. `yield`
 appears only as a block child, carries no text, and holds
-no children; it is anchored at the `yield` keyword.
+no children; it is anchored at the `yield` keyword. The
+`select` and `selarm` kinds were appended the same way, after
+`yield`. A `select` node appears only as a block child, carries
+no text, and holds one or more `selarm` children; it is anchored
+at the `select` keyword. A `selarm` carries no text and holds
+exactly two children, the arm head expression and its block
+body; it is anchored at the head's first token. A channel type
+`chan[T]` keeps the call shape of `Option[T]`: a call node whose
+callee ident is `chan` with one scalar (or, inside a generic
+declaration, type-parameter) ident argument, in annotation and
+parameter positions alike.
 
 
 | value | kind | text | children |
@@ -257,10 +267,12 @@ no children; it is anchored at the `yield` keyword.
 | 39 | await | - | call expression |
 | 40 | spawn | - | call expression |
 | 41 | yield | - | - |
+| 42 | select | - | `selarm`* |
+| 43 | selarm | - | operation expression, block body |
 
 Expression kinds are `call`, `field`, `index`, `bin`, `un`,
 `try`, `lambda`, `ident`, `int`, `float`, `string`, `bool`,
-`nil`, `array`, `match`, and `interp`. Kind values above 41 are corrupt.
+`nil`, `array`, `match`, and `interp`. Kind values above 43 are corrupt.
 The `"->"` param of a `fn` or `lambda` sits immediately
 before the body and always carries its return type node;
 fn parameters and struct fields always carry a type node,
