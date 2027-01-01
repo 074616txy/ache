@@ -177,10 +177,12 @@ static void ache_print_escaped_path(const char* s) {
     else if (c >= 0xf1 && c <= 0xf3) { len = 4; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x07; }
     else if (c == 0xf4) { len = 4; lo2 = 0x80; hi2 = 0x8f; cp = c & 0x07; }
     else { fflush(stdout); fprintf(stderr, "\\x%02x", c); i++; continue; }
-    int ok = i + (size_t)len <= n &&
-             (unsigned char)s[i+1] >= lo2 && (unsigned char)s[i+1] <= hi2;
-    for (int k = 2; ok && k < len; k++)
-      ok = ((unsigned char)s[i+k] & 0xc0) == 0x80;
+    int ok = 0;
+    if (i + (size_t)len <= n) {
+      ok = (unsigned char)s[i+1] >= lo2 && (unsigned char)s[i+1] <= hi2;
+      for (int k = 2; ok && k < len; k++)
+        ok = ((unsigned char)s[i+k] & 0xc0) == 0x80;
+    }
     if (!ok) { fflush(stdout); fprintf(stderr, "\\x%02x", c); i++; continue; }
     for (int k = 1; k < len; k++) cp = (cp << 6) | ((unsigned char)s[i+k] & 0x3f);
     if (ache_path_cp_denied(cp)) {
