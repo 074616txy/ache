@@ -7333,6 +7333,365 @@ print("fs differential: %d cases, %d failures" % (total, fails))
 sys.exit(1 if fails else 0)
 PYEOF
 echo "PASS fs differential"
+# std/url.ache is pure Ache with no main of its own; use is by
+# concatenation, so the driver below is url.ache plus a main that
+# dispatches on argv. The python3 block diffs splitting, joining,
+# netloc accessors, quoting and query handling against
+# urllib.parse, and pins the deliberate divergences explicitly:
+# strict percent-decoding (a bare % is an error, %00 is an error),
+# query blanks kept, an invalid port as -2 instead of a raise,
+# and the NFKC netloc deny table in place of normalization.
+cat std/url.ache > "$T/ache-url-driver.ache"
+cat >> "$T/ache-url-driver.ache" <<'EOF'
+
+fn bool_int(b: bool) -> int {
+    if b {
+        return 1
+    }
+    return 0
+}
+
+fn show(s: string) -> string {
+    return "[" + s + "]"
+}
+
+fn hex_of(s: string) -> string {
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < len(s) {
+        let b = byte_at(s, i)
+        push(parts, slice("0123456789abcdef", b >> 4, (b >> 4) + 1) +
+            slice("0123456789abcdef", b & 15, (b & 15) + 1))
+        i += 1
+    }
+    return join(parts, "")
+}
+
+fn main() -> int {
+    let mode = arg(1)
+    if mode == "split" {
+        let p = url_split(arg(2))
+        if !p.ok {
+            print("err " + p.error)
+            return 0
+        }
+        print("ok")
+        print(show(p.scheme))
+        print(show(p.netloc))
+        print(show(p.path))
+        print(show(p.query))
+        print(show(p.fragment))
+        print(show(url_unsplit(p)))
+        return 0
+    }
+    if mode == "split_with" {
+        let p = url_split_with(arg(2), arg(3),
+            parse_int(arg(4)) == 1)
+        if !p.ok {
+            print("err " + p.error)
+            return 0
+        }
+        print("ok")
+        print(show(p.scheme))
+        print(show(p.netloc))
+        print(show(p.path))
+        print(show(p.query))
+        print(show(p.fragment))
+        print(show(url_unsplit(p)))
+        return 0
+    }
+    if mode == "join" {
+        print(show(url_join(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "netloc" {
+        let n = arg(2)
+        print(show(url_username(n)))
+        print(show(url_password(n)))
+        print(bool_int(url_has_userinfo(n)))
+        print(bool_int(url_has_password(n)))
+        print(show(url_hostname(n)))
+        print(url_port(n))
+        return 0
+    }
+    if mode == "quote" {
+        print(show(url_quote(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "quote_plus" {
+        print(show(url_quote_plus(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "unquote" {
+        let r = url_unquote(arg(2))
+        if r.ok {
+            print("ok " + hex_of(r.value))
+        } else {
+            print("err " + str(r.offset) + " " + r.error)
+        }
+        return 0
+    }
+    if mode == "unquote_plus" {
+        let r = url_unquote_plus(arg(2))
+        if r.ok {
+            print("ok " + hex_of(r.value))
+        } else {
+            print("err " + str(r.offset) + " " + r.error)
+        }
+        return 0
+    }
+    if mode == "query" {
+        let q = arg(2)
+        print(url_query_count(q))
+        let mut i = 0
+        while i < url_query_count(q) {
+            print(hex_of(url_query_key_at(q, i)) + "=" +
+                hex_of(url_query_value_at(q, i)))
+            i += 1
+        }
+        return 0
+    }
+    if mode == "query_get" {
+        let r = url_query_get(arg(2), arg(3))
+        print(bool_int(r.found))
+        print(hex_of(r.value))
+        return 0
+    }
+    if mode == "query_append" {
+        print(show(url_query_append(arg(2), arg(3), arg(4))))
+        return 0
+    }
+    if mode == "query_set" {
+        print(show(url_query_set(arg(2), arg(3), arg(4))))
+        return 0
+    }
+    if mode == "query_remove" {
+        print(show(url_query_remove(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "redacted" {
+        print(show(url_redacted(arg(2))))
+        return 0
+    }
+    if mode == "absolute" {
+        print(bool_int(url_is_absolute(arg(2))))
+        return 0
+    }
+    if mode == "default_port" {
+        print(url_default_port(arg(2)))
+        return 0
+    }
+    return 2
+}
+EOF
+check_diff "$T/ache-url-driver.ache"
+emit_diff "$T/ache-url-driver.ache"
+"$SEED" emit-c "$T/ache-url-driver.ache" > "$T/ache-url-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-url-driver" "$T/ache-url-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL url differential needs python3"; exit 1; }
+python3 - "$T/ache-url-driver" <<'PYEOF' || { echo "FAIL url differential"; exit 1; }
+import random, subprocess, sys
+from urllib.parse import (urlsplit, urlunsplit, urljoin, quote,
+                          quote_plus, parse_qsl)
+DRIVER = sys.argv[1]
+fails = 0
+total = 0
+
+def run(argv):
+    return subprocess.run([DRIVER] + argv, capture_output=True,
+                          timeout=30)
+
+def check(name, argv, want):
+    global fails, total
+    total += 1
+    r = run(argv)
+    got = r.stdout.decode()
+    if r.returncode != 0 or r.stderr or got != want:
+        fails += 1
+        print("FAIL url %s %r rc=%d got %r err %r want %r"
+              % (name, argv, r.returncode, got, r.stderr, want))
+
+def bracket(s):
+    return "[" + s + "]\n"
+
+def split_want(url, scheme="", frags=True):
+    try:
+        u = urlsplit(url, scheme, frags)
+    except ValueError:
+        return None
+    return ("ok\n" + bracket(u.scheme) + bracket(u.netloc) +
+            bracket(u.path) + bracket(u.query) +
+            bracket(u.fragment) + bracket(urlunsplit(u)))
+
+SPLITS = [
+    "HTTP://User:Pass@EXAMPLE.com:8080/a/b?x=1#frag",
+    "//host/path", "mailto:a@b.com", "/a/b?c#d", "a/b", "?q=1",
+    "#f", "", "http:///path", "http://[::1]:80/x",
+    "http://[fe80::1%25eth0]/", "http://[v1.fe80::a+en1]/",
+    "a:b/c", "1http://x", "http: //x", " http://x/y ",
+    "ht\ttp://x", "http://a@b@c/", "http://user@:80/",
+    "file:///etc/passwd", "http://h/%zz", "http://h/a b",
+    "https://EXAMPLE.com./", "http://h:080/", "ab+c-d.e://h/p",
+    "a_://h/", "a/b:c", "a:://h/", "mailto://host/path",
+    "unknown://host/p", "///path", "//", "//?q", "//#f",
+    "http:/example.com/path", "http:example.com/path",
+    "data:text/plain;base64,SGVsbG8=", "urn:isbn:0451450523",
+    "http://h/p#f?q", "a?b#c?d#e", "../up", "./dot",
+    "http://ho st/pa th", "http:\\\\host\\path",
+    "http://good.com\\@evil.com/", "http://h/p?", "http://h/p#",
+    "http://h/p?#", "http://h:99999/", "http://h:abc/",
+    "http://h:/", "ws://h/chat", "git://h/repo.git",
+    "http://[::ffff:127.0.0.1]/", "http://user:pa:ss@h/",
+]
+for url in SPLITS:
+    check("split", ["split", url], split_want(url))
+for url, scheme, frags in [("rel/p", "HTTP", 1), ("//h/p", "ftp", 1),
+                           ("http://h/p#f?q", "", 0),
+                           ("a/b", "ht tp", 1)]:
+    check("split_with", ["split_with", url, scheme, str(frags)],
+          split_want(url, scheme, bool(frags)))
+# Bracket and NFKC failures: Python raises, Ache returns ok=false.
+for url in ["http://[::1/p", "http://[]/p", "http://[127.0.0.1]/",
+            "http://[example.com]/", "http://a[b]/",
+            "http://[::1]extra/", "http://us[er]@example.com/",
+            "http://[1:2:3:4:5:6:7:8:9]/", "http://[::1::2]/",
+            "http://[v1]/", "http://[vG.x]/",
+            "http://\u2100/", "http://h\uff0fpath/"]:
+    total += 1
+    r = run(["split", url])
+    if not r.stdout.decode().startswith("err "):
+        fails += 1
+        print("FAIL url split-err %r got %r" % (url, r.stdout))
+
+BASE = "http://a/b/c/d;p?q"
+REFS = ["g:h", "g", "./g", "g/", "/g", "//g", "?y", "g?y", "#s",
+        "g#s", "g?y#s", ";x", "g;x", "g;x?y#s", "", ".", "./",
+        "..", "../", "../g", "../..", "../../", "../../g",
+        "../../../g", "/./g", "/../g", "g.", ".g", "g..", "..g",
+        "./../g", "./g/.", "g/./h", "g/../h", "g;x=1/./y",
+        "g;x=1/../y", "http:g", "http:", "https://x/y", "?",
+        "#", "g?", "g#", "//g/../x", "///g", "////g", "a//b",
+        "%2e%2e/g", "g%2fh", "g?y?z#s#t"]
+for ref in REFS:
+    check("join", ["join", BASE, ref],
+          bracket(urljoin(BASE, ref)))
+for base, ref in [("http://a/b/c?q=1#f", ""), ("http://a", "g"),
+                  ("http://a/b", "g"), ("mailto:a@b", "c"),
+                  ("git://a/b/c", "d"), ("ws://a/b/c", "d"),
+                  ("", "g"), ("g", "h"), ("/a/b/c", "d"),
+                  ("file:///a/b/c", "//h/d"),
+                  ("http://user:pass@a:8080/b/c", "d")]:
+    check("join2", ["join", base, ref], bracket(urljoin(base, ref)))
+
+def netloc_want(n):
+    u = urlsplit("//" + n + "/")
+    try:
+        port = u.port
+        port = -1 if port is None else port
+    except ValueError:
+        port = -2
+    return (bracket(u.username or "") + bracket(u.password or "") +
+            str(1 if u.username is not None else 0) + "\n" +
+            str(1 if u.password is not None else 0) + "\n" +
+            bracket(u.hostname or "") + str(port) + "\n")
+
+for n in ["User:Pass@EXAMPLE.com:8080", "a@b@c", "@h", "user:@h",
+          ":pass@h", ":@h", "@@", "h:80@evil.com", "EXAMPLE%AB.COM",
+          "[FE80::1%25ETH0]:80", "[::1]", "example.com.",
+          "example.com;param", ":8080", "user@:8080", "h:", "h:0",
+          "h:00080", "h:65535", "h:65536", "h:+80", "h:-1",
+          "h:80x", "h:80:90", "h::80", "EXAMPLE.COM"]:
+    check("netloc", ["netloc", n], netloc_want(n))
+
+for s, safe in [("a/b c~d", "/"), ("a/b c", ""), ("~!*()'", ""),
+                ("/?:@&=+$,#[]", ""), ("caf\u00e9", ""),
+                ("a+b", ""), ("100%", "%")]:
+    check("quote", ["quote", s, safe], bracket(quote(s, safe=safe)))
+    check("quote_plus", ["quote_plus", s, safe],
+          bracket(quote_plus(s, safe=safe)))
+
+# Strict decoding is pinned, not derived: Python passes a bare %
+# through and decodes %00; Ache errors, with these offsets.
+for mode, s, want in [
+        ("unquote", "a%2Fb+c", "ok 612f622b63\n"),
+        ("unquote_plus", "a%2Fb+c", "ok 612f622063\n"),
+        ("unquote", "%41%7e", "ok 417e\n"),
+        ("unquote", "%", "err 0 truncated percent escape\n"),
+        ("unquote", "a%1", "err 1 truncated percent escape\n"),
+        ("unquote", "%G1", "err 1 invalid percent escape\n"),
+        ("unquote", "%1G", "err 2 invalid percent escape\n"),
+        ("unquote", "a%00b", "err 1 result contains a NUL byte\n"),
+        ("unquote_plus", "%zz", "err 1 invalid percent escape\n")]:
+    check(mode, [mode, s], want)
+
+def query_want(q):
+    pairs = parse_qsl(q, keep_blank_values=True)
+    out = str(len(pairs)) + "\n"
+    for k, v in pairs:
+        out += k.encode().hex() + "=" + v.encode().hex() + "\n"
+    return out
+
+for q in ["a=1&b=two+words&a=2", "a=&b&c=3", "=v&a=1", "=",
+          "a=1&&b=2", "a=1&", "", "a==b", "a+b=c+d", "a=%zz",
+          "a=1;b=2", "x=%41%2f", "k"]:
+    check("query", ["query", q], query_want(q))
+# %00 stays literal in query decoding; Python would give a NUL.
+check("query-nul", ["query", "a=%00"], "1\n61=253030\n")
+for q, key in [("a=1&b=2", "b"), ("a=&b=2", "a"), ("a=1", "z"),
+               ("a+b=1", "a b")]:
+    pairs = parse_qsl(q, keep_blank_values=True)
+    hit = [v for k, v in pairs if k == key]
+    want = ("1\n" + hit[0].encode().hex() + "\n") if hit else "0\n\n"
+    check("query_get", ["query_get", q, key], want)
+check("query_append", ["query_append", "a=1", "b c", "d/e"],
+      bracket("a=1&b+c=d%2Fe"))
+check("query_append", ["query_append", "", "a", "1"], bracket("a=1"))
+check("query_set", ["query_set", "a=1&b=2&a=3", "a", "x y"],
+      bracket("b=2&a=x+y"))
+check("query_remove", ["query_remove", "a=1&b=2&a=3", "a"],
+      bracket("b=2"))
+check("redacted", ["redacted", "http://user:secret@h:8080/p?q=1"],
+      bracket("http://user:***@h:8080/p?q=1"))
+check("redacted", ["redacted", "http://h/p"], bracket("http://h/p"))
+check("absolute", ["absolute", "http://h/"], "1\n")
+check("absolute", ["absolute", "/p"], "0\n")
+for scheme, port in [("http", 80), ("https", 443), ("ftp", 21),
+                     ("ws", 80), ("wss", 443), ("gopher", -1)]:
+    check("default_port", ["default_port", scheme], str(port) + "\n")
+
+# Seeded random URLs from pieces, split and joined both ways.
+rng = random.Random(20270102)
+schemes = ["http", "https", "ftp", "ws", "git", "mailto", ""]
+hosts = ["example.com", "EXAMPLE.com:8080", "user@h", "u:p@h:81",
+         "[::1]:80", "h", ""]
+paths = ["/a/b", "/a/./b/../c", "rel", "", "/", "/x;y", "a//b"]
+queries = ["", "a=1", "x=%20"]
+frags = ["", "sec", "a#b"]
+for _ in range(60):
+    scheme = rng.choice(schemes)
+    url = ""
+    if scheme:
+        url += scheme + ":"
+    if rng.random() < 0.8:
+        url += "//" + rng.choice(hosts)
+    url += rng.choice(paths)
+    q = rng.choice(queries)
+    if q:
+        url += "?" + q
+    f = rng.choice(frags)
+    if f:
+        url += "#" + f
+    want = split_want(url)
+    if want is not None:
+        check("split-rand", ["split", url], want)
+    ref = rng.choice(REFS)
+    check("join-rand", ["join", url or BASE, ref],
+          bracket(urljoin(url or BASE, ref)))
+
+print("url differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+echo "PASS url differential"
 # Runnable example programs that do real work: examples/wc.ache is
 # standalone; examples/json-pretty.ache and examples/csv-sum.ache
 # are main-only files built by concatenation over std/json.ache
@@ -7469,7 +7828,7 @@ echo "PASS examples gallery"
 # `ache-std-builder`/`ache-std-test`/`ache-std-args`/`ache-std-text`/
 # `ache-std-time`/`ache-std-path`/`ache-std-hash`/`ache-std-regex`/
 # `ache-std-collections`/`ache-std-encoding`/`ache-std-math`/
-# `ache-std-fs`
+# `ache-std-fs`/`ache-std-url`
 # prepend that std/ file (concatenation is
 # how the library is used), and a `sh` block runs with bash -e
 # in one shared scratch tree holding seed/ache.c and
@@ -7497,7 +7856,7 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
                        "ache-std-args", "ache-std-text", "ache-std-time",
                        "ache-std-path", "ache-std-hash", "ache-std-regex",
                        "ache-std-collections", "ache-std-encoding",
-                       "ache-std-math", "ache-std-fs",
+                       "ache-std-math", "ache-std-fs", "ache-std-url",
                        "sh"):
             print("FAIL docs snippet: unknown fence tag %r in %s" % (tag, doc))
             sys.exit(1)
@@ -7514,8 +7873,8 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
             f.write(blocks[i + 1][1])
         manifest.append("%s %s %s" % (tag, src, exp))
         i += 2
-if len(manifest) != 26:
-    print("FAIL docs snippet count %d, want 26" % len(manifest))
+if len(manifest) != 27:
+    print("FAIL docs snippet count %d, want 27" % len(manifest))
     sys.exit(1)
 with open(os.path.join(out, "manifest"), "w") as f:
     f.write("\n".join(manifest) + "\n")
@@ -7555,6 +7914,7 @@ while read -r docs_tag docs_src docs_exp; do
                 ache-std-encoding) cat std/encoding.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-math) cat std/math.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-fs) cat std/fs.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-url) cat std/url.ache "$docs_src" > "$docs_src.ache" ;;
             esac
             "$SEED" emit-c "$docs_src.ache" > "$docs_src.c" \
                 || { echo "FAIL docs snippet emit $docs_src"; exit 1; }

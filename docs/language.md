@@ -9,8 +9,8 @@ against the `text` block that follows it. Blocks tagged
 `ache-std-test`, `ache-std-args`, `ache-std-text`,
 `ache-std-time`, `ache-std-path`, `ache-std-hash`,
 `ache-std-regex`, `ache-std-collections`,
-`ache-std-encoding`, `ache-std-math`, or
-`ache-std-fs` are run
+`ache-std-encoding`, `ache-std-math`,
+`ache-std-fs`, or `ache-std-url` are run
 with the corresponding `std/` file concatenated above them,
 which is how the standard library is used today.
 
@@ -567,6 +567,19 @@ limits in detail; the short version:
   recursive delete, because without an lstat builtin it would
   delete through a symlinked directory.
 
+- `std/url.ache` -- URL splitting, building, joining,
+  percent-encoding and query strings: `url_split` /
+  `url_unsplit` into a `UrlParts` struct, `url_join` relative
+  resolution, netloc accessors (`url_hostname`, `url_port`,
+  `url_username`), `url_quote` / `url_unquote` with per-component
+  safe sets, and ordered query accessors (`url_query_get`,
+  `url_query_set`). Stateless, errors as values. Semantics follow
+  Python's `urllib.parse`, quirks included; the deliberate
+  divergences are strict percent-decoding (a bare `%` is an
+  error), query blanks kept, and an invalid port reported as -2
+  instead of raising. No IDNA: a non-ASCII host passes through
+  raw, as in Python.
+
 ```ache-std-json
 fn main() {
     let root = json_parse("{\"name\": \"ache\", \"n\": 42}")
@@ -857,6 +870,27 @@ file
 fallback
 1
 missing
+```
+
+```ache-std-url
+fn main() {
+    let p = url_split("https://user:secret@EXAMPLE.com:8443/a/b?x=1&y=two+words#top")
+    print(p.scheme)
+    print(url_hostname(p.netloc))
+    print(url_port(p.netloc))
+    print(url_query_get(p.query, "y").value)
+    print(url_join("https://example.com/a/b/c", "../d"))
+    print(url_redacted("https://user:secret@example.com/"))
+}
+```
+
+```text
+https
+example.com
+8443
+two words
+https://example.com/a/d
+https://user:***@example.com/
 ```
 
 Handles in the json, csv and builder libraries are bare ints into
