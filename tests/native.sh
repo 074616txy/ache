@@ -2085,6 +2085,176 @@ for name in rej-enum-struct-payload rej-enum-enum-payload rej-enum-unknown-varia
     enum_reject "$name"
 done
 echo "PASS native enum/match rejections"
+# String search and shaping builtins: index_of, last_index_of,
+# index_of_from, count, repeat, trim and trim_chars must match
+# the seed C backend byte for byte (stdout, stderr and exit
+# status), including empty needles and haystacks, overlapping
+# hits, non-overlapping count, repeat of a non-positive count,
+# all-whitespace trim and an empty trim_chars cutset.
+nb_str2_probe() {
+    local name=$1
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
+    "$tmp/seed" emit-c "$name.ache" >"$name.c"
+    cc -O1 "$name.c" -o "$name.ref"
+    probe_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
+    probe_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" || probe_ref_status=$?
+    [[ $probe_status == "$probe_ref_status" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+}
+cat >nb2-search.ache <<'EOF'
+fn main() {
+    print(index_of("hello world", "world"))
+    print(index_of("hello", "z"))
+    print(index_of("hello", ""))
+    print(index_of("", ""))
+    print(index_of("", "a"))
+    print(index_of("aaa", "aa"))
+    print(last_index_of("hello world hello", "hello"))
+    print(last_index_of("aaa", "aa"))
+    print(last_index_of("hello", ""))
+    print(last_index_of("", ""))
+    print(last_index_of("", "a"))
+    print(last_index_of("hello", "z"))
+    print(index_of_from("abcabc", "bc", 0))
+    print(index_of_from("abcabc", "bc", 2))
+    print(index_of_from("abcabc", "bc", 4))
+    print(index_of_from("abc", "", 3))
+    print(index_of_from("abc", "", 0))
+    print(index_of_from("", "", 0))
+    print(index_of_from("abc", "c", 3))
+    print(count("aaa", "aa"))
+    print(count("aaaa", "aa"))
+    print(count("abcabc", "abc"))
+    print(count("hello", ""))
+    print(count("", ""))
+    print(count("", "a"))
+    print(count("hello", "z"))
+    print(count("aaaa", "a"))
+}
+EOF
+nb_str2_probe nb2-search
+cat >nb2-shape.ache <<'EOF'
+fn main() {
+    print("[" + repeat("ab", 3) + "]")
+    print("[" + repeat("ab", 1) + "]")
+    print("[" + repeat("ab", 0) + "]")
+    print("[" + repeat("ab", -5) + "]")
+    print("[" + repeat("", 100) + "]")
+    print(len(repeat("", 9223372036854775807)))
+    print(len(repeat("x", 1000)))
+    print("[" + trim("  hello  ") + "]")
+    print("[" + trim("     ") + "]")
+    print(len(trim("     ")))
+    print("[" + trim("") + "]")
+    print("[" + trim(" " + chr(9) + chr(10) + chr(13) + "hi" +
+                     chr(13) + chr(10) + chr(9) + " ") + "]")
+    print("[" + trim("no-trim") + "]")
+    print("[" + trim_chars("xxhelloxx", "x") + "]")
+    print("[" + trim_chars("xyxhelloxyx", "xy") + "]")
+    print("[" + trim_chars("  hello  ", "") + "]")
+    print("[" + trim_chars("aaaa", "a") + "]")
+    print(len(trim_chars("aaaa", "a")))
+    print("[" + trim_chars("", "x") + "]")
+    print("[" + trim_chars("hello", "z") + "]")
+}
+EOF
+nb_str2_probe nb2-shape
+echo "PASS native string search and shaping probes against C reference"
+# index_of_from outside 0..len(s) traps with the seed message,
+# exit 1, stdout before the trap preserved.
+cat >nb2-from-oob-high.ache <<'EOF'
+fn main() {
+    print("before")
+    print(index_of_from("abc", "b", 4))
+    print("after")
+}
+EOF
+nb_str2_probe nb2-from-oob-high
+[[ $probe_status == 1 ]]
+printf 'before\n' | cmp - "$tmp/actual.out"
+printf 'index_of_from out of bounds\n' | cmp - "$tmp/actual.err"
+cat >nb2-from-oob-neg.ache <<'EOF'
+fn main() {
+    print("before")
+    print(index_of_from("abc", "b", -1))
+    print("after")
+}
+EOF
+nb_str2_probe nb2-from-oob-neg
+[[ $probe_status == 1 ]]
+printf 'before\n' | cmp - "$tmp/actual.out"
+printf 'index_of_from out of bounds\n' | cmp - "$tmp/actual.err"
+echo "PASS native index_of_from out of bounds trap"
+# A repeat result too large to build traps the same way.
+cat >nb2-repeat-huge.ache <<'EOF'
+fn main() {
+    print("before")
+    print(len(repeat("ab", 9223372036854775807)))
+    print("after")
+}
+EOF
+nb_str2_probe nb2-repeat-huge
+[[ $probe_status == 1 ]]
+printf 'before\n' | cmp - "$tmp/actual.out"
+printf 'repeat: result too large\n' | cmp - "$tmp/actual.err"
+echo "PASS native repeat too large trap"
+# Wrong kinds and arities reject at compile time: rc 1, no
+# output file, empty stdout, a native subset diagnostic.
+nb2_reject() {
+    local name=$1
+    local status=0
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.unsupported" \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e "$name.unsupported" && ! -e "$name.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
+    grep -Eq '^native subset: .+' "$tmp/err"
+}
+cat >nb2-rej-index-of-type.ache <<'EOF'
+fn main() {
+    print(index_of(1, "a"))
+}
+EOF
+cat >nb2-rej-last-index-of-type.ache <<'EOF'
+fn main() {
+    print(last_index_of("a", 2))
+}
+EOF
+cat >nb2-rej-index-of-from-type.ache <<'EOF'
+fn main() {
+    print(index_of_from("a", "b", "c"))
+}
+EOF
+cat >nb2-rej-count-arity.ache <<'EOF'
+fn main() {
+    print(count("a"))
+}
+EOF
+cat >nb2-rej-repeat-type.ache <<'EOF'
+fn main() {
+    print(repeat("a", "b"))
+}
+EOF
+cat >nb2-rej-trim-type.ache <<'EOF'
+fn main() {
+    print(trim(1))
+}
+EOF
+cat >nb2-rej-trim-chars-type.ache <<'EOF'
+fn main() {
+    print(trim_chars("a", 1))
+}
+EOF
+for name in nb2-rej-index-of-type nb2-rej-last-index-of-type \
+            nb2-rej-index-of-from-type nb2-rej-count-arity \
+            nb2-rej-repeat-type nb2-rej-trim-type \
+            nb2-rej-trim-chars-type; do
+    nb2_reject "$name"
+done
+echo "PASS native string builtin rejections"
 # Known subset limits must reject cleanly: rc 1, no output file.
 # check/emit now get past map_new and reject on index_of, the next
 # unsupported builtin in both files.
