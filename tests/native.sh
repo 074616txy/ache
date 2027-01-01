@@ -10,7 +10,10 @@ if [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
     exit 0
 fi
 tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
+# TMPDIR may be relative; pin $tmp absolute before cd "$w" below,
+# or every later "$tmp/..." and the cleanup resolve inside $w.
+tmp=$(cd -- "$tmp" && pwd)
+trap 'rc=$?; rm -rf -- "$tmp" || true; exit "$rc"' EXIT
 w=$tmp/work
 mkdir "$w"
 {
