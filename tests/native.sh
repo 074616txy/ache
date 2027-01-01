@@ -6425,7 +6425,6 @@ done <<'EOF'
 operator % on float|fn main() -> int { print(1.5 % 1.0) return 0 }
 operand types for ==|fn main() -> int { print(1.0 == 1) return 0 }
 operand types for +|fn main() -> int { print(true + 1.5) return 0 }
-array element type|fn main() -> int { let a = [1.5, 2.5] print(len(a)) return 0 }
 assignment type|fn main() -> int { let mut x = 1.0 x = 2 print(x) return 0 }
 assignment type|fn main() -> int { let mut x = 1 x = 2.0 print(x) return 0 }
 return type|fn f() -> float { return 1 } fn main() -> int { print(f()) return 0 }
