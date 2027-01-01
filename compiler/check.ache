@@ -2892,7 +2892,6 @@ fn block_returns(idx: int) -> bool {
 // initializer must not touch a global that is not initialized yet
 // (index >= init_current), directly or through further calls. Locals,
 // parameters, loop variables and match binders shadow globals.
-let mut init_prog = -1
 let mut init_current = 0
 let mut init_depth = 0
 let mut init_visited = [0]
@@ -3045,8 +3044,7 @@ fn init_walk(idx: int) {
     init_depth -= 1
 }
 
-fn check_global_init_reach(prog: int, init: int, gi: int) {
-    init_prog = prog
+fn check_global_init_reach(init: int, gi: int) {
     init_current = gi
     init_depth = 0
     init_nvisited = 0
@@ -3227,7 +3225,7 @@ fn check_program(prog: int) {
                 check_die("cannot bind a mutable alias of an immutable value to",
                           ntext[c])
             }
-            check_global_init_reach(prog, nchild[c], gi)
+            check_global_init_reach(nchild[c], gi)
             g_ty[gi] = infer(nchild[c])
             let tn = expr_type_name(nchild[c])
             if tn != "" {
