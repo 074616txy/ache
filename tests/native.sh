@@ -62,6 +62,28 @@ timeout 30 env -i PATH=/none ./N3 arrays.ache arrays.bin
 timeout 30 env -i PATH=/none ./arrays.bin >"$tmp/actual.out"
 cmp "$tmp/actual.out" "$root/tests/arrays.expected"
 echo "PASS native recursion and arrays"
+# An index assignment resolves its element after the right side
+# runs (a push there may move the buffer), and main's int return
+# is the process exit code.
+cat >grow.ache <<'EOF'
+let mut a = [1]
+fn grow() -> int {
+    let mut i = 0
+    while i < 100 { push(a, i) i += 1 }
+    return 99
+}
+fn main() -> int {
+    a[0] = grow()
+    print(a[0])
+    return 3
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 grow.ache grow.bin
+status=0
+timeout 30 env -i PATH=/none ./grow.bin >"$tmp/actual.out" || status=$?
+[[ $status == 3 ]]
+printf '99\n' | cmp - "$tmp/actual.out"
+echo "PASS native index assignment after growth and main exit code"
 # Known subset limits must reject cleanly: rc 1, no output file.
 for f in check emit fib; do
     status=0

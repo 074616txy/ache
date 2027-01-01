@@ -187,8 +187,30 @@ fn bin_native(i: int) -> int {
     let op = ntext[i]
     if op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" {
         let mut k = 1
+        let mut dest = 0
+        let mut arr = 0
+        let mut idx = 0
+        let mut old = 0
         if nkind[a] == "index" {
-            k = array_address(a)
+            // Capture the array header and index, but resolve the
+            // element address only after the right side runs: it
+            // may push and move the element buffer, and a plain
+            // assignment bounds-checks after the right side too.
+            // A compound assignment reads the old value first.
+            let base = nchild[a]
+            let t = expr_native(base)
+            if t < 3 { fail_native("index on non-array") }
+            k = t - 2
+            arr = save_result()
+            expr_native(nnext[base])
+            idx = save_result()
+            if op != "=" {
+                emit_mov_load_rbp(rdi, arr)
+                emit_mov_load_rbp(rsi, idx)
+                emit_call(rt[20])
+                emit_mov_load_mem(rax, rax, 0)
+                old = save_result()
+            }
         } else if nkind[a] == "ident" {
             let v = native_find(ntext[a])
             if v > 0 {
@@ -198,21 +220,30 @@ fn bin_native(i: int) -> int {
                 emit_lea_rip_add(rax, rt[0], 64 - 8 * v)
                 k = global_k[-v]
             }
+            dest = save_result()
+            if op != "=" {
+                emit_mov_load_mem(rax, rax, 0)
+                old = save_result()
+            }
         } else { fail_native("assignment target") }
-        let dest = save_result()
-        let mut old = 0
-        if op != "=" {
-            emit_mov_load_mem(rax, rax, 0)
-            old = save_result()
-        }
         expr_native(b)
         if op != "=" {
             emit_mov_rr(rsi, rax)
             emit_mov_load_rbp(rdi, old)
             combine(slice(op, 0, 1), k)
         }
-        emit_mov_load_rbp(rcx, dest)
-        emit_mov_store_mem(rcx, 0, rax)
+        if nkind[a] == "index" {
+            let val = save_result()
+            emit_mov_load_rbp(rdi, arr)
+            emit_mov_load_rbp(rsi, idx)
+            emit_call(rt[20])
+            emit_mov_load_rbp(rcx, val)
+            emit_mov_store_mem(rax, 0, rcx)
+            emit_mov_rr(rax, rcx)
+        } else {
+            emit_mov_load_rbp(rcx, dest)
+            emit_mov_store_mem(rcx, 0, rax)
+        }
         return k
     }
     let left = expr_native(a)
@@ -757,7 +788,7 @@ fn lower_program(prog: int) {
     emit_mov_store_rip_add(rax, rt[0], 24)
     emit_call(init)
     emit_call(fn_labels[entry])
-    emit_mov_imm32(rdi, 0)
+    emit_mov_rr(rdi, rax)
     emit_mov_imm32(rax, 60)
     emit_syscall()
     label_define(init)
