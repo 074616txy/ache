@@ -3130,6 +3130,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","sort_strings","reverse","list_dir",
         "path_join","path_dir","path_base","path_ext","path_stem",
+        "to_bytes","from_bytes","file_exists","is_dir","is_file","file_size","mkdir","remove_file",
         "rename_file","copy_file","copy",0
     };
     for (int i = 0; names[i]; i++)
