@@ -1755,7 +1755,8 @@ fn native_arity(name: string) -> int {
        name == "abs" || name == "copy" ||
        name == "map_len" || name == "map_keys" { return 1 }
     if name == "push" || name == "byte_at" || name == "contains" ||
-       name == "index_of" || name == "write_bytes" || name == "split" ||
+       name == "index_of" || name == "last_index_of" ||
+       name == "count" || name == "write_bytes" || name == "split" ||
        name == "join" || name == "map_get" || name == "min" ||
        name == "max" ||
        name == "map_has" { return 2 }
@@ -1871,6 +1872,75 @@ fn struct_ctor_native(i: int, sid: int) -> int {
     }
     emit_mov_load_rbp(rax, dst)
     return 100 + sid
+}
+
+// Array form of the search builtins, matching the C backend:
+// contains/index_of stop at the first equal element,
+// last_index_of keeps the last, count counts every one. The
+// haystack and needle already sit in argument slots first and
+// first + 1 (both arguments have run, in order, as in C), and
+// the scan state lives in frame slots so the strcmp call for a
+// string array cannot clobber it. Length is re-read each step
+// from the header, like the C loop over a->len.
+fn array_search_native(name: string, k: int, first: int) -> int {
+    let idx_slot = storage()
+    let res_slot = storage()
+    emit_mov_imm32(rax, 0)
+    emit_mov_store_rbp(idx_slot, rax)
+    if name == "contains" || name == "count" {
+        emit_mov_store_rbp(res_slot, rax)
+    } else {
+        emit_mov_imm(rax, -1)
+        emit_mov_store_rbp(res_slot, rax)
+    }
+    let top = label_new()
+    let hit = label_new()
+    let next = label_new()
+    let done = label_new()
+    label_define(top)
+    emit_mov_load_rbp(rax, idx_slot)
+    emit_mov_load_rbp(rcx, slot_disp(first))
+    emit_mov_load_mem(rcx, rcx, 0)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, done)
+    emit_mov_load_rbp(rdi, slot_disp(first))
+    emit_mov_load_rbp(rsi, idx_slot)
+    emit_call(rt[20])
+    emit_mov_load_mem(rax, rax, 0)
+    if k == 4 {
+        emit_mov_rr(rdi, rax)
+        emit_mov_load_rbp(rsi, slot_disp(first + 1))
+        emit_call(rt[7])
+        emit_test_rr(rax, rax)
+    } else {
+        emit_mov_load_rbp(rcx, slot_disp(first + 1))
+        emit_cmp_rr(rax, rcx)
+    }
+    emit_jcc(4, hit)
+    emit_jmp(next)
+    label_define(hit)
+    if name == "contains" {
+        emit_mov_imm32(rax, 1)
+        emit_mov_store_rbp(res_slot, rax)
+        emit_jmp(done)
+    } else if name == "count" {
+        emit_mov_load_rbp(rax, res_slot)
+        emit_add_imm8(rax, 1)
+        emit_mov_store_rbp(res_slot, rax)
+    } else {
+        emit_mov_load_rbp(rax, idx_slot)
+        emit_mov_store_rbp(res_slot, rax)
+        if name == "index_of" { emit_jmp(done) }
+    }
+    label_define(next)
+    emit_mov_load_rbp(rax, idx_slot)
+    emit_add_imm8(rax, 1)
+    emit_mov_store_rbp(idx_slot, rax)
+    emit_jmp(top)
+    label_define(done)
+    emit_mov_load_rbp(rax, res_slot)
+    if name == "contains" { return 6 }
+    return 1
 }
 
 fn call_native(i: int, stmt_pos: int) -> int {
@@ -2102,15 +2172,26 @@ fn call_native(i: int, stmt_pos: int) -> int {
         if k != 1 { fail_native("is_digit type") }
         emit_call(rt[16])
         return 6
-    } else if name == "contains" {
+    } else if name == "contains" || name == "index_of" ||
+              name == "last_index_of" || name == "count" {
+        // Polymorphic like the C backend: a string searches for
+        // a substring, an array for an element of its own kind.
+        // Wrong pairings reject here as the checker rejects them.
         check_arity(name, nargs, 2)
-        if k != 2 || kinds[1] != 2 { fail_native("contains type") }
-        emit_call(rt[17])
-        return 6
-    } else if name == "index_of" {
-        check_arity(name, nargs, 2)
-        if k != 2 || kinds[1] != 2 { fail_native("index_of type") }
-        emit_call(rt[26])
+        if k == 2 && kinds[1] == 2 {
+            if name == "contains" {
+                emit_call(rt[17])
+                return 6
+            }
+            if name == "index_of" { emit_call(rt[26]) }
+            else if name == "last_index_of" { emit_call(rt[36]) }
+            else { emit_call(rt[37]) }
+        } else if (k == 3 && kinds[1] == 1) ||
+                  (k == 4 && kinds[1] == 2) {
+            return array_search_native(name, k, first)
+        } else {
+            fail_native(name + " type")
+        }
     } else if name == "lower" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("lower type") }
@@ -3554,6 +3635,10 @@ fn native_runtime() {
     emit_contains(rt[26])
     label_define(rt[26])
     emit_index_of(rt[4], rt[2])
+    label_define(rt[36])
+    emit_last_index_of(rt[4], rt[2])
+    label_define(rt[37])
+    emit_count(rt[4], rt[2])
     label_define(rt[33])
     emit_case(rt[4], rt[2], false)
     let replace_trap = label_new()
@@ -3854,9 +3939,10 @@ fn lower_fn_body(i: int) {
 
 fn lower_program(prog: int) {
     let mut i = 0
-    // rt[35], the last slot, is the copy(map) clone defined in
-    // native_maps; a later builtins branch renumbers this table.
-    while i < 36 { push(rt, label_new()) i += 1 }
+    // rt[35] is the copy(map) clone defined in native_maps;
+    // rt[36] and rt[37] are the string last_index_of and count.
+    // A later builtins branch renumbers this table.
+    while i < 38 { push(rt, label_new()) i += 1 }
     register_float_runtime()
     collect_native(prog)
     if cc_decl_count != 0 && cc_decl_count != 22 {
