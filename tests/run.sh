@@ -1598,8 +1598,11 @@ check_diff /tmp/ache-fieldsarity.ache
 printf 'fn fields(s: string) -> int { return 1 }\nfn main() { print(fields("a")) }\n' > /tmp/ache-fieldsreserved.ache
 expect_fail 1 "fields redefinition accepted" ./seed/ache check /tmp/ache-fieldsreserved.ache 2>/dev/null
 check_diff /tmp/ache-fieldsreserved.ache
-# for over an array snapshots the length at entry: pushing inside the
-# body does not extend the iteration (and cannot make it endless)
+# for over an array snapshots the elements at entry: pushing inside
+# the body does not extend the iteration (and cannot make it endless),
+# and no other mutation in the body changes what the loop sees either.
+# The mutations still happen to the array itself, as the lengths and
+# final contents below show
 printf 'fn main() { let mut xs = [1, 2, 3] let mut n = 0 for x in xs { n += 1 push(xs, 9) } print(n) print(len(xs)) let mut ws = ["a", "b"] let mut m = 0 for w in ws { m += 1 push(ws, "z") } print(m) print(len(ws)) for x in xs { print(x) } }\n' > /tmp/ache-forsnap.ache
 ./seed/ache emit-c /tmp/ache-forsnap.ache > /tmp/ache-forsnap.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-forsnap /tmp/ache-forsnap.c
@@ -1615,6 +1618,104 @@ cc -O2 -Wall -Wextra -Werror -o /tmp/ache-forsnap /tmp/ache-forsnap.c
 9" ] || { echo "FAIL for length snapshot"; exit 1; }
 check_diff /tmp/ache-forsnap.ache
 emit_diff /tmp/ache-forsnap.ache
+# removing the head each round still visits every original element
+# in order and drains the array (a length-only snapshot would skip
+# elements as they shift down, then read past the end)
+printf 'fn main() { let mut xs = [10, 20, 30, 40, 50] for x in xs { print(x) remove_at(xs, 0) } print(len(xs)) }\n' > /tmp/ache-forsnap-rm.ache
+./seed/ache emit-c /tmp/ache-forsnap-rm.ache > /tmp/ache-forsnap-rm.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-forsnap-rm /tmp/ache-forsnap-rm.c
+[ "$(/tmp/ache-forsnap-rm)" = "10
+20
+30
+40
+50
+0" ] || { echo "FAIL for snapshot remove_at"; /tmp/ache-forsnap-rm; exit 1; }
+check_diff /tmp/ache-forsnap-rm.ache
+emit_diff /tmp/ache-forsnap-rm.ache
+# inserting at the head each round does not feed the new elements
+# back into the loop: only the originals are visited, even though
+# the array itself grows to three 99s in front of them
+printf 'fn main() { let mut xs = [10, 20, 30] for x in xs { print(x) insert(xs, 0, 99) } print(len(xs)) print(xs[0]) }\n' > /tmp/ache-forsnap-insert.ache
+./seed/ache emit-c /tmp/ache-forsnap-insert.ache > /tmp/ache-forsnap-insert.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-forsnap-insert /tmp/ache-forsnap-insert.c
+[ "$(/tmp/ache-forsnap-insert)" = "10
+20
+30
+6
+99" ] || { echo "FAIL for snapshot insert"; /tmp/ache-forsnap-insert; exit 1; }
+check_diff /tmp/ache-forsnap-insert.ache
+emit_diff /tmp/ache-forsnap-insert.ache
+# clearing and regrowing the array on the first round does not
+# cut the loop short or leak the new elements in: the remaining
+# originals are still visited (a live view would visit 7, 80, 90)
+printf 'fn main() { let mut xs = [7, 8, 9] let mut n = 0 for x in xs { print(x) if n == 0 { clear(xs) push(xs, 70) push(xs, 80) push(xs, 90) } n += 1 } print(len(xs)) print(xs[0]) }\n' > /tmp/ache-forsnap-clear.ache
+./seed/ache emit-c /tmp/ache-forsnap-clear.ache > /tmp/ache-forsnap-clear.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-forsnap-clear /tmp/ache-forsnap-clear.c
+[ "$(/tmp/ache-forsnap-clear)" = "7
+8
+9
+3
+70" ] || { echo "FAIL for snapshot clear"; /tmp/ache-forsnap-clear; exit 1; }
+check_diff /tmp/ache-forsnap-clear.ache
+emit_diff /tmp/ache-forsnap-clear.ache
+# swap, index assignment, pop, truncate and push in successive
+# rounds: the loop still walks the entry elements in order, while
+# the array itself ends up as [99, 77] with 10 popped along the way
+printf 'fn main() { let mut xs = [10, 20, 30, 40, 50] let mut n = 0 let mut popped = 0 for x in xs { print(x) if n == 0 { swap(xs, 0, 4) } if n == 1 { xs[0] = 99 } if n == 2 { popped = pop(xs) } if n == 3 { truncate(xs, 1) } if n == 4 { push(xs, 77) } n += 1 } print(len(xs)) print(xs[0]) print(xs[1]) print(popped) }\n' > /tmp/ache-forsnap-mutate.ache
+./seed/ache emit-c /tmp/ache-forsnap-mutate.ache > /tmp/ache-forsnap-mutate.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-forsnap-mutate /tmp/ache-forsnap-mutate.c
+[ "$(/tmp/ache-forsnap-mutate)" = "10
+20
+30
+40
+50
+2
+99
+77
+10" ] || { echo "FAIL for snapshot mutate"; /tmp/ache-forsnap-mutate; exit 1; }
+check_diff /tmp/ache-forsnap-mutate.ache
+emit_diff /tmp/ache-forsnap-mutate.ache
+# nested loops over the same array: the outer loop keeps its entry
+# snapshot, while each inner entry snapshots the array as it then
+# stands. The first inner round removes 10, so that inner loop
+# still prints 110 (its snapshot predates the removal) but the
+# later inner loops start from [20, 30]; the outer loop still
+# visits 10, 20, 30 even though the array ends with length 2
+printf 'fn main() { let mut xs = [10, 20, 30] let mut n = 0 for x in xs { print(x) for y in xs { print(y + 100) if n == 0 { remove_at(xs, 0) } n += 1 } } print(len(xs)) }\n' > /tmp/ache-forsnap-nested.ache
+./seed/ache emit-c /tmp/ache-forsnap-nested.ache > /tmp/ache-forsnap-nested.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-forsnap-nested /tmp/ache-forsnap-nested.c
+[ "$(/tmp/ache-forsnap-nested)" = "10
+110
+120
+130
+20
+120
+130
+30
+120
+130
+2" ] || { echo "FAIL for snapshot nested"; /tmp/ache-forsnap-nested; exit 1; }
+check_diff /tmp/ache-forsnap-nested.ache
+emit_diff /tmp/ache-forsnap-nested.ache
+# the same element snapshot holds for string arrays
+printf 'fn main() { let mut ws = ["red", "green", "blue", "gold"] for w in ws { print(w) remove_at(ws, 0) } print(len(ws)) }\n' > /tmp/ache-forsnap-str.ache
+./seed/ache emit-c /tmp/ache-forsnap-str.ache > /tmp/ache-forsnap-str.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-forsnap-str /tmp/ache-forsnap-str.c
+[ "$(/tmp/ache-forsnap-str)" = "red
+green
+blue
+gold
+0" ] || { echo "FAIL for snapshot string remove_at"; /tmp/ache-forsnap-str; exit 1; }
+check_diff /tmp/ache-forsnap-str.ache
+emit_diff /tmp/ache-forsnap-str.ache
+# an empty array runs the body zero times and snapshots nothing
+printf 'fn main() { let mut xs = [] let mut n = 0 for x in xs { n += 1 print(x) } print(n) print(len(xs)) }\n' > /tmp/ache-forsnap-empty.ache
+./seed/ache emit-c /tmp/ache-forsnap-empty.ache > /tmp/ache-forsnap-empty.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-forsnap-empty /tmp/ache-forsnap-empty.c
+[ "$(/tmp/ache-forsnap-empty)" = "0
+0" ] || { echo "FAIL for snapshot empty"; /tmp/ache-forsnap-empty; exit 1; }
+check_diff /tmp/ache-forsnap-empty.ache
+emit_diff /tmp/ache-forsnap-empty.ache
 # env_get/env_has: missing reads as "" without trapping; env_has
 # distinguishes missing from set-but-empty
 printf 'fn main() { print(env_get("ACHE_TEST_SET")) print(env_has("ACHE_TEST_SET")) print(len(env_get("ACHE_TEST_EMPTY"))) print(env_has("ACHE_TEST_EMPTY")) print(len(env_get("ACHE_TEST_MISSING_XYZ"))) print(env_has("ACHE_TEST_MISSING_XYZ")) }\n' > /tmp/ache-env.ache
