@@ -3927,4 +3927,86 @@ if [ "${ACHE_NATIVE:-}" = "1" ]; then
 else
     echo "SKIP native suite (set ACHE_NATIVE=1 to run)"
 fi
+# --- stdlib-env regression block (rebased onto 1bd0201) ---
+check_diff $T/ache-reject.ache
+# env_set/env_unset: this process only; set replaces, a string
+# read before the replace is a snapshot (env_get copies, since
+# setenv may invalidate the getenv pointer), set-but-empty stays
+# present, an empty or '='-bearing name is false, and unsetting
+# a missing variable is true -- never a trap
+printf 'fn main() { print(env_get("ACHE_TEST_NEW")) print(env_set("ACHE_TEST_NEW", "one")) print(env_get("ACHE_TEST_NEW")) let before = env_get("ACHE_TEST_NEW") print(env_set("ACHE_TEST_NEW", "second")) print(before) print(len(before)) print(env_get("ACHE_TEST_NEW")) print(env_set("ACHE_TEST_NEW", "")) print(env_has("ACHE_TEST_NEW")) print(len(env_get("ACHE_TEST_NEW"))) print(env_set("", "x")) print(env_set("A=B", "x")) print(env_unset("ACHE_TEST_NEW")) print(env_has("ACHE_TEST_NEW")) print(env_unset("ACHE_TEST_NEW")) print(env_unset("")) print(env_unset("A=B")) }\n' > $T/ache-envset.ache
+"$SEED" emit-c $T/ache-envset.ache > $T/ache-envset.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-envset $T/ache-envset.c
+[ "$(ACHE_TEST_NEW=outer $T/ache-envset)" = "outer
+1
+one
+1
+one
+3
+second
+1
+1
+0
+0
+0
+1
+0
+1
+0
+0" ] || { echo "FAIL env_set/env_unset"; ACHE_TEST_NEW=outer $T/ache-envset; exit 1; }
+check_diff $T/ache-envset.ache
+emit_diff $T/ache-envset.ache
+# env_set arguments evaluate left to right like every call
+printf 'let mut n = 0\nfn key() -> string { n = n + 1 return "ACHE_TEST_SEQ" }\nfn val() -> string { n = n + 10 return str(n) }\nfn main() { print(env_set(key(), val())) print(env_get("ACHE_TEST_SEQ")) print(n) }\n' > $T/ache-envseq.ache
+"$SEED" emit-c $T/ache-envseq.ache > $T/ache-envseq.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-envseq $T/ache-envseq.c
+[ "$($T/ache-envseq)" = "1
+11
+11" ] || { echo "FAIL env_set arg order"; $T/ache-envseq; exit 1; }
+check_diff $T/ache-envseq.ache
+emit_diff $T/ache-envseq.ache
+reject "env_set arity" 'fn main() { print(env_set("A")) }'
+check_diff $T/ache-reject.ache
+reject "env_set type" 'fn main() { print(env_set("A", 1)) }'
+check_diff $T/ache-reject.ache
+reject "env_unset type" 'fn main() { print(env_unset(1)) }'
+check_diff $T/ache-reject.ache
+reject "env_set redefinition" 'fn env_set(a: string, b: string) -> bool { return true } fn main() { print(env_set("A", "B")) }'
+check_diff $T/ache-reject.ache
+# cwd/chdir/pid: cwd is a snapshot (ends_with, since /tmp may be a
+# symlink), chdir moves relative file paths with it and is false
+# -- leaving cwd unchanged -- for a missing path, "", and a file;
+# pid is positive and stable within the process
+rm -rf $T/ache-cwdtest && mkdir -p $T/ache-cwdtest/sub
+printf 'fn main() { print(pid() > 0) print(pid() == pid()) print(chdir("$T/ache-cwdtest")) print(ends_with(cwd(), "/ache-cwdtest")) let before = cwd() print(chdir("sub")) print(ends_with(cwd(), "/ache-cwdtest/sub")) print(ends_with(before, "/ache-cwdtest")) print(write_file("rel.txt", "hi")) print(read_file("rel.txt")) print(chdir("..")) print(ends_with(cwd(), "/ache-cwdtest")) print(chdir("$T/ache-no-such-dir-xyz")) print(chdir("")) print(chdir("/etc/passwd")) print(ends_with(cwd(), "/ache-cwdtest")) }\n' > $T/ache-cwd.ache
+"$SEED" emit-c $T/ache-cwd.ache > $T/ache-cwd.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-cwd $T/ache-cwd.c
+[ "$($T/ache-cwd)" = "1
+1
+1
+1
+1
+1
+1
+1
+hi
+1
+1
+0
+0
+0
+1" ] || { echo "FAIL cwd/chdir/pid"; $T/ache-cwd; exit 1; }
+[ -f $T/ache-cwdtest/sub/rel.txt ] || { echo "FAIL chdir relative write"; exit 1; }
+check_diff $T/ache-cwd.ache
+emit_diff $T/ache-cwd.ache
+reject "cwd arity" 'fn main() { print(cwd(1)) }'
+check_diff $T/ache-reject.ache
+reject "pid arity" 'fn main() { print(pid(1)) }'
+check_diff $T/ache-reject.ache
+reject "chdir type" 'fn main() { print(chdir(1)) }'
+check_diff $T/ache-reject.ache
+reject "cwd redefinition" 'fn cwd() -> string { return "" } fn main() { print(cwd()) }'
+check_diff $T/ache-reject.ache
+reject "pid shadow" 'fn main() { let pid = 1 print(pid) }'
+
 echo "ALL TESTS PASS"
