@@ -1612,12 +1612,19 @@ printf 'enum E {\n    A(int),\n    B\n}\nfn main() {\n    let e = E.A(1)\n    pr
 diag_golden reservedbind 8:13 "$T/ache-diag-reservedbind.ache"
 # Let annotations: exact match, no coercion (an int value does
 # not bind to a float annotation, as assignment already rules),
-# anchored at the type token. [float]/[bool] and struct/map
-# spellings are unknown types: no tag exists for them yet.
+# anchored at the type token. Struct/map spellings are unknown
+# types: no tag exists for them yet. Mixed array literals and
+# wrong-element pushes reject the same way in every front end.
 printf 'fn main() {\n    let x: float = 1\n    print(x)\n}\n' > "$T/ache-diag-annotmismatch.ache"
 diag_golden annotmismatch 2:12 "$T/ache-diag-annotmismatch.ache"
-printf 'fn main() {\n    let xs: [float] = [1.5]\n    print(xs[0])\n}\n' > "$T/ache-diag-annotarrfloat.ache"
+printf 'fn main() {\n    let xs: [float] = [1]\n    print(xs[0])\n}\n' > "$T/ache-diag-annotarrfloat.ache"
 diag_golden annotarrfloat 2:13 "$T/ache-diag-annotarrfloat.ache"
+printf 'fn main() {\n    let xs: [bool] = [1]\n    print(xs[0])\n}\n' > "$T/ache-diag-annotarrbool.ache"
+diag_golden annotarrbool 2:13 "$T/ache-diag-annotarrbool.ache"
+printf 'fn main() {\n    let xs = [1, 2.5]\n    print(xs[0])\n}\n' > "$T/ache-diag-arrmixed.ache"
+diag_golden arrmixed 2:18 "$T/ache-diag-arrmixed.ache"
+printf 'fn main() {\n    let mut xs = [1.5]\n    push(xs, 1)\n}\n' > "$T/ache-diag-arrpush.ache"
+diag_golden arrpush 3:5 "$T/ache-diag-arrpush.ache"
 printf 'let g: int = "hi"\nfn main() {\n    print(g)\n}\n' > "$T/ache-diag-annotglobal.ache"
 diag_golden annotglobal 1:8 "$T/ache-diag-annotglobal.ache"
 printf 'struct P { x: int }\nfn main() {\n    let p: P = P(1)\n    print(p.x)\n}\n' > "$T/ache-diag-annotstruct.ache"
@@ -1626,7 +1633,7 @@ printf 'fn main() {\n    let x: Nope = 1\n    print(x)\n}\n' > "$T/ache-diag-ann
 diag_golden annotunknown 2:12 "$T/ache-diag-annotunknown.ache"
 # Annotated bindings that check: every included type, mut, a
 # global, and [] binding as a string array under its annotation.
-printf 'let mut g: [string] = []\nfn main() {\n    let a: int = 40\n    let b: float = 1.5\n    let c: bool = true\n    let d: string = "s"\n    let e: [int] = [1, 2]\n    let mut f: [string] = []\n    push(f, d)\n    push(g, f[0])\n    print(a + e[1])\n    print(f[0])\n    print(len(f[0]))\n    print(g[0])\n}\n' > "$T/ache-annot-ok.ache"
+printf 'let mut g: [string] = []\nlet mut gf: [float] = []\nfn main() {\n    let a: int = 40\n    let b: float = 1.5\n    let c: bool = true\n    let d: string = "s"\n    let e: [int] = [1, 2]\n    let mut f: [string] = []\n    push(f, d)\n    push(g, f[0])\n    print(a + e[1])\n    print(f[0])\n    print(len(f[0]))\n    print(g[0])\n    let mut h: [float] = [2.5, 1.5]\n    push(h, 0.5)\n    sort(h)\n    print(h[0])\n    print(pop(h))\n    let mut bs: [bool] = []\n    push(bs, true)\n    push(bs, false)\n    sort(bs)\n    print(bs[0])\n    print(bs[1])\n    push(gf, b)\n    print(gf[0])\n    for x in h { print(x) }\n    for q in bs { print(q) }\n}\n' > "$T/ache-annot-ok.ache"
 check_diff "$T/ache-annot-ok.ache"
 emit_diff "$T/ache-annot-ok.ache"
 "$SEED" parse "$T/ache-annot-ok.ache" > "$T/ache-seed.ast"
@@ -1637,7 +1644,16 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-annot-ok" "$T/ache-annot-ok.c"
 [ "$("$T/ache-annot-ok")" = "42
 s
 1
-s" ] || { echo "FAIL annotated program output"; exit 1; }
+s
+0.5
+2.5
+0
+1
+1.5
+0.5
+1.5
+0
+1" ] || { echo "FAIL annotated program output"; exit 1; }
 # Annotations survive pack: info and dump read them back, and a
 # crafted module whose annotation names no type is corrupt,
 # however good its checksums are.
@@ -1645,12 +1661,95 @@ s" ] || { echo "FAIL annotated program output"; exit 1; }
 "$SEED" info "$T/ache-annot-ok.acheb" > /dev/null
 "$SEED" dump "$T/ache-annot-ok.acheb" > "$T/ache-annot-ok.dump"
 grep -q '(ident string)' "$T/ache-annot-ok.dump" || { echo "FAIL annotation lost in pack"; exit 1; }
+grep -q '(ident float)' "$T/ache-annot-ok.dump" || { echo "FAIL float annotation lost in pack"; exit 1; }
+grep -q '(ident bool)' "$T/ache-annot-ok.dump" || { echo "FAIL bool annotation lost in pack"; exit 1; }
 printf '\211\101\103\110\105\015\012\032\005\000\003\002\012\135\173\005\326\001\030\174\224\311\321\003\011\077\167\047\254\003\001\170\001\061\004\116\157\160\145\000\000\001\001\000\001\005\000\001\005\001\002\023\000\001\011\002\000\022\000\001\010\003\000\064\022\000\000\000\000\000\000\004' > "$T/ache-badannot1.acheb"
-printf '\211\101\103\110\105\015\012\032\005\000\003\002\013\135\113\050\313\001\036\315\133\073\176\003\011\251\107\040\333\003\001\170\001\061\005\146\154\157\141\164\000\000\001\001\000\001\005\000\001\005\001\002\023\000\001\011\002\000\030\000\001\010\000\001\022\000\001\011\003\000\064\022\000\000\000\000\000\000\005' > "$T/ache-badannot2.acheb"
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\032\376\061\221\256\001\124\242\045\101\367\003\011\064\146\074\150\006\001\170\003\061\056\065\005\146\154\157\141\170\004\155\141\151\156\005\160\162\151\156\164\001\060\000\000\001\001\000\002\005\000\001\005\001\002\030\000\001\022\000\001\024\000\001\023\002\000\030\000\001\010\000\001\022\000\001\011\003\000\002\000\002\004\004\001\004\000\002\013\000\001\012\000\002\015\000\001\013\000\002\015\000\002\022\000\002\015\005\000\015\000\002\024\000\002\022\000\002\023\001\000\023\000\002\025\006\000\073\210\330\351\324\140\320\362\016' > "$T/ache-badannot2.acheb"
 for f in badannot1 badannot2; do
     expect_fail 1 "crafted bad annotation accepted" "$SEED" info "$T/ache-"$f.acheb 2>/dev/null
     expect_fail 1 "crafted bad annotation dumped" "$SEED" dump "$T/ache-"$f.acheb 2>/dev/null
 done
+# Arrays flow through parameters, returns, struct fields and enum
+# payloads in every element type. They are reference values: no
+# copy at any of those boundaries, a struct copy shares its array
+# fields, and an enum payload shares its array. An empty literal
+# fits any array type at a typed boundary.
+printf 'struct Bag { xs: [int], names: [string], fs: [float], bs: [bool] }\nenum E { V([int]), S([string]), F([float]), B([bool]), N }\nfn sum(xs: [int]) -> int { return xs[0] + xs[1] }\nfn greet(xs: [string]) -> string { return xs[0] }\nfn ratio(xs: [float]) -> float { return xs[0] }\nfn flag(xs: [bool]) -> bool { return xs[0] }\nfn ints() -> [int] { return [7] }\nfn strings() -> [string] { return [] }\nfn floats(xs: [float]) -> [float] { return xs }\nfn bools() -> [bool] { return [true] }\nfn take_names(xs: [string]) -> int { return len(xs) }\nfn main() {\n    let mut a = [3, 4]\n    print(sum(a))\n    print(greet(["hi"]))\n    print(ratio([1.5]))\n    print(flag([true]))\n    print(ints()[0])\n    print(len(strings()))\n    print(floats([2.5])[0])\n    print(bools()[0])\n    print(take_names([]))\n    let mut bag = Bag(a, [], [0.5], [false])\n    push(bag.xs, 5)\n    print(len(a))\n    print(bag.xs[2])\n    let bag2 = bag\n    print(len(bag2.names))\n    print(bag2.fs[0])\n    print(bag2.bs[0])\n    let e = E.V(a)\n    print(match e { E.V(xs) => len(xs), _ => 0 })\n    print(match E.S(["x"]) { E.S(xs) => xs[0], _ => "no" })\n    print(match E.F([3.5]) { E.F(xs) => xs[0], _ => 0.0 })\n    print(match E.B([true]) { E.B(xs) => xs[0], _ => false })\n    print(E.V([1, 2]) == E.V([1, 2]))\n    print(E.V([1, 2]) == E.V([1, 3]))\n    print(E.S(["x"]) == E.S(["x"]))\n    print(E.F([1.5]) == E.F([1.5]))\n    print(E.B([true]) == E.B([false]))\n    print(E.N == E.N)\n    let mut empty: [string] = []\n    empty = []\n    print(len(empty))\n    let mut made = copy(ints())\n    push(made, 8)\n    print(len(made))\n    let mut fresh = Bag([1], [], [], [])\n    push(fresh.xs, 2)\n    print(len(fresh.xs))\n}\n' > "$T/ache-arrayflow.ache"
+check_diff "$T/ache-arrayflow.ache"
+emit_diff "$T/ache-arrayflow.ache"
+"$SEED" parse "$T/ache-arrayflow.ache" > "$T/ache-seed.ast"
+"$T/ache-parse" "$T/ache-arrayflow.ache" > "$T/ache-self.ast"
+diff "$T/ache-seed.ast" "$T/ache-self.ast"
+"$SEED" emit-c "$T/ache-arrayflow.ache" > "$T/ache-arrayflow.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-arrayflow" "$T/ache-arrayflow.c"
+[ "$("$T/ache-arrayflow")"  = "7
+hi
+1.5
+1
+7
+0
+2.5
+1
+0
+3
+5
+0
+0.5
+0
+3
+x
+3.5
+1
+1
+0
+1
+1
+0
+1
+0
+2
+2" ] || { echo "FAIL array flow output"; "$T/ache-arrayflow"; exit 1; }
+# The array type shape survives pack in every declaration
+# position, and a crafted module whose parameter array names no
+# scalar element type is corrupt, however good its checksums are.
+"$SEED" pack "$T/ache-arrayflow.ache" "$T/ache-arrayflow.acheb" > /dev/null
+"$SEED" info "$T/ache-arrayflow.acheb" > /dev/null
+"$SEED" dump "$T/ache-arrayflow.acheb" > "$T/ache-arrayflow.dump"
+grep -q '(param xs' "$T/ache-arrayflow.dump" || { echo "FAIL array parameter lost in pack"; exit 1; }
+grep -q '(array' "$T/ache-arrayflow.dump" || { echo "FAIL array type lost in pack"; exit 1; }
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\036\214\143\130\216\001\176\344\233\163\271\003\011\065\266\034\147\010\001\146\002\170\163\003\172\172\172\002\055\076\003\154\145\156\004\155\141\151\156\005\160\162\151\156\164\001\061\000\000\001\001\000\002\002\000\001\004\001\003\003\000\001\006\002\001\030\000\001\012\000\001\022\000\001\013\003\000\003\000\001\021\004\001\022\000\001\024\003\000\004\000\001\030\000\001\012\000\001\022\000\001\011\003\000\003\000\001\041\000\002\022\000\001\041\005\000\022\000\001\045\002\000\002\000\002\004\006\001\004\000\002\013\000\001\012\000\002\015\000\001\013\000\002\015\000\002\022\000\002\015\007\000\013\000\002\023\000\002\022\000\002\023\001\000\030\000\002\025\000\001\023\000\002\026\010\000\233\030\020\040\352\357\153\046\025' > "$T/ache-badparam.acheb"
+expect_fail 1 "crafted bad parameter type accepted" "$SEED" info "$T/ache-badparam.acheb" 2>/dev/null
+expect_fail 1 "crafted bad parameter type dumped" "$SEED" dump "$T/ache-badparam.acheb" 2>/dev/null
+# Unknown array element types anchor at the bracket in every
+# position; mismatches anchor at the boundary they cross. A
+# struct/enum payload is still not a payload, and main still
+# returns int or nothing.
+printf 'fn f(xs: [Nope]) -> int { return 0 }\nfn main() { print(0) }\n' > "$T/ache-diag-arrparam.ache"
+diag_golden arrparam 1:10 "$T/ache-diag-arrparam.ache"
+printf 'fn f() -> [Nope] { return [] }\nfn main() { print(0) }\n' > "$T/ache-diag-arrreturn.ache"
+diag_golden arrreturn 1:11 "$T/ache-diag-arrreturn.ache"
+printf 'struct Bag { xs: [Nope] }\nfn main() { print(0) }\n' > "$T/ache-diag-arrfield.ache"
+diag_golden arrfield 1:18 "$T/ache-diag-arrfield.ache"
+printf 'enum E { V([Nope]), N }\nfn main() { print(0) }\n' > "$T/ache-diag-arrpayload.ache"
+diag_golden arrpayload 1:12 "$T/ache-diag-arrpayload.ache"
+printf 'struct P { x: int }\nenum E { V(P), N }\nfn main() { print(0) }\n' > "$T/ache-diag-payloadstruct.ache"
+diag_golden payloadstruct 2:12 "$T/ache-diag-payloadstruct.ache"
+printf 'fn f(xs: [string]) -> int { return len(xs) }\nfn main() { print(f([1])) }\n' > "$T/ache-diag-arrarg.ache"
+diag_golden arrarg 2:19 "$T/ache-diag-arrarg.ache"
+printf 'fn f() -> [string] { return [1] }\nfn main() { print(len(f())) }\n' > "$T/ache-diag-arrret.ache"
+diag_golden arrret 1:22 "$T/ache-diag-arrret.ache"
+printf 'struct Bag { xs: [string] }\nfn main() { let b = Bag([1]) print(len(b.xs)) }\n' > "$T/ache-diag-arrctor.ache"
+diag_golden arrctor 2:21 "$T/ache-diag-arrctor.ache"
+printf 'enum E { V([string]), N }\nfn main() { let e = E.V([1]) print(0) }\n' > "$T/ache-diag-arrvariant.ache"
+diag_golden arrvariant 2:23 "$T/ache-diag-arrvariant.ache"
+printf 'fn main() -> [int] { return [1] }\n' > "$T/ache-diag-arrmain.ache"
+diag_golden arrmain 1:4 "$T/ache-diag-arrmain.ache"
+# Nested array types are not a type yet: the inner bracket is a
+# parse error, identically in every front end.
+printf 'fn f(xs: [[int]]) -> int { return 0 }\nfn main() { print(0) }\n' > "$T/ache-arrnested.ache"
+expect_fail 1 "nested array type accepted" "$SEED" check "$T/ache-arrnested.ache" 2>/dev/null
+check_diff "$T/ache-arrnested.ache"
+emit_diff "$T/ache-arrnested.ache"
 for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
          "$T/ache-diag-wordenum.ache" "$T/ache-diag-wordfield.ache" \
          "$T/ache-diag-wordvariant.ache" "$T/ache-diag-wordbind.ache"; do
@@ -4899,7 +4998,7 @@ emit_diff "$T/ache-lencache.ache"
 # pad_left/pad_right: byte width, pad string cycles and truncates;
 # already-wide and negative widths pass through, an empty pad traps
 # only when padding is needed, huge widths trap instead of wrapping
-printf 'fn main() { print(pad_left("42", 5, "0")) print(pad_right("ab", 5, "xy")) print(pad_left("hello", 3, "0")) print(pad_right("hi", -1, "x")) print(pad_left("hi", 2, "")) print(pad_left("", 3, "ab")) }\n' > "$T/ache-pad.ache"
+printf 'fn pad_row(width: int, s: string) -> string { return pad_left("", width + 2, " ") + s + pad_right(s, width, " ") }\nfn main() { print(pad_left("42", 5, "0")) print(pad_right("ab", 5, "xy")) print(pad_left("hello", 3, "0")) print(pad_right("hi", -1, "x")) print(pad_left("hi", 2, "")) print(pad_left("", 3, "ab")) print("[" + pad_row(4, "hi") + "]") }\n' > "$T/ache-pad.ache"
 "$SEED" emit-c "$T/ache-pad.ache" > "$T/ache-pad.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-pad" "$T/ache-pad.c"
 out=$("$T/ache-pad") || { echo "FAIL pad (rc=$?)"; exit 1; }
@@ -4908,7 +5007,8 @@ abxyx
 hello
 hi
 hi
-aba" ] || { echo "FAIL pad"; exit 1; }
+aba
+[      hihi  ]" ] || { echo "FAIL pad"; exit 1; }
 check_diff "$T/ache-pad.ache"
 emit_diff "$T/ache-pad.ache"
 printf 'fn main() { print(pad_left("a", 5, "")) }\n' > "$T/ache-pad-empty.ache"
@@ -5544,6 +5644,60 @@ reject "copy float arg" 'fn main() { print(copy(1.5)) }'
 check_diff "$T/ache-reject.ache"
 reject "copy bool arg" 'fn main() { print(copy(true)) }'
 check_diff "$T/ache-reject.ache"
+# Provenance follows arrays through every new channel: a
+# parameter is an immutable view, a call result may alias a
+# parameter or global, construction is transparent to its
+# arguments, a field extraction hands back the stored reference,
+# and a match binder views its payload. None of them may be
+# bound or assigned mutably; copy() is the way out.
+printf 'struct Bag { xs: [int] }\nenum E { V([int]), N }\nfn view(xs: [int]) -> int { return len(xs) }\nfn main() {\n    let mut a = [1, 2]\n    let mut b = Bag(a)\n    push(b.xs, 3)\n    print(len(a))\n    let mut c = b\n    push(c.xs, 4)\n    print(len(a))\n    print(view(a))\n    print(match E.V(a) { E.V(xs) => len(xs), E.N => 0 })\n    let mut parts = split("a,b", ",")\n    push(parts, "c")\n    print(join(parts, "-"))\n    let mut copied = copy(b.xs)\n    push(copied, 9)\n    print(len(a))\n    print(len(copied))\n}\n' > "$T/ache-arrayalias.ache"
+check_diff "$T/ache-arrayalias.ache"
+emit_diff "$T/ache-arrayalias.ache"
+"$SEED" emit-c "$T/ache-arrayalias.ache" > "$T/ache-arrayalias.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-arrayalias" "$T/ache-arrayalias.c"
+[ "$("$T/ache-arrayalias")"  = "3
+4
+4
+4
+a-b-c
+4
+5" ] || { echo "FAIL array aliasing output"; "$T/ache-arrayalias"; exit 1; }
+reject "push array parameter" 'fn f(xs: [int]) -> int { push(xs, 2) return len(xs) } fn main() { print(f([1])) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "assign through array parameter" 'fn f(xs: [int]) -> int { xs[0] = 2 return xs[0] } fn main() { print(f([1])) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias parameter" 'fn f(xs: [int]) -> int { let mut ys = xs push(ys, 2) return len(ys) } fn main() { print(f([1])) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias call result" 'fn make() -> [int] { return [1] } fn main() { let mut xs = make() push(xs, 2) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias returned parameter" 'fn id(xs: [int]) -> [int] { return xs } fn main() { let a = [1] let mut b = id(a) push(b, 2) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias struct construction" 'struct Bag { xs: [int] } fn main() { let a = [1] let mut b = Bag(a) push(b.xs, 2) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias nested construction" 'struct Inner { xs: [int] } struct Outer { inner: Inner } fn main() { let a = [1] let mut o = Outer(Inner(a)) push(o.inner.xs, 2) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias field assignment" 'struct Bag { xs: [int] } fn main() { let a = [1] let mut b = Bag([0]) b.xs = a push(b.xs, 2) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias payload construction" 'enum E { V([int]), N } fn main() { let a = [1] let mut e = E.V(a) print(0) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias field extraction" 'struct Bag { xs: [int] } fn main() { let mut b = Bag([1]) let mut xs = b.xs push(xs, 2) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias match binder" 'enum E { V([int]), N } fn main() { let e = E.V([1]) let mut xs = match e { E.V(ys) => ys, E.N => [0] } push(xs, 2) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias call assignment" 'fn make() -> [int] { return [1] } fn main() { let mut xs = [0] xs = make() push(xs, 2) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
 # native backend: compiler/elf.ache encodes x86-64 itself (labels
 # with rel32 fixups), lays out an ELF64 executable around the code
 # (no cc/as/ld) and writes it with write_bytes. The demo program
@@ -5995,6 +6149,5112 @@ b
         [ $rc -eq 1 ] && [ "$(cat "$T/ache-elf-$name.err")" = "$want" ] || { echo "FAIL elf $name rc=$rc err=$(cat "$T/ache-elf-$name.err")"; exit 1; }
     done
 fi
+# std/json.ache is pure Ache with no main of its own; use is by
+# concatenation, so the drivers below are json.ache plus a main.
+# The stdin driver prints stringify(parse(input)), or
+# "ERR <byte offset> <message>"; the python3 block diffs it against
+# the json module on a corpus of valid, invalid and documented-
+# divergence inputs. The API driver pins builder/accessor behavior
+# and that earlier roots survive later parses.
+cat std/json.ache > "$T/ache-json-driver.ache"
+cat >> "$T/ache-json-driver.ache" <<'EOF'
+
+fn main() {
+    let src = read_stdin()
+    let root = json_parse(src)
+    if root == -1 {
+        print("ERR " + str(json_error_offset()) + " " + json_error_message())
+    } else {
+        print(json_stringify(root))
+    }
+}
+EOF
+check_diff "$T/ache-json-driver.ache"
+emit_diff "$T/ache-json-driver.ache"
+"$SEED" emit-c "$T/ache-json-driver.ache" > "$T/ache-json-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-json-driver" "$T/ache-json-driver.c"
+cat std/json.ache > "$T/ache-json-api.ache"
+cat >> "$T/ache-json-api.ache" <<'EOF'
+
+fn main() {
+    let obj = json_new_object()
+    json_set(obj, "name", json_new_string("ache"))
+    json_set(obj, "n", json_new_int(42))
+    let arr = json_new_array()
+    json_push(arr, json_new_bool(true))
+    json_push(arr, json_new_null())
+    json_push(arr, json_new_float(2.5))
+    json_set(obj, "items", arr)
+    json_set(obj, "n", json_new_int(43))
+    print(json_stringify(obj))
+    print(json_len(obj))
+    print(json_string(json_get(obj, "name")))
+    print(json_int(json_get(obj, "n")))
+    print(json_get(obj, "missing"))
+    print(json_kind(json_child(arr, 2)))
+    print(json_float(json_child(arr, 2)))
+    print(json_key(json_child(obj, 0)))
+    print(json_is_array(arr))
+    print(json_stringify(json_new_float(0.0 / 0.0)))
+    let root = json_parse("{\"x\":[10,20]}")
+    print(json_int(json_child(json_get(root, "x"), 1)))
+    print(json_stringify(obj))
+    json_reset()
+    let fresh = json_parse("[1]")
+    print(json_stringify(fresh))
+    print(json_parse("nope"))
+    print(json_error_offset())
+    print(json_error_message())
+}
+EOF
+"$SEED" emit-c "$T/ache-json-api.ache" > "$T/ache-json-api.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-json-api" "$T/ache-json-api.c"
+"$T/ache-json-api" > "$T/ache-json-api.out"
+cat > "$T/ache-json-api.expected" <<'EOF'
+{"name":"ache","n":43,"items":[true,null,2.5]}
+3
+ache
+43
+-1
+3
+2.5
+name
+1
+null
+20
+{"name":"ache","n":43,"items":[true,null,2.5]}
+[1]
+-1
+1
+invalid literal
+EOF
+diff "$T/ache-json-api.expected" "$T/ache-json-api.out" || { echo "FAIL json api"; exit 1; }
+command -v python3 > /dev/null 2>&1 || { echo "FAIL json differential needs python3"; exit 1; }
+python3 - "$T/ache-json-driver" <<'PYEOF' || { echo "FAIL json differential"; exit 1; }
+import json, math, subprocess, sys
+
+DRIVER = sys.argv[1]
+
+# Valid inputs: Ache parse+stringify must be semantically equal to
+# Python json.loads (exact float equality, -0.0 sign included).
+VALID = [
+    "null", "true", "false", "0", "-0", "1", "-1", "123456789",
+    "9223372036854775807", "-9223372036854775808",
+    "0.0", "-0.0", "1.5", "-2.25", "0.1", "3.141592653589793",
+    "1e2", "1E2", "1e+2", "1e-2", "1.5e300", "5e-324",
+    "2.2250738585072014e-308", "1.7976931348623157e308",
+    "123456789.123456789", "1e15", "1e16", "1e20", "1e21", "1e-4",
+    "1e-5", "1e-7", "0.30000000000000004",
+    '""', '"hello"', '"a\\nb\\tc\\rd\\be\\ff"', '"\\"\\\\\\/"',
+    '"\\u0041\\u00e9\\u4e2d\\u6587"', '"\\ud83d\\ude00"',
+    '"é中文😀"', '"\\u001f\\u007f"',
+    "[]", "{}", "[1,2,3]", '{"a":1,"b":[true,null]}',
+    "[[[[[[[[[[1]]]]]]]]]]",
+    '{"nested":{"deep":{"list":[1,[2,[3,[4]]]]}}}',
+    '  [ 1 ,\t2\r\n]  ', '\n\t {"k" : "v"} \r\n',
+    '{"dup":1,"dup":2}', '{"a":1,"b":2,"a":3}',
+    '["",0,false,null,[],{}]',
+    '{"":"empty key"," ":"space key"}',
+    "[" + ",".join(str(i) for i in range(200)) + "]",
+    "{" + ",".join('"k%d":%d' % (i, i) for i in range(100)) + "}",
+    "[" * 100 + "1" + "]" * 100,
+    '"' + "x" * 5000 + '"',
+    '"\\ud83d\\ude00\\ud83c\\udf89"',
+]
+
+# Valid for Python, rejected by Ache by documented design:
+# (input, expected byte offset)
+PY_ACCEPTS_ACHE_REJECTS = [
+    ("NaN", 0), ("Infinity", 0), ("-Infinity", 1),
+    ('"\\ud800"', 1), ('"\\udc00"', 1), ('"\\u0000"', 1),
+    ('"\\ud83dX"', 1), ('"\\ud83d\\u0041"', 1),
+    ("1e400", 0), ("-1e400", 0),
+    ("[" * 600 + "1" + "]" * 600, 512),
+]
+
+# Integer beyond int64: Ache parses as float (documented lossy).
+BIGINT = ["9223372036854775808", "-9223372036854775809",
+          "123456789012345678901234567890"]
+
+# Invalid inputs: (input, expected Ache byte offset).
+INVALID = [
+    ("", 0), ("   ", 3), ("{} x", 3), ("[1,]", 3),
+    ('{"a":1,}', 7), ("{'a':1}", 1), ('{"a" 1}', 5),
+    ("[1 2]", 3), ("[1,2", 4), ('{"a":}', 5), ('"abc', 4),
+    ('"\\x"', 2), ('"\\u12G4"', 5), ('"a\x01b"', 2),
+    ("01", 1), ("+1", 0), ("1.", 2), ("[1e+]", 4),
+    ("-", 1), ("tru", 3), ("nulL", 3), ("truex", 4),
+    (".5", 0), ("[1,,2]", 3), ('{"a":1 "b":2}', 7),
+    ('{"a"}', 4), ("[}", 1), ("{]", 1), ("nul", 3),
+    ("fals", 4), ("1e", 2), ("1e+", 3), ("--1", 1),
+    ('"\\u12"', 6),
+    ('["é",]', 6), ("﻿{}", 0), ("-01", 2), ("0x10", 1),
+    ("1_000", 1), ('"a\tb"', 2), ('"a\nb"', 2),
+    ("\x0b[]", 0), ("\x0c[]", 0), ("[,1]", 1), ("{a:1}", 1),
+]
+
+def run_driver(text):
+    p = subprocess.run([DRIVER], input=text.encode("utf-8"),
+                       capture_output=True, timeout=30)
+    assert p.returncode == 0, (text, p.returncode, p.stderr)
+    return p.stdout.decode("utf-8").rstrip("\n")
+
+def same(a, b):
+    if isinstance(a, float) and isinstance(b, float):
+        return a == b and math.copysign(1, a) == math.copysign(1, b)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+    return type(a) is type(b) and a == b
+
+fails = 0
+for text in VALID:
+    out = run_driver(text)
+    if out.startswith("ERR"):
+        print("FAIL valid rejected:", repr(text), out); fails += 1; continue
+    want = json.loads(text)
+    got = json.loads(out)
+    if not same(want, got):
+        print("FAIL semantic:", repr(text), "->", out); fails += 1
+    # Idempotence: stringify(parse(stringify(parse(x)))) is stable.
+    out2 = run_driver(out)
+    if out2 != out:
+        print("FAIL not idempotent:", repr(text), out, out2); fails += 1
+
+for text, offset in PY_ACCEPTS_ACHE_REJECTS:
+    out = run_driver(text)
+    if not out.startswith("ERR %d " % offset):
+        print("FAIL whitelist reject:", repr(text), out,
+              "want offset", offset); fails += 1
+
+for text in BIGINT:
+    out = run_driver(text)
+    got = json.loads(out)
+    if not isinstance(got, float) or got != float(text):
+        print("FAIL bigint float fallback:", text, out); fails += 1
+
+for text, offset in INVALID:
+    # Python must reject too (except BOM str case, which it does).
+    try:
+        json.loads(text)
+        print("FAIL corpus bug, Python accepts:", repr(text)); fails += 1
+    except Exception:
+        pass
+    out = run_driver(text)
+    if not out.startswith("ERR %d " % offset):
+        print("FAIL invalid:", repr(text), out, "want offset", offset)
+        fails += 1
+
+total = len(VALID) + len(PY_ACCEPTS_ACHE_REJECTS) + len(BIGINT) + len(INVALID)
+print("json differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+# std/csv.ache is pure Ache with no main of its own; use is by
+# concatenation, so the drivers below are csv.ache plus a main.
+# The stdin driver prints stringify(parse(input)), or
+# "ERR <byte offset> <message>"; the python3 block diffs it against
+# the csv module on a corpus of valid, invalid and documented-
+# divergence inputs. The API driver pins builder/accessor behavior,
+# that earlier documents survive later parses, and that only the
+# most recent document can still grow.
+cat std/csv.ache > "$T/ache-csv-driver.ache"
+cat >> "$T/ache-csv-driver.ache" <<'EOF'
+
+fn main() {
+    let src = read_stdin()
+    let doc = csv_parse(src)
+    if doc == -1 {
+        print("ERR " + str(csv_error_offset()) + " " + csv_error_message())
+    } else {
+        print(csv_stringify(doc))
+    }
+}
+EOF
+check_diff "$T/ache-csv-driver.ache"
+emit_diff "$T/ache-csv-driver.ache"
+"$SEED" emit-c "$T/ache-csv-driver.ache" > "$T/ache-csv-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-csv-driver" "$T/ache-csv-driver.c"
+cat std/csv.ache > "$T/ache-csv-api.ache"
+cat >> "$T/ache-csv-api.ache" <<'EOF'
+
+fn main() {
+    let doc = csv_new()
+    csv_begin_row(doc)
+    csv_push_field("name")
+    csv_push_field("note")
+    csv_end_row()
+    csv_begin_row(doc)
+    csv_push_field("ache")
+    csv_push_field("a,b")
+    csv_end_row()
+    csv_begin_row(doc)
+    csv_end_row()
+    csv_begin_row(doc)
+    csv_push_field("")
+    csv_end_row()
+    print(csv_rows(doc))
+    print(csv_cols(doc, 2))
+    print(csv_field(doc, 1, 1))
+    print(csv_cols(doc, 9))
+    print(csv_stringify(doc))
+    let doc2 = csv_parse("x,\"y\nz\"\r\n1,2")
+    print(csv_rows(doc2))
+    print(csv_field(doc2, 0, 1))
+    print(csv_field(doc, 0, 0))
+    print(csv_begin_row(doc))
+    print(csv_push_field("orphan"))
+    csv_reset()
+    let fresh = csv_parse("a,b\n")
+    print(csv_stringify(fresh))
+    print(csv_parse("\"unterminated"))
+    print(csv_error_offset())
+    print(csv_error_message())
+}
+EOF
+"$SEED" emit-c "$T/ache-csv-api.ache" > "$T/ache-csv-api.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-csv-api" "$T/ache-csv-api.c"
+"$T/ache-csv-api" > "$T/ache-csv-api.out"
+printf '4\n0\na,b\n-1\nname,note\r\nache,"a,b"\r\n\r\n""\r\n\n2\ny\nz\nname\n0\n0\na,b\r\n\n-1\n13\nunterminated quoted field\n' > "$T/ache-csv-api.expected"
+diff "$T/ache-csv-api.expected" "$T/ache-csv-api.out" || { echo "FAIL csv api"; exit 1; }
+command -v python3 > /dev/null 2>&1 || { echo "FAIL csv differential needs python3"; exit 1; }
+python3 - "$T/ache-csv-driver" <<'PYEOF' || { echo "FAIL csv differential"; exit 1; }
+import csv, io, subprocess, sys
+
+DRIVER = sys.argv[1]
+
+# Valid inputs: Ache parse+stringify must match Python csv.reader
+# semantically and csv.writer (QUOTE_MINIMAL, CRLF) byte for byte.
+VALID = [
+    "", "a", "a,b,c", "a,b\nc,d\n", "a,b\r\nc,d\r\n", "a\rb\rc",
+    "\n", "\r\n", "\r", "\n\n", "\na\n", "a\n\nb\n", "a\n\n",
+    ",", ",,", "a,", ",a", "a,,c", ",\n,,\n\n,",
+    '""', '""""', '""\n', "\n\"\"\n", '"",""',
+    '"a","b"', '"a,b",c', '"a""b",c', '"a\nb",c', '"a\r\nb"',
+    '"a\rb"', '" a ","  "', 'a,"",c', '"1","2","3"',
+    '"x\ny","q""z",\n\n""\nlast,',
+    " a , b ", "\ta\t,b", " ", "  \n ", "a;b|c", "a\\b,c\\,d",
+    "001,002", "é,中文,😀", '"é","ß"',
+    "x" * 5000, ",".join(str(i) for i in range(200)),
+    "\n".join("r%d,v%d" % (i, i) for i in range(100)),
+    '"' + '""'.join(["q"] * 200) + '"',
+    "a,b\r\n\"x\ny\",\"q\"\"z\",\n\n\"\"\nlast,",
+]
+
+# Python's reader accepts these (even strict=True for the bare
+# quotes); Ache rejects by documented design: (input, byte offset).
+PY_ACCEPTS_ACHE_REJECTS = [
+    ('a"b,c', 1), ('a"b"c,d', 1), (' "a",b', 1), ('\t"a",b', 1),
+    ('a""b,c', 1), ('a\\"b,c', 2),
+    ('"a"x,b', 3), ('"a" ,b', 3), ('"a"\t,b', 3), ('""a', 2),
+    ('"a" "b"', 3), ('"a""b"x', 6),
+]
+
+# Invalid inputs: (input, expected Ache byte offset). Python
+# strict=True rejects these too.
+INVALID = [
+    ('"a', 2), ('a,"b\nc', 6), ('"a""', 4), ('"""', 3),
+    ('"', 1), ('",', 2), ('"""""', 5), ('ok,row\n"bad', 11), ('"a\r\nb', 5),
+]
+
+def run_driver(text):
+    p = subprocess.run([DRIVER], input=text.encode("utf-8"),
+                       capture_output=True, timeout=30)
+    assert p.returncode == 0, (text, p.returncode, p.stderr)
+    out = p.stdout.decode("utf-8")
+    # print() adds exactly one trailing newline after stringify.
+    assert out.endswith("\n"), (text, out)
+    return out[:-1]
+
+fails = 0
+for text in VALID:
+    out = run_driver(text)
+    if out.startswith("ERR"):
+        print("FAIL valid rejected:", repr(text), out); fails += 1
+        continue
+    want = list(csv.reader(io.StringIO(text, newline="")))
+    got = list(csv.reader(io.StringIO(out, newline="")))
+    if want != got:
+        print("FAIL semantic:", repr(text), want, got); fails += 1
+    buf = io.StringIO(newline="")
+    csv.writer(buf).writerows(want)
+    if buf.getvalue() != out:
+        print("FAIL writer bytes:", repr(text),
+              repr(buf.getvalue()), repr(out)); fails += 1
+    # Idempotence: stringify(parse(stringify(parse(x)))) is stable.
+    if run_driver(out) != out:
+        print("FAIL not idempotent:", repr(text), repr(out))
+        fails += 1
+
+for text, offset in PY_ACCEPTS_ACHE_REJECTS:
+    out = run_driver(text)
+    if not out.startswith("ERR %d " % offset):
+        print("FAIL whitelist reject:", repr(text), out,
+              "want offset", offset); fails += 1
+
+for text, offset in INVALID:
+    try:
+        list(csv.reader(io.StringIO(text, newline=""), strict=True))
+        print("FAIL corpus bug, Python strict accepts:", repr(text))
+        fails += 1
+    except Exception:
+        pass
+    out = run_driver(text)
+    if not out.startswith("ERR %d " % offset):
+        print("FAIL invalid:", repr(text), out, "want offset", offset)
+        fails += 1
+
+total = len(VALID) + len(PY_ACCEPTS_ACHE_REJECTS) + len(INVALID)
+print("csv differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+# std/builder.ache is pure Ache with no main of its own; use is by
+# concatenation, so the drivers below are builder.ache plus a main.
+# The API driver pins handle/sentinel/clear/reset behavior and that
+# builders interleave; the differential driver diffs builder output
+# against naive s += concatenation on a deterministic pseudo-random
+# append sequence; the perf driver pins the point of the module:
+# building megabytes from small pieces stays linear, where the
+# naive loop is quadratic in time and leaked memory. Unlike the
+# json/csv drivers, the builder driver also native-compiles on
+# this base (only len/push/str/chr/join with an empty separator),
+# verified by hand against the native subset compiler; the suite
+# gate for that stays tests/native.sh's fixed point, not here.
+cat std/builder.ache > "$T/ache-builder-api.ache"
+cat >> "$T/ache-builder-api.ache" <<'EOF'
+
+fn main() {
+    let a = builder_new()
+    let b = builder_new()
+    builder_append(a, "hello")
+    builder_append(b, "X")
+    builder_append(a, " ")
+    builder_append_int(a, 42)
+    builder_append_char(a, 33)
+    builder_append_char(b, 89)
+    builder_append_char(b, 90)
+    print(builder_build(a))
+    print(builder_len(a))
+    print(builder_build(b))
+    builder_append(a, " again")
+    print(builder_build(a))
+    print(builder_build(a))
+    let mut i = 0
+    while i < 200 {
+        builder_append_char(b, 97)
+        i += 1
+    }
+    print(builder_len(b))
+    print(len(builder_build(b)))
+    builder_clear(a)
+    print(builder_len(a))
+    print("[" + builder_build(a) + "]")
+    print(builder_append(0, "no"))
+    print(builder_append_char(b, 0))
+    print(builder_append_char(b, 256))
+    print(builder_len(b))
+    print(builder_len(99))
+    print(builder_reserve(b, 1000000))
+    print(builder_reserve(b, -1))
+    print(len(builder_build(b)))
+    builder_reset()
+    let c = builder_new()
+    builder_append(c, "fresh")
+    print(builder_build(c))
+    print(builder_len(0))
+}
+EOF
+check_diff "$T/ache-builder-api.ache"
+emit_diff "$T/ache-builder-api.ache"
+"$SEED" emit-c "$T/ache-builder-api.ache" > "$T/ache-builder-api.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-builder-api" "$T/ache-builder-api.c"
+"$T/ache-builder-api" > "$T/ache-builder-api.out"
+cat > "$T/ache-builder-api.expected" <<'EOF'
+hello 42!
+9
+XYZ
+hello 42! again
+hello 42! again
+203
+203
+0
+[]
+0
+0
+0
+203
+-1
+1
+0
+203
+fresh
+-1
+EOF
+diff "$T/ache-builder-api.expected" "$T/ache-builder-api.out" || { echo "FAIL builder api"; exit 1; }
+cat std/builder.ache > "$T/ache-builder-diff.ache"
+cat >> "$T/ache-builder-diff.ache" <<'EOF'
+
+fn main() {
+    let chunks = ["", "a", "hello ", "0123456789", "é", "xyz", " ", "longer chunk of text", "\t", "42"]
+    let a = builder_new()
+    let b = builder_new()
+    let mut naive_a = ""
+    let mut naive_b = ""
+    let mut state = 123456789
+    let mut i = 0
+    while i < 3000 {
+        state = (state * 1103515245 + 12345) % 2147483648
+        let pick = state % 10
+        state = (state * 1103515245 + 12345) % 2147483648
+        let mode = state % 4
+        if i % 2 == 0 {
+            if mode == 0 {
+                builder_append_int(a, i - 1500)
+                naive_a += str(i - 1500)
+            } else if mode == 1 {
+                builder_append_char(a, 33 + pick)
+                naive_a += chr(33 + pick)
+            } else {
+                builder_append(a, chunks[pick])
+                naive_a += chunks[pick]
+            }
+        } else {
+            if mode == 0 {
+                builder_append_int(b, 0 - i)
+                naive_b += str(0 - i)
+            } else if mode == 1 {
+                builder_append_char(b, 97 + pick)
+                naive_b += chr(97 + pick)
+            } else {
+                builder_append(b, chunks[pick])
+                naive_b += chunks[pick]
+            }
+        }
+        i += 1
+    }
+    print(builder_build(a) == naive_a)
+    print(builder_build(b) == naive_b)
+    print(builder_len(a) == len(naive_a))
+    print(builder_len(b) == len(naive_b))
+    builder_append(a, "tail")
+    naive_a += "tail"
+    print(builder_build(a) == naive_a)
+    print(builder_build(a) == builder_build(a))
+    builder_clear(b)
+    print(builder_len(b))
+    print(builder_build(b) == "")
+    print("builder differential ok")
+}
+EOF
+check_diff "$T/ache-builder-diff.ache"
+emit_diff "$T/ache-builder-diff.ache"
+"$SEED" emit-c "$T/ache-builder-diff.ache" > "$T/ache-builder-diff.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-builder-diff" "$T/ache-builder-diff.c"
+"$T/ache-builder-diff" > "$T/ache-builder-diff.out"
+printf '1\n1\n1\n1\n1\n1\n0\n1\nbuilder differential ok\n' > "$T/ache-builder-diff.expected"
+diff "$T/ache-builder-diff.expected" "$T/ache-builder-diff.out" || { echo "FAIL builder differential"; exit 1; }
+cat std/builder.ache > "$T/ache-builder-perf.ache"
+cat >> "$T/ache-builder-perf.ache" <<'EOF'
+
+fn main() {
+    let b = builder_new()
+    let mut i = 0
+    while i < 400000 {
+        builder_append(b, "0123456789")
+        i += 1
+    }
+    print(len(builder_build(b)))
+    let c = builder_new()
+    let mut j = 0
+    while j < 200000 {
+        builder_append_char(c, 97)
+        j += 1
+    }
+    print(len(builder_build(c)))
+}
+EOF
+"$SEED" emit-c "$T/ache-builder-perf.ache" > "$T/ache-builder-perf.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-builder-perf" "$T/ache-builder-perf.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL builder perf budget needs python3"; exit 1; }
+python3 - "$T/ache-builder-perf" <<'PYEOF' || { echo "FAIL builder perf budget"; exit 1; }
+import os, sys
+
+# CPU time (rusage), not wall clock, so a loaded machine cannot
+# flake this. Measured on the development machine: 4 MB from
+# 400k appends plus 200k char appends is well under 0.1 s CPU;
+# the same shape with s += is quadratic and leaks every
+# intermediate (100 KB built that way already took ~0.4 s CPU
+# and ~480 MB RSS), so a 2 s budget separates linear from
+# quadratic with a wide margin on either side.
+r, w = os.pipe()
+pid = os.fork()
+if pid == 0:
+    os.dup2(w, 1)
+    os.close(r)
+    os.close(w)
+    os.execv(sys.argv[1], [sys.argv[1]])
+os.close(w)
+out = b""
+while True:
+    chunk = os.read(r, 4096)
+    if not chunk:
+        break
+    out += chunk
+os.close(r)
+_, status, ru = os.wait4(pid, 0)
+cpu = ru.ru_utime + ru.ru_stime
+if status != 0 or out != b"4000000\n200000\n":
+    print("FAIL builder perf output", status, out)
+    sys.exit(1)
+print("builder perf: %.3f s CPU (budget 2 s)" % cpu)
+sys.exit(0 if cpu < 2.0 else 1)
+PYEOF
+# std/test.ache is pure Ache with no main of its own; use is by
+# concatenation, so the drivers below are test.ache plus a main.
+# The passing driver covers every assertion kind and pins the
+# all-green summary with exit 0; the failing driver pins that a
+# failed assertion is reported with its test name and
+# expected/got values, later assertions still run, the summary
+# counts tests and assertions separately, and the process exits
+# exactly 1 -- a trap or crash would not satisfy either. The
+# example suite in examples/testing.ache is run the same way.
+cat std/test.ache > "$T/ache-test-pass.ache"
+cat >> "$T/ache-test-pass.ache" <<'EOF'
+
+fn main() -> int {
+    test_begin("arithmetic")
+    assert_eq_int(4, 2 + 2)
+    assert_true(3 > 2)
+    assert_false(3 < 2)
+    assert_eq_bool(true, 1 == 1)
+    test_end()
+    test_begin("strings")
+    assert_eq_str("ache", "ach" + "e")
+    test_end()
+    test_begin("floats")
+    assert_eq_float(2.5, 5.0 / 2.0)
+    assert_near_float(0.3, 0.1 + 0.2, 0.000001)
+    assert_near_float(1.0 / 0.0, 1.0 / 0.0, 0.0)
+    assert_is_nan(0.0 / 0.0)
+    assert_is_inf(1.0 / 0.0)
+    test_end()
+    print(test_tests())
+    print(test_failed_tests())
+    print(test_assertions())
+    print(test_failed_assertions())
+    return test_summary()
+}
+EOF
+check_diff "$T/ache-test-pass.ache"
+emit_diff "$T/ache-test-pass.ache"
+"$SEED" emit-c "$T/ache-test-pass.ache" > "$T/ache-test-pass.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-test-pass" "$T/ache-test-pass.c"
+rc=0; $TO "$T/ache-test-pass" > "$T/ache-test-pass.out" 2> "$T/ache-test-pass.err" || rc=$?
+[ $rc -eq 0 ] || { echo "FAIL test pass rc=$rc"; cat "$T/ache-test-pass.err"; exit 1; }
+cat > "$T/ache-test-pass.expected" <<'EOF'
+3
+0
+10
+0
+test summary: 3 tests (3 passed, 0 failed), 10 assertions (10 passed, 0 failed)
+EOF
+diff "$T/ache-test-pass.expected" "$T/ache-test-pass.out" || { echo "FAIL test pass output"; exit 1; }
+cat std/test.ache > "$T/ache-test-fail.ache"
+cat >> "$T/ache-test-fail.ache" <<'EOF'
+
+fn main() -> int {
+    assert_true(true)
+    test_begin("broken")
+    assert_eq_int(5, 2 + 2)
+    assert_eq_str("a\nb", "a\"b")
+    assert_eq_bool(true, false)
+    assert_near_float(1.0, 1.5, 0.1)
+    assert_near_float(1.0, 1.0, -0.5)
+    assert_near_float(1.0, 1000000.0, 1.0 / 0.0)
+    assert_eq_float(0.0 / 0.0, 0.0 / 0.0)
+    test_end()
+    test_end()
+    test_begin("empty")
+    test_end()
+    test_begin("after")
+    assert_true(true)
+    return test_summary()
+}
+EOF
+check_diff "$T/ache-test-fail.ache"
+emit_diff "$T/ache-test-fail.ache"
+"$SEED" emit-c "$T/ache-test-fail.ache" > "$T/ache-test-fail.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-test-fail" "$T/ache-test-fail.c"
+expect_fail 1 "test failing suite" "$T/ache-test-fail" > "$T/ache-test-fail.out" 2> "$T/ache-test-fail.err"
+cat > "$T/ache-test-fail.expected" <<'EOF'
+FAIL [broken] assert_eq_int: expected 5, got 4
+FAIL [broken] assert_eq_str: expected "a\nb", got "a\"b"
+FAIL [broken] assert_eq_bool: expected true, got false
+FAIL [broken] assert_near_float: expected 1.0 +/- 0.1, got 1.5
+FAIL [broken] assert_near_float: epsilon must be finite and non-negative, got -0.5
+FAIL [broken] assert_near_float: epsilon must be finite and non-negative, got inf
+FAIL [broken] assert_eq_float: expected nan, got nan
+FAIL [<unnamed>] test_end: no test is open
+FAIL [empty] empty test: no assertions ran
+test summary: 3 tests (1 passed, 2 failed), 10 assertions (2 passed, 8 failed)
+EOF
+diff "$T/ache-test-fail.expected" "$T/ache-test-fail.out" || { echo "FAIL test fail output"; exit 1; }
+[ ! -s "$T/ache-test-fail.err" ] || { echo "FAIL test fail stderr not empty"; cat "$T/ache-test-fail.err"; exit 1; }
+cat std/test.ache examples/testing.ache > "$T/ache-ex-testing.ache"
+check_diff "$T/ache-ex-testing.ache"
+emit_diff "$T/ache-ex-testing.ache"
+"$SEED" emit-c "$T/ache-ex-testing.ache" > "$T/ache-ex-testing.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-ex-testing" "$T/ache-ex-testing.c"
+rc=0; $TO "$T/ache-ex-testing" > "$T/ache-ex-testing.out" 2> "$T/ache-ex-testing.err" || rc=$?
+[ $rc -eq 0 ] || { echo "FAIL testing example rc=$rc"; cat "$T/ache-ex-testing.err"; exit 1; }
+printf 'test summary: 3 tests (3 passed, 0 failed), 8 assertions (8 passed, 0 failed)\n' > "$T/ache-ex-testing.expected"
+diff "$T/ache-ex-testing.expected" "$T/ache-ex-testing.out" || { echo "FAIL testing example output"; exit 1; }
+# std/args.ache and std/text.ache are pure Ache with no main of
+# their own; use is by concatenation, so the drivers below are the
+# library plus a main. The args driver registers a fixed spec and
+# prints a canonical result; the python block diffs it against
+# hand-pinned expectations for the documented grammar, including
+# the deliberate divergences from argparse (no abbreviation,
+# intermixed positionals, strict int grammar, help precedence).
+# The text driver dispatches on argv and transforms stdin; the
+# python block diffs it against str.center, str.title, textwrap
+# and a dict.fromkeys dedupe where the semantics agree, and pins
+# the byte-width divergences explicitly where they do not.
+cat std/args.ache > "$T/ache-args-driver.ache"
+cat >> "$T/ache-args-driver.ache" <<'EOF'
+
+fn main() -> int {
+    args_prog("demo", "demo program")
+    args_set_version("demo 1.0")
+    args_counter("verbose", "v", "more output")
+    args_flag("quiet", "q", "less output")
+    args_string("output", "o", "", "write to FILE")
+    args_int("count", "n", 1, "repeat count")
+    args_float("ratio", "", 0.5, "scale ratio")
+    args_list("tag", "", "add a tag")
+    args_rest("files", "input files")
+    let rc = args_parse()
+    if rc == 1 { print("HELP"); return 0 }
+    if rc == 3 { print("VERSION"); return 0 }
+    if rc != 0 {
+        print("ERR " + str(args_error_kind()) + " " + args_error())
+        return 2
+    }
+    print("verbose=" + str(args_get_count("verbose")))
+    if args_get_flag("quiet") {
+        print("quiet=1")
+    } else {
+        print("quiet=0")
+    }
+    if args_present("output") {
+        print("output=[" + args_get_string("output") + "]")
+    } else {
+        print("output=-")
+    }
+    print("count=" + str(args_get_int("count")))
+    print("ratio=" + str_float(args_get_float("ratio")))
+    let mut i = 0
+    while i < args_list_count("tag") {
+        print("tag=[" + args_list_get("tag", i) + "]")
+        i += 1
+    }
+    i = 0
+    while i < args_rest_count() {
+        print("file=[" + args_rest_get(i) + "]")
+        i += 1
+    }
+    return 0
+}
+EOF
+check_diff "$T/ache-args-driver.ache"
+emit_diff "$T/ache-args-driver.ache"
+"$SEED" emit-c "$T/ache-args-driver.ache" > "$T/ache-args-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-args-driver" "$T/ache-args-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL args differential needs python3"; exit 1; }
+python3 - "$T/ache-args-driver" <<'PYEOF' || { echo "FAIL args differential"; exit 1; }
+import subprocess, sys
+DRIVER = sys.argv[1]
+def ok(verbose=0, quiet=0, output="-", count=1, ratio="0.5", tags=(), files=()):
+    lines = ["verbose=%d" % verbose, "quiet=%d" % quiet,
+             "output=%s" % output, "count=%d" % count, "ratio=%s" % ratio]
+    lines += ["tag=[%s]" % t for t in tags]
+    lines += ["file=[%s]" % f for f in files]
+    return "\n".join(lines) + "\n"
+CASES = [
+    ([], ok(), 0),
+    (["f"], ok(files=["f"]), 0),
+    (["a", "b"], ok(files=["a", "b"]), 0),
+    (["-"], ok(files=["-"]), 0),
+    (["--"], ok(), 0),
+    (["--", "-v"], ok(files=["-v"]), 0),
+    (["--", "--help"], ok(files=["--help"]), 0),
+    (["--", "--"], ok(files=["--"]), 0),
+    (["f", "--", "-o"], ok(files=["f", "-o"]), 0),
+    (["-v"], ok(verbose=1), 0),
+    (["-vv"], ok(verbose=2), 0),
+    (["-vq"], ok(verbose=1, quiet=1), 0),
+    (["-qv"], ok(verbose=1, quiet=1), 0),
+    (["-vqv"], ok(verbose=2, quiet=1), 0),
+    (["-q", "-q"], ok(quiet=1), 0),
+    (["-o", "out"], ok(output="[out]"), 0),
+    (["-oout"], ok(output="[out]"), 0),
+    (["-o=out"], ok(output="[out]"), 0),
+    (["-vo", "out"], ok(verbose=1, output="[out]"), 0),
+    (["-voout"], ok(verbose=1, output="[out]"), 0),
+    (["-ov"], ok(output="[v]"), 0),
+    (["-o", "-"], ok(output="[-]"), 0),
+    (["-n", "42"], ok(count=42), 0),
+    (["-n42"], ok(count=42), 0),
+    (["-n-5"], ok(count=-5), 0),
+    (["-vn", "7"], ok(verbose=1, count=7), 0),
+    (["-o", "a=b"], ok(output="[a=b]"), 0),
+    (["-o", ""], ok(output="[]"), 0),
+    (["--verbose", "--verbose"], ok(verbose=2), 0),
+    (["--quiet"], ok(quiet=1), 0),
+    (["--output", "out"], ok(output="[out]"), 0),
+    (["--output=out"], ok(output="[out]"), 0),
+    (["--output="], ok(output="[]"), 0),
+    (["--output=-v"], ok(output="[-v]"), 0),
+    (["--count=-5"], ok(count=-5), 0),
+    (["--count", "-5"], ok(count=-5), 0),
+    (["--tag", "a", "--tag=b"], ok(tags=["a", "b"]), 0),
+    (["--output", "a", "--output", "b"], ok(output="[b]"), 0),
+    (["--tag="], ok(tags=[""]), 0),
+    (["--ratio", "1.5"], ok(ratio="1.5"), 0),
+    (["--ratio=.25"], ok(ratio="0.25"), 0),
+    (["--ratio", "-2e3"], ok(ratio="-2000.0"), 0),
+    (["f", "-v", "g"], ok(verbose=1, files=["f", "g"]), 0),
+    (["-v", "f", "-o", "out", "g"],
+     ok(verbose=1, output="[out]", files=["f", "g"]), 0),
+    (["--tag", "a", "f", "--tag", "b"],
+     ok(tags=["a", "b"], files=["f"]), 0),
+    (["f", "-5"], ok(files=["f", "-5"]), 0),
+    (["-5"], ok(files=["-5"]), 0),
+    (["--count", "007"], ok(count=7), 0),
+    (["--count", "-0"], ok(count=0), 0),
+    (["--count", "9223372036854775807"],
+     ok(count=9223372036854775807), 0),
+    (["--count", "-9223372036854775808"],
+     ok(count=-9223372036854775808), 0),
+    (["-h"], "HELP\n", 0),
+    (["--help"], "HELP\n", 0),
+    (["-v", "-h"], "HELP\n", 0),
+    (["-h", "--unknown"], "HELP\n", 0),
+    (["--version"], "VERSION\n", 0),
+    (["--output=a=b=c"], ok(output="[a=b=c]"), 0),
+    (["a b"], ok(files=["a b"]), 0),
+    ([""], ok(files=[""]), 0),
+]
+ERRORS = [
+    (["-o"], 2), (["-o", "-v"], 2), (["-o", "--"], 2),
+    (["--output"], 2), (["--output", "-v"], 2),
+    (["--verb"], 1), (["--verbos"], 1), (["--unknown"], 1),
+    (["--unknown=x"], 1), (["-x"], 1), (["-vx"], 1), (["-xv"], 1),
+    (["---"], 1), (["---x"], 1), (["--=x"], 1), (["--="], 1),
+    (["-v=2"], 4), (["--verbose=true"], 4), (["--quiet="], 4),
+    (["--count", "9223372036854775808"], 3),
+    (["--count", "-9223372036854775809"], 3),
+    (["--count=+7"], 3), (["--count=7_000"], 3),
+    (["--count= 7"], 3), (["--count=7 "], 3),
+    (["--count=0x10"], 3), (["--count=3.5"], 3),
+    (["--count="], 3), (["--count=abc"], 3),
+    (["--ratio=inf"], 3), (["--ratio=nan"], 3),
+    (["--ratio=1e999"], 3), (["--ratio=."], 3),
+    (["--unknown", "-h"], 1), (["-o", "-h"], 2),
+]
+fails = 0
+for argv, want, wantrc in CASES:
+    r = subprocess.run([DRIVER] + argv, capture_output=True,
+                       timeout=30)
+    got = r.stdout.decode()
+    if r.returncode != wantrc or got != want or r.stderr:
+        fails += 1
+        print("FAIL args %r rc=%d want %r got %r err %r"
+              % (argv, r.returncode, want, got, r.stderr))
+for argv, kind in ERRORS:
+    r = subprocess.run([DRIVER] + argv, capture_output=True,
+                       timeout=30)
+    got = r.stdout.decode()
+    if r.returncode != 2 or not got.startswith("ERR %d " % kind) \
+            or r.stderr:
+        fails += 1
+        print("FAIL args-err %r rc=%d want kind %d got %r"
+              % (argv, r.returncode, kind, got))
+# The suggestion is part of the diagnostic contract.
+r = subprocess.run([DRIVER, "--verbos"], capture_output=True, timeout=30)
+if b"did you mean '--verbose'" not in r.stdout:
+    fails += 1
+    print("FAIL args suggestion: %r" % r.stdout)
+total = len(CASES) + len(ERRORS) + 1
+print("args differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+cat std/text.ache > "$T/ache-text-driver.ache"
+cat >> "$T/ache-text-driver.ache" <<'EOF'
+
+fn main() -> int {
+    let mode = arg(1)
+    let input = read_stdin()
+    if mode == "center" {
+        print(text_pad_center(input, parse_int(arg(2)), arg(3)))
+        return 0
+    }
+    if mode == "wrap" {
+        print(text_wrap(input, parse_int(arg(2))))
+        return 0
+    }
+    if mode == "title" {
+        print(text_title(input))
+        return 0
+    }
+    if mode == "dedupe" {
+        print(text_dedupe_lines(input))
+        return 0
+    }
+    if mode == "count" {
+        print(text_count_overlapping(input, arg(2)))
+        return 0
+    }
+    return 2
+}
+EOF
+check_diff "$T/ache-text-driver.ache"
+emit_diff "$T/ache-text-driver.ache"
+"$SEED" emit-c "$T/ache-text-driver.ache" > "$T/ache-text-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-text-driver" "$T/ache-text-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL text differential needs python3"; exit 1; }
+python3 - "$T/ache-text-driver" <<'PYEOF' || { echo "FAIL text differential"; exit 1; }
+import subprocess, sys, textwrap
+DRIVER = sys.argv[1]
+def run(argv, data):
+    r = subprocess.run([DRIVER] + argv, input=data.encode(),
+                       capture_output=True, timeout=30)
+    return r
+CASES = []
+# center vs str.center (single-char pad, ASCII): exact agreement.
+for s, w in [("hi", 5), ("hi", 6), ("hi", 7), ("x", 4), ("xxx", 4),
+             ("xxxx", 5), ("hello", 3), ("hello", 5), ("", 5),
+             ("hi", 0), ("hi", -3), ("a b", 7)]:
+    CASES.append((["center", str(w), "*"], s, s.center(w, "*") + "\n"))
+# Cycling multi-char pad is an Ache extension, pinned by hand.
+CASES.append((["center", "7", "ab"], "hi", "abahiab\n"))
+CASES.append((["center", "2", ""], "hi", "hi\n"))
+# title vs str.title on ASCII: exact, quirks included.
+for s in ["they're bill's friends", "don't STOP", "abc2def",
+          "hello_world", "McDonald", "'quoted'", "hello-world",
+          "2hello", "HELLO WORLD", "a/b c", ""]:
+    CASES.append((["title"], s, s.title() + "\n"))
+# wrap vs textwrap.fill where semantics agree (no hyphen break,
+# no long-word fill difference, single spaces).
+for s, w in [("hello world", 5), ("hello world", 11),
+             ("a b c d e", 3), ("one", 3), ("hello world again", 10),
+             ("the quick brown fox jumps", 10),
+             ("hello extraordinarilylongword bye", 10),
+             ("short verylongwordindeed", 10),
+             ("abcdefghij", 4), ("x" * 100, 10)]:
+    CASES.append((["wrap", str(w)], s,
+                  textwrap.fill(s, w) + "\n"))
+# Wrap divergences pinned by hand: whitespace collapse, no hyphen
+# break, empty input.
+CASES.append((["wrap", "10"], "a\tb c d e f", "a b c d e\nf\n"))
+CASES.append((["wrap", "10"], "a well-known fact here",
+              "a\nwell-known\nfact here\n"))
+CASES.append((["wrap", "10"], "", "\n"))
+CASES.append((["wrap", "10"], "   ", "\n"))
+CASES.append((["wrap", "6"], "para one here\n\npara two here",
+              "para\none\nher" + "e\npara\ntwo\nhere\n"))
+# dedupe vs dict.fromkeys, trailing-newline rule pinned.
+for s in ["a\nb\na\n", "a\n\nb\n\na\n", "a\na", "x\ny\nx\nz\ny\n",
+          "a \na\na \n", "A\na\nA\n"]:
+    lines = list(dict.fromkeys(s.splitlines()))
+    want = "\n".join(lines) + ("\n" if s.endswith("\n") else "")
+    CASES.append((["dedupe"], s, want + "\n"))
+CASES.append((["dedupe"], "", "\n"))
+CASES.append((["dedupe"], "\n", "\n\n"))
+CASES.append((["dedupe"], "a\r\na\r\n", "a\n\n"))
+CASES.append((["dedupe"], "a\rb\ra", "a\nb\n"))
+# overlapping count, hand-pinned; empty needle matches builtin.
+for s, sub, want in [("aaa", "aa", 2), ("aaaa", "aa", 3),
+                     ("ababab", "aba", 2), ("abc", "", 4),
+                     ("", "", 1), ("", "a", 0), ("hello", "l", 2)]:
+    CASES.append((["count", sub], s, "%d\n" % want))
+fails = 0
+for argv, data, want in CASES:
+    r = run(argv, data)
+    got = r.stdout.decode()
+    if r.returncode != 0 or got != want or r.stderr:
+        fails += 1
+        print("FAIL text %r %r rc=%d want %r got %r"
+              % (argv, data, r.returncode, want, got))
+# Traps: invalid width and empty pad exit 1 with a message.
+for argv, data in [(["wrap", "0"], "hello"),
+                   (["wrap", "-1"], "hello"),
+                   (["center", "5", ""], "hi")]:
+    r = run(argv, data)
+    if r.returncode != 1 or not r.stderr:
+        fails += 1
+        print("FAIL text trap %r rc=%d err %r"
+              % (argv, r.returncode, r.stderr))
+total = len(CASES) + 3
+print("text differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+# std/time.ache and std/path.ache are pure Ache with no main of
+# their own; use is by concatenation, so the drivers below are the
+# library plus a main. The time driver dispatches on argv; the
+# python block diffs it against datetime/calendar/isocalendar
+# where the semantics agree (years 1..9999, UTC, Monday weekday),
+# and pins the divergences explicitly where they do not: strict
+# ISO rejection past fromisoformat, sign-magnitude durations, and
+# int64 duration extremes past timedelta. The path driver does
+# the same against posixpath, pinning the collapsed "//" anchor
+# and the no-cwd relative failures.
+cat std/time.ache > "$T/ache-time-driver.ache"
+cat >> "$T/ache-time-driver.ache" <<'EOF'
+
+fn bool_int(b: bool) -> int {
+    if b {
+        return 1
+    }
+    return 0
+}
+
+fn main() -> int {
+    let mode = arg(1)
+    if mode == "civil" {
+        let y = parse_int(arg(2))
+        let m = parse_int(arg(3))
+        let d = parse_int(arg(4))
+        let days = time_days_from_civil(y, m, d)
+        print(str(days) + " " + str(time_weekday(y, m, d)) + " " +
+              str(time_day_of_year(y, m, d)) + " " +
+              str(time_iso_year_from_days(days)) + " " +
+              str(time_iso_week_from_days(days)) + " " +
+              str(bool_int(time_is_leap(y))) + " " +
+              str(time_days_in_month(y, m)) + " " +
+              time_format_date(y, m, d))
+        return 0
+    }
+    if mode == "days" {
+        let z = parse_int(arg(2))
+        let c = time_civil_from_days(z)
+        print(time_format_date(c.year, c.month, c.day) + " " +
+              str(time_weekday_from_days(z)))
+        return 0
+    }
+    if mode == "epoch" {
+        let micros = parse_int(arg(2))
+        print("[" + time_format_iso(micros) + "]")
+        return 0
+    }
+    if mode == "parse" {
+        let p = time_parse_iso(arg(2))
+        if p.ok {
+            print("ok " + str(p.micros) + " " +
+                  str(p.offset_minutes) + " " + str(bool_int(p.has_offset)) +
+                  " [" + time_format_iso(p.micros) + "]")
+        } else {
+            print("err " + str(p.error_offset) + " " + p.error_message)
+        }
+        return 0
+    }
+    if mode == "duration" {
+        let secs = parse_int(arg(2))
+        print(time_format_duration(secs) + " " +
+              time_format_duration_clock(secs))
+        return 0
+    }
+    if mode == "duration_ms" {
+        print(time_format_duration_ms(parse_int(arg(2))))
+        return 0
+    }
+    if mode == "valid" {
+        print(time_is_valid_date(parse_int(arg(2)),
+                                 parse_int(arg(3)),
+                                 parse_int(arg(4))))
+        return 0
+    }
+    return 2
+}
+EOF
+check_diff "$T/ache-time-driver.ache"
+emit_diff "$T/ache-time-driver.ache"
+"$SEED" emit-c "$T/ache-time-driver.ache" > "$T/ache-time-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-time-driver" "$T/ache-time-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL time differential needs python3"; exit 1; }
+python3 - "$T/ache-time-driver" <<'PYEOF' || { echo "FAIL time differential"; exit 1; }
+import calendar, subprocess, sys
+from datetime import date, datetime, timedelta, timezone
+DRIVER = sys.argv[1]
+EPOCH = date(1970, 1, 1)
+def run(argv):
+    return subprocess.run([DRIVER] + argv, capture_output=True,
+                          timeout=30)
+CASES = []
+# civil vs datetime/calendar/isocalendar: exact agreement.
+for y, m, d in [(1970,1,1),(1969,12,31),(2000,2,29),(1900,3,1),
+                (2100,3,1),(2400,2,29),(2024,2,29),(2027,1,1),
+                (2021,1,1),(2019,12,30),(2020,12,31),(1,1,1),
+                (9999,12,31),(1582,10,15),(4,2,29),(100,3,1),
+                (400,2,29),(2023,12,31),(2024,12,31)]:
+    dt = date(y, m, d)
+    iso = dt.isocalendar()
+    want = "%d %d %d %d %d %d %d %04d-%02d-%02d\n" % (
+        (dt - EPOCH).days, dt.weekday(), dt.timetuple().tm_yday,
+        iso[0], iso[1], 1 if calendar.isleap(y) else 0,
+        calendar.monthrange(y, m)[1], y, m, d)
+    CASES.append((["civil", str(y), str(m), str(d)], want))
+    CASES.append((["days", str((dt - EPOCH).days)],
+                  "%04d-%02d-%02d %d\n" % (y, m, d, dt.weekday())))
+    CASES.append((["valid", str(y), str(m), str(d)], "1\n"))
+for y, m, d in [(1900,2,29),(2100,2,29),(2023,2,29),(2027,13,1),
+                (2027,0,10),(2027,1,0),(2027,1,32),(0,1,1),
+                (10000,1,1),(2027,4,31)]:
+    CASES.append((["valid", str(y), str(m), str(d)], "0\n"))
+# epoch micros vs datetime: exact, fraction omitted when zero.
+for micros in [0, -1, -1000000, 1, 2147483648000000,
+               -62135596800000000, 253402300799999999,
+               951825600000000, -11644473600000000,
+               1709251199500000, -31539600000000]:
+    dt = datetime(1970, 1, 1, tzinfo=timezone.utc) + \
+        timedelta(microseconds=micros)
+    text = "%04d-%02d-%02dT%02d:%02d:%02d" % (
+        dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
+    if dt.microsecond:
+        text += ".%06d" % dt.microsecond
+    CASES.append((["epoch", str(micros)], "[" + text + "Z]\n"))
+# Outside years 1..9999 formatting is "", never wrapped.
+for micros in [-62135596800000001, 253402300800000000]:
+    CASES.append((["epoch", str(micros)], "[]\n"))
+# parse: offsets convert to UTC, fraction right-pads.
+def parsed(text, micros, offset, has):
+    dt = datetime(1970, 1, 1, tzinfo=timezone.utc) + \
+        timedelta(microseconds=micros)
+    stamp = "%04d-%02d-%02dT%02d:%02d:%02d" % (
+        dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
+    if dt.microsecond:
+        stamp += ".%06d" % dt.microsecond
+    CASES.append((["parse", text],
+                  "ok %d %d %d [%sZ]\n" % (micros, offset, has, stamp)))
+parsed("1970-01-01", 0, 0, 0)
+parsed("1970-01-01T00:00:00Z", 0, 0, 1)
+parsed("1969-12-31T23:59:59.999999Z", -1, 0, 1)
+parsed("2027-01-01T00:30:00+14:00", 1798713000000000, 840, 1)
+parsed("2026-12-31T23:30:00-12:00", 1798803000000000, -720, 1)
+parsed("2026-06-15T12:00:00+05:30", 1781505000000000, 330, 1)
+parsed("2026-06-15t12:00z", 1781524800000000, 0, 1)
+parsed("2024-02-29T23:59:59.5Z", 1709251199500000, 0, 1)
+parsed("2026-01-01T00:00:00-00:00", 1767225600000000, 0, 1)
+parsed("0001-01-01T00:00:00Z", -62135596800000000, 0, 1)
+parsed("9999-12-31T23:59:59.999999Z", 253402300799999999, 0, 1)
+# Parse rejects: strict profile, error offset pinned. Python
+# accepts several of these (space separator, basic format,
+# +0500, >6 fraction digits truncated); Ache refuses them.
+REJECTS = [("", 0), ("garbage", 7), ("2027-2-3", 8),
+           ("2027-02-30", 8), ("1900-02-29", 8),
+           ("2027-13-01", 5), ("2027-01-00", 8),
+           ("0000-01-01", 0), ("2027/01/01", 4),
+           ("2027-01-01 00:00:00", 10), ("20270101", 8),
+           ("2027-01-01T24:00:00", 11),
+           ("2027-01-01T00:60:00", 14),
+           ("2016-12-31T23:59:60Z", 17),
+           ("2027-01-01T00:00:00.", 19),
+           ("2027-01-01T00:00:00.1234567Z", 19),
+           ("2027-01-01T00:00:00+24:00", 19),
+           ("2027-01-01T00:00:00+00:60", 19),
+           ("2027-01-01T00:00:00+0500", 24),
+           ("2027-01-01T00:00:00Zjunk", 20),
+           (" 2027-01-01", 0), ("2027-01-01 ", 10)]
+for text, offset in REJECTS:
+    CASES.append((["parse", text], ("err %d " % offset, True)))
+# Durations: sign-magnitude, hand-pinned (timedelta differs).
+for secs, want in [(0, "0s 00:00:00"), (1, "1s 00:00:01"),
+                   (61, "1m1s 00:01:01"), (3661, "1h1m1s 01:01:01"),
+                   (90061, "1d1h1m1s 25:01:01"),
+                   (-61, "-1m1s -00:01:01"),
+                   (-90061, "-1d1h1m1s -25:01:01"),
+                   (86399, "23h59m59s 23:59:59"),
+                   (1000000000000,
+                    "11574074d1h46m40s 277777777:46:40"),
+                   (9223372036854775807,
+                    "106751991167300d15h30m7s 2562047788015215:30:07"),
+                   (-9223372036854775808,
+                    "-106751991167300d15h30m8s -2562047788015215:30:08")]:
+    CASES.append((["duration", str(secs)], want + "\n"))
+for ms, want in [(0, "0s"), (1, "0.001s"), (1500, "1.500s"),
+                 (-500, "-0.500s"), (-1500, "-1.500s"),
+                 (61001, "1m1.001s"), (3600001, "1h0.001s"),
+                 (9223372036854775807, "106751991167d7h12m55.807s"),
+                 (-9223372036854775808, "-106751991167d7h12m55.808s")]:
+    CASES.append((["duration_ms", str(ms)], want + "\n"))
+fails = 0
+for argv, want in CASES:
+    r = run(argv)
+    got = r.stdout.decode()
+    if isinstance(want, tuple):
+        good = r.returncode == 0 and got.startswith(want[0]) \
+            and not r.stderr
+    else:
+        good = r.returncode == 0 and got == want and not r.stderr
+    if not good:
+        fails += 1
+        print("FAIL time %r rc=%d want %r got %r err %r"
+              % (argv, r.returncode, want, got, r.stderr))
+# Traps: invalid civil dates and out-of-range days exit 1.
+for argv in [["civil", "2023", "2", "29"], ["civil", "0", "1", "1"],
+             ["days", "-719163"], ["days", "2932897"]]:
+    r = run(argv)
+    if r.returncode != 1 or not r.stderr:
+        fails += 1
+        print("FAIL time trap %r rc=%d err %r"
+              % (argv, r.returncode, r.stderr))
+total = len(CASES) + 4
+print("time differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+cat std/path.ache > "$T/ache-path-driver.ache"
+cat >> "$T/ache-path-driver.ache" <<'EOF'
+
+fn main() -> int {
+    let mode = arg(1)
+    if mode == "norm" {
+        print("[" + path_normalize(arg(2)) + "]")
+        return 0
+    }
+    if mode == "rel" {
+        print("[" + path_relative(arg(2), arg(3)) + "]")
+        return 0
+    }
+    if mode == "abs" {
+        print(path_is_absolute(arg(2)))
+        return 0
+    }
+    if mode == "ext" {
+        print("[" + path_with_ext(arg(2), arg(3)) + "]")
+        return 0
+    }
+    return 2
+}
+EOF
+check_diff "$T/ache-path-driver.ache"
+emit_diff "$T/ache-path-driver.ache"
+"$SEED" emit-c "$T/ache-path-driver.ache" > "$T/ache-path-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-path-driver" "$T/ache-path-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL path differential needs python3"; exit 1; }
+python3 - "$T/ache-path-driver" <<'PYEOF' || { echo "FAIL path differential"; exit 1; }
+import posixpath, subprocess, sys
+DRIVER = sys.argv[1]
+def run(argv):
+    return subprocess.run([DRIVER] + argv, capture_output=True,
+                          timeout=30)
+CASES = []
+# normalize vs normpath: exact where Python has no "//" anchor.
+for p in ["", ".", "./a", "a/./b", "a//b", "a/b/", "/", "///",
+          "a/../b", "../a", "a/..", "a/../../b", "/../a",
+          "/a/../../b", "a/b/../../..", ".hidden/../x",
+          "a/..hidden/b", "..", "../..", "a/b/c", "/a/b",
+          "a/.../b", ".../.."]:
+    CASES.append((["norm", p], "[" + posixpath.normpath(p) + "]\n"))
+# Pinned divergence: exactly-two-slashes collapses, unlike
+# normpath's preserved "//" anchor.
+for p, want in [("//", "/"), ("//a//b", "/a/b"), ("//..", "/")]:
+    CASES.append((["norm", p], "[" + want + "]\n"))
+# relative vs relpath on the lexical domain: both absolute, or
+# both relative without leading "..". Outside it Python reads
+# the cwd; those cases are pinned below instead.
+for p, start in [("a/b/c", "a"), ("a/b", "a/c"), ("a", "a"),
+                 ("/a", "/b/c"), ("a", "b"), (".", "a"),
+                 ("/", "/a"), ("/a", "/"), ("a/../b", "a"),
+                 ("ab/c", "a"), ("a/bc", "a/b"), ("", "a"),
+                 ("a", ""), ("", ""), ("/a/b/c", "/a"),
+                 ("a/b", "a/b/c/../../d")]:
+    CASES.append((["rel", p, start],
+                  "[" + posixpath.relpath(p or ".", start or ".")
+                  + "]\n"))
+# Equal leading ".." counts stay lexical; unequal counts and
+# mixed absolute/relative have no lexical answer and give "".
+for p, start, want in [("../a", "../b", "../a"),
+                       ("../../a", "../../b", "../a"),
+                       ("a", "../a", ""), ("../a", "a", ""),
+                       ("/a", "b", ""), ("a", "/b", ""),
+                       ("//a", "/a", ".")]:
+    CASES.append((["rel", p, start], "[" + want + "]\n"))
+for p, want in [("/a", 1), ("a", 0), ("", 0), ("//a", 1),
+                (".", 0)]:
+    CASES.append((["abs", p], "%d\n" % want))
+# with_ext follows the builtin path_ext rule; hand-pinned.
+for p, ext, want in [("docs/language.md", "txt",
+                      "docs/language.txt"),
+                     ("a.tar.gz", ".zip", "a.tar.zip"),
+                     (".gitignore", ".txt", ".gitignore.txt"),
+                     ("a.", "md", "a.md"),
+                     ("a.md", "", "a"),
+                     ("/a.md", "txt", "/a.txt"),
+                     ("dir.x/file", "md", "dir.x/file.md"),
+                     ("a/b/", "md", "a/b.md")]:
+    CASES.append((["ext", p, ext], "[" + want + "]\n"))
+fails = 0
+for argv, want in CASES:
+    r = run(argv)
+    got = r.stdout.decode()
+    if r.returncode != 0 or got != want or r.stderr:
+        fails += 1
+        print("FAIL path %r rc=%d want %r got %r err %r"
+              % (argv, r.returncode, want, got, r.stderr))
+# Traps: with_ext needs a file name.
+for argv in [["ext", "/", "md"], ["ext", "", "md"],
+             ["ext", "a/..", "md"]]:
+    r = run(argv)
+    if r.returncode != 1 or not r.stderr:
+        fails += 1
+        print("FAIL path trap %r rc=%d err %r"
+              % (argv, r.returncode, r.stderr))
+total = len(CASES) + 3
+print("path differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+# std/hash.ache is pure Ache with no main of its own; use is by
+# concatenation, so the driver below is the library plus a main
+# that reads the input from stdin (argv cannot carry arbitrary
+# bytes, and Ache strings cannot hold NUL, so the corpus is bytes
+# 1..255, UTF-8 text, and the padding-boundary lengths). The
+# python block diffs against hashlib, binascii.crc32, a hand-rolled
+# FNV, and base64 with validate=True; the divergences are pinned
+# explicitly: decoders here also reject nonzero trailing bits and
+# the other alphabet's characters, where Python accepts both, and
+# a decode that would produce a NUL byte traps.
+cat std/hash.ache > "$T/ache-hash-driver.ache"
+cat >> "$T/ache-hash-driver.ache" <<'EOF'
+
+fn main() -> int {
+    let mode = arg(1)
+    let s = read_stdin()
+    if mode == "sha256" {
+        print(hash_sha256(s))
+        return 0
+    }
+    if mode == "sha1" {
+        print(hash_sha1(s))
+        return 0
+    }
+    if mode == "crc32" {
+        print(hash_crc32(s))
+        return 0
+    }
+    if mode == "fnv" {
+        print(str(hash_fnv1_32(s)) + " " + str(hash_fnv1a_32(s)) +
+              " " + str(hash_fnv1_64(s)) + " " +
+              str(hash_fnv1a_64(s)))
+        return 0
+    }
+    if mode == "hexenc" {
+        print("[" + hash_hex_encode(s) + "]")
+        return 0
+    }
+    if mode == "hexdec" {
+        print("[" + hash_hex_decode(s) + "]")
+        return 0
+    }
+    if mode == "b64enc" {
+        print("[" + hash_base64_encode(s) + "]")
+        return 0
+    }
+    if mode == "b64dec" {
+        print("[" + hash_base64_decode(s) + "]")
+        return 0
+    }
+    if mode == "b64uenc" {
+        print("[" + hash_base64url_encode(s) + "]")
+        return 0
+    }
+    if mode == "b64udec" {
+        print("[" + hash_base64url_decode(s) + "]")
+        return 0
+    }
+    return 2
+}
+EOF
+check_diff "$T/ache-hash-driver.ache"
+emit_diff "$T/ache-hash-driver.ache"
+"$SEED" emit-c "$T/ache-hash-driver.ache" > "$T/ache-hash-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-hash-driver" "$T/ache-hash-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL hash differential needs python3"; exit 1; }
+python3 - "$T/ache-hash-driver" <<'PYEOF' || { echo "FAIL hash differential"; exit 1; }
+import base64, binascii, hashlib, subprocess, sys
+DRIVER = sys.argv[1]
+def run(mode, data):
+    return subprocess.run([DRIVER, mode], input=data,
+                          capture_output=True, timeout=30)
+def fnv(data, bits, a):
+    h = 2166136261 if bits == 32 else 14695981039346656037
+    p = 16777619 if bits == 32 else 1099511628211
+    m = (1 << bits) - 1
+    for c in data:
+        if a:
+            h = ((h ^ c) * p) & m
+        else:
+            h = ((h * p) & m) ^ c
+    if bits == 64 and h >> 63:
+        h -= 1 << 64
+    return h
+INPUTS = [b"", b"a", b"abc", b"hello world",
+          b"The quick brown fox jumps over the lazy dog",
+          "héllo wörld".encode(),
+          bytes(range(1, 256)),
+          b"\xff\x80\x01\x7f"]
+for n in [54, 55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 129,
+          1000]:
+    INPUTS.append(b"a" * n)
+CASES = []
+for data in INPUTS:
+    CASES.append(("sha256", data,
+                  hashlib.sha256(data).hexdigest() + "\n"))
+    CASES.append(("sha1", data,
+                  hashlib.sha1(data).hexdigest() + "\n"))
+    CASES.append(("crc32", data,
+                  "%d\n" % (binascii.crc32(data) & 0xffffffff)))
+    CASES.append(("fnv", data, "%d %d %d %d\n" % (
+        fnv(data, 32, False), fnv(data, 32, True),
+        fnv(data, 64, False), fnv(data, 64, True))))
+    CASES.append(("hexenc", data,
+                  "[" + data.hex() + "]\n"))
+    CASES.append(("b64enc", data, "[" +
+                  base64.b64encode(data).decode() + "]\n"))
+    CASES.append(("b64uenc", data, "[" +
+                  base64.urlsafe_b64encode(data).decode() + "]\n"))
+    if b"\x00" not in data:
+        CASES.append(("hexdec", data.hex().encode(),
+                      "[" + data.decode("latin1") + "]\n"))
+        CASES.append(("hexdec", data.hex().upper().encode(),
+                      "[" + data.decode("latin1") + "]\n"))
+        CASES.append(("b64dec", base64.b64encode(data),
+                      "[" + data.decode("latin1") + "]\n"))
+        CASES.append(("b64udec", base64.urlsafe_b64encode(data),
+                      "[" + data.decode("latin1") + "]\n"))
+# RFC 4648 vectors, hand-pinned.
+for raw, enc in [(b"", ""), (b"f", "Zg=="), (b"fo", "Zm8="),
+                 (b"foo", "Zm9v"), (b"foob", "Zm9vYg=="),
+                 (b"fooba", "Zm9vYmE="), (b"foobar", "Zm9vYmFy")]:
+    CASES.append(("b64enc", raw, "[" + enc + "]\n"))
+    CASES.append(("b64dec", enc.encode(),
+                  "[" + raw.decode() + "]\n"))
+fails = 0
+for mode, data, want in CASES:
+    r = run(mode, data)
+    got = r.stdout.decode("latin1")
+    if r.returncode != 0 or got != want or r.stderr:
+        fails += 1
+        print("FAIL hash %s %r rc=%d want %r got %r err %r"
+              % (mode, data[:40], r.returncode, want[:80],
+                 got[:80], r.stderr))
+# Traps: strict decoding. Python accepts Zh== and Zm9= (nonzero
+# trailing bits) and urlsafe_b64decode accepts +/; here both trap.
+TRAPS = [("hexdec", b"0"), ("hexdec", b"zz"), ("hexdec", b"0x41"),
+         ("hexdec", b"41 "), ("hexdec", b"00"),
+         ("hexdec", b"4100"),
+         ("b64dec", b"Zg"), ("b64dec", b"Zg==="),
+         ("b64dec", b"===="), ("b64dec", b"Zg==Zg=="),
+         ("b64dec", b"Zh=="), ("b64dec", b"Zm9="),
+         ("b64dec", b"Zm 9v"), ("b64dec", b"Zm9-"),
+         ("b64dec", b"AA=="), ("b64dec", b"AAA="),
+         ("b64udec", b"+/8="), ("b64udec", b"Zg"),
+         ("b64udec", b"Zh==")]
+for mode, data in TRAPS:
+    r = run(mode, data)
+    if r.returncode != 1 or not r.stderr or r.stdout:
+        fails += 1
+        print("FAIL hash trap %s %r rc=%d out %r err %r"
+              % (mode, data, r.returncode, r.stdout, r.stderr))
+total = len(CASES) + len(TRAPS)
+print("hash differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+# std/regex.ache is pure Ache with no main of its own; use is by
+# concatenation, so the driver below is the library plus a main
+# taking the mode and pattern from argv and the subject from stdin
+# (stdin carries newlines argv cannot be trusted with). The
+# python block diffs against the re module: spans and groups for
+# search/match/fullmatch, spans for find_all, and re.subn for
+# replace. The corpus is ASCII, where Python codepoint spans are
+# byte spans; the divergences are pinned explicitly instead of
+# hidden: matching here is bytewise with ASCII \d \w \s and
+# boundaries (Python str patterns are Unicode-aware), and
+# backreferences, lookahead, named groups and inline flags are
+# compile errors here where Python accepts them. Pattern errors
+# are values, printed as ERR lines and diffed, not traps.
+cat std/regex.ache > "$T/ache-regex-driver.ache"
+cat >> "$T/ache-regex-driver.ache" <<'EOF'
+
+fn show_match(found: int) {
+    if found != 1 {
+        print(found)
+        return
+    }
+    let mut out = "1"
+    let mut i = 0
+    while i <= regex_group_count() {
+        out = out + " " + str(regex_span_start(i)) + " " +
+            str(regex_span_end(i)) + " [" + regex_group(i) + "]"
+        i = i + 1
+    }
+    print(out)
+}
+
+fn main() -> int {
+    let mode = arg(1)
+    let pattern = arg(2)
+    let s = read_stdin()
+    if regex_compile(pattern) == 0 {
+        print("ERR " + str(regex_error_offset()) + " " +
+            regex_error())
+        return 0
+    }
+    if mode == "search" {
+        show_match(regex_search(s))
+        return 0
+    }
+    if mode == "match" {
+        show_match(regex_match(s))
+        return 0
+    }
+    if mode == "full" {
+        show_match(regex_fullmatch(s))
+        return 0
+    }
+    if mode == "findall" {
+        let n = regex_find_all(s)
+        let mut out = str(n)
+        let mut i = 0
+        while i < n {
+            out = out + " " + str(regex_find_span_start(i)) + " " +
+                str(regex_find_span_end(i)) + " [" +
+                regex_find_item(i) + "]"
+            i = i + 1
+        }
+        print(out)
+        return 0
+    }
+    if mode == "replace" {
+        let r = regex_replace(s, arg(3))
+        print("[" + r + "] " + str(regex_replace_count()))
+        return 0
+    }
+    return 2
+}
+EOF
+check_diff "$T/ache-regex-driver.ache"
+emit_diff "$T/ache-regex-driver.ache"
+"$SEED" emit-c "$T/ache-regex-driver.ache" > "$T/ache-regex-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-regex-driver" "$T/ache-regex-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL regex differential needs python3"; exit 1; }
+python3 - "$T/ache-regex-driver" <<'PYEOF' || { echo "FAIL regex differential"; exit 1; }
+import re, subprocess, sys
+DRIVER = sys.argv[1]
+def run(argv, data):
+    return subprocess.run([DRIVER] + argv, input=data.encode(),
+                          capture_output=True, timeout=30)
+def fmt_match(m):
+    if m is None:
+        return "0\n"
+    out = "1"
+    for i in range(0, (m.re.groups or 0) + 1):
+        lo, hi = m.span(i)
+        out += " %d %d [%s]" % (lo, hi, m.group(i) or "")
+    return out + "\n"
+CASES = []
+def S(p, s): CASES.append(("search", p, s))
+def M(p, s): CASES.append(("match", p, s))
+def F(p, s): CASES.append(("full", p, s))
+def A(p, s): CASES.append(("findall", p, s))
+def R(p, s, r): CASES.append(("replace", p, s, r))
+for p, s in [
+    ("cat", "concatenate"), ("cat", "dog"), ("a.c", "abc"),
+    ("a.c", "a\nc"), ("a.c", "a c"), (r"a\.c", "a.c"),
+    (r"\d+", "abc123def"), (r"\w+", "  hi_1 !"),
+    (r"\s+", "a \t b"), (r"\D+", "123abc456"),
+    (r"\W+", "ab!!cd"), (r"\S+", "  hi there"),
+    ("a*", "baaa"), ("a+", "baaa"), ("a?", "b"), ("a*?", "aaa"),
+    ("a+?", "aaa"), ("<.*>", "<a><b>"), ("<.*?>", "<a><b>"),
+    ("a{2,3}", "aaaa"), ("a{2,3}?", "aaaa"), ("a{2,}", "aaaa"),
+    ("a{,2}", "aaaa"), ("a{2}", "aaaa"), ("(ab)+", "ababab"),
+    ("a|ab", "ab"), ("ab|a", "ab"), ("[abc]+", "cabd"),
+    ("[a-c]+", "xyzabc123"), ("[^a-c]+", "abcXYZ123"),
+    ("[]a]+", "]a]b"), ("[a-]+", "a-a-b"), ("[-a]+", "-a-b"),
+    ("[0-9a-f]+", "zz09afg"), ("[^0-9]+", "123abc456"),
+    ("[.]", "a.b"), ("[*+?]+", "a*+?b"),
+    ("[A-Z][a-z]+", "hello World"), ("^abc", "abcdef"),
+    ("^abc", "xabc"), ("abc$", "xyzabc"), ("abc$", "abc\n"),
+    ("abc$", "abc\n\n"), (r"abc\Z", "abc\n"), ("^$", ""),
+    ("^$", "\n"), (r"\bcat\b", "the cat sat"),
+    (r"\bcat\b", "concatenate"), (r"\Bcat", "concatenate"),
+    ("^a|b$", "xb"), (r"\Aabc", "\nabc"), ("(cat|dog)s?", "dogs"),
+    ("(a|ab)(c|bcd)", "abcd"), ("(a|ab)(c|bcd)(d*)", "abcd"),
+    ("((a)(b))", "ab"), ("(a(b(c)))", "abc"), ("(a+)(a*)", "aaa"),
+    ("(a+?)(a+)", "aaa"), ("(ab|a|b)+", "abab"),
+    ("(?:ab)+c", "ababc"), ("(a)|(b)", "b"), ("(a)?b", "b"),
+    ("(x*)y", "y"), ("()", "abc"), ("(a*)*", "b"),
+    ("(a*)*", "aaa"), ("(a*?)*", "aaa"), ("((a*)*)*", "aaa"),
+    ("(a*)+", "b"), ("(a|)*", "b"), ("a{0}", "aaa"),
+    ("a{0,0}", "aaa"), ("(a{2}){2}", "aaaa"),
+    ("x{3,5}?", "xxxxxx"), (r"[\d]+", "ab12"),
+    (r"[^\d]+", "12ab34"), (r"[\w-]+", "a-b c"),
+    (r"[]]", "a]b"), (r"[^]]+", "abc]d"), (r"a\+b", "a+b"),
+    (r"\(x\)", "(x)"), (r"\x41+", "xAAAy"),
+    ("colou?r", "color"), ("colou?r", "colour"),
+    ("(foo|foobar|fo)", "foobar"), (".*", "hello"), (".*", ""),
+    (".+", "\n"), ("a.c", "a\rc"), ("[a-cx-z]+", "mabxyzq"),
+    ("([a-z]+)@([a-z.]+)", "x bob@mail.com y"),
+    (r"(\d{4})-(\d{2})-(\d{2})", "on 2027-01-01 ok"),
+    ("(a+?)+$", "aaaa"), ("(a*?)*", "aaa"),
+    ("((a)|b)+", "abba"), ("^(a|b)*$", "abba"),
+    ("^(a|b)*$", "abca"), ("z*", "abc"), ("", "abc"),
+    ("|", "abc"), ("a|", "b"), ("|a", "b"),
+    (r"[\]]+", "]]a"), (r"[\-]", "-"), (r"[\^]", "^"),
+    ("a{,}", "a{,}"), ("a{x}", "a{x}"),
+    # Catastrophic for a backtracker, linear here: the NFA must
+    # answer no-match quickly instead of hanging.
+    ("(a+)+$", "a" * 30 + "b"), ("(a|aa)+$", "a" * 30 + "b"),
+    ("(a|a?)+$", "a" * 25 + "b"), ("(a+)+$", "a" * 30),
+]:
+    S(p, s)
+for p, s in [("abc", "abcdef"), ("abc", "xabc"), ("a*", "baaa"),
+             (r"\d+", "123abc"), ("a|ab", "ab")]:
+    M(p, s)
+for p, s in [("a|ab", "ab"), ("a+", "aaa"), ("a+", "aaab"),
+             ("[a-z]+", "hello"), ("a*", ""), ("(a|b)*", "abba")]:
+    F(p, s)
+for p, s in [("a*", "baab"), (r"\d*", "a1b"),
+             (r"\w+", "hello, world_1"), (".", "a\nb"),
+             ("a|ab", "abab"), ("x*", "axx"),
+             (r"\d+", "a1b22c333"), ("a*?", "aaa"),
+             ("(ab)+", "ababab"), ("[aeiou]", "sequoia"),
+             ("^a", "aaa"), ("a$", "aaa"), ("", "ab"),
+             ("z*", "abz")]:
+    A(p, s)
+for p, s, r in [(r"\d+", "a1b22c", "#"), ("(a)(b)", "abab", r"\2\1"),
+                ("x*", "axx", "-"), ("a*", "baab", "-"),
+                (r"\s+", "a  b\tc", " "), ("(a+?)b", "aaab", r"[\1]"),
+                (r"(\w+)@(\w+)", "bob@example", r"\g<2>@\g<1>"),
+                ("a", "aaa", r"\\"), ("a", "aaa", r"\n"),
+                ("(x)?y", "y", r"[\1]"), ("o", "foo bar", "0")]:
+    R(p, s, r)
+fails = 0
+for case in CASES:
+    mode, p, s = case[0], case[1], case[2]
+    argv = [mode, p] + ([case[3]] if mode == "replace" else [])
+    r = run(argv, s)
+    got = r.stdout.decode()
+    if mode == "search":
+        want = fmt_match(re.search(p, s))
+    elif mode == "match":
+        want = fmt_match(re.match(p, s))
+    elif mode == "full":
+        want = fmt_match(re.fullmatch(p, s))
+    elif mode == "findall":
+        ms = list(re.finditer(p, s))
+        want = str(len(ms))
+        for m in ms:
+            want += " %d %d [%s]" % (m.span()[0], m.span()[1],
+                                     m.group())
+        want += "\n"
+    else:
+        out, n = re.subn(p, case[3], s)
+        want = "[%s] %d\n" % (out, n)
+    if r.returncode != 0 or got != want or r.stderr:
+        fails += 1
+        print("FAIL regex %r want %r got %r rc=%d err %r"
+              % (case, want, got, r.returncode, r.stderr))
+# Pattern errors are values: ERR lines with a byte offset, pinned
+# exactly. Python raises re.error for most of these; backreferences,
+# named groups and inline flags are valid Python but outside this
+# subset, and must say so instead of approximating.
+ERRORS = [
+    ("(", "ERR 0 unterminated group\n"),
+    ("[a-", "ERR 0 unterminated character class\n"),
+    ("a**", "ERR 2 multiple repeat\n"),
+    ("*a", "ERR 0 nothing to repeat\n"),
+    ("a\\", "ERR 1 trailing backslash\n"),
+    ("[z-a]", "ERR 0 bad character range: start past end\n"),
+    (r"[\d-x]",
+     "ERR 0 bad character range: class escape as endpoint\n"),
+    ("(?i)a",
+     "ERR 0 unsupported group syntax: only (...) and (?:...)\n"),
+    ("(?P<n>a)",
+     "ERR 0 unsupported group syntax: only (...) and (?:...)\n"),
+    (r"(\w+) \1",
+     "ERR 6 backreferences are not supported "
+     "(not a regular language)\n"),
+    ("a{2,1}", "ERR 0 counted repeat minimum past maximum\n"),
+    ("a)", "ERR 1 unbalanced parenthesis\n"),
+    ("^*", "ERR 0 nothing to repeat\n"),
+    (r"\q", "ERR 0 bad escape\n"),
+]
+for p, want in ERRORS:
+    r = run(["search", p], "x")
+    got = r.stdout.decode()
+    if r.returncode != 0 or got != want or r.stderr:
+        fails += 1
+        print("FAIL regex error %r want %r got %r rc=%d err %r"
+              % (p, want, got, r.returncode, r.stderr))
+total = len(CASES) + len(ERRORS)
+print("regex differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+# std/collections.ache is pure Ache with no main of its own; use
+# is by concatenation, so the driver below is the library plus a
+# main interpreting an op script from stdin (arg(1) picks the
+# structure), printing "<ret> [<snapshot>]" per op so a mismatch
+# localizes to one op. The python block generates seeded random
+# scripts and diffs every line against collections.deque, heapq
+# (with a sequence counter, pinning FIFO ties), an OrderedDict
+# LRU model, a reference union-find (partition only; root identity
+# is implementation-defined) and Python int as a bitset. The
+# divergences are pinned explicitly: deque index/remove report
+# absence as -1/false, priority ties are FIFO, bitset invert is
+# width-bounded, and empty-pop style programmer errors trap --
+# those are pinned in the trap table, one process each, calling
+# the library directly through the driver's trap mode.
+cat std/collections.ache > "$T/ache-collections-driver.ache"
+cat >> "$T/ache-collections-driver.ache" <<'EOF'
+
+fn bstr(b: bool) -> string {
+    if b {
+        return "1"
+    }
+    return "0"
+}
+
+fn snap_deque_int(d: int) -> string {
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < deque_len(d) {
+        push(parts, str(deque_int_get(d, i)))
+        i += 1
+    }
+    return "[" + join(parts, " ") + "]"
+}
+
+fn snap_deque_str(d: int) -> string {
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < deque_len(d) {
+        push(parts, deque_str_get(d, i))
+        i += 1
+    }
+    return "[" + join(parts, " ") + "]"
+}
+
+fn snap_lru(c: int) -> string {
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < lru_len(c) {
+        push(parts, lru_key_at(c, i) + "=" + str(lru_value_at(c, i)))
+        i += 1
+    }
+    return "[" + join(parts, " ") + "] h=" + str(lru_hits(c)) +
+        " m=" + str(lru_misses(c)) + " e=" + str(lru_evictions(c))
+}
+
+fn snap_bitset(h: int) -> string {
+    let mut parts = split("", ",")
+    let mut i = bitset_first(h)
+    while i != -1 {
+        push(parts, str(i))
+        i = bitset_next(h, i)
+    }
+    return "[" + join(parts, " ") + "]"
+}
+
+fn snap_dsu(u: int) -> string {
+    // Canonical partition: groups by root, members ascending,
+    // groups ordered by first member.
+    let n = dsu_len(u)
+    let mut seen = bitset_new()
+    let mut groups = split("", ",")
+    let mut i = 0
+    while i < n {
+        if !bitset_test(seen, i) {
+            let root = dsu_find(u, i)
+            let mut members = split("", ",")
+            let mut j = i
+            while j < n {
+                if dsu_find(u, j) == root {
+                    push(members, str(j))
+                    bitset_set_bit(seen, j)
+                }
+                j += 1
+            }
+            push(groups, join(members, ","))
+        }
+        i += 1
+    }
+    return "[" + join(groups, "|") + "] c=" + str(dsu_components(u))
+}
+
+// Trap cases call the library directly so the trap itself is what
+// the suite observes: rc 1, message on stderr, nothing on stdout.
+fn run_trap(name: string) -> int {
+    if name == "deque_pop" {
+        let d = deque_int_new(-1)
+        print(deque_int_pop(d))
+    } else if name == "deque_popleft" {
+        let d = deque_int_new(-1)
+        print(deque_int_popleft(d))
+    } else if name == "deque_insert_full" {
+        let d = deque_int_new(0)
+        deque_int_insert(d, 0, 1)
+    } else if name == "deque_bad_maxlen" {
+        print(deque_int_new(-2))
+    } else if name == "deque_get_oob" {
+        let d = deque_int_new(-1)
+        deque_int_append(d, 1)
+        print(deque_int_get(d, 1))
+    } else if name == "deque_bad_handle" {
+        print(deque_len(99))
+    } else if name == "deque_wrong_kind" {
+        let d = deque_str_new(-1)
+        deque_int_append(d, 1)
+    } else if name == "deque_str_pop" {
+        let d = deque_str_new(-1)
+        print(deque_str_pop(d))
+    } else if name == "heap_pop" {
+        let h = heap_new()
+        print(heap_pop(h))
+    } else if name == "heap_peek" {
+        let h = heap_new()
+        print(heap_peek(h))
+    } else if name == "heap_replace" {
+        let h = heap_new()
+        print(heap_replace(h, 1))
+    } else if name == "heap_dirty_pop" {
+        let h = heap_new()
+        heap_load_add(h, 1)
+        print(heap_pop(h))
+    } else if name == "heap_wrong_kind" {
+        let h = heap_new_pq()
+        heap_push(h, 1)
+    } else if name == "pq_pop" {
+        let h = heap_new_pq()
+        print(heap_pq_pop(h).item)
+    } else if name == "pq_dirty_push" {
+        let h = heap_new_pq()
+        heap_pq_load_add(h, 1, "a")
+        heap_pq_push(h, 2, "b")
+    } else if name == "dsu_bad_new" {
+        print(dsu_new(-1))
+    } else if name == "dsu_bad_handle" {
+        print(dsu_len(99))
+    } else if name == "lru_bad_cap" {
+        print(lru_new(-2))
+    } else if name == "lru_bad_handle" {
+        print(lru_len(99))
+    } else if name == "bitset_neg_set" {
+        let b = bitset_new()
+        bitset_set_bit(b, -1)
+    } else if name == "bitset_neg_test" {
+        let b = bitset_new()
+        print(bitset_test(b, -64))
+    } else if name == "bitset_neg_invert" {
+        let b = bitset_new()
+        bitset_invert(b, -1)
+    } else if name == "bitset_bad_handle" {
+        print(bitset_count(99))
+    } else {
+        return 2
+    }
+    return 0
+}
+
+fn main() -> int {
+    let mode = arg(1)
+    if mode == "trap" {
+        return run_trap(arg(2))
+    }
+    let rows = split(read_stdin(), "\n")
+    let mut d = 0
+    let mut h = 0
+    let mut u = 0
+    let mut c = 0
+    let mut ba = 0
+    let mut bb = 0
+    if mode == "bitset" {
+        ba = bitset_new()
+        bb = bitset_new()
+    }
+    let mut li = 0
+    while li < len(rows) {
+        let t = fields(rows[li])
+        if len(t) > 0 {
+            let op = t[0]
+            if mode == "deque" {
+                if op == "init" {
+                    d = deque_int_new(parse_int(t[1]))
+                    print("- " + snap_deque_int(d))
+                } else if op == "append" {
+                    deque_int_append(d, parse_int(t[1]))
+                    print("- " + snap_deque_int(d))
+                } else if op == "appendleft" {
+                    deque_int_appendleft(d, parse_int(t[1]))
+                    print("- " + snap_deque_int(d))
+                } else if op == "pop" {
+                    if deque_len(d) == 0 {
+                        print("ERR " + snap_deque_int(d))
+                    } else {
+                        print(str(deque_int_pop(d)) + " " +
+                              snap_deque_int(d))
+                    }
+                } else if op == "popleft" {
+                    if deque_len(d) == 0 {
+                        print("ERR " + snap_deque_int(d))
+                    } else {
+                        print(str(deque_int_popleft(d)) + " " +
+                              snap_deque_int(d))
+                    }
+                } else if op == "get" {
+                    let idx = parse_int(t[1])
+                    let mut norm = idx
+                    if norm < 0 {
+                        norm += deque_len(d)
+                    }
+                    if norm < 0 || norm >= deque_len(d) {
+                        print("ERR " + snap_deque_int(d))
+                    } else {
+                        print(str(deque_int_get(d, idx)) + " " +
+                              snap_deque_int(d))
+                    }
+                } else if op == "set" {
+                    let idx = parse_int(t[1])
+                    let mut norm = idx
+                    if norm < 0 {
+                        norm += deque_len(d)
+                    }
+                    if norm < 0 || norm >= deque_len(d) {
+                        print("ERR " + snap_deque_int(d))
+                    } else {
+                        deque_int_set(d, idx, parse_int(t[2]))
+                        print("- " + snap_deque_int(d))
+                    }
+                } else if op == "insert" {
+                    if deque_maxlen(d) >= 0 &&
+                       deque_len(d) >= deque_maxlen(d) {
+                        print("ERR " + snap_deque_int(d))
+                    } else {
+                        deque_int_insert(d, parse_int(t[1]),
+                                         parse_int(t[2]))
+                        print("- " + snap_deque_int(d))
+                    }
+                } else if op == "rotate" {
+                    deque_rotate(d, parse_int(t[1]))
+                    print("- " + snap_deque_int(d))
+                } else if op == "reverse" {
+                    deque_reverse(d)
+                    print("- " + snap_deque_int(d))
+                } else if op == "clear" {
+                    deque_clear(d)
+                    print("- " + snap_deque_int(d))
+                } else if op == "index" {
+                    print(str(deque_int_index(d, parse_int(t[1]))) +
+                          " " + snap_deque_int(d))
+                } else if op == "count" {
+                    print(str(deque_int_count(d, parse_int(t[1]))) +
+                          " " + snap_deque_int(d))
+                } else if op == "remove" {
+                    print(bstr(deque_int_remove(d, parse_int(t[1]))) +
+                          " " + snap_deque_int(d))
+                } else if op == "extend_self" {
+                    deque_int_extend(d, d)
+                    print("- " + snap_deque_int(d))
+                } else if op == "extendleft_self" {
+                    deque_int_extendleft(d, d)
+                    print("- " + snap_deque_int(d))
+                } else if op == "copy_eq" {
+                    let cp = deque_copy(d)
+                    print(bstr(deque_equal(d, cp)) + " " +
+                          snap_deque_int(d))
+                } else {
+                    return 2
+                }
+            } else if mode == "deque_str" {
+                if op == "init" {
+                    d = deque_str_new(parse_int(t[1]))
+                    print("- " + snap_deque_str(d))
+                } else if op == "append" {
+                    deque_str_append(d, t[1])
+                    print("- " + snap_deque_str(d))
+                } else if op == "appendleft" {
+                    deque_str_appendleft(d, t[1])
+                    print("- " + snap_deque_str(d))
+                } else if op == "pop" {
+                    if deque_len(d) == 0 {
+                        print("ERR " + snap_deque_str(d))
+                    } else {
+                        print(deque_str_pop(d) + " " +
+                              snap_deque_str(d))
+                    }
+                } else if op == "popleft" {
+                    if deque_len(d) == 0 {
+                        print("ERR " + snap_deque_str(d))
+                    } else {
+                        print(deque_str_popleft(d) + " " +
+                              snap_deque_str(d))
+                    }
+                } else if op == "rotate" {
+                    deque_rotate(d, parse_int(t[1]))
+                    print("- " + snap_deque_str(d))
+                } else if op == "index" {
+                    print(str(deque_str_index(d, t[1])) + " " +
+                          snap_deque_str(d))
+                } else if op == "remove" {
+                    print(bstr(deque_str_remove(d, t[1])) + " " +
+                          snap_deque_str(d))
+                } else if op == "extend_self" {
+                    deque_str_extend(d, d)
+                    print("- " + snap_deque_str(d))
+                } else if op == "clear" {
+                    deque_clear(d)
+                    print("- " + snap_deque_str(d))
+                } else {
+                    return 2
+                }
+            } else if mode == "heap" {
+                if op == "init" {
+                    h = heap_new()
+                    print("- len=0")
+                } else if op == "push" {
+                    heap_push(h, parse_int(t[1]))
+                    print("- len=" + str(heap_len(h)) + " peek=" +
+                          str(heap_peek(h)))
+                } else if op == "load" {
+                    heap_load_add(h, parse_int(t[1]))
+                    print("- len=" + str(heap_len(h)))
+                } else if op == "heapify" {
+                    heap_heapify(h)
+                    if heap_len(h) == 0 {
+                        print("- len=0")
+                    } else {
+                        print("- len=" + str(heap_len(h)) + " peek=" +
+                              str(heap_peek(h)))
+                    }
+                } else if op == "pop" {
+                    if heap_len(h) == 0 {
+                        print("ERR len=0")
+                    } else {
+                        let v = heap_pop(h)
+                        if heap_len(h) == 0 {
+                            print(str(v) + " len=0")
+                        } else {
+                            print(str(v) + " len=" +
+                                  str(heap_len(h)) + " peek=" +
+                                  str(heap_peek(h)))
+                        }
+                    }
+                } else if op == "pushpop" {
+                    let v = heap_pushpop(h, parse_int(t[1]))
+                    if heap_len(h) == 0 {
+                        print(str(v) + " len=0")
+                    } else {
+                        print(str(v) + " len=" + str(heap_len(h)) +
+                              " peek=" + str(heap_peek(h)))
+                    }
+                } else if op == "replace" {
+                    if heap_len(h) == 0 {
+                        print("ERR len=0")
+                    } else {
+                        let v = heap_replace(h, parse_int(t[1]))
+                        print(str(v) + " len=" + str(heap_len(h)) +
+                              " peek=" + str(heap_peek(h)))
+                    }
+                } else if op == "drain" {
+                    let mut parts = split("", ",")
+                    while heap_len(h) > 0 {
+                        push(parts, str(heap_pop(h)))
+                    }
+                    print("[" + join(parts, " ") + "] len=0")
+                } else if op == "clear" {
+                    heap_clear(h)
+                    print("- len=0")
+                } else {
+                    return 2
+                }
+            } else if mode == "pq" {
+                if op == "init" {
+                    h = heap_new_pq()
+                    print("- len=0")
+                } else if op == "push" {
+                    heap_pq_push(h, parse_int(t[1]), t[2])
+                    let e = heap_pq_peek(h)
+                    print("- len=" + str(heap_len(h)) + " peek=" +
+                          str(e.priority) + ":" + e.item)
+                } else if op == "load" {
+                    heap_pq_load_add(h, parse_int(t[1]), t[2])
+                    print("- len=" + str(heap_len(h)))
+                } else if op == "heapify" {
+                    heap_heapify(h)
+                    if heap_len(h) == 0 {
+                        print("- len=0")
+                    } else {
+                        let e = heap_pq_peek(h)
+                        print("- len=" + str(heap_len(h)) + " peek=" +
+                              str(e.priority) + ":" + e.item)
+                    }
+                } else if op == "pop" {
+                    if heap_len(h) == 0 {
+                        print("ERR len=0")
+                    } else {
+                        let e = heap_pq_pop(h)
+                        if heap_len(h) == 0 {
+                            print(str(e.priority) + ":" + e.item +
+                                  " len=0")
+                        } else {
+                            let p = heap_pq_peek(h)
+                            print(str(e.priority) + ":" + e.item +
+                                  " len=" + str(heap_len(h)) +
+                                  " peek=" + str(p.priority) + ":" +
+                                  p.item)
+                        }
+                    }
+                } else if op == "pushpop" {
+                    let e = heap_pq_pushpop(h, parse_int(t[1]), t[2])
+                    if heap_len(h) == 0 {
+                        print(str(e.priority) + ":" + e.item +
+                              " len=0")
+                    } else {
+                        let p = heap_pq_peek(h)
+                        print(str(e.priority) + ":" + e.item +
+                              " len=" + str(heap_len(h)) + " peek=" +
+                              str(p.priority) + ":" + p.item)
+                    }
+                } else if op == "replace" {
+                    if heap_len(h) == 0 {
+                        print("ERR len=0")
+                    } else {
+                        let e = heap_pq_replace(h, parse_int(t[1]),
+                                                t[2])
+                        let p = heap_pq_peek(h)
+                        print(str(e.priority) + ":" + e.item +
+                              " len=" + str(heap_len(h)) + " peek=" +
+                              str(p.priority) + ":" + p.item)
+                    }
+                } else if op == "drain" {
+                    let mut parts = split("", ",")
+                    while heap_len(h) > 0 {
+                        let e = heap_pq_pop(h)
+                        push(parts, str(e.priority) + ":" + e.item)
+                    }
+                    print("[" + join(parts, " ") + "] len=0")
+                } else if op == "clear" {
+                    heap_clear(h)
+                    print("- len=0")
+                } else {
+                    return 2
+                }
+            } else if mode == "dsu" {
+                if op == "init" {
+                    u = dsu_new(parse_int(t[1]))
+                    print("- " + snap_dsu(u))
+                } else if op == "add" {
+                    print(str(dsu_add(u)) + " " + snap_dsu(u))
+                } else if op == "ensure" {
+                    print(bstr(dsu_ensure(u, parse_int(t[1]))) + " " +
+                          snap_dsu(u))
+                } else if op == "union" {
+                    print(bstr(dsu_union(u, parse_int(t[1]),
+                                        parse_int(t[2]))) + " " +
+                          snap_dsu(u))
+                } else if op == "connected" {
+                    print(bstr(dsu_connected(u, parse_int(t[1]),
+                                            parse_int(t[2]))) + " " +
+                          snap_dsu(u))
+                } else if op == "find" {
+                    let x = parse_int(t[1])
+                    let r = dsu_find(u, x)
+                    let mut ok = 0
+                    if r >= 0 && dsu_find(u, r) == r {
+                        ok = 1
+                    }
+                    print(bstr(r >= 0) + "/" + str(ok) + " " +
+                          snap_dsu(u))
+                } else if op == "size" {
+                    print(str(dsu_component_size(u,
+                                                 parse_int(t[1]))) +
+                          " " + snap_dsu(u))
+                } else if op == "clear" {
+                    dsu_clear(u)
+                    print("- " + snap_dsu(u))
+                } else {
+                    return 2
+                }
+            } else if mode == "lru" {
+                if op == "init" {
+                    c = lru_new(parse_int(t[1]))
+                    print("- " + snap_lru(c))
+                } else if op == "get" {
+                    let r = lru_get(c, t[1])
+                    print(bstr(r.found) + ":" + str(r.value) + " " +
+                          snap_lru(c))
+                } else if op == "peek" {
+                    let r = lru_peek(c, t[1])
+                    print(bstr(r.found) + ":" + str(r.value) + " " +
+                          snap_lru(c))
+                } else if op == "put" {
+                    print(bstr(lru_put(c, t[1], parse_int(t[2]))) +
+                          " " + snap_lru(c))
+                } else if op == "has" {
+                    print(bstr(lru_has(c, t[1])) + " " + snap_lru(c))
+                } else if op == "remove" {
+                    print(bstr(lru_remove(c, t[1])) + " " +
+                          snap_lru(c))
+                } else if op == "clear" {
+                    lru_clear(c)
+                    print("- " + snap_lru(c))
+                } else {
+                    return 2
+                }
+            } else if mode == "bitset" {
+                if op == "set" {
+                    bitset_set_bit(ba, parse_int(t[1]))
+                    print("- " + snap_bitset(ba))
+                } else if op == "clear_bit" {
+                    bitset_clear_bit(ba, parse_int(t[1]))
+                    print("- " + snap_bitset(ba))
+                } else if op == "flip" {
+                    bitset_flip_bit(ba, parse_int(t[1]))
+                    print("- " + snap_bitset(ba))
+                } else if op == "test" {
+                    print(bstr(bitset_test(ba, parse_int(t[1]))) +
+                          " " + snap_bitset(ba))
+                } else if op == "setb" {
+                    bitset_set_bit(bb, parse_int(t[1]))
+                    print("- " + snap_bitset(ba) + " b=" +
+                          snap_bitset(bb))
+                } else if op == "clearb" {
+                    bitset_clear(bb)
+                    print("- " + snap_bitset(ba) + " b=" +
+                          snap_bitset(bb))
+                } else if op == "and" {
+                    bitset_and(ba, ba, bb)
+                    print("- " + snap_bitset(ba))
+                } else if op == "or" {
+                    bitset_or(ba, ba, bb)
+                    print("- " + snap_bitset(ba))
+                } else if op == "xor" {
+                    bitset_xor(ba, ba, bb)
+                    print("- " + snap_bitset(ba))
+                } else if op == "andnot" {
+                    bitset_andnot(ba, ba, bb)
+                    print("- " + snap_bitset(ba))
+                } else if op == "invert" {
+                    bitset_invert(ba, parse_int(t[1]))
+                    print("- " + snap_bitset(ba))
+                } else if op == "count" {
+                    print(str(bitset_count(ba)) + " " +
+                          snap_bitset(ba))
+                } else if op == "all" {
+                    print(bstr(bitset_all(ba, parse_int(t[1]))) +
+                          " " + snap_bitset(ba))
+                } else if op == "subset" {
+                    print(bstr(bitset_subset(ba, bb)) + " " +
+                          snap_bitset(ba))
+                } else if op == "disjoint" {
+                    print(bstr(bitset_disjoint(ba, bb)) + " " +
+                          snap_bitset(ba))
+                } else if op == "clear" {
+                    bitset_clear(ba)
+                    print("- " + snap_bitset(ba))
+                } else if op == "tostr" {
+                    print(bitset_to_string(ba) + " " +
+                          snap_bitset(ba))
+                } else {
+                    return 2
+                }
+            } else {
+                return 2
+            }
+        }
+        li += 1
+    }
+    return 0
+}
+EOF
+check_diff "$T/ache-collections-driver.ache"
+emit_diff "$T/ache-collections-driver.ache"
+"$SEED" emit-c "$T/ache-collections-driver.ache" > "$T/ache-collections-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-collections-driver" "$T/ache-collections-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL collections differential needs python3"; exit 1; }
+python3 - "$T/ache-collections-driver" <<'PYEOF' || { echo "FAIL collections differential"; exit 1; }
+import heapq, random, subprocess, sys
+from collections import deque, OrderedDict
+DRIVER = sys.argv[1]
+fails = 0
+total = 0
+
+def run_script(mode, ops, want_lines, label):
+    global fails, total
+    total += 1
+    script = "\n".join(ops) + "\n"
+    r = subprocess.run([DRIVER, mode], input=script.encode(),
+                       capture_output=True, timeout=30)
+    got = r.stdout.decode().splitlines()
+    if r.returncode != 0 or r.stderr or got != want_lines:
+        fails += 1
+        print("FAIL collections %s %s rc=%d err %r" %
+              (mode, label, r.returncode, r.stderr[:200]))
+        for i in range(max(len(got), len(want_lines))):
+            g = got[i] if i < len(got) else "<missing>"
+            w = want_lines[i] if i < len(want_lines) else "<extra>"
+            if g != w:
+                print("  op %d %r want %r got %r" %
+                      (i, ops[i] if i < len(ops) else "?", w, g))
+                break
+
+def snap_list(xs):
+    return "[" + " ".join(str(x) for x in xs) + "]"
+
+# ---- deque (int) ----
+def deque_script(rng, maxlen, nops):
+    d = deque(maxlen=None if maxlen < 0 else maxlen)
+    ops = ["init %d" % maxlen]
+    want = ["- []"]
+    for _ in range(nops):
+        r = rng.random()
+        if r < 0.30:
+            v = rng.randrange(10)
+            ops.append("append %d" % v); d.append(v); ret = "-"
+        elif r < 0.50:
+            v = rng.randrange(10)
+            ops.append("appendleft %d" % v); d.appendleft(v); ret = "-"
+        elif r < 0.62:
+            ops.append("pop")
+            ret = str(d.pop()) if d else "ERR"
+        elif r < 0.74:
+            ops.append("popleft")
+            ret = str(d.popleft()) if d else "ERR"
+        elif r < 0.78:
+            k = rng.randrange(-7, 8)
+            ops.append("rotate %d" % k); d.rotate(k); ret = "-"
+        elif r < 0.81:
+            ops.append("reverse"); d.reverse(); ret = "-"
+        elif r < 0.85:
+            v = rng.randrange(10)
+            ops.append("index %d" % v)
+            ret = str(d.index(v)) if v in d else "-1"
+        elif r < 0.88:
+            v = rng.randrange(10)
+            ops.append("count %d" % v); ret = str(d.count(v))
+        elif r < 0.92:
+            v = rng.randrange(10)
+            ops.append("remove %d" % v)
+            if v in d:
+                d.remove(v); ret = "1"
+            else:
+                ret = "0"
+        elif r < 0.95:
+            i = rng.randrange(-len(d) - 2, len(d) + 3)
+            v = rng.randrange(10)
+            ops.append("insert %d %d" % (i, v))
+            if maxlen >= 0 and len(d) >= maxlen:
+                ret = "ERR"
+            else:
+                d.insert(i, v); ret = "-"
+        elif r < 0.97:
+            i = rng.randrange(-len(d) - 2, len(d) + 2)
+            ops.append("get %d" % i)
+            try:
+                ret = str(d[i])
+            except IndexError:
+                ret = "ERR"
+        elif r < 0.98:
+            ops.append("extend_self"); d.extend(list(d)); ret = "-"
+        elif r < 0.99:
+            ops.append("extendleft_self")
+            d.extendleft(list(d)); ret = "-"
+        else:
+            ops.append("copy_eq"); ret = "1"
+        want.append("%s %s" % (ret, snap_list(d)))
+    ops.append("clear"); want.append("- []")
+    return ops, want
+
+for si, maxlen in enumerate([-1, 0, 1, 2, 3, 8, -1, 5]):
+    rng = random.Random(20270101 + si)
+    ops, want = deque_script(rng, maxlen, 200)
+    run_script("deque", ops, want, "random%d" % si)
+
+# Hand: growth while wrapped, rotate extremes, self-extend bounded.
+ops = ["init -1"] + ["append %d" % i for i in range(20)] + \
+      ["popleft"] * 15 + ["append %d" % i for i in range(20, 40)] + \
+      ["rotate 9223372036854775807", "rotate -9223372036854775808",
+       "get -1", "get 0", "insert -100 99", "insert 100 98",
+       "index 99", "remove 99", "copy_eq"]
+d = deque()
+want = ["- []"]
+for i in range(20):
+    d.append(i); want.append("- " + snap_list(d))
+for _ in range(15):
+    v = d.popleft(); want.append("%d %s" % (v, snap_list(d)))
+for i in range(20, 40):
+    d.append(i); want.append("- " + snap_list(d))
+d.rotate(9223372036854775807); want.append("- " + snap_list(d))
+d.rotate(-9223372036854775808); want.append("- " + snap_list(d))
+want.append("%d %s" % (d[-1], snap_list(d)))
+want.append("%d %s" % (d[0], snap_list(d)))
+d.insert(-100, 99); want.append("- " + snap_list(d))
+d.insert(100, 98); want.append("- " + snap_list(d))
+want.append("%d %s" % (d.index(99), snap_list(d)))
+d.remove(99); want.append("1 " + snap_list(d))
+want.append("1 " + snap_list(d))
+run_script("deque", ops, want, "hand-wrap")
+
+for maxlen, seq in [(3, [1, 2]), (3, [1, 2, 3]), (0, [1]), (1, [7])]:
+    for ext in ["extend_self", "extendleft_self"]:
+        d = deque(seq, maxlen=maxlen)
+        ops = ["init %d" % maxlen] + ["append %d" % v for v in seq]
+        dd = deque(maxlen=maxlen)
+        want = ["- []"]
+        for v in seq:
+            dd.append(v); want.append("- " + snap_list(dd))
+        if ext == "extend_self":
+            dd.extend(list(dd))
+        else:
+            dd.extendleft(list(dd))
+        ops.append(ext); want.append("- " + snap_list(dd))
+        run_script("deque", ops, want, "self-%s-%d" % (ext, maxlen))
+
+# ---- deque (string) ----
+def deque_str_script(rng, maxlen, nops):
+    pool = ["a", "bb", "ccc", "a", "x"]
+    d = deque(maxlen=None if maxlen < 0 else maxlen)
+    ops = ["init %d" % maxlen]; want = ["- []"]
+    for _ in range(nops):
+        r = rng.random()
+        if r < 0.35:
+            v = rng.choice(pool)
+            ops.append("append " + v); d.append(v); ret = "-"
+        elif r < 0.55:
+            v = rng.choice(pool)
+            ops.append("appendleft " + v); d.appendleft(v); ret = "-"
+        elif r < 0.70:
+            ops.append("pop"); ret = d.pop() if d else "ERR"
+        elif r < 0.85:
+            ops.append("popleft"); ret = d.popleft() if d else "ERR"
+        elif r < 0.90:
+            k = rng.randrange(-5, 6)
+            ops.append("rotate %d" % k); d.rotate(k); ret = "-"
+        elif r < 0.95:
+            v = rng.choice(pool)
+            ops.append("index " + v)
+            ret = str(d.index(v)) if v in d else "-1"
+        else:
+            v = rng.choice(pool)
+            ops.append("remove " + v)
+            if v in d:
+                d.remove(v); ret = "1"
+            else:
+                ret = "0"
+        want.append("%s %s" % (ret, snap_list(d)))
+    return ops, want
+
+for si, maxlen in enumerate([-1, 3, 0]):
+    rng = random.Random(20270201 + si)
+    ops, want = deque_str_script(rng, maxlen, 150)
+    run_script("deque_str", ops, want, "random%d" % si)
+
+# ---- heap (int) ----
+def heap_line(ret, h):
+    if h:
+        return "%s len=%d peek=%d" % (ret, len(h), h[0])
+    return "%s len=0" % ret
+
+# Bulk loads come in bursts followed by heapify: touching a dirty
+# heap any other way traps in the library, by design.
+def heap_script2(rng, nops):
+    h = []
+    ops = ["init"]; want = ["- len=0"]
+    i = 0
+    while i < nops:
+        r = rng.random()
+        if r < 0.15:
+            # bulk load burst then heapify
+            for _ in range(rng.randrange(1, 8)):
+                v = rng.randrange(-5, 20)
+                ops.append("load %d" % v); h.append(v)
+                want.append("- len=%d" % len(h)); i += 1
+            ops.append("heapify"); heapq.heapify(h)
+            want.append(heap_line("-", h)); i += 1
+            continue
+        if r < 0.55:
+            v = rng.choice([rng.randrange(-5, 20), -9223372036854775808,
+                            9223372036854775807, 0])
+            ops.append("push %d" % v); heapq.heappush(h, v)
+            want.append(heap_line("-", h))
+        elif r < 0.75:
+            ops.append("pop")
+            want.append(heap_line(str(heapq.heappop(h)), h) if h
+                        else "ERR len=0")
+        elif r < 0.85:
+            v = rng.randrange(-5, 20)
+            ops.append("pushpop %d" % v)
+            want.append(heap_line(str(heapq.heappushpop(h, v)), h))
+        elif r < 0.95:
+            v = rng.randrange(-5, 20)
+            ops.append("replace %d" % v)
+            want.append(heap_line(str(heapq.heapreplace(h, v)), h)
+                        if h else "ERR len=0")
+        else:
+            ops.append("clear"); h = []
+            want.append("- len=0")
+        i += 1
+    ops.append("drain")
+    out = []
+    while h:
+        out.append(heapq.heappop(h))
+    want.append("%s len=0" % snap_list(out))
+    return ops, want
+
+for si in range(6):
+    rng = random.Random(20270301 + si)
+    ops, want = heap_script2(rng, 200)
+    run_script("heap", ops, want, "random%d" % si)
+
+# ---- priority queue: oracle (prio, seq, item), FIFO ties ----
+def pq_line(ret, h):
+    if h:
+        return "%s len=%d peek=%d:%s" % (ret, len(h), h[0][0], h[0][2])
+    return "%s len=0" % ret
+
+def pq_script(rng, nops):
+    h = []; seq = 0
+    ops = ["init"]; want = ["- len=0"]
+    i = 0
+    while i < nops:
+        r = rng.random()
+        if r < 0.15:
+            for _ in range(rng.randrange(1, 8)):
+                p = rng.randrange(4); it = rng.choice("abcdef")
+                ops.append("load %d %s" % (p, it))
+                h.append((p, seq, it)); seq += 1
+                want.append("- len=%d" % len(h)); i += 1
+            ops.append("heapify"); heapq.heapify(h)
+            want.append(pq_line("-", h)); i += 1
+            continue
+        if r < 0.55:
+            p = rng.randrange(4); it = rng.choice("abcdef")
+            ops.append("push %d %s" % (p, it))
+            heapq.heappush(h, (p, seq, it)); seq += 1
+            want.append(pq_line("-", h))
+        elif r < 0.75:
+            ops.append("pop")
+            if h:
+                e = heapq.heappop(h)
+                want.append(pq_line("%d:%s" % (e[0], e[2]), h))
+            else:
+                want.append("ERR len=0")
+        elif r < 0.85:
+            p = rng.randrange(4); it = rng.choice("abcdef")
+            ops.append("pushpop %d %s" % (p, it))
+            e = heapq.heappushpop(h, (p, seq, it)); seq += 1
+            want.append(pq_line("%d:%s" % (e[0], e[2]), h))
+        elif r < 0.95:
+            p = rng.randrange(4); it = rng.choice("abcdef")
+            ops.append("replace %d %s" % (p, it))
+            if h:
+                e = heapq.heapreplace(h, (p, seq, it)); seq += 1
+                want.append(pq_line("%d:%s" % (e[0], e[2]), h))
+            else:
+                want.append("ERR len=0")
+        else:
+            ops.append("clear"); h = []; seq = 0
+            want.append("- len=0")
+        i += 1
+    ops.append("drain")
+    out = []
+    while h:
+        e = heapq.heappop(h); out.append("%d:%s" % (e[0], e[2]))
+    want.append("%s len=0" % snap_list(out))
+    return ops, want
+
+for si in range(6):
+    rng = random.Random(20270401 + si)
+    ops, want = pq_script(rng, 200)
+    run_script("pq", ops, want, "random%d" % si)
+
+# Tie torture: equal priorities, reverse-alpha items -> FIFO.
+ops = ["init", "push 1 b", "push 1 a", "push 1 c", "drain"]
+want = ["- len=0", "- len=1 peek=1:b", "- len=2 peek=1:b",
+        "- len=3 peek=1:b", "[1:b 1:a 1:c] len=0"]
+run_script("pq", ops, want, "tie-fifo")
+
+# ---- DSU: partition oracle ----
+class UF:
+    def __init__(self, n):
+        self.p = list(range(n)); self.s = [1] * n; self.c = n
+    def find(self, x):
+        if not 0 <= x < len(self.p):
+            return -1
+        r = x
+        while self.p[r] != r:
+            r = self.p[r]
+        while self.p[x] != r:
+            self.p[x], x = r, self.p[x]
+        return r
+    def union(self, a, b):
+        if not (0 <= a < len(self.p) and 0 <= b < len(self.p)):
+            return 0
+        ra, rb = self.find(a), self.find(b)
+        if ra == rb:
+            return 0
+        if self.s[ra] < self.s[rb] or \
+           (self.s[ra] == self.s[rb] and rb < ra):
+            ra, rb = rb, ra
+        self.p[rb] = ra; self.s[ra] += self.s[rb]; self.s[rb] = 0
+        self.c -= 1
+        return 1
+
+def snap_uf(u):
+    groups = {}
+    for i in range(len(u.p)):
+        groups.setdefault(u.find(i), []).append(i)
+    parts = sorted(groups.values(), key=lambda g: g[0])
+    return "[" + "|".join(",".join(str(x) for x in g)
+                           for g in parts) + "] c=%d" % u.c
+
+def dsu_script(rng, n0, nops):
+    u = UF(n0)
+    ops = ["init %d" % n0]; want = ["- " + snap_uf(u)]
+    for _ in range(nops):
+        n = len(u.p)
+        r = rng.random()
+        if r < 0.45:
+            a = rng.randrange(-2, n + 2); b = rng.randrange(-2, n + 2)
+            ops.append("union %d %d" % (a, b))
+            ret = str(u.union(a, b))
+        elif r < 0.60:
+            a = rng.randrange(-2, n + 2); b = rng.randrange(-2, n + 2)
+            ops.append("connected %d %d" % (a, b))
+            ok = 0 <= a < n and 0 <= b < n and u.find(a) == u.find(b)
+            ret = "1" if ok else "0"
+        elif r < 0.70:
+            a = rng.randrange(-2, n + 2)
+            ops.append("size %d" % a)
+            ret = str(u.s[u.find(a)]) if 0 <= a < n else "-1"
+        elif r < 0.78:
+            a = rng.randrange(-2, n + 2)
+            ops.append("find %d" % a)
+            ret = "1/1" if 0 <= a < n else "0/0"
+        elif r < 0.88:
+            ops.append("add")
+            ret = str(len(u.p))
+            u.p.append(len(u.p)); u.s.append(1); u.c += 1
+        elif r < 0.96:
+            k = rng.randrange(-1, n + 6)
+            ops.append("ensure %d" % k)
+            if k < 0:
+                ret = "0"
+            else:
+                while len(u.p) < k:
+                    u.p.append(len(u.p)); u.s.append(1); u.c += 1
+                ret = "1"
+        else:
+            ops.append("clear")
+            u = UF(0); ret = "-"
+        want.append("%s %s" % (ret, snap_uf(u)))
+    return ops, want
+
+for si, n0 in enumerate([0, 1, 5, 16, 16]):
+    rng = random.Random(20270501 + si)
+    ops, want = dsu_script(rng, n0, 200)
+    run_script("dsu", ops, want, "random%d" % si)
+
+# Kruskal hand case.
+ops = ["init 5", "union 0 1", "union 1 2", "union 0 2",
+       "union 2 3", "union 3 4", "union 1 4", "size 0"]
+u = UF(5); want = ["- " + snap_uf(u)]
+for a, b in [(0, 1), (1, 2), (0, 2), (2, 3), (3, 4), (1, 4)]:
+    want.append("%d %s" % (u.union(a, b), snap_uf(u)))
+want.append("5 " + snap_uf(u))
+run_script("dsu", ops, want, "kruskal")
+
+# ---- LRU: OrderedDict oracle ----
+class LRU:
+    def __init__(self, cap):
+        self.cap = cap; self.d = OrderedDict()
+        self.h = self.m = self.e = 0
+    def get(self, k):
+        if k in self.d:
+            self.h += 1; self.d.move_to_end(k)
+            return "1:%d" % self.d[k]
+        self.m += 1
+        return "0:0"
+    def peek(self, k):
+        return "1:%d" % self.d[k] if k in self.d else "0:0"
+    def put(self, k, v):
+        if self.cap == 0:
+            return "0"
+        self.d[k] = v; self.d.move_to_end(k)
+        if self.cap > 0 and len(self.d) > self.cap:
+            self.d.popitem(last=False); self.e += 1
+        return "1"
+    def snap(self):
+        inner = " ".join("%s=%d" % kv for kv in self.d.items())
+        return "[%s] h=%d m=%d e=%d" % (inner, self.h, self.m, self.e)
+
+def lru_script(rng, cap, nops):
+    c = LRU(cap)
+    pool = ["k%d" % i for i in range(max(3, (cap if cap > 0 else 4) * 3))]
+    ops = ["init %d" % cap]; want = ["- " + c.snap()]
+    for _ in range(nops):
+        r = rng.random(); k = rng.choice(pool)
+        if r < 0.45:
+            ops.append("get " + k); ret = c.get(k)
+        elif r < 0.85:
+            v = rng.choice([0, -1, rng.randrange(100)])
+            ops.append("put %s %d" % (k, v)); ret = c.put(k, v)
+        elif r < 0.90:
+            ops.append("peek " + k); ret = c.peek(k)
+        elif r < 0.94:
+            ops.append("has " + k); ret = "1" if k in c.d else "0"
+        elif r < 0.98:
+            ops.append("remove " + k)
+            if k in c.d:
+                del c.d[k]; ret = "1"
+            else:
+                ret = "0"
+        else:
+            ops.append("clear")
+            c.d.clear(); c.h = c.m = c.e = 0; ret = "-"
+        want.append("%s %s" % (ret, c.snap()))
+    return ops, want
+
+for si, cap in enumerate([0, 1, 2, 3, 5, 16, -1]):
+    rng = random.Random(20270601 + si)
+    ops, want = lru_script(rng, cap, 300)
+    run_script("lru", ops, want, "random%d" % si)
+
+# Tombstone stress: cap 3, 2000 distinct keys.
+ops = ["init 3"]; c = LRU(3); want = ["- " + c.snap()]
+for i in range(2000):
+    k = "key%d" % i
+    ops.append("put %s %d" % (k, i)); want.append("%s %s" % (c.put(k, i), c.snap()))
+    if i % 97 == 0:
+        ops.append("get key0"); want.append("%s %s" % (c.get("key0"), c.snap()))
+        ops.append("get " + k); want.append("%s %s" % (c.get(k), c.snap()))
+run_script("lru", ops, want, "tombstone")
+
+# ---- bitset: Python int oracle ----
+def snap_bits(x):
+    idx = [i for i in range(x.bit_length()) if (x >> i) & 1]
+    return snap_list(idx)
+
+def bitset_script(rng, nops):
+    a = 0; b = 0
+    ops = []; want = []
+    bounds = [0, 1, 62, 63, 64, 65, 127, 128, 129, 199, 200, 1000]
+    for _ in range(nops):
+        r = rng.random()
+        i = rng.choice(bounds) if rng.random() < 0.5 else rng.randrange(220)
+        if r < 0.30:
+            ops.append("set %d" % i); a |= 1 << i; ret = "-"
+            want.append("%s %s" % (ret, snap_bits(a)))
+        elif r < 0.42:
+            ops.append("clear_bit %d" % i); a &= ~(1 << i)
+            want.append("- " + snap_bits(a))
+        elif r < 0.54:
+            ops.append("flip %d" % i); a ^= 1 << i
+            want.append("- " + snap_bits(a))
+        elif r < 0.62:
+            ops.append("test %d" % i)
+            want.append("%d %s" % ((a >> i) & 1, snap_bits(a)))
+        elif r < 0.72:
+            ops.append("setb %d" % i); b |= 1 << i
+            want.append("- %s b=%s" % (snap_bits(a), snap_bits(b)))
+        elif r < 0.76:
+            ops.append("clearb"); b = 0
+            want.append("- %s b=%s" % (snap_bits(a), snap_bits(b)))
+        elif r < 0.84:
+            op = rng.choice(["and", "or", "xor", "andnot"])
+            ops.append(op)
+            a = {"and": a & b, "or": a | b, "xor": a ^ b,
+                 "andnot": a & ~b}[op]
+            want.append("- " + snap_bits(a))
+        elif r < 0.88:
+            n = rng.choice([0, 1, 63, 64, 65, 128, 201])
+            ops.append("invert %d" % n)
+            a = (a ^ ((1 << n) - 1)) & ((1 << n) - 1) if n else 0
+            want.append("- " + snap_bits(a))
+        elif r < 0.92:
+            ops.append("count")
+            want.append("%d %s" % (a.bit_count(), snap_bits(a)))
+        elif r < 0.95:
+            n = rng.choice([0, 1, 64, 65, 200])
+            ops.append("all %d" % n)
+            ok = a & ((1 << n) - 1) == (1 << n) - 1 if n else True
+            want.append("%d %s" % (1 if ok else 0, snap_bits(a)))
+        elif r < 0.97:
+            ops.append("subset")
+            want.append("%d %s" % (1 if a | b == b else 0, snap_bits(a)))
+        elif r < 0.99:
+            ops.append("disjoint")
+            want.append("%d %s" % (1 if a & b == 0 else 0, snap_bits(a)))
+        else:
+            ops.append("tostr")
+            want.append("%s %s" % (bin(a)[2:], snap_bits(a)))
+    return ops, want
+
+for si in range(6):
+    rng = random.Random(20270701 + si)
+    ops, want = bitset_script(rng, 200)
+    run_script("bitset", ops, want, "random%d" % si)
+
+# ---- traps: one process each, rc=1, stderr, empty stdout ----
+TRAPS = ["deque_pop", "deque_popleft", "deque_insert_full",
+         "deque_bad_maxlen", "deque_get_oob", "deque_bad_handle",
+         "deque_wrong_kind", "deque_str_pop", "heap_pop",
+         "heap_peek", "heap_replace", "heap_dirty_pop",
+         "heap_wrong_kind", "pq_pop", "pq_dirty_push",
+         "dsu_bad_new", "dsu_bad_handle", "lru_bad_cap",
+         "lru_bad_handle", "bitset_neg_set", "bitset_neg_test",
+         "bitset_neg_invert", "bitset_bad_handle"]
+for name in TRAPS:
+    total += 1
+    r = subprocess.run([DRIVER, "trap", name], input=b"",
+                       capture_output=True, timeout=30)
+    if r.returncode != 1 or not r.stderr or r.stdout:
+        fails += 1
+        print("FAIL collections trap %s rc=%d out %r err %r"
+              % (name, r.returncode, r.stdout, r.stderr))
+
+print("collections differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+# std/encoding.ache is pure Ache with no main of its own; use is
+# by concatenation, so the driver below is the library plus a main
+# taking a mode and one argument. Byte-string inputs travel as hex
+# (argv cannot carry arbitrary bytes, and Ache strings cannot hold
+# NUL, so the corpus excludes NUL bytes -- the NUL-result errors
+# are pinned through the decoders instead). Results print in a
+# canonical form: "ok <hex>" for string results, "err <offset>
+# <message>" for failures, so the python block diffs byte-exact
+# against base64, bytes.hex, urllib.parse, strict UTF-8 decoding
+# and a reference LEB128. Where encoding.ache is deliberately
+# stricter than Python (canonical base64 trailing bits, bare %
+# in percent-decoding, non-canonical varints), the expected error
+# and offset are pinned in tables, not derived from Python.
+cat std/encoding.ache > "$T/ache-encoding-driver.ache"
+cat >> "$T/ache-encoding-driver.ache" <<'EOF'
+
+fn show_result(r: EncResult) {
+    if r.ok {
+        print("ok " + enc_hex_encode(r.value))
+    } else {
+        print("err " + str(r.offset) + " " + r.error)
+    }
+}
+
+fn show_int_result(r: EncIntResult) {
+    if r.ok {
+        print("ok " + str(r.value) + " " + str(r.next))
+    } else {
+        print("err " + str(r.offset) + " " + r.error)
+    }
+}
+
+fn input_bytes(hex: string) -> string {
+    let r = enc_hex_decode(hex)
+    if !r.ok {
+        eprint("driver input is not hex")
+        exit(2)
+    }
+    return r.value
+}
+
+fn main() {
+    let mode = arg(1)
+    let a = arg(2)
+    if mode == "hex-enc" {
+        print(enc_hex_encode(input_bytes(a)))
+    } else if mode == "hex-enc-up" {
+        print(enc_hex_encode_upper(input_bytes(a)))
+    } else if mode == "hex-dec" {
+        show_result(enc_hex_decode(a))
+    } else if mode == "b64-enc" {
+        print(enc_base64_encode(input_bytes(a)))
+    } else if mode == "b64url-enc" {
+        print(enc_base64url_encode(input_bytes(a)))
+    } else if mode == "b64url-enc-nopad" {
+        print(enc_base64url_encode_nopad(input_bytes(a)))
+    } else if mode == "b64-dec" {
+        show_result(enc_base64_decode(a))
+    } else if mode == "b64url-dec" {
+        show_result(enc_base64url_decode(a))
+    } else if mode == "b64url-dec-nopad" {
+        show_result(enc_base64url_decode_nopad(a))
+    } else if mode == "url-enc" {
+        print(enc_url_encode(input_bytes(a)))
+    } else if mode == "form-enc" {
+        print(enc_form_encode(input_bytes(a)))
+    } else if mode == "url-dec" {
+        show_result(enc_url_decode(a))
+    } else if mode == "form-dec" {
+        show_result(enc_form_decode(a))
+    } else if mode == "utf8" {
+        let s = input_bytes(a)
+        let c = enc_utf8_count(s)
+        if c.ok {
+            print("ok " + str(c.value))
+        } else {
+            print("err " + str(c.offset) + " " + c.error)
+        }
+        print(enc_utf8_error_offset(s))
+        if enc_utf8_valid(s) {
+            print(1)
+        } else {
+            print(0)
+        }
+    } else if mode == "utf8-enc" {
+        show_result(enc_utf8_encode(parse_int(a)))
+    } else if mode == "utf8-at" {
+        let r = enc_utf8_decode_at(input_bytes(a), parse_int(arg(3)))
+        if r.ok {
+            print("ok " + str(r.codepoint) + " " + str(r.width))
+        } else {
+            print("err " + str(r.offset) + " " + r.error)
+        }
+    } else if mode == "varint-enc" {
+        show_result(enc_varint_encode(parse_int(a)))
+    } else if mode == "svarint-enc" {
+        show_result(enc_svarint_encode(parse_int(a)))
+    } else if mode == "varint-dec" {
+        show_int_result(enc_varint_decode(input_bytes(a),
+            parse_int(arg(3))))
+    } else if mode == "svarint-dec" {
+        show_int_result(enc_svarint_decode(input_bytes(a),
+            parse_int(arg(3))))
+    } else if mode == "zigzag-enc" {
+        print(enc_zigzag_encode(parse_int(a)))
+    } else if mode == "zigzag-dec" {
+        print(enc_zigzag_decode(parse_int(a)))
+    } else {
+        eprint("unknown mode")
+        exit(2)
+    }
+}
+EOF
+check_diff "$T/ache-encoding-driver.ache"
+emit_diff "$T/ache-encoding-driver.ache"
+"$SEED" emit-c "$T/ache-encoding-driver.ache" > "$T/ache-encoding-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-encoding-driver" "$T/ache-encoding-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL encoding differential needs python3"; exit 1; }
+python3 - "$T/ache-encoding-driver" <<'PYEOF' || { echo "FAIL encoding differential"; exit 1; }
+import base64, random, subprocess, sys
+from urllib.parse import quote, quote_plus
+
+DRIVER = sys.argv[1]
+total = 0
+fails = 0
+
+def run(mode, a, extra=None):
+    argv = [DRIVER, mode, a]
+    if extra is not None:
+        argv.append(str(extra))
+    r = subprocess.run(argv, capture_output=True, timeout=30)
+    return r.returncode, r.stdout.decode(), r.stderr.decode()
+
+def check(label, got, want):
+    global total, fails
+    total += 1
+    if got != want:
+        fails += 1
+        print("FAIL encoding %s want %r got %r" % (label, want, got))
+
+def ok_hex(data):
+    return "ok " + data.hex() + "\n"
+
+# Encode/decode round trips against Python on fixed and seeded
+# random inputs (no NUL bytes: Ache strings cannot hold them).
+inputs = [b"", b"f", b"fo", b"foo", b"foob", b"fooba", b"foobar",
+          b"hello", b"hello?", b"\xfb\xff\xfe", b"a b+c/d~e_f.g-h",
+          "héllo wörld".encode(), bytes(range(1, 256)),
+          b"\x01\x02\x03" * 40]
+rng = random.Random(20270101)
+for _ in range(60):
+    n = rng.randrange(0, 65)
+    inputs.append(bytes(rng.randrange(1, 256) for _ in range(n)))
+
+for data in inputs:
+    hx = data.hex()
+    check("hex-enc %s" % hx[:16], run("hex-enc", hx),
+          (0, data.hex() + "\n", ""))
+    check("hex-enc-up %s" % hx[:16], run("hex-enc-up", hx),
+          (0, data.hex().upper() + "\n", ""))
+    check("hex-dec %s" % hx[:16], run("hex-dec", data.hex().upper()),
+          (0, ok_hex(data), ""))
+    b64 = base64.b64encode(data).decode()
+    check("b64-enc %s" % hx[:16], run("b64-enc", hx), (0, b64 + "\n", ""))
+    check("b64-dec %s" % hx[:16], run("b64-dec", b64),
+          (0, ok_hex(data), ""))
+    b64u = base64.urlsafe_b64encode(data).decode()
+    check("b64url-enc %s" % hx[:16], run("b64url-enc", hx),
+          (0, b64u + "\n", ""))
+    check("b64url-dec %s" % hx[:16], run("b64url-dec", b64u),
+          (0, ok_hex(data), ""))
+    nopad = b64u.rstrip("=")
+    check("b64url-enc-nopad %s" % hx[:16],
+          run("b64url-enc-nopad", hx), (0, nopad + "\n", ""))
+    check("b64url-dec-nopad %s" % hx[:16],
+          run("b64url-dec-nopad", nopad), (0, ok_hex(data), ""))
+    check("url-enc %s" % hx[:16], run("url-enc", hx),
+          (0, quote(data, safe="") + "\n", ""))
+    check("form-enc %s" % hx[:16], run("form-enc", hx),
+          (0, quote_plus(data, safe="") + "\n", ""))
+    check("url-dec %s" % hx[:16], run("url-dec", quote(data, safe="")),
+          (0, ok_hex(data), ""))
+    check("form-dec %s" % hx[:16],
+          run("form-dec", quote_plus(data, safe="")),
+          (0, ok_hex(data), ""))
+
+# Strict-decoder errors: message and byte offset pinned.
+ERRORS = [
+    ("hex-dec", "abc", "err 2 odd length\n"),
+    ("hex-dec", "61zz", "err 2 invalid hex character\n"),
+    ("hex-dec", "6g", "err 1 invalid hex character\n"),
+    ("hex-dec", "00", "err 0 result contains a NUL byte\n"),
+    ("hex-dec", "6100", "err 2 result contains a NUL byte\n"),
+    ("hex-dec", "0x61", "err 1 invalid hex character\n"),
+    ("hex-dec", "61 6", "err 2 invalid hex character\n"),
+    ("b64-dec", "aGVsbG8", "err 7 length is not a multiple of 4\n"),
+    ("b64-dec", "aGVs bG8=", "err 9 length is not a multiple of 4\n"),
+    ("b64-dec", "aGVsbG8*", "err 7 invalid base64 character\n"),
+    ("b64-dec", "aGVsbG8-", "err 7 invalid base64 character\n"),
+    ("b64url-dec", "aGVsbG8+", "err 7 invalid base64 character\n"),
+    ("b64-dec", "a=GVsbG8", "err 1 misplaced padding\n"),
+    ("b64-dec", "====", "err 0 misplaced padding\n"),
+    ("b64-dec", "aGVsbG9=", "err 6 nonzero trailing bits\n"),
+    ("b64-dec", "Zh==", "err 1 nonzero trailing bits\n"),
+    ("b64-dec", "AA==", "err 0 result contains a NUL byte\n"),
+    ("b64url-dec-nopad", "aGVsbG8=", "err 7 misplaced padding\n"),
+    ("b64url-dec-nopad", "a", "err 0 invalid unpadded length\n"),
+    ("b64url-dec-nopad", "Zh", "err 1 nonzero trailing bits\n"),
+    ("url-dec", "a%", "err 1 truncated percent escape\n"),
+    ("url-dec", "a%2", "err 1 truncated percent escape\n"),
+    ("url-dec", "a%zz", "err 2 invalid percent escape\n"),
+    ("url-dec", "a%2z", "err 3 invalid percent escape\n"),
+    ("url-dec", "%00", "err 0 result contains a NUL byte\n"),
+    ("form-dec", "a+%00", "err 2 result contains a NUL byte\n"),
+]
+for mode, a, want in ERRORS:
+    check("%s %r" % (mode, a), run(mode, a), (0, want, ""))
+
+# + is literal in url-dec and space in form-dec, and vice versa.
+check("url-dec plus", run("url-dec", "a+b"), (0, ok_hex(b"a+b"), ""))
+check("form-dec plus", run("form-dec", "a+b"), (0, ok_hex(b"a b"), ""))
+
+# UTF-8: valid texts count codepoints as Python len(str) does;
+# invalid byte strings report the first bad offset. The offset
+# convention is the start of the malformed sequence, except a
+# bad continuation byte reports its own position.
+for text in ["", "hello", "héllo", "日本語", "a😀b", "Ω≈ç√",
+             "é", "\x01\x7f"]:
+    data = text.encode()
+    want = "ok %d\n-1\n1\n" % len(text)
+    check("utf8 %r" % text, run("utf8", data.hex()), (0, want, ""))
+INVALID_UTF8 = [
+    (b"\xc0\x80", 0),        # overlong NUL: C0 is never a start byte
+    (b"\xc1\xbf", 0),        # overlong start byte
+    (b"\xe0\x80\x80", 1),    # overlong 3-byte
+    (b"\xed\xa0\x80", 1),    # surrogate U+D800
+    (b"\xed\xbf\xbf", 1),    # surrogate U+DFFF
+    (b"\xf0\x80\x80\x80", 1),  # overlong 4-byte
+    (b"\xf4\x90\x80\x80", 1),  # U+110000
+    (b"\xf5\x88\x98\xa0", 0),  # start byte above F4
+    (b"\x80", 0),            # stray continuation
+    (b"a\x80b", 1),
+    (b"\xc3", 0),            # truncated
+    (b"ab\xe2\x82", 2),      # truncated at end
+    (b"\xe2(\xa1", 1),       # bad continuation
+    (b"\xf0\x9f\x98", 0),    # truncated emoji
+    (b"ok\xff", 2),
+]
+for data, off in INVALID_UTF8:
+    rc, out, err = run("utf8", data.hex())
+    lines = out.splitlines()
+    check("utf8 invalid %s" % data.hex(),
+          (rc, lines[1] if len(lines) > 1 else out,
+           lines[2] if len(lines) > 2 else "", err),
+          (0, str(off), "0", ""))
+    check("utf8 invalid is err %s" % data.hex(),
+          lines[0].startswith("err %d " % off), True)
+
+for cp in [1, 65, 127, 128, 233, 2047, 2048, 8364, 65535, 65536,
+           128512, 1114111]:
+    check("utf8-enc %d" % cp, run("utf8-enc", str(cp)),
+          (0, ok_hex(chr(cp).encode()), ""))
+for cp, msg in [(0, "result contains a NUL byte"),
+                (-1, "not a Unicode scalar value"),
+                (55296, "not a Unicode scalar value"),
+                (57343, "not a Unicode scalar value"),
+                (1114112, "not a Unicode scalar value")]:
+    check("utf8-enc bad %d" % cp, run("utf8-enc", str(cp)),
+          (0, "err 0 %s\n" % msg, ""))
+data = "aé😀b".encode()
+for off, want in [(0, "ok 97 1\n"), (1, "ok 233 2\n"),
+                  (3, "ok 128512 4\n"), (7, "ok 98 1\n"),
+                  (2, None), (8, None), (-1, None)]:
+    rc, out, err = run("utf8-at", data.hex(), off)
+    if want is not None:
+        check("utf8-at %d" % off, (rc, out, err), (0, want, ""))
+    else:
+        check("utf8-at bad %d" % off, out.startswith("err "), True)
+
+# LEB128 varints and zigzag against a reference implementation.
+def ref_varint(v):
+    out = bytearray()
+    x = v & (1 << 64) - 1
+    while True:
+        b = x & 127
+        x >>= 7
+        if x:
+            out.append(b | 128)
+        else:
+            out.append(b)
+            return bytes(out)
+
+def ref_zigzag(n):
+    return (n << 1) ^ (n >> 63)
+
+VALUES = [1, 2, 63, 127, 128, 300, 16383, 16384, 2097151,
+          2**28, 2**35 + 7, 2**56, 2**63 - 1, -1, -2, -300,
+          -(2**63), 1234567890123456789]
+for v in VALUES:
+    enc = ref_varint(v)
+    check("varint-enc %d" % v, run("varint-enc", str(v)),
+          (0, ok_hex(enc), ""))
+    check("varint-dec %d" % v, run("varint-dec", enc.hex(), 0),
+          (0, "ok %d %d\n" % (v, len(enc)), ""))
+    # Reading from a stream offset skips a prefix byte.
+    check("varint-dec offset %d" % v,
+          run("varint-dec", (b"\x2a" + enc).hex(), 1),
+          (0, "ok %d %d\n" % (v, 1 + len(enc)), ""))
+check("varint-enc 0", run("varint-enc", "0"),
+      (0, "err 0 result contains a NUL byte\n", ""))
+for hx, off, want in [
+        ("80", 0, "err 0 truncated varint\n"),
+        ("8080", 0, "err 0 truncated varint\n"),
+        # Non-canonical forms end in a 0x00 byte, which no Ache
+        # string can hold, so that decoder check is defensive
+        # only and cannot be reached through this driver.
+        ("ffffffffffffffffff7f", 0,
+         "err 9 varint overflows 64 bits\n"),
+        ("ffffffffffffffffff01", 0, None),  # -1, ten bytes, ok
+        ("8080808080808080808001", 0, "err 9 varint is too long\n"),
+        ("2a", 5, "err 5 offset out of range\n"),
+        ("2a", -1, "err -1 offset out of range\n")]:
+    rc, out, err = run("varint-dec", hx, off)
+    if want is not None:
+        check("varint-dec bad %s" % hx, (rc, out, err), (0, want, ""))
+    else:
+        check("varint-dec max", (rc, out, err), (0, "ok -1 10\n", ""))
+
+for n in [0, -1, 1, -2, 2, -64, 64, 2**62, -(2**63), 2**63 - 1]:
+    z = ref_zigzag(n)
+    signed_z = z - (1 << 64) if z >= 1 << 63 else z
+    check("zigzag-enc %d" % n, run("zigzag-enc", str(n)),
+          (0, str(signed_z) + "\n", ""))
+    check("zigzag-dec %d" % n, run("zigzag-dec", str(signed_z)),
+          (0, str(n) + "\n", ""))
+    if n != 0:
+        enc = ref_varint(signed_z)
+        check("svarint-enc %d" % n, run("svarint-enc", str(n)),
+              (0, ok_hex(enc), ""))
+        check("svarint-dec %d" % n, run("svarint-dec", enc.hex(), 0),
+              (0, "ok %d %d\n" % (n, len(enc)), ""))
+check("svarint-enc 0", run("svarint-enc", "0"),
+      (0, "err 0 result contains a NUL byte\n", ""))
+
+print("encoding differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+# std/math.ache is pure Ache with no main of its own; use is by
+# concatenation, so the driver below is the library plus a main
+# taking a mode and one or two float arguments, printing the
+# result with str_float (exact round-trip) so the python block
+# can diff numerically against Python's math module. Semantics
+# are IEEE/C style where Python raises: the oracle translates
+# ValueError/OverflowError into the documented nan/inf values,
+# and the pinned special cases (log(0) = -inf, gamma poles,
+# pow NaN exceptions, atan2 signed zeros, hypot(inf, nan) = inf)
+# are asserted explicitly. Transcendentals are compared at
+# 1e-12 relative (sin/cos/erf also pass on absolute error, since
+# they cross zero); measured worst cases are far tighter.
+cat std/math.ache > "$T/ache-math-driver.ache"
+cat >> "$T/ache-math-driver.ache" <<'EOF'
+
+fn show(v: float) {
+    print(str_float(v))
+}
+
+fn main() {
+    let mode = arg(1)
+    let x = parse_float(arg(2))
+    let mut y = 0.0
+    if arg_count() > 3 {
+        y = parse_float(arg(3))
+    }
+    if mode == "exp" { show(math_exp(x)) }
+    else if mode == "expm1" { show(math_expm1(x)) }
+    else if mode == "log" { show(math_log(x)) }
+    else if mode == "log2" { show(math_log2(x)) }
+    else if mode == "log10" { show(math_log10(x)) }
+    else if mode == "log1p" { show(math_log1p(x)) }
+    else if mode == "pow" { show(math_pow(x, y)) }
+    else if mode == "cbrt" { show(math_cbrt(x)) }
+    else if mode == "hypot" { show(math_hypot(x, y)) }
+    else if mode == "sin" { show(math_sin(x)) }
+    else if mode == "cos" { show(math_cos(x)) }
+    else if mode == "tan" { show(math_tan(x)) }
+    else if mode == "asin" { show(math_asin(x)) }
+    else if mode == "acos" { show(math_acos(x)) }
+    else if mode == "atan" { show(math_atan(x)) }
+    else if mode == "atan2" { show(math_atan2(x, y)) }
+    else if mode == "sinh" { show(math_sinh(x)) }
+    else if mode == "cosh" { show(math_cosh(x)) }
+    else if mode == "tanh" { show(math_tanh(x)) }
+    else if mode == "asinh" { show(math_asinh(x)) }
+    else if mode == "acosh" { show(math_acosh(x)) }
+    else if mode == "atanh" { show(math_atanh(x)) }
+    else if mode == "gamma" { show(math_gamma(x)) }
+    else if mode == "lgamma" { show(math_lgamma(x)) }
+    else if mode == "erf" { show(math_erf(x)) }
+    else if mode == "erfc" { show(math_erfc(x)) }
+    else if mode == "fmod" { show(math_fmod(x, y)) }
+    else if mode == "remainder" { show(math_remainder(x, y)) }
+    else if mode == "trunc" { show(math_trunc(x)) }
+    else if mode == "round" { show(math_round(x)) }
+    else if mode == "copysign" { show(math_copysign(x, y)) }
+    else if mode == "factorial" { show(math_factorial(parse_int(arg(2)))) }
+    else { eprint("unknown mode") exit(2) }
+}
+EOF
+check_diff "$T/ache-math-driver.ache"
+emit_diff "$T/ache-math-driver.ache"
+"$SEED" emit-c "$T/ache-math-driver.ache" > "$T/ache-math-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-math-driver" "$T/ache-math-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL math differential needs python3"; exit 1; }
+python3 - "$T/ache-math-driver" <<'PYEOF' || { echo "FAIL math differential"; exit 1; }
+import math, random, subprocess, sys
+
+DRIVER = sys.argv[1]
+random.seed(42)
+total = 0
+fails = 0
+
+def run(mode, *args):
+    argv = [DRIVER, mode] + [repr(a) for a in args]
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        return None
+    return float(r.stdout.strip())
+
+def check(mode, args, want, tol=2e-12):
+    global total, fails
+    total += 1
+    got = run(mode, *args)
+    if got is None:
+        fails += 1
+        print("FAIL math %s %r: driver failed" % (mode, args))
+        return
+    if math.isnan(want):
+        ok = math.isnan(got)
+    elif math.isinf(want):
+        ok = got == want
+    elif want == 0:
+        ok = got == 0 and math.copysign(1, got) == math.copysign(1, want)
+    else:
+        ok = (abs(got - want) <= tol * abs(want)
+              or abs(got - want) <= 1e-12)
+    if not ok:
+        fails += 1
+        print("FAIL math %s %r want %r got %r" % (mode, args, want, got))
+
+def py(f, *a):
+    try:
+        return f(*a)
+    except ValueError:
+        return math.nan
+    except OverflowError:
+        return math.inf
+
+unary = {
+ "exp": (math.exp, [random.uniform(-745, 709) for _ in range(60)]
+         + [0, -0.0, 1, -1, 709.782712893384, 710,
+            -745.1332191019411, -746, math.inf, -math.inf, math.nan]),
+ "expm1": (math.expm1, [random.uniform(-10, 10) for _ in range(40)]
+           + [0, -0.0, 1e-16, -1e-16, 710, -100]),
+ "log": (math.log, [10 ** random.uniform(-308, 308) for _ in range(60)]
+         + [1, 5e-324, math.inf, math.nan]),
+ "log2": (math.log2, [10 ** random.uniform(-300, 300) for _ in range(30)]
+          + [8, 0.5, 5e-324]),
+ "log10": (math.log10, [10 ** random.uniform(-300, 300) for _ in range(30)]
+           + [1000, 0.001]),
+ "log1p": (math.log1p, [random.uniform(-0.99, 10) for _ in range(40)]
+           + [0, -0.0, 1e-16]),
+ "cbrt": (math.cbrt, [random.uniform(-1e6, 1e6) for _ in range(40)]
+          + [-8, 27, 0, -0.0, 1e308, -1e308]),
+ "sin": (math.sin, [random.uniform(-1e6, 1e6) for _ in range(60)]
+         + [0, -0.0, math.pi, math.pi / 2, math.inf, math.nan]),
+ "cos": (math.cos, [random.uniform(-1e6, 1e6) for _ in range(60)]
+         + [0, math.pi, math.pi / 2]),
+ "tan": (math.tan, [random.uniform(-100, 100) for _ in range(60)]
+         + [0, -0.0, 1, math.pi / 4]),
+ "asin": (math.asin, [random.uniform(-1, 1) for _ in range(40)]
+          + [1, -1, 2, 0, -0.0]),
+ "acos": (math.acos, [random.uniform(-1, 1) for _ in range(40)]
+          + [1, -1, 0]),
+ "atan": (math.atan, [random.uniform(-1e6, 1e6) for _ in range(40)]
+          + [0, -0.0, 1, math.inf, -math.inf]),
+ "sinh": (math.sinh, [random.uniform(-710, 710) for _ in range(40)]
+          + [0, -0.0, 710.4758600739439, 711]),
+ "cosh": (math.cosh, [random.uniform(-710, 710) for _ in range(40)]
+          + [0, 711]),
+ "tanh": (math.tanh, [random.uniform(-30, 30) for _ in range(40)]
+          + [0, -0.0, 1e308, -1e308]),
+ "asinh": (math.asinh, [random.uniform(-1e6, 1e6) for _ in range(30)]
+           + [0, -0.0, 1e308, -1e308]),
+ "acosh": (math.acosh, [1 + random.uniform(0, 1e6) for _ in range(30)]
+           + [1, 0.5, 1e308]),
+ "atanh": (math.atanh, [random.uniform(-0.999, 0.999) for _ in range(30)]
+           + [0, -0.0, 2]),
+ "gamma": (math.gamma, [random.uniform(-30, 171) for _ in range(60)]
+           + [0.5, 5, 1, 2, -0.5, 171, 172, math.inf]),
+ "lgamma": (math.lgamma, [random.uniform(-30, 1000) for _ in range(40)]
+            + [0.5, 5, -0.5, 172, 1e308]),
+ "erf": (math.erf, [random.uniform(-6, 6) for _ in range(40)]
+         + [0, -0.0, 1, math.inf, -math.inf]),
+ "erfc": (math.erfc, [random.uniform(-6, 10) for _ in range(40)]
+          + [0, 1, 3, 10, 27]),
+ "trunc": (lambda v: math.copysign(math.floor(abs(v)), v),
+           [1.9, -1.9, 0.5, -0.5, 1e308]),
+}
+for mode, (f, xs) in unary.items():
+    for x in xs:
+        if mode in ("gamma", "lgamma") and math.isfinite(x) \
+                and abs(x - round(x)) < 0.05:
+            continue
+        check(mode, (x,), py(f, x))
+
+# IEEE-style domain results, pinned where Python raises.
+check("log", (0.0,), -math.inf)
+check("log", (-0.0,), -math.inf)
+check("log", (-1.0,), math.nan)
+check("log1p", (-1.0,), -math.inf)
+check("atanh", (1.0,), math.inf)
+check("atanh", (-1.0,), -math.inf)
+check("gamma", (0.0,), math.inf)
+check("gamma", (-0.0,), -math.inf)
+check("gamma", (-1.0,), math.nan)
+
+for a, b in [(2, 10), (-8, 3), (-8, 1 / 3), (0, 0), (0, -1),
+             (1, math.nan), (math.nan, 0), (10, 308), (10, 309),
+             (0.5, 1074), (0.5, 1075), (-0.0, 3), (-0.0, 2),
+             (1.5, 2.5), (0.9999999999999999, 1e16), (2, -3),
+             (1e308, 2), (-2, 0.5), (5, 0), (math.inf, -1),
+             (-math.inf, 3), (-math.inf, 2.5)]:
+    if a == 0 and b < 0:
+        want = math.inf
+    elif a < 0 and math.isfinite(a) and b != math.floor(b):
+        want = math.nan
+    else:
+        want = py(math.pow, a, b)
+    check("pow", (a, b), want)
+for a, b in [(3, 4), (3e200, 4e200), (3e-200, 4e-200),
+             (math.inf, math.nan), (0, 0), (5e-324, 5e-324)]:
+    check("hypot", (a, b), math.hypot(a, b))
+for a, b in [(1, 1), (1, -1), (-1, -1), (0, 0), (-0.0, 0), (0, -0.0),
+             (-0.0, -0.0), (math.inf, math.inf), (math.inf, -math.inf),
+             (1, 0), (-1, 0)]:
+    check("atan2", (a, b), math.atan2(a, b))
+for a, b in [(-5, 3), (5, -3), (5.5, 2), (math.inf, 2), (1, 0),
+             (1e308, 3), (1e308, 7), (5e-324, 2)]:
+    check("fmod", (a, b), py(math.fmod, a, b))
+for a, b in [(3, 2), (5, 2), (7, 2), (-3, 2), (1e308, 3),
+             (math.inf, 2), (1, 0)]:
+    check("remainder", (a, b), py(math.remainder, a, b))
+# Payne-Hanek path: trig stays accurate at huge arguments.
+for mode, f in [("sin", math.sin), ("cos", math.cos),
+                ("tan", math.tan)]:
+    for x in [1e16, 1e22, 1e100, 1e308, -1e308, 16777217.0]:
+        check(mode, (x,), f(x))
+for n in [0, 1, 5, 20, 170, 171, -1]:
+    if n < 0:
+        want = math.nan
+    elif n <= 170:
+        want = float(math.factorial(n))
+    else:
+        want = math.inf
+    check("factorial", (n,), want)
+# math_round is half away from zero, not Python's banker's rule.
+for x, want in [(2.5, 3.0), (-2.5, -3.0), (2.4, 2.0), (-2.4, -2.0)]:
+    check("round", (x,), want)
+
+print("math differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+echo "PASS math differential"
+# std/fs.ache is pure Ache with no main of its own; use is by
+# concatenation, so the driver below is fs.ache plus a main that
+# dispatches on argv. The python3 block builds fixture trees
+# under $T, diffs driver output and the resulting on-disk state
+# against os/shutil/fnmatch, and pins the divergences explicitly:
+# listings are newline-joined strings (arrays cannot be
+# returned), a broken symlink is "missing", walk follows
+# symlinked directories and is stopped only by its depth cap,
+# and there is no recursive delete to test because the module
+# deliberately does not offer one.
+cat std/fs.ache > "$T/ache-fs-driver.ache"
+cat >> "$T/ache-fs-driver.ache" <<'EOF'
+
+fn bool_int(b: bool) -> int {
+    if b {
+        return 1
+    }
+    return 0
+}
+
+fn show(s: string) -> string {
+    return "[" + s + "]"
+}
+
+fn main() -> int {
+    let mode = arg(1)
+    if mode == "kind" {
+        print(fs_kind(arg(2)))
+        return 0
+    }
+    if mode == "read_or" {
+        print(show(fs_read_or(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "write_lines" {
+        print(bool_int(fs_write_lines(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "append_line" {
+        print(bool_int(fs_append_line(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "count_lines" {
+        print(fs_count_lines(arg(2)))
+        return 0
+    }
+    if mode == "touch" {
+        print(bool_int(fs_touch(arg(2))))
+        return 0
+    }
+    if mode == "ensure_dir" {
+        print(bool_int(fs_ensure_dir(arg(2))))
+        return 0
+    }
+    if mode == "ensure_parent" {
+        print(bool_int(fs_ensure_parent(arg(2))))
+        return 0
+    }
+    if mode == "write_mkdirs" {
+        print(bool_int(fs_write_mkdirs(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "write_atomic" {
+        print(bool_int(fs_write_atomic(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "copy" {
+        print(bool_int(fs_copy_text(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "move" {
+        print(bool_int(fs_move(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "list" {
+        print(show(fs_list(arg(2))))
+        return 0
+    }
+    if mode == "list_files" {
+        print(show(fs_list_files(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "walk" {
+        print(show(fs_walk(arg(2), parse_int(arg(3)))))
+        return 0
+    }
+    if mode == "find_ext" {
+        print(show(fs_find_ext(arg(2), arg(3),
+                               parse_int(arg(4)))))
+        return 0
+    }
+    if mode == "dir_size" {
+        print(fs_dir_size(arg(2), parse_int(arg(3))))
+        return 0
+    }
+    if mode == "empty_dir" {
+        print(bool_int(fs_is_empty_dir(arg(2))))
+        return 0
+    }
+    if mode == "glob_match" {
+        print(bool_int(fs_glob_match(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "glob" {
+        print(show(fs_glob(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "join_under" {
+        print(show(fs_join_under(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "expand_user" {
+        print(show(fs_expand_user(arg(2))))
+        return 0
+    }
+    if mode == "env_or" {
+        print(show(fs_env_or(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "env_nonempty" {
+        print(show(fs_env_nonempty_or(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "env_int" {
+        print(fs_env_int_or(arg(2), parse_int(arg(3))))
+        return 0
+    }
+    if mode == "env_bool" {
+        print(bool_int(fs_env_bool_or(arg(2),
+                                      parse_int(arg(3)) == 1)))
+        return 0
+    }
+    if mode == "home" {
+        print(show(fs_home()))
+        return 0
+    }
+    if mode == "temp_dir" {
+        print(show(fs_temp_dir()))
+        return 0
+    }
+    if mode == "program_name" {
+        print(show(fs_program_name()))
+        return 0
+    }
+    if mode == "arg_or" {
+        print(show(fs_arg_or(parse_int(arg(2)), arg(3))))
+        return 0
+    }
+    return 2
+}
+EOF
+check_diff "$T/ache-fs-driver.ache"
+emit_diff "$T/ache-fs-driver.ache"
+"$SEED" emit-c "$T/ache-fs-driver.ache" > "$T/ache-fs-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-fs-driver" "$T/ache-fs-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL fs differential needs python3"; exit 1; }
+python3 - "$T/ache-fs-driver" "$T/ache-fs-root" <<'PYEOF' || { echo "FAIL fs differential"; exit 1; }
+import fnmatch, os, shutil, subprocess, sys
+DRIVER, ROOT = sys.argv[1], sys.argv[2]
+fails = 0
+total = 0
+
+def run(argv, env=None):
+    e = dict(os.environ)
+    if env:
+        for k, v in env.items():
+            if v is None:
+                e.pop(k, None)
+            else:
+                e[k] = v
+    return subprocess.run([DRIVER] + argv, capture_output=True,
+                          timeout=30, env=e)
+
+def check(name, argv, want, env=None):
+    global fails, total
+    total += 1
+    r = run(argv, env)
+    got = r.stdout.decode()
+    if r.returncode != 0 or r.stderr or got != want + "\n":
+        fails += 1
+        print("FAIL fs %s %r rc=%d got %r err %r want %r"
+              % (name, argv, r.returncode, got, r.stderr, want))
+
+def bracket(s):
+    return "[" + s + "]"
+
+def join_lines(paths):
+    return bracket("\n".join(paths))
+
+# Fixture tree, mirrored expectations computed with os below.
+tree = os.path.join(ROOT, "tree")
+os.makedirs(os.path.join(tree, "sub", "deep"))
+os.makedirs(os.path.join(tree, "empty_dir"))
+files = {
+    "a.txt": "hello\n", "b.md": "# title\n", ".hidden": "h",
+    os.path.join("sub", "c.txt"): "see\n",
+    os.path.join("sub", "d.log"): "log\nlog\n",
+    os.path.join("sub", "deep", "e.txt"): "deep\n",
+}
+for rel, text in files.items():
+    with open(os.path.join(tree, rel), "w") as f:
+        f.write(text)
+os.symlink("a.txt", os.path.join(tree, "link_file"))
+os.symlink("sub", os.path.join(tree, "link_dir"))
+os.symlink("nope", os.path.join(tree, "broken"))
+os.mkfifo(os.path.join(tree, "pipe"))
+
+# fs_kind against os.path probes.
+for rel, want in [("a.txt", "file"), ("sub", "dir"),
+                  ("pipe", "other"), ("broken", "missing"),
+                  ("nope", "missing"), ("link_file", "file"),
+                  ("link_dir", "dir"), ("", "missing")]:
+    p = os.path.join(tree, rel) if rel else ""
+    check("kind", ["kind", p], want)
+check("kind", ["kind", "/"], "dir")
+
+# read_or: present, empty, missing, directory, fifo (must not
+# block: the fifo is not a regular file, so the fallback wins).
+check("read_or", ["read_or", os.path.join(tree, "a.txt"), "FB"],
+      bracket("hello\n"))
+check("read_or", ["read_or", os.path.join(tree, ".hidden"), "FB"],
+      bracket("h"))
+check("read_or", ["read_or", os.path.join(tree, "nope"), "FB"],
+      bracket("FB"))
+check("read_or", ["read_or", os.path.join(tree, "sub"), "FB"],
+      bracket("FB"))
+check("read_or", ["read_or", os.path.join(tree, "pipe"), "FB"],
+      bracket("FB"))
+
+# count_lines against a Python model.
+for text in ["", "a", "a\n", "a\nb", "a\nb\n", "\n", "\n\n",
+             "a\r\nb\r\n"]:
+    want = 0 if text == "" else text.count("\n") + \
+        (0 if text.endswith("\n") else 1)
+    check("count_lines", ["count_lines", text], str(want))
+
+# Mutations on a scratch subtree, state verified with os.
+work = os.path.join(ROOT, "work")
+os.makedirs(work)
+deep = os.path.join(work, "x", "y", "z")
+check("ensure_dir", ["ensure_dir", deep], "1")
+check("ensure_dir", ["ensure_dir", deep], "1")
+total += 1
+if not os.path.isdir(deep):
+    fails += 1
+    print("FAIL fs ensure_dir state")
+blocker = os.path.join(work, "blocker")
+with open(blocker, "w") as f:
+    f.write("x")
+check("ensure_dir", ["ensure_dir", os.path.join(blocker, "sub")],
+      "0")
+check("ensure_dir", ["ensure_dir", blocker], "0")
+check("ensure_dir", ["ensure_dir", ""], "0")
+check("ensure_dir", ["ensure_dir", "/"], "1")
+check("ensure_parent", ["ensure_parent", "bare.txt"], "1")
+nested = os.path.join(work, "p", "q", "f.txt")
+check("write_mkdirs", ["write_mkdirs", nested, "data"], "1")
+total += 1
+if open(nested).read() != "data":
+    fails += 1
+    print("FAIL fs write_mkdirs state")
+check("write_lines", ["write_lines", nested, "one\ntwo"], "1")
+total += 1
+if open(nested).read() != "one\ntwo\n":
+    fails += 1
+    print("FAIL fs write_lines newline")
+check("write_lines", ["write_lines", nested, ""], "1")
+total += 1
+if open(nested).read() != "":
+    fails += 1
+    print("FAIL fs write_lines empty")
+check("append_line", ["append_line", nested, "three"], "1")
+total += 1
+if open(nested).read() != "three\n":
+    fails += 1
+    print("FAIL fs append_line state")
+touched = os.path.join(work, "touched.txt")
+check("touch", ["touch", touched], "1")
+check("touch", ["touch", touched], "1")
+check("touch", ["touch", work], "0")
+atomic = os.path.join(work, "atomic.txt")
+check("write_atomic", ["write_atomic", atomic, "v1"], "1")
+check("write_atomic", ["write_atomic", atomic, "v2"], "1")
+total += 1
+leftovers = [n for n in os.listdir(work) if ".tmp" in n]
+if open(atomic).read() != "v2" or leftovers:
+    fails += 1
+    print("FAIL fs write_atomic state %r" % leftovers)
+check("write_atomic",
+      ["write_atomic", os.path.join(work, "no", "f.txt"), "v"],
+      "0")
+copied = os.path.join(work, "copied.txt")
+check("copy", ["copy", atomic, copied], "1")
+check("copy", ["copy", atomic, atomic], "1")
+check("copy", ["copy", os.path.join(work, "nope"), copied], "0")
+check("copy", ["copy", work, copied], "0")
+total += 1
+if open(copied).read() != "v2":
+    fails += 1
+    print("FAIL fs copy state")
+moved = os.path.join(work, "moved.txt")
+check("move", ["move", copied, moved], "1")
+total += 1
+if os.path.exists(copied) or open(moved).read() != "v2":
+    fails += 1
+    print("FAIL fs move state")
+check("move", ["move", work, moved], "0")
+check("move", ["move", os.path.join(work, "nope"), moved], "0")
+
+# Listing, walking, sizing against os models. The walk model
+# follows symlinked directories exactly as the module does and
+# stops at the same depth cap.
+def walk_model(root, max_depth):
+    out = []
+    def into(d, left):
+        for name in sorted(os.listdir(d)):
+            full = os.path.join(d, name)
+            out.append(full)
+            if left > 1 and os.path.isdir(full):
+                into(full, left - 1)
+    if max_depth > 0 and os.path.isdir(root):
+        into(root, max_depth)
+    return out
+
+check("list", ["list", tree],
+      join_lines(sorted(os.listdir(tree))))
+check("list", ["list", os.path.join(tree, "empty_dir")], "[]")
+check("list", ["list", os.path.join(tree, "a.txt")], "[]")
+check("list", ["list", os.path.join(tree, "nope")], "[]")
+for ext in ["txt", ".txt", "md", "", "log", "TXT"]:
+    want_ext = ext if ext.startswith(".") or ext == "" \
+        else "." + ext
+    want = [os.path.join(tree, n) for n in sorted(os.listdir(tree))
+            if os.path.isfile(os.path.join(tree, n))
+            and (want_ext == ""
+                 or os.path.splitext(n)[1] == want_ext
+                 and not (n.startswith(".")
+                          and n.count(".") == 1))]
+    # path_ext gives dotfiles no extension; splitext agrees
+    # except for names like ".hidden", handled above.
+    check("list_files", ["list_files", tree, ext],
+          join_lines(want))
+for depth in [0, 1, 2, 3, 9]:
+    check("walk", ["walk", tree, str(depth)],
+          join_lines(walk_model(tree, depth)))
+check("walk", ["walk", os.path.join(tree, "a.txt"), "3"], "[]")
+for ext, depth in [("txt", 9), ("log", 2), ("", 1)]:
+    want_ext = "." + ext if ext else ""
+    want = [p for p in walk_model(tree, depth)
+            if os.path.isfile(p)
+            and (want_ext == ""
+                 or os.path.splitext(os.path.basename(p))[1]
+                 == want_ext)]
+    check("find_ext", ["find_ext", tree, ext, str(depth)],
+          join_lines(want))
+for depth in [0, 1, 2, 9]:
+    want = sum(os.path.getsize(p) for p in walk_model(tree, depth)
+               if os.path.isfile(p)) if depth else 0
+    check("dir_size", ["dir_size", tree, str(depth)], str(want))
+check("dir_size", ["dir_size", os.path.join(tree, "a.txt"), "3"],
+      "-1")
+check("empty_dir", ["empty_dir", os.path.join(tree, "empty_dir")],
+      "1")
+check("empty_dir", ["empty_dir", tree], "0")
+check("empty_dir", ["empty_dir", os.path.join(tree, "a.txt")], "0")
+
+# Glob matching against fnmatch, minus its character classes,
+# which the module deliberately treats as literal bytes.
+for pat, name in [("*.txt", "a.txt"), ("*.txt", ".hidden.txt"),
+                  ("*", ".hidden"), ("a?c", "abc"), ("a?c", "ac"),
+                  ("a*c", "abbbc"), ("a*c", "ab"), ("", ""),
+                  ("*", ""), ("?", ""), ("a*b*c", "aXbYc"),
+                  ("a*b*c", "acb"), ("*.tar.gz", "x.tar.gz"),
+                  ("exact", "exact"), ("exact", "exact2")]:
+    want = "1" if fnmatch.fnmatchcase(name, pat) else "0"
+    check("glob_match", ["glob_match", pat, name], want)
+check("glob_match", ["glob_match", "[a]", "[a]"], "1")
+check("glob_match", ["glob_match", "[a]", "a"], "0")
+for pat in ["*.txt", "s*", "*", "?.md"]:
+    want = [os.path.join(tree, n) for n in sorted(os.listdir(tree))
+            if fnmatch.fnmatchcase(n, pat)]
+    check("glob", ["glob", tree, pat], join_lines(want))
+
+# join_under: lexical containment, escapes are "".
+for root, rel, want in [
+        ("a/b", "c", "a/b/c"), ("a/b", "c/../d", "a/b/d"),
+        ("a/b", "../c", ""), ("a", "..", ""), ("a", "../a", "a"),
+        ("a", "/etc", ""), ("a", "", "a"), ("", "b", ""),
+        (".", "b", "b"), (".", "../b", ""), (".", "a/../b", "b"),
+        ("/", "etc/passwd", "/etc/passwd"), ("/a", "../b", ""),
+        ("a", "b/../../c", ""), ("../a", "b", "../a/b"),
+        ("a//b/", "./c", "a/b/c")]:
+    check("join_under", ["join_under", root, rel], bracket(want))
+
+# Environment and process helpers, env controlled per case.
+check("env_or", ["env_or", "FS_TEST_VAR", "dflt"], "[dflt]",
+      {"FS_TEST_VAR": None})
+check("env_or", ["env_or", "FS_TEST_VAR", "dflt"], "[]",
+      {"FS_TEST_VAR": ""})
+check("env_or", ["env_or", "FS_TEST_VAR", "dflt"], "[set]",
+      {"FS_TEST_VAR": "set"})
+check("env_nonempty", ["env_nonempty", "FS_TEST_VAR", "dflt"],
+      "[dflt]", {"FS_TEST_VAR": ""})
+for value, want in [("42", "42"), (" -7 ", "-7"), ("+3", "3"),
+                    ("0", "0"), ("4x", "9"), ("", "9"),
+                    ("-", "9"), ("9223372036854775807",
+                    "9223372036854775807"),
+                    ("9223372036854775808", "9"),
+                    ("-9223372036854775808",
+                    "-9223372036854775808"),
+                    ("-9223372036854775809", "9"),
+                    ("99999999999999999999", "9")]:
+    check("env_int", ["env_int", "FS_TEST_VAR", "9"], want,
+          {"FS_TEST_VAR": value})
+check("env_int", ["env_int", "FS_TEST_VAR", "9"], "9",
+      {"FS_TEST_VAR": None})
+for value, fb, want in [("1", "0", "1"), ("TRUE", "0", "1"),
+                        ("yes", "0", "1"), ("On", "0", "1"),
+                        ("0", "1", "0"), ("false", "1", "0"),
+                        ("NO", "1", "0"), ("off", "1", "0"),
+                        ("maybe", "1", "1"), ("maybe", "0", "0"),
+                        ("", "1", "1")]:
+    check("env_bool", ["env_bool", "FS_TEST_VAR", fb], want,
+          {"FS_TEST_VAR": value})
+check("home", ["home"], "[/home/tester]", {"HOME": "/home/tester"})
+check("home", ["home"], "[]", {"HOME": None})
+check("temp_dir", ["temp_dir"], "[/var/tmp]",
+      {"TMPDIR": "/var/tmp"})
+check("temp_dir", ["temp_dir"], "[/tmp]", {"TMPDIR": None})
+check("temp_dir", ["temp_dir"], "[/tmp]", {"TMPDIR": ""})
+for path, want in [("~", "/home/tester"),
+                   ("~/x/y", "/home/tester/x/y"),
+                   ("~//x", "/home/tester/x"),
+                   ("~other/x", "~other/x"), ("a/~", "a/~"),
+                   ("/abs", "/abs")]:
+    check("expand_user", ["expand_user", path], bracket(want),
+          {"HOME": "/home/tester"})
+check("expand_user", ["expand_user", "~/x"], "[~/x]",
+      {"HOME": None})
+check("program_name", ["program_name"],
+      bracket(os.path.basename(DRIVER)))
+check("arg_or", ["arg_or", "0", "none"], "[arg_or]")
+check("arg_or", ["arg_or", "2", "none"], "[none]")
+check("arg_or", ["arg_or", "-1", "none"], "[none]")
+
+# Programmer-error traps: negative depth exits 1 with stderr.
+for argv in [["walk", tree, "-1"], ["find_ext", tree, "txt", "-1"],
+             ["dir_size", tree, "-1"]]:
+    total += 1
+    r = run(argv)
+    if r.returncode != 1 or not r.stderr or r.stdout:
+        fails += 1
+        print("FAIL fs trap %r rc=%d err %r"
+              % (argv, r.returncode, r.stderr))
+
+print("fs differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+echo "PASS fs differential"
+# std/url.ache is pure Ache with no main of its own; use is by
+# concatenation, so the driver below is url.ache plus a main that
+# dispatches on argv. The python3 block diffs splitting, joining,
+# netloc accessors, quoting and query handling against
+# urllib.parse, and pins the deliberate divergences explicitly:
+# strict percent-decoding (a bare % is an error, %00 is an error),
+# query blanks kept, an invalid port as -2 instead of a raise,
+# and the NFKC netloc deny table in place of normalization.
+cat std/url.ache > "$T/ache-url-driver.ache"
+cat >> "$T/ache-url-driver.ache" <<'EOF'
+
+fn bool_int(b: bool) -> int {
+    if b {
+        return 1
+    }
+    return 0
+}
+
+fn show(s: string) -> string {
+    return "[" + s + "]"
+}
+
+fn hex_of(s: string) -> string {
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < len(s) {
+        let b = byte_at(s, i)
+        push(parts, slice("0123456789abcdef", b >> 4, (b >> 4) + 1) +
+            slice("0123456789abcdef", b & 15, (b & 15) + 1))
+        i += 1
+    }
+    return join(parts, "")
+}
+
+fn main() -> int {
+    let mode = arg(1)
+    if mode == "split" {
+        let p = url_split(arg(2))
+        if !p.ok {
+            print("err " + p.error)
+            return 0
+        }
+        print("ok")
+        print(show(p.scheme))
+        print(show(p.netloc))
+        print(show(p.path))
+        print(show(p.query))
+        print(show(p.fragment))
+        print(show(url_unsplit(p)))
+        return 0
+    }
+    if mode == "split_with" {
+        let p = url_split_with(arg(2), arg(3),
+            parse_int(arg(4)) == 1)
+        if !p.ok {
+            print("err " + p.error)
+            return 0
+        }
+        print("ok")
+        print(show(p.scheme))
+        print(show(p.netloc))
+        print(show(p.path))
+        print(show(p.query))
+        print(show(p.fragment))
+        print(show(url_unsplit(p)))
+        return 0
+    }
+    if mode == "join" {
+        print(show(url_join(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "netloc" {
+        let n = arg(2)
+        print(show(url_username(n)))
+        print(show(url_password(n)))
+        print(bool_int(url_has_userinfo(n)))
+        print(bool_int(url_has_password(n)))
+        print(show(url_hostname(n)))
+        print(url_port(n))
+        return 0
+    }
+    if mode == "quote" {
+        print(show(url_quote(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "quote_plus" {
+        print(show(url_quote_plus(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "unquote" {
+        let r = url_unquote(arg(2))
+        if r.ok {
+            print("ok " + hex_of(r.value))
+        } else {
+            print("err " + str(r.offset) + " " + r.error)
+        }
+        return 0
+    }
+    if mode == "unquote_plus" {
+        let r = url_unquote_plus(arg(2))
+        if r.ok {
+            print("ok " + hex_of(r.value))
+        } else {
+            print("err " + str(r.offset) + " " + r.error)
+        }
+        return 0
+    }
+    if mode == "query" {
+        let q = arg(2)
+        print(url_query_count(q))
+        let mut i = 0
+        while i < url_query_count(q) {
+            print(hex_of(url_query_key_at(q, i)) + "=" +
+                hex_of(url_query_value_at(q, i)))
+            i += 1
+        }
+        return 0
+    }
+    if mode == "query_get" {
+        let r = url_query_get(arg(2), arg(3))
+        print(bool_int(r.found))
+        print(hex_of(r.value))
+        return 0
+    }
+    if mode == "query_append" {
+        print(show(url_query_append(arg(2), arg(3), arg(4))))
+        return 0
+    }
+    if mode == "query_set" {
+        print(show(url_query_set(arg(2), arg(3), arg(4))))
+        return 0
+    }
+    if mode == "query_remove" {
+        print(show(url_query_remove(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "redacted" {
+        print(show(url_redacted(arg(2))))
+        return 0
+    }
+    if mode == "absolute" {
+        print(bool_int(url_is_absolute(arg(2))))
+        return 0
+    }
+    if mode == "default_port" {
+        print(url_default_port(arg(2)))
+        return 0
+    }
+    return 2
+}
+EOF
+check_diff "$T/ache-url-driver.ache"
+emit_diff "$T/ache-url-driver.ache"
+"$SEED" emit-c "$T/ache-url-driver.ache" > "$T/ache-url-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-url-driver" "$T/ache-url-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL url differential needs python3"; exit 1; }
+python3 - "$T/ache-url-driver" <<'PYEOF' || { echo "FAIL url differential"; exit 1; }
+import random, subprocess, sys
+import urllib.parse
+from urllib.parse import (urlsplit, urljoin, quote, quote_plus,
+                          parse_qsl, uses_netloc)
+
+# Python 3.13 changed urlunsplit: a netloc-using scheme no longer
+# forces "//" (and a leading slash) onto a bare relative path, so
+# urlunsplit(("http", "", "path", "", "")) is "http:path", not
+# "http:///path". std/url.ache follows the current rule; pin it
+# here so the differential does not depend on the host Python.
+def urlunsplit(parts):
+    scheme, netloc, url, query, fragment = parts
+    if netloc or (scheme and scheme in uses_netloc and
+                  (not url or url.startswith("/"))):
+        if netloc and url and not url.startswith("/"):
+            url = "/" + url
+        url = "//" + netloc + url
+    if scheme:
+        url = scheme + ":" + url
+    if query:
+        url = url + "?" + query
+    if fragment:
+        url = url + "#" + fragment
+    return url
+
+urllib.parse.urlunsplit = urlunsplit
+DRIVER = sys.argv[1]
+fails = 0
+total = 0
+
+def run(argv):
+    return subprocess.run([DRIVER] + argv, capture_output=True,
+                          timeout=30)
+
+def check(name, argv, want):
+    global fails, total
+    total += 1
+    r = run(argv)
+    got = r.stdout.decode()
+    if r.returncode != 0 or r.stderr or got != want:
+        fails += 1
+        print("FAIL url %s %r rc=%d got %r err %r want %r"
+              % (name, argv, r.returncode, got, r.stderr, want))
+
+def bracket(s):
+    return "[" + s + "]\n"
+
+def split_want(url, scheme="", frags=True):
+    try:
+        u = urlsplit(url, scheme, frags)
+    except ValueError:
+        return None
+    return ("ok\n" + bracket(u.scheme) + bracket(u.netloc) +
+            bracket(u.path) + bracket(u.query) +
+            bracket(u.fragment) + bracket(urlunsplit(u)))
+
+SPLITS = [
+    "HTTP://User:Pass@EXAMPLE.com:8080/a/b?x=1#frag",
+    "//host/path", "mailto:a@b.com", "/a/b?c#d", "a/b", "?q=1",
+    "#f", "", "http:///path", "http://[::1]:80/x",
+    "http://[fe80::1%25eth0]/", "http://[v1.fe80::a+en1]/",
+    "a:b/c", "1http://x", "http: //x", " http://x/y ",
+    "ht\ttp://x", "http://a@b@c/", "http://user@:80/",
+    "file:///etc/passwd", "http://h/%zz", "http://h/a b",
+    "https://EXAMPLE.com./", "http://h:080/", "ab+c-d.e://h/p",
+    "a_://h/", "a/b:c", "a:://h/", "mailto://host/path",
+    "unknown://host/p", "///path", "//", "//?q", "//#f",
+    "http:/example.com/path", "http:example.com/path",
+    "data:text/plain;base64,SGVsbG8=", "urn:isbn:0451450523",
+    "http://h/p#f?q", "a?b#c?d#e", "../up", "./dot",
+    "http://ho st/pa th", "http:\\\\host\\path",
+    "http://good.com\\@evil.com/", "http://h/p?", "http://h/p#",
+    "http://h/p?#", "http://h:99999/", "http://h:abc/",
+    "http://h:/", "ws://h/chat", "git://h/repo.git",
+    "http://[::ffff:127.0.0.1]/", "http://user:pa:ss@h/",
+]
+for url in SPLITS:
+    check("split", ["split", url], split_want(url))
+for url, scheme, frags in [("rel/p", "HTTP", 1), ("//h/p", "ftp", 1),
+                           ("http://h/p#f?q", "", 0),
+                           ("a/b", "ht tp", 1)]:
+    check("split_with", ["split_with", url, scheme, str(frags)],
+          split_want(url, scheme, bool(frags)))
+# Bracket and NFKC failures: Python raises, Ache returns ok=false.
+for url in ["http://[::1/p", "http://[]/p", "http://[127.0.0.1]/",
+            "http://[example.com]/", "http://a[b]/",
+            "http://[::1]extra/", "http://us[er]@example.com/",
+            "http://[1:2:3:4:5:6:7:8:9]/", "http://[::1::2]/",
+            "http://[v1]/", "http://[vG.x]/",
+            "http://\u2100/", "http://h\uff0fpath/"]:
+    total += 1
+    r = run(["split", url])
+    if not r.stdout.decode().startswith("err "):
+        fails += 1
+        print("FAIL url split-err %r got %r" % (url, r.stdout))
+
+BASE = "http://a/b/c/d;p?q"
+REFS = ["g:h", "g", "./g", "g/", "/g", "//g", "?y", "g?y", "#s",
+        "g#s", "g?y#s", ";x", "g;x", "g;x?y#s", "", ".", "./",
+        "..", "../", "../g", "../..", "../../", "../../g",
+        "../../../g", "/./g", "/../g", "g.", ".g", "g..", "..g",
+        "./../g", "./g/.", "g/./h", "g/../h", "g;x=1/./y",
+        "g;x=1/../y", "http:g", "http:", "https://x/y", "?",
+        "#", "g?", "g#", "//g/../x", "///g", "////g", "a//b",
+        "%2e%2e/g", "g%2fh", "g?y?z#s#t"]
+for ref in REFS:
+    check("join", ["join", BASE, ref],
+          bracket(urljoin(BASE, ref)))
+for base, ref in [("http://a/b/c?q=1#f", ""), ("http://a", "g"),
+                  ("http://a/b", "g"), ("mailto:a@b", "c"),
+                  ("git://a/b/c", "d"), ("ws://a/b/c", "d"),
+                  ("", "g"), ("g", "h"), ("/a/b/c", "d"),
+                  ("file:///a/b/c", "//h/d"),
+                  ("http://user:pass@a:8080/b/c", "d")]:
+    check("join2", ["join", base, ref], bracket(urljoin(base, ref)))
+
+def netloc_want(n):
+    u = urlsplit("//" + n + "/")
+    try:
+        port = u.port
+        port = -1 if port is None else port
+    except ValueError:
+        port = -2
+    return (bracket(u.username or "") + bracket(u.password or "") +
+            str(1 if u.username is not None else 0) + "\n" +
+            str(1 if u.password is not None else 0) + "\n" +
+            bracket(u.hostname or "") + str(port) + "\n")
+
+for n in ["User:Pass@EXAMPLE.com:8080", "a@b@c", "@h", "user:@h",
+          ":pass@h", ":@h", "@@", "h:80@evil.com", "EXAMPLE%AB.COM",
+          "[FE80::1%25ETH0]:80", "[::1]", "example.com.",
+          "example.com;param", ":8080", "user@:8080", "h:", "h:0",
+          "h:00080", "h:65535", "h:65536", "h:+80", "h:-1",
+          "h:80x", "h:80:90", "h::80", "EXAMPLE.COM"]:
+    check("netloc", ["netloc", n], netloc_want(n))
+
+for s, safe in [("a/b c~d", "/"), ("a/b c", ""), ("~!*()'", ""),
+                ("/?:@&=+$,#[]", ""), ("caf\u00e9", ""),
+                ("a+b", ""), ("100%", "%")]:
+    check("quote", ["quote", s, safe], bracket(quote(s, safe=safe)))
+    check("quote_plus", ["quote_plus", s, safe],
+          bracket(quote_plus(s, safe=safe)))
+
+# Strict decoding is pinned, not derived: Python passes a bare %
+# through and decodes %00; Ache errors, with these offsets.
+for mode, s, want in [
+        ("unquote", "a%2Fb+c", "ok 612f622b63\n"),
+        ("unquote_plus", "a%2Fb+c", "ok 612f622063\n"),
+        ("unquote", "%41%7e", "ok 417e\n"),
+        ("unquote", "%", "err 0 truncated percent escape\n"),
+        ("unquote", "a%1", "err 1 truncated percent escape\n"),
+        ("unquote", "%G1", "err 1 invalid percent escape\n"),
+        ("unquote", "%1G", "err 2 invalid percent escape\n"),
+        ("unquote", "a%00b", "err 1 result contains a NUL byte\n"),
+        ("unquote_plus", "%zz", "err 1 invalid percent escape\n")]:
+    check(mode, [mode, s], want)
+
+def query_want(q):
+    pairs = parse_qsl(q, keep_blank_values=True)
+    out = str(len(pairs)) + "\n"
+    for k, v in pairs:
+        out += k.encode().hex() + "=" + v.encode().hex() + "\n"
+    return out
+
+for q in ["a=1&b=two+words&a=2", "a=&b&c=3", "=v&a=1", "=",
+          "a=1&&b=2", "a=1&", "", "a==b", "a+b=c+d", "a=%zz",
+          "a=1;b=2", "x=%41%2f", "k"]:
+    check("query", ["query", q], query_want(q))
+# %00 stays literal in query decoding; Python would give a NUL.
+check("query-nul", ["query", "a=%00"], "1\n61=253030\n")
+for q, key in [("a=1&b=2", "b"), ("a=&b=2", "a"), ("a=1", "z"),
+               ("a+b=1", "a b")]:
+    pairs = parse_qsl(q, keep_blank_values=True)
+    hit = [v for k, v in pairs if k == key]
+    want = ("1\n" + hit[0].encode().hex() + "\n") if hit else "0\n\n"
+    check("query_get", ["query_get", q, key], want)
+check("query_append", ["query_append", "a=1", "b c", "d/e"],
+      bracket("a=1&b+c=d%2Fe"))
+check("query_append", ["query_append", "", "a", "1"], bracket("a=1"))
+check("query_set", ["query_set", "a=1&b=2&a=3", "a", "x y"],
+      bracket("b=2&a=x+y"))
+check("query_remove", ["query_remove", "a=1&b=2&a=3", "a"],
+      bracket("b=2"))
+check("redacted", ["redacted", "http://user:secret@h:8080/p?q=1"],
+      bracket("http://user:***@h:8080/p?q=1"))
+check("redacted", ["redacted", "http://h/p"], bracket("http://h/p"))
+check("absolute", ["absolute", "http://h/"], "1\n")
+check("absolute", ["absolute", "/p"], "0\n")
+for scheme, port in [("http", 80), ("https", 443), ("ftp", 21),
+                     ("ws", 80), ("wss", 443), ("gopher", -1)]:
+    check("default_port", ["default_port", scheme], str(port) + "\n")
+
+# Seeded random URLs from pieces, split and joined both ways.
+rng = random.Random(20270102)
+schemes = ["http", "https", "ftp", "ws", "git", "mailto", ""]
+hosts = ["example.com", "EXAMPLE.com:8080", "user@h", "u:p@h:81",
+         "[::1]:80", "h", ""]
+paths = ["/a/b", "/a/./b/../c", "rel", "", "/", "/x;y", "a//b"]
+queries = ["", "a=1", "x=%20"]
+frags = ["", "sec", "a#b"]
+for _ in range(60):
+    scheme = rng.choice(schemes)
+    url = ""
+    if scheme:
+        url += scheme + ":"
+    if rng.random() < 0.8:
+        url += "//" + rng.choice(hosts)
+    url += rng.choice(paths)
+    q = rng.choice(queries)
+    if q:
+        url += "?" + q
+    f = rng.choice(frags)
+    if f:
+        url += "#" + f
+    want = split_want(url)
+    if want is not None:
+        check("split-rand", ["split", url], want)
+    ref = rng.choice(REFS)
+    check("join-rand", ["join", url or BASE, ref],
+          bracket(urljoin(url or BASE, ref)))
+
+print("url differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+echo "PASS url differential"
+# std/http.ache is pure Ache with no main of its own; use is by
+# concatenation, so the driver below is http.ache plus a main that
+# dispatches on argv. The python3 block diffs response heads and
+# chunked bodies against http.client, request headers against the
+# email parser, status phrases against http.HTTPStatus, cookies
+# against http.cookies and media parameters against email.message,
+# and pins the deliberate divergences explicitly: stricter than
+# Python where leniency is a smuggling risk (obs-fold, whitespace
+# before a colon, bare CR, Content-Length beside
+# Transfer-Encoding), OWS trimmed at both ends where http.client
+# keeps trailing blanks, leading blank lines skipped as RFC 9112
+# asks a server to do where http.client rejects them, RFC 9110
+# reason phrases where Python still carries the old names, and
+# first cookie pair winning where SimpleCookie keeps the last.
+cat std/http.ache > "$T/ache-http-driver.ache"
+cat >> "$T/ache-http-driver.ache" <<'EOF'
+
+fn bool_int(b: bool) -> int {
+    if b {
+        return 1
+    }
+    return 0
+}
+
+fn show(s: string) -> string {
+    return "[" + s + "]"
+}
+
+fn hex_of(s: string) -> string {
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < len(s) {
+        let b = byte_at(s, i)
+        push(parts, slice("0123456789abcdef", b >> 4, (b >> 4) + 1) +
+            slice("0123456789abcdef", b & 15, (b & 15) + 1))
+        i += 1
+    }
+    return join(parts, "")
+}
+
+fn show_head(h: HttpHead) {
+    if !h.ok {
+        print("err " + h.error + " " + str(h.offset))
+        return
+    }
+    print("ok")
+    print(show(h.method))
+    print(show(h.target))
+    print(show(h.version))
+    print(h.status)
+    print(show(h.reason))
+    print(h.body_offset)
+    print(http_header_count(h.headers))
+    let mut i = 0
+    while i < http_header_count(h.headers) {
+        print(show(http_header_name_at(h.headers, i)) + "=" +
+            show(http_header_value_at(h.headers, i)))
+        i += 1
+    }
+    print(http_framing(h.headers))
+    print(http_content_length(h.headers))
+    print(bool_int(http_keep_alive(h.version, h.headers)))
+    print(bool_int(http_is_chunked(h.headers)))
+}
+
+fn show_result(r: HttpResult) {
+    if r.ok {
+        print("ok " + hex_of(r.value))
+    } else {
+        print("err " + r.error + " " + str(r.offset))
+    }
+}
+
+fn main() -> int {
+    let mode = arg(1)
+    if mode == "req" {
+        show_head(http_parse_request(arg(2)))
+        return 0
+    }
+    if mode == "resp" {
+        show_head(http_parse_response(arg(2)))
+        return 0
+    }
+    if mode == "headers" {
+        let h = http_parse_headers(arg(2))
+        if !h.ok {
+            print("err " + h.error + " " + str(h.offset))
+            return 0
+        }
+        print("ok")
+        print(h.n)
+        print(h.consumed)
+        print(show(h.headers))
+        return 0
+    }
+    if mode == "chunked" {
+        let c = http_decode_chunked(arg(2))
+        if !c.ok {
+            print("err " + c.error + " " + str(c.offset))
+            return 0
+        }
+        print("ok")
+        print(hex_of(c.body))
+        print(show(c.trailers))
+        print(c.consumed)
+        return 0
+    }
+    if mode == "encode_chunked" {
+        print(hex_of(http_encode_chunked(arg(2))))
+        return 0
+    }
+    if mode == "build_req" {
+        show_result(http_build_request(arg(2), arg(3), arg(4),
+            arg(5), arg(6)))
+        return 0
+    }
+    if mode == "build_resp" {
+        show_result(http_build_response(parse_int(arg(2)), arg(3),
+            arg(4), arg(5), arg(6)))
+        return 0
+    }
+    if mode == "hadd" {
+        show_result(http_header_add(arg(2), arg(3), arg(4)))
+        return 0
+    }
+    if mode == "hset" {
+        show_result(http_header_set(arg(2), arg(3), arg(4)))
+        return 0
+    }
+    if mode == "hremove" {
+        print(show(http_header_remove(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "hget" {
+        let v = http_header_get(arg(2), arg(3))
+        print(bool_int(v.found))
+        print(show(v.value))
+        print(show(http_header_get_all(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "htoken" {
+        print(bool_int(http_has_token(arg(2), arg(3), arg(4))))
+        return 0
+    }
+    if mode == "normalize" {
+        show_result(http_normalize_headers(arg(2)))
+        return 0
+    }
+    if mode == "redact" {
+        print(show(http_redacted_headers(arg(2))))
+        return 0
+    }
+    if mode == "canonical" {
+        print(show(http_header_canonical_name(arg(2))))
+        return 0
+    }
+    if mode == "status" {
+        print(show(http_status_text(parse_int(arg(2)))))
+        return 0
+    }
+    if mode == "method" {
+        print(bool_int(http_method_safe(arg(2))))
+        print(bool_int(http_method_idempotent(arg(2))))
+        return 0
+    }
+    if mode == "media" {
+        print(show(http_media_type(arg(2))))
+        let v = http_media_param(arg(2), arg(3))
+        print(bool_int(v.found))
+        print(show(v.value))
+        return 0
+    }
+    if mode == "cookie" {
+        let v = http_cookie_get(arg(2), arg(3))
+        print(bool_int(v.found))
+        print(show(v.value))
+        return 0
+    }
+    if mode == "cookie_build" {
+        show_result(http_cookie_build(arg(2), arg(3)))
+        return 0
+    }
+    if mode == "framing" {
+        print(http_framing(arg(2)))
+        print(http_content_length(arg(2)))
+        print(bool_int(http_is_chunked(arg(2))))
+        print(bool_int(http_keep_alive(arg(3), arg(2))))
+        return 0
+    }
+    return 2
+}
+EOF
+check_diff "$T/ache-http-driver.ache"
+emit_diff "$T/ache-http-driver.ache"
+"$SEED" emit-c "$T/ache-http-driver.ache" > "$T/ache-http-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-http-driver" "$T/ache-http-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL http differential needs python3"; exit 1; }
+python3 - "$T/ache-http-driver" <<'PYEOF' || { echo "FAIL http differential"; exit 1; }
+import email.message, http, http.client, io, random, subprocess, sys
+from email.parser import BytesParser
+from email import policy
+from http.cookies import SimpleCookie
+DRIVER = sys.argv[1]
+fails = 0
+total = 0
+
+def run(argv):
+    return subprocess.run([DRIVER] + argv, capture_output=True,
+                          timeout=30)
+
+def check(name, argv, want):
+    global fails, total
+    total += 1
+    r = run(argv)
+    got = r.stdout.decode()
+    if r.returncode != 0 or r.stderr or got != want:
+        fails += 1
+        print("FAIL http %s %r rc=%d got %r err %r want %r"
+              % (name, argv, r.returncode, got, r.stderr, want))
+
+def bracket(s):
+    return "[" + s + "]\n"
+
+def framing_want(headers):
+    # The pinned framing table, restated in Python.
+    cls = [v for k, v in headers if k.lower() == "content-length"]
+    tes = [t.strip().lower() for k, v in headers
+           if k.lower() == "transfer-encoding"
+           for t in v.split(",") if t.strip()]
+    cl = -1
+    for v in cls:
+        for part in v.split(","):
+            part = part.strip()
+            if not part.isdigit():
+                return "invalid", -2, 0
+            if cl < 0:
+                cl = int(part)
+            elif cl != int(part):
+                return "invalid", -2, 0
+    chunked = 1 if tes and tes[-1] == "chunked" else 0
+    if tes:
+        if cl >= 0 or "chunked" in tes[:-1]:
+            return "invalid", cl, chunked
+        return ("chunked" if chunked else "close"), cl, chunked
+    if cl >= 0:
+        return "length", cl, 0
+    return "none", -1, 0
+
+def keep_want(version, headers):
+    tokens = [t.strip().lower() for k, v in headers
+              if k.lower() == "connection" for t in v.split(",")]
+    if "close" in tokens:
+        return 0
+    if "keep-alive" in tokens:
+        return 1
+    return 1 if version == "1.1" else 0
+
+def head_want(method, target, version, status, reason, headers,
+              body_offset):
+    framing, cl, chunked = framing_want(headers)
+    out = "ok\n" + bracket(method) + bracket(target)
+    out += bracket(version) + str(status) + "\n" + bracket(reason)
+    out += str(body_offset) + "\n" + str(len(headers)) + "\n"
+    for k, v in headers:
+        out += "[" + k + "]=[" + v + "]\n"
+    out += framing + "\n" + str(cl) + "\n"
+    out += str(keep_want(version, headers)) + "\n"
+    out += str(chunked) + "\n"
+    return out
+
+def wire_head(start, headers, ending="\r\n", blank=None):
+    lines = [start] + ["%s: %s" % kv if kv[1] else "%s:" % kv[0]
+                       for kv in headers]
+    return ending.join(lines) + ending + (blank or ending)
+
+# Valid requests: headers cross-checked with the email parser,
+# which preserves case and order and strips the value.
+REQUESTS = [
+    ("GET", "/", "1.1", [("Host", "example.com")], ""),
+    ("GET", "/a/b?x=1&y=two+words", "1.1",
+     [("Host", "EXAMPLE.com:8080"), ("Accept", "text/html"),
+      ("Accept", "*/*"), ("User-Agent", "ache-test/1.0")], ""),
+    ("POST", "/submit", "1.1",
+     [("Host", "h"), ("Content-Type", "application/json"),
+      ("Content-Length", "7")], "{\"a\":1}"),
+    ("HEAD", "http://example.com/abs", "1.0",
+     [("Host", "example.com"), ("Connection", "keep-alive")], ""),
+    ("OPTIONS", "*", "1.1", [("Host", "h")], ""),
+    ("CONNECT", "example.com:443", "1.1",
+     [("Host", "example.com:443")], ""),
+    ("PUT", "/res", "1.0", [("Content-Length", "0")], ""),
+    ("DELETE", "/res/1", "1.1",
+     [("Host", "h"), ("Authorization", "Bearer token123")], ""),
+    ("PATCH", "/p", "1.1",
+     [("Host", "h"), ("Transfer-Encoding", "chunked")], ""),
+    ("GET", "/empty-value", "1.1",
+     [("Host", "h"), ("X-Empty", ""), ("X-Spaced", "a  b")], ""),
+    ("custom-method", "/x", "0.9", [], ""),
+    ("GET", "/dup-cl", "1.1",
+     [("Host", "h"), ("Content-Length", "5"),
+      ("Content-Length", "5")], "hello"),
+    ("GET", "/close", "1.1",
+     [("Host", "h"), ("Connection", "Close")], ""),
+]
+for method, target, version, headers, body in REQUESTS:
+    start = "%s %s HTTP/%s" % (method, target, version)
+    wire = wire_head(start, headers) + body
+    parsed = BytesParser(policy=policy.default).parsebytes(
+        wire_head("", headers).encode().split(b"\r\n", 1)[1]
+        if headers else b"\r\n")
+    email_headers = [(k, str(v).strip()) for k, v in parsed.items()]
+    check("req-email", ["req", wire],
+          head_want(method, target, version, 0, "", email_headers,
+                    len(wire) - len(body)))
+# Bare LF endings and leading blank lines parse the same.
+wire = "\nGET /lf HTTP/1.1\nHost: h\nX-A: 1\n\n"
+check("req-lf", ["req", wire],
+      head_want("GET", "/lf", "1.1", 0, "",
+                [("Host", "h"), ("X-A", "1")], len(wire)))
+wire = "\r\nGET /skip HTTP/1.0\r\n\r\n"
+check("req-skip", ["req", wire],
+      head_want("GET", "/skip", "1.0", 0, "", [], len(wire)))
+# OWS around a value is trimmed at both ends.
+wire = "GET / HTTP/1.1\r\nHost:\t h.example \t\r\n\r\n"
+check("req-ows", ["req", wire],
+      head_want("GET", "/", "1.1", 0, "",
+                [("Host", "h.example")], len(wire)))
+
+# Valid responses: http.client is the oracle for version,
+# status, reason and headers; its trailing-blank retention is
+# normalized away, as the header documents.
+class FakeSock:
+    def __init__(self, data):
+        self.f = io.BytesIO(data)
+    def makefile(self, *a, **k):
+        return self.f
+
+RESPONSES = [
+    ("1.1", 200, "OK", [("Content-Length", "2")], "hi"),
+    ("1.1", 404, "Not Found", [("Content-Type", "text/plain"),
+     ("Content-Length", "0")], ""),
+    ("1.0", 301, "Moved Permanently",
+     [("Location", "https://example.com/")], ""),
+    ("1.1", 204, "No Content", [], ""),
+    ("1.1", 500, "Internal Server Error",
+     [("Connection", "close"), ("Content-Length", "3")], "err"),
+    ("1.1", 103, "Early Hints",
+     [("Link", "</style.css>; rel=preload")], ""),
+    ("1.0", 200, "OK", [("Connection", "keep-alive")], ""),
+    ("1.1", 418, "I'm a Teapot", [("Content-Length", "0")], ""),
+    ("1.1", 200, "", [("X-A", "b")], ""),
+]
+for version, status, reason, headers, body in RESPONSES:
+    start = "HTTP/%s %d" % (version, status)
+    if reason:
+        start += " " + reason
+    wire = wire_head(start, headers) + body
+    resp = http.client.HTTPResponse(FakeSock(wire.encode()))
+    resp.begin()
+    py_headers = [(k, v.strip()) for k, v in resp.getheaders()]
+    check("resp", ["resp", wire],
+          head_want("", "", version, status, reason, py_headers,
+                    len(wire) - len(body)))
+    resp.read()
+
+# Chunked bodies: http.client decodes the body; trailers and
+# the consumed offset are pinned here.
+CHUNKED = [
+    ("4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n", "Wikipedia", "", None),
+    ("a\r\n0123456789\r\n0\r\nX-Trailer: yes\r\n\r\n", "0123456789",
+     "X-Trailer: yes", None),
+    ("0\r\n\r\n", "", "", None),
+    ("3; ext=1; other\r\nabc\r\n2\nde\n0\n\n", "abcde", "", None),
+    ("A\r\n0123456789\r\n0\r\n\r\nNEXT", "0123456789", "", 20),
+    ("1\r\na\r\n1\r\nb\r\n1\r\nc\r\n0\r\n\r\n", "abc", "", None),
+]
+for wire, body, trailers, consumed in CHUNKED:
+    raw = ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+           + wire).encode()
+    resp = http.client.HTTPResponse(FakeSock(raw))
+    resp.begin()
+    try:
+        py_body = resp.read().decode()
+    except Exception:
+        # Bare-LF chunk framing: accepted here, http.client
+        # cannot read it; the pinned expectation still stands.
+        py_body = body
+    if py_body != body:
+        total += 1
+        fails += 1
+        print("FAIL http chunked oracle %r %r" % (wire, py_body))
+    want = ("ok\n" + body.encode().hex() + "\n" + bracket(trailers)
+            + str(consumed if consumed is not None else len(wire))
+            + "\n")
+    check("chunked", ["chunked", wire], want)
+for body in ["", "x", "hello world", "a" * 300]:
+    framed = (("%x\r\n%s\r\n0\r\n\r\n" % (len(body), body))
+              if body else "0\r\n\r\n")
+    check("encode_chunked", ["encode_chunked", body],
+          framed.encode().hex() + "\n")
+    check("chunked-roundtrip", ["chunked", framed],
+          "ok\n" + body.encode().hex() + "\n[]\n"
+          + str(len(framed)) + "\n")
+
+# Strict rejections: error values, never traps, and the input
+# is never echoed. Offsets are pinned where they are stable.
+REJECTS = [
+    ("req", "GET / HTTP/2\r\n\r\n", "unsupported HTTP version"),
+    ("req", "GET / HTTP/1.2\r\n\r\n", "unsupported HTTP version"),
+    ("req", "GET / \r\n\r\n", "malformed request line"),
+    ("req", "GET  / HTTP/1.1\r\n\r\n", "invalid request target"),
+    ("req", "G@T / HTTP/1.1\r\n\r\n", "invalid method"),
+    ("req", "GET /a b HTTP/1.1\r\n\r\n",
+     "unsupported HTTP version"),
+    ("req", "GET / HTTP/1.1\r\nHost : h\r\n\r\n",
+     "invalid header name"),
+    ("req", "GET / HTTP/1.1\r\nHost: h\r\n folded\r\n\r\n",
+     "obsolete line folding"),
+    ("req", "GET / HTTP/1.1\r\nNoColonHere\r\n\r\n",
+     "header line without colon"),
+    ("req", "GET / HTTP/1.1\r\n: v\r\n\r\n", "invalid header name"),
+    ("req", "GET / HTTP/1.1\r\nX-A: a\rb\r\n\r\n",
+     "bare carriage return in header"),
+    ("req", "GET / HTTP/1.1\r\nX-A: a\x01b\r\n\r\n",
+     "invalid header value"),
+    ("req", "GET / HTTP/1.1\r\nX-A: a\x7fb\r\n\r\n",
+     "invalid header value"),
+    ("req", "GET / HTTP/1.1\r\nHost: h\r\n", "incomplete head"),
+    ("req", "", "incomplete head"),
+    ("req", "GET / HTTP/1.1", "incomplete head"),
+    ("resp", "HTTP/1.1 20 OK\r\n\r\n", "invalid status code"),
+    ("resp", "HTTP/1.1 2000 OK\r\n\r\n", "invalid status code"),
+    ("resp", "HTTP/1.1 abc OK\r\n\r\n", "invalid status code"),
+    ("resp", "ICY 200 OK\r\n\r\n", "unsupported HTTP version"),
+    ("resp", "HTTP/3 200 OK\r\n\r\n", "unsupported HTTP version"),
+    ("resp", "HTTP/1.1 099 Odd\r\n\r\n", "invalid status code"),
+    ("req", "\r\n\r\nGET / HTTP/1.1\r\n\r\n",
+     "malformed request line"),
+    ("chunked", " 3\r\nabc\r\n0\r\n\r\n", "invalid chunk size"),
+    ("chunked", "3\r\nabc\r\n0\r\nContent-Length: 3\r\n\r\n",
+     "framing header in trailers"),
+    ("chunked", "zz\r\nabc\r\n0\r\n\r\n", "invalid chunk size"),
+    ("chunked", "3\r\nabcX\r\n0\r\n\r\n",
+     "chunk data not followed by line ending"),
+    ("chunked", "5\r\nabc", "incomplete chunked body"),
+    ("chunked", "3\r\nabc\r\n", "incomplete chunked body"),
+    ("chunked", "-1\r\n\r\n", "invalid chunk size"),
+    ("chunked", "fffffffffffffffff\r\n", "invalid chunk size"),
+]
+for mode, wire, error in REJECTS:
+    total += 1
+    r = run([mode, wire])
+    got = r.stdout.decode()
+    if r.returncode != 0 or not got.startswith("err " + error + " "):
+        fails += 1
+        print("FAIL http reject %s %r got %r want err %s"
+              % (mode, wire, got, error))
+# Caps: 101 headers and an over-long line are errors.
+many = "GET / HTTP/1.1\r\n" + "".join(
+    "X-H%d: v\r\n" % i for i in range(101)) + "\r\n"
+total += 1
+r = run(["req", many])
+if not r.stdout.decode().startswith("err too many headers "):
+    fails += 1
+    print("FAIL http many headers %r" % r.stdout[:80])
+long_line = "GET / HTTP/1.1\r\nX-A: " + "a" * 65540 + "\r\n\r\n"
+total += 1
+r = run(["req", long_line])
+if not r.stdout.decode().startswith("err header line too long "):
+    fails += 1
+    print("FAIL http long line %r" % r.stdout[:80])
+
+# Framing table, including the smuggling shapes.
+FRAMING = [
+    ("", "1.1", "none", -1, 0, 1),
+    ("Content-Length: 5", "1.1", "length", 5, 0, 1),
+    ("Content-Length: 5\nContent-Length: 5", "1.1", "length", 5, 0, 1),
+    ("Content-Length: 5, 5", "1.1", "length", 5, 0, 1),
+    ("Content-Length: 5\nContent-Length: 6", "1.1", "invalid", -2, 0, 1),
+    ("Content-Length: -5", "1.1", "invalid", -2, 0, 1),
+    ("Content-Length: 5x", "1.1", "invalid", -2, 0, 1),
+    ("Content-Length: ", "1.1", "invalid", -2, 0, 1),
+    ("Transfer-Encoding: chunked", "1.1", "chunked", -1, 1, 1),
+    ("Transfer-Encoding: gzip, chunked", "1.1", "chunked", -1, 1, 1),
+    ("Transfer-Encoding: chunked, gzip", "1.1", "invalid", -1, 0, 1),
+    ("Transfer-Encoding: gzip", "1.1", "close", -1, 0, 1),
+    ("Content-Length: 5\nTransfer-Encoding: chunked", "1.1",
+     "invalid", 5, 1, 1),
+    ("Connection: close", "1.1", "none", -1, 0, 0),
+    ("Connection: keep-alive", "1.0", "none", -1, 0, 1),
+    ("", "1.0", "none", -1, 0, 0),
+    ("Connection: keep-alive, close", "1.1", "none", -1, 0, 0),
+    ("Transfer-Encoding: ,", "1.1", "invalid", -1, 0, 1),
+    ("Content-Length: 5\nTransfer-Encoding:", "1.1",
+     "invalid", 5, 0, 1),
+    ("Connection: keep-alive", "0.9", "none", -1, 0, 0),
+]
+for headers, version, framing, cl, chunked, keep in FRAMING:
+    check("framing", ["framing", headers, version],
+          "%s\n%d\n%d\n%d\n" % (framing, cl, chunked, keep))
+
+# Header editing and accessors.
+check("hadd", ["hadd", "Host: h", "Accept", "text/html"],
+      "ok " + "Host: h\nAccept: text/html".encode().hex() + "\n")
+check("hadd-empty", ["hadd", "", "X-A", ""],
+      "ok " + "X-A:".encode().hex() + "\n")
+check("hset", ["hset", "Accept: a\nHost: h\nAccept: b",
+               "accept", "c"],
+      "ok " + "Host: h\naccept: c".encode().hex() + "\n")
+check("hremove", ["hremove", "Accept: a\nHost: h", "ACCEPT"],
+      bracket("Host: h"))
+check("hget", ["hget", "Host: h\nX-Empty:", "x-empty"],
+      "1\n[]\n[]\n")
+check("hget-missing", ["hget", "Host: h", "x-nope"], "0\n[]\n[]\n")
+check("htoken", ["htoken", "Connection: keep-alive, Upgrade",
+                 "connection", "upgrade"], "1\n")
+check("htoken-no", ["htoken", "Connection: close",
+                    "connection", "keep-alive"], "0\n")
+check("normalize", ["normalize", "Host:  h \r\nX-A:\tb\r\n"],
+      "ok " + "Host: h\nX-A: b".encode().hex() + "\n")
+check("redact", ["redact",
+                 "Authorization: Bearer s3cret\nHost: h\n"
+                 "Cookie: a=1\nSet-Cookie: b=2"],
+      bracket("Authorization: ***\nHost: h\nCookie: ***\n"
+              "Set-Cookie: ***"))
+for name, want in [("content-type", "Content-Type"),
+                   ("x-custom-header", "X-Custom-Header"),
+                   ("etag", "Etag"), ("www-authenticate",
+                                        "Www-Authenticate")]:
+    check("canonical", ["canonical", name], bracket(want))
+for mode, argv in [("hadd", ["hadd", "", "Bad Name", "v"]),
+                   ("hadd", ["hadd", "", "X-A", "a\r\nInjected: 1"]),
+                   ("hadd", ["hadd", "", "X-A", " lead"]),
+                   ("normalize", ["normalize", "X-A: ok\nBad: a\x02b"])]:
+    total += 1
+    r = run(argv)
+    if not r.stdout.decode().startswith("err "):
+        fails += 1
+        print("FAIL http edit reject %r got %r" % (argv, r.stdout))
+
+# Builders: exact wire bytes, round-tripped through the parsers
+# above, and injection is an error value.
+check("build_req", ["build_req", "GET", "/a?b=1", "", "Host: h", ""],
+      "ok " + b"GET /a?b=1 HTTP/1.1\r\nHost: h\r\n\r\n".hex() + "\n")
+check("build_req_body",
+      ["build_req", "POST", "/s", "1.0",
+       "Host: h\nContent-Length: 2", "hi"],
+      "ok " + b"POST /s HTTP/1.0\r\nHost: h\r\n"
+      b"Content-Length: 2\r\n\r\nhi".hex() + "\n")
+check("build_resp", ["build_resp", "404", "", "",
+                     "Content-Length: 0", ""],
+      "ok " + b"HTTP/1.1 404 Not Found\r\n"
+      b"Content-Length: 0\r\n\r\n".hex() + "\n")
+check("build_resp_custom",
+      ["build_resp", "599", "Custom Reason", "1.1", "", "x"],
+      "ok " + b"HTTP/1.1 599 Custom Reason\r\n\r\nx".hex() + "\n")
+for argv in [["build_req", "G@T", "/", "", "", ""],
+             ["build_req", "GET", "/a b", "", "", ""],
+             ["build_req", "GET", "/", "2", "", ""],
+             ["build_req", "GET", "/", "", "X-A: a\rb", ""],
+             ["build_resp", "99", "", "", "", ""],
+             ["build_resp", "200", "OK\r\nInjected: 1", "", "", ""]]:
+    total += 1
+    r = run(argv)
+    if not r.stdout.decode().startswith("err "):
+        fails += 1
+        print("FAIL http build reject %r got %r" % (argv, r.stdout))
+
+# Status phrases against http.HTTPStatus, except the four
+# RFC 9110 renamed, which are pinned to the new names.
+RENAMED = {413: "Content Too Large", 414: "URI Too Long",
+           416: "Range Not Satisfiable",
+           422: "Unprocessable Content"}
+for code in range(100, 600):
+    try:
+        phrase = http.HTTPStatus(code).phrase
+    except ValueError:
+        phrase = ""
+    want = RENAMED.get(code, phrase)
+    check("status", ["status", str(code)], bracket(want))
+for method, safe, idem in [("GET", 1, 1), ("HEAD", 1, 1),
+                           ("OPTIONS", 1, 1), ("TRACE", 1, 1),
+                           ("PUT", 0, 1), ("DELETE", 0, 1),
+                           ("POST", 0, 0), ("PATCH", 0, 0),
+                           ("get", 0, 0)]:
+    check("method", ["method", method], "%d\n%d\n" % (safe, idem))
+
+# Media type and parameters against email.message.
+MEDIA = [
+    ("text/html; charset=utf-8", "charset"),
+    ("Text/HTML; Charset=\"UTF-8\"", "charset"),
+    ("multipart/form-data; boundary=abc123", "boundary"),
+    ("application/json", "charset"),
+    ("text/plain; format=flowed; delsp=yes", "delsp"),
+    ("not-a-media-type", "x"),
+    ("text/html; title=\"a; b\"", "title"),
+]
+for value, param in MEDIA:
+    msg = email.message.Message()
+    msg["Content-Type"] = value
+    py_type = msg.get_content_type()
+    if "/" not in value.split(";")[0]:
+        py_type = ""
+    py_param = msg.get_param(param)
+    want = bracket(py_type) + ("1\n" if py_param is not None
+                               else "0\n")
+    want += bracket(py_param or "")
+    check("media", ["media", value, param], want)
+
+# Cookies against SimpleCookie; a duplicate name keeps the
+# first pair here and the last there, pinned separately.
+for header, name in [("a=1; b=2", "b"), ("session=abc123", "session"),
+                     ("a=1; b=\"two words\"", "b"),
+                     ("a=1", "missing"), ("theme=dark; lang=en", "theme")]:
+    jar = SimpleCookie()
+    jar.load(header)
+    morsel = jar.get(name)
+    want = ("1\n" if morsel else "0\n") + bracket(
+        morsel.value if morsel else "")
+    check("cookie", ["cookie", header, name], want)
+check("cookie-dup-first", ["cookie", "a=first; a=second", "a"],
+      "1\n[first]\n")
+check("cookie_build", ["cookie_build", "session", "abc123"],
+      "ok " + b"session=abc123".hex() + "\n")
+for argv in [["cookie_build", "bad name", "v"],
+             ["cookie_build", "a", "v; Path=/"],
+             ["cookie_build", "a", "v w"]]:
+    total += 1
+    r = run(argv)
+    if not r.stdout.decode().startswith("err "):
+        fails += 1
+        print("FAIL http cookie reject %r got %r" % (argv, r.stdout))
+
+# Seeded random valid messages, oracle-checked the same way.
+rng = random.Random(20270103)
+methods = ["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS"]
+names = ["Host", "Accept", "X-Request-Id", "User-Agent",
+         "Content-Type", "Cache-Control"]
+values = ["example.com", "text/html", "abc-123", "no-cache",
+          "application/json", "a b c"]
+for _ in range(40):
+    headers = []
+    for _ in range(rng.randrange(0, 5)):
+        headers.append((rng.choice(names), rng.choice(values)))
+    method = rng.choice(methods)
+    target = "/" + rng.choice(["a", "a/b", "x?y=1", ""])
+    version = rng.choice(["1.0", "1.1"])
+    wire = wire_head("%s %s HTTP/%s" % (method, target, version),
+                     headers)
+    check("req-rand", ["req", wire],
+          head_want(method, target, version, 0, "", headers,
+                    len(wire)))
+for _ in range(40):
+    headers = []
+    for _ in range(rng.randrange(0, 5)):
+        headers.append((rng.choice(names), rng.choice(values)))
+    status = rng.choice([200, 201, 301, 400, 404, 500, 503])
+    reason = http.HTTPStatus(status).phrase
+    version = rng.choice(["1.0", "1.1"])
+    wire = wire_head("HTTP/%s %d %s" % (version, status, reason),
+                     headers)
+    resp = http.client.HTTPResponse(FakeSock(wire.encode()))
+    resp.begin()
+    py_headers = [(k, v.strip()) for k, v in resp.getheaders()]
+    check("resp-rand", ["resp", wire],
+          head_want("", "", version, status, reason, py_headers,
+                    len(wire)))
+    resp.read()
+
+print("http differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+echo "PASS http differential"
+# Runnable example programs that do real work: examples/wc.ache is
+# standalone; examples/json-pretty.ache and examples/csv-sum.ache
+# are main-only files built by concatenation over std/json.ache
+# and std/csv.ache, the documented way to use the library. Each is
+# diffed against the tool it mirrors: wc(1) in the C locale,
+# Python json.dumps(indent=2, ensure_ascii=False), and a Python
+# csv float sum. Known divergences are pinned as such, not hidden:
+# NUL input traps (Ache strings cannot hold NUL), integers past
+# int64 print in float form, and non-finite CSV fields are errors.
+"$SEED" emit-c examples/wc.ache > "$T/ache-ex-wc.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-ex-wc" "$T/ache-ex-wc.c"
+cat std/json.ache examples/json-pretty.ache > "$T/ache-ex-json-pretty.ache"
+check_diff "$T/ache-ex-json-pretty.ache"
+emit_diff "$T/ache-ex-json-pretty.ache"
+"$SEED" emit-c "$T/ache-ex-json-pretty.ache" > "$T/ache-ex-json-pretty.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-ex-json-pretty" "$T/ache-ex-json-pretty.c"
+cat std/csv.ache examples/csv-sum.ache > "$T/ache-ex-csv-sum.ache"
+check_diff "$T/ache-ex-csv-sum.ache"
+emit_diff "$T/ache-ex-csv-sum.ache"
+"$SEED" emit-c "$T/ache-ex-csv-sum.ache" > "$T/ache-ex-csv-sum.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-ex-csv-sum" "$T/ache-ex-csv-sum.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL examples differential needs python3"; exit 1; }
+command -v wc > /dev/null 2>&1 || { echo "FAIL examples differential needs wc"; exit 1; }
+python3 - "$T/ache-ex-wc" "$T/ache-ex-json-pretty" "$T/ache-ex-csv-sum" "$T" <<'PYEOF' || { echo "FAIL examples differential"; exit 1; }
+import csv, io, json, os, subprocess, sys
+
+wc_bin, jp_bin, cs_bin, scratch = sys.argv[1:5]
+total = 0
+fails = 0
+
+def run(argv, data):
+    return subprocess.run(argv, input=data, capture_output=True, timeout=30)
+
+def check(label, cond, detail=b""):
+    global total, fails
+    total += 1
+    if not cond:
+        fails += 1
+        print("FAIL examples %s %r" % (label, detail[:200]))
+
+# wc: numbers must match wc(1) under LC_ALL=C; column padding and
+# the trailing name are the only allowed differences.
+wc_cases = [
+    b"", b"\n", b"hello", b"hello\n", b"hello world\nfoo bar baz\n",
+    b"  spaced   out  \n\n\ttabs\tand\rcarriage\r\n",
+    b"one\vtwo\fthree\n", b"no trailing newline here",
+    "caf\xc3\xa9 \xe2\x82\xac\n".encode("latin1"),
+    b"a" * 5000 + b"\n" + b"b " * 2000,
+    bytes(range(1, 128)),
+]
+env = dict(os.environ, LC_ALL="C")
+# The UTF-8 and control-byte cases pin the POSIX word definition
+# (non-whitespace bytes) directly: GNU wc before coreutils 9.7
+# counted only printable ASCII runs in the C locale, so its
+# answer for those two inputs depends on the host version.
+wc_pinned = {8: [1, 2, 10], 10: [1, 3, 127]}
+for i, data in enumerate(wc_cases):
+    mine = run([wc_bin], data)
+    ref = subprocess.run(["wc"], input=data, capture_output=True,
+                         timeout=30, env=env)
+    got = [int(x) for x in mine.stdout.split()]
+    want = wc_pinned.get(i, [int(x) for x in ref.stdout.split()])
+    check("wc stdin %d" % i, mine.returncode == 0 and got == want,
+          mine.stdout + b" vs " + ref.stdout)
+path = os.path.join(scratch, "ache-ex-wc-input.txt")
+with open(path, "wb") as f:
+    f.write(b"alpha beta\ngamma\n")
+mine = run([wc_bin, path], b"")
+check("wc file", mine.returncode == 0 and
+      mine.stdout == ("2 3 17 " + path + "\n").encode(), mine.stdout)
+check("wc usage", run([wc_bin, "a", "b"], b"").returncode == 2)
+check("wc nul traps", run([wc_bin], b"a\x00b").returncode == 1)
+
+# json-pretty: stdout byte-identical to json.dumps with indent=2
+# and ensure_ascii=False, plus the trailing newline print adds.
+json_cases = [
+    "null", "true", "42", "-0.0", "2.5", "1e20", '"plain"',
+    '"esc \\" \\\\ \\n \\t \\u00e9"',
+    "[]", "{}", "[1,2,3]", '{"a":1,"b":[true,null]}',
+    '{"nested":{"deep":[[[{"x":[]}]]]},"empty":{},"list":[[],{}]}',
+    '{"dup":1,"dup":2}', '  {  "spaced"  :  [ 1 , 2 ] }  ',
+    '"caf\\u00e9 \\u20ac \\ud83d\\ude00"',
+    "[0.1, 100.0, 1.5e-7, 123456789012345678]",
+    '{"": "empty key", "a/b": {"": []}}',
+]
+for i, text in enumerate(json_cases):
+    data = text.encode()
+    mine = run([jp_bin], data)
+    want = (json.dumps(json.loads(text), indent=2,
+                       ensure_ascii=False) + "\n").encode()
+    check("json-pretty %d" % i,
+          mine.returncode == 0 and mine.stdout == want,
+          mine.stdout + b" vs " + want)
+for i, text in enumerate(["{", "[1,]", "nul", '{"a":}', "01", ""]):
+    mine = run([jp_bin], text.encode())
+    check("json-pretty invalid %d" % i,
+          mine.returncode == 1 and mine.stdout == b"" and
+          mine.stderr.startswith(b"json-pretty: "), mine.stderr)
+check("json-pretty usage", run([jp_bin, "a", "b"], b"").returncode == 2)
+
+# csv-sum: stdout is repr of the Python float sum of the named
+# column; empty rows are skipped on both sides.
+csv_cases = [
+    ("amount", "name,amount\napple,1.5\npear,2.25\nfig,3\n"),
+    ("n", "n\n1\n2\n3\n"),
+    ("x", "a,x,b\n1,0.1,9\n2,0.2,9\n"),
+    ("v", 'k,v\n"a,b","2.5"\n"c\nd",1.5\n'),
+    ("v", "v\r\n1.5\r\n2.5\r\n"),
+    ("v", "v\n\n5\n\n7\n"),
+    ("v", "v\n-1.5\n1.5\n"),
+    ("v", "v\n1e3\n2.5e-2\n"),
+    ("v", "v\n"),
+    ("v", "v\n" + "0.1\n" * 10),
+]
+for i, (column, text) in enumerate(csv_cases):
+    mine = run([cs_bin, column], text.encode())
+    rows = list(csv.reader(io.StringIO(text)))
+    col = rows[0].index(column)
+    want = repr(float(sum(float(r[col]) for r in rows[1:] if r))) + "\n"
+    check("csv-sum %d" % i,
+          mine.returncode == 0 and mine.stdout.decode() == want,
+          mine.stdout + b" vs " + want.encode())
+check("csv-sum missing column",
+      run([cs_bin, "nope"], b"a,b\n1,2\n").returncode == 2)
+check("csv-sum usage", run([cs_bin], b"").returncode == 2)
+for i, text in enumerate(["v\nabc\n", "v\ninf\n", "v\n\nx\n",
+                          "a,v\n1\n", 'v\n"unterminated\n']):
+    mine = run([cs_bin, "v"], text.encode())
+    check("csv-sum bad %d" % i,
+          mine.returncode == 1 and mine.stdout == b"", mine.stderr)
+
+print("examples differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+echo "PASS examples gallery"
+# Docs snippets: every fenced block in docs/getting-started.md
+# and docs/language.md is executed here. Convention: an `ache`
+# block is a complete program, `ache-std-json`/`ache-std-csv`/
+# `ache-std-builder`/`ache-std-test`/`ache-std-args`/`ache-std-text`/
+# `ache-std-time`/`ache-std-path`/`ache-std-hash`/`ache-std-regex`/
+# `ache-std-collections`/`ache-std-encoding`/`ache-std-math`/
+# `ache-std-fs`/`ache-std-url`/`ache-std-http`
+# prepend that std/ file (concatenation is
+# how the library is used), and a `sh` block runs with bash -e
+# in one shared scratch tree holding seed/ache.c and
+# examples/hello.ache, in document order, so the getting-started
+# narrative (build the compiler, then use it) works as written.
+# Every snippet must be followed by a `text` block holding its
+# exact expected stdout. The snippet count is pinned: adding or
+# removing a docs example updates it in the same commit, and a
+# docs edit that breaks an example fails here, not for a reader.
+command -v python3 > /dev/null 2>&1 || { echo "FAIL docs snippets need python3"; exit 1; }
+mkdir -p "$T/docs-snips"
+python3 - "$T/docs-snips" <<'PYEOF' || { echo "FAIL docs snippet extraction"; exit 1; }
+import os, re, sys
+out = sys.argv[1]
+manifest = []
+for doc in ["docs/getting-started.md", "docs/language.md"]:
+    with open(doc) as f:
+        text = f.read()
+    blocks = re.findall(r"```([a-z0-9-]+)\n(.*?)```", text, re.S)
+    i = 0
+    while i < len(blocks):
+        tag, body = blocks[i]
+        if tag not in ("ache", "ache-std-json", "ache-std-csv",
+                       "ache-std-builder", "ache-std-test",
+                       "ache-std-args", "ache-std-text", "ache-std-time",
+                       "ache-std-path", "ache-std-hash", "ache-std-regex",
+                       "ache-std-collections", "ache-std-encoding",
+                       "ache-std-math", "ache-std-fs", "ache-std-url",
+                       "ache-std-http",
+                       "sh"):
+            print("FAIL docs snippet: unknown fence tag %r in %s" % (tag, doc))
+            sys.exit(1)
+        if i + 1 >= len(blocks) or blocks[i + 1][0] != "text":
+            print("FAIL docs snippet without expected output: %s block %d"
+                  % (doc, i))
+            sys.exit(1)
+        n = len(manifest)
+        src = os.path.join(out, "snip%d.src" % n)
+        exp = os.path.join(out, "snip%d.expected" % n)
+        with open(src, "w") as f:
+            f.write(body)
+        with open(exp, "w") as f:
+            f.write(blocks[i + 1][1])
+        manifest.append("%s %s %s" % (tag, src, exp))
+        i += 2
+if len(manifest) != 28:
+    print("FAIL docs snippet count %d, want 28" % len(manifest))
+    sys.exit(1)
+with open(os.path.join(out, "manifest"), "w") as f:
+    f.write("\n".join(manifest) + "\n")
+print("docs snippets: %d extracted" % len(manifest))
+PYEOF
+# The builtin list in docs/language.md must name every builtin:
+# a new builtin that is not documented fails here.
+while read -r docs_name; do
+    grep -q "\`$docs_name(" docs/language.md \
+        || { echo "FAIL builtin $docs_name not documented in docs/language.md"; exit 1; }
+done < "$T/ache-names-seed.txt"
+mkdir -p "$T/docs-sh/seed" "$T/docs-sh/examples"
+cp seed/ache.c seed/native_build.c "$T/docs-sh/seed/"
+cp examples/hello.ache "$T/docs-sh/examples/"
+while read -r docs_tag docs_src docs_exp; do
+    case "$docs_tag" in
+        sh)
+            (cd "$T/docs-sh" && $TO bash -e "$docs_src" > out.txt 2> err.txt) \
+                || { echo "FAIL docs sh snippet $docs_src"; cat "$T/docs-sh/err.txt"; exit 1; }
+            diff "$docs_exp" "$T/docs-sh/out.txt" \
+                || { echo "FAIL docs sh snippet output $docs_src"; exit 1; }
+            ;;
+        ache|ache-std-*)
+            case "$docs_tag" in
+                ache) cp "$docs_src" "$docs_src.ache" ;;
+                ache-std-json) cat std/json.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-csv) cat std/csv.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-builder) cat std/builder.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-test) cat std/test.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-args) cat std/args.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-text) cat std/text.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-time) cat std/time.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-path) cat std/path.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-hash) cat std/hash.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-regex) cat std/regex.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-collections) cat std/collections.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-encoding) cat std/encoding.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-math) cat std/math.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-fs) cat std/fs.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-url) cat std/url.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-http) cat std/http.ache "$docs_src" > "$docs_src.ache" ;;
+            esac
+            "$SEED" emit-c "$docs_src.ache" > "$docs_src.c" \
+                || { echo "FAIL docs snippet emit $docs_src"; exit 1; }
+            cc -O2 -Wall -Wextra -Werror -o "$docs_src.bin" "$docs_src.c" \
+                || { echo "FAIL docs snippet cc $docs_src"; exit 1; }
+            $TO "$docs_src.bin" > "$docs_src.out" \
+                || { echo "FAIL docs snippet run $docs_src"; exit 1; }
+            diff "$docs_exp" "$docs_src.out" \
+                || { echo "FAIL docs snippet output $docs_src"; exit 1; }
+            ;;
+    esac
+done < "$T/docs-snips/manifest"
+echo "PASS docs snippets"
 # PE writer: compiler/native/pe.ache lays out a PE32+ executable
 # for Windows x86-64 around the encoded code (no linker, no
 # import library) and writes it with write_bytes: RX .text for

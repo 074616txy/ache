@@ -1,0 +1,108 @@
+// json-pretty -- pretty-print JSON with two-space indent.
+//
+// Usage: json-pretty [file]
+// Reads JSON from the named file, or standard input with no
+// argument, and prints it indented by two spaces per level, in the
+// style of Python's json.dumps(value, indent=2, ensure_ascii=False):
+// object members as "key": value, empty arrays and objects as []
+// and {}, non-ASCII text passed through as UTF-8, and a trailing
+// newline after the value. Scalars are rendered by std/json.ache's
+// json_stringify, so numbers keep their shortest round-trip form.
+//
+// There is no module system yet, so build by concatenation --
+// std/json.ache first, then this file:
+//
+//   cat std/json.ache examples/json-pretty.ache > json-pretty-full.ache
+//
+// and compile json-pretty-full.ache. This file alone does not
+// compile: json_parse and friends live in std/json.ache.
+//
+// Invalid input prints "json-pretty: <message> at byte <offset>"
+// to stderr and exits 1; a usage error exits 2.
+//
+// Limits, honestly stated (inherited from std/json.ache):
+// - Integers are int64; an integer literal outside int64 range is
+//   read as a float and prints in float form, where Python would
+//   keep every digit.
+// - Duplicate object keys keep the first position and the last
+//   value, as in Python.
+// - A \u0000 escape, a lone surrogate escape, a BOM, invalid UTF-8
+//   and nesting deeper than 512 containers are rejected.
+// - The whole input and output are held in memory. Children are
+//   fetched by index, and json_child walks the sibling list, so a
+//   very wide container costs quadratic time in its width.
+
+let mut pretty_parts = [""]
+
+fn pretty_indent(depth: int) {
+    let mut i = 0
+    while i < depth {
+        push(pretty_parts, "  ")
+        i += 1
+    }
+}
+
+fn pretty_write(node: int, depth: int) {
+    let kind = json_kind(node)
+    if kind != 5 && kind != 6 {
+        push(pretty_parts, json_stringify(node))
+        return
+    }
+    let n = json_len(node)
+    if n == 0 {
+        if kind == 5 {
+            push(pretty_parts, "[]")
+        } else {
+            push(pretty_parts, "{}")
+        }
+        return
+    }
+    if kind == 5 {
+        push(pretty_parts, "[\n")
+    } else {
+        push(pretty_parts, "{\n")
+    }
+    let mut i = 0
+    while i < n {
+        let child = json_child(node, i)
+        pretty_indent(depth + 1)
+        if kind == 6 {
+            push(pretty_parts, json_stringify(json_new_string(json_key(child))))
+            push(pretty_parts, ": ")
+        }
+        pretty_write(child, depth + 1)
+        if i + 1 < n {
+            push(pretty_parts, ",")
+        }
+        push(pretty_parts, "\n")
+        i += 1
+    }
+    pretty_indent(depth)
+    if kind == 5 {
+        push(pretty_parts, "]")
+    } else {
+        push(pretty_parts, "}")
+    }
+}
+
+fn main() {
+    if arg_count() > 2 {
+        eprint("usage: json-pretty [file]")
+        exit(2)
+    }
+    let mut data = ""
+    if arg_count() == 2 {
+        data = read_file(arg(1))
+    } else {
+        data = read_stdin()
+    }
+    let root = json_parse(data)
+    if root == -1 {
+        eprint("json-pretty: " + json_error_message() + " at byte " +
+            str(json_error_offset()))
+        exit(1)
+    }
+    clear(pretty_parts)
+    pretty_write(root, 0)
+    print(join(pretty_parts, ""))
+}

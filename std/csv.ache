@@ -1,0 +1,363 @@
+// csv.ache -- CSV parse and stringify in pure Ache (RFC 4180).
+//
+// There is no module system yet, so use this file by concatenation:
+// put its contents above your own code in one .ache file. It defines
+// no main of its own.
+//
+// Representation: the current type surface cannot express an array
+// of rows of fields, so documents live in flat parallel arenas:
+// every field of every row in one string array, each row's
+// first-field index and field count, and each document's first-row
+// index and row count. A document is an int handle into the arena,
+// like a json.ache node. The arena is append-only: handles from
+// earlier parses stay valid after later parses. csv_reset() empties
+// the arena and invalidates every handle. A row may have zero
+// fields (an empty line); that is distinct from a row with one
+// empty field, as in Python's csv module.
+//
+// Dialect: comma delimiter, double-quote quoting with doubled
+// quotes inside quoted fields (RFC 4180). Row terminators on input
+// may be CRLF, LF or CR; the final row need not end with a
+// terminator. csv_stringify writes CRLF terminators and quotes a
+// field only when it contains a comma, quote, CR or LF, matching
+// Python csv.writer with QUOTE_MINIMAL, including the special case
+// that a lone empty field is written as "" so it does not read
+// back as an empty row.
+//
+// Stricter than Python's csv reader (which is lenient by default,
+// and even strict=True accepts some of these): an unterminated
+// quoted field, a bare quote inside an unquoted field, and any
+// character other than a comma or row terminator after a closing
+// quote are errors here.
+//
+// Limits, honestly stated:
+// - Fields are byte strings. Ache strings cannot contain a NUL
+//   byte, so NUL in the input is an error, and field bytes are
+//   otherwise passed through unchecked (no UTF-8 validation, a
+//   BOM is just field bytes).
+// - csv_parse and csv_stringify are not reentrant (parser and
+//   output builder state are module globals). Building is one row
+//   at a time: csv_begin_row, csv_push_field, csv_end_row. Rows
+//   stay contiguous per document, so only the most recently
+//   created document can still grow; csv_begin_row on an older
+//   document returns false, and csv_parse refuses to run while a
+//   builder row is open.
+// - On a parse error no document is returned; the partially parsed
+//   rows stay in the arena unreachable, so repeated failed parses
+//   grow memory in proportion to the rejected input.
+// - Handles are bare ints: a forged or post-reset handle reads
+//   whatever the arena holds there, or the documented sentinel
+//   from the accessors when out of range.
+// - Counts are int64; memory use is proportional to input size.
+//
+// Errors: csv_parse returns a document handle, or -1 on error.
+// csv_error_offset() gives the 0-based byte offset of the first
+// byte that makes the input invalid (or the input length at
+// unexpected end of input); csv_error_message() describes it.
+
+// Arenas. Document 0 is a permanent empty sentinel; real documents
+// start at 1.
+let mut csv_fields = [""]
+let mut csv_row_first = [0]
+let mut csv_row_count = [0]
+let mut csv_doc_first = [0]
+let mut csv_doc_rows = [0]
+
+// Builder state: the document and row currently open, or -1.
+let mut csv_build_doc = -1
+let mut csv_build_row = -1
+
+// Parser state.
+let mut csv_src = ""
+let mut csv_pos = 0
+let mut csv_err_offset = 0
+let mut csv_err_msg = ""
+
+// Stringify builder state.
+let mut csv_out_parts = [""]
+
+fn csv_reset() {
+    csv_fields = [""]
+    csv_row_first = [0]
+    csv_row_count = [0]
+    csv_doc_first = [0]
+    csv_doc_rows = [0]
+    csv_build_doc = -1
+    csv_build_row = -1
+}
+
+fn csv_new() -> int {
+    push(csv_doc_first, len(csv_row_count))
+    push(csv_doc_rows, 0)
+    return len(csv_doc_rows) - 1
+}
+
+fn csv_valid_doc(doc: int) -> bool {
+    return doc >= 0 && doc < len(csv_doc_rows)
+}
+
+fn csv_rows(doc: int) -> int {
+    if !csv_valid_doc(doc) {
+        return -1
+    }
+    return csv_doc_rows[doc]
+}
+
+fn csv_cols(doc: int, row: int) -> int {
+    if !csv_valid_doc(doc) || row < 0 || row >= csv_doc_rows[doc] {
+        return -1
+    }
+    return csv_row_count[csv_doc_first[doc] + row]
+}
+
+fn csv_field(doc: int, row: int, col: int) -> string {
+    if !csv_valid_doc(doc) || row < 0 || row >= csv_doc_rows[doc] {
+        return ""
+    }
+    let r = csv_doc_first[doc] + row
+    if col < 0 || col >= csv_row_count[r] {
+        return ""
+    }
+    return csv_fields[csv_row_first[r] + col]
+}
+
+fn csv_error_offset() -> int {
+    return csv_err_offset
+}
+
+fn csv_error_message() -> string {
+    return csv_err_msg
+}
+
+fn csv_begin_row(doc: int) -> bool {
+    if !csv_valid_doc(doc) || csv_build_row != -1 {
+        return false
+    }
+    // Rows of a document must stay contiguous in the row arena, so
+    // a document can only grow while it is the most recent one.
+    if csv_doc_first[doc] + csv_doc_rows[doc] != len(csv_row_count) {
+        return false
+    }
+    push(csv_row_first, len(csv_fields))
+    push(csv_row_count, 0)
+    csv_doc_rows[doc] = csv_doc_rows[doc] + 1
+    csv_build_doc = doc
+    csv_build_row = len(csv_row_count) - 1
+    return true
+}
+
+fn csv_push_field(s: string) -> bool {
+    if csv_build_row == -1 {
+        return false
+    }
+    push(csv_fields, s)
+    csv_row_count[csv_build_row] = csv_row_count[csv_build_row] + 1
+    return true
+}
+
+fn csv_end_row() -> bool {
+    if csv_build_row == -1 {
+        return false
+    }
+    csv_build_doc = -1
+    csv_build_row = -1
+    return true
+}
+
+// Parse one field starting at csv_pos, append it to the row being
+// built, and leave csv_pos on the delimiter, terminator or end of
+// input that follows it. Returns false on error, with
+// csv_err_offset/csv_err_msg set.
+fn csv_parse_field() -> bool {
+    let n = len(csv_src)
+    let mut value = ""
+    if csv_pos < n && byte_at(csv_src, csv_pos) == 34 {
+        // Quoted field: collect slice runs between doubled quotes
+        // so a long field stays linear instead of concatenating
+        // byte by byte.
+        csv_pos = csv_pos + 1
+        let mut parts = [""]
+        let mut run_start = csv_pos
+        let mut closed = false
+        while csv_pos < n {
+            let c = byte_at(csv_src, csv_pos)
+            if c == 0 {
+                csv_err_offset = csv_pos
+                csv_err_msg = "NUL byte in input"
+                return false
+            }
+            if c == 34 {
+                if csv_pos + 1 < n && byte_at(csv_src, csv_pos + 1) == 34 {
+                    push(parts, slice(csv_src, run_start, csv_pos))
+                    push(parts, "\"")
+                    csv_pos = csv_pos + 2
+                    run_start = csv_pos
+                } else {
+                    push(parts, slice(csv_src, run_start, csv_pos))
+                    csv_pos = csv_pos + 1
+                    closed = true
+                    break
+                }
+            } else {
+                csv_pos = csv_pos + 1
+            }
+        }
+        if !closed {
+            csv_err_offset = n
+            csv_err_msg = "unterminated quoted field"
+            return false
+        }
+        if csv_pos < n {
+            let c = byte_at(csv_src, csv_pos)
+            if c != 44 && c != 13 && c != 10 {
+                csv_err_offset = csv_pos
+                csv_err_msg = "unexpected character after closing quote"
+                return false
+            }
+        }
+        value = join(parts, "")
+    } else {
+        let start = csv_pos
+        while csv_pos < n {
+            let c = byte_at(csv_src, csv_pos)
+            if c == 44 || c == 13 || c == 10 {
+                break
+            }
+            if c == 0 {
+                csv_err_offset = csv_pos
+                csv_err_msg = "NUL byte in input"
+                return false
+            }
+            if c == 34 {
+                csv_err_offset = csv_pos
+                csv_err_msg = "unexpected quote in unquoted field"
+                return false
+            }
+            csv_pos = csv_pos + 1
+        }
+        value = slice(csv_src, start, csv_pos)
+    }
+    return csv_push_field(value)
+}
+
+fn csv_parse(src: string) -> int {
+    if csv_build_row != -1 {
+        csv_err_offset = 0
+        csv_err_msg = "csv_parse while a builder row is open"
+        return -1
+    }
+    csv_src = src
+    csv_pos = 0
+    csv_err_offset = 0
+    csv_err_msg = ""
+    let doc = csv_new()
+    let n = len(src)
+    while csv_pos < n {
+        // One row. An empty line is a row with zero fields.
+        csv_begin_row(doc)
+        let c = byte_at(csv_src, csv_pos)
+        if c == 13 || c == 10 {
+            if c == 13 && csv_pos + 1 < n &&
+               byte_at(csv_src, csv_pos + 1) == 10 {
+                csv_pos = csv_pos + 2
+            } else {
+                csv_pos = csv_pos + 1
+            }
+            csv_end_row()
+            continue
+        }
+        let mut row_done = false
+        while !row_done {
+            if !csv_parse_field() {
+                csv_end_row()
+                csv_doc_rows[doc] = 0
+                return -1
+            }
+            if csv_pos >= n {
+                row_done = true
+            } else {
+                let d = byte_at(csv_src, csv_pos)
+                if d == 44 {
+                    csv_pos = csv_pos + 1
+                    // A trailing comma means one more (possibly
+                    // empty) field follows, even at end of input.
+                    if csv_pos >= n {
+                        csv_push_field("")
+                        row_done = true
+                    }
+                } else {
+                    if d == 13 && csv_pos + 1 < n &&
+                       byte_at(csv_src, csv_pos + 1) == 10 {
+                        csv_pos = csv_pos + 2
+                    } else {
+                        csv_pos = csv_pos + 1
+                    }
+                    row_done = true
+                }
+            }
+        }
+        csv_end_row()
+    }
+    return doc
+}
+
+fn csv_needs_quote(s: string) -> bool {
+    let mut i = 0
+    while i < len(s) {
+        let c = byte_at(s, i)
+        if c == 44 || c == 34 || c == 13 || c == 10 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Append one field, quoted if needed, to the output parts.
+fn csv_write_field(s: string, lone_empty: bool) {
+    if !lone_empty && !csv_needs_quote(s) {
+        push(csv_out_parts, s)
+        return
+    }
+    push(csv_out_parts, "\"")
+    let mut run_start = 0
+    let mut i = 0
+    while i < len(s) {
+        if byte_at(s, i) == 34 {
+            push(csv_out_parts, slice(s, run_start, i))
+            push(csv_out_parts, "\"\"")
+            i = i + 1
+            run_start = i
+        } else {
+            i = i + 1
+        }
+    }
+    push(csv_out_parts, slice(s, run_start, len(s)))
+    push(csv_out_parts, "\"")
+}
+
+fn csv_stringify(doc: int) -> string {
+    if !csv_valid_doc(doc) {
+        return ""
+    }
+    csv_out_parts = [""]
+    let mut row = 0
+    while row < csv_doc_rows[doc] {
+        let r = csv_doc_first[doc] + row
+        let ncols = csv_row_count[r]
+        let mut col = 0
+        while col < ncols {
+            if col > 0 {
+                push(csv_out_parts, ",")
+            }
+            let lone_empty = ncols == 1 &&
+                len(csv_fields[csv_row_first[r]]) == 0
+            csv_write_field(csv_fields[csv_row_first[r] + col],
+                lone_empty)
+            col = col + 1
+        }
+        push(csv_out_parts, "\r\n")
+        row = row + 1
+    }
+    return join(csv_out_parts, "")
+}
