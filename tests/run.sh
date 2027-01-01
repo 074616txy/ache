@@ -3525,6 +3525,205 @@ b
         [ $rc -eq 1 ] && [ "$(cat "$T/ache-elf-$name.err")" = "$want" ] || { echo "FAIL elf $name rc=$rc err=$(cat "$T/ache-elf-$name.err")"; exit 1; }
     done
 fi
+# std/json.ache is pure Ache with no main of its own; use is by
+# concatenation, so the drivers below are json.ache plus a main.
+# The stdin driver prints stringify(parse(input)), or
+# "ERR <byte offset> <message>"; the python3 block diffs it against
+# the json module on a corpus of valid, invalid and documented-
+# divergence inputs. The API driver pins builder/accessor behavior
+# and that earlier roots survive later parses.
+cat std/json.ache > "$T/ache-json-driver.ache"
+cat >> "$T/ache-json-driver.ache" <<'EOF'
+
+fn main() {
+    let src = read_stdin()
+    let root = json_parse(src)
+    if root == -1 {
+        print("ERR " + str(json_error_offset()) + " " + json_error_message())
+    } else {
+        print(json_stringify(root))
+    }
+}
+EOF
+"$SEED" check "$T/ache-json-driver.ache" > /dev/null
+"$SEED" emit-c "$T/ache-json-driver.ache" > "$T/ache-json-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-json-driver" "$T/ache-json-driver.c"
+cat std/json.ache > "$T/ache-json-api.ache"
+cat >> "$T/ache-json-api.ache" <<'EOF'
+
+fn main() {
+    let obj = json_new_object()
+    json_set(obj, "name", json_new_string("ache"))
+    json_set(obj, "n", json_new_int(42))
+    let arr = json_new_array()
+    json_push(arr, json_new_bool(true))
+    json_push(arr, json_new_null())
+    json_push(arr, json_new_float(2.5))
+    json_set(obj, "items", arr)
+    json_set(obj, "n", json_new_int(43))
+    print(json_stringify(obj))
+    print(json_len(obj))
+    print(json_string(json_get(obj, "name")))
+    print(json_int(json_get(obj, "n")))
+    print(json_get(obj, "missing"))
+    print(json_kind(json_child(arr, 2)))
+    print(json_float(json_child(arr, 2)))
+    print(json_key(json_child(obj, 0)))
+    print(json_is_array(arr))
+    print(json_stringify(json_new_float(0.0 / 0.0)))
+    let root = json_parse("{\"x\":[10,20]}")
+    print(json_int(json_child(json_get(root, "x"), 1)))
+    print(json_stringify(obj))
+    json_reset()
+    let fresh = json_parse("[1]")
+    print(json_stringify(fresh))
+    print(json_parse("nope"))
+    print(json_error_offset())
+    print(json_error_message())
+}
+EOF
+"$SEED" emit-c "$T/ache-json-api.ache" > "$T/ache-json-api.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-json-api" "$T/ache-json-api.c"
+"$T/ache-json-api" > "$T/ache-json-api.out"
+cat > "$T/ache-json-api.expected" <<'EOF'
+{"name":"ache","n":43,"items":[true,null,2.5]}
+3
+ache
+43
+-1
+3
+2.5
+name
+1
+null
+20
+{"name":"ache","n":43,"items":[true,null,2.5]}
+[1]
+-1
+1
+invalid literal
+EOF
+diff "$T/ache-json-api.expected" "$T/ache-json-api.out" || { echo "FAIL json api"; exit 1; }
+if command -v python3 > /dev/null 2>&1; then
+python3 - "$T/ache-json-driver" <<'PYEOF' || { echo "FAIL json differential"; exit 1; }
+import json, math, subprocess, sys
+
+DRIVER = sys.argv[1]
+
+# Valid inputs: Ache parse+stringify must be semantically equal to
+# Python json.loads (exact float equality, -0.0 sign included).
+VALID = [
+    "null", "true", "false", "0", "-0", "1", "-1", "123456789",
+    "9223372036854775807", "-9223372036854775808",
+    "0.0", "-0.0", "1.5", "-2.25", "0.1", "3.141592653589793",
+    "1e2", "1E2", "1e+2", "1e-2", "1.5e300", "5e-324",
+    "2.2250738585072014e-308", "1.7976931348623157e308",
+    "123456789.123456789", "1e15", "1e16", "1e20", "1e21", "1e-4",
+    "1e-5", "1e-7", "0.30000000000000004",
+    '""', '"hello"', '"a\\nb\\tc\\rd\\be\\ff"', '"\\"\\\\\\/"',
+    '"\\u0041\\u00e9\\u4e2d\\u6587"', '"\\ud83d\\ude00"',
+    '"é中文😀"', '"\\u001f\\u007f"',
+    "[]", "{}", "[1,2,3]", '{"a":1,"b":[true,null]}',
+    "[[[[[[[[[[1]]]]]]]]]]",
+    '{"nested":{"deep":{"list":[1,[2,[3,[4]]]]}}}',
+    '  [ 1 ,\t2\r\n]  ', '\n\t {"k" : "v"} \r\n',
+    '{"dup":1,"dup":2}', '{"a":1,"b":2,"a":3}',
+    '["",0,false,null,[],{}]',
+    '{"":"empty key"," ":"space key"}',
+    "[" + ",".join(str(i) for i in range(200)) + "]",
+    "{" + ",".join('"k%d":%d' % (i, i) for i in range(100)) + "}",
+    "[" * 100 + "1" + "]" * 100,
+    '"' + "x" * 5000 + '"',
+    '"\\ud83d\\ude00\\ud83c\\udf89"',
+]
+
+# Valid for Python, rejected by Ache by documented design:
+# (input, expected byte offset)
+PY_ACCEPTS_ACHE_REJECTS = [
+    ("NaN", 0), ("Infinity", 0), ("-Infinity", 1),
+    ('"\\ud800"', 1), ('"\\udc00"', 1), ('"\\u0000"', 1),
+    ('"\\ud83dX"', 1), ('"\\ud83d\\u0041"', 1),
+    ("1e400", 0), ("-1e400", 0),
+    ("[" * 300 + "1" + "]" * 300, 256),
+]
+
+# Integer beyond int64: Ache parses as float (documented lossy).
+BIGINT = ["9223372036854775808", "-9223372036854775809",
+          "123456789012345678901234567890"]
+
+# Invalid inputs: (input, expected Ache byte offset).
+INVALID = [
+    ("", 0), ("   ", 3), ("{} x", 3), ("[1,]", 3),
+    ('{"a":1,}', 7), ("{'a':1}", 1), ('{"a" 1}', 5),
+    ("[1 2]", 3), ("[1,2", 4), ('{"a":}', 5), ('"abc', 4),
+    ('"\\x"', 2), ('"\\u12G4"', 5), ('"a\x01b"', 2),
+    ("01", 1), ("+1", 0), ("1.", 2), ("[1e+]", 4),
+    ("-", 1), ("tru", 3), ("nulL", 3), ("truex", 4),
+    (".5", 0), ("[1,,2]", 3), ('{"a":1 "b":2}', 7),
+    ('{"a"}', 4), ("[}", 1), ("{]", 1), ("nul", 3),
+    ("fals", 4), ("1e", 2), ("1e+", 3), ("--1", 1),
+    ('"\\u12"', 6),
+    ('["é",]', 6), ("﻿{}", 0),
+]
+
+def run_driver(text):
+    p = subprocess.run([DRIVER], input=text.encode("utf-8"),
+                       capture_output=True, timeout=30)
+    assert p.returncode == 0, (text, p.returncode, p.stderr)
+    return p.stdout.decode("utf-8").rstrip("\n")
+
+def same(a, b):
+    if isinstance(a, float) and isinstance(b, float):
+        return a == b and math.copysign(1, a) == math.copysign(1, b)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+    return type(a) is type(b) and a == b
+
+fails = 0
+for text in VALID:
+    out = run_driver(text)
+    if out.startswith("ERR"):
+        print("FAIL valid rejected:", repr(text), out); fails += 1; continue
+    want = json.loads(text)
+    got = json.loads(out)
+    if not same(want, got):
+        print("FAIL semantic:", repr(text), "->", out); fails += 1
+    # Idempotence: stringify(parse(stringify(parse(x)))) is stable.
+    out2 = run_driver(out)
+    if out2 != out:
+        print("FAIL not idempotent:", repr(text), out, out2); fails += 1
+
+for text, offset in PY_ACCEPTS_ACHE_REJECTS:
+    out = run_driver(text)
+    if not out.startswith("ERR %d " % offset):
+        print("FAIL whitelist reject:", repr(text), out,
+              "want offset", offset); fails += 1
+
+for text in BIGINT:
+    out = run_driver(text)
+    got = json.loads(out)
+    if not isinstance(got, float) or got != float(text):
+        print("FAIL bigint float fallback:", text, out); fails += 1
+
+for text, offset in INVALID:
+    # Python must reject too (except BOM str case, which it does).
+    try:
+        json.loads(text)
+        print("FAIL corpus bug, Python accepts:", repr(text)); fails += 1
+    except Exception:
+        pass
+    out = run_driver(text)
+    if not out.startswith("ERR %d " % offset):
+        print("FAIL invalid:", repr(text), out, "want offset", offset)
+        fails += 1
+
+total = len(VALID) + len(PY_ACCEPTS_ACHE_REJECTS) + len(BIGINT) + len(INVALID)
+print("json differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+fi
 # Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
 # Linux x86-64, so the default suite stays portable. Opting in
 # must never false-green: a SKIP, or any run without the
