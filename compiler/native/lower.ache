@@ -27,10 +27,22 @@ let mut local_slots = [0]
 let mut void_ok = 0
 let mut init_phase = 0
 let mut init_global = 0
+let mut local_next = [0]
+let mut local_buckets = []
 let mut live = 0
 let mut next_slot = 0
 let mut pool_words = [""]
 let mut pool_ids = [0]
+// Hash side-indexes over functions_native and globals_native,
+// built once by build_name_indexes after collect_native, in the
+// same chained-bucket shape as the locals index below. The
+// tables above stay the source of truth and keep declaration
+// order; these only map a name to its table index, so lookups
+// stay fast when a program declares thousands of either.
+let mut fn_next = [0]
+let mut fn_buckets = []
+let mut glob_next = [0]
+let mut glob_buckets = []
 let mut loop_end = -1
 let mut loop_next = -1
 
@@ -46,6 +58,31 @@ fn pool(s: string) -> int {
     return l
 }
 
+// Emit one pool word from chunk slices: len and byte_at both
+// rescan the string for its length, so a byte-at-a-time loop
+// over a long literal is quadratic time. A chunk near sqrt(n)
+// balances the per-chunk slice rescan of s against the
+// per-byte rescan of the chunk. The emitted bytes are the
+// same as emit_bytes; this lives here, not in elf.ache, so
+// the elf source and its compiled output stay unchanged.
+fn emit_pool_word(s: string) {
+    let n = len(s)
+    let mut chunk = 256
+    while chunk * chunk < n { chunk = chunk * 2 }
+    let mut i = 0
+    while i < n {
+        let mut end = i + chunk
+        if end > n { end = n }
+        let piece = slice(s, i, end)
+        let mut j = 0
+        while j < end - i {
+            emit_u8(byte_at(piece, j))
+            j += 1
+        }
+        i = end
+    }
+}
+
 fn storage() -> int {
     let d = slot_disp(next_slot)
     next_slot += 1
@@ -58,36 +95,136 @@ fn save_result() -> int {
     return d
 }
 
+// Hash indexes over the dense tables below, mirroring the seed:
+// the dense parallel arrays stay the truth source (order, slots
+// and kinds are read from them), an index only stores 1-based
+// positions chained through a parallel next array (0 = end), and
+// the bucket count is a power of two kept at least twice the
+// entry count, doubling from 64. The index is plain int
+// arrays, not the map builtins, whose keys would need sorting
+// semantics this does not want. The hash is the seed's
+// FNV-1a 64 with the fmix64 finish, which spreads FNV's weak low
+// bits that the bucket mask uses; the signed literals are the
+// same bit patterns. There is no per-process seed here: the
+// subset has no environment or entropy builtin, and this
+// compiler only accepts trusted, already checked source.
+fn name_hash(s: string) -> int {
+    let mut h = 0 - 3750763034362895579
+    let n = len(s)
+    if n > 64 {
+        // Names can be long, and byte_at rescans the string
+        // for its length on every call, so hashing
+        // every byte is quadratic. Hash the length and the
+        // first and last 64 bytes instead; equal strings still
+        // hash equal, and the chain walk compares full strings,
+        // so only the collision rate changes, never the result.
+        h = (h ^ n) * 1099511628211
+        let head = slice(s, 0, 64)
+        let tail = slice(s, n - 64, n)
+        let mut i = 0
+        while i < 64 {
+            h = (h ^ byte_at(head, i)) * 1099511628211
+            i += 1
+        }
+        i = 0
+        while i < 64 {
+            h = (h ^ byte_at(tail, i)) * 1099511628211
+            i += 1
+        }
+    } else {
+        let mut i = 0
+        while i < n {
+            h = (h ^ byte_at(s, i)) * 1099511628211
+            i += 1
+        }
+    }
+    h = h ^ ((h >> 33) & 2147483647)
+    h = h * (0 - 49064778989728563)
+    h = h ^ ((h >> 33) & 2147483647)
+    h = h * (0 - 4265267296055464877)
+    h = h ^ ((h >> 33) & 2147483647)
+    return h
+}
+
+fn bucket_of(s: string, cap: int) -> int {
+    return name_hash(s) & (cap - 1)
+}
+
+// Locals are a stack: declarations push, leaving a block
+// truncates to the saved count. Each entry chains through its
+// bucket with the newest entry at the head, so the first name
+// match on the chain is the innermost declaration -- the same
+// entry the old backwards scan found, shadowing included.
+// Truncation pops in reverse declaration order, and the entry
+// being popped is always its bucket's head (anything added to
+// that bucket later has already been popped), so restoring the
+// head from local_next unlinks it and an outer declaration of
+// the same name becomes visible again. Every push goes through
+// native_local and every pop through locals_truncate_native;
+// live is never assigned directly.
+fn locals_truncate_native(saved: int) {
+    while live > saved {
+        let j = bucket_of(local_names[live], len(local_buckets))
+        local_buckets[j] = local_next[live]
+        live -= 1
+    }
+}
+
 fn native_local(name: string, k: int, slot: int, mut_flag: int) {
+    if len(local_buckets) < 2 * (live + 1) {
+        let mut cap = len(local_buckets)
+        if cap == 0 { cap = 64 }
+        while cap < 2 * (live + 1) { cap = cap * 2 }
+        let mut buckets = []
+        let mut j = 0
+        while j < cap { push(buckets, 0) j += 1 }
+        j = 1
+        while j <= live {
+            let b = bucket_of(local_names[j], cap)
+            local_next[j] = buckets[b]
+            buckets[b] = j
+            j += 1
+        }
+        local_buckets = buckets
+    }
     live += 1
     if live == len(local_names) {
         push(local_names, name)
         push(local_k, k)
         push(local_mut, mut_flag)
         push(local_slots, slot)
+        push(local_next, 0)
     } else {
         local_names[live] = name
         local_k[live] = k
         local_mut[live] = mut_flag
         local_slots[live] = slot
     }
+    let b = bucket_of(name, len(local_buckets))
+    local_next[live] = local_buckets[b]
+    local_buckets[b] = live
 }
 
 fn native_find(s: string) -> int {
-    let mut i = live
-    while i > 0 {
-        if local_names[i] == s { return i }
-        i -= 1
-    }
-    i = len(globals_native) - 1
-    while i > 0 {
-        if globals_native[i] == s {
-            if init_phase == 1 && i >= init_global {
-                fail_native("global used before initialization " + s)
-            }
-            return -i
+    let mut i = 0
+    if len(local_buckets) > 0 {
+        i = local_buckets[bucket_of(s, len(local_buckets))]
+        while i > 0 {
+            if local_names[i] == s { return i }
+            i = local_next[i]
         }
-        i -= 1
+    }
+    if len(glob_buckets) > 0 {
+        i = glob_buckets[bucket_of(s, len(glob_buckets))]
+        while i > 0 {
+            if globals_native[i] == s {
+                if init_phase == 1 && i >= init_global {
+                    fail_native("global used before initialization " + s)
+                }
+                return -i
+            }
+            i = glob_next[i]
+        }
     }
     fail_native("unknown variable " + s)
     return 0
@@ -120,13 +257,50 @@ fn check_mutable(name: string, what: string) {
 }
 
 fn native_fn(s: string) -> int {
-    let mut i = 1
-    while i < len(functions_native) {
-        if functions_native[i] == s { return i }
-        i += 1
+    if len(fn_buckets) > 0 {
+        let mut i = fn_buckets[bucket_of(s, len(fn_buckets))]
+        while i > 0 {
+            if functions_native[i] == s { return i }
+            i = fn_next[i]
+        }
     }
     fail_native("unsupported function " + s)
     return 0
+}
+
+// Build the function and global indexes once, after collect_native
+// has seen every declaration. Chain order preserves the old scan
+// semantics for duplicate names: the function scan ran forwards
+// and found the first declaration, so functions chain in reverse
+// declaration order and the first ends at the head; the global
+// scan ran backwards and found the last, so globals chain in
+// declaration order and the last ends at the head. Bucket counts
+// are powers of two at least twice the entry count, like locals.
+fn build_name_indexes() {
+    let mut cap = 64
+    while cap < 2 * len(functions_native) { cap = cap * 2 }
+    let mut j = 0
+    while j < cap { push(fn_buckets, 0) j += 1 }
+    while len(fn_next) < len(functions_native) { push(fn_next, 0) }
+    let mut i = len(functions_native) - 1
+    while i > 0 {
+        let b = bucket_of(functions_native[i], cap)
+        fn_next[i] = fn_buckets[b]
+        fn_buckets[b] = i
+        i -= 1
+    }
+    cap = 64
+    while cap < 2 * len(globals_native) { cap = cap * 2 }
+    j = 0
+    while j < cap { push(glob_buckets, 0) j += 1 }
+    while len(glob_next) < len(globals_native) { push(glob_next, 0) }
+    i = 1
+    while i < len(globals_native) {
+        let b = bucket_of(globals_native[i], cap)
+        glob_next[i] = glob_buckets[b]
+        glob_buckets[b] = i
+        i += 1
+    }
 }
 
 fn as_int(s: string) -> int {
@@ -150,22 +324,76 @@ fn as_int(s: string) -> int {
     return v
 }
 
+// Decode a string token (quotes included) to its bytes. The
+// plain case is one slice. With escapes, slice the raw runs
+// between them and merge the pieces pairwise: chr-by-chr +=
+// retains every intermediate string in the arena, so a long
+// literal cost quadratic time and memory, and the runtime
+// join is the same loop over strcat. Pairwise merging keeps
+// each round at the decoded length. The scan itself runs on
+// chunk slices because byte_at rescans its string for the
+// length on every call: scanning the whole token byte by
+// byte is quadratic time even with the copies gone. A chunk
+// near sqrt(n) balances the per-chunk slice rescan of s
+// against the per-byte rescan of the chunk. An escape that
+// straddles a chunk boundary reads its second byte from s
+// and the next chunk starts after it.
 fn literal_bytes(s: string) -> string {
+    let n = len(s)
+    if n <= 2 { return "" }
+    if !contains(s, "\\") { return slice(s, 1, n - 1) }
+    let mut parts = split("", ",")
+    let mut chunk = 256
+    while chunk * chunk < n { chunk = chunk * 2 }
     let mut i = 1
-    let mut out = ""
-    while i < len(s) - 1 {
-        let mut c = byte_at(s, i)
-        i += 1
-        if c == 92 {
-            c = byte_at(s, i)
-            i += 1
-            if c == 110 { c = 10 }
-            else if c == 114 { c = 13 }
-            else if c == 116 { c = 9 }
+    while i < n - 1 {
+        let mut end = i + chunk
+        if end > n - 1 { end = n - 1 }
+        let piece = slice(s, i, end)
+        let m = end - i
+        let mut run = 0
+        let mut j = 0
+        let mut next = end
+        while j < m {
+            if byte_at(piece, j) == 92 {
+                if run < j { push(parts, slice(piece, run, j)) }
+                let mut c = 0
+                if j + 1 < m {
+                    c = byte_at(piece, j + 1)
+                    j += 2
+                } else {
+                    c = byte_at(s, end)
+                    j += 1
+                    next = end + 1
+                }
+                if c == 110 { c = 10 }
+                else if c == 114 { c = 13 }
+                else if c == 116 { c = 9 }
+                push(parts, chr(c))
+                run = j
+            } else {
+                j += 1
+            }
         }
-        out += chr(c)
+        if run < m { push(parts, slice(piece, run, m)) }
+        i = next
     }
-    return out
+    // split("", ",") is an empty array in both backends;
+    // merging from index 0 handles the empty case too.
+    let mut nparts = len(parts)
+    while nparts > 1 {
+        let mut w = 0
+        let mut r = 0
+        while r + 1 < nparts {
+            parts[w] = parts[r] + parts[r + 1]
+            w += 1
+            r += 2
+        }
+        if r < nparts { parts[w] = parts[r] w += 1 }
+        nparts = w
+    }
+    if nparts == 1 { return parts[0] }
+    return ""
 }
 
 // 1 scalar, 2 string, 3 scalar array, 4 string array, 5 map.
@@ -656,7 +884,7 @@ fn loop_native(i: int) {
     label_define(loop_end)
     loop_end = end_saved
     loop_next = next_saved
-    live = saved
+    locals_truncate_native(saved)
 }
 
 fn stmt_native(i: int) {
@@ -669,7 +897,7 @@ fn stmt_native(i: int) {
             stmt_native(c)
             c = nnext[c]
         }
-        live = saved
+        locals_truncate_native(saved)
     } else if k == "let" {
         check_decl_name(ntext[i])
         let t = expr_native(a)
@@ -1553,7 +1781,7 @@ fn native_runtime() {
 
 fn reserve_frame() -> int {
     next_slot = 0
-    live = 0
+    locals_truncate_native(0)
     emit_prologue(1)
     return len(code) - 4
 }
@@ -1638,6 +1866,7 @@ fn lower_program(prog: int) {
     let mut i = 0
     while i < 35 { push(rt, label_new()) i += 1 }
     collect_native(prog)
+    build_name_indexes()
     let entry = native_fn("main")
     if fn_counts[entry] != 0 { fail_native("main expects no parameters") }
     let init = label_new()
@@ -1692,7 +1921,7 @@ fn lower_program(prog: int) {
     i = 1
     while i < len(pool_ids) {
         label_define(pool_ids[i])
-        emit_bytes(pool_words[i])
+        emit_pool_word(pool_words[i])
         emit_u8(0)
         i += 1
     }
