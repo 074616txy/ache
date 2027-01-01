@@ -272,11 +272,13 @@ static void lex_all(void) {
 enum { N_PROGRAM, N_USE, N_FN, N_PARAM, N_BLOCK, N_LET, N_IF, N_FOR, N_WHILE,
        N_RETURN, N_EXPR, N_CALL, N_FIELD, N_INDEX, N_BIN, N_UN, N_TRY,
        N_LAMBDA, N_IDENT, N_INT, N_FLOAT, N_STRING, N_BOOL, N_NIL, N_ARRAY,
-       N_STRUCT, N_ENUM, N_MATCH, N_ARM, N_BREAK, N_CONTINUE, N_FNTYPE };
+       N_STRUCT, N_ENUM, N_MATCH, N_ARM, N_BREAK, N_CONTINUE, N_FNTYPE,
+       N_TPARAM, N_TYPEAPP };
 static const char *node_names[] = {
     "program","use","fn","param","block","let","if","for","while","return",
     "expr","call","field","index","bin","un","try","lambda","ident","int",
-    "float","string","bool","nil","array","struct","enum","match","arm","break","continue","fntype"
+    "float","string","bool","nil","array","struct","enum","match","arm","break","continue","fntype",
+    "tparam","typeapp"
 };
 typedef struct { int kind, child, next, last, flag, line, col; const char *s; size_t n; } Node;
 static Node *nodes; static int nnodes, nodes_cap;
@@ -485,6 +487,19 @@ static int parse_primary(void) {
     }
     die("expression"); return -1;
 }
+/* At a '[': does [ident(,ident)*]( follow? That is an explicit
+   generic instantiation callee, never an index (see parse_postfix). */
+static int explicit_typeapp_ahead(void) {
+    int i = tp + 1;
+    if (i >= ntoks || toks[i].kind != T_IDENT) return 0;
+    i++;
+    while (i + 1 < ntoks && toks[i].kind == T_OP && toks[i].n == 1 &&
+           toks[i].s[0] == ',' && toks[i+1].kind == T_IDENT)
+        i += 2;
+    return i + 1 < ntoks &&
+           toks[i].kind == T_OP && toks[i].n == 1 && toks[i].s[0] == ']' &&
+           toks[i+1].kind == T_OP && toks[i+1].n == 1 && toks[i+1].s[0] == '(';
+}
 static int parse_postfix(void) {
     int e = parse_primary();
     for (;;) {
@@ -502,6 +517,24 @@ static int parse_postfix(void) {
                 nodes[tr].line = toks[tp-2].line; nodes[tr].col = toks[tp-2].col;
                 add_child(tr, e); e = tr; }
             add_child(node, e); e = node;
+        } else if (is_op("[") && nodes[e].kind == N_IDENT &&
+                   explicit_typeapp_ahead()) {
+            /* Explicit instantiation id[int](x): the bracket list
+               is type arguments, not an index. The lookahead only
+               fires on ident[,ident]*]( -- a shape no valid index
+               call can take, since arrays cannot hold functions --
+               so indexing keeps its meaning everywhere else. */
+            tp++; int node = new_node(N_TYPEAPP, nodes[e].s, nodes[e].n);
+            nodes[node].line = nodes[e].line; nodes[node].col = nodes[e].col;
+            for (;;) {
+                Token *t = expect_ident();
+                int arg = new_node(N_IDENT, t->s, t->n);
+                nodes[arg].line = t->line; nodes[arg].col = t->col;
+                add_child(node, arg);
+                if (!is_op(",")) break;
+                tp++;
+            }
+            expect_op("]"); e = node;
         } else if (is_op("[")) {
             depth_enter();
             tp++; int node = new_node(N_INDEX, 0, 0);
@@ -574,6 +607,7 @@ static int parse_expr(void) {
    Anchored at the type token (the '[' for an array type). */
 static int parse_type_node(void) {
     if (is_kw("fn")) {
+        depth_enter();
         Token *t = cur(); tp++;
         int node = new_node(N_FNTYPE, 0, 0);
         nodes[node].line = t->line; nodes[node].col = t->col;
@@ -584,21 +618,36 @@ static int parse_type_node(void) {
         expect_op("->");
         int ret = new_node(N_PARAM, "->", 2);
         add_child(ret, parse_type_node()); add_child(node, ret);
+        parse_depth--;
         return node;
     }
-    if (cur()->kind == T_IDENT &&
-        ((cur()->n == 6 && !strncmp(cur()->s, "Option", 6)) ||
-         (cur()->n == 3 && !strncmp(cur()->s, "map", 3)) ||
-         (cur()->n == 6 && !strncmp(cur()->s, "Result", 6)))) {
+    if (cur()->kind == T_IDENT && tp + 1 < ntoks &&
+        toks[tp+1].kind == T_OP && toks[tp+1].n == 1 &&
+        toks[tp+1].s[0] == '[') {
         Token *t = cur(); tp++;
-        if (!is_op("[")) return new_node(N_IDENT, t->s, t->n);
+        int builtin = (t->n == 6 && !strncmp(t->s, "Option", 6)) ||
+                      (t->n == 3 && !strncmp(t->s, "map", 3)) ||
+                      (t->n == 6 && !strncmp(t->s, "Result", 6));
+        depth_enter();
         tp++;
-        int node = new_node(N_CALL, 0, 0);
+        if (builtin) {
+            /* Option[T] / Result[T,E] / map[K,V] keep their
+               historical call shape; user generics are typeapp. */
+            int node = new_node(N_CALL, 0, 0);
+            nodes[node].line = t->line; nodes[node].col = t->col;
+            add_child(node, new_node(N_IDENT, t->s, t->n));
+            add_child(node, parse_type_node());
+            if (is_op(",")) { tp++; add_child(node, parse_type_node()); }
+            expect_op("]");
+            parse_depth--;
+            return node;
+        }
+        int node = new_node(N_TYPEAPP, t->s, t->n);
         nodes[node].line = t->line; nodes[node].col = t->col;
-        add_child(node, new_node(N_IDENT, t->s, t->n));
         add_child(node, parse_type_node());
-        if (is_op(",")) { tp++; add_child(node, parse_type_node()); }
+        while (is_op(",")) { tp++; add_child(node, parse_type_node()); }
         expect_op("]");
+        parse_depth--;
         return node;
     }
     if (is_op("[")) {
@@ -612,6 +661,22 @@ static int parse_type_node(void) {
     }
     Token *t = expect_ident();
     return new_node(N_IDENT, t->s, t->n);
+}
+/* Optional type parameter list after a fn/struct name:
+   fn id[T, U](...) / struct Pair[T, U] { ... }. The tparam
+   children lead the declaration, before params or fields. */
+static void parse_type_params(int node) {
+    if (!is_op("[")) return;
+    tp++;
+    for (;;) {
+        Token *t = expect_ident();
+        int tp_node = new_node(N_TPARAM, t->s, t->n);
+        nodes[tp_node].line = t->line; nodes[tp_node].col = t->col;
+        add_child(node, tp_node);
+        if (!is_op(",")) break;
+        tp++;
+    }
+    expect_op("]");
 }
 static int parse_annotation(void) {
     if (!is_op(":")) return -1;
@@ -701,6 +766,7 @@ static int parse_program(void) {
         } else if (is_kw("fn")) {
             tp++; Token *name = expect_ident();
             int node = new_node(N_FN, name->s, name->n);
+            parse_type_params(node);
             expect_op("(");
             if (!is_op(")")) {
                 for (;;) {
@@ -725,6 +791,7 @@ static int parse_program(void) {
         } else if (is_kw("struct")) {
             tp++; Token *name = expect_ident();
             int node = new_node(N_STRUCT, name->s, name->n);
+            parse_type_params(node);
             expect_op("{");
             while (!is_op("}")) {
                 Token *f = expect_ident();
@@ -1176,6 +1243,7 @@ static void cg_die(const char *what, int idx) {
     exit(1);
 }
 static const char *expr_type_name(int idx, size_t *out_n);
+static const char *call_inst_of(int idx);
 static const char *lambda_spelling(int idx, size_t *out_n);
 static int lambda_ret_ty(int idx);
 static int fn_spelling_ty(const char *sp, size_t n, int which);
@@ -1297,6 +1365,13 @@ static int infer_compute(int idx) {
             return array_elem_ty(infer(nd->child));
         case N_CALL: {
             int f = nd->child;
+            { const char *inst = call_inst_of(idx);
+              if (inst) {
+                  if (is_struct(inst, strlen(inst))) return TY_STRUCT;
+                  int fi = sym_index_find(&fn_idx, fn_syms, nfn_syms,
+                                          0, 0, inst, strlen(inst));
+                  return fi >= 0 ? fn_syms[fi].ty : TY_UNKNOWN;
+              } }
             if (nodes[f].kind == N_IDENT) {
                 if (infer(f) == TY_FN) {
                     size_t sn; const char *sp = expr_type_name(f, &sn);
@@ -1487,6 +1562,27 @@ static void print_sym_name(const char *name, size_t n, int id) {
     if (id) printf("ache_v_%d_%.*s", id, (int)n, name);
     else printf("ache_v_%.*s", (int)n, name);
 }
+/* C name for a user function or type. Plain names keep the
+   historical ache_u_ prefix byte for byte. A generic instance
+   spelling like Box[int] cannot be a C identifier and must not
+   collide with a user name like Box_int, so instances encode
+   into the disjoint ache_g_ class: _ doubles, [ ] , become
+   _l _r _c. The encoding is injective over spellings. */
+static void print_c_name(const char *name, size_t n) {
+    if (!memchr(name, '[', n)) {
+        printf("ache_u_%.*s", (int)n, name);
+        return;
+    }
+    printf("ache_g_");
+    for (size_t i = 0; i < n; i++) {
+        char c = name[i];
+        if (c == '_') printf("__");
+        else if (c == '[') printf("_l");
+        else if (c == ']') printf("_r");
+        else if (c == ',') printf("_c");
+        else putchar(c);
+    }
+}
 static void gen_expr(int idx);
 /* Evaluation order is left to right everywhere. C leaves the order
    of function arguments, array elements and index operands up to
@@ -1566,7 +1662,7 @@ static void gen_temp_decl(int expr, const char *name) {
         size_t tnn = 0;
         const char *tn = expr_type_name(expr, &tnn);
         if (!tn) cg_die("argument without known type", expr);
-        printf("ache_u_%.*s %s = ", (int)tnn, tn, name);
+        print_c_name(tn, tnn); printf(" %s = ", name);
     } else {
         printf("%s %s = ", c_type(ty), name);
     }
@@ -2078,10 +2174,21 @@ static int int_lit_is_min_magnitude(int idx) {
     }
     return v == (uint64_t)INT64_MAX + 1;
 }
+/* Nodes inside a generic template body: never emitted (each
+   instance clone emits its own). Set by gen_program. */
+static char *gen_skip_nodes;
 static int lambda_rank(int idx) {
     int r = 0;
-    for (int i = 0; i < idx; i++) if (nodes[i].kind == N_LAMBDA) r++;
+    for (int i = 0; i < idx; i++)
+        if (nodes[i].kind == N_LAMBDA &&
+            !(gen_skip_nodes && gen_skip_nodes[i]))
+            r++;
     return r;
+}
+static void mark_skip_subtree(int idx) {
+    gen_skip_nodes[idx] = 1;
+    for (int c = nodes[idx].child; c >= 0; c = nodes[c].next)
+        mark_skip_subtree(c);
 }
 static void gen_expr(int idx) {
     Node *nd = &nodes[idx];
@@ -2467,9 +2574,17 @@ static void gen_expr(int idx) {
                        vi >= 0 ? variant_syms[vi].mut : -1, field);
                 gen_expr(nodes[f].next);
                 printf("}})");
-            } else if (nodes[f].kind == N_IDENT && is_struct(nodes[f].s, nodes[f].n)) {
+            } else if ((nodes[f].kind == N_IDENT && is_struct(nodes[f].s, nodes[f].n)) ||
+                       (call_inst_of(idx) &&
+                        is_struct(call_inst_of(idx),
+                                  strlen(call_inst_of(idx))))) {
                 int seq = gen_arg_temps(nodes[f].next);
-                printf("((ache_u_%.*s){", (int)nodes[f].n, nodes[f].s);
+                printf("((");
+                if (call_inst_of(idx))
+                    print_c_name(call_inst_of(idx),
+                                 strlen(call_inst_of(idx)));
+                else print_c_name(nodes[f].s, nodes[f].n);
+                printf("){");
                 gen_arg_refs(nodes[f].next, seq);
                 printf("})");
                 if (seq) printf("; })");
@@ -2491,9 +2606,13 @@ static void gen_expr(int idx) {
                     printf(", "); gen_expr(a);
                 }
                 printf("); })");
-            } else if (nodes[f].kind == N_IDENT) {
+            } else if (nodes[f].kind == N_IDENT || call_inst_of(idx)) {
                 int seq = gen_arg_temps(nodes[f].next);
-                printf("ache_u_%.*s(", (int)nodes[f].n, nodes[f].s);
+                if (call_inst_of(idx))
+                    print_c_name(call_inst_of(idx),
+                                 strlen(call_inst_of(idx)));
+                else print_c_name(nodes[f].s, nodes[f].n);
+                printf("(");
                 gen_arg_refs(nodes[f].next, seq);
                 printf(")");
                 if (seq) printf("; })");
@@ -2581,14 +2700,14 @@ static void gen_expr(int idx) {
             else if (ty == TY_STRUCT || ty == TY_ENUM) {
                 size_t rn; const char *rt = expr_type_name(idx, &rn);
                 if (!rt) cg_die("match result without known type", idx);
-                printf("ache_u_%.*s _r = {0}; ", (int)rn, rt);
+                print_c_name(rt, rn); printf(" _r = {0}; ");
             }
             else printf("int64_t _r = 0; ");
             int sty = infer(subj);
             if (sty == TY_ENUM) {
                 size_t enn; const char *en = expr_type_name(subj, &enn);
                 if (!en) cg_die("match on enum without known type", idx);
-                printf("ache_u_%.*s _m = ", (int)enn, en); gen_expr(subj); printf("; ");
+                print_c_name(en, enn); printf(" _m = "); gen_expr(subj); printf("; ");
             } else if (sty == TY_OPTION || sty == TY_RESULT) {
                 printf("AcheOpt _m = "); gen_expr(subj); printf("; ");
             } else if (sty == TY_STR) {
@@ -2706,6 +2825,61 @@ static void gen_free_snaps(void) {
         printf("free(_a%d->data); free(_a%d); ", d, d);
 }
 static int let_annotation_ty(int let_node);
+/* ---------- generics: scalar type parameters, monomorphized ----------
+   fn id[T](x: T) -> T and struct Box[T] { v: T } are templates.
+   A use site (inferred id(1) / Box(1), explicit id[int](1) /
+   Box[int](1), or a type Box[int]) instantiates the template with
+   scalar type arguments only: the declaration is cloned with each
+   type parameter substituted, registered under its canonical
+   spelling "id[int]" / "Box[int]", appended to the program, and
+   checked like any concrete declaration. The call node records
+   its instance spelling in call_inst so infer, expr_type_name
+   and codegen resolve the same instance the checker chose.
+   Scalar-only arguments keep the instance set finite: same-T
+   recursion dedups, and a call that would need a non-scalar
+   argument is a clean inference error, never a new instance. */
+typedef struct {
+    const char *name; size_t n;
+    int kind; /* N_FN or N_STRUCT */
+    int node;
+    int ntparams;
+    const char **tp_names; size_t *tp_ns;
+} GenDecl;
+static GenDecl *gen_decls; static int ngen_decls, gen_decls_cap;
+static int cur_prog = -1;
+static char **call_inst; static int call_inst_cap;
+static int ninstances;
+static int has_tparams(int node) {
+    return nodes[node].child >= 0 &&
+           nodes[nodes[node].child].kind == N_TPARAM;
+}
+static int gen_find(const char *s, size_t n, int kind) {
+    for (int i = 0; i < ngen_decls; i++)
+        if (gen_decls[i].n == n && !strncmp(gen_decls[i].name, s, n) &&
+            (kind == 0 || gen_decls[i].kind == kind))
+            return i;
+    return -1;
+}
+static const char *call_inst_of(int idx) {
+    return idx >= 0 && idx < call_inst_cap ? call_inst[idx] : 0;
+}
+static void call_inst_set(int idx, char *spelling) {
+    if (idx >= call_inst_cap) {
+        int cap = call_inst_cap ? call_inst_cap : 256;
+        while (cap <= idx) cap *= 2;
+        call_inst = realloc(call_inst, sizeof(char*) * cap);
+        if (!call_inst) exit(1);
+        for (int i = call_inst_cap; i < cap; i++) call_inst[i] = 0;
+        call_inst_cap = cap;
+    }
+    call_inst[idx] = spelling;
+}
+static int instantiate_generic(int decl, const char **args, char **out_spelling);
+static void collect_generic_names(int prog);
+static void validate_generics(void);
+static char *resolve_generic_call(int call, int f, int nargs);
+static void check_type_cycles(void);
+
 static void annotation_spelling(int annot, const char **out_s, size_t *out_n);
 static void gen_stmt(int idx) {
     Node *nd = &nodes[idx];
@@ -2720,14 +2894,15 @@ static void gen_stmt(int idx) {
             if (annot_ty >= 0) ty = annot_ty;
             if (ty == TY_UNKNOWN) ty = TY_INT;
             size_t tnn = 0; const char *tn = expr_type_name(nd->child, &tnn);
-            if (annot_ty == TY_OPTION || annot_ty == TY_RESULT || annot_ty == TY_FN) {
+            if (annot_ty == TY_OPTION || annot_ty == TY_RESULT || annot_ty == TY_FN ||
+                  annot_ty == TY_STRUCT) {
                 int annot = nodes[nd->child].next;
                 annotation_spelling(annot, &tn, &tnn);
             }
             int id = shadow_id(nd->s, nd->n);
             if (ty == TY_STRUCT || ty == TY_ENUM) {
                 if (!tn) cg_die("struct value without known type", idx);
-                printf("ache_u_%.*s ", (int)tnn, tn);
+                print_c_name(tn, tnn); printf(" ");
             } else printf("%s ", c_type(ty));
             print_sym_name(nd->s, nd->n, id);
             printf(" = ");
@@ -2936,6 +3111,32 @@ static int fn_type_node_ok(int tnode) {
 static int decl_type_ty(int tnode) {
     if (nodes[tnode].kind == N_FNTYPE)
         return fn_type_node_ok(tnode) ? TY_FN : TY_UNKNOWN;
+    if (nodes[tnode].kind == N_TYPEAPP) {
+        int decl = gen_find(nodes[tnode].s, nodes[tnode].n, N_STRUCT);
+        if (decl < 0) return TY_UNKNOWN;
+        int nargs = 0;
+        const char *args[16];
+        for (int a = nodes[tnode].child; a >= 0; a = nodes[a].next) {
+            if (nargs < 16)
+                args[nargs] = nodes[a].kind == N_IDENT &&
+                    is_scalar_ty(type_of_name(nodes[a].s, nodes[a].n))
+                    ? scalar_ty_name(type_of_name(nodes[a].s, nodes[a].n))
+                    : 0;
+            nargs++;
+        }
+        check_node = tnode;
+        if (nargs != gen_decls[decl].ntparams)
+            check_die("wrong type argument count for",
+                      nodes[tnode].s, nodes[tnode].n);
+        for (int i = 0; i < nargs; i++)
+            if (!args[i]) {
+                size_t sn; const char *sp = type_node_name(tnode, &sn);
+                check_die("type argument must be a scalar type in", sp, sn);
+            }
+        char *spelling;
+        instantiate_generic(decl, args, &spelling);
+        return TY_STRUCT;
+    }
     if (nodes[tnode].kind == N_CALL) {
         int f = nodes[tnode].child;
         if (f < 0 || nodes[f].kind != N_IDENT) return TY_UNKNOWN;
@@ -3121,6 +3322,8 @@ static int expr_aliases_immutable(int idx, const ShadowName *shadow) {
            push through its field then mutates that array, the
            shallow-copy rule). A user function call is opaque. */
         if ((nodes[f].kind == N_IDENT && is_struct(nodes[f].s, nodes[f].n)) ||
+            (call_inst_of(idx) &&
+             is_struct(call_inst_of(idx), strlen(call_inst_of(idx)))) ||
             nodes[f].kind == N_FIELD) {
             for (int a = nodes[f].next; a >= 0; a = nodes[a].next)
                 if (expr_aliases_immutable(a, shadow))
@@ -3136,59 +3339,109 @@ static int expr_aliases_immutable(int idx, const ShadowName *shadow) {
    type foundation, so those are unknown types here, spelled as
    written. */
 
-static void annotation_spelling(int annot, const char **out_s, size_t *out_n) {
+static size_t annotation_len(int annot) {
+    if (nodes[annot].kind == N_IDENT) return nodes[annot].n;
     if (nodes[annot].kind == N_FNTYPE) {
-        char *buf = malloc(1024); if (!buf) exit(1);
-        char *o = buf; o += sprintf(o, "fn(");
-        int first = 1; int ret = -1;
+        size_t len = 6; /* fn() + -> */
+        int first = 1;
+        for (int c = nodes[annot].child; c >= 0; c = nodes[c].next) {
+            if (nodes[c].kind == N_PARAM) {
+                len += annotation_len(nodes[c].child);
+            } else {
+                if (!first) len++;
+                len += annotation_len(c);
+                first = 0;
+            }
+        }
+        return len;
+    }
+    if (nodes[annot].kind == N_CALL || nodes[annot].kind == N_TYPEAPP) {
+        size_t len = 2; /* [] */
+        int first = 1;
+        if (nodes[annot].kind == N_TYPEAPP) {
+            len += nodes[annot].n;
+            for (int c = nodes[annot].child; c >= 0; c = nodes[c].next) {
+                if (!first) len++;
+                len += annotation_len(c);
+                first = 0;
+            }
+        } else {
+            int f = nodes[annot].child;
+            if (f >= 0) len += nodes[f].n;
+            for (int c = f >= 0 ? nodes[f].next : -1; c >= 0;
+                 c = nodes[c].next) {
+                if (!first) len++;
+                len += annotation_len(c);
+                first = 0;
+            }
+        }
+        return len;
+    }
+    /* [T] array type */
+    return nodes[nodes[annot].child].n + 2;
+}
+static char *annotation_write(int annot, char *o) {
+    if (nodes[annot].kind == N_IDENT) {
+        memcpy(o, nodes[annot].s, nodes[annot].n);
+        return o + nodes[annot].n;
+    }
+    if (nodes[annot].kind == N_FNTYPE) {
+        o += sprintf(o, "fn(");
+        int first = 1, ret = -1;
         for (int c = nodes[annot].child; c >= 0; c = nodes[c].next) {
             if (nodes[c].kind == N_PARAM) { ret = nodes[c].child; continue; }
-            const char *sp; size_t sn; annotation_spelling(c, &sp, &sn);
             if (!first) *o++ = ',';
-            memcpy(o, sp, sn); o += sn; first = 0;
+            o = annotation_write(c, o);
+            first = 0;
         }
         o += sprintf(o, ")->");
-        if (ret >= 0) { const char *sp; size_t sn;
-            annotation_spelling(ret, &sp, &sn); memcpy(o, sp, sn); o += sn; }
-        *o = 0; *out_s = buf; *out_n = (size_t)(o - buf); return;
+        if (ret >= 0) o = annotation_write(ret, o);
+        return o;
     }
+    if (nodes[annot].kind == N_CALL || nodes[annot].kind == N_TYPEAPP) {
+        /* spell as written, even when the checker will reject it:
+           Option[int,string] and Result[int] keep their shape */
+        int first = 1;
+        if (nodes[annot].kind == N_TYPEAPP) {
+            memcpy(o, nodes[annot].s, nodes[annot].n);
+            o += nodes[annot].n;
+            *o++ = '[';
+            for (int c = nodes[annot].child; c >= 0; c = nodes[c].next) {
+                if (!first) *o++ = ',';
+                o = annotation_write(c, o);
+                first = 0;
+            }
+        } else {
+            int f = nodes[annot].child;
+            if (f >= 0) { memcpy(o, nodes[f].s, nodes[f].n); o += nodes[f].n; }
+            *o++ = '[';
+            for (int c = f >= 0 ? nodes[f].next : -1; c >= 0;
+                 c = nodes[c].next) {
+                if (!first) *o++ = ',';
+                o = annotation_write(c, o);
+                first = 0;
+            }
+        }
+        *o++ = ']';
+        return o;
+    }
+    int inner = nodes[annot].child;
+    *o++ = '[';
+    memcpy(o, nodes[inner].s, nodes[inner].n);
+    o += nodes[inner].n;
+    *o++ = ']';
+    return o;
+}
+static void annotation_spelling(int annot, const char **out_s, size_t *out_n) {
     if (nodes[annot].kind == N_IDENT) {
         *out_s = nodes[annot].s; *out_n = nodes[annot].n; return;
     }
-    if (nodes[annot].kind == N_CALL) {
-        int f = nodes[annot].child;
-        int a = f >= 0 ? nodes[f].next : -1;
-        int b = a >= 0 ? nodes[a].next : -1;
-        /* spell as written, even when the checker will reject it:
-           Option[int,string] and Result[int] keep their shape */
-        size_t cap = 32 + (f >= 0 ? nodes[f].n : 0) +
-                     (a >= 0 ? nodes[a].n + 8 : 0) +
-                     (b >= 0 ? nodes[b].n + 8 : 0);
-        char *buf = malloc(cap);
-        if (!buf) { fprintf(stderr, "error: out of memory\n"); exit(1); }
-        char *o = buf;
-        if (f >= 0) { memcpy(o, nodes[f].s, nodes[f].n); o += nodes[f].n; }
-        *o++ = '[';
-        for (int c = a; c >= 0; c = nodes[c].next) {
-            if (c != a) *o++ = ',';
-            if (nodes[c].kind == N_IDENT) {
-                memcpy(o, nodes[c].s, nodes[c].n); o += nodes[c].n;
-            } else {
-                const char *sp; size_t sn;
-                annotation_spelling(c, &sp, &sn);
-                memcpy(o, sp, sn); o += sn;
-            }
-        }
-        *o++ = ']'; *o = 0;
-        *out_s = buf; *out_n = (size_t)(o - buf); return;
-    }
-    int inner = nodes[annot].child;
-    char *buf = malloc(nodes[inner].n + 3);
+    size_t len = annotation_len(annot);
+    char *buf = malloc(len + 1);
     if (!buf) { fprintf(stderr, "error: out of memory\n"); exit(1); }
-    buf[0] = '[';
-    memcpy(buf + 1, nodes[inner].s, nodes[inner].n);
-    buf[nodes[inner].n + 1] = ']';
-    *out_s = buf; *out_n = nodes[inner].n + 2;
+    char *end = annotation_write(annot, buf);
+    *end = 0;
+    *out_s = buf; *out_n = (size_t)(end - buf);
 }
 /* The annotation's type, or -1 for no annotation. An unknown
    spelling dies here, before the initializer is checked, like an
@@ -3197,7 +3450,8 @@ static int let_annotation_ty(int let_node) {
     int annot = nodes[nodes[let_node].child].next;
     if (annot < 0) return -1;
     int ty = TY_UNKNOWN;
-    if (nodes[annot].kind == N_CALL || nodes[annot].kind == N_FNTYPE) {
+    if (nodes[annot].kind == N_CALL || nodes[annot].kind == N_FNTYPE ||
+        nodes[annot].kind == N_TYPEAPP) {
         ty = decl_type_ty(annot);
     } else if (nodes[annot].kind == N_IDENT) {
         const char *t = nodes[annot].s; size_t n = nodes[annot].n;
@@ -3238,7 +3492,9 @@ static int check_annotation_match(int let_node, int annot_ty, int init_ty) {
         check_node = annot;
         check_die("let annotation type mismatch:", sp, sn);
     }
-    if ((annot_ty == TY_OPTION || annot_ty == TY_RESULT || annot_ty == TY_FN) && !empty_array) {
+    if ((annot_ty == TY_OPTION || annot_ty == TY_RESULT || annot_ty == TY_FN ||
+         (annot_ty == TY_STRUCT &&
+          nodes[nodes[init].next].kind == N_TYPEAPP)) && !empty_array) {
         int annot = nodes[init].next;
         const char *sp; size_t sn;
         annotation_spelling(annot, &sp, &sn);
@@ -3247,7 +3503,13 @@ static int check_annotation_match(int let_node, int annot_ty, int init_ty) {
             check_node = annot;
             check_die("let annotation type mismatch:", sp, sn);
         }
-        if (got && annot_ty != TY_FN && !opt_spelling_fits(got, gn, sp, sn)) {
+        if (got && annot_ty == TY_STRUCT &&
+            (gn != sn || strncmp(got, sp, sn))) {
+            check_node = annot;
+            check_die("let annotation type mismatch:", sp, sn);
+        }
+        if (got && annot_ty != TY_FN && annot_ty != TY_STRUCT &&
+            !opt_spelling_fits(got, gn, sp, sn)) {
             check_node = annot;
             check_die("let annotation type mismatch:", sp, sn);
         }
@@ -3289,7 +3551,8 @@ static void check_stmt(int idx) {
                             nd->s, nd->n);
               }
               size_t tnn; const char *tn = expr_type_name(nd->child, &tnn);
-              if (annot_ty == TY_OPTION || annot_ty == TY_RESULT || annot_ty == TY_FN) {
+              if (annot_ty == TY_OPTION || annot_ty == TY_RESULT || annot_ty == TY_FN ||
+                  annot_ty == TY_STRUCT) {
                   int annot = nodes[nd->child].next;
                   annotation_spelling(annot, &tn, &tnn);
               }
@@ -3412,6 +3675,16 @@ static const char *expr_type_name_compute(int idx, size_t *out_n) {
     }
     if (nd->kind == N_CALL) {
         int f = nd->child;
+        { const char *inst = call_inst_of(idx);
+          if (inst) {
+              if (is_struct(inst, strlen(inst))) {
+                  *out_n = strlen(inst); return inst;
+              }
+              int fi = sym_index_find(&check_fn_idx, check_fns, ncheck_fns,
+                                      0, 0, inst, strlen(inst));
+              if (fi >= 0) { *out_n = check_fns[fi].tn; return check_fns[fi].tname; }
+              return 0;
+          } }
         if (nodes[f].kind == N_FIELD) {
             int base = nodes[f].child;
             if (nodes[base].kind == N_IDENT) { *out_n = nodes[base].n; return nodes[base].s; }
@@ -4478,7 +4751,7 @@ static void check_expr(int idx) {
                     check_die("variant payload type mismatch:", nodes[f].s, nodes[f].n);
                 break;
             }
-            if (nodes[f].kind != N_IDENT) {
+            if (nodes[f].kind != N_IDENT && nodes[f].kind != N_TYPEAPP) {
                 check_expr(f);
                 int nargs2 = 0;
                 for (int a = nodes[f].next; a >= 0; a = nodes[a].next) {
@@ -4544,6 +4817,8 @@ static void check_expr(int idx) {
             if (lookup_mutable(nodes[f].s, nodes[f].n) >= 0 &&
                 !is_builtin_name(nodes[f].s, nodes[f].n))
                 check_die("variable shadows the function or type", nodes[f].s, nodes[f].n);
+            { char *inst = resolve_generic_call(idx, f, nargs);
+              if (inst) { name = inst; n = strlen(inst); } }
             if (n==5 && !strncmp(name,"print",5)) {
                 if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
                 int t = infer(nodes[f].next);
@@ -4843,7 +5118,7 @@ static void check_expr(int idx) {
                         strncmp(field_syms[fi].tname, name, n)) break;
                     if (!type_accepts(field_syms[fi].ty, a))
                         check_die("field type mismatch in construction of", name, n);
-                    if (field_syms[fi].ty == TY_STRUCT || field_syms[fi].ty == TY_ENUM || field_syms[fi].ty == TY_FN)
+                    if (field_syms[fi].ty == TY_STRUCT || field_syms[fi].ty == TY_ENUM || field_syms[fi].ty == TY_FN || field_syms[fi].ty == TY_OPTION || field_syms[fi].ty == TY_RESULT)
                         check_same_type_name(a, field_syms[fi].aux, field_syms[fi].auxn,
                                              "field type mismatch in construction of",
                                              name, n);
@@ -4876,8 +5151,795 @@ static void check_expr(int idx) {
     }
     check_depth--;
 }
+/* ---------- generic templates: collect, validate, instantiate ---------- */
+static int tp_index(GenDecl *g, const char *s, size_t n) {
+    for (int i = 0; i < g->ntparams; i++)
+        if (g->tp_ns[i] == n && !strncmp(g->tp_names[i], s, n)) return i;
+    return -1;
+}
+static int type_node_mentions(int tnode, const char *s, size_t n) {
+    if (nodes[tnode].kind == N_IDENT)
+        return nodes[tnode].n == n && !strncmp(nodes[tnode].s, s, n);
+    for (int c = nodes[tnode].child; c >= 0; c = nodes[c].next)
+        if (type_node_mentions(c, s, n)) return 1;
+    return 0;
+}
+/* A type node inside a generic declaration: type parameters and
+   scalars bare, generic structs applied to type parameters or
+   scalars, plain struct/enum names, and the container spellings
+   over those. Anything else is the same unknown type the concrete
+   checker would report after substitution, reported here so an
+   unused template still has a valid signature. */
+static void validate_generic_type(int tnode, GenDecl *g) {
+    check_node = tnode;
+    if (nodes[tnode].kind == N_IDENT) {
+        if (tp_index(g, nodes[tnode].s, nodes[tnode].n) >= 0) return;
+        if (is_scalar_ty(type_of_name(nodes[tnode].s, nodes[tnode].n)))
+            return;
+        if (is_struct(nodes[tnode].s, nodes[tnode].n) ||
+            is_enum(nodes[tnode].s, nodes[tnode].n)) return;
+        if (gen_find(nodes[tnode].s, nodes[tnode].n, N_STRUCT) >= 0)
+            check_die("generic type needs type arguments:",
+                      nodes[tnode].s, nodes[tnode].n);
+        check_die("unknown type", nodes[tnode].s, nodes[tnode].n);
+    }
+    if (nodes[tnode].kind == N_ARRAY) {
+        int inner = nodes[tnode].child;
+        if (inner < 0 || nodes[inner].kind != N_IDENT ||
+            (tp_index(g, nodes[inner].s, nodes[inner].n) < 0 &&
+             !is_scalar_ty(type_of_name(nodes[inner].s, nodes[inner].n)))) {
+            size_t sn; const char *sp = type_node_name(tnode, &sn);
+            check_die("unknown type", sp, sn);
+        }
+        return;
+    }
+    if (nodes[tnode].kind == N_TYPEAPP) {
+        int decl = gen_find(nodes[tnode].s, nodes[tnode].n, N_STRUCT);
+        if (decl < 0) {
+            size_t sn; const char *sp = type_node_name(tnode, &sn);
+            check_die("unknown type", sp, sn);
+        }
+        int nargs = 0;
+        for (int a = nodes[tnode].child; a >= 0; a = nodes[a].next)
+            nargs++;
+        if (nargs != gen_decls[decl].ntparams)
+            check_die("wrong type argument count for",
+                      nodes[tnode].s, nodes[tnode].n);
+        for (int a = nodes[tnode].child; a >= 0; a = nodes[a].next) {
+            if (nodes[a].kind != N_IDENT ||
+                (tp_index(g, nodes[a].s, nodes[a].n) < 0 &&
+                 !is_scalar_ty(type_of_name(nodes[a].s, nodes[a].n)))) {
+                size_t sn; const char *sp = type_node_name(tnode, &sn);
+                check_die("type argument must be a scalar type in", sp, sn);
+            }
+        }
+        return;
+    }
+    if (nodes[tnode].kind == N_CALL) {
+        /* Option[T] / Result[T,U] / map[string,T] */
+        int f = nodes[tnode].child;
+        int is_opt = f >= 0 && is_ctor_name(nodes[f].s, nodes[f].n, "Option");
+        int is_res = f >= 0 && is_ctor_name(nodes[f].s, nodes[f].n, "Result");
+        int is_map = f >= 0 && is_ctor_name(nodes[f].s, nodes[f].n, "map");
+        int nargs = 0;
+        for (int a = f >= 0 ? nodes[f].next : -1; a >= 0; a = nodes[a].next)
+            nargs++;
+        int ok = (is_opt && nargs == 1) ||
+                 ((is_res || is_map) && nargs == 2);
+        if (ok) {
+            int ai = 0;
+            for (int a = nodes[f].next; a >= 0; a = nodes[a].next, ai++) {
+                if (nodes[a].kind != N_IDENT) { ok = 0; break; }
+                if (is_map && ai == 0) {
+                    if (!(nodes[a].n == 6 &&
+                          !strncmp(nodes[a].s, "string", 6))) ok = 0;
+                } else if (tp_index(g, nodes[a].s, nodes[a].n) < 0 &&
+                           !is_scalar_ty(type_of_name(nodes[a].s,
+                                                      nodes[a].n)))
+                    ok = 0;
+            }
+        }
+        if (!ok) {
+            size_t sn; const char *sp = type_node_name(tnode, &sn);
+            check_die("unknown type", sp, sn);
+        }
+        return;
+    }
+    if (nodes[tnode].kind == N_FNTYPE) {
+        for (int c = nodes[tnode].child; c >= 0; c = nodes[c].next) {
+            int t = nodes[c].kind == N_PARAM ? nodes[c].child : c;
+            if (nodes[t].kind == N_IDENT &&
+                nodes[t].n == 4 && !strncmp(nodes[t].s, "void", 4) &&
+                nodes[c].kind == N_PARAM)
+                continue;
+            if (nodes[t].kind == N_FNTYPE) {
+                validate_generic_type(t, g);
+                continue;
+            }
+            if (nodes[t].kind != N_IDENT ||
+                (tp_index(g, nodes[t].s, nodes[t].n) < 0 &&
+                 !is_scalar_ty(type_of_name(nodes[t].s, nodes[t].n)))) {
+                size_t sn; const char *sp = type_node_name(tnode, &sn);
+                check_die("unknown type", sp, sn);
+            }
+        }
+        return;
+    }
+    {
+        size_t sn; const char *sp = type_node_name(tnode, &sn);
+        check_die("unknown type", sp, sn);
+    }
+}
+/* No value binding inside a generic declaration may reuse a type
+   parameter's name: substitution rewrites ident nodes by name, so
+   a shadow would silently change meaning per instantiation. */
+static void check_no_tp_shadow(int idx, GenDecl *g) {
+    if (idx < 0) return;
+    int kind = nodes[idx].kind;
+    if ((kind == N_PARAM || kind == N_LET || kind == N_FOR) &&
+        tp_index(g, nodes[idx].s, nodes[idx].n) >= 0) {
+        check_node = idx;
+        check_die("name shadows type parameter",
+                  nodes[idx].s, nodes[idx].n);
+    }
+    if (kind == N_ARM) {
+        int pat = nodes[idx].child;
+        if (pat >= 0 && nodes[pat].kind == N_CALL) {
+            int bind = nodes[nodes[pat].child].next;
+            if (bind >= 0 && nodes[bind].kind == N_IDENT &&
+                tp_index(g, nodes[bind].s, nodes[bind].n) >= 0) {
+                check_node = bind;
+                check_die("name shadows type parameter",
+                          nodes[bind].s, nodes[bind].n);
+            }
+        }
+    }
+    for (int c = nodes[idx].child; c >= 0; c = nodes[c].next)
+        check_no_tp_shadow(c, g);
+}
+static StrSet top_name_set;
+static int strset_has(StrSet *set, const char *key) {
+    if (!set->cap) return 0;
+    size_t j = str_hash(key) & (set->cap - 1);
+    while (set->slots[j]) {
+        if (!strcmp(set->slots[j], key)) return 1;
+        j = (j + 1) & (set->cap - 1);
+    }
+    return 0;
+}
+static void collect_generic_names(int prog) {
+    cur_prog = prog;
+    ngen_decls = 0;
+    ninstances = 0;
+    for (int i = 0; i < call_inst_cap; i++) call_inst[i] = 0;
+    for (int i = 0; i < top_name_set.cap; i++) free(top_name_set.slots[i]);
+    free(top_name_set.slots);
+    top_name_set = (StrSet){0, 0, 0};
+    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
+        if (nodes[c].kind != N_FN && nodes[c].kind != N_STRUCT &&
+            nodes[c].kind != N_ENUM && nodes[c].kind != N_LET)
+            continue;
+        char *key = malloc(nodes[c].n + 1);
+        if (!key) exit(1);
+        memcpy(key, nodes[c].s, nodes[c].n); key[nodes[c].n] = 0;
+        if (strset_add(&top_name_set, key)) free(key);
+    }
+    /* First pass: register every template name, so signatures can
+       reference generic types declared later in the file. */
+    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
+        if ((nodes[c].kind != N_FN && nodes[c].kind != N_STRUCT) ||
+            !has_tparams(c))
+            continue;
+        check_node = c;
+        if (nodes[c].kind == N_FN && nodes[c].n == 4 &&
+            !strncmp(nodes[c].s, "main", 4))
+            check_die("main cannot be generic:", nodes[c].s, nodes[c].n);
+        if (is_builtin_name(nodes[c].s, nodes[c].n))
+            check_die("reserved builtin name", nodes[c].s, nodes[c].n);
+        if (is_reserved_type_name(nodes[c].s, nodes[c].n))
+            check_die("reserved type name", nodes[c].s, nodes[c].n);
+        if (is_reserved_word(nodes[c].s, nodes[c].n))
+            check_die("reserved name", nodes[c].s, nodes[c].n);
+        for (int d = nodes[prog].child; d >= 0; d = nodes[d].next) {
+            if (d == c) continue;
+            if (nodes[d].n != nodes[c].n ||
+                strncmp(nodes[d].s, nodes[c].s, nodes[c].n))
+                continue;
+            if (nodes[d].kind == N_STRUCT || nodes[d].kind == N_ENUM) {
+                if (nodes[c].kind == N_STRUCT)
+                    check_die("duplicate type", nodes[c].s, nodes[c].n);
+                check_die("function name collides with type",
+                          nodes[c].s, nodes[c].n);
+            }
+            if (nodes[d].kind == N_FN) {
+                if (nodes[c].kind == N_FN)
+                    check_die("duplicate function",
+                              nodes[c].s, nodes[c].n);
+                check_die("type name collides with function",
+                          nodes[c].s, nodes[c].n);
+            }
+            if (nodes[d].kind == N_LET) {
+                if (nodes[c].kind == N_FN)
+                    check_die("function name collides with global",
+                              nodes[c].s, nodes[c].n);
+                check_die("type name collides with global",
+                          nodes[c].s, nodes[c].n);
+            }
+        }
+        if (ngen_decls == gen_decls_cap) {
+            gen_decls_cap = gen_decls_cap * 2 + 16;
+            gen_decls = realloc(gen_decls,
+                                sizeof(GenDecl) * gen_decls_cap);
+            if (!gen_decls) exit(1);
+        }
+        GenDecl *g = &gen_decls[ngen_decls++];
+        g->name = nodes[c].s; g->n = nodes[c].n;
+        g->kind = nodes[c].kind; g->node = c;
+        g->ntparams = 0;
+        for (int p = nodes[c].child; p >= 0 &&
+             nodes[p].kind == N_TPARAM; p = nodes[p].next)
+            g->ntparams++;
+        g->tp_names = malloc(sizeof(char*) * g->ntparams);
+        g->tp_ns = malloc(sizeof(size_t) * g->ntparams);
+        if (!g->tp_names || !g->tp_ns) exit(1);
+        int ti = 0;
+        for (int p = nodes[c].child; p >= 0 &&
+             nodes[p].kind == N_TPARAM; p = nodes[p].next, ti++) {
+            g->tp_names[ti] = nodes[p].s;
+            g->tp_ns[ti] = nodes[p].n;
+        }
+    }
+}
+/* A generic struct that contains itself by value, directly or
+   through plain or generic types, is cyclic for every
+   instantiation, like a plain cyclic struct: reject the
+   template, not just the first instance. */
+static int generic_cycle_dfs(int origin, int node, char *visited) {
+    for (int p = nodes[node].child; p >= 0; p = nodes[p].next) {
+        if (nodes[p].kind != N_PARAM || nodes[p].child < 0) continue;
+        int t = nodes[p].child;
+        if (nodes[t].kind != N_IDENT && nodes[t].kind != N_TYPEAPP)
+            continue;
+        int decl = gen_find(nodes[t].s, nodes[t].n, N_STRUCT);
+        int target = -1;
+        if (decl >= 0) {
+            target = gen_decls[decl].node;
+        } else {
+            for (int d = nodes[cur_prog].child; d >= 0; d = nodes[d].next)
+                if ((nodes[d].kind == N_STRUCT ||
+                     nodes[d].kind == N_ENUM) &&
+                    nodes[d].n == nodes[t].n &&
+                    !strncmp(nodes[d].s, nodes[t].s, nodes[t].n)) {
+                    target = d;
+                    break;
+                }
+        }
+        if (target < 0) continue;
+        if (target == origin) return 1;
+        if (target < nnodes && !visited[target] &&
+            nodes[target].kind == N_STRUCT) {
+            visited[target] = 1;
+            if (generic_cycle_dfs(origin, target, visited)) return 1;
+        }
+    }
+    return 0;
+}
+/* Validate type parameters and signatures. Plain struct/enum
+   names are registered by now, so signature types resolve. */
+static void validate_generics(void) {
+    for (int gi = 0; gi < ngen_decls; gi++) {
+        GenDecl *g = &gen_decls[gi];
+        int c = g->node;
+        int ti = 0;
+        for (int p = nodes[c].child; p >= 0 &&
+             nodes[p].kind == N_TPARAM; p = nodes[p].next, ti++) {
+            check_node = p;
+            if (is_reserved_type_name(nodes[p].s, nodes[p].n))
+                check_die("reserved type name", nodes[p].s, nodes[p].n);
+            if (is_reserved_word(nodes[p].s, nodes[p].n))
+                check_die("reserved name", nodes[p].s, nodes[p].n);
+            if (is_builtin_name(nodes[p].s, nodes[p].n))
+                check_die("reserved builtin name",
+                          nodes[p].s, nodes[p].n);
+            for (int j = 0; j < ti; j++)
+                if (g->tp_ns[j] == nodes[p].n &&
+                    !strncmp(g->tp_names[j], nodes[p].s, nodes[p].n))
+                    check_die("duplicate type parameter",
+                              nodes[p].s, nodes[p].n);
+            {
+                char *key = malloc(nodes[p].n + 1);
+                if (!key) exit(1);
+                memcpy(key, nodes[p].s, nodes[p].n);
+                key[nodes[p].n] = 0;
+                int shadow = strset_has(&top_name_set, key);
+                free(key);
+                if (shadow)
+                    check_die("type parameter shadows declaration",
+                              nodes[p].s, nodes[p].n);
+            }
+        }
+        check_no_tp_shadow(c, g);
+        if (g->kind == N_STRUCT) {
+            for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
+                if (nodes[p].kind != N_PARAM) continue;
+                validate_generic_type(nodes[p].child, g);
+            }
+            /* duplicate fields, like a plain struct */
+            for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
+                if (nodes[p].kind != N_PARAM) continue;
+                for (int q = nodes[p].next; q >= 0; q = nodes[q].next) {
+                    if (nodes[q].kind != N_PARAM) continue;
+                    if (nodes[q].n == nodes[p].n &&
+                        !strncmp(nodes[q].s, nodes[p].s, nodes[p].n)) {
+                        fprintf(stderr,
+                                "error %d:%d: duplicate field '%.*s' in '%.*s'\n",
+                                nodes[q].line, nodes[q].col,
+                                (int)nodes[q].n, nodes[q].s,
+                                (int)nodes[c].n, nodes[c].s);
+                        exit(1);
+                    }
+                }
+            }
+        } else {
+            for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
+                if (nodes[p].kind != N_PARAM) continue;
+                check_node = p;
+                if (nodes[p].child < 0)
+                    check_die("parameter needs a type:",
+                              nodes[p].s, nodes[p].n);
+                validate_generic_type(nodes[p].child, g);
+                if (!(nodes[p].n == 2 && !strncmp(nodes[p].s, "->", 2))) {
+                    for (int q = nodes[p].next; q >= 0; q = nodes[q].next) {
+                        if (nodes[q].kind != N_PARAM) continue;
+                        if (nodes[q].n == 2 &&
+                            !strncmp(nodes[q].s, "->", 2)) continue;
+                        if (nodes[q].n == nodes[p].n &&
+                            !strncmp(nodes[q].s, nodes[p].s, nodes[p].n)) {
+                            check_node = q;
+                            check_die("duplicate parameter",
+                                      nodes[q].s, nodes[q].n);
+                        }
+                    }
+                }
+            }
+        }
+        /* Every type parameter must be determined by a value: a
+           parameter type for a function, a field type for a struct.
+           Return-only and phantom parameters cannot be inferred. */
+        for (int i = 0; i < g->ntparams; i++) {
+            int used = 0;
+            for (int p = nodes[c].child; p >= 0 && !used;
+                 p = nodes[p].next) {
+                if (nodes[p].kind != N_PARAM) continue;
+                if (g->kind == N_FN && nodes[p].n == 2 &&
+                    !strncmp(nodes[p].s, "->", 2))
+                    continue;
+                if (nodes[p].child >= 0 &&
+                    type_node_mentions(nodes[p].child,
+                                       g->tp_names[i], g->tp_ns[i]))
+                    used = 1;
+            }
+            if (!used) {
+                int p = nodes[c].child;
+                for (int j = 0; j < i; j++) p = nodes[p].next;
+                check_node = p;
+                check_die("type parameter must appear in a parameter or field:",
+                          g->tp_names[i], g->tp_ns[i]);
+            }
+        }
+        if (g->kind == N_STRUCT) {
+            char *visited = calloc(nnodes ? nnodes : 1, 1);
+            if (!visited) exit(1);
+            visited[c] = 1;
+            int cyclic = generic_cycle_dfs(c, c, visited);
+            free(visited);
+            if (cyclic) {
+                fprintf(stderr,
+                        "error %d:%d: cyclic type definition (a struct cannot contain itself by value)\n",
+                        nodes[c].line, nodes[c].col);
+                exit(1);
+            }
+        }
+    }
+}
+static char *generic_spelling(GenDecl *g, const char **args) {
+    size_t len = g->n + 2;
+    for (int i = 0; i < g->ntparams; i++) len += strlen(args[i]) + 1;
+    char *buf = malloc(len + 1);
+    if (!buf) exit(1);
+    char *o = buf;
+    memcpy(o, g->name, g->n); o += g->n;
+    *o++ = '[';
+    for (int i = 0; i < g->ntparams; i++) {
+        if (i) *o++ = ',';
+        size_t an = strlen(args[i]);
+        memcpy(o, args[i], an); o += an;
+    }
+    *o++ = ']'; *o = 0;
+    return buf;
+}
+static int clone_subst(int idx, GenDecl *g, const char **args, int depth) {
+    if (depth > 4096) {
+        fprintf(stderr, "error: nesting too deep\n");
+        exit(1);
+    }
+    const char *s = nodes[idx].s;
+    size_t n = nodes[idx].n;
+    if (nodes[idx].kind == N_IDENT) {
+        int ti = tp_index(g, s, n);
+        if (ti >= 0) { s = args[ti]; n = strlen(args[ti]); }
+    }
+    int copy = new_node(nodes[idx].kind, s, n);
+    nodes[copy].flag = nodes[idx].flag;
+    nodes[copy].line = nodes[idx].line;
+    nodes[copy].col = nodes[idx].col;
+    for (int c = nodes[idx].child; c >= 0; c = nodes[c].next)
+        add_child(copy, clone_subst(c, g, args, depth + 1));
+    return copy;
+}
+/* Instantiate a template with scalar arguments. Returns the
+   clone node; *out_spelling is the canonical instance name.
+   An existing instance is reused, so recursion terminates. */
+static int instantiate_generic(int decl, const char **args,
+                               char **out_spelling) {
+    GenDecl *g = &gen_decls[decl];
+    char *spelling = generic_spelling(g, args);
+    *out_spelling = spelling;
+    size_t sn = strlen(spelling);
+    if (g->kind == N_STRUCT) {
+        int existing = sym_index_find(&struct_idx, struct_syms,
+                                      nstruct_syms, 0, 0, spelling, sn);
+        if (existing >= 0) return struct_syms[existing].id;
+    } else {
+        int existing = sym_index_find(&check_fn_idx, check_fns,
+                                      ncheck_fns, 0, 0, spelling, sn);
+        if (existing >= 0) return check_fns[existing].id;
+    }
+    if (++ninstances > 1024) {
+        check_die("generic instantiation limit exceeded for",
+                  g->name, g->n);
+    }
+    int clone = new_node(g->kind, spelling, sn);
+    nodes[clone].line = nodes[g->node].line;
+    nodes[clone].col = nodes[g->node].col;
+    for (int c = nodes[g->node].child; c >= 0; c = nodes[c].next) {
+        if (nodes[c].kind == N_TPARAM) continue;
+        add_child(clone, clone_subst(c, g, args, 0));
+    }
+    if (cur_prog >= 0) add_child(cur_prog, clone);
+    if (g->kind == N_STRUCT) {
+        int nfields = 0;
+        for (int p = nodes[clone].child; p >= 0; p = nodes[p].next)
+            nfields++;
+        sym_add(&struct_syms, &nstruct_syms, &struct_syms_cap,
+                spelling, sn, nfields);
+        struct_syms[nstruct_syms-1].id = clone;
+        /* Register every field before resolving any field type:
+           resolving a nested generic field instantiates it and
+           appends its fields, which must not split this
+           instance's consecutive field block. */
+        int first_field = nfield_syms;
+        for (int p = nodes[clone].child; p >= 0; p = nodes[p].next) {
+            sym_add(&field_syms, &nfield_syms, &field_syms_cap,
+                    nodes[p].s, nodes[p].n, TY_UNKNOWN);
+            field_syms[nfield_syms-1].tname = spelling;
+            field_syms[nfield_syms-1].tn = sn;
+            field_syms[nfield_syms-1].aux = "";
+            field_syms[nfield_syms-1].auxn = 0;
+        }
+        {
+            int fi = first_field;
+            for (int p = nodes[clone].child; p >= 0;
+                 p = nodes[p].next, fi++) {
+                int ty = decl_type_ty(nodes[p].child);
+                if (ty == TY_UNKNOWN || ty == TY_OPTION ||
+                    ty == TY_RESULT) {
+                    size_t tn; const char *ts =
+                        type_node_name(nodes[p].child, &tn);
+                    check_node = nodes[p].child;
+                    check_die("unknown type", ts, tn);
+                }
+                field_syms[fi].ty = ty;
+                field_syms[fi].aux =
+                    type_node_name(nodes[p].child,
+                                   &field_syms[fi].auxn);
+            }
+        }
+    } else {
+        int nparams = 0;
+        for (int p = nodes[clone].child; p >= 0; p = nodes[p].next)
+            if (nodes[p].kind == N_PARAM &&
+                !(nodes[p].n == 2 && !strncmp(nodes[p].s, "->", 2)))
+                nparams++;
+        if (ncheck_fns >= fn_tys_cap) {
+            fn_tys_cap = fn_tys_cap ? fn_tys_cap * 2 : 64;
+            fn_param_tys = realloc(fn_param_tys,
+                                   sizeof(*fn_param_tys) * fn_tys_cap);
+            fn_param_names = realloc(fn_param_names,
+                                     sizeof(*fn_param_names) * fn_tys_cap);
+            fn_param_nlens = realloc(fn_param_nlens,
+                                     sizeof(*fn_param_nlens) * fn_tys_cap);
+            fn_ret_tys = realloc(fn_ret_tys, sizeof(int) * fn_tys_cap);
+            if (!fn_param_tys || !fn_param_names ||
+                !fn_param_nlens || !fn_ret_tys) exit(1);
+        }
+        fn_param_tys[ncheck_fns] =
+            malloc(sizeof(int) * (nparams ? nparams : 1));
+        fn_param_names[ncheck_fns] =
+            malloc(sizeof(char*) * (nparams ? nparams : 1));
+        fn_param_nlens[ncheck_fns] =
+            malloc(sizeof(size_t) * (nparams ? nparams : 1));
+        if (!fn_param_tys[ncheck_fns] || !fn_param_names[ncheck_fns] ||
+            !fn_param_nlens[ncheck_fns]) exit(1);
+        fn_ret_tys[ncheck_fns] = TY_VOID;
+        int ar = 0;
+        const char *ret_name = 0; size_t ret_nn = 0;
+        for (int p = nodes[clone].child; p >= 0; p = nodes[p].next) {
+            if (nodes[p].kind != N_PARAM) continue;
+            check_node = nodes[p].child;
+            if (decl_type_ty(nodes[p].child) == TY_UNKNOWN) {
+                size_t tn; const char *ts =
+                    type_node_name(nodes[p].child, &tn);
+                check_die("unknown type", ts, tn);
+            }
+            if (nodes[p].n == 2 && !strncmp(nodes[p].s, "->", 2)) {
+                fn_ret_tys[ncheck_fns] = decl_type_ty(nodes[p].child);
+                ret_name = type_node_name(nodes[p].child, &ret_nn);
+            } else {
+                fn_param_tys[ncheck_fns][ar] =
+                    decl_type_ty(nodes[p].child);
+                fn_param_names[ncheck_fns][ar] =
+                    type_node_name(nodes[p].child,
+                                   &fn_param_nlens[ncheck_fns][ar]);
+                ar++;
+            }
+        }
+        sym_add(&check_fns, &ncheck_fns, &check_fns_cap, spelling, sn, ar);
+        check_fns[ncheck_fns-1].id = clone;
+        check_fns[ncheck_fns-1].tname = ret_name;
+        check_fns[ncheck_fns-1].tn = ret_nn;
+        sym_add(&fn_syms, &nfn_syms, &fn_syms_cap, spelling, sn,
+                fn_ret_tys[ncheck_fns-1]);
+        fn_syms[nfn_syms-1].tname = ret_name;
+        fn_syms[nfn_syms-1].tn = ret_nn;
+    }
+    return clone;
+}
+/* Bind type parameters from one argument against its declared
+   type pattern. bound[i] is a scalar name or NULL; a conflicting
+   second binding is an error at the call. */
+static void bind_scalar(GenDecl *g, int ti, const char *scalar,
+                        const char **bound, int call) {
+    if (bound[ti] && strcmp(bound[ti], scalar)) {
+        check_node = call;
+        check_die("conflicting type arguments in call to",
+                  g->name, g->n);
+    }
+    bound[ti] = scalar;
+}
+static void bind_from_spelling(GenDecl *g, int pattern, const char *sp,
+                               size_t sn, const char **bound, int call);
+static void bind_pattern(GenDecl *g, int pattern, int arg,
+                         const char **bound, int call) {
+    if (nodes[pattern].kind == N_IDENT) {
+        int ti = tp_index(g, nodes[pattern].s, nodes[pattern].n);
+        if (ti >= 0 && is_scalar_ty(infer(arg)))
+            bind_scalar(g, ti, scalar_ty_name(infer(arg)), bound, call);
+        return;
+    }
+    if (nodes[pattern].kind == N_ARRAY) {
+        int inner = nodes[pattern].child;
+        int ti = inner >= 0 ? tp_index(g, nodes[inner].s,
+                                       nodes[inner].n) : -1;
+        if (ti >= 0 && is_array_ty(infer(arg)))
+            bind_scalar(g, ti,
+                        scalar_ty_name(array_elem_ty(infer(arg))),
+                        bound, call);
+        return;
+    }
+    if (nodes[pattern].kind == N_TYPEAPP ||
+        nodes[pattern].kind == N_CALL) {
+        size_t sn; const char *sp = expr_type_name(arg, &sn);
+        if (sp) bind_from_spelling(g, pattern, sp, sn, bound, call);
+        return;
+    }
+    if (nodes[pattern].kind == N_FNTYPE) {
+        size_t sn; const char *sp = expr_type_name(arg, &sn);
+        if (!sp) return;
+        int ai = 0;
+        for (int c = nodes[pattern].child; c >= 0; c = nodes[c].next) {
+            int t = nodes[c].kind == N_PARAM ? nodes[c].child : c;
+            int which = nodes[c].kind == N_PARAM ? -1 : ai++;
+            if (nodes[t].kind != N_IDENT) continue;
+            int ti = tp_index(g, nodes[t].s, nodes[t].n);
+            if (ti < 0) continue;
+            const char *part; size_t pn;
+            if (fn_spelling_part(sp, sn, which, &part, &pn) &&
+                is_scalar_ty(type_of_name(part, pn)))
+                bind_scalar(g, ti,
+                            scalar_ty_name(type_of_name(part, pn)),
+                            bound, call);
+        }
+        return;
+    }
+}
+static void bind_from_spelling(GenDecl *g, int pattern, const char *sp,
+                               size_t sn, const char **bound, int call) {
+    /* pattern Box[T,U] / Option[T] / Result[T,U] against a
+       canonical spelling "Box[int,string]" */
+    const char *head;
+    size_t head_n;
+    int first_arg;
+    if (nodes[pattern].kind == N_TYPEAPP) {
+        head = nodes[pattern].s; head_n = nodes[pattern].n;
+        first_arg = nodes[pattern].child;
+    } else {
+        int f = nodes[pattern].child;
+        if (f < 0) return;
+        head = nodes[f].s; head_n = nodes[f].n;
+        first_arg = nodes[f].next;
+    }
+    if (sn <= head_n + 2 || strncmp(sp, head, head_n) ||
+        sp[head_n] != '[' || sp[sn-1] != ']')
+        return;
+    const char *p = sp + head_n + 1;
+    const char *end = sp + sn - 1;
+    for (int a = first_arg; a >= 0; a = nodes[a].next) {
+        const char *comma = p;
+        while (comma < end && *comma != ',') comma++;
+        if (nodes[a].kind == N_IDENT) {
+            int ti = tp_index(g, nodes[a].s, nodes[a].n);
+            if (ti >= 0 &&
+                is_scalar_ty(type_of_name(p, (size_t)(comma - p))))
+                bind_scalar(g, ti,
+                            scalar_ty_name(type_of_name(
+                                p, (size_t)(comma - p))),
+                            bound, call);
+        }
+        p = comma + 1;
+        if (p > end && nodes[a].next >= 0) return;
+    }
+}
+/* Resolve a call whose callee names a generic function or struct,
+   inferred or explicit. Returns the instance spelling, or NULL
+   when the callee is not generic. Arguments are already checked. */
+static char *resolve_generic_call(int call, int f, int nargs) {
+    int explicit = nodes[f].kind == N_TYPEAPP;
+    const char *name = nodes[f].s;
+    size_t n = nodes[f].n;
+    int decl = gen_find(name, n, 0);
+    if (decl < 0) {
+        if (explicit) {
+            check_node = call;
+            check_die("undefined function", name, n);
+        }
+        return 0;
+    }
+    GenDecl *g = &gen_decls[decl];
+    int first_arg = nodes[f].next;
+    if (explicit) {
+        const char *args[16];
+        int ntargs = 0;
+        for (int a = nodes[f].child; a >= 0; a = nodes[a].next) {
+            if (ntargs < 16)
+                args[ntargs] = nodes[a].kind == N_IDENT &&
+                    is_scalar_ty(type_of_name(nodes[a].s, nodes[a].n))
+                    ? scalar_ty_name(type_of_name(nodes[a].s, nodes[a].n))
+                    : 0;
+            ntargs++;
+        }
+        check_node = call;
+        if (ntargs != g->ntparams)
+            check_die("wrong type argument count for", name, n);
+        for (int i = 0; i < ntargs; i++)
+            if (!args[i]) {
+                size_t sn; const char *sp = type_node_name(f, &sn);
+                check_die("type argument must be a scalar type in",
+                          sp, sn);
+            }
+        char *spelling;
+        instantiate_generic(decl, args, &spelling);
+        call_inst_set(call, spelling);
+        return spelling;
+    }
+    /* inferred: arity first, then bind from argument types */
+    int want = 0;
+    for (int p = nodes[g->node].child; p >= 0; p = nodes[p].next) {
+        if (nodes[p].kind != N_PARAM) continue;
+        if (g->kind == N_FN && nodes[p].n == 2 &&
+            !strncmp(nodes[p].s, "->", 2))
+            continue;
+        want++;
+    }
+    check_node = call;
+    if (nargs != want) {
+        if (g->kind == N_STRUCT)
+            check_die("wrong field count for", name, n);
+        check_die("wrong argument count for", name, n);
+    }
+    const char **bound = calloc(g->ntparams, sizeof(char*));
+    if (!bound) exit(1);
+    int arg = first_arg;
+    for (int p = nodes[g->node].child; p >= 0 && arg >= 0;
+         p = nodes[p].next) {
+        if (nodes[p].kind != N_PARAM) continue;
+        if (g->kind == N_FN && nodes[p].n == 2 &&
+            !strncmp(nodes[p].s, "->", 2))
+            continue;
+        bind_pattern(g, nodes[p].child, arg, bound, call);
+        arg = nodes[arg].next;
+    }
+    for (int i = 0; i < g->ntparams; i++)
+        if (!bound[i])
+            check_die("cannot infer type argument for", name, n);
+    char *spelling;
+    instantiate_generic(decl, bound, &spelling);
+    free(bound);
+    call_inst_set(call, spelling);
+    return spelling;
+}
+/* By-value cycles can close through instances (Node[T] holding
+   Node[T], or a plain struct holding Box[int] holding it back),
+   which registration-time Kahn cannot see. Re-run it over every
+   registered type once checking has discovered all instances. */
+static void check_type_cycles(void) {
+    int total = nstruct_syms;
+    if (!total) return;
+    int *indeg = calloc(total, sizeof(int));
+    int *head = malloc(sizeof(int) * total);
+    int *queue = malloc(sizeof(int) * total);
+    int nedges = 0;
+    for (int i = 0; i < total; i++) head[i] = -1;
+    for (int i = 0; i < nfield_syms; i++)
+        if (field_syms[i].ty == TY_STRUCT ||
+            field_syms[i].ty == TY_ENUM)
+            nedges++;
+    int *eto = malloc(sizeof(int) * (nedges ? nedges : 1));
+    int *enext = malloc(sizeof(int) * (nedges ? nedges : 1));
+    if (!indeg || !head || !queue || !eto || !enext) exit(1);
+    int ei = 0;
+    for (int i = 0; i < nfield_syms; i++) {
+        if (field_syms[i].ty != TY_STRUCT &&
+            field_syms[i].ty != TY_ENUM)
+            continue;
+        int owner = sym_index_find(&struct_idx, struct_syms,
+                                   nstruct_syms, 0, 0,
+                                   field_syms[i].tname, field_syms[i].tn);
+        int dep = sym_index_find(&struct_idx, struct_syms,
+                                 nstruct_syms, 0, 0,
+                                 field_syms[i].aux, field_syms[i].auxn);
+        if (owner < 0 || dep < 0) continue;
+        eto[ei] = owner; enext[ei] = head[dep]; head[dep] = ei++;
+        indeg[owner]++;
+    }
+    int qh = 0, qt = 0, done = 0;
+    for (int i = 0; i < total; i++)
+        if (!indeg[i]) queue[qt++] = i;
+    while (qh < qt) {
+        int d = queue[qh++]; done++;
+        for (int e = head[d]; e >= 0; e = enext[e])
+            if (--indeg[eto[e]] == 0) queue[qt++] = eto[e];
+    }
+    if (done < total) {
+        int line = 1, col = 1;
+        for (int i = 0; i < total; i++) if (indeg[i] > 0) {
+            int node = struct_syms[i].id;
+            if (node > 0 && node < nnodes) {
+                line = nodes[node].line; col = nodes[node].col;
+            }
+            break;
+        }
+        fprintf(stderr,
+                "error %d:%d: cyclic type definition (a struct cannot contain itself by value)\n",
+                line, col);
+        exit(1);
+    }
+    free(indeg); free(head); free(queue); free(eto); free(enext);
+}
+
 static void register_structs(int prog) {
     infer_generation_bump(); /* struct/field/variant tables reset below */
+    collect_generic_names(prog);
     nstruct_syms = 0; nfield_syms = 0; nvariant_syms = 0;
     sym_index_reset(&struct_idx); sym_index_reset(&field_idx);
     sym_index_reset(&field_name_idx); sym_index_reset(&field_owner_idx);
@@ -4887,6 +5949,7 @@ static void register_structs(int prog) {
        order, so the first duplicate reported is unchanged. */
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_STRUCT && nodes[c].kind != N_ENUM) continue;
+        if (has_tparams(c)) continue; /* template: instances register */
         /* A struct is constructed by calling its name, and a call to a
            builtin name always dispatches to the builtin, so such a
            struct could never be constructed. An enum is constructed
@@ -4936,20 +5999,37 @@ static void register_structs(int prog) {
         sym_add(&struct_syms, &nstruct_syms, &struct_syms_cap,
                 nodes[c].s, nodes[c].n,
                 nodes[c].kind == N_STRUCT ? nmembers : -2);
+        struct_syms[nstruct_syms-1].id = c;
         if (nodes[c].kind == N_ENUM)
             struct_syms[nstruct_syms-1].mut = nmembers;
     }
+    /* Register every plain field before resolving field types:
+       a generic field type instantiates and appends the
+       instance's fields, which must not split a plain struct's
+       consecutive field block. */
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_STRUCT) continue;
+        /* Templates never register fields; instances registered
+           theirs at instantiation (and are appended to the
+           program, so this loop would otherwise meet them). */
+        if (has_tparams(c) || memchr(nodes[c].s, '[', nodes[c].n))
+            continue;
         for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
             sym_add(&field_syms, &nfield_syms, &field_syms_cap,
-                    nodes[p].s, nodes[p].n,
-                    decl_type_ty(nodes[p].child));
+                    nodes[p].s, nodes[p].n, TY_UNKNOWN);
             field_syms[nfield_syms-1].tname = nodes[c].s;
             field_syms[nfield_syms-1].tn = nodes[c].n;
-            field_syms[nfield_syms-1].aux =
-                type_node_name(nodes[p].child,
-                               &field_syms[nfield_syms-1].auxn);
+            field_syms[nfield_syms-1].aux = "";
+            field_syms[nfield_syms-1].auxn = 0;
+            field_syms[nfield_syms-1].id = nodes[p].child;
+        }
+    }
+    {
+        int plain_fields = nfield_syms;
+        for (int i = 0; i < plain_fields; i++) {
+            field_syms[i].ty = decl_type_ty(field_syms[i].id);
+            field_syms[i].aux =
+                type_node_name(field_syms[i].id, &field_syms[i].auxn);
         }
     }
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
@@ -4965,6 +6045,7 @@ static void register_structs(int prog) {
             variant_syms[nvariant_syms-1].mut = tag;
         }
     }
+    validate_generics();
     /* A struct cannot contain itself by value, directly or through
        other types. Kahn over the same graph codegen topologically
        sorts, so check rejects exactly what emit-c would. */
@@ -5187,13 +6268,19 @@ static void init_walk(int idx) {
             int f = nd->child;
             for (int a = nodes[f].next; a >= 0; a = nodes[a].next)
                 init_walk(a);
-            if (nodes[f].kind == N_IDENT &&
+            if (call_inst_of(idx)) {
+                const char *inst = call_inst_of(idx);
+                int fi = sym_index_find(&check_fn_idx, check_fns, ncheck_fns,
+                                        0, 0, inst, strlen(inst));
+                if (fi >= 0) init_walk_fn(check_fns[fi].id);
+            } else if (nodes[f].kind == N_IDENT &&
                 !is_builtin_name(nodes[f].s, nodes[f].n) &&
                 !is_struct(nodes[f].s, nodes[f].n)) {
                 int fi = sym_index_find(&check_fn_idx, check_fns, ncheck_fns,
                                         0, 0, nodes[f].s, nodes[f].n);
                 if (fi >= 0) init_walk_fn(check_fns[fi].id);
-            } else if (nodes[f].kind != N_IDENT && nodes[f].kind != N_FIELD) {
+            } else if (nodes[f].kind != N_IDENT && nodes[f].kind != N_FIELD &&
+                       nodes[f].kind != N_TYPEAPP) {
                 init_walk(f);
             }
             break;
@@ -5308,8 +6395,9 @@ static void check_program(int prog) {
             check_node = m;
             check_die("unknown module", nodes[m].s, nodes[m].n);
         }
-        if (nodes[c].kind == N_STRUCT)
+        if (nodes[c].kind == N_STRUCT && !has_tparams(c))
             for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
+                if (nodes[p].kind != N_PARAM) continue;
                 int t = nodes[p].child;
                 check_node = t;
                 if (decl_type_ty(t) == TY_UNKNOWN ||
@@ -5338,6 +6426,9 @@ static void check_program(int prog) {
     }
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_FN) continue;
+        /* Templates register per instance; instances already did. */
+        if (has_tparams(c) || memchr(nodes[c].s, '[', nodes[c].n))
+            continue;
         check_node = c;
         if (fn_arity(nodes[c].s, nodes[c].n) >= 0)
             check_die("duplicate function", nodes[c].s, nodes[c].n);
@@ -5481,7 +6572,8 @@ static void check_program(int prog) {
             global_syms[gi].ty =
                 check_annotation_match(c, annot_ty, infer(nodes[c].child));
             size_t tnn; const char *tn = expr_type_name(nodes[c].child, &tnn);
-            if (annot_ty == TY_OPTION || annot_ty == TY_RESULT || annot_ty == TY_FN) {
+            if (annot_ty == TY_OPTION || annot_ty == TY_RESULT || annot_ty == TY_FN ||
+                  annot_ty == TY_STRUCT) {
                 int annot = nodes[nodes[c].child].next;
                 annotation_spelling(annot, &tn, &tnn);
             }
@@ -5492,6 +6584,8 @@ static void check_program(int prog) {
     }
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_FN) continue;
+        if (has_tparams(c)) continue; /* template bodies check per instance */
+        check_node = c;
         reset_locals();
         cur_ret_ty = TY_UNKNOWN; cur_ret_tname = 0; cur_ret_tn = 0;
         { int fi = sym_index_find(&check_fn_idx, check_fns, ncheck_fns,
@@ -5527,12 +6621,17 @@ static void check_program(int prog) {
             }
         }
     }
+    check_type_cycles();
     locals_truncate(0);
 }
 
 static void gen_program(int prog) {
     register_structs(prog);
     check_program(prog); /* also registers fn return types for infer() */
+    gen_skip_nodes = calloc(nnodes ? nnodes : 1, 1);
+    if (!gen_skip_nodes) exit(1);
+    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next)
+        if (has_tparams(c)) mark_skip_subtree(c);
     /* The prelude is POSIX C (sigaltstack, nanosleep, dirent, ...):
        under a strict -std=c11 the headers hide those declarations
        unless the feature-test macro asks for POSIX 2008
@@ -7705,7 +8804,8 @@ static void gen_program(int prog) {
     {
         int total = 0;
         for (int c = nodes[prog].child; c >= 0; c = nodes[c].next)
-            if (nodes[c].kind == N_STRUCT || nodes[c].kind == N_ENUM) total++;
+            if ((nodes[c].kind == N_STRUCT || nodes[c].kind == N_ENUM) &&
+                !has_tparams(c)) total++;
         int cap = total ? total : 1;
         int *tnodes = malloc(sizeof(int) * cap);
         int *indeg = calloc(cap, sizeof(int));
@@ -7721,6 +8821,7 @@ static void gen_program(int prog) {
         int ti = 0, nedges = 0;
         for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
             if (nodes[c].kind != N_STRUCT && nodes[c].kind != N_ENUM) continue;
+            if (has_tparams(c)) continue;
             tnodes[ti++] = c;
             if (nodes[c].kind != N_STRUCT) continue;
             for (int f = nodes[c].child; f >= 0; f = nodes[f].next) {
@@ -7742,9 +8843,9 @@ static void gen_program(int prog) {
                 int t = nodes[f].child;
                 int ty = decl_type_ty(t);
                 if (ty != TY_STRUCT && ty != TY_ENUM) continue;
+                size_t tsn; const char *tsp = type_node_name(t, &tsn);
                 int dep = sym_index_find(&struct_idx, struct_syms,
-                                         nstruct_syms, 0, 0,
-                                         nodes[t].s, nodes[t].n);
+                                         nstruct_syms, 0, 0, tsp, tsn);
                 if (dep < 0) continue; /* unreachable: ty came from the table */
                 eto[ei] = i; enext[ei] = head[dep]; head[dep] = ei++;
                 indeg[i]++;
@@ -7815,14 +8916,20 @@ static void gen_program(int prog) {
             } else {
                 printf("typedef struct {\n");
                 for (int f = nodes[c].child; f >= 0; f = nodes[f].next) {
+                    if (nodes[f].kind != N_PARAM) continue;
                     int ty = decl_type_ty(nodes[f].child);
-                    if (ty == TY_STRUCT || ty == TY_ENUM)
-                        printf("  ache_u_%.*s ache_u_%.*s;\n", (int)nodes[nodes[f].child].n,
-                               nodes[nodes[f].child].s, (int)nodes[f].n, nodes[f].s);
-                    else
+                    if (ty == TY_STRUCT || ty == TY_ENUM) {
+                        size_t tsn; const char *tsp =
+                            type_node_name(nodes[f].child, &tsn);
+                        printf("  ");
+                        print_c_name(tsp, tsn);
+                        printf(" ache_u_%.*s;\n", (int)nodes[f].n, nodes[f].s);
+                    } else
                         printf("  %s ache_u_%.*s;\n", c_type(ty), (int)nodes[f].n, nodes[f].s);
                 }
-                printf("} ache_u_%.*s;\n", (int)nodes[c].n, nodes[c].s);
+                printf("} ");
+                print_c_name(nodes[c].s, nodes[c].n);
+                printf(";\n");
             }
         }
         free(tnodes); free(indeg); free(round); free(head);
@@ -7838,16 +8945,17 @@ static void gen_program(int prog) {
         { int gi = sym_index_find(&global_idx, global_syms, nglobal_syms,
                                   0, 0, nodes[c].s, nodes[c].n);
           if (gi >= 0) { tn = global_syms[gi].tname; tnn = global_syms[gi].tn; } }
-        if ((ty == TY_STRUCT || ty == TY_ENUM) && tn)
-            printf("ache_u_%.*s ache_v_%.*s;\n", (int)tnn, tn,
-                   (int)nodes[c].n, nodes[c].s);
+        if ((ty == TY_STRUCT || ty == TY_ENUM) && tn) {
+            print_c_name(tn, tnn);
+            printf(" ache_v_%.*s;\n", (int)nodes[c].n, nodes[c].s);
+        }
         else
             printf("%s ache_v_%.*s;\n", c_type(ty),
                    (int)nodes[c].n, nodes[c].s);
     }
     /* lambda env structs and lifted prototypes */
     for (int i = 0; i < nnodes; i++) {
-        if (nodes[i].kind != N_LAMBDA) continue;
+        if (nodes[i].kind != N_LAMBDA || gen_skip_nodes[i]) continue;
         int ncaps = i < lam_nodes_cap ? lam_cap_count[i] : 0;
         int start = i < lam_nodes_cap ? lam_cap_start[i] : -1;
         if (ncaps) {
@@ -7870,7 +8978,7 @@ static void gen_program(int prog) {
     }
     /* prototypes */
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
-        if (nodes[c].kind != N_FN) continue;
+        if (nodes[c].kind != N_FN || has_tparams(c)) continue;
         int fidx = sym_index_find(&fn_idx, fn_syms, nfn_syms, 0, 0,
                                   nodes[c].s, nodes[c].n);
         int ret = fidx >= 0 ? fn_syms[fidx].ty : TY_UNKNOWN;
@@ -7879,26 +8987,34 @@ static void gen_program(int prog) {
         else if (ret == TY_STRUCT || ret == TY_ENUM) {
             const char *tn = fidx >= 0 ? fn_syms[fidx].tname : 0;
             size_t tnn = fidx >= 0 ? fn_syms[fidx].tn : 0;
-            printf("ache_u_%.*s ache_u_%.*s(", (int)tnn, tn, (int)nodes[c].n, nodes[c].s);
+            print_c_name(tn, tnn);
+            printf(" ");
+            print_c_name(nodes[c].s, nodes[c].n);
+            printf("(");
         }
-        else printf("%s ache_u_%.*s(", c_type(ret), (int)nodes[c].n, nodes[c].s);
+        else {
+            printf("%s ", c_type(ret));
+            print_c_name(nodes[c].s, nodes[c].n);
+            printf("(");
+        }
         int first = 1;
         for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
             if (nodes[p].kind != N_PARAM || (nodes[p].n==2 && !strncmp(nodes[p].s,"->",2))) continue;
             int ty = nodes[p].child >= 0 ?
                 decl_type_ty(nodes[p].child) : TY_INT;
             if (!first) printf(", ");
-            if (ty == TY_STRUCT || ty == TY_ENUM)
-                printf("ache_u_%.*s", (int)nodes[nodes[p].child].n,
-                       nodes[nodes[p].child].s);
-            else printf("%s", c_type(ty));
+            if (ty == TY_STRUCT || ty == TY_ENUM) {
+                size_t tsn; const char *tsp =
+                    type_node_name(nodes[p].child, &tsn);
+                print_c_name(tsp, tsn);
+            } else printf("%s", c_type(ty));
             first = 0;
         }
         printf(");\n");
     }
     /* lambda lifted definitions */
     for (int i = 0; i < nnodes; i++) {
-        if (nodes[i].kind != N_LAMBDA) continue;
+        if (nodes[i].kind != N_LAMBDA || gen_skip_nodes[i]) continue;
         int ncaps = i < lam_nodes_cap ? lam_cap_count[i] : 0;
         int start = i < lam_nodes_cap ? lam_cap_start[i] : -1;
         reset_locals();
@@ -7941,6 +9057,7 @@ static void gen_program(int prog) {
         if (nodes[c].kind == N_USE || nodes[c].kind == N_STRUCT || nodes[c].kind == N_ENUM ||
             nodes[c].kind == N_LET) continue;
         if (nodes[c].kind != N_FN) cg_die("top-level declaration", c);
+        if (has_tparams(c)) continue; /* template: instances emit */
         reset_locals();
         int fidx = sym_index_find(&fn_idx, fn_syms, nfn_syms, 0, 0,
                                   nodes[c].s, nodes[c].n);
@@ -7950,9 +9067,16 @@ static void gen_program(int prog) {
         else if (ret == TY_STRUCT || ret == TY_ENUM) {
             const char *tn = fidx >= 0 ? fn_syms[fidx].tname : 0;
             size_t tnn = fidx >= 0 ? fn_syms[fidx].tn : 0;
-            printf("ache_u_%.*s ache_u_%.*s(", (int)tnn, tn, (int)nodes[c].n, nodes[c].s);
+            print_c_name(tn, tnn);
+            printf(" ");
+            print_c_name(nodes[c].s, nodes[c].n);
+            printf("(");
         }
-        else printf("%s ache_u_%.*s(", c_type(ret), (int)nodes[c].n, nodes[c].s);
+        else {
+            printf("%s ", c_type(ret));
+            print_c_name(nodes[c].s, nodes[c].n);
+            printf("(");
+        }
         int first = 1, block = -1;
         for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
             if (nodes[p].kind == N_BLOCK) { block = p; continue; }
@@ -7962,19 +9086,18 @@ static void gen_program(int prog) {
             int id = shadow_id(nodes[p].s, nodes[p].n);
             local_add(nodes[p].s, nodes[p].n, ty);
             syms[nsyms-1].id = id;
-            if ((ty == TY_STRUCT || ty == TY_ENUM) && nodes[p].child >= 0) {
-                syms[nsyms-1].tname = nodes[nodes[p].child].s;
-                syms[nsyms-1].tn = nodes[nodes[p].child].n;
-            }
-            if ((ty == TY_OPTION || ty == TY_RESULT || ty == TY_FN) && nodes[p].child >= 0)
+            if ((ty == TY_OPTION || ty == TY_RESULT || ty == TY_FN ||
+                 ty == TY_STRUCT || ty == TY_ENUM) && nodes[p].child >= 0)
                 syms[nsyms-1].tname =
                     type_node_name(nodes[p].child, &syms[nsyms-1].tn);
             if (!first) printf(", ");
             printf("__attribute__((unused)) ");
-            if (ty == TY_STRUCT || ty == TY_ENUM)
-                printf("ache_u_%.*s ", (int)nodes[nodes[p].child].n,
-                       nodes[nodes[p].child].s);
-            else printf("%s ", c_type(ty));
+            if (ty == TY_STRUCT || ty == TY_ENUM) {
+                size_t tsn; const char *tsp =
+                    type_node_name(nodes[p].child, &tsn);
+                print_c_name(tsp, tsn);
+                printf(" ");
+            } else printf("%s ", c_type(ty));
             print_sym_name(nodes[p].s, nodes[p].n, id);
             first = 0;
         }
@@ -8208,9 +9331,15 @@ static uint64_t rvarint(Reader *r) {
 static StrEnt *loaded_strs; static int nloaded_strs, nseen_strs;
 
 /* A type node shape pack can write: a scalar/struct/enum ident,
-   [scalar], Option[scalar] or Result[scalar,scalar]. The generic
-   form is a call node whose callee ident is Option or Result and
-   whose arguments are scalar idents. */
+   [scalar], Option[scalar], Result[scalar,scalar],
+   map[string,int], a generic application Box[scalar,...], or a
+   fn type over scalars. Inside a generic declaration a type
+   parameter ident stands where a scalar would (Box[T], [T],
+   Option[T], fn(T) -> T, a let annotation naming T), so the
+   reader passes generic_ctx down from a declaration whose
+   leading children are tparams. Mode: 0 declaration type,
+   1 let annotation, 2 inside a fn type (scalars and nested fn
+   types only). */
 static int loader_scalar_ident(int c) {
     return c >= 0 && nodes[c].kind == N_IDENT &&
         ((nodes[c].n == 3 && !strncmp(nodes[c].s, "int", 3)) ||
@@ -8218,14 +9347,31 @@ static int loader_scalar_ident(int c) {
          (nodes[c].n == 5 && !strncmp(nodes[c].s, "float", 5)) ||
          (nodes[c].n == 4 && !strncmp(nodes[c].s, "bool", 4)));
 }
-static int loader_type_shape(int c, int annotation_only) {
+static int loader_scalar_or_param(int c, int generic_ctx) {
+    return loader_scalar_ident(c) ||
+           (generic_ctx && c >= 0 && nodes[c].kind == N_IDENT);
+}
+static int loader_type_shape(int c, int annotation_only, int generic_ctx) {
     if (c < 0) return 0;
     if (nodes[c].kind == N_IDENT)
-        return annotation_only ? loader_scalar_ident(c) : 1;
+        return annotation_only ? loader_scalar_or_param(c, generic_ctx) : 1;
+    if (annotation_only == 2) return 0;
     if (nodes[c].kind == N_ARRAY) {
         int inner = nodes[c].child;
         return inner >= 0 && nodes[inner].next < 0 &&
-               loader_scalar_ident(inner);
+               loader_scalar_or_param(inner, generic_ctx);
+    }
+    if (nodes[c].kind == N_TYPEAPP) {
+        if (is_reserved_word(nodes[c].s, nodes[c].n) ||
+            is_reserved_type_name(nodes[c].s, nodes[c].n) ||
+            is_builtin_name(nodes[c].s, nodes[c].n))
+            return 0;
+        int nargs = 0;
+        for (int a = nodes[c].child; a >= 0; a = nodes[a].next) {
+            if (!loader_scalar_or_param(a, generic_ctx)) return 0;
+            nargs++;
+        }
+        return nargs > 0;
     }
     if (nodes[c].kind == N_FNTYPE) {
         int ret = -1;
@@ -8234,10 +9380,10 @@ static int loader_type_shape(int c, int annotation_only) {
                 if (ret >= 0 || nodes[ch].n != 2 ||
                     strncmp(nodes[ch].s, "->", 2)) return 0;
                 ret = nodes[ch].child;
-            } else if (!loader_type_shape(ch, 1) &&
-                       !(nodes[ch].kind == N_FNTYPE)) return 0;
+            } else if (!loader_type_shape(ch, 2, generic_ctx) &&
+                       nodes[ch].kind != N_FNTYPE) return 0;
         }
-        return ret >= 0 && (loader_type_shape(ret, 1) ||
+        return ret >= 0 && (loader_type_shape(ret, 2, generic_ctx) ||
                nodes[ret].kind == N_FNTYPE ||
                (nodes[ret].kind == N_IDENT && nodes[ret].n == 4 &&
                 !strncmp(nodes[ret].s, "void", 4)));
@@ -8246,21 +9392,33 @@ static int loader_type_shape(int c, int annotation_only) {
         int f = nodes[c].child;
         if (f < 0 || nodes[f].kind != N_IDENT) return 0;
         int a = nodes[f].next;
-        if (!loader_scalar_ident(a)) return 0;
         if (is_ctor_name(nodes[f].s, nodes[f].n, "Option"))
-            return nodes[a].next < 0;
+            return loader_scalar_or_param(a, generic_ctx) &&
+                   nodes[a].next < 0;
         if (is_ctor_name(nodes[f].s, nodes[f].n, "Result")) {
-            int b = nodes[a].next;
-            return loader_scalar_ident(b) && nodes[b].next < 0;
+            int b = a >= 0 ? nodes[a].next : -1;
+            return loader_scalar_or_param(a, generic_ctx) &&
+                   loader_scalar_or_param(b, generic_ctx) &&
+                   nodes[b].next < 0;
+        }
+        if (is_ctor_name(nodes[f].s, nodes[f].n, "map")) {
+            int b = a >= 0 ? nodes[a].next : -1;
+            return a >= 0 && nodes[a].kind == N_IDENT &&
+                   nodes[a].n == 6 && !strncmp(nodes[a].s, "string", 6) &&
+                   loader_scalar_or_param(b, generic_ctx) &&
+                   nodes[b].next < 0 &&
+                   (generic_ctx || (loader_scalar_ident(b) &&
+                    nodes[b].n == 3 && !strncmp(nodes[b].s, "int", 3)));
         }
     }
     return 0;
 }
-static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
+static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
+                          int generic_ctx) {
     if (depth > ACHE_MODULE_MAX_AST_DEPTH) { fprintf(stderr, "corrupt .acheb: nesting too deep\n"); exit(1); }
     if (r->at >= r->len) { fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1); }
     int kind = r->p[r->at++];
-    if (kind > N_FNTYPE) { fprintf(stderr, "corrupt .acheb: bad node kind %d\n", kind); exit(1); }
+    if (kind > N_TYPEAPP) { fprintf(stderr, "corrupt .acheb: bad node kind %d\n", kind); exit(1); }
     /* pack writes a program root, a mut flag (0 or 1, and 1 only
        on a let), and 1-based positions that fit the int fields
        they are read back into. Anything else is not a module
@@ -8321,7 +9479,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
             kind == N_UN || kind == N_TRY || kind == N_IDENT ||
             kind == N_INT || kind == N_FLOAT || kind == N_STRING ||
             kind == N_BOOL || kind == N_NIL || kind == N_STRUCT ||
-            kind == N_ENUM;
+            kind == N_ENUM || kind == N_TPARAM || kind == N_TYPEAPP;
         if (wants_text != (tid != 0)) {
             fprintf(stderr, "corrupt .acheb: bad node text (%s)\n",
                     node_names[kind]);
@@ -8364,7 +9522,8 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
        output, however good the CRCs are. */
     if (kind == N_FN || kind == N_PARAM || kind == N_LET ||
         kind == N_FOR || kind == N_FIELD || kind == N_IDENT ||
-        kind == N_STRUCT || kind == N_ENUM) {
+        kind == N_STRUCT || kind == N_ENUM || kind == N_TPARAM ||
+        kind == N_TYPEAPP) {
         int arrow = kind == N_PARAM && n == 2 &&
                     text[0] == '-' && text[1] == '>';
         if (!arrow) {
@@ -8386,6 +9545,13 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
                are exempt; they fail as unknown names instead. */
             if (ok && kind != N_IDENT && kind != N_FIELD &&
                 is_reserved_word(text, n)) ok = 0;
+            /* A type parameter or generic head pack could never
+               have written: the checker rejects reserved type
+               names and builtin names in both positions, and
+               Option/Result/map applications keep call shape. */
+            if (ok && (kind == N_TPARAM || kind == N_TYPEAPP) &&
+                (is_reserved_type_name(text, n) ||
+                 is_builtin_name(text, n))) ok = 0;
             if (!ok) {
                 fprintf(stderr, "corrupt .acheb: bad node text (%s)\n",
                         node_names[kind]);
@@ -8505,13 +9671,18 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
        exactly as the checker grants it. */
     uint64_t child_lim = kind == N_UN && n == 1 && text[0] == '-'
         ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX;
-    for (uint64_t i = 0; i < kids; i++) {
-        /* Only a for/while body block (child 1) is inside the
-           loop; the condition/iterable is not, and a fn or
-           lambda body starts fresh, as in the checker. */
-        int child_loop = (kind == N_FOR || kind == N_WHILE) && i == 1 ? 1
-            : kind == N_FN || kind == N_LAMBDA ? 0 : in_loop;
-        add_child(node, read_ast_depth(r, depth + 1, child_lim, child_loop));
+    {
+        int child_ctx = generic_ctx;
+        for (uint64_t i = 0; i < kids; i++) {
+            int child_loop = (kind == N_FOR || kind == N_WHILE) && i == 1 ? 1
+                : kind == N_FN || kind == N_LAMBDA ? 0 : in_loop;
+            int child = read_ast_depth(r, depth + 1, child_lim,
+                                       child_loop, child_ctx);
+            add_child(node, child);
+            if ((kind == N_FN || kind == N_STRUCT) &&
+                nodes[child].kind == N_TPARAM)
+                child_ctx = 1;
+        }
     }
     /* Child count and child kinds are fixed by the grammar too:
        a bin with no operands, a fn with no body block, a leaf
@@ -8526,7 +9697,8 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
             [N_UN]=1,[N_TRY]=1,[N_LAMBDA]=1,[N_IDENT]=0,[N_INT]=0,
             [N_FLOAT]=0,[N_STRING]=0,[N_BOOL]=0,[N_NIL]=0,[N_ARRAY]=0,
             [N_STRUCT]=0,[N_ENUM]=0,[N_MATCH]=2,[N_ARM]=2,
-            [N_BREAK]=0,[N_CONTINUE]=0,[N_FNTYPE]=1 };
+            [N_BREAK]=0,[N_CONTINUE]=0,[N_FNTYPE]=1,
+            [N_TPARAM]=0,[N_TYPEAPP]=1 };
         static const int max_kids[] = {
             [N_PROGRAM]=-1,[N_USE]=-1,[N_FN]=-1,[N_PARAM]=1,[N_BLOCK]=-1,
             [N_LET]=2,[N_IF]=3,[N_FOR]=2,[N_WHILE]=2,[N_RETURN]=1,
@@ -8534,7 +9706,8 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
             [N_UN]=1,[N_TRY]=1,[N_LAMBDA]=-1,[N_IDENT]=0,[N_INT]=0,
             [N_FLOAT]=0,[N_STRING]=0,[N_BOOL]=0,[N_NIL]=0,[N_ARRAY]=-1,
             [N_STRUCT]=-1,[N_ENUM]=-1,[N_MATCH]=-1,[N_ARM]=2,
-            [N_BREAK]=0,[N_CONTINUE]=0,[N_FNTYPE]=-1 };
+            [N_BREAK]=0,[N_CONTINUE]=0,[N_FNTYPE]=-1,
+            [N_TPARAM]=0,[N_TYPEAPP]=-1 };
         int bad = kids < (uint64_t)min_kids[kind] ||
                   (max_kids[kind] >= 0 && kids > (uint64_t)max_kids[kind]);
         int i = 0;
@@ -8566,14 +9739,19 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
                 /* A param's one child is its type, in the shapes
                    loader_type_shape names. Pack runs the checker
                    first, so anything else is not pack output. */
-                bad = !loader_type_shape(c, 0);
+                bad = !loader_type_shape(c, 0, generic_ctx);
                 break;
             case N_FN:
-                /* parameters always carry their type ident, and
-                   the "->" return marker sits just before the body */
-                bad = last ? ck != N_BLOCK
-                           : ck != N_PARAM || nodes[c].child < 0 ||
-                             (arrow && (uint64_t)(i + 2) != kids);
+                /* tparams lead, then params; the "->" return
+                   marker sits just before the body and always
+                   carries its type ident */
+                if (ck == N_TPARAM)
+                    bad = 0; /* placement checked after the loop */
+                else
+                    bad = last ? ck != N_BLOCK
+                               : ck != N_PARAM ||
+                                 (arrow && ((uint64_t)(i + 2) != kids ||
+                                            nodes[c].child < 0));
                 break;
             case N_BLOCK:
                 bad = !(ck == N_LET || ck == N_IF || ck == N_FOR ||
@@ -8591,14 +9769,23 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
                              (arrow && (uint64_t)(i + 2) != kids);
                 break;
             case N_FNTYPE:
-                bad = arrow ? !last : !loader_type_shape(c, 1) &&
+                bad = arrow ? !last : !loader_type_shape(c, 2, generic_ctx) &&
                       ck != N_FNTYPE;
                 break;
             case N_STRUCT:
-                /* struct fields always carry their type ident;
-                   only enum variants may have none */
-                bad = ck != N_PARAM || arrow ||
-                      nodes[c].child < 0; break;
+                /* tparams lead; struct fields always carry their
+                   type ident; enum variants and fn params may
+                   have none */
+                bad = ck == N_TPARAM ? 0
+                                     : ck != N_PARAM || arrow ||
+                                       nodes[c].child < 0; break;
+            case N_TYPEAPP:
+                /* type arguments are idents: scalar names, or a
+                   type parameter inside a generic declaration.
+                   In type position the checker rejects anything
+                   else; as an explicit callee the parser only
+                   ever writes idents here. */
+                bad = ck != N_IDENT; break;
             case N_ENUM: {
                 /* a variant payload is a scalar or an array of a
                    scalar element type: the checker lets pack
@@ -8635,7 +9822,13 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
                    Pack runs the checker first, so no other
                    spelling is pack output. */
                 if (i == 0) bad = !expr;
-                else bad = !loader_type_shape(c, 1);
+                else bad = !loader_type_shape(c, 1, generic_ctx);
+                break;
+            case N_CALL:
+                /* the callee is an ident, a field (enum variant),
+                   a lambda value, or an explicit generic
+                   instantiation typeapp; arguments are exprs */
+                bad = i == 0 ? !(expr || ck == N_TYPEAPP) : !expr;
                 break;
             default: bad = !expr; break; /* let/return/expr/call/field/
                                             index/bin/un/try/array/arm */
@@ -8675,6 +9868,15 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
                        nodes[base].kind == N_INDEX)
                     base = nodes[base].child;
                 if (base < 0 || nodes[base].kind != N_IDENT) bad = 1;
+            }
+        }
+        /* tparams only lead a fn/struct declaration: one after
+           a param, field or body is not a tree pack writes. */
+        if (!bad && (kind == N_FN || kind == N_STRUCT)) {
+            int seen_other = 0;
+            for (int c = nodes[node].child; c >= 0; c = nodes[c].next) {
+                if (nodes[c].kind == N_TPARAM && seen_other) bad = 1;
+                if (nodes[c].kind != N_TPARAM) seen_other = 1;
             }
         }
         if (bad) {
@@ -8865,7 +10067,7 @@ static int load_module(const char *path, int dump_ast) {
     {
         Reader r = {buf + secs[1].off, (size_t)secs[1].len, 0};
         nseen_strs = 0;
-        root = read_ast_depth(&r, 0, (uint64_t)INT64_MAX, 0);
+        root = read_ast_depth(&r, 0, (uint64_t)INT64_MAX, 0, 0);
         if (r.at != r.len) {
             fprintf(stderr, "corrupt .acheb: AST section has trailing bytes\n");
             return 1;
@@ -8992,8 +10194,18 @@ int main(int argc, char **argv) {
         src = buf; srclen = sz; src_path = argv[2];
         lex_all();
         int prog = parse_program();
+        /* Checking instantiates generics by appending instance
+           clones to the program; the module stores the source
+           tree, so restore the original child list and node
+           count before packing. */
+        int saved_last = nodes[prog].last;
+        int saved_nnodes = nnodes;
         register_structs(prog);
         check_program(prog);
+        nodes[prog].last = saved_last;
+        if (saved_last >= 0) nodes[saved_last].next = -1;
+        else nodes[prog].child = -1;
+        nnodes = saved_nnodes;
         { int rc = pack_module(prog, argv[3]); return rc ? rc : finish_stdout(); }
     }
     if (argc == 3 && !strcmp(argv[1], "info")) { int rc = load_module(argv[2], 0); return rc ? rc : finish_stdout(); }
