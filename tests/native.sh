@@ -5916,13 +5916,13 @@ awk '/^fn call_native/{on=1} /^\/\/ Bits of a float literal/{on=0} on' \
     "$root/compiler/native/lower.ache" \
     | grep -o 'name == "[a-z_]*"' | sed 's/name == "//;s/"//' \
     | sort -u >"$tmp/dispatch.txt"
-[[ $(wc -l <"$tmp/reserved.txt") == 118 ]]
-[[ $(wc -l <"$tmp/dispatch.txt") == 112 ]]
+[[ $(wc -l <"$tmp/reserved.txt") == 123 ]]
+[[ $(wc -l <"$tmp/dispatch.txt") == 117 ]]
 comm -23 "$tmp/reserved.txt" "$tmp/dispatch.txt" >"$tmp/undispatched.txt"
 printf '%s\n' capitalize clamp is_alnum map_remove pow_int signum >"$tmp/undispatched.expected"
 cmp "$tmp/undispatched.expected" "$tmp/undispatched.txt"
 [[ -z $(comm -13 "$tmp/reserved.txt" "$tmp/dispatch.txt") ]]
-echo "PASS native builtin coverage: 112 of 118 reserved names dispatched"
+echo "PASS native builtin coverage: 117 of 123 reserved names dispatched"
 # The final twelve reserved builtins, differentially against
 # the C backend: trim sides, strip affixes, split_once pair,
 # lines, map_values, round/trunc; read_bytes/remove_dir in
@@ -6752,4 +6752,29 @@ fn main() -> int {
 EOF
 run_probe splitjoin 0
 echo "PASS native general split and join"
+cat >envproc.ache <<'EOF'
+fn main() -> int {
+    print(env_get("ACHE_TEST_NEW"))
+    print(env_set("ACHE_TEST_NEW", "one"))
+    let before = env_get("ACHE_TEST_NEW")
+    print(env_set("ACHE_TEST_NEW", "second"))
+    print(before)
+    print(env_get("ACHE_TEST_NEW"))
+    print(env_set("", "x"))
+    print(env_set("A=B", "x"))
+    print(env_unset("ACHE_TEST_NEW"))
+    print(env_has("ACHE_TEST_NEW"))
+    print(env_unset("ACHE_TEST_NEW"))
+    print(pid() > 0)
+    print(pid() == pid())
+    print(len(cwd()) > 0)
+    print(chdir("/"))
+    print(cwd())
+    print(chdir("/no-such-dir-xyz"))
+    print(cwd())
+    return 0
+}
+EOF
+run_probe envproc 0
+echo "PASS native env_set/env_unset/cwd/chdir/pid"
 echo "ALL NATIVE TESTS PASS"
