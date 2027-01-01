@@ -6457,8 +6457,6 @@ while IFS='|' read -r want src; do
     [[ $status == 1 && ! -e subset.unsupported && ! -s "$tmp/out" ]]
     printf 'native subset: %s\n' "$want" | cmp - "$tmp/err"
 done <<'EOF'
-split outside compiler subset|fn main() { print(len(split("a b", " "))) }
-nonempty separator|fn main() { print(join(["a", "b"], "-")) }
 more than six parameters|fn f(a: int, b: int, c: int, d: int, e: int, g: int, h: int) -> int { return a } fn main() { print(f(1, 2, 3, 4, 5, 6, 7)) }
 function call in global initializer f|fn f() -> int { return 1 } let g = f() fn main() { print(g) }
 EOF
@@ -6738,4 +6736,20 @@ fn main() -> int { print(len(slice([1, 2], 0, 5))) return 0 }
 EOF
 run_probe slicebad 1
 echo "PASS native array slice"
+cat >splitjoin.ache <<'EOF'
+fn main() -> int {
+    print(len(split("", ",")))
+    print(len(split("abc", "")))
+    print(split("a,,b", ",")[1] == "")
+    print(len(split("aaaa", "aa")))
+    print(len(split("aaa", "aa")))
+    print(split("a--b--c", "--")[2])
+    print(join(["a", "b"], "-"))
+    print(join(split("x,y,z", ","), "+"))
+    print(join(split("", ","), "-") == "")
+    return 0
+}
+EOF
+run_probe splitjoin 0
+echo "PASS native general split and join"
 echo "ALL NATIVE TESTS PASS"
