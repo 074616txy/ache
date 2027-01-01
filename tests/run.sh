@@ -2837,6 +2837,22 @@ abc
 bbbbbb
 11
 baba" ] || { echo "FAIL ends_with/replace"; exit 1; }
+# replace on long text: growing, shrinking, deleting, no-match and
+# overlapping needles over many matches (the single-pass buffer
+# growth and shrink paths), checked by length and content slices
+printf 'fn main() { let s = repeat("the quick brown fox. ", 5000) print(len(replace(s, "fox", "wolf"))) print(slice(replace(s, "fox", "wolf"), 10, 20)) print(len(replace(s, "the", "a"))) print(len(replace(s, "fox", ""))) print(len(replace(s, "zebra", "wolf"))) print(replace(repeat("ab", 5000), "ab", "ba") == repeat("ba", 5000)) print(replace(repeat("a", 10000), "aa", "b") == repeat("b", 5000)) print(len(replace(s, "the", repeat("x", 100)))) }\n' > "$T/ache-replace-big.ache"
+"$SEED" emit-c "$T/ache-replace-big.ache" > "$T/ache-replace-big.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-replace-big" "$T/ache-replace-big.c"
+[ "$("$T/ache-replace-big")" = "110000
+brown wolf
+95000
+90000
+105000
+1
+1
+590000" ] || { echo "FAIL replace long text"; exit 1; }
+check_diff "$T/ache-replace-big.ache"
+emit_diff "$T/ache-replace-big.ache"
 check_diff "$T/ache-strpred.ache"
 emit_diff "$T/ache-strpred.ache"
 reject "ends_with arity" 'fn main() { print(ends_with("a")) }'
