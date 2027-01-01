@@ -932,6 +932,24 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 { fail_native("trim_chars type") }
         emit_call(rt[55]) return 2
+    } else if name == "pad_left" {
+        check_arity(name, nargs, 3)
+        if k != 2 || kinds[1] != 1 || kinds[2] != 2 {
+            fail_native("pad_left type")
+        }
+        emit_call(rt[58]) return 2
+    } else if name == "pad_right" {
+        check_arity(name, nargs, 3)
+        if k != 2 || kinds[1] != 1 || kinds[2] != 2 {
+            fail_native("pad_right type")
+        }
+        emit_call(rt[61]) return 2
+    } else if name == "replace" {
+        check_arity(name, nargs, 3)
+        if k != 2 || kinds[1] != 2 || kinds[2] != 2 {
+            fail_native("replace type")
+        }
+        emit_call(rt[64]) return 2
     } else if name == "exit" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("exit type") }
@@ -2171,6 +2189,37 @@ fn native_str2() {
     emit_trim_chars(rt[4], rt[2], rt[3])
 }
 
+// pad_left, pad_right and replace reuse the elf.ache emitters,
+// whose contract is the C backend's: pad to a byte width cycling
+// the pad string, a string already at least that wide (or a
+// negative width) passes through unchanged, and an empty pad
+// traps only when padding is actually needed; replace is
+// non-overlapping left to right and an empty from returns the
+// string itself. Trap messages and exit code match C exactly.
+fn native_str3() {
+    label_define(rt[58])
+    emit_pad(rt[4], rt[2], rt[3], rt[59], rt[60], true)
+    label_define(rt[59])
+    let mut msg = "pad_left: empty pad\n"
+    emit_trap_stub(pool(msg), len(msg), rt[5])
+    label_define(rt[60])
+    msg = "pad_left: result too large\n"
+    emit_trap_stub(pool(msg), len(msg), rt[5])
+    label_define(rt[61])
+    emit_pad(rt[4], rt[2], rt[3], rt[62], rt[63], false)
+    label_define(rt[62])
+    msg = "pad_right: empty pad\n"
+    emit_trap_stub(pool(msg), len(msg), rt[5])
+    label_define(rt[63])
+    msg = "pad_right: result too large\n"
+    emit_trap_stub(pool(msg), len(msg), rt[5])
+    label_define(rt[64])
+    emit_replace(rt[4], rt[2], rt[3], rt[65])
+    label_define(rt[65])
+    msg = "replace: result too large\n"
+    emit_trap_stub(pool(msg), len(msg), rt[5])
+}
+
 fn native_runtime() {
     label_define(rt[1])
     let msg = "native runtime: IO, allocation or range error\n"
@@ -2219,6 +2268,7 @@ fn native_runtime() {
     emit_index_of(rt[4], rt[2])
     native_str1()
     native_str2()
+    native_str3()
     native_arrays()
     native_io()
     native_maps()
