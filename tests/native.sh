@@ -5903,7 +5903,7 @@ done
 echo "PASS native last-eleven arity/kind rejections"
 # Coverage: reserved builtin names against the dispatch arms in
 # call_native (split/join keep their restricted compiler forms),
-# extracted from the source under test. Thirteen reserved
+# extracted from the source under test. Eighteen reserved
 # builtins are not dispatched by the native backend yet; they are
 # pinned by name below so the gap is explicit, never silent:
 # a program using one passes the checker and is then refused
@@ -5916,16 +5916,16 @@ awk '/^fn call_native/{on=1} /^\/\/ Bits of a float literal/{on=0} on' \
     "$root/compiler/native/lower.ache" \
     | grep -o 'name == "[a-z_]*"' | sed 's/name == "//;s/"//' \
     | sort -u >"$tmp/dispatch.txt"
-[[ $(wc -l <"$tmp/reserved.txt") == 113 ]]
+[[ $(wc -l <"$tmp/reserved.txt") == 118 ]]
 [[ $(wc -l <"$tmp/dispatch.txt") == 100 ]]
 comm -23 "$tmp/reserved.txt" "$tmp/dispatch.txt" >"$tmp/undispatched.txt"
-printf '%s\n' lines map_remove map_values read_bytes remove_dir round \
+printf '%s\n' capitalize clamp is_alnum lines map_remove map_values pow_int read_bytes remove_dir round signum \
     rsplit_once split_once strip_prefix strip_suffix trim_end \
     trim_start trunc \
     >"$tmp/undispatched.expected"
 cmp "$tmp/undispatched.expected" "$tmp/undispatched.txt"
 [[ -z $(comm -13 "$tmp/reserved.txt" "$tmp/dispatch.txt") ]]
-echo "PASS native builtin coverage: 100 of 113 reserved names dispatched"
+echo "PASS native builtin coverage: 100 of 118 reserved names dispatched"
 # The same clean rejection for shapes the checker rejects outside
 # maps: reserved names beyond the dispatched builtins, assignment
 # through an immutable or non-identifier index base, a local
