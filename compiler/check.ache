@@ -1446,7 +1446,13 @@ fn fn_arity(name: string) -> int {
     return -1
 }
 
+// The list is loaded into a map on first use: this runs for every
+// declaration and call, and rebuilding the array each time is
+// garbage the native backend's arena never gets back.
+let mut reserved_idx = map_new()
+
 fn is_reserved(name: string) -> bool {
+    if map_len(reserved_idx) > 0 { return map_has(reserved_idx, name) }
     let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split", "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with", "map_get_or", "to_int", "to_float", "parse_int_or", "parse_float_or",
@@ -1463,11 +1469,9 @@ fn is_reserved(name: string) -> bool {
                  "remove_file",
                  "rename_file", "copy_file", "copy"]
     for n in names {
-        if n == name {
-            return true
-        }
+        map_set(reserved_idx, n, 1)
     }
-    return false
+    return map_has(reserved_idx, name)
 }
 
 // Name of the struct/enum type of an expression, or "" if none.
@@ -2429,7 +2433,6 @@ fn check_expr_inner(idx: int) {
         // to a subnormal is still accepted. v - v is NaN only
         // for inf/NaN and 0 for every finite v.
         let text = ntext[idx]
-        let mut parts = [""]
         let mut nonzero = false
         let mut in_exp = false
         let mut i = 0
@@ -2441,12 +2444,9 @@ fn check_expr_inner(idx: int) {
             if !in_exp && c >= 49 && c <= 57 {
                 nonzero = true
             }
-            if c != 95 {
-                push(parts, chr(c))
-            }
             i += 1
         }
-        let v = parse_float(join(parts, ""))
+        let v = parse_float(replace(text, "_", ""))
         if v - v != 0.0 || (v == 0.0 && nonzero) {
             check_die("float literal out of range:", text)
         }

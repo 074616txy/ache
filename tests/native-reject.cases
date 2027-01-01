@@ -1,0 +1,888 @@
+=== type/let-int-plus-string
+fn main() {
+    let x = 1 + "a"
+    print(x)
+}
+=== type/int-plus-bool
+fn main() { print(1 + true) }
+=== type/float-plus-bool
+fn main() -> int { print(true + 1.5) return 0 }
+=== type/string-minus
+fn main() { print("a" - "b") }
+=== type/bool-multiply
+fn main() { print(true * 2) }
+=== type/float-modulo
+fn main() -> int { print(1.5 % 1.0) return 0 }
+=== type/float-shift
+fn main() { print(1.5 << 1) }
+=== type/float-bitand
+fn main() { print(1.5 & 1) }
+=== type/compare-int-string
+fn main() {
+    if 1 == "1" { print(1) }
+}
+=== type/compare-float-int
+fn main() -> int { print(1.0 == 1) return 0 }
+=== type/compare-arrays
+fn main() { let a = [1] let b = [1] print(a == b) }
+=== type/order-strings
+fn main() { print("a" < "b") }
+=== type/logical-int
+fn main() { print(1 && true) }
+=== type/not-int
+fn main() { print(!1) }
+=== type/complement-float
+fn main() -> int { print(~1.5) return 0 }
+=== type/negate-string
+fn main() { print(-"a") }
+=== type/if-int
+fn main() {
+    let x = 3
+    if x { print(1) }
+}
+=== type/if-float
+fn main() -> int { if 1.5 { print(1) } return 0 }
+=== type/while-string
+fn main() { while "a" { print(1) } }
+=== type/for-over-int
+fn main() { for i in 5 { print(i) } }
+=== type/for-float-bound
+fn main() { for i in 0..2.5 { print(i) } }
+=== type/range-value
+fn main() { let r = 0..3 print(1) }
+=== type/array-mixed
+fn main() {
+    let a = [1,
+             "two"]
+    print(len(a))
+}
+=== type/array-float
+fn main() -> int { let a = [1.5, 2.5] print(len(a)) return 0 }
+=== type/index-int
+fn main() { let x = 3 print(x[0]) }
+=== type/index-by-string
+fn main() { let a = [1] print(a["0"]) }
+=== type/assign-string-to-int
+fn main() {
+    let mut x = 1
+    x = "a"
+    print(x)
+}
+=== type/assign-int-to-float
+fn main() -> int { let mut x = 1.0 x = 2 print(x) return 0 }
+=== type/assign-float-to-int
+fn main() -> int { let mut x = 1 x = 2.0 print(x) return 0 }
+=== type/assign-element
+fn main() { let mut a = [1] a[0] = "x" print(a[0]) }
+=== type/compound-bool
+fn main() { let mut b = true b += true print(b) }
+=== type/compound-string-minus
+fn main() { let mut s = "a" s -= "b" print(s) }
+=== type/compound-float-modulo
+fn main() { let mut x = 1.5 x %= 1.0 print(x) }
+=== type/argument
+fn f(x: float) -> float { return x }
+fn main() -> int { print(f(1)) return 0 }
+=== type/argument-second
+fn f(a: int, b: string) -> int { return a }
+fn main() {
+    print(f(1,
+            2))
+}
+=== type/print-array
+fn main() { print([1, 2]) }
+=== type/print-void
+fn g() { print(9) }
+fn main() { print(g()) }
+=== type/void-let
+fn g() { print(9) }
+fn main() {
+    let x = g()
+    print(x)
+}
+=== type/void-global
+fn g() { print(9) }
+let x = g()
+fn main() { print(1) }
+=== type/exit-value
+fn main() {
+    print(exit(3))
+}
+=== type/push-int
+fn main() { let mut a = ["x"] push(a, 1) print(len(a)) }
+=== type/push-onto-string
+fn main() { let mut s = "x" push(s, "y") print(s) }
+=== type/len-int
+fn main() { print(len(3)) }
+=== type/abs-bool
+fn main() -> int { print(abs(true)) return 0 }
+=== type/min-mixed
+fn main() { print(min(1, 2.0)) }
+=== type/max-string
+fn main() { print(max("a", "b")) }
+=== type/str-float-int
+fn main() -> int { print(str_float(1)) return 0 }
+=== type/parse-float-float
+fn main() -> int { print(parse_float(1.5)) return 0 }
+=== type/index-of-int
+fn main() -> int { print(index_of("hello", 65)) return 0 }
+=== type/index-of-bool
+fn main() -> int { print(index_of("hello", true)) return 0 }
+=== type/contains-int
+fn main() -> int { print(contains("hello", 65)) return 0 }
+=== type/replace-second
+fn main() -> int { print(replace("aaa", 65, "b")) return 0 }
+=== type/replace-third
+fn main() -> int { print(replace("aaa", "a", 66)) return 0 }
+=== type/insert-not-array
+fn main() { let mut x = 1 insert(x, 0, 1) print(x) }
+=== type/insert-index
+fn main() { let mut a = [1] insert(a, "0", 1) print(len(a)) }
+=== type/insert-value
+fn main() { let mut a = [1] insert(a, 0, "x") print(len(a)) }
+=== type/truncate-length
+fn main() { let mut a = [1] truncate(a, "0") print(len(a)) }
+=== type/truncate-not-array
+fn main() { let mut a = 1 truncate(a, 0) print(a) }
+=== type/clear-not-array
+fn main() { let mut a = 1 clear(a) print(a) }
+=== type/swap-index
+fn main() { let mut a = [1, 2] swap(a, 0, true) print(len(a)) }
+=== type/swap-not-array
+fn main() { let mut a = 1 swap(a, 0, 1) print(a) }
+=== type/sort-strings
+fn main() { let mut a = ["b", "a"] sort(a) print(len(a)) }
+=== type/sort-strings-ints
+fn main() { let mut a = [2, 1] sort_strings(a) print(len(a)) }
+=== type/reverse-not-array
+fn main() { let mut a = 1 reverse(a) print(a) }
+=== type/pop-not-array
+fn main() { let mut a = 1 print(pop(a)) }
+=== type/remove-at-index
+fn main() { let mut a = [1] print(remove_at(a, "0")) }
+=== type/remove-at-not-array
+fn main() { let mut a = 1 print(remove_at(a, 0)) }
+=== type/unknown-parameter-type
+fn f(x: integer) -> int { return 1 }
+fn main() { print(f(1)) }
+=== type/unknown-return-type
+fn f() -> text { return 1 }
+fn main() { print(1) }
+=== type/parameter-untyped
+fn f(x) -> int { return 1 }
+fn main() { print(f(1)) }
+=== type/integer-literal-range
+fn main() { print(9223372036854775808) }
+=== type/hex-literal-range
+fn main() { print(0x1_0000_0000_0000_0000) }
+=== type/float-literal-overflow
+fn main() -> int { print(1e999) return 0 }
+=== type/float-literal-underflow
+fn main() -> int { print(1e-999) return 0 }
+=== type/nil
+fn main() { let x = nil print(1) }
+=== type/lambda
+fn main() { let f = |x| x + 1 print(1) }
+=== type/try
+fn main() { let x = 1? print(1) }
+=== type/break-outside-loop
+fn main() {
+    print(1)
+    break
+}
+=== type/continue-outside-loop
+fn main() { if true { continue } }
+=== name/variable
+fn main() {
+    print(1)
+    print(missing)
+}
+=== name/after-block
+fn main() {
+    if true { let inner = 1 print(inner) }
+    print(inner)
+}
+=== name/loop-variable-after-loop
+fn main() {
+    for i in 0..3 { print(i) }
+    print(i)
+}
+=== name/self-initializer
+fn main() { let x = x + 1 print(x) }
+=== name/other-function-local
+fn f() -> int { let hidden = 1 return hidden }
+fn main() { print(f() + hidden) }
+=== name/assignment
+fn main() { y = 1 print(1) }
+=== name/index-assignment
+fn main() { y[0] = 1 print(1) }
+=== name/function
+fn main() {
+    print(1)
+    nowhere(2)
+}
+=== name/function-value
+fn main() { print(nowhere() + 1) }
+=== name/function-as-variable
+fn f() -> int { return 1 }
+fn main() { print(f) }
+=== name/module
+use nowhere
+fn main() { print(1) }
+=== name/global-before-init
+let a = b + 1
+let b = 1
+fn main() { print(a) }
+=== name/global-before-init-through-call
+fn peek() -> int { return late }
+let early = peek()
+let late = 1
+fn main() { print(early) }
+=== name/call-main
+fn f() { main() }
+fn main() { f() }
+=== name/call-on-result
+fn f() -> int { return 1 }
+fn main() { print(f()()) }
+=== name/call-on-literal
+fn main() { print(3(4)) }
+=== name/expression-assignment-target
+fn main() { let mut x = 1 (x + 1) = 2 print(x) }
+=== name/no-main
+fn helper() -> int { return 1 }
+=== arity/len-none
+fn main() -> int { print(len()) return 0 }
+=== arity/len-two
+fn main() -> int { print(len("a", "b")) return 0 }
+=== arity/push
+fn main() -> int { let mut a = [1] push(a) return 0 }
+=== arity/index-of
+fn main() -> int { print(index_of("a")) return 0 }
+=== arity/replace
+fn main() -> int { print(replace("a", "b")) return 0 }
+=== arity/lower
+fn main() -> int { print(lower("a", "b")) return 0 }
+=== arity/split
+fn main() -> int { print(len(split(""))) return 0 }
+=== arity/arg-count
+fn main() -> int { print(arg_count(1)) return 0 }
+=== arity/print-none
+fn main() -> int { print() return 0 }
+=== arity/print-two
+fn main() -> int { print(1, 2) return 0 }
+=== arity/eprint
+fn main() -> int { eprint() return 0 }
+=== arity/exit
+fn main() -> int { exit() return 0 }
+=== arity/slice
+fn main() -> int { print(slice("abc", 1)) return 0 }
+=== arity/byte-at
+fn main() -> int { print(byte_at("a")) return 0 }
+=== arity/contains
+fn main() -> int { print(contains("a")) return 0 }
+=== arity/str
+fn main() -> int { print(str()) return 0 }
+=== arity/chr
+fn main() -> int { print(chr(65, 66)) return 0 }
+=== arity/is-digit
+fn main() -> int { print(is_digit()) return 0 }
+=== arity/arg
+fn main() -> int { print(arg()) return 0 }
+=== arity/read-file
+fn main() -> int { print(read_file()) return 0 }
+=== arity/write-bytes
+fn main() -> int { print(write_bytes("x")) return 0 }
+=== arity/make-executable
+fn main() -> int { print(make_executable()) return 0 }
+=== arity/join
+fn main() -> int { print(join(split("", ","))) return 0 }
+=== arity/parse-float
+fn main() -> int { print(parse_float()) return 0 }
+=== arity/str-float
+fn main() -> int { print(str_float(1.0, 2.0)) return 0 }
+=== arity/abs
+fn main() { print(abs(1, 2)) }
+=== arity/min
+fn main() { print(min(1)) }
+=== arity/insert
+fn main() { let mut a = [1] insert(a, 0) print(len(a)) }
+=== arity/clear
+fn main() { let mut a = [1] clear(a, 1) print(len(a)) }
+=== arity/truncate
+fn main() { let mut a = [1] truncate(a) print(len(a)) }
+=== arity/swap
+fn main() { let mut a = [1] swap(a, 0) print(len(a)) }
+=== arity/sort
+fn main() { let mut a = [1] sort() print(len(a)) }
+=== arity/sort-strings
+fn main() { let mut a = ["a"] sort_strings(a, a) print(len(a)) }
+=== arity/reverse
+fn main() { let mut a = [1] reverse(a, 1) print(len(a)) }
+=== arity/pop
+fn main() { let mut a = [1] print(pop(a, 1)) }
+=== arity/remove-at
+fn main() { let mut a = [1] print(remove_at(a)) }
+=== arity/user-too-few
+fn f(x: int) -> int { return x }
+fn main() -> int {
+    print(f())
+    return 0
+}
+=== arity/user-too-many
+fn f(x: int) -> int { return x }
+fn main() { print(f(1, 2)) }
+=== arity/user-seven
+fn f(x: int) -> int { return x }
+fn main() { print(f(1, 2, 3, 4, 5, 6, 7)) }
+=== arity/main-parameter
+fn main(x: int) { print(x) }
+=== reserved/function-lower
+fn lower(s: string) -> string {
+    return "X"
+}
+fn main() {
+    print(lower("a"))
+}
+=== reserved/function-map-new
+fn map_new() -> int {
+    return 7
+}
+fn main() {
+    print(map_new())
+}
+=== reserved/function-unlowered-builtin
+fn sort_strings() -> int { return 1 }
+fn main() { print(1) }
+=== reserved/local
+fn main() {
+    let parse_int = 5
+    print(parse_int)
+}
+=== reserved/global
+let print = 1
+fn main() { }
+=== reserved/parameter
+fn f(len: int) -> int { return len }
+fn main() { print(f(1)) }
+=== reserved/loop-variable
+fn main() { for str in 0..3 { print(1) } }
+=== reserved/pattern-binding
+enum E { A(int), B }
+fn main() {
+    let e = E.A(1)
+    print(match e { E.A(len) => len, E.B => 0 })
+}
+=== reserved/struct
+struct len { x: int }
+fn main() { print(1) }
+=== immutable/local
+fn main() {
+    let x = 1
+    x = 2
+    print(x)
+}
+=== immutable/compound
+fn main() { let x = 1 x += 1 print(x) }
+=== immutable/global
+let limit = 10
+fn main() {
+    limit = 11
+    print(limit)
+}
+=== immutable/parameter
+fn f(x: int) -> int {
+    x = x + 1
+    return x
+}
+fn main() { print(f(1)) }
+=== immutable/loop-variable
+fn main() { for i in 0..3 { i = 5 print(i) } }
+=== immutable/element
+fn main() {
+    let a = [1, 2]
+    a[0] = 3
+    print(a[0])
+}
+=== immutable/keys-element
+fn main() {
+    let mut m = map_new()
+    map_set(m, "a", 1)
+    let ks = map_keys(m)
+    ks[0] = "z"
+    print(ks[0])
+}
+=== immutable/index-temporary
+fn main() {
+    let mut m = map_new()
+    map_set(m, "a", 1)
+    map_keys(m)[0] = "z"
+    print(1)
+}
+=== immutable/push
+fn main() { let a = [1] push(a, 2) print(len(a)) }
+=== immutable/push-temporary
+fn main() { push([1], 2) print(1) }
+=== immutable/insert
+fn main() { let a = [1] insert(a, 0, 2) print(len(a)) }
+=== immutable/pop
+fn main() { let a = [1] print(pop(a)) }
+=== immutable/sort
+fn main() { let a = [2, 1] sort(a) print(a[0]) }
+=== immutable/map-set
+fn main() {
+    let m = map_new()
+    map_set(m, "a", 1)
+    print(map_len(m))
+}
+=== immutable/map-set-temporary
+fn main() {
+    map_set(map_new(), "a", 1)
+    print(1)
+}
+=== immutable/call-result
+fn f() -> int { return 1 }
+fn main() { f() = 2 }
+=== match/int-without-wildcard
+fn main() {
+    let x = 2
+    print(match x { 1 => 10, 2 => 20 })
+}
+=== match/bool-without-wildcard
+fn main() { print(match true { true => 1 }) }
+=== match/enum-missing-variant
+enum Color { Red, Green, Blue }
+fn main() {
+    let c = Color.Green
+    print(match c {
+        Color.Red => 1,
+        Color.Green => 2
+    })
+}
+=== match/duplicate-int
+fn main() {
+    print(match 3 {
+        1 => 1,
+        1 => 2,
+        _ => 3
+    })
+}
+=== match/duplicate-int-spelling
+fn main() { print(match 16 { 0x10 => 1, 1_6 => 2, _ => 3 }) }
+=== match/duplicate-string
+fn main() { print(match "a" { "a" => 1, "a" => 2, _ => 3 }) }
+=== match/duplicate-string-escape
+fn main() { print(match "a" { "\t" => 1, "	" => 2, _ => 3 }) }
+=== match/duplicate-bool
+fn main() { print(match true { true => 1, true => 2, _ => 3 }) }
+=== match/duplicate-variant
+enum Color { Red, Green }
+fn main() { print(match Color.Red { Color.Red => 1, Color.Red => 2, Color.Green => 3 }) }
+=== match/wildcard-first
+fn main() { print(match 1 { _ => 0, 1 => 1 }) }
+=== match/no-arms
+fn main() { print(match 1 { }) }
+=== match/pattern-type
+fn main() { print(match 1 { "a" => 1, _ => 2 }) }
+=== match/pattern-variable
+fn main() { print(match 1 { n => n }) }
+=== match/pattern-expression
+fn main() { print(match 3 { 1 + 2 => 1, _ => 2 }) }
+=== match/arm-types
+fn main() { print(match 1 { 1 => 1, _ => "b" }) }
+=== match/arm-void
+fn g() { print(1) }
+fn main() { match 1 { 1 => g(), _ => g() } }
+=== match/subject-array
+fn main() { let a = [1] print(match a { _ => 1 }) }
+=== match/subject-float
+fn main() { print(match 1.5 { 1 => 1, _ => 2 }) }
+=== match/enum-literal-pattern
+enum Color { Red, Green }
+fn main() { print(match Color.Red { 1 => 1, _ => 2 }) }
+=== match/other-enum-variant
+enum A { X, Y }
+enum B { Z, W }
+fn main() { print(match A.X { B.Z => 1, _ => 2 }) }
+=== match/unknown-variant
+enum A { X, Y }
+fn main() { print(match A.X { A.Q => 1, _ => 2 }) }
+=== match/payload-ignored
+enum A { X(int), Y }
+fn main() { print(match A.X(1) { A.X => 1, A.Y => 2 }) }
+=== match/payload-absent
+enum A { X(int), Y }
+fn main() { print(match A.Y { A.X(n) => n, A.Y(n) => 2 }) }
+=== match/payload-two-names
+enum A { X(int), Y }
+fn main() { print(match A.X(1) { A.X(a, b) => a, A.Y => 2 }) }
+=== match/pattern-nil
+fn main() { print(match 1 { nil => 1, _ => 2 }) }
+=== struct/field-count
+struct P { x: int, y: int }
+fn main() { let p = P(1) print(p.x) }
+=== struct/field-type
+struct P { x: int, y: string }
+fn main() {
+    let p = P(1, 2)
+    print(p.x)
+}
+=== struct/no-field
+struct P { x: int }
+fn main() { let p = P(1) print(p.z) }
+=== struct/field-on-int
+fn main() { let n = 1 print(n.x) }
+=== struct/print
+struct P { x: int }
+fn main() { let p = P(1) print(p) }
+=== struct/compare
+struct P { x: int }
+fn main() { let p = P(1) print(p == p) }
+=== struct/add
+struct P { x: int }
+fn main() { let p = P(1) print(p + p) }
+=== struct/assign-field
+struct P { x: int }
+fn main() { let p = P(1) p.x = 2 print(p.x) }
+=== struct/duplicate-field
+struct P { x: int, x: int }
+fn main() { print(1) }
+=== struct/duplicate
+struct P { x: int }
+struct P { y: int }
+fn main() { print(1) }
+=== struct/field-type-unknown
+struct P { x: thing }
+fn main() { print(1) }
+=== struct/recursive
+struct P { next: P }
+fn main() { print(1) }
+=== struct/function-collision
+struct P { x: int }
+fn P() -> int { return 1 }
+fn main() { print(1) }
+=== struct/global-collision
+struct P { x: int }
+let P = 1
+fn main() { print(1) }
+=== struct/argument
+struct P { x: int }
+struct Q { y: int }
+fn f(p: P) -> int { return p.x }
+fn main() {
+    let q = Q(1)
+    print(f(q))
+}
+=== struct/assign-field-mutable
+struct P { x: int }
+fn main() { let mut p = P(1) p.x = "a" print(p.x) }
+=== enum/payload-missing
+enum E { A(int), B }
+fn main() { let e = E.A print(1) }
+=== enum/payload-unwanted
+enum E { A(int), B }
+fn main() { let e = E.B(1) print(1) }
+=== enum/payload-empty-parentheses
+enum E { A(int), B }
+fn main() { let e = E.B() print(1) }
+=== enum/payload-type
+enum E { A(int), B }
+fn main() { let e = E.A("x") print(1) }
+=== enum/payload-two
+enum E { A(int), B }
+fn main() { let e = E.A(1, 2) print(1) }
+=== enum/payload-kind
+struct P { x: int }
+enum E { A(P), B }
+fn main() { print(1) }
+=== enum/duplicate-variant
+enum E { A, A }
+fn main() { print(1) }
+=== enum/duplicate
+enum E { A }
+enum E { B }
+fn main() { print(1) }
+=== enum/compare-different
+enum A { X }
+enum B { Y }
+fn main() { print(A.X == B.Y) }
+=== enum/print
+enum A { X }
+fn main() { print(A.X) }
+=== enum/unknown-variant
+enum E { A, B }
+fn main() { let e = E.C print(1) }
+=== enum/arithmetic
+enum E { A, B }
+fn main() { print(E.A + 1) }
+=== enum/unqualified-variant
+enum E { A(int), B }
+fn main() { let e = B print(1) }
+=== enum/unknown-variant-call
+enum E { A, B }
+fn main() { let e = E.C(1) print(1) }
+=== enum/call-type
+enum E { A, B }
+fn main() { print(E(1)) }
+=== map/arity-set
+fn main() {
+    let mut m = map_new()
+    map_set(m, "a")
+}
+=== map/get-from-int
+fn main() {
+    print(map_get(3, "a"))
+}
+=== map/set-string-value
+fn main() {
+    let mut m = map_new()
+    map_set(m, "a", "hi")
+}
+=== map/set-bool-value
+fn main() {
+    let mut m = map_new()
+    map_set(m, "a", true)
+}
+=== map/set-int-key
+fn main() {
+    let mut m = map_new()
+    map_set(m, 1, 2)
+}
+=== map/len
+fn main() {
+    let mut m = map_new()
+    map_set(m, "a", 1)
+    print(len(m))
+}
+=== map/set-printed
+fn main() {
+    let mut m = map_new()
+    print(map_set(m, "a", 1))
+}
+=== map/set-bound
+fn main() {
+    let mut m = map_new()
+    let x = map_set(m, "a", 1)
+    print(x)
+}
+=== map/print
+fn main() {
+    let mut m = map_new()
+    print(m)
+}
+=== map/arithmetic
+fn main() {
+    let mut m = map_new()
+    print(m + 1)
+}
+=== map/compare
+fn main() {
+    let mut m = map_new()
+    let mut n = map_new()
+    print(m == n)
+}
+=== map/index
+fn main() {
+    let mut m = map_new()
+    print(m[0])
+}
+=== map/iterate
+fn main() {
+    let mut m = map_new()
+    for x in m {
+        print(x)
+    }
+}
+=== map/array-element
+fn main() {
+    let a = [map_new()]
+    print(len(a))
+}
+=== map/parameter
+fn add(m: map) {
+    map_set(m, "x", 9)
+}
+fn main() {
+    let mut m = map_new()
+    add(m)
+    print(map_get(m, "x"))
+}
+=== map/return
+fn mk() {
+    let mut m = map_new()
+    map_set(m, "x", 7)
+    return m
+}
+fn main() {
+    let m = mk()
+    print(map_len(m))
+}
+=== map/length-condition
+fn main() {
+    let mut m = map_new()
+    if map_len(m) {
+        print(1)
+    }
+}
+=== return/int-from-string
+fn f() -> string {
+    return 5
+}
+fn main() { print(f()) }
+=== return/float-from-int
+fn f() -> float { return 1 }
+fn main() -> int { print(f()) return 0 }
+=== return/value-from-void
+fn g() {
+    return 5
+}
+fn main() {
+    g()
+}
+=== return/no-value
+fn f() -> int {
+    return
+}
+fn main() { print(f()) }
+=== return/void-call
+fn g() { print(1) }
+fn f() -> int { return g() }
+fn main() { print(f()) }
+=== return/main-bool
+fn main() -> bool {
+    return true
+}
+=== return/main-float
+fn main() -> float { return 1.5 }
+=== return/main-string
+fn main() -> string { return "a" }
+=== return/second-of-two
+fn f(x: int) -> int {
+    if x > 0 { return 1 }
+    return "no"
+}
+fn main() { print(f(1)) }
+=== missing-return/empty
+fn f() -> string {
+}
+fn main() {
+    print(f())
+}
+=== missing-return/if-without-else
+fn f(x: int) -> int {
+    if x > 0 { return 1 }
+}
+fn main() { print(f(1)) }
+=== missing-return/else-falls-through
+fn f(x: int) -> int {
+    if x > 0 { return 1 } else { print(x) }
+}
+fn main() { print(f(1)) }
+=== missing-return/else-if-chain
+fn f(x: int) -> int {
+    if x > 0 { return 1 } else if x < 0 { return 2 }
+}
+fn main() { print(f(1)) }
+=== missing-return/while-condition
+fn f(x: int) -> int {
+    while x > 0 { return 1 }
+}
+fn main() { print(f(1)) }
+=== missing-return/while-true-break
+fn f() -> int {
+    while true { break }
+}
+fn main() { print(f()) }
+=== missing-return/for
+fn f() -> int {
+    for i in 0..3 { return i }
+}
+fn main() { print(f()) }
+=== missing-return/main
+fn main() -> int {
+    print(1)
+}
+=== shadow/called-function
+fn f() -> int {
+    return 7
+}
+fn main() {
+    let f = 5
+    print(f())
+}
+=== shadow/main
+fn main() {
+    let main = 5
+    print(main())
+}
+=== shadow/parameter-called
+fn f() -> int { return 7 }
+fn g(f: int) -> int { return f() }
+fn main() { print(g(1)) }
+=== shadow/struct-constructor
+struct P { x: int }
+fn main() { let P = 1 let q = P(1) print(1) }
+=== shadow/inner-changes-type
+fn main() {
+    let x = 1
+    if true {
+        let x = "inner"
+        print(x + 1)
+    }
+    print(x)
+}
+=== shadow/inner-immutable
+fn main() {
+    let mut x = 1
+    if true {
+        let x = 2
+        x = 3
+    }
+    print(x)
+}
+=== shadow/outer-type-restored
+fn main() {
+    let x = 1
+    if true { let x = "inner" print(x) }
+    print(x + "a")
+}
+=== shadow/global-by-local
+let g = 1
+fn main() {
+    let g = "local"
+    print(g - 1)
+}
+=== shadow/duplicate-parameter
+fn f(a: int, a: int) -> int { return a }
+fn main() { print(f(1, 2)) }
+=== shadow/duplicate-global
+let mut m = map_new()
+let mut m = map_new()
+fn main() {
+    print(map_len(m))
+}
+=== shadow/duplicate-function
+fn f() -> int { return 1 }
+fn f() -> int { return 2 }
+fn main() { print(f()) }
+=== shadow/function-and-global
+fn f() -> int { return 1 }
+let f = 2
+fn main() { print(f) }
+=== syntax/lexical
+fn main() { print("open) }
+=== syntax/unexpected-byte
+fn main() { let x = 1 $ 2 }
+=== syntax/expression
+fn main() {
+    let x =
+}
+=== syntax/unclosed-block
+fn main() { print(1)
+=== syntax/top-level
+print(1)
+=== syntax/empty
+=== syntax/module-path
+use nowhere.thing
+fn main() { print(1) }
+=== syntax/leading-comment-only
+// nothing here
