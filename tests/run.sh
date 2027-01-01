@@ -3743,6 +3743,22 @@ for flag in --version -V; do
     [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL elf $flag output"; cat "$T/ache-cli.out"; exit 1; }
     [ ! -e "$T/$flag" ] || { echo "FAIL elf $flag wrote a file"; exit 1; }
 done
+# elf refuses an existing non-regular output like pack does:
+# a fifo with no reader would hang the write, /dev/null would
+# report success for an executable that does not exist, and a
+# directory is not an executable either. expect_fail runs
+# under the timeout, so a hang is a failure, not a slow pass.
+rm -f "$T/ache-elf-fifo"; mkfifo "$T/ache-elf-fifo"
+expect_fail 2 "elf fifo output" "$T/ache-elf" "$T/ache-elf-fifo" > /dev/null 2> "$T/ache-cli.err"
+grep -q "not a regular file" "$T/ache-cli.err" || { echo "FAIL elf fifo output message"; exit 1; }
+expect_fail 2 "elf /dev/null output" "$T/ache-elf" /dev/null > /dev/null 2> "$T/ache-cli.err"
+grep -q "not a regular file" "$T/ache-cli.err" || { echo "FAIL elf /dev/null output message"; exit 1; }
+mkdir "$T/ache-elf-dir"
+expect_fail 2 "elf directory output" "$T/ache-elf" "$T/ache-elf-dir" > /dev/null 2> "$T/ache-cli.err"
+grep -q "not a regular file" "$T/ache-cli.err" || { echo "FAIL elf directory output message"; exit 1; }
+expect_fail 2 "elf /dev/stdout output" "$T/ache-elf" /dev/stdout > "$T/ache-cli.out" 2> "$T/ache-cli.err"
+grep -q "not a regular file" "$T/ache-cli.err" || { echo "FAIL elf /dev/stdout output message"; exit 1; }
+[ ! -s "$T/ache-cli.out" ] || { echo "FAIL elf /dev/stdout wrote binary"; exit 1; }
 # defining a label twice is a code-generator bug: the build must
 # fail and produce no output file, not silently retarget fixups
 sed 's/label_define(msg)/label_define(msg)\n    label_define(msg)/' compiler/elf.ache > "$T/ache-elf-dup.ache"
@@ -4088,4 +4104,41 @@ if [ "${ACHE_NATIVE:-}" = "1" ]; then
 else
     echo "SKIP native suite (set ACHE_NATIVE=1 to run)"
 fi
+# --- array-search regression block (rebased onto 1bd0201) ---
+# the search names also search arrays, for an element of the
+# array's own kind: same -1/absent answers as strings, string
+# elements compare by content (a built-up string still matches),
+# and the string forms above keep working unchanged
+printf 'fn main() { let xs = [10, 20, 30, 20] print(contains(xs, 20)) print(contains(xs, 99)) print(index_of(xs, 20)) print(last_index_of(xs, 20)) print(index_of(xs, 99)) print(last_index_of(xs, 99)) print(count(xs, 20)) print(count(xs, 99)) let ws = ["ab", "cd", "ab"] print(contains(ws, "a" + "b")) print(index_of(ws, "cd")) print(last_index_of(ws, "ab")) print(count(ws, "ab")) print(contains(ws, "zz")) let mut empty = split("", ",") print(contains(empty, "x")) print(index_of(empty, "x")) print(count(empty, "x")) print(contains("hello", "ell")) print(index_of("hello", "l")) }\n' > $T/ache-arrsearch.ache
+"$SEED" emit-c $T/ache-arrsearch.ache > $T/ache-arrsearch.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-arrsearch $T/ache-arrsearch.c
+[ "$($T/ache-arrsearch)" = "1
+0
+1
+3
+-1
+-1
+2
+0
+1
+1
+2
+2
+0
+0
+-1
+0
+1
+2" ] || { echo "FAIL array search"; $T/ache-arrsearch; exit 1; }
+check_diff $T/ache-arrsearch.ache
+emit_diff $T/ache-arrsearch.ache
+reject "contains int array string value" 'fn main() { let xs = [1, 2] print(contains(xs, "a")) }'
+check_diff $T/ache-reject.ache
+reject "index_of string array int value" 'fn main() { let ws = ["a"] print(index_of(ws, 1)) }'
+check_diff $T/ache-reject.ache
+reject "count int haystack" 'fn main() { print(count(1, 2)) }'
+check_diff $T/ache-reject.ache
+reject "last_index_of array arity" 'fn main() { let xs = [1] print(last_index_of(xs)) }'
+check_diff $T/ache-reject.ache
+
 echo "ALL TESTS PASS"
