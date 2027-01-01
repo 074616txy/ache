@@ -2528,6 +2528,7 @@ static void check_stmt(int idx) {
         case N_RETURN:
             if (nd->child >= 0) {
                 check_expr(nd->child);
+                check_node = idx;
                 int t = infer(nd->child);
                 if (cur_ret_ty != TY_UNKNOWN && t != TY_UNKNOWN && t != cur_ret_ty)
                     check_die("return type mismatch in", "return", 6);
@@ -2917,6 +2918,7 @@ static void check_expr(int idx) {
                     has_wild = 1;
                 } else if (sty == TY_ENUM) {
                     int pf = nodes[pat].kind == N_CALL ? nodes[pat].child : pat;
+                    check_node = pf;
                     if (nodes[pf].kind != N_FIELD ||
                         nodes[nodes[pf].child].kind != N_IDENT ||
                         !is_enum(nodes[nodes[pf].child].s, nodes[nodes[pf].child].n))
@@ -2944,8 +2946,10 @@ static void check_expr(int idx) {
                             nodes[bind].kind != N_IDENT)
                             check_die("variant pattern binds exactly one name:", nodes[pf].s, nodes[pf].n);
                         if (!(nodes[bind].n==1 && nodes[bind].s[0]=='_')) {
-                            if (is_builtin_name(nodes[bind].s, nodes[bind].n))
+                            if (is_builtin_name(nodes[bind].s, nodes[bind].n)) {
+                                check_node = bind;
                                 check_die("reserved builtin name", nodes[bind].s, nodes[bind].n);
+                            }
                             local_add(nodes[bind].s, nodes[bind].n, pt);
                         }
                     }
@@ -2959,6 +2963,7 @@ static void check_expr(int idx) {
                         nodes[lit].kind != N_STRING && nodes[lit].kind != N_BOOL)
                         check_die("match pattern must be a literal or _ in", "match", 5);
                     check_expr(pat);
+                    check_node = pat;
                     int pt = infer(pat);
                     if (sty != TY_UNKNOWN && pt != sty)
                         check_die("match pattern type does not match subject in", "match", 5);
@@ -2966,6 +2971,7 @@ static void check_expr(int idx) {
                         check_die("duplicate match arm in", "match", 5);
                 }
                 check_expr(body);
+                check_node = idx;
                 int bt = infer(body);
                 if (bt == TY_VOID)
                     check_die("match arm cannot be void in", "match", 5);
@@ -3045,6 +3051,7 @@ static void check_expr(int idx) {
                     check_expr(a);
                 } else check_die("invalid assignment target", nd->s, nd->n);
                 check_expr(b);
+                check_node = idx;
                 int ta = infer(a), tb = infer(b);
                 /* compound arithmetic inherits the binary
                    operator's int-to-float promotion: f += 1 is
@@ -3066,7 +3073,7 @@ static void check_expr(int idx) {
                     check_die("operator needs int operands:", nd->s, nd->n);
                 if (nd->n==1 && nodes[a].kind == N_IDENT &&
                     expr_aliases_immutable(b, 0)) {
-                    check_node = idx;
+                    check_node = a;
                     check_die("cannot assign a mutable alias of an immutable value to",
                               nodes[a].s, nodes[a].n);
                 }
@@ -3130,6 +3137,7 @@ static void check_expr(int idx) {
             int f = nd->child;
             if (nodes[f].kind == N_FIELD) {
                 int base = nodes[f].child;
+                check_node = f;
                 if (nodes[base].kind != N_IDENT || !is_enum(nodes[base].s, nodes[base].n))
                     check_die("unknown variant", nodes[f].s, nodes[f].n);
                 int vi = variant_find(nodes[base].s, nodes[base].n, nodes[f].s, nodes[f].n);
@@ -3166,6 +3174,7 @@ static void check_expr(int idx) {
             }
             int nargs = 0;
             for (int a = nodes[f].next; a >= 0; a = nodes[a].next) { check_expr(a); nargs++; }
+            check_node = f;
             const char *name = nodes[f].s; size_t n = nodes[f].n;
             if (n==5 && !strncmp(name,"print",5)) {
                 if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
@@ -3182,6 +3191,7 @@ static void check_expr(int idx) {
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot push to immutable",
                                     "invalid push target:", name, n);
+                check_node = f;
                 int t = infer(a0);
                 if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
                     check_die("push needs an array:", name, n);
@@ -3194,6 +3204,7 @@ static void check_expr(int idx) {
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot insert into immutable",
                                     "invalid insert target:", name, n);
+                check_node = f;
                 int t = infer(a0);
                 if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
                     check_die("insert needs an array:", name, n);
@@ -3209,6 +3220,7 @@ static void check_expr(int idx) {
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot clear immutable",
                                     "invalid clear target:", name, n);
+                check_node = f;
                 int t = infer(a0);
                 if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
                     check_die("clear needs an array:", name, n);
@@ -3217,6 +3229,7 @@ static void check_expr(int idx) {
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot truncate immutable",
                                     "invalid truncate target:", name, n);
+                check_node = f;
                 int t = infer(a0);
                 if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
                     check_die("truncate needs an array:", name, n);
@@ -3228,6 +3241,7 @@ static void check_expr(int idx) {
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot swap in immutable",
                                     "invalid swap target:", name, n);
+                check_node = f;
                 int t = infer(a0);
                 if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
                     check_die("swap needs an array:", name, n);
@@ -3242,6 +3256,7 @@ static void check_expr(int idx) {
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot sort immutable",
                                     "invalid sort target:", name, n);
+                check_node = f;
                 int t = infer(a0);
                 if (t!=TY_ARR && t!=TY_UNKNOWN)
                     check_die("sort needs an int array:", name, n);
@@ -3250,6 +3265,7 @@ static void check_expr(int idx) {
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot sort_strings immutable",
                                     "invalid sort_strings target:", name, n);
+                check_node = f;
                 int t = infer(a0);
                 if (t!=TY_ARR_STR && t!=TY_UNKNOWN)
                     check_die("sort_strings needs a string array:", name, n);
@@ -3258,6 +3274,7 @@ static void check_expr(int idx) {
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot reverse immutable",
                                     "invalid reverse target:", name, n);
+                check_node = f;
                 int t = infer(a0);
                 if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
                     check_die("reverse needs an array:", name, n);
@@ -3266,6 +3283,7 @@ static void check_expr(int idx) {
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot pop from immutable",
                                     "invalid pop target:", name, n);
+                check_node = f;
                 int t = infer(a0);
                 if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
                     check_die("pop needs an array:", name, n);
@@ -3274,6 +3292,7 @@ static void check_expr(int idx) {
                 int a0 = nodes[f].next;
                 check_mutable_place(a0, "cannot remove_at from immutable",
                                     "invalid remove_at target:", name, n);
+                check_node = f;
                 int t = infer(a0);
                 if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
                     check_die("remove_at needs an array:", name, n);
@@ -3431,6 +3450,7 @@ static void check_expr(int idx) {
                     int a0 = nodes[f].next;
                     check_mutable_place(a0, "cannot map_set on immutable",
                                         "invalid map_set target:", name, n);
+                    check_node = f;
                 }
                 if (n==10 && !strncmp(name,"map_remove",10)) {
                     int a0 = nodes[f].next;
@@ -3456,6 +3476,8 @@ static void check_expr(int idx) {
                                              "field type mismatch in construction of",
                                              name, n);
                 }
+            } else if (is_enum(name, n)) {
+                check_die("cannot call enum type, construct a variant of", name, n);
             } else {
                 if (n==4 && !strncmp(name,"main",4))
                     check_node = f, check_die("cannot call", name, n);
@@ -3498,9 +3520,8 @@ static void register_structs(int prog) {
            struct could never be constructed. An enum is constructed
            through field access (E.A), so its name may be a builtin. */
         if (nodes[c].kind == N_STRUCT && is_builtin_name(nodes[c].s, nodes[c].n)) {
-            fprintf(stderr, "error: reserved builtin name '%.*s'\n",
-                    (int)nodes[c].n, nodes[c].s);
-            exit(1);
+            check_node = c;
+            check_die("reserved builtin name", nodes[c].s, nodes[c].n);
         }
         /* A primitive type name in an annotation always means the
            primitive (type_of_name checks it first), so a struct or
@@ -3510,14 +3531,13 @@ static void register_structs(int prog) {
             (nodes[c].n==5 && !strncmp(nodes[c].s,"float",5)) ||
             (nodes[c].n==4 && !strncmp(nodes[c].s,"bool",4)) ||
             (nodes[c].n==6 && !strncmp(nodes[c].s,"string",6))) {
-            fprintf(stderr, "error: reserved type name '%.*s'\n",
-                    (int)nodes[c].n, nodes[c].s);
-            exit(1);
+            check_node = c;
+            check_die("reserved type name", nodes[c].s, nodes[c].n);
         }
         if (sym_index_find(&struct_idx, struct_syms, nstruct_syms,
                            0, 0, nodes[c].s, nodes[c].n) >= 0) {
-            fprintf(stderr, "error: duplicate type '%.*s'\n", (int)nodes[c].n, nodes[c].s);
-            exit(1);
+            check_node = c;
+            check_die("duplicate type", nodes[c].s, nodes[c].n);
         }
         StrSet members = {0, 0, 0};
         int nmembers = 0;
@@ -3526,7 +3546,8 @@ static void register_structs(int prog) {
             if (!key) { fprintf(stderr, "error: out of memory\n"); exit(1); }
             memcpy(key, nodes[p].s, nodes[p].n); key[nodes[p].n] = 0;
             if (strset_add(&members, key)) {
-                fprintf(stderr, "error: duplicate %s '%.*s' in '%.*s'\n",
+                fprintf(stderr, "error %d:%d: duplicate %s '%.*s' in '%.*s'\n",
+                        nodes[p].line, nodes[p].col,
                         nodes[c].kind == N_STRUCT ? "field" : "variant",
                         (int)nodes[p].n, nodes[p].s, (int)nodes[c].n, nodes[c].s);
                 exit(1);
@@ -3845,8 +3866,10 @@ static void check_program(int prog) {
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_LET) continue;
         if (sym_index_find(&global_idx, global_syms, nglobal_syms,
-                           0, 0, nodes[c].s, nodes[c].n) >= 0)
+                           0, 0, nodes[c].s, nodes[c].n) >= 0) {
+            check_node = c;
             check_die("duplicate global", nodes[c].s, nodes[c].n);
+        }
         /* Placeholder type: infer() recurses without a depth budget,
            and a left-deep initializer chain (1+1+1+...) is parsed
            iteratively, so inferring here would overflow the C stack
@@ -3877,27 +3900,35 @@ static void check_program(int prog) {
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind == N_USE) {
             int m = nodes[c].child;
+            check_node = m;
             check_die("unknown module", nodes[m].s, nodes[m].n);
         }
         if (nodes[c].kind == N_STRUCT)
             for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
                 int t = nodes[p].child;
-                if (type_of_name(nodes[t].s, nodes[t].n) == TY_UNKNOWN)
+                if (type_of_name(nodes[t].s, nodes[t].n) == TY_UNKNOWN) {
+                    check_node = t;
                     check_die("unknown type", nodes[t].s, nodes[t].n);
+                }
             }
         if (nodes[c].kind == N_ENUM)
             for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
                 if (nodes[p].child < 0) continue;
                 int t = nodes[p].child;
                 int pt = type_of_name(nodes[t].s, nodes[t].n);
-                if (pt == TY_UNKNOWN)
+                if (pt == TY_UNKNOWN) {
+                    check_node = t;
                     check_die("unknown type", nodes[t].s, nodes[t].n);
-                if (pt == TY_STRUCT || pt == TY_ENUM)
+                }
+                if (pt == TY_STRUCT || pt == TY_ENUM) {
+                    check_node = t;
                     check_die("enum payload must be int, float, bool or string, not", nodes[t].s, nodes[t].n);
+                }
             }
     }
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_FN) continue;
+        check_node = c;
         if (fn_arity(nodes[c].s, nodes[c].n) >= 0)
             check_die("duplicate function", nodes[c].s, nodes[c].n);
         if (is_builtin_name(nodes[c].s, nodes[c].n))
@@ -3933,10 +3964,14 @@ static void check_program(int prog) {
         StrSet seen_params = {0, 0, 0};
         for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
             if (nodes[p].kind != N_PARAM) continue;
-            if (nodes[p].child < 0)
+            if (nodes[p].child < 0) {
+                check_node = p;
                 check_die("parameter needs a type:", nodes[p].s, nodes[p].n);
-            if (type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n) == TY_UNKNOWN)
+            }
+            if (type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n) == TY_UNKNOWN) {
+                check_node = nodes[p].child;
                 check_die("unknown type", nodes[nodes[p].child].s, nodes[nodes[p].child].n);
+            }
             if (nodes[p].n==2 && !strncmp(nodes[p].s,"->",2))
                 fn_ret_tys[ncheck_fns] = type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n);
             else {
@@ -3944,8 +3979,10 @@ static void check_program(int prog) {
                 if (!pname) { fprintf(stderr, "error: out of memory\n"); exit(1); }
                 memcpy(pname, nodes[p].s, nodes[p].n);
                 pname[nodes[p].n] = 0;
-                if (strset_add(&seen_params, pname))
+                if (strset_add(&seen_params, pname)) {
+                    check_node = p;
                     check_die("duplicate parameter", nodes[p].s, nodes[p].n);
+                }
                 fn_param_tys[ncheck_fns][ar] =
                     type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n);
                 fn_param_names[ncheck_fns][ar] = nodes[nodes[p].child].s;
@@ -3954,8 +3991,10 @@ static void check_program(int prog) {
             }
         }
         if (nodes[c].n==4 && !strncmp(nodes[c].s,"main",4) &&
-            fn_ret_tys[ncheck_fns] != TY_VOID && fn_ret_tys[ncheck_fns] != TY_INT)
+            fn_ret_tys[ncheck_fns] != TY_VOID && fn_ret_tys[ncheck_fns] != TY_INT) {
+            check_node = c;
             check_die("main must return int or nothing, not", nodes[c].s, nodes[c].n);
+        }
         sym_add(&check_fns, &ncheck_fns, &check_fns_cap, nodes[c].s, nodes[c].n, ar);
         check_fns[ncheck_fns-1].id = c; /* declaration node, for init_walk */
         /* Register the return type where infer() looks, before any body
@@ -3971,7 +4010,10 @@ static void check_program(int prog) {
             }
         if (nodes[c].n==4 && !strncmp(nodes[c].s,"main",4)) {
             mains++;
-            if (ar != 0) check_die("main takes no arguments", nodes[c].s, nodes[c].n);
+            if (ar != 0) {
+                check_node = c;
+                check_die("main takes no arguments", nodes[c].s, nodes[c].n);
+            }
         }
     }
     if (mains != 1) { fprintf(stderr, "error: program needs exactly one main\n"); exit(1); }
@@ -3992,8 +4034,10 @@ static void check_program(int prog) {
             locals_truncate(0);
             set_globals_visible(gi);
             check_expr(nodes[c].child);
-            if (infer(nodes[c].child) == TY_VOID)
+            if (infer(nodes[c].child) == TY_VOID) {
+                check_node = c;
                 check_die("cannot bind a void value to", nodes[c].s, nodes[c].n);
+            }
             if (nodes[c].flag && expr_aliases_immutable(nodes[c].child, 0)) {
                 check_node = c;
                 check_die("cannot bind a mutable alias of an immutable value to",
@@ -4021,12 +4065,16 @@ static void check_program(int prog) {
             if (nodes[p].kind == N_BLOCK) {
                 check_block(p);
                 if (cur_ret_ty != TY_VOID && cur_ret_ty != TY_UNKNOWN &&
-                    !block_returns(p))
+                    !block_returns(p)) {
+                    check_node = c;
                     check_die("function may finish without returning a value:", nodes[c].s, nodes[c].n);
+                }
             }
             else if (nodes[p].kind==N_PARAM && !(nodes[p].n==2 && !strncmp(nodes[p].s,"->",2))) {
-                if (is_builtin_name(nodes[p].s, nodes[p].n))
+                if (is_builtin_name(nodes[p].s, nodes[p].n)) {
+                    check_node = p;
                     check_die("reserved builtin name", nodes[p].s, nodes[p].n);
+                }
                 local_add(nodes[p].s, nodes[p].n,
                         nodes[p].child >= 0 ? type_of_name(nodes[nodes[p].child].s, nodes[nodes[p].child].n) : TY_UNKNOWN);
                 if (nodes[p].child >= 0) {
