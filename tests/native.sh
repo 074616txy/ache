@@ -40,6 +40,92 @@ timeout 30 env -i PATH=/none ./N2 native.ache N3
 cmp N1 N2
 cmp N2 N3
 echo "PASS native fixed point: three identical generations"
+# write_bytes and make_executable match the C backend: an
+# existing file is truncated and rewritten, an IO failure is
+# false (never a trap), a byte outside 0..255 traps before the
+# file is touched, and make_executable adds the execute bits
+# to the current mode instead of forcing 0700.
+cat >writebytes.ache <<'EOF'
+fn main() -> int {
+    print(write_bytes("wb.bin", [65, 66]))
+    print(write_bytes("wb.bin", [67]))
+    print(write_bytes("no-dir/x.bin", [65]))
+    print(write_bytes("empty.bin", []))
+    print(make_executable("wb.bin"))
+    print(make_executable("missing"))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 writebytes.ache writebytes.bin
+"$tmp/seed" emit-c writebytes.ache >writebytes.c
+cc -O1 writebytes.c -o writebytes.ref
+mkdir wb-native wb-cref
+(cd wb-native && timeout 30 env -i PATH=/none ../writebytes.bin \
+    >"$tmp/actual.out" 2>"$tmp/actual.err")
+(cd wb-cref && timeout 30 env -i PATH=/none ../writebytes.ref \
+    >"$tmp/reference.out" 2>"$tmp/reference.err")
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+printf '1\n1\n0\n1\n1\n0\n' | cmp - "$tmp/actual.out"
+cmp wb-cref/wb.bin wb-native/wb.bin
+printf 'C' | cmp - wb-native/wb.bin
+[[ ! -s wb-native/empty.bin ]]
+[[ $(stat -c %a wb-native/wb.bin) == $(stat -c %a wb-cref/wb.bin) ]]
+cat >writebad.ache <<'EOF'
+fn main() -> int {
+    print(write_bytes("bad.bin", [65, 256]))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 writebad.ache writebad.bin
+"$tmp/seed" emit-c writebad.ache >writebad.c
+cc -O1 writebad.c -o writebad.ref
+for d in wb-native wb-cref; do
+    printf 'keep' >"$d/bad.bin"
+done
+status=0
+(cd wb-native && timeout 30 env -i PATH=/none ../writebad.bin \
+    >"$tmp/actual.out" 2>"$tmp/actual.err") || status=$?
+[[ $status == 1 && ! -s "$tmp/actual.out" ]]
+printf 'write_bytes: byte out of range\n' | cmp - "$tmp/actual.err"
+printf 'keep' | cmp - wb-native/bad.bin
+status=0
+(cd wb-cref && timeout 30 env -i PATH=/none ../writebad.ref \
+    >"$tmp/reference.out" 2>"$tmp/reference.err") || status=$?
+[[ $status == 1 ]]
+cmp "$tmp/reference.err" "$tmp/actual.err"
+printf 'keep' | cmp - wb-cref/bad.bin
+cat >makeexec.ache <<'EOF'
+fn main() -> int {
+    print(make_executable("f600"))
+    print(make_executable("f644"))
+    print(make_executable("f777"))
+    print(make_executable("f444"))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 makeexec.ache makeexec.bin
+"$tmp/seed" emit-c makeexec.ache >makeexec.c
+cc -O1 makeexec.c -o makeexec.ref
+for d in wb-native wb-cref; do
+    for m in 600 644 777 444; do
+        printf 'x' >"$d/f$m"
+        chmod "$m" "$d/f$m"
+    done
+done
+(cd wb-native && timeout 30 env -i PATH=/none ../makeexec.bin \
+    >"$tmp/actual.out" 2>"$tmp/actual.err")
+(cd wb-cref && timeout 30 env -i PATH=/none ../makeexec.ref \
+    >"$tmp/reference.out" 2>"$tmp/reference.err")
+cmp "$tmp/reference.out" "$tmp/actual.out"
+for m in 600 644 777 444; do
+    [[ $(stat -c %a "wb-native/f$m") == $(stat -c %a "wb-cref/f$m") ]]
+done
+[[ $(stat -c %a wb-native/f600) == 711 ]]
+[[ $(stat -c %a wb-native/f644) == 755 ]]
+[[ $(stat -c %a wb-native/f777) == 777 ]]
+[[ $(stat -c %a wb-native/f444) == 555 ]]
+echo "PASS native write_bytes and make_executable against C reference"
 # Differential: native lex/parse against the seed.
 for op in lex parse; do
     timeout 30 env -i PATH=/none ./N3 "$op.ache" "$op.bin"
