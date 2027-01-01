@@ -3581,6 +3581,52 @@ hi!
 3" ] || { echo "FAIL copy builtin"; "$T/ache-copy"; exit 1; }
 check_diff "$T/ache-copy.ache"
 emit_diff "$T/ache-copy.ache"
+# slice also takes arrays: a fresh copy of the half-open range,
+# with string slice's bounds trap. The result is independent of
+# the source (pushing to it, or sorting it, leaves the source
+# alone) and may be bound mutably from an immutable source, like
+# copy(). String slice is unchanged.
+printf 'fn main() { let xs = [10, 20, 30, 40] let mid = slice(xs, 1, 3) print(len(mid)) print(mid[0]) print(mid[1]) print(len(slice(xs, 0, 0))) print(len(slice(xs, 4, 4))) print(len(slice(xs, 0, 4))) let mut tail = slice(xs, 2, 4) push(tail, 50) tail[0] = 99 print(len(xs)) print(xs[2]) print(len(tail)) print(tail[0]) let words = ["ache", "blood", "ache"] print(join(slice(words, 1, 3), "-")) print(join(slice(words, 0, 1), "-")) print(len(slice(words, 3, 3))) let rev = [40, 10, 30] let mut sorted = slice(rev, 0, 3) sort(sorted) print(sorted[0]) print(rev[0]) print(slice("abcdef", 1, 4)) print(slice("abc", 3, 3) == "") }\n' > "$T/ache-slicearray.ache"
+"$SEED" emit-c "$T/ache-slicearray.ache" > "$T/ache-slicearray.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-slicearray" "$T/ache-slicearray.c"
+[ "$("$T/ache-slicearray")" = "2
+20
+30
+0
+0
+4
+4
+30
+3
+99
+blood-ache
+ache
+0
+10
+40
+bcd
+1" ] || { echo "FAIL slice array"; "$T/ache-slicearray"; exit 1; }
+check_diff "$T/ache-slicearray.ache"
+emit_diff "$T/ache-slicearray.ache"
+# out-of-range array bounds trap at runtime with string slice's
+# message, constant bounds included
+for bad_slice in 'slice([1, 2], 0, 5)' 'slice([1, 2], -1, 1)' 'slice([1, 2], 2, 1)' 'slice(["a"], 0, 2)' 'slice("ab", 0, 5)'; do
+    printf 'fn main() { print(len(%s)) }\n' "$bad_slice" > "$T/ache-slice-bad.ache"
+    "$SEED" emit-c "$T/ache-slice-bad.ache" > "$T/ache-slice-bad.c"
+    cc -O2 -Wall -Wextra -Werror -o "$T/ache-slice-bad" "$T/ache-slice-bad.c"
+    rc=0; err=$("$T/ache-slice-bad" 2>&1 >/dev/null) || rc=$?
+    [ $rc -eq 1 ] && [ "$err" = "slice out of bounds" ] || { echo "FAIL $bad_slice rc=$rc err=$err"; exit 1; }
+done
+reject "slice int arg" 'fn main() { print(slice(1, 0, 1)) }'
+check_diff "$T/ache-reject.ache"
+reject "slice map arg" 'fn main() { let m = map_new() print(slice(m, 0, 1)) }'
+check_diff "$T/ache-reject.ache"
+reject "slice float bound" 'fn main() { print(slice([1], 0.0, 1)) }'
+check_diff "$T/ache-reject.ache"
+reject "slice string bound" 'fn main() { print(slice("abc", "0", 1)) }'
+check_diff "$T/ache-reject.ache"
+reject "slice arity" 'fn main() { print(slice([1], 0)) }'
+check_diff "$T/ache-reject.ache"
 # a nested match's binder does not un-shadow an enclosing match's
 # binder: here the inner arm's a is the outer binder (an int), not
 # the immutable array a, so binding it mutably is fine. Tracking
