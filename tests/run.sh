@@ -6874,6 +6874,465 @@ print("math differential: %d cases, %d failures" % (total, fails))
 sys.exit(1 if fails else 0)
 PYEOF
 echo "PASS math differential"
+# std/fs.ache is pure Ache with no main of its own; use is by
+# concatenation, so the driver below is fs.ache plus a main that
+# dispatches on argv. The python3 block builds fixture trees
+# under $T, diffs driver output and the resulting on-disk state
+# against os/shutil/fnmatch, and pins the divergences explicitly:
+# listings are newline-joined strings (arrays cannot be
+# returned), a broken symlink is "missing", walk follows
+# symlinked directories and is stopped only by its depth cap,
+# and there is no recursive delete to test because the module
+# deliberately does not offer one.
+cat std/fs.ache > "$T/ache-fs-driver.ache"
+cat >> "$T/ache-fs-driver.ache" <<'EOF'
+
+fn bool_int(b: bool) -> int {
+    if b {
+        return 1
+    }
+    return 0
+}
+
+fn show(s: string) -> string {
+    return "[" + s + "]"
+}
+
+fn main() -> int {
+    let mode = arg(1)
+    if mode == "kind" {
+        print(fs_kind(arg(2)))
+        return 0
+    }
+    if mode == "read_or" {
+        print(show(fs_read_or(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "write_lines" {
+        print(bool_int(fs_write_lines(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "append_line" {
+        print(bool_int(fs_append_line(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "count_lines" {
+        print(fs_count_lines(arg(2)))
+        return 0
+    }
+    if mode == "touch" {
+        print(bool_int(fs_touch(arg(2))))
+        return 0
+    }
+    if mode == "ensure_dir" {
+        print(bool_int(fs_ensure_dir(arg(2))))
+        return 0
+    }
+    if mode == "ensure_parent" {
+        print(bool_int(fs_ensure_parent(arg(2))))
+        return 0
+    }
+    if mode == "write_mkdirs" {
+        print(bool_int(fs_write_mkdirs(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "write_atomic" {
+        print(bool_int(fs_write_atomic(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "copy" {
+        print(bool_int(fs_copy_text(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "move" {
+        print(bool_int(fs_move(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "list" {
+        print(show(fs_list(arg(2))))
+        return 0
+    }
+    if mode == "list_files" {
+        print(show(fs_list_files(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "walk" {
+        print(show(fs_walk(arg(2), parse_int(arg(3)))))
+        return 0
+    }
+    if mode == "find_ext" {
+        print(show(fs_find_ext(arg(2), arg(3),
+                               parse_int(arg(4)))))
+        return 0
+    }
+    if mode == "dir_size" {
+        print(fs_dir_size(arg(2), parse_int(arg(3))))
+        return 0
+    }
+    if mode == "empty_dir" {
+        print(bool_int(fs_is_empty_dir(arg(2))))
+        return 0
+    }
+    if mode == "glob_match" {
+        print(bool_int(fs_glob_match(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "glob" {
+        print(show(fs_glob(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "join_under" {
+        print(show(fs_join_under(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "expand_user" {
+        print(show(fs_expand_user(arg(2))))
+        return 0
+    }
+    if mode == "env_or" {
+        print(show(fs_env_or(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "env_nonempty" {
+        print(show(fs_env_nonempty_or(arg(2), arg(3))))
+        return 0
+    }
+    if mode == "env_int" {
+        print(fs_env_int_or(arg(2), parse_int(arg(3))))
+        return 0
+    }
+    if mode == "env_bool" {
+        print(bool_int(fs_env_bool_or(arg(2),
+                                      parse_int(arg(3)) == 1)))
+        return 0
+    }
+    if mode == "home" {
+        print(show(fs_home()))
+        return 0
+    }
+    if mode == "temp_dir" {
+        print(show(fs_temp_dir()))
+        return 0
+    }
+    if mode == "program_name" {
+        print(show(fs_program_name()))
+        return 0
+    }
+    if mode == "arg_or" {
+        print(show(fs_arg_or(parse_int(arg(2)), arg(3))))
+        return 0
+    }
+    return 2
+}
+EOF
+check_diff "$T/ache-fs-driver.ache"
+emit_diff "$T/ache-fs-driver.ache"
+"$SEED" emit-c "$T/ache-fs-driver.ache" > "$T/ache-fs-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-fs-driver" "$T/ache-fs-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL fs differential needs python3"; exit 1; }
+python3 - "$T/ache-fs-driver" "$T/ache-fs-root" <<'PYEOF' || { echo "FAIL fs differential"; exit 1; }
+import fnmatch, os, shutil, subprocess, sys
+DRIVER, ROOT = sys.argv[1], sys.argv[2]
+fails = 0
+total = 0
+
+def run(argv, env=None):
+    e = dict(os.environ)
+    if env:
+        for k, v in env.items():
+            if v is None:
+                e.pop(k, None)
+            else:
+                e[k] = v
+    return subprocess.run([DRIVER] + argv, capture_output=True,
+                          timeout=30, env=e)
+
+def check(name, argv, want, env=None):
+    global fails, total
+    total += 1
+    r = run(argv, env)
+    got = r.stdout.decode()
+    if r.returncode != 0 or r.stderr or got != want + "\n":
+        fails += 1
+        print("FAIL fs %s %r rc=%d got %r err %r want %r"
+              % (name, argv, r.returncode, got, r.stderr, want))
+
+def bracket(s):
+    return "[" + s + "]"
+
+def join_lines(paths):
+    return bracket("\n".join(paths))
+
+# Fixture tree, mirrored expectations computed with os below.
+tree = os.path.join(ROOT, "tree")
+os.makedirs(os.path.join(tree, "sub", "deep"))
+os.makedirs(os.path.join(tree, "empty_dir"))
+files = {
+    "a.txt": "hello\n", "b.md": "# title\n", ".hidden": "h",
+    os.path.join("sub", "c.txt"): "see\n",
+    os.path.join("sub", "d.log"): "log\nlog\n",
+    os.path.join("sub", "deep", "e.txt"): "deep\n",
+}
+for rel, text in files.items():
+    with open(os.path.join(tree, rel), "w") as f:
+        f.write(text)
+os.symlink("a.txt", os.path.join(tree, "link_file"))
+os.symlink("sub", os.path.join(tree, "link_dir"))
+os.symlink("nope", os.path.join(tree, "broken"))
+os.mkfifo(os.path.join(tree, "pipe"))
+
+# fs_kind against os.path probes.
+for rel, want in [("a.txt", "file"), ("sub", "dir"),
+                  ("pipe", "other"), ("broken", "missing"),
+                  ("nope", "missing"), ("link_file", "file"),
+                  ("link_dir", "dir"), ("", "missing")]:
+    p = os.path.join(tree, rel) if rel else ""
+    check("kind", ["kind", p], want)
+check("kind", ["kind", "/"], "dir")
+
+# read_or: present, empty, missing, directory, fifo (must not
+# block: the fifo is not a regular file, so the fallback wins).
+check("read_or", ["read_or", os.path.join(tree, "a.txt"), "FB"],
+      bracket("hello\n"))
+check("read_or", ["read_or", os.path.join(tree, ".hidden"), "FB"],
+      bracket("h"))
+check("read_or", ["read_or", os.path.join(tree, "nope"), "FB"],
+      bracket("FB"))
+check("read_or", ["read_or", os.path.join(tree, "sub"), "FB"],
+      bracket("FB"))
+check("read_or", ["read_or", os.path.join(tree, "pipe"), "FB"],
+      bracket("FB"))
+
+# count_lines against a Python model.
+for text in ["", "a", "a\n", "a\nb", "a\nb\n", "\n", "\n\n",
+             "a\r\nb\r\n"]:
+    want = 0 if text == "" else text.count("\n") + \
+        (0 if text.endswith("\n") else 1)
+    check("count_lines", ["count_lines", text], str(want))
+
+# Mutations on a scratch subtree, state verified with os.
+work = os.path.join(ROOT, "work")
+os.makedirs(work)
+deep = os.path.join(work, "x", "y", "z")
+check("ensure_dir", ["ensure_dir", deep], "1")
+check("ensure_dir", ["ensure_dir", deep], "1")
+total += 1
+if not os.path.isdir(deep):
+    fails += 1
+    print("FAIL fs ensure_dir state")
+blocker = os.path.join(work, "blocker")
+with open(blocker, "w") as f:
+    f.write("x")
+check("ensure_dir", ["ensure_dir", os.path.join(blocker, "sub")],
+      "0")
+check("ensure_dir", ["ensure_dir", blocker], "0")
+check("ensure_dir", ["ensure_dir", ""], "0")
+check("ensure_dir", ["ensure_dir", "/"], "1")
+check("ensure_parent", ["ensure_parent", "bare.txt"], "1")
+nested = os.path.join(work, "p", "q", "f.txt")
+check("write_mkdirs", ["write_mkdirs", nested, "data"], "1")
+total += 1
+if open(nested).read() != "data":
+    fails += 1
+    print("FAIL fs write_mkdirs state")
+check("write_lines", ["write_lines", nested, "one\ntwo"], "1")
+total += 1
+if open(nested).read() != "one\ntwo\n":
+    fails += 1
+    print("FAIL fs write_lines newline")
+check("write_lines", ["write_lines", nested, ""], "1")
+total += 1
+if open(nested).read() != "":
+    fails += 1
+    print("FAIL fs write_lines empty")
+check("append_line", ["append_line", nested, "three"], "1")
+total += 1
+if open(nested).read() != "three\n":
+    fails += 1
+    print("FAIL fs append_line state")
+touched = os.path.join(work, "touched.txt")
+check("touch", ["touch", touched], "1")
+check("touch", ["touch", touched], "1")
+check("touch", ["touch", work], "0")
+atomic = os.path.join(work, "atomic.txt")
+check("write_atomic", ["write_atomic", atomic, "v1"], "1")
+check("write_atomic", ["write_atomic", atomic, "v2"], "1")
+total += 1
+leftovers = [n for n in os.listdir(work) if ".tmp" in n]
+if open(atomic).read() != "v2" or leftovers:
+    fails += 1
+    print("FAIL fs write_atomic state %r" % leftovers)
+check("write_atomic",
+      ["write_atomic", os.path.join(work, "no", "f.txt"), "v"],
+      "0")
+copied = os.path.join(work, "copied.txt")
+check("copy", ["copy", atomic, copied], "1")
+check("copy", ["copy", atomic, atomic], "1")
+check("copy", ["copy", os.path.join(work, "nope"), copied], "0")
+check("copy", ["copy", work, copied], "0")
+total += 1
+if open(copied).read() != "v2":
+    fails += 1
+    print("FAIL fs copy state")
+moved = os.path.join(work, "moved.txt")
+check("move", ["move", copied, moved], "1")
+total += 1
+if os.path.exists(copied) or open(moved).read() != "v2":
+    fails += 1
+    print("FAIL fs move state")
+check("move", ["move", work, moved], "0")
+check("move", ["move", os.path.join(work, "nope"), moved], "0")
+
+# Listing, walking, sizing against os models. The walk model
+# follows symlinked directories exactly as the module does and
+# stops at the same depth cap.
+def walk_model(root, max_depth):
+    out = []
+    def into(d, left):
+        for name in sorted(os.listdir(d)):
+            full = os.path.join(d, name)
+            out.append(full)
+            if left > 1 and os.path.isdir(full):
+                into(full, left - 1)
+    if max_depth > 0 and os.path.isdir(root):
+        into(root, max_depth)
+    return out
+
+check("list", ["list", tree],
+      join_lines(sorted(os.listdir(tree))))
+check("list", ["list", os.path.join(tree, "empty_dir")], "[]")
+check("list", ["list", os.path.join(tree, "a.txt")], "[]")
+check("list", ["list", os.path.join(tree, "nope")], "[]")
+for ext in ["txt", ".txt", "md", "", "log", "TXT"]:
+    want_ext = ext if ext.startswith(".") or ext == "" \
+        else "." + ext
+    want = [os.path.join(tree, n) for n in sorted(os.listdir(tree))
+            if os.path.isfile(os.path.join(tree, n))
+            and (want_ext == ""
+                 or os.path.splitext(n)[1] == want_ext
+                 and not (n.startswith(".")
+                          and n.count(".") == 1))]
+    # path_ext gives dotfiles no extension; splitext agrees
+    # except for names like ".hidden", handled above.
+    check("list_files", ["list_files", tree, ext],
+          join_lines(want))
+for depth in [0, 1, 2, 3, 9]:
+    check("walk", ["walk", tree, str(depth)],
+          join_lines(walk_model(tree, depth)))
+check("walk", ["walk", os.path.join(tree, "a.txt"), "3"], "[]")
+for ext, depth in [("txt", 9), ("log", 2), ("", 1)]:
+    want_ext = "." + ext if ext else ""
+    want = [p for p in walk_model(tree, depth)
+            if os.path.isfile(p)
+            and (want_ext == ""
+                 or os.path.splitext(os.path.basename(p))[1]
+                 == want_ext)]
+    check("find_ext", ["find_ext", tree, ext, str(depth)],
+          join_lines(want))
+for depth in [0, 1, 2, 9]:
+    want = sum(os.path.getsize(p) for p in walk_model(tree, depth)
+               if os.path.isfile(p)) if depth else 0
+    check("dir_size", ["dir_size", tree, str(depth)], str(want))
+check("dir_size", ["dir_size", os.path.join(tree, "a.txt"), "3"],
+      "-1")
+check("empty_dir", ["empty_dir", os.path.join(tree, "empty_dir")],
+      "1")
+check("empty_dir", ["empty_dir", tree], "0")
+check("empty_dir", ["empty_dir", os.path.join(tree, "a.txt")], "0")
+
+# Glob matching against fnmatch, minus its character classes,
+# which the module deliberately treats as literal bytes.
+for pat, name in [("*.txt", "a.txt"), ("*.txt", ".hidden.txt"),
+                  ("*", ".hidden"), ("a?c", "abc"), ("a?c", "ac"),
+                  ("a*c", "abbbc"), ("a*c", "ab"), ("", ""),
+                  ("*", ""), ("?", ""), ("a*b*c", "aXbYc"),
+                  ("a*b*c", "acb"), ("*.tar.gz", "x.tar.gz"),
+                  ("exact", "exact"), ("exact", "exact2")]:
+    want = "1" if fnmatch.fnmatchcase(name, pat) else "0"
+    check("glob_match", ["glob_match", pat, name], want)
+check("glob_match", ["glob_match", "[a]", "[a]"], "1")
+check("glob_match", ["glob_match", "[a]", "a"], "0")
+for pat in ["*.txt", "s*", "*", "?.md"]:
+    want = [os.path.join(tree, n) for n in sorted(os.listdir(tree))
+            if fnmatch.fnmatchcase(n, pat)]
+    check("glob", ["glob", tree, pat], join_lines(want))
+
+# join_under: lexical containment, escapes are "".
+for root, rel, want in [
+        ("a/b", "c", "a/b/c"), ("a/b", "c/../d", "a/b/d"),
+        ("a/b", "../c", ""), ("a", "..", ""), ("a", "../a", "a"),
+        ("a", "/etc", ""), ("a", "", "a"), ("", "b", ""),
+        (".", "b", "b"), (".", "../b", ""), (".", "a/../b", "b"),
+        ("/", "etc/passwd", "/etc/passwd"), ("/a", "../b", ""),
+        ("a", "b/../../c", ""), ("../a", "b", "../a/b"),
+        ("a//b/", "./c", "a/b/c")]:
+    check("join_under", ["join_under", root, rel], bracket(want))
+
+# Environment and process helpers, env controlled per case.
+check("env_or", ["env_or", "FS_TEST_VAR", "dflt"], "[dflt]",
+      {"FS_TEST_VAR": None})
+check("env_or", ["env_or", "FS_TEST_VAR", "dflt"], "[]",
+      {"FS_TEST_VAR": ""})
+check("env_or", ["env_or", "FS_TEST_VAR", "dflt"], "[set]",
+      {"FS_TEST_VAR": "set"})
+check("env_nonempty", ["env_nonempty", "FS_TEST_VAR", "dflt"],
+      "[dflt]", {"FS_TEST_VAR": ""})
+for value, want in [("42", "42"), (" -7 ", "-7"), ("+3", "3"),
+                    ("0", "0"), ("4x", "9"), ("", "9"),
+                    ("-", "9"), ("9223372036854775807",
+                    "9223372036854775807"),
+                    ("9223372036854775808", "9"),
+                    ("-9223372036854775808",
+                    "-9223372036854775808"),
+                    ("-9223372036854775809", "9"),
+                    ("99999999999999999999", "9")]:
+    check("env_int", ["env_int", "FS_TEST_VAR", "9"], want,
+          {"FS_TEST_VAR": value})
+check("env_int", ["env_int", "FS_TEST_VAR", "9"], "9",
+      {"FS_TEST_VAR": None})
+for value, fb, want in [("1", "0", "1"), ("TRUE", "0", "1"),
+                        ("yes", "0", "1"), ("On", "0", "1"),
+                        ("0", "1", "0"), ("false", "1", "0"),
+                        ("NO", "1", "0"), ("off", "1", "0"),
+                        ("maybe", "1", "1"), ("maybe", "0", "0"),
+                        ("", "1", "1")]:
+    check("env_bool", ["env_bool", "FS_TEST_VAR", fb], want,
+          {"FS_TEST_VAR": value})
+check("home", ["home"], "[/home/tester]", {"HOME": "/home/tester"})
+check("home", ["home"], "[]", {"HOME": None})
+check("temp_dir", ["temp_dir"], "[/var/tmp]",
+      {"TMPDIR": "/var/tmp"})
+check("temp_dir", ["temp_dir"], "[/tmp]", {"TMPDIR": None})
+check("temp_dir", ["temp_dir"], "[/tmp]", {"TMPDIR": ""})
+for path, want in [("~", "/home/tester"),
+                   ("~/x/y", "/home/tester/x/y"),
+                   ("~//x", "/home/tester/x"),
+                   ("~other/x", "~other/x"), ("a/~", "a/~"),
+                   ("/abs", "/abs")]:
+    check("expand_user", ["expand_user", path], bracket(want),
+          {"HOME": "/home/tester"})
+check("expand_user", ["expand_user", "~/x"], "[~/x]",
+      {"HOME": None})
+check("program_name", ["program_name"],
+      bracket(os.path.basename(DRIVER)))
+check("arg_or", ["arg_or", "0", "none"], "[arg_or]")
+check("arg_or", ["arg_or", "2", "none"], "[none]")
+check("arg_or", ["arg_or", "-1", "none"], "[none]")
+
+# Programmer-error traps: negative depth exits 1 with stderr.
+for argv in [["walk", tree, "-1"], ["find_ext", tree, "txt", "-1"],
+             ["dir_size", tree, "-1"]]:
+    total += 1
+    r = run(argv)
+    if r.returncode != 1 or not r.stderr or r.stdout:
+        fails += 1
+        print("FAIL fs trap %r rc=%d err %r"
+              % (argv, r.returncode, r.stderr))
+
+print("fs differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+echo "PASS fs differential"
 # Runnable example programs that do real work: examples/wc.ache is
 # standalone; examples/json-pretty.ache and examples/csv-sum.ache
 # are main-only files built by concatenation over std/json.ache
@@ -7009,7 +7468,8 @@ echo "PASS examples gallery"
 # block is a complete program, `ache-std-json`/`ache-std-csv`/
 # `ache-std-builder`/`ache-std-test`/`ache-std-args`/`ache-std-text`/
 # `ache-std-time`/`ache-std-path`/`ache-std-hash`/`ache-std-regex`/
-# `ache-std-collections`/`ache-std-encoding`/`ache-std-math`
+# `ache-std-collections`/`ache-std-encoding`/`ache-std-math`/
+# `ache-std-fs`
 # prepend that std/ file (concatenation is
 # how the library is used), and a `sh` block runs with bash -e
 # in one shared scratch tree holding seed/ache.c and
@@ -7037,7 +7497,8 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
                        "ache-std-args", "ache-std-text", "ache-std-time",
                        "ache-std-path", "ache-std-hash", "ache-std-regex",
                        "ache-std-collections", "ache-std-encoding",
-                       "ache-std-math", "sh"):
+                       "ache-std-math", "ache-std-fs",
+                       "sh"):
             print("FAIL docs snippet: unknown fence tag %r in %s" % (tag, doc))
             sys.exit(1)
         if i + 1 >= len(blocks) or blocks[i + 1][0] != "text":
@@ -7053,8 +7514,8 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
             f.write(blocks[i + 1][1])
         manifest.append("%s %s %s" % (tag, src, exp))
         i += 2
-if len(manifest) != 25:
-    print("FAIL docs snippet count %d, want 25" % len(manifest))
+if len(manifest) != 26:
+    print("FAIL docs snippet count %d, want 26" % len(manifest))
     sys.exit(1)
 with open(os.path.join(out, "manifest"), "w") as f:
     f.write("\n".join(manifest) + "\n")
@@ -7093,6 +7554,7 @@ while read -r docs_tag docs_src docs_exp; do
                 ache-std-collections) cat std/collections.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-encoding) cat std/encoding.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-math) cat std/math.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-fs) cat std/fs.ache "$docs_src" > "$docs_src.ache" ;;
             esac
             "$SEED" emit-c "$docs_src.ache" > "$docs_src.c" \
                 || { echo "FAIL docs snippet emit $docs_src"; exit 1; }

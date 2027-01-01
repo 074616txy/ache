@@ -9,7 +9,8 @@ against the `text` block that follows it. Blocks tagged
 `ache-std-test`, `ache-std-args`, `ache-std-text`,
 `ache-std-time`, `ache-std-path`, `ache-std-hash`,
 `ache-std-regex`, `ache-std-collections`,
-`ache-std-encoding`, or `ache-std-math` are run
+`ache-std-encoding`, `ache-std-math`, or
+`ache-std-fs` are run
 with the corresponding `std/` file concatenated above them,
 which is how the standard library is used today.
 
@@ -554,6 +555,18 @@ limits in detail; the short version:
   stays exact for huge arguments (Payne-Hanek in integer
   limbs), as the header states.
 
+- `std/fs.ache` -- filesystem and process helpers beside the
+  `read_file` / `write_file` / `mkdir` / `list_dir` builtins:
+  `fs_ensure_dir` (mkdir -p), `fs_write_atomic`, `fs_copy_text`,
+  `fs_move`, `fs_walk` / `fs_find_ext` / `fs_dir_size`,
+  `fs_glob`, `fs_join_under`, `fs_expand_user`, and
+  `fs_env_int_or` / `fs_env_bool_or` style fallbacks. Stateless,
+  errors as values: filesystem failure is `false`, `""` or the
+  caller's fallback, never a trap. Listings are newline-joined
+  strings, probes follow symlinks, and there is deliberately no
+  recursive delete, because without an lstat builtin it would
+  delete through a symlinked directory.
+
 ```ache-std-json
 fn main() {
     let root = json_parse("{\"name\": \"ache\", \"n\": 42}")
@@ -822,6 +835,28 @@ fn main() {
 1024
 -2
 -inf
+```
+
+```ache-std-fs
+fn main() {
+    print(fs_write_lines("ache-fs-snippet.txt", "one\ntwo"))
+    print(fs_count_lines(read_file("ache-fs-snippet.txt")))
+    print(fs_append_line("ache-fs-snippet.txt", "three"))
+    print(fs_kind("ache-fs-snippet.txt"))
+    print(fs_read_or("ache-fs-snippet-missing.txt", "fallback"))
+    print(remove_file("ache-fs-snippet.txt"))
+    print(fs_kind("ache-fs-snippet.txt"))
+}
+```
+
+```text
+1
+2
+1
+file
+fallback
+1
+missing
 ```
 
 Handles in the json, csv and builder libraries are bare ints into
