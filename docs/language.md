@@ -5,7 +5,8 @@ accepts and runs, not a specification of where the language is
 going. Every fenced `ache` block below is a complete program
 that the test suite extracts, compiles, runs, and compares
 against the `text` block that follows it. Blocks tagged
-`ache-std-json`, `ache-std-csv`, or `ache-std-builder` are run
+`ache-std-json`, `ache-std-csv`, `ache-std-builder`,
+`ache-std-test`, `ache-std-args`, or `ache-std-text` are run
 with the corresponding `std/` file concatenated above them,
 which is how the standard library is used today.
 
@@ -482,6 +483,16 @@ limits in detail; the short version:
   `return test_summary()` prints the counts and exits 0 or 1.
   Expecting a trap is impossible from inside the language; test
   trap behavior from outside by exit code and stderr.
+- `std/args.ache` -- command-line flag parsing: register flags,
+  positionals and a rest tail, `args_parse()` returns 0, 1 for
+  `--help`, 3 for `--version`, or 2 with `args_error()` naming
+  the problem, and `args_help()` builds the usage text. One
+  parser per process; `args_reset()` starts over.
+- `std/text.ache` -- text utilities beside the `pad_left`,
+  `pad_right` and `count` builtins: `text_pad_center`,
+  `text_wrap`, `text_title`, `text_dedupe_lines` and
+  `text_count_overlapping`, all stateless string-to-string.
+  Widths are bytes, not columns.
 
 ```ache-std-json
 fn main() {
@@ -554,6 +565,54 @@ fn main() -> int {
 
 ```text
 test summary: 1 tests (1 passed, 0 failed), 2 assertions (2 passed, 0 failed)
+```
+
+```ache-std-args
+fn main() -> int {
+    args_prog("demo", "demo program")
+    args_flag("verbose", "v", "more output")
+    args_string("output", "o", "out.txt", "write to FILE")
+    args_rest("files", "input files")
+    let rc = args_parse()
+    if rc != 0 {
+        eprint(args_error())
+        return 2
+    }
+    print(args_get_flag("verbose"))
+    print(args_get_string("output"))
+    print(args_rest_count())
+    print(args_usage())
+    return 0
+}
+```
+
+```text
+0
+out.txt
+0
+usage: demo [--verbose] [--output OUTPUT] [files...]
+```
+
+```ache-std-text
+fn main() {
+    print(text_pad_center("ache", 10, "*"))
+    print(text_wrap("a language with a story to tell", 12))
+    print(text_title("hello ache world"))
+    print(text_dedupe_lines("a\nb\na\n"))
+    print(text_count_overlapping("aaa", "aa"))
+}
+```
+
+```text
+***ache***
+a language
+with a story
+to tell
+Hello Ache World
+a
+b
+
+2
 ```
 
 Handles in the json, csv and builder libraries are bare ints into
