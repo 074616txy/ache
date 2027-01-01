@@ -524,6 +524,19 @@ class Parser:
         return node("for", t.line, init=init, cond=cond,
                     update=update, body=self.statement())
 
+    def _always_returns(self, stmts):
+        if not stmts:
+            return False
+        last = stmts[-1]
+        if last["kind"] == "return":
+            return last["value"] is not None
+        if last["kind"] == "block":
+            return self._always_returns(last["body"])
+        if last["kind"] == "if" and last["otherwise"] is not None:
+            return self._always_returns([last["then"]]) and \
+                self._always_returns([last["otherwise"]])
+        return False
+
     # ---------- expressions ----------
     def expr(self):
         return self.assign_expr()
@@ -992,6 +1005,11 @@ class JsConverter:
             self.diag(fn, "container-boundary",
                       "%s returns an array; arrays cannot cross an "
                       "Ache function boundary yet" % fn["name"])
+        if not self._always_returns(fn["body"]):
+            self.diag(fn, "missing-return",
+                      "%s may finish without returning a value "
+                      "(JS undefined); return on every path"
+                      % fn["name"])
         if len(types) == 1:
             return types.pop()
         if types == {"int", "float"}:
@@ -999,6 +1017,19 @@ class JsConverter:
         self.diag(fn, "ambiguous-type",
                   "cannot infer return type of %s (evidence: %s)"
                   % (fn["name"], sorted(types) or "none"))
+
+    def _always_returns(self, stmts):
+        if not stmts:
+            return False
+        last = stmts[-1]
+        if last["kind"] == "return":
+            return last["value"] is not None
+        if last["kind"] == "block":
+            return self._always_returns(last["body"])
+        if last["kind"] == "if" and last["otherwise"] is not None:
+            return self._always_returns([last["then"]]) and \
+                self._always_returns([last["otherwise"]])
+        return False
 
     # ---------- expressions ----------
     def expr(self, n, env, consts):
@@ -1484,6 +1515,11 @@ class JsConverter:
             return "replace(%s, %s, %s)" % (o, ev(args[0]),
                                              ev(args[1]))
         if m == "repeat" and len(args) == 1:
+            if args[0]["kind"] == "unary" and \
+                    args[0]["op"] == "-":
+                self.diag(n, "unsupported",
+                          "repeat with a negative count throws "
+                          "RangeError in JS")
             return "repeat(%s, %s)" % (o, ev(args[0]))
         if m in ("padStart", "padEnd"):
             pad = '" "'
@@ -1710,9 +1746,14 @@ class JsConverter:
                           "globals are not converted)" % name)
             v = self.expr(value, env, consts)
             tt = env.get(name) or self.globals.get(name)
-            if tt == "float" and \
-                    self.type_hint(value, env) == "int":
+            vt = self.type_hint(value, env)
+            if tt == "float" and vt == "int":
                 v = "((%s) * 1.0)" % v
+            elif tt and vt and tt != vt:
+                self.diag(n, "ambiguous-type",
+                          "assignment changes the type of %r from "
+                          "%s to %s; JS allows it, Ache does not"
+                          % (name, tt, vt))
             return "%s = %s" % (name, v)
         if target["kind"] == "index":
             ot = self.type_hint(target["obj"], env)
@@ -1794,6 +1835,15 @@ class JsConverter:
     HELPERS = {
         "num_str": [
             "fn js_num_str(x: float) -> string {",
+            "    if is_nan(x) {",
+            "        return \"NaN\"",
+            "    }",
+            "    if is_inf(x) {",
+            "        if x > 0.0 {",
+            "            return \"Infinity\"",
+            "        }",
+            "        return \"-Infinity\"",
+            "    }",
             "    let s = str_float(x)",
             "    if ends_with(s, \".0\") {",
             "        return slice(s, 0, len(s) - 2)",
@@ -2114,10 +2164,40 @@ class JsConverter:
         # Signatures: params, then returns (two rounds so calls
         # between functions resolve).
         envs = {}
-        for fn in funcs:
-            ptypes, env = self.infer_params(fn, call_evidence)
-            envs[fn["name"]] = env
-            self.functions[fn["name"]] = (ptypes, None)
+        pending = list(funcs)
+        while pending:
+            progressed = False
+            for fn in list(pending):
+                # Call-site evidence from already-inferred callers.
+                extra = {}
+                for caller in funcs:
+                    cenv = envs.get(caller["name"], {})
+                    for n in walk(caller["body"]):
+                        if n["kind"] == "call" and \
+                                n["func"]["kind"] == "name" and \
+                                n["func"]["name"] == fn["name"]:
+                            for idx, a in enumerate(n["args"]):
+                                t = self.type_hint(a, cenv)
+                                if t in ("int", "float", "string",
+                                         "bool"):
+                                    extra.setdefault(idx, set()).add(t)
+                merged = dict(call_evidence)
+                for idx, ts in extra.items():
+                    merged.setdefault((fn["name"], idx),
+                                      set()).update(ts)
+                try:
+                    ptypes, env = self.infer_params(fn, merged)
+                except Refuse:
+                    self.diags.pop()
+                    continue
+                envs[fn["name"]] = env
+                self.functions[fn["name"]] = (ptypes, None)
+                pending.remove(fn)
+                progressed = True
+            if not progressed:
+                # Re-run the first pending function to surface
+                # its diagnostic.
+                self.infer_params(pending[0], call_evidence)
         for _ in range(2):
             for fn in funcs:
                 ret = self.infer_return(fn, envs[fn["name"]])

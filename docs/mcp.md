@@ -248,7 +248,7 @@ array `.length`, `.push`, `.pop`, `.join` (string arrays),
 | `+` string coercion | Converted with explicit conversion when the other type is provable; arithmetic on strings/booleans otherwise refused |
 | Default `sort()` on numbers | Refused: JS sorts lexicographically (`[10, 9]` stays). Write the numeric loop. String arrays convert to `sort_strings` |
 | Bitwise `<< >> & | ^ ~` | Refused: JS bitwise is 32-bit, Ache ints are 64-bit |
-| Float `%` | Refused; integer remainder converts directly (same truncating semantics) |
+| Float `%` | Refused; integer remainder converts directly (same truncating semantics). Integer `% 0` traps where JS yields `NaN`; float division by zero prints `Infinity`/`NaN` as in JS |
 | `null` / `undefined` / `?.` / `??` | Refused; Ache has no null |
 | Objects, classes, `this`, `new` | Refused; no struct lowering for JS yet |
 | Closures, arrow functions, callbacks (`.map/.filter/...`) | Refused; lift to top-level functions, write explicit loops |
