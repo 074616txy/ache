@@ -39,15 +39,15 @@ fn hex_value(c: int) -> int {
 }
 
 fn is_keyword(w: string) -> bool {
-    let kws = ["fn", "let", "mut", "if", "else", "while", "for", "in",
-               "return", "use", "struct", "enum", "match", "true",
-               "false", "nil", "break", "continue"]
-    for k in kws {
-        if k == w {
-            return true
-        }
-    }
-    return false
+    // Direct comparisons, not an array literal: the literal
+    // built a fresh 18-element array (two mallocs, retained
+    // forever) for every identifier the lexer scanned.
+    return w == "fn" || w == "let" || w == "mut" || w == "if" ||
+           w == "else" || w == "while" || w == "for" || w == "in" ||
+           w == "return" || w == "use" || w == "struct" ||
+           w == "enum" || w == "match" || w == "true" ||
+           w == "false" || w == "nil" || w == "break" ||
+           w == "continue"
 }
 
 // Source text shown to the user (lex/parse output and
@@ -249,20 +249,25 @@ fn lex_all(src: string) {
             push_tok("STRING", line, scol, slice(src, start, i))
         } else {
             let scol = col
-            let mut two = ""
+            // Match two-byte operators on the bytes: slicing a
+            // candidate string and building the operator table
+            // as an array literal allocated a string and an
+            // array for every punctuation token.
+            let mut d = 0
             if i + 1 < n {
-                two = slice(src, i, i + 2)
+                d = byte_at(src, i + 1)
             }
-            let ops2 = ["==", "!=", "<=", ">=", "&&", "||", "->", "=>",
-                        "?.", "..", "+=", "-=", "*=", "/=", "%=", "<<", ">>"]
-            let mut matched = false
-            for op in ops2 {
-                if op == two {
-                    matched = true
-                }
-            }
+            let matched = (c == 61 && d == 61) || (c == 33 && d == 61) ||
+                          (c == 60 && d == 61) || (c == 62 && d == 61) ||
+                          (c == 38 && d == 38) || (c == 124 && d == 124) ||
+                          (c == 45 && d == 62) || (c == 61 && d == 62) ||
+                          (c == 63 && d == 46) || (c == 46 && d == 46) ||
+                          (c == 43 && d == 61) || (c == 45 && d == 61) ||
+                          (c == 42 && d == 61) || (c == 47 && d == 61) ||
+                          (c == 37 && d == 61) || (c == 60 && d == 60) ||
+                          (c == 62 && d == 62)
             if matched {
-                push_tok("OP", line, scol, two)
+                push_tok("OP", line, scol, slice(src, i, i + 2))
                 i += 2
                 col += 2
             } else if contains("(){}[],:;.=<>+-*/%!?|&^~", chr(c)) {
@@ -1433,28 +1438,32 @@ fn fn_arity(name: string) -> int {
 }
 
 fn is_reserved(name: string) -> bool {
-    let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
-                 "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
-                 "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
-                 "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
-                 "upper", "lower",
-                 "map_keys", "parse_float", "str_float", "fields", "env_get",
-                 "env_has", "append_file", "sort", "read_line", "read_stdin",
-                 "write_bytes", "make_executable", "now_ms", "monotonic_ms",
-                 "sleep_ms", "abs", "min", "max", "sort_strings",
-                 "reverse", "list_dir", "path_join", "path_dir",
-                 "path_base", "path_ext", "path_stem", "to_bytes",
-                 "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
-                 "mkdir",
-                 "remove_file",
-                 "rename_file"]
-    for n in names {
-        if n == name {
-            return true
-        }
-    }
-    return false
+    // Direct comparisons, not an array literal: the literal
+    // built a fresh 86-element array for every declaration
+    // checked. The name set is sync-guarded against the
+    // seed in tests/run.sh.
+    return name == "print" || name == "len" || name == "push" || name == "pop" ||
+           name == "remove_at" || name == "insert" || name == "clear" || name == "truncate" ||
+           name == "swap" || name == "read_file" || name == "write_file" || name == "arg" ||
+           name == "arg_count" || name == "byte_at" || name == "slice" || name == "eprint" ||
+           name == "exit" || name == "map_new" || name == "map_get" || name == "map_has" ||
+           name == "map_set" || name == "map_len" || name == "join" || name == "split" ||
+           name == "chr" || name == "str" || name == "parse_int" || name == "starts_with" ||
+           name == "contains" || name == "index_of" || name == "last_index_of" || name == "index_of_from" ||
+           name == "count" || name == "is_digit" || name == "is_alpha" || name == "is_space" ||
+           name == "is_nan" || name == "is_inf" || name == "is_finite" || name == "floor" ||
+           name == "ceil" || name == "sqrt" || name == "ends_with" || name == "replace" ||
+           name == "repeat" || name == "trim" || name == "trim_chars" || name == "pad_left" ||
+           name == "pad_right" || name == "upper" || name == "lower" || name == "map_keys" ||
+           name == "parse_float" || name == "str_float" || name == "fields" || name == "env_get" ||
+           name == "env_has" || name == "append_file" || name == "sort" || name == "read_line" ||
+           name == "read_stdin" || name == "write_bytes" || name == "make_executable" || name == "now_ms" ||
+           name == "monotonic_ms" || name == "sleep_ms" || name == "abs" || name == "min" ||
+           name == "max" || name == "sort_strings" || name == "reverse" || name == "list_dir" ||
+           name == "path_join" || name == "path_dir" || name == "path_base" || name == "path_ext" ||
+           name == "path_stem" || name == "to_bytes" || name == "from_bytes" || name == "file_exists" ||
+           name == "is_dir" || name == "is_file" || name == "file_size" || name == "mkdir" ||
+           name == "remove_file" || name == "rename_file"
 }
 
 // Name of the struct/enum type of an expression, or "" if none.

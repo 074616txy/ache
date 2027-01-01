@@ -39,15 +39,15 @@ fn hex_value(c: int) -> int {
 }
 
 fn is_keyword(w: string) -> bool {
-    let kws = ["fn", "let", "mut", "if", "else", "while", "for", "in",
-               "return", "use", "struct", "enum", "match", "true",
-               "false", "nil", "break", "continue"]
-    for k in kws {
-        if k == w {
-            return true
-        }
-    }
-    return false
+    // Direct comparisons, not an array literal: the literal
+    // built a fresh 18-element array (two mallocs, retained
+    // forever) for every identifier the lexer scanned.
+    return w == "fn" || w == "let" || w == "mut" || w == "if" ||
+           w == "else" || w == "while" || w == "for" || w == "in" ||
+           w == "return" || w == "use" || w == "struct" ||
+           w == "enum" || w == "match" || w == "true" ||
+           w == "false" || w == "nil" || w == "break" ||
+           w == "continue"
 }
 
 // Source text shown to the user (lex/parse output and
@@ -249,20 +249,25 @@ fn lex_all(src: string) {
             push_tok("STRING", line, scol, slice(src, start, i))
         } else {
             let scol = col
-            let mut two = ""
+            // Match two-byte operators on the bytes: slicing a
+            // candidate string and building the operator table
+            // as an array literal allocated a string and an
+            // array for every punctuation token.
+            let mut d = 0
             if i + 1 < n {
-                two = slice(src, i, i + 2)
+                d = byte_at(src, i + 1)
             }
-            let ops2 = ["==", "!=", "<=", ">=", "&&", "||", "->", "=>",
-                        "?.", "..", "+=", "-=", "*=", "/=", "%=", "<<", ">>"]
-            let mut matched = false
-            for op in ops2 {
-                if op == two {
-                    matched = true
-                }
-            }
+            let matched = (c == 61 && d == 61) || (c == 33 && d == 61) ||
+                          (c == 60 && d == 61) || (c == 62 && d == 61) ||
+                          (c == 38 && d == 38) || (c == 124 && d == 124) ||
+                          (c == 45 && d == 62) || (c == 61 && d == 62) ||
+                          (c == 63 && d == 46) || (c == 46 && d == 46) ||
+                          (c == 43 && d == 61) || (c == 45 && d == 61) ||
+                          (c == 42 && d == 61) || (c == 47 && d == 61) ||
+                          (c == 37 && d == 61) || (c == 60 && d == 60) ||
+                          (c == 62 && d == 62)
             if matched {
-                push_tok("OP", line, scol, two)
+                push_tok("OP", line, scol, slice(src, i, i + 2))
                 i += 2
                 col += 2
             } else if contains("(){}[],:;.=<>+-*/%!?|&^~", chr(c)) {
@@ -1436,28 +1441,32 @@ fn fn_arity(name: string) -> int {
 }
 
 fn is_reserved(name: string) -> bool {
-    let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
-                 "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
-                 "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
-                 "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
-                 "upper", "lower",
-                 "map_keys", "parse_float", "str_float", "fields", "env_get",
-                 "env_has", "append_file", "sort", "read_line", "read_stdin",
-                 "write_bytes", "make_executable", "now_ms", "monotonic_ms",
-                 "sleep_ms", "abs", "min", "max", "sort_strings",
-                 "reverse", "list_dir", "path_join", "path_dir",
-                 "path_base", "path_ext", "path_stem", "to_bytes",
-                 "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
-                 "mkdir",
-                 "remove_file",
-                 "rename_file"]
-    for n in names {
-        if n == name {
-            return true
-        }
-    }
-    return false
+    // Direct comparisons, not an array literal: the literal
+    // built a fresh 86-element array for every declaration
+    // checked. The name set is sync-guarded against the
+    // seed in tests/run.sh.
+    return name == "print" || name == "len" || name == "push" || name == "pop" ||
+           name == "remove_at" || name == "insert" || name == "clear" || name == "truncate" ||
+           name == "swap" || name == "read_file" || name == "write_file" || name == "arg" ||
+           name == "arg_count" || name == "byte_at" || name == "slice" || name == "eprint" ||
+           name == "exit" || name == "map_new" || name == "map_get" || name == "map_has" ||
+           name == "map_set" || name == "map_len" || name == "join" || name == "split" ||
+           name == "chr" || name == "str" || name == "parse_int" || name == "starts_with" ||
+           name == "contains" || name == "index_of" || name == "last_index_of" || name == "index_of_from" ||
+           name == "count" || name == "is_digit" || name == "is_alpha" || name == "is_space" ||
+           name == "is_nan" || name == "is_inf" || name == "is_finite" || name == "floor" ||
+           name == "ceil" || name == "sqrt" || name == "ends_with" || name == "replace" ||
+           name == "repeat" || name == "trim" || name == "trim_chars" || name == "pad_left" ||
+           name == "pad_right" || name == "upper" || name == "lower" || name == "map_keys" ||
+           name == "parse_float" || name == "str_float" || name == "fields" || name == "env_get" ||
+           name == "env_has" || name == "append_file" || name == "sort" || name == "read_line" ||
+           name == "read_stdin" || name == "write_bytes" || name == "make_executable" || name == "now_ms" ||
+           name == "monotonic_ms" || name == "sleep_ms" || name == "abs" || name == "min" ||
+           name == "max" || name == "sort_strings" || name == "reverse" || name == "list_dir" ||
+           name == "path_join" || name == "path_dir" || name == "path_base" || name == "path_ext" ||
+           name == "path_stem" || name == "to_bytes" || name == "from_bytes" || name == "file_exists" ||
+           name == "is_dir" || name == "is_file" || name == "file_size" || name == "mkdir" ||
+           name == "remove_file" || name == "rename_file"
 }
 
 // Name of the struct/enum type of an expression, or "" if none.
@@ -4959,11 +4968,23 @@ fn emit_prelude() {
     w("   direct-mapped slots, because one entry thrashes as\n")
     w("   soon as two long strings alternate (len(slice(...))\n")
     w("   in a scan, byte_at over two buffers). */\n")
+    w("static const char* ache_len_cs[64]; static int64_t ache_len_cn[64];\n")
+    w("static size_t ache_len_slot(const char* s) {\n")
+    w("  return (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 58);\n")
+    w("}\n")
+    w("/* Producers that already know the length they just built\n")
+    w("   record it here, so the next len/byte_at/strcat on the\n")
+    w("   result does not rescan it. In a s += x builder loop that\n")
+    w("   rescan is a second quadratic pass over the prefix (the\n")
+    w("   copy is the first), and join would otherwise strlen every\n")
+    w("   part twice. */\n")
+    w("static void ache_len_remember(const char* s, int64_t n) {\n")
+    w("  size_t h = ache_len_slot(s); ache_len_cs[h] = s; ache_len_cn[h] = n;\n")
+    w("}\n")
     w("static __attribute__((unused)) int64_t ache_str_len(const char* s) {\n")
-    w("  static const char* cs[64]; static int64_t cn[64];\n")
-    w("  size_t h = (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 58);\n")
-    w("  if (s == cs[h] && s[cn[h]] == 0 && (cn[h] == 0 || s[cn[h] - 1] != 0)) return cn[h];\n")
-    w("  cs[h] = s; cn[h] = (int64_t)strlen(s); return cn[h];\n")
+    w("  size_t h = ache_len_slot(s);\n")
+    w("  if (s == ache_len_cs[h] && s[ache_len_cn[h]] == 0 && (ache_len_cn[h] == 0 || s[ache_len_cn[h] - 1] != 0)) return ache_len_cn[h];\n")
+    w("  ache_len_cs[h] = s; ache_len_cn[h] = (int64_t)strlen(s); return ache_len_cn[h];\n")
     w("}\n")
     w("/* The optimizer barriers in byte_at/slice hide the\n")
     w("   index from constant propagation: byte_at(\"ab\", 5)\n")
@@ -4977,11 +4998,23 @@ fn emit_prelude() {
     w("  if (i < 0 || i >= ache_str_len(s)) { fprintf(stderr, \"byte index out of bounds\\n\"); exit(1); }\n")
     w("  return (unsigned char)s[i];\n")
     w("}\n")
+    w("/* A no-op string operation hands its input back instead of\n")
+    w("   copying it: strings are immutable and never freed, so\n")
+    w("   sharing is unobservable (== compares contents, there is\n")
+    w("   no identity to observe), while a fresh copy per call is\n")
+    w("   retained forever -- trim/upper/replace/slice of an\n")
+    w("   unchanged 100KB string in a loop retained 300MB over\n")
+    w("   3000 iterations. pad and replace-with-empty-needle\n")
+    w("   already returned the input; slice, trim, trim_chars,\n")
+    w("   case, replace, repeat and strcat now do the same. */\n")
     w("static __attribute__((unused)) const char* ache_slice(const char* s, int64_t a, int64_t b) {\n")
     w("  __asm__ volatile(\"\" : \"+r\"(a), \"+r\"(b));\n")
     w("  int64_t n = ache_str_len(s);\n")
     w("  if (a < 0 || b < a || b > n) { fprintf(stderr, \"slice out of bounds\\n\"); exit(1); }\n")
-    w("  char* r = malloc(b - a + 1); memcpy(r, s + a, b - a); r[b - a] = 0; return r;\n")
+    w("  if (a == 0 && b == n) return s;\n")
+    w("  if (a == b) return \"\";\n")
+    w("  char* r = malloc(b - a + 1); memcpy(r, s + a, b - a); r[b - a] = 0;\n")
+    w("  ache_len_remember(r, b - a); return r;\n")
     w("}\n")
     w("/* A program that produced output but could not deliver it\n")
     w("   (full disk, closed pipe) has not succeeded: main returns\n")
@@ -5089,19 +5122,19 @@ fn emit_prelude() {
     w("static __attribute__((unused)) int64_t ache_map_len(AcheMap* m) { return m->len; }\n")
     w("typedef struct { int64_t *data; int64_t len, cap; } AcheArray;\n")
     w("static __attribute__((unused)) const char* ache_join(AcheArray* a, const char* sep) {\n")
-    w("  size_t total = 1, sl = strlen(sep);\n")
+    w("  size_t total = 1, sl = (size_t)ache_str_len(sep);\n")
     w("  for (int64_t i = 0; i < a->len; i++) {\n")
-    w("    size_t n = strlen((const char*)(uintptr_t)a->data[i]);\n")
+    w("    size_t n = (size_t)ache_str_len((const char*)(uintptr_t)a->data[i]);\n")
     w("    if (sl > SIZE_MAX - total || n > SIZE_MAX - total - sl) { fprintf(stderr, \"join: result too large\\n\"); exit(1); }\n")
     w("    total += n + sl;\n")
     w("  }\n")
     w("  char* r = malloc(total); size_t off = 0;\n")
     w("  for (int64_t i = 0; i < a->len; i++) {\n")
     w("    if (i) { memcpy(r + off, sep, sl); off += sl; }\n")
-    w("    const char* s = (const char*)(uintptr_t)a->data[i]; size_t n = strlen(s);\n")
+    w("    const char* s = (const char*)(uintptr_t)a->data[i]; size_t n = (size_t)ache_str_len(s);\n")
     w("    memcpy(r + off, s, n); off += n;\n")
     w("  }\n")
-    w("  r[off] = 0; return r;\n")
+    w("  r[off] = 0; ache_len_remember(r, (int64_t)off); return r;\n")
     w("}\n")
     w("static __attribute__((unused)) AcheArray* ache_split(const char* s, const char* sep) {\n")
     w("  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n")
@@ -5110,6 +5143,7 @@ fn emit_prelude() {
     w("  for (;;) { const char* q = sl ? strstr(p, sep) : 0;\n")
     w("    size_t n = q ? (size_t)(q - p) : strlen(p);\n")
     w("    char* part = malloc(n + 1); memcpy(part, p, n); part[n] = 0;\n")
+    w("    ache_len_remember(part, (int64_t)n);\n")
     w("    if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n")
     w("    a->data[a->len++] = (int64_t)(uintptr_t)part;\n")
     w("    if (!q) break;\n")
@@ -5125,6 +5159,7 @@ fn emit_prelude() {
     w("    while (*q && *q != ' ' && *q != '\\t' && *q != '\\n' && *q != '\\r') q++;\n")
     w("    size_t n = (size_t)(q - p);\n")
     w("    char* part = malloc(n + 1); memcpy(part, p, n); part[n] = 0;\n")
+    w("    ache_len_remember(part, (int64_t)n);\n")
     w("    if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n")
     w("    a->data[a->len++] = (int64_t)(uintptr_t)part;\n")
     w("    p = q; }\n")
@@ -5141,9 +5176,15 @@ fn emit_prelude() {
     w("}\n")
     w("static __attribute__((unused)) const char* ache_chr(int64_t c) {\n")
     w("  if (c < 1 || c > 255) { fprintf(stderr, \"chr out of range\\n\"); exit(1); }\n")
-    w("  char* r = malloc(2); r[0] = (char)c; r[1] = 0; return r;\n")
+    w("  /* One-byte strings are interned: chr in a scan (the\n")
+    w("     self-hosted lexer makes one per punctuation token)\n")
+    w("     otherwise mallocs a fresh 2-byte string per call, and\n")
+    w("     every one is retained for the life of the process. */\n")
+    w("  static char tab[256][2];\n")
+    w("  if (!tab[c][0]) { tab[c][0] = (char)c; ache_len_remember(tab[c], 1); }\n")
+    w("  return tab[c];\n")
     w("}\n")
-    w("static __attribute__((unused)) const char* ache_str(int64_t v) { char* r = malloc(32); snprintf(r, 32, \"%lld\", (long long)v); return r; }\n")
+    w("static __attribute__((unused)) const char* ache_str(int64_t v) { char* r = malloc(32); int n = snprintf(r, 32, \"%lld\", (long long)v); ache_len_remember(r, n); return r; }\n")
     w("static __attribute__((unused)) int64_t ache_parse_int(const char* s) {\n")
     w("  const char* p = s;\n")
     w("  while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n")
@@ -5323,8 +5364,10 @@ fn emit_prelude() {
     w("  if (!fl) return s;\n")
     w("  size_t tl = strlen(to), sl = strlen(s), count = 0;\n")
     w("  for (const char* p = s; (p = strstr(p, from)) != 0; p += fl) count++;\n")
+    w("  if (!count || !strcmp(from, to)) return s;\n")
     w("  if (tl > fl && count > (SIZE_MAX - sl - 1) / (tl - fl)) { fprintf(stderr, \"replace: result too large\\n\"); exit(1); }\n")
-    w("  char* r = malloc(sl - count * fl + count * tl + 1);\n")
+    w("  size_t rlen = sl - count * fl + count * tl;\n")
+    w("  char* r = malloc(rlen + 1);\n")
     w("  char* o = r; const char* p = s; const char* hit;\n")
     w("  while ((hit = strstr(p, from)) != 0) {\n")
     w("    memcpy(o, p, hit - p); o += hit - p;\n")
@@ -5332,23 +5375,26 @@ fn emit_prelude() {
     w("    p = hit + fl;\n")
     w("  }\n")
     w("  strcpy(o, p);\n")
-    w("  return r;\n")
+    w("  ache_len_remember(r, (int64_t)rlen); return r;\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_repeat(const char* s, int64_t n) {\n")
     w("  size_t sl = strlen(s);\n")
     w("  if (n <= 0 || !sl) return \"\";\n")
+    w("  if (n == 1) return s;\n")
     w("  if ((uint64_t)n > (SIZE_MAX / 2 - 1) / sl) { fprintf(stderr, \"repeat: result too large\\n\"); exit(1); }\n")
     w("  char* r = malloc(sl * (size_t)n + 1);\n")
     w("  if (!r) { fprintf(stderr, \"repeat: result too large\\n\"); exit(1); }\n")
     w("  for (int64_t i = 0; i < n; i++) memcpy(r + sl * (size_t)i, s, sl);\n")
     w("  r[sl * (size_t)n] = 0;\n")
-    w("  return r;\n")
+    w("  ache_len_remember(r, (int64_t)(sl * (size_t)n)); return r;\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_trim(const char* s) {\n")
     w("  while (*s == ' ' || *s == '\\t' || *s == '\\n' || *s == '\\r') s++;\n")
-    w("  size_t n = strlen(s);\n")
+    w("  size_t full = strlen(s), n = full;\n")
     w("  while (n && (s[n-1] == ' ' || s[n-1] == '\\t' || s[n-1] == '\\n' || s[n-1] == '\\r')) n--;\n")
-    w("  char* r = malloc(n + 1); memcpy(r, s, n); r[n] = 0; return r;\n")
+    w("  if (n == full) return s;\n")
+    w("  char* r = malloc(n + 1); memcpy(r, s, n); r[n] = 0;\n")
+    w("  ache_len_remember(r, (int64_t)n); return r;\n")
     w("}\n")
     w("/* trim_chars trims bytes in the cutset from both ends; an\n")
     w("   empty cutset is the identity. Byte semantics, like trim.\n")
@@ -5358,9 +5404,11 @@ fn emit_prelude() {
     w("  bool in_cut[256] = {0};\n")
     w("  for (const unsigned char* c = (const unsigned char*)cut; *c; c++) in_cut[*c] = true;\n")
     w("  while (*s && in_cut[(unsigned char)*s]) s++;\n")
-    w("  size_t n = strlen(s);\n")
+    w("  size_t full = strlen(s), n = full;\n")
     w("  while (n && in_cut[(unsigned char)s[n-1]]) n--;\n")
-    w("  char* r = malloc(n + 1); memcpy(r, s, n); r[n] = 0; return r;\n")
+    w("  if (n == full) return s;\n")
+    w("  char* r = malloc(n + 1); memcpy(r, s, n); r[n] = 0;\n")
+    w("  ache_len_remember(r, (int64_t)n); return r;\n")
     w("}\n")
     w("/* pad_left/pad_right pad to a byte width, cycling the pad\n")
     w("   string and truncating it; already-wide strings pass through.\n")
@@ -5384,16 +5432,20 @@ fn emit_prelude() {
     w("/* upper/lower fold ASCII letters only; every other byte,\n")
     w("   including UTF-8 sequences, passes through unchanged. */\n")
     w("static __attribute__((unused)) const char* ache_case(const char* s, int up) {\n")
-    w("  size_t n = strlen(s);\n")
+    w("  size_t n = strlen(s), i = 0;\n")
+    w("  if (up) { while (i < n && !(s[i] >= 'a' && s[i] <= 'z')) i++; }\n")
+    w("  else { while (i < n && !(s[i] >= 'A' && s[i] <= 'Z')) i++; }\n")
+    w("  if (i == n) return s;\n")
     w("  char* r = malloc(n + 1);\n")
-    w("  for (size_t i = 0; i < n; i++) {\n")
+    w("  memcpy(r, s, i);\n")
+    w("  for (; i < n; i++) {\n")
     w("    char c = s[i];\n")
     w("    if (up && c >= 'a' && c <= 'z') c -= 'a' - 'A';\n")
     w("    if (!up && c >= 'A' && c <= 'Z') c += 'a' - 'A';\n")
     w("    r[i] = c;\n")
     w("  }\n")
     w("  r[n] = 0;\n")
-    w("  return r;\n")
+    w("  ache_len_remember(r, (int64_t)n); return r;\n")
     w("}\n")
     w("static __attribute__((unused)) bool ache_is_digit(int64_t c) { return c >= 48 && c <= 57; }\n")
     w("static __attribute__((unused)) bool ache_is_alpha(int64_t c) { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122); }\n")
@@ -5802,9 +5854,13 @@ fn emit_prelude() {
     w("  return a;\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {\n")
-    w("  size_t la=strlen(a), lb=strlen(b);\n")
+    w("  size_t la = (size_t)ache_str_len(a), lb = (size_t)ache_str_len(b);\n")
+    w("  if (!la) return b;\n")
+    w("  if (!lb) return a;\n")
     w("  if (lb >= SIZE_MAX - la) { fprintf(stderr, \"strcat: result too large\\n\"); exit(1); }\n")
-    w("  char* r=malloc(la+lb+1); memcpy(r,a,la); memcpy(r+la,b,lb+1); return r;\n")
+    w("  char* r = malloc(la + lb + 1);\n")
+    w("  memcpy(r, a, la); memcpy(r + la, b, lb + 1);\n")
+    w("  ache_len_remember(r, (int64_t)(la + lb)); return r;\n")
     w("}\n")
 }
 
