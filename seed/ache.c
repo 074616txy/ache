@@ -897,6 +897,8 @@ static int infer(int idx) {
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"to_int",6)) return TY_INT;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"to_float",8)) return TY_FLOAT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) return TY_STR;
+                if (nodes[f].n==10 && !strncmp(nodes[f].s,"trim_start",10)) return TY_STR;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"trim_end",8)) return TY_STR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"trim_chars",10)) return TY_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"pad_left",8)) return TY_STR;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"pad_right",9)) return TY_STR;
@@ -1691,6 +1693,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"replace",7)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"repeat",6)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"trim",4)) ||
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"trim_start",10)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"trim_end",8)) ||
                         (nodes[f].n==10 && !strncmp(nodes[f].s,"trim_chars",10)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"pad_left",8)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"pad_right",9)) ||
@@ -2996,7 +3000,8 @@ static void check_expr(int idx) {
                     {"ends_with",2,{TY_STR,TY_STR,0}},
                     {"replace",3,{TY_STR,TY_STR,TY_STR}},
                     {"repeat",2,{TY_STR,TY_INT,0}},
-                    {"trim",1,{TY_STR,0,0}}, {"trim_chars",2,{TY_STR,TY_STR,0}}, {"pad_left",3,{TY_STR,TY_INT,TY_STR}}, {"pad_right",3,{TY_STR,TY_INT,TY_STR}}, {"fields",1,{TY_STR,0,0}},
+                    {"trim",1,{TY_STR,0,0}}, {"trim_start",1,{TY_STR,0,0}},
+                    {"trim_end",1,{TY_STR,0,0}}, {"trim_chars",2,{TY_STR,TY_STR,0}}, {"pad_left",3,{TY_STR,TY_INT,TY_STR}}, {"pad_right",3,{TY_STR,TY_INT,TY_STR}}, {"fields",1,{TY_STR,0,0}},
                     {"upper",1,{TY_STR,0,0}}, {"lower",1,{TY_STR,0,0}},
                     {"env_get",1,{TY_STR,0,0}}, {"env_has",1,{TY_STR,0,0}},
                     {"append_file",2,{TY_STR,TY_STR,0}},
@@ -3217,6 +3222,7 @@ static int is_builtin_name(const char *s, size_t n) {
     static const char *names[] = {
         "print","len","push","pop","remove_at","insert","clear","truncate","swap","read_file","write_file","arg","arg_count",
         "byte_at", "slice", "eprint", "exit", "map_new", "map_get", "map_get_or", "map_has", "map_set", "map_len", "join", "split", "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with", "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right", "upper", "lower", "map_keys", "parse_float", "str_float", "fields", "to_int", "to_float", "parse_int_or", "parse_float_or",
+        "trim_start", "trim_end",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","gcd","lcm","sort_strings","reverse","list_dir",
@@ -4384,12 +4390,18 @@ static void gen_program(int prog) {
            "  r[total] = 0;\n"
            "  return r;\n"
            "}\n"
-           "static __attribute__((unused)) const char* ache_trim(const char* s) {\n"
-           "  while (*s == ' ' || *s == '\\t' || *s == '\\n' || *s == '\\r') s++;\n"
+           "/* trim, trim_start and trim_end share one whitespace set\n"
+           "   (space, tab, LF, CR -- the is_space set); trim_start and\n"
+           "   trim_end leave the other end untouched. */\n"
+           "static const char* ache_trim_side(const char* s, int start, int end) {\n"
+           "  if (start) while (*s == ' ' || *s == '\\t' || *s == '\\n' || *s == '\\r') s++;\n"
            "  size_t n = strlen(s);\n"
-           "  while (n && (s[n-1] == ' ' || s[n-1] == '\\t' || s[n-1] == '\\n' || s[n-1] == '\\r')) n--;\n"
+           "  if (end) while (n && (s[n-1] == ' ' || s[n-1] == '\\t' || s[n-1] == '\\n' || s[n-1] == '\\r')) n--;\n"
            "  char* r = malloc(n + 1); memcpy(r, s, n); r[n] = 0; return r;\n"
            "}\n"
+           "static __attribute__((unused)) const char* ache_trim(const char* s) { return ache_trim_side(s, 1, 1); }\n"
+           "static __attribute__((unused)) const char* ache_trim_start(const char* s) { return ache_trim_side(s, 1, 0); }\n"
+           "static __attribute__((unused)) const char* ache_trim_end(const char* s) { return ache_trim_side(s, 0, 1); }\n"
            "/* trim_chars trims bytes in the cutset from both ends; an\n"
            "   empty cutset is the identity. Byte semantics, like trim.\n"
            "   The cutset goes in a 256-entry table first, so the scan is\n"

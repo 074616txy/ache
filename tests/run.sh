@@ -4937,5 +4937,29 @@ reject "count int haystack" 'fn main() { print(count(1, 2)) }'
 check_diff "$T/ache-reject.ache"
 reject "last_index_of array arity" 'fn main() { let xs = [1] print(last_index_of(xs)) }'
 check_diff "$T/ache-reject.ache"
+# --- trim-sides regression block (rebased onto 1bd0201) ---
+# trim_start/trim_end trim one end only, with trim's whitespace
+# set (space, tab, LF, CR); the other end is untouched, and an
+# all-whitespace string trims to "" from either side
+printf 'fn main() { print("[" + trim_start("  hi  ") + "]") print("[" + trim_end("  hi  ") + "]") print("[" + trim_start("\\t\\n hi x") + "]") print("[" + trim_end("\\t hi \\n\\r") + "]") print(len(trim_start("   "))) print(len(trim_end("   "))) print("[" + trim_start("") + "]") print("[" + trim_end("x") + "]") print(trim_start(trim_end("  hi  "))) }\n' > $T/ache-trimsides.ache
+"$SEED" emit-c $T/ache-trimsides.ache > $T/ache-trimsides.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-trimsides $T/ache-trimsides.c
+[ "$($T/ache-trimsides)" = "[hi  ]
+[  hi]
+[hi x]
+[	 hi]
+0
+0
+[]
+[x]
+hi" ] || { echo "FAIL trim_start/trim_end"; $T/ache-trimsides; exit 1; }
+check_diff $T/ache-trimsides.ache
+emit_diff $T/ache-trimsides.ache
+reject "trim_start int arg" 'fn main() { print(trim_start(1)) }'
+check_diff $T/ache-reject.ache
+reject "trim_end arity" 'fn main() { print(trim_end("a", "b")) }'
+check_diff $T/ache-reject.ache
+reject "trim_start redefinition" 'fn trim_start(s: string) -> string { return s } fn main() { }'
+check_diff $T/ache-reject.ache
 
 echo "ALL TESTS PASS"
