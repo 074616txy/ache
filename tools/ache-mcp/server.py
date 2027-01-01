@@ -18,6 +18,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from convert import convert_python, BUILTINS  # noqa: E402
+from convert_js import convert_javascript  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", ".."))
@@ -46,12 +47,13 @@ def seed_binary():
     return out
 
 
-def run_limited(argv, stdin="", timeout=10, cwd=None):
+def run_limited(argv, stdin="", timeout=10, cwd=None,
+                as_limit=1 << 30):
     def limits():
         resource.setrlimit(resource.RLIMIT_CPU,
                            (int(timeout) + 2, int(timeout) + 5))
         resource.setrlimit(resource.RLIMIT_AS,
-                           (1 << 30, 1 << 30))
+                           (as_limit, as_limit))
         resource.setrlimit(resource.RLIMIT_FSIZE,
                            (16 << 20, 16 << 20))
     t0 = time.perf_counter()
@@ -82,13 +84,15 @@ def with_source(code, fn):
 def tool_convert_library(a):
     lang = (a.get("language") or "").lower()
     code = a.get("code") or ""
-    if lang not in ("python", "py"):
+    if lang not in ("python", "py", "javascript", "js"):
         return {"ok": False, "ache_code": None, "diagnostics": [{
             "line": 0, "code": "unsupported-language",
             "message": "language %r is not supported yet; "
-                       "supported: python" % lang}]}
+                       "supported: python, javascript" % lang}]}
     t0 = time.perf_counter()
-    r = convert_python(code, a.get("name") or "library")
+    convert = convert_javascript if lang in ("javascript", "js") \
+        else convert_python
+    r = convert(code, a.get("name") or "library")
     r["convert_ms"] = round((time.perf_counter() - t0) * 1000, 1)
     r["source_bytes"] = len(code.encode())
     r["ache_bytes"] = len((r["ache_code"] or "").encode())
@@ -261,10 +265,16 @@ REFERENCE = {
     "traps": "Division/modulo by zero, out-of-bounds index, "
              "missing map key, chr out of range: print a message "
              "to stderr and exit 1. IO/usage errors exit 2.",
-    "conversion": "convert_library supports Python today: scalar "
-                  "functions, internal lists/dicts, simple classes "
-                  "as structs, f-strings, floor-division/modulo "
-                  "semantics preserved. Refuses with per-line "
+    "conversion": "convert_library supports Python and "
+                  "JavaScript. Python: scalar functions, internal "
+                  "lists/dicts, simple classes as structs, "
+                  "f-strings, floor-division/modulo semantics "
+                  "preserved. JavaScript: function declarations, "
+                  "let/const, int/float inference from evidence, "
+                  "internal arrays, template literals, Math.* and "
+                  "string methods mapped, === required (loose "
+                  "equality refused), JS number/bool printing "
+                  "preserved. Both refuse with per-line "
                   "diagnostics rather than guessing.",
 }
 
@@ -286,10 +296,20 @@ def tool_differential_test(a):
         return {"ok": False, "stage": "convert",
                 "diagnostics": conv["diagnostics"]}
     with tempfile.TemporaryDirectory(prefix="ache-mcp-") as d:
-        py = os.path.join(d, "orig.py")
-        with open(py, "w") as f:
+        if lang in ("javascript", "js"):
+            orig_path = os.path.join(d, "orig.js")
+            argv = ["node", orig_path]
+        else:
+            orig_path = os.path.join(d, "orig.py")
+            argv = [sys.executable, orig_path]
+        with open(orig_path, "w") as f:
             f.write(code)
-        orig = run_limited([sys.executable, py], timeout=30, cwd=d)
+        # Node/V8 reserves >1GB of virtual address space
+        # before running; the Python/Ache limit OOMs it.
+        orig = run_limited(
+            argv, timeout=30, cwd=d,
+            as_limit=(8 << 30) if argv[0] == "node"
+            else (1 << 30))
     conv_run = tool_run_ache({"code": conv["ache_code"]})
     same = orig["stdout"] == conv_run.get("stdout") and \
         orig["rc"] == conv_run.get("rc")
@@ -320,7 +340,7 @@ TOOLS = [
      "Returns Ache code or per-line diagnostics for constructs that "
      "cannot be converted provably. Never guesses.",
      {"language": {"type": "string",
-                   "description": "Source language: python"},
+                   "description": "Source language: python or javascript"},
       "code": {"type": "string", "description": "Full source code"},
       "name": {"type": "string", "description": "Library name"}},
      ["language", "code"], tool_convert_library),

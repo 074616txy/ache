@@ -67,6 +67,37 @@ def main():
               % (sample, conv["convert_ms"], conv["source_bytes"],
                  conv["ache_bytes"]))
 
+    # JavaScript samples: convert + differential against node
+    for sample in ("numtheory", "textstats", "arrays"):
+        src = open(os.path.join(HERE, "samples", sample + ".js")).read()
+        conv = tool("convert_library",
+                    {"language": "javascript", "code": src,
+                     "name": sample})
+        assert conv["ok"], (sample, conv)
+        assert conv["check"]["ok"], (sample, conv)
+        diff = tool("differential_test",
+                    {"language": "javascript", "code": src})
+        assert diff["identical"], (sample, diff)
+        print("PASS convert+differential js/%s (%.1fms, %d -> %d bytes)"
+              % (sample, conv["convert_ms"], conv["source_bytes"],
+                 conv["ache_bytes"]))
+
+    # JS refusals: loose equality, classes, ambiguous number type
+    loose = tool("convert_library", {"language": "js", "code":
+                 "function f(x) { return x == 1; }\n"
+                 "console.log(f(1));\n"})
+    assert not loose["ok"], loose
+    assert loose["diagnostics"][0]["code"] == "loose-equality", loose
+    cls = tool("convert_library", {"language": "javascript", "code":
+               "class P { constructor(x) { this.x = x; } }\n"})
+    assert not cls["ok"], cls
+    assert cls["diagnostics"][0]["line"] == 1, cls
+    amb = tool("convert_library", {"language": "javascript", "code":
+               "function double(x) { return x * 2; }\n"})
+    assert not amb["ok"], amb
+    assert amb["diagnostics"][0]["code"] == "ambiguous-type", amb
+    print("PASS js refusal diagnostics")
+
     # refusal is a clean diagnostic, not wrong code
     bad = tool("convert_library", {"language": "python", "code":
                "import os\n\ndef f(x):\n    return x + 1\n"})
