@@ -1421,6 +1421,7 @@ fn close_rt() {
         rt_dep(123, 5)
         rt_dep(124, 5)
         rt_dep(125, 5)
+        rt_dep(126, 7)
         pass += 1
     }
 }
@@ -2316,13 +2317,22 @@ fn call_native(i: int, stmt_pos: int) -> int {
         return 6
     } else if name == "contains" {
         check_arity(name, nargs, 2)
-        if k != 2 || kinds[1] != 2 { fail_native("contains type") }
-        call_rt(17)
-        return 6
+        if k == 2 && kinds[1] == 2 { call_rt(17) return 6 }
+        if (k == 3 || k == 4) && kinds[1] == k - 2 {
+            emit_mov_imm32(rdx, k - 3)
+            emit_mov_imm32(rcx, 0)
+            call_rt(126)
+            return 6
+        }
+        fail_native("contains type")
     } else if name == "index_of" {
         check_arity(name, nargs, 2)
-        if k != 2 || kinds[1] != 2 { fail_native("index_of type") }
-        call_rt(26)
+        if k == 2 && kinds[1] == 2 { call_rt(26) }
+        else if (k == 3 || k == 4) && kinds[1] == k - 2 {
+            emit_mov_imm32(rdx, k - 3)
+            emit_mov_imm32(rcx, 1)
+            call_rt(126)
+        } else { fail_native("index_of type") }
     } else if name == "lower" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("lower type") }
@@ -2421,8 +2431,12 @@ fn call_native(i: int, stmt_pos: int) -> int {
         call_rt(49) return 2
     } else if name == "last_index_of" {
         check_arity(name, nargs, 2)
-        if k != 2 || kinds[1] != 2 { fail_native("last_index_of type") }
-        call_rt(52)
+        if k == 2 && kinds[1] == 2 { call_rt(52) }
+        else if (k == 3 || k == 4) && kinds[1] == k - 2 {
+            emit_mov_imm32(rdx, k - 3)
+            emit_mov_imm32(rcx, 2)
+            call_rt(126)
+        } else { fail_native("last_index_of type") }
     } else if name == "index_of_from" {
         check_arity(name, nargs, 3)
         if k != 2 || kinds[1] != 2 || kinds[2] != 1 {
@@ -2431,8 +2445,12 @@ fn call_native(i: int, stmt_pos: int) -> int {
         call_rt(53)
     } else if name == "count" {
         check_arity(name, nargs, 2)
-        if k != 2 || kinds[1] != 2 { fail_native("count type") }
-        call_rt(55)
+        if k == 2 && kinds[1] == 2 { call_rt(55) }
+        else if (k == 3 || k == 4) && kinds[1] == k - 2 {
+            emit_mov_imm32(rdx, k - 3)
+            emit_mov_imm32(rcx, 3)
+            call_rt(126)
+        } else { fail_native("count type") }
     } else if name == "repeat" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 1 { fail_native("repeat type") }
@@ -3834,6 +3852,109 @@ fn native_arr() {
     emit_mov_imm32(rdi, 1)
     emit_mov_imm32(rax, 60)
     emit_syscall()
+    }
+    // Array search behind contains/index_of/last_index_of/count,
+    // mirroring the C backend's ache_arr_* helpers: rt[126] takes
+    // (array, value, is_str, mode) with mode 0 contains, 1
+    // index_of, 2 last_index_of, 3 count. String elements compare
+    // by content through strcmp, int elements by value; the index
+    // modes answer -1 when absent. Slots: -8 array, -16 value,
+    // -24 is_str, -32 mode, -40 index, -48 result.
+    if rt_used[126] == 1 {
+    label_define(rt[126])
+    emit_prologue(6)
+    emit_spill_args(4)
+    let search_top = label_new()
+    let search_rev = label_new()
+    let search_elem = label_new()
+    let search_str = label_new()
+    let search_hit = label_new()
+    let search_contains = label_new()
+    let search_count = label_new()
+    let search_next = label_new()
+    let search_dec = label_new()
+    let search_neg = label_new()
+    let search_done = label_new()
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-48, rax)
+    emit_mov_store_rbp(-40, rax)
+    emit_mov_load_rbp(rcx, -32)
+    emit_alu_imm32(7, rcx, 1)
+    emit_jcc(4, search_neg)
+    emit_alu_imm32(7, rcx, 2)
+    emit_jcc(5, search_top)
+    emit_mov_load_rbp(rax, -8)
+    emit_mov_load_mem(rax, rax, 0)
+    emit_dec_rr(rax)
+    emit_mov_store_rbp(-40, rax)
+    label_define(search_neg)
+    emit_xor_rr(rax, rax)
+    emit_dec_rr(rax)
+    emit_mov_store_rbp(-48, rax)
+    label_define(search_top)
+    emit_mov_load_rbp(rcx, -32)
+    emit_alu_imm32(7, rcx, 2)
+    emit_jcc(4, search_rev)
+    emit_mov_load_rbp(rax, -40)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rcx, rcx, 0)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, search_done)
+    emit_jmp(search_elem)
+    label_define(search_rev)
+    emit_mov_load_rbp(rax, -40)
+    emit_test_rr(rax, rax)
+    emit_jcc(12, search_done)
+    label_define(search_elem)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rcx, rcx, 16)
+    emit_mov_load_rbp(rax, -40)
+    emit_mov_load_indexed(rdi, rcx, rax, 3, 0)
+    emit_mov_load_rbp(rcx, -24)
+    emit_test_rr(rcx, rcx)
+    emit_jcc(5, search_str)
+    emit_mov_load_rbp(rcx, -16)
+    emit_cmp_rr(rdi, rcx)
+    emit_jcc(4, search_hit)
+    emit_jmp(search_next)
+    label_define(search_str)
+    emit_mov_load_rbp(rsi, -16)
+    emit_call(rt[7])
+    emit_test_rr(rax, rax)
+    emit_jcc(5, search_next)
+    label_define(search_hit)
+    emit_mov_load_rbp(rcx, -32)
+    emit_alu_imm32(7, rcx, 3)
+    emit_jcc(4, search_count)
+    emit_alu_imm32(7, rcx, 0)
+    emit_jcc(4, search_contains)
+    emit_mov_load_rbp(rax, -40)
+    emit_mov_store_rbp(-48, rax)
+    emit_jmp(search_done)
+    label_define(search_contains)
+    emit_mov_imm32(rax, 1)
+    emit_mov_store_rbp(-48, rax)
+    emit_jmp(search_done)
+    label_define(search_count)
+    emit_mov_load_rbp(rax, -48)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-48, rax)
+    label_define(search_next)
+    emit_mov_load_rbp(rcx, -32)
+    emit_alu_imm32(7, rcx, 2)
+    emit_jcc(4, search_dec)
+    emit_mov_load_rbp(rax, -40)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-40, rax)
+    emit_jmp(search_top)
+    label_define(search_dec)
+    emit_mov_load_rbp(rax, -40)
+    emit_dec_rr(rax)
+    emit_mov_store_rbp(-40, rax)
+    emit_jmp(search_top)
+    label_define(search_done)
+    emit_mov_load_rbp(rax, -48)
+    emit_epilogue()
     }
 }
 

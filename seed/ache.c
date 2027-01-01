@@ -1587,6 +1587,21 @@ static void gen_expr(int idx) {
                 printf(")");
                 if (infer(a) == TY_ARR_STR) printf(")");
                 if (seq) printf("; })");
+            } else if (nodes[f].kind == N_IDENT &&
+                       ((nodes[f].n==8 && (!strncmp(nodes[f].s,"contains",8) ||
+                                            !strncmp(nodes[f].s,"index_of",8))) ||
+                        (nodes[f].n==13 && !strncmp(nodes[f].s,"last_index_of",13)) ||
+                        (nodes[f].n==5 && !strncmp(nodes[f].s,"count",5))) &&
+                       (infer(nodes[f].next) == TY_ARR ||
+                        infer(nodes[f].next) == TY_ARR_STR)) {
+                int a = nodes[f].next, b = nodes[a].next;
+                int seq = gen_arg_temps(a);
+                printf("ache_arr_%.*s(", (int)nodes[f].n, nodes[f].s);
+                if (seq) printf("_a0, (int64_t)(uintptr_t)(_a1), %d)",
+                                infer(a) == TY_ARR_STR);
+                else { gen_expr(a); printf(", (int64_t)(uintptr_t)(");
+                       gen_expr(b); printf("), %d)", infer(a) == TY_ARR_STR); }
+                if (seq) printf("; })");
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==3 &&
                        (!strncmp(nodes[f].s,"abs",3) || !strncmp(nodes[f].s,"min",3) ||
                         !strncmp(nodes[f].s,"max",3))) {
@@ -2883,6 +2898,22 @@ static void check_expr(int idx) {
                 if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_MAP && t!=TY_STR &&
                     t!=TY_UNKNOWN)
                     check_die("copy needs an array, map or string:", name, n);
+            } else if ((n==8 && (!strncmp(name,"contains",8) ||
+                                  !strncmp(name,"index_of",8))) ||
+                       (n==13 && !strncmp(name,"last_index_of",13)) ||
+                       (n==5 && !strncmp(name,"count",5))) {
+                /* Search names are polymorphic like len: a string
+                   searches for a substring, an array for an element
+                   of its own kind. Diagnostics match the old
+                   string-only table exactly. */
+                if (nargs != 2) check_die("wrong argument count for", name, n);
+                int a0 = nodes[f].next;
+                int t = infer(a0), vt = infer(nodes[a0].next);
+                int want = t==TY_ARR ? TY_INT : TY_STR;
+                if ((t!=TY_STR && t!=TY_ARR && t!=TY_ARR_STR &&
+                     t!=TY_UNKNOWN) ||
+                    (vt!=TY_UNKNOWN && vt!=want))
+                    check_die("argument type mismatch in call to", name, n);
             } else if (is_builtin_name(name, n)) {
                 static const struct { const char *name; int nargs; int tys[3]; } builtins[] = {
                     {"read_file",1,{TY_STR,0,0}}, {"write_file",2,{TY_STR,TY_STR,0}},
@@ -2897,10 +2928,8 @@ static void check_expr(int idx) {
                     {"chr",1,{TY_INT,0,0}}, {"str",1,{TY_INT,0,0}},
                     {"parse_int",1,{TY_STR,0,0}}, {"parse_float",1,{TY_STR,0,0}},
                     {"str_float",1,{TY_FLOAT,0,0}},
-                    {"starts_with",2,{TY_STR,TY_STR,0}}, {"contains",2,{TY_STR,TY_STR,0}},
-                    {"index_of",2,{TY_STR,TY_STR,0}}, {"last_index_of",2,{TY_STR,TY_STR,0}},
+                    {"starts_with",2,{TY_STR,TY_STR,0}},
                     {"index_of_from",3,{TY_STR,TY_STR,TY_INT}},
-                    {"count",2,{TY_STR,TY_STR,0}},
                     {"is_digit",1,{TY_INT,0,0}}, {"is_alpha",1,{TY_INT,0,0}},
                     {"is_space",1,{TY_INT,0,0}},
                     {"is_nan",1,{TY_FLOAT,0,0}}, {"is_inf",1,{TY_FLOAT,0,0}},
@@ -4337,6 +4366,30 @@ static void gen_program(int prog) {
            "  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
            "  if (j < 0 || j >= a->len) { fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)j, (long long)a->len); exit(1); }\n"
            "  int64_t v = a->data[i]; a->data[i] = a->data[j]; a->data[j] = v;\n"
+           "}\n"
+           "/* Array search shares the string search names: contains,\n"
+           "   index_of and last_index_of answer -1/absent the same way, and\n"
+           "   count counts equal elements. String elements compare by\n"
+           "   content, not by pointer. */\n"
+           "static bool ache_arr_eq(int64_t a, int64_t b, int is_str) {\n"
+           "  return is_str ? !strcmp((const char*)(uintptr_t)a, (const char*)(uintptr_t)b) : a == b;\n"
+           "}\n"
+           "static __attribute__((unused)) bool ache_arr_contains(AcheArray* a, int64_t v, int is_str) {\n"
+           "  for (int64_t i = 0; i < a->len; i++) if (ache_arr_eq(a->data[i], v, is_str)) return true;\n"
+           "  return false;\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_arr_index_of(AcheArray* a, int64_t v, int is_str) {\n"
+           "  for (int64_t i = 0; i < a->len; i++) if (ache_arr_eq(a->data[i], v, is_str)) return i;\n"
+           "  return -1;\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_arr_last_index_of(AcheArray* a, int64_t v, int is_str) {\n"
+           "  for (int64_t i = a->len - 1; i >= 0; i--) if (ache_arr_eq(a->data[i], v, is_str)) return i;\n"
+           "  return -1;\n"
+           "}\n"
+           "static __attribute__((unused)) int64_t ache_arr_count(AcheArray* a, int64_t v, int is_str) {\n"
+           "  int64_t n = 0;\n"
+           "  for (int64_t i = 0; i < a->len; i++) if (ache_arr_eq(a->data[i], v, is_str)) n++;\n"
+           "  return n;\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_arr_len(AcheArray* a) { return a->len; }\n"
            "static __attribute__((unused)) void ache_arr_set(AcheArray* a, int64_t i, int64_t v) {\n"

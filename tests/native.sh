@@ -547,6 +547,34 @@ for probe in index arg div; do
     grep -Fq 'native runtime' "$tmp/err"
 done
 echo "PASS native selective runtime closure"
+# Array search shares the string search names: contains,
+# index_of, last_index_of and count over int and string
+# elements, absent answers and empty arrays included, through
+# the one gated rt[126] helper.
+cat >arr-search.ache <<'EOF'
+fn main() -> int {
+    let a = [5, 6, 5]
+    print(contains(a, 6))
+    print(contains(a, 9))
+    print(index_of(a, 5))
+    print(last_index_of(a, 5))
+    print(count(a, 5))
+    print(index_of(a, 9))
+    let s = ["pear", "apple", "pear"]
+    print(contains(s, "apple"))
+    print(last_index_of(s, "pear"))
+    print(count(s, "fig"))
+    let mut e = [1]
+    pop(e)
+    print(contains(e, 1))
+    print(last_index_of(e, 1))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build arr-search.ache -o arr-search.bin
+timeout 30 env -i PATH=/none ./arr-search.bin >"$tmp/actual.out"
+printf '1\n0\n0\n2\n2\n-1\n1\n2\n0\n0\n-1\n' | cmp - "$tmp/actual.out"
+echo "PASS native array search"
 # A program that reaches many helpers keeps a large runtime:
 # its RX segment stays well above the small-program bounds,
 # guarding against over-pruning.
