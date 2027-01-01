@@ -117,6 +117,22 @@ Ache's defaults:
 Helpers are emitted only when used, at the top of the converted
 file, with `py_` names.
 
+JavaScript semantics are preserved the same way, with `js_`
+helpers:
+
+| JavaScript | Ache default | Converted |
+|---|---|---|
+| `console.log(3.0)` → `3` | `print(3.0)` → `3` via `%g`, but `str_float(3.0)` → `3.0` | `js_num_str` (shortest round-trip, trailing `.0` stripped) |
+| `console.log(true)` → `true` | `print(true)` → `1` | `js_bool_str` |
+| `7 / 2 == 3.5` (always float) | `7 / 2 == 3` | `(7 * 1.0 / 2)` |
+| `-7 % 2 == -1` (truncating) | same | direct `%` (int only) |
+| `Math.round(-2.5) == -2` (half toward +∞) | no round builtin | `floor(x + 0.5)` |
+| `"a" + 1 == "a1"` (coercion) | type error | explicit `str()`/`js_num_str()` conversion |
+| `parseInt("42px") == 42` (partial parse) | `parse_int` is strict | `js_parse_int` helper (traps instead of `NaN`) |
+| `"abc".slice(1, -1) == "b"` (negative/clamped) | `slice` traps out of bounds | `js_slice` / `js_substring` helpers |
+| `"banana".replace("na", "NA")` (first only) | `replace` replaces all | `js_replace_first` helper |
+| top-level statements run in order | needs `fn main()` | top-level statements become `main`; declarations stay outside |
+
 ### What converts today (Python)
 
 Functions and module structure:
@@ -160,6 +176,93 @@ parameter or return type is still ambiguous (the classic
 parameter type, because that would silently narrow the caller's
 contract.
 
+### What converts today (JavaScript)
+
+`language: "javascript"` (alias `"js"`). Differential testing runs
+the original under `node` (must be on `PATH`); conversion itself
+needs no Node.
+
+Functions and module structure:
+
+- Top-level `function` declarations (hoisting respected: calls may
+  precede definitions). No annotations exist in JS, so parameter
+  and return types are inferred from evidence (below).
+- Top-level `let`/`const` become globals; other top-level
+  statements become `fn main()` in source order. Using a global
+  before its declaration (temporal dead zone) is refused.
+- `const` bindings cannot be reassigned (refused at conversion);
+  `const` arrays may still be mutated element-wise, as in JS.
+
+Statements: `let`/`const` (multiple declarators), assignment and
+`+= -= *= /= %=` (plain variables and array indices), `++`/`--` as
+statements or `for` updates, `if/else`, `while`, `do/while`,
+classic `for`, `for-of` over arrays and strings, `return`,
+`break`, `continue`, blocks. Explicit semicolons are required;
+automatic semicolon insertion is refused rather than guessed.
+`continue` inside a `for` with an update clause is refused (the
+update would be skipped); use `while` with an explicit increment.
+
+Expressions: arithmetic (`+ - * / % **` with small literal
+exponent), `===`/`!==` and relational comparisons, `&&`/`||`/`!`
+on provably-boolean operands, template literals with `${...}`
+interpolation, string concatenation with JS coercion made
+explicit, array literals (homogeneous), indexing, `.length`,
+ternary is refused (rewrite as if/else).
+
+The number problem: JS has one `number` type, Ache has `int` and
+`float`. Inference is evidence-based and fail-closed:
+
+- Strong int evidence: `%`, array/string index position, integer
+  literal at a call site in the same file.
+- Float evidence: fractional/exponent literals, `/`, `Math.*`
+  float functions.
+- String evidence: string methods, comparison/concatenation with
+  string literals, string literal at a call site.
+- Weak evidence alone (`x * 2`, `x < 10`) does **not** prove
+  `int` — a JS caller may pass `1.5` — so
+  `function double(x) { return x * 2; }` is refused with
+  `ambiguous-type`. Mixed int+float evidence widens to `float`;
+  passing a float where an int was inferred is refused.
+
+Builtins and methods: `console.log` (any arity, space-joined,
+JS formatting), `console.error`, `parseInt` (radix supported),
+`parseFloat`, `String`/`Number`/`Boolean` (restricted, see
+refusals), `Number.isNaN/isFinite/isInteger`;
+`Math.floor/ceil/trunc/round/sqrt/abs/min/max/sign/pow` (small
+literal exponent), `Math.PI`, `Math.E`;
+string `.length`, `.indexOf/.lastIndexOf`, `.includes`,
+`.startsWith/.endsWith`, `.slice/.substring` (JS negative/clamp
+semantics), `.charAt`, `.charCodeAt` (byte semantics),
+`.toUpperCase/.toLowerCase`, `.trim`, `.split(sep)`, `.replace`
+(first occurrence), `.replaceAll`, `.repeat`, `.padStart/.padEnd`
+(single-character pad), `.concat`;
+array `.length`, `.push`, `.pop`, `.join` (string arrays),
+`.sort()` (string arrays only), `.reverse`.
+
+### JavaScript semantics traps (refused, not approximated)
+
+| Trap | Behavior |
+|---|---|
+| `==` / `!=` loose equality | Refused (`loose-equality`); use `===` / `!==`. `===` between provably different types folds to `false` |
+| Truthiness of computed values | Refused (`ambiguous-truthiness`); conditions must be boolean or a plain variable/literal of known type (`x !== 0`, `s.length > 0`). `&&`/`||` on non-booleans refused (JS returns an operand) |
+| `+` string coercion | Converted with explicit conversion when the other type is provable; arithmetic on strings/booleans otherwise refused |
+| Default `sort()` on numbers | Refused: JS sorts lexicographically (`[10, 9]` stays). Write the numeric loop. String arrays convert to `sort_strings` |
+| Bitwise `<< >> & | ^ ~` | Refused: JS bitwise is 32-bit, Ache ints are 64-bit |
+| Float `%` | Refused; integer remainder converts directly (same truncating semantics) |
+| `null` / `undefined` / `?.` / `??` | Refused; Ache has no null |
+| Objects, classes, `this`, `new` | Refused; no struct lowering for JS yet |
+| Closures, arrow functions, callbacks (`.map/.filter/...`) | Refused; lift to top-level functions, write explicit loops |
+| `async`/`await`, generators, `try/catch`, `switch`, labels | Refused with a named diagnostic |
+| `var`, hoisting, destructuring, spread, default/rest params | Refused |
+| Regex, `Date`, `JSON`, `Object.*`, `Array.*`, `eval` | Refused |
+| `Math.random`, `Math.log/exp/sin/...` | Refused (nondeterministic / no Ache builtin) |
+| Global `isNaN`/`isFinite` (coercing) | Refused; use `Number.isNaN` / `Number.isFinite` |
+| Array parameters/returns, `.includes/.indexOf/.slice` on arrays | Refused (`container-boundary`); arrays stay inside a function |
+| Out-of-bounds array index / `pop()` on empty | Converts, but Ache **traps** where JS yields `undefined` — guard indices |
+| `parseInt`/`parseFloat` with no digits | Converts, but the helper **traps** (exit 1) where JS yields `NaN` |
+| String indexing/length | Byte semantics; ASCII exact, non-ASCII differs from JS UTF-16 code units |
+| Number formatting | `js_num_str` matches JS for ordinary magnitudes; exponent-range formatting (≥1e21, <1e-6) may differ |
+
 ### What is refused, and why
 
 Every refusal is `{line, code, message}`. Common codes:
@@ -176,7 +279,10 @@ Every refusal is `{line, code, message}`. Common codes:
 | `reserved-name` | Name collides with an Ache builtin/keyword | Rename |
 | `int-range` | Literal outside int64 | Split the computation |
 | `syntax` | Source does not parse | Fix the source |
-| `unsupported-language` | Language not supported yet | Only `python` today |
+| `unsupported-language` | Language not supported yet | `python` and `javascript` today |
+| `loose-equality` | JS `==`/`!=` | Use `===`/`!==` |
+| `const-reassign` | Assignment to a JS `const` | Use `let` |
+| `unknown-name` | Undeclared variable | Declare it; implicit globals are not converted |
 
 ### Honest limits
 
@@ -210,7 +316,7 @@ Convert a library/dependency to Ache.
 
 Parameters:
 
-- `language` (string, required): `"python"` (alias `"py"`).
+- `language` (string, required): `"python"` (alias `"py"`) or `"javascript"` (alias `"js"`).
 - `code` (string, required): full source code.
 - `name` (string, optional): library name, for reporting.
 
@@ -282,8 +388,9 @@ Returns: `{topic, text}` or `{topics, text}`.
 
 The verification step: convert a program, run the original and
 the converted Ache, compare stdout and exit code byte for byte.
-The program needs a `__main__` driver (Python) so both sides
-execute the same workload.
+The program needs a driver so both sides execute the same
+workload: a `__main__` block (Python) or top-level statements
+(JavaScript, run under `node`).
 
 Parameters: `language`, `code` (both required).
 Returns: `{ok, identical, original: {rc, stdout, stderr},
@@ -335,11 +442,15 @@ c_bytes, build_ms}`.
 
 ## Samples
 
-`tools/ache-mcp/samples/` holds three small libraries used by the
-test suite: `numtheory.py` (recursion-free loops, lists, floor
-semantics), `textstats.py` (dicts, f-strings, string methods),
-`shapes.py` (class → struct + methods). Each converts in ~1 ms,
-passes check, and differential-tests identical.
+`tools/ache-mcp/samples/` holds small libraries used by the test
+suite. Python: `numtheory.py` (loops, lists, floor semantics),
+`textstats.py` (dicts, f-strings, string methods), `shapes.py`
+(class → struct + methods). JavaScript: `numtheory.js` (int/float
+inference, `%`, `Math.*`), `textstats.js` (template literals,
+string methods, `parseInt`/`parseFloat`), `arrays.js` (internal
+arrays, string sort, explicit numeric sort loop). Each converts
+in milliseconds, passes check, and differential-tests identical
+(Python vs CPython, JavaScript vs node).
 
 ## Testing
 
