@@ -6359,8 +6359,10 @@ static void gen_program(int prog) {
    in first-appearance order. Meta: source FNV-1a 64 hash (u64),
    node count varint. No file paths: same source produces identical
    bytes on any machine. Reader limits, enforced on pack too so a
-   packed module is never one the reader calls corrupt: AST depth
-   at most 512, at most 1,000,000 interned strings. */
+   packed module is never one the reader calls corrupt: at most
+   16 MiB in total, AST depth at most 512, at most 1,000,000
+   interned strings. */
+#define ACHE_MODULE_MAX_BYTES (16*1024*1024)
 #define ACHE_MODULE_MAX_AST_DEPTH 512
 #define ACHE_MODULE_MAX_STRINGS 1000000
 static uint32_t crc32_of(const unsigned char *p, size_t n) {
@@ -6394,6 +6396,11 @@ static void bvarint(Bytes *b, uint64_t v) {
         if (v) c |= 0x80;
         bput(b, &c, 1);
     } while (v);
+}
+static size_t varint_len(uint64_t v) {
+    size_t n = 1;
+    while (v >= 0x80) { v >>= 7; n++; }
+    return n;
 }
 /* string interning */
 typedef struct { const char *s; size_t n; } StrEnt;
@@ -6488,6 +6495,20 @@ static int pack_module(int prog, const char *out_path) {
     bvarint(&meta, (uint64_t)count_nodes(prog));
     Bytes *secs[3] = {&strs, &ast, &meta};
     uint32_t types[3] = {2, 1, 3};
+    /* The reader size limit is on packed bytes, not source bytes:
+       dense source packs several times larger than itself, so a
+       source inside its own limit can still exceed this one.
+       Refuse here, before any output file is touched, rather than
+       write a module the reader would reject. */
+    size_t total = 11; /* magic, version, flags, section count */
+    for (int i = 0; i < 3; i++)
+        total += 1 + varint_len(secs[i]->len) + 4 + secs[i]->len;
+    if (total > ACHE_MODULE_MAX_BYTES) {
+        fprintf(stderr,
+                "pack: module too large for .acheb (%zu bytes, limit %d)\n",
+                total, ACHE_MODULE_MAX_BYTES);
+        return 1;
+    }
     Bytes out = {0};
     static const unsigned char magic[8] = {0x89,'A','C','H','E',0x0D,0x0A,0x1A};
     bput(&out, magic, 8);
@@ -6932,29 +6953,102 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
     }
     return node;
 }
+/* Input budgets: a source file is at most 4 MiB by default and a
+   module at most 16 MiB (four times the default source cap).
+   Without a cap an endless input (/dev/zero, a pipe that never
+   closes) grows the buffer until the machine runs out of memory
+   instead of failing with a diagnostic. ACHE_MAX_SOURCE_BYTES
+   raises or lowers the source cap: a decimal byte count (the
+   parse_int grammar -- surrounding space/tab/CR/LF and one
+   leading '+' allowed), at least 1024, clamped to at most
+   16 MiB so the override cannot remove the protection. A
+   malformed or below-floor value is a usage error, never a
+   silent fall back to the default: an operator who wrote a
+   stricter cap must not quietly get a looser one. The raw value
+   is not echoed (it could carry terminal escapes). The mirror
+   mains in the compiler mirrors parse the same grammar and
+   must agree byte for byte; the module cap is fixed. */
+#define ACHE_SOURCE_MAX_DEFAULT ((size_t)4 * 1024 * 1024)
+#define ACHE_SOURCE_MAX_MIN ((size_t)1024)
+#define ACHE_SOURCE_MAX_CEILING ((size_t)16 * 1024 * 1024)
+static size_t source_limit(void) {
+    const char *e = getenv("ACHE_MAX_SOURCE_BYTES");
+    if (!e) return ACHE_SOURCE_MAX_DEFAULT;
+    const char *p = e;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (*p == '+') p++;
+    size_t v = 0;
+    int digits = 0;
+    while (*p >= '0' && *p <= '9') {
+        if (v < ACHE_SOURCE_MAX_CEILING) {
+            v = v * 10 + (size_t)(*p - '0');
+            if (v > ACHE_SOURCE_MAX_CEILING) v = ACHE_SOURCE_MAX_CEILING;
+        }
+        digits++;
+        p++;
+    }
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (!digits || *p || v < ACHE_SOURCE_MAX_MIN) {
+        fprintf(stderr, "error: invalid ACHE_MAX_SOURCE_BYTES "
+                        "(want decimal bytes from 1024 to 16777216)\n");
+        exit(2);
+    }
+    return v;
+}
+/* Report a read_whole_file failure: over the budget is its own
+   diagnostic naming the limit, anything else keeps the usual
+   perror form. Both are IO errors: exit 2, like every command. */
+static int report_read_error(const char *path, const char *kind,
+                             size_t limit) {
+    int e = errno;
+    if (e == EFBIG)
+        fprintf(stderr, "%s: %s too large (limit %zu bytes)\n",
+                path, kind, limit);
+    else { errno = e; perror(path); }
+    return 2;
+}
 /* Read a whole file by looping, so pipes, /proc and other
    non-seekable inputs work; a directory is a read error, not an
-   empty file. Returns NULL with errno set on failure, so it uses
-   the raw allocators, not the checked wrappers: undef the
-   routing macros for this one function, restore them after. */
+   empty file. At most limit bytes are accepted: the loop counts
+   as it streams and reads at most limit + 1 bytes in total, so an
+   over-limit input is rejected the moment the extra byte arrives
+   instead of being drained (an endless pipe is closed, not read
+   to exhaustion). The buffer never grows past limit + 2 (the
+   extra byte plus the terminating NUL). Returns NULL with errno
+   set on failure -- EFBIG when over the limit, distinct from IO
+   errors -- so it uses the raw allocators, not the checked
+   wrappers: undef the routing macros for this one function,
+   restore them after. */
 #undef malloc
 #undef realloc
-static unsigned char *read_whole_file(const char *path, size_t *out_len) {
+static unsigned char *read_whole_file(const char *path, size_t *out_len,
+                                      size_t limit) {
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
     size_t cap = 65536, n = 0;
+    if (cap > limit + 2) cap = limit + 2;
     unsigned char *buf = malloc(cap);
     if (!buf) { fclose(f); errno = ENOMEM; return 0; }
     for (;;) {
-        if (n + 32769 > cap) {
-            cap *= 2;
-            unsigned char *nb = realloc(buf, cap);
+        /* Room for one more chunk, but never past limit + 1 data
+           bytes: reading that one extra byte is how an exactly-
+           at-limit file (EOF next) is told from an over-limit
+           one, without reading any further. */
+        size_t want = limit + 1 - n;
+        if (want > 32768) want = 32768;
+        if (n + want + 1 > cap) {
+            size_t ncap = cap * 2;
+            if (ncap > limit + 2) ncap = limit + 2;
+            unsigned char *nb = realloc(buf, ncap);
             if (!nb) { free(buf); fclose(f); errno = ENOMEM; return 0; }
-            buf = nb;
+            buf = nb; cap = ncap;
         }
-        size_t r = fread(buf + n, 1, 32768, f);
+        size_t r = fread(buf + n, 1, want, f);
         n += r;
-        if (r < 32768) {
+        if (n > limit) {
+            free(buf); fclose(f); errno = EFBIG; return 0;
+        }
+        if (r < want) {
             if (ferror(f)) {
                 int e = errno ? errno : EIO;
                 free(buf); fclose(f); errno = e; return 0;
@@ -6971,8 +7065,8 @@ static unsigned char *read_whole_file(const char *path, size_t *out_len) {
 #define realloc xrealloc
 static int load_module(const char *path, int dump_ast) {
     size_t sz;
-    unsigned char *buf = read_whole_file(path, &sz);
-    if (!buf) { perror_escaped(path); return 2; } /* IO errors are 2, like every command */
+    unsigned char *buf = read_whole_file(path, &sz, ACHE_MODULE_MAX_BYTES);
+    if (!buf) return report_read_error(path, "module", ACHE_MODULE_MAX_BYTES);
     static const unsigned char magic[8] = {0x89,'A','C','H','E',0x0D,0x0A,0x1A};
     if (sz < 16 || memcmp(buf, magic, 8)) {
         print_escaped_str(stderr, path); fprintf(stderr, ": not an ache module (bad magic)\n"); return 1;
@@ -7226,9 +7320,9 @@ int main(int argc, char **argv) {
                 return 2;
             }
         }
-        size_t sz;
-        char *buf = (char *)read_whole_file(argv[2], &sz);
-        if (!buf) { perror_escaped(argv[2]); return 2; }
+        size_t sz, limit = source_limit();
+        char *buf = (char *)read_whole_file(argv[2], &sz, limit);
+        if (!buf) return report_read_error(argv[2], "source", limit);
         src = buf; srclen = sz; src_path = argv[2];
         lex_all();
         int prog = parse_program();
@@ -7238,9 +7332,9 @@ int main(int argc, char **argv) {
     }
     if (argc == 3 && !strcmp(argv[1], "info")) { int rc = load_module(argv[2], 0); return rc ? rc : finish_stdout(); }
     if (argc == 3 && !strcmp(argv[1], "dump")) { int rc = load_module(argv[2], 1); return rc ? rc : finish_stdout(); }
-    size_t sz;
-    char *buf = (char *)read_whole_file(argv[2], &sz);
-    if (!buf) { perror_escaped(argv[2]); return 2; }
+    size_t sz, limit = source_limit();
+    char *buf = (char *)read_whole_file(argv[2], &sz, limit);
+    if (!buf) return report_read_error(argv[2], "source", limit);
     src = buf; srclen = sz; src_path = argv[2];
     lex_all();
     if (!strcmp(argv[1], "lex")) {

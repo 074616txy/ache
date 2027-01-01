@@ -56,9 +56,14 @@ checksums before producing output.
 
 No file paths are stored.
 
-Limits: AST depth at most 512 and at most 1,000,000 interned
-strings. Readers reject modules past either limit as corrupt, and
-`pack` refuses to write one.
+Limits: a module is at most 16 MiB (16,777,216 bytes) in total,
+its AST depth is at most 512, and it holds at most 1,000,000
+interned strings. Readers reject a file past the size limit
+before parsing it and a module past either other limit as
+corrupt, and `pack` refuses to write a module past any of the
+three limits. The size limit is on the packed bytes, not the
+source: dense source packs larger than itself, so a source
+inside the source limit can still be refused by `pack` here.
 
 ## Tools
 

@@ -1196,7 +1196,9 @@ if [ "$(uname -s)" = "Linux" ]; then
     # huge file under a tight address-space limit exits 1 with a
     # diagnostic, never a bare segfault
     awk 'BEGIN{print "fn main() {"; for(i=0;i<500000;i++) print "print(1)"; print "}"}' > "$T/ache-big.ache"
-    rc=0; err=$( (ulimit -v 32768; exec $TO "$SEED" check "$T/ache-big.ache") 2>&1 >/dev/null ) || rc=$?
+    # 4.5 MB is past the default source budget; raise it so this
+    # still exercises the allocation failure, not the size cap
+    rc=0; err=$( (ulimit -v 32768; ACHE_MAX_SOURCE_BYTES=8388608; export ACHE_MAX_SOURCE_BYTES; exec $TO "$SEED" check "$T/ache-big.ache") 2>&1 >/dev/null ) || rc=$?
     [ $rc -eq 1 ] && [ "$err" = "error: out of memory" ] || { echo "FAIL seed oom rc=$rc err=$err"; exit 1; }
 fi
 # strcat/join/path_join size arithmetic is checked: la+lb+1 (and
