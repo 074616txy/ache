@@ -122,28 +122,6 @@ Section types:
   keyword, the callee of a call, the first token of a match arm
   or expression statement; the program node anchors at 1:1), so
   a diagnostic about a node points at that token.
-  `float`, `bool` or `string`. Context that needs
-  no types is checked too: `break`/`continue` only inside a
-  loop, no reserved builtin name in a binding position (fn,
-  struct, let, parameter, for variable, match binder) and no
-  primitive type name on a struct or enum, no duplicate type,
-  field, variant, function, global or parameter, no name
-  colliding across those declaration kinds, and every match
-  pattern is a wildcard, a literal
-  (optionally negated), or a variant with at most one binder,
-  with no duplicate arm. A `let` has one child (its
-  initializer) or two, the second being its type annotation
-  -- an ident naming `int`, `float`, `bool` or `string`, or
-  an array node holding one ident naming `int` or `string`
-  for `[int]` / `[string]`. Declaration names are never one
-  of the reserved words `map`, `Option`, `Result`, `Ok`,
-  `Err`, `void`, `never` or `array`; references may still
-  spell them. Readers reject anything else. Line and col
-  anchor the node at the token it was created for (a name, an
-  operator, a keyword, the callee of a call, the first token
-  of a match arm or expression statement; the program node
-  anchors at 1:1), so a diagnostic about a node points at
-  that token.
 - `2` strings: count varint, then each length varint + bytes,
   in first-appearance order. Lengths are byte counts; entries
   are raw bytes with no encoding validation. Entries are
@@ -172,6 +150,14 @@ node's token and fit in a signed 32-bit int; no end position or
 byte offset is stored.
 
 Node kinds, with the text each carries and its children:
+The `orpat` kind was appended after the existing kinds, so
+the module version stays 5: a reader that predates it rejects
+the kind as corrupt instead of misreading the tree. A match
+arm is `[pattern, body]` or `[pattern, body, guard]`; an
+`orpat` pattern holds two or more alternative patterns, and a
+constructor pattern's payload slot holds a nested pattern (a
+name, `_`, a literal, or an or of literals).
+
 
 | value | kind | text | children |
 |---|---|---|---|
@@ -203,7 +189,7 @@ Node kinds, with the text each carries and its children:
 | 25 | struct | name | `param`* fields, each with a type `ident` |
 | 26 | enum | name | `param`* variants, optional payload type `ident` |
 | 27 | match | - | scrutinee expression, `arm`* |
-| 28 | arm | - | pattern, value expression |
+| 28 | arm | - | pattern, value expression, optional guard expression |
 | 29 | break | - | - |
 | 30 | continue | - | - |
 | 31 | fntype | - | parameter types, return type |
@@ -211,10 +197,11 @@ Node kinds, with the text each carries and its children:
 | 33 | typeapp | name | type arguments |
 | 34 | trait | name | `fn` signature children |
 | 35 | impl | trait name | `ident` target, `fn` method children |
+| 36 | orpat | - | 2+ alternative patterns |
 
 Expression kinds are `call`, `field`, `index`, `bin`, `un`,
 `try`, `lambda`, `ident`, `int`, `float`, `string`, `bool`,
-`nil`, `array`, and `match`. Kind values above 35 are corrupt.
+`nil`, `array`, and `match`. Kind values above 36 are corrupt.
 The `"->"` param of a `fn` sits immediately before the body
 block and always carries its return type `ident`; struct fields
 always carry a type, enum variants and fn parameters may not,
