@@ -251,14 +251,25 @@ fn lex_all(src: string) {
                 two = slice(src, i, i + 2)
             }
             let ops2 = ["==", "!=", "<=", ">=", "&&", "||", "->", "=>",
-                        "?.", "..", "+=", "-=", "*=", "/=", "%=", "<<", ">>"]
+                        "?.", "..", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+                        "<<", ">>"]
             let mut matched = false
             for op in ops2 {
                 if op == two {
                     matched = true
                 }
             }
-            if matched {
+            // longest match first: <<= and >>= are single tokens,
+            // never << or >> followed by =
+            let mut three = ""
+            if i + 2 < n {
+                three = slice(src, i, i + 3)
+            }
+            if three == "<<=" || three == ">>=" {
+                push_tok("OP", line, scol, three)
+                i += 3
+                col += 3
+            } else if matched {
                 push_tok("OP", line, scol, two)
                 i += 2
                 col += 2
@@ -559,7 +570,8 @@ fn parse_level(level: int) -> int {
 fn parse_expr() -> int {
     let e = parse_level(10)
     if is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") ||
-       is_op("%=") {
+       is_op("%=") || is_op("&=") || is_op("|=") || is_op("^=") || is_op("<<=") ||
+       is_op(">>=") {
         depth_enter()
         let op = cur_text()
         tp += 1
@@ -1163,7 +1175,8 @@ fn infer(idx: int) -> int {
         // an assignment expression has the type of its target;
         // the checker already requires both sides to agree
         if op == "=" || op == "+=" || op == "-=" || op == "*=" ||
-           op == "/=" || op == "%=" {
+           op == "/=" || op == "%=" || op == "&=" || op == "|=" || op == "^=" ||
+           op == "<<=" || op == ">>=" {
             return a
         }
         if op == "+" && (a == 3 || b == 3) {
@@ -1699,7 +1712,8 @@ fn check_block(idx: int) {
 
 fn is_assign_op(op: string) -> bool {
     return op == "=" || op == "+=" || op == "-=" || op == "*=" ||
-           op == "/=" || op == "%="
+           op == "/=" || op == "%=" || op == "&=" || op == "|=" || op == "^=" ||
+           op == "<<=" || op == ">>="
 }
 
 fn builtin_arity(name: string) -> int {
@@ -2756,13 +2770,16 @@ fn check_expr_inner(idx: int) {
             if ta != 5 && tb != 5 && ta != tb && !promotes {
                 check_die("assignment type mismatch with", op)
             }
-            if len(op) == 2 && ta != 5 && ta != 0 && ta != 1 && ta != 3 {
+            if len(op) > 1 && ta != 5 && ta != 0 && ta != 1 && ta != 3 {
                 check_die("compound assignment needs a number or string with", op)
             }
-            if len(op) == 2 && op != "+=" && ta == 3 {
+            if len(op) > 1 && op != "+=" && ta == 3 {
                 check_die("only += works on strings, not", op)
             }
-            if op == "%=" && ta != 5 && ta != 0 {
+            // bitwise/shift compound assignment is int-only,
+            // like the binary operators it desugars to
+            if (op == "%=" || op == "&=" || op == "|=" || op == "^=" || op == "<<=" ||
+                op == ">>=") && ta != 5 && ta != 0 {
                 check_die("operator needs int operands:", op)
             }
             if op == "=" && nkind[a] == "ident" &&

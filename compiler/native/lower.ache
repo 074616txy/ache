@@ -1538,7 +1538,8 @@ fn bin_native(i: int) -> int {
     let a = nchild[i]
     let b = nnext[a]
     let op = ntext[i]
-    if op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" {
+    if op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" ||
+       op == "&=" || op == "|=" || op == "^=" || op == "<<=" || op == ">>=" {
         let mut k = 1
         let mut dest = 0
         let mut arr = 0
@@ -1608,7 +1609,9 @@ fn bin_native(i: int) -> int {
         if op != "=" {
             emit_mov_rr(rsi, rax)
             emit_mov_load_rbp(rdi, old)
-            combine(slice(op, 0, 1), k, k)
+            if op == "<<=" { combine("<<", k, k) }
+            else if op == ">>=" { combine(">>", k, k) }
+            else { combine(slice(op, 0, 1), k, k) }
         } else { emit_copy_value(k) }
         if nkind[a] == "field" {
             let val = save_result()

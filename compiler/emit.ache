@@ -251,14 +251,25 @@ fn lex_all(src: string) {
                 two = slice(src, i, i + 2)
             }
             let ops2 = ["==", "!=", "<=", ">=", "&&", "||", "->", "=>",
-                        "?.", "..", "+=", "-=", "*=", "/=", "%=", "<<", ">>"]
+                        "?.", "..", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+                        "<<", ">>"]
             let mut matched = false
             for op in ops2 {
                 if op == two {
                     matched = true
                 }
             }
-            if matched {
+            // longest match first: <<= and >>= are single tokens,
+            // never << or >> followed by =
+            let mut three = ""
+            if i + 2 < n {
+                three = slice(src, i, i + 3)
+            }
+            if three == "<<=" || three == ">>=" {
+                push_tok("OP", line, scol, three)
+                i += 3
+                col += 3
+            } else if matched {
                 push_tok("OP", line, scol, two)
                 i += 2
                 col += 2
@@ -559,7 +570,8 @@ fn parse_level(level: int) -> int {
 fn parse_expr() -> int {
     let e = parse_level(10)
     if is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") ||
-       is_op("%=") {
+       is_op("%=") || is_op("&=") || is_op("|=") || is_op("^=") || is_op("<<=") ||
+       is_op(">>=") {
         depth_enter()
         let op = cur_text()
         tp += 1
@@ -1166,7 +1178,8 @@ fn infer(idx: int) -> int {
         // an assignment expression has the type of its target;
         // the checker already requires both sides to agree
         if op == "=" || op == "+=" || op == "-=" || op == "*=" ||
-           op == "/=" || op == "%=" {
+           op == "/=" || op == "%=" || op == "&=" || op == "|=" || op == "^=" ||
+           op == "<<=" || op == ">>=" {
             return a
         }
         if op == "+" && (a == 3 || b == 3) {
@@ -1698,7 +1711,8 @@ fn check_block(idx: int) {
 
 fn is_assign_op(op: string) -> bool {
     return op == "=" || op == "+=" || op == "-=" || op == "*=" ||
-           op == "/=" || op == "%="
+           op == "/=" || op == "%=" || op == "&=" || op == "|=" || op == "^=" ||
+           op == "<<=" || op == ">>="
 }
 
 fn builtin_arity(name: string) -> int {
@@ -2759,13 +2773,16 @@ fn check_expr_inner(idx: int) {
             if ta != 5 && tb != 5 && ta != tb && !promotes {
                 check_die("assignment type mismatch with", op)
             }
-            if len(op) == 2 && ta != 5 && ta != 0 && ta != 1 && ta != 3 {
+            if len(op) > 1 && ta != 5 && ta != 0 && ta != 1 && ta != 3 {
                 check_die("compound assignment needs a number or string with", op)
             }
-            if len(op) == 2 && op != "+=" && ta == 3 {
+            if len(op) > 1 && op != "+=" && ta == 3 {
                 check_die("only += works on strings, not", op)
             }
-            if op == "%=" && ta != 5 && ta != 0 {
+            // bitwise/shift compound assignment is int-only,
+            // like the binary operators it desugars to
+            if (op == "%=" || op == "&=" || op == "|=" || op == "^=" || op == "<<=" ||
+                op == ">>=") && ta != 5 && ta != 0 {
                 check_die("operator needs int operands:", op)
             }
             if op == "=" && nkind[a] == "ident" &&
@@ -3431,7 +3448,8 @@ fn expr_has_effect(idx: int) -> bool {
     if kind == "bin" {
         let t = ntext[idx]
         if t == "=" || t == "/" || t == "%" || t == "+=" || t == "-=" ||
-           t == "*=" || t == "/=" || t == "%=" || t == "<<" || t == ">>" {
+           t == "*=" || t == "/=" || t == "%=" || t == "&=" || t == "|=" || t == "^=" ||
+           t == "<<=" || t == ">>=" || t == "<<" || t == ">>" {
             return true
         }
     }
@@ -4253,8 +4271,9 @@ fn gen_bin(idx: int, lt: string, rt: string) {
     // every other operator evaluates its operands left to right
     // into temporaries when the order is observable
     if lt == "" && args_need_seq(a) && op != "=" && op != "+=" &&
-       op != "-=" && op != "*=" && op != "/=" && op != "%=" && op != "&&" &&
-       op != "||" {
+       op != "-=" && op != "*=" && op != "/=" && op != "%=" && op != "&=" &&
+       op != "|=" && op != "^=" && op != "<<=" && op != ">>=" &&
+       op != "&&" && op != "||" {
         gen_arg_temps(a)
         gen_bin(idx, "_a0", "_a1")
         w("; })")
@@ -4332,7 +4351,8 @@ fn gen_bin(idx: int, lt: string, rt: string) {
         return
     }
     if (op == "+=" || op == "-=" || op == "*=" || op == "/=" ||
-        op == "%=") && nkind[a] == "index" {
+        op == "%=" || op == "&=" || op == "|=" || op == "^=" ||
+        op == "<<=" || op == ">>=") && nkind[a] == "index" {
         // the array, index, and current element evaluate exactly
         // once, in order, before the right side: reading the
         // element inside the arithmetic would leave its order
@@ -4349,15 +4369,17 @@ fn gen_bin(idx: int, lt: string, rt: string) {
               "const char* _v = ache_strcat(_o, ")
             gen_operand(b, rt)
             w("); ache_arr_set(_a, _i, (int64_t)(uintptr_t)_v); _v; })")
-        } else if infer(a) == 0 && op != "/=" && op != "%=" {
+        } else if infer(a) == 0 && op != "/=" && op != "%=" && op != "<<=" &&
+                  op != ">>=" {
             w("int64_t _o = ache_arr_get(_a, _i); " +
               "int64_t _v = (int64_t)((uint64_t)(_o) " + slice(op, 0, 1) +
               " (uint64_t)(")
             gen_operand(b, rt)
             w(")); ache_arr_set(_a, _i, _v); _v; })")
-        } else if infer(a) == 0 && (op == "/=" || op == "%=") {
-            if rt == "" && const_int(b) && const_val != 0 &&
-               const_val != -1 {
+        } else if infer(a) == 0 &&
+                  (op == "/=" || op == "%=" || op == "<<=" || op == ">>=") {
+            if (op == "/=" || op == "%=") && rt == "" && const_int(b) &&
+               const_val != 0 && const_val != -1 {
                 // a constant divisor other than 0/-1 can neither
                 // divide by zero nor overflow, so the trap check
                 // in ache_div/ache_mod is provably dead
@@ -4369,9 +4391,15 @@ fn gen_bin(idx: int, lt: string, rt: string) {
                 if op == "/=" {
                     w("int64_t _o = ache_arr_get(_a, _i); " +
                       "int64_t _v = ache_div(_o, ")
-                } else {
+                } else if op == "%=" {
                     w("int64_t _o = ache_arr_get(_a, _i); " +
                       "int64_t _v = ache_mod(_o, ")
+                } else if op == "<<=" {
+                    w("int64_t _o = ache_arr_get(_a, _i); " +
+                      "int64_t _v = ache_shl(_o, ")
+                } else {
+                    w("int64_t _o = ache_arr_get(_a, _i); " +
+                      "int64_t _v = ache_shr(_o, ")
                 }
                 gen_operand(b, rt)
                 w("); ache_arr_set(_a, _i, _v); _v; })")
@@ -4384,7 +4412,8 @@ fn gen_bin(idx: int, lt: string, rt: string) {
         }
         return
     }
-    if (op == "+=" || op == "-=" || op == "*=") && infer(a) == 0 {
+    if (op == "+=" || op == "-=" || op == "*=" || op == "&=" ||
+        op == "|=" || op == "^=") && infer(a) == 0 {
         w("({ int64_t _v = ")
         gen_operand(a, lt)
         w("; _v = (int64_t)((uint64_t)(_v) " + slice(op, 0, 1) +
@@ -4395,19 +4424,23 @@ fn gen_bin(idx: int, lt: string, rt: string) {
         w(" = _v; _v; })")
         return
     }
-    if (op == "/=" || op == "%=") && infer(a) == 0 {
+    if (op == "/=" || op == "%=" || op == "<<=" || op == ">>=") && infer(a) == 0 {
         w("({ int64_t _v = ")
         gen_operand(a, lt)
-        if rt == "" && const_int(b) && const_val != 0 &&
-           const_val != -1 {
+        if (op == "/=" || op == "%=") && rt == "" && const_int(b) &&
+           const_val != 0 && const_val != -1 {
             w("; _v = (_v " + slice(op, 0, 1) + " ")
             gen_const_int(const_val)
             w("); ")
         } else {
             if op == "/=" {
                 w("; _v = ache_div(_v, ")
-            } else {
+            } else if op == "%=" {
                 w("; _v = ache_mod(_v, ")
+            } else if op == "<<=" {
+                w("; _v = ache_shl(_v, ")
+            } else {
+                w("; _v = ache_shr(_v, ")
             }
             gen_operand(b, rt)
             w("); ")
