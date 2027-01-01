@@ -262,7 +262,7 @@ fn emit_svc() {
 // ---- the demo program ----
 
 fn build_code() {
-    let msg_off = text_off + 32
+    let msg_off = text_off + 36
     // write(1, msg, msg_len)
     emit_mov_imm(0, 1)
     emit_adrp(1, text_off + 4, msg_off)
@@ -326,7 +326,7 @@ fn push_string_cmd(cmd: int, header_size: int, s: string) {
 }
 
 fn build() {
-    let msg_off = text_off + 32
+    let msg_off = text_off + 36
     let symoff = linkedit_off
     let stroff = symoff + 16
     let strsize = 22
@@ -355,7 +355,7 @@ fn build() {
     push_segment("__TEXT", 0x100000000, 0x4000, 0, 0x4000,
         5, 5, 2)
     push_section("__text", "__TEXT", 0x100000000 + text_off,
-        32, text_off, 2, 0x80000400)
+        36, text_off, 2, 0x80000400)
     push_section("__cstring", "__TEXT", 0x100000000 + msg_off,
         msg_len, msg_off, 0, 2)
     // LC_SEGMENT_64 __LINKEDIT
