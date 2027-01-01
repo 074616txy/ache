@@ -2337,6 +2337,19 @@ reject "rsplit_once redefinition" 'fn rsplit_once(s: string, sep: string) -> int
 check_diff "$T/ache-reject.ache"
 reject "let shadows split_once" 'fn main() { let split_once = 1 print(split_once) }'
 check_diff "$T/ache-reject.ache"
+# every builtin name stays reserved (the seed dispatches on name
+# length; a name dropped from its length group would silently
+# become definable), and near-miss names stay definable
+for bn in print len push pop remove_at insert clear truncate swap read_file write_file arg arg_count byte_at slice eprint exit map_new map_get map_get_or map_has map_set map_len join split chr str parse_int starts_with contains index_of last_index_of index_of_from count is_digit is_alpha is_space is_upper is_lower is_hex_digit is_nan is_inf is_finite floor ceil sqrt ends_with replace repeat trim trim_chars pad_left pad_right upper lower map_keys parse_float str_float fields to_int to_float parse_int_or parse_float_or trim_start trim_end round trunc lines strip_prefix strip_suffix split_once rsplit_once env_get env_has append_file sort read_line read_stdin write_bytes make_executable now_ms monotonic_ms sleep_ms abs min max gcd lcm sort_strings reverse list_dir path_join path_dir path_base path_ext path_stem to_bytes from_bytes file_exists is_dir is_file file_size file_readable mkdir mkdir_all remove_file rename_file copy_file copy map_values read_bytes remove_dir; do
+    printf 'fn %s() -> int { return 1 }\nfn main() { print(1) }\n' "$bn" > "$T/ache-reserved.ache"
+    expect_fail 1 "builtin $bn redefined" "$SEED" check "$T/ache-reserved.ache" 2>/dev/null
+done
+printf '%s\n' 'fn printx() -> int { return 1 } fn prin() -> int { return 2 } fn map_getx() -> int { return 3 } fn main() { print(printx() + prin() + map_getx()) }' > "$T/ache-nearmiss.ache"
+"$SEED" emit-c "$T/ache-nearmiss.ache" > "$T/ache-nearmiss.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-nearmiss" "$T/ache-nearmiss.c"
+[ "$("$T/ache-nearmiss")" = "6" ] || { echo "FAIL near-miss builtin names"; exit 1; }
+check_diff "$T/ache-nearmiss.ache"
+emit_diff "$T/ache-nearmiss.ache"
 # for over an array snapshots the elements at entry: pushing inside
 # the body does not extend the iteration (and cannot make it endless),
 # and no other mutation in the body changes what the loop sees either.

@@ -822,12 +822,19 @@ static int global_lookup(const char *s, size_t n) {
     return gi >= 0 && gi < globals_visible ? gi : -1;
 }
 /* Variants are scoped to their enum: A.X and B.X are different variants. */
+/* Callers that need both the tag and the payload probe once
+   through variant_find and read variant_syms[i] (mut = tag,
+   ty = payload); variant_tag/variant_payload are the
+   single-question forms. */
+static int variant_find(const char *en, size_t enn, const char *s, size_t n) {
+    return sym_index_find(&variant_idx, variant_syms, nvariant_syms, en, enn, s, n);
+}
 static int variant_tag(const char *en, size_t enn, const char *s, size_t n) {
-    int i = sym_index_find(&variant_idx, variant_syms, nvariant_syms, en, enn, s, n);
+    int i = variant_find(en, enn, s, n);
     return i >= 0 ? variant_syms[i].mut : -1;
 }
 static int variant_payload(const char *en, size_t enn, const char *s, size_t n) {
-    int i = sym_index_find(&variant_idx, variant_syms, nvariant_syms, en, enn, s, n);
+    int i = variant_find(en, enn, s, n);
     return i >= 0 ? variant_syms[i].ty : TY_UNKNOWN;
 }
 static int struct_arity(const char *s, size_t n) {
@@ -841,8 +848,11 @@ static int type_of_name(const char *s, size_t n) {
     if (n==5 && !strncmp(s,"float",5)) return TY_FLOAT;
     if (n==4 && !strncmp(s,"bool",4)) return TY_BOOL;
     if (n==6 && !strncmp(s,"string",6)) return TY_STR;
-    if (is_struct(s, n)) return TY_STRUCT;
-    if (is_enum(s, n)) return TY_ENUM;
+    /* one index probe, not two: arity >= 0 is a struct, -2 an
+       enum, -1 neither (see register_structs) */
+    { int arity = struct_arity(s, n);
+      if (arity >= 0) return TY_STRUCT;
+      if (arity == -2) return TY_ENUM; }
     return TY_UNKNOWN;
 }
 static int child_at(int idx, int k) {
@@ -1999,11 +2009,12 @@ static void gen_expr(int idx) {
                     printf("; fflush(stdout); fprintf(stderr, \"%s\\n\", _ache_eprint_v); })", fmt);
                 }
             } else if (nodes[f].kind == N_FIELD) {
-                int pt = variant_payload(nodes[nodes[f].child].s, nodes[nodes[f].child].n, nodes[f].s, nodes[f].n);
+                int vi = variant_find(nodes[nodes[f].child].s, nodes[nodes[f].child].n, nodes[f].s, nodes[f].n);
+                int pt = vi >= 0 ? variant_syms[vi].ty : TY_UNKNOWN;
                 const char *field = pt==TY_FLOAT ? "f" : pt==TY_STR ? "s" : "i";
                 printf("((ache_u_%.*s){%d, {.%s = ",
                        (int)nodes[nodes[f].child].n, nodes[nodes[f].child].s,
-                       variant_tag(nodes[nodes[f].child].s, nodes[nodes[f].child].n, nodes[f].s, nodes[f].n), field);
+                       vi >= 0 ? variant_syms[vi].mut : -1, field);
                 gen_expr(nodes[f].next);
                 printf("}})");
             } else if (nodes[f].kind == N_IDENT && is_struct(nodes[f].s, nodes[f].n)) {
@@ -3044,9 +3055,10 @@ static void check_expr(int idx) {
                 int base = nodes[f].child;
                 if (nodes[base].kind != N_IDENT || !is_enum(nodes[base].s, nodes[base].n))
                     check_die("unknown variant", nodes[f].s, nodes[f].n);
-                if (variant_tag(nodes[base].s, nodes[base].n, nodes[f].s, nodes[f].n) < 0)
+                int vi = variant_find(nodes[base].s, nodes[base].n, nodes[f].s, nodes[f].n);
+                if (vi < 0)
                     check_die("unknown variant", nodes[f].s, nodes[f].n);
-                int pt = variant_payload(nodes[base].s, nodes[base].n, nodes[f].s, nodes[f].n);
+                int pt = variant_syms[vi].ty;
                 int nargs = 0;
                 for (int a = nodes[f].next; a >= 0; a = nodes[a].next) { check_expr(a); nargs++; }
                 if (pt == TY_VOID)
@@ -3286,7 +3298,7 @@ static void check_expr(int idx) {
                 };
                 int bi = -1;
                 for (int i = 0; builtins[i].name; i++)
-                    if (strlen(builtins[i].name) == n && !strncmp(name, builtins[i].name, n)) bi = i;
+                    if (strlen(builtins[i].name) == n && !strncmp(name, builtins[i].name, n)) { bi = i; break; }
                 if (bi < 0) check_die("undefined function", name, n);
                 if (nargs != builtins[bi].nargs)
                     check_die("wrong argument count for", name, n);
@@ -3481,26 +3493,28 @@ static void register_structs(int prog) {
         }
     }
 }
+/* Every user-function call and every declaration asks this, so
+   it must not scan all 86 names (with a strlen each) to answer
+   "no": dispatch on length first, then memcmp only the names
+   of that length. The name set is exactly the one the old
+   table listed; the self-hosted checker keeps its own copy. */
 static int is_builtin_name(const char *s, size_t n) {
-    static const char *names[] = {
-        "print","len","push","pop","remove_at","insert","clear","truncate","swap","read_file","write_file","arg","arg_count",
-        "byte_at", "slice", "eprint", "exit", "map_new", "map_get", "map_get_or", "map_has", "map_set", "map_len", "join", "split", "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with", "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right", "upper", "lower", "map_keys", "parse_float", "str_float", "fields", "to_int", "to_float", "parse_int_or", "parse_float_or",
-        "trim_start", "trim_end",
-        "round", "trunc",
-        "lines",
-        "strip_prefix", "strip_suffix",
-        "split_once", "rsplit_once",
-        "env_get","env_has","append_file","sort","read_line","read_stdin",
-        "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
-        "abs","min","max","gcd","lcm","sort_strings","reverse","list_dir",
-        "path_join","path_dir","path_base","path_ext","path_stem",
-        "to_bytes", "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
-        "file_readable", "mkdir", "mkdir_all", "remove_file", "rename_file",
-        "copy_file", "copy", "map_values", "read_bytes", "remove_dir",0
-    };
-    for (int i = 0; names[i]; i++)
-        if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
-    return 0;
+    switch (n) {
+        case 3: return !memcmp(s, "len", 3) || !memcmp(s, "pop", 3) || !memcmp(s, "arg", 3) || !memcmp(s, "chr", 3) || !memcmp(s, "str", 3) || !memcmp(s, "abs", 3) || !memcmp(s, "min", 3) || !memcmp(s, "max", 3) || !memcmp(s, "gcd", 3) || !memcmp(s, "lcm", 3);
+        case 4: return !memcmp(s, "push", 4) || !memcmp(s, "swap", 4) || !memcmp(s, "exit", 4) || !memcmp(s, "join", 4) || !memcmp(s, "ceil", 4) || !memcmp(s, "sqrt", 4) || !memcmp(s, "trim", 4) || !memcmp(s, "sort", 4) || !memcmp(s, "copy", 4);
+        case 5: return !memcmp(s, "print", 5) || !memcmp(s, "clear", 5) || !memcmp(s, "slice", 5) || !memcmp(s, "split", 5) || !memcmp(s, "count", 5) || !memcmp(s, "floor", 5) || !memcmp(s, "upper", 5) || !memcmp(s, "lower", 5) || !memcmp(s, "round", 5) || !memcmp(s, "trunc", 5) || !memcmp(s, "lines", 5) || !memcmp(s, "mkdir", 5);
+        case 6: return !memcmp(s, "insert", 6) || !memcmp(s, "eprint", 6) || !memcmp(s, "is_nan", 6) || !memcmp(s, "is_inf", 6) || !memcmp(s, "repeat", 6) || !memcmp(s, "fields", 6) || !memcmp(s, "to_int", 6) || !memcmp(s, "now_ms", 6) || !memcmp(s, "is_dir", 6);
+        case 7: return !memcmp(s, "byte_at", 7) || !memcmp(s, "map_new", 7) || !memcmp(s, "map_get", 7) || !memcmp(s, "map_has", 7) || !memcmp(s, "map_set", 7) || !memcmp(s, "map_len", 7) || !memcmp(s, "replace", 7) || !memcmp(s, "env_get", 7) || !memcmp(s, "env_has", 7) || !memcmp(s, "reverse", 7) || !memcmp(s, "is_file", 7);
+        case 8: return !memcmp(s, "truncate", 8) || !memcmp(s, "contains", 8) || !memcmp(s, "index_of", 8) || !memcmp(s, "is_digit", 8) || !memcmp(s, "is_alpha", 8) || !memcmp(s, "is_space", 8) || !memcmp(s, "is_upper", 8) || !memcmp(s, "is_lower", 8) || !memcmp(s, "pad_left", 8) || !memcmp(s, "map_keys", 8) || !memcmp(s, "to_float", 8) || !memcmp(s, "trim_end", 8) || !memcmp(s, "sleep_ms", 8) || !memcmp(s, "list_dir", 8) || !memcmp(s, "path_dir", 8) || !memcmp(s, "path_ext", 8) || !memcmp(s, "to_bytes", 8);
+        case 9: return !memcmp(s, "remove_at", 9) || !memcmp(s, "read_file", 9) || !memcmp(s, "arg_count", 9) || !memcmp(s, "parse_int", 9) || !memcmp(s, "is_finite", 9) || !memcmp(s, "ends_with", 9) || !memcmp(s, "pad_right", 9) || !memcmp(s, "str_float", 9) || !memcmp(s, "read_line", 9) || !memcmp(s, "path_join", 9) || !memcmp(s, "path_base", 9) || !memcmp(s, "path_stem", 9) || !memcmp(s, "file_size", 9) || !memcmp(s, "mkdir_all", 9) || !memcmp(s, "copy_file", 9);
+        case 10: return !memcmp(s, "write_file", 10) || !memcmp(s, "map_get_or", 10) || !memcmp(s, "trim_chars", 10) || !memcmp(s, "trim_start", 10) || !memcmp(s, "split_once", 10) || !memcmp(s, "read_stdin", 10) || !memcmp(s, "from_bytes", 10) || !memcmp(s, "map_values", 10) || !memcmp(s, "read_bytes", 10) || !memcmp(s, "remove_dir", 10);
+        case 11: return !memcmp(s, "starts_with", 11) || !memcmp(s, "parse_float", 11) || !memcmp(s, "rsplit_once", 11) || !memcmp(s, "append_file", 11) || !memcmp(s, "write_bytes", 11) || !memcmp(s, "file_exists", 11) || !memcmp(s, "remove_file", 11) || !memcmp(s, "rename_file", 11);
+        case 12: return !memcmp(s, "is_hex_digit", 12) || !memcmp(s, "parse_int_or", 12) || !memcmp(s, "strip_prefix", 12) || !memcmp(s, "strip_suffix", 12) || !memcmp(s, "monotonic_ms", 12) || !memcmp(s, "sort_strings", 12);
+        case 13: return !memcmp(s, "last_index_of", 13) || !memcmp(s, "index_of_from", 13) || !memcmp(s, "file_readable", 13);
+        case 14: return !memcmp(s, "parse_float_or", 14);
+        case 15: return !memcmp(s, "make_executable", 15);
+        default: return 0;
+    }
 }
 static int block_returns(int idx);
 /* A literal true/false condition, spelled as the parser stores it. */
