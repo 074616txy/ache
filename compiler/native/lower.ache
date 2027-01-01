@@ -714,9 +714,6 @@ fn call_native(i: int, stmt_pos: int) -> int {
     if sid > 0 && name_is_var(name) == 0 {
         return struct_ctor_native(i, sid)
     }
-    if find_enum(name) > 0 && name_is_var(name) == 0 {
-        fail_native("enum constructor needs a variant " + name)
-    }
     let mut p = nnext[f]
     let mut nargs = 0
     let mut q = p
