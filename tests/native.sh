@@ -2489,4 +2489,104 @@ compile_budget longlit.ache longlit.bin 3
 timeout 30 env -i PATH=/none ./longlit.bin >"$tmp/actual.out"
 cmp "$tmp/longlit.expected" "$tmp/actual.out"
 echo "PASS native long-literal compile is not quadratic"
+# Runtime traps print the C backend's exact message and exit
+# code, not one generic native message: division by zero and
+# overflow, modulo by zero, shift range, slice/byte/chr range,
+# abs overflow, arg range, and array index (the getter's
+# message carries the index and length, the setter's is plain,
+# a compound assignment traps through the getter). Each probe
+# is compared against the C reference on stdout, stderr and
+# exit status; stdout written before the trap is preserved.
+cat >trapdiv.ache <<'EOF'
+fn main() -> int { print(1) print(5 / 0) return 0 }
+EOF
+map_probe trapdiv 1
+cat >trapmod.ache <<'EOF'
+fn main() -> int { print(5 % 0) return 0 }
+EOF
+map_probe trapmod 1
+cat >trapdivovf.ache <<'EOF'
+fn main() -> int {
+    let mn = -9223372036854775807 - 1
+    print(mn / -1)
+    return 0
+}
+EOF
+map_probe trapdivovf 1
+cat >trapshift.ache <<'EOF'
+fn main() -> int { print(1 << 64) return 0 }
+EOF
+map_probe trapshift 1
+cat >trapshiftneg.ache <<'EOF'
+fn main() -> int { print(8 >> -1) return 0 }
+EOF
+map_probe trapshiftneg 1
+cat >trapslice.ache <<'EOF'
+fn main() -> int { print(slice("hello", 0, 99)) return 0 }
+EOF
+map_probe trapslice 1
+cat >trapbyte.ache <<'EOF'
+fn main() -> int { print(byte_at("ab", 2)) return 0 }
+EOF
+map_probe trapbyte 1
+cat >trapchr.ache <<'EOF'
+fn main() -> int { print(chr(256)) return 0 }
+EOF
+map_probe trapchr 1
+cat >trapabs.ache <<'EOF'
+fn main() -> int {
+    print(abs(-9223372036854775807 - 1))
+    return 0
+}
+EOF
+map_probe trapabs 1
+cat >trapindex.ache <<'EOF'
+fn main() -> int {
+    let a = [1, 2, 3]
+    print(a[5])
+    return 0
+}
+EOF
+map_probe trapindex 1
+cat >trapindexneg.ache <<'EOF'
+fn main() -> int {
+    let a = [1, 2, 3]
+    print(a[0 - 2])
+    return 0
+}
+EOF
+map_probe trapindexneg 1
+cat >trapindexset.ache <<'EOF'
+fn main() -> int {
+    let mut a = [1, 2]
+    a[-1] = 9
+    return 0
+}
+EOF
+map_probe trapindexset 1
+cat >trapindexcompound.ache <<'EOF'
+fn main() -> int {
+    let mut a = [1, 2]
+    a[5] += 1
+    return 0
+}
+EOF
+map_probe trapindexcompound 1
+cat >traparg.ache <<'EOF'
+fn main() -> int { print(arg(99)) return 0 }
+EOF
+timeout 30 env -i PATH=/none ./N3 traparg.ache traparg.bin
+"$tmp/seed" emit-c traparg.ache >traparg.c
+cc -O1 traparg.c -o traparg.ref
+probe_status=0
+timeout 30 env -i PATH=/none ./traparg.bin only \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
+probe_ref_status=0
+timeout 30 env -i PATH=/none ./traparg.ref only \
+    >"$tmp/reference.out" 2>"$tmp/reference.err" || probe_ref_status=$?
+[[ $probe_status == 1 && $probe_ref_status == 1 ]]
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+printf 'arg index out of bounds\n' | cmp - "$tmp/actual.err"
+echo "PASS native trap messages match C reference"
 echo "ALL NATIVE TESTS PASS"
