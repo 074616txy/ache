@@ -757,7 +757,9 @@ fn parse_annotation() -> int {
         let col = tcol[tp]
         tp += 1
         let name = expect_ident()
-        let node = new_node_at("array", "", line, col)
+        let node = new_node("array", "")
+        nline[node] = line
+        ncol[node] = col
         add_child(node, new_node("ident", name))
         expect_op("]")
         return node
