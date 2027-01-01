@@ -1,0 +1,32 @@
+// Method calls are sugar: recv.name(args) means name(recv, args),
+// for builtins and user functions alike. There is no dispatch:
+// the receiver simply becomes the first argument.
+struct User {
+    name: string,
+    age: int
+}
+
+fn label(u: User) -> string {
+    return u.name + " (" + str(u.age) + ")"
+}
+
+fn adult(u: User) -> bool {
+    return u.age >= 18
+}
+
+fn main() {
+    let names = ["ada", "bo", "cy"]
+    print(names.join(", "))
+    print(names.len())
+    let mut xs = [3, 1, 2]
+    xs.push(4)
+    xs.sort()
+    print(xs[0] + xs[3])
+    let s = "  Ache Lang  "
+    print(s.trim().lower())
+    print(s.contains("Lang"))
+    let ada = User("ada", 36)
+    print(ada.label())
+    print(ada.adult())
+    print("ache".upper().repeat(2))
+}
