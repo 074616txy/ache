@@ -6844,7 +6844,7 @@ for pe_m in lex parse check emit; do
 done
 rm -f "$pe_nul"
 pe_big=$(printf "$T/ache-pe-big\033.ache")
-{ printf "//'; head -c 2000 /dev/zero | tr '\0' x; printf '\nfn main() {}\n"; } > "$pe_big"
+{ printf '//'; head -c 2000 /dev/zero | tr '\0' x; printf '\nfn main() {}\n'; } > "$pe_big"
 pe_rc=0; ACHE_MAX_SOURCE_BYTES=1024 "$SEED" check "$pe_big" > $T/ache-pe.out 2> $T/ache-pe.err || pe_rc=$?
 [ $pe_rc -eq 2 ] && [ "$(cat $T/ache-pe.err)" = "$T/ache-pe-big\x1b.ache: source too large (limit 1024 bytes)" ] || { echo "FAIL path-esc seed too large rc=$pe_rc"; exit 1; }
 for pe_m in lex parse check emit; do
