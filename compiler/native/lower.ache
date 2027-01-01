@@ -309,7 +309,7 @@ fn check_decl_name(name: string) {
         let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
+                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "to_int", "to_float", "ends_with",
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "upper", "lower",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
