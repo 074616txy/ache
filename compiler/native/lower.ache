@@ -262,6 +262,22 @@ fn bin_native(i: int) -> int {
     return combine(op, left)
 }
 
+// Arity of every builtin dispatched below; -1 for user functions.
+// Checked before any argument is lowered, so a wrong-arity call
+// rejects cleanly instead of reading an unset argument register.
+fn native_arity(name: string) -> int {
+    if name == "arg_count" { return 0 }
+    if name == "len" || name == "str" || name == "chr" ||
+       name == "is_digit" || name == "arg" || name == "read_file" ||
+       name == "make_executable" || name == "exit" || name == "print" ||
+       name == "eprint" || name == "lower" { return 1 }
+    if name == "push" || name == "byte_at" || name == "contains" ||
+       name == "index_of" || name == "write_bytes" || name == "split" ||
+       name == "join" { return 2 }
+    if name == "slice" || name == "replace" { return 3 }
+    return -1
+}
+
 // Builtins used by the compiler. The upstream parser only needs
 // split("", ",") and join(parts, ""); do not generalize these cases.
 fn call_native(i: int) -> int {
@@ -273,6 +289,8 @@ fn call_native(i: int) -> int {
     let mut q = p
     while q >= 0 { nargs += 1 q = nnext[q] }
     if nargs > 6 { fail_native("more than six arguments") }
+    let want = native_arity(name)
+    if want >= 0 && want != nargs { fail_native("arity " + name) }
     let first = next_slot
     next_slot += nargs
     let mut j = 0
@@ -332,7 +350,7 @@ fn call_native(i: int) -> int {
         else { emit_mov_imm32(rsi, 2) }
         emit_call(rt[24])
     } else if name == "split" {
-        if nargs != 2 || ntext[nnext[f]] != "\"\"" || ntext[nnext[nnext[f]]] != "\",\"" {
+        if ntext[nnext[f]] != "\"\"" || ntext[nnext[nnext[f]]] != "\",\"" {
             fail_native("split outside compiler subset")
         }
         // split("", ",") is the empty array, as in the C backend;
@@ -340,7 +358,7 @@ fn call_native(i: int) -> int {
         emit_call(rt[18])
         return 4
     } else if name == "join" {
-        if nargs != 2 || ntext[nnext[nnext[f]]] != "\"\"" { fail_native("nonempty separator") }
+        if ntext[nnext[nnext[f]]] != "\"\"" { fail_native("nonempty separator") }
         emit_call(rt[25])
         return 2
     } else {
