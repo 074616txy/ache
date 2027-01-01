@@ -11,6 +11,7 @@ the same server. See docs/mcp.md for the full manual.
 import json
 import os
 import resource
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -297,8 +298,17 @@ def tool_differential_test(a):
                 "diagnostics": conv["diagnostics"]}
     with tempfile.TemporaryDirectory(prefix="ache-mcp-") as d:
         if lang in ("javascript", "js"):
+            node = os.environ.get("ACHE_NODE") or \
+                shutil.which("node")
+            if not node:
+                return {"ok": False, "stage": "runtime",
+                        "diagnostics": [{
+                            "line": 0, "code": "runtime-unavailable",
+                            "message": "node not found on PATH; "
+                                       "cannot differential-test "
+                                       "javascript (set ACHE_NODE)"}]}
             orig_path = os.path.join(d, "orig.js")
-            argv = ["node", orig_path]
+            argv = [node, "--jitless", orig_path]
         else:
             orig_path = os.path.join(d, "orig.py")
             argv = [sys.executable, orig_path]
@@ -308,8 +318,8 @@ def tool_differential_test(a):
         # before running; the Python/Ache limit OOMs it.
         orig = run_limited(
             argv, timeout=30, cwd=d,
-            as_limit=(8 << 30) if argv[0] == "node"
-            else (1 << 30))
+            as_limit=(8 << 30)
+            if argv[0].endswith("node") else (1 << 30))
     conv_run = tool_run_ache({"code": conv["ache_code"]})
     same = orig["stdout"] == conv_run.get("stdout") and \
         orig["rc"] == conv_run.get("rc")

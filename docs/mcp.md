@@ -122,7 +122,7 @@ helpers:
 
 | JavaScript | Ache default | Converted |
 |---|---|---|
-| `console.log(3.0)` → `3` | `print(3.0)` → `3` via `%g`, but `str_float(3.0)` → `3.0` | `js_num_str` (shortest round-trip, trailing `.0` stripped) |
+| `console.log(3.0)` → `3`, `1e20` plain, `1e-7` exponent | `str_float` is Python-style (`3.0`, `1e+20`, `1e-07`) | `js_num_str` (full ECMAScript Number::toString reformatting) |
 | `console.log(true)` → `true` | `print(true)` → `1` | `js_bool_str` |
 | `7 / 2 == 3.5` (always float) | `7 / 2 == 3` | `(7 * 1.0 / 2)` |
 | `-7 % 2 == -1` (truncating) | same | direct `%` (int only) |
@@ -164,7 +164,7 @@ expressions are refused (rewrite as if/else).
 
 Builtins and methods: `print` (single argument), `len`, `str`,
 `int`, `float`, `abs`, `min`/`max` (two args), `chr`, `ord`;
-`.append`, `.pop()`, `.keys()`, `.split()` / `.split(sep)`,
+`.append`, `.pop()`, `.keys()`, `.split()` / `.split(sep)` (variable initializer only, empty-receiver fixup),
 `.join`, `.upper`, `.lower`, `.strip`, `.startswith`, `.endswith`,
 `.replace`, `.find`, `.count`, `.sort()`.
 
@@ -179,8 +179,9 @@ contract.
 ### What converts today (JavaScript)
 
 `language: "javascript"` (alias `"js"`). Differential testing runs
-the original under `node` (must be on `PATH`); conversion itself
-needs no Node.
+the original under `node --jitless` (must be on `PATH`, or set
+`ACHE_NODE`; missing node returns a `runtime-unavailable`
+diagnostic); conversion itself needs no Node.
 
 Functions and module structure:
 
@@ -233,7 +234,7 @@ literal exponent), `Math.PI`, `Math.E`;
 string `.length`, `.indexOf/.lastIndexOf`, `.includes`,
 `.startsWith/.endsWith`, `.slice/.substring` (JS negative/clamp
 semantics), `.charAt`, `.charCodeAt` (byte semantics),
-`.toUpperCase/.toLowerCase`, `.trim`, `.split(sep)`, `.replace`
+`.toUpperCase/.toLowerCase`, `.trim`, `.split(sep)` (variable initializer only, empty-receiver fixup), `.replace`
 (first occurrence), `.replaceAll`, `.repeat`, `.padStart/.padEnd`
 (single-character pad), `.concat`;
 array `.length`, `.push`, `.pop`, `.join` (string arrays),
@@ -263,7 +264,9 @@ array `.length`, `.push`, `.pop`, `.join` (string arrays),
 | Out-of-bounds array index / `pop()` on empty | Converts, but Ache **traps** where JS yields `undefined` — guard indices |
 | `parseInt`/`parseFloat` with no digits | Converts, but the helper **traps** (exit 1) where JS yields `NaN` |
 | String indexing/length | Byte semantics; ASCII exact, non-ASCII differs from JS UTF-16 code units |
-| Number formatting | `js_num_str` matches JS for ordinary magnitudes; exponent-range formatting (≥1e21, <1e-6) may differ |
+| Number formatting | `js_num_str` implements ECMAScript formatting (plain 1e-6 ≤ \|x\| < 1e21, exponent outside, `-0` → `0`) |
+| String ordering `<` | Refused (UTF-16 code-unit order vs bytes) |
+| Integer literals beyond 2^53-1 | Refused (`int-range`); already rounded in JS |
 
 ### What is refused, and why
 
