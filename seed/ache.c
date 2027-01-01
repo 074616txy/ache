@@ -5204,13 +5204,10 @@ static void init_walk(int idx) {
             break;
         }
         case N_LAMBDA:
-            /* Lambdas are not supported yet and check_expr rejects
-               them without checking the body (its parameters are
-               untyped binders); walking it here would report a
-               parameter shadowing a later global as
-               used-before-initialization and hide the real
-               diagnostic. Revisit when function values land: the
-               body then needs its parameters in scope. */
+            /* A lambda body runs when called, not at creation, so
+               globals it names are read at call time; walking it here
+               would report a later global as used before
+               initialization even when the call happens after. */
             break;
         case N_PARAM: case N_INT: case N_FLOAT: case N_STRING:
         case N_BOOL: case N_NIL: case N_BREAK: case N_CONTINUE:
@@ -8154,6 +8151,21 @@ static int loader_type_shape(int c, int annotation_only) {
         return inner >= 0 && nodes[inner].next < 0 &&
                loader_scalar_ident(inner);
     }
+    if (nodes[c].kind == N_FNTYPE) {
+        int ret = -1;
+        for (int ch = nodes[c].child; ch >= 0; ch = nodes[ch].next) {
+            if (nodes[ch].kind == N_PARAM) {
+                if (ret >= 0 || nodes[ch].n != 2 ||
+                    strncmp(nodes[ch].s, "->", 2)) return 0;
+                ret = nodes[ch].child;
+            } else if (!loader_type_shape(ch, 1) &&
+                       !(nodes[ch].kind == N_FNTYPE)) return 0;
+        }
+        return ret >= 0 && (loader_type_shape(ret, 1) ||
+               nodes[ret].kind == N_FNTYPE ||
+               (nodes[ret].kind == N_IDENT && nodes[ret].n == 4 &&
+                !strncmp(nodes[ret].s, "void", 4)));
+    }
     if (nodes[c].kind == N_CALL) {
         int f = nodes[c].child;
         if (f < 0 || nodes[f].kind != N_IDENT) return 0;
@@ -8172,7 +8184,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
     if (depth > ACHE_MODULE_MAX_AST_DEPTH) { fprintf(stderr, "corrupt .acheb: nesting too deep\n"); exit(1); }
     if (r->at >= r->len) { fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1); }
     int kind = r->p[r->at++];
-    if (kind > N_CONTINUE) { fprintf(stderr, "corrupt .acheb: bad node kind %d\n", kind); exit(1); }
+    if (kind > N_FNTYPE) { fprintf(stderr, "corrupt .acheb: bad node kind %d\n", kind); exit(1); }
     /* pack writes a program root, a mut flag (0 or 1, and 1 only
        on a let), and 1-based positions that fit the int fields
        they are read back into. Anything else is not a module
@@ -8438,7 +8450,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
             [N_UN]=1,[N_TRY]=1,[N_LAMBDA]=1,[N_IDENT]=0,[N_INT]=0,
             [N_FLOAT]=0,[N_STRING]=0,[N_BOOL]=0,[N_NIL]=0,[N_ARRAY]=0,
             [N_STRUCT]=0,[N_ENUM]=0,[N_MATCH]=2,[N_ARM]=2,
-            [N_BREAK]=0,[N_CONTINUE]=0 };
+            [N_BREAK]=0,[N_CONTINUE]=0,[N_FNTYPE]=1 };
         static const int max_kids[] = {
             [N_PROGRAM]=-1,[N_USE]=-1,[N_FN]=-1,[N_PARAM]=1,[N_BLOCK]=-1,
             [N_LET]=2,[N_IF]=3,[N_FOR]=2,[N_WHILE]=2,[N_RETURN]=1,
@@ -8446,7 +8458,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
             [N_UN]=1,[N_TRY]=1,[N_LAMBDA]=-1,[N_IDENT]=0,[N_INT]=0,
             [N_FLOAT]=0,[N_STRING]=0,[N_BOOL]=0,[N_NIL]=0,[N_ARRAY]=-1,
             [N_STRUCT]=-1,[N_ENUM]=-1,[N_MATCH]=-1,[N_ARM]=2,
-            [N_BREAK]=0,[N_CONTINUE]=0 };
+            [N_BREAK]=0,[N_CONTINUE]=0,[N_FNTYPE]=-1 };
         int bad = kids < (uint64_t)min_kids[kind] ||
                   (max_kids[kind] >= 0 && kids > (uint64_t)max_kids[kind]);
         int i = 0;
@@ -8498,9 +8510,13 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
             case N_FOR: case N_WHILE:
                 bad = i == 0 ? !expr : ck != N_BLOCK; break;
             case N_LAMBDA:
-                /* lambda params carry no type child */
-                bad = last ? !expr
-                           : ck != N_PARAM || nodes[c].child >= 0 || arrow;
+                bad = last ? !(expr || ck == N_BLOCK)
+                           : ck != N_PARAM ||
+                             (arrow && (uint64_t)(i + 2) != kids);
+                break;
+            case N_FNTYPE:
+                bad = arrow ? !last : !loader_type_shape(c, 1) &&
+                      ck != N_FNTYPE;
                 break;
             case N_STRUCT:
                 /* struct fields always carry their type ident;

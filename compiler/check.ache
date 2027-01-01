@@ -4709,7 +4709,7 @@ fn init_walk(idx: int) {
         init_walk(child_at(idx, 1))
         init_nscope = saved
     } else if kind == "lambda" {
-        // Lambdas are not supported yet and check_expr rejects them
+        // A lambda body runs when called, not at creation, so them
         // without checking the body (its parameters are untyped
         // binders); walking it here would report a parameter
         // shadowing a later global as used-before-initialization

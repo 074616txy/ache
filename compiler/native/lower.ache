@@ -1206,6 +1206,9 @@ fn native_type_node(tnode: int) -> int {
     if nkind[tnode] == "call" {
         fail_native("type " + ntext[nchild[tnode]])
     }
+    if nkind[tnode] == "fntype" {
+        fail_native("type fn")
+    }
     fail_native("type " + ntext[tnode])
     return 0
 }
