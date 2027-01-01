@@ -4062,12 +4062,13 @@ b
 fi
 # PE writer: compiler/native/pe.ache lays out a PE32+ executable
 # for Windows x86-64 around the encoded code (no linker, no
-# import library) and writes it with write_bytes. The product
-# cannot run here, so validation is structural: determinism by
-# cmp, CLI parity with elf, and a python3 parse of the DOS,
-# COFF and optional headers, the section and the imports.
-# Building and parsing need no Windows; loader acceptance is
-# not proven by this block.
+# import library) and writes it with write_bytes: RX .text for
+# code and imports, RW .data for the IAT, handle slot and
+# message. The product cannot run here, so validation is
+# structural: determinism by cmp, CLI parity with elf, and a
+# python3 parse of the DOS, COFF and optional headers, the
+# sections and the imports. Building and parsing need no
+# Windows; loader acceptance is not proven by this block.
 "$SEED" check compiler/native/pe.ache > /dev/null
 "$SEED" emit-c compiler/native/pe.ache > "$T/ache-pe.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-pe" "$T/ache-pe.c"
@@ -4090,7 +4091,7 @@ for flag in --version -V; do
     [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL pe $flag output"; cat "$T/ache-cli.out"; exit 1; }
     [ ! -e "$T/$flag" ] || { echo "FAIL pe $flag wrote a file"; exit 1; }
 done
-[ "$(wc -c < "$T/ache-pe.exe")" -eq 1024 ] || { echo "FAIL pe size"; exit 1; }
+[ "$(wc -c < "$T/ache-pe.exe")" -eq 1536 ] || { echo "FAIL pe size"; exit 1; }
 if command -v python3 > /dev/null 2>&1; then
 $TO python3 - "$T/ache-pe.exe" <<'PYEOF' || { echo "FAIL pe structure"; exit 1; }
 import struct, sys
@@ -4112,7 +4113,7 @@ eq("PE signature", d[pe:pe+4], b"PE\0\0")
 coff = pe + 4
 eq("Machine", u16(coff), 0x8664)
 nsec = u16(coff + 2)
-eq("NumberOfSections", nsec, 1)
+eq("NumberOfSections", nsec, 2)
 eq("TimeDateStamp (deterministic)", u32(coff + 4), 0)
 eq("PointerToSymbolTable", u32(coff + 8), 0)
 eq("NumberOfSymbols", u32(coff + 12), 0)
@@ -4126,7 +4127,10 @@ eq("BaseOfCode", u32(opt + 20), 0x1000)
 eq("ImageBase", u64(opt + 24), 0x140000000)
 eq("SectionAlignment", u32(opt + 32), 0x1000)
 eq("FileAlignment", u32(opt + 36), 0x200)
-eq("SizeOfImage", u32(opt + 56), 0x2000)
+eq("SizeOfImage", u32(opt + 56), 0x3000)
+eq("SizeOfCode", u32(opt + 4), 0x200)
+eq("SizeOfInitializedData", u32(opt + 8), 0x200)
+eq("SizeOfUninitializedData", u32(opt + 12), 0)
 eq("SizeOfHeaders", u32(opt + 60), 0x200)
 eq("CheckSum (zero is valid for an exe)", u32(opt + 64), 0)
 eq("Subsystem", u16(opt + 68), 3)
@@ -4147,15 +4151,26 @@ for i in range(nsec):
     name = d[s:s+8].split(b"\0")[0].decode("ascii", "strict")
     secs.append(dict(name=name, vsize=u32(s+8), va=u32(s+12),
                      raw=u32(s+16), ptr=u32(s+20), chars=u32(s+36)))
-eq("section names", [s["name"] for s in secs], [".text"])
+eq("section names", [s["name"] for s in secs], [".text", ".data"])
 text = secs[0]
 eq(".text VA", text["va"], 0x1000)
 eq(".text raw size", text["raw"], 0x200)
 eq(".text raw pointer", text["ptr"], 0x200)
 eq(".text characteristics", text["chars"], 0x60000020)
+data_sec = secs[1]
+def align_up(v, a):
+    return (v + a - 1) // a * a
+eq(".data VA", data_sec["va"],
+   align_up(text["va"] + text["vsize"], 0x1000))
+eq(".data raw size", data_sec["raw"],
+   align_up(data_sec["vsize"], 0x200))
+eq(".data raw pointer", data_sec["ptr"],
+   text["ptr"] + text["raw"])
+eq(".data characteristics", data_sec["chars"], 0xC0000040)
 if not text["va"] <= entry < text["va"] + text["vsize"]:
     fail(f"entry {entry:#x} outside .text")
-eq("file size (no overlay)", len(d), text["ptr"] + text["raw"])
+eq("file size (no overlay)", len(d),
+   data_sec["ptr"] + data_sec["raw"])
 def rva_off(rva, what):
     for s in secs:
         if s["va"] <= rva < s["va"] + max(s["vsize"], s["raw"]):
@@ -4196,13 +4211,239 @@ else:
     fail("import descriptors not terminated")
 eq("imports", imports,
    {"kernel32.dll": ["GetStdHandle", "WriteFile", "ExitProcess"]})
-# The message the demo writes sits in .text after the code.
-if b"hello\r\n" not in d[text["ptr"]:text["ptr"] + text["vsize"]]:
-    fail("hello message not in .text")
+# The message the demo writes sits in .data, and the IAT
+# directory points into .data too (writable, not executable).
+if b"hello\r\n" not in d[data_sec["ptr"]:
+        data_sec["ptr"] + data_sec["vsize"]]:
+    fail("hello message not in .data")
+if not data_sec["va"] <= dirs[12][0] < \
+        data_sec["va"] + data_sec["vsize"]:
+    fail("IAT not in .data")
 PYEOF
 else
     echo "SKIP pe structural (python3 not found)"
 fi
+# Windows driver: compiler/native/win.ache lowers the
+# int/fn/print subset to a PE32+ executable, assembled by
+# markers like the ELF native compiler (parser, PE encoder
+# and writer, subset lowering) and seed-compiled. The
+# product cannot run here, so validation is structural: a
+# python3 parse of sections/imports/.data strings, objdump
+# disassembly of the entry stub when available, determinism,
+# CLI parity and clean subset rejection. Loader acceptance
+# and Windows execution are not proven by this block.
+{
+    awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+    awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/native/pe.ache
+    awk '/^\/\/ ---- PE writer/{on=1} /^fn main\(\)/{on=0} on' compiler/native/pe.ache
+    cat compiler/native/win.ache
+} > "$T/ache-win.ache"
+"$SEED" check "$T/ache-win.ache" > /dev/null
+"$SEED" emit-c "$T/ache-win.ache" > "$T/ache-win.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-win" "$T/ache-win.c"
+cat > "$T/ache-win-fib.ache" <<'EOF'
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+let mut total = 0
+let greeting = "hello, windows"
+fn main() -> int {
+    print(greeting)
+    let mut i = 0
+    while i < 10 {
+        print(fib(i))
+        i += 1
+    }
+    i = 1
+    while i <= 100 {
+        total += i
+        i += 1
+    }
+    print(total)
+    print(-9223372036854775808)
+    print(len(greeting))
+    print(greeting == "hello, windows")
+    return 7
+}
+EOF
+$TO "$T/ache-win" build --target windows-x86_64 \
+    "$T/ache-win-fib.ache" -o "$T/ache-win-fib.exe"
+$TO "$T/ache-win" "$T/ache-win-fib.ache" "$T/ache-win-fib2.exe"
+cmp "$T/ache-win-fib.exe" "$T/ache-win-fib2.exe"
+# Existing output is refused without --force, replaced with it.
+rc=0; "$T/ache-win" "$T/ache-win-fib.ache" \
+    "$T/ache-win-fib.exe" > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] || { echo "FAIL win overwrite rc=$rc"; exit 1; }
+$TO "$T/ache-win" build --target=windows-x86_64 \
+    "$T/ache-win-fib.ache" --output="$T/ache-win-fib.exe" --force
+cmp "$T/ache-win-fib.exe" "$T/ache-win-fib2.exe"
+# CLI parity: help/version alone, usage errors rc 2.
+(cd "$T" && "$T/ache-win" --help > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL win --help rc"; exit 1; }
+grep -q "^usage: ache build --target windows-x86_64" "$T/ache-cli.out" || { echo "FAIL win --help output"; exit 1; }
+[ ! -e "$T/--help" ] || { echo "FAIL win --help wrote a file"; exit 1; }
+for flag in --version -V; do
+    (cd "$T" && "$T/ache-win" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err") || { echo "FAIL win $flag rc"; exit 1; }
+    [ "$(cat "$T/ache-cli.out")" = "$("$SEED" --version)" ] || { echo "FAIL win $flag output"; exit 1; }
+done
+for args in "build" "build $T/ache-win-fib.ache" \
+    "build --target linux-x86_64 $T/ache-win-fib.ache -o $T/ache-win-x.exe" \
+    "build --target windows-x86_64 $T/ache-win-fib.ache" \
+    "build --target windows-x86_64 --target windows-x86_64 $T/ache-win-fib.ache -o $T/ache-win-x.exe" \
+    "build --bogus $T/ache-win-fib.ache -o $T/ache-win-x.exe" \
+    "$T/ache-win-fib.ache" \
+    "$T/ache-win-fib.ache $T/ache-win-fib.ache"; do
+    rc=0; "$T/ache-win" $args > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL win cli [$args] rc=$rc"; exit 1; }
+done
+[ ! -e "$T/ache-win-x.exe" ] || { echo "FAIL win cli wrote output"; exit 1; }
+# Subset rejection: rc 1, one diagnostic, no output created,
+# and a pre-existing --force output is left unchanged.
+printf 'sentinel' > "$T/ache-win-keep.exe"
+for src in \
+    'fn main() { print(1.5) }' \
+    'fn main() { let xs = [1, 2] print(xs[0]) }' \
+    'fn main() { print("a" + "b") }' \
+    'fn main() { for i in 0..3 { print(i) } }' \
+    'fn main() { print(nope) }' \
+    'fn main() { print(9223372036854775808) }' \
+    'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
+    'fn main(x: int) { print(x) }' \
+    'fn f() -> int { print(1) } fn main() { print(f()) }'; do
+    printf '%s\n' "$src" > "$T/ache-win-bad.ache"
+    rc=0; "$T/ache-win" build --target windows-x86_64 \
+        "$T/ache-win-bad.ache" -o "$T/ache-win-keep.exe" \
+        --force > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL win reject [$src] rc=$rc"; exit 1; }
+    grep -q "^windows subset: " "$T/ache-cli.err" || { echo "FAIL win reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
+    [ "$(cat "$T/ache-win-keep.exe")" = "sentinel" ] || { echo "FAIL win reject [$src] clobbered output"; exit 1; }
+done
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-win-fib.exe" <<'PYEOF' || { echo "FAIL win structure"; exit 1; }
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+def fail(m):
+    print("win:", m, file=sys.stderr); sys.exit(1)
+def u16(off): return struct.unpack_from("<H", d, off)[0]
+def u32(off): return struct.unpack_from("<I", d, off)[0]
+def u64(off): return struct.unpack_from("<Q", d, off)[0]
+def eq(what, got, want):
+    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
+eq("MZ magic", d[:2], b"MZ")
+pe = u32(0x3C)
+eq("PE signature", d[pe:pe+4], b"PE\0\0")
+coff = pe + 4
+eq("Machine", u16(coff), 0x8664)
+eq("NumberOfSections", u16(coff + 2), 2)
+opt = pe + 24
+eq("Magic", u16(opt), 0x20B)
+eq("AddressOfEntryPoint", u32(opt + 16), 0x1000)
+dirs = [(u32(opt + 112 + 8*i), u32(opt + 116 + 8*i))
+        for i in range(16)]
+for i in range(16):
+    if i not in (1, 5, 12):
+        eq(f"data directory {i}", dirs[i], (0, 0))
+secs = []
+for i in range(2):
+    s = opt + 240 + 40 * i
+    name = d[s:s+8].split(b"\0")[0].decode("ascii", "strict")
+    secs.append(dict(name=name, vsize=u32(s+8), va=u32(s+12),
+                     raw=u32(s+16), ptr=u32(s+20),
+                     chars=u32(s+36)))
+eq("section names", [s["name"] for s in secs],
+   [".text", ".data"])
+text, data_sec = secs
+eq(".text characteristics", text["chars"], 0x60000020)
+eq(".data characteristics", data_sec["chars"], 0xC0000040)
+def align_up(v, a):
+    return (v + a - 1) // a * a
+eq(".data VA", data_sec["va"],
+   align_up(text["va"] + text["vsize"], 0x1000))
+eq("SizeOfImage", u32(opt + 56),
+   data_sec["va"] + align_up(data_sec["vsize"], 0x1000))
+eq("file size (no overlay)", len(d),
+   data_sec["ptr"] + data_sec["raw"])
+def rva_off(rva):
+    for s in secs:
+        if s["va"] <= rva < s["va"] + max(s["vsize"], s["raw"]):
+            return s["ptr"] + (rva - s["va"])
+    fail(f"RVA {rva:#x} not in any section")
+def cstr(rva):
+    off = rva_off(rva)
+    end = d.find(b"\0", off, off + 256)
+    if end < 0: fail("string not NUL-terminated")
+    return d[off:end].decode("ascii", "strict")
+imp_rva, imp_size = dirs[1]
+eq("import directory size", imp_size, 40)
+eq("reloc directory size", dirs[5][1], 10)
+eq("IAT directory size", dirs[12][1], 32)
+if not data_sec["va"] <= dirs[12][0] < \
+        data_sec["va"] + data_sec["vsize"]:
+    fail("IAT not in .data")
+off = rva_off(imp_rva)
+oft, stamp, fwd, name_rva, ft = \
+    struct.unpack_from("<IIIII", d, off)
+eq("DLL name", cstr(name_rva), "kernel32.dll")
+eq("IAT directory RVA", ft, dirs[12][0])
+names = []
+ilt, iat = rva_off(oft), rva_off(ft)
+for j in range(16):
+    v, w = u64(ilt + 8*j), u64(iat + 8*j)
+    eq("ILT/IAT agree before load", w, v)
+    if v == 0: break
+    names.append(cstr((v & 0x7FFFFFFF) + 2))
+eq("imports", names,
+   ["GetStdHandle", "WriteFile", "ExitProcess"])
+# Program strings and trap messages live in .data; the
+# greeting must not be in .text.
+data_bytes = d[data_sec["ptr"]:
+               data_sec["ptr"] + data_sec["vsize"]]
+text_bytes = d[text["ptr"]:text["ptr"] + text["vsize"]]
+for s in [b"hello, windows", b"division by zero",
+          b"shift count out of range"]:
+    if s not in data_bytes:
+        fail(f"{s!r} not in .data")
+if b"hello, windows" in text_bytes:
+    fail("greeting leaked into .text")
+# Entry stub: sub rsp, 40 then GetStdHandle(-11) through
+# the IAT, and an ExitProcess call through the IAT exists.
+eq("entry sub rsp,40", text_bytes[:4],
+   bytes([0x48, 0x83, 0xEC, 0x28]))
+eq("entry mov ecx,-11", text_bytes[4:9],
+   bytes([0xB9, 0xF5, 0xFF, 0xFF, 0xFF]))
+calls = []
+for i in range(len(text_bytes) - 6):
+    if text_bytes[i] == 0xFF and text_bytes[i+1] == 0x15:
+        disp = struct.unpack_from("<i", text_bytes, i + 2)[0]
+        calls.append(text["va"] + i + 6 + disp)
+for slot in range(3):
+    if dirs[12][0] + 8 * slot not in calls:
+        fail(f"no call through IAT slot {slot}")
+PYEOF
+else
+    echo "SKIP win structural (python3 not found)"
+fi
+if command -v objdump > /dev/null 2>&1; then
+    objdump -f "$T/ache-win-fib.exe" > "$T/ache-win.objdump"
+    grep -Eq 'file format pei-x86-64' "$T/ache-win.objdump" || { echo "FAIL win objdump format"; exit 1; }
+    grep -Eq 'start address 0x0*140001000' "$T/ache-win.objdump" || { echo "FAIL win objdump start"; exit 1; }
+    objdump -p "$T/ache-win-fib.exe" > "$T/ache-win.objdump-p"
+    grep -Fq 'DLL Name: kernel32.dll' "$T/ache-win.objdump-p" || { echo "FAIL win objdump dll"; exit 1; }
+    for n in GetStdHandle WriteFile ExitProcess; do
+        grep -Eq "[[:space:]]$n\$" "$T/ache-win.objdump-p" || { echo "FAIL win objdump import $n"; exit 1; }
+    done
+    objdump -d -M intel --no-show-raw-insn \
+        --start-address=0x140001000 --stop-address=0x140001045 \
+        "$T/ache-win-fib.exe" > "$T/ache-win.objdump-d"
+    grep -Eq 'sub[[:space:]]+rsp,0x28' "$T/ache-win.objdump-d" || { echo "FAIL win objdump entry sub"; exit 1; }
+    grep -Eq 'mov[[:space:]]+ecx,0xfffffff5' "$T/ache-win.objdump-d" || { echo "FAIL win objdump std handle"; exit 1; }
+    if grep -q '(bad)' "$T/ache-win.objdump-d"; then
+        echo "FAIL win objdump bad instruction"; exit 1
+    fi
+else
+    echo "SKIP win objdump (objdump not found)"
+fi
+echo "PASS windows target driver"
 # Mach-O writer: compiler/native/macho.ache lays out an arm64
 # macOS executable (LC_MAIN, dyld and libSystem declared, raw
 # BSD write/exit syscalls) and signs it ad-hoc itself: the
