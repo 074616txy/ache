@@ -4224,7 +4224,7 @@ else
     echo "SKIP pe structural (python3 not found)"
 fi
 # Windows driver: compiler/native/win.ache lowers the
-# int/fn/print/array/string/map/struct/enum/match subset
+# int/fn/print/array/string/map/struct/enum/match/float subset
 # to a PE32+ executable,
 # assembled by
 # markers like the ELF native compiler (parser, PE encoder
@@ -4378,6 +4378,17 @@ fn main() -> int {
     print(match true { true => 1, false => 0 })
     print(match -5 { -5 => 9, _ => 0 })
     print(match len.Num(4) { len.Num(v) => v, len.None => 0 })
+    let mut fx = 1.5 + 2
+    fx += 0.25
+    print(fx)
+    print(parse_float("2.5e2"))
+    print(str_float(0.1 + 0.2))
+    print(sqrt(2.0))
+    print(floor(-1.5) + ceil(1.1))
+    print(is_nan(parse_float("junk")))
+    print(min(1.5, 2.5) + max(1, 2))
+    print(match fx { 3.75 => 1, _ => 2 })
+    print(join(split("a,b", ","), "-"))
     print(len("hi"))
     return 7
 }
@@ -4416,9 +4427,14 @@ done
 # and a pre-existing --force output is left unchanged.
 printf 'sentinel' > "$T/ache-win-keep.exe"
 for src in \
-    'fn main() { print(1.5) }' \
-    'struct S { x: float } fn main() { print(1) }' \
-    'enum E { A(float) } fn main() { print(1) }' \
+    'fn main() { let xs = [1.5] print(1) }' \
+    'fn main() { print(1.5 % 2.0) }' \
+    'fn main() { print(1 == 1.0) }' \
+    'fn main() { let mut f = 1.5 f %= 2.0 }' \
+    'fn main() { let mut f = 1.5 f += 1 }' \
+    'fn main() { print(1e999) }' \
+    'fn main() { print(floor(1)) }' \
+    'fn main() { print(min(1, 1.5)) }' \
     'struct S { x: int } fn main() { let s = S(1) s.x = 2 }' \
     'struct S { x: int } fn main() { let s = S(1) print(s.y) }' \
     'struct S { x: int } fn main() { let s = S(1, 2) print(1) }' \
@@ -4645,6 +4661,12 @@ if command -v objdump > /dev/null 2>&1; then
         "$T/ache-win.objdump-full" || { echo "FAIL win objdump hash shift"; exit 1; }
     grep -Eq 'mov[[:space:]]+BYTE PTR \[r14\+rax\*1\+0x0\],r8b' \
         "$T/ache-win.objdump-full" || { echo "FAIL win objdump byte store"; exit 1; }
+    grep -Eq 'addsd[[:space:]]+xmm0,xmm1' \
+        "$T/ache-win.objdump-full" || { echo "FAIL win objdump addsd"; exit 1; }
+    grep -Eq 'sqrtsd[[:space:]]+xmm0,xmm0' \
+        "$T/ache-win.objdump-full" || { echo "FAIL win objdump sqrtsd"; exit 1; }
+    grep -Eq 'cvtsi2sd[[:space:]]+xmm1,rcx' \
+        "$T/ache-win.objdump-full" || { echo "FAIL win objdump cvtsi2sd"; exit 1; }
 else
     echo "SKIP win objdump (objdump not found)"
 fi
@@ -4825,7 +4847,7 @@ else
 fi
 
 # macOS driver: compiler/native/mac.ache lowers the
-# int/fn/print/array/string/map/struct/enum/match subset
+# int/fn/print/array/string/map/struct/enum/match/float subset
 # to an arm64 Mach-O
 # executable,
 # assembled by markers like the Windows driver (parser,
@@ -4985,6 +5007,17 @@ fn main() -> int {
     print(match true { true => 1, false => 0 })
     print(match -5 { -5 => 9, _ => 0 })
     print(match len.Num(4) { len.Num(v) => v, len.None => 0 })
+    let mut fx = 1.5 + 2
+    fx += 0.25
+    print(fx)
+    print(parse_float("2.5e2"))
+    print(str_float(0.1 + 0.2))
+    print(sqrt(2.0))
+    print(floor(-1.5) + ceil(1.1))
+    print(is_nan(parse_float("junk")))
+    print(min(1.5, 2.5) + max(1, 2))
+    print(match fx { 3.75 => 1, _ => 2 })
+    print(join(split("a,b", ","), "-"))
     print(len("hi"))
     return 7
 }
@@ -5020,9 +5053,14 @@ done
 [ ! -e "$T/ache-mac-x" ] || { echo "FAIL mac cli wrote output"; exit 1; }
 printf 'sentinel' > "$T/ache-mac-keep"
 for src in \
-    'fn main() { print(1.5) }' \
-    'struct S { x: float } fn main() { print(1) }' \
-    'enum E { A(float) } fn main() { print(1) }' \
+    'fn main() { let xs = [1.5] print(1) }' \
+    'fn main() { print(1.5 % 2.0) }' \
+    'fn main() { print(1 == 1.0) }' \
+    'fn main() { let mut f = 1.5 f %= 2.0 }' \
+    'fn main() { let mut f = 1.5 f += 1 }' \
+    'fn main() { print(1e999) }' \
+    'fn main() { print(floor(1)) }' \
+    'fn main() { print(min(1, 1.5)) }' \
     'struct S { x: int } fn main() { let s = S(1) s.x = 2 }' \
     'struct S { x: int } fn main() { let s = S(1) print(s.y) }' \
     'struct S { x: int } fn main() { let s = S(1, 2) print(1) }' \
@@ -5259,6 +5297,12 @@ if [ -n "$LLVM_OBJDUMP" ]; then
         "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump byte store"; exit 1; }
     grep -Eq 'lsr[[:space:]]+x2, x0, #33' \
         "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump hash shift"; exit 1; }
+    grep -Eq 'fadd[[:space:]]+d0, d0, d1' \
+        "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump fadd"; exit 1; }
+    grep -Eq 'fsqrt[[:space:]]+d0, d0' \
+        "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump fsqrt"; exit 1; }
+    grep -Eq 'scvtf[[:space:]]+d1, x1' \
+        "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump scvtf"; exit 1; }
     if grep -q '<unknown>' "$T/ache-mac.objdump-d"; then
         echo "FAIL mac objdump unknown instruction"; exit 1
     fi
