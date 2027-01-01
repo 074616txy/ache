@@ -1,0 +1,512 @@
+// Ache macOS backend, written in Ache.
+// A Mach-O 64 writer for arm64 macOS: mach_header_64, the
+// __PAGEZERO/__TEXT/__LINKEDIT segments, dyld and libSystem
+// load commands, LC_MAIN entry, and a self-written ad-hoc
+// code signature (SuperBlob + CodeDirectory with SHA-256
+// page hashes, computed here in Ache). No linker, no
+// codesign tool: every byte is laid out here and written
+// with write_bytes.
+//
+// Apple Silicon refuses to exec unsigned arm64 code, and
+// modern macOS has no static executable path, so the image
+// is a PIE dynamic executable declaring /usr/lib/dyld and
+// /usr/lib/libSystem.B.dylib even though the demo program
+// calls no library function: it writes "hello\n" with the
+// raw BSD write syscall (x16 = 4, svc #0x80; arm64 takes
+// the plain syscall number, no x86-64 class shift) and
+// exits 42 the same way. LC_MAIN is the entry contract;
+// LC_UNIXTHREAD is not used.
+//
+// Layout: header and load commands in the first 16 KiB
+// page of __TEXT (fileoff 0, vmaddr 0x100000000), __text
+// at file offset 0x400, __cstring right after the code,
+// __LINKEDIT at file offset 0x4000 holding the symbol and
+// string tables and, as the last bytes of the file, the
+// 16-byte-aligned signature. The UUID is the first half
+// of the SHA-256 of the unsigned image and the signature
+// identifier is fixed, so two runs write identical bytes.
+// Everything is little-endian except the signature blob,
+// which is big-endian by definition.
+//
+// The product cannot run on the Linux build host, so this
+// slice is validated structurally (see tests/run.sh);
+// loader acceptance on a real Mac is not proven here.
+
+let mut bytes = []
+let mut code = []
+let mut uuid_off = 0
+let mut sha_out = []
+
+let text_off = 0x400
+let msg_len = 6
+let linkedit_off = 0x4000
+
+// ---- byte array helpers (file image) ----
+
+fn push_u8(v: int) {
+    push(bytes, v & 0xFF)
+}
+
+fn push_u16(v: int) {
+    push_u8(v)
+    push_u8(v >> 8)
+}
+
+fn push_u32(v: int) {
+    push_u16(v)
+    push_u16(v >> 16)
+}
+
+fn push_u64(v: int) {
+    push_u32(v)
+    push_u32(v >> 32)
+}
+
+// The code signature blob is the one big-endian part.
+fn push_be32(v: int) {
+    push_u8(v >> 24)
+    push_u8(v >> 16)
+    push_u8(v >> 8)
+    push_u8(v)
+}
+
+fn push_be64(v: int) {
+    push_be32(v >> 32)
+    push_be32(v)
+}
+
+fn push_zeros(n: int) {
+    let mut i = 0
+    while i < n {
+        push_u8(0)
+        i += 1
+    }
+}
+
+fn push_bytes(s: string) {
+    let mut i = 0
+    while i < len(s) {
+        push_u8(byte_at(s, i))
+        i += 1
+    }
+}
+
+// Fixed 16-byte segment/section name, NUL padded.
+fn push_name16(s: string) {
+    push_bytes(s)
+    push_zeros(16 - len(s))
+}
+
+// Pad the file image with zeros up to an absolute offset.
+fn push_pad_to(off: int) {
+    while len(bytes) < off {
+        push_u8(0)
+    }
+}
+
+fn align_up(v: int, a: int) -> int {
+    return (v + a - 1) / a * a
+}
+
+// ---- SHA-256 (for the UUID and the code signature) ----
+// One-shot over a slice of the file image. Words are kept
+// masked to 32 bits so arithmetic >> acts as logical.
+
+let sha_k = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
+    0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+    0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+    0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+    0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+    0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+    0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
+    0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+    0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+]
+
+fn rotr(x: int, n: int) -> int {
+    return ((x >> n) | ((x << (32 - n)) & 0xFFFFFFFF)) & 0xFFFFFFFF
+}
+
+// SHA-256 of bytes[start .. start+n); result in sha_out.
+fn sha256(start: int, n: int) {
+    let mut h = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
+    // Padded message: data, 0x80, zeros, 64-bit bit length.
+    let total = align_up(n + 9, 64)
+    let mut msg = []
+    let mut i = 0
+    while i < total {
+        if i < n {
+            push(msg, bytes[start + i])
+        } else {
+            if i == n {
+                push(msg, 0x80)
+            } else {
+                push(msg, 0)
+            }
+        }
+        i += 1
+    }
+    let bits = n * 8
+    i = 0
+    while i < 8 {
+        msg[total - 1 - i] = (bits >> (i * 8)) & 0xFF
+        i += 1
+    }
+    let mut block = 0
+    while block < total {
+        let mut w = []
+        i = 0
+        while i < 64 {
+            if i < 16 {
+                let o = block + i * 4
+                push(w, (msg[o] << 24) | (msg[o + 1] << 16) |
+                    (msg[o + 2] << 8) | msg[o + 3])
+            } else {
+                let s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^
+                    (w[i - 15] >> 3)
+                let s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^
+                    (w[i - 2] >> 10)
+                push(w, (w[i - 16] + s0 + w[i - 7] + s1) &
+                    0xFFFFFFFF)
+            }
+            i += 1
+        }
+        let mut a = h[0]
+        let mut b = h[1]
+        let mut c = h[2]
+        let mut d = h[3]
+        let mut e = h[4]
+        let mut f = h[5]
+        let mut g = h[6]
+        let mut hh = h[7]
+        i = 0
+        while i < 64 {
+            let bs1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)
+            let ch = (e & f) ^ ((~e & 0xFFFFFFFF) & g)
+            let t1 = (hh + bs1 + ch + sha_k[i] + w[i]) & 0xFFFFFFFF
+            let bs0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)
+            let maj = (a & b) ^ (a & c) ^ (b & c)
+            let t2 = (bs0 + maj) & 0xFFFFFFFF
+            hh = g
+            g = f
+            f = e
+            e = (d + t1) & 0xFFFFFFFF
+            d = c
+            c = b
+            b = a
+            a = (t1 + t2) & 0xFFFFFFFF
+            i += 1
+        }
+        h[0] = (h[0] + a) & 0xFFFFFFFF
+        h[1] = (h[1] + b) & 0xFFFFFFFF
+        h[2] = (h[2] + c) & 0xFFFFFFFF
+        h[3] = (h[3] + d) & 0xFFFFFFFF
+        h[4] = (h[4] + e) & 0xFFFFFFFF
+        h[5] = (h[5] + f) & 0xFFFFFFFF
+        h[6] = (h[6] + g) & 0xFFFFFFFF
+        h[7] = (h[7] + hh) & 0xFFFFFFFF
+        block += 64
+    }
+    sha_out = []
+    i = 0
+    while i < 8 {
+        push(sha_out, (h[i] >> 24) & 0xFF)
+        push(sha_out, (h[i] >> 16) & 0xFF)
+        push(sha_out, (h[i] >> 8) & 0xFF)
+        push(sha_out, h[i] & 0xFF)
+        i += 1
+    }
+}
+
+// ---- AArch64 encoder ----
+
+fn emit_word(w: int) {
+    push(code, w & 0xFF)
+    push(code, (w >> 8) & 0xFF)
+    push(code, (w >> 16) & 0xFF)
+    push(code, (w >> 24) & 0xFF)
+}
+
+// mov xd, #imm16 (MOVZ, no shift)
+fn emit_mov_imm(rd: int, imm: int) {
+    emit_word(0xD2800000 | (imm << 5) | rd)
+}
+
+// adrp xd, page of target (file offsets; __TEXT fileoff 0
+// and vmaddr page-aligned, so pages agree)
+fn emit_adrp(rd: int, pc_off: int, target_off: int) {
+    let imm21 = ((target_off & ~0xFFF) - (pc_off & ~0xFFF)) / 4096
+    let enc = imm21 & 0x1FFFFF
+    emit_word(0x90000000 | ((enc & 3) << 29) |
+        (((enc >> 2) & 0x7FFFF) << 5) | rd)
+}
+
+// add xd, xn, #imm12
+fn emit_add_imm(rd: int, rn: int, imm: int) {
+    emit_word(0x91000000 | (imm << 10) | (rn << 5) | rd)
+}
+
+fn emit_svc() {
+    emit_word(0xD4001001)
+}
+
+// ---- the demo program ----
+
+fn build_code() {
+    let msg_off = text_off + 32
+    // write(1, msg, msg_len)
+    emit_mov_imm(0, 1)
+    emit_adrp(1, text_off + 4, msg_off)
+    emit_add_imm(1, 1, msg_off & 0xFFF)
+    emit_mov_imm(2, msg_len)
+    emit_mov_imm(16, 4)
+    emit_svc()
+    // exit(42)
+    emit_mov_imm(0, 42)
+    emit_mov_imm(16, 1)
+    emit_svc()
+}
+
+// ---- Mach-O writer ----
+
+fn push_segment(name: string, vmaddr: int, vmsize: int,
+        fileoff: int, filesize: int, maxprot: int,
+        initprot: int, nsects: int) {
+    push_u32(0x19)
+    push_u32(72 + nsects * 80)
+    push_name16(name)
+    push_u64(vmaddr)
+    push_u64(vmsize)
+    push_u64(fileoff)
+    push_u64(filesize)
+    push_u32(maxprot)
+    push_u32(initprot)
+    push_u32(nsects)
+    push_u32(0)
+}
+
+fn push_section(sect: string, seg: string, addr: int,
+        size: int, offset: int, align: int, flags: int) {
+    push_name16(sect)
+    push_name16(seg)
+    push_u64(addr)
+    push_u64(size)
+    push_u32(offset)
+    push_u32(align)
+    push_zeros(8)
+    push_u32(flags)
+    push_zeros(12)
+}
+
+// LC_LOAD_DYLINKER / LC_LOAD_DYLIB style string command,
+// padded to an 8-byte boundary.
+fn push_string_cmd(cmd: int, header_size: int, s: string) {
+    let cmdsize = align_up(header_size + len(s) + 1, 8)
+    push_u32(cmd)
+    push_u32(cmdsize)
+    push_u32(header_size)
+    if header_size == 24 {
+        // dylib_command: timestamp, current, compatibility
+        push_u32(2)
+        push_u32(0x054C0000)
+        push_u32(0x00010000)
+    }
+    push_bytes(s)
+    push_u8(0)
+    push_zeros(cmdsize - header_size - len(s) - 1)
+}
+
+fn build() {
+    let msg_off = text_off + 32
+    let symoff = linkedit_off
+    let stroff = symoff + 16
+    let strsize = 22
+    let sig_off = align_up(stroff + strsize, 16)
+    let code_limit = sig_off
+    let nslots = (code_limit + 4095) / 4096
+    let ident = "ache"
+    let cd_len = 88 + len(ident) + 1 + 32 * nslots
+    let sig_size = 20 + cd_len
+    let total_size = sig_off + sig_size
+    let linkedit_size = total_size - linkedit_off
+
+    // mach_header_64
+    push_u32(0xFEEDFACF)
+    push_u32(0x0100000C)
+    push_u32(0)
+    push_u32(2)
+    push_u32(12)
+    push_u32(704)
+    push_u32(0x00200085)
+    push_u32(0)
+
+    // LC_SEGMENT_64 __PAGEZERO
+    push_segment("__PAGEZERO", 0, 0x100000000, 0, 0, 0, 0, 0)
+    // LC_SEGMENT_64 __TEXT with __text and __cstring
+    push_segment("__TEXT", 0x100000000, 0x4000, 0, 0x4000,
+        5, 5, 2)
+    push_section("__text", "__TEXT", 0x100000000 + text_off,
+        32, text_off, 2, 0x80000400)
+    push_section("__cstring", "__TEXT", 0x100000000 + msg_off,
+        msg_len, msg_off, 0, 2)
+    // LC_SEGMENT_64 __LINKEDIT
+    push_segment("__LINKEDIT", 0x100004000, 0x4000,
+        linkedit_off, linkedit_size, 1, 1, 0)
+    // LC_DYLD_INFO_ONLY, all zero: no binds or rebases yet
+    push_u32(0x80000022)
+    push_u32(48)
+    push_zeros(40)
+    // LC_SYMTAB
+    push_u32(0x2)
+    push_u32(24)
+    push_u32(symoff)
+    push_u32(1)
+    push_u32(stroff)
+    push_u32(strsize)
+    // LC_DYSYMTAB: one external defined symbol
+    push_u32(0xB)
+    push_u32(80)
+    push_u32(0)
+    push_u32(0)
+    push_u32(0)
+    push_u32(1)
+    push_u32(1)
+    push_u32(0)
+    push_zeros(48)
+    // LC_LOAD_DYLINKER
+    push_string_cmd(0xE, 12, "/usr/lib/dyld")
+    // LC_UUID, filled in below from the image hash
+    push_u32(0x1B)
+    push_u32(24)
+    uuid_off = len(bytes)
+    push_zeros(16)
+    // LC_BUILD_VERSION: macOS, minos and sdk 11.0
+    push_u32(0x32)
+    push_u32(24)
+    push_u32(1)
+    push_u32(0x000B0000)
+    push_u32(0x000B0000)
+    push_u32(0)
+    // LC_MAIN
+    push_u32(0x80000028)
+    push_u32(24)
+    push_u64(text_off)
+    push_u64(0)
+    // LC_LOAD_DYLIB libSystem, declared even with no imports:
+    // modern macOS has no static executable path
+    push_string_cmd(0xC, 24, "/usr/lib/libSystem.B.dylib")
+    // LC_CODE_SIGNATURE
+    push_u32(0x1D)
+    push_u32(16)
+    push_u32(sig_off)
+    push_u32(sig_size)
+
+    // __text, then __cstring, then pad to __LINKEDIT
+    push_pad_to(text_off)
+    let mut i = 0
+    while i < len(code) {
+        push_u8(code[i])
+        i += 1
+    }
+    push_bytes("hello\n")
+    push_pad_to(linkedit_off)
+    // nlist_64 for __mh_execute_header
+    push_u32(1)
+    push_u8(0x0F)
+    push_u8(1)
+    push_u16(0)
+    push_u64(0x100000000)
+    push_u8(0)
+    push_bytes("__mh_execute_header")
+    push_u8(0)
+    push_pad_to(sig_off)
+
+    // UUID: first half of the hash of the unsigned image
+    sha256(0, sig_off)
+    i = 0
+    while i < 16 {
+        bytes[uuid_off + i] = sha_out[i]
+        i += 1
+    }
+
+    // Ad-hoc code signature, big-endian, last in the file.
+    // Signing is the final step: every byte before sig_off
+    // is hashed per 4 KiB page.
+    push_be32(0xFADE0CC0)
+    push_be32(sig_size)
+    push_be32(1)
+    push_be32(0)
+    push_be32(20)
+    push_be32(0xFADE0C02)
+    push_be32(cd_len)
+    push_be32(0x20400)
+    push_be32(0x20002)
+    push_be32(88 + len(ident) + 1)
+    push_be32(88)
+    push_be32(0)
+    push_be32(nslots)
+    push_be32(code_limit)
+    push_u8(32)
+    push_u8(2)
+    push_u8(0)
+    push_u8(12)
+    push_be32(0)
+    push_be32(0)
+    push_be32(0)
+    push_be32(0)
+    push_be64(0)
+    push_be64(0)
+    push_be64(0x4000)
+    push_be64(1)
+    push_bytes(ident)
+    push_u8(0)
+    i = 0
+    while i < nslots {
+        let start = i * 4096
+        let mut page_len = code_limit - start
+        if page_len > 4096 {
+            page_len = 4096
+        }
+        sha256(start, page_len)
+        let mut j = 0
+        while j < 32 {
+            push_u8(sha_out[j])
+            j += 1
+        }
+        i += 1
+    }
+}
+
+fn main() {
+    if arg_count() != 2 {
+        eprint("usage: macho <output>")
+        exit(2)
+    }
+    if arg(1) == "--help" || arg(1) == "-h" {
+        print("usage: macho <output>")
+        return
+    }
+    if arg(1) == "--version" || arg(1) == "-V" {
+        print("ache 0.1.0-dev")
+        return
+    }
+    build_code()
+    build()
+    if !write_bytes(arg(1), bytes) {
+        eprint("error: cannot write " + arg(1))
+        exit(2)
+    }
+    if !make_executable(arg(1)) {
+        eprint("error: cannot make executable " + arg(1))
+        exit(2)
+    }
+}
