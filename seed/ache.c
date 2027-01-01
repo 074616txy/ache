@@ -847,6 +847,8 @@ static int infer(int idx) {
             if (nodes[f].kind == N_IDENT) {
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"print",5)) return TY_VOID;
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"len",3)) return TY_INT;
+                if (nodes[f].n==4 && !strncmp(nodes[f].s,"copy",4) && nodes[f].next >= 0)
+                    return infer(nodes[f].next);
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"read_file",9)) return TY_STR;
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"arg",3)) return TY_STR;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"arg_count",9)) return TY_INT;
@@ -1591,6 +1593,14 @@ static void gen_expr(int idx) {
                 gen_arg_refs(nodes[f].next, seq);
                 printf(")");
                 if (seq) printf("; })");
+            } else if (nodes[f].kind == N_IDENT && nodes[f].n==4 &&
+                       !strncmp(nodes[f].s,"copy",4)) {
+                int arg = nodes[f].next;
+                int ty = infer(arg);
+                printf("%s(", ty==TY_MAP ? "ache_copy_map" :
+                       ty==TY_STR ? "ache_copy_string" : "ache_copy_array");
+                gen_expr(arg);
+                printf(")");
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==7 &&
                        !strncmp(nodes[f].s,"map_len",7)) {
                 printf("("); gen_expr(nodes[f].next); printf(")->len");
@@ -2017,6 +2027,52 @@ static int lookup_mutable(const char *s, size_t n) {
     int gi = global_lookup(s, n);
     return gi >= 0 ? (global_syms[gi].mut ? 1 : 0) : -1;
 }
+/* Does this expression's value alias an array or map owned by an
+   immutable binding? Containers cannot flow through parameters,
+   returns, struct fields, enum payloads, array elements or map
+   values (all of those are scalar or string typed), so the only
+   channels are a name, a match arm and an assignment expression.
+   A mutable binding may only receive a value that does not alias
+   immutable storage: otherwise push through the new name would
+   mutate the immutable original. copy() is the way to get a
+   mutable value out of an immutable one. Shadow is the list of
+   match binders in scope for the arm body (scalar or string, so
+   never a container) that may hide an outer container name; it
+   is a list, not one name, because a nested match's binder does
+   not un-shadow an enclosing match's binder. */
+typedef struct ShadowName {
+    const char *s; size_t n; const struct ShadowName *next;
+} ShadowName;
+static int expr_aliases_immutable(int idx, const ShadowName *shadow) {
+    Node *nd = &nodes[idx];
+    if (nd->kind == N_IDENT) {
+        for (const ShadowName *sh = shadow; sh; sh = sh->next)
+            if (nd->n == sh->n && !strncmp(nd->s, sh->s, sh->n)) return 0;
+        int t = infer(idx);
+        return (t == TY_ARR || t == TY_ARR_STR || t == TY_MAP) &&
+               lookup_mutable(nd->s, nd->n) == 0;
+    }
+    if (nd->kind == N_MATCH) {
+        for (int arm = nodes[nd->child].next; arm >= 0; arm = nodes[arm].next) {
+            int pat = nodes[arm].child, body = nodes[pat].next;
+            const ShadowName *sh = shadow;
+            ShadowName binder;
+            if (nodes[pat].kind == N_CALL) {
+                int bind = nodes[nodes[pat].child].next;
+                if (bind >= 0 && nodes[bind].kind == N_IDENT &&
+                    !(nodes[bind].n == 1 && nodes[bind].s[0] == '_')) {
+                    binder.s = nodes[bind].s; binder.n = nodes[bind].n;
+                    binder.next = shadow; sh = &binder;
+                }
+            }
+            if (expr_aliases_immutable(body, sh)) return 1;
+        }
+        return 0;
+    }
+    if (nd->kind == N_BIN && nd->n == 1 && nd->s[0] == '=')
+        return expr_aliases_immutable(nodes[nd->child].next, shadow);
+    return 0;
+}
 static void check_expr(int idx);
 static void check_block(int idx);
 static void check_stmt(int idx) {
@@ -2029,6 +2085,11 @@ static void check_stmt(int idx) {
             check_expr(nd->child);
             if (infer(nd->child) == TY_VOID)
                 check_die("cannot bind a void value to", nd->s, nd->n);
+            if (nd->flag && expr_aliases_immutable(nd->child, 0)) {
+                check_node = idx;
+                check_die("cannot bind a mutable alias of an immutable value to",
+                          nd->s, nd->n);
+            }
             { size_t tnn; const char *tn = expr_type_name(nd->child, &tnn);
               local_add(nd->s, nd->n, infer(nd->child));
               syms[nsyms-1].mut = nd->flag ? 1 : 0;
@@ -2591,6 +2652,12 @@ static void check_expr(int idx) {
                 if (nd->n==2 && nd->s[0] == '%' && ta != TY_UNKNOWN &&
                     ta != TY_INT)
                     check_die("operator needs int operands:", nd->s, nd->n);
+                if (nd->n==1 && nodes[a].kind == N_IDENT &&
+                    expr_aliases_immutable(b, 0)) {
+                    check_node = idx;
+                    check_die("cannot assign a mutable alias of an immutable value to",
+                              nodes[a].s, nodes[a].n);
+                }
                 if (ta == TY_STRUCT || ta == TY_ENUM) {
                     size_t wn; const char *want = expr_type_name(a, &wn);
                     check_same_type_name(b, want, wn, "assignment type mismatch with");
@@ -2806,6 +2873,12 @@ static void check_expr(int idx) {
                     check_die("needs number operands:", name, n);
                 if (ta!=TY_UNKNOWN && tb!=TY_UNKNOWN && ta!=tb)
                     check_die("needs matching number types:", name, n);
+            } else if (n==4 && !strncmp(name,"copy",4)) {
+                if (nargs != 1) check_die("wrong argument count for", name, n);
+                int t = infer(nodes[f].next);
+                if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_MAP && t!=TY_STR &&
+                    t!=TY_UNKNOWN)
+                    check_die("copy needs an array, map or string:", name, n);
             } else if (is_builtin_name(name, n)) {
                 static const struct { const char *name; int nargs; int tys[3]; } builtins[] = {
                     {"read_file",1,{TY_STR,0,0}}, {"write_file",2,{TY_STR,TY_STR,0}},
@@ -3057,7 +3130,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","sort_strings","reverse","list_dir",
         "path_join","path_dir","path_base","path_ext","path_stem",
-        "to_bytes","from_bytes","file_exists","is_dir","is_file","file_size","mkdir","remove_file","rename_file","copy_file",0
+        "rename_file","copy_file","copy",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -3421,6 +3494,11 @@ static void check_program(int prog) {
             check_expr(nodes[c].child);
             if (infer(nodes[c].child) == TY_VOID)
                 check_die("cannot bind a void value to", nodes[c].s, nodes[c].n);
+            if (nodes[c].flag && expr_aliases_immutable(nodes[c].child, 0)) {
+                check_node = c;
+                check_die("cannot bind a mutable alias of an immutable value to",
+                          nodes[c].s, nodes[c].n);
+            }
             check_global_init_reach(prog, nodes[c].child, gi);
             global_syms[gi].ty = infer(nodes[c].child);
             size_t tnn; const char *tn = expr_type_name(nodes[c].child, &tnn);
@@ -3795,6 +3873,24 @@ static void gen_program(int prog) {
            "  for (int64_t i = 0; i < m->cap; i++) if (m->keys[i]) a->data[a->len++] = (int64_t)(uintptr_t)m->keys[i];\n"
            "  qsort(a->data, a->len, sizeof(int64_t), ache_key_cmp);\n"
            "  return a;\n"
+           "}\n"
+           "static __attribute__((unused)) AcheArray* ache_copy_array(AcheArray* a) {\n"
+           "  AcheArray* r = malloc(sizeof(AcheArray)); r->len = a->len;\n"
+           "  r->cap = a->len > 8 ? a->len : 8;\n"
+           "  r->data = malloc(sizeof(int64_t) * r->cap);\n"
+           "  memcpy(r->data, a->data, sizeof(int64_t) * a->len);\n"
+           "  return r;\n"
+           "}\n"
+           "static __attribute__((unused)) AcheMap* ache_copy_map(AcheMap* m) {\n"
+           "  AcheMap* r = malloc(sizeof(AcheMap)); r->cap = m->cap; r->len = m->len;\n"
+           "  r->keys = calloc(r->cap, sizeof(char*)); r->vals = calloc(r->cap, sizeof(int64_t));\n"
+           "  memcpy(r->keys, m->keys, sizeof(char*) * m->cap);\n"
+           "  memcpy(r->vals, m->vals, sizeof(int64_t) * m->cap);\n"
+           "  return r;\n"
+           "}\n"
+           "static __attribute__((unused)) const char* ache_copy_string(const char* s) {\n"
+           "  size_t n = strlen(s); char* r = malloc(n + 1);\n"
+           "  memcpy(r, s, n + 1); return r;\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_chr(int64_t c) {\n"
            "  if (c < 1 || c > 255) { fprintf(stderr, \"chr out of range\\n\"); exit(1); }\n"
