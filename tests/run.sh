@@ -1823,14 +1823,15 @@ done
 # "?" that then fits an unrelated annotation (that printed a
 # string pointer as an int). The unified type is what the
 # annotation, return and argument checks see.
-printf 'fn pick(x: int) -> Option[string] {\n    return match x { 0 => None _ => Some("hi") }\n}\nfn res(x: int) -> Result[int,string] {\n    return match x { 0 => Err("e") _ => Ok(3) }\n}\nfn main() {\n    let xs: [string] = match 1 { 0 => [] _ => ["a"] }\n    let ys: [int] = match 1 { 0 => [1] _ => [] }\n    print(match pick(1) { Some(v) => v None => "none" })\n    print(match res(0) { Ok(v) => str(v) Err(e) => e })\n    print(len(xs) + len(ys))\n}\n' > /tmp/ache-matcharm.ache
+printf 'fn pick(x: int) -> Option[string] {\n    return match x { 0 => None _ => Some("hi") }\n}\nfn res(x: int) -> Result[int,string] {\n    return match x { 0 => Err("e") _ => Ok(3) }\n}\nfn main() {\n    let xs: [string] = match 1 { 0 => [] _ => ["a"] }\n    let ys: [int] = match 1 { 0 => [1] _ => [] }\n    print(match pick(1) { Some(v) => v None => "none" })\n    print(match res(0) { Ok(v) => str(v) Err(e) => e })\n    print(len(xs) + len(ys))\n    let y = match 1 { 0 => None _ => Some(41) }\n    print(match y { Some(v) => v + 1 None => 0 })\n}\n' > /tmp/ache-matcharm.ache
 check_diff /tmp/ache-matcharm.ache
 emit_diff /tmp/ache-matcharm.ache
 ./seed/ache emit-c /tmp/ache-matcharm.ache > /tmp/ache-matcharm.c
 cc -O2 -Wall -Wextra -Werror -o /tmp/ache-matcharm /tmp/ache-matcharm.c
 [ "$(/tmp/ache-matcharm)" = "hi
 e
-1" ] || { echo "FAIL match arm output"; /tmp/ache-matcharm; exit 1; }
+1
+42" ] || { echo "FAIL match arm output"; /tmp/ache-matcharm; exit 1; }
 for src in \
   'fn main() { let r: Option[int] = match 1 { 0 => None _ => Some("s") } print(0) }' \
   'fn main() { let r: Option[int] = match 1 { 0 => Some("s") _ => None } print(0) }' \
@@ -1843,7 +1844,10 @@ for src in \
   'struct P { x: int } struct Q { x: int } fn main() { let c = match 1 { 0 => P(1) _ => Q(2) } print(c.x) }' \
   'fn main() { let c = match 1 { 0 => [1] _ => ["a"] } print(len(c)) }' \
   'fn main() { let c = match 1 { 0 => 1 _ => "s" } print(0) }' \
-  'fn main() { let c = match 1 { 0 => true _ => 1 } print(0) }'; do
+  'fn main() { let c = match 1 { 0 => true _ => 1 } print(0) }' \
+  'fn f(o: Option[int]) -> Option[string] { return match o { None => None Some(v) => Some(v) } } fn main() { print(0) }' \
+  'fn main() { print(match None { Some(x) => x None => "s" }) }' \
+  'fn main() { print(match Ok(1) { Err(e) => e Ok(x) => "s" }) }'; do
     printf '%s\n' "$src" > /tmp/ache-matcharm-bad.ache
     expect_fail 1 "bad match arm program accepted: $src" ./seed/ache check /tmp/ache-matcharm-bad.ache 2>/dev/null
     check_diff /tmp/ache-matcharm-bad.ache
