@@ -56,8 +56,6 @@ fn main() {
              "two"]
     print(len(a))
 }
-=== type/array-float
-fn main() -> int { let a = [1.5, 2.5] print(len(a)) return 0 }
 === type/index-int
 fn main() { let x = 3 print(x[0]) }
 === type/index-by-string

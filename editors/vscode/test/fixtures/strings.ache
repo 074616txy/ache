@@ -1,0 +1,7 @@
+fn main() {
+    let a = "hello, ache"
+    let b = "tab\tnewline\nquote\"backslash\\"
+    let c = ""
+    let d = "bad \q escape"
+    print(a + b)
+}

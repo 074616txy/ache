@@ -1155,8 +1155,8 @@ let mut float_runtime_chunks = [
 
 // 1 int, 2 string, 3 int array, 4 string array, 5 map, 6 bool,
 // 7 void, 8 float (raw binary64 bits in the word), 100+sid
-// struct, 100000+eid enum. There is no float array kind: the
-// checker rejects float array literals, so an element of kind 8
+// struct, 100000+eid enum. There is no float array kind yet:
+// float and bool arrays reject in lower, so an element of kind 8
 // rejects below too. Annotations only name 1, 2, 6, 8 and the
 // declared struct/enum kinds: no array or map annotation exists,
 // and a missing annotation means void, not int. Bool and void
@@ -1184,6 +1184,31 @@ fn native_type(s: string) -> int {
     if eid > 0 { return 100000 + eid }
     fail_native("type " + s)
     return 0
+}
+
+// A declaration type node: an ident scalar/struct/enum type, or
+// [T] for an array parameter/return. [float] and [bool] reject
+// cleanly: lower has no float or bool array kind yet.
+fn native_type_node(tnode: int) -> int {
+    if nkind[tnode] == "ident" {
+        return native_type(ntext[tnode])
+    }
+    if nkind[tnode] == "array" {
+        let inner = ntext[nchild[tnode]]
+        if inner == "int" {
+            return 3
+        }
+        if inner == "string" {
+            return 4
+        }
+        fail_native("type [" + inner + "]")
+    }
+    fail_native("type " + ntext[tnode])
+    return 0
+}
+
+fn is_array_kind(k: int) -> bool {
+    return k == 3 || k == 4
 }
 
 fn field_index(sid: int, name: string) -> int {
@@ -1824,7 +1849,10 @@ fn bin_native(i: int) -> int {
                 emit_mov_rr(rdi, rax)
                 emit_cvtsi2sd(0, rdi)
                 emit_movq_gp_xmm(rax, 0)
-            } else { fail_native("assignment type") }
+            } else if !(op == "=" && is_array_kind(k) &&
+                        nkind[b] == "array" && nchild[b] < 0) {
+                fail_native("assignment type")
+            }
         }
         if op != "=" {
             emit_mov_rr(rsi, rax)
@@ -1876,21 +1904,25 @@ fn bin_native(i: int) -> int {
 }
 
 // Same provenance rule as the checker: a mutable binding may not
-// alias an array or map owned by an immutable binding, through a
-// name, a match arm or an assignment expression; copy() is the
-// way to get a mutable value out of an immutable one. Shadow is
-// the space-joined set of match binders in scope for the arm
-// body (scalar or string, never a container), bracketed by
-// spaces, that may hide an outer container name; it is a set,
-// not one name, because a nested match's binder does not
-// un-shadow an enclosing match's binder. A name resolves through
-// native_find: positive is a local (local_k/local_mut), negative
-// a global (global_k/global_mut). Container kinds are 3 (int[]),
-// 4 (string[]) and 5 (map).
+// alias an array or map owned by an immutable binding. Arrays
+// flow through parameters and returns by reference, so a call
+// whose result holds an array counts as aliasing (the callee may
+// return a parameter or a global), except the builtins that
+// build a fresh container. copy() is the way to get a mutable
+// value out of an immutable one. Shadow is the list of match
+// binders in scope for the arm body, encoded " name=0 name=1 "
+// in binding order; the flag says whether the binder's payload
+// holds an array. It is a list, not one name, because a nested
+// match's binder does not un-shadow an enclosing binder. A name
+// resolves through native_find: positive is a local, negative a
+// global. Container kinds are 3 (int[]), 4 (string[]) and 5
+// (map).
 fn native_aliases_immutable(idx: int, shadow: string) -> bool {
     let kind = nkind[idx]
     if kind == "ident" {
-        if contains(shadow, " " + ntext[idx] + " ") { return false }
+        let yes = last_index_of(shadow, " " + ntext[idx] + "=1 ")
+        let no = last_index_of(shadow, " " + ntext[idx] + "=0 ")
+        if yes >= 0 || no >= 0 { return yes > no }
         let id = native_find(ntext[idx])
         if id > 0 {
             return (local_k[id] == 3 || local_k[id] == 4 ||
@@ -1904,11 +1936,14 @@ fn native_aliases_immutable(idx: int, shadow: string) -> bool {
         while arm >= 0 {
             let pat = nchild[arm]
             let mut sh = shadow
-            if nkind[pat] == "call" {
+                        if nkind[pat] == "call" {
                 let bind = nnext[nchild[pat]]
                 if bind >= 0 && nkind[bind] == "ident" &&
                    ntext[bind] != "_" {
-                    sh = shadow + ntext[bind] + " "
+                    // The checker tracks array-payload binders;
+                    // lower cannot tell payload kind here.
+                    let sha = "0"
+                    sh = shadow + ntext[bind] + "=" + sha + " "
                 }
             }
             if native_aliases_immutable(nnext[pat], sh) {
@@ -1920,6 +1955,62 @@ fn native_aliases_immutable(idx: int, shadow: string) -> bool {
     }
     if kind == "bin" && ntext[idx] == "=" {
         return native_aliases_immutable(nnext[nchild[idx]], shadow)
+    }
+    if kind == "field" {
+        // The checker tracks array-field provenance; lower has
+        // no field kind here, and a scalar field extraction is
+        // a fresh value, so do not over-reject.
+        return false
+    }
+    if kind == "call" {
+        let f = nchild[idx]
+        if nkind[f] == "ident" {
+            let fresh = ["copy", "split", "split_once",
+                         "rsplit_once", "map_keys", "map_values",
+                         "fields", "lines", "list_dir", "to_bytes",
+                         "read_bytes", "slice", "map_new"]
+            for name in fresh {
+                if ntext[f] == name {
+                    return false
+                }
+            }
+            if native_arity(ntext[f]) >= 0 {
+                // A dispatched builtin either builds a fresh
+                // container (above) or returns no array at all.
+                return false
+            }
+            if find_struct(ntext[f]) > 0 {
+                // Construction is transparent: it aliases exactly
+                // what its arguments alias.
+                let mut a = nnext[f]
+                while a >= 0 {
+                    if native_aliases_immutable(a, shadow) {
+                        return true
+                    }
+                    a = nnext[a]
+                }
+                return false
+            }
+            let mut id = 1
+            while id < len(functions_native) {
+                if functions_native[id] == ntext[f] {
+                    return is_array_kind(fn_types[id]) ||
+                           fn_types[id] == 5
+                }
+                id += 1
+            }
+        }
+        if nkind[f] == "field" {
+            let mut a = nnext[f]
+            while a >= 0 {
+                if native_aliases_immutable(a, shadow) {
+                    return true
+                }
+                a = nnext[a]
+            }
+            return false
+        }
+        return true
     }
     return false
 }
@@ -1944,7 +2035,7 @@ fn native_check_assign_alias(idx: int, shadow: string) {
                 let bind = nnext[nchild[pat]]
                 if bind >= 0 && nkind[bind] == "ident" &&
                    ntext[bind] != "_" {
-                    sh = shadow + ntext[bind] + " "
+                    sh = shadow + ntext[bind] + "=1 "
                 }
             }
             native_check_assign_alias(nnext[pat], sh)
@@ -1954,7 +2045,8 @@ fn native_check_assign_alias(idx: int, shadow: string) {
         let a = nchild[idx]
         let b = nnext[a]
         if nkind[a] == "ident" {
-            if contains(shadow, " " + ntext[a] + " ") {
+            if contains(shadow, " " + ntext[a] + "=0 ") ||
+               contains(shadow, " " + ntext[a] + "=1 ") {
                 fail_native("assignment to immutable " + ntext[a])
             }
             check_mutable(ntext[a], "assignment to")
@@ -3105,11 +3197,16 @@ fn call_native(i: int, stmt_pos: int) -> int {
         let id = native_fn(name)
         if fn_counts[id] != nargs { fail_native("arity " + name) }
         j = 0
+        let mut argn = nnext[f]
         while j < nargs {
-            if kinds[j] != param_kinds[fn_param_at[id] + j] {
+            let want = param_kinds[fn_param_at[id] + j]
+            if kinds[j] != want &&
+               !(is_array_kind(want) && nkind[argn] == "array" &&
+                 nchild[argn] < 0) {
                 fail_native("argument type " + name)
             }
             j += 1
+            argn = nnext[argn]
         }
         // Arguments past the sixth travel on the stack, last
         // pushed first so the seventh sits at [rsp]; an odd
@@ -3521,16 +3618,13 @@ fn loop_native(i: int) {
     locals_truncate_native(saved)
 }
 
-// Let annotation validation. Kinds here: 1 int/bool, 2 string,
-// 3 float, 4 int array, 5 string array. An annotation is never
-// silently ignored: a kind mismatch fails, an unknown spelling
-// fails like an unknown parameter type, and a bool annotation
-// fails outright because kind 1 cannot tell bool from int, so
-// there is nothing honest to check it against. (The reverse
-// hole is inherited: an int annotation accepts a bool
-// initializer, as an int parameter already does; the checker
-// is the boundary for that.) An empty array literal takes the
-// annotation's array kind, matching the checker.
+// Let annotation validation. Native kinds: 1 int, 2 string,
+// 3 int array, 4 string array, 6 bool, 8 float. An annotation
+// is never silently ignored: a kind mismatch fails, an unknown
+// spelling fails like an unknown parameter type, and [float] /
+// [bool] fail because lower has no float or bool array kind yet.
+// An empty array literal takes the annotation's array kind,
+// matching the checker.
 fn check_annotation_native(let_node: int, init_kind: int) -> int {
     let annot = nnext[nchild[let_node]]
     if annot < 0 {
@@ -3605,7 +3699,11 @@ fn stmt_native(i: int) {
             if cur_ret == 7 { void_ok = 1 }
             let t = expr_native(a)
             void_ok = 0
-            if t != cur_ret { fail_native("return type") }
+            if t != cur_ret &&
+               !(is_array_kind(cur_ret) && nkind[a] == "array" &&
+                 nchild[a] < 0) {
+                fail_native("return type")
+            }
             emit_copy_value(cur_ret)
         } else {
             if cur_ret != 7 { fail_native("return type") }
@@ -7977,12 +8075,15 @@ fn collect_native(prog: int) {
             let mut ar = 0
             let mut p = nchild[i]
             while p >= 0 && nkind[p] == "param" {
-                if ntext[p] == "->" { ret = native_type(ntext[nchild[p]]) }
+                if ntext[p] == "->" { ret = native_type_node(nchild[p]) }
                 else {
                     check_decl_name(ntext[p])
                     check_reserved_word(ntext[p])
                     ar += 1
-                    push(param_kinds, native_type(ntext[nchild[p]]))
+                    if nchild[p] < 0 {
+                        fail_native("untyped parameter")
+                    }
+                    push(param_kinds, native_type_node(nchild[p]))
                 }
                 p = nnext[p]
             }
@@ -8067,7 +8168,8 @@ fn lower_fn_body(i: int) {
     let mut p = nchild[i]
     while p >= 0 && nkind[p] == "param" {
         if ntext[p] != "->" {
-            native_local(ntext[p], native_type(ntext[nchild[p]]),
+            if nchild[p] < 0 { fail_native("untyped parameter") }
+            native_local(ntext[p], native_type_node(nchild[p]),
                          storage(), 0)
         }
         p = nnext[p]

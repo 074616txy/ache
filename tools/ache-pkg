@@ -153,7 +153,8 @@ def validate_dep(path, name, spec):
 def validate_git_url(where, url):
     if not isinstance(url, str) or not url:
         err("error: %s: git must be a string URL" % where)
-    if url.startswith("-") or any(c in url for c in " \t\n\r"):
+    if url.startswith("-") or any(ord(c) < 32 or ord(c) == 127
+                                   or c == " " for c in url):
         err("error: %s: invalid git URL" % where)
     if "::" in url.split("://")[0]:
         err("error: %s: git transport not allowed" % where)
@@ -164,6 +165,10 @@ def validate_git_url(where, url):
                 % (where, scheme))
         authority = rest.split("/", 1)[0]
         if scheme in ("https", "git") and "@" in authority:
+            err("error: %s: credentials in git URL not allowed"
+                % where)
+        if scheme == "ssh" and "@" in authority and \
+                ":" in authority.split("@", 1)[0]:
             err("error: %s: credentials in git URL not allowed"
                 % where)
         if authority.startswith("-"):
@@ -307,7 +312,7 @@ def resolve(root_manifest, fetch_dir):
         sel = next(k for k in ("rev", "tag", "branch") if k in spec)
         return "git+%s#%s=%s" % (spec["git"], sel, spec[sel])
 
-    def visit(name, spec, parent_root, chain):
+    def visit(name, spec, parent_root, chain, local_parent=False):
         if len(nodes) > MAX_DEPS:
             err("error: too many dependencies (cap %d)" % MAX_DEPS)
         key = source_key(spec, parent_root)
@@ -321,6 +326,11 @@ def resolve(root_manifest, fetch_dir):
                     % (name, nodes[name]["key"], nodes[name]["chain"],
                        key, chain))
             return
+        if not local_parent and ("path" in spec or
+                                 spec.get("git", "").startswith("file://")):
+            err("error: dependency %s: a git dependency may not "
+                "reach the local filesystem with path or file://"
+                % name)
         commit = None
         if "path" in spec:
             dep_root = os.path.normpath(
@@ -345,12 +355,14 @@ def resolve(root_manifest, fetch_dir):
         stack.append(name)
         for dep_name in sorted(manifest["dependencies"]):
             visit(dep_name, manifest["dependencies"][dep_name],
-                  dep_root, chain + " -> " + name)
+                  dep_root, chain + " -> " + name,
+                  local_parent="path" in spec)
         stack.pop()
 
     for dep_name in sorted(root_manifest["dependencies"]):
         visit(dep_name, root_manifest["dependencies"][dep_name],
-              root_manifest["root"], root_manifest["name"])
+              root_manifest["root"], root_manifest["name"],
+              local_parent=True)
     return nodes
 
 

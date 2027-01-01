@@ -1,0 +1,62 @@
+// wc -- count lines, words and bytes, like wc(1) with no flags.
+//
+// Usage: wc [file]
+// With no argument, reads standard input. With one argument, reads
+// that file and appends its name to the output line. Output is
+// "lines words bytes" separated by single spaces (wc pads its
+// columns; the numbers are the same).
+//
+// A word is a maximal run of non-whitespace bytes, the POSIX
+// definition: space, tab, newline, vertical tab, form feed and
+// carriage return delimit words, and every other byte --
+// control bytes and the bytes of a UTF-8 sequence included --
+// is a word byte. Lines are newline bytes, so a final line
+// without a newline is not counted, exactly as wc counts it.
+// Older GNU wc in the C locale counted only printable ASCII
+// runs; current coreutils counts as here.
+//
+// Limits, honestly stated:
+// - The whole input is read into memory; there is no streaming.
+// - Input containing a NUL byte is rejected by read_stdin/read_file
+//   with a trap (exit 1): Ache strings cannot hold a NUL byte.
+//   wc(1) counts such input happily; this program cannot.
+// - Counts are int64 and the input must fit in memory, so inputs
+//   near 2^63 bytes are out of reach in practice long before the
+//   counts could overflow.
+
+fn main() {
+    if arg_count() > 2 {
+        eprint("usage: wc [file]")
+        exit(2)
+    }
+    let mut data = ""
+    let mut name = ""
+    if arg_count() == 2 {
+        name = arg(1)
+        data = read_file(name)
+    } else {
+        data = read_stdin()
+    }
+    let mut nlines = 0
+    let mut words = 0
+    let mut in_word = false
+    let mut i = 0
+    while i < len(data) {
+        let c = byte_at(data, i)
+        if c == 10 {
+            nlines += 1
+        }
+        if c == 32 || (c >= 9 && c <= 13) {
+            in_word = false
+        } else if!in_word {
+            in_word = true
+            words += 1
+        }
+        i += 1
+    }
+    let mut out = str(nlines) + " " + str(words) + " " + str(len(data))
+    if name != "" {
+        out = out + " " + name
+    }
+    print(out)
+}

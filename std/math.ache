@@ -1,0 +1,1204 @@
+// math.ache -- transcendental and special functions in pure Ache:
+// exp/log/pow, trig and inverse trig, hyperbolics, gamma, erf,
+// and rounding helpers beside the round/trunc builtins.
+//
+// There is no module system yet, so use this file by concatenation:
+// put its contents above your own code in one .ache file. It defines
+// no main of its own. The math_ prefix is reserved by this file.
+// Everything is stateless and reentrant; there are no globals and
+// nothing to reset. It sits beside the abs/min/max/floor/ceil/sqrt
+// and is_nan/is_inf/is_finite builtins, which it uses but does not
+// replace: sqrt stays the builtin.
+//
+//   print(math_sin(math_pi() / 2.0))     // 1.0
+//   print(math_log(math_e()))             // 1.0
+//   print(math_gamma(5.0))                // 24.0
+//   print(math_hypot(3.0, 4.0))           // 5.0
+//
+// What is here (all float -> float unless noted):
+// - Constants as functions: math_pi, math_tau, math_e, math_inf,
+//   math_nan. There are no float constants in the language yet, so
+//   these are the spellings; each returns the nearest double.
+// - math_exp, math_expm1, math_log (natural), math_log2,
+//   math_log10, math_log1p, math_pow(x, y), math_cbrt,
+//   math_hypot(x, y).
+// - math_sin, math_cos, math_tan, math_asin, math_acos,
+//   math_atan, math_atan2(y, x).
+// - math_sinh, math_cosh, math_tanh, math_asinh, math_acosh,
+//   math_atanh.
+// - math_gamma, math_lgamma (log of |gamma|, sign discarded, as
+//   Python math.lgamma), math_factorial(n: int) -> float,
+//   math_erf, math_erfc.
+// - math_trunc, math_round (half away from zero, not Python's
+//   banker's rounding), math_fmod(x, y) (truncated remainder, sign
+//   of x, as C fmod and Python math.fmod), math_remainder
+//   (nearest quotient, ties to even), math_copysign(x, y),
+//   math_sign(x) -> float (-1, 0 or 1; NaN stays NaN),
+//   math_degrees, math_radians, math_is_close(a, b, rel_tol)
+//   -> bool.
+//
+// Semantics are IEEE/C style, not Python style: a domain error is
+// a value, never a trap, because a float function has no error
+// channel. math_log(0.0) is -inf, math_log(-1.0) is NaN,
+// math_exp(710.0) is +inf, math_sin(math_inf()) is NaN,
+// math_pow(-8.0, 1.0 / 3.0) is NaN (use math_cbrt(-8.0) for -2).
+// The Python differential in the test suite translates Python's
+// ValueError/OverflowError into these values. Signed zeros are
+// preserved where IEEE says so: math_sin(-0.0) is -0.0,
+// math_pow(-0.0, 3.0) is -0.0, math_atan2(-0.0, -1.0) is -pi,
+// math_log1p(-0.0) is -0.0. math_pow keeps the IEEE exceptions to
+// NaN propagation: pow(x, 0) and pow(1, y) are 1 even for NaN.
+// math_hypot(inf, nan) is inf.
+//
+// Accuracy, honestly stated: on ordinary arguments these are
+// within a few ulp of the correctly rounded result (the test
+// suite diffs against Python's math, which wraps the platform
+// libm, at 1e-12 relative or better; measured worst cases are
+// around 1e-15 relative for exp/log/atan, 1e-13 for gamma at
+// large arguments where the result itself is near overflow).
+// Trig range reduction is Cody-Waite with a four-part pi/2 and
+// a double-double reduced argument up to |x| = 2^24, and an
+// exact Payne-Hanek reduction in integer limbs beyond that, so
+// sin/cos/tan stay accurate for every finite argument,
+// including 1e308; the large path costs a few hundred integer
+// operations. math_gamma overflows to inf above about 171.63,
+// as in C; math_lgamma stays finite far beyond that. There is
+// no float bit-cast in the language, so exponent extraction is
+// done by scaling with powers of two; subnormal inputs and
+// results are handled (math_log of the smallest subnormal is
+// about -744.44, math_exp(-745.0) is that subnormal, not zero).
+// This file is C-backend only today: the native subset has no
+// float kind yet, so concatenating it excludes a program from
+// that subset even if the math functions go unused.
+//
+// Implementation notes: exp reduces by k*ln2 with a two-part ln2
+// and a Taylor polynomial; log normalizes into [sqrt(2)/2,
+// sqrt(2)) and uses the atanh series; atan uses the half-angle
+// identity twice plus Taylor; gamma is the Lanczos approximation
+// (g = 7, nine coefficients) with reflection below 0.5; erf is a
+// Taylor series below 2 and a continued fraction for erfc above
+// it, so erfc keeps relative accuracy in the tail instead of
+// computing 1 - erf. pow uses an exact integer-exponent path
+// when the exponent is a small integer, exp(y*log(x)) otherwise,
+// with log1p near x = 1.
+
+fn math_pi() -> float {
+    return 3.141592653589793
+}
+
+fn math_tau() -> float {
+    return 6.283185307179586
+}
+
+fn math_e() -> float {
+    return 2.718281828459045
+}
+
+fn math_inf() -> float {
+    return 1.0 / 0.0
+}
+
+fn math_nan() -> float {
+    return 0.0 / 0.0
+}
+
+fn math_copysign(x: float, y: float) -> float {
+    let neg = y < 0.0 || (y == 0.0 && 1.0 / y < 0.0)
+    if neg {
+        return -abs(x)
+    }
+    return abs(x)
+}
+
+fn math_sign(x: float) -> float {
+    if is_nan(x) {
+        return x
+    }
+    if x > 0.0 {
+        return 1.0
+    }
+    if x < 0.0 {
+        return -1.0
+    }
+    return x
+}
+
+fn math_trunc(x: float) -> float {
+    if x < 0.0 {
+        return ceil(x)
+    }
+    return floor(x)
+}
+
+fn math_round(x: float) -> float {
+    if !is_finite(x) {
+        return x
+    }
+    if x >= 0.0 {
+        return floor(x + 0.5)
+    }
+    return ceil(x - 0.5)
+}
+
+fn math_degrees(x: float) -> float {
+    return x * 57.29577951308232
+}
+
+fn math_radians(x: float) -> float {
+    return x * 0.017453292519943295
+}
+
+fn math_is_close(a: float, b: float, rel_tol: float) -> bool {
+    if a == b {
+        return true
+    }
+    if !is_finite(a) || !is_finite(b) {
+        return false
+    }
+    let diff = abs(a - b)
+    let scale = max(abs(a), abs(b))
+    return diff <= rel_tol * scale
+}
+
+// Multiply y by 2^k for a float k that is an integer value, in
+// chunks so intermediate values neither overflow nor underflow
+// before the final result does.
+fn math_scale2(y: float, k: float) -> float {
+    // Remainder chunks first, largest last: scaling down by the
+    // big chunks first would underflow through the subnormals
+    // before the remainder is applied, losing the result; scaling
+    // up is monotone, so no intermediate exceeds the final value.
+    let mut r = y
+    let mut n = k
+    let rem = n - 64.0 * floor(n / 64.0)
+    let mut i = 0.0
+    if n >= 0.0 {
+        while i < rem {
+            r = r * 2.0
+            i = i + 1.0
+        }
+    } else {
+        while i < 64.0 - rem && rem != 0.0 {
+            r = r / 2.0
+            i = i + 1.0
+        }
+    }
+    n = n - rem
+    if k < 0.0 && rem != 0.0 {
+        n = n + 64.0
+    }
+    let chunks = n / 64.0
+    let crem = chunks - 8.0 * floor(chunks / 8.0)
+    i = 0.0
+    if chunks >= 0.0 {
+        while i < crem {
+            r = r * 18446744073709551616.0
+            i = i + 1.0
+        }
+    } else {
+        while i < 8.0 - crem && crem != 0.0 {
+            r = r / 18446744073709551616.0
+            i = i + 1.0
+        }
+    }
+    let mut big = (chunks - crem) / 8.0
+    if chunks < 0.0 && crem != 0.0 {
+        big = big + 1.0
+    }
+    while big > 0.0 {
+        r = r * 1.3407807929942597e154
+        big = big - 1.0
+    }
+    while big < 0.0 {
+        r = r / 1.3407807929942597e154
+        big = big + 1.0
+    }
+    return r
+}
+
+// exp(x) * 2^shift, shift 0 or -1. The shift form lets sinh and
+// cosh reach their true overflow threshold ln(2 * DBL_MAX)
+// without forming x - ln2 as a double, which would round the
+// argument and cost hundreds of ulp near the top of the range.
+fn math_exp_shift(x: float, shift: float) -> float {
+    if is_nan(x) {
+        return x
+    }
+    if x > 709.782712893384 - shift * 0.6931471805599453 {
+        return math_inf()
+    }
+    if x < -745.1332191019411 - shift * 0.6931471805599453 {
+        return 0.0
+    }
+    let k = floor(x / 0.6931471805599453 + 0.5)
+    let r = x - k * 6.93147180369123816490e-01
+        - k * 1.90821492927058770002e-10
+    let mut poly = 1.0
+    let mut i = 13.0
+    while i >= 1.0 {
+        poly = 1.0 + r * poly / i
+        i = i - 1.0
+    }
+    return math_scale2(poly, k + shift)
+}
+
+fn math_exp(x: float) -> float {
+    return math_exp_shift(x, 0.0)
+}
+
+fn math_expm1(x: float) -> float {
+    if is_nan(x) || x == 0.0 {
+        return x
+    }
+    if x > 709.782712893384 {
+        return math_inf()
+    }
+    if x < -745.1332191019411 {
+        return -1.0
+    }
+    if abs(x) < 0.5 {
+        // Direct series: exp(x) - 1 would cancel here.
+        let mut term = x
+        let mut total = x
+        let mut i = 2.0
+        while i <= 20.0 {
+            term = term * x / i
+            total = total + term
+            i = i + 1.0
+        }
+        return total
+    }
+    return math_exp(x) - 1.0
+}
+
+struct MathLogParts {
+    e: float,
+    logm: float
+}
+
+// log(x) = e * ln2 + logm with m in [sqrt(2)/2, sqrt(2)).
+// Keeping the parts separate lets log2 and log10 recombine
+// without a division by ln2, which would lose exactness at
+// powers of two and tenths (log10(1000) must be exactly 3).
+fn math_log_parts(x: float) -> MathLogParts {
+    let mut m = x
+    let mut e = 0.0
+    while m >= 1.8446744073709552e19 {
+        m = m / 1.8446744073709552e19
+        e = e + 64.0
+    }
+    while m < 5.421010862427522e-20 {
+        m = m * 1.8446744073709552e19
+        e = e - 64.0
+    }
+    while m >= 1.4142135623730951 {
+        m = m / 2.0
+        e = e + 1.0
+    }
+    while m < 0.7071067811865476 {
+        m = m * 2.0
+        e = e - 1.0
+    }
+    let t = (m - 1.0) / (m + 1.0)
+    let t2 = t * t
+    let mut term = t
+    let mut total = 0.0
+    let mut i = 1.0
+    while i <= 39.0 {
+        total = total + term / i
+        term = term * t2
+        i = i + 2.0
+    }
+    return MathLogParts(e, 2.0 * total)
+}
+
+fn math_log(x: float) -> float {
+    if is_nan(x) || x < 0.0 {
+        return math_nan()
+    }
+    if x == 0.0 {
+        return -math_inf()
+    }
+    if is_inf(x) {
+        return x
+    }
+    let parts = math_log_parts(x)
+    return parts.e * 6.93147180369123816490e-01
+        + parts.e * 1.90821492927058770002e-10 + parts.logm
+}
+
+fn math_log2(x: float) -> float {
+    if is_nan(x) || x < 0.0 {
+        return math_nan()
+    }
+    if x == 0.0 {
+        return -math_inf()
+    }
+    if is_inf(x) {
+        return x
+    }
+    let parts = math_log_parts(x)
+    return parts.e + parts.logm / 0.6931471805599453
+}
+
+fn math_log10(x: float) -> float {
+    if is_nan(x) || x < 0.0 {
+        return math_nan()
+    }
+    if x == 0.0 {
+        return -math_inf()
+    }
+    if is_inf(x) {
+        return x
+    }
+    let parts = math_log_parts(x)
+    return parts.e * 0.3010299956639812
+        + parts.logm * 0.4342944819032518
+}
+
+fn math_log1p(x: float) -> float {
+    if is_nan(x) {
+        return x
+    }
+    if x == 0.0 {
+        return x
+    }
+    if x < -1.0 {
+        return math_nan()
+    }
+    if x == -1.0 {
+        return -math_inf()
+    }
+    if abs(x) < 0.5 {
+        // atanh form on x directly: log(1 + x) would lose the
+        // low bits of x when 1 + x rounds.
+        let s = x / (2.0 + x)
+        let s2 = s * s
+        let mut term = s
+        let mut total = 0.0
+        let mut i = 1.0
+        while i <= 39.0 {
+            total = total + term / i
+            term = term * s2
+            i = i + 2.0
+        }
+        return 2.0 * total
+    }
+    return math_log(1.0 + x)
+}
+
+fn math_pow(x: float, y: float) -> float {
+    if y == 0.0 {
+        return 1.0
+    }
+    if x == 1.0 {
+        return 1.0
+    }
+    if is_nan(x) || is_nan(y) {
+        return math_nan()
+    }
+    if x == -1.0 && is_inf(y) {
+        return 1.0
+    }
+    // Integer-valued exponent: parity decides the sign for a
+    // negative base, at any magnitude (every float past 2^53 is
+    // an even integer, so parity is still well defined).
+    if y == floor(y) {
+        let odd = y / 2.0 != floor(y / 2.0)
+        let mut sign = 1.0
+        if odd && (x < 0.0 || (x == 0.0 && 1.0 / x < 0.0)) {
+            sign = -1.0
+        }
+        if x == 0.0 {
+            if y > 0.0 {
+                return math_copysign(0.0, sign)
+            }
+            return math_copysign(math_inf(), sign)
+        }
+        if is_inf(x) {
+            if y > 0.0 {
+                return math_copysign(math_inf(), sign)
+            }
+            return math_copysign(0.0, sign)
+        }
+        if abs(y) <= 1000000.0 {
+            // Binary exponentiation; a negative exponent inverts
+            // the base first, so pow(2, -1074) reaches the
+            // smallest subnormal instead of 1 / inf = 0.
+            let mut base = abs(x)
+            if y < 0.0 {
+                base = 1.0 / base
+            }
+            let mut n = abs(y)
+            let mut result = 1.0
+            while n >= 1.0 {
+                if n - 2.0 * floor(n / 2.0) == 1.0 {
+                    result = result * base
+                }
+                n = floor(n / 2.0)
+                if n >= 1.0 {
+                    base = base * base
+                }
+            }
+            return sign * result
+        }
+        return sign * math_exp(y * math_log(abs(x)))
+    }
+    if x < 0.0 {
+        if is_inf(x) {
+            if y > 0.0 {
+                return math_inf()
+            }
+            return 0.0
+        }
+        return math_nan()
+    }
+    if x == 0.0 {
+        if y > 0.0 {
+            return 0.0
+        }
+        return math_inf()
+    }
+    if is_inf(y) {
+        if x > 1.0 {
+            if y > 0.0 {
+                return math_inf()
+            }
+            return 0.0
+        }
+        if y > 0.0 {
+            return 0.0
+        }
+        return math_inf()
+    }
+    if is_inf(x) {
+        if y > 0.0 {
+            return math_inf()
+        }
+        return 0.0
+    }
+    if abs(x - 1.0) < 0.5 {
+        return math_exp(y * math_log1p(x - 1.0))
+    }
+    return math_exp(y * math_log(x))
+}
+
+fn math_cbrt(x: float) -> float {
+    if is_nan(x) || x == 0.0 || is_inf(x) {
+        return x
+    }
+    let sign = 1.0
+    let mut a = x
+    if a < 0.0 {
+        a = -a
+    }
+    let mut r = math_exp(math_log(a) / 3.0)
+    // Two Newton steps polish the exp/log estimate to the last ulp
+    // or two, and make exact cubes come out exact.
+    let mut i = 0
+    while i < 2 {
+        r = (2.0 * r + a / (r * r)) / 3.0
+        i = i + 1
+    }
+    if x < 0.0 {
+        return -r
+    }
+    return sign * r
+}
+
+fn math_hypot(x: float, y: float) -> float {
+    if is_inf(x) || is_inf(y) {
+        return math_inf()
+    }
+    if is_nan(x) || is_nan(y) {
+        return math_nan()
+    }
+    let a = abs(x)
+    let b = abs(y)
+    let hi = max(a, b)
+    let lo = min(a, b)
+    if hi == 0.0 {
+        return 0.0
+    }
+    let t = lo / hi
+    return hi * sqrt(1.0 + t * t)
+}
+
+struct MathPair {
+    hi: float,
+    lo: float
+}
+
+struct MathReduced {
+    q: float,
+    r_hi: float,
+    r_lo: float
+}
+
+// Error-free transformations: two_sum and two_prod return the
+// exact result as a hi+lo pair (Dekker splitting, no FMA in the
+// language). They carry the reduced trig argument as a
+// double-double, which is what keeps sin accurate at its zero
+// crossings and tan accurate at its poles.
+fn math_two_sum(a: float, b: float) -> MathPair {
+    let sum = a + b
+    let bb = sum - a
+    let err = (a - (sum - bb)) + (b - bb)
+    return MathPair(sum, err)
+}
+
+fn math_split(a: float) -> MathPair {
+    let c = 134217729.0 * a
+    let hi = c - (c - a)
+    return MathPair(hi, a - hi)
+}
+
+fn math_two_prod(a: float, b: float) -> MathPair {
+    let prod = a * b
+    let as = math_split(a)
+    let bs = math_split(b)
+    let err = ((as.hi * bs.hi - prod) + as.hi * bs.lo
+        + as.lo * bs.hi) + as.lo * bs.lo
+    return MathPair(prod, err)
+}
+
+// pi/2 in four parts: the first is truncated to a 2^-28 grid so
+// k * P1 is exact for |k| < 2^24, the rest are successive
+// remainders. Together they carry pi/2 to about 2^-200.
+fn math_reduce_cw(ax: float) -> MathReduced {
+    let k = floor(ax * 0.6366197723675814 + 0.5)
+    let first = math_two_sum(ax, -k * 1.570796325802803)
+    let mut lo = first.lo
+    let mut sum = first.hi
+    let p2 = math_two_prod(k, 9.920935796805404e-10)
+    let step2 = math_two_sum(sum, -p2.hi)
+    sum = step2.hi
+    lo = lo + step2.lo - p2.lo
+    let p3 = math_two_prod(k, 1.6446256936324258e-26)
+    let step3 = math_two_sum(sum, -p3.hi)
+    sum = step3.hi
+    lo = lo + step3.lo - p3.lo
+    lo = lo - k * 2.0670321098263988e-43
+    let r = math_two_sum(sum, lo)
+    let q = k - 4.0 * floor(k / 4.0)
+    return MathReduced(q, r.hi, r.lo)
+}
+
+fn math_float_to_int_small(f: float) -> int {
+    // Exact for integer-valued f below 2^53; there is no float to
+    // int conversion in the language, so peel bits off.
+    let mut acc = 0
+    let mut place = 1
+    let mut v = f
+    while v >= 1.0 {
+        let half = floor(v / 2.0)
+        if v - 2.0 * half == 1.0 {
+            acc = acc + place
+        }
+        place = place * 2
+        v = half
+    }
+    return acc
+}
+
+// Payne-Hanek reduction for large arguments: a double is an
+// exact integer mantissa times a power of two, extracted by
+// exact scaling, and the 2/pi multiplication is done in int64
+// limbs (base 2^26) against a 45-limb table of
+// floor((2/pi) * 2^1170). The table carries enough bits that
+// the reduction is effectively exact for every finite double,
+// including 1e308; the cost is a few hundred integer ops on
+// this rare path.
+fn math_reduce_large(ax: float) -> MathReduced {
+    let mut a = ax
+    let mut e = 0
+    while a >= 1.8446744073709552e19 {
+        a = a / 1.8446744073709552e19
+        e = e + 64
+    }
+    while a >= 2.0 {
+        a = a / 2.0
+        e = e + 1
+    }
+    while a < 1.0 {
+        a = a * 2.0
+        e = e - 1
+    }
+    let mf = a * 4503599627370496.0
+    let l2f = floor(mf / 4503599627370496.0)
+    let remf = mf - l2f * 4503599627370496.0
+    let l1f = floor(remf / 67108864.0)
+    let l0f = remf - l1f * 67108864.0
+    let m = [math_float_to_int_small(l0f),
+        math_float_to_int_small(l1f), math_float_to_int_small(l2f)]
+    let t = [2185228, 18845021, 50255852, 19476134, 15195689,
+        24853767, 33225084, 55737260, 25143477, 37709470,
+        40752081, 15891632, 28629499, 34237727, 63202006,
+        25231090, 67074070, 52426903, 58608142, 4585659,
+        15192690, 37323603, 5137525, 54917092, 41009306,
+        54822121, 24988590, 65964067, 46442140, 35515164,
+        6588223, 49193117, 58726692, 37899730, 29957006,
+        62674459, 26128250, 4324945, 38736100, 28715353,
+        13858563, 56087029, 21659401, 48555073, 42722829]
+    let mut prod = [0]
+    while len(prod) < 48 {
+        push(prod, 0)
+    }
+    let mut i = 0
+    while i < 3 {
+        let mut carry = 0
+        let mut j = 0
+        while j < 45 {
+            let acc = prod[i + j] + m[i] * t[j] + carry
+            prod[i + j] = acc % 67108864
+            carry = acc / 67108864
+            j = j + 1
+        }
+        prod[i + 45] = prod[i + 45] + carry
+        i = i + 1
+    }
+    let point = 1170 + 52 - e
+    // Bit extraction is inlined: arrays cannot be parameters in
+    // Ache today, so there is no limb_bit(prod, pos) helper.
+    let mut q = (prod[point / 26] >> (point % 26)) & 1
+        + 2 * ((prod[(point + 1) / 26] >> ((point + 1) % 26)) & 1)
+    let mut v = 0.0
+    let mut pos = point - 1
+    while pos >= point - 53 {
+        v = v * 2.0 + ((prod[pos / 26] >> (pos % 26)) & 1)
+        pos = pos - 1
+    }
+    let mut s_hi = math_scale2(v, -53.0)
+    v = 0.0
+    pos = point - 54
+    while pos >= point - 106 {
+        v = v * 2.0 + ((prod[pos / 26] >> (pos % 26)) & 1)
+        pos = pos - 1
+    }
+    let s_lo = math_scale2(v, -106.0)
+    if ((prod[(point - 1) / 26] >> ((point - 1) % 26)) & 1) == 1 {
+        q = (q + 1) % 4
+        s_hi = s_hi - 1.0
+    }
+    let pp = math_two_prod(s_hi, 1.570796325802803)
+    let r = math_two_sum(pp.hi,
+        pp.lo + s_hi * 9.920935796805404e-10
+        + s_lo * 1.570796325802803)
+    return MathReduced(q + 0.0, r.hi, r.lo)
+}
+
+fn math_sin_poly(r: float) -> float {
+    let z = r * r
+    let mut p = 1.0 / 355687428096000.0
+    p = p * z - 1.0 / 1307674368000.0
+    p = p * z + 1.0 / 6227020800.0
+    p = p * z - 1.0 / 39916800.0
+    p = p * z + 1.0 / 362880.0
+    p = p * z - 1.0 / 5040.0
+    p = p * z + 1.0 / 120.0
+    p = p * z - 1.0 / 6.0
+    return r + r * z * p
+}
+
+fn math_cos_poly(r: float) -> float {
+    let z = r * r
+    let mut p = -1.0 / 6402373705728000.0
+    p = p * z + 1.0 / 20922789888000.0
+    p = p * z - 1.0 / 87178291200.0
+    p = p * z + 1.0 / 479001600.0
+    p = p * z - 1.0 / 3628800.0
+    p = p * z + 1.0 / 40320.0
+    p = p * z - 1.0 / 720.0
+    p = p * z + 1.0 / 24.0
+    return 1.0 - 0.5 * z + z * z * p
+}
+
+// Returns (sin x, cos x) as a pair; tan divides the pair, which
+// keeps it accurate at the poles where cos is tiny but known.
+fn math_sincos(x: float) -> MathPair {
+    if is_nan(x) || is_inf(x) {
+        return MathPair(math_nan(), math_nan())
+    }
+    if x == 0.0 {
+        return MathPair(x, 1.0)
+    }
+    let mut sign = 1.0
+    let mut ax = x
+    if x < 0.0 {
+        sign = -1.0
+        ax = -x
+    }
+    let mut red = math_reduce_cw(ax)
+    if ax > 16777216.0 {
+        red = math_reduce_large(ax)
+    }
+    let s = math_sin_poly(red.r_hi)
+        + red.r_lo * math_cos_poly(red.r_hi)
+    let c = math_cos_poly(red.r_hi)
+        - red.r_lo * math_sin_poly(red.r_hi)
+    if red.q == 0.0 {
+        return MathPair(sign * s, c)
+    }
+    if red.q == 1.0 {
+        return MathPair(sign * c, -s)
+    }
+    if red.q == 2.0 {
+        return MathPair(-sign * s, -c)
+    }
+    return MathPair(-sign * c, s)
+}
+
+fn math_sin(x: float) -> float {
+    return math_sincos(x).hi
+}
+
+fn math_cos(x: float) -> float {
+    return math_sincos(x).lo
+}
+
+fn math_tan(x: float) -> float {
+    let pair = math_sincos(x)
+    return pair.hi / pair.lo
+}
+
+fn math_atan(x: float) -> float {
+    if is_nan(x) {
+        return x
+    }
+    if x == 0.0 {
+        return x
+    }
+    if is_inf(x) {
+        return math_copysign(1.5707963267948966, x)
+    }
+    let mut a = x
+    let mut sign = 1.0
+    if a < 0.0 {
+        a = -a
+        sign = -1.0
+    }
+    if a > 1.0 {
+        return sign * (1.5707963267948966 - math_atan(1.0 / a))
+    }
+    // Three half-angle steps, each Newton-refined (the raw
+    // half-angle formula loses a few ulp; the refinement solves
+    // u^2 a + 2u - a = 0 for the step just taken), leaving
+    // a <= tan(pi/32) for the Taylor kernel.
+    let mut step = 0
+    while step < 3 {
+        let mut u = a / (1.0 + sqrt(1.0 + a * a))
+        u = u - (a * u * u + 2.0 * u - a) / (2.0 * a * u + 2.0)
+        a = u
+        step = step + 1
+    }
+    let z = a * a
+    let mut p = -1.0 / 15.0
+    p = p * z + 1.0 / 13.0
+    p = p * z - 1.0 / 11.0
+    p = p * z + 1.0 / 9.0
+    p = p * z - 1.0 / 7.0
+    p = p * z + 1.0 / 5.0
+    p = p * z - 1.0 / 3.0
+    p = p * z + 1.0
+    return sign * 8.0 * a * p
+}
+
+fn math_asin(x: float) -> float {
+    if is_nan(x) || x > 1.0 || x < -1.0 {
+        return math_nan()
+    }
+    if x == 0.0 {
+        return x
+    }
+    return math_atan2(x, sqrt((1.0 - x) * (1.0 + x)))
+}
+
+fn math_acos(x: float) -> float {
+    if is_nan(x) || x > 1.0 || x < -1.0 {
+        return math_nan()
+    }
+    return math_atan2(sqrt((1.0 - x) * (1.0 + x)), x)
+}
+
+fn math_atan2(y: float, x: float) -> float {
+    if is_nan(y) || is_nan(x) {
+        return math_nan()
+    }
+    if is_inf(y) {
+        if is_inf(x) {
+            if x > 0.0 {
+                return math_copysign(0.7853981633974483, y)
+            }
+            return math_copysign(2.356194490192345, y)
+        }
+        return math_copysign(1.5707963267948966, y)
+    }
+    if is_inf(x) {
+        if x > 0.0 {
+            return math_copysign(0.0, y)
+        }
+        return math_copysign(3.141592653589793, y)
+    }
+    if x > 0.0 {
+        return math_atan(y / x)
+    }
+    if x < 0.0 {
+        if y >= 0.0 && !(y == 0.0 && 1.0 / y < 0.0) {
+            return math_atan(y / x) + 3.141592653589793
+        }
+        return math_atan(y / x) - 3.141592653589793
+    }
+    // x is a signed zero.
+    if y == 0.0 {
+        if 1.0 / x < 0.0 {
+            return math_copysign(3.141592653589793, y)
+        }
+        return math_copysign(0.0, y)
+    }
+    return math_copysign(1.5707963267948966, y)
+}
+
+fn math_sinh(x: float) -> float {
+    if is_nan(x) || x == 0.0 || is_inf(x) {
+        return x
+    }
+    if abs(x) < 0.5 {
+        // Taylor: (exp(x) - exp(-x)) / 2 cancels near zero.
+        let x2 = x * x
+        let mut p = 1.0 / 6227020800.0
+        p = p * x2 + 1.0 / 362880.0
+        p = p * x2 + 1.0 / 5040.0
+        p = p * x2 + 1.0 / 120.0
+        p = p * x2 + 1.0 / 6.0
+        p = p * x2 + 1.0
+        return x * p
+    }
+    let r = math_exp_shift(abs(x), -1.0)
+        - math_exp_shift(-abs(x), -1.0)
+    if x < 0.0 {
+        return -r
+    }
+    return r
+}
+
+fn math_cosh(x: float) -> float {
+    if is_nan(x) {
+        return x
+    }
+    if is_inf(x) {
+        return math_inf()
+    }
+    return math_exp_shift(abs(x), -1.0)
+        + math_exp_shift(-abs(x), -1.0)
+}
+
+fn math_tanh(x: float) -> float {
+    if is_nan(x) || x == 0.0 {
+        return x
+    }
+    if is_inf(x) {
+        return math_copysign(1.0, x)
+    }
+    if abs(x) > 20.0 {
+        return math_copysign(1.0, x)
+    }
+    let e = math_expm1(2.0 * abs(x))
+    let r = e / (e + 2.0)
+    if x < 0.0 {
+        return -r
+    }
+    return r
+}
+
+fn math_asinh(x: float) -> float {
+    if is_nan(x) || x == 0.0 || is_inf(x) {
+        return x
+    }
+    let a = abs(x)
+    let mut r = 0.0
+    if a > 1.0e150 {
+        // log(2a) form: a*a would overflow.
+        r = 0.6931471805599453 + math_log(a)
+    } else {
+        r = math_log1p(a + a * a / (1.0 + sqrt(1.0 + a * a)))
+    }
+    if x < 0.0 {
+        return -r
+    }
+    return r
+}
+
+fn math_acosh(x: float) -> float {
+    if is_nan(x) || x < 1.0 {
+        return math_nan()
+    }
+    if is_inf(x) {
+        return x
+    }
+    if x > 1.0e150 {
+        return 0.6931471805599453 + math_log(x)
+    }
+    return math_log1p(x - 1.0 + sqrt(x - 1.0) * sqrt(x + 1.0))
+}
+
+fn math_atanh(x: float) -> float {
+    if is_nan(x) || x > 1.0 || x < -1.0 {
+        return math_nan()
+    }
+    if x == 0.0 {
+        return x
+    }
+    if x == 1.0 {
+        return math_inf()
+    }
+    if x == -1.0 {
+        return -math_inf()
+    }
+    return 0.5 * math_log1p(2.0 * x / (1.0 - x))
+}
+
+// Lanczos series sum for gamma/lgamma, g = 7.
+fn math_lanczos(z: float) -> float {
+    let mut x = 0.99999999999980993
+    x = x + 676.5203681218851 / (z + 1.0)
+    x = x - 1259.1392167224028 / (z + 2.0)
+    x = x + 771.32342877765313 / (z + 3.0)
+    x = x - 176.61502916214059 / (z + 4.0)
+    x = x + 12.507343278686905 / (z + 5.0)
+    x = x - 0.13857109526572012 / (z + 6.0)
+    x = x + 9.9843695780195716e-06 / (z + 7.0)
+    x = x + 1.5056327351493116e-07 / (z + 8.0)
+    return x
+}
+
+fn math_lgamma(x: float) -> float {
+    if is_nan(x) {
+        return x
+    }
+    if is_inf(x) {
+        return math_inf()
+    }
+    if x == floor(x) && x <= 0.0 {
+        return math_inf()
+    }
+    if x < 0.5 {
+        // Reflection on |gamma|: lgamma(x) = log(pi) - log|sin(pi x)|
+        // - lgamma(1 - x).
+        return 1.1447298858494002
+            - math_log(abs(math_sin(3.141592653589793 * x)))
+            - math_lgamma(1.0 - x)
+    }
+    let z = x - 1.0
+    let t = z + 7.5
+    return 0.9189385332046727 + (z + 0.5) * math_log(t) - t
+        + math_log(math_lanczos(z))
+}
+
+fn math_gamma(x: float) -> float {
+    if is_nan(x) {
+        return x
+    }
+    if is_inf(x) {
+        if x > 0.0 {
+            return math_inf()
+        }
+        return math_nan()
+    }
+    if x == floor(x) && x <= 0.0 {
+        // Pole: sign follows the side, which a bare integer input
+        // does not carry; C returns +inf at +0 and NaN-ish results
+        // at negative integers. Return +inf at 0, NaN below.
+        if x == 0.0 {
+            return math_copysign(math_inf(), x)
+        }
+        return math_nan()
+    }
+    if x == floor(x) && x >= 1.0 && x <= 171.0 {
+        // Exact product: Lanczos would give gamma(5) a few ulp
+        // away from 24, and factorials are the common case.
+        return math_factorial_int(x - 1.0)
+    }
+    if x < 0.5 {
+        return 3.141592653589793
+            / (math_sin(3.141592653589793 * x) * math_gamma(1.0 - x))
+    }
+    let z = x - 1.0
+    let t = z + 7.5
+    return 2.5066282746310002
+        * math_exp((z + 0.5) * math_log(t) - t) * math_lanczos(z)
+}
+
+// Factorial of a float that is known to be a small integer
+// value; gamma uses it so gamma(n + 1) is the exact product.
+fn math_factorial_int(n: float) -> float {
+    let mut r = 1.0
+    let mut i = 2.0
+    while i <= n {
+        r = r * i
+        i = i + 1.0
+    }
+    return r
+}
+
+fn math_factorial(n: int) -> float {
+    if n < 0 {
+        return math_nan()
+    }
+    if n > 170 {
+        // Checked before looping: n can be near int64 max, and
+        // 171! already overflows a double.
+        return math_inf()
+    }
+    return math_factorial_int(n + 0.0)
+}
+
+fn math_erfc(x: float) -> float {
+    if is_nan(x) {
+        return x
+    }
+    if is_inf(x) {
+        if x > 0.0 {
+            return 0.0
+        }
+        return 2.0
+    }
+    if x < 0.0 {
+        return 2.0 - math_erfc(-x)
+    }
+    if x < 2.0 {
+        return 1.0 - math_erf(x)
+    }
+    // Continued fraction for Q(1/2, x^2), which keeps relative
+    // accuracy deep into the tail.
+    let xx = x * x
+    let tiny = 1.0e-300
+    let mut b = xx + 0.5
+    let mut c = 1.0 / tiny
+    let mut d = 1.0 / b
+    let mut h = d
+    let mut i = 1.0
+    let mut done = false
+    while i <= 200.0 && !done {
+        let an = -i * (i - 0.5)
+        b = b + 2.0
+        d = an * d + b
+        if abs(d) < tiny {
+            d = tiny
+        }
+        c = b + an / c
+        if abs(c) < tiny {
+            c = tiny
+        }
+        d = 1.0 / d
+        let delta = d * c
+        h = h * delta
+        if abs(delta - 1.0) < 1.0e-16 {
+            done = true
+        }
+        i = i + 1.0
+    }
+    return math_exp(-xx + 0.5 * math_log(xx) - 0.5723649429247001) * h
+}
+
+fn math_erf(x: float) -> float {
+    if is_nan(x) || x == 0.0 {
+        return x
+    }
+    if is_inf(x) {
+        return math_copysign(1.0, x)
+    }
+    if abs(x) >= 2.0 {
+        let r = 1.0 - math_erfc(abs(x))
+        if x < 0.0 {
+            return -r
+        }
+        return r
+    }
+    let mut term = x
+    let mut total = x
+    let mut n = 1.0
+    while n <= 50.0 {
+        term = -term * x * x / n
+        total = total + term / (2.0 * n + 1.0)
+        n = n + 1.0
+    }
+    return 1.1283791670955126 * total
+}
+
+// Exact truncated remainder. x - trunc(x / y) * y is garbage
+// for large ratios (fmod(1e308, 3) must be 2), so scale |y| up
+// by powers of two into (|x| / 2, |x|] and descend halving,
+// subtracting when the remainder reaches the scaled divisor.
+// Every scaling is exact and every subtraction is exact by
+// Sterbenz, so the result is the exact fmod. The descent also
+// records whether the 2^0 subtraction fired, which is the
+// quotient parity math_remainder needs for ties-to-even.
+struct MathFmodParts {
+    r: float,
+    odd: bool
+}
+
+fn math_fmod_parts(x: float, y: float) -> MathFmodParts {
+    let mut r = abs(x)
+    let ay = abs(y)
+    if r < ay {
+        return MathFmodParts(r, false)
+    }
+    let mut scaled = ay
+    let mut scale = 0.0
+    while scaled * 2.0 <= r && scaled < 8.98846567431158e307 {
+        scaled = scaled * 2.0
+        scale = scale + 1.0
+    }
+    let mut odd = false
+    while scale >= 0.0 {
+        if r >= scaled {
+            r = r - scaled
+            if scale == 0.0 {
+                odd = true
+            }
+        }
+        scaled = scaled / 2.0
+        scale = scale - 1.0
+    }
+    return MathFmodParts(r, odd)
+}
+
+fn math_fmod(x: float, y: float) -> float {
+    if is_nan(x) || is_nan(y) || is_inf(x) || y == 0.0 {
+        return math_nan()
+    }
+    if is_inf(y) {
+        return x
+    }
+    let r = math_fmod_parts(x, y).r
+    if r == 0.0 {
+        return math_copysign(0.0, x)
+    }
+    return math_copysign(r, x)
+}
+
+// IEEE remainder: nearest quotient, ties to even, as Python
+// math.remainder. Sign follows x, like fmod.
+fn math_remainder(x: float, y: float) -> float {
+    if is_nan(x) || is_nan(y) || is_inf(x) || y == 0.0 {
+        return math_nan()
+    }
+    if is_inf(y) {
+        return x
+    }
+    let parts = math_fmod_parts(x, y)
+    let r = parts.r
+    let ay = abs(y)
+    let mut result = r
+    if r > ay - r || (r == ay - r && parts.odd) {
+        result = r - ay
+    }
+    if result == 0.0 {
+        return math_copysign(0.0, x)
+    }
+    if x < 0.0 {
+        return -result
+    }
+    return result
+}

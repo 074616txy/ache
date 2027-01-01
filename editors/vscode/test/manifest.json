@@ -1,0 +1,481 @@
+{
+  "assertions": [
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 1,
+      "text": "// keyword",
+      "scope": "comment.line.double-slash.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 2,
+      "text": "use",
+      "scope": "keyword.control.import.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 2,
+      "text": "json",
+      "scope": "entity.name.module.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 3,
+      "text": "struct",
+      "scope": "keyword.declaration.type.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 3,
+      "text": "Point",
+      "scope": "entity.name.type.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 4,
+      "text": "x",
+      "scope": "variable.other.property.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 4,
+      "text": "int",
+      "scope": "support.type.primitive.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 7,
+      "text": "enum",
+      "scope": "keyword.declaration.type.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 7,
+      "text": "Shape",
+      "scope": "entity.name.type.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 8,
+      "text": "Circle",
+      "scope": "entity.name.type.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 8,
+      "text": "float",
+      "scope": "support.type.primitive.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 11,
+      "text": "fn",
+      "scope": "keyword.declaration.function.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 11,
+      "text": "area",
+      "scope": "entity.name.function.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 12,
+      "text": "return",
+      "scope": "keyword.control.flow.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 12,
+      "text": "match",
+      "scope": "keyword.control.conditional.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 13,
+      "text": "Circle",
+      "scope": "variable.other.enummember.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 13,
+      "text": "=>",
+      "scope": "keyword.operator.arrow.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 15,
+      "text": "_",
+      "scope": "variable.language.wildcard.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 19,
+      "text": "let",
+      "scope": "keyword.declaration.variable.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 19,
+      "text": "mut",
+      "scope": "storage.modifier.mut.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 19,
+      "text": "xs",
+      "scope": "variable.other.declaration.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 20,
+      "text": "for",
+      "scope": "keyword.control.loop.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 20,
+      "text": "in",
+      "scope": "keyword.control.loop.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 21,
+      "text": "if",
+      "scope": "keyword.control.conditional.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 22,
+      "text": "continue",
+      "scope": "keyword.control.flow.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 23,
+      "text": "else",
+      "scope": "keyword.control.conditional.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 24,
+      "text": "print",
+      "scope": "entity.name.function.call.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 27,
+      "text": "while",
+      "scope": "keyword.control.loop.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 27,
+      "text": "true",
+      "scope": "constant.language.boolean.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 28,
+      "text": "break",
+      "scope": "keyword.control.flow.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 30,
+      "text": "false",
+      "scope": "constant.language.boolean.ache"
+    },
+    {
+      "file": "fixtures/keywords.ache",
+      "line": 31,
+      "text": "nil",
+      "scope": "constant.language.nil.ache"
+    },
+    {
+      "file": "fixtures/strings.ache",
+      "line": 2,
+      "text": "hello",
+      "scope": "string.quoted.double.ache"
+    },
+    {
+      "file": "fixtures/strings.ache",
+      "line": 3,
+      "text": "\\t",
+      "scope": "constant.character.escape.ache"
+    },
+    {
+      "file": "fixtures/strings.ache",
+      "line": 3,
+      "text": "\\n",
+      "scope": "constant.character.escape.ache"
+    },
+    {
+      "file": "fixtures/strings.ache",
+      "line": 3,
+      "text": "\\\"",
+      "scope": "constant.character.escape.ache"
+    },
+    {
+      "file": "fixtures/strings.ache",
+      "line": 3,
+      "text": "\\\\",
+      "scope": "constant.character.escape.ache"
+    },
+    {
+      "file": "fixtures/strings.ache",
+      "line": 5,
+      "text": "\\q",
+      "scope": "invalid.illegal.escape.ache"
+    },
+    {
+      "file": "fixtures/numbers.ache",
+      "line": 2,
+      "text": "42",
+      "scope": "constant.numeric.integer.ache"
+    },
+    {
+      "file": "fixtures/numbers.ache",
+      "line": 3,
+      "text": "1_000_000",
+      "scope": "constant.numeric.integer.ache"
+    },
+    {
+      "file": "fixtures/numbers.ache",
+      "line": 4,
+      "text": "0xFF",
+      "scope": "constant.numeric.hex.ache"
+    },
+    {
+      "file": "fixtures/numbers.ache",
+      "line": 5,
+      "text": "0xdead_beef",
+      "scope": "constant.numeric.hex.ache"
+    },
+    {
+      "file": "fixtures/numbers.ache",
+      "line": 6,
+      "text": "1.5",
+      "scope": "constant.numeric.float.ache"
+    },
+    {
+      "file": "fixtures/numbers.ache",
+      "line": 7,
+      "text": "3.0",
+      "scope": "constant.numeric.float.ache"
+    },
+    {
+      "file": "fixtures/numbers.ache",
+      "line": 8,
+      "text": "1e10",
+      "scope": "constant.numeric.float.ache"
+    },
+    {
+      "file": "fixtures/numbers.ache",
+      "line": 9,
+      "text": "1.5e-3",
+      "scope": "constant.numeric.float.ache"
+    },
+    {
+      "file": "fixtures/numbers.ache",
+      "line": 3,
+      "text": "0",
+      "scope": "constant.numeric.integer.ache"
+    },
+    {
+      "file": "fixtures/numbers.ache",
+      "line": 10,
+      "text": "..",
+      "scope": "keyword.operator.range.ache"
+    },
+    {
+      "file": "fixtures/numbers.ache",
+      "line": 10,
+      "text": "10",
+      "scope": "constant.numeric.integer.ache"
+    },
+    {
+      "file": "fixtures/types.ache",
+      "line": 1,
+      "text": "User",
+      "scope": "entity.name.type.ache"
+    },
+    {
+      "file": "fixtures/types.ache",
+      "line": 2,
+      "text": "string",
+      "scope": "support.type.primitive.ache"
+    },
+    {
+      "file": "fixtures/types.ache",
+      "line": 5,
+      "text": "bool",
+      "scope": "support.type.primitive.ache"
+    },
+    {
+      "file": "fixtures/types.ache",
+      "line": 7,
+      "text": "greet",
+      "scope": "entity.name.function.ache"
+    },
+    {
+      "file": "fixtures/types.ache",
+      "line": 2,
+      "text": "name",
+      "scope": "variable.other.property.ache"
+    },
+    {
+      "file": "fixtures/types.ache",
+      "line": 3,
+      "text": "age",
+      "scope": "variable.other.property.ache"
+    },
+    {
+      "file": "fixtures/operators.ache",
+      "line": 3,
+      "text": "+=",
+      "scope": "keyword.operator.assignment.ache"
+    },
+    {
+      "file": "fixtures/operators.ache",
+      "line": 4,
+      "text": "-=",
+      "scope": "keyword.operator.assignment.ache"
+    },
+    {
+      "file": "fixtures/operators.ache",
+      "line": 5,
+      "text": "*=",
+      "scope": "keyword.operator.assignment.ache"
+    },
+    {
+      "file": "fixtures/operators.ache",
+      "line": 6,
+      "text": "/=",
+      "scope": "keyword.operator.assignment.ache"
+    },
+    {
+      "file": "fixtures/operators.ache",
+      "line": 7,
+      "text": "%=",
+      "scope": "keyword.operator.assignment.ache"
+    },
+    {
+      "file": "fixtures/operators.ache",
+      "line": 8,
+      "text": "<<",
+      "scope": "keyword.operator.bitwise.ache"
+    },
+    {
+      "file": "fixtures/operators.ache",
+      "line": 9,
+      "text": ">>",
+      "scope": "keyword.operator.bitwise.ache"
+    },
+    {
+      "file": "fixtures/operators.ache",
+      "line": 10,
+      "text": "==",
+      "scope": "keyword.operator.comparison.ache"
+    },
+    {
+      "file": "fixtures/operators.ache",
+      "line": 10,
+      "text": "&&",
+      "scope": "keyword.operator.logical.ache"
+    },
+    {
+      "file": "fixtures/operators.ache",
+      "line": 10,
+      "text": "!=",
+      "scope": "keyword.operator.comparison.ache"
+    },
+    {
+      "file": "fixtures/operators.ache",
+      "line": 10,
+      "text": "||",
+      "scope": "keyword.operator.logical.ache"
+    },
+    {
+      "file": "fixtures/operators.ache",
+      "line": 10,
+      "text": "<=",
+      "scope": "keyword.operator.comparison.ache"
+    },
+    {
+      "file": "fixtures/operators.ache",
+      "line": 10,
+      "text": ">=",
+      "scope": "keyword.operator.comparison.ache"
+    },
+    {
+      "file": "fixtures/operators.ache",
+      "line": 13,
+      "text": "&",
+      "scope": "keyword.operator.bitwise.ache"
+    },
+    {
+      "file": "fixtures/operators.ache",
+      "line": 13,
+      "text": "^",
+      "scope": "keyword.operator.bitwise.ache"
+    },
+    {
+      "file": "fixtures/operators.ache",
+      "line": 14,
+      "text": "~",
+      "scope": "keyword.operator.bitwise.ache"
+    },
+    {
+      "file": "fixtures/operators.ache",
+      "line": 15,
+      "text": "!",
+      "scope": "keyword.operator.logical.ache"
+    },
+    {
+      "file": "fixtures/interference.ache",
+      "line": 2,
+      "text": "fn",
+      "scope": "string.quoted.double.ache",
+      "not_scope": "keyword.declaration.function.ache"
+    },
+    {
+      "file": "fixtures/interference.ache",
+      "line": 2,
+      "text": "match",
+      "scope": "string.quoted.double.ache",
+      "not_scope": "keyword.control.conditional.ache"
+    },
+    {
+      "file": "fixtures/interference.ache",
+      "line": 3,
+      "text": "let",
+      "scope": "comment.line.double-slash.ache",
+      "not_scope": "keyword.declaration.variable.ache"
+    },
+    {
+      "file": "fixtures/interference.ache",
+      "line": 3,
+      "text": "TODO",
+      "scope": "keyword.todo.ache"
+    },
+    {
+      "file": "fixtures/interference.ache",
+      "line": 4,
+      "text": "letter",
+      "scope": "variable.other.declaration.ache"
+    },
+    {
+      "file": "fixtures/interference.ache",
+      "line": 5,
+      "text": "fnord",
+      "scope": "variable.other.declaration.ache"
+    },
+    {
+      "file": "fixtures/interference.ache",
+      "line": 6,
+      "text": "len",
+      "scope": "entity.name.function.call.ache"
+    }
+  ]
+}
