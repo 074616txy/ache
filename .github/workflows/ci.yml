@@ -1,9 +1,29 @@
 name: CI
 
+# The suite is Linux-only today: tests/run.sh reads /proc/version,
+# uses GNU stat, mkfifo, /dev/full and /dev/stdin, and executes the
+# native ELF demo on x86_64. GitHub's Ubuntu runners provide all of
+# that plus gcc, clang, python3 (the pty test) and GNU coreutils
+# timeout, so no setup steps are needed. macOS/Windows jobs are
+# deliberately absent until those assumptions are ported.
+#
+# This extends the existing single-job CI (gcc/x86_64 test +
+# native PASS grep) rather than replacing it: the pinned checkout,
+# persist-credentials: false, read-only permissions, concurrency
+# group and the exec-bit check below are kept as they were. The
+# clang and arm64 legs and the bootstrap/sanitizer jobs are added
+# on top. The bootstrap and sanitizer logic is inlined in this
+# file instead of living in new tests/*.sh scripts: files added
+# through the GitHub API/web UI land without the executable bit,
+# and the exec-bit check (correctly) fails on any *.sh that is
+# not 100755. If scripts are preferred later, move the two run
+# blocks into tests/bootstrap.sh / tests/sanitizers.sh and
+# `git update-index --chmod=+x` them in the same commit.
 "on":
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,10 +32,66 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # run.sh sorts builtin names and compares golden files; pin the
+  # locale so sort/grep ranges cannot drift with the runner image.
+  LC_ALL: C
+
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    name: test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    # clang and arm64 start as non-blocking signal (see below); gcc on
+    # x86_64 is the required check, exactly as before. Flip
+    # experimental to false once a leg is green on main.
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc, x86_64
+            os: ubuntu-24.04
+            compiler: gcc
+            experimental: false
+          # run.sh hardcodes `cc` and ignores $CC, so the compiler
+          # is selected with a PATH shim named cc. The shim also
+          # covers the C that emit-c generates, which is where
+          # clang-only -Werror diagnostics surface.
+          #
+          # Known clang findings, suppressed one by one so the rest
+          # of -Werror still bites; each is a real fix to make, then
+          # delete its suppression:
+          #   -Wparentheses-equality: generated C has `if ((x == 0))`
+          #     (emitter parenthesises the condition; seed +
+          #     emit.ache). PR #11 adds a clang pragma for this and
+          #     is still open, so the suppression stays until that
+          #     (or an emitter fix) lands.
+          #   -Wc23-extensions: seed/ache.c has a label followed by a
+          #     declaration (check_expr)
+          #   -Wunused-but-set-global: seed init_prog is written,
+          #     never read
+          # Experimental until a full clang run is green: only the
+          # seed and the emitted corpus have been compile-checked
+          # under clang so far, not every inline fixture in run.sh.
+          - name: clang, x86_64 (experimental)
+            os: ubuntu-24.04
+            compiler: clang
+            experimental: true
+            shim_flags: >-
+              -Wno-error=parentheses-equality
+              -Wno-error=c23-extensions
+              -Wno-error=unused-but-set-global
+          # Native ELF execution is gated on uname in run.sh, so
+          # arm64 still builds/compares the demo and runs everything
+          # else: this catches x86_64 and endianness assumptions in
+          # the seed, the generated C and the .acheb format.
+          # Experimental until its first green run; it has never run
+          # on arm64.
+          - name: gcc, arm64 (experimental)
+            os: ubuntu-24.04-arm
+            compiler: gcc
+            experimental: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -41,18 +117,226 @@ jobs:
           done < <(git ls-files -s -- '*.sh')
           exit "$fail"
 
-      - name: Show gcc version
-        run: gcc --version
+      - name: Select compiler via cc shim
+        if: matrix.compiler != 'gcc'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cc-shim"
+          printf '#!/bin/sh\nexec %s %s "$@"\n' \
+            '${{ matrix.compiler }}' '${{ matrix.shim_flags }}' \
+            > "$RUNNER_TEMP/cc-shim/cc"
+          chmod +x "$RUNNER_TEMP/cc-shim/cc"
+          echo "$RUNNER_TEMP/cc-shim" >> "$GITHUB_PATH"
 
+      - name: Toolchain versions
+        shell: bash
+        run: |
+          cc --version
+          python3 --version
+          uname -a
+
+      # run.sh assumes it is started from the repository root and
+      # writes the seed binary to seed/ache in-tree (.gitignore
+      # covers it, so the clean-tree check below still means
+      # something).
       - name: Run tests
         run: ./tests/run.sh
 
       # native.sh skips (exit 0) off Linux x86-64; in CI that skip
       # must be a failure, not a pass, so require its PASS lines.
+      # Only the required gcc/x86_64 leg runs it: the arm64 leg
+      # would skip by design, and the clang leg already exercises
+      # run.sh's own native-demo checks through the cc shim.
       - name: Run native tests
+        if: ${{ !matrix.experimental }}
         shell: bash
         run: |
           set -euo pipefail
           ./tests/native.sh 2>&1 | tee "$RUNNER_TEMP/native.log"
           grep -Fxq 'PASS native fixed point: three identical generations' "$RUNNER_TEMP/native.log"
           grep -Fxq 'ALL NATIVE TESTS PASS' "$RUNNER_TEMP/native.log"
+
+      - name: Working tree stays clean
+        shell: bash
+        run: |
+          git diff --exit-code
+          test -z "$(git status --porcelain)"
+
+  bootstrap:
+    name: bootstrap fixed point
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # run.sh checks stage2 == stage3 for compiler/emit.ache
+      # alone; this widens the fixed point to the whole corpus
+      # (stage-2 emitter byte-identical to the seed, failures too).
+      # Inlined instead of tests/bootstrap.sh: see the header note
+      # on the exec-bit check.
+      - name: Stage-2 emitter matches the seed on the whole corpus
+        shell: bash
+        run: |
+          # Bootstrap fixed point over the whole corpus.
+          #
+          # tests/run.sh already checks that the stage-2 emitter reproduces
+          # itself (stage2.c == stage3.c for compiler/emit.ache). This block
+          # widens the fixed point: the stage-2 emitter
+          # (seed -> emit.ache -> stage1 -> emit.ache -> stage2) must emit
+          # byte-identical C to the seed for every compiler and example source,
+          # including identical failure (exit code, stdout, stderr) for the
+          # sources emit-c rejects. A drift that only shows on, say, elf.ache
+          # or enums.ache is caught here instead of at the next bootstrap.
+          set -eo pipefail
+          CC="${CC:-cc}"
+          TMPD=$(mktemp -d "${TMPDIR:-/tmp}/ache-bootstrap.XXXXXXXX")
+          trap 'rm -rf "$TMPD"' EXIT
+
+          "$CC" -O2 -Wall -Wextra -Werror -o "$TMPD/ache" seed/ache.c
+          "$TMPD/ache" emit-c compiler/emit.ache > "$TMPD/stage1.c"
+          "$CC" -O2 -Wall -Wextra -Werror -o "$TMPD/emit1" "$TMPD/stage1.c"
+          "$TMPD/emit1" compiler/emit.ache > "$TMPD/stage2.c"
+          "$CC" -O2 -Wall -Wextra -Werror -o "$TMPD/emit2" "$TMPD/stage2.c"
+          "$TMPD/emit2" compiler/emit.ache > "$TMPD/stage3.c"
+          cmp "$TMPD/stage2.c" "$TMPD/stage3.c"
+
+          for f in compiler/*.ache examples/*.ache; do
+              seed_rc=0
+              "$TMPD/ache" emit-c "$f" > "$TMPD/seed.c" 2> "$TMPD/seed.err" \
+                  || seed_rc=$?
+              stage_rc=0
+              "$TMPD/emit2" "$f" > "$TMPD/stage.c" 2> "$TMPD/stage.err" \
+                  || stage_rc=$?
+              if [ "$seed_rc" -ne "$stage_rc" ]; then
+                  echo "FAIL bootstrap exit differs: $f ($seed_rc/$stage_rc)"
+                  exit 1
+              fi
+              cmp "$TMPD/seed.c" "$TMPD/stage.c" || {
+                  echo "FAIL bootstrap stdout differs: $f"; exit 1; }
+              cmp "$TMPD/seed.err" "$TMPD/stage.err" || {
+                  echo "FAIL bootstrap stderr differs: $f"; exit 1; }
+          done
+          echo "bootstrap fixed point OK"
+
+  sanitizers:
+    name: ASan + UBSan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # Not the full run.sh under sanitizers: a few of its asserts
+      # pin exact stderr of trapping programs and malloc-failure
+      # behaviour, which a sanitizer runtime legitimately changes.
+      # The block below documents the split and runs the
+      # corpus-wide seed/self-hosted diffs, pack round-trips and
+      # example executions instrumented instead. Inlined instead
+      # of tests/sanitizers.sh: see the header note on the
+      # exec-bit check.
+      - name: Sanitizer corpus run
+        shell: bash
+        run: |
+          # ASan + UBSan corpus run.
+          #
+          # This is deliberately not "run.sh with sanitizer flags". A few
+          # run.sh asserts pin behaviour a sanitizer runtime legitimately
+          # changes: exact stderr of trapping programs (the sanitizer adds its
+          # own diagnostics), malloc returning NULL for a multi-exabyte repeat
+          # (ASan aborts past its allocation-size limit even with
+          # allocator_may_return_null=1), and the stack-overflow guard's exact
+          # message. Those asserts would fail for reasons unrelated to memory
+          # safety, so this block re-runs the parts where a sanitizer finding
+          # is unambiguous:
+          #
+          #   - seed lex/parse/check/emit-c over every compiler/example source,
+          #     diffed byte-for-byte against the self-hosted tools, all built
+          #     with ASan+UBSan (so the generated C is instrumented too);
+          #   - pack/info/dump round-trips (dump == parse) for every packable
+          #     source, plus pack determinism;
+          #   - the runnable examples, emitted, compiled and executed against
+          #     their .expected output;
+          #   - the native ELF demo build (deterministic bytes).
+          #
+          # ACHE_SANITIZE overrides the sanitizer flags; setting it empty runs
+          # the same block uninstrumented, which is how its logic is verified
+          # in environments where ASan cannot start (no /proc).
+          set -eo pipefail
+          CC="${CC:-cc}"
+          SAN="${ACHE_SANITIZE--fsanitize=address,undefined -fno-sanitize-recover=all}"
+          # The runtime is arena-based and intentionally never frees, so leak
+          # reporting would drown real findings.
+          export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0:allocator_may_return_null=1}"
+          export UBSAN_OPTIONS="${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}"
+          TMPD=$(mktemp -d "${TMPDIR:-/tmp}/ache-sanitizers.XXXXXXXX")
+          trap 'rm -rf "$TMPD"' EXIT
+
+          # Word splitting of $SAN is intended (it is a flag list).
+          # shellcheck disable=SC2086
+          build() { "$CC" -O1 -g $SAN -Wall -Wextra -Werror -o "$1" "$2"; }
+
+          build "$TMPD/ache" seed/ache.c
+          for tool in lex parse check emit elf; do
+              "$TMPD/ache" emit-c "compiler/$tool.ache" > "$TMPD/$tool.c"
+              build "$TMPD/self-$tool" "$TMPD/$tool.c"
+          done
+
+          # Seed vs self-hosted, stdout/stderr/exit, on the whole corpus.
+          diff_tool() {
+              cmd="$1"; self="$2"; file="$3"
+              seed_rc=0
+              "$TMPD/ache" "$cmd" "$file" > "$TMPD/seed.out" 2> "$TMPD/seed.err" \
+                  || seed_rc=$?
+              self_rc=0
+              "$self" "$file" > "$TMPD/self.out" 2> "$TMPD/self.err" \
+                  || self_rc=$?
+              if [ "$seed_rc" -ne "$self_rc" ]; then
+                  echo "FAIL sanitizers $cmd exit differs: $file ($seed_rc/$self_rc)"
+                  exit 1
+              fi
+              cmp "$TMPD/seed.out" "$TMPD/self.out" || {
+                  echo "FAIL sanitizers $cmd stdout differs: $file"; exit 1; }
+              cmp "$TMPD/seed.err" "$TMPD/self.err" || {
+                  echo "FAIL sanitizers $cmd stderr differs: $file"; exit 1; }
+          }
+          for f in compiler/*.ache examples/*.ache; do
+              diff_tool lex "$TMPD/self-lex" "$f"
+              diff_tool parse "$TMPD/self-parse" "$f"
+              diff_tool check "$TMPD/self-check" "$f"
+              diff_tool emit-c "$TMPD/self-emit" "$f"
+          done
+
+          # Pack round-trips and determinism for every packable source
+          # (pack requires exactly one main, so hello/match/types are out).
+          for f in compiler/*.ache examples/arrays.ache examples/enums.ache \
+                   examples/fib.ache examples/globals.ache examples/io.ache \
+                   examples/maps.ache examples/strings.ache examples/structs.ache; do
+              "$TMPD/ache" pack "$f" "$TMPD/a.acheb" > /dev/null
+              "$TMPD/ache" pack "$f" "$TMPD/b.acheb" > /dev/null
+              cmp "$TMPD/a.acheb" "$TMPD/b.acheb" || {
+                  echo "FAIL sanitizers pack not deterministic: $f"; exit 1; }
+              "$TMPD/ache" info "$TMPD/a.acheb" > /dev/null
+              "$TMPD/ache" dump "$TMPD/a.acheb" > "$TMPD/a.dump"
+              "$TMPD/ache" parse "$f" > "$TMPD/a.ast"
+              cmp "$TMPD/a.dump" "$TMPD/a.ast" || {
+                  echo "FAIL sanitizers dump != parse: $f"; exit 1; }
+          done
+
+          # Runnable examples against their golden output.
+          for name in fib arrays structs io maps globals strings enums; do
+              "$TMPD/ache" emit-c "examples/$name.ache" > "$TMPD/$name.c"
+              build "$TMPD/$name" "$TMPD/$name.c"
+              "$TMPD/$name" 2> /dev/null | diff - "tests/$name.expected"
+          done
+
+          # Native ELF demo: building it must be deterministic. Executing it
+          # and checking its output is run.sh's job.
+          "$TMPD/self-elf" "$TMPD/hello1"
+          "$TMPD/self-elf" "$TMPD/hello2"
+          cmp "$TMPD/hello1" "$TMPD/hello2"
+
+          echo "sanitizers OK"
