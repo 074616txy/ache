@@ -1010,7 +1010,13 @@ fn url_join(base: string, ref: string) -> string {
     if starts_with(path, "/") {
         segments = split(path, "/")
     } else {
-        let base_parts = split(bpath, "/")
+        let mut base_parts = split(bpath, "/")
+        if bpath == "" {
+            // Python "".split("/") is [""], Ache split gives [];
+            // the empty segment is what makes an empty base path
+            // resolve relative refs under the root.
+            push(base_parts, "")
+        }
         let mut keep = len(base_parts)
         if keep > 0 && base_parts[keep - 1] != "" {
             keep -= 1
