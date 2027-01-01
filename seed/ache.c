@@ -975,6 +975,7 @@ static int infer_compute(int idx) {
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_len",7)) return TY_INT;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_set",7)) return TY_VOID;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_has",7)) return TY_BOOL;
+                if (nodes[f].n==10 && !strncmp(nodes[f].s,"map_remove",10)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_get",7)) return TY_INT;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"map_get_or",10)) return TY_INT;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"map_new",7)) return TY_MAP;
@@ -1898,6 +1899,8 @@ static void gen_expr(int idx) {
                         (nodes[f].n==10 && !strncmp(nodes[f].s,"map_get_or",10)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_has",7)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"map_set",7)) ||
+                        (nodes[f].n==7 && !strncmp(nodes[f].s,"map_len",7)) ||
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"map_remove",10)) ||
                         (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"split",5)) ||
                         (nodes[f].n==10 && !strncmp(nodes[f].s,"split_once",10)) ||
@@ -3246,6 +3249,7 @@ static void check_expr(int idx) {
                     {"map_keys",1,{TY_MAP,0,0}}, {"map_values",1,{TY_MAP,0,0}},
                     {"map_get",2,{TY_MAP,TY_STR,0}}, {"map_has",2,{TY_MAP,TY_STR,0}},
                     {"map_get_or",3,{TY_MAP,TY_STR,TY_INT}},
+                    {"map_remove",2,{TY_MAP,TY_STR,0}},
                     {"map_set",3,{TY_MAP,TY_STR,TY_INT}},
                     {"join",2,{TY_ARR_STR,TY_STR,0}}, {"split",2,{TY_STR,TY_STR,0}},
                     {"lines",1,{TY_STR,0,0}},
@@ -3316,6 +3320,11 @@ static void check_expr(int idx) {
                     int a0 = nodes[f].next;
                     check_mutable_place(a0, "cannot map_set on immutable",
                                         "invalid map_set target:", name, n);
+                }
+                if (n==10 && !strncmp(name,"map_remove",10)) {
+                    int a0 = nodes[f].next;
+                    check_mutable_place(a0, "cannot map_remove on immutable",
+                                        "invalid map_remove target:", name, n);
                 }
             } else if (is_struct(name, n)) {
                 if (struct_arity(name, n) != nargs)
@@ -3507,7 +3516,7 @@ static int is_builtin_name(const char *s, size_t n) {
         case 7: return !memcmp(s, "byte_at", 7) || !memcmp(s, "map_new", 7) || !memcmp(s, "map_get", 7) || !memcmp(s, "map_has", 7) || !memcmp(s, "map_set", 7) || !memcmp(s, "map_len", 7) || !memcmp(s, "replace", 7) || !memcmp(s, "env_get", 7) || !memcmp(s, "env_has", 7) || !memcmp(s, "reverse", 7) || !memcmp(s, "is_file", 7);
         case 8: return !memcmp(s, "truncate", 8) || !memcmp(s, "contains", 8) || !memcmp(s, "index_of", 8) || !memcmp(s, "is_digit", 8) || !memcmp(s, "is_alpha", 8) || !memcmp(s, "is_space", 8) || !memcmp(s, "is_upper", 8) || !memcmp(s, "is_lower", 8) || !memcmp(s, "pad_left", 8) || !memcmp(s, "map_keys", 8) || !memcmp(s, "to_float", 8) || !memcmp(s, "trim_end", 8) || !memcmp(s, "sleep_ms", 8) || !memcmp(s, "list_dir", 8) || !memcmp(s, "path_dir", 8) || !memcmp(s, "path_ext", 8) || !memcmp(s, "to_bytes", 8);
         case 9: return !memcmp(s, "remove_at", 9) || !memcmp(s, "read_file", 9) || !memcmp(s, "arg_count", 9) || !memcmp(s, "parse_int", 9) || !memcmp(s, "is_finite", 9) || !memcmp(s, "ends_with", 9) || !memcmp(s, "pad_right", 9) || !memcmp(s, "str_float", 9) || !memcmp(s, "read_line", 9) || !memcmp(s, "path_join", 9) || !memcmp(s, "path_base", 9) || !memcmp(s, "path_stem", 9) || !memcmp(s, "file_size", 9) || !memcmp(s, "mkdir_all", 9) || !memcmp(s, "copy_file", 9);
-        case 10: return !memcmp(s, "write_file", 10) || !memcmp(s, "map_get_or", 10) || !memcmp(s, "trim_chars", 10) || !memcmp(s, "trim_start", 10) || !memcmp(s, "split_once", 10) || !memcmp(s, "read_stdin", 10) || !memcmp(s, "from_bytes", 10) || !memcmp(s, "map_values", 10) || !memcmp(s, "read_bytes", 10) || !memcmp(s, "remove_dir", 10);
+        case 10: return !memcmp(s, "write_file", 10) || !memcmp(s, "map_get_or", 10) || !memcmp(s, "trim_chars", 10) || !memcmp(s, "trim_start", 10) || !memcmp(s, "split_once", 10) || !memcmp(s, "read_stdin", 10) || !memcmp(s, "from_bytes", 10) || !memcmp(s, "map_values", 10) || !memcmp(s, "read_bytes", 10) || !memcmp(s, "remove_dir", 10) || !memcmp(s, "map_remove", 10);
         case 11: return !memcmp(s, "starts_with", 11) || !memcmp(s, "parse_float", 11) || !memcmp(s, "rsplit_once", 11) || !memcmp(s, "append_file", 11) || !memcmp(s, "write_bytes", 11) || !memcmp(s, "file_exists", 11) || !memcmp(s, "remove_file", 11) || !memcmp(s, "rename_file", 11);
         case 12: return !memcmp(s, "is_hex_digit", 12) || !memcmp(s, "parse_int_or", 12) || !memcmp(s, "strip_prefix", 12) || !memcmp(s, "strip_suffix", 12) || !memcmp(s, "monotonic_ms", 12) || !memcmp(s, "sort_strings", 12);
         case 13: return !memcmp(s, "last_index_of", 13) || !memcmp(s, "index_of_from", 13) || !memcmp(s, "file_readable", 13);
@@ -4297,6 +4306,33 @@ static void gen_program(int prog) {
            "  return dflt;\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_map_len(AcheMap* m) { return m->len; }\n"
+           "/* map_remove deletes by backward shift (Knuth 6.4R): the table\n"
+           "   has no tombstones, so an entry after the hole whose probe chain\n"
+           "   crosses it must slide back, or later lookups would stop at the\n"
+           "   hole and miss it. Returns whether the key was present. */\n"
+           "static __attribute__((unused)) bool ache_map_remove(AcheMap* m, const char* k) {\n"
+           "  int64_t mask = m->cap - 1;\n"
+           "  int64_t h = (int64_t)(ache_hash(k) & (uint64_t)mask);\n"
+           "  while (m->keys[h]) { if (!strcmp(m->keys[h], k)) break; h = (h + 1) & mask; }\n"
+           "  if (!m->keys[h]) return false;\n"
+           "  int64_t hole = h;\n"
+           "  for (;;) {\n"
+           "    m->keys[hole] = 0; m->vals[hole] = 0;\n"
+           "    int64_t j = hole;\n"
+           "    for (;;) {\n"
+           "      j = (j + 1) & mask;\n"
+           "      if (!m->keys[j]) { m->len--; return true; }\n"
+           "      int64_t home = (int64_t)(ache_hash(m->keys[j]) & (uint64_t)mask);\n"
+           "      /* j moves into the hole iff its probe chain from home to j\n"
+           "         crosses the hole, i.e. home is not cyclically in (hole, j]. */\n"
+           "      if (((home - hole) & mask) == 0 || ((home - hole) & mask) > ((j - hole) & mask)) {\n"
+           "        m->keys[hole] = m->keys[j]; m->vals[hole] = m->vals[j];\n"
+           "        hole = j;\n"
+           "        break;\n"
+           "      }\n"
+           "    }\n"
+           "  }\n"
+           "}\n"
            "typedef struct { int64_t *data; int64_t len, cap; } AcheArray;\n"
            "static __attribute__((unused)) const char* ache_join(AcheArray* a, const char* sep) {\n"
            "  size_t total = 1, sl = strlen(sep);\n"

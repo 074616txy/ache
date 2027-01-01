@@ -1815,6 +1815,50 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-mapcopy" "$T/ache-mapcopy.c"
 2" ] || { echo "FAIL map copy hashes"; "$T/ache-mapcopy"; exit 1; }
 check_diff "$T/ache-mapcopy.ache"
 emit_diff "$T/ache-mapcopy.ache"
+emit_diff /tmp/ache-mapgrow.ache
+# map_remove deletes a key and reports whether it was present;
+# the table has no tombstones, so deletion backward-shifts the
+# probe cluster -- removing half of 5000 keys (and keys from a
+# small, dense table) must leave every survivor findable
+printf 'fn main() { let mut m = map_new() map_set(m, "a", 1) map_set(m, "b", 2) print(map_remove(m, "a")) print(map_has(m, "a")) print(map_get(m, "b")) print(map_len(m)) print(map_remove(m, "a")) print(map_remove(m, "zz")) map_set(m, "a", 9) print(map_get(m, "a")) print(map_len(m)) let mut big = map_new() for i in 0..5000 { map_set(big, "k" + str(i), i) } for i in 0..5000 { if i %% 2 == 0 { map_remove(big, "k" + str(i)) } } print(map_len(big)) let mut sum = 0 let mut missing = 0 for i in 0..5000 { if i %% 2 == 0 { if map_has(big, "k" + str(i)) { missing += 1 } } else { sum = sum + map_get(big, "k" + str(i)) } } print(sum) print(missing) for i in 0..5000 { map_remove(big, "k" + str(i)) } print(map_len(big)) print(map_remove(big, "k1")) map_set(big, "k1", 42) print(map_get(big, "k1")) let mut small = map_new() for i in 0..11 { map_set(small, "s" + str(i), i) } for i in 0..11 { map_remove(small, "s" + str(i)) let mut left = 0 for j in i + 1..11 { left = left + map_get(small, "s" + str(j)) } print(left) } print(map_len(small)) }' > /tmp/ache-mapremove.ache
+./seed/ache emit-c /tmp/ache-mapremove.ache > /tmp/ache-mapremove.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-mapremove /tmp/ache-mapremove.c
+[ "$(/tmp/ache-mapremove)" = "1
+0
+2
+1
+0
+0
+9
+2
+2500
+6250000
+0
+0
+0
+42
+55
+54
+52
+49
+45
+40
+34
+27
+19
+10
+0
+0" ] || { echo "FAIL map_remove"; /tmp/ache-mapremove; exit 1; }
+check_diff /tmp/ache-mapremove.ache
+emit_diff /tmp/ache-mapremove.ache
+reject "map_remove immutable" 'fn main() { let m = map_new() print(map_remove(m, "k")) }'
+check_diff /tmp/ache-reject.ache
+reject "map_remove key type" 'fn main() { let mut m = map_new() print(map_remove(m, 1)) }'
+check_diff /tmp/ache-reject.ache
+reject "map_remove arity" 'fn main() { let mut m = map_new() print(map_remove(m)) }'
+check_diff /tmp/ache-reject.ache
+reject "map_remove redefinition" 'fn map_remove(m: int, k: string) -> bool { return true } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # match arms may return arrays and maps, not only scalars
 printf 'fn main() { let x = 2 let ys = match x { 1 => [10, 20], _ => [30, 40, 50] } print(len(ys)) print(ys[2]) let ss = match x { 2 => ["a", "b"], _ => ["c"] } print(join(ss, "-")) let mut m = match x { 2 => map_new(), _ => map_new() } map_set(m, "k", 9) print(map_get(m, "k")) }\n' > "$T/ache-matcharr.ache"
 "$SEED" emit-c "$T/ache-matcharr.ache" > "$T/ache-matcharr.c"
@@ -2340,7 +2384,7 @@ check_diff "$T/ache-reject.ache"
 # every builtin name stays reserved (the seed dispatches on name
 # length; a name dropped from its length group would silently
 # become definable), and near-miss names stay definable
-for bn in print len push pop remove_at insert clear truncate swap read_file write_file arg arg_count byte_at slice eprint exit map_new map_get map_get_or map_has map_set map_len join split chr str parse_int starts_with contains index_of last_index_of index_of_from count is_digit is_alpha is_space is_upper is_lower is_hex_digit is_nan is_inf is_finite floor ceil sqrt ends_with replace repeat trim trim_chars pad_left pad_right upper lower map_keys parse_float str_float fields to_int to_float parse_int_or parse_float_or trim_start trim_end round trunc lines strip_prefix strip_suffix split_once rsplit_once env_get env_has append_file sort read_line read_stdin write_bytes make_executable now_ms monotonic_ms sleep_ms abs min max gcd lcm sort_strings reverse list_dir path_join path_dir path_base path_ext path_stem to_bytes from_bytes file_exists is_dir is_file file_size file_readable mkdir mkdir_all remove_file rename_file copy_file copy map_values read_bytes remove_dir; do
+for bn in map_remove print len push pop remove_at insert clear truncate swap read_file write_file arg arg_count byte_at slice eprint exit map_new map_get map_get_or map_has map_set map_len join split chr str parse_int starts_with contains index_of last_index_of index_of_from count is_digit is_alpha is_space is_upper is_lower is_hex_digit is_nan is_inf is_finite floor ceil sqrt ends_with replace repeat trim trim_chars pad_left pad_right upper lower map_keys parse_float str_float fields to_int to_float parse_int_or parse_float_or trim_start trim_end round trunc lines strip_prefix strip_suffix split_once rsplit_once env_get env_has append_file sort read_line read_stdin write_bytes make_executable now_ms monotonic_ms sleep_ms abs min max gcd lcm sort_strings reverse list_dir path_join path_dir path_base path_ext path_stem to_bytes from_bytes file_exists is_dir is_file file_size file_readable mkdir mkdir_all remove_file rename_file copy_file copy map_values read_bytes remove_dir; do
     printf 'fn %s() -> int { return 1 }\nfn main() { print(1) }\n' "$bn" > "$T/ache-reserved.ache"
     expect_fail 1 "builtin $bn redefined" "$SEED" check "$T/ache-reserved.ache" 2>/dev/null
 done
