@@ -5819,7 +5819,7 @@ emit_diff "$T/ache-noopbig.ache"
 # every two-byte operator and keyword still lexes the same in
 # the self-hosted compiler (byte-matched operators, direct
 # keyword comparisons instead of per-token array literals)
-printf 'enum E { A, B } fn f(x: int) -> int { return x } fn main() { let mut a = 8; let mut b = 2 a += b a -= 1 a *= 2 a /= 3 a %%= 4; print(a == 2); print(a != b); print(a <= b); print(a >= b); print(a > 0 && b > 0); print(a > 9 || b > 0); print(f(a << 2)); print(a >> 1); print(match E.B { E.A => 1, E.B => 2 }); for i in 0..3 { print(i) } let mut c = 12 c &= 10 c |= 3 c ^= 5 c <<= 1 c >>= 2; print(c); let mut s = "x" s += "y" print(s) }\n' > "$T/ache-ops2.ache"
+printf 'enum E { A, B } fn f(x: int) -> int { return x } fn main() { let mut a = 8; let mut b = 2; a += b; a -= 1; a *= 2; a /= 3; a %%= 4; print(a == 2); print(a != b); print(a <= b); print(a >= b); print(a > 0 && b > 0); print(a > 9 || b > 0); print(f(a << 2)); print(a >> 1); print(match E.B { E.A => 1, E.B => 2 }); for i in 0..3 { print(i) } let mut c = 12; c &= 10; c |= 3; c ^= 5; c <<= 1; c >>= 2; print(c); let mut s = "x"; s += "y"; print(s) }\n' > "$T/ache-ops2.ache"
 "$SEED" emit-c "$T/ache-ops2.ache" > "$T/ache-ops2.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-ops2" "$T/ache-ops2.c"
 [ "$("$T/ache-ops2")" = "1
