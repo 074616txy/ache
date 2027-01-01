@@ -1604,12 +1604,19 @@ printf 'enum E {\n    A(int),\n    B\n}\nfn main() {\n    let e = E.A(1)\n    pr
 diag_golden reservedbind 8:13 "$T/ache-diag-reservedbind.ache"
 # Let annotations: exact match, no coercion (an int value does
 # not bind to a float annotation, as assignment already rules),
-# anchored at the type token. [float]/[bool] and struct/map
-# spellings are unknown types: no tag exists for them yet.
+# anchored at the type token. Struct/map spellings are unknown
+# types: no tag exists for them yet. Mixed array literals and
+# wrong-element pushes reject the same way in every front end.
 printf 'fn main() {\n    let x: float = 1\n    print(x)\n}\n' > "$T/ache-diag-annotmismatch.ache"
 diag_golden annotmismatch 2:12 "$T/ache-diag-annotmismatch.ache"
-printf 'fn main() {\n    let xs: [float] = [1.5]\n    print(xs[0])\n}\n' > "$T/ache-diag-annotarrfloat.ache"
+printf 'fn main() {\n    let xs: [float] = [1]\n    print(xs[0])\n}\n' > "$T/ache-diag-annotarrfloat.ache"
 diag_golden annotarrfloat 2:13 "$T/ache-diag-annotarrfloat.ache"
+printf 'fn main() {\n    let xs: [bool] = [1]\n    print(xs[0])\n}\n' > "$T/ache-diag-annotarrbool.ache"
+diag_golden annotarrbool 2:13 "$T/ache-diag-annotarrbool.ache"
+printf 'fn main() {\n    let xs = [1, 2.5]\n    print(xs[0])\n}\n' > "$T/ache-diag-arrmixed.ache"
+diag_golden arrmixed 2:14 "$T/ache-diag-arrmixed.ache"
+printf 'fn main() {\n    let mut xs = [1.5]\n    push(xs, 1)\n}\n' > "$T/ache-diag-arrpush.ache"
+diag_golden arrpush 3:5 "$T/ache-diag-arrpush.ache"
 printf 'let g: int = "hi"\nfn main() {\n    print(g)\n}\n' > "$T/ache-diag-annotglobal.ache"
 diag_golden annotglobal 1:8 "$T/ache-diag-annotglobal.ache"
 printf 'struct P { x: int }\nfn main() {\n    let p: P = P(1)\n    print(p.x)\n}\n' > "$T/ache-diag-annotstruct.ache"
@@ -1618,7 +1625,7 @@ printf 'fn main() {\n    let x: Nope = 1\n    print(x)\n}\n' > "$T/ache-diag-ann
 diag_golden annotunknown 2:12 "$T/ache-diag-annotunknown.ache"
 # Annotated bindings that check: every included type, mut, a
 # global, and [] binding as a string array under its annotation.
-printf 'let mut g: [string] = []\nfn main() {\n    let a: int = 40\n    let b: float = 1.5\n    let c: bool = true\n    let d: string = "s"\n    let e: [int] = [1, 2]\n    let mut f: [string] = []\n    push(f, d)\n    push(g, f[0])\n    print(a + e[1])\n    print(f[0])\n    print(len(f[0]))\n    print(g[0])\n}\n' > "$T/ache-annot-ok.ache"
+printf 'let mut g: [string] = []\nlet mut gf: [float] = []\nfn main() {\n    let a: int = 40\n    let b: float = 1.5\n    let c: bool = true\n    let d: string = "s"\n    let e: [int] = [1, 2]\n    let mut f: [string] = []\n    push(f, d)\n    push(g, f[0])\n    print(a + e[1])\n    print(f[0])\n    print(len(f[0]))\n    print(g[0])\n    let mut h: [float] = [2.5, 1.5]\n    push(h, 0.5)\n    sort(h)\n    print(h[0])\n    print(pop(h))\n    let mut bs: [bool] = []\n    push(bs, true)\n    push(bs, false)\n    sort(bs)\n    print(bs[0])\n    print(bs[1])\n    push(gf, b)\n    print(gf[0])\n    for x in h { print(x) }\n    for q in bs { print(q) }\n}\n' > "$T/ache-annot-ok.ache"
 check_diff "$T/ache-annot-ok.ache"
 emit_diff "$T/ache-annot-ok.ache"
 "$SEED" parse "$T/ache-annot-ok.ache" > "$T/ache-seed.ast"
@@ -1629,7 +1636,16 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-annot-ok" "$T/ache-annot-ok.c"
 [ "$("$T/ache-annot-ok")" = "42
 s
 1
-s" ] || { echo "FAIL annotated program output"; exit 1; }
+s
+0.5
+2.5
+0
+1
+1.5
+0.5
+1.5
+0
+1" ] || { echo "FAIL annotated program output"; exit 1; }
 # Annotations survive pack: info and dump read them back, and a
 # crafted module whose annotation names no type is corrupt,
 # however good its checksums are.
@@ -1637,8 +1653,10 @@ s" ] || { echo "FAIL annotated program output"; exit 1; }
 "$SEED" info "$T/ache-annot-ok.acheb" > /dev/null
 "$SEED" dump "$T/ache-annot-ok.acheb" > "$T/ache-annot-ok.dump"
 grep -q '(ident string)' "$T/ache-annot-ok.dump" || { echo "FAIL annotation lost in pack"; exit 1; }
+grep -q '(ident float)' "$T/ache-annot-ok.dump" || { echo "FAIL float annotation lost in pack"; exit 1; }
+grep -q '(ident bool)' "$T/ache-annot-ok.dump" || { echo "FAIL bool annotation lost in pack"; exit 1; }
 printf '\211\101\103\110\105\015\012\032\005\000\003\002\012\135\173\005\326\001\030\174\224\311\321\003\011\077\167\047\254\003\001\170\001\061\004\116\157\160\145\000\000\001\001\000\001\005\000\001\005\001\002\023\000\001\011\002\000\022\000\001\010\003\000\064\022\000\000\000\000\000\000\004' > "$T/ache-badannot1.acheb"
-printf '\211\101\103\110\105\015\012\032\005\000\003\002\013\135\113\050\313\001\036\315\133\073\176\003\011\251\107\040\333\003\001\170\001\061\005\146\154\157\141\164\000\000\001\001\000\001\005\000\001\005\001\002\023\000\001\011\002\000\030\000\001\010\000\001\022\000\001\011\003\000\064\022\000\000\000\000\000\000\005' > "$T/ache-badannot2.acheb"
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\032\376\061\221\256\001\124\242\045\101\367\003\011\064\146\074\150\006\001\170\003\061\056\065\005\146\154\157\141\170\004\155\141\151\156\005\160\162\151\156\164\001\060\000\000\001\001\000\002\005\000\001\005\001\002\030\000\001\022\000\001\024\000\001\023\002\000\030\000\001\010\000\001\022\000\001\011\003\000\002\000\002\004\004\001\004\000\002\013\000\001\012\000\002\015\000\001\013\000\002\015\000\002\022\000\002\015\005\000\015\000\002\024\000\002\022\000\002\023\001\000\023\000\002\025\006\000\073\210\330\351\324\140\320\362\016' > "$T/ache-badannot2.acheb"
 for f in badannot1 badannot2; do
     expect_fail 1 "crafted bad annotation accepted" "$SEED" info "$T/ache-"$f.acheb 2>/dev/null
     expect_fail 1 "crafted bad annotation dumped" "$SEED" dump "$T/ache-"$f.acheb 2>/dev/null
