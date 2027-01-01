@@ -137,7 +137,7 @@ class LspClient {
             },
           },
         },
-        10000
+        120000
       );
       this.caps = (res && res.capabilities) || {};
       this.notify('initialized', {});
