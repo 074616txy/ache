@@ -567,6 +567,7 @@ static int parse_expr(void) {
 static int parse_type_node(void) {
     if (cur()->kind == T_IDENT &&
         ((cur()->n == 6 && !strncmp(cur()->s, "Option", 6)) ||
+         (cur()->n == 3 && !strncmp(cur()->s, "map", 3)) ||
          (cur()->n == 6 && !strncmp(cur()->s, "Result", 6)))) {
         Token *t = cur(); tp++;
         if (!is_op("[")) return new_node(N_IDENT, t->s, t->n);
@@ -2818,6 +2819,15 @@ static int decl_type_ty(int tnode) {
             return TY_UNKNOWN;
         if (is_ctor_name(nodes[f].s, nodes[f].n, "Option"))
             return nodes[a].next < 0 ? TY_OPTION : TY_UNKNOWN;
+        if (is_ctor_name(nodes[f].s, nodes[f].n, "map")) {
+            /* the one map type there is: string keys, int values */
+            int b = nodes[a].next;
+            if (b < 0 || nodes[b].next >= 0 || nodes[b].kind != N_IDENT ||
+                type_of_name(nodes[a].s, nodes[a].n) != TY_STR ||
+                type_of_name(nodes[b].s, nodes[b].n) != TY_INT)
+                return TY_UNKNOWN;
+            return TY_MAP;
+        }
         if (is_ctor_name(nodes[f].s, nodes[f].n, "Result")) {
             int b = nodes[a].next;
             if (b < 0 || nodes[b].next >= 0 || nodes[b].kind != N_IDENT ||
