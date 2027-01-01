@@ -9290,7 +9290,7 @@ emit_diff "$T/ache-cmppromoneg.ache"
 # is half away from zero, trunc drops the fraction toward zero,
 # signed zero survives, 2^52-and-past values are already integral,
 # nan/inf pass through, subnormals round to a signed zero
-printf 'fn main() { print(round(2.5)) print(round(-2.5)) print(round(2.4)) print(round(-2.6)) print(round(0.5)) print(round(-0.5)) print(round(-0.4)) print(round(0.49999999999999994)) print(trunc(1.9)) print(trunc(-1.9)) print(trunc(-0.5)) print(trunc(0.5)) print(trunc(-0.0)) print(round(4503599627370495.5) == 4503599627370496.0) print(round(-4503599627370495.5) == -4503599627370496.0) print(trunc(parse_float("1e308"))) print(is_nan(round(0.0 / 0.0))) print(is_inf(trunc(parse_float("inf")))) print(round(parse_float("5e-324"))) print(round(parse_float("-5e-324"))) }\n' > "$T/ache-roundtrunc.ache"
+printf 'fn main() { print(round(2.5)) print(round(-2.5)) print(round(2.4)) print(round(-2.6)) print(round(0.5)) print(round(-0.5)) print(round(-0.4)) print(round(0.49999999999999994)) print(round(-0.49999999999999994)) print(trunc(1.9)) print(trunc(-1.9)) print(trunc(-0.5)) print(trunc(0.5)) print(trunc(-0.0)) print(round(4503599627370495.5) == 4503599627370496.0) print(round(-4503599627370495.5) == -4503599627370496.0) print(trunc(parse_float("1e308"))) print(is_nan(round(0.0 / 0.0))) print(is_inf(trunc(parse_float("inf")))) print(round(parse_float("5e-324"))) print(round(parse_float("-5e-324"))) }\n' > "$T/ache-roundtrunc.ache"
 "$SEED" emit-c "$T/ache-roundtrunc.ache" > "$T/ache-roundtrunc.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-roundtrunc" "$T/ache-roundtrunc.c"
 [ "$("$T/ache-roundtrunc")" = "3.0
@@ -9301,6 +9301,7 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-roundtrunc" "$T/ache-roundtrunc.c"
 -1.0
 -0.0
 0.0
+-0.0
 1.0
 -1.0
 -0.0

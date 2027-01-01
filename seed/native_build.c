@@ -1323,14 +1323,15 @@ static __attribute__((unused)) double ache_to_float(int64_t v) { return (double)
 /* trunc drops the fraction toward zero; round is half away from
    zero, like C round. Both build on floor/ceil so no libm is
    needed, signed zero survives (trunc(-0.5) and round(-0.4) are
-   -0), and values at and past 2^52 are already integral. */
+   -0), and values at and past 2^52 are already integral.
+   round compares x - trunc(x), which is exact; x - floor(x)
+   rounds up to 0.5 just above -0.5 and would flip the sign. */
 static __attribute__((unused)) double ache_trunc(double x) { return x < 0 ? ache_ceil(x) : ache_floor(x); }
 static __attribute__((unused)) double ache_round(double x) {
   if (!(x == x) || x == 0 || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x;
-  double f = ache_floor(x);
-  double d = x - f;
-  double r = d < 0.5 ? f : d > 0.5 ? f + 1 : (x < 0 ? f : f + 1);
-  return r == 0 && x < 0 ? -0.0 : r;
+  double t = ache_trunc(x);
+  double d = x - t;
+  return d >= 0.5 ? t + 1 : d <= -0.5 ? t - 1 : t;
 }
 /* Correctly rounded sqrt without libm. nan (payload kept), inf
    and both zeros pass through; a negative input is nan. For a
