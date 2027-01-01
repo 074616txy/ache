@@ -6301,6 +6301,353 @@ for name in TRAPS:
 print("collections differential: %d cases, %d failures" % (total, fails))
 sys.exit(1 if fails else 0)
 PYEOF
+# std/encoding.ache is pure Ache with no main of its own; use is
+# by concatenation, so the driver below is the library plus a main
+# taking a mode and one argument. Byte-string inputs travel as hex
+# (argv cannot carry arbitrary bytes, and Ache strings cannot hold
+# NUL, so the corpus excludes NUL bytes -- the NUL-result errors
+# are pinned through the decoders instead). Results print in a
+# canonical form: "ok <hex>" for string results, "err <offset>
+# <message>" for failures, so the python block diffs byte-exact
+# against base64, bytes.hex, urllib.parse, strict UTF-8 decoding
+# and a reference LEB128. Where encoding.ache is deliberately
+# stricter than Python (canonical base64 trailing bits, bare %
+# in percent-decoding, non-canonical varints), the expected error
+# and offset are pinned in tables, not derived from Python.
+cat std/encoding.ache > "$T/ache-encoding-driver.ache"
+cat >> "$T/ache-encoding-driver.ache" <<'EOF'
+
+fn show_result(r: EncResult) {
+    if r.ok {
+        print("ok " + enc_hex_encode(r.value))
+    } else {
+        print("err " + str(r.offset) + " " + r.error)
+    }
+}
+
+fn show_int_result(r: EncIntResult) {
+    if r.ok {
+        print("ok " + str(r.value) + " " + str(r.next))
+    } else {
+        print("err " + str(r.offset) + " " + r.error)
+    }
+}
+
+fn input_bytes(hex: string) -> string {
+    let r = enc_hex_decode(hex)
+    if !r.ok {
+        eprint("driver input is not hex")
+        exit(2)
+    }
+    return r.value
+}
+
+fn main() {
+    let mode = arg(1)
+    let a = arg(2)
+    if mode == "hex-enc" {
+        print(enc_hex_encode(input_bytes(a)))
+    } else if mode == "hex-enc-up" {
+        print(enc_hex_encode_upper(input_bytes(a)))
+    } else if mode == "hex-dec" {
+        show_result(enc_hex_decode(a))
+    } else if mode == "b64-enc" {
+        print(enc_base64_encode(input_bytes(a)))
+    } else if mode == "b64url-enc" {
+        print(enc_base64url_encode(input_bytes(a)))
+    } else if mode == "b64url-enc-nopad" {
+        print(enc_base64url_encode_nopad(input_bytes(a)))
+    } else if mode == "b64-dec" {
+        show_result(enc_base64_decode(a))
+    } else if mode == "b64url-dec" {
+        show_result(enc_base64url_decode(a))
+    } else if mode == "b64url-dec-nopad" {
+        show_result(enc_base64url_decode_nopad(a))
+    } else if mode == "url-enc" {
+        print(enc_url_encode(input_bytes(a)))
+    } else if mode == "form-enc" {
+        print(enc_form_encode(input_bytes(a)))
+    } else if mode == "url-dec" {
+        show_result(enc_url_decode(a))
+    } else if mode == "form-dec" {
+        show_result(enc_form_decode(a))
+    } else if mode == "utf8" {
+        let s = input_bytes(a)
+        let c = enc_utf8_count(s)
+        if c.ok {
+            print("ok " + str(c.value))
+        } else {
+            print("err " + str(c.offset) + " " + c.error)
+        }
+        print(enc_utf8_error_offset(s))
+        if enc_utf8_valid(s) {
+            print(1)
+        } else {
+            print(0)
+        }
+    } else if mode == "utf8-enc" {
+        show_result(enc_utf8_encode(parse_int(a)))
+    } else if mode == "utf8-at" {
+        let r = enc_utf8_decode_at(input_bytes(a), parse_int(arg(3)))
+        if r.ok {
+            print("ok " + str(r.codepoint) + " " + str(r.width))
+        } else {
+            print("err " + str(r.offset) + " " + r.error)
+        }
+    } else if mode == "varint-enc" {
+        show_result(enc_varint_encode(parse_int(a)))
+    } else if mode == "svarint-enc" {
+        show_result(enc_svarint_encode(parse_int(a)))
+    } else if mode == "varint-dec" {
+        show_int_result(enc_varint_decode(input_bytes(a),
+            parse_int(arg(3))))
+    } else if mode == "svarint-dec" {
+        show_int_result(enc_svarint_decode(input_bytes(a),
+            parse_int(arg(3))))
+    } else if mode == "zigzag-enc" {
+        print(enc_zigzag_encode(parse_int(a)))
+    } else if mode == "zigzag-dec" {
+        print(enc_zigzag_decode(parse_int(a)))
+    } else {
+        eprint("unknown mode")
+        exit(2)
+    }
+}
+EOF
+check_diff "$T/ache-encoding-driver.ache"
+emit_diff "$T/ache-encoding-driver.ache"
+"$SEED" emit-c "$T/ache-encoding-driver.ache" > "$T/ache-encoding-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-encoding-driver" "$T/ache-encoding-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL encoding differential needs python3"; exit 1; }
+python3 - "$T/ache-encoding-driver" <<'PYEOF' || { echo "FAIL encoding differential"; exit 1; }
+import base64, random, subprocess, sys
+from urllib.parse import quote, quote_plus
+
+DRIVER = sys.argv[1]
+total = 0
+fails = 0
+
+def run(mode, a, extra=None):
+    argv = [DRIVER, mode, a]
+    if extra is not None:
+        argv.append(str(extra))
+    r = subprocess.run(argv, capture_output=True, timeout=30)
+    return r.returncode, r.stdout.decode(), r.stderr.decode()
+
+def check(label, got, want):
+    global total, fails
+    total += 1
+    if got != want:
+        fails += 1
+        print("FAIL encoding %s want %r got %r" % (label, want, got))
+
+def ok_hex(data):
+    return "ok " + data.hex() + "\n"
+
+# Encode/decode round trips against Python on fixed and seeded
+# random inputs (no NUL bytes: Ache strings cannot hold them).
+inputs = [b"", b"f", b"fo", b"foo", b"foob", b"fooba", b"foobar",
+          b"hello", b"hello?", b"\xfb\xff\xfe", b"a b+c/d~e_f.g-h",
+          "héllo wörld".encode(), bytes(range(1, 256)),
+          b"\x01\x02\x03" * 40]
+rng = random.Random(20270101)
+for _ in range(60):
+    n = rng.randrange(0, 65)
+    inputs.append(bytes(rng.randrange(1, 256) for _ in range(n)))
+
+for data in inputs:
+    hx = data.hex()
+    check("hex-enc %s" % hx[:16], run("hex-enc", hx),
+          (0, data.hex() + "\n", ""))
+    check("hex-enc-up %s" % hx[:16], run("hex-enc-up", hx),
+          (0, data.hex().upper() + "\n", ""))
+    check("hex-dec %s" % hx[:16], run("hex-dec", data.hex().upper()),
+          (0, ok_hex(data), ""))
+    b64 = base64.b64encode(data).decode()
+    check("b64-enc %s" % hx[:16], run("b64-enc", hx), (0, b64 + "\n", ""))
+    check("b64-dec %s" % hx[:16], run("b64-dec", b64),
+          (0, ok_hex(data), ""))
+    b64u = base64.urlsafe_b64encode(data).decode()
+    check("b64url-enc %s" % hx[:16], run("b64url-enc", hx),
+          (0, b64u + "\n", ""))
+    check("b64url-dec %s" % hx[:16], run("b64url-dec", b64u),
+          (0, ok_hex(data), ""))
+    nopad = b64u.rstrip("=")
+    check("b64url-enc-nopad %s" % hx[:16],
+          run("b64url-enc-nopad", hx), (0, nopad + "\n", ""))
+    check("b64url-dec-nopad %s" % hx[:16],
+          run("b64url-dec-nopad", nopad), (0, ok_hex(data), ""))
+    check("url-enc %s" % hx[:16], run("url-enc", hx),
+          (0, quote(data, safe="") + "\n", ""))
+    check("form-enc %s" % hx[:16], run("form-enc", hx),
+          (0, quote_plus(data, safe="") + "\n", ""))
+    check("url-dec %s" % hx[:16], run("url-dec", quote(data, safe="")),
+          (0, ok_hex(data), ""))
+    check("form-dec %s" % hx[:16],
+          run("form-dec", quote_plus(data, safe="")),
+          (0, ok_hex(data), ""))
+
+# Strict-decoder errors: message and byte offset pinned.
+ERRORS = [
+    ("hex-dec", "abc", "err 2 odd length\n"),
+    ("hex-dec", "61zz", "err 2 invalid hex character\n"),
+    ("hex-dec", "6g", "err 1 invalid hex character\n"),
+    ("hex-dec", "00", "err 0 result contains a NUL byte\n"),
+    ("hex-dec", "6100", "err 2 result contains a NUL byte\n"),
+    ("hex-dec", "0x61", "err 1 invalid hex character\n"),
+    ("hex-dec", "61 6", "err 2 invalid hex character\n"),
+    ("b64-dec", "aGVsbG8", "err 7 length is not a multiple of 4\n"),
+    ("b64-dec", "aGVs bG8=", "err 9 length is not a multiple of 4\n"),
+    ("b64-dec", "aGVsbG8*", "err 7 invalid base64 character\n"),
+    ("b64-dec", "aGVsbG8-", "err 7 invalid base64 character\n"),
+    ("b64url-dec", "aGVsbG8+", "err 7 invalid base64 character\n"),
+    ("b64-dec", "a=GVsbG8", "err 1 misplaced padding\n"),
+    ("b64-dec", "====", "err 0 misplaced padding\n"),
+    ("b64-dec", "aGVsbG9=", "err 6 nonzero trailing bits\n"),
+    ("b64-dec", "Zh==", "err 1 nonzero trailing bits\n"),
+    ("b64-dec", "AA==", "err 0 result contains a NUL byte\n"),
+    ("b64url-dec-nopad", "aGVsbG8=", "err 7 misplaced padding\n"),
+    ("b64url-dec-nopad", "a", "err 0 invalid unpadded length\n"),
+    ("b64url-dec-nopad", "Zh", "err 1 nonzero trailing bits\n"),
+    ("url-dec", "a%", "err 1 truncated percent escape\n"),
+    ("url-dec", "a%2", "err 1 truncated percent escape\n"),
+    ("url-dec", "a%zz", "err 2 invalid percent escape\n"),
+    ("url-dec", "a%2z", "err 3 invalid percent escape\n"),
+    ("url-dec", "%00", "err 0 result contains a NUL byte\n"),
+    ("form-dec", "a+%00", "err 2 result contains a NUL byte\n"),
+]
+for mode, a, want in ERRORS:
+    check("%s %r" % (mode, a), run(mode, a), (0, want, ""))
+
+# + is literal in url-dec and space in form-dec, and vice versa.
+check("url-dec plus", run("url-dec", "a+b"), (0, ok_hex(b"a+b"), ""))
+check("form-dec plus", run("form-dec", "a+b"), (0, ok_hex(b"a b"), ""))
+
+# UTF-8: valid texts count codepoints as Python len(str) does;
+# invalid byte strings report the first bad offset. The offset
+# convention is the start of the malformed sequence, except a
+# bad continuation byte reports its own position.
+for text in ["", "hello", "héllo", "日本語", "a😀b", "Ω≈ç√",
+             "é", "\x01\x7f"]:
+    data = text.encode()
+    want = "ok %d\n-1\n1\n" % len(text)
+    check("utf8 %r" % text, run("utf8", data.hex()), (0, want, ""))
+INVALID_UTF8 = [
+    (b"\xc0\x80", 0),        # overlong NUL: C0 is never a start byte
+    (b"\xc1\xbf", 0),        # overlong start byte
+    (b"\xe0\x80\x80", 1),    # overlong 3-byte
+    (b"\xed\xa0\x80", 1),    # surrogate U+D800
+    (b"\xed\xbf\xbf", 1),    # surrogate U+DFFF
+    (b"\xf0\x80\x80\x80", 1),  # overlong 4-byte
+    (b"\xf4\x90\x80\x80", 1),  # U+110000
+    (b"\xf5\x88\x98\xa0", 0),  # start byte above F4
+    (b"\x80", 0),            # stray continuation
+    (b"a\x80b", 1),
+    (b"\xc3", 0),            # truncated
+    (b"ab\xe2\x82", 2),      # truncated at end
+    (b"\xe2(\xa1", 1),       # bad continuation
+    (b"\xf0\x9f\x98", 0),    # truncated emoji
+    (b"ok\xff", 2),
+]
+for data, off in INVALID_UTF8:
+    rc, out, err = run("utf8", data.hex())
+    lines = out.splitlines()
+    check("utf8 invalid %s" % data.hex(),
+          (rc, lines[1] if len(lines) > 1 else out,
+           lines[2] if len(lines) > 2 else "", err),
+          (0, str(off), "0", ""))
+    check("utf8 invalid is err %s" % data.hex(),
+          lines[0].startswith("err %d " % off), True)
+
+for cp in [1, 65, 127, 128, 233, 2047, 2048, 8364, 65535, 65536,
+           128512, 1114111]:
+    check("utf8-enc %d" % cp, run("utf8-enc", str(cp)),
+          (0, ok_hex(chr(cp).encode()), ""))
+for cp, msg in [(0, "result contains a NUL byte"),
+                (-1, "not a Unicode scalar value"),
+                (55296, "not a Unicode scalar value"),
+                (57343, "not a Unicode scalar value"),
+                (1114112, "not a Unicode scalar value")]:
+    check("utf8-enc bad %d" % cp, run("utf8-enc", str(cp)),
+          (0, "err 0 %s\n" % msg, ""))
+data = "aé😀b".encode()
+for off, want in [(0, "ok 97 1\n"), (1, "ok 233 2\n"),
+                  (3, "ok 128512 4\n"), (7, "ok 98 1\n"),
+                  (2, None), (8, None), (-1, None)]:
+    rc, out, err = run("utf8-at", data.hex(), off)
+    if want is not None:
+        check("utf8-at %d" % off, (rc, out, err), (0, want, ""))
+    else:
+        check("utf8-at bad %d" % off, out.startswith("err "), True)
+
+# LEB128 varints and zigzag against a reference implementation.
+def ref_varint(v):
+    out = bytearray()
+    x = v & (1 << 64) - 1
+    while True:
+        b = x & 127
+        x >>= 7
+        if x:
+            out.append(b | 128)
+        else:
+            out.append(b)
+            return bytes(out)
+
+def ref_zigzag(n):
+    return (n << 1) ^ (n >> 63)
+
+VALUES = [1, 2, 63, 127, 128, 300, 16383, 16384, 2097151,
+          2**28, 2**35 + 7, 2**56, 2**63 - 1, -1, -2, -300,
+          -(2**63), 1234567890123456789]
+for v in VALUES:
+    enc = ref_varint(v)
+    check("varint-enc %d" % v, run("varint-enc", str(v)),
+          (0, ok_hex(enc), ""))
+    check("varint-dec %d" % v, run("varint-dec", enc.hex(), 0),
+          (0, "ok %d %d\n" % (v, len(enc)), ""))
+    # Reading from a stream offset skips a prefix byte.
+    check("varint-dec offset %d" % v,
+          run("varint-dec", (b"\x2a" + enc).hex(), 1),
+          (0, "ok %d %d\n" % (v, 1 + len(enc)), ""))
+check("varint-enc 0", run("varint-enc", "0"),
+      (0, "err 0 result contains a NUL byte\n", ""))
+for hx, off, want in [
+        ("80", 0, "err 0 truncated varint\n"),
+        ("8080", 0, "err 0 truncated varint\n"),
+        # Non-canonical forms end in a 0x00 byte, which no Ache
+        # string can hold, so that decoder check is defensive
+        # only and cannot be reached through this driver.
+        ("ffffffffffffffffff7f", 0,
+         "err 9 varint overflows 64 bits\n"),
+        ("ffffffffffffffffff01", 0, None),  # -1, ten bytes, ok
+        ("8080808080808080808001", 0, "err 9 varint is too long\n"),
+        ("2a", 5, "err 5 offset out of range\n"),
+        ("2a", -1, "err -1 offset out of range\n")]:
+    rc, out, err = run("varint-dec", hx, off)
+    if want is not None:
+        check("varint-dec bad %s" % hx, (rc, out, err), (0, want, ""))
+    else:
+        check("varint-dec max", (rc, out, err), (0, "ok -1 10\n", ""))
+
+for n in [0, -1, 1, -2, 2, -64, 64, 2**62, -(2**63), 2**63 - 1]:
+    z = ref_zigzag(n)
+    signed_z = z - (1 << 64) if z >= 1 << 63 else z
+    check("zigzag-enc %d" % n, run("zigzag-enc", str(n)),
+          (0, str(signed_z) + "\n", ""))
+    check("zigzag-dec %d" % n, run("zigzag-dec", str(signed_z)),
+          (0, str(n) + "\n", ""))
+    if n != 0:
+        enc = ref_varint(signed_z)
+        check("svarint-enc %d" % n, run("svarint-enc", str(n)),
+              (0, ok_hex(enc), ""))
+        check("svarint-dec %d" % n, run("svarint-dec", enc.hex(), 0),
+              (0, "ok %d %d\n" % (n, len(enc)), ""))
+check("svarint-enc 0", run("svarint-enc", "0"),
+      (0, "err 0 result contains a NUL byte\n", ""))
+
+print("encoding differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
 # Runnable example programs that do real work: examples/wc.ache is
 # standalone; examples/json-pretty.ache and examples/csv-sum.ache
 # are main-only files built by concatenation over std/json.ache
@@ -6436,7 +6783,7 @@ echo "PASS examples gallery"
 # block is a complete program, `ache-std-json`/`ache-std-csv`/
 # `ache-std-builder`/`ache-std-test`/`ache-std-args`/`ache-std-text`/
 # `ache-std-time`/`ache-std-path`/`ache-std-hash`/`ache-std-regex`/
-# `ache-std-collections`
+# `ache-std-collections`/`ache-std-encoding`
 # prepend that std/ file (concatenation is
 # how the library is used), and a `sh` block runs with bash -e
 # in one shared scratch tree holding seed/ache.c and
@@ -6463,7 +6810,7 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
                        "ache-std-builder", "ache-std-test",
                        "ache-std-args", "ache-std-text", "ache-std-time",
                        "ache-std-path", "ache-std-hash", "ache-std-regex",
-                       "ache-std-collections", "sh"):
+                       "ache-std-collections", "ache-std-encoding", "sh"):
             print("FAIL docs snippet: unknown fence tag %r in %s" % (tag, doc))
             sys.exit(1)
         if i + 1 >= len(blocks) or blocks[i + 1][0] != "text":
@@ -6479,8 +6826,8 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
             f.write(blocks[i + 1][1])
         manifest.append("%s %s %s" % (tag, src, exp))
         i += 2
-if len(manifest) != 23:
-    print("FAIL docs snippet count %d, want 23" % len(manifest))
+if len(manifest) != 24:
+    print("FAIL docs snippet count %d, want 24" % len(manifest))
     sys.exit(1)
 with open(os.path.join(out, "manifest"), "w") as f:
     f.write("\n".join(manifest) + "\n")
@@ -6517,6 +6864,7 @@ while read -r docs_tag docs_src docs_exp; do
                 ache-std-hash) cat std/hash.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-regex) cat std/regex.ache "$docs_src" > "$docs_src.ache" ;;
                 ache-std-collections) cat std/collections.ache "$docs_src" > "$docs_src.ache" ;;
+                ache-std-encoding) cat std/encoding.ache "$docs_src" > "$docs_src.ache" ;;
             esac
             "$SEED" emit-c "$docs_src.ache" > "$docs_src.c" \
                 || { echo "FAIL docs snippet emit $docs_src"; exit 1; }

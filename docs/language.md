@@ -8,7 +8,8 @@ against the `text` block that follows it. Blocks tagged
 `ache-std-json`, `ache-std-csv`, `ache-std-builder`,
 `ache-std-test`, `ache-std-args`, `ache-std-text`,
 `ache-std-time`, `ache-std-path`, `ache-std-hash`,
-`ache-std-regex`, or `ache-std-collections` are run
+`ache-std-regex`, `ache-std-collections`, or
+`ache-std-encoding` are run
 with the corresponding `std/` file concatenated above them,
 which is how the standard library is used today.
 
@@ -527,6 +528,18 @@ limits in detail; the short version:
   Python's `collections.deque`, `heapq`, `OrderedDict` and int
   bitsets where those exist; `collections_reset()` invalidates
   every handle.
+- `std/encoding.ache` -- hex, base64 (standard, URL-safe and
+  unpadded), RFC 3986 percent and form encoding, strict UTF-8
+  validation / counting / codepoint access, and LEB128 varints
+  with zigzag (`enc_hex_decode`, `enc_base64url_decode_nopad`,
+  `enc_url_encode`, `enc_form_decode`, `enc_utf8_valid`,
+  `enc_utf8_count`, `enc_varint_encode`, `enc_svarint_decode`).
+  Beside the trapping codecs in `std/hash.ache`, these decoders
+  return errors as values -- an `EncResult` with the message and
+  byte offset -- for untrusted input. Canonical-form strict:
+  base64 trailing bits, bare `%` and non-canonical varints are
+  errors; a result that would contain NUL is an error, so
+  varint 0 is unrepresentable.
 
 ```ache-std-json
 fn main() {
@@ -751,6 +764,29 @@ first
 1
 2
 3
+```
+
+```ache-std-encoding
+fn main() {
+    print(enc_base64url_encode_nopad("hello?"))
+    print(enc_url_encode("a b+c/d"))
+    print(enc_form_decode("a+b%2Bc").value)
+    print(enc_utf8_count("héllo").value)
+    print(enc_hex_encode(enc_varint_encode(300).value))
+    let bad = enc_base64_decode("aGVsbG9=")
+    print(bad.ok)
+    print(bad.offset)
+}
+```
+
+```text
+aGVsbG8_
+a%20b%2Bc%2Fd
+a b+c
+5
+ac02
+0
+6
 ```
 
 Handles in the json, csv and builder libraries are bare ints into
