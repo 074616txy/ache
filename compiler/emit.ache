@@ -1132,6 +1132,20 @@ fn is_ctx(w: string) -> bool {
 }
 
 fn parse_unary() -> int {
+    if is_ctx("spawn") {
+        parse_depth += 1
+        if parse_depth > 256 {
+            eprint("error: nesting too deep")
+            exit(1)
+        }
+        let sline = tline[tp]
+        let scol = tcol[tp]
+        tp += 1
+        let node = new_node_at("spawn", "", sline, scol)
+        add_child(node, parse_unary())
+        parse_depth -= 1
+        return node
+    }
     if is_ctx("await") {
         parse_depth += 1
         if parse_depth > 256 {
@@ -1269,7 +1283,7 @@ fn parse_type_node() -> int {
         let line = tline[tp]
         let col = tcol[tp]
         let builtin = name == "Option" || name == "map" ||
-                      name == "chan" || name == "Result"
+                      name == "chan" || name == "Future" || name == "Result"
         parse_depth += 1
         if parse_depth > 256 {
             eprint("error: nesting too deep")
@@ -1773,7 +1787,8 @@ fn hex_value(c: int) -> int {
 
 // Type tags: 0 int, 1 float, 2 bool, 3 string, 4 void, 5 unknown,
 // 6 array, 7 struct, 8 map, 9 string array, 10 enum, 11 nil,
-// 12 float array, 13 bool array.
+// 12 float array, 13 bool array, 14 Option, 15 Result, 16 fn,
+// 17 chan, 18 future.
 
 fn is_array_ty(t: int) -> bool {
     return t == 6 || t == 9 || t == 12 || t == 13
@@ -2413,6 +2428,16 @@ fn decl_type_ty(tnode: int) -> int {
             return 5
         }
         let a = nnext[f]
+        if ntext[f] == "Future" {
+            if a < 0 || nkind[a] != "ident" || nnext[a] >= 0 {
+                return 5
+            }
+            if ntext[a] == "void" ||
+               is_scalar_ty(type_of_name(ntext[a])) {
+                return 18
+            }
+            return 5
+        }
         if a < 0 || nkind[a] != "ident" ||
            !is_scalar_ty(type_of_name(ntext[a])) {
             return 5
@@ -2825,6 +2850,9 @@ fn opt_payload_ty(sp: string, which: int) -> int {
     if which >= len(args) {
         return 5
     }
+    if args[which] == "void" {
+        return 4
+    }
     return type_of_name(args[which])
 }
 
@@ -3021,7 +3049,14 @@ fn infer_compute(idx: int) -> int {
     if kind == "lambda" {
         return 16
     }
+    if kind == "spawn" {
+        return 18
+    }
     if kind == "await" {
+        if !async_call_target(nchild[idx]) &&
+           infer(nchild[idx]) == 18 {
+            return opt_payload_ty(expr_type_name(nchild[idx]), 0)
+        }
         return infer(nchild[idx])
     }
     if kind == "try" {
@@ -3362,7 +3397,7 @@ fn validate_generic_type(tnode: int, decl: int) {
             nargs += 1
             a = nnext[a]
         }
-        let mut ok = ((head == "Option" || head == "chan") &&
+        let mut ok = ((head == "Option" || head == "chan" || head == "Future") &&
                       nargs == 1) ||
                      ((head == "Result" || head == "map") && nargs == 2)
         if ok {
@@ -4873,7 +4908,7 @@ fn is_reserved(name: string) -> bool {
 fn is_reserved_word(name: string) -> bool {
     let names = ["map", "Option", "Result", "Ok", "Err", "Some",
                  "None", "void", "never", "array", "async", "await",
-                 "spawn", "yield", "chan", "select"]
+                 "spawn", "yield", "chan", "select", "Future"]
     for n in names {
         if n == name {
             return true
@@ -4889,7 +4924,7 @@ fn is_reserved_word(name: string) -> bool {
 fn is_reserved_type_name(name: string) -> bool {
     let names = ["int", "float", "bool", "string",
                  "map", "Option", "Result", "void", "never", "array",
-                 "chan"]
+                 "chan", "Future"]
     for n in names {
         if n == name {
             return true
@@ -4919,7 +4954,22 @@ fn expr_type_name(idx: int) -> string {
 
 fn expr_type_name_compute(idx: int) -> string {
     let kind = nkind[idx]
+    if kind == "spawn" {
+        let ret = expr_type_name(nchild[idx])
+        if ret == "" {
+            return ""
+        }
+        return "Future[" + ret + "]"
+    }
     if kind == "await" {
+        if !async_call_target(nchild[idx]) &&
+           infer(nchild[idx]) == 18 {
+            let sp = expr_type_name(nchild[idx])
+            if len(sp) < 9 {
+                return ""
+            }
+            return slice(sp, 7, len(sp) - 1)
+        }
         return expr_type_name(nchild[idx])
     }
     if kind == "ident" {
@@ -5175,12 +5225,12 @@ fn check_annotation_match(let_node: int, annot_ty: int,
                   annotation_spelling(annot))
     }
     if (annot_ty == 14 || annot_ty == 15 || annot_ty == 16 ||
-         annot_ty == 17 ||
+         annot_ty == 17 || annot_ty == 18 ||
          (annot_ty == 7 &&
           nkind[nnext[init]] == "typeapp")) && !empty_array {
         let annot = nnext[init]
         let got = expr_type_name(init)
-        if got != "" && (annot_ty == 16 || annot_ty == 17) &&
+        if got != "" && (annot_ty == 16 || annot_ty == 17 || annot_ty == 18) &&
            got != annotation_spelling(annot) {
             check_node = annot
             check_die("let annotation type mismatch:",
@@ -5192,7 +5242,7 @@ fn check_annotation_match(let_node: int, annot_ty: int,
             check_die("let annotation type mismatch:",
                       annotation_spelling(annot))
         }
-        if got != "" && annot_ty != 16 && annot_ty != 17 &&
+        if got != "" && annot_ty != 16 && annot_ty != 17 && annot_ty != 18 &&
            annot_ty != 7 &&
            !opt_spelling_fits(got, annotation_spelling(annot)) {
             check_node = annot
@@ -5240,7 +5290,7 @@ fn check_stmt(idx: int) {
         let ty = check_annotation_match(idx, annot_ty, infer(nchild[idx]))
         let mut tname = expr_type_name(nchild[idx])
         if annot_ty == 14 || annot_ty == 15 || annot_ty == 16 ||
-           annot_ty == 17 || annot_ty == 7 {
+           annot_ty == 17 || annot_ty == 18 || annot_ty == 7 {
             tname = annotation_spelling(nnext[nchild[idx]])
         }
         sym_add(ntext[idx], ty, tname, nflag[idx])
@@ -5471,7 +5521,7 @@ fn check_stmt(idx: int) {
             if !type_accepts(cur_ret_ty, nchild[idx]) {
                 check_die("return type mismatch in", "return")
             }
-            if cur_ret_ty == 7 || cur_ret_ty == 10 || cur_ret_ty == 14 || cur_ret_ty == 15 || cur_ret_ty == 16 || cur_ret_ty == 17 {
+            if cur_ret_ty == 7 || cur_ret_ty == 10 || cur_ret_ty == 14 || cur_ret_ty == 15 || cur_ret_ty == 16 || cur_ret_ty == 17 || cur_ret_ty == 18 {
                 check_same_type_name(nchild[idx], cur_ret_name,
                                      "return type mismatch in", "return")
             }
@@ -6168,7 +6218,7 @@ fn check_call(idx: int) {
             if !type_accepts(pt, a) {
                 check_die("argument type mismatch in call to", ntext[f])
             }
-            if pt == 7 || pt == 8 || pt == 10 || pt == 14 || pt == 15 || pt == 16 || pt == 17 {
+            if pt == 7 || pt == 8 || pt == 10 || pt == 14 || pt == 15 || pt == 16 || pt == 17 || pt == 18 {
                 check_same_type_name(a,
                     fn_param_tnames[fn_param_start[fi] + ai],
                     "argument type mismatch in call to", ntext[f])
@@ -6398,7 +6448,7 @@ fn check_call(idx: int) {
             check_die("wrong argument count for", name)
         }
         let t = infer(nnext[f])
-        if is_array_ty(t) || t == 8 || t == 7 || t == 10 || t == 14 || t == 15 || t == 4 || t == 16 || t == 17 {
+        if is_array_ty(t) || t == 8 || t == 7 || t == 10 || t == 14 || t == 15 || t == 4 || t == 16 || t == 17 || t == 18 {
             check_die("cannot print this type with", name)
         }
     } else if name == "len" {
@@ -6683,7 +6733,7 @@ fn check_call(idx: int) {
             let t = infer(a)
             if want == -1 {
                 if is_array_ty(t) || t == 8 || t == 7 || t == 10 ||
-                   t == 14 || t == 15 || t == 4 || t == 16 || t == 17 {
+                   t == 14 || t == 15 || t == 4 || t == 16 || t == 17 || t == 18 {
                     check_die("cannot print this type with", name)
                 }
             } else if t != 5 && t != want {
@@ -6722,7 +6772,7 @@ fn check_call(idx: int) {
                 if !type_accepts(fld_ty[fi], a) {
                     check_die("field type mismatch in construction of", name)
                 }
-                if fld_ty[fi] == 7 || fld_ty[fi] == 10 || fld_ty[fi] == 16 || fld_ty[fi] == 14 || fld_ty[fi] == 15 || fld_ty[fi] == 17 {
+                if fld_ty[fi] == 7 || fld_ty[fi] == 10 || fld_ty[fi] == 16 || fld_ty[fi] == 14 || fld_ty[fi] == 15 || fld_ty[fi] == 17 || fld_ty[fi] == 18 {
                     check_same_type_name(a, fld_aux[fi],
                                          "field type mismatch in construction of",
                                          name)
@@ -6755,7 +6805,7 @@ fn check_call(idx: int) {
             if !type_accepts(pt, a) {
                 check_die("argument type mismatch in call to", name)
             }
-            if pt == 7 || pt == 10 || pt == 14 || pt == 15 || pt == 16 || pt == 17 {
+            if pt == 7 || pt == 10 || pt == 14 || pt == 15 || pt == 16 || pt == 17 || pt == 18 {
                 check_same_type_name(a, fn_param_tnames[fn_param_start[fi] + ai],
                                      "argument type mismatch in call to",
                                      name)
@@ -7194,6 +7244,26 @@ fn check_expr_inner(idx: int) {
         }
         return
     }
+    if kind == "spawn" {
+        if in_defer > 0 {
+            check_die("spawn inside defer:", "spawn")
+        }
+        if cur_async == 0 {
+            check_die("spawn outside async function:", "spawn")
+        }
+        if !async_call_target(nchild[idx]) {
+            check_die("spawn needs a call to an async function:", "spawn")
+        }
+        allow_async_call += 1
+        check_expr(nchild[idx])
+        allow_async_call -= 1
+        check_node = idx
+        let rt = infer(nchild[idx])
+        if rt != 4 && !is_scalar_ty(rt) {
+            check_die("future payload must be a scalar type in", "spawn")
+        }
+        return
+    }
     if kind == "await" {
         if in_defer > 0 {
             check_die("await inside defer:", "await")
@@ -7201,12 +7271,17 @@ fn check_expr_inner(idx: int) {
         if cur_async == 0 {
             check_die("await outside async function:", "await")
         }
-        if !async_call_target(nchild[idx]) {
-            check_die("await needs a call to an async function:", "await")
+        if async_call_target(nchild[idx]) {
+            allow_async_call += 1
+            check_expr(nchild[idx])
+            allow_async_call -= 1
+        } else {
+            check_expr(nchild[idx])
+            check_node = idx
+            if infer(nchild[idx]) != 18 {
+                check_die("await needs a future or a call to an async function:", "await")
+            }
         }
-        allow_async_call += 1
-        check_expr(nchild[idx])
-        allow_async_call -= 1
         return
     }
     if kind == "try" {
@@ -7723,7 +7798,7 @@ fn check_expr_inner(idx: int) {
                 check_die("cannot assign a mutable alias of an immutable value to",
                           ntext[a])
             }
-            if ta == 7 || ta == 10 || ta == 14 || ta == 15 || ta == 16 || ta == 17 {
+            if ta == 7 || ta == 10 || ta == 14 || ta == 15 || ta == 16 || ta == 17 || ta == 18 {
                 check_same_type_name(b, expr_type_name(a),
                                      "assignment type mismatch with", op)
             }
@@ -7757,7 +7832,7 @@ fn check_expr_inner(idx: int) {
                         check_die("comparing different types with", op)
                     }
                     if ta == 7 || is_array_ty(ta) ||
-                       ta == 8 || ta == 14 || ta == 15 || ta == 4 || ta == 16 || ta == 17 {
+                       ta == 8 || ta == 14 || ta == 15 || ta == 4 || ta == 16 || ta == 17 || ta == 18 {
                         check_die("values of this type cannot be compared with",
                                   op)
                     }
@@ -8856,7 +8931,7 @@ fn check_program(prog: int) {
                         check_node = nchild[p]
                         check_die("unknown type", type_node_name(nchild[p]))
                     }
-                    if pt == 7 || pt == 8 || pt == 10 || pt == 14 || pt == 15 || pt == 16 || pt == 17 {
+                    if pt == 7 || pt == 8 || pt == 10 || pt == 14 || pt == 15 || pt == 16 || pt == 17 || pt == 18 {
                         check_node = nchild[p]
                         check_die("enum payload must be a scalar or array type, not",
                                   type_node_name(nchild[p]))
@@ -9019,7 +9094,7 @@ fn check_program(prog: int) {
             g_ty[gi] = check_annotation_match(c, annot_ty, infer(nchild[c]))
             let mut tn = expr_type_name(nchild[c])
             if annot_ty == 14 || annot_ty == 15 || annot_ty == 16 ||
-               annot_ty == 17 || annot_ty == 7 {
+               annot_ty == 17 || annot_ty == 18 || annot_ty == 7 {
                 tn = annotation_spelling(nnext[nchild[c]])
             }
             if tn != "" {
@@ -9199,6 +9274,9 @@ fn c_type(ty: int) -> string {
     if ty == 17 {
         return "AcheChan*"
     }
+    if ty == 18 {
+        return "AcheFuture*"
+    }
     return "int64_t"
 }
 
@@ -9331,7 +9409,8 @@ fn expr_has_effect(idx: int) -> bool {
 
 fn expr_has_effect_compute(idx: int) -> bool {
     let kind = nkind[idx]
-    if kind == "call" || kind == "index" || kind == "await" {
+    if kind == "call" || kind == "index" || kind == "await" ||
+       kind == "spawn" {
         return true
     }
     // a ? may return from the function: which side of a neighbour
@@ -10186,7 +10265,35 @@ fn gen_expr(idx: int) {
         gen_call(idx)
         return
     }
+    if kind == "spawn" {
+        let call = nchild[idx]
+        let f = nchild[call]
+        let seq = gen_arg_temps(nnext[f])
+        w(prefixed_name("ache_future_", ntext[f]) + "(")
+        gen_arg_refs(nnext[f], seq)
+        w(")")
+        if seq {
+            w("; })")
+        }
+        return
+    }
     if kind == "await" {
+        if !async_call_target(nchild[idx]) &&
+           infer(nchild[idx]) == 18 {
+            gen_name_seq += 1
+            let seq = gen_name_seq
+            w("({ AcheFuture* _fut" + str(seq) + " = (")
+            gen_expr(nchild[idx])
+            w("); ache_task_wait(_fut" + str(seq) + "->task); ")
+            let rt = infer(idx)
+            if rt == 4 {
+                w("})")
+            } else {
+                w("*(" + c_type(rt) + "*)_fut" + str(seq) +
+                  "->result; })")
+            }
+            return
+        }
         let call = nchild[idx]
         let f = nchild[call]
         let seq = gen_arg_temps(nnext[f])
@@ -11943,7 +12050,7 @@ fn gen_stmt(idx: int) {
         }
         let mut tn = expr_type_name(nchild[idx])
         if annot_ty == 14 || annot_ty == 15 || annot_ty == 16 ||
-           annot_ty == 17 || annot_ty == 7 {
+           annot_ty == 17 || annot_ty == 18 || annot_ty == 7 {
             tn = annotation_spelling(nnext[nchild[idx]])
         }
         let id = shadow_id(ntext[idx])
@@ -12392,6 +12499,7 @@ fn emit_async_runtime(prog: int) {
     w("  void (*start)(void*); void* arg; int detached;\n")
     w("  struct AcheTask* next; struct AcheTask* waiters;\n")
     w("} AcheTask;\n")
+    w("struct AcheFuture { AcheTask* task; void* result; };\n")
     w("static AcheTask* ache_ready_head; static AcheTask* ache_ready_tail;\n")
     w("static AcheTask* ache_current; static ucontext_t ache_sched_ctx;\n")
     w("static int64_t ache_live_tasks;\n")
@@ -12431,7 +12539,7 @@ fn emit_async_runtime(prog: int) {
     w("    ache_current = t;\n")
     w("    swapcontext(&ache_sched_ctx, &t->ctx);\n")
     w("    ache_current = 0;\n")
-    w("    if (t->done && t->detached) { free(t->stack); free(t); }\n")
+    w("    if (t->done && t->detached == 1) { free(t->stack); free(t); } else if (t->done && t->detached == 2 && t->stack) { free(t->stack); t->stack = 0; }\n")
     w("  }\n")
     w("}\n")
     w("static __attribute__((unused)) void ache_sched_drain(void) {\n")
@@ -12441,7 +12549,7 @@ fn emit_async_runtime(prog: int) {
     w("    ache_current = t;\n")
     w("    swapcontext(&ache_sched_ctx, &t->ctx);\n")
     w("    ache_current = 0;\n")
-    w("    if (t->done && t->detached) { free(t->stack); free(t); }\n")
+    w("    if (t->done && t->detached == 1) { free(t->stack); free(t); } else if (t->done && t->detached == 2 && t->stack) { free(t->stack); t->stack = 0; }\n")
     w("  }\n")
     w("}\n")
     w("static __attribute__((unused)) void ache_task_wait(AcheTask* target) {\n")
@@ -12569,7 +12677,7 @@ fn emit_async_runtime(prog: int) {
     w("    ache_current = t;\n")
     w("    swapcontext(&ache_sched_ctx, &t->ctx);\n")
     w("    ache_current = 0;\n")
-    w("    if (t->done && t->detached) { free(t->stack); free(t); }\n")
+    w("    if (t->done && t->detached == 1) { free(t->stack); free(t); } else if (t->done && t->detached == 2 && t->stack) { free(t->stack); t->stack = 0; }\n")
     w("  }\n")
     w("}\n")
     w("static __attribute__((unused)) void ache_chan_send(AcheChan* c, int64_t v) {\n")
@@ -12628,7 +12736,7 @@ fn emit_async_runtime(prog: int) {
     w("      ache_current = t;\n")
     w("      swapcontext(&ache_sched_ctx, &t->ctx);\n")
     w("      ache_current = 0;\n")
-    w("      if (t->done && t->detached) { free(t->stack); free(t); }\n")
+    w("      if (t->done && t->detached == 1) { free(t->stack); free(t); } else if (t->done && t->detached == 2 && t->stack) { free(t->stack); t->stack = 0; }\n")
     w("    }\n")
     w("  }\n")
     w("  if (waits[chosen].is_send && waits[chosen].state == 2) {\n")
@@ -12687,9 +12795,11 @@ fn emit_async_runtime(prog: int) {
             }
             w("); if (a->detached) free(a); }\n")
             let mut wrap = 0
-            while wrap < 2 {
+            while wrap < 3 {
                 w("static __attribute__((unused)) ")
-                if wrap == 1 || ret == 4 {
+                if wrap == 2 {
+                    w("AcheFuture* ")
+                } else if wrap == 1 || ret == 4 {
                     w("void ")
                 } else if ret == 7 || ret == 10 {
                     w(c_name(fn_ret_tname(ntext[c])) + " ")
@@ -12698,6 +12808,8 @@ fn emit_async_runtime(prog: int) {
                 }
                 if wrap == 1 {
                     w(prefixed_name("ache_spawn_", ntext[c]) + "(")
+                } else if wrap == 2 {
+                    w(prefixed_name("ache_future_", ntext[c]) + "(")
                 } else {
                     w(prefixed_name("ache_await_", ntext[c]) + "(")
                 }
@@ -12729,11 +12841,20 @@ fn emit_async_runtime(prog: int) {
                     w("a->a" + str(i) + " = a" + str(i) + "; ")
                     i += 1
                 }
-                w("a->detached = " + str(wrap) + "; ")
+                if wrap == 1 {
+                    w("a->detached = 1; ")
+                } else {
+                    w("a->detached = 0; ")
+                }
                 if wrap == 1 {
                     w("ache_task_new(" +
                       prefixed_name("ache_taskstart_", ntext[c]) +
                       ", a, 1); }\n")
+                } else if wrap == 2 {
+                    w("AcheFuture* f = malloc(sizeof *f); " +
+                      "f->result = &a->result; f->task = ache_task_new(" +
+                      prefixed_name("ache_taskstart_", ntext[c]) +
+                      ", a, 2); return f; }\n")
                 } else {
                     w("AcheTask* t = ache_task_new(" +
                       prefixed_name("ache_taskstart_", ntext[c]) +
@@ -12778,12 +12899,16 @@ fn gen_program(prog: int) {
     // blocking operation in main drives it.
     let mut ni = 0
     while ni < len(nkind) && gen_has_async == 0 {
-        if nkind[ni] == "select" {
+        if nkind[ni] == "select" || nkind[ni] == "spawn" ||
+           nkind[ni] == "await" {
             gen_has_async = 1
         } else if nkind[ni] == "call" {
             let f = nchild[ni]
             if f >= 0 && nkind[f] == "typeapp" &&
                ntext[f] == "chan" {
+                gen_has_async = 1
+            } else if f >= 0 && nkind[f] == "ident" &&
+                      ntext[f] == "Future" {
                 gen_has_async = 1
             } else if f >= 0 && nkind[f] == "ident" &&
                       (ntext[f] == "send" || ntext[f] == "recv" ||
@@ -13684,6 +13809,7 @@ fn emit_prelude() {
     w("typedef struct { int64_t tag; int64_t v; } AcheOpt;\n")
     w("typedef struct { void* fn; void* env; } AcheFn;\n")
     w("typedef struct AcheChan AcheChan;\n")
+    w("typedef struct AcheFuture AcheFuture;\n")
     w("static __attribute__((unused)) const char* ache_join(AcheArray* a, const char* sep) {\n")
     w("  size_t total = 1, sl = strlen(sep);\n")
     w("  for (int64_t i = 0; i < a->len; i++) {\n")
