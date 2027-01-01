@@ -2746,7 +2746,7 @@ static int expr_aliases_immutable(int idx, const ShadowName *shadow) {
             static const char *fresh[] = {
                 "copy", "split", "split_once", "rsplit_once",
                 "map_keys", "map_values", "fields", "lines",
-                "list_dir", "to_bytes", "read_bytes", "map_new", 0
+                "list_dir", "to_bytes", "read_bytes", "slice", "map_new", 0
             };
             for (int i = 0; fresh[i]; i++)
                 if (strlen(fresh[i]) == nodes[f].n &&

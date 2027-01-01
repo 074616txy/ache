@@ -1965,7 +1965,7 @@ fn native_aliases_immutable(idx: int, shadow: string) -> bool {
             let fresh = ["copy", "split", "split_once",
                          "rsplit_once", "map_keys", "map_values",
                          "fields", "lines", "list_dir", "to_bytes",
-                         "read_bytes", "map_new"]
+                         "read_bytes", "slice", "map_new"]
             for name in fresh {
                 if ntext[f] == name {
                     return false

@@ -3755,7 +3755,7 @@ return false;
 }
 int64_t ache_v_f = ache_arr_get(ache_v_nchild, ache_v_idx); (void)ache_v_f;
 if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_f)), "ident") == 0)) {
-AcheArray* ache_v_fresh = ache_arr_of(12, (int64_t)(uintptr_t)("copy"), (int64_t)(uintptr_t)("split"), (int64_t)(uintptr_t)("split_once"), (int64_t)(uintptr_t)("rsplit_once"), (int64_t)(uintptr_t)("map_keys"), (int64_t)(uintptr_t)("map_values"), (int64_t)(uintptr_t)("fields"), (int64_t)(uintptr_t)("lines"), (int64_t)(uintptr_t)("list_dir"), (int64_t)(uintptr_t)("to_bytes"), (int64_t)(uintptr_t)("read_bytes"), (int64_t)(uintptr_t)("map_new")); (void)ache_v_fresh;
+AcheArray* ache_v_fresh = ache_arr_of(13, (int64_t)(uintptr_t)("copy"), (int64_t)(uintptr_t)("split"), (int64_t)(uintptr_t)("split_once"), (int64_t)(uintptr_t)("rsplit_once"), (int64_t)(uintptr_t)("map_keys"), (int64_t)(uintptr_t)("map_values"), (int64_t)(uintptr_t)("fields"), (int64_t)(uintptr_t)("lines"), (int64_t)(uintptr_t)("list_dir"), (int64_t)(uintptr_t)("to_bytes"), (int64_t)(uintptr_t)("read_bytes"), (int64_t)(uintptr_t)("slice"), (int64_t)(uintptr_t)("map_new")); (void)ache_v_fresh;
 { AcheArray* _a0 = ache_arr_snapshot(ache_v_fresh); int64_t _n0 = _a0->len;
 for (int64_t _i0 = 0; _i0 < _n0; _i0++) { const char* ache_v_name = (const char*)(uintptr_t)_a0->data[_i0]; (void)ache_v_name;
 if (({ const char* _a0 = ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_f)); const char* _a1 = ache_v_name; (strcmp(_a0, _a1) == 0); })) {
@@ -10364,7 +10364,7 @@ return true;
 if ((strcmp(ache_v_kind, "call") == 0)) {
 int64_t ache_v_f = ache_arr_get(ache_v_nchild, ache_v_idx); (void)ache_v_f;
 if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_f)), "ident") == 0)) {
-AcheArray* ache_v_fresh = ache_arr_of(12, (int64_t)(uintptr_t)("copy"), (int64_t)(uintptr_t)("split"), (int64_t)(uintptr_t)("split_once"), (int64_t)(uintptr_t)("rsplit_once"), (int64_t)(uintptr_t)("map_keys"), (int64_t)(uintptr_t)("map_values"), (int64_t)(uintptr_t)("fields"), (int64_t)(uintptr_t)("lines"), (int64_t)(uintptr_t)("list_dir"), (int64_t)(uintptr_t)("to_bytes"), (int64_t)(uintptr_t)("read_bytes"), (int64_t)(uintptr_t)("map_new")); (void)ache_v_fresh;
+AcheArray* ache_v_fresh = ache_arr_of(13, (int64_t)(uintptr_t)("copy"), (int64_t)(uintptr_t)("split"), (int64_t)(uintptr_t)("split_once"), (int64_t)(uintptr_t)("rsplit_once"), (int64_t)(uintptr_t)("map_keys"), (int64_t)(uintptr_t)("map_values"), (int64_t)(uintptr_t)("fields"), (int64_t)(uintptr_t)("lines"), (int64_t)(uintptr_t)("list_dir"), (int64_t)(uintptr_t)("to_bytes"), (int64_t)(uintptr_t)("read_bytes"), (int64_t)(uintptr_t)("slice"), (int64_t)(uintptr_t)("map_new")); (void)ache_v_fresh;
 { AcheArray* _a0 = ache_arr_snapshot(ache_v_fresh); int64_t _n0 = _a0->len;
 for (int64_t _i0 = 0; _i0 < _n0; _i0++) { const char* ache_v_name = (const char*)(uintptr_t)_a0->data[_i0]; (void)ache_v_name;
 if (({ const char* _a0 = ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_f)); const char* _a1 = ache_v_name; (strcmp(_a0, _a1) == 0); })) {
