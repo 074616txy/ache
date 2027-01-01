@@ -1582,6 +1582,29 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-selfcmp" "$T/ache-selfcmp.c"
 1" ] || { echo "FAIL self-comparison"; exit 1; }
 check_diff "$T/ache-selfcmp.ache"
 emit_diff "$T/ache-selfcmp.ache"
+# an equality condition is emitted parenthesised like every other
+# operator -- if ((x == 1)) -- which clang reads as a mistyped
+# assignment and rejects under -Werror (-Wparentheses-equality);
+# gcc does not warn, so this needs clang when it is available.
+# examples/arrays.ache (if x == 1) is the same shape
+printf 'fn main() { let mut i = 0 while i == 0 { i = 1 } if i == 1 { print(i) } let f = 1.5 if f == 1.5 { print(f) } let b = true if b == true { print(b) } }
+' > "$T/ache-eqcond.ache"
+"$SEED" emit-c "$T/ache-eqcond.ache" > "$T/ache-eqcond.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-eqcond" "$T/ache-eqcond.c"
+[ "$("$T/ache-eqcond")" = "1
+1.5
+1" ] || { echo "FAIL equality condition"; exit 1; }
+if command -v clang > /dev/null 2>&1; then
+    clang -O2 -Wall -Wextra -Werror -o "$T/ache-eqcond-clang" "$T/ache-eqcond.c"
+    [ "$("$T/ache-eqcond-clang")" = "1
+1.5
+1" ] || { echo "FAIL equality condition (clang)"; exit 1; }
+    "$SEED" emit-c examples/arrays.ache > "$T/ache-arrays-clang.c"
+    clang -O2 -Wall -Wextra -Werror -o "$T/ache-arrays-clang" "$T/ache-arrays-clang.c"
+    "$T/ache-arrays-clang" | diff - tests/arrays.expected
+fi
+check_diff "$T/ache-eqcond.ache"
+emit_diff "$T/ache-eqcond.ache"
 # a constant out-of-bounds byte_at/slice is a runtime trap, not
 # a compile error: inlined into main, the C compiler can prove
 # the access out of bounds and -Werror array-bounds would
