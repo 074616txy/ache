@@ -230,21 +230,52 @@ fn native_find(s: string) -> int {
     return 0
 }
 
-// A declaration may not take a dispatched builtin's name: dispatch
-// checks builtins first, so such a declaration would be silently
-// unreachable. The checker reserves these names too.
+// A declaration may not take a builtin's name: dispatch checks
+// builtins first, so such a declaration would be silently
+// unreachable. This is the checker's full reserved list, not just
+// the builtins dispatched below: a name the checker reserves must
+// reject here too, even if this subset does not implement it yet.
+let mut reserved_names = map_new()
 fn check_decl_name(name: string) {
-    if name == "len" || name == "push" || name == "str" ||
-       name == "slice" || name == "byte_at" || name == "chr" ||
-       name == "is_digit" || name == "contains" ||
-       name == "arg_count" || name == "arg" || name == "read_file" ||
-       name == "write_bytes" || name == "make_executable" ||
-       name == "exit" || name == "print" || name == "eprint" ||
-       name == "split" || name == "join" || name == "map_new" ||
-       name == "map_set" || name == "map_get" || name == "map_has" ||
-       name == "map_len" || name == "map_keys" {
+    // Built once into a map: this runs per declaration, and a
+    // linear scan of the list is quadratic on many-symbol sources.
+    if map_len(reserved_names) == 0 {
+        let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
+                 "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
+                 "map_get", "map_has", "map_set", "map_len", "join", "split",
+                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
+                 "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
+                 "upper", "lower",
+                 "map_keys", "parse_float", "str_float", "fields", "env_get",
+                 "env_has", "append_file", "sort", "read_line", "read_stdin",
+                 "write_bytes", "make_executable", "now_ms", "monotonic_ms",
+                 "sleep_ms", "abs", "min", "max", "sort_strings",
+                 "reverse", "list_dir", "path_join", "path_dir",
+                 "path_base", "path_ext", "path_stem", "to_bytes",
+                 "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
+                 "mkdir",
+                 "remove_file",
+                 "rename_file"]
+        for n in names {
+            map_set(reserved_names, n, 1)
+        }
+    }
+    if map_has(reserved_names, name) {
         fail_native("reserved name " + name)
     }
+}
+
+// A local binding with a function's name shadows it: calling the
+// name is a checker error, not a call to the function. Without
+// this, let main = 5 followed by main() recursed into main itself.
+fn local_shadows(name: string) -> bool {
+    if len(local_buckets) == 0 { return false }
+    let mut i = local_buckets[bucket_of(name, len(local_buckets))]
+    while i > 0 {
+        if local_names[i] == name { return true }
+        i = local_next[i]
+    }
+    return false
 }
 
 fn check_mutable(name: string, what: string) {
@@ -480,6 +511,13 @@ fn bin_native(i: int) -> int {
             // assignment bounds-checks after the right side too.
             // A compound assignment reads the old value first.
             let base = nchild[a]
+            // The checker only assigns through a mutable identifier
+            // binding: map_keys(m)[0] = "z" and ks[0] = "z" with an
+            // immutable ks both reject there, so both reject here.
+            if nkind[base] != "ident" {
+                fail_native("assignment target")
+            }
+            check_mutable(ntext[base], "assignment through")
             let t = expr_native(base)
             if t != 3 && t != 4 { fail_native("index on non-array") }
             k = t - 2
@@ -722,6 +760,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
         emit_call(rt[23])
     } else if name == "exit" {
         check_arity(name, nargs, 1)
+        check_stmt_call(name, stmt_pos)
         if k != 1 { fail_native("exit type") }
         emit_mov_imm32(rax, 60) emit_syscall()
     } else if name == "print" || name == "eprint" {
@@ -749,6 +788,9 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else {
         if init_phase == 1 {
             fail_native("function call in global initializer " + name)
+        }
+        if local_shadows(name) {
+            fail_native("variable shadows function " + name)
         }
         let id = native_fn(name)
         if fn_counts[id] != nargs { fail_native("arity " + name) }

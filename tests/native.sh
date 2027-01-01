@@ -610,6 +610,67 @@ for name in rej-arity rej-get-int rej-set-string rej-set-key-int \
     map_reject "$name"
 done
 echo "PASS native map rejections"
+# The same clean rejection for shapes the checker rejects outside
+# maps: reserved names beyond the dispatched builtins, assignment
+# through an immutable or non-identifier index base, a local
+# shadowing the function it calls, and exit used as a value.
+cat >rej-reserved-lower.ache <<'EOF'
+fn lower(s: string) -> string {
+    return "X"
+}
+fn main() {
+    print(lower("a"))
+}
+EOF
+cat >rej-reserved-local.ache <<'EOF'
+fn main() {
+    let parse_int = 5
+    print(parse_int)
+}
+EOF
+cat >rej-index-immutable.ache <<'EOF'
+fn main() {
+    let mut m = map_new()
+    map_set(m, "a", 1)
+    let ks = map_keys(m)
+    ks[0] = "z"
+    print(ks[0])
+}
+EOF
+cat >rej-index-temp.ache <<'EOF'
+fn main() {
+    let mut m = map_new()
+    map_set(m, "a", 1)
+    map_keys(m)[0] = "z"
+    print(1)
+}
+EOF
+cat >rej-shadow-call.ache <<'EOF'
+fn f() -> int {
+    return 7
+}
+fn main() {
+    let f = 5
+    print(f())
+}
+EOF
+cat >rej-shadow-main.ache <<'EOF'
+fn main() {
+    let main = 5
+    print(main())
+}
+EOF
+cat >rej-exit-value.ache <<'EOF'
+fn main() {
+    print(exit(3))
+}
+EOF
+for name in rej-reserved-lower rej-reserved-local rej-index-immutable \
+            rej-index-temp rej-shadow-call rej-shadow-main \
+            rej-exit-value; do
+    map_reject "$name"
+done
+echo "PASS native checker-shape rejections"
 # Known subset limits must reject cleanly: rc 1, no output file.
 # check/emit now get past the map and string builtins and reject
 # on parse_float, the next unsupported builtin in both files.
