@@ -329,7 +329,7 @@ fn build() {
     let msg_off = text_off + 36
     let symoff = linkedit_off
     let stroff = symoff + 16
-    let strsize = 22
+    let strsize = 21
     let sig_off = align_up(stroff + strsize, 16)
     let code_limit = sig_off
     let nslots = (code_limit + 4095) / 4096
