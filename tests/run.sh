@@ -5995,6 +5995,566 @@ b
         [ $rc -eq 1 ] && [ "$(cat "$T/ache-elf-$name.err")" = "$want" ] || { echo "FAIL elf $name rc=$rc err=$(cat "$T/ache-elf-$name.err")"; exit 1; }
     done
 fi
+# std/json.ache is pure Ache with no main of its own; use is by
+# concatenation, so the drivers below are json.ache plus a main.
+# The stdin driver prints stringify(parse(input)), or
+# "ERR <byte offset> <message>"; the python3 block diffs it against
+# the json module on a corpus of valid, invalid and documented-
+# divergence inputs. The API driver pins builder/accessor behavior
+# and that earlier roots survive later parses.
+cat std/json.ache > "$T/ache-json-driver.ache"
+cat >> "$T/ache-json-driver.ache" <<'EOF'
+
+fn main() {
+    let src = read_stdin()
+    let root = json_parse(src)
+    if root == -1 {
+        print("ERR " + str(json_error_offset()) + " " + json_error_message())
+    } else {
+        print(json_stringify(root))
+    }
+}
+EOF
+check_diff "$T/ache-json-driver.ache"
+emit_diff "$T/ache-json-driver.ache"
+"$SEED" emit-c "$T/ache-json-driver.ache" > "$T/ache-json-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-json-driver" "$T/ache-json-driver.c"
+cat std/json.ache > "$T/ache-json-api.ache"
+cat >> "$T/ache-json-api.ache" <<'EOF'
+
+fn main() {
+    let obj = json_new_object()
+    json_set(obj, "name", json_new_string("ache"))
+    json_set(obj, "n", json_new_int(42))
+    let arr = json_new_array()
+    json_push(arr, json_new_bool(true))
+    json_push(arr, json_new_null())
+    json_push(arr, json_new_float(2.5))
+    json_set(obj, "items", arr)
+    json_set(obj, "n", json_new_int(43))
+    print(json_stringify(obj))
+    print(json_len(obj))
+    print(json_string(json_get(obj, "name")))
+    print(json_int(json_get(obj, "n")))
+    print(json_get(obj, "missing"))
+    print(json_kind(json_child(arr, 2)))
+    print(json_float(json_child(arr, 2)))
+    print(json_key(json_child(obj, 0)))
+    print(json_is_array(arr))
+    print(json_stringify(json_new_float(0.0 / 0.0)))
+    let root = json_parse("{\"x\":[10,20]}")
+    print(json_int(json_child(json_get(root, "x"), 1)))
+    print(json_stringify(obj))
+    json_reset()
+    let fresh = json_parse("[1]")
+    print(json_stringify(fresh))
+    print(json_parse("nope"))
+    print(json_error_offset())
+    print(json_error_message())
+}
+EOF
+"$SEED" emit-c "$T/ache-json-api.ache" > "$T/ache-json-api.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-json-api" "$T/ache-json-api.c"
+"$T/ache-json-api" > "$T/ache-json-api.out"
+cat > "$T/ache-json-api.expected" <<'EOF'
+{"name":"ache","n":43,"items":[true,null,2.5]}
+3
+ache
+43
+-1
+3
+2.5
+name
+1
+null
+20
+{"name":"ache","n":43,"items":[true,null,2.5]}
+[1]
+-1
+1
+invalid literal
+EOF
+diff "$T/ache-json-api.expected" "$T/ache-json-api.out" || { echo "FAIL json api"; exit 1; }
+command -v python3 > /dev/null 2>&1 || { echo "FAIL json differential needs python3"; exit 1; }
+python3 - "$T/ache-json-driver" <<'PYEOF' || { echo "FAIL json differential"; exit 1; }
+import json, math, subprocess, sys
+
+DRIVER = sys.argv[1]
+
+# Valid inputs: Ache parse+stringify must be semantically equal to
+# Python json.loads (exact float equality, -0.0 sign included).
+VALID = [
+    "null", "true", "false", "0", "-0", "1", "-1", "123456789",
+    "9223372036854775807", "-9223372036854775808",
+    "0.0", "-0.0", "1.5", "-2.25", "0.1", "3.141592653589793",
+    "1e2", "1E2", "1e+2", "1e-2", "1.5e300", "5e-324",
+    "2.2250738585072014e-308", "1.7976931348623157e308",
+    "123456789.123456789", "1e15", "1e16", "1e20", "1e21", "1e-4",
+    "1e-5", "1e-7", "0.30000000000000004",
+    '""', '"hello"', '"a\\nb\\tc\\rd\\be\\ff"', '"\\"\\\\\\/"',
+    '"\\u0041\\u00e9\\u4e2d\\u6587"', '"\\ud83d\\ude00"',
+    '"é中文😀"', '"\\u001f\\u007f"',
+    "[]", "{}", "[1,2,3]", '{"a":1,"b":[true,null]}',
+    "[[[[[[[[[[1]]]]]]]]]]",
+    '{"nested":{"deep":{"list":[1,[2,[3,[4]]]]}}}',
+    '  [ 1 ,\t2\r\n]  ', '\n\t {"k" : "v"} \r\n',
+    '{"dup":1,"dup":2}', '{"a":1,"b":2,"a":3}',
+    '["",0,false,null,[],{}]',
+    '{"":"empty key"," ":"space key"}',
+    "[" + ",".join(str(i) for i in range(200)) + "]",
+    "{" + ",".join('"k%d":%d' % (i, i) for i in range(100)) + "}",
+    "[" * 100 + "1" + "]" * 100,
+    '"' + "x" * 5000 + '"',
+    '"\\ud83d\\ude00\\ud83c\\udf89"',
+]
+
+# Valid for Python, rejected by Ache by documented design:
+# (input, expected byte offset)
+PY_ACCEPTS_ACHE_REJECTS = [
+    ("NaN", 0), ("Infinity", 0), ("-Infinity", 1),
+    ('"\\ud800"', 1), ('"\\udc00"', 1), ('"\\u0000"', 1),
+    ('"\\ud83dX"', 1), ('"\\ud83d\\u0041"', 1),
+    ("1e400", 0), ("-1e400", 0),
+    ("[" * 600 + "1" + "]" * 600, 512),
+]
+
+# Integer beyond int64: Ache parses as float (documented lossy).
+BIGINT = ["9223372036854775808", "-9223372036854775809",
+          "123456789012345678901234567890"]
+
+# Invalid inputs: (input, expected Ache byte offset).
+INVALID = [
+    ("", 0), ("   ", 3), ("{} x", 3), ("[1,]", 3),
+    ('{"a":1,}', 7), ("{'a':1}", 1), ('{"a" 1}', 5),
+    ("[1 2]", 3), ("[1,2", 4), ('{"a":}', 5), ('"abc', 4),
+    ('"\\x"', 2), ('"\\u12G4"', 5), ('"a\x01b"', 2),
+    ("01", 1), ("+1", 0), ("1.", 2), ("[1e+]", 4),
+    ("-", 1), ("tru", 3), ("nulL", 3), ("truex", 4),
+    (".5", 0), ("[1,,2]", 3), ('{"a":1 "b":2}', 7),
+    ('{"a"}', 4), ("[}", 1), ("{]", 1), ("nul", 3),
+    ("fals", 4), ("1e", 2), ("1e+", 3), ("--1", 1),
+    ('"\\u12"', 6),
+    ('["é",]', 6), ("﻿{}", 0), ("-01", 2), ("0x10", 1),
+    ("1_000", 1), ('"a\tb"', 2), ('"a\nb"', 2),
+    ("\x0b[]", 0), ("\x0c[]", 0), ("[,1]", 1), ("{a:1}", 1),
+]
+
+def run_driver(text):
+    p = subprocess.run([DRIVER], input=text.encode("utf-8"),
+                       capture_output=True, timeout=30)
+    assert p.returncode == 0, (text, p.returncode, p.stderr)
+    return p.stdout.decode("utf-8").rstrip("\n")
+
+def same(a, b):
+    if isinstance(a, float) and isinstance(b, float):
+        return a == b and math.copysign(1, a) == math.copysign(1, b)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+    return type(a) is type(b) and a == b
+
+fails = 0
+for text in VALID:
+    out = run_driver(text)
+    if out.startswith("ERR"):
+        print("FAIL valid rejected:", repr(text), out); fails += 1; continue
+    want = json.loads(text)
+    got = json.loads(out)
+    if not same(want, got):
+        print("FAIL semantic:", repr(text), "->", out); fails += 1
+    # Idempotence: stringify(parse(stringify(parse(x)))) is stable.
+    out2 = run_driver(out)
+    if out2 != out:
+        print("FAIL not idempotent:", repr(text), out, out2); fails += 1
+
+for text, offset in PY_ACCEPTS_ACHE_REJECTS:
+    out = run_driver(text)
+    if not out.startswith("ERR %d " % offset):
+        print("FAIL whitelist reject:", repr(text), out,
+              "want offset", offset); fails += 1
+
+for text in BIGINT:
+    out = run_driver(text)
+    got = json.loads(out)
+    if not isinstance(got, float) or got != float(text):
+        print("FAIL bigint float fallback:", text, out); fails += 1
+
+for text, offset in INVALID:
+    # Python must reject too (except BOM str case, which it does).
+    try:
+        json.loads(text)
+        print("FAIL corpus bug, Python accepts:", repr(text)); fails += 1
+    except Exception:
+        pass
+    out = run_driver(text)
+    if not out.startswith("ERR %d " % offset):
+        print("FAIL invalid:", repr(text), out, "want offset", offset)
+        fails += 1
+
+total = len(VALID) + len(PY_ACCEPTS_ACHE_REJECTS) + len(BIGINT) + len(INVALID)
+print("json differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+# std/csv.ache is pure Ache with no main of its own; use is by
+# concatenation, so the drivers below are csv.ache plus a main.
+# The stdin driver prints stringify(parse(input)), or
+# "ERR <byte offset> <message>"; the python3 block diffs it against
+# the csv module on a corpus of valid, invalid and documented-
+# divergence inputs. The API driver pins builder/accessor behavior,
+# that earlier documents survive later parses, and that only the
+# most recent document can still grow.
+cat std/csv.ache > "$T/ache-csv-driver.ache"
+cat >> "$T/ache-csv-driver.ache" <<'EOF'
+
+fn main() {
+    let src = read_stdin()
+    let doc = csv_parse(src)
+    if doc == -1 {
+        print("ERR " + str(csv_error_offset()) + " " + csv_error_message())
+    } else {
+        print(csv_stringify(doc))
+    }
+}
+EOF
+check_diff "$T/ache-csv-driver.ache"
+emit_diff "$T/ache-csv-driver.ache"
+"$SEED" emit-c "$T/ache-csv-driver.ache" > "$T/ache-csv-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-csv-driver" "$T/ache-csv-driver.c"
+cat std/csv.ache > "$T/ache-csv-api.ache"
+cat >> "$T/ache-csv-api.ache" <<'EOF'
+
+fn main() {
+    let doc = csv_new()
+    csv_begin_row(doc)
+    csv_push_field("name")
+    csv_push_field("note")
+    csv_end_row()
+    csv_begin_row(doc)
+    csv_push_field("ache")
+    csv_push_field("a,b")
+    csv_end_row()
+    csv_begin_row(doc)
+    csv_end_row()
+    csv_begin_row(doc)
+    csv_push_field("")
+    csv_end_row()
+    print(csv_rows(doc))
+    print(csv_cols(doc, 2))
+    print(csv_field(doc, 1, 1))
+    print(csv_cols(doc, 9))
+    print(csv_stringify(doc))
+    let doc2 = csv_parse("x,\"y\nz\"\r\n1,2")
+    print(csv_rows(doc2))
+    print(csv_field(doc2, 0, 1))
+    print(csv_field(doc, 0, 0))
+    print(csv_begin_row(doc))
+    print(csv_push_field("orphan"))
+    csv_reset()
+    let fresh = csv_parse("a,b\n")
+    print(csv_stringify(fresh))
+    print(csv_parse("\"unterminated"))
+    print(csv_error_offset())
+    print(csv_error_message())
+}
+EOF
+"$SEED" emit-c "$T/ache-csv-api.ache" > "$T/ache-csv-api.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-csv-api" "$T/ache-csv-api.c"
+"$T/ache-csv-api" > "$T/ache-csv-api.out"
+printf '4\n0\na,b\n-1\nname,note\r\nache,"a,b"\r\n\r\n""\r\n\n2\ny\nz\nname\n0\n0\na,b\r\n\n-1\n13\nunterminated quoted field\n' > "$T/ache-csv-api.expected"
+diff "$T/ache-csv-api.expected" "$T/ache-csv-api.out" || { echo "FAIL csv api"; exit 1; }
+command -v python3 > /dev/null 2>&1 || { echo "FAIL csv differential needs python3"; exit 1; }
+python3 - "$T/ache-csv-driver" <<'PYEOF' || { echo "FAIL csv differential"; exit 1; }
+import csv, io, subprocess, sys
+
+DRIVER = sys.argv[1]
+
+# Valid inputs: Ache parse+stringify must match Python csv.reader
+# semantically and csv.writer (QUOTE_MINIMAL, CRLF) byte for byte.
+VALID = [
+    "", "a", "a,b,c", "a,b\nc,d\n", "a,b\r\nc,d\r\n", "a\rb\rc",
+    "\n", "\r\n", "\r", "\n\n", "\na\n", "a\n\nb\n", "a\n\n",
+    ",", ",,", "a,", ",a", "a,,c", ",\n,,\n\n,",
+    '""', '""""', '""\n', "\n\"\"\n", '"",""',
+    '"a","b"', '"a,b",c', '"a""b",c', '"a\nb",c', '"a\r\nb"',
+    '"a\rb"', '" a ","  "', 'a,"",c', '"1","2","3"',
+    '"x\ny","q""z",\n\n""\nlast,',
+    " a , b ", "\ta\t,b", " ", "  \n ", "a;b|c", "a\\b,c\\,d",
+    "001,002", "é,中文,😀", '"é","ß"',
+    "x" * 5000, ",".join(str(i) for i in range(200)),
+    "\n".join("r%d,v%d" % (i, i) for i in range(100)),
+    '"' + '""'.join(["q"] * 200) + '"',
+    "a,b\r\n\"x\ny\",\"q\"\"z\",\n\n\"\"\nlast,",
+]
+
+# Python's reader accepts these (even strict=True for the bare
+# quotes); Ache rejects by documented design: (input, byte offset).
+PY_ACCEPTS_ACHE_REJECTS = [
+    ('a"b,c', 1), ('a"b"c,d', 1), (' "a",b', 1), ('\t"a",b', 1),
+    ('a""b,c', 1), ('a\\"b,c', 2),
+    ('"a"x,b', 3), ('"a" ,b', 3), ('"a"\t,b', 3), ('""a', 2),
+    ('"a" "b"', 3), ('"a""b"x', 6),
+]
+
+# Invalid inputs: (input, expected Ache byte offset). Python
+# strict=True rejects these too.
+INVALID = [
+    ('"a', 2), ('a,"b\nc', 6), ('"a""', 4), ('"""', 3),
+    ('"', 1), ('",', 2), ('"""""', 5), ('ok,row\n"bad', 11), ('"a\r\nb', 5),
+]
+
+def run_driver(text):
+    p = subprocess.run([DRIVER], input=text.encode("utf-8"),
+                       capture_output=True, timeout=30)
+    assert p.returncode == 0, (text, p.returncode, p.stderr)
+    out = p.stdout.decode("utf-8")
+    # print() adds exactly one trailing newline after stringify.
+    assert out.endswith("\n"), (text, out)
+    return out[:-1]
+
+fails = 0
+for text in VALID:
+    out = run_driver(text)
+    if out.startswith("ERR"):
+        print("FAIL valid rejected:", repr(text), out); fails += 1
+        continue
+    want = list(csv.reader(io.StringIO(text, newline="")))
+    got = list(csv.reader(io.StringIO(out, newline="")))
+    if want != got:
+        print("FAIL semantic:", repr(text), want, got); fails += 1
+    buf = io.StringIO(newline="")
+    csv.writer(buf).writerows(want)
+    if buf.getvalue() != out:
+        print("FAIL writer bytes:", repr(text),
+              repr(buf.getvalue()), repr(out)); fails += 1
+    # Idempotence: stringify(parse(stringify(parse(x)))) is stable.
+    if run_driver(out) != out:
+        print("FAIL not idempotent:", repr(text), repr(out))
+        fails += 1
+
+for text, offset in PY_ACCEPTS_ACHE_REJECTS:
+    out = run_driver(text)
+    if not out.startswith("ERR %d " % offset):
+        print("FAIL whitelist reject:", repr(text), out,
+              "want offset", offset); fails += 1
+
+for text, offset in INVALID:
+    try:
+        list(csv.reader(io.StringIO(text, newline=""), strict=True))
+        print("FAIL corpus bug, Python strict accepts:", repr(text))
+        fails += 1
+    except Exception:
+        pass
+    out = run_driver(text)
+    if not out.startswith("ERR %d " % offset):
+        print("FAIL invalid:", repr(text), out, "want offset", offset)
+        fails += 1
+
+total = len(VALID) + len(PY_ACCEPTS_ACHE_REJECTS) + len(INVALID)
+print("csv differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+# std/builder.ache is pure Ache with no main of its own; use is by
+# concatenation, so the drivers below are builder.ache plus a main.
+# The API driver pins handle/sentinel/clear/reset behavior and that
+# builders interleave; the differential driver diffs builder output
+# against naive s += concatenation on a deterministic pseudo-random
+# append sequence; the perf driver pins the point of the module:
+# building megabytes from small pieces stays linear, where the
+# naive loop is quadratic in time and leaked memory. Unlike the
+# json/csv drivers, the builder driver also native-compiles on
+# this base (only len/push/str/chr/join with an empty separator),
+# verified by hand against the native subset compiler; the suite
+# gate for that stays tests/native.sh's fixed point, not here.
+cat std/builder.ache > "$T/ache-builder-api.ache"
+cat >> "$T/ache-builder-api.ache" <<'EOF'
+
+fn main() {
+    let a = builder_new()
+    let b = builder_new()
+    builder_append(a, "hello")
+    builder_append(b, "X")
+    builder_append(a, " ")
+    builder_append_int(a, 42)
+    builder_append_char(a, 33)
+    builder_append_char(b, 89)
+    builder_append_char(b, 90)
+    print(builder_build(a))
+    print(builder_len(a))
+    print(builder_build(b))
+    builder_append(a, " again")
+    print(builder_build(a))
+    print(builder_build(a))
+    let mut i = 0
+    while i < 200 {
+        builder_append_char(b, 97)
+        i += 1
+    }
+    print(builder_len(b))
+    print(len(builder_build(b)))
+    builder_clear(a)
+    print(builder_len(a))
+    print("[" + builder_build(a) + "]")
+    print(builder_append(0, "no"))
+    print(builder_append_char(b, 0))
+    print(builder_append_char(b, 256))
+    print(builder_len(b))
+    print(builder_len(99))
+    print(builder_reserve(b, 1000000))
+    print(builder_reserve(b, -1))
+    print(len(builder_build(b)))
+    builder_reset()
+    let c = builder_new()
+    builder_append(c, "fresh")
+    print(builder_build(c))
+    print(builder_len(0))
+}
+EOF
+check_diff "$T/ache-builder-api.ache"
+emit_diff "$T/ache-builder-api.ache"
+"$SEED" emit-c "$T/ache-builder-api.ache" > "$T/ache-builder-api.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-builder-api" "$T/ache-builder-api.c"
+"$T/ache-builder-api" > "$T/ache-builder-api.out"
+cat > "$T/ache-builder-api.expected" <<'EOF'
+hello 42!
+9
+XYZ
+hello 42! again
+hello 42! again
+203
+203
+0
+[]
+0
+0
+0
+203
+-1
+1
+0
+203
+fresh
+-1
+EOF
+diff "$T/ache-builder-api.expected" "$T/ache-builder-api.out" || { echo "FAIL builder api"; exit 1; }
+cat std/builder.ache > "$T/ache-builder-diff.ache"
+cat >> "$T/ache-builder-diff.ache" <<'EOF'
+
+fn main() {
+    let chunks = ["", "a", "hello ", "0123456789", "é", "xyz", " ", "longer chunk of text", "\t", "42"]
+    let a = builder_new()
+    let b = builder_new()
+    let mut naive_a = ""
+    let mut naive_b = ""
+    let mut state = 123456789
+    let mut i = 0
+    while i < 3000 {
+        state = (state * 1103515245 + 12345) % 2147483648
+        let pick = state % 10
+        state = (state * 1103515245 + 12345) % 2147483648
+        let mode = state % 4
+        if i % 2 == 0 {
+            if mode == 0 {
+                builder_append_int(a, i - 1500)
+                naive_a += str(i - 1500)
+            } else if mode == 1 {
+                builder_append_char(a, 33 + pick)
+                naive_a += chr(33 + pick)
+            } else {
+                builder_append(a, chunks[pick])
+                naive_a += chunks[pick]
+            }
+        } else {
+            if mode == 0 {
+                builder_append_int(b, 0 - i)
+                naive_b += str(0 - i)
+            } else if mode == 1 {
+                builder_append_char(b, 97 + pick)
+                naive_b += chr(97 + pick)
+            } else {
+                builder_append(b, chunks[pick])
+                naive_b += chunks[pick]
+            }
+        }
+        i += 1
+    }
+    print(builder_build(a) == naive_a)
+    print(builder_build(b) == naive_b)
+    print(builder_len(a) == len(naive_a))
+    print(builder_len(b) == len(naive_b))
+    builder_append(a, "tail")
+    naive_a += "tail"
+    print(builder_build(a) == naive_a)
+    print(builder_build(a) == builder_build(a))
+    builder_clear(b)
+    print(builder_len(b))
+    print(builder_build(b) == "")
+    print("builder differential ok")
+}
+EOF
+check_diff "$T/ache-builder-diff.ache"
+emit_diff "$T/ache-builder-diff.ache"
+"$SEED" emit-c "$T/ache-builder-diff.ache" > "$T/ache-builder-diff.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-builder-diff" "$T/ache-builder-diff.c"
+"$T/ache-builder-diff" > "$T/ache-builder-diff.out"
+printf '1\n1\n1\n1\n1\n1\n0\n1\nbuilder differential ok\n' > "$T/ache-builder-diff.expected"
+diff "$T/ache-builder-diff.expected" "$T/ache-builder-diff.out" || { echo "FAIL builder differential"; exit 1; }
+cat std/builder.ache > "$T/ache-builder-perf.ache"
+cat >> "$T/ache-builder-perf.ache" <<'EOF'
+
+fn main() {
+    let b = builder_new()
+    let mut i = 0
+    while i < 400000 {
+        builder_append(b, "0123456789")
+        i += 1
+    }
+    print(len(builder_build(b)))
+    let c = builder_new()
+    let mut j = 0
+    while j < 200000 {
+        builder_append_char(c, 97)
+        j += 1
+    }
+    print(len(builder_build(c)))
+}
+EOF
+"$SEED" emit-c "$T/ache-builder-perf.ache" > "$T/ache-builder-perf.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-builder-perf" "$T/ache-builder-perf.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL builder perf budget needs python3"; exit 1; }
+python3 - "$T/ache-builder-perf" <<'PYEOF' || { echo "FAIL builder perf budget"; exit 1; }
+import os, sys
+
+# CPU time (rusage), not wall clock, so a loaded machine cannot
+# flake this. Measured on the development machine: 4 MB from
+# 400k appends plus 200k char appends is well under 0.1 s CPU;
+# the same shape with s += is quadratic and leaks every
+# intermediate (100 KB built that way already took ~0.4 s CPU
+# and ~480 MB RSS), so a 2 s budget separates linear from
+# quadratic with a wide margin on either side.
+r, w = os.pipe()
+pid = os.fork()
+if pid == 0:
+    os.dup2(w, 1)
+    os.close(r)
+    os.close(w)
+    os.execv(sys.argv[1], [sys.argv[1]])
+os.close(w)
+out = b""
+while True:
+    chunk = os.read(r, 4096)
+    if not chunk:
+        break
+    out += chunk
+os.close(r)
+_, status, ru = os.wait4(pid, 0)
+cpu = ru.ru_utime + ru.ru_stime
+if status != 0 or out != b"4000000\n200000\n":
+    print("FAIL builder perf output", status, out)
+    sys.exit(1)
+print("builder perf: %.3f s CPU (budget 2 s)" % cpu)
+sys.exit(0 if cpu < 2.0 else 1)
+PYEOF
 # PE writer: compiler/native/pe.ache lays out a PE32+ executable
 # for Windows x86-64 around the encoded code (no linker, no
 # import library) and writes it with write_bytes: RX .text for
