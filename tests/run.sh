@@ -1732,6 +1732,17 @@ out=$("$T/ache-floatpow2") || { echo "FAIL str_float power of two (rc=$?)"; exit
 5.858190679279809e-244
 1" ] || { echo "FAIL str_float power of two"; "$T/ache-floatpow2"; exit 1; }
 emit_diff "$T/ache-floatpow2.ache"
+# generated C must stay -Werror clean under a sanitizer build too:
+# at -O1 with UBSan, gcc inlines ache_str_float into main and loses
+# the p <= 17 loop bound, so the neighbour-candidate snprintf used
+# to fail -Werror=format-truncation (the %0* width looked unbounded)
+printf 'int main(void) { return 0; }\n' > "$T/ache-ubsan-probe.c"
+if cc -O1 -fsanitize=undefined -o "$T/ache-ubsan-probe" "$T/ache-ubsan-probe.c" 2>/dev/null; then
+    cc -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -o "$T/ache-floats-ubsan" "$T/ache-floats.c"
+    [ "$("$T/ache-floats-ubsan")" = "$("$T/ache-floats")" ] || { echo "FAIL str_float ubsan output"; exit 1; }
+    "$SEED" emit-c compiler/emit.ache > "$T/ache-selfemit-ubsan.c"
+    cc -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -o "$T/ache-selfemit-ubsan" "$T/ache-selfemit-ubsan.c"
+fi
 # print and eprint keep their order when both streams land in
 # one file: stdout is fully buffered there, stderr is not, so
 # eprint flushes stdout before writing
