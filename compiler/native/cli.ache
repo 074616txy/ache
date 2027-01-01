@@ -48,7 +48,7 @@ fn cli_usage_error() {
 }
 
 fn cli_unknown(what: string, name: string) {
-    eprint("ache: unknown " + what + " " + esc(name))
+    eprint("ache: unknown " + what + " " + esc_path(name))
     cli_usage_error()
 }
 
@@ -94,7 +94,7 @@ fn cli_remove(p: string) {
 
 fn cli_cannot_write(output: string, tmp: string) {
     cli_remove(tmp)
-    eprint("ache: cannot write " + esc(output))
+    eprint("ache: cannot write " + esc_path(output))
     exit(2)
 }
 
@@ -137,12 +137,12 @@ fn cli_build(input: string, output: string) {
     if output == "" || output == "/dev/stdin" ||
        output == "/dev/stdout" || output == "/dev/stderr" ||
        (file_exists(output) && !is_file(output)) {
-        eprint("ache: cannot write " + esc(output))
+        eprint("ache: cannot write " + esc_path(output))
         exit(2)
     }
     if !is_file(input) || !file_readable(input) ||
        file_size(input) > 4194304 {
-        eprint("ache: cannot read " + esc(input))
+        eprint("ache: cannot read " + esc_path(input))
         exit(2)
     }
     let src = read_file(input)
@@ -195,7 +195,7 @@ fn cli_build(input: string, output: string) {
         }
     }
     if tmp == "" {
-        eprint("ache: cannot write " + esc(output))
+        eprint("ache: cannot write " + esc_path(output))
         exit(2)
     }
     if !make_executable(tmp) { cli_cannot_write(output, tmp) }

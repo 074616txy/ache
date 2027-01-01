@@ -237,7 +237,7 @@ fn native_local(name: string, k: int, slot: int, mut_flag: int) {
         while cap < 2 * (live + 1) { cap = cap * 2 }
         let mut buckets = []
         let mut j = 0
-        while j < cap { push(buckets, 0) j += 1 }
+        while j < cap { push(buckets, 0); j += 1 }
         j = 1
         while j <= live {
             let b = bucket_of(local_names[j], cap)

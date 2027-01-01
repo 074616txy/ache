@@ -237,44 +237,6 @@ fn push_zeros(n: int) {
 }
 
 // A path quoted in an error may carry raw control bytes --
-// a string literal can hold ESC, BEL, CR and friends, which a
-// terminal would obey (OSC 52 clipboard writes included).
-// Escape C0 controls and DEL as \xNN at display time only,
-// exactly like the seed's print_escaped; bytes >= 0x80 pass
-// through so UTF-8 string contents stay readable.
-fn esc_path(s: string) -> string {
-    // Most text has nothing to escape; hand it back as-is
-    // instead of rebuilding it byte by byte.
-    let n = len(s)
-    let mut i = 0
-    while i < n {
-        let c = byte_at(s, i)
-        if c < 32 || c == 127 { break }
-        i += 1
-    }
-    if i == n { return s }
-    // Keep the clean runs as slices and join once at the end.
-    // Appending a byte at a time copies the whole prefix on
-    // every step, which turned a long literal into an OOM.
-    let hex = "0123456789abcdef"
-    let mut parts = split("", ",")
-    let mut start = 0
-    while i < n {
-        let c = byte_at(s, i)
-        if c < 32 || c == 127 {
-            if i > start { push(parts, slice(s, start, i)) }
-            push(parts, "\\x" + slice(hex, c / 16, c / 16 + 1) +
-                        slice(hex, c % 16, c % 16 + 1))
-            i += 1
-            start = i
-        } else {
-            i += 1
-        }
-    }
-    if start < n { push(parts, slice(s, start, n)) }
-    return join(parts, "")
-}
-
 
 // ---- encoder ----
 
