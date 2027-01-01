@@ -1730,6 +1730,12 @@ fn infer_compute(idx: int) -> int {
         }
         return infer(nchild[idx])
     }
+    if kind == "try" {
+        if ntext[idx] != "?" {
+            return 5
+        }
+        return opt_payload_ty(expr_type_name(nchild[idx]), 0)
+    }
     if kind == "bin" {
         let op = ntext[idx]
         if op == "==" || op == "!=" || op == "&&" || op == "||" ||
@@ -3404,12 +3410,38 @@ fn check_expr_inner(idx: int) {
         return
     }
     if kind == "try" {
-        // parsed, but Option/Result are not in yet: fail here with
-        // a directed message, not later in codegen; the child is
-        // checked first so errors inside it win
+        // ? unwraps Some/Ok and returns None/Err from the
+        // enclosing function. Only the error channel is
+        // constrained: the payload type is independent of the
+        // function's own payload, but a Result's Err type must
+        // agree. ?. stays rejected. The child is checked
+        // first so errors inside it win.
         check_expr(nchild[idx])
         check_node = idx
-        check_die("operator not supported yet:", ntext[idx])
+        if ntext[idx] != "?" {
+            check_die("operator not supported yet:", ntext[idx])
+        }
+        let t = infer(nchild[idx])
+        if t != 14 && t != 15 {
+            check_die("? needs an Option or Result operand, not", "?")
+        }
+        if cur_ret_ty != t {
+            if t == 14 {
+                check_die("? on Option needs a function returning Option in", "?")
+            }
+            check_die("? on Result needs a function returning Result in", "?")
+        }
+        let got = expr_type_name(nchild[idx])
+        if t == 15 {
+            let e_got = opt_payload_ty(got, 1)
+            let e_want = opt_payload_ty(cur_ret_name, 1)
+            if e_got != 5 && e_want != 5 && e_got != e_want {
+                check_die("? error type mismatch in", got)
+            }
+        }
+        if opt_payload_ty(got, 0) == 5 {
+            check_die("? needs a fully known Option or Result type, not", "?")
+        }
         return
     }
     if kind == "field" {
@@ -4239,6 +4271,8 @@ fn check_program(prog: int) {
     // Global and function tables are complete; invalidate any
     // infer entries from before registration.
     infer_gen_bump()
+    cur_ret_ty = 5
+    cur_ret_name = ""
     // Global initializers run in source order at the top of main, so
     // each may reference earlier globals but not later ones.
     let mut gi = 1
@@ -4483,6 +4517,12 @@ fn expr_has_effect(idx: int) -> bool {
 fn expr_has_effect_compute(idx: int) -> bool {
     let kind = nkind[idx]
     if kind == "call" || kind == "index" {
+        return true
+    }
+    // a ? may return from the function: which side of a neighbour
+    // runs first is observable even when the operand is a plain
+    // variable
+    if kind == "try" && ntext[idx] == "?" {
         return true
     }
     if kind == "bin" {
@@ -5195,6 +5235,30 @@ fn gen_expr(idx: int) {
     }
     if kind == "match" {
         gen_match(idx)
+        return
+    }
+    if kind == "try" {
+        // The operand runs once into _q; tag 0 is exactly the
+        // value to propagate (None, or Err with its payload
+        // already packed), so the early return forwards it
+        // bit for bit. Nested ?s shadow _q inside themselves,
+        // after the outer operand is already stored.
+        if ntext[idx] != "?" {
+            cg_die("try operator", idx)
+        }
+        w("({ AcheOpt _q = ")
+        gen_expr(nchild[idx])
+        w("; if (_q.tag == 0) return _q; ")
+        let pt = infer(idx)
+        if pt == 1 {
+            w("ache_i2f(_q.v); })")
+        } else if pt == 3 {
+            w("(const char*)(uintptr_t)_q.v; })")
+        } else if pt == 2 {
+            w("(bool)_q.v; })")
+        } else {
+            w("_q.v; })")
+        }
         return
     }
     cg_die("expression", idx)
