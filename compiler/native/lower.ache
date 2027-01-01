@@ -910,6 +910,7 @@ fn loop_native(i: int) {
         let range = nkind[a] == "bin" && ntext[a] == ".."
         let mut kind = 1
         let mut arr = 0
+        let mut snap = 0
         if range {
             if expr_native(nchild[a]) != 1 { fail_native("range bound type") }
             index_slot = save_result()
@@ -927,6 +928,21 @@ fn loop_native(i: int) {
             emit_mov_load_mem(rax, rax, 0)
         }
         let limit = save_result()
+        if !range {
+            // Walk a snapshot of the elements taken at entry,
+            // like the C backend: mutating or growing the array
+            // inside the body cannot change what is visited.
+            emit_mov_load_rbp(rdi, limit)
+            emit_imul_imm8(rdi, rdi, 8)
+            emit_call(rt[2])
+            snap = save_result()
+            emit_mov_load_rbp(rdi, snap)
+            emit_mov_load_rbp(rax, arr)
+            emit_mov_load_mem(rsi, rax, 16)
+            emit_mov_load_rbp(rdx, limit)
+            emit_imul_imm8(rdx, rdx, 8)
+            emit_call(rt[3])
+        }
         label_define(top)
         emit_mov_load_rbp(rsi, index_slot)
         emit_mov_load_rbp(rcx, limit)
@@ -935,8 +951,9 @@ fn loop_native(i: int) {
         if range {
             native_local(ntext[i], 1, index_slot, 0)
         } else {
-            emit_mov_load_rbp(rdi, arr)
-            emit_call(rt[20])
+            emit_mov_load_rbp(rdi, snap)
+            emit_mov_load_rbp(rsi, index_slot)
+            emit_lea_indexed(rax, rdi, rsi, 3, 0)
             emit_mov_load_mem(rax, rax, 0)
             native_local(ntext[i], kind, save_result(), 0)
         }

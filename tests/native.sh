@@ -92,6 +92,36 @@ timeout 30 env -i PATH=/none ./grow.bin >"$tmp/actual.out" || status=$?
 [[ $status == 3 ]]
 printf '99\n' | cmp - "$tmp/actual.out"
 echo "PASS native index assignment after growth and main exit code"
+# for-in walks a snapshot of the elements taken at entry, like
+# the C backend: overwriting later elements or pushing inside
+# the body cannot change what is visited.
+cat >forsnap.ache <<'EOF'
+fn main() -> int {
+    let mut a = [10, 20, 30, 40, 50]
+    let mut i = 0
+    for x in a {
+        print(x)
+        if i < 4 { a[i + 1] = 99 }
+        i += 1
+    }
+    let mut b = ["a", "b", "c"]
+    for y in b {
+        print(y)
+        push(b, "z")
+    }
+    print(len(b))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 forsnap.ache forsnap.bin
+timeout 30 env -i PATH=/none ./forsnap.bin >"$tmp/actual.out"
+"$tmp/seed" check forsnap.ache >/dev/null
+"$tmp/seed" emit-c forsnap.ache >"$tmp/forsnap.c"
+cc -O1 "$tmp/forsnap.c" -o "$tmp/forsnap.ref"
+"$tmp/forsnap.ref" >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+printf '10\n20\n30\n40\n50\na\nb\nc\n6\n' | cmp - "$tmp/actual.out"
+echo "PASS native for-in element snapshot differential"
 # split("", ",") is the empty array, matching the C backend.
 cat >split.ache <<'EOF'
 fn main() -> int {
