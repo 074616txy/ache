@@ -97,4 +97,71 @@ for f in check emit fib; do
     fi
 done
 echo "PASS native subset rejections"
+# Quadratic regressions. A wall-clock timeout alone cannot lock
+# these out: on a loaded machine wall time inflates roughly tenfold
+# while the linear compile needs well under a second of CPU, so a
+# timeout generous enough for loaded CI would also let a quadratic
+# compile through on a quiet machine. Budget user CPU instead
+# (immune to scheduling load), with the usual 30s wall timeout as a
+# backstop. The sizes below put the old quadratic paths at tens of
+# seconds of CPU and the linear paths under a second, so the 3s
+# budget separates them with several-fold margin on either side.
+export LC_ALL=C
+compile_budget() {
+    # $1 source, $2 output, $3 user-CPU budget in seconds.
+    local status=0 cpu
+    TIMEFORMAT=%U
+    { time timeout 30 env -i PATH=/none ./N3 "$1" "$2"; } \
+        2>"$tmp/cpu.time" || status=$?
+    cpu=$(cat "$tmp/cpu.time")
+    if [[ $status != 0 ]]; then
+        echo "FAIL native quadratic regression: $1 compile status $status (user CPU ${cpu}s)"
+        exit 1
+    fi
+    if ! awk -v cpu="$cpu" -v budget="$3" \
+            'BEGIN { exit !(cpu < budget) }'; then
+        echo "FAIL native quadratic regression: $1 took ${cpu}s user CPU, budget $3s"
+        exit 1
+    fi
+    echo "native quadratic regression: $1 compiled in ${cpu}s user CPU (budget $3s)"
+}
+# Many symbols: 8000 functions and 8000 locals, then 100000 lookups
+# of the earliest local and 100000 calls of the last function, the
+# worst case for a linear scan of either table (about 1.6 billion
+# name comparisons). The product prints v0 + v7999 + f0() + f7999().
+awk 'BEGIN {
+    fns = 8000; locals = 8000; refs = 100000; calls = 100000
+    for (i = 0; i < fns; i++) printf "fn f%d()->int{return %d}\n", i, i
+    print "fn main()->int{"
+    for (i = 0; i < locals; i++) printf "let v%d=%d\n", i, i
+    for (i = 0; i < refs; i++) print "v0"
+    for (i = 0; i < calls; i++) printf "f%d()\n", fns - 1
+    printf "print(v0+v%d+f0()+f%d())\nreturn 0}\n", locals - 1, fns - 1
+}' >manysym.ache
+compile_budget manysym.ache manysym.bin 3
+timeout 30 env -i PATH=/none ./manysym.bin >"$tmp/actual.out"
+printf '15998\n' | cmp - "$tmp/actual.out"
+echo "PASS native many-symbols compile is not quadratic"
+# One long string literal: 4096 repeats of a 32-byte unit (with
+# \n and \t escapes at every unit boundary, so a chunked decode
+# cannot drop or mangle them) is a 131072-byte literal. Building
+# or emitting it byte by byte with a fresh length scan or copy of
+# the prefix per byte is quadratic in its length. The product
+# prints the length and the literal itself, compared byte for
+# byte against the generated expectation.
+awk -v src=longlit.ache -v expected="$tmp/longlit.expected" 'BEGIN {
+    unit_src = "abcdefghijklmnopqrstuvwxyz0123\\n\\t"
+    unit_out = "abcdefghijklmnopqrstuvwxyz0123\n\t"
+    reps = 4096
+    printf "fn main() -> int {\n    let s = \"" >src
+    for (i = 0; i < reps; i++) printf "%s", unit_src >src
+    printf "\"\n    print(len(s))\n    print(s)\n    return 0\n}\n" >src
+    printf "%d\n", reps * length(unit_out) >expected
+    for (i = 0; i < reps; i++) printf "%s", unit_out >expected
+    printf "\n" >expected
+}'
+compile_budget longlit.ache longlit.bin 3
+timeout 30 env -i PATH=/none ./longlit.bin >"$tmp/actual.out"
+cmp "$tmp/longlit.expected" "$tmp/actual.out"
+echo "PASS native long-literal compile is not quadratic"
 echo "ALL NATIVE TESTS PASS"
