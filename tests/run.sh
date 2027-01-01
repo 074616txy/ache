@@ -3890,7 +3890,7 @@ check_diff "$T/ache-reject.ache"
 # strcmp order exactly: short keys, a 2000-string run sharing a
 # long prefix, 1000 duplicates, the empty string, and strings
 # straddling the eight-byte chunk boundary; map_keys shares it
-printf 'fn main() { let mut ws = [\"\"] print(len(pop(ws))) let mut x = 987654321 for i in 0..5000 { x = (x * 1103515245 + 12345) %% 2147483648 push(ws, \"key\" + str(x %% 100000)) } for i in 0..2000 { x = (x * 1103515245 + 12345) %% 2147483648 push(ws, \"common-prefix-group-\" + str(x %% 1000)) } for i in 0..1000 { push(ws, \"same-string-value\") } push(ws, \"\") push(ws, \"a\") push(ws, \"aaaaaaaa\") push(ws, \"aaaaaaaaa\") push(ws, \"aaaaaaa\") sort_strings(ws) print(len(ws)) print(ws[0]) print(ws[1]) print(ws[4000]) print(ws[len(ws) - 1]) let joined = join(ws, \",\") print(len(joined)) let mut sum = 0 for i in 0..len(joined) { sum = sum + byte_at(joined, i) * (i %% 251 + 1) } print(sum) reverse(ws) sort_strings(ws) print(join(ws, \",\") == joined) let mut m = map_new() for i in 0..5000 { map_set(m, \"k\" + str(i * 7919 %% 5000), i) } let keys = map_keys(m) print(len(keys)) print(keys[0]) print(keys[len(keys) - 1]) print(len(join(keys, \",\"))) }\n' > "$T/ache-sortstr-big.ache"
+printf 'fn main() { let mut ws = [\"\"]; print(len(pop(ws))); let mut x = 987654321; for i in 0..5000 { x = (x * 1103515245 + 12345) %% 2147483648; push(ws, \"key\" + str(x %% 100000)) } for i in 0..2000 { x = (x * 1103515245 + 12345) %% 2147483648; push(ws, \"common-prefix-group-\" + str(x %% 1000)) } for i in 0..1000 { push(ws, \"same-string-value\") } push(ws, \"\"); push(ws, \"a\"); push(ws, \"aaaaaaaa\"); push(ws, \"aaaaaaaaa\"); push(ws, \"aaaaaaa\"); sort_strings(ws); print(len(ws)); print(ws[0]); print(ws[1]); print(ws[4000]); print(ws[len(ws) - 1]); let joined = join(ws, \",\"); print(len(joined)); let mut sum = 0; for i in 0..len(joined) { sum = sum + byte_at(joined, i) * (i %% 251 + 1) } print(sum); reverse(ws); sort_strings(ws); print(join(ws, \",\") == joined); let mut m = map_new(); for i in 0..5000 { map_set(m, \"k\" + str(i * 7919 %% 5000), i) } let keys = map_keys(m); print(len(keys)); print(keys[0]); print(keys[len(keys) - 1]); print(len(join(keys, \",\"))) }\n' > "$T/ache-sortstr-big.ache"
 "$SEED" emit-c "$T/ache-sortstr-big.ache" > "$T/ache-sortstr-big.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-sortstr-big" "$T/ache-sortstr-big.c"
 [ "$("$T/ache-sortstr-big")" = "0
@@ -4791,7 +4791,7 @@ check_diff "$T/ache-reject.ache"
 # root, so str_float spellings stay bit-exact across the whole
 # range: subnormals, the largest finite double, odd and even
 # exponents, and long sweeps up and down by 1.5x steps
-printf 'fn main() { print(str_float(sqrt(2.0))); print(str_float(sqrt(3.0))); print(str_float(sqrt(5.0))); print(str_float(sqrt(10.0))); print(str_float(sqrt(0.1))); print(str_float(sqrt(1e300))); print(str_float(sqrt(1e-300))); print(str_float(sqrt(parse_float(\"1.7976931348623157e308\")))); print(str_float(sqrt(parse_float(\"2.2250738585072014e-308\")))); print(str_float(sqrt(parse_float(\"5e-324\") * 3.0))); print(str_float(sqrt(parse_float(\"5e-324\") * 1000000.0))); print(str_float(sqrt(4503599627370496.0))); print(str_float(sqrt(9007199254740992.0))); print(str_float(sqrt(123456789.0 * 123456789.0))) let mut total = 0.0; for i in 1..100000 { total = total + sqrt(i * 0.37) }; print(str_float(total)) let mut total2 = 0.0; let mut v = 1.0; for i in 0..600 { total2 = total2 + sqrt(v); v = v * 1.5 }; print(str_float(total2)) let mut total3 = 0.0; let mut w = 1.0; for i in 0..600 { total3 = total3 + sqrt(w); w = w / 1.5 }; print(str_float(total3)) }\n' > "$T/ache-sqrt-exact.ache"
+printf 'fn main() { print(str_float(sqrt(2.0))); print(str_float(sqrt(3.0))); print(str_float(sqrt(5.0))); print(str_float(sqrt(10.0))); print(str_float(sqrt(0.1))); print(str_float(sqrt(1e300))); print(str_float(sqrt(1e-300))); print(str_float(sqrt(parse_float(\"1.7976931348623157e308\")))); print(str_float(sqrt(parse_float(\"2.2250738585072014e-308\")))); print(str_float(sqrt(parse_float(\"5e-324\") * 3.0))); print(str_float(sqrt(parse_float(\"5e-324\") * 1000000.0))); print(str_float(sqrt(4503599627370496.0))); print(str_float(sqrt(9007199254740992.0))); print(str_float(sqrt(123456789.0 * 123456789.0))); let mut total = 0.0; for i in 1..100000 { total = total + sqrt(i * 0.37) }; print(str_float(total)); let mut total2 = 0.0; let mut v = 1.0; for i in 0..600 { total2 = total2 + sqrt(v); v = v * 1.5 }; print(str_float(total2)); let mut total3 = 0.0; let mut w = 1.0; for i in 0..600 { total3 = total3 + sqrt(w); w = w / 1.5 }; print(str_float(total3)) }\n' > "$T/ache-sqrt-exact.ache"
 "$SEED" emit-c "$T/ache-sqrt-exact.ache" > "$T/ache-sqrt-exact.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-sqrt-exact" "$T/ache-sqrt-exact.c"
 [ "$("$T/ache-sqrt-exact")" = "1.4142135623730951
@@ -6168,7 +6168,7 @@ reject "float compound string rhs" 'fn main() { let mut f = 1.5; f += "s" }'
 # compound arithmetic promotes an int right side for a float target,
 # exactly like the binary operator it desugars to (f += 1 is f = f + 1);
 # the target is still read before the right side runs
-printf 'struct G { f: float }\nlet mut g = G(1.5)\nlet mut gf = 0.5\nfn bump() -> int { g.f = 99.5; return 2 }\nfn main() { let mut f = 1.5; f += 1; print(f); print(f -= 1) f *= 3; print(f) f /= 3; print(f) gf += 2; print(gf) g.f += bump(); print(g.f) }\n' > $T/ache-cmppromo.ache
+printf 'struct G { f: float }\nlet mut g = G(1.5)\nlet mut gf = 0.5\nfn bump() -> int { g.f = 99.5; return 2 }\nfn main() { let mut f = 1.5; f += 1; print(f); print(f -= 1); f *= 3; print(f); f /= 3; print(f); gf += 2; print(gf); g.f += bump(); print(g.f) }\n' > $T/ache-cmppromo.ache
 "$SEED" emit-c $T/ache-cmppromo.ache > $T/ache-cmppromo.c
 cc -O2 -Wall -Wextra -Werror -o $T/ache-cmppromo $T/ache-cmppromo.c
 [ "$($T/ache-cmppromo)" = "2.5
@@ -6244,15 +6244,15 @@ check_diff $T/ache-reject.ache
 reject "lines redefinition" 'fn lines(s: string) -> int { return 1 } fn main() { }'
 check_diff $T/ache-reject.ache
 # --- bitwise2 regression block (rebased onto 1bd0201) ---
-reject "float compound bitand" 'fn main() { let mut f = 5.5 f &= 2.5 }'
-reject "float compound shl" 'fn main() { let mut f = 5.5 f <<= 2.5 }'
-reject "string compound shl" 'fn main() { let mut s = "a" s <<= "b" }'
-reject "bool compound bitor" 'fn main() { let mut b = true b |= false }'
-reject "compound shl float rhs" 'fn main() { let mut x = 5 x <<= 2.0 }'
+reject "float compound bitand" 'fn main() { let mut f = 5.5; f &= 2.5 }'
+reject "float compound shl" 'fn main() { let mut f = 5.5; f <<= 2.5 }'
+reject "string compound shl" 'fn main() { let mut s = "a"; s <<= "b" }'
+reject "bool compound bitor" 'fn main() { let mut b = true; b |= false }'
+reject "compound shl float rhs" 'fn main() { let mut x = 5; x <<= 2.0 }'
 # &= |= ^= <<= >>= complete the compound assignments: int-only like
 # the binary operators, shift forms keep the ache_shl/ache_shr trap,
 # target read before the right side, index evaluated exactly once
-printf 'struct G { s: int }\nlet mut g = G(29)\nlet mut n = 0\nfn idx() -> int { n = n + 1 return n }\nfn bump() -> int { g.s = 99 return 1 }\nfn main() { let mut x = 12 x &= 10 print(x) x |= 3 print(x) x ^= 5 print(x) print(x <<= 2) x >>= 3 print(x) let mut y = 0 - 8 y >>= 2 print(y) let mut z = 1 z <<= 63 print(z) g.s &= 12 print(g.s) g.s <<= bump() print(g.s) let mut xs = [10, 23, 30] xs[idx()] &= 12 print(xs[0]) print(xs[1]) print(xs[2]) print(n) xs[0] <<= 2 print(xs[0]) xs[2] >>= 2 print(xs[2]) xs[1] |= 8 print(xs[1]) xs[1] ^= 15 print(xs[1]) }\n' > $T/ache-cmpbit.ache
+printf 'struct G { s: int }\nlet mut g = G(29)\nlet mut n = 0\nfn idx() -> int { n = n + 1; return n }\nfn bump() -> int { g.s = 99; return 1 }\nfn main() { let mut x = 12; x &= 10; print(x); x |= 3; print(x); x ^= 5; print(x); print(x <<= 2); x >>= 3; print(x); let mut y = 0 - 8; y >>= 2; print(y); let mut z = 1; z <<= 63; print(z); g.s &= 12; print(g.s); g.s <<= bump(); print(g.s); let mut xs = [10, 23, 30]; xs[idx()] &= 12; print(xs[0]); print(xs[1]); print(xs[2]); print(n); xs[0] <<= 2; print(xs[0]); xs[2] >>= 2; print(xs[2]); xs[1] |= 8; print(xs[1]); xs[1] ^= 15; print(xs[1]) }\n' > $T/ache-cmpbit.ache
 "$SEED" emit-c $T/ache-cmpbit.ache > $T/ache-cmpbit.c
 cc -O2 -Wall -Wextra -Werror -o $T/ache-cmpbit $T/ache-cmpbit.c
 [ "$($T/ache-cmpbit)" = "8
@@ -6287,19 +6287,19 @@ for tok in '&=' '|=' '^=' '<<=' '>>='; do
     grep -qF " $tok" $T/ache-seed.tokens || { echo "FAIL seed lex token $tok"; exit 1; }
     grep -qF " $tok" $T/ache-self.tokens || { echo "FAIL standalone lex token $tok"; exit 1; }
 done
-printf 'fn main() { let mut x = 1 x <<= 64 print(x) }\n' > $T/ache-cmpshl64.ache
+printf 'fn main() { let mut x = 1; x <<= 64; print(x) }\n' > $T/ache-cmpshl64.ache
 "$SEED" emit-c $T/ache-cmpshl64.ache > $T/ache-cmpshl64.c
 cc -O2 -Wall -Wextra -Werror -o $T/ache-cmpshl64 $T/ache-cmpshl64.c
 rc=0; $T/ache-cmpshl64 > $T/ache-cmpshl64.out 2> $T/ache-cmpshl64.err || rc=$?
 [ $rc -eq 1 ] && [ ! -s $T/ache-cmpshl64.out ] && grep -q "shift count out of range" $T/ache-cmpshl64.err || { echo "FAIL compound shl trap rc=$rc"; exit 1; }
 check_diff $T/ache-cmpshl64.ache
 emit_diff $T/ache-cmpshl64.ache
-printf 'fn main() { let mut f = 5.5 f &= 2.5 print(f) }\n' > $T/ache-cmpbitfloat.ache
+printf 'fn main() { let mut f = 5.5; f &= 2.5; print(f) }\n' > $T/ache-cmpbitfloat.ache
 rc=0; "$SEED" check $T/ache-cmpbitfloat.ache 2> $T/ache-cmpbitfloat.err || rc=$?
 [ $rc -eq 1 ] && grep -qF "operator needs int operands: '&='" $T/ache-cmpbitfloat.err || { echo "FAIL float compound bitand rc=$rc"; exit 1; }
 check_diff $T/ache-cmpbitfloat.ache
 emit_diff $T/ache-cmpbitfloat.ache
-printf 'fn main() { let mut s = "a" s <<= "b" }\n' > $T/ache-cmpbitstr.ache
+printf 'fn main() { let mut s = "a"; s <<= "b" }\n' > $T/ache-cmpbitstr.ache
 check_diff $T/ache-cmpbitstr.ache
 emit_diff $T/ache-cmpbitstr.ache
 # Input budgets: endless or oversized input is rejected with a
