@@ -24,9 +24,6 @@ fn is_ident_start(c: int) -> bool {
     return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
 }
 
-fn is_hex_digit(c: int) -> bool {
-    return is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
-}
 
 fn hex_value(c: int) -> int {
     if c >= 97 {
@@ -1106,6 +1103,8 @@ fn builtin_ret(name: string) -> int {
        name == "remove_file" ||
        name == "rename_file" || name == "copy_file" || name == "is_digit" ||
        name == "is_alpha" || name == "is_space" ||
+       name == "is_upper" || name == "is_lower" ||
+       name == "is_hex_digit" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" {
         return 2
     }
@@ -1449,7 +1448,7 @@ fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
                  "map_get", "map_has", "map_set", "map_len", "join", "split",
-                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
+                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
                  "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
                  "upper", "lower",
                  "map_keys", "parse_float", "str_float", "fields", "env_get",
@@ -1699,6 +1698,8 @@ fn builtin_arity(name: string) -> int {
        name == "file_size" || name == "mkdir" || name == "mkdir_all" ||
        name == "remove_file" ||
        name == "is_digit" || name == "is_alpha" || name == "is_space" ||
+       name == "is_upper" || name == "is_lower" ||
+       name == "is_hex_digit" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
        name == "floor" || name == "ceil" || name == "sqrt" {
         return 1
@@ -1746,7 +1747,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
     }
     if name == "arg" || name == "exit" || name == "chr" || name == "str" ||
        name == "sleep_ms" || name == "is_digit" || name == "is_alpha" ||
-       name == "is_space" {
+       name == "is_space" || name == "is_upper" || name == "is_lower" ||
+       name == "is_hex_digit" {
         return 0
     }
     if name == "str_float" || name == "is_nan" || name == "is_inf" ||

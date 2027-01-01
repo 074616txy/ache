@@ -882,6 +882,9 @@ static int infer(int idx) {
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"is_digit",8)) return TY_BOOL;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"is_alpha",8)) return TY_BOOL;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"is_space",8)) return TY_BOOL;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"is_upper",8)) return TY_BOOL;
+                if (nodes[f].n==8 && !strncmp(nodes[f].s,"is_lower",8)) return TY_BOOL;
+                if (nodes[f].n==12 && !strncmp(nodes[f].s,"is_hex_digit",12)) return TY_BOOL;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"is_nan",6)) return TY_BOOL;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"is_inf",6)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"is_finite",9)) return TY_BOOL;
@@ -1658,6 +1661,9 @@ static void gen_expr(int idx) {
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"is_digit",8)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"is_alpha",8)) ||
                         (nodes[f].n==8 && !strncmp(nodes[f].s,"is_space",8)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"is_upper",8)) ||
+                        (nodes[f].n==8 && !strncmp(nodes[f].s,"is_lower",8)) ||
+                        (nodes[f].n==12 && !strncmp(nodes[f].s,"is_hex_digit",12)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"is_nan",6)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"is_inf",6)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"is_finite",9)) ||
@@ -2941,6 +2947,8 @@ static void check_expr(int idx) {
                     {"index_of_from",3,{TY_STR,TY_STR,TY_INT}},
                     {"is_digit",1,{TY_INT,0,0}}, {"is_alpha",1,{TY_INT,0,0}},
                     {"is_space",1,{TY_INT,0,0}},
+                    {"is_upper",1,{TY_INT,0,0}}, {"is_lower",1,{TY_INT,0,0}},
+                    {"is_hex_digit",1,{TY_INT,0,0}},
                     {"is_nan",1,{TY_FLOAT,0,0}}, {"is_inf",1,{TY_FLOAT,0,0}},
                     {"is_finite",1,{TY_FLOAT,0,0}},
                     {"floor",1,{TY_FLOAT,0,0}}, {"ceil",1,{TY_FLOAT,0,0}},
@@ -3168,7 +3176,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "print","len","push","pop","remove_at","insert","clear","truncate","swap","read_file","write_file","arg","arg_count",
         "byte_at","slice","eprint","exit","map_new","map_get","map_has",
         "map_set","map_len","join","split","chr","str","parse_int",
-        "starts_with","contains","index_of","last_index_of","index_of_from","count","is_digit","is_alpha","is_space","is_nan","is_inf","is_finite","floor","ceil","sqrt","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
+        "starts_with","contains","index_of","last_index_of","index_of_from","count","is_digit","is_alpha","is_space","is_upper","is_lower","is_hex_digit","is_nan","is_inf","is_finite","floor","ceil","sqrt","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
         "env_get","env_has","append_file","sort","read_line","read_stdin",
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","sort_strings","reverse","list_dir",
@@ -4224,6 +4232,9 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) bool ache_is_digit(int64_t c) { return c >= 48 && c <= 57; }\n"
            "static __attribute__((unused)) bool ache_is_alpha(int64_t c) { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122); }\n"
            "static __attribute__((unused)) bool ache_is_space(int64_t c) { return c == 32 || c == 9 || c == 10 || c == 13; }\n"
+           "static __attribute__((unused)) bool ache_is_upper(int64_t c) { return c >= 65 && c <= 90; }\n"
+           "static __attribute__((unused)) bool ache_is_lower(int64_t c) { return c >= 97 && c <= 122; }\n"
+           "static __attribute__((unused)) bool ache_is_hex_digit(int64_t c) { return (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102); }\n"
            "static __attribute__((unused)) bool ache_is_nan(double x) { return x != x; }\n"
            "static __attribute__((unused)) bool ache_is_inf(double x) { return x != 0 && x * 2 == x; }\n"
            "static __attribute__((unused)) bool ache_is_finite(double x) { return x - x == 0; }\n"

@@ -321,7 +321,7 @@ fn check_decl_name(name: string) {
                  "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
                  "mkdir",
                  "remove_file",
-                 "rename_file", "copy", "copy_file", "mkdir_all"]
+                 "rename_file", "copy", "copy_file", "mkdir_all", "is_hex_digit", "is_lower", "is_upper"]
         for n in names {
             map_set(reserved_names, n, 1)
         }

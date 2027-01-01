@@ -3323,6 +3323,47 @@ reject "is_alpha arity" 'fn main() { print(is_alpha(65, 66)) }'
 check_diff "$T/ache-reject.ache"
 reject "is_space redefinition" 'fn is_space(c: int) -> bool { return true } fn main() { }'
 check_diff "$T/ache-reject.ache"
+# is_upper/is_lower/is_hex_digit: the rest of the ASCII byte
+# predicate family. is_alpha splits exactly into upper and lower
+# (26 + 26 over 0..127), is_hex_digit is digits plus a-f/A-F (22),
+# and out-of-byte-range values are false, never a trap.
+printf 'fn main() { print(is_upper(65)) print(is_upper(90)) print(is_upper(64)) print(is_upper(91)) print(is_upper(97)) print(is_lower(97)) print(is_lower(122)) print(is_lower(96)) print(is_lower(123)) print(is_lower(65)) print(is_hex_digit(48)) print(is_hex_digit(57)) print(is_hex_digit(65)) print(is_hex_digit(70)) print(is_hex_digit(71)) print(is_hex_digit(97)) print(is_hex_digit(102)) print(is_hex_digit(103)) print(is_hex_digit(47)) print(is_upper(-1)) print(is_lower(200)) print(is_hex_digit(0)) let mut u = 0 let mut l = 0 let mut h = 0 let mut bad = 0 let mut c = 0 while c < 128 { if is_upper(c) { u += 1 } if is_lower(c) { l += 1 } if is_hex_digit(c) { h += 1 } if is_alpha(c) != (is_upper(c) || is_lower(c)) { bad += 1 } c += 1 } print(u) print(l) print(h) print(bad) }\n' > "$T/ache-pred2.ache"
+"$SEED" emit-c "$T/ache-pred2.ache" > "$T/ache-pred2.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-pred2" "$T/ache-pred2.c"
+[ "$("$T/ache-pred2")" = "1
+1
+0
+0
+0
+1
+1
+0
+0
+0
+1
+1
+1
+1
+0
+1
+1
+0
+0
+0
+0
+0
+26
+26
+22
+0" ] || { echo "FAIL byte predicates 2"; exit 1; }
+check_diff "$T/ache-pred2.ache"
+emit_diff "$T/ache-pred2.ache"
+reject "is_upper string arg" 'fn main() { print(is_upper("A")) }'
+check_diff "$T/ache-reject.ache"
+reject "is_lower arity" 'fn main() { print(is_lower(97, 98)) }'
+check_diff "$T/ache-reject.ache"
+reject "is_hex_digit redefinition" 'fn is_hex_digit(c: int) -> bool { return true } fn main() { }'
+check_diff "$T/ache-reject.ache"
 # is_nan/is_inf/is_finite classify floats without libm: exactly one
 # of is_nan, is_inf, is_finite holds for any value, including the
 # largest finite literal and both zeros
