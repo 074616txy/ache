@@ -3071,6 +3071,59 @@ reject "ceil arity" 'fn main() { print(ceil(1.0, 2.0)) }'
 check_diff "$T/ache-reject.ache"
 reject "floor redefinition" 'fn floor(x: float) -> float { return x } fn main() { }'
 check_diff "$T/ache-reject.ache"
+# to_int/to_float are the explicit int<->float conversions: binary
+# operators promote, but arguments and returns do not, so a float
+# could not become an int at all. to_int truncates toward zero
+# (compose with floor/ceil for directed rounding); to_float rounds
+# to nearest, so past 2^53 it may not round-trip.
+printf 'fn half(x: float) -> int { return to_int(x / 2.0) }\nfn bump(x: int) -> float { return to_float(x) + 0.5 }\nfn main() { print(to_int(1.9)) print(to_int(-1.9)) print(to_int(1.5)) print(to_int(-0.9)) print(to_int(0.0)) print(to_int(-0.0)) print(to_int(floor(-1.5))) print(to_int(ceil(-1.5))) print(to_float(3)) print(to_float(-7)) print(to_float(0)) print(to_int(to_float(42))) print(to_float(to_int(2.75))) print(half(7.0)) print(bump(1)) print(to_int(4503599627370495.5)) print(to_int(-9223372036854775808.0)) print(to_float(9007199254740993)) print(to_int(to_float(9007199254740992))) }\n' > "$T/ache-tointfloat.ache"
+"$SEED" emit-c "$T/ache-tointfloat.ache" > "$T/ache-tointfloat.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-tointfloat" "$T/ache-tointfloat.c"
+[ "$("$T/ache-tointfloat")" = "1
+-1
+1
+0
+0
+0
+-2
+-1
+3.0
+-7.0
+0.0
+42
+2.0
+3
+1.5
+4503599627370495
+-9223372036854775808
+9007199254740992.0
+9007199254740992" ] || { echo "FAIL to_int/to_float"; "$T/ache-tointfloat"; exit 1; }
+check_diff "$T/ache-tointfloat.ache"
+emit_diff "$T/ache-tointfloat.ache"
+# nan, inf and out-of-int64 values trap like parse_int's range
+# check instead of invoking C's undefined conversion; the first
+# double past the top of the range is 2^63 exactly
+for bad_to_int in '0.0 / 0.0' '1.0 / 0.0' '-1.0 / 0.0' '9223372036854775808.0' '1e30' '-1e30' 'parse_float("inf")' 'parse_float("nan")'; do
+    printf 'fn main() { print(to_int(%s)) }\n' "$bad_to_int" > "$T/ache-toint-bad.ache"
+    "$SEED" emit-c "$T/ache-toint-bad.ache" > "$T/ache-toint-bad.c"
+    cc -O2 -Wall -Wextra -Werror -o "$T/ache-toint-bad" "$T/ache-toint-bad.c"
+    rc=0; err=$("$T/ache-toint-bad" 2>&1 >/dev/null) || rc=$?
+    [ $rc -eq 1 ] && [ "$err" = "to_int out of range" ] || { echo "FAIL to_int($bad_to_int) rc=$rc err=$err"; exit 1; }
+done
+reject "to_int int arg" 'fn main() { print(to_int(1)) }'
+check_diff "$T/ache-reject.ache"
+reject "to_float float arg" 'fn main() { print(to_float(1.0)) }'
+check_diff "$T/ache-reject.ache"
+reject "to_int arity" 'fn main() { print(to_int(1.0, 2.0)) }'
+check_diff "$T/ache-reject.ache"
+reject "to_float arity" 'fn main() { print(to_float()) }'
+check_diff "$T/ache-reject.ache"
+reject "to_int redefinition" 'fn to_int(x: float) -> int { return 0 } fn main() { }'
+check_diff "$T/ache-reject.ache"
+reject "to_float redefinition" 'fn to_float(x: int) -> float { return 0.0 } fn main() { }'
+check_diff "$T/ache-reject.ache"
+reject "let shadows to_int" 'fn main() { let to_int = 1 print(to_int) }'
+check_diff "$T/ache-reject.ache"
 # sqrt is correctly rounded without libm (integer root of the
 # scaled mantissa): exact on perfect squares, -0 stays -0, a
 # negative input is nan, inf and subnormal inputs round right
