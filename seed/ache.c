@@ -949,7 +949,8 @@ static int infer(int idx) {
     }
 }
 static const char *expr_type_name(int idx, size_t *out_n);
-static void check_same_type_name(int expr, const char *want, size_t want_n, const char *what);
+static void check_same_type_name(int expr, const char *want, size_t want_n,
+                                 const char *what, const char *ctx, size_t ctx_n);
 static int gen_name_seq;
 static int gen_in_main;
 static int gen_snap_depth;
@@ -2164,7 +2165,7 @@ static void check_stmt(int idx) {
                     check_die("return type mismatch in", "return", 6);
                 if (cur_ret_ty == TY_STRUCT || cur_ret_ty == TY_ENUM)
                     check_same_type_name(nd->child, cur_ret_tname, cur_ret_tn,
-                                         "return type mismatch in");
+                                         "return type mismatch in", "return", 6);
             } else if (cur_ret_ty != TY_VOID && cur_ret_ty != TY_UNKNOWN)
                 check_die("missing return value in", "return", 6);
             break;
@@ -2233,11 +2234,18 @@ static const char *expr_type_name(int idx, size_t *out_n) {
     }
     return 0;
 }
-static void check_same_type_name(int expr, const char *want, size_t want_n, const char *what) {
+/* The quoted name is the caller's context (the function called,
+   the struct constructed, the operator, "return", "match"), the
+   same name the scalar type-mismatch check beside each caller
+   quotes. Quoting the type that was passed instead read as if
+   it were that context: "argument type mismatch in call to 'B'"
+   for f(B(1)) where f takes an A. */
+static void check_same_type_name(int expr, const char *want, size_t want_n,
+                                 const char *what, const char *ctx, size_t ctx_n) {
     if (!want) return;
     size_t gn; const char *got = expr_type_name(expr, &gn);
     if (got && (gn != want_n || strncmp(got, want, want_n)))
-        check_die(what, got, gn);
+        check_die(what, ctx, ctx_n);
 }
 /* push/map_set/sort mutate through their first argument, so it must be a
    place rooted at a mutable variable; mutating a temporary (a literal,
@@ -2596,7 +2604,8 @@ static void check_expr(int idx) {
                     check_die("match arms have different types in", "match", 5);
                 else if (bt == TY_STRUCT || bt == TY_ENUM)
                     check_same_type_name(body, arm_tn, arm_tn_n,
-                                         "match arms have different types in");
+                                         "match arms have different types in",
+                                         "match", 5);
                 locals_truncate(saved);
             }
             check_node = idx;
@@ -2677,7 +2686,9 @@ static void check_expr(int idx) {
                 }
                 if (ta == TY_STRUCT || ta == TY_ENUM) {
                     size_t wn; const char *want = expr_type_name(a, &wn);
-                    check_same_type_name(b, want, wn, "assignment type mismatch with");
+                    check_same_type_name(b, want, wn,
+                                         "assignment type mismatch with",
+                                         nd->s, nd->n);
                 }
             } else {
                 if (nd->n==2 && !strncmp(nd->s, "..", 2)) {
@@ -2703,7 +2714,8 @@ static void check_expr(int idx) {
                     if (ta == TY_ENUM) {
                         size_t wn; const char *want = expr_type_name(a, &wn);
                         check_same_type_name(b, want, wn,
-                                             "comparing different enum types with");
+                                             "comparing different enum types with",
+                                             nd->s, nd->n);
                     }
                 } else if ((nd->n==1 && (nd->s[0]=='<' || nd->s[0]=='>')) ||
                            (nd->n==2 && (!strncmp(nd->s,"<=",2) || !strncmp(nd->s,">=",2)))) {
@@ -2993,7 +3005,8 @@ static void check_expr(int idx) {
                         check_die("field type mismatch in construction of", name, n);
                     if (field_syms[fi].ty == TY_STRUCT || field_syms[fi].ty == TY_ENUM)
                         check_same_type_name(a, field_syms[fi].aux, field_syms[fi].auxn,
-                                             "field type mismatch in construction of");
+                                             "field type mismatch in construction of",
+                                             name, n);
                 }
             } else {
                 if (n==4 && !strncmp(name,"main",4))
@@ -3011,7 +3024,8 @@ static void check_expr(int idx) {
                     if (pt == TY_STRUCT || pt == TY_ENUM)
                         check_same_type_name(a, fn_param_names[fi][ai],
                                              fn_param_nlens[fi][ai],
-                                             "argument type mismatch in call to");
+                                             "argument type mismatch in call to",
+                                             name, n);
                 }
             }
             break;
