@@ -2372,13 +2372,13 @@ fn expr_type_name_compute(idx: int) -> string {
                 return fn_ret_name[fi]
             }
         }
+        if infer(f) == 16 {
+            return fn_spelling_part(expr_type_name(f), -1)
+        }
         return ""
     }
     if kind == "lambda" {
         return lambda_spelling(idx)
-    }
-    if kind == "call" && infer(nchild[idx]) == 16 {
-        return fn_spelling_part(expr_type_name(nchild[idx]), -1)
     }
     if kind == "bin" && is_assign_op(ntext[idx]) {
         return expr_type_name(nchild[idx])
@@ -2937,7 +2937,12 @@ fn lambda_spelling(idx: int) -> string {
     } else {
         let rt = lambda_ret_ty(idx)
         if rt == 16 {
-            out += "fn(?)->?"
+            let sp = expr_type_name(lambda_body_node(idx))
+            if sp == "" {
+                out += "fn(?)->?"
+            } else {
+                out += sp
+            }
         } else if rt == 4 {
             out += "void"
         } else {

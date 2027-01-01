@@ -1943,6 +1943,8 @@ printf '%s\n' 'fn apply(f: fn(int) -> int, x: int) -> int { return f(x) }' \
   '    let twice = |f: fn(int) -> int| -> fn(int) -> int { return |x: int| -> int { return f(f(x)) } }' \
   '    print(twice(add)(0))' \
   '    print((|x: int| x * 2)(21))' \
+  '    let curry = |x: int| |y: int| -> int { return x + y }' \
+  '    print(curry(20)(22))' \
   '    let greet = |name: string| -> string { return "hi " + name }' \
   '    print(greet("ache"))' \
   '}' > "$T/ache-lambda-ok.ache"
@@ -1954,6 +1956,7 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-lambda-ok" "$T/ache-lambda-ok.c"
 12
 8
 20
+42
 42
 hi ache" ] || { echo "FAIL lambda output"; $TO "$T/ache-lambda-ok"; exit 1; }
 "$SEED" pack "$T/ache-lambda-ok.ache" "$T/ache-lambda-ok.acheb" > /dev/null

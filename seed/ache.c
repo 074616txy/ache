@@ -3413,18 +3413,17 @@ static const char *expr_type_name_compute(int idx, size_t *out_n) {
                                     0, 0, nodes[f].s, nodes[f].n);
             if (fi >= 0) { *out_n = check_fns[fi].tn; return check_fns[fi].tname; }
         }
-        return 0;
-    }
-    if (nd->kind == N_LAMBDA) return lambda_spelling(idx, out_n);
-    if (nd->kind == N_CALL && infer(nd->child) == TY_FN) {
-        size_t sn; const char *sp = expr_type_name(nd->child, &sn);
-        const char *part; size_t pn;
-        extern int fn_spelling_part(const char*, size_t, int, const char**, size_t*);
-        if (sp && fn_spelling_part(sp, sn, -1, &part, &pn)) {
-            *out_n = pn; return part;
+        if (infer(f) == TY_FN) {
+            size_t sn; const char *sp = expr_type_name(f, &sn);
+            const char *part; size_t pn;
+            extern int fn_spelling_part(const char*, size_t, int, const char**, size_t*);
+            if (sp && fn_spelling_part(sp, sn, -1, &part, &pn)) {
+                *out_n = pn; return part;
+            }
         }
         return 0;
     }
+    if (nd->kind == N_LAMBDA) return lambda_spelling(idx, out_n);
     if (nd->kind == N_BIN &&
         ((nd->n == 1 && nd->s[0] == '=') || is_compound_op(nd->s, nd->n)))
         return expr_type_name(nd->child, out_n);
@@ -3729,9 +3728,15 @@ static const char *lambda_spelling(int idx, size_t *out_n) {
         annotation_spelling(r, &sp, &sn); memcpy(o, sp, sn); o += sn; }
     else {
         int rt = lambda_ret_ty(idx);
-        const char *rn = rt == TY_FN ? "fn(?)->?" :
-            rt == TY_VOID ? "void" : scalar_ty_name(rt);
-        size_t sn = strlen(rn); memcpy(o, rn, sn); o += sn;
+        if (rt == TY_FN) {
+            size_t sn; const char *sp =
+                expr_type_name(lambda_body_node(idx), &sn);
+            if (!sp) { sp = "fn(?)->?"; sn = strlen(sp); }
+            memcpy(o, sp, sn); o += sn;
+        } else {
+            const char *rn = rt == TY_VOID ? "void" : scalar_ty_name(rt);
+            size_t sn = strlen(rn); memcpy(o, rn, sn); o += sn;
+        }
     }
     *o = 0; *out_n = (size_t)(o - buf); return buf;
 }
