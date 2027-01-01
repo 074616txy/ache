@@ -2284,6 +2284,24 @@ reject "is_file type" 'fn main() { print(is_file(1)) }'
 check_diff "$T/ache-reject.ache"
 reject "is_file redefinition" 'fn is_file(p: string) -> bool { return true } fn main() { print(1) }'
 check_diff "$T/ache-reject.ache"
+# file_readable: access(R_OK) following symlinks; a readable file
+# and directory are true, a broken symlink and a missing path are
+# false, never a trap. An unreadable file is false (root aside).
+printf 'fn main() { print(file_readable("'"$T"'/ache-isfile/f.txt")) print(file_readable("'"$T"'/ache-isfile")) print(file_readable("'"$T"'/ache-isfile/link")) print(file_readable("'"$T"'/ache-isfile/broken")) print(file_readable("'"$T"'/ache-no-such-path-xyz")) print(file_readable("")) }\n' > "$T/ache-freadable.ache"
+"$SEED" emit-c "$T/ache-freadable.ache" > "$T/ache-freadable.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-freadable-bin" "$T/ache-freadable.c"
+[ "$("$T/ache-freadable-bin")" = "1
+1
+1
+0
+0
+0" ] || { echo "FAIL file_readable"; exit 1; }
+check_diff "$T/ache-freadable.ache"
+emit_diff "$T/ache-freadable.ache"
+reject "file_readable type" 'fn main() { print(file_readable(1)) }'
+check_diff "$T/ache-reject.ache"
+reject "file_readable redefinition" 'fn file_readable(p: string) -> bool { return true } fn main() { print(1) }'
+check_diff "$T/ache-reject.ache"
 # file_size: byte size of a regular file (empty file is 0, symlink
 # follows to the target size); -1, never a trap, for a directory, a
 # fifo, a broken symlink, a missing path, and the empty path.

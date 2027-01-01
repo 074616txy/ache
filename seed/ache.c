@@ -898,6 +898,7 @@ static int infer(int idx) {
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"is_dir",6)) return TY_BOOL;
                 if (nodes[f].n==7 && !strncmp(nodes[f].s,"is_file",7)) return TY_BOOL;
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"file_size",9)) return TY_INT;
+                if (nodes[f].n==13 && !strncmp(nodes[f].s,"file_readable",13)) return TY_BOOL;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"mkdir",5)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) return TY_BOOL;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)) return TY_BOOL;
@@ -1673,6 +1674,7 @@ static void gen_expr(int idx) {
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"is_dir",6)) ||
                         (nodes[f].n==7 && !strncmp(nodes[f].s,"is_file",7)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"file_size",9)) ||
+                        (nodes[f].n==13 && !strncmp(nodes[f].s,"file_readable",13)) ||
                         (nodes[f].n==5 && !strncmp(nodes[f].s,"mkdir",5)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"remove_file",11)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)))) {
@@ -2918,6 +2920,7 @@ static void check_expr(int idx) {
                     {"path_stem",1,{TY_STR,0,0}}, {"to_bytes",1,{TY_STR,0,0}},
                     {"from_bytes",1,{TY_ARR,0,0}}, {"file_exists",1,{TY_STR,0,0}},
                     {"is_dir",1,{TY_STR,0,0}}, {"is_file",1,{TY_STR,0,0}}, {"file_size",1,{TY_STR,0,0}},
+                    {"file_readable",1,{TY_STR,0,0}},
                     {"mkdir",1,{TY_STR,0,0}},
                     {"remove_file",1,{TY_STR,0,0}},
                     {"rename_file",2,{TY_STR,TY_STR,0}},
@@ -3127,7 +3130,7 @@ static int is_builtin_name(const char *s, size_t n) {
         "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
         "abs","min","max","sort_strings","reverse","list_dir",
         "path_join","path_dir","path_base","path_ext","path_stem",
-        "to_bytes","from_bytes","file_exists","is_dir","is_file","file_size","mkdir","remove_file","rename_file","copy",0
+        "to_bytes","from_bytes","file_exists","is_dir","is_file","file_size","file_readable","mkdir","remove_file","rename_file","copy",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -4444,6 +4447,14 @@ static void gen_program(int prog) {
            "  struct stat st;\n"
            "  if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return -1;\n"
            "  return (int64_t)st.st_size;\n"
+           "}\n"
+           "/* file_readable is true when the path can be opened for\n"
+           "   reading (access R_OK, following symlinks): the probe a\n"
+           "   program makes before read_file when an unreadable file\n"
+           "   must be a clean false, not read_file's trap. A directory\n"
+           "   with read permission is readable; pair with is_file. */\n"
+           "static __attribute__((unused)) bool ache_file_readable(const char* path) {\n"
+           "  return access(path, R_OK) == 0;\n"
            "}\n"
            "/* mkdir creates a single directory level (false if it already\n"
            "   exists or the parent is missing); remove_file unlinks a file\n"

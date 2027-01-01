@@ -19,6 +19,12 @@ let mut ncol = [0]
 
 let mut parse_depth = 0
 
+// Name of the source being lexed, for diagnostics. A driver
+// whose first argument is not the file (the native CLI's
+// "build") sets this before lex_all; empty means arg(1) is
+// the file, as in this program's own main.
+let mut src_name = ""
+
 fn is_ident_start(c: int) -> bool {
     return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
 }
@@ -102,7 +108,11 @@ fn lex_all(src: string) {
     while i < n {
         let c = byte_at(src, i)
         if c == 0 {
-            eprint("error: NUL byte in " + arg(1))
+            if src_name != "" {
+                eprint("error: NUL byte in " + esc(src_name))
+            } else {
+                eprint("error: NUL byte in " + esc(arg(1)))
+            }
             exit(1)
         } else if c == 10 {
             i += 1

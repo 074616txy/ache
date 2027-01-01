@@ -319,7 +319,7 @@ fn check_decl_name(name: string) {
                  "reverse", "list_dir", "path_join", "path_dir",
                  "path_base", "path_ext", "path_stem", "to_bytes",
                  "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
-                 "mkdir",
+                 "file_readable", "mkdir",
                  "remove_file",
                  "rename_file", "copy"]
         for n in names {
@@ -1753,11 +1753,14 @@ fn native_arity(name: string) -> int {
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
        name == "floor" || name == "ceil" || name == "sqrt" ||
        name == "abs" || name == "copy" ||
+       name == "file_exists" || name == "is_file" ||
+       name == "file_size" || name == "remove_file" ||
+       name == "file_readable" ||
        name == "map_len" || name == "map_keys" { return 1 }
     if name == "push" || name == "byte_at" || name == "contains" ||
        name == "index_of" || name == "write_bytes" || name == "split" ||
        name == "join" || name == "map_get" || name == "min" ||
-       name == "max" ||
+       name == "max" || name == "rename_file" ||
        name == "map_has" { return 2 }
     if name == "slice" || name == "replace" ||
        name == "map_set" { return 3 }
@@ -1949,7 +1952,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
         }
         if k == 5 {
             // rt[35] is the copy(map) clone (see native_maps);
-            // a later builtins branch renumbers the rt table.
+            // the file builtins were appended after it.
             emit_call(rt[35])
             return 5
         }
@@ -2147,6 +2150,36 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("make_executable type") }
         emit_call(rt[23])
+        return 6
+    } else if name == "file_exists" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("file_exists type") }
+        emit_call(rt[36])
+        return 6
+    } else if name == "is_file" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("is_file type") }
+        emit_call(rt[37])
+        return 6
+    } else if name == "file_size" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("file_size type") }
+        emit_call(rt[38])
+        return 1
+    } else if name == "remove_file" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("remove_file type") }
+        emit_call(rt[39])
+        return 6
+    } else if name == "rename_file" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 { fail_native("rename_file type") }
+        emit_call(rt[40])
+        return 6
+    } else if name == "file_readable" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("file_readable type") }
+        emit_call(rt[41])
         return 6
     } else if name == "exit" {
         check_arity(name, nargs, 1)
@@ -2799,20 +2832,26 @@ fn native_io() {
     emit_mov_byte_mem_imm(rcx, 0)
     emit_epilogue()
 
-    // write_bytes creates a NEW output. Populate it before enabling execute.
+    // write_bytes(path, bytes) -> bool, as in C: the bytes are
+    // validated and converted first, so a value outside 0..255
+    // traps with C's message and exit 1 before the file is
+    // touched, and open, write and close failures return false.
+    // Two divergences remain: the open is O_WRONLY|O_CREAT|O_EXCL
+    // mode 0600, creating a NEW output (compiler output
+    // protection; populate it before enabling execute), where C
+    // truncates an existing file -- here an existing path is an
+    // open failure and returns false, leaving it untouched; and
+    // a write or close failure unlinks the file this call just
+    // created (only ever its own, by O_EXCL) before returning
+    // false, so no partial output is left behind.
+    // Slots: -8 bytes array, -16 fd, -24 path, -32 buffer.
     label_define(rt[22])
     emit_prologue(4)
     emit_mov_store_rbp(-8, rsi)
-    emit_mov_imm32(rsi, 193)
-    emit_mov_imm32(rdx, 384)
-    emit_mov_imm32(rax, 2)
-    emit_syscall()
-    emit_test_rr(rax, rax)
-    emit_jcc(12, rt[1])
-    emit_mov_store_rbp(-16, rax)
-    emit_mov_load_rbp(rcx, -8)
-    emit_mov_load_mem(rdi, rcx, 0)
+    emit_mov_store_rbp(-24, rdi)
+    emit_mov_load_mem(rdi, rsi, 0)
     emit_call(rt[2])
+    emit_mov_store_rbp(-32, rax)
     emit_mov_rr(rsi, rax)
     emit_mov_load_rbp(rcx, -8)
     emit_mov_load_mem(rdx, rcx, 0)
@@ -2820,32 +2859,86 @@ fn native_io() {
     emit_xor_rr(rcx, rcx)
     let convert = label_new()
     let converted = label_new()
+    let byte_range = label_new()
+    let open_fail = label_new()
+    let write_fail = label_new()
     label_define(convert)
     emit_cmp_rr(rcx, rdx)
     emit_jcc(3, converted)
     emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
     emit_alu_imm32(7, rax, 255)
-    emit_jcc(7, rt[1])
+    emit_jcc(7, byte_range)
     emit_mov_rr(r8, rsi)
     emit_add_rr(r8, rcx)
     emit_mov_byte_mem_reg(r8, rax)
     emit_inc_rr(rcx)
     emit_jmp(convert)
     label_define(converted)
-    emit_mov_load_rbp(rdi, -16)
+    emit_mov_load_rbp(rdi, -24)
+    emit_mov_imm32(rsi, 193)
+    emit_mov_imm32(rdx, 384)
+    emit_mov_imm32(rax, 2)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(12, open_fail)
+    emit_mov_store_rbp(-16, rax)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_rbp(rsi, -32)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rdx, rcx, 0)
     emit_call(rt[5])
     emit_test_rr(rax, rax)
-    emit_jcc(5, rt[1])
+    emit_jcc(5, write_fail)
     emit_mov_load_rbp(rdi, -16)
     emit_mov_imm32(rax, 3)
     emit_syscall()
     emit_test_rr(rax, rax)
-    emit_mov_imm32(rax, 0)
-    emit_setcc(4, rax)
+    emit_jcc(5, write_fail)
+    emit_mov_imm32(rax, 1)
     emit_epilogue()
+    // A failed write still closes the fd; either failure then
+    // unlinks the file this call created and returns false. A
+    // close failure after a failed write lands here too, with
+    // the fd already closed -- the second close just fails.
+    label_define(write_fail)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_imm32(rax, 3)
+    emit_syscall()
+    emit_mov_load_rbp(rdi, -24)
+    emit_mov_imm32(rax, 87)
+    emit_syscall()
+    label_define(open_fail)
+    emit_mov_imm32(rax, 0)
+    emit_epilogue()
+    label_define(byte_range)
+    let msg = "write_bytes: byte out of range\n"
+    emit_trap_stub(pool(msg), len(msg), rt[5])
+    // make_executable matches the C backend: stat, then chmod
+    // the existing permission bits plus 0111 (the shared
+    // emitter in elf.ache), so a 0600 tmp becomes 0711.
     label_define(rt[23])
-    emit_mov_imm32(rax, 90)
-    emit_mov_imm32(rsi, 448)
+    emit_fs_op(3)
+
+    // The seed runtime's stat probes and filesystem mutations:
+    // path in rdi (rename's target in rsi), result in rax, a
+    // missing path or a refused operation is false (or -1 for
+    // size), never a trap. The emitters live in elf.ache.
+    // Slots 36-40 are the file builtins, appended after rt[35]
+    // (the copy(map) clone); rt[41] is file_readable.
+    label_define(rt[36])
+    emit_stat_probe(0)
+    label_define(rt[37])
+    emit_stat_probe(2)
+    label_define(rt[38])
+    emit_stat_probe(3)
+    label_define(rt[39])
+    emit_fs_op(1)
+    label_define(rt[40])
+    emit_fs_op(2)
+    // file_readable: access(path, R_OK), following symlinks.
+    label_define(rt[41])
+    emit_mov_imm32(rsi, 4)
+    emit_mov_imm32(rax, 21)
     emit_syscall()
     emit_test_rr(rax, rax)
     emit_mov_imm32(rax, 0)
@@ -3854,9 +3947,10 @@ fn lower_fn_body(i: int) {
 
 fn lower_program(prog: int) {
     let mut i = 0
-    // rt[35], the last slot, is the copy(map) clone defined in
-    // native_maps; a later builtins branch renumbers this table.
-    while i < 36 { push(rt, label_new()) i += 1 }
+    // 42 slots: rt[35] is the copy(map) clone in native_maps,
+    // rt[36..40] the file builtins and rt[41] file_readable,
+    // all in native_io; earlier slots keep their numbers.
+    while i < 42 { push(rt, label_new()) i += 1 }
     register_float_runtime()
     collect_native(prog)
     if cc_decl_count != 0 && cc_decl_count != 22 {
@@ -3974,6 +4068,7 @@ fn lower_program(prog: int) {
     bss_len = 64 + 8 * len(globals_native)
 }
 
+// ---- native compiler entry
 fn main() {
     if arg_count() != 3 {
         eprint("usage: native input.ache NEW-output")

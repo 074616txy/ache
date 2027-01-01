@@ -1143,6 +1143,7 @@ fn builtin_ret(name: string) -> int {
        name == "append_file" || name == "write_bytes" ||
        name == "make_executable" || name == "file_exists" ||
        name == "is_dir" || name == "is_file" || name == "mkdir" ||
+       name == "file_readable" ||
        name == "remove_file" ||
        name == "rename_file" || name == "is_digit" ||
        name == "is_alpha" || name == "is_space" ||
@@ -1500,7 +1501,7 @@ fn is_reserved(name: string) -> bool {
                  "reverse", "list_dir", "path_join", "path_dir",
                  "path_base", "path_ext", "path_stem", "to_bytes",
                  "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
-                 "mkdir",
+                 "file_readable", "mkdir",
                  "remove_file",
                  "rename_file", "copy"]
     for n in names {
@@ -1738,6 +1739,7 @@ fn builtin_arity(name: string) -> int {
        name == "to_bytes" || name == "from_bytes" ||
        name == "file_exists" || name == "is_dir" || name == "is_file" ||
        name == "file_size" || name == "mkdir" || name == "remove_file" ||
+       name == "file_readable" ||
        name == "is_digit" || name == "is_alpha" || name == "is_space" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
        name == "floor" || name == "ceil" || name == "sqrt" {
@@ -1778,7 +1780,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "path_dir" || name == "path_base" || name == "path_ext" ||
        name == "path_stem" || name == "to_bytes" ||
        name == "file_exists" || name == "is_dir" || name == "is_file" ||
-       name == "file_size" || name == "mkdir" || name == "remove_file" {
+       name == "file_size" || name == "mkdir" || name == "remove_file" ||
+       name == "file_readable" {
         return 3
     }
     if name == "from_bytes" {
@@ -4498,6 +4501,7 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "to_bytes" || name == "from_bytes" ||
            name == "file_exists" || name == "is_dir" || name == "is_file" ||
            name == "file_size" || name == "mkdir" ||
+           name == "file_readable" ||
            name == "remove_file" || name == "rename_file"
 }
 
@@ -6209,6 +6213,14 @@ fn emit_prelude() {
     w("  struct stat st;\n")
     w("  if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return -1;\n")
     w("  return (int64_t)st.st_size;\n")
+    w("}\n")
+    w("/* file_readable is true when the path can be opened for\n")
+    w("   reading (access R_OK, following symlinks): the probe a\n")
+    w("   program makes before read_file when an unreadable file\n")
+    w("   must be a clean false, not read_file's trap. A directory\n")
+    w("   with read permission is readable; pair with is_file. */\n")
+    w("static __attribute__((unused)) bool ache_file_readable(const char* path) {\n")
+    w("  return access(path, R_OK) == 0;\n")
     w("}\n")
     w("/* mkdir creates a single directory level (false if it already\n")
     w("   exists or the parent is missing); remove_file unlinks a file\n")
