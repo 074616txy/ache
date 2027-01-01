@@ -19,7 +19,7 @@ let mut fn_types = [0]
 let mut fn_counts = [0]
 let mut fn_param_at = [0]
 let mut param_kinds = [0]
-let mut cur_ret = 1
+let mut cur_ret = 7
 let mut local_names = [""]
 let mut local_k = [0]
 let mut local_mut = [0]
@@ -230,21 +230,52 @@ fn native_find(s: string) -> int {
     return 0
 }
 
-// A declaration may not take a dispatched builtin's name: dispatch
-// checks builtins first, so such a declaration would be silently
-// unreachable. The checker reserves these names too.
+// A declaration may not take a builtin's name: dispatch checks
+// builtins first, so such a declaration would be silently
+// unreachable. This is the checker's full reserved list, not just
+// the builtins dispatched below: a name the checker reserves must
+// reject here too, even if this subset does not implement it yet.
+let mut reserved_names = map_new()
 fn check_decl_name(name: string) {
-    if name == "len" || name == "push" || name == "str" ||
-       name == "slice" || name == "byte_at" || name == "chr" ||
-       name == "is_digit" || name == "contains" ||
-       name == "arg_count" || name == "arg" || name == "read_file" ||
-       name == "write_bytes" || name == "make_executable" ||
-       name == "exit" || name == "print" || name == "eprint" ||
-       name == "split" || name == "join" || name == "map_new" ||
-       name == "map_set" || name == "map_get" || name == "map_has" ||
-       name == "map_len" || name == "map_keys" {
+    // Built once into a map: this runs per declaration, and a
+    // linear scan of the list is quadratic on many-symbol sources.
+    if map_len(reserved_names) == 0 {
+        let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
+                 "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
+                 "map_get", "map_has", "map_set", "map_len", "join", "split",
+                 "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with",
+                 "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
+                 "upper", "lower",
+                 "map_keys", "parse_float", "str_float", "fields", "env_get",
+                 "env_has", "append_file", "sort", "read_line", "read_stdin",
+                 "write_bytes", "make_executable", "now_ms", "monotonic_ms",
+                 "sleep_ms", "abs", "min", "max", "sort_strings",
+                 "reverse", "list_dir", "path_join", "path_dir",
+                 "path_base", "path_ext", "path_stem", "to_bytes",
+                 "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
+                 "mkdir",
+                 "remove_file",
+                 "rename_file"]
+        for n in names {
+            map_set(reserved_names, n, 1)
+        }
+    }
+    if map_has(reserved_names, name) {
         fail_native("reserved name " + name)
     }
+}
+
+// A local binding with a function's name shadows it: calling the
+// name is a checker error, not a call to the function. Without
+// this, let main = 5 followed by main() recursed into main itself.
+fn local_shadows(name: string) -> bool {
+    if len(local_buckets) == 0 { return false }
+    let mut i = local_buckets[bucket_of(name, len(local_buckets))]
+    while i > 0 {
+        if local_names[i] == name { return true }
+        i = local_next[i]
+    }
+    return false
 }
 
 fn check_mutable(name: string, what: string) {
@@ -396,11 +427,15 @@ fn literal_bytes(s: string) -> string {
     return ""
 }
 
-// 1 scalar, 2 string, 3 scalar array, 4 string array, 5 map.
-// Annotations only name 1 and 2: no array or map annotation exists.
+// 1 int, 2 string, 3 int array, 4 string array, 5 map, 6 bool,
+// 7 void. Annotations only name 1, 2 and 6: no array or map
+// annotation exists, and a missing annotation means void, not int.
+// Bool and void used to share kind 1 with int, so map_set(m, "a",
+// true), print(void_call()) and if map_len(m) all compiled.
 fn native_type(s: string) -> int {
     if s == "string" { return 2 }
-    if s == "bool" || s == "int" { return 1 }
+    if s == "bool" { return 6 }
+    if s == "int" { return 1 }
     fail_native("type " + s)
     return 0
 }
@@ -423,7 +458,12 @@ fn compare_code(s: string) -> int {
 
 // Left operand rdi, right operand rsi. ABI calls preserve our frame.
 fn combine(s: string, k: int) -> int {
-    if k != 1 && k != 2 { fail_native("operator on non-scalar") }
+    if k != 1 && k != 2 && k != 6 {
+        fail_native("operator on non-scalar")
+    }
+    if k == 6 && s != "==" && s != "!=" {
+        fail_native("operator " + s + " on bool")
+    }
     if s == "+" && k == 2 { emit_call(rt[6]) return 2 }
     if k == 2 && s != "==" && s != "!=" && s != "<" && s != ">=" &&
        s != "<=" && s != ">" {
@@ -447,6 +487,7 @@ fn combine(s: string, k: int) -> int {
         } else { emit_cmp_rr(rdi, rsi) }
         emit_mov_imm32(rax, 0)
         emit_setcc(compare_code(s), rax)
+        return 6
     }
     return 1
 }
@@ -480,6 +521,13 @@ fn bin_native(i: int) -> int {
             // assignment bounds-checks after the right side too.
             // A compound assignment reads the old value first.
             let base = nchild[a]
+            // The checker only assigns through a mutable identifier
+            // binding: map_keys(m)[0] = "z" and ks[0] = "z" with an
+            // immutable ks both reject there, so both reject here.
+            if nkind[base] != "ident" {
+                fail_native("assignment target")
+            }
+            check_mutable(ntext[base], "assignment through")
             let t = expr_native(base)
             if t != 3 && t != 4 { fail_native("index on non-array") }
             k = t - 2
@@ -534,15 +582,17 @@ fn bin_native(i: int) -> int {
     }
     let left = expr_native(a)
     if op == "&&" || op == "||" {
-        if left != 1 { fail_native("logical operand type") }
+        if left != 6 { fail_native("logical operand type") }
         let end = label_new()
         emit_test_rr(rax, rax)
         if op == "&&" { emit_jcc(4, end) } else { emit_jcc(5, end) }
-        if expr_native(b) != 1 { fail_native("logical operand type") }
+        if expr_native(b) != 6 { fail_native("logical operand type") }
         label_define(end)
-        return 1
+        return 6
     }
-    if left != 1 && left != 2 { fail_native("operator on non-scalar") }
+    if left != 1 && left != 2 && left != 6 {
+        fail_native("operator on non-scalar")
+    }
     let slot = save_result()
     if expr_native(b) != left { fail_native("operand type mismatch") }
     emit_mov_rr(rsi, rax)
@@ -634,10 +684,12 @@ fn call_native(i: int, stmt_pos: int) -> int {
             fail_native("map_set type")
         }
         emit_call(rt[29])
+        return 7
     } else if name == "map_get" || name == "map_has" {
         check_arity(name, nargs, 2)
         if k != 5 || kinds[1] != 2 { fail_native(name + " type") }
-        if name == "map_get" { emit_call(rt[30]) } else { emit_call(rt[31]) }
+        if name == "map_get" { emit_call(rt[30]) }
+        else { emit_call(rt[31]) return 6 }
     } else if name == "map_len" {
         check_arity(name, nargs, 1)
         if k != 5 { fail_native("map_len type") }
@@ -655,6 +707,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
             fail_native("push type")
         }
         emit_call(rt[19])
+        return 7
     } else if name == "str" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("str type") }
@@ -677,10 +730,12 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("is_digit type") }
         emit_call(rt[16])
+        return 6
     } else if name == "contains" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 { fail_native("contains type") }
         emit_call(rt[17])
+        return 6
     } else if name == "index_of" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 { fail_native("index_of type") }
@@ -716,22 +771,27 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 3 { fail_native("write_bytes type") }
         emit_call(rt[22])
+        return 6
     } else if name == "make_executable" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("make_executable type") }
         emit_call(rt[23])
+        return 6
     } else if name == "exit" {
         check_arity(name, nargs, 1)
+        check_stmt_call(name, stmt_pos)
         if k != 1 { fail_native("exit type") }
         emit_mov_imm32(rax, 60) emit_syscall()
+        return 7
     } else if name == "print" || name == "eprint" {
         check_arity(name, nargs, 1)
         check_stmt_call(name, stmt_pos)
-        if k == 1 { emit_call(rt[8]) emit_mov_rr(rdi, rax) }
+        if k == 1 || k == 6 { emit_call(rt[8]) emit_mov_rr(rdi, rax) }
         else if k != 2 { fail_native("print type") }
         if name == "print" { emit_mov_imm32(rsi, 1) }
         else { emit_mov_imm32(rsi, 2) }
         emit_call(rt[24])
+        return 7
     } else if name == "split" {
         if nargs != 2 || k != 2 || kinds[1] != 2 ||
            ntext[nnext[f]] != "\"\"" || ntext[nnext[nnext[f]]] != "\",\"" {
@@ -749,6 +809,9 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else {
         if init_phase == 1 {
             fail_native("function call in global initializer " + name)
+        }
+        if local_shadows(name) {
+            fail_native("variable shadows function " + name)
         }
         let id = native_fn(name)
         if fn_counts[id] != nargs { fail_native("arity " + name) }
@@ -778,6 +841,7 @@ fn expr_native(i: int) -> int {
     else if k == "string" { emit_lea_rip(rax, pool(literal_bytes(s))) return 2 }
     else if k == "bool" {
         if s == "true" { emit_mov_imm32(rax, 1) } else { emit_mov_imm32(rax, 0) }
+        return 6
     } else if k == "ident" {
         let id = native_find(s)
         if id > 0 {
@@ -812,14 +876,18 @@ fn expr_native(i: int) -> int {
         emit_mov_load_rbp(rax, home)
         return t + 2
     } else if k == "un" {
-        if expr_native(a) != 1 { fail_native("unary operand type") }
-        if s == "-" { emit_neg_rr(rax) }
-        else if s == "~" { emit_not_rr(rax) }
-        else if s == "!" {
+        let t = expr_native(a)
+        if s == "!" {
+            if t != 6 { fail_native("unary operand type") }
             emit_test_rr(rax, rax)
             emit_mov_imm32(rax, 0)
             emit_setcc(4, rax)
-        } else { fail_native("unary " + s) }
+            return 6
+        }
+        if t != 1 { fail_native("unary operand type") }
+        if s == "-" { emit_neg_rr(rax) }
+        else if s == "~" { emit_not_rr(rax) }
+        else { fail_native("unary " + s) }
     } else { fail_native("expression " + k + " at line " + str(nline[i])) }
     return 1
 }
@@ -835,7 +903,7 @@ fn loop_native(i: int) {
     let mut index_slot = 0
     if nkind[i] == "while" {
         label_define(top)
-        if expr_native(a) != 1 { fail_native("while condition type") }
+        if expr_native(a) != 6 { fail_native("while condition type") }
         when_zero(loop_end)
     } else {
         check_decl_name(ntext[i])
@@ -901,6 +969,7 @@ fn stmt_native(i: int) {
     } else if k == "let" {
         check_decl_name(ntext[i])
         let t = expr_native(a)
+        if t == 7 { fail_native("void value") }
         native_local(ntext[i], t, save_result(), nflag[i])
     } else if k == "expr" {
         void_ok = 1
@@ -909,16 +978,21 @@ fn stmt_native(i: int) {
     }
     else if k == "return" {
         if a >= 0 {
-            if expr_native(a) != cur_ret { fail_native("return type") }
+            // A void function may return a void expression:
+            // return print(1) is a statement-position call there.
+            if cur_ret == 7 { void_ok = 1 }
+            let t = expr_native(a)
+            void_ok = 0
+            if t != cur_ret { fail_native("return type") }
         } else {
-            if cur_ret != 1 { fail_native("return type") }
+            if cur_ret != 7 { fail_native("return type") }
             emit_mov_imm32(rax, 0)
         }
         emit_epilogue()
     } else if k == "if" {
         let alt = label_new()
         let done = label_new()
-        if expr_native(a) != 1 { fail_native("if condition type") }
+        if expr_native(a) != 6 { fail_native("if condition type") }
         when_zero(alt)
         stmt_native(nnext[a])
         emit_jmp(done)
@@ -1024,6 +1098,24 @@ fn native_io() {
     emit_mov_load_rbp(rdi, -8)
     emit_mov_imm32(rax, 3)
     emit_syscall()
+    // Strings may not contain NUL: the C backend rejects the file,
+    // and borrowed C-string map keys would silently conflate
+    // "a\0b" with "a" here. Trap on any NUL byte read.
+    let scan = label_new()
+    let scanned = label_new()
+    emit_xor_rr(rcx, rcx)
+    label_define(scan)
+    emit_mov_load_rbp(rdx, -24)
+    emit_cmp_rr(rcx, rdx)
+    emit_jcc(3, scanned)
+    emit_mov_load_rbp(r8, -16)
+    emit_add_rr(r8, rcx)
+    emit_movzx_byte_mem(rax, r8, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, rt[1])
+    emit_inc_rr(rcx)
+    emit_jmp(scan)
+    label_define(scanned)
     emit_mov_load_rbp(rax, -16)
     emit_mov_load_rbp(rcx, -24)
     emit_mov_store_rip_add(rax, rt[0], 32)
@@ -1797,22 +1889,16 @@ fn close_frame(pos: int) {
     emit_epilogue()
 }
 
+let mut top_names = map_new()
 fn check_top_name(name: string) {
     check_decl_name(name)
-    let mut i = 1
-    while i < len(functions_native) {
-        if functions_native[i] == name {
-            fail_native("duplicate declaration " + name)
-        }
-        i += 1
+    // One map for functions and globals together: scanning both
+    // lists per declaration made collecting declarations quadratic
+    // even though lookups through the indexes are not.
+    if map_has(top_names, name) {
+        fail_native("duplicate declaration " + name)
     }
-    i = 1
-    while i < len(globals_native) {
-        if globals_native[i] == name {
-            fail_native("duplicate declaration " + name)
-        }
-        i += 1
-    }
+    map_set(top_names, name, 1)
 }
 
 fn collect_native(prog: int) {
@@ -1822,7 +1908,7 @@ fn collect_native(prog: int) {
             check_top_name(ntext[i])
             push(functions_native, ntext[i])
             push(fn_labels, label_new())
-            let mut ret = 1
+            let mut ret = 7
             let mut ar = 0
             let mut seen = [""]
             let mut p = nchild[i]
@@ -1862,6 +1948,45 @@ fn collect_native(prog: int) {
     }
 }
 
+// Definite-return analysis, matching the checker: a valued
+// function whose body can fall through rejects instead of
+// returning whatever rax happened to hold. A literal true
+// condition takes its branch for this purpose, as in the checker.
+fn always_returns(i: int) -> bool {
+    if nkind[i] == "return" { return true }
+    if nkind[i] == "block" {
+        let mut c = nchild[i]
+        while c >= 0 {
+            if always_returns(c) { return true }
+            c = nnext[c]
+        }
+        return false
+    }
+    if nkind[i] == "if" {
+        let a = nchild[i]
+        if nkind[a] == "bool" {
+            if ntext[a] == "true" {
+                return always_returns(nnext[a])
+            }
+            if nnext[nnext[a]] >= 0 {
+                return always_returns(nnext[nnext[a]])
+            }
+            return false
+        }
+        if nnext[nnext[a]] < 0 { return false }
+        return always_returns(nnext[a]) &&
+               always_returns(nnext[nnext[a]])
+    }
+    if nkind[i] == "while" {
+        let a = nchild[i]
+        if nkind[a] == "bool" && ntext[a] == "true" {
+            return always_returns(nnext[a])
+        }
+        return false
+    }
+    return false
+}
+
 fn lower_program(prog: int) {
     let mut i = 0
     while i < 35 { push(rt, label_new()) i += 1 }
@@ -1869,6 +1994,9 @@ fn lower_program(prog: int) {
     build_name_indexes()
     let entry = native_fn("main")
     if fn_counts[entry] != 0 { fail_native("main expects no parameters") }
+    if fn_types[entry] != 1 && fn_types[entry] != 7 {
+        fail_native("main return type")
+    }
     let init = label_new()
     emit_mov_load_mem(rax, rsp, 0)
     emit_mov_store_rip_add(rax, rt[0], 16)
@@ -1889,6 +2017,7 @@ fn lower_program(prog: int) {
             g += 1
             init_global = g
             let t = expr_native(nchild[i])
+            if t == 7 { fail_native("void value") }
             global_k[g] = t
             emit_mov_store_rip_add(rax, rt[0], 64 + g * 8)
         }
@@ -1913,6 +2042,9 @@ fn lower_program(prog: int) {
             }
             cur_ret = fn_types[id]
             stmt_native(p)
+            if cur_ret != 7 && !always_returns(p) {
+                fail_native("missing return " + ntext[i])
+            }
             close_frame(patch)
         }
         i = nnext[i]

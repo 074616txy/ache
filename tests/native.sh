@@ -610,6 +610,163 @@ for name in rej-arity rej-get-int rej-set-string rej-set-key-int \
     map_reject "$name"
 done
 echo "PASS native map rejections"
+# The same clean rejection for shapes the checker rejects outside
+# maps: reserved names beyond the dispatched builtins, assignment
+# through an immutable or non-identifier index base, a local
+# shadowing the function it calls, and exit used as a value.
+cat >rej-reserved-lower.ache <<'EOF'
+fn lower(s: string) -> string {
+    return "X"
+}
+fn main() {
+    print(lower("a"))
+}
+EOF
+cat >rej-reserved-local.ache <<'EOF'
+fn main() {
+    let parse_int = 5
+    print(parse_int)
+}
+EOF
+cat >rej-index-immutable.ache <<'EOF'
+fn main() {
+    let mut m = map_new()
+    map_set(m, "a", 1)
+    let ks = map_keys(m)
+    ks[0] = "z"
+    print(ks[0])
+}
+EOF
+cat >rej-index-temp.ache <<'EOF'
+fn main() {
+    let mut m = map_new()
+    map_set(m, "a", 1)
+    map_keys(m)[0] = "z"
+    print(1)
+}
+EOF
+cat >rej-shadow-call.ache <<'EOF'
+fn f() -> int {
+    return 7
+}
+fn main() {
+    let f = 5
+    print(f())
+}
+EOF
+cat >rej-shadow-main.ache <<'EOF'
+fn main() {
+    let main = 5
+    print(main())
+}
+EOF
+cat >rej-exit-value.ache <<'EOF'
+fn main() {
+    print(exit(3))
+}
+EOF
+for name in rej-reserved-lower rej-reserved-local rej-index-immutable \
+            rej-index-temp rej-shadow-call rej-shadow-main \
+            rej-exit-value; do
+    map_reject "$name"
+done
+echo "PASS native checker-shape rejections"
+# Bool and void are their own kinds, not int: a bool is not a map
+# value or an if condition's int, a void call is not a value, a
+# valued function must return on every path, and main returns int
+# or nothing. The positive shapes below must still compile and run.
+cat >boolvoid.ache <<'EOF'
+fn yes() -> bool {
+    return true
+}
+fn greet() {
+    return print(9)
+}
+fn main() {
+    let mut m = map_new()
+    map_set(m, "a", 1)
+    if map_has(m, "a") && yes() {
+        print(map_get(m, "a"))
+    }
+    print(yes() == true)
+    print(!yes())
+    greet()
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 boolvoid.ache boolvoid.bin
+timeout 30 env -i PATH=/none ./boolvoid.bin >"$tmp/actual.out"
+printf '1\n1\n0\n9\n' | cmp - "$tmp/actual.out"
+echo "PASS native bool and void shapes"
+cat >rej-bool-value.ache <<'EOF'
+fn main() {
+    let mut m = map_new()
+    map_set(m, "a", true)
+}
+EOF
+cat >rej-int-condition.ache <<'EOF'
+fn main() {
+    let mut m = map_new()
+    if map_len(m) {
+        print(1)
+    }
+}
+EOF
+cat >rej-void-value.ache <<'EOF'
+fn g() {
+    print(9)
+}
+fn main() {
+    let x = g()
+    print(x)
+}
+EOF
+cat >rej-void-return-int.ache <<'EOF'
+fn g() {
+    return 5
+}
+fn main() {
+    g()
+}
+EOF
+cat >rej-missing-return.ache <<'EOF'
+fn f() -> string {
+}
+fn main() {
+    print(f())
+}
+EOF
+cat >rej-main-bool.ache <<'EOF'
+fn main() -> bool {
+    return true
+}
+EOF
+for name in rej-bool-value rej-int-condition rej-void-value \
+            rej-void-return-int rej-missing-return rej-main-bool; do
+    map_reject "$name"
+done
+echo "PASS native bool and void rejections"
+# A NUL byte in a file read at runtime traps instead of becoming
+# a string that map keys would conflate with its prefix, and a
+# NUL in source rejects at compile time like the seed.
+cat >nulkey.ache <<'EOF'
+fn main() {
+    let mut m = map_new()
+    let k = read_file("nuldata.bin")
+    map_set(m, k, 42)
+    print(map_len(m))
+}
+EOF
+printf 'a\0b' >nuldata.bin
+timeout 30 env -i PATH=/none ./N3 nulkey.ache nulkey.bin
+status=0
+timeout 30 env -i PATH=/none ./nulkey.bin >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -s "$tmp/out" ]]
+printf 'fn main() { print("a\0b") }\n' >nulsrc.ache
+status=0
+timeout 30 env -i PATH=/none ./N3 nulsrc.ache nulsrc.unsupported \
+    >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -e nulsrc.unsupported ]]
+echo "PASS native NUL byte rejections"
 # Known subset limits must reject cleanly: rc 1, no output file.
 # check/emit now get past the map and string builtins and reject
 # on parse_float, the next unsupported builtin in both files.
@@ -656,13 +813,15 @@ compile_budget() {
     fi
     echo "native quadratic regression: $1 compiled in ${cpu}s CPU (budget $3s)"
 }
-# Many symbols: 8000 functions and 8000 locals, then 100000 lookups
-# of the earliest local and 100000 calls of the last function, the
-# worst case for a linear scan of either table (about 1.6 billion
-# name comparisons). The product prints v0 + v7999 + f0() + f7999().
+# Many symbols: 8000 functions, 32000 globals and 8000 locals, then
+# 100000 lookups of the earliest local and 100000 calls of the last
+# function, the worst case for a linear scan of either table or of
+# the top-level declarations while collecting them. The product
+# prints v0 + v7999 + f0() + f7999().
 awk 'BEGIN {
-    fns = 8000; locals = 8000; refs = 100000; calls = 100000
+    fns = 8000; globals = 32000; locals = 8000; refs = 100000; calls = 100000
     for (i = 0; i < fns; i++) printf "fn f%d()->int{return %d}\n", i, i
+    for (i = 0; i < globals; i++) printf "let g%d=%d\n", i, i
     print "fn main()->int{"
     for (i = 0; i < locals; i++) printf "let v%d=%d\n", i, i
     for (i = 0; i < refs; i++) print "v0"
