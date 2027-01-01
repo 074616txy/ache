@@ -2952,7 +2952,7 @@ check_diff "$T/ache-reject.ache"
 # stays empty), and an index outside 0..arg_count-1 -- negative
 # or past the end -- traps with the exact message, keeping the
 # stdout already written
-printf 'fn main() { print(arg_count()) print(arg(0) == "'"$T"'/ache-arg") print(arg(1)) print(len(arg(2))) print(arg(3)) }\n' > "$T/ache-arg.ache"
+printf 'fn main() { print(arg_count()); print(arg(0) == "'"$T"'/ache-arg") print(arg(1)) print(len(arg(2))) print(arg(3)) }\n' > "$T/ache-arg.ache"
 "$SEED" emit-c "$T/ache-arg.ache" > "$T/ache-arg.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-arg" "$T/ache-arg.c"
 [ "$("$T/ache-arg" hello "" world)" = "4
