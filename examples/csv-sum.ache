@@ -20,9 +20,10 @@
 // csv_parse and friends live in std/csv.ache.
 //
 // Limits, honestly stated:
-// - The sum is a float64 accumulated left to right, so very large
-//   or very precise inputs lose integer precision exactly as a
-//   Python float sum would; there is no decimal or bigint mode.
+// - The sum is a float64 with Neumaier compensation, matching
+//   Python's built-in sum() on floats; very large or very precise
+//   inputs still lose integer precision past 2^53, and there is
+//   no decimal or bigint mode.
 // - Fields like "inf" and "nan" are rejected as non-finite, where
 //   Python's float() would accept them.
 // - Stricter than Python's csv reader, via std/csv.ache: an
@@ -67,6 +68,7 @@ fn main() {
         exit(2)
     }
     let mut total = 0.0
+    let mut compensation = 0.0
     let mut row = 1
     while row < csv_rows(doc) {
         if csv_cols(doc, row) > 0 {
@@ -82,9 +84,15 @@ fn main() {
                        " is not a finite number: " + field)
                 exit(1)
             }
-            total += value
+            let next = total + value
+            if abs(total) >= abs(value) {
+                compensation += (total - next) + value
+            } else {
+                compensation += (value - next) + total
+            }
+            total = next
         }
         row += 1
     }
-    print(str_float(total))
+    print(str_float(total + compensation))
 }

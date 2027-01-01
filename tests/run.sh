@@ -4192,6 +4192,7 @@ csv_cases = [
     ("v", "v\n-1.5\n1.5\n"),
     ("v", "v\n1e3\n2.5e-2\n"),
     ("v", "v\n"),
+    ("v", "v\n" + "0.1\n" * 10),
 ]
 for i, (column, text) in enumerate(csv_cases):
     mine = run([cs_bin, column], text.encode())

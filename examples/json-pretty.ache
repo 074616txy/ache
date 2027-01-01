@@ -28,7 +28,9 @@
 //   value, as in Python.
 // - A \u0000 escape, a lone surrogate escape, a BOM, invalid UTF-8
 //   and nesting deeper than 512 containers are rejected.
-// - The whole input and output are held in memory.
+// - The whole input and output are held in memory. Children are
+//   fetched by index, and json_child walks the sibling list, so a
+//   very wide container costs quadratic time in its width.
 
 let mut pretty_parts = [""]
 
