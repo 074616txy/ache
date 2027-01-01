@@ -797,14 +797,25 @@ let mut nsyms = 0
 // Memo tables for infer and the effect/observable walks, indexed
 // by node and grown lazily to the node count. infer depends on the
 // symbol environment, so its entries carry a generation stamp: an
-// entry is valid only while infer_gen still equals its stamp, and
-// every environment mutation (sym_add, locals_truncate, table
-// registration, globals_visible changes) bumps the generation.
+// entry is valid only while infer_gen still equals its stamp.
+// Permanent environment mutations (table registration,
+// globals_visible changes) move to a fresh generation via
+// infer_gen_bump; locals are a balanced stack, so sym_add saves
+// the outer generation and locals_truncate restores it, keeping
+// entries stored before a match binder valid after it pops.
 // The effect/observable walks read only node kind/text/links,
 // which never change after parsing, so a plain valid bit suffices.
 let mut infer_cache = [0]
 let mut infer_stamp = [0]
 let mut infer_gen = 1
+// Generation values come from this monotonic counter and are
+// never reused; infer_epoch advances on permanent table
+// mutations so a local scope never restores past one.
+let mut infer_gen_counter = 1
+let mut infer_epoch = 0
+// Per-local saved infer generation/epoch, parallel to sym_name.
+let mut sym_saved_gen = [0]
+let mut sym_saved_epoch = [0]
 let mut eff_cache = [0]
 let mut eff_valid = [0]
 let mut obs_cache = [0]
@@ -934,9 +945,26 @@ fn local_find(name: string) -> int {
     return 0
 }
 
+// Permanent table mutation: fresh generation, epoch advances so
+// no enclosing local scope restores past it.
+fn infer_gen_bump() {
+    infer_epoch += 1
+    infer_gen_counter += 1
+    infer_gen = infer_gen_counter
+}
+
 fn locals_truncate(saved: int) {
     if nsyms > saved {
-        infer_gen += 1
+        // Popping restores the outer tables exactly, so restore the
+        // generation saved by the earliest popped local too --
+        // unless a permanent mutation advanced the epoch while it
+        // was live.
+        if sym_saved_epoch[saved + 1] == infer_epoch {
+            infer_gen = sym_saved_gen[saved + 1]
+        } else {
+            infer_gen_counter += 1
+            infer_gen = infer_gen_counter
+        }
     }
     while nsyms > saved {
         map_set(sym_idx, sym_name[nsyms], sym_prev[nsyms])
@@ -945,7 +973,14 @@ fn locals_truncate(saved: int) {
 }
 
 fn sym_add(name: string, ty: int, tname: string, mut_flag: int) {
-    infer_gen += 1
+    // Balanced scope push: save the outer generation/epoch on the
+    // new entry and move to a fresh generation; locals_truncate
+    // restores the saved one, so entries stored before this local
+    // (e.g. the left spine around a match) stay valid after it pops.
+    let saved_gen = infer_gen
+    let saved_epoch = infer_epoch
+    infer_gen_counter += 1
+    infer_gen = infer_gen_counter
     let prev = local_find(name)
     nsyms += 1
     if nsyms == len(sym_name) {
@@ -955,6 +990,8 @@ fn sym_add(name: string, ty: int, tname: string, mut_flag: int) {
         push(sym_mut, mut_flag)
         push(sym_id, 0)
         push(sym_prev, prev)
+        push(sym_saved_gen, saved_gen)
+        push(sym_saved_epoch, saved_epoch)
     } else {
         sym_name[nsyms] = name
         sym_ty[nsyms] = ty
@@ -962,6 +999,8 @@ fn sym_add(name: string, ty: int, tname: string, mut_flag: int) {
         sym_mut[nsyms] = mut_flag
         sym_id[nsyms] = 0
         sym_prev[nsyms] = prev
+        sym_saved_gen[nsyms] = saved_gen
+        sym_saved_epoch[nsyms] = saved_epoch
     }
     map_set(sym_idx, name, nsyms)
 }
@@ -1497,7 +1536,7 @@ fn register_structs(prog: int) {
     }
     // Struct/enum/field/variant tables are complete; invalidate
     // any infer entries from before registration.
-    infer_gen += 1
+    infer_gen_bump()
 }
 
 fn fn_arity(name: string) -> int {
@@ -3155,7 +3194,7 @@ fn check_global_init_reach(init: int, gi: int) {
 
 fn check_program(prog: int) {
     globals_visible = 0
-    infer_gen += 1
+    infer_gen_bump()
     locals_truncate(0)
     let mut c = nchild[prog]
     while c >= 0 {
@@ -3301,7 +3340,7 @@ fn check_program(prog: int) {
     }
     // Global and function tables are complete; invalidate any
     // infer entries from before registration.
-    infer_gen += 1
+    infer_gen_bump()
     // Global initializers run in source order at the top of main, so
     // each may reference earlier globals but not later ones.
     let mut gi = 1
@@ -3322,7 +3361,7 @@ fn check_program(prog: int) {
             globals_visible = gi - 1
             // Visibility widened and the previous global's type
             // was recorded since the last initializer was checked.
-            infer_gen += 1
+            infer_gen_bump()
             check_expr(nchild[c])
             if infer(nchild[c]) == 4 {
                 check_die("cannot bind a void value to", ntext[c])
@@ -3347,7 +3386,7 @@ fn check_program(prog: int) {
         if nkind[c] == "fn" {
             locals_truncate(0)
             globals_visible = len(g_name) - 1
-            infer_gen += 1
+            infer_gen_bump()
             cur_ret_ty = 5
             cur_ret_name = ""
             let fi = fn_find(ntext[c])
@@ -3469,7 +3508,7 @@ fn w_sym_name(name: string, id: int) {
 fn reset_locals() {
     locals_truncate(0)
     globals_visible = len(g_name) - 1
-    infer_gen += 1
+    infer_gen_bump()
 }
 
 fn fn_ret_ty(name: string) -> int {
