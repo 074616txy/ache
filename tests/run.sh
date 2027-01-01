@@ -6844,7 +6844,7 @@ for pe_m in lex parse check emit; do
 done
 rm -f "$pe_nul"
 pe_big=$(printf "$T/ache-pe-big\033.ache")
-{ printf '//'; head -c 2000 /dev/zero | tr '\0' x; printf '\nfn main() {}\n'; } > "$pe_big"
+{ printf "//'; head -c 2000 /dev/zero | tr '\0' x; printf '\nfn main() {}\n"; } > "$pe_big"
 pe_rc=0; ACHE_MAX_SOURCE_BYTES=1024 "$SEED" check "$pe_big" > $T/ache-pe.out 2> $T/ache-pe.err || pe_rc=$?
 [ $pe_rc -eq 2 ] && [ "$(cat $T/ache-pe.err)" = "$T/ache-pe-big\x1b.ache: source too large (limit 1024 bytes)" ] || { echo "FAIL path-esc seed too large rc=$pe_rc"; exit 1; }
 for pe_m in lex parse check emit; do
@@ -6859,7 +6859,7 @@ pe_expect "info bad magic" 1 "$T/ache-pe-mod\x1b.acheb: not an ache module (bad 
 rm -f "$pe_mod"
 pe_link=$(printf "$T/ache-pe-link\033.acheb")
 ln -sf $T/ache-pe-target "$pe_link"
-pe_expect "pack symlink" 2 'pack: $T/ache-pe-link\x1b.acheb is a symlink; refusing to replace it' "$SEED" pack examples/fib.ache "$pe_link"
+pe_expect "pack symlink" 2 "pack: $T/ache-pe-link\x1b.acheb is a symlink; refusing to replace it" "$SEED" pack examples/fib.ache "$pe_link"
 rm -f "$pe_link"
 pe_out=$(printf "$T/ache-pe-out\033.acheb")
 rm -f "$pe_out"
@@ -6880,7 +6880,7 @@ cc -O2 -Wall -Wextra -Werror -o $T/ache-pe-ld $T/ache-pe-ld.c
 pe_expect "runtime cannot open directory" 2 "cannot open directory $pe_esc_want" $T/ache-pe-ld "$pe_esc"
 # elf demo cannot-write surface.
 pe_elf=$(printf "$T/ache-pe-nodir\033/x")
-pe_expect "elf cannot write" 2 'error: cannot write $T/ache-pe-nodir\x1b/x' $T/ache-elf "$pe_elf"
+pe_expect "elf cannot write" 2 "error: cannot write $T/ache-pe-nodir\x1b/x" $T/ache-elf "$pe_elf"
 echo "PASS path escaping in diagnostics"
 
 # Echo rendering: map keys and quoted token/name text use the
