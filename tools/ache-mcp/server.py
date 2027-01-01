@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from convert import convert_python, BUILTINS  # noqa: E402
 from convert_js import convert_javascript  # noqa: E402
 from convert_go import convert_go  # noqa: E402
+from convert_rust import convert_rust  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", ".."))
@@ -87,17 +88,19 @@ def tool_convert_library(a):
     lang = (a.get("language") or "").lower()
     code = a.get("code") or ""
     if lang not in ("python", "py", "javascript", "js",
-                    "go", "golang"):
+                    "go", "golang", "rust", "rs"):
         return {"ok": False, "ache_code": None, "diagnostics": [{
             "line": 0, "code": "unsupported-language",
             "message": "language %r is not supported yet; "
-                       "supported: python, javascript, go"
+                       "supported: python, javascript, go, rust"
                        % lang}]}
     t0 = time.perf_counter()
     if lang in ("javascript", "js"):
         convert = convert_javascript
     elif lang in ("go", "golang"):
         convert = convert_go
+    elif lang in ("rust", "rs"):
+        convert = convert_rust
     else:
         convert = convert_python
     r = convert(code, a.get("name") or "library")
@@ -274,7 +277,16 @@ REFERENCE = {
              "missing map key, chr out of range: print a message "
              "to stderr and exit 1. IO/usage errors exit 2.",
     "conversion": "convert_library supports Python, "
-                  "JavaScript, and Go. Go: typed functions and "
+                  "JavaScript, Go, and Rust. Rust: typed "
+                  "functions, struct+impl methods (&mut self "
+                  "writeback), enums/match, internal "
+                  "Vec<i64>/Vec<String> and "
+                  "HashMap<String, i64>, println!/format! "
+                  "subset, release overflow wrapping, "
+                  "checked_* refused, HashMap iteration "
+                  "refused (map-order); generics, traits, "
+                  "closures, iterators, lifetimes, async, "
+                  "unsafe refused. Go: typed functions and "
                   "value-receiver methods, structs, internal "
                   "[]int/[]string slices and map[string]int, "
                   "fmt/strings/strconv/sort/math subsets, "
@@ -290,7 +302,7 @@ REFERENCE = {
                   "internal arrays, template literals, Math.* and "
                   "string methods mapped, === required (loose "
                   "equality refused), JS number/bool printing "
-                  "preserved. Both refuse with per-line "
+                  "preserved. All refuse with per-line "
                   "diagnostics rather than guessing.",
 }
 
@@ -312,6 +324,47 @@ def tool_differential_test(a):
         return {"ok": False, "stage": "convert",
                 "diagnostics": conv["diagnostics"]}
     with tempfile.TemporaryDirectory(prefix="ache-mcp-") as d:
+        if lang in ("rust", "rs"):
+            rustc = os.environ.get("ACHE_RUSTC") or \
+                shutil.which("rustc")
+            if not rustc or not os.access(rustc, os.X_OK):
+                return {"ok": False, "stage": "runtime",
+                        "diagnostics": [{
+                            "line": 0,
+                            "code": "runtime-unavailable",
+                            "message": "rustc not found on "
+                                       "PATH; cannot "
+                                       "differential-test rust "
+                                       "(set ACHE_RUSTC)"}]}
+            orig_path = os.path.join(d, "main.rs")
+            exe_path = os.path.join(d, "orig")
+            with open(orig_path, "w") as f:
+                f.write(code)
+            comp = run_limited(
+                [rustc, "--edition=2021", "-O", "-C",
+                 "overflow-checks=off", orig_path, "-o", exe_path],
+                timeout=60, cwd=d, as_limit=8 << 30)
+            if comp["rc"] != 0:
+                return {"ok": False, "stage": "runtime",
+                        "diagnostics": [{
+                            "line": 0,
+                            "code": "rustc-compile-failed",
+                            "message": comp["stderr"][:2000]}],
+                        "ache_code": conv["ache_code"]}
+            argv = [exe_path]
+            orig = run_limited(argv, timeout=30, cwd=d)
+            conv_run = tool_run_ache({"code": conv["ache_code"]})
+            same = orig["stdout"] == conv_run.get("stdout") and \
+                orig["rc"] == conv_run.get("rc")
+            return {"ok": same, "identical": same,
+                    "original": {"rc": orig["rc"],
+                                 "stdout": orig["stdout"],
+                                 "stderr": orig["stderr"]},
+                    "converted": {"rc": conv_run.get("rc"),
+                                  "stdout": conv_run.get("stdout"),
+                                  "stderr": conv_run.get("stderr")},
+                    "ache_code": conv["ache_code"],
+                    "convert_ms": conv["convert_ms"]}
         if lang in ("go", "golang"):
             go = os.environ.get("ACHE_GO") or shutil.which("go")
             if not go:
@@ -378,7 +431,7 @@ TOOLS = [
      "Returns Ache code or per-line diagnostics for constructs that "
      "cannot be converted provably. Never guesses.",
      {"language": {"type": "string",
-                   "description": "Source language: python, javascript, or go"},
+                   "description": "Source language: python, javascript, go, or rust"},
       "code": {"type": "string", "description": "Full source code"},
       "name": {"type": "string", "description": "Library name"}},
      ["language", "code"], tool_convert_library),
