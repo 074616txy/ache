@@ -995,6 +995,7 @@ let mut fld_ty = [0]
 let mut fld_owner = [""]
 let mut fld_aux = [""]
 let mut var_name = [""]
+let mut var_owner = [""]
 let mut var_ty = [0]
 let mut var_tag = [0]
 let mut fn_node = [0]
@@ -1831,6 +1832,7 @@ fn register_structs(prog: int) {
                     pt = decl_type_ty(nchild[p])
                 }
                 push(var_name, ntext[p])
+                push(var_owner, ntext[c])
                 push(var_ty, pt)
                 push(var_tag, tag)
                 map_set(var_idx, ntext[c] + "." + ntext[p], len(var_name) - 1)
