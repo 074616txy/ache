@@ -1862,6 +1862,28 @@ check_diff "$T/ache-fieldsarity.ache"
 printf 'fn fields(s: string) -> int { return 1 }\nfn main() { print(fields("a")) }\n' > "$T/ache-fieldsreserved.ache"
 expect_fail 1 "fields redefinition accepted" "$SEED" check "$T/ache-fieldsreserved.ache" 2>/dev/null
 check_diff "$T/ache-fieldsreserved.ache"
+# split parts share one copied buffer, terminated in place: empty
+# pieces, a trailing separator, overlapping and multi-byte
+# separators, an empty separator, and parts used after the array
+# is mutated must all read exactly as the per-part copies did.
+printf '%s\n' 'fn main() { print(join(split("a,,b,", ","), "|")) print(len(split("a,,b,", ","))) print(join(split("aaa", "aa"), "|")) print(join(split("xxxx", "xx"), "|")) print(join(split("abc", ""), "|")) print(len(split("", "x"))) print(join(split("aXXbXXc", "XX"), "|")) let mut ps = split("one,two,three", ",") ps[1] = "TWO" push(ps, "four") print(join(ps, "-")) print(len(ps[0]) + len(ps[2])) let big = split(repeat("ab,cd,", 5000), ",") print(len(big)) print(big[9999]) print(big[10000] == "") print(join(fields("  a\rb\tc  d "), "|")) }' > "$T/ache-splitparts.ache"
+"$SEED" emit-c "$T/ache-splitparts.ache" > "$T/ache-splitparts.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-splitparts" "$T/ache-splitparts.c"
+[ "$("$T/ache-splitparts")" = "a||b|
+4
+|a
+||
+abc
+0
+a|b|c
+one-TWO-three-four
+8
+10001
+cd
+1
+a|b|c|d" ] || { echo "FAIL split/fields shared buffer"; exit 1; }
+check_diff "$T/ache-splitparts.ache"
+emit_diff "$T/ache-splitparts.ache"
 # for over an array snapshots the elements at entry: pushing inside
 # the body does not extend the iteration (and cannot make it endless),
 # and no other mutation in the body changes what the loop sees either.
