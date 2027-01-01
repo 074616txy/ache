@@ -11,9 +11,11 @@ Please report vulnerabilities privately using GitHub's private
 vulnerability reporting on the Security tab of `ache-lang/ache`,
 if that channel is available.
 
-If that channel is unavailable, open a regular issue asking for a
-private contact. Do not post exploit details, proof-of-concept code,
-or other sensitive information in a public issue.
+If that channel is unavailable, open an issue with the "Security
+contact request" template asking for a private contact. (Blank
+issues are disabled, and the bug report template is not the place
+for this.) Do not post exploit details, proof-of-concept code, or
+other sensitive information in a public issue.
 
 A useful report includes the commit hash, the exact command, a
 minimal input file (source or `.acheb`), what happened, what you

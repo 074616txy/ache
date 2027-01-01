@@ -27,6 +27,13 @@ A green run ends with `ALL TESTS PASS`. Run it before every commit
 and before opening a pull request; a commit with red tests does
 not land.
 
+Both suites build into a per-run scratch directory under `TMPDIR`
+(or `/tmp` when it is unset) and run the binaries they build there,
+so `TMPDIR` must be on an exec-capable filesystem with room to
+spare. If it points at a `noexec` mount (or a nearly full one),
+the suites fail for environmental reasons; point `TMPDIR` at an
+exec-capable directory and rerun.
+
 ### Native tests (opt-in)
 
 The native subset bootstrap needs Linux x86-64, so it is not part

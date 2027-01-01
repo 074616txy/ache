@@ -5,6 +5,13 @@
 # ache build <file.ache> [-o <output>], --help and --version.
 # Linux x86-64 only.
 set -euo pipefail
+# A relative TMPDIR is relative to the caller's directory, not
+# the repository root we cd to below; pin it absolute first, or
+# mktemp would create the scratch inside the checkout (or fail).
+case ${TMPDIR:-} in
+    ''|/*) ;;
+    *) TMPDIR=$PWD/$TMPDIR ;;
+esac
 cd -- "$(dirname -- "$0")/.."
 root=$PWD
 if [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
@@ -16,6 +23,11 @@ tmp=$(mktemp -d)
 # or every later "$tmp/..." and the cleanup resolve inside $w.
 tmp=$(cd -- "$tmp" && pwd)
 trap 'rc=$?; rm -rf -- "$tmp" || true; exit "$rc"' EXIT
+# Signal traps only normalize the status to 128+signal; the EXIT
+# trap does the cleanup either way (same as tests/run.sh).
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 w=$tmp/work
 mkdir "$w"
 # The entry marker must occur exactly once, with main right
