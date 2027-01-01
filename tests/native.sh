@@ -40,6 +40,96 @@ timeout 30 env -i PATH=/none ./N2 native.ache N3
 cmp N1 N2
 cmp N2 N3
 echo "PASS native fixed point: three identical generations"
+# The output must be new, as the usage says: an existing output
+# (regular file, fifo, device, directory), a standard-stream
+# name, or the input itself is refused before anything is read
+# or written. The native write_bytes O_EXCL open already
+# refused these with a generic runtime trap, and the C-built
+# bootstrap generation truncated instead -- hanging on a fifo,
+# reporting success for /dev/null, dumping the ELF image to
+# /dev/stdout, and replacing the source when input == output.
+# All are IO errors (exit 2) with no binary on stdout, and the
+# source survives. A new output still compiles and runs.
+cat >outguard.ache <<'EOF'
+fn main() -> int {
+    print("guard")
+    return 0
+}
+EOF
+mkfifo outguard.fifo
+mkdir outguard.dir
+printf 'old\n' >outguard.old
+for out in outguard.fifo /dev/null /dev/stdout /dev/stderr \
+           outguard.dir outguard.old; do
+    status=0
+    timeout 30 env -i PATH=/none ./N3 outguard.ache "$out" \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 2 && ! -s "$tmp/out" ]]
+    grep -Fxq "error: output already exists: $out" "$tmp/err"
+done
+printf 'old\n' | cmp - outguard.old
+status=0
+timeout 30 env -i PATH=/none ./N3 outguard.ache outguard.ache \
+    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 2 && ! -s "$tmp/out" ]]
+grep -Fxq "error: output is the input file: outguard.ache" "$tmp/err"
+grep -Fq 'print("guard")' outguard.ache
+timeout 30 env -i PATH=/none ./N3 outguard.ache outguard.bin
+timeout 30 env -i PATH=/none ./outguard.bin >"$tmp/actual.out"
+printf 'guard\n' | cmp - "$tmp/actual.out"
+echo "PASS native output path guard"
+# The stat probes the guard uses are native builtins now, with
+# the C backend's contract: follow symlinks, a missing path or
+# broken symlink is false (or -1 for size), never a trap.
+printf 'abcde' >statprobe.txt
+mkdir statprobe.dir
+mkfifo statprobe.fifo
+ln -s statprobe.txt statprobe.link
+ln -s no-such-target statprobe.broken
+cat >statprobe.ache <<'EOF'
+fn main() -> int {
+    print(file_exists("statprobe.txt"))
+    print(is_file("statprobe.txt"))
+    print(is_dir("statprobe.txt"))
+    print(file_size("statprobe.txt"))
+    print(file_exists("statprobe.dir"))
+    print(is_dir("statprobe.dir"))
+    print(is_file("statprobe.dir"))
+    print(file_size("statprobe.dir"))
+    print(file_exists("statprobe.fifo"))
+    print(is_file("statprobe.fifo"))
+    print(is_dir("statprobe.fifo"))
+    print(file_size("statprobe.fifo"))
+    print(file_exists("statprobe.link"))
+    print(is_file("statprobe.link"))
+    print(file_size("statprobe.link"))
+    print(file_exists("statprobe.broken"))
+    print(is_file("statprobe.broken"))
+    print(file_size("statprobe.broken"))
+    print(file_exists("statprobe.missing"))
+    print(file_size("statprobe.missing"))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 statprobe.ache statprobe.bin
+"$tmp/seed" emit-c statprobe.ache >statprobe.c
+cc -O1 statprobe.c -o statprobe.ref
+timeout 30 env -i PATH=/none ./statprobe.bin >"$tmp/actual.out"
+timeout 30 env -i PATH=/none ./statprobe.ref >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+printf '1\n1\n0\n5\n1\n1\n0\n-1\n1\n0\n0\n-1\n1\n1\n5\n0\n0\n-1\n0\n-1\n' \
+    | cmp - "$tmp/actual.out"
+for src in 'fn main() -> int { print(file_exists()) return 0 }' \
+           'fn main() -> int { print(is_file("a", "b")) return 0 }' \
+           'fn main() -> int { print(file_size(3)) return 0 }'; do
+    printf '%s\n' "$src" >statbad.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 statbad.ache statbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e statbad.unsupported && ! -s "$tmp/out" ]]
+    grep -Eq '^native subset: .+' "$tmp/err"
+done
+echo "PASS native stat probes against C reference"
 # Differential: native lex/parse against the seed.
 for op in lex parse; do
     timeout 30 env -i PATH=/none ./N3 "$op.ache" "$op.bin"
