@@ -3556,20 +3556,6 @@ static int is_builtin_name(const char *s, size_t n) {
         case 15: return !memcmp(s, "make_executable", 15);
         default: return 0;
     }
-    static const char *names[] = {
-        "print","len","push","pop","remove_at","insert","clear","truncate","swap","read_file","write_file","arg","arg_count",
-        "byte_at","slice","eprint","exit","map_new","map_get","map_has",
-        "map_set","map_len","join","split","chr","str","parse_int",
-        "starts_with","contains","index_of","last_index_of","index_of_from","count","is_digit","is_alpha","is_space","is_nan","is_inf","is_finite","floor","ceil","sqrt","ends_with","replace","repeat","trim","trim_chars","pad_left","pad_right","upper","lower","map_keys","parse_float","str_float","fields",
-        "env_get","env_has","append_file","sort","read_line","read_stdin",
-        "write_bytes","make_executable","now_ms","monotonic_ms","sleep_ms",
-        "abs","min","max","clamp","signum","pow_int","capitalize","is_alnum","sort_strings","reverse","list_dir",
-        "path_join","path_dir","path_base","path_ext","path_stem",
-        "to_bytes","from_bytes","file_exists","is_dir","is_file","file_size","mkdir","remove_file","rename_file",0
-    };
-    for (int i = 0; names[i]; i++)
-        if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
-    return 0;
 }
 static int block_returns(int idx);
 /* A literal true/false condition, spelled as the parser stores it. */
