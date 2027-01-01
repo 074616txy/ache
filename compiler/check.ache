@@ -1070,7 +1070,7 @@ fn child_at(idx: int, k: int) -> int {
 
 fn builtin_ret(name: string) -> int {
     if name == "len" || name == "arg_count" || name == "byte_at" ||
-       name == "map_len" || name == "map_get" || name == "map_get_or" || name == "parse_int" || name == "parse_int_or"
+       name == "map_len" || name == "map_get" || name == "map_get_or" || name == "parse_int" || name == "parse_int_or" ||
        name == "now_ms" || name == "monotonic_ms" || name == "file_size" ||
        name == "index_of" || name == "last_index_of" ||
        name == "index_of_from" || name == "count" ||
