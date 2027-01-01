@@ -1,0 +1,539 @@
+// Ache formatter, written in Ache.
+//
+// Token-stream formatter: it lexes the file (comments kept as
+// tokens), then re-renders it with canonical indentation and
+// token spacing. The author's line breaks are preserved -- a
+// newline is not a statement terminator in Ache and the parser
+// is greedy across lines, so joining or splitting lines could
+// change what the program means. What fmt does normalize:
+// 4-space indent by brace depth, spacing around operators,
+// blank lines collapsed to at most one (none at the start or
+// end of the file, none right after { or before }), trailing
+// whitespace, CRLF/CR line endings to LF, and exactly one
+// final newline. String and number spellings are emitted
+// verbatim, comments are preserved verbatim and reindented.
+//
+// Constructs it cannot prove safe are refused with a
+// diagnostic and no output: lex errors, unbalanced
+// delimiters, and comments inside parentheses or brackets.
+//
+// Usage: fmt [--check] <file>
+//   default   formatted source to stdout
+//   --check   silent; exit 1 if the file is not formatted
+
+let mut tkind = [""]
+let mut ttext = [""]
+let mut tline = [0]
+let mut trole = [""]
+
+fn is_ident_start(c: int) -> bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn is_keyword(w: string) -> bool {
+    let kws = ["fn", "let", "mut", "if", "else", "while", "for", "in",
+        "return", "use", "struct", "enum", "match", "true",
+        "false", "nil", "break", "continue"]
+    for k in kws {
+        if k == w {
+            return true
+        }
+    }
+    return false
+}
+
+fn emit(kind: string, line: int, text: string) {
+    push(tkind, kind)
+    push(ttext, text)
+    push(tline, line)
+    push(trole, "")
+}
+
+fn lex_all(src: string) {
+    let n = len(src)
+    let mut i = 0
+    let mut line = 1
+    let mut col = 1
+    // The seed rejects a NUL byte anywhere, even inside a
+    // string or comment; match it before anything else.
+    while i < n {
+        if byte_at(src, i) == 0 {
+            eprint("error: NUL byte in input")
+            exit(1)
+        }
+        i += 1
+    }
+    i = 0
+    if n >= 3 && byte_at(src, 0) == 239 && byte_at(src, 1) == 187 &&
+        byte_at(src, 2) == 191 {
+        i = 3
+    }
+    while i < n {
+        let c = byte_at(src, i)
+        if c == 10 {
+            i += 1
+            line += 1
+            col = 1
+        } else if c == 13 {
+            i += 1
+            if i < n && byte_at(src, i) == 10 {
+                i += 1
+            }
+            line += 1
+            col = 1
+        } else if c == 32 || c == 9 {
+            i += 1
+            col += 1
+        } else if c == 47 && i + 1 < n && byte_at(src, i + 1) == 47 {
+            let start = i
+            while i < n && byte_at(src, i) != 10 && byte_at(src, i) != 13 {
+                i += 1
+                col += 1
+            }
+            emit("COMMENT", line, slice(src, start, i))
+        } else if is_ident_start(c) {
+            let start = i
+            while i < n && (is_ident_start(byte_at(src, i)) ||
+                is_digit(byte_at(src, i))) {
+                i += 1
+                col += 1
+            }
+            let word = slice(src, start, i)
+            if is_keyword(word) {
+                emit("KW", line, word)
+            } else {
+                emit("IDENT", line, word)
+            }
+        } else if is_digit(c) {
+            let start = i
+            let scol = col
+            let mut is_float = false
+            if c == 48 && i + 1 < n &&
+                (byte_at(src, i + 1) == 120 || byte_at(src, i + 1) == 88) {
+                i += 2
+                col += 2
+                let mut digits = 0
+                while i < n && (is_hex_digit(byte_at(src, i)) ||
+                    byte_at(src, i) == 95) {
+                    if byte_at(src, i) != 95 {
+                        digits += 1
+                    }
+                    i += 1
+                    col += 1
+                }
+                if digits == 0 {
+                    eprint("error " + str(line) + ":" + str(scol) +
+                        " invalid hex literal")
+                    exit(1)
+                }
+            } else {
+                while i < n && (is_digit(byte_at(src, i)) ||
+                    byte_at(src, i) == 95) {
+                    i += 1
+                    col += 1
+                }
+                if i + 1 < n && byte_at(src, i) == 46 &&
+                    is_digit(byte_at(src, i + 1)) {
+                    is_float = true
+                    i += 1
+                    col += 1
+                    while i < n && is_digit(byte_at(src, i)) {
+                        i += 1
+                        col += 1
+                    }
+                }
+                if i < n && (byte_at(src, i) == 101 ||
+                    byte_at(src, i) == 69) {
+                    let mut j = i + 1
+                    if j < n && (byte_at(src, j) == 43 ||
+                        byte_at(src, j) == 45) {
+                        j += 1
+                    }
+                    if j < n && is_digit(byte_at(src, j)) {
+                        is_float = true
+                        col += j - i
+                        i = j
+                        while i < n && (is_digit(byte_at(src, i)) ||
+                            byte_at(src, i) == 95) {
+                            i += 1
+                            col += 1
+                        }
+                    }
+                }
+            }
+            if is_float {
+                emit("FLOAT", line, slice(src, start, i))
+            } else {
+                emit("INT", line, slice(src, start, i))
+            }
+        } else if c == 34 {
+            let start = i
+            let scol = col
+            i += 1
+            col += 1
+            let mut closed = false
+            while i < n && !closed {
+                if byte_at(src, i) == 10 {
+                    i = n
+                } else if byte_at(src, i) == 92 {
+                    if i + 1 < n && byte_at(src, i + 1) != 10 {
+                        let e = byte_at(src, i + 1)
+                        if e != 110 && e != 116 && e != 114 && e != 92 &&
+                            e != 34 {
+                            eprint("error " + str(line) + ":" + str(col) +
+                                " invalid escape sequence")
+                            exit(1)
+                        }
+                        i += 2
+                        col += 2
+                    } else {
+                        i = n
+                    }
+                } else {
+                    if byte_at(src, i) == 34 {
+                        closed = true
+                    }
+                    i += 1
+                    col += 1
+                }
+            }
+            if!closed {
+                eprint("error " + str(line) + ":" + str(scol) +
+                    " unterminated string")
+                exit(1)
+            }
+            emit("STRING", line, slice(src, start, i))
+        } else {
+            let scol = col
+            let mut two = ""
+            if i + 1 < n {
+                two = slice(src, i, i + 2)
+            }
+            let ops2 = ["==", "!=", "<=", ">=", "&&", "||", "->", "=>",
+                "?.", "..", "+=", "-=", "*=", "/=", "%=", "<<",
+                ">>"]
+            let mut matched = false
+            for op in ops2 {
+                if op == two {
+                    matched = true
+                }
+            }
+            if matched {
+                emit("OP", line, two)
+                i += 2
+                col += 2
+            } else if contains("(){}[],:;.=<>+-*/%!?|&^~", chr(c)) {
+                emit("OP", line, chr(c))
+                i += 1
+                col += 1
+            } else {
+                eprint("error " + str(line) + ":" + str(scol) +
+                    " unexpected character")
+                exit(1)
+            }
+        }
+    }
+}
+
+fn is_wordlike(kind: string) -> bool {
+    return kind == "IDENT" || kind == "KW" || kind == "INT" ||
+        kind == "FLOAT" || kind == "STRING"
+}
+
+fn value_ending(i: int) -> bool {
+    let kind = tkind[i]
+    let text = ttext[i]
+    if kind == "IDENT" || kind == "INT" || kind == "FLOAT" ||
+        kind == "STRING" {
+        return true
+    }
+    if kind == "KW" {
+        return text == "true" || text == "false" || text == "nil" ||
+            text == "break" || text == "continue"
+    }
+    return text == ")" || text == "]" || text == "?" ||
+        trole[i] == "lambda-close"
+}
+
+fn is_binary_op(text: string) -> bool {
+    let ops = ["+", "-", "*", "/", "%", "<<", ">>", "<", ">", "<=",
+        ">=", "==", "!=", "&", "^", "&&", "||", "=", "+=",
+        "-=", "*=", "/=", "%=", "->", "=>"]
+    for op in ops {
+        if op == text {
+            return true
+        }
+    }
+    return false
+}
+
+// Classify -, !, ~ and | by context: unary vs binary, lambda
+// pipes vs bitwise-or. An expect-operand state machine over
+// the token stream; comments do not disturb it.
+fn classify() {
+    let mut expect_operand = true
+    let mut lambda_params = 0
+    let mut i = 1
+    while i < len(tkind) {
+        let kind = tkind[i]
+        let text = ttext[i]
+        if kind == "COMMENT" {
+            i += 1
+        } else if text == "|" && lambda_params > 0 &&
+            (value_ending(i - 1) || trole[i - 1] == "lambda-open") {
+            trole[i] = "lambda-close"
+            lambda_params -= 1
+            expect_operand = true
+            i += 1
+        } else if text == "|" && expect_operand {
+            trole[i] = "lambda-open"
+            lambda_params += 1
+            expect_operand = true
+            i += 1
+        } else if (text == "-" || text == "!" || text == "~") &&
+            expect_operand {
+            trole[i] = "unary"
+            expect_operand = true
+            i += 1
+        } else if is_binary_op(text) || text == "|" {
+            trole[i] = "binary"
+            expect_operand = true
+            i += 1
+        } else if value_ending(i) {
+            expect_operand = false
+            i += 1
+        } else {
+            expect_operand = true
+            i += 1
+        }
+    }
+}
+
+// Joining two tokens must never retokenize: force a space if
+// the boundary would form a two-char operator, a comment, or
+// merge word/number characters.
+fn relex_hazard(prev: string, cur: string) -> bool {
+    if len(prev) == 0 || len(cur) == 0 {
+        return false
+    }
+    let a = byte_at(prev, len(prev) - 1)
+    let b = byte_at(cur, 0)
+    let pair = chr(a) + chr(b)
+    let ops2 = ["==", "!=", "<=", ">=", "&&", "||", "->", "=>", "?.",
+        "..", "+=", "-=", "*=", "/=", "%=", "<<", ">>", "//"]
+    for op in ops2 {
+        if op == pair {
+            return true
+        }
+    }
+    let a_word = is_ident_start(a) || is_digit(a)
+    let b_word = is_ident_start(b) || is_digit(b)
+    if a_word && b_word {
+        return true
+    }
+    if is_digit(a) && b == 46 && len(cur) > 1 &&
+        is_digit(byte_at(cur, 1)) {
+        return true
+    }
+    return false
+}
+
+fn space_between(p: int, c: int) -> bool {
+    let pk = tkind[p]
+    let ck = tkind[c]
+    let pt = ttext[p]
+    let ct = ttext[c]
+    let mut space = false
+    if ck == "COMMENT" {
+        space = true
+    } else if ct == "," || ct == ";" || ct == ")" || ct == "]" {
+        space = false
+    } else if ct == "}" {
+        space = pt != "{"
+    } else if pt == "(" || pt == "[" || pt == "." || pt == "?." {
+        space = false
+    } else if pt == "{" {
+        space = ct != "}"
+    } else if ct == "." || ct == "?." || ct == "?" || ct == ".." ||
+        pt == ".." {
+        space = false
+    } else if ct == ":" {
+        space = false
+    } else if pt == ":" || pt == "," || pt == ";" {
+        space = true
+    } else if trole[c] == "lambda-close" {
+        space = false
+    } else if trole[p] == "lambda-open" {
+        space = false
+    } else if trole[p] == "lambda-close" {
+        space = true
+    } else if ct == "(" || ct == "[" {
+        if value_ending(p) {
+            space = false
+        } else if trole[p] == "unary" {
+            space = false
+        } else {
+            space = true
+        }
+    } else if ct == "{" {
+        space = true
+    } else if trole[c] == "binary" || trole[p] == "binary" {
+        space = true
+    } else if trole[p] == "unary" {
+        space = false
+    } else if is_wordlike(pk) && is_wordlike(ck) {
+        space = true
+    } else if pt == "}" {
+        space = true
+    }
+    if!space && relex_hazard(pt, ct) {
+        space = true
+    }
+    return space
+}
+
+fn indent_str(level: int) -> string {
+    let mut s = ""
+    let mut i = 0
+    while i < level {
+        s = s + "    "
+        i += 1
+    }
+    return s
+}
+
+fn rtrim(s: string) -> string {
+    let mut n = len(s)
+    while n > 0 {
+        let c = byte_at(s, n - 1)
+        if c == 32 || c == 9 || c == 13 {
+            n -= 1
+        } else {
+            return slice(s, 0, n)
+        }
+    }
+    return ""
+}
+
+fn render() -> string {
+    let mut parts = split("", ",")
+    let mut brace_depth = 0
+    let mut paren_depth = 0
+    let mut bracket_depth = 0
+    let mut prev = 0
+    let mut prev_line = 0
+    let mut prev_text = ""
+    let mut started = false
+    let mut i = 1
+    while i < len(tkind) {
+        let kind = tkind[i]
+        let text = ttext[i]
+        let line = tline[i]
+        if kind == "COMMENT" && (paren_depth > 0 || bracket_depth > 0) {
+            eprint("error " + str(line) +
+                " fmt: comment inside parentheses or brackets " +
+                "is not supported")
+            exit(1)
+        }
+        let new_line = !started || line != prev_line
+        if new_line {
+            if started {
+                push(parts, "\n")
+                if line - prev_line > 1 && prev_text != "{" &&
+                    text != "}" {
+                    push(parts, "\n")
+                }
+            }
+            let mut level = brace_depth
+            if text == "}" {
+                level -= 1
+            }
+            if paren_depth > 0 || bracket_depth > 0 {
+                level += 1
+            } else if trole[prev] == "binary" && prev_text != "{" {
+                level += 1
+            }
+            if level < 0 {
+                eprint("error " + str(line) +
+                    " fmt: unbalanced delimiters")
+                exit(1)
+            }
+            push(parts, indent_str(level))
+            started = true
+        } else if space_between(prev, i) {
+            push(parts, " ")
+        }
+        if kind == "COMMENT" {
+            push(parts, rtrim(text))
+        } else {
+            push(parts, text)
+        }
+        if text == "{" {
+            brace_depth += 1
+        } else if text == "}" {
+            brace_depth -= 1
+        } else if text == "(" {
+            paren_depth += 1
+        } else if text == ")" {
+            paren_depth -= 1
+        } else if text == "[" {
+            bracket_depth += 1
+        } else if text == "]" {
+            bracket_depth -= 1
+        }
+        if brace_depth < 0 || paren_depth < 0 || bracket_depth < 0 {
+            eprint("error " + str(line) + " fmt: unbalanced delimiters")
+            exit(1)
+        }
+        if brace_depth > 256 || paren_depth > 256 ||
+            bracket_depth > 256 {
+            eprint("error " + str(line) + " fmt: nesting too deep")
+            exit(1)
+        }
+        prev = i
+        prev_line = line
+        prev_text = text
+        i += 1
+    }
+    if brace_depth != 0 || paren_depth != 0 || bracket_depth != 0 {
+        eprint("error fmt: unbalanced delimiters")
+        exit(1)
+    }
+    if!started {
+        return ""
+    }
+    push(parts, "\n")
+    return join(parts, "")
+}
+
+fn main() {
+    let mut check = false
+    let mut path = ""
+    if arg_count() == 2 {
+        path = arg(1)
+    } else if arg_count() == 3 && arg(1) == "--check" {
+        check = true
+        path = arg(2)
+    } else {
+        eprint("usage: fmt [--check] <file>")
+        exit(2)
+    }
+    if path == "--help" || path == "-h" {
+        print("usage: fmt [--check] <file>")
+        return
+    }
+    let src = read_file(path)
+    lex_all(src)
+    classify()
+    let out = render()
+    if check {
+        if out != src {
+            eprint("fmt: " + path + ": not formatted")
+            exit(1)
+        }
+        return
+    }
+    if len(out) > 0 {
+        print(slice(out, 0, len(out) - 1))
+    }
+}

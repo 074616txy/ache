@@ -65,3 +65,8 @@ Desktop.ini
 \#*\#
 .idea/
 .vscode/
+
+# Vendored dependencies and build output from tools/ache-pkg;
+# both regenerate from ache.toml + ache.lock.
+/.ache-deps/
+/target/

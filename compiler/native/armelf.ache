@@ -1,0 +1,149 @@
+// Ache Linux arm64 backend, written in Ache.
+// An ELF64 writer for static AArch64 Linux executables:
+// ET_EXEC, e_machine EM_AARCH64 (183), no interpreter,
+// no section headers, two PT_LOAD segments (RX text
+// including the headers, RW data) plus a PT_GNU_STACK
+// marking the stack non-executable. No linker: every
+// byte is laid out here and written with write_bytes.
+//
+// The AArch64 encoder is shared with the Mach-O backend
+// and lives in macho.ache; this file is only the ELF
+// writer slice plus a demo main. Assembled by markers:
+//   awk '/^fn main\(\)/{exit} {print}' compiler/parse.ache
+//   awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/native/macho.ache
+//   awk '/^\/\/ ---- ELF writer/{on=1} /^fn main\(\)/{on=0} on' compiler/native/armelf.ache
+//   cat compiler/native/linux.ache
+//
+// Layout: base vaddr 0x400000, ELF header and program
+// headers in the first page, code at file offset 0x400
+// (text_off, from the encoder slice), RW data in the
+// next 64 KiB-aligned page after the text. Segments are
+// 64 KiB aligned so p_vaddr and p_offset stay congruent
+// on 4 KiB, 16 KiB and 64 KiB page kernels alike; the
+// cost is zero padding in the file between segments.
+// Every segment maps file offset N at 0x400000 + N, so
+// the encoder's file-offset label arithmetic and its
+// adrp+add data addressing work unchanged. No absolute
+// pointers are stored in the data segment (string
+// globals are filled at entry), so no relocations are
+// needed. Entry is _start at 0x400000 + text_off; the
+// kernel leaves argc/argv/envp/auxv at sp, 16-byte
+// aligned, with no return address: generated code exits
+// via the exit syscall and never returns from _start.
+//
+// The standalone demo below (assembled with the encoder
+// slice, without the driver) writes "hello\n" and exits
+// 42. Execution is proven only where qemu-aarch64 or
+// arm64 hardware runs the product; otherwise validation
+// is structural (see tests/run.sh).
+
+// ---- ELF writer ----
+
+let mut arena_bytes = 0
+let elf_base = 0x400000
+let elf_align = 0x10000
+
+fn push_phdr(ptype: int, flags: int, offset: int,
+        vaddr: int, filesz: int, memsz: int, align: int) {
+    push_u32(ptype)
+    push_u32(flags)
+    push_u64(offset)
+    push_u64(vaddr)
+    push_u64(vaddr)
+    push_u64(filesz)
+    push_u64(memsz)
+    push_u64(align)
+}
+
+fn build() -> bool {
+    let text_end = text_off + len(code)
+    let data_off = align_up(text_end, elf_align)
+    if !patch_labels(data_off) {
+        return false
+    }
+    // e_ident
+    push_u8(0x7F)
+    push_bytes("ELF")
+    push_u8(2)
+    push_u8(1)
+    push_u8(1)
+    push_u8(0)
+    push_zeros(8)
+    push_u16(2)
+    push_u16(183)
+    push_u32(1)
+    push_u64(elf_base + text_off)
+    push_u64(64)
+    push_u64(0)
+    push_u32(0)
+    push_u16(64)
+    push_u16(56)
+    push_u16(3)
+    push_u16(0)
+    push_u16(0)
+    push_u16(0)
+    // PT_LOAD RX: headers and code
+    push_phdr(1, 5, 0, elf_base, text_end, text_end,
+        elf_align)
+    // PT_LOAD RW: data segment
+    push_phdr(1, 6, data_off, elf_base + data_off,
+        len(data), len(data) + arena_bytes, elf_align)
+    // PT_GNU_STACK: stack readable/writable, never exec
+    push_phdr(0x6474E551, 6, 0, 0, 0, 0, 0x10)
+    // Code, zero-pad to the data page, data. The file
+    // ends at the last data byte; only the inter-segment
+    // padding is stored, no trailing pad.
+    push_pad_to(text_off)
+    let mut i = 0
+    while i < len(code) {
+        push_u8(code[i])
+        i += 1
+    }
+    push_pad_to(data_off)
+    i = 0
+    while i < len(data) {
+        push_u8(data[i])
+        i += 1
+    }
+    return len(bytes) == data_off + len(data)
+}
+
+fn main() {
+    if arg_count() != 2 {
+        eprint("usage: armelf <output>")
+        exit(2)
+    }
+    if arg(1) == "--help" || arg(1) == "-h" {
+        print("usage: armelf <output>")
+        return
+    }
+    if arg(1) == "--version" || arg(1) == "-V" {
+        print("ache 0.1.0-dev")
+        return
+    }
+    let msg = dlabel_new()
+    dlabel_define(msg)
+    data_bytes("hello\n")
+    // write(1, msg, 6)
+    emit_mov_imm(0, 1)
+    emit_adrp_data(1, msg)
+    emit_mov_imm(2, 6)
+    emit_mov_imm(8, 64)
+    emit_word(0xD4000001)
+    // exit_group(42)
+    emit_mov_imm(0, 42)
+    emit_mov_imm(8, 94)
+    emit_word(0xD4000001)
+    if !build() {
+        eprint("error: undefined or duplicate label")
+        exit(1)
+    }
+    if !write_bytes(arg(1), bytes) {
+        eprint("error: cannot write " + arg(1))
+        exit(2)
+    }
+    if !make_executable(arg(1)) {
+        eprint("error: cannot make executable " + arg(1))
+        exit(2)
+    }
+}

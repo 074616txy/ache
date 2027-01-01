@@ -1,0 +1,722 @@
+#!/usr/bin/env python3
+"""Ache package manager prototype.
+
+A package is a directory with an ache.toml manifest and .ache
+sources. There is no registry and there are no install scripts:
+dependencies are path or git sources, vendored into .ache-deps/
+by `fetch`, pinned with content hashes in ache.lock, and linked
+by concatenation in topological order at `build` time (the
+language is single-file today, so concatenation is the linking
+model; only global initializers are order-sensitive, and deps
+concatenate before dependents).
+
+Commands:
+  ache-pkg init [path] [--name NAME]
+  ache-pkg fetch [--locked]
+  ache-pkg build [-o OUT] [--locked]
+  ache-pkg verify
+  ache-pkg tree
+
+Exit codes follow the seed: 0 ok, 1 manifest/integrity/source
+error, 2 usage/IO error. Only `fetch` (and an implicit fetch in
+`build` without --locked) may touch the network, and only for
+git dependencies; path and file:// dependencies work offline.
+
+Environment:
+  ACHE_BIN   ache checker binary (default: <repo>/seed/ache,
+             then `ache` on PATH)
+  CC         C compiler for build (default: cc)
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python < 3.11
+    sys.stderr.write("error: ache-pkg needs Python 3.11+ (tomllib)\n")
+    raise SystemExit(2)
+
+NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+VERSION_RE = re.compile(
+    r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+REV_RE = re.compile(r"^[0-9a-f]{7,64}$")
+REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+RESERVED = {"std", "ache"}
+MAX_MANIFEST = 1 << 20
+MAX_DEPS = 512
+VENDOR = ".ache-deps"
+MARKER = ".ache-vendor.json"
+
+
+class PkgError(Exception):
+    def __init__(self, msg, code=1):
+        super().__init__(msg)
+        self.code = code
+
+
+def err(msg, code=1):
+    raise PkgError(msg, code)
+
+
+# ---------- manifest ----------
+
+def load_manifest(root):
+    path = os.path.join(root, "ache.toml")
+    if not os.path.isfile(path):
+        err("error: no ache.toml in %s" % root, 2)
+    if os.path.getsize(path) > MAX_MANIFEST:
+        err("error: %s: manifest too large" % path)
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+        err("error: %s: %s" % (path, e))
+    except OSError as e:
+        err("error: cannot read %s: %s" % (path, e), 2)
+    for key in data:
+        if key not in ("package", "dependencies"):
+            err("error: %s: unknown key %r" % (path, key))
+    pkg = data.get("package")
+    if not isinstance(pkg, dict):
+        err("error: %s: missing [package] table" % path)
+    for key in pkg:
+        if key not in ("name", "version", "entry"):
+            err("error: %s: package: unknown key %r" % (path, key))
+    name = pkg.get("name")
+    version = pkg.get("version")
+    entry = pkg.get("entry")
+    if not isinstance(name, str) or not NAME_RE.match(name) \
+            or name in RESERVED:
+        err("error: %s: package.name: invalid package name %r"
+            % (path, name))
+    if not isinstance(version, str) or not VERSION_RE.match(version):
+        err("error: %s: package.version: invalid version %r"
+            % (path, version))
+    if entry is not None and not isinstance(entry, str):
+        err("error: %s: package.entry: must be a string" % path)
+    deps = data.get("dependencies", {})
+    if not isinstance(deps, dict):
+        err("error: %s: dependencies must be a table" % path)
+    for dep_name, spec in deps.items():
+        validate_dep(path, dep_name, spec)
+    return {"name": name, "version": version, "entry": entry,
+            "dependencies": deps, "root": root}
+
+
+def validate_dep(path, name, spec):
+    where = "%s: dependencies.%s" % (path, name)
+    if not NAME_RE.match(name) or name in RESERVED:
+        err("error: %s: invalid dependency name" % where)
+    if not isinstance(spec, dict):
+        err("error: %s: dependency must be a table like "
+            "{ path = \"../%s\" } or { git = \"...\", tag = \"v1\" }"
+            % (where, name))
+    for key in spec:
+        if key not in ("path", "git", "rev", "tag", "branch"):
+            err("error: %s: unknown key %r" % (where, key))
+    has_path = "path" in spec
+    has_git = "git" in spec
+    if has_path == has_git:
+        err("error: %s: exactly one of path/git required" % where)
+    selectors = [k for k in ("rev", "tag", "branch") if k in spec]
+    if has_path:
+        if selectors:
+            err("error: %s: rev/tag/branch only apply to git deps"
+                % where)
+        p = spec["path"]
+        if not isinstance(p, str) or not p or os.path.isabs(p):
+            err("error: %s: path must be a relative path" % where)
+    else:
+        if len(selectors) != 1:
+            err("error: %s: exactly one of rev/tag/branch required"
+                % where)
+        validate_git_url(where, spec["git"])
+        sel = selectors[0]
+        val = spec[sel]
+        if not isinstance(val, str) or not val:
+            err("error: %s: %s must be a string" % (where, sel))
+        if sel == "rev" and not REV_RE.match(val):
+            err("error: %s: rev must be 7-64 lowercase hex" % where)
+        if sel in ("tag", "branch") and (
+                not REF_RE.match(val) or ".." in val
+                or val.endswith(".lock") or val.endswith("/")):
+            err("error: %s: invalid %s name %r" % (where, sel, val))
+
+
+def validate_git_url(where, url):
+    if not isinstance(url, str) or not url:
+        err("error: %s: git must be a string URL" % where)
+    if url.startswith("-") or any(c in url for c in " \t\n\r"):
+        err("error: %s: invalid git URL" % where)
+    if "::" in url.split("://")[0]:
+        err("error: %s: git transport not allowed" % where)
+    if "://" in url:
+        scheme, rest = url.split("://", 1)
+        if scheme not in ("https", "ssh", "git", "file"):
+            err("error: %s: git scheme %r not allowed"
+                % (where, scheme))
+        authority = rest.split("/", 1)[0]
+        if scheme in ("https", "git") and "@" in authority:
+            err("error: %s: credentials in git URL not allowed"
+                % where)
+        if authority.startswith("-"):
+            err("error: %s: invalid git host" % where)
+    elif not re.match(r"^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:.+", url):
+        err("error: %s: git URL must be https://, ssh://, git://, "
+            "file://, or user@host:path" % where)
+
+
+def entry_path(manifest, is_root):
+    root = manifest["root"]
+    candidates = []
+    if manifest["entry"]:
+        candidates = [manifest["entry"]]
+    elif is_root:
+        candidates = ["src/main.ache", "main.ache"]
+    else:
+        candidates = ["src/lib.ache", "lib.ache"]
+    for rel in candidates:
+        if os.path.isabs(rel) or not rel.endswith(".ache"):
+            err("error: %s: entry %r must be a relative .ache path"
+                % (root, rel))
+        full = os.path.abspath(os.path.join(root, rel))
+        if os.path.commonpath([full, os.path.abspath(root)]) != \
+                os.path.abspath(root):
+            err("error: %s: entry %r escapes the package"
+                % (root, rel))
+        if os.path.isfile(full) and not os.path.islink(full):
+            return rel
+    err("error: %s: entry file not found (tried %s)"
+        % (root, ", ".join(candidates)), 2)
+
+
+# ---------- source tree / hashing ----------
+
+def source_files(root):
+    """Payload files: ache.toml + **/*.ache outside tests/examples."""
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = os.path.relpath(dirpath, root)
+        parts = [] if rel_dir == "." else rel_dir.split(os.sep)
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if not d.startswith(".")
+            and not (len(parts) == 0 and d in ("tests", "examples")))
+        for d in dirnames:
+            if os.path.islink(os.path.join(dirpath, d)):
+                err("error: %s: symlinks not allowed in packages"
+                    % os.path.join(dirpath, d))
+        for fn in sorted(filenames):
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            if rel != "ache.toml" and not fn.endswith(".ache"):
+                continue
+            if os.path.islink(full) or not os.path.isfile(full):
+                err("error: %s: symlinks not allowed in packages"
+                    % full)
+            out.append(rel)
+    if "ache.toml" not in out:
+        err("error: %s: no ache.toml" % root, 2)
+    return sorted(out)
+
+
+def content_hash(root, files):
+    h = hashlib.sha256()
+    h.update(b"ache-pkg-v1\0")
+    h.update(len(files).to_bytes(8, "little"))
+    for rel in files:
+        with open(os.path.join(root, rel), "rb") as f:
+            data = f.read()
+        if b"\0" in data:
+            err("error: %s: NUL byte in package source"
+                % os.path.join(root, rel))
+        data = data.replace(b"\r\n", b"\n")
+        if b"\r" in data:
+            err("error: %s: lone CR in package source"
+                % os.path.join(root, rel))
+        h.update(len(rel.encode()).to_bytes(8, "little"))
+        h.update(rel.encode())
+        h.update(len(data).to_bytes(8, "little"))
+        h.update(data)
+    return "sha256:" + h.hexdigest()
+
+
+# ---------- resolution ----------
+
+def git_env():
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("GIT_")}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
+def git_clone(spec, dest):
+    url = spec["git"]
+    sel = next(k for k in ("rev", "tag", "branch") if k in spec)
+    val = spec[sel]
+    base = ["git", "-c", "protocol.ext.allow=never",
+            "-c", "core.hooksPath=/dev/null"]
+    if sel in ("tag", "branch"):
+        cmd = base + ["clone", "--quiet", "--depth", "1",
+                      "--branch", val, "--", url, dest]
+    else:
+        cmd = base + ["clone", "--quiet", "--no-checkout",
+                      "--", url, dest]
+    r = subprocess.run(cmd, env=git_env(), capture_output=True,
+                       text=True)
+    if r.returncode != 0:
+        err("error: git clone %s failed: %s"
+            % (url, r.stderr.strip().splitlines()[-1]
+               if r.stderr.strip() else "unknown error"), 2)
+    if sel == "rev":
+        r = subprocess.run(
+            ["git", "-C", dest, "checkout", "--quiet", "--detach",
+             val], env=git_env(), capture_output=True, text=True)
+        if r.returncode != 0:
+            err("error: git rev %s not found in %s" % (val, url))
+    r = subprocess.run(["git", "-C", dest, "rev-parse", "HEAD"],
+                       env=git_env(), capture_output=True, text=True)
+    commit = r.stdout.strip()
+    if sel == "rev" and not commit.startswith(val):
+        err("error: git rev mismatch in %s" % url)
+    shutil.rmtree(os.path.join(dest, ".git"), ignore_errors=True)
+    return commit
+
+
+def resolve(root_manifest, fetch_dir):
+    """DFS the dependency graph. Returns {name: node} for deps.
+
+    Git deps are cloned into fetch_dir/<name> so their manifests
+    can be read; path deps are read in place. Cycles and diamond
+    conflicts (same name, different source) are hard errors.
+    """
+    nodes = {}
+    stack = []
+
+    def source_key(spec, parent_root):
+        if "path" in spec:
+            return "path+" + os.path.normpath(
+                os.path.join(parent_root, spec["path"]))
+        sel = next(k for k in ("rev", "tag", "branch") if k in spec)
+        return "git+%s#%s=%s" % (spec["git"], sel, spec[sel])
+
+    def visit(name, spec, parent_root, chain):
+        if len(nodes) > MAX_DEPS:
+            err("error: too many dependencies (cap %d)" % MAX_DEPS)
+        key = source_key(spec, parent_root)
+        if name in stack:
+            cycle = stack[stack.index(name):] + [name]
+            err("error: dependency cycle: %s" % " -> ".join(cycle))
+        if name in nodes:
+            if nodes[name]["key"] != key:
+                err("error: dependency %s required from two sources: "
+                    "%s (via %s) and %s (via %s)"
+                    % (name, nodes[name]["key"], nodes[name]["chain"],
+                       key, chain))
+            return
+        commit = None
+        if "path" in spec:
+            dep_root = os.path.normpath(
+                os.path.join(parent_root, spec["path"]))
+            if not os.path.isdir(dep_root):
+                err("error: dependency %s: no directory %s"
+                    % (name, dep_root), 2)
+        else:
+            dep_root = os.path.join(fetch_dir, name)
+            commit = git_clone(spec, dep_root)
+        manifest = load_manifest(dep_root)
+        if manifest["name"] != name:
+            err("error: dependency %s: its ache.toml names it %s"
+                % (name, manifest["name"]))
+        display = ("path+" + spec["path"]) if "path" in spec else key
+        node = {"name": name, "version": manifest["version"],
+                "key": key, "source": display,
+                "commit": commit, "root": dep_root,
+                "manifest": manifest, "chain": chain,
+                "dependencies": sorted(manifest["dependencies"])}
+        nodes[name] = node
+        stack.append(name)
+        for dep_name in sorted(manifest["dependencies"]):
+            visit(dep_name, manifest["dependencies"][dep_name],
+                  dep_root, chain + " -> " + name)
+        stack.pop()
+
+    for dep_name in sorted(root_manifest["dependencies"]):
+        visit(dep_name, root_manifest["dependencies"][dep_name],
+              root_manifest["root"], root_manifest["name"])
+    return nodes
+
+
+def topo_order(root_manifest, nodes):
+    """Deps before dependents, alphabetical tie-break."""
+    order = []
+    done = set()
+    remaining = dict(nodes)
+    while remaining:
+        ready = sorted(
+            n for n, node in remaining.items()
+            if all(d in done for d in node["dependencies"]))
+        if not ready:
+            err("error: dependency cycle among %s"
+                % ", ".join(sorted(remaining)))
+        for n in ready:
+            order.append(n)
+            done.add(n)
+            del remaining[n]
+    return order
+
+
+# ---------- lockfile ----------
+
+def lock_data(root_manifest, nodes):
+    packages = []
+    for name in sorted(nodes):
+        node = nodes[name]
+        files = source_files(node["root"])
+        entry_path(node["manifest"], is_root=False)
+        packages.append({
+            "name": name,
+            "version": node["version"],
+            "source": node["source"],
+            "commit": node["commit"],
+            "checksum": content_hash(node["root"], files),
+            "dependencies": node["dependencies"],
+        })
+    return {"lock_version": 1,
+            "root": {"name": root_manifest["name"],
+                     "version": root_manifest["version"]},
+            "packages": packages}
+
+
+def write_lock(root, data):
+    text = json.dumps(data, indent=2, sort_keys=True) + "\n"
+    path = os.path.join(root, "ache.lock")
+    if os.path.islink(path):
+        err("error: ache.lock is a symlink; refusing to write")
+    fd, tmp = tempfile.mkstemp(dir=root, prefix=".ache.lock.")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def read_lock(root):
+    path = os.path.join(root, "ache.lock")
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        err("error: ache.lock: corrupt: %s" % e)
+    if not isinstance(data, dict) or data.get("lock_version") != 1 \
+            or not isinstance(data.get("packages"), list):
+        err("error: ache.lock: unsupported or corrupt lockfile")
+    names = [p.get("name") for p in data["packages"]
+             if isinstance(p, dict)]
+    if len(names) != len(data["packages"]) \
+            or len(set(names)) != len(names):
+        err("error: ache.lock: duplicate or malformed packages")
+    for p in data["packages"]:
+        if not NAME_RE.match(p.get("name", "")) \
+                or not re.match(r"^sha256:[0-9a-f]{64}$",
+                                p.get("checksum", "")):
+            err("error: ache.lock: malformed entry for %r"
+                % p.get("name"))
+    return data
+
+
+# ---------- vendoring ----------
+
+def vendor(root, nodes):
+    vendor_dir = os.path.join(root, VENDOR)
+    os.makedirs(vendor_dir, exist_ok=True)
+    if os.path.islink(vendor_dir):
+        err("error: %s is a symlink; refusing" % VENDOR)
+    for name in sorted(nodes):
+        node = nodes[name]
+        files = source_files(node["root"])
+        stage = os.path.join(vendor_dir, ".tmp-" + name)
+        if os.path.isdir(stage):
+            shutil.rmtree(stage)
+        for rel in files:
+            dest = os.path.join(stage, rel)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            shutil.copyfile(os.path.join(node["root"], rel), dest)
+        marker = {"name": name, "source": node["source"],
+                  "commit": node["commit"],
+                  "checksum": content_hash(node["root"], files)}
+        with open(os.path.join(stage, MARKER), "w") as f:
+            json.dump(marker, f, indent=2, sort_keys=True)
+            f.write("\n")
+        dest = os.path.join(vendor_dir, name)
+        if os.path.isdir(dest):
+            if not os.path.isfile(os.path.join(dest, MARKER)):
+                shutil.rmtree(stage)
+                err("error: %s/%s exists without a vendor marker; "
+                    "refusing to overwrite" % (VENDOR, name))
+            shutil.rmtree(dest)
+        os.replace(stage, dest)
+    # Prune stale deps, only dirs we own (marker present).
+    for entry in sorted(os.listdir(vendor_dir)):
+        full = os.path.join(vendor_dir, entry)
+        if entry in nodes or entry.startswith(".tmp-"):
+            continue
+        if os.path.isdir(full) and os.path.isfile(
+                os.path.join(full, MARKER)):
+            shutil.rmtree(full)
+
+
+def fetch(root, locked=False):
+    manifest = load_manifest(root)
+    old_lock = read_lock(root)
+    with tempfile.TemporaryDirectory(prefix="ache-pkg-") as td:
+        nodes = resolve(manifest, td)
+        data = lock_data(manifest, nodes)
+        if locked:
+            if old_lock is None:
+                err("error: --locked but no ache.lock", 2)
+            if old_lock != data:
+                err("error: ache.lock is out of date (--locked)")
+        vendor(root, nodes)
+        if not locked:
+            write_lock(root, data)
+    return manifest, data
+
+
+# ---------- commands ----------
+
+def cmd_init(args):
+    name = None
+    path = "."
+    i = 0
+    while i < len(args):
+        if args[i] == "--name" and i + 1 < len(args):
+            name = args[i + 1]
+            i += 2
+        elif args[i].startswith("-"):
+            err("usage: ache-pkg init [path] [--name NAME]", 2)
+        else:
+            path = args[i]
+            i += 1
+    if name is None:
+        name = os.path.basename(os.path.abspath(path))
+    if not NAME_RE.match(name) or name in RESERVED:
+        err("error: invalid package name %r "
+            "(lowercase letters, digits, underscore)" % name)
+    if os.path.isfile(os.path.join(path, "ache.toml")):
+        err("error: %s already has an ache.toml" % path)
+    os.makedirs(os.path.join(path, "src"), exist_ok=True)
+    with open(os.path.join(path, "ache.toml"), "w") as f:
+        f.write('[package]\nname = "%s"\nversion = "0.1.0"\n'
+                'entry = "src/main.ache"\n\n[dependencies]\n' % name)
+    main = os.path.join(path, "src", "main.ache")
+    if not os.path.exists(main):
+        with open(main, "w") as f:
+            f.write('fn main() -> int {\n'
+                    '    print("hello from %s")\n'
+                    '    return 0\n}\n' % name)
+    print("created package %s in %s" % (name, path))
+
+
+def cmd_fetch(args):
+    locked = False
+    for a in args:
+        if a == "--locked":
+            locked = True
+        else:
+            err("usage: ache-pkg fetch [--locked]", 2)
+    manifest, data = fetch(".", locked)
+    print("fetched %d dependencies into %s/"
+          % (len(data["packages"]), VENDOR))
+
+
+def find_seed():
+    env = os.environ.get("ACHE_BIN")
+    if env:
+        return env
+    repo = os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__)))
+    candidate = os.path.join(repo, "seed", "ache")
+    if os.path.isfile(candidate):
+        return candidate
+    found = shutil.which("ache")
+    if found:
+        return found
+    err("error: ache checker not found; set ACHE_BIN", 2)
+
+
+def cmd_build(args):
+    out = None
+    locked = False
+    i = 0
+    while i < len(args):
+        if args[i] == "-o" and i + 1 < len(args):
+            out = args[i + 1]
+            i += 2
+        elif args[i] == "--locked":
+            locked = True
+            i += 1
+        else:
+            err("usage: ache-pkg build [-o OUT] [--locked]", 2)
+    manifest, data = fetch(".", locked)
+    nodes = {}
+    for p in data["packages"]:
+        dep_root = os.path.join(VENDOR, p["name"])
+        nodes[p["name"]] = {
+            "dependencies": p["dependencies"],
+            "manifest": load_manifest(dep_root),
+            "root": dep_root}
+    order = topo_order(manifest, nodes)
+    pieces = []
+    for name in order:
+        node = nodes[name]
+        rel = entry_path(node["manifest"], is_root=False)
+        with open(os.path.join(node["root"], rel)) as f:
+            pieces.append("// package %s\n%s" % (name, f.read()))
+    rel = entry_path(manifest, is_root=True)
+    with open(rel) as f:
+        pieces.append("// package %s\n%s"
+                      % (manifest["name"], f.read()))
+    unit = "\n".join(p if p.endswith("\n") else p + "\n"
+                     for p in pieces)
+    os.makedirs("target", exist_ok=True)
+    unit_path = os.path.join("target", manifest["name"] + ".ache")
+    with open(unit_path, "w") as f:
+        f.write(unit)
+    seed = find_seed()
+    r = subprocess.run([seed, "check", unit_path],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.stderr.write(r.stderr)
+        err("error: check failed for %s" % unit_path)
+    c_path = os.path.join("target", manifest["name"] + ".c")
+    r = subprocess.run([seed, "emit-c", unit_path],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.stderr.write(r.stderr)
+        err("error: emit-c failed for %s" % unit_path)
+    with open(c_path, "w") as f:
+        f.write(r.stdout)
+    if out is None:
+        out = os.path.join("target", manifest["name"])
+    cc = os.environ.get("CC", "cc")
+    r = subprocess.run([cc, "-O2", "-Wall", "-Wextra", "-Werror",
+                        "-o", out, c_path],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.stderr.write(r.stderr)
+        err("error: %s failed" % cc)
+    print("built %s" % out)
+
+
+def cmd_verify(args):
+    if args:
+        err("usage: ache-pkg verify", 2)
+    manifest = load_manifest(".")
+    lock = read_lock(".")
+    if lock is None:
+        err("error: no ache.lock; run ache-pkg fetch", 2)
+    problems = []
+    locked = {p["name"]: p for p in lock["packages"]}
+    if set(locked) != set(manifest["dependencies"]):
+        # Transitive deps live in the lock too; only direct deps
+        # must be a subset, and every locked dep must be vendored.
+        if not set(manifest["dependencies"]) <= set(locked):
+            problems.append(
+                "manifest dependencies missing from ache.lock")
+    vendor_dir = VENDOR
+    for name in sorted(locked):
+        dep_root = os.path.join(vendor_dir, name)
+        if not os.path.isdir(dep_root) or os.path.islink(dep_root):
+            problems.append("%s: missing from %s/" % (name, VENDOR))
+            continue
+        if not os.path.isfile(os.path.join(dep_root, MARKER)):
+            problems.append("%s: no vendor marker" % name)
+            continue
+        try:
+            files = source_files(dep_root)
+            got = content_hash(dep_root, files)
+        except PkgError as e:
+            problems.append(str(e))
+            continue
+        if got != locked[name]["checksum"]:
+            problems.append(
+                "%s: checksum mismatch (lock %s, vendored %s)"
+                % (name, locked[name]["checksum"], got))
+    if os.path.isdir(vendor_dir):
+        for entry in sorted(os.listdir(vendor_dir)):
+            if entry.startswith(".tmp-"):
+                continue
+            if entry not in locked:
+                problems.append("%s: in %s/ but not in ache.lock"
+                                % (entry, VENDOR))
+    if problems:
+        for p in problems:
+            sys.stderr.write("error[integrity]: %s\n" % p)
+        err("error: verify failed (%d problems)" % len(problems))
+    print("ok: %d packages verified" % len(locked))
+
+
+def cmd_tree(args):
+    if args:
+        err("usage: ache-pkg tree", 2)
+    manifest = load_manifest(".")
+    lock = read_lock(".")
+    if lock is None:
+        err("error: no ache.lock; run ache-pkg fetch", 2)
+    locked = {p["name"]: p for p in lock["packages"]}
+    print("%s %s" % (manifest["name"], manifest["version"]))
+
+    def show(name, indent, seen):
+        p = locked.get(name)
+        if p is None:
+            print("%s%s (missing from lock)" % (indent, name))
+            return
+        print("%s%s %s" % (indent, name, p["version"]))
+        if name in seen:
+            return
+        for dep in p["dependencies"]:
+            show(dep, indent + "  ", seen | {name})
+
+    for dep in sorted(manifest["dependencies"]):
+        show(dep, "  ", set())
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        sys.stdout.write(__doc__)
+        return 0 if argv else 2
+    cmd, args = argv[0], argv[1:]
+    try:
+        if cmd == "init":
+            cmd_init(args)
+        elif cmd == "fetch":
+            cmd_fetch(args)
+        elif cmd == "build":
+            cmd_build(args)
+        elif cmd == "verify":
+            cmd_verify(args)
+        elif cmd == "tree":
+            cmd_tree(args)
+        else:
+            err("usage: ache-pkg init|fetch|build|verify|tree", 2)
+    except PkgError as e:
+        sys.stderr.write(str(e) + "\n")
+        return e.code
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
