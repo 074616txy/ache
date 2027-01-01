@@ -891,7 +891,7 @@ for f in examples/arrays.ache examples/enums.ache examples/fib.ache \
          examples/maps.ache \
          examples/match.ache examples/strings.ache examples/structs.ache \
          examples/types.ache examples/lambdas.ache examples/generics.ache \
-         examples/traits.ache examples/patterns.ache examples/interp.ache \
+         examples/traits.ache examples/patterns.ache examples/interp.ache examples/defer.ache \
          compiler/lex.ache compiler/parse.ache; do
     "$SEED" check "$f" > /dev/null
 done
@@ -2644,6 +2644,90 @@ printf '%s\n' \
   > "$T/ache-interp-f.ache"
 check_diff "$T/ache-interp-f.ache"
 emit_diff "$T/ache-interp-f.ache"
+
+# defer: block-scoped cleanup, LIFO on fallthrough, return,
+# break, continue and ? propagation; names resolve at the defer
+# statement, values read at exit; return/break/continue/? may
+# not escape a defer body; traps and exit() do not run defers.
+check_diff examples/defer.ache
+emit_diff examples/defer.ache
+"$SEED" parse examples/defer.ache > "$T/ache-seed.ast"
+"$T/ache-parse" examples/defer.ache > "$T/ache-self.ast"
+diff "$T/ache-seed.ast" "$T/ache-self.ast"
+"$SEED" pack examples/defer.ache "$T/ache-defer.acheb" > /dev/null
+"$SEED" dump "$T/ache-defer.acheb" > "$T/ache-defer.dump"
+diff "$T/ache-seed.ast" "$T/ache-defer.dump"
+grep -qF '(defer' "$T/ache-defer.dump" || { echo "FAIL defer node lost in pack"; exit 1; }
+printf '%s\n' 'fn main() { defer { return } }' > "$T/ache-diag-defer.ache"
+diag_golden defer 1:21 "$T/ache-diag-defer.ache"
+for src in \
+  'fn f() -> Option[int] { defer { let x = Some(1)?; print(x) } return Some(2) }; fn main() { print(1) }' \
+  'fn main() { while true { defer { break } } }' \
+  'fn main() { while true { defer { continue } } }' \
+  'fn main() { defer print(later); let later = 1 }' \
+  'fn main() { let defer = 1 }' \
+  'defer print(1); fn main() { }' \
+  'fn main() { defer }' \
+  'fn main() { let x = 1; defer { x = 2 } }' \
+  'fn f() -> int { defer print(1) }; fn main() { print(f()) }' \
+  'fn main() { print(match 1 { _ => defer print(1) }) }'; do
+    printf '%s\n' "$src" > "$T/ache-defer-bad.ache"
+    expect_fail 1 "bad defer program accepted: $src" "$SEED" check "$T/ache-defer-bad.ache" 2>/dev/null
+    check_diff "$T/ache-defer-bad.ache"
+    emit_diff "$T/ache-defer-bad.ache"
+done
+# exit paths beyond the example: ? propagation, return value
+# saved before defers, nested defer, lambda isolation
+cat > "$T/ache-defer-order.ache" <<'EOF'
+fn fail() -> Option[int] {
+    defer print("fail defer")
+    let none: Option[int] = None
+    let v = none?
+    return Some(v)
+}
+fn snap() -> int {
+    let mut x = 10
+    defer { x = 99; print(x) }
+    return x
+}
+fn nested() {
+    defer {
+        print("outer body")
+        defer print("inner defer")
+        print("outer end")
+    }
+    print("nested main")
+}
+fn lam() -> int {
+    let f = |y: int| -> int {
+        defer print("lam defer")
+        return y + 1
+    }
+    defer print("fn defer")
+    return f(41)
+}
+fn main() {
+    print(match fail() { Some(v) => v, None => -1 })
+    print(snap())
+    nested()
+    print(lam())
+}
+EOF
+check_diff "$T/ache-defer-order.ache"
+emit_diff "$T/ache-defer-order.ache"
+"$SEED" emit-c "$T/ache-defer-order.ache" > "$T/ache-defer-order.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-defer-order" "$T/ache-defer-order.c"
+[ "$("$T/ache-defer-order")" = "fail defer
+-1
+99
+10
+nested main
+outer body
+outer end
+inner defer
+lam defer
+fn defer
+42" ] || { echo "FAIL defer exit order"; exit 1; }
 
 # source modules: use "path.ache" as alias, pub visibility,
 # alias.member access, transitive and diamond imports flattened
