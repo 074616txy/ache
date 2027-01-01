@@ -330,8 +330,20 @@ fn new_node(kind: string, text: string) -> int {
     push(nnext, -1)
     push(nlast, -1)
     push(nflag, 0)
-    push(nline, tline[tp])
-    push(ncol, tcol[tp])
+    // Callers create a node just after consuming its head token
+    // (the name, operator or keyword it stands for), so stamp
+    // that token, not the one after it: stamping the current
+    // token pointed every diagnostic at the following token,
+    // and at the next line when the head ended a line. The two
+    // nodes created before their first token (arm, expr) are
+    // restamped at their creation sites. tp starts at 1 (the
+    // sentinel token is 0), so the program node keeps tp.
+    let mut at = tp
+    if tp > 1 {
+        at = tp - 1
+    }
+    push(nline, tline[at])
+    push(ncol, tcol[at])
     return len(nkind) - 1
 }
 
@@ -413,6 +425,8 @@ fn parse_primary() -> int {
         expect_op("{")
         while !is_op("}") {
             let arm = new_node("arm", "")
+            nline[arm] = tline[tp]
+            ncol[arm] = tcol[tp]
             if is_op("-") {
                 tp += 1
                 let pat = new_node("un", "-")
@@ -478,6 +492,8 @@ fn parse_postfix() -> int {
             let node = new_node("field", field)
             if opt {
                 let tr = new_node("try", "?.")
+                nline[tr] = tline[tp - 2]
+                ncol[tr] = tcol[tp - 2]
                 add_child(tr, e)
                 e = tr
             }
@@ -640,23 +656,27 @@ fn parse_stmt() -> int {
         }
         tp += 1
         let node = new_node("for", name)
+        nline[node] = tline[tp - 2]
+        ncol[node] = tcol[tp - 2]
         add_child(node, parse_expr())
         add_child(node, parse_block())
         return node
     }
     if is_kw("break") {
         tp += 1
+        let node = new_node("break", "")
         if is_op(";") {
             tp += 1
         }
-        return new_node("break", "")
+        return node
     }
     if is_kw("continue") {
         tp += 1
+        let node = new_node("continue", "")
         if is_op(";") {
             tp += 1
         }
-        return new_node("continue", "")
+        return node
     }
     if is_kw("return") {
         tp += 1
@@ -670,6 +690,8 @@ fn parse_stmt() -> int {
         return node
     }
     let node = new_node("expr", "")
+    nline[node] = tline[tp]
+    ncol[node] = tcol[tp]
     add_child(node, parse_expr())
     if is_op(";") {
         tp += 1
@@ -1684,6 +1706,7 @@ fn check_stmt(idx: int) {
         }
         check_expr(nchild[idx])
         if infer(nchild[idx]) == 4 {
+            check_node = idx
             check_die("cannot bind a void value to", ntext[idx])
         }
         if nflag[idx] == 1 && expr_aliases_immutable(nchild[idx], " ") {
@@ -1698,6 +1721,7 @@ fn check_stmt(idx: int) {
         check_expr(child_at(idx, 0))
         let ct = infer(child_at(idx, 0))
         if ct != 2 && ct != 5 {
+            check_node = idx
             check_die("if condition must be bool in", "if")
         }
         check_block(child_at(idx, 1))
@@ -1713,6 +1737,7 @@ fn check_stmt(idx: int) {
         check_expr(child_at(idx, 0))
         let ct = infer(child_at(idx, 0))
         if ct != 2 && ct != 5 {
+            check_node = idx
             check_die("while condition must be bool in", "while")
         }
         loop_depth += 1
@@ -1730,6 +1755,7 @@ fn check_stmt(idx: int) {
         }
         check_expr(it)
         range_ok = 0
+        check_node = idx
         let tt = infer(it)
         let is_range = nkind[it] == "bin" && ntext[it] == ".."
         if !is_range && tt != 6 && tt != 9 && tt != 5 {

@@ -330,8 +330,20 @@ fn new_node(kind: string, text: string) -> int {
     push(nnext, -1)
     push(nlast, -1)
     push(nflag, 0)
-    push(nline, tline[tp])
-    push(ncol, tcol[tp])
+    // Callers create a node just after consuming its head token
+    // (the name, operator or keyword it stands for), so stamp
+    // that token, not the one after it: stamping the current
+    // token pointed every diagnostic at the following token,
+    // and at the next line when the head ended a line. The two
+    // nodes created before their first token (arm, expr) are
+    // restamped at their creation sites. tp starts at 1 (the
+    // sentinel token is 0), so the program node keeps tp.
+    let mut at = tp
+    if tp > 1 {
+        at = tp - 1
+    }
+    push(nline, tline[at])
+    push(ncol, tcol[at])
     return len(nkind) - 1
 }
 
@@ -413,6 +425,8 @@ fn parse_primary() -> int {
         expect_op("{")
         while !is_op("}") {
             let arm = new_node("arm", "")
+            nline[arm] = tline[tp]
+            ncol[arm] = tcol[tp]
             if is_op("-") {
                 tp += 1
                 let pat = new_node("un", "-")
@@ -478,6 +492,8 @@ fn parse_postfix() -> int {
             let node = new_node("field", field)
             if opt {
                 let tr = new_node("try", "?.")
+                nline[tr] = tline[tp - 2]
+                ncol[tr] = tcol[tp - 2]
                 add_child(tr, e)
                 e = tr
             }
@@ -640,23 +656,27 @@ fn parse_stmt() -> int {
         }
         tp += 1
         let node = new_node("for", name)
+        nline[node] = tline[tp - 2]
+        ncol[node] = tcol[tp - 2]
         add_child(node, parse_expr())
         add_child(node, parse_block())
         return node
     }
     if is_kw("break") {
         tp += 1
+        let node = new_node("break", "")
         if is_op(";") {
             tp += 1
         }
-        return new_node("break", "")
+        return node
     }
     if is_kw("continue") {
         tp += 1
+        let node = new_node("continue", "")
         if is_op(";") {
             tp += 1
         }
-        return new_node("continue", "")
+        return node
     }
     if is_kw("return") {
         tp += 1
@@ -670,6 +690,8 @@ fn parse_stmt() -> int {
         return node
     }
     let node = new_node("expr", "")
+    nline[node] = tline[tp]
+    ncol[node] = tcol[tp]
     add_child(node, parse_expr())
     if is_op(";") {
         tp += 1
@@ -1683,6 +1705,7 @@ fn check_stmt(idx: int) {
         }
         check_expr(nchild[idx])
         if infer(nchild[idx]) == 4 {
+            check_node = idx
             check_die("cannot bind a void value to", ntext[idx])
         }
         if nflag[idx] == 1 && expr_aliases_immutable(nchild[idx], " ") {
@@ -1697,6 +1720,7 @@ fn check_stmt(idx: int) {
         check_expr(child_at(idx, 0))
         let ct = infer(child_at(idx, 0))
         if ct != 2 && ct != 5 {
+            check_node = idx
             check_die("if condition must be bool in", "if")
         }
         check_block(child_at(idx, 1))
@@ -1712,6 +1736,7 @@ fn check_stmt(idx: int) {
         check_expr(child_at(idx, 0))
         let ct = infer(child_at(idx, 0))
         if ct != 2 && ct != 5 {
+            check_node = idx
             check_die("while condition must be bool in", "while")
         }
         loop_depth += 1
@@ -1729,6 +1754,7 @@ fn check_stmt(idx: int) {
         }
         check_expr(it)
         range_ok = 0
+        check_node = idx
         let tt = infer(it)
         let is_range = nkind[it] == "bin" && ntext[it] == ".."
         if !is_range && tt != 6 && tt != 9 && tt != 5 {
@@ -5988,10 +6014,126 @@ fn emit_prelude() {
     w("static int ache_key_cmp(const void* a, const void* b) {\n")
     w("  return strcmp((const char*)(uintptr_t)*(const int64_t*)a, (const char*)(uintptr_t)*(const int64_t*)b);\n")
     w("}\n")
+    w("/* Sorting strings through qsort paid a strcmp -- two pointer\n")
+    w("   chases and a byte loop -- for every comparison, even when the\n")
+    w("   first bytes already decide. Large arrays are decorated with\n")
+    w("   their first eight bytes packed big-endian (zero-padded past\n")
+    w("   the terminator; strings hold no NUL, so the padding sorts\n")
+    w("   exactly where strcmp would stop) and radix-sorted on that\n")
+    w("   key, six 11-bit passes like the int sort. A run sharing all\n")
+    w("   eight bytes is sorted on the next eight, recursively, so a\n")
+    w("   long common prefix (paths, prefixed keys) costs one pass per\n")
+    w("   chunk instead of a strcmp rescan per comparison; only a run\n")
+    w("   too small to redecorate, or past the chunk limit, falls back\n")
+    w("   to strcmp. Small arrays keep the plain qsort: the decoration\n")
+    w("   buffers are not worth allocating for them. Equal strings may\n")
+    w("   swap places, which nothing can observe -- string equality is\n")
+    w("   by content. */\n")
+    w("typedef struct { uint64_t key; const char* s; } AcheStrKey;\n")
+    w("static uint64_t ache_str_prefix(const char* s) {\n")
+    w("  uint64_t k = 0;\n")
+    w("  for (int i = 0; i < 8; i++) {\n")
+    w("    k = (k << 8) | (unsigned char)s[i];\n")
+    w("    if (!s[i]) { k <<= 8 * (7 - i); break; }\n")
+    w("  }\n")
+    w("  return k;\n")
+    w("}\n")
+    w("static int ache_str_key_cmp(const void* pa, const void* pb) {\n")
+    w("  const AcheStrKey* a = pa; const AcheStrKey* b = pb;\n")
+    w("  if (a->key != b->key) return a->key < b->key ? -1 : 1;\n")
+    w("  return strcmp(a->s, b->s);\n")
+    w("}\n")
+    w("static void ache_sort_str_keys(AcheStrKey* ks, AcheStrKey* tmp,\n")
+    w("                               size_t* counts, int64_t len, int64_t off) {\n")
+    w("  /* Bits that never vary -- a common prefix's bytes -- need no\n")
+    w("     pass: their digit is the same for every key, so the pass\n")
+    w("     would scatter the run onto itself. */\n")
+    w("  uint64_t any = 0, all = ~(uint64_t)0;\n")
+    w("  for (int64_t i = 0; i < len; i++) { any |= ks[i].key; all &= ks[i].key; }\n")
+    w("  uint64_t varying = any ^ all;\n")
+    w("  AcheStrKey* src = ks; AcheStrKey* dst = tmp;\n")
+    w("  for (int pass = 0; pass < 6; pass++) {\n")
+    w("    int shift = pass * 11;\n")
+    w("    if (!((varying >> shift) & 0x7ff)) continue;\n")
+    w("    for (int i = 0; i < 2048; i++) counts[i] = 0;\n")
+    w("    for (int64_t i = 0; i < len; i++) counts[(src[i].key >> shift) & 0x7ff]++;\n")
+    w("    size_t sum = 0;\n")
+    w("    for (int i = 0; i < 2048; i++) { size_t c = counts[i]; counts[i] = sum; sum += c; }\n")
+    w("    for (int64_t i = 0; i < len; i++) dst[counts[(src[i].key >> shift) & 0x7ff]++] = src[i];\n")
+    w("    AcheStrKey* swap = src; src = dst; dst = swap;\n")
+    w("  }\n")
+    w("  if (src != ks) memcpy(ks, src, sizeof(AcheStrKey) * (size_t)len);\n")
+    w("  int64_t i = 0;\n")
+    w("  while (i < len) {\n")
+    w("    int64_t j = i + 1;\n")
+    w("    while (j < len && ks[j].key == ks[i].key) j++;\n")
+    w("    if (j - i > 1) {\n")
+    w("      if (j - i >= 512 && off < 4096 && (ks[i].key & 0xff)) {\n")
+    w("        /* Step chunk by chunk while every key in the run is\n")
+    w("           still identical, redecorating and checking in one\n")
+    w("           scan; a chunk that ends every string means the run\n")
+    w("           is one repeated string, already in order. */\n")
+    w("        int64_t noff = off;\n")
+    w("        for (;;) {\n")
+    w("          noff += 8;\n")
+    w("          uint64_t any = 0, all = ~(uint64_t)0;\n")
+    w("          for (int64_t k = i; k < j; k++) {\n")
+    w("            ks[k].key = ache_str_prefix(ks[k].s + noff);\n")
+    w("            any |= ks[k].key; all &= ks[k].key;\n")
+    w("          }\n")
+    w("          if ((any ^ all) || noff >= 4096) break;\n")
+    w("          if (!(ks[i].key & 0xff)) { noff = -1; break; }\n")
+    w("        }\n")
+    w("        if (noff >= 0) ache_sort_str_keys(ks + i, tmp + i, counts, j - i, noff);\n")
+    w("      } else {\n")
+    w("        /* A large run of one repeated string is already in\n")
+    w("           order; one adjacent scan proves it cheaper than a\n")
+    w("           qsort of equal keys. The scan breaks at the first\n")
+    w("           differing pair, so a mixed run pays almost nothing. */\n")
+    w("        int equal = j - i >= 512;\n")
+    w("        for (int64_t k = i + 1; equal && k < j; k++)\n")
+    w("          if (strcmp(ks[k - 1].s, ks[k].s)) equal = 0;\n")
+    w("        if (!equal) qsort(ks + i, (size_t)(j - i), sizeof(AcheStrKey), ache_str_key_cmp);\n")
+    w("      }\n")
+    w("    }\n")
+    w("    i = j;\n")
+    w("  }\n")
+    w("}\n")
+    w("static void ache_sort_str_array(AcheArray* a) {\n")
+    w("  if (a->len < 512 || (uint64_t)a->len > SIZE_MAX / sizeof(AcheStrKey)) {\n")
+    w("    if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_key_cmp);\n")
+    w("    return;\n")
+    w("  }\n")
+    w("  AcheStrKey* ks = ache_try_malloc(sizeof(AcheStrKey) * (size_t)a->len);\n")
+    w("  AcheStrKey* tmp = ache_try_malloc(sizeof(AcheStrKey) * (size_t)a->len);\n")
+    w("  size_t* counts = ache_try_malloc(sizeof(size_t) * 2048);\n")
+    w("  if (!ks || !tmp || !counts) { free(ks); free(tmp); free(counts); qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_key_cmp); return; }\n")
+    w("  for (int64_t i = 0; i < a->len; i++) {\n")
+    w("    ks[i].s = (const char*)(uintptr_t)a->data[i];\n")
+    w("    ks[i].key = ache_str_prefix(ks[i].s);\n")
+    w("  }\n")
+    w("  uint64_t any = 0, all = ~(uint64_t)0;\n")
+    w("  for (int64_t i = 0; i < a->len; i++) { any |= ks[i].key; all &= ks[i].key; }\n")
+    w("  if (any == all) {\n")
+    w("    /* Every string shares the first chunk (a long common\n")
+    w("       prefix): the decorated sort has nothing to gain over\n")
+    w("       strcmp qsort on the plain array, whose elements are\n")
+    w("       half the size. One repeated string is already sorted. */\n")
+    w("    int equal = 1;\n")
+    w("    for (int64_t i = 1; equal && i < a->len; i++)\n")
+    w("      if (strcmp(ks[i - 1].s, ks[i].s)) equal = 0;\n")
+    w("    free(ks); free(tmp); free(counts);\n")
+    w("    if (!equal) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_key_cmp);\n")
+    w("    return;\n")
+    w("  }\n")
+    w("  ache_sort_str_keys(ks, tmp, counts, a->len, 0);\n")
+    w("  for (int64_t i = 0; i < a->len; i++) a->data[i] = (int64_t)(uintptr_t)ks[i].s;\n")
+    w("  free(ks); free(tmp); free(counts);\n")
+    w("}\n")
     w("static __attribute__((unused)) AcheArray* ache_map_keys(AcheMap* m) {\n")
     w("  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = m->len > 8 ? m->len : 8; a->data = malloc(sizeof(int64_t) * a->cap);\n")
     w("  for (int64_t i = 0; i < m->cap; i++) if (m->keys[i]) a->data[a->len++] = (int64_t)(uintptr_t)m->keys[i];\n")
-    w("  qsort(a->data, a->len, sizeof(int64_t), ache_key_cmp);\n")
+    w("  ache_sort_str_array(a);\n")
     w("  return a;\n")
     w("}\n")
     w("static __attribute__((unused)) AcheArray* ache_copy_array(AcheArray* a) {\n")
@@ -6343,17 +6485,56 @@ fn emit_prelude() {
     w("static __attribute__((unused)) const char* ache_replace(const char* s, const char* from, const char* to) {\n")
     w("  size_t fl = strlen(from);\n")
     w("  if (!fl) return s;\n")
-    w("  size_t tl = strlen(to), sl = strlen(s), count = 0;\n")
-    w("  for (const char* p = s; (p = strstr(p, from)) != 0; p += fl) count++;\n")
-    w("  if (tl > fl && count > (SIZE_MAX - sl - 1) / (tl - fl)) { fprintf(stderr, \"replace: result too large\\n\"); exit(1); }\n")
-    w("  char* r = malloc(sl - count * fl + count * tl + 1);\n")
-    w("  char* o = r; const char* p = s; const char* hit;\n")
+    w("  size_t tl = strlen(to), sl = strlen(s);\n")
+    w("  /* A potentially huge growing result keeps the old count-first\n")
+    w("     exact allocation: growing into it by doubling would touch\n")
+    w("     (and copy) gigabytes before the allocation that the exact\n")
+    w("     size fails cleanly on, turning out-of-memory into an OOM\n")
+    w("     kill. The bound is the all-matches worst case, so a sparse\n")
+    w("     needle in a very long text also takes this path. */\n")
+    w("  if (tl > fl && (sl / fl > (SIZE_MAX - sl) / (tl - fl) ||\n")
+    w("                  sl + (sl / fl) * (tl - fl) > 536870912)) {\n")
+    w("    size_t count = 0;\n")
+    w("    for (const char* p = s; (p = strstr(p, from)) != 0; p += fl) count++;\n")
+    w("    if (count > (SIZE_MAX - sl - 1) / (tl - fl)) { fprintf(stderr, \"replace: result too large\\n\"); exit(1); }\n")
+    w("    char* r = malloc(sl - count * fl + count * tl + 1);\n")
+    w("    char* o = r; const char* p = s; const char* hit;\n")
+    w("    while ((hit = strstr(p, from)) != 0) {\n")
+    w("      memcpy(o, p, hit - p); o += hit - p;\n")
+    w("      memcpy(o, to, tl); o += tl;\n")
+    w("      p = hit + fl;\n")
+    w("    }\n")
+    w("    strcpy(o, p);\n")
+    w("    return r;\n")
+    w("  }\n")
+    w("  /* One strstr pass into a growing buffer, instead of counting\n")
+    w("     matches with a first pass and rescanning with a second: the\n")
+    w("     search is the expensive part on long text. The buffer starts\n")
+    w("     at the input size (a shrinking replacement never grows it)\n")
+    w("     and doubles; a result that would overflow SIZE_MAX traps\n")
+    w("     with the same message the count check used. Strings are\n")
+    w("     never freed, so an over-grown buffer is shrunk back when it\n")
+    w("     ended up more than twice the result. */\n")
+    w("  size_t cap = sl + 1, len = 0;\n")
+    w("  char* r = malloc(cap);\n")
+    w("  const char* p = s; const char* hit;\n")
     w("  while ((hit = strstr(p, from)) != 0) {\n")
-    w("    memcpy(o, p, hit - p); o += hit - p;\n")
-    w("    memcpy(o, to, tl); o += tl;\n")
+    w("    size_t seg = (size_t)(hit - p);\n")
+    w("    if (seg > SIZE_MAX - 1 - len || tl > SIZE_MAX - 1 - len - seg) { fprintf(stderr, \"replace: result too large\\n\"); exit(1); }\n")
+    w("    size_t need = len + seg + tl + 1;\n")
+    w("    if (need > cap) {\n")
+    w("      while (cap < need) { if (cap > SIZE_MAX / 2) { cap = need; break; } cap *= 2; }\n")
+    w("      r = realloc(r, cap);\n")
+    w("    }\n")
+    w("    memcpy(r + len, p, seg); len += seg;\n")
+    w("    memcpy(r + len, to, tl); len += tl;\n")
     w("    p = hit + fl;\n")
     w("  }\n")
-    w("  strcpy(o, p);\n")
+    w("  size_t tail = strlen(p);\n")
+    w("  if (tail > SIZE_MAX - 1 - len) { fprintf(stderr, \"replace: result too large\\n\"); exit(1); }\n")
+    w("  if (len + tail + 1 > cap) { cap = len + tail + 1; r = realloc(r, cap); }\n")
+    w("  memcpy(r + len, p, tail + 1);\n")
+    w("  if (cap > 2 * (len + tail + 1)) { char* nb = ache_try_realloc(r, len + tail + 1); if (nb) r = nb; }\n")
     w("  return r;\n")
     w("}\n")
     w("/* Filling a buffer with a cycling pattern (repeat, pad) by\n")
@@ -6489,10 +6670,20 @@ fn emit_prelude() {
     w("  double r = d < 0.5 ? f : d > 0.5 ? f + 1 : (x < 0 ? f : f + 1);\n")
     w("  return r == 0 && x < 0 ? -0.0 : r;\n")
     w("}\n")
-    w("/* Correctly rounded sqrt without libm: integer square root of the\n")
-    w("   scaled mantissa in __int128, rounded to nearest (a tie cannot\n")
-    w("   occur). nan (payload kept), inf and both zeros pass through;\n")
-    w("   a negative input is nan. */\n")
+    w("/* Correctly rounded sqrt without libm. nan (payload kept), inf\n")
+    w("   and both zeros pass through; a negative input is nan. For a\n")
+    w("   normal positive input the root is approximated by Newton\n")
+    w("   iteration on the reciprocal root (a bit hack seeds it, four\n")
+    w("   rounds land within a few ulp) and then corrected exactly:\n")
+    w("   the approximation's mantissa, rescaled to the integer root\n")
+    w("   of the scaled mantissa, is stepped by whole ulps until its\n")
+    w("   square brackets the target, and rounded to nearest (a tie\n")
+    w("   cannot occur). The correction makes the result exact\n")
+    w("   however good the approximation is; it only has to be close,\n")
+    w("   which the guard below checks, falling back to the\n")
+    w("   digit-by-digit integer root otherwise. Subnormals take the\n")
+    w("   integer path too. The old path ran 53 __int128 steps for\n")
+    w("   every call, ~500ns; this is a handful of double multiplies. */\n")
     w("static __attribute__((unused)) double ache_sqrt(double x) {\n")
     w("  if (x != x || x == 0) return x;\n")
     w("  if (x < 0) return 0.0 / 0.0;\n")
@@ -6500,7 +6691,8 @@ fn emit_prelude() {
     w("  int e = (int)(u >> 52) & 0x7ff;\n")
     w("  uint64_t m = u & 0xfffffffffffffULL;\n")
     w("  if (e == 0x7ff) return x;\n")
-    w("  if (e == 0) {\n")
+    w("  int sub = e == 0;\n")
+    w("  if (sub) {\n")
     w("    x *= 4503599627370496.0; memcpy(&u, &x, 8);\n")
     w("    e = (int)(u >> 52) & 0x7ff; m = u & 0xfffffffffffffULL; e -= 52;\n")
     w("  }\n")
@@ -6508,11 +6700,38 @@ fn emit_prelude() {
     w("  e -= 1023;\n")
     w("  if (e & 1) { m <<= 1; e -= 1; }\n")
     w("  unsigned __int128 n = (unsigned __int128)m << 52;\n")
-    w("  unsigned __int128 s = 0, bit = (unsigned __int128)1 << 104;\n")
-    w("  while (bit) {\n")
-    w("    if (n >= s + bit) { n -= s + bit; s = (s >> 1) + bit; }\n")
-    w("    else s >>= 1;\n")
-    w("    bit >>= 2;\n")
+    w("  unsigned __int128 s = 0;\n")
+    w("  int approx = 0;\n")
+    w("  if (!sub) {\n")
+    w("    uint64_t seed; memcpy(&seed, &x, 8);\n")
+    w("    seed = 0x5fe6eb50c7b537a9ULL - (seed >> 1);\n")
+    w("    double y; memcpy(&y, &seed, 8);\n")
+    w("    for (int i = 0; i < 4; i++) y = y * (1.5 - 0.5 * (x * y) * y);\n")
+    w("    double r = x * y;\n")
+    w("    uint64_t ru; memcpy(&ru, &r, 8);\n")
+    w("    int sh = (int)(ru >> 52) - 1023 - e / 2;\n")
+    w("    if (sh >= -2 && sh <= 2) {\n")
+    w("      uint64_t rm = (ru & 0xfffffffffffffULL) | 0x10000000000000ULL;\n")
+    w("      s = sh >= 0 ? (unsigned __int128)(rm << sh)\n")
+    w("                  : (unsigned __int128)(rm >> -sh);\n")
+    w("      /* The approximation must land near the root; if it ever\n")
+    w("         did not, stepping ulp by ulp would crawl, so only\n")
+    w("         trust it inside a generous bracket. */\n")
+    w("      unsigned __int128 lo = s > 4096 ? s - 4096 : 0;\n")
+    w("      if (lo * lo <= n && (s + 4096) * (s + 4096) >= n) approx = 1;\n")
+    w("    }\n")
+    w("  }\n")
+    w("  if (approx) {\n")
+    w("    while ((s + 1) * (s + 1) <= n) s++;\n")
+    w("    while (s * s > n) s--;\n")
+    w("    n -= s * s;\n")
+    w("  } else {\n")
+    w("    unsigned __int128 bit = (unsigned __int128)1 << 104;\n")
+    w("    while (bit) {\n")
+    w("      if (n >= s + bit) { n -= s + bit; s = (s >> 1) + bit; }\n")
+    w("      else s >>= 1;\n")
+    w("      bit >>= 2;\n")
+    w("    }\n")
     w("  }\n")
     w("  if (n > s) s += 1;\n")
     w("  e = e / 2 + 1023;\n")
@@ -6740,13 +6959,8 @@ fn emit_prelude() {
     w("  }\n")
     w("  free(buf);\n")
     w("}\n")
-    w("static __attribute__((unused)) int ache_cmp_str(const void* pa, const void* pb) {\n")
-    w("  const char* a = (const char*)(uintptr_t)*(const int64_t*)pa;\n")
-    w("  const char* b = (const char*)(uintptr_t)*(const int64_t*)pb;\n")
-    w("  return strcmp(a, b);\n")
-    w("}\n")
     w("static __attribute__((unused)) void ache_sort_strings(AcheArray* a) {\n")
-    w("  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_str);\n")
+    w("  ache_sort_str_array(a);\n")
     w("}\n")
     w("static __attribute__((unused)) void ache_reverse(AcheArray* a) {\n")
     w("  for (int64_t i = 0, j = a->len - 1; i < j; i++, j--) {\n")
@@ -6773,7 +6987,7 @@ fn emit_prelude() {
     w("  }\n")
     w("  if (errno != 0) { fprintf(stderr, \"cannot read directory \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); closedir(d); exit(2); }\n")
     w("  closedir(d);\n")
-    w("  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_str);\n")
+    w("  ache_sort_str_array(a);\n")
     w("  return a;\n")
     w("}\n")
     w("/* read_bytes is the input counterpart of write_bytes: the whole\n")

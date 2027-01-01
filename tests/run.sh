@@ -477,10 +477,10 @@ for cmd in info dump; do
 done
 # pack and info report the module they wrote/read: pin both
 # lines whole, not just the version and hash greps above
-[ "$("$SEED" pack "$T/ache-fnv.ache" "$T/ache-fnv2.acheb")" = "$T/ache-fnv2.acheb: 94 bytes (source 23), 3 strings, crc32 9cb57158" ] || { echo "FAIL pack report line"; exit 1; }
+[ "$("$SEED" pack "$T/ache-fnv.ache" "$T/ache-fnv2.acheb")" = "$T/ache-fnv2.acheb: 94 bytes (source 23), 3 strings, crc32 580eae47" ] || { echo "FAIL pack report line"; exit 1; }
 [ "$("$SEED" info "$T/ache-fnv.acheb")" = "  module version: 5
   section 0 type=2 offset=29 length=14 crc32=45137166 ok
-  section 1 type=1 offset=43 length=42 crc32=9cb57158 ok
+  section 1 type=1 offset=43 length=42 crc32=580eae47 ok
   section 2 type=3 offset=85 length=9 crc32=9a9788bd ok
   source fnv1a64: 04b8b83fb22573fe" ] || { echo "FAIL info report"; "$SEED" info "$T/ache-fnv.acheb"; exit 1; }
 # many shallow unary ops must not trip the nesting limit
@@ -777,16 +777,39 @@ cat "$T/ache-tn-pre.ache" > "$T/ache-tn5.ache"
 printf 'fn main() { print(E.P == F.P) }\n' >> "$T/ache-tn5.ache"
 cat "$T/ache-tn-pre.ache" > "$T/ache-tn6.ache"
 printf 'fn main() { let s = match 1 { 1 => A(1), _ => B(2) }\n    print(s.x) }\n' >> "$T/ache-tn6.ache"
-for spec in "1 error 7:27: argument type mismatch in call to 'take'" \
-            "2 error 7:31: field type mismatch in construction of 'Holder'" \
-            "3 error 7:28: return type mismatch in 'return'" \
-            "4 error 8:12: assignment type mismatch with '='" \
-            "5 error 7:29: comparing different enum types with '=='" \
-            "6 error 7:50: match arms have different types in 'match'"; do
+for spec in "1 error 7:26: argument type mismatch in call to 'take'" \
+            "2 error 7:30: field type mismatch in construction of 'Holder'" \
+            "3 error 7:27: return type mismatch in 'return'" \
+            "4 error 8:11: assignment type mismatch with '='" \
+            "5 error 7:28: comparing different enum types with '=='" \
+            "6 error 7:49: match arms have different types in 'match'"; do
     set -- $spec; n=$1; shift
     rc=0; "$SEED" check "$T/ache-tn$n.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
     [ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "$*" ] || { echo "FAIL type-name diagnostic $n rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
     check_diff "$T/ache-tn$n.ache"
+done
+# diagnostic positions name the offending token, not the one after
+# it: nodes are stamped with their head token (the name, operator
+# or keyword), so an undefined name at the end of a line is not
+# reported on the next line, and a for variable, a let name and
+# an if keyword are pointed at themselves. Exact stderr, and
+# check_diff holds the self-hosted checker to the same positions.
+printf 'fn main() {\n    print(nope + 1)\n}\n' > "$T/ache-pos1.ache"
+printf 'let a = -nope\nfn main() { print(a) }\n' > "$T/ache-pos2.ache"
+printf 'fn f() -> int {\n    return nope\n}\nfn main() { print(f()) }\n' > "$T/ache-pos3.ache"
+printf 'fn main() {\n    for print in 0..2 { print(1) }\n}\n' > "$T/ache-pos4.ache"
+printf 'fn main() {\n    let v = print(1)\n}\n' > "$T/ache-pos5.ache"
+printf 'fn main() {\n    if 1 { print(1) }\n}\n' > "$T/ache-pos6.ache"
+for spec in "1 error 2:11: undefined name 'nope'" \
+            "2 error 1:10: undefined name 'nope'" \
+            "3 error 2:12: undefined name 'nope'" \
+            "4 error 2:9: reserved builtin name 'print'" \
+            "5 error 2:9: cannot bind a void value to 'v'" \
+            "6 error 2:5: if condition must be bool in 'if'"; do
+    set -- $spec; n=$1; shift
+    rc=0; "$SEED" check "$T/ache-pos$n.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
+    [ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "$*" ] || { echo "FAIL diagnostic position $n rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
+    check_diff "$T/ache-pos$n.ache"
 done
 # diverging bodies satisfy definite return: while-true with no
 # escaping break, exit(...), and an if whose taken branch returns
@@ -3336,6 +3359,28 @@ reject "reverse is void" 'fn main() { let mut xs = [1] print(reverse(xs)) }'
 check_diff "$T/ache-reject.ache"
 reject "sort_strings redefinition" 'fn sort_strings(xs: int) { } fn main() { }'
 check_diff "$T/ache-reject.ache"
+# Past the radix threshold the decorated sort must agree with
+# strcmp order exactly: short keys, a 2000-string run sharing a
+# long prefix, 1000 duplicates, the empty string, and strings
+# straddling the eight-byte chunk boundary; map_keys shares it
+printf 'fn main() { let mut ws = [\"\"] print(len(pop(ws))) let mut x = 987654321 for i in 0..5000 { x = (x * 1103515245 + 12345) %% 2147483648 push(ws, \"key\" + str(x %% 100000)) } for i in 0..2000 { x = (x * 1103515245 + 12345) %% 2147483648 push(ws, \"common-prefix-group-\" + str(x %% 1000)) } for i in 0..1000 { push(ws, \"same-string-value\") } push(ws, \"\") push(ws, \"a\") push(ws, \"aaaaaaaa\") push(ws, \"aaaaaaaaa\") push(ws, \"aaaaaaa\") sort_strings(ws) print(len(ws)) print(ws[0]) print(ws[1]) print(ws[4000]) print(ws[len(ws) - 1]) let joined = join(ws, \",\") print(len(joined)) let mut sum = 0 for i in 0..len(joined) { sum = sum + byte_at(joined, i) * (i %% 251 + 1) } print(sum) reverse(ws) sort_strings(ws) print(join(ws, \",\") == joined) let mut m = map_new() for i in 0..5000 { map_set(m, \"k\" + str(i * 7919 %% 5000), i) } let keys = map_keys(m) print(len(keys)) print(keys[0]) print(keys[len(keys) - 1]) print(len(join(keys, \",\"))) }\n' > "$T/ache-sortstr-big.ache"
+"$SEED" emit-c "$T/ache-sortstr-big.ache" > "$T/ache-sortstr-big.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-sortstr-big" "$T/ache-sortstr-big.c"
+[ "$("$T/ache-sortstr-big")" = "0
+8005
+
+a
+key45285
+same-string-value
+110225
+1171054206
+1
+5000
+k0
+k999
+28889" ] || { echo "FAIL sort_strings big"; "$T/ache-sortstr-big"; exit 1; }
+check_diff "$T/ache-sortstr-big.ache"
+emit_diff "$T/ache-sortstr-big.ache"
 # pop removes and returns the last element of either array kind;
 # the element type follows the array, and an empty array traps
 # like an out-of-bounds index. It needs a mutable place, like push.
@@ -3751,6 +3796,22 @@ abc
 bbbbbb
 11
 baba" ] || { echo "FAIL ends_with/replace"; exit 1; }
+# replace on long text: growing, shrinking, deleting, no-match and
+# overlapping needles over many matches (the single-pass buffer
+# growth and shrink paths), checked by length and content slices
+printf 'fn main() { let s = repeat("the quick brown fox. ", 5000) print(len(replace(s, "fox", "wolf"))) print(slice(replace(s, "fox", "wolf"), 10, 20)) print(len(replace(s, "the", "a"))) print(len(replace(s, "fox", ""))) print(len(replace(s, "zebra", "wolf"))) print(replace(repeat("ab", 5000), "ab", "ba") == repeat("ba", 5000)) print(replace(repeat("a", 10000), "aa", "b") == repeat("b", 5000)) print(len(replace(s, "the", repeat("x", 100)))) }\n' > "$T/ache-replace-big.ache"
+"$SEED" emit-c "$T/ache-replace-big.ache" > "$T/ache-replace-big.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-replace-big" "$T/ache-replace-big.c"
+[ "$("$T/ache-replace-big")" = "110000
+brown wolf
+95000
+90000
+105000
+1
+1
+590000" ] || { echo "FAIL replace long text"; exit 1; }
+check_diff "$T/ache-replace-big.ache"
+emit_diff "$T/ache-replace-big.ache"
 check_diff "$T/ache-strpred.ache"
 emit_diff "$T/ache-strpred.ache"
 reject "ends_with arity" 'fn main() { print(ends_with("a")) }'
@@ -4199,6 +4260,32 @@ reject "sqrt int arg" 'fn main() { print(sqrt(4)) }'
 check_diff "$T/ache-reject.ache"
 reject "sqrt redefinition" 'fn sqrt(x: float) -> float { return x } fn main() { }'
 check_diff "$T/ache-reject.ache"
+# The Newton approximation is corrected to the exact integer
+# root, so str_float spellings stay bit-exact across the whole
+# range: subnormals, the largest finite double, odd and even
+# exponents, and long sweeps up and down by 1.5x steps
+printf 'fn main() { print(str_float(sqrt(2.0))) print(str_float(sqrt(3.0))) print(str_float(sqrt(5.0))) print(str_float(sqrt(10.0))) print(str_float(sqrt(0.1))) print(str_float(sqrt(1e300))) print(str_float(sqrt(1e-300))) print(str_float(sqrt(parse_float(\"1.7976931348623157e308\")))) print(str_float(sqrt(parse_float(\"2.2250738585072014e-308\")))) print(str_float(sqrt(parse_float(\"5e-324\") * 3.0))) print(str_float(sqrt(parse_float(\"5e-324\") * 1000000.0))) print(str_float(sqrt(4503599627370496.0))) print(str_float(sqrt(9007199254740992.0))) print(str_float(sqrt(123456789.0 * 123456789.0))) let mut total = 0.0 for i in 1..100000 { total = total + sqrt(i * 0.37) } print(str_float(total)) let mut total2 = 0.0 let mut v = 1.0 for i in 0..600 { total2 = total2 + sqrt(v) v = v * 1.5 } print(str_float(total2)) let mut total3 = 0.0 let mut w = 1.0 for i in 0..600 { total3 = total3 + sqrt(w) w = w / 1.5 } print(str_float(total3)) }\n' > "$T/ache-sqrt-exact.ache"
+"$SEED" emit-c "$T/ache-sqrt-exact.ache" > "$T/ache-sqrt-exact.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-sqrt-exact" "$T/ache-sqrt-exact.c"
+[ "$("$T/ache-sqrt-exact")" = "1.4142135623730951
+1.7320508075688772
+2.23606797749979
+3.1622776601683795
+0.31622776601683794
+1e+150
+1e-150
+1.3407807929942596e+154
+1.4916681462400413e-154
+3.849931087076416e-162
+2.2227587494850775e-159
+67108864.0
+94906265.62425156
+123456789.0
+12823493.07115509
+2.990115241075116e+53
+5.449489742783176" ] || { echo "FAIL sqrt exact"; "$T/ache-sqrt-exact"; exit 1; }
+check_diff "$T/ache-sqrt-exact.ache"
+emit_diff "$T/ache-sqrt-exact.ache"
 # len/byte_at/slice share a one-entry string-length cache:
 # alternating strings must never see each other's length, and
 # bounds traps stay exact
@@ -4404,7 +4491,7 @@ diff "$T/ache-seed.ast" "$T/ache-zerolit.dump"
 # 0_ duplicates 0 and -0_; exact rc, empty stdout, exact stderr
 printf 'fn main() { print(match 10 { 0_010 => 1, 10 => 2, _ => 3 }) }\n' > "$T/ache-zerolitdup.ache"
 rc=0; "$SEED" check "$T/ache-zerolitdup.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
-[ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "error 1:45: duplicate match arm in 'match'" ] || { echo "FAIL zerolit duplicate rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
+[ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "error 1:42: duplicate match arm in 'match'" ] || { echo "FAIL zerolit duplicate rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
 check_diff "$T/ache-zerolitdup.ache"
 emit_diff "$T/ache-zerolitdup.ache"
 for dup in 'match 10 { 010 => 1, 0_010 => 2, _ => 3 }' \

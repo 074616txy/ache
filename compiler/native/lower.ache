@@ -27,7 +27,7 @@
 // return, global initializer, match binding -- deep-copies it
 // first, so no two bindings ever alias the same object.
 let mut rt = []
-let mut rt_count = 132
+let mut rt_count = 142
 let mut rt_used = []
 let mut globals_native = [""]
 let mut global_k = [0]
@@ -1085,6 +1085,8 @@ fn register_float_runtime() {
     register_rt_fn("ache_native_rt_max_float", 1, "11")
     register_rt_fn("ache_native_rt_floor_float", 1, "1")
     register_rt_fn("ache_native_rt_ceil_float", 1, "1")
+    register_rt_fn("ache_native_rt_trunc_float", 1, "1")
+    register_rt_fn("ache_native_rt_round_float", 1, "1")
 }
 
 // The float runtime source, embedded in chunks so the
@@ -1132,7 +1134,9 @@ let mut float_runtime_chunks = [
     "fn ache_native_rt_min_float(a: int, b: int) -> int {\n    if ache_native_rt_is_nan(a) {\n        return a\n    }\n    if ache_native_rt_is_nan(b) {\n        return b\n    }\n    let c = ache_native_rt_float_cmp(a, b)\n    if c < 0 {\n        return a\n    }\n    if c > 0 {\n        return b\n    }\n    // Equal: -0.0 is the minimum of the two zeros.\n    if a < 0 || b < 0 {\n        return -9223372036854775807 - 1\n    }\n    return a\n}\n\n",
     "fn ache_native_rt_max_float(a: int, b: int) -> int {\n    if ache_native_rt_is_nan(a) {\n        return a\n    }\n    if ache_native_rt_is_nan(b) {\n        return b\n    }\n    let c = ache_native_rt_float_cmp(a, b)\n    if c > 0 {\n        return a\n    }\n    if c < 0 {\n        return b\n    }\n    if a >= 0 || b >= 0 {\n        return 0\n    }\n    return a\n}\n\n",
     "fn ache_native_rt_floor_float(bits: int) -> int {\n    let exp = (bits >> 52) & 2047\n    let frac = bits & 4503599627370495\n    if exp == 2047 || exp >= 1075 || (exp == 0 && frac == 0) {\n        return bits\n    }\n    if exp < 1023 {\n        if bits < 0 {\n            return -4616189618054758400\n        }\n        return 0\n    }\n    let shift = 1075 - exp\n    let mask = (1 << shift) - 1\n    let mag = bits & 9223372036854775807\n    let truncated = mag & (0 - mask - 1)\n    if bits < 0 && (frac & mask) != 0 {\n        return (truncated + (1 << shift)) |\n               (-9223372036854775807 - 1)\n    }\n    return (bits & (-9223372036854775807 - 1)) | truncated\n}\n\n",
-    "fn ache_native_rt_ceil_float(bits: int) -> int {\n    let exp = (bits >> 52) & 2047\n    let frac = bits & 4503599627370495\n    if exp == 2047 || exp >= 1075 || (exp == 0 && frac == 0) {\n        return bits\n    }\n    if exp < 1023 {\n        if bits < 0 {\n            return -9223372036854775807 - 1\n        }\n        return 4607182418800017408\n    }\n    let shift = 1075 - exp\n    let mask = (1 << shift) - 1\n    let mag = bits & 9223372036854775807\n    let truncated = mag & (0 - mask - 1)\n    if bits >= 0 && (frac & mask) != 0 {\n        return truncated + (1 << shift)\n    }\n    return (bits & (-9223372036854775807 - 1)) | truncated\n}\n"
+    "fn ache_native_rt_ceil_float(bits: int) -> int {\n    let exp = (bits >> 52) & 2047\n    let frac = bits & 4503599627370495\n    if exp == 2047 || exp >= 1075 || (exp == 0 && frac == 0) {\n        return bits\n    }\n    if exp < 1023 {\n        if bits < 0 {\n            return -9223372036854775807 - 1\n        }\n        return 4607182418800017408\n    }\n    let shift = 1075 - exp\n    let mask = (1 << shift) - 1\n    let mag = bits & 9223372036854775807\n    let truncated = mag & (0 - mask - 1)\n    if bits >= 0 && (frac & mask) != 0 {\n        return truncated + (1 << shift)\n    }\n    return (bits & (-9223372036854775807 - 1)) | truncated\n}\n\n",
+    "fn ache_native_rt_trunc_float(bits: int) -> int {\n    if bits < 0 {\n        return ache_native_rt_ceil_float(bits)\n    }\n    return ache_native_rt_floor_float(bits)\n}\n\n",
+    "fn ache_native_rt_round_float(bits: int) -> int {\n    let exp = (bits >> 52) & 2047\n    let frac = bits & 4503599627370495\n    if exp == 2047 || exp >= 1075 || (exp == 0 && frac == 0) {\n        return bits\n    }\n    let sgn = bits & (-9223372036854775807 - 1)\n    if exp < 1022 {\n        return sgn\n    }\n    if exp == 1022 {\n        return sgn | 4607182418800017408\n    }\n    let shift = 1075 - exp\n    let mask = (1 << shift) - 1\n    let mag = bits & 9223372036854775807\n    let truncated = mag & (0 - mask - 1)\n    if (frac & mask) >= (1 << (shift - 1)) {\n        return sgn | (truncated + (1 << shift))\n    }\n    return sgn | truncated\n}\n"
 ]
 
 // 1 int, 2 string, 3 int array, 4 string array, 5 map, 6 bool,
@@ -1472,6 +1476,20 @@ fn close_rt() {
         rt_dep(128, 7) rt_dep(128, 27)
         rt_dep(130, 2) rt_dep(130, 3) rt_dep(130, 4)
         rt_dep(131, 2) rt_dep(131, 7)
+        rt_dep(132, 2) rt_dep(132, 3) rt_dep(132, 4)
+        rt_dep(133, 2) rt_dep(133, 3) rt_dep(133, 4)
+        rt_dep(134, 4) rt_dep(134, 9) rt_dep(134, 51)
+        rt_dep(135, 4) rt_dep(135, 9) rt_dep(135, 51)
+        rt_dep(136, 4) rt_dep(136, 9) rt_dep(136, 18)
+        rt_dep(136, 19) rt_dep(136, 26)
+        rt_dep(137, 4) rt_dep(137, 9) rt_dep(137, 18)
+        rt_dep(137, 19) rt_dep(137, 52)
+        rt_dep(138, 4) rt_dep(138, 9) rt_dep(138, 18)
+        rt_dep(138, 19)
+        rt_dep(139, 18) rt_dep(139, 19) rt_dep(139, 30)
+        rt_dep(139, 32)
+        rt_dep(140, 5) rt_dep(140, 7) rt_dep(140, 18)
+        rt_dep(140, 19)
         pass += 1
     }
 }
@@ -1949,7 +1967,11 @@ fn native_arity(name: string) -> int {
        name == "map_len" || name == "map_keys" ||
        name == "is_lower" || name == "is_upper" ||
        name == "mkdir_all" || name == "to_int" ||
-       name == "to_float" { return 1 }
+       name == "to_float" || name == "trim_start" ||
+       name == "trim_end" || name == "lines" ||
+       name == "map_values" || name == "read_bytes" ||
+       name == "remove_dir" || name == "round" ||
+       name == "trunc" { return 1 }
     if name == "push" || name == "byte_at" || name == "contains" ||
        name == "index_of" || name == "write_bytes" || name == "split" ||
        name == "join" || name == "map_get" || name == "min" ||
@@ -1962,7 +1984,9 @@ fn native_arity(name: string) -> int {
        name == "append_file" ||
        name == "map_has" || name == "gcd" || name == "lcm" ||
        name == "copy_file" || name == "parse_int_or" ||
-       name == "parse_float_or" { return 2 }
+       name == "parse_float_or" || name == "strip_prefix" ||
+       name == "strip_suffix" || name == "split_once" ||
+       name == "rsplit_once" { return 2 }
     if name == "slice" || name == "replace" ||
        name == "insert" || name == "swap" || name == "pad_left" ||
        name == "pad_right" || name == "index_of_from" ||
@@ -2784,6 +2808,59 @@ fn call_native(i: int, stmt_pos: int) -> int {
         if k != 2 || kinds[1] != 2 { fail_native("copy_file type") }
         call_rt(131)
         return 6
+    } else if name == "trim_start" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("trim_start type") }
+        call_rt(132) return 2
+    } else if name == "trim_end" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("trim_end type") }
+        call_rt(133) return 2
+    } else if name == "strip_prefix" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 {
+            fail_native("strip_prefix type")
+        }
+        call_rt(134) return 2
+    } else if name == "strip_suffix" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 {
+            fail_native("strip_suffix type")
+        }
+        call_rt(135) return 2
+    } else if name == "split_once" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 { fail_native("split_once type") }
+        call_rt(136) return 4
+    } else if name == "rsplit_once" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 {
+            fail_native("rsplit_once type")
+        }
+        call_rt(137) return 4
+    } else if name == "lines" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("lines type") }
+        call_rt(138) return 4
+    } else if name == "map_values" {
+        check_arity(name, nargs, 1)
+        if k != 5 { fail_native("map_values type") }
+        call_rt(139) return 3
+    } else if name == "read_bytes" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("read_bytes type") }
+        call_rt(140) return 3
+    } else if name == "remove_dir" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("remove_dir type") }
+        call_rt(141) return 6
+    } else if name == "trunc" || name == "round" {
+        check_arity(name, nargs, 1)
+        if k != 8 { fail_native(name + " type") }
+        runtime_needed = true
+        emit_call(fn_labels[native_fn(
+            "ache_native_rt_" + name + "_float")])
+        return 8
     } else if name == "split" {
         if nargs != 2 || k != 2 || kinds[1] != 2 ||
            ntext[nnext[f]] != "\"\"" || ntext[nnext[nnext[f]]] != "\",\"" {
@@ -4474,6 +4551,115 @@ fn native_io() {
     emit_ret()
     }
 
+    // read_bytes(path) -> [int]: the whole file as byte
+    // values, NUL included, read_file's failure contract
+    // (cannot open/read, exit 2), /dev/stdin is fd 0 itself
+    // and /dev/stdout|stderr are refused, as in C. Slots:
+    // -8 path, -16 fd, -24 array, -32 buffer, -40 count,
+    // -48 index, -56 close flag.
+    if rt_used[140] == 1 {
+    label_define(rt[140])
+    emit_prologue(7)
+    emit_spill_args(1)
+    let rb_unopened = label_new()
+    let rb_unreadable = label_new()
+    emit_mov_imm32(rax, 1)
+    emit_mov_store_rbp(-56, rax)
+    emit_mov_load_rbp(rdi, -8)
+    emit_lea_rip(rsi, pool("/dev/stdout"))
+    emit_call(rt[7])
+    emit_test_rr(rax, rax)
+    emit_jcc(4, rb_unopened)
+    emit_mov_load_rbp(rdi, -8)
+    emit_lea_rip(rsi, pool("/dev/stderr"))
+    emit_call(rt[7])
+    emit_test_rr(rax, rax)
+    emit_jcc(4, rb_unopened)
+    emit_mov_load_rbp(rdi, -8)
+    emit_lea_rip(rsi, pool("/dev/stdin"))
+    emit_call(rt[7])
+    emit_test_rr(rax, rax)
+    let rb_open = label_new()
+    emit_jcc(5, rb_open)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-16, rax)
+    emit_mov_store_rbp(-56, rax)
+    let rb_ready = label_new()
+    emit_jmp(rb_ready)
+    label_define(rb_open)
+    emit_mov_load_rbp(rdi, -8)
+    emit_xor_rr(rsi, rsi)
+    emit_mov_imm32(rax, 2)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(12, rb_unopened)
+    emit_mov_store_rbp(-16, rax)
+    label_define(rb_ready)
+    emit_call(rt[18])
+    emit_mov_store_rbp(-24, rax)
+    emit_mov_imm32(rdi, 4096)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-32, rax)
+    let rb_read = label_new()
+    let rb_done = label_new()
+    label_define(rb_read)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_load_rbp(rsi, -32)
+    emit_mov_imm32(rdx, 4096)
+    emit_mov_imm32(rax, 0)
+    emit_syscall()
+    emit_cmp_imm8(rax, -4)
+    emit_jcc(4, rb_read)
+    emit_test_rr(rax, rax)
+    emit_jcc(12, rb_unreadable)
+    emit_jcc(4, rb_done)
+    emit_mov_store_rbp(-40, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-48, rax)
+    let rb_push = label_new()
+    let rb_pushed = label_new()
+    label_define(rb_push)
+    emit_mov_load_rbp(rax, -48)
+    emit_mov_load_rbp(rcx, -40)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, rb_pushed)
+    emit_mov_load_rbp(rcx, -32)
+    emit_movzx_byte_indexed(rsi, rcx, rax, 0, 0)
+    emit_mov_load_rbp(rdi, -24)
+    emit_call(rt[19])
+    emit_mov_load_rbp(rax, -48)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-48, rax)
+    emit_jmp(rb_push)
+    label_define(rb_pushed)
+    emit_jmp(rb_read)
+    label_define(rb_done)
+    emit_mov_load_rbp(rax, -56)
+    emit_test_rr(rax, rax)
+    let rb_ret = label_new()
+    emit_jcc(4, rb_ret)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_imm32(rax, 3)
+    emit_syscall()
+    label_define(rb_ret)
+    emit_mov_load_rbp(rax, -24)
+    emit_epilogue()
+    label_define(rb_unopened)
+    emit_exit_naming("cannot open ", -8, 2)
+    label_define(rb_unreadable)
+    emit_exit_naming("cannot read ", -8, 2)
+    }
+    // remove_dir(path): rmdir, false on any failure.
+    if rt_used[141] == 1 {
+    label_define(rt[141])
+    emit_mov_imm32(rax, 84)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_mov_imm32(rax, 0)
+    emit_setcc(4, rax)
+    emit_ret()
+    }
+
     // mkdir_all(path): mkdir -p, as in C -- true when path is
     // a directory afterwards (existing directory, symlink to
     // one, "." and "/" included), false on an empty path, a
@@ -5704,6 +5890,297 @@ fn native_str3() {
 // slashes trim before path_dir/path_base/path_ext/path_stem
 // scan, and leading dots of the base name are not an
 // extension. The emitters live in elf.ache; rt[77] is spare.
+// trim_start/trim_end, strip_prefix/strip_suffix,
+// split_once/rsplit_once, lines and map_values, seed
+// semantics: trim sides strip only their own end (space, tab,
+// LF, CR); strip removes one exact affix or passes the string
+// through unchanged (empty affix is the identity); split_once
+// cuts at the first/last separator into two pieces, or one
+// whole-string piece when absent, an empty separator matching
+// at the start/end; lines splits on LF, drops a trailing CR
+// per line, a trailing LF ends the last line, "" has none;
+// map_values pairs with map_keys in sorted-key order.
+fn native_str4() {
+    if rt_used[132] == 1 || rt_used[133] == 1 {
+        let mut mode = 132
+        while mode <= 133 {
+            if rt_used[mode] == 1 {
+            label_define(rt[mode])
+            emit_push(rbx)
+            emit_push(r12)
+            emit_push(r13)
+            emit_mov_rr(rbx, rdi)
+            if mode == 132 {
+                let lead = label_new()
+                let lead_adv = label_new()
+                let measure = label_new()
+                label_define(lead)
+                emit_movzx_byte_mem(rcx, rbx, 0)
+                emit_cmp_imm8(rcx, 32)
+                emit_jcc(4, lead_adv)
+                emit_cmp_imm8(rcx, 9)
+                emit_jcc(4, lead_adv)
+                emit_cmp_imm8(rcx, 10)
+                emit_jcc(4, lead_adv)
+                emit_cmp_imm8(rcx, 13)
+                emit_jcc(5, measure)
+                label_define(lead_adv)
+                emit_inc_rr(rbx)
+                emit_jmp(lead)
+                label_define(measure)
+            }
+            emit_mov_rr(rdi, rbx)
+            emit_call(rt[4])
+            emit_mov_rr(r12, rax)
+            if mode == 133 {
+                let trail = label_new()
+                let trail_dec = label_new()
+                let copy_label = label_new()
+                label_define(trail)
+                emit_test_rr(r12, r12)
+                emit_jcc(4, copy_label)
+                emit_lea_indexed(rcx, rbx, r12, 0, -1)
+                emit_movzx_byte_mem(rcx, rcx, 0)
+                emit_cmp_imm8(rcx, 32)
+                emit_jcc(4, trail_dec)
+                emit_cmp_imm8(rcx, 9)
+                emit_jcc(4, trail_dec)
+                emit_cmp_imm8(rcx, 10)
+                emit_jcc(4, trail_dec)
+                emit_cmp_imm8(rcx, 13)
+                emit_jcc(5, copy_label)
+                label_define(trail_dec)
+                emit_dec_rr(r12)
+                emit_jmp(trail)
+                label_define(copy_label)
+            }
+            emit_mov_rr(rdi, r12)
+            emit_add_imm8(rdi, 1)
+            emit_call(rt[2])
+            emit_mov_rr(r13, rax)
+            emit_mov_rr(rdi, r13)
+            emit_mov_rr(rsi, rbx)
+            emit_mov_rr(rdx, r12)
+            emit_call(rt[3])
+            emit_lea_indexed(rcx, r13, r12, 0, 0)
+            emit_mov_byte_mem_imm(rcx, 0)
+            emit_mov_rr(rax, r13)
+            emit_pop(r13)
+            emit_pop(r12)
+            emit_pop(rbx)
+            emit_ret()
+            }
+            mode += 1
+        }
+    }
+    if rt_used[134] == 1 || rt_used[135] == 1 {
+        let mut mode = 134
+        while mode <= 135 {
+            if rt_used[mode] == 1 {
+            label_define(rt[mode])
+            emit_prologue(4)
+            emit_spill_args(2)
+            emit_mov_load_rbp(rdi, -8)
+            emit_call(rt[4])
+            emit_mov_store_rbp(-24, rax)
+            emit_mov_load_rbp(rdi, -16)
+            emit_call(rt[4])
+            emit_mov_store_rbp(-32, rax)
+            let unchanged = label_new()
+            emit_mov_load_rbp(rax, -32)
+            emit_mov_load_rbp(rcx, -24)
+            emit_cmp_rr(rax, rcx)
+            emit_jcc(7, unchanged)
+            emit_mov_load_rbp(rdi, -8)
+            if mode == 135 {
+                emit_mov_load_rbp(rax, -24)
+                emit_add_rr(rdi, rax)
+                emit_mov_load_rbp(rax, -32)
+                emit_sub_rr(rdi, rax)
+            }
+            emit_mov_load_rbp(rsi, -16)
+            emit_mov_load_rbp(rdx, -32)
+            emit_call(rt[51])
+            emit_test_rr(rax, rax)
+            emit_jcc(5, unchanged)
+            emit_mov_load_rbp(rdi, -8)
+            if mode == 134 {
+                emit_xor_rr(rsi, rsi)
+                emit_mov_load_rbp(rsi, -32)
+                emit_mov_load_rbp(rdx, -24)
+            } else {
+                emit_xor_rr(rsi, rsi)
+                emit_mov_load_rbp(rdx, -24)
+                emit_mov_load_rbp(rax, -32)
+                emit_sub_rr(rdx, rax)
+            }
+            emit_call(rt[9])
+            emit_epilogue()
+            label_define(unchanged)
+            emit_mov_load_rbp(rax, -8)
+            emit_epilogue()
+            }
+            mode += 1
+        }
+    }
+    if rt_used[136] == 1 || rt_used[137] == 1 {
+        let mut mode = 136
+        while mode <= 137 {
+            if rt_used[mode] == 1 {
+            label_define(rt[mode])
+            emit_prologue(5)
+            emit_spill_args(2)
+            emit_mov_load_rbp(rdi, -8)
+            emit_mov_load_rbp(rsi, -16)
+            if mode == 136 { emit_call(rt[26]) }
+            else { emit_call(rt[52]) }
+            emit_mov_store_rbp(-24, rax)
+            emit_call(rt[18])
+            emit_mov_store_rbp(-32, rax)
+            emit_mov_load_rbp(rax, -24)
+            emit_test_rr(rax, rax)
+            let found = label_new()
+            emit_jcc(13, found)
+            emit_mov_load_rbp(rdi, -32)
+            emit_mov_load_rbp(rsi, -8)
+            emit_call(rt[19])
+            emit_mov_load_rbp(rax, -32)
+            emit_epilogue()
+            label_define(found)
+            emit_mov_load_rbp(rdi, -8)
+            emit_xor_rr(rsi, rsi)
+            emit_mov_load_rbp(rdx, -24)
+            emit_call(rt[9])
+            emit_mov_rr(rsi, rax)
+            emit_mov_load_rbp(rdi, -32)
+            emit_call(rt[19])
+            emit_mov_load_rbp(rdi, -16)
+            emit_call(rt[4])
+            emit_mov_store_rbp(-40, rax)
+            emit_mov_load_rbp(rdi, -8)
+            emit_call(rt[4])
+            emit_mov_rr(rdx, rax)
+            emit_mov_load_rbp(rsi, -24)
+            emit_mov_load_rbp(rax, -40)
+            emit_add_rr(rsi, rax)
+            emit_mov_load_rbp(rdi, -8)
+            emit_call(rt[9])
+            emit_mov_rr(rsi, rax)
+            emit_mov_load_rbp(rdi, -32)
+            emit_call(rt[19])
+            emit_mov_load_rbp(rax, -32)
+            emit_epilogue()
+            }
+            mode += 1
+        }
+    }
+    // lines(s) -> [string]. Slots: -8 cursor, -16 array,
+    // -24 line end cursor, -32 piece length.
+    if rt_used[138] == 1 {
+    label_define(rt[138])
+    emit_prologue(4)
+    emit_spill_args(1)
+    emit_call(rt[18])
+    emit_mov_store_rbp(-16, rax)
+    let top = label_new()
+    let scan = label_new()
+    let take = label_new()
+    let done = label_new()
+    label_define(top)
+    emit_mov_load_rbp(rcx, -8)
+    emit_movzx_byte_mem(rax, rcx, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, done)
+    emit_mov_load_rbp(rax, -8)
+    emit_mov_store_rbp(-24, rax)
+    label_define(scan)
+    emit_mov_load_rbp(rcx, -24)
+    emit_movzx_byte_mem(rax, rcx, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, take)
+    emit_cmp_imm8(rax, 10)
+    emit_jcc(4, take)
+    emit_mov_load_rbp(rax, -24)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-24, rax)
+    emit_jmp(scan)
+    label_define(take)
+    emit_mov_load_rbp(rax, -24)
+    emit_mov_load_rbp(rcx, -8)
+    emit_sub_rr(rax, rcx)
+    emit_mov_store_rbp(-32, rax)
+    emit_test_rr(rax, rax)
+    let slice_it = label_new()
+    emit_jcc(4, slice_it)
+    emit_mov_load_rbp(rcx, -8)
+    emit_add_rr(rcx, rax)
+    emit_dec_rr(rcx)
+    emit_movzx_byte_mem(rax, rcx, 0)
+    emit_cmp_imm8(rax, 13)
+    emit_jcc(5, slice_it)
+    emit_mov_load_rbp(rax, -32)
+    emit_dec_rr(rax)
+    emit_mov_store_rbp(-32, rax)
+    label_define(slice_it)
+    emit_mov_load_rbp(rdi, -8)
+    emit_xor_rr(rsi, rsi)
+    emit_mov_load_rbp(rdx, -32)
+    emit_call(rt[9])
+    emit_mov_rr(rsi, rax)
+    emit_mov_load_rbp(rdi, -16)
+    emit_call(rt[19])
+    emit_mov_load_rbp(rcx, -24)
+    emit_movzx_byte_mem(rax, rcx, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, done)
+    emit_mov_load_rbp(rax, -24)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-8, rax)
+    emit_jmp(top)
+    label_define(done)
+    emit_mov_load_rbp(rax, -16)
+    emit_epilogue()
+    }
+    // map_values(map) -> [int] in map_keys order. Slots:
+    // -8 map, -16 keys, -24 array, -32 index.
+    if rt_used[139] == 1 {
+    label_define(rt[139])
+    emit_prologue(4)
+    emit_spill_args(1)
+    emit_mov_load_rbp(rdi, -8)
+    emit_call(rt[32])
+    emit_mov_store_rbp(-16, rax)
+    emit_call(rt[18])
+    emit_mov_store_rbp(-24, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-32, rax)
+    let top = label_new()
+    let done = label_new()
+    label_define(top)
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_load_rbp(rcx, -16)
+    emit_mov_load_mem(rcx, rcx, 0)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, done)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_rbp(rcx, -16)
+    emit_mov_load_mem(rcx, rcx, 16)
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_load_indexed(rsi, rcx, rax, 3, 0)
+    emit_call(rt[30])
+    emit_mov_rr(rsi, rax)
+    emit_mov_load_rbp(rdi, -24)
+    emit_call(rt[19])
+    emit_mov_load_rbp(rax, -32)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-32, rax)
+    emit_jmp(top)
+    label_define(done)
+    emit_mov_load_rbp(rax, -24)
+    emit_epilogue()
+    }
+}
+
 fn native_path() {
     if rt_used[72] == 1 {
     label_define(rt[72])
@@ -6388,6 +6865,7 @@ fn native_runtime() {
     native_str1()
     native_str2()
     native_str3()
+    native_str4()
     native_path()
     native_time()
     native_arr()
