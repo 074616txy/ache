@@ -3,6 +3,7 @@
 // already checked source only. Slots hold a signed word or a pointer.
 // The parser and encoder above come directly from the upstream sources.
 let mut rt = []
+let mut rt_used = [0]
 let mut globals_native = [""]
 let mut global_k = [0]
 let mut functions_native = [""]
@@ -372,23 +373,70 @@ fn compare_code(s: string) -> int {
     return 0
 }
 
+
+// Selective runtime emission: user-code emission marks every
+// helper it references through call_rt (or rt_used directly
+// for the arg bounds trap), close_rt adds the helpers those
+// helpers themselves call, and native_runtime emits only the
+// marked bodies, in the original order. A program that uses
+// every helper therefore gets byte-identical output, while a
+// small program stops paying for file IO, join, contains and
+// the rest. rt[0] is the data page and is always emitted.
+fn call_rt(n: int) {
+    rt_used[n] = 1
+    emit_call(rt[n])
+}
+
+fn rt_dep(n: int, d: int) {
+    if rt_used[n] == 1 { rt_used[d] = 1 }
+}
+
+fn close_rt() {
+    // Edges read off the helper bodies: trap writes through
+    // write_all, alloc traps, strcat/slice/index_of scan and
+    // allocate, push grows through alloc+memcpy and traps on
+    // overflow, print measures then writes, join walks the
+    // array and concatenates, contains delegates to index_of.
+    let mut pass = 0
+    while pass < 27 {
+        rt_dep(1, 5)
+        rt_dep(2, 1)
+        rt_dep(6, 4) rt_dep(6, 2) rt_dep(6, 3)
+        rt_dep(8, 2) rt_dep(8, 3)
+        rt_dep(9, 4) rt_dep(9, 2) rt_dep(9, 3) rt_dep(9, 1)
+        rt_dep(10, 4) rt_dep(10, 1)
+        rt_dep(11, 2) rt_dep(11, 1)
+        rt_dep(12, 1) rt_dep(13, 1) rt_dep(14, 1) rt_dep(15, 1)
+        rt_dep(17, 26)
+        rt_dep(18, 2)
+        rt_dep(19, 1) rt_dep(19, 2) rt_dep(19, 3)
+        rt_dep(20, 1)
+        rt_dep(21, 1) rt_dep(21, 2)
+        rt_dep(22, 1) rt_dep(22, 2) rt_dep(22, 5)
+        rt_dep(24, 4) rt_dep(24, 5) rt_dep(24, 1)
+        rt_dep(25, 20) rt_dep(25, 6)
+        rt_dep(26, 4) rt_dep(26, 2)
+        pass += 1
+    }
+}
+
 // Left operand rdi, right operand rsi. ABI calls preserve our frame.
 fn combine(s: string, k: int) -> int {
-    if s == "+" && k == 2 { emit_call(rt[6]) return 2 }
+    if s == "+" && k == 2 { call_rt(6) return 2 }
     emit_mov_rr(rax, rdi)
     if s == "+" { emit_add_rr(rax, rsi) }
     else if s == "-" { emit_sub_rr(rax, rsi) }
     else if s == "*" { emit_imul_rr(rax, rsi) }
-    else if s == "/" { emit_call(rt[12]) }
-    else if s == "%" { emit_call(rt[13]) }
-    else if s == "<<" { emit_call(rt[14]) }
-    else if s == ">>" { emit_call(rt[15]) }
+    else if s == "/" { call_rt(12) }
+    else if s == "%" { call_rt(13) }
+    else if s == "<<" { call_rt(14) }
+    else if s == ">>" { call_rt(15) }
     else if s == "&" { emit_and_rr(rax, rsi) }
     else if s == "|" { emit_or_rr(rax, rsi) }
     else if s == "^" { emit_xor_rr(rax, rsi) }
     else {
         if k == 2 {
-            emit_call(rt[7])
+            call_rt(7)
             emit_test_rr(rax, rax)
         } else { emit_cmp_rr(rdi, rsi) }
         emit_mov_imm32(rax, 0)
@@ -405,7 +453,7 @@ fn array_address(i: int) -> int {
     expr_native(nnext[a])
     emit_mov_load_rbp(rdi, slot)
     emit_mov_rr(rsi, rax)
-    emit_call(rt[20])
+    call_rt(20)
     return k - 2
 }
 
@@ -435,7 +483,7 @@ fn bin_native(i: int) -> int {
             if op != "=" {
                 emit_mov_load_rbp(rdi, arr)
                 emit_mov_load_rbp(rsi, idx)
-                emit_call(rt[20])
+                call_rt(20)
                 emit_mov_load_mem(rax, rax, 0)
                 old = save_result()
             }
@@ -464,7 +512,7 @@ fn bin_native(i: int) -> int {
             let val = save_result()
             emit_mov_load_rbp(rdi, arr)
             emit_mov_load_rbp(rsi, idx)
-            emit_call(rt[20])
+            call_rt(20)
             emit_mov_load_rbp(rcx, val)
             emit_mov_store_mem(rax, 0, rcx)
             emit_mov_rr(rax, rcx)
@@ -518,47 +566,48 @@ fn call_native(i: int) -> int {
         j += 1
     }
     if name == "len" {
-        if k == 2 { emit_call(rt[4]) }
+        if k == 2 { call_rt(4) }
         else if k >= 3 { emit_mov_load_mem(rax, rdi, 0) }
         else { fail_native("len type") }
-    } else if name == "push" { emit_call(rt[19]) }
-    else if name == "str" { emit_call(rt[8]) return 2 }
-    else if name == "slice" { emit_call(rt[9]) return 2 }
-    else if name == "byte_at" { emit_call(rt[10]) }
-    else if name == "chr" { emit_call(rt[11]) return 2 }
-    else if name == "is_digit" { emit_call(rt[16]) }
-    else if name == "contains" { emit_call(rt[17]) }
+    } else if name == "push" { call_rt(19) }
+    else if name == "str" { call_rt(8) return 2 }
+    else if name == "slice" { call_rt(9) return 2 }
+    else if name == "byte_at" { call_rt(10) }
+    else if name == "chr" { call_rt(11) return 2 }
+    else if name == "is_digit" { call_rt(16) }
+    else if name == "contains" { call_rt(17) }
     else if name == "arg_count" {
         emit_mov_load_rip_add(rax, rt[0], 16)
     } else if name == "arg" {
         emit_mov_load_rip_add(rcx, rt[0], 16)
         emit_cmp_rr(rdi, rcx)
+        rt_used[1] = 1
         emit_jcc(3, rt[1])
         emit_mov_load_rip_add(rcx, rt[0], 24)
         emit_mov_load_indexed(rax, rcx, rdi, 3, 0)
         return 2
-    } else if name == "read_file" { emit_call(rt[21]) return 2 }
-    else if name == "write_bytes" { emit_call(rt[22]) }
-    else if name == "make_executable" { emit_call(rt[23]) }
+    } else if name == "read_file" { call_rt(21) return 2 }
+    else if name == "write_bytes" { call_rt(22) }
+    else if name == "make_executable" { call_rt(23) }
     else if name == "exit" { emit_mov_imm32(rax, 60) emit_syscall() }
     else if name == "print" || name == "eprint" {
-        if k == 1 { emit_call(rt[8]) emit_mov_rr(rdi, rax) }
+        if k == 1 { call_rt(8) emit_mov_rr(rdi, rax) }
         else if k != 2 { fail_native("print type") }
         if name == "print" { emit_mov_imm32(rsi, 1) }
         else { emit_mov_imm32(rsi, 2) }
-        emit_call(rt[24])
+        call_rt(24)
     } else if name == "split" {
         if nargs != 2 || ntext[nnext[f]] != "\"\"" || ntext[nnext[nnext[f]]] != "\",\"" {
             fail_native("split outside compiler subset")
         }
-        emit_call(rt[18])
+        call_rt(18)
         emit_mov_rr(rdi, rax)
         emit_lea_rip(rsi, pool(""))
-        emit_call(rt[19])
+        call_rt(19)
         return 4
     } else if name == "join" {
         if nargs != 2 || ntext[nnext[nnext[f]]] != "\"\"" { fail_native("nonempty separator") }
-        emit_call(rt[25])
+        call_rt(25)
         return 2
     } else {
         let id = native_fn(name)
@@ -592,7 +641,7 @@ fn expr_native(i: int) -> int {
         emit_mov_load_mem(rax, rax, 0)
         return t
     } else if k == "array" {
-        emit_call(rt[18])
+        call_rt(18)
         let home = save_result()
         let mut c = a
         let mut t = 1
@@ -600,7 +649,7 @@ fn expr_native(i: int) -> int {
             t = expr_native(c)
             emit_mov_rr(rsi, rax)
             emit_mov_load_rbp(rdi, home)
-            emit_call(rt[19])
+            call_rt(19)
             c = nnext[c]
         }
         emit_mov_load_rbp(rax, home)
@@ -658,7 +707,7 @@ fn loop_native(i: int) {
             native_local(ntext[i], 1, index_slot)
         } else {
             emit_mov_load_rbp(rdi, arr)
-            emit_call(rt[20])
+            call_rt(20)
             emit_mov_load_mem(rax, rax, 0)
             native_local(ntext[i], kind, save_result())
         }
@@ -714,250 +763,300 @@ fn stmt_native(i: int) {
 // Stable array header [length, capacity, elements]. Preserve the header
 // when the bump allocator grows the element buffer.
 fn native_arrays() {
-    label_define(rt[18])
-    emit_prologue(0)
-    emit_mov_imm32(rdi, 24)
-    emit_call(rt[2])
-    emit_xor_rr(rcx, rcx)
-    emit_mov_store_mem(rax, 0, rcx)
-    emit_mov_store_mem(rax, 8, rcx)
-    emit_mov_store_mem(rax, 16, rcx)
-    emit_epilogue()
-    label_define(rt[19])
-    emit_prologue(4)
-    emit_spill_args(2)
-    let enough = label_new()
-    emit_mov_load_mem(rax, rdi, 0)
-    emit_mov_load_mem(rcx, rdi, 8)
-    emit_cmp_rr(rax, rcx)
-    emit_jcc(2, enough)
-    emit_alu_imm32(7, rcx, 16777216)
-    emit_jcc(3, rt[1])
-    emit_add_rr(rcx, rcx)
-    emit_add_imm8(rcx, 8)
-    emit_mov_store_mem(rdi, 8, rcx)
-    emit_imul_imm8(rdi, rcx, 8)
-    emit_call(rt[2])
-    emit_mov_load_rbp(rcx, -8)
-    emit_mov_load_mem(rsi, rcx, 16)
-    emit_mov_load_mem(rdx, rcx, 0)
-    emit_imul_imm8(rdx, rdx, 8)
-    emit_mov_store_mem(rcx, 16, rax)
-    emit_mov_rr(rdi, rax)
-    emit_call(rt[3])
-    label_define(enough)
-    emit_mov_load_rbp(rax, -8)
-    emit_mov_load_rbp(rsi, -16)
-    emit_mov_load_mem(rcx, rax, 0)
-    emit_mov_load_mem(rdx, rax, 16)
-    emit_mov_store_indexed(rdx, rcx, 3, 0, rsi)
-    emit_inc_rr(rcx)
-    emit_mov_store_mem(rax, 0, rcx)
-    emit_epilogue()
-    label_define(rt[20])
-    emit_mov_load_mem(rcx, rdi, 0)
-    emit_cmp_rr(rsi, rcx)
-    emit_jcc(3, rt[1])
-    emit_mov_load_mem(rdx, rdi, 16)
-    emit_lea_indexed(rax, rdx, rsi, 3, 0)
-    emit_ret()
+    if rt_used[18] == 1 {
+        label_define(rt[18])
+        emit_prologue(0)
+        emit_mov_imm32(rdi, 24)
+        emit_call(rt[2])
+        emit_xor_rr(rcx, rcx)
+        emit_mov_store_mem(rax, 0, rcx)
+        emit_mov_store_mem(rax, 8, rcx)
+        emit_mov_store_mem(rax, 16, rcx)
+        emit_epilogue()
+    }
+    if rt_used[19] == 1 {
+        label_define(rt[19])
+        emit_prologue(4)
+        emit_spill_args(2)
+        let enough = label_new()
+        emit_mov_load_mem(rax, rdi, 0)
+        emit_mov_load_mem(rcx, rdi, 8)
+        emit_cmp_rr(rax, rcx)
+        emit_jcc(2, enough)
+        emit_alu_imm32(7, rcx, 16777216)
+        emit_jcc(3, rt[1])
+        emit_add_rr(rcx, rcx)
+        emit_add_imm8(rcx, 8)
+        emit_mov_store_mem(rdi, 8, rcx)
+        emit_imul_imm8(rdi, rcx, 8)
+        emit_call(rt[2])
+        emit_mov_load_rbp(rcx, -8)
+        emit_mov_load_mem(rsi, rcx, 16)
+        emit_mov_load_mem(rdx, rcx, 0)
+        emit_imul_imm8(rdx, rdx, 8)
+        emit_mov_store_mem(rcx, 16, rax)
+        emit_mov_rr(rdi, rax)
+        emit_call(rt[3])
+        label_define(enough)
+        emit_mov_load_rbp(rax, -8)
+        emit_mov_load_rbp(rsi, -16)
+        emit_mov_load_mem(rcx, rax, 0)
+        emit_mov_load_mem(rdx, rax, 16)
+        emit_mov_store_indexed(rdx, rcx, 3, 0, rsi)
+        emit_inc_rr(rcx)
+        emit_mov_store_mem(rax, 0, rcx)
+        emit_epilogue()
+    }
+    if rt_used[20] == 1 {
+        label_define(rt[20])
+        emit_mov_load_mem(rcx, rdi, 0)
+        emit_cmp_rr(rsi, rcx)
+        emit_jcc(3, rt[1])
+        emit_mov_load_mem(rdx, rdi, 16)
+        emit_lea_indexed(rax, rdx, rsi, 3, 0)
+        emit_ret()
+    }
 }
 
 fn native_io() {
-    // read_file: accept a single regular source up to 2 MiB.
-    label_define(rt[21])
-    emit_prologue(4)
-    emit_mov_imm32(rax, 2)
-    emit_mov_imm32(rsi, 0)
-    emit_syscall()
-    emit_test_rr(rax, rax)
-    emit_jcc(12, rt[1])
-    emit_mov_store_rbp(-8, rax)
-    emit_mov_imm32(rdi, 2097153)
-    emit_call(rt[2])
-    emit_mov_store_rbp(-16, rax)
-    emit_mov_imm32(rax, 0)
-    emit_mov_store_rbp(-24, rax)
-    let rd = label_new()
-    let done = label_new()
-    label_define(rd)
-    emit_mov_load_rbp(rdi, -8)
-    emit_mov_load_rbp(rsi, -16)
-    emit_mov_load_rbp(rcx, -24)
-    emit_add_rr(rsi, rcx)
-    emit_mov_imm32(rdx, 2097153)
-    emit_sub_rr(rdx, rcx)
-    emit_mov_imm32(rax, 0)
-    emit_syscall()
-    emit_cmp_imm8(rax, -4)
-    emit_jcc(4, rd)
-    emit_test_rr(rax, rax)
-    emit_jcc(12, rt[1])
-    emit_jcc(4, done)
-    emit_mov_load_rbp(rcx, -24)
-    emit_add_rr(rcx, rax)
-    emit_alu_imm32(7, rcx, 2097152)
-    emit_jcc(7, rt[1])
-    emit_mov_store_rbp(-24, rcx)
-    emit_jmp(rd)
-    label_define(done)
-    emit_mov_load_rbp(rdi, -8)
-    emit_mov_imm32(rax, 3)
-    emit_syscall()
-    emit_mov_load_rbp(rax, -16)
-    emit_mov_load_rbp(rcx, -24)
-    emit_mov_store_rip_add(rax, rt[0], 32)
-    emit_mov_store_rip_add(rcx, rt[0], 40)
-    emit_add_rr(rcx, rax)
-    emit_mov_byte_mem_imm(rcx, 0)
-    emit_epilogue()
-
-    // write_bytes creates a NEW output. Populate it before enabling execute.
-    label_define(rt[22])
-    emit_prologue(4)
-    emit_mov_store_rbp(-8, rsi)
-    emit_mov_imm32(rsi, 193)
-    emit_mov_imm32(rdx, 384)
-    emit_mov_imm32(rax, 2)
-    emit_syscall()
-    emit_test_rr(rax, rax)
-    emit_jcc(12, rt[1])
-    emit_mov_store_rbp(-16, rax)
-    emit_mov_load_rbp(rcx, -8)
-    emit_mov_load_mem(rdi, rcx, 0)
-    emit_call(rt[2])
-    emit_mov_rr(rsi, rax)
-    emit_mov_load_rbp(rcx, -8)
-    emit_mov_load_mem(rdx, rcx, 0)
-    emit_mov_load_mem(rdi, rcx, 16)
-    emit_xor_rr(rcx, rcx)
-    let convert = label_new()
-    let converted = label_new()
-    label_define(convert)
-    emit_cmp_rr(rcx, rdx)
-    emit_jcc(3, converted)
-    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
-    emit_alu_imm32(7, rax, 255)
-    emit_jcc(7, rt[1])
-    emit_mov_rr(r8, rsi)
-    emit_add_rr(r8, rcx)
-    emit_mov_byte_mem_reg(r8, rax)
-    emit_inc_rr(rcx)
-    emit_jmp(convert)
-    label_define(converted)
-    emit_mov_load_rbp(rdi, -16)
-    emit_call(rt[5])
-    emit_test_rr(rax, rax)
-    emit_jcc(5, rt[1])
-    emit_mov_load_rbp(rdi, -16)
-    emit_mov_imm32(rax, 3)
-    emit_syscall()
-    emit_test_rr(rax, rax)
-    emit_mov_imm32(rax, 0)
-    emit_setcc(4, rax)
-    emit_epilogue()
-    label_define(rt[23])
-    emit_mov_imm32(rax, 90)
-    emit_mov_imm32(rsi, 448)
-    emit_syscall()
-    emit_test_rr(rax, rax)
-    emit_mov_imm32(rax, 0)
-    emit_setcc(4, rax)
-    emit_ret()
-
-    label_define(rt[24])
-    emit_prologue(2)
-    emit_spill_args(2)
-    emit_call(rt[4])
-    emit_mov_rr(rdx, rax)
-    emit_mov_load_rbp(rsi, -8)
-    emit_mov_load_rbp(rdi, -16)
-    emit_call(rt[5])
-    emit_test_rr(rax, rax)
-    emit_jcc(5, rt[1])
-    emit_mov_load_rbp(rdi, -16)
-    emit_lea_rip(rsi, pool("\n"))
-    emit_mov_imm32(rdx, 1)
-    emit_call(rt[5])
-    emit_test_rr(rax, rax)
-    emit_jcc(5, rt[1])
-    emit_epilogue()
+    if rt_used[21] == 1 {
+        // read_file: accept a single regular source up to 2 MiB.
+        label_define(rt[21])
+        emit_prologue(4)
+        emit_mov_imm32(rax, 2)
+        emit_mov_imm32(rsi, 0)
+        emit_syscall()
+        emit_test_rr(rax, rax)
+        emit_jcc(12, rt[1])
+        emit_mov_store_rbp(-8, rax)
+        emit_mov_imm32(rdi, 2097153)
+        emit_call(rt[2])
+        emit_mov_store_rbp(-16, rax)
+        emit_mov_imm32(rax, 0)
+        emit_mov_store_rbp(-24, rax)
+        let rd = label_new()
+        let done = label_new()
+        label_define(rd)
+        emit_mov_load_rbp(rdi, -8)
+        emit_mov_load_rbp(rsi, -16)
+        emit_mov_load_rbp(rcx, -24)
+        emit_add_rr(rsi, rcx)
+        emit_mov_imm32(rdx, 2097153)
+        emit_sub_rr(rdx, rcx)
+        emit_mov_imm32(rax, 0)
+        emit_syscall()
+        emit_cmp_imm8(rax, -4)
+        emit_jcc(4, rd)
+        emit_test_rr(rax, rax)
+        emit_jcc(12, rt[1])
+        emit_jcc(4, done)
+        emit_mov_load_rbp(rcx, -24)
+        emit_add_rr(rcx, rax)
+        emit_alu_imm32(7, rcx, 2097152)
+        emit_jcc(7, rt[1])
+        emit_mov_store_rbp(-24, rcx)
+        emit_jmp(rd)
+        label_define(done)
+        emit_mov_load_rbp(rdi, -8)
+        emit_mov_imm32(rax, 3)
+        emit_syscall()
+        emit_mov_load_rbp(rax, -16)
+        emit_mov_load_rbp(rcx, -24)
+        emit_mov_store_rip_add(rax, rt[0], 32)
+        emit_mov_store_rip_add(rcx, rt[0], 40)
+        emit_add_rr(rcx, rax)
+        emit_mov_byte_mem_imm(rcx, 0)
+        emit_epilogue()
+    }
+    if rt_used[22] == 1 {
+        // write_bytes creates a NEW output. Populate it before enabling execute.
+        label_define(rt[22])
+        emit_prologue(4)
+        emit_mov_store_rbp(-8, rsi)
+        emit_mov_imm32(rsi, 193)
+        emit_mov_imm32(rdx, 384)
+        emit_mov_imm32(rax, 2)
+        emit_syscall()
+        emit_test_rr(rax, rax)
+        emit_jcc(12, rt[1])
+        emit_mov_store_rbp(-16, rax)
+        emit_mov_load_rbp(rcx, -8)
+        emit_mov_load_mem(rdi, rcx, 0)
+        emit_call(rt[2])
+        emit_mov_rr(rsi, rax)
+        emit_mov_load_rbp(rcx, -8)
+        emit_mov_load_mem(rdx, rcx, 0)
+        emit_mov_load_mem(rdi, rcx, 16)
+        emit_xor_rr(rcx, rcx)
+        let convert = label_new()
+        let converted = label_new()
+        label_define(convert)
+        emit_cmp_rr(rcx, rdx)
+        emit_jcc(3, converted)
+        emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+        emit_alu_imm32(7, rax, 255)
+        emit_jcc(7, rt[1])
+        emit_mov_rr(r8, rsi)
+        emit_add_rr(r8, rcx)
+        emit_mov_byte_mem_reg(r8, rax)
+        emit_inc_rr(rcx)
+        emit_jmp(convert)
+        label_define(converted)
+        emit_mov_load_rbp(rdi, -16)
+        emit_call(rt[5])
+        emit_test_rr(rax, rax)
+        emit_jcc(5, rt[1])
+        emit_mov_load_rbp(rdi, -16)
+        emit_mov_imm32(rax, 3)
+        emit_syscall()
+        emit_test_rr(rax, rax)
+        emit_mov_imm32(rax, 0)
+        emit_setcc(4, rax)
+        emit_epilogue()
+    }
+    if rt_used[23] == 1 {
+        label_define(rt[23])
+        emit_mov_imm32(rax, 90)
+        emit_mov_imm32(rsi, 448)
+        emit_syscall()
+        emit_test_rr(rax, rax)
+        emit_mov_imm32(rax, 0)
+        emit_setcc(4, rax)
+        emit_ret()
+    }
+    if rt_used[24] == 1 {
+        label_define(rt[24])
+        emit_prologue(2)
+        emit_spill_args(2)
+        emit_call(rt[4])
+        emit_mov_rr(rdx, rax)
+        emit_mov_load_rbp(rsi, -8)
+        emit_mov_load_rbp(rdi, -16)
+        emit_call(rt[5])
+        emit_test_rr(rax, rax)
+        emit_jcc(5, rt[1])
+        emit_mov_load_rbp(rdi, -16)
+        emit_lea_rip(rsi, pool("\n"))
+        emit_mov_imm32(rdx, 1)
+        emit_call(rt[5])
+        emit_test_rr(rax, rax)
+        emit_jcc(5, rt[1])
+        emit_epilogue()
+    }
 }
 
 fn native_runtime() {
-    label_define(rt[1])
-    let msg = "native runtime: IO, allocation or range error\n"
-    emit_trap_stub(pool(msg), len(msg), rt[5])
-    label_define(rt[2])
-    emit_arena_alloc(rt[0], 0, rt[1])
-    label_define(rt[3])
-    emit_memcpy()
-    label_define(rt[4])
-    // The lexer reads the source bytewise. Cache its immutable size.
-    let slow = label_new()
-    emit_mov_load_rip_add(rax, rt[0], 32)
-    emit_cmp_rr(rdi, rax)
-    emit_jcc(5, slow)
-    emit_mov_load_rip_add(rax, rt[0], 40)
-    emit_ret()
-    label_define(slow)
-    emit_strlen()
-    label_define(rt[5])
-    emit_write_all()
-    label_define(rt[6])
-    emit_strcat(rt[4], rt[2], rt[3])
-    label_define(rt[7])
-    emit_strcmp()
-    label_define(rt[8])
-    emit_str(rt[2], rt[3])
-    label_define(rt[9])
-    emit_slice(rt[4], rt[2], rt[3], rt[1])
-    label_define(rt[10])
-    emit_byte_at(rt[4], rt[1])
-    label_define(rt[11])
-    emit_chr(rt[2], rt[1])
-    label_define(rt[12])
-    emit_div_checked(rt[1], rt[1])
-    label_define(rt[13])
-    emit_mod_checked(rt[1])
-    label_define(rt[14])
-    emit_shift_checked(4, rt[1])
-    label_define(rt[15])
-    emit_shift_checked(7, rt[1])
-    label_define(rt[16])
-    emit_is_digit()
-    label_define(rt[17])
-    emit_contains(rt[26])
-    label_define(rt[26])
-    emit_index_of(rt[4], rt[2])
+    if rt_used[1] == 1 {
+        label_define(rt[1])
+        let msg = "native runtime: IO, allocation or range error\n"
+        emit_trap_stub(pool(msg), len(msg), rt[5])
+    }
+    if rt_used[2] == 1 {
+        label_define(rt[2])
+        emit_arena_alloc(rt[0], 0, rt[1])
+    }
+    if rt_used[3] == 1 {
+        label_define(rt[3])
+        emit_memcpy()
+    }
+    if rt_used[4] == 1 {
+        label_define(rt[4])
+        // The lexer reads the source bytewise. Cache its immutable size.
+        let slow = label_new()
+        emit_mov_load_rip_add(rax, rt[0], 32)
+        emit_cmp_rr(rdi, rax)
+        emit_jcc(5, slow)
+        emit_mov_load_rip_add(rax, rt[0], 40)
+        emit_ret()
+        label_define(slow)
+        emit_strlen()
+    }
+    if rt_used[5] == 1 {
+        label_define(rt[5])
+        emit_write_all()
+    }
+    if rt_used[6] == 1 {
+        label_define(rt[6])
+        emit_strcat(rt[4], rt[2], rt[3])
+    }
+    if rt_used[7] == 1 {
+        label_define(rt[7])
+        emit_strcmp()
+    }
+    if rt_used[8] == 1 {
+        label_define(rt[8])
+        emit_str(rt[2], rt[3])
+    }
+    if rt_used[9] == 1 {
+        label_define(rt[9])
+        emit_slice(rt[4], rt[2], rt[3], rt[1])
+    }
+    if rt_used[10] == 1 {
+        label_define(rt[10])
+        emit_byte_at(rt[4], rt[1])
+    }
+    if rt_used[11] == 1 {
+        label_define(rt[11])
+        emit_chr(rt[2], rt[1])
+    }
+    if rt_used[12] == 1 {
+        label_define(rt[12])
+        emit_div_checked(rt[1], rt[1])
+    }
+    if rt_used[13] == 1 {
+        label_define(rt[13])
+        emit_mod_checked(rt[1])
+    }
+    if rt_used[14] == 1 {
+        label_define(rt[14])
+        emit_shift_checked(4, rt[1])
+    }
+    if rt_used[15] == 1 {
+        label_define(rt[15])
+        emit_shift_checked(7, rt[1])
+    }
+    if rt_used[16] == 1 {
+        label_define(rt[16])
+        emit_is_digit()
+    }
+    if rt_used[17] == 1 {
+        label_define(rt[17])
+        emit_contains(rt[26])
+    }
+    if rt_used[26] == 1 {
+        label_define(rt[26])
+        emit_index_of(rt[4], rt[2])
+    }
     native_arrays()
     native_io()
-    label_define(rt[25])
-    emit_prologue(4)
-    emit_spill_args(1)
-    emit_lea_rip(rax, pool(""))
-    emit_mov_store_rbp(-16, rax)
-    emit_xor_rr(rcx, rcx)
-    let more = label_new()
-    let done = label_new()
-    label_define(more)
-    emit_mov_load_rbp(rdi, -8)
-    emit_mov_load_mem(rax, rdi, 0)
-    emit_cmp_rr(rcx, rax)
-    emit_jcc(3, done)
-    emit_mov_rr(rsi, rcx)
-    emit_inc_rr(rcx)
-    emit_mov_store_rbp(-24, rcx)
-    emit_call(rt[20])
-    emit_mov_load_mem(rsi, rax, 0)
-    emit_mov_load_rbp(rdi, -16)
-    emit_call(rt[6])
-    emit_mov_store_rbp(-16, rax)
-    emit_mov_load_rbp(rcx, -24)
-    emit_jmp(more)
-    label_define(done)
-    emit_mov_load_rbp(rax, -16)
-    emit_epilogue()
+    if rt_used[25] == 1 {
+        label_define(rt[25])
+        emit_prologue(4)
+        emit_spill_args(1)
+        emit_lea_rip(rax, pool(""))
+        emit_mov_store_rbp(-16, rax)
+        emit_xor_rr(rcx, rcx)
+        let more = label_new()
+        let done = label_new()
+        label_define(more)
+        emit_mov_load_rbp(rdi, -8)
+        emit_mov_load_mem(rax, rdi, 0)
+        emit_cmp_rr(rcx, rax)
+        emit_jcc(3, done)
+        emit_mov_rr(rsi, rcx)
+        emit_inc_rr(rcx)
+        emit_mov_store_rbp(-24, rcx)
+        emit_call(rt[20])
+        emit_mov_load_mem(rsi, rax, 0)
+        emit_mov_load_rbp(rdi, -16)
+        emit_call(rt[6])
+        emit_mov_store_rbp(-16, rax)
+        emit_mov_load_rbp(rcx, -24)
+        emit_jmp(more)
+        label_define(done)
+        emit_mov_load_rbp(rax, -16)
+        emit_epilogue()
+    }
 }
 
 fn reserve_frame() -> int {
@@ -1006,6 +1105,7 @@ fn collect_native(prog: int) {
 fn lower_program(prog: int) {
     let mut i = 0
     while i < 27 { push(rt, label_new()) i += 1 }
+    while len(rt_used) < 27 { push(rt_used, 0) }
     collect_native(prog)
     build_name_indexes()
     let entry = native_fn("main")
@@ -1054,6 +1154,7 @@ fn lower_program(prog: int) {
         }
         i = nnext[i]
     }
+    close_rt()
     native_runtime()
     i = 1
     while i < len(pool_ids) {
