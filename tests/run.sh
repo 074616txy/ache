@@ -3927,4 +3927,31 @@ if [ "${ACHE_NATIVE:-}" = "1" ]; then
 else
     echo "SKIP native suite (set ACHE_NATIVE=1 to run)"
 fi
+# --- lines regression block (rebased onto 1bd0201) ---
+# lines splits on LF for read_file-shaped text: a trailing LF
+# ends the last line (no empty piece), CRLF drops the CR, ""
+# has no lines, a lone CR mid-line is content
+printf 'fn main() { print(join(lines("a\\nb\\nc"), "|")) print(join(lines("a\\nb\\n"), "|")) print(len(lines(""))) print(len(lines("\\n"))) print(join(lines("a\\n\\n"), "|")) print(join(lines("a\\r\\nb\\r\\n"), "|")) print(len(lines("a\\rb"))) print(byte_at(lines("a\\rb")[0], 1)) print(join(lines("solo"), "|")) print(len(lines("a\\r"))) print(lines("x\\ny")[1]) }\n' > $T/ache-lines.ache
+"$SEED" emit-c $T/ache-lines.ache > $T/ache-lines.c
+cc -O2 -Wall -Wextra -Werror -o $T/ache-lines $T/ache-lines.c
+[ "$($T/ache-lines)" = "a|b|c
+a|b
+0
+1
+a|
+a|b
+1
+13
+solo
+1
+y" ] || { echo "FAIL lines"; $T/ache-lines; exit 1; }
+check_diff $T/ache-lines.ache
+emit_diff $T/ache-lines.ache
+reject "lines int arg" 'fn main() { print(len(lines(1))) }'
+check_diff $T/ache-reject.ache
+reject "lines arity" 'fn main() { print(len(lines("a", "b"))) }'
+check_diff $T/ache-reject.ache
+reject "lines redefinition" 'fn lines(s: string) -> int { return 1 } fn main() { }'
+check_diff $T/ache-reject.ache
+
 echo "ALL TESTS PASS"
