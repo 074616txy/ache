@@ -1033,6 +1033,26 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 1)
         if k != 3 { fail_native("from_bytes type") }
         emit_call(rt[110]) return 2
+    } else if name == "path_join" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 { fail_native("path_join type") }
+        emit_call(rt[68]) return 2
+    } else if name == "path_dir" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("path_dir type") }
+        emit_call(rt[69]) return 2
+    } else if name == "path_base" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("path_base type") }
+        emit_call(rt[70]) return 2
+    } else if name == "path_ext" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("path_ext type") }
+        emit_call(rt[71]) return 2
+    } else if name == "path_stem" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("path_stem type") }
+        emit_call(rt[72]) return 2
     } else if name == "exit" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("exit type") }
@@ -2894,6 +2914,25 @@ fn native_dir() {
     emit_syscall()
 }
 
+// Path helpers are pure string operations on '/' only, as in
+// the C backend: no "." or ".." normalization, an absolute
+// second argument to path_join replaces the first, trailing
+// slashes trim before path_dir/path_base/path_ext/path_stem
+// scan, and leading dots of the base name are not an
+// extension. The emitters live in elf.ache; rt[73] is spare.
+fn native_path() {
+    label_define(rt[68])
+    emit_path_join(rt[4], rt[2], rt[3])
+    label_define(rt[69])
+    emit_path_dir(rt[4], rt[9])
+    label_define(rt[70])
+    emit_path_base(rt[4], rt[9])
+    label_define(rt[71])
+    emit_path_ext_stem(rt[4], rt[9], false)
+    label_define(rt[72])
+    emit_path_ext_stem(rt[4], rt[9], true)
+}
+
 fn native_runtime() {
     label_define(rt[1])
     let msg = "native runtime: IO, allocation or range error\n"
@@ -2946,6 +2985,7 @@ fn native_runtime() {
     native_time()
     native_sort()
     native_dir()
+    native_path()
     native_arrays()
     native_io()
     native_maps()
