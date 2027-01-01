@@ -711,18 +711,26 @@ static int parse_program(void) {
 /* ---------- codegen: Ache core subset -> C ----------
    Types: int (int64), float (double), bool, string (const char*).
    Anything outside the subset is a hard error, never silent bad code. */
-enum { TY_INT, TY_FLOAT, TY_BOOL, TY_STR, TY_VOID, TY_UNKNOWN, TY_ARR, TY_STRUCT, TY_MAP, TY_ARR_STR, TY_ENUM, TY_NIL };
+enum { TY_INT, TY_FLOAT, TY_BOOL, TY_STR, TY_VOID, TY_UNKNOWN, TY_ARR, TY_STRUCT, TY_MAP, TY_ARR_STR, TY_ENUM, TY_NIL, TY_ARR_FLOAT, TY_ARR_BOOL };
 static const char *c_type(int ty) {
     switch (ty) {
         case TY_FLOAT: return "double";
         case TY_BOOL: return "bool";
         case TY_STR: return "const char*";
         case TY_VOID: return "void";
-        case TY_ARR: return "AcheArray*";
+        case TY_ARR: case TY_ARR_STR: case TY_ARR_FLOAT: case TY_ARR_BOOL:
+            return "AcheArray*";
         case TY_MAP: return "AcheMap*";
-        case TY_ARR_STR: return "AcheArray*";
         default: return "int64_t";
     }
+}
+static int is_array_ty(int ty) {
+    return ty == TY_ARR || ty == TY_ARR_STR ||
+           ty == TY_ARR_FLOAT || ty == TY_ARR_BOOL;
+}
+static int array_elem_ty(int ty) {
+    return ty == TY_ARR_STR ? TY_STR : ty == TY_ARR_FLOAT ? TY_FLOAT :
+           ty == TY_ARR_BOOL ? TY_BOOL : TY_INT;
 }
 typedef struct { const char *name; size_t n; int ty; const char *tname; size_t tn; int mut; const char *aux; size_t auxn; int id; int next; } Sym;
 static Sym *syms; static int nsyms, syms_cap;
@@ -1044,9 +1052,12 @@ static int infer_compute(int idx) {
                 (nd->n==1 && strchr("&|^%", nd->s[0]))) return TY_INT;
             return (a==TY_FLOAT || b==TY_FLOAT) ? TY_FLOAT : TY_INT;
         }
-        case N_ARRAY:
-            if (nd->child >= 0 && infer(nd->child) == TY_STR) return TY_ARR_STR;
-            return TY_ARR;
+        case N_ARRAY: {
+            if (nd->child < 0) return TY_ARR;
+            int et = infer(nd->child);
+            return et == TY_STR ? TY_ARR_STR : et == TY_FLOAT ? TY_ARR_FLOAT :
+                   et == TY_BOOL ? TY_ARR_BOOL : TY_ARR;
+        }
         case N_MATCH: {
             int arm = nodes[nd->child].next;
             if (arm < 0) return TY_UNKNOWN;
@@ -1087,7 +1098,7 @@ static int infer_compute(int idx) {
             return fi >= 0 ? field_syms[fi].ty : TY_INT;
         }
         case N_INDEX:
-            return infer(nd->child) == TY_ARR_STR ? TY_STR : TY_INT;
+            return array_elem_ty(infer(nd->child));
         case N_CALL: {
             int f = nd->child;
             if (nodes[f].kind == N_IDENT) {
@@ -1200,9 +1211,9 @@ static int infer_compute(int idx) {
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"lines",5)) return TY_ARR_STR;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"join",4)) return TY_STR;
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"pop",3) && nodes[f].next >= 0)
-                    return infer(nodes[f].next) == TY_ARR_STR ? TY_STR : TY_INT;
+                    return array_elem_ty(infer(nodes[f].next));
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"remove_at",9) && nodes[f].next >= 0)
-                    return infer(nodes[f].next) == TY_ARR_STR ? TY_STR : TY_INT;
+                    return array_elem_ty(infer(nodes[f].next));
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"push",4)) return TY_VOID;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"insert",6)) return TY_VOID;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"clear",5)) return TY_VOID;
@@ -1698,14 +1709,23 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
         int arr = nodes[a].child, ix = nodes[arr].next;
         printf("({ AcheArray* _a = "); gen_expr(arr);
         printf("; int64_t _i = "); gen_expr(ix);
-        printf("; int64_t _v = (int64_t)(uintptr_t)("); gen_operand(b, rt);
         /* an assignment expression yields the stored value,
-           like the compound form below */
-        if (infer(a)==TY_STR)
-            printf("); ache_arr_set(_a, _i, _v); "
-                   "(const char*)(uintptr_t)_v; })");
-        else
+           like the compound form below; float elements travel
+           as raw bits in the int64 slot, bool as 0/1 */
+        if (infer(a)==TY_FLOAT) {
+            printf("; double _v = ("); gen_operand(b, rt);
+            printf("); ache_arr_set(_a, _i, ache_f2i(_v)); _v; })");
+        } else if (infer(a)==TY_BOOL) {
+            printf("; bool _v = ("); gen_operand(b, rt);
             printf("); ache_arr_set(_a, _i, _v); _v; })");
+        } else {
+            printf("; int64_t _v = (int64_t)(uintptr_t)("); gen_operand(b, rt);
+            if (infer(a)==TY_STR)
+                printf("); ache_arr_set(_a, _i, _v); "
+                       "(const char*)(uintptr_t)_v; })");
+            else
+                printf("); ache_arr_set(_a, _i, _v); _v; })");
+        }
     } else if (is_compound_op(nd->s, nd->n) && nodes[a].kind==N_INDEX) {
         /* the array, index, and current element evaluate exactly
            once, in order, before the right side: reading the
@@ -1720,6 +1740,11 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
                    "const char* _v = ache_strcat(_o, ");
             gen_operand(b, rt);
             printf("); ache_arr_set(_a, _i, (int64_t)(uintptr_t)_v); _v; })");
+        } else if (infer(a)==TY_FLOAT && strchr("+-*/", nd->s[0])) {
+            printf("double _o = ache_i2f(ache_arr_get(_a, _i)); "
+                   "double _v = _o %c ", nd->s[0]);
+            gen_operand(b, rt);
+            printf("; ache_arr_set(_a, _i, ache_f2i(_v)); _v; })");
         } else if (infer(a)==TY_INT && nd->n==2 && strchr("+-*&|^", nd->s[0])) {
             printf("int64_t _o = ache_arr_get(_a, _i); "
                    "int64_t _v = (int64_t)((uint64_t)(_o) %c (uint64_t)(",
@@ -1958,14 +1983,21 @@ static void gen_expr(int idx) {
                 int a = nodes[f].next, b = nodes[a].next;
                 int seq = gen_arg_temps(a);
                 printf("ache_arr_push(");
-                if (seq) printf("_a0, (int64_t)(uintptr_t)(_a1))");
+                if (infer(a) == TY_ARR_FLOAT) {
+                    if (seq) printf("_a0, ache_f2i(_a1))");
+                    else { gen_expr(a); printf(", ache_f2i("); gen_expr(b); printf("))"); }
+                } else if (seq) printf("_a0, (int64_t)(uintptr_t)(_a1))");
                 else { gen_expr(a); printf(", (int64_t)(uintptr_t)("); gen_expr(b); printf("))"); }
                 if (seq) printf("; })");
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==6 && !strncmp(nodes[f].s,"insert",6)) {
                 int a = nodes[f].next, b = nodes[a].next, c = nodes[b].next;
                 int seq = gen_arg_temps(a);
                 printf("ache_arr_insert(");
-                if (seq) printf("_a0, _a1, (int64_t)(uintptr_t)(_a2))");
+                if (infer(a) == TY_ARR_FLOAT) {
+                    if (seq) printf("_a0, _a1, ache_f2i(_a2))");
+                    else { gen_expr(a); printf(", "); gen_expr(b);
+                           printf(", ache_f2i("); gen_expr(c); printf("))"); }
+                } else if (seq) printf("_a0, _a1, (int64_t)(uintptr_t)(_a2))");
                 else { gen_expr(a); printf(", "); gen_expr(b);
                        printf(", (int64_t)(uintptr_t)("); gen_expr(c); printf("))"); }
                 if (seq) printf("; })");
@@ -1989,16 +2021,22 @@ static void gen_expr(int idx) {
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==3 && !strncmp(nodes[f].s,"pop",3)) {
                 int a = nodes[f].next;
                 if (infer(a) == TY_ARR_STR) printf("((const char*)(uintptr_t)");
+                else if (infer(a) == TY_ARR_FLOAT) printf("ache_i2f(");
+                else if (infer(a) == TY_ARR_BOOL) printf("(bool)(");
                 printf("ache_arr_pop("); gen_expr(a); printf(")");
-                if (infer(a) == TY_ARR_STR) printf(")");
+                if (infer(a) == TY_ARR_STR || infer(a) == TY_ARR_FLOAT ||
+                    infer(a) == TY_ARR_BOOL) printf(")");
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==9 && !strncmp(nodes[f].s,"remove_at",9)) {
                 int a = nodes[f].next;
                 int seq = gen_arg_temps(a);
                 if (infer(a) == TY_ARR_STR) printf("((const char*)(uintptr_t)");
+                else if (infer(a) == TY_ARR_FLOAT) printf("ache_i2f(");
+                else if (infer(a) == TY_ARR_BOOL) printf("(bool)(");
                 printf("ache_arr_remove_at(");
                 gen_arg_refs(a, seq);
                 printf(")");
-                if (infer(a) == TY_ARR_STR) printf(")");
+                if (infer(a) == TY_ARR_STR || infer(a) == TY_ARR_FLOAT ||
+                    infer(a) == TY_ARR_BOOL) printf(")");
                 if (seq) printf("; })");
             } else if (nodes[f].kind == N_IDENT &&
                        ((nodes[f].n==8 && (!strncmp(nodes[f].s,"contains",8) ||
@@ -2126,7 +2164,6 @@ static void gen_expr(int idx) {
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"append_file",11)) ||
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"write_bytes",11)) ||
                         (nodes[f].n==15 && !strncmp(nodes[f].s,"make_executable",15)) ||
-                        (nodes[f].n==4 && !strncmp(nodes[f].s,"sort",4)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"read_line",9)) ||
                         (nodes[f].n==10 && !strncmp(nodes[f].s,"read_stdin",10)) ||
                         (nodes[f].n==6 && !strncmp(nodes[f].s,"now_ms",6)) ||
@@ -2159,6 +2196,11 @@ static void gen_expr(int idx) {
                 gen_arg_refs(nodes[f].next, seq);
                 printf(")");
                 if (seq) printf("; })");
+            } else if (nodes[f].kind == N_IDENT && nodes[f].n==4 && !strncmp(nodes[f].s,"sort",4)) {
+                int a = nodes[f].next;
+                printf("%s(", infer(a) == TY_ARR_FLOAT ? "ache_sort_float" : "ache_sort");
+                gen_expr(a);
+                printf(")");
             } else if (nodes[f].kind == N_IDENT && nodes[f].n==6 && !strncmp(nodes[f].s,"eprint",6)) {
                 int arg = nodes[f].next;
                 int ty = infer(arg);
@@ -2210,7 +2252,8 @@ static void gen_expr(int idx) {
             printf("ache_arr_of(%d", n);
             int i = 0;
             for (int c = nd->child; c >= 0; c = nodes[c].next, i++) {
-                printf(", (int64_t)(uintptr_t)(");
+                if (infer(idx) == TY_ARR_FLOAT) printf(", ache_f2i(");
+                else printf(", (int64_t)(uintptr_t)(");
                 if (seq) printf("_a%d", i); else gen_expr(c);
                 printf(")");
             }
@@ -2238,7 +2281,7 @@ static void gen_expr(int idx) {
             if (ty == TY_STR) printf("const char* _r = 0; ");
             else if (ty == TY_FLOAT) printf("double _r = 0; ");
             else if (ty == TY_BOOL) printf("bool _r = false; ");
-            else if (ty == TY_ARR || ty == TY_ARR_STR) printf("AcheArray* _r = 0; ");
+            else if (is_array_ty(ty)) printf("AcheArray* _r = 0; ");
             else if (ty == TY_MAP) printf("AcheMap* _r = 0; ");
             else if (ty == TY_STRUCT || ty == TY_ENUM) {
                 size_t rn; const char *rt = expr_type_name(idx, &rn);
@@ -2312,13 +2355,16 @@ static void gen_expr(int idx) {
         case N_INDEX: {
             int a = nd->child, b = nodes[a].next;
             if (infer(a) == TY_ARR_STR) printf("((const char*)(uintptr_t)");
+            else if (infer(a) == TY_ARR_FLOAT) printf("ache_i2f(");
+            else if (infer(a) == TY_ARR_BOOL) printf("(bool)(");
             int seq = gen_arg_temps(a);
             printf("ache_arr_get(");
             if (seq) printf("_a0, _a1");
             else { gen_expr(a); printf(", "); gen_expr(b); }
             printf(")");
             if (seq) printf("; })");
-            if (infer(a) == TY_ARR_STR) printf(")");
+            if (infer(a) == TY_ARR_STR || infer(a) == TY_ARR_FLOAT ||
+                infer(a) == TY_ARR_BOOL) printf(")");
             break;
         }
         default: cg_die("expression", idx);
@@ -2415,9 +2461,9 @@ static void gen_stmt(int idx) {
             gen_block(child_at(idx,1)); break;
         case N_FOR: {
             int range = child_at(idx,0);
-            if (infer(range) == TY_ARR || infer(range) == TY_ARR_STR) {
+            if (is_array_ty(infer(range))) {
                 int saved = nsyms;
-                int elem = infer(range) == TY_ARR_STR ? TY_STR : TY_INT;
+                int elem = array_elem_ty(infer(range));
                 int id = shadow_id(nd->s, nd->n);
                 /* Snapshot the elements, not just the length: the
                    body may mutate the array it is walking, and a
@@ -2431,12 +2477,24 @@ static void gen_stmt(int idx) {
                 if (elem == TY_STR)
                     printf("for (int64_t _i%d = 0; _i%d < _n%d; _i%d++) { const char* ",
                            snap, snap, snap, snap);
+                else if (elem == TY_FLOAT)
+                    printf("for (int64_t _i%d = 0; _i%d < _n%d; _i%d++) { double ",
+                           snap, snap, snap, snap);
+                else if (elem == TY_BOOL)
+                    printf("for (int64_t _i%d = 0; _i%d < _n%d; _i%d++) { bool ",
+                           snap, snap, snap, snap);
                 else
                     printf("for (int64_t _i%d = 0; _i%d < _n%d; _i%d++) { int64_t ",
                            snap, snap, snap, snap);
                 print_sym_name(nd->s, nd->n, id);
                 if (elem == TY_STR)
                     printf(" = (const char*)(uintptr_t)_a%d->data[_i%d]; (void)",
+                           snap, snap);
+                else if (elem == TY_FLOAT)
+                    printf(" = ache_i2f(_a%d->data[_i%d]); (void)",
+                           snap, snap);
+                else if (elem == TY_BOOL)
+                    printf(" = (bool)_a%d->data[_i%d]; (void)",
                            snap, snap);
                 else
                     printf(" = _a%d->data[_i%d]; (void)", snap, snap);
@@ -2543,7 +2601,7 @@ static int expr_aliases_immutable(int idx, const ShadowName *shadow) {
         for (const ShadowName *sh = shadow; sh; sh = sh->next)
             if (nd->n == sh->n && !strncmp(nd->s, sh->s, sh->n)) return 0;
         int t = infer(idx);
-        return (t == TY_ARR || t == TY_ARR_STR || t == TY_MAP) &&
+        return (is_array_ty(t) || t == TY_MAP) &&
                lookup_mutable(nd->s, nd->n) == 0;
     }
     if (nd->kind == N_MATCH) {
@@ -2567,11 +2625,10 @@ static int expr_aliases_immutable(int idx, const ShadowName *shadow) {
         return expr_aliases_immutable(nodes[nd->child].next, shadow);
     return 0;
 }
-/* Let annotation types: the scalars and the two array types the
-   checker actually has. [float] and [bool] name nothing -- array
-   literals reject those elements and there is no tag for them --
-   and struct/enum/map annotations wait for the type foundation,
-   so all of those are unknown types here, spelled as written. */
+/* Let annotation types: the scalars and the four array types the
+   checker actually has. Struct/enum/map annotations wait for the
+   type foundation, so those are unknown types here, spelled as
+   written. */
 static void annotation_spelling(int annot, const char **out_s, size_t *out_n) {
     if (nodes[annot].kind == N_IDENT) {
         *out_s = nodes[annot].s; *out_n = nodes[annot].n; return;
@@ -2602,6 +2659,8 @@ static int let_annotation_ty(int let_node) {
         const char *t = nodes[inner].s; size_t n = nodes[inner].n;
         if (n == 3 && !strncmp(t, "int", 3)) ty = TY_ARR;
         else if (n == 6 && !strncmp(t, "string", 6)) ty = TY_ARR_STR;
+        else if (n == 5 && !strncmp(t, "float", 5)) ty = TY_ARR_FLOAT;
+        else if (n == 4 && !strncmp(t, "bool", 4)) ty = TY_ARR_BOOL;
     }
     if (ty == TY_UNKNOWN) {
         const char *sp; size_t sn;
@@ -2696,7 +2755,7 @@ static void check_stmt(int idx) {
             { int it = child_at(idx,0), tt = infer(it);
               int is_range = nodes[it].kind == N_BIN && nodes[it].n==2 &&
                              !strncmp(nodes[it].s, "..", 2);
-              if (!is_range && tt != TY_ARR && tt != TY_ARR_STR && tt != TY_UNKNOWN)
+              if (!is_range && !is_array_ty(tt) && tt != TY_UNKNOWN)
                   check_die("for needs a range or array in", "for", 3);
               if (is_range) {
                   int lo = nodes[it].child, hi = nodes[lo].next;
@@ -2713,8 +2772,7 @@ static void check_stmt(int idx) {
                     check_die("reserved name", nd->s, nd->n);
                     }
             int saved = nsyms;
-            local_add(nd->s, nd->n,
-                    infer(child_at(idx,0)) == TY_ARR_STR ? TY_STR : TY_INT);
+            local_add(nd->s, nd->n, array_elem_ty(infer(child_at(idx,0))));
             check_loop_depth++; check_block(child_at(idx,1)); check_loop_depth--;
             locals_truncate(saved);
             break;
@@ -3222,7 +3280,7 @@ static void check_expr(int idx) {
             check_expr(nd->child); check_expr(nodes[nd->child].next);
             check_node = idx;
             int bt = infer(nd->child), it = infer(nodes[nd->child].next);
-            if (bt != TY_ARR && bt != TY_ARR_STR && bt != TY_UNKNOWN)
+            if (!is_array_ty(bt) && bt != TY_UNKNOWN)
                 check_die("indexing non-array", "[]", 2);
             if (it != TY_INT && it != TY_UNKNOWN)
                 check_die("array index must be int", "[]", 2);
@@ -3234,10 +3292,11 @@ static void check_expr(int idx) {
                 check_expr(c);
                 int t = infer(c);
                 if (elem_ty == TY_UNKNOWN) elem_ty = t;
-                if ((t != TY_INT && t != TY_STR && t != TY_UNKNOWN) ||
+                if ((t != TY_INT && t != TY_STR && t != TY_FLOAT &&
+                     t != TY_BOOL && t != TY_UNKNOWN) ||
                     (elem_ty != TY_UNKNOWN && t != TY_UNKNOWN && t != elem_ty)) {
                     check_node = c;
-                    check_die("array elements must be all int or all string", "[]", 2);
+                    check_die("array elements must be all one type: int, string, float or bool", "[]", 2);
                 }
             }
             break;
@@ -3317,8 +3376,8 @@ static void check_expr(int idx) {
                 } else if (nd->n==2 && (!strncmp(nd->s,"==",2) || !strncmp(nd->s,"!=",2))) {
                     if (ta != tb)
                         check_die("comparing different types with", nd->s, nd->n);
-                    if (ta==TY_STRUCT || ta==TY_ARR ||
-                        ta==TY_ARR_STR || ta==TY_MAP || ta==TY_VOID)
+                    if (ta==TY_STRUCT || is_array_ty(ta) ||
+                        ta==TY_MAP || ta==TY_VOID)
                         check_die("values of this type cannot be compared with", nd->s, nd->n);
                     if (ta == TY_ENUM) {
                         check_node = b;
@@ -3394,12 +3453,12 @@ static void check_expr(int idx) {
             if (n==5 && !strncmp(name,"print",5)) {
                 if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
                 int t = infer(nodes[f].next);
-                if (t==TY_ARR || t==TY_ARR_STR || t==TY_MAP || t==TY_STRUCT || t==TY_ENUM || t==TY_VOID)
+                if (is_array_ty(t) || t==TY_MAP || t==TY_STRUCT || t==TY_ENUM || t==TY_VOID)
                     check_die("cannot print this type with", name, n);
             } else if (n==3 && !strncmp(name,"len",3)) {
                 if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
                 int t = infer(nodes[f].next);
-                if (t!=TY_STR && t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
+                if (t!=TY_STR && !is_array_ty(t) && t!=TY_UNKNOWN)
                     check_die("len needs string or array:", name, n);
             } else if (n==4 && !strncmp(name,"push",4)) {
                 if (nargs != 2) check_node = f, check_die("wrong argument count for", name, n);
@@ -3408,10 +3467,10 @@ static void check_expr(int idx) {
                                     "invalid push target:", name, n);
                 check_node = f;
                 int t = infer(a0);
-                if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
+                if (!is_array_ty(t) && t!=TY_UNKNOWN)
                     check_die("push needs an array:", name, n);
                 int vt = infer(nodes[a0].next);
-                int want = t==TY_ARR_STR ? TY_STR : TY_INT;
+                int want = array_elem_ty(t);
                 if (vt!=want && vt!=TY_UNKNOWN)
                     check_die("push value type mismatch:", name, n);
             } else if (n==6 && !strncmp(name,"insert",6)) {
@@ -3421,13 +3480,13 @@ static void check_expr(int idx) {
                                     "invalid insert target:", name, n);
                 check_node = f;
                 int t = infer(a0);
-                if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
+                if (!is_array_ty(t) && t!=TY_UNKNOWN)
                     check_die("insert needs an array:", name, n);
                 int it = infer(nodes[a0].next);
                 if (it!=TY_INT && it!=TY_UNKNOWN)
                     check_die("insert index needs int:", name, n);
                 int vt = infer(nodes[nodes[a0].next].next);
-                int want = t==TY_ARR_STR ? TY_STR : TY_INT;
+                int want = array_elem_ty(t);
                 if (vt!=want && vt!=TY_UNKNOWN)
                     check_die("insert value type mismatch:", name, n);
             } else if (n==5 && !strncmp(name,"clear",5)) {
@@ -3437,7 +3496,7 @@ static void check_expr(int idx) {
                                     "invalid clear target:", name, n);
                 check_node = f;
                 int t = infer(a0);
-                if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
+                if (!is_array_ty(t) && t!=TY_UNKNOWN)
                     check_die("clear needs an array:", name, n);
             } else if (n==8 && !strncmp(name,"truncate",8)) {
                 if (nargs != 2) check_node = f, check_die("wrong argument count for", name, n);
@@ -3446,7 +3505,7 @@ static void check_expr(int idx) {
                                     "invalid truncate target:", name, n);
                 check_node = f;
                 int t = infer(a0);
-                if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
+                if (!is_array_ty(t) && t!=TY_UNKNOWN)
                     check_die("truncate needs an array:", name, n);
                 int it = infer(nodes[a0].next);
                 if (it!=TY_INT && it!=TY_UNKNOWN)
@@ -3458,7 +3517,7 @@ static void check_expr(int idx) {
                                     "invalid swap target:", name, n);
                 check_node = f;
                 int t = infer(a0);
-                if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
+                if (!is_array_ty(t) && t!=TY_UNKNOWN)
                     check_die("swap needs an array:", name, n);
                 int it = infer(nodes[a0].next);
                 if (it!=TY_INT && it!=TY_UNKNOWN)
@@ -3473,8 +3532,9 @@ static void check_expr(int idx) {
                                     "invalid sort target:", name, n);
                 check_node = f;
                 int t = infer(a0);
-                if (t!=TY_ARR && t!=TY_UNKNOWN)
-                    check_die("sort needs an int array:", name, n);
+                if (t!=TY_ARR && t!=TY_ARR_FLOAT && t!=TY_ARR_BOOL &&
+                    t!=TY_UNKNOWN)
+                    check_die("sort needs an int, float or bool array:", name, n);
             } else if (n==12 && !strncmp(name,"sort_strings",12)) {
                 if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
                 int a0 = nodes[f].next;
@@ -3491,7 +3551,7 @@ static void check_expr(int idx) {
                                     "invalid reverse target:", name, n);
                 check_node = f;
                 int t = infer(a0);
-                if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
+                if (!is_array_ty(t) && t!=TY_UNKNOWN)
                     check_die("reverse needs an array:", name, n);
             } else if (n==3 && !strncmp(name,"pop",3)) {
                 if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
@@ -3500,7 +3560,7 @@ static void check_expr(int idx) {
                                     "invalid pop target:", name, n);
                 check_node = f;
                 int t = infer(a0);
-                if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
+                if (!is_array_ty(t) && t!=TY_UNKNOWN)
                     check_die("pop needs an array:", name, n);
             } else if (n==9 && !strncmp(name,"remove_at",9)) {
                 if (nargs != 2) check_node = f, check_die("wrong argument count for", name, n);
@@ -3509,7 +3569,7 @@ static void check_expr(int idx) {
                                     "invalid remove_at target:", name, n);
                 check_node = f;
                 int t = infer(a0);
-                if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_UNKNOWN)
+                if (!is_array_ty(t) && t!=TY_UNKNOWN)
                     check_die("remove_at needs an array:", name, n);
                 int it = infer(nodes[a0].next);
                 if (it!=TY_INT && it!=TY_UNKNOWN)
@@ -3531,7 +3591,7 @@ static void check_expr(int idx) {
             } else if (n==4 && !strncmp(name,"copy",4)) {
                 if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
                 int t = infer(nodes[f].next);
-                if (t!=TY_ARR && t!=TY_ARR_STR && t!=TY_MAP && t!=TY_STR &&
+                if (!is_array_ty(t) && t!=TY_MAP && t!=TY_STR &&
                     t!=TY_UNKNOWN)
                     check_die("copy needs an array, map or string:", name, n);
             } else if ((n==8 && (!strncmp(name,"contains",8) ||
@@ -3658,7 +3718,7 @@ static void check_expr(int idx) {
                 for (int a = nodes[f].next; a >= 0; a = nodes[a].next, ai++) {
                     int want = builtins[bi].tys[ai], t = infer(a);
                     if (want == -1) { /* eprint: any scalar */
-                        if (t==TY_ARR || t==TY_ARR_STR || t==TY_MAP ||
+                        if (is_array_ty(t) || t==TY_MAP ||
                             t==TY_STRUCT || t==TY_ENUM || t==TY_VOID)
                             check_die("cannot print this type with", name, n);
                     } else if (t != TY_UNKNOWN && t != want)
@@ -5835,6 +5895,14 @@ static void gen_program(int prog) {
            "  size_t stop = dot ? (size_t)(dot - p) : end;\n"
            "  return ache_path_dup(p + base, stop - base);\n"
            "}\n"
+           "/* Float array elements travel as raw binary64 bits in\n"
+           "   the int64 slot, so -0.0 and NaN payloads survive. */\n"
+           "static __attribute__((unused)) int64_t ache_f2i(double v) {\n"
+           "  int64_t r; memcpy(&r, &v, sizeof r); return r;\n"
+           "}\n"
+           "static __attribute__((unused)) double ache_i2f(int64_t v) {\n"
+           "  double r; memcpy(&r, &v, sizeof r); return r;\n"
+           "}\n"
            "static __attribute__((unused)) AcheArray* ache_arr_of(int n, ...) {\n"
            "  AcheArray* a = malloc(sizeof(AcheArray));\n"
            "  a->cap = n > 4 ? n : 4; a->len = n;\n"
@@ -5981,6 +6049,24 @@ static void gen_program(int prog) {
            "    int64_t* tmp = src; src = dst; dst = tmp;\n"
            "  }\n"
            "  free(buf);\n"
+           "}\n"
+           "/* Float sort is a total order: -inf first, NaN last,\n"
+           "   -0.0 and 0.0 equal. Bool slots are 0/1, so the int\n"
+           "   sort already orders a bool array. */\n"
+           "static __attribute__((unused)) int ache_cmp_float(const void* pa, const void* pb) {\n"
+           "  double a = ache_i2f(*(const int64_t*)pa);\n"
+           "  double b = ache_i2f(*(const int64_t*)pb);\n"
+           "  if (a != a) return b != b ? 0 : 1;\n"
+           "  if (b != b) return -1;\n"
+           "  return (a > b) - (a < b);\n"
+           "}\n"
+           "static __attribute__((unused)) void ache_sort_float(AcheArray* a) {\n"
+           "  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_cmp_float);\n"
+           "}\n"
+           "static __attribute__((unused)) int ache_cmp_str(const void* pa, const void* pb) {\n"
+           "  const char* a = (const char*)(uintptr_t)*(const int64_t*)pa;\n"
+           "  const char* b = (const char*)(uintptr_t)*(const int64_t*)pb;\n"
+           "  return strcmp(a, b);\n"
            "}\n"
            "static __attribute__((unused)) void ache_sort_strings(AcheArray* a) {\n"
            "  ache_sort_str_array(a);\n"
@@ -7213,7 +7299,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
             case N_LET:
                 /* the optional second child is the annotation:
                    an ident naming a scalar type, or an array
-                   node holding one ident naming [int]/[string].
+                   node holding one ident naming an element type.
                    Pack runs the checker first, so no other
                    spelling is pack output. */
                 if (i == 0) bad = !expr;
@@ -7232,7 +7318,11 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
                           !((nodes[inner].n == 3 &&
                              !strncmp(nodes[inner].s, "int", 3)) ||
                             (nodes[inner].n == 6 &&
-                             !strncmp(nodes[inner].s, "string", 6)));
+                             !strncmp(nodes[inner].s, "string", 6)) ||
+                            (nodes[inner].n == 5 &&
+                             !strncmp(nodes[inner].s, "float", 5)) ||
+                            (nodes[inner].n == 4 &&
+                             !strncmp(nodes[inner].s, "bool", 4)));
                 } else bad = 1;
                 break;
             default: bad = !expr; break; /* let/return/expr/call/field/
