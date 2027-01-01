@@ -42,28 +42,8 @@ static void *xrealloc(void *p, size_t n) {
    diagnostics quoting a token) may carry raw control bytes --
    a string literal can hold ESC, BEL, CR and friends, which a
    terminal would obey (OSC 52 clipboard writes included).
-   Escape C0 controls and DEL as \xNN at display time only;
-   the token text itself is untouched. Bytes >= 0x80 pass
-   through so UTF-8 string contents stay readable. */
-static void print_escaped(FILE *f, const char *s, size_t n) {
-    for (size_t i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)s[i];
-        if (c < 0x20 || c == 0x7f) fprintf(f, "\\x%02x", c);
-        else fputc(c, f);
-    }
-}
-/* Paths from argv get the same treatment wherever an error or the
-   pack summary quotes one: a file name can carry ESC/BEL/CR just
-   like a string literal can. perror would print it raw, so spell
-   out its "<path>: <strerror>" shape with the path escaped. */
-static void print_escaped_str(FILE *f, const char *s) {
-    print_escaped(f, s, strlen(s));
-}
-static void perror_escaped(const char *path) {
-    int e = errno;
-    print_escaped_str(stderr, path);
-    fprintf(stderr, ": %s\n", strerror(e));
-}
+   Escaped at display time only with the path \xNN scheme
+   below; the token text itself is untouched. */
 
 /* Paths shown to the user come from argv or program strings and
    may carry terminal escapes, newlines, C1 controls, bidi
@@ -97,8 +77,8 @@ static int path_cp_denied(long cp) {
   if (cp >= 0xe0020 && cp <= 0xe007f) return 1;
   return 0;
 }
-static void print_escaped_path(FILE *f, const char *s) {
-    size_t n = strlen(s), i = 0;
+static void print_escaped_path_n(FILE *f, const char *s, size_t n) {
+    size_t i = 0;
     while (i < n) {
         unsigned char c = (unsigned char)s[i];
         if (c >= 0x20 && c <= 0x7e && c != 0x5c) { fputc(c, f); i++; continue; }
@@ -126,6 +106,13 @@ static void print_escaped_path(FILE *f, const char *s) {
         }
         i += (size_t)len;
     }
+}
+static void print_escaped_path(FILE *f, const char *s) {
+    print_escaped_path_n(f, s, strlen(s));
+}
+/* Token/name text uses the same scheme as paths. */
+static void print_escaped(FILE *f, const char *s, size_t n) {
+    print_escaped_path_n(f, s, n);
 }
 static void report_path_error(const char *path) {
     int e = errno;
