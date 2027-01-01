@@ -1745,8 +1745,7 @@ fn builtin_arity(name: string) -> int {
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "join" || name == "split" ||
-       name == "starts_with" || name == "contains" || name == "ends_with" ||
-       name == "index_of" || name == "last_index_of" || name == "count" ||
+       name == "starts_with" || name == "ends_with" ||
        name == "repeat" ||
        name == "trim_chars" ||
        name == "path_join" ||
@@ -1798,8 +1797,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         return 8
     }
     if name == "write_file" || name == "append_file" || name == "split" || name == "starts_with" ||
-       name == "contains" || name == "ends_with" || name == "index_of" ||
-       name == "last_index_of" || name == "count" ||
+       name == "ends_with" ||
        name == "trim_chars" || name == "replace" ||
        name == "path_join" || name == "rename_file" {
         return 3
@@ -2099,6 +2097,25 @@ fn check_call(idx: int) {
         let t = infer(nnext[f])
         if t != 6 && t != 9 && t != 8 && t != 3 && t != 5 {
             check_die("copy needs an array, map or string:", name)
+        }
+    } else if name == "contains" || name == "index_of" ||
+              name == "last_index_of" || name == "count" {
+        // Search names are polymorphic like len: a string searches
+        // for a substring, an array for an element of its own kind.
+        // Diagnostics match the old string-only table exactly.
+        if nargs != 2 {
+            check_die("wrong argument count for", name)
+        }
+        let a0 = nnext[f]
+        let t = infer(a0)
+        let vt = infer(nnext[a0])
+        let mut want = 3
+        if t == 6 {
+            want = 0
+        }
+        if (t != 3 && t != 6 && t != 9 && t != 5) ||
+           (vt != 5 && vt != want) {
+            check_die("argument type mismatch in call to", name)
         }
     } else if is_reserved(name) {
         let want_n = builtin_arity(name)
@@ -4696,6 +4713,32 @@ fn gen_call(idx: int) {
         w(")->len")
         return
     }
+    if nkind[f] == "ident" && (ntext[f] == "contains" ||
+                               ntext[f] == "index_of" ||
+                               ntext[f] == "last_index_of" ||
+                               ntext[f] == "count") &&
+       (infer(nnext[f]) == 6 || infer(nnext[f]) == 9) {
+        let a = nnext[f]
+        let seq = gen_arg_temps(a)
+        w("ache_arr_" + ntext[f] + "(")
+        if seq {
+            w("_a0, (int64_t)(uintptr_t)(_a1), ")
+        } else {
+            gen_expr(a)
+            w(", (int64_t)(uintptr_t)(")
+            gen_expr(nnext[a])
+            w("), ")
+        }
+        if infer(a) == 9 {
+            w("1)")
+        } else {
+            w("0)")
+        }
+        if seq {
+            w("; })")
+        }
+        return
+    }
     if nkind[f] == "ident" && is_passthrough_builtin(ntext[f]) {
         let seq = gen_arg_temps(nnext[f])
         w("ache_" + ntext[f] + "(")
@@ -6098,6 +6141,30 @@ fn emit_prelude() {
     w("  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds: %lld (len %lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n")
     w("  if (j < 0 || j >= a->len) { fprintf(stderr, \"index out of bounds: %lld (len %lld)\\n\", (long long)j, (long long)a->len); exit(1); }\n")
     w("  int64_t v = a->data[i]; a->data[i] = a->data[j]; a->data[j] = v;\n")
+    w("}\n")
+    w("/* Array search shares the string search names: contains,\n")
+    w("   index_of and last_index_of answer -1/absent the same way, and\n")
+    w("   count counts equal elements. String elements compare by\n")
+    w("   content, not by pointer. */\n")
+    w("static bool ache_arr_eq(int64_t a, int64_t b, int is_str) {\n")
+    w("  return is_str ? !strcmp((const char*)(uintptr_t)a, (const char*)(uintptr_t)b) : a == b;\n")
+    w("}\n")
+    w("static __attribute__((unused)) bool ache_arr_contains(AcheArray* a, int64_t v, int is_str) {\n")
+    w("  for (int64_t i = 0; i < a->len; i++) if (ache_arr_eq(a->data[i], v, is_str)) return true;\n")
+    w("  return false;\n")
+    w("}\n")
+    w("static __attribute__((unused)) int64_t ache_arr_index_of(AcheArray* a, int64_t v, int is_str) {\n")
+    w("  for (int64_t i = 0; i < a->len; i++) if (ache_arr_eq(a->data[i], v, is_str)) return i;\n")
+    w("  return -1;\n")
+    w("}\n")
+    w("static __attribute__((unused)) int64_t ache_arr_last_index_of(AcheArray* a, int64_t v, int is_str) {\n")
+    w("  for (int64_t i = a->len - 1; i >= 0; i--) if (ache_arr_eq(a->data[i], v, is_str)) return i;\n")
+    w("  return -1;\n")
+    w("}\n")
+    w("static __attribute__((unused)) int64_t ache_arr_count(AcheArray* a, int64_t v, int is_str) {\n")
+    w("  int64_t n = 0;\n")
+    w("  for (int64_t i = 0; i < a->len; i++) if (ache_arr_eq(a->data[i], v, is_str)) n++;\n")
+    w("  return n;\n")
     w("}\n")
     w("static __attribute__((unused)) int64_t ache_arr_len(AcheArray* a) { return a->len; }\n")
     w("static __attribute__((unused)) void ache_arr_set(AcheArray* a, int64_t i, int64_t v) {\n")
