@@ -122,27 +122,12 @@ fn emit_u64(v: int) {
 }
 
 // raw bytes of a string literal into the code array, for
-// read-only data pools (messages today, string literals later).
-// Emit from chunk slices: len and byte_at both rescan the
-// string for its length, so a byte-at-a-time loop over a long
-// pool word is quadratic time. A chunk near sqrt(n) balances
-// the per-chunk slice rescan of s against the per-byte
-// rescan of the chunk.
+// read-only data pools (messages today, string literals later)
 fn emit_bytes(s: string) {
-    let n = len(s)
-    let mut chunk = 256
-    while chunk * chunk < n { chunk = chunk * 2 }
     let mut i = 0
-    while i < n {
-        let mut end = i + chunk
-        if end > n { end = n }
-        let piece = slice(s, i, end)
-        let mut j = 0
-        while j < end - i {
-            emit_u8(byte_at(piece, j))
-            j += 1
-        }
-        i = end
+    while i < len(s) {
+        emit_u8(byte_at(s, i))
+        i += 1
     }
 }
 
