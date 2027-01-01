@@ -378,6 +378,129 @@ cmp "$tmp/reference.out" "$tmp/actual.out"
 printf '2\n-1\n0\n0\n-1\n-1\n0\nabc xyz\nAbC xYz\n@az[\\]^_`az\n5\nba\nhell0 w0rld\nabc\nabc\nabc\nmiSSiSSippi\nheLLo!\n' \
     | cmp - "$tmp/actual.out"
 echo "PASS native index_of lower replace differential"
+# The search family is polymorphic like the C backend: strings
+# search for a substring (last_index_of and count included,
+# empty-needle and non-overlapping-count cases), arrays for an
+# element of their own kind, empty arrays included.
+cat >search.ache <<'EOF'
+fn main() -> int {
+    print(last_index_of("abca", "a"))
+    print(last_index_of("abca", "z"))
+    print(last_index_of("abc", ""))
+    print(last_index_of("", ""))
+    print(last_index_of("", "a"))
+    print(last_index_of("aaaa", "aa"))
+    print(count("aaa", "aa"))
+    print(count("aaaa", "aa"))
+    print(count("abc", ""))
+    print(count("", ""))
+    print(count("", "a"))
+    print(count("mississippi", "ss"))
+    let a = [5, 6, 5, 6, 5]
+    print(contains(a, 6))
+    print(contains(a, 9))
+    print(index_of(a, 5))
+    print(index_of(a, 9))
+    print(last_index_of(a, 5))
+    print(last_index_of(a, 9))
+    print(count(a, 5))
+    print(count(a, 9))
+    let s = ["x", "y", "x"]
+    print(contains(s, "y"))
+    print(contains(s, "z"))
+    print(index_of(s, "x"))
+    print(last_index_of(s, "x"))
+    print(count(s, "x"))
+    print(contains([], 1))
+    print(index_of([], 1))
+    print(last_index_of([], 1))
+    print(count([], 1))
+    print(contains(split("", ","), "x"))
+    print(count(split("", ","), "x"))
+    let mut big = [0]
+    let mut i = 0
+    while i < 10000 { push(big, i % 7) i += 1 }
+    print(count(big, 3))
+    print(last_index_of(big, 6))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 search.ache search.bin
+timeout 30 env -i PATH=/none ./search.bin >"$tmp/actual.out"
+"$tmp/seed" check search.ache >/dev/null
+"$tmp/seed" emit-c search.ache >"$tmp/search.c"
+cc -O1 "$tmp/search.c" -o "$tmp/search.ref"
+"$tmp/search.ref" >"$tmp/reference.out"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+echo "PASS native search family differential"
+# Wrong-arity calls reject cleanly (rc 1, no output), as the
+# checker rejects them, instead of reading unset registers.
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >arity.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 arity.ache arity.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e arity.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: arity $name" "$tmp/err"
+    if "$tmp/seed" check arity.ache </dev/null >/dev/null 2>&1; then
+        echo "seed checker accepted wrong-arity $name"
+        exit 1
+    fi
+done <<'EOF'
+len|fn main() -> int { print(len()) return 0 }
+len|fn main() -> int { print(len("a", "b")) return 0 }
+push|fn main() -> int { let mut a = [1] push(a) return 0 }
+index_of|fn main() -> int { print(index_of("a")) return 0 }
+last_index_of|fn main() -> int { print(last_index_of("a")) return 0 }
+count|fn main() -> int { print(count("a", "b", "c")) return 0 }
+replace|fn main() -> int { print(replace("a", "b")) return 0 }
+lower|fn main() -> int { print(lower("a", "b")) return 0 }
+split|fn main() -> int { print(len(split(""))) return 0 }
+arg_count|fn main() -> int { print(arg_count(1)) return 0 }
+print|fn main() -> int { print() return 0 }
+exit|fn main() -> int { exit() return 0 }
+slice|fn main() -> int { print(slice("abc", 1)) return 0 }
+byte_at|fn main() -> int { print(byte_at("a")) return 0 }
+contains|fn main() -> int { print(contains("a")) return 0 }
+str|fn main() -> int { print(str()) return 0 }
+chr|fn main() -> int { print(chr(65, 66)) return 0 }
+is_digit|fn main() -> int { print(is_digit()) return 0 }
+arg|fn main() -> int { print(arg()) return 0 }
+read_file|fn main() -> int { print(read_file()) return 0 }
+write_bytes|fn main() -> int { print(write_bytes("x")) return 0 }
+make_executable|fn main() -> int { print(make_executable()) return 0 }
+join|fn main() -> int { print(join(split("", ","))) return 0 }
+parse_float|fn main() -> int { print(parse_float()) return 0 }
+str_float|fn main() -> int { print(str_float(1.0, 2.0)) return 0 }
+eprint|fn main() -> int { eprint() return 0 }
+f|fn f(x: int) -> int { return x } fn main() -> int { print(f()) return 0 }
+EOF
+echo "PASS native arity rejections"
+# Wrong-kind string arguments reject cleanly too, in every
+# position, instead of reaching the runtime as raw pointers.
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >kind.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 kind.ache kind.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e kind.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $name type" "$tmp/err"
+    if "$tmp/seed" check kind.ache </dev/null >/dev/null 2>&1; then
+        echo "seed checker accepted wrong-kind $name"
+        exit 1
+    fi
+done <<'KIND_EOF'
+index_of|fn main() -> int { print(index_of("hello", 65)) return 0 }
+index_of|fn main() -> int { print(index_of("hello", true)) return 0 }
+contains|fn main() -> int { print(contains("hello", 65)) return 0 }
+contains|fn main() -> int { print(contains([1, 2], "a")) return 0 }
+index_of|fn main() -> int { print(index_of(["a"], 65)) return 0 }
+last_index_of|fn main() -> int { print(last_index_of(65, "a")) return 0 }
+count|fn main() -> int { print(count([1, 2], true)) return 0 }
+replace|fn main() -> int { print(replace("aaa", 65, "b")) return 0 }
+replace|fn main() -> int { print(replace("aaa", "a", 66)) return 0 }
+KIND_EOF
+echo "PASS native string kind rejections"
 # Maps: the example must match its expected output, and each probe
 # below must match the seed C backend byte for byte (stdout, stderr
 # and exit status). len(map) is not in the language, so map_len is
