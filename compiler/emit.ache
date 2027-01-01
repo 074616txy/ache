@@ -945,6 +945,14 @@ let mut infer_epoch = 0
 // Per-local saved infer generation/epoch, parallel to sym_name.
 let mut sym_saved_gen = [0]
 let mut sym_saved_epoch = [0]
+// expr_type_name results, one slot per node index, stamped with
+// the same infer_gen: it reads a subset of what infer reads (the
+// local scope, the global table bounded by globals_visible, and
+// the fn/struct/field tables), so every bump that invalidates an
+// infer entry invalidates these too, and no other state can
+// change its result.
+let mut node_tn_cache = [""]
+let mut node_tn_gen = [0]
 let mut eff_cache = [0]
 let mut eff_valid = [0]
 let mut obs_cache = [0]
@@ -1724,6 +1732,23 @@ fn is_reserved(name: string) -> bool {
 // Name of the struct/enum type of an expression, or "" if none.
 // Identity matters: a Color is not a Shape even though both are enums.
 fn expr_type_name(idx: int) -> string {
+    if idx < 0 {
+        return expr_type_name_compute(idx)
+    }
+    while len(node_tn_gen) < len(nkind) {
+        push(node_tn_cache, "")
+        push(node_tn_gen, 0)
+    }
+    if node_tn_gen[idx] == infer_gen {
+        return node_tn_cache[idx]
+    }
+    let t = expr_type_name_compute(idx)
+    node_tn_cache[idx] = t
+    node_tn_gen[idx] = infer_gen
+    return t
+}
+
+fn expr_type_name_compute(idx: int) -> string {
     let kind = nkind[idx]
     if kind == "ident" {
         let li = local_find(ntext[idx])
@@ -3653,6 +3678,7 @@ fn check_program(prog: int) {
             if tn != "" {
                 g_tname[gi] = tn
             }
+            infer_gen_bump()
             gi += 1
         }
         c = nnext[c]
