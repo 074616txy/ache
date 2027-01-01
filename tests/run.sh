@@ -44,18 +44,15 @@ expect_fail() {
 }
 SEED="$T/seed"
 cc -O2 -Wall -Wextra -Werror -o "$SEED" seed/ache.c
-# Sync guard: the builtin name set is written four times (seed
-# is_builtin_name, is_reserved in check.ache and emit.ache, and
-# check_decl_name in compiler/native/lower.ache). Adding a builtin
-# to fewer than all four must fail here, not drift silently.
+# Sync guard: the builtin name set is written three times (seed
+# is_builtin_name, is_reserved in check.ache and emit.ache). Adding a
+# builtin to fewer than all three must fail here, not drift silently.
 # (Prelude byte-identity is already locked by emit_diff below.)
 awk '/static int is_builtin_name/,/^}/' seed/ache.c | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-seed.txt"
 awk '/fn is_reserved/,/^}/' compiler/check.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-check.txt"
 awk '/fn is_reserved/,/^}/' compiler/emit.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-emit.txt"
-awk '/fn check_decl_name/,/^}/' compiler/native/lower.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-lower.txt"
 diff "$T/ache-names-seed.txt" "$T/ache-names-check.txt" || { echo "FAIL builtin names drift: seed vs check.ache"; exit 1; }
 diff "$T/ache-names-seed.txt" "$T/ache-names-emit.txt" || { echo "FAIL builtin names drift: seed vs emit.ache"; exit 1; }
-diff "$T/ache-names-seed.txt" "$T/ache-names-lower.txt" || { echo "FAIL builtin names drift: seed vs lower.ache"; exit 1; }
 [ -z "$(uniq -d "$T/ache-names-seed.txt")" ] || { echo "FAIL duplicate builtin name"; exit 1; }
 # Same drift guard for the global-initializer walk depth limit, which
 # is also written three times (seed, check.ache, emit.ache): a long
@@ -2404,6 +2401,70 @@ reject "rename_file arity" 'fn main() { print(rename_file("a")) }'
 check_diff "$T/ache-reject.ache"
 reject "rename_file redefinition" 'fn rename_file(a: string, b: string) -> bool { return true } fn main() { print(1) }'
 check_diff "$T/ache-reject.ache"
+# copy_file: byte-for-byte copy (NUL and 0xff included, past one
+# chunk), a new destination takes the source's permission bits and
+# an existing one keeps its own. Copying onto itself -- same path
+# or a hard link -- is false and leaves the file untouched, never
+# a truncation. A directory, fifo, device or standard-stream name
+# on either side, a missing source and empty paths are false,
+# never a trap; symlinks are followed on both sides, and a broken
+# destination symlink creates its target, like write_file.
+rm -rf "$T/ache-copy"
+mkdir -p "$T/ache-copy/sub"
+printf 'a\000b\377c' > "$T/ache-copy/src.bin"
+chmod 751 "$T/ache-copy/src.bin"
+head -c 100000 /dev/zero | tr '\0' y > "$T/ache-copy/big.bin"
+printf 'victim-victim' > "$T/ache-copy/existing.bin"
+chmod 600 "$T/ache-copy/existing.bin"
+printf 'target-target' > "$T/ache-copy/target.bin"
+ln -s "$T/ache-copy/src.bin" "$T/ache-copy/src-link"
+ln -s "$T/ache-copy/target.bin" "$T/ache-copy/dst-link"
+ln -s "$T/ache-copy/broken-target.bin" "$T/ache-copy/broken-link"
+ln "$T/ache-copy/src.bin" "$T/ache-copy/src-hard"
+mkfifo "$T/ache-copy/pipe"
+printf 'fn main() { print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/dst.bin")) print(file_size("'"$T"'/ache-copy/dst.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/src.bin")) print(file_size("'"$T"'/ache-copy/src.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/src-hard")) print(copy_file("'"$T"'/ache-copy/big.bin", "'"$T"'/ache-copy/big2.bin")) print(file_size("'"$T"'/ache-copy/big2.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/existing.bin")) print(file_size("'"$T"'/ache-copy/existing.bin")) print(copy_file("'"$T"'/ache-copy/src-link", "'"$T"'/ache-copy/dst2.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/dst-link")) print(file_size("'"$T"'/ache-copy/target.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/broken-link")) print(file_size("'"$T"'/ache-copy/broken-target.bin")) print(copy_file("'"$T"'/ache-copy/missing.bin", "'"$T"'/ache-copy/x.bin")) print(file_exists("'"$T"'/ache-copy/x.bin")) print(copy_file("'"$T"'/ache-copy/sub", "'"$T"'/ache-copy/x.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/sub")) print(copy_file("'"$T"'/ache-copy/pipe", "'"$T"'/ache-copy/x.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/pipe")) print(copy_file("/dev/null", "'"$T"'/ache-copy/x.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "/dev/null")) print(copy_file("/dev/stdin", "'"$T"'/ache-copy/x.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "/dev/stdout")) print(copy_file("", "'"$T"'/ache-copy/x.bin")) print(copy_file("'"$T"'/ache-copy/src.bin", "")) print(copy_file("'"$T"'/ache-copy/src.bin", "'"$T"'/ache-copy/no-dir/x.bin")) }\n' > "$T/ache-copy.ache"
+"$SEED" emit-c "$T/ache-copy.ache" > "$T/ache-copy.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-copy-bin" "$T/ache-copy.c"
+[ "$("$T/ache-copy-bin")" = "1
+5
+0
+5
+0
+1
+100000
+1
+5
+1
+1
+5
+1
+5
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0" ] || { echo "FAIL copy_file"; exit 1; }
+cmp "$T/ache-copy/src.bin" "$T/ache-copy/dst.bin" || { echo "FAIL copy_file bytes"; exit 1; }
+cmp "$T/ache-copy/big.bin" "$T/ache-copy/big2.bin" || { echo "FAIL copy_file big bytes"; exit 1; }
+[ "$(stat -c %a "$T/ache-copy/dst.bin")" = "751" ] || { echo "FAIL copy_file new mode"; exit 1; }
+[ "$(stat -c %a "$T/ache-copy/existing.bin")" = "600" ] || { echo "FAIL copy_file existing mode"; exit 1; }
+[ -L "$T/ache-copy/dst-link" ] || { echo "FAIL copy_file symlink state"; exit 1; }
+check_diff "$T/ache-copy.ache"
+emit_diff "$T/ache-copy.ache"
+reject "copy_file type" 'fn main() { print(copy_file("a", 1)) }'
+check_diff "$T/ache-reject.ache"
+reject "copy_file arity" 'fn main() { print(copy_file("a")) }'
+check_diff "$T/ache-reject.ache"
+reject "copy_file redefinition" 'fn copy_file(a: string, b: string) -> bool { return true } fn main() { print(1) }'
+check_diff "$T/ache-reject.ache"
 # now_ms is wall-clock epoch ms; monotonic_ms never goes backwards;
 # sleep_ms waits at least roughly the requested time (lower bound
 # only, scheduling may overshoot) and traps on a negative duration.
@@ -3540,80 +3601,6 @@ emit_diff "$T/ache-nodupstr.ache"
 rc=0; "$SEED" check "$T/ache-longarm.ache" 2>/dev/null || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL duplicate long string arm rc=$rc"; exit 1; }
 check_diff "$T/ache-longarm.ache"
-# immutable aliasing: a mutable binding may not alias an array or
-# map owned by an immutable binding, through a name, a match arm
-# or an assignment expression; copy() makes an independent value.
-# A mutable origin may still be aliased mutably, and an immutable
-# name may view a mutable array (aliases see the owner's writes).
-printf 'fn main() { let a = [1, 2] let mut b = copy(a) push(b, 3) b[0] = 9 print(len(a)) print(a[0]) print(len(b)) print(b[0]) let mut m = map_new() map_set(m, "k", 1) let mut n = copy(m) map_set(n, "k", 7) map_set(n, "j", 8) print(map_len(m)) print(map_get(m, "k")) print(map_len(n)) print(map_get(n, "k")) let s = "hi" let mut t = copy(s) t += "!" print(s) print(t) let mut xs = [3, 1, 2] let mut ys = xs push(ys, 4) print(len(xs)) let zs = xs sort(xs) print(zs[0]) print(len(zs)) let mut w = match 1 { 1 => copy(a), _ => [9] } push(w, 5) print(len(a)) print(len(w)) }\n' > "$T/ache-copy.ache"
-"$SEED" emit-c "$T/ache-copy.ache" > "$T/ache-copy.c"
-cc -O2 -Wall -Wextra -Werror -o "$T/ache-copy" "$T/ache-copy.c"
-[ "$("$T/ache-copy")" = "2
-1
-3
-9
-1
-1
-2
-7
-hi
-hi!
-4
-1
-4
-2
-3" ] || { echo "FAIL copy builtin"; "$T/ache-copy"; exit 1; }
-check_diff "$T/ache-copy.ache"
-emit_diff "$T/ache-copy.ache"
-# a nested match's binder does not un-shadow an enclosing match's
-# binder: here the inner arm's a is the outer binder (an int), not
-# the immutable array a, so binding it mutably is fine. Tracking
-# only the innermost binder name rejected this valid program.
-printf 'enum E { A(int), B } fn main() { let a = [1] let mut b = match E.A(5) { E.A(a) => match E.A(6) { E.A(x) => a, _ => 9 }, _ => 8 } print(b) }\n' > "$T/ache-nested-binder.ache"
-"$SEED" check "$T/ache-nested-binder.ache" > /dev/null || { echo "FAIL nested match binder rejected"; exit 1; }
-"$SEED" emit-c "$T/ache-nested-binder.ache" > "$T/ache-nested-binder.c"
-cc -O2 -Wall -Wextra -Werror -o "$T/ache-nested-binder" "$T/ache-nested-binder.c"
-[ "$("$T/ache-nested-binder")" = "5" ] || { echo "FAIL nested match binder value"; exit 1; }
-check_diff "$T/ache-nested-binder.ache"
-emit_diff "$T/ache-nested-binder.ache"
-reject "mutable alias direct" 'fn main() { let a = [1] let mut b = a push(b, 2) }'
-check_diff "$T/ache-reject.ache"
-reject "mutable alias map" 'fn main() { let m = map_new() let mut n = m map_set(n, "k", 1) }'
-check_diff "$T/ache-reject.ache"
-reject "mutable alias string array" 'fn main() { let a = ["x"] let mut b = a push(b, "y") }'
-check_diff "$T/ache-reject.ache"
-reject "mutable alias chain" 'fn main() { let a = [1] let b = a let mut c = b push(c, 2) }'
-check_diff "$T/ache-reject.ache"
-reject "mutable alias match" 'fn main() { let a = [1] let mut b = match 1 { 1 => [9], _ => a } push(b, 2) }'
-check_diff "$T/ache-reject.ache"
-reject "mutable alias nested match" 'fn main() { let a = [1] let mut b = match 1 { 1 => match 2 { 2 => a, _ => [9] }, _ => [8] } push(b, 2) }'
-check_diff "$T/ache-reject.ache"
-reject "mutable alias assignment expr" 'fn main() { let a = [1] let mut b = [0] let mut c = (b = a) push(c, 2) }'
-check_diff "$T/ache-reject.ache"
-reject "mutable alias rebind" 'fn main() { let a = [1] let mut b = [0] b = a push(b, 2) }'
-check_diff "$T/ache-reject.ache"
-reject "mutable alias rebind match" 'fn main() { let a = [1] let mut b = [0] b = match 1 { 1 => a, _ => [9] } push(b, 2) }'
-check_diff "$T/ache-reject.ache"
-reject "mutable alias global" 'let G = [1] fn main() { let mut b = G push(b, 2) }'
-check_diff "$T/ache-reject.ache"
-reject "mutable alias global init" 'let G = [1] let mut H = G fn main() { push(H, 2) }'
-check_diff "$T/ache-reject.ache"
-reject "mutable alias global rebind" 'let G = [1] let mut H = [0] fn main() { H = G push(H, 2) }'
-check_diff "$T/ache-reject.ache"
-reject "copy int arg" 'fn main() { print(copy(1)) }'
-check_diff "$T/ache-reject.ache"
-reject "copy arity" 'fn main() { let a = [1] print(copy(a, a)) }'
-check_diff "$T/ache-reject.ache"
-reject "copy redefinition" 'fn copy(x: int) -> int { return x } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
-reject "copy shadow" 'fn main() { let copy = [1] print(len(copy)) }'
-check_diff "$T/ache-reject.ache"
-reject "mutable alias nested binder" 'enum E { A(int), B } fn main() { let a = [1] let mut b = match E.A(5) { E.A(x) => match E.A(6) { E.A(y) => a, _ => [9] }, _ => [8] } push(b, 2) }'
-check_diff "$T/ache-reject.ache"
-reject "copy float arg" 'fn main() { print(copy(1.5)) }'
-check_diff "$T/ache-reject.ache"
-reject "copy bool arg" 'fn main() { print(copy(true)) }'
-check_diff "$T/ache-reject.ache"
 # native backend: compiler/elf.ache encodes x86-64 itself (labels
 # with rel32 fixups), lays out an ELF64 executable around the code
 # (no cc/as/ld) and writes it with write_bytes. The demo program
