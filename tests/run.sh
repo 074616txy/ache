@@ -2801,6 +2801,29 @@ reject "trim_chars int cutset" 'fn main() { print(trim_chars("a", 1)) }'
 check_diff /tmp/ache-reject.ache
 reject "trim_chars redefinition" 'fn trim_chars(s: string, c: string) -> string { return s } fn main() { }'
 check_diff /tmp/ache-reject.ache
+# trim_start/trim_end trim one end only, with trim's whitespace
+# set (space, tab, LF, CR); the other end is untouched, and an
+# all-whitespace string trims to "" from either side
+printf 'fn main() { print("[" + trim_start("  hi  ") + "]") print("[" + trim_end("  hi  ") + "]") print("[" + trim_start("\\t\\n hi x") + "]") print("[" + trim_end("\\t hi \\n\\r") + "]") print(len(trim_start("   "))) print(len(trim_end("   "))) print("[" + trim_start("") + "]") print("[" + trim_end("x") + "]") print(trim_start(trim_end("  hi  "))) }\n' > /tmp/ache-trimsides.ache
+./seed/ache emit-c /tmp/ache-trimsides.ache > /tmp/ache-trimsides.c
+cc -O2 -Wall -Wextra -Werror -o /tmp/ache-trimsides /tmp/ache-trimsides.c
+[ "$(/tmp/ache-trimsides)" = "[hi  ]
+[  hi]
+[hi x]
+[	 hi]
+0
+0
+[]
+[x]
+hi" ] || { echo "FAIL trim_start/trim_end"; /tmp/ache-trimsides; exit 1; }
+check_diff /tmp/ache-trimsides.ache
+emit_diff /tmp/ache-trimsides.ache
+reject "trim_start int arg" 'fn main() { print(trim_start(1)) }'
+check_diff /tmp/ache-reject.ache
+reject "trim_end arity" 'fn main() { print(trim_end("a", "b")) }'
+check_diff /tmp/ache-reject.ache
+reject "trim_start redefinition" 'fn trim_start(s: string) -> string { return s } fn main() { }'
+check_diff /tmp/ache-reject.ache
 # a long cutset must not make trim_chars quadratic: the cutset is
 # tabled once, so 100k of string against 100k of cutset is instant
 printf 'fn main() { print(len(trim_chars(repeat("a", 100000), repeat("b", 100000) + "a"))) print(len(trim_chars(repeat("ab", 50000), repeat("c", 100000)))) }\n' > /tmp/ache-trimchars-big.ache
