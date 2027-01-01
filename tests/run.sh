@@ -1677,6 +1677,25 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-floatpow2" "$T/ache-floatpow2.c"
 5.858190679279809e-244
 1" ] || { echo "FAIL str_float power of two"; "$T/ache-floatpow2"; exit 1; }
 emit_diff "$T/ache-floatpow2.ache"
+# the str_float search probes precisions from the 17-digit
+# spelling instead of formatting each one; the spellings must
+# stay byte-identical, subnormals and carry cases included, and
+# every spelling in a sweep must parse back to its value
+printf 'fn main() { let mut bad = 0 let mut total = 0 for i in 1..20000 { let x = i * 0.37 + 0.1 total += len(str_float(x)) if parse_float(str_float(x)) != x { bad += 1 } } for i in 1..5000 { let x = i * 1.5 total += len(str_float(x)) if parse_float(str_float(x)) != x { bad += 1 } } print(total) print(bad) print(str_float(parse_float("3.92112690147335e-310"))) print(str_float(parse_float("5e-324"))) print(str_float(1.7976931348623157e308)) print(str_float(9.999999999999999e15)) print(str_float(9999999999999998.0)) print(str_float(0.30000000000000004)) print(str_float(2.2250738585072014e-308)) print(str_float(123456789012345680.0)) }\n' > "$T/ache-strfloatfast.ache"
+"$SEED" emit-c "$T/ache-strfloatfast.ache" > "$T/ache-strfloatfast.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-strfloatfast" "$T/ache-strfloatfast.c"
+[ "$("$T/ache-strfloatfast")" = "233647
+0
+3.92112690147335e-310
+5e-324
+1.7976931348623157e+308
+1e+16
+9999999999999998.0
+0.30000000000000004
+2.2250738585072014e-308
+1.2345678901234568e+17" ] || { echo "FAIL str_float fast search"; "$T/ache-strfloatfast"; exit 1; }
+check_diff "$T/ache-strfloatfast.ache"
+emit_diff "$T/ache-strfloatfast.ache"
 # print and eprint keep their order when both streams land in
 # one file: stdout is fully buffered there, stderr is not, so
 # eprint flushes stdout before writing
