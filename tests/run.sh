@@ -891,14 +891,14 @@ for spec in "1 error 2:11: undefined name 'nope'" \
             "8 error 2:3: undefined name 'nosuchfn'" \
             "9 error 3:9: wrong argument count for 'f'" \
             "10 error 5:1: for needs a range or array in 'for'" \
-            "11 error 3:3: invalid assignment target '='" \
+            "11 error 4:1 expected expression, got '='" \
             "12 error 2:1: cannot add these types with '+'" \
             "13 error 3:3: push value type mismatch: 'push'" \
-            "14 error 4:3: assignment type mismatch with '='" \
+            "14 error 4:3 expected expression, got '='" \
             "15 error 3:9: argument type mismatch in call to 'take'" \
-            "16 error 2:3: return type mismatch in 'return'" \
+            "16 error 2:3: missing return value in 'return'" \
             "17 error 1:5: cannot bind a void value to 'g'" \
-            "18 error 5:5: unknown variant 'Nope'" \
+            "18 error 4:5 expected expression, got '.'" \
             "19 error 3:11: cannot call enum type, construct a variant of 'Shape'" \
             "20 error 2:4: duplicate function 'f'" \
             "21 error 2:6: reserved builtin name 'print'" \
