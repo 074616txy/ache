@@ -3253,7 +3253,7 @@ fn scalar_ty_name(ty: int) -> string {
 
 // The operand type a unary diagnostic should quote: the named
 // type when the expression has one (a struct, an Option), else
-// the scalar or array spelling of its tag. Quoting the operator
+// the scalar, array or void spelling of its tag. Quoting the operator
 // itself ("! needs a bool operand, not '!'") named the one token
 // that was never in question.
 fn operand_ty_name(idx: int, ty: int) -> string {
@@ -3266,6 +3266,9 @@ fn operand_ty_name(idx: int, ty: int) -> string {
     }
     if ty == 8 {
         return "map[string,int]"
+    }
+    if ty == 4 {
+        return "void"
     }
     return scalar_ty_name(ty)
 }
