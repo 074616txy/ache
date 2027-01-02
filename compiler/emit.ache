@@ -12739,7 +12739,7 @@ fn emit_async_runtime(prog: int) {
     w("}\n")
     w("static __attribute__((unused)) void ache_sleep_ms(int64_t ms) {\n")
     w("  if (ms < 0) {\n")
-    w("    fprintf(stderr, \"sleep_ms: negative duration\\n\"); exit(1);\n")
+    w("  if (ms < 0) { fflush(stdout); fprintf(stderr, \"sleep_ms: negative duration\\n\"); exit(1); }\n")
     w("  }\n")
     w("  int64_t deadline = ache_deadline(ms);\n")
     w("  if (ache_current) {\n")
@@ -15895,14 +15895,11 @@ fn emit_prelude() {
     w("  return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;\n")
     w("}\n")
     if gen_has_async != 0 {
-        w("static __attribute__((unused)) void ache_sleep_ms_blocking(int64_t ms) {
-")
+        w("static __attribute__((unused)) void ache_sleep_ms_blocking(int64_t ms) {\n")
     } else {
-        w("static __attribute__((unused)) void ache_sleep_ms(int64_t ms) {
-")
+        w("static __attribute__((unused)) void ache_sleep_ms(int64_t ms) {\n")
     }
-    w("  if (ms < 0) { fflush(stdout); fprintf(stderr, \"sleep_ms: negative duration\n\"); exit(1); }
-")
+    w("  if (ms < 0) { fflush(stdout); fprintf(stderr, \"sleep_ms: negative duration\\n\"); exit(1); }\n")
     w("  struct timespec req;\n")
     w("  req.tv_sec = (time_t)(ms / 1000); req.tv_nsec = (long)(ms % 1000) * 1000000L;\n")
     w("  while (nanosleep(&req, &req) != 0) {\n")
