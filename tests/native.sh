@@ -7958,6 +7958,43 @@ compile_budget longnum.ache longnum.bin 3
 timeout 30 env -i PATH=/none ./longnum.bin >"$tmp/actual.out"
 printf '7\n7\n1.0\n' | cmp - "$tmp/actual.out"
 echo "PASS native long-number compile is not quadratic"
+# Runtime split: 80000 pieces over a 480000-byte string, twenty
+# rounds. Re-running index_of on the remaining suffix per piece
+# (re-measuring it and rebuilding a KMP table each time) took
+# about 88s CPU; the single-scan split is well under a second,
+# so the same 3s CPU budget separates them.
+cat >splitmany.ache <<'EOF'
+fn main() {
+    let s = repeat("alpha,beta,gamma,delta,", 20000)
+    let mut total = 0
+    let mut r = 0
+    while r < 20 {
+        let parts = split(s, ",")
+        total += len(parts) + len(join(parts, ";"))
+        r += 1
+    }
+    print(total)
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build splitmany.ache -o splitmany.bin
+status=0
+TIMEFORMAT='%U %S'
+{ time timeout 120 env -i PATH=/none ./splitmany.bin \
+    >"$tmp/actual.out" 2>"$tmp/cpu.err"; } \
+    2>"$tmp/cpu.time" || status=$?
+cpu=$(awk 'NF == 2 && $1 ~ /^[0-9]+\.[0-9]+$/ && $2 ~ /^[0-9]+\.[0-9]+$/ \
+           { print $1 + $2 }' "$tmp/cpu.time")
+if [[ $status != 0 || -z $cpu ]]; then
+    echo "FAIL native split runtime status $status (CPU '${cpu:-unparsed}')"
+    cat "$tmp/cpu.err"
+    exit 1
+fi
+if ! awk -v cpu="$cpu" 'BEGIN { exit !(cpu < 3) }'; then
+    echo "FAIL native split runtime took ${cpu}s CPU, budget 3s"
+    exit 1
+fi
+printf '10800020\n' | cmp - "$tmp/actual.out"
+echo "PASS native split runtime is not quadratic (${cpu}s CPU, budget 3s)"
 # read_file matches the C backend at any size and on failure:
 # a 3 MiB file (past the old 2 MiB native cap) reads whole,
 # a missing path and /dev/stdout are "cannot open <path>"
