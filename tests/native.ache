@@ -18,23 +18,21 @@
 // bitwise/deferred/register, env/cwd,
 // evaluation-order, builtin-arity, crypto,
 // env-marker, scoped-arena, arena-reuse and SIMD
-// probe groups, the no-toolchain cc-shim/strace
-// group, the closed-pipe finish group, and the
-// early umask output-mode, rlimit, stack-overflow,
-// trap-only, maps/structs/globals example and map
-// probe groups); the fixed-point group also remains
-// in shell as scaffolding. Building this file
 // probe groups, the lambda/generics/traits/patterns/
 // interp/defer/async/channel/future/float-runtime
 // subset rejections and copy-aggregate groups, the
-// no-toolchain cc-shim/strace
-// group and the closed-pipe finish group); the
-// fixed-point group also remains in shell
-// as scaffolding, and the umask and
-// trap-only groups stay shell-only. Building this file
-// needs a current compiler (proc_run postdates the
-// stage0 seed): native.sh builds it with the
-// just-proven N3 binary.
+// no-toolchain cc-shim/strace group, the closed-pipe
+// finish group, the early umask output-mode, rlimit,
+// stack-overflow, trap-only, maps/structs/globals
+// example and map probe groups, and the struct,
+// match/enums/types example, enum/match,
+// float/reserved-name, string builtin, parse_int trap,
+// string search/shaping, index_of_from trap and repeat
+// trap groups); the fixed-point group also remains in
+// shell as scaffolding. Building this file needs a
+// current compiler (proc_run postdates the stage0
+// seed): native.sh builds it with the just-proven N3
+// binary.
 //
 // Usage: native [repo-root] [seed] [scratch-dir]
 //   repo-root defaults to "."; seed defaults to the
@@ -4865,6 +4863,747 @@ fn check_trap_only_group() {
     pass("PASS native trap-only runtime paths (proc_run)")
 }
 
+// Struct, enum/match, float/reserved-name and early
+// string builtin groups, moved from native.sh with
+// the seed differential kept through diff_probe and
+// exact rc, stdout and stderr pinned per probe.
+fn check_struct_enum_string_groups() {
+    // Nested structs three deep, field write chains through
+    // b.inner.x and w.outer.inner.x (plain and compound), and a
+    // nested copy that later writes do not reach back into.
+    diff_probe("structnested",
+        "struct Inner {\n" + "    x: int,\n" + "    y: int\n" + "}\n"
+        + "struct Outer {\n" + "    inner: Inner,\n" + "    tag: int\n"
+        + "}\n" + "struct Wrap {\n" + "    outer: Outer\n" + "}\n"
+        + "fn main() {\n" + "    let mut b = Outer(Inner(1, 2), 7)\n"
+        + "    print(b.inner.x)\n" + "    print(b.inner.y)\n"
+        + "    print(b.tag)\n" + "    b.inner.x = 10\n"
+        + "    b.inner.y += 20\n" + "    print(b.inner.x + b.inner.y)\n"
+        + "    let mut w = Wrap(b)\n" + "    w.outer.inner.x = 99\n"
+        + "    w.outer.tag = 8\n" + "    print(b.inner.x)\n"
+        + "    print(b.tag)\n" + "    print(w.outer.inner.x)\n"
+        + "    print(w.outer.tag)\n" + "    b = Outer(Inner(3, 4), 9)\n"
+        + "    print(b.inner.x * 10 + b.inner.y)\n" + "    print(b.tag)\n"
+        + "    print(w.outer.inner.y)\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("structnested", "1\n2\n7\n32\n10\n7\n99\n8\n34\n9\n22\n")
+    probe_err("structnested", "")
+    // String and bool fields: read, write, compound write,
+    // concatenation, comparison, len, a bool field as an if
+    // condition, and same-named fields of different types on
+    // different structs (field type comes from the owner).
+    diff_probe("structfields",
+        "struct User {\n" + "    name: string,\n" + "    age: int,\n"
+        + "    active: bool\n" + "}\n" + "struct Flag {\n"
+        + "    on: bool,\n" + "    label: string\n" + "}\n"
+        + "struct ByInt {\n" + "    v: int\n" + "}\n"
+        + "struct ByString {\n" + "    v: string\n" + "}\n"
+        + "fn greet(u: User) -> string {\n" + "    return u.name + \"!\"\n"
+        + "}\n" + "fn main() {\n"
+        + "    let mut u = User(\"Ada\", 36, true)\n"
+        + "    print(u.name)\n" + "    print(u.age)\n"
+        + "    print(u.active)\n" + "    u.name = u.name + \" Lovelace\"\n"
+        + "    u.age += 1\n" + "    u.active = false\n"
+        + "    print(u.name)\n" + "    print(u.age)\n"
+        + "    print(u.active)\n" + "    print(greet(u))\n"
+        + "    if u.active { print(\"on\") } else { print(\"off\") }\n"
+        + "    print(u.name == \"Ada Lovelace\")\n"
+        + "    print(len(u.name))\n" + "    let f = Flag(true, \"ready\")\n"
+        + "    print(f.on)\n" + "    print(f.label)\n"
+        + "    let a = ByInt(5)\n" + "    let b = ByString(\"five\")\n"
+        + "    print(a.v + 1)\n" + "    print(b.v)\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("structfields",
+        "Ada\n" + "36\n" + "1\n" + "Ada Lovelace\n" + "37\n" + "0\n"
+        + "Ada Lovelace!\n" + "off\n" + "1\n" + "12\n" + "1\n" + "ready\n"
+        + "6\n" + "five\n")
+    probe_err("structfields", "")
+    // Copy semantics: let, assignment, parameter and return all
+    // copy, so writes through the copy never reach the source.
+    // Includes an immutable global (the globals.ache origin
+    // shape), a mutable global written in main and in a function,
+    // and a copy taken from that global.
+    diff_probe("structcopy",
+        "struct Point {\n" + "    x: int,\n" + "    y: int\n" + "}\n"
+        + "let origin = Point(3, 4)\n" + "let mut home = Point(1, 1)\n"
+        + "fn poke(p: Point) {\n" + "    let mut q = p\n" + "    q.x = 99\n"
+        + "    print(q.x)\n" + "}\n"
+        + "fn move(p: Point, dx: int) -> Point {\n" + "    let mut q = p\n"
+        + "    q.x += dx\n" + "    return q\n" + "}\n" + "fn set_home() {\n"
+        + "    home.y = 8\n" + "}\n" + "fn main() {\n"
+        + "    print(origin.x + origin.y)\n" + "    let a = origin\n"
+        + "    let mut b = a\n" + "    b.x = 30\n" + "    print(a.x)\n"
+        + "    print(b.x)\n" + "    print(origin.x)\n"
+        + "    let mut c = Point(0, 0)\n" + "    c = b\n" + "    c.y = 44\n"
+        + "    print(b.y)\n" + "    print(c.y)\n" + "    poke(b)\n"
+        + "    print(b.x)\n" + "    let d = move(b, 5)\n"
+        + "    print(b.x)\n" + "    print(d.x)\n" + "    print(d.y)\n"
+        + "    home.x = 9\n" + "    set_home()\n" + "    print(home.x)\n"
+        + "    print(home.y)\n" + "    let mut e = home\n"
+        + "    e.x = 100\n" + "    print(home.x)\n" + "    print(e.x)\n"
+        + "}\n", 0, ["PATH=/none"])
+    probe_out("structcopy",
+        "7\n" + "3\n" + "30\n" + "3\n" + "4\n" + "44\n" + "99\n" + "30\n"
+        + "30\n" + "35\n" + "4\n" + "9\n" + "8\n" + "9\n" + "100\n")
+    probe_err("structcopy", "")
+    // A struct returned from a function and immediately field-read,
+    // including a nested field, two calls in one expression whose
+    // results must not clobber each other, and a call nested in
+    // another call's argument.
+    diff_probe("structreturn",
+        "struct Inner {\n" + "    x: int\n" + "}\n" + "struct Outer {\n"
+        + "    inner: Inner,\n" + "    tag: int\n" + "}\n"
+        + "fn mk(x: int) -> Outer {\n"
+        + "    return Outer(Inner(x), x + 1)\n" + "}\n" + "fn main() {\n"
+        + "    print(mk(5).inner.x)\n" + "    print(mk(5).tag)\n"
+        + "    print(mk(1).inner.x + mk(2).inner.x)\n"
+        + "    print(mk(1).tag + mk(2).tag)\n" + "    let o = mk(7)\n"
+        + "    print(o.inner.x)\n" + "    print(o.tag)\n"
+        + "    print(mk(mk(3).inner.x).tag)\n"
+        + "    if mk(0).inner.x == 0 { print(\"zero\") } else { print(\"nonzero\") }\n"
+        + "    let mut p = mk(10)\n" + "    p.inner.x += mk(1).inner.x\n"
+        + "    print(p.inner.x)\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("structreturn", "5\n6\n3\n5\n7\n8\n4\nzero\n11\n")
+    probe_err("structreturn", "")
+    // Structs created and mutated inside if, while and for bodies
+    // (range and array iteration), with an outer struct updated
+    // from each iteration.
+    diff_probe("structflow",
+        "struct Point {\n" + "    x: int,\n" + "    y: int\n" + "}\n"
+        + "fn main() {\n" + "    let mut p = Point(0, 0)\n"
+        + "    if p.x == 0 {\n" + "        p.x = 1\n"
+        + "        let q = Point(2, 3)\n" + "        print(q.x + q.y)\n"
+        + "    } else {\n" + "        p.x = 9\n"
+        + "        let q = Point(4, 5)\n" + "        print(q.x + q.y)\n"
+        + "    }\n" + "    print(p.x)\n" + "    let mut i = 0\n"
+        + "    while i < 3 {\n" + "        let mut r = Point(i, i * 10)\n"
+        + "        r.y += 1\n" + "        print(r.x)\n"
+        + "        print(r.y)\n" + "        p.y += r.y\n"
+        + "        i += 1\n" + "    }\n" + "    print(p.y)\n"
+        + "    for j in 0..3 {\n" + "        let s = Point(j, j * j)\n"
+        + "        print(s.x + s.y)\n" + "    }\n"
+        + "    for j in [10, 20, 30] {\n" + "        let t = Point(j, 1)\n"
+        + "        p.x += t.x\n" + "    }\n" + "    print(p.x)\n"
+        + "    if p.y > 30 {\n" + "        let mut u = Point(p.x, p.y)\n"
+        + "        u.x = 0\n" + "        print(u.y)\n" + "    }\n"
+        + "    print(p.x)\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("structflow",
+        "5\n" + "1\n" + "0\n" + "1\n" + "1\n" + "11\n" + "2\n" + "21\n"
+        + "33\n" + "0\n" + "2\n" + "6\n" + "61\n" + "33\n" + "61\n")
+    probe_err("structflow", "")
+    // Shadowing: a parameter and nested lets shadow a global and
+    // each other, an inner struct shadows an int and a struct of
+    // another type, and the outer binding is intact afterwards.
+    diff_probe("structshadow",
+        "struct Point {\n" + "    x: int,\n" + "    y: int\n" + "}\n"
+        + "struct Named {\n" + "    name: string\n" + "}\n"
+        + "let p = Point(1, 2)\n" + "fn show(p: Point) -> int {\n"
+        + "    return p.x\n" + "}\n" + "fn main() {\n" + "    print(p.x)\n"
+        + "    let p = Point(3, 4)\n" + "    print(p.x)\n"
+        + "    if true {\n" + "        let p = Point(5, 6)\n"
+        + "        print(p.x)\n" + "        if true {\n"
+        + "            let mut p = Point(7, 8)\n" + "            p.x = 70\n"
+        + "            print(p.x)\n" + "        }\n"
+        + "        print(p.x)\n" + "        let p2 = Named(\"inner\")\n"
+        + "        print(p2.name)\n" + "    }\n" + "    print(p.x)\n"
+        + "    print(p.y)\n" + "    print(show(Point(9, 10)))\n"
+        + "    print(p.x)\n" + "    let n = 1\n" + "    if true {\n"
+        + "        let n = Point(11, 12)\n" + "        print(n.x + n.y)\n"
+        + "    }\n" + "    print(n)\n" + "    if true {\n"
+        + "        let p = Named(\"shadowed\")\n"
+        + "        print(p.name)\n" + "    }\n" + "    print(p.x)\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("structshadow",
+        "1\n" + "3\n" + "5\n" + "70\n" + "5\n" + "inner\n" + "3\n" + "4\n"
+        + "9\n" + "3\n" + "23\n" + "1\n" + "shadowed\n" + "3\n")
+    probe_err("structshadow", "")
+    pass("PASS native struct probes against stage0 reference (proc_run)")
+    // Enums and match: the int-match example must match its expected
+    // output, and each probe below must match the seed reference byte
+    // for byte (stdout, stderr and exit status). Enum payloads are
+    // int, float, bool or string, as in the checker; struct/enum
+    // payloads are checker rejections, covered below. The enums and
+    // types examples declare float payloads and compile whole now.
+    diff_probe("matchexample",
+        read_file(join_path("examples/match.ache")),
+        0, ["PATH=/none"])
+    probe_out("matchexample",
+        read_file(join_path("tests/match.expected")))
+    probe_err("matchexample", "")
+    pass("PASS native match example (proc_run)")
+    diff_probe("enumsexample",
+        read_file(join_path("examples/enums.ache")),
+        0, ["PATH=/none"])
+    probe_out("enumsexample",
+        read_file(join_path("tests/enums.expected")))
+    probe_err("enumsexample", "")
+    diff_probe("typesexample",
+        read_file(join_path("examples/types.ache")),
+        0, ["PATH=/none"])
+    probe_out("typesexample",
+        read_file(join_path("tests/types.expected")))
+    probe_err("typesexample", "")
+    pass("PASS native enums and types examples (proc_run)")
+    // Int, string and bool payloads plus a no-payload variant:
+    // match binding, (_) to ignore a payload, a wildcard arm, a
+    // binder shadowing a local, and the same binder name reused
+    // across arms with different payload types.
+    diff_probe("enumbasic",
+        "enum Msg {\n" + "    Num(int),\n" + "    Name(string),\n"
+        + "    Flag(bool),\n" + "    Empty\n" + "}\n"
+        + "fn describe(m: Msg) -> string {\n" + "    return match m {\n"
+        + "        Msg.Num(n) => \"num\",\n" + "        Msg.Name(s) => s,\n"
+        + "        Msg.Flag(b) => \"flag\",\n"
+        + "        Msg.Empty => \"empty\"\n" + "    }\n" + "}\n"
+        + "fn main() {\n" + "    print(describe(Msg.Num(42)))\n"
+        + "    print(describe(Msg.Name(\"hi\")))\n"
+        + "    print(describe(Msg.Flag(true)))\n"
+        + "    print(describe(Msg.Empty))\n" + "    let m = Msg.Num(-7)\n"
+        + "    print(match m {\n" + "        Msg.Num(n) => n * 2,\n"
+        + "        _ => 0\n" + "    })\n"
+        + "    print(match Msg.Name(\"x\") {\n"
+        + "        Msg.Name(_) => 1,\n" + "        _ => 2\n" + "    })\n"
+        + "    print(match Msg.Flag(true) {\n"
+        + "        Msg.Flag(b) => b,\n" + "        _ => false\n"
+        + "    })\n" + "    print(match Msg.Flag(false) {\n"
+        + "        Msg.Flag(b) => b,\n" + "        _ => true\n" + "    })\n"
+        + "    print(match Msg.Name(\"hello\") {\n"
+        + "        Msg.Name(s) => len(s),\n" + "        _ => 0\n"
+        + "    })\n" + "    print(match Msg.Name(\"ab\") {\n"
+        + "        Msg.Name(s) => s + s,\n" + "        _ => \"none\"\n"
+        + "    })\n" + "    let n = 100\n"
+        + "    print(match Msg.Num(5) {\n" + "        Msg.Num(n) => n,\n"
+        + "        _ => 0\n" + "    })\n" + "    print(n)\n"
+        + "    print(match Msg.Empty {\n" + "        Msg.Num(n) => n,\n"
+        + "        Msg.Name(n) => len(n),\n" + "        _ => 7\n"
+        + "    })\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("enumbasic",
+        "num\n" + "hi\n" + "flag\n" + "empty\n" + "-14\n" + "1\n" + "1\n"
+        + "0\n" + "5\n" + "abab\n" + "5\n" + "100\n" + "7\n")
+    probe_err("enumbasic", "")
+    // == and !=: same variant with equal and unequal payloads,
+    // different variants, no-payload against payload, string
+    // payloads compared by value ("a" + "b" against "ab"), bool
+    // payloads, and equality through copies and reassignment.
+    diff_probe("enumeq",
+        "enum Msg {\n" + "    Num(int),\n" + "    Name(string),\n"
+        + "    Flag(bool),\n" + "    Empty\n" + "}\n" + "fn main() {\n"
+        + "    print(Msg.Num(2) == Msg.Num(2))\n"
+        + "    print(Msg.Num(2) == Msg.Num(3))\n"
+        + "    print(Msg.Num(2) != Msg.Num(3))\n"
+        + "    print(Msg.Num(2) == Msg.Empty)\n"
+        + "    print(Msg.Empty == Msg.Empty)\n"
+        + "    print(Msg.Empty != Msg.Num(0))\n"
+        + "    print(Msg.Name(\"ab\") == Msg.Name(\"a\" + \"b\"))\n"
+        + "    print(Msg.Name(\"ab\") == Msg.Name(\"ac\"))\n"
+        + "    print(Msg.Name(\"\") == Msg.Name(\"\"))\n"
+        + "    print(Msg.Flag(true) == Msg.Flag(true))\n"
+        + "    print(Msg.Flag(true) == Msg.Flag(false))\n"
+        + "    print(Msg.Flag(true) != Msg.Flag(false))\n"
+        + "    let mut a = Msg.Name(\"first\")\n" + "    let mut b = a\n"
+        + "    print(a == b)\n" + "    b = Msg.Name(\"second\")\n"
+        + "    print(a == b)\n" + "    print(a != b)\n" + "    b = a\n"
+        + "    print(a == b)\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("enumeq",
+        "1\n" + "0\n" + "1\n" + "0\n" + "1\n" + "1\n" + "1\n" + "0\n"
+        + "1\n" + "1\n" + "0\n" + "1\n" + "1\n" + "0\n" + "1\n" + "1\n")
+    probe_err("enumeq", "")
+    // Enum parameter, return and globals; match returning a
+    // string, a struct and an enum; a nested match; a match as
+    // another match's scrutinee; the scrutinee evaluated exactly
+    // once (calls stays 1); variant names scoped per enum
+    // (Shape.Circle against Color.Circle); and a state machine
+    // reassigning an enum in a loop.
+    diff_probe("enumflow",
+        "struct Pt {\n" + "    x: int,\n" + "    y: int\n" + "}\n"
+        + "enum Shape {\n" + "    Circle(int),\n" + "    Square(int),\n"
+        + "    Point\n" + "}\n" + "enum Color {\n" + "    Circle(string),\n"
+        + "    Square\n" + "}\n" + "let mut current = Shape.Point\n"
+        + "let mut label = Color.Square\n"
+        + "fn bump(s: Shape) -> Shape {\n" + "    return match s {\n"
+        + "        Shape.Circle(r) => Shape.Circle(r + 1),\n"
+        + "        Shape.Square(side) => Shape.Square(side + 1),\n"
+        + "        Shape.Point => Shape.Circle(1)\n" + "    }\n" + "}\n"
+        + "fn to_pt(s: Shape) -> Pt {\n" + "    return match s {\n"
+        + "        Shape.Circle(r) => Pt(r, r),\n"
+        + "        Shape.Square(side) => Pt(side, 0),\n"
+        + "        Shape.Point => Pt(0, 0)\n" + "    }\n" + "}\n"
+        + "fn area2(s: Shape) -> int {\n" + "    return match s {\n"
+        + "        Shape.Circle(r) => match r {\n" + "            0 => 0,\n"
+        + "            1 => 3,\n" + "            _ => 3 * r * r\n"
+        + "        },\n" + "        Shape.Square(side) => side * side,\n"
+        + "        Shape.Point => 0\n" + "    }\n" + "}\n"
+        + "let mut calls = 0\n" + "fn next_shape() -> Shape {\n"
+        + "    calls += 1\n" + "    return Shape.Square(5)\n" + "}\n"
+        + "fn pick(flag: bool) -> Shape {\n"
+        + "    if flag { return Shape.Circle(2) }\n"
+        + "    return Shape.Point\n" + "}\n" + "fn main() {\n"
+        + "    print(area2(Shape.Circle(0)))\n"
+        + "    print(area2(Shape.Circle(1)))\n"
+        + "    print(area2(Shape.Circle(2)))\n"
+        + "    print(area2(Shape.Square(3)))\n"
+        + "    print(area2(Shape.Point))\n"
+        + "    current = bump(current)\n" + "    print(area2(current))\n"
+        + "    current = bump(current)\n" + "    print(area2(current))\n"
+        + "    let p = to_pt(Shape.Circle(4))\n" + "    print(p.x)\n"
+        + "    print(p.y)\n" + "    let q = to_pt(Shape.Point)\n"
+        + "    print(q.x + q.y)\n" + "    print(match next_shape() {\n"
+        + "        Shape.Circle(r) => r,\n"
+        + "        Shape.Square(side) => side,\n"
+        + "        Shape.Point => 0\n" + "    })\n" + "    print(calls)\n"
+        + "    print(area2(pick(true)))\n"
+        + "    print(area2(pick(false)))\n"
+        + "    print(match match Shape.Circle(3) {\n"
+        + "        Shape.Circle(r) => Shape.Square(r),\n"
+        + "        _ => Shape.Point\n" + "    } {\n"
+        + "        Shape.Circle(r) => r,\n"
+        + "        Shape.Square(side) => side * 10,\n"
+        + "        Shape.Point => 0\n" + "    })\n"
+        + "    label = Color.Circle(\"red\")\n"
+        + "    print(match label {\n"
+        + "        Color.Circle(name) => name,\n"
+        + "        Color.Square => \"none\"\n" + "    })\n"
+        + "    print(match Color.Square {\n"
+        + "        Color.Circle(name) => name,\n"
+        + "        Color.Square => \"none\"\n" + "    })\n"
+        + "    let mut state = Color.Circle(\"start\")\n"
+        + "    let mut i = 0\n" + "    while i < 3 {\n"
+        + "        state = match state {\n"
+        + "            Color.Circle(s) => Color.Circle(s + \"!\"),\n"
+        + "            Color.Square => Color.Circle(\"restart\")\n"
+        + "        }\n" + "        i += 1\n" + "    }\n"
+        + "    print(match state {\n" + "        Color.Circle(s) => s,\n"
+        + "        Color.Square => \"none\"\n" + "    })\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("enumflow",
+        "0\n" + "3\n" + "12\n" + "9\n" + "0\n" + "3\n" + "12\n" + "4\n"
+        + "4\n" + "0\n" + "5\n" + "1\n" + "12\n" + "0\n" + "30\n" + "red\n"
+        + "none\n" + "start!!!\n")
+    probe_err("enumflow", "")
+    // Literal match: int (including a negative pattern and the
+    // int64 maximum), string (including the empty string and a
+    // dynamically built scrutinee evaluated once), and bool,
+    // exhaustive with true/false arms and no wildcard.
+    diff_probe("matchlit",
+        "let mut calls = 0\n" + "fn word() -> string {\n"
+        + "    calls += 1\n" + "    return \"a\" + \"b\"\n" + "}\n"
+        + "fn grade(score: int) -> string {\n"
+        + "    return match score {\n" + "        100 => \"perfect\",\n"
+        + "        0 => \"zero\",\n"
+        + "        _ => \"somewhere in between\"\n" + "    }\n" + "}\n"
+        + "fn main() {\n" + "    print(grade(100))\n"
+        + "    print(grade(0))\n" + "    print(grade(55))\n"
+        + "    print(match -5 {\n" + "        -5 => 1,\n"
+        + "        0 => 2,\n" + "        _ => 3\n" + "    })\n"
+        + "    print(match 9223372036854775807 {\n"
+        + "        9223372036854775807 => 1,\n" + "        _ => 2\n"
+        + "    })\n" + "    print(match \"ab\" {\n"
+        + "        \"a\" => 1,\n" + "        \"ab\" => 2,\n"
+        + "        _ => 3\n" + "    })\n" + "    print(match word() {\n"
+        + "        \"ab\" => 2,\n" + "        _ => 3\n" + "    })\n"
+        + "    print(calls)\n" + "    print(match \"\" {\n"
+        + "        \"\" => 1,\n" + "        _ => 2\n" + "    })\n"
+        + "    print(match true {\n" + "        true => 10,\n"
+        + "        false => 20\n" + "    })\n" + "    print(match false {\n"
+        + "        true => 10,\n" + "        false => 20\n" + "    })\n"
+        + "    print(match 1 < 2 {\n" + "        true => \"yes\",\n"
+        + "        false => \"no\"\n" + "    })\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("matchlit",
+        "perfect\n" + "zero\n" + "somewhere in between\n" + "1\n" + "1\n"
+        + "2\n" + "2\n" + "1\n" + "1\n" + "10\n" + "20\n" + "yes\n")
+    probe_err("matchlit", "")
+    // A single-variant enum matched exhaustively without a
+    // wildcard, a wildcard-only match, ten variants matched by
+    // tag, and int64 extreme payloads.
+    diff_probe("enumtags",
+        "enum Only {\n" + "    One(int)\n" + "}\n" + "enum Big {\n"
+        + "    V0, V1, V2, V3, V4, V5, V6, V7, V8, V9(int)\n" + "}\n"
+        + "fn tag(b: Big) -> int {\n" + "    return match b {\n"
+        + "        Big.V0 => 0,\n" + "        Big.V1 => 1,\n"
+        + "        Big.V2 => 2,\n" + "        Big.V3 => 3,\n"
+        + "        Big.V4 => 4,\n" + "        Big.V5 => 5,\n"
+        + "        Big.V6 => 6,\n" + "        Big.V7 => 7,\n"
+        + "        Big.V8 => 8,\n" + "        Big.V9(n) => n\n" + "    }\n"
+        + "}\n" + "fn main() {\n" + "    print(match Only.One(5) {\n"
+        + "        Only.One(n) => n\n" + "    })\n"
+        + "    print(match Only.One(5) {\n" + "        _ => 9\n"
+        + "    })\n" + "    print(tag(Big.V0))\n"
+        + "    print(tag(Big.V1))\n" + "    print(tag(Big.V7))\n"
+        + "    print(tag(Big.V8))\n"
+        + "    print(tag(Big.V9(9223372036854775807)))\n"
+        + "    print(tag(Big.V9(-9223372036854775807 - 1)))\n"
+        + "    print(Big.V3 == Big.V3)\n" + "    print(Big.V3 == Big.V4)\n"
+        + "    print(Big.V9(1) == Big.V9(1))\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("enumtags",
+        "5\n" + "9\n" + "0\n" + "1\n" + "7\n" + "8\n"
+        + "9223372036854775807\n" + "-9223372036854775808\n" + "1\n" + "0\n"
+        + "1\n")
+    probe_err("enumtags", "")
+    // Copy semantics. A struct payload is not in the language
+    // (the checker rejects it; see the rejections below), and a
+    // match binder is immutable, so a payload field cannot be
+    // mutated through a binder. What can be probed: reassigning
+    // a copied enum leaves the original alone, mutating a struct
+    // returned by a match, and mutating the enum field of a
+    // copied struct leaves the original struct's field alone.
+    diff_probe("enumcopy",
+        "struct Pt {\n" + "    x: int,\n" + "    y: int\n" + "}\n"
+        + "enum E {\n" + "    Num(int),\n" + "    Name(string),\n"
+        + "    Empty\n" + "}\n" + "struct Box {\n" + "    v: E,\n"
+        + "    n: int\n" + "}\n" + "fn main() {\n"
+        + "    let mut a = E.Name(\"first\")\n" + "    let mut b = a\n"
+        + "    b = E.Name(\"second\")\n" + "    print(match a {\n"
+        + "        E.Name(s) => s,\n" + "        _ => \"other\"\n"
+        + "    })\n" + "    print(match b {\n" + "        E.Name(s) => s,\n"
+        + "        _ => \"other\"\n" + "    })\n"
+        + "    let mut e = E.Num(7)\n" + "    let mut f = e\n"
+        + "    f = E.Num(8)\n" + "    print(match e {\n"
+        + "        E.Num(n) => n,\n" + "        _ => 0\n" + "    })\n"
+        + "    print(match f {\n" + "        E.Num(n) => n,\n"
+        + "        _ => 0\n" + "    })\n" + "    let mut p = Pt(1, 2)\n"
+        + "    let mut q = p\n" + "    q.x = 99\n" + "    print(p.x)\n"
+        + "    print(q.x)\n" + "    let mut r = match E.Num(3) {\n"
+        + "        E.Num(n) => Pt(n, n * 2),\n"
+        + "        E.Name(s) => Pt(len(s), 0),\n"
+        + "        E.Empty => Pt(0, 0)\n" + "    }\n" + "    r.x = 99\n"
+        + "    print(r.x)\n" + "    print(r.y)\n"
+        + "    print(match E.Num(3) {\n" + "        E.Num(n) => n,\n"
+        + "        _ => 0\n" + "    })\n"
+        + "    let mut box = Box(E.Num(4), 1)\n"
+        + "    print(match box.v {\n" + "        E.Num(n) => n + box.n,\n"
+        + "        _ => 0\n" + "    })\n" + "    let mut dup = box\n"
+        + "    dup.v = E.Num(9)\n" + "    dup.n = 2\n"
+        + "    print(match box.v {\n" + "        E.Num(n) => n,\n"
+        + "        _ => 0\n" + "    })\n" + "    print(box.n)\n"
+        + "    print(match dup.v {\n" + "        E.Num(n) => n,\n"
+        + "        _ => 0\n" + "    })\n" + "    print(dup.n)\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("enumcopy",
+        "first\n" + "second\n" + "7\n" + "8\n" + "1\n" + "99\n" + "99\n"
+        + "6\n" + "3\n" + "5\n" + "4\n" + "1\n" + "9\n" + "2\n")
+    probe_err("enumcopy", "")
+    // An enum may take a builtin name: len("hi") stays the builtin
+    // while len.A(3) constructs. A local named like an enum shadows
+    // it for field reads, but variant construction and patterns
+    // still resolve to the enum, as in the checker.
+    diff_probe("enumshadow",
+        "enum len { A(int), B }\n" + "struct S { B: int }\n"
+        + "enum E { A(int), B }\n" + "fn main() {\n"
+        + "    print(len(\"hi\"))\n"
+        + "    print(match len.A(3) { len.A(v) => v, len.B => 0 })\n"
+        + "    let E = S(7)\n" + "    print(E.B)\n"
+        + "    print(match E.A(3) { E.A(v) => v, E.B => 0 })\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("enumshadow", "2\n3\n7\n3\n")
+    probe_err("enumshadow", "")
+    // Equality snapshots the left operand before the right side
+    // runs, and a struct argument copies before later arguments
+    // can mutate the source.
+    diff_probe("enumflip",
+        "enum E { A(int), B(int) }\n" + "struct P { x: int }\n"
+        + "let mut e = E.A(1)\n" + "let mut g = P(1)\n"
+        + "fn flip() -> E { e = E.B(2); return E.A(1) }\n"
+        + "fn bump() -> int { g.x = 2; return 0 }\n"
+        + "fn f(p: P, n: int) -> int { return p.x }\n" + "fn main() {\n"
+        + "    print(e == flip())\n" + "    print(f(g, bump()))\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("enumflip", "1\n1\n")
+    probe_err("enumflip", "")
+    pass("PASS native enum/match probes against stage0 reference (proc_run)")
+    // Float fields and payloads, float match patterns, and the
+    // bool/int distinction the merged kinds keep: a bool pattern,
+    // payload, field or arm is kind 6, never int kind 1. An enum may
+    // take a reserved name (sort, copy) while the builtin call of
+    // the same name still dispatches to the builtin where the subset
+    // implements it (copy here; len above).
+    diff_probe("structfloat",
+        "struct G {\n" + "    f: float,\n" + "    b: bool\n" + "}\n"
+        + "fn main() {\n" + "    let mut g = G(1.5, true)\n"
+        + "    g.f += 0.5\n" + "    print(g.f)\n" + "    print(g.b)\n"
+        + "    let h = g\n" + "    print(h.f)\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("structfloat", "2.0\n1\n2.0\n")
+    probe_err("structfloat", "")
+    diff_probe("enumfloat",
+        "enum E {\n" + "    Real(float),\n" + "    Flag(bool),\n"
+        + "    Empty\n" + "}\n" + "fn main() {\n"
+        + "    print(match E.Real(1.5) {\n" + "        E.Real(x) => x,\n"
+        + "        E.Flag(b) => 0.0,\n" + "        E.Empty => 2.5\n"
+        + "    })\n" + "    print(E.Real(1.5) == E.Real(1.5))\n"
+        + "    print(E.Real(parse_float(\"nan\")) == E.Real(parse_float(\"nan\")))\n"
+        + "    print(E.Real(parse_float(\"nan\")) != E.Real(parse_float(\"nan\")))\n"
+        + "    print(E.Flag(true) == E.Flag(false))\n"
+        + "    print(match 1.5 { 1.5 => 1, _ => 2 })\n"
+        + "    print(match -0.0 { 0.0 => 1, _ => 2 })\n"
+        + "    print(match parse_float(\"nan\") { 0.0 => 1, _ => 2 })\n"
+        + "    print(match 2.5 { _ => 7 })\n"
+        + "    print(match true { true => 1, false => 2 })\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("enumfloat", "1.5\n1\n0\n1\n0\n1\n1\n2\n7\n1\n")
+    probe_err("enumfloat", "")
+    diff_probe("enumreserved",
+        "enum sort { A(int), B }\n" + "enum copy { A(int), B }\n"
+        + "fn main() {\n"
+        + "    print(match sort.A(3) { sort.A(v) => v, sort.B => 0 })\n"
+        + "    let a = [1, 2]\n" + "    let b = copy(a)\n"
+        + "    print(len(b))\n"
+        + "    print(match copy.A(4) { copy.A(v) => v, copy.B => 0 })\n"
+        + "}\n", 0, ["PATH=/none"])
+    probe_out("enumreserved", "3\n2\n4\n")
+    probe_err("enumreserved", "")
+    pass("PASS native float and reserved-name enum probes (proc_run)")
+    // parse_int: signs, surrounding space/tab/newline/carriage-return,
+    // leading zeros, and both ends of the int64 range.
+    diff_probe("nb1-parse",
+        "fn main() {\n" + "    print(parse_int(\"0\"))\n"
+        + "    print(parse_int(\"-0\"))\n"
+        + "    print(parse_int(\"+42\"))\n"
+        + "    print(parse_int(\"-17\"))\n"
+        + "    print(parse_int(\"  123  \"))\n"
+        + "    print(parse_int(\"\\t\\n\\r-456\\r\\n\\t\"))\n"
+        + "    print(parse_int(\"0007\"))\n"
+        + "    print(parse_int(\"9223372036854775807\"))\n"
+        + "    print(parse_int(\"-9223372036854775808\"))\n"
+        + "    print(parse_int(\"  +9223372036854775807 \"))\n"
+        + "    print(parse_int(\"-9223372036854775807\"))\n"
+        + "    print(parse_int(str(-5)) + parse_int(\"5\"))\n"
+        + "    print(parse_int(\"10\") * parse_int(\"-3\"))\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("nb1-parse",
+        "0\n" + "0\n" + "42\n" + "-17\n" + "123\n" + "-456\n" + "7\n"
+        + "9223372036854775807\n" + "-9223372036854775808\n"
+        + "9223372036854775807\n" + "-9223372036854775807\n" + "0\n"
+        + "-30\n")
+    probe_err("nb1-parse", "")
+    // starts_with/ends_with: empty needle, empty haystack, a needle
+    // longer than the haystack, the whole string, case sensitivity,
+    // and high bytes.
+    diff_probe("nb1-affix",
+        "fn main() {\n" + "    print(starts_with(\"hello\", \"\"))\n"
+        + "    print(ends_with(\"hello\", \"\"))\n"
+        + "    print(starts_with(\"\", \"\"))\n"
+        + "    print(ends_with(\"\", \"\"))\n"
+        + "    print(starts_with(\"\", \"a\"))\n"
+        + "    print(ends_with(\"\", \"a\"))\n"
+        + "    print(starts_with(\"hello\", \"hello\"))\n"
+        + "    print(ends_with(\"hello\", \"hello\"))\n"
+        + "    print(starts_with(\"hi\", \"hello\"))\n"
+        + "    print(ends_with(\"hi\", \"hello\"))\n"
+        + "    print(starts_with(\"hello\", \"he\"))\n"
+        + "    print(starts_with(\"hello\", \"lo\"))\n"
+        + "    print(ends_with(\"hello\", \"lo\"))\n"
+        + "    print(ends_with(\"hello\", \"he\"))\n"
+        + "    print(starts_with(\"hello\", \"Hello\"))\n"
+        + "    print(ends_with(\"hello\", \"LO\"))\n"
+        + "    print(starts_with(\" hello\", \" \"))\n"
+        + "    print(ends_with(\"hello \", \" \"))\n"
+        + "    print(starts_with(chr(128) + \"x\", chr(128)))\n"
+        + "    print(ends_with(\"x\" + chr(255), chr(255)))\n"
+        + "    print(starts_with(chr(128) + \"x\", chr(255)))\n"
+        + "    print(ends_with(\"x\" + chr(255), chr(128)))\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("nb1-affix",
+        "1\n" + "1\n" + "1\n" + "1\n" + "0\n" + "0\n" + "1\n" + "1\n"
+        + "0\n" + "0\n" + "1\n" + "0\n" + "1\n" + "0\n" + "0\n" + "0\n"
+        + "1\n" + "1\n" + "1\n" + "1\n" + "0\n" + "0\n")
+    probe_err("nb1-affix", "")
+    // is_alpha/is_space: every boundary byte, values outside 0..255,
+    // vertical tab and form feed (not space in Ache), and a full
+    // 0..255 sweep counted.
+    diff_probe("nb1-pred",
+        "fn main() {\n" + "    print(is_alpha(64))\n"
+        + "    print(is_alpha(65))\n" + "    print(is_alpha(90))\n"
+        + "    print(is_alpha(91))\n" + "    print(is_alpha(96))\n"
+        + "    print(is_alpha(97))\n" + "    print(is_alpha(122))\n"
+        + "    print(is_alpha(123))\n" + "    print(is_alpha(48))\n"
+        + "    print(is_alpha(0))\n" + "    print(is_alpha(-1))\n"
+        + "    print(is_alpha(255))\n" + "    print(is_alpha(256))\n"
+        + "    print(is_space(8))\n" + "    print(is_space(9))\n"
+        + "    print(is_space(10))\n" + "    print(is_space(11))\n"
+        + "    print(is_space(12))\n" + "    print(is_space(13))\n"
+        + "    print(is_space(32))\n" + "    print(is_space(33))\n"
+        + "    print(is_space(0))\n" + "    print(is_space(-32))\n"
+        + "    print(is_space(288))\n" + "    let mut alpha = 0\n"
+        + "    let mut space = 0\n" + "    let mut c = 0\n"
+        + "    while c < 256 {\n"
+        + "        if is_alpha(c) { alpha += 1 }\n"
+        + "        if is_space(c) { space += 1 }\n" + "        c += 1\n"
+        + "    }\n" + "    print(alpha)\n" + "    print(space)\n"
+        + "    let s = \"aZ9 \\t\"\n" + "    let mut i = 0\n"
+        + "    while i < len(s) {\n"
+        + "        print(is_alpha(byte_at(s, i)))\n"
+        + "        print(is_space(byte_at(s, i)))\n" + "        i += 1\n"
+        + "    }\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("nb1-pred",
+        "0\n" + "1\n" + "1\n" + "0\n" + "0\n" + "1\n" + "1\n" + "0\n"
+        + "0\n" + "0\n" + "0\n" + "0\n" + "0\n" + "0\n" + "1\n" + "1\n"
+        + "0\n" + "0\n" + "1\n" + "1\n" + "0\n" + "0\n" + "0\n" + "0\n"
+        + "52\n" + "4\n" + "1\n" + "0\n" + "1\n" + "0\n" + "0\n" + "0\n"
+        + "0\n" + "1\n" + "0\n" + "1\n")
+    probe_err("nb1-pred", "")
+    // upper/lower: empty, non-letters and high bytes pass through,
+    // the input is not modified, and the result composes.
+    diff_probe("nb1-case",
+        "fn main() {\n" + "    print(\"[\" + upper(\"\") + \"]\")\n"
+        + "    print(\"[\" + lower(\"\") + \"]\")\n"
+        + "    print(upper(\"abcXYZ019 _-!@#\"))\n"
+        + "    print(lower(\"abcXYZ019 _-!@#\"))\n"
+        + "    print(upper(\"already UPPER\"))\n"
+        + "    print(lower(\"already lower\"))\n"
+        + "    print(upper(\"Hello, World!\"))\n"
+        + "    print(lower(\"Hello, World!\"))\n" + "    let s = \"aBc\"\n"
+        + "    print(upper(s))\n" + "    print(lower(s))\n"
+        + "    print(s)\n" + "    print(len(upper(s)))\n"
+        + "    print(upper(lower(\"AbC\")))\n"
+        + "    print(lower(upper(\"AbC\")))\n"
+        + "    print(upper(\"a\") == \"A\")\n"
+        + "    print(lower(\"A\") == \"a\")\n"
+        + "    print(upper(chr(128) + \"a\" + chr(255) + \"Z\"))\n"
+        + "    print(lower(chr(128) + \"A\" + chr(255) + \"z\"))\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("nb1-case",
+        "[]\n" + "[]\n" + "ABCXYZ019 _-!@#\n" + "abcxyz019 _-!@#\n"
+        + "ALREADY UPPER\n" + "already lower\n" + "HELLO, WORLD!\n"
+        + "hello, world!\n" + "ABC\n" + "abc\n" + "aBc\n" + "3\n" + "ABC\n"
+        + "abc\n" + "1\n" + "1\n" + chr(128) + "A" + chr(255) + "Z\n"
+        + chr(128) + "a" + chr(255) + "z\n")
+    probe_err("nb1-case", "")
+    pass("PASS native string builtin probes against stage0 reference (proc_run)")
+    // parse_int traps: stdout written before the trap is preserved,
+    // the exit status is 1, and stderr is exactly the seed message.
+    diff_probe("nb1-bad-empty",
+        "fn main() {\n" + "    print(\"before\")\n"
+        + "    print(parse_int(\"\"))\n" + "    print(\"after\")\n" + "}\n", 1, ["PATH=/none"])
+    probe_out("nb1-bad-empty", "before\n")
+    probe_err("nb1-bad-empty", "parse_int: invalid integer\n")
+    diff_probe("nb1-bad-sign",
+        "fn main() {\n" + "    print(\"before\")\n"
+        + "    print(parse_int(\"  +  \"))\n" + "    print(\"after\")\n"
+        + "}\n", 1, ["PATH=/none"])
+    probe_out("nb1-bad-sign", "before\n")
+    probe_err("nb1-bad-sign", "parse_int: invalid integer\n")
+    diff_probe("nb1-bad-junk",
+        "fn main() {\n" + "    print(\"before\")\n"
+        + "    print(parse_int(\"12x\"))\n" + "    print(\"after\")\n"
+        + "}\n", 1, ["PATH=/none"])
+    probe_out("nb1-bad-junk", "before\n")
+    probe_err("nb1-bad-junk", "parse_int: invalid integer\n")
+    diff_probe("nb1-bad-inner",
+        "fn main() {\n" + "    print(\"before\")\n"
+        + "    print(parse_int(\"1 2\"))\n" + "    print(\"after\")\n"
+        + "}\n", 1, ["PATH=/none"])
+    probe_out("nb1-bad-inner", "before\n")
+    probe_err("nb1-bad-inner", "parse_int: invalid integer\n")
+    diff_probe("nb1-bad-vt",
+        "fn main() {\n" + "    print(\"before\")\n"
+        + "    print(parse_int(chr(11) + \"1\"))\n"
+        + "    print(\"after\")\n" + "}\n", 1, ["PATH=/none"])
+    probe_out("nb1-bad-vt", "before\n")
+    probe_err("nb1-bad-vt", "parse_int: invalid integer\n")
+    diff_probe("nb1-bad-ff",
+        "fn main() {\n" + "    print(\"before\")\n"
+        + "    print(parse_int(\"1\" + chr(12)))\n"
+        + "    print(\"after\")\n" + "}\n", 1, ["PATH=/none"])
+    probe_out("nb1-bad-ff", "before\n")
+    probe_err("nb1-bad-ff", "parse_int: invalid integer\n")
+    diff_probe("nb1-range-pos",
+        "fn main() {\n" + "    print(\"before\")\n"
+        + "    print(parse_int(\"9223372036854775808\"))\n"
+        + "    print(\"after\")\n" + "}\n", 1, ["PATH=/none"])
+    probe_out("nb1-range-pos", "before\n")
+    probe_err("nb1-range-pos", "parse_int: integer out of range\n")
+    diff_probe("nb1-range-neg",
+        "fn main() {\n" + "    print(\"before\")\n"
+        + "    print(parse_int(\"-9223372036854775809\"))\n"
+        + "    print(\"after\")\n" + "}\n", 1, ["PATH=/none"])
+    probe_out("nb1-range-neg", "before\n")
+    probe_err("nb1-range-neg", "parse_int: integer out of range\n")
+    diff_probe("nb1-range-huge",
+        "fn main() {\n" + "    print(\"before\")\n"
+        + "    print(parse_int(\"  +99999999999999999999999  \"))\n"
+        + "    print(\"after\")\n" + "}\n", 1, ["PATH=/none"])
+    probe_out("nb1-range-huge", "before\n")
+    probe_err("nb1-range-huge", "parse_int: integer out of range\n")
+    pass("PASS native parse_int traps (proc_run)")
+    diff_probe("nb2-search",
+        "fn main() {\n"
+        + "    print(index_of(\"hello world\", \"world\"))\n"
+        + "    print(index_of(\"hello\", \"z\"))\n"
+        + "    print(index_of(\"hello\", \"\"))\n"
+        + "    print(index_of(\"\", \"\"))\n"
+        + "    print(index_of(\"\", \"a\"))\n"
+        + "    print(index_of(\"aaa\", \"aa\"))\n"
+        + "    print(last_index_of(\"hello world hello\", \"hello\"))\n"
+        + "    print(last_index_of(\"aaa\", \"aa\"))\n"
+        + "    print(last_index_of(\"hello\", \"\"))\n"
+        + "    print(last_index_of(\"\", \"\"))\n"
+        + "    print(last_index_of(\"\", \"a\"))\n"
+        + "    print(last_index_of(\"hello\", \"z\"))\n"
+        + "    print(index_of_from(\"abcabc\", \"bc\", 0))\n"
+        + "    print(index_of_from(\"abcabc\", \"bc\", 2))\n"
+        + "    print(index_of_from(\"abcabc\", \"bc\", 4))\n"
+        + "    print(index_of_from(\"abc\", \"\", 3))\n"
+        + "    print(index_of_from(\"abc\", \"\", 0))\n"
+        + "    print(index_of_from(\"\", \"\", 0))\n"
+        + "    print(index_of_from(\"abc\", \"c\", 3))\n"
+        + "    print(count(\"aaa\", \"aa\"))\n"
+        + "    print(count(\"aaaa\", \"aa\"))\n"
+        + "    print(count(\"abcabc\", \"abc\"))\n"
+        + "    print(count(\"hello\", \"\"))\n"
+        + "    print(count(\"\", \"\"))\n"
+        + "    print(count(\"\", \"a\"))\n"
+        + "    print(count(\"hello\", \"z\"))\n"
+        + "    print(count(\"aaaa\", \"a\"))\n" + "}\n", 0, ["PATH=/none"])
+    probe_out("nb2-search",
+        "6\n" + "-1\n" + "0\n" + "0\n" + "-1\n" + "0\n" + "12\n" + "1\n"
+        + "5\n" + "0\n" + "-1\n" + "-1\n" + "1\n" + "4\n" + "4\n" + "3\n"
+        + "0\n" + "0\n" + "-1\n" + "1\n" + "2\n" + "2\n" + "6\n" + "1\n"
+        + "0\n" + "0\n" + "4\n")
+    probe_err("nb2-search", "")
+    diff_probe("nb2-shape",
+        "fn main() {\n" + "    print(\"[\" + repeat(\"ab\", 3) + \"]\")\n"
+        + "    print(\"[\" + repeat(\"ab\", 1) + \"]\")\n"
+        + "    print(\"[\" + repeat(\"ab\", 0) + \"]\")\n"
+        + "    print(\"[\" + repeat(\"ab\", -5) + \"]\")\n"
+        + "    print(\"[\" + repeat(\"\", 100) + \"]\")\n"
+        + "    print(len(repeat(\"\", 9223372036854775807)))\n"
+        + "    print(len(repeat(\"x\", 1000)))\n"
+        + "    print(\"[\" + trim(\"  hello  \") + \"]\")\n"
+        + "    print(\"[\" + trim(\"     \") + \"]\")\n"
+        + "    print(len(trim(\"     \")))\n"
+        + "    print(\"[\" + trim(\"\") + \"]\")\n"
+        + "    print(\"[\" + trim(\" \" + chr(9) + chr(10) + chr(13) + \"hi\" +\n"
+        + "                     chr(13) + chr(10) + chr(9) + \" \") + \"]\")\n"
+        + "    print(\"[\" + trim(\"no-trim\") + \"]\")\n"
+        + "    print(\"[\" + trim_chars(\"xxhelloxx\", \"x\") + \"]\")\n"
+        + "    print(\"[\" + trim_chars(\"xyxhelloxyx\", \"xy\") + \"]\")\n"
+        + "    print(\"[\" + trim_chars(\"  hello  \", \"\") + \"]\")\n"
+        + "    print(\"[\" + trim_chars(\"aaaa\", \"a\") + \"]\")\n"
+        + "    print(len(trim_chars(\"aaaa\", \"a\")))\n"
+        + "    print(\"[\" + trim_chars(\"\", \"x\") + \"]\")\n"
+        + "    print(\"[\" + trim_chars(\"hello\", \"z\") + \"]\")\n"
+        + "}\n", 0, ["PATH=/none"])
+    probe_out("nb2-shape",
+        "[ababab]\n" + "[ab]\n" + "[]\n" + "[]\n" + "[]\n" + "0\n"
+        + "1000\n" + "[hello]\n" + "[]\n" + "0\n" + "[]\n" + "[hi]\n"
+        + "[no-trim]\n" + "[hello]\n" + "[hello]\n" + "[  hello  ]\n"
+        + "[]\n" + "0\n" + "[]\n" + "[hello]\n")
+    probe_err("nb2-shape", "")
+    pass("PASS native string search and shaping probes against stage0 reference (proc_run)")
+    // index_of_from outside 0..len(s) traps with the seed message,
+    // exit 1, stdout before the trap preserved.
+    diff_probe("nb2-from-oob-high",
+        "fn main() {\n" + "    print(\"before\")\n"
+        + "    print(index_of_from(\"abc\", \"b\", 4))\n"
+        + "    print(\"after\")\n" + "}\n", 1, ["PATH=/none"])
+    probe_out("nb2-from-oob-high", "before\n")
+    probe_err("nb2-from-oob-high", "index_of_from out of bounds\n")
+    diff_probe("nb2-from-oob-neg",
+        "fn main() {\n" + "    print(\"before\")\n"
+        + "    print(index_of_from(\"abc\", \"b\", -1))\n"
+        + "    print(\"after\")\n" + "}\n", 1, ["PATH=/none"])
+    probe_out("nb2-from-oob-neg", "before\n")
+    probe_err("nb2-from-oob-neg", "index_of_from out of bounds\n")
+    pass("PASS native index_of_from out of bounds trap (proc_run)")
+    // A repeat result too large to build traps the same way.
+    diff_probe("nb2-repeat-huge",
+        "fn main() {\n" + "    print(\"before\")\n"
+        + "    print(len(repeat(\"ab\", 9223372036854775807)))\n"
+        + "    print(\"after\")\n" + "}\n", 1, ["PATH=/none"])
+    probe_out("nb2-repeat-huge", "before\n")
+    probe_err("nb2-repeat-huge", "repeat: result too large\n")
+    pass("PASS native repeat too large trap (proc_run)")
+}
+
+
 fn check_map_struct_example_groups() {
     // Maps: the example must match its expected output,
     // and each probe below must match the seed C backend
@@ -5403,6 +6142,7 @@ fn main() {
     check_stack_overflow_group()
     check_trap_only_group()
     check_map_struct_example_groups()
+    check_struct_enum_string_groups()
     check_subset_reject_groups()
     // Exact size, so a dropped case or group fails
     // here instead of shrinking the corpus. Bump when
@@ -5415,9 +6155,9 @@ fn main() {
         fail("FAIL subset_reject corpus size "
             + str(subset_reject_count) + " want 25")
     }
-    if pass_count != 88 {
+    if pass_count != 98 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 88")
+            + " want 98")
     }
     print("PASS tests/native.ache shadow checks")
 }

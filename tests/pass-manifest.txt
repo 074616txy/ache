@@ -68,16 +68,6 @@ pass	tests/run.sh	ALL TESTS PASS
 conditional	tests/native.sh	PASS z3 proof	SKIP z3 proof: python3 not found|SKIP z3 proof (libz3 not found)
 conditional	tests/native.sh	PASS native differential fuzz	SKIP native differential fuzz
 pass	tests/native.sh	PASS native fixed point: three identical generations
-pass	tests/native.sh	PASS native struct probes against stage0 reference
-pass	tests/native.sh	PASS native match example
-pass	tests/native.sh	PASS native enums and types examples
-pass	tests/native.sh	PASS native enum/match probes against stage0 reference
-pass	tests/native.sh	PASS native float and reserved-name enum probes
-pass	tests/native.sh	PASS native string builtin probes against stage0 reference
-pass	tests/native.sh	PASS native parse_int traps
-pass	tests/native.sh	PASS native string search and shaping probes against stage0 reference
-pass	tests/native.sh	PASS native index_of_from out of bounds trap
-pass	tests/native.sh	PASS native repeat too large trap
 pass	tests/native.sh	PASS native pad/replace/fields probes against stage0 reference
 pass	tests/native.sh	PASS native pad traps
 pass	tests/native.sh	PASS native path builtins
@@ -293,6 +283,16 @@ pass	tests/native.ache	PASS native channel rejection (proc_run)
 pass	tests/native.ache	PASS native future rejection (proc_run)
 pass	tests/native.ache	PASS native float runtime name rejections (proc_run)
 pass	tests/native.ache	PASS native copy struct and enum (proc_run)
+pass	tests/native.ache	PASS native struct probes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native match example (proc_run)
+pass	tests/native.ache	PASS native enums and types examples (proc_run)
+pass	tests/native.ache	PASS native enum/match probes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native float and reserved-name enum probes (proc_run)
+pass	tests/native.ache	PASS native string builtin probes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native parse_int traps (proc_run)
+pass	tests/native.ache	PASS native string search and shaping probes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native index_of_from out of bounds trap (proc_run)
+pass	tests/native.ache	PASS native repeat too large trap (proc_run)
 pass	tests/native.ache	PASS tests/native.ache shadow checks
 pass	tests/platform-real.ache	PASS platform-real probe builds
 conditional	tests/platform-real.ache	PASS platform-real execution (recursion, array, map, exit code)	SKIP macos-arm64 execution|SKIP windows-x86_64 execution|SKIP linux-arm64 execution|SKIP platform-real: no requested target
@@ -330,14 +330,14 @@ count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	5	^[[:space:]]*check_emit_one\(
 count	tests/native.ache	295	^[[:space:]]*seed_reject\(
 count	tests/native.ache	25	^[[:space:]]*subset_reject\(
-count	tests/native.ache	72	^[[:space:]]*probe_out\(
-count	tests/native.ache	72	^[[:space:]]*probe_err\(
+count	tests/native.ache	110	^[[:space:]]*probe_out\(
+count	tests/native.ache	110	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	107	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	79	^[[:space:]]*diag_golden\(
 count	tests/native.sh	34	^run_probe[[:space:]]
-count	tests/native.sh	77	^[a-z_]+_(probe|reject|trap)[[:space:]]
+count	tests/native.sh	60	^[a-z_]+_(probe|reject|trap)[[:space:]]
 count	tests/native.sh	11	^[[:space:]]*seed_reject[[:space:]]
 count	tests/native-reject.cases	271	^===[[:space:]]
 count	tests/platform-real.ache	11	^[[:space:]]*build_one\(target, "probe
