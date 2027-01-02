@@ -344,10 +344,6 @@ fn cli_pack(input: string, output: string) {
         eprint("pack: output " + esc(output) + " is the input file")
         exit(2)
     }
-    if is_symlink(output) {
-        eprint("pack: " + esc(output) + " is a symlink; refusing to replace it")
-        exit(2)
-    }
     if is_dir(output) {
         eprint("pack: " + esc(output) + " is not a regular file")
         exit(2)

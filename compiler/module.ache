@@ -343,16 +343,9 @@ fn mod_pack(prog: int, src: string, out_path: string) -> int {
         n += 1
         tmp = out_path + ".tmp" + str(n)
     }
-    let mut mode = -1
-    if is_file(out_path) && !is_symlink(out_path) {
-        mode = file_mode(out_path)
-    }
     if !write_bytes(tmp, image) {
         eprint(esc(out_path) + ": write failed")
         return 2
-    }
-    if mode >= 0 {
-        set_file_mode(tmp, mode)
     }
     if !rename_file(tmp, out_path) {
         remove_file(tmp)
