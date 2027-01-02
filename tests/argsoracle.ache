@@ -1,0 +1,202 @@
+// Oracle for the std/args.ache differential, written in
+// Ache: run the args driver (std/args.ache plus the fixed
+// spec main in tests/run.sh) once per case and compare
+// exit code, stdout and stderr exactly. This replaces
+// the python3 heredoc that pinned the same expectations.
+//
+// The expectations are hand-pinned vectors for the
+// documented grammar, frozen at port time, including the
+// deliberate divergences from argparse (no abbreviation,
+// intermixed positionals, strict int grammar, help
+// precedence). ok() only formats the driver's canonical
+// result lines from pinned field values; the oracle
+// never calls std/args itself, so it cannot agree with
+// the library by construction. Error cases pin the exit
+// code and the "ERR <kind> " prefix, and the suggestion
+// wording is pinned separately below.
+//
+// Usage: argsoracle DRIVER SCRATCH-DIR
+// Prints "args differential: N cases, M failures" and
+// exits 1 when M is nonzero. Usage errors exit 2.
+// proc_run postdates the stage0 seed, so run.sh builds
+// this with the unified compiler, like tests/run.ache.
+
+let mut driver = ""
+let mut scratch = ""
+let mut total = 0
+let mut fails = 0
+
+fn vis(s: string) -> string {
+    return replace(s, "\n", "\\n")
+}
+
+fn ok(verbose: int, quiet: int, output: string,
+    count_s: string, ratio: string, tags: [string],
+    files: [string]) -> string {
+    let mut out = "verbose=" + str(verbose) + "\n" +
+        "quiet=" + str(quiet) + "\n" +
+        "output=" + output + "\n" +
+        "count=" + count_s + "\n" +
+        "ratio=" + ratio + "\n"
+    for t in tags {
+        out += "tag=[" + t + "]\n"
+    }
+    for f in files {
+        out += "file=[" + f + "]\n"
+    }
+    return out
+}
+
+fn run_driver(argv: [string]) -> int {
+    let mut full = [driver]
+    for a in argv {
+        push(full, a)
+    }
+    return proc_run(full, "/dev/null",
+        scratch + "/argsoracle.out",
+        scratch + "/argsoracle.err", "", [], 30000, 0)
+}
+
+fn check(argv: [string], want: string, wantrc: int) {
+    total += 1
+    let rc = run_driver(argv)
+    let got = read_file(scratch + "/argsoracle.out")
+    let err = read_file(scratch + "/argsoracle.err")
+    if rc != wantrc || got != want || len(err) != 0 {
+        fails += 1
+        print("FAIL args [" + join(argv, " ") + "] rc=" +
+            str(rc) + " want [" + vis(want) + "] got [" +
+            vis(got) + "] err [" + vis(err) + "]")
+    }
+}
+
+fn check_err(argv: [string], kind: int) {
+    total += 1
+    let rc = run_driver(argv)
+    let got = read_file(scratch + "/argsoracle.out")
+    let err = read_file(scratch + "/argsoracle.err")
+    if rc != 2 || !starts_with(got, "ERR " + str(kind) + " ") ||
+        len(err) != 0 {
+        fails += 1
+        print("FAIL args-err [" + join(argv, " ") + "] rc=" +
+            str(rc) + " want kind " + str(kind) + " got [" +
+            vis(got) + "] err [" + vis(err) + "]")
+    }
+}
+
+fn main() {
+    if arg_count() != 3 {
+        eprint("usage: argsoracle DRIVER SCRATCH-DIR")
+        exit(2)
+    }
+    driver = arg(1)
+    scratch = arg(2)
+    check([], ok(0, 0, "-", "1", "0.5", [], []), 0)
+    check(["f"], ok(0, 0, "-", "1", "0.5", [], ["f"]), 0)
+    check(["a", "b"], ok(0, 0, "-", "1", "0.5", [], ["a", "b"]), 0)
+    check(["-"], ok(0, 0, "-", "1", "0.5", [], ["-"]), 0)
+    check(["--"], ok(0, 0, "-", "1", "0.5", [], []), 0)
+    check(["--", "-v"], ok(0, 0, "-", "1", "0.5", [], ["-v"]), 0)
+    check(["--", "--help"], ok(0, 0, "-", "1", "0.5", [], ["--help"]), 0)
+    check(["--", "--"], ok(0, 0, "-", "1", "0.5", [], ["--"]), 0)
+    check(["f", "--", "-o"], ok(0, 0, "-", "1", "0.5", [], ["f", "-o"]), 0)
+    check(["-v"], ok(1, 0, "-", "1", "0.5", [], []), 0)
+    check(["-vv"], ok(2, 0, "-", "1", "0.5", [], []), 0)
+    check(["-vq"], ok(1, 1, "-", "1", "0.5", [], []), 0)
+    check(["-qv"], ok(1, 1, "-", "1", "0.5", [], []), 0)
+    check(["-vqv"], ok(2, 1, "-", "1", "0.5", [], []), 0)
+    check(["-q", "-q"], ok(0, 1, "-", "1", "0.5", [], []), 0)
+    check(["-o", "out"], ok(0, 0, "[out]", "1", "0.5", [], []), 0)
+    check(["-oout"], ok(0, 0, "[out]", "1", "0.5", [], []), 0)
+    check(["-o=out"], ok(0, 0, "[out]", "1", "0.5", [], []), 0)
+    check(["-vo", "out"], ok(1, 0, "[out]", "1", "0.5", [], []), 0)
+    check(["-voout"], ok(1, 0, "[out]", "1", "0.5", [], []), 0)
+    check(["-ov"], ok(0, 0, "[v]", "1", "0.5", [], []), 0)
+    check(["-o", "-"], ok(0, 0, "[-]", "1", "0.5", [], []), 0)
+    check(["-n", "42"], ok(0, 0, "-", "42", "0.5", [], []), 0)
+    check(["-n42"], ok(0, 0, "-", "42", "0.5", [], []), 0)
+    check(["-n-5"], ok(0, 0, "-", "-5", "0.5", [], []), 0)
+    check(["-vn", "7"], ok(1, 0, "-", "7", "0.5", [], []), 0)
+    check(["-o", "a=b"], ok(0, 0, "[a=b]", "1", "0.5", [], []), 0)
+    check(["-o", ""], ok(0, 0, "[]", "1", "0.5", [], []), 0)
+    check(["--verbose", "--verbose"], ok(2, 0, "-", "1", "0.5", [], []), 0)
+    check(["--quiet"], ok(0, 1, "-", "1", "0.5", [], []), 0)
+    check(["--output", "out"], ok(0, 0, "[out]", "1", "0.5", [], []), 0)
+    check(["--output=out"], ok(0, 0, "[out]", "1", "0.5", [], []), 0)
+    check(["--output="], ok(0, 0, "[]", "1", "0.5", [], []), 0)
+    check(["--output=-v"], ok(0, 0, "[-v]", "1", "0.5", [], []), 0)
+    check(["--count=-5"], ok(0, 0, "-", "-5", "0.5", [], []), 0)
+    check(["--count", "-5"], ok(0, 0, "-", "-5", "0.5", [], []), 0)
+    check(["--tag", "a", "--tag=b"], ok(0, 0, "-", "1", "0.5", ["a", "b"], []), 0)
+    check(["--output", "a", "--output", "b"], ok(0, 0, "[b]", "1", "0.5", [], []), 0)
+    check(["--tag="], ok(0, 0, "-", "1", "0.5", [""], []), 0)
+    check(["--ratio", "1.5"], ok(0, 0, "-", "1", "1.5", [], []), 0)
+    check(["--ratio=.25"], ok(0, 0, "-", "1", "0.25", [], []), 0)
+    check(["--ratio", "-2e3"], ok(0, 0, "-", "1", "-2000.0", [], []), 0)
+    check(["f", "-v", "g"], ok(1, 0, "-", "1", "0.5", [], ["f", "g"]), 0)
+    check(["-v", "f", "-o", "out", "g"], ok(1, 0, "[out]", "1", "0.5", [], ["f", "g"]), 0)
+    check(["--tag", "a", "f", "--tag", "b"], ok(0, 0, "-", "1", "0.5", ["a", "b"], ["f"]), 0)
+    check(["f", "-5"], ok(0, 0, "-", "1", "0.5", [], ["f", "-5"]), 0)
+    check(["-5"], ok(0, 0, "-", "1", "0.5", [], ["-5"]), 0)
+    check(["--count", "007"], ok(0, 0, "-", "7", "0.5", [], []), 0)
+    check(["--count", "-0"], ok(0, 0, "-", "0", "0.5", [], []), 0)
+    check(["--count", "9223372036854775807"], ok(0, 0, "-", "9223372036854775807", "0.5", [], []), 0)
+    check(["--count", "-9223372036854775808"], ok(0, 0, "-", "-9223372036854775808", "0.5", [], []), 0)
+    check(["-h"], "HELP\n", 0)
+    check(["--help"], "HELP\n", 0)
+    check(["-v", "-h"], "HELP\n", 0)
+    check(["-h", "--unknown"], "HELP\n", 0)
+    check(["--version"], "VERSION\n", 0)
+    check(["--output=a=b=c"], ok(0, 0, "[a=b=c]", "1", "0.5", [], []), 0)
+    check(["a b"], ok(0, 0, "-", "1", "0.5", [], ["a b"]), 0)
+    check([""], ok(0, 0, "-", "1", "0.5", [], [""]), 0)
+    check_err(["-o"], 2)
+    check_err(["-o", "-v"], 2)
+    check_err(["-o", "--"], 2)
+    check_err(["--output"], 2)
+    check_err(["--output", "-v"], 2)
+    check_err(["--verb"], 1)
+    check_err(["--verbos"], 1)
+    check_err(["--unknown"], 1)
+    check_err(["--unknown=x"], 1)
+    check_err(["-x"], 1)
+    check_err(["-vx"], 1)
+    check_err(["-xv"], 1)
+    check_err(["---"], 1)
+    check_err(["---x"], 1)
+    check_err(["--=x"], 1)
+    check_err(["--="], 1)
+    check_err(["-v=2"], 4)
+    check_err(["--verbose=true"], 4)
+    check_err(["--quiet="], 4)
+    check_err(["--count", "9223372036854775808"], 3)
+    check_err(["--count", "-9223372036854775809"], 3)
+    check_err(["--count=+7"], 3)
+    check_err(["--count=7_000"], 3)
+    check_err(["--count= 7"], 3)
+    check_err(["--count=7 "], 3)
+    check_err(["--count=0x10"], 3)
+    check_err(["--count=3.5"], 3)
+    check_err(["--count="], 3)
+    check_err(["--count=abc"], 3)
+    check_err(["--ratio=inf"], 3)
+    check_err(["--ratio=nan"], 3)
+    check_err(["--ratio=1e999"], 3)
+    check_err(["--ratio=."], 3)
+    check_err(["--unknown", "-h"], 1)
+    check_err(["-o", "-h"], 2)
+
+    // The suggestion is part of the diagnostic contract.
+    total += 1
+    let rc = run_driver(["--verbos"])
+    let got = read_file(scratch + "/argsoracle.out")
+    if rc != 2 || !contains(got, "did you mean '--verbose'") {
+        fails += 1
+        print("FAIL args suggestion: [" + vis(got) + "]")
+    }
+    print("args differential: " + str(total) + " cases, " +
+        str(fails) + " failures")
+    if fails != 0 {
+        exit(1)
+    }
+}
