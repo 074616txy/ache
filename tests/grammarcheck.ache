@@ -26,10 +26,9 @@
 // assertion or grammar failure, 2 usage/IO.
 //
 // This is not a full Oniguruma/TextMate implementation.
-// Patterns run on std/regex.ache, which deliberately has no
-// lookahead or lookbehind, so the four lookaround shapes the
-// grammar needs are handled by an explicit scanner around
-// the regex engine instead:
+// Patterns run on std/regex.ache. The four lookaround shapes
+// the grammar needs are handled by an explicit scanner around
+// the regex engine:
 //   - a leading (?<=...) or (?<!...) is checked against the
 //     text before the match start;
 //   - a trailing (?=...) or (?!...) is checked against the
