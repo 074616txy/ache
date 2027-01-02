@@ -14795,6 +14795,13 @@ expect_fail 2 "fmt usage" "$T/ache-fmt" 2>/dev/null
 printf 'fn main() {\n    let mut x = 1\n    x <<= 2\n    x &= 3\n    x |= 4\n    x ^= 5\n    x >>= 1\n    print(x)\n}\n' > "$T/ache-fmt-ops.ache"
 "$T/ache-fmt" "$T/ache-fmt-ops.ache" | diff - "$T/ache-fmt-ops.ache" \
     || { echo "FAIL fmt compound bitwise assignment"; exit 1; }
+printf '   \n\n' > "$T/ache-fmt-empty.ache"
+printf '\n' | cmp - <("$T/ache-fmt" "$T/ache-fmt-empty.ache") \
+    || { echo "FAIL fmt empty file final newline"; exit 1; }
+expect_fail 1 "fmt --check empty file" "$T/ache-fmt" --check "$T/ache-fmt-empty.ache" 2>/dev/null
+printf '\n' > "$T/ache-fmt-newline.ache"
+"$T/ache-fmt" --check "$T/ache-fmt-newline.ache" \
+    || { echo "FAIL fmt --check single newline"; exit 1; }
 echo "PASS fmt fixtures"
 # LSP server: real Content-Length framing against tools/ache-lsp,
 # diagnostics from the seed checker, hover, symbols, formatting
