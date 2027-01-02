@@ -8263,6 +8263,12 @@ if ((ache_v_reg >= 4LL)) {
 }
 void ache_u_emit_alu_imm32(__attribute__((unused)) int64_t ache_v_kind, __attribute__((unused)) int64_t ache_v_reg, __attribute__((unused)) int64_t ache_v_imm) {
 (void)(ache_u_emit_rex(true, false, false, (ache_v_reg >= 8LL)));
+if (((ache_v_imm >= -128LL) && (ache_v_imm <= 127LL))) {
+(void)(ache_u_emit_u8(0x83LL));
+(void)(ache_u_emit_modrm(3LL, ache_v_kind, ache_v_reg));
+(void)(ache_u_emit_u8(ache_v_imm));
+return;
+}
 (void)(ache_u_emit_u8(0x81LL));
 (void)(ache_u_emit_modrm(3LL, ache_v_kind, ache_v_reg));
 (void)(ache_u_emit_u32(ache_v_imm));
