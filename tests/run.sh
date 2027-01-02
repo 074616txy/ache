@@ -9539,10 +9539,10 @@ fn show_head(h: HttpHead) {
     print(show(h.reason))
     print(h.body_offset)
     print(http_header_count(h.headers))
+    let pairs = http_header_pairs(h.headers)
     let mut i = 0
-    while i < http_header_count(h.headers) {
-        print(show(http_header_name_at(h.headers, i)) + "=" +
-            show(http_header_value_at(h.headers, i)))
+    while i < len(pairs.names) {
+        print(show(pairs.names[i]) + "=" + show(pairs.values[i]))
         i += 1
     }
     print(http_framing(h.headers))
@@ -9709,6 +9709,46 @@ EOF
 $TO_LONG "$T/ache-httporacle" "$T/ache-http-driver" "$T" \
     || { echo "FAIL http differential"; exit 1; }
 echo "PASS http differential"
+# Walking a whole header block goes through http_header_pairs,
+# one split and one pass. Indexing with name_at/value_at
+# instead rescans from the top per call: quadratic time and
+# allocated bytes (10000 headers took seconds and gigabytes).
+cat std/http.ache > "$T/ache-http-manyheaders.ache"
+cat >> "$T/ache-http-manyheaders.ache" <<'MANYHEADERS'
+
+fn main() {
+    let p = http_header_pairs("")
+    print(len(p.names))
+    let q = http_header_pairs("Host: a\nX-Empty:\nX-Dup: 1\nX-Dup:  2 ")
+    print(len(q.names))
+    print(q.names[0] + "=" + q.values[0])
+    print(q.names[1] + "=" + q.values[1])
+    print(q.names[3] + "=" + q.values[3])
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < 10000 {
+        push(parts, "X-H" + str(i) + ": v" + str(i))
+        i += 1
+    }
+    let all = http_header_pairs(join(parts, "\n"))
+    let mut total = 0
+    let mut j = 0
+    while j < len(all.names) {
+        total += len(all.names[j]) + len(all.values[j])
+        j += 1
+    }
+    print(len(all.names))
+    print(all.names[9999] + "=" + all.values[9999])
+    print(total)
+}
+MANYHEADERS
+"$SEED" build "$T/ache-http-manyheaders.ache" -o "$T/ache-http-manyheaders"
+"$T/ache-http-manyheaders" > "$T/ache-http-manyheaders.out" \
+    || { echo "FAIL http manyheaders run"; exit 1; }
+printf '0\n4\nHost=a\nX-Empty=\nX-Dup=2\n10000\nX-H9999=v9999\n117780\n' \
+    > "$T/ache-http-manyheaders.want"
+diff "$T/ache-http-manyheaders.want" "$T/ache-http-manyheaders.out" \
+    || { echo "FAIL http manyheaders output"; exit 1; }
 # Runnable example programs that do real work: examples/wc.ache is
 # standalone; examples/json-pretty.ache and examples/csv-sum.ache
 # are main-only files built by concatenation over std/json.ache
