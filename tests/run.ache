@@ -5296,6 +5296,132 @@ fn check_emit_named_fs() {
     pass("PASS emit_diff fs/sort corpus (proc_run)")
 }
 
+// The field-same through repeat emit_diff sites of
+// run.sh, in shell order, including the awk-built
+// field-wide source rebuilt with join and the 200k
+// leading-zero fixtures rebuilt with repeat.
+// Build/run and check_diff assertions stay in the
+// shell; only the emit_diff lines move, verdicts
+// pinned.
+fn check_emit_named_types2() {
+    let labels = [
+        "field-same",
+        "variant-same",
+        "field-unknown",
+        "variant-unknown",
+        "typename-shadow",
+        "patzeros",
+        "floatzeros",
+        "hexzeros",
+        "globalshadow",
+        "replace-big",
+        "strpred",
+        "splitedges",
+        "startswith",
+        "strip",
+        "indexof",
+        "lastindexof",
+        "indexfrom",
+        "indexfrom-oob",
+        "indexfrom-neg",
+        "lio-skip",
+        "count",
+        "pred",
+        "pred2",
+        "floatclass",
+        "floorceil",
+        "tointfloat",
+        "sqrt",
+        "sqrt-exact",
+        "strlencache",
+        "case",
+        "repeat"
+    ]
+    let sources = [
+        "struct P { x: int, v: int }\nstruct Q { x: string, v: string }\nfn main() { let p = P(1, 2); let q = Q(\"a\", \"b\"); print(p.x + p.v); print(q.x + q.v) }\n",
+        "enum A { X(int), Y }\nenum B { X(string), Y }\nfn main() { print(match A.X(3) { A.X(v) => v, A.Y => 0 }); print(match B.X(\"s\") { B.X(v) => v, B.Y => \"z\" }) }\n",
+        "struct P { x: int }\nstruct Q { zzz: int }\nfn main() { let p = P(1); print(p.zzz) }\n",
+        "enum A { X(int) }\nenum B { Z }\nfn main() { let b = B.X(1) }\n",
+        "struct A { f: A2, x: int }\nstruct A2 { x: int }\nstruct B { f: B2, y: int }\nstruct B2 { y: int }\nfn main() { let v = A(A2(1), 2); print(v.f.x); if true { let v = B(B2(3), 4); print(v.f.y) } print(v.f.x) }\n",
+        "fn main() { print(match 1 { " + repeat("0", 200000) + "1 => 1, _ => 0 }) }\n",
+        "fn main() { print(1." + repeat("0", 200000) + ") }\n",
+        "fn main() { print(0x" + repeat("0", 200000) + "1) }\n",
+        "struct P { x: int }\nlet mut counter = 1\nlet p = P(7)\nlet doubled = counter + p.x\nfn bump() -> int { counter += 1; return counter }\nfn main() { print(doubled); print(bump()); let counter = 100; print(counter); if true { let p = P(9); print(p.x) } print(p.x); print(counter) }\n",
+        "fn main() { let s = repeat(\"the quick brown fox. \", 5000); print(len(replace(s, \"fox\", \"wolf\"))); print(slice(replace(s, \"fox\", \"wolf\"), 10, 20)); print(len(replace(s, \"the\", \"a\"))); print(len(replace(s, \"fox\", \"\"))); print(len(replace(s, \"zebra\", \"wolf\"))); print(replace(repeat(\"ab\", 5000), \"ab\", \"ba\") == repeat(\"ba\", 5000)); print(replace(repeat(\"a\", 10000), \"aa\", \"b\") == repeat(\"b\", 5000)); print(len(replace(s, \"the\", repeat(\"x\", 100)))) }\n",
+        "fn main() { print(ends_with(\"hello.ache\", \".ache\")); print(ends_with(\"hello\", \"\")); print(ends_with(\"hi\", \"hello\")); print(ends_with(\"hello\", \"hello\")); print(ends_with(\"\", \"\")); print(ends_with(\"Hello\", \"hello\")); print(replace(\"aaa\", \"aa\", \"b\")); print(replace(\"abc\", \"\", \"x\")); print(replace(\"abc\", \"z\", \"x\")); print(replace(\"a-b-c\", \"-\", \"\")); print(replace(\"aaa\", \"a\", \"bb\")); print(len(replace(\"hello world\", \"o\", \"0\"))); print(replace(\"abab\", \"ab\", \"ba\")) }\n",
+        "fn main() { print(len(split(\"\", \",\"))); print(join(split(\"a,,b\", \",\"), \"|\")); print(len(split(\"a,,b\", \",\"))); print(join(split(\",a,\", \",\"), \"|\")); print(len(split(\",a,\", \",\"))); print(join(split(\"abc\", \"\"), \"|\")); print(len(split(\"abc\", \"\"))); print(join(split(\"abc\", \"abcd\"), \"|\")); print(join(split(\"aaa\", \"aa\"), \"|\")); print(len(split(\"aaa\", \"aa\"))); print(join(split(\"aaaa\", \"aa\"), \"|\")); print(len(split(\"aaaa\", \"aa\"))); print(join(split(\",\", \",\"), \"|\")); print(len(split(\",\", \",\"))); print(join(split(\"aXXbXXc\", \"XX\"), \"|\")) }\n",
+        "fn main() { print(starts_with(\"hello\", \"\")); print(starts_with(\"\", \"\")); print(starts_with(\"\", \"a\")); print(starts_with(\"hi\", \"hello\")); print(starts_with(\"hello\", \"hello\")); print(starts_with(\"Hello\", \"hello\")); print(starts_with(\"hello\", \"helloo\")); print(starts_with(\"hello.ache\", \"hello\")) }\n",
+        "fn main() { print(strip_prefix(\"hello.ache\", \"hello.\")); print(strip_prefix(\"hello\", \"x\")); print(strip_prefix(\"hi\", \"hello\")); print(strip_prefix(\"hello\", \"\")); print(len(strip_prefix(\"hello\", \"hello\"))); print(strip_prefix(\"aaa\", \"a\")); print(strip_prefix(\"Hello\", \"hello\")); print(len(strip_prefix(\"\", \"\"))); print(strip_suffix(\"hello.ache\", \".ache\")); print(strip_suffix(\"hello\", \"x\")); print(strip_suffix(\"hi\", \"hello\")); print(strip_suffix(\"hello\", \"\")); print(len(strip_suffix(\"hello\", \"hello\"))); print(strip_suffix(\"aaa\", \"a\")); print(strip_suffix(\"file.tar.gz\", \".gz\")); print(strip_prefix(strip_suffix(\"src/main.ache\", \".ache\"), \"src/\")) }\n",
+        "fn main() { print(index_of(\"hello world\", \"world\")); print(index_of(\"hello\", \"z\")); print(index_of(\"hello\", \"\")); print(index_of(\"\", \"\")); print(index_of(\"\", \"a\")); print(index_of(\"aaa\", \"aa\")); print(index_of(\"abcabc\", \"bc\")); print(index_of(\"hello\", \"hello!\")); print(slice(\"hello world\", index_of(\"hello world\", \"world\"), 11)) }\n",
+        "fn main() { print(last_index_of(\"hello world hello\", \"hello\")); print(last_index_of(\"hello\", \"z\")); print(last_index_of(\"hello\", \"\")); print(last_index_of(\"\", \"\")); print(last_index_of(\"\", \"a\")); print(last_index_of(\"aaa\", \"aa\")); print(last_index_of(\"abcabc\", \"bc\")); print(last_index_of(\"hello\", \"hello!\")); print(last_index_of(\"/a/b/c\", \"/\")); print(slice(\"/a/b/c\", last_index_of(\"/a/b/c\", \"/\") + 1, 6)) }\n",
+        "fn main() { print(index_of_from(\"abcabc\", \"bc\", 0)); print(index_of_from(\"abcabc\", \"bc\", 2)); print(index_of_from(\"abcabc\", \"bc\", 5)); print(index_of_from(\"hello\", \"\", 3)); print(index_of_from(\"hello\", \"\", 5)); print(index_of_from(\"hello\", \"o\", 5)); print(index_of_from(\"\", \"\", 0)); print(index_of_from(\"aaa\", \"aa\", 1)); print(index_of_from(\"aaa\", \"aa\", 2)) }\n",
+        "fn main() { print(index_of_from(\"hello\", \"l\", len(\"hello\") + 1)) }\n",
+        "fn main() { print(index_of_from(\"hello\", \"l\", 0 - len(\"hello\"))) }\n",
+        "fn main() { print(last_index_of(\"hello world\", \"zebra\")); print(last_index_of(\"abcxxxxxx\", \"abc\")); print(last_index_of(\"ababa\", \"aba\")); print(last_index_of(\"aaaaabaaaaa\", \"aaab\")); print(last_index_of(\"xyz\", \"y\")) }\n",
+        "fn main() { print(count(\"hello world hello\", \"hello\")); print(count(\"aaaa\", \"aa\")); print(count(\"aaa\", \"aa\")); print(count(\"hello\", \"z\")); print(count(\"hello\", \"\")); print(count(\"\", \"\")); print(count(\"\", \"a\")); print(count(\"abcabcabc\", \"abc\")); print(count(\"a,b,c\", \",\")) }\n",
+        "fn main() { print(is_digit(48)); print(is_digit(57)); print(is_digit(47)); print(is_digit(58)); print(is_alpha(65)); print(is_alpha(90)); print(is_alpha(97)); print(is_alpha(122)); print(is_alpha(95)); print(is_alpha(91)); print(is_space(32)); print(is_space(9)); print(is_space(10)); print(is_space(13)); print(is_space(11)); print(is_space(12)); print(is_digit(-1)); print(is_alpha(200)); print(is_space(0)) }\n",
+        "fn main() { print(is_upper(65)); print(is_upper(90)); print(is_upper(64)); print(is_upper(91)); print(is_upper(97)); print(is_lower(97)); print(is_lower(122)); print(is_lower(96)); print(is_lower(123)); print(is_lower(65)); print(is_hex_digit(48)); print(is_hex_digit(57)); print(is_hex_digit(65)); print(is_hex_digit(70)); print(is_hex_digit(71)); print(is_hex_digit(97)); print(is_hex_digit(102)); print(is_hex_digit(103)); print(is_hex_digit(47)); print(is_upper(-1)); print(is_lower(200)); print(is_hex_digit(0)); let mut u = 0; let mut l = 0; let mut h = 0; let mut bad = 0; let mut c = 0; while c < 128 { if is_upper(c) { u += 1 } if is_lower(c) { l += 1 } if is_hex_digit(c) { h += 1 } if is_alpha(c) != (is_upper(c) || is_lower(c)) { bad += 1 } c += 1 } print(u); print(l); print(h); print(bad) }\n",
+        "fn main() { let nan = 0.0 / 0.0; let inf = parse_float(\"inf\"); print(is_nan(nan)); print(is_nan(1.5)); print(is_nan(inf)); print(is_inf(inf)); print(is_inf(-inf)); print(is_inf(parse_float(\"1.7976931348623157e308\"))); print(is_inf(0.0)); print(is_finite(1.5)); print(is_finite(-0.0)); print(is_finite(inf)); print(is_finite(nan)); print(is_finite(parse_float(\"5e-324\"))) }\n",
+        "fn main() { print(floor(1.5)); print(floor(-1.5)); print(ceil(1.5)); print(ceil(-1.5)); print(floor(-0.5)); print(ceil(-0.5)); print(floor(0.5)); print(ceil(0.5)); print(floor(-0.0)); print(ceil(-0.0)); print(floor(2.0)); print(ceil(-2.0)); print(floor(4503599627370495.5)); print(ceil(-4503599627370495.5)); print(floor(parse_float(\"1e308\"))); print(is_nan(floor(0.0 / 0.0))); print(is_inf(ceil(parse_float(\"inf\")))); print(floor(parse_float(\"5e-324\"))); print(ceil(parse_float(\"-5e-324\"))) }\n",
+        "fn half(x: float) -> int { return to_int(x / 2.0) }\nfn bump(x: int) -> float { return to_float(x) + 0.5 }\nfn main() { print(to_int(1.9)); print(to_int(-1.9)); print(to_int(1.5)); print(to_int(-0.9)); print(to_int(0.0)); print(to_int(-0.0)); print(to_int(floor(-1.5))); print(to_int(ceil(-1.5))); print(to_float(3)); print(to_float(-7)); print(to_float(0)); print(to_int(to_float(42))); print(to_float(to_int(2.75))); print(half(7.0)); print(bump(1)); print(to_int(4503599627370495.5)); print(to_int(-9223372036854775808.0)); print(to_float(9007199254740993)); print(to_int(to_float(9007199254740992))) }\n",
+        "fn main() { print(sqrt(2.0)); print(sqrt(4.0)); print(sqrt(0.25)); print(sqrt(0.0)); print(sqrt(-0.0)); print(is_nan(sqrt(-1.0))); print(sqrt(parse_float(\"inf\"))); print(sqrt(1e308)); print(sqrt(parse_float(\"5e-324\"))); print(sqrt(152399025.0)) }\n",
+        "fn main() { print(str_float(sqrt(2.0))); print(str_float(sqrt(3.0))); print(str_float(sqrt(5.0))); print(str_float(sqrt(10.0))); print(str_float(sqrt(0.1))); print(str_float(sqrt(1e300))); print(str_float(sqrt(1e-300))); print(str_float(sqrt(parse_float(\"1.7976931348623157e308\")))); print(str_float(sqrt(parse_float(\"2.2250738585072014e-308\")))); print(str_float(sqrt(parse_float(\"5e-324\") * 3.0))); print(str_float(sqrt(parse_float(\"5e-324\") * 1000000.0))); print(str_float(sqrt(4503599627370496.0))); print(str_float(sqrt(9007199254740992.0))); print(str_float(sqrt(123456789.0 * 123456789.0))); let mut total = 0.0; for i in 1..100000 { total = total + sqrt(i * 0.37) }; print(str_float(total)); let mut total2 = 0.0; let mut v = 1.0; for i in 0..600 { total2 = total2 + sqrt(v); v = v * 1.5 }; print(str_float(total2)); let mut total3 = 0.0; let mut w = 1.0; for i in 0..600 { total3 = total3 + sqrt(w); w = w / 1.5 }; print(str_float(total3)) }\n",
+        "fn main() { let a = \"hello\"; let b = \"hi\"; let mut i = 0; let mut sum = 0; while i < 1000 { sum += len(a) + len(b) + byte_at(a, 4) + byte_at(b, 1); i += 1 } print(sum); print(slice(a, 1, 3)); print(slice(b, 0, 2)); print(len(\"\")); print(len(a + b)) }\n",
+        "fn main() { let s = \"Hello, World! 123\"; print(upper(s)); print(lower(s)); print(s); print(upper(\"\")); print(lower(\"ABC xyz\")); print(upper(\"a-z A-Z\")) }\n",
+        "fn main() { print(repeat(\"ab\", 3)); print(repeat(\"x\", 1)); print(len(repeat(\"ab\", 0))); print(len(repeat(\"ab\", -2))); print(len(repeat(\"\", 5))); print(repeat(\"-\", 5)) }\n"
+    ]
+    let wants = [0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    if len(labels) != len(sources)
+    || len(labels) != len(wants) {
+        fail("FAIL check_emit_named_types2 corpus length drift")
+    }
+    let mut i = 0
+    while i < len(labels) {
+        expect_rc("emit " + labels[i], wants[i],
+            emit_diff_source(labels[i], sources[i]))
+        i += 1
+    }
+    let mut wide = split("", ",")
+    push(wide, "struct W {")
+    for j in 0..60 {
+        let mut piece = " f" + str(j) + ": int"
+        if j < 59 {
+            piece += ","
+        }
+        push(wide, piece)
+    }
+    push(wide, " }\nenum V {")
+    for j in 0..60 {
+        let mut piece = " V" + str(j) + "(int)"
+        if j < 59 {
+            piece += ","
+        }
+        push(wide, piece)
+    }
+    push(wide, " }\nfn main() { let w = W(")
+    for j in 0..60 {
+        let mut piece = str(j)
+        if j < 59 {
+            piece += ", "
+        }
+        push(wide, piece)
+    }
+    push(wide, ")\nprint(w.f59 + w.f0)\n")
+    push(wide, "print(match V.V59(7) {")
+    for j in 0..60 {
+        let mut piece = " V.V" + str(j) +
+            "(x) => x + " + str(j)
+        if j < 59 {
+            piece += ","
+        }
+        push(wide, piece)
+    }
+    push(wide, " }) }\n")
+    expect_rc("emit field-wide", 0,
+        emit_diff_source("field-wide", join(wide, "")))
+    pass("PASS emit_diff field/string corpus (proc_run)")
+}
+
 fn check_emit_corpus() {
     // check_check_diff_tail, run just before this, built
     // the self-hosted checker at this path.
@@ -5308,6 +5434,7 @@ fn check_emit_corpus() {
     check_emit_tail()
     check_emit_named_map()
     check_emit_named_fs()
+    check_emit_named_types2()
 }
 
 fn check_proc_corpus() {
@@ -5340,10 +5467,10 @@ fn check_proc_corpus() {
     check_cli_contract()
     check_check_diff_corpus()
     if check_diff_count != 731
-    || emit_diff_count != 564 {
+    || emit_diff_count != 596 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 731/564")
+            + str(emit_diff_count) + " want 731/596")
     }
 }
 
@@ -5387,9 +5514,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 43 {
+    if pass_count != 44 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 42")
+            + " want 44")
     }
     print("PASS tests/run.ache shadow checks")
 }
