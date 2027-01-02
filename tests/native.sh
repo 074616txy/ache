@@ -6256,6 +6256,40 @@ for src in 'fn main() { print(capitalize(1)) }' \
     seed_reject nb123-reject.ache
 done
 echo "PASS native last-six builtin probes"
+# The last call argument travels in its register, except copy
+# and clamp, whose dispatch reloads the snapshot slots after
+# calls; a six-argument call, a copied array and float clamp
+# bounds all have to survive that split.
+cat >lastarg.ache <<'EOF'
+struct Point {
+    x: int,
+    y: int
+}
+fn six(a: int, b: int, c: int, d: int, e: int, f: int) -> int {
+    return a * 100000 + b * 10000 + c * 1000 + d * 100 + e * 10 + f
+}
+fn take(p: Point) -> int { return p.x * 10 + p.y }
+fn main() {
+    print(six(1, 2, 3, 4, 5, 6))
+    print(six(six(0, 0, 0, 0, 0, 1), 2, 3, 4, 5,
+              six(0, 0, 0, 0, 0, 7)))
+    let mut a = [10, 20, 30, 40]
+    let b = copy(a)
+    a[0] = 99
+    print(b[0] + b[1] + b[2] + b[3])
+    print(len(copy(a)))
+    print(clamp(50, 1, 10))
+    print(str_float(clamp(2.5, 1.0, 2.0)))
+    print(str_float(clamp(parse_float("nan"), 1.0, 2.0)))
+    print(str_float(clamp(1.5, parse_float("nan"), 2.0)))
+    let p = Point(3, 4)
+    print(take(p))
+    print(take(Point(5, 6)))
+    print(p.x)
+}
+EOF
+run_probe lastarg
+echo "PASS native last argument register probes"
 # Float compound assignment promotes an int right side, as the
 # checker rules it, on locals and struct fields alike.
 cat >floatcompound.ache <<'EOF'

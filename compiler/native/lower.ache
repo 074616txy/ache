@@ -2303,8 +2303,21 @@ fn call_native(i: int, stmt_pos: int) -> int {
     if nargs > 6 { fail_native("more than six arguments") }
     let want = native_arity(name)
     if want >= 0 && want != nargs { fail_native("arity " + name) }
+    // Arguments before the last are snapshotted in slots, since
+    // evaluating a later argument clobbers every register. The
+    // last argument is already in rax with nothing left to
+    // evaluate, so it moves straight to its argument register:
+    // no slot, no store, no reload. Loading the earlier
+    // arguments afterwards touches neither rax nor that
+    // register, so dispatch sees the same registers as before.
+    // Two dispatches still read the snapshot slots after calls
+    // have clobbered the registers -- copy reloads its source
+    // array each element, float clamp reloads its bounds -- so
+    // those keep the last argument's slot as well.
+    let snapshot = name == "copy" || name == "clamp"
     let first = next_slot
-    next_slot += nargs
+    if snapshot { next_slot += nargs }
+    else if nargs > 0 { next_slot += nargs - 1 }
     if next_slot > frame_slots { frame_slots = next_slot }
     let mut j = 0
     let mut kinds = [0, 0, 0, 0, 0, 0]
@@ -2313,13 +2326,19 @@ fn call_native(i: int, stmt_pos: int) -> int {
         // Copy a struct/enum argument now, before later
         // arguments run and can mutate the source object.
         emit_copy_value(kinds[j])
-        emit_mov_store_rbp(slot_disp(first + j), rax)
+        if j == nargs - 1 && !snapshot {
+            emit_mov_rr(arg_reg(j), rax)
+        } else {
+            emit_mov_store_rbp(slot_disp(first + j), rax)
+        }
         j += 1
         p = nnext[p]
     }
     let k = kinds[0]
+    let mut loadn = nargs - 1
+    if snapshot { loadn = nargs }
     j = 0
-    while j < nargs {
+    while j < loadn {
         emit_mov_load_rbp(arg_reg(j), slot_disp(first + j))
         j += 1
     }
