@@ -4319,7 +4319,7 @@ fn check_diff_late_drivers() {
         "regex", "collections", "encoding", "math", "fs",
         "url", "http"]
     let main_lens = [569, 1974, 446, 1102, 2677, 1358,
-        22067, 3060, 1913, 3289, 3473, 4521]
+        22067, 3060, 1913, 3289, 3473, 5383]
     if len(names) != len(main_lens) {
         fail("FAIL late driver corpus length drift")
     }
