@@ -645,6 +645,7 @@ fn check_reject_corpus() {
     reject_cases_2()
     reject_cases_3()
     reject_cases_4()
+    reject_cases_5()
     let mut i = 0
     while i < len(reject_labels) {
         reject_one(reject_labels[i], reject_sources[i],
@@ -1265,6 +1266,159 @@ fn reject_cases_4() {
         "fn main() { print(slice(\"abc\", \"0\", 1)) }", true)
     add_reject("slice arity",
         "fn main() { print(slice([1], 0)) }", true)
+}
+
+fn reject_cases_5() {
+    add_reject("env_set arity",
+        "fn main() { print(env_set(\"A\")) }", true)
+    add_reject("env_set type",
+        "fn main() { print(env_set(\"A\", 1)) }", true)
+    add_reject("env_unset type",
+        "fn main() { print(env_unset(1)) }", true)
+    add_reject("env_set redefinition",
+        "fn env_set(a: string, b: string) -> bool { return true } fn main() { print(env_set(\"A\", \"B\")) }", true)
+    add_reject("cwd arity",
+        "fn main() { print(cwd(1)) }", true)
+    add_reject("pid arity",
+        "fn main() { print(pid(1)) }", true)
+    add_reject("chdir type",
+        "fn main() { print(chdir(1)) }", true)
+    add_reject("cwd redefinition",
+        "fn cwd() -> string { return \"\" } fn main() { print(cwd()) }", true)
+    add_reject("pid shadow",
+        "fn main() { let pid = 1; print(pid) }", true)
+    add_reject("mutable alias direct",
+        "fn main() { let a = [1]; let mut b = a; push(b, 2) }", true)
+    add_reject("mutable alias map",
+        "fn main() { let m = map_new(); let mut n = m; map_set(n, \"k\", 1) }", true)
+    add_reject("mutable alias string array",
+        "fn main() { let a = [\"x\"]; let mut b = a; push(b, \"y\") }", true)
+    add_reject("mutable alias chain",
+        "fn main() { let a = [1]; let b = a; let mut c = b; push(c, 2) }", true)
+    add_reject("mutable alias match",
+        "fn main() { let a = [1]; let mut b = match 1 { 1 => [9], _ => a } push(b, 2) }", true)
+    add_reject("mutable alias nested match",
+        "fn main() { let a = [1]; let mut b = match 1 { 1 => match 2 { 2 => a, _ => [9] }, _ => [8] } push(b, 2) }", true)
+    add_reject("mutable alias assignment expr",
+        "fn main() { let a = [1]; let mut b = [0]; let mut c = (b = a); push(c, 2) }", true)
+    add_reject("mutable alias rebind",
+        "fn main() { let a = [1]; let mut b = [0]; b = a; push(b, 2) }", true)
+    add_reject("mutable alias rebind match",
+        "fn main() { let a = [1]; let mut b = [0]; b = match 1 { 1 => a, _ => [9] } push(b, 2) }", true)
+    add_reject("mutable alias global",
+        "let G = [1]; fn main() { let mut b = G; push(b, 2) }", true)
+    add_reject("mutable alias global init",
+        "let G = [1]; let mut H = G; fn main() { push(H, 2) }", true)
+    add_reject("mutable alias global rebind",
+        "let G = [1]; let mut H = [0]; fn main() { H = G; push(H, 2) }", true)
+    add_reject("copy int arg",
+        "fn main() { print(copy(1)) }", true)
+    add_reject("copy arity",
+        "fn main() { let a = [1]; print(copy(a, a)) }", true)
+    add_reject("copy redefinition",
+        "fn copy(x: int) -> int { return x } fn main() { print(1) }", true)
+    add_reject("copy shadow",
+        "fn main() { let copy = [1]; print(len(copy)) }", true)
+    add_reject("mutable alias nested binder",
+        "enum E { A(int), B } fn main() { let a = [1]; let mut b = match E.A(5) { E.A(x) => match E.A(6) { E.A(y) => a, _ => [9] }, _ => [8] } push(b, 2) }", true)
+    add_reject("copy float arg",
+        "fn main() { print(copy(1.5)) }", true)
+    add_reject("copy bool arg",
+        "fn main() { print(copy(true)) }", true)
+    add_reject("push array parameter",
+        "fn f(xs: [int]) -> int { push(xs, 2); return len(xs) } fn main() { print(f([1])) }", true)
+    add_reject("assign through array parameter",
+        "fn f(xs: [int]) -> int { xs[0] = 2; return xs[0] } fn main() { print(f([1])) }", true)
+    add_reject("mutable alias parameter",
+        "fn f(xs: [int]) -> int { let mut ys = xs; push(ys, 2); return len(ys) } fn main() { print(f([1])) }", true)
+    add_reject("mutable alias call result",
+        "fn make() -> [int] { return [1] } fn main() { let mut xs = make(); push(xs, 2) }", true)
+    add_reject("mutable alias returned parameter",
+        "fn id(xs: [int]) -> [int] { return xs } fn main() { let a = [1]; let mut b = id(a); push(b, 2) }", true)
+    add_reject("mutable alias struct construction",
+        "struct Bag { xs: [int] } fn main() { let a = [1]; let mut b = Bag(a); push(b.xs, 2) }", true)
+    add_reject("mutable alias nested construction",
+        "struct Inner { xs: [int] } struct Outer { inner: Inner } fn main() { let a = [1]; let mut o = Outer(Inner(a)); push(o.inner.xs, 2) }", true)
+    add_reject("mutable alias field assignment",
+        "struct Bag { xs: [int] } fn main() { let a = [1]; let mut b = Bag([0]); b.xs = a; push(b.xs, 2) }", true)
+    add_reject("mutable alias payload construction",
+        "enum E { V([int]), N } fn main() { let a = [1]; let mut e = E.V(a); print(0) }", true)
+    add_reject("mutable alias field extraction",
+        "struct Bag { xs: [int] } fn main() { let mut b = Bag([1]); let mut xs = b.xs; push(xs, 2) }", true)
+    add_reject("mutable alias match binder",
+        "enum E { V([int]), N } fn main() { let e = E.V([1]); let mut xs = match e { E.V(ys) => ys, E.N => [0] } push(xs, 2) }", true)
+    add_reject("mutable alias call assignment",
+        "fn make() -> [int] { return [1] } fn main() { let mut xs = [0]; xs = make(); push(xs, 2) }", true)
+    add_reject("contains int array string value",
+        "fn main() { let xs = [1, 2]; print(contains(xs, \"a\")) }", true)
+    add_reject("index_of string array int value",
+        "fn main() { let ws = [\"a\"]; print(index_of(ws, 1)) }", true)
+    add_reject("count int haystack",
+        "fn main() { print(count(1, 2)) }", true)
+    add_reject("last_index_of array arity",
+        "fn main() { let xs = [1]; print(last_index_of(xs)) }", true)
+    add_reject("clamp arity",
+        "fn main() { print(clamp(1, 2)) }", true)
+    add_reject("clamp mixed types",
+        "fn main() { print(clamp(1, 0, 2.0)) }", true)
+    add_reject("clamp string",
+        "fn main() { print(clamp(\"a\", \"b\", \"c\")) }", true)
+    add_reject("signum string",
+        "fn main() { print(signum(\"x\")) }", true)
+    add_reject("signum arity",
+        "fn main() { print(signum(1, 2)) }", true)
+    add_reject("pow_int float base",
+        "fn main() { print(pow_int(2.0, 3)) }", true)
+    add_reject("pow_int arity",
+        "fn main() { print(pow_int(2)) }", true)
+    add_reject("capitalize int arg",
+        "fn main() { print(capitalize(1)) }", true)
+    add_reject("is_alnum string arg",
+        "fn main() { print(is_alnum(\"a\")) }", true)
+    add_reject("clamp redefinition",
+        "fn clamp(x: int, lo: int, hi: int) -> int { return x } fn main() { }", true)
+    add_reject("signum redefinition",
+        "fn signum(x: int) -> int { return x } fn main() { }", true)
+    add_reject("pow_int redefinition",
+        "fn pow_int(a: int, b: int) -> int { return a } fn main() { }", true)
+    add_reject("capitalize redefinition",
+        "fn capitalize(s: string) -> string { return s } fn main() { }", true)
+    add_reject("is_alnum redefinition",
+        "fn is_alnum(c: int) -> bool { return true } fn main() { }", true)
+    add_reject("trim_start int arg",
+        "fn main() { print(trim_start(1)) }", true)
+    add_reject("trim_end arity",
+        "fn main() { print(trim_end(\"a\", \"b\")) }", true)
+    add_reject("trim_start redefinition",
+        "fn trim_start(s: string) -> string { return s } fn main() { }", true)
+    add_reject("int compound float rhs",
+        "fn main() { let mut x = 1; x += 1.5 }", false)
+    add_reject("plain assign int to float",
+        "fn main() { let mut f = 1.5; f = 2 }", false)
+    add_reject("float compound string rhs",
+        "fn main() { let mut f = 1.5; f += \"s\" }", false)
+    add_reject("round int arg",
+        "fn main() { print(round(1)) }", true)
+    add_reject("trunc arity",
+        "fn main() { print(trunc(1.0, 2.0)) }", true)
+    add_reject("round redefinition",
+        "fn round(x: float) -> float { return x } fn main() { }", false)
+    add_reject("lines int arg",
+        "fn main() { print(len(lines(1))) }", true)
+    add_reject("lines arity",
+        "fn main() { print(len(lines(\"a\", \"b\"))) }", true)
+    add_reject("lines redefinition",
+        "fn lines(s: string) -> int { return 1 } fn main() { }", true)
+    add_reject("float compound bitand",
+        "fn main() { let mut f = 5.5; f &= 2.5 }", false)
+    add_reject("float compound shl",
+        "fn main() { let mut f = 5.5; f <<= 2.5 }", false)
+    add_reject("string compound shl",
+        "fn main() { let mut s = \"a\"; s <<= \"b\" }", false)
+    add_reject("bool compound bitor",
+        "fn main() { let mut b = true; b |= false }", false)
+    add_reject("compound shl float rhs",
+        "fn main() { let mut x = 5; x <<= 2.0 }", false)
 }
 
 
