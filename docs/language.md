@@ -468,6 +468,11 @@ Files, paths, environment, time:
   weaker fallback
 - `now_ms() -> int`, `monotonic_ms() -> int`,
   `sleep_ms(n: int)`
+- `send(c, v)`, `recv(c) -> Option[T]`, `close(c)` -- channel
+  operations on a `chan[T]`; they block cooperatively on the
+  async scheduler, `recv` yields `None` once the channel is
+  closed and drained, and sending on or closing a closed
+  channel traps
 
 Memory (scoped arena):
 
