@@ -436,6 +436,13 @@ def main():
          "}\n",
          "0.3333333333333333 true 3 true\n-Inf\n-Inf\n"
          "true\ntrue\n"),
+        ("short-circuit-plain",
+         "package main\nimport \"fmt\"\n"
+         "var g int\n"
+         "func inc() bool { g++; return true }\n"
+         "func main() { fmt.Println(false && inc(), "
+         "true || inc(), g) }\n",
+         "false true 0\n"),
         # Simultaneous assignment of containers: the temps
         # must bind mutably in Ache without copy() breaking
         # Go's backing-array/map aliasing.
@@ -568,6 +575,23 @@ def main():
          "var a = []string{\"x\", \"y\"}\n"
          "func v() string { a = a[:1]; return \"-\" }\n"
          "func main() { fmt.Println(strings.Join(a, v())) }\n",
+         "unsupported"),
+        # A hoisted construct on the right of && / || would
+        # run before the statement, unconditionally, where
+        # Go short-circuits it.
+        ("package main\nimport \"fmt\"\n"
+         "var g int\n"
+         "func inc() int { g++; return g }\n"
+         "func F() bool { return false && "
+         "len(make([]int, inc())) > 0 }\n"
+         "func main() { fmt.Println(F(), g) }\n",
+         "unsupported"),
+        ("package main\nimport \"fmt\"\n"
+         "var g int\n"
+         "func inc() int { g++; return g }\n"
+         "func F() bool { return true || "
+         "len(map[string]int{\"x\": inc()}) > 0 }\n"
+         "func main() { fmt.Println(F(), g) }\n",
          "unsupported"),
     ]
     for code, want_code in go_bad2:

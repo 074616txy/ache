@@ -1548,6 +1548,7 @@ class Converter:
         self.has_main = False
         self.tmp = 0
         self._hoist = None     # list of lines or None (refuse)
+        self._no_hoist_reason = None
         self._inline_call = False
         self._in_hoist = 0
         self.loop_post = []    # stack of post-stmt emitters
@@ -1592,8 +1593,11 @@ class Converter:
         if self._hoist is None:
             self.diag(src_line, "unsupported",
                       "this construct needs a hoisted "
-                      "statement and cannot appear here "
-                      "(for example in a loop condition)")
+                      "statement and cannot appear here (%s); "
+                      "compute it in a separate statement "
+                      "first" % (self._no_hoist_reason or
+                                 "for example in a loop "
+                                 "condition"))
         if self._inline_call:
             self.diag(src_line, "evaluation-order",
                       "a call before this construct would be "
@@ -4518,7 +4522,28 @@ class Converter:
                 self._check_default_const(
                     e["left"], env, e["line"])
         lcode, lty = self.expr(e["left"], env)
-        rcode, rty = self.expr(e["right"], env)
+        if op in ("&&", "||"):
+            # The right operand runs only when the left one
+            # does not decide the result. Hoisted lines run
+            # before the whole statement, so a hoisted
+            # construct on the right (make, a map literal,
+            # ...) would evaluate unconditionally; refuse it
+            # instead of dropping the short circuit. Inline
+            # code stays in place and Ache && / || also
+            # short-circuit, so plain calls still convert.
+            saved_hoist = self._hoist
+            saved_reason = self._no_hoist_reason
+            self._hoist = None
+            self._no_hoist_reason = (
+                "the right operand of %s is evaluated "
+                "conditionally" % op)
+            try:
+                rcode, rty = self.expr(e["right"], env)
+            finally:
+                self._hoist = saved_hoist
+                self._no_hoist_reason = saved_reason
+        else:
+            rcode, rty = self.expr(e["right"], env)
         if op in ("&&", "||"):
             if lty != "bool" or rty != "bool":
                 self.diag(e["line"], "type-mismatch",
@@ -4642,8 +4667,9 @@ class Converter:
                 if self.hoist is None:
                     self.diag(e["line"], "unsupported",
                               "string slice of a computed "
-                              "value in a loop condition is "
-                              "not converted")
+                              "value here is not converted "
+                              "(%s)" % (self._no_hoist_reason or
+                                        "loop condition"))
                 tmp = self.fresh()
                 self.add_hoist("let %s = %s" % (tmp, ccode),
                                e["line"])
@@ -4714,8 +4740,10 @@ class Converter:
                 # later pushes only for int; seed it explicitly.
                 if self.hoist is None:
                     self.diag(e["line"], "unsupported",
-                              "empty slice literal in a loop "
-                              "condition is not converted")
+                              "empty slice literal here is "
+                              "not converted (%s)"
+                              % (self._no_hoist_reason or
+                                 "loop condition"))
                 tmp = self.fresh()
                 seed = '""' if elem == "string" else "0"
                 self.add_hoist("let mut %s = [%s]"
@@ -4854,8 +4882,11 @@ class Converter:
                       % (e["type"], ty))
         if self.hoist is None:
             self.diag(e["line"], "unsupported",
-                      "%s conversion in a loop condition is "
-                      "not converted" % e["type"])
+                      "%s conversion here is not "
+                      "converted (%s)"
+                      % (e["type"],
+                         self._no_hoist_reason or
+                         "loop condition"))
         tmp = self.fresh()
         seed = "0"
         self.add_hoist("let mut %s = [%s]" % (tmp, seed),
