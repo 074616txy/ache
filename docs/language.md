@@ -781,7 +781,10 @@ limits in detail; the short version:
   `text_utf8_byte_slice` by byte index without splitting a
   sequence, and `text_utf8_truncate` to a byte budget; the
   cutting functions trap on invalid UTF-8, so valid input
-  always yields valid output.
+  always yields valid output. `text_parse_int_opt` returns a
+  `TextIntOpt {ok, value}`: the recoverable parse that, unlike
+  `parse_int_or`, distinguishes failure from a valid parse of
+  the fallback value.
 - `std/time.ache` -- civil dates, ISO 8601 and durations beside
   the `now_ms` builtin: proleptic Gregorian years 1..9999, epoch
   microseconds, UTC only, weekday Monday 0, `time_parse_iso`

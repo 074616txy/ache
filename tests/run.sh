@@ -7539,6 +7539,15 @@ fn main() -> int {
         print(text_utf8_boundary(input, parse_int(arg(2))))
         return 0
     }
+    if mode == "parse_int_opt" {
+        let r = text_parse_int_opt(input)
+        if r.ok {
+            print("ok " + str(r.value))
+        } else {
+            print("err")
+        }
+        return 0
+    }
     return 2
 }
 EOF

@@ -7,7 +7,8 @@
 // Padding and counting partly exist already: pad_left, pad_right
 // and count are builtins, not defined here. This file adds what is
 // missing next to them: text_pad_center, text_wrap, text_title,
-// text_dedupe_lines and text_count_overlapping. Every function is
+// text_dedupe_lines, text_count_overlapping and
+// text_parse_int_opt (with the TextIntOpt struct). Every function is
 // stateless and reentrant; there are no globals, no handles and
 // nothing to reset. Arrays cannot be returned, so wrapping and
 // deduping are string in, string out; recover lines with
@@ -88,6 +89,15 @@
 // - Nothing is freed, as everywhere in Ache; the intermediate
 //   pieces live until the process exits.
 //
+// - text_parse_int_opt(s) -> TextIntOpt {ok, value} is the
+//   recoverable parse for expected external input: ok is false
+//   (and value 0, meaningless) exactly when parse_int would trap,
+//   so a valid 0 or 1 is distinguishable from failure, which
+//   parse_int_or(s, fallback) cannot do when the input parses to
+//   the fallback itself. The grammar is parse_int_or's own,
+//   inherited rather than reimplemented: surrounding spaces and a
+//   leading plus are accepted, the magnitude must fit int64.
+//
 // Errors: programmer errors trap like builtin traps, a message on
 // stderr and exit 1, uncatchable. text_wrap with width below 1
 // and text_pad_center with an empty pad when padding is actually
@@ -96,6 +106,7 @@
 // sequence-splitting indices. text_utf8_valid,
 // text_utf8_count (which returns -1 on invalid input) and
 // text_utf8_boundary never trap.
+// text_parse_int_opt never traps on its input.
 
 fn text_trap(message: string) -> string {
     eprint(message)
@@ -486,4 +497,22 @@ fn text_utf8_truncate(s: string, max_bytes: int) -> string {
         }
     }
     return slice(s, 0, cut)
+}
+
+struct TextIntOpt {
+    ok: bool,
+    value: int
+}
+
+fn text_parse_int_opt(s: string) -> TextIntOpt {
+    // Two distinct fallbacks: a successful parse yields the same
+    // value both times, a failure yields each fallback, so
+    // equality is exactly "parsed" with no grammar of its own to
+    // drift from parse_int_or.
+    let a = parse_int_or(s, 0)
+    let b = parse_int_or(s, 1)
+    if a == b {
+        return TextIntOpt(true, a)
+    }
+    return TextIntOpt(false, 0)
 }
