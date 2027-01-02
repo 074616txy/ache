@@ -6446,6 +6446,10 @@ fn let_annotation_ty(let_node: int) -> int {
             ty = 2
         } else if ntext[annot] == "string" {
             ty = 3
+        } else {
+            // struct and enum names annotate like parameter
+            // types do; anything else stays unknown below
+            ty = type_of_name(ntext[annot])
         }
     } else if nkind[annot] == "array" && ntext[nchild[annot]] == "int" {
         ty = 6
@@ -6484,8 +6488,7 @@ fn check_annotation_match(let_node: int, annot_ty: int,
     }
     if (annot_ty == 14 || annot_ty == 15 || annot_ty == 16 ||
          annot_ty == 17 || annot_ty == 18 ||
-         (annot_ty == 7 &&
-          nkind[nnext[init]] == "typeapp")) && !empty_array {
+         annot_ty == 7 || annot_ty == 10) && !empty_array {
         let annot = nnext[init]
         let got = expr_type_name(init)
         if got != "" && (annot_ty == 16 || annot_ty == 17 || annot_ty == 18) &&
@@ -6494,14 +6497,14 @@ fn check_annotation_match(let_node: int, annot_ty: int,
             check_die("let annotation type mismatch:",
                       annotation_spelling(annot))
         }
-        if got != "" && annot_ty == 7 &&
+        if got != "" && (annot_ty == 7 || annot_ty == 10) &&
            got != annotation_spelling(annot) {
             check_node = annot
             check_die("let annotation type mismatch:",
                       annotation_spelling(annot))
         }
         if got != "" && annot_ty != 16 && annot_ty != 17 && annot_ty != 18 &&
-           annot_ty != 7 &&
+           annot_ty != 7 && annot_ty != 10 &&
            !opt_spelling_fits(got, annotation_spelling(annot)) {
             check_node = annot
             check_die("let annotation type mismatch:",
@@ -6548,7 +6551,8 @@ fn check_stmt(idx: int) {
         let ty = check_annotation_match(idx, annot_ty, infer(nchild[idx]))
         let mut tname = expr_type_name(nchild[idx])
         if annot_ty == 14 || annot_ty == 15 || annot_ty == 16 ||
-           annot_ty == 17 || annot_ty == 18 || annot_ty == 7 {
+           annot_ty == 17 || annot_ty == 18 || annot_ty == 7 ||
+           annot_ty == 10 {
             tname = annotation_spelling(nnext[nchild[idx]])
         }
         sym_add(ntext[idx], ty, tname, nflag[idx])
