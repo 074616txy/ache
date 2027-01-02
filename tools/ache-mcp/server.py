@@ -108,15 +108,29 @@ def run_limited(argv, stdin="", timeout=10, cwd=None,
                 "--ro-bind", "/lib", "/lib",
                 "--ro-bind", "/lib64", "/lib64",
                 "--size", str(64 << 20), "--tmpfs", "/tmp",
-                "--dev", "/dev",
+                "--dev", "/dev", "--proc", "/proc",
                 "--bind", cwd, "/work", "--chdir", "/work",
                 "--unshare-all", "--die-with-parent"] + extra + inner
         env["HOME"] = "/work"
         env["GOCACHE"] = "/work/.gocache"
         env["GOPATH"] = "/work/.gopath"
         env["GOTOOLCHAIN"] = "local"
-        if os.path.isdir("/usr/local/go"):
-            env["GOROOT"] = "/usr/local/go"
+        # A trimmed host go finds its tree through GOROOT or
+        # /proc/self/exe. Ask the host toolchain, and bind that
+        # tree when it lives outside the system dirs already
+        # visible in the sandbox.
+        if os.path.basename(exe) == "go":
+            try:
+                goroot = subprocess.check_output(
+                    [exe, "env", "GOROOT"], text=True,
+                    timeout=10).strip()
+            except (OSError, subprocess.SubprocessError):
+                goroot = ""
+            if goroot and os.path.isdir(goroot):
+                env["GOROOT"] = goroot
+                if not goroot.startswith(("/usr/", "/lib/", "/lib64/")) \
+                        and goroot not in ("/usr", "/lib", "/lib64"):
+                    argv[1:1] = ["--ro-bind", goroot, goroot]
         cwd = None
     t0 = time.perf_counter()
     with tempfile.TemporaryFile() as out_f, \
