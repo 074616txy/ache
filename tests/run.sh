@@ -16486,7 +16486,9 @@ budget_reject() {
 # the cap literal is spelled in each mirror main; drift is silent
 # without a guard, like the builtin-name guard at the top
 for f in compiler/lex.ache compiler/parse.ache compiler/check.ache compiler/emit.ache; do
-    [ "$(grep -c 'let mut cap = 4194304' $f)" -eq 1 ] || { echo "FAIL budget cap literal drift: $f"; exit 1; }
+    want=1
+    [ "$f" = compiler/lex.ache ] || want=2
+    [ "$(grep -c 'let mut cap = 4194304' $f)" -eq $want ] || { echo "FAIL budget cap literal drift: $f"; exit 1; }
 done
 budget_reject "seed lex /dev/zero" "/dev/zero: source too large (limit 4194304 bytes)" "$SEED" lex /dev/zero
 budget_reject "seed check /dev/zero" "/dev/zero: source too large (limit 4194304 bytes)" "$SEED" check /dev/zero
