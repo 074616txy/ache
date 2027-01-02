@@ -2176,6 +2176,7 @@ fn check_check_diff_corpus() {
     check_diff_generics()
     check_diff_named_traits()
     check_diff_patterns()
+    check_diff_named_defer()
     check_diag_golden()
     check_diff_interp()
 }
@@ -2596,6 +2597,38 @@ fn check_diff_patterns() {
     expect_rc("patterns-bad 14", 1,
         check_diff_source("patterns-bad 14", "fn main() { print(match Some(1) { Some(1 | 1) => 0, Some(_) => 1, None => 2 }) }\n"))
     print("PASS check_diff patterns corpus (proc_run)")
+fn check_diff_named_defer() {
+    // Defer fixtures from run.sh, in shell order:
+    // examples/defer.ache is already covered by the
+    // examples glob above, so its shell check_diff
+    // line is deleted without a duplicate here; the
+    // bad-program loop and the exit-order fixture
+    // move here with their verdicts pinned. Their
+    // emit_diff, parse/pack, build/run and
+    // expect_fail assertions stay in the shell.
+    expect_rc("defer-bad 1", 1,
+        check_diff_source("defer-bad 1", "fn f() -> Option[int] { defer { let x = Some(1)?; print(x) } return Some(2) }; fn main() { print(1) }\n"))
+    expect_rc("defer-bad 2", 1,
+        check_diff_source("defer-bad 2", "fn main() { while true { defer { break } } }\n"))
+    expect_rc("defer-bad 3", 1,
+        check_diff_source("defer-bad 3", "fn main() { while true { defer { continue } } }\n"))
+    expect_rc("defer-bad 4", 1,
+        check_diff_source("defer-bad 4", "fn main() { defer print(later); let later = 1 }\n"))
+    expect_rc("defer-bad 5", 1,
+        check_diff_source("defer-bad 5", "fn main() { let defer = 1 }\n"))
+    expect_rc("defer-bad 6", 1,
+        check_diff_source("defer-bad 6", "defer print(1); fn main() { }\n"))
+    expect_rc("defer-bad 7", 1,
+        check_diff_source("defer-bad 7", "fn main() { defer }\n"))
+    expect_rc("defer-bad 8", 1,
+        check_diff_source("defer-bad 8", "fn main() { let x = 1; defer { x = 2 } }\n"))
+    expect_rc("defer-bad 9", 1,
+        check_diff_source("defer-bad 9", "fn f() -> int { defer print(1) }; fn main() { print(f()) }\n"))
+    expect_rc("defer-bad 10", 1,
+        check_diff_source("defer-bad 10", "fn main() { print(match 1 { _ => defer print(1) }) }\n"))
+    expect_rc("defer-order", 0,
+        check_diff_source("defer-order", "fn fail() -> Option[int] {\n    defer print(\"fail defer\")\n    let none: Option[int] = None\n    let v = none?\n    return Some(v)\n}\nfn snap() -> int {\n    let mut x = 10\n    defer { x = 99; print(x) }\n    return x\n}\nfn nested() {\n    defer {\n        print(\"outer body\")\n        defer print(\"inner defer\")\n        print(\"outer end\")\n    }\n    print(\"nested main\")\n}\nfn lam() -> int {\n    let f = |y: int| -> int {\n        defer print(\"lam defer\")\n        return y + 1\n    }\n    defer print(\"fn defer\")\n    return f(41)\n}\nfn main() {\n    print(match fail() { Some(v) => v, None => -1 })\n    print(snap())\n    nested()\n    print(lam())\n}\n"))
+    print("PASS check_diff named defer corpus (proc_run)")
 }
 
 fn diag_golden(label: string, pos: string,
@@ -2778,6 +2811,8 @@ fn check_diag_golden() {
         "let g: int = []\nfn main() {\n    print(g)\n}\n")
     diag_golden("traits", "5:15",
         "trait Area { fn area(self: Self) -> int }\nstruct Other { x: int }\nfn show[T: Area](v: T) -> int { return v.area() }\nfn main() {\n    print(show(Other(1)))\n}\n")
+    diag_golden("defer", "1:21",
+        "fn main() { defer { return } }\n")
     print("PASS diag golden corpus (proc_run)")
 }
 
