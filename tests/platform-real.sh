@@ -646,6 +646,84 @@ EOF
             "$T/probe-win-proc$ext" 0 \
             "$T/want-win-proc.out" "$T/want.err")
         echo "PASS $t execution (proc_run PATH, exit, env, redirect, timeout)"
+
+        # arg/arg_count on real Windows, probed through
+        # proc_run: the parent reads its own argv (the
+        # child path the shell passed it), then launches
+        # the child with arguments proc_run must quote
+        # and the child's GetCommandLineA parse must
+        # return byte-identical -- a space, an empty
+        # argument, an embedded quote, backslashes
+        # before a quote and trailing, and a tab. The
+        # child also proves arg(0) is present and that
+        # a bare launch counts exactly one argument.
+        cat > "$T/probe-win-args-child.ache" <<'EOF'
+fn main() -> int {
+    print(len(arg(0)) > 0)
+    print(arg_count())
+    let mut i = 1
+    while i < arg_count() {
+        print("[" + arg(i) + "]")
+        i += 1
+    }
+    return 5
+}
+EOF
+        cat > "$T/probe-win-args.ache" <<'EOF'
+fn main() -> int {
+    print(arg_count())
+    print(arg(1))
+    print(proc_run([arg(1), "hello world", "",
+        "quote\"and\\back", "trailing\\", "tab\there"],
+        "", "", "", "", [], 0, 0))
+    print(proc_run([arg(1)], "", "", "", "", [], 0, 0))
+    return 0
+}
+EOF
+        $TO "$ACHE" build --target "$t" \
+            "$T/probe-win-args-child.ache" \
+            -o "$T/probe-win-args-child$ext"
+        $TO "$ACHE" build --target "$t" \
+            "$T/probe-win-args.ache" \
+            -o "$T/probe-win-args$ext"
+        printf '2\n./probe-win-args-child.exe\n1\n6\n[hello world]\n[]\n[quote"and\\back]\n[trailing\\]\n[tab\there]\n5\n1\n1\n5\n' \
+            > "$T/want-win-args.out"
+        rc=0
+        (cd "$T" && $TO "$T/probe-win-args$ext" \
+            "./probe-win-args-child$ext" \
+            < /dev/null > "$T/got.out" 2> "$T/got.err") \
+            || rc=$?
+        [ "$rc" -eq 0 ] || {
+            echo "FAIL $t probe-win-args rc=$rc"; exit 1; }
+        cmp "$T/want-win-args.out" "$T/got.out" || {
+            echo "FAIL $t probe-win-args stdout differs"
+            exit 1; }
+        cmp "$T/want.err" "$T/got.err" || {
+            echo "FAIL $t probe-win-args stderr differs"
+            exit 1; }
+        echo "PASS $t execution (arg/arg_count via proc_run round trip)"
+
+        # Past-the-end arg traps like the seed: prior
+        # stdout kept, message on stderr, exit 1.
+        cat > "$T/probe-win-arg-trap.ache" <<'EOF'
+fn main() -> int {
+    print("before")
+    print(arg(arg_count()))
+    print("after")
+    return 0
+}
+EOF
+        $TO "$ACHE" build --target "$t" \
+            "$T/probe-win-arg-trap.ache" \
+            -o "$T/probe-win-arg-trap$ext"
+        printf 'before\n' > "$T/want-win-arg-trap.out"
+        printf 'arg index out of bounds\n' \
+            > "$T/want-win-arg-trap.err"
+        check_run "$t probe-win-arg-trap" \
+            "$T/probe-win-arg-trap$ext" 1 \
+            "$T/want-win-arg-trap.out" \
+            "$T/want-win-arg-trap.err"
+        echo "PASS $t execution (arg trap keeps stdout, exits 1)"
     fi
 done
 

@@ -19,7 +19,7 @@ wrong machine.
 | Target | Output | Subset |
 | --- | --- | --- |
 | `linux-x86_64` | ELF64 executable | full native subset |
-| `windows-x86_64` | PE32+ executable | int/float/string/array/map/struct/enum/match/proc_run |
+| `windows-x86_64` | PE32+ executable | int/float/string/array/map/struct/enum/match/proc_run/arg/arg_count |
 | `macos-arm64` | Mach-O executable, ad-hoc signed | int/float/string/array/map/struct/enum/match/proc_run/host builtins (arg, env_get, file probes) |
 | `linux-arm64` | ELF64 executable | int/string/array/map/proc_run |
 | `wasm32-wasi` | WebAssembly module (WASI preview1) | int/string/array/map |
@@ -104,7 +104,12 @@ six-argument call, a large stack frame, and `proc_run`
 timeout) -- passed on
 real Windows x86_64 hardware (Windows 11, build
 26100, MSYS2/Git Bash host, 2027-01-02), proving loader
-acceptance for those probe binaries. That run does not
+acceptance for those probe binaries. The
+`arg`/`arg_count` probes added later -- a `proc_run`
+round trip whose child reads back a spaced, empty,
+quoted, backslashed and tabbed argv byte-identically,
+plus the past-the-end trap -- were likewise executed
+on that machine (2027-01-02). That run does not
 prove distribution readiness: the PE is unsigned (no
 Authenticode signature or publisher identity), and
 SmartScreen behaviour for a downloaded copy, installer

@@ -13902,7 +13902,11 @@ for src in \
     'fn main() { print(proc_run("x", "", "", "", "", [], 0, 0)) }' \
     'fn main() { print(proc_run(["x"], 1, "", "", "", [], 0, 0)) }' \
     'fn main() { print(proc_run(["x"], "", "", "", "", [1], 0, 0)) }' \
-    'fn main() { print(proc_run(["x"], "", "", "", "", [], "0", 0)) }'; do
+    'fn main() { print(proc_run(["x"], "", "", "", "", [], "0", 0)) }' \
+    'fn main() { print(arg()) }' \
+    'fn main() { print(arg(1, 2)) }' \
+    'fn main() { print(arg("x")) }' \
+    'fn main() { print(arg_count(1)) }'; do
     printf '%s\n' "$src" > "$T/ache-win-bad.ache"
     rc=0; "$T/ache-win" build --target windows-x86_64 \
         "$T/ache-win-bad.ache" -o "$T/ache-win-keep.exe" \
@@ -14346,6 +14350,100 @@ for needle in [b"PATH", b"NUL", b"/dev/null", b"cmd.exe"]:
 PYEOF
 else
     echo "SKIP win proc_run structural (python3 not found)"
+fi
+# arg/arg_count widen the subset the same opt-in way: a
+# program using them imports GetCommandLineA after the
+# base three (IAT 40 bytes) and carries the trap
+# message; combined with proc_run it appends after the
+# CreateProcessA set (18 names, IAT 152 bytes), so a
+# proc_run-only image keeps its exact imports above.
+cat > "$T/ache-win-args.ache" <<'EOF'
+fn main() -> int {
+    print(arg_count())
+    print(arg(0))
+    return 0
+}
+EOF
+$TO "$T/ache-win" build --target windows-x86_64 \
+    "$T/ache-win-args.ache" -o "$T/ache-win-args.exe"
+$TO "$T/ache-win" build --target windows-x86_64 \
+    "$T/ache-win-args.ache" -o "$T/ache-win-args2.exe"
+cmp "$T/ache-win-args.exe" "$T/ache-win-args2.exe"
+cat > "$T/ache-win-args-proc.ache" <<'EOF'
+fn main() -> int {
+    print(proc_run([arg(1), "hello world"], "", "", "",
+        "", [], 0, 0))
+    return 0
+}
+EOF
+$TO "$T/ache-win" build --target windows-x86_64 \
+    "$T/ache-win-args-proc.ache" \
+    -o "$T/ache-win-args-proc.exe"
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-win-args.exe" \
+    "$T/ache-win-args-proc.exe" <<'PYEOF' || { echo "FAIL win arg structure"; exit 1; }
+import struct, sys
+def imports(path):
+    d = open(path, "rb").read()
+    def u32(o): return struct.unpack_from("<I", d, o)[0]
+    def u64(o): return struct.unpack_from("<Q", d, o)[0]
+    pe = u32(0x3C); opt = pe + 24
+    dirs = [(u32(opt + 112 + 8*i), u32(opt + 116 + 8*i))
+            for i in range(16)]
+    secs = []
+    for i in range(4):
+        so = opt + 240 + 40 * i
+        secs.append((u32(so + 8), u32(so + 12),
+                     u32(so + 16), u32(so + 20)))
+    def rva_off(rva):
+        for vsize, va, raw, ptr in secs:
+            if va <= rva < va + max(vsize, raw):
+                return ptr + (rva - va)
+        raise SystemExit(f"{path}: RVA {rva:#x} unmapped")
+    def cstr(rva):
+        off = rva_off(rva)
+        end = d.find(b"\0", off, off + 256)
+        return d[off:end].decode("ascii", "strict")
+    off = rva_off(dirs[1][0])
+    oft, stamp, fwd, name_rva, ft = \
+        struct.unpack_from("<IIIII", d, off)
+    if cstr(name_rva) != "kernel32.dll":
+        raise SystemExit(f"{path}: DLL name")
+    names = []
+    ilt, iat = rva_off(oft), rva_off(ft)
+    for j in range(32):
+        v, w = u64(ilt + 8*j), u64(iat + 8*j)
+        if w != v:
+            raise SystemExit(f"{path}: ILT/IAT disagree")
+        if v == 0: break
+        names.append(cstr((v & 0x7FFFFFFF) + 2))
+    return d, dirs[12][1], names
+d, iat_size, names = imports(sys.argv[1])
+want = ["GetStdHandle", "WriteFile", "ExitProcess",
+        "GetCommandLineA"]
+if names != want:
+    raise SystemExit(f"arg imports {names}")
+if iat_size != 40:
+    raise SystemExit(f"arg IAT size {iat_size}, want 40")
+if b"arg index out of bounds\n" not in d:
+    raise SystemExit("arg trap message not in image")
+d, iat_size, names = imports(sys.argv[2])
+want = ["GetStdHandle", "WriteFile", "ExitProcess",
+        "CreateProcessA", "CreateFileA", "CloseHandle",
+        "GetLastError", "GetEnvironmentStringsA",
+        "FreeEnvironmentStringsA", "WaitForSingleObject",
+        "GetExitCodeProcess", "TerminateProcess",
+        "SetHandleInformation", "CreateJobObjectA",
+        "AssignProcessToJobObject", "TerminateJobObject",
+        "ResumeThread", "GetCommandLineA"]
+if names != want:
+    raise SystemExit(f"arg+proc imports {names}")
+if iat_size != 152:
+    raise SystemExit(
+        f"arg+proc IAT size {iat_size}, want 152")
+PYEOF
+else
+    echo "SKIP win arg structural (python3 not found)"
 fi
 echo "PASS windows target driver"
 # Mach-O writer: compiler/native/macho.ache lays out an arm64
