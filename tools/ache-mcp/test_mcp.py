@@ -2089,7 +2089,7 @@ def main():
                {"message": "error: unknown type 'map'"})
     assert exp["matched"] == "unknown type", exp
     blt = tool("list_builtins", {})
-    assert blt["count"] == 139 and "gcd" in blt["builtins"], blt
+    assert blt["count"] == 140 and "gcd" in blt["builtins"], blt
     assert "is_symlink" in blt["builtins"] and "file_mode" in blt["builtins"] and "set_file_mode" in blt["builtins"] and "umask_set" in blt["builtins"], blt
     assert "rlimit_get" in blt["builtins"] and "rlimit_set" in blt["builtins"], blt
     assert "peak_rss_bytes" in blt["builtins"] and "cpu_time_ms" in blt["builtins"], blt
