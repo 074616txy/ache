@@ -3228,6 +3228,8 @@ fn check_diff_clear_literal() {
         i += 1
     }
     pass("PASS check_diff clear/literal corpus (proc_run)")
+}
+
 // Middle check_diff slice of run.sh (sites 37-71
 // of the 107 remaining, in file order): the hex
 // negative-zero/trailing-ident reject sites, then
