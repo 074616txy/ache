@@ -4824,7 +4824,9 @@ static void check_subpattern_lit(int sub, int pt,
 static void check_subpattern(int sub, int pt,
                              const char *owner, size_t owner_n) {
     sub_binder_s = 0; sub_binder_n = 0;
-    sub_binder_ty = TY_UNKNOWN; sub_full = 0; sub_nkeys = 0;
+    sub_binder_ty = TY_UNKNOWN; sub_full = 0;
+    for (int i = 0; i < sub_nkeys; i++) free(sub_keys[i]);
+    sub_nkeys = 0;
     if (nodes[sub].kind == N_IDENT) {
         if (nodes[sub].n == 1 && nodes[sub].s[0] == '_') {
             sub_full = 1;
@@ -5576,8 +5578,10 @@ static void check_expr(int idx) {
                         free(arm_seen.slots[i]);
                     for (int i = 0; i < arm_full_set.cap; i++) {
                         char *k = arm_full_set.slots[i];
-                        if (k && !strset_has(&arm_seen, k))
-                            free(k);
+                        int shared = 0;
+                        for (int j = 0; j < arm_seen.cap; j++)
+                            if (arm_seen.slots[j] == k) shared = 1;
+                        if (k && !shared) free(k);
                     }
                 }
                 free(arm_seen.slots);
