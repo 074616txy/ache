@@ -11424,6 +11424,9 @@ fn main() -> int {
     print(map_get(m, "apple"))
     print(map_get(cloned, "apple"))
     print(len(map_keys(map_new())))
+    print(21990232555520)
+    print(str(5629499534213120))
+    print(-7036874417766400)
     return 7
 }
 EOF
@@ -11581,6 +11584,9 @@ cherry=1
 7
 99
 0
+21990232555520
+5629499534213120
+-7036874417766400
 EOF
     diff "$T/ache-wasm.expected" "$T/ache-wasm.out" || { echo "FAIL wasm node output"; exit 1; }
     [ "$(cat "$T/ache-wasm.err")" = "to stderr" ] || { echo "FAIL wasm node stderr"; exit 1; }
@@ -11598,6 +11604,7 @@ EOF
     for spec in \
         'fn main() -> int { let xs = [1, 2]; print(xs[5]); return 0 }|index out of bounds: 5 (len 2)' \
         'fn main() -> int { let xs = [1, 2]; print(xs[-1]); return 0 }|index out of bounds: -1 (len 2)' \
+        'fn main() -> int { let xs = [1, 2]; print(xs[21990232555520]); return 0 }|index out of bounds: 21990232555520 (len 2)' \
         'fn main() -> int { let mut xs = [1]; xs[1] = 2; return 0 }|index out of bounds' \
         'fn main() -> int { let mut xs = [1]; xs[3] += 2; return 0 }|index out of bounds: 3 (len 1)' \
         'fn main() -> int { print(slice("abc", 2, 9)); return 0 }|slice out of bounds' \
