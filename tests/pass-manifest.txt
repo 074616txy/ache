@@ -265,6 +265,16 @@ pass	tests/native.ache	PASS native lex/parse differential against seed (proc_run
 pass	tests/native.ache	PASS native bitwise compound assignment differential (proc_run)
 pass	tests/native.ache	PASS native deferred local loads (proc_run)
 pass	tests/native.ache	PASS native register compare (proc_run)
+pass	tests/native.ache	PASS native env_set/env_unset/cwd/chdir/pid (proc_run)
+pass	tests/native.ache	PASS native evaluation order (proc_run)
+pass	tests/native.ache	PASS native builtin arity (proc_run)
+pass	tests/native.ache	PASS native crypto and random_bytes (proc_run)
+pass	tests/native.ache	PASS native random_bytes length trap (proc_run)
+pass	tests/native.ache	PASS native env overlay marker byte (proc_run)
+pass	tests/native.ache	PASS native scoped arena (proc_run)
+pass	tests/native.ache	PASS native arena reuse after reset (proc_run)
+pass	tests/native.ache	PASS native simd dot short-array trap (proc_run)
+pass	tests/native.ache	PASS native simd dead function and huge start (proc_run)
 pass	tests/native.ache	PASS tests/native.ache shadow checks
 pass	tests/platform-real.ache	PASS platform-real probe builds
 conditional	tests/platform-real.ache	PASS platform-real execution (recursion, array, map, exit code)
@@ -285,8 +295,8 @@ count	tests/run.ache	21	expect_seed\(
 count	tests/run.ache	15	expect_seed_cli\(
 count	tests/run.ache	5	check_emit_one\(
 count	tests/native.ache	296	seed_reject\(
-count	tests/native.ache	48	probe_out\(
-count	tests/native.ache	48	probe_err\(
+count	tests/native.ache	60	probe_out\(
+count	tests/native.ache	60	probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	406	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	208	^[[:space:]]*emit_diff[[:space:]]

@@ -15,9 +15,11 @@
 // empty, int literal range, string match dedupe,
 // copy/alias, array slice and split/join groups, the
 // early file/try/kind/link/stat/write/lex-parse/
-// bitwise/deferred/register probe groups, the
-// no-toolchain cc-shim/strace group and the
-// closed-pipe finish group); the
+// bitwise/deferred/register, env/cwd,
+// evaluation-order, builtin-arity, crypto,
+// env-marker, scoped-arena, arena-reuse and SIMD
+// probe groups, the no-toolchain cc-shim/strace
+// group and the closed-pipe finish group); the
 // fixed-point group also remains in shell
 // as scaffolding, and the umask and
 // trap-only groups stay shell-only. Building this file
@@ -4300,6 +4302,321 @@ fn check_early_probe_groups() {
     pass("PASS native register compare (proc_run)")
 }
 
+// Mirror of the shell arity_reject: the native build
+// must reject with rc 1, empty stdout, no output or
+// temp file, and a stderr naming the wrong argument
+// count for the builtin.
+fn arity_reject(name: string, source: string) {
+    write_or_fail(scratch + "/arityprobe.ache", source)
+    remove_file(scratch + "/arityprobe.unsupported")
+    remove_file(scratch
+        + "/arityprobe.unsupported.ache-tmp")
+    let rc = bin_run(["build", "arityprobe.ache", "-o",
+        "arityprobe.unsupported"], "arityprobe.log")
+    expect_rc("native arity " + name, 1, rc)
+    expect_empty("native arity " + name + " stdout",
+        scratch + "/arityprobe.log")
+    expect_absent("native arity " + name + " output",
+        scratch + "/arityprobe.unsupported")
+    expect_absent("native arity " + name + " tmp",
+        scratch + "/arityprobe.unsupported.ache-tmp")
+    if!contains(read_file(scratch
+        + "/arityprobe.log.err"),
+        "wrong argument count for '" + name + "'") {
+        fail("FAIL native arity " + name + " stderr: "
+            + read_file(scratch
+                + "/arityprobe.log.err"))
+    }
+}
+
+// Late native.sh groups moved here: env mutation and
+// cwd, evaluation order, builtin arity rejections,
+// crypto/random_bytes, the env overlay marker byte,
+// scoped arena and arena reuse, and the SIMD dot
+// trap / dead-function probes. diff_probe keeps the
+// seed differential the shell run_probe had, and the
+// exact stdout/stderr pins are the shell transcripts.
+fn check_late_probe_groups() {
+    diff_probe("envproc",
+        "fn main() -> int {\n" +
+        "    print(env_get(\"ACHE_TEST_NEW\"))\n" +
+        "    print(env_set(\"ACHE_TEST_NEW\", \"one\"))\n" +
+        "    let before = env_get(\"ACHE_TEST_NEW\")\n" +
+        "    print(env_set(\"ACHE_TEST_NEW\", \"second\"))\n" +
+        "    print(before)\n" +
+        "    print(env_get(\"ACHE_TEST_NEW\"))\n" +
+        "    print(env_set(\"\", \"x\"))\n" +
+        "    print(env_set(\"A=B\", \"x\"))\n" +
+        "    print(env_unset(\"ACHE_TEST_NEW\"))\n" +
+        "    print(env_has(\"ACHE_TEST_NEW\"))\n" +
+        "    print(env_unset(\"ACHE_TEST_NEW\"))\n" +
+        "    print(pid() > 0)\n" +
+        "    print(pid() == pid())\n" +
+        "    print(len(cwd()) > 0)\n" +
+        "    print(chdir(\"/\"))\n" +
+        "    print(cwd())\n" +
+        "    print(chdir(\"/no-such-dir-xyz\"))\n" +
+        "    print(cwd())\n" +
+        "    return 0\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    probe_out("envproc", "\n1\n1\none\nsecond\n0\n0\n1\n0\n1\n1\n1\n1\n1\n/\n0\n/\n")
+    probe_err("envproc", "")
+    pass("PASS native env_set/env_unset/cwd/chdir/pid (proc_run)")
+    // Evaluation order is left to right: call
+    // arguments, binary operands, array elements and
+    // index operands stage in source order,
+    // short-circuit skips the right side, compound
+    // assignment reads the old value first, and a
+    // target captured before a reseating argument
+    // keeps the old array. Plain index assignment
+    // bounds-checks after the right side (it may grow
+    // the array); compound reads the old element
+    // first and traps before the right side runs.
+    diff_probe("evalorder",
+        "let mut n = 0\n" +
+        "let mut x = 10\n" +
+        "let mut xs = [10, 20]\n" +
+        "fn next() -> int { n = n + 1; return n }\n" +
+        "fn pair(a: int, b: int) -> int { return a * 10 + b }\n" +
+        "fn bump() -> int { x = 99; return 1 }\n" +
+        "fn reseat() -> int { xs = [99, 99]; return 0 }\n" +
+        "fn main() {\n" +
+        "    print(pair(next(), next()))\n" +
+        "    let ys = [next(), next(), next()]\n" +
+        "    print(ys[0] * 100 + ys[1] * 10 + ys[2])\n" +
+        "    print(pair(x, bump()))\n" +
+        "    print(x + bump())\n" +
+        "    print(next() * 10 + next())\n" +
+        "    print(true || bump() == 1)\n" +
+        "    print(xs[reseat()])\n" +
+        "    let mut zs = [1]\n" +
+        "    push(zs, reseat())\n" +
+        "    print(len(zs))\n" +
+        "    print(zs[1])\n" +
+        "    let mut ws = [10, 20]\n" +
+        "    ws[0] += bump()\n" +
+        "    print(ws[0])\n" +
+        "    print(slice(\"abcdef\", next() - 7, next() - 4))\n" +
+        "    for i in x..x + 2 { print(i) }\n" +
+        "    print(\"out\")\n" +
+        "    eprint(\"err\")\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    probe_out("evalorder", "12\n345\n101\n100\n67\n1\n10\n2\n0\n11\nbcde\n99\n100\nout\n")
+    probe_err("evalorder", "err\n")
+    diff_probe("evalgrow",
+        "let mut xs = [1]\n" +
+        "fn grow() -> int { push(xs, 2); return 7 }\n" +
+        "fn main() { xs[1] = grow(); print(xs[1]) }\n",
+        0, ["PATH=/none"])
+    probe_out("evalgrow", "7\n")
+    probe_err("evalgrow", "")
+    diff_probe("evaltrap-compound",
+        "fn t(v: int) -> int { print(v); return v }\n" +
+        "fn main() { let mut xs = [1, 2]; xs[5] += t(7); print(99) }\n",
+        1, ["PATH=/none"])
+    probe_out("evaltrap-compound", "")
+    probe_err("evaltrap-compound", "index out of bounds: 5 (len 2)\n")
+    diff_probe("evaltrap-plain",
+        "fn t(v: int) -> int { print(v); return v }\n" +
+        "fn main() { let mut xs = [1, 2]; xs[5] = t(7); print(99) }\n",
+        1, ["PATH=/none"])
+    probe_out("evaltrap-plain", "7\n")
+    probe_err("evaltrap-plain", "index out of bounds: 5 (len 2)\n")
+    pass("PASS native evaluation order (proc_run)")
+    // Wrong-arity builtin calls reject at compile
+    // time instead of staging garbage registers or
+    // dropping arguments: rc 1, empty stdout, no
+    // output or temp file, and the diagnostic names
+    // the builtin, as the shell arity_reject held.
+    arity_reject("push", "fn main() { let mut xs = [1, 2]; push(xs); print(len(xs)) }\n")
+    arity_reject("print", "fn main() { print(1, 2) }\n")
+    arity_reject("slice", "fn main() { print(slice(\"abcdef\", 1)) }\n")
+    arity_reject("arg_count", "fn main() { print(arg_count(1)) }\n")
+    arity_reject("exit", "fn main() { exit() }\n")
+    pass("PASS native builtin arity (proc_run)")
+    // std/crypto natively: RFC 8439 vector,
+    // seal/open round-trip with real randomness
+    // (properties only, so the differential stays
+    // deterministic), and random_bytes shape.
+    diff_probe("crypto",
+        read_file(join_path("std/crypto.ache")) +
+        "\n" +
+        "\n" +
+        "fn main() -> int {\n" +
+        "    let key = crypto_hex_decode(\"808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f\")\n" +
+        "    let nonce = crypto_hex_decode(\"070000004041424344454647\")\n" +
+        "    let pt = to_bytes(\"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.\")\n" +
+        "    let aad = crypto_hex_decode(\"50515253c0c1c2c3c4c5c6c7\")\n" +
+        "    print(crypto_hex_encode(crypto_chacha20poly1305_encrypt(key, nonce, pt, aad)))\n" +
+        "    let k2 = crypto_generate_key()\n" +
+        "    print(len(k2))\n" +
+        "    let blob = crypto_seal(k2, to_bytes(\"hello ache\"), to_bytes(\"ctx\"))\n" +
+        "    print(len(blob))\n" +
+        "    print(from_bytes(crypto_open(k2, blob, to_bytes(\"ctx\"))))\n" +
+        "    let xs = random_bytes(1000)\n" +
+        "    print(len(xs))\n" +
+        "    let mut bad = 0\n" +
+        "    let mut i = 0\n" +
+        "    while i < len(xs) {\n" +
+        "        if xs[i] < 0 || xs[i] > 255 {\n" +
+        "            bad += 1\n" +
+        "        }\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(bad)\n" +
+        "    print(len(random_bytes(0)))\n" +
+        "    return 0\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    probe_out("crypto", "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691\n" +
+        "32\n51\nhello ache\n1000\n0\n0\n")
+    probe_err("crypto", "")
+    pass("PASS native crypto and random_bytes (proc_run)")
+    diff_probe("cryptobad",
+        "fn main() -> int {\n" +
+        "    print(len(random_bytes(-1)))\n" +
+        "    return 0\n" +
+        "}\n",
+        1, ["PATH=/none"])
+    probe_out("cryptobad", "")
+    probe_err("cryptobad", "random_bytes: length out of range\n")
+    pass("PASS native random_bytes length trap (proc_run)")
+    // A name containing the overlay marker byte must
+    // not unset (or hide) its prefix variable.
+    diff_probe("envmarker",
+        "fn main() -> int {\n" +
+        "    let weird = \"ACHE_MARK\" + chr(1) + \"B\"\n" +
+        "    print(env_set(\"ACHE_MARK\", \"real\"))\n" +
+        "    print(env_unset(weird))\n" +
+        "    print(env_has(\"ACHE_MARK\"))\n" +
+        "    print(env_get(\"ACHE_MARK\"))\n" +
+        "    print(env_set(weird, \"odd\"))\n" +
+        "    print(env_get(\"ACHE_MARK\"))\n" +
+        "    print(env_get(weird))\n" +
+        "    print(env_unset(\"ACHE_MARK\"))\n" +
+        "    print(env_get(weird))\n" +
+        "    return 0\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    probe_out("envmarker", "1\n1\n1\nreal\n1\nreal\nodd\n1\nodd\n")
+    probe_err("envmarker", "")
+    pass("PASS native env overlay marker byte (proc_run)")
+    // Scoped arena: mark/reset/promote, nested marks,
+    // containers born in a region, and a promoted
+    // string surviving resets in a loop. The mark
+    // value itself is never printed.
+    diff_probe("arena",
+        "fn main() {\n" +
+        "    let mut keep = \"\"\n" +
+        "    let mut total = 0\n" +
+        "    let mut i = 0\n" +
+        "    while i < 100 {\n" +
+        "        let m = arena_mark()\n" +
+        "        let buf = repeat(\"x\", 4096)\n" +
+        "        total += byte_at(buf, 4095)\n" +
+        "        if i == 42 {\n" +
+        "            keep = arena_promote(\"kept-\" + str(i))\n" +
+        "        }\n" +
+        "        arena_reset(m)\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(keep)\n" +
+        "    print(total)\n" +
+        "    let outer = arena_mark()\n" +
+        "    let a = repeat(\"a\", 100)\n" +
+        "    let inner = arena_mark()\n" +
+        "    let b = repeat(\"b\", 100)\n" +
+        "    print(len(a) + len(b))\n" +
+        "    arena_reset(inner)\n" +
+        "    print(len(a))\n" +
+        "    arena_reset(outer)\n" +
+        "    let m2 = arena_mark()\n" +
+        "    let mut xs = [1, 2, 3]\n" +
+        "    push(xs, 4)\n" +
+        "    let mut mp = map_new()\n" +
+        "    map_set(mp, \"k\" + str(7), 9)\n" +
+        "    print(xs[3] + map_get(mp, \"k7\"))\n" +
+        "    arena_reset(m2)\n" +
+        "    print(\"done\")\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    probe_out("arena", "kept-42\n12000\n200\n100\n13\ndone\n")
+    probe_err("arena", "")
+    pass("PASS native scoped arena (proc_run)")
+    // A map created after a reset reuses dirty arena
+    // memory; its key slots must still read as empty,
+    // and a string at a recycled address must not
+    // inherit a stale cached length or hash.
+    diff_probe("arenareuse",
+        "fn main() {\n" +
+        "    let mut i = 0\n" +
+        "    while i < 50 {\n" +
+        "        let m = arena_mark()\n" +
+        "        let s = repeat(\"y\", 100 + i)\n" +
+        "        print(len(s))\n" +
+        "        arena_reset(m)\n" +
+        "        let m2 = arena_mark()\n" +
+        "        let mut mp = map_new()\n" +
+        "        map_set(mp, \"key\" + str(i), i)\n" +
+        "        print(map_get(mp, \"key\" + str(i)) + map_len(mp))\n" +
+        "        let t = repeat(\"z\", 7)\n" +
+        "        print(len(t))\n" +
+        "        arena_reset(m2)\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    let mut reuse_want = ""
+    let mut ri = 0
+    while ri < 50 {
+        reuse_want += str(100 + ri) + "\n" +
+            str(ri + 1) + "\n7\n"
+        ri += 1
+    }
+    probe_out("arenareuse", reuse_want)
+    probe_err("arenareuse", "")
+    pass("PASS native arena reuse after reset (proc_run)")
+    // SIMD dot with a short second array traps exactly
+    // like the scalar loop: same index, same length,
+    // prior stdout kept.
+    diff_probe("simddottrap",
+        "fn main() -> int {\n" +
+        "    let xs = [1, 2, 3, 4, 5]\n" +
+        "    let ys = [10, 20]\n" +
+        "    let mut s = 0\n" +
+        "    print(\"before\")\n" +
+        "    for j in 0..len(xs) { s += xs[j] * ys[j] }\n" +
+        "    print(s)\n" +
+        "    return 0\n" +
+        "}\n",
+        1, ["PATH=/none"])
+    probe_out("simddottrap", "before\n")
+    probe_err("simddottrap", "index out of bounds: 2 (len 2)\n")
+    pass("PASS native simd dot short-array trap (proc_run)")
+    // A SIMD loop in a dead function must not leave the
+    // helpers half-needed, and a huge range start
+    // keeps the scalar loop.
+    diff_probe("simddead",
+        "fn dead(xs: [int]) -> int {\n" +
+        "    let mut s = 0\n" +
+        "    for j in 0..len(xs) { s += xs[j] * xs[j] }\n" +
+        "    return s\n" +
+        "}\n" +
+        "fn main() -> int {\n" +
+        "    let xs = [1, 2, 3]\n" +
+        "    let mut s = 9\n" +
+        "    for j in 4294967296..len(xs) { s += xs[j] }\n" +
+        "    print(s)\n" +
+        "    return 0\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    probe_out("simddead", "9\n")
+    probe_err("simddead", "")
+    pass("PASS native simd dead function and huge start (proc_run)")
+}
+
 fn main() {
     if arg_count() > 4 {
         eprint("usage: native [repo-root] [seed] [scratch]")
@@ -4369,6 +4686,7 @@ fn main() {
     check_moved_probe_groups()
     check_closed_pipe()
     check_early_probe_groups()
+    check_late_probe_groups()
     // Exact size, so a dropped case or group fails
     // here instead of shrinking the corpus. Bump when
     // adding cases.
@@ -4376,9 +4694,9 @@ fn main() {
         fail("FAIL seed_reject corpus size "
             + str(seed_reject_count) + " want 295")
     }
-    if pass_count != 57 {
+    if pass_count != 67 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 57")
+            + " want 67")
     }
     print("PASS tests/native.ache shadow checks")
 }
