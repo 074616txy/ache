@@ -6988,6 +6988,18 @@ emit_diff "$T/ache-reject.ache"
 reject "mutable alias call assignment" 'fn make() -> [int] { return [1] } fn main() { let mut xs = [0]; xs = make(); push(xs, 2) }'
 check_diff "$T/ache-reject.ache"
 emit_diff "$T/ache-reject.ache"
+reject "mutable alias await result" 'let G = [1]; async fn make() -> [int] { return G } fn main() { let mut xs = await make(); push(xs, 2) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias await assignment" 'let G = [1]; async fn make() -> [int] { return G } fn main() { let mut xs = [0]; xs = await make(); push(xs, 2) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias await struct result" 'struct Bag { xs: [int] } let G = [1]; async fn make() -> Bag { return Bag(G) } fn main() { let mut b = await make(); push(b.xs, 2) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
+reject "mutable alias await map result" 'let G = map_new(); async fn make() -> map[string,int] { return G } fn main() { let mut m = await make(); map_set(m, "k", 1) }'
+check_diff "$T/ache-reject.ache"
+emit_diff "$T/ache-reject.ache"
 # native backend: compiler/elf.ache encodes x86-64 itself (labels
 # with rel32 fixups), lays out an ELF64 executable around the code
 # (no cc/as/ld) and writes it with write_bytes. The demo program

@@ -276,7 +276,7 @@ conditional	tests/platform-real.ache	PASS platform-real execution (large stack f
 conditional	tests/platform-real.ache	PASS platform-real execution (deep recursion 100000, stack reserve)
 conditional	tests/platform-real.ache	PASS platform-real execution (arg trap keeps stdout, exits 1)
 pass	tests/platform-real.ache	PASS tests/platform-real.ache shadow checks
-count	tests/run.ache	395	add_reject\(
+count	tests/run.ache	399	add_reject\(
 count	tests/run.ache	92	check_diff_source\(
 count	tests/run.ache	21	expect_seed\(
 count	tests/run.ache	15	expect_seed_cli\(
@@ -284,9 +284,9 @@ count	tests/run.ache	5	check_emit_one\(
 count	tests/native.ache	296	seed_reject\(
 count	tests/native.ache	35	probe_out\(
 count	tests/native.ache	35	probe_err\(
-count	tests/run.sh	393	^reject[[:space:]]
-count	tests/run.sh	500	^[[:space:]]*check_diff[[:space:]]
-count	tests/run.sh	247	^[[:space:]]*emit_diff[[:space:]]
+count	tests/run.sh	397	^reject[[:space:]]
+count	tests/run.sh	504	^[[:space:]]*check_diff[[:space:]]
+count	tests/run.sh	251	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	79	^[[:space:]]*diag_golden\(
 count	tests/native.sh	47	^run_probe[[:space:]]
 count	tests/native.sh	99	^[a-z_]+_(probe|reject|trap)[[:space:]]

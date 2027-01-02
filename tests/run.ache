@@ -1518,6 +1518,14 @@ fn reject_cases_5() {
         "enum E { V([int]), N } fn main() { let e = E.V([1]); let mut xs = match e { E.V(ys) => ys, E.N => [0] } push(xs, 2) }", true)
     add_reject("mutable alias call assignment",
         "fn make() -> [int] { return [1] } fn main() { let mut xs = [0]; xs = make(); push(xs, 2) }", true)
+    add_reject("mutable alias await result",
+        "let G = [1]; async fn make() -> [int] { return G } fn main() { let mut xs = await make(); push(xs, 2) }", true)
+    add_reject("mutable alias await assignment",
+        "let G = [1]; async fn make() -> [int] { return G } fn main() { let mut xs = [0]; xs = await make(); push(xs, 2) }", true)
+    add_reject("mutable alias await struct result",
+        "struct Bag { xs: [int] } let G = [1]; async fn make() -> Bag { return Bag(G) } fn main() { let mut b = await make(); push(b.xs, 2) }", true)
+    add_reject("mutable alias await map result",
+        "let G = map_new(); async fn make() -> map[string,int] { return G } fn main() { let mut m = await make(); map_set(m, \"k\", 1) }", true)
     add_reject("contains int array string value",
         "fn main() { let xs = [1, 2]; print(contains(xs, \"a\")) }", true)
     add_reject("index_of string array int value",
