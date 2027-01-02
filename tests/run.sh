@@ -15033,7 +15033,7 @@ EOF
         [ $rc -eq 1 ] || { echo "FAIL linux trap [$src] rc=$rc"; cat "$T/ache-linux.err"; exit 1; }
         [ "$(cat "$T/ache-linux.err")" = "$want" ] || { echo "FAIL linux trap [$src] message"; cat "$T/ache-linux.err"; exit 1; }
     done
-    printf 'fn main() { let mut i = 0 while i < 100000 { print(i) i += 1 } }\n' \
+    printf 'fn main() { let mut i = 0; while i < 100000 { print(i); i += 1 } }\n' \
         > "$T/ache-linux-spam.ache"
     $TO "$T/ache-linux" build --target linux-arm64 \
         "$T/ache-linux-spam.ache" -o "$T/ache-linux-spam" --force
