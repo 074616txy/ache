@@ -88,12 +88,34 @@ def run_limited(argv, stdin="", timeout=10, cwd=None,
                 inner.append("/work/" + os.path.relpath(a, cwd))
             else:
                 inner.append(a)
+        extra = []
+        exe = os.path.realpath(argv[0]) if argv else ""
+        if argv and os.path.isabs(argv[0]) and \
+                os.path.exists(exe) and not argv[0].startswith(
+                    cwd + os.sep):
+            # A symlink into the system dirs still needs its
+            # real path: the link itself may live under /tmp,
+            # which the sandbox replaces.
+            inner[0] = exe
+        if os.path.isabs(exe) and os.path.exists(exe) and not (
+                exe.startswith(("/usr/", "/lib/", "/lib64/"))
+                or exe.startswith(cwd + os.sep)):
+            # Toolchain outside the system dirs (venv python,
+            # nvm node, /opt go): bind its prefix read-only at
+            # the same path or exec fails inside the sandbox.
+            root = os.path.dirname(exe)
+            if os.path.basename(root) == "bin":
+                root = os.path.dirname(root)
+            if root not in ("/", os.path.expanduser("~")):
+                extra = ["--ro-bind", root, root]
+                inner[0] = exe
         argv = [bwrap, "--ro-bind", "/usr", "/usr",
                 "--ro-bind", "/lib", "/lib",
                 "--ro-bind", "/lib64", "/lib64",
-                "--tmpfs", "/tmp", "--dev", "/dev",
+                "--size", str(64 << 20), "--tmpfs", "/tmp",
+                "--dev", "/dev",
                 "--bind", cwd, "/work", "--chdir", "/work",
-                "--unshare-all", "--die-with-parent"] + inner
+                "--unshare-all", "--die-with-parent"] + extra + inner
         env["HOME"] = "/work"
         env["GOCACHE"] = "/work/.gocache"
         env["GOPATH"] = "/work/.gopath"
@@ -161,7 +183,12 @@ def tool_convert_library(a):
         convert = convert_c
     else:
         convert = convert_python
-    r = convert(code, a.get("name") or "library")
+    try:
+        r = convert(code, a.get("name") or "library")
+    except (UnicodeEncodeError, RecursionError) as e:
+        return {"ok": False, "ache_code": None, "diagnostics": [{
+            "line": 0, "code": "unconvertible-source",
+            "message": "%s: %s" % (type(e).__name__, e)}]}
     r["convert_ms"] = round((time.perf_counter() - t0) * 1000, 1)
     r["source_bytes"] = len(code.encode())
     r["ache_bytes"] = len((r["ache_code"] or "").encode())
@@ -614,6 +641,9 @@ TOOL_MAP = {t[0]: t[4] for t in TOOLS}
 
 
 def handle(msg):
+    if not isinstance(msg, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {
+            "code": -32600, "message": "invalid request"}}
     method = msg.get("method")
     mid = msg.get("id")
     if method == "initialize":
@@ -632,9 +662,13 @@ def handle(msg):
                              "required": req}}
             for name, desc, props, req, _ in TOOLS]}}
     if method == "tools/call":
-        params = msg.get("params") or {}
+        params = msg.get("params")
+        if not isinstance(params, dict):
+            params = {}
         name = params.get("name")
-        args = params.get("arguments") or {}
+        args = params.get("arguments")
+        if not isinstance(args, dict):
+            args = {}
         fn = TOOL_MAP.get(name)
         if fn is None:
             return {"jsonrpc": "2.0", "id": mid, "error": {
