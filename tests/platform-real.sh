@@ -328,9 +328,6 @@ for t in $will_run; do
     [ "$first" = "0" ] || {
         echo "FAIL $t closed pipe first line [$first]"; exit 1; }
     case "$t/$pipe_rc" in
-        windows-x86_64/0|windows-x86_64/2|windows-x86_64/141)
-            # Windows outcome not yet pinned on hardware.
-            ;;
         */141)
             [ ! -s "$T/pipe.err" ] || {
                 echo "FAIL $t closed pipe stderr not empty"
@@ -415,6 +412,54 @@ EOF
     fi
 
     if [ "$t" = "windows-x86_64" ]; then
+        # Aggregate subset without a global initializer
+        # (the windows subset rejects those): struct,
+        # enum with float payload, match, float printing
+        # through the spliced runtime, six arguments and
+        # a float loop. print(1.5) exercises join inside
+        # str_float, whose byte store through r14 once
+        # encoded as [rsi] for lack of REX.B and crashed
+        # on real hardware while structural tests passed.
+        cat > "$T/probe-win-agg.ache" <<'EOF'
+struct P {
+    x: int,
+    y: int
+}
+enum Shape {
+    Circle(float),
+    Square(float),
+    Point
+}
+fn area(s: Shape) -> float {
+    return match s {
+        Shape.Circle(r) => 3.0 * r * r,
+        Shape.Square(side) => side * side,
+        Shape.Point => 0.0
+    }
+}
+fn sum6(a: int, b: int, c: int, d: int, e: int, f: int) -> int {
+    return a + b + c + d + e + f
+}
+fn main() -> int {
+    let p = P(3, 4)
+    print(sum6(1, 2, 3, 4, 5, 6))
+    print(p.x * p.y)
+    print(1.5)
+    print(area(Shape.Circle(2.0)))
+    print(area(Shape.Square(3.0)))
+    print(area(Shape.Point))
+    print(join(["a", "b"], "-"))
+    return 3
+}
+EOF
+        $TO "$ACHE" build --target "$t" "$T/probe-win-agg.ache" \
+            -o "$T/probe-win-agg$ext"
+        printf '21\n12\n1.5\n12.0\n9.0\n0.0\na-b\n' \
+            > "$T/want-win-agg.out"
+        check_run "$t probe-win-agg" "$T/probe-win-agg$ext" 3 \
+            "$T/want-win-agg.out" "$T/want.err"
+        echo "PASS $t execution (struct, enum float payload, match, float print, six args, join)"
+
         # A frame larger than one page whose first touch
         # is at the frame bottom: the lets sit in a
         # never-taken branch, so they are counted into
@@ -423,9 +468,8 @@ EOF
         # lets would touch each page in order and mask a
         # missing stack probe. The Windows x64 ABI
         # requires probing for fixed frames over a page;
-        # until that lands this is a strict XFAIL: a
-        # crash is reported, an unexpected pass fails so
-        # the gate gets promoted instead of going stale.
+        # the probe loop and .pdata/.xdata unwind tables
+        # are verified here on real hardware.
         {
             echo 'fn wide(n: int) -> int {'
             echo '    if n == 999999 {'
@@ -447,15 +491,10 @@ EOF
         } > "$T/probe-wide.ache"
         $TO "$ACHE" build --target "$t" \
             "$T/probe-wide.ache" -o "$T/probe-wide$ext"
-        rc=0
-        $TO "$T/probe-wide$ext" < /dev/null \
-            > "$T/wide.out" 2> "$T/wide.err" || rc=$?
-        if [ "$rc" -eq 7 ] && \
-           printf 'before\n12345\n7\n' | cmp -s - "$T/wide.out"; then
-            echo "FAIL $t large stack frame XPASS (promote XFAIL to PASS)"
-            exit 1
-        fi
-        echo "XFAIL $t large stack frame (rc=$rc, stack probing not yet landed)"
+        printf 'before\n12345\n7\n' > "$T/want-wide.out"
+        check_run "$t probe-wide" "$T/probe-wide$ext" 7 \
+            "$T/want-wide.out" "$T/want.err"
+        echo "PASS $t execution (large stack frame, probing)"
     fi
 done
 
