@@ -3296,7 +3296,7 @@ fn builtin_ret(name: string) -> int {
     if name == "len" || name == "arg_count" || name == "byte_at" || name == "pid" ||
        name == "map_len" || name == "map_get" || name == "map_get_or" || name == "parse_int" || name == "parse_int_or" ||
        name == "now_ms" || name == "monotonic_ms" || name == "file_size" ||
-       name == "file_mode" ||
+       name == "file_mode" || name == "umask_set" ||
        name == "index_of" || name == "last_index_of" ||
        name == "index_of_from" || name == "count" ||
        name == "to_int" || name == "gcd" || name == "lcm" ||
@@ -5278,7 +5278,8 @@ fn is_reserved(name: string) -> bool {
                  "remove_file",
                  "rename_file", "copy_file", "copy", "map_values",
                  "read_bytes", "remove_dir", "random_bytes", "arena_mark",
-                 "arena_reset", "arena_promote", "send", "recv", "close", "proc_run"]
+                 "arena_reset", "arena_promote", "send", "recv", "close", "proc_run",
+                 "umask_set"]
     for n in names {
         if n == name {
             return true
@@ -6040,6 +6041,7 @@ fn builtin_arity(name: string) -> int {
        name == "random_bytes" || name == "arena_reset" ||
        name == "arena_promote" ||
        name == "remove_dir" || name == "file_readable" || name == "is_symlink" || name == "file_mode" ||
+       name == "umask_set" ||
        name == "is_digit" || name == "is_alpha" || name == "is_space" ||
        name == "is_upper" || name == "is_lower" ||
        name == "is_hex_digit" ||
@@ -6127,7 +6129,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "is_space" || name == "is_upper" || name == "is_lower" ||
        name == "is_hex_digit" || name == "to_float" ||
        name == "is_space" || name == "is_alnum" || name == "pow_int" ||
-       name == "random_bytes" || name == "arena_reset" {
+       name == "random_bytes" || name == "arena_reset" ||
+       name == "umask_set" {
         return 0
     }
     if name == "str_float" || name == "is_nan" || name == "is_inf" ||
@@ -11855,7 +11858,8 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "copy_file" || name == "read_bytes" ||
            name == "random_bytes" || name == "remove_dir" ||
            name == "arena_mark" || name == "arena_reset" ||
-           name == "arena_promote" || name == "proc_run"
+           name == "arena_promote" || name == "proc_run" ||
+           name == "umask_set"
 }
 
 fn gen_call(idx: int) {
@@ -16284,6 +16288,13 @@ fn emit_prelude() {
     w("}\n")
     w("static __attribute__((unused)) bool ache_set_file_mode(const char* path, int64_t mode) {\n")
     w("  return chmod(path, (mode_t)mode) == 0;\n")
+    w("}\n")
+    w("/* umask_set(mask) sets the process file-creation mask and\n")
+    w("   returns the previous one; a mask outside 0..0777 traps\n")
+    w("   with exit 1, like random_bytes on a bad length. */\n")
+    w("static __attribute__((unused)) int64_t ache_umask_set(int64_t mask) {\n")
+    w("  if (mask < 0 || mask > 0777) { fflush(stdout); fprintf(stderr, \"umask_set: mask out of range\\n\"); exit(1); }\n")
+    w("  return (int64_t)umask((mode_t)mask);\n")
     w("}\n")
     w("/* mkdir creates a single directory level (false if it already\n")
     w("   exists or the parent is missing); remove_file unlinks a file\n")

@@ -4096,7 +4096,7 @@ fn builtin_ret(name: string) -> int {
     if name == "len" || name == "arg_count" || name == "byte_at" || name == "pid" ||
        name == "map_len" || name == "map_get" || name == "map_get_or" || name == "parse_int" || name == "parse_int_or" ||
        name == "now_ms" || name == "monotonic_ms" || name == "file_size" ||
-       name == "file_mode" ||
+       name == "file_mode" || name == "umask_set" ||
        name == "index_of" || name == "last_index_of" ||
        name == "index_of_from" || name == "count" ||
        name == "to_int" || name == "gcd" || name == "lcm" ||
@@ -6079,7 +6079,8 @@ fn is_reserved(name: string) -> bool {
                  "remove_file",
                  "rename_file", "copy_file", "copy", "map_values",
                  "read_bytes", "remove_dir", "random_bytes", "arena_mark",
-                 "arena_reset", "arena_promote", "send", "recv", "close", "proc_run"]
+                 "arena_reset", "arena_promote", "send", "recv", "close", "proc_run",
+                 "umask_set"]
     for n in names {
         map_set(reserved_idx, n, 1)
     }
@@ -6839,6 +6840,7 @@ fn builtin_arity(name: string) -> int {
        name == "random_bytes" || name == "arena_reset" ||
        name == "arena_promote" ||
        name == "remove_dir" || name == "file_readable" || name == "is_symlink" || name == "file_mode" ||
+       name == "umask_set" ||
        name == "is_digit" || name == "is_alpha" || name == "is_space" ||
        name == "is_upper" || name == "is_lower" ||
        name == "is_hex_digit" ||
@@ -6926,7 +6928,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "is_space" || name == "is_upper" || name == "is_lower" ||
        name == "is_hex_digit" || name == "to_float" ||
        name == "is_space" || name == "is_alnum" || name == "pow_int" ||
-       name == "random_bytes" || name == "arena_reset" {
+       name == "random_bytes" || name == "arena_reset" ||
+       name == "umask_set" {
         return 0
     }
     if name == "str_float" || name == "is_nan" || name == "is_inf" ||
