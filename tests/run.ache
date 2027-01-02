@@ -2605,6 +2605,7 @@ fn check_diff_patterns() {
     expect_rc("patterns-bad 14", 1,
         check_diff_source("patterns-bad 14", "fn main() { print(match Some(1) { Some(1 | 1) => 0, Some(_) => 1, None => 2 }) }\n"))
     print("PASS check_diff patterns corpus (proc_run)")
+}
 fn check_diff_named_defer() {
     // Defer fixtures from run.sh, in shell order:
     // examples/defer.ache is already covered by the
@@ -2637,6 +2638,7 @@ fn check_diff_named_defer() {
     expect_rc("defer-order", 0,
         check_diff_source("defer-order", "fn fail() -> Option[int] {\n    defer print(\"fail defer\")\n    let none: Option[int] = None\n    let v = none?\n    return Some(v)\n}\nfn snap() -> int {\n    let mut x = 10\n    defer { x = 99; print(x) }\n    return x\n}\nfn nested() {\n    defer {\n        print(\"outer body\")\n        defer print(\"inner defer\")\n        print(\"outer end\")\n    }\n    print(\"nested main\")\n}\nfn lam() -> int {\n    let f = |y: int| -> int {\n        defer print(\"lam defer\")\n        return y + 1\n    }\n    defer print(\"fn defer\")\n    return f(41)\n}\nfn main() {\n    print(match fail() { Some(v) => v, None => -1 })\n    print(snap())\n    nested()\n    print(lam())\n}\n"))
     print("PASS check_diff named defer corpus (proc_run)")
+}
 fn check_diff_named_async() {
     // Async, Future, channel and timer fixtures from
     // run.sh, in shell order, with the async and chan
