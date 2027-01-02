@@ -2783,6 +2783,9 @@ fn stmt_riscv(i: int) {
         return
     }
     if k == "let" {
+        if is_reserved(ntext[i]) {
+            fail_riscv("reserved name " + ntext[i])
+        }
         if nnext[a] >= 0 { fail_riscv("let annotation") }
         if nflag[i] == 1 {
             check_alias_riscv(a)

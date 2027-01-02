@@ -828,7 +828,7 @@ fn emit_rt_write_int() {
     emit_mem(0x3A, 0)
     emit_op(0x0B)
     emit_local_get(2)
-    emit_i64_const(64)
+    emit_i64_const(63)
     emit_local_get(2)
     emit_op(0x7d)
     emit_i64_const(1)
@@ -3129,6 +3129,9 @@ fn stmt_wasm(i: int) {
         return
     }
     if k == "let" {
+        if is_reserved(ntext[i]) {
+            fail_wasm("reserved name " + ntext[i])
+        }
         if nnext[a] >= 0 { fail_wasm("let annotation") }
         if nflag[i] == 1 {
             check_alias_wasm(a)

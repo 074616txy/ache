@@ -13300,6 +13300,19 @@ EOF
     [ "$(cat "$T/ache-wasm.out")" = "20000
 19999
 120000" ] || { echo "FAIL wasm grow output"; cat "$T/ache-wasm.out"; exit 1; }
+    # Byte-exact trap stderr: command substitution would
+    # swallow a stray NUL in the composed index message.
+    printf 'fn main() -> int { let xs = [1, 2] print(xs[-1]) return 0 }\n' \
+        > "$T/ache-wasm-trap.ache"
+    $TO "$T/ache-wasi" build --target wasm32-wasi \
+        "$T/ache-wasm-trap.ache" -o "$T/ache-wasm-trap.wasm" --force
+    rc=0; $TO node --no-warnings "$T/ache-wasm-run.mjs" \
+        "$T/ache-wasm-trap.wasm" > "$T/ache-wasm.out" \
+        2> "$T/ache-wasm.err" || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL wasm index trap rc=$rc"; exit 1; }
+    printf 'index out of bounds: -1 (len 2)\n' | \
+        cmp - "$T/ache-wasm.err" || {
+        echo "FAIL wasm index trap bytes"; od -c "$T/ache-wasm.err"; exit 1; }
     echo "PASS wasm node execution"
 else
     echo "SKIP wasm node execution (node not found)"
@@ -14203,6 +14216,21 @@ $TO "$T/ache" build --target linux-x86_64 \
 printf '0.30000000000000004\n3.0\n1.4142135623730951\n' | \
     cmp - "$T/ache-uni-float.txt" || {
     echo "FAIL unified float x64 output"; exit 1; }
+# A reserved name as a local let is rejected by every
+# target driver, like the checker rejects it; the subset
+# drivers once checked fn/param/global/for binders only.
+printf 'fn main() -> int { let len = 3 print(len) return 0 }\n' \
+    > "$T/ache-uni-reserved.ache"
+for t in windows-x86_64 macos-arm64 linux-x86_64 linux-arm64 \
+         wasm32-wasi linux-riscv64 freebsd-x86_64 \
+         android-arm64; do
+    rc=0; $TO "$T/ache" build --target "$t" \
+        "$T/ache-uni-reserved.ache" \
+        -o "$T/ache-uni-reserved.out" --force \
+        > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -ne 0 ] || {
+        echo "FAIL unified $t accepted reserved let"; exit 1; }
+done
 # Help and version name every target.
 for flag in --help -h; do
     "$T/ache" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err" || {
