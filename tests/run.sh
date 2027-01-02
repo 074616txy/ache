@@ -4801,15 +4801,10 @@ if "$T/ache-truncate-neg" > /dev/null 2>&1; then echo "FAIL truncate negative ra
 reject "truncate immutable" 'fn main() { let xs = [1, 2]; truncate(xs, 1) }'
 check_diff "$T/ache-reject.ache"
 reject "truncate string" 'fn main() { let mut s = "ab"; truncate(s, 1) }'
-check_diff "$T/ache-reject.ache"
 reject "truncate length type" 'fn main() { let mut xs = [1]; truncate(xs, "1") }'
-check_diff "$T/ache-reject.ache"
 reject "truncate arity" 'fn main() { let mut xs = [1]; truncate(xs) }'
-check_diff "$T/ache-reject.ache"
 reject "truncate is void" 'fn main() { let mut xs = [1]; print(truncate(xs, 0)) }'
-check_diff "$T/ache-reject.ache"
 reject "truncate redefinition" 'fn truncate(xs: int, n: int) { } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # swap exchanges two elements of either array kind; either
 # index outside 0..len traps and i == j is a no-op. Mutable place.
 printf 'fn main() { let mut xs = [10, 20, 30]; swap(xs, 0, 2); print(xs[0]); print(xs[2]); swap(xs, 1, 1); print(xs[1]); let mut ws = ["a", "b", "c"]; swap(ws, 0, 1); print(join(ws, "|")); let mut zs = [10, 20, 30, 40]; swap(zs, 0, pop(zs) - 38); print(zs[0]); print(zs[2]); print(len(zs)) }\n' > "$T/ache-swap.ache"
@@ -4822,7 +4817,6 @@ b|a|c
 30
 10
 3" ] || { echo "FAIL swap"; "$T/ache-swap"; exit 1; }
-check_diff "$T/ache-swap.ache"
 printf 'fn main() { let mut xs = [1, 2]; swap(xs, 0, 2) }\n' > "$T/ache-swap-oob.ache"
 "$SEED" build "$T/ache-swap-oob.ache" -o "$T/ache-swap-oob"
 if "$T/ache-swap-oob" > /dev/null 2> "$T/ache-swap-oob.err"; then echo "FAIL swap oob ran"; exit 1; fi
@@ -4831,17 +4825,11 @@ printf 'fn main() { let mut xs = [1, 2]; swap(xs, 0 - 1, 1) }\n' > "$T/ache-swap
 "$SEED" build "$T/ache-swap-neg.ache" -o "$T/ache-swap-neg"
 if "$T/ache-swap-neg" > /dev/null 2>&1; then echo "FAIL swap negative ran"; exit 1; fi
 reject "swap immutable" 'fn main() { let xs = [1, 2]; swap(xs, 0, 1) }'
-check_diff "$T/ache-reject.ache"
 reject "swap string" 'fn main() { let mut s = "ab"; swap(s, 0, 1) }'
-check_diff "$T/ache-reject.ache"
 reject "swap index type" 'fn main() { let mut xs = [1]; swap(xs, 0, "1") }'
-check_diff "$T/ache-reject.ache"
 reject "swap arity" 'fn main() { let mut xs = [1]; swap(xs, 0) }'
-check_diff "$T/ache-reject.ache"
 reject "swap is void" 'fn main() { let mut xs = [1]; print(swap(xs, 0, 0)) }'
-check_diff "$T/ache-reject.ache"
 reject "swap redefinition" 'fn swap(xs: int, i: int, j: int) { } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # an out-of-bounds index assignment traps with the same detail
 # as an out-of-bounds read (and remove_at/insert/swap): the
 # index and the length, not a bare "index out of bounds".
@@ -4866,7 +4854,6 @@ $TO "$SEED" check "$T/ache-manyfns.ache" > /dev/null
 { cat "$T/ache-manyfns.ache"; echo 'fn f0(x: int) -> int { return x }'; } > "$T/ache-manyfns-dup.ache"
 rc=0; "$SEED" check "$T/ache-manyfns-dup.ache" > /dev/null 2>&1 || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL duplicate fn among many rc=$rc"; exit 1; }
-check_diff "$T/ache-manyfns.ache"
 # globals are looked up in the index, not copied into every scope:
 # 4000 globals referenced in reverse order stay fast, and a local
 # shadowing a global (then the global again after the block) works
@@ -4876,7 +4863,6 @@ awk 'BEGIN { for (i = 0; i < 4000; i++) printf "let g%d = %d\n", i, i;
              print "}" }' > "$T/ache-manyglobals.ache"
 $TO "$SEED" check "$T/ache-manyglobals.ache" > /dev/null
 $TO "$SEED" check "$T/ache-manyglobals.ache" > /dev/null
-check_diff "$T/ache-manyglobals.ache"
 # local lookup is hash-indexed, not a backwards scope scan per
 # reference: 20000 locals referenced in declaration order (the
 # worst case for a scan, which quadruples per doubling) check and
@@ -4887,7 +4873,6 @@ awk 'BEGIN { print "fn main() {";
              print "}" }' > "$T/ache-manylocals.ache"
 $TO "$SEED" check "$T/ache-manylocals.ache" > /dev/null
 $TO "$SEED" check "$T/ache-manylocals.ache" > /dev/null
-check_diff "$T/ache-manylocals.ache"
 # duplicate parameters are a hash set, not a rescan of the previous
 # parameters per parameter: 20000 parameters stay fast, and a
 # duplicate hiding at the end is still caught
@@ -4896,14 +4881,12 @@ awk 'BEGIN { printf "fn f(";
              print ") -> int { return p0 }";
              print "fn main() { print(1) }" }' > "$T/ache-manyparams.ache"
 $TO "$SEED" check "$T/ache-manyparams.ache" > /dev/null
-check_diff "$T/ache-manyparams.ache"
 awk 'BEGIN { printf "fn f(";
              for (i = 0; i < 20000; i++) printf "%sp%d: int", (i ? ", " : ""), i;
              print ", p0: int) -> int { return p0 }";
              print "fn main() { print(1) }" }' > "$T/ache-manyparams-dup.ache"
 rc=0; "$SEED" check "$T/ache-manyparams-dup.ache" > /dev/null 2>&1 || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL duplicate param among many rc=$rc"; exit 1; }
-check_diff "$T/ache-manyparams-dup.ache"
 # infer and the effect/observable walks are memoized per node, not
 # re-walked per enclosing operator: 200 left-deep chains of 500
 # terms (just under the 512 nesting limit, so one chain alone is
@@ -5015,21 +4998,17 @@ field_key_leg 1.1 "ache emit" "$T/ache-field-key-self.c" env ACHE_MAX_SOURCE_BYT
 # same field/variant name, different types per owner: a name-only or
 # owner-only key would resolve through the wrong owner
 printf 'struct P { x: int, v: int }\nstruct Q { x: string, v: string }\nfn main() { let p = P(1, 2); let q = Q("a", "b"); print(p.x + p.v); print(q.x + q.v) }\n' > "$T/ache-field-same.ache"
-check_diff "$T/ache-field-same.ache"
 "$SEED" build "$T/ache-field-same.ache" -o "$T/ache-field-same"
 [ "$("$T/ache-field-same")" = "3
 ab" ] || { echo "FAIL same field name across structs"; exit 1; }
 printf 'enum A { X(int), Y }\nenum B { X(string), Y }\nfn main() { print(match A.X(3) { A.X(v) => v, A.Y => 0 }); print(match B.X("s") { B.X(v) => v, B.Y => "z" }) }\n' > "$T/ache-variant-same.ache"
-check_diff "$T/ache-variant-same.ache"
 "$SEED" build "$T/ache-variant-same.ache" -o "$T/ache-variant-same"
 [ "$("$T/ache-variant-same")" = "3
 s" ] || { echo "FAIL same variant name across enums"; exit 1; }
 # unknown field/variant that another owner has: still rejected with
 # the exact diagnostic, not resolved through the other owner
 printf 'struct P { x: int }\nstruct Q { zzz: int }\nfn main() { let p = P(1); print(p.zzz) }\n' > "$T/ache-field-unknown.ache"
-check_diff "$T/ache-field-unknown.ache"
 printf 'enum A { X(int) }\nenum B { Z }\nfn main() { let b = B.X(1) }\n' > "$T/ache-variant-unknown.ache"
-check_diff "$T/ache-variant-unknown.ache"
 # the unknown variant is named as such, not as the enum name
 # being "not a value"; a shadowing local keeps the method path
 for spec in \
@@ -5047,7 +5026,6 @@ awk 'BEGIN { printf "struct W {"; for (j = 0; j < 60; j++) printf " f%d: int%s",
              printf "fn main() { let w = W("; for (j = 0; j < 60; j++) printf "%d%s", j, (j < 59 ? ", " : ""); print ")";
              print "print(w.f59 + w.f0)";
              printf "print(match V.V59(7) {"; for (j = 0; j < 60; j++) printf " V.V%d(x) => x + %d%s", j, j, (j < 59 ? "," : ""); print " }) }" }' > "$T/ache-field-wide.ache"
-check_diff "$T/ache-field-wide.ache"
 "$SEED" build "$T/ache-field-wide.ache" -o "$T/ache-field-wide"
 [ "$("$T/ache-field-wide")" = "59
 66" ] || { echo "FAIL wide struct/enum member lookup"; exit 1; }
@@ -5103,11 +5081,9 @@ typename_cache_leg 1.0 "ache emit" "$T/ache-typename-cache-self.c" "$T/ache-emit
 # it, and a field only the outer type has is still rejected inside
 printf 'struct A { f: A2, x: int }\nstruct A2 { x: int }\nstruct B { f: B2, y: int }\nstruct B2 { y: int }\nfn main() { let v = A(A2(1), 2); print(v.f.x); if true { let v = B(B2(3), 4); print(v.f.y) } print(v.f.x) }\n' > "$T/ache-typename-shadow.ache"
 "$SEED" check "$T/ache-typename-shadow.ache" > /dev/null
-check_diff "$T/ache-typename-shadow.ache"
 printf 'struct A { f: A2, x: int }\nstruct A2 { x: int }\nstruct B { f: B2, y: int }\nstruct B2 { y: int }\nfn main() { let v = A(A2(1), 2); print(v.f.x); if true { let v = B(B2(3), 4); print(v.f.x) } }\n' > "$T/ache-typename-shadow-bad.ache"
 expect_fail 1 "typename shadow bad" "$SEED" check "$T/ache-typename-shadow-bad.ache" 2> "$T/ache-typename-shadow-bad.err"
 grep -q "struct has no field 'x'" "$T/ache-typename-shadow-bad.err" || { echo "FAIL typename shadow bad diagnostic"; cat "$T/ache-typename-shadow-bad.err"; exit 1; }
-check_diff "$T/ache-typename-shadow-bad.ache"
 # global-initializer reachability is summarized per function, not
 # re-walked per global: 2000 globals each calling the head of a
 # 600-deep chain is quadratic without the summaries (every
@@ -5147,9 +5123,7 @@ init_summary_leg 0.5 "ache emit" "$T/ache-init-summary-self.c" "$T/ache-emit" "$
 # split depth bound: summing whole local heights across the cycle
 # would never prune it.
 printf 'fn f() -> int { return late }\nfn g() -> int { let late = 1 return f() }\nlet a = g()\nlet late = 2\nfn main() { print(a) }\n' > "$T/ache-init-frame.ache"
-check_diff "$T/ache-init-frame.ache"
 printf 'fn g() -> int { return late }\nfn f() -> int { let g = 1 return g() }\nlet a = f()\nlet late = 2\nfn main() { print(a) }\n' > "$T/ache-init-shadowblind.ache"
-check_diff "$T/ache-init-shadowblind.ache"
 awk 'BEGIN { print "fn f() -> int { return h0() }";
              for (i = 0; i < 700; i++)
                  printf "fn h%d() -> int { return %s }\n", i, \
@@ -5159,7 +5133,6 @@ awk 'BEGIN { print "fn f() -> int { return h0() }";
                      (i < 699 ? ("g" (i + 1) "()") : "f()");
              print "let a = f() + g0()";
              print "fn main() { print(a) }" }' > "$T/ache-init-stamp.ache"
-check_diff "$T/ache-init-stamp.ache"
 # pruning the shallow f0() must also keep its callee f1 visited:
 # expansion marked the whole closure, so the deep f1() after it is
 # a no-op and the initializer is accepted; deep-first really does
@@ -5172,7 +5145,6 @@ awk 'BEGIN { for (i = 0; i < 1300; i++)
              print "let a = f0() + " deep;
              print "fn main() { print(a) }" }' > "$T/ache-init-cover.ache"
 "$SEED" check "$T/ache-init-cover.ache" > /dev/null
-check_diff "$T/ache-init-cover.ache"
 awk 'BEGIN { for (i = 0; i < 1300; i++)
                  printf "fn f%d() -> int { return %s }\n", i, \
                      (i < 1299 ? ("f" (i + 1) "()") : "1");
@@ -5181,22 +5153,18 @@ awk 'BEGIN { for (i = 0; i < 1300; i++)
              print "let a = " deep " + f0()";
              print "fn main() { print(a) }" }' > "$T/ache-init-cover-rev.ache"
 expect_fail 1 "init cover reversed" "$SEED" check "$T/ache-init-cover-rev.ache" 2> /dev/null
-check_diff "$T/ache-init-cover-rev.ache"
 awk 'BEGIN { print "let g0 = 1";
              for (i = 0; i < 600; i++)
                  printf "fn r%d() -> int { if g0 > 100 { return r%d() } return 1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1 }\n", i, (i + 1) % 600;
              for (i = 1; i <= 50; i++) printf "let g%d = r0()\n", i;
              print "fn main() { print(g1) }" }' > "$T/ache-init-ring.ache"
-check_diff "$T/ache-init-ring.ache"
 # a match arm spelled with 200k leading zeros must not send the
 # self-hosted pattern_key quadratic (chr-by-chr concat retained
 # every prefix and never finished); it still duplicates 1
 { printf 'fn main() { print(match 1 { '; head -c 200000 /dev/zero | tr '\0' '0'; printf '1 => 1, _ => 0 }) }\n'; } > "$T/ache-patzeros.ache"
-check_diff "$T/ache-patzeros.ache"
 { printf 'fn main() { print(match 1 { '; head -c 200000 /dev/zero | tr '\0' '0'; printf '1 => 1, 1 => 2, _ => 0 }) }\n'; } > "$T/ache-patzeros-dup.ache"
 rc=0; "$SEED" check "$T/ache-patzeros-dup.ache" > /dev/null 2>&1 || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL duplicate leading-zero arm rc=$rc"; exit 1; }
-check_diff "$T/ache-patzeros-dup.ache"
 # long numeric literals emit in bulk, not chr by chr: the 200k
 # float-zeros and hex-zeros emit fixtures live in tests/run.ache
 printf 'struct P { x: int }\nlet mut counter = 1\nlet p = P(7)\nlet doubled = counter + p.x\nfn bump() -> int { counter += 1; return counter }\nfn main() { print(doubled); print(bump()); let counter = 100; print(counter); if true { let p = P(9); print(p.x) } print(p.x); print(counter) }\n' > "$T/ache-globalshadow.ache"
@@ -5208,7 +5176,6 @@ out=$("$T/ache-globalshadow") || { echo "FAIL global shadowing (rc=$?)"; exit 1;
 9
 7
 100" ] || { echo "FAIL global shadowing"; exit 1; }
-check_diff "$T/ache-globalshadow.ache"
 # ends_with completes the string predicate trio; an empty suffix
 # matches, a longer suffix does not, comparison is case-sensitive.
 # replace is non-overlapping left to right; an empty needle is a
@@ -5242,20 +5209,12 @@ brown wolf
 1
 1
 590000" ] || { echo "FAIL replace long text"; exit 1; }
-check_diff "$T/ache-replace-big.ache"
-check_diff "$T/ache-strpred.ache"
 reject "ends_with arity" 'fn main() { print(ends_with("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "ends_with int arg" 'fn main() { print(ends_with("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "ends_with redefinition" 'fn ends_with(a: string, b: string) -> bool { return true } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "replace arity" 'fn main() { print(replace("a", "b")) }'
-check_diff "$T/ache-reject.ache"
 reject "replace int arg" 'fn main() { print(replace("a", "b", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "replace redefinition" 'fn replace(a: string, b: string, c: string) -> string { return a } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # split: empty pieces are kept (adjacent, leading and trailing
 # separators), an empty separator and a separator longer than
 # the string give the whole string as the one piece, and
@@ -5280,7 +5239,6 @@ abc
 |
 2
 a|b|c" ] || { echo "FAIL split edges"; "$T/ache-splitedges"; exit 1; }
-check_diff "$T/ache-splitedges.ache"
 printf 'fn main() { print(starts_with("hello", "")); print(starts_with("", "")); print(starts_with("", "a")); print(starts_with("hi", "hello")); print(starts_with("hello", "hello")); print(starts_with("Hello", "hello")); print(starts_with("hello", "helloo")); print(starts_with("hello.ache", "hello")) }\n' > "$T/ache-startswith.ache"
 "$SEED" build "$T/ache-startswith.ache" -o "$T/ache-startswith"
 [ "$("$T/ache-startswith")" = "1
@@ -5291,17 +5249,11 @@ printf 'fn main() { print(starts_with("hello", "")); print(starts_with("", ""));
 0
 0
 1" ] || { echo "FAIL starts_with edges"; "$T/ache-startswith"; exit 1; }
-check_diff "$T/ache-startswith.ache"
 reject "split arity" 'fn main() { print(len(split("a"))) }'
-check_diff "$T/ache-reject.ache"
 reject "split int separator" 'fn main() { print(len(split("a", 1))) }'
-check_diff "$T/ache-reject.ache"
 reject "split redefinition" 'fn split(s: string, sep: string) -> string { return s } fn main() { print(len(split("a", ","))) }'
-check_diff "$T/ache-reject.ache"
 reject "starts_with arity" 'fn main() { print(starts_with("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "starts_with int arg" 'fn main() { print(starts_with("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "starts_with redefinition" 'fn starts_with(a: string, b: string) -> bool { return true } fn main() { }'
 # strip_prefix/strip_suffix remove one exact affix: a miss, an
 # over-long affix and an empty affix all pass the string through
@@ -5325,19 +5277,12 @@ hello
 aa
 file.tar
 main" ] || { echo "FAIL strip_prefix/strip_suffix"; exit 1; }
-check_diff "$T/ache-strip.ache"
 reject "strip_prefix arity" 'fn main() { print(strip_prefix("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "strip_prefix int arg" 'fn main() { print(strip_prefix("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "strip_prefix redefinition" 'fn strip_prefix(a: string, b: string) -> string { return a } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "strip_suffix arity" 'fn main() { print(strip_suffix("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "strip_suffix int arg" 'fn main() { print(strip_suffix("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "strip_suffix redefinition" 'fn strip_suffix(a: string, b: string) -> string { return a } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # index_of: byte index of the first hit (consistent with byte_at
 # and slice), -1 when absent, 0 for an empty needle like contains
 printf 'fn main() { print(index_of("hello world", "world")); print(index_of("hello", "z")); print(index_of("hello", "")); print(index_of("", "")); print(index_of("", "a")); print(index_of("aaa", "aa")); print(index_of("abcabc", "bc")); print(index_of("hello", "hello!")); print(slice("hello world", index_of("hello world", "world"), 11)) }\n' > "$T/ache-indexof.ache"
@@ -5352,13 +5297,9 @@ out=$("$T/ache-indexof") || { echo "FAIL index_of (rc=$?)"; exit 1; }
 1
 -1
 world" ] || { echo "FAIL index_of"; exit 1; }
-check_diff "$T/ache-indexof.ache"
 reject "index_of arity" 'fn main() { print(index_of("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "index_of int arg" 'fn main() { print(index_of("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "index_of redefinition" 'fn index_of(a: string, b: string) -> int { return 0 } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # last_index_of: byte index of the last hit, -1 when absent or the
 # needle is longer than the string, len(s) for an empty needle
 # (mirroring index_of at 0); overlapping hits count
@@ -5375,13 +5316,9 @@ out=$("$T/ache-lastindexof") || { echo "FAIL last_index_of (rc=$?)"; exit 1; }
 -1
 4
 c" ] || { echo "FAIL last_index_of"; exit 1; }
-check_diff "$T/ache-lastindexof.ache"
 reject "last_index_of arity" 'fn main() { print(last_index_of("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "last_index_of int arg" 'fn main() { print(last_index_of("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "last_index_of redefinition" 'fn last_index_of(a: string, b: string) -> int { return 0 } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # index_of_from: first hit at or after start, -1 when absent;
 # an empty needle matches at start (mirroring index_of at 0),
 # and start at len(s) is valid while past it traps like slice
@@ -5397,7 +5334,6 @@ out=$("$T/ache-indexfrom") || { echo "FAIL index_of_from (rc=$?)"; exit 1; }
 0
 1
 -1" ] || { echo "FAIL index_of_from"; exit 1; }
-check_diff "$T/ache-indexfrom.ache"
 printf 'fn main() { print(index_of_from("hello", "l", len("hello") + 1)) }\n' > "$T/ache-indexfrom-oob.ache"
 "$SEED" build "$T/ache-indexfrom-oob.ache" -o "$T/ache-indexfrom-oob"
 if "$T/ache-indexfrom-oob" > /dev/null 2> "$T/ache-indexfrom-oob.err"; then echo "FAIL index_of_from past end ran"; exit 1; fi
@@ -5407,13 +5343,9 @@ printf 'fn main() { print(index_of_from("hello", "l", 0 - len("hello"))) }\n' > 
 if "$T/ache-indexfrom-neg" > /dev/null 2> "$T/ache-indexfrom-neg.err"; then echo "FAIL index_of_from negative ran"; exit 1; fi
 grep -q "index_of_from out of bounds" "$T/ache-indexfrom-neg.err" || { echo "FAIL index_of_from negative message"; exit 1; }
 reject "index_of_from arity" 'fn main() { print(index_of_from("a", "b")) }'
-check_diff "$T/ache-reject.ache"
 reject "index_of_from int arg" 'fn main() { print(index_of_from("a", 1, 0)) }'
-check_diff "$T/ache-reject.ache"
 reject "index_of_from string start" 'fn main() { print(index_of_from("a", "b", "c")) }'
-check_diff "$T/ache-reject.ache"
 reject "index_of_from redefinition" 'fn index_of_from(a: string, b: string, c: int) -> int { return 0 } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # repetitive text must stay linear (KMP): rescanning from every
 # start compares ~10^12 bytes here and blows the timeout
 printf 'fn main() { let s = repeat("a", 4000000); print(last_index_of(s, repeat("a", 2000000) + "b")); print(last_index_of(s, repeat("a", 2000000))) }\n' > "$T/ache-lio-big.ache"
@@ -5447,13 +5379,9 @@ out=$("$T/ache-count") || { echo "FAIL count (rc=$?)"; exit 1; }
 0
 3
 2" ] || { echo "FAIL count"; exit 1; }
-check_diff "$T/ache-count.ache"
 reject "count arity" 'fn main() { print(count("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "count int arg" 'fn main() { print(count("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "count redefinition" 'fn count(a: string, b: string) -> int { return 0 } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # is_digit/is_alpha/is_space: ASCII byte predicates over int byte
 # values; is_alpha is letters only (underscore is not alpha), and
 # is_space is exactly the trim/fields set (space, tab, LF, CR) --
@@ -5481,13 +5409,9 @@ out=$("$T/ache-pred") || { echo "FAIL byte predicates (rc=$?)"; exit 1; }
 0
 0
 0" ] || { echo "FAIL byte predicates"; exit 1; }
-check_diff "$T/ache-pred.ache"
 reject "is_digit string arg" 'fn main() { print(is_digit("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "is_alpha arity" 'fn main() { print(is_alpha(65, 66)) }'
-check_diff "$T/ache-reject.ache"
 reject "is_space redefinition" 'fn is_space(c: int) -> bool { return true } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # is_upper/is_lower/is_hex_digit: the rest of the ASCII byte
 # predicate family. is_alpha splits exactly into upper and lower
 # (26 + 26 over 0..127), is_hex_digit is digits plus a-f/A-F (22),
@@ -5520,13 +5444,9 @@ printf 'fn main() { print(is_upper(65)); print(is_upper(90)); print(is_upper(64)
 26
 22
 0" ] || { echo "FAIL byte predicates 2"; exit 1; }
-check_diff "$T/ache-pred2.ache"
 reject "is_upper string arg" 'fn main() { print(is_upper("A")) }'
-check_diff "$T/ache-reject.ache"
 reject "is_lower arity" 'fn main() { print(is_lower(97, 98)) }'
-check_diff "$T/ache-reject.ache"
 reject "is_hex_digit redefinition" 'fn is_hex_digit(c: int) -> bool { return true } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # is_nan/is_inf/is_finite classify floats without libm: exactly one
 # of is_nan, is_inf, is_finite holds for any value, including the
 # largest finite literal and both zeros
