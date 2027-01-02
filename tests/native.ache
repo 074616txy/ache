@@ -1,40 +1,15 @@
-// Shadow native suite, written in Ache: incremental
-// slices of tests/native.sh, reimplemented so the shell
-// blocks can eventually be deleted. Covered so far, in
-// shell order: the fixed-point and bootstrap-adjacent
-// probes (assembly markers, the stage0 manifest hash,
-// three identical generations, the seed building the
-// same compiler with no C toolchain, seed output mode
-// and tmp-symlink contract, compiler size and cold
-// self-compile), then the CLI contract, check against
-// the seed, plain builds, default output naming,
-// no-C-toolchain builds, selective-runtime ELF format
-// probes and runtime closure probes, plus the CLI
-// output-contract groups between default naming and
-// the no-toolchain group (unreadable input, bad source
-// keeping an existing output, refusing output onto the
-// input, broken-symlink temp with long-name and mode,
-// rebuild and unwritable output). For now native.sh
-// builds and runs this in addition to the shell
-// originals, which remain authoritative; nothing here
-// replaces them yet. Building this file needs a current
-// probes and runtime closure probes. This suite is
+// Native suite, written in Ache: incremental slices of
+// tests/native.sh, reimplemented so the shell blocks can
+// be deleted once fully shadowed. This suite is
 // authoritative for the groups whose shell originals
-// were deleted once fully shadowed (seed native
-// backend, size and cold self-compile, CLI contract,
-// check, plain builds, default naming, selective
-// sizes, closure); the fixed-point and seed-output
-// groups also remain in shell as scaffolding, and the
-// umask and cc-shim/strace groups stay shell-only.
-// Building this file needs a current
+// were deleted (seed native backend, size and cold
+// self-compile, CLI contract, check, plain builds,
+// default naming, selective sizes, search/string and
+// string/path/env groups); the fixed-point and
+// seed-output groups also remain in shell as
+// scaffolding, and the umask and cc-shim/strace groups
+// stay shell-only. Building this file needs a current
 // compiler (proc_run postdates the stage0 seed):
-// no-C-toolchain builds, the output path guard,
-// selective-runtime ELF format probes and runtime
-// closure probes. For now native.sh builds and runs
-// this in addition to the shell originals, which
-// remain authoritative; nothing here replaces them
-// yet. Building this file needs a current compiler
-// (proc_run postdates the stage0 seed):
 // native.sh builds it with the just-proven N3 binary.
 //
 // Usage: native [repo-root] [seed] [scratch-dir]
@@ -1585,6 +1560,360 @@ fn check_search_and_string_groups() {
 }
 
 
+// Differential run probe: build one source with the
+// native compiler and with the seed, run both under the
+// same empty-base environment, and hold rc, stdout and
+// stderr byte-identical, with the rc pinned. Returns
+// nothing; exact stdout/stderr pins stay at call sites
+// through probe_out/probe_err below.
+fn diff_probe(label: string, source: string,
+    want_rc: int, env: [string]) {
+    write_file(scratch + "/" + label + ".ache", source)
+    let brc = bin_run(["build", label + ".ache", "-o",
+        scratch + "/" + label + ".bin"], label + ".log")
+    expect_rc("native build " + label, 0, brc)
+    expect_empty("native build " + label + " stdout",
+        scratch + "/" + label + ".log")
+    expect_empty("native build " + label + " stderr",
+        scratch + "/" + label + ".log.err")
+    expect_absent("native build " + label + " tmp",
+        scratch + "/" + label + ".bin.ache-tmp")
+    let src_rc = cli_run(seed, ["check", label + ".ache"],
+        label + "-seedcheck.log")
+    expect_rc("native seed check " + label, 0, src_rc)
+    let sbrc = cli_run(seed, ["build", label + ".ache",
+        "-o", scratch + "/" + label + ".ref"],
+        label + "-seedbuild.log")
+    expect_rc("native seed build " + label, 0, sbrc)
+    let out = scratch + "/" + label + ".out"
+    let rc = run_child([scratch + "/" + label + ".bin"],
+        out, out + ".err", scratch, env, 1)
+    expect_rc("native run " + label, want_rc, rc)
+    let ref = scratch + "/" + label + ".ref.out"
+    let rrc = run_child([scratch + "/" + label + ".ref"],
+        ref, ref + ".err", scratch, env, 1)
+    expect_rc("native seed run " + label, want_rc, rrc)
+    if read_file(out) != read_file(ref) {
+        fail("FAIL native " + label + " stdout differs")
+    }
+    if read_file(out + ".err") != read_file(ref + ".err") {
+        fail("FAIL native " + label + " stderr differs")
+    }
+}
+
+fn probe_out(label: string, want: string) {
+    if read_file(scratch + "/" + label + ".out") != want {
+        fail("FAIL native " + label + " output")
+    }
+}
+
+fn probe_err(label: string, want: string) {
+    if read_file(scratch + "/" + label + ".out.err")
+        != want {
+        fail("FAIL native " + label + " stderr")
+    }
+}
+
+fn check_string_path_env_groups() {
+    // Upper/trim, string search/build and its traps,
+    // path builtins, env/time and the sleep trap,
+    // moved from native.sh with the seed differential
+    // kept through diff_probe.
+    diff_probe("trimcase", "fn bit(b: bool) -> int {\n" +
+        "    if b { return 1 }\n" +
+        "    return 0\n" +
+        "}\n" +
+        "fn main() -> int {\n" +
+        "    print(\"[\" + upper(\"\") + \"]\")\n" +
+        "    let s = \"AbC xYz09!@\"\n" +
+        "    print(upper(s))\n" +
+        "    print(s)\n" +
+        "    print(upper(\"@az[\\\\]^_`az{\"))\n" +
+        "    let hi = upper(chr(200) + \"a\" + chr(255) + \"z\")\n" +
+        "    print(len(hi))\n" +
+        "    print(byte_at(hi, 0))\n" +
+        "    print(byte_at(hi, 1))\n" +
+        "    print(byte_at(hi, 2))\n" +
+        "    print(byte_at(hi, 3))\n" +
+        "    print(\"[\" + trim(\"\") + \"]\")\n" +
+        "    print(len(trim(\" \\t\\n\\r \")))\n" +
+        "    print(\"[\" + trim(\" \\t hello world \\r\\n\") + \"]\")\n" +
+        "    print(\"[\" + trim(\"  a b  \") + \"]\")\n" +
+        "    let vt = trim(chr(11) + \"x\" + chr(12))\n" +
+        "    print(len(vt))\n" +
+        "    print(byte_at(vt, 0))\n" +
+        "    print(byte_at(vt, 2))\n" +
+        "    print(\"[\" + trim_chars(\"\", \"xy\") + \"]\")\n" +
+        "    print(\"[\" + trim_chars(\" hello \", \"\") + \"]\")\n" +
+        "    print(\"[\" + trim_chars(\"xyxhelloxy\", \"xy\") + \"]\")\n" +
+        "    print(len(trim_chars(\"aaa\", \"a\")))\n" +
+        "    print(\"[\" + trim_chars(\"aabbaa\", \"ab\") + \"]\")\n" +
+        "    print(\"[\" + trim_chars(\"abca\", \"ac\") + \"]\")\n" +
+        "    print(\"[\" + trim_chars(\" \\t a \\t\", \" \\t\") + \"]\")\n" +
+        "    print(bit(is_alpha(64)))\n" +
+        "    print(bit(is_alpha(65)))\n" +
+        "    print(bit(is_alpha(90)))\n" +
+        "    print(bit(is_alpha(91)))\n" +
+        "    print(bit(is_alpha(96)))\n" +
+        "    print(bit(is_alpha(97)))\n" +
+        "    print(bit(is_alpha(122)))\n" +
+        "    print(bit(is_alpha(123)))\n" +
+        "    print(bit(is_alpha(48)))\n" +
+        "    print(bit(is_alpha(0)))\n" +
+        "    print(bit(is_alpha(0 - 1)))\n" +
+        "    print(bit(is_alpha(256)))\n" +
+        "    print(bit(is_space(8)))\n" +
+        "    print(bit(is_space(9)))\n" +
+        "    print(bit(is_space(10)))\n" +
+        "    print(bit(is_space(11)))\n" +
+        "    print(bit(is_space(12)))\n" +
+        "    print(bit(is_space(13)))\n" +
+        "    print(bit(is_space(31)))\n" +
+        "    print(bit(is_space(32)))\n" +
+        "    print(bit(is_space(33)))\n" +
+        "    print(bit(is_space(0)))\n" +
+        "    print(bit(is_space(0 - 32)))\n" +
+        "    print(bit(is_space(288)))\n" +
+        "    return 0\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("trimcase", "[]\nABC XYZ09!@\nAbC xYz09!@\n@AZ[\\]^_`AZ{\n4\n200\n65\n255\n90\n[]\n0\n[hello world]\n[a b]\n3\n11\n12\n[]\n[ hello ]\n[hello]\n0\n[]\n[b]\n[a]\n0\n1\n1\n0\n0\n1\n1\n0\n0\n0\n0\n0\n0\n1\n1\n0\n0\n1\n0\n1\n0\n0\n0\n0\n")
+    probe_err("trimcase", "")
+    diff_probe("strsearchbuild", "fn main() -> int {\n" +
+        "    print(starts_with(\"hello\", \"he\"))\n" +
+        "    print(starts_with(\"hello\", \"lo\"))\n" +
+        "    print(starts_with(\"hello\", \"\"))\n" +
+        "    print(starts_with(\"\", \"\"))\n" +
+        "    print(starts_with(\"\", \"a\"))\n" +
+        "    print(starts_with(\"ab\", \"abc\"))\n" +
+        "    print(starts_with(\"abc\", \"abc\"))\n" +
+        "    print(starts_with(\"Hello\", \"he\"))\n" +
+        "    print(ends_with(\"hello\", \"lo\"))\n" +
+        "    print(ends_with(\"hello\", \"he\"))\n" +
+        "    print(ends_with(\"hello\", \"\"))\n" +
+        "    print(ends_with(\"\", \"\"))\n" +
+        "    print(ends_with(\"\", \"a\"))\n" +
+        "    print(ends_with(\"ab\", \"abc\"))\n" +
+        "    print(ends_with(\"abc\", \"abc\"))\n" +
+        "    print(ends_with(\"hello\", \"llo\"))\n" +
+        "    print(ends_with(\"hello\", \"xlo\"))\n" +
+        "    print(index_of_from(\"hello world\", \"o\", 0))\n" +
+        "    print(index_of_from(\"hello world\", \"o\", 5))\n" +
+        "    print(index_of_from(\"hello\", \"l\", 2))\n" +
+        "    print(index_of_from(\"hello\", \"l\", 3))\n" +
+        "    print(index_of_from(\"hello\", \"l\", 4))\n" +
+        "    print(index_of_from(\"hello\", \"\", 0))\n" +
+        "    print(index_of_from(\"hello\", \"\", 5))\n" +
+        "    print(index_of_from(\"\", \"\", 0))\n" +
+        "    print(index_of_from(\"\", \"a\", 0))\n" +
+        "    print(index_of_from(\"aaaa\", \"aa\", 1))\n" +
+        "    print(index_of_from(\"aaaa\", \"aa\", 3))\n" +
+        "    print(index_of_from(\"abc\", \"abcd\", 0))\n" +
+        "    print(\"[\" + repeat(\"ab\", 3) + \"]\")\n" +
+        "    print(\"[\" + repeat(\"ab\", 1) + \"]\")\n" +
+        "    print(\"[\" + repeat(\"ab\", 0) + \"]\")\n" +
+        "    print(\"[\" + repeat(\"ab\", -1) + \"]\")\n" +
+        "    print(\"[\" + repeat(\"\", 5) + \"]\")\n" +
+        "    print(\"[\" + repeat(\"\", 9223372036854775807) + \"]\")\n" +
+        "    print(\"[\" + repeat(\"x\", 5) + \"]\")\n" +
+        "    print(len(repeat(\"abc\", 1000)))\n" +
+        "    print(\"[\" + pad_left(\"42\", 5, \"0\") + \"]\")\n" +
+        "    print(\"[\" + pad_left(\"42\", 5, \"ab\") + \"]\")\n" +
+        "    print(\"[\" + pad_left(\"42\", 2, \"0\") + \"]\")\n" +
+        "    print(\"[\" + pad_left(\"42\", 1, \"0\") + \"]\")\n" +
+        "    print(\"[\" + pad_left(\"42\", 0, \"\") + \"]\")\n" +
+        "    print(\"[\" + pad_left(\"42\", -3, \"\") + \"]\")\n" +
+        "    print(\"[\" + pad_left(\"\", 3, \"xy\") + \"]\")\n" +
+        "    print(\"[\" + pad_left(\"x\", 1, \"\") + \"]\")\n" +
+        "    print(len(pad_left(\"x\", 1000, \"ab\")))\n" +
+        "    print(\"[\" + pad_right(\"42\", 5, \"0\") + \"]\")\n" +
+        "    print(\"[\" + pad_right(\"42\", 5, \"ab\") + \"]\")\n" +
+        "    print(\"[\" + pad_right(\"42\", 2, \"0\") + \"]\")\n" +
+        "    print(\"[\" + pad_right(\"\", 3, \"xy\") + \"]\")\n" +
+        "    print(\"[\" + pad_right(\"hi\", 6, \".\") + \"]\")\n" +
+        "    print(parse_int(\"0\"))\n" +
+        "    print(parse_int(\"42\"))\n" +
+        "    print(parse_int(\"  -17  \"))\n" +
+        "    print(parse_int(\"+8\"))\n" +
+        "    print(parse_int(\"\\t\\n 123 \\r\"))\n" +
+        "    print(parse_int(\"007\"))\n" +
+        "    print(parse_int(\"-0\"))\n" +
+        "    print(parse_int(\"9223372036854775807\"))\n" +
+        "    print(parse_int(\"-9223372036854775808\"))\n" +
+        "    print(parse_int(\"  +0009\"))\n" +
+        "    print(parse_int(str(-123)))\n" +
+        "    print(starts_with(repeat(\"ab\", 3), \"aba\"))\n" +
+        "    print(\"[\" + pad_left(str(parse_int(\"7\")), 3, \"0\") + \"]\")\n" +
+        "    print(index_of_from(repeat(\"ab\", 4), \"ba\", 3))\n" +
+        "    let s = \"hello\"\n" +
+        "    print(starts_with(s, slice(s, 0, 2)))\n" +
+        "    print(ends_with(s, slice(s, 3, 5)))\n" +
+        "    if ends_with(s, \"lo\") { print(\"yes\") } else { print(\"no\") }\n" +
+        "    return 0\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("strsearchbuild", "1\n0\n1\n1\n0\n0\n1\n0\n1\n0\n1\n1\n0\n0\n1\n1\n0\n4\n7\n2\n3\n-1\n0\n5\n0\n-1\n1\n-1\n-1\n[ababab]\n[ab]\n[]\n[]\n[]\n[]\n[xxxxx]\n3000\n[00042]\n[aba42]\n[42]\n[42]\n[42]\n[42]\n[xyx]\n[x]\n1000\n[42000]\n[42aba]\n[42]\n[xyx]\n[hi....]\n0\n42\n-17\n8\n123\n7\n0\n9223372036854775807\n-9223372036854775808\n9\n-123\n1\n[007]\n3\n1\n1\nyes\n")
+    probe_err("strsearchbuild", "")
+    diff_probe("pathbuiltins", "fn main() -> int {\n" +
+        "    print(\"[\" + path_join(\"a\", \"b\") + \"]\")\n" +
+        "    print(\"[\" + path_join(\"a//\", \"b\") + \"]\")\n" +
+        "    print(\"[\" + path_join(\"/\", \"b\") + \"]\")\n" +
+        "    print(\"[\" + path_join(\"//\", \"b\") + \"]\")\n" +
+        "    print(\"[\" + path_join(\"a\", \"/b\") + \"]\")\n" +
+        "    print(\"[\" + path_join(\"\", \"b\") + \"]\")\n" +
+        "    print(\"[\" + path_join(\"a\", \"\") + \"]\")\n" +
+        "    print(\"[\" + path_join(\"a//\", \"\") + \"]\")\n" +
+        "    print(\"[\" + path_join(\"/\", \"\") + \"]\")\n" +
+        "    print(\"[\" + path_join(\"\", \"\") + \"]\")\n" +
+        "    print(\"[\" + path_join(\"\", \"/\") + \"]\")\n" +
+        "    print(\"[\" + path_join(\"a\", \"b/c\") + \"]\")\n" +
+        "    print(\"[\" + path_join(\"a/b\", \"..\") + \"]\")\n" +
+        "    print(\"[\" + path_join(\".\", \"b\") + \"]\")\n" +
+        "    print(\"[\" + path_join(\"a\", \".\") + \"]\")\n" +
+        "    print(\"[\" + path_join(\"//\", \"/x\") + \"]\")\n" +
+        "    print(\"[\" + path_join(\"a\", \"b/\") + \"]\")\n" +
+        "    print(\"[\" + path_join(\"/a/\", \"b\") + \"]\")\n" +
+        "    print(\"[\" + path_dir(\"a/b.txt\") + \"]\")\n" +
+        "    print(\"[\" + path_dir(\"b.txt\") + \"]\")\n" +
+        "    print(\"[\" + path_dir(\"/b.txt\") + \"]\")\n" +
+        "    print(\"[\" + path_dir(\"a/b/\") + \"]\")\n" +
+        "    print(\"[\" + path_dir(\"a//b\") + \"]\")\n" +
+        "    print(\"[\" + path_dir(\"/\") + \"]\")\n" +
+        "    print(\"[\" + path_dir(\"//\") + \"]\")\n" +
+        "    print(\"[\" + path_dir(\"\") + \"]\")\n" +
+        "    print(\"[\" + path_dir(\"a/b/c\") + \"]\")\n" +
+        "    print(\"[\" + path_dir(\"/a/b\") + \"]\")\n" +
+        "    print(\"[\" + path_dir(\"a//\") + \"]\")\n" +
+        "    print(\"[\" + path_dir(\"///a\") + \"]\")\n" +
+        "    print(\"[\" + path_dir(\"a///b///\") + \"]\")\n" +
+        "    print(\"[\" + path_base(\"a/b.txt\") + \"]\")\n" +
+        "    print(\"[\" + path_base(\"a/b/\") + \"]\")\n" +
+        "    print(\"[\" + path_base(\"/\") + \"]\")\n" +
+        "    print(\"[\" + path_base(\"\") + \"]\")\n" +
+        "    print(\"[\" + path_base(\"b.txt\") + \"]\")\n" +
+        "    print(\"[\" + path_base(\"//a//\") + \"]\")\n" +
+        "    print(\"[\" + path_base(\".\") + \"]\")\n" +
+        "    print(\"[\" + path_base(\"..\") + \"]\")\n" +
+        "    print(\"[\" + path_ext(\"a/b.txt\") + \"]\")\n" +
+        "    print(\"[\" + path_ext(\"a/b\") + \"]\")\n" +
+        "    print(\"[\" + path_ext(\".gitignore\") + \"]\")\n" +
+        "    print(\"[\" + path_ext(\"a/.gitignore\") + \"]\")\n" +
+        "    print(\"[\" + path_ext(\"..\") + \"]\")\n" +
+        "    print(\"[\" + path_ext(\"a/..txt\") + \"]\")\n" +
+        "    print(\"[\" + path_ext(\"a.tar.gz\") + \"]\")\n" +
+        "    print(\"[\" + path_ext(\"a.\") + \"]\")\n" +
+        "    print(\"[\" + path_ext(\".a.b\") + \"]\")\n" +
+        "    print(\"[\" + path_ext(\"a.b/c\") + \"]\")\n" +
+        "    print(\"[\" + path_ext(\"a.b/c.d\") + \"]\")\n" +
+        "    print(\"[\" + path_ext(\"x/y.z/\") + \"]\")\n" +
+        "    print(\"[\" + path_ext(\"\") + \"]\")\n" +
+        "    print(\"[\" + path_ext(\"/\") + \"]\")\n" +
+        "    print(\"[\" + path_ext(\".a\") + \"]\")\n" +
+        "    print(\"[\" + path_stem(\"a/b.txt\") + \"]\")\n" +
+        "    print(\"[\" + path_stem(\"a/b\") + \"]\")\n" +
+        "    print(\"[\" + path_stem(\".gitignore\") + \"]\")\n" +
+        "    print(\"[\" + path_stem(\"a.tar.gz\") + \"]\")\n" +
+        "    print(\"[\" + path_stem(\"a.\") + \"]\")\n" +
+        "    print(\"[\" + path_stem(\".a.b\") + \"]\")\n" +
+        "    print(\"[\" + path_stem(\"..\") + \"]\")\n" +
+        "    print(\"[\" + path_stem(\"\") + \"]\")\n" +
+        "    print(\"[\" + path_stem(\"/\") + \"]\")\n" +
+        "    print(\"[\" + path_stem(\"a.b/c\") + \"]\")\n" +
+        "    print(\"[\" + path_stem(\"x/y.z/\") + \"]\")\n" +
+        "    print(\"[\" + path_stem(\"..txt\") + \"]\")\n" +
+        "    print(\"[\" + path_stem(\".a\") + \"]\")\n" +
+        "    return 0\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("pathbuiltins", "[a/b]\n[a/b]\n[/b]\n[/b]\n[/b]\n[b]\n[a]\n[a]\n[/]\n[]\n[/]\n[a/b/c]\n[a/b/..]\n[./b]\n[a/.]\n[/x]\n[a/b/]\n[/a/b]\n[a]\n[]\n[/]\n[a]\n[a]\n[/]\n[/]\n[]\n[a/b]\n[/a]\n[]\n[/]\n[a]\n[b.txt]\n[b]\n[]\n[]\n[b.txt]\n[a]\n[.]\n[..]\n[.txt]\n[]\n[]\n[]\n[]\n[]\n[.gz]\n[.]\n[.b]\n[]\n[.d]\n[.z]\n[]\n[]\n[]\n[b]\n[b]\n[.gitignore]\n[a.tar]\n[a]\n[.a]\n[..]\n[]\n[]\n[c]\n[y]\n[..txt]\n[.a]\n")
+    probe_err("pathbuiltins", "")
+    diff_probe("strtrap-parse-empty", "fn main() -> int { print(\"before\"); print(parse_int(\"\")); return 0 }\n", 1, ["PATH=/none"])
+    probe_out("strtrap-parse-empty", "before\n")
+    probe_err("strtrap-parse-empty", "parse_int: invalid integer\n")
+    diff_probe("strtrap-parse-sign", "fn main() -> int { print(\"before\"); print(parse_int(\"  +\")); return 0 }\n", 1, ["PATH=/none"])
+    probe_out("strtrap-parse-sign", "before\n")
+    probe_err("strtrap-parse-sign", "parse_int: invalid integer\n")
+    diff_probe("strtrap-parse-trailing", "fn main() -> int { print(\"before\"); print(parse_int(\"12x\")); return 0 }\n", 1, ["PATH=/none"])
+    probe_out("strtrap-parse-trailing", "before\n")
+    probe_err("strtrap-parse-trailing", "parse_int: invalid integer\n")
+    diff_probe("strtrap-parse-internal", "fn main() -> int { print(\"before\"); print(parse_int(\"1 2\")); return 0 }\n", 1, ["PATH=/none"])
+    probe_out("strtrap-parse-internal", "before\n")
+    probe_err("strtrap-parse-internal", "parse_int: invalid integer\n")
+    diff_probe("strtrap-parse-over", "fn main() -> int { print(\"before\"); print(parse_int(\"9223372036854775808\")); return 0 }\n", 1, ["PATH=/none"])
+    probe_out("strtrap-parse-over", "before\n")
+    probe_err("strtrap-parse-over", "parse_int: integer out of range\n")
+    diff_probe("strtrap-parse-under", "fn main() -> int { print(\"before\"); print(parse_int(\"-9223372036854775809\")); return 0 }\n", 1, ["PATH=/none"])
+    probe_out("strtrap-parse-under", "before\n")
+    probe_err("strtrap-parse-under", "parse_int: integer out of range\n")
+    diff_probe("strtrap-parse-huge", "fn main() -> int { print(\"before\"); print(parse_int(\"99999999999999999999999999\")); return 0 }\n", 1, ["PATH=/none"])
+    probe_out("strtrap-parse-huge", "before\n")
+    probe_err("strtrap-parse-huge", "parse_int: integer out of range\n")
+    diff_probe("strtrap-index-high", "fn main() -> int { print(\"before\"); print(index_of_from(\"hello\", \"l\", 6)); return 0 }\n", 1, ["PATH=/none"])
+    probe_out("strtrap-index-high", "before\n")
+    probe_err("strtrap-index-high", "index_of_from out of bounds\n")
+    diff_probe("strtrap-index-neg", "fn main() -> int { print(\"before\"); print(index_of_from(\"hello\", \"l\", -1)); return 0 }\n", 1, ["PATH=/none"])
+    probe_out("strtrap-index-neg", "before\n")
+    probe_err("strtrap-index-neg", "index_of_from out of bounds\n")
+    diff_probe("strtrap-index-empty", "fn main() -> int { print(\"before\"); print(index_of_from(\"\", \"\", 1)); return 0 }\n", 1, ["PATH=/none"])
+    probe_out("strtrap-index-empty", "before\n")
+    probe_err("strtrap-index-empty", "index_of_from out of bounds\n")
+    diff_probe("strtrap-repeat-large", "fn main() -> int { print(\"before\"); print(repeat(\"ab\", 4611686018427387904)); return 0 }\n", 1, ["PATH=/none"])
+    probe_out("strtrap-repeat-large", "before\n")
+    probe_err("strtrap-repeat-large", "repeat: result too large\n")
+    diff_probe("strtrap-repeat-max", "fn main() -> int { print(\"before\"); print(repeat(\"a\", 9223372036854775807)); return 0 }\n", 1, ["PATH=/none"])
+    probe_out("strtrap-repeat-max", "before\n")
+    probe_err("strtrap-repeat-max", "repeat: result too large\n")
+    diff_probe("strtrap-pad-left-empty", "fn main() -> int { print(\"before\"); print(pad_left(\"x\", 5, \"\")); return 0 }\n", 1, ["PATH=/none"])
+    probe_out("strtrap-pad-left-empty", "before\n")
+    probe_err("strtrap-pad-left-empty", "pad_left: empty pad\n")
+    diff_probe("strtrap-pad-right-empty", "fn main() -> int { print(\"before\"); print(pad_right(\"\", 1, \"\")); return 0 }\n", 1, ["PATH=/none"])
+    probe_out("strtrap-pad-right-empty", "before\n")
+    probe_err("strtrap-pad-right-empty", "pad_right: empty pad\n")
+    diff_probe("strtrap-pad-left-large", "fn main() -> int { print(\"before\"); print(pad_left(\"x\", 4611686018427387904, \"ab\")); return 0 }\n", 1, ["PATH=/none"])
+    probe_out("strtrap-pad-left-large", "before\n")
+    probe_err("strtrap-pad-left-large", "pad_left: result too large\n")
+    diff_probe("strtrap-pad-right-large", "fn main() -> int { print(\"before\"); print(pad_right(\"x\", 4611686018427387904, \"ab\")); return 0 }\n", 1, ["PATH=/none"])
+    probe_out("strtrap-pad-right-large", "before\n")
+    probe_err("strtrap-pad-right-large", "pad_right: result too large\n")
+    diff_probe("strtrap-pad-left-empty-large", "fn main() -> int { print(\"before\"); print(pad_left(\"x\", 4611686018427387904, \"\")); return 0 }\n", 1, ["PATH=/none"])
+    probe_out("strtrap-pad-left-empty-large", "before\n")
+    probe_err("strtrap-pad-left-empty-large", "pad_left: empty pad\n")
+    diff_probe("strtrap-pad-right-empty-large", "fn main() -> int { print(\"before\"); print(pad_right(\"x\", 4611686018427387904, \"\")); return 0 }\n", 1, ["PATH=/none"])
+    probe_out("strtrap-pad-right-empty-large", "before\n")
+    probe_err("strtrap-pad-right-empty-large", "pad_right: empty pad\n")
+    diff_probe("envtime", "fn main() -> int {\n" +
+        "    print(\"[\" + env_get(\"ACHE_NATIVE_SET\") + \"]\")\n" +
+        "    print(env_has(\"ACHE_NATIVE_SET\"))\n" +
+        "    print(len(env_get(\"ACHE_NATIVE_EMPTY\")))\n" +
+        "    print(env_has(\"ACHE_NATIVE_EMPTY\"))\n" +
+        "    print(len(env_get(\"ACHE_NATIVE_MISSING_XYZ\")))\n" +
+        "    print(env_has(\"ACHE_NATIVE_MISSING_XYZ\"))\n" +
+        "    print(\"[\" + env_get(\"ACHE_NATIVE_EQ\") + \"]\")\n" +
+        "    print(env_has(\"ACHE_NATIVE\"))\n" +
+        "    print(env_has(\"ACHE_NATIVE_SETX\"))\n" +
+        "    print(len(env_get(\"\")))\n" +
+        "    print(env_has(\"\"))\n" +
+        "    print(now_ms() > 1700000000000)\n" +
+        "    let a = monotonic_ms()\n" +
+        "    sleep_ms(30)\n" +
+        "    let b = monotonic_ms()\n" +
+        "    print(b >= a)\n" +
+        "    print(b - a >= 10)\n" +
+        "    sleep_ms(0)\n" +
+        "    print(now_ms() >= now_ms() - 1000)\n" +
+        "    return 0\n" +
+        "}\n", 0,
+        ["PATH=/none", "ACHE_NATIVE_SET=hello",
+        "ACHE_NATIVE_EMPTY=", "ACHE_NATIVE_EQ=a=b"])
+    probe_out("envtime", "[hello]\n1\n0\n1\n0\n0\n[a=b]\n0\n0\n0\n0\n1\n1\n1\n1\n")
+    probe_err("envtime", "")
+    diff_probe("sleepneg", "fn main() -> int {\n" +
+        "    sleep_ms(0 - 1)\n" +
+        "    print(\"unreachable\")\n" +
+        "    return 0\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("sleepneg", "")
+    probe_err("sleepneg", "sleep_ms: negative duration\n")
+    print("PASS native string path env groups (proc_run)")
+}
+
 fn main() {
     if arg_count() > 4 {
         eprint("usage: native [repo-root] [seed] [scratch]")
@@ -1605,6 +1934,9 @@ fn main() {
     // Child processes run in the scratch directory, so
     // a relative seed or scratch would resolve there
     // instead of here. Pin both absolute up front.
+    if!starts_with(root, "/") {
+        root = cwd() + "/" + root
+    }
     if!starts_with(seed, "/") {
         seed = cwd() + "/" + seed
     }
@@ -1643,5 +1975,6 @@ fn main() {
     check_selective_runtime_sizes()
     check_closure_probes()
     check_search_and_string_groups()
+    check_string_path_env_groups()
     print("PASS tests/native.ache shadow checks")
 }
