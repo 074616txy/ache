@@ -1,0 +1,37 @@
+fn id[T](x: T) -> T {
+    return x
+}
+
+struct Box[T] {
+    v: T
+}
+
+struct Pair[T, U] {
+    a: T,
+    b: U
+}
+
+fn unbox[T](b: Box[T]) -> T {
+    return b.v
+}
+
+fn first[T, U](p: Pair[T, U]) -> T {
+    return p.a
+}
+
+fn main() {
+    print(id(1))
+    print(id("hi"))
+    print(id[int](2))
+    let b = Box(3)
+    print(b.v)
+    let c: Box[string] = Box("x")
+    print(c.v)
+    print(unbox(b))
+    let p = Pair(1, "y")
+    print(first(p))
+    print(p.b)
+    print(Box[int](4).v)
+    print(id(true))
+    print(id(1.5))
+}

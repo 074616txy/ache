@@ -1573,6 +1573,12 @@ fn native_type_node(tnode: int) -> int {
         }
         return native_opt_type(tnode)
     }
+    if nkind[tnode] == "fntype" {
+        fail_native("type fn")
+    }
+    if nkind[tnode] == "typeapp" {
+        fail_native("type " + ntext[tnode])
+    }
     fail_native("type " + ntext[tnode])
     return 0
 }
@@ -3383,6 +3389,9 @@ fn opt_ctor_native(i: int) -> int {
 
 fn enum_ctor_native(i: int) -> int {
     let f = nchild[i]
+    if nkind[f] == "typeapp" {
+        fail_native("generic call " + ntext[f])
+    }
     let base = nchild[f]
     if nkind[base] != "ident" { fail_native("indirect call") }
     let eid = find_enum(ntext[base])
@@ -6402,6 +6411,12 @@ fn check_annotation_native(let_node: int, init_kind: int) -> int {
             want = native_opt_type(annot)
             spelling = ntext[nchild[annot]]
         }
+    } else if nkind[annot] == "fntype" {
+        fail_native("type fn")
+    } else if nkind[annot] == "typeapp" {
+        fail_native("type " + ntext[annot])
+    } else if nkind[annot] != "array" {
+        fail_native("type " + nkind[annot])
     } else {
         spelling = "[" + ntext[nchild[annot]] + "]"
         if ntext[nchild[annot]] == "int" {
@@ -12502,6 +12517,9 @@ fn collect_native(prog: int) {
         if nkind[i] == "fn" {
             check_top_name(ntext[i])
             check_reserved_word(ntext[i])
+            if nchild[i] >= 0 && nkind[nchild[i]] == "tparam" {
+                fail_native("generic function " + ntext[i])
+            }
             push(functions_native, ntext[i])
             push(fn_labels, label_new())
             push(fn_nodes, i)
@@ -12543,6 +12561,9 @@ fn collect_native(prog: int) {
     i = nchild[prog]
     while i >= 0 {
         if nkind[i] == "struct" {
+            if nchild[i] >= 0 && nkind[nchild[i]] == "tparam" {
+                fail_native("generic struct " + ntext[i])
+            }
             let sid = find_struct(ntext[i])
             struct_field_at[sid] = len(field_names)
             let mut p = nchild[i]
@@ -12943,7 +12964,7 @@ fn lower_program(prog: int) {
 // read_file), not subset rejections (exit 1).
 fn compile_to(input: string, output: string) {
     lex_all(read_file(input))
-    let prog = parse_program()
+    let prog = expand_imports(parse_program(), input)
     register_structs(prog)
     check_program(prog)
     lower_program(prog)

@@ -63,6 +63,52 @@ Section types:
   assignment target is an ident or a field/index chain rooted
   at one, a match has at least one arm, a wildcard match
   arm is last, an enum variant payload type is `int`,
+  `float`, `bool` or `string`, and a `break` or `continue`
+  only ever appears inside a `for` or `while` body. 
+  A `let` has one child (its initializer) or two, the
+  second being its type annotation -- an ident naming `int`,
+  `float`, `bool` or `string`, an array node holding one
+  at one; a generic `fn` or `struct` declaration leads with
+  `tparam` children (one per type parameter, text naming it,
+  no children of their own), and nowhere else does a `tparam`
+  appear; a `typeapp` node spells a generic application
+  `Box[int,...]` in type position or an explicit instantiation
+  callee `id[int](...)` as a call's first child (its text is
+  the generic name, its children are ident type arguments,
+  at least one); a `let` has one child (its initializer) or
+  two, the second being its type annotation -- an ident naming
+  `int`, `float`, `bool` or `string`, an array node holding one
+  ident naming one of those for `[int]` / `[string]` /
+  `[float]` / `[bool]`, a call node spelling
+  `Option[scalar]` / `Result[scalar,scalar]` /
+  `map[string,int]` (callee ident `Option`, `Result` or `map`,
+  arguments scalar idents), a `typeapp` node as above, or a
+  `fntype` node spelling `fn(T,...) -> U` (parameter type
+  nodes, then a `->` param carrying the return type; each
+  `T`/`U` is a scalar ident, `void` for `U`, or a nested
+  `fntype`); inside a generic declaration a type parameter
+  ident stands where a scalar would in any of those shapes
+  (`Box[T]`, `[T]`, `Option[T]`, `fn(T) -> T`, an annotation
+  naming `T`); a `param`
+  node (function or lambda parameter, return marker, struct
+  field, enum variant) likewise carries at most one child,
+  its type, in the same shapes, the ident there naming a
+  scalar, struct or enum type. A `lambda` node holds its
+  parameter params, an optional `->` return param, and a
+  block or expression body.
+  Declaration names (function, type, field, variant,
+  parameter, let, for variable, match binder, type parameter)
+  are never one of
+  the reserved words `map`, `Option`, `Result`, `Ok`, `Err`,
+  `Some`, `None`, `void`, `never` or `array`, and a type
+  parameter or `typeapp` head is never a reserved type name
+  or builtin name either; references may
+  still spell them.
+  Readers reject anything else. Line and col anchor the
+  node at the token it was created for (a name, an operator, a
+  keyword, the callee of a call, the first token of a match arm
+  or expression statement; the program node anchors at 1:1), so
+  a diagnostic about a node points at that token.
   `float`, `bool` or `string`. Context that needs
   no types is checked too: `break`/`continue` only inside a
   loop, no reserved builtin name in a binding position (fn,
@@ -147,10 +193,13 @@ Node kinds, with the text each carries and its children:
 | 28 | arm | - | pattern, value expression |
 | 29 | break | - | - |
 | 30 | continue | - | - |
+| 31 | fntype | - | parameter types, return type |
+| 32 | tparam | name | - |
+| 33 | typeapp | name | type arguments |
 
 Expression kinds are `call`, `field`, `index`, `bin`, `un`,
 `try`, `lambda`, `ident`, `int`, `float`, `string`, `bool`,
-`nil`, `array`, and `match`. Kind values above 30 are corrupt.
+`nil`, `array`, and `match`. Kind values above 33 are corrupt.
 The `"->"` param of a `fn` sits immediately before the body
 block and always carries its return type `ident`; struct fields
 always carry a type, enum variants and fn parameters may not,
@@ -222,6 +271,20 @@ the file, and there is no signature or encryption. The string
 table exposes names and literals in clear. Treat a module from
 an untrusted source as untrusted input, however cleanly it
 loads.
+Source modules (`use "path.ache" as alias`, with `pub`
+declarations visible as `alias.member`) are flattened before
+packing: the stored program is the merged declaration list,
+dependencies first, with imported declarations renamed
+`alias.name` (pub) or `alias~name` (private; `alias#N` when an
+alias was already taken by another module). Declaration and
+reference name texts may therefore carry that qualified
+spelling. A `use` node itself only appears in a hand-crafted
+module: ident children for the legacy bare form, or a string
+child (the path) with an optional ident child (the alias).
+
+Limits: AST depth at most 512 and at most 1,000,000 interned
+strings. Readers reject modules past either limit as corrupt, and
+`pack` refuses to write one.
 
 ## Tools
 

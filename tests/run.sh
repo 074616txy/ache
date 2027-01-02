@@ -47,7 +47,7 @@ expect_fail() {
 SEED="$T/seed"
 # stage0 is the checked-in bootstrap compiler. Tests pin its
 # hash and never compile C to obtain a compiler.
-stage0_hash=579d22660f2ccddb22ab378ab7300038793b7eaa41dafeb72cb8e2edfe74d3e3
+stage0_hash=628791742c5e5037dc7206712336793f4fd9c24e82016f7bfd3705fe70a4931a
 [ "$(sha256sum bootstrap/ache-linux-x86_64 | awk '{print $1}')" = "$stage0_hash" ] \
     || { echo "FAIL stage0 hash"; exit 1; }
 cp bootstrap/ache-linux-x86_64 "$SEED"
@@ -834,7 +834,7 @@ for f in examples/arrays.ache examples/enums.ache examples/fib.ache \
          examples/globals.ache examples/hello.ache examples/io.ache \
          examples/maps.ache \
          examples/match.ache examples/strings.ache examples/structs.ache \
-         examples/types.ache \
+         examples/types.ache examples/lambdas.ache examples/generics.ache \
          compiler/lex.ache compiler/parse.ache; do
     "$SEED" check "$f" > /dev/null
 done
@@ -1669,7 +1669,7 @@ diag_golden idxnonarr 3:12 "$T/ache-diag-idxnonarr.ache"
 printf 'fn main() {\n    let xs = [1, "a"]\n}\n' > "$T/ache-diag-arrelem.ache"
 diag_golden arrelem 2:18 "$T/ache-diag-arrelem.ache"
 printf 'fn main() {\n    let f = |x| x + 1\n    print(f(1))\n}\n' > "$T/ache-diag-lambda.ache"
-diag_golden lambda 2:13 "$T/ache-diag-lambda.ache"
+diag_golden lambda 2:14 "$T/ache-diag-lambda.ache"
 printf 'fn g() -> int {\n    return 1\n}\nfn main() {\n    let x = g()?\n    print(x)\n}\n' > "$T/ache-diag-tryq.ache"
 diag_golden tryquestion 5:16 "$T/ache-diag-tryq.ache"
 printf 'struct Point {\n    x: int,\n    y: int\n}\nfn main() {\n    let p = Point(3, 4)\n    print(p?.x)\n}\n' > "$T/ache-diag-optchain.ache"
@@ -2051,6 +2051,267 @@ for src in \
     check_diff "$T/ache-try-bad.ache"
     emit_diff "$T/ache-try-bad.ache"
 done
+# lambda foundation: typed params, fn type annotations, snapshot
+# captures (mutation after creation is not observed), call through
+# a variable, fn parameters and returns, nested capture
+printf '%s\n' 'fn apply(f: fn(int) -> int, x: int) -> int { return f(x) }' \
+  'fn adder(n: int) -> fn(int) -> int { return |x: int| -> int { return x + n } }' \
+  'fn main() {' \
+  '    let mut base = 10' \
+  '    let add: fn(int) -> int = |x: int| -> int { return x + base }' \
+  '    base = 99' \
+  '    print(add(1))' \
+  '    print(apply(add, 2))' \
+  '    print(adder(5)(3))' \
+  '    let twice = |f: fn(int) -> int| -> fn(int) -> int { return |x: int| -> int { return f(f(x)) } }' \
+  '    print(twice(add)(0))' \
+  '    print((|x: int| x * 2)(21))' \
+  '    let curry = |x: int| |y: int| -> int { return x + y }' \
+  '    print(curry(20)(22))' \
+  '    let greet = |name: string| -> string { return "hi " + name }' \
+  '    print(greet("ache"))' \
+  '}' > "$T/ache-lambda-ok.ache"
+check_diff "$T/ache-lambda-ok.ache"
+emit_diff "$T/ache-lambda-ok.ache"
+"$T/ache-emit" "$T/ache-lambda-ok.ache" > "$T/ache-lambda-ok.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-lambda-ok" "$T/ache-lambda-ok.c"
+[ "$($TO "$T/ache-lambda-ok")" = "11
+12
+8
+20
+42
+42
+hi ache" ] || { echo "FAIL lambda output"; $TO "$T/ache-lambda-ok"; exit 1; }
+"$SEED" pack "$T/ache-lambda-ok.ache" "$T/ache-lambda-ok.acheb" > /dev/null
+"$SEED" dump "$T/ache-lambda-ok.acheb" > "$T/ache-lambda-ok.dump"
+"$SEED" parse "$T/ache-lambda-ok.ache" > "$T/ache-seed.ast"
+diff "$T/ache-seed.ast" "$T/ache-lambda-ok.dump"
+grep -qF '(lambda' "$T/ache-lambda-ok.dump" || { echo "FAIL lambda node lost in pack"; exit 1; }
+grep -qF '(fntype' "$T/ache-lambda-ok.dump" || { echo "FAIL fntype node lost in pack"; exit 1; }
+for src in \
+  'fn main() { let f = |x| x + 1 print(f(1)) }' \
+  'fn main() { let f = |x: int, x: int| -> int { return x } print(f(1, 2)) }' \
+  'fn main() { let f = |x: int| -> int { return x } print(f(1, 2)) }' \
+  'fn main() { let f = |x: int| -> int { return x } print(f("s")) }' \
+  'fn main() { let f: fn(string) -> int = |x: int| -> int { return x } print(f("s")) }' \
+  'fn main() { let xs = [1] let f = |x: int| -> int { return x + xs[0] } print(f(1)) }' \
+  'fn main() { let mut n = 1 let f = |x: int| -> int { n = 2 return x } print(f(1)) }' \
+  'fn main() { let f = |x: int| -> string { return x } print(f(1)) }' \
+  'fn main() { let f = |x: [int]| -> int { return x[0] } print(f([1])) }' \
+  'fn apply(f: fn(int) -> int) -> int { return f("s") } fn main() { print(apply(|x: int| -> int { return x })) }' \
+  'fn main() { let f = |x: int| -> int { return nope } print(f(1)) }' \
+  'fn main() { let f = |print: int| -> int { return print } print(f(1)) }' \
+  'fn main() { print(|x: int| -> int { return x }) }' \
+  'fn main() { let mut f = |x: int| -> int { return x } f = |s: string| -> int { return len(s) } print(f(1)) }' \
+  'fn main() { let f = |x: int| -> int { return x } print(f == f) }' \
+  'fn main() { let f = |x: int| -> int { return x } print(f != f) }' \
+  'struct S { f: fn(int) -> int } fn main() { let s = S(|s: string| -> int { return len(s) }) print(1) }' \
+  'enum E { F(fn(int) -> int), N } fn main() { let e = E.F(|x: int| -> int { return x }) print(1) }' \
+  'fn main() { let f = match 1 { 1 => |x: int| -> int { return x }, _ => |s: string| -> int { return len(s) } } print(f(1)) }' \
+  'struct S { x: int } fn main() { let f = |x: int| -> S { return S(x) } print(f(1).x) }'; do
+    printf '%s\n' "$src" > "$T/ache-lambda-bad.ache"
+    expect_fail 1 "bad lambda program accepted: $src" "$SEED" check "$T/ache-lambda-bad.ache" 2>/dev/null
+    check_diff "$T/ache-lambda-bad.ache"
+    emit_diff "$T/ache-lambda-bad.ache"
+done
+for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
+         "$T/ache-diag-wordenum.ache" "$T/ache-diag-wordfield.ache" \
+         "$T/ache-diag-wordvariant.ache" "$T/ache-diag-wordbind.ache"; do
+    "$SEED" parse "$f" > "$T/ache-seed.ast"
+    "$T/ache-parse" "$f" > "$T/ache-self.ast"
+    diff "$T/ache-seed.ast" "$T/ache-self.ast"
+done
+# generics foundation: scalar type parameters, monomorphized.
+# Inferred and explicit instantiation, generic structs, forwarding
+# between templates, and a plain struct holding a generic field.
+printf '%s\n' 'fn id[T](x: T) -> T { return x }' \
+  'struct Box[T] { v: T }' \
+  'struct Pair[T, U] { a: T, b: U }' \
+  'struct Wrap { b: Box[int] }' \
+  'fn unbox[T](b: Box[T]) -> T { return b.v }' \
+  'fn flip[T, U](p: Pair[T, U]) -> Pair[U, T] { return Pair(p.b, p.a) }' \
+  'fn twice[T](x: T) -> T { return id(id(x)) }' \
+  'let g = id(5)' \
+  'fn main() {' \
+  '    print(id(1))' \
+  '    print(id("hi"))' \
+  '    print(id[int](2))' \
+  '    print(twice(3))' \
+  '    print(g)' \
+  '    let b = Box(3)' \
+  '    print(unbox(b))' \
+  '    let c: Box[string] = Box("x")' \
+  '    print(c.v)' \
+  '    let q = flip(Pair(1, "y"))' \
+  '    print(q.a)' \
+  '    print(q.b)' \
+  '    print(Wrap(Box(4)).b.v)' \
+  '    print(Box[int](6).v)' \
+  '    let Box = [10, 20]' \
+  '    let int = 1' \
+  '    print(Box[int])' \
+  '}' > "$T/ache-generics-ok.ache"
+check_diff "$T/ache-generics-ok.ache"
+emit_diff "$T/ache-generics-ok.ache"
+"$SEED" parse "$T/ache-generics-ok.ache" > "$T/ache-seed.ast"
+"$T/ache-parse" "$T/ache-generics-ok.ache" > "$T/ache-self.ast"
+diff "$T/ache-seed.ast" "$T/ache-self.ast"
+"$T/ache-emit" "$T/ache-generics-ok.ache" > "$T/ache-generics-ok.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-generics-ok" "$T/ache-generics-ok.c"
+[ "$($TO "$T/ache-generics-ok")" = "1
+hi
+2
+3
+5
+3
+x
+y
+1
+4
+6
+20" ] || { echo "FAIL generics output"; $TO "$T/ache-generics-ok"; exit 1; }
+"$SEED" pack "$T/ache-generics-ok.ache" "$T/ache-generics-ok.acheb" > /dev/null
+"$SEED" info "$T/ache-generics-ok.acheb" > /dev/null
+"$SEED" dump "$T/ache-generics-ok.acheb" > "$T/ache-generics-ok.dump"
+diff "$T/ache-seed.ast" "$T/ache-generics-ok.dump"
+grep -qF '(tparam' "$T/ache-generics-ok.dump" || { echo "FAIL tparam node lost in pack"; exit 1; }
+grep -qF '(typeapp' "$T/ache-generics-ok.dump" || { echo "FAIL typeapp node lost in pack"; exit 1; }
+# a map annotation packs and reads back (the loader once omitted
+# the map type shape and called its own module corrupt)
+printf 'fn main() { let m: map[string,int] = map_new(); print(map_len(m)) }\n' > "$T/ache-mapann.ache"
+check_diff "$T/ache-mapann.ache"
+emit_diff "$T/ache-mapann.ache"
+"$SEED" pack "$T/ache-mapann.ache" "$T/ache-mapann.acheb" > /dev/null
+"$SEED" info "$T/ache-mapann.acheb" > /dev/null
+for src in \
+  'fn same[T](x: T, y: T) -> T { return x } fn main() { print(same(1, "s")) }' \
+  'fn get[T](o: Option[T]) -> int { return 0 } fn main() { print(get(None)) }' \
+  'fn make[T](x: int) -> T { return x } fn main() { print(1) }' \
+  'struct Box[T] { v: int } fn main() { print(1) }' \
+  'struct Box[T] { v: T } fn main() { let b: Box[Box[int]] = Box(Box(1)) print(b.v.v) }' \
+  'fn id[T](x: T) -> T { return x } fn main() { print(id[int,string](1)) }' \
+  'struct Box[T] { v: T } fn f(b: Box) -> int { return 1 } fn main() { print(1) }' \
+  'fn id[T](x: Nope) -> T { return x } fn main() { print(1) }' \
+  'fn id[T,T](x: T) -> T { return x } fn main() { print(1) }' \
+  'fn id[int](x: int) -> int { return x } fn main() { print(1) }' \
+  'struct T { v: int } fn id[T](x: T) -> T { return x } fn main() { print(1) }' \
+  'fn id[T](x: T) -> T { let T = 1 return x } fn main() { print(id(1)) }' \
+  'struct Node[T] { next: Node[T], v: T } fn main() { print(1) }' \
+  'struct Box[T] { v: T } fn main() { let b: Box[int] = Box("s") print(b.v) }' \
+  'struct Box[T] { v: T } fn f(b: Box[int]) -> int { return b.v } fn main() { print(f(Box("s"))) }' \
+  'fn id[T](x: T) -> T { return x } fn main() { print(id[int]("s")) }' \
+  'fn inc[T](x: T) -> T { return x + 1 } fn main() { print(inc("s")) }' \
+  'fn main[T](x: T) { print(1) }' \
+  'fn id[T](x: T) -> T { return x } fn id(x: int) -> int { return x } fn main() { print(1) }' \
+  'fn main() { print(nope[int](1)) }' \
+  'struct Pair[T,U] { a: T, b: U } fn main() { let p = Pair(1) print(p.a) }' \
+  'struct Box[T] { v: Option[T] } fn main() { let b = Box(Some(1)) print(1) }' \
+  'fn get[T](x: T) -> T { return later } let a = get(1) let later = 2 fn main() { print(a) }'; do
+    printf '%s\n' "$src" > "$T/ache-generics-bad.ache"
+    expect_fail 1 "bad generics program accepted: $src" "$SEED" check "$T/ache-generics-bad.ache" 2>/dev/null
+    check_diff "$T/ache-generics-bad.ache"
+    emit_diff "$T/ache-generics-bad.ache"
+done
+printf 'fn same[T](x: T, y: T) -> T {\n    return x\n}\nfn main() {\n    print(same(1, "s"))\n}\n' > "$T/ache-diag-generics.ache"
+diag_golden generics 5:15 "$T/ache-diag-generics.ache"
+for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
+         "$T/ache-diag-wordenum.ache" "$T/ache-diag-wordfield.ache" \
+         "$T/ache-diag-wordvariant.ache" "$T/ache-diag-wordbind.ache"; do
+    "$SEED" parse "$f" > "$T/ache-seed.ast"
+    "$T/ache-parse" "$f" > "$T/ache-self.ast"
+    diff "$T/ache-seed.ast" "$T/ache-self.ast"
+done
+# source modules: use "path.ache" as alias, pub visibility,
+# alias.member access, transitive and diamond imports flattened
+# once in dependency order, cycles rejected. Fixtures live in a
+# scratch tree so relative resolution is exercised for real.
+rm -rf "$T/ache-modtest"
+mkdir -p "$T/ache-modtest/sub"
+printf '%s\n' 'pub let base = 40' 'let secret = 2' \
+  'pub let mut counter = 0' \
+  'pub fn add_secret(x: int) -> int { return x + secret }' \
+  'pub fn id[T](x: T) -> T { return x }' \
+  'pub struct Point { x: int, y: int }' \
+  'pub enum Shape { Dot, Box(int) }' \
+  'fn hidden() -> int { return 9 }' > "$T/ache-modtest/math.ache"
+printf '%s\n' 'use "../math.ache" as math' \
+  'pub fn area(p: math.Point) -> int { return p.x * p.y }' \
+  > "$T/ache-modtest/sub/geom.ache"
+printf '%s\n' 'use "math.ache" as math' \
+  'use "sub/geom.ache" as geom' \
+  'use "sub/../math.ache" as again' \
+  'fn main() -> int {' \
+  '    let p = math.Point(3, 4)' \
+  '    let s = math.Shape.Box(5)' \
+  '    math.counter = math.counter + 1' \
+  '    print(math.base + math.add_secret(p.x))' \
+  '    print(geom.area(p))' \
+  '    print(again.id[int](7))' \
+  '    print(math.id("hi"))' \
+  '    print(match s { math.Shape.Box(v) => v, _ => 0 })' \
+  '    print(math.Shape.Dot == math.Shape.Dot)' \
+  '    print(math.counter)' \
+  '    return 0' '}' > "$T/ache-modtest/main.ache"
+check_diff "$T/ache-modtest/main.ache"
+emit_diff "$T/ache-modtest/main.ache"
+"$T/ache-emit" "$T/ache-modtest/main.ache" > "$T/ache-modtest/main.c"
+"$T/ache-emit" "$T/ache-modtest/main.ache" > "$T/ache-modtest/main2.c"
+cmp "$T/ache-modtest/main.c" "$T/ache-modtest/main2.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-modtest/main" "$T/ache-modtest/main.c"
+printf '45\n12\n7\nhi\n5\n1\n1\n' > "$T/ache-modtest/expected.txt"
+"$T/ache-modtest/main" | diff - "$T/ache-modtest/expected.txt"
+# resolution is relative to the importing file, not the cwd
+(cd / && "$SEED" check "$T/ache-modtest/main.ache" > /dev/null) || { echo "FAIL module resolution from foreign cwd"; exit 1; }
+# default alias is the file stem
+printf 'use "math.ache"\nfn main() { print(math.base) }\n' > "$T/ache-modtest/default.ache"
+check_diff "$T/ache-modtest/default.ache"
+emit_diff "$T/ache-modtest/default.ache"
+# pack stores the flattened program; dump shows qualified names
+"$SEED" pack "$T/ache-modtest/main.ache" "$T/ache-modtest/main.acheb" > /dev/null
+"$SEED" dump "$T/ache-modtest/main.acheb" > "$T/ache-modtest/main.ast"
+grep -q 'math\.add_secret' "$T/ache-modtest/main.ast" || { echo "FAIL pack did not flatten modules"; exit 1; }
+# the shipped example stays runnable
+check_diff examples/modules/main.ache
+emit_diff examples/modules/main.ache
+# module negatives: private and unknown members, cycles,
+# duplicate/colliding aliases, imported main, pub use
+printf 'use "math.ache" as math\nfn main() { print(math.secret) }\n' > "$T/ache-modtest/bad-private.ache"
+printf 'use "math.ache" as math\nfn main() { print(math.nope) }\n' > "$T/ache-modtest/bad-unknown.ache"
+printf 'use "math.ache" as math\nfn main() { print(math.hidden()) }\n' > "$T/ache-modtest/bad-hidden.ache"
+printf 'use "b.ache" as b\npub fn fa() -> int { return 1 }\nfn main() { print(b.fb()) }\n' > "$T/ache-modtest/a.ache"
+printf 'use "a.ache" as a\npub fn fb() -> int { return a.fa() }\n' > "$T/ache-modtest/b.ache"
+printf 'use "self.ache" as me\nfn main() { print(1) }\n' > "$T/ache-modtest/self.ache"
+printf 'use "math.ache" as math\nuse "sub/geom.ache" as math\nfn main() { print(1) }\n' > "$T/ache-modtest/bad-dupalias.ache"
+printf 'use "math.ache" as math\nfn math() -> int { return 1 }\nfn main() { print(1) }\n' > "$T/ache-modtest/bad-collide.ache"
+printf 'pub fn main() { print(1) }\n' > "$T/ache-modtest/withmain.ache"
+printf 'use "withmain.ache" as w\nfn main() { print(1) }\n' > "$T/ache-modtest/bad-main.ache"
+printf 'pub use "math.ache" as math\nfn main() { print(math.base) }\n' > "$T/ache-modtest/bad-pubuse.ache"
+printf 'use "math.ache" as Option\nfn main() { print(1) }\n' > "$T/ache-modtest/bad-alias.ache"
+printf 'use "math.ache" as math\nfn main() { let math = 3; print(math) }\n' > "$T/ache-modtest/shadow.ache"
+for f in bad-private bad-unknown bad-hidden a self bad-dupalias \
+         bad-collide bad-main bad-pubuse bad-alias shadow; do
+    check_diff "$T/ache-modtest/$f.ache"
+    emit_diff "$T/ache-modtest/$f.ache"
+done
+expect_fail 1 "private member accepted" "$SEED" check "$T/ache-modtest/bad-private.ache" 2>/dev/null
+expect_fail 1 "import cycle accepted" "$SEED" check "$T/ache-modtest/a.ache" 2>/dev/null
+"$SEED" check "$T/ache-modtest/shadow.ache" > /dev/null || { echo "FAIL local shadowing module alias"; exit 1; }
+# a missing module file is an IO error (exit 2) in every front end
+printf 'use "nope.ache" as nope\nfn main() { print(1) }\n' > "$T/ache-modtest/missing.ache"
+expect_fail 2 "missing module not IO error" "$SEED" check "$T/ache-modtest/missing.ache" 2>/dev/null
+expect_fail 2 "missing module not IO error (self check)" "$T/ache-check" "$T/ache-modtest/missing.ache" 2>/dev/null
+expect_fail 2 "missing module not IO error (self emit)" "$T/ache-emit" "$T/ache-modtest/missing.ache" 2>/dev/null
+"$SEED" check "$T/ache-modtest/missing.ache" 2> "$T/ache-modtest/miss-seed.txt" || true
+"$T/ache-check" "$T/ache-modtest/missing.ache" 2> "$T/ache-modtest/miss-self.txt" || true
+diff "$T/ache-modtest/miss-seed.txt" "$T/ache-modtest/miss-self.txt"
+echo "PASS source modules"
+for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
+         "$T/ache-diag-wordenum.ache" "$T/ache-diag-wordfield.ache" \
+         "$T/ache-diag-wordvariant.ache" "$T/ache-diag-wordbind.ache"; do
+    "$SEED" parse "$f" > "$T/ache-seed.ast"
+    "$T/ache-parse" "$f" > "$T/ache-self.ast"
+    diff "$T/ache-seed.ast" "$T/ache-self.ast"
+done
 # a long call chain from a global initializer is not deep nesting
 { i=0; while [ $i -lt 199 ]; do echo "fn f$i() -> int { return f$((i+1))() }"; i=$((i+1)); done
   echo 'fn f199() -> int { return 42 }'; echo 'let a = f0()'; echo 'fn main() { print(a) }'; } > "$T/ache-chain.ache"
@@ -2069,19 +2330,14 @@ expect_fail 1 "init frame hides uninitialized global" "$SEED" check "$T/ache-ini
 check_diff "$T/ache-initframe2.ache"
 emit_diff "$T/ache-initframe2.ache"
 # a lambda reachable from a global initializer is rejected as
-# unsupported, not misreported by the initializer walk: its
+# supported, and not misreported by the initializer walk: its
 # parameter shadowing a later global is a binder, not a use
 # before initialization
-printf 'fn g() -> int { let f = |later| later + 1; return f(5) }\nlet a = g()\nlet later = 10\nfn main() { print(a) }\n' > "$T/ache-initlambda.ache"
+printf 'fn g() -> int { let f = |later: int| -> int { return later + 1 } return f(5) }\nlet a = g()\nlet later = 10\nfn main() { print(a) }\n' > "$T/ache-initlambda.ache"
 rc=0; "$SEED" check "$T/ache-initlambda.ache" 2> "$T/ache-initlambda.err" || rc=$?
-[ $rc -eq 1 ] && grep -q "lambda not supported yet" "$T/ache-initlambda.err" || { echo "FAIL init lambda diagnostic rc=$rc"; cat "$T/ache-initlambda.err"; exit 1; }
+[ $rc -eq 0 ] || { echo "FAIL init lambda diagnostic rc=$rc"; cat "$T/ache-initlambda.err"; exit 1; }
 check_diff "$T/ache-initlambda.ache"
 emit_diff "$T/ache-initlambda.ache"
-printf 'fn g() -> int { let f = |later| later + 1; return f(5) }\nlet a = g()\nlet later = 10\nfn main() { print(a) }\n' > $T/ache-initlambda.ache
-rc=0; "$SEED" check $T/ache-initlambda.ache 2> $T/ache-initlambda.err || rc=$?
-[ $rc -eq 1 ] && grep -q "lambda not supported yet" $T/ache-initlambda.err || { echo "FAIL init lambda diagnostic rc=$rc"; cat $T/ache-initlambda.err; exit 1; }
-check_diff $T/ache-initlambda.ache
-emit_diff $T/ache-initlambda.ache
 # a direct forward or self reference names the real problem, not
 # "undefined name": the global exists, it is just not initialized yet
 printf 'let a = b + 1\nlet b = 2\nfn main() { print(a) }\n' > $T/ache-initfwd.ache

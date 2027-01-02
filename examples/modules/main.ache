@@ -1,0 +1,6 @@
+use "math.ache" as math
+fn main() -> int {
+    let p = math.Point(1, 2)
+    print(math.base + math.add_secret(p.x))
+    return 0
+}

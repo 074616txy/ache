@@ -304,7 +304,7 @@ fn cli_build(input: string, output: string) {
     let src_len = len(src)
     src_name = input
     lex_all(src)
-    let prog = parse_program()
+    let prog = expand_imports(parse_program(), input)
     register_structs(prog)
     check_program(prog)
     lower_program(prog)
@@ -355,9 +355,30 @@ fn cli_pack(input: string, output: string) {
     let src = cli_read(input)
     src_name = input
     lex_all(src)
-    let prog = parse_program()
+    let prog = expand_imports(parse_program(), input)
+    // Checking instantiates generics by appending instance
+    // clones to the program; the module stores the source
+    // tree, so restore the original child list and node
+    // count before packing.
+    let saved_last = nlast[prog]
+    let saved_nnodes = len(nkind)
     register_structs(prog)
     check_program(prog)
+    nlast[prog] = saved_last
+    if saved_last >= 0 {
+        nnext[saved_last] = -1
+    } else {
+        nchild[prog] = -1
+    }
+    truncate(nkind, saved_nnodes)
+    truncate(ntext, saved_nnodes)
+    truncate(nchild, saved_nnodes)
+    truncate(nnext, saved_nnodes)
+    truncate(nlast, saved_nnodes)
+    truncate(nflag, saved_nnodes)
+    truncate(nline, saved_nnodes)
+    truncate(ncol, saved_nnodes)
+    truncate(nfile, saved_nnodes)
     let rc = mod_pack(prog, src, output)
     if rc != 0 { exit(rc) }
 }
@@ -409,12 +430,13 @@ fn main() {
             cli_lex_print()
             return
         }
-        let prog = parse_program()
+        let parsed = parse_program()
         if cmd == "parse" {
             cli_dump_budget()
-            dump(prog, 0)
+            dump(parsed, 0)
             return
         }
+        let prog = expand_imports(parsed, arg(2))
         register_structs(prog)
         check_program(prog)
         print("ok")

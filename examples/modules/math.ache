@@ -1,0 +1,4 @@
+pub let base = 40
+let secret = 2
+pub fn add_secret(x: int) -> int { return x + secret }
+pub struct Point { x: int, y: int }

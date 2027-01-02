@@ -57,7 +57,7 @@ cp examples/vision/hello.ache "$w/vision-hello.ache"
 # stage0 is the checked-in bootstrap compiler. Its hash is the
 # trust root: tests refuse a different binary, and stage0 must
 # rebuild the compiler sources to a byte-identical generation.
-stage0_hash=579d22660f2ccddb22ab378ab7300038793b7eaa41dafeb72cb8e2edfe74d3e3
+stage0_hash=628791742c5e5037dc7206712336793f4fd9c24e82016f7bfd3705fe70a4931a
 [[ $(sha256sum bootstrap/ache-linux-x86_64 | awk '{print $1}') == "$stage0_hash" ]]
 cp bootstrap/ache-linux-x86_64 "$tmp/seed"
 chmod 755 "$tmp/seed"
@@ -744,7 +744,7 @@ for op in lex parse; do
     timeout 30 env -i PATH=/none ./N3 build "$op.ache" -o "$op.bin"
     for f in lex.ache parse.ache check.ache emit.ache elf.ache native.ache \
              arrays.ache enums.ache fib.ache globals.ache hello.ache \
-             io.ache maps.ache match.ache strings.ache structs.ache types.ache \
+             io.ache lambdas.ache maps.ache match.ache strings.ache structs.ache types.ache generics.ache \
              vision-hello.ache; do
         "$tmp/seed" "$op" "$f" >"$tmp/reference.out"
         timeout 30 env -i PATH=/none "./$op.bin" "$f" >"$tmp/actual.out"
@@ -6904,6 +6904,40 @@ integer literal out of range 92233720368547758081|fn main() -> int { print(-9223
 integer literal out of range 9223372036854775808_0|fn main() -> int { print(-9223372036854775808_0); return 0 }
 integer literal out of range 0x80000000000000000|fn main() -> int { print(match 0 { -0x80000000000000000 => 1, _ => 2 }); return 0 }
 EOF
+# Lambda and fn-type shapes reject cleanly in the native subset:
+# rc 1, no output file, named diagnostic.
+while IFS='@' read -r name src; do
+    printf '%s\n' "$src" >lambdabad.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build lambdabad.ache -o lambdabad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e lambdabad.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $name" "$tmp/err"
+done <<'EOF'
+type fn@fn apply(f: fn(int) -> int) -> int { return f(1) } fn main() -> int { print(apply(|x: int| -> int { return x })); return 0 }
+expression lambda at line 1@fn main() -> int { let f = |x: int| -> int { return x + 1 }; print(f(1)); return 0 }
+expression lambda at line 1@fn main() -> int { let f: fn(int) -> int = |x: int| -> int { return x }; print(f(1)); return 0 }
+type fn@fn apply(f: fn(int) -> int) -> int { return f(1) } fn main() -> int { print(0); return 0 }
+EOF
+echo "PASS native lambda rejections"
+
+# Generics have no native lowering yet: every construct rejects
+# cleanly, rc 1, no output file, seed checker accepts.
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >genbad.ache
+    "$tmp/seed" check genbad.ache >/dev/null
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build genbad.ache -o genbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e genbad.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $name" "$tmp/err"
+done <<'EOF'
+generic function id|fn id[T](x: T) -> T { return x } fn main() -> int { return id(1) }
+generic struct Box|struct Box[T] { v: T } fn main() -> int { return Box(1).v }
+type Box|fn f(b: Box[int]) -> int { return 1 } struct Box[T] { v: T } fn main() -> int { return 0 }
+generic struct Box|fn main() -> int { let b: Box[int] = Box(1); return b.v } struct Box[T] { v: T }
+EOF
+echo "PASS native generics rejections"
 cat >intmin.ache <<'EOF'
 fn main() -> int {
     print(-9223372036854775808)
@@ -7295,6 +7329,25 @@ fn main() {
     print(shared.x)
 }
 EOF
+echo "PASS native subset rejections"
+# Source modules lower natively: pub fn/global through an alias,
+# private state reachable only inside the module.
+cat >modlib.ache <<'EOF'
+pub let base = 40
+let secret = 2
+pub fn add_secret(x: int) -> int { return x + secret }
+EOF
+cat >modmain.ache <<'EOF'
+use "modlib.ache" as lib
+fn main() -> int {
+    print(lib.base + lib.add_secret(1))
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build modmain.ache -o modmain.bin
+timeout 30 env -i PATH=/none ./modmain.bin >"$tmp/actual.out"
+printf '43\n' | cmp - "$tmp/actual.out"
+echo "PASS native source modules"
 run_probe stackparams
 echo "PASS native stack parameters against C reference"
 # A wrong kind past the sixth argument and a builtin called

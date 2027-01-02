@@ -133,6 +133,9 @@ fn mod_kind_id(k: string) -> int {
     if k == "arm" { return 28 }
     if k == "break" { return 29 }
     if k == "continue" { return 30 }
+    if k == "fntype" { return 31 }
+    if k == "tparam" { return 32 }
+    if k == "typeapp" { return 33 }
     return -1
 }
 
@@ -168,6 +171,9 @@ fn mod_kind_name(id: int) -> string {
     if id == 28 { return "arm" }
     if id == 29 { return "break" }
     if id == 30 { return "continue" }
+    if id == 31 { return "fntype" }
+    if id == 32 { return "tparam" }
+    if id == 33 { return "typeapp" }
     return ""
 }
 
@@ -429,6 +435,43 @@ fn mod_ident_ok(s: string) -> bool {
     return true
 }
 
+// Flattened module names: alias.member (pub), alias~member
+// (private), alias#N.member when an alias was already taken.
+fn mod_qual_ok(s: string) -> bool {
+    let mut i = 0
+    while i < len(s) {
+        let c = byte_at(s, i)
+        let alpha = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95
+        let digit = c >= 48 && c <= 57
+        if i == 0 {
+            if !alpha { return false }
+        } else if !alpha && !digit {
+            break
+        }
+        i += 1
+    }
+    if i == 0 || i >= len(s) { return false }
+    if byte_at(s, i) == 35 {
+        i += 1
+        let start = i
+        while i < len(s) && byte_at(s, i) >= 48 && byte_at(s, i) <= 57 { i += 1 }
+        if i == start { return false }
+    }
+    if i + 1 >= len(s) { return false }
+    let sep = byte_at(s, i)
+    if sep != 46 && sep != 126 { return false }
+    return mod_ident_ok(slice(s, i + 1, len(s)))
+}
+
+fn mod_name_ok(kind: string, s: string) -> bool {
+    if mod_ident_ok(s) { return true }
+    if kind == "fn" || kind == "let" || kind == "ident" ||
+       kind == "struct" || kind == "enum" || kind == "typeapp" {
+        return mod_qual_ok(s)
+    }
+    return false
+}
+
 fn mod_expr_kind(k: string) -> bool {
     return k == "call" || k == "field" || k == "index" || k == "bin" ||
         k == "un" || k == "try" || k == "lambda" || k == "ident" ||
@@ -579,38 +622,82 @@ fn mod_scalar(s: string) -> bool {
     return s == "int" || s == "float" || s == "bool" || s == "string"
 }
 
-fn mod_opt_type_ok(idx: int) -> bool {
+fn mod_scalar_or_param(idx: int, generic_ctx: int) -> bool {
+    if idx < 0 || nkind[idx] != "ident" { return false }
+    if mod_scalar(ntext[idx]) { return true }
+    return generic_ctx != 0
+}
+
+fn mod_opt_type_ok(idx: int, generic_ctx: int) -> bool {
     if nkind[idx] != "call" { return false }
     let callee = nchild[idx]
     if callee < 0 || nkind[callee] != "ident" { return false }
     let a = nnext[callee]
     if ntext[callee] == "Option" {
-        return a >= 0 && nnext[a] < 0 && nkind[a] == "ident" && mod_scalar(ntext[a])
+        return a >= 0 && nnext[a] < 0 && mod_scalar_or_param(a, generic_ctx)
     }
     if ntext[callee] == "Result" {
-        if a < 0 || nkind[a] != "ident" || !mod_scalar(ntext[a]) { return false }
+        if a < 0 || !mod_scalar_or_param(a, generic_ctx) { return false }
         let b = nnext[a]
-        return b >= 0 && nnext[b] < 0 && nkind[b] == "ident" && mod_scalar(ntext[b])
+        return b >= 0 && nnext[b] < 0 && mod_scalar_or_param(b, generic_ctx)
     }
-    return false
-}
-
-fn mod_type_ok(idx: int, scalars_only: bool) -> bool {
-    if nkind[idx] == "ident" {
-        if scalars_only { return mod_scalar(ntext[idx]) }
+    if ntext[callee] == "map" {
+        if a < 0 || nkind[a] != "ident" || ntext[a] != "string" { return false }
+        let b = nnext[a]
+        if b < 0 || nnext[b] >= 0 || !mod_scalar_or_param(b, generic_ctx) { return false }
+        if generic_ctx == 0 && ntext[b] != "int" { return false }
         return true
     }
-    if nkind[idx] == "array" {
-        let inner = nchild[idx]
-        if inner < 0 || nnext[inner] >= 0 || nkind[inner] != "ident" { return false }
-        return mod_scalar(ntext[inner])
-    }
-    if !scalars_only && mod_opt_type_ok(idx) { return true }
-    if scalars_only && mod_opt_type_ok(idx) { return true }
     return false
 }
 
-fn mod_shape(node: int) {
+fn mod_type_ok(idx: int, mode: int, generic_ctx: int) -> bool {
+    // mode: 0 declaration type, 1 let annotation, 2 inside a fn type
+    if idx < 0 { return false }
+    if nkind[idx] == "ident" {
+        if mode == 0 { return true }
+        if mod_scalar(ntext[idx]) { return true }
+        if mode == 2 && ntext[idx] == "void" { return true }
+        return generic_ctx != 0
+    }
+    if mode == 2 { return nkind[idx] == "fntype" && mod_fntype_ok(idx, generic_ctx) }
+    if nkind[idx] == "array" {
+        let inner = nchild[idx]
+        return inner >= 0 && nnext[inner] < 0 && mod_scalar_or_param(inner, generic_ctx)
+    }
+    if nkind[idx] == "typeapp" {
+        if is_reserved_type_name(ntext[idx]) || is_reserved(ntext[idx]) { return false }
+        let mut a = nchild[idx]
+        let mut n = 0
+        while a >= 0 {
+            if !mod_scalar_or_param(a, generic_ctx) { return false }
+            n += 1
+            a = nnext[a]
+        }
+        return n > 0
+    }
+    if nkind[idx] == "fntype" { return mod_fntype_ok(idx, generic_ctx) }
+    return mod_opt_type_ok(idx, generic_ctx)
+}
+
+fn mod_fntype_ok(idx: int, generic_ctx: int) -> bool {
+    let mut ret = -1
+    let mut c = nchild[idx]
+    while c >= 0 {
+        if nkind[c] == "param" {
+            if ret >= 0 || ntext[c] != "->" { return false }
+            ret = nchild[c]
+        } else if !mod_type_ok(c, 2, generic_ctx) && nkind[c] != "fntype" {
+            return false
+        }
+        c = nnext[c]
+    }
+    if ret < 0 { return false }
+    if nkind[ret] == "ident" && ntext[ret] == "void" { return true }
+    return mod_type_ok(ret, 2, generic_ctx) || nkind[ret] == "fntype"
+}
+
+fn mod_shape(node: int, generic_ctx: int) {
     let kind = nkind[node]
     let mut kids = 0
     let mut c = nchild[node]
@@ -631,15 +718,12 @@ fn mod_shape(node: int) {
         if kind == "program" {
             bad = !(ck == "use" || ck == "fn" || ck == "struct" || ck == "enum" || ck == "let")
         } else if kind == "use" {
-            bad = ck != "ident"
+            bad = ck != "ident" && ck != "string"
         } else if kind == "param" {
-            bad = !mod_type_ok(c, false) || ck == "array" && !mod_type_ok(c, true)
-            if ck == "ident" { bad = false }
-            else if ck == "array" { bad = !mod_type_ok(c, true) }
-            else if ck == "call" { bad = !mod_opt_type_ok(c) }
-            else { bad = true }
+            bad = !mod_type_ok(c, 0, generic_ctx)
         } else if kind == "fn" {
-            if last { bad = ck != "block" }
+            if ck == "tparam" { bad = false }
+            else if last { bad = ck != "block" }
             else { bad = ck != "param" || nchild[c] < 0 || (arrow && i + 2 != kids) }
         } else if kind == "block" {
             bad = !(ck == "let" || ck == "if" || ck == "for" || ck == "while" || ck == "return" || ck == "expr" || ck == "break" || ck == "continue")
@@ -650,20 +734,29 @@ fn mod_shape(node: int) {
         } else if kind == "for" || kind == "while" {
             if i == 0 { bad = !expr } else { bad = ck != "block" }
         } else if kind == "lambda" {
-            if last { bad = !expr }
-            else { bad = ck != "param" || nchild[c] >= 0 || arrow }
+            if last { bad = !(expr || ck == "block") }
+            else { bad = ck != "param" || (arrow && i + 2 != kids) }
+        } else if kind == "fntype" {
+            if arrow { bad = !last }
+            else { bad = !mod_type_ok(c, 2, generic_ctx) && ck != "fntype" }
         } else if kind == "struct" {
-            bad = ck != "param" || arrow || nchild[c] < 0
+            if ck == "tparam" { bad = false }
+            else { bad = ck != "param" || arrow || nchild[c] < 0 }
+        } else if kind == "typeapp" {
+            bad = ck != "ident"
         } else if kind == "enum" {
             bad = ck != "param" || arrow
             if !bad && nchild[c] >= 0 {
-                bad = !mod_type_ok(nchild[c], true)
+                bad = !mod_type_ok(nchild[c], 1, 0)
             }
         } else if kind == "match" {
             if i == 0 { bad = !expr } else { bad = ck != "arm" }
         } else if kind == "let" {
             if i == 0 { bad = !expr }
-            else { bad = !mod_type_ok(c, true) }
+            else { bad = !mod_type_ok(c, 1, generic_ctx) }
+        } else if kind == "call" {
+            if i == 0 { bad = !(expr || ck == "typeapp") }
+            else { bad = !expr }
         } else if kind == "arm" {
             bad = !expr
         } else {
@@ -697,17 +790,28 @@ fn mod_shape(node: int) {
     if kind == "if" && (kids < 2 || kids > 3) { bad = true }
     if (kind == "for" || kind == "while" || kind == "index" || kind == "bin" || kind == "arm") && kids != 2 { bad = true }
     if (kind == "un" || kind == "try" || kind == "expr" || kind == "field") && kids != 1 { bad = true }
-    if (kind == "ident" || kind == "int" || kind == "float" || kind == "string" || kind == "bool" || kind == "nil" || kind == "break" || kind == "continue") && kids != 0 { bad = true }
+    if (kind == "ident" || kind == "int" || kind == "float" || kind == "string" || kind == "bool" || kind == "nil" || kind == "break" || kind == "continue" || kind == "tparam") && kids != 0 { bad = true }
     if kind == "fn" && kids < 1 { bad = true }
     if kind == "match" && kids < 2 { bad = true }
     if kind == "return" && kids > 1 { bad = true }
+    if kind == "fntype" && kids < 1 { bad = true }
+    if kind == "typeapp" && kids < 1 { bad = true }
+    if !bad && (kind == "fn" || kind == "struct") {
+        let mut seen_other = false
+        let mut t = nchild[node]
+        while t >= 0 {
+            if nkind[t] == "tparam" && seen_other { bad = true }
+            if nkind[t] != "tparam" { seen_other = true }
+            t = nnext[t]
+        }
+    }
     if bad { mod_fail("corrupt .acheb: bad node shape (" + kind + ")") }
 }
 
-fn mod_read_ast(depth: int, wide: int, in_loop: int) -> int {
+fn mod_read_ast(depth: int, wide: int, in_loop: int, generic_ctx: int) -> int {
     if depth > 512 { mod_fail("corrupt .acheb: nesting too deep") }
     let kind_id = mod_read_u8()
-    if kind_id > 30 { mod_fail("corrupt .acheb: bad node kind " + str(kind_id)) }
+    if kind_id > 33 { mod_fail("corrupt .acheb: bad node kind " + str(kind_id)) }
     let kind = mod_kind_name(kind_id)
     if depth == 0 && kind != "program" {
         mod_fail("corrupt .acheb: root node is not a program")
@@ -742,7 +846,7 @@ fn mod_read_ast(depth: int, wide: int, in_loop: int) -> int {
         kind == "un" || kind == "try" || kind == "ident" ||
         kind == "int" || kind == "float" || kind == "string" ||
         kind == "bool" || kind == "nil" || kind == "struct" ||
-        kind == "enum"
+        kind == "enum" || kind == "tparam" || kind == "typeapp"
     if wants != (tid != 0) {
         mod_fail("corrupt .acheb: bad node text (" + kind + ")")
     }
@@ -780,18 +884,23 @@ fn mod_read_ast(depth: int, wide: int, in_loop: int) -> int {
         }
     }
     if kind == "fn" || kind == "param" || kind == "let" || kind == "for" ||
-       kind == "field" || kind == "ident" || kind == "struct" || kind == "enum" {
+       kind == "field" || kind == "ident" || kind == "struct" || kind == "enum" ||
+       kind == "tparam" || kind == "typeapp" {
         let arrow = kind == "param" && text == "->"
         if !arrow {
             if tid == 0 || mod_text_ok[tid * 5] == 0 {
-                if !mod_ident_ok(text) {
+                if !mod_name_ok(kind, text) {
                     mod_fail("corrupt .acheb: bad node text (" + kind + ")")
                 }
-                if tid != 0 { mod_text_ok[tid * 5] = 1 }
+                if tid != 0 && mod_ident_ok(text) { mod_text_ok[tid * 5] = 1 }
             }
             // Reserved-word rejection depends on the node kind, so
             // it stays outside the per-string cache.
             if kind != "ident" && kind != "field" && is_reserved_word(text) {
+                mod_fail("corrupt .acheb: bad node text (" + kind + ")")
+            }
+            if (kind == "tparam" || kind == "typeapp") &&
+               (is_reserved_type_name(text) || is_reserved(text)) {
                 mod_fail("corrupt .acheb: bad node text (" + kind + ")")
             }
         }
@@ -810,14 +919,19 @@ fn mod_read_ast(depth: int, wide: int, in_loop: int) -> int {
     let mut child_wide = 0
     if kind == "un" && text == "-" { child_wide = 1 }
     let mut i = 0
+    let mut child_ctx = generic_ctx
     while i < kids {
         let mut child_loop = in_loop
         if (kind == "for" || kind == "while") && i == 1 { child_loop = 1 }
         if kind == "fn" || kind == "lambda" { child_loop = 0 }
-        add_child(node, mod_read_ast(depth + 1, child_wide, child_loop))
+        let child = mod_read_ast(depth + 1, child_wide, child_loop, child_ctx)
+        add_child(node, child)
+        if (kind == "fn" || kind == "struct") && nkind[child] == "tparam" {
+            child_ctx = 1
+        }
         i += 1
     }
-    mod_shape(node)
+    mod_shape(node, generic_ctx)
     return node
 }
 
@@ -1180,7 +1294,7 @@ fn mod_load(path: string, dump_ast: bool) -> int {
     mod_reset_nodes()
     mod_at = offs[2]
     mod_nseen = 0
-    let root = mod_read_ast(0, 0, 0)
+    let root = mod_read_ast(0, 0, 0, 0)
     if mod_at != offs[2] + lens[2] {
         mod_fail("corrupt .acheb: AST section has trailing bytes")
     }
