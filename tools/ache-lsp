@@ -181,17 +181,19 @@ KEYWORDS = {
     "trait": "trait declaration", "impl": "trait implementation",
     "async": "async function", "await": "await a future",
     "spawn": "spawn a task", "yield": "yield to the scheduler",
-    "select": "select on channels",
+    "select": "select on channels", "as": "import alias",
 }
 
 DECL_RE = re.compile(
-    r"^(?:pub\s+)?(?:async\s+)?(fn|struct|enum|trait)"
+    r"^\s*(?:pub\s+)?(?:async\s+)?(fn|struct|enum|trait)"
     r"\s+([A-Za-z_][A-Za-z0-9_]*)\b")
 IMPL_RE = re.compile(
-    r"^impl\s+(?:[A-Za-z_][A-Za-z0-9_]*\s+for\s+)?"
+    r"^\s*impl(?:\s*<[^>]*>)?\s+"
+    r"(?:[A-Za-z_][A-Za-z0-9_]*\s+for\s+)?"
     r"([A-Za-z_][A-Za-z0-9_]*)\b")
 LET_RE = re.compile(
-    r"^(?:pub\s+)?let\s+(mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\b")
+    r"^\s*(?:pub\s+)?let\s+(mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\b")
+STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"')
 # Checker diagnostics come in three shapes: "error L:C: msg"
 # for the entry file, "error path:L:C: msg" for an imported
 # file, and bare IO lines like "path: not a regular file".
@@ -477,22 +479,59 @@ class Server:
     def declarations(self, uri):
         text = self.docs.get(uri, "")
         out = []
+        depth = 0
+        # True while directly inside a trait/impl body
+        # (brace depth 1), whose fn lines are methods.
+        # The opening brace may sit on a later line, so
+        # the container is armed at the declaration and
+        # disarmed when the body closes; a fresh
+        # top-level declaration before any body disarms
+        # it too. Brace counting ignores strings and
+        # // comments, so a brace in either cannot
+        # shift the depth. Several declarations on one
+        # line still yield only the first.
+        container = False
+        container_seen = False
         for i, line in enumerate(text.split("\n")):
-            m = DECL_RE.match(line)
-            if m:
-                out.append((m.group(1), m.group(2), i,
-                            m.start(2), m.end(2), line.strip()))
-                continue
-            m = IMPL_RE.match(line)
-            if m:
-                out.append(("impl", m.group(1), i,
-                            m.start(1), m.end(1), line.strip()))
-                continue
-            m = LET_RE.match(line)
-            if m:
-                kind = "let mut" if m.group(1) else "let"
-                out.append((kind, m.group(2), i,
-                            m.start(2), m.end(2), line.strip()))
+            code = STRING_RE.sub('""', line).split("//", 1)[0]
+            if depth == 0:
+                m = DECL_RE.match(line)
+                if m:
+                    out.append((m.group(1), m.group(2), i,
+                                m.start(2), m.end(2),
+                                line.strip()))
+                    container = m.group(1) == "trait"
+                    container_seen = False
+                else:
+                    m = IMPL_RE.match(line)
+                    if m:
+                        out.append(("impl", m.group(1), i,
+                                    m.start(1), m.end(1),
+                                    line.strip()))
+                        container = True
+                        container_seen = False
+                    else:
+                        m = LET_RE.match(line)
+                        if m:
+                            kind = "let mut" if m.group(1) \
+                                else "let"
+                            out.append((kind, m.group(2), i,
+                                        m.start(2), m.end(2),
+                                        line.strip()))
+                            container = False
+            elif container and depth == 1:
+                m = DECL_RE.match(line)
+                if m and m.group(1) == "fn":
+                    out.append(("method", m.group(2), i,
+                                m.start(2), m.end(2),
+                                line.strip()))
+            depth += code.count("{") - code.count("}")
+            if depth < 0:
+                depth = 0
+            if container and depth >= 1:
+                container_seen = True
+            if container and container_seen and depth < 1:
+                container = False
         return out
 
     def get_fmt(self):
@@ -624,10 +663,14 @@ class Server:
                     value = "**%s** — %s" % (word, KEYWORDS[word])
                 else:
                     value = None
+                    # A name may be declared more than once
+                    # (a trait method and its impl); hovering
+                    # a declaration line shows that one.
                     for kind, name, ln, a, b, sig in self.declarations(uri):
                         if name == word:
                             value = "```ache\n%s\n```" % sig
-                            break
+                            if span and ln == span[0]:
+                                break
                 if value:
                     result = {"contents": {"kind": "markdown",
                                            "value": value}}
@@ -638,9 +681,9 @@ class Server:
             for kind, name, ln, a, b, sig in self.declarations(uri):
                 rng = {"start": {"line": ln, "character": a},
                        "end": {"line": ln, "character": b}}
-                k = {"fn": 12, "struct": 23, "enum": 10,
-                     "trait": 11, "impl": 5, "let": 14,
-                     "let mut": 13}[kind]
+                k = {"fn": 12, "method": 6, "struct": 23,
+                     "enum": 10, "trait": 11, "impl": 5,
+                     "let": 14, "let mut": 13}[kind]
                 if self.hierarchical:
                     syms.append({"name": name, "kind": k, "detail": sig,
                                  "range": rng, "selectionRange": rng})
