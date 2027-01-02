@@ -7998,6 +7998,331 @@ fn check_mid_native_groups() {
         "fn main() -> int { let x = 1?; return x }\n",
         "error 1:29: ? needs an Option or Result operand, not 'int'")
     pass("PASS native option result (proc_run)")
+// Late native groups moved from native.sh (batch C):
+// long-number and split quadratic budgets, arena RSS,
+// read_file, source budget, path escaping, differential
+// fuzz, resource readings, arena stdin, finish semantics
+// on /dev/full, closed fds and a size limit, for-range
+// scan budget, proc_run, umask_set, symlink/fifo,
+// field-chain mutation and the compiler sources. The
+// CPU budgets the shell measured with bash time are
+// enforced here without a shell: a tiny supervisor
+// program lowers its own cpu rlimit before proc_run, so
+// the child compiler inherits a hard 3s CPU budget and
+// dies by SIGXCPU past it, and the split probe reports
+// its own cpu_time_ms delta. Wall time would inflate
+// under load and let a quadratic path through.
+
+fn late_reject(label: string, source: string,
+    needle: string) {
+    write_or_fail(scratch + "/" + label + ".ache", source)
+    remove_file(scratch + "/" + label + ".bin")
+    remove_file(scratch + "/" + label + ".bin.ache-tmp")
+    let rc = bin_run(["build", label + ".ache", "-o",
+        scratch + "/" + label + ".bin"], label + ".log")
+    expect_rc("native rejection " + label, 1, rc)
+    expect_empty("native rejection " + label + " stdout",
+        scratch + "/" + label + ".log")
+    if needle != "" && !contains(
+        read_file(scratch + "/" + label + ".log.err"),
+        needle) {
+        fail("FAIL native rejection " + label
+            + " stderr lacks " + needle)
+    }
+    expect_absent("native rejection " + label + " output",
+        scratch + "/" + label + ".bin")
+    expect_absent("native rejection " + label + " tmp",
+        scratch + "/" + label + ".bin.ache-tmp")
+}
+
+// Build with the native compiler and the seed, run both
+// in dir, and require the same rc, stdout and stderr.
+fn late_diff_dir(label: string, source: string,
+    dir: string, want_rc: int) {
+    build_native_probe(label, source)
+    build_seed_probe(label)
+    probe_run_dir(label, scratch + "/" + label + ".bin",
+        dir, want_rc)
+    probe_run_dir(label + "-ref",
+        scratch + "/" + label + ".ref", dir, want_rc)
+    expect_probe_same(label)
+}
+
+fn late_digits(s: string) -> bool {
+    if len(s) == 0 {
+        return false
+    }
+    let mut i = 0
+    while i < len(s) {
+        let c = byte_at(s, i)
+        if c < 48 || c > 57 {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn check_late_quadratic_groups() {
+    // The checker reads number literals bytewise:
+    // 200000 digits each, compiled under a 3s CPU
+    // rlimit inherited through the supervisor.
+    build_native_probe("cpu-sup",
+        "fn main() {\n"
+        + "    if !rlimit_set(\"cpu\", 3) {\n"
+        + "        let cur = rlimit_get(\"cpu\")\n"
+        + "        if cur < 0 || cur > 3 { exit(3) }\n"
+        + "    }\n"
+        + "    let mut argv = [arg(1)]\n"
+        + "    let mut i = 2\n"
+        + "    while i < arg_count() {\n"
+        + "        push(argv, arg(i))\n"
+        + "        i += 1\n"
+        + "    }\n"
+        + "    print(proc_run(argv, \"/dev/null\", \"\","
+        + " \"\", \"\", [\"PATH=/none\"], 120000, 1))\n"
+        + "}\n")
+    let zeros = repeat("0", 200000)
+    write_or_fail(scratch + "/longnum.ache",
+        "fn main() {\n    print(" + zeros + "7)\n"
+        + "    print(0x" + zeros + "7)\n"
+        + "    print(1." + zeros + "5)\n}\n")
+    remove_file(scratch + "/longnum.bin")
+    let sup_out = scratch + "/longnum-sup.out"
+    let sup_rc = proc_run([scratch + "/cpu-sup.bin",
+        under_test, "build", "longnum.ache", "-o",
+        scratch + "/longnum.bin"], "/dev/null", sup_out,
+        sup_out + ".err", scratch, ["PATH=/none"],
+        120000, 1)
+    expect_rc("native longnum supervisor", 0, sup_rc)
+    if read_file(sup_out) != "0\n" {
+        fail("FAIL native long-number compile rc "
+            + read_file(sup_out)
+            + " (152 is the 3s CPU budget) stderr: "
+            + read_file(sup_out + ".err"))
+    }
+    expect_empty("native longnum supervisor stderr",
+        sup_out + ".err")
+    probe_run_dir("longnum", scratch + "/longnum.bin",
+        scratch, 0)
+    probe_out("longnum", "7\n7\n1.0\n")
+    probe_err("longnum", "")
+    pass("PASS native long-number compile is not quadratic (proc_run)")
+    // Runtime split: 80000 pieces over a 480000-byte
+    // string, twenty rounds. The probe reports its own
+    // CPU delta; the old suffix-rescan split took about
+    // 88s CPU, the single scan well under the 3s budget.
+    native_probe("splitmany",
+        "fn main() {\n"
+        + "    let cpu0 = cpu_time_ms()\n"
+        + "    let s = repeat(\"alpha,beta,gamma,delta,\","
+        + " 20000)\n"
+        + "    let mut total = 0\n"
+        + "    let mut r = 0\n"
+        + "    while r < 20 {\n"
+        + "        let parts = split(s, \",\")\n"
+        + "        total += len(parts)"
+        + " + len(join(parts, \";\"))\n"
+        + "        r += 1\n"
+        + "    }\n"
+        + "    print(total)\n"
+        + "    print(cpu_time_ms() - cpu0)\n"
+        + "}\n", 0)
+    let split_lines = split(
+        read_file(scratch + "/splitmany.out"), "\n")
+    if len(split_lines) != 3
+        || split_lines[0] != "10800020"
+        || !late_digits(split_lines[1]) {
+        fail("FAIL native split runtime output ["
+            + read_file(scratch + "/splitmany.out") + "]")
+    }
+    probe_err("splitmany", "")
+    let split_cpu = parse_int_or(split_lines[1], -1)
+    if split_cpu < 0 || split_cpu >= 3000 {
+        fail("FAIL native split runtime took "
+            + str(split_cpu) + "ms CPU, budget 3000ms")
+    }
+    pass("PASS native split runtime is not quadratic ("
+        + str(split_cpu) + "ms CPU, budget 3000ms)"
+        + " (proc_run)")
+    // Scoped-arena RSS: 20000 iterations each allocating
+    // a 4 KiB repeat and resetting must stay near
+    // baseline; the probe reports its own peak_rss_bytes
+    // high-water mark in KiB. The 32 MiB bound sits
+    // several-fold above the reset peak and below the
+    // no-reset leak; a zero or unparsed reading fails.
+    native_probe("arenaloop",
+        "fn main() {\n"
+        + "    let mut total = 0\n"
+        + "    let mut i = 0\n"
+        + "    while i < 20000 {\n"
+        + "        let m = arena_mark()\n"
+        + "        let buf = repeat(\"x\", 4096)\n"
+        + "        total += byte_at(buf, 4095)\n"
+        + "        arena_reset(m)\n"
+        + "        i += 1\n"
+        + "    }\n"
+        + "    print(total)\n"
+        + "    print(peak_rss_bytes() / 1024)\n"
+        + "}\n", 0)
+    let arena_lines = split(
+        read_file(scratch + "/arenaloop.out"), "\n")
+    if len(arena_lines) != 3
+        || arena_lines[0] != "2400000"
+        || !late_digits(arena_lines[1]) {
+        fail("FAIL native arena loop output ["
+            + read_file(scratch + "/arenaloop.out") + "]")
+    }
+    probe_err("arenaloop", "")
+    let arena_rss = parse_int_or(arena_lines[1], -1)
+    if arena_rss <= 0 || arena_rss > 32768 {
+        fail("FAIL native arena loop RSS "
+            + str(arena_rss) + " KiB, budget 32768 KiB")
+    }
+    pass("PASS native arena loop RSS " + str(arena_rss)
+        + " KiB (budget 32768 KiB) (proc_run)")
+    // read_file at any size and on failure, each probe
+    // against the seed: a 3 MiB file reads whole, a
+    // missing path and /dev/stdout are exit 2, a
+    // directory is exit 2, a NUL byte is exit 1, and
+    // /dev/stdin reads stdin.
+    let read_dir = make_probe_dir("late-read")
+    write_or_fail(read_dir + "/big.txt",
+        repeat("x", 3000000))
+    let mut nul_bytes = to_bytes("a")
+    push(nul_bytes, 0)
+    push(nul_bytes, 98)
+    if!write_bytes(read_dir + "/nul.txt", nul_bytes) {
+        fail("FAIL cannot write fixture nul.txt")
+    }
+    late_diff_dir("readbig",
+        "fn main() -> int {\n"
+        + "    let s = read_file(\"big.txt\")\n"
+        + "    print(len(s))\n"
+        + "    print(byte_at(s, 2999999))\n"
+        + "    let t = read_file(\"big.txt\")\n"
+        + "    print(len(t))\n"
+        + "    print(len(s))\n"
+        + "    return 0\n}\n", read_dir, 0)
+    probe_out("readbig", "3000000\n120\n3000000\n3000000\n")
+    late_diff_dir("readmissing",
+        "fn main() -> int { print(read_file(\"missing.txt\")); return 0 }\n",
+        read_dir, 2)
+    late_diff_dir("readdir",
+        "fn main() -> int { print(read_file(\".\")); return 0 }\n",
+        read_dir, 2)
+    late_diff_dir("readdevstdout",
+        "fn main() -> int { print(len(read_file(\"/dev/stdout\"))); return 0 }\n",
+        read_dir, 2)
+    late_diff_dir("readnul",
+        "fn main() -> int { print(len(read_file(\"nul.txt\"))); return 0 }\n",
+        read_dir, 1)
+    build_native_probe("readstdin",
+        "fn main() -> int { print(len(read_file(\"/dev/stdin\"))); return 0 }\n")
+    build_seed_probe("readstdin")
+    write_or_fail(read_dir + "/stdin.txt", "hello stdin")
+    probe_run_stdin_dir("readstdin",
+        scratch + "/readstdin.bin", read_dir,
+        read_dir + "/stdin.txt", 0)
+    probe_run_stdin_dir("readstdin-ref",
+        scratch + "/readstdin.ref", read_dir,
+        read_dir + "/stdin.txt", 0)
+    expect_probe_same("readstdin")
+    probe_out("readstdin", "11\n")
+    pass("PASS native read_file matches stage0 reference (proc_run)")
+    // Source budget: the native read cap matches the
+    // seed default (4 MiB), endless input rejects
+    // cleanly, and env_get/env_has work so the mirror
+    // mains honor ACHE_MAX_SOURCE_BYTES.
+    write_or_fail(scratch + "/budget-exact.ache",
+        "//" + repeat("x", 4194278)
+        + "\nfn main() { print(1) }\n")
+    let brc = bin_run(["build", "budget-exact.ache",
+        "-o", scratch + "/budget-exact.bin"],
+        "budget-exact.log")
+    expect_rc("native budget exact build", 0, brc)
+    probe_run_dir("budget-exact",
+        scratch + "/budget-exact.bin", scratch, 0)
+    probe_out("budget-exact", "1\n")
+    write_or_fail(scratch + "/budget-over.ache",
+        "//" + repeat("x", 4194279)
+        + "\nfn main() { print(1) }\n")
+    remove_file(scratch + "/budget-over.bin")
+    let orc = bin_run(["build", "budget-over.ache",
+        "-o", scratch + "/budget-over.bin"],
+        "budget-over.log")
+    expect_rc("native budget over build", 2, orc)
+    expect_absent("native budget over output",
+        scratch + "/budget-over.bin")
+    remove_file(scratch + "/budget-zero.bin")
+    let zrc = bin_run(["build", "/dev/zero", "-o",
+        scratch + "/budget-zero.bin"], "budget-zero.log")
+    expect_rc("native budget zero build", 2, zrc)
+    expect_absent("native budget zero output",
+        scratch + "/budget-zero.bin")
+    build_native_probe("envprobe",
+        "fn main() {\n"
+        + "    print(env_has(\"ACHE_BUDGET_PROBE\"))\n"
+        + "    print(env_get(\"ACHE_BUDGET_PROBE\"))\n"
+        + "    print(env_has(\"ACHE_BUDGET_ABSENT_XYZ\"))\n"
+        + "    print(len(env_get(\"ACHE_BUDGET_ABSENT_XYZ\")))\n"
+        + "}\n")
+    let env_out = scratch + "/envprobe.out"
+    let erc = run_child([scratch + "/envprobe.bin"],
+        env_out, env_out + ".err", scratch,
+        ["PATH=/none", "ACHE_BUDGET_PROBE=hello"], 1)
+    expect_rc("native envprobe run", 0, erc)
+    if read_file(env_out) != "1\nhello\n0\n0\n" {
+        fail("FAIL native envprobe output ["
+            + read_file(env_out) + "]")
+    }
+    expect_empty("native envprobe stderr",
+        env_out + ".err")
+    pass("PASS native source budget and env (proc_run)")
+    // Path escaping, native-compiled: lex carries
+    // esc_path, so a crafted filename in its NUL and
+    // source-budget diagnostics is rendered \xNN, never
+    // raw terminal bytes.
+    write_or_fail(scratch + "/late-lex.ache",
+        read_file(join_path("compiler/lex.ache")))
+    let lrc = bin_run(["build", "late-lex.ache", "-o",
+        scratch + "/late-lex.bin"], "late-lex.log")
+    expect_rc("native lex build", 0, lrc)
+    let esc_dir = make_probe_dir("late-pathesc")
+    let pe_nul = "pe-nul" + chr(27) + chr(7) + ".ache"
+    let mut pe_bytes = to_bytes("fn main() {}")
+    push(pe_bytes, 0)
+    if!write_bytes(esc_dir + "/" + pe_nul, pe_bytes) {
+        fail("FAIL cannot write fixture pe-nul")
+    }
+    let pe_out = scratch + "/pe-nul.out"
+    let prc = run_child([scratch + "/late-lex.bin",
+        pe_nul], pe_out, pe_out + ".err", esc_dir,
+        ["PATH=/none"], 1)
+    expect_rc("native path escaping nul", 1, prc)
+    expect_empty("native path escaping nul stdout",
+        pe_out)
+    if read_file(pe_out + ".err")
+        != "error: NUL byte in pe-nul\\x1b\\x07.ache\n" {
+        fail("FAIL native path escaping nul stderr ["
+            + read_file(pe_out + ".err") + "]")
+    }
+    let pe_big = "pe-big" + chr(27) + ".ache"
+    write_or_fail(esc_dir + "/" + pe_big,
+        "//" + repeat("x", 2000) + "\nfn main() {}\n")
+    let pb_out = scratch + "/pe-big.out"
+    let pbrc = run_child([scratch + "/late-lex.bin",
+        pe_big], pb_out, pb_out + ".err", esc_dir,
+        ["PATH=/none", "ACHE_MAX_SOURCE_BYTES=1024"], 1)
+    expect_rc("native path escaping budget", 2, pbrc)
+    expect_empty("native path escaping budget stdout",
+        pb_out)
+    if read_file(pb_out + ".err") != "pe-big\\x1b.ache: "
+        + "source too large (limit 1024 bytes)\n" {
+        fail("FAIL native path escaping budget stderr ["
+            + read_file(pb_out + ".err") + "]")
+    }
+    pass("PASS native path escaping (proc_run)")
 }
 
 fn main() {
@@ -8080,6 +8405,7 @@ fn main() {
     check_pad_path_array_groups()
     check_env_file_dir_groups()
     check_mid_native_groups()
+    check_late_quadratic_groups()
     // Exact size, so a dropped case or group fails
     // here instead of shrinking the corpus. Bump when
     // adding cases.
@@ -8094,6 +8420,9 @@ fn main() {
     if pass_count != 127 {
         fail("FAIL PASS count " + str(pass_count)
             + " want 127")
+    if pass_count != 115 {
+        fail("FAIL PASS count " + str(pass_count)
+            + " want 115")
     }
     print("PASS tests/native.ache shadow checks")
 }

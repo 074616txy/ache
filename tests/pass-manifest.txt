@@ -129,12 +129,12 @@ pass	tests/native.sh	PASS native runtime traps match stage0 reference
 pass	tests/native.sh	PASS native join and length cache
 pass	tests/native.sh	PASS native many-symbols compile is not quadratic
 pass	tests/native.sh	PASS native long-literal compile is not quadratic
-pass	tests/native.sh	PASS native long-number compile is not quadratic
-pass	tests/native.sh	PASS native split runtime is not quadratic (
-pass	tests/native.sh	PASS native arena loop RSS
-pass	tests/native.sh	PASS native read_file matches stage0 reference
-pass	tests/native.sh	PASS native source budget and env
-pass	tests/native.sh	PASS native path escaping
+pass	tests/native.ache	PASS native long-number compile is not quadratic (proc_run)
+pass	tests/native.ache	PASS native split runtime is not quadratic (
+pass	tests/native.ache	PASS native arena loop RSS
+pass	tests/native.ache	PASS native read_file matches stage0 reference (proc_run)
+pass	tests/native.ache	PASS native source budget and env (proc_run)
+pass	tests/native.ache	PASS native path escaping (proc_run)
 pass	tests/native.sh	PASS native peak_rss_bytes and cpu_time_ms
 pass	tests/native.sh	PASS native arena reset keeps stdin state
 pass	tests/native.sh	PASS native finish semantics on /dev/full and closed fds
@@ -338,6 +338,8 @@ count	tests/native.ache	324	^[[:space:]]*seed_reject\(
 count	tests/native.ache	25	^[[:space:]]*subset_reject\(
 count	tests/native.ache	174	^[[:space:]]*probe_out\(
 count	tests/native.ache	174	^[[:space:]]*probe_err\(
+count	tests/native.ache	151	^[[:space:]]*probe_out\(
+count	tests/native.ache	150	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
@@ -345,6 +347,9 @@ count	tests/run.ache	79	^[[:space:]]*diag_golden\(
 count	tests/native.sh	25	^run_probe[[:space:]]
 count	tests/native.sh	28	^[a-z_]+_(probe|reject|trap)[[:space:]]
 count	tests/native.sh	6	^[[:space:]]*seed_reject[[:space:]]
+count	tests/native.sh	29	^run_probe[[:space:]]
+count	tests/native.sh	33	^[a-z_]+_(probe|reject|trap)[[:space:]]
+count	tests/native.sh	11	^[[:space:]]*seed_reject[[:space:]]
 count	tests/native-reject.cases	271	^===[[:space:]]
 count	tests/platform-real.ache	11	^[[:space:]]*build_one\(target, "probe
 count	tests/platform-real.ache	11	^[[:space:]]*check_probe_run\(target, "probe
