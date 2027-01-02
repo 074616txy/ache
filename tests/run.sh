@@ -8270,6 +8270,35 @@ WIDEALT
 printf '1\n1\n1\n2\n1\n1\n1\n' > "$T/ache-regex-widealt.want"
 diff "$T/ache-regex-widealt.want" "$T/ache-regex-widealt.out" \
     || { echo "FAIL regex widealt output"; exit 1; }
+# Thousands of capture groups must match, not blow up: capture
+# blocks are chunked copy-on-write, so a save copies the header
+# plus one chunk instead of every slot. A flat copy made this
+# quadratic in group count and hard-failed at 4000 groups with
+# "array too large"; the alternation half pins the same path
+# through branch saves.
+cat std/regex.ache > "$T/ache-regex-manygroups.ache"
+cat >> "$T/ache-regex-manygroups.ache" <<'MANYGROUPS'
+
+fn main() {
+    print(regex_compile(repeat("(a)", 4000)))
+    print(regex_fullmatch(repeat("a", 4000)))
+    print(regex_group_count())
+    print(regex_span_start(4000))
+    print(regex_span_end(4000))
+    print(regex_compile(repeat("(a)|", 999) + "(a)"))
+    print(regex_search("a"))
+    print(regex_span_start(0))
+    print(regex_span_end(0))
+}
+MANYGROUPS
+"$SEED" build "$T/ache-regex-manygroups.ache" -o "$T/ache-regex-manygroups"
+"$T/ache-regex-manygroups" > "$T/ache-regex-manygroups.out" \
+    2> "$T/ache-regex-manygroups.err" \
+    || { echo "FAIL regex manygroups run"; \
+        cat "$T/ache-regex-manygroups.err"; exit 1; }
+printf '1\n1\n4000\n3999\n4000\n1\n1\n0\n1\n' > "$T/ache-regex-manygroups.want"
+diff "$T/ache-regex-manygroups.want" "$T/ache-regex-manygroups.out" \
+    || { echo "FAIL regex manygroups output"; exit 1; }
 # std/collections.ache is pure Ache with no main of its own; use
 # is by concatenation, so the driver below is the library plus a
 # main interpreting an op script from stdin (arg(1) picks the
