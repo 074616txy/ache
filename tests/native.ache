@@ -8,12 +8,13 @@
 // and tmp-symlink contract, compiler size and cold
 // self-compile), then the CLI contract, check against
 // the seed, plain builds, default output naming,
-// no-C-toolchain builds, selective-runtime ELF format
-// probes and runtime closure probes. For now native.sh
-// builds and runs this in addition to the shell
-// originals, which remain authoritative; nothing here
-// replaces them yet. Building this file needs a current
-// compiler (proc_run postdates the stage0 seed):
+// no-C-toolchain builds, the output path guard,
+// selective-runtime ELF format probes and runtime
+// closure probes. For now native.sh builds and runs
+// this in addition to the shell originals, which
+// remain authoritative; nothing here replaces them
+// yet. Building this file needs a current compiler
+// (proc_run postdates the stage0 seed):
 // native.sh builds it with the just-proven N3 binary.
 //
 // Usage: native [repo-root] [seed] [scratch-dir]
@@ -714,6 +715,109 @@ fn check_no_toolchain() {
     print("PASS native build with no C toolchain (proc_run)")
 }
 
+fn check_output_path_guard() {
+    // A non-regular output (fifo, device, directory), a
+    // standard-stream name, or the input itself is
+    // refused before anything is read or written:
+    // without the guard a fifo output would hang,
+    // /dev/null would report success, the ELF image
+    // would dump to /dev/stdout, and input == output
+    // would replace the source. All are IO errors
+    // (exit 2) with no binary on stdout, and the source
+    // survives. An existing regular output is replaced
+    // atomically (the rebuild rule), and a new output
+    // compiles and runs.
+    let src = "fn main() -> int {\n    print(\"guard\")\n    return 0\n}\n"
+    write_file(scratch + "/outguard.ache", src)
+    let frc = run_child(["mkfifo",
+        scratch + "/outguard.fifo"], scratch + "/mkfifo.log",
+        scratch + "/mkfifo.log.err", scratch, [], 0)
+    expect_rc("native output guard mkfifo", 0, frc)
+    if!mkdir_all(scratch + "/outguard.dir") {
+        fail("FAIL cannot create scratch outguard.dir")
+    }
+    write_file(scratch + "/outguard.old", "old\n")
+    for out in ["outguard.fifo", "/dev/null",
+        "/dev/stdout", "/dev/stderr", "outguard.dir"] {
+        let rc = bin_run(["build", "outguard.ache", "-o",
+            out], "outguard.log")
+        expect_rc("native output guard " + out, 2, rc)
+        expect_empty("native output guard " + out
+            + " stdout", scratch + "/outguard.log")
+        if read_file(scratch + "/outguard.log.err")
+            != "ache: cannot write " + out + "\n" {
+            fail("FAIL native output guard " + out
+                + " stderr")
+        }
+    }
+    if!file_exists(scratch + "/outguard.fifo")
+    || is_file(scratch + "/outguard.fifo")
+    || is_dir(scratch + "/outguard.fifo")
+    || !is_dir(scratch + "/outguard.dir") {
+        fail("FAIL native output guard harmed fifo or dir")
+    }
+    expect_absent("native output guard fifo tmp",
+        scratch + "/outguard.fifo.ache-tmp")
+    expect_absent("native output guard dir tmp",
+        scratch + "/outguard.dir.ache-tmp")
+    if read_file(scratch + "/outguard.old") != "old\n" {
+        fail("FAIL native output guard harmed old output")
+    }
+    // The rebuild rule: an existing regular output is
+    // replaced and runs.
+    let rc2 = bin_run(["build", "outguard.ache", "-o",
+        "outguard.old"], "outguard-old.log")
+    expect_rc("native output guard rebuild", 0, rc2)
+    expect_empty("native output guard rebuild stdout",
+        scratch + "/outguard-old.log")
+    expect_empty("native output guard rebuild stderr",
+        scratch + "/outguard-old.log.err")
+    expect_absent("native output guard rebuild tmp",
+        scratch + "/outguard.old.ache-tmp")
+    run_built("outguardold", scratch + "/outguard.old",
+        "guard\n")
+    // The input itself as output is refused and the
+    // source survives byte for byte.
+    let rc3 = bin_run(["build", "outguard.ache", "-o",
+        "outguard.ache"], "outguard-self.log")
+    expect_rc("native output guard self", 2, rc3)
+    expect_empty("native output guard self stdout",
+        scratch + "/outguard-self.log")
+    if read_file(scratch + "/outguard-self.log.err")
+        != "ache: output is the input file\n" {
+        fail("FAIL native output guard self stderr")
+    }
+    if read_file(scratch + "/outguard.ache") != src {
+        fail("FAIL native output guard self harmed source")
+    }
+    expect_absent("native output guard self tmp",
+        scratch + "/outguard.ache.ache-tmp")
+    // Paths echoed in the refusal are escaped: no raw
+    // control bytes reach the terminal. String literals
+    // have no hex escape, so the ESC byte is built.
+    let esc_dir = "outguard" + from_bytes([27]) + "[31m.dir"
+    if!mkdir_all(scratch + "/" + esc_dir) {
+        fail("FAIL cannot create scratch esc dir")
+    }
+    let rc4 = bin_run(["build", "outguard.ache", "-o",
+        esc_dir], "outguard-esc.log")
+    expect_rc("native output guard esc dir", 2, rc4)
+    expect_empty("native output guard esc stdout",
+        scratch + "/outguard-esc.log")
+    if read_file(scratch + "/outguard-esc.log.err")
+        != "ache: cannot write outguard\\x1b[31m.dir\n" {
+        fail("FAIL native output guard esc stderr")
+    }
+    if!is_dir(scratch + "/" + esc_dir) {
+        fail("FAIL native output guard esc dir harmed")
+    }
+    expect_absent("native output guard esc tmp",
+        scratch + "/" + esc_dir + ".ache-tmp")
+    // A new output compiles and runs.
+    build_and_run("outguard", "outguard.ache", "guard\n")
+    print("PASS native output path guard (proc_run)")
+}
+
 fn elf_u64(bytes: [int], off: int) -> int {
     let mut v = 0
     let mut i = 7
@@ -903,6 +1007,7 @@ fn main() {
     check_builds()
     check_default_naming()
     check_no_toolchain()
+    check_output_path_guard()
     check_selective_runtime_sizes()
     check_closure_probes()
     print("PASS tests/native.ache shadow checks")
