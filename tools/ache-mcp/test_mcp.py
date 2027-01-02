@@ -1524,6 +1524,24 @@ def main():
         "    print(xs[1])\n"
         "    xs[idx()] = val()\n"
         "    print(xs[1])\n",
+        # method body forward-referencing a later function is
+        # fine when the call itself happens after both exist;
+        # an annotation naming a builtin the module later
+        # shadows still evaluated the builtin at def time
+        "class C:\n"
+        "    def __init__(self, v: int):\n"
+        "        self.v = v\n"
+        "    def m(self) -> int:\n"
+        "        return g() + self.v\n"
+        "def g() -> int:\n"
+        "    return 5\n"
+        "def f(v: int) -> int:\n"
+        "    return v\n"
+        "int = 5\n"
+        "if __name__ == \"__main__\":\n"
+        "    c = C(1)\n"
+        "    print(c.m())\n"
+        "    print(f(2))\n",
     ]
     for src in py_regressions:
         diff = tool("differential_test",
@@ -1609,6 +1627,38 @@ def main():
          "    print(f())\n"
          "def f() -> int:\n"
          "    return 3\n", "unsupported-order"),
+        # method calls run the method body immediately too:
+        # its references must already be defined, whether the
+        # call is at module level or inside a called function
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def m(self) -> int:\n"
+         "        return g()\n"
+         "c = C(1)\n"
+         "y = c.m()\n"
+         "def g() -> int:\n"
+         "    return 5\n", "unsupported-order"),
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def m(self) -> int:\n"
+         "        return g()\n"
+         "def f() -> int:\n"
+         "    c = C(1)\n"
+         "    return c.m()\n"
+         "y = f()\n"
+         "def g() -> int:\n"
+         "    return 5\n", "unsupported-order"),
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def m(self) -> int:\n"
+         "        return self.n()\n"
+         "    def n(self) -> int:\n"
+         "        return x\n"
+         "y = C(1).m()\n"
+         "x = 5\n", "unsupported-order"),
     ]
     for code, want_code in py_bad:
         r = tool("convert_library",

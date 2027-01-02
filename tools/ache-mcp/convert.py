@@ -49,6 +49,31 @@ RESERVED = BUILTINS | {
     "Ok", "Err", "void", "never", "array",
 }
 NUMERIC = ("int", "float")
+# Names Python itself binds before the module runs. An annotation
+# mentioning one of these evaluates fine even if the module later
+# shadows the name, and a body referring to one resolves to the
+# builtin until the shadowing definition executes.
+PY_BUILTINS = {
+    "int", "float", "str", "bool", "list", "dict", "set", "tuple",
+    "frozenset", "bytes", "bytearray", "complex", "object", "type",
+    "len", "print", "abs", "min", "max", "chr", "ord", "sum",
+    "sorted", "reversed", "range", "round", "repr", "input", "open",
+    "enumerate", "zip", "map", "filter", "any", "all", "isinstance",
+    "issubclass", "super", "iter", "next", "id", "hash", "callable",
+    "getattr", "setattr", "hasattr", "delattr", "vars", "dir",
+    "globals", "locals", "eval", "exec", "compile", "format",
+    "ascii", "bin", "hex", "oct", "pow", "divmod", "memoryview",
+    "property", "staticmethod", "classmethod", "slice", "Ellipsis",
+    "NotImplemented", "True", "False", "None",
+}
+# Builtins that are types, so subscripting/unioning them in an
+# evaluated annotation is a safe generic alias / types.UnionType.
+PY_TYPE_BUILTINS = {
+    "int", "float", "str", "bool", "list", "dict", "set", "tuple",
+    "frozenset", "bytes", "bytearray", "complex", "object", "type",
+    "memoryview", "slice", "range", "property", "staticmethod",
+    "classmethod",
+}
 
 
 def is_list(t):
@@ -3762,13 +3787,29 @@ class Converter:
         initializes globals before main, so converting a use
         that precedes its definition would silently turn a
         Python NameError into a working program. Refuse those;
-        deferred function bodies may still forward-reference."""
+        deferred function bodies may still forward-reference.
+
+        The call graph covers methods as well as top-level
+        functions: an immediately-executed ``c.m()`` runs the
+        method body now, so its references (and anything it
+        calls, transitively) must already be defined. Receiver
+        types are tracked where provable (constructor, annotated
+        parameter, alias); an unprovable receiver conservatively
+        unions every method of that name, because refusing is
+        safe and guessing is not."""
         top = set()
-        fn_refs = {}
-        fn_calls = {}
+        top_fns = set()
+        class_methods = {}   # class -> {method: [FunctionDef]}
         for node in tree.body:
-            if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            if isinstance(node, ast.FunctionDef):
                 top.add(node.name)
+                top_fns.add(node.name)
+            elif isinstance(node, ast.ClassDef):
+                top.add(node.name)
+                methods = class_methods.setdefault(node.name, {})
+                for item in node.body:
+                    if isinstance(item, ast.FunctionDef):
+                        methods.setdefault(item.name, []).append(item)
             elif isinstance(node, ast.Assign):
                 for t in node.targets:
                     if isinstance(t, ast.Name):
@@ -3777,32 +3818,301 @@ class Converter:
                     isinstance(node.target, ast.Name) and \
                     node.value is not None:
                 top.add(node.target.id)
+
+        def ann_type_name(ann):
+            """Annotation -> coarse type marker for receiver
+            tracking (class name, scalar, or container kind)."""
+            if isinstance(ann, ast.Name):
+                if ann.id in SCALARS:
+                    return SCALARS[ann.id]
+                if ann.id in class_methods:
+                    return ann.id
+                if ann.id in ("list", "tuple", "set", "frozenset"):
+                    return "list"
+                if ann.id == "dict":
+                    return "map"
+                return None
+            if isinstance(ann, ast.Subscript) and \
+                    isinstance(ann.value, ast.Name):
+                if ann.value.id in ("list", "tuple", "set",
+                                    "frozenset"):
+                    return "list"
+                if ann.value.id == "dict":
+                    return "map"
+            return None
+
+        # Return-annotation types, for ``f().m()`` receivers.
+        # Conflicting duplicate definitions prove nothing.
+        fn_return = {}
+        method_return = {}
         for node in tree.body:
             if isinstance(node, ast.FunctionDef):
-                bound = {a.arg for a in node.args.args}
-                bound |= {a.arg for a in node.args.kwonlyargs}
-                loads = set()
-                calls = set()
-                for sub in ast.walk(node):
+                t = ann_type_name(node.returns)
+                if node.name in fn_return and \
+                        fn_return[node.name] != t:
+                    fn_return[node.name] = None
+                else:
+                    fn_return[node.name] = t
+            elif isinstance(node, ast.ClassDef):
+                for item in node.body:
+                    if isinstance(item, ast.FunctionDef):
+                        key = (node.name, item.name)
+                        t = ann_type_name(item.returns)
+                        if key in method_return and \
+                                method_return[key] != t:
+                            method_return[key] = None
+                        else:
+                            method_return[key] = t
+
+        global_types = {}    # name -> {type markers assigned}
+
+        def note_type(table, name, t):
+            # None marks "assigned something unprovable", which
+            # poisons the set so resolution stays conservative.
+            table.setdefault(name, set()).add(t)
+
+        def single(types):
+            if types and len(types) == 1:
+                return next(iter(types))
+            return None
+
+        def resolve_type(expr, local_types, bound):
+            """Coarse type of an expression, or None if the
+            receiver of a method call on it is unprovable."""
+            if isinstance(expr, ast.Name):
+                if expr.id in local_types:
+                    return single(local_types[expr.id])
+                if expr.id in bound:
+                    return None
+                return single(global_types.get(expr.id))
+            if isinstance(expr, ast.Constant):
+                return self.literal_type(expr)
+            if isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
+                return "list"
+            if isinstance(expr, ast.Dict):
+                return "map"
+            if isinstance(expr, ast.JoinedStr):
+                return "string"
+            if isinstance(expr, ast.Call):
+                f = expr.func
+                if isinstance(f, ast.Name):
+                    if f.id not in bound:
+                        if f.id in class_methods:
+                            return f.id
+                        if f.id in top_fns:
+                            return fn_return.get(f.id)
+                    return {"str": "string", "chr": "string",
+                            "int": "int", "len": "int",
+                            "ord": "int", "float": "float",
+                            "bool": "bool", "list": "list",
+                            "tuple": "list", "set": "list",
+                            "dict": "map"}.get(f.id)
+                if isinstance(f, ast.Attribute):
+                    rt = resolve_type(f.value, local_types, bound)
+                    if rt in class_methods:
+                        return method_return.get((rt, f.attr))
+                    if rt == "string" and f.attr in (
+                            "upper", "lower", "strip", "lstrip",
+                            "rstrip", "join", "replace", "title",
+                            "capitalize"):
+                        return "string"
+                    if rt == "string" and f.attr in (
+                            "split", "rsplit"):
+                        return "list"
+                    if f.attr == "copy" and rt in (
+                            "list", "map", "string"):
+                        return rt
+                    if f.attr == "keys" and rt == "map":
+                        return "list"
+                return None
+            if isinstance(expr, ast.Subscript):
+                bt = resolve_type(expr.value, local_types, bound)
+                if isinstance(expr.slice, ast.Slice):
+                    return bt if bt in ("string", "list") else None
+                if bt == "string":
+                    return "string"
+                if bt == "map":
+                    return "int"
+                return None
+            if isinstance(expr, ast.Compare):
+                return "bool"
+            if isinstance(expr, ast.UnaryOp):
+                if isinstance(expr.op, ast.Not):
+                    return "bool"
+                return resolve_type(expr.operand, local_types,
+                                    bound)
+            if isinstance(expr, (ast.BoolOp, ast.IfExp)):
+                parts = expr.values if isinstance(
+                    expr, ast.BoolOp) else (expr.body, expr.orelse)
+                types = {resolve_type(p, local_types, bound)
+                         for p in parts}
+                return single(types)
+            if isinstance(expr, ast.BinOp):
+                lt = resolve_type(expr.left, local_types, bound)
+                rt = resolve_type(expr.right, local_types, bound)
+                if isinstance(expr.op, ast.Div):
+                    return "float"
+                if lt is not None and lt == rt and lt in (
+                        "int", "float", "string", "list"):
+                    return lt
+                if lt == "string" or rt == "string":
+                    return "string"
+                return None
+            return None
+
+        def method_targets(call, local_types, bound):
+            """Callable keys a method call may run. A provable
+            receiver narrows to one method; a provably builtin
+            receiver runs no user method; anything else unions
+            every method with that name."""
+            attr = call.func.attr
+            recv = call.func.value
+            if isinstance(recv, ast.Name) and \
+                    recv.id in class_methods and \
+                    recv.id not in bound and \
+                    attr in class_methods[recv.id]:
+                return [("method", recv.id, attr)]
+            rt = resolve_type(recv, local_types, bound)
+            if rt in class_methods:
+                if attr in class_methods[rt]:
+                    return [("method", rt, attr)]
+                return []
+            if rt is not None:
+                return []
+            return [("method", cls, attr)
+                    for cls, methods in class_methods.items()
+                    if attr in methods]
+
+        # Module-level object types, in source order, so a
+        # top-level ``c = C(1)`` makes ``c.m()`` provable.
+        for node in tree.body:
+            target = None
+            value = None
+            ann = None
+            if isinstance(node, ast.Assign) and \
+                    len(node.targets) == 1 and \
+                    isinstance(node.targets[0], ast.Name):
+                target, value = node.targets[0].id, node.value
+            elif isinstance(node, ast.AnnAssign) and \
+                    isinstance(node.target, ast.Name) and \
+                    node.value is not None:
+                target, value, ann = (node.target.id, node.value,
+                                      node.annotation)
+            if target is not None:
+                t = ann_type_name(ann) if ann is not None else None
+                if t is None:
+                    t = resolve_type(value, {}, frozenset())
+                note_type(global_types, target, t)
+
+        def all_args(fn):
+            args = list(fn.args.posonlyargs) + list(fn.args.args)
+            args += list(fn.args.kwonlyargs)
+            if fn.args.vararg is not None:
+                args.append(fn.args.vararg)
+            if fn.args.kwarg is not None:
+                args.append(fn.args.kwarg)
+            return args
+
+        def callable_info(fn, self_class=None):
+            """(free top-level names the body loads, callable
+            keys the body may call). Signature expressions are
+            excluded: decorators/defaults/annotations run at
+            definition time, not call time, and are checked as
+            immediate expressions there."""
+            bound = {a.arg for a in all_args(fn)}
+            local_types = {}
+            if self_class is not None and fn.args.args:
+                note_type(local_types, fn.args.args[0].arg,
+                          self_class)
+            for a in all_args(fn):
+                t = ann_type_name(a.annotation)
+                if t is not None:
+                    note_type(local_types, a.arg, t)
+
+            def scan(stmts):
+                for s in stmts:
+                    if isinstance(s, ast.Assign) and \
+                            len(s.targets) == 1 and \
+                            isinstance(s.targets[0], ast.Name):
+                        note_type(
+                            local_types, s.targets[0].id,
+                            resolve_type(s.value, local_types,
+                                         bound))
+                    elif isinstance(s, ast.AnnAssign) and \
+                            isinstance(s.target, ast.Name):
+                        t = ann_type_name(s.annotation)
+                        if t is None and s.value is not None:
+                            t = resolve_type(s.value, local_types,
+                                             bound)
+                        note_type(local_types, s.target.id, t)
+                    elif isinstance(s, ast.For) and \
+                            isinstance(s.target, ast.Name):
+                        t = None
+                        if isinstance(s.iter, ast.Call) and \
+                                isinstance(s.iter.func, ast.Name) \
+                                and s.iter.func.id == "range":
+                            t = "int"
+                        elif resolve_type(s.iter, local_types,
+                                          bound) == "string":
+                            t = "string"
+                        note_type(local_types, s.target.id, t)
+                    for field in ("body", "orelse", "finalbody"):
+                        sub = getattr(s, field, None)
+                        if isinstance(sub, list):
+                            scan([x for x in sub
+                                  if isinstance(x, ast.stmt)])
+                    for handler in getattr(s, "handlers", []):
+                        scan(handler.body)
+
+            scan(fn.body)
+            loads = set()
+            calls = set()
+            for stmt in fn.body:
+                for sub in ast.walk(stmt):
                     if isinstance(sub, ast.Name) and \
                             isinstance(sub.ctx, ast.Store):
                         bound.add(sub.id)
                     elif isinstance(sub, ast.Name) and \
                             isinstance(sub.ctx, ast.Load):
                         loads.add(sub.id)
-                    elif isinstance(sub, ast.Call) and \
-                            isinstance(sub.func, ast.Name):
-                        calls.add(sub.func.id)
-                fn_refs[node.name] = (loads - bound) & top
-                fn_calls[node.name] = calls & top
+            for stmt in fn.body:
+                for sub in ast.walk(stmt):
+                    if not isinstance(sub, ast.Call):
+                        continue
+                    if isinstance(sub.func, ast.Name):
+                        if sub.func.id in top_fns and \
+                                sub.func.id not in bound:
+                            calls.add(("fn", sub.func.id))
+                    elif isinstance(sub.func, ast.Attribute):
+                        calls.update(method_targets(
+                            sub, local_types, bound))
+            return (loads - bound) & top, calls
 
-        def closure(name, seen=None):
+        callable_refs = {}
+        callable_calls = {}
+
+        def add_callable(key, fn, self_class=None):
+            refs, calls = callable_info(fn, self_class)
+            callable_refs.setdefault(key, set()).update(refs)
+            callable_calls.setdefault(key, set()).update(calls)
+
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef):
+                add_callable(("fn", node.name), node)
+            elif isinstance(node, ast.ClassDef):
+                for item in node.body:
+                    if isinstance(item, ast.FunctionDef):
+                        add_callable(("method", node.name,
+                                      item.name), item,
+                                     self_class=node.name)
+
+        def closure(key, seen=None):
             seen = set() if seen is None else seen
-            if name in seen:
+            if key in seen:
                 return set()
-            seen.add(name)
-            refs = set(fn_refs.get(name, ()))
-            for callee in fn_calls.get(name, ()):
+            seen.add(key)
+            refs = set(callable_refs.get(key, ()))
+            for callee in callable_calls.get(key, ()):
                 refs |= closure(callee, seen)
             return refs
 
@@ -3838,38 +4148,38 @@ class Converter:
             for child in ast.iter_child_nodes(node):
                 yield from immediate_loads(child, bound)
 
+        def signature_exprs(fn):
+            """(expression, is_annotation) pairs Python
+            evaluates when the def statement itself runs."""
+            exprs = [(d, False) for d in fn.decorator_list]
+            exprs += [(d, False) for d in fn.args.defaults]
+            exprs += [(d, False) for d in fn.args.kw_defaults
+                      if d is not None]
+            exprs += [(a.annotation, True) for a in all_args(fn)
+                      if a.annotation is not None]
+            if fn.returns is not None:
+                exprs.append((fn.returns, True))
+            return exprs
+
         defined = set()
         for idx, node in enumerate(tree.body):
             immediate = []
             if isinstance(node, ast.Assign):
-                immediate = [node.value]
+                immediate = [(node.value, False)]
             elif isinstance(node, ast.AnnAssign):
-                immediate = [node.annotation]
+                immediate = [(node.annotation, True)]
                 if node.value is not None:
-                    immediate.append(node.value)
+                    immediate.append((node.value, False))
             elif isinstance(node, ast.FunctionDef):
-                immediate = list(node.decorator_list)
-                immediate += node.args.defaults
-                immediate += [d for d in node.args.kw_defaults
-                              if d is not None]
-                immediate += [a.annotation for a in node.args.args
-                              if a.annotation is not None]
-                immediate += [a.annotation
-                              for a in node.args.kwonlyargs
-                              if a.annotation is not None]
-                if node.returns is not None:
-                    immediate.append(node.returns)
+                immediate = signature_exprs(node)
             elif isinstance(node, ast.ClassDef):
-                immediate = list(node.decorator_list)
-                immediate += node.bases
-                immediate += [k.value for k in node.keywords]
+                immediate = [(d, False) for d in node.decorator_list]
+                immediate += [(b, False) for b in node.bases]
+                immediate += [(k.value, False)
+                              for k in node.keywords]
                 for item in node.body:
                     if isinstance(item, ast.FunctionDef):
-                        immediate += [a.annotation
-                                      for a in item.args.args
-                                      if a.annotation is not None]
-                        if item.returns is not None:
-                            immediate.append(item.returns)
+                        immediate += signature_exprs(item)
             elif isinstance(node, ast.If) and \
                     self._is_main_guard(node):
                 later = [n for n in tree.body[idx + 1:]
@@ -3881,26 +4191,51 @@ class Converter:
                               "the main guard runs before the "
                               "definitions below it in Python; "
                               "move it after them")
-            for expr in immediate:
+            for expr, is_annotation in immediate:
                 for load in immediate_loads(expr):
-                    if load.id in top and load.id not in defined:
+                    if load.id in top and load.id not in defined \
+                            and not (is_annotation and
+                                     load.id in PY_BUILTINS):
                         self.diag(load, "unsupported-order",
                                   "name '%s' is used before it is "
                                   "defined at module level; Python "
                                   "raises NameError here" % load.id)
                 for sub in ast.walk(expr):
-                    if isinstance(sub, ast.Call) and \
-                            isinstance(sub.func, ast.Name) and \
-                            sub.func.id in defined:
-                        missing = closure(sub.func.id) - defined
-                        if missing:
-                            self.diag(sub, "unsupported-order",
-                                      "calling '%s' here runs before "
-                                      "'%s' is defined at module "
-                                      "level; Python raises "
-                                      "NameError here"
-                                      % (sub.func.id,
-                                         sorted(missing)[0]))
+                    if not isinstance(sub, ast.Call):
+                        continue
+                    targets = []
+                    label = None
+                    if isinstance(sub.func, ast.Name) and \
+                            sub.func.id in defined and \
+                            sub.func.id in top_fns:
+                        targets = [("fn", sub.func.id)]
+                        label = sub.func.id
+                    elif isinstance(sub.func, ast.Attribute):
+                        # Only a class already defined can have
+                        # instances whose method runs here.
+                        targets = [
+                            k for k in method_targets(
+                                sub, {}, frozenset())
+                            if k[1] in defined]
+                        label = "." + sub.func.attr + "()"
+                    if not targets:
+                        continue
+                    missing = set()
+                    for key in targets:
+                        missing |= closure(key)
+                    # A builtin name the module shadows later
+                    # still resolves to the builtin at this
+                    # point; the converter either translates
+                    # the builtin or refuses the shadowed call.
+                    missing -= defined
+                    missing -= PY_BUILTINS
+                    if missing:
+                        self.diag(sub, "unsupported-order",
+                                  "calling '%s' here runs before "
+                                  "'%s' is defined at module "
+                                  "level; Python raises "
+                                  "NameError here"
+                                  % (label, sorted(missing)[0]))
             if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
                 defined.add(node.name)
             elif isinstance(node, ast.Assign):
