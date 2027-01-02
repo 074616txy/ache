@@ -155,6 +155,64 @@ class Converter:
                 return -v
         return None
 
+    def const_eval_int(self, node):
+        """Exact Python value of a constant int expression, or
+        None. Used to refuse provable int64 overflow at convert
+        time instead of emitting wrapping Ache arithmetic."""
+        v = self.const_int(node)
+        if v is not None:
+            return v
+        if isinstance(node, ast.UnaryOp):
+            a = self.const_eval_int(node.operand)
+            if a is None:
+                return None
+            if isinstance(node.op, ast.UAdd):
+                return a
+            if isinstance(node.op, ast.Invert):
+                return ~a
+            return None
+        if isinstance(node, ast.BinOp):
+            a = self.const_eval_int(node.left)
+            b = self.const_eval_int(node.right)
+            if a is None or b is None:
+                return None
+            if a.bit_length() > 127 or b.bit_length() > 127:
+                return None
+            try:
+                if isinstance(node.op, ast.Add):
+                    return a + b
+                if isinstance(node.op, ast.Sub):
+                    return a - b
+                if isinstance(node.op, ast.Mult):
+                    return a * b
+                if isinstance(node.op, ast.FloorDiv) and b:
+                    return a // b
+                if isinstance(node.op, ast.Mod) and b:
+                    return a % b
+                if isinstance(node.op, ast.Pow) and 0 <= b <= 128:
+                    return a ** b
+                if isinstance(node.op, ast.LShift) and 0 <= b <= 128:
+                    return a << b
+                if isinstance(node.op, ast.RShift) and b >= 0:
+                    return a >> b
+                if isinstance(node.op, ast.BitAnd):
+                    return a & b
+                if isinstance(node.op, ast.BitOr):
+                    return a | b
+                if isinstance(node.op, ast.BitXor):
+                    return a ^ b
+            except (OverflowError, ValueError):
+                return None
+        return None
+
+    def check_const_range(self, node):
+        v = self.const_eval_int(node)
+        if v is not None and not (-2**63 <= v < 2**63):
+            self.diag(node, "int-range",
+                      "constant integer expression overflows "
+                      "int64; Python arbitrary precision is "
+                      "not converted")
+
     def is_pure(self, node):
         """No side effects and no traps worth duplicating: safe to
         emit twice (chained comparisons, and/or values, dict.get)."""
@@ -537,6 +595,7 @@ class Converter:
         return s
 
     def binop(self, node, env, left_s=None, left_t=None):
+        self.check_const_range(node)
         op = node.op
         lt = left_t if left_t is not None else \
             self.type_hint(node.left, env)
@@ -552,12 +611,16 @@ class Converter:
                     elem_of(lt) in ("int", "string"):
                 return "%s(%s, %s)" % (
                     self.helper("concat_" + elem_of(lt)), l, r)
+            if lt in ("int", "bool") and rt in ("int", "bool"):
+                return "%s(%s, %s)" % (self.helper("add"), ln, rn)
             if lt in NUMERIC + ("bool",) and rt in NUMERIC + ("bool",):
                 return "(%s + %s)" % (ln, rn)
             self.diag(node, "type-mismatch",
                       "cannot prove + operands are both numbers, "
                       "both strings, or same-type lists")
         if isinstance(op, ast.Sub):
+            if lt in ("int", "bool") and rt in ("int", "bool"):
+                return "%s(%s, %s)" % (self.helper("sub"), ln, rn)
             if lt in NUMERIC + ("bool",) and rt in NUMERIC + ("bool",):
                 return "(%s - %s)" % (ln, rn)
             self.diag(node, "type-mismatch", "- needs numbers")
@@ -574,6 +637,8 @@ class Converter:
                     elem_of(rt) in ("int", "string"):
                 return "%s(%s, %s)" % (
                     self.helper("repeat_list_" + elem_of(rt)), r, ln)
+            if lt in ("int", "bool") and rt in ("int", "bool"):
+                return "%s(%s, %s)" % (self.helper("mul"), ln, rn)
             if lt in NUMERIC + ("bool",) and rt in NUMERIC + ("bool",):
                 return "(%s * %s)" % (ln, rn)
             self.diag(node, "type-mismatch",
@@ -607,13 +672,16 @@ class Converter:
                     return "%s(%s)" % (self.helper(h), ln)
                 if exp == 1:
                     return ln
-                if exp <= 8:
+                if exp <= 8 and lt == "float":
                     if not self.is_pure(node.left) and \
                             left_s is None:
                         self.diag(node, "side-effect",
                                   "** would duplicate its base; "
                                   "bind it to a variable first")
                     return "(" + " * ".join([ln] * exp) + ")"
+                if exp <= 8:
+                    return "%s(%s, %s)" % (
+                        self.helper("pow_int"), ln, r)
                 if lt in ("int", "bool"):
                     return "%s(%s, %s)" % (
                         self.helper("pow_int"), ln, r)
@@ -627,9 +695,14 @@ class Converter:
         if isinstance(op, (ast.LShift, ast.RShift, ast.BitAnd,
                            ast.BitOr, ast.BitXor)):
             if lt in ("int", "bool") and rt in ("int", "bool"):
-                sym = {ast.LShift: "<<", ast.RShift: ">>",
-                       ast.BitAnd: "&", ast.BitOr: "|",
-                       ast.BitXor: "^"}[type(op)]
+                if isinstance(op, ast.LShift):
+                    return "%s(%s, %s)" % (
+                        self.helper("lshift"), ln, rn)
+                if isinstance(op, ast.RShift):
+                    return "%s(%s, %s)" % (
+                        self.helper("rshift"), ln, rn)
+                sym = {ast.BitAnd: "&",
+                       ast.BitOr: "|", ast.BitXor: "^"}[type(op)]
                 return "(%s %s %s)" % (ln, sym, rn)
             self.diag(node, "type-mismatch",
                       "bit/shift operators need int operands")
@@ -638,9 +711,13 @@ class Converter:
     e_BinOp = binop
 
     def e_UnaryOp(self, node, env):
+        self.check_const_range(node)
         t = self.type_hint(node.operand, env)
         if isinstance(node.op, ast.Not):
             return "(!%s)" % self.truthy(node.operand, env)
+        if isinstance(node.op, ast.USub) and \
+                self.const_int(node) == -2**63:
+            return "(0 - 9223372036854775807 - 1)"
         v = self.expr(node.operand, env)
         if isinstance(node.op, ast.USub):
             if t == "float":
@@ -649,8 +726,9 @@ class Converter:
                 # Multiplying by -1.0 flips the sign bit.
                 return "((0.0 - 1.0) * (%s))" % v
             if t in ("int", "bool"):
-                return "(0 - %s)" % self.numeric(
-                    node.operand, env, v, t)
+                return "%s(%s)" % (self.helper("neg"),
+                                   self.numeric(
+                                       node.operand, env, v, t))
             self.diag(node, "type-mismatch", "unary - needs a number")
         if isinstance(node.op, ast.UAdd):
             if t in NUMERIC:
@@ -1047,6 +1125,9 @@ class Converter:
             t = self.type_hint(args[0], env)
             if t not in NUMERIC + ("bool",):
                 self.diag(node, "type-mismatch", "abs needs a number")
+            if t in ("int", "bool"):
+                return "%s(%s)" % (self.helper("abs_int"),
+                                   self.numeric(args[0], env))
             return "abs(%s)" % self.numeric(args[0], env)
         if name in ("min", "max"):
             self.need(node, args, 2, 2, name)
@@ -2240,8 +2321,109 @@ class Converter:
             "}",
             "",
         ],
+        "add": [
+            "fn __py_add(a: int, b: int) -> int {",
+            "    if (b > 0) && (a > 9223372036854775807 - b) {",
+            "        __py_trap(\"integer overflow\")",
+            "    }",
+            "    if (b < 0) && (a < (0 - 9223372036854775807 - 1) - b) {",
+            "        __py_trap(\"integer overflow\")",
+            "    }",
+            "    return a + b",
+            "}",
+            "",
+        ],
+        "sub": [
+            "fn __py_sub(a: int, b: int) -> int {",
+            "    if (b < 0) && (a > 9223372036854775807 + b) {",
+            "        __py_trap(\"integer overflow\")",
+            "    }",
+            "    if (b > 0) && (a < (0 - 9223372036854775807 - 1) + b) {",
+            "        __py_trap(\"integer overflow\")",
+            "    }",
+            "    return a - b",
+            "}",
+            "",
+        ],
+        "mul": [
+            "fn __py_mul(a: int, b: int) -> int {",
+            "    if (a == 0) || (b == 0) {",
+            "        return 0",
+            "    }",
+            "    if (a == (0 - 9223372036854775807 - 1)) && (b == (0 - 1)) {",
+            "        __py_trap(\"integer overflow\")",
+            "    }",
+            "    if (b == (0 - 9223372036854775807 - 1)) && (a == (0 - 1)) {",
+            "        __py_trap(\"integer overflow\")",
+            "    }",
+            "    let r = a * b",
+            "    if r / a != b {",
+            "        __py_trap(\"integer overflow\")",
+            "    }",
+            "    return r",
+            "}",
+            "",
+        ],
+        "neg": [
+            "fn __py_neg(a: int) -> int {",
+            "    if a == (0 - 9223372036854775807 - 1) {",
+            "        __py_trap(\"integer overflow\")",
+            "    }",
+            "    return 0 - a",
+            "}",
+            "",
+        ],
+        "abs_int": [
+            "fn __py_abs_int(a: int) -> int {",
+            "    if a == (0 - 9223372036854775807 - 1) {",
+            "        __py_trap(\"integer overflow\")",
+            "    }",
+            "    if a < 0 {",
+            "        return 0 - a",
+            "    }",
+            "    return a",
+            "}",
+            "",
+        ],
+        "lshift": [
+            "fn __py_lshift(a: int, b: int) -> int {",
+            "    if b < 0 {",
+            "        __py_trap(\"negative shift count\")",
+            "    }",
+            "    if a == 0 {",
+            "        return 0",
+            "    }",
+            "    if b >= 64 {",
+            "        __py_trap(\"integer overflow\")",
+            "    }",
+            "    let r = a << b",
+            "    if (r >> b) != a {",
+            "        __py_trap(\"integer overflow\")",
+            "    }",
+            "    return r",
+            "}",
+            "",
+        ],
+        "rshift": [
+            "fn __py_rshift(a: int, b: int) -> int {",
+            "    if b < 0 {",
+            "        __py_trap(\"negative shift count\")",
+            "    }",
+            "    if b >= 63 {",
+            "        if a < 0 {",
+            "            return 0 - 1",
+            "        }",
+            "        return 0",
+            "    }",
+            "    return a >> b",
+            "}",
+            "",
+        ],
         "floordiv": [
             "fn __py_floordiv(a: int, b: int) -> int {",
+            "    if (a == (0 - 9223372036854775807 - 1)) && (b == (0 - 1)) {",
+            "        __py_trap(\"integer overflow\")",
+            "    }",
             "    let q = a / b",
             "    if (a % b != 0) && ((a < 0) != (b < 0)) {",
             "        return q - 1",
@@ -2252,6 +2434,9 @@ class Converter:
         ],
         "mod": [
             "fn __py_mod(a: int, b: int) -> int {",
+            "    if (a == (0 - 9223372036854775807 - 1)) && (b == (0 - 1)) {",
+            "        return 0",
+            "    }",
             "    let r = a % b",
             "    if (r != 0) && ((r < 0) != (b < 0)) {",
             "        return r + b",
@@ -2339,11 +2524,11 @@ class Converter:
             "    let mut b = base",
             "    while e > 0 {",
             "        if e % 2 == 1 {",
-            "            r = r * b",
+            "            r = __py_mul(r, b)",
             "        }",
             "        e = e / 2",
             "        if e > 0 {",
-            "            b = b * b",
+            "            b = __py_mul(b, b)",
             "        }",
             "    }",
             "    return r",
@@ -3216,7 +3401,10 @@ class Converter:
     HELPER_DEPS = {
         "upper": ["trap"],
         "lower": ["trap"],
-        "pow_int": ["trap"],
+        "pow_int": ["trap", "mul"],
+        "add": ["trap"], "sub": ["trap"], "mul": ["trap"],
+        "neg": ["trap"], "abs_int": ["trap"],
+        "lshift": ["trap"], "rshift": ["trap"], "floordiv": ["trap"],
         "div": ["trap"],
         "ord": ["trap", "char_len"],
         "chr": ["trap"],

@@ -614,8 +614,11 @@ Every refusal is `{line, code, message}`. Common codes:
   and maps are locals/globals only. Libraries whose API is
   `f(list) -> list` need restructuring (or a future Ache feature),
   and the converter says so instead of faking it.
-- **Integers are int64 and wrap.** Python bigints do not convert;
-  overflow behavior differs and is not checked.
+- **Python integers are checked int64.** Constant expressions
+  that provably overflow int64 are refused (`int-range`); runtime
+  `+ - * ** <<`, unary `-`, and `abs` trap on overflow instead of
+  wrapping. Python arbitrary-precision results are never silently
+  approximated.
 - **Strings are bytes.** `len`, indexing and slicing are byte
   operations. ASCII converts exactly; non-ASCII text passes
   through as UTF-8 bytes but character semantics differ.
@@ -660,14 +663,17 @@ source error, 2 usage/IO.
 
 ### build_ache
 
-Compile Ache code to a native binary (via C emission + `cc` today)
-and report sizes. The binary itself is not returned; use
-`run_ache` to execute.
+Compile Ache code with the native backend (`ache build`, never
+`cc`) and report sizes. Constructs outside the native subset
+fall back to C emission + `cc`; the `backend` field always says
+which path produced the binary (`native` or `c-fallback`, with
+`native_error` on fallback). The binary itself is not returned;
+use `run_ache` to execute.
 
 Parameters: `code` (required).
-Returns: `{ok, binary_bytes, c_bytes, build_ms}` or
-`{ok: false, stage, rc, stdout, stderr}` where `stage` is
-`emit-c` or `cc`.
+Returns: `{ok, backend, binary_bytes, build_ms}` (plus
+`c_bytes` on fallback) or `{ok: false, stage, backend, rc,
+stdout, stderr}`.
 
 ### run_ache
 
@@ -718,6 +724,11 @@ Returns: `{topic, text}` or `{topics, text}`.
 
 The verification step: convert a program, run the original and
 the converted Ache, compare stdout and exit code byte for byte.
+`identical: true` requires both sides to have actually launched
+and finished with complete, valid UTF-8 stdout; launcher or
+sandbox failure, timeout, signal death, truncation, and invalid
+UTF-8 are `inconclusive`, never identical. A launched program
+exiting nonzero compares normally.
 The program needs a driver so both sides execute the same
 workload: a `__main__` block (Python), top-level statements
 (JavaScript, run under `node`), `func main` (Go, run under
@@ -734,7 +745,7 @@ converted: {rc, stdout, stderr}, ache_code, convert_ms}`, or
 Size and speed snapshot for Ache code.
 Parameters: `code` (required).
 Returns: `{source_bytes, check_ms, check_ok, binary_bytes,
-c_bytes, build_ms}`.
+backend, c_bytes, build_ms}`.
 
 ## Agent workflow recipes
 
