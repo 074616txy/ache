@@ -69,6 +69,16 @@ fn fail(msg: string) {
     exit(1)
 }
 
+// A probe write that fails must fail the suite:
+// unchecked, it leaves the previous probe (or an
+// empty file) in place, and the cross-builds and
+// executions below would pass on stale input.
+fn write_or_fail(path: string, content: string) {
+    if!write_file(path, content) {
+        fail("FAIL cannot write fixture " + path)
+    }
+}
+
 fn ext_for(target: string) -> string {
     if target == "windows-x86_64" {
         return ".exe"
@@ -127,7 +137,7 @@ fn known_target(t: string) -> bool {
 // probes stay inside the smallest target subset, the
 // aggregate and large-frame probes are per-target.
 fn write_probes() {
-    write_file(scratch + "/probe.ache",
+    write_or_fail(scratch + "/probe.ache",
         "fn fib(n: int) -> int {\n" +
         "    if n < 2 { return n }\n" +
         "    return fib(n - 1) + fib(n - 2)\n}\n" +
@@ -140,12 +150,12 @@ fn write_probes() {
         "    print(\"hi\" + \" \"" +
         " + str(map_get(m, \"k\")))\n" +
         "    return 7\n}\n")
-    write_file(scratch + "/probe-io.ache",
+    write_or_fail(scratch + "/probe-io.ache",
         "fn main() -> int {\n" +
         "    print(\"héllo\")\n" +
         "    eprint(\"to stderr\")\n" +
         "    return 0\n}\n")
-    write_file(scratch + "/probe-deep.ache",
+    write_or_fail(scratch + "/probe-deep.ache",
         "fn depth(n: int) -> int {\n" +
         "    if n == 0 { return 0 }\n" +
         "    return depth(n - 1) + 1\n}\n" +
@@ -154,7 +164,7 @@ fn write_probes() {
         "    return 0\n}\n")
     // A runtime trap keeps prior stdout, reports on
     // stderr and exits 1 -- distinct from a crash.
-    write_file(scratch + "/probe-trap.ache",
+    write_or_fail(scratch + "/probe-trap.ache",
         "fn main() -> int {\n" +
         "    print(\"before\")\n" +
         "    let mut xs = [1, 2, 3]\n" +
@@ -164,7 +174,7 @@ fn write_probes() {
     // The aggregate half of the documented macos-arm64
     // subset: struct, enum, match, float, a full
     // six-argument call and a global match initializer.
-    write_file(scratch + "/probe-agg.ache",
+    write_or_fail(scratch + "/probe-agg.ache",
         "struct P {\n    x: int,\n    y: int\n}\n" +
         "enum E {\n    A(int),\n    B\n}\n" +
         "fn sum6(a: int, b: int, c: int, d: int, " +
@@ -191,7 +201,7 @@ fn write_probes() {
     // Arena exhaustion: one byte past the fixed 16 MiB
     // arena traps out of memory, keeps prior stdout,
     // exits 1 -- not a crash.
-    write_file(scratch + "/probe-oom.ache",
+    write_or_fail(scratch + "/probe-oom.ache",
         "fn main() -> int {\n" +
         "    print(\"before\")\n" +
         "    let s = repeat(\"x\", 16777216)\n" +
@@ -199,7 +209,7 @@ fn write_probes() {
     // The Windows aggregate subset has no global
     // initializer: struct, enum with float payload,
     // match, float printing, six arguments and join.
-    write_file(scratch + "/probe-win-agg.ache",
+    write_or_fail(scratch + "/probe-win-agg.ache",
         "struct P {\n    x: int,\n    y: int\n}\n" +
         "enum Shape {\n    Circle(float),\n" +
         "    Square(float),\n    Point\n}\n" +
@@ -223,7 +233,7 @@ fn write_probes() {
         "    return 3\n}\n")
     // Deep recursion past the 1 MiB linker-default
     // stack reserve: the PE reserves 64 MiB virtual.
-    write_file(scratch + "/probe-deep100k.ache",
+    write_or_fail(scratch + "/probe-deep100k.ache",
         "fn depth(n: int) -> int {\n" +
         "    if n == 0 { return 0 }\n" +
         "    return depth(n - 1) + 1\n}\n" +
@@ -232,7 +242,7 @@ fn write_probes() {
         "    return 0\n}\n")
     // Past-the-end arg traps like the seed: prior
     // stdout kept, message on stderr, exit 1.
-    write_file(scratch + "/probe-win-arg-trap.ache",
+    write_or_fail(scratch + "/probe-win-arg-trap.ache",
         "fn main() -> int {\n" +
         "    print(\"before\")\n" +
         "    print(arg(arg_count()))\n" +
@@ -373,7 +383,7 @@ fn write_wide_probe(name: string, before: bool) {
         src += "    print(\"before\")\n"
     }
     src += "    print(wide(0))\n    return 7\n}\n"
-    write_file(scratch + "/" + name + ".ache", src)
+    write_or_fail(scratch + "/" + name + ".ache", src)
 }
 
 fn build_one(target: string, probe: string) {

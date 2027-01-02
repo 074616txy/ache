@@ -2627,7 +2627,7 @@ fn check_modules() {
     if!mkdir_all(dir + "/sub") {
         fail("FAIL cannot create " + dir)
     }
-    write_file(dir + "/math.ache",
+    write_or_fail(dir + "/math.ache",
         "pub let base = 40\nlet secret = 2\n"
         + "pub let mut counter = 0\n"
         + "pub fn add_secret(x: int) -> int { return x + secret }\n"
@@ -2635,10 +2635,10 @@ fn check_modules() {
         + "pub struct Point { x: int, y: int }\n"
         + "pub enum Shape { Dot, Box(int) }\n"
         + "fn hidden() -> int { return 9 }\n")
-    write_file(dir + "/sub/geom.ache",
+    write_or_fail(dir + "/sub/geom.ache",
         "use \"../math.ache\" as math\n"
         + "pub fn area(p: math.Point) -> int { return p.x * p.y }\n")
-    write_file(dir + "/main.ache",
+    write_or_fail(dir + "/main.ache",
         "use \"math.ache\" as math\n"
         + "use \"sub/geom.ache\" as geom\n"
         + "use \"sub/../math.ache\" as again\n"
@@ -2686,7 +2686,7 @@ fn check_modules() {
     expect_rc("module resolution from foreign cwd", 0,
         foreign)
     // Default alias is the file stem.
-    write_file(dir + "/default.ache",
+    write_or_fail(dir + "/default.ache",
         "use \"math.ache\"\nfn main() { print(math.base) }\n")
     expect_rc("modtest default check", 0,
         check_diff("modtest-default", dir + "/default.ache"))
@@ -2713,31 +2713,31 @@ fn check_modules() {
     // Module negatives: private and unknown members,
     // cycles, duplicate/colliding aliases, imported
     // main, pub use; a local may shadow the alias.
-    write_file(dir + "/bad-private.ache",
+    write_or_fail(dir + "/bad-private.ache",
         "use \"math.ache\" as math\nfn main() { print(math.secret) }\n")
-    write_file(dir + "/bad-unknown.ache",
+    write_or_fail(dir + "/bad-unknown.ache",
         "use \"math.ache\" as math\nfn main() { print(math.nope) }\n")
-    write_file(dir + "/bad-hidden.ache",
+    write_or_fail(dir + "/bad-hidden.ache",
         "use \"math.ache\" as math\nfn main() { print(math.hidden()) }\n")
-    write_file(dir + "/a.ache",
+    write_or_fail(dir + "/a.ache",
         "use \"b.ache\" as b\npub fn fa() -> int { return 1 }\nfn main() { print(b.fb()) }\n")
-    write_file(dir + "/b.ache",
+    write_or_fail(dir + "/b.ache",
         "use \"a.ache\" as a\npub fn fb() -> int { return a.fa() }\n")
-    write_file(dir + "/self.ache",
+    write_or_fail(dir + "/self.ache",
         "use \"self.ache\" as me\nfn main() { print(1) }\n")
-    write_file(dir + "/bad-dupalias.ache",
+    write_or_fail(dir + "/bad-dupalias.ache",
         "use \"math.ache\" as math\nuse \"sub/geom.ache\" as math\nfn main() { print(1) }\n")
-    write_file(dir + "/bad-collide.ache",
+    write_or_fail(dir + "/bad-collide.ache",
         "use \"math.ache\" as math\nfn math() -> int { return 1 }\nfn main() { print(1) }\n")
-    write_file(dir + "/withmain.ache",
+    write_or_fail(dir + "/withmain.ache",
         "pub fn main() { print(1) }\n")
-    write_file(dir + "/bad-main.ache",
+    write_or_fail(dir + "/bad-main.ache",
         "use \"withmain.ache\" as w\nfn main() { print(1) }\n")
-    write_file(dir + "/bad-pubuse.ache",
+    write_or_fail(dir + "/bad-pubuse.ache",
         "pub use \"math.ache\" as math\nfn main() { print(math.base) }\n")
-    write_file(dir + "/bad-alias.ache",
+    write_or_fail(dir + "/bad-alias.ache",
         "use \"math.ache\" as Option\nfn main() { print(1) }\n")
-    write_file(dir + "/shadow.ache",
+    write_or_fail(dir + "/shadow.ache",
         "use \"math.ache\" as math\nfn main() { let math = 3; print(math) }\n")
     for name in ["bad-private", "bad-unknown",
         "bad-hidden", "a", "self", "bad-dupalias",
@@ -2758,7 +2758,7 @@ fn check_modules() {
     // every front end; seed and self-hosted check
     // stderr match byte for byte. check_diff/emit_diff
     // cannot carry rc 2, so these run directly.
-    write_file(dir + "/missing.ache",
+    write_or_fail(dir + "/missing.ache",
         "use \"nope.ache\" as nope\nfn main() { print(1) }\n")
     expect_seed("missing module seed check",
         ["check", dir + "/missing.ache"],
@@ -2799,7 +2799,7 @@ fn build_ache_parse() {
 // and check/emit differentials agree on rejection.
 fn deep_reject(label: string, source: string) {
     let path = scratch + "/deep.ache"
-    write_file(path, source)
+    write_or_fail(path, source)
     let rc1 = seed_run("deep parse " + label,
         ["parse", path], "deep-seed.log")
     expect_rc("deep parse " + label, 1, rc1)
@@ -2864,7 +2864,7 @@ fn check_deep_reject() {
     // very deep tree: clean rejection, seed and self
     // alike, never a stack overflow.
     let global_path = scratch + "/deepglobal.ache"
-    write_file(global_path,
+    write_or_fail(global_path,
         "let g = 1" + repeat("+1", 200000)
         + "\nfn main() { print(g) }\n")
     expect_rc("deepglobal check", 1,
@@ -2881,7 +2881,7 @@ fn check_deep_reject() {
     // Many shallow calls in sequence do not accumulate
     // nesting.
     let shallow_path = scratch + "/shallowcalls.ache"
-    write_file(shallow_path,
+    write_or_fail(shallow_path,
         "fn f(x: int) -> int { return x }\nfn main() {\n"
         + repeat("    print(f(1))\n", 300) + "}\n")
     expect_seed("shallowcalls seed check",
@@ -4670,12 +4670,12 @@ fn check_emit_greedy() {
 // shell pins them by building or rejecting each fixture.
 fn check_emit_tail() {
     let pretty = scratch + "/ex-json-pretty.ache"
-    write_file(pretty, read_rel("std/json.ache")
+    write_or_fail(pretty, read_rel("std/json.ache")
         + read_rel("examples/json-pretty.ache"))
     expect_rc("emit ex-json-pretty", 0,
         emit_diff("ex-json-pretty", pretty))
     let csvsum = scratch + "/ex-csv-sum.ache"
-    write_file(csvsum, read_rel("std/csv.ache")
+    write_or_fail(csvsum, read_rel("std/csv.ache")
         + read_rel("examples/csv-sum.ache"))
     expect_rc("emit ex-csv-sum", 0,
         emit_diff("ex-csv-sum", csvsum))
