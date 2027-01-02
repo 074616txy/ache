@@ -279,6 +279,68 @@ fn main() {
     check(read_file(appg + "/ache.lock") == lockg_bytes,
         "update to same resolution is stable", appg)
 
+    // Diamond through a local parent must not launder a
+    // git dependency's reach into the local filesystem:
+    // liblocal (path) and libremote (git) both require
+    // libshared by file://. liblocal sorts first, so
+    // libshared is resolved from the local parent before
+    // the git parent is visited; the git parent's
+    // requirement must still be rejected, exactly as it
+    // is when the git parent is visited first.
+    let libshared = root + "/libshared"
+    write(libshared + "/ache.toml",
+        manifest("libshared", "0.1.0", "src/lib.ache", ""))
+    write(libshared + "/src/lib.ache", "let shared = 1\n")
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "init", "-q", "-b", "main",
+        libshared], root, 0)
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "-C", libshared, "add", "-A"],
+        root, 0)
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "-C", libshared, "commit", "-qm",
+        "v0.1.0"], root, 0)
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "-C", libshared, "tag", "v0.1.0"],
+        root, 0)
+    let shared_dep = "libshared = { git = \"file://" +
+        libshared + "\", tag = \"v0.1.0\" }\n"
+    write(root + "/liblocal/ache.toml",
+        manifest("liblocal", "0.1.0", "src/lib.ache",
+        shared_dep))
+    write(root + "/liblocal/src/lib.ache",
+        "let local = 1\n")
+    let libremote = root + "/libremote"
+    write(libremote + "/ache.toml",
+        manifest("libremote", "0.1.0", "src/lib.ache",
+        shared_dep))
+    write(libremote + "/src/lib.ache", "let remote = 1\n")
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "init", "-q", "-b", "main",
+        libremote], root, 0)
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "-C", libremote, "add", "-A"],
+        root, 0)
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "-C", libremote, "commit", "-qm",
+        "v0.1.0"], root, 0)
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "-C", libremote, "tag", "v0.1.0"],
+        root, 0)
+    let appdia2 = root + "/appdia2"
+    write(appdia2 + "/ache.toml",
+        manifest("appdia2", "0.1.0", "src/main.ache",
+        "liblocal = { path = \"../liblocal\" }\n" +
+        "libremote = { git = \"file://" + libremote +
+        "\", tag = \"v0.1.0\" }\n"))
+    write(appdia2 + "/src/main.ache",
+        "fn main() -> int { return 0 }\n")
+    pkg(["fetch"], appdia2, 1)
+    check(contains(last_err,
+        "may not reach the local filesystem"),
+        "diamond file dep via git parent rejected",
+        last_err)
+
     // Path origins removed likewise (drop the stray dir
     // first).
     check(remove_file(app + "/.ache-deps/stray/x.ache"),
