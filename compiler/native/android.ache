@@ -4026,6 +4026,9 @@ fn call_android(i: int, stmt_pos: bool) -> int {
     if find_local(name) >= 0 {
         fail_android("variable shadows function " + name)
     }
+    if name == "main" {
+        fail_android("cannot call main")
+    }
     let id = find_fn(name)
     if id < 0 {
         fail_android("unsupported function " + name)

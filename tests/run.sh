@@ -12381,6 +12381,21 @@ for t in windows-x86_64 macos-arm64 linux-x86_64 linux-arm64 \
     [ $rc -ne 0 ] || {
         echo "FAIL unified $t accepted reserved let"; exit 1; }
 done
+# Calling main is rejected by every target driver, like
+# the checker rejects it; the subset drivers once
+# resolved it as an ordinary user function.
+printf 'fn f() { main() }\nfn main() { f() }\n' \
+    > "$T/ache-uni-callmain.ache"
+for t in windows-x86_64 macos-arm64 linux-x86_64 linux-arm64 \
+         wasm32-wasi linux-riscv64 freebsd-x86_64 \
+         android-arm64; do
+    rc=0; $TO "$T/ache" build --target "$t" \
+        "$T/ache-uni-callmain.ache" \
+        -o "$T/ache-uni-callmain.out" --force \
+        > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 1 ] || {
+        echo "FAIL unified $t accepted call to main rc=$rc"; exit 1; }
+done
 # join of an empty array literal fits [string] on every
 # target, as it does in the checker, the C emitter, and
 # the linux-x86_64 lowerer; an int array still rejects
