@@ -220,6 +220,117 @@ fn write_probes() {
         "    print(\"before\")\n" +
         "    print(arg(arg_count()))\n" +
         "    print(\"after\")\n    return 0\n}\n")
+    // Many lines for the closed-pipe check: the
+    // reader takes one line and leaves, and 100000
+    // lines cannot fit the pipe buffer.
+    write_file(scratch + "/probe-pipe.ache",
+        "fn main() -> int {\n" +
+        "    let mut i = 0\n" +
+        "    while i < 100000 {\n" +
+        "        print(i)\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    return 0\n" +
+        "}\n")
+    // proc_run on macOS: PATH search in the child
+    // environment, parent-relative redirects, env
+    // overlay and unset, cwd, exit/signal decoding,
+    // start-failure codes and a timeout kill. One
+    // return code per case; redirected files are
+    // checked byte-exact afterwards.
+    write_file(scratch + "/probe-proc.ache",
+        "fn main() -> int {\n" +
+        "    print(proc_run([\"/bin/echo\", \"hello-proc\"], \"\",\n" +
+        "        \"proc-out.txt\", \"\", \"\", [], 0, 0))\n" +
+        "    print(proc_run([\"echo\", \"via-path\"], \"\",\n" +
+        "        \"proc-path.txt\", \"\", \"\", [], 0, 0))\n" +
+        "    print(proc_run([], \"\", \"\", \"\", \"\", [], 0, 0))\n" +
+        "    print(proc_run([\"nonexistent-ache-xyz\"], \"\", \"\",\n" +
+        "        \"\", \"\", [], 0, 0))\n" +
+        "    print(proc_run([\"/etc/hosts\"], \"\", \"\", \"\", \"\",\n" +
+        "        [], 0, 0))\n" +
+        "    print(proc_run([\"/bin/sh\", \"-c\", \"exit 7\"], \"\", \"\",\n" +
+        "        \"\", \"\", [], 0, 0))\n" +
+        "    print(proc_run([\"/bin/sh\", \"-c\", \"kill -TERM $$\"],\n" +
+        "        \"\", \"\", \"\", \"\", [], 0, 0))\n" +
+        "    print(proc_run([\"/bin/cat\"], \"proc-in.txt\",\n" +
+        "        \"proc-cat.txt\", \"\", \"\", [], 0, 0))\n" +
+        "    print(proc_run([\"/bin/echo\", \"line1\"], \"\",\n" +
+        "        \"proc-app.txt\", \"\", \"\", [], 0, 0))\n" +
+        "    print(proc_run([\"/bin/echo\", \"line2\"], \"\",\n" +
+        "        \"proc-app.txt\", \"\", \"\", [], 0, 2))\n" +
+        "    print(proc_run([\"/bin/sh\", \"-c\",\n" +
+        "        \"echo out-line; echo err-line >&2\"], \"\",\n" +
+        "        \"proc-same.txt\", \"proc-same.txt\", \"\", [], 0, 0))\n" +
+        "    print(proc_run([\"/bin/pwd\"], \"\", \"proc-cwd.txt\",\n" +
+        "        \"\", \"/tmp\", [], 0, 0))\n" +
+        "    print(proc_run([\"/bin/sh\", \"-c\",\n" +
+        "        \"echo $ACHE_PROC_TEST\"], \"\", \"proc-env.txt\",\n" +
+        "        \"\", \"\", [\"ACHE_PROC_TEST=from-env\"], 0, 0))\n" +
+        "    print(proc_run([\"/bin/sh\", \"-c\",\n" +
+        "        \"echo [$ACHE_PROC_TEST]\"], \"\",\n" +
+        "        \"proc-unset.txt\", \"\", \"\",\n" +
+        "        [\"ACHE_PROC_TEST\"], 0, 0))\n" +
+        "    print(proc_run([\"echo\", \"x\"], \"\", \"\", \"\", \"\",\n" +
+        "        [\"PATH=/nonexistent-ache-xyz\"], 0, 0))\n" +
+        "    print(proc_run([\"/bin/sleep\", \"5\"], \"\", \"\", \"\", \"\",\n" +
+        "        [], 200, 0))\n" +
+        "    print(proc_run([\"/bin/true\"], \"\", \"\", \"\", \"\",\n" +
+        "        [\"=x\"], 0, 0))\n" +
+        "    return 0\n" +
+        "}\n")
+    // proc_run on Windows: PATH search with the .exe
+    // retry, exit codes, not-found, env override and
+    // empty base, stdout redirect read back through a
+    // second child, and a timeout returning 124.
+    write_file(scratch + "/probe-win-proc.ache",
+        "fn main() -> int {\n" +
+        "    print(proc_run([\"cmd\", \"/c\", \"echo hi-from-child\"],\n" +
+        "        \"\", \"\", \"\", \"\", [], 0, 0))\n" +
+        "    print(proc_run([\"cmd.exe\", \"/c\", \"exit 7\"],\n" +
+        "        \"\", \"\", \"\", \"\", [], 0, 0))\n" +
+        "    print(proc_run([\"no-such-program-xyz\"],\n" +
+        "        \"\", \"\", \"\", \"\", [], 0, 0))\n" +
+        "    print(proc_run([], \"\", \"\", \"\", \"\", [], 0, 0))\n" +
+        "    print(proc_run([\"cmd.exe\", \"/c\", \"echo [%ACHE_T%]\"],\n" +
+        "        \"\", \"\", \"\", \"\", [\"ACHE_T=hello\"], 0, 0))\n" +
+        "    print(proc_run([\"cmd.exe\", \"/c\", \"echo [%ACHE_T%]\"],\n" +
+        "        \"\", \"proc-cap.txt\", \"\", \"\",\n" +
+        "        [\"PATH=C:\\\\WINDOWS\\\\system32\", \"ACHE_T=only\"],\n" +
+        "        0, 1))\n" +
+        "    print(proc_run([\"cmd.exe\", \"/c\", \"type proc-cap.txt\"],\n" +
+        "        \"\", \"\", \"\", \"\", [], 0, 0))\n" +
+        "    print(proc_run([\"cmd.exe\", \"/c\", \"echo gone\"],\n" +
+        "        \"\", \"/dev/null\", \"/dev/null\", \"\", [], 0, 0))\n" +
+        "    print(proc_run([\"cmd.exe\", \"/c\", \"ping -n 6 127.0.0.1\"],\n" +
+        "        \"\", \"/dev/null\", \"/dev/null\", \"\", [], 300, 0))\n" +
+        "    return 0\n" +
+        "}\n")
+    // arg/arg_count on Windows, probed through
+    // proc_run: the parent launches the child with
+    // arguments proc_run must quote and the child's
+    // command-line parse must return byte-identical.
+    write_file(scratch + "/probe-win-args-child.ache",
+        "fn main() -> int {\n" +
+        "    print(len(arg(0)) > 0)\n" +
+        "    print(arg_count())\n" +
+        "    let mut i = 1\n" +
+        "    while i < arg_count() {\n" +
+        "        print(\"[\" + arg(i) + \"]\")\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    return 5\n" +
+        "}\n")
+    write_file(scratch + "/probe-win-args.ache",
+        "fn main() -> int {\n" +
+        "    print(arg_count())\n" +
+        "    print(arg(1))\n" +
+        "    print(proc_run([arg(1), \"hello world\", \"\",\n" +
+        "        \"quote\\\"and\\\\back\", \"trailing\\\\\", \"tab\\there\"],\n" +
+        "        \"\", \"\", \"\", \"\", [], 0, 0))\n" +
+        "    print(proc_run([arg(1)], \"\", \"\", \"\", \"\", [], 0, 0))\n" +
+        "    return 0\n" +
+        "}\n")
     write_wide_probe("probe-wide-mac", false)
     write_wide_probe("probe-wide-win", true)
 }
@@ -268,7 +379,7 @@ fn build_one(target: string, probe: string) {
 
 fn check_probe_builds(target: string) {
     let probes = ["probe", "probe-io", "probe-deep",
-        "probe-trap"]
+        "probe-trap", "probe-pipe"]
     for p in probes {
         build_one(target, p)
     }
@@ -276,12 +387,16 @@ fn check_probe_builds(target: string) {
         build_one(target, "probe-agg")
         build_one(target, "probe-oom")
         build_one(target, "probe-wide-mac")
+        build_one(target, "probe-proc")
     }
     if target == "windows-x86_64" {
         build_one(target, "probe-win-agg")
         build_one(target, "probe-wide-win")
         build_one(target, "probe-deep100k")
         build_one(target, "probe-win-arg-trap")
+        build_one(target, "probe-win-proc")
+        build_one(target, "probe-win-args-child")
+        build_one(target, "probe-win-args")
     }
     print("PASS platform-real probe builds " + target +
         " (proc_run)")
@@ -318,6 +433,176 @@ fn check_probe_run(target: string, probe: string,
     }
 }
 
+// Overwrite a file the probe is about to produce, so
+// a stale copy from an earlier run in the same
+// scratch dir can never satisfy the check.
+fn sentinel(name: string) {
+    write_file(scratch + "/" + name, "sentinel\n")
+}
+
+fn check_file(target: string, name: string,
+    want: string) {
+    let got = read_file(scratch + "/" + name)
+    if got != want {
+        print(got)
+        fail("FAIL " + target + " " + name + " differs")
+    }
+}
+
+// Closed pipe: the reader takes one line and leaves.
+// proc_run redirects are files, so the pipeline itself
+// runs under bash (present on macOS, Linux and
+// MSYS/Git Bash) and reports the producer status
+// through PIPESTATUS. The producer must not hang and
+// must not finish cleanly: 100000 lines cannot fit
+// the pipe buffer, so rc 0 means EPIPE handling never
+// engaged. The two coherent outcomes are SIGPIPE
+// death (141, empty stderr) or, when SIGPIPE was
+// inherited ignored, write-failure exit 2 with its
+// message.
+fn check_closed_pipe(target: string) {
+    let bin = scratch + "/probe-pipe-" + target +
+        ext_for(target)
+    sentinel("pipe-first.txt")
+    sentinel("pipe.err")
+    sentinel("pipe-rc.txt")
+    let script = "\"$1\" 2>\"$3\" | head -n 1 > \"$2\"; " +
+        "echo ${PIPESTATUS[0]} > \"$4\""
+    let rc = proc_run(["bash", "-c", script,
+        "ache-closed-pipe", bin,
+        scratch + "/pipe-first.txt",
+        scratch + "/pipe.err",
+        scratch + "/pipe-rc.txt"],
+        "/dev/null", scratch + "/pipe.out",
+        scratch + "/pipe.out.err", "", [], 60000, 0)
+    if rc != 0 {
+        fail("FAIL " + target + " closed pipe harness" +
+            " rc=" + str(rc))
+    }
+    check_file(target, "pipe-first.txt", "0\n")
+    let pipe_rc = trim(read_file(scratch +
+        "/pipe-rc.txt"))
+    if pipe_rc == "141" {
+        check_file(target, "pipe.err", "")
+    } else if pipe_rc == "2" {
+        check_file(target, "pipe.err",
+            "stdout: write failed\n")
+    } else {
+        fail("FAIL " + target + " closed pipe rc=" +
+            pipe_rc)
+    }
+    print("PASS platform-real execution (closed pipe) " + target)
+}
+
+// The macOS proc_run corpus: one return code per
+// case on stdout, redirected files byte-exact. The
+// probe runs with the scratch dir as cwd and
+// ACHE_PROC_TEST inherited, so the env overlay and
+// unset cases are distinguishable.
+fn check_mac_proc(target: string) {
+    let bin = scratch + "/probe-proc-" + target
+    write_file(scratch + "/proc-in.txt", "stdin-data\n")
+    sentinel("proc-out.txt")
+    sentinel("proc-path.txt")
+    sentinel("proc-cat.txt")
+    sentinel("proc-app.txt")
+    sentinel("proc-same.txt")
+    sentinel("proc-cwd.txt")
+    sentinel("proc-env.txt")
+    sentinel("proc-unset.txt")
+    let rc = proc_run([bin], "/dev/null",
+        scratch + "/probe-proc.out",
+        scratch + "/probe-proc.err", scratch,
+        ["ACHE_PROC_TEST=inherited"], 60000, 0)
+    if rc != 0 {
+        fail("FAIL " + target + " probe-proc rc=" +
+            str(rc))
+    }
+    check_file(target, "probe-proc.out",
+        "0\n0\n127\n127\n126\n7\n143\n0\n0\n0\n0\n0\n" +
+        "0\n0\n127\n124\n-1\n")
+    check_file(target, "probe-proc.err", "")
+    check_file(target, "proc-out.txt", "hello-proc\n")
+    check_file(target, "proc-path.txt", "via-path\n")
+    check_file(target, "proc-cat.txt", "stdin-data\n")
+    check_file(target, "proc-app.txt", "line1\nline2\n")
+    check_file(target, "proc-same.txt",
+        "out-line\nerr-line\n")
+    check_file(target, "proc-cwd.txt", "/private/tmp\n")
+    check_file(target, "proc-env.txt", "from-env\n")
+    check_file(target, "proc-unset.txt", "[]\n")
+    print("PASS platform-real execution (proc_run PATH, redirects, env, cwd, timeout, start failures) " + target)
+}
+
+// The compiler ad-hoc signs its own output; the
+// signature must verify on the real machine.
+// Gatekeeper acceptance of a downloaded, quarantined
+// copy is a distribution property and is deliberately
+// not claimed here. A missing codesign (127) fails,
+// exactly as in the shell original.
+fn check_codesign(target: string) {
+    let bin = scratch + "/probe-" + target
+    let rc = proc_run(["codesign", "--verify",
+        "--strict", bin], "/dev/null",
+        scratch + "/codesign.out",
+        scratch + "/codesign.err", "", [], 60000, 0)
+    if rc != 0 {
+        print(read_file(scratch + "/codesign.err"))
+        fail("FAIL macos-arm64 codesign verify rc=" +
+            str(rc))
+    }
+    print("PASS macos-arm64 ad-hoc signature verifies")
+}
+
+// The Windows proc_run corpus, run from the scratch
+// dir because its redirect and cwd paths are relative
+// to the probe's cwd.
+fn check_win_proc(target: string) {
+    let bin = scratch + "/probe-win-proc-" + target +
+        ext_for(target)
+    sentinel("proc-cap.txt")
+    let rc = proc_run([bin], "/dev/null",
+        scratch + "/probe-win-proc.out",
+        scratch + "/probe-win-proc.err", scratch,
+        [], 60000, 0)
+    if rc != 0 {
+        fail("FAIL " + target + " probe-win-proc rc=" +
+            str(rc))
+    }
+    check_file(target, "probe-win-proc.out",
+        "hi-from-child\n0\n7\n127\n127\n[hello]\n0\n" +
+        "0\n[only]\n0\n0\n124\n")
+    check_file(target, "probe-win-proc.err", "")
+    print("PASS platform-real execution (proc_run PATH, exit, env, redirect, timeout) " + target)
+}
+
+// The Windows arg round trip: the parent reads its
+// own argv, then launches the child (named relative
+// to the scratch cwd, as in the shell original) with
+// arguments that must come back byte-identical -- a
+// space, an empty argument, an embedded quote,
+// backslashes before a quote and trailing, and a tab.
+fn check_win_args(target: string) {
+    let bin = scratch + "/probe-win-args-" + target +
+        ext_for(target)
+    let child = "./probe-win-args-child-" + target +
+        ext_for(target)
+    let rc = proc_run([bin, child], "/dev/null",
+        scratch + "/probe-win-args.out",
+        scratch + "/probe-win-args.err", scratch,
+        [], 60000, 0)
+    if rc != 0 {
+        fail("FAIL " + target + " probe-win-args rc=" +
+            str(rc))
+    }
+    check_file(target, "probe-win-args.out",
+        "2\n" + child + "\n1\n6\n[hello world]\n[]\n" +
+        "[quote\"and\\back]\n[trailing\\]\n" +
+        "[tab\there]\n5\n1\n1\n5\n")
+    check_file(target, "probe-win-args.err", "")
+    print("PASS platform-real execution (arg/arg_count via proc_run round trip) " + target)
+}
+
 fn check_probe_runs(target: string) {
     check_probe_run(target, "probe", 7,
         "610\nhi 4\n", "")
@@ -331,6 +616,7 @@ fn check_probe_runs(target: string) {
     check_probe_run(target, "probe-trap", 1,
         "before\n", "index out of bounds: 5 (len 3)\n")
     print("PASS platform-real execution (trap keeps stdout, exits 1) " + target)
+    check_closed_pipe(target)
     if target == "macos-arm64" {
         check_probe_run(target, "probe-agg", 3,
             "21\n54\n3.75\n42\n300000.0\n", "")
@@ -341,6 +627,8 @@ fn check_probe_runs(target: string) {
         check_probe_run(target, "probe-wide-mac", 7,
             "12345\n7\n", "")
         print("PASS platform-real execution (large stack frame) " + target)
+        check_mac_proc(target)
+        check_codesign(target)
     }
     if target == "windows-x86_64" {
         check_probe_run(target, "probe-win-agg", 3,
@@ -355,6 +643,8 @@ fn check_probe_runs(target: string) {
         check_probe_run(target, "probe-win-arg-trap",
             1, "before\n", "arg index out of bounds\n")
         print("PASS platform-real execution (arg trap keeps stdout, exits 1) " + target)
+        check_win_proc(target)
+        check_win_args(target)
     }
 }
 
