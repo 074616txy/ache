@@ -69,7 +69,8 @@
 //     annotation/array/Option/match/map/try/lambda type
 //     fixtures, the lambda-bad list, the generics
 //     and traits fixtures, the patterns, interp,
-//     defer and async/future/channel/timer fixtures
+//     defer, async/future/channel/timer and
+//     initializer/assignment fixtures
 //     (their example files emit-only; the tree glob already
 //     check_diffs them), and the tail sites: the
 //     json-pretty/csv-sum example concatenations and
@@ -3141,12 +3142,19 @@ fn check_diff_init_assign() {
     // Initializer-frame, temporary-mutation, try-operator,
     // compound-modulo, assignment-expression, negative and
     // duplicate match-pattern, big-match and trim fixtures
-    // from run.sh, in shell order. Their build/run, parse
-    // and exact-diagnostic assertions stay in the shell;
-    // the check_diff lines move here, verdicts pinned as
-    // the shell pins them. The long call chain, the
-    // initializer-cubic and big-match fixtures are
-    // generated exactly as the shell generates them.
+    // from run.sh. Their build/run, parse and
+    // exact-diagnostic assertions stay in the shell; the
+    // check_diff lines move here, and so do the emit_diff
+    // lines run.sh had for them (the emits table marks
+    // which; assignenum, trimty, trimarity, initcubic and
+    // bigmatch had none), verdicts pinned as the shell
+    // pins them. The typedef-order, reverse-typedef,
+    // cyclic-type, range-order and compound-target
+    // fixtures interleaved with them in run.sh had only
+    // emit_diff there, so they run emit-only below. The
+    // long call chain, the initializer-cubic, big-match
+    // and reverse-typedef fixtures are generated exactly
+    // as the shell generates them.
     let labels = ["initframe1", "initframe2", "initlambda", "initfwd", "initfwdassign", "pushtemp", "pushsplit", "mapsettemp", "tryop", "optchain", "cmpmod", "cmpmodfloat", "cmpmodstr", "assigntype", "assignidx", "assignenum", "negpat", "trim", "trimty", "trimarity"]
     let sources = [
         "fn f() -> int { let q = 2; return q }\nfn g(later: int) -> int { let t = f(); return later + t }\nlet a = g(5)\nlet later = 10\nfn main() { print(a) }\n",
@@ -3170,8 +3178,10 @@ fn check_diff_init_assign() {
         "fn main() { print(trim(1)) }\n",
         "fn main() { print(trim(\"a\", \"b\")) }\n"]
     let wants = [0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 1, 1]
+    let emits = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 0]
     if len(labels) != len(sources)
-    || len(labels) != len(wants) {
+    || len(labels) != len(wants)
+    || len(labels) != len(emits) {
         fail("FAIL check_diff init/assign length drift")
     }
     let mut i = 0
@@ -3180,8 +3190,47 @@ fn check_diff_init_assign() {
             + labels[i], sources[i])
         expect_rc("init/assign " + labels[i],
             wants[i], rc)
+        if emits[i] == 1 {
+            expect_rc("emit init/assign " + labels[i],
+                wants[i], emit_diff_source(
+                    "init/assign " + labels[i],
+                    sources[i]))
+        }
         i += 1
     }
+    // Emit-only fixtures from the same shell stretch:
+    // typedef dependency order, a cyclic typedef, range
+    // bound order, and compound-assignment target order.
+    let elabels = ["typedef-order", "cyclic2",
+        "rangeorder", "cmpidx", "cmpfield", "cmpread"]
+    let esources = [
+        "struct A { x: C }\nstruct B { x: int }\nstruct C { x: int }\nfn main() { print(1) }\n",
+        "struct A { x: B }\nstruct B { x: A }\nfn main() { print(1) }\n",
+        "let mut x = 0\nfn hi() -> int { x = 5; return 3 }\nfn main() { for i in x..hi() { print(i) } print(x) }\n",
+        "let mut n = 0\nfn idx() -> int { n = n + 1; return n }\nfn main() { let mut xs = [10, 20, 30]; xs[idx()] += 100; print(xs[0]); print(xs[1]); print(xs[2]); print(n) }\n",
+        "struct G { s: int, f: float, t: string }\nlet mut g = G(10, 1.5, \"a\")\nfn bump() -> int { g.s = 99; return 1 }\nfn main() { g.s += bump(); print(g.s); g.f += 2.5; print(g.f); g.t += \"b\"; print(g.t); let mut ss = [\"x\", \"y\"]; ss[1] += \"z\"; print(ss[1]) }\n",
+        "let mut xs = [10, 20]\nlet mut ss = [\"a\", \"b\"]\nfn bump() -> int { xs[0] = 99; return 1 }\nfn bumps() -> string { ss[0] = \"z\"; return \"b\" }\nfn main() { xs[0] += bump(); print(xs[0]); ss[0] += bumps(); print(ss[0]) }\n"]
+    let ewants = [0, 1, 0, 0, 0, 0]
+    if len(elabels) != len(esources)
+    || len(elabels) != len(ewants) {
+        fail("FAIL emit init/assign length drift")
+    }
+    let mut e = 0
+    while e < len(elabels) {
+        expect_rc("emit " + elabels[e], ewants[e],
+            emit_diff_source(elabels[e], esources[e]))
+        e += 1
+    }
+    let mut rev_parts = split("", ",")
+    for j in 0..399 {
+        push(rev_parts, "struct S" + str(j)
+            + " { x: S" + str(j + 1) + " }\n")
+    }
+    push(rev_parts, "struct S399 { x: int }\n"
+        + "fn main() { print(1) }\n")
+    expect_rc("emit revtypes", 0,
+        emit_diff_source("revtypes",
+            join(rev_parts, "")))
     // Generated with join over parts, not a concat loop:
     // the quadratic arena growth of the loop left this
     // runner with hundreds of MiB resident, and every
@@ -3194,8 +3243,11 @@ fn check_diff_init_assign() {
     }
     push(chain_parts, "fn f199() -> int { return 42 }\n"
         + "let a = f0()\nfn main() { print(a) }\n")
-    expect_rc("chain", 0, check_diff_source("chain",
-        join(chain_parts, "")))
+    let chain_src = join(chain_parts, "")
+    expect_rc("chain", 0,
+        check_diff_source("chain", chain_src))
+    expect_rc("emit chain", 0,
+        emit_diff_source("chain", chain_src))
     let mut cubic_parts = split("", ",")
     for j in 0..299 {
         push(cubic_parts, "fn g" + str(j)
@@ -3220,6 +3272,9 @@ fn check_diff_init_assign() {
     while d < len(dups) {
         expect_rc("duppat " + str(d + 1), 1,
             check_diff_source("duppat " + str(d + 1), dups[d]))
+        expect_rc("emit duppat " + str(d + 1), 1,
+            emit_diff_source("duppat " + str(d + 1),
+                dups[d]))
         d += 1
     }
     let mut big_parts = ["fn main() { print(match 1 { "]
@@ -3233,7 +3288,10 @@ fn check_diff_init_assign() {
     expect_rc("bigmatchdup", 1,
         check_diff_source("bigmatchdup",
             big + "42 => 0, _ => 0 }) }\n"))
-    pass("PASS check_diff init/assign corpus (proc_run)")
+    expect_rc("emit bigmatchdup", 1,
+        emit_diff_source("bigmatchdup",
+            big + "42 => 0, _ => 0 }) }\n"))
+    pass("PASS check_diff/emit_diff init/assign corpus (proc_run)")
 }
 
 fn check_diff_generics() {
@@ -4699,10 +4757,11 @@ fn check_proc_corpus() {
     check_cli_contract()
     check_check_diff_corpus()
     if check_diff_count != 708
-    || emit_diff_count != 432 {
+    || emit_diff_count != 463 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 708/432")
+            + str(emit_diff_count) + " want 708/463")
+
     }
 }
 

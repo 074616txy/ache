@@ -202,7 +202,7 @@ pass	tests/run.ache	PASS deep nesting rejection (proc_run)
 pass	tests/run.ache	PASS check_diff named early corpus (proc_run)
 pass	tests/run.ache	PASS check_diff/emit_diff named types corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff lambda-bad corpus (proc_run)
-pass	tests/run.ache	PASS check_diff init/assign corpus (proc_run)
+pass	tests/run.ache	PASS check_diff/emit_diff init/assign corpus (proc_run)
 pass	tests/run.ache	PASS check_diff/emit_diff generics corpus (proc_run)
 pass	tests/run.ache	PASS check_diff/emit_diff named traits corpus (proc_run)
 pass	tests/run.ache	PASS check_diff/emit_diff patterns corpus (proc_run)
@@ -289,7 +289,7 @@ count	tests/native.ache	35	probe_out\(
 count	tests/native.ache	35	probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	406	^[[:space:]]*check_diff[[:space:]]
-count	tests/run.sh	235	^[[:space:]]*emit_diff[[:space:]]
+count	tests/run.sh	208	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	79	^[[:space:]]*diag_golden\(
 count	tests/native.sh	47	^run_probe[[:space:]]
 count	tests/native.sh	99	^[a-z_]+_(probe|reject|trap)[[:space:]]

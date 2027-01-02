@@ -2857,17 +2857,14 @@ done
 # a long call chain from a global initializer is not deep nesting
 { i=0; while [ $i -lt 199 ]; do echo "fn f$i() -> int { return f$((i+1))() }"; i=$((i+1)); done
   echo 'fn f199() -> int { return 42 }'; echo 'let a = f0()'; echo 'fn main() { print(a) }'; } > "$T/ache-chain.ache"
-emit_diff "$T/ache-chain.ache"
 # the initializer walk stacks scopes per call frame: a callee's locals
 # must not overwrite the caller's, or a parameter shadowing a later
 # global is forgotten (false error) and a callee local named like a
 # later global hides a real use-before-initialization (missed error)
 printf 'fn f() -> int { let q = 2; return q }\nfn g(later: int) -> int { let t = f(); return later + t }\nlet a = g(5)\nlet later = 10\nfn main() { print(a) }\n' > "$T/ache-initframe1.ache"
 "$SEED" check "$T/ache-initframe1.ache" > /dev/null || { echo "FAIL init frame shadow"; exit 1; }
-emit_diff "$T/ache-initframe1.ache"
 printf 'fn f() -> int { let later = 2; return later }\nfn g(p: int) -> int { let t = f(); return later + t + p }\nlet a = g(1)\nlet later = 10\nfn main() { print(a) }\n' > "$T/ache-initframe2.ache"
 expect_fail 1 "init frame hides uninitialized global" "$SEED" check "$T/ache-initframe2.ache" 2>/dev/null
-emit_diff "$T/ache-initframe2.ache"
 # a lambda reachable from a global initializer is rejected as
 # supported, and not misreported by the initializer walk: its
 # parameter shadowing a later global is a binder, not a use
@@ -2875,17 +2872,14 @@ emit_diff "$T/ache-initframe2.ache"
 printf 'fn g() -> int { let f = |later: int| -> int { return later + 1 } return f(5) }\nlet a = g()\nlet later = 10\nfn main() { print(a) }\n' > "$T/ache-initlambda.ache"
 rc=0; "$SEED" check "$T/ache-initlambda.ache" 2> "$T/ache-initlambda.err" || rc=$?
 [ $rc -eq 0 ] || { echo "FAIL init lambda diagnostic rc=$rc"; cat "$T/ache-initlambda.err"; exit 1; }
-emit_diff "$T/ache-initlambda.ache"
 # a direct forward or self reference names the real problem, not
 # "undefined name": the global exists, it is just not initialized yet
 printf 'let a = b + 1\nlet b = 2\nfn main() { print(a) }\n' > $T/ache-initfwd.ache
 rc=0; "$SEED" check $T/ache-initfwd.ache 2> $T/ache-initfwd.err || rc=$?
 [ $rc -eq 1 ] && grep -q "global used before initialization 'b'" $T/ache-initfwd.err || { echo "FAIL init forward diagnostic rc=$rc"; cat $T/ache-initfwd.err; exit 1; }
-emit_diff $T/ache-initfwd.ache
 printf 'let mut a = (b = 5)\nlet mut b = 2\nfn main() { print(a) }\n' > $T/ache-initfwdassign.ache
 rc=0; "$SEED" check $T/ache-initfwdassign.ache 2> $T/ache-initfwdassign.err || rc=$?
 [ $rc -eq 1 ] && grep -q "global used before initialization 'b'" $T/ache-initfwdassign.err || { echo "FAIL init forward assign diagnostic rc=$rc"; cat $T/ache-initfwdassign.err; exit 1; }
-emit_diff $T/ache-initfwdassign.ache
 # the initializer reachability walk must not be cubic: many globals
 # calling into one long call chain re-walked every function body per
 # global with a linear visited scan (1000x1000 took seconds)
@@ -2907,12 +2901,9 @@ out=$(cat "$T/ache-packdeep.acheb") || { echo "FAIL pack clobbered output on ref
 # C (independent) precede A even though A is declared first. A long
 # reverse dependency chain must stay near-linear, not cubic.
 printf 'struct A { x: C }\nstruct B { x: int }\nstruct C { x: int }\nfn main() { print(1) }\n' > "$T/ache-typedef-order.ache"
-emit_diff "$T/ache-typedef-order.ache"
 { i=0; while [ $i -lt 399 ]; do echo "struct S$i { x: S$((i+1)) }"; i=$((i+1)); done
   echo 'struct S399 { x: int }'; echo 'fn main() { print(1) }'; } > "$T/ache-revtypes.ache"
-emit_diff "$T/ache-revtypes.ache"
 printf 'struct A { x: B }\nstruct B { x: A }\nfn main() { print(1) }\n' > "$T/ache-cyclic2.ache"
-emit_diff "$T/ache-cyclic2.ache"
 # range bounds evaluate left to right: the lower bound is read before
 # the upper bound's side effects run
 printf 'let mut x = 0\nfn hi() -> int { x = 5; return 3 }\nfn main() { for i in x..hi() { print(i) } print(x) }\n' > "$T/ache-rangeorder.ache"
@@ -2922,31 +2913,25 @@ out=$("$T/ache-rangeorder") || { echo "FAIL range bound order (rc=$?)"; exit 1; 
 1
 2
 5" ] || { echo "FAIL range bound order"; exit 1; }
-emit_diff "$T/ache-rangeorder.ache"
 # push/map_set mutate through their first argument: a temporary target
 # would silently discard the mutation, so it is an error
 printf 'fn main() { push([1, 2], 3) }\n' > "$T/ache-pushtemp.ache"
 expect_fail 1 "push to temporary accepted" "$SEED" check "$T/ache-pushtemp.ache" 2>/dev/null
-emit_diff "$T/ache-pushtemp.ache"
 printf 'fn main() { push(split("a,b", ","), "c") }\n' > "$T/ache-pushsplit.ache"
 expect_fail 1 "push to call result accepted" "$SEED" check "$T/ache-pushsplit.ache" 2>/dev/null
-emit_diff "$T/ache-pushsplit.ache"
 printf 'fn main() { map_set(map_new(), "k", 1) }\n' > "$T/ache-mapsettemp.ache"
 expect_fail 1 "map_set on temporary accepted" "$SEED" check "$T/ache-mapsettemp.ache" 2>/dev/null
-emit_diff "$T/ache-mapsettemp.ache"
 # ? and ?. parse (so the tokens keep their meaning reserved) but
 # Option/Result are not in yet: check rejects them with a directed
 # message instead of passing and dying in codegen
 printf 'fn f() -> int { return 1 }\nfn main() { print(f()?) }\n' > "$T/ache-tryop.ache"
 expect_fail 1 "? accepted by check" "$SEED" check "$T/ache-tryop.ache" 2>/dev/null
-emit_diff "$T/ache-tryop.ache"
 printf 'struct P { x: int }\nfn main() { let p = P(1); print(p?.x) }\n' > "$T/ache-optchain.ache"
 "$SEED" parse "$T/ache-optchain.ache" > "$T/ache-seed.ast"
 "$T/ache-parse" "$T/ache-optchain.ache" > "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
 grep -qF '(try ?.' "$T/ache-seed.ast" || { echo "FAIL ?. not kept on try node"; exit 1; }
 expect_fail 1 "?. accepted by check" "$SEED" check "$T/ache-optchain.ache" 2>/dev/null
-emit_diff "$T/ache-optchain.ache"
 # compound assignment evaluates its target exactly once, before the
 # right side: the index function runs once and the element it named
 # is the element updated
@@ -2957,7 +2942,6 @@ out=$("$T/ache-cmpidx") || { echo "FAIL compound index assignment (rc=$?)"; exit
 120
 30
 1" ] || { echo "FAIL compound index assignment"; exit 1; }
-emit_diff "$T/ache-cmpidx.ache"
 # the target is read before the right side runs, for fields too
 printf 'struct G { s: int, f: float, t: string }\nlet mut g = G(10, 1.5, "a")\nfn bump() -> int { g.s = 99; return 1 }\nfn main() { g.s += bump(); print(g.s); g.f += 2.5; print(g.f); g.t += "b"; print(g.t); let mut ss = ["x", "y"]; ss[1] += "z"; print(ss[1]) }\n' > "$T/ache-cmpfield.ache"
 "$SEED" build "$T/ache-cmpfield.ache" -o "$T/ache-cmpfield"
@@ -2966,7 +2950,6 @@ out=$("$T/ache-cmpfield") || { echo "FAIL compound field assignment (rc=$?)"; ex
 4.0
 ab
 yz" ] || { echo "FAIL compound field assignment"; exit 1; }
-emit_diff "$T/ache-cmpfield.ache"
 # an indexed compound target is also read before the right side runs,
 # even when the right side rewrites that same element
 printf 'let mut xs = [10, 20]\nlet mut ss = ["a", "b"]\nfn bump() -> int { xs[0] = 99; return 1 }\nfn bumps() -> string { ss[0] = "z"; return "b" }\nfn main() { xs[0] += bump(); print(xs[0]); ss[0] += bumps(); print(ss[0]) }\n' > "$T/ache-cmpread.ache"
@@ -2974,7 +2957,6 @@ printf 'let mut xs = [10, 20]\nlet mut ss = ["a", "b"]\nfn bump() -> int { xs[0]
 out=$("$T/ache-cmpread") || { echo "FAIL compound index read order (rc=$?)"; exit 1; }
 [ "$out" = "11
 ab" ] || { echo "FAIL compound index read order"; exit 1; }
-emit_diff "$T/ache-cmpread.ache"
 # %= completes the arithmetic compound assignments: int-only like
 # binary %, same ache_mod trap, target read before the right side
 printf 'struct G { s: int }\nlet mut g = G(29)\nlet mut n = 0\nfn idx() -> int { n = n + 1; return n }\nfn main() { let mut x = 17; x %%= 5; print(x); print(x %%= 1); let mut y = 0 - 17; y %%= 5; print(y); g.s %%= 7; print(g.s); let mut xs = [10, 23, 30]; xs[idx()] %%= 6; print(xs[0]); print(xs[1]); print(xs[2]); print(n); let mut m = 0 - 9223372036854775807 - 1; m %%= 0 - 1; print(m) }\n' > "$T/ache-cmpmod.ache"
@@ -2989,7 +2971,6 @@ out=$("$T/ache-cmpmod") || { echo "FAIL compound modulo assignment (rc=$?)"; exi
 30
 1
 0" ] || { echo "FAIL compound modulo assignment"; exit 1; }
-emit_diff "$T/ache-cmpmod.ache"
 printf 'fn main() { let mut x = 5; x %%= 0; print(x) }\n' > "$T/ache-cmpmod0.ache"
 "$SEED" build "$T/ache-cmpmod0.ache" -o "$T/ache-cmpmod0"
 rc=0; "$T/ache-cmpmod0" > "$T/ache-cmpmod0.out" 2> "$T/ache-cmpmod0.err" || rc=$?
@@ -2997,9 +2978,7 @@ rc=0; "$T/ache-cmpmod0" > "$T/ache-cmpmod0.out" 2> "$T/ache-cmpmod0.err" || rc=$
 printf 'fn main() { let mut f = 5.5; f %%= 2.0; print(f) }\n' > "$T/ache-cmpmodfloat.ache"
 rc=0; "$SEED" check "$T/ache-cmpmodfloat.ache" 2> "$T/ache-cmpmodfloat.err" || rc=$?
 [ $rc -eq 1 ] && grep -qF "operator needs int operands: '%='" "$T/ache-cmpmodfloat.err" || { echo "FAIL float compound modulo rc=$rc"; exit 1; }
-emit_diff "$T/ache-cmpmodfloat.ache"
 printf 'fn main() { let mut s = "a"; s %%= "b" }\n' > "$T/ache-cmpmodstr.ache"
-emit_diff "$T/ache-cmpmodstr.ache"
 # an assignment expression has the type of its target, not always int
 printf 'enum E { A(string), B }\nfn main() { let mut s = "a"; print(s = "b"); print(s += "c"); let mut f = 1.5; print(f = 2.5); let mut b = true; print(b = false); let mut xs = [1, 2]; print(xs[1] += 10); let e = E.A(s = "z"); print(match e { E.A(v) => v, E.B => "x" }) }\n' > "$T/ache-assigntype.ache"
 "$SEED" build "$T/ache-assigntype.ache" -o "$T/ache-assigntype"
@@ -3010,7 +2989,6 @@ bc
 0
 12
 z" ] || { echo "FAIL assignment expression type"; exit 1; }
-emit_diff "$T/ache-assigntype.ache"
 # plain indexed assignment is an expression too: it yields the stored
 # value (int and string), it is not a void statement
 printf 'fn main() { let mut xs = [1, 2]; print(xs[0] = 9); print((xs[1] = 8) + 1); let mut ss = ["a"]; print(ss[0] = "z"); print((ss[0] = "y") + "!"); print(xs[0]); print(ss[0]) }\n' > "$T/ache-assignidx.ache"
@@ -3022,7 +3000,6 @@ z
 y!
 9
 y" ] || { echo "FAIL indexed assignment expression value"; exit 1; }
-emit_diff "$T/ache-assignidx.ache"
 printf 'enum E { A, B } fn main() { let mut e = E.A; print(e = E.B) }\n' > "$T/ache-assignenum.ache"
 expect_fail 1 "print enum assignment accepted" "$SEED" check "$T/ache-assignenum.ache" 2>/dev/null
 # negative literal patterns work, and duplicate arms are caught by
@@ -3036,7 +3013,6 @@ c" ] || { echo "FAIL negative match pattern"; exit 1; }
 "$SEED" parse "$T/ache-negpat.ache" > "$T/ache-seed.ast"
 "$T/ache-parse" "$T/ache-negpat.ache" > "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
-emit_diff "$T/ache-negpat.ache"
 for dup in 'match 1 { 01 => "a", 1 => "b", _ => "c" }' \
            'match 10 { 1_0 => "a", 10 => "b", _ => "c" }' \
            'match 0 { -0 => "a", 0 => "b", _ => "c" }' \
@@ -3044,14 +3020,12 @@ for dup in 'match 1 { 01 => "a", 1 => "b", _ => "c" }' \
            'match 0 - 1 { -1 => "a", -01 => "b", _ => "c" }'; do
     printf 'fn main() { print(%s) }\n' "$dup" > "$T/ache-duppat.ache"
     expect_fail 1 "duplicate pattern accepted: $dup" "$SEED" check "$T/ache-duppat.ache" 2>/dev/null
-    emit_diff "$T/ache-duppat.ache"
 done
 # duplicate-arm checking is a hash set, not a scan of previous arms:
 # 8000 arms check in milliseconds, and a duplicate at the very end
 # is still caught, seed and Ache alike
 awk 'BEGIN { printf "fn main() { print(match 1 { "; for (i = 0; i < 8000; i++) printf "%d => %d, ", i, i; printf "_ => 0 }) }\n" }' > "$T/ache-bigmatch.ache"
 awk 'BEGIN { printf "fn main() { print(match 1 { "; for (i = 0; i < 8000; i++) printf "%d => %d, ", i, i; printf "42 => 0, _ => 0 }) }\n" }' > "$T/ache-bigmatchdup.ache"
-emit_diff "$T/ache-bigmatchdup.ache"
 # trim builtin: strips space, tab, newline and carriage return
 printf 'fn main() { print("[" + trim("  hi there \\t\\n") + "]"); print("[" + trim("\\r\\n\\t ") + "]"); print("[" + trim("x") + "]"); print(len(trim("  a b  "))) }\n' > "$T/ache-trim.ache"
 "$SEED" build "$T/ache-trim.ache" -o "$T/ache-trim"
@@ -3060,7 +3034,6 @@ out=$("$T/ache-trim") || { echo "FAIL trim builtin (rc=$?)"; exit 1; }
 []
 [x]
 3" ] || { echo "FAIL trim builtin"; exit 1; }
-emit_diff "$T/ache-trim.ache"
 printf 'fn main() { print(trim(1)) }\n' > "$T/ache-trimty.ache"
 expect_fail 1 "trim(int) accepted" "$SEED" check "$T/ache-trimty.ache" 2>/dev/null
 printf 'fn main() { print(trim("a", "b")) }\n' > "$T/ache-trimarity.ache"
