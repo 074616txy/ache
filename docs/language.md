@@ -366,7 +366,7 @@ ache
 
 ## Builtins
 
-There are 139 builtin functions. Their names are reserved: you
+There are 141 builtin functions. Their names are reserved: you
 cannot declare a function, variable, field, or variant with one
 of these names. Signatures below use `[int]` and `[string]` for
 the two array types and `map[string,int]` for the string-to-int
@@ -469,6 +469,18 @@ Files, paths, environment, time:
   `rename_file(from, to) -> bool`,
   `copy_file(from, to) -> bool`,
   `make_executable(path) -> bool`
+- `symlink_create(target, path) -> bool` -- create a symbolic
+  link at `path` holding `target` verbatim: the target need
+  not exist (a dangling link is a success) and is never
+  resolved or rewritten, so a relative target stays relative
+  to the link's directory. `fifo_create(path) -> bool` --
+  create a named pipe with mode 0666 (umask applies). Both
+  are `false`, never a trap, when the path already exists
+  (file, directory, link or fifo), the parent is missing or
+  not writable, or either string is empty; neither replaces
+  anything. Linux x86-64 native and the C backend only: the
+  other native targets reserve both names and reject them as
+  outside their subset
 - `path_join(a, b) -> string`, `path_dir(p) -> string`,
   `path_base(p) -> string`, `path_ext(p) -> string`,
   `path_stem(p) -> string`

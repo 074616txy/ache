@@ -27,7 +27,7 @@
 // return, global initializer, match binding -- deep-copies it
 // first, so no two bindings ever alias the same object.
 let mut rt = []
-let mut rt_count = 165
+let mut rt_count = 167
 let mut rt_used = []
 let mut globals_native = [""]
 let mut global_k = [0]
@@ -3342,7 +3342,7 @@ fn native_arity(name: string) -> int {
        name == "map_values" || name == "read_bytes" ||
        name == "random_bytes" || name == "arena_reset" ||
        name == "arena_promote" ||
-       name == "remove_dir" || name == "round" || name == "umask_set" || name == "rlimit_get" ||
+       name == "remove_dir" || name == "round" || name == "umask_set" || name == "fifo_create" || name == "rlimit_get" ||
        name == "trunc" || name == "capitalize" ||
        name == "is_alnum" || name == "signum" {
         return 1 }
@@ -3362,6 +3362,7 @@ fn native_arity(name: string) -> int {
        name == "strip_suffix" || name == "split_once" ||
        name == "rsplit_once" || name == "env_set" ||
        name == "map_remove" || name == "pow_int" ||
+       name == "symlink_create" ||
        name == "rlimit_set" {
         return 2 }
     if name == "slice" || name == "replace" ||
@@ -4157,6 +4158,16 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 1 { fail_native("rlimit_set type") }
         call_rt(162)
+        return 6
+    } else if name == "symlink_create" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 2 { fail_native("symlink_create type") }
+        call_rt(165)
+        return 6
+    } else if name == "fifo_create" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("fifo_create type") }
+        call_rt(166)
         return 6
     } else if name == "parse_int" {
         check_arity(name, nargs, 1)
@@ -8988,6 +8999,18 @@ fn native_io() {
     label_define(umask_bad)
     emit_err_text("umask_set: mask out of range\n")
     emit_exit(1)
+    }
+
+    // symlink_create(target, path) / fifo_create(path):
+    // see the emitters in elf.ache. False on any failure,
+    // dangling symlink target included as a success.
+    if rt_used[165] == 1 {
+    label_define(rt[165])
+    emit_symlink_create()
+    }
+    if rt_used[166] == 1 {
+    label_define(rt[166])
+    emit_fifo_create()
     }
 
     // read_bytes(path) -> [int]: the whole file as byte

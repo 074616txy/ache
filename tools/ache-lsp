@@ -91,6 +91,8 @@ BUILTINS = {
     "mkdir": ("mkdir(path: string) -> bool", "create a directory"),
     "remove_file": ("remove_file(path: string) -> bool", "delete a file"),
     "rename_file": ("rename_file(a: string, b: string) -> bool", "rename a file"),
+    "symlink_create": ("symlink_create(target: string, path: string) -> bool", "create a symbolic link"),
+    "fifo_create": ("fifo_create(path: string) -> bool", "create a named pipe"),
     "list_dir": ("list_dir(path: string) -> [string]", "directory entries"),
     "make_executable": ("make_executable(path: string) -> bool", "chmod +x"),
     "path_join": ("path_join(a: string, b: string) -> string", "join path components"),

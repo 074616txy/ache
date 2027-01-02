@@ -4183,6 +4183,7 @@ fn builtin_ret(name: string) -> int {
        name == "file_readable" || name == "is_symlink" || name == "set_file_mode" || name == "rlimit_set" || name == "mkdir_all" ||
        name == "remove_file" || name == "rename_file" ||
        name == "copy_file" || name == "is_digit" || name == "remove_dir" ||
+       name == "symlink_create" || name == "fifo_create" ||
        name == "is_alpha" || name == "is_space" ||
        name == "is_upper" || name == "is_lower" ||
        name == "is_hex_digit" ||
@@ -6127,7 +6128,8 @@ fn is_reserved(name: string) -> bool {
                  "read_bytes", "remove_dir", "random_bytes", "arena_mark",
                  "arena_reset", "arena_promote", "send", "recv", "close", "proc_run",
                  "umask_set", "rlimit_get", "rlimit_set",
-                 "peak_rss_bytes", "cpu_time_ms"]
+                 "peak_rss_bytes", "cpu_time_ms", "symlink_create",
+                 "fifo_create"]
     for n in names {
         map_set(reserved_idx, n, 1)
     }
@@ -6887,6 +6889,7 @@ fn builtin_arity(name: string) -> int {
        name == "random_bytes" || name == "arena_reset" ||
        name == "arena_promote" ||
        name == "remove_dir" || name == "file_readable" || name == "is_symlink" || name == "file_mode" ||
+       name == "fifo_create" ||
        name == "umask_set" || name == "rlimit_get" ||
        name == "is_digit" || name == "is_alpha" || name == "is_space" ||
        name == "is_upper" || name == "is_lower" ||
@@ -6911,6 +6914,7 @@ fn builtin_arity(name: string) -> int {
        name == "trim_chars" ||
        name == "path_join" || name == "env_set" ||
        name == "rename_file" || name == "copy_file" ||
+       name == "symlink_create" ||
        name == "set_file_mode" || name == "rlimit_set" {
         return 2
     }
@@ -6961,6 +6965,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "file_size" || name == "mkdir" || name == "mkdir_all" ||
        name == "remove_file" || name == "read_bytes" ||
        name == "remove_dir" || name == "file_readable" || name == "is_symlink" || name == "file_mode" ||
+       name == "fifo_create" ||
        name == "arena_promote" ||
        name == "rlimit_get" ||
        ((name == "set_file_mode" || name == "rlimit_set") && ai == 0) {
@@ -6994,7 +6999,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "starts_with" || name == "ends_with" || name == "strip_prefix" ||
        name == "strip_suffix" || name == "split_once" || name == "rsplit_once" ||
        name == "trim_chars" || name == "replace" ||
-       name == "path_join" || name == "env_set" || name == "rename_file" || name == "copy_file" {
+       name == "path_join" || name == "env_set" || name == "rename_file" || name == "copy_file" ||
+       name == "symlink_create" {
         return 3
     }
     if name == "parse_int_or" {

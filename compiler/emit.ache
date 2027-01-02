@@ -3383,6 +3383,7 @@ fn builtin_ret(name: string) -> int {
        name == "file_readable" || name == "is_symlink" || name == "set_file_mode" || name == "rlimit_set" || name == "mkdir_all" ||
        name == "remove_file" || name == "rename_file" ||
        name == "copy_file" || name == "is_digit" || name == "remove_dir" ||
+       name == "symlink_create" || name == "fifo_create" ||
        name == "is_alpha" || name == "is_space" ||
        name == "is_upper" || name == "is_lower" ||
        name == "is_hex_digit" ||
@@ -5326,7 +5327,8 @@ fn is_reserved(name: string) -> bool {
                  "read_bytes", "remove_dir", "random_bytes", "arena_mark",
                  "arena_reset", "arena_promote", "send", "recv", "close", "proc_run",
                  "umask_set", "rlimit_get", "rlimit_set",
-                 "peak_rss_bytes", "cpu_time_ms"]
+                 "peak_rss_bytes", "cpu_time_ms", "symlink_create",
+                 "fifo_create"]
     for n in names {
         if n == name {
             return true
@@ -6088,6 +6090,7 @@ fn builtin_arity(name: string) -> int {
        name == "random_bytes" || name == "arena_reset" ||
        name == "arena_promote" ||
        name == "remove_dir" || name == "file_readable" || name == "is_symlink" || name == "file_mode" ||
+       name == "fifo_create" ||
        name == "umask_set" || name == "rlimit_get" ||
        name == "is_digit" || name == "is_alpha" || name == "is_space" ||
        name == "is_upper" || name == "is_lower" ||
@@ -6112,6 +6115,7 @@ fn builtin_arity(name: string) -> int {
        name == "trim_chars" ||
        name == "path_join" || name == "env_set" ||
        name == "rename_file" || name == "copy_file" ||
+       name == "symlink_create" ||
        name == "set_file_mode" || name == "rlimit_set" {
         return 2
     }
@@ -6162,6 +6166,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "file_size" || name == "mkdir" || name == "mkdir_all" ||
        name == "remove_file" || name == "read_bytes" ||
        name == "remove_dir" || name == "file_readable" || name == "is_symlink" || name == "file_mode" ||
+       name == "fifo_create" ||
        name == "arena_promote" ||
        name == "rlimit_get" ||
        ((name == "set_file_mode" || name == "rlimit_set") && ai == 0) {
@@ -6195,7 +6200,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "starts_with" || name == "ends_with" || name == "strip_prefix" ||
        name == "strip_suffix" || name == "split_once" || name == "rsplit_once" ||
        name == "trim_chars" || name == "replace" ||
-       name == "path_join" || name == "env_set" || name == "rename_file" || name == "copy_file" {
+       name == "path_join" || name == "env_set" || name == "rename_file" || name == "copy_file" ||
+       name == "symlink_create" {
         return 3
     }
     if name == "parse_int_or" {
@@ -11957,7 +11963,8 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "random_bytes" || name == "remove_dir" ||
            name == "arena_mark" || name == "arena_reset" ||
            name == "arena_promote" || name == "proc_run" ||
-           name == "umask_set" || name == "rlimit_get" || name == "rlimit_set"
+           name == "umask_set" || name == "rlimit_get" || name == "rlimit_set" ||
+           name == "symlink_create" || name == "fifo_create"
 }
 
 fn gen_call(idx: int) {
@@ -16616,6 +16623,25 @@ fn emit_prelude() {
     w("  if (fclose(in) != 0) ok = 0;\n")
     w("  if (fclose(out) != 0) ok = 0;\n")
     w("  return ok;\n")
+    w("}\n")
+    w("/* symlink_create(target, path) creates a symbolic link at\n")
+    w("   path holding target verbatim: the target need not exist\n")
+    w("   (a dangling link is a success) and is never resolved or\n")
+    w("   rewritten, so a relative target stays relative to the\n")
+    w("   link's directory. fifo_create(path) creates a named pipe\n")
+    w("   with mode 0666 (umask applies), like mkdir's 0777. Both\n")
+    w("   are false, never a trap, when the path already exists\n")
+    w("   (file, directory, link or fifo), the parent is missing\n")
+    w("   or not writable, or either string is empty; neither\n")
+    w("   replaces anything, so a false leaves the tree as it was.\n")
+    w("   Linux x86-64 native and the C backend only: the other\n")
+    w("   native targets reserve both names and reject them as\n")
+    w("   outside their subset. */\n")
+    w("static __attribute__((unused)) bool ache_symlink_create(const char* target, const char* path) {\n")
+    w("  return symlink(target, path) == 0;\n")
+    w("}\n")
+    w("static __attribute__((unused)) bool ache_fifo_create(const char* path) {\n")
+    w("  return mkfifo(path, 0666) == 0;\n")
     w("}\n")
     w("static __attribute__((unused)) bool ache_make_executable(const char* path) {\n")
     w("  struct stat st;\n")
