@@ -52,16 +52,6 @@ pass	tests/run.sh	PASS compiler size
 conditional	tests/run.sh	PASS cold self-compile	SKIP cold self-compile
 pass	tests/run.sh	ALL TESTS PASS
 pass	tests/native.sh	PASS native fixed point: three identical generations
-pass	tests/native.sh	PASS seed build output mode under umask
-pass	tests/native.sh	PASS native CLI output mode under umask
-pass	tests/native.sh	PASS native rlimit_get/rlimit_set
-pass	tests/native.sh	PASS native stack overflow guard against stage0 reference
-pass	tests/native.sh	PASS native trap-only runtime paths
-pass	tests/native.sh	PASS native maps example
-pass	tests/native.sh	PASS native map probes against stage0 reference
-pass	tests/native.sh	PASS native map_get miss
-pass	tests/native.sh	PASS native structs example
-pass	tests/native.sh	PASS native globals example
 pass	tests/native.sh	PASS native struct probes against stage0 reference
 pass	tests/native.sh	PASS native match example
 pass	tests/native.sh	PASS native enums and types examples
@@ -315,8 +305,8 @@ count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	336	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	79	^[[:space:]]*diag_golden\(
-count	tests/native.sh	39	^run_probe[[:space:]]
-count	tests/native.sh	86	^[a-z_]+_(probe|reject|trap)[[:space:]]
+count	tests/native.sh	34	^run_probe[[:space:]]
+count	tests/native.sh	77	^[a-z_]+_(probe|reject|trap)[[:space:]]
 count	tests/native.sh	11	^[[:space:]]*seed_reject[[:space:]]
 count	tests/native-reject.cases	271	^===[[:space:]]
 count	tests/platform-real.ache	11	^[[:space:]]*build_one\(target, "probe

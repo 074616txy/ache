@@ -112,14 +112,14 @@ echo "PASS native fixed point: three identical generations"
 # builtin-arity, crypto, env-marker, scoped-arena,
 # arena-reuse and SIMD probe groups, and the
 # no-toolchain cc-shim/strace group (the shim is an
-# Ache program on PATH, strace runs through proc_run).
-# It also re-proves the fixed point, whose shell
-# form above stays as scaffolding (the manifest hash
-# gates trusting the seed and the fixed point gates
-# trusting N3 to build this runner). The umask variants
-# and the trap-only runtime paths below have no Ache
-# equivalent and stay shell-only. A failure here fails
-# the suite. proc_run
+# Ache program on PATH, strace runs through proc_run),
+# and the early umask output-mode, rlimit, stack
+# overflow, trap-only, maps/structs/globals example
+# and map probe groups. It also re-proves the fixed
+# point, whose shell form above stays as scaffolding
+# (the manifest hash gates trusting the seed and the
+# fixed point gates trusting N3 to build this runner).
+# A failure here fails the suite. proc_run
 # postdates the stage0 seed, so the runner is built with
 # the just-proven N3 binary. The timeout covers its
 # extra compiler builds.
@@ -146,128 +146,11 @@ elif [[ ${ACHE_Z3:-} == 1 ]]; then
 else
     echo "SKIP z3 proof: python3 not found"
 fi
-# The seed path gets the same output contract as the native
-# binary: mode 711 regardless of umask. The umask variants
-# stay shell-only (no umask builtin); the tmp-symlink half
-# of the contract lives in tests/native.ache, run above.
-(umask 022; timeout 30 env -i PATH=/none "$tmp/seed" build hello.ache -o seed-mode022.bin)
-[[ $(stat -c %a seed-mode022.bin) == 711 ]]
-(umask 000; timeout 30 env -i PATH=/none "$tmp/seed" build hello.ache -o seed-mode000.bin)
-[[ $(stat -c %a seed-mode000.bin) == 711 ]]
-echo "PASS seed build output mode under umask"
-# The CLI output-contract groups (unreadable input, bad
-# source, output-onto-input, temp-symlink, long name,
-# rebuild and unwritable output) live in
-# tests/native.ache, run above, as do the CLI contract,
-# check, plain builds, default naming and the
-# no-toolchain cc-shim/strace groups. What stays in
-# shell here is what has no Ache equivalent: the
-# output mode under a pinned umask below. Builds write
-# <output>.ache-tmp and rename it over the output, so a
-# failed build never touches an existing output and never
-# leaves the temp file behind.
-mkdir cli
-cd cli
-cp ../arrays.ache .
-cat >hello.ache <<'EOF'
-fn main() {
-    print("hello")
-}
-EOF
-: >"$tmp/cli-empty.expected"
-cli_status=0
-run_cli() {
-    cli_status=0
-    timeout 30 env -i PATH=/none "$w/N3" "$@" \
-        >"$tmp/cli.out" 2>"$tmp/cli.err" || cli_status=$?
-}
-# expect_cli <status> <stdout-file> <stderr-file>, exact bytes.
-expect_cli() {
-    [[ $cli_status == "$1" ]]
-    cmp "$2" "$tmp/cli.out"
-    cmp "$3" "$tmp/cli.err"
-}
-# Output mode under a pinned umask: temp created 0600,
-# execute bits added, so 0711 under umask 022 (owner
-# read/write, execute for anyone). The broken-symlink
-# temp, unreadable-input and long-name probes that used
-# to sit here live in tests/native.ache.
-old_umask=$(umask)
-umask 022
-run_cli build hello.ache -o mode.bin
-umask "$old_umask"
-expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
-[[ $(stat -c %a mode.bin) == 711 ]]
-echo "PASS native CLI output mode under umask"
-# rlimit_get/rlimit_set postdate the stage0 seed, so this
-# probe is native-only (no seed reference). It pins the
-# allowlist (cpu/fsize/nofile/as only), the -1 unlimited
-# spelling, a soft-limit lower-and-restore round trip,
-# and that a value past the hard limit either lands
-# exactly (hard limit unlimited) or is refused with the
-# soft limit unchanged -- the hard limit itself is never
-# raised. Inherited limits vary by host, so the probe
-# prints invariants, not the limits themselves, and it
-# restores the nofile soft limit it found.
-cat >rlimitprobe.ache <<'EOF'
-fn main() {
-    print(rlimit_get("stack"))
-    print(rlimit_get("nope"))
-    print(rlimit_get(""))
-    print(rlimit_get("cpux"))
-    print(rlimit_set("stack", 1))
-    print(rlimit_set("cpu", -2))
-    print(rlimit_set("nope", 1))
-    let cpu = rlimit_get("cpu")
-    print(rlimit_set("cpu", cpu))
-    print(rlimit_get("cpu") == cpu)
-    let fsize = rlimit_get("fsize")
-    print(rlimit_set("fsize", fsize))
-    print(rlimit_get("fsize") == fsize)
-    let as = rlimit_get("as")
-    print(rlimit_set("as", as))
-    print(rlimit_get("as") == as)
-    let cur = rlimit_get("nofile")
-    let mut target = cur
-    if cur == -1 || cur > 4096 {
-        target = 4096
-    }
-    print(rlimit_set("nofile", target))
-    print(rlimit_get("nofile") == target)
-    print(rlimit_set("nofile", cur))
-    print(rlimit_get("nofile") == cur)
-    let huge = 9223372036854775807
-    let ok = rlimit_set("nofile", huge)
-    print(ok == (rlimit_get("nofile") == huge))
-    print(rlimit_set("nofile", cur))
-    print(rlimit_get("nofile") == cur)
-}
-EOF
-timeout 30 env -i PATH=/none "$w/N3" build rlimitprobe.ache -o rlimitprobe.bin
-timeout 30 env -i PATH=/none ./rlimitprobe.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
-printf -- '-1\n-1\n-1\n-1\n0\n0\n0\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n' >"$tmp/rlimitprobe.expected"
-cmp "$tmp/rlimitprobe.expected" "$tmp/actual.out"
-[[ ! -s "$tmp/actual.err" ]]
-for src in 'fn main() { print(rlimit_get()) }' \
-           'fn main() { print(rlimit_get(1)) }' \
-           'fn main() { print(rlimit_get("cpu", 1)) }' \
-           'fn main() { print(rlimit_set("cpu")) }' \
-           'fn main() { print(rlimit_set("cpu", "x")) }' \
-           'fn main() { print(rlimit_set(1, 2)) }' \
-           'fn rlimit_get() { print(1) } fn main() { print(1) }' \
-           'fn main() { let rlimit_set = 1 print(rlimit_set) }'; do
-    printf '%s\n' "$src" >rlimit-reject.ache
-    rm -f rlimit-reject.bin rlimit-reject.bin.ache-tmp
-    status=0
-    timeout 30 env -i PATH=/none "$w/N3" build rlimit-reject.ache \
-        -o rlimit-reject.bin >"$tmp/actual.out" 2>"$tmp/actual.err" \
-        || status=$?
-    [[ $status == 1 && ! -e rlimit-reject.bin &&
-       ! -e rlimit-reject.bin.ache-tmp && -s "$tmp/actual.err" ]]
-done
-echo "PASS native rlimit_get/rlimit_set"
-
-cd "$w"
+# The seed and CLI output mode under a pinned umask and
+# the rlimit_get/rlimit_set group live in
+# tests/native.ache, run above (the runner pins its
+# own mask with umask_set and the child build inherits
+# it). The CLI output-contract groups live there too.
 # The checker decides what is legal: a program the seed rejects must
 # come back from the native compiler with the same stdout, stderr
 # and exit status, and leave no output file.
@@ -295,64 +178,8 @@ rx_size() {
     phoff=$(od -An -tu8 -j 32 -N 8 "$1" | tr -d ' ')
     od -An -tu8 -j $((phoff + 32)) -N 8 "$1" | tr -d ' '
 }
-# Deep recursion fails with a diagnostic, not a bare SIGSEGV:
-# the native runtime installs the seed C runtime's SIGSEGV
-# handler on a 64KiB alternate stack, so infinite self- and
-# mutual recursion print exactly "stack overflow" to stderr
-# and exit 1, byte-identical to the stage0 reference. The probes
-# print nothing before recursing: C stdout is buffered and
-# lost on the handler's _exit when redirected, while native
-# print is an unbuffered write and would be delivered, so
-# stdout before the overflow is a known divergence and only
-# stderr and the exit status are the contract here. Finite
-# recursion 50000 deep still returns normally in both: the
-# guard is not a depth limit.
-sg_probe() {
-    local name=$1
-    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
-    "$tmp/seed" build "$name.ache" -o "$name.ref"
-    probe_status=0
-    timeout 30 env -i PATH=/none "./$name.bin" \
-        >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
-    probe_ref_status=0
-    timeout 30 env -i PATH=/none "./$name.ref" \
-        >"$tmp/reference.out" 2>"$tmp/reference.err" \
-        || probe_ref_status=$?
-    [[ $probe_status == "$probe_ref_status" ]]
-    cmp "$tmp/reference.out" "$tmp/actual.out"
-    cmp "$tmp/reference.err" "$tmp/actual.err"
-}
-cat >sg-inf.ache <<'EOF'
-fn f(n: int) -> int { return f(n + 1) + 1 }
-fn main() { print(f(0)) }
-EOF
-sg_probe sg-inf
-[[ $probe_status == 1 && ! -s $tmp/actual.out ]]
-printf 'stack overflow\n' | cmp - "$tmp/actual.err"
-cat >sg-mutual.ache <<'EOF'
-fn a(n: int) -> int { return b(n + 1) + 1 }
-fn b(n: int) -> int { return a(n + 1) + 1 }
-fn main() { print(a(0)) }
-EOF
-sg_probe sg-mutual
-[[ $probe_status == 1 && ! -s $tmp/actual.out ]]
-printf 'stack overflow\n' | cmp - "$tmp/actual.err"
-cat >sg-nested.ache <<'EOF'
-fn g(n: int) -> int { return f(n + 1) + 1 }
-fn f(n: int) -> int { return g(n + 1) + f(n + 1) }
-fn main() { print(f(0)) }
-EOF
-sg_probe sg-nested
-[[ $probe_status == 1 && ! -s $tmp/actual.out ]]
-printf 'stack overflow\n' | cmp - "$tmp/actual.err"
-cat >sg-deep.ache <<'EOF'
-fn f(n: int) -> int { if n == 0 { return 0 } return f(n - 1) + 1 }
-fn main() { print(f(50000)) }
-EOF
-sg_probe sg-deep
-[[ $probe_status == 0 && ! -s $tmp/actual.err ]]
-printf '50000\n' | cmp - "$tmp/actual.out"
-echo "PASS native stack overflow guard against stage0 reference"
+# The stack overflow guard group lives in
+# tests/native.ache, run above.
 # for-in iterates a snapshot of the elements taken at loop
 # entry, matching the seed: writes and pushes through the
 # source array inside the body are not visited.
@@ -376,37 +203,11 @@ fn main() {
     }
 }
 EOF
-# Trap-only paths, print-free: each trap carries its own
-# message, as in the C backend. The selective-runtime
-# closure and stdin probes that used to sit here live in
-# tests/native.ache; these trap paths have no Ache
-# equivalent yet, so they stay in shell.
-for probe in index arg div; do
-    case $probe in
-        index) body='let a = [1]; return a[5]' want='index out of bounds: 5 (len 1)' ;;
-        arg) body='let s = arg(9); return 0' want='arg index out of bounds' ;;
-        div) body='return 1 / 0' want='division by zero' ;;
-    esac
-    printf 'fn main() -> int { %s; return 0 }\n' "$body" >trap-$probe.ache
-    timeout 30 env -i PATH=/none ./N3 build trap-$probe.ache -o trap-$probe.bin
-    status=0
-    timeout 30 env -i PATH=/none ./trap-$probe.bin \
-        >"$tmp/out" 2>"$tmp/err" || status=$?
-    [[ $status != 0 ]]
-    grep -Fxq "$want" "$tmp/err"
-done
-echo "PASS native trap-only runtime paths"
-# Maps: the example must match its expected output, and each probe
-# below must match the seed C backend byte for byte (stdout, stderr
-# and exit status). len(map) is not in the language -- the checker
-# rejects it -- so map_len is the only length probe and len(map)
-# is a rejection case below. Maps have no type annotation either,
-# so passing or returning one is likewise a rejection case.
-timeout 30 env -i PATH=/none ./N3 build maps.ache -o maps.bin
-timeout 30 env -i PATH=/none ./maps.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
-cmp "$tmp/actual.out" "$root/tests/maps.expected"
-[[ ! -s "$tmp/actual.err" ]]
-echo "PASS native maps example"
+# Differential probe helper for the groups below: build
+# with N3 and the seed, run both, and compare stdout,
+# stderr and exit status byte for byte. The trap-only
+# paths and the maps example and map probes that used
+# to sit here live in tests/native.ache.
 run_probe() {
     local name=$1
     local want=${2:-0}
@@ -422,228 +223,6 @@ run_probe() {
     cmp "$tmp/reference.out" "$tmp/actual.out"
     cmp "$tmp/reference.err" "$tmp/actual.err"
 }
-# Insert, overwrite, get, has hit/miss, map_len, two independent
-# maps, a let mut alias sharing its map, and a global map mutated
-# in a function.
-cat >mapbasic.ache <<'EOF'
-let mut g = map_new()
-fn bump(key: string) {
-    if map_has(g, key) { map_set(g, key, map_get(g, key) + 1) } else { map_set(g, key, 1) }
-}
-fn main() {
-    let mut m = map_new()
-    print(map_len(m))
-    print(map_has(m, "a"))
-    map_set(m, "a", 1)
-    map_set(m, "b", 2)
-    map_set(m, "a", 10)
-    print(map_get(m, "a"))
-    print(map_get(m, "b"))
-    print(map_has(m, "a"))
-    print(map_has(m, "c"))
-    print(map_len(m))
-    map_set(m, "b", 2)
-    print(map_len(m))
-    map_set(m, "c", map_get(m, "a") + map_get(m, "b"))
-    map_set(m, "c", map_get(m, "c") + 1)
-    print(map_get(m, "c"))
-    let mut other = map_new()
-    map_set(other, "a", 100)
-    print(map_get(m, "a") + map_get(other, "a"))
-    let mut alias = m
-    map_set(alias, "d", 4)
-    print(map_get(m, "d"))
-    print(map_len(m))
-    map_set(m, "e", 5)
-    print(map_get(alias, "e"))
-    print(map_len(alias))
-    bump("x")
-    bump("x")
-    bump("y")
-    print(map_get(g, "x"))
-    print(map_get(g, "y"))
-    print(map_len(g))
-    m = map_new()
-    print(map_len(m))
-    print(map_has(m, "a"))
-    print(map_get(alias, "d"))
-    print(map_len(alias))
-}
-EOF
-run_probe mapbasic
-# map_keys is sorted by unsigned byte, so chr(128) and chr(255)
-# come after "z"; also covers an empty map and the empty-string key.
-cat >mapkeys.ache <<'EOF'
-fn main() {
-    let mut empty = map_new()
-    let none = map_keys(empty)
-    print(len(none))
-    let mut m = map_new()
-    map_set(m, "banana", 3)
-    map_set(m, "Apple", 1)
-    map_set(m, "apple", 2)
-    map_set(m, "10", 10)
-    map_set(m, "2", 20)
-    map_set(m, "", 0)
-    map_set(m, "a", 4)
-    map_set(m, "aa", 5)
-    map_set(m, "aA", 6)
-    map_set(m, "_x", 7)
-    map_set(m, "Z", 8)
-    map_set(m, "z", 26)
-    map_set(m, chr(127), 127)
-    map_set(m, chr(128), 128)
-    map_set(m, chr(255), 255)
-    map_set(m, "banana", 30)
-    let ks = map_keys(m)
-    print(len(ks))
-    print(map_len(m))
-    for i in 0..len(ks) {
-        print(ks[i])
-        print(map_get(m, ks[i]))
-    }
-    print(byte_at(ks[len(ks) - 4], 0))
-    print(byte_at(ks[len(ks) - 3], 0))
-    print(byte_at(ks[len(ks) - 2], 0))
-    print(byte_at(ks[len(ks) - 1], 0))
-}
-EOF
-run_probe mapkeys
-# Hash seeds may differ between runs; sorted output must not.
-timeout 30 env -i PATH=/none ./mapkeys.bin \
-    >"$tmp/keys-again.out" 2>"$tmp/keys-again.err"
-cmp "$tmp/actual.out" "$tmp/keys-again.out"
-[[ ! -s "$tmp/keys-again.err" ]]
-# Growth thresholds at 12, 23 and 45 distinct keys (checked just
-# before, at and just after each, with every key read back), then
-# growth and rehashing at 10000 keys, overwrite after growth, and
-# collision stress: shared prefixes, shared suffixes, long keys.
-cat >mapgrow.ache <<'EOF'
-fn main() {
-    let mut b = map_new()
-    let mut i = 0
-    let mut sum = 0
-    let mut j = 0
-    while i < 46 {
-        map_set(b, "b" + str(i), i * 7)
-        i += 1
-        if i == 11 || i == 12 || i == 13 || i == 22 || i == 23 ||
-           i == 24 || i == 44 || i == 45 || i == 46 {
-            map_set(b, "b0", 0)
-            print(map_len(b))
-            sum = 0
-            j = 0
-            while j < i {
-                sum += map_get(b, "b" + str(j))
-                j += 1
-            }
-            print(sum)
-            print(map_has(b, "b" + str(i)))
-        }
-    }
-    map_set(b, "b11", -11)
-    map_set(b, "b22", -22)
-    map_set(b, "b44", -44)
-    print(map_len(b))
-    print(map_get(b, "b11"))
-    print(map_get(b, "b22"))
-    print(map_get(b, "b44"))
-    print(map_get(b, "b45"))
-    let mut m = map_new()
-    i = 0
-    while i < 10000 {
-        map_set(m, "k" + str(i), i)
-        i += 1
-    }
-    print(map_len(m))
-    sum = 0
-    i = 0
-    while i < 10000 {
-        sum += map_get(m, "k" + str(i))
-        i += 1
-    }
-    print(sum)
-    i = 0
-    while i < 10000 {
-        map_set(m, "k" + str(i), -i)
-        i += 1000
-    }
-    print(map_len(m))
-    print(map_get(m, "k0"))
-    print(map_get(m, "k9000"))
-    print(map_get(m, "k9999"))
-    print(map_has(m, "k10000"))
-    let mut c = map_new()
-    i = 0
-    while i < 2000 {
-        map_set(c, "shared-prefix-" + str(i) + "-shared-suffix", i)
-        map_set(c, str(i) + "-shared-suffix", 1000000 + i)
-        i += 1
-    }
-    let mut big = ""
-    i = 0
-    while i < 50 {
-        big += "abcdefghij"
-        i += 1
-    }
-    map_set(c, big, 1)
-    map_set(c, big + "x", 2)
-    map_set(c, "x" + big, 3)
-    print(map_len(c))
-    sum = 0
-    i = 0
-    while i < 2000 {
-        sum += map_get(c, "shared-prefix-" + str(i) + "-shared-suffix")
-        sum += map_get(c, str(i) + "-shared-suffix")
-        i += 1
-    }
-    print(sum)
-    print(len(big))
-    print(map_get(c, big))
-    print(map_get(c, big + "x"))
-    print(map_get(c, "x" + big))
-    print(map_has(c, big + "y"))
-}
-EOF
-run_probe mapgrow
-# Empty-string key and the full int64 value range.
-cat >mapvalues.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    map_set(m, "", 0)
-    map_set(m, "neg", -42)
-    map_set(m, "max", 9223372036854775807)
-    map_set(m, "min", -9223372036854775807 - 1)
-    print(map_get(m, ""))
-    print(map_get(m, "neg"))
-    print(map_get(m, "max"))
-    print(map_get(m, "min"))
-    print(map_has(m, ""))
-    print(map_len(m))
-    map_set(m, "", -1)
-    print(map_get(m, ""))
-    print(map_len(m))
-}
-EOF
-run_probe mapvalues
-echo "PASS native map probes against stage0 reference"
-# A map_get miss exits 1 with exactly this stderr, and stdout
-# written before the miss is preserved.
-cat >mapmiss.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    map_set(m, "here", 1)
-    print(map_get(m, "here"))
-    print("before")
-    print(map_get(m, "nope"))
-    print("after")
-}
-EOF
-run_probe mapmiss 1
-[[ $probe_status == 1 ]]
-printf '1\nbefore\n' | cmp - "$tmp/actual.out"
-printf 'key not found: nope\n' | cmp - "$tmp/actual.err"
-echo "PASS native map_get miss"
 # The rejection helper under a short name for the
 # checker-shape rejection group below; the map,
 # struct, enum and builtin rejection groups live in
@@ -651,20 +230,9 @@ echo "PASS native map_get miss"
 map_reject() {
     seed_reject "$1.ache"
 }
-# Structs: the example must match its expected output, and each
-# probe below must match the seed C backend byte for byte (stdout,
-# stderr and exit status).
-timeout 30 env -i PATH=/none ./N3 build structs.ache -o structs.bin
-timeout 30 env -i PATH=/none ./structs.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
-cmp "$tmp/actual.out" "$root/tests/structs.expected"
-[[ ! -s "$tmp/actual.err" ]]
-echo "PASS native structs example"
-# Globals mixing a struct value with maps and arrays.
-timeout 30 env -i PATH=/none ./N3 build globals.ache -o globals.bin
-timeout 30 env -i PATH=/none ./globals.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
-cmp "$tmp/actual.out" "$root/tests/globals.expected"
-[[ ! -s "$tmp/actual.err" ]]
-echo "PASS native globals example"
+# Struct probes below must match the seed C backend byte
+# for byte (stdout, stderr and exit status); the structs
+# and globals examples live in tests/native.ache.
 struct_probe() {
     local name=$1
     timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
