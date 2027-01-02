@@ -145,6 +145,7 @@ pass	tests/native.ache	PASS native umask_set file mode (proc_run)
 pass	tests/native.ache	PASS native umask_set trap and rejections (proc_run)
 pass	tests/native.ache	PASS native symlink_create/fifo_create (proc_run)
 pass	tests/native.ache	PASS native compiler sources match seed (proc_run)
+pass	tests/native.sh	PASS native fixed point: three identical generations
 pass	tests/native.sh	ALL NATIVE TESTS PASS
 pass	tests/native.ache	PASS native field-chain mutation (proc_run)
 pass	tests/run.ache	PASS builtin names sync
