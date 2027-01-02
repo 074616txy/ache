@@ -4398,7 +4398,7 @@ fn instantiate_generic(decl: int, args: [string]) -> string {
 fn bind_scalar(decl: int, ti: int, scalar: string,
                bound: [string], call: int) {
     if bind_bound[ti + 1] != "" && bind_bound[ti + 1] != scalar {
-        check_node = call
+        check_node = nchild[call]
         check_die("conflicting type arguments in call to",
                   gen_name[decl])
     }
@@ -4548,7 +4548,7 @@ fn resolve_generic_call(call: int, f: int, nargs: int) -> string {
     let decl = gen_find(name, "")
     if decl == 0 {
         if explicit {
-            check_node = call
+            check_node = f
             check_die("undefined function", name)
         }
         return ""
@@ -4574,7 +4574,7 @@ fn resolve_generic_call(call: int, f: int, nargs: int) -> string {
             ntargs += 1
             a = nnext[a]
         }
-        check_node = call
+        check_node = f
         if ntargs != gen_tp_count[decl] {
             check_die("wrong type argument count for", name)
         }
@@ -4604,7 +4604,7 @@ fn resolve_generic_call(call: int, f: int, nargs: int) -> string {
         }
         p = nnext[p]
     }
-    check_node = call
+    check_node = f
     if nargs != want {
         if gen_kind[decl] == "struct" {
             check_die("wrong field count for", name)
@@ -6574,7 +6574,7 @@ fn scan_lambda_body(idx: int, lam: int) {
        nkind[nchild[idx]] == "ident" &&
        !name_is_bound(ntext[nchild[idx]]) &&
        local_find(ntext[nchild[idx]]) > 0 {
-        check_node = idx
+        check_node = nchild[idx]
         check_die("cannot assign to captured variable:",
                   ntext[nchild[idx]])
     }
@@ -8351,7 +8351,7 @@ fn check_expr_inner(idx: int) {
                 check_node = pat
             }
             check_expr(body)
-            check_node = idx
+            check_node = body
             let bt = infer(body)
             if bt == 4 {
                 check_die("match arm cannot be void in", "match")
