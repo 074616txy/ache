@@ -1031,6 +1031,11 @@ def main():
         ("#include <stdio.h>\n"
          "int main(void) { printf(\"%d\\n\", X); "
          "return 0; }\n#define X 3\n", "unknown-name", 2),
+        ("".join("#define A%d %s\n" % (
+            i, "1" if i == 0 else "A%d A%d" % (i - 1, i - 1))
+            for i in range(24))
+         + "int main(void) { return A23; }\n",
+         "unsupported", 25),
     ]
     for code, want_code, want_line in c_adv_bad:
         r = tool("convert_library",

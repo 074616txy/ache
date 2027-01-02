@@ -229,14 +229,33 @@ def _decode_escape(src, i, line, diags):
     return e, i + 1
 
 
-def _expand_macro(name, macros, line, hidden):
+# Total tokens (string bodies count by length) one file may
+# produce by object-like macro expansion. Nested doubling
+# macros otherwise expand exponentially from a tiny source.
+MACRO_EXPANSION_LIMIT = 100000
+
+
+def _expand_macro(name, macros, line, hidden, budget, diags):
     out = []
     for bt in macros[name]:
+        if budget[0] <= 0:
+            if not budget[1]:
+                budget[1] = True
+                diags.append(Diag(
+                    line, "unsupported",
+                    "macro expansion exceeds %d tokens; "
+                    "expand the macros by hand or split the "
+                    "file" % MACRO_EXPANSION_LIMIT))
+            return out
         if bt.kind == "id" and bt.val in macros \
                 and bt.val not in hidden:
             out.extend(_expand_macro(bt.val, macros, line,
-                                     hidden | {bt.val}))
+                                     hidden | {bt.val},
+                                     budget, diags))
         else:
+            budget[0] -= 1 + (len(bt.val)
+                              if isinstance(bt.val, str)
+                              else 0)
             out.append(Tok(bt.kind, bt.val, line))
     return out
 
@@ -253,6 +272,7 @@ def tokenize(src, diags, expand=True):
     toks = []
     includes = []
     macros = {}
+    macro_budget = [MACRO_EXPANSION_LIMIT, False]
     i = 0
     line = 1
     n = len(src)
@@ -406,8 +426,9 @@ def tokenize(src, diags, expand=True):
                 j += 1
             name = src[i:j]
             if expand and name in macros:
-                toks.extend(_expand_macro(name, macros, line,
-                                          {name}))
+                toks.extend(_expand_macro(
+                    name, macros, line, {name},
+                    macro_budget, diags))
             else:
                 toks.append(Tok("id", name, line))
             i = j
