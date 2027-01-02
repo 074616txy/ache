@@ -4143,6 +4143,11 @@ fn check_diff_generics() {
         "trait Show {\n    fn show(self: Self) -> string\n}\nfn show[T: Show](x: T) -> string {\n    return x.show()\n}\nfn main() {\n    print(show[Nope](42))\n}\n")
     diag_golden("generics-unknown-decl-arg", "5:16",
         "struct Box[T] {\n    v: T\n}\nfn main() {\n    let b: Box[Nope] = Box(1)\n}\n")
+    // A bound on a generic struct is rejected for being on
+    // a struct, not for its parameter/trait counts, which
+    // this declaration already satisfies.
+    diag_golden("trait-bound-on-struct", "4:15",
+        "trait Area {\n    fn area(self: Self) -> int\n}\nstruct Box[T: Area] {\n    v: T\n}\nfn main() { print(1) }\n")
     diag_golden("generics-known-nonscalar-arg", "8:11",
         "struct P {\n    x: int\n}\nfn id[T](x: T) -> T {\n    return x\n}\nfn main() {\n    print(id[P](2))\n}\n")
     let nonscalar = [
