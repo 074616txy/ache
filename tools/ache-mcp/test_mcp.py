@@ -1060,6 +1060,20 @@ def main():
         "if __name__ == \"__main__\":\n"
         "    print(shout(\"hello\"))\n"
         "    print(\"HELLO\".lower())\n",
+        # dict.get default is evaluated eagerly, before the
+        # lookup, even when the key exists (and may fill it)
+        "d = {}\n"
+        "def fill() -> int:\n"
+        "    print(\"fill\")\n"
+        "    d[\"a\"] = 7\n"
+        "    return 9\n"
+        "def key() -> str:\n"
+        "    print(\"key\")\n"
+        "    return \"a\"\n"
+        "if __name__ == \"__main__\":\n"
+        "    print(d.get(key(), fill()))\n"
+        "    print(d.get(\"a\", fill()))\n"
+        "    print(d.get(\"missing\", 3))\n",
         # side effects evaluated once, in Python order
         "def idx() -> int:\n"
         "    print(\"idx\")\n"

@@ -1302,18 +1302,22 @@ class Converter:
                           "dict.get(k) returns None for a missing "
                           "key, which has no Ache equivalent; "
                           "pass an explicit default")
-            # Inline match: map cannot cross a helper boundary.
-            # Receiver and key are emitted twice, so both pure.
-            if not self.is_pure(f.value) or \
-                    not self.is_pure(args[0]):
-                self.diag(node, "side-effect",
-                          "dict.get would duplicate its receiver "
-                          "or key; bind them to variables first")
+            if self.type_hint(args[0], env) not in (None, "string"):
+                self.diag(node, "type-mismatch",
+                          "dict keys are strings here")
+            if self.type_hint(args[1], env) not in (None, "int"):
+                self.diag(node, "type-mismatch",
+                          "dict values are int here, so the "
+                          ".get() default must be int")
+            # map_get_or takes the default as an ordinary
+            # argument, so it is evaluated eagerly, in
+            # receiver/key/default order, before the lookup --
+            # exactly like Python. An inline match on map_has
+            # would evaluate the default only on a miss,
+            # dropping its side effects when the key exists.
             key = self.expr(args[0], env)
             default = self.expr(args[1], env)
-            return ("(match map_has(%s, %s) { true => "
-                    "map_get(%s, %s), false => %s })"
-                    % (obj, key, obj, key, default))
+            return "map_get_or(%s, %s, %s)" % (obj, key, default)
         if m == "keys":
             self.need(node, args, 0, 0, ".keys")
             if isinstance(f.value, ast.Name) and \
