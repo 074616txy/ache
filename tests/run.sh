@@ -4837,7 +4837,7 @@ diff "$T/ache-field-key-seed.c" "$T/ache-field-key-self.c" || { echo "FAIL field
 [ "$(grep -c 'ache_print_int((int64_t)' "$T/ache-field-key-seed.c")" -eq 5000 ] || { echo "FAIL field key print count"; exit 1; }
 # same field/variant name, different types per owner: a name-only or
 # owner-only key would resolve through the wrong owner
-printf 'struct P { x: int, v: int }\nstruct Q { x: string, v: string }\nfn main() { let p = P(1, 2) let q = Q("a", "b") print(p.x + p.v) print(q.x + q.v) }\n' > "$T/ache-field-same.ache"
+printf 'struct P { x: int, v: int }\nstruct Q { x: string, v: string }\nfn main() { let p = P(1, 2); let q = Q("a", "b"); print(p.x + p.v); print(q.x + q.v) }\n' > "$T/ache-field-same.ache"
 check_diff "$T/ache-field-same.ache"
 emit_diff "$T/ache-field-same.ache"
 "$SEED" emit-c "$T/ache-field-same.ache" > "$T/ache-field-same.c"
