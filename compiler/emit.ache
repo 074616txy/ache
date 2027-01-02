@@ -2973,15 +2973,18 @@ fn type_accepts(want: int, expr: int) -> bool {
 // struct fields and enum payloads by reference, so every channel
 // that can hand back storage owned elsewhere counts: a name, a
 // match arm, an assignment expression, a field extraction, a
-// match binder, and a call. A mutable binding may only receive a
-// value that does not alias immutable storage: otherwise push
-// through the new name would mutate the immutable original.
+// match binder, a call, and an await. A mutable binding may
+// only receive a value that does not alias immutable
+// storage: otherwise push through the new name would mutate
+// the immutable original.
 // copy() is the way to get a mutable value out of an immutable
 // one, and the builtins that build a fresh container (split,
 // map_keys, fields, list_dir, to_bytes, map_new) are fresh by
 // construction. A user call whose result holds an array is
 // treated as aliasing: the callee may return a parameter or a
-// global, and the checker does not track which. Construction is
+// global, and the checker does not track which. An awaited
+// async call is the same channel one step removed.
+// Construction is
 // transparent: a struct/enum value aliases exactly what its
 // arguments alias. Shadow is the list of match binders in scope
 // for the arm body, encoded " name=0 name=1 " in binding order;
@@ -3042,6 +3045,9 @@ fn expr_aliases_immutable(idx: int, shadow: string) -> bool {
         // Extracting an array (or a struct/enum holding one) from
         // a field hands back the stored reference, whoever put
         // it there.
+        return expr_holds_array(idx)
+    }
+    if kind == "await" {
         return expr_holds_array(idx)
     }
     if kind == "call" {
