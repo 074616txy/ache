@@ -260,6 +260,27 @@ def tokenize(src, diags):
             continue
         if c == "'":
             # lifetime 'a / 'static, or char literal 'a' / b'a'
+            if i + 1 < n and ord(src[i + 1]) > 127 \
+                    and (src[i + 1].isalpha()
+                         or src[i + 1] == "_"):
+                # 'é could be a lifetime or a char literal;
+                # either way it is refused below (char) or
+                # here (lifetime), never a crash. A closing
+                # quote makes it a char literal.
+                j = i + 1
+                while j < n and (src[j].isalnum()
+                                 or src[j] == "_"):
+                    j += 1
+                if not (j < n and src[j] == "'"
+                        and j == i + 2):
+                    diags.append(Diag(
+                        line, "unsupported",
+                        "non-ASCII identifiers are not "
+                        "converted; rename it to ASCII"))
+                    toks.append(Tok("lifetime",
+                                    src[i:j], line))
+                    i = j
+                    continue
             m = re.match(r"'([A-Za-z_][A-Za-z0-9_]*)", src[i:])
             if m and not src.startswith("'", i + 1 + len(m.group(1))):
                 toks.append(Tok("lifetime", "'" + m.group(1), line))
@@ -327,7 +348,7 @@ def tokenize(src, diags):
             toks.append(Tok("byte", val, line))
             i = j
             continue
-        if c.isdigit():
+        if "0" <= c <= "9":
             m = re.match(
                 r"(0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|"
                 r"[0-9][0-9_]*(?:\.[0-9][0-9_]*)?"
@@ -342,11 +363,40 @@ def tokenize(src, diags):
             i += len(m.group(0))
             continue
         if c.isalpha() or c == "_":
+            if ord(c) > 127:
+                # Rust allows Unicode identifiers; Ache names
+                # are ASCII, so refuse cleanly instead of
+                # crashing on the ASCII-only regex below.
+                j = i
+                while j < n and (src[j].isalnum()
+                                 or src[j] == "_"):
+                    j += 1
+                diags.append(Diag(
+                    line, "unsupported",
+                    "non-ASCII identifiers are not converted; "
+                    "rename %s to ASCII" % src[i:j]))
+                toks.append(Tok("id", src[i:j], line))
+                i = j
+                continue
             m = re.match(r"r#([A-Za-z_][A-Za-z0-9_]*)|"
                          r"([A-Za-z_][A-Za-z0-9_]*)", src[i:])
             name = m.group(1) or m.group(2)
+            j = i + len(m.group(0))
+            if j < n and ord(src[j]) > 127 \
+                    and (src[j].isalnum() or src[j] == "_"):
+                # café: one identifier, not caf + é
+                while j < n and (src[j].isalnum()
+                                 or src[j] == "_"):
+                    j += 1
+                diags.append(Diag(
+                    line, "unsupported",
+                    "non-ASCII identifiers are not converted; "
+                    "rename %s to ASCII" % src[i:j]))
+                toks.append(Tok("id", src[i:j], line))
+                i = j
+                continue
             toks.append(Tok("id", name, line))
-            i += len(m.group(0))
+            i = j
             continue
         matched = False
         for op in OPS:
@@ -759,6 +809,9 @@ class Parser:
         if e["kind"] in ("if", "match", "loop", "block",
                          "iflet"):
             return node("exprstmt", t.line, expr=e)
+        if e["kind"] == "macro" and e.get("delim") == "{":
+            # println!{...} as a statement needs no ';'
+            return node("exprstmt", t.line, expr=e)
         self.fail(self.peek().line, "syntax",
                   "expected ';', got %r" % (self.peek().val,))
 
@@ -951,57 +1004,47 @@ class Parser:
 
     def parse_macro(self, t, parts):
         name = parts[-1]
-        if self.at("["):
-            self.next()
-            elems = []
-            repeat = None
-            if not self.at("]"):
-                first = self.parse_expr()
-                if self.accept(";"):
-                    cnt = self.parse_expr()
-                    repeat = (first, cnt)
-                else:
-                    elems.append(first)
-                    while self.accept(","):
-                        if self.at("]"):
-                            break
-                        elems.append(self.parse_expr())
-            self.expect("]")
-            return node("macro", t.line, name=name, parts=parts,
-                        elems=elems, repeat=repeat, args=None)
-        if self.at("("):
-            args = []
-            self.next()
-            while not self.at(")"):
-                # named arg name = expr (format!)
+        # Macro delimiters are interchangeable in Rust:
+        # println!{...}, vec!{1, 2} and format![...] carry
+        # the same contents as the parenthesised form.
+        # Parse the contents for every delimiter; dropping
+        # brace-delimited arguments would silently emit a
+        # different program.
+        closers = {"(": ")", "[": "]", "{": "}"}
+        if self.peek().val not in closers:
+            self.fail(t.line, "syntax", "bad macro invocation")
+        delim = self.next().val
+        closer = closers[delim]
+        elems = []
+        repeat = None
+        if not self.at(closer):
+            # named arg name = expr (format!)
+            def one_arg():
                 if self.peek().kind == "id" \
                         and self.peek(1).val == "=":
                     nm = self.next().val
                     self.next()
-                    args.append(node("namedarg", t.line, name=nm,
-                                     expr=self.parse_expr()))
-                else:
-                    args.append(self.parse_expr())
-                if not self.accept(","):
-                    break
-            self.expect(")")
-            return node("macro", t.line, name=name, parts=parts,
-                        elems=None, repeat=None, args=args)
-        if self.at("{"):
-            depth = 0
-            while True:
-                tk = self.next()
-                if tk.kind == "eof":
-                    break
-                if tk.val == "{":
-                    depth += 1
-                elif tk.val == "}":
-                    depth -= 1
-                    if depth == 0:
+                    return node("namedarg", t.line, name=nm,
+                                expr=self.parse_expr())
+                return self.parse_expr()
+            first = one_arg()
+            if self.accept(";"):
+                cnt = self.parse_expr()
+                repeat = (first, cnt)
+            else:
+                elems.append(first)
+                while self.accept(","):
+                    if self.at(closer):
                         break
-            return node("macro", t.line, name=name, parts=parts,
-                        elems=None, repeat=None, args=None)
-        self.fail(t.line, "syntax", "bad macro invocation")
+                    elems.append(one_arg())
+        self.expect(closer)
+        if repeat is not None and name != "vec":
+            self.fail(t.line, "unsupported",
+                      "macro %s! with a repeat is not converted"
+                      % name)
+        return node("macro", t.line, name=name, parts=parts,
+                    elems=elems, repeat=repeat, args=elems,
+                    delim=delim)
 
     def parse_if(self):
         t = self.expect("if")
@@ -1714,8 +1757,10 @@ HELPERS = {
         "        let mut sigma_final = false",
         "        if cp == 931 && prev_letter {",
         "            sigma_final = true",
-        "            if i + n < len(s) {",
-        "                let ncp = rs_decode(s, i + n) / 8",
+        "            let mut j = i + n",
+        "            while j < len(s) && (byte_at(s, j) == 39 || byte_at(s, j) == 46 || byte_at(s, j) == 58) { j += 1 }",
+        "            if j < len(s) {",
+        "                let ncp = rs_decode(s, j) / 8",
         "                if (ncp >= 65 && ncp <= 90) || (ncp >= 97 && ncp <= 122) || (ncp >= 192 && ncp <= 687) || (ncp >= 880 && ncp <= 1023) || (ncp >= 1024 && ncp <= 1279) { sigma_final = false }",
         "            }",
         "        }",
@@ -1751,15 +1796,21 @@ HELPERS = {
         "            else if cp >= 313 && cp <= 328 && cp % 2 == 1 { mapped = cp + 1 }",
         "            else if cp >= 330 && cp <= 375 && cp % 2 == 0 { mapped = cp + 1 }",
         "        }",
-        "        if mapped == cp && extra == \"\" && cp >= 256 {",
-        "            let cased = (cp < 12288 && !(cp >= 8192 && cp <= 8303)) || (cp >= 66560 && cp <= 66639) || (cp >= 68800 && cp <= 68863) || (cp >= 71840 && cp <= 71903) || (cp >= 93760 && cp <= 93855) || (cp >= 125184 && cp <= 125279)",
-        "            if cased {",
+        "        if mapped == cp && extra == \"\" && cp >= 128 {",
+        "            // Unmapped non-ASCII: pass through only in",
+        "            // ranges with no case mapping at all",
+        "            // (punctuation, uncased scripts, CJK, kana,",
+        "            // Hangul, symbols/emoji). Anything else",
+        "            // might map in Rust, so trap instead of",
+        "            // silently returning it unchanged.",
+        "            let safe = (cp >= 160 && cp <= 191) || cp == 215 || cp == 247 || (cp >= 1424 && cp <= 4255) || (cp >= 4352 && cp <= 5023) || (cp >= 8192 && cp <= 8303) || (cp >= 9728 && cp <= 10239) || (cp >= 12288 && cp <= 12543) || (cp >= 13312 && cp <= 40959) || (cp >= 44032 && cp <= 55203) || (cp >= 63744 && cp <= 64255) || (cp >= 126976 && cp <= 129791) || (cp >= 131072 && cp <= 195103)",
+        "            if !safe {",
         "                eprint(\"unicode case mapping not converted\")",
         "                exit(101)",
         "            }",
         "        }",
         "        out += rs_encode(mapped) + extra",
-        "        prev_letter = (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || (cp >= 192 && cp <= 687) || (cp >= 880 && cp <= 1023) || (cp >= 1024 && cp <= 1279)",
+        "        if cp != 39 && cp != 46 && cp != 58 { prev_letter = (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || (cp >= 192 && cp <= 687) || (cp >= 880 && cp <= 1023) || (cp >= 1024 && cp <= 1279) }",
         "        i += n",
         "    }",
         "    return out",
@@ -1816,7 +1867,8 @@ class Converter:
         self.source_idents = set()
         self.fresh_prefix = "rs_t"
         self.cur_wrapper = None
-        self.usize_names = set()
+        self.allow_keys_collect = 0
+        self.usize_arith_ok = set()
 
     def diag(self, line, code, message):
         self.diags.append(Diag(line, code, message))
@@ -1835,12 +1887,14 @@ class Converter:
 
     # ---------- evaluation-order utilities ----------
     def is_simple(self, code):
-        """Code with no observable evaluation effect, safe to
-        repeat or move across hoisted lines."""
+        """Snapshot-stable code: evaluating it later, after
+        hoisted lines have run, yields the same value.
+        Only literals qualify. A plain name or field/index
+        read is NOT stable: a later hoisted mutation of
+        that place (c.v captured before c.inc() hoists)
+        would be re-read with the new value, while Rust
+        evaluated the operand before the mutation."""
         if not code:
-            return True
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*"
-                        r"(\.[A-Za-z_][A-Za-z0-9_]*)*", code):
             return True
         if re.fullmatch(r"-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?",
                         code):
@@ -1849,10 +1903,228 @@ class Converter:
             return True
         if re.fullmatch(r'"([^"\\]|\\.)*"', code):
             return True
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*"
-                        r"(\[[A-Za-z_][A-Za-z0-9_]*\])+", code):
-            return True
         return False
+
+    def is_place_like(self, code):
+        """Code naming a place, usable as a writeback
+        target: a name, field chain, or index chain."""
+        return bool(code) and bool(re.fullmatch(
+            r"[A-Za-z_][A-Za-z0-9_]*"
+            r"(\.[A-Za-z_][A-Za-z0-9_]*"
+            r"|\[[A-Za-z_][A-Za-z0-9_]*\])*", code))
+
+    # ---------- usize provenance ----------
+    # Env entries are (type, ache_name, tag); tag is
+    # "usize" for a usize value, "vec[usize]" for a Vec
+    # of usize, else "". Ache int is signed, so usize
+    # arithmetic (which wraps unsigned / underflows) is
+    # refused wherever the value came from: len(), a
+    # cast, an annotation, or a copy/alias of any of
+    # those. Tracking the tag in env scopes it with the
+    # binding, so shadowing and other functions are not
+    # confused by a same-named variable.
+    def _type_tag(self, ty):
+        """Tag from a type annotation node."""
+        if ty is None:
+            return ""
+        if ty[0] == "named" and ty[1] == ["usize"]:
+            return "usize"
+        if ty[0] == "named" and ty[1][-1] == "Vec" \
+                and len(ty[2]) == 1 \
+                and ty[2][0][0] == "named" \
+                and ty[2][0][1] == ["usize"]:
+            return "vec[usize]"
+        if ty[0] == "array" and ty[1][0] == "named" \
+                and ty[1][1] == ["usize"]:
+            return "vec[usize]"
+        return ""
+
+    def _shallow_type(self, e, env):
+        """Best-effort type without emitting, or None."""
+        kind = e["kind"]
+        if kind == "path" and len(e["parts"]) == 1:
+            ent = env.get(e["parts"][0])
+            return ent[0] if ent else None
+        if kind == "field":
+            ty = self._shallow_type(e["obj"], env)
+            if ty in self.structs:
+                return dict(self.structs[ty]).get(e["name"])
+            return None
+        if kind == "index":
+            ty = self._shallow_type(e["obj"], env)
+            if ty and ty.startswith("vec["):
+                return ty[4:-1]
+            return "int" if ty == "map[string]int" else None
+        if kind == "call" and e["fn"]["kind"] == "path":
+            parts = e["fn"]["parts"]
+            if len(parts) == 1 and parts[0] in self.funcs:
+                return self.funcs[parts[0]][1]
+            if len(parts) == 1 and parts[0] in self.structs:
+                return parts[0]
+            if len(parts) == 2:
+                m = self.methods.get((parts[0], parts[1]))
+                if m is not None:
+                    return parts[0] if m["ret"] in (
+                        "&self", "&mutself") else m["ret"]
+            return None
+        if kind == "method":
+            ty = self._shallow_type(e["obj"], env)
+            if ty in self.structs or ty in self.enums:
+                m = self.methods.get((ty, e["name"]))
+                if m is not None:
+                    return ty if m["ret"] in (
+                        "&self", "&mutself") else m["ret"]
+                return ty if e["name"] == "clone" else None
+            if e["name"] == "len":
+                return "int"
+            if e["name"] == "clone":
+                return ty
+            return None
+        if kind == "structlit":
+            return e["parts"][-1]
+        if kind in ("ref",):
+            return self._shallow_type(e["expr"], env)
+        if kind == "unary" and e["op"] == "*":
+            return self._shallow_type(e["expr"], env)
+        return None
+
+    def _is_usize_expr(self, e, env):
+        kind = e["kind"]
+        if kind == "path" and len(e["parts"]) == 1:
+            ent = env.get(e["parts"][0])
+            return bool(ent) and len(ent) > 2 \
+                and ent[2] == "usize"
+        if kind == "num":
+            return e["suffix"] == "usize"
+        if kind == "cast":
+            return e["ty"][0] == "named" \
+                and e["ty"][1] == ["usize"]
+        if kind == "ref":
+            return self._is_usize_expr(e["expr"], env)
+        if kind == "unary" and e["op"] == "*":
+            return self._is_usize_expr(e["expr"], env)
+        if kind == "index":
+            return self._is_vec_usize_expr(e["obj"], env)
+        if kind == "method":
+            name = e["name"]
+            if name == "len":
+                # A user method named len returning i64 is
+                # not usize; container/string len is.
+                ty = self._shallow_type(e["obj"], env)
+                if (ty in self.structs or ty in self.enums) \
+                        and (ty, "len") in self.methods:
+                    return False
+                return True
+            if name in ("clone", "min", "max"):
+                return self._is_usize_expr(e["obj"], env)
+            if name in ("unwrap", "unwrap_or", "expect"):
+                inner = e["obj"]
+                if inner["kind"] == "method" and inner["name"] \
+                        in ("copied", "cloned"):
+                    inner = inner["obj"]
+                if inner["kind"] == "method" and inner["name"] \
+                        in ("get", "first", "last", "pop"):
+                    return self._is_vec_usize_expr(
+                        inner["obj"], env)
+                return False
+            if name == "remove":
+                return self._is_vec_usize_expr(e["obj"], env)
+            return False
+        if kind == "call" and e["fn"]["kind"] == "path":
+            parts = e["fn"]["parts"]
+            if parts[-1] in ("min", "max") and (
+                    len(parts) == 1 or "cmp" in parts):
+                return any(self._is_usize_expr(a, env)
+                           for a in e["args"])
+            return False
+        if kind == "block":
+            return e["tail"] is not None \
+                and self._is_usize_expr(e["tail"], env)
+        if kind in ("if", "iflet"):
+            if self._is_usize_expr(e["then"], env):
+                return True
+            return e["els"] is not None \
+                and self._is_usize_expr(e["els"], env)
+        if kind == "match":
+            return any(self._is_usize_expr(arm["body"], env)
+                       for arm in e["arms"])
+        if kind == "loop":
+            found = []
+
+            def walk(x):
+                if isinstance(x, dict):
+                    if x.get("kind") == "break" \
+                            and x.get("expr") is not None:
+                        found.append(x["expr"])
+                    for v in x.values():
+                        walk(v)
+                elif isinstance(x, list):
+                    for v in x:
+                        walk(v)
+            walk(e["body"])
+            return any(self._is_usize_expr(x, env)
+                       for x in found)
+        return False
+
+    def _is_vec_usize_expr(self, e, env):
+        kind = e["kind"]
+        if kind == "path" and len(e["parts"]) == 1:
+            ent = env.get(e["parts"][0])
+            return bool(ent) and len(ent) > 2 \
+                and ent[2] == "vec[usize]"
+        if kind == "ref":
+            return self._is_vec_usize_expr(e["expr"], env)
+        if kind == "unary" and e["op"] == "*":
+            return self._is_vec_usize_expr(e["expr"], env)
+        if kind == "method" and e["name"] in (
+                "clone", "iter", "into_iter"):
+            return self._is_vec_usize_expr(e["obj"], env)
+        if kind == "macro" and e["name"] == "vec":
+            if e["repeat"] is not None:
+                return self._is_usize_expr(e["repeat"][0], env)
+            return any(self._is_usize_expr(el, env)
+                       for el in (e["elems"] or []))
+        if kind == "arraylit":
+            return any(self._is_usize_expr(el, env)
+                       for el in e["elems"])
+        if kind == "arrayrepeat":
+            return self._is_usize_expr(e["elem"], env)
+        if kind == "block":
+            return e["tail"] is not None \
+                and self._is_vec_usize_expr(e["tail"], env)
+        if kind in ("if", "iflet"):
+            if self._is_vec_usize_expr(e["then"], env):
+                return True
+            return e["els"] is not None \
+                and self._is_vec_usize_expr(e["els"], env)
+        if kind == "match":
+            return any(self._is_vec_usize_expr(arm["body"], env)
+                       for arm in e["arms"])
+        return False
+
+    def _expr_tag(self, e, env, annotation=None):
+        tag = self._type_tag(annotation)
+        if tag:
+            return tag
+        if self._is_usize_expr(e, env):
+            return "usize"
+        if self._is_vec_usize_expr(e, env):
+            return "vec[usize]"
+        return ""
+
+    def _allow_usize_arith(self, e):
+        """Mark usize arithmetic in e as allowed. Only for
+        index/capacity positions, where the bounds or
+        capacity guard traps on the signed result exactly
+        when Rust would panic on the unsigned one
+        (xs[xs.len() - 1] on an empty vec). Arithmetic
+        nested inside a call argument is not marked: its
+        result could escape as a value."""
+        if e["kind"] in ("bin", "unary", "cast", "ref"):
+            self.usize_arith_ok.add(id(e))
+            for key in ("left", "right", "expr"):
+                if key in e and isinstance(e[key], dict):
+                    self._allow_usize_arith(e[key])
 
     def temp(self, code, mut=False):
         """Hoist `let tmp = code` now; return tmp. Caller must
@@ -1864,6 +2136,12 @@ class Converter:
         return tmp
 
     def temp_if_needed(self, code, mut=False):
+        # mut=True asks for a place to write back through:
+        # keep place-like code as the place itself. Other
+        # callers ask for a snapshot value, which must be
+        # temped unless it is a literal (see is_simple).
+        if mut and self.is_place_like(code):
+            return code
         if self.is_simple(code):
             return code
         return self.temp(code, mut=mut)
@@ -2655,7 +2933,7 @@ class Converter:
         param_strs = []
         for pname, pty, sk in d["params"]:
             an = self.ache_name(pname)
-            env[pname] = (pty, an)
+            env[pname] = (pty, an, "")
             param_strs.append("%s: %s" % (an, pty))
         # return type mapping
         ache_ret = ret
@@ -2729,13 +3007,60 @@ class Converter:
             for v in e:
                 self._collect_assigned(v, out)
 
+    def _is_keys_collect(self, e):
+        return e["kind"] == "method" and e["name"] == "collect" \
+            and e["obj"]["kind"] == "method" \
+            and e["obj"]["name"] == "cloned" \
+            and e["obj"]["obj"]["kind"] == "method" \
+            and e["obj"]["obj"]["name"] == "keys"
+
+    def _keys_collect_binding(self, s):
+        """Name bound by a keys-collect let/assignment
+        statement, or None."""
+        if s["kind"] == "let" and s["name"] != "_" \
+                and self._is_keys_collect(s["init"]):
+            return s["name"]
+        if s["kind"] == "exprstmt" \
+                and s["expr"]["kind"] == "assign" \
+                and s["expr"]["op"] == "=" \
+                and s["expr"]["lhs"]["kind"] == "path" \
+                and len(s["expr"]["lhs"]["parts"]) == 1 \
+                and self._is_keys_collect(s["expr"]["rhs"]):
+            return s["expr"]["lhs"]["parts"][0]
+        return None
+
+    def _is_sort_stmt(self, s, name):
+        if s["kind"] != "exprstmt":
+            return False
+        e = s["expr"]
+        return e["kind"] == "method" \
+            and e["name"] in ("sort", "sort_unstable") \
+            and not e["args"] \
+            and e["obj"]["kind"] == "path" \
+            and e["obj"]["parts"] == [name]
+
     def emit_block(self, block, env, indent, tail_ret=False,
                    dest=None):
         """dest: None=discard tail, 'return', or var name."""
         lines = []
         benv = dict(env)
-        for s in block["stmts"]:
-            lines += self.emit_stmt(s, benv, indent)
+        for idx, s in enumerate(block["stmts"]):
+            # HashMap key order is randomized in Rust, so
+            # keys().cloned().collect() is only converted
+            # when the next statement sorts the result
+            # before its order can be observed.
+            bound = self._keys_collect_binding(s)
+            nxt = block["stmts"][idx + 1] \
+                if idx + 1 < len(block["stmts"]) else None
+            if bound is not None and nxt is not None \
+                    and self._is_sort_stmt(nxt, bound):
+                self.allow_keys_collect += 1
+                try:
+                    lines += self.emit_stmt(s, benv, indent)
+                finally:
+                    self.allow_keys_collect -= 1
+            else:
+                lines += self.emit_stmt(s, benv, indent)
         tail = block["tail"]
         if tail is not None:
             if tail_ret:
@@ -2871,6 +3196,12 @@ class Converter:
                 self.diag(s["line"], "ambiguous-type",
                           "cannot infer the type of this binding; "
                           "add a type annotation")
+            if name != "_" \
+                    and self._returns_mut_ref(init, want):
+                self.diag(s["line"], "unsupported",
+                          "binding a &mut reference is not "
+                          "converted; chain the calls on the "
+                          "original value")
             an = self.ache_name(name) if name != "_" \
                 else self.fresh()
             # shadowing: dest temp must not clobber the old
@@ -2886,7 +3217,9 @@ class Converter:
                 lines.append(pad + "let %s%s = %s"
                              % (mut, an, dest))
             if name != "_":
-                env[name] = (want, an)
+                env[name] = (want, an,
+                             self._expr_tag(init, env,
+                                            s["ty"]))
             return lines
         outer = self.hoist
         self.hoist = []
@@ -2903,6 +3236,11 @@ class Converter:
             if code:
                 lines.append(pad + code)
             return lines
+        if name != "_" and self._returns_mut_ref(init, ty):
+            self.diag(s["line"], "unsupported",
+                      "binding a &mut reference is not "
+                      "converted; chain the calls on the "
+                      "original value")
         if name == "_":
             if code:
                 lines.append(pad + code)
@@ -2911,17 +3249,8 @@ class Converter:
         mut = "mut " if s["mut"] or ty.startswith("vec[") \
             or ty == "map[string]int" else ""
         lines.append(pad + "let %s%s = %s" % (mut, an, code))
-        env[name] = (ty, an)
-        if (s["ty"] is not None and s["ty"][0] == "named"
-                and s["ty"][1] == ["usize"]) or \
-                (init["kind"] == "method"
-                 and init["name"] == "len") or \
-                (init["kind"] == "cast"
-                 and init["ty"][0] == "named"
-                 and init["ty"][1] == ["usize"]):
-            self.usize_names.add(name)
-        else:
-            self.usize_names.discard(name)
+        env[name] = (ty, an,
+                     self._expr_tag(init, env, s["ty"]))
         return lines
 
     def emit_expr_stmt(self, e, env, indent):
@@ -3115,11 +3444,16 @@ class Converter:
                             benv[s["name"]] = (
                                 self.resolve_type(s["ty"],
                                                   boundary=False),
-                                s["name"])
+                                s["name"],
+                                self._expr_tag(s["init"], benv,
+                                               s["ty"]))
                         else:
                             ty = self.infer_type(s["init"], benv)
                             if ty is not None:
-                                benv[s["name"]] = (ty, s["name"])
+                                benv[s["name"]] = (
+                                    ty, s["name"],
+                                    self._expr_tag(s["init"],
+                                                   benv))
                 return self.infer_type(e["tail"], benv)
             return "unit"
         if kind == "if":
@@ -3186,6 +3520,7 @@ class Converter:
         self.indent = indent
         obj_code, obj_ty = self.emit_expr(scrut["obj"], env)
         obj_code = self.temp_if_needed(obj_code, mut=True)
+        self._allow_usize_arith(scrut["args"][0])
         arg_code, _ = self.emit_expr(scrut["args"][0], env)
         arg_code = self.temp_if_needed(arg_code)
         lines = self.flush_hoist()
@@ -3203,18 +3538,34 @@ class Converter:
         else:
             self.diag(e["line"], "unsupported",
                       "if let Some only converts for map/vec get")
+        const_pat = self._const_pattern(binder)
+        if const_pat is not None:
+            code, ty = const_pat
+            if ty != val_ty:
+                self.diag(e["line"], "type-mismatch",
+                          "constant pattern of type %s against "
+                          "%s" % (ty, val_ty))
+            cond = "(%s && %s == %s)" % (cond, val, code)
         lines.append(pad + "if %s {" % cond)
         benv = dict(env)
-        if binder["kind"] == "pbind":
+        if const_pat is not None:
+            pass
+        elif binder["kind"] == "pbind":
             an = self.ache_name(binder["name"])
             lines.append(pad + "    let %s = %s" % (an, val))
-            benv[binder["name"]] = (val_ty, an)
+            benv[binder["name"]] = (
+                val_ty, an,
+                "usize" if self._is_vec_usize_expr(
+                    scrut["obj"], env) else "")
         elif binder["kind"] == "pref" \
                 and binder["inner"]["kind"] == "pbind":
             nm = binder["inner"]["name"]
             an = self.ache_name(nm)
             lines.append(pad + "    let %s = %s" % (an, val))
-            benv[nm] = (val_ty, an)
+            benv[nm] = (
+                val_ty, an,
+                "usize" if self._is_vec_usize_expr(
+                    scrut["obj"], env) else "")
         if dest is None:
             lines += self.emit_block(e["then"], benv, indent + 1)
         else:
@@ -3298,7 +3649,7 @@ class Converter:
                 an = self.ache_name(pat["name"])
                 lines.append(pad + "    let %s = byte_at(%s, %s)"
                              % (an, tmp, idx))
-                benv[pat["name"]] = ("int", an)
+                benv[pat["name"]] = ("int", an, "")
             self.loop_value.append(None)
             lines += self.emit_block(e["body"], benv, indent + 1)
             self.loop_value.pop()
@@ -3339,7 +3690,10 @@ class Converter:
         if inner_pat["kind"] == "pbind":
             an = self.ache_name(inner_pat["name"])
             lines.append(pad + "    let %s = %s" % (an, var))
-            benv[inner_pat["name"]] = (elem_ty, an)
+            benv[inner_pat["name"]] = (
+                elem_ty, an,
+                "usize" if self._is_vec_usize_expr(it, env)
+                else "")
         elif inner_pat["kind"] != "pwild":
             self.diag(e["line"], "unsupported",
                       "for pattern is not converted")
@@ -3387,7 +3741,12 @@ class Converter:
             if pat["kind"] == "pbind":
                 an = self.ache_name(pat["name"])
                 lines.append(pad + "    let %s = %s" % (an, var))
-                benv[pat["name"]] = ("int", an)
+                benv[pat["name"]] = (
+                    "int", an,
+                    "usize" if self._is_usize_expr(
+                        rng["lo"], env)
+                    or self._is_usize_expr(rng["hi"], env)
+                    else "")
             self.loop_value.append(None)
             lines += self.emit_block(e["body"], benv, indent + 1)
             self.loop_value.pop()
@@ -3415,7 +3774,12 @@ class Converter:
         # negative value: a huge step, so at most one term.
         if pat["kind"] == "pbind":
             an = self.ache_name(pat["name"])
-            benv[pat["name"]] = ("int", an)
+            benv[pat["name"]] = (
+                "int", an,
+                "usize" if self._is_usize_expr(
+                    rng["lo"], env)
+                or self._is_usize_expr(rng["hi"], env)
+                else "")
         else:
             an = None
         self.loop_value.append(None)
@@ -3493,6 +3857,25 @@ class Converter:
         return lines
 
     # ---------- match ----------
+    def _const_pattern(self, pat):
+        """(code, type) if pat is a constant pattern: an
+        identifier naming a const, or Type::CONST. In Rust
+        such a pattern matches only that value; it does
+        not bind a new variable."""
+        if pat["kind"] == "pbind" \
+                and pat["name"] in self.consts:
+            return pat["name"], self.consts[pat["name"]]
+        if pat["kind"] == "pvariant" \
+                and len(pat["parts"]) == 2 \
+                and not pat["binders"]:
+            type_name, member = pat["parts"]
+            if type_name == "Self" and self.cur_self:
+                type_name = self.cur_self[0]
+            assoc = "%s_%s" % (type_name, member)
+            if assoc in self.consts:
+                return assoc, self.consts[assoc]
+        return None
+
     def pattern_test(self, pat, scrut_code, scrut_ty, env):
         """Returns (test_code or None for wildcard, binder env
         additions [(name, ty, ache_name, value_code)]).
@@ -3500,6 +3883,14 @@ class Converter:
         kind = pat["kind"]
         if kind == "pwild":
             return None, []
+        const_pat = self._const_pattern(pat)
+        if const_pat is not None:
+            code, ty = const_pat
+            if ty != scrut_ty:
+                self.diag(pat["line"], "type-mismatch",
+                          "constant pattern of type %s against "
+                          "%s" % (ty, scrut_ty))
+            return "(%s == %s)" % (scrut_code, code), []
         if kind == "pbind":
             return None, [(pat["name"], scrut_ty,
                            self.ache_name(pat["name"]), scrut_code)]
@@ -3599,6 +3990,8 @@ class Converter:
                 binders += binds
             benv = dict(env)
             bind_lines = []
+            scrut_tag = "usize" if self._is_usize_expr(
+                e["scrut"], env) else ""
             for nm, ty, an, val in binders:
                 if nm in env:
                     # A wildcard-first arm binds at this
@@ -3607,7 +4000,7 @@ class Converter:
                     an = self.fresh()
                 bind_lines.append(pad + "    let %s = %s"
                                   % (an, val))
-                benv[nm] = (ty, an)
+                benv[nm] = (ty, an, scrut_tag)
             if wild and not tests:
                 has_wild = True
                 if first:
@@ -3678,11 +4071,16 @@ class Converter:
             return "%s.%s(_)" % (enum_name, vname), benv
         if b["kind"] == "pref":
             b = b["inner"]
+        if self._const_pattern(b) is not None:
+            self.diag(pat["line"], "unsupported",
+                      "constant patterns inside enum variants "
+                      "are not converted; match the payload "
+                      "against the constant in the arm body")
         if b["kind"] != "pbind":
             self.diag(pat["line"], "unsupported",
                       "nested patterns are not converted")
         an = self.ache_name(b["name"])
-        benv[b["name"]] = (payload, an)
+        benv[b["name"]] = (payload, an, "")
         return "%s.%s(%s)" % (enum_name, vname, an), benv
 
     def _free_vars(self, e, env, bound):
@@ -3846,12 +4244,13 @@ class Converter:
                       "restructure with if/else" % bad[0])
         params = []
         for nm in sorted(free):
-            ty, an = free[nm]
+            ty, an = free[nm][0], free[nm][1]
+            tag = free[nm][2] if len(free[nm]) > 2 else ""
             if ty.startswith("vec[") or ty == "map[string]int":
                 self.diag(arm["line"], "unsupported",
                           "match arm capturing a container is "
                           "not converted")
-            params.append((nm, ty, an))
+            params.append((nm, ty, an, tag))
         hname = "rs_arm%d" % (len(self.arm_helpers) + 1)
         # determine result type
         if is_block:
@@ -3867,7 +4266,8 @@ class Converter:
         save_self = self.cur_self
         self.cur_ret = result_ty if not dummy else "unit"
         self.cur_self = None
-        henv = {nm: (ty, an) for nm, ty, an in params}
+        henv = {nm: (ty, an, tag)
+                for nm, ty, an, tag in params}
         if is_block:
             body_lines = self.emit_block(body, henv, 1,
                                          tail_ret=not dummy)
@@ -3881,7 +4281,8 @@ class Converter:
         self.cur_self = save_self
         sig = "fn %s(%s) -> %s {" % (
             hname,
-            ", ".join("%s: %s" % (an, ty) for _, ty, an in params),
+            ", ".join("%s: %s" % (an, ty)
+                      for _, ty, an, _ in params),
             result_ty)
         hlines = [sig] + body_lines
         if dummy:
@@ -3890,7 +4291,7 @@ class Converter:
         hlines.append("")
         self.arm_helpers += hlines
         call = "%s(%s)" % (hname, ", ".join(
-            free[nm][1] for nm, _, _ in params))
+            free[nm][1] for nm, _, _, _ in params))
         return call, result_ty
 
     def emit_match_stmt(self, e, env, indent):
@@ -3942,7 +4343,7 @@ class Converter:
             if nm not in env:
                 self.diag(lhs["line"], "unknown-name",
                           "undefined name %s" % nm)
-            ty, an = env[nm]
+            ty, an = env[nm][0], env[nm][1]
             return an, ty, nm
         if lhs["kind"] == "field":
             code, ty, root = self.place_code(lhs["obj"], env)
@@ -3958,6 +4359,7 @@ class Converter:
                       "field access on non-struct %s" % ty)
         if lhs["kind"] == "index":
             code, ty, root = self.place_code(lhs["obj"], env)
+            self._allow_usize_arith(lhs["idx"])
             idx_code, _ = self.emit_expr(lhs["idx"], env)
             if ty.startswith("vec["):
                 idx_code = self.temp_if_needed(idx_code)
@@ -4045,9 +4447,7 @@ class Converter:
         lines = self.flush_hoist()
         self.hoist = outer
         op = e["op"]
-        if op != "=" and lhs["kind"] == "path" and \
-                len(lhs["parts"]) == 1 and \
-                lhs["parts"][0] in self.usize_names:
+        if op != "=" and self._is_usize_expr(lhs, env):
             self.diag(e["line"], "unsupported",
                       "usize arithmetic is not converted "
                       "(underflow/overflow past int64); "
@@ -4127,6 +4527,56 @@ class Converter:
                    rhs_code))
         return lines
 
+    def _mut_receiver_place(self, obj, code, ty):
+        """Place behind a chained &mut receiver, or None
+        for a temporary. c.inc().add(10): inc returns
+        &mut Self, so add must write back to c itself,
+        not to a copy of the intermediate value. The
+        same holds for (&mut c).inc() and (*c.inc())."""
+        if not self.is_place_like(code):
+            return None
+        if obj["kind"] == "ref":
+            return code if obj["mut"] else None
+        if obj["kind"] == "unary" and obj["op"] == "*":
+            inner = obj["expr"]
+            if inner["kind"] == "method":
+                m = self.methods.get((ty, inner["name"]))
+                if m is not None and m["ret"] == "&mutself":
+                    return code
+            if inner["kind"] == "ref" and inner["mut"]:
+                return code
+            return None
+        if obj["kind"] == "method":
+            m = self.methods.get((ty, obj["name"]))
+            if m is not None and m["ret"] == "&mutself":
+                return code
+            if m is not None and m["ret"] == "&self":
+                self.diag(obj["line"], "unsupported",
+                          "mutating through a &Self reference "
+                          "is not converted")
+        return None
+
+    def _returns_mut_ref(self, e, ty):
+        """True if e's value is a &mut Self reference (or
+        a &mut place), which Ache cannot alias."""
+        if e["kind"] == "ref":
+            return e["mut"]
+        if e["kind"] == "method":
+            m = self.methods.get((ty, e["name"]))
+            return m is not None and m["ret"] == "&mutself"
+        if e["kind"] == "block":
+            return e["tail"] is not None \
+                and self._returns_mut_ref(e["tail"], ty)
+        if e["kind"] in ("if", "iflet"):
+            if self._returns_mut_ref(e["then"], ty):
+                return True
+            return e["els"] is not None \
+                and self._returns_mut_ref(e["els"], ty)
+        if e["kind"] == "match":
+            return any(self._returns_mut_ref(arm["body"], ty)
+                       for arm in e["arms"])
+        return False
+
     def try_mut_method_stmt(self, e, env, indent):
         """&mut self method call as statement -> writeback.
         Returns lines or None if not a mut method."""
@@ -4150,9 +4600,12 @@ class Converter:
             self.hoist = outer
             return None
         if place is None:
-            # Temporary receiver: mutate a temp, discard it,
-            # exactly like Rust.
-            place = self.temp(obj_code, mut=True)
+            # Chained &mut receiver writes back to the
+            # original place; a temporary receiver mutates
+            # a temp and discards it, exactly like Rust.
+            place = self._mut_receiver_place(obj, obj_code,
+                                             obj_ty) \
+                or self.temp(obj_code, mut=True)
         arg_codes = [code for code, _ in self.emit_seq(
             [(a, pty) for a, (_, pty) in
              zip(e["args"], m["params"])], env)] \
@@ -4264,6 +4717,7 @@ class Converter:
         if kind == "index":
             code, ty = self.emit_expr(e["obj"], env)
             code = self.temp_if_needed(code, mut=True)
+            self._allow_usize_arith(e["idx"])
             idx, _ = self.emit_expr(e["idx"], env)
             idx = self.temp_if_needed(idx)
             if ty.startswith("vec["):
@@ -4328,8 +4782,10 @@ class Converter:
             code = self.temp_if_needed(code)
         lo = "0"
         if e["lo"] is not None:
+            self._allow_usize_arith(e["lo"])
             lo, _ = self.emit_expr(e["lo"], env)
         if e["hi"] is not None:
+            self._allow_usize_arith(e["hi"])
             hi, _ = self.emit_expr(e["hi"], env)
             if e["inclusive"]:
                 hi = "(%s + 1)" % hi
@@ -4343,8 +4799,7 @@ class Converter:
         if len(parts) == 1:
             nm = parts[0]
             if nm in env:
-                ty, an = env[nm]
-                return an, ty
+                return env[nm][1], env[nm][0]
             if nm in self.consts:
                 return nm, self.consts[nm]
             if nm == "None":
@@ -4397,6 +4852,13 @@ class Converter:
         if op == "*":
             # deref of simple place/value: identity
             return self.emit_expr(e["expr"], env)
+        if op in ("-", "!") and id(e) not in \
+                self.usize_arith_ok \
+                and self._is_usize_expr(e["expr"], env):
+            self.diag(e["line"], "unsupported",
+                      "usize arithmetic is not converted "
+                      "(underflow/overflow past int64); "
+                      "cast to i64 first")
         code, ty = self.emit_expr(e["expr"], env)
         if op == "-":
             if ty == "int":
@@ -4516,10 +4978,10 @@ class Converter:
         if op == "+" and lt == "string" and rt == "string":
             return "(%s + %s)" % (lc, rc), "string"
         if lt == "int" and rt == "int":
-            if op in ("+", "-", "*", "/", "%", "<<", ">>") and \
-                    any(side["kind"] == "path" and
-                        len(side["parts"]) == 1 and
-                        side["parts"][0] in self.usize_names
+            if op in ("+", "-", "*", "/", "%", "<<", ">>",
+                      "&", "|", "^") and \
+                    id(e) not in self.usize_arith_ok and \
+                    any(self._is_usize_expr(side, env)
                         for side in (e["left"], e["right"])):
                 self.diag(e["line"], "unsupported",
                           "usize arithmetic is not converted "
@@ -4618,13 +5080,18 @@ class Converter:
         # The element is evaluated once, then the count.
         code, ty = self.emit_expr(elem, env)
         code = self.temp_if_needed(code)
+        self._allow_usize_arith(count)
         cnt, _ = self.emit_expr(count, env)
         cnt = self.temp_if_needed(cnt)
         if ty not in ("int", "string"):
             self.diag(line, "unsupported-type",
                       "Vec of %s is not converted" % ty)
-        self.panic_guard("%s >= 0" % cnt,
-                         "capacity overflow")
+        self.panic_guard(
+            "%s >= 0 && %s <= %d" % (
+                cnt, cnt,
+                1152921504606846975 if ty == "int"
+                else 384307168202282325),
+            "capacity overflow")
         tmp = self.fresh()
         seed = "[0]" if ty == "int" else '[""]'
         self.hoist_line(self.indent, "let mut %s = %s"
@@ -4776,7 +5243,8 @@ class Converter:
                     return '""', "string"
                 if type_name == "String" and \
                         member == "with_capacity":
-                    self.capacity_arg(e, env)
+                    self.capacity_arg(e, env,
+                                      1152921504606846975)
                     return '""', "string"
                 if type_name == "String" and member == "from":
                     if e["args"][0]["kind"] == "char":
@@ -4797,7 +5265,13 @@ class Converter:
                 if type_name == "Vec" and member == "with_capacity":
                     if want is not None \
                             and want.startswith("vec["):
-                        self.capacity_arg(e, env)
+                        # Vec<T> panics past isize::MAX /
+                        # size_of::<T>() elements.
+                        self.capacity_arg(
+                            e, env,
+                            1152921504606846975
+                            if want == "vec[int]"
+                            else 384307168202282325)
                         return self.emit_arraylit([], env, want,
                                                   e["line"])
                     self.diag(e["line"], "ambiguous-type",
@@ -4806,7 +5280,8 @@ class Converter:
                 if type_name == "HashMap" and member in (
                         "new", "with_capacity"):
                     if member == "with_capacity":
-                        self.capacity_arg(e, env)
+                        self.capacity_arg(e, env,
+                                          144115188075855872)
                     return "map_new()", "map[string]int"
                 if type_name in self.structs \
                         and member == "default":
@@ -4827,13 +5302,19 @@ class Converter:
         self.diag(e["line"], "unsupported",
                   "calling a non-function value is not converted")
 
-    def capacity_arg(self, e, env):
-        """with_capacity(n): n is evaluated (and a negative
-        usize cast panics in Rust) even though the capacity
-        itself is not modelled."""
+    def capacity_arg(self, e, env, limit):
+        """with_capacity(n): n is evaluated even though the
+        capacity itself is not modelled. A negative usize
+        cast panics in Rust, and a huge capacity panics
+        with capacity overflow (or aborts on allocation
+        failure) instead of returning an empty container,
+        so both ends are guarded."""
+        self._allow_usize_arith(e["args"][0])
         code, _ = self.emit_expr(e["args"][0], env)
         code = self.temp_if_needed(code)
-        self.panic_guard("%s >= 0" % code, "capacity overflow")
+        self.panic_guard("%s >= 0 && %s <= %d"
+                         % (code, code, limit),
+                         "capacity overflow")
 
     def emit_args(self, args, params, env, line):
         if len(args) != len(params):
@@ -4877,10 +5358,13 @@ class Converter:
                 self.diag(e["line"], "unknown-call",
                           "method %s is not converted" % name)
             if m["self_kind"] == "mut":
-                # value position: writeback to the place, or
-                # to a temp for a temporary receiver
+                # value position: writeback to the place
+                # (including a chained &mut receiver's
+                # original place), or to a temp for a
+                # temporary receiver
                 place = e.get("_place") or \
-                    self.temp(code, mut=True)
+                    self._mut_receiver_place(obj, code, ty) \
+                    or self.temp(code, mut=True)
                 arg_codes = self.emit_args(args, m["params"], env,
                                            e["line"])
                 call = "%s_%s(%s%s)" % (
@@ -4915,6 +5399,12 @@ class Converter:
         if ty == "map[string]int":
             return self.map_method(e, code, env)
         if ty in ("int", "float", "bool"):
+            if ty == "int" and name not in (
+                    "clone", "to_string", "min", "max") \
+                    and self._is_usize_expr(obj, env):
+                self.diag(e["line"], "unsupported",
+                          "usize method %s is not converted; "
+                          "cast to i64 first" % name)
             return self.num_method(e, code, ty, env)
         self.diag(e["line"], "unknown-call",
                   "method %s on %s is not converted" % (name, ty))
@@ -5012,6 +5502,12 @@ class Converter:
             if inner["name"] == "cloned" \
                     and inner["obj"]["kind"] == "method" \
                     and inner["obj"]["name"] == "keys":
+                if not self.allow_keys_collect:
+                    self.diag(e["line"], "map-order",
+                              "collecting HashMap keys is not "
+                              "converted unless the next "
+                              "statement sorts them (Rust key "
+                              "order is randomized)")
                 map_code, map_ty = self.emit_expr(
                     inner["obj"]["obj"], env)
                 if map_ty != "map[string]int":
@@ -5133,6 +5629,7 @@ class Converter:
             if obj_ty == "map[string]int":
                 arg_code = self.arg_str(get_node["args"][0], env)
             else:
+                self._allow_usize_arith(get_node["args"][0])
                 arg_code, _ = self.emit_expr(
                     get_node["args"][0], env)
             arg_code = self.temp_if_needed(arg_code)
@@ -5292,6 +5789,7 @@ class Converter:
                       "pop().unwrap() or pop().unwrap_or(d)")
         if name == "insert":
             place = self.method_place(e, code, env)
+            self._allow_usize_arith(args[0])
             idx, _ = self.emit_expr(args[0], env)
             idx = self.temp_if_needed(idx)
             val, vty = self.emit_expr(args[1], env, want=elem)
@@ -5305,6 +5803,7 @@ class Converter:
             return "", "unit"
         if name == "remove":
             place = self.method_place(e, code, env)
+            self._allow_usize_arith(args[0])
             idx, _ = self.emit_expr(args[0], env)
             idx = self.temp_if_needed(idx)
             self.panic_guard(
@@ -5356,8 +5855,10 @@ class Converter:
             return "", "unit"
         if name == "swap":
             place = self.method_place(e, code, env)
+            self._allow_usize_arith(args[0])
             a, _ = self.emit_expr(args[0], env)
             a = self.temp_if_needed(a)
+            self._allow_usize_arith(args[1])
             b, _ = self.emit_expr(args[1], env)
             b = self.temp_if_needed(b)
             self.panic_guard(
@@ -5760,7 +6261,7 @@ class Converter:
             if key in arg_vals:
                 code, ty = arg_vals[key]
             elif key in env:
-                ty, an = env[key]
+                ty, an = env[key][0], env[key][1]
                 code = an
             elif key in self.consts:
                 code, ty = key, self.consts[key]
@@ -5884,7 +6385,8 @@ def convert_rust(source, name="library"):
                 "diagnostics": [{
                     "line": 0, "code": "unsupported",
                     "message": "input is nested too deeply"}]}
-    except (IndexError, KeyError, TypeError, ValueError):
+    except (IndexError, KeyError, TypeError, ValueError,
+            AttributeError):
         # Malformed input reaching a converter assumption is
         # a clean refusal, never a crash or wrong code.
         return {"ok": False, "ache_code": None,

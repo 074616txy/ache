@@ -824,6 +824,143 @@ def main():
             ran["stdout"] == want_out, (code, ran)
     print("PASS rust mistranslation regressions")
 
+    # Rust tier-1 silent-mistranslation fixes: constant
+    # patterns, eval-order snapshots, chained &mut
+    # builders, usize aliases, brace macros, unicode case
+    # blocks, HashMap key order, huge capacities, and
+    # unicode identifiers.
+    rust_bad2 = [
+        # usize copied to another name is still usize
+        ("fn main() { let xs = [1, 2, 3]; let n = xs.len(); "
+         "let m = n; println!(\"{}\", m - 5); }\n",
+         "unsupported"),
+        ("fn main() { let xs = [1, 2, 3]; "
+         "let mut m = xs.len().clone(); m += 1; }\n",
+         "unsupported"),
+        # usize through a Vec<usize> element / for binder
+        ("fn main() { let xs = [1, 2, 3]; "
+         "let v: Vec<usize> = vec![xs.len()]; "
+         "println!(\"{}\", v[0] - 5); }\n", "unsupported"),
+        ("fn main() { let xs = [1, 2, 3]; "
+         "for n in 0..xs.len() { println!(\"{}\", n - 1); } "
+         "}\n", "unsupported"),
+        # unsorted HashMap keys: order is randomized
+        ("use std::collections::HashMap;\nfn main() {\n"
+         "    let mut m: HashMap<String, i64> = "
+         "HashMap::new();\n"
+         "    m.insert(\"b\".to_string(), 2);\n"
+         "    let ks: Vec<String> = "
+         "m.keys().cloned().collect();\n"
+         "    println!(\"{}\", ks.join(\",\")); }\n",
+         "map-order"),
+        # binding a &mut Self reference would alias
+        ("struct C { v: i64 }\nimpl C {\n"
+         "    fn inc(&mut self) -> &mut Self { "
+         "self.v += 1; self }\n}\n"
+         "fn main() { let mut c = C { v: 0 }; "
+         "let d = c.inc(); println!(\"{}\", d.v); }\n",
+         "unsupported"),
+        # unicode identifiers refuse cleanly, never crash
+        ("fn main() { let café = 1; "
+         "println!(\"{}\", café); }\n", "unsupported"),
+        ("fn café() -> i64 { 1 }\nfn main() {}\n",
+         "unsupported"),
+        # constant pattern inside an enum variant
+        ("const LIMIT: i64 = 5;\nenum E { A(i64), B }\n"
+         "fn main() { match E::A(5) {\n"
+         "    E::A(LIMIT) => println!(\"five\"),\n"
+         "    _ => println!(\"other\"),\n} }\n",
+         "unsupported"),
+    ]
+    for code, want_code in rust_bad2:
+        r = tool("convert_library",
+                 {"language": "rust", "code": code})
+        assert not r["ok"], (code, r)
+        codes = [d["code"] for d in r["diagnostics"]]
+        assert want_code in codes, (want_code, r)
+    print("PASS rust tier1 refusals")
+
+    rust_cases2 = [
+        # constant patterns match, they do not bind
+        ("const LIMIT: i64 = 5;\nfn main() { "
+         "println!(\"{}\", match 3 { LIMIT => 1, _ => 0 }); "
+         "println!(\"{}\", match 5 { LIMIT => 1, _ => 0 }); }",
+         "0\n1\n", 0),
+        ("struct S { v: i64 }\nimpl S { const MAX: i64 = 5; "
+         "fn f(&self) -> i64 { match self.v { "
+         "Self::MAX => 1, _ => 0 } } }\n"
+         "fn main() { let s = S { v: 5 }; "
+         "println!(\"{}\", s.f()); }",
+         "1\n", 0),
+        # operands snapshot before a later mutation hoists
+        ("struct C { v: i64 }\nimpl C { "
+         "fn inc(&mut self) -> i64 { self.v += 1; self.v } }\n"
+         "fn g(a: i64, b: i64) -> i64 { a * 10 + b }\n"
+         "fn main() { let mut c = C { v: 1 }; "
+         "println!(\"{}\", g(c.v, c.inc())); "
+         "println!(\"{} {}\", c.v, c.inc()); }",
+         "12\n2 3\n", 0),
+        # chained &mut builder writes back to the original
+        ("struct C { v: i64 }\nimpl C { "
+         "fn inc(&mut self) -> &mut Self { self.v += 1; self } "
+         "fn add(&mut self, n: i64) -> &mut Self { "
+         "self.v += n; self } }\n"
+         "fn main() { let mut c = C { v: 0 }; "
+         "c.inc().add(10).inc(); println!(\"{}\", c.v); }",
+         "12\n", 0),
+        # brace-delimited macros keep their arguments
+        ("fn main() { println!{\"hi {}\", 42} "
+         "let v = vec!{1, 2, 3}; "
+         "println!(\"{}\", v.len()); "
+         "let s = format!{\"x{}\", 1}; println!(\"{}\", s); "
+         "assert!{v.len() == 3}; }",
+         "hi 42\n3\nx1\n", 0),
+        # unmapped unicode case blocks trap, uncased
+        # scripts pass through, final sigma sees past '
+        ("fn main() { println!(\"{}\", "
+         "\"ＡＢ\".to_lowercase()); }",
+         "", 101),
+        ("fn main() { println!(\"{}\", "
+         "\"中文a\".to_uppercase()); "
+         "println!(\"{}\", \"ΑΣ'Α\".to_lowercase()); }",
+         "中文A\nασ'α\n", 0),
+        # sorted HashMap keys are deterministic
+        ("use std::collections::HashMap;\nfn main() { "
+         "let mut m: HashMap<String, i64> = HashMap::new(); "
+         "m.insert(\"b\".to_string(), 2); "
+         "m.insert(\"a\".to_string(), 1); "
+         "let mut ks: Vec<String> = "
+         "m.keys().cloned().collect(); ks.sort(); "
+         "println!(\"{}\", ks.join(\",\")); }",
+         "a,b\n", 0),
+        # huge with_capacity panics like Rust
+        ("fn main() { let v: Vec<i64> = "
+         "Vec::with_capacity(9223372036854775807 as usize); "
+         "println!(\"{}\", v.len()); }",
+         "", 101),
+        ("fn main() { let s = "
+         "String::with_capacity(9223372036854775807 as usize); "
+         "println!(\"{}\", s.len()); }",
+         "", 101),
+        ("use std::collections::HashMap;\nfn main() { "
+         "let m: HashMap<String, i64> = "
+         "HashMap::with_capacity(9223372036854775807 as usize); "
+         "println!(\"{}\", m.len()); }",
+         "", 101),
+        # casting usize to i64 makes arithmetic signed again
+        ("fn main() { let xs = [1, 2, 3]; let n = xs.len(); "
+         "let m = n as i64; println!(\"{}\", m - 5); }",
+         "-2\n", 0),
+    ]
+    for code, want_out, want_rc in rust_cases2:
+        conv = tool("convert_library",
+                    {"language": "rust", "code": code})
+        assert conv["ok"], (code, conv)
+        ran = tool("run_ache", {"code": conv["ache_code"]})
+        assert ran["rc"] == want_rc and \
+            ran["stdout"] == want_out, (code, ran)
+    print("PASS rust tier1 regressions")
+
     # C samples: convert + run against pinned expected output,
     # then differential-test against cc. cc is a hard
     # requirement of this server, so identical is asserted
