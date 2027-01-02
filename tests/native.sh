@@ -773,7 +773,7 @@ for op in lex parse; do
     for f in lex.ache parse.ache check.ache emit.ache elf.ache native.ache \
              arrays.ache enums.ache fib.ache globals.ache hello.ache \
              io.ache lambdas.ache maps.ache match.ache strings.ache structs.ache types.ache generics.ache \
-             vision-hello.ache; do
+             traits.ache vision-hello.ache; do
         "$tmp/seed" "$op" "$f" >"$tmp/reference.out"
         timeout 30 env -i PATH=/none "./$op.bin" "$f" >"$tmp/actual.out"
         cmp "$tmp/reference.out" "$tmp/actual.out"
@@ -6999,6 +6999,23 @@ type Box|fn f(b: Box[int]) -> int { return 1 } struct Box[T] { v: T } fn main() 
 generic struct Box|fn main() -> int { let b: Box[int] = Box(1); return b.v } struct Box[T] { v: T }
 EOF
 echo "PASS native generics rejections"
+# Traits have no native lowering yet: trait and impl declarations
+# and a bound generic function reject cleanly, rc 1, no output
+# file, seed checker accepts.
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >traitbad.ache
+    "$tmp/seed" check traitbad.ache >/dev/null
+    status=0
+    timeout 30 env -i PATH=/none ./N3 traitbad.ache traitbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e traitbad.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $name" "$tmp/err"
+done <<'EOF'
+declaration trait|trait Area { fn area(self: Self) -> int } struct Point { x: int } impl Area for Point { fn area(self: Point) -> int { return self.x } } fn main() -> int { return Point(1).area() }
+declaration impl|impl Area for Point { fn area(self: Point) -> int { return self.x } } struct Point { x: int } trait Area { fn area(self: Self) -> int } fn main() -> int { return Point(1).area() }
+generic function show|fn show[T: Area](v: T) -> int { return v.area() } trait Area { fn area(self: Self) -> int } struct Point { x: int } impl Area for Point { fn area(self: Point) -> int { return self.x } } fn main() -> int { return show(Point(1)) }
+EOF
+echo "PASS native traits rejections"
 cat >intmin.ache <<'EOF'
 fn main() -> int {
     print(-9223372036854775808)

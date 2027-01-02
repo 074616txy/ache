@@ -57,7 +57,15 @@ Section types:
   the fixed spellings the parser produces; child count and
   child kinds match the grammar for the node's kind (a bin has
   two expression children, a fn's parameters carry their types
-  and it ends in a body block, a leaf has none, and so on); a try spelled `?.` only ever appears
+  and it ends in a body block except as a trait method
+  signature, a leaf has none, and so on); a `trait` node (text
+  naming the trait) appears only as a program child and holds
+  only `fn` signature children, whose children are parameter
+  and return-marker params with no body block; an `impl` node
+  (text naming the trait) likewise appears only as a program
+  child and holds an ident child naming the target type, then
+  `fn` method children ending in body blocks; a try spelled
+  `?.` only ever appears
   as the receiver child of a field node, a range `..` only
   ever as a for iterable (its bounds nest no range), an
   assignment target is an ident or a field/index chain rooted
@@ -70,8 +78,8 @@ Section types:
   `float`, `bool` or `string`, an array node holding one
   at one; a generic `fn` or `struct` declaration leads with
   `tparam` children (one per type parameter, text naming it,
-  no children of their own), and nowhere else does a `tparam`
-  appear; a `typeapp` node spells a generic application
+  with ident children naming any trait bounds written after a
+  colon), and nowhere else does a `tparam` appear; a `typeapp` node spells a generic application
   `Box[int,...]` in type position or an explicit instantiation
   callee `id[int](...)` as a call's first child (its text is
   the generic name, its children are ident type arguments,
@@ -91,19 +99,24 @@ Section types:
   (`Box[T]`, `[T]`, `Option[T]`, `fn(T) -> T`, an annotation
   naming `T`); a `param`
   node (function or lambda parameter, return marker, struct
-  field, enum variant) likewise carries at most one child,
-  its type, in the same shapes, the ident there naming a
-  scalar, struct or enum type. A `lambda` node holds its
+  field, enum variant, trait or impl method parameter)
+  likewise carries at most one child, its type, in the same
+  shapes, the ident there naming a scalar, struct or enum
+  type, or `Self` in a trait method signature. A `lambda` node holds its
   parameter params, an optional `->` return param, and a
   block or expression body.
-  Declaration names (function, type, field, variant,
+  Declaration names (function, type, trait, field, variant,
   parameter, let, for variable, match binder, type parameter)
   are never one of
   the reserved words `map`, `Option`, `Result`, `Ok`, `Err`,
   `Some`, `None`, `void`, `never` or `array`, and a type
-  parameter or `typeapp` head is never a reserved type name
-  or builtin name either; references may
-  still spell them.
+  parameter, `typeapp` head or trait name is never a reserved
+  type name or builtin name either; references may still
+  spell them. Trait and impl shapes are validated
+  structurally only: whether the named trait and target exist,
+  whether an impl provides exactly the trait's methods, and
+  whether a bound is satisfied are checker questions, not
+  reader questions.
   Readers reject anything else. Line and col anchor the
   node at the token it was created for (a name, an operator, a
   keyword, the callee of a call, the first token of a match arm
@@ -162,7 +175,7 @@ Node kinds, with the text each carries and its children:
 
 | value | kind | text | children |
 |---|---|---|---|
-| 0 | program | - | declarations (`use`, `fn`, `struct`, `enum`, `let`) |
+| 0 | program | - | declarations (`use`, `fn`, `struct`, `enum`, `trait`, `impl`, `let`) |
 | 1 | use | - | 1+ `ident` |
 | 2 | fn | name | `param`*, optional `param` `"->"`, `block` last |
 | 3 | param | name or `"->"` | optional `ident` type |
@@ -196,10 +209,12 @@ Node kinds, with the text each carries and its children:
 | 31 | fntype | - | parameter types, return type |
 | 32 | tparam | name | - |
 | 33 | typeapp | name | type arguments |
+| 34 | trait | name | `fn` signature children |
+| 35 | impl | trait name | `ident` target, `fn` method children |
 
 Expression kinds are `call`, `field`, `index`, `bin`, `un`,
 `try`, `lambda`, `ident`, `int`, `float`, `string`, `bool`,
-`nil`, `array`, and `match`. Kind values above 33 are corrupt.
+`nil`, `array`, and `match`. Kind values above 35 are corrupt.
 The `"->"` param of a `fn` sits immediately before the body
 block and always carries its return type `ident`; struct fields
 always carry a type, enum variants and fn parameters may not,
@@ -211,7 +226,7 @@ absent on the rest. Fixed spellings: `bin` text is one of
 `un` text is one of `- ! ~`, `try` text is `?` or `?.`, `bool`
 text is `true` or `false`, and `nil` text is `nil`. Name texts
 (`fn`, `param`, `let`, `for`, `field`, `ident`, `struct`,
-`enum`) are identifiers the lexer could produce:
+`enum`, `trait`, `impl`) are identifiers the lexer could produce:
 `[A-Za-z_][A-Za-z0-9_]*` and not a keyword (`fn let mut if else
 while for in return use struct enum match true false nil break
 continue`); the one exception is the `param` text `"->"`.
