@@ -2046,6 +2046,55 @@ def main():
     assert r["identical"], r
     print("PASS diff verdict inconclusive")
 
+    # The sandboxed cwd is read-only at /work with a capped
+    # tmpfs scratch dir as the working directory, so a run
+    # cannot fill the host disk file by file (RLIMIT_FSIZE
+    # only caps each file). Only the Go compile step,
+    # which hands its output binary back through the cwd,
+    # keeps a writable bind.
+    mounts, chdir, home = mcp_server._work_mounts(
+        "/tmp/x", ".ache-launch-1", False)
+    assert mounts[:2] == ["--ro-bind", "/tmp/x"], mounts
+    assert "/work/.scratch" in mounts, mounts
+    assert str(64 << 20) in mounts, mounts
+    assert chdir == home == "/work/.scratch", (chdir, home)
+    mounts, chdir, home = mcp_server._work_mounts(
+        "/tmp/x", ".ache-launch-1", True)
+    assert mounts == ["--bind", "/tmp/x", "/work"], mounts
+    assert chdir == home == "/work", (chdir, home)
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        escape = "escape-" + os.path.basename(d)
+        script = os.path.join(d, "w.py")
+        with open(script, "w") as f:
+            f.write(
+                "open('rel.txt', 'w').write('x')\n"
+                "print('rel-ok')\n"
+                "try:\n"
+                "    open('../%s', 'w').write('x')\n"
+                "    print('escape-ok')\n"
+                "except OSError:\n"
+                "    print('escape-blocked')\n"
+                "try:\n"
+                "    for i in range(80):\n"
+                "        with open('f%%d' %% i, 'wb') as g:\n"
+                "            g.write(b'x' * (1 << 20))\n"
+                "    print('many-ok')\n"
+                "except OSError:\n"
+                "    print('many-blocked')\n" % escape)
+        r = mcp_server.run_limited(
+            [sys.executable, script], timeout=30, cwd=d,
+            isolate=True)
+        if not r.get("sandbox_unavailable") \
+                and not r.get("launch_failed"):
+            assert r["rc"] == 0, r
+            assert "rel-ok" in r["stdout"], r
+            assert "escape-blocked" in r["stdout"], r
+            assert "many-blocked" in r["stdout"], r
+            assert not os.path.exists(
+                os.path.join(os.path.dirname(d), escape))
+    print("PASS sandbox work cap")
+
     # Python arbitrary precision: provable overflow refused,
     # runtime overflow traps instead of wrapping.
     r = tool("convert_library", {"language": "python", "code":
