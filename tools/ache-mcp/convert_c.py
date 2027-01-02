@@ -573,7 +573,7 @@ class Parser:
         t = self.peek()
         if t.kind != "id":
             self.fail(t.line, "syntax",
-                      "expected a name, got %r" % t.val)
+                      "expected a name, got %r" % (t.val,))
         self.next()
         return t
 
@@ -1015,7 +1015,7 @@ class Parser:
             self.expect(")")
             return e
         self.fail(t.line, "syntax",
-                  "unexpected %r in expression" % t.val)
+                  "unexpected %r in expression" % (t.val,))
 
     # ----- statements -----
     def parse_block(self):
