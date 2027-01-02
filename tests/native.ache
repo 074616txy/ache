@@ -1580,7 +1580,11 @@ fn check_selective_runtime_sizes() {
     // reaches. Before selective emission recur's RX
     // segment was about 21.5 KB and hello's about
     // 21.2 KB (the full runtime); the bounds sit far
-    // under those and above the selective sizes.
+    // under those and above the selective sizes. The
+    // recur bound also leaves room for bounded recursive
+    // inlining, which expands fib's body a few levels at
+    // its call sites (about 5.8 KB of RX in total, still
+    // far under the full-runtime size).
     write_or_fail(scratch + "/sel-recur.ache",
         "fn fib(n: int) -> int {\n"
         + "    if n < 2 { return n }\n"
@@ -1589,7 +1593,7 @@ fn check_selective_runtime_sizes() {
         + "    print(fib(20))\n    return 0\n}\n")
     build_and_run("selrecur", "sel-recur.ache", "6765\n")
     if elf_rx_size("recur", scratch + "/selrecur.bin")
-        >= 4500 {
+        >= 6500 {
         fail("FAIL native selective runtime recur size")
     }
     write_or_fail(scratch + "/hello-small.ache",
