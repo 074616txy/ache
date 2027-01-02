@@ -12441,7 +12441,7 @@ cmp "$T/ache-build.ache" "$T/ache-build-again.ache" || {
 # indented use or impl is still top-level, and a brace in
 # a comment inside a struct body must not close the body
 # before the member-collision check sees later fields.
-for probe in use impl member; do
+for probe in use impl member member1line memberpub; do
     rm -rf "$T/asm-$probe"
     mkdir -p "$T/asm-$probe"
     cp -a compiler "$T/asm-$probe/compiler"
@@ -12452,7 +12452,11 @@ printf '\n    impl Display for Parser {\n        fn show(self) -> string { retur
     >> "$T/asm-impl/compiler/native/win.ache"
 printf '\nfn show() -> int { return 1 }\nstruct Holder {\n    // } closes nothing\n    show: int\n}\n' \
     >> "$T/asm-member/compiler/native/win.ache"
-for probe in use impl member; do
+printf '\nfn show() -> int { return 1 }\nstruct Holder { show: int }\n' \
+    >> "$T/asm-member1line/compiler/native/win.ache"
+printf '\nfn show() -> int { return 1 }\nstruct Holder { x: int }\nimpl Holder { pub fn show(self) -> int { return 1 } }\n' \
+    >> "$T/asm-memberpub/compiler/native/win.ache"
+for probe in use impl member member1line memberpub; do
     if $TO "$T/assemble-build" "$T/asm-$probe" \
             > /dev/null 2> "$T/asm-$probe.err"; then
         echo "FAIL assemble-build accepted $probe probe"
@@ -12465,6 +12469,10 @@ grep -q "impl for type not declared" "$T/asm-impl.err" || {
     echo "FAIL assemble-build impl probe message"; exit 1; }
 grep -q "member name collides" "$T/asm-member.err" || {
     echo "FAIL assemble-build member probe message"; exit 1; }
+grep -q "member name collides" "$T/asm-member1line.err" || {
+    echo "FAIL assemble-build one-line member probe message"; exit 1; }
+grep -q "member name collides" "$T/asm-memberpub.err" || {
+    echo "FAIL assemble-build pub fn member probe message"; exit 1; }
 "$SEED" check "$T/ache-build.ache" > /dev/null
 "$SEED" build "$T/ache-build.ache" -o "$T/ache"
 cat > "$T/ache-uni.ache" <<'EOF'

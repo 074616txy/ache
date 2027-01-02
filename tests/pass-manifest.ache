@@ -260,48 +260,65 @@ fn load_file(name: string) -> int {
         if strip {
             heredoc = heredoc_delim(line)
         }
-        // Opener extraction: an indented echo/print(/pass(
-        // immediately followed by a quoted literal, with at
-        // most one space before the quote.
+        // Opener extraction: an indented echo/printf/print(/
+        // pass( followed by a quoted literal. Every spelling
+        // that can print the line counts as an opener --
+        // echo with no space, extra spaces, -e/-n flags or
+        // single quotes, printf, print( with spaces, and
+        // f-string print(f"...") -- so a second copy in any
+        // spelling breaks the exactly-once check instead of
+        // hiding beside the canonical one.
         let at = indent_len(line)
         let mut kind = -1
         let mut q = -1
+        let mut j = -1
         if starts_at(line, at, "echo") {
-            let mut j = at + 4
-            if j < len(line) && byte_at(line, j) == 32 {
-                kind = 0
-                j += 1
-            } else {
-                kind = 1
-            }
-            if j < len(line) && byte_at(line, j) == 34 {
-                q = j
-            }
+            kind = 0
+            j = at + 4
+        } else if starts_at(line, at, "printf") {
+            kind = 0
+            j = at + 6
         } else if starts_at(line, at, "print(") {
-            let mut j = at + 6
-            if j < len(line) && byte_at(line, j) == 32 {
-                kind = 3
-                j += 1
-            } else {
-                kind = 2
-            }
-            if j < len(line) && byte_at(line, j) == 34 {
-                q = j
-            }
+            kind = 2
+            j = at + 6
         } else if starts_at(line, at, "pass(") {
-            let mut j = at + 5
-            if j < len(line) && byte_at(line, j) == 32 {
-                kind = 5
+            kind = 4
+            j = at + 5
+        }
+        if j >= 0 {
+            while j < len(line) &&
+                    (byte_at(line, j) == 32 ||
+                     byte_at(line, j) == 9) {
                 j += 1
-            } else {
-                kind = 4
             }
-            if j < len(line) && byte_at(line, j) == 34 {
+            if kind == 0 && j < len(line) &&
+                    byte_at(line, j) == 45 {
+                // echo/printf flags such as -e, -n, -en, --.
+                while j < len(line) &&
+                        byte_at(line, j) != 32 &&
+                        byte_at(line, j) != 9 {
+                    j += 1
+                }
+                while j < len(line) &&
+                        (byte_at(line, j) == 32 ||
+                         byte_at(line, j) == 9) {
+                    j += 1
+                }
+            }
+            if kind >= 2 && j < len(line) &&
+                    byte_at(line, j) == 102 {
+                j += 1
+            }
+            if j < len(line) && (byte_at(line, j) == 34 ||
+                    (kind == 0 && byte_at(line, j) == 39)) {
                 q = j
             }
         }
         if q >= 0 {
-            let close_at = index_of_from(line, "\"", q + 1)
+            let mut close_at = index_of_from(line, "\"", q + 1)
+            if byte_at(line, q) == 39 {
+                close_at = index_of_from(line, "'", q + 1)
+            }
             let mut text = ""
             if close_at < 0 {
                 text = slice(line, q + 1, len(line))
@@ -317,13 +334,15 @@ fn load_file(name: string) -> int {
 }
 
 fn kind_matches(kind: int, mode: int) -> bool {
-    // mode 0: shell echo with one space; mode 1: .ache
-    // print(/pass( with no space; mode 2: any opener.
+    // mode 0: shell openers; mode 1: .ache openers;
+    // mode 2: any opener. All spellings count in each
+    // mode, so exactly-once cannot be evaded by respelling
+    // the duplicate.
     if mode == 0 {
-        return kind == 0
+        return kind == 0 || kind == 1
     }
     if mode == 1 {
-        return kind == 2 || kind == 4
+        return kind >= 2 && kind <= 5
     }
     return true
 }

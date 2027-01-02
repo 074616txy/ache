@@ -1141,6 +1141,7 @@ fn mod_subpattern_full(bind: int) -> int {
 
 let mut mod_seen_pairs = map_new()
 let mut mod_arm_keys = [""]
+let mut mod_arm_key_set = map_new()
 let mut mod_sub_keys = [""]
 
 fn mod_collect_sub_keys(bind: int) {
@@ -1173,17 +1174,12 @@ fn mod_cover_ctor(ctor: string, bind: int, guarded: int) {
     // only an earlier full alternative duplicates. The partial
     // branch below rejects the reverse order, as the checker
     // does.
-    if full == 1 {
-        let mut ai = 1
-        while ai < len(mod_arm_keys) {
-            if mod_arm_keys[ai] == ctor {
-                mod_ctx("duplicate match arm")
-            }
-            ai += 1
-        }
+    if full == 1 && map_has(mod_arm_key_set, ctor) {
+        mod_ctx("duplicate match arm")
     }
     if full == 1 {
         push(mod_arm_keys, ctor)
+        map_set(mod_arm_key_set, ctor, 1)
         if guarded == 0 {
             map_set(mod_seen_pairs, ctor, 1)
         }
@@ -1191,28 +1187,26 @@ fn mod_cover_ctor(ctor: string, bind: int, guarded: int) {
     }
     truncate(mod_sub_keys, 1)
     mod_collect_sub_keys(bind)
+    // Arm-local duplicate checks go through maps: a crafted
+    // module with thousands of alternatives must not turn
+    // validation quadratic.
+    let mut sub_seen = map_new()
     let mut i = 1
     while i < len(mod_sub_keys) {
         let key = ctor + "#" + mod_sub_keys[i]
-        let mut j = 1
-        while j < i {
-            if mod_sub_keys[j] == mod_sub_keys[i] {
-                mod_ctx("duplicate match arm")
-            }
-            j += 1
+        if map_has(sub_seen, mod_sub_keys[i]) {
+            mod_ctx("duplicate match arm")
         }
+        map_set(sub_seen, mod_sub_keys[i], 1)
         if map_has(mod_seen_pairs, key) {
             mod_ctx("duplicate match arm")
         }
-        let mut aj = 1
-        while aj < len(mod_arm_keys) {
-            if mod_arm_keys[aj] == key ||
-               mod_arm_keys[aj] == ctor {
-                mod_ctx("duplicate match arm")
-            }
-            aj += 1
+        if map_has(mod_arm_key_set, key) ||
+           map_has(mod_arm_key_set, ctor) {
+            mod_ctx("duplicate match arm")
         }
         push(mod_arm_keys, key)
+        map_set(mod_arm_key_set, key, 1)
         if guarded == 0 {
             map_set(mod_seen_pairs, key, 1)
         }
@@ -1259,6 +1253,8 @@ fn mod_validate_match(idx: int) {
         if nkind[pat] == "orpat" { alt = nchild[pat] }
         let mut arm_binder = ""
         truncate(mod_arm_keys, 1)
+        mod_arm_key_set = map_new()
+        let mut arm_lits = map_new()
         let mut first_alt = 1
         while alt >= 0 {
             if nkind[pat] == "orpat" {
@@ -1284,14 +1280,15 @@ fn mod_validate_match(idx: int) {
                         mod_ctx("bad match pattern")
                     }
                     let key = mod_pattern_key(alt)
-                    if guarded == 1 {
-                        if map_has(seen_lits, key) {
-                            mod_ctx("duplicate match arm")
-                        }
-                    } else {
-                        if map_has(seen_lits, key) {
-                            mod_ctx("duplicate match arm")
-                        }
+                    // Alternatives of one arm duplicate each
+                    // other even when guarded; only unguarded
+                    // arms register cover for later arms.
+                    if map_has(arm_lits, key) ||
+                       map_has(seen_lits, key) {
+                        mod_ctx("duplicate match arm")
+                    }
+                    map_set(arm_lits, key, 1)
+                    if guarded == 0 {
                         map_set(seen_lits, key, 1)
                     }
                 } else if nkind[alt] == "ident" && ntext[alt] == "None" {
