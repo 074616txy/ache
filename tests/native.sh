@@ -105,8 +105,9 @@ echo "PASS native fixed point: three identical generations"
 # fully shadowed: seed native backend behind a cc shim,
 # compiler size and cold self-compile, the CLI contract,
 # check against the seed, plain builds, default output
-# naming, recursion/arrays/hello, selective-runtime sizes
-# and the closure probes. It also re-proves the fixed
+# naming, recursion/arrays/hello, selective-runtime sizes,
+# the closure probes and the arity, string-kind and
+# sleep_ms void rejection groups. It also re-proves the fixed
 # point and seed output contract, whose shell forms above
 # and below stay as scaffolding (the manifest hash gates
 # trusting the seed, the fixed point gates trusting N3 to
@@ -625,12 +626,6 @@ timeout 30 env -i PATH=/none ./statprobe.ref >"$tmp/reference.out"
 cmp "$tmp/reference.out" "$tmp/actual.out"
 printf '1\n1\n0\n5\n1\n1\n0\n-1\n1\n0\n0\n-1\n1\n1\n5\n0\n0\n-1\n0\n-1\n' \
     | cmp - "$tmp/actual.out"
-for src in 'fn main() -> int { print(file_exists()); return 0 }' \
-           'fn main() -> int { print(is_file("a", "b")); return 0 }' \
-           'fn main() -> int { print(file_size(3)); return 0 }'; do
-    printf '%s\n' "$src" >statbad.ache
-    seed_reject statbad.ache
-done
 echo "PASS native stat probes against stage0 reference"
 # write_bytes and make_executable: an IO failure is false
 # (never a trap), a byte outside 0..255 traps before the file
@@ -1016,135 +1011,6 @@ timeout 30 env -i PATH=/none ./N3 build regcmp.ache -o regcmp.bin
 timeout 30 env -i PATH=/none ./regcmp.bin >"$tmp/actual.out"
 printf '4999950000\n1\n2\n3\n4\n6\n7\n5\n' | cmp - "$tmp/actual.out"
 echo "PASS native register compare"
-# Wrong-arity calls reject cleanly (rc 1, no output), as the
-# checker rejects them, instead of reading unset registers.
-while IFS='|' read -r name src; do
-    printf '%s
-' "$src" >arity.ache
-    seed_reject arity.ache
-done <<'EOF'
-len|fn main() -> int { print(len()); return 0 }
-len|fn main() -> int { print(len("a", "b")); return 0 }
-push|fn main() -> int { let mut a = [1]; push(a); return 0 }
-index_of|fn main() -> int { print(index_of("a")); return 0 }
-last_index_of|fn main() -> int { print(last_index_of("a")); return 0 }
-count|fn main() -> int { print(count("a", "b", "c")); return 0 }
-replace|fn main() -> int { print(replace("a", "b")); return 0 }
-lower|fn main() -> int { print(lower("a", "b")); return 0 }
-upper|fn main() -> int { print(upper("a", "b")); return 0 }
-upper|fn main() -> int { print(upper()); return 0 }
-trim|fn main() -> int { print(trim()); return 0 }
-trim|fn main() -> int { print(trim("a", "b")); return 0 }
-trim_chars|fn main() -> int { print(trim_chars("a")); return 0 }
-trim_chars|fn main() -> int { print(trim_chars("a", "b", "c")); return 0 }
-is_alpha|fn main() -> int { print(is_alpha()); return 0 }
-is_alpha|fn main() -> int { print(is_alpha(65, 66)); return 0 }
-is_space|fn main() -> int { print(is_space()); return 0 }
-is_space|fn main() -> int { print(is_space(32, 9)); return 0 }
-path_join|fn main() -> int { print(path_join("a")); return 0 }
-path_join|fn main() -> int { print(path_join("a", "b", "c")); return 0 }
-path_dir|fn main() -> int { print(path_dir()); return 0 }
-path_dir|fn main() -> int { print(path_dir("a", "b")); return 0 }
-path_base|fn main() -> int { print(path_base()); return 0 }
-path_base|fn main() -> int { print(path_base("a", "b")); return 0 }
-path_ext|fn main() -> int { print(path_ext()); return 0 }
-path_ext|fn main() -> int { print(path_ext("a", "b")); return 0 }
-path_stem|fn main() -> int { print(path_stem()); return 0 }
-path_stem|fn main() -> int { print(path_stem("a", "b")); return 0 }
-env_get|fn main() -> int { print(env_get()); return 0 }
-env_get|fn main() -> int { print(env_get("a", "b")); return 0 }
-env_has|fn main() -> int { print(env_has()); return 0 }
-env_has|fn main() -> int { print(env_has("a", "b")); return 0 }
-now_ms|fn main() -> int { print(now_ms(1)); return 0 }
-monotonic_ms|fn main() -> int { print(monotonic_ms(1)); return 0 }
-sleep_ms|fn main() -> int { sleep_ms(); return 0 }
-sleep_ms|fn main() -> int { sleep_ms(1, 2); return 0 }
-split|fn main() -> int { print(len(split(""))); return 0 }
-arg_count|fn main() -> int { print(arg_count(1)); return 0 }
-print|fn main() -> int { print(); return 0 }
-exit|fn main() -> int { exit(); return 0 }
-slice|fn main() -> int { print(slice("abc", 1)); return 0 }
-byte_at|fn main() -> int { print(byte_at("a")); return 0 }
-contains|fn main() -> int { print(contains("a")); return 0 }
-starts_with|fn main() -> int { print(starts_with("a")); return 0 }
-ends_with|fn main() -> int { print(ends_with("a", "b", "c")); return 0 }
-index_of_from|fn main() -> int { print(index_of_from("a", "b")); return 0 }
-repeat|fn main() -> int { print(repeat("a")); return 0 }
-pad_left|fn main() -> int { print(pad_left("a", 5)); return 0 }
-pad_right|fn main() -> int { print(pad_right("a", 5, "0", "x")); return 0 }
-parse_int|fn main() -> int { print(parse_int()); return 0 }
-parse_int|fn main() -> int { print(parse_int("1", "2")); return 0 }
-str|fn main() -> int { print(str()); return 0 }
-chr|fn main() -> int { print(chr(65, 66)); return 0 }
-is_digit|fn main() -> int { print(is_digit()); return 0 }
-arg|fn main() -> int { print(arg()); return 0 }
-read_file|fn main() -> int { print(read_file()); return 0 }
-write_bytes|fn main() -> int { print(write_bytes("x")); return 0 }
-make_executable|fn main() -> int { print(make_executable()); return 0 }
-join|fn main() -> int { print(join(split("", ","))); return 0 }
-parse_float|fn main() -> int { print(parse_float()); return 0 }
-str_float|fn main() -> int { print(str_float(1.0, 2.0)); return 0 }
-eprint|fn main() -> int { eprint(); return 0 }
-f|fn f(x: int) -> int { return x } fn main() -> int { print(f()); return 0 }
-EOF
-echo "PASS native arity rejections"
-# Wrong-kind string arguments reject cleanly too, in every
-# position, instead of reaching the runtime as raw pointers.
-while IFS='|' read -r name src; do
-    printf '%s
-' "$src" >kind.ache
-    seed_reject kind.ache
-done <<'KIND_EOF'
-index_of|fn main() -> int { print(index_of("hello", 65)); return 0 }
-index_of|fn main() -> int { print(index_of("hello", true)); return 0 }
-contains|fn main() -> int { print(contains("hello", 65)); return 0 }
-contains|fn main() -> int { print(contains([1, 2], "a")); return 0 }
-index_of|fn main() -> int { print(index_of(["a"], 65)); return 0 }
-last_index_of|fn main() -> int { print(last_index_of(65, "a")); return 0 }
-count|fn main() -> int { print(count([1, 2], true)); return 0 }
-replace|fn main() -> int { print(replace("aaa", 65, "b")); return 0 }
-replace|fn main() -> int { print(replace("aaa", "a", 66)); return 0 }
-upper|fn main() -> int { print(upper(65)); return 0 }
-upper|fn main() -> int { print(upper(true)); return 0 }
-trim|fn main() -> int { print(trim(65)); return 0 }
-trim_chars|fn main() -> int { print(trim_chars(65, "a")); return 0 }
-trim_chars|fn main() -> int { print(trim_chars("aaa", 65)); return 0 }
-is_alpha|fn main() -> int { print(is_alpha("a")); return 0 }
-is_alpha|fn main() -> int { print(is_alpha(true)); return 0 }
-is_space|fn main() -> int { print(is_space(" ")); return 0 }
-is_space|fn main() -> int { print(is_space(1.5)); return 0 }
-starts_with|fn main() -> int { print(starts_with(65, "a")); return 0 }
-starts_with|fn main() -> int { print(starts_with("a", true)); return 0 }
-ends_with|fn main() -> int { print(ends_with("a", 65)); return 0 }
-index_of_from|fn main() -> int { print(index_of_from(65, "b", 0)); return 0 }
-index_of_from|fn main() -> int { print(index_of_from("a", "b", "0")); return 0 }
-repeat|fn main() -> int { print(repeat(65, 2)); return 0 }
-repeat|fn main() -> int { print(repeat("a", "b")); return 0 }
-pad_left|fn main() -> int { print(pad_left("a", "5", "0")); return 0 }
-pad_left|fn main() -> int { print(pad_left("a", 5, 65)); return 0 }
-pad_right|fn main() -> int { print(pad_right(65, 5, "0")); return 0 }
-parse_int|fn main() -> int { print(parse_int(65)); return 0 }
-parse_int|fn main() -> int { print(parse_int(true)); return 0 }
-path_join|fn main() -> int { print(path_join(65, "b")); return 0 }
-path_join|fn main() -> int { print(path_join("a", 65)); return 0 }
-path_join|fn main() -> int { print(path_join(true, "b")); return 0 }
-path_dir|fn main() -> int { print(path_dir(65)); return 0 }
-path_base|fn main() -> int { print(path_base(65)); return 0 }
-path_ext|fn main() -> int { print(path_ext(true)); return 0 }
-path_stem|fn main() -> int { print(path_stem(1.5)); return 0 }
-env_get|fn main() -> int { print(env_get(65)); return 0 }
-env_get|fn main() -> int { print(env_get(true)); return 0 }
-env_has|fn main() -> int { print(env_has(65)); return 0 }
-sleep_ms|fn main() -> int { sleep_ms("x"); return 0 }
-sleep_ms|fn main() -> int { sleep_ms(1.5); return 0 }
-KIND_EOF
-echo "PASS native string kind rejections"
-# sleep_ms returns void, so using its value rejects cleanly
-# instead of reading whatever the runtime left in rax.
-printf '%s\n' 'fn main() -> int { print(sleep_ms(0)); return 0 }' \
-    >voidsleep.ache
-seed_reject voidsleep.ache
-echo "PASS native sleep_ms void rejection"
 # Maps: the example must match its expected output, and each probe
 # below must match the seed C backend byte for byte (stdout, stderr
 # and exit status). len(map) is not in the language -- the checker
