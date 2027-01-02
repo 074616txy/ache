@@ -486,10 +486,16 @@ Files, paths, environment, time:
   truncating. `timeout_ms` 0 waits forever; otherwise the
   child runs in its own session and on expiry its process
   group gets SIGTERM, about a second of grace, then SIGKILL.
-  Returns the exit code, 128+signal, 124 on timeout, 127 for
-  a not-found start failure, 126 for permission denied, and
-  -1 for any other start failure (including over-cap
-  argv/env: at most 1024 entries and 1 MiB of strings each).
+  Redirect paths are opened in the parent before the fork,
+  so opening a fifo with no reader blocks there; the timeout
+  covers only the child, not the open. Returns the exit code,
+  128+signal, 124 on timeout, 127 for a not-found start
+  failure, 126 for permission denied, and -1 for any other
+  start failure (including over-cap argv/env: at most 1024
+  entries and 1 MiB of strings each, counted with each
+  string's terminating NUL, and no single string past 131071
+  bytes; an inherited environment past 8192 entries is also
+  a start failure unless flag bit 0 empties the base).
   Rejected while an arena mark is live, like `env_set`.
   Linux x86-64, Linux arm64, Android arm64, macOS
   arm64 and Windows x86-64: the other targets reject

@@ -31,9 +31,9 @@ exactly, with no trailing bytes anywhere in the file or inside a
 section.
 
 Varints are unsigned LEB128 in canonical (shortest) form, at most
-64 bits (10 bytes; the tenth byte carries only bit 0). Readers
-reject overlong encodings and values past 2^64 - 1. Fixed
-integers are little-endian.
+63 bits (9 bytes). Readers reject overlong encodings and values
+past 2^63 - 1; every field a varint carries (lengths, counts,
+line, col) is far below that. Fixed integers are little-endian.
 
 Section CRCs are CRC-32/ISO-HDLC: reflected, polynomial
 0xEDB88320, init 0xFFFFFFFF, final XOR 0xFFFFFFFF, computed over
