@@ -1,0 +1,450 @@
+// Historical bootstrap rebuild, written in Ache: the frozen
+// seed from bootstrap/manifest.toml, through every bridge
+// revision in order, must rebuild the current native
+// compiler, and the result must be byte-identical to the
+// daily build path (the pinned stage0 building the current
+// sources). tests/native.sh proves the current compiler is
+// a fixed point; this proves the chain from the frozen
+// historical seed still reaches it. Linux x86-64 only, and
+// it needs the historical revisions in the local git
+// history (a full clone, not a shallow one).
+//
+// Building this file needs a current compiler (proc_run
+// postdates the stage0 seed): build the unified binary
+// first (tools/assemble-build.ache), then
+//   ache build --target linux-x86_64 tests/bootstrap.ache
+// Usage: bootstrap [repo-root]
+
+let mut root = "."
+let mut tmp = ""
+
+fn fail(msg: string) {
+    eprint(msg)
+    exit(1)
+}
+
+fn join_path(rel: string) -> string {
+    if ends_with(root, "/") {
+        return root + rel
+    }
+    return root + "/" + rel
+}
+
+fn run(argv: [string], out_path: string, err_path: string,
+    workdir: string, env: [string], flags: int) -> int {
+    return proc_run(argv, "", out_path, err_path, workdir,
+        env, 120000, flags)
+}
+
+fn run_ok(label: string, argv: [string], workdir: string,
+    env: [string], flags: int) {
+    let rc = run(argv, tmp + "/last.out", tmp + "/last.err",
+        workdir, env, flags)
+    if rc != 0 {
+        eprint(read_file(tmp + "/last.err"))
+        fail("FAIL bootstrap: " + label + " rc=" + str(rc))
+    }
+}
+
+// Build with an empty environment and no PATH, so no C
+// toolchain can leak into the chain after stage 0.
+fn build_clean(label: string, compiler: string,
+    src: string, out: string, workdir: string) {
+    run_ok(label, [compiler, "build", src, "-o", out],
+        workdir, ["PATH=/none"], 1)
+    make_executable(out)
+}
+
+fn manifest_value(manifest: string, key: string) -> string {
+    let needle = key + " = \""
+    let at = index_of(manifest, needle)
+    if at < 0 {
+        fail("FAIL bootstrap: manifest missing " + key)
+    }
+    let start = at + len(needle)
+    let end = index_of_from(manifest, "\"", start)
+    if end < 0 {
+        fail("FAIL bootstrap: manifest malformed " + key)
+    }
+    return slice(manifest, start, end)
+}
+
+fn is_hex(s: string, n: int) -> bool {
+    if len(s) != n {
+        return false
+    }
+    let mut i = 0
+    while i < len(s) {
+        if!is_hex_digit(byte_at(s, i)) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn manifest_bridges(manifest: string) -> [string] {
+    let at = index_of(manifest, "bridges = [")
+    if at < 0 {
+        fail("FAIL bootstrap: manifest missing bridges")
+    }
+    let end = index_of_from(manifest, "]", at)
+    if end < 0 {
+        fail("FAIL bootstrap: manifest bridges malformed")
+    }
+    let region = slice(manifest, at, end)
+    let mut out: [string] = []
+    let mut i = 0
+    while i < len(region) {
+        if byte_at(region, i) == 34 {
+            let j = index_of_from(region, "\"", i + 1)
+            if j < 0 {
+                break
+            }
+            let rev = slice(region, i + 1, j)
+            if is_hex(rev, 40) {
+                push(out, rev)
+            }
+            i = j + 1
+        } else {
+            i += 1
+        }
+    }
+    return out
+}
+
+fn count_occurrences(text: string, needle: string) -> int {
+    let mut n = 0
+    let mut pos = 0
+    while pos < len(text) {
+        let at = index_of_from(text, needle, pos)
+        if at < 0 {
+            break
+        }
+        n += 1
+        pos = at + len(needle)
+    }
+    return n
+}
+
+// Text from the start of the line holding marker, or "".
+fn from_marker(text: string, marker: string) -> string {
+    let at = index_of(text, marker)
+    if at < 0 {
+        return ""
+    }
+    return slice(text, at, len(text))
+}
+
+// Text before the line holding marker.
+fn before_marker(text: string, marker: string) -> string {
+    let at = index_of(text, "\n" + marker)
+    if at < 0 {
+        if starts_with(text, marker) {
+            return ""
+        }
+        return text
+    }
+    return slice(text, 0, at + 1)
+}
+
+fn assemble_sources(check_src: string, elf_src: string,
+    lower_src: string, tail_src: string, out: string) {
+    if count_occurrences(lower_src,
+        "// ---- native compiler entry\n") != 1 {
+        fail("FAIL bootstrap: lower entry marker")
+    }
+    if count_occurrences(elf_src, "\nlet mut bytes") != 1 {
+        fail("FAIL bootstrap: elf bytes marker")
+    }
+    if count_occurrences(elf_src,
+        "// ---- the demo program") != 1 {
+        fail("FAIL bootstrap: elf demo marker")
+    }
+    if count_occurrences(elf_src, "// ---- ELF writer") != 1 {
+        fail("FAIL bootstrap: elf writer marker")
+    }
+    let elf_bytes = before_marker(
+        from_marker(elf_src, "let mut bytes"),
+        "// ---- the demo program")
+    let elf_writer = before_marker(
+        from_marker(elf_src, "// ---- ELF writer"),
+        "fn main()")
+    let mut assembled = before_marker(check_src, "fn main()")
+    assembled = assembled + elf_bytes + elf_writer
+    assembled = assembled + before_marker(lower_src,
+        "// ---- native compiler entry")
+    assembled = assembled + tail_src
+    if count_occurrences(assembled, "\nfn main()") != 1 {
+        fail("FAIL bootstrap: assembled main count")
+    }
+    write_file(out, assembled)
+}
+
+fn git_show(rev: string, path: string,
+    out: string) -> bool {
+    let rc = run(["git", "-C", root, "show",
+        rev + ":" + path], out, tmp + "/git.err", root,
+        [], 0)
+    return rc == 0
+}
+
+fn assemble_rev(rev: string, out: string) {
+    let dir = tmp + "/src-" + rev
+    mkdir_all(dir + "/compiler/native")
+    let files = ["compiler/check.ache", "compiler/elf.ache",
+        "compiler/native/lower.ache",
+        "compiler/native/cli.ache"]
+    for f in files {
+        if!git_show(rev, f, dir + "/" + f) {
+            fail("FAIL bootstrap: git show " + rev + ":" + f)
+        }
+    }
+    let mut tail = ""
+    let has_module = git_show(rev, "compiler/module.ache",
+        dir + "/compiler/module.ache")
+    let has_driver = git_show(rev, "compiler/driver.ache",
+        dir + "/compiler/driver.ache")
+    if has_module && has_driver {
+        tail = read_file(dir + "/compiler/module.ache") +
+            read_file(dir + "/compiler/driver.ache")
+    } else {
+        tail = read_file(dir + "/compiler/native/cli.ache")
+    }
+    assemble_sources(read_file(dir + "/compiler/check.ache"),
+        read_file(dir + "/compiler/elf.ache"),
+        read_file(dir + "/compiler/native/lower.ache"),
+        tail, out)
+}
+
+fn assemble_current(out: string) {
+    let mut tail = ""
+    if is_file(join_path("compiler/module.ache"))
+    && is_file(join_path("compiler/driver.ache")) {
+        tail = read_file(join_path("compiler/module.ache")) +
+            read_file(join_path("compiler/driver.ache"))
+    } else {
+        tail = read_file(join_path("compiler/native/cli.ache"))
+    }
+    assemble_sources(
+        read_file(join_path("compiler/check.ache")),
+        read_file(join_path("compiler/elf.ache")),
+        read_file(join_path("compiler/native/lower.ache")),
+        tail, out)
+}
+
+fn bytes_equal(a: string, b: string) -> bool {
+    let xs = read_bytes(a)
+    let ys = read_bytes(b)
+    if len(xs) != len(ys) {
+        return false
+    }
+    let mut i = 0
+    while i < len(xs) {
+        if xs[i] != ys[i] {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn sha256_of(path: string) -> string {
+    let out = tmp + "/sha.out"
+    let rc = run(["sha256sum", path], out, tmp + "/sha.err",
+        root, [], 0)
+    if rc != 0 {
+        fail("FAIL bootstrap: sha256sum rc=" + str(rc))
+    }
+    let text = read_file(out)
+    let sp = index_of(text, " ")
+    if sp < 0 {
+        fail("FAIL bootstrap: sha256sum output")
+    }
+    return slice(text, 0, sp)
+}
+
+fn remove_tree(path: string) {
+    if is_symlink(path) || !is_dir(path) {
+        remove_file(path)
+        return
+    }
+    for name in list_dir(path) {
+        remove_tree(path + "/" + name)
+    }
+    remove_dir(path)
+}
+
+fn main() {
+    if arg_count() > 2 {
+        eprint("usage: bootstrap [repo-root]")
+        exit(2)
+    }
+    if arg_count() == 2 {
+        root = arg(1)
+    }
+    if env_has("ACHE_REQUIRE_SANITIZE") {
+        fail("FAIL sanitizer required but C seed sources are gone")
+    }
+    tmp = "/tmp/ache-bootstrap-" + str(pid())
+    if!mkdir_all(tmp + "/work") {
+        fail("FAIL bootstrap: cannot create " + tmp)
+    }
+    let w = tmp + "/work"
+    // Platform gate: skip loudly off Linux x86-64.
+    let rc_s = run(["uname", "-s"], tmp + "/os.out",
+        tmp + "/os.err", root, [], 0)
+    let rc_m = run(["uname", "-m"], tmp + "/arch.out",
+        tmp + "/arch.err", root, [], 0)
+    if rc_s != 0 || rc_m != 0
+    || trim(read_file(tmp + "/os.out")) != "Linux"
+    || trim(read_file(tmp + "/arch.out")) != "x86_64" {
+        print("SKIP bootstrap: Linux x86-64 required")
+        remove_tree(tmp)
+        return
+    }
+    let manifest = read_file(join_path("bootstrap/manifest.toml"))
+    let frozen_rev = manifest_value(manifest, "frozen_seed_rev")
+    let frozen_file = manifest_value(manifest, "frozen_seed_file")
+    let minimum_rev = manifest_value(manifest,
+        "minimum_direct_rev")
+    let stage0_file = manifest_value(manifest, "stage0_file")
+    let stage0_sha = manifest_value(manifest, "stage0_sha256")
+    let stage0_rev = manifest_value(manifest,
+        "stage0_source_rev")
+    let bridges = manifest_bridges(manifest)
+    if!is_hex(frozen_rev, 40) || !is_hex(minimum_rev, 40)
+    || !is_hex(stage0_sha, 64) || !is_hex(stage0_rev, 40)
+    || frozen_file == "" {
+        fail("FAIL bootstrap: manifest pins malformed")
+    }
+    // Verify the pinned stage0 bytes before executing them.
+    let actual = sha256_of(join_path(stage0_file))
+    if actual != stage0_sha {
+        eprint("FAIL bootstrap: stage0 hash mismatch")
+        eprint("manifest " + stage0_sha + ", actual " + actual)
+        exit(1)
+    }
+    print("PASS bootstrap stage0 hash verified")
+    // A missing historical revision is a failure, not a skip.
+    let mut revs = [frozen_rev, minimum_rev, stage0_rev]
+    for b in bridges {
+        push(revs, b)
+    }
+    for rev in revs {
+        let rc = run(["git", "-C", root, "cat-file", "-e",
+            rev + "^{commit}"], tmp + "/cat.out",
+            tmp + "/cat.err", root, [], 0)
+        if rc != 0 {
+            eprint("FAIL bootstrap: revision " + rev +
+                " not in local history")
+            fail("fetch it (full clone) before running " +
+                "tests/bootstrap.ache")
+        }
+    }
+    // Stage 0: the frozen seed alone, compiled as the native
+    // compiler directly. No hand-written C compiler involved.
+    if!git_show(frozen_rev, frozen_file,
+        tmp + "/frozen_native_build.c") {
+        fail("FAIL bootstrap: frozen seed extract")
+    }
+    run_ok("frozen seed cc",
+        ["cc", "-O1", "-Dache_native_main=main",
+         tmp + "/frozen_native_build.c", "-o", tmp + "/stage0"],
+        root, [], 0)
+    make_executable(tmp + "/stage0")
+    // Current sources from the working tree, so an uncommitted
+    // compiler change that breaks the chain fails here.
+    assemble_current(w + "/native-current.ache")
+    // Informational direct build; either outcome is fine.
+    let direct_rc = run([tmp + "/stage0", "build",
+        "native-current.ache", "-o", "direct.bin"],
+        tmp + "/direct.out", tmp + "/direct.err", w,
+        ["PATH=/none"], 1)
+    if direct_rc == 0 {
+        print("bootstrap: frozen seed builds current " +
+            "sources directly")
+    } else {
+        print("bootstrap: frozen seed cannot build current " +
+            "sources directly (expected; bridges required):")
+        print(read_file(tmp + "/direct.err"))
+    }
+    // Walk the bridges in order.
+    let mut prev = tmp + "/stage0"
+    let mut stage = 0
+    for rev in bridges {
+        stage += 1
+        let src = w + "/native-bridge-" + str(stage) + ".ache"
+        assemble_rev(rev, src)
+        let out = w + "/bridge-" + str(stage) + ".bin"
+        build_clean("bridge " + str(stage), prev, src, out, w)
+        prev = out
+        print("bootstrap: bridge " + str(stage) + " (" + rev +
+            ") built")
+    }
+    // Iterate self-builds to the fixed point, hard cap 5.
+    build_clean("gen 1", prev, w + "/native-current.ache",
+        w + "/gen-1.bin", w)
+    let mut gen = 1
+    let mut fixed = false
+    while gen < 5 {
+        build_clean("gen " + str(gen + 1),
+            w + "/gen-" + str(gen) + ".bin",
+            w + "/native-current.ache",
+            w + "/gen-" + str(gen + 1) + ".bin", w)
+        if bytes_equal(w + "/gen-" + str(gen) + ".bin",
+            w + "/gen-" + str(gen + 1) + ".bin") {
+            fixed = true
+            break
+        }
+        gen += 1
+    }
+    if!fixed {
+        fail("FAIL bootstrap: no fixed point within 5 generations")
+    }
+    print("PASS bootstrap fixed point: generations " + str(gen) +
+        " and " + str(gen + 1) + " identical")
+    // Daily path: pinned stage0 builds the same sources; the
+    // two paths must agree byte for byte.
+    write_bytes(tmp + "/seed",
+        read_bytes(join_path(stage0_file)))
+    make_executable(tmp + "/seed")
+    build_clean("daily", tmp + "/seed",
+        w + "/native-current.ache", w + "/daily.bin", w)
+    if!bytes_equal(w + "/daily.bin",
+        w + "/gen-" + str(gen) + ".bin") {
+        fail("FAIL bootstrap: historical and daily differ")
+    }
+    print(sha256_of(w + "/gen-" + str(gen) + ".bin") +
+        "  gen-" + str(gen) + ".bin")
+    print(sha256_of(w + "/daily.bin") + "  daily.bin")
+    print("PASS bootstrap historical rebuild: frozen seed " +
+        "chain reaches the current compiler byte for byte")
+    // Provenance: stage0 is a fixed point of its source rev.
+    assemble_rev(stage0_rev, tmp + "/native-stage0src.ache")
+    build_clean("stage0 provenance", tmp + "/seed",
+        tmp + "/native-stage0src.ache",
+        w + "/stage0-rebuilt.bin", w)
+    if!bytes_equal(w + "/stage0-rebuilt.bin",
+        join_path(stage0_file)) {
+        fail("FAIL bootstrap: stage0 provenance differs")
+    }
+    print("PASS bootstrap stage0 provenance: source rev " +
+        "rebuilds stage0")
+    // The rebuilt compiler actually works.
+    write_file(w + "/hello.ache",
+        read_file(join_path("examples/hello.ache")))
+    build_clean("hello", w + "/gen-" + str(gen) + ".bin",
+        w + "/hello.ache", w + "/hello.bin", w)
+    let hello_rc = run([w + "/hello.bin"], tmp + "/hello.out",
+        tmp + "/hello.err", w, ["PATH=/none"], 1)
+    if hello_rc != 0 {
+        fail("FAIL bootstrap: hello rc=" + str(hello_rc))
+    }
+    if read_file(tmp + "/hello.out")
+        != read_file(join_path("tests/hello.expected")) {
+        fail("FAIL bootstrap: hello output differs")
+    }
+    remove_tree(tmp)
+    print("ALL BOOTSTRAP TESTS PASS")
+}

@@ -1,5 +1,5 @@
 # Bootstrap contract manifest. See docs/build.md, "Bootstrap
-# contract", for the rules this file pins. tests/bootstrap.sh
+# contract", for the rules this file pins. tests/bootstrap.ache
 # reads the revisions below and rebuilds the current compiler
 # from the frozen seed through every bridge, in order; the
 # result must be byte-identical to the daily build path.
@@ -39,7 +39,7 @@ minimum_direct_rev = "e3dc4b3cdbe805954825c85c24012169a28b8580"
 # failure, not a fallback. stage0_source_rev is the revision
 # whose assembled compiler sources produced it. Updating
 # stage0 means updating both fields in the same change and
-# keeping tests/bootstrap.sh green: the historical chain
+# keeping the bootstrap suite green: the historical chain
 # must still reach the compiler stage0 builds.
 stage0_file = "bootstrap/ache-linux-x86_64"
 stage0_sha256 = "2fea1f76738c63d3ceedc4b74878bb73522499b543c6adc6262872491ce8a4de"
