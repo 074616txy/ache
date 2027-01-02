@@ -1120,8 +1120,7 @@ fn regex_add_thread(list: int, pc: int, pos: int, caps: int) {
         } else if op == 10 {
             let boundary = regex_word_at(pos - 1) !=
                 regex_word_at(pos)
-            if regex_vm_len > 0 &&
-                    boundary != (regex_ia[cur_pc] == 1) {
+            if boundary != (regex_ia[cur_pc] == 1) {
                 push(regex_stk_pc, cur_pc + 1)
                 push(regex_stk_caps, cur_caps)
             }
