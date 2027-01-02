@@ -1464,9 +1464,6 @@ fn parse_stmt() -> int {
         tp += 1
         let node = new_node_at("spawn", "", sline, scol)
         add_child(node, parse_expr())
-        if is_op(";") {
-            tp += 1
-        }
         return node
     }
     if is_ctx("yield") {
@@ -1474,9 +1471,6 @@ fn parse_stmt() -> int {
         let ycol = tcol[tp]
         tp += 1
         let node = new_node_at("yield", "", yline, ycol)
-        if is_op(";") {
-            tp += 1
-        }
         return node
     }
     if is_kw("defer") {
@@ -1486,9 +1480,6 @@ fn parse_stmt() -> int {
             add_child(node, parse_block())
         } else {
             add_child(node, parse_expr())
-        }
-        if is_op(";") {
-            tp += 1
         }
         return node
     }

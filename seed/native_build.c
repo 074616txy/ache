@@ -4738,9 +4738,6 @@ int64_t ache_v_scol = ache_arr_get(ache_v_tcol, ache_v_tp); (void)ache_v_scol;
 (void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
 int64_t ache_v_node = ache_u_new_node_at("spawn", "", ache_v_sline, ache_v_scol); (void)ache_v_node;
 (void)(({ int64_t _a0 = ache_v_node; int64_t _a1 = ache_u_parse_expr(); ache_u_add_child(_a0, _a1); }));
-if (ache_u_is_op(";")) {
-(void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
-}
 return ache_v_node;
 }
 if (ache_u_is_ctx("yield")) {
@@ -4748,9 +4745,6 @@ int64_t ache_v_yline = ache_arr_get(ache_v_tline, ache_v_tp); (void)ache_v_yline
 int64_t ache_v_ycol = ache_arr_get(ache_v_tcol, ache_v_tp); (void)ache_v_ycol;
 (void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
 int64_t ache_v_node = ache_u_new_node_at("yield", "", ache_v_yline, ache_v_ycol); (void)ache_v_node;
-if (ache_u_is_op(";")) {
-(void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
-}
 return ache_v_node;
 }
 if (ache_u_is_kw("defer")) {
@@ -4761,9 +4755,6 @@ if (ache_u_is_op("{")) {
 }
 else {
 (void)(({ int64_t _a0 = ache_v_node; int64_t _a1 = ache_u_parse_expr(); ache_u_add_child(_a0, _a1); }));
-}
-if (ache_u_is_op(";")) {
-(void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
 }
 return ache_v_node;
 }

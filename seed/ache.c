@@ -1279,20 +1279,17 @@ static int parse_stmt(void) {
         Token *t = cur(); tp++; int node = new_node(N_SPAWN, 0, 0);
         nodes[node].line = t->line; nodes[node].col = t->col;
         add_child(node, parse_expr());
-        if (is_op(";")) tp++;
         return node;
     }
     if (is_ctx("yield")) {
         Token *t = cur(); tp++; int node = new_node(N_YIELD, 0, 0);
         nodes[node].line = t->line; nodes[node].col = t->col;
-        if (is_op(";")) tp++;
         return node;
     }
     if (is_kw("defer")) {
         tp++; int node = new_node(N_DEFER, 0, 0);
         if (is_op("{")) add_child(node, parse_block());
         else add_child(node, parse_expr());
-        if (is_op(";")) tp++;
         return node;
     }
     if (is_kw("break")) { tp++; return new_node(N_BREAK, 0, 0); }
