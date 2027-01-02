@@ -5172,7 +5172,7 @@ fn simd_try(i: int) -> int {
             emit_call(rt[133])
             store_ident(s_id)
             simd_needed = 1
-            rt_used[102] = 1
+            rt_used[106] = 1
             return 1
         }
         if nkind[rhs] == "bin" && ntext[rhs] == "*" &&
@@ -5199,7 +5199,7 @@ fn simd_try(i: int) -> int {
             emit_call(rt[134])
             store_ident(s_id)
             simd_needed = 1
-            rt_used[102] = 1
+            rt_used[106] = 1
             return 1
         }
         return 0
@@ -5217,7 +5217,7 @@ fn simd_try(i: int) -> int {
         emit_call(rt[133])
         store_ident(s_id)
         simd_needed = 1
-        rt_used[102] = 1
+        rt_used[106] = 1
         return 1
     }
     return 0
@@ -9882,7 +9882,7 @@ fn native_simd_detect() {
     let env_simd = label_new()
     let cpuid_path = label_new()
     emit_lea_rip(rdi, pool("ACHE_NO_SIMD"))
-    emit_call(rt[102])
+    emit_call(rt[106])
     emit_test_rr(rax, rax)
     emit_jcc(4, env_simd)
     emit_cmp_byte_rax(0, 0)
@@ -9893,7 +9893,7 @@ fn native_simd_detect() {
     emit_jcc(5, scalar)
     label_define(env_simd)
     emit_lea_rip(rdi, pool("ACHE_SIMD"))
-    emit_call(rt[102])
+    emit_call(rt[106])
     emit_test_rr(rax, rax)
     emit_jcc(4, cpuid_path)
     emit_cmp_byte_rax(0, 48)
