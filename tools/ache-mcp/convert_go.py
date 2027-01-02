@@ -1534,6 +1534,7 @@ class Converter:
         self.structs = {}      # name -> [(field, type)]
         self.funcs = {}        # name -> (params, ret)
         self.methods = {}      # (struct, method) -> (params, ret)
+        self._method_names = {}  # (struct, method) -> Ache fn name
         self.globals = {}      # name -> type
         self.consts = {}
         self.const_exact_global = {}
@@ -1620,6 +1621,7 @@ class Converter:
         p = Parser(toks, self.diags, struct_names)
         try:
             decls = self.parse_file(p)
+            self._prepare_top_level(decls)
         except Refuse:
             return self._fail()
         lines = []
@@ -1935,6 +1937,60 @@ class Converter:
         self.diag(line, "unsupported-type",
                   "type %s is not converted here" % ty)
 
+    def _prepare_top_level(self, decls):
+        """Check package-level name collisions and pick the
+        Ache function name for every method.
+
+        A method S.Get mangles to S_Get, which can collide
+        with a package-level func or variable S_Get, with
+        another method (A_B.C vs A.B_C), or with a local
+        variable that would shadow the emitted function at
+        a call site. Rename the method's emitted name until
+        it is free; the rename is internal and call sites
+        use the same mapping. Duplicate package-level names
+        across kinds (type vs func vs var) are a Go compile
+        error and are refused here instead of emitting two
+        Ache declarations with one name."""
+        seen = {}
+        for d in decls:
+            entries = []
+            if d["kind"] == "structdecl":
+                entries = [(d["name"], d["line"])]
+            elif d["kind"] in ("vardecl", "constdecl"):
+                for decl in d["decls"]:
+                    entries += [(name, decl["line"])
+                                for name in decl["names"]
+                                if name != "_"]
+            elif d["kind"] == "funcdecl" \
+                    and not d["receiver"] \
+                    and not d.get("init_name"):
+                entries = [(d["name"], d["line"])]
+            for name, line in entries:
+                if name in seen:
+                    self.diag(line, "syntax",
+                              "%s redeclared at package level"
+                              % name)
+                seen[name] = line
+        taken = set(seen) | RESERVED | set(HELPERS) \
+            | set(self.inits) | {"main"}
+        # Globals renamed for Ache builtins occupy their
+        # renamed name too.
+        for name in seen:
+            taken.add(self.ache_name(name))
+        for d in decls:
+            if d["kind"] != "funcdecl" or not d["receiver"]:
+                continue
+            rtype = d["receiver"][1]
+            cand = "%s_%s" % (rtype, d["name"])
+            while cand in taken or cand in self.source_names:
+                cand += "_m"
+            self._method_names[(rtype, d["name"])] = cand
+            taken.add(cand)
+
+    def _method_name(self, rtype, name):
+        return self._method_names.get(
+            (rtype, name), "%s_%s" % (rtype, name))
+
     def emit_struct(self, d):
         self.check_name(d["name"], d["line"])
         lines = ["struct %s {" % d["name"]]
@@ -2084,7 +2140,7 @@ class Converter:
             if rtype not in self.structs:
                 self.diag(d["line"], "unknown-type",
                           "method on unknown type %s" % rtype)
-            fname = "%s_%s" % (rtype, d["name"])
+            fname = self._method_name(rtype, d["name"])
             params = [(rname, "struct:" + rtype)] + d["params"]
         elif d.get("init_name"):
             fname = d["init_name"]
@@ -5188,8 +5244,9 @@ class Converter:
             params, ret = sig
             ocode, _ = self.expr(f["expr"], env)
             codes = self.checked_args(e, params, env)
-            return "%s_%s(%s)" % (sname, f["name"],
-                                  ", ".join([ocode] + codes)), ret
+            return "%s(%s)" % (
+                self._method_name(sname, f["name"]),
+                ", ".join([ocode] + codes)), ret
         self.diag(e["line"], "unsupported",
                   "method call on %s is not converted" % oty)
 

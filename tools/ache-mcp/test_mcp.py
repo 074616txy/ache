@@ -443,6 +443,21 @@ def main():
          "func main() { fmt.Println(false && inc(), "
          "true || inc(), g) }\n",
          "false true 0\n"),
+        # Method mangling S.Get -> S_Get must not collide
+        # with a package func S_Get or another method.
+        ("method-name-collision",
+         "package main\nimport \"fmt\"\n"
+         "type S struct { x int }\n"
+         "func (s S) Get() int { return s.x }\n"
+         "func S_Get() int { return 9 }\n"
+         "type A_B struct { x int }\n"
+         "func (a A_B) C() int { return a.x }\n"
+         "type A struct { x int }\n"
+         "func (a A) B_C() int { return a.x + 10 }\n"
+         "func main() { s := S{x: 1}\n"
+         " fmt.Println(s.Get(), S_Get(), A_B{x: 1}.C(), "
+         "A{x: 2}.B_C()) }\n",
+         "1 9 1 12\n"),
         # Simultaneous assignment of containers: the temps
         # must bind mutably in Ache without copy() breaking
         # Go's backing-array/map aliasing.
