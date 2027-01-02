@@ -2010,12 +2010,12 @@ expect_fail 1 "init frame hides uninitialized global" "$SEED" check "$T/ache-ini
 check_diff "$T/ache-initframe2.ache"
 emit_diff "$T/ache-initframe2.ache"
 # a lambda reachable from a global initializer is rejected as
-# unsupported, not misreported by the initializer walk: its
+# supported, and not misreported by the initializer walk: its
 # parameter shadowing a later global is a binder, not a use
 # before initialization
-printf 'fn g() -> int { let f = |later| later + 1 return f(5) }\nlet a = g()\nlet later = 10\nfn main() { print(a) }\n' > "$T/ache-initlambda.ache"
+printf 'fn g() -> int { let f = |later: int| -> int { return later + 1 } return f(5) }\nlet a = g()\nlet later = 10\nfn main() { print(a) }\n' > "$T/ache-initlambda.ache"
 rc=0; "$SEED" check "$T/ache-initlambda.ache" 2> "$T/ache-initlambda.err" || rc=$?
-[ $rc -eq 1 ] && grep -q "lambda not supported yet" "$T/ache-initlambda.err" || { echo "FAIL init lambda diagnostic rc=$rc"; cat "$T/ache-initlambda.err"; exit 1; }
+[ $rc -eq 0 ] || { echo "FAIL init lambda diagnostic rc=$rc"; cat "$T/ache-initlambda.err"; exit 1; }
 check_diff "$T/ache-initlambda.ache"
 emit_diff "$T/ache-initlambda.ache"
 # pack must not write a module the reader calls corrupt: a left-deep

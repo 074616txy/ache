@@ -6527,7 +6527,7 @@ done <<'EOF'
 type fn@fn apply(f: fn(int) -> int) -> int { return f(1) } fn main() -> int { print(apply(|x: int| -> int { return x })) return 0 }
 expression lambda at line 1@fn main() -> int { let f = |x: int| -> int { return x + 1 } print(f(1)) return 0 }
 expression lambda at line 1@fn main() -> int { let f: fn(int) -> int = |x: int| -> int { return x } print(f(1)) return 0 }
-type fn@fn main() -> int { let f: fn(int) -> int = [1] print(1) return 0 }
+type fn@fn apply(f: fn(int) -> int) -> int { return f(1) } fn main() -> int { print(0) return 0 }
 EOF
 echo "PASS native lambda rejections"
 cat >intmin.ache <<'EOF'
