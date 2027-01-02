@@ -5217,6 +5217,7 @@ fn simd_try(i: int) -> int {
         emit_call(rt[133])
         store_ident(s_id)
         simd_needed = 1
+        rt_used[102] = 1
         return 1
     }
     return 0
