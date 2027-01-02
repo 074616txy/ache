@@ -24,6 +24,14 @@
 // trap-only, maps/structs/globals example and map
 // probe groups); the fixed-point group also remains
 // in shell as scaffolding. Building this file
+// probe groups, the lambda/generics/traits/patterns/
+// interp/defer/async/channel/future/float-runtime
+// subset rejections and copy-aggregate groups, the
+// no-toolchain cc-shim/strace
+// group and the closed-pipe finish group); the
+// fixed-point group also remains in shell
+// as scaffolding, and the umask and
+// trap-only groups stay shell-only. Building this file
 // needs a current compiler (proc_run postdates the
 // stage0 seed): native.sh builds it with the
 // just-proven N3 binary.
@@ -5075,6 +5083,216 @@ fn check_map_struct_example_groups() {
         read_file(join_path("tests/globals.expected")))
     probe_err("globalsexample", "")
     pass("PASS native globals example (proc_run)")
+
+// Mirror of the shell native-subset rejection groups:
+// the native build must reject with rc 1, empty stdout,
+// no output or temp file, and the pinned stderr shape.
+// Kind 0 wants a whole line equal to the needle (the
+// shell grep -Fxq), kind 1 a line starting with it
+// (grep '^...'), kind 2 the needle anywhere (grep -qF),
+// and kind 3 either defer diagnostic the shell accepted.
+// Where the shell first ran the seed checker, seed_ok
+// keeps that half: the program is valid Ache, only the
+// native subset refuses it.
+let mut subset_reject_count = 0
+
+fn subset_reject(label: string, file: string,
+    source: string, seed_ok: bool, needle: string,
+    kind: int) {
+    subset_reject_count += 1
+    write_or_fail(scratch + "/" + file, source)
+    if seed_ok {
+        let src_rc = cli_run(seed, ["check", file],
+            label + "-seedcheck.log")
+        expect_rc("native seed check " + label, 0, src_rc)
+        if read_file(scratch + "/" + label
+            + "-seedcheck.log") != "ok\n" {
+            fail("FAIL native seed check " + label
+                + " stdout")
+        }
+        expect_empty("native seed check " + label
+            + " stderr", scratch + "/" + label
+            + "-seedcheck.log.err")
+    }
+    remove_file(scratch + "/" + label + ".unsupported")
+    remove_file(scratch + "/" + label
+        + ".unsupported.ache-tmp")
+    let rc = bin_run(["build", file, "-o",
+        label + ".unsupported"], label + ".log")
+    expect_rc("native subset " + label, 1, rc)
+    expect_empty("native subset " + label + " stdout",
+        scratch + "/" + label + ".log")
+    expect_absent("native subset " + label + " output",
+        scratch + "/" + label + ".unsupported")
+    expect_absent("native subset " + label + " tmp",
+        scratch + "/" + label + ".unsupported.ache-tmp")
+    let err = read_file(scratch + "/" + label + ".log.err")
+    let mut matched = false
+    if kind == 0 {
+        for line in lines(err) {
+            if line == needle {
+                matched = true
+            }
+        }
+    } else if kind == 1 {
+        for line in lines(err) {
+            if starts_with(line, needle) {
+                matched = true
+            }
+        }
+    } else if kind == 2 {
+        matched = contains(err, needle)
+    } else {
+        matched = contains(err, needle) || contains(err,
+            "native subset: return in defer")
+    }
+    if!matched {
+        fail("FAIL native subset " + label + " stderr: "
+            + err)
+    }
+}
+
+// Late native.sh groups moved here: lambda, generics,
+// traits, patterns, interpolation, defer-return, async,
+// channel/select, future and float-runtime-name subset
+// rejections, then copy() of a struct or enum value
+// (N3-only, so no seed reference; the transcript pins
+// the semantics -- a fresh aggregate like assignment,
+// field writes stay on the copy, arrays nested inside
+// stay shared with the original).
+fn check_subset_reject_groups() {
+    subset_reject("lambdabad-1", "lambdabad.ache",
+        "fn apply(f: fn(int) -> int) -> int { return f(1) } fn main() -> int { print(apply(|x: int| -> int { return x })); return 0 }\n", false,
+        "native subset: type fn", 0)
+    subset_reject("lambdabad-2", "lambdabad.ache",
+        "fn main() -> int { let f = |x: int| -> int { return x + 1 }; print(f(1)); return 0 }\n", false,
+        "native subset: expression lambda at line 1", 0)
+    subset_reject("lambdabad-3", "lambdabad.ache",
+        "fn main() -> int { let f: fn(int) -> int = |x: int| -> int { return x }; print(f(1)); return 0 }\n", false,
+        "native subset: expression lambda at line 1", 0)
+    subset_reject("lambdabad-4", "lambdabad.ache",
+        "fn apply(f: fn(int) -> int) -> int { return f(1) } fn main() -> int { print(0); return 0 }\n", false,
+        "native subset: type fn", 0)
+    pass("PASS native lambda rejections (proc_run)")
+    subset_reject("genbad-1", "genbad.ache",
+        "fn id[T](x: T) -> T { return x } fn main() -> int { return id(1) }\n", true,
+        "native subset: generic function id", 0)
+    subset_reject("genbad-2", "genbad.ache",
+        "struct Box[T] { v: T } fn main() -> int { return Box(1).v }\n", true,
+        "native subset: generic struct Box", 0)
+    subset_reject("genbad-3", "genbad.ache",
+        "fn f(b: Box[int]) -> int { return 1 } struct Box[T] { v: T } fn main() -> int { return 0 }\n", true,
+        "native subset: type Box", 0)
+    subset_reject("genbad-4", "genbad.ache",
+        "fn main() -> int { let b: Box[int] = Box(1); return b.v } struct Box[T] { v: T }\n", true,
+        "native subset: generic struct Box", 0)
+    pass("PASS native generics rejections (proc_run)")
+    subset_reject("traitbad-1", "traitbad.ache",
+        "trait Area { fn area(self: Self) -> int } struct Point { x: int } impl Area for Point { fn area(self: Point) -> int { return self.x } } fn main() -> int { return Point(1).area() }\n", true,
+        "native subset: declaration trait", 0)
+    subset_reject("traitbad-2", "traitbad.ache",
+        "impl Area for Point { fn area(self: Point) -> int { return self.x } } struct Point { x: int } trait Area { fn area(self: Self) -> int } fn main() -> int { return Point(1).area() }\n", true,
+        "native subset: declaration impl", 0)
+    subset_reject("traitbad-3", "traitbad.ache",
+        "fn show[T: Area](v: T) -> int { return v.area() } trait Area { fn area(self: Self) -> int } struct Point { x: int } impl Area for Point { fn area(self: Point) -> int { return self.x } } fn main() -> int { return show(Point(1)) }\n", true,
+        "native subset: generic function show", 0)
+    pass("PASS native traits rejections (proc_run)")
+    subset_reject("patbad-1", "patbad.ache",
+        "fn main() -> int { return match 1 { 1 if true => 1, _ => 0 } }\n", true,
+        "native subset: expression match", 1)
+    subset_reject("patbad-2", "patbad.ache",
+        "fn main() -> int { return match 1 { 1 | 2 => 1, _ => 0 } }\n", true,
+        "native subset: expression match", 1)
+    subset_reject("patbad-3", "patbad.ache",
+        "enum E { A(int), B } fn main() -> int { return match E.A(1) { E.A(0) => 0, E.A(_) => 1, E.B => 2 } }\n", true,
+        "native subset: expression match", 1)
+    pass("PASS native patterns rejections (proc_run)")
+    subset_reject("interpbad", "interpbad.ache",
+        "fn main() -> int { print(f\"n={1}\"); return 0 }\n", true,
+        "native subset: expression interp", 1)
+    pass("PASS native interp rejection (proc_run)")
+    subset_reject("deferbad", "deferbad.ache",
+        "fn main() -> int { defer { return 1 } return 0 }\n", false,
+        "return inside defer", 3)
+    pass("PASS native defer rejection (proc_run)")
+    subset_reject("asyncbad", "asyncbad.ache",
+        "async fn f() -> int { yield; return 1 }; fn main() -> int { return await f() }\n", true,
+        "native subset: async function f", 0)
+    pass("PASS native async rejection (proc_run)")
+    subset_reject("chanbad", "chanbad.ache",
+        "fn main() -> int { let c = chan[int](1); send(c, 1); return 0 }\n", true,
+        "native subset: channel creation", 0)
+    subset_reject("selbad", "selbad.ache",
+        "fn main() -> int { let c = chan[int](1); select { recv(c) => { print(1) } default => { print(2) } }; return 0 }\n", true,
+        "native subset: ", 1)
+    subset_reject("selto", "selto.ache",
+        "fn main() -> int { let c = chan[int](1); select { recv(c) => { print(1) } timeout(5) => { print(2) } }; return 0 }\n", true,
+        "native subset: ", 1)
+    pass("PASS native channel rejection (proc_run)")
+    subset_reject("futbad", "futbad.ache",
+        "async fn f() -> int { yield; return 1 }; fn main() -> int { let x = spawn f(); return await x }\n", true,
+        "native subset: async function f", 0)
+    subset_reject("futty", "futty.ache",
+        "fn take(x: Future[int]) -> int { return 1 }; fn main() -> int { return 0 }\n", true,
+        "native subset: type Future", 0)
+    pass("PASS native future rejection (proc_run)")
+    subset_reject("floatbad-1", "floatbad.ache",
+        "fn ache_native_rt_foo() -> int { return 1 } fn main() -> int { print(ache_native_rt_foo()); return 0 }\n", false,
+        "reserved name ache_native_rt_foo", 2)
+    subset_reject("floatbad-2", "floatbad.ache",
+        "let ache_native_rt_x = 1; fn main() -> int { print(ache_native_rt_x); return 0 }\n", false,
+        "reserved name ache_native_rt_x", 2)
+    subset_reject("floatbad-3", "floatbad.ache",
+        "fn ache_native_cc_big_alloc() -> int { return 1 } fn main() -> int { print(ache_native_cc_big_alloc()); return 0 }\n", false,
+        "reserved name ache_native_cc_*", 2)
+    pass("PASS native float runtime name rejections (proc_run)")
+    write_or_fail(scratch + "/copy-aggregate.ache",
+        "struct Inner { v: int }\n" +
+        "struct P { x: int, inner: Inner, xs: [int], s: string }\n" +
+        "enum E { A(int), V([int]), B }\n" +
+        "fn take(p: P) -> int { return p.x }\n" +
+        "fn main() -> int {\n" +
+        "    let p = P(1, Inner(2), [10], \"hi\")\n" +
+        "    let mut q = copy(p)\n" +
+        "    q.x = 100\n" +
+        "    q.inner.v = 200\n" +
+        "    q.s = \"yo\"\n" +
+        "    push(q.xs, 11)\n" +
+        "    print(p.x)\n" +
+        "    print(p.inner.v)\n" +
+        "    print(p.s)\n" +
+        "    print(len(p.xs))\n" +
+        "    print(q.x)\n" +
+        "    print(q.inner.v)\n" +
+        "    print(copy(P(3, Inner(4), [], \"z\")).x)\n" +
+        "    print(take(copy(p)))\n" +
+        "    let e = copy(E.A(7))\n" +
+        "    print(match e { E.A(v) => v, E.V(xs) => len(xs), E.B => 0 })\n" +
+        "    let mut a = [1]\n" +
+        "    let ev = copy(E.V(a))\n" +
+        "    push(a, 2)\n" +
+        "    print(match ev { E.A(v) => v, E.V(xs) => len(xs), E.B => 0 })\n" +
+        "    return 0\n" +
+        "}\n")
+    let crc = bin_run(["build", "copy-aggregate.ache",
+        "-o", scratch + "/copy-aggregate.bin"],
+        "copyagg-build.log")
+    expect_rc("native build copy-aggregate", 0, crc)
+    expect_empty("native build copy-aggregate stdout",
+        scratch + "/copyagg-build.log")
+    expect_empty("native build copy-aggregate stderr",
+        scratch + "/copyagg-build.log.err")
+    expect_absent("native build copy-aggregate tmp",
+        scratch + "/copy-aggregate.bin.ache-tmp")
+    let cout = scratch + "/copyagg.out"
+    let crun = run_child(
+        [scratch + "/copy-aggregate.bin"], cout,
+        cout + ".err", scratch, ["PATH=/none"], 1)
+    expect_rc("native run copy-aggregate", 0, crun)
+    probe_out("copyagg",
+        "1\n2\nhi\n2\n100\n200\n3\n1\n7\n2\n")
+    probe_err("copyagg", "")
+    pass("PASS native copy struct and enum (proc_run)")
 }
 
 fn main() {
@@ -5152,6 +5370,7 @@ fn main() {
     check_stack_overflow_group()
     check_trap_only_group()
     check_map_struct_example_groups()
+    check_subset_reject_groups()
     // Exact size, so a dropped case or group fails
     // here instead of shrinking the corpus. Bump when
     // adding cases.
@@ -5159,9 +5378,13 @@ fn main() {
         fail("FAIL seed_reject corpus size "
             + str(seed_reject_count) + " want 295")
     }
-    if pass_count != 77 {
+    if subset_reject_count != 25 {
+        fail("FAIL subset_reject corpus size "
+            + str(subset_reject_count) + " want 25")
+    }
+    if pass_count != 88 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 77")
+            + " want 88")
     }
     print("PASS tests/native.ache shadow checks")
 }

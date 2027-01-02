@@ -99,17 +99,6 @@ pass	tests/native.sh	PASS native checker-shape rejections
 pass	tests/native.sh	PASS native bool and void shapes
 pass	tests/native.sh	PASS native NUL byte rejections
 pass	tests/native.sh	PASS native float differential
-pass	tests/native.sh	PASS native lambda rejections
-pass	tests/native.sh	PASS native generics rejections
-pass	tests/native.sh	PASS native traits rejections
-pass	tests/native.sh	PASS native patterns rejections
-pass	tests/native.sh	PASS native interp rejection
-pass	tests/native.sh	PASS native defer rejection
-pass	tests/native.sh	PASS native async rejection
-pass	tests/native.sh	PASS native channel rejection
-pass	tests/native.sh	PASS native future rejection
-pass	tests/native.sh	PASS native float runtime name rejections
-pass	tests/native.sh	PASS native copy struct and enum
 pass	tests/native.sh	PASS native check/emit compile and match seed
 pass	tests/native.sh	PASS native rejections match seed:
 pass	tests/native.sh	PASS native reserved word rejections
@@ -274,6 +263,17 @@ pass	tests/native.ache	PASS native map probes against stage0 reference (proc_run
 pass	tests/native.ache	PASS native map_get miss (proc_run)
 pass	tests/native.ache	PASS native structs example (proc_run)
 pass	tests/native.ache	PASS native globals example (proc_run)
+pass	tests/native.ache	PASS native lambda rejections (proc_run)
+pass	tests/native.ache	PASS native generics rejections (proc_run)
+pass	tests/native.ache	PASS native traits rejections (proc_run)
+pass	tests/native.ache	PASS native patterns rejections (proc_run)
+pass	tests/native.ache	PASS native interp rejection (proc_run)
+pass	tests/native.ache	PASS native defer rejection (proc_run)
+pass	tests/native.ache	PASS native async rejection (proc_run)
+pass	tests/native.ache	PASS native channel rejection (proc_run)
+pass	tests/native.ache	PASS native future rejection (proc_run)
+pass	tests/native.ache	PASS native float runtime name rejections (proc_run)
+pass	tests/native.ache	PASS native copy struct and enum (proc_run)
 pass	tests/native.ache	PASS tests/native.ache shadow checks
 pass	tests/platform-real.ache	PASS platform-real probe builds
 conditional	tests/platform-real.ache	PASS platform-real execution (recursion, array, map, exit code)	SKIP macos-arm64 execution|SKIP windows-x86_64 execution|SKIP linux-arm64 execution|SKIP platform-real: no requested target
@@ -299,8 +299,9 @@ count	tests/run.ache	22	^[[:space:]]*expect_seed\(
 count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	4	^[[:space:]]*check_emit_one\(
 count	tests/native.ache	295	^[[:space:]]*seed_reject\(
-count	tests/native.ache	71	^[[:space:]]*probe_out\(
-count	tests/native.ache	71	^[[:space:]]*probe_err\(
+count	tests/native.ache	25	^[[:space:]]*subset_reject\(
+count	tests/native.ache	72	^[[:space:]]*probe_out\(
+count	tests/native.ache	72	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	336	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
