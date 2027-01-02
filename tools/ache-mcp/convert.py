@@ -336,6 +336,68 @@ class Converter:
                       "converter; list returns and dicts do not")
         self.diag(node, "unsupported-type", "unsupported annotation")
 
+    def check_evaluated_annotation(self, node, ann, known,
+                                   shadowed=frozenset()):
+        """Refuse an annotation Python evaluates at this point
+        unless evaluating it is provably side-effect-free and
+        cannot raise: a constant (string annotations are not
+        evaluated at all), an already-bound name or builtin, a
+        generic alias like list[int], or a union of types.
+        Anything else (a call, an unknown name, subscripting a
+        variable) would be silently dropped by conversion.
+        ``known`` holds names bound before the annotation runs;
+        ``shadowed`` holds known names bound to non-type values,
+        which cannot be subscripted or unioned."""
+        def type_like(a, allow_string=False):
+            if isinstance(a, ast.Constant):
+                return a.value is None or (allow_string and
+                                           isinstance(a.value, str))
+            if isinstance(a, ast.Name):
+                return (a.id in PY_TYPE_BUILTINS and
+                        a.id not in shadowed) or \
+                    (a.id in self.classes and a.id in known)
+            if isinstance(a, ast.Subscript):
+                return subscript_ok(a)
+            if isinstance(a, ast.BinOp) and \
+                    isinstance(a.op, ast.BitOr):
+                return type_like(a.left) and type_like(a.right)
+            if isinstance(a, ast.Tuple):
+                return all(type_like(e, allow_string)
+                           for e in a.elts)
+            return False
+
+        def subscript_ok(a):
+            v = a.value
+            if not isinstance(v, ast.Name):
+                return False
+            if not ((v.id in PY_TYPE_BUILTINS and
+                     v.id not in shadowed) or
+                    (v.id in self.classes and v.id in known)):
+                return False
+            return type_like(a.slice, allow_string=True)
+
+        def evaluated(a):
+            if isinstance(a, ast.Constant):
+                return True
+            if isinstance(a, ast.Name):
+                return a.id in known or a.id in PY_BUILTINS
+            if isinstance(a, ast.Subscript):
+                return subscript_ok(a)
+            if isinstance(a, ast.Tuple):
+                return all(evaluated(e) for e in a.elts)
+            if isinstance(a, ast.BinOp) and \
+                    isinstance(a.op, ast.BitOr):
+                return type_like(a)
+            return False
+
+        if not evaluated(ann):
+            self.diag(node, "unsupported-type",
+                      "this annotation is evaluated in Python "
+                      "here, so dropping it could drop a "
+                      "NameError or a side effect; only constants, "
+                      "already-defined names, builtin types, and "
+                      "generic aliases like list[int] convert")
+
     def infer_param(self, fn, arg, default):
         t = self.ann_type(fn, arg.annotation, allow_list=True)
         if t:
@@ -2256,6 +2318,17 @@ class Converter:
             if self_type is not None:
                 if not params or params[0].arg != "self":
                     self.diag(fn, "unsupported", "method without self")
+                if params[0].annotation is not None:
+                    # The self annotation is evaluated when the
+                    # class body runs but never emitted, so it
+                    # must not hide a NameError or side effect.
+                    known = (set(self.classes) |
+                             set(self.functions) | set(self.globals))
+                    self.check_evaluated_annotation(
+                        fn, params[0].annotation, known,
+                        shadowed=(set(self.functions) |
+                                  set(self.globals)) -
+                        set(self.classes))
                 env["self"] = self_type
                 self.param_structs.add("self")
                 sig.append("self: %s" % self_type)
@@ -2337,7 +2410,44 @@ class Converter:
         if init is None:
             self.diag(node, "unsupported",
                       "class without __init__; fields unknown")
+        # The __init__ signature is evaluated when the class
+        # body runs but discarded by the struct conversion, so
+        # refuse everything conversion would silently drop,
+        # exactly as convert_function does for other callables:
+        # decorators, exotic parameters, defaults (missing names
+        # and side effects included), and annotations that are
+        # not provably safe to evaluate.
+        if init.decorator_list:
+            self.diag(init, "unsupported", "decorators")
+        iargs = init.args
+        if iargs.vararg or iargs.kwarg or iargs.kwonlyargs or \
+                iargs.posonlyargs:
+            self.diag(init, "unsupported",
+                      "*args/**kwargs/keyword-only/positional-only")
+        if iargs.defaults:
+            self.diag(init, "unsupported",
+                      "default parameter values; pass explicitly")
+        if not iargs.args or iargs.args[0].arg != "self":
+            self.diag(init, "unsupported", "__init__ without self")
+        known = (set(self.classes) | set(self.functions) |
+                 set(self.globals))
+        shadowed = (set(self.functions) | set(self.globals)) - \
+            set(self.classes)
+        if iargs.args[0].annotation is not None:
+            self.check_evaluated_annotation(
+                init, iargs.args[0].annotation, known,
+                shadowed=shadowed)
+        if init.returns is not None:
+            self.check_evaluated_annotation(
+                init, init.returns, known, shadowed=shadowed)
+        for a in iargs.args[1:]:
+            if a.annotation is not None:
+                # Validated even when the parameter turns out
+                # to be unused; field extraction re-derives the
+                # type for parameters that become fields.
+                self.ann_type(init, a.annotation)
         fields = []
+        field_sources = []
         for s in init.body:
             if isinstance(s, ast.Assign) and len(s.targets) == 1 and \
                     isinstance(s.targets[0], ast.Attribute) and \
@@ -2349,10 +2459,13 @@ class Converter:
                               "field %r assigned twice in __init__"
                               % fname)
                 ftype = None
+                source = None
                 if isinstance(s.value, ast.Name):
                     for a in init.args.args[1:]:
                         if a.arg == s.value.id:
+                            source = a.arg
                             ftype = self.ann_type(init, a.annotation)
+                field_sources.append(source)
                 if ftype is None:
                     ftype = self.literal_type(s.value)
                 if ftype is None or ftype in self.classes:
@@ -2369,6 +2482,18 @@ class Converter:
             else:
                 self.diag(s, "unsupported",
                           "__init__ may only assign self.field = param")
+        # The Ache struct constructor takes the fields in
+        # assignment order, so the parameters must fill them
+        # one-to-one in that order. An unused, repeated,
+        # reordered, or literal-filled parameter would change
+        # the constructor's arity or argument order silently.
+        if field_sources != [a.arg for a in iargs.args[1:]]:
+            self.diag(init, "unsupported",
+                      "__init__ parameters must assign the fields "
+                      "one-to-one in order; unused, repeated, "
+                      "reordered, or literal-filled parameters "
+                      "would change the constructor's arity or "
+                      "argument order")
         self.classes[node.name] = fields
         for m in methods:
             self.methods[(node.name, m.name)] = \

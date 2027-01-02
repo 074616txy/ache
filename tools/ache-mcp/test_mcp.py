@@ -1542,6 +1542,15 @@ def main():
         "    c = C(1)\n"
         "    print(c.m())\n"
         "    print(f(2))\n",
+        # __init__ returning None and a string self annotation
+        # evaluate harmlessly and must keep converting
+        "class C:\n"
+        "    def __init__(self, v: int) -> None:\n"
+        "        self.v = v\n"
+        "    def m(self: \"C\") -> int:\n"
+        "        return self.v\n"
+        "if __name__ == \"__main__\":\n"
+        "    print(C(3).m())\n",
     ]
     for src in py_regressions:
         diff = tool("differential_test",
@@ -1659,6 +1668,56 @@ def main():
          "        return x\n"
          "y = C(1).m()\n"
          "x = 5\n", "unsupported-order"),
+        # the __init__ signature is evaluated at class
+        # definition but discarded by the struct conversion:
+        # defaults, decorators, exotic parameters, and
+        # annotations must not be silently dropped
+        ("class C:\n"
+         "    def __init__(self, v: int = missing):\n"
+         "        self.v = v\n", "unsupported"),
+        ("def s() -> int:\n"
+         "    print(\"s\")\n"
+         "    return 1\n"
+         "class C:\n"
+         "    def __init__(self, v: int = s()):\n"
+         "        self.v = v\n", "unsupported"),
+        ("class C:\n"
+         "    @missing\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n", "unsupported"),
+        ("class C:\n"
+         "    def __init__(self, v: int) -> Missing:\n"
+         "        self.v = v\n", "unsupported-type"),
+        ("class C:\n"
+         "    def __init__(self, v: int, w: Missing):\n"
+         "        self.v = v\n", "unsupported-type"),
+        ("class C:\n"
+         "    def __init__(self, v: int, *, w: int = missing):\n"
+         "        self.v = v\n", "unsupported"),
+        ("class C:\n"
+         "    def __init__(self, v: int, *rest: Missing):\n"
+         "        self.v = v\n", "unsupported"),
+        ("class C:\n"
+         "    def __init__(self: Missing, v: int):\n"
+         "        self.v = v\n", "unsupported-type"),
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def m(self: Missing) -> int:\n"
+         "        return self.v\n", "unsupported-type"),
+        # parameters that do not fill the fields one-to-one
+        # in order would change the constructor's arity or
+        # argument order
+        ("class C:\n"
+         "    def __init__(self, v: int, w: int):\n"
+         "        self.v = v\n", "unsupported"),
+        ("class C:\n"
+         "    def __init__(self, h: int, w: int):\n"
+         "        self.w = w\n"
+         "        self.h = h\n", "unsupported"),
+        ("class C:\n"
+         "    def __init__(self):\n"
+         "        self.v = 1\n", "unsupported"),
     ]
     for code, want_code in py_bad:
         r = tool("convert_library",
