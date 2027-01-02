@@ -4161,8 +4161,8 @@ fn check_type_cycles() {
 }
 
 fn register_structs(prog: int) {
-    collect_generic_names(prog)
     init_gen_bump() // summary tables reset below
+    collect_generic_names(prog)
     // Type names first, so fields and payloads can reference types
     // declared later in the file. Duplicate checks run in declaration
     // order, so the first duplicate reported is unchanged.

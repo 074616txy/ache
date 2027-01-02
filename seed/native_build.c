@@ -6757,8 +6757,8 @@ else {
 }
 }
 void ache_u_register_structs(__attribute__((unused)) int64_t ache_v_prog) {
-(void)(ache_u_collect_generic_names(ache_v_prog));
 (void)(ache_u_init_gen_bump());
+(void)(ache_u_collect_generic_names(ache_v_prog));
 int64_t ache_v_c = ache_arr_get(ache_v_nchild, ache_v_prog); (void)ache_v_c;
 while ((ache_v_c >= 0LL)) {
 if ((((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_c)), "struct") == 0) || (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_c)), "enum") == 0)) && (!ache_u_has_tparams(ache_v_c)))) {
