@@ -7006,7 +7006,7 @@ while IFS='|' read -r name src; do
     printf '%s\n' "$src" >traitbad.ache
     "$tmp/seed" check traitbad.ache >/dev/null
     status=0
-    timeout 30 env -i PATH=/none ./N3 traitbad.ache traitbad.unsupported \
+    timeout 30 env -i PATH=/none ./N3 build traitbad.ache -o traitbad.unsupported \
         </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
     [[ $status == 1 && ! -e traitbad.unsupported && ! -s "$tmp/out" ]]
     grep -Fxq "native subset: $name" "$tmp/err"
