@@ -43,7 +43,11 @@
 // - url_join(base, ref) -> string: Python urljoin, relative
 //   resolution with its scheme tables and quirks (same-scheme refs
 //   resolve as relative, "//host" gains no trailing slash, an
-//   empty ref returns the base verbatim, fragment included). A ref
+//   empty ref returns the base verbatim, fragment included). The
+//   verbatim returns (empty base, empty ref, a different scheme,
+//   an invalid netloc) still apply url_split's sanitization --
+//   leading C0/space stripped, tab/CR/LF deleted -- where Python
+//   returns those inputs untouched. A ref
 //   whose netloc brackets are invalid is returned verbatim, where
 //   Python raises; check with url_split first if that matters.
 // - url_username(netloc) / url_password(netloc) -> string, with
@@ -1014,19 +1018,24 @@ fn url_params_of(path: string) -> string {
 }
 
 fn url_join(base: string, ref: string) -> string {
+    // Every early return below is verbatim apart from the
+    // same sanitization url_split applies (leading C0/space
+    // stripped, tab/CR/LF deleted), so a ref or base that
+    // bypasses resolution cannot smuggle those bytes past
+    // the checks a resolved ref goes through.
     if base == "" {
-        return ref
+        return url_sanitize(ref)
     }
     if ref == "" {
-        return base
+        return url_sanitize(base)
     }
     let b = url_split(base)
     let r = url_split_with(ref, b.scheme, true)
     if !b.ok || !r.ok {
-        return ref
+        return url_sanitize(ref)
     }
     if r.scheme != b.scheme || !url_uses_relative(r.scheme) {
-        return ref
+        return url_sanitize(ref)
     }
     let mut netloc = r.netloc
     if url_uses_netloc(r.scheme) {
