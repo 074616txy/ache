@@ -2985,6 +2985,27 @@ fn die_undefined(name: string) {
     if global_find(name) > globals_visible {
         check_die("global used before initialization", name)
     }
+    // A defined name in value position is not undefined: say
+    // what it is. The same wording serves reads and assignment
+    // targets, neither of which can use these as values.
+    if fn_find(name) > 0 {
+        check_die("function is not a value:", name)
+    }
+    if is_struct(name) {
+        check_die("struct is not a value:", name)
+    }
+    if is_enum(name) {
+        check_die("enum is not a value:", name)
+    }
+    if trait_find(name) > 0 {
+        check_die("trait is not a value:", name)
+    }
+    if is_reserved(name) {
+        check_die("builtin is not a value:", name)
+    }
+    if is_reserved_type_name(name) || is_reserved_word(name) {
+        check_die("type name is not a value:", name)
+    }
     check_die("undefined name", name)
 }
 
@@ -3068,6 +3089,22 @@ fn scalar_ty_name(ty: int) -> string {
         return "string"
     }
     return "?"
+}
+
+// The operand type a unary diagnostic should quote: the named
+// type when the expression has one (a struct, an Option), else
+// the scalar or array spelling of its tag. Quoting the operator
+// itself ("! needs a bool operand, not '!'") named the one token
+// that was never in question.
+fn operand_ty_name(idx: int, ty: int) -> string {
+    let named = expr_type_name(idx)
+    if named != "" {
+        return named
+    }
+    if is_array_ty(ty) {
+        return "[" + scalar_ty_name(array_elem_ty(ty)) + "]"
+    }
+    return scalar_ty_name(ty)
 }
 
 fn opt_payload_ty(sp: string, which: int) -> int {
@@ -7637,13 +7674,16 @@ fn check_expr_inner(idx: int) {
         let t = infer(nchild[idx])
         if t != 5 {
             if ntext[idx] == "!" && t != 2 {
-                check_die("! needs a bool operand, not", "!")
+                check_die("! needs a bool operand, not",
+                          operand_ty_name(nchild[idx], t))
             }
             if ntext[idx] == "~" && t != 0 {
-                check_die("~ needs an int operand, not", "~")
+                check_die("~ needs an int operand, not",
+                          operand_ty_name(nchild[idx], t))
             }
             if ntext[idx] == "-" && t != 0 && t != 1 {
-                check_die("unary - needs a number, not", "-")
+                check_die("unary - needs a number, not",
+                          operand_ty_name(nchild[idx], t))
             }
         }
         return
@@ -7713,7 +7753,8 @@ fn check_expr_inner(idx: int) {
         }
         let t = infer(nchild[idx])
         if t != 14 && t != 15 {
-            check_die("? needs an Option or Result operand, not", "?")
+            check_die("? needs an Option or Result operand, not",
+                      operand_ty_name(nchild[idx], t))
         }
         if cur_ret_ty != t {
             if t == 14 {
@@ -7730,7 +7771,12 @@ fn check_expr_inner(idx: int) {
             }
         }
         if opt_payload_ty(got, 0) == 5 {
-            check_die("? needs a fully known Option or Result type, not", "?")
+            let mut shown = got
+            if shown == "" {
+                shown = "?"
+            }
+            check_die("? needs a fully known Option or Result type, not",
+                      shown)
         }
         return
     }
@@ -9439,7 +9485,11 @@ fn check_program(prog: int) {
             }
             if ntext[c] == "main" && ret != 4 && ret != 0 {
                 check_node = c
-                check_die("main must return int or nothing, not", ntext[c])
+                let mut shown = ret_name
+                if shown == "" {
+                    shown = ntext[c]
+                }
+                check_die("main must return int or nothing, not", shown)
             }
             push(fn_name, ntext[c])
             push(fn_arity_tab, ar)

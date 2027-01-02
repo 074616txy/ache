@@ -6862,7 +6862,7 @@ status=0
 timeout 30 env -i PATH=/none ./N3 build optbad.ache -o optbad.unsupported \
     </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
 [[ $status == 1 && ! -e optbad.unsupported && ! -s "$tmp/out" ]]
-grep -Fxq "error 1:29: ? needs an Option or Result operand, not '?'" "$tmp/err"
+grep -Fxq "error 1:29: ? needs an Option or Result operand, not 'int'" "$tmp/err"
 echo "PASS native option result"
 # More than six parameters: arguments past the sixth travel on
 # the stack (pushed right to left, one pad slot when their count
@@ -7353,7 +7353,7 @@ deadfn-rej-global-order|error 1:13: global used before initialization 'early'|le
 deadfn-rej-no-main|error: program needs exactly one main|fn dead() -> int { return 1 }
 deadfn-rej-dup-main|error 1:27: duplicate function 'main'|fn main() { print(1) } fn main() { print(2) }
 deadfn-rej-main-params|error 1:4: main takes no arguments 'main'|fn main(x: int) { print(x) }
-deadfn-rej-main-type|error 1:4: main must return int or nothing, not 'main'|fn main() -> string { return "x" }
+deadfn-rej-main-type|error 1:4: main must return int or nothing, not 'string'|fn main() -> string { return "x" }
 EOF
 echo "PASS native dead-function diagnostics"
 # Dead Option / [bool] / [float] functions are legal now: they
