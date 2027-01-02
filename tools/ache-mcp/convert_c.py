@@ -3041,21 +3041,37 @@ class Converter:
         self.out.append("")
 
     def _collect_assigned(self, e, out):
+        # Names whose binding must be mutable: a parameter
+        # assigned directly, or through a field/index of it
+        # (struct parameters are immutable bindings in Ache
+        # until shadowed with let mut, like scalar ones).
+        def root(node):
+            while isinstance(node, dict) and node.get(
+                    "kind") in ("field", "index"):
+                node = node["base"]
+            if isinstance(node, dict) and node.get(
+                    "kind") == "ident":
+                return node["name"]
+            return None
+
         if isinstance(e, dict):
-            if e.get("kind") == "assign" \
-                    and e["target"].get("kind") == "ident":
-                out.add(e["target"]["name"])
+            if e.get("kind") == "assign":
+                name = root(e["target"])
+                if name is not None:
+                    out.add(name)
             if e.get("kind") in ("unary", "postfix") \
-                    and e.get("op") in ("++", "--") \
-                    and e["operand"].get("kind") == "ident":
-                out.add(e["operand"]["name"])
+                    and e.get("op") in ("++", "--"):
+                name = root(e["operand"])
+                if name is not None:
+                    out.add(name)
             if e.get("kind") == "call" \
                     and e["func"].get("name") in (
                         "strcpy", "strcat", "strncpy", "strncat",
                         "sprintf", "snprintf") \
-                    and e["args"] \
-                    and e["args"][0].get("kind") == "ident":
-                out.add(e["args"][0]["name"])
+                    and e["args"]:
+                name = root(e["args"][0])
+                if name is not None:
+                    out.add(name)
             for v in e.values():
                 self._collect_assigned(v, out)
         elif isinstance(e, (list, tuple)):

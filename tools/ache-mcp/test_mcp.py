@@ -941,6 +941,15 @@ def main():
          "int main(void) { printf(\"%d %d\\n\", "
          "abs(INT_MIN), abs(-5)); return 0; }\n",
          "-2147483648 5\n"),
+        ("struct-param-mutate",
+         "#include <stdio.h>\n#include <string.h>\n"
+         "struct P { int x; char buf[16]; };\n"
+         "void f(struct P p) { p.x = 9; p.x++; "
+         "p.buf[0] = 88; printf(\"%d %s\\n\", p.x, p.buf); }\n"
+         "int main(void) { struct P p; p.x = 1; "
+         "strcpy(p.buf, \"hi\"); f(p); "
+         "printf(\"%d %s\\n\", p.x, p.buf); return 0; }\n",
+         "10 Xi\n1 hi\n"),
         ("switch-shadow",
          "#include <stdio.h>\n"
          "int main(void) { int x = 1; switch (2) { "
