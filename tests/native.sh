@@ -35,6 +35,14 @@ trap 'rc=$?; rm -rf -- "$tmp" || true; exit "$rc"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# PASS manifest guard: a deleted PASS group or corpus
+# entry fails here instead of silently shrinking the
+# suite; the runtime half at the end requires every
+# required PASS line to have actually been printed.
+. "$root/tests/pass-manifest.sh"
+PASS_MANIFEST_LOG="$tmp/pass-manifest.log"
+: > "$PASS_MANIFEST_LOG"
+pass_manifest_static "$root" || exit 1
 w=$tmp/work
 mkdir "$w"
 # The entry marker must occur exactly once, with main right
@@ -115,6 +123,8 @@ timeout 180 "$tmp/native-runner" "$root" "$tmp/seed" "$tmp/native-proc" \
 cat "$tmp/native-runner.out"
 grep -Fxq 'PASS tests/native.ache shadow checks' "$tmp/native-runner.out" \
     || { echo "FAIL tests/native.ache (no PASS line)"; exit 1; }
+pass_manifest_runtime "$root" tests/native.ache \
+    "$tmp/native-runner.out" || exit 1
 # Optional translation validation: Z3 obligations over decoded
 # integer codegen templates (branches, constant folding, shifts,
 # checked division/modulo), each with a negative control. Skips
@@ -7250,4 +7260,6 @@ for frag in lower.ache cli.ache module.ache driver.ache; do
     [[ $status == 1 && ! -s "$tmp/actual.out" && ! -e "$frag.bin" ]]
 done
 echo "PASS native compiler sources match seed"
+pass_manifest_runtime "$root" tests/native.sh \
+    "$PASS_MANIFEST_LOG" || exit 1
 echo "ALL NATIVE TESTS PASS"

@@ -34,6 +34,14 @@ trap 'rc=$?; kill $(jobs -p) 2>/dev/null || true; rm -rf -- "$T" || true; exit "
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# PASS manifest guard: a deleted PASS group or corpus
+# entry fails here instead of silently shrinking the
+# suite; the runtime half at the end requires every
+# required PASS line to have actually been printed.
+. tests/pass-manifest.sh
+PASS_MANIFEST_LOG="$T/pass-manifest.log"
+: > "$PASS_MANIFEST_LOG"
+pass_manifest_static . || exit 1
 # A hang is a failure, not a slow pass. timeout is GNU coreutils;
 # where it is absent (stock macOS) the checks simply run unwrapped.
 TO=""
@@ -93,6 +101,8 @@ $TO "$T/ache-test-runner" . "$SEED" "$T/run-proc" \
 cat "$T/ache-test-runner.out"
 grep -Fxq 'PASS tests/run.ache shadow checks' "$T/ache-test-runner.out" \
     || { echo "FAIL tests/run.ache (no PASS line)"; exit 1; }
+pass_manifest_runtime . tests/run.ache "$T/ache-test-runner.out" \
+    || exit 1
 # Shadow platform-real suite: tests/platform-real.ache
 # reimplements host detection, target selection, probe
 # cross-builds and, on a matching host, probe execution
@@ -17802,4 +17812,5 @@ case "$start" in
 esac
 cmp "$T/ache-self" "$T/ache-self2" || { echo "FAIL self-compile not a fixed point"; exit 1; }
 
+pass_manifest_runtime . tests/run.sh "$PASS_MANIFEST_LOG" || exit 1
 echo "ALL TESTS PASS"
