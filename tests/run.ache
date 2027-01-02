@@ -4075,6 +4075,18 @@ fn check_diff_generics() {
     // reports at the call, not at the return type.
     diag_golden("generics-explicit", "5:18",
         "fn id[T](x: T) -> T {\n    return x\n}\nfn main() {\n    print(id[int](\"s\"))\n}\n")
+    // An explicit type argument naming nothing is an
+    // unknown type at the argument, not a non-scalar
+    // type and not a trait-bound failure; a known
+    // struct argument keeps the scalar report.
+    diag_golden("generics-unknown-arg", "5:14",
+        "fn id[T](x: T) -> T {\n    return x\n}\nfn main() {\n    print(id[Nope](2))\n}\n")
+    diag_golden("generics-unknown-bound-arg", "8:16",
+        "trait Show {\n    fn show(self: Self) -> string\n}\nfn show[T: Show](x: T) -> string {\n    return x.show()\n}\nfn main() {\n    print(show[Nope](42))\n}\n")
+    diag_golden("generics-unknown-decl-arg", "5:16",
+        "struct Box[T] {\n    v: T\n}\nfn main() {\n    let b: Box[Nope] = Box(1)\n}\n")
+    diag_golden("generics-known-nonscalar-arg", "8:16",
+        "struct P {\n    x: int\n}\nfn id[T](x: T) -> T {\n    return x\n}\nfn main() {\n    print(id[P](2))\n}\n")
     let nonscalar = [
         "struct P { x: int } struct Box[T] { v: T } fn main() { let b = Box(P(1)); print(b.v.x) }\n",
         "struct Box[T] { v: T } fn main() { let b = Box([1, 2]); print(len(b.v)) }\n",
