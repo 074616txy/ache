@@ -479,6 +479,21 @@ class Converter:
                       "unsupported expression: %s" % type(node).__name__)
         return m(node, env)
 
+    def check_string_literal(self, node, s):
+        """Refuse string literals Ache cannot represent.
+        A lone surrogate (e.g. '\\ud800') would otherwise be
+        copied into the generated code, which then cannot
+        even be encoded as UTF-8."""
+        if "\x00" in s:
+            self.diag(node, "unsupported",
+                      "string literal containing NUL cannot be "
+                      "represented in an Ache string")
+        if any(0xD800 <= ord(c) <= 0xDFFF for c in s):
+            self.diag(node, "unsupported",
+                      "string literal containing a lone "
+                      "surrogate cannot be represented in an "
+                      "Ache string")
+
     def e_Constant(self, node, env):
         v = node.value
         if isinstance(v, bool):
@@ -495,10 +510,7 @@ class Converter:
                           "float literal %r not supported" % r)
             return r if "." in r else r + ".0"
         if isinstance(v, str):
-            if "\x00" in v:
-                self.diag(node, "unsupported",
-                          "string literal containing NUL cannot be "
-                          "represented in an Ache string")
+            self.check_string_literal(node, v)
             return ache_str(v)
         self.diag(node, "unsupported", "unsupported constant %r" % (v,))
 
@@ -900,9 +912,7 @@ class Converter:
         for v in node.values:
             if isinstance(v, ast.Constant):
                 if v.value:
-                    if "\x00" in str(v.value):
-                        self.diag(node, "unsupported",
-                                  "f-string containing NUL")
+                    self.check_string_literal(node, str(v.value))
                     parts.append(ache_str(str(v.value)))
             elif isinstance(v, ast.FormattedValue):
                 if v.format_spec is not None:
@@ -1074,10 +1084,17 @@ class Converter:
             t = self.type_hint(args[0], env)
             if t not in (None, "int"):
                 self.diag(node, "type-mismatch", "chr needs an int")
-            if self.const_int(args[0]) == 0:
+            const_n = self.const_int(args[0])
+            if const_n == 0:
                 self.diag(node, "unsupported",
                           "chr(0) cannot be represented in an "
-                          "Ache string")
+                          "Ache string (NUL)")
+            if const_n is not None and \
+                    0xD800 <= const_n <= 0xDFFF:
+                self.diag(node, "unsupported",
+                          "chr() of a surrogate codepoint "
+                          "cannot be represented in an Ache "
+                          "string")
             # Ache chr is one byte; Python chr is a codepoint.
             return "%s(%s)" % (self.helper("chr"),
                                self.expr(args[0], env))
@@ -2429,9 +2446,20 @@ class Converter:
         ],
         "chr": [
             "fn __py_chr(n: int) -> string {",
-            "    if n < 1 || n > 1114111 || "
-            "(n >= 55296 && n <= 57343) {",
-            "        __py_trap(\"chr() arg not in range\")",
+            # 0 and surrogates are valid Python chr() results
+            # that an Ache string cannot hold; say so instead
+            # of claiming the argument is out of range.
+            "    if n == 0 {",
+            "        __py_trap(\"chr(0) cannot be represented "
+            "in an Ache string (NUL)\")",
+            "    }",
+            "    if n >= 55296 && n <= 57343 {",
+            "        __py_trap(\"chr() of a surrogate codepoint "
+            "cannot be represented in an Ache string\")",
+            "    }",
+            "    if n < 0 || n > 1114111 {",
+            "        __py_trap(\"chr() arg not in "
+            "range(0x110000)\")",
             "    }",
             "    if n < 128 {",
             "        return chr(n)",
@@ -2968,12 +2996,16 @@ class Converter:
             "byte_at(t, i + 1) <= 57 {",
             "            prev_digit = false",
             "        } else {",
-            "            __py_trap(\"invalid literal for int()\")",
+            "            __py_trap(\"invalid literal for int() "
+            "(only ASCII digits are converted; Unicode "
+            "decimal digits are not supported)\")",
             "        }",
             "        i += 1",
             "    }",
             "    if digits == 0 {",
-            "        __py_trap(\"invalid literal for int()\")",
+            "        __py_trap(\"invalid literal for int() "
+            "(only ASCII digits are converted; Unicode "
+            "decimal digits are not supported)\")",
             "    }",
             "    return parse_int(out)",
             "}",
@@ -3015,7 +3047,9 @@ class Converter:
             "            base = 10",
             "            if i + 1 < len(t) && byte_at(t, i) == 48 "
             "&& byte_at(t, i + 1) != 95 {",
-            "                __py_trap(\"invalid literal for int()\")",
+            "                __py_trap(\"invalid literal for int() "
+            "(only ASCII digits are converted; Unicode "
+            "decimal digits are not supported)\")",
             "            }",
             "        }",
             "    } else if prefix == base {",
@@ -3029,10 +3063,14 @@ class Converter:
             "        let b = byte_at(t, i)",
             "        if b == 95 {",
             "            if !prev_digit && !first {",
-            "                __py_trap(\"invalid literal for int()\")",
+            "                __py_trap(\"invalid literal for int() "
+            "(only ASCII digits are converted; Unicode "
+            "decimal digits are not supported)\")",
             "            }",
             "            if i + 1 >= len(t) {",
-            "                __py_trap(\"invalid literal for int()\")",
+            "                __py_trap(\"invalid literal for int() "
+            "(only ASCII digits are converted; Unicode "
+            "decimal digits are not supported)\")",
             "            }",
             "            prev_digit = false",
             "            i += 1",
@@ -3049,7 +3087,9 @@ class Converter:
             "            d = b - 55",
             "        }",
             "        if d < 0 || d >= base {",
-            "            __py_trap(\"invalid literal for int()\")",
+            "            __py_trap(\"invalid literal for int() "
+            "(only ASCII digits are converted; Unicode "
+            "decimal digits are not supported)\")",
             "        }",
             "        if acc < ((0 - 9223372036854775807 - 1) + d) "
             "/ base {",
@@ -3062,7 +3102,9 @@ class Converter:
             "        i += 1",
             "    }",
             "    if digits == 0 || !prev_digit {",
-            "        __py_trap(\"invalid literal for int()\")",
+            "        __py_trap(\"invalid literal for int() "
+            "(only ASCII digits are converted; Unicode "
+            "decimal digits are not supported)\")",
             "    }",
             "    if neg {",
             "        return acc",
@@ -3121,7 +3163,9 @@ class Converter:
             "        }",
             "    }",
             "    if digits == 0 {",
-            "        __py_trap(\"could not convert string to float\")",
+            "        __py_trap(\"could not convert string "
+            "to float (only ASCII digits are converted; "
+            "Unicode decimal digits are not supported)\")",
             "    }",
             "    if i < len(t) && (byte_at(t, i) == 101 || "
             "byte_at(t, i) == 69) {",
@@ -3146,17 +3190,21 @@ class Converter:
             "                eprev = false",
             "            } else {",
             "                __py_trap(\"could not convert string "
-            "to float\")",
+            "to float (only ASCII digits are converted; "
+            "Unicode decimal digits are not supported)\")",
             "            }",
             "            i += 1",
             "        }",
             "        if edigits == 0 {",
             "            __py_trap(\"could not convert string "
-            "to float\")",
+            "to float (only ASCII digits are converted; "
+            "Unicode decimal digits are not supported)\")",
             "        }",
             "    }",
             "    if i != len(t) {",
-            "        __py_trap(\"could not convert string to float\")",
+            "        __py_trap(\"could not convert string "
+            "to float (only ASCII digits are converted; "
+            "Unicode decimal digits are not supported)\")",
             "    }",
             "    return parse_float(out)",
             "}",

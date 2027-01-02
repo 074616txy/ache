@@ -1160,6 +1160,14 @@ def main():
          "    print(\"\\u00df\".upper())\n", "unsupported"),
         ("if __name__ == \"__main__\":\n"
          "    print(\"\\u0130\".lower())\n", "unsupported"),
+        # lone surrogates cannot be represented (and would
+        # make the generated code unencodable as UTF-8)
+        ("s = \"\\ud800\"\n", "unsupported"),
+        ("if __name__ == \"__main__\":\n"
+         "    x = 1\n"
+         "    print(f\"\\ud800{x}\")\n", "unsupported"),
+        ("if __name__ == \"__main__\":\n"
+         "    print(chr(55296))\n", "unsupported"),
         ("if __name__ == \"__main__\":\n"
          "    print(\"hi\".split(\"\"))\n", "empty-separator"),
         ("if __name__ == \"__main__\":\n"
@@ -1202,6 +1210,34 @@ def main():
     ran = tool("run_ache", {"code": conv["ache_code"]})
     assert ran["rc"] != 0 and "non-ASCII" in ran["stderr"], ran
     print("PASS python non-ASCII upper traps")
+
+    # chr(0)/chr(surrogate) through a variable trap with a
+    # message saying the result cannot be represented, not
+    # that the argument is out of range; int()/float() of
+    # Unicode decimal digits trap saying only ASCII digits
+    # are converted (Python accepts them).
+    for code, want in [
+            ("if __name__ == \"__main__\":\n"
+             "    n = 0\n"
+             "    print(chr(n))\n", "chr(0) cannot be represented"),
+            ("if __name__ == \"__main__\":\n"
+             "    n = 55296\n"
+             "    print(chr(n))\n", "surrogate codepoint"),
+            ("if __name__ == \"__main__\":\n"
+             "    n = 1114112\n"
+             "    print(chr(n))\n", "arg not in range(0x110000)"),
+            ("if __name__ == \"__main__\":\n"
+             "    print(int(\"\\u0663\"))\n",
+             "only ASCII digits are converted"),
+            ("if __name__ == \"__main__\":\n"
+             "    print(float(\"\\u0663.5\"))\n",
+             "only ASCII digits are converted")]:
+        conv = tool("convert_library",
+                    {"language": "python", "code": code})
+        assert conv["ok"], conv
+        ran = tool("run_ache", {"code": conv["ache_code"]})
+        assert ran["rc"] != 0 and want in ran["stderr"], (want, ran)
+    print("PASS python chr/int/float trap messages")
 
     hello = 'fn main() {\nprint("hi")\n}\n'
     assert tool("check_ache", {"code": hello})["ok"]
