@@ -51,6 +51,21 @@ let mut json_arena_next = [-1]
 let mut json_arena_count = [0]
 let mut json_arena_parent = [-1]
 let mut json_arena_indexed = [0]
+// Union-find links for the cycle check in json_attachable: a
+// parentless child can only form a cycle when it is the root of
+// the parent's tree, so attachable needs root(parent), not a walk
+// over every ancestor (which made building a deep chain downward
+// quadratic in depth). json_arena_dsu[x] is x's representative
+// link (-1 at a root), path-compressed by json_find_root. Links
+// are only valid in the epoch they were written: json_overwrite
+// orphans/adopts whole subtrees, and a compressed link from deep
+// inside an orphaned subtree would otherwise keep pointing into
+// the old tree. Overwrite bumps json_dsu_epoch, after which a
+// stale link falls back to the structural parent pointer and is
+// rewritten on the next find. Plain attaches do not bump it.
+let mut json_arena_dsu = [-1]
+let mut json_arena_dsu_epoch = [0]
+let mut json_dsu_epoch = 0
 
 // Parser state.
 let mut json_src = ""
@@ -96,6 +111,9 @@ fn json_reset() {
     clear(json_arena_count)
     clear(json_arena_parent)
     clear(json_arena_indexed)
+    clear(json_arena_dsu)
+    clear(json_arena_dsu_epoch)
+    json_dsu_epoch = 0
     push(json_arena_kind, 0)
     push(json_arena_int, 0)
     push(json_arena_text, "")
@@ -106,6 +124,8 @@ fn json_reset() {
     push(json_arena_count, 0)
     push(json_arena_parent, -1)
     push(json_arena_indexed, 0)
+    push(json_arena_dsu, -1)
+    push(json_arena_dsu_epoch, 0)
 }
 
 fn json_node(kind: int) -> int {
@@ -119,6 +139,8 @@ fn json_node(kind: int) -> int {
     push(json_arena_count, 0)
     push(json_arena_parent, -1)
     push(json_arena_indexed, 0)
+    push(json_arena_dsu, -1)
+    push(json_arena_dsu_epoch, json_dsu_epoch)
     return len(json_arena_kind) - 1
 }
 
@@ -169,28 +191,53 @@ fn json_valid(node: int) -> bool {
     return node > 0 && node < len(json_arena_kind)
 }
 
+fn json_dsu_link(node: int) -> int {
+    // Effective link: the union-find link when written in the
+    // current epoch, else the structural parent (always correct).
+    if json_arena_dsu_epoch[node] == json_dsu_epoch {
+        return json_arena_dsu[node]
+    }
+    return json_arena_parent[node]
+}
+
+fn json_find_root(node: int) -> int {
+    let mut root = node
+    while json_dsu_link(root) != -1 {
+        root = json_dsu_link(root)
+    }
+    // Path compression, second walk; no allocation.
+    let mut cur = node
+    while cur != root {
+        let nxt = json_dsu_link(cur)
+        json_arena_dsu[cur] = root
+        json_arena_dsu_epoch[cur] = json_dsu_epoch
+        cur = nxt
+    }
+    json_arena_dsu[root] = -1
+    json_arena_dsu_epoch[root] = json_dsu_epoch
+    return root
+}
+
 fn json_attachable(parent: int, child: int) -> bool {
     // A node has exactly one parent. Re-attaching a node would
     // truncate its old sibling chain, and attaching an ancestor
-    // under its own descendant would make a cycle.
+    // under its own descendant would make a cycle. A parentless
+    // child is an ancestor of parent only when it is the root of
+    // parent's tree (every other ancestor has a parent), so the
+    // cycle check is one root lookup.
     if !json_valid(parent) || !json_valid(child) {
         return false
     }
     if json_arena_parent[child] != -1 {
         return false
     }
-    let mut cur = parent
-    while cur != -1 {
-        if cur == child {
-            return false
-        }
-        cur = json_arena_parent[cur]
-    }
-    return true
+    return json_find_root(parent) != child
 }
 
 fn json_append(parent: int, child: int) {
     json_arena_parent[child] = parent
+    json_arena_dsu[child] = parent
+    json_arena_dsu_epoch[child] = json_dsu_epoch
     json_arena_next[child] = -1
     if json_arena_first[parent] == -1 {
         json_arena_first[parent] = child
@@ -217,6 +264,10 @@ fn json_overwrite(dst: int, src: int) {
     // detach its roots and drop their member-index entries, or a
     // lookup for an old key would still resolve to the orphan and
     // the indexed count would claim the new children are indexed.
+    // Orphaning/adopting subtrees also invalidates every cached
+    // union-find link (see json_arena_dsu); bump the epoch so the
+    // next find falls back to structural parents.
+    json_dsu_epoch = json_dsu_epoch + 1
     let mut old = json_arena_first[dst]
     while old != -1 {
         let nxt = json_arena_next[old]

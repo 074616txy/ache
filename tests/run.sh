@@ -7135,6 +7135,59 @@ invalid literal
 xy
 EOF
 diff "$T/ache-json-api.expected" "$T/ache-json-api.out" || { echo "FAIL json api"; exit 1; }
+# Building a deep chain downward must stay near-linear: the
+# cycle check in json_attachable is a union-find root lookup,
+# not a walk over every ancestor (which made this quadratic in
+# depth). The orphan half pins overwrite invalidation: a subtree
+# orphaned by json_set overwrite can be re-attached legally,
+# and cycle attempts through it are still refused.
+cat std/json.ache > "$T/ache-json-deepchain.ache"
+cat >> "$T/ache-json-deepchain.ache" <<'DEEPCHAIN'
+
+fn main() {
+    let root = json_new_array()
+    let mut tip = root
+    let mut i = 0
+    while i < 20000 {
+        let next = json_new_array()
+        json_push(tip, next)
+        tip = next
+        i = i + 1
+    }
+    print(json_push(tip, root))
+    print(json_push(tip, tip))
+    let mut depth = 0
+    let mut cur = root
+    while json_first_child(cur) != -1 {
+        cur = json_first_child(cur)
+        depth = depth + 1
+    }
+    print(depth)
+    json_push(tip, json_new_int(7))
+    print(json_int(json_first_child(tip)))
+    let holder = json_new_object()
+    let inner = json_new_array()
+    let leaf = json_new_array()
+    json_push(leaf, json_new_int(1))
+    json_push(inner, leaf)
+    json_set(holder, "a", inner)
+    let orphan = json_first_child(json_get(holder, "a"))
+    json_set(holder, "a", json_new_int(2))
+    print(json_stringify(holder))
+    let wrap = json_new_array()
+    print(json_push(wrap, orphan))
+    print(json_stringify(wrap))
+    print(json_push(json_first_child(orphan), wrap))
+    print(json_push(json_first_child(orphan), orphan))
+}
+DEEPCHAIN
+"$SEED" build "$T/ache-json-deepchain.ache" -o "$T/ache-json-deepchain"
+"$T/ache-json-deepchain" > "$T/ache-json-deepchain.out" \
+    || { echo "FAIL json deepchain run"; exit 1; }
+printf '0\n0\n20000\n7\n{"a":2}\n1\n[[1]]\n0\n0\n' \
+    > "$T/ache-json-deepchain.want"
+diff "$T/ache-json-deepchain.want" "$T/ache-json-deepchain.out" \
+    || { echo "FAIL json deepchain output"; exit 1; }
 # The oracle is tests/jsonoracle.ache: pinned json.dumps
 # vectors plus the hand-pinned divergences and error
 # offsets, compared against the driver above case by
