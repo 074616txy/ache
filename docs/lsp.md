@@ -6,7 +6,9 @@ gives you:
 - diagnostics from `ache check`, refreshed on open/change/save
 - hover for builtins, keywords, and top-level declarations
 - document symbols for `fn` / `struct` / `enum` / `trait` /
-  `impl` / top-level `let` declarations (including `pub`)
+  `impl` / top-level `let` declarations (including `pub`
+  and indented), plus `fn` methods inside `trait` / `impl`
+  bodies
 - formatting through `tools/fmt.ache`
 
 It is a single Python 3 script with no dependencies. It finds the
