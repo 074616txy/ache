@@ -13082,26 +13082,27 @@ pe = u32(0x3C)
 eq("PE signature", d[pe:pe+4], b"PE\0\0")
 coff = pe + 4
 eq("Machine", u16(coff), 0x8664)
-eq("NumberOfSections", u16(coff + 2), 2)
+eq("NumberOfSections", u16(coff + 2), 3)
 opt = pe + 24
 eq("Magic", u16(opt), 0x20B)
 eq("AddressOfEntryPoint", u32(opt + 16), 0x1000)
 dirs = [(u32(opt + 112 + 8*i), u32(opt + 116 + 8*i))
         for i in range(16)]
 for i in range(16):
-    if i not in (1, 5, 12):
+    if i not in (1, 3, 5, 12):
         eq(f"data directory {i}", dirs[i], (0, 0))
 secs = []
-for i in range(2):
+for i in range(3):
     s = opt + 240 + 40 * i
     name = d[s:s+8].split(b"\0")[0].decode("ascii", "strict")
     secs.append(dict(name=name, vsize=u32(s+8), va=u32(s+12),
                      raw=u32(s+16), ptr=u32(s+20),
                      chars=u32(s+36)))
 eq("section names", [s["name"] for s in secs],
-   [".text", ".data"])
-text, data_sec = secs
+   [".text", ".pdata", ".data"])
+text, pdata, data_sec = secs
 eq(".text characteristics", text["chars"], 0x60000020)
+eq(".pdata characteristics", pdata["chars"], 0x40000040)
 eq(".data characteristics", data_sec["chars"], 0xC0000040)
 eq("SizeOfUninitializedData", u32(opt + 12), 16777216)
 arena_tail = data_sec["vsize"] - data_sec["raw"]
@@ -13109,8 +13110,16 @@ if not 16777216 - 512 < arena_tail <= 16777216:
     fail(f".data zero-fill tail {arena_tail} is not the 16 MiB arena")
 def align_up(v, a):
     return (v + a - 1) // a * a
-eq(".data VA", data_sec["va"],
+eq(".pdata VA", pdata["va"],
    align_up(text["va"] + text["vsize"], 0x1000))
+eq(".pdata raw pointer", pdata["ptr"],
+   text["ptr"] + text["raw"])
+eq(".data VA", data_sec["va"],
+   align_up(pdata["va"] + pdata["vsize"], 0x1000))
+eq(".data raw pointer", data_sec["ptr"],
+   pdata["ptr"] + pdata["raw"])
+eq("SizeOfInitializedData", u32(opt + 8),
+   pdata["raw"] + data_sec["raw"])
 eq("SizeOfImage", u32(opt + 56),
    data_sec["va"] + align_up(data_sec["vsize"], 0x1000))
 eq("file size (no overlay)", len(d),
@@ -13167,12 +13176,77 @@ if b"hello, windows" in text_bytes:
     fail("greeting leaked into .text")
 if b"three" in text_bytes:
     fail("string literal leaked into .text")
-# Entry stub: sub rsp, 40 then GetStdHandle(-11) through
-# the IAT, and an ExitProcess call through the IAT exists.
-eq("entry sub rsp,40", text_bytes[:4],
-   bytes([0x48, 0x83, 0xEC, 0x28]))
-eq("entry mov ecx,-11", text_bytes[4:9],
+# Entry stub: push rbp; mov rbp, rsp; sub rsp, 48, then
+# GetStdHandle(-11) through the IAT, and an ExitProcess
+# call through the IAT exists.
+eq("entry prolog", text_bytes[:8],
+   bytes([0x55, 0x48, 0x89, 0xE5,
+          0x48, 0x83, 0xEC, 0x30]))
+eq("entry mov ecx,-11", text_bytes[8:13],
    bytes([0xB9, 0xF5, 0xFF, 0xFF, 0xFF]))
+# No frame in this fixture exceeds one page, so the
+# stack-probe sequence must not appear.
+if bytes([0x4C, 0x8D, 0x9C, 0x24]) in text_bytes:
+    fail("stack probe in small-frame fixture")
+# Exception directory: the RUNTIME_FUNCTION table in
+# .pdata, entries sorted and non-overlapping inside
+# .text, each pointing at a version-1 UNWIND_INFO blob
+# in .pdata whose codes decode to known operations in
+# descending prolog-offset order.
+exc_rva, exc_size = dirs[3]
+eq("exception directory RVA", exc_rva, pdata["va"])
+if exc_size == 0 or exc_size % 12 != 0:
+    fail(f"exception directory size {exc_size}")
+entries = []
+for i in range(exc_size // 12):
+    b, e, u = struct.unpack_from(
+        "<III", d, rva_off(exc_rva) + 12 * i)
+    entries.append((b, e, u))
+if len(entries) < 30:
+    fail(f"too few unwind entries: {len(entries)}")
+eq("first unwind entry is the entry stub",
+   entries[0][0], u32(opt + 16))
+prev_end = text["va"]
+for b, e, u in entries:
+    if not text["va"] <= b < e <= \
+            text["va"] + text["vsize"]:
+        fail(f"unwind range {b:#x}..{e:#x} outside .text")
+    if b < prev_end:
+        fail("unwind entries overlap or out of order")
+    prev_end = e
+    if not pdata["va"] + exc_size <= u < \
+            pdata["va"] + pdata["vsize"]:
+        fail(f"unwind info {u:#x} outside .pdata blobs")
+    uo = rva_off(u)
+    eq("unwind version/flags", d[uo], 1)
+    prolog, count, frame = d[uo + 1], d[uo + 2], d[uo + 3]
+    if prolog == 0 or count == 0:
+        fail("empty unwind prolog or codes")
+    if (frame & 15) not in (0, 5) or frame >> 4 > 15:
+        fail(f"bad frame register byte {frame:#x}")
+    codes = [u16(uo + 4 + 2 * j) for j in range(count)]
+    offs = []
+    j = 0
+    while j < count:
+        op = (codes[j] >> 8) & 15
+        if op not in (0, 1, 2, 3):
+            fail(f"unknown unwind op {op}")
+        offs.append(codes[j] & 0xFF)
+        j += 1
+        if op == 1:
+            j += 1 + ((codes[j - 1] >> 12) & 1)
+    if offs != sorted(offs, reverse=True):
+        fail(f"unwind codes not descending: {offs}")
+    if offs[0] > prolog:
+        fail("unwind code past prolog")
+# The entry stub entry: alloc 48, set frame register,
+# push rbp; frame offset 48 / 16 = 3.
+uo = rva_off(entries[0][2])
+eq("entry unwind prolog", d[uo + 1], 8)
+eq("entry unwind frame byte", d[uo + 3], (3 << 4) | 5)
+eq("entry unwind codes",
+   [u16(uo + 4 + 2 * j) for j in range(d[uo + 2])],
+   [0x5208, 0x0304, 0x5001])
 calls = []
 for i in range(len(text_bytes) - 6):
     if text_bytes[i] == 0xFF and text_bytes[i+1] == 0x15:
@@ -13184,6 +13258,125 @@ for slot in range(3):
 PYEOF
 else
     echo "SKIP win structural (python3 not found)"
+fi
+# Large frames: 512 locals make a 4096-byte frame (one
+# page, no probe), 514 locals 4112 bytes (probe), and
+# 1536 locals 12288 bytes (probe plus UWOP_ALLOC_LARGE
+# and rbp biased to rsp + 240, the frame-offset cap).
+for n in 512 514 1536; do
+    {
+        echo 'fn big() -> int {'
+        i=0
+        while [ $i -lt $n ]; do
+            echo "    let x$i = $i"
+            i=$((i + 1))
+        done
+        echo "    return x0 + x$((n - 1))"
+        echo '}'
+        echo 'fn main() { print(big()) }'
+    } > "$T/ache-win-big$n.ache"
+    $TO "$T/ache-win" "$T/ache-win-big$n.ache" \
+        "$T/ache-win-big$n.exe"
+done
+$TO "$T/ache-win" "$T/ache-win-big1536.ache" \
+    "$T/ache-win-big1536b.exe"
+cmp "$T/ache-win-big1536.exe" "$T/ache-win-big1536b.exe"
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-win-big512.exe" \
+    "$T/ache-win-big514.exe" "$T/ache-win-big1536.exe" \
+    <<'PYEOF' || { echo "FAIL win large frame"; exit 1; }
+import struct, sys
+def load(path):
+    d = open(path, "rb").read()
+    def u16(o): return struct.unpack_from("<H", d, o)[0]
+    def u32(o): return struct.unpack_from("<I", d, o)[0]
+    pe = u32(0x3C); opt = pe + 24
+    secs = []
+    for i in range(u16(pe + 6)):
+        s = opt + 240 + 40 * i
+        secs.append(dict(
+            name=d[s:s+8].split(b"\0")[0].decode(),
+            vsize=u32(s + 8), va=u32(s + 12),
+            raw=u32(s + 16), ptr=u32(s + 20)))
+    dirs = [(u32(opt + 112 + 8*i), u32(opt + 116 + 8*i))
+            for i in range(16)]
+    return d, u16, u32, secs, dirs
+def fail(m):
+    print("win large frame:", m, file=sys.stderr)
+    sys.exit(1)
+# Probe sequence prefix: lea r11, [rsp - frame];
+# mov rax, rsp; sub rax, 4096; cmp rax, r11; jbe +8;
+# cmp byte [rax], 0; jmp back; cmp byte [r11], 0.
+def probe_sig(frame):
+    return (bytes([0x4C, 0x8D, 0x9C, 0x24]) +
+        struct.pack("<i", -frame) +
+        bytes([0x48, 0x89, 0xE0,
+               0x48, 0x81, 0xE8, 0x00, 0x10, 0x00, 0x00,
+               0x4C, 0x39, 0xD8, 0x0F, 0x86, 0x08, 0x00,
+               0x00, 0x00, 0x80, 0x38, 0x00,
+               0xE9, 0xE8, 0xFF, 0xFF, 0xFF,
+               0x41, 0x80, 0x3B, 0x00]))
+for path, frame, want_probe in [
+        (sys.argv[1], 4096, False),
+        (sys.argv[2], 4112, True),
+        (sys.argv[3], 12288, True)]:
+    d, u16, u32, secs, dirs = load(path)
+    text = secs[0]
+    tb = d[text["ptr"]:text["ptr"] + text["vsize"]]
+    at = tb.find(probe_sig(frame))
+    if want_probe and at < 0:
+        fail(f"{path}: no probe for frame {frame}")
+    if not want_probe and \
+            bytes([0x4C, 0x8D, 0x9C, 0x24]) in tb:
+        fail(f"{path}: probe for one-page frame")
+    if want_probe:
+        # push rbp precedes the probe; sub rsp, frame
+        # and lea rbp, [rsp + 240] follow it.
+        if tb[at - 1] != 0x55:
+            fail(f"{path}: probe not after push rbp")
+        tail = tb[at + 39:at + 39 + 15]
+        want = (bytes([0x48, 0x81, 0xEC]) +
+            struct.pack("<i", frame) +
+            bytes([0x48, 0x8D, 0xAC, 0x24]) +
+            struct.pack("<i", 240))
+        if tail != want:
+            fail(f"{path}: prolog tail {tail.hex()}")
+    # The big function's unwind entry is the one with
+    # the longest prolog; check its allocation code and
+    # frame byte against the frame size.
+    def rva_off(rva):
+        for s in secs:
+            if s["va"] <= rva < s["va"] + max(
+                    s["vsize"], s["raw"]):
+                return s["ptr"] + (rva - s["va"])
+        fail(f"RVA {rva:#x} not in any section")
+    exc_rva, exc_size = dirs[3]
+    best = None
+    for i in range(exc_size // 12):
+        b, e, u = struct.unpack_from(
+            "<III", d, rva_off(exc_rva) + 12 * i)
+        uo = rva_off(u)
+        if best is None or d[uo + 1] > best[0]:
+            best = (d[uo + 1], uo)
+    prolog, uo = best
+    codes = [u16(uo + 4 + 2 * j)
+             for j in range(d[uo + 2])]
+    if frame > 240:
+        if d[uo + 3] != (15 << 4) | 5:
+            fail(f"{path}: frame byte {d[uo+3]:#x}")
+        # UWOP_ALLOC_LARGE info 0, size / 8 in next slot;
+        # UWOP_SET_FPREG at prolog end; UWOP_PUSH_NONVOL
+        # rbp at offset 1.
+        want_codes = [((prolog - 8) | (1 << 8)),
+                      frame // 8,
+                      prolog | (3 << 8), 0x5001]
+        if codes != want_codes:
+            fail(f"{path}: codes {[hex(c) for c in codes]}")
+    if want_probe and prolog != 55:
+        fail(f"{path}: prolog {prolog}, want 55")
+PYEOF
+else
+    echo "SKIP win large frame (python3 not found)"
 fi
 if command -v objdump > /dev/null 2>&1; then
     objdump -f "$T/ache-win-fib.exe" > "$T/ache-win.objdump"
@@ -13197,7 +13390,7 @@ if command -v objdump > /dev/null 2>&1; then
     objdump -d -M intel --no-show-raw-insn \
         --start-address=0x140001000 --stop-address=0x140001045 \
         "$T/ache-win-fib.exe" > "$T/ache-win.objdump-d"
-    grep -Eq 'sub[[:space:]]+rsp,0x28' "$T/ache-win.objdump-d" || { echo "FAIL win objdump entry sub"; exit 1; }
+    grep -Eq 'sub[[:space:]]+rsp,0x30' "$T/ache-win.objdump-d" || { echo "FAIL win objdump entry sub"; exit 1; }
     grep -Eq 'mov[[:space:]]+ecx,0xfffffff5' "$T/ache-win.objdump-d" || { echo "FAIL win objdump std handle"; exit 1; }
     if grep -q '(bad)' "$T/ache-win.objdump-d"; then
         echo "FAIL win objdump bad instruction"; exit 1
