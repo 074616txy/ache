@@ -10576,6 +10576,17 @@ for n in [0, 1, 5, 20, 170, 171, -1]:
 # math_round is half away from zero, not Python's banker's rule.
 for x, want in [(2.5, 3.0), (-2.5, -3.0), (2.4, 2.0), (-2.4, -2.0)]:
     check("round", (x,), want)
+# erfc tail: nonzero subnormals past 27 round to zero only past
+# about 27.23, and huge arguments must not overflow x*x. The
+# absolute tolerance in check() would hide subnormals, so pin
+# these exactly.
+for x in [27.1, 27.2, 27.22, 27.23, 27.3, 28.0, 1e200, -27.1]:
+    total += 1
+    got = run("erfc", x)
+    if got != math.erfc(x):
+        fails += 1
+        print("FAIL math erfc %r want %r got %r"
+              % (x, math.erfc(x), got))
 
 print("math differential: %d cases, %d failures" % (total, fails))
 sys.exit(1 if fails else 0)

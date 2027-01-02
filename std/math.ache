@@ -1059,9 +1059,11 @@ fn math_erfc(x: float) -> float {
     if x < 2.0 {
         return 1.0 - math_erf(x)
     }
-    if x > 27.0 {
-        // erfc is below the smallest subnormal here, and
-        // x * x would overflow for very large x.
+    if x > 28.0 {
+        // erfc stays a nonzero subnormal past 27 (it rounds to
+        // zero only past about 27.23), so the cutoff sits past
+        // that; it also keeps x * x from overflowing for very
+        // large x.
         return 0.0
     }
     // Continued fraction for Q(1/2, x^2), which keeps relative
