@@ -27,11 +27,25 @@ manifest=bootstrap/manifest.toml
 frozen_rev=$(sed -n 's/^frozen_seed_rev = "\([0-9a-f]*\)"$/\1/p' "$manifest")
 frozen_file=$(sed -n 's/^frozen_seed_file = "\([^"]*\)"$/\1/p' "$manifest")
 minimum_rev=$(sed -n 's/^minimum_direct_rev = "\([0-9a-f]*\)"$/\1/p' "$manifest")
+stage0_file=$(sed -n 's/^stage0_file = "\([^"]*\)"$/\1/p' "$manifest")
+stage0_sha256=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' "$manifest")
+stage0_source_rev=$(sed -n 's/^stage0_source_rev = "\([0-9a-f]*\)"$/\1/p' "$manifest")
 mapfile -t bridges < <(sed -n '/^bridges = \[/,/^\]/p' "$manifest" |
     sed -n 's/^ *"//; s/",\?$//p' | grep -E '^[0-9a-f]{40}$')
 [[ $frozen_rev =~ ^[0-9a-f]{40}$ ]]
 [[ $minimum_rev =~ ^[0-9a-f]{40}$ ]]
 [[ -n $frozen_file ]]
+[[ $stage0_sha256 =~ ^[0-9a-f]{64}$ ]]
+[[ $stage0_source_rev =~ ^[0-9a-f]{40}$ ]]
+# Verify the pinned stage0 bytes before executing them.
+[[ -f $stage0_file ]]
+actual_stage0=$(sha256sum "$stage0_file" | awk '{print $1}')
+if [[ $actual_stage0 != "$stage0_sha256" ]]; then
+    echo "FAIL bootstrap: stage0 hash mismatch" >&2
+    echo "manifest $stage0_sha256, actual $actual_stage0" >&2
+    exit 1
+fi
+echo "PASS bootstrap stage0 hash verified"
 # A missing historical revision is a failure, not a skip: the
 # whole point is that the chain stays rebuildable. Shallow
 # clones must fetch the pinned revisions first.
@@ -64,6 +78,13 @@ assemble_rev() {
              compiler/native/lower.ache compiler/native/cli.ache; do
         git -C "$root" show "$rev:$f" >"$d/$f"
     done
+    # Revisions after the C seed ship the module loader and
+    # CLI driver; older bridges still end in cli.ache.
+    if git -C "$root" cat-file -e "$rev:compiler/module.ache" 2>/dev/null &&
+       git -C "$root" cat-file -e "$rev:compiler/driver.ache" 2>/dev/null; then
+        git -C "$root" show "$rev:compiler/module.ache" >"$d/compiler/module.ache"
+        git -C "$root" show "$rev:compiler/driver.ache" >"$d/compiler/driver.ache"
+    fi
     assemble_dir "$d" "$out"
 }
 assemble_dir() {
@@ -82,7 +103,13 @@ assemble_dir() {
             "$d/compiler/elf.ache"
         awk '/^\/\/ ---- native compiler entry$/{exit} {print}' \
             "$d/compiler/native/lower.ache"
-        cat "$d/compiler/native/cli.ache"
+        # Current sources ship the module loader and CLI driver.
+        # Historical bridge revisions still end in cli.ache.
+        if [[ -f $d/compiler/module.ache && -f $d/compiler/driver.ache ]]; then
+            cat "$d/compiler/module.ache" "$d/compiler/driver.ache"
+        else
+            cat "$d/compiler/native/cli.ache"
+        fi
     } >"$out"
     [[ $(grep -c '^fn main()' "$out") == 1 ]]
 }
@@ -143,11 +170,12 @@ if ! cmp -s "gen-$gen.bin" "gen-$((gen + 1)).bin"; then
     exit 1
 fi
 echo "PASS bootstrap fixed point: generations $gen and $((gen + 1)) identical"
-# Daily path: the current seed builds the same current
-# sources. The two paths must agree byte for byte; a fixed
-# point alone does not prove the historical chain and the
-# daily path produce the same compiler.
-cc -O2 "$root/seed/ache.c" "$root/seed/native_build.c" -o "$tmp/seed"
+# Daily path: the pinned stage0 compiler builds the same
+# current sources. The two paths must agree byte for byte; a
+# fixed point alone does not prove the historical chain and
+# the daily path produce the same compiler.
+cp "$root/$stage0_file" "$tmp/seed"
+chmod 755 "$tmp/seed"
 timeout 60 env -i PATH=/none "$tmp/seed" build native-current.ache \
     -o daily.bin
 [[ ! daily.bin -ef "gen-$gen.bin" ]]

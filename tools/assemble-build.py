@@ -22,7 +22,7 @@ assemble if that ever stops being true, if a chunk
 declares a name twice, or if a chunk name collides with
 the parser's names (other than main, which is prefixed
 away). The output is deterministic plain Ache source;
-compile it with the seed (check / emit-c) like any
+compile it with the stage0 compiler (`ache build`) like any
 driver. This is a build-time tool only: the shipped
 binary is the assembled Ache program, and nothing at
 run time shells out to a sibling driver.

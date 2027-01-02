@@ -24,6 +24,12 @@ let mut cur_file = 0
 let mut parse_depth = 0
 let mut bracket_depth = 0
 
+// Name of the source being lexed, for diagnostics. A driver
+// whose first argument is not the file (the ache CLI) sets
+// this before lex_all; empty means arg(1) is the file, as in
+// this program's own main.
+let mut src_name = ""
+
 fn is_ident_start(c: int) -> bool {
     return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
 }
@@ -406,6 +412,8 @@ fn lex_all(src: string) {
         } else if c == 0 {
             if cur_file > 0 {
                 eprint("error: NUL byte in " + esc_path(file_paths[cur_file]))
+            } else if src_name != "" {
+                eprint("error: NUL byte in " + esc_path(src_name))
             } else {
                 eprint("error: NUL byte in " + esc_path(arg(1)))
             }
@@ -1807,6 +1815,33 @@ let mut rw_exports = [""]
 let mut rw_privates = [""]
 let mut rw_locals = "\n"
 
+fn mod_source_cap() -> int {
+    let mut cap = 4194304
+    if env_has("ACHE_MAX_SOURCE_BYTES") {
+        let e = env_get("ACHE_MAX_SOURCE_BYTES")
+        let mut i = 0
+        while i < len(e) && (byte_at(e, i) == 32 || byte_at(e, i) == 9 || byte_at(e, i) == 10 || byte_at(e, i) == 13) { i += 1 }
+        if i < len(e) && byte_at(e, i) == 43 { i += 1 }
+        let mut v = 0
+        let mut digits = 0
+        while i < len(e) && byte_at(e, i) >= 48 && byte_at(e, i) <= 57 {
+            if v < 16777216 {
+                v = v * 10 + byte_at(e, i) - 48
+                if v > 16777216 { v = 16777216 }
+            }
+            digits += 1
+            i += 1
+        }
+        while i < len(e) && (byte_at(e, i) == 32 || byte_at(e, i) == 9 || byte_at(e, i) == 10 || byte_at(e, i) == 13) { i += 1 }
+        if digits == 0 || i != len(e) || v < 1024 {
+            eprint("error: invalid ACHE_MAX_SOURCE_BYTES (want decimal bytes from 1024 to 16777216)")
+            exit(2)
+        }
+        cap = v
+    }
+    return cap
+}
+
 fn mod_die(node: int, msg: string, name: string) {
     let mut where = ""
     if nfile[node] > 0 {
@@ -2297,6 +2332,14 @@ fn expand_module(prog: int, path: string, prefix: string,
                 tp = 1
                 push(file_paths, resolved)
                 cur_file = len(file_paths) - 1
+                if !is_file(resolved) {
+                    eprint(esc_path(resolved) + ": not a regular file")
+                    exit(2)
+                }
+                if file_size(resolved) > mod_source_cap() {
+                    eprint(esc_path(resolved) + ": source too large (limit " + str(mod_source_cap()) + " bytes)")
+                    exit(2)
+                }
                 lex_all(read_file(resolved))
                 let sub = parse_program()
                 let expanded = expand_module(sub, resolved,
@@ -3554,6 +3597,7 @@ fn builtin_ret(name: string) -> int {
     if name == "len" || name == "arg_count" || name == "byte_at" || name == "pid" ||
        name == "map_len" || name == "map_get" || name == "map_get_or" || name == "parse_int" || name == "parse_int_or" ||
        name == "now_ms" || name == "monotonic_ms" || name == "file_size" ||
+       name == "file_mode" ||
        name == "index_of" || name == "last_index_of" ||
        name == "index_of_from" || name == "count" ||
        name == "to_int" || name == "gcd" || name == "lcm" ||
@@ -3590,7 +3634,7 @@ fn builtin_ret(name: string) -> int {
        name == "append_file" || name == "write_bytes" ||
        name == "make_executable" || name == "file_exists" ||
        name == "is_dir" || name == "is_file" || name == "mkdir" ||
-       name == "file_readable" || name == "mkdir_all" ||
+       name == "file_readable" || name == "is_symlink" || name == "set_file_mode" || name == "mkdir_all" ||
        name == "remove_file" || name == "rename_file" ||
        name == "copy_file" || name == "is_digit" || name == "remove_dir" ||
        name == "is_alpha" || name == "is_space" ||
@@ -5492,7 +5536,7 @@ fn is_reserved(name: string) -> bool {
                  "reverse", "list_dir", "path_join", "path_dir",
                  "path_base", "path_ext", "path_stem", "to_bytes",
                  "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
-                 "file_readable", "mkdir", "mkdir_all",
+                 "file_readable", "is_symlink", "file_mode", "set_file_mode", "mkdir", "mkdir_all",
                  "remove_file",
                  "rename_file", "copy_file", "copy", "map_values",
                  "read_bytes", "remove_dir", "random_bytes", "arena_mark",
@@ -6072,7 +6116,7 @@ fn builtin_arity(name: string) -> int {
        name == "remove_file" || name == "read_bytes" ||
        name == "random_bytes" || name == "arena_reset" ||
        name == "arena_promote" ||
-       name == "remove_dir" || name == "file_readable" ||
+       name == "remove_dir" || name == "file_readable" || name == "is_symlink" || name == "file_mode" ||
        name == "is_digit" || name == "is_alpha" || name == "is_space" ||
        name == "is_upper" || name == "is_lower" ||
        name == "is_hex_digit" ||
@@ -6095,7 +6139,8 @@ fn builtin_arity(name: string) -> int {
        name == "repeat" || name == "pow_int" ||
        name == "trim_chars" ||
        name == "path_join" || name == "env_set" ||
-       name == "rename_file" || name == "copy_file" {
+       name == "rename_file" || name == "copy_file" ||
+       name == "set_file_mode" {
         return 2
     }
     if name == "map_set" || name == "map_get_or" ||
@@ -6131,9 +6176,13 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "file_exists" || name == "is_dir" || name == "is_file" ||
        name == "file_size" || name == "mkdir" || name == "mkdir_all" ||
        name == "remove_file" || name == "read_bytes" ||
-       name == "remove_dir" || name == "file_readable" ||
-       name == "arena_promote" {
+       name == "remove_dir" || name == "file_readable" || name == "is_symlink" || name == "file_mode" ||
+       name == "arena_promote" ||
+       (name == "set_file_mode" && ai == 0) {
         return 3
+    }
+    if name == "set_file_mode" && ai == 1 {
+        return 0
     }
     if name == "from_bytes" {
         return 6
@@ -9319,7 +9368,7 @@ fn check_program(prog: int) {
                         check_node = nchild[p]
                         check_die("unknown type", type_node_name(nchild[p]))
                     }
-                    if pt == 7 || pt == 10 || pt == 14 || pt == 15 || pt == 16 {
+                    if pt == 7 || pt == 8 || pt == 10 || pt == 14 || pt == 15 || pt == 16 {
                         check_node = nchild[p]
                         check_die("enum payload must be a scalar or array type, not",
                                   type_node_name(nchild[p]))

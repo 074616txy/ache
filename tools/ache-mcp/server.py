@@ -28,10 +28,11 @@ REPO = os.path.abspath(os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 PROTOCOL = "2024-11-05"
 _seed_cache = None
+_proc_ok = None
 
 
 def seed_binary():
-    """Locate or build the seed compiler. ACHE_SEED overrides."""
+    """Locate the stage0 compiler. ACHE_SEED overrides."""
     global _seed_cache
     if _seed_cache and os.path.exists(_seed_cache):
         return _seed_cache
@@ -39,21 +40,58 @@ def seed_binary():
     if env and os.path.exists(env):
         _seed_cache = env
         return env
-    built = os.path.join(REPO, "seed", "ache")
-    if os.path.exists(built):
-        _seed_cache = built
-        return built
-    out = os.path.join(tempfile.mkdtemp(prefix="ache-mcp-seed-"),
-                       "ache")
-    subprocess.run(["cc", "-O2", "-o", out,
-                    os.path.join(REPO, "seed", "ache.c"),
-                    os.path.join(REPO, "seed", "native_build.c")],
-                   check=True, capture_output=True, timeout=300)
-    _seed_cache = out
-    return out
+    stage0 = os.path.join(REPO, "bootstrap", "ache-linux-x86_64")
+    if os.path.exists(stage0):
+        _seed_cache = stage0
+        return stage0
+    raise FileNotFoundError(
+        "ache compiler not found; set ACHE_SEED or keep "
+        "bootstrap/ache-linux-x86_64")
 
 
 OUT_CAP = 1 << 20
+
+
+def _bwrap_proc_ok(bwrap):
+    """Some hosts forbid mounting a fresh /proc under
+    --unshare-all (nested containers). Probe once; without
+    /proc the sandbox still isolates, only /proc/self/exe
+    lookups degrade, and GOROOT is passed explicitly."""
+    global _proc_ok
+    if _proc_ok is None:
+        try:
+            r = subprocess.run(
+                [bwrap, "--ro-bind", "/usr", "/usr",
+                 "--proc", "/proc", "--unshare-all",
+                 "--die-with-parent", "/usr/bin/true"],
+                capture_output=True, timeout=10)
+            _proc_ok = r.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            _proc_ok = False
+    return _proc_ok
+
+
+def _valid_goroot(goroot, exe):
+    """A forged GOROOT must not ro-bind the host filesystem
+    into the sandbox. Accept only a real Go tree: absolute,
+    not / or $HOME, containing bin/go and VERSION/go.env,
+    and matching the go binary being run when that binary
+    lives inside it."""
+    if not goroot or not os.path.isabs(goroot):
+        return False
+    root = os.path.realpath(goroot)
+    if root in ("/", os.path.realpath(os.path.expanduser("~"))):
+        return False
+    if len(root.strip("/").split("/")) < 2:
+        return False
+    if not os.path.isdir(root):
+        return False
+    if not os.path.isfile(os.path.join(root, "bin", "go")):
+        return False
+    if not (os.path.isfile(os.path.join(root, "VERSION")) or
+            os.path.isfile(os.path.join(root, "go.env"))):
+        return False
+    return root
 
 
 def run_limited(argv, stdin="", timeout=10, cwd=None,
@@ -133,15 +171,32 @@ def run_limited(argv, stdin="", timeout=10, cwd=None,
                 "--ro-bind", "/lib", "/lib",
                 "--ro-bind", "/lib64", "/lib64",
                 "--size", str(64 << 20), "--tmpfs", "/tmp",
-                "--dev", "/dev",
+                "--dev", "/dev"] + (["--proc", "/proc"]
+                if _bwrap_proc_ok(bwrap)
+                else ["--tmpfs", "/proc"]) + [
                 "--bind", cwd, "/work", "--chdir", "/work",
                 "--unshare-all", "--die-with-parent"] + extra + inner
         env["HOME"] = "/work"
         env["GOCACHE"] = "/work/.gocache"
         env["GOPATH"] = "/work/.gopath"
         env["GOTOOLCHAIN"] = "local"
-        if os.path.isdir("/usr/local/go"):
-            env["GOROOT"] = "/usr/local/go"
+        # A trimmed host go finds its tree through GOROOT or
+        # /proc/self/exe. Ask the host toolchain, and bind that
+        # tree when it lives outside the system dirs already
+        # visible in the sandbox.
+        if os.path.basename(exe) == "go":
+            try:
+                goroot = subprocess.check_output(
+                    [exe, "env", "GOROOT"], text=True,
+                    timeout=10).strip()
+            except (OSError, subprocess.SubprocessError):
+                goroot = ""
+            goroot = _valid_goroot(goroot, exe)
+            if goroot:
+                env["GOROOT"] = goroot
+                if not goroot.startswith(("/usr/", "/lib/", "/lib64/")) \
+                        and goroot not in ("/usr", "/lib", "/lib64"):
+                    argv[1:1] = ["--ro-bind", goroot, goroot]
         cwd = None
     t0 = time.perf_counter()
     with tempfile.TemporaryFile() as out_f, \
@@ -253,36 +308,18 @@ def tool_check_ache(a):
 
 
 def build(code, d, src):
-    """Native backend first (ache build, never cc). Constructs
-    outside the native subset fall back to emit-c + cc, and the
-    backend actually used is always reported."""
+    """Native backend only: ache build, never cc. The C seed
+    and emit-c are gone, so a native-subset miss is a build
+    failure rather than a fallback."""
     exe = os.path.join(d, "prog")
     t0 = time.perf_counter()
     r = run_limited([seed_binary(), "build", src, "-o", exe],
                     timeout=60)
-    if r["rc"] == 0 and os.path.exists(exe):
-        return exe, {"ok": True, "backend": "native",
-                     "binary_bytes": os.path.getsize(exe),
-                     "build_ms": round(
-                         (time.perf_counter() - t0) * 1000, 1)}
-    native_err = (r.get("stderr") or "").strip()
-    cfile = os.path.join(d, "prog.c")
-    r = run_limited([seed_binary(), "emit-c", src], timeout=60)
-    if r["rc"] != 0 or r.get("output_truncated"):
-        return None, {"ok": False, "stage": "emit-c",
-                      "backend": "c-fallback",
-                      "native_error": native_err, **r}
-    with open(cfile, "w") as f:
-        f.write(r["stdout"])
-    r2 = run_limited(["cc", "-O2", "-o", exe, cfile], timeout=120)
-    if r2["rc"] != 0:
-        return None, {"ok": False, "stage": "cc",
-                      "backend": "c-fallback",
-                      "native_error": native_err, **r2}
-    return exe, {"ok": True, "backend": "c-fallback",
-                 "native_error": native_err,
+    if r["rc"] != 0 or not os.path.exists(exe):
+        return None, {"ok": False, "stage": "build",
+                      "backend": "native", **r}
+    return exe, {"ok": True, "backend": "native",
                  "binary_bytes": os.path.getsize(exe),
-                 "c_bytes": os.path.getsize(cfile),
                  "build_ms": round(
                      (time.perf_counter() - t0) * 1000, 1)}
 
@@ -679,7 +716,6 @@ def tool_estimate_footprint(a):
             "check_ms": chk["ms"], "check_ok": chk["ok"],
             "binary_bytes": built.get("binary_bytes"),
             "backend": built.get("backend"),
-            "c_bytes": built.get("c_bytes"),
             "build_ms": built.get("build_ms")}
 
 
@@ -693,7 +729,7 @@ TOOLS = [
       "code": {"type": "string", "description": "Full source code"},
       "name": {"type": "string", "description": "Library name"}},
      ["language", "code"], tool_convert_library),
-    ("check_ache", "Type-check Ache code with the seed compiler.",
+    ("check_ache", "Type-check Ache code with the stage0 compiler.",
      {"code": {"type": "string"}}, ["code"], tool_check_ache),
     ("build_ache", "Compile Ache code to a native binary; report "
      "binary size and build time.",

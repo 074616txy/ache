@@ -1,0 +1,513 @@
+// Full ache CLI. Assembly appends this file in place of a
+// standalone main. Commands match the former seed, except
+// emit-c is gone: build writes a native executable and never
+// invokes a C toolchain.
+//
+//   ache lex|parse|check <file>
+//   ache build <file.ache> [-o <output>]
+//   ache pack <in> <out.acheb>
+//   ache info|dump <file.acheb>
+//   ache --version | --help
+
+fn cli_usage() -> string {
+    return "usage: ache lex|parse|check <file> | build <file.ache> [-o <output>] | pack <in> <out.acheb> | info|dump <file.acheb>"
+}
+
+fn cli_usage_error() {
+    eprint(cli_usage())
+    exit(2)
+}
+
+fn cli_source_cap() -> int {
+    let mut cap = 4194304
+    if env_has("ACHE_MAX_SOURCE_BYTES") {
+        let e = env_get("ACHE_MAX_SOURCE_BYTES")
+        let mut i = 0
+        while i < len(e) && (byte_at(e, i) == 32 || byte_at(e, i) == 9 || byte_at(e, i) == 10 || byte_at(e, i) == 13) { i += 1 }
+        if i < len(e) && byte_at(e, i) == 43 { i += 1 }
+        let mut v = 0
+        let mut digits = 0
+        while i < len(e) && byte_at(e, i) >= 48 && byte_at(e, i) <= 57 {
+            if v < 16777216 {
+                v = v * 10 + byte_at(e, i) - 48
+                if v > 16777216 { v = 16777216 }
+            }
+            digits += 1
+            i += 1
+        }
+        while i < len(e) && (byte_at(e, i) == 32 || byte_at(e, i) == 9 || byte_at(e, i) == 10 || byte_at(e, i) == 13) { i += 1 }
+        if digits == 0 || i != len(e) || v < 1024 {
+            eprint("error: invalid ACHE_MAX_SOURCE_BYTES (want decimal bytes from 1024 to 16777216)")
+            exit(2)
+        }
+        cap = v
+    }
+    return cap
+}
+
+fn cli_read(path: string) -> string {
+    // A fifo is not a regular file, but the lexer reads it by
+    // looping, the same way the former seed did. A directory
+    // is a read error.
+    if is_dir(path) {
+        eprint(esc(path) + ": Is a directory")
+        exit(2)
+    }
+    if !file_exists(path) || !file_readable(path) {
+        eprint(esc(path) + ": No such file or directory")
+        exit(2)
+    }
+    let cap = cli_source_cap()
+    // Reject oversize regular files before reading them, and
+    // device paths outright: read_bytes would otherwise pull
+    // its whole 16 MiB cap through an int array first. A fifo
+    // still reads by looping, as before.
+    if len(path) > 5 && slice(path, 0, 5) == "/dev/" &&
+       path != "/dev/stdin" {
+        eprint(esc_path(path) + ": not a regular file")
+        exit(2)
+    }
+    if is_file(path) && file_size(path) > cap {
+        eprint(esc_path(path) + ": source too large (limit " + str(cap) + " bytes)")
+        exit(2)
+    }
+    let bs = read_bytes(path)
+    if len(bs) > cap {
+        eprint(esc_path(path) + ": source too large (limit " + str(cap) + " bytes)")
+        exit(2)
+    }
+    let mut i = 0
+    while i < len(bs) {
+        if bs[i] == 0 {
+            eprint("error: NUL byte in " + esc_path(path))
+            exit(1)
+        }
+        i += 1
+    }
+    return from_bytes(bs)
+}
+
+fn cli_lex_print() {
+    let mut k = 1
+    while k < len(tkind) {
+        print(tkind[k] + " " + str(tline[k]) + ":" + str(tcol[k]) + " " + esc(ttext[k]))
+        k += 1
+    }
+}
+
+fn drv_repeat(s: string, n: int) -> string {
+    let mut out = ""
+    let mut i = 0
+    while i < n {
+        out += s
+        i += 1
+    }
+    return out
+}
+
+fn dump_check(idx: int, depth: int) {
+    if depth > 512 {
+        eprint("error: nesting too deep")
+        exit(1)
+    }
+    let mut c = nchild[idx]
+    while c >= 0 {
+        dump_check(c, depth + 1)
+        c = nnext[c]
+    }
+}
+
+let mut dump_budget = 4194304
+let mut dump_emitted = 0
+let mut dump_elided_nodes = 0
+let mut dump_marker_reserve = 0
+let mut dump_eliding = 0
+let mut dump_bytes_acc = 0
+let mut dump_spaces = ""
+
+fn dump_line_len(idx: int, depth: int) -> int {
+    let mut n = depth * 2 + 1 + len(nkind[idx])
+    if ntext[idx] != "" {
+        n += 1 + len(esc(ntext[idx]))
+    }
+    if nchild[idx] < 0 {
+        return n + 2
+    }
+    return n + 1
+}
+
+fn dump_count_nodes(idx: int) -> int {
+    let mut n = 1
+    let mut c = nchild[idx]
+    while c >= 0 {
+        n += dump_count_nodes(c)
+        c = nnext[c]
+    }
+    return n
+}
+
+fn dump_measure(idx: int, depth: int) {
+    if dump_bytes_acc > dump_budget {
+        return
+    }
+    dump_bytes_acc += dump_line_len(idx, depth)
+    if nchild[idx] >= 0 {
+        let mut c = nchild[idx]
+        while c >= 0 {
+            dump_measure(c, depth + 1)
+            c = nnext[c]
+        }
+        dump_bytes_acc += depth * 2 + 2
+    }
+}
+
+fn dump_node(idx: int, depth: int, close_reserve: int) {
+    let mut future_close = close_reserve
+    if nchild[idx] >= 0 {
+        future_close += depth * 2 + 2
+    }
+    // Lower-bound check first, as in the seed: exact line
+    // length escapes the text, which elided nodes must not pay.
+    let mut line_lb = depth * 2 + 1 + len(nkind[idx])
+    if ntext[idx] != "" {
+        line_lb += 1 + len(ntext[idx])
+    }
+    if nchild[idx] < 0 {
+        line_lb += 2
+    } else {
+        line_lb += 1
+    }
+    if dump_eliding == 1 &&
+       dump_emitted + line_lb + future_close + dump_marker_reserve >
+           dump_budget {
+        dump_elided_nodes += dump_count_nodes(idx)
+        return
+    }
+    let line = dump_line_len(idx, depth)
+    if dump_eliding == 1 &&
+       dump_emitted + line + future_close + dump_marker_reserve >
+           dump_budget {
+        dump_elided_nodes += dump_count_nodes(idx)
+        return
+    }
+    let indent = slice(dump_spaces, 0, depth * 2)
+    let mut head = indent + "(" + nkind[idx]
+    if ntext[idx] != "" {
+        head += " " + esc(ntext[idx])
+    }
+    dump_emitted += line
+    if nchild[idx] < 0 {
+        print(head + ")")
+        return
+    }
+    print(head)
+    let mut c = nchild[idx]
+    while c >= 0 {
+        dump_node(c, depth + 1, future_close)
+        c = nnext[c]
+    }
+    print(indent + ")")
+    dump_emitted += depth * 2 + 2
+}
+
+fn dump(idx: int, depth: int) {
+    dump_check(idx, depth)
+    if len(dump_spaces) < 1024 {
+        dump_spaces = ""
+        for i in 0..512 {
+            dump_spaces += "  "
+        }
+    }
+    let total = dump_count_nodes(idx)
+    dump_bytes_acc = 0
+    dump_measure(idx, depth)
+    if dump_bytes_acc > dump_budget {
+        dump_eliding = 1
+    } else {
+        dump_eliding = 0
+    }
+    dump_marker_reserve = len("... (dump truncated: " + str(total) +
+        " of " + str(total) + " nodes elided; output budget " +
+        str(dump_budget) + " bytes, raise ACHE_MAX_DUMP_BYTES)") + 1
+    dump_emitted = 0
+    dump_elided_nodes = 0
+    dump_node(idx, depth, 0)
+    if dump_elided_nodes > 0 {
+        print("... (dump truncated: " + str(dump_elided_nodes) +
+            " of " + str(total) + " nodes elided; output budget " +
+            str(dump_budget) + " bytes, raise ACHE_MAX_DUMP_BYTES)")
+    }
+}
+
+fn cli_is_flag(s: string) -> bool {
+    return len(s) > 0 && byte_at(s, 0) == 45
+}
+
+fn cli_normalize(p: string) -> string {
+    let mut s = p
+    while len(s) >= 2 && slice(s, 0, 2) == "./" {
+        s = slice(s, 2, len(s))
+    }
+    return s
+}
+
+fn cli_default_output(input: string) -> string {
+    let mut start = 0
+    let mut i = 0
+    while i < len(input) {
+        if byte_at(input, i) == 47 { start = i + 1 }
+        i += 1
+    }
+    let base = slice(input, start, len(input))
+    if base == ".ache" { return "a.out" }
+    if len(base) > 5 && slice(base, len(base) - 5, len(base)) == ".ache" {
+        let stem = slice(base, 0, len(base) - 5)
+        if stem == "." || stem == ".." { return "a.out" }
+        return stem
+    }
+    return base + ".out"
+}
+
+fn cli_remove(p: string) {
+    if remove_file(p) { return }
+}
+
+fn cli_cannot_write(output: string, tmp: string) {
+    cli_remove(tmp)
+    eprint("ache: cannot write " + esc(output))
+    exit(2)
+}
+
+fn cli_dir_prefix(p: string) -> string {
+    let mut cut = 0
+    let mut i = 0
+    while i < len(p) {
+        if byte_at(p, i) == 47 { cut = i + 1 }
+        i += 1
+    }
+    return slice(p, 0, cut)
+}
+
+fn cli_tmp_candidate(output: string, n: int) -> string {
+    let prefix = cli_dir_prefix(output)
+    let mut cand = output + ".ache-tmp"
+    if len(output) - len(prefix) > 244 {
+        cand = prefix + ".ache-tmp"
+    }
+    if n > 0 { cand = cand + str(n) }
+    return cand
+}
+
+fn cli_build(input: string, output: string) {
+    if cli_normalize(input) == cli_normalize(output) {
+        eprint("ache: output is the input file")
+        exit(2)
+    }
+    if output == "" || output == "/dev/stdin" ||
+       output == "/dev/stdout" || output == "/dev/stderr" ||
+       (file_exists(output) && !is_file(output)) {
+        eprint("ache: cannot write " + esc(output))
+        exit(2)
+    }
+    if !is_file(input) || !file_readable(input) {
+        eprint("ache: cannot read " + esc(input))
+        exit(2)
+    }
+    let src = cli_read(input)
+    let src_len = len(src)
+    src_name = input
+    lex_all(src)
+    let prog = expand_imports(parse_program(), input)
+    register_structs(prog)
+    check_program(prog)
+    lower_program(prog)
+    if !patch_labels() { fail_native("label fixup") }
+    build()
+    if is_file(output) && file_readable(output) &&
+       file_size(output) == src_len &&
+       read_file(output) == src {
+        eprint("ache: output is the input file")
+        exit(2)
+    }
+    let mut tmp = ""
+    let mut n = 0
+    let mut invisible = 0
+    while n < 100 && tmp == "" && invisible < 16 {
+        let cand = cli_tmp_candidate(output, n)
+        n += 1
+        if cli_normalize(cand) != cli_normalize(input) &&
+           !file_exists(cand) {
+            if write_bytes(cand, bytes) {
+                tmp = cand
+            } else if !file_exists(cand) {
+                invisible += 1
+            }
+        }
+    }
+    if tmp == "" {
+        eprint("ache: cannot write " + esc(output))
+        exit(2)
+    }
+    if !make_executable(tmp) { cli_cannot_write(output, tmp) }
+    if !rename_file(tmp, output) { cli_cannot_write(output, tmp) }
+}
+
+fn cli_pack(input: string, output: string) {
+    if cli_normalize(input) == cli_normalize(output) {
+        eprint("pack: output " + esc(output) + " is the input file")
+        exit(2)
+    }
+    if is_symlink(output) {
+        eprint("pack: " + esc(output) + " is a symlink; refusing to replace it")
+        exit(2)
+    }
+    if file_exists(output) && !is_file(output) {
+        eprint("pack: " + esc(output) + " is not a regular file")
+        exit(2)
+    }
+    let src = cli_read(input)
+    // An existing output whose bytes are exactly the source
+    // is treated as the input: this catches sub/../, hardlink
+    // and dir-symlink aliases the spelling check misses. An
+    // identical copy is a false positive, accepted.
+    if is_file(output) && file_readable(output) &&
+       file_size(output) == len(src) && read_file(output) == src {
+        eprint("pack: output " + esc(output) + " is the input file")
+        exit(2)
+    }
+    src_name = input
+    lex_all(src)
+    let prog = expand_imports(parse_program(), input)
+    // Checking instantiates generics by appending instance
+    // clones to the program; the module stores the source
+    // tree, so restore the original child list and node
+    // count before packing.
+    let saved_last = nlast[prog]
+    let saved_nnodes = len(nkind)
+    register_structs(prog)
+    check_program(prog)
+    nlast[prog] = saved_last
+    if saved_last >= 0 {
+        nnext[saved_last] = -1
+    } else {
+        nchild[prog] = -1
+    }
+    truncate(nkind, saved_nnodes)
+    truncate(ntext, saved_nnodes)
+    truncate(nchild, saved_nnodes)
+    truncate(nnext, saved_nnodes)
+    truncate(nlast, saved_nnodes)
+    truncate(nflag, saved_nnodes)
+    truncate(nline, saved_nnodes)
+    truncate(ncol, saved_nnodes)
+    truncate(nfile, saved_nnodes)
+    let rc = mod_pack(prog, src, output)
+    if rc != 0 { exit(rc) }
+}
+
+fn cli_dump_budget() {
+    if env_has("ACHE_MAX_DUMP_BYTES") {
+        let e = env_get("ACHE_MAX_DUMP_BYTES")
+        let mut i = 0
+        while i < len(e) && (byte_at(e, i) == 32 || byte_at(e, i) == 9 || byte_at(e, i) == 10 || byte_at(e, i) == 13) { i += 1 }
+        if i < len(e) && byte_at(e, i) == 43 { i += 1 }
+        let mut v = 0
+        let mut digits = 0
+        while i < len(e) && byte_at(e, i) >= 48 && byte_at(e, i) <= 57 {
+            if v < 16777216 {
+                v = v * 10 + byte_at(e, i) - 48
+                if v > 16777216 { v = 16777216 }
+            }
+            digits += 1
+            i += 1
+        }
+        while i < len(e) && (byte_at(e, i) == 32 || byte_at(e, i) == 9 || byte_at(e, i) == 10 || byte_at(e, i) == 13) { i += 1 }
+        if digits == 0 || i != len(e) || v < 1024 {
+            eprint("error: invalid ACHE_MAX_DUMP_BYTES (want decimal bytes from 1024 to 16777216)")
+            exit(2)
+        }
+        dump_budget = v
+    }
+}
+
+fn main() {
+    if arg_count() < 2 { cli_usage_error() }
+    let cmd = arg(1)
+    if cmd == "--version" || cmd == "-V" {
+        if arg_count() != 2 { cli_usage_error() }
+        print("ache 0.1.0-dev")
+        return
+    }
+    if cmd == "--help" || cmd == "-h" {
+        if arg_count() != 2 { cli_usage_error() }
+        print(cli_usage())
+        return
+    }
+    if cmd == "lex" || cmd == "parse" || cmd == "check" {
+        if arg_count() != 3 { cli_usage_error() }
+        let src = cli_read(arg(2))
+        src_name = arg(2)
+        lex_all(src)
+        if cmd == "lex" {
+            cli_lex_print()
+            return
+        }
+        let parsed = parse_program()
+        if cmd == "parse" {
+            cli_dump_budget()
+            dump(parsed, 0)
+            return
+        }
+        let prog = expand_imports(parsed, arg(2))
+        register_structs(prog)
+        check_program(prog)
+        print("ok")
+        return
+    }
+    if cmd == "pack" {
+        if arg_count() != 4 { cli_usage_error() }
+        cli_pack(arg(2), arg(3))
+        return
+    }
+    if cmd == "info" || cmd == "dump" {
+        if arg_count() != 3 { cli_usage_error() }
+        if cmd == "dump" { cli_dump_budget() }
+        let rc = mod_load(arg(2), cmd == "dump")
+        if rc != 0 { exit(rc) }
+        return
+    }
+    if cmd != "build" {
+        if cli_is_flag(cmd) {
+            eprint("unknown flag " + esc(cmd))
+        } else {
+            eprint("unknown command " + esc(cmd))
+        }
+        cli_usage_error()
+    }
+    let mut input = ""
+    let mut output = ""
+    let mut have_input = false
+    let mut have_output = false
+    let mut i = 2
+    while i < arg_count() {
+        let a = arg(i)
+        if a == "-o" {
+            if have_output { cli_usage_error() }
+            if i + 1 >= arg_count() { cli_usage_error() }
+            output = arg(i + 1)
+            have_output = true
+            i += 2
+        } else if cli_is_flag(a) {
+            eprint("unknown flag " + esc(a))
+            cli_usage_error()
+        } else {
+            if have_input { cli_usage_error() }
+            input = a
+            have_input = true
+            i += 1
+        }
+    }
+    if !have_input { cli_usage_error() }
+    if !have_output { output = cli_default_output(input) }
+    cli_build(input, output)
+}

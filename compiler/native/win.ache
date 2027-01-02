@@ -273,7 +273,7 @@ fn is_reserved(name: string) -> bool {
         "is_finite", "floor", "ceil", "sqrt", "abs",
         "min", "max",
         "capitalize", "chdir", "clamp", "copy_file",
-        "cwd", "env_set", "env_unset", "file_readable",
+        "cwd", "env_set", "env_unset", "file_readable", "is_symlink", "file_mode", "set_file_mode",
         "gcd", "is_alnum", "is_hex_digit", "is_lower",
         "is_upper", "lcm", "lines", "map_get_or",
         "map_remove", "map_values", "mkdir_all", "parse_float_or",

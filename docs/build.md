@@ -57,8 +57,8 @@ Each target driver is a standalone Ache program
 all eight drivers with per-target prefixed top-level
 names behind the dispatcher in
 `compiler/native/build.ache`, producing one Ache
-program; compile it with the seed (`check`, then
-`emit-c`) like any driver. The unified binary's output
+program; compile it with the stage0 compiler (`ache build`)
+like any driver. The unified binary's output
 for a target is byte-identical to that target's
 standalone driver output, which `tests/run.sh` pins.
 The `linux-x86_64` chunk also carries the checker
@@ -179,19 +179,20 @@ pinned explicitly.
 `tests/bootstrap.sh` enforces it: frozen seed, then
 each bridge, then the current sources iterated to a
 fixed point, and the result must be byte-identical
-to the daily build path (current seed building the
-current sources). It needs the pinned revisions in
-the local git history, so it runs in CI on a full
-checkout; a missing revision is a failure, not a
-skip. `tests/native.sh` remains the current-version
-fixed-point and drift check.
+to the daily build path (the pinned stage0 compiler
+building the current sources). It needs the pinned
+revisions in the local git history, so it runs in CI
+on a full checkout; a missing revision is a failure,
+not a skip. `tests/native.sh` remains the
+current-version fixed-point and drift check.
 
 ### The Bootstrap Subset
 
 Compiler sources (`compiler/check.ache`,
 `compiler/elf.ache`, `compiler/native/lower.ache`,
-`compiler/native/cli.ache`, as assembled by the
-marker recipe in `tests/native.sh`) may only use
+`compiler/module.ache`, `compiler/driver.ache`, as
+assembled by the marker recipe in `tests/native.sh`)
+may only use
 language features the `minimum_direct_rev` compiler
 accepts. Today that subset is small, because the
 compiler is written with parallel arrays and maps
@@ -232,13 +233,13 @@ longer build.
 
 A user with only Ache sources cannot start; the
 trust root can be shrunk and published, not removed.
-The daily path trusts the current seed and the host
-C toolchain. The audit path trusts the frozen
-historical seed, the bridge sources, and the host C
-toolchain for stage 0 only; every later stage runs
-with no C toolchain on `PATH`. Byte-identity between
-the two paths is evidence the chain is intact, not
-proof against a self-propagating malicious compiler
-(the trusting-trust problem); that would need an
+The daily path trusts the pinned stage0 compiler
+binary. The audit path trusts the frozen historical
+seed, the bridge sources, and the host C toolchain
+for stage 0 only; every later stage runs with no C
+toolchain on `PATH`. Byte-identity between the two
+paths is evidence the chain is intact, not proof
+against a self-propagating malicious compiler (the
+trusting-trust problem); that would need an
 independent implementation and diverse
 double-compiling, which this contract does not claim.

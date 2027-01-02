@@ -449,7 +449,8 @@ Files, paths, environment, time:
   `read_bytes(path) -> [int]`
 - `file_exists(path) -> bool`, `is_file(path) -> bool`,
   `is_dir(path) -> bool`, `file_size(path) -> int`,
-  `file_readable(path) -> bool`,
+  `file_readable(path) -> bool`, `is_symlink(path) -> bool`,
+  `file_mode(path) -> int`, `set_file_mode(path, mode) -> bool`,
   `list_dir(path) -> [string]`
 - `mkdir(path) -> bool`, `mkdir_all(path) -> bool`,
   `remove_file(path) -> bool`, `remove_dir(path) -> bool`,
@@ -1056,7 +1057,7 @@ builder: nothing is ever freed).
 
 ## Errors and exit codes
 
-- Source errors are caught by `ache check` (and by `emit-c`
+- Source errors are caught by `ache check` (and by `ache build`
   before it writes anything): `error <line>:<col>: <message>` on
   stderr, exit code 1, nothing on stdout.
 - Usage and IO errors (unknown command, wrong argument count,
@@ -1085,12 +1086,9 @@ builder: nothing is ever freed).
   mark and reset per iteration (see the scoped-arena rules
   under Builtins). There is no garbage collector, no generic
   promote for containers, and no `region {}` syntax yet.
-- The C backend is the supported path: `ache emit-c` plus a C
-  compiler. A native x86-64 backend exists in
-  `compiler/native/`; it runs the full checker before
-  lowering, covers most of the language, and rebuilds itself
-  byte-for-byte in the opt-in native test suite, but it is
-  not yet the default build path.
+- `ache build` is the supported path: it writes a native
+  executable and never invokes a C toolchain. The compiler
+  rebuilds itself byte-for-byte from the Ache sources.
 - The `.acheb` module format (see `FORMAT.md`) is a checked
   binary form of one source file, not a linking format; its
   checksums detect corruption, they are not a trust mechanism.

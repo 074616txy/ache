@@ -177,8 +177,9 @@ Section types:
 Each node is kind u8, flag varint, line varint, col varint,
 text_id varint (0 = none, else string index + 1), child_count
 varint, then the children in order. The root is a program node
-and no other node is. Flag is 0 or 1, and 1 only on a `let` (the
-mut bit). Line and col are the 1-based start position of the
+and no other node is. Flag bit 1 is `pub` on a top-level
+declaration; bit 0 is the mut bit on a `let` and the async bit
+on a `fn`. Every other node carries flag 0. Line and col are the 1-based start position of the
 node's token and fit in a signed 32-bit int; no end position or
 byte offset is stored.
 

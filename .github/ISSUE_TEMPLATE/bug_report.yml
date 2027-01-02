@@ -67,7 +67,7 @@ body:
     attributes:
       label: Command run
       description: The exact command line you ran, including all flags.
-      placeholder: ./seed/ache check repro.ache
+      placeholder: ./bootstrap/ache-linux-x86_64 check repro.ache
     validations:
       required: true
   - type: input

@@ -51,9 +51,6 @@ jobs:
           sudo apt-get install -y -qq bubblewrap libz3-4
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
-      - name: Show gcc version
-        run: gcc --version
-
       - name: Run tests
         run: ./tests/run.sh
 

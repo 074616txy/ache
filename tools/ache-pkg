@@ -26,9 +26,8 @@ only ache.toml, ache.lock, and the vendored tree, and never
 mutate the lock.
 
 Environment:
-  ACHE_BIN   ache checker binary (default: <repo>/seed/ache,
-             then `ache` on PATH)
-  CC         C compiler for build (default: cc)
+  ACHE_BIN   ache checker binary (default: <repo>/bootstrap/ache-linux-x86_64,
+             then ./ache, then `ache` on PATH)
 """
 import hashlib
 import json
@@ -794,9 +793,10 @@ def find_seed():
         return env
     repo = os.path.dirname(os.path.dirname(
         os.path.abspath(__file__)))
-    candidate = os.path.join(repo, "seed", "ache")
-    if os.path.isfile(candidate):
-        return candidate
+    for candidate in (os.path.join(repo, "bootstrap", "ache-linux-x86_64"),
+                      os.path.join(repo, "ache")):
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
     found = shutil.which("ache")
     if found:
         return found
@@ -855,10 +855,8 @@ def cmd_build(args):
         err("error: target is a symlink; refusing to build")
     os.makedirs("target", exist_ok=True)
     unit_path = os.path.join("target", manifest["name"] + ".ache")
-    c_path = os.path.join("target", manifest["name"] + ".c")
-    for p in (unit_path, c_path):
-        if os.path.islink(p):
-            err("error: %s is a symlink; refusing" % p)
+    if os.path.islink(unit_path):
+        err("error: %s is a symlink; refusing" % unit_path)
     with open(unit_path, "w", errors="surrogateescape") as f:
         f.write(unit)
     seed = find_seed()
@@ -868,26 +866,16 @@ def cmd_build(args):
     if r.returncode != 0:
         sys.stderr.write(r.stderr)
         err("error: check failed for %s" % unit_path)
-    r = subprocess.run([seed, "emit-c", unit_path],
-                       capture_output=True, text=True,
-                       errors="surrogateescape")
-    if r.returncode != 0:
-        sys.stderr.write(r.stderr)
-        err("error: emit-c failed for %s" % unit_path)
-    with open(c_path, "w", errors="surrogateescape") as f:
-        f.write(r.stdout)
     if out is None:
         out = os.path.join("target", manifest["name"])
         if os.path.islink(out):
             err("error: %s is a symlink; refusing" % out)
-    cc = os.environ.get("CC", "cc")
-    r = subprocess.run([cc, "-O2", "-Wall", "-Wextra", "-Werror",
-                        "-o", out, c_path],
+    r = subprocess.run([seed, "build", unit_path, "-o", out],
                        capture_output=True, text=True,
                        errors="surrogateescape")
     if r.returncode != 0:
         sys.stderr.write(r.stderr)
-        err("error: %s failed" % cc)
+        err("error: build failed for %s" % unit_path)
     print("built %s" % out)
 
 

@@ -1,7 +1,6 @@
-# Seed binary built by hand (cc -o seed/ache seed/ache.c seed/native_build.c).
-# tests/run.sh builds its own copy in a per-run scratch
-# directory and writes nothing in-tree.
-seed/ache
+# Scratch compiler copies. The checked-in stage0 binary is
+# bootstrap/ache-linux-x86_64 and is tracked.
+/ache
 
 # Scratch the io example and the native demo create in the
 # working directory when run by hand; the suites run both
@@ -9,8 +8,9 @@ seed/ache
 ache-io-test.txt
 ache-native-demo-*
 
-# C toolchain output. *.c itself is deliberately not
-# ignored: seed/ache.c is tracked source.
+# C toolchain output, if a host still has a C compiler.
+*.c
+*.h
 *.o
 *.a
 *.so
@@ -18,16 +18,6 @@ ache-native-demo-*
 *.dll
 *.exe
 *.dSYM/
-
-# Generated C from `ache emit-c` (stdout, redirected to a
-# file), at the root and beside the .ache sources. seed/
-# is excluded: the C there is source, not generated.
-/*.c
-/compiler/*.c
-/compiler/native/*.c
-/examples/*.c
-/examples/vision/*.c
-/tests/*.c
 
 # Packed programs (`ache pack <in> <out.acheb>`), plus the
 # "<out>.tmpXXXXXX" temp file pack renames into place; a
