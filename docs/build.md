@@ -84,16 +84,37 @@ those tools are absent the execution checks are
 skipped, not faked -- check the `PASS`/`SKIP ...
 execution` lines in the test log. `freebsd-x86_64`
 output is executed only when the test host is
-FreeBSD amd64. `windows-x86_64`, `macos-arm64`, and
-`android-arm64` output is validated structurally
-only (format parsing, signature-hash recomputation
-for macOS, disassembly spot-checks, determinism,
-subset rejection): no Windows machine, Mac, or
-Android device/emulator has run these binaries yet,
-and loader acceptance is unproven. The macOS binary
-is ad-hoc signed by the compiler itself; the Android
-binary is a standalone PIE for shell-style contexts
-(adb shell, Termux), not an app-embeddable artifact.
+FreeBSD amd64. `windows-x86_64` and `android-arm64`
+output is validated structurally only (format parsing,
+disassembly spot-checks, determinism, subset
+rejection): no Windows machine or Android
+device/emulator has run these binaries yet, and loader
+acceptance is unproven. `macos-arm64` output gets the
+same structural validation in the test suite (including
+signature-hash recomputation), and has additionally
+been executed on real Apple Silicon hardware (Darwin
+arm64), proving kernel/dyld acceptance of the
+ad-hoc-signed binary. That execution does not prove
+distribution readiness: the binary is ad-hoc signed by
+the compiler itself, not Developer ID-signed,
+notarized, or packaged for distribution, and
+Gatekeeper acceptance of a downloaded, quarantined
+copy is untested. The Android binary is a standalone
+PIE for shell-style contexts (adb shell, Termux), not
+an app-embeddable artifact.
+
+`tests/platform-real.sh` is the real-hardware harness
+for `macos-arm64`, `windows-x86_64`, and
+`linux-arm64`: run it on a machine that actually is
+the target and it builds probe programs (recursion,
+arrays, maps, stderr, non-ASCII output, deep
+recursion, closed pipe, plus a large-stack-frame probe
+on Windows and ad-hoc signature verification on
+macOS), runs them, and checks stdout, stderr, and
+exit codes exactly. Targets that do not match the
+host are reported as `SKIP`, never as `PASS`; naming
+a target explicitly makes a host mismatch a failure,
+so a real-machine CI leg cannot silently skip.
 
 Every target except `linux-x86_64` compiles a subset
 of the language (see each driver header under
