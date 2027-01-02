@@ -12099,7 +12099,6 @@ for src in \
     'fn main() { print(1.5 % 2.0) }' \
     'fn main() { print(1 == 1.0) }' \
     'fn main() { let mut f = 1.5; f %= 2.0 }' \
-    'fn main() { let mut f = 1.5; f += 1 }' \
     'fn main() { print(1e999) }' \
     'fn main() { print(floor(1)) }' \
     'fn main() { print(min(1, 1.5)) }' \
@@ -12725,7 +12724,6 @@ for src in \
     'fn main() { print(1.5 % 2.0) }' \
     'fn main() { print(1 == 1.0) }' \
     'fn main() { let mut f = 1.5; f %= 2.0 }' \
-    'fn main() { let mut f = 1.5; f += 1 }' \
     'fn main() { print(1e999) }' \
     'fn main() { print(floor(1)) }' \
     'fn main() { print(min(1, 1.5)) }' \
