@@ -6192,15 +6192,17 @@ fn expand_defer_native(node: int, snap: int) {
     let mut save_k = [0]
     let mut save_slot = [0]
     let mut save_mut = [0]
+    let mut save_reg = [0]
     let mut i = snap + 1
     while i <= live {
         push(save_name, local_names[i])
         push(save_k, local_k[i])
         push(save_slot, local_slots[i])
         push(save_mut, local_mut[i])
+        push(save_reg, local_regs[i])
         i += 1
     }
-    live = snap
+    locals_truncate_native(snap)
     let end_saved = loop_end
     let next_saved = loop_next
     loop_end = -1
@@ -6217,10 +6219,11 @@ fn expand_defer_native(node: int, snap: int) {
     defer_expand_depth -= 1
     loop_end = end_saved
     loop_next = next_saved
-    live = snap
+    locals_truncate_native(snap)
     i = 1
     while i < len(save_name) {
         native_local(save_name[i], save_k[i], save_slot[i], save_mut[i])
+        local_regs[live] = save_reg[i]
         i += 1
     }
 }
@@ -6248,7 +6251,6 @@ fn stmt_native(i: int) {
         }
         expand_defers_native(saved_defer)
         ndefers = saved_defer
-        live = saved
         locals_truncate_native(saved)
         next_slot = saved_slot
     } else if k == "let" {
