@@ -193,10 +193,13 @@ Node kinds, with the text each carries and its children:
 | 28 | arm | - | pattern, value expression |
 | 29 | break | - | - |
 | 30 | continue | - | - |
+| 31 | fntype | - | parameter types, return type |
+| 32 | tparam | name | - |
+| 33 | typeapp | name | type arguments |
 
 Expression kinds are `call`, `field`, `index`, `bin`, `un`,
 `try`, `lambda`, `ident`, `int`, `float`, `string`, `bool`,
-`nil`, `array`, and `match`. Kind values above 30 are corrupt.
+`nil`, `array`, and `match`. Kind values above 33 are corrupt.
 The `"->"` param of a `fn` sits immediately before the body
 block and always carries its return type `ident`; struct fields
 always carry a type, enum variants and fn parameters may not,

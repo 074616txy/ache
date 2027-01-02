@@ -8761,7 +8761,6 @@ fn op_base(oid: int) -> string {
     return ""
 }
 
-fn gen_bin(idx: int, lt: string, rt: string) {
 fn gen_bin(idx: int, lt: string, rety: string) {
     let op = ntext[idx]
     let oid = nflag[idx]
