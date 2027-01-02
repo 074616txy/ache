@@ -968,7 +968,7 @@ printf 'fn main() { print(E.P == F.P) }\n' >> "$T/ache-tn5.ache"
 cat "$T/ache-tn-pre.ache" > "$T/ache-tn6.ache"
 printf 'fn main() { let s = match 1 { 1 => A(1), _ => B(2) }\n    print(s.x) }\n' >> "$T/ache-tn6.ache"
 for spec in "1 error 7:19: argument type mismatch in call to 'take'" \
-            "2 error 7:21: field type mismatch in construction of 'Holder'" \
+            "2 error 7:21: field type mismatch for field 'a' in construction of 'Holder'" \
             "3 error 7:18: return type mismatch in 'return'" \
             "4 error 8:7: assignment type mismatch with '='" \
             "5 error 7:28: comparing different enum types with '=='" \
@@ -5220,6 +5220,16 @@ emit_diff "$T/ache-field-unknown.ache"
 printf 'enum A { X(int) }\nenum B { Z }\nfn main() { let b = B.X(1) }\n' > "$T/ache-variant-unknown.ache"
 check_diff "$T/ache-variant-unknown.ache"
 emit_diff "$T/ache-variant-unknown.ache"
+# the unknown variant is named as such, not as the enum name
+# being "not a value"; a shadowing local keeps the method path
+for spec in \
+  "unknown variant 'X'|enum A { X(int) } enum B { Z } fn main() { let b = B.X(1) }" \
+  "unknown method in 'P': 'C'|enum S { A(int) } struct P { x: int } fn main() { let S = P(1); print(S.C(1)) }"; do
+    printf '%s\n' "${spec#*|}" > "$T/ache-variant-diag.ache"
+    expect_fail 1 "bad variant call accepted: $spec" "$T/ache-check" "$T/ache-variant-diag.ache" 2> "$T/ache-variant-diag.err"
+    grep -qF "${spec%%|*}" "$T/ache-variant-diag.err" \
+        || { echo "FAIL variant call diagnostic: $spec"; cat "$T/ache-variant-diag.err"; exit 1; }
+done
 # wide owners take the same-name chain path: 60 fields/variants,
 # accesses to the last members resolve to their own owner
 awk 'BEGIN { printf "struct W {"; for (j = 0; j < 60; j++) printf " f%d: int%s", j, (j < 59 ? "," : ""); print " }";

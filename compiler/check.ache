@@ -7494,6 +7494,15 @@ fn check_call(idx: int) {
             }
             return
         }
+        if nkind[base] == "ident" && is_enum(ntext[base]) &&
+           lookup_mutable(ntext[base]) < 0 {
+            // An unshadowed enum name in call position is variant
+            // construction; a variant that does not exist is
+            // named here instead of falling into check_expr,
+            // which would report the enum name itself as not a
+            // value. A shadowing local keeps the method path.
+            check_die("unknown variant", ntext[f])
+        }
         check_expr(base)
         let mut nargs = 0
         let mut a = nnext[f]
@@ -7544,10 +7553,6 @@ fn check_call(idx: int) {
                     a = nnext[a]
                 }
                 return
-            }
-            if nkind[base] == "ident" && is_enum(ntext[base]) &&
-               lookup_mutable(ntext[base]) < 0 {
-                check_die("unknown variant", ntext[f])
             }
             if owner != "" {
                 check_die("unknown method in '" + owner + "':", ntext[f])
@@ -8179,11 +8184,15 @@ fn check_call(idx: int) {
             let fi = first_fi + ai
             if first_fi > 0 && fi < len(fld_name) && fld_owner[fi] == name {
                 if !type_accepts(fld_ty[fi], a) {
-                    check_die("field type mismatch in construction of", name)
+                    check_die("field type mismatch for field '" +
+                              fld_name[fi] + "' in construction of",
+                              name)
                 }
                 if fld_ty[fi] == 7 || fld_ty[fi] == 10 || fld_ty[fi] == 16 || fld_ty[fi] == 14 || fld_ty[fi] == 15 || fld_ty[fi] == 17 || fld_ty[fi] == 18 {
                     check_same_type_name(a, fld_aux[fi],
-                                         "field type mismatch in construction of",
+                                         "field type mismatch for field '" +
+                                         fld_name[fi] +
+                                         "' in construction of",
                                          name)
                 }
             }

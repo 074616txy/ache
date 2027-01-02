@@ -1866,7 +1866,7 @@ fn check_diff_type_names() {
             + " _ => B(2) }\n    print(s.x) }\n")]
     let wants = [
         "error 7:19: argument type mismatch in call to 'take'",
-        "error 7:21: field type mismatch in construction of 'Holder'",
+        "error 7:21: field type mismatch for field 'a' in construction of 'Holder'",
         "error 7:18: return type mismatch in 'return'",
         "error 8:7: assignment type mismatch with '='",
         "error 7:28: comparing different enum types with '=='",
