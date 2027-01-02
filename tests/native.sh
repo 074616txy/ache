@@ -104,7 +104,10 @@ echo "PASS native fixed point: three identical generations"
 # enum/match, merged-kind, string, pad/replace/fields,
 # path, time/abs/min/max, array mutator, sort, env/write,
 # directory/byte, stdin-arity and bool/void rejection
-# groups. It also re-proves the fixed point, whose shell
+# groups, plus fib, float rejection, defer, join
+# empty, int literal range, string match dedupe,
+# copy/alias, array slice and split/join. It also
+# re-proves the fixed point, whose shell
 # form above stays as scaffolding (the manifest hash
 # gates trusting the seed and the fixed point gates
 # trusting N3 to build this runner). The umask variants,
@@ -4946,43 +4949,6 @@ timeout 30 env -i PATH=/none ./float.bin >"$tmp/actual.out"
 "$tmp/float.ref" >"$tmp/reference.out"
 cmp "$tmp/reference.out" "$tmp/actual.out"
 echo "PASS native float differential"
-# fib.ache prints a float product; it compiles and runs now.
-timeout 30 env -i PATH=/none ./N3 build fib.ache -o fib.bin
-timeout 30 env -i PATH=/none ./fib.bin >"$tmp/actual.out"
-"$tmp/seed" build fib.ache -o "$tmp/fib.ref"
-"$tmp/fib.ref" >"$tmp/reference.out"
-cmp "$tmp/reference.out" "$tmp/actual.out"
-printf 'hello ache\n0\n1\n1\n2\n3\n5\n8\n13\n21\n34\n5050\n6.0\n1\n' \
-    | cmp - "$tmp/actual.out"
-echo "PASS native fib example"
-# Float shapes the checker rejects reject here too, with the
-# checker's own diagnostic: rc 1, no output, instead of
-# reinterpreting bits.
-while IFS='|' read -r name src; do
-    printf '%s\n' "$src" >floatbad.ache
-    seed_reject floatbad.ache
-done <<'EOF'
-operator % on float|fn main() -> int { print(1.5 % 1.0); return 0 }
-operand types for ==|fn main() -> int { print(1.0 == 1); return 0 }
-operand types for +|fn main() -> int { print(true + 1.5); return 0 }
-assignment type|fn main() -> int { let mut x = 1.0; x = 2; print(x); return 0 }
-assignment type|fn main() -> int { let mut x = 1; x = 2.0; print(x); return 0 }
-return type|fn f() -> float { return 1 } fn main() -> int { print(f()); return 0 }
-argument type f|fn f(x: float) -> float { return x } fn main() -> int { print(f(1)); return 0 }
-str_float type|fn main() -> int { print(str_float(1)); return 0 }
-parse_float type|fn main() -> int { print(parse_float(1.5)); return 0 }
-abs type|fn main() -> int { print(abs(true)); return 0 }
-float literal out of range 1e999|fn main() -> int { print(1e999); return 0 }
-float literal out of range 1e-999|fn main() -> int { print(1e-999); return 0 }
-if condition type|fn main() -> int { if 1.5 { print(1) } return 0 }
-unary operand type|fn main() -> int { print(~1.5); return 0 }
-main return type|fn main() -> float { return 1.5 }
-EOF
-printf '%s\n' 'fn main() -> int { let a = [1.5, 2.5]; print(len(a)); return 0 }' >floatarr.ache
-timeout 30 env -i PATH=/none ./N3 build floatarr.ache -o floatarr.bin
-timeout 30 env -i PATH=/none ./floatarr.bin >"$tmp/out"
-printf '2\n' | cmp - "$tmp/out"
-echo "PASS native float rejections"
 # A bare int literal past the signed 64-bit range rejects like
 # the checker, decimal and hex alike; only a unary minus may
 # carry the one-past magnitude, as the smallest int.
@@ -5077,13 +5043,6 @@ timeout 30 env -i PATH=/none ./N3 build interpbad.ache -o interpbad.unsupported 
 [[ $status == 1 && ! -e interpbad.unsupported && ! -s "$tmp/out" ]]
 grep -q "^native subset: expression interp" "$tmp/err"
 echo "PASS native interp rejection"
-# Defer lowers natively with the same block-scope LIFO semantics
-# as the C backend; the example output must match byte for byte.
-timeout 30 env -i PATH=/none ./N3 build defer.ache -o defer.bin
-chmod 700 defer.bin
-timeout 30 env -i PATH=/none ./defer.bin >"$tmp/actual.out"
-cmp "$root/tests/defer.expected" "$tmp/actual.out"
-echo "PASS native defer"
 # A return escaping a defer body rejects in lower too, even
 # though the checker already bans it (unchecked-source guard).
 printf '%s\n' 'fn main() -> int { defer { return 1 } return 0 }' >deferbad.ache
@@ -5127,13 +5086,6 @@ timeout 30 env -i PATH=/none ./N3 build selto.ache -o selto.unsupported \
 [[ $status == 1 && ! -e selto.unsupported && ! -s "$tmp/out" ]]
 grep -q '^native subset: ' "$tmp/err"
 echo "PASS native channel rejection"
-# join of an empty array literal fits [string] natively, as at
-# any typed boundary.
-printf '%s\n' 'fn main() { print(join([], ",")); print("done") }' >joinempty.ache
-timeout 30 env -i PATH=/none ./N3 build joinempty.ache -o joinempty.bin
-chmod 700 joinempty.bin
-[[ $(timeout 30 env -i PATH=/none ./joinempty.bin) == $'\ndone' ]]
-echo "PASS native join empty"
 # Futures have no native lowering yet either: an async fn
 # spawning one names the async fn, and a Future parameter on
 # a plain fn names the type. Clean rejection, rc 1, no
@@ -5153,46 +5105,6 @@ timeout 30 env -i PATH=/none ./N3 build futty.ache -o futty.unsupported \
 [[ $status == 1 && ! -e futty.unsupported && ! -s "$tmp/out" ]]
 grep -Fxq 'native subset: type Future' "$tmp/err"
 echo "PASS native future rejection"
-cat >intmin.ache <<'EOF'
-fn main() -> int {
-    print(-9223372036854775808)
-    print(-0x8000000000000000)
-    print(9223372036854775807)
-    return 0
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build intmin.ache -o intmin.bin
-chmod 700 intmin.bin
-[[ $(./intmin.bin) == $'-9223372036854775808\n-9223372036854775808\n9223372036854775807' ]]
-# A long run of leading zeros is still a small literal, and
-# the chunked scan keeps it from costing quadratic time.
-printf 'fn main() -> int { print(%s1); print(-%s9223372036854775808); return 0 }\n' \
-    "$(printf '0%.0s' $(seq 20000))" "$(printf '0%.0s' $(seq 20000))" >intzeros.ache
-timeout 30 env -i PATH=/none ./N3 build intzeros.ache -o intzeros.bin
-chmod 700 intzeros.bin
-[[ $(./intzeros.bin) == $'1\n-9223372036854775808' ]]
-echo "PASS native int literal range"
-# String match arms dedupe on decoded bytes through a map, and
-# an empty-string arm is a real arm, not a sentinel: two of
-# them reject as duplicates.
-cat >strdup.ache <<'EOF'
-fn main() -> int {
-    print(match "" { "" => 1, "a" => 2, "" => 3, _ => 4 })
-    return 0
-}
-EOF
-seed_reject strdup.ache
-cat >strempty.ache <<'EOF'
-fn main() -> int {
-    print(match "" { "" => 1, "a" => 2, _ => 3 })
-    print(match "a" { "" => 1, "a" => 2, _ => 3 })
-    return 0
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build strempty.ache -o strempty.bin
-chmod 700 strempty.bin
-[[ $(./strempty.bin) == $'1\n2' ]]
-echo "PASS native string match arm dedupe"
 # The float runtime's own names are reserved here even though
 # the seed checker does not reserve them: a user declaration
 # with either runtime prefix rejects cleanly instead of
@@ -5210,88 +5122,6 @@ reserved name ache_native_rt_x|let ache_native_rt_x = 1; fn main() -> int { prin
 reserved name ache_native_cc_*|fn ache_native_cc_big_alloc() -> int { return 1 } fn main() -> int { print(ache_native_cc_big_alloc()); return 0 }
 EOF
 echo "PASS native float runtime name rejections"
-# copy() duplicates arrays (int and string), maps and strings; a
-# mutable binding may not alias an immutable array or map, and
-# pushing to an immutable array rejects, matching the checker.
-# The map copy is mutated and grown past two rehashes while the
-# original keeps its length, value and keys, and a global copy
-# initializer gets its own array.
-cat >copy.ache <<'EOF'
-let G = [10];
-let mut H = copy(G);
-fn main() -> int {
-    push(H, 11);
-    print(len(G));
-    print(len(H));
-    print(H[1]);
-    let a = [1, 2];
-    let mut b = copy(a);
-    push(b, 3);
-    b[0] = 9;
-    print(len(a));
-    print(a[0]);
-    print(len(b));
-    print(b[0]);
-    let s = "hi";
-    let mut t = copy(s);
-    t += "!";
-    print(s);
-    print(t);
-    let mut xs = ["x", "y"];
-    let mut ys = copy(xs);
-    push(ys, "z");
-    print(len(xs));
-    print(ys[2]);
-    let mut m = map_new();
-    map_set(m, "k", 1);
-    let mut n = copy(m);
-    map_set(n, "k", 7);
-    map_set(n, "j", 8);
-    let mut i = 0;
-    while i < 40 {
-        map_set(n, "k" + str(i), i);
-        i += 1;
-    }
-    map_set(m, "k", 3);
-    print(map_len(m));
-    print(map_get(m, "k"));
-    print(map_len(n));
-    print(map_get(n, "k"));
-    print(map_get(n, "k39"));
-    if map_has(m, "j") { print(1); } else { print(0); }
-    if map_has(m, "k39") { print(1); } else { print(0); }
-    let mut e = map_new();
-    let mut f = copy(e);
-    map_set(f, "a", 1);
-    print(map_len(e));
-    print(map_get(f, "a"));
-    return 0;
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build copy.ache -o copy.bin
-timeout 30 env -i PATH=/none ./copy.bin >"$tmp/actual.out"
-"$tmp/seed" build copy.ache -o "$tmp/copy.ref"
-"$tmp/copy.ref" >"$tmp/reference.out"
-cmp "$tmp/reference.out" "$tmp/actual.out"
-while IFS='|' read -r name src; do
-    printf '%s\n' "$src" >aliasbad.ache
-    seed_reject aliasbad.ache
-done <<'EOF'
-cannot bind a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1]; let mut b = a; push(b, 2); return 0 }
-cannot assign a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1]; let mut b = [0]; b = a; push(b, 2); return 0 }
-cannot assign a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1]; let mut b = [0]; let mut c = (b = a); push(c, 2); return 0 }
-cannot bind a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1]; let mut b = match 1 { 1 => a, _ => [9] } push(b, 2); return 0 }
-cannot bind a mutable alias of an immutable value to 'n'|fn main() -> int { let m = map_new(); let mut n = m; map_set(n, "k", 1); return 0 }
-cannot bind a mutable alias of an immutable value to 'H'|let G = [1]; let mut H = G; fn main() -> int { push(H, 2); return 0 }
-push on immutable a|fn main() -> int { let a = [1]; push(a, 2); return 0 }
-assignment to immutable a|fn main() -> int { let a = [1]; a = [2]; return 0 }
-assignment through immutable a|fn main() -> int { let a = [1]; a[0] = 2; return 0 }
-reserved name copy|fn main() -> int { let copy = [1]; print(len(copy)); return 0 }
-copy type|fn main() -> int { print(copy(1)); return 0 }
-copy type|fn main() -> int { print(copy(1.5)); return 0 }
-copy type|fn main() -> int { print(copy(true)); return 0 }
-EOF
-echo "PASS native copy and immutable alias rejections"
 # copy() of a struct or enum value: N3-only (the stage0
 # checker still rejects it), so no seed reference; the
 # transcript pins the semantics -- a fresh aggregate like
@@ -6430,39 +6260,6 @@ cmp "$tmp/reference.out" "$tmp/actual.out"
 cmp "$tmp/reference.err" "$tmp/actual.err"
 printf '11\n' | cmp - "$tmp/actual.out"
 echo "PASS native read_file matches stage0 reference"
-cat >slicearray.ache <<'EOF'
-fn main() -> int {
-    let xs = [10, 20, 30, 40]
-    let mid = slice(xs, 1, 3)
-    print(len(mid)); print(mid[0]); print(mid[1])
-    print(len(slice(xs, 4, 4)))
-    let words = ["ache", "blood", "ache"]
-    print(slice(words, 1, 3)[0])
-    return 0
-}
-EOF
-run_probe slicearray 0
-cat >slicebad.ache <<'EOF'
-fn main() -> int { print(len(slice([1, 2], 0, 5))); return 0 }
-EOF
-run_probe slicebad 1
-echo "PASS native array slice"
-cat >splitjoin.ache <<'EOF'
-fn main() -> int {
-    print(len(split("", ",")))
-    print(len(split("abc", "")))
-    print(split("a,,b", ",")[1] == "")
-    print(len(split("aaaa", "aa")))
-    print(len(split("aaa", "aa")))
-    print(split("a--b--c", "--")[2])
-    print(join(["a", "b"], "-"))
-    print(join(split("x,y,z", ","), "+"))
-    print(join(split("", ","), "-") == "")
-    return 0
-}
-EOF
-run_probe splitjoin 0
-echo "PASS native general split and join"
 cat >envproc.ache <<'EOF'
 fn main() -> int {
     print(env_get("ACHE_TEST_NEW"))
