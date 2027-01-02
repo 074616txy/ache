@@ -63,7 +63,7 @@ pass	tests/run.sh	PASS accumulator recursion
 pass	tests/run.sh	PASS path escaping in diagnostics
 pass	tests/run.sh	PASS echo escaping in diagnostics and traps
 pass	tests/run.sh	PASS standard stream aliases keep program order
-pass	tests/run.sh	PASS fmt corpus idempotence and AST preservation
+pass	tests/run.ache	PASS fmt corpus idempotence and AST preservation
 pass	tests/run.ache	PASS fmt fixtures
 conditional	tests/run.sh	PASS mcp server	SKIP mcp server
 pass	tests/run.sh	PASS compiler size
@@ -340,7 +340,7 @@ skip	tests/native.sh	1	SKIP native: Linux x86-64 required
 skip	tests/platform-real.ache	3	SKIP
 count	tests/run.ache	422	^[[:space:]]*add_reject\(
 count	tests/run.ache	70	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )?check_diff_source\(
-count	tests/run.ache	24	^[[:space:]]*expect_seed\(
+count	tests/run.ache	29	^[[:space:]]*expect_seed\(
 count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	5	^[[:space:]]*check_emit_one\(
 count	tests/native.ache	352	^[[:space:]]*seed_reject\(

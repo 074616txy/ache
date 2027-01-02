@@ -828,8 +828,9 @@ fn check_fixtures() {
 // refusal shape (comment inside parens, unbalanced
 // delimiters, unterminated string, invalid f-strings,
 // usage). A refusal must write nothing to stdout. The
-// corpus-wide idempotence sweep stays in run.sh for now;
-// it also builds the fmt binary the LSP driver uses.
+// corpus-wide idempotence sweep is check_fmt_corpus
+// below; run.sh still builds its own fmt binary for the
+// LSP driver.
 fn check_fmt_fixtures() {
     let fmt = scratch_path("ache-fmt")
     expect_seed("build tools/fmt.ache",
@@ -922,6 +923,133 @@ fn check_fmt_fixtures() {
         [fmt, "--check", newline],
         scratch_path("fmt-newline.out"), root, 0)
     pass("PASS fmt fixtures")
+}
+
+// Strip "KIND line:col " down to "KIND " on lex output
+// lines, exactly like the sed the shell corpus used:
+// only lines matching ^[A-Z]+ [0-9]+:[0-9]+ are
+// rewritten, everything after the position field is
+// kept verbatim (token text may contain spaces, and
+// the EOF line's remainder is empty).
+fn strip_token_positions(text: string) -> string {
+    let mut parts = split("", ",")
+    let n = len(text)
+    let mut i = 0
+    while i < n {
+        let mut e = i
+        while e < n && byte_at(text, e) != 10 {
+            e += 1
+        }
+        let mut j = i
+        while j < e {
+            let b = byte_at(text, j)
+            if b < 65 || b > 90 {
+                break
+            }
+            j += 1
+        }
+        let mut matched = false
+        if j > i && j < e && byte_at(text, j) == 32 {
+            let mut k = j + 1
+            let digits = k
+            while k < e && byte_at(text, k) >= 48
+                    && byte_at(text, k) <= 57 {
+                k += 1
+            }
+            if k > digits && k < e && byte_at(text, k) == 58 {
+                k += 1
+                let digits2 = k
+                while k < e && byte_at(text, k) >= 48
+                        && byte_at(text, k) <= 57 {
+                    k += 1
+                }
+                if k > digits2 && k < e
+                        && byte_at(text, k) == 32 {
+                    push(parts, slice(text, i, j))
+                    push(parts, slice(text, k, e))
+                    matched = true
+                }
+            }
+        }
+        if !matched {
+            push(parts, slice(text, i, e))
+        }
+        if e < n {
+            push(parts, "\n")
+            e += 1
+        }
+        i = e
+    }
+    return join(parts, "")
+}
+
+fn fmt_corpus_file(fmt: string, rel: string,
+        identity: bool) {
+    let fmt1 = scratch_path("fmt-corpus-1.ache")
+    let fmt2 = scratch_path("fmt-corpus-2.ache")
+    expect_child("fmt corpus " + rel, [fmt, rel],
+        fmt1, root, 0)
+    expect_empty("fmt corpus stderr " + rel, fmt1 + ".err")
+    expect_child("fmt corpus again " + rel, [fmt, fmt1],
+        fmt2, root, 0)
+    expect_text_eq("fmt not idempotent: " + rel,
+        read_file(fmt2), read_file(fmt1))
+    expect_seed("parse " + rel, ["parse", rel],
+        "fmt-corpus-seed.ast", 0)
+    expect_seed("parse formatted " + rel,
+        ["parse", fmt1], "fmt-corpus-out.ast", 0)
+    expect_text_eq("fmt changed AST: " + rel,
+        read_file(scratch_path("fmt-corpus-out.ast")),
+        read_file(scratch_path("fmt-corpus-seed.ast")))
+    expect_seed("lex " + rel, ["lex", rel],
+        "fmt-corpus-seed.tokens", 0)
+    expect_seed("lex formatted " + rel,
+        ["lex", fmt1], "fmt-corpus-out.tokens", 0)
+    expect_text_eq("fmt changed tokens: " + rel,
+        strip_token_positions(
+            read_file(scratch_path("fmt-corpus-out.tokens"))),
+        strip_token_positions(
+            read_file(scratch_path("fmt-corpus-seed.tokens"))))
+    if identity {
+        expect_text_eq(
+            "fmt not identity on canonical example: " + rel,
+            read_file(fmt1), read_rel(rel))
+    }
+}
+
+// Formatter corpus, migrated from tests/run.sh:
+// tools/fmt.ache is a token-stream formatter that
+// preserves the author's line breaks and normalizes
+// indent, token spacing and blank lines. It must be
+// idempotent on the whole corpus, and formatting must
+// not change the program: seed parse carries no
+// positions, so AST dumps must match byte for byte,
+// and the token stream must match modulo positions.
+// Examples are already canonical, so fmt is the
+// identity there (the shell case pattern also caught
+// examples/vision/hello.ache); compiler sources differ
+// only in continuation alignment and collapsed blank
+// lines.
+fn check_fmt_corpus() {
+    let fmt = scratch_path("ache-fmt")
+    if !is_file(fmt) {
+        expect_seed("build tools/fmt.ache",
+            ["build", "tools/fmt.ache", "-o", fmt],
+            "fmt-build.log", 0)
+    }
+    expect_child("fmt does not format itself",
+        [fmt, "--check", "tools/fmt.ache"],
+        scratch_path("fmt-self.out"), root, 0)
+    for name in ache_files_in("examples") {
+        fmt_corpus_file(fmt, "examples/" + name, true)
+    }
+    fmt_corpus_file(fmt, "examples/vision/hello.ache", true)
+    for name in ache_files_in("compiler") {
+        fmt_corpus_file(fmt, "compiler/" + name, false)
+    }
+    fmt_corpus_file(fmt, "compiler/native/lower.ache", false)
+    fmt_corpus_file(fmt, "tools/fmt.ache", false)
+    pass("PASS fmt corpus idempotence and AST preservation")
 }
 
 fn check_pack_roundtrip() {
@@ -6560,6 +6688,7 @@ fn check_proc_corpus() {
     check_examples()
     check_fixtures()
     check_fmt_fixtures()
+    check_fmt_corpus()
     check_pack_roundtrip()
     check_reject_corpus()
     check_accept_corpus()
@@ -6618,9 +6747,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 54 {
+    if pass_count != 55 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 54")
+            + " want 55")
     }
     print("PASS tests/run.ache shadow checks")
 }

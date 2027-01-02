@@ -13779,40 +13779,10 @@ echo "PASS standard stream aliases keep program order"
 # C sanitizer rebuilds of the seed are gone with the C sources.
 echo "SKIP sanitizer: C seed sources are gone"
 
-# Formatter: tools/fmt.ache is a token-stream formatter that
-# preserves the author's line breaks and normalizes indent,
-# token spacing and blank lines. It must be idempotent on the
-# whole corpus, and formatting must not change the program:
-# seed parse carries no positions, so AST dumps must match
-# byte for byte, and the token stream must match modulo
-# positions. Examples are already canonical, so fmt is the
-# identity there; compiler sources differ only in
-# continuation alignment and collapsed blank lines.
+# Formatter corpus idempotence/AST preservation moved to
+# tests/run.ache (check_fmt_corpus). The LSP block below
+# still needs a fmt binary in $T, so build it here.
 "$SEED" build tools/fmt.ache -o "$T/ache-fmt"
-"$T/ache-fmt" --check tools/fmt.ache || { echo "FAIL fmt does not format itself"; exit 1; }
-for f in examples/*.ache examples/vision/hello.ache compiler/*.ache \
-         compiler/native/lower.ache tools/fmt.ache; do
-    $TO "$T/ache-fmt" "$f" > "$T/ache-fmt1.ache" 2> "$T/ache-fmt.err" \
-        || { echo "FAIL fmt exit: $f"; cat "$T/ache-fmt.err"; exit 1; }
-    [ ! -s "$T/ache-fmt.err" ] || { echo "FAIL fmt stderr: $f"; exit 1; }
-    $TO "$T/ache-fmt" "$T/ache-fmt1.ache" > "$T/ache-fmt2.ache"
-    cmp "$T/ache-fmt1.ache" "$T/ache-fmt2.ache" \
-        || { echo "FAIL fmt not idempotent: $f"; exit 1; }
-    "$SEED" parse "$f" > "$T/ache-fmt-seed.ast"
-    "$SEED" parse "$T/ache-fmt1.ache" > "$T/ache-fmt-out.ast"
-    cmp "$T/ache-fmt-seed.ast" "$T/ache-fmt-out.ast" \
-        || { echo "FAIL fmt changed AST: $f"; exit 1; }
-    "$SEED" lex "$f" | sed -E 's/^([A-Z]+) [0-9]+:[0-9]+ /\1 /' > "$T/ache-fmt-seed.tokens"
-    "$SEED" lex "$T/ache-fmt1.ache" | sed -E 's/^([A-Z]+) [0-9]+:[0-9]+ /\1 /' > "$T/ache-fmt-out.tokens"
-    cmp "$T/ache-fmt-seed.tokens" "$T/ache-fmt-out.tokens" \
-        || { echo "FAIL fmt changed tokens: $f"; exit 1; }
-    case "$f" in
-        examples/*.ache)
-            cmp "$f" "$T/ache-fmt1.ache" \
-                || { echo "FAIL fmt not identity on canonical example: $f"; exit 1; } ;;
-    esac
-done
-echo "PASS fmt corpus idempotence and AST preservation"
 # LSP server: real Content-Length framing against tools/ache-lsp,
 # diagnostics from the seed checker, hover, symbols, formatting
 # through the fmt binary built above. The driver is Ache
