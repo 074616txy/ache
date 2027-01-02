@@ -27,7 +27,7 @@
 // return, global initializer, match binding -- deep-copies it
 // first, so no two bindings ever alias the same object.
 let mut rt = []
-let mut rt_count = 153
+let mut rt_count = 154
 let mut rt_used = []
 let mut globals_native = [""]
 let mut global_k = [0]
@@ -212,6 +212,15 @@ fn pool(s: string) -> int {
 // 16-byte aligned (alt_stack_at).
 fn finish_base() -> int {
     return 64 + 8 * len(globals_native) + 1024
+}
+
+// Scoped-arena state sits after the five finish words: the
+// head chunk of the resettable arena, then the permanent
+// arena bump pair (promoted strings and the stdin buffer live
+// there, so a reset can never reclaim them), then a spare
+// word. The alternate signal stack follows, 16-byte aligned.
+fn arena_state_off() -> int {
+    return finish_base() + 40
 }
 
 // Emit one pool word from chunk slices: len and byte_at both
@@ -2270,6 +2279,8 @@ fn close_rt() {
         rt_dep(152, 2); rt_dep(152, 18); rt_dep(152, 19)
         rt_dep(149, 7); rt_dep(149, 27)
         rt_dep(150, 2); rt_dep(150, 3); rt_dep(150, 4)
+        rt_dep(15, 1); rt_dep(77, 3); rt_dep(77, 4); rt_dep(77, 153)
+        rt_dep(153, 1); rt_dep(121, 153)
         pass += 1
     }
 }
@@ -3064,7 +3075,7 @@ fn native_arity(name: string) -> int {
     if name == "arg_count" || name == "map_new" ||
        name == "now_ms" || name == "monotonic_ms" ||
        name == "read_line" || name == "read_stdin" ||
-       name == "cwd" || name == "pid" {
+       name == "cwd" || name == "pid" || name == "arena_mark" {
         return 0 }
     if name == "len" || name == "str" || name == "chr" ||
        name == "is_digit" || name == "is_hex_digit" || name == "arg" || name == "read_file" ||
@@ -3094,7 +3105,8 @@ fn native_arity(name: string) -> int {
        name == "to_float" || name == "trim_start" ||
        name == "trim_end" || name == "lines" ||
        name == "map_values" || name == "read_bytes" ||
-       name == "random_bytes" ||
+       name == "random_bytes" || name == "arena_reset" ||
+       name == "arena_promote" ||
        name == "remove_dir" || name == "round" ||
        name == "trunc" || name == "capitalize" ||
        name == "is_alnum" || name == "signum" {
@@ -3442,6 +3454,20 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         check_arity(name, nargs, 0)
         call_rt(28)
         return 5
+    } else if name == "arena_mark" {
+        check_arity(name, nargs, 0)
+        call_rt(14)
+    } else if name == "arena_reset" {
+        check_arity(name, nargs, 1)
+        check_stmt_call(name, stmt_pos)
+        if k != 1 { fail_native("arena_reset type") }
+        call_rt(15)
+        return 7
+    } else if name == "arena_promote" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("arena_promote type") }
+        call_rt(77)
+        return 2
     } else if name == "map_set" {
         check_arity(name, nargs, 3)
         check_stmt_call(name, stmt_pos)
@@ -6409,8 +6435,9 @@ fn native_sort() {
 // interleave byte-exactly: a chunk read past a newline stays
 // buffered for the next call of either kind, exactly as the C
 // backend's stdio buffer behaves. The state block is
-// [buffer, length, position, capacity], arena-allocated on first
-// use; its pointer lives at BSS +64, the unused word before the
+// [buffer, length, position, capacity], allocated from the
+// permanent arena on first use so arena_reset cannot reclaim
+// it under a live reader; its pointer lives at BSS +64, the unused word before the
 // float runtime's globals (+0/+8 are the arena bump pair, +16
 // argc, +24 argv, +32/+40 the strlen cache, +48/+56 the map
 // seed, +72 the bignum pool, +80/+88 its counters, and user
@@ -6453,10 +6480,10 @@ fn native_stdin() {
     emit_test_rr(rax, rax)
     emit_jcc(5, have_state)
     emit_mov_imm32(rdi, 32)
-    emit_call(rt[2])
+    emit_call(rt[153])
     emit_mov_store_rbp(-16, rax)
     emit_mov_imm32(rdi, 8192)
-    emit_call(rt[2])
+    emit_call(rt[153])
     emit_mov_load_rbp(rcx, -16)
     emit_mov_store_mem(rcx, 0, rax)
     emit_mov_imm32(rax, 8192)
@@ -11253,6 +11280,282 @@ fn native_simd_dot() {
     emit_jmp(scalar)
 }
 
+// ---- scoped arena runtime ----
+//
+// The resettable arena behind rt[2] is a bump allocator over
+// mmap chunks like the permanent one, except every chunk
+// carries a 32-byte header: [previous chunk, chunk size,
+// high-water offset, reserved]. The head chunk pointer lives
+// in the arena state (arena_state_off); the bump pair stays
+// at BSS +0/+8. A mark is just the bump pointer at mark time
+// (0 before the first allocation). Reset validates the mark
+// against the chunk list, munmaps every chunk newer than the
+// mark's chunk, zeroes the reused span so allocations stay
+// zero-filled exactly as fresh mmap memory is, and clears
+// the strlen caches, whose entries may name reclaimed
+// strings. A mark that names no live chunk span -- forged,
+// stale after an older reset, or misaligned -- traps
+// instead of corrupting the allocator. Resetting the same
+// mark twice is a no-op the second time.
+//
+// What reset cannot see is a live pointer into the reclaimed
+// span held by the program; the checker's escape rules are
+// what keep such pointers from outliving a reset, and the
+// runtime pieces that must survive one (the stdin buffer,
+// promoted strings) allocate from the permanent arena at
+// rt[153] instead.
+
+fn emit_scoped_alloc() {
+    let slow = label_new()
+    let chunk_ok = label_new()
+    let done = label_new()
+    let nonzero = label_new()
+    let no_old = label_new()
+    emit_push(rbx)
+    emit_push(r12)
+    emit_test_rr(rdi, rdi)
+    emit_jcc(8, trap("out of memory"))
+    emit_jcc(5, nonzero)
+    emit_mov_imm32(rdi, 16)
+    label_define(nonzero)
+    emit_add_imm8(rdi, 15)
+    emit_alu_imm32(4, rdi, -16)
+    emit_mov_rr(rbx, rdi)
+    emit_mov_load_rip_add(rax, rt[0], 0)
+    emit_mov_rr(rcx, rax)
+    emit_add_rr(rcx, rbx)
+    emit_cmp_rr(rcx, rax)
+    emit_jcc(2, trap("out of memory"))
+    emit_mov_load_rip_add(rdx, rt[0], 8)
+    emit_cmp_rr(rcx, rdx)
+    emit_jcc(7, slow)
+    emit_mov_store_rip_add(rcx, rt[0], 0)
+    emit_jmp(done)
+    label_define(slow)
+    // Record the old chunk's high water before leaving it:
+    // reset zeroes [mark, high water) and nothing past it was
+    // ever written, so the reused span reads as fresh zeros.
+    emit_mov_load_rip_add(rcx, rt[0], arena_state_off())
+    emit_test_rr(rcx, rcx)
+    emit_jcc(4, no_old)
+    emit_mov_load_rip_add(rax, rt[0], 0)
+    emit_sub_rr(rax, rcx)
+    emit_mov_store_mem(rcx, 16, rax)
+    label_define(no_old)
+    emit_mov_rr(r12, rbx)
+    emit_add_imm8(r12, 32)
+    emit_alu_imm32(7, r12, 1048576)
+    emit_jcc(3, chunk_ok)
+    emit_mov_imm32(r12, 1048576)
+    label_define(chunk_ok)
+    emit_alu_imm32(0, r12, 4095)
+    emit_alu_imm32(4, r12, -4096)
+    emit_mov_imm32(rax, 9)
+    emit_xor_rr(rdi, rdi)
+    emit_mov_rr(rsi, r12)
+    emit_mov_imm32(rdx, 3)
+    emit_mov_imm32(r10, 0x22)
+    emit_mov_imm(r8, -1)
+    emit_xor_rr(r9, r9)
+    emit_syscall()
+    emit_alu_imm32(7, rax, -4095)
+    emit_jcc(3, trap("out of memory"))
+    emit_mov_load_rip_add(rcx, rt[0], arena_state_off())
+    emit_mov_store_mem(rax, 0, rcx)
+    emit_mov_store_mem(rax, 8, r12)
+    emit_mov_rr(rcx, rbx)
+    emit_add_imm8(rcx, 32)
+    emit_mov_store_mem(rax, 16, rcx)
+    emit_mov_store_rip_add(rax, rt[0], arena_state_off())
+    emit_mov_rr(rcx, rax)
+    emit_add_rr(rcx, r12)
+    emit_mov_store_rip_add(rcx, rt[0], 8)
+    emit_lea_mem(rcx, rax, 32)
+    emit_add_rr(rcx, rbx)
+    emit_mov_store_rip_add(rcx, rt[0], 0)
+    emit_lea_mem(rax, rax, 32)
+    label_define(done)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
+fn native_arena() {
+    if rt_used[14] == 1 {
+    label_define(rt[14])
+    emit_mov_load_rip_add(rax, rt[0], 0)
+    emit_ret()
+    }
+    if rt_used[153] == 1 {
+    label_define(rt[153])
+    emit_arena_alloc(rt[0], arena_state_off() + 8,
+                     trap("out of memory"))
+    }
+    if rt_used[77] == 1 {
+    // arena_promote(string) -> string: copy into the
+    // permanent arena, which no reset reclaims.
+    label_define(rt[77])
+    emit_prologue(2)
+    emit_spill_args(1)
+    emit_mov_load_rbp(rdi, -8)
+    emit_call(rt[4])
+    emit_mov_store_rbp(-16, rax)
+    emit_mov_rr(rdi, rax)
+    emit_inc_rr(rdi)
+    emit_call(rt[153])
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_rbp(rsi, -8)
+    emit_mov_load_rbp(rdx, -16)
+    emit_inc_rr(rdx)
+    emit_mov_store_rbp(-8, rax)
+    emit_call(rt[3])
+    emit_mov_load_rbp(rax, -8)
+    emit_epilogue()
+    }
+    if rt_used[15] == 1 {
+    // arena_reset(mark). Slots: -8 mark, -16 cursor chunk,
+    // -24 mark chunk, -32 previous chunk.
+    label_define(rt[15])
+    emit_prologue(4)
+    emit_spill_args(1)
+    // The current chunk's header high water is stale while
+    // the fast path bumps; refresh it before validating.
+    emit_mov_load_rip_add(rcx, rt[0], arena_state_off())
+    emit_test_rr(rcx, rcx)
+    let refreshed = label_new()
+    emit_jcc(4, refreshed)
+    emit_mov_load_rip_add(rax, rt[0], 0)
+    emit_sub_rr(rax, rcx)
+    emit_mov_store_mem(rcx, 16, rax)
+    label_define(refreshed)
+    emit_mov_load_rbp(rax, -8)
+    emit_test_rr(rax, rax)
+    let nonzero_mark = label_new()
+    emit_jcc(5, nonzero_mark)
+    // Mark 0 predates every chunk: reclaim them all.
+    emit_mov_load_rip_add(rax, rt[0], arena_state_off())
+    emit_mov_store_rbp(-16, rax)
+    let drop_all = label_new()
+    let dropped_all = label_new()
+    label_define(drop_all)
+    emit_mov_load_rbp(rax, -16)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, dropped_all)
+    emit_mov_load_mem(rcx, rax, 0)
+    emit_mov_store_rbp(-32, rcx)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_mem(rsi, rax, 8)
+    emit_mov_imm32(rax, 11)
+    emit_syscall()
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_store_rbp(-16, rax)
+    emit_jmp(drop_all)
+    label_define(dropped_all)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rip_add(rax, rt[0], arena_state_off())
+    emit_mov_store_rip_add(rax, rt[0], 0)
+    emit_mov_store_rip_add(rax, rt[0], 8)
+    let clear_caches = label_new()
+    emit_jmp(clear_caches)
+    label_define(nonzero_mark)
+    emit_mov_load_rbp(rax, -8)
+    emit_alu_imm32(4, rax, 15)
+    emit_test_rr(rax, rax)
+    emit_jcc(5, trap("arena_reset: invalid mark"))
+    // Find the chunk whose written span contains the mark.
+    emit_mov_load_rip_add(rax, rt[0], arena_state_off())
+    emit_mov_store_rbp(-16, rax)
+    let find = label_new()
+    let found = label_new()
+    let next_chunk = label_new()
+    label_define(find)
+    emit_mov_load_rbp(rcx, -16)
+    emit_test_rr(rcx, rcx)
+    emit_jcc(4, trap("arena_reset: invalid mark"))
+    emit_lea_mem(rax, rcx, 32)
+    emit_mov_load_rbp(rdx, -8)
+    emit_cmp_rr(rdx, rax)
+    emit_jcc(2, next_chunk)
+    emit_mov_load_mem(rax, rcx, 16)
+    emit_add_rr(rax, rcx)
+    emit_cmp_rr(rdx, rax)
+    emit_jcc(7, next_chunk)
+    emit_mov_store_rbp(-24, rcx)
+    emit_jmp(found)
+    label_define(next_chunk)
+    emit_mov_load_rbp(rcx, -16)
+    emit_mov_load_mem(rax, rcx, 0)
+    emit_mov_store_rbp(-16, rax)
+    emit_jmp(find)
+    label_define(found)
+    // Munmap every chunk newer than the mark's chunk.
+    emit_mov_load_rip_add(rax, rt[0], arena_state_off())
+    emit_mov_store_rbp(-16, rax)
+    let drop = label_new()
+    let dropped = label_new()
+    label_define(drop)
+    emit_mov_load_rbp(rax, -16)
+    emit_mov_load_rbp(rcx, -24)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(4, dropped)
+    emit_mov_load_mem(rcx, rax, 0)
+    emit_mov_store_rbp(-32, rcx)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_mem(rsi, rax, 8)
+    emit_mov_imm32(rax, 11)
+    emit_syscall()
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_store_rbp(-16, rax)
+    emit_jmp(drop)
+    label_define(dropped)
+    // Zero [mark, high water) so reuse reads as fresh mmap.
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_rbp(rax, -24)
+    emit_mov_load_mem(rdx, rax, 16)
+    emit_add_rr(rdx, rax)
+    let zero_loop = label_new()
+    let zeroed = label_new()
+    label_define(zero_loop)
+    emit_cmp_rr(rcx, rdx)
+    emit_jcc(3, zeroed)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_mem(rcx, 0, rax)
+    emit_add_imm8(rcx, 8)
+    emit_jmp(zero_loop)
+    label_define(zeroed)
+    emit_mov_load_rbp(rcx, -24)
+    emit_mov_load_rbp(rax, -8)
+    emit_sub_rr(rax, rcx)
+    emit_mov_store_mem(rcx, 16, rax)
+    emit_mov_store_rip_add(rcx, rt[0], arena_state_off())
+    emit_mov_load_rbp(rax, -8)
+    emit_mov_store_rip_add(rax, rt[0], 0)
+    emit_mov_load_mem(rax, rcx, 8)
+    emit_add_rr(rax, rcx)
+    emit_mov_store_rip_add(rax, rt[0], 8)
+    label_define(clear_caches)
+    // Strlen cache entries may name reclaimed strings; the
+    // read_file length pair at +32/+40 likewise.
+    emit_lea_rip_add(rcx, rt[0], 64 + 8 * len(globals_native))
+    emit_lea_mem(rdx, rcx, 1024)
+    let cache_loop = label_new()
+    let cache_done = label_new()
+    label_define(cache_loop)
+    emit_cmp_rr(rcx, rdx)
+    emit_jcc(3, cache_done)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_mem(rcx, 0, rax)
+    emit_add_imm8(rcx, 8)
+    emit_jmp(cache_loop)
+    label_define(cache_done)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rip_add(rax, rt[0], 32)
+    emit_mov_store_rip_add(rax, rt[0], 40)
+    emit_xor_rr(rax, rax)
+    emit_epilogue()
+    }
+}
+
 fn native_runtime() {
     // rt[1] is the stack-overflow handler installer, called
     // unconditionally at entry; its trap stub and every other
@@ -11264,7 +11567,7 @@ fn native_runtime() {
     native_finish()
     if rt_used[2] == 1 {
     label_define(rt[2])
-    emit_arena_alloc(rt[0], 0, trap("out of memory"))
+    emit_scoped_alloc()
     }
     if rt_used[3] == 1 {
     label_define(rt[3])
@@ -11364,7 +11667,9 @@ fn native_runtime() {
     label_define(rt[13])
     emit_mod_checked(trap("division by zero"))
     }
-    // rt[14] and rt[15] are spare: checked shifts inline.
+    // rt[14] arena_mark, rt[15] arena_reset, rt[77]
+    // arena_promote and rt[153] permanent alloc are emitted
+    // by native_arena below.
     if rt_used[16] == 1 {
     label_define(rt[16])
     emit_is_digit()
@@ -11404,6 +11709,7 @@ fn native_runtime() {
     native_split()
     native_io()
     native_maps()
+    native_arena()
     if simd_needed == 1 {
         native_simd_detect()
         native_simd_sum()
@@ -11552,10 +11858,10 @@ fn native_runtime() {
 }
 
 // BSS past the globals: 1024 bytes of strlen cache, the five
-// finish-state words, then the 65536-byte alternate signal
-// stack, 16-byte aligned.
+// finish-state words, the scoped-arena state, then the
+// 65536-byte alternate signal stack, 16-byte aligned.
 fn alt_stack_at() -> int {
-    return ((finish_base() + 40 + 15) / 16) * 16
+    return ((finish_base() + 40 + 64 + 15) / 16) * 16
 }
 
 fn reserve_frame() -> int {

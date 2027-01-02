@@ -1435,7 +1435,42 @@ static void local_add(const char *s, size_t n, int ty) {
     syms[nsyms - 1].next = local_buckets[j];
     local_buckets[j] = nsyms;
 }
+/* Scoped-arena escape state, mirroring check.ache: while a
+   mark is live, stores that could carry a region pointer
+   into a binding declared before the mark (or any global)
+   are rejected, and bindings declared after the mark are
+   poisoned at reset. arena_promote is the one way a string
+   outlives a reset. */
+static int arena_program, arena_mark_ok, arena_depth;
+static const char *arena_names[65];
+static size_t arena_nlens[65];
+static int arena_thresh[65];
+static int *arena_poison; static int n_arena_poison, arena_poison_cap;
+static int *arena_safe; static int n_arena_safe, arena_safe_cap;
+static int arena_in(const int *list, int n, int v) {
+    for (int i = 0; i < n; i++) if (list[i] == v) return 1;
+    return 0;
+}
+static void arena_push(int **list, int *n, int *cap, int v) {
+    if (*n == *cap) {
+        *cap = *cap * 2 + 16;
+        *list = realloc(*list, (size_t)*cap * sizeof(int));
+        if (!*list) { fprintf(stderr, "out of memory\n"); exit(1); }
+    }
+    (*list)[(*n)++] = v;
+}
+static void arena_clear_above(int saved) {
+    int w = 0;
+    for (int i = 0; i < n_arena_poison; i++)
+        if (arena_poison[i] < saved) arena_poison[w++] = arena_poison[i];
+    n_arena_poison = w;
+    w = 0;
+    for (int i = 0; i < n_arena_safe; i++)
+        if (arena_safe[i] < saved) arena_safe[w++] = arena_safe[i];
+    n_arena_safe = w;
+}
 static void locals_truncate(int saved) {
+    arena_clear_above(saved);
     if (saved < nsyms) {
         /* Popping restores the outer tables exactly, so restore the
            generation saved by the earliest popped local too -- unless
@@ -1931,6 +1966,9 @@ static int infer_compute(int idx) {
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"to_bytes",8)) return TY_ARR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"read_bytes",10)) return TY_ARR;
                 if (nodes[f].n==12 && !strncmp(nodes[f].s,"random_bytes",12)) return TY_ARR;
+                if (nodes[f].n==10 && !strncmp(nodes[f].s,"arena_mark",10)) return TY_INT;
+                if (nodes[f].n==11 && !strncmp(nodes[f].s,"arena_reset",11)) return TY_VOID;
+                if (nodes[f].n==13 && !strncmp(nodes[f].s,"arena_promote",13)) return TY_STR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"from_bytes",10)) return TY_STR;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"file_exists",11)) return TY_BOOL;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"is_dir",6)) return TY_BOOL;
@@ -3084,7 +3122,10 @@ static void gen_expr(int idx) {
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"copy_file",9)) ||
                         (nodes[f].n==10 && !strncmp(nodes[f].s,"read_bytes",10)) ||
                         (nodes[f].n==12 && !strncmp(nodes[f].s,"random_bytes",12)) ||
-                        (nodes[f].n==10 && !strncmp(nodes[f].s,"remove_dir",10)))) {
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"remove_dir",10)) ||
+                        (nodes[f].n==10 && !strncmp(nodes[f].s,"arena_mark",10)) ||
+                        (nodes[f].n==11 && !strncmp(nodes[f].s,"arena_reset",11)) ||
+                        (nodes[f].n==13 && !strncmp(nodes[f].s,"arena_promote",13)))) {
                 int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
                 gen_arg_refs(nodes[f].next, seq);
@@ -3692,6 +3733,91 @@ static void check_die(const char *msg, const char *s, size_t n) {
     fprintf(stderr, "'\n");
     exit(1);
 }
+static int arena_ptr_ty(int t) {
+    return t != TY_INT && t != TY_FLOAT && t != TY_BOOL &&
+           t != TY_VOID;
+}
+static int arena_is_call(int idx, const char *name) {
+    size_t n = strlen(name);
+    return idx >= 0 && nodes[idx].kind == N_CALL &&
+           nodes[nodes[idx].child].kind == N_IDENT &&
+           nodes[nodes[idx].child].n == n &&
+           !strncmp(nodes[nodes[idx].child].s, name, n);
+}
+static int arena_root(int idx) {
+    int base = idx;
+    while (nodes[base].kind == N_FIELD ||
+           nodes[base].kind == N_INDEX)
+        base = nodes[base].child;
+    return nodes[base].kind == N_IDENT ? base : -1;
+}
+static int arena_pre_mark(const char *name, size_t n) {
+    int li = local_find(name, n);
+    if (li >= 0)
+        return arena_depth > 0 && li <= arena_thresh[arena_depth];
+    return global_lookup(name, n) >= 0;
+}
+static void arena_check_store(int root, int ty, int rhs) {
+    if (!arena_program || root < 0) return;
+    const char *name = nodes[root].s; size_t n = nodes[root].n;
+    for (int i = 1; i <= arena_depth; i++) {
+        int li = local_find(name, n);
+        if (arena_nlens[i] == n &&
+            !strncmp(arena_names[i], name, n) && li >= 0 &&
+            li <= arena_thresh[i]) {
+            check_node = root;
+            check_die("cannot assign to a live arena mark:", name, n);
+        }
+    }
+    if (arena_is_call(rhs, "arena_promote")) return;
+    if (!arena_ptr_ty(ty)) return;
+    if (arena_depth > 0 && arena_pre_mark(name, n)) {
+        check_node = root;
+        check_die("value may escape the arena into", name, n);
+    }
+    if (local_find(name, n) < 0 && global_lookup(name, n) >= 0) {
+        check_node = root;
+        check_die("value may escape the arena into", name, n);
+    }
+}
+static void arena_check_mutate(int a0) {
+    if (!arena_program) return;
+    int root = arena_root(a0);
+    if (root < 0) return;
+    const char *name = nodes[root].s; size_t n = nodes[root].n;
+    if (local_find(name, n) < 0 && global_lookup(name, n) >= 0) {
+        check_node = root;
+        check_die("value may escape the arena into", name, n);
+    }
+    if (arena_depth > 0 && arena_pre_mark(name, n)) {
+        check_node = root;
+        check_die("value may escape the arena into", name, n);
+    }
+}
+static void arena_check_user_args(int f) {
+    if (!arena_depth) return;
+    for (int a = nodes[f].next; a >= 0; a = nodes[a].next) {
+        if (arena_ptr_ty(infer(a))) {
+            int root = arena_root(a);
+            if (root >= 0 &&
+                arena_pre_mark(nodes[root].s, nodes[root].n)) {
+                check_node = root;
+                check_die("value may escape the arena into",
+                          nodes[root].s, nodes[root].n);
+            }
+        }
+    }
+}
+static void arena_on_reset(void) {
+    int thresh = arena_thresh[arena_depth];
+    for (int i = thresh + 1; i < nsyms; i++)
+        if (arena_ptr_ty(syms[i].ty) &&
+            !arena_in(arena_safe, n_arena_safe, i) &&
+            !arena_in(arena_poison, n_arena_poison, i))
+            arena_push(&arena_poison, &n_arena_poison,
+                       &arena_poison_cap, i);
+    arena_depth--;
+}
 static Sym *check_fns; static int ncheck_fns, check_fns_cap;
 static int is_builtin_name(const char *s, size_t n);
 static int is_reserved_word(const char *s, size_t n);
@@ -4184,7 +4310,11 @@ static void check_stmt(int idx) {
                     }
             { int annot_ty = let_annotation_ty(idx);
               check_node = idx;
+              if (is_builtin_name("arena_mark", 10) &&
+                  arena_is_call(nd->child, "arena_mark"))
+                  arena_mark_ok = 1;
               check_expr(nd->child);
+              arena_mark_ok = 0;
               if (infer(nd->child) == TY_VOID) {
                   check_node = idx;
                   check_die("cannot bind a void value to", nd->s, nd->n);
@@ -4210,7 +4340,22 @@ static void check_stmt(int idx) {
               local_add(nd->s, nd->n,
                         check_annotation_match(idx, annot_ty, infer(nd->child)));
               syms[nsyms-1].mut = nd->flag ? 1 : 0;
-              syms[nsyms-1].tname = tn; syms[nsyms-1].tn = tnn; }
+              syms[nsyms-1].tname = tn; syms[nsyms-1].tn = tnn;
+              if (is_builtin_name("arena_mark", 10) &&
+                  arena_is_call(nd->child, "arena_mark")) {
+                  if (arena_depth >= 64) {
+                      check_node = idx;
+                      check_die("arena marks nested too deeply in",
+                                nd->s, nd->n);
+                  }
+                  arena_depth++;
+                  arena_names[arena_depth] = nd->s;
+                  arena_nlens[arena_depth] = nd->n;
+                  arena_thresh[arena_depth] = nsyms - 1;
+              }
+              if (arena_is_call(nd->child, "arena_promote"))
+                  arena_push(&arena_safe, &n_arena_safe,
+                             &arena_safe_cap, nsyms - 1); }
             break;
         case N_IF:
             check_expr(child_at(idx,0));
@@ -4270,6 +4415,11 @@ static void check_stmt(int idx) {
             break;
         }
         case N_RETURN:
+            if (arena_depth > 0) {
+                check_node = idx;
+                check_die("return while an arena mark is live in",
+                          "return", 6);
+            }
             if (nd->child >= 0) {
                 check_expr(nd->child);
                 check_node = idx;
@@ -4293,7 +4443,16 @@ static void check_stmt(int idx) {
 }
 static void check_block(int idx) {
     int saved = nsyms;
+    int saved_depth = arena_depth;
     for (int c = nodes[idx].child; c >= 0; c = nodes[c].next) check_stmt(c);
+    if (arena_depth != saved_depth) {
+        check_node = idx;
+        if (arena_depth > saved_depth)
+            check_die("arena mark must be reset in its block:",
+                      arena_names[arena_depth],
+                      arena_nlens[arena_depth]);
+        check_die("arena mark must be reset in its block:", "", 0);
+    }
     locals_truncate(saved);
 }
 /* Name of the struct/enum type of an expression, or NULL. Identity
@@ -4989,6 +5148,12 @@ static void check_expr(int idx) {
                 check_node = idx;
                 die_undefined(nd->s, nd->n);
             }
+            if (arena_in(arena_poison, n_arena_poison,
+                         local_find(nd->s, nd->n))) {
+                check_node = idx;
+                check_die("use of a value from a reset arena:",
+                          nd->s, nd->n);
+            }
             break;
         case N_UN: {
             if (nd->n == 1 && nd->s[0] == '-' &&
@@ -5046,6 +5211,11 @@ static void check_expr(int idx) {
             break;
         }
         case N_LAMBDA: {
+            if (arena_depth > 0) {
+                check_node = idx;
+                check_die("lambda while an arena mark is live in",
+                          "lambda", 6);
+            }
             /* typed params, snapshot captures of scalar/fn locals */
             int saved = nsyms;
             int body = lambda_body_node(idx);
@@ -5452,6 +5622,15 @@ static void check_expr(int idx) {
                                          "assignment type mismatch with",
                                          nd->s, nd->n);
                 }
+                arena_check_store(arena_root(a), ta, b);
+                if (arena_is_call(b, "arena_promote") &&
+                    nodes[a].kind == N_IDENT &&
+                    local_find(nodes[a].s, nodes[a].n) >= 0 &&
+                    !arena_in(arena_safe, n_arena_safe,
+                              local_find(nodes[a].s, nodes[a].n)))
+                    arena_push(&arena_safe, &n_arena_safe,
+                               &arena_safe_cap,
+                               local_find(nodes[a].s, nodes[a].n));
             } else {
                 if (nd->n==2 && !strncmp(nd->s, "..", 2)) {
                     if (!check_range_ok)
@@ -5630,7 +5809,69 @@ static void check_expr(int idx) {
                 check_die("variable shadows the function or type", nodes[f].s, nodes[f].n);
             { char *inst = resolve_generic_call(idx, f, nargs);
               if (inst) { name = inst; n = strlen(inst); } }
-            if (n==5 && !strncmp(name,"print",5)) {
+            if (arena_depth > 0 &&
+                ((n==11 && !strncmp(name,"parse_float",11)) ||
+                 (n==14 && !strncmp(name,"parse_float_or",14)) ||
+                 (n==9 && !strncmp(name,"str_float",9))))
+                check_die("float conversion while an arena mark is live in",
+                          name, n);
+            /* env_set/env_unset grow a runtime overlay that
+               outlives the call; growing it inside a region
+               would leave it pointing into reclaimed memory
+               after the reset. */
+            if (arena_depth > 0 &&
+                ((n==7 && !strncmp(name,"env_set",7)) ||
+                 (n==9 && !strncmp(name,"env_unset",9))))
+                check_die("env mutation while an arena mark is live in",
+                          name, n);
+            if (arena_depth > 0 && n==6 &&
+                !strncmp(name,"eprint",6) && nargs == 1 &&
+                infer(nodes[f].next) == TY_FLOAT)
+                check_die("float conversion while an arena mark is live in",
+                          name, n);
+            if ((n==4 && !strncmp(name,"push",4)) ||
+                (n==6 && !strncmp(name,"insert",6)) ||
+                (n==5 && !strncmp(name,"clear",5)) ||
+                (n==8 && !strncmp(name,"truncate",8)) ||
+                (n==4 && !strncmp(name,"swap",4)) ||
+                (n==4 && !strncmp(name,"sort",4)) ||
+                (n==12 && !strncmp(name,"sort_strings",12)) ||
+                (n==7 && !strncmp(name,"reverse",7)) ||
+                (n==3 && !strncmp(name,"pop",3)) ||
+                (n==9 && !strncmp(name,"remove_at",9)) ||
+                (n==7 && !strncmp(name,"map_set",7)) ||
+                (n==10 && !strncmp(name,"map_remove",10))) {
+                if (nargs >= 1) arena_check_mutate(nodes[f].next);
+            }
+            if (n==10 && !strncmp(name,"arena_mark",10) &&
+                is_builtin_name(name, n)) {
+                if (!arena_mark_ok)
+                    check_die("arena_mark must bind directly with let in",
+                              name, n);
+                if (nargs != 0)
+                    check_die("wrong argument count for", name, n);
+            } else if (n==11 && !strncmp(name,"arena_reset",11) &&
+                       is_builtin_name(name, n)) {
+                if (nargs != 1)
+                    check_die("wrong argument count for", name, n);
+                int a0 = nodes[f].next;
+                if (!arena_depth || nodes[a0].kind != N_IDENT ||
+                    nodes[a0].n != arena_nlens[arena_depth] ||
+                    strncmp(nodes[a0].s, arena_names[arena_depth],
+                            nodes[a0].n)) {
+                    check_node = f;
+                    if (nodes[a0].kind == N_IDENT)
+                        check_die("arena_reset must reset the innermost mark first:",
+                                  nodes[a0].s, nodes[a0].n);
+                    check_die("arena_reset must reset the innermost mark first:",
+                              name, n);
+                }
+                arena_on_reset();
+            } else if (n==5 && !strncmp(name,"print",5)) {
+                if (arena_depth > 0 && nargs == 1 &&
+                    infer(nodes[f].next) == TY_FLOAT)
+                    check_die("float conversion while an arena mark is live in",
+                              name, n);
                 if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
                 int t = infer(nodes[f].next);
                 if (is_array_ty(t) || t==TY_MAP || t==TY_STRUCT || t==TY_ENUM || t==TY_OPTION || t==TY_RESULT || t==TY_VOID || t==TY_FN)
@@ -5885,6 +6126,9 @@ static void check_expr(int idx) {
                     {"read_bytes",1,{TY_STR,0,0}},
                     {"random_bytes",1,{TY_INT,0,0}},
                     {"remove_dir",1,{TY_STR,0,0}},
+                    {"arena_mark",0,{0,0,0}},
+                    {"arena_reset",1,{TY_INT,0,0}},
+                    {"arena_promote",1,{TY_STR,0,0}},
                     {"rename_file",2,{TY_STR,TY_STR,0}},
                     {"copy_file",2,{TY_STR,TY_STR,0}},
                     {0,0,{0,0,0}}
@@ -5941,6 +6185,7 @@ static void check_expr(int idx) {
                     check_node = f, check_die("cannot call", name, n);
                 int ar = fn_arity(name, n);
                 if (ar < 0) check_node = f, check_die("undefined function", name, n);
+                arena_check_user_args(f);
                 if (ar != nargs) check_node = f, check_die("wrong argument count for", name, n);
                 int fi = sym_index_find(&check_fn_idx, check_fns, ncheck_fns,
                                         0, 0, name, n);
@@ -7301,7 +7546,7 @@ static void register_structs(int prog) {
     }
 }
 /* Every user-function call and every declaration asks this, so
-   it must not scan all 86 names (with a strlen each) to answer
+   it must not scan all 127 names (with a strlen each) to answer
    "no": dispatch on length first, then memcmp only the names
    of that length. The name set is exactly the one the old
    table listed; the self-hosted checker keeps its own copy. */
@@ -7314,10 +7559,10 @@ static int is_builtin_name(const char *s, size_t n) {
         case 7: return !memcmp(s, "byte_at", 7) || !memcmp(s, "map_new", 7) || !memcmp(s, "map_get", 7) || !memcmp(s, "map_has", 7) || !memcmp(s, "map_set", 7) || !memcmp(s, "map_len", 7) || !memcmp(s, "replace", 7) || !memcmp(s, "env_get", 7) || !memcmp(s, "env_has", 7) || !memcmp(s, "reverse", 7) || !memcmp(s, "is_file", 7) || !memcmp(s, "pow_int", 7) || !memcmp(s, "env_set", 7);
         case 8: return !memcmp(s, "truncate", 8) || !memcmp(s, "contains", 8) || !memcmp(s, "index_of", 8) || !memcmp(s, "is_digit", 8) || !memcmp(s, "is_alpha", 8) || !memcmp(s, "is_space", 8) || !memcmp(s, "is_upper", 8) || !memcmp(s, "is_lower", 8) || !memcmp(s, "pad_left", 8) || !memcmp(s, "map_keys", 8) || !memcmp(s, "to_float", 8) || !memcmp(s, "trim_end", 8) || !memcmp(s, "sleep_ms", 8) || !memcmp(s, "list_dir", 8) || !memcmp(s, "path_dir", 8) || !memcmp(s, "path_ext", 8) || !memcmp(s, "to_bytes", 8) || !memcmp(s, "is_alnum", 8);
         case 9: return !memcmp(s, "remove_at", 9) || !memcmp(s, "read_file", 9) || !memcmp(s, "arg_count", 9) || !memcmp(s, "parse_int", 9) || !memcmp(s, "is_finite", 9) || !memcmp(s, "ends_with", 9) || !memcmp(s, "pad_right", 9) || !memcmp(s, "str_float", 9) || !memcmp(s, "read_line", 9) || !memcmp(s, "path_join", 9) || !memcmp(s, "path_base", 9) || !memcmp(s, "path_stem", 9) || !memcmp(s, "file_size", 9) || !memcmp(s, "mkdir_all", 9) || !memcmp(s, "copy_file", 9) || !memcmp(s, "env_unset", 9);
-        case 10: return !memcmp(s, "write_file", 10) || !memcmp(s, "map_get_or", 10) || !memcmp(s, "trim_chars", 10) || !memcmp(s, "trim_start", 10) || !memcmp(s, "split_once", 10) || !memcmp(s, "read_stdin", 10) || !memcmp(s, "from_bytes", 10) || !memcmp(s, "map_values", 10) || !memcmp(s, "read_bytes", 10) || !memcmp(s, "remove_dir", 10) || !memcmp(s, "map_remove", 10) || !memcmp(s, "capitalize", 10);
-        case 11: return !memcmp(s, "starts_with", 11) || !memcmp(s, "parse_float", 11) || !memcmp(s, "rsplit_once", 11) || !memcmp(s, "append_file", 11) || !memcmp(s, "write_bytes", 11) || !memcmp(s, "file_exists", 11) || !memcmp(s, "remove_file", 11) || !memcmp(s, "rename_file", 11);
+        case 10: return !memcmp(s, "arena_mark", 10) || !memcmp(s, "write_file", 10) || !memcmp(s, "map_get_or", 10) || !memcmp(s, "trim_chars", 10) || !memcmp(s, "trim_start", 10) || !memcmp(s, "split_once", 10) || !memcmp(s, "read_stdin", 10) || !memcmp(s, "from_bytes", 10) || !memcmp(s, "map_values", 10) || !memcmp(s, "read_bytes", 10) || !memcmp(s, "remove_dir", 10) || !memcmp(s, "map_remove", 10) || !memcmp(s, "capitalize", 10);
+        case 11: return !memcmp(s, "arena_reset", 11) || !memcmp(s, "starts_with", 11) || !memcmp(s, "parse_float", 11) || !memcmp(s, "rsplit_once", 11) || !memcmp(s, "append_file", 11) || !memcmp(s, "write_bytes", 11) || !memcmp(s, "file_exists", 11) || !memcmp(s, "remove_file", 11) || !memcmp(s, "rename_file", 11);
         case 12: return !memcmp(s, "random_bytes", 12) || !memcmp(s, "is_hex_digit", 12) || !memcmp(s, "parse_int_or", 12) || !memcmp(s, "strip_prefix", 12) || !memcmp(s, "strip_suffix", 12) || !memcmp(s, "monotonic_ms", 12) || !memcmp(s, "sort_strings", 12);
-        case 13: return !memcmp(s, "last_index_of", 13) || !memcmp(s, "index_of_from", 13) || !memcmp(s, "file_readable", 13);
+        case 13: return !memcmp(s, "arena_promote", 13) || !memcmp(s, "last_index_of", 13) || !memcmp(s, "index_of_from", 13) || !memcmp(s, "file_readable", 13);
         case 14: return !memcmp(s, "parse_float_or", 14);
         case 15: return !memcmp(s, "make_executable", 15);
         default: return 0;
@@ -8228,6 +8473,13 @@ static void check_global_init_reach(int init, int gi) {
     init_walk(init);
 }
 static void check_program(int prog) {
+    arena_program = 0;
+    arena_depth = 0;
+    n_arena_poison = 0;
+    n_arena_safe = 0;
+    if (is_builtin_name("arena_mark", 10))
+        for (int i = 0; i < nnodes; i++)
+            if (arena_is_call(i, "arena_mark")) arena_program = 1;
     init_gen_bump(); /* check-fn/fn/global tables reset below */
     infer_generation_bump(); /* check-fn/fn/global tables reset below */
     ncheck_fns = 0;
@@ -8561,30 +8813,83 @@ static void gen_program(int prog) {
            "   ache_try_realloc, where a fallback exists: sort's\n"
            "   auxiliary buffer falls back to qsort, a buffer shrink\n"
            "   keeps the old buffer, and mkdir_all returns false. */\n"
+           "/* Scoped arena (arena_mark/arena_reset/arena_promote): once a\n"
+           "   program takes its first mark, every runtime allocation is\n"
+           "   registered here so a reset can free everything allocated\n"
+           "   since the mark. Before the first mark nothing is tracked\n"
+           "   and allocation costs what it did. Promoted strings and the\n"
+           "   registry itself use the raw allocator and are never\n"
+           "   registered, so a reset cannot reclaim them. Registry\n"
+           "   growth failure leaks the untracked allocation instead of\n"
+           "   exiting: the try-allocations keep their fallbacks. */\n"
+           "static void* (*const ache_raw_malloc)(size_t) = malloc;\n"
+           "static void (*const ache_raw_free)(void*) = free;\n"
+           "static void** ache_arena_reg;\n"
+           "static int64_t ache_arena_n;\n"
+           "static int64_t ache_arena_cap;\n"
+           "static int ache_arena_on;\n"
+           "static void ache_arena_track(void* p) {\n"
+           "  if (!ache_arena_on || !p) return;\n"
+           "  if (ache_arena_n == ache_arena_cap) {\n"
+           "    int64_t nc = ache_arena_cap ? ache_arena_cap * 2 : 256;\n"
+           "    void** nr = realloc(ache_arena_reg, (size_t)nc * sizeof(void*));\n"
+           "    if (!nr) return;\n"
+           "    ache_arena_reg = nr; ache_arena_cap = nc;\n"
+           "  }\n"
+           "  ache_arena_reg[ache_arena_n++] = p;\n"
+           "}\n"
+           "static void ache_arena_retrack(uintptr_t oldp, void* newp) {\n"
+           "  if (!ache_arena_on || !newp) return;\n"
+           "  for (int64_t i = ache_arena_n - 1; i >= 0; i--) {\n"
+           "    if ((uintptr_t)ache_arena_reg[i] == oldp) { ache_arena_reg[i] = newp; return; }\n"
+           "  }\n"
+           "  ache_arena_track(newp);\n"
+           "}\n"
+           "static void ache_xfree(void* p) {\n"
+           "  if (ache_arena_on && p) {\n"
+           "    for (int64_t i = ache_arena_n - 1; i >= 0; i--) {\n"
+           "      if (ache_arena_reg[i] == p) {\n"
+           "        ache_arena_reg[i] = ache_arena_reg[--ache_arena_n];\n"
+           "        break;\n"
+           "      }\n"
+           "    }\n"
+           "  }\n"
+           "  ache_raw_free(p);\n"
+           "}\n"
            "static void* ache_xmalloc(size_t n) {\n"
            "  void* p = malloc(n ? n : 1);\n"
            "  if (!p) { fflush(stdout); fprintf(stderr, \"out of memory\\n\"); exit(1); }\n"
+           "  ache_arena_track(p);\n"
            "  return p;\n"
            "}\n"
            "static void* ache_xcalloc(size_t n, size_t sz) {\n"
            "  void* p = calloc(n ? n : 1, sz ? sz : 1);\n"
            "  if (!p) { fflush(stdout); fprintf(stderr, \"out of memory\\n\"); exit(1); }\n"
+           "  ache_arena_track(p);\n"
            "  return p;\n"
            "}\n"
            "static void* ache_xrealloc(void* p, size_t n) {\n"
+           "  uintptr_t oldp = (uintptr_t)p;\n"
            "  void* r = realloc(p, n ? n : 1);\n"
            "  if (!r) { fflush(stdout); fprintf(stderr, \"out of memory\\n\"); exit(1); }\n"
+           "  ache_arena_retrack(oldp, r);\n"
            "  return r;\n"
            "}\n"
            "static void* ache_try_malloc(size_t n) {\n"
-           "  return malloc(n ? n : 1);\n"
+           "  void* p = malloc(n ? n : 1);\n"
+           "  ache_arena_track(p);\n"
+           "  return p;\n"
            "}\n"
            "static void* ache_try_realloc(void* p, size_t n) {\n"
-           "  return realloc(p, n ? n : 1);\n"
+           "  uintptr_t oldp = (uintptr_t)p;\n"
+           "  void* r = realloc(p, n ? n : 1);\n"
+           "  if (r) ache_arena_retrack(oldp, r);\n"
+           "  return r;\n"
            "}\n"
            "#define malloc ache_xmalloc\n"
            "#define calloc ache_xcalloc\n"
            "#define realloc ache_xrealloc\n"
+           "#define free ache_xfree\n"
            "/* Deep recursion must fail with a diagnostic, not a bare SIGSEGV.\n"
            "   The handler runs on an alternate stack because the main stack is\n"
            "   exhausted by definition when it fires; write/_exit are the only\n"
@@ -8856,9 +9161,10 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) int64_t ache_pid(void) {\n"
            "  return (int64_t)getpid();\n"
            "}\n"
-           "/* Strings are immutable and never freed, so a length\n"
-           "   cache is sound; the s[n] check keeps it honest\n"
-           "   even if an address were ever reused. Without it, a\n"
+           "/* Strings are immutable, and arena_reset clears this\n"
+           "   cache when it frees, so a length cache is sound; the\n"
+           "   s[n] check keeps it honest even if an address were\n"
+           "   ever reused. Without it, a\n"
            "   byte_at loop over one string is quadratic (strlen per\n"
            "   call) -- the self-hosted lexer hit exactly that. 1024\n"
            "   direct-mapped slots, because one entry thrashes as\n"
@@ -8988,10 +9294,10 @@ static void gen_program(int prog) {
            "   never rehashes a key and a probe only strcmp's a\n"
            "   slot whose hash matches (or the identical string\n"
            "   object, which needs no comparison at all). */\n"
+           "static const char* ache_hash_cs[1024]; static uint64_t ache_hash_ch[1024];\n"
            "static uint64_t ache_hash(const char* s) {\n"
-           "  static const char* cs[1024]; static uint64_t ch[1024];\n"
            "  size_t slot = (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 54);\n"
-           "  if (s == cs[slot]) return ch[slot];\n"
+           "  if (s == ache_hash_cs[slot]) return ache_hash_ch[slot];\n"
            "  size_t n = strlen(s);\n"
            "  uint64_t h = (14695981039346656037ULL ^ ache_hash_seed()) ^ (uint64_t)n * 0x9e3779b97f4a7c15ULL;\n"
            "  const char* p = s;\n"
@@ -9000,7 +9306,38 @@ static void gen_program(int prog) {
            "  h ^= h >> 33; h *= 0xff51afd7ed558ccdULL;\n"
            "  h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ULL;\n"
            "  h ^= h >> 33;\n"
-           "  cs[slot] = s; ch[slot] = h; return h;\n"
+           "  ache_hash_cs[slot] = s; ache_hash_ch[slot] = h; return h;\n"
+           "}\n"
+           "/* arena_mark() -> int: an opaque mark. On this backend it is\n"
+           "   the registry count; the native backend's mark is a bump\n"
+           "   pointer, so programs must not depend on the value. Taking\n"
+           "   the first mark switches allocation tracking on. */\n"
+           "static __attribute__((unused)) int64_t ache_arena_mark(void) {\n"
+           "  ache_arena_on = 1;\n"
+           "  return ache_arena_n;\n"
+           "}\n"
+           "/* arena_reset(mark): free every registered allocation made\n"
+           "   since the mark and clear the pointer-keyed length and hash\n"
+           "   caches, whose entries may name freed addresses. The checker\n"
+           "   only lets a program reset its innermost live mark; the\n"
+           "   range check here traps a forged or stale mark value. */\n"
+           "static __attribute__((unused)) void ache_arena_reset(int64_t mark) {\n"
+           "  if (mark < 0 || mark > ache_arena_n) {\n"
+           "    fflush(stdout); fprintf(stderr, \"arena_reset: invalid mark\\n\"); exit(1);\n"
+           "  }\n"
+           "  while (ache_arena_n > mark) ache_raw_free(ache_arena_reg[--ache_arena_n]);\n"
+           "  memset((void*)ache_len_cs, 0, sizeof(ache_len_cs));\n"
+           "  memset((void*)ache_hash_cs, 0, sizeof(ache_hash_cs));\n"
+           "}\n"
+           "/* arena_promote(s) -> string: copy s into permanent storage a\n"
+           "   reset cannot reclaim. The one way a string outlives a reset. */\n"
+           "static __attribute__((unused)) const char* ache_arena_promote(const char* s) {\n"
+           "  size_t n = strlen(s);\n"
+           "  char* r = ache_raw_malloc(n + 1);\n"
+           "  if (!r) { fflush(stdout); fprintf(stderr, \"out of memory\\n\"); exit(1); }\n"
+           "  memcpy(r, s, n + 1);\n"
+           "  ache_len_remember(r, (int64_t)n);\n"
+           "  return r;\n"
            "}\n"
            "static __attribute__((unused)) AcheMap* ache_map_new(void) {\n"
            "  AcheMap* m = malloc(sizeof(AcheMap)); m->cap = 16; m->len = 0;\n"

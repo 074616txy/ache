@@ -2075,7 +2075,7 @@ def main():
                {"message": "error: unknown type 'map'"})
     assert exp["matched"] == "unknown type", exp
     blt = tool("list_builtins", {})
-    assert blt["count"] == 124 and "gcd" in blt["builtins"], blt
+    assert blt["count"] == 127 and "gcd" in blt["builtins"], blt
     ref = tool("language_reference", {"topic": "maps"})
     assert "map_get" in ref["text"], ref
     foot = tool("estimate_footprint", {"code": hello})

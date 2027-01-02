@@ -87,7 +87,11 @@ output is executed only when the test host is
 FreeBSD amd64. `windows-x86_64` and `android-arm64`
 output is validated structurally only (format parsing,
 disassembly spot-checks, determinism, subset
-rejection): no Windows machine or Android
+rejection; for Windows that includes the `.pdata`
+unwind tables and page probing of large stack frames,
+and for the ARM64 targets the entry stub's
+`rt_sigaction` sequence ignoring SIGPIPE and
+SIGXFSZ): no Windows machine or Android
 device/emulator has run these binaries yet, and loader
 acceptance is unproven. `macos-arm64` output gets the
 same structural validation in the test suite (including

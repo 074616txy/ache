@@ -6182,13 +6182,13 @@ awk '/^fn call_native/{on=1} /^\/\/ Bits of a float literal/{on=0} on' \
     "$root/compiler/native/lower.ache" \
     | grep -o 'name == "[a-z_]*"' | sed 's/name == "//;s/"//' \
     | sort -u >"$tmp/dispatch.txt"
-[[ $(wc -l <"$tmp/reserved.txt") == 124 ]]
-[[ $(wc -l <"$tmp/dispatch.txt") == 124 ]]
+[[ $(wc -l <"$tmp/reserved.txt") == 127 ]]
+[[ $(wc -l <"$tmp/dispatch.txt") == 127 ]]
 comm -23 "$tmp/reserved.txt" "$tmp/dispatch.txt" >"$tmp/undispatched.txt"
 : >"$tmp/undispatched.expected"
 cmp "$tmp/undispatched.expected" "$tmp/undispatched.txt"
 [[ -z $(comm -13 "$tmp/reserved.txt" "$tmp/dispatch.txt") ]]
-echo "PASS native builtin coverage: 124 of 124 reserved names dispatched"
+echo "PASS native builtin coverage: 127 of 127 reserved names dispatched"
 # The final twelve reserved builtins, differentially against
 # the C backend: trim sides, strip affixes, split_once pair,
 # lines, map_values, round/trunc; read_bytes/remove_dir in
@@ -8355,6 +8355,53 @@ if ! awk -v cpu="$cpu" 'BEGIN { exit !(cpu < 3) }'; then
 fi
 printf '10800020\n' | cmp - "$tmp/actual.out"
 echo "PASS native split runtime is not quadratic (${cpu}s CPU, budget 3s)"
+# Scoped-arena RSS: 20000 iterations each allocating a 4 KiB
+# repeat and resetting must stay near baseline. Without the
+# reset this loop peaks around 78 MiB (20000 x 4096 bytes of
+# touched arena); with it, one chunk is recycled and the peak
+# is baseline plus that chunk. ru_maxrss is a cumulative max
+# over waited-for children, so each measurement runs in a
+# fresh python3 wrapper. The 32 MiB bound sits several-fold
+# above the reset peak and several-fold below the leak.
+cat >arenaloop.ache <<'EOF'
+fn main() {
+    let mut total = 0
+    let mut i = 0
+    while i < 20000 {
+        let m = arena_mark()
+        let buf = repeat("x", 4096)
+        total += byte_at(buf, 4095)
+        arena_reset(m)
+        i += 1
+    }
+    print(total)
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build arenaloop.ache -o arenaloop.bin
+if command -v python3 >/dev/null 2>&1; then
+    arena_rss=$(python3 - <<'PYEOF'
+import os, sys
+pid = os.fork()
+if pid == 0:
+    fd = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(fd, 1)
+    os.execv("./arenaloop.bin", ["arenaloop.bin"])
+_, status, ru = os.wait4(pid, 0)
+if os.waitstatus_to_exitcode(status) != 0:
+    sys.exit(1)
+print(ru.ru_maxrss)
+PYEOF
+) || { echo "FAIL native arena loop run"; exit 1; }
+    if [[ $arena_rss -gt 32768 ]]; then
+        echo "FAIL native arena loop RSS ${arena_rss} KiB, budget 32768 KiB"
+        exit 1
+    fi
+    echo "PASS native arena loop RSS ${arena_rss} KiB (budget 32768 KiB)"
+else
+    echo "SKIP native arena loop RSS (python3 not found)"
+fi
+timeout 30 env -i PATH=/none ./arenaloop.bin >"$tmp/actual.out"
+printf '2400000\n' | cmp - "$tmp/actual.out"
 # read_file matches the C backend at any size and on failure:
 # a 3 MiB file (past the old 2 MiB native cap) reads whole,
 # a missing path and /dev/stdout are "cannot open <path>"
@@ -8653,6 +8700,102 @@ fn main() -> int {
 EOF
 run_probe cryptobad 1
 echo "PASS native random_bytes length trap"
+# Scoped arena differentially: mark/reset/promote, nested
+# marks, containers born in a region, and a promoted string
+# surviving resets in a loop. The mark value itself is never
+# printed: it is a bump pointer here and a registry count in
+# the C backend.
+cat >arena.ache <<'EOF'
+fn main() {
+    let mut keep = ""
+    let mut total = 0
+    let mut i = 0
+    while i < 100 {
+        let m = arena_mark()
+        let buf = repeat("x", 4096)
+        total += byte_at(buf, 4095)
+        if i == 42 {
+            keep = arena_promote("kept-" + str(i))
+        }
+        arena_reset(m)
+        i += 1
+    }
+    print(keep)
+    print(total)
+    let outer = arena_mark()
+    let a = repeat("a", 100)
+    let inner = arena_mark()
+    let b = repeat("b", 100)
+    print(len(a) + len(b))
+    arena_reset(inner)
+    print(len(a))
+    arena_reset(outer)
+    let m2 = arena_mark()
+    let mut xs = [1, 2, 3]
+    push(xs, 4)
+    let mut mp = map_new()
+    map_set(mp, "k" + str(7), 9)
+    print(xs[3] + map_get(mp, "k7"))
+    arena_reset(m2)
+    print("done")
+}
+EOF
+run_probe arena 0
+echo "PASS native scoped arena"
+# A map created after a reset reuses dirty arena memory; its
+# key slots must still read as empty, and a string allocated
+# at a recycled address must not inherit a stale cached
+# length or hash.
+cat >arenareuse.ache <<'EOF'
+fn main() {
+    let mut i = 0
+    while i < 50 {
+        let m = arena_mark()
+        let s = repeat("y", 100 + i)
+        print(len(s))
+        arena_reset(m)
+        let m2 = arena_mark()
+        let mut mp = map_new()
+        map_set(mp, "key" + str(i), i)
+        print(map_get(mp, "key" + str(i)) + map_len(mp))
+        let t = repeat("z", 7)
+        print(len(t))
+        arena_reset(m2)
+        i += 1
+    }
+}
+EOF
+run_probe arenareuse 0
+echo "PASS native arena reuse after reset"
+# The stdin reader state lives in permanent storage: buffered
+# input survives a reset between read_line calls.
+cat >arenastdin.ache <<'EOF'
+fn main() {
+    let m = arena_mark()
+    let a = read_line()
+    print(a)
+    arena_reset(m)
+    let b = read_line()
+    print(b)
+    let m2 = arena_mark()
+    let c = read_line()
+    print(c)
+    arena_reset(m2)
+    print(read_line())
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build arenastdin.ache -o arenastdin.bin
+"$tmp/seed" emit-c arenastdin.ache >arenastdin.c
+cc -O1 arenastdin.c -o arenastdin.ref
+printf 'one\ntwo\nthree\nfour\n' >"$tmp/arena.in"
+timeout 30 env -i PATH=/none ./arenastdin.bin \
+    <"$tmp/arena.in" >"$tmp/actual.out" 2>"$tmp/actual.err"
+timeout 30 env -i PATH=/none ./arenastdin.ref \
+    <"$tmp/arena.in" >"$tmp/reference.out" 2>"$tmp/reference.err"
+cmp "$tmp/reference.out" "$tmp/actual.out"
+cmp "$tmp/reference.err" "$tmp/actual.err"
+printf 'one\n\ntwo\n\nthree\n\nfour\n\n' | cmp - "$tmp/actual.out"
+echo "PASS native arena reset keeps stdin state"
 # Finish semantics: SIGPIPE/SIGXFSZ are ignored and a failed
 # print/eprint never traps or stops the program; it surfaces
 # only when main or exit() ends with a low byte of 0, as exit 2
