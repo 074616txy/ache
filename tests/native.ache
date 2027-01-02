@@ -11,8 +11,12 @@
 // merged-kind, string, pad/replace/fields, path,
 // time/abs/min/max, array mutator, sort, env/write,
 // directory/byte, stdin-arity and bool/void rejection
-// groups); the fixed-point group also remains in shell
-// as scaffolding, and the umask, cc-shim/strace and
+// groups, plus fib, float rejection, defer, join
+// empty, int literal range, string match dedupe,
+// copy/alias, array slice and split/join groups, and
+// the no-toolchain cc-shim/strace group); the
+// fixed-point group also remains in shell
+// as scaffolding, and the umask and
 // trap-only groups stay shell-only. Building this file
 // needs a current compiler (proc_run postdates the
 // stage0 seed): native.sh builds it with the
@@ -142,6 +146,109 @@ fn expect_cli(label: string, argv: [string],
     if read_file(scratch + "/cli.log.err") != want_err {
         fail("FAIL " + label + " stderr")
     }
+}
+
+// A cc shim with no shell in it: one small Ache program,
+// built by the compiler under test and copied under
+// every toolchain name, sits alone on PATH. Invoked, it
+// appends its argv[0] to the marker file named by
+// ACHE_CC_MARKER, complains on stderr and exits 99, so a
+// build that leaked to a toolchain cannot stay green:
+// the marker appears and the build fails. The marker
+// path travels in the environment because the same
+// binary serves every name; builds under test get both
+// PATH=<shim> and ACHE_CC_MARKER=<marker>.
+fn make_cc_shim(shim: string) {
+    if!mkdir_all(shim) {
+        fail("FAIL cannot create scratch " + shim)
+    }
+    write_or_fail(scratch + "/cc-shim.ache",
+        "fn main() {\n"
+        + "    let marker = env_get(\"ACHE_CC_MARKER\")\n"
+        + "    if len(marker) > 0 {\n"
+        + "        append_file(marker, arg(0) + \"\\n\")\n"
+        + "    }\n"
+        + "    eprint(\"cc shim invoked\")\n"
+        + "    exit(99)\n"
+        + "}\n")
+    let rc = bin_run(["build", "cc-shim.ache", "-o",
+        scratch + "/cc-shim.bin"], "cc-shim.log")
+    expect_rc("native cc shim build", 0, rc)
+    expect_empty("native cc shim build stdout",
+        scratch + "/cc-shim.log")
+    expect_empty("native cc shim build stderr",
+        scratch + "/cc-shim.log.err")
+    let shim_tools = ["cc", "gcc", "clang", "tcc",
+        "as", "ld", "objcopy", "strip"]
+    if len(shim_tools) != 8 {
+        fail("FAIL cc shim tool list truncated")
+    }
+    for tool in shim_tools {
+        if!copy_file(scratch + "/cc-shim.bin",
+            shim + "/" + tool) {
+            fail("FAIL cannot copy cc shim " + tool)
+        }
+        if!make_executable(shim + "/" + tool) {
+            fail("FAIL cannot chmod cc shim " + tool)
+        }
+    }
+}
+
+// Prove the shim itself fires before trusting its
+// absence: bare cc through proc_run's PATH search must
+// hit it, mark, complain and exit 99. Leaves no marker.
+fn probe_cc_shim(label: string, shim: string,
+    marker: string) {
+    let out = scratch + "/" + label + ".log"
+    let rc = run_child(["cc"], out, out + ".err",
+        scratch, ["PATH=" + shim,
+        "ACHE_CC_MARKER=" + marker], 1)
+    expect_rc("native cc shim probe", 99, rc)
+    expect_empty("native cc shim probe stdout", out)
+    if read_file(out + ".err") != "cc shim invoked\n" {
+        fail("FAIL native cc shim probe stderr")
+    }
+    if!is_file(marker)
+    || !contains(read_file(marker), "cc") {
+        fail("FAIL native cc shim probe marker")
+    }
+    remove_file(marker)
+    expect_absent("native cc shim probe cleanup", marker)
+}
+
+// strace on the inherited PATH, or "" when absent, as
+// command -v found it for the shell group. An empty
+// PATH element means the current directory there too;
+// a relative hit is pinned absolute because the child
+// runs in the scratch directory, not here.
+fn find_strace() -> string {
+    for dir in split(env_get("PATH"), ":") {
+        let mut cand = dir + "/strace"
+        if dir == "" {
+            cand = "./strace"
+        }
+        if is_file(cand)
+        && (file_mode(cand) & 73) != 0 {
+            if!starts_with(cand, "/") {
+                cand = cwd() + "/" + cand
+            }
+            return cand
+        }
+    }
+    return ""
+}
+
+// Lines containing needle, as grep -c counts them: a
+// line mentioning the needle twice still counts once.
+fn count_lines_with(text: string,
+    needle: string) -> int {
+    let mut n = 0
+    for line in split(text, "\n") {
+        if contains(line, needle) {
+            n += 1
+        }
+    }
+    return n
 }
 
 // ---- fixed point and bootstrap-adjacent probes ----
@@ -495,26 +602,16 @@ fn check_seed_native_backend() {
         fail("FAIL native seed build differs from N1")
     }
     let shim = fp + "/seed-cc-shim"
-    if!mkdir_all(shim) {
-        fail("FAIL cannot create scratch " + shim)
-    }
-    let shim_tools = ["cc", "gcc", "clang", "tcc",
-        "as", "ld"]
-    if len(shim_tools) != 6 {
-        fail("FAIL cc shim tool list truncated")
-    }
-    for tool in shim_tools {
-        write_or_fail(shim + "/" + tool,
-            "#!/bin/sh\necho \"cc shim invoked\" >&2\nexit 99\n")
-        if!make_executable(shim + "/" + tool) {
-            fail("FAIL cannot chmod cc shim " + tool)
-        }
-    }
+    let marker = fp + "/seed-cc-marker"
+    make_cc_shim(shim)
+    probe_cc_shim("seed-cc-probe", shim, marker)
     write_or_fail(fp + "/hello.ache",
         read_file(join_path("examples/hello.ache")))
     let rc = run_child([seed, "build", "hello.ache", "-o",
         "seed-hello.bin"], fp + "/seed-hello.log",
-        fp + "/seed-hello.log.err", fp, ["PATH=" + shim], 1)
+        fp + "/seed-hello.log.err", fp, ["PATH=" + shim,
+        "ACHE_CC_MARKER=" + marker], 1)
+    expect_absent("native seed shim build marker", marker)
     expect_rc("native seed build behind cc shim", 0, rc)
     expect_empty("native seed shim build stdout",
         fp + "/seed-hello.log")
@@ -535,8 +632,11 @@ fn check_seed_native_backend() {
         out + ".err")
     let mrc = run_child([seed, "build", "no-such.ache",
         "-o", "seed-missing.bin"], fp + "/seed-missing.log",
-        fp + "/seed-missing.log.err", fp, ["PATH=" + shim], 1)
+        fp + "/seed-missing.log.err", fp, ["PATH=" + shim,
+        "ACHE_CC_MARKER=" + marker], 1)
     expect_rc("native seed build missing behind shim", 2, mrc)
+    expect_absent("native seed missing shim marker",
+        marker)
     if read_file(fp + "/seed-missing.log") != "" {
         fail("FAIL native seed missing build stdout")
     }
@@ -1120,6 +1220,12 @@ fn check_no_toolchain() {
     // leak into the build, and the product still runs.
     // (Every bin_run already runs this way; this group
     // keeps the explicit form and the failure cases.)
+    // Then the stronger form the shell group used: a cc
+    // shim that fails loudly sits alone on PATH, so a
+    // build that reached for a toolchain would mark and
+    // fail instead of silently finding nothing, and
+    // strace, when present, proves the CLI execs and
+    // forks nothing at all.
     let bin = scratch + "/notc.bin"
     let rc = run_child([under_test, "build", "hello.ache",
         "-o", bin], scratch + "/notc.log",
@@ -1161,6 +1267,85 @@ fn check_no_toolchain() {
         scratch + "/bad.bin")
     expect_absent("native rejected build tmp",
         scratch + "/bad.bin.ache-tmp")
+    write_or_fail(scratch + "/recur.ache",
+        "fn fib(n: int) -> int {\n"
+        + "    if n < 2 { return n }\n"
+        + "    return fib(n - 1) + fib(n - 2)\n}\n"
+        + "fn main() {\n    print(fib(20))\n}\n")
+    write_or_fail(scratch + "/nocc-bad.ache",
+        "fn main() {\n"
+        + "    print(sort_strings([\"b\", \"a\"]))\n}\n")
+    let shim = scratch + "/cc-shim"
+    let marker = scratch + "/cc-marker"
+    make_cc_shim(shim)
+    probe_cc_shim("cc-probe", shim, marker)
+    let shim_env = ["PATH=" + shim,
+        "ACHE_CC_MARKER=" + marker]
+    let nrc = run_child([under_test, "build",
+        "recur.ache", "-o", "nocc.bin"],
+        scratch + "/nocc.log", scratch + "/nocc.log.err",
+        scratch, shim_env, 1)
+    expect_rc("native build behind cc shim", 0, nrc)
+    expect_empty("native shim build stdout",
+        scratch + "/nocc.log")
+    expect_empty("native shim build stderr",
+        scratch + "/nocc.log.err")
+    if!is_file(scratch + "/nocc.bin") {
+        fail("FAIL native shim build output missing")
+    }
+    expect_executable("native shim build output",
+        scratch + "/nocc.bin")
+    expect_absent("native shim build marker", marker)
+    // A rejected build must not fall back to a
+    // toolchain either.
+    let brc = run_child([under_test, "build",
+        "nocc-bad.ache", "-o", "nocc-bad.bin"],
+        scratch + "/nocc-bad.log",
+        scratch + "/nocc-bad.log.err", scratch,
+        shim_env, 1)
+    expect_rc("native rejected build behind shim", 1, brc)
+    expect_absent("native rejected shim build output",
+        scratch + "/nocc-bad.bin")
+    expect_absent("native rejected shim build tmp",
+        scratch + "/nocc-bad.bin.ache-tmp")
+    expect_absent("native rejected shim marker", marker)
+    // Strongest check, when strace is available: the
+    // CLI process execs nothing and forks nothing.
+    let strace_bin = find_strace()
+    if strace_bin != "" {
+        let trc = run_child([strace_bin, "-f", "-e",
+            "trace=execve,execveat,fork,vfork,clone,clone3",
+            "-o", scratch + "/strace.log", under_test,
+            "build", "recur.ache", "-o", "traced.bin"],
+            scratch + "/traced.log",
+            scratch + "/traced.log.err", scratch,
+            ["PATH=/none"], 1)
+        expect_rc("native strace build", 0, trc)
+        expect_empty("native strace build stdout",
+            scratch + "/traced.log")
+        expect_empty("native strace build stderr",
+            scratch + "/traced.log.err")
+        let slog = read_file(scratch + "/strace.log")
+        if count_lines_with(slog, "execve") != 1 {
+            fail("FAIL native strace execve count")
+        }
+        if contains(slog, "fork")
+        || contains(slog, "clone") {
+            fail("FAIL native strace fork or clone")
+        }
+        expect_executable("native strace build output",
+            scratch + "/traced.bin")
+    }
+    let rrc = run_child([scratch + "/nocc.bin"],
+        scratch + "/nocc.out", scratch + "/nocc.out.err",
+        scratch, shim_env, 1)
+    expect_rc("native shim-built run", 0, rrc)
+    if read_file(scratch + "/nocc.out") != "6765\n" {
+        fail("FAIL native shim-built output")
+    }
+    expect_empty("native shim-built stderr",
+        scratch + "/nocc.out.err")
+    expect_absent("native shim-built marker", marker)
     pass("PASS native build with no C toolchain (proc_run)")
 }
 
@@ -3116,13 +3301,201 @@ fn check_seed_reject_groups() {
     seed_reject("boolvoid-06", "nb-boolvoid-reject.ache", "fn main() { print(starts_with(\"a\", \"a\") + 1) }\n")
     seed_reject("boolvoid-07", "nb-boolvoid-reject.ache", "fn main() { if env_has(\"PATH\") + 1 { print(1) } }\n")
     pass("PASS native bool/void builtin rejections (proc_run)")
-    // Exact size, so a dropped case or group fails
-    // here instead of shrinking the corpus. Bump when
-    // adding cases.
-    if seed_reject_count != 266 {
-        fail("FAIL seed_reject corpus size "
-            + str(seed_reject_count) + " want 266")
-    }
+}
+
+// Groups moved from native.sh in shell order: the
+// fib and defer examples, float rejections, join
+// of an empty array, int literal range, string
+// match arm dedupe, copy/alias, array slice and
+// general split/join. diff_probe keeps the seed
+// differential and adds exact stdout/stderr pins
+// where the shell form only compared the two
+// binaries or stripped trailing newlines.
+fn check_moved_probe_groups() {
+    diff_probe("fib",
+        read_file(join_path("examples/fib.ache")),
+        0, ["PATH=/none"])
+    probe_out("fib", "hello ache\n0\n1\n1\n2\n3\n5\n" +
+        "8\n13\n21\n34\n5050\n6.0\n1\n")
+    probe_err("fib", "")
+    pass("PASS native fib example (proc_run)")
+    seed_reject("floatbad-01", "floatbad.ache", "fn main() -> int { print(1.5 % 1.0); return 0 }\n")
+    seed_reject("floatbad-02", "floatbad.ache", "fn main() -> int { print(1.0 == 1); return 0 }\n")
+    seed_reject("floatbad-03", "floatbad.ache", "fn main() -> int { print(true + 1.5); return 0 }\n")
+    seed_reject("floatbad-04", "floatbad.ache", "fn main() -> int { let mut x = 1.0; x = 2; print(x); return 0 }\n")
+    seed_reject("floatbad-05", "floatbad.ache", "fn main() -> int { let mut x = 1; x = 2.0; print(x); return 0 }\n")
+    seed_reject("floatbad-06", "floatbad.ache", "fn f() -> float { return 1 } fn main() -> int { print(f()); return 0 }\n")
+    seed_reject("floatbad-07", "floatbad.ache", "fn f(x: float) -> float { return x } fn main() -> int { print(f(1)); return 0 }\n")
+    seed_reject("floatbad-08", "floatbad.ache", "fn main() -> int { print(str_float(1)); return 0 }\n")
+    seed_reject("floatbad-09", "floatbad.ache", "fn main() -> int { print(parse_float(1.5)); return 0 }\n")
+    seed_reject("floatbad-10", "floatbad.ache", "fn main() -> int { print(abs(true)); return 0 }\n")
+    seed_reject("floatbad-11", "floatbad.ache", "fn main() -> int { print(1e999); return 0 }\n")
+    seed_reject("floatbad-12", "floatbad.ache", "fn main() -> int { print(1e-999); return 0 }\n")
+    seed_reject("floatbad-13", "floatbad.ache", "fn main() -> int { if 1.5 { print(1) } return 0 }\n")
+    seed_reject("floatbad-14", "floatbad.ache", "fn main() -> int { print(~1.5); return 0 }\n")
+    seed_reject("floatbad-15", "floatbad.ache", "fn main() -> float { return 1.5 }\n")
+    diff_probe("floatarr",
+        "fn main() -> int { let a = [1.5, 2.5]; print(len(a)); return 0 }\n",
+        0, ["PATH=/none"])
+    probe_out("floatarr", "2\n")
+    probe_err("floatarr", "")
+    pass("PASS native float rejections (proc_run)")
+    diff_probe("defer",
+        read_file(join_path("examples/defer.ache")),
+        0, ["PATH=/none"])
+    probe_out("defer",
+        read_file(join_path("tests/defer.expected")))
+    probe_err("defer", "")
+    pass("PASS native defer (proc_run)")
+    diff_probe("joinempty",
+        "fn main() { print(join([], \",\")); print(\"done\") }\n",
+        0, ["PATH=/none"])
+    probe_out("joinempty", "\ndone\n")
+    probe_err("joinempty", "")
+    pass("PASS native join empty (proc_run)")
+    diff_probe("intmin",
+        "fn main() -> int {\n" +
+        "    print(-9223372036854775808)\n" +
+        "    print(-0x8000000000000000)\n" +
+        "    print(9223372036854775807)\n" +
+        "    return 0\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    probe_out("intmin", "-9223372036854775808\n" +
+        "-9223372036854775808\n9223372036854775807\n")
+    probe_err("intmin", "")
+    // A long run of leading zeros is still a small
+    // literal, and the chunked scan keeps it from
+    // costing quadratic time.
+    diff_probe("intzeros",
+        "fn main() -> int { print(" + repeat("0", 20000) +
+        "1); print(-" + repeat("0", 20000) +
+        "9223372036854775808); return 0 }\n",
+        0, ["PATH=/none"])
+    probe_out("intzeros", "1\n-9223372036854775808\n")
+    probe_err("intzeros", "")
+    pass("PASS native int literal range (proc_run)")
+    seed_reject("strdup", "strdup.ache",
+        "fn main() -> int {\n" +
+        "    print(match \"\" { \"\" => 1, \"a\" => 2, \"\" => 3, _ => 4 })\n" +
+        "    return 0\n" +
+        "}\n")
+    diff_probe("strempty",
+        "fn main() -> int {\n" +
+        "    print(match \"\" { \"\" => 1, \"a\" => 2, _ => 3 })\n" +
+        "    print(match \"a\" { \"\" => 1, \"a\" => 2, _ => 3 })\n" +
+        "    return 0\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    probe_out("strempty", "1\n2\n")
+    probe_err("strempty", "")
+    pass("PASS native string match arm dedupe (proc_run)")
+    diff_probe("copy",
+        "let G = [10];\n" +
+        "let mut H = copy(G);\n" +
+        "fn main() -> int {\n" +
+        "    push(H, 11);\n" +
+        "    print(len(G));\n" +
+        "    print(len(H));\n" +
+        "    print(H[1]);\n" +
+        "    let a = [1, 2];\n" +
+        "    let mut b = copy(a);\n" +
+        "    push(b, 3);\n" +
+        "    b[0] = 9;\n" +
+        "    print(len(a));\n" +
+        "    print(a[0]);\n" +
+        "    print(len(b));\n" +
+        "    print(b[0]);\n" +
+        "    let s = \"hi\";\n" +
+        "    let mut t = copy(s);\n" +
+        "    t += \"!\";\n" +
+        "    print(s);\n" +
+        "    print(t);\n" +
+        "    let mut xs = [\"x\", \"y\"];\n" +
+        "    let mut ys = copy(xs);\n" +
+        "    push(ys, \"z\");\n" +
+        "    print(len(xs));\n" +
+        "    print(ys[2]);\n" +
+        "    let mut m = map_new();\n" +
+        "    map_set(m, \"k\", 1);\n" +
+        "    let mut n = copy(m);\n" +
+        "    map_set(n, \"k\", 7);\n" +
+        "    map_set(n, \"j\", 8);\n" +
+        "    let mut i = 0;\n" +
+        "    while i < 40 {\n" +
+        "        map_set(n, \"k\" + str(i), i);\n" +
+        "        i += 1;\n" +
+        "    }\n" +
+        "    map_set(m, \"k\", 3);\n" +
+        "    print(map_len(m));\n" +
+        "    print(map_get(m, \"k\"));\n" +
+        "    print(map_len(n));\n" +
+        "    print(map_get(n, \"k\"));\n" +
+        "    print(map_get(n, \"k39\"));\n" +
+        "    if map_has(m, \"j\") { print(1); } else { print(0); }\n" +
+        "    if map_has(m, \"k39\") { print(1); } else { print(0); }\n" +
+        "    let mut e = map_new();\n" +
+        "    let mut f = copy(e);\n" +
+        "    map_set(f, \"a\", 1);\n" +
+        "    print(map_len(e));\n" +
+        "    print(map_get(f, \"a\"));\n" +
+        "    return 0;\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    probe_out("copy", "1\n2\n11\n2\n1\n3\n9\nhi\n" +
+        "hi!\n2\nz\n1\n3\n42\n7\n39\n0\n0\n0\n1\n")
+    probe_err("copy", "")
+    seed_reject("aliasbad-01", "aliasbad.ache", "fn main() -> int { let a = [1]; let mut b = a; push(b, 2); return 0 }\n")
+    seed_reject("aliasbad-02", "aliasbad.ache", "fn main() -> int { let a = [1]; let mut b = [0]; b = a; push(b, 2); return 0 }\n")
+    seed_reject("aliasbad-03", "aliasbad.ache", "fn main() -> int { let a = [1]; let mut b = [0]; let mut c = (b = a); push(c, 2); return 0 }\n")
+    seed_reject("aliasbad-04", "aliasbad.ache", "fn main() -> int { let a = [1]; let mut b = match 1 { 1 => a, _ => [9] } push(b, 2); return 0 }\n")
+    seed_reject("aliasbad-05", "aliasbad.ache", "fn main() -> int { let m = map_new(); let mut n = m; map_set(n, \"k\", 1); return 0 }\n")
+    seed_reject("aliasbad-06", "aliasbad.ache", "let G = [1]; let mut H = G; fn main() -> int { push(H, 2); return 0 }\n")
+    seed_reject("aliasbad-07", "aliasbad.ache", "fn main() -> int { let a = [1]; push(a, 2); return 0 }\n")
+    seed_reject("aliasbad-08", "aliasbad.ache", "fn main() -> int { let a = [1]; a = [2]; return 0 }\n")
+    seed_reject("aliasbad-09", "aliasbad.ache", "fn main() -> int { let a = [1]; a[0] = 2; return 0 }\n")
+    seed_reject("aliasbad-10", "aliasbad.ache", "fn main() -> int { let copy = [1]; print(len(copy)); return 0 }\n")
+    seed_reject("aliasbad-11", "aliasbad.ache", "fn main() -> int { print(copy(1)); return 0 }\n")
+    seed_reject("aliasbad-12", "aliasbad.ache", "fn main() -> int { print(copy(1.5)); return 0 }\n")
+    seed_reject("aliasbad-13", "aliasbad.ache", "fn main() -> int { print(copy(true)); return 0 }\n")
+    pass("PASS native copy and immutable alias rejections (proc_run)")
+    diff_probe("slicearray",
+        "fn main() -> int {\n" +
+        "    let xs = [10, 20, 30, 40]\n" +
+        "    let mid = slice(xs, 1, 3)\n" +
+        "    print(len(mid)); print(mid[0]); print(mid[1])\n" +
+        "    print(len(slice(xs, 4, 4)))\n" +
+        "    let words = [\"ache\", \"blood\", \"ache\"]\n" +
+        "    print(slice(words, 1, 3)[0])\n" +
+        "    return 0\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    probe_out("slicearray", "2\n20\n30\n0\nblood\n")
+    probe_err("slicearray", "")
+    diff_probe("slicebad",
+        "fn main() -> int { print(len(slice([1, 2], 0, 5))); return 0 }\n",
+        1, ["PATH=/none"])
+    probe_out("slicebad", "")
+    probe_err("slicebad", "slice out of bounds\n")
+    pass("PASS native array slice (proc_run)")
+    diff_probe("splitjoin",
+        "fn main() -> int {\n" +
+        "    print(len(split(\"\", \",\")))\n" +
+        "    print(len(split(\"abc\", \"\")))\n" +
+        "    print(split(\"a,,b\", \",\")[1] == \"\")\n" +
+        "    print(len(split(\"aaaa\", \"aa\")))\n" +
+        "    print(len(split(\"aaa\", \"aa\")))\n" +
+        "    print(split(\"a--b--c\", \"--\")[2])\n" +
+        "    print(join([\"a\", \"b\"], \"-\"))\n" +
+        "    print(join(split(\"x,y,z\", \",\"), \"+\"))\n" +
+        "    print(join(split(\"\", \",\"), \"-\") == \"\")\n" +
+        "    return 0\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    probe_out("splitjoin", "0\n1\n1\n3\n2\nc\n" +
+        "a-b\nx+y+z\n1\n")
+    probe_err("splitjoin", "")
+    pass("PASS native general split and join (proc_run)")
 }
 
 fn main() {
@@ -3191,9 +3564,17 @@ fn main() {
     check_search_and_string_groups()
     check_string_path_env_groups()
     check_seed_reject_groups()
-    if pass_count != 37 {
+    check_moved_probe_groups()
+    // Exact size, so a dropped case or group fails
+    // here instead of shrinking the corpus. Bump when
+    // adding cases.
+    if seed_reject_count != 295 {
+        fail("FAIL seed_reject corpus size "
+            + str(seed_reject_count) + " want 295")
+    }
+    if pass_count != 46 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 37")
+            + " want 46")
     }
     print("PASS tests/native.ache shadow checks")
 }

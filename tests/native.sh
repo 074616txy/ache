@@ -104,13 +104,18 @@ echo "PASS native fixed point: three identical generations"
 # enum/match, merged-kind, string, pad/replace/fields,
 # path, time/abs/min/max, array mutator, sort, env/write,
 # directory/byte, stdin-arity and bool/void rejection
-# groups. It also re-proves the fixed point, whose shell
+# groups, plus fib, float rejection, defer, join
+# empty, int literal range, string match dedupe,
+# copy/alias, array slice and split/join, and the
+# no-toolchain cc-shim/strace group (the shim is an
+# Ache program on PATH, strace runs through proc_run).
+# It also re-proves the fixed point, whose shell
 # form above stays as scaffolding (the manifest hash
 # gates trusting the seed and the fixed point gates
-# trusting N3 to build this runner). The umask variants,
-# the no-toolchain cc-shim/strace group and the trap-only
-# runtime paths below have no Ache equivalent and stay
-# shell-only. A failure here fails the suite. proc_run
+# trusting N3 to build this runner). The umask variants
+# and the trap-only runtime paths below have no Ache
+# equivalent and stay shell-only. A failure here fails
+# the suite. proc_run
 # postdates the stage0 seed, so the runner is built with
 # the just-proven N3 binary. The timeout covers its
 # extra compiler builds.
@@ -150,10 +155,10 @@ echo "PASS seed build output mode under umask"
 # source, output-onto-input, temp-symlink, long name,
 # rebuild and unwritable output) live in
 # tests/native.ache, run above, as do the CLI contract,
-# check, plain builds and default naming groups. What
-# stays in shell here is what has no Ache equivalent:
-# the output mode under a pinned umask, and the
-# no-toolchain cc-shim/strace group below. Builds write
+# check, plain builds, default naming and the
+# no-toolchain cc-shim/strace groups. What stays in
+# shell here is what has no Ache equivalent: the
+# output mode under a pinned umask below. Builds write
 # <output>.ache-tmp and rename it over the output, so a
 # failed build never touches an existing output and never
 # leaves the temp file behind.
@@ -163,20 +168,6 @@ cp ../arrays.ache .
 cat >hello.ache <<'EOF'
 fn main() {
     print("hello")
-}
-EOF
-cat >recur.ache <<'EOF'
-fn fib(n: int) -> int {
-    if n < 2 { return n }
-    return fib(n - 1) + fib(n - 2)
-}
-fn main() {
-    print(fib(20))
-}
-EOF
-cat >bad.ache <<'EOF'
-fn main() {
-    print(sort_strings(["b", "a"]))
 }
 EOF
 : >"$tmp/cli-empty.expected"
@@ -204,52 +195,6 @@ umask "$old_umask"
 expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
 [[ $(stat -c %a mode.bin) == 711 ]]
 echo "PASS native CLI output mode under umask"
-# No C toolchain: a cc shim that fails loudly sits alone on
-# PATH. The CLI still builds, and what it built still runs.
-# (The fixed-point generations above already ran under
-# env -i PATH=/none.)
-shim=$tmp/cc-shim
-mkdir "$shim"
-for tool in cc gcc clang tcc as ld objcopy strip; do
-    cat >"$shim/$tool" <<EOF
-#!/bin/sh
-printf '%s\n' "\$0" >>"$tmp/cc-marker"
-echo "cc shim invoked" >&2
-exit 99
-EOF
-    chmod +x "$shim/$tool"
-done
-status=0
-timeout 30 env -i PATH="$shim" cc >"$tmp/cli.out" 2>"$tmp/cli.err" \
-    || status=$?
-[[ $status == 99 && ! -s "$tmp/cli.out" ]]
-printf 'cc shim invoked\n' | cmp - "$tmp/cli.err"
-[[ -e "$tmp/cc-marker" ]]
-rm "$tmp/cc-marker"
-timeout 30 env -i PATH="$shim" "$w/N3" build recur.ache -o nocc.bin \
-    >"$tmp/cli.out" 2>"$tmp/cli.err"
-[[ ! -s "$tmp/cli.out" && ! -s "$tmp/cli.err" && -x nocc.bin ]]
-[[ ! -e "$tmp/cc-marker" ]]
-# A rejected build must not fall back to a toolchain either.
-status=0
-timeout 30 env -i PATH="$shim" "$w/N3" build bad.ache -o nocc-bad.bin \
-    >"$tmp/cli.out" 2>"$tmp/cli.err" || status=$?
-[[ $status == 1 && ! -e nocc-bad.bin && ! -e "$tmp/cc-marker" ]]
-# Strongest check, when strace is available: the CLI process
-# execs nothing and forks nothing.
-if command -v strace >/dev/null; then
-    strace_bin=$(command -v strace)
-    timeout 30 env -i PATH=/none "$strace_bin" -f \
-        -e trace=execve,execveat,fork,vfork,clone,clone3 \
-        -o "$tmp/strace.log" "$w/N3" build recur.ache -o traced.bin
-    [[ $(grep -c 'execve' "$tmp/strace.log") == 1 ]]
-    ! grep -Eq 'fork|clone' "$tmp/strace.log"
-    [[ -x traced.bin ]]
-fi
-timeout 30 env -i PATH="$shim" ./nocc.bin >"$tmp/actual.out" 2>"$tmp/cli.err"
-printf '6765\n' | cmp - "$tmp/actual.out"
-[[ ! -s "$tmp/cli.err" ]]
-echo "PASS native CLI builds and runs with no C toolchain"
 # The file builtins the CLI relies on, differentially
 # against the stage0 compiler: probe kinds must not be swapped.
 cat >fsprobe.ache <<'EOF'
@@ -377,6 +322,73 @@ printf '0\n1\n0\n1\n384\n-1\n' >"$tmp/linkprobe.expected"
 cmp "$tmp/linkprobe.expected" "$tmp/actual.out"
 [[ ! -s "$tmp/actual.err" ]]
 echo "PASS native is_symlink/file_mode/set_file_mode"
+# rlimit_get/rlimit_set postdate the stage0 seed, so this
+# probe is native-only (no seed reference). It pins the
+# allowlist (cpu/fsize/nofile/as only), the -1 unlimited
+# spelling, a soft-limit lower-and-restore round trip,
+# and that a value past the hard limit either lands
+# exactly (hard limit unlimited) or is refused with the
+# soft limit unchanged -- the hard limit itself is never
+# raised. Inherited limits vary by host, so the probe
+# prints invariants, not the limits themselves, and it
+# restores the nofile soft limit it found.
+cat >rlimitprobe.ache <<'EOF'
+fn main() {
+    print(rlimit_get("stack"))
+    print(rlimit_get("nope"))
+    print(rlimit_get(""))
+    print(rlimit_get("cpux"))
+    print(rlimit_set("stack", 1))
+    print(rlimit_set("cpu", -2))
+    print(rlimit_set("nope", 1))
+    let cpu = rlimit_get("cpu")
+    print(rlimit_set("cpu", cpu))
+    print(rlimit_get("cpu") == cpu)
+    let fsize = rlimit_get("fsize")
+    print(rlimit_set("fsize", fsize))
+    print(rlimit_get("fsize") == fsize)
+    let as = rlimit_get("as")
+    print(rlimit_set("as", as))
+    print(rlimit_get("as") == as)
+    let cur = rlimit_get("nofile")
+    let mut target = cur
+    if cur == -1 || cur > 4096 {
+        target = 4096
+    }
+    print(rlimit_set("nofile", target))
+    print(rlimit_get("nofile") == target)
+    print(rlimit_set("nofile", cur))
+    print(rlimit_get("nofile") == cur)
+    let huge = 9223372036854775807
+    let ok = rlimit_set("nofile", huge)
+    print(ok == (rlimit_get("nofile") == huge))
+    print(rlimit_set("nofile", cur))
+    print(rlimit_get("nofile") == cur)
+}
+EOF
+timeout 30 env -i PATH=/none "$w/N3" build rlimitprobe.ache -o rlimitprobe.bin
+timeout 30 env -i PATH=/none ./rlimitprobe.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
+printf -- '-1\n-1\n-1\n-1\n0\n0\n0\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n' >"$tmp/rlimitprobe.expected"
+cmp "$tmp/rlimitprobe.expected" "$tmp/actual.out"
+[[ ! -s "$tmp/actual.err" ]]
+for src in 'fn main() { print(rlimit_get()) }' \
+           'fn main() { print(rlimit_get(1)) }' \
+           'fn main() { print(rlimit_get("cpu", 1)) }' \
+           'fn main() { print(rlimit_set("cpu")) }' \
+           'fn main() { print(rlimit_set("cpu", "x")) }' \
+           'fn main() { print(rlimit_set(1, 2)) }' \
+           'fn rlimit_get() { print(1) } fn main() { print(1) }' \
+           'fn main() { let rlimit_set = 1 print(rlimit_set) }'; do
+    printf '%s\n' "$src" >rlimit-reject.ache
+    rm -f rlimit-reject.bin rlimit-reject.bin.ache-tmp
+    status=0
+    timeout 30 env -i PATH=/none "$w/N3" build rlimit-reject.ache \
+        -o rlimit-reject.bin >"$tmp/actual.out" 2>"$tmp/actual.err" \
+        || status=$?
+    [[ $status == 1 && ! -e rlimit-reject.bin &&
+       ! -e rlimit-reject.bin.ache-tmp && -s "$tmp/actual.err" ]]
+done
+echo "PASS native rlimit_get/rlimit_set"
 
 cd "$w"
 # The checker decides what is legal: a program the seed rejects must
@@ -3917,13 +3929,13 @@ awk '/^fn call_native/{on=1} /^\/\/ Bits of a float literal/{on=0} on' \
     "$root/compiler/native/lower.ache" \
     | grep -o 'name == "[a-z_]*"' | sed 's/name == "//;s/"//' \
     | sort -u >"$tmp/dispatch.txt"
-[[ $(wc -l <"$tmp/reserved.txt") == 134 ]]
-[[ $(wc -l <"$tmp/dispatch.txt") == 134 ]]
+[[ $(wc -l <"$tmp/reserved.txt") == 139 ]]
+[[ $(wc -l <"$tmp/dispatch.txt") == 139 ]]
 comm -23 "$tmp/reserved.txt" "$tmp/dispatch.txt" >"$tmp/undispatched.txt"
 : >"$tmp/undispatched.expected"
 cmp "$tmp/undispatched.expected" "$tmp/undispatched.txt"
 [[ -z $(comm -13 "$tmp/reserved.txt" "$tmp/dispatch.txt") ]]
-echo "PASS native builtin coverage: 134 of 134 reserved names dispatched"
+echo "PASS native builtin coverage: 139 of 139 reserved names dispatched"
 # The final twelve reserved builtins, differentially against
 # the C backend: trim sides, strip affixes, split_once pair,
 # lines, map_values, round/trunc; read_bytes/remove_dir in
@@ -4879,43 +4891,6 @@ timeout 30 env -i PATH=/none ./float.bin >"$tmp/actual.out"
 "$tmp/float.ref" >"$tmp/reference.out"
 cmp "$tmp/reference.out" "$tmp/actual.out"
 echo "PASS native float differential"
-# fib.ache prints a float product; it compiles and runs now.
-timeout 30 env -i PATH=/none ./N3 build fib.ache -o fib.bin
-timeout 30 env -i PATH=/none ./fib.bin >"$tmp/actual.out"
-"$tmp/seed" build fib.ache -o "$tmp/fib.ref"
-"$tmp/fib.ref" >"$tmp/reference.out"
-cmp "$tmp/reference.out" "$tmp/actual.out"
-printf 'hello ache\n0\n1\n1\n2\n3\n5\n8\n13\n21\n34\n5050\n6.0\n1\n' \
-    | cmp - "$tmp/actual.out"
-echo "PASS native fib example"
-# Float shapes the checker rejects reject here too, with the
-# checker's own diagnostic: rc 1, no output, instead of
-# reinterpreting bits.
-while IFS='|' read -r name src; do
-    printf '%s\n' "$src" >floatbad.ache
-    seed_reject floatbad.ache
-done <<'EOF'
-operator % on float|fn main() -> int { print(1.5 % 1.0); return 0 }
-operand types for ==|fn main() -> int { print(1.0 == 1); return 0 }
-operand types for +|fn main() -> int { print(true + 1.5); return 0 }
-assignment type|fn main() -> int { let mut x = 1.0; x = 2; print(x); return 0 }
-assignment type|fn main() -> int { let mut x = 1; x = 2.0; print(x); return 0 }
-return type|fn f() -> float { return 1 } fn main() -> int { print(f()); return 0 }
-argument type f|fn f(x: float) -> float { return x } fn main() -> int { print(f(1)); return 0 }
-str_float type|fn main() -> int { print(str_float(1)); return 0 }
-parse_float type|fn main() -> int { print(parse_float(1.5)); return 0 }
-abs type|fn main() -> int { print(abs(true)); return 0 }
-float literal out of range 1e999|fn main() -> int { print(1e999); return 0 }
-float literal out of range 1e-999|fn main() -> int { print(1e-999); return 0 }
-if condition type|fn main() -> int { if 1.5 { print(1) } return 0 }
-unary operand type|fn main() -> int { print(~1.5); return 0 }
-main return type|fn main() -> float { return 1.5 }
-EOF
-printf '%s\n' 'fn main() -> int { let a = [1.5, 2.5]; print(len(a)); return 0 }' >floatarr.ache
-timeout 30 env -i PATH=/none ./N3 build floatarr.ache -o floatarr.bin
-timeout 30 env -i PATH=/none ./floatarr.bin >"$tmp/out"
-printf '2\n' | cmp - "$tmp/out"
-echo "PASS native float rejections"
 # A bare int literal past the signed 64-bit range rejects like
 # the checker, decimal and hex alike; only a unary minus may
 # carry the one-past magnitude, as the smallest int.
@@ -5010,13 +4985,6 @@ timeout 30 env -i PATH=/none ./N3 build interpbad.ache -o interpbad.unsupported 
 [[ $status == 1 && ! -e interpbad.unsupported && ! -s "$tmp/out" ]]
 grep -q "^native subset: expression interp" "$tmp/err"
 echo "PASS native interp rejection"
-# Defer lowers natively with the same block-scope LIFO semantics
-# as the C backend; the example output must match byte for byte.
-timeout 30 env -i PATH=/none ./N3 build defer.ache -o defer.bin
-chmod 700 defer.bin
-timeout 30 env -i PATH=/none ./defer.bin >"$tmp/actual.out"
-cmp "$root/tests/defer.expected" "$tmp/actual.out"
-echo "PASS native defer"
 # A return escaping a defer body rejects in lower too, even
 # though the checker already bans it (unchecked-source guard).
 printf '%s\n' 'fn main() -> int { defer { return 1 } return 0 }' >deferbad.ache
@@ -5060,13 +5028,6 @@ timeout 30 env -i PATH=/none ./N3 build selto.ache -o selto.unsupported \
 [[ $status == 1 && ! -e selto.unsupported && ! -s "$tmp/out" ]]
 grep -q '^native subset: ' "$tmp/err"
 echo "PASS native channel rejection"
-# join of an empty array literal fits [string] natively, as at
-# any typed boundary.
-printf '%s\n' 'fn main() { print(join([], ",")); print("done") }' >joinempty.ache
-timeout 30 env -i PATH=/none ./N3 build joinempty.ache -o joinempty.bin
-chmod 700 joinempty.bin
-[[ $(timeout 30 env -i PATH=/none ./joinempty.bin) == $'\ndone' ]]
-echo "PASS native join empty"
 # Futures have no native lowering yet either: an async fn
 # spawning one names the async fn, and a Future parameter on
 # a plain fn names the type. Clean rejection, rc 1, no
@@ -5086,46 +5047,6 @@ timeout 30 env -i PATH=/none ./N3 build futty.ache -o futty.unsupported \
 [[ $status == 1 && ! -e futty.unsupported && ! -s "$tmp/out" ]]
 grep -Fxq 'native subset: type Future' "$tmp/err"
 echo "PASS native future rejection"
-cat >intmin.ache <<'EOF'
-fn main() -> int {
-    print(-9223372036854775808)
-    print(-0x8000000000000000)
-    print(9223372036854775807)
-    return 0
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build intmin.ache -o intmin.bin
-chmod 700 intmin.bin
-[[ $(./intmin.bin) == $'-9223372036854775808\n-9223372036854775808\n9223372036854775807' ]]
-# A long run of leading zeros is still a small literal, and
-# the chunked scan keeps it from costing quadratic time.
-printf 'fn main() -> int { print(%s1); print(-%s9223372036854775808); return 0 }\n' \
-    "$(printf '0%.0s' $(seq 20000))" "$(printf '0%.0s' $(seq 20000))" >intzeros.ache
-timeout 30 env -i PATH=/none ./N3 build intzeros.ache -o intzeros.bin
-chmod 700 intzeros.bin
-[[ $(./intzeros.bin) == $'1\n-9223372036854775808' ]]
-echo "PASS native int literal range"
-# String match arms dedupe on decoded bytes through a map, and
-# an empty-string arm is a real arm, not a sentinel: two of
-# them reject as duplicates.
-cat >strdup.ache <<'EOF'
-fn main() -> int {
-    print(match "" { "" => 1, "a" => 2, "" => 3, _ => 4 })
-    return 0
-}
-EOF
-seed_reject strdup.ache
-cat >strempty.ache <<'EOF'
-fn main() -> int {
-    print(match "" { "" => 1, "a" => 2, _ => 3 })
-    print(match "a" { "" => 1, "a" => 2, _ => 3 })
-    return 0
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build strempty.ache -o strempty.bin
-chmod 700 strempty.bin
-[[ $(./strempty.bin) == $'1\n2' ]]
-echo "PASS native string match arm dedupe"
 # The float runtime's own names are reserved here even though
 # the seed checker does not reserve them: a user declaration
 # with either runtime prefix rejects cleanly instead of
@@ -5143,88 +5064,6 @@ reserved name ache_native_rt_x|let ache_native_rt_x = 1; fn main() -> int { prin
 reserved name ache_native_cc_*|fn ache_native_cc_big_alloc() -> int { return 1 } fn main() -> int { print(ache_native_cc_big_alloc()); return 0 }
 EOF
 echo "PASS native float runtime name rejections"
-# copy() duplicates arrays (int and string), maps and strings; a
-# mutable binding may not alias an immutable array or map, and
-# pushing to an immutable array rejects, matching the checker.
-# The map copy is mutated and grown past two rehashes while the
-# original keeps its length, value and keys, and a global copy
-# initializer gets its own array.
-cat >copy.ache <<'EOF'
-let G = [10];
-let mut H = copy(G);
-fn main() -> int {
-    push(H, 11);
-    print(len(G));
-    print(len(H));
-    print(H[1]);
-    let a = [1, 2];
-    let mut b = copy(a);
-    push(b, 3);
-    b[0] = 9;
-    print(len(a));
-    print(a[0]);
-    print(len(b));
-    print(b[0]);
-    let s = "hi";
-    let mut t = copy(s);
-    t += "!";
-    print(s);
-    print(t);
-    let mut xs = ["x", "y"];
-    let mut ys = copy(xs);
-    push(ys, "z");
-    print(len(xs));
-    print(ys[2]);
-    let mut m = map_new();
-    map_set(m, "k", 1);
-    let mut n = copy(m);
-    map_set(n, "k", 7);
-    map_set(n, "j", 8);
-    let mut i = 0;
-    while i < 40 {
-        map_set(n, "k" + str(i), i);
-        i += 1;
-    }
-    map_set(m, "k", 3);
-    print(map_len(m));
-    print(map_get(m, "k"));
-    print(map_len(n));
-    print(map_get(n, "k"));
-    print(map_get(n, "k39"));
-    if map_has(m, "j") { print(1); } else { print(0); }
-    if map_has(m, "k39") { print(1); } else { print(0); }
-    let mut e = map_new();
-    let mut f = copy(e);
-    map_set(f, "a", 1);
-    print(map_len(e));
-    print(map_get(f, "a"));
-    return 0;
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build copy.ache -o copy.bin
-timeout 30 env -i PATH=/none ./copy.bin >"$tmp/actual.out"
-"$tmp/seed" build copy.ache -o "$tmp/copy.ref"
-"$tmp/copy.ref" >"$tmp/reference.out"
-cmp "$tmp/reference.out" "$tmp/actual.out"
-while IFS='|' read -r name src; do
-    printf '%s\n' "$src" >aliasbad.ache
-    seed_reject aliasbad.ache
-done <<'EOF'
-cannot bind a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1]; let mut b = a; push(b, 2); return 0 }
-cannot assign a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1]; let mut b = [0]; b = a; push(b, 2); return 0 }
-cannot assign a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1]; let mut b = [0]; let mut c = (b = a); push(c, 2); return 0 }
-cannot bind a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1]; let mut b = match 1 { 1 => a, _ => [9] } push(b, 2); return 0 }
-cannot bind a mutable alias of an immutable value to 'n'|fn main() -> int { let m = map_new(); let mut n = m; map_set(n, "k", 1); return 0 }
-cannot bind a mutable alias of an immutable value to 'H'|let G = [1]; let mut H = G; fn main() -> int { push(H, 2); return 0 }
-push on immutable a|fn main() -> int { let a = [1]; push(a, 2); return 0 }
-assignment to immutable a|fn main() -> int { let a = [1]; a = [2]; return 0 }
-assignment through immutable a|fn main() -> int { let a = [1]; a[0] = 2; return 0 }
-reserved name copy|fn main() -> int { let copy = [1]; print(len(copy)); return 0 }
-copy type|fn main() -> int { print(copy(1)); return 0 }
-copy type|fn main() -> int { print(copy(1.5)); return 0 }
-copy type|fn main() -> int { print(copy(true)); return 0 }
-EOF
-echo "PASS native copy and immutable alias rejections"
 # copy() of a struct or enum value: N3-only (the stage0
 # checker still rejects it), so no seed reference; the
 # transcript pins the semantics -- a fresh aggregate like
@@ -6363,39 +6202,6 @@ cmp "$tmp/reference.out" "$tmp/actual.out"
 cmp "$tmp/reference.err" "$tmp/actual.err"
 printf '11\n' | cmp - "$tmp/actual.out"
 echo "PASS native read_file matches stage0 reference"
-cat >slicearray.ache <<'EOF'
-fn main() -> int {
-    let xs = [10, 20, 30, 40]
-    let mid = slice(xs, 1, 3)
-    print(len(mid)); print(mid[0]); print(mid[1])
-    print(len(slice(xs, 4, 4)))
-    let words = ["ache", "blood", "ache"]
-    print(slice(words, 1, 3)[0])
-    return 0
-}
-EOF
-run_probe slicearray 0
-cat >slicebad.ache <<'EOF'
-fn main() -> int { print(len(slice([1, 2], 0, 5))); return 0 }
-EOF
-run_probe slicebad 1
-echo "PASS native array slice"
-cat >splitjoin.ache <<'EOF'
-fn main() -> int {
-    print(len(split("", ",")))
-    print(len(split("abc", "")))
-    print(split("a,,b", ",")[1] == "")
-    print(len(split("aaaa", "aa")))
-    print(len(split("aaa", "aa")))
-    print(split("a--b--c", "--")[2])
-    print(join(["a", "b"], "-"))
-    print(join(split("x,y,z", ","), "+"))
-    print(join(split("", ","), "-") == "")
-    return 0
-}
-EOF
-run_probe splitjoin 0
-echo "PASS native general split and join"
 cat >envproc.ache <<'EOF'
 fn main() -> int {
     print(env_get("ACHE_TEST_NEW"))
@@ -6610,6 +6416,58 @@ fn main() -> int {
 EOF
 run_probe cryptobad 1
 echo "PASS native random_bytes length trap"
+# peak_rss_bytes/cpu_time_ms: postdate the stage0 seed, so no
+# seed reference; properties only, since both readings are
+# process state. The peak is a high-water mark in whole KiB
+# on Linux, so it grows past the 32 MiB array and never
+# drops; CPU time advances across a busy loop and never
+# goes backwards.
+cat >resource.ache <<'EOF'
+fn main() {
+    let rss0 = peak_rss_bytes()
+    let cpu0 = cpu_time_ms()
+    print(rss0 > 0)
+    print(rss0 % 1024 == 0)
+    print(cpu0 >= 0)
+    let mut xs = [0]
+    let mut i = 0
+    while i < 4000000 {
+        push(xs, i)
+        i += 1
+    }
+    let rss1 = peak_rss_bytes()
+    print(rss1 >= rss0 + 16000000)
+    print(peak_rss_bytes() >= rss1)
+    let mut total = 0
+    let mut j = 0
+    while j < 20000000 {
+        total += j % 7
+        j += 1
+    }
+    print(total > 0)
+    print(cpu_time_ms() > cpu0)
+    let cpu1 = cpu_time_ms()
+    print(cpu_time_ms() >= cpu1)
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build resource.ache -o resource.bin
+status=0
+timeout 30 env -i PATH=/none ./resource.bin \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+[[ $status == 0 && ! -s "$tmp/actual.err" ]]
+printf '1\n1\n1\n1\n1\n1\n1\n1\n' >"$tmp/expected.out"
+cmp "$tmp/expected.out" "$tmp/actual.out"
+for src in 'fn main() { print(peak_rss_bytes(1)) }' \
+           'fn main() { print(cpu_time_ms(1)) }' \
+           'fn peak_rss_bytes() -> int { return 1 } fn main() { print(1) }' \
+           'fn main() { let cpu_time_ms = 1; print(cpu_time_ms) }'; do
+    printf '%s\n' "$src" >resource-reject.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build resource-reject.ache \
+        -o resource-reject.bin >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e resource-reject.bin ]]
+done
+echo "PASS native peak_rss_bytes and cpu_time_ms"
 # A name containing the overlay's \x01 unset marker byte must
 # not unset (or hide) its prefix variable.
 cat >envmarker.ache <<'PROBE_EOF'
@@ -7169,6 +7027,63 @@ for src in 'fn main() { print(proc_run(["/bin/true"])) }' \
     [[ $status == 1 && ! -e proc-reject.bin ]]
 done
 echo "PASS native proc_run"
+# umask_set: N3-only (stage0 does not know the builtin), so no
+# seed reference; the probe pins the mask itself first, then
+# prints every previous mask and the resulting file and
+# directory modes, and the shell compares the transcript.
+mkdir umask-probe
+cat >umask-probe.ache <<'EOF'
+fn main() {
+    print(umask_set(18) >= 0)
+    print(umask_set(63))
+    print(write_file("a.txt", "x"))
+    print(file_mode("a.txt"))
+    print(umask_set(0))
+    print(write_file("b.txt", "x"))
+    print(file_mode("b.txt"))
+    print(umask_set(18))
+    print(mkdir("d"))
+    print(file_mode("d"))
+    print(umask_set(511))
+    print(umask_set(18))
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build umask-probe.ache -o umask-probe.bin
+cp umask-probe.bin umask-probe/prog
+status=0
+(cd umask-probe && timeout 30 env -i PATH=/none ./prog) \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+[[ $status == 0 && ! -s "$tmp/actual.err" ]]
+printf '1\n18\n1\n384\n63\n1\n438\n0\n1\n493\n18\n511\n' \
+    | cmp - "$tmp/actual.out"
+[[ $(stat -c %a umask-probe/a.txt) == 600 ]]
+[[ $(stat -c %a umask-probe/b.txt) == 666 ]]
+[[ $(stat -c %a umask-probe/d) == 755 ]]
+echo "PASS native umask_set file mode"
+# A mask outside 0..511 traps with exit 1 and the exact
+# message, before the syscall; arity, argument type and the
+# reserved name reject in the checker.
+for expr in 'umask_set(512)' 'umask_set(-1)'; do
+    printf 'fn main() { print(%s) }\n' "$expr" >umask-bad.ache
+    timeout 30 env -i PATH=/none ./N3 build umask-bad.ache -o umask-bad.bin
+    status=0
+    timeout 30 env -i PATH=/none ./umask-bad.bin \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+    [[ $status == 1 && ! -s "$tmp/actual.out" ]]
+    printf 'umask_set: mask out of range\n' | cmp - "$tmp/actual.err"
+done
+for src in 'fn main() { print(umask_set()) }' \
+           'fn main() { print(umask_set(1, 2)) }' \
+           'fn main() { print(umask_set("x")) }' \
+           'fn umask_set(x: int) -> int { return x } fn main() { print(1) }'; do
+    printf '%s\n' "$src" >umask-reject.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build umask-reject.ache \
+        -o umask-reject.bin >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e umask-reject.bin ]]
+    grep -qF "umask_set" "$tmp/err"
+done
+echo "PASS native umask_set trap and rejections"
 # Mutating builtins and index assignment through a field chain:
 # the checker accepts a mutable root with fields between it and
 # the array or map, and mutation goes through the stable header

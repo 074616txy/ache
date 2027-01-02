@@ -366,7 +366,7 @@ ache
 
 ## Builtins
 
-There are 134 builtin functions. Their names are reserved: you
+There are 139 builtin functions. Their names are reserved: you
 cannot declare a function, variable, field, or variant with one
 of these names. Signatures below use `[int]` and `[string]` for
 the two array types and `map[string,int]` for the string-to-int
@@ -472,9 +472,36 @@ Files, paths, environment, time:
 - `path_join(a, b) -> string`, `path_dir(p) -> string`,
   `path_base(p) -> string`, `path_ext(p) -> string`,
   `path_stem(p) -> string`
+- `umask_set(mask: int) -> int` -- set the process
+  file-creation mask (0..511, i.e. 0777) and return the
+  previous one, so a program can pin the mode of files and
+  directories it creates instead of inheriting the caller's
+  mask; a mask outside that range traps with exit 1 and
+  leaves the mask unchanged. Linux x86-64 native only: the
+  other native targets reject it as outside their subset
 - `env_get(name) -> string`, `env_has(name) -> bool`,
   `env_set(name, value) -> bool`, `env_unset(name) -> bool`
 - `cwd() -> string`, `chdir(path) -> bool`, `pid() -> int`
+- `rlimit_get(name: string) -> int`,
+  `rlimit_set(name: string, value: int) -> bool` -- the soft
+  resource limit of this process, for shell-style programs
+  that lower a limit before `proc_run` (children inherit
+  it). Only four names are accepted: `"cpu"` (CPU seconds),
+  `"fsize"` (largest file size in bytes), `"nofile"` (open
+  file descriptors), and `"as"` (address space in bytes);
+  any other name reads as -1 and sets as `false`.
+  `rlimit_get` returns the soft limit, -1 when it is
+  unlimited, and saturates a finite limit past the largest
+  int at that largest int. `rlimit_set` changes only the
+  soft limit: the hard limit is read back and passed
+  through unchanged, so it can never be raised (or
+  lowered) through this builtin, and a value past the hard
+  limit is `false` with nothing changed. A value of -1
+  asks for unlimited and succeeds only when the hard limit
+  is already unlimited; a value below -1 is `false`.
+  Lowering the soft limit and later raising it back up to
+  the hard limit both work. Linux x86-64 only: the other
+  targets reject both names as outside their subset.
 - `proc_run(argv: [string], stdin_path: string,
   stdout_path: string, stderr_path: string, cwd: string,
   env: [string], timeout_ms: int, flags: int) -> int` -- run
@@ -532,6 +559,16 @@ Files, paths, environment, time:
   weaker fallback
 - `now_ms() -> int`, `monotonic_ms() -> int`,
   `sleep_ms(n: int)`
+- `peak_rss_bytes() -> int` -- this process's peak resident
+  set size in bytes so far, a high-water mark: it never
+  goes down when memory is freed, and it is not the
+  current RSS. Linux x86-64 native and the C backend;
+  the other native targets reject it as outside their
+  subset
+- `cpu_time_ms() -> int` -- user plus system CPU time
+  this process has consumed, in whole milliseconds.
+  Waited-for children (`proc_run`) are not counted.
+  Same target coverage as `peak_rss_bytes`
 - `send(c, v)`, `recv(c) -> Option[T]`, `close(c)` -- channel
   operations on a `chan[T]`; they block cooperatively on the
   async scheduler, `recv` yields `None` once the channel is

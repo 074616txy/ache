@@ -8,7 +8,12 @@
 # actually been printed, so a group whose checks were
 # stubbed out or skipped by accident is caught too.
 # Conditional lines may SKIP at runtime (missing tool or
-# host feature) but must still exist in source.
+# host feature) but must still exist in source. PASS
+# lookups are anchored at line start (after indentation)
+# so commenting a PASS line out does not satisfy them,
+# and a shell PASS echo carrying a redirection fails:
+# the echo override would still record it for the runtime
+# check even though nothing reached stdout.
 
 # Record every PASS line this shell prints. Only the first
 # argument can be a PASS line; fixture writes that happen
@@ -37,11 +42,15 @@ pass_manifest_static() {
         case "$_pm_kind" in
             ''|'#'*) continue ;;
             pass|conditional)
+                _pm_esc=$(printf '%s' "$_pm_a" \
+                    | sed -E 's/[][\\.^$*+?(){}|]/\\&/g')
                 case "$_pm_file" in
-                    *.ache) _pm_needle="\"$_pm_a" ;;
-                    *) _pm_needle="echo \"$_pm_a" ;;
+                    *.ache)
+                        _pm_needle="^[[:space:]]*(print|pass)\\(\"$_pm_esc" ;;
+                    *)
+                        _pm_needle="^[[:space:]]*echo \"$_pm_esc" ;;
                 esac
-                if ! grep -Fq -- "$_pm_needle" "$_pm_root/$_pm_file"; then
+                if ! grep -Eq -- "$_pm_needle" "$_pm_root/$_pm_file"; then
                     builtin echo "FAIL pass manifest: '$_pm_a' no longer in $_pm_file (group deleted? update tests/pass-manifest.txt in the same commit)"
                     _pm_fail=1
                 fi
@@ -64,11 +73,24 @@ pass_manifest_static() {
     # require the manifest to list it. Dynamic lines are
     # compared by their static prefix, as stored.
     for _pm_file in tests/run.sh tests/native.sh \
-            tests/run.ache tests/native.ache; do
-        _pm_found=$(grep -hoE '(echo|print\(|pass\() ?"(PASS|ALL) [^"]*' \
+            tests/run.ache tests/native.ache \
+            tests/platform-real.ache; do
+        _pm_found=$(grep -hoE '^[[:space:]]*(echo|print\(|pass\() ?"(PASS|ALL) [^"]*' \
             "$_pm_root/$_pm_file" \
-            | sed -E 's/^(echo|print\(|pass\() ?"//; s/\$.*//; s/ +$//' \
+            | sed -E 's/^[[:space:]]*(echo|print\(|pass\() ?"//; s/\$.*//; s/ +$//' \
             | sort -u)
+        case "$_pm_file" in
+            *.sh)
+                _pm_redir=$(grep -nE \
+                    '^[[:space:]]*echo "(PASS|ALL) [^"]*".*>' \
+                    "$_pm_root/$_pm_file" || true)
+                if [ -n "$_pm_redir" ]; then
+                    builtin echo "FAIL pass manifest: PASS echo with redirection in $_pm_file (PASS lines must reach stdout):"
+                    printf '%s\n' "$_pm_redir"
+                    _pm_fail=1
+                fi
+                ;;
+        esac
         _pm_listed=$(awk -F '\t' -v f="$_pm_file" \
             '($1 == "pass" || $1 == "conditional") && $2 == f { print $3 }' \
             "$_pm_manifest" | sort -u)

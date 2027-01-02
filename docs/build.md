@@ -195,31 +195,38 @@ See the bootstrap contract below.)
   existing output, refusing output onto the input,
   broken-symlink temp with unreadable input and long
   name, rebuild and unwritable output), the output
-  path guard, and the selective-runtime ELF format
-  and runtime closure probes. It also re-proves the
-  assembly markers, stage0 manifest hash and
-  three-generation fixed point, whose shell forms
-  stay as scaffolding; the umask variants, the
-  no-toolchain cc-shim/strace group and the trap-only
-  runtime paths stay shell-only. The
-  builtin-by-builtin native corpus is still shell
-  only.
+  path guard, the selective-runtime ELF format
+  and runtime closure probes, and the no-toolchain
+  cc-shim/strace group (the shim is an Ache program
+  alone on `PATH`; strace runs through `proc_run`).
+  It also re-proves the assembly markers, stage0
+  manifest hash and three-generation fixed point,
+  whose shell forms stay as scaffolding; the umask
+  variants and the trap-only runtime paths stay
+  shell-only. The builtin-by-builtin native corpus
+  is still shell only.
 - `tests/platform-real.ache` shadows
-  `tests/platform-real.sh`'s host detection, target
-  selection, probe generation, and probe execution:
+  `tests/platform-real.sh`'s host detection (including
+  the Rosetta check), target selection, compiler
+  validation, probe generation, and probe execution:
   non-matching hosts report `SKIP`, naming a target
-  explicitly makes a host mismatch fail, and the
-  first three probes (recursion/arrays/maps, stderr
-  with non-ASCII output, deep recursion) cross-build
+  explicitly makes a host mismatch fail, and the four
+  generic probes (recursion/arrays/maps, stderr with
+  non-ASCII output, deep recursion, trap) cross-build
   for `macos-arm64`, `windows-x86_64`, and
-  `linux-arm64`. On a host matching a requested
-  target it also executes those probes through
-  `proc_run`, checking stdout, stderr, and the exit
-  code exactly; that path is live on macOS arm64,
-  where the driver dispatches everything the shadow
-  uses. The wider probe set (trap, closed pipe,
-  aggregates, the `proc_run` corpus, codesign) stays
-  with `tests/platform-real.sh`, as described above.
+  `linux-arm64`, as do the per-target probes for
+  their targets (macOS aggregate, arena exhaustion
+  and large stack frame; Windows aggregate, large
+  stack frame, deep recursion and arg trap). On a
+  host matching a requested target it also executes
+  those probes through `proc_run`, checking stdout,
+  stderr, and the exit code exactly; that path is
+  live on macOS arm64, where the driver dispatches
+  everything the shadow uses. The remaining probe set
+  (closed pipe, the `proc_run` corpora, the Windows
+  arg round trip, codesign) and execution on a Linux
+  arm64 host stay with `tests/platform-real.sh`, as
+  described above, so no shell block is deleted yet.
 
 The shadows drive child processes through the
 `proc_run` builtin, dispatched on five targets:
@@ -232,15 +239,27 @@ The shadows drive child processes through the
 The remaining subset drivers keep `proc_run` in
 their reserved name list, so a program calling it
 is rejected cleanly with that driver's subset
-diagnostic rather than miscompiled. `env_get`,
+diagnostic rather than miscompiled. The same holds
+for `rlimit_get`/`rlimit_set`, which only the
+`linux-x86_64` driver dispatches: every other target
+keeps both names reserved and rejects them cleanly.
+They also postdate the stage0 seed, so compiler
+sources must not call them. `env_get`,
 `arg`/`arg_count`, and the other host builtins the
 shadows use (`pid`, `clear`, `read_file`/`write_file`,
 `is_file`/`file_size`, `mkdir_all`, array parameters)
 are dispatched on `macos-arm64`, so
-`platform-real.ache` builds and runs on a real Mac;
-they are not yet dispatched on the Windows or
-Linux arm64 subset drivers, so the shadow cannot yet
-run on those hosts `platform-real.sh` targets.
+`platform-real.ache` builds and runs on a real Mac.
+On `windows-x86_64`, `env_get`, `arg`/`arg_count`,
+`read_file`/`write_file`, and `is_file`/`file_size`
+are dispatched but `pid`, `mkdir_all`, `clear`, and
+array parameters are not; the shadow avoids those
+four, so it cross-builds for Windows too, though
+running it on real Windows hardware is still
+unproven. None of the host builtins are dispatched
+on the Linux arm64 subset driver, so the shadow
+cannot yet run on that host `platform-real.sh`
+targets.
 `proc_run` also postdates the stage0 seed, so the
 shadows are built with a current compiler --
 `run.ache` and `platform-real.ache` with the unified

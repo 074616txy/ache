@@ -3340,8 +3340,9 @@ fn child_at(idx: int, k: int) -> int {
 fn builtin_ret(name: string) -> int {
     if name == "len" || name == "arg_count" || name == "byte_at" || name == "pid" ||
        name == "map_len" || name == "map_get" || name == "map_get_or" || name == "parse_int" || name == "parse_int_or" ||
-       name == "now_ms" || name == "monotonic_ms" || name == "file_size" ||
-       name == "file_mode" ||
+       name == "now_ms" || name == "monotonic_ms" || name == "peak_rss_bytes" ||
+       name == "cpu_time_ms" || name == "file_size" || name == "file_mode" ||
+       name == "umask_set" || name == "rlimit_get" ||
        name == "index_of" || name == "last_index_of" ||
        name == "index_of_from" || name == "count" ||
        name == "to_int" || name == "gcd" || name == "lcm" ||
@@ -3379,7 +3380,7 @@ fn builtin_ret(name: string) -> int {
        name == "append_file" || name == "write_bytes" ||
        name == "make_executable" || name == "file_exists" ||
        name == "is_dir" || name == "is_file" || name == "mkdir" ||
-       name == "file_readable" || name == "is_symlink" || name == "set_file_mode" || name == "mkdir_all" ||
+       name == "file_readable" || name == "is_symlink" || name == "set_file_mode" || name == "rlimit_set" || name == "mkdir_all" ||
        name == "remove_file" || name == "rename_file" ||
        name == "copy_file" || name == "is_digit" || name == "remove_dir" ||
        name == "is_alpha" || name == "is_space" ||
@@ -5323,7 +5324,9 @@ fn is_reserved(name: string) -> bool {
                  "remove_file",
                  "rename_file", "copy_file", "copy", "map_values",
                  "read_bytes", "remove_dir", "random_bytes", "arena_mark",
-                 "arena_reset", "arena_promote", "send", "recv", "close", "proc_run"]
+                 "arena_reset", "arena_promote", "send", "recv", "close", "proc_run",
+                 "umask_set", "rlimit_get", "rlimit_set",
+                 "peak_rss_bytes", "cpu_time_ms"]
     for n in names {
         if n == name {
             return true
@@ -6085,6 +6088,7 @@ fn builtin_arity(name: string) -> int {
        name == "random_bytes" || name == "arena_reset" ||
        name == "arena_promote" ||
        name == "remove_dir" || name == "file_readable" || name == "is_symlink" || name == "file_mode" ||
+       name == "umask_set" || name == "rlimit_get" ||
        name == "is_digit" || name == "is_alpha" || name == "is_space" ||
        name == "is_upper" || name == "is_lower" ||
        name == "is_hex_digit" ||
@@ -6108,7 +6112,7 @@ fn builtin_arity(name: string) -> int {
        name == "trim_chars" ||
        name == "path_join" || name == "env_set" ||
        name == "rename_file" || name == "copy_file" ||
-       name == "set_file_mode" {
+       name == "set_file_mode" || name == "rlimit_set" {
         return 2
     }
     if name == "map_set" || name == "map_get_or" ||
@@ -6120,6 +6124,7 @@ fn builtin_arity(name: string) -> int {
     if name == "arg_count" || name == "map_new" ||
        name == "read_line" || name == "read_stdin" || name == "now_ms" ||
        name == "monotonic_ms" || name == "cwd" || name == "pid" ||
+       name == "peak_rss_bytes" || name == "cpu_time_ms" ||
        name == "arena_mark" {
         return 0
     }
@@ -6158,10 +6163,11 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "remove_file" || name == "read_bytes" ||
        name == "remove_dir" || name == "file_readable" || name == "is_symlink" || name == "file_mode" ||
        name == "arena_promote" ||
-       (name == "set_file_mode" && ai == 0) {
+       name == "rlimit_get" ||
+       ((name == "set_file_mode" || name == "rlimit_set") && ai == 0) {
         return 3
     }
-    if name == "set_file_mode" && ai == 1 {
+    if (name == "set_file_mode" || name == "rlimit_set") && ai == 1 {
         return 0
     }
     if name == "from_bytes" {
@@ -6172,7 +6178,8 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
        name == "is_space" || name == "is_upper" || name == "is_lower" ||
        name == "is_hex_digit" || name == "to_float" ||
        name == "is_space" || name == "is_alnum" || name == "pow_int" ||
-       name == "random_bytes" || name == "arena_reset" {
+       name == "random_bytes" || name == "arena_reset" ||
+       name == "umask_set" {
         return 0
     }
     if name == "str_float" || name == "is_nan" || name == "is_inf" ||
@@ -11889,7 +11896,8 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "lines" ||
            name == "env_get" || name == "env_has" || name == "env_set" ||
            name == "env_unset" || name == "cwd" || name == "chdir" ||
-           name == "pid" || name == "append_file" ||
+           name == "pid" || name == "peak_rss_bytes" ||
+           name == "cpu_time_ms" || name == "append_file" ||
            name == "sort" || name == "read_line" || name == "read_stdin" ||
            name == "now_ms" || name == "monotonic_ms" || name == "sleep_ms" ||
            name == "write_bytes" || name == "make_executable" ||
@@ -11904,7 +11912,8 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "copy_file" || name == "read_bytes" ||
            name == "random_bytes" || name == "remove_dir" ||
            name == "arena_mark" || name == "arena_reset" ||
-           name == "arena_promote" || name == "proc_run"
+           name == "arena_promote" || name == "proc_run" ||
+           name == "umask_set" || name == "rlimit_get" || name == "rlimit_set"
 }
 
 fn gen_call(idx: int) {
@@ -13981,9 +13990,11 @@ fn emit_prelude() {
     w("#include <time.h>\n#include <errno.h>\n")
     w("#include <signal.h>\n")
     w("#include <sys/wait.h>\n")
+    w("#include <sys/resource.h>\n")
     w("#include <unistd.h>\n")
     w("#include <dirent.h>\n")
     w("#include <fcntl.h>\n")
+    w("#include <sys/resource.h>\n")
     w("#if defined(__linux__)\n#include <sys/random.h>\n#endif\n")
     w("/* Legal Ache can look like a C bug: x == x is a valid\n")
     w("   comparison, a baseless recursive function is dead\n")
@@ -14362,6 +14373,78 @@ fn emit_prelude() {
     w("}\n")
     w("static __attribute__((unused)) int64_t ache_pid(void) {\n")
     w("  return (int64_t)getpid();\n")
+    w("}\n")
+    w("/* rlimit_get(name) / rlimit_set(name, value): the soft\n")
+    w("   resource limit, for shell-style programs that lower a\n")
+    w("   limit before proc_run. Only cpu, fsize, nofile and as\n")
+    w("   are accepted; any other name is -1 / false. The hard\n")
+    w("   limit is read back and passed through unchanged, so\n")
+    w("   rlimit_set can never raise (or lower) it, and a value\n")
+    w("   past it is false with nothing changed. -1 means\n")
+    w("   unlimited in both directions: it reads back for an\n")
+    w("   unlimited soft limit and sets only when the hard\n")
+    w("   limit is already unlimited. A finite soft limit past\n")
+    w("   INT64_MAX saturates at INT64_MAX instead of wrapping\n")
+    w("   negative. */\n")
+    w("static int ache_rlimit_resource(const char* name) {\n")
+    w("#ifdef RLIMIT_CPU\n")
+    w("  if (!strcmp(name, \"cpu\")) return RLIMIT_CPU;\n")
+    w("#endif\n")
+    w("#ifdef RLIMIT_FSIZE\n")
+    w("  if (!strcmp(name, \"fsize\")) return RLIMIT_FSIZE;\n")
+    w("#endif\n")
+    w("#ifdef RLIMIT_NOFILE\n")
+    w("  if (!strcmp(name, \"nofile\")) return RLIMIT_NOFILE;\n")
+    w("#endif\n")
+    w("#ifdef RLIMIT_AS\n")
+    w("  if (!strcmp(name, \"as\")) return RLIMIT_AS;\n")
+    w("#endif\n")
+    w("  return -1;\n")
+    w("}\n")
+    w("static __attribute__((unused)) int64_t ache_rlimit_get(const char* name) {\n")
+    w("  int res = ache_rlimit_resource(name);\n")
+    w("  if (res < 0) return -1;\n")
+    w("  struct rlimit rl;\n")
+    w("  if (getrlimit(res, &rl) != 0) return -1;\n")
+    w("  if (rl.rlim_cur == RLIM_INFINITY) return -1;\n")
+    w("  if (rl.rlim_cur > (rlim_t)INT64_MAX) return INT64_MAX;\n")
+    w("  return (int64_t)rl.rlim_cur;\n")
+    w("}\n")
+    w("static __attribute__((unused)) bool ache_rlimit_set(const char* name, int64_t value) {\n")
+    w("  int res = ache_rlimit_resource(name);\n")
+    w("  if (res < 0 || value < -1) return false;\n")
+    w("  struct rlimit rl;\n")
+    w("  if (getrlimit(res, &rl) != 0) return false;\n")
+    w("  if (value == -1) {\n")
+    w("    if (rl.rlim_max != RLIM_INFINITY) return false;\n")
+    w("    rl.rlim_cur = RLIM_INFINITY;\n")
+    w("  } else {\n")
+    w("    if (rl.rlim_max != RLIM_INFINITY && (rlim_t)value > rl.rlim_max) return false;\n")
+    w("    rl.rlim_cur = (rlim_t)value;\n")
+    w("  }\n")
+    w("  return setrlimit(res, &rl) == 0;\n")
+    w("}\n")
+    w("/* peak_rss_bytes is the process high-water resident set\n")
+    w("   size in bytes (getrusage ru_maxrss: KiB on Linux and\n")
+    w("   the BSDs, bytes on macOS), never the current RSS: it\n")
+    w("   does not go down when memory is freed. cpu_time_ms is\n")
+    w("   user plus system CPU this process has consumed, in\n")
+    w("   whole milliseconds; waited-for children are not\n")
+    w("   counted. Both trap like the clocks if getrusage\n")
+    w("   fails, which RUSAGE_SELF does not do in practice. */\n")
+    w("static __attribute__((unused)) int64_t ache_peak_rss_bytes(void) {\n")
+    w("  struct rusage ru;\n")
+    w("  if (getrusage(RUSAGE_SELF, &ru) != 0) { fflush(stdout); fprintf(stderr, \"peak_rss_bytes: resource usage failed\\n\"); exit(1); }\n")
+    w("#if defined(__APPLE__)\n")
+    w("  return (int64_t)ru.ru_maxrss;\n")
+    w("#else\n")
+    w("  return (int64_t)ru.ru_maxrss * 1024;\n")
+    w("#endif\n")
+    w("}\n")
+    w("static __attribute__((unused)) int64_t ache_cpu_time_ms(void) {\n")
+    w("  struct rusage ru;\n")
+    w("  if (getrusage(RUSAGE_SELF, &ru) != 0) { fflush(stdout); fprintf(stderr, \"cpu_time_ms: resource usage failed\\n\"); exit(1); }\n")
+    w("  return ((int64_t)ru.ru_utime.tv_sec + (int64_t)ru.ru_stime.tv_sec) * 1000 + ((int64_t)ru.ru_utime.tv_usec + (int64_t)ru.ru_stime.tv_usec) / 1000;\n")
     w("}\n")
     w("/* Strings are immutable, and arena_reset clears this\n")
     w("   cache when it frees, so a length cache is sound; the\n")
@@ -16333,6 +16416,13 @@ fn emit_prelude() {
     w("}\n")
     w("static __attribute__((unused)) bool ache_set_file_mode(const char* path, int64_t mode) {\n")
     w("  return chmod(path, (mode_t)mode) == 0;\n")
+    w("}\n")
+    w("/* umask_set(mask) sets the process file-creation mask and\n")
+    w("   returns the previous one; a mask outside 0..0777 traps\n")
+    w("   with exit 1, like random_bytes on a bad length. */\n")
+    w("static __attribute__((unused)) int64_t ache_umask_set(int64_t mask) {\n")
+    w("  if (mask < 0 || mask > 0777) { fflush(stdout); fprintf(stderr, \"umask_set: mask out of range\\n\"); exit(1); }\n")
+    w("  return (int64_t)umask((mode_t)mask);\n")
     w("}\n")
     w("/* mkdir creates a single directory level (false if it already\n")
     w("   exists or the parent is missing); remove_file unlinks a file\n")
