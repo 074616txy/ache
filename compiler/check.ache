@@ -7556,7 +7556,7 @@ fn init_walk(idx: int) {
         if call_inst_of(idx) != "" {
             let fi = fn_find(call_inst_of(idx))
             if fi > 0 {
-                init_walk_fn(fn_node[fi])
+                init_walk_fn(fi)
             }
         } else if nkind[f] == "ident" && !is_reserved(ntext[f]) &&
            !is_struct(ntext[f]) {

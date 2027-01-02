@@ -9706,7 +9706,7 @@ while ((ache_v_a >= 0LL)) {
 if ((strcmp(ache_u_call_inst_of(ache_v_idx), "") != 0)) {
 int64_t ache_v_fi = ache_u_fn_find(ache_u_call_inst_of(ache_v_idx)); (void)ache_v_fi;
 if ((ache_v_fi > 0LL)) {
-(void)(ache_u_init_walk_fn(ache_arr_get(ache_v_fn_node, ache_v_fi)));
+(void)(ache_u_init_walk_fn(ache_v_fi));
 }
 }
 else if ((((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_f)), "ident") == 0) && (!ache_u_is_reserved(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_f))))) && (!ache_u_is_struct(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_f)))))) {
