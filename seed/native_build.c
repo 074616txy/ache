@@ -2500,6 +2500,7 @@ int64_t ache_v_snap_fix;
 int64_t ache_v_snap_pool;
 int64_t ache_v_snap_traps;
 bool ache_v_snap_runtime;
+int64_t ache_v_snap_simd;
 AcheArray* ache_v_rt_used_snap;
 AcheArray* ache_v_ache_native_cc_pool;
 int64_t ache_v_ache_native_cc_sp;
@@ -16185,7 +16186,7 @@ return 0LL;
 }
 int64_t ache_v_one = ache_u_simd_index_array(ache_v_rhs, ache_v_var); (void)ache_v_one;
 if (((ache_v_one >= 0LL) && ({ const char* _a0 = ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_one)); const char* _a1 = ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_argn)); (strcmp(_a0, _a1) == 0); }))) {
-if (((ache_u_const_kind(ache_v_lo) != 1LL) || (ache_u_const_value(ache_v_lo) < 0LL))) {
+if ((((ache_u_const_kind(ache_v_lo) != 1LL) || (ache_u_const_value(ache_v_lo) < 0LL)) || (ache_u_const_value(ache_v_lo) > 268435455LL))) {
 return 0LL;
 }
 int64_t ache_v_start = ache_u_const_value(ache_v_lo); (void)ache_v_start;
@@ -21547,6 +21548,7 @@ void ache_u_snapshot_emission() {
 (void)(({ int64_t _v = (ache_v_pool_ids)->len; ache_v_snap_pool = _v; _v; }));
 (void)(({ int64_t _v = (ache_v_trap_texts)->len; ache_v_snap_traps = _v; _v; }));
 (void)(({ bool _v = ache_v_runtime_needed; ache_v_snap_runtime = _v; _v; }));
+(void)(({ int64_t _v = ache_v_simd_needed; ache_v_snap_simd = _v; _v; }));
 (void)(ache_arr_truncate(ache_v_rt_used_snap, 0LL));
 int64_t ache_v_i = 0LL; (void)ache_v_i;
 while (({ int64_t _a0 = ache_v_i; int64_t _a1 = (ache_v_rt_used)->len; (_a0 < _a1); })) {
@@ -21571,6 +21573,7 @@ while (({ int64_t _a0 = ache_v_i; int64_t _a1 = (ache_v_rt_used_snap)->len; (_a0
 (void)(({ int64_t _v = ache_v_i; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_i = _v; _v; }));
 }
 (void)(({ bool _v = ache_v_snap_runtime; ache_v_runtime_needed = _v; _v; }));
+(void)(({ int64_t _v = ache_v_snap_simd; ache_v_simd_needed = _v; _v; }));
 }
 void ache_u_lower_fn_body(__attribute__((unused)) int64_t ache_v_i) {
 int64_t ache_v_id = ache_u_native_fn(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_i))); (void)ache_v_id;
@@ -22194,6 +22197,7 @@ ache_v_snap_fix = 0LL;
 ache_v_snap_pool = 0LL;
 ache_v_snap_traps = 0LL;
 ache_v_snap_runtime = false;
+ache_v_snap_simd = 0LL;
 ache_v_rt_used_snap = ache_arr_of(0);
 ache_v_ache_native_cc_pool = ache_arr_of(1, (int64_t)(uintptr_t)(0LL));
 ache_v_ache_native_cc_sp = 0LL;

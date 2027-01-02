@@ -8574,6 +8574,25 @@ fn main() -> int {
 PROBE_EOF
 run_probe simddottrap 1
 echo "PASS native simd dot short-array trap"
+# A SIMD loop in a dead function must not leave the helpers
+# half-needed, and a huge range start keeps the scalar loop
+# instead of truncating into the imm32/disp32 forms.
+cat >simddead.ache <<'PROBE_EOF'
+fn dead(xs: [int]) -> int {
+    let mut s = 0
+    for j in 0..len(xs) { s += xs[j] * xs[j] }
+    return s
+}
+fn main() -> int {
+    let xs = [1, 2, 3]
+    let mut s = 9
+    for j in 4294967296..len(xs) { s += xs[j] }
+    print(s)
+    return 0
+}
+PROBE_EOF
+run_probe simddead 0
+echo "PASS native simd dead function and huge start"
 # Full compiler sources: each standalone tool builds natively
 # and matches the C seed on stdout, stderr and exit status.
 # lower.ache and cli.ache are not complete programs; they are

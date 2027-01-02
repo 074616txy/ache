@@ -147,6 +147,7 @@ let mut snap_fix = 0
 let mut snap_pool = 0
 let mut snap_traps = 0
 let mut snap_runtime = false
+let mut snap_simd = 0
 let mut rt_used_snap = []
 
 fn fail_native(msg: string) {
@@ -5672,7 +5673,11 @@ fn simd_try(i: int) -> int {
         return 0 }
         let one = simd_index_array(rhs, var)
         if one >= 0 && ntext[one] == ntext[argn] {
-            if const_kind(lo) != 1 || const_value(lo) < 0 {
+            // The start rides an imm32 subtraction and a
+            // disp32 lea (start * 8); past 2^28 either would
+            // truncate, so huge starts keep the scalar loop.
+            if const_kind(lo) != 1 || const_value(lo) < 0 ||
+               const_value(lo) > 268435455 {
                 return 0
             }
             let start = const_value(lo)
@@ -11624,6 +11629,7 @@ fn snapshot_emission() {
     snap_pool = len(pool_ids)
     snap_traps = len(trap_texts)
     snap_runtime = runtime_needed
+    snap_simd = simd_needed
     truncate(rt_used_snap, 0)
     let mut i = 0
     while i < len(rt_used) {
@@ -11656,6 +11662,7 @@ fn discard_dead(fn_label: int) {
         i += 1
     }
     runtime_needed = snap_runtime
+    simd_needed = snap_simd
 }
 
 fn lower_fn_body(i: int) {
