@@ -98,6 +98,7 @@ let mut sr_slots = [0]
 let mut sr_consts = [0]
 let mut sr_count = 0
 let mut lo_names = [""]
+let mut lo_names_full = 0
 let mut lo_has_call = 0
 let mut lo_visits = 0
 let mut lo_pending = [0]
@@ -2109,6 +2110,29 @@ fn const_binop(op: string, v: int) -> int {
             emit_cmp_rr(rax, rcx)
             emit_jcc(4, trap("division overflow"))
             emit_neg_rr(rax)
+            return 1
+        }
+        if v == -9223372036854775807 - 1 {
+            // The smallest int as divisor: |v| is 2^63, which
+            // no signed value holds, so 0 - v wraps back to v
+            // and the correction loop below would compare
+            // against a negative bound and never exit. The
+            // quotient is 1 only for x == v and 0 otherwise;
+            // the remainder is 0 for x == v and x otherwise.
+            emit_mov_imm64(rcx, 0, 0x80000000)
+            emit_cmp_rr(rax, rcx)
+            let is_min = label_new()
+            let done_min = label_new()
+            emit_jcc(4, is_min)
+            if op == "/" { emit_xor_rr(rax, rax) }
+            emit_jmp(done_min)
+            label_define(is_min)
+            if op == "/" {
+                emit_mov_imm32(rax, 1)
+            } else {
+                emit_xor_rr(rax, rax)
+            }
+            label_define(done_min)
             return 1
         }
         let mut d = v
@@ -5736,9 +5760,20 @@ fn lo_name_seen(name: string) -> int {
     return 0
 }
 
+// The table holds at most 512 names. A name that does not
+// fit sets lo_names_full instead of being silently dropped:
+// a dropped name would read as "not assigned in the loop"
+// and license hoisting, strength reduction, or bounds-check
+// elimination over a binding the body actually writes, so
+// the caller abandons the transform for this loop, exactly
+// as it does over the visit budget.
 fn lo_name_add(name: string) {
-    if lo_name_seen(name) == 0 && len(lo_names) < 513 {
-        push(lo_names, name)
+    if lo_name_seen(name) == 0 {
+        if len(lo_names) < 513 {
+            push(lo_names, name)
+        } else {
+            lo_names_full = 1
+        }
     }
 }
 
@@ -5771,7 +5806,9 @@ fn lo_scan(i: int) {
     } else if k == "bin" {
         let op = ntext[i]
         if (op == "=" || op == "+=" || op == "-=" ||
-            op == "*=" || op == "/=" || op == "%=") &&
+            op == "*=" || op == "/=" || op == "%=" ||
+            op == "&=" || op == "|=" || op == "^=" ||
+            op == "<<=" || op == ">>=") &&
            nkind[nchild[i]] == "ident" {
             lo_name_add(ntext[nchild[i]])
         }
@@ -6001,6 +6038,7 @@ fn lo_collect_bc(i: int, xs: string, var: string) {
 
 fn lo_scan_reset() {
     lo_names = [""]
+    lo_names_full = 0
     lo_has_call = 0
     lo_visits = 0
     lo_pending_n = 0
@@ -6011,7 +6049,7 @@ fn lo_setup_while(cond: int, body: int) {
     lo_scan_reset()
     lo_scan(cond)
     lo_scan(body)
-    if lo_visits > 4000 {
+    if lo_visits > 4000 || lo_names_full == 1 {
         return }
     lo_visits = 0
     lo_collect(body)
@@ -6023,7 +6061,7 @@ fn lo_setup_for(i: int, a: int, range: int,
     let body = nnext[a]
     lo_scan_reset()
     lo_scan(body)
-    if lo_visits > 4000 {
+    if lo_visits > 4000 || lo_names_full == 1 {
         return }
     let var = ntext[i]
     let var_bound = lo_name_seen(var)
@@ -6052,7 +6090,14 @@ fn lo_setup_for(i: int, a: int, range: int,
             }
         }
     }
+    // Adding the loop variable can itself overflow a table
+    // the scan filled exactly; strength reduction and
+    // bounds-check elimination above already ran on complete
+    // information, but hoisting must not treat the variable
+    // as invariant, so it is skipped then.
     lo_name_add(var)
+    if lo_names_full == 1 {
+        return }
     lo_visits = 0
     lo_collect(body)
     lo_emit_hoists()
@@ -7068,23 +7113,45 @@ fn emit_push_piece(arr_slot: int, src_slot: int, len_slot: int,
     emit_call(rt[19])
 }
 
+// Compare text[i] against sep[j], leaving the flags for a
+// following conditional jump. The four operands are frame
+// slots holding the two string pointers and the two indexes.
+fn emit_split_byte_cmp(text_slot: int, i_slot: int,
+                       sep_slot: int, j_slot: int) {
+    emit_mov_load_rbp(rdi, text_slot)
+    emit_mov_load_rbp(rcx, i_slot)
+    emit_movzx_byte_indexed(rax, rdi, rcx, 0, 0)
+    emit_mov_load_rbp(rdi, sep_slot)
+    emit_mov_load_rbp(rcx, j_slot)
+    emit_movzx_byte_indexed(rcx, rdi, rcx, 0, 0)
+    emit_cmp_rr(rax, rcx)
+}
+
 fn native_split() {
     // split(s, sep) -> string array: an empty s is the empty
     // array whatever the separator, an empty separator yields
     // [s], otherwise the pieces between non-overlapping
-    // separator hits, empty pieces included. One scan counts
-    // the pieces, the input is copied once, and the pieces
-    // point into that copy with terminators written over the
-    // separator starts -- the C backend's shape. The old form
-    // re-ran index_of on the remaining suffix per piece, which
-    // re-measured the suffix and rebuilt a KMP table every
-    // time: quadratic on many-piece input. Slots: -8 string,
-    // -16 separator, -24 array, -32 start, -40 separator
-    // length, -48 string length, -56 buffer, -64 count/index,
-    // -72 scan position, -80 compare cursor, -88 elements.
+    // separator hits, empty pieces included. Both scans are
+    // Knuth-Morris-Pratt over one prefix table built once, so
+    // repetitive text stays linear: comparing the separator
+    // bytewise from every start is quadratic when the text is
+    // a long run of the separator's own prefix (a 200000-byte
+    // run of "a" against a 2000-byte "a...ab" separator took
+    // seconds), and re-running index_of per piece would
+    // rebuild the table per hit. A full match resets the
+    // matched length to zero, never falling back through the
+    // table, so hits never overlap -- the count mode of
+    // emit_kmp, with hit positions kept. The first scan
+    // counts the pieces, the input is copied once, and the
+    // second scan writes terminators over the separator
+    // starts so the pieces point into that copy -- the C
+    // backend's shape. Slots: -8 string, -16 separator, -24
+    // array, -32 start, -40 separator length, -48 string
+    // length, -56 buffer, -64 count/index, -72 scan position,
+    // -80 matched length, -88 elements, -96 prefix table.
     if rt_used[143] == 1 {
     label_define(rt[143])
-    emit_prologue(11)
+    emit_prologue(12)
     emit_spill_args(2)
     emit_mov_load_rbp(r8, -8)
     emit_movzx_byte_mem(rax, r8, 0)
@@ -7100,8 +7167,13 @@ fn native_split() {
     emit_mov_load_rbp(rax, -40)
     emit_test_rr(rax, rax)
     let split_scan = label_new()
+    let split_one = label_new()
     emit_jcc(5, split_scan)
-    // Empty separator: one piece, a fresh copy of s.
+    // Empty separator: one piece, a fresh copy of s. A
+    // separator longer than the string lands here too: it
+    // cannot hit, so skip the prefix table entirely instead
+    // of allocating one qword per separator byte.
+    label_define(split_one)
     emit_call(rt[18])
     emit_mov_store_rbp(-24, rax)
     emit_mov_load_rbp(rax, -8)
@@ -7115,56 +7187,107 @@ fn native_split() {
     emit_call(rt[18])
     emit_epilogue()
     label_define(split_scan)
-    // Count pieces: scan positions where the separator fits,
-    // comparing it bytewise; a hit jumps past the separator.
+    emit_mov_load_rbp(rax, -40)
+    emit_mov_load_rbp(rcx, -48)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(15, split_one)
+    // Prefix table: one qword per separator byte, pi[0] = 0.
+    // j (-80) is the length of the longest separator prefix
+    // that is a suffix of sep[..i]; on a mismatch it falls
+    // back to pi[j - 1], guarded by j > 0 before any read.
+    emit_mov_load_rbp(rdi, -40)
+    emit_shift_imm8(4, rdi, 3)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-96, rax)
+    emit_mov_rr(rdi, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_indexed(rdi, rax, 3, 0, rax)
+    emit_mov_imm32(rax, 1)
+    emit_mov_store_rbp(-72, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-80, rax)
+    let build_loop = label_new()
+    let build_fallback = label_new()
+    let build_cmp = label_new()
+    let build_done = label_new()
+    label_define(build_loop)
+    emit_mov_load_rbp(rax, -72)
+    emit_mov_load_rbp(rcx, -40)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, build_done)
+    label_define(build_fallback)
+    emit_mov_load_rbp(rax, -80)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, build_cmp)
+    emit_split_byte_cmp(-16, -72, -16, -80)
+    emit_jcc(4, build_cmp)
+    emit_mov_load_rbp(rdi, -96)
+    emit_mov_load_rbp(rcx, -80)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, -8)
+    emit_mov_store_rbp(-80, rax)
+    emit_jmp(build_fallback)
+    label_define(build_cmp)
+    emit_split_byte_cmp(-16, -72, -16, -80)
+    let build_store = label_new()
+    emit_jcc(5, build_store)
+    emit_mov_load_rbp(rax, -80)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-80, rax)
+    label_define(build_store)
+    emit_mov_load_rbp(rdi, -96)
+    emit_mov_load_rbp(rcx, -72)
+    emit_mov_load_rbp(rax, -80)
+    emit_mov_store_indexed(rdi, rcx, 3, 0, rax)
+    emit_mov_load_rbp(rax, -72)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-72, rax)
+    emit_jmp(build_loop)
+    label_define(build_done)
+    // Count pieces: one KMP scan; a hit adds a piece and
+    // restarts the match after the whole separator.
     emit_mov_imm32(rax, 1)
     emit_mov_store_rbp(-64, rax)
     emit_xor_rr(rax, rax)
     emit_mov_store_rbp(-72, rax)
+    emit_mov_store_rbp(-80, rax)
     let count_loop = label_new()
+    let count_fallback = label_new()
     let count_cmp = label_new()
     let count_next = label_new()
-    let count_hit = label_new()
     let counted = label_new()
     label_define(count_loop)
     emit_mov_load_rbp(rax, -72)
-    emit_mov_load_rbp(rcx, -40)
-    emit_add_rr(rax, rcx)
     emit_mov_load_rbp(rcx, -48)
     emit_cmp_rr(rax, rcx)
-    emit_jcc(15, counted)
-    emit_xor_rr(rax, rax)
-    emit_mov_store_rbp(-80, rax)
-    label_define(count_cmp)
+    emit_jcc(13, counted)
+    label_define(count_fallback)
     emit_mov_load_rbp(rax, -80)
-    emit_mov_load_rbp(rcx, -40)
-    emit_cmp_rr(rax, rcx)
-    emit_jcc(13, count_hit)
-    emit_mov_load_rbp(rdi, -8)
-    emit_mov_load_rbp(rcx, -72)
-    emit_add_rr(rcx, rax)
-    emit_movzx_byte_indexed(rax, rdi, rcx, 0, 0)
-    emit_mov_load_rbp(rdi, -16)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, count_cmp)
+    emit_split_byte_cmp(-8, -72, -16, -80)
+    emit_jcc(4, count_cmp)
+    emit_mov_load_rbp(rdi, -96)
     emit_mov_load_rbp(rcx, -80)
-    emit_movzx_byte_indexed(rcx, rdi, rcx, 0, 0)
-    emit_cmp_rr(rax, rcx)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, -8)
+    emit_mov_store_rbp(-80, rax)
+    emit_jmp(count_fallback)
+    label_define(count_cmp)
+    emit_split_byte_cmp(-8, -72, -16, -80)
     emit_jcc(5, count_next)
     emit_mov_load_rbp(rax, -80)
     emit_inc_rr(rax)
     emit_mov_store_rbp(-80, rax)
-    emit_jmp(count_cmp)
-    label_define(count_next)
-    emit_mov_load_rbp(rax, -72)
-    emit_inc_rr(rax)
-    emit_mov_store_rbp(-72, rax)
-    emit_jmp(count_loop)
-    label_define(count_hit)
+    emit_mov_load_rbp(rcx, -40)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(5, count_next)
     emit_mov_load_rbp(rax, -64)
     emit_inc_rr(rax)
     emit_mov_store_rbp(-64, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-80, rax)
+    label_define(count_next)
     emit_mov_load_rbp(rax, -72)
-    emit_mov_load_rbp(rcx, -40)
-    emit_add_rr(rax, rcx)
+    emit_inc_rr(rax)
     emit_mov_store_rbp(-72, rax)
     emit_jmp(count_loop)
     label_define(counted)
@@ -7194,51 +7317,51 @@ fn native_split() {
     emit_mov_store_rbp(-88, rax)
     emit_mov_load_rbp(rcx, -24)
     emit_mov_store_mem(rcx, 16, rax)
-    // Fill: the same scan, writing terminators over hits.
+    // Fill: the same KMP scan over the copy, writing a
+    // terminator over each hit's first byte. A hit ends at
+    // the scan position, so it starts at i + 1 - sep_len and
+    // the next piece starts at i + 1.
     emit_xor_rr(rax, rax)
     emit_mov_store_rbp(-64, rax)
     emit_mov_store_rbp(-32, rax)
     emit_mov_store_rbp(-72, rax)
+    emit_mov_store_rbp(-80, rax)
     let fill_loop = label_new()
+    let fill_fallback = label_new()
     let fill_cmp = label_new()
     let fill_next = label_new()
-    let fill_hit = label_new()
     let filled = label_new()
     label_define(fill_loop)
     emit_mov_load_rbp(rax, -72)
-    emit_mov_load_rbp(rcx, -40)
-    emit_add_rr(rax, rcx)
     emit_mov_load_rbp(rcx, -48)
     emit_cmp_rr(rax, rcx)
-    emit_jcc(15, filled)
-    emit_xor_rr(rax, rax)
-    emit_mov_store_rbp(-80, rax)
-    label_define(fill_cmp)
+    emit_jcc(13, filled)
+    label_define(fill_fallback)
     emit_mov_load_rbp(rax, -80)
-    emit_mov_load_rbp(rcx, -40)
-    emit_cmp_rr(rax, rcx)
-    emit_jcc(13, fill_hit)
-    emit_mov_load_rbp(rdi, -56)
-    emit_mov_load_rbp(rcx, -72)
-    emit_add_rr(rcx, rax)
-    emit_movzx_byte_indexed(rax, rdi, rcx, 0, 0)
-    emit_mov_load_rbp(rdi, -16)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, fill_cmp)
+    emit_split_byte_cmp(-56, -72, -16, -80)
+    emit_jcc(4, fill_cmp)
+    emit_mov_load_rbp(rdi, -96)
     emit_mov_load_rbp(rcx, -80)
-    emit_movzx_byte_indexed(rcx, rdi, rcx, 0, 0)
-    emit_cmp_rr(rax, rcx)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, -8)
+    emit_mov_store_rbp(-80, rax)
+    emit_jmp(fill_fallback)
+    label_define(fill_cmp)
+    emit_split_byte_cmp(-56, -72, -16, -80)
     emit_jcc(5, fill_next)
     emit_mov_load_rbp(rax, -80)
     emit_inc_rr(rax)
     emit_mov_store_rbp(-80, rax)
-    emit_jmp(fill_cmp)
-    label_define(fill_next)
+    emit_mov_load_rbp(rcx, -40)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(5, fill_next)
+    // Hit: rax = i + 1 - sep_len, the separator start.
     emit_mov_load_rbp(rax, -72)
     emit_inc_rr(rax)
-    emit_mov_store_rbp(-72, rax)
-    emit_jmp(fill_loop)
-    label_define(fill_hit)
+    emit_mov_load_rbp(rcx, -40)
+    emit_sub_rr(rax, rcx)
     emit_mov_load_rbp(rcx, -56)
-    emit_mov_load_rbp(rax, -72)
     emit_add_rr(rcx, rax)
     emit_mov_byte_mem_imm(rcx, 0)
     emit_mov_load_rbp(rax, -56)
@@ -7251,10 +7374,14 @@ fn native_split() {
     emit_inc_rr(rax)
     emit_mov_store_rbp(-64, rax)
     emit_mov_load_rbp(rax, -72)
-    emit_mov_load_rbp(rcx, -40)
-    emit_add_rr(rax, rcx)
-    emit_mov_store_rbp(-72, rax)
+    emit_inc_rr(rax)
     emit_mov_store_rbp(-32, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-80, rax)
+    label_define(fill_next)
+    emit_mov_load_rbp(rax, -72)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-72, rax)
     emit_jmp(fill_loop)
     label_define(filled)
     emit_mov_load_rbp(rax, -56)
