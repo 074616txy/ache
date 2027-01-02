@@ -2342,7 +2342,6 @@ done
 # match guards, or-patterns, nested patterns: a guarded arm
 # covers nothing for exhaustiveness, alternatives bind the same
 # name with the same type, and a nested literal is partial.
-check_diff examples/patterns.ache
 emit_diff examples/patterns.ache
 "$SEED" parse examples/patterns.ache > "$T/ache-seed.ast"
 "$T/ache-parse" examples/patterns.ache > "$T/ache-self.ast"
@@ -2356,7 +2355,6 @@ printf '%s\n' \
   'fn mark(s: string, ok: bool) -> bool { log = log + s; return ok }' \
   'fn main() { print(match Some(2) { Some(v) if mark("A", false) => 1, Some(v) if mark("B", v == 2) => 2, None if mark("C", true) => 3, _ => 4 }); print(log) }' \
   > "$T/ache-patterns-ok.ache"
-check_diff "$T/ache-patterns-ok.ache"
 emit_diff "$T/ache-patterns-ok.ache"
 "$T/ache-emit" "$T/ache-patterns-ok.ache" > "$T/ache-patterns-ok.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-patterns-ok" "$T/ache-patterns-ok.c"
@@ -2378,7 +2376,6 @@ for src in \
   'fn main() { print(match Some(1) { Some(1 | 1) => 0, Some(_) => 1, None => 2 }) }'; do
     printf '%s\n' "$src" > "$T/ache-patterns-bad.ache"
     expect_fail 1 "bad patterns program accepted: $src" "$SEED" check "$T/ache-patterns-bad.ache" 2>/dev/null
-    check_diff "$T/ache-patterns-bad.ache"
     emit_diff "$T/ache-patterns-bad.ache"
 done
 

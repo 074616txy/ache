@@ -2175,6 +2175,7 @@ fn check_check_diff_corpus() {
     check_diff_named_types()
     check_diff_generics()
     check_diff_named_traits()
+    check_diff_patterns()
     check_diag_golden()
 }
 fn check_diff_named_early() {
@@ -2554,6 +2555,47 @@ fn check_diff_named_traits() {
     print("PASS check_diff named traits corpus (proc_run)")
 }
 
+
+fn check_diff_patterns() {
+    // Match guards, or-patterns and nested patterns
+    // from run.sh, in shell order: the guard-order
+    // accept fixture and the 14 bad fixtures. The
+    // examples/patterns.ache check_diff site is
+    // already covered by the tree glob above;
+    // emit_diff, parse/pack and guard-order build/run
+    // assertions stay in the shell.
+    expect_rc("patterns-ok", 0,
+        check_diff_source("patterns-ok", "let mut log = \"\"\nfn mark(s: string, ok: bool) -> bool { log = log + s; return ok }\nfn main() { print(match Some(2) { Some(v) if mark(\"A\", false) => 1, Some(v) if mark(\"B\", v == 2) => 2, None if mark(\"C\", true) => 3, _ => 4 }); print(log) }\n"))
+    expect_rc("patterns-bad 1", 1,
+        check_diff_source("patterns-bad 1", "enum E { A(int), B } fn main() { print(match E.B { E.A(v) if v > 0 => v, E.B => 0 }) }\n"))
+    expect_rc("patterns-bad 2", 1,
+        check_diff_source("patterns-bad 2", "fn main() { print(match true { true if true => 1, false => 0 }) }\n"))
+    expect_rc("patterns-bad 3", 1,
+        check_diff_source("patterns-bad 3", "fn main() { print(match Some(1) { Some(v) if v => v, Some(v) => v, None => 0 }) }\n"))
+    expect_rc("patterns-bad 4", 1,
+        check_diff_source("patterns-bad 4", "fn main() { print(match 1 { 1 => 1, 1 if true => 2, _ => 3 }) }\n"))
+    expect_rc("patterns-bad 5", 1,
+        check_diff_source("patterns-bad 5", "fn main() { print(match 1 { 1 | 0x1 => 1, _ => 3 }) }\n"))
+    expect_rc("patterns-bad 6", 1,
+        check_diff_source("patterns-bad 6", "enum E { A(int), B(int) } fn main() { print(match E.B(1) { E.A(v) | E.B(w) => v }) }\n"))
+    expect_rc("patterns-bad 7", 1,
+        check_diff_source("patterns-bad 7", "enum E { A(int), B(string) } fn main() { print(match E.B(\"x\") { E.A(v) | E.B(v) => v, _ => 0 }) }\n"))
+    expect_rc("patterns-bad 8", 1,
+        check_diff_source("patterns-bad 8", "fn main() { print(match Some(1) { Some(0) => 0, None => 1 }) }\n"))
+    expect_rc("patterns-bad 9", 1,
+        check_diff_source("patterns-bad 9", "fn main() { print(match Some(1) { Some(_) => 0, Some(0) => 1, None => 2 }) }\n"))
+    expect_rc("patterns-bad 10", 1,
+        check_diff_source("patterns-bad 10", "fn main() { print(match Some(1) { Some(\"x\") => 0, Some(_) => 1, None => 2 }) }\n"))
+    expect_rc("patterns-bad 11", 1,
+        check_diff_source("patterns-bad 11", "fn main() { print(match 1 { 1 | _ => 1, _ => 3 }) }\n"))
+    expect_rc("patterns-bad 12", 1,
+        check_diff_source("patterns-bad 12", "fn main() { print(match 1 { _ if true => 1 }) }\n"))
+    expect_rc("patterns-bad 13", 1,
+        check_diff_source("patterns-bad 13", "fn main() { print(match Some(1) { Some(Some(v)) => v, Some(_) => 1, None => 2 }) }\n"))
+    expect_rc("patterns-bad 14", 1,
+        check_diff_source("patterns-bad 14", "fn main() { print(match Some(1) { Some(1 | 1) => 0, Some(_) => 1, None => 2 }) }\n"))
+    print("PASS check_diff patterns corpus (proc_run)")
+}
 
 fn diag_golden(label: string, pos: string,
     source: string) {
