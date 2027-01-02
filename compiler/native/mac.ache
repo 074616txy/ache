@@ -71,7 +71,11 @@
 // exit are raw BSD syscalls (svc #0x80). Output bytes
 // match the Linux backend: print adds one LF. Write
 // failures exit 2 after a stderr message, never silently
-// succeed. Loader acceptance has been proven on real
+// succeed. No signal disposition is installed: a closed
+// pipe kills the process with SIGPIPE (141) before the
+// write can fail, and deep recursion past the stack
+// dies with SIGSEGV and no diagnostic, unlike the
+// x86-64 backend. Loader acceptance has been proven on real
 // Apple Silicon hardware (Darwin arm64); see
 // tests/platform-real.sh. Distribution signing and
 // Gatekeeper acceptance of a quarantined copy are not
@@ -517,8 +521,31 @@ fn float_literal_text(s: string) -> string {
 }
 
 fn emit_float_literal_mac(text: string) {
+    // Parse once per literal site and cache the bits in
+    // __data: re-parsing on every evaluation allocates
+    // from the fixed arena, so a float literal in a hot
+    // loop exhausted memory. The ready flag is separate
+    // because 0.0 has all-zero bits.
+    data_align(8)
+    let bits_label = dlabel_new()
+    dlabel_define(bits_label)
+    data_u64(0)
+    let ready_label = dlabel_new()
+    dlabel_define(ready_label)
+    data_u64(0)
+    let have = label_new()
+    let done = label_new()
+    emit_load_data(1, ready_label)
+    emit_cbnz(1, have)
     emit_adrp_data(0, pool_string(text))
     call_rt_fn_mac("ache_native_rt_parse_float")
+    emit_store_data(bits_label, 0)
+    emit_mov_imm(1, 1)
+    emit_store_data(ready_label, 1)
+    emit_b(done)
+    label_define(have)
+    emit_load_data(0, bits_label)
+    label_define(done)
 }
 
 // FP helpers: d0/d1 hold values only inside one
@@ -4485,6 +4512,29 @@ fn lower_program_mac(prog: int) {
     rt_map_copy_label = label_new()
     // Entry stub: LC_MAIN lands here with dyld's argc,
     // argv, envp and apple pointers in x0-x3, ignored.
+    // Global initializers can contain match binders,
+    // which live in frame slots below x29, so the stub
+    // needs a real frame of its own: without one the
+    // binder store writes through dyld's inherited x29.
+    truncate(local_names, 1)
+    truncate(local_kinds, 1)
+    truncate(local_mut, 1)
+    truncate(local_slots, 1)
+    next_slot = 0
+    let mut entry_slots = 0
+    gi = 1
+    while gi < len(glob_names) {
+        if glob_kinds[gi] >= 100 || glob_kinds[gi] == 3 {
+            entry_slots += count_lets(glob_init[gi])
+        }
+        gi += 1
+    }
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    let entry_frame = ((8 * entry_slots + 15) / 16) * 16
+    if entry_frame > 0 {
+        emit_sub_sp(entry_frame)
+    }
     gi = 1
     while gi < len(glob_names) {
         if glob_kinds[gi] == 2 {
