@@ -48,7 +48,9 @@
 //     the seed) on examples/*.ache, the vision fixture and
 //     compiler/*.ache, plus the type-name, diagnostic
 //     position and diverging-body corpora that follow them
-//     in run.sh. Exit code, stdout and stderr must match
+//     in run.sh, and a middle slice (the map_keys /
+//     map_values / map_remove through equality-condition
+//     fixtures). Exit code, stdout and stderr must match
 //     exactly, and the exit code must be 0 or 1.
 //
 // Extraction follows the shell originals: the function body
@@ -1824,12 +1826,201 @@ fn check_diff_diverging() {
     print("PASS check_diff diverging corpus (proc_run)")
 }
 
+// Middle check_diff slice (run.sh lines 3524-3766):
+// the map_keys / map_values / map_remove fixtures,
+// match array/map results, join, argument and binary
+// evaluation order, concat chains, literal xor,
+// self-comparison and the equality condition. Sources
+// are the shell printf fixtures verbatim, in shell
+// order, verdicts pinned (mapkeysty and
+// mapkeysarity reject, the rest accept). The eight
+// reject-file check_diff sites inside this range
+// (map_values and map_remove rejects) are already
+// ported by the reject corpus above with diff=true,
+// so they are not duplicated here.
+fn check_diff_map_eval() {
+    let labels = [
+        "mapkeys", "mapkeysty", "mapkeysarity", "mapvalues",
+        "maplongkey", "wordhash", "mapcopy", "mapremove",
+        "matcharr", "join", "argorder", "binorder",
+        "concatchain", "concatmany", "xorlit", "selfcmp",
+        "eqcond"]
+    let sources = [
+        "fn main() { let mut counts = map_new(); "
+            + "map_set(counts, \"banana\", 2); "
+            + "map_set(counts, \"apple\", 5); "
+            + "map_set(counts, \"cherry\", 1); "
+            + "map_set(counts, \"apple\", 7); "
+            + "print(join(map_keys(counts), \",\")); "
+            + "for k in map_keys(counts) { print(k + \"=\" + "
+            + "str(map_get(counts, k))) } "
+            + "print(len(map_keys(map_new()))) }\n",
+        "fn main() { print(map_keys(1)) }\n",
+        "fn main() { let mut m = map_new(); "
+            + "print(map_keys(m, m)) }\n",
+        "fn main() { let mut counts = map_new(); "
+            + "map_set(counts, \"banana\", 2); "
+            + "map_set(counts, \"apple\", 5); "
+            + "map_set(counts, \"cherry\", 1); "
+            + "map_set(counts, \"apple\", 7); let ks = map_keys(counts); "
+            + "let vs = map_values(counts); print(len(vs)); "
+            + "for i in 0..len(ks) { print(ks[i] + \"=\" + str(vs[i])) } "
+            + "print(len(map_values(map_new()))); let mut m = map_new(); "
+            + "map_set(m, \"b\", 0); map_set(m, \"a\", -3); "
+            + "let snap = map_values(m); print(snap[0]); print(snap[1]); "
+            + "map_set(m, \"a\", 99); map_set(m, \"c\", 4); print(snap[0]); "
+            + "print(len(snap)); print(map_values(m)[0]); "
+            + "print(len(map_values(m))) }\n",
+        "fn main() { let mut m = map_new(); "
+            + "let k = repeat(\"k\", 1000); map_set(m, k, 7); "
+            + "print(map_get(m, k)); print(map_get(m, repeat(\"k\", "
+            + "1000))); map_set(m, repeat(\"k\", 1000), 9); "
+            + "print(map_get(m, k)); print(map_len(m)); "
+            + "print(map_has(m, k)); print(map_has(m, repeat(\"k\", "
+            + "999))); let pad = repeat(\"x\", 200); "
+            + "for i in 0..2000 { map_set(m, pad + str(i), i) } "
+            + "let mut sum = 0; for i in 0..2000 { sum = sum + "
+            + "map_get(m, pad + str(i)) } print(sum); print(map_len(m)); "
+            + "print(len(map_keys(m))) }\n",
+        "fn k(i: int) -> string { return "
+            + "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            + "aaaaaaa\" + chr(97 + i % 26) + chr(97 + (i / 26) % 26) + "
+            + "str(i) } fn main() { let mut m = map_new(); "
+            + "for i in 0..2000 { map_set(m, k(i), i) } let mut s = 0; "
+            + "for i in 0..2000 { s += map_get(m, k(i)) } print(s); "
+            + "let mut xs = split(\"\", \",\"); "
+            + "for i in 0..2000 { push(xs, k((i * 7919) % 2000)) } "
+            + "sort_strings(xs); let mut bad = 0; "
+            + "for i in 1..2000 { let a = xs[i - 1]; let b = xs[i]; "
+            + "let mut j = 0; let mut gt = 0; "
+            + "while j < len(a) && j < len(b) { if byte_at(a, j) > "
+            + "byte_at(b, j) { gt = 1 } "
+            + "if byte_at(a, j) != byte_at(b, j) { j = len(a) } j += 1 } "
+            + "if gt == 1 { bad += 1 } } print(bad); "
+            + "print(len(map_keys(m))) }\n",
+        "fn main() { let mut m = map_new(); "
+            + "map_set(m, \"alpha\", 1); map_set(m, \"beta\", 2); "
+            + "let mut c = copy(m); print(map_get(c, \"alp\" + \"ha\")); "
+            + "print(map_has(c, \"be\" + \"ta\")); "
+            + "map_set(c, \"alp\" + \"ha\", 10); print(map_get(c, \"alpha\")); "
+            + "print(map_get(m, \"alpha\")); "
+            + "for i in 0..2000 { map_set(c, \"k\" + str(i), i) } "
+            + "let mut sum = 0; for i in 0..2000 { sum = sum + "
+            + "map_get(c, \"k\" + str(i)) } print(sum); print(map_len(c)); "
+            + "print(len(map_keys(c))); print(map_len(m)) }\n",
+        "fn main() { let mut m = map_new(); map_set(m, \"a\", 1); "
+            + "map_set(m, \"b\", 2); print(map_remove(m, \"a\")); "
+            + "print(map_has(m, \"a\")); print(map_get(m, \"b\")); "
+            + "print(map_len(m)); print(map_remove(m, \"a\")); "
+            + "print(map_remove(m, \"zz\")); map_set(m, \"a\", 9); "
+            + "print(map_get(m, \"a\")); print(map_len(m)); "
+            + "let mut big = map_new(); "
+            + "for i in 0..5000 { map_set(big, \"k\" + str(i), i) } "
+            + "for i in 0..5000 { if i % 2 == 0 { map_remove(big, \"k\" + "
+            + "str(i)) } } print(map_len(big)); let mut sum = 0; "
+            + "let mut missing = 0; for i in 0..5000 { if i % 2 == 0 { "
+            + "if map_has(big, \"k\" + str(i)) { missing += 1 } } "
+            + "else { sum = sum + map_get(big, \"k\" + str(i)) } } "
+            + "print(sum); print(missing); "
+            + "for i in 0..5000 { map_remove(big, \"k\" + str(i)) } "
+            + "print(map_len(big)); print(map_remove(big, \"k1\")); "
+            + "map_set(big, \"k1\", 42); print(map_get(big, \"k1\")); "
+            + "let mut small = map_new(); "
+            + "for i in 0..11 { map_set(small, \"s\" + str(i), i) } "
+            + "for i in 0..11 { map_remove(small, \"s\" + str(i)); "
+            + "let mut left = 0; for j in i + 1..11 { left = left + "
+            + "map_get(small, \"s\" + str(j)) } print(left) } "
+            + "print(map_len(small)) }",
+        "fn main() { let x = 2; "
+            + "let ys = match x { 1 => [10, 20], _ => [30, 40, 50] } "
+            + "print(len(ys)); print(ys[2]); "
+            + "let ss = match x { 2 => [\"a\", \"b\"], _ => [\"c\"] } "
+            + "print(join(ss, \"-\")); let mut m = match x { 2 => "
+            + "map_new(), _ => map_new() } map_set(m, \"k\", 9); "
+            + "print(map_get(m, \"k\")) }\n",
+        "fn main() { let mut parts = split(\"\", \",\"); "
+            + "for i in 0..1000 { push(parts, \"ab\") } "
+            + "let s = join(parts, \"-\"); print(len(s)); "
+            + "print(slice(s, 0, 8)); "
+            + "print(slice(s, len(s) - 5, len(s))); "
+            + "print(join(split(\"\", \",\"), \"-\") == \"\") }\n",
+        "struct P { x: int, y: int }\nlet mut n = 0\nlet mut x = "
+            + "10\nlet mut xs = [10, 20]\nfn next() -> int { n = n + 1; "
+            + "return n }\nfn pair(a: int, b: int) -> int { return a * 10 "
+            + "+ b }\nfn bump() -> int { x = 99; "
+            + "return 1 }\nfn reseat() -> int { xs = [99, 99]; "
+            + "return 0 }\nfn key() -> string { n = n + 1; "
+            + "return \"k\" + str(n) }\nfn main() { print(pair(next(), "
+            + "next())); let ys = [next(), next(), next()]; "
+            + "print(ys[0] * 100 + ys[1] * 10 + ys[2]); "
+            + "print(pair(x, bump())); print(x); "
+            + "let p = P(next(), next()); print(p.x * 10 + p.y); "
+            + "print(pair(pair(next(), next()), next())); "
+            + "print(xs[reseat()]); let mut m = map_new(); "
+            + "map_set(m, key(), next()); print(join(map_keys(m), \",\")); "
+            + "print(map_get(m, \"k11\")); "
+            + "print(slice(\"abcdef\", next() - 13, next() - 10)) }\n",
+        "let mut n = 0\nlet mut x = 10\nfn next() -> int { n = n + "
+            + "1; return n }\nfn bump() -> int { x = 99; "
+            + "return 1 }\nfn word() -> string { n = n + 1; "
+            + "return str(n) }\nfn main() { print(x + bump()); "
+            + "print(next() * 10 + next()); print(word() + word()); "
+            + "print(next() < next()); print(x == bump()); "
+            + "print(next() / next()); print(true || bump() == 1); "
+            + "print(x) }\n",
+        "let mut n = 0\nfn word() -> string { n = n + 1; "
+            + "return str(n) }\nfn main() { print(word() + \"-\" + word() + "
+            + "\"-\" + word()); let a = repeat(\"a\", 100); "
+            + "let b = repeat(\"b\", 100); "
+            + "print(len(a + b + a + b + a + b + a + b)); "
+            + "print(a + \"x\" + b == a + \"x\" + b); "
+            + "print(\"lit\" + \"eral\" + str(42) + \"!\"); "
+            + "let mut s = \"start\"; s += \"-\" + word() + \"-\" + word(); "
+            + "print(s); print((\"p\" + word()) + (\"q\" + word() + \"r\")); "
+            + "let ws = [\"x\", \"y\"]; print(ws[0] + ws[1] + ws[0]); "
+            + "print(\"\" + \"a\" + \"\" + \"b\" + \"\"); "
+            + "print(len(\"1\" + \"2\" + \"3\" + \"4\" + \"5\" + \"6\" + \"7\" + \"8\" + "
+            + "\"9\" + \"0\" + \"1\" + \"2\" + \"3\" + \"4\" + \"5\" + \"6\" + \"7\" + \"8\" "
+            + "+ \"9\" + \"0\")) }\n",
+        "let mut n = 0\nfn word() -> string { n = n + 1; "
+            + "return str(n) }\nfn main() { let a = \"a\"; "
+            + "print(a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a); "
+            + "print(\"-\" + word() + \"-\" + word()); "
+            + "let mut ws = [\"x\", \"y\"]; ws[0] += word() + \"-\" + word(); "
+            + "print(ws[0]) }\n",
+        "let g = 2 ^ 1\nlet mut n = 0\nfn next() -> int { n = n + 1; "
+            + "return n }\nfn main() { print(2 ^ 1); print(5 ^ 3); "
+            + "print(g); print(-5 ^ 3); print(next() ^ next()) }\n",
+        "fn f(n: int) -> int { return f(n + 1) }\nfn main() { let "
+            + "mut x = 5; let b = true; x = x; print(x == x); "
+            + "print(x < x); print(b == b); print(x); print(1) }\n",
+        "fn main() { let mut i = 0; while i == 0 { i = 1 }; "
+            + "if i == 1 { print(i) }; let f = 1.5; "
+            + "if f == 1.5 { print(f) }; let b = true; "
+            + "if b == true { print(b) } }\n"]
+    let wants = [0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    if len(labels) != len(sources)
+    || len(labels) != len(wants) {
+        fail("FAIL check_diff map/eval length drift")
+    }
+    let mut i = 0
+    while i < len(labels) {
+        let rc = check_diff_source("map/eval "
+            + labels[i], sources[i])
+        expect_rc("map/eval " + labels[i],
+            wants[i], rc)
+        i += 1
+    }
+    print("PASS check_diff map/eval corpus (proc_run)")
+}
+
 fn check_check_diff_corpus() {
     build_ache_check()
     check_diff_tree_files()
     check_diff_type_names()
     check_diff_positions()
     check_diff_diverging()
+    check_diff_map_eval()
 }
 // check_diff audit (run.sh at the time of porting): 622
 // mentions = 1 definition (line 937) + 1 comment (982) +
