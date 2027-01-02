@@ -2010,8 +2010,7 @@ fn check_string_path_env_groups() {
 // back from the native compiler build with the same
 // stdout, stderr and exit status (both rc 1), and
 // leave no output file or temp file behind. The
-// source keeps its shell file name (statbad.ache,
-// arity.ache, kind.ache, voidsleep.ache) and both
+// source keeps its shell file name and both
 // invocations run in the scratch directory, so the
 // file name in diagnostics matches the shell form.
 fn seed_reject(label: string, file: string,
@@ -2048,10 +2047,14 @@ fn seed_reject(label: string, file: string,
 }
 
 fn check_seed_reject_groups() {
-    // First seed_reject batch moved from native.sh:
-    // the stat probe arity/kind cases, the wrong-arity
-    // group, the wrong-kind string argument group and
-    // the sleep_ms void case. The shell seed_reject
+    // seed_reject batches moved from native.sh: the
+    // stat probe arity/kind cases, the wrong-arity
+    // group, the wrong-kind string argument group,
+    // the sleep_ms void case, then the map, struct,
+    // enum/match, merged-kind, string, pad/replace/
+    // fields, path, time/abs/min/max, array mutator,
+    // sort, env/write and directory/byte rejection
+    // groups in shell order. The shell seed_reject
     // helper stays for the groups not yet moved.
     seed_reject("statbad-1", "statbad.ache", "fn main() -> int { print(file_exists()); return 0 }\n")
     seed_reject("statbad-2", "statbad.ache", "fn main() -> int { print(is_file(\"a\", \"b\")); return 0 }\n")
@@ -2175,6 +2178,887 @@ fn check_seed_reject_groups() {
     // the runtime left in rax.
     seed_reject("voidsleep", "voidsleep.ache", "fn main() -> int { print(sleep_ms(0)); return 0 }\n")
     print("PASS native sleep_ms void rejection (proc_run)")
+    // Unsupported map shapes reject at compile
+    // time, len(map) and map_set as a value
+    // included: map_set is void, statement
+    // position only.
+    seed_reject("rej-arity", "rej-arity.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, \"a\")\n" +
+        "}\n")
+    seed_reject("rej-get-int", "rej-get-int.ache", "fn main() {\n" +
+        "    print(map_get(3, \"a\"))\n" +
+        "}\n")
+    seed_reject("rej-set-string", "rej-set-string.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, \"a\", \"hi\")\n" +
+        "}\n")
+    seed_reject("rej-set-key-int", "rej-set-key-int.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, 1, 2)\n" +
+        "}\n")
+    seed_reject("rej-len-map", "rej-len-map.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, \"a\", 1)\n" +
+        "    print(len(m))\n" +
+        "}\n")
+    seed_reject("rej-set-print", "rej-set-print.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    print(map_set(m, \"a\", 1))\n" +
+        "}\n")
+    seed_reject("rej-set-let", "rej-set-let.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    let x = map_set(m, \"a\", 1)\n" +
+        "    print(x)\n" +
+        "}\n")
+    seed_reject("rej-print", "rej-print.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    print(m)\n" +
+        "}\n")
+    seed_reject("rej-arith", "rej-arith.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    print(m + 1)\n" +
+        "}\n")
+    seed_reject("rej-compare", "rej-compare.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    let mut n = map_new()\n" +
+        "    print(m == n)\n" +
+        "}\n")
+    seed_reject("rej-index", "rej-index.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    print(m[0])\n" +
+        "}\n")
+    seed_reject("rej-for", "rej-for.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    for x in m {\n" +
+        "        print(x)\n" +
+        "    }\n" +
+        "}\n")
+    seed_reject("rej-array", "rej-array.ache", "fn main() {\n" +
+        "    let a = [map_new()]\n" +
+        "    print(len(a))\n" +
+        "}\n")
+    seed_reject("rej-pass", "rej-pass.ache", "fn add(m: map) {\n" +
+        "    map_set(m, \"x\", 9)\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    add(m)\n" +
+        "    print(map_get(m, \"x\"))\n" +
+        "}\n")
+    seed_reject("rej-return", "rej-return.ache", "fn mk() {\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, \"x\", 7)\n" +
+        "    return m\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let m = mk()\n" +
+        "    print(map_len(m))\n" +
+        "}\n")
+    seed_reject("rej-reserved", "rej-reserved.ache",
+        "fn map_new() -> int {\n" +
+        "    return 7\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(map_new())\n" +
+        "}\n")
+    seed_reject("rej-immutable", "rej-immutable.ache", "fn main() {\n" +
+        "    let m = map_new()\n" +
+        "    map_set(m, \"a\", 1)\n" +
+        "    print(map_len(m))\n" +
+        "}\n")
+    seed_reject("rej-temp", "rej-temp.ache", "fn main() {\n" +
+        "    map_set(map_new(), \"a\", 1)\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-duplicate", "rej-duplicate.ache",
+        "let mut m = map_new()\n" +
+        "let mut m = map_new()\n" +
+        "fn main() {\n" +
+        "    print(map_len(m))\n" +
+        "}\n")
+    print("PASS native map rejections (proc_run)")
+    // Unsupported struct shapes reject at
+    // compile time: unknown field, wrong
+    // construction arity or field kind,
+    // print(struct), struct == struct,
+    // writing through an immutable binding,
+    // and an array of structs.
+    seed_reject("srej-unknown-field", "srej-unknown-field.ache",
+        "struct Point {\n" +
+        "    x: int,\n" +
+        "    y: int\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let p = Point(1, 2)\n" +
+        "    print(p.zzz)\n" +
+        "}\n")
+    seed_reject("srej-arity-few", "srej-arity-few.ache",
+        "struct Point {\n" +
+        "    x: int,\n" +
+        "    y: int\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let p = Point(1)\n" +
+        "    print(p.x)\n" +
+        "}\n")
+    seed_reject("srej-arity-many", "srej-arity-many.ache",
+        "struct Point {\n" +
+        "    x: int,\n" +
+        "    y: int\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let p = Point(1, 2, 3)\n" +
+        "    print(p.x)\n" +
+        "}\n")
+    seed_reject("srej-kind", "srej-kind.ache", "struct Point {\n" +
+        "    x: int,\n" +
+        "    y: int\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let p = Point(\"s\", 2)\n" +
+        "    print(p.x)\n" +
+        "}\n")
+    seed_reject("srej-kind-nested", "srej-kind-nested.ache",
+        "struct Inner {\n" +
+        "    x: int\n" +
+        "}\n" +
+        "struct Outer {\n" +
+        "    inner: Inner\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let o = Outer(1)\n" +
+        "    print(o.inner.x)\n" +
+        "}\n")
+    seed_reject("srej-print", "srej-print.ache", "struct Point {\n" +
+        "    x: int,\n" +
+        "    y: int\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let p = Point(1, 2)\n" +
+        "    print(p)\n" +
+        "}\n")
+    seed_reject("srej-compare", "srej-compare.ache", "struct Point {\n" +
+        "    x: int,\n" +
+        "    y: int\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let p = Point(1, 2)\n" +
+        "    let q = Point(1, 2)\n" +
+        "    print(p == q)\n" +
+        "}\n")
+    seed_reject("srej-immutable", "srej-immutable.ache",
+        "struct Point {\n" +
+        "    x: int,\n" +
+        "    y: int\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let p = Point(1, 2)\n" +
+        "    p.x = 3\n" +
+        "    print(p.x)\n" +
+        "}\n")
+    seed_reject("srej-immutable-nested", "srej-immutable-nested.ache",
+        "struct Inner {\n" +
+        "    x: int\n" +
+        "}\n" +
+        "struct Outer {\n" +
+        "    inner: Inner\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let o = Outer(Inner(1))\n" +
+        "    o.inner.x = 2\n" +
+        "    print(o.inner.x)\n" +
+        "}\n")
+    seed_reject("srej-array", "srej-array.ache", "struct Point {\n" +
+        "    x: int,\n" +
+        "    y: int\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let a = [Point(1, 2), Point(3, 4)]\n" +
+        "    print(a[0].x)\n" +
+        "    print(a[1].y)\n" +
+        "}\n")
+    print("PASS native struct rejections (proc_run)")
+    // Unsupported or invalid enum/match
+    // shapes reject at compile time.
+    // Non-exhaustive match is a checker
+    // rejection, not a subset limit.
+    seed_reject("rej-enum-struct-payload", "rej-enum-struct-payload.ache",
+        "struct Point {\n" +
+        "    x: int,\n" +
+        "    y: int\n" +
+        "}\n" +
+        "enum E {\n" +
+        "    P(Point),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-enum-enum-payload", "rej-enum-enum-payload.ache",
+        "enum Inner {\n" +
+        "    A(int),\n" +
+        "    B\n" +
+        "}\n" +
+        "enum Outer {\n" +
+        "    Wrap(Inner),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-enum-unknown-variant", "rej-enum-unknown-variant.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let e = E.Nope(1)\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-match-unknown-variant", "rej-match-unknown-variant.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Num(1) {\n" +
+        "        E.Nope(n) => n,\n" +
+        "        _ => 0\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-wrong-enum", "rej-match-wrong-enum.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "enum F {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Num(1) {\n" +
+        "        F.Num(n) => n,\n" +
+        "        _ => 0\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-enum-payload-string-for-int", "rej-enum-payload-string-for-int.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Name(string),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let e = E.Num(\"hi\")\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-enum-payload-int-for-string", "rej-enum-payload-int-for-string.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Name(string),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let e = E.Name(3)\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-enum-arity-missing", "rej-enum-arity-missing.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let e = E.Num()\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-enum-arity-extra", "rej-enum-arity-extra.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let e = E.Num(1, 2)\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-enum-arity-nopayload", "rej-enum-arity-nopayload.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let e = E.Empty(1)\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-enum-bare-payload", "rej-enum-bare-payload.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let e = E.Num\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-match-pattern-bare", "rej-match-pattern-bare.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Num(1) {\n" +
+        "        E.Num => 1,\n" +
+        "        E.Empty => 0\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-pattern-binder", "rej-match-pattern-binder.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Empty {\n" +
+        "        E.Num(n) => n,\n" +
+        "        E.Empty(x) => x\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-pattern-two-binders", "rej-match-pattern-two-binders.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Num(1) {\n" +
+        "        E.Num(a, b) => a + b,\n" +
+        "        E.Empty => 0\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-enum-print", "rej-enum-print.ache", "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let e = E.Num(1)\n" +
+        "    print(e)\n" +
+        "}\n")
+    seed_reject("rej-enum-arith", "rej-enum-arith.ache", "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let e = E.Num(1)\n" +
+        "    print(e + 1)\n" +
+        "}\n")
+    seed_reject("rej-enum-order", "rej-enum-order.ache", "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(E.Num(1) < E.Num(2))\n" +
+        "}\n")
+    seed_reject("rej-enum-eq-different", "rej-enum-eq-different.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "enum F {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(E.Num(1) == F.Num(1))\n" +
+        "}\n")
+    seed_reject("rej-enum-assign-different", "rej-enum-assign-different.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "enum F {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let mut e = E.Num(1)\n" +
+        "    e = F.Num(2)\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-match-nonexhaustive-enum", "rej-match-nonexhaustive-enum.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Name(string),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Num(1) {\n" +
+        "        E.Num(n) => n,\n" +
+        "        E.Empty => 0\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-nonexhaustive-int", "rej-match-nonexhaustive-int.ache",
+        "fn main() {\n" +
+        "    print(match 1 {\n" +
+        "        1 => 10,\n" +
+        "        2 => 20\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-nonexhaustive-bool", "rej-match-nonexhaustive-bool.ache",
+        "fn main() {\n" +
+        "    print(match true {\n" +
+        "        true => 10\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-nonexhaustive-string", "rej-match-nonexhaustive-string.ache",
+        "fn main() {\n" +
+        "    print(match \"a\" {\n" +
+        "        \"a\" => 10,\n" +
+        "        \"b\" => 20\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-wildcard-not-last", "rej-match-wildcard-not-last.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Num(1) {\n" +
+        "        _ => 0,\n" +
+        "        E.Num(n) => n\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-duplicate-arm", "rej-match-duplicate-arm.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Num(1) {\n" +
+        "        E.Num(n) => n,\n" +
+        "        E.Num(m) => m,\n" +
+        "        E.Empty => 0\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-arm-types", "rej-match-arm-types.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Num(1) {\n" +
+        "        E.Num(n) => n,\n" +
+        "        E.Empty => \"none\"\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-binder-assign", "rej-match-binder-assign.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Num(1) {\n" +
+        "        E.Num(n) => n = 2,\n" +
+        "        E.Empty => 0\n" +
+        "    })\n" +
+        "}\n")
+    print("PASS native enum/match rejections (proc_run)")
+    // Checker rejections the merged kinds
+    // must keep: bool/int pattern, payload,
+    // field and arm mismatches, a wildcard
+    // match on a struct, map, array or void
+    // scrutinee, reserved struct and binder
+    // names, and an out-of-range int match
+    // pattern. The shell loop also re-ran
+    // the seed check on its own; seed_reject
+    // already asserts the seed rejects.
+    seed_reject("rej-match-bool-int-pattern", "rej-match-bool-int-pattern.ache",
+        "fn main() { print(match true { 1 => 1, _ => 2 }) }\n")
+    seed_reject("rej-match-int-bool-pattern", "rej-match-int-bool-pattern.ache",
+        "fn main() { print(match 1 { true => 1, _ => 2 }) }\n")
+    seed_reject("rej-enum-bool-for-int", "rej-enum-bool-for-int.ache",
+        "enum E { A(int) }\n" +
+        "fn main() { let e = E.A(true); print(1) }\n")
+    seed_reject("rej-struct-bool-for-int", "rej-struct-bool-for-int.ache",
+        "struct P { x: int }\n" +
+        "fn main() { let p = P(true); print(p.x) }\n")
+    seed_reject("rej-match-arm-bool-int", "rej-match-arm-bool-int.ache",
+        "fn main() { print(match 1 { 1 => true, _ => 2 }) }\n")
+    seed_reject("rej-match-arm-int-bool", "rej-match-arm-int-bool.ache",
+        "fn main() { print(match 1 { 1 => 1, _ => true }) }\n")
+    seed_reject("rej-match-wild-struct", "rej-match-wild-struct.ache",
+        "struct P { x: int }\n" +
+        "fn main() { print(match P(1) { _ => 1 }) }\n")
+    seed_reject("rej-match-wild-map", "rej-match-wild-map.ache",
+        "fn main() { let m = map_new(); print(match m { _ => 1 }) }\n")
+    seed_reject("rej-match-wild-array", "rej-match-wild-array.ache",
+        "fn main() { print(match [1, 2] { _ => 1 }) }\n")
+    seed_reject("rej-match-wild-void", "rej-match-wild-void.ache",
+        "fn f() { print(1) }\n" +
+        "fn main() { print(match f() { _ => 1 }) }\n")
+    seed_reject("rej-struct-reserved-sort", "rej-struct-reserved-sort.ache",
+        "struct sort { x: int }\n" +
+        "fn main() { print(1) }\n")
+    seed_reject("rej-struct-reserved-copy", "rej-struct-reserved-copy.ache",
+        "struct copy { x: int }\n" +
+        "fn main() { print(1) }\n")
+    seed_reject("rej-binder-reserved-sort", "rej-binder-reserved-sort.ache",
+        "enum E { A(int), B }\n" +
+        "fn main() { print(match E.A(1) { E.A(sort) => sort, E.B => 0 }) }\n")
+    seed_reject("rej-binder-reserved-copy", "rej-binder-reserved-copy.ache",
+        "enum E { A(int), B }\n" +
+        "fn main() { print(match E.A(1) { E.A(copy) => copy, E.B => 0 }) }\n")
+    seed_reject("rej-match-int-oob", "rej-match-int-oob.ache",
+        "fn main() { print(match 1 { 9223372036854775808 => 1, _ => 2 }) }\n")
+    seed_reject("rej-match-int-neg-oob", "rej-match-int-neg-oob.ache",
+        "fn main() { print(match 1 { -9223372036854775809 => 1, _ => 2 }) }\n")
+    print("PASS native merged-kind rejections (proc_run)")
+    // Wrong kinds and arities in the string
+    // search/shaping builtins reject at
+    // compile time.
+    seed_reject("nb2-rej-index-of-type", "nb2-rej-index-of-type.ache",
+        "fn main() {\n" +
+        "    print(index_of(1, \"a\"))\n" +
+        "}\n")
+    seed_reject("nb2-rej-last-index-of-type", "nb2-rej-last-index-of-type.ache",
+        "fn main() {\n" +
+        "    print(last_index_of(\"a\", 2))\n" +
+        "}\n")
+    seed_reject("nb2-rej-index-of-from-type", "nb2-rej-index-of-from-type.ache",
+        "fn main() {\n" +
+        "    print(index_of_from(\"a\", \"b\", \"c\"))\n" +
+        "}\n")
+    seed_reject("nb2-rej-count-arity", "nb2-rej-count-arity.ache",
+        "fn main() {\n" +
+        "    print(count(\"a\"))\n" +
+        "}\n")
+    seed_reject("nb2-rej-repeat-type", "nb2-rej-repeat-type.ache",
+        "fn main() {\n" +
+        "    print(repeat(\"a\", \"b\"))\n" +
+        "}\n")
+    seed_reject("nb2-rej-trim-type", "nb2-rej-trim-type.ache",
+        "fn main() {\n" +
+        "    print(trim(1))\n" +
+        "}\n")
+    seed_reject("nb2-rej-trim-chars-type", "nb2-rej-trim-chars-type.ache",
+        "fn main() {\n" +
+        "    print(trim_chars(\"a\", 1))\n" +
+        "}\n")
+    print("PASS native string builtin rejections (proc_run)")
+    // Wrong arity or argument kinds in pad,
+    // replace and fields reject at compile
+    // time.
+    seed_reject("nb3-rej-pad-arity", "nb3-rej-pad-arity.ache",
+        "fn main() {\n" +
+        "    print(pad_left(\"a\", 2))\n" +
+        "}\n")
+    seed_reject("nb3-rej-pad-string", "nb3-rej-pad-string.ache",
+        "fn main() {\n" +
+        "    print(pad_left(1, 2, \"x\"))\n" +
+        "}\n")
+    seed_reject("nb3-rej-pad-width", "nb3-rej-pad-width.ache",
+        "fn main() {\n" +
+        "    print(pad_right(\"a\", \"b\", \"x\"))\n" +
+        "}\n")
+    seed_reject("nb3-rej-pad-pad", "nb3-rej-pad-pad.ache", "fn main() {\n" +
+        "    print(pad_right(\"a\", 2, 3))\n" +
+        "}\n")
+    seed_reject("nb3-rej-replace-arity", "nb3-rej-replace-arity.ache",
+        "fn main() {\n" +
+        "    print(replace(\"a\", \"b\"))\n" +
+        "}\n")
+    seed_reject("nb3-rej-replace-from", "nb3-rej-replace-from.ache",
+        "fn main() {\n" +
+        "    print(replace(\"a\", 1, \"b\"))\n" +
+        "}\n")
+    seed_reject("nb3-rej-fields-arity", "nb3-rej-fields-arity.ache",
+        "fn main() {\n" +
+        "    print(len(fields(\"a\", \"b\")))\n" +
+        "}\n")
+    seed_reject("nb3-rej-fields-type", "nb3-rej-fields-type.ache",
+        "fn main() {\n" +
+        "    print(len(fields(1)))\n" +
+        "}\n")
+    seed_reject("nb3-rej-fields-print", "nb3-rej-fields-print.ache",
+        "fn main() {\n" +
+        "    print(fields(\"a b\"))\n" +
+        "}\n")
+    print("PASS native pad/replace/fields rejections (proc_run)")
+    // Wrong arity, wrong kinds and reserved
+    // names in the path builtins reject at
+    // compile time.
+    seed_reject("nb4-rej-join-arity1", "nb4-rej-join-arity1.ache",
+        "fn main() {\n" +
+        "    print(path_join(\"a\"))\n" +
+        "}\n")
+    seed_reject("nb4-rej-join-arity3", "nb4-rej-join-arity3.ache",
+        "fn main() {\n" +
+        "    print(path_join(\"a\", \"b\", \"c\"))\n" +
+        "}\n")
+    seed_reject("nb4-rej-dir-arity0", "nb4-rej-dir-arity0.ache",
+        "fn main() {\n" +
+        "    print(path_dir())\n" +
+        "}\n")
+    seed_reject("nb4-rej-ext-arity2", "nb4-rej-ext-arity2.ache",
+        "fn main() {\n" +
+        "    print(path_ext(\"a.txt\", \"b\"))\n" +
+        "}\n")
+    seed_reject("nb4-rej-join-type1", "nb4-rej-join-type1.ache",
+        "fn main() {\n" +
+        "    print(path_join(3, \"b\"))\n" +
+        "}\n")
+    seed_reject("nb4-rej-join-type2", "nb4-rej-join-type2.ache",
+        "fn main() {\n" +
+        "    print(path_join(\"a\", 3))\n" +
+        "}\n")
+    seed_reject("nb4-rej-dir-type", "nb4-rej-dir-type.ache",
+        "fn main() {\n" +
+        "    print(path_dir(3))\n" +
+        "}\n")
+    seed_reject("nb4-rej-base-type", "nb4-rej-base-type.ache",
+        "fn main() {\n" +
+        "    print(path_base([\"a\"]))\n" +
+        "}\n")
+    seed_reject("nb4-rej-ext-type", "nb4-rej-ext-type.ache",
+        "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    print(path_ext(m))\n" +
+        "}\n")
+    seed_reject("nb4-rej-stem-type", "nb4-rej-stem-type.ache",
+        "fn main() {\n" +
+        "    print(path_stem(true))\n" +
+        "}\n")
+    seed_reject("nb4-rej-decl-fn", "nb4-rej-decl-fn.ache",
+        "fn path_base(p: string) -> string {\n" +
+        "    return p\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(path_base(\"a/b\"))\n" +
+        "}\n")
+    seed_reject("nb4-rej-decl-let", "nb4-rej-decl-let.ache",
+        "fn main() {\n" +
+        "    let path_join = \"x\"\n" +
+        "    print(path_join)\n" +
+        "}\n")
+    print("PASS native path rejections (proc_run)")
+    // Arity, kind and void-position misuse of
+    // the time and abs/min/max builtins
+    // reject at compile time.
+    seed_reject("nb5-rej-now-arity", "nb5-rej-now-arity.ache",
+        "fn main() { print(now_ms(1)) }\n")
+    seed_reject("nb5-rej-sleep-value", "nb5-rej-sleep-value.ache",
+        "fn main() { let x = sleep_ms(1); print(x) }\n")
+    seed_reject("nb5-rej-abs-type", "nb5-rej-abs-type.ache",
+        "fn main() { print(abs(\"x\")) }\n")
+    seed_reject("nb5-rej-min-arity", "nb5-rej-min-arity.ache",
+        "fn main() { print(min(1)) }\n")
+    print("PASS native time/abs/min/max rejections (proc_run)")
+    // Mutating an immutable binding, a
+    // non-identifier target, a void mutator
+    // used as a value, and a wrong element
+    // type all reject cleanly.
+    seed_reject("nb6-rej-immutable-pop", "nb6-rej-immutable-pop.ache",
+        "fn main() {\n" +
+        "    let a = [1, 2]\n" +
+        "    print(pop(a))\n" +
+        "}\n")
+    seed_reject("nb6-rej-immutable-remove-at", "nb6-rej-immutable-remove-at.ache",
+        "fn main() {\n" +
+        "    let a = [1, 2]\n" +
+        "    print(remove_at(a, 0))\n" +
+        "}\n")
+    seed_reject("nb6-rej-immutable-insert", "nb6-rej-immutable-insert.ache",
+        "fn main() {\n" +
+        "    let a = [1, 2]\n" +
+        "    insert(a, 0, 9)\n" +
+        "}\n")
+    seed_reject("nb6-rej-immutable-clear", "nb6-rej-immutable-clear.ache",
+        "fn main() {\n" +
+        "    let a = [1, 2]\n" +
+        "    clear(a)\n" +
+        "}\n")
+    seed_reject("nb6-rej-immutable-truncate", "nb6-rej-immutable-truncate.ache",
+        "fn main() {\n" +
+        "    let a = [1, 2]\n" +
+        "    truncate(a, 1)\n" +
+        "}\n")
+    seed_reject("nb6-rej-immutable-swap", "nb6-rej-immutable-swap.ache",
+        "fn main() {\n" +
+        "    let a = [1, 2]\n" +
+        "    swap(a, 0, 1)\n" +
+        "}\n")
+    seed_reject("nb6-rej-target-literal", "nb6-rej-target-literal.ache",
+        "fn main() {\n" +
+        "    insert([1, 2], 0, 9)\n" +
+        "}\n")
+    seed_reject("nb6-rej-void-insert", "nb6-rej-void-insert.ache",
+        "fn main() {\n" +
+        "    let mut a = [1, 2]\n" +
+        "    print(insert(a, 0, 9))\n" +
+        "}\n")
+    seed_reject("nb6-rej-void-clear", "nb6-rej-void-clear.ache",
+        "fn main() {\n" +
+        "    let mut a = [1, 2]\n" +
+        "    print(clear(a))\n" +
+        "}\n")
+    seed_reject("nb6-rej-insert-type", "nb6-rej-insert-type.ache",
+        "fn main() {\n" +
+        "    let mut a = [1, 2]\n" +
+        "    insert(a, 0, \"x\")\n" +
+        "}\n")
+    seed_reject("nb6-rej-pop-type", "nb6-rej-pop-type.ache",
+        "fn main() {\n" +
+        "    let mut n = 3\n" +
+        "    print(pop(n))\n" +
+        "}\n")
+    print("PASS native array mutator rejections (proc_run)")
+    // Wrong kinds, immutable or temporary
+    // targets, wrong arity and void use of
+    // sort/sort_strings/reverse reject at
+    // compile time.
+    seed_reject("nb7-rej-sort-strings", "nb7-rej-sort-strings.ache",
+        "fn main() {\n" +
+        "    let mut xs = [\"b\", \"a\"]\n" +
+        "    sort(xs)\n" +
+        "}\n")
+    seed_reject("nb7-rej-sortstrings-ints", "nb7-rej-sortstrings-ints.ache",
+        "fn main() {\n" +
+        "    let mut xs = [2, 1]\n" +
+        "    sort_strings(xs)\n" +
+        "}\n")
+    seed_reject("nb7-rej-reverse-string", "nb7-rej-reverse-string.ache",
+        "fn main() {\n" +
+        "    let mut s = \"ab\"\n" +
+        "    reverse(s)\n" +
+        "}\n")
+    seed_reject("nb7-rej-reverse-int", "nb7-rej-reverse-int.ache",
+        "fn main() {\n" +
+        "    let mut x = 1\n" +
+        "    reverse(x)\n" +
+        "}\n")
+    seed_reject("nb7-rej-sort-map", "nb7-rej-sort-map.ache",
+        "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    sort(m)\n" +
+        "}\n")
+    seed_reject("nb7-rej-reverse-map", "nb7-rej-reverse-map.ache",
+        "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    reverse(m)\n" +
+        "}\n")
+    seed_reject("nb7-rej-sort-immutable", "nb7-rej-sort-immutable.ache",
+        "fn main() {\n" +
+        "    let xs = [2, 1]\n" +
+        "    sort(xs)\n" +
+        "}\n")
+    seed_reject("nb7-rej-sortstrings-immutable", "nb7-rej-sortstrings-immutable.ache",
+        "fn main() {\n" +
+        "    let ws = [\"b\", \"a\"]\n" +
+        "    sort_strings(ws)\n" +
+        "}\n")
+    seed_reject("nb7-rej-reverse-immutable", "nb7-rej-reverse-immutable.ache",
+        "fn main() {\n" +
+        "    let xs = [1, 2]\n" +
+        "    reverse(xs)\n" +
+        "}\n")
+    seed_reject("nb7-rej-sort-temporary", "nb7-rej-sort-temporary.ache",
+        "fn main() {\n" +
+        "    sort([2, 1])\n" +
+        "}\n")
+    seed_reject("nb7-rej-reverse-temporary", "nb7-rej-reverse-temporary.ache",
+        "fn main() {\n" +
+        "    reverse([1, 2])\n" +
+        "}\n")
+    seed_reject("nb7-rej-sort-arity0", "nb7-rej-sort-arity0.ache",
+        "fn main() {\n" +
+        "    sort()\n" +
+        "}\n")
+    seed_reject("nb7-rej-sort-arity2", "nb7-rej-sort-arity2.ache",
+        "fn main() {\n" +
+        "    let mut xs = [2, 1]\n" +
+        "    sort(xs, xs)\n" +
+        "}\n")
+    seed_reject("nb7-rej-reverse-arity2", "nb7-rej-reverse-arity2.ache",
+        "fn main() {\n" +
+        "    let mut xs = [1, 2]\n" +
+        "    reverse(xs, xs)\n" +
+        "}\n")
+    seed_reject("nb7-rej-sort-void", "nb7-rej-sort-void.ache",
+        "fn main() {\n" +
+        "    let mut xs = [2, 1]\n" +
+        "    print(sort(xs))\n" +
+        "}\n")
+    seed_reject("nb7-rej-sortstrings-void", "nb7-rej-sortstrings-void.ache",
+        "fn main() {\n" +
+        "    let mut ws = [\"b\", \"a\"]\n" +
+        "    print(sort_strings(ws))\n" +
+        "}\n")
+    seed_reject("nb7-rej-reverse-void", "nb7-rej-reverse-void.ache",
+        "fn main() {\n" +
+        "    let mut xs = [1, 2]\n" +
+        "    print(reverse(xs))\n" +
+        "}\n")
+    seed_reject("nb7-rej-sort-redefine", "nb7-rej-sort-redefine.ache",
+        "fn sort(xs: int) { }\n" +
+        "fn main() { }\n")
+    print("PASS native sort/sort_strings/reverse rejections (proc_run)")
+    // Wrong arity or argument kinds in the
+    // env and file-write builtins reject at
+    // compile time.
+    seed_reject("nb8-rej-env-get-int", "nb8-rej-env-get-int.ache",
+        "fn main() { print(env_get(1)) }\n")
+    seed_reject("nb8-rej-env-has-arity", "nb8-rej-env-has-arity.ache",
+        "fn main() { print(env_has()) }\n")
+    seed_reject("nb8-rej-env-get-arity", "nb8-rej-env-get-arity.ache",
+        "fn main() { print(env_get(\"A\", \"B\")) }\n")
+    seed_reject("nb8-rej-write-int", "nb8-rej-write-int.ache",
+        "fn main() { print(write_file(\"x\", 1)) }\n")
+    seed_reject("nb8-rej-append-int", "nb8-rej-append-int.ache",
+        "fn main() { print(append_file(1, \"x\")) }\n")
+    seed_reject("nb8-rej-write-arity", "nb8-rej-write-arity.ache",
+        "fn main() { print(write_file(\"x\")) }\n")
+    seed_reject("nb8-rej-append-arity", "nb8-rej-append-arity.ache",
+        "fn main() { print(append_file(\"x\", \"y\", \"z\")) }\n")
+    print("PASS native env/write rejections (proc_run)")
+    // Wrong kinds and arities in the
+    // directory and byte builtins reject at
+    // compile time, as do declarations
+    // taking a builtin's name.
+    seed_reject("nb9-rej-list-int", "nb9-rej-list-int.ache",
+        "fn main() {\n" +
+        "    print(len(list_dir(1)))\n" +
+        "}\n")
+    seed_reject("nb9-rej-list-arity", "nb9-rej-list-arity.ache",
+        "fn main() {\n" +
+        "    print(len(list_dir()))\n" +
+        "}\n")
+    seed_reject("nb9-rej-list-arity2", "nb9-rej-list-arity2.ache",
+        "fn main() {\n" +
+        "    print(len(list_dir(\"d\", \"d\")))\n" +
+        "}\n")
+    seed_reject("nb9-rej-isdir-int", "nb9-rej-isdir-int.ache",
+        "fn main() {\n" +
+        "    print(is_dir(1))\n" +
+        "}\n")
+    seed_reject("nb9-rej-mkdir-arity", "nb9-rej-mkdir-arity.ache",
+        "fn main() {\n" +
+        "    print(mkdir())\n" +
+        "}\n")
+    seed_reject("nb9-rej-tobytes-array", "nb9-rej-tobytes-array.ache",
+        "fn main() {\n" +
+        "    print(len(to_bytes([1])))\n" +
+        "}\n")
+    seed_reject("nb9-rej-frombytes-string", "nb9-rej-frombytes-string.ache",
+        "fn main() {\n" +
+        "    print(from_bytes(\"hi\"))\n" +
+        "}\n")
+    seed_reject("nb9-rej-frombytes-strings", "nb9-rej-frombytes-strings.ache",
+        "fn main() {\n" +
+        "    print(from_bytes([\"a\"]))\n" +
+        "}\n")
+    seed_reject("nb9-rej-reserved", "nb9-rej-reserved.ache",
+        "fn mkdir(p: string) -> bool {\n" +
+        "    return true\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(mkdir(\"d\"))\n" +
+        "}\n")
+    print("PASS native directory/byte rejections (proc_run)")
 }
 
 fn main() {
