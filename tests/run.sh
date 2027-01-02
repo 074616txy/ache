@@ -3086,7 +3086,7 @@ for src in \
 done
 for spec in \
   'async fn f() { sleep_ms(-1) } fn main() { spawn f() }|sleep_ms: negative duration' \
-  'fn main() { let c = chan[int](0) select { recv(c) => { print(1) } timeout(-1) => { print(2) } } }|select timeout: negative duration'; do
+  'fn main() { let c = chan[int](0); select { recv(c) => { print(1) } timeout(-1) => { print(2) } } }|select timeout: negative duration'; do
     printf '%s\n' "${spec%%|*}" > "$T/ache-timers-trap.ache"
     check_diff "$T/ache-timers-trap.ache"
     emit_diff "$T/ache-timers-trap.ache"
