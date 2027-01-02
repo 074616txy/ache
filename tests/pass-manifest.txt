@@ -211,6 +211,7 @@ pass	tests/run.ache	PASS check_diff named async corpus (proc_run)
 pass	tests/run.ache	PASS diag golden corpus (proc_run)
 pass	tests/run.ache	PASS check_diff/emit_diff interp corpus (proc_run)
 pass	tests/run.ache	PASS check_diff tail corpus (proc_run)
+pass	tests/run.ache	PASS check_diff late driver corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff fixture corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff CR corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff sep corpus (proc_run)
@@ -287,7 +288,7 @@ count	tests/native.ache	296	seed_reject\(
 count	tests/native.ache	35	probe_out\(
 count	tests/native.ache	35	probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
-count	tests/run.sh	457	^[[:space:]]*check_diff[[:space:]]
+count	tests/run.sh	406	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	247	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	79	^[[:space:]]*diag_golden\(
 count	tests/native.sh	47	^run_probe[[:space:]]

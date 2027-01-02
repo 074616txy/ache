@@ -8320,7 +8320,6 @@ fn main() -> int {
     return 2
 }
 EOF
-check_diff "$T/ache-text-driver.ache"
 emit_diff "$T/ache-text-driver.ache"
 "$SEED" build "$T/ache-text-driver.ache" -o "$T/ache-text-driver"
 command -v python3 > /dev/null 2>&1 || { echo "FAIL text differential needs python3"; exit 1; }
@@ -8479,7 +8478,6 @@ fn main() -> int {
     return 2
 }
 EOF
-check_diff "$T/ache-time-driver.ache"
 emit_diff "$T/ache-time-driver.ache"
 "$SEED" build "$T/ache-time-driver.ache" -o "$T/ache-time-driver"
 command -v python3 > /dev/null 2>&1 || { echo "FAIL time differential needs python3"; exit 1; }
@@ -8637,7 +8635,6 @@ fn main() -> int {
     return 2
 }
 EOF
-check_diff "$T/ache-path-driver.ache"
 emit_diff "$T/ache-path-driver.ache"
 "$SEED" build "$T/ache-path-driver.ache" -o "$T/ache-path-driver"
 # The oracle is tests/pathoracle.ache: pinned posixpath
@@ -8711,7 +8708,6 @@ fn main() -> int {
     return 2
 }
 EOF
-check_diff "$T/ache-hash-driver.ache"
 emit_diff "$T/ache-hash-driver.ache"
 "$SEED" build "$T/ache-hash-driver.ache" -o "$T/ache-hash-driver"
 command -v python3 > /dev/null 2>&1 || { echo "FAIL hash differential needs python3"; exit 1; }
@@ -8906,7 +8902,6 @@ fn main() -> int {
     return 2
 }
 EOF
-check_diff "$T/ache-crypto-driver.ache"
 emit_diff "$T/ache-crypto-driver.ache"
 "$SEED" build "$T/ache-crypto-driver.ache" -o "$T/ache-crypto-driver"
 command -v python3 > /dev/null 2>&1 || { echo "FAIL crypto differential needs python3"; exit 1; }
@@ -9256,7 +9251,6 @@ fn main() -> int {
     return 2
 }
 EOF
-check_diff "$T/ache-regex-driver.ache"
 emit_diff "$T/ache-regex-driver.ache"
 "$SEED" build "$T/ache-regex-driver.ache" -o "$T/ache-regex-driver"
 cat std/regex.ache > "$T/ache-regex-biggroup.ache"
@@ -10005,7 +9999,6 @@ fn main() -> int {
     return 0
 }
 EOF
-check_diff "$T/ache-collections-driver.ache"
 emit_diff "$T/ache-collections-driver.ache"
 "$SEED" build "$T/ache-collections-driver.ache" -o "$T/ache-collections-driver"
 command -v python3 > /dev/null 2>&1 || { echo "FAIL collections differential needs python3"; exit 1; }
@@ -10666,7 +10659,6 @@ fn main() {
     }
 }
 EOF
-check_diff "$T/ache-encoding-driver.ache"
 emit_diff "$T/ache-encoding-driver.ache"
 "$SEED" build "$T/ache-encoding-driver.ache" -o "$T/ache-encoding-driver"
 command -v python3 > /dev/null 2>&1 || { echo "FAIL encoding differential needs python3"; exit 1; }
@@ -10960,7 +10952,6 @@ fn main() {
     else { eprint("unknown mode"); exit(2) }
 }
 EOF
-check_diff "$T/ache-math-driver.ache"
 emit_diff "$T/ache-math-driver.ache"
 "$SEED" build "$T/ache-math-driver.ache" -o "$T/ache-math-driver"
 command -v python3 > /dev/null 2>&1 || { echo "FAIL math differential needs python3"; exit 1; }
@@ -11286,7 +11277,6 @@ fn main() -> int {
     return 2
 }
 EOF
-check_diff "$T/ache-fs-driver.ache"
 emit_diff "$T/ache-fs-driver.ache"
 "$SEED" build "$T/ache-fs-driver.ache" -o "$T/ache-fs-driver"
 command -v python3 > /dev/null 2>&1 || { echo "FAIL fs differential needs python3"; exit 1; }
@@ -11744,7 +11734,6 @@ fn main() -> int {
     return 2
 }
 EOF
-check_diff "$T/ache-url-driver.ache"
 emit_diff "$T/ache-url-driver.ache"
 "$SEED" build "$T/ache-url-driver.ache" -o "$T/ache-url-driver"
 command -v python3 > /dev/null 2>&1 || { echo "FAIL url differential needs python3"; exit 1; }
@@ -12166,7 +12155,6 @@ fn main() -> int {
     return 2
 }
 EOF
-check_diff "$T/ache-http-driver.ache"
 emit_diff "$T/ache-http-driver.ache"
 "$SEED" build "$T/ache-http-driver.ache" -o "$T/ache-http-driver"
 command -v python3 > /dev/null 2>&1 || { echo "FAIL http differential needs python3"; exit 1; }
@@ -12659,10 +12647,8 @@ echo "PASS http differential"
 # int64 print in float form, and non-finite CSV fields are errors.
 "$SEED" build examples/wc.ache -o "$T/ache-ex-wc"
 cat std/json.ache examples/json-pretty.ache > "$T/ache-ex-json-pretty.ache"
-check_diff "$T/ache-ex-json-pretty.ache"
 "$SEED" build "$T/ache-ex-json-pretty.ache" -o "$T/ache-ex-json-pretty"
 cat std/csv.ache examples/csv-sum.ache > "$T/ache-ex-csv-sum.ache"
-check_diff "$T/ache-ex-csv-sum.ache"
 "$SEED" build "$T/ache-ex-csv-sum.ache" -o "$T/ache-ex-csv-sum"
 command -v wc > /dev/null 2>&1 || { echo "FAIL examples differential needs wc"; exit 1; }
 # gallerycheck also extracts the docs snippets below, so
@@ -15538,15 +15524,10 @@ out=$("$T/ache-arrsearch") || { echo "FAIL array search (rc=$?)"; exit 1; }
 0
 1
 2" ] || { echo "FAIL array search"; "$T/ache-arrsearch"; exit 1; }
-check_diff "$T/ache-arrsearch.ache"
 reject "contains int array string value" 'fn main() { let xs = [1, 2]; print(contains(xs, "a")) }'
-check_diff "$T/ache-reject.ache"
 reject "index_of string array int value" 'fn main() { let ws = ["a"]; print(index_of(ws, 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "count int haystack" 'fn main() { print(count(1, 2)) }'
-check_diff "$T/ache-reject.ache"
 reject "last_index_of array arity" 'fn main() { let xs = [1]; print(last_index_of(xs)) }'
-check_diff "$T/ache-reject.ache"
 # [bool] arrays search like [int]/[string]: bool equality is
 # exact, so all four names take them. The stage0 seed still
 # rejects these, so this runs the self-hosted checker/emitter
@@ -15632,7 +15613,6 @@ Hello
 0
 0
 0" ] || { echo "FAIL clamp/signum/pow_int/capitalize/is_alnum"; "$T/ache-clampsign"; exit 1; }
-check_diff "$T/ache-clampsign.ache"
 for trap in 'print(clamp(1, 3, 2))' 'print(clamp(1.0, 3.0, 2.0))' 'print(signum(0.0 / 0.0))' 'print(pow_int(2, -1))' 'print(pow_int(2, 63))' 'print(pow_int(10, 19))' 'print(pow_int(-9223372036854775807 - 1, 2))'; do
     printf 'fn main() { %s }\n' "$trap" > "$T/ache-clampsign-trap.ache"
     "$SEED" build "$T/ache-clampsign-trap.ache" -o "$T/ache-clampsign-trap"
@@ -15640,33 +15620,19 @@ for trap in 'print(clamp(1, 3, 2))' 'print(clamp(1.0, 3.0, 2.0))' 'print(signum(
     [ $rc -eq 1 ] || { echo "FAIL trap $trap rc=$rc"; exit 1; }
 done
 reject "clamp arity" 'fn main() { print(clamp(1, 2)) }'
-check_diff "$T/ache-reject.ache"
 reject "clamp mixed types" 'fn main() { print(clamp(1, 0, 2.0)) }'
-check_diff "$T/ache-reject.ache"
 reject "clamp string" 'fn main() { print(clamp("a", "b", "c")) }'
-check_diff "$T/ache-reject.ache"
 reject "signum string" 'fn main() { print(signum("x")) }'
-check_diff "$T/ache-reject.ache"
 reject "signum arity" 'fn main() { print(signum(1, 2)) }'
-check_diff "$T/ache-reject.ache"
 reject "pow_int float base" 'fn main() { print(pow_int(2.0, 3)) }'
-check_diff "$T/ache-reject.ache"
 reject "pow_int arity" 'fn main() { print(pow_int(2)) }'
-check_diff "$T/ache-reject.ache"
 reject "capitalize int arg" 'fn main() { print(capitalize(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "is_alnum string arg" 'fn main() { print(is_alnum("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "clamp redefinition" 'fn clamp(x: int, lo: int, hi: int) -> int { return x } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "signum redefinition" 'fn signum(x: int) -> int { return x } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "pow_int redefinition" 'fn pow_int(a: int, b: int) -> int { return a } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "capitalize redefinition" 'fn capitalize(s: string) -> string { return s } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "is_alnum redefinition" 'fn is_alnum(c: int) -> bool { return true } fn main() { }'
-check_diff "$T/ache-reject.ache"
 
 # --- trim-sides regression block (rebased onto 1bd0201) ---
 # trim_start/trim_end trim one end only, with trim's whitespace
@@ -15683,13 +15649,9 @@ printf 'fn main() { print("[" + trim_start("  hi  ") + "]"); print("[" + trim_en
 []
 [x]
 hi" ] || { echo "FAIL trim_start/trim_end"; "$T/ache-trimsides"; exit 1; }
-check_diff "$T/ache-trimsides.ache"
 reject "trim_start int arg" 'fn main() { print(trim_start(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "trim_end arity" 'fn main() { print(trim_end("a", "b")) }'
-check_diff "$T/ache-reject.ache"
 reject "trim_start redefinition" 'fn trim_start(s: string) -> string { return s } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # --- promotion2 regression block (rebased onto 1bd0201) ---
 reject "int compound float rhs" 'fn main() { let mut x = 1; x += 1.5 }'
 reject "plain assign int to float" 'fn main() { let mut f = 1.5; f = 2 }'
@@ -15705,9 +15667,7 @@ printf 'struct G { f: float }\nlet mut g = G(1.5)\nlet mut gf = 0.5\nfn bump() -
 1.5
 2.5
 3.5" ] || { echo "FAIL compound int-to-float promotion"; exit 1; }
-check_diff $T/ache-cmppromo.ache
 printf 'fn main() { let mut x = 1; x += 1.5; print(x) }\n' > $T/ache-cmppromoneg.ache
-check_diff $T/ache-cmppromoneg.ache
 # --- round-trunc regression block (rebased onto 1bd0201) ---
 # round/trunc complete the floor/ceil family without libm: round
 # is half away from zero, trunc drops the fraction toward zero,
@@ -15736,11 +15696,8 @@ printf 'fn main() { print(round(2.5)); print(round(-2.5)); print(round(2.4)); pr
 1
 0.0
 -0.0" ] || { echo "FAIL round/trunc"; "$T/ache-roundtrunc"; exit 1; }
-check_diff "$T/ache-roundtrunc.ache"
 reject "round int arg" 'fn main() { print(round(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "trunc arity" 'fn main() { print(trunc(1.0, 2.0)) }'
-check_diff "$T/ache-reject.ache"
 reject "round redefinition" 'fn round(x: float) -> float { return x } fn main() { }'
 # --- lines regression block (rebased onto 1bd0201) ---
 # lines splits on LF for read_file-shaped text: a trailing LF
@@ -15759,13 +15716,9 @@ a|b
 solo
 1
 y" ] || { echo "FAIL lines"; "$T/ache-lines"; exit 1; }
-check_diff "$T/ache-lines.ache"
 reject "lines int arg" 'fn main() { print(len(lines(1))) }'
-check_diff "$T/ache-reject.ache"
 reject "lines arity" 'fn main() { print(len(lines("a", "b"))) }'
-check_diff "$T/ache-reject.ache"
 reject "lines redefinition" 'fn lines(s: string) -> int { return 1 } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # --- bitwise2 regression block (rebased onto 1bd0201) ---
 reject "float compound bitand" 'fn main() { let mut f = 5.5; f &= 2.5 }'
 reject "float compound shl" 'fn main() { let mut f = 5.5; f <<= 2.5 }'
@@ -15794,7 +15747,6 @@ printf 'struct G { s: int }\nlet mut g = G(29)\nlet mut n = 0\nfn idx() -> int {
 7
 12
 3" ] || { echo "FAIL compound bitwise assignment"; exit 1; }
-check_diff "$T/ache-cmpbit.ache"
 # the new operator spellings are pack output too: a packed module
 # using them must pass info/dump validation and dump back identically
 "$SEED" pack "$T/ache-cmpbit.ache" "$T/ache-cmpbit.acheb" > /dev/null
@@ -15812,13 +15764,10 @@ printf 'fn main() { let mut x = 1; x <<= 64; print(x) }\n' > $T/ache-cmpshl64.ac
 "$SEED" build $T/ache-cmpshl64.ache -o $T/ache-cmpshl64
 rc=0; $T/ache-cmpshl64 > $T/ache-cmpshl64.out 2> $T/ache-cmpshl64.err || rc=$?
 [ $rc -eq 1 ] && [ ! -s $T/ache-cmpshl64.out ] && grep -q "shift count out of range" $T/ache-cmpshl64.err || { echo "FAIL compound shl trap rc=$rc"; exit 1; }
-check_diff $T/ache-cmpshl64.ache
 printf 'fn main() { let mut f = 5.5; f &= 2.5; print(f) }\n' > $T/ache-cmpbitfloat.ache
 rc=0; "$SEED" check $T/ache-cmpbitfloat.ache 2> $T/ache-cmpbitfloat.err || rc=$?
 [ $rc -eq 1 ] && grep -qF "operator needs int operands: '&='" $T/ache-cmpbitfloat.err || { echo "FAIL float compound bitand rc=$rc"; exit 1; }
-check_diff $T/ache-cmpbitfloat.ache
 printf 'fn main() { let mut s = "a"; s <<= "b" }\n' > $T/ache-cmpbitstr.ache
-check_diff $T/ache-cmpbitstr.ache
 # Input budgets: endless or oversized input is rejected with a
 # diagnostic (exit 2), never drained or grown until OOM. Source
 # cap 4 MiB (ACHE_MAX_SOURCE_BYTES overrides, 1024..16 MiB),

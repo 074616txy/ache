@@ -53,7 +53,8 @@
 //     Exit code, stdout and stderr must match exactly, and
 //     the exit code must be 0 or 1.
 //     position and diverging-body corpora that follow them
-//     in run.sh, a middle slice (the map_keys /
+//     in run.sh, the late std-driver and example
+//     concatenation sites, a middle slice (the map_keys /
 //     map_values / map_remove through equality-condition
 //     fixtures), the floats through env fixtures after
 //     them, the lambda-bad reject list, and the
@@ -4001,6 +4002,7 @@ fn check_diff_interp() {
 // entries needing sibling files.
 fn check_checker_agrees(label: string, path: string,
     self_bin: string, want_reject: bool) {
+    check_diff_count += 1
     let seed_rc = seed_run("check-diff seed " + label,
         ["check", path], "checkdiff-seed.log")
     let self_rc = run_child([self_bin, path],
@@ -4018,6 +4020,10 @@ fn check_checker_agrees(label: string, path: string,
     if want_reject && seed_rc != 1 {
         fail("FAIL check-diff " + label
             + " reject accepted")
+    }
+    if !want_reject && seed_rc != 0 {
+        fail("FAIL check-diff " + label
+            + " accept rejected")
     }
     if self_rc != seed_rc {
         fail("FAIL check-diff " + label + " rc seed="
@@ -4180,9 +4186,11 @@ fn check_check_diff_tail() {
         "fn main() { let mut f = 5.5; f &= 2.5; print(f) }\n",
         "fn main() { let mut s = \"a\"; s <<= \"b\" }\n"
     ]
-    // 1 where the shell site was reject() + check_diff,
-    // 0 where it was a named fixture + check_diff.
-    let rejects = [0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0]
+    // Exact verdict per fixture: 1 reject, 0 accept.
+    // cmppromoneg, cmpbitfloat and cmpbitstr were named
+    // fixtures in run.sh, not reject() sites, but they
+    // reject and are pinned that way here.
+    let rejects = [0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 0, 1, 1]
     let path = scratch + "/checkdiff-tail.ache"
     if len(labels) != len(sources)
     || len(labels) != len(rejects) {
@@ -4196,6 +4204,80 @@ fn check_check_diff_tail() {
         i += 1
     }
     pass("PASS check_diff tail corpus (proc_run)")
+}
+
+// Late check_diff sites of run.sh (past its midpoint), in
+// shell order: the twelve std drivers (text, time, path,
+// hash, crypto, regex, collections, encoding, math, fs,
+// url, http) and the json-pretty / csv-sum example
+// concatenations. Each driver is std/<name>.ache plus a
+// main; run.sh still generates that main from a heredoc
+// for its emit_diff, build/run and differential
+// assertions, so the main is extracted from run.sh here
+// instead of duplicated: the fixture check_diff sees is
+// byte-identical to the shell one by construction, and a
+// missing, duplicated or resized heredoc fails loudly
+// (main lengths are pinned) rather than shrinking the
+// corpus. When those shell blocks move, this extraction
+// is the thing that must be replaced. All fourteen
+// fixtures accept; verdicts are pinned.
+fn check_diff_late_drivers() {
+    build_ache_check()
+    let names = ["text", "time", "path", "hash", "crypto",
+        "regex", "collections", "encoding", "math", "fs",
+        "url", "http"]
+    let main_lens = [569, 1974, 446, 1102, 2677, 1358,
+        22067, 3060, 1913, 3289, 3473, 4521]
+    if len(names) != len(main_lens) {
+        fail("FAIL late driver corpus length drift")
+    }
+    let shell = read_rel("tests/run.sh")
+    let mut i = 0
+    while i < len(names) {
+        let name = names[i]
+        let marker = "cat >> \"$T/ache-" + name +
+            "-driver.ache\" <<'EOF'\n"
+        let start = index_of(shell, marker)
+        if start < 0 {
+            fail("FAIL late driver " + name
+                + " heredoc not found in tests/run.sh")
+        }
+        if index_of_from(shell, marker,
+            start + len(marker)) >= 0 {
+            fail("FAIL late driver " + name
+                + " heredoc duplicated in tests/run.sh")
+        }
+        let body_start = start + len(marker)
+        let body_end = index_of_from(shell, "\nEOF\n",
+            body_start)
+        if body_end < 0 {
+            fail("FAIL late driver " + name
+                + " heredoc unterminated in tests/run.sh")
+        }
+        let main_src = slice(shell, body_start,
+            body_end + 1)
+        if len(main_src) != main_lens[i] {
+            fail("FAIL late driver " + name
+                + " main length " + str(len(main_src))
+                + " want " + str(main_lens[i]))
+        }
+        let path = write_scratch(name + "-driver.ache",
+            read_rel("std/" + name + ".ache") + main_src)
+        expect_rc("check " + name + "-driver", 0,
+            check_diff(name + "-driver", path))
+        i += 1
+    }
+    let pretty = write_scratch("ex-json-pretty.ache",
+        read_rel("std/json.ache")
+        + read_rel("examples/json-pretty.ache"))
+    expect_rc("check ex-json-pretty", 0,
+        check_diff("ex-json-pretty", pretty))
+    let csvsum = write_scratch("ex-csv-sum.ache",
+        read_rel("std/csv.ache")
+        + read_rel("examples/csv-sum.ache"))
+    expect_rc("check ex-csv-sum", 0,
+        check_diff("ex-csv-sum", csvsum))
+    pass("PASS check_diff late driver corpus (proc_run)")
 }
 
 // emit_diff differential, first portion of run.sh: the
@@ -4520,10 +4602,11 @@ fn check_emit_greedy() {
 // json-pretty/csv-sum example concatenations and the
 // array-search, clamp/signum, trim-sides, compound
 // promotion, round/trunc, lines and compound-bitwise
-// regression fixtures. Their check_diff, build/run and
-// reject assertions stay in the shell; only the emit_diff
-// lines move here, verdicts pinned as the shell pins them
-// by building or rejecting each fixture.
+// regression fixtures. Their build/run and reject
+// assertions stay in the shell; the check_diff sites are
+// in the tail and late-driver corpora above, and only the
+// emit_diff lines move here, verdicts pinned as the
+// shell pins them by building or rejecting each fixture.
 fn check_emit_tail() {
     let pretty = scratch + "/ex-json-pretty.ache"
     write_file(pretty, read_rel("std/json.ache")
@@ -4608,14 +4691,15 @@ fn check_proc_corpus() {
     check_reject_corpus()
     check_accept_corpus()
     check_check_diff_tail()
+    check_diff_late_drivers()
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
-    if check_diff_count != 657
+    if check_diff_count != 708
     || emit_diff_count != 372 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 657/372")
+            + str(emit_diff_count) + " want 708/372")
     }
 }
 
@@ -4659,7 +4743,7 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 39 {
+    if pass_count != 40 {
         fail("FAIL PASS count " + str(pass_count)
             + " want 39")
     }
