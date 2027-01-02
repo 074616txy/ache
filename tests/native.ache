@@ -4847,6 +4847,126 @@ fn check_late_probe_groups() {
     probe_out("simddead", "9\n")
     probe_err("simddead", "")
     pass("PASS native simd dead function and huge start (proc_run)")
+    // The while spelling of the reductions fires too:
+    // a bound that is not len(xs) is guarded against the
+    // length at runtime, the counter ends where the
+    // scalar loop leaves it, and a bound past either
+    // array falls back to the scalar loop with its trap
+    // and partial output intact. A resize in the body is
+    // not the two-statement shape and keeps its trap.
+    diff_probe("simdwhile",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30, 40, 50, 60, 70, 80, 90]\n" +
+        "    let size = 7\n" +
+        "    let mut s = 5\n" +
+        "    let mut j = 0\n" +
+        "    while j < size { s += xs[j]; j += 1 }\n" +
+        "    print(s)\n" +
+        "    print(j)\n" +
+        "    let mut k = 3\n" +
+        "    s = 0\n" +
+        "    while k <= size { s = xs[k] + s; k += 1 }\n" +
+        "    print(s)\n" +
+        "    print(k)\n" +
+        "    let mut ys = [9, 8, 7, 6, 5, 4, 3, 2, 1]\n" +
+        "    let mut d = 7\n" +
+        "    let mut m = 2\n" +
+        "    while m < 8 { d += xs[m] * ys[m]; m += 1 }\n" +
+        "    print(d)\n" +
+        "    print(m)\n" +
+        "    let mut n = 20\n" +
+        "    s = 99\n" +
+        "    while n < size { s += xs[n]; n += 1 }\n" +
+        "    print(s)\n" +
+        "    print(n)\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("simdwhile", "285\n" + "7\n" + "300\n" +
+        "8\n" + "1317\n" + "8\n" + "99\n" + "20\n")
+    probe_err("simdwhile", "")
+    diff_probe("simdwhiletrap",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30]\n" +
+        "    let size = 5\n" +
+        "    let mut s = 0\n" +
+        "    print(\"before\")\n" +
+        "    let mut j = 0\n" +
+        "    while j < size {\n" +
+        "        s += xs[j]\n" +
+        "        print(s)\n" +
+        "        j += 1\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("simdwhiletrap", "before\n10\n30\n60\n")
+    probe_err("simdwhiletrap",
+        "index out of bounds: 3 (len 3)\n")
+    diff_probe("simdwhiledottrap",
+        "fn main() {\n" +
+        "    let mut a = [1, 2, 3, 4, 5, 6, 7, 8]\n" +
+        "    let mut b = [10, 20, 30]\n" +
+        "    let n = 8\n" +
+        "    let mut s = 0\n" +
+        "    print(\"before\")\n" +
+        "    let mut j = 0\n" +
+        "    while j < n { s += a[j] * b[j]; j += 1 }\n" +
+        "    print(s)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("simdwhiledottrap", "before\n")
+    probe_err("simdwhiledottrap",
+        "index out of bounds: 3 (len 3)\n")
+    diff_probe("simdwhileresize",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30, 40]\n" +
+        "    let mut ys = xs\n" +
+        "    let mut s = 0\n" +
+        "    let mut j = 0\n" +
+        "    while j < 4 {\n" +
+        "        s += xs[j]\n" +
+        "        if j == 1 { truncate(ys, 2) }\n" +
+        "        print(s)\n" +
+        "        j += 1\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("simdwhileresize", "10\n30\n")
+    probe_err("simdwhileresize",
+        "index out of bounds: 2 (len 2)\n")
+    pass("PASS native simd while reductions and guarded fallback (proc_run)")
+    // Strength reduction over a canonical while counter:
+    // break above the final increment steps neither the
+    // counter nor the accumulator, a continue keeps the
+    // ordinary multiply, and a nonzero start seeds i * C
+    // at the start value.
+    diff_probe("loopsrwhile",
+        "fn main() {\n" +
+        "    let mut s = 0\n" +
+        "    let mut i = 0\n" +
+        "    while i < 10 {\n" +
+        "        s += i * 7 + i * 100\n" +
+        "        if i == 3 { break }\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "    print(i)\n" +
+        "    let mut t = 0\n" +
+        "    let mut j = 0\n" +
+        "    while j < 10 {\n" +
+        "        j += 1\n" +
+        "        if j == 3 { continue }\n" +
+        "        t += j * 7\n" +
+        "    }\n" +
+        "    print(t)\n" +
+        "    print(j)\n" +
+        "    let mut u = 0\n" +
+        "    let mut k = 2\n" +
+        "    while k < 9 { u += k * 13; k += 1 }\n" +
+        "    print(u)\n" +
+        "    print(k)\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("loopsrwhile", "642\n" + "3\n" + "364\n" +
+        "10\n" + "455\n" + "9\n")
+    probe_err("loopsrwhile", "")
+    pass("PASS native loop strength reduction while counters (proc_run)")
 }
 
 // ---- early native groups ----
@@ -7632,6 +7752,116 @@ fn check_mid_native_groups() {
     probe_out("loopnamesvar", "39\n")
     probe_err("loopnamesvar", "")
     pass("PASS native loop optimizer name table overflow abandons transform (proc_run)")
+    // Bounds-check elimination over offset indices and
+    // canonical while counters, with the length hoisted:
+    // xs[i + 1] under len(xs) - 1, xs[i - 1] from 1,
+    // float and bool arrays, and a while counter whose
+    // only write is the final increment. The negatives
+    // keep their traps: a resize through an alias is a
+    // call and disqualifies the proof, an offset past the
+    // bound is not proven, and incrementing before the
+    // access is not the canonical shape.
+    diff_probe("loopbce",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30, 40]\n" +
+        "    let mut s = 0\n" +
+        "    for i in 0..len(xs) - 1 {\n" +
+        "        s += xs[i] + xs[i + 1] + len(xs)\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "    for i in 1..len(xs) { s += xs[i - 1] }\n" +
+        "    print(s)\n" +
+        "    let mut fs = [1.5, 2.5, 3.5]\n" +
+        "    let mut f = 0.0\n" +
+        "    for i in 0..len(fs) { f += fs[i] }\n" +
+        "    print(str_float(f))\n" +
+        "    let mut bs = [true, false, true]\n" +
+        "    let mut c = 0\n" +
+        "    for i in 0..len(bs) {\n" +
+        "        if bs[i] { c += 1 }\n" +
+        "    }\n" +
+        "    print(c)\n" +
+        "    let mut j = 0\n" +
+        "    let mut t = 0\n" +
+        "    while j < len(xs) - 1 {\n" +
+        "        t += xs[j] + xs[j + 1]\n" +
+        "        j += 1\n" +
+        "    }\n" +
+        "    print(t)\n" +
+        "    let mut k = 0\n" +
+        "    let mut u = 0\n" +
+        "    while k <= len(xs) - 1 {\n" +
+        "        if k == 1 { k += 1; continue }\n" +
+        "        u += xs[k]\n" +
+        "        k += 1\n" +
+        "    }\n" +
+        "    print(u)\n" +
+        "    print(k)\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("loopbce", "162\n" + "222\n" + "7.5\n" +
+        "2\n" + "150\n" + "80\n" + "4\n")
+    probe_err("loopbce", "")
+    diff_probe("loopbcealias",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30]\n" +
+        "    let mut ys = xs\n" +
+        "    let mut s = 0\n" +
+        "    for i in 0..len(xs) {\n" +
+        "        if i == 1 { truncate(ys, 1) }\n" +
+        "        s += xs[i]\n" +
+        "        print(s)\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("loopbcealias", "10\n")
+    probe_err("loopbcealias",
+        "index out of bounds: 1 (len 1)\n")
+    diff_probe("loopbcewhilealias",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30]\n" +
+        "    let mut ys = xs\n" +
+        "    let mut s = 0\n" +
+        "    let mut j = 0\n" +
+        "    while j < len(xs) {\n" +
+        "        if j == 2 { truncate(ys, 2) }\n" +
+        "        s += xs[j]\n" +
+        "        print(s)\n" +
+        "        j += 1\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("loopbcewhilealias", "10\n" + "30\n")
+    probe_err("loopbcewhilealias",
+        "index out of bounds: 2 (len 2)\n")
+    diff_probe("loopbceoffset",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30]\n" +
+        "    let mut s = 0\n" +
+        "    for i in 0..len(xs) {\n" +
+        "        s += xs[i + 1]\n" +
+        "        print(s)\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("loopbceoffset", "20\n" + "50\n")
+    probe_err("loopbceoffset",
+        "index out of bounds: 3 (len 3)\n")
+    diff_probe("loopbceearlyinc",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30]\n" +
+        "    let mut s = 0\n" +
+        "    let mut j = 0\n" +
+        "    while j < len(xs) {\n" +
+        "        j += 1\n" +
+        "        s += xs[j]\n" +
+        "        print(s)\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("loopbceearlyinc", "20\n" + "50\n")
+    probe_err("loopbceearlyinc",
+        "index out of bounds: 3 (len 3)\n")
+    pass("PASS native loop bounds elimination offsets and while counters (proc_run)")
     // Split scans with Knuth-Morris-Pratt: hits never
     // overlap and a separator-prefix run stays linear.
     diff_probe("splitkmp",
@@ -11540,9 +11770,9 @@ fn main() {
         fail("FAIL subset_reject corpus size "
             + str(subset_reject_count) + " want 25")
     }
-    if pass_count != 178 {
+    if pass_count != 181 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 178")
+            + " want 181")
     }
     print("PASS tests/native.ache shadow checks")
 }

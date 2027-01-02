@@ -124,7 +124,21 @@ let mut lo_nodes = [0]
 let mut lo_slots = [0]
 let mut lo_count = 0
 let mut bc_nodes = [0]
+let mut bc_slots = [0]
+let mut bc_disps = [0]
+let mut bc_kinds = [0]
+let mut bc_vars = [""]
 let mut bc_count = 0
+let mut lo_while_init_name = ""
+let mut lo_while_init_val = 0
+let mut lo_while_init_ok = 0
+let mut lo_bound_xs = ""
+let mut lo_bound_h = 0
+let mut lo_len_names = [""]
+let mut lo_len_nodes = [0]
+let mut lo_len_n = 0
+let mut lo_len_added = 0
+let mut lo_disp = 0
 let mut sr_slots = [0]
 let mut sr_consts = [0]
 let mut sr_count = 0
@@ -184,6 +198,8 @@ let mut trap_texts = [""]
 let mut trap_labels = [0]
 let mut simd_needed = 0
 let mut simd_cache_off = 0
+let mut simd_while_fallback = 0
+let mut simd_while_done = 0
 // Snapshot of every piece of emission state a user function
 // body can move, taken before lowering it so a dead body can
 // be rolled back whole: code, labels, fixups, the string
@@ -3411,6 +3427,20 @@ fn emit_index_addr() {
 }
 
 fn array_address(i: int) -> int {
+    // A bounds-proven access (see the loop optimizations
+    // below) also carries the element buffer the loop
+    // hoisted and the constant displacement of its index,
+    // so neither the header nor the index arithmetic is
+    // re-evaluated: both are pure loads the proof already
+    // validated, and the buffer cannot move while the
+    // proof holds.
+    let bci = bc_lookup(i)
+    if bci > 0 && bc_slots[bci - 1] != 0 {
+        load_ident(rdi, native_find(bc_vars[bci - 1]))
+        emit_mov_load_rbp(rdx, bc_slots[bci - 1])
+        emit_lea_indexed(rax, rdx, rdi, 3, bc_disps[bci - 1] * 8)
+        return bc_kinds[bci - 1]
+    }
     let a = nchild[i]
     let k = expr_native(a)
     if !is_array_kind(k) { fail_native("index on non-array") }
@@ -6662,10 +6692,10 @@ fn expr_native(i: int) -> int {
     let k = nkind[i]
     let s = ntext[i]
     let a = nchild[i]
-    if k == "bin" && lo_count > 0 {
-        // A loop-invariant or strength-reduced product the
-        // enclosing loop already computed into a slot (see
-        // lo_setup_while and lo_setup_for).
+    if (k == "bin" || k == "call") && lo_count > 0 {
+        // A loop-invariant or strength-reduced product, or a
+        // hoisted len, the enclosing loop already computed
+        // into a slot (see lo_setup_while and lo_setup_for).
         let slot = lo_lookup(i)
         if slot != 0 {
             emit_mov_load_rbp(rax, slot)
@@ -7108,14 +7138,29 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
 //    iteration. Wrapping arithmetic makes the accumulator
 //    equal i * C at every iteration, overflow included.
 //    Powers of two already lower to a shift and stay.
-// 3. Bounds-check elimination: in for i in lo..len(xs) with
-//    a constant lo >= 0, an xs[i] access needs no check when
-//    the body contains no call at all and neither xs nor i
-//    is assigned or rebound in it: the length the limit
-//    snapshot took cannot change, and i stays inside it.
-//    Element writes are fine; they change neither length
-//    nor buffer. Any call disqualifies, since a callee
-//    handed the array could resize it.
+// 3. Bounds-check elimination: in for i in lo..len(xs) + h
+//    with constant lo and h, an xs[i + d] access needs no
+//    check when lo + d >= 0 and d <= -h, the body contains
+//    no call but len, and neither xs nor i is assigned or
+//    rebound in it: the length the limit snapshot took
+//    cannot change, and i + d stays inside it. Element
+//    writes are fine; they change neither length nor
+//    buffer. Any other call disqualifies, since a callee
+//    handed the array, or an alias of it, could resize it;
+//    len is reserved and pure, so it alone is exempt. The
+//    element buffer is hoisted beside the proof and the
+//    displacement folds into the address, so a proven
+//    access is one scaled lea off the hoisted buffer.
+//    The same proof covers a canonical while loop whose
+//    counter a constant assignment immediately before the
+//    loop starts at lo >= 0, whose condition is
+//    i < len(xs) + h, and whose only counter write is a
+//    final i += 1: continue rechecks the condition with i
+//    unchanged, so every access still runs under it.
+// 4. Length hoisting: with no call but len in the loop and
+//    xs neither assigned nor rebound, len(xs) is evaluated
+//    once before the loop; nothing in the body can resize
+//    xs, through an alias or otherwise, without a call.
 fn lo_lookup(node: int) -> int {
     let mut i = lo_count - 1
     while i >= 0 {
@@ -7126,21 +7171,34 @@ fn lo_lookup(node: int) -> int {
     return 0
 }
 
+// One past the table position, or 0: the parallel tables
+// carry the hoisted buffer slot, the index displacement,
+// the element kind and the counter name.
 fn bc_lookup(node: int) -> int {
     let mut i = bc_count - 1
     while i >= 0 {
         if bc_nodes[i] == node {
-        return 1 }
+        return i + 1 }
         i -= 1
     }
     return 0
 }
 
-// rcx = array header, rdi = index, as emit_index_addr takes
-// them; a proven node skips the length load and compare.
+// rcx = array header, rdi = the evaluated index, as
+// emit_index_addr takes them; a proven node skips the
+// length load and compare and addresses off the buffer
+// the loop hoisted. The displacement is already inside
+// the evaluated index on this path, so it is not added
+// again; only array_address, which loads the counter
+// itself, folds it into the lea.
 fn emit_index_addr_maybe(node: int, trap_label: int) {
-    if bc_lookup(node) == 1 {
-        emit_mov_load_mem(rdx, rcx, 16)
+    let bci = bc_lookup(node)
+    if bci > 0 {
+        if bc_slots[bci - 1] != 0 {
+            emit_mov_load_rbp(rdx, bc_slots[bci - 1])
+        } else {
+            emit_mov_load_mem(rdx, rcx, 16)
+        }
         emit_lea_indexed(rax, rdx, rdi, 3, 0)
     } else {
         emit_mov_rr(rsi, rdi)
@@ -7160,9 +7218,21 @@ fn lo_table_add(node: int, slot: int) {
     lo_count += 1
 }
 
-fn bc_table_add(node: int) {
-    if bc_count == len(bc_nodes) { push(bc_nodes, node) }
-    else { bc_nodes[bc_count] = node }
+fn bc_table_add(node: int, slot: int, disp: int, kind: int,
+                var: string) {
+    if bc_count == len(bc_nodes) {
+        push(bc_nodes, node)
+        push(bc_slots, slot)
+        push(bc_disps, disp)
+        push(bc_kinds, kind)
+        push(bc_vars, var)
+    } else {
+        bc_nodes[bc_count] = node
+        bc_slots[bc_count] = slot
+        bc_disps[bc_count] = disp
+        bc_kinds[bc_count] = kind
+        bc_vars[bc_count] = var
+    }
     bc_count += 1
 }
 
@@ -7216,7 +7286,15 @@ fn lo_scan(i: int) {
     if k == "let" || k == "for" || k == "param" {
         lo_name_add(ntext[i])
     } else if k == "call" {
-        lo_has_call = 1
+        // len is a reserved, pure builtin: it cannot resize
+        // an array or write a global, so it does not count
+        // as a call here. A call nested in its argument is
+        // a separate node and still counts.
+        let callee = nchild[i]
+        if callee < 0 || nkind[callee] != "ident" ||
+           ntext[callee] != "len" {
+            lo_has_call = 1
+        }
     } else if k == "arm" {
         lo_scan_pattern(nchild[i])
     } else if k == "bin" {
@@ -7338,6 +7416,8 @@ fn lo_emit_hoists() {
 fn lo_collect_sr(i: int, var: string) {
     if i < 0 || lo_sr_n >= 64 || lo_visits > 4000 {
         return }
+    if nkind[i] == "lambda" || nkind[i] == "fn" {
+        return }
     lo_visits += 1
     if nkind[i] == "bin" && ntext[i] == "*" &&
        lo_lookup(i) == 0 {
@@ -7435,21 +7515,333 @@ fn lo_step_sr(from: int) {
     }
 }
 
-fn lo_collect_bc(i: int, xs: string, var: string) {
+// A constant small enough that the proof arithmetic
+// around it (lo + d, d <= -h, a lea displacement) cannot
+// overflow or truncate.
+fn lo_small_const(i: int) -> int {
+    if const_kind(i) != 1 {
+        return 0 }
+    let v = const_value(i)
+    if v < -1000000 || v > 1000000 {
+        return 0 }
+    return 1
+}
+
+// The array name of a len(xs) call, or "" for any other
+// shape. len is reserved, so the callee name is the
+// builtin, never a user function.
+fn lo_len_call_xs(i: int) -> string {
+    if nkind[i] != "call" {
+        return "" }
+    let callee = nchild[i]
+    if callee < 0 || nkind[callee] != "ident" ||
+       ntext[callee] != "len" {
+        return "" }
+    let argn = nnext[callee]
+    if argn < 0 || nnext[argn] >= 0 ||
+       nkind[argn] != "ident" {
+        return "" }
+    return ntext[argn]
+}
+
+// len(xs), len(xs) + h, h + len(xs) and len(xs) - h for a
+// small constant h: sets lo_bound_xs and lo_bound_h so
+// the bound reads len(xs) + lo_bound_h.
+fn lo_parse_len_bound(i: int) -> int {
+    let mut xs = lo_len_call_xs(i)
+    if xs != "" {
+        lo_bound_xs = xs
+        lo_bound_h = 0
+        return 1
+    }
+    if nkind[i] != "bin" {
+        return 0 }
+    let a = nchild[i]
+    let b = nnext[a]
+    if ntext[i] == "+" {
+        xs = lo_len_call_xs(a)
+        if xs != "" && lo_small_const(b) == 1 {
+            lo_bound_xs = xs
+            lo_bound_h = const_value(b)
+            return 1
+        }
+        xs = lo_len_call_xs(b)
+        if xs != "" && lo_small_const(a) == 1 {
+            lo_bound_xs = xs
+            lo_bound_h = const_value(a)
+            return 1
+        }
+    } else if ntext[i] == "-" {
+        xs = lo_len_call_xs(a)
+        if xs != "" && lo_small_const(b) == 1 {
+            lo_bound_xs = xs
+            lo_bound_h = -const_value(b)
+            return 1
+        }
+    }
+    return 0
+}
+
+// var, var + d, d + var and var - d for a small constant
+// d: sets lo_disp.
+fn lo_parse_index_disp(i: int, var: string) -> int {
+    if nkind[i] == "ident" && ntext[i] == var {
+        lo_disp = 0
+        return 1
+    }
+    if nkind[i] != "bin" {
+        return 0 }
+    let a = nchild[i]
+    let b = nnext[a]
+    if ntext[i] == "+" {
+        if nkind[a] == "ident" && ntext[a] == var &&
+           lo_small_const(b) == 1 {
+            lo_disp = const_value(b)
+            return 1
+        }
+        if nkind[b] == "ident" && ntext[b] == var &&
+           lo_small_const(a) == 1 {
+            lo_disp = const_value(a)
+            return 1
+        }
+    } else if ntext[i] == "-" {
+        if nkind[a] == "ident" && ntext[a] == var &&
+           lo_small_const(b) == 1 {
+            lo_disp = -const_value(b)
+            return 1
+        }
+    }
+    return 0
+}
+
+// Every xs[var + d] the range proof covers: the counter
+// runs from lo to below len(xs) + h, so lo + d >= 0 keeps
+// the index non-negative and d <= -h keeps it below the
+// length. A node an enclosing loop already proved keeps
+// that entry; its buffer slot stays valid inside.
+fn lo_collect_bc(i: int, xs: string, var: string,
+                  lo: int, h: int, kind: int) {
     if i < 0 || bc_count >= 64 || lo_visits > 4000 {
+        return }
+    if nkind[i] == "lambda" || nkind[i] == "fn" {
         return }
     lo_visits += 1
     if nkind[i] == "index" {
         let a = nchild[i]
         if nkind[a] == "ident" && ntext[a] == xs &&
-           nkind[nnext[a]] == "ident" &&
-           ntext[nnext[a]] == var {
-            bc_table_add(i)
+           lo_parse_index_disp(nnext[a], var) == 1 &&
+           lo + lo_disp >= 0 && lo_disp <= -h &&
+           bc_lookup(i) == 0 {
+            bc_table_add(i, 0, lo_disp, kind, var)
         }
     }
     let mut c = nchild[i]
-    while c >= 0 { lo_collect_bc(c, xs, var)
+    while c >= 0 { lo_collect_bc(c, xs, var, lo, h, kind)
         c = nnext[c] }
+}
+
+// Prove and collect the accesses, then hoist the element
+// buffer once and point the new entries at it. Nothing
+// is emitted when no access qualifies. The caller has
+// established the counter range; this checks the array
+// side: no call but len, xs neither assigned nor rebound,
+// so neither the length nor the buffer can change, even
+// through an alias, which only a call could resize.
+fn lo_try_bc(body: int, xs: string, var: string,
+             lo: int, h: int) -> int {
+    if lo_has_call != 0 || xs == var ||
+       lo_name_seen(xs) != 0 {
+        return 0 }
+    let id = lo_safe_id(xs)
+    if id == 0 || is_array_kind(ident_kind(id)) == false {
+        return 0 }
+    let saved = bc_count
+    lo_visits = 0
+    lo_collect_bc(body, xs, var, lo, h,
+                  array_elem_kind(ident_kind(id)))
+    if bc_count == saved {
+        return 0 }
+    load_ident(rax, id)
+    emit_mov_load_mem(rax, rax, 16)
+    let slot = save_result()
+    let mut i = saved
+    while i < bc_count {
+        bc_slots[i] = slot
+        i += 1
+    }
+    return 1
+}
+
+fn lo_collect_len_names(i: int) {
+    if i < 0 || lo_len_n >= 4 || lo_visits > 4000 {
+        return }
+    if nkind[i] == "lambda" || nkind[i] == "fn" {
+        return }
+    lo_visits += 1
+    let xs = lo_len_call_xs(i)
+    if xs != "" {
+        let mut seen = 0
+        let mut j = 0
+        while j < lo_len_n {
+            if lo_len_names[j] == xs { seen = 1 }
+            j += 1
+        }
+        if seen == 0 {
+            if lo_len_n == len(lo_len_names) {
+                push(lo_len_names, xs)
+                push(lo_len_nodes, i)
+            } else {
+                lo_len_names[lo_len_n] = xs
+                lo_len_nodes[lo_len_n] = i
+            }
+            lo_len_n += 1
+        }
+    }
+    let mut c = nchild[i]
+    while c >= 0 { lo_collect_len_names(c)
+        c = nnext[c] }
+}
+
+fn lo_collect_len_nodes(i: int, xs: string, slot: int) {
+    if i < 0 || lo_len_added >= 32 || lo_visits > 4000 {
+        return }
+    if nkind[i] == "lambda" || nkind[i] == "fn" {
+        return }
+    lo_visits += 1
+    if lo_len_call_xs(i) == xs && lo_lookup(i) == 0 {
+        lo_table_add(i, slot)
+        lo_len_added += 1
+    }
+    let mut c = nchild[i]
+    while c >= 0 { lo_collect_len_nodes(c, xs, slot)
+        c = nnext[c] }
+}
+
+// Hoist len(xs) for up to four arrays or strings the loop
+// neither assigns nor rebinds, when it contains no call
+// but len: nothing can resize them, so the length is the
+// one the preheader reads, on a zero-trip loop too.
+// Returns the slot for focus, or 0.
+fn lo_hoist_lens(cond: int, body: int, focus: string) -> int {
+    if lo_has_call != 0 {
+        return 0 }
+    lo_len_n = 0
+    lo_visits = 0
+    if cond >= 0 { lo_collect_len_names(cond) }
+    lo_collect_len_names(body)
+    let mut focus_slot = 0
+    let mut i = 0
+    while i < lo_len_n {
+        let xs = lo_len_names[i]
+        let id = lo_safe_id(xs)
+        if id != 0 && lo_name_seen(xs) == 0 &&
+           (ident_kind(id) == 2 ||
+            is_array_kind(ident_kind(id))) {
+            if expr_native(lo_len_nodes[i]) != 1 {
+                fail_native("len type")
+            }
+            let slot = save_result()
+            if xs == focus { focus_slot = slot }
+            lo_visits = 0
+            lo_len_added = 0
+            if cond >= 0 {
+                lo_collect_len_nodes(cond, xs, slot)
+            }
+            lo_collect_len_nodes(body, xs, slot)
+        }
+        i += 1
+    }
+    return focus_slot
+}
+
+fn lo_count_pattern_writes(i: int, var: string) -> int {
+    if i < 0 {
+        return 0 }
+    let mut n = 0
+    if nkind[i] == "ident" && ntext[i] == var {
+        n = 1 }
+    let mut c = nchild[i]
+    while c >= 0 {
+        n += lo_count_pattern_writes(c, var)
+        c = nnext[c]
+    }
+    return n
+}
+
+// Every write or binding of var in the subtree, budgeted
+// like the other scans; over budget the count is past
+// any threshold the caller accepts.
+fn lo_count_var_writes(i: int, var: string) -> int {
+    if i < 0 {
+        return 0 }
+    lo_visits += 1
+    if lo_visits > 4000 {
+        return 100 }
+    let k = nkind[i]
+    let mut n = 0
+    if (k == "let" || k == "for" || k == "param") &&
+       ntext[i] == var {
+        n += 1
+    } else if k == "arm" {
+        n += lo_count_pattern_writes(nchild[i], var)
+    } else if k == "bin" {
+        let op = ntext[i]
+        if (op == "=" || op == "+=" || op == "-=" ||
+            op == "*=" || op == "/=" || op == "%=" ||
+            op == "&=" || op == "|=" || op == "^=" ||
+            op == "<<=" || op == ">>=") &&
+           nkind[nchild[i]] == "ident" &&
+           ntext[nchild[i]] == var {
+            n += 1
+        }
+    }
+    let mut c = nchild[i]
+    while c >= 0 {
+        n += lo_count_var_writes(c, var)
+        c = nnext[c]
+    }
+    return n
+}
+
+// The body's last statement is var += 1 or var = var + 1,
+// so every access above it runs with the counter the
+// condition admitted, and continue, which skips it,
+// rechecks the condition with the counter unchanged.
+fn lo_final_increment(body: int, var: string) -> int {
+    if nkind[body] != "block" {
+        return 0 }
+    let mut stmt = nchild[body]
+    if stmt < 0 {
+        return 0 }
+    while nnext[stmt] >= 0 { stmt = nnext[stmt] }
+    if nkind[stmt] != "expr" {
+        return 0 }
+    let e = nchild[stmt]
+    if nkind[e] != "bin" {
+        return 0 }
+    let a = nchild[e]
+    let b = nnext[a]
+    if nkind[a] != "ident" || ntext[a] != var {
+        return 0 }
+    if ntext[e] == "+=" {
+        if const_kind(b) == 1 && const_value(b) == 1 {
+            return 1 }
+        return 0
+    }
+    if ntext[e] != "=" || nkind[b] != "bin" ||
+       ntext[b] != "+" {
+        return 0 }
+    let x = nchild[b]
+    let y = nnext[x]
+    if nkind[x] == "ident" && ntext[x] == var &&
+       const_kind(y) == 1 && const_value(y) == 1 {
+        return 1
+    }
+    if nkind[y] == "ident" && ntext[y] == var &&
+       const_kind(x) == 1 && const_value(x) == 1 {
+        return 1
+    }
+    return 0
 }
 
 fn lo_scan_reset() {
@@ -7461,12 +7853,121 @@ fn lo_scan_reset() {
     lo_sr_n = 0
 }
 
+// A continue that targets this loop, not a nested one:
+// strength reduction steps its accumulators at loop_next,
+// which a continue also reaches, while the counter's own
+// final increment is skipped by that same continue, so
+// the two would drift apart. Nested loops own their
+// continues and do not count.
+fn lo_has_continue(i: int) -> int {
+    if i < 0 {
+        return 0 }
+    let k = nkind[i]
+    if k == "continue" {
+        return 1 }
+    if k == "for" || k == "while" || k == "lambda" ||
+       k == "fn" {
+        return 0 }
+    let mut c = nchild[i]
+    while c >= 0 {
+        if lo_has_continue(c) == 1 {
+            return 1 }
+        c = nnext[c]
+    }
+    return 0
+}
+
 fn lo_setup_while(cond: int, body: int) {
+    let init_ok = lo_while_init_ok
+    let init_name = lo_while_init_name
+    let init_val = lo_while_init_val
+    lo_while_init_ok = 0
     lo_scan_reset()
     lo_scan(cond)
     lo_scan(body)
     if lo_visits > 4000 || lo_names_full == 1 {
         return }
+    // Canonical counter loop: a constant start the block
+    // lowering recorded, i < len(xs) + h (or the <= and
+    // reversed spellings, folded into h), and the final
+    // increment as the counter's only write.
+    let mut bc_xs = ""
+    let mut bc_h = 0
+    let mut bound_node = -1
+    let mut bound_h = 0
+    if init_ok == 1 && lo_has_call == 0 &&
+       nkind[cond] == "bin" {
+        let a = nchild[cond]
+        let b = nnext[a]
+        let op = ntext[cond]
+        let mut ok = 0
+        if (op == "<" || op == "<=") &&
+           nkind[a] == "ident" && ntext[a] == init_name &&
+           lo_parse_len_bound(b) == 1 {
+            bound_node = b
+            bound_h = lo_bound_h
+            bc_h = lo_bound_h
+            if op == "<=" { bc_h += 1 }
+            ok = 1
+        } else if (op == ">" || op == ">=") &&
+                  nkind[b] == "ident" &&
+                  ntext[b] == init_name &&
+                  lo_parse_len_bound(a) == 1 {
+            bound_node = a
+            bound_h = lo_bound_h
+            bc_h = lo_bound_h
+            if op == ">=" { bc_h += 1 }
+            ok = 1
+        }
+        if ok == 1 {
+            let var_id = lo_safe_id(init_name)
+            lo_visits = 0
+            if var_id == 0 || ident_kind(var_id) != 1 ||
+               lo_final_increment(body, init_name) == 0 ||
+               lo_count_var_writes(body, init_name) != 1 {
+                bc_xs = ""
+            } else {
+                bc_xs = lo_bound_xs
+            }
+        }
+    }
+    let len_slot = lo_hoist_lens(cond, body, bc_xs)
+    if bc_xs != "" {
+        lo_try_bc(body, bc_xs, init_name, init_val, bc_h)
+        // The condition's bound is the hoisted length plus
+        // its constant; map the whole bound node to that
+        // slot so the condition is one load and compare.
+        if len_slot != 0 && bound_h != 0 &&
+           lo_lookup(bound_node) == 0 {
+            emit_mov_load_rbp(rax, len_slot)
+            emit_alu_imm32(0, rax, bound_h)
+            lo_table_add(bound_node, save_result())
+        }
+    }
+    // Strength reduction for a canonical counter loop:
+    // a constant start, the final increment as the
+    // counter's only write, and no continue of this loop
+    // (see lo_has_continue), so stepping the i * C
+    // accumulators at loop_next tracks the counter
+    // exactly, break included: a break above the final
+    // increment skips both. A global counter plus a call
+    // could be rewritten by the callee, so that pairing
+    // keeps the ordinary multiply.
+    if init_ok == 1 && lo_final_increment(body, init_name) == 1 {
+        let var_id = lo_safe_id(init_name)
+        lo_visits = 0
+        if var_id != 0 && ident_kind(var_id) == 1 &&
+           !(var_id < 0 && lo_has_call == 1) &&
+           lo_count_var_writes(body, init_name) == 1 &&
+           lo_has_continue(body) == 0 {
+            lo_visits = 0
+            lo_collect_sr(body, init_name)
+            if lo_sr_n > 0 {
+                load_ident(rax, var_id)
+                lo_emit_sr(0, save_result())
+            }
+        }
+    }
     lo_visits = 0
     lo_collect(body)
     lo_emit_hoists()
@@ -7485,25 +7986,15 @@ fn lo_setup_for(i: int, a: int, range: int,
         lo_visits = 0
         lo_collect_sr(body, var)
         lo_emit_sr(index_reg, index_slot)
-        // Bounds-check elimination for lo..len(xs).
+        // Bounds-check elimination for lo..len(xs) + h.
         let lo = nchild[a]
         let hi = nnext[lo]
-        if const_kind(lo) == 1 && const_value(lo) >= 0 &&
-           nkind[hi] == "call" && lo_has_call == 0 {
-            let callee = nchild[hi]
-            let argn = nnext[callee]
-            if nkind[callee] == "ident" &&
-               ntext[callee] == "len" && argn >= 0 &&
-               nnext[argn] < 0 && nkind[argn] == "ident" &&
-               lo_name_seen(ntext[argn]) == 0 {
-                let id = lo_safe_id(ntext[argn])
-                if id != 0 &&
-                   (ident_kind(id) == 3 ||
-                    ident_kind(id) == 4) {
-                    lo_visits = 0
-                    lo_collect_bc(body, ntext[argn], var)
-                }
-            }
+        if const_kind(lo) == 1 &&
+           const_value(lo) >= -1000000 &&
+           const_value(lo) <= 1000000000 &&
+           lo_parse_len_bound(hi) == 1 {
+            lo_try_bc(body, lo_bound_xs, var,
+                      const_value(lo), lo_bound_h)
         }
     }
     // Adding the loop variable can itself overflow a table
@@ -7514,6 +8005,7 @@ fn lo_setup_for(i: int, a: int, range: int,
     lo_name_add(var)
     if lo_names_full == 1 {
         return }
+    lo_hoist_lens(-1, body, "")
     lo_visits = 0
     lo_collect(body)
     lo_emit_hoists()
@@ -7695,9 +8187,264 @@ fn simd_try(i: int) -> int {
     return 0
 }
 
+// The while spelling of the same reductions:
+//   let mut j = 0
+//   while j < bound { s += xs[j]; j += 1 }
+// and the dot form, with <= and the reversed comparisons
+// folded in. The bound is a pure expression (a constant, an
+// int binding other than the counter and accumulator, a
+// len, or one of those plus or minus a small constant), so
+// evaluating it once cannot be observed, and nothing in the
+// two-statement body can resize an array, through an alias
+// or otherwise: there is no call and no other write. The
+// end of the walk is not provably inside the arrays the
+// way len(xs) is, so a runtime guard compares it against
+// each length first; past either length the ordinary loop
+// runs instead, traps and partial accumulation included,
+// exactly as written. Inside the guard the helper walks
+// start..end and the counter is left where the scalar loop
+// would leave it: the end when it ran, the start when the
+// condition was false at entry. Returns the fallback label
+// when the guard and helper were emitted, else 0 with
+// nothing emitted; loop_native lays the scalar loop down
+// at that label and the join at simd_while_done.
+
+fn simd_mutable(id: int) -> int {
+    if id > 0 && local_mut[id] == 0 {
+        return 0 }
+    if id < 0 && global_mut[-id] == 0 {
+        return 0 }
+    return 1
+}
+
+fn simd_bound_atom(i: int, var: string, acc: string) -> int {
+    if const_kind(i) == 1 {
+        return 1 }
+    if nkind[i] == "ident" {
+        if ntext[i] == var || ntext[i] == acc {
+            return 0 }
+        let id = lo_safe_id(ntext[i])
+        if id == 0 || ident_kind(id) != 1 {
+            return 0 }
+        return 1
+    }
+    let xs = lo_len_call_xs(i)
+    if xs != "" && xs != var && xs != acc {
+        let id = lo_safe_id(xs)
+        if id != 0 && (ident_kind(id) == 2 ||
+                       is_array_kind(ident_kind(id))) {
+            return 1
+        }
+    }
+    return 0
+}
+
+fn simd_bound_ok(i: int, var: string, acc: string) -> int {
+    if simd_bound_atom(i, var, acc) == 1 {
+        return 1 }
+    if nkind[i] != "bin" {
+        return 0 }
+    let a = nchild[i]
+    let b = nnext[a]
+    if ntext[i] == "+" {
+        if simd_bound_atom(a, var, acc) == 1 &&
+           lo_small_const(b) == 1 {
+            return 1 }
+        if simd_bound_atom(b, var, acc) == 1 &&
+           lo_small_const(a) == 1 {
+            return 1 }
+    } else if ntext[i] == "-" {
+        if simd_bound_atom(a, var, acc) == 1 &&
+           lo_small_const(b) == 1 {
+            return 1 }
+    }
+    return 0
+}
+
+fn simd_try_while(i: int) -> int {
+    if lo_while_init_ok == 0 {
+        return 0 }
+    let var = lo_while_init_name
+    let start = lo_while_init_val
+    if start > 268435455 {
+        return 0 }
+    let var_id = lo_safe_id(var)
+    if var_id == 0 || ident_kind(var_id) != 1 ||
+       simd_mutable(var_id) == 0 {
+        return 0
+    }
+    let cond = nchild[i]
+    let body = nnext[cond]
+    if nkind[cond] != "bin" || nkind[body] != "block" {
+        return 0 }
+    let ca = nchild[cond]
+    let cb = nnext[ca]
+    let op = ntext[cond]
+    let mut bound = -1
+    let mut incl = 0
+    if (op == "<" || op == "<=") &&
+       nkind[ca] == "ident" && ntext[ca] == var {
+        bound = cb
+        if op == "<=" { incl = 1 }
+    } else if (op == ">" || op == ">=") &&
+              nkind[cb] == "ident" && ntext[cb] == var {
+        bound = ca
+        if op == ">=" { incl = 1 }
+    } else {
+        return 0
+    }
+    let stmt = nchild[body]
+    if stmt < 0 || nkind[stmt] != "expr" {
+        return 0 }
+    let inc_stmt = nnext[stmt]
+    if inc_stmt < 0 || nnext[inc_stmt] >= 0 ||
+       lo_final_increment(body, var) == 0 {
+        return 0
+    }
+    let e = nchild[stmt]
+    if nkind[e] != "bin" {
+        return 0 }
+    let lhs = nchild[e]
+    if nkind[lhs] != "ident" || ntext[lhs] == var {
+        return 0 }
+    let acc = ntext[lhs]
+    let s_id = lo_safe_id(acc)
+    if s_id == 0 || ident_kind(s_id) != 1 ||
+       simd_mutable(s_id) == 0 {
+        return 0
+    }
+    let mut rhs = nnext[lhs]
+    if ntext[e] == "=" {
+        if nkind[rhs] != "bin" || ntext[rhs] != "+" {
+            return 0 }
+        let first = nchild[rhs]
+        let second = nnext[first]
+        if nkind[first] == "ident" &&
+           ntext[first] == acc {
+            rhs = second
+        } else if nkind[second] == "ident" &&
+                  ntext[second] == acc {
+            rhs = first
+        } else {
+            return 0
+        }
+    } else if ntext[e] != "+=" {
+        return 0
+    }
+    let mut xs_node = simd_index_array(rhs, var)
+    let mut ys_node = -1
+    if xs_node < 0 {
+        if nkind[rhs] != "bin" || ntext[rhs] != "*" {
+            return 0 }
+        xs_node = simd_index_array(nchild[rhs], var)
+        ys_node = simd_index_array(nnext[nchild[rhs]], var)
+        if xs_node < 0 || ys_node < 0 {
+            return 0 }
+    }
+    if ntext[xs_node] == acc || ntext[xs_node] == var {
+        return 0 }
+    let xs_id = simd_array_id(xs_node)
+    if xs_id == 0 {
+        return 0 }
+    let mut ys_id = 0
+    if ys_node >= 0 {
+        if ntext[ys_node] == acc || ntext[ys_node] == var {
+            return 0 }
+        ys_id = simd_array_id(ys_node)
+        if ys_id == 0 {
+            return 0 }
+    }
+    if simd_bound_ok(bound, var, acc) == 0 {
+        return 0 }
+    // Everything validated; emit the guard, the helper
+    // call and the counter's final value, then jump over
+    // the scalar fallback loop_native emits next.
+    let saved_slot = next_slot
+    if expr_native(bound) != 1 {
+        fail_native("while bound type") }
+    let bound_slot = save_result()
+    let fallback = label_new()
+    let done = label_new()
+    simd_while_done = done
+    // Guard: the end (bound, plus one when inclusive)
+    // must not pass either length. The inclusive form
+    // compares bound < len so bound + 1 is never formed
+    // at the largest int, where the scalar loop traps
+    // or wraps instead of finishing.
+    emit_mov_load_rbp(rax, bound_slot)
+    load_ident(rcx, xs_id)
+    emit_mov_load_mem(rcx, rcx, 0)
+    emit_cmp_rr(rax, rcx)
+    if incl == 1 { emit_jcc(13, fallback) }
+    else { emit_jcc(15, fallback) }
+    if ys_id != 0 {
+        emit_mov_load_rbp(rax, bound_slot)
+        load_ident(rcx, ys_id)
+        emit_mov_load_mem(rcx, rcx, 0)
+        emit_cmp_rr(rax, rcx)
+        if incl == 1 { emit_jcc(13, fallback) }
+        else { emit_jcc(15, fallback) }
+    }
+    if ys_id == 0 {
+        load_ident(rax, xs_id)
+        emit_mov_load_mem(rdi, rax, 16)
+        if start > 0 {
+            emit_lea_mem(rdi, rdi, start * 8) }
+        emit_mov_load_rbp(rsi, bound_slot)
+        if incl == 1 { emit_alu_imm32(0, rsi, 1) }
+        if start > 0 { emit_alu_imm32(5, rsi, start) }
+        load_ident(rdx, s_id)
+        emit_call(rt[133])
+    } else {
+        load_ident(rax, xs_id)
+        emit_mov_load_mem(rdi, rax, 16)
+        if start > 0 {
+            emit_lea_mem(rdi, rdi, start * 8) }
+        load_ident(rax, ys_id)
+        emit_mov_rr(r9, rax)
+        emit_mov_load_mem(rsi, rax, 16)
+        if start > 0 {
+            emit_lea_mem(rsi, rsi, start * 8) }
+        emit_mov_load_mem(rcx, rax, 0)
+        emit_mov_load_rbp(rdx, bound_slot)
+        if incl == 1 { emit_alu_imm32(0, rdx, 1) }
+        if start > 0 { emit_alu_imm32(5, rdx, start) }
+        load_ident(r8, s_id)
+        emit_call(rt[134])
+    }
+    store_ident(s_id)
+    // The counter ends at the end of the walk when the
+    // loop ran, and stays at the start when it did not.
+    emit_mov_load_rbp(rax, bound_slot)
+    if incl == 1 { emit_alu_imm32(0, rax, 1) }
+    emit_alu_imm32(7, rax, start)
+    let keep = label_new()
+    emit_jcc(15, keep)
+    emit_mov_imm32(rax, start)
+    label_define(keep)
+    store_ident(var_id)
+    emit_jmp(done)
+    simd_needed = 1
+    rt_used[106] = 1
+    rt_used[20] = 1
+    next_slot = saved_slot
+    return fallback
+}
+
 fn loop_native(i: int) {
     if nkind[i] == "for" && simd_try(i) == 1 {
         return }
+    if nkind[i] == "while" && simd_while_fallback == 0 {
+        let fb = simd_try_while(i)
+        if fb > 0 {
+            label_define(fb)
+            simd_while_fallback = 1
+            loop_native(i)
+            simd_while_fallback = 0
+            label_define(simd_while_done)
+            return
+        }
+    }
     let saved = live
     let mut saved_slot = next_slot
     let end_saved = loop_end
@@ -7825,6 +8572,9 @@ fn loop_native(i: int) {
     stmt_native(nnext[a])
     loop_defer_base = saved_base
     label_define(loop_next)
+    if nkind[i] == "while" && sr_count > sr_saved {
+        lo_step_sr(sr_saved)
+    }
     if nkind[i] == "for" {
         lo_step_sr(sr_saved)
         if index_reg != 0 { emit_inc_rr(index_reg) }
@@ -7990,6 +8740,39 @@ fn expand_defers_native(base: int) {
     }
 }
 
+// Record a constant counter start immediately before a
+// while loop in the same block, for the canonical-loop
+// bounds proof in lo_setup_while, which consumes and
+// clears it. Anything between the start and the loop, or
+// a start that is not a plain constant, records nothing.
+fn lo_note_while_init(prev: int, cur: int) {
+    lo_while_init_ok = 0
+    if prev < 0 || nkind[cur] != "while" {
+        return }
+    let mut name = ""
+    let mut val_node = -1
+    if nkind[prev] == "let" && nflag[prev] == 1 {
+        name = ntext[prev]
+        val_node = nchild[prev]
+    } else if nkind[prev] == "expr" {
+        let e = nchild[prev]
+        if nkind[e] == "bin" && ntext[e] == "=" &&
+           nkind[nchild[e]] == "ident" {
+            name = ntext[nchild[e]]
+            val_node = nnext[nchild[e]]
+        }
+    }
+    if name == "" || val_node < 0 ||
+       const_kind(val_node) != 1 {
+        return }
+    let v = const_value(val_node)
+    if v < 0 || v > 1000000000 {
+        return }
+    lo_while_init_name = name
+    lo_while_init_val = v
+    lo_while_init_ok = 1
+}
+
 fn stmt_native(i: int) {
     let k = nkind[i]
     let a = nchild[i]
@@ -8003,6 +8786,7 @@ fn stmt_native(i: int) {
         cur_block_saved = saved
         cur_block_depth = saved_block_depth + 1
         let mut c = a
+        let mut prev = -1
         while c >= 0 {
             if defer_expand_depth == 0 && c < len(ra_block_pos) &&
                ra_block_gen[c] == ra_gen {
@@ -8010,7 +8794,10 @@ fn stmt_native(i: int) {
             } else {
                 cur_stmt_pos = -1
             }
+            lo_note_while_init(prev, c)
             stmt_native(c)
+            lo_while_init_ok = 0
+            prev = c
             c = nnext[c]
         }
         cur_block_saved = saved_block_saved

@@ -102,6 +102,7 @@ pass	tests/native.ache	PASS native constant folding keeps trap order (proc_run)
 pass	tests/native.ache	PASS native loop hoisting sees bitwise compound assignment (proc_run)
 pass	tests/native.ache	PASS native constant division by the smallest int (proc_run)
 pass	tests/native.ache	PASS native loop optimizer name table overflow abandons transform (proc_run)
+pass	tests/native.ache	PASS native loop bounds elimination offsets and while counters (proc_run)
 pass	tests/native.ache	PASS native split KMP scan (proc_run)
 pass	tests/native.ache	PASS native constant folding keeps rejections (proc_run)
 pass	tests/native.ache	PASS native float compound assignment promotion (proc_run)
@@ -273,6 +274,8 @@ pass	tests/native.ache	PASS native scoped arena (proc_run)
 pass	tests/native.ache	PASS native arena reuse after reset (proc_run)
 pass	tests/native.ache	PASS native simd dot short-array trap (proc_run)
 pass	tests/native.ache	PASS native simd dead function and huge start (proc_run)
+pass	tests/native.ache	PASS native simd while reductions and guarded fallback (proc_run)
+pass	tests/native.ache	PASS native loop strength reduction while counters (proc_run)
 pass	tests/native.ache	PASS seed build output mode under umask (proc_run)
 pass	tests/native.ache	PASS native CLI output mode under umask (proc_run)
 pass	tests/native.ache	PASS native rlimit_get/rlimit_set (proc_run)
@@ -341,8 +344,8 @@ count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	5	^[[:space:]]*check_emit_one\(
 count	tests/native.ache	352	^[[:space:]]*seed_reject\(
 count	tests/native.ache	25	^[[:space:]]*subset_reject\(
-count	tests/native.ache	194	^[[:space:]]*probe_out\(
-count	tests/native.ache	197	^[[:space:]]*probe_err\(
+count	tests/native.ache	204	^[[:space:]]*probe_out\(
+count	tests/native.ache	207	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
