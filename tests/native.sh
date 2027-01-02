@@ -6315,6 +6315,95 @@ fn main() {
 EOF
 run_probe frameless
 echo "PASS native frameless function probes"
+# Identifier load/store shortcuts: a plain identifier operand
+# loads straight into the combine registers and an identifier
+# destination stores directly, with a compound assignment's old
+# value loaded after a pure right side instead of spilled before
+# it. The probe pins the semantics those shortcuts must not
+# move: a call or assignment on the right still sees the old
+# value snapshot, a right identifier still reads after the left
+# side ran, strings, globals, float promotion, bool equality
+# and the bitwise/shift compounds behave, and struct/enum
+# copies still copy.
+cat >locals.ache <<'EOF'
+let mut g = 10
+let mut gs = "g"
+fn bump() -> int { g += 5 return g }
+fn side() -> string { gs += "!" return "s" }
+struct P { x: int, y: int }
+enum E { A(int), B }
+let mut ge = E.A(1)
+fn swap_e() -> E { ge = E.A(2) return E.A(2) }
+fn main() {
+    let mut x = 1
+    x += bump()
+    print(x)
+    print(g)
+    print(g + bump())
+    print(g)
+    g = g + 1
+    g += g
+    print(g)
+    print(bump() + g)
+    let mut a = 3
+    print(a + (a = 10))
+    a += (a = 100)
+    print(a)
+    print(a * a)
+    a += a * 2 + 1
+    print(a)
+    let mut s = "a"
+    s += "b" + s
+    print(s)
+    s = s + side()
+    print(s)
+    print(gs)
+    print(s == s)
+    gs += side()
+    print(gs)
+    let mut p = P(1, 2)
+    let mut q = p
+    q.x = 99
+    print(p.x)
+    p = p
+    p.y = 7
+    print(p.y)
+    print(ge == swap_e())
+    print(ge == ge)
+    let mut total = 0
+    let mut i = 1
+    while i <= 100 { total += i i += 1 }
+    print(total)
+    let mut f = 1.5
+    let two = 2
+    print(f + two)
+    print(two * f)
+    f += 1
+    f *= two
+    print(f)
+    let mut flag = true
+    let other = false
+    print(flag == other)
+    print(flag != flag)
+    flag = other
+    print(flag)
+    let mut bits = 12
+    bits &= 10
+    bits |= 3
+    bits ^= 5
+    bits <<= 2
+    bits >>= 1
+    print(bits)
+    print(bits & bits)
+    print(bits << 1)
+    let mut n = 7
+    n %= 4
+    n /= 2
+    print(n)
+}
+EOF
+run_probe locals
+echo "PASS native identifier load/store shortcuts"
 # Float compound assignment promotes an int right side, as the
 # checker rules it, on locals and struct fields alike.
 cat >floatcompound.ache <<'EOF'

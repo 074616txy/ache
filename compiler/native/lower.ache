@@ -1802,6 +1802,65 @@ fn emit_field_address(a: int) {
     emit_lea_mem(rax, rax, field_offset(a))
 }
 
+// A pure expression reads bindings and literals only: the
+// allowlist below is the whole rule, so a call, assignment,
+// index, field, match, array literal, range or constructor is
+// impure by omission and evaluating a pure tree cannot change
+// any binding or heap object. It may still trap (division,
+// shifts) or allocate (string concatenation); neither is
+// observable against a deferred load of a scalar or string
+// binding, whose value the pure side cannot have changed. That
+// is the whole invalidation rule for the load/store shortcuts in
+// bin_native: nothing is cached across a node, a deferred load
+// crosses only a pure subtree, and every other shape keeps the
+// spill-and-reload order, so calls, branches and labels need no
+// invalidation at all.
+fn pure_expr(i: int) -> int {
+    let k = nkind[i]
+    if k == "int" || k == "float" || k == "bool" ||
+       k == "string" || k == "ident" { return 1 }
+    if k == "un" { return pure_expr(nchild[i]) }
+    if k == "bin" {
+        let op = ntext[i]
+        if op != "+" && op != "-" && op != "*" && op != "/" &&
+           op != "%" && op != "<<" && op != ">>" && op != "&" &&
+           op != "|" && op != "^" && op != "==" && op != "!=" &&
+           op != "<" && op != "<=" && op != ">" && op != ">=" &&
+           op != "&&" && op != "||" { return 0 }
+        if pure_expr(nchild[i]) == 0 { return 0 }
+        return pure_expr(nnext[nchild[i]])
+    }
+    return 0
+}
+
+// The kinds combine() takes in registers without a snapshot
+// copy: int, string, bool and float. Arrays, maps, structs and
+// enums keep the general path.
+fn scalar_kind(k: int) -> bool {
+    return k == 1 || k == 2 || k == 6 || k == 8
+}
+
+// native_find ids: positive is a local index, negative a global.
+fn ident_kind(id: int) -> int {
+    if id > 0 { return local_k[id] }
+    return global_k[-id]
+}
+
+fn load_ident(reg: int, id: int) {
+    if id > 0 { emit_mov_load_rbp(reg, local_slots[id]) }
+    else { emit_mov_load_rip_add(reg, rt[0], 64 - 8 * id) }
+}
+
+// Store rax into the binding. An identifier destination is known
+// at compile time, so no address is materialized, spilled and
+// reloaded around the right side; the store itself still happens
+// after the right side and after any deep copy, exactly as the
+// through-pointer store did, and rax keeps the assigned value.
+fn store_ident(id: int) {
+    if id > 0 { emit_mov_store_rbp(local_slots[id], rax) }
+    else { emit_mov_store_rip_add(rax, rt[0], 64 - 8 * id) }
+}
+
 fn bin_native(i: int) -> int {
     let a = nchild[i]
     let b = nnext[a]
@@ -1809,7 +1868,8 @@ fn bin_native(i: int) -> int {
     if op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" ||
        op == "&=" || op == "|=" || op == "^=" || op == "<<=" || op == ">>=" {
         let mut k = 1
-        let mut dest = 0
+        let mut dest_id = 0
+        let mut defer_old = 0
         let mut arr = 0
         let mut idx = 0
         let mut old = 0
@@ -1856,18 +1916,20 @@ fn bin_native(i: int) -> int {
                 fail_native("cannot assign a mutable alias of an " +
                             "immutable value to '" + ntext[a] + "'")
             }
-            let v = native_find(ntext[a])
-            if v > 0 {
-                emit_lea_rbp(rax, local_slots[v])
-                k = local_k[v]
-            } else {
-                emit_lea_rip_add(rax, rt[0], 64 - 8 * v)
-                k = global_k[-v]
-            }
-            dest = save_result()
+            dest_id = native_find(ntext[a])
+            k = ident_kind(dest_id)
             if op != "=" {
-                emit_mov_load_mem(rax, rax, 0)
-                old = save_result()
+                // A pure right side cannot change the old value,
+                // so its load defers until after the right side
+                // and needs no spill slot; a trap on the right
+                // still leaves the binding untouched either way.
+                // Any other right side snapshots the old value
+                // first, as before.
+                if pure_expr(b) == 1 { defer_old = 1 }
+                else {
+                    load_ident(rax, dest_id)
+                    old = save_result()
+                }
             }
         } else { fail_native("assignment target") }
         if op != "=" && k != 1 && k != 2 && k != 8 {
@@ -1890,7 +1952,8 @@ fn bin_native(i: int) -> int {
         }
         if op != "=" {
             emit_mov_rr(rsi, rax)
-            emit_mov_load_rbp(rdi, old)
+            if defer_old == 1 { load_ident(rdi, dest_id) }
+            else { emit_mov_load_rbp(rdi, old) }
             if op == "<<=" { combine("<<", k, k) }
             else if op == ">>=" { combine(">>", k, k) }
             else { combine(slice(op, 0, 1), k, k) }
@@ -1910,13 +1973,12 @@ fn bin_native(i: int) -> int {
             emit_mov_store_mem(rax, 0, rcx)
             emit_mov_rr(rax, rcx)
         } else {
-            emit_mov_load_rbp(rcx, dest)
-            emit_mov_store_mem(rcx, 0, rax)
+            store_ident(dest_id)
         }
         return k
     }
-    let left = expr_native(a)
     if op == "&&" || op == "||" {
+        let left = expr_native(a)
         if left != 6 { fail_native("logical operand type") }
         let end = label_new()
         emit_test_rr(rax, rax)
@@ -1925,10 +1987,56 @@ fn bin_native(i: int) -> int {
         label_define(end)
         return 6
     }
+    // Scalar and string operands that are plain identifiers load
+    // straight into the combine registers instead of spilling
+    // the left value to a fresh slot and reloading it. A left
+    // identifier defers its load past a pure right side, which
+    // cannot have changed it; a right identifier loads after the
+    // left side, in the original order, whatever the left side
+    // did. Struct and enum operands keep the general path, so
+    // the enum snapshot copy and every rejection stay as they
+    // were, in the same order, and combine() still validates
+    // the kind pair (float promotion, bool equality, string
+    // operators) exactly as on the general path.
+    if nkind[a] == "ident" && ntext[a] != "None" &&
+       name_is_var(ntext[a]) {
+        let lid = native_find(ntext[a])
+        let lk = ident_kind(lid)
+        if scalar_kind(lk) {
+            if nkind[b] == "ident" && ntext[b] != "None" &&
+               name_is_var(ntext[b]) {
+                let rid = native_find(ntext[b])
+                let rk = ident_kind(rid)
+                if scalar_kind(rk) {
+                    load_ident(rdi, lid)
+                    if rid == lid { emit_mov_rr(rsi, rdi) }
+                    else { load_ident(rsi, rid) }
+                    return combine(op, lk, rk)
+                }
+            }
+            if pure_expr(b) == 1 {
+                let rk = expr_native(b)
+                emit_mov_rr(rsi, rax)
+                load_ident(rdi, lid)
+                return combine(op, lk, rk)
+            }
+        }
+    }
+    let left = expr_native(a)
     if left >= 100000 && (op == "==" || op == "!=") {
         // Snapshot the left enum before the right side runs:
         // it may reassign the variable the left side came from.
         emit_copy_value(left)
+    }
+    if scalar_kind(left) && nkind[b] == "ident" &&
+       ntext[b] != "None" && name_is_var(ntext[b]) {
+        let rid = native_find(ntext[b])
+        let rk = ident_kind(rid)
+        if scalar_kind(rk) {
+            emit_mov_rr(rdi, rax)
+            load_ident(rsi, rid)
+            return combine(op, left, rk)
+        }
     }
     let slot = save_result()
     let right = expr_native(b)
