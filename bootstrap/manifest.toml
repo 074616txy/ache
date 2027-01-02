@@ -43,4 +43,4 @@ minimum_direct_rev = "e3dc4b3cdbe805954825c85c24012169a28b8580"
 # must still reach the compiler stage0 builds.
 stage0_file = "bootstrap/ache-linux-x86_64"
 stage0_sha256 = "12ab35487508168813502d87b193e6a2c19584d5a12e9a5f37a39ff9c9d1d3a2"
-stage0_source_rev = "44f73d297d5aa2837c96468f4c6bee4ef41100ec"
+stage0_source_rev = "ee96bb5fca732b5df8cd468bd721398b0af61527"
