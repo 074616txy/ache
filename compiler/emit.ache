@@ -2281,6 +2281,26 @@ fn arena_expr_mentions_old(idx: int, depth: int) -> bool {
     return false
 }
 
+// Whether an initializer contains a copy() anywhere: a match
+// or call wrapping copy still hands back a value whose nested
+// containers alias the copied storage.
+fn arena_expr_has_copy(idx: int, depth: int) -> bool {
+    if idx < 0 || depth > 64 {
+        return false
+    }
+    if arena_is_call(idx, "copy") {
+        return true
+    }
+    let mut c = nchild[idx]
+    while c >= 0 {
+        if arena_expr_has_copy(c, depth + 1) {
+            return true
+        }
+        c = nnext[c]
+    }
+    return false
+}
+
 fn arena_record_alias(sym: int, init: int) {
     arena_clear_alias(sym)
     if sym <= 0 || init < 0 {
@@ -2303,6 +2323,15 @@ fn arena_record_alias(sym: int, init: int) {
         return
     }
     if arena_depth == 0 {
+        // A wrapped copy (match/call/array around copy(...))
+        // aliases nested storage just like a bare one; without
+        // a live mark here, provenance is the caller's, so
+        // record it the same way.
+        if arena_ptr_ty(sym_ty[sym]) &&
+           arena_expr_has_copy(init, 0) {
+            push(arena_alias_sym, sym)
+            push(arena_alias_of, -3)
+        }
         return
     }
     if !arena_ptr_ty(sym_ty[sym]) {
@@ -2354,6 +2383,13 @@ fn arena_check_store(root: int, ty: int, rhs: int,
     }
     if !arena_ptr_ty(ty) {
         return
+    }
+    // A place store through a shallow copy writes into the
+    // copied value's nested storage, which may predate a
+    // caller's mark: the same escape the mutate check records
+    // for push/map_set, reached through c.xs[0] = ... instead.
+    if place && arena_alias_target(local_find(name)) == -3 {
+        arena_record_direct()
     }
     if arena_depth > 0 && arena_pre_mark(name) {
         check_node = root
