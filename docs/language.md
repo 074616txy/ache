@@ -362,7 +362,7 @@ ache
 
 ## Builtins
 
-There are 124 builtin functions. Their names are reserved: you
+There are 127 builtin functions. Their names are reserved: you
 cannot declare a function, variable, field, or variant with one
 of these names. Signatures below use `[int]` and `[string]` for
 the two array types and `map` for the string-to-int map.
@@ -468,6 +468,65 @@ Files, paths, environment, time:
   weaker fallback
 - `now_ms() -> int`, `monotonic_ms() -> int`,
   `sleep_ms(n: int)`
+
+Memory (scoped arena):
+
+- `arena_mark() -> int` -- take a mark; bind it directly:
+  `let m = arena_mark()`. The value is opaque and differs
+  between backends; do not depend on it.
+- `arena_reset(m)` -- reclaim everything allocated since the
+  mark. The mark must be the innermost live one and must be
+  reset in the same block where it was bound.
+- `arena_promote(s: string) -> string` -- copy a string into
+  permanent storage a reset cannot reclaim. This is the one
+  way a string outlives a reset; arrays, maps, and structs
+  cannot be promoted.
+
+Allocation is otherwise never freed, so a long-running loop
+that allocates grows memory without bound. Marking and
+resetting inside the loop body recycles each iteration's
+allocations instead. The checker is conservative about
+escapes: while a mark is live, a string, array, map, struct,
+or enum value cannot be stored into a binding declared before
+the mark, into a global, or into an older container (pushing
+into an older array, or using a fresh string as a key in an
+older map, is rejected), cannot be returned, and cannot be
+captured by a lambda. Bindings declared after the mark are
+dead after the reset and using one is rejected. Float
+conversion (`parse_float`, `str_float`, printing a float) is
+also rejected while a mark is live. Scalar values are
+unaffected. If a program uses the arena anywhere, storing a
+pointer-like value into a global or mutating a global
+container is rejected everywhere unless the value is
+`arena_promote(...)` -- that is what stops a callee from
+escaping a region value into a global. These rules reject
+some safe programs; that is deliberate, and `arena_promote`
+is the escape hatch for strings.
+
+```ache
+fn main() {
+    let mut keep = ""
+    let mut total = 0
+    let mut i = 0
+    while i < 100 {
+        let m = arena_mark()
+        let buf = repeat("x", 4096)
+        total += byte_at(buf, 4095)
+        if i == 42 {
+            keep = arena_promote("kept-" + str(i))
+        }
+        arena_reset(m)
+        i += 1
+    }
+    print(keep)
+    print(total)
+}
+```
+
+```text
+kept-42
+12000
+```
 
 Failure behavior differs by builtin, and it matters:
 `read_file` and `list_dir` trap with exit code 2 when the path
@@ -1018,9 +1077,12 @@ builder: nothing is ever freed).
   parameters, return values, struct fields, or enum payloads.
   Maps are string-to-int only. Enum payloads are a single
   scalar value.
-- Nothing is freed: strings, arrays, and arena contents live
-  until the process exits. Long-running loops that allocate
-  grow memory.
+- Nothing is freed except by `arena_reset`: strings, arrays,
+  and arena contents otherwise live until the process exits.
+  Long-running loops that allocate grow memory unless they
+  mark and reset per iteration (see the scoped-arena rules
+  under Builtins). There is no garbage collector, no generic
+  promote for containers, and no `region {}` syntax yet.
 - The C backend is the supported path: `ache emit-c` plus a C
   compiler. A native x86-64 backend exists in
   `compiler/native/`; it runs the full checker before
