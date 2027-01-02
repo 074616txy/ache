@@ -5465,13 +5465,9 @@ out=$("$T/ache-floatclass") || { echo "FAIL float classification (rc=$?)"; exit 
 0
 0
 1" ] || { echo "FAIL float classification"; "$T/ache-floatclass"; exit 1; }
-check_diff "$T/ache-floatclass.ache"
 reject "is_nan int arg" 'fn main() { print(is_nan(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "is_inf arity" 'fn main() { print(is_inf(1.0, 2.0)) }'
-check_diff "$T/ache-reject.ache"
 reject "is_finite redefinition" 'fn is_finite(x: float) -> bool { return true } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # floor/ceil round without libm: signed zero survives (ceil of a
 # negative fraction is -0), values at and past 2^52 are already
 # integral and pass through, nan/inf pass through, subnormals round
@@ -5498,13 +5494,9 @@ out=$("$T/ache-floorceil") || { echo "FAIL floor/ceil (rc=$?)"; exit 1; }
 1
 0.0
 -0.0" ] || { echo "FAIL floor/ceil"; "$T/ache-floorceil"; exit 1; }
-check_diff "$T/ache-floorceil.ache"
 reject "floor int arg" 'fn main() { print(floor(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "ceil arity" 'fn main() { print(ceil(1.0, 2.0)) }'
-check_diff "$T/ache-reject.ache"
 reject "floor redefinition" 'fn floor(x: float) -> float { return x } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # to_int/to_float are the explicit int<->float conversions: binary
 # operators promote, but arguments and returns do not, so a float
 # could not become an int at all. to_int truncates toward zero
@@ -5531,7 +5523,6 @@ printf 'fn half(x: float) -> int { return to_int(x / 2.0) }\nfn bump(x: int) -> 
 -9223372036854775808
 9007199254740992.0
 9007199254740992" ] || { echo "FAIL to_int/to_float"; "$T/ache-tointfloat"; exit 1; }
-check_diff "$T/ache-tointfloat.ache"
 # nan, inf and out-of-int64 values trap like parse_int's range
 # check instead of invoking C's undefined conversion; the first
 # double past the top of the range is 2^63 exactly
@@ -5542,19 +5533,12 @@ for bad_to_int in '0.0 / 0.0' '1.0 / 0.0' '-1.0 / 0.0' '9223372036854775808.0' '
     [ $rc -eq 1 ] && [ "$err" = "to_int out of range" ] || { echo "FAIL to_int($bad_to_int) rc=$rc err=$err"; exit 1; }
 done
 reject "to_int int arg" 'fn main() { print(to_int(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "to_float float arg" 'fn main() { print(to_float(1.0)) }'
-check_diff "$T/ache-reject.ache"
 reject "to_int arity" 'fn main() { print(to_int(1.0, 2.0)) }'
-check_diff "$T/ache-reject.ache"
 reject "to_float arity" 'fn main() { print(to_float()) }'
-check_diff "$T/ache-reject.ache"
 reject "to_int redefinition" 'fn to_int(x: float) -> int { return 0 } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "to_float redefinition" 'fn to_float(x: int) -> float { return 0.0 } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "let shadows to_int" 'fn main() { let to_int = 1; print(to_int) }'
-check_diff "$T/ache-reject.ache"
 # sqrt is correctly rounded without libm (integer root of the
 # scaled mantissa): exact on perfect squares, -0 stays -0, a
 # negative input is nan, inf and subnormal inputs round right
@@ -5571,11 +5555,8 @@ inf
 1e+154
 2.2227587494850775e-162
 12345.0" ] || { echo "FAIL sqrt"; "$T/ache-sqrt"; exit 1; }
-check_diff "$T/ache-sqrt.ache"
 reject "sqrt int arg" 'fn main() { print(sqrt(4)) }'
-check_diff "$T/ache-reject.ache"
 reject "sqrt redefinition" 'fn sqrt(x: float) -> float { return x } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # The Newton approximation is corrected to the exact integer
 # root, so str_float spellings stay bit-exact across the whole
 # range: subnormals, the largest finite double, odd and even
@@ -5599,7 +5580,6 @@ printf 'fn main() { print(str_float(sqrt(2.0))); print(str_float(sqrt(3.0))); pr
 12823493.07115509
 2.990115241075116e+53
 5.449489742783176" ] || { echo "FAIL sqrt exact"; "$T/ache-sqrt-exact"; exit 1; }
-check_diff "$T/ache-sqrt-exact.ache"
 # len/byte_at/slice share a one-entry string-length cache:
 # alternating strings must never see each other's length, and
 # bounds traps stay exact
@@ -5611,7 +5591,6 @@ el
 hi
 0
 7" ] || { echo "FAIL string length cache"; "$T/ache-strlencache"; exit 1; }
-check_diff "$T/ache-strlencache.ache"
 printf 'fn main() { let a = "hello"; print(len(a)); print(byte_at(a, 5)) }\n' > "$T/ache-byteoob.ache"
 "$SEED" build "$T/ache-byteoob.ache" -o "$T/ache-byteoob"
 rc=0; "$T/ache-byteoob" > /dev/null 2>&1 || rc=$?
@@ -5627,15 +5606,10 @@ Hello, World! 123
 
 abc xyz
 A-Z A-Z" ] || { echo "FAIL upper/lower"; exit 1; }
-check_diff "$T/ache-case.ache"
 reject "upper arity" 'fn main() { print(upper()) }'
-check_diff "$T/ache-reject.ache"
 reject "lower int arg" 'fn main() { print(lower(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "upper redefinition" 'fn upper(s: string) -> string { return s } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "lower redefinition" 'fn lower(s: string) -> string { return s } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # repeat: zero or negative count and an empty string give "",
 # an unallocatable result traps instead of wrapping the size
 printf 'fn main() { print(repeat("ab", 3)); print(repeat("x", 1)); print(len(repeat("ab", 0))); print(len(repeat("ab", -2))); print(len(repeat("", 5))); print(repeat("-", 5)) }\n' > "$T/ache-repeat.ache"
@@ -5647,7 +5621,6 @@ x
 0
 0
 -----" ] || { echo "FAIL repeat"; exit 1; }
-check_diff "$T/ache-repeat.ache"
 printf 'fn main() { print(repeat("ab", 9223372036854775807)) }\n' > "$T/ache-repeat-big.ache"
 "$SEED" build "$T/ache-repeat-big.ache" -o "$T/ache-repeat-big"
 rc=0; "$T/ache-repeat-big" > /dev/null 2> "$T/ache-repeat-big.err" || rc=$?
@@ -5661,11 +5634,8 @@ printf 'fn main() { print(repeat("a", 4000000000000000000)) }\n' > "$T/ache-repe
 rc=0; "$T/ache-repeat-oom" > /dev/null 2> "$T/ache-repeat-oom.err" || rc=$?
 [ $rc -eq 1 ] && grep -qx "out of memory" "$T/ache-repeat-oom.err" || { echo "FAIL repeat oom rc=$rc"; exit 1; }
 reject "repeat arity" 'fn main() { print(repeat("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "repeat string count" 'fn main() { print(repeat("a", "b")) }'
-check_diff "$T/ache-reject.ache"
 reject "repeat redefinition" 'fn repeat(s: string, n: int) -> string { return s } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # Scoped arena: arena_mark/arena_reset reclaim everything
 # allocated since the mark; arena_promote copies a string into
 # permanent storage. The checker is conservative: a mark binds
@@ -5715,95 +5685,52 @@ out=$("$T/ache-arena") || { echo "FAIL arena (rc=$?)"; exit 1; }
 100
 13
 done" ] || { echo "FAIL arena"; exit 1; }
-check_diff "$T/ache-arena.ache"
 reject "arena_mark not direct let" 'fn main() { print(arena_mark()) }'
-check_diff "$T/ache-reject.ache"
 reject "arena_mark arity" 'fn main() { let m = arena_mark(1); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena_reset arity" 'fn main() { let m = arena_mark(); arena_reset() }'
-check_diff "$T/ache-reject.ache"
 reject "arena_reset non-innermost" 'fn main() { let m = arena_mark(); let n = arena_mark(); arena_reset(m); arena_reset(n) }'
-check_diff "$T/ache-reject.ache"
 reject "arena mark not reset" 'fn main() { let m = arena_mark(); print(1) }'
-check_diff "$T/ache-reject.ache"
 reject "arena reset in nested block" 'fn main() { let m = arena_mark(); if true { arena_reset(m) } }'
-check_diff "$T/ache-reject.ache"
 reject "arena break while live" 'fn main() { while true { let m = arena_mark(); break } }'
-check_diff "$T/ache-reject.ache"
 reject "arena return while live" 'fn f() -> int { let m = arena_mark(); return 1 } fn main() { print(f()) }'
-check_diff "$T/ache-reject.ache"
 reject "arena lambda while live" 'fn main() { let m = arena_mark(); let f = |x| x + 1; arena_reset(m); print(f(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "arena escape to older binding" 'fn main() { let mut out = ""; let m = arena_mark(); out = repeat("x", 3); arena_reset(m); print(out) }'
-check_diff "$T/ache-reject.ache"
 reject "arena escape to global" 'let mut g = ""
 fn main() { let m = arena_mark(); g = repeat("x", 3); arena_reset(m); print(g) }'
-check_diff "$T/ache-reject.ache"
 reject "arena push into older array" 'fn main() { let mut xs = ["a"]; let m = arena_mark(); push(xs, repeat("x", 2)); arena_reset(m); print(xs[1]) }'
-check_diff "$T/ache-reject.ache"
 reject "arena map key escape" 'fn main() { let mut mp = map_new(); let m = arena_mark(); map_set(mp, repeat("k", 2), 1); arena_reset(m); print(map_len(mp)) }'
-check_diff "$T/ache-reject.ache"
 reject "arena use after reset" 'fn main() { let m = arena_mark(); let s = repeat("x", 3); arena_reset(m); print(s) }'
-check_diff "$T/ache-reject.ache"
 reject "arena float conversion" 'fn main() { let m = arena_mark(); print(parse_float("1.5")); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena env mutation" 'fn main() { let m = arena_mark(); print(env_set("A", "b")); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena eprint float" 'fn main() { let m = arena_mark(); eprint(1.5); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena promoted reassign" 'fn main() { let m = arena_mark(); let mut s = arena_promote("safe"); s = repeat("A", 3); arena_reset(m); print(s) }'
-check_diff "$T/ache-reject.ache"
 reject "arena promoted compound" 'fn main() { let mut keep = ""; let m = arena_mark(); keep += arena_promote(repeat("A", 3)); arena_reset(m); print(keep) }'
-check_diff "$T/ache-reject.ache"
 reject "arena defer while live" 'fn main() { let m = arena_mark(); let s = repeat("A", 3); defer print(s); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena spawn while live" 'async fn w() { print(1) } fn main() { let m = arena_mark(); spawn w(); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena send while live" 'fn main() { let c = chan[string](1); let m = arena_mark(); send(c, repeat("A", 3)); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena yield while live" 'async fn w() { let m = arena_mark(); yield; arena_reset(m) } fn main() { spawn w() }'
-check_diff "$T/ache-reject.ache"
 reject "arena env via helper" 'fn stash(s: string) { print(env_set("K", s)) } fn main() { let m = arena_mark(); stash(repeat("A", 3)); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena float print via helper" 'fn show(x: float) { print(x) } fn main() { let m = arena_mark(); show(1.5); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena env via late generic instance" 'fn safe(s: string) { print(len(s)) } fn evil[T](x: T) { print(env_set("K", "v")) } fn warm() { let m = arena_mark(); safe(repeat("x", 2)); arena_reset(m) } fn main() { warm(); let m = arena_mark(); evil(repeat("A", 8)); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena env via generic forwarding" 'fn inner[T](x: T) { print(env_set("K", "v")) } fn outer[T](x: T) { inner(x) } fn main() { let m = arena_mark(); outer(repeat("A", 8)); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena env via wrapper to generic" 'fn evil[T](x: T) { print(env_set("K", "v")) } fn wrapper(s: string) { evil(s) } fn main() { let m = arena_mark(); wrapper(repeat("A", 8)); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena env via later wrapper to generic" 'fn main() { let m = arena_mark(); wrapper(); arena_reset(m) } fn wrapper() { evil("x") } fn evil[T](x: T) { print(env_set("K", "v")) }'
-check_diff "$T/ache-reject.ache"
 reject "arena float print via generic container" 'struct Box[T] { v: T } fn show[T](b: Box[T]) { print(b.v) } fn main() { let m = arena_mark(); let b = Box(1.5); show(b); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena float print via generic array" 'fn show[T](xs: [T]) { print(xs[0]) } fn main() { let m = arena_mark(); let xs = [1.5]; show(xs); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena float print via generic local" 'fn show[T](x: T) { let y = x; print(y) } fn main() { let m = arena_mark(); show(1.5); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena float interp via generic container" 'struct Box[T] { v: T } fn show[T](b: Box[T]) -> string { return f"{b.v}" } fn main() { let m = arena_mark(); let b = Box(1.5); print(show(b)); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 # The same generic shapes at a safe instantiation stay accepted:
 # unsafety is per instance, not per template.
 printf '%s\n' 'struct Box[T] { v: T } fn show[T](b: Box[T]) { print(b.v) } fn main() { let m = arena_mark(); let b = Box(repeat("A", 3)); show(b); arena_reset(m); print("done") }' > "$T/ache-arena-generic-ok.ache"
-check_diff "$T/ache-arena-generic-ok.ache"
 reject "arena shadowed mark reset" 'fn main() { let m = arena_mark(); let s = repeat("A", 3); let n = arena_mark(); let n = 0; arena_reset(n); arena_reset(m); print(s) }'
-check_diff "$T/ache-reject.ache"
 reject "arena forged mark reset" 'fn main() { let m = arena_mark(); let s = repeat("A", 3); let m2 = arena_mark(); let m3 = 0; arena_reset(m3); arena_reset(m); print(s) }'
-check_diff "$T/ache-reject.ache"
 reject "arena assign to live mark" 'fn main() { let mut m = arena_mark(); m = 3; arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena_promote type" 'fn main() { print(arena_promote(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "arena_promote arity" 'fn main() { print(arena_promote()) }'
-check_diff "$T/ache-reject.ache"
 reject "arena_mark redefinition" 'fn arena_mark() -> int { return 0 } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "let shadows arena_reset" 'fn main() { let arena_reset = 1; print(arena_reset) }'
-check_diff "$T/ache-reject.ache"
 reject "arena_mark in global initializer" 'let g = arena_mark()
 fn main() { print(g) }'
-check_diff "$T/ache-reject.ache"
 # trim_chars: byte cutset from both ends; empty cutset is the
 # identity, an all-cutset string trims to ""
 printf 'fn main() { print(trim_chars("xxhelloxy", "xy")); print(trim_chars("  hi  ", "")); print(len(trim_chars("aaa", "a"))); print(trim_chars("abca", "ac")); print(trim_chars("", "x")) }\n' > "$T/ache-trimchars.ache"
@@ -5813,13 +5740,9 @@ out=$("$T/ache-trimchars") || { echo "FAIL trim_chars (rc=$?)"; exit 1; }
   hi  
 0
 b" ] || { echo "FAIL trim_chars"; exit 1; }
-check_diff "$T/ache-trimchars.ache"
 reject "trim_chars arity" 'fn main() { print(trim_chars("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "trim_chars int cutset" 'fn main() { print(trim_chars("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "trim_chars redefinition" 'fn trim_chars(s: string, c: string) -> string { return s } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # a long cutset must not make trim_chars quadratic: the cutset is
 # tabled once, so 100k of string against 100k of cutset is instant
 printf 'fn main() { print(len(trim_chars(repeat("a", 100000), repeat("b", 100000) + "a"))); print(len(trim_chars(repeat("ab", 50000), repeat("c", 100000)))) }\n' > "$T/ache-trimchars-big.ache"
