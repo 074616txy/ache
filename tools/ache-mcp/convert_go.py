@@ -1091,14 +1091,9 @@ HELPERS = {
         "        return chr(192 + r / 64) + chr(128 + r % 64)",
         "    }",
         "    if r < 65536 {",
-        "        return chr(224 + r / 4096)",
-        "            + chr(128 + (r / 64) % 64)",
-        "            + chr(128 + r % 64)",
+        "        return chr(224 + r / 4096) + chr(128 + (r / 64) % 64) + chr(128 + r % 64)",
         "    }",
-        "    return chr(240 + r / 262144)",
-        "        + chr(128 + (r / 4096) % 64)",
-        "        + chr(128 + (r / 64) % 64)",
-        "        + chr(128 + r % 64)",
+        "    return chr(240 + r / 262144) + chr(128 + (r / 4096) % 64) + chr(128 + (r / 64) % 64) + chr(128 + r % 64)",
         "}",
         "",
     ],
@@ -4339,6 +4334,19 @@ class Converter:
         same = call["args"][0]["kind"] == "ident" and \
             call["args"][0]["name"] == target["name"] and \
             not blank
+        if not same and not blank and \
+                call["args"][0]["kind"] not in ("composite",
+                                                "make"):
+            # append may write into spare capacity shared with
+            # the source slice; a copy would silently diverge
+            # (ys := append(xs, 3) then append(xs, 9) overwrites
+            # ys[2] in Go when cap(xs) > len(xs)).
+            if declare and target["name"] not in env[-1]:
+                env[-1][target["name"]] = src_ty
+            self.diag(call["line"], "unsupported",
+                      "append into a different variable is not "
+                      "converted (backing-array aliasing); use "
+                      "xs = append(xs, v)")
         if declare and not blank:
             if target["name"] in env[-1]:
                 self.diag(call["line"], "unsupported",

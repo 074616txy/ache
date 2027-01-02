@@ -119,6 +119,13 @@ let mut args_state_terminal = 0
 
 fn args_set_error(kind: int, token: string, index: int,
         message: string) -> int {
+    if kind == 7 && args_state_err_kind != 0 &&
+            args_state_err_kind != 7 {
+        // A programmer error must not overwrite a real parse
+        // error: feed/finish clear kind 7, which would then
+        // silently swallow the parse failure.
+        return 2
+    }
     args_state_err_kind = kind
     args_state_err_token = token
     args_state_err_index = index
@@ -577,6 +584,9 @@ fn args_feed_at(tok: string, index: int) -> int {
         // A programmer error (bad registration or getter) is
         // reported where it happened; it must not poison parsing.
         args_state_err_kind = 0
+        args_state_err = ""
+        args_state_err_token = ""
+        args_state_err_index = -1
     }
     if args_state_terminal != 0 {
         return args_state_terminal
@@ -704,6 +714,12 @@ fn args_feed(tok: string) -> int {
 fn args_finish() -> int {
     if args_state_err_kind != 0 && args_state_err_kind != 7 {
         return 2
+    }
+    if args_state_err_kind == 7 {
+        args_state_err_kind = 0
+        args_state_err = ""
+        args_state_err_token = ""
+        args_state_err_index = -1
     }
     if args_state_terminal != 0 {
         return args_state_terminal

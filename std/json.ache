@@ -198,6 +198,15 @@ fn json_overwrite(dst: int, src: int) {
         json_arena_parent[cur] = dst
         cur = json_arena_next[cur]
     }
+    // The payload now lives in dst; src must not keep aliasing the
+    // same child chain, or pushing through src would mutate dst
+    // behind its count. Consume src into an empty null node.
+    json_arena_kind[src] = 0
+    json_arena_int[src] = 0
+    json_arena_text[src] = ""
+    json_arena_first[src] = -1
+    json_arena_last[src] = -1
+    json_arena_count[src] = 0
 }
 
 fn json_set(obj: int, key: string, child: int) -> bool {

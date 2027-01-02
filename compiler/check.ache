@@ -22,6 +22,7 @@ let mut file_paths = [""]
 let mut cur_file = 0
 
 let mut parse_depth = 0
+let mut bracket_depth = 0
 
 fn is_ident_start(c: int) -> bool {
     return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
@@ -146,36 +147,140 @@ fn is_single_op(c: int) -> bool {
 // diagnostics quoting a token) may carry raw control bytes --
 // a string literal can hold ESC, BEL, CR and friends, which a
 // terminal would obey (OSC 52 clipboard writes included).
-// Escape C0 controls and DEL as \xNN at display time only,
-// exactly like the seed's print_escaped; bytes >= 0x80 pass
-// through so UTF-8 string contents stay readable.
+// Escape at display time only with the same \xNN scheme
+// as esc_path below (controls, DEL, backslash, C1, bidi
+// and invalid UTF-8 escaped; ordinary UTF-8 readable).
 fn esc(s: string) -> string {
-    // Most text has nothing to escape; hand it back as-is
-    // instead of rebuilding it byte by byte.
+    return esc_path(s)
+}
+
+// Paths shown to the user come from argv or program strings and
+// may carry terminal escapes, newlines, C1 controls, bidi
+// overrides, or invalid UTF-8. Render them display-safe: plain
+// printable ASCII and valid UTF-8 for ordinary codepoints pass
+// through byte for byte; everything else (controls, DEL,
+// backslash, invalid bytes, format/bidi/noncharacter codepoints)
+// becomes \xNN per byte, so the output is one line, injective,
+// and identical in the seed, the mirrors, and the runtime.
+fn path_cp_denied(cp: int) -> bool {
+    if cp % 65536 >= 65534 { return true }
+    if cp >= 128 && cp <= 159 { return true }
+    if cp == 173 { return true }
+    if cp == 847 { return true }
+    if cp == 1564 { return true }
+    if cp >= 4447 && cp <= 4448 { return true }
+    if cp >= 6068 && cp <= 6069 { return true }
+    if cp >= 6155 && cp <= 6159 { return true }
+    if cp >= 8203 && cp <= 8207 { return true }
+    if cp >= 8232 && cp <= 8238 { return true }
+    if cp >= 8288 && cp <= 8303 { return true }
+    if cp == 10240 { return true }
+    if cp == 12644 { return true }
+    if cp == 65440 { return true }
+    if cp == 65279 { return true }
+    if cp >= 64976 && cp <= 65007 { return true }
+    if cp >= 65529 && cp <= 65531 { return true }
+    if cp >= 113824 && cp <= 113827 { return true }
+    if cp >= 119155 && cp <= 119162 { return true }
+    if cp == 917505 { return true }
+    if cp >= 917536 && cp <= 917631 { return true }
+    return false
+}
+fn hex_byte(c: int) -> string {
+    let hex = "0123456789abcdef"
+    return "\\x" + slice(hex, c / 16, c / 16 + 1) +
+           slice(hex, c % 16, c % 16 + 1)
+}
+
+fn esc_path(s: string) -> string {
+    let mut parts = split("", ",")
     let n = len(s)
     let mut i = 0
-    while i < n {
-        let c = byte_at(s, i)
-        if c < 32 || c == 127 { break }
-        i += 1
-    }
-    if i == n { return s }
-    // Keep the clean runs as slices and join once at the end.
-    // Appending a byte at a time copies the whole prefix on
-    // every step, which turned a long literal into an OOM.
-    let hex = "0123456789abcdef"
-    let mut parts = split("", ",")
     let mut start = 0
     while i < n {
         let c = byte_at(s, i)
-        if c < 32 || c == 127 {
+        if c >= 32 && c <= 126 && c != 92 {
+            i += 1
+            continue
+        }
+        if c < 128 {
             if i > start { push(parts, slice(s, start, i)) }
-            push(parts, "\\x" + slice(hex, c / 16, c / 16 + 1) +
-                        slice(hex, c % 16, c % 16 + 1))
+            push(parts, hex_byte(c))
             i += 1
             start = i
-        } else {
+            continue
+        }
+        let mut seq = 0
+        let mut lo2 = 128
+        let mut hi2 = 191
+        let mut cp = 0
+        if c >= 194 && c <= 223 {
+            seq = 2
+            cp = c % 32
+        } else if c == 224 {
+            seq = 3
+            lo2 = 160
+            cp = c % 16
+        } else if c >= 225 && c <= 236 {
+            seq = 3
+            cp = c % 16
+        } else if c == 237 {
+            seq = 3
+            hi2 = 159
+            cp = c % 16
+        } else if c >= 238 && c <= 239 {
+            seq = 3
+            cp = c % 16
+        } else if c == 240 {
+            seq = 4
+            lo2 = 144
+            cp = c % 8
+        } else if c >= 241 && c <= 243 {
+            seq = 4
+            cp = c % 8
+        } else if c == 244 {
+            seq = 4
+            hi2 = 143
+            cp = c % 8
+        }
+        if seq == 0 {
+            if i > start { push(parts, slice(s, start, i)) }
+            push(parts, hex_byte(c))
             i += 1
+            start = i
+            continue
+        }
+        let mut ok = i + seq <= n && byte_at(s, i + 1) >= lo2 &&
+                     byte_at(s, i + 1) <= hi2
+        let mut k = 2
+        while ok && k < seq {
+            let b = byte_at(s, i + k)
+            if b < 128 || b > 191 { ok = false }
+            k += 1
+        }
+        if !ok {
+            if i > start { push(parts, slice(s, start, i)) }
+            push(parts, hex_byte(c))
+            i += 1
+            start = i
+            continue
+        }
+        k = 1
+        while k < seq {
+            cp = cp * 64 + byte_at(s, i + k) % 64
+            k += 1
+        }
+        if path_cp_denied(cp) {
+            if i > start { push(parts, slice(s, start, i)) }
+            k = 0
+            while k < seq {
+                push(parts, hex_byte(byte_at(s, i + k)))
+                k += 1
+            }
+            i += seq
+            start = i
+        } else {
+            i += seq
         }
     }
     if start < n { push(parts, slice(s, start, n)) }
@@ -206,9 +311,9 @@ fn lex_all(src: string) {
         let c = byte_at(src, i)
         if c == 0 {
             if cur_file > 0 {
-                eprint("error: NUL byte in " + esc(file_paths[cur_file]))
+                eprint("error: NUL byte in " + esc_path(file_paths[cur_file]))
             } else {
-                eprint("error: NUL byte in " + esc(arg(1)))
+                eprint("error: NUL byte in " + esc_path(arg(1)))
             }
             exit(1)
         } else if c == 10 {
@@ -413,6 +518,61 @@ fn die(what: string) {
     exit(1)
 }
 
+// Separator discipline: between two items (statements in a
+// block, top-level declarations) a line break or one ';' is
+// required, unless the previous item ends in '}', which
+// delimits itself. Match arms, struct fields and enum
+// variants take ',' or a line break instead. No token spans
+// a counted line (a raw CR inside a string is data), so
+// comparing start lines of the last consumed token and the
+// current token detects a line break exactly.
+fn require_sep() {
+    if is_op(";") {
+        tp += 1
+        return
+    }
+    if is_op("}") || cur_kind() == "EOF" {
+        return
+    }
+    if tline[tp] != tline[tp - 1] {
+        return
+    }
+    if tkind[tp - 1] == "OP" && ttext[tp - 1] == "}" {
+        return
+    }
+    die("newline or ';'")
+}
+
+fn require_comma_sep() {
+    if is_op(",") {
+        tp += 1
+        return
+    }
+    if is_op("}") {
+        return
+    }
+    if tline[tp] != tline[tp - 1] {
+        return
+    }
+    die("',' or newline")
+}
+
+// Greediness guard: at bracket depth 0 a line break ends an
+// expression. A continuation token starting the next line
+// (postfix '(' '[' '.' '?.' '?', a binary operator, an
+// assignment operator) never merges into the expression
+// before it, so 'let x = 1' then '-2' is a binding and a
+// unary statement, 'a' then '(b)' is two statements, and a
+// match arm value stops before a negative-pattern arm.
+// Continuation stays legal where it is unambiguous: after a
+// trailing operator, inside brackets, and in if/while/for
+// conditions and a match scrutinee, which are followed by
+// '{'. Match arm values and lambda bodies reset the depth,
+// so an enclosing bracket cannot re-enable the merge.
+fn continuation_blocked() -> bool {
+    return bracket_depth == 0 && tline[tp] != tline[tp - 1]
+}
+
 fn expect_op(op: string) {
     if !is_op(op) {
         die(op)
@@ -511,14 +671,17 @@ fn parse_primary() -> int {
     if is_op("(") {
         depth_enter()
         tp += 1
+        bracket_depth += 1
         let e = parse_expr()
         expect_op(")")
+        bracket_depth -= 1
         parse_depth -= 1
         return e
     }
     if is_op("[") {
         depth_enter()
         tp += 1
+        bracket_depth += 1
         let arr = new_node("array", "")
         if !is_op("]") {
             add_child(arr, parse_expr())
@@ -528,6 +691,7 @@ fn parse_primary() -> int {
             }
         }
         expect_op("]")
+        bracket_depth -= 1
         parse_depth -= 1
         return arr
     }
@@ -535,7 +699,9 @@ fn parse_primary() -> int {
         depth_enter()
         tp += 1
         let node = new_node("match", "")
+        bracket_depth += 1
         add_child(node, parse_expr())
+        bracket_depth -= 1
         expect_op("{")
         while !is_op("}") {
             let arm = new_node("arm", "")
@@ -550,11 +716,12 @@ fn parse_primary() -> int {
                 add_child(arm, parse_postfix())
             }
             expect_op("=>")
+            let saved_depth = bracket_depth
+            bracket_depth = 0
             add_child(arm, parse_expr())
+            bracket_depth = saved_depth
             add_child(node, arm)
-            if is_op(",") {
-                tp += 1
-            }
+            require_comma_sep()
         }
         tp += 1
         parse_depth -= 1
@@ -620,10 +787,11 @@ fn explicit_typeapp_ahead() -> bool {
 fn parse_postfix() -> int {
     let mut e = parse_primary()
     let mut done = false
-    while !done {
+    while !done && !continuation_blocked() {
         if is_op("(") {
             depth_enter()
             tp += 1
+            bracket_depth += 1
             let call = new_node("call", "")
             add_child(call, e)
             if !is_op(")") {
@@ -634,6 +802,7 @@ fn parse_postfix() -> int {
                 }
             }
             expect_op(")")
+            bracket_depth -= 1
             parse_depth -= 1
             e = call
         } else if is_op(".") || is_op("?.") {
@@ -686,10 +855,12 @@ fn parse_postfix() -> int {
         } else if is_op("[") {
             depth_enter()
             tp += 1
+            bracket_depth += 1
             let node = new_node("index", "")
             add_child(node, e)
             add_child(node, parse_expr())
             expect_op("]")
+            bracket_depth -= 1
             parse_depth -= 1
             e = node
         } else if is_op("?") {
@@ -751,15 +922,71 @@ fn is_bin_op(level: int, op: string) -> bool {
     return op == "||"
 }
 
+// Operator ids, append-only: 1 * 2 / 3 % 4 + 5 - 6 << 7 >>
+// 8 .. 9 < 10 > 11 <= 12 >= 13 == 14 != 15 & 16 ^ 17 |
+// 18 && 19 || 20 = 21 += 22 -= 23 *= 24 /= 25 %= 26 &=
+// 27 |= 28 ^= 29 <<= 30 >>=. 0 is unknown. Ids are an
+// in-memory dispatch key only; the spelling stays in ntext.
+fn op_id(op: string) -> int {
+    let n = len(op)
+    if n == 1 {
+        let c = byte_at(op, 0)
+        if c == 43 { return 4 }
+        if c == 45 { return 5 }
+        if c == 42 { return 1 }
+        if c == 47 { return 2 }
+        if c == 37 { return 3 }
+        if c == 60 { return 9 }
+        if c == 62 { return 10 }
+        if c == 61 { return 20 }
+        if c == 38 { return 15 }
+        if c == 124 { return 17 }
+        if c == 94 { return 16 }
+        return 0
+    }
+    if n == 2 {
+        let c = byte_at(op, 0)
+        let d = byte_at(op, 1)
+        if d == 61 {
+            if c == 61 { return 13 }
+            if c == 33 { return 14 }
+            if c == 60 { return 11 }
+            if c == 62 { return 12 }
+            if c == 43 { return 21 }
+            if c == 45 { return 22 }
+            if c == 42 { return 23 }
+            if c == 47 { return 24 }
+            if c == 37 { return 25 }
+            if c == 38 { return 26 }
+            if c == 124 { return 27 }
+            if c == 94 { return 28 }
+            return 0
+        }
+        if c == 60 && d == 60 { return 6 }
+        if c == 62 && d == 62 { return 7 }
+        if c == 38 && d == 38 { return 18 }
+        if c == 124 && d == 124 { return 19 }
+        if c == 46 && d == 46 { return 8 }
+        return 0
+    }
+    if n == 3 && byte_at(op, 2) == 61 {
+        if byte_at(op, 0) == 60 && byte_at(op, 1) == 60 { return 29 }
+        if byte_at(op, 0) == 62 && byte_at(op, 1) == 62 { return 30 }
+    }
+    return 0
+}
+
 fn parse_level(level: int) -> int {
     if level < 0 {
         return parse_unary()
     }
     let mut e = parse_level(level - 1)
-    while cur_kind() == "OP" && is_bin_op(level, cur_text()) {
+    while cur_kind() == "OP" && is_bin_op(level, cur_text()) &&
+          !continuation_blocked() {
         let op = cur_text()
         tp += 1
         let node = new_node("bin", op)
+        nflag[node] = op_id(op)
         add_child(node, e)
         add_child(node, parse_level(level - 1))
         e = node
@@ -769,13 +996,15 @@ fn parse_level(level: int) -> int {
 
 fn parse_expr() -> int {
     let e = parse_level(10)
-    if is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") ||
-       is_op("%=") || is_op("&=") || is_op("|=") || is_op("^=") || is_op("<<=") ||
-       is_op(">>=") {
+    if !continuation_blocked() &&
+       (is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") ||
+        is_op("%=") || is_op("&=") || is_op("|=") || is_op("^=") || is_op("<<=") ||
+        is_op(">>=")) {
         depth_enter()
         let op = cur_text()
         tp += 1
         let node = new_node("bin", op)
+        nflag[node] = op_id(op)
         add_child(node, e)
         add_child(node, parse_expr())
         parse_depth -= 1
@@ -945,9 +1174,6 @@ fn parse_let() -> int {
     if annot >= 0 {
         add_child(node, annot)
     }
-    if is_op(";") {
-        tp += 1
-    }
     return node
 }
 
@@ -958,7 +1184,9 @@ fn parse_stmt() -> int {
     if is_kw("if") {
         tp += 1
         let node = new_node("if", "")
+        bracket_depth += 1
         add_child(node, parse_expr())
+        bracket_depth -= 1
         add_child(node, parse_block())
         if is_kw("else") {
             tp += 1
@@ -975,7 +1203,9 @@ fn parse_stmt() -> int {
     if is_kw("while") {
         tp += 1
         let node = new_node("while", "")
+        bracket_depth += 1
         add_child(node, parse_expr())
+        bracket_depth -= 1
         add_child(node, parse_block())
         return node
     }
@@ -989,34 +1219,28 @@ fn parse_stmt() -> int {
         let node = new_node("for", name)
         nline[node] = tline[tp - 2]
         ncol[node] = tcol[tp - 2]
+        bracket_depth += 1
         add_child(node, parse_expr())
+        bracket_depth -= 1
         add_child(node, parse_block())
         return node
     }
     if is_kw("break") {
         tp += 1
-        let node = new_node("break", "")
-        if is_op(";") {
-            tp += 1
-        }
-        return node
+        return new_node("break", "")
     }
     if is_kw("continue") {
         tp += 1
-        let node = new_node("continue", "")
-        if is_op(";") {
-            tp += 1
-        }
-        return node
+        return new_node("continue", "")
     }
     if is_kw("return") {
+        let ret_line = tline[tp]
         tp += 1
         let node = new_node("return", "")
-        if !is_op("}") && !is_op(";") {
+        // the operand must start on the return line: a return
+        // at end of line is bare, never greedy over the break
+        if !is_op("}") && !is_op(";") && cur_kind() != "EOF" && tline[tp] == ret_line {
             add_child(node, parse_expr())
-        }
-        if is_op(";") {
-            tp += 1
         }
         return node
     }
@@ -1024,9 +1248,6 @@ fn parse_stmt() -> int {
     nline[node] = tline[tp]
     ncol[node] = tcol[tp]
     add_child(node, parse_expr())
-    if is_op(";") {
-        tp += 1
-    }
     return node
 }
 
@@ -1039,6 +1260,7 @@ fn parse_block() -> int {
             die("}")
         }
         add_child(node, parse_stmt())
+        require_sep()
     }
     tp += 1
     parse_depth -= 1
@@ -1070,9 +1292,6 @@ fn parse_program() -> int {
                     tp += 1
                     add_child(node, new_node("ident", expect_ident()))
                 }
-            }
-            if is_op(";") {
-                tp += 1
             }
             add_child(prog, node)
         } else if is_kw("fn") {
@@ -1119,9 +1338,7 @@ fn parse_program() -> int {
                 expect_op(":")
                 add_child(field, parse_type_node())
                 add_child(node, field)
-                if is_op(",") {
-                    tp += 1
-                }
+                require_comma_sep()
             }
             tp += 1
             add_child(prog, node)
@@ -1139,9 +1356,7 @@ fn parse_program() -> int {
                     expect_op(")")
                 }
                 add_child(node, variant)
-                if is_op(",") {
-                    tp += 1
-                }
+                require_comma_sep()
             }
             tp += 1
             add_child(prog, node)
@@ -1168,6 +1383,7 @@ fn parse_program() -> int {
         } else {
             die("pub, use, fn, struct, enum or let")
         }
+        require_sep()
     }
     return prog
 }
@@ -2104,9 +2320,9 @@ fn check_die(msg: string, name: string) {
             where = file_paths[nfile[check_node]] + ":"
         }
         eprint("error " + where + str(nline[check_node]) + ":" + str(ncol[check_node]) +
-               ": " + msg + " '" + esc(name) + "'")
+               ": " + msg + " '" + esc_path(name) + "'")
     } else {
-        eprint("error: " + msg + " '" + esc(name) + "'")
+        eprint("error: " + msg + " '" + esc_path(name) + "'")
     }
     exit(1)
 }
@@ -2551,6 +2767,15 @@ fn expr_aliases_immutable(idx: int, shadow: string) -> bool {
     }
     return false
 }
+// A name that is a global declared at or after the initializer
+// being checked is defined, just not initialized yet; say so
+// instead of calling it undefined.
+fn die_undefined(name: string) {
+    if global_find(name) > globals_visible {
+        check_die("global used before initialization", name)
+    }
+    check_die("undefined name", name)
+}
 
 fn struct_arity(name: string) -> int {
     let i = st_find(name)
@@ -2927,7 +3152,10 @@ fn infer_compute(idx: int) -> int {
         // Owner type from the base expression as a whole (variable,
         // constructor, function call, nested field, match): picking the
         // first same-named field of any struct miscompiles. A local may
-        // shadow an enum name.
+        // shadow an enum name: in value position (bare name, field
+        // access) the local wins, while qualified-variant position
+        // (payload constructor, match pattern) can only denote a
+        // variant, so the enum name wins there.
         if nkind[base] == "ident" && is_enum(ntext[base]) &&
            lookup_mutable(ntext[base]) < 0 {
             return 10
@@ -3937,6 +4165,7 @@ fn check_type_cycles() {
 
 fn register_structs(prog: int) {
     collect_generic_names(prog)
+    init_gen_bump() // summary tables reset below
     // Type names first, so fields and payloads can reference types
     // declared later in the file. Duplicate checks run in declaration
     // order, so the first duplicate reported is unchanged.
@@ -3984,8 +4213,8 @@ fn register_structs(prog: int) {
                         what = "field"
                     }
                     eprint("error " + str(nline[p]) + ":" + str(ncol[p]) +
-                           ": duplicate " + what + " '" + ntext[p] +
-                           "' in '" + ntext[c] + "'")
+                           ": duplicate " + what + " '" + esc_path(ntext[p]) +
+                           "' in '" + esc_path(ntext[c]) + "'")
                     exit(1)
                 }
                 map_set(members, ntext[p], 1)
@@ -5981,7 +6210,8 @@ fn check_expr_inner(idx: int) {
             check_die("constructor needs a payload argument:", ntext[idx])
         }
         if lookup_mutable(ntext[idx]) < 0 {
-            check_die("undefined name", ntext[idx])
+            check_node = idx
+            die_undefined(ntext[idx])
         }
         return
     }
@@ -6058,11 +6288,25 @@ fn check_expr_inner(idx: int) {
             check_expr(base)
             check_node = idx
             let bt = infer(base)
+            // A bare variant under a shadowing local is field
+            // access; when that fails, name the shadow instead
+            // of leaving the user to guess why E.A(x) worked.
+            let shadow_variant = nkind[base] == "ident" && is_enum(ntext[base]) &&
+                lookup_mutable(ntext[base]) >= 0 &&
+                variant_tag(ntext[base], ntext[idx]) >= 0
             if bt != 7 && bt != 5 {
+                if shadow_variant {
+                    check_die("variant hidden by the local variable named",
+                              ntext[base])
+                }
                 check_die("field access on non-struct value:", ntext[idx])
             }
             let owner = expr_type_name(base)
             if owner != "" && fld_find(owner, ntext[idx]) == 0 {
+                if shadow_variant {
+                    check_die("variant hidden by the local variable named",
+                              ntext[base])
+                }
                 check_die("struct has no field", ntext[idx])
             }
         }
@@ -6343,7 +6587,8 @@ fn check_expr_inner(idx: int) {
             if nkind[a] == "ident" {
                 let m = lookup_mutable(ntext[a])
                 if m < 0 {
-                    check_die("undefined name", ntext[a])
+                    check_node = a
+                    die_undefined(ntext[a])
                 }
                 if m == 0 {
                     check_die("cannot assign to immutable", ntext[a])
@@ -6359,7 +6604,8 @@ fn check_expr_inner(idx: int) {
                 check_node = base
                 let m = lookup_mutable(ntext[base])
                 if m < 0 {
-                    check_die("undefined name", ntext[base])
+                    check_node = base
+                    die_undefined(ntext[base])
                 }
                 if m == 0 {
                     check_die("cannot assign through immutable", ntext[base])
@@ -6481,16 +6727,48 @@ fn is_lit_bool(idx: int, want: string) -> bool {
     return idx >= 0 && nkind[idx] == "bool" && ntext[idx] == want
 }
 
+// Does a reachable break aimed at the loop around this subtree
+// exist? A nested loop or lambda shields its own breaks, a
+// literal if condition prunes the dead branch, and statements
+// after one that never falls through are unreachable, so a
+// break there cannot escape either.
 fn has_own_break(idx: int) -> bool {
-    let mut c = nchild[idx]
-    while c >= 0 {
-        if nkind[c] == "break" {
-            return true
+    if idx < 0 {
+        return false
+    }
+    if nkind[idx] == "break" {
+        return true
+    }
+    if nkind[idx] == "while" || nkind[idx] == "for" || nkind[idx] == "lambda" {
+        return false
+    }
+    if nkind[idx] == "if" {
+        let els = child_at(idx, 2)
+        if is_lit_bool(child_at(idx, 0), "true") {
+            return has_own_break(child_at(idx, 1))
         }
-        if nkind[c] != "while" && nkind[c] != "for" && nkind[c] != "lambda" {
+        if is_lit_bool(child_at(idx, 0), "false") {
+            return els >= 0 && has_own_break(els)
+        }
+        return has_own_break(child_at(idx, 1)) || (els >= 0 && has_own_break(els))
+    }
+    if nkind[idx] == "block" {
+        let mut c = nchild[idx]
+        while c >= 0 {
             if has_own_break(c) {
                 return true
             }
+            if stmt_returns(c) {
+                return false
+            }
+            c = nnext[c]
+        }
+        return false
+    }
+    let mut c = nchild[idx]
+    while c >= 0 {
+        if has_own_break(c) {
+            return true
         }
         c = nnext[c]
     }
@@ -6554,65 +6832,699 @@ fn block_returns(idx: int) -> bool {
 // parameters, loop variables and match binders shadow globals.
 let mut init_current = 0
 let mut init_depth = 0
-let mut init_visited = [0]
-let mut init_nvisited = 0
+// Visited functions for the current reach, as a generation stamp
+// per declaration node: membership was a linear scan, so a reach
+// over F functions cost F^2 comparisons on top of the walk.
+let mut init_stamp = [0]
+let mut init_stamp_gen = 1
+// Visit sequence numbers, and proven heights: the SCC depth bound
+// is loose inside cycles (exact height there is longest-simple-
+// path), so a safe function whose bound never fits would exact-
+// walk for every global. A successful exact expansion records
+// its measured peak height in init_proven[fi], which then prunes
+// like the bound. Recording is sound only when no callee was
+// skipped for a visit that predates the frame (that skip hides
+// height a standalone expansion would pay); visit sequence
+// numbers tell the two apart, and pruned callees contribute
+// their bound to the peak instead.
+let mut init_stamp_seq = [0]
+let mut init_visit_seq = 0
+let mut init_proven = [0]
+let mut init_nframes = 0
+let mut frame_entry_depth = [0]
+let mut frame_peak = [0]
+let mut frame_entry_seq = [0]
+let mut frame_min_skip_seq = [0]
 let mut init_scope = [""]
+let mut init_prev = [0] // init_idx position before this entry was pushed
+let mut init_idx = map_new() // name -> innermost 1-based position, 0 = absent
 let mut init_nscope = 0
 let mut init_frame_base = 0 // scope entries at or below this belong to callers
 
+// Hash index over the scope stack by innermost position, like
+// sym_idx: the innermost declaration's position against
+// init_frame_base alone decides visibility, so entering a callee
+// needs no save/restore of caller entries. A name -> count map
+// cannot do this: hiding caller counts on frame entry costs
+// O(caller scope) per call. Truncation replays init_prev,
+// restoring outer declarations. Every push goes through
+// init_scope_push and every pop through init_scope_truncate;
+// init_nscope is never assigned directly.
 fn init_scope_push(name: string) {
+    let mut prev = 0
+    if map_has(init_idx, name) {
+        prev = map_get(init_idx, name)
+    }
     init_nscope += 1
     if init_nscope == len(init_scope) {
         push(init_scope, name)
+        push(init_prev, prev)
     } else {
         init_scope[init_nscope] = name
+        init_prev[init_nscope] = prev
+    }
+    map_set(init_idx, name, init_nscope)
+}
+
+fn init_scope_truncate(saved: int) {
+    while init_nscope > saved {
+        map_set(init_idx, init_scope[init_nscope],
+                init_prev[init_nscope])
+        init_nscope -= 1
     }
 }
 
 fn init_in_scope(name: string) -> bool {
-    let mut i = init_frame_base + 1
-    while i <= init_nscope {
-        if init_scope[i] == name {
-            return true
-        }
-        i += 1
+    if map_has(init_idx, name) {
+        return map_get(init_idx, name) > init_frame_base
     }
     return false
 }
 
-fn init_walk_fn(fidx: int) {
-    let mut i = 1
-    while i <= init_nvisited {
-        if init_visited[i] == fidx {
-            return
-        }
-        i += 1
+fn init_stamp_mark(node_idx: int) {
+    while len(init_stamp) <= node_idx {
+        push(init_stamp, 0)
+        push(init_stamp_seq, 0)
     }
-    init_nvisited += 1
-    if init_nvisited == len(init_visited) {
-        push(init_visited, fidx)
-    } else {
-        init_visited[init_nvisited] = fidx
+    init_stamp[node_idx] = init_stamp_gen
+    init_visit_seq += 1
+    init_stamp_seq[node_idx] = init_visit_seq
+}
+
+fn init_walk_fn(fi: int) {
+    let node_idx = fn_node[fi]
+    if node_idx < len(init_stamp) && init_stamp[node_idx] == init_stamp_gen {
+        return
     }
+    init_stamp_mark(node_idx)
+    init_nframes += 1
+    let frame_idx = init_nframes
+    while len(frame_entry_depth) <= frame_idx {
+        push(frame_entry_depth, 0)
+        push(frame_peak, 0)
+        push(frame_entry_seq, 0)
+        push(frame_min_skip_seq, 0)
+    }
+    frame_entry_depth[frame_idx] = init_depth
+    frame_peak[frame_idx] = 0
+    // Own stamp is init_visit_seq; skips of this same function
+    // repeat standalone, so they must not block recording.
+    frame_entry_seq[frame_idx] = init_visit_seq - 1
+    frame_min_skip_seq[frame_idx] = 1000000000
     let saved = init_nscope
     let saved_base = init_frame_base
     init_frame_base = saved
-    let mut p = nchild[fidx]
+    let mut p = nchild[node_idx]
     while p >= 0 {
         if nkind[p] == "param" && ntext[p] != "->" {
             init_scope_push(ntext[p])
         }
         p = nnext[p]
     }
-    p = nchild[fidx]
+    p = nchild[node_idx]
     while p >= 0 {
         if nkind[p] == "block" {
             init_walk(p)
         }
         p = nnext[p]
     }
-    init_nscope = saved
+    init_scope_truncate(saved)
     init_frame_base = saved_base
+    init_nframes -= 1
+    if frame_min_skip_seq[frame_idx] > frame_entry_seq[frame_idx] &&
+       frame_peak[frame_idx] < init_proven[fi] {
+        init_proven[fi] = frame_peak[frame_idx]
+    }
+    if init_nframes > 0 {
+        let via = frame_entry_depth[frame_idx] -
+                  frame_entry_depth[init_nframes] + frame_peak[frame_idx]
+        if via > frame_peak[init_nframes] {
+            frame_peak[init_nframes] = via
+        }
+        if frame_min_skip_seq[frame_idx] <
+           frame_min_skip_seq[init_nframes] {
+            frame_min_skip_seq[init_nframes] =
+                frame_min_skip_seq[frame_idx]
+        }
+    }
+}
+
+
+// Per-function summaries for the reach walk, computed once per
+// program after registration completes. Rewalking the reachable
+// call graph for every global initializer made checking quadratic
+// in globals x functions (2000 globals calling a 600-deep chain
+// took over a second of seed CPU, almost all of it re-walking
+// bodies that had already passed at a stricter threshold).
+//
+// For each function: init_sum_max is the largest global index it
+// can touch, directly or through callees, counting only
+// references its own frame does not shadow; init_sum_bound is a
+// sound upper bound on the init_depth expansion of walking its
+// body. A call from an initializer may skip the body when
+// init_sum_max < init_current (no reference can violate) and the
+// depth bound fits under the 4096 guard; otherwise the exact
+// walk below runs unchanged, so the first diagnostic, its
+// position, and depth-guard deaths are byte-identical to the
+// uncached walk. A pruned call stamps visited and records a
+// pruned root: expansion would have marked the whole reachable
+// closure, so a later deeper call to the root or to a covered
+// callee is a no-op in the original walk, and re-expanding it
+// here could die on depth the original never reached (see
+// init_covered). Cycles are handled by
+// condensing strongly connected components: a naive memo would
+// cache a function whose walk pruned a back-edge and miss the
+// globals behind it. Summaries depend only on the AST and the
+// global/function/struct name tables, all final before the init
+// loop; init_gen is bumped at register_structs and check_program
+// entry and again before the init loop, so no summary computed
+// against partial tables can be reused. infer_gen cannot key
+// this: it bumps between every pair of reaches.
+let mut init_gen = 1
+let mut init_sum_gen = 0
+let mut init_sum_max = [0]
+let mut init_sum_bound = [0]
+// Pruned roots for the current reach, stamped by function index
+// with init_stamp_gen; cover stamps mark one init_covered search.
+let mut init_root_stamp = [0]
+let mut init_root_seq = [0]
+let mut init_cover_stamp = [0]
+let mut init_cover_gen = 0
+
+fn init_gen_bump() {
+    init_gen += 1
+}
+
+// Scope for the summary walk: one frame at a time, name -> count
+// in a map (the exact walk's scope is hash-indexed too, by
+// innermost position; a count map is enough here because the
+// summary walk never nests frames).
+let mut sum_scope_map = map_new()
+let mut sum_scope = [""]
+let mut sum_nscope = 0
+
+fn sum_in_scope(name: string) -> bool {
+    return map_has(sum_scope_map, name) && map_get(sum_scope_map, name) > 0
+}
+
+fn sum_scope_push(name: string) {
+    sum_nscope += 1
+    if sum_nscope == len(sum_scope) {
+        push(sum_scope, name)
+    } else {
+        sum_scope[sum_nscope] = name
+    }
+    let mut cnt = 0
+    if map_has(sum_scope_map, name) {
+        cnt = map_get(sum_scope_map, name)
+    }
+    map_set(sum_scope_map, name, cnt + 1)
+}
+
+fn sum_scope_truncate(to: int) {
+    while sum_nscope > to {
+        let name = sum_scope[sum_nscope]
+        map_set(sum_scope_map, name, map_get(sum_scope_map, name) - 1)
+        sum_nscope -= 1
+    }
+}
+
+// Call-graph edges for the summary computation.
+let mut sum_edge_head = [0]
+let mut sum_edge_to = [0]
+let mut sum_edge_next = [0]
+let mut sum_edge_off = [0]
+let mut sum_redge_head = [0]
+let mut sum_redge_to = [0]
+let mut sum_redge_next = [0]
+let mut sum_nedge = 0
+let mut sum_cur = 0
+let mut sum_direct = 0
+let mut sum_unknown = 0
+let mut sum_depth = 0
+
+fn sum_add_edge(from: int, to: int, off: int) {
+    sum_nedge += 1
+    while len(sum_edge_to) <= sum_nedge {
+        push(sum_edge_to, 0)
+        push(sum_edge_next, 0)
+        push(sum_edge_off, 0)
+        push(sum_redge_to, 0)
+        push(sum_redge_next, 0)
+    }
+    sum_edge_to[sum_nedge] = to
+    sum_edge_off[sum_nedge] = off
+    sum_edge_next[sum_nedge] = sum_edge_head[from]
+    sum_edge_head[from] = sum_nedge
+    sum_redge_to[sum_nedge] = from
+    sum_redge_next[sum_nedge] = sum_redge_head[to]
+    sum_redge_head[to] = sum_nedge
+}
+
+// Walk one function body the way init_walk would, but collect
+// instead of dying: the largest unshadowed global index touched,
+// an edge per user-function call (shadow-blind, exactly as the
+// exact walk expands by callee name), and the body's own walk
+// height (callee expansions excluded). Returns the height. A
+// body nested past the depth guard marks the summary unknown
+// rather than dying: unreachable functions must not error, and a
+// reachable one falls back to the exact walk, which dies as
+// before.
+fn sum_walk(idx: int) -> int {
+    if idx < 0 {
+        return 0
+    }
+    sum_depth += 1
+    if sum_depth > 4096 {
+        sum_unknown = 1
+        sum_depth -= 1
+        return 100000
+    }
+    let kind = nkind[idx]
+    let mut h = 1
+    if kind == "ident" {
+        let gi = global_find(ntext[idx])
+        if gi > sum_direct && !sum_in_scope(ntext[idx]) {
+            sum_direct = gi
+        }
+    } else if kind == "call" {
+        let f = nchild[idx]
+        let mut a = nnext[f]
+        while a >= 0 {
+            let ch = 1 + sum_walk(a)
+            if ch > h {
+                h = ch
+            }
+            a = nnext[a]
+        }
+        if nkind[f] == "ident" && !is_reserved(ntext[f]) &&
+           !is_struct(ntext[f]) {
+            let fi = fn_find(ntext[f])
+            if fi > 0 {
+                sum_add_edge(sum_cur, fi, sum_depth)
+            }
+        } else if nkind[f] != "ident" && nkind[f] != "field" {
+            let ch = 1 + sum_walk(f)
+            if ch > h {
+                h = ch
+            }
+        }
+    } else if kind == "field" {
+        let ch = 1 + sum_walk(nchild[idx])
+        if ch > h {
+            h = ch
+        }
+    } else if kind == "match" {
+        let ch = 1 + sum_walk(nchild[idx])
+        if ch > h {
+            h = ch
+        }
+        let mut arm = nnext[nchild[idx]]
+        while arm >= 0 {
+            let pat = nchild[arm]
+            let saved = sum_nscope
+            if nkind[pat] == "call" {
+                let bind = nnext[nchild[pat]]
+                if bind >= 0 && nkind[bind] == "ident" &&
+                   ntext[bind] != "_" {
+                    sum_scope_push(ntext[bind])
+                }
+            }
+            let ch2 = 1 + sum_walk(nnext[pat])
+            if ch2 > h {
+                h = ch2
+            }
+            sum_scope_truncate(saved)
+            arm = nnext[arm]
+        }
+    } else if kind == "let" {
+        let ch = 1 + sum_walk(nchild[idx])
+        if ch > h {
+            h = ch
+        }
+        sum_scope_push(ntext[idx])
+    } else if kind == "block" {
+        let saved = sum_nscope
+        let mut c = nchild[idx]
+        while c >= 0 {
+            let ch = 1 + sum_walk(c)
+            if ch > h {
+                h = ch
+            }
+            c = nnext[c]
+        }
+        sum_scope_truncate(saved)
+    } else if kind == "for" {
+        let saved = sum_nscope
+        let ch = 1 + sum_walk(child_at(idx, 0))
+        if ch > h {
+            h = ch
+        }
+        sum_scope_push(ntext[idx])
+        let ch2 = 1 + sum_walk(child_at(idx, 1))
+        if ch2 > h {
+            h = ch2
+        }
+        sum_scope_truncate(saved)
+    } else if kind == "lambda" {
+        // not walked, exactly as in init_walk
+    } else if kind == "param" || kind == "int" || kind == "float" ||
+              kind == "string" || kind == "bool" || kind == "nil" ||
+              kind == "break" || kind == "continue" {
+        // leaf: nothing to walk
+    } else {
+        let mut c = nchild[idx]
+        while c >= 0 {
+            let ch = 1 + sum_walk(c)
+            if ch > h {
+                h = ch
+            }
+            c = nnext[c]
+        }
+    }
+    sum_depth -= 1
+    if h > 100000 {
+        return 100000
+    }
+    return h
+}
+
+fn init_summaries_compute() {
+    if init_sum_gen == init_gen {
+        return
+    }
+    let n = len(fn_name) - 1
+    // Summaries pay one walk of every body; below this size the
+    // exact per-global walk is cheaper, so install sentinels
+    // that never prune instead.
+    if (len(g_name) - 1) * n < 32768 {
+        init_sum_max = [0]
+        init_sum_bound = [0]
+        init_root_stamp = [0]
+        init_root_seq = [0]
+        init_cover_stamp = [0]
+        init_proven = [0]
+        let mut i = 0
+        while i < n {
+            push(init_sum_max, 1000000000)
+            push(init_sum_bound, 100000)
+            push(init_root_stamp, 0)
+            push(init_root_seq, 0)
+            push(init_cover_stamp, 0)
+            push(init_proven, 100000)
+            i += 1
+        }
+        init_sum_gen = init_gen
+        return
+    }
+    let mut direct = [0]
+    let mut local_leaf = [0]
+    init_sum_max = [0]
+    init_sum_bound = [0]
+    init_root_stamp = [0]
+    init_root_seq = [0]
+    init_cover_stamp = [0]
+    init_proven = [0]
+    sum_edge_head = [0]
+    sum_redge_head = [0]
+    sum_edge_to = [0]
+    sum_edge_next = [0]
+    sum_edge_off = [0]
+    sum_redge_to = [0]
+    sum_redge_next = [0]
+    sum_nedge = 0
+    let mut fi = 1
+    while fi <= n {
+        push(direct, 0)
+        push(local_leaf, 0)
+        push(init_sum_max, 0)
+        push(init_sum_bound, 0)
+        push(init_root_stamp, 0)
+        push(init_root_seq, 0)
+        push(init_cover_stamp, 0)
+        push(init_proven, 100000)
+        push(sum_edge_head, 0)
+        push(sum_redge_head, 0)
+        fi += 1
+    }
+    fi = 1
+    while fi <= n {
+        let node_idx = fn_node[fi]
+        sum_cur = fi
+        sum_direct = 0
+        sum_unknown = 0
+        sum_depth = 0
+        sum_nscope = 0
+        let mut p = nchild[node_idx]
+        while p >= 0 {
+            if nkind[p] == "param" && ntext[p] != "->" {
+                sum_scope_push(ntext[p])
+            }
+            p = nnext[p]
+        }
+        let mut h = 0
+        p = nchild[node_idx]
+        while p >= 0 {
+            if nkind[p] == "block" {
+                let bh = sum_walk(p)
+                if bh > h {
+                    h = bh
+                }
+            }
+            p = nnext[p]
+        }
+        sum_scope_truncate(0)
+        if sum_unknown > 0 {
+            direct[fi] = 100000
+            local_leaf[fi] = 100000
+        } else {
+            direct[fi] = sum_direct
+            local_leaf[fi] = h
+        }
+        fi += 1
+    }
+    // Kosaraju: finishing order on the call graph, then
+    // components on the reversed graph, both iterative (a
+    // 100k-deep call chain must not overflow the stack here;
+    // the exact walk only ever recurses under its depth guard).
+    // Components come out in topological order (callers before
+    // callees), so the DP below runs from the last component
+    // backwards and every successor is already summarized.
+    let mut seen = [0]
+    let mut order = [0]
+    let mut comp = [0]
+    let mut members = [0]
+    let mut stack_v = [0]
+    let mut stack_e = [0]
+    fi = 1
+    while fi <= n {
+        push(seen, 0)
+        push(order, 0)
+        push(comp, 0)
+        push(members, 0)
+        push(stack_v, 0)
+        push(stack_e, 0)
+        fi += 1
+    }
+    let mut norder = 0
+    let mut s = 1
+    while s <= n {
+        if seen[s] == 0 {
+            let mut sp = 1
+            seen[s] = 1
+            stack_v[sp] = s
+            stack_e[sp] = sum_edge_head[s]
+            while sp > 0 {
+                let v = stack_v[sp]
+                let e = stack_e[sp]
+                if e > 0 {
+                    stack_e[sp] = sum_edge_next[e]
+                    let to = sum_edge_to[e]
+                    if seen[to] == 0 {
+                        seen[to] = 1
+                        sp += 1
+                        stack_v[sp] = to
+                        stack_e[sp] = sum_edge_head[to]
+                    }
+                } else {
+                    norder += 1
+                    order[norder] = v
+                    sp -= 1
+                }
+            }
+        }
+        s += 1
+    }
+    let mut comp_start = [0]
+    let mut comp_max = [0]
+    let mut comp_bound = [0]
+    fi = 1
+    while fi <= n + 1 {
+        push(comp_start, 0)
+        push(comp_max, 0)
+        push(comp_bound, 0)
+        fi += 1
+    }
+    let mut ncomp = 0
+    let mut nmembers = 0
+    let mut oi = n
+    while oi >= 1 {
+        let v = order[oi]
+        if comp[v] == 0 {
+            ncomp += 1
+            comp_start[ncomp] = nmembers
+            let mut sp = 1
+            comp[v] = ncomp
+            stack_v[sp] = v
+            while sp > 0 {
+                let x = stack_v[sp]
+                sp -= 1
+                nmembers += 1
+                members[nmembers] = x
+                let mut e = sum_redge_head[x]
+                while e > 0 {
+                    let from = sum_redge_to[e]
+                    if comp[from] == 0 {
+                        comp[from] = ncomp
+                        sp += 1
+                        stack_v[sp] = from
+                    }
+                    e = sum_redge_next[e]
+                }
+            }
+        }
+        oi -= 1
+    }
+    comp_start[ncomp + 1] = nmembers
+    let mut ci = ncomp
+    while ci >= 1 {
+        let mut cmax = 0
+        let mut max_leaf = 0
+        let mut exit_best = 0
+        let mut sum_o = 0
+        let mut omax = 0
+        let size = comp_start[ci + 1] - comp_start[ci]
+        let mut mi = comp_start[ci] + 1
+        while mi <= comp_start[ci + 1] {
+            let m = members[mi]
+            if direct[m] > cmax {
+                cmax = direct[m]
+            }
+            if local_leaf[m] > max_leaf {
+                max_leaf = local_leaf[m]
+            }
+            let mut o = 0
+            let mut e = sum_edge_head[m]
+            while e > 0 {
+                let cw = comp[sum_edge_to[e]]
+                if cw == ci {
+                    if sum_edge_off[e] > o {
+                        o = sum_edge_off[e]
+                    }
+                } else {
+                    if comp_max[cw] > cmax {
+                        cmax = comp_max[cw]
+                    }
+                    let mut via = sum_edge_off[e] + comp_bound[cw]
+                    if via > 100000 {
+                        via = 100000
+                    }
+                    if via > exit_best {
+                        exit_best = via
+                    }
+                }
+                e = sum_edge_next[e]
+            }
+            sum_o += o
+            if sum_o > 100000 {
+                sum_o = 100000
+            }
+            if o > omax {
+                omax = o
+            }
+            mi += 1
+        }
+        comp_max[ci] = cmax
+        // Depth bound, per edge so a deep call site to a shallow
+        // callee does not inflate a shallow site to a deep one:
+        // an acyclic function (a self-loop is visited-pruned, so
+        // it adds only its call node, already in the leaf height)
+        // is exact given callee bounds. Inside a cycle an
+        // expansion path visits each member at most once, so the
+        // internal prefix is at most the sum of the members'
+        // deepest internal call sites, and at most (size-1) of
+        // the largest; the tail is the largest leaf height or
+        // the best exit edge, split so a deep leaf in one member
+        // does not multiply across the cycle.
+        let mut bound = 0
+        if size > 1 {
+            let mut prefix = (size - 1) * omax
+            if prefix > 100000 {
+                prefix = 100000
+            }
+            if sum_o < prefix {
+                prefix = sum_o
+            }
+            let mut tail = max_leaf
+            if exit_best > tail {
+                tail = exit_best
+            }
+            bound = prefix + tail
+        } else {
+            bound = max_leaf
+            if exit_best > bound {
+                bound = exit_best
+            }
+        }
+        if bound > 100000 {
+            bound = 100000
+        }
+        comp_bound[ci] = bound
+        ci -= 1
+    }
+    fi = 1
+    while fi <= n {
+        init_sum_max[fi] = comp_max[comp[fi]]
+        init_sum_bound[fi] = comp_bound[comp[fi]]
+        fi += 1
+    }
+    init_sum_gen = init_gen
+}
+
+// Visit sequence of a pruned root of this reach that can reach
+// fi, or 0 when none does: the original walk expanded that root
+// and marked fi visited, so a call here is a no-op there even
+// when fi's own depth bound does not fit. Reverse-edge search,
+// paid only on that path.
+fn init_covered(fi: int) -> int {
+    init_cover_gen += 1
+    let mut stack = [0]
+    let mut sp = 0
+    init_cover_stamp[fi] = init_cover_gen
+    stack[sp] = fi
+    sp += 1
+    while sp > 0 {
+        sp -= 1
+        let x = stack[sp]
+        if init_root_stamp[x] == init_stamp_gen {
+            return init_root_seq[x]
+        }
+        let mut e = sum_redge_head[x]
+        while e > 0 {
+            let from = sum_redge_to[e]
+            if init_cover_stamp[from] != init_cover_gen {
+                init_cover_stamp[from] = init_cover_gen
+                if sp == len(stack) {
+                    push(stack, from)
+                } else {
+                    stack[sp] = from
+                }
+                sp += 1
+            }
+            e = sum_redge_next[e]
+        }
+    }
+    return 0
 }
 
 fn init_walk(idx: int) {
@@ -6623,6 +7535,12 @@ fn init_walk(idx: int) {
     if init_depth > 4096 { // call chains count here, not just nesting
         eprint("error: expression nesting too deep")
         exit(1)
+    }
+    if init_nframes > 0 {
+        let rel = init_depth - frame_entry_depth[init_nframes]
+        if rel > frame_peak[init_nframes] {
+            frame_peak[init_nframes] = rel
+        }
     }
     let kind = nkind[idx]
     if kind == "ident" {
@@ -6646,8 +7564,55 @@ fn init_walk(idx: int) {
         } else if nkind[f] == "ident" && !is_reserved(ntext[f]) &&
            !is_struct(ntext[f]) {
             let fi = fn_find(ntext[f])
+            // Skip the body only when the summary proves no
+            // reference can violate and the depth bound (or a
+            // proven height) fits; anything else takes the exact
+            // walk. A pruned call stamps visited and records a
+            // pruned root, so a covered callee stays visited too
+            // (init_covered).
+            let mut eff = 100000
             if fi > 0 {
-                init_walk_fn(fn_node[fi])
+                eff = init_sum_bound[fi]
+                if init_proven[fi] < eff {
+                    eff = init_proven[fi]
+                }
+            }
+            if fi > 0 && fn_node[fi] < len(init_stamp) &&
+               init_stamp[fn_node[fi]] == init_stamp_gen {
+                if init_nframes > 0 &&
+                   init_stamp_seq[fn_node[fi]] <
+                       frame_min_skip_seq[init_nframes] {
+                    frame_min_skip_seq[init_nframes] =
+                        init_stamp_seq[fn_node[fi]]
+                }
+            } else if fi > 0 && init_sum_max[fi] < init_current &&
+                      init_depth + eff <= 4096 {
+                init_stamp_mark(fn_node[fi])
+                init_root_stamp[fi] = init_stamp_gen
+                init_root_seq[fi] = init_visit_seq
+                if init_nframes > 0 {
+                    let mut via = init_depth -
+                        frame_entry_depth[init_nframes] + eff
+                    if via > 100000 {
+                        via = 100000
+                    }
+                    if via > frame_peak[init_nframes] {
+                        frame_peak[init_nframes] = via
+                    }
+                }
+            } else if fi > 0 && init_sum_max[fi] < init_current {
+                let cover_seq = init_covered(fi)
+                if cover_seq > 0 {
+                    init_stamp_mark(fn_node[fi])
+                    if init_nframes > 0 &&
+                       cover_seq < frame_min_skip_seq[init_nframes] {
+                        frame_min_skip_seq[init_nframes] = cover_seq
+                    }
+                } else {
+                    init_walk_fn(fi)
+                }
+            } else if fi > 0 {
+                init_walk_fn(fi)
             }
         } else if nkind[f] != "ident" && nkind[f] != "field" &&
                   nkind[f] != "typeapp" {
@@ -6669,7 +7634,7 @@ fn init_walk(idx: int) {
                 }
             }
             init_walk(nnext[pat])
-            init_nscope = saved
+            init_scope_truncate(saved)
             arm = nnext[arm]
         }
     } else if kind == "let" {
@@ -6682,13 +7647,13 @@ fn init_walk(idx: int) {
             init_walk(c)
             c = nnext[c]
         }
-        init_nscope = saved
+        init_scope_truncate(saved)
     } else if kind == "for" {
         let saved = init_nscope
         init_walk(child_at(idx, 0))
         init_scope_push(ntext[idx])
         init_walk(child_at(idx, 1))
-        init_nscope = saved
+        init_scope_truncate(saved)
     } else if kind == "lambda" {
         // A lambda body runs when called, not at creation, so them
         // without checking the body (its parameters are untyped
@@ -6713,13 +7678,16 @@ fn init_walk(idx: int) {
 fn check_global_init_reach(init: int, gi: int) {
     init_current = gi
     init_depth = 0
-    init_nvisited = 0
-    init_nscope = 0
+    init_stamp_gen += 1
+    init_scope_truncate(0)
     init_frame_base = 0
+    init_nframes = 0
+    init_summaries_compute()
     init_walk(init)
 }
 
 fn check_program(prog: int) {
+    init_gen_bump() // fn/global tables reset below
     globals_visible = 0
     infer_gen_bump()
     locals_truncate(0)
@@ -6897,6 +7865,7 @@ fn check_program(prog: int) {
     infer_gen_bump()
     cur_ret_ty = 5
     cur_ret_name = ""
+    init_gen_bump() // registration complete: summaries may compute
     // Global initializers run in source order at the top of main, so
     // each may reference earlier globals but not later ones.
     let mut gi = 1
@@ -7009,7 +7978,38 @@ fn main() {
         eprint("usage: check <file>")
         exit(2)
     }
-    lex_all(read_file(arg(1)))
+    // Source budget, same as the seed: 4 MiB by default,
+    // ACHE_MAX_SOURCE_BYTES overrides (decimal bytes, at
+    // least 1024, clamped to 16 MiB; malformed is usage).
+    let mut cap = 4194304
+    if env_has("ACHE_MAX_SOURCE_BYTES") {
+        let e = env_get("ACHE_MAX_SOURCE_BYTES")
+        let mut i = 0
+        while i < len(e) && (byte_at(e, i) == 32 || byte_at(e, i) == 9 || byte_at(e, i) == 10 || byte_at(e, i) == 13) { i += 1 }
+        if i < len(e) && byte_at(e, i) == 43 { i += 1 }
+        let mut v = 0
+        let mut digits = 0
+        while i < len(e) && byte_at(e, i) >= 48 && byte_at(e, i) <= 57 {
+            if v < 16777216 {
+                v = v * 10 + byte_at(e, i) - 48
+                if v > 16777216 { v = 16777216 }
+            }
+            digits += 1
+            i += 1
+        }
+        while i < len(e) && (byte_at(e, i) == 32 || byte_at(e, i) == 9 || byte_at(e, i) == 10 || byte_at(e, i) == 13) { i += 1 }
+        if digits == 0 || i != len(e) || v < 1024 {
+            eprint("error: invalid ACHE_MAX_SOURCE_BYTES (want decimal bytes from 1024 to 16777216)")
+            exit(2)
+        }
+        cap = v
+    }
+    let src = read_file(arg(1))
+    if len(src) > cap {
+        eprint(esc_path(arg(1)) + ": source too large (limit " + str(cap) + " bytes)")
+        exit(2)
+    }
+    lex_all(src)
     let prog = expand_imports(parse_program(), arg(1))
     register_structs(prog)
     check_program(prog)

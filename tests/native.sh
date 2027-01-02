@@ -643,9 +643,9 @@ timeout 30 env -i PATH=/none ./statprobe.ref >"$tmp/reference.out"
 cmp "$tmp/reference.out" "$tmp/actual.out"
 printf '1\n1\n0\n5\n1\n1\n0\n-1\n1\n0\n0\n-1\n1\n1\n5\n0\n0\n-1\n0\n-1\n' \
     | cmp - "$tmp/actual.out"
-for src in 'fn main() -> int { print(file_exists()) return 0 }' \
-           'fn main() -> int { print(is_file("a", "b")) return 0 }' \
-           'fn main() -> int { print(file_size(3)) return 0 }'; do
+for src in 'fn main() -> int { print(file_exists()); return 0 }' \
+           'fn main() -> int { print(is_file("a", "b")); return 0 }' \
+           'fn main() -> int { print(file_size(3)); return 0 }'; do
     printf '%s\n' "$src" >statbad.ache
     seed_reject statbad.ache
 done
@@ -817,7 +817,7 @@ rx_size() {
     od -An -tu8 -j $((phoff + 32)) -N 8 "$1" | tr -d ' '
 }
 cat >hello-small.ache <<'EOF'
-fn main() -> int { print("hi") return 0 }
+fn main() -> int { print("hi"); return 0 }
 EOF
 timeout 30 env -i PATH=/none ./N3 build hello-small.ache -o hello-small.bin
 timeout 30 env -i PATH=/none ./hello-small.bin >"$tmp/actual.out"
@@ -827,7 +827,7 @@ printf 'hi\n' | cmp - "$tmp/actual.out"
 # File size only moves at page crossings: a 500-byte literal
 # plus the full runtime spills past one page; with only print
 # retained it fits one page again.
-awk 'BEGIN { printf "fn main() -> int { print(\""; for (i = 0; i < 500; i++) printf "a"; print "\") return 0 }" }' >biglit.ache
+awk 'BEGIN { printf "fn main() -> int { print(\""; for (i = 0; i < 500; i++) printf "a"; print "\"); return 0 }" }' >biglit.ache
 timeout 30 env -i PATH=/none ./N3 build biglit.ache -o biglit.bin
 timeout 30 env -i PATH=/none ./biglit.bin >"$tmp/actual.out"
 [[ $(wc -c <"$tmp/actual.out") == 501 ]]
@@ -863,13 +863,107 @@ EOF
 timeout 30 env -i PATH=/none ./N3 build closure.ache -o closure.bin
 timeout 30 env -i PATH=/none ./closure.bin >"$tmp/actual.out"
 printf 'contains\nab\n1\n2\napplefigpear\n3.75\n0.1\n' | cmp - "$tmp/actual.out"
-# read_line alone must still pull the shared stdin body in
-# through rt[121]; read_stdin alone stands on its own.
-printf 'fn main() -> int { print(read_line()) return 0 }\n' >stdin-line.ache
+printf 'fn main() -> int { print(read_line()); return 0 }\n' >stdin-line.ache
 timeout 30 env -i PATH=/none ./N3 build stdin-line.ache -o stdin-line.bin
 printf 'only line\n' | timeout 30 env -i PATH=/none ./stdin-line.bin >"$tmp/actual.out"
 printf 'only line\n\n' | cmp - "$tmp/actual.out"
-printf 'fn main() -> int { print(read_stdin()) return 0 }\n' >stdin-all.ache
+printf 'fn main() -> int { print(read_stdin()); return 0 }\n' >stdin-all.ache
+timeout 30 env -i PATH=/none ./N3 build stdin-all.ache -o stdin-all.bin
+printf 'only stdin\n' | timeout 30 env -i PATH=/none ./stdin-all.bin >"$tmp/actual.out"
+printf 'only stdin\n\n' | cmp - "$tmp/actual.out"
+echo "PASS native recursion and arrays"
+# Deep recursion fails with a diagnostic, not a bare SIGSEGV:
+# the native runtime installs the seed C runtime's SIGSEGV
+# handler on a 64KiB alternate stack, so infinite self- and
+# mutual recursion print exactly "stack overflow" to stderr
+# and exit 1, byte-identical to the C reference. The probes
+# print nothing before recursing: C stdout is buffered and
+# lost on the handler's _exit when redirected, while native
+# print is an unbuffered write and would be delivered, so
+# stdout before the overflow is a known divergence and only
+# stderr and the exit status are the contract here. Finite
+# recursion 50000 deep still returns normally in both: the
+# guard is not a depth limit.
+sg_probe() {
+    local name=$1
+    timeout 30 env -i PATH=/none ./N3 build "$name.ache" -o "$name.bin"
+    "$tmp/seed" emit-c "$name.ache" >"$name.c"
+    cc -O1 "$name.c" -o "$name.ref"
+    probe_status=0
+    timeout 30 env -i PATH=/none "./$name.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || probe_status=$?
+    probe_ref_status=0
+    timeout 30 env -i PATH=/none "./$name.ref" \
+        >"$tmp/reference.out" 2>"$tmp/reference.err" \
+        || probe_ref_status=$?
+    [[ $probe_status == "$probe_ref_status" ]]
+    cmp "$tmp/reference.out" "$tmp/actual.out"
+    cmp "$tmp/reference.err" "$tmp/actual.err"
+}
+cat >sg-inf.ache <<'EOF'
+fn f(n: int) -> int { return f(n + 1) + 1 }
+fn main() { print(f(0)) }
+EOF
+sg_probe sg-inf
+[[ $probe_status == 1 && ! -s $tmp/actual.out ]]
+printf 'stack overflow\n' | cmp - "$tmp/actual.err"
+cat >sg-mutual.ache <<'EOF'
+fn a(n: int) -> int { return b(n + 1) + 1 }
+fn b(n: int) -> int { return a(n + 1) + 1 }
+fn main() { print(a(0)) }
+EOF
+sg_probe sg-mutual
+[[ $probe_status == 1 && ! -s $tmp/actual.out ]]
+printf 'stack overflow\n' | cmp - "$tmp/actual.err"
+cat >sg-nested.ache <<'EOF'
+fn g(n: int) -> int { return f(n + 1) + 1 }
+fn f(n: int) -> int { return g(n + 1) + f(n + 1) }
+fn main() { print(f(0)) }
+EOF
+sg_probe sg-nested
+[[ $probe_status == 1 && ! -s $tmp/actual.out ]]
+printf 'stack overflow\n' | cmp - "$tmp/actual.err"
+cat >sg-deep.ache <<'EOF'
+fn f(n: int) -> int { if n == 0 { return 0 } return f(n - 1) + 1 }
+fn main() { print(f(50000)) }
+EOF
+sg_probe sg-deep
+[[ $probe_status == 0 && ! -s $tmp/actual.err ]]
+printf '50000\n' | cmp - "$tmp/actual.out"
+echo "PASS native stack overflow guard against C reference"
+# for-in iterates a snapshot of the elements taken at loop
+# entry, matching the seed: writes and pushes through the
+# source array inside the body are not visited.
+cat >snapshot.ache <<'EOF'
+fn main() {
+    let mut ys = [10, 20, 30]
+    let mut total = 0
+    for y in ys {
+        ys[1] = 99
+        ys[2] = 88
+        push(ys, 1000)
+        total += y
+    }
+    print(total)
+    print(len(ys))
+    let mut ws = ["a", "b", "c"]
+    for w in ws {
+        ws[1] = "Z"
+        ws[2] = "Y"
+        print(w)
+    }
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build closure.ache -o closure.bin
+timeout 30 env -i PATH=/none ./closure.bin >"$tmp/actual.out"
+printf 'contains\nab\n1\n2\napplefigpear\n3.75\n0.1\n' | cmp - "$tmp/actual.out"
+# read_line alone must still pull the shared stdin body in
+# through rt[121]; read_stdin alone stands on its own.
+printf 'fn main() -> int { print(read_line()); return 0 }\n' >stdin-line.ache
+timeout 30 env -i PATH=/none ./N3 build stdin-line.ache -o stdin-line.bin
+printf 'only line\n' | timeout 30 env -i PATH=/none ./stdin-line.bin >"$tmp/actual.out"
+printf 'only line\n\n' | cmp - "$tmp/actual.out"
+printf 'fn main() -> int { print(read_stdin()); return 0 }\n' >stdin-all.ache
 timeout 30 env -i PATH=/none ./N3 build stdin-all.ache -o stdin-all.bin
 printf 'only stdin\n' | timeout 30 env -i PATH=/none ./stdin-all.bin >"$tmp/actual.out"
 printf 'only stdin\n\n' | cmp - "$tmp/actual.out"
@@ -877,11 +971,11 @@ printf 'only stdin\n\n' | cmp - "$tmp/actual.out"
 # message, as in the C backend.
 for probe in index arg div; do
     case $probe in
-        index) body='let a = [1] return a[5]' want='index out of bounds: 5 (len 1)' ;;
-        arg) body='let s = arg(9) return 0' want='arg index out of bounds' ;;
+        index) body='let a = [1]; return a[5]' want='index out of bounds: 5 (len 1)' ;;
+        arg) body='let s = arg(9); return 0' want='arg index out of bounds' ;;
         div) body='return 1 / 0' want='division by zero' ;;
     esac
-    printf 'fn main() -> int { %s return 0 }\n' "$body" >trap-$probe.ache
+    printf 'fn main() -> int { %s; return 0 }\n' "$body" >trap-$probe.ache
     timeout 30 env -i PATH=/none ./N3 build trap-$probe.ache -o trap-$probe.bin
     status=0
     timeout 30 env -i PATH=/none ./trap-$probe.bin \
@@ -970,7 +1064,7 @@ cat >grow.ache <<'EOF'
 let mut a = [1]
 fn grow() -> int {
     let mut i = 0
-    while i < 100 { push(a, i) i += 1 }
+    while i < 100 { push(a, i); i += 1 }
     return 99
 }
 fn main() -> int {
@@ -1112,7 +1206,7 @@ fn main() -> int {
     print(count(split("", ","), "x"))
     let mut big = [0]
     let mut i = 0
-    while i < 10000 { push(big, i % 7) i += 1 }
+    while i < 10000 { push(big, i % 7); i += 1 }
     print(count(big, 3))
     print(last_index_of(big, 6))
     return 0
@@ -1312,24 +1406,24 @@ while IFS='|' read -r name msg src; do
     printf 'before\n' | cmp - "$tmp/actual.out"
     printf '%s\n' "$msg" | cmp - "$tmp/actual.err"
 done <<'TRAP_EOF'
-parse-empty|parse_int: invalid integer|fn main() -> int { print("before") print(parse_int("")) return 0 }
-parse-sign|parse_int: invalid integer|fn main() -> int { print("before") print(parse_int("  +")) return 0 }
-parse-trailing|parse_int: invalid integer|fn main() -> int { print("before") print(parse_int("12x")) return 0 }
-parse-internal|parse_int: invalid integer|fn main() -> int { print("before") print(parse_int("1 2")) return 0 }
-parse-over|parse_int: integer out of range|fn main() -> int { print("before") print(parse_int("9223372036854775808")) return 0 }
-parse-under|parse_int: integer out of range|fn main() -> int { print("before") print(parse_int("-9223372036854775809")) return 0 }
-parse-huge|parse_int: integer out of range|fn main() -> int { print("before") print(parse_int("99999999999999999999999999")) return 0 }
-index-high|index_of_from out of bounds|fn main() -> int { print("before") print(index_of_from("hello", "l", 6)) return 0 }
-index-neg|index_of_from out of bounds|fn main() -> int { print("before") print(index_of_from("hello", "l", -1)) return 0 }
-index-empty|index_of_from out of bounds|fn main() -> int { print("before") print(index_of_from("", "", 1)) return 0 }
-repeat-large|repeat: result too large|fn main() -> int { print("before") print(repeat("ab", 4611686018427387904)) return 0 }
-repeat-max|repeat: result too large|fn main() -> int { print("before") print(repeat("a", 9223372036854775807)) return 0 }
-pad-left-empty|pad_left: empty pad|fn main() -> int { print("before") print(pad_left("x", 5, "")) return 0 }
-pad-right-empty|pad_right: empty pad|fn main() -> int { print("before") print(pad_right("", 1, "")) return 0 }
-pad-left-large|pad_left: result too large|fn main() -> int { print("before") print(pad_left("x", 4611686018427387904, "ab")) return 0 }
-pad-right-large|pad_right: result too large|fn main() -> int { print("before") print(pad_right("x", 4611686018427387904, "ab")) return 0 }
-pad-left-empty-large|pad_left: empty pad|fn main() -> int { print("before") print(pad_left("x", 4611686018427387904, "")) return 0 }
-pad-right-empty-large|pad_right: empty pad|fn main() -> int { print("before") print(pad_right("x", 4611686018427387904, "")) return 0 }
+parse-empty|parse_int: invalid integer|fn main() -> int { print("before"); print(parse_int("")); return 0 }
+parse-sign|parse_int: invalid integer|fn main() -> int { print("before"); print(parse_int("  +")); return 0 }
+parse-trailing|parse_int: invalid integer|fn main() -> int { print("before"); print(parse_int("12x")); return 0 }
+parse-internal|parse_int: invalid integer|fn main() -> int { print("before"); print(parse_int("1 2")); return 0 }
+parse-over|parse_int: integer out of range|fn main() -> int { print("before"); print(parse_int("9223372036854775808")); return 0 }
+parse-under|parse_int: integer out of range|fn main() -> int { print("before"); print(parse_int("-9223372036854775809")); return 0 }
+parse-huge|parse_int: integer out of range|fn main() -> int { print("before"); print(parse_int("99999999999999999999999999")); return 0 }
+index-high|index_of_from out of bounds|fn main() -> int { print("before"); print(index_of_from("hello", "l", 6)); return 0 }
+index-neg|index_of_from out of bounds|fn main() -> int { print("before"); print(index_of_from("hello", "l", -1)); return 0 }
+index-empty|index_of_from out of bounds|fn main() -> int { print("before"); print(index_of_from("", "", 1)); return 0 }
+repeat-large|repeat: result too large|fn main() -> int { print("before"); print(repeat("ab", 4611686018427387904)); return 0 }
+repeat-max|repeat: result too large|fn main() -> int { print("before"); print(repeat("a", 9223372036854775807)); return 0 }
+pad-left-empty|pad_left: empty pad|fn main() -> int { print("before"); print(pad_left("x", 5, "")); return 0 }
+pad-right-empty|pad_right: empty pad|fn main() -> int { print("before"); print(pad_right("", 1, "")); return 0 }
+pad-left-large|pad_left: result too large|fn main() -> int { print("before"); print(pad_left("x", 4611686018427387904, "ab")); return 0 }
+pad-right-large|pad_right: result too large|fn main() -> int { print("before"); print(pad_right("x", 4611686018427387904, "ab")); return 0 }
+pad-left-empty-large|pad_left: empty pad|fn main() -> int { print("before"); print(pad_left("x", 4611686018427387904, "")); return 0 }
+pad-right-empty-large|pad_right: empty pad|fn main() -> int { print("before"); print(pad_right("x", 4611686018427387904, "")); return 0 }
 TRAP_EOF
 echo "PASS native string search/build traps"
 # path_join, path_dir, path_base, path_ext and path_stem match
@@ -1556,69 +1650,69 @@ while IFS='|' read -r name src; do
 ' "$src" >arity.ache
     seed_reject arity.ache
 done <<'EOF'
-len|fn main() -> int { print(len()) return 0 }
-len|fn main() -> int { print(len("a", "b")) return 0 }
-push|fn main() -> int { let mut a = [1] push(a) return 0 }
-index_of|fn main() -> int { print(index_of("a")) return 0 }
-last_index_of|fn main() -> int { print(last_index_of("a")) return 0 }
-count|fn main() -> int { print(count("a", "b", "c")) return 0 }
-replace|fn main() -> int { print(replace("a", "b")) return 0 }
-lower|fn main() -> int { print(lower("a", "b")) return 0 }
-upper|fn main() -> int { print(upper("a", "b")) return 0 }
-upper|fn main() -> int { print(upper()) return 0 }
-trim|fn main() -> int { print(trim()) return 0 }
-trim|fn main() -> int { print(trim("a", "b")) return 0 }
-trim_chars|fn main() -> int { print(trim_chars("a")) return 0 }
-trim_chars|fn main() -> int { print(trim_chars("a", "b", "c")) return 0 }
-is_alpha|fn main() -> int { print(is_alpha()) return 0 }
-is_alpha|fn main() -> int { print(is_alpha(65, 66)) return 0 }
-is_space|fn main() -> int { print(is_space()) return 0 }
-is_space|fn main() -> int { print(is_space(32, 9)) return 0 }
-path_join|fn main() -> int { print(path_join("a")) return 0 }
-path_join|fn main() -> int { print(path_join("a", "b", "c")) return 0 }
-path_dir|fn main() -> int { print(path_dir()) return 0 }
-path_dir|fn main() -> int { print(path_dir("a", "b")) return 0 }
-path_base|fn main() -> int { print(path_base()) return 0 }
-path_base|fn main() -> int { print(path_base("a", "b")) return 0 }
-path_ext|fn main() -> int { print(path_ext()) return 0 }
-path_ext|fn main() -> int { print(path_ext("a", "b")) return 0 }
-path_stem|fn main() -> int { print(path_stem()) return 0 }
-path_stem|fn main() -> int { print(path_stem("a", "b")) return 0 }
-env_get|fn main() -> int { print(env_get()) return 0 }
-env_get|fn main() -> int { print(env_get("a", "b")) return 0 }
-env_has|fn main() -> int { print(env_has()) return 0 }
-env_has|fn main() -> int { print(env_has("a", "b")) return 0 }
-now_ms|fn main() -> int { print(now_ms(1)) return 0 }
-monotonic_ms|fn main() -> int { print(monotonic_ms(1)) return 0 }
-sleep_ms|fn main() -> int { sleep_ms() return 0 }
-sleep_ms|fn main() -> int { sleep_ms(1, 2) return 0 }
-split|fn main() -> int { print(len(split(""))) return 0 }
-arg_count|fn main() -> int { print(arg_count(1)) return 0 }
-print|fn main() -> int { print() return 0 }
-exit|fn main() -> int { exit() return 0 }
-slice|fn main() -> int { print(slice("abc", 1)) return 0 }
-byte_at|fn main() -> int { print(byte_at("a")) return 0 }
-contains|fn main() -> int { print(contains("a")) return 0 }
-starts_with|fn main() -> int { print(starts_with("a")) return 0 }
-ends_with|fn main() -> int { print(ends_with("a", "b", "c")) return 0 }
-index_of_from|fn main() -> int { print(index_of_from("a", "b")) return 0 }
-repeat|fn main() -> int { print(repeat("a")) return 0 }
-pad_left|fn main() -> int { print(pad_left("a", 5)) return 0 }
-pad_right|fn main() -> int { print(pad_right("a", 5, "0", "x")) return 0 }
-parse_int|fn main() -> int { print(parse_int()) return 0 }
-parse_int|fn main() -> int { print(parse_int("1", "2")) return 0 }
-str|fn main() -> int { print(str()) return 0 }
-chr|fn main() -> int { print(chr(65, 66)) return 0 }
-is_digit|fn main() -> int { print(is_digit()) return 0 }
-arg|fn main() -> int { print(arg()) return 0 }
-read_file|fn main() -> int { print(read_file()) return 0 }
-write_bytes|fn main() -> int { print(write_bytes("x")) return 0 }
-make_executable|fn main() -> int { print(make_executable()) return 0 }
-join|fn main() -> int { print(join(split("", ","))) return 0 }
-parse_float|fn main() -> int { print(parse_float()) return 0 }
-str_float|fn main() -> int { print(str_float(1.0, 2.0)) return 0 }
-eprint|fn main() -> int { eprint() return 0 }
-f|fn f(x: int) -> int { return x } fn main() -> int { print(f()) return 0 }
+len|fn main() -> int { print(len()); return 0 }
+len|fn main() -> int { print(len("a", "b")); return 0 }
+push|fn main() -> int { let mut a = [1]; push(a); return 0 }
+index_of|fn main() -> int { print(index_of("a")); return 0 }
+last_index_of|fn main() -> int { print(last_index_of("a")); return 0 }
+count|fn main() -> int { print(count("a", "b", "c")); return 0 }
+replace|fn main() -> int { print(replace("a", "b")); return 0 }
+lower|fn main() -> int { print(lower("a", "b")); return 0 }
+upper|fn main() -> int { print(upper("a", "b")); return 0 }
+upper|fn main() -> int { print(upper()); return 0 }
+trim|fn main() -> int { print(trim()); return 0 }
+trim|fn main() -> int { print(trim("a", "b")); return 0 }
+trim_chars|fn main() -> int { print(trim_chars("a")); return 0 }
+trim_chars|fn main() -> int { print(trim_chars("a", "b", "c")); return 0 }
+is_alpha|fn main() -> int { print(is_alpha()); return 0 }
+is_alpha|fn main() -> int { print(is_alpha(65, 66)); return 0 }
+is_space|fn main() -> int { print(is_space()); return 0 }
+is_space|fn main() -> int { print(is_space(32, 9)); return 0 }
+path_join|fn main() -> int { print(path_join("a")); return 0 }
+path_join|fn main() -> int { print(path_join("a", "b", "c")); return 0 }
+path_dir|fn main() -> int { print(path_dir()); return 0 }
+path_dir|fn main() -> int { print(path_dir("a", "b")); return 0 }
+path_base|fn main() -> int { print(path_base()); return 0 }
+path_base|fn main() -> int { print(path_base("a", "b")); return 0 }
+path_ext|fn main() -> int { print(path_ext()); return 0 }
+path_ext|fn main() -> int { print(path_ext("a", "b")); return 0 }
+path_stem|fn main() -> int { print(path_stem()); return 0 }
+path_stem|fn main() -> int { print(path_stem("a", "b")); return 0 }
+env_get|fn main() -> int { print(env_get()); return 0 }
+env_get|fn main() -> int { print(env_get("a", "b")); return 0 }
+env_has|fn main() -> int { print(env_has()); return 0 }
+env_has|fn main() -> int { print(env_has("a", "b")); return 0 }
+now_ms|fn main() -> int { print(now_ms(1)); return 0 }
+monotonic_ms|fn main() -> int { print(monotonic_ms(1)); return 0 }
+sleep_ms|fn main() -> int { sleep_ms(); return 0 }
+sleep_ms|fn main() -> int { sleep_ms(1, 2); return 0 }
+split|fn main() -> int { print(len(split(""))); return 0 }
+arg_count|fn main() -> int { print(arg_count(1)); return 0 }
+print|fn main() -> int { print(); return 0 }
+exit|fn main() -> int { exit(); return 0 }
+slice|fn main() -> int { print(slice("abc", 1)); return 0 }
+byte_at|fn main() -> int { print(byte_at("a")); return 0 }
+contains|fn main() -> int { print(contains("a")); return 0 }
+starts_with|fn main() -> int { print(starts_with("a")); return 0 }
+ends_with|fn main() -> int { print(ends_with("a", "b", "c")); return 0 }
+index_of_from|fn main() -> int { print(index_of_from("a", "b")); return 0 }
+repeat|fn main() -> int { print(repeat("a")); return 0 }
+pad_left|fn main() -> int { print(pad_left("a", 5)); return 0 }
+pad_right|fn main() -> int { print(pad_right("a", 5, "0", "x")); return 0 }
+parse_int|fn main() -> int { print(parse_int()); return 0 }
+parse_int|fn main() -> int { print(parse_int("1", "2")); return 0 }
+str|fn main() -> int { print(str()); return 0 }
+chr|fn main() -> int { print(chr(65, 66)); return 0 }
+is_digit|fn main() -> int { print(is_digit()); return 0 }
+arg|fn main() -> int { print(arg()); return 0 }
+read_file|fn main() -> int { print(read_file()); return 0 }
+write_bytes|fn main() -> int { print(write_bytes("x")); return 0 }
+make_executable|fn main() -> int { print(make_executable()); return 0 }
+join|fn main() -> int { print(join(split("", ","))); return 0 }
+parse_float|fn main() -> int { print(parse_float()); return 0 }
+str_float|fn main() -> int { print(str_float(1.0, 2.0)); return 0 }
+eprint|fn main() -> int { eprint(); return 0 }
+f|fn f(x: int) -> int { return x } fn main() -> int { print(f()); return 0 }
 EOF
 echo "PASS native arity rejections"
 # Wrong-kind string arguments reject cleanly too, in every
@@ -1628,53 +1722,53 @@ while IFS='|' read -r name src; do
 ' "$src" >kind.ache
     seed_reject kind.ache
 done <<'KIND_EOF'
-index_of|fn main() -> int { print(index_of("hello", 65)) return 0 }
-index_of|fn main() -> int { print(index_of("hello", true)) return 0 }
-contains|fn main() -> int { print(contains("hello", 65)) return 0 }
-contains|fn main() -> int { print(contains([1, 2], "a")) return 0 }
-index_of|fn main() -> int { print(index_of(["a"], 65)) return 0 }
-last_index_of|fn main() -> int { print(last_index_of(65, "a")) return 0 }
-count|fn main() -> int { print(count([1, 2], true)) return 0 }
-replace|fn main() -> int { print(replace("aaa", 65, "b")) return 0 }
-replace|fn main() -> int { print(replace("aaa", "a", 66)) return 0 }
-upper|fn main() -> int { print(upper(65)) return 0 }
-upper|fn main() -> int { print(upper(true)) return 0 }
-trim|fn main() -> int { print(trim(65)) return 0 }
-trim_chars|fn main() -> int { print(trim_chars(65, "a")) return 0 }
-trim_chars|fn main() -> int { print(trim_chars("aaa", 65)) return 0 }
-is_alpha|fn main() -> int { print(is_alpha("a")) return 0 }
-is_alpha|fn main() -> int { print(is_alpha(true)) return 0 }
-is_space|fn main() -> int { print(is_space(" ")) return 0 }
-is_space|fn main() -> int { print(is_space(1.5)) return 0 }
-starts_with|fn main() -> int { print(starts_with(65, "a")) return 0 }
-starts_with|fn main() -> int { print(starts_with("a", true)) return 0 }
-ends_with|fn main() -> int { print(ends_with("a", 65)) return 0 }
-index_of_from|fn main() -> int { print(index_of_from(65, "b", 0)) return 0 }
-index_of_from|fn main() -> int { print(index_of_from("a", "b", "0")) return 0 }
-repeat|fn main() -> int { print(repeat(65, 2)) return 0 }
-repeat|fn main() -> int { print(repeat("a", "b")) return 0 }
-pad_left|fn main() -> int { print(pad_left("a", "5", "0")) return 0 }
-pad_left|fn main() -> int { print(pad_left("a", 5, 65)) return 0 }
-pad_right|fn main() -> int { print(pad_right(65, 5, "0")) return 0 }
-parse_int|fn main() -> int { print(parse_int(65)) return 0 }
-parse_int|fn main() -> int { print(parse_int(true)) return 0 }
-path_join|fn main() -> int { print(path_join(65, "b")) return 0 }
-path_join|fn main() -> int { print(path_join("a", 65)) return 0 }
-path_join|fn main() -> int { print(path_join(true, "b")) return 0 }
-path_dir|fn main() -> int { print(path_dir(65)) return 0 }
-path_base|fn main() -> int { print(path_base(65)) return 0 }
-path_ext|fn main() -> int { print(path_ext(true)) return 0 }
-path_stem|fn main() -> int { print(path_stem(1.5)) return 0 }
-env_get|fn main() -> int { print(env_get(65)) return 0 }
-env_get|fn main() -> int { print(env_get(true)) return 0 }
-env_has|fn main() -> int { print(env_has(65)) return 0 }
-sleep_ms|fn main() -> int { sleep_ms("x") return 0 }
-sleep_ms|fn main() -> int { sleep_ms(1.5) return 0 }
+index_of|fn main() -> int { print(index_of("hello", 65)); return 0 }
+index_of|fn main() -> int { print(index_of("hello", true)); return 0 }
+contains|fn main() -> int { print(contains("hello", 65)); return 0 }
+contains|fn main() -> int { print(contains([1, 2], "a")); return 0 }
+index_of|fn main() -> int { print(index_of(["a"], 65)); return 0 }
+last_index_of|fn main() -> int { print(last_index_of(65, "a")); return 0 }
+count|fn main() -> int { print(count([1, 2], true)); return 0 }
+replace|fn main() -> int { print(replace("aaa", 65, "b")); return 0 }
+replace|fn main() -> int { print(replace("aaa", "a", 66)); return 0 }
+upper|fn main() -> int { print(upper(65)); return 0 }
+upper|fn main() -> int { print(upper(true)); return 0 }
+trim|fn main() -> int { print(trim(65)); return 0 }
+trim_chars|fn main() -> int { print(trim_chars(65, "a")); return 0 }
+trim_chars|fn main() -> int { print(trim_chars("aaa", 65)); return 0 }
+is_alpha|fn main() -> int { print(is_alpha("a")); return 0 }
+is_alpha|fn main() -> int { print(is_alpha(true)); return 0 }
+is_space|fn main() -> int { print(is_space(" ")); return 0 }
+is_space|fn main() -> int { print(is_space(1.5)); return 0 }
+starts_with|fn main() -> int { print(starts_with(65, "a")); return 0 }
+starts_with|fn main() -> int { print(starts_with("a", true)); return 0 }
+ends_with|fn main() -> int { print(ends_with("a", 65)); return 0 }
+index_of_from|fn main() -> int { print(index_of_from(65, "b", 0)); return 0 }
+index_of_from|fn main() -> int { print(index_of_from("a", "b", "0")); return 0 }
+repeat|fn main() -> int { print(repeat(65, 2)); return 0 }
+repeat|fn main() -> int { print(repeat("a", "b")); return 0 }
+pad_left|fn main() -> int { print(pad_left("a", "5", "0")); return 0 }
+pad_left|fn main() -> int { print(pad_left("a", 5, 65)); return 0 }
+pad_right|fn main() -> int { print(pad_right(65, 5, "0")); return 0 }
+parse_int|fn main() -> int { print(parse_int(65)); return 0 }
+parse_int|fn main() -> int { print(parse_int(true)); return 0 }
+path_join|fn main() -> int { print(path_join(65, "b")); return 0 }
+path_join|fn main() -> int { print(path_join("a", 65)); return 0 }
+path_join|fn main() -> int { print(path_join(true, "b")); return 0 }
+path_dir|fn main() -> int { print(path_dir(65)); return 0 }
+path_base|fn main() -> int { print(path_base(65)); return 0 }
+path_ext|fn main() -> int { print(path_ext(true)); return 0 }
+path_stem|fn main() -> int { print(path_stem(1.5)); return 0 }
+env_get|fn main() -> int { print(env_get(65)); return 0 }
+env_get|fn main() -> int { print(env_get(true)); return 0 }
+env_has|fn main() -> int { print(env_has(65)); return 0 }
+sleep_ms|fn main() -> int { sleep_ms("x"); return 0 }
+sleep_ms|fn main() -> int { sleep_ms(1.5); return 0 }
 KIND_EOF
 echo "PASS native string kind rejections"
 # sleep_ms returns void, so using its value rejects cleanly
 # instead of reading whatever the runtime left in rax.
-printf '%s\n' 'fn main() -> int { print(sleep_ms(0)) return 0 }' \
+printf '%s\n' 'fn main() -> int { print(sleep_ms(0)); return 0 }' \
     >voidsleep.ache
 seed_reject voidsleep.ache
 echo "PASS native sleep_ms void rejection"
@@ -2950,8 +3044,8 @@ enum E { A(int), B(int) }
 struct P { x: int }
 let mut e = E.A(1)
 let mut g = P(1)
-fn flip() -> E { e = E.B(2) return E.A(1) }
-fn bump() -> int { g.x = 2 return 0 }
+fn flip() -> E { e = E.B(2); return E.A(1) }
+fn bump() -> int { g.x = 2; return 0 }
 fn f(p: P, n: int) -> int { return p.x }
 fn main() {
     print(e == flip())
@@ -3365,11 +3459,11 @@ fn main() { print(match 1 { true => 1, _ => 2 }) }
 EOF
 cat >rej-enum-bool-for-int.ache <<'EOF'
 enum E { A(int) }
-fn main() { let e = E.A(true) print(1) }
+fn main() { let e = E.A(true); print(1) }
 EOF
 cat >rej-struct-bool-for-int.ache <<'EOF'
 struct P { x: int }
-fn main() { let p = P(true) print(p.x) }
+fn main() { let p = P(true); print(p.x) }
 EOF
 cat >rej-match-arm-bool-int.ache <<'EOF'
 fn main() { print(match 1 { 1 => true, _ => 2 }) }
@@ -3382,7 +3476,7 @@ struct P { x: int }
 fn main() { print(match P(1) { _ => 1 }) }
 EOF
 cat >rej-match-wild-map.ache <<'EOF'
-fn main() { let m = map_new() print(match m { _ => 1 }) }
+fn main() { let m = map_new(); print(match m { _ => 1 }) }
 EOF
 cat >rej-match-wild-array.ache <<'EOF'
 fn main() { print(match [1, 2] { _ => 1 }) }
@@ -3415,11 +3509,11 @@ fn main() { print(match 1 { -9223372036854775809 => 1, _ => 2 }) }
 EOF
 cat >rej-copy-struct.ache <<'EOF'
 struct P { x: int }
-fn main() { let p = copy(P(1)) print(p.x) }
+fn main() { let p = copy(P(1)); print(p.x) }
 EOF
 cat >rej-copy-enum.ache <<'EOF'
 enum E { A(int) }
-fn main() { let e = copy(E.A(1)) print(1) }
+fn main() { let e = copy(E.A(1)); print(1) }
 EOF
 for name in rej-match-bool-int-pattern rej-match-int-bool-pattern \
             rej-enum-bool-for-int rej-struct-bool-for-int \
@@ -4419,7 +4513,7 @@ nb5_probe() {
 }
 cat >nb5-absminmax.ache <<'EOF'
 let mut n = 0
-fn bump(v: int) -> int { n += 1 return v + n }
+fn bump(v: int) -> int { n += 1; return v + n }
 fn main() {
     print(abs(0))
     print(abs(7))
@@ -4490,7 +4584,7 @@ cat >nb5-rej-now-arity.ache <<'EOF'
 fn main() { print(now_ms(1)) }
 EOF
 cat >nb5-rej-sleep-value.ache <<'EOF'
-fn main() { let x = sleep_ms(1) print(x) }
+fn main() { let x = sleep_ms(1); print(x) }
 EOF
 cat >nb5-rej-abs-type.ache <<'EOF'
 fn main() { print(abs("x")) }
@@ -4547,7 +4641,7 @@ let mut shown = [0]
 fn show() {
     let a = shown
     let mut i = 0
-    while i < len(a) { print(a[i]) i += 1 }
+    while i < len(a) { print(a[i]); i += 1 }
     print(len(a))
 }
 fn main() {
@@ -4602,23 +4696,23 @@ fn main() {
     print(s[0])
     let mut g = [0]
     let mut i = 1
-    while i < 50 { insert(g, 0, i) i += 1 }
+    while i < 50 { insert(g, 0, i); i += 1 }
     print(len(g))
     print(g[0])
     print(g[49])
     let mut h = [0]
     i = 1
-    while i < 50 { insert(h, len(h), i) i += 1 }
+    while i < 50 { insert(h, len(h), i); i += 1 }
     print(len(h))
     print(h[0])
     print(h[49])
     let mut m = [0]
     i = 1
-    while i < 40 { insert(m, len(m) / 2, i) i += 1 }
+    while i < 40 { insert(m, len(m) / 2, i); i += 1 }
     print(len(m))
     let mut sum = 0
     i = 0
-    while i < len(m) { sum += m[i] i += 1 }
+    while i < len(m) { sum += m[i]; i += 1 }
     print(sum)
     let mut total = 0
     while len(h) > 0 { total += pop(h) }
@@ -4633,7 +4727,7 @@ fn main() {
     clear(g)
     print(len(g))
     i = 0
-    while i < 20 { insert(g, len(g), i * i) i += 1 }
+    while i < 20 { insert(g, len(g), i * i); i += 1 }
     print(len(g))
     print(g[19])
 }
@@ -5558,7 +5652,7 @@ fn main() {
     print(from_bytes(c))
     let mut all = []
     let mut i = 1
-    while i <= 255 { push(all, i) i += 1 }
+    while i <= 255 { push(all, i); i += 1 }
     let s = from_bytes(all)
     let back = to_bytes(s)
     print(len(s))
@@ -5846,11 +5940,11 @@ fn main() {
 }
 EOF
 nb_str1_probe nb-boolvoid
-for src in 'fn main() { let mut a = [1] print(sort(a)) }' \
-           'fn main() { let mut a = [1] print(reverse(a)) }' \
-           'fn main() { let mut a = [1] print(truncate(a, 0)) }' \
-           'fn main() { let mut a = [1] print(swap(a, 0, 0)) }' \
-           'fn main() { let mut a = ["x"] print(sort_strings(a)) }' \
+for src in 'fn main() { let mut a = [1]; print(sort(a)) }' \
+           'fn main() { let mut a = [1]; print(reverse(a)) }' \
+           'fn main() { let mut a = [1]; print(truncate(a, 0)) }' \
+           'fn main() { let mut a = [1]; print(swap(a, 0, 0)) }' \
+           'fn main() { let mut a = ["x"]; print(sort_strings(a)) }' \
            'fn main() { print(starts_with("a", "a") + 1) }' \
            'fn main() { if env_has("PATH") + 1 { print(1) } }'; do
     printf '%s\n' "$src" >nb-boolvoid-reject.ache
@@ -6032,7 +6126,7 @@ let mut cur = split("", ",")
 fn show() {
     print(len(cur))
     let mut i = 0
-    while i < len(cur) { print("[" + cur[i] + "]") i += 1 }
+    while i < len(cur) { print("[" + cur[i] + "]"); i += 1 }
 }
 fn main() {
     print("[" + trim_start("  ab  ") + "]")
@@ -6099,7 +6193,7 @@ fn main() {
     print(len(bs))
     let mut i = 0
     let mut sum = 0
-    while i < len(bs) { sum += bs[i] * (i + 1) i += 1 }
+    while i < len(bs) { sum += bs[i] * (i + 1); i += 1 }
     print(sum)
     print(len(read_bytes("empty.bin")))
     print(mkdir("d1"))
@@ -6251,7 +6345,7 @@ for src in 'fn main() { print(capitalize(1)) }' \
            'fn main() { print(is_alnum("a")) }' \
            'fn main() { print(pow_int(2.0, 3)) }' \
            'fn main() { print(signum("x")) }' \
-           'fn main() { let m = map_new() print(map_remove(m, "a")) }'; do
+           'fn main() { let m = map_new(); print(map_remove(m, "a")) }'; do
     printf '%s\n' "$src" >nb123-reject.ache
     seed_reject nb123-reject.ache
 done
@@ -6328,12 +6422,12 @@ echo "PASS native frameless function probes"
 cat >locals.ache <<'EOF'
 let mut g = 10
 let mut gs = "g"
-fn bump() -> int { g += 5 return g }
-fn side() -> string { gs += "!" return "s" }
+fn bump() -> int { g += 5; return g }
+fn side() -> string { gs += "!"; return "s" }
 struct P { x: int, y: int }
 enum E { A(int), B }
 let mut ge = E.A(1)
-fn swap_e() -> E { ge = E.A(2) return E.A(2) }
+fn swap_e() -> E { ge = E.A(2); return E.A(2) }
 fn main() {
     let mut x = 1
     x += bump()
@@ -6372,7 +6466,7 @@ fn main() {
     print(ge == ge)
     let mut total = 0
     let mut i = 1
-    while i <= 100 { total += i i += 1 }
+    while i <= 100 { total += i; i += 1 }
     print(total)
     let mut f = 1.5
     let two = 2
@@ -6412,11 +6506,11 @@ echo "PASS native identifier load/store shortcuts"
 cat >condprobe.ache <<'EOF'
 enum E { A(int), B(string), C }
 let mut calls = 0
-fn t(v: int) -> bool { calls += 1 return v != 0 }
+fn t(v: int) -> bool { calls += 1; return v != 0 }
 fn main() {
     let mut i = 0
     let mut sum = 0
-    while i < 100 && !(i == 57) { sum += i * 2 i += 1 }
+    while i < 100 && !(i == 57) { sum += i * 2; i += 1 }
     print(sum)
     print(i)
     if t(0) && t(1) { print(1) }
@@ -6519,16 +6613,16 @@ EOF
 run_probe foldvals
 echo "PASS native constant folding values"
 for spec in \
-    'fn side() -> int { print(111) return 5 } fn main() { print(side() + 1 / 0) }' \
-    'fn side() -> int { print(111) return 5 } fn main() { print(side() + 5 % 0) }' \
-    'fn side() -> int { print(111) return 5 } fn main() { print(side() + (1 << 64)) }' \
-    'fn side() -> int { print(111) return 5 } fn main() { print(side() + (8 >> -1)) }' \
-    'fn side() -> int { print(111) return 5 } fn main() { print(side() + (-9223372036854775808 / -1)) }' \
-    'fn main() { print(111) print(0 * (1 / 0)) }' \
-    'fn main() { print(111) print(true && (1 / 0 == 0)) }' \
-    'fn main() { print(111) let mut x = 5 x /= 0 print(x) }' \
-    'fn main() { print(111) let mut x = 5 x <<= 64 print(x) }' \
-    'fn main() { print(111) let mut x = -9223372036854775808 x /= -1 print(x) }'; do
+    'fn side() -> int { print(111); return 5 } fn main() { print(side() + 1 / 0) }' \
+    'fn side() -> int { print(111); return 5 } fn main() { print(side() + 5 % 0) }' \
+    'fn side() -> int { print(111); return 5 } fn main() { print(side() + (1 << 64)) }' \
+    'fn side() -> int { print(111); return 5 } fn main() { print(side() + (8 >> -1)) }' \
+    'fn side() -> int { print(111); return 5 } fn main() { print(side() + (-9223372036854775808 / -1)) }' \
+    'fn main() { print(111); print(0 * (1 / 0)) }' \
+    'fn main() { print(111); print(true && (1 / 0 == 0)) }' \
+    'fn main() { print(111); let mut x = 5; x /= 0; print(x) }' \
+    'fn main() { print(111); let mut x = 5; x <<= 64; print(x) }' \
+    'fn main() { print(111); let mut x = -9223372036854775808; x /= -1; print(x) }'; do
     printf '%s\n' "$spec" >foldtrap.ache
     run_probe foldtrap 1
 done
@@ -6773,22 +6867,27 @@ while IFS='|' read -r name src; do
     printf '%s\n' "$src" >floatbad.ache
     seed_reject floatbad.ache
 done <<'EOF'
-operator % on float|fn main() -> int { print(1.5 % 1.0) return 0 }
-operand types for ==|fn main() -> int { print(1.0 == 1) return 0 }
-operand types for +|fn main() -> int { print(true + 1.5) return 0 }
-assignment type|fn main() -> int { let mut x = 1.0 x = 2 print(x) return 0 }
-assignment type|fn main() -> int { let mut x = 1 x = 2.0 print(x) return 0 }
-return type|fn f() -> float { return 1 } fn main() -> int { print(f()) return 0 }
-argument type f|fn f(x: float) -> float { return x } fn main() -> int { print(f(1)) return 0 }
-str_float type|fn main() -> int { print(str_float(1)) return 0 }
-parse_float type|fn main() -> int { print(parse_float(1.5)) return 0 }
-abs type|fn main() -> int { print(abs(true)) return 0 }
-float literal out of range 1e999|fn main() -> int { print(1e999) return 0 }
-float literal out of range 1e-999|fn main() -> int { print(1e-999) return 0 }
+operator % on float|fn main() -> int { print(1.5 % 1.0); return 0 }
+operand types for ==|fn main() -> int { print(1.0 == 1); return 0 }
+operand types for +|fn main() -> int { print(true + 1.5); return 0 }
+assignment type|fn main() -> int { let mut x = 1.0; x = 2; print(x); return 0 }
+assignment type|fn main() -> int { let mut x = 1; x = 2.0; print(x); return 0 }
+return type|fn f() -> float { return 1 } fn main() -> int { print(f()); return 0 }
+argument type f|fn f(x: float) -> float { return x } fn main() -> int { print(f(1)); return 0 }
+str_float type|fn main() -> int { print(str_float(1)); return 0 }
+parse_float type|fn main() -> int { print(parse_float(1.5)); return 0 }
+abs type|fn main() -> int { print(abs(true)); return 0 }
+float literal out of range 1e999|fn main() -> int { print(1e999); return 0 }
+float literal out of range 1e-999|fn main() -> int { print(1e-999); return 0 }
 if condition type|fn main() -> int { if 1.5 { print(1) } return 0 }
-unary operand type|fn main() -> int { print(~1.5) return 0 }
+unary operand type|fn main() -> int { print(~1.5); return 0 }
 main return type|fn main() -> float { return 1.5 }
 EOF
+printf '%s\n' 'fn main() -> int { let a = [1.5, 2.5]; print(len(a)); return 0 }' >floatbad.ache
+status=0
+timeout 30 env -i PATH=/none ./N3 build floatbad.ache -o floatbad.unsupported >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -e floatbad.unsupported ]]
+grep -qF 'native subset: array element type' "$tmp/err"
 echo "PASS native float rejections"
 # A bare int literal past the signed 64-bit range rejects like
 # the checker, decimal and hex alike; only a unary minus may
@@ -6797,17 +6896,17 @@ while IFS='|' read -r name src; do
     printf '%s\n' "$src" >intbad.ache
     seed_reject intbad.ache
 done <<'EOF'
-integer literal out of range 9223372036854775808|fn main() -> int { print(9223372036854775808) return 0 }
-integer literal out of range 99999999999999999999999999|fn main() -> int { print(99999999999999999999999999) return 0 }
-integer literal out of range 0x8000000000000000|fn main() -> int { print(0x8000000000000000) return 0 }
-integer literal out of range 0xFFFF_FFFF_FFFF_FFFF|fn main() -> int { print(0xFFFF_FFFF_FFFF_FFFF) return 0 }
-integer literal out of range 9223372036854775809|fn main() -> int { print(-9223372036854775809) return 0 }
-integer literal out of range 92233720368547758080|fn main() -> int { print(-92233720368547758080) return 0 }
-integer literal out of range 0x80000000000000000|fn main() -> int { print(-0x80000000000000000) return 0 }
-integer literal out of range 92233720368547758080|fn main() -> int { print(match 0 { -92233720368547758080 => 1, _ => 2 }) return 0 }
-integer literal out of range 92233720368547758081|fn main() -> int { print(-92233720368547758081) return 0 }
-integer literal out of range 9223372036854775808_0|fn main() -> int { print(-9223372036854775808_0) return 0 }
-integer literal out of range 0x80000000000000000|fn main() -> int { print(match 0 { -0x80000000000000000 => 1, _ => 2 }) return 0 }
+integer literal out of range 9223372036854775808|fn main() -> int { print(9223372036854775808); return 0 }
+integer literal out of range 99999999999999999999999999|fn main() -> int { print(99999999999999999999999999); return 0 }
+integer literal out of range 0x8000000000000000|fn main() -> int { print(0x8000000000000000); return 0 }
+integer literal out of range 0xFFFF_FFFF_FFFF_FFFF|fn main() -> int { print(0xFFFF_FFFF_FFFF_FFFF); return 0 }
+integer literal out of range 9223372036854775809|fn main() -> int { print(-9223372036854775809); return 0 }
+integer literal out of range 92233720368547758080|fn main() -> int { print(-92233720368547758080); return 0 }
+integer literal out of range 0x80000000000000000|fn main() -> int { print(-0x80000000000000000); return 0 }
+integer literal out of range 92233720368547758080|fn main() -> int { print(match 0 { -92233720368547758080 => 1, _ => 2 }); return 0 }
+integer literal out of range 92233720368547758081|fn main() -> int { print(-92233720368547758081); return 0 }
+integer literal out of range 9223372036854775808_0|fn main() -> int { print(-9223372036854775808_0); return 0 }
+integer literal out of range 0x80000000000000000|fn main() -> int { print(match 0 { -0x80000000000000000 => 1, _ => 2 }); return 0 }
 EOF
 # Lambda and fn-type shapes reject cleanly in the native subset:
 # rc 1, no output file, named diagnostic.
@@ -6856,7 +6955,7 @@ chmod 700 intmin.bin
 [[ $(./intmin.bin) == $'-9223372036854775808\n-9223372036854775808\n9223372036854775807' ]]
 # A long run of leading zeros is still a small literal, and
 # the chunked scan keeps it from costing quadratic time.
-printf 'fn main() -> int { print(%s1) print(-%s9223372036854775808) return 0 }\n' \
+printf 'fn main() -> int { print(%s1); print(-%s9223372036854775808); return 0 }\n' \
     "$(printf '0%.0s' $(seq 20000))" "$(printf '0%.0s' $(seq 20000))" >intzeros.ache
 timeout 30 env -i PATH=/none ./N3 build intzeros.ache -o intzeros.bin
 chmod 700 intzeros.bin
@@ -6895,9 +6994,9 @@ while IFS='|' read -r name src; do
     [[ $status == 1 && ! -e floatbad.unsupported && ! -s "$tmp/out" ]]
     grep -qF "$name" "$tmp/err"
 done <<'EOF'
-reserved name ache_native_rt_foo|fn ache_native_rt_foo() -> int { return 1 } fn main() -> int { print(ache_native_rt_foo()) return 0 }
-reserved name ache_native_rt_x|let ache_native_rt_x = 1 fn main() -> int { print(ache_native_rt_x) return 0 }
-reserved name ache_native_cc_*|fn ache_native_cc_big_alloc() -> int { return 1 } fn main() -> int { print(ache_native_cc_big_alloc()) return 0 }
+reserved name ache_native_rt_foo|fn ache_native_rt_foo() -> int { return 1 } fn main() -> int { print(ache_native_rt_foo()); return 0 }
+reserved name ache_native_rt_x|let ache_native_rt_x = 1; fn main() -> int { print(ache_native_rt_x); return 0 }
+reserved name ache_native_cc_*|fn ache_native_cc_big_alloc() -> int { return 1 } fn main() -> int { print(ache_native_cc_big_alloc()); return 0 }
 EOF
 echo "PASS native float runtime name rejections"
 # copy() duplicates arrays (int and string), maps and strings; a
@@ -6968,19 +7067,19 @@ while IFS='|' read -r name src; do
     printf '%s\n' "$src" >aliasbad.ache
     seed_reject aliasbad.ache
 done <<'EOF'
-cannot bind a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1] let mut b = a push(b, 2) return 0 }
-cannot assign a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1] let mut b = [0] b = a push(b, 2) return 0 }
-cannot assign a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1] let mut b = [0] let mut c = (b = a) push(c, 2) return 0 }
-cannot bind a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1] let mut b = match 1 { 1 => a, _ => [9] } push(b, 2) return 0 }
-cannot bind a mutable alias of an immutable value to 'n'|fn main() -> int { let m = map_new() let mut n = m map_set(n, "k", 1) return 0 }
-cannot bind a mutable alias of an immutable value to 'H'|let G = [1] let mut H = G fn main() -> int { push(H, 2) return 0 }
-push on immutable a|fn main() -> int { let a = [1] push(a, 2) return 0 }
-assignment to immutable a|fn main() -> int { let a = [1] a = [2] return 0 }
-assignment through immutable a|fn main() -> int { let a = [1] a[0] = 2 return 0 }
-reserved name copy|fn main() -> int { let copy = [1] print(len(copy)) return 0 }
-copy type|fn main() -> int { print(copy(1)) return 0 }
-copy type|fn main() -> int { print(copy(1.5)) return 0 }
-copy type|fn main() -> int { print(copy(true)) return 0 }
+cannot bind a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1]; let mut b = a; push(b, 2); return 0 }
+cannot assign a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1]; let mut b = [0]; b = a; push(b, 2); return 0 }
+cannot assign a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1]; let mut b = [0]; let mut c = (b = a); push(c, 2); return 0 }
+cannot bind a mutable alias of an immutable value to 'b'|fn main() -> int { let a = [1]; let mut b = match 1 { 1 => a, _ => [9] } push(b, 2); return 0 }
+cannot bind a mutable alias of an immutable value to 'n'|fn main() -> int { let m = map_new(); let mut n = m; map_set(n, "k", 1); return 0 }
+cannot bind a mutable alias of an immutable value to 'H'|let G = [1]; let mut H = G; fn main() -> int { push(H, 2); return 0 }
+push on immutable a|fn main() -> int { let a = [1]; push(a, 2); return 0 }
+assignment to immutable a|fn main() -> int { let a = [1]; a = [2]; return 0 }
+assignment through immutable a|fn main() -> int { let a = [1]; a[0] = 2; return 0 }
+reserved name copy|fn main() -> int { let copy = [1]; print(len(copy)); return 0 }
+copy type|fn main() -> int { print(copy(1)); return 0 }
+copy type|fn main() -> int { print(copy(1.5)); return 0 }
+copy type|fn main() -> int { print(copy(true)); return 0 }
 EOF
 echo "PASS native copy and immutable alias rejections"
 # check/emit used to reject on parse_float, the next
@@ -7030,8 +7129,8 @@ while IFS='|' read -r name src; do
 done <<'EOF'
 reserved name 'map'|fn map() -> int { return 1 } fn main() -> int { return 0 }
 reserved name 'never'|fn f(never: int) -> int { return never } fn main() -> int { return 0 }
-reserved name 'array'|let array = 1 fn main() -> int { return 0 }
-reserved name 'void'|fn main() -> int { let void = 1 return 0 }
+reserved name 'array'|let array = 1; fn main() -> int { return 0 }
+reserved name 'void'|fn main() -> int { let void = 1; return 0 }
 reserved name 'Err'|fn main() -> int { for Err in 0..3 { print(Err) } return 0 }
 EOF
 echo "PASS native reserved word rejections"
@@ -7069,13 +7168,13 @@ while IFS='|' read -r name src; do
         exit 1
     fi
 done <<'EOF'
-let annotation type mismatch: 'string'|fn main() -> int { let x: string = 1 return 0 }
-let annotation type mismatch: 'float'|fn main() -> int { let x: float = 1 return 0 }
-let annotation type mismatch: '[string]'|fn main() -> int { let x: [string] = [1] return 0 }
-let annotation type mismatch: 'int'|let g: int = "hi" fn main() -> int { return 0 }
-unknown type 'Nope'|fn main() -> int { let x: Nope = 1 return 0 }
+let annotation type mismatch: 'string'|fn main() -> int { let x: string = 1; return 0 }
+let annotation type mismatch: 'float'|fn main() -> int { let x: float = 1; return 0 }
+let annotation type mismatch: '[string]'|fn main() -> int { let x: [string] = [1]; return 0 }
+let annotation type mismatch: 'int'|let g: int = "hi"; fn main() -> int { return 0 }
+unknown type 'Nope'|fn main() -> int { let x: Nope = 1; return 0 }
 EOF
-printf '%s\n' 'fn main() -> int { let x: bool = true print(x) return 0 }' >annotbool.ache
+printf '%s\n' 'fn main() -> int { let x: bool = true; print(x); return 0 }' >annotbool.ache
 "$tmp/seed" check annotbool.ache >/dev/null
 timeout 30 env -i PATH=/none ./N3 build annotbool.ache -o annotbool.bin
 timeout 30 env -i PATH=/none ./annotbool.bin >"$tmp/out"
@@ -7140,13 +7239,13 @@ done <<'EOF'
 type Option|fn f() -> Option[int] { return Some(1) } fn main() -> int { return 0 }
 type Option|fn f(o: Option[int]) -> int { return 0 } fn main() -> int { return f(None) }
 type Result|fn f() -> Result[int,string] { return Ok(1) } fn main() -> int { return 0 }
-constructor None|fn main() -> int { let x: Option[int] = None return 0 }
-constructor Some|fn main() -> int { let x = Some(1) return 0 }
-type Result|fn f(r: Result[int,string]) -> Result[string,string] { let x = r? return Ok(str(x)) } fn main() -> int { return 0 }
+constructor None|fn main() -> int { let x: Option[int] = None; return 0 }
+constructor Some|fn main() -> int { let x = Some(1); return 0 }
+type Result|fn f(r: Result[int,string]) -> Result[string,string] { let x = r?; return Ok(str(x)) } fn main() -> int { return 0 }
 EOF
 # ? without an Option/Result operand is a checker error, and the
 # native compiler runs the full checker before lowering.
-printf 'fn main() -> int { let x = 1? return x }\n' >optbad.ache
+printf 'fn main() -> int { let x = 1?; return x }\n' >optbad.ache
 status=0
 timeout 30 env -i PATH=/none ./N3 build optbad.ache -o optbad.unsupported \
     </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
@@ -7260,6 +7359,407 @@ awk 'BEGIN {
 }' >deep.ache
 run_probe deep
 echo "PASS native legal shapes the checker accepts"
+# Dead-function elimination: a function no live code can call must
+# not reach the product -- not its body, not its string literals,
+# not the runtime helpers, trap stubs or float runtime only it
+# needed -- while everything reachable from main (through any
+# expression position, branch, loop, or mutual recursion) and
+# every global initializer (a root: it runs before main, may call
+# user functions, and runs even when only dead code reads the
+# global) keeps its exact behavior. Elimination is a size
+# optimization only: it must not widen the accepted language, so
+# a diagnostic raised today inside a dead body -- the checker's
+# first, then the subset lowerer's -- must still reject, with
+# the same message, after elimination lands. The size and
+# marker-absence assertions below are the ones that fail before
+# elimination; every behavior and diagnostic case passes either
+# way.
+deadfn_run() {
+    # $1 name, $2 expected stdout (printf %b), $3 expected status.
+    timeout 30 env -i PATH=/none ./N3 build "$1.ache" -o "$1.bin"
+    deadfn_status=0
+    timeout 30 env -i PATH=/none "./$1.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || deadfn_status=$?
+    [[ $deadfn_status == "${3:-0}" ]]
+    printf '%b' "$2" | cmp - "$tmp/actual.out"
+    [[ ! -s "$tmp/actual.err" ]]
+}
+deadfn_reject() {
+    # $1 name, $2 exact stderr line.
+    local status=0
+    timeout 30 env -i PATH=/none ./N3 build "$1.ache" -o "$1.unsupported" \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e "$1.unsupported" &&
+       ! -e "$1.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
+    grep -Fxq "$2" "$tmp/err"
+}
+# A dead body never runs: no print, no exit, no trap, no global
+# store, even though every one of those would fire if called.
+cat >deadfn-trap.ache <<'EOF'
+let mut g = 1
+fn dead_trap() -> int {
+    g = 99
+    print("dead ran")
+    exit(99)
+    return 1 / 0
+}
+fn dead_loop() {
+    while true { print("dead loop ran") }
+}
+fn main() {
+    print(g)
+}
+EOF
+deadfn_run deadfn-trap '1\n'
+# Live mutual recursion and forward references keep working; a dead
+# mutual pair and a dead self-recursive function are still dead
+# (reachability is from main, not "is called somewhere").
+cat >deadfn-mutual.ache <<'EOF'
+fn main() {
+    print(is_even(10))
+    print(is_odd(7))
+    print(later())
+}
+fn is_even(n: int) -> bool {
+    if n == 0 { return true }
+    return is_odd(n - 1)
+}
+fn is_odd(n: int) -> bool {
+    if n == 0 { return false }
+    return is_even(n - 1)
+}
+fn later() -> int { return 11 }
+fn dead_a(n: int) -> int { return dead_b(n + 1) }
+fn dead_b(n: int) -> int { return dead_a(n + 1) }
+fn dead_self(n: int) -> int { return dead_self(n) }
+EOF
+deadfn_run deadfn-mutual '1\n1\n11\n'
+# A dead chain: each link is called, but only from dead code, so
+# the whole chain is dead. The live chain beside it is untouched.
+cat >deadfn-chain.ache <<'EOF'
+fn leaf() -> int { return 5 }
+fn mid() -> int { return leaf() + 1 }
+fn top() -> int { return mid() + 1 }
+fn dead1() -> int { return dead2() }
+fn dead2() -> int { return dead3() }
+fn dead3() -> int { print("dead chain ran"); return 99 }
+fn main() {
+    print(top())
+}
+EOF
+deadfn_run deadfn-chain '7\n'
+# Reachability is syntactic, not dynamic: a call under a runtime-
+# false branch, on the short-circuited side of &&, or in a loop
+# that never iterates is live code and must compile and stay
+# callable; it just does not run on this path.
+cat >deadfn-cond.ache <<'EOF'
+fn side() -> int { print("side"); return 7 }
+fn main() {
+    let flag = arg_count() > 100
+    if flag { print(side()) } else { print("no") }
+    print(flag && side() == 7)
+    let mut i = 0
+    while i < 0 { print(side()); i += 1 }
+    print("done")
+}
+EOF
+deadfn_run deadfn-cond 'no\n0\ndone\n'
+# Name matching is exact: f1 being live does not keep f10 or f100,
+# and a name inside a string literal or a comment is not a call.
+cat >deadfn-prefix.ache <<'EOF'
+fn f1() -> int { return 1 }
+fn f10() -> int { print("f10 ran"); return 10 }
+fn f100() -> int { print("f100 ran"); return 100 }
+// f10() and f100() mentioned in a comment
+fn main() {
+    print("f10() f100()")
+    print(f1())
+}
+EOF
+deadfn_run deadfn-prefix 'f10() f100()\n1\n'
+# Types used only by dead code, and a call after return in live
+# code, must not disturb the product either way.
+cat >deadfn-types.ache <<'EOF'
+struct Point {
+    x: int,
+    y: int
+}
+enum Shape {
+    Dot,
+    Box(int)
+}
+fn dead() -> int {
+    let p = Point(1, 2)
+    let s = Shape.Box(3)
+    return p.x + p.y
+}
+fn helper() -> int { print("helper ran"); return 9 }
+fn live() -> int {
+    return 3
+    print(helper())
+}
+fn main() { print(live()) }
+EOF
+deadfn_run deadfn-types '3\n'
+# Main's exit code is the process status, dead exit() or not.
+cat >deadfn-exit.ache <<'EOF'
+fn dead() { exit(99) }
+fn main() -> int { print("ok"); return 3 }
+EOF
+deadfn_run deadfn-exit 'ok\n' 3
+# Label, pool and trap indices a dead body allocated are reused
+# by the live functions after it: their branches, loops, string
+# literal and trap stub must still land exactly where they
+# should, and the dead string must not survive.
+cat >deadfn-labels.ache <<'EOF'
+fn dead_labels(x: int) -> int {
+    let mut total = 0
+    let mut i = 0
+    while i < 10 {
+        if i % 2 == 0 { total += i } else { total -= 1 }
+        i += 1
+    }
+    print("dead label string that must not survive")
+    let a = [1, 2, 3]
+    return a[x] + 10 / x + total
+}
+fn live_labels(x: int) -> int {
+    let mut total = 0
+    let mut i = 0
+    while i < 10 {
+        if i % 2 == 0 { total += i } else { total -= 1 }
+        i += 1
+    }
+    print("live label string")
+    return total + x
+}
+fn live_trap(x: int) -> int { return 10 / x }
+fn main() {
+    print(live_labels(5))
+    print(live_trap(0))
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build deadfn-labels.ache \
+    -o deadfn-labels.bin
+deadfn_status=0
+timeout 30 env -i PATH=/none ./deadfn-labels.bin \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || deadfn_status=$?
+[[ $deadfn_status == 1 ]]
+printf 'live label string\n20\n' | cmp - "$tmp/actual.out"
+printf 'division by zero\n' | cmp - "$tmp/actual.err"
+if grep -a -Fq 'dead label string' deadfn-labels.bin; then
+    echo "FAIL native dead-function elimination: dead string in product"
+    exit 1
+fi
+grep -a -Fq 'live label string' deadfn-labels.bin
+echo "PASS native dead-function behavior"
+# Global initializers are roots. They run in source order before
+# main, a later initializer may read an earlier global, an
+# initializer may call user functions -- the callee, and what it
+# calls, stay live even when nothing else calls them -- and the
+# initializer still runs, trap and all, when only dead code
+# reads the global it sets. Runtime state an initializer
+# already needed (the float runtime, split/join helpers) must
+# also survive discarding a dead body lowered after it.
+cat >deadfn-global.ache <<'EOF'
+let base = 40
+let derived = base + 2
+fn only_dead() -> int { return derived }
+fn live() -> int { return base }
+fn main() { print(live()) }
+EOF
+deadfn_run deadfn-global '40\n'
+cat >deadfn-global-call.ache <<'EOF'
+fn sub() -> int { return 40 }
+fn helper() -> int { return sub() + 2 }
+let g = helper()
+fn only_dead() -> int { return g }
+fn main() { print(g) }
+EOF
+deadfn_run deadfn-global-call '42\n'
+cat >deadfn-global-float.ache <<'EOF'
+let g = parse_float("2.5")
+fn dead() -> float { return parse_float("9.5") }
+fn main() { print(g) }
+EOF
+deadfn_run deadfn-global-float '2.5\n'
+cat >deadfn-global-rt.ache <<'EOF'
+let s = join(split("a,b", ","), ";")
+fn dead() -> string { return read_file("deadfn-no-such-file.txt") }
+fn main() { print(s) }
+EOF
+deadfn_run deadfn-global-rt 'a;b\n'
+cat >deadfn-global-trap.ache <<'EOF'
+let boom = 1 / 0
+fn only_dead() -> int { return boom }
+fn main() { print("main") }
+EOF
+timeout 30 env -i PATH=/none ./N3 build deadfn-global-trap.ache \
+    -o deadfn-global-trap.bin
+deadfn_status=0
+timeout 30 env -i PATH=/none ./deadfn-global-trap.bin \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || deadfn_status=$?
+[[ $deadfn_status == 1 && ! -s "$tmp/actual.out" ]]
+printf 'division by zero\n' | cmp - "$tmp/actual.err"
+rm -f deadfn-no-such-file.txt
+cat >deadfn-global-read.ache <<'EOF'
+let g = read_file("deadfn-no-such-file.txt")
+fn only_dead() -> string { return g }
+fn main() { print("main") }
+EOF
+timeout 30 env -i PATH=/none ./N3 build deadfn-global-read.ache \
+    -o deadfn-global-read.bin
+deadfn_status=0
+timeout 30 env -i PATH=/none ./deadfn-global-read.bin \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || deadfn_status=$?
+[[ $deadfn_status != 0 && ! -s "$tmp/actual.out" ]]
+printf 'cannot open deadfn-no-such-file.txt\n' | cmp - "$tmp/actual.err"
+echo "PASS native global initializers stay roots"
+# Diagnostics inside dead bodies still reject, exactly as today:
+# elimination must not become a way to smuggle unsupported,
+# ill-typed, or undeclared code past the compiler by never
+# calling it. The checker runs before lowering, so most faults
+# carry its message; the subset limits only the lowerer knows
+# (more than six parameters, Option and [bool]/[float] types)
+# still reject from collect, dead or not. Declaration-level
+# faults reject whether the function is dead or not, a global
+# initializer may not read a global whose initializer has not
+# run, and main's own shape is checked as the root it is.
+while IFS='|' read -r deadfn_name deadfn_err deadfn_src; do
+    [[ -n $deadfn_name && $deadfn_name != \#* ]] || continue
+    printf '%s\n' "$deadfn_src" >"$deadfn_name.ache"
+    deadfn_reject "$deadfn_name" "$deadfn_err"
+done <<'EOF'
+# Undeclared names, arity and kinds in a dead body (checker).
+deadfn-rej-undefined-fn|error 1:27: undefined function 'nosuchfn'|fn dead() -> int { return nosuchfn() } fn main() { print(1) }
+deadfn-rej-undefined-var|error 1:27: undefined name 'nosuchvar'|fn dead() -> int { return nosuchvar } fn main() { print(1) }
+deadfn-rej-arity-user|error 1:60: wrong argument count for 'f'|fn f(x: int) -> int { return x } fn dead() -> int { return f() } fn main() { print(1) }
+deadfn-rej-arity-builtin|error 1:27: wrong argument count for 'len'|fn dead() -> int { return len() } fn main() { print(1) }
+deadfn-rej-return-type|error 1:20: return type mismatch in 'return'|fn dead() -> int { return "hi" } fn main() { print(1) }
+deadfn-rej-void-value|error 1:37: cannot bind a void value to 'x'|fn g() { print(9) } fn dead() { let x = g(); print(x) } fn main() { print(1) }
+deadfn-rej-immutable|error 1:24: cannot assign to immutable 'x'|fn dead() { let x = 1; x = 2; print(x) } fn main() { print(1) }
+# Declaration faults on dead functions (checker).
+deadfn-rej-duplicate|error 1:34: duplicate function 'dead'|fn dead() -> int { return 1 } fn dead() -> int { return 2 } fn main() { print(1) }
+deadfn-rej-dup-global|error 1:5: global name collides with function 'dead'|let dead = 1; fn dead() -> int { return 2 } fn main() { print(1) }
+deadfn-rej-reserved|error 1:4: reserved builtin name 'lower'|fn lower(s: string) -> string { return "X" } fn main() { print(1) }
+deadfn-rej-untyped|error 1:9: parameter needs a type: 'x'|fn dead(x) -> int { return x } fn main() { print(1) }
+deadfn-rej-dup-param|error 1:17: duplicate parameter 'x'|fn dead(x: int, x: int) -> int { return x } fn main() { print(1) }
+# A type only dead code would use is still checked as a type.
+deadfn-rej-rec-type|error: cyclic type definition (a struct cannot contain itself by value)|struct Node { next: Node } fn main() { print(1) }
+# A global initializer may not read a global whose initializer
+# has not run, dead reader or not.
+deadfn-rej-global-order|error 1:13: global used before initialization 'early'|let later = early + 1; let early = 1; fn main() { print(later) }
+# The root itself: exactly one main, no parameters, int or void.
+deadfn-rej-no-main|error: program needs exactly one main|fn dead() -> int { return 1 }
+deadfn-rej-dup-main|error 1:27: duplicate function 'main'|fn main() { print(1) } fn main() { print(2) }
+deadfn-rej-main-params|error 1:4: main takes no arguments 'main'|fn main(x: int) { print(x) }
+deadfn-rej-main-type|error 1:4: main must return int or nothing, not 'main'|fn main() -> string { return "x" }
+# Subset limits in a dead body (lowerer, after the checker).
+deadfn-rej-many-params|native subset: more than six parameters|fn dead(a: int, b: int, c: int, d: int, e: int, f: int, g: int) -> int { return a } fn main() { print(1) }
+deadfn-rej-option|native subset: type Option|fn dead() -> Option[int] { return Some(1) } fn main() { print(1) }
+deadfn-rej-bool-array|native subset: type [bool]|fn dead(xs: [bool]) -> int { return len(xs) } fn main() { print(1) }
+deadfn-rej-float-array|native subset: type [float]|fn dead(xs: [float]) -> int { return len(xs) } fn main() { print(1) }
+EOF
+echo "PASS native dead-function diagnostics"
+# Size: 200 dead functions with unique string literals, arrays and
+# arithmetic beside a main that only prints 42. The twin is the
+# same main alone. Products are padded to a page boundary, so a
+# handful of dead functions would hide in the padding; 200 of them
+# are ~150KB before elimination. After elimination the dead-heavy
+# product must sit within one page of its twin, its dead string
+# literals must be absent from the binary, and rebuilding it must
+# be byte-identical. The live control (200 functions main actually
+# calls) must stay large and correct, so the size assertion cannot
+# pass by eliminating everything. The float and heavy cases pin
+# the rest of the rollback: a dead parse_float/float body must not
+# drag the float runtime in, and a dead body using trap stubs
+# (clamp, index, map, division) and runtime helpers (file IO,
+# split/join, env, sort) must leave neither their message strings
+# nor their helpers behind.
+cat >deadfn-twin.ache <<'EOF'
+fn main() {
+    print(42)
+}
+EOF
+awk 'BEGIN {
+    for (i = 0; i < 200; i++) {
+        printf "fn dead%d(x: int) -> int {\n", i
+        printf "    let s = \"dead-function-%d-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ\"\n", i
+        printf "    let mut a = [x, x + 1, x + 2, x + 3]\n"
+        printf "    push(a, len(s))\n"
+        printf "    return a[0] + a[4] + %d\n}\n", i
+    }
+    print "fn main() {"
+    print "    print(42)"
+    print "}"
+}' >deadfn-many.ache
+awk 'BEGIN {
+    for (i = 0; i < 200; i++)
+        printf "fn live%d() -> int { return %d }\n", i, i
+    printf "fn main() { print("
+    for (i = 0; i < 200; i++) printf "%slive%d()", (i ? "+" : ""), i
+    print ") }"
+}' >deadfn-many-live.ache
+cat >deadfn-float.ache <<'EOF'
+fn dead() { print(parse_float("1.5") + 2.5) }
+fn main() { print(42) }
+EOF
+cat >deadfn-heavy.ache <<'EOF'
+fn dead_trap_rt_float(x: int) -> string {
+    let a = [x, x + 1]
+    let mut m = map_new()
+    map_set(m, "k", x)
+    let s = read_file("deadfn-no-such-file.txt")
+    write_file("deadfn-out.txt", s)
+    append_file("deadfn-out.txt", s)
+    let parts = split(s, ",")
+    let f = parse_float(s) + 1.5
+    print(f)
+    print(str_float(f))
+    let t = a[x] + map_get(m, "missing") + clamp(x, 10, 1) +
+            10 / x + x % x
+    return join(parts, ";") + env_get("HOME") + str(t) + cwd()
+}
+fn dead_more(x: int) -> int {
+    let mut a = [3, 1, 2]
+    sort(a)
+    reverse(a)
+    print(len(list_dir(".")))
+    return a[x] + len(to_bytes("abc"))
+}
+fn main() { print(42) }
+EOF
+deadfn_run deadfn-twin '42\n'
+deadfn_run deadfn-many '42\n'
+deadfn_run deadfn-many-live '19900\n'
+deadfn_run deadfn-float '42\n'
+deadfn_run deadfn-heavy '42\n'
+timeout 30 env -i PATH=/none ./N3 build deadfn-many.ache \
+    -o deadfn-many-again.bin
+cmp deadfn-many.bin deadfn-many-again.bin
+deadfn_twin_size=$(stat -c %s deadfn-twin.bin)
+deadfn_many_size=$(stat -c %s deadfn-many.bin)
+deadfn_live_size=$(stat -c %s deadfn-many-live.bin)
+deadfn_float_size=$(stat -c %s deadfn-float.bin)
+deadfn_heavy_size=$(stat -c %s deadfn-heavy.bin)
+echo "native dead-function sizes: twin $deadfn_twin_size, many-dead $deadfn_many_size, many-live $deadfn_live_size, dead-float $deadfn_float_size, dead-heavy $deadfn_heavy_size"
+for deadfn_marker in 'dead-function-199' 'deadfn-no-such-file' \
+        'clamp: lo > hi' 'cannot open'; do
+    if grep -a -Fq "$deadfn_marker" deadfn-many.bin || \
+       grep -a -Fq "$deadfn_marker" deadfn-heavy.bin; then
+        echo "FAIL native dead-function elimination: $deadfn_marker in product"
+        exit 1
+    fi
+done
+for deadfn_size in "$deadfn_many_size" "$deadfn_float_size" \
+        "$deadfn_heavy_size"; do
+    if [[ $deadfn_size -gt $((deadfn_twin_size + 4096)) ]]; then
+        echo "FAIL native dead-function elimination: dead product is $deadfn_size bytes, twin is $deadfn_twin_size"
+        exit 1
+    fi
+done
+[[ $deadfn_live_size -gt $((deadfn_twin_size + 4096)) ]]
+echo "PASS native dead-function elimination size"
 # Runtime traps carry the C backend's text and exit status.
 traps=0
 while IFS='|' read -r want src; do
@@ -7269,32 +7769,32 @@ while IFS='|' read -r want src; do
     [[ -s "$tmp/actual.err" ]]
     traps=$((traps + 1))
 done <<'EOF'
-1|fn main() { let z = 0 print(1) print(1 / z) }
-1|fn main() { let z = 0 print(1 % z) }
-1|fn main() { let m = -9223372036854775807 - 1 let d = -1 print(m / d) }
-1|fn main() { let n = 64 print(1 << n) }
-1|fn main() { let n = -1 print(1 >> n) }
+1|fn main() { let z = 0; print(1); print(1 / z) }
+1|fn main() { let z = 0; print(1 % z) }
+1|fn main() { let m = -9223372036854775807 - 1; let d = -1; print(m / d) }
+1|fn main() { let n = 64; print(1 << n) }
+1|fn main() { let n = -1; print(1 >> n) }
 1|fn main() { print(byte_at("abc", 3)) }
 1|fn main() { print(byte_at("abc", -1)) }
 1|fn main() { print(slice("abc", 2, 1)) }
 1|fn main() { print(slice("abc", 0, 4)) }
 1|fn main() { print(chr(0)) }
 1|fn main() { print(chr(256)) }
-1|fn main() { let a = [1, 2] print(a[2]) }
-1|fn main() { let a = ["x"] print(a[-9223372036854775807 - 1]) }
-1|fn main() { let mut a = [1, 2] a[5] = 1 }
-1|fn main() { let mut a = [1, 2] a[5] += 1 }
+1|fn main() { let a = [1, 2]; print(a[2]) }
+1|fn main() { let a = ["x"]; print(a[-9223372036854775807 - 1]) }
+1|fn main() { let mut a = [1, 2]; a[5] = 1 }
+1|fn main() { let mut a = [1, 2]; a[5] += 1 }
 1|fn main() { print(abs(-9223372036854775807 - 1)) }
 1|fn main() { print(arg(1)) }
 1|fn main() { print(write_bytes("trap.out", [1, 256])) }
 2|fn main() { print(read_file("no-such-file")) }
 2|fn main() { print(read_file(".")) }
-1|fn f(n: int) -> int { let s = str(f(n + 1)) return len(s) } fn main() { print(f(0)) }
+1|fn f(n: int) -> int { let s = str(f(n + 1)); return len(s) } fn main() { print(f(0)) }
 EOF
 [[ ! -e trap.out && $traps == 21 ]]
 # A trap naming a path or key escapes control bytes, as in the
 # C backend, instead of handing raw ESC/BEL/DEL to the terminal.
-printf 'fn main() { let m = map_new() print(map_get(m, "A\033]52;c;aGVsbG8=\007B\177C")) }\n' >ctrlkey.ache
+printf 'fn main() { let m = map_new(); print(map_get(m, "A\033]52;c;aGVsbG8=\007B\177C")) }\n' >ctrlkey.ache
 run_probe ctrlkey 1
 printf 'fn main() { print(read_file("no\033[31msuch")) }\n' >ctrlpath.ache
 run_probe ctrlpath 2
@@ -7311,7 +7811,7 @@ status=0
 timeout 30 env -i PATH=/none ./N3 build no-such.ache -o none.bin 2>"$tmp/err" || status=$?
 [[ $status == 2 && ! -e none.bin ]]
 printf 'ache: cannot read no-such.ache\n' | cmp - "$tmp/err"
-head -c 2097153 /dev/zero | tr '\0' ' ' >big.ache
+head -c 4194305 /dev/zero | tr '\0' ' ' >big.ache
 status=0
 timeout 30 env -i PATH=/none ./N3 build big.ache -o big.bin 2>"$tmp/err" || status=$?
 [[ $status == 2 && ! -e big.bin ]]
@@ -7444,24 +7944,24 @@ fn main() -> int {
 EOF
 run_probe readbig 0
 cat >readmissing.ache <<'EOF'
-fn main() -> int { print(read_file("missing.txt")) return 0 }
+fn main() -> int { print(read_file("missing.txt")); return 0 }
 EOF
 run_probe readmissing 2
 cat >readdir.ache <<'EOF'
-fn main() -> int { print(read_file(".")) return 0 }
+fn main() -> int { print(read_file(".")); return 0 }
 EOF
 run_probe readdir 2
 cat >readdevstdout.ache <<'EOF'
-fn main() -> int { print(len(read_file("/dev/stdout"))) return 0 }
+fn main() -> int { print(len(read_file("/dev/stdout"))); return 0 }
 EOF
 run_probe readdevstdout 2
 printf 'a\0b' >nul.txt
 cat >readnul.ache <<'EOF'
-fn main() -> int { print(len(read_file("nul.txt"))) return 0 }
+fn main() -> int { print(len(read_file("nul.txt"))); return 0 }
 EOF
 run_probe readnul 1
 cat >readstdin.ache <<'EOF'
-fn main() -> int { print(len(read_file("/dev/stdin"))) return 0 }
+fn main() -> int { print(len(read_file("/dev/stdin"))); return 0 }
 EOF
 timeout 30 env -i PATH=/none ./N3 build readstdin.ache -o readstdin.bin
 "$tmp/seed" emit-c readstdin.ache >readstdin.c
@@ -7478,7 +7978,7 @@ cat >slicearray.ache <<'EOF'
 fn main() -> int {
     let xs = [10, 20, 30, 40]
     let mid = slice(xs, 1, 3)
-    print(len(mid)) print(mid[0]) print(mid[1])
+    print(len(mid)); print(mid[0]); print(mid[1])
     print(len(slice(xs, 4, 4)))
     let words = ["ache", "blood", "ache"]
     print(slice(words, 1, 3)[0])
@@ -7487,7 +7987,7 @@ fn main() -> int {
 EOF
 run_probe slicearray 0
 cat >slicebad.ache <<'EOF'
-fn main() -> int { print(len(slice([1, 2], 0, 5))) return 0 }
+fn main() -> int { print(len(slice([1, 2], 0, 5))); return 0 }
 EOF
 run_probe slicebad 1
 echo "PASS native array slice"
@@ -7532,6 +8032,153 @@ fn main() -> int {
 EOF
 run_probe envproc 0
 echo "PASS native env_set/env_unset/cwd/chdir/pid"
+
+# Source budget: the native read cap matches the seed default
+# (4 MiB), endless input rejects cleanly, and env_get/env_has
+# work so the mirror mains honor ACHE_MAX_SOURCE_BYTES.
+{ printf '//'; head -c 4194278 /dev/zero | tr '\0' x; printf '\nfn main() { print(1) }\n'; } >budget-exact.ache
+timeout 30 env -i PATH=/none ./N3 build budget-exact.ache -o budget-exact.bin
+timeout 30 env -i PATH=/none ./budget-exact.bin >"$tmp/actual.out"
+printf '1\n' | cmp - "$tmp/actual.out"
+{ printf '//'; head -c 4194279 /dev/zero | tr '\0' x; printf '\nfn main() { print(1) }\n'; } >budget-over.ache
+status=0
+timeout 30 env -i PATH=/none ./N3 build budget-over.ache -o budget-over.bin \
+    >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 2 && ! -e budget-over.bin ]]
+status=0
+timeout 30 env -i PATH=/none ./N3 build /dev/zero -o budget-zero.bin \
+    >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 2 && ! -e budget-zero.bin ]]
+cat >envprobe.ache <<'EOF'
+fn main() {
+    print(env_has("ACHE_BUDGET_PROBE"))
+    print(env_get("ACHE_BUDGET_PROBE"))
+    print(env_has("ACHE_BUDGET_ABSENT_XYZ"))
+    print(len(env_get("ACHE_BUDGET_ABSENT_XYZ")))
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build envprobe.ache -o envprobe.bin
+timeout 30 env -i PATH=/none ACHE_BUDGET_PROBE=hello ./envprobe.bin >"$tmp/actual.out"
+printf '1\nhello\n0\n0\n' | cmp - "$tmp/actual.out"
+echo "PASS native source budget and env"
+
+# Path escaping, native-compiled: lex.bin carries esc_path, so a
+# crafted filename in its NUL and source-budget diagnostics is
+# rendered \xNN, never raw terminal bytes.
+pe_nul=$(printf 'pe-nul\033\007.ache')
+printf 'fn main() {}\0' >"$pe_nul"
+status=0
+timeout 30 env -i PATH=/none ./lex.bin "$pe_nul" >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 ]]
+grep -Fxq 'error: NUL byte in pe-nul\x1b\x07.ache' "$tmp/err"
+pe_big=$(printf 'pe-big\033.ache')
+{ printf '//'; head -c 2000 /dev/zero | tr '\0' x; printf '\nfn main() {}\n'; } >"$pe_big"
+status=0
+timeout 30 env -i PATH=/none ACHE_MAX_SOURCE_BYTES=1024 ./lex.bin "$pe_big" \
+    >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 2 ]]
+grep -Fxq 'pe-big\x1b.ache: source too large (limit 1024 bytes)' "$tmp/err"
+rm -f "$pe_nul" "$pe_big"
+echo "PASS native path escaping"
+# Evaluation order is left to right in the native subset too:
+# call arguments, binary operands, array elements and index
+# operands stage into slots in source order, short-circuit
+# skips the right side, compound assignment reads the old
+# value before the right side, and a target captured before
+# a reseating argument keeps the old array. Plain index
+# assignment bounds-checks after the right side (it may grow
+# the array); compound reads the old element first and traps
+# before the right side runs.
+cat >evalorder.ache <<'EOF'
+let mut n = 0
+let mut x = 10
+let mut xs = [10, 20]
+fn next() -> int { n = n + 1; return n }
+fn pair(a: int, b: int) -> int { return a * 10 + b }
+fn bump() -> int { x = 99; return 1 }
+fn reseat() -> int { xs = [99, 99]; return 0 }
+fn main() {
+    print(pair(next(), next()))
+    let ys = [next(), next(), next()]
+    print(ys[0] * 100 + ys[1] * 10 + ys[2])
+    print(pair(x, bump()))
+    print(x + bump())
+    print(next() * 10 + next())
+    print(true || bump() == 1)
+    print(xs[reseat()])
+    let mut zs = [1]
+    push(zs, reseat())
+    print(len(zs))
+    print(zs[1])
+    let mut ws = [10, 20]
+    ws[0] += bump()
+    print(ws[0])
+    print(slice("abcdef", next() - 7, next() - 4))
+    for i in x..x + 2 { print(i) }
+    print("out")
+    eprint("err")
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build evalorder.ache -o evalorder.bin
+timeout 30 env -i PATH=/none ./evalorder.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
+printf '12\n345\n101\n100\n67\n1\n10\n2\n0\n11\nbcde\n99\n100\nout\n' | cmp - "$tmp/actual.out"
+printf 'err\n' | cmp - "$tmp/actual.err"
+cat >evalgrow.ache <<'EOF'
+let mut xs = [1]
+fn grow() -> int { push(xs, 2); return 7 }
+fn main() { xs[1] = grow(); print(xs[1]) }
+EOF
+timeout 30 env -i PATH=/none ./N3 build evalgrow.ache -o evalgrow.bin
+timeout 30 env -i PATH=/none ./evalgrow.bin >"$tmp/actual.out"
+printf '7\n' | cmp - "$tmp/actual.out"
+cat >evaltrap.ache <<'EOF'
+fn t(v: int) -> int { print(v); return v }
+fn main() { let mut xs = [1, 2]; xs[5] += t(7); print(99) }
+EOF
+timeout 30 env -i PATH=/none ./N3 build evaltrap.ache -o evaltrap.bin
+status=0
+timeout 30 env -i PATH=/none ./evaltrap.bin >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+[[ $status == 1 && ! -s "$tmp/actual.out" ]]
+cat >evaltrap.ache <<'EOF'
+fn t(v: int) -> int { print(v); return v }
+fn main() { let mut xs = [1, 2]; xs[5] = t(7); print(99) }
+EOF
+timeout 30 env -i PATH=/none ./N3 build evaltrap.ache -o evaltrap2.bin
+status=0
+timeout 30 env -i PATH=/none ./evaltrap2.bin >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+[[ $status == 1 ]]
+printf '7\n' | cmp - "$tmp/actual.out"
+echo "PASS native evaluation order"
+# Wrong-arity builtin calls reject at compile time instead of
+# staging garbage registers or dropping arguments.
+arity_reject() {
+    printf '%s\n' "$2" >arityprobe.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build arityprobe.ache -o arityprobe.unsupported \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e arityprobe.unsupported && ! -s "$tmp/out" ]]
+    grep -q "wrong argument count for '$1'" "$tmp/err"
+}
+arity_reject push 'fn main() { let mut xs = [1, 2]; push(xs); print(len(xs)) }'
+arity_reject print 'fn main() { print(1, 2) }'
+arity_reject slice 'fn main() { print(slice("abcdef", 1)) }'
+arity_reject arg_count 'fn main() { print(arg_count(1)) }'
+arity_reject exit 'fn main() { exit() }'
+echo "PASS native builtin arity"
+# Bounded deterministic differential fuzz over generated
+# native-subset programs: native-compiled output and exit code
+# must match the seed emit-c + cc reference, trap stderr aside
+# (one generic native line vs the C runtime's specific message).
+# The generator promises subset programs, so a subset rejection
+# here is a failure, not a skip.
+if command -v python3 > /dev/null 2>&1; then
+    python3 "$root/tests/diff_fuzz.py" --native "$PWD/N3" "$tmp/seed" "$tmp"
+elif [[ -n ${ACHE_REQUIRE_PYTHON3:-} ]]; then
+    echo "FAIL native differential fuzz: python3 required but not found"
+    exit 1
+else
+    echo "SKIP native differential fuzz: python3 not found"
+fi
 # std/crypto natively: RFC 8439 vector, seal/open round-trip
 # with real randomness (properties only, so the seed/native
 # differential stays deterministic), and random_bytes shape.
@@ -7610,7 +8257,7 @@ fn main() {
     let mut s = "0123456789"
     while len(s) < 1000 { s += s }
     let mut i = 0
-    while i < 60 { print(s) i += 1 }
+    while i < 60 { print(s); i += 1 }
 }
 EOF
 cat >fin-boundary-in.ache <<'EOF'
@@ -7628,10 +8275,10 @@ fn main() {
 }
 EOF
 cat >fin-both.ache <<'EOF'
-fn main() { print("hello") eprint("oops") }
+fn main() { print("hello"); eprint("oops") }
 EOF
 cat >fin-pep.ache <<'EOF'
-fn main() { print("hello") eprint("oops") print("again") }
+fn main() { print("hello"); eprint("oops"); print("again") }
 EOF
 cat >fin-cont.ache <<'EOF'
 fn main() {
@@ -7653,22 +8300,22 @@ cat >fin-noprint.ache <<'EOF'
 fn main() { }
 EOF
 cat >fin-exit0.ache <<'EOF'
-fn main() { print("hello") exit(0) }
+fn main() { print("hello"); exit(0) }
 EOF
 cat >fin-exit256.ache <<'EOF'
-fn main() { print("hello") exit(256) }
+fn main() { print("hello"); exit(256) }
 EOF
 cat >fin-exit3.ache <<'EOF'
-fn main() { print("hello") exit(3) }
+fn main() { print("hello"); exit(3) }
 EOF
 cat >fin-ret256.ache <<'EOF'
-fn main() -> int { print("hello") return 256 }
+fn main() -> int { print("hello"); return 256 }
 EOF
 cat >fin-ret3.ache <<'EOF'
-fn main() -> int { print("hello") return 3 }
+fn main() -> int { print("hello"); return 3 }
 EOF
 cat >fin-readline.ache <<'EOF'
-fn main() { print("prompt") let s = read_line() }
+fn main() { print("prompt"); let s = read_line() }
 EOF
 for name in fin-small fin-big fin-many fin-boundary-in \
             fin-boundary-over fin-both fin-pep fin-cont \
