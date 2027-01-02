@@ -768,9 +768,9 @@ fn check_reject_corpus() {
     // Exact size, so a dropped reject_cases group or
     // case fails here instead of shrinking the corpus.
     // Bump when adding cases.
-    if len(reject_labels) != 375 {
+    if len(reject_labels) != 394 {
         fail("FAIL reject corpus size "
-            + str(len(reject_labels)) + " want 375")
+            + str(len(reject_labels)) + " want 394")
     }
     let mut i = 0
     while i < len(reject_labels) {
