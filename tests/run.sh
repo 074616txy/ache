@@ -2087,6 +2087,74 @@ for spec in \
     [ ! -s "$T/ache-fnfield-bad.c" ] \
         || { echo "FAIL fn field call partial emit: $spec"; exit 1; }
 done
+# A call through a function value evaluates the callee first,
+# then its arguments left to right, exactly like a named call:
+# inlining the arguments into the C call left their order to
+# the C compiler (right to left, so f(next(), next(), next())
+# printed 321). Covers a closure variable, a returned fn as
+# callee (pick() consumes n=1 before its arguments), a
+# fn-typed struct field, a chained returned fn, a field of a
+# returned struct, nested closure calls shadowing the argument
+# temporaries, a direct lambda, a fn parameter, pure arguments,
+# mixed scalar and fn-typed arguments, and void/zero-arg calls.
+printf '%s\n' 'struct S { f: fn(int, int, int) -> int, g: fn(int) -> fn(int, int) -> int }' \
+  'struct Inner { f: fn(int, int) -> int }' \
+  'struct Outer { inner: Inner }' \
+  'let mut n = 0' \
+  'fn next() -> int { n = n + 1; return n }' \
+  'fn word() -> string { n = n + 1; return str(n) }' \
+  'fn pick() -> fn(int, int, int) -> int { n = n + 1; return |a: int, b: int, c: int| -> int { return a * 100 + b * 10 + c } }' \
+  'fn make() -> Outer { n = n + 1; return Outer(Inner(|a: int, b: int| -> int { return a * 10 + b })) }' \
+  'fn apply_next(f: fn(int, int, int) -> int) -> int { return f(next(), next(), next()) }' \
+  'fn main() {' \
+  '    let f = |a: int, b: int, c: int| -> int { return a * 100 + b * 10 + c }' \
+  '    n = 0; print(f(next(), next(), next()))' \
+  '    n = 0; print(pick()(next(), next(), next()))' \
+  '    let s = S(f, |x: int| -> fn(int, int) -> int { return |a: int, b: int| -> int { return x * 100 + a * 10 + b } })' \
+  '    n = 0; print(s.f(next(), next(), next()))' \
+  '    n = 0; print(s.g(next())(next(), next()))' \
+  '    n = 0; print(make().inner.f(next(), next()))' \
+  '    n = 0; print(f(f(next(), next(), next()), next(), next()))' \
+  '    n = 0; print(f(next(), f(next(), next(), next()), next()))' \
+  '    n = 0; print((|a: int, b: int, c: int| -> int { return a * 100 + b * 10 + c })(next(), next(), next()))' \
+  '    n = 0; print(apply_next(f))' \
+  '    print(f(1, 2, 3))' \
+  '    n = 0; let h = |s2: string, b: bool, k: int| -> string { if b { return s2 + "-" + str(k) } return "bad" }' \
+  '    print(h(word(), next() == 2, next()))' \
+  '    n = 0; let hf = |g: fn(int) -> int, k: int| -> int { return g(k) }' \
+  '    print(hf(|x: int| -> int { return x + next() }, next()))' \
+  '    n = 0; let v = |a: int, b: int| -> void { print(a * 10 + b) }' \
+  '    v(next(), next())' \
+  '    let z = | | -> int { return 7 }' \
+  '    print(z())' \
+  '}' > "$T/ache-fnargorder-ok.ache"
+"$T/ache-emit" "$T/ache-fnargorder-ok.ache" > "$T/ache-fnargorder-ok.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-fnargorder-ok" "$T/ache-fnargorder-ok.c"
+[ "$($TO "$T/ache-fnargorder-ok")" = "123
+234
+123
+123
+23
+12345
+2445
+123
+123
+123
+1-3
+3
+12
+7" ] || { echo "FAIL fn value argument order"; $TO "$T/ache-fnargorder-ok"; exit 1; }
+# Which trap fires first is observable too: the left argument
+# runs, then the division traps, and the right argument never
+# runs.
+printf '%s\n' 'fn trace(k: int) -> int { print(k); return k }' \
+  'fn main() { let f = |a: int, b: int, c: int| -> int { return a + b + c } print(f(trace(1), 1 / 0, trace(3))) }' \
+  > "$T/ache-fnargorder-trap.ache"
+"$T/ache-emit" "$T/ache-fnargorder-trap.ache" > "$T/ache-fnargorder-trap.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-fnargorder-trap" "$T/ache-fnargorder-trap.c"
+rc=0; $TO "$T/ache-fnargorder-trap" > "$T/ache-fnargorder-trap.out" 2>/dev/null || rc=$?
+[ $rc -eq 1 ] && [ "$(cat "$T/ache-fnargorder-trap.out")" = "1" ] \
+    || { echo "FAIL fn value argument trap order rc=$rc"; cat "$T/ache-fnargorder-trap.out"; exit 1; }
 for src in \
   'fn main() { let f = |x| x + 1 print(f(1)) }' \
   'fn main() { let f = |x: int, x: int| -> int { return x } print(f(1, 2)) }' \

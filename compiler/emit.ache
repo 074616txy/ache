@@ -12731,11 +12731,20 @@ fn gen_call(idx: int) {
         return
     }
     if infer(f) == 16 {
+        // A call through a function value (a closure variable,
+        // a fn-typed struct field, a returned fn): the callee
+        // evaluates first into _f, then the arguments sequence
+        // left to right into temporaries exactly as a named
+        // call's do. Inlining the arguments into the C call
+        // would leave their order to the C compiler, which
+        // evaluates them right to left.
         let sp = expr_type_name(f)
         let rety = fn_spelling_ty(sp, -1)
         w("({ AcheFn _f = ")
         gen_expr(f)
-        w("; ((" + c_type(rety) + "(*)(void*")
+        w("; ")
+        let seq = gen_arg_temps(nnext[f])
+        w("((" + c_type(rety) + "(*)(void*")
         let mut ai = 0
         let mut a = nnext[f]
         while a >= 0 {
@@ -12744,13 +12753,15 @@ fn gen_call(idx: int) {
             a = nnext[a]
         }
         w("))_f.fn)(_f.env")
-        a = nnext[f]
-        while a >= 0 {
+        if nnext[f] >= 0 {
             w(", ")
-            gen_expr(a)
-            a = nnext[a]
+            gen_arg_refs(nnext[f], seq)
         }
-        w("); })")
+        w(")")
+        if seq {
+            w("; })")
+        }
+        w("; })")
         return
     }
     if nkind[f] == "ident" || call_inst_of(idx) != "" {
