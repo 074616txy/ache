@@ -2435,14 +2435,15 @@ fn infer_compute(idx: int) -> int {
         return 6
     }
     if kind == "match" {
-        // first arm with a determined type: a leading [] has
-        // no element type, the next array arm pins it
+        // first arm with a determined type: a leading empty
+        // array (a bare [] or a match whose arms are all
+        // empty) has no element type, the next array arm
+        // pins it
         let mut arm = nnext[nchild[idx]]
         if arm < 0 {
             return 5
         }
-        while nnext[arm] >= 0 && nkind[nnext[nchild[arm]]] == "array" &&
-              nchild[nnext[nchild[arm]]] < 0 {
+        while nnext[arm] >= 0 && expr_empty_array(nnext[nchild[arm]]) {
             arm = nnext[arm]
         }
         let pat = nchild[arm]
@@ -5662,6 +5663,7 @@ fn check_expr_inner(idx: int) {
         let mut narms = 0
         let mut has_wild = false
         let mut arm_ty = 5
+        let mut saw_empty = false
         let mut arm_tn = ""
         let mut seen = map_new()
         let mut arm = nnext[nchild[idx]]
@@ -5829,15 +5831,28 @@ fn check_expr_inner(idx: int) {
             if bt == 4 {
                 check_die("match arm cannot be void in", "match")
             }
-            // [] has no element type of its own: it fits any
-            // array arm, like None fits any Option
-            let empty_arr = nkind[body] == "array" && nchild[body] < 0
+            // An empty array (a bare [] or a match whose arms
+            // are all empty) has no element type of its own: it
+            // fits any array arm, like None fits any Option,
+            // but no non-array arm in either order
+            let empty_arr = expr_empty_array(body)
+            if empty_arr {
+                saw_empty = true
+            }
             if arm_ty == 5 {
                 if !empty_arr {
+                    if saw_empty && bt != 5 && !is_array_ty(bt) {
+                        check_die("match arms have different types in",
+                                  "match")
+                    }
                     arm_ty = bt
                 }
                 arm_tn = expr_type_name(body)
-            } else if !empty_arr && bt != 5 && bt != arm_ty {
+            } else if empty_arr {
+                if !is_array_ty(arm_ty) {
+                    check_die("match arms have different types in", "match")
+                }
+            } else if bt != 5 && bt != arm_ty {
                 check_die("match arms have different types in", "match")
             } else if bt == 7 || bt == 10 || bt == 14 || bt == 15 || bt == 16 {
                 let btn = expr_type_name(body)
