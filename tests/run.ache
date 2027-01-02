@@ -4861,6 +4861,16 @@ fn check_diag_golden() {
         "fn main() {\n    let m = arena_mark()\n    if true {\n        arena_reset(m)\n    }\n    print(1)\n}\n")
     diag_golden("futurevoid", "6:11",
         "async fn side() {\n}\n\nfn main() {\n    let f = spawn side()\n    print(!f)\n}\n")
+    // A channel element naming nothing is an unknown type
+    // at the element, not a non-scalar at chan; a known
+    // struct element keeps the scalar report at chan, and
+    // bytes keeps its not-a-type-yet spelling at the element.
+    diag_golden("chanunknown", "2:18",
+        "fn main() {\n    let c = chan[Nope](1)\n    print(1)\n}\n")
+    diag_golden("channonscalar", "5:13",
+        "struct P {\n    x: int\n}\nfn main() {\n    let c = chan[P](1)\n    print(1)\n}\n")
+    diag_golden("chanbytes", "2:18",
+        "fn main() {\n    let c = chan[bytes](1)\n    print(1)\n}\n")
     pass("PASS diag golden corpus (proc_run)")
 }
 
