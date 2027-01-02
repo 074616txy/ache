@@ -21,6 +21,9 @@
 #include <unistd.h>
 #include <dirent.h>
 #include <fcntl.h>
+#if defined(__linux__)
+#include <sys/random.h>
+#endif
 /* Legal Ache can look like a C bug: x == x is a valid
    comparison, a baseless recursive function is dead
    code until called, and an equality condition is
@@ -1718,29 +1721,40 @@ static __attribute__((unused)) AcheArray* ache_read_bytes(const char* path) {
   return a;
 }
 /* random_bytes(n) -> [int]: n bytes from the operating
-   system CSPRNG (/dev/urandom), values 0..255. Fail-closed:
-   a length outside 0..1048576 is a programmer error (exit 1)
-   and any failure to read randomness exits 2; there is no
-   fallback to time, pid, or a PRNG, because a caller asking
-   for random bytes is usually minting a key or nonce. */
+   system CSPRNG, values 0..255. On Linux this is the
+   getrandom(2) syscall with flags 0, which waits for the
+   kernel pool to initialize; elsewhere /dev/urandom.
+   Fail-closed: a length outside 0..1048576 is a programmer
+   error (exit 1) and any failure to read randomness exits
+   2; there is no fallback to time, pid, or a PRNG, because
+   a caller asking for random bytes is usually minting a
+   key or nonce. */
 static __attribute__((unused)) AcheArray* ache_random_bytes(int64_t n) {
   if (n < 0 || n > 1048576) { fprintf(stderr, "random_bytes: length out of range\n"); exit(1); }
   AcheArray* a = malloc(sizeof(AcheArray));
   a->len = n; a->cap = n > 0 ? n : 1;
   a->data = malloc(sizeof(int64_t) * (size_t)a->cap);
   if (n == 0) return a;
+#if defined(__linux__)
+  int fd = -1;
+#else
   int fd = open("/dev/urandom", O_RDONLY);
   if (fd < 0) { fprintf(stderr, "random_bytes: cannot read randomness\n"); exit(2); }
+#endif
   unsigned char buf[4096]; int64_t done = 0;
   while (done < n) {
     int64_t want = n - done;
     if (want > 4096) want = 4096;
+#if defined(__linux__)
+    ssize_t r = getrandom(buf, (size_t)want, 0u);
+#else
     ssize_t r = read(fd, buf, (size_t)want);
+#endif
     if (r < 0 && errno == EINTR) continue;
-    if (r <= 0) { fprintf(stderr, "random_bytes: cannot read randomness\n"); exit(2); }
+    if (r <= 0 || r > want) { fprintf(stderr, "random_bytes: cannot read randomness\n"); exit(2); }
     for (ssize_t i = 0; i < r; i++) a->data[done++] = buf[i];
   }
-  close(fd);
+  if (fd >= 0) close(fd);
   return a;
 }
 static __attribute__((unused)) bool ache_write_bytes(const char* path, AcheArray* bytes) {
