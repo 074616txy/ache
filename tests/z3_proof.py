@@ -67,6 +67,7 @@ class Z3:
 
 
 HEADER = """
+(set-option :timeout 10000)
 (set-logic QF_BV)
 (declare-const a (_ BitVec 64))
 (declare-const b (_ BitVec 64))
@@ -228,6 +229,14 @@ def prove_branches(obl, compiler, work):
             blob = compile_fixture(compiler, work,
                                    "branch%d_%d" % (i, negated), src)
             cc = decode_branch(blob)
+            # Redundant oracle: plain guard cc, negated is its complement.
+            expect = {"==": 5, "!=": 4, "<": 13, ">=": 12,
+                      "<=": 15, ">": 14}[op]
+            if negated:
+                expect ^= 1
+            if cc != expect:
+                raise ProofError("branch %s cc=%s, expected %s"
+                                 % (guard, hex(cc), hex(expect)))
             obl.prove("branch %s cc=%s" % (guard, hex(cc)),
                       branch_query(op, negated, cc),
                       branch_query(op, negated, cc ^ 1))
