@@ -8008,8 +8008,8 @@ fn check_expr_inner(idx: int) {
         check_expr(nchild[idx])
         allow_async_call -= 1
         check_node = idx
-        let rt = infer(nchild[idx])
-        if rt != 4 && !is_scalar_ty(rt) {
+        let rty = infer(nchild[idx])
+        if rty != 4 && !is_scalar_ty(rty) {
             check_die("future payload must be a scalar type in", "spawn")
         }
         return
