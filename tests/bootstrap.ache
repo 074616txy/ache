@@ -183,7 +183,7 @@ fn assemble_sources(check_src: string, elf_src: string,
 
 fn git_show(rev: string, path: string,
     out: string) -> bool {
-    let rc = run(["git", "-C", root, "show",
+    let rc = run(["git", "--no-replace-objects", "-C", root, "show",
         rev + ":" + path], out, tmp + "/git.err", root,
         [], 0)
     return rc == 0
@@ -318,8 +318,34 @@ fn main() {
     || frozen_file == "" {
         fail("FAIL bootstrap: manifest pins malformed")
     }
-    // Verify the pinned stage0 bytes before executing them.
-    let actual = sha256_of(join_path(stage0_file))
+    if!contains(manifest, "manifest_version = 1") {
+        fail("FAIL bootstrap: manifest_version must be 1")
+    }
+    if len(bridges) == 0 {
+        fail("FAIL bootstrap: bridges must not be empty")
+    }
+    if bridges[len(bridges) - 1] != minimum_rev {
+        fail("FAIL bootstrap: minimum_direct_rev must be "
+            + "the last bridge")
+    }
+    let mut bi = 0
+    while bi < len(bridges) {
+        let mut bj = bi + 1
+        while bj < len(bridges) {
+            if bridges[bi] == bridges[bj] {
+                fail("FAIL bootstrap: duplicate bridge")
+            }
+            bj += 1
+        }
+        bi += 1
+    }
+    // Copy stage0 into private scratch first, then verify
+    // the copy that will actually execute (no hash-then-copy
+    // window on the working-tree file).
+    write_bytes(tmp + "/seed",
+        read_bytes(join_path(stage0_file)))
+    make_executable(tmp + "/seed")
+    let actual = sha256_of(tmp + "/seed")
     if actual != stage0_sha {
         eprint("FAIL bootstrap: stage0 hash mismatch")
         eprint("manifest " + stage0_sha + ", actual " + actual)
@@ -332,7 +358,7 @@ fn main() {
         push(revs, b)
     }
     for rev in revs {
-        let rc = run(["git", "-C", root, "cat-file", "-e",
+        let rc = run(["git", "--no-replace-objects", "-C", root, "cat-file", "-e",
             rev + "^{commit}"], tmp + "/cat.out",
             tmp + "/cat.err", root, [], 0)
         if rc != 0 {
@@ -406,9 +432,6 @@ fn main() {
         " and " + str(gen + 1) + " identical")
     // Daily path: pinned stage0 builds the same sources; the
     // two paths must agree byte for byte.
-    write_bytes(tmp + "/seed",
-        read_bytes(join_path(stage0_file)))
-    make_executable(tmp + "/seed")
     build_clean("daily", tmp + "/seed",
         w + "/native-current.ache", w + "/daily.bin", w)
     if!bytes_equal(w + "/daily.bin",
