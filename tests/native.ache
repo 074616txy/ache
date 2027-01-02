@@ -11147,12 +11147,14 @@ fn main() {
     check_late_finish_groups()
     check_late_proc_groups()
     check_late_compiler_sources()
+    check_w14_early_groups()
+    check_w14_middle_groups()
     // Exact size, so a dropped case or group fails
     // here instead of shrinking the corpus. Bump when
     // adding cases.
-    if seed_reject_count != 595 {
+    if seed_reject_count != 623 {
         fail("FAIL seed_reject corpus size "
-            + str(seed_reject_count) + " want 595")
+            + str(seed_reject_count) + " want 623")
     }
     if subset_reject_count != 25 {
         fail("FAIL subset_reject corpus size "
