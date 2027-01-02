@@ -8952,6 +8952,24 @@ fn main() -> int {
 PROBE_EOF
 run_probe simddead 0
 echo "PASS native simd dead function and huge start"
+# A for-range loop past the register scan budget must not
+# take a callee-saved limit register: no push placeholder was
+# reserved for this frame, so patching one in would overwrite
+# the first body instruction and the early return's leave.
+# The loop keeps its frame-slot limit and both paths agree
+# with the C reference.
+awk 'BEGIN {
+    print "fn f() -> int {"
+    print "    let mut s = 0"
+    for (i = 0; i < 6000; i++) printf "    let a%d = %d + 1\n", i, i % 100
+    print "    if s == 0 { return 111 }"
+    print "    for j in 0..10 { s += j }"
+    print "    return s"
+    print "}"
+    print "fn main() { print(f()) }"
+}' >bigfor.ache
+run_probe bigfor 0
+echo "PASS native for-range past scan budget keeps slot limit"
 # Full compiler sources: each standalone tool builds natively
 # and matches the C seed on stdout, stderr and exit status.
 # lower.ache and cli.ache are not complete programs; they are
