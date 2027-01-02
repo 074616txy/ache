@@ -125,7 +125,10 @@ def _decode_string(src, i, line, diags):
             elif e == "x":
                 hx = src[i + 1:i + 3]
                 try:
-                    out.append(chr(int(hx, 16)))
+                    v = int(hx, 16)
+                    if v > 0x7F:
+                        raise ValueError
+                    out.append(chr(v))
                 except ValueError:
                     diags.append(Diag(line, "syntax",
                                       "bad \\x escape"))
@@ -138,8 +141,10 @@ def _decode_string(src, i, line, diags):
                                       "bad \\u escape"))
                     return "".join(out), len(src)
                 try:
-                    out.append(chr(int(src[i + 2:j].replace("_", ""),
-                                       16)))
+                    v = int(src[i + 2:j].replace("_", ""), 16)
+                    if v > 0x10FFFF or 0xD800 <= v <= 0xDFFF:
+                        raise ValueError
+                    out.append(chr(v))
                 except (ValueError, OverflowError):
                     diags.append(Diag(line, "syntax",
                                       "bad \\u escape"))
@@ -198,8 +203,8 @@ def tokenize(src, diags):
                 diags.append(Diag(line, "syntax",
                                   "unterminated block comment"))
             continue
-        # raw string r"..." r#"..."# ; byte string b"..."
-        m = re.match(r'(b|r)(#+)"', src[i:])
+        # raw string r"..." r#"..."# ; byte strings are refused
+        m = re.match(r'(br|r)(#+)"', src[i:])
         if m and (i == 0 or not (src[i - 1].isalnum()
                                  or src[i - 1] == "_")):
             hashes = m.group(2)
@@ -210,9 +215,26 @@ def tokenize(src, diags):
                                   "unterminated raw string"))
                 break
             text = src[start:end]
+            if m.group(1) == "br":
+                diags.append(Diag(line, "unsupported",
+                                  "byte strings are not "
+                                  "converted; use a &str"))
             toks.append(Tok("str", text, line))
             line += text.count("\n")
             i = end + 1 + len(hashes)
+            continue
+        if src.startswith('br"', i) and (i == 0 or not (
+                src[i - 1].isalnum() or src[i - 1] == "_")):
+            end = src.find('"', i + 3)
+            if end < 0:
+                diags.append(Diag(line, "syntax",
+                                  "unterminated raw string"))
+                break
+            diags.append(Diag(line, "unsupported",
+                              "byte strings are not converted; "
+                              "use a &str"))
+            toks.append(Tok("str", src[i + 3:end], line))
+            i = end + 1
             continue
         if c == "r" and i + 1 < n and src[i + 1] == '"':
             end = src.find('"', i + 2)
@@ -225,6 +247,9 @@ def tokenize(src, diags):
             continue
         if c == "b" and i + 1 < n and src[i + 1] == '"':
             text, i2 = _decode_string(src, i + 1, line, diags)
+            diags.append(Diag(line, "unsupported",
+                              "byte strings are not converted; "
+                              "use a &str"))
             toks.append(Tok("str", text, line))
             i = i2
             continue
@@ -388,6 +413,31 @@ class Parser:
                       "expected a name, got %r" % (t.val,))
         return t
 
+    def at_gt(self):
+        return self.peek().val in (">", ">=", ">>", ">>=")
+
+    def expect_gt(self):
+        # Vec<i64>= lexes the close bracket and '=' as one
+        # token; split it back apart in type context.
+        t = self.peek()
+        if t.val == ">":
+            self.next()
+            return
+        rest = {">=": "=", ">>": ">", ">>=": ">="}.get(t.val)
+        if rest is None:
+            self.fail(t.line, "syntax",
+                      "expected '>', got %r" % (t.val,))
+        self.toks[self.i] = Tok("op", ">", t.line)
+        self.toks.insert(self.i + 1, Tok("op", rest, t.line))
+        self.next()
+
+    def check_stmt_attrs(self, attrs):
+        for name, inner, line in attrs:
+            if name not in ("allow", "warn", "doc"):
+                self.fail(line, "unsupported",
+                          "attribute #[%s] is not converted"
+                          % name)
+
     # ---------- types ----------
     def parse_type(self):
         t = self.peek()
@@ -455,7 +505,7 @@ class Parser:
         args = []
         if self.at("<"):
             self.next()
-            while not self.at(">"):
+            while not self.at_gt():
                 if self.peek().kind == "lifetime":
                     lt = self.next()
                     self.fail(lt.line, "unsupported",
@@ -463,7 +513,7 @@ class Parser:
                 args.append(self.parse_type())
                 if not self.accept(","):
                     break
-            self.expect(">")
+            self.expect_gt()
         return ("named", parts, args, t.line)
 
     # ---------- expressions ----------
@@ -634,7 +684,7 @@ class Parser:
         t = self.peek()
         # attributes on statements: refuse (except allow)
         if t.val == "#":
-            self.parse_attrs()
+            self.check_stmt_attrs(self.parse_attrs())
             return self.parse_stmt()
         if t.val == "let":
             self.next()
@@ -716,6 +766,7 @@ class Parser:
         attrs = []
         while self.at("#"):
             t = self.next()
+            inner_attr = self.accept("!")
             self.expect("[")
             # collect tokens until matching ]
             depth = 1
@@ -733,6 +784,8 @@ class Parser:
                         break
                 toks.append(tk)
             name = toks[0].val if toks else ""
+            if inner_attr:
+                name = "!" + name
             inner = [x.val for x in toks[1:]
                      if x.kind == "id"]
             attrs.append((name, inner, t.line))
@@ -1052,6 +1105,8 @@ class Parser:
         self.expect("{")
         arms = []
         while not self.at("}"):
+            if self.at("#"):
+                self.check_stmt_attrs(self.parse_attrs())
             pat = self.parse_pattern()
             # or-pattern
             pats = [pat]
@@ -1345,7 +1400,7 @@ HELPERS = {
         "",
     ],
     "rs_pad": [
-        "fn rs_pad(s: string, width: int, align: int) -> string {",
+        "fn rs_pad(s: string, width: int, align: int, fill: string) -> string {",
         "    // align 0 left, 1 right, 2 center; width in chars",
         "    let mut chars = 0",
         "    let mut i = 0",
@@ -1356,10 +1411,45 @@ HELPERS = {
         "    }",
         "    if chars >= width { return s }",
         "    let padn = width - chars",
-        "    if align == 0 { return s + repeat(\" \", padn) }",
-        "    if align == 1 { return repeat(\" \", padn) + s }",
+        "    if align == 0 { return s + repeat(fill, padn) }",
+        "    if align == 1 { return repeat(fill, padn) + s }",
         "    let left = padn / 2",
-        "    return repeat(\" \", left) + s + repeat(\" \", padn - left)",
+        "    return repeat(fill, left) + s + repeat(fill, padn - left)",
+        "}",
+        "",
+        "fn rs_zero_pad(s: string, width: int) -> string {",
+        "    let mut chars = 0",
+        "    let mut i = 0",
+        "    while i < len(s) {",
+        "        let b = byte_at(s, i)",
+        "        if b < 128 || b >= 192 { chars += 1 }",
+        "        i += 1",
+        "    }",
+        "    if chars >= width { return s }",
+        "    let padn = width - chars",
+        "    if starts_with(s, \"-\") || starts_with(s, \"+\") {",
+        "        return slice(s, 0, 1) + repeat(\"0\", padn) + slice(s, 1, len(s))",
+        "    }",
+        "    return repeat(\"0\", padn) + s",
+        "}",
+        "",
+        "fn rs_plus(s: string) -> string {",
+        "    if starts_with(s, \"-\") || s == \"NaN\" { return s }",
+        "    return \"+\" + s",
+        "}",
+        "",
+        "fn rs_trunc_chars(s: string, n: int) -> string {",
+        "    let mut chars = 0",
+        "    let mut i = 0",
+        "    while i < len(s) {",
+        "        let b = byte_at(s, i)",
+        "        if b < 128 || b >= 192 {",
+        "            if chars == n { return slice(s, 0, i) }",
+        "            chars += 1",
+        "        }",
+        "        i += 1",
+        "    }",
+        "    return s",
         "}",
         "",
     ],
@@ -1372,6 +1462,10 @@ HELPERS = {
     ],
     "rs_pow": [
         "fn rs_pow(base: int, exp: int) -> int {",
+        "    if exp < 0 {",
+        "        eprint(\"pow exponent out of range\")",
+        "        exit(101)",
+        "    }",
         "    let mut out = 1",
         "    let mut i = 0",
         "    while i < exp {",
@@ -1493,11 +1587,30 @@ HELPERS = {
     "rs_replace_n": [
         "fn rs_replace_n(s: string, old: string, new: string,",
         "                n: int) -> string {",
-        "    if old == \"\" { return s }",
+        "    // n < 0 means replace all",
+        "    if old == \"\" {",
+        "        // Rust inserts at each char boundary, ends too",
+        "        let mut out = \"\"",
+        "        let mut done = 0",
+        "        let mut i = 0",
+        "        while i < len(s) {",
+        "            let b = byte_at(s, i)",
+        "            if b < 128 || b >= 192 {",
+        "                if n < 0 || done < n {",
+        "                    out += new",
+        "                    done += 1",
+        "                }",
+        "            }",
+        "            out += slice(s, i, i + 1)",
+        "            i += 1",
+        "        }",
+        "        if n < 0 || done < n { out += new }",
+        "        return out",
+        "    }",
         "    let mut out = \"\"",
         "    let mut rest = s",
         "    let mut done = 0",
-        "    while done < n {",
+        "    while n < 0 || done < n {",
         "        let at = index_of(rest, old)",
         "        if at < 0 { return out + rest }",
         "        out = out + slice(rest, 0, at) + new",
@@ -1505,6 +1618,159 @@ HELPERS = {
         "        done += 1",
         "    }",
         "    return out + rest",
+        "}",
+        "",
+    ],
+    # UTF-8 decode: returns codepoint * 8 + byte length.
+    "rs_utf8": [
+        "fn rs_decode(s: string, i: int) -> int {",
+        "    let b = byte_at(s, i)",
+        "    if b < 128 { return b * 8 + 1 }",
+        "    if b < 224 {",
+        "        return ((b & 31) * 64 + (byte_at(s, i + 1) & 63)) * 8 + 2",
+        "    }",
+        "    if b < 240 {",
+        "        return ((b & 15) * 4096 + (byte_at(s, i + 1) & 63) * 64 + (byte_at(s, i + 2) & 63)) * 8 + 3",
+        "    }",
+        "    return ((b & 7) * 262144 + (byte_at(s, i + 1) & 63) * 4096 + (byte_at(s, i + 2) & 63) * 64 + (byte_at(s, i + 3) & 63)) * 8 + 4",
+        "}",
+        "",
+        "fn rs_is_ws(cp: int) -> bool {",
+        "    // Rust char::is_whitespace (White_Space property)",
+        "    if cp >= 9 && cp <= 13 { return true }",
+        "    if cp == 32 || cp == 133 || cp == 160 { return true }",
+        "    if cp == 5760 { return true }",
+        "    if cp >= 8192 && cp <= 8202 { return true }",
+        "    if cp == 8232 || cp == 8233 || cp == 8239 { return true }",
+        "    if cp == 8287 || cp == 12288 { return true }",
+        "    return false",
+        "}",
+        "",
+        "fn rs_encode(cp: int) -> string {",
+        "    if cp < 128 { return chr(cp) }",
+        "    if cp < 2048 {",
+        "        return chr(192 + cp / 64) + chr(128 + cp % 64)",
+        "    }",
+        "    if cp < 65536 {",
+        "        return chr(224 + cp / 4096) + chr(128 + (cp / 64) % 64) + chr(128 + cp % 64)",
+        "    }",
+        "    return chr(240 + cp / 262144) + chr(128 + (cp / 4096) % 64) + chr(128 + (cp / 64) % 64) + chr(128 + cp % 64)",
+        "}",
+        "",
+    ],
+    "rs_trim": [
+        "fn rs_trim(s: string, mode: int) -> string {",
+        "    // mode 0 both, 1 start, 2 end",
+        "    let mut lo = 0",
+        "    let mut hi = len(s)",
+        "    if mode != 2 {",
+        "        while lo < hi {",
+        "            let d = rs_decode(s, lo)",
+        "            if !rs_is_ws(d / 8) { break }",
+        "            lo += d % 8",
+        "        }",
+        "    }",
+        "    if mode != 1 {",
+        "        while hi > lo {",
+        "            let mut j = hi - 1",
+        "            while j > lo {",
+        "                let b = byte_at(s, j)",
+        "                if b < 128 || b >= 192 { break }",
+        "                j -= 1",
+        "            }",
+        "            let d = rs_decode(s, j)",
+        "            if !rs_is_ws(d / 8) { break }",
+        "            hi = j",
+        "        }",
+        "    }",
+        "    return slice(s, lo, hi)",
+        "}",
+        "",
+    ],
+    "rs_case": [
+        "fn rs_case(s: string, up: bool) -> string {",
+        "    let mut out = \"\"",
+        "    let mut i = 0",
+        "    let mut prev_letter = false",
+        "    while i < len(s) {",
+        "        let d = rs_decode(s, i)",
+        "        let cp = d / 8",
+        "        let n = d % 8",
+        "        let mut mapped = cp",
+        "        let mut extra = \"\"",
+        "        let mut sigma_final = false",
+        "        if cp == 931 && prev_letter {",
+        "            sigma_final = true",
+        "            if i + n < len(s) {",
+        "                let ncp = rs_decode(s, i + n) / 8",
+        "                if (ncp >= 65 && ncp <= 90) || (ncp >= 97 && ncp <= 122) || (ncp >= 192 && ncp <= 687) || (ncp >= 880 && ncp <= 1023) || (ncp >= 1024 && ncp <= 1279) { sigma_final = false }",
+        "            }",
+        "        }",
+        "        if up {",
+        "            if cp >= 97 && cp <= 122 { mapped = cp - 32 }",
+        "            else if cp >= 224 && cp <= 254 && cp != 247 { mapped = cp - 32 }",
+        "            else if cp == 255 { mapped = 376 }",
+        "            else if cp == 223 { mapped = 83 extra = \"S\" }",
+        "            else if cp == 305 { mapped = 73 }",
+        "            else if cp == 383 { mapped = 83 }",
+        "            else if cp == 181 { mapped = 924 }",
+        "            else if cp >= 945 && cp <= 961 && cp != 962 { mapped = cp - 32 }",
+        "            else if cp == 962 { mapped = 931 }",
+        "            else if cp >= 963 && cp <= 971 { mapped = cp - 32 }",
+        "            else if cp >= 1072 && cp <= 1103 { mapped = cp - 32 }",
+        "            else if cp >= 1104 && cp <= 1119 { mapped = cp - 80 }",
+        "            else if cp >= 256 && cp <= 311 && cp % 2 == 1 { mapped = cp - 1 }",
+        "            else if cp >= 313 && cp <= 328 && cp % 2 == 0 { mapped = cp - 1 }",
+        "            else if cp >= 330 && cp <= 375 && cp % 2 == 1 { mapped = cp - 1 }",
+        "        } else {",
+        "            if cp >= 65 && cp <= 90 { mapped = cp + 32 }",
+        "            else if cp >= 192 && cp <= 222 && cp != 215 { mapped = cp + 32 }",
+        "            else if cp == 376 { mapped = 255 }",
+        "            else if cp == 304 { mapped = 105 extra = rs_encode(775) }",
+        "            else if cp == 8490 { mapped = 107 }",
+        "            else if cp == 8491 { mapped = 229 }",
+        "            else if cp >= 913 && cp <= 929 { mapped = cp + 32 }",
+        "            else if cp == 931 { if sigma_final { mapped = 962 } else { mapped = 963 } }",
+        "            else if cp >= 932 && cp <= 937 { mapped = cp + 32 }",
+        "            else if cp >= 1040 && cp <= 1071 { mapped = cp + 32 }",
+        "            else if cp >= 1024 && cp <= 1039 { mapped = cp + 80 }",
+        "            else if cp >= 256 && cp <= 311 && cp % 2 == 0 { mapped = cp + 1 }",
+        "            else if cp >= 313 && cp <= 328 && cp % 2 == 1 { mapped = cp + 1 }",
+        "            else if cp >= 330 && cp <= 375 && cp % 2 == 0 { mapped = cp + 1 }",
+        "        }",
+        "        if mapped == cp && extra == \"\" && cp >= 256 {",
+        "            let cased = (cp < 12288 && !(cp >= 8192 && cp <= 8303)) || (cp >= 66560 && cp <= 66639) || (cp >= 68800 && cp <= 68863) || (cp >= 71840 && cp <= 71903) || (cp >= 93760 && cp <= 93855) || (cp >= 125184 && cp <= 125279)",
+        "            if cased {",
+        "                eprint(\"unicode case mapping not converted\")",
+        "                exit(101)",
+        "            }",
+        "        }",
+        "        out += rs_encode(mapped) + extra",
+        "        prev_letter = (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || (cp >= 192 && cp <= 687) || (cp >= 880 && cp <= 1023) || (cp >= 1024 && cp <= 1279)",
+        "        i += n",
+        "    }",
+        "    return out",
+        "}",
+        "",
+    ],
+    "rs_range_last": [
+        "fn rs_range_last(lo: int, end: int, step: int) -> int {",
+        "    // last term of lo, lo+step, ... <= end (lo <= end,",
+        "    // step > 0); unsigned long division on the wrapped",
+        "    // difference so lo=i64::MIN, end=i64::MAX works",
+        "    let diff = end - lo",
+        "    let mut quot = 0",
+        "    let mut rem = 0",
+        "    let mut i = 63",
+        "    while i >= 0 {",
+        "        rem = (rem << 1) | ((diff >> i) & 1)",
+        "        if (rem ^ (0 - 9223372036854775807 - 1)) >= (step ^ (0 - 9223372036854775807 - 1)) {",
+        "            rem = rem - step",
+        "            quot = quot | (1 << i)",
+        "        }",
+        "        i -= 1",
+        "    }",
+        "    return lo + quot * step",
         "}",
         "",
     ],
@@ -1534,19 +1800,97 @@ class Converter:
         self.arm_helpers = []
         self.wrappers = {}   # (type, method) -> wrapper struct name
         self.derive_eq = set()
+        self.source_idents = set()
+        self.fresh_prefix = "rs_t"
+        self.cur_wrapper = None
 
     def diag(self, line, code, message):
         self.diags.append(Diag(line, code, message))
         raise Refuse()
 
-    def fresh(self, prefix="rs_t"):
+    def fresh(self, prefix=None):
         self.tmp += 1
-        return "%s%d" % (prefix, self.tmp)
+        return "%s%d" % (prefix or self.fresh_prefix, self.tmp)
 
     def helper(self, h):
         self.helpers.add(h)
         if h == "rs_fixed":
             self.helpers.add("rs_f64_to_i64")
+        if h in ("rs_trim", "rs_case"):
+            self.helpers.add("rs_utf8")
+
+    # ---------- evaluation-order utilities ----------
+    def is_simple(self, code):
+        """Code with no observable evaluation effect, safe to
+        repeat or move across hoisted lines."""
+        if not code:
+            return True
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*"
+                        r"(\.[A-Za-z_][A-Za-z0-9_]*)*", code):
+            return True
+        if re.fullmatch(r"-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?",
+                        code):
+            return True
+        if code in ("true", "false"):
+            return True
+        if re.fullmatch(r'"([^"\\]|\\.)*"', code):
+            return True
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*"
+                        r"(\[[A-Za-z_][A-Za-z0-9_]*\])+", code):
+            return True
+        return False
+
+    def temp(self, code, mut=False):
+        """Hoist `let tmp = code` now; return tmp. Caller must
+        have already captured any hoist the code depends on
+        into self.hoist (the normal emit flow)."""
+        tmp = self.fresh()
+        self.hoist_line(self.indent, "let %s%s = %s"
+                        % ("mut " if mut else "", tmp, code))
+        return tmp
+
+    def temp_if_needed(self, code, mut=False):
+        if self.is_simple(code):
+            return code
+        return self.temp(code, mut=mut)
+
+    def panic_guard(self, cond, message):
+        self.panic_guard_code(cond, ache_str(message))
+
+    def panic_guard_code(self, cond, message_code):
+        self.hoist_line(self.indent, "if !(%s) {" % cond)
+        self.hoist_line(self.indent + 1,
+                        "eprint(%s)" % message_code)
+        self.hoist_line(self.indent + 1, "exit(101)")
+        self.hoist_line(self.indent, "}")
+
+    def emit_seq(self, items, env):
+        """Emit [(node, want)] left to right. Hoisted lines
+        from a later item must not jump ahead of an effectful
+        earlier item, so such an earlier item is temped
+        before the later item's hoist. Returns [(code, ty)]."""
+        outer = self.hoist
+        segments = []
+        for node_, want in items:
+            self.hoist = []
+            code, ty = self.emit_expr(node_, env, want=want)
+            segments.append([self.hoist, code, ty])
+        self.hoist = outer
+        for i in range(1, len(segments)):
+            if not segments[i][0]:
+                continue
+            for j in range(i):
+                if segments[j][1] and \
+                        not self.is_simple(segments[j][1]):
+                    tmp = self.fresh()
+                    segments[i][0] = [
+                        "    " * self.indent
+                        + "let %s = %s" % (tmp, segments[j][1])
+                    ] + segments[i][0]
+                    segments[j][1] = tmp
+        for seg in segments:
+            self.hoist += seg[0]
+        return [(code, ty) for _, code, ty in segments]
 
     # ---------- type resolution ----------
     def resolve_type(self, ty, boundary=False, line=0):
@@ -1689,6 +2033,30 @@ class Converter:
         toks = tokenize(self.source, self.diags)
         if self.diags:
             return self._fail()
+        # Generated names must not collide with user names:
+        # helpers and match-arm helpers are refused outright,
+        # temporaries move to a prefix the source never uses.
+        helper_names = set(HELPERS) | {"rs_hex", "rs_decode",
+                                       "rs_is_ws", "rs_encode",
+                                       "rs_zero_pad", "rs_plus",
+                                       "rs_trunc_chars"}
+        for t in toks:
+            if t.kind != "id":
+                continue
+            self.source_idents.add(t.val)
+            if t.val in helper_names or \
+                    re.fullmatch(r"rs_arm[0-9]+", t.val):
+                self.diags.append(Diag(
+                    t.line, "reserved-name",
+                    "name %s collides with a converter helper; "
+                    "rename it" % t.val))
+        if self.diags:
+            return self._fail()
+        prefix = "rs_t"
+        while any(n.startswith(prefix)
+                  for n in self.source_idents):
+            prefix += "t"
+        self.fresh_prefix = prefix
         p = Parser(toks, self.diags)
         decls = []
         while p.peek().kind != "eof":
@@ -1718,6 +2086,38 @@ class Converter:
                     p.next()
                 if len(self.diags) > 30:
                     break
+        # Duplicate top-level names and mangled method names
+        # colliding with a declaration would emit duplicate
+        # Ache definitions; refuse instead.
+        top_names = {}
+        for d in decls:
+            if d["kind"] in ("structdecl", "enumdecl",
+                             "constdecl", "funcdecl"):
+                if d["name"] in top_names:
+                    self.diags.append(Diag(
+                        d["line"], "reserved-name",
+                        "duplicate top-level name %s"
+                        % d["name"]))
+                top_names[d["name"]] = d["line"]
+        generated = {}
+        for d in decls:
+            if d["kind"] == "methoddecl":
+                mangled = "%s_%s" % (d["impl_type"], d["name"])
+                names = [mangled]
+                if d.get("self_kind") == "mut" and d["ret"] \
+                        not in ("unit", "&self", "&mutself"):
+                    names.append(mangled + "_ret")
+                for nm in names:
+                    if nm in top_names or nm in generated:
+                        self.diags.append(Diag(
+                            d["line"], "reserved-name",
+                            "method %s::%s mangles to %s, which "
+                            "collides with another declaration; "
+                            "rename one of them"
+                            % (d["impl_type"], d["name"], nm)))
+                    generated[nm] = d["line"]
+        if self.diags:
+            return self._fail()
         # emit: structs, enums, consts, wrappers, funcs, helpers
         lines = []
         for d in decls:
@@ -1771,7 +2171,8 @@ class Converter:
     def check_attrs(self, attrs, allow_derive=True):
         derives = set()
         for name, inner, line in attrs:
-            if name in ("allow", "warn", "doc"):
+            if name in ("allow", "warn", "doc",
+                        "!allow", "!warn", "!doc"):
                 continue
             if name == "derive" and allow_derive:
                 for d in inner:
@@ -1805,6 +2206,9 @@ class Converter:
                 if tk.kind == "eof":
                     break
         t = p.peek()
+        if t.kind == "eof" and attrs:
+            self.check_attrs(attrs, allow_derive=False)
+            return []
         if t.val == "use":
             self.check_attrs(attrs, allow_derive=False)
             return self.parse_use(p)
@@ -2218,7 +2622,11 @@ class Converter:
 
     def ache_name(self, name):
         if name in RESERVED:
-            return name + "_v"
+            cand = name + "_v"
+            while cand in RESERVED or \
+                    cand in self.source_idents:
+                cand += "_v"
+            return cand
         return name
 
     def emit_func(self, d):
@@ -2337,29 +2745,50 @@ class Converter:
                           "bare return in a value-returning "
                           "&mut self method")
             return [pad + "return"]
+        is_mut = self.cur_self and self.cur_self[1] == "mut"
+        if self.cur_ret == "unit":
+            # Tail/return expression of a unit function: run
+            # it as a statement (if/match without else and
+            # bare blocks are fine), then return -- for a
+            # &mut self method, return the updated self.
+            if e["kind"] in ("if", "match", "block", "loop",
+                             "while", "for", "iflet"):
+                lines = self.emit_control_stmt(e, env, indent)
+            elif e["kind"] == "assign":
+                lines = self.emit_assign(e, env, indent)
+            else:
+                outer = self.hoist
+                self.hoist = []
+                self.indent = indent
+                code, ty = self.emit_expr(e, env)
+                lines = self.flush_hoist()
+                self.hoist = outer
+                if ty != "unit":
+                    self.diag(e["line"], "type-mismatch",
+                              "returning %s from a unit "
+                              "function" % ty)
+                if code:
+                    lines.append(pad + code)
+            lines.append(pad + ("return self" if is_mut
+                                else "return"))
+            return lines
         if e["kind"] in ("if", "match", "block", "loop", "iflet"):
             return self.emit_to_dest(e, "return", env, indent)
+        outer = self.hoist
         self.hoist = []
         self.indent = indent
         code, ty = self.emit_expr(e, env)
         lines = self.flush_hoist()
-        if self.cur_self and self.cur_self[1] == "mut":
-            impl_type = self.cur_self[0]
+        self.hoist = outer
+        if is_mut:
             if self.cur_ret in ("&self", "&mutself"):
                 # returning self (possibly via expr)
                 lines.append(pad + "return " + code)
                 return lines
-            if self.cur_ret == "unit":
-                self.diag(e["line"], "type-mismatch",
-                          "returning a value from a unit method")
             code = self.coerce(code, ty, self.cur_ret, e["line"])
             wname = self.cur_wrapper[0]
             lines.append(pad + "return %s(self, %s)"
                          % (wname, code))
-            return lines
-        if self.cur_ret == "unit":
-            lines.append(pad + code)
-            lines.append(pad + "return")
             return lines
         code = self.coerce(code, ty, self.cur_ret, e["line"])
         lines.append(pad + "return " + code)
@@ -2445,20 +2874,24 @@ class Converter:
             if name != "_":
                 env[name] = (want, an)
             return lines
+        outer = self.hoist
         self.hoist = []
         self.indent = indent
         code, ty = self.emit_expr(init, env, want=want)
         lines = self.flush_hoist()
+        self.hoist = outer
         if want is not None:
             if ty != want:
                 # empty vec seed already typed by want
                 code = self.coerce(code, ty, want, s["line"])
             ty = want
         if ty == "unit":
-            lines.append(pad + code)
+            if code:
+                lines.append(pad + code)
             return lines
         if name == "_":
-            lines.append(pad + code)
+            if code:
+                lines.append(pad + code)
             return lines
         an = self.ache_name(name)
         mut = "mut " if s["mut"] or ty.startswith("vec[") \
@@ -2479,10 +2912,12 @@ class Converter:
             handled = self.try_mut_method_stmt(e, env, indent)
             if handled is not None:
                 return handled
+        outer = self.hoist
         self.hoist = []
         self.indent = indent
         code, ty = self.emit_expr(e, env)
         lines = self.flush_hoist()
+        self.hoist = outer
         if code:
             lines.append(pad + code)
         return lines
@@ -2491,8 +2926,13 @@ class Converter:
         pad = "    " * indent
         kind = e["kind"]
         if kind == "block":
-            return self.emit_block(e, env, indent)
+            # Ache has no bare blocks; wrap so inner bindings
+            # do not leak into the enclosing scope.
+            return [pad + "if true {"] \
+                + self.emit_block(e, env, indent + 1) \
+                + [pad + "}"]
         if kind == "if":
+            outer = self.hoist
             self.hoist = []
             self.indent = indent
             code, ty = self.emit_expr(e["cond"], env)
@@ -2500,15 +2940,19 @@ class Converter:
                 self.diag(e["line"], "type-mismatch",
                           "if condition must be bool")
             lines = self.flush_hoist()
+            self.hoist = outer
             lines.append(pad + "if %s {" % code)
             lines += self.emit_block(e["then"], env, indent + 1)
             if e["els"] is not None:
-                if e["els"]["kind"] == "if":
+                if e["els"]["kind"] in ("if", "iflet"):
+                    # Nested, not merged: the else-if
+                    # condition's hoisted lines must run only
+                    # when the outer condition was false.
                     sub = self.emit_control_stmt(e["els"], env,
-                                                 indent)
-                    # sub[0] is "if ... {"; merge else
-                    lines.append(pad + "} else " + sub[0].strip())
-                    lines += sub[1:]
+                                                 indent + 1)
+                    lines.append(pad + "} else {")
+                    lines += sub
+                    lines.append(pad + "}")
                 else:
                     lines.append(pad + "} else {")
                     lines += self.emit_block(e["els"], env,
@@ -2520,6 +2964,7 @@ class Converter:
         if kind == "iflet":
             return self.emit_iflet(e, env, indent, dest=None)
         if kind == "while":
+            outer = self.hoist
             self.hoist = []
             self.indent = indent
             code, ty = self.emit_expr(e["cond"], env)
@@ -2527,6 +2972,7 @@ class Converter:
                 self.diag(e["line"], "type-mismatch",
                           "while condition must be bool")
             hoist = self.flush_hoist()
+            self.hoist = outer
             self.loop_value.append(None)
             body = self.emit_block(e["body"], env, indent + 1)
             self.loop_value.pop()
@@ -2561,23 +3007,29 @@ class Converter:
         pad = "    " * indent
         kind = e["kind"]
         if kind == "block":
-            return self.emit_block(e, env, indent, dest=dest)
+            return [pad + "if true {"] \
+                + self.emit_block(e, env, indent + 1, dest=dest) \
+                + [pad + "}"]
         if kind == "if":
             if e["els"] is None:
                 self.diag(e["line"], "unsupported",
                           "if without else used as a value is "
                           "not converted")
+            outer = self.hoist
             self.hoist = []
             self.indent = indent
             code, ty = self.emit_expr(e["cond"], env)
             lines = self.flush_hoist()
+            self.hoist = outer
             lines.append(pad + "if %s {" % code)
             lines += self.emit_block(e["then"], env, indent + 1,
                                      dest=dest)
-            if e["els"]["kind"] == "if":
-                sub = self.emit_to_dest(e["els"], dest, env, indent)
-                lines.append(pad + "} else " + sub[0].strip())
-                lines += sub[1:]
+            if e["els"]["kind"] in ("if", "iflet"):
+                sub = self.emit_to_dest(e["els"], dest, env,
+                                        indent + 1)
+                lines.append(pad + "} else {")
+                lines += sub
+                lines.append(pad + "}")
             else:
                 lines.append(pad + "} else {")
                 lines += self.emit_block(e["els"], env, indent + 1,
@@ -2614,10 +3066,17 @@ class Converter:
         # plain expression
         if dest == "return":
             return self.emit_return(e, env, indent)
+        outer = self.hoist
         self.hoist = []
         self.indent = indent
         code, ty = self.emit_expr(e, env)
         lines = self.flush_hoist()
+        self.hoist = outer
+        if ty == "unit":
+            # unit arm/branch: nothing to assign
+            if code:
+                lines.append(pad + code)
+            return lines
         lines.append(pad + "%s = %s" % (dest, code))
         return lines
 
@@ -2698,11 +3157,15 @@ class Converter:
             self.diag(e["line"], "unsupported",
                       "if let pattern is not converted")
         pad = "    " * indent
+        outer = self.hoist
         self.hoist = []
         self.indent = indent
         obj_code, obj_ty = self.emit_expr(scrut["obj"], env)
+        obj_code = self.temp_if_needed(obj_code, mut=True)
         arg_code, _ = self.emit_expr(scrut["args"][0], env)
+        arg_code = self.temp_if_needed(arg_code)
         lines = self.flush_hoist()
+        self.hoist = outer
         if obj_ty == "map[string]int":
             cond = "map_has(%s, %s)" % (obj_code, arg_code)
             val = "map_get(%s, %s)" % (obj_code, arg_code)
@@ -2734,12 +3197,15 @@ class Converter:
             lines += self.emit_block(e["then"], benv, indent + 1,
                                      dest=dest)
         if e["els"] is not None:
-            if e["els"]["kind"] == "if":
-                sub = self.emit_control_stmt(e["els"], env, indent) \
+            if e["els"]["kind"] in ("if", "iflet"):
+                sub = self.emit_control_stmt(
+                    e["els"], env, indent + 1) \
                     if dest is None else \
-                    self.emit_to_dest(e["els"], dest, env, indent)
-                lines.append(pad + "} else " + sub[0].strip())
-                lines += sub[1:]
+                    self.emit_to_dest(e["els"], dest, env,
+                                      indent + 1)
+                lines.append(pad + "} else {")
+                lines += sub
+                lines.append(pad + "}")
             else:
                 lines.append(pad + "} else {")
                 if dest is None:
@@ -2771,30 +3237,30 @@ class Converter:
         elif it["kind"] == "method" and it["name"] in (
                 "rev", "step_by"):
             pass  # handled in range chain below
-        # range chain: (lo..hi).rev() / .step_by(k)
-        rev = False
-        step = None
+        # range chain: (lo..hi).rev() / .step_by(k), in
+        # either order -- the order matters: step_by().rev()
+        # steps from lo then reverses, rev().step_by() steps
+        # down from hi.
+        ops = []  # outermost first
         base = it
         while base is not None and base["kind"] == "method" \
                 and base["name"] in ("rev", "step_by"):
-            if base["name"] == "rev":
-                rev = True
-            else:
-                step = base["args"][0]
+            ops.append(base)
             base = base["obj"]
             if base["kind"] == "ref":
                 base = base["expr"]
         if base is not None and base["kind"] == "range":
-            return self.emit_for_range(e, base, rev, step, env,
-                                       indent)
-        if rev or step is not None:
+            return self.emit_for_range(e, base, ops, env, indent)
+        if ops:
             self.diag(e["line"], "unsupported",
                       "rev/step_by only convert on ranges")
         if bytes_of is not None:
+            outer = self.hoist
             self.hoist = []
             self.indent = indent
             code, ty = self.emit_expr(bytes_of, env)
             lines = self.flush_hoist()
+            self.hoist = outer
             if ty != "string":
                 self.diag(e["line"], "type-mismatch",
                           "bytes() needs a string")
@@ -2824,10 +3290,12 @@ class Converter:
                       "iterating a HashMap is not converted "
                       "(Rust order is randomized); collect keys, "
                       "sort them, then iterate")
+        outer = self.hoist
         self.hoist = []
         self.indent = indent
         code, ty = self.emit_expr(it, env)
         lines = self.flush_hoist()
+        self.hoist = outer
         if ty == "map[string]int":
             self.diag(e["line"], "map-order",
                       "iterating a HashMap is not converted "
@@ -2857,22 +3325,38 @@ class Converter:
         lines.append(pad + "}")
         return lines
 
-    def emit_for_range(self, e, rng, rev, step, env, indent):
+    def emit_for_range(self, e, rng, ops, env, indent):
         pad = "    " * indent
         pat = e["pat"]
         if pat["kind"] not in ("pbind", "pwild"):
             self.diag(e["line"], "unsupported",
                       "for pattern is not converted")
+        # ops outermost-first; application order is reversed.
+        applied = list(reversed(ops))
+        names = [o["name"] for o in applied]
+        if names.count("rev") > 1 or names.count("step_by") > 1:
+            self.diag(e["line"], "unsupported",
+                      "repeated rev/step_by is not converted")
+        rev = "rev" in names
+        step_node = None
+        for o in applied:
+            if o["name"] == "step_by":
+                step_node = o["args"][0]
+        # step_by().rev(): step from lo, then reverse.
+        step_then_rev = names == ["step_by", "rev"]
+        outer = self.hoist
         self.hoist = []
         self.indent = indent
-        lo_code, lo_ty = self.emit_expr(rng["lo"], env)
-        hi_code, hi_ty = self.emit_expr(rng["hi"], env)
+        lo_code, _ = self.emit_expr(rng["lo"], env)
+        hi_code, _ = self.emit_expr(rng["hi"], env)
         step_code = None
-        if step is not None:
-            step_code, _ = self.emit_expr(step, env)
+        if step_node is not None:
+            step_code, _ = self.emit_expr(step_node, env)
         lines = self.flush_hoist()
+        self.hoist = outer
         benv = dict(env)
-        if not rev and step is None and not rng["inclusive"]:
+        incl = rng["inclusive"]
+        if not rev and step_node is None and not incl:
             var = self.fresh()
             lines.append(pad + "for %s in %s..%s {"
                          % (var, lo_code, hi_code))
@@ -2885,12 +3369,17 @@ class Converter:
             self.loop_value.pop()
             lines.append(pad + "}")
             return lines
-        # general while form, pre-advance
+        # General form: explicit cur/done state so endpoints
+        # at i64::MIN/MAX never overflow. Advance happens
+        # before the body (after binding cur_v) so continue
+        # still advances.
         lo = self.fresh()
         hi = self.fresh()
         cur = self.fresh()
+        done = self.fresh()
         lines.append(pad + "let mut %s = %s" % (lo, lo_code))
         lines.append(pad + "let mut %s = %s" % (hi, hi_code))
+        st = None
         if step_code is not None:
             st = self.fresh()
             lines.append(pad + "let mut %s = %s" % (st, step_code))
@@ -2898,8 +3387,8 @@ class Converter:
             lines.append(pad + "    eprint(\"step_by(0)\")")
             lines.append(pad + "    exit(101)")
             lines.append(pad + "}")
-        else:
-            st = None
+        # A negative step only arises from a usize cast of a
+        # negative value: a huge step, so at most one term.
         if pat["kind"] == "pbind":
             an = self.ache_name(pat["name"])
             benv[pat["name"]] = ("int", an)
@@ -2908,66 +3397,73 @@ class Converter:
         self.loop_value.append(None)
         body = self.emit_block(e["body"], benv, indent + 1)
         self.loop_value.pop()
-        bind = []
-        if an:
-            bind = [pad + "    let %s = %s" % (an, cur)]
-        if rev:
-            # iterate hi-1 down to lo (or hi down to lo inclusive)
-            lines.append(pad + "let mut %s = %s" % (cur, hi))
-            if rng["inclusive"]:
-                lines.append(pad + "while %s >= %s {" % (cur, lo))
-                lines.append(pad + "    let %s_v = %s"
-                             % (cur, cur))
-                if an:
-                    bind = [pad + "    let %s = %s_v" % (an, cur)]
-                lines.append(pad + "    if %s == %s {"
-                             % (cur, lo))
-                lines.append(pad + "        %s = %s - 1"
-                             % (cur, lo))
-                lines.append(pad + "    } else {")
-                lines.append(pad + "        %s -= 1" % cur)
-                lines.append(pad + "    }")
+        empty = "%s > %s" % (lo, hi) if incl \
+            else "%s >= %s" % (lo, hi)
+        lines.append(pad + "let mut %s = %s" % (done, empty))
+        if step_then_rev:
+            # cur = last term <= end; end is hi (inclusive)
+            # or hi - 1 (exclusive, safe when non-empty).
+            end = hi if incl else "(%s - 1)" % hi
+            if st is not None:
+                self.helper("rs_range_last")
+                lines.append(
+                    pad + "let mut %s = %s" % (cur, lo))
+                lines.append(
+                    pad + "if !%s && %s > 0 { %s = "
+                    "rs_range_last(%s, %s, %s) }"
+                    % (done, st, cur, lo, end, st))
             else:
-                lines.append(pad + "while %s > %s {" % (cur, lo))
-                lines.append(pad + "    %s -= 1" % cur)
-                lines.append(pad + "    let %s_v = %s"
-                             % (cur, cur))
-                if an:
-                    bind = [pad + "    let %s = %s_v" % (an, cur)]
-            lines += bind
-            lines += body
-            lines.append(pad + "}")
-            return lines
-        # forward inclusive and/or step
-        lines.append(pad + "let mut %s = %s" % (cur, lo))
-        done = self.fresh()
-        lines.append(pad + "let mut %s = false" % done)
-        if rng["inclusive"]:
-            cond = "!%s && %s <= %s" % (done, cur, hi)
+                lines.append(pad + "let mut %s = %s"
+                             % (cur, end))
+        elif rev:
+            start = hi if incl else "(%s - 1)" % hi
+            lines.append(pad + "let mut %s = %s" % (cur, lo))
+            lines.append(pad + "if !%s { %s = %s }"
+                         % (done, cur, start))
         else:
-            cond = "%s < %s" % (cur, hi)
-        lines.append(pad + "while %s {" % cond)
+            lines.append(pad + "let mut %s = %s" % (cur, lo))
+        lines.append(pad + "while !%s {" % done)
         lines.append(pad + "    let %s_v = %s" % (cur, cur))
-        if an:
-            bind = [pad + "    let %s = %s_v" % (an, cur)]
-        if st is not None:
-            lines.append(pad + "    if %s - %s <= %s {"
-                         % (hi, cur, st))
-            if rng["inclusive"]:
-                lines.append(pad + "        if %s == %s { %s = true }"
-                             % (cur, hi, done))
-                lines.append(pad + "        %s = %s" % (cur, hi))
+        # advance
+        adv = []
+        if rev:
+            # descending toward lo
+            adv.append("if %s == %s { %s = true }"
+                       % (cur, lo, done))
+            if st is None:
+                adv.append("else { %s -= 1 }" % cur)
             else:
-                lines.append(pad + "        %s = %s" % (cur, hi))
-            lines.append(pad + "    } else {")
-            lines.append(pad + "        %s += %s" % (cur, st))
-            lines.append(pad + "    }")
+                adv.append("else if %s < 0 { %s = true }"
+                           % (st, done))
+                # cur - st underflows only past lo: done.
+                adv.append(
+                    "else if %s < (0 - 9223372036854775807 - 1) "
+                    "+ %s { %s = true }" % (cur, st, done))
+                adv.append("else { %s -= %s }" % (cur, st))
+                adv.append("if !%s && %s < %s { %s = true }"
+                           % (done, cur, lo, done))
         else:
-            lines.append(pad + "    if %s == %s { %s = true }"
-                         % (cur, hi, done))
-            lines.append(pad + "    if !%s { %s += 1 }"
-                         % (done, cur))
-        lines += bind
+            end_test = "%s == %s" % (cur, hi) if incl \
+                else "%s + 1 == %s" % (cur, hi)
+            adv.append("if %s { %s = true }" % (end_test, done))
+            if st is None:
+                adv.append("else { %s += 1 }" % cur)
+            else:
+                adv.append("else if %s < 0 { %s = true }"
+                           % (st, done))
+                # cur + st overflows only past hi: done.
+                adv.append(
+                    "else if %s > 9223372036854775807 - %s "
+                    "{ %s = true }" % (cur, st, done))
+                adv.append("else { %s += %s }" % (cur, st))
+                past = "%s > %s" % (cur, hi) if incl \
+                    else "%s >= %s" % (cur, hi)
+                adv.append("if !%s && %s { %s = true }"
+                           % (done, past, done))
+        for a in adv:
+            lines.append(pad + "    " + a)
+        if an:
+            lines.append(pad + "    let %s = %s_v" % (an, cur))
         lines += body
         lines.append(pad + "}")
         return lines
@@ -3008,11 +3504,12 @@ class Converter:
 
     def emit_match_dest(self, e, dest, env, indent):
         pad = "    " * indent
-        # Determine scrutinee type first via scratch emit
+        outer = self.hoist
         self.hoist = []
         self.indent = indent
         scrut_code, scrut_ty = self.emit_expr(e["scrut"], env)
         lines = self.flush_hoist()
+        self.hoist = outer
         if scrut_ty in self.enums:
             # Ache match expression; arms must be expressions.
             # Block arms -> helper extraction.
@@ -3027,13 +3524,15 @@ class Converter:
                         code, ty = self.arm_helper(body, benv,
                                                    env, arm)
                     else:
+                        saved = self.hoist
                         self.hoist = []
                         self.indent = indent
                         code, ty = self.emit_expr(body, benv)
-                        if self.hoist:
+                        arm_hoist = self.hoist
+                        self.hoist = saved
+                        if arm_hoist:
                             # hoist inside arm impossible; use
                             # helper extraction instead
-                            self.hoist = []
                             code, ty = self.arm_helper_expr(
                                 body, benv, env, arm)
                     if result_ty is None:
@@ -3077,6 +3576,11 @@ class Converter:
             benv = dict(env)
             bind_lines = []
             for nm, ty, an, val in binders:
+                if nm in env:
+                    # A wildcard-first arm binds at this
+                    # level, not inside an if: rename so the
+                    # binder cannot clobber the outer binding.
+                    an = self.fresh()
                 bind_lines.append(pad + "    let %s = %s"
                                   % (an, val))
                 benv[nm] = (ty, an)
@@ -3209,29 +3713,109 @@ class Converter:
         # binder names are those in benv not in env
         binder_names = [n for n in benv if n not in env]
         free = self._free_vars(body, benv, set())
-        # check no assignment to captured, no return/break
+        # The helper receives captures by value, so any
+        # mutation of a captured variable (assignment, a
+        # &mut method, push_str/push/insert/...) would be
+        # silently lost. Refuse those arms, and any return
+        # (it would return from the helper, not the fn).
         bad = []
+        mut_methods = {
+            "push_str", "push", "clear", "insert", "remove",
+            "sort", "sort_unstable", "reverse", "swap",
+            "truncate", "entry",
+        }
 
-        def walk(x):
-            if isinstance(x, dict):
-                if x.get("kind") in ("return", "break",
-                                     "continue"):
-                    bad.append(x["kind"])
-                if x.get("kind") == "assign":
-                    lhs = x["lhs"]
-                    while lhs["kind"] in ("field", "index"):
-                        lhs = lhs["obj"]
-                    if lhs["kind"] == "path" \
-                            and len(lhs["parts"]) == 1 \
-                            and lhs["parts"][0] in free \
-                            and lhs["parts"][0] not in binder_names:
-                        bad.append("assign-captured")
-                for v in x.values():
-                    walk(v)
-            elif isinstance(x, list):
+        def root_of(x):
+            while x["kind"] in ("field", "index"):
+                x = x["obj"]
+            if x["kind"] == "unary" and x["op"] == "*":
+                return root_of(x["expr"])
+            if x["kind"] == "method":
+                return root_of(x["obj"])
+            if x["kind"] == "path" and len(x["parts"]) == 1:
+                return x["parts"][0]
+            return None
+
+        def pat_names(pat):
+            names = set()
+            if pat["kind"] == "pbind":
+                names.add(pat["name"])
+            for b in pat.get("binders") or []:
+                names |= pat_names(b)
+            if pat["kind"] == "pref":
+                names |= pat_names(pat["inner"])
+            for el in pat.get("elems") or []:
+                names |= pat_names(el)
+            return names
+
+        def captured(nm, bound):
+            return nm is not None and nm in free \
+                and nm not in binder_names and nm not in bound
+
+        def walk(x, bound, loops):
+            if isinstance(x, list):
                 for v in x:
-                    walk(v)
-        walk(body)
+                    walk(v, bound, loops)
+                return
+            if not isinstance(x, dict):
+                return
+            k = x.get("kind")
+            if k == "block":
+                b = set(bound)
+                for stmt in x["stmts"]:
+                    walk(stmt, b, loops)
+                    if stmt["kind"] == "let":
+                        b.add(stmt["name"])
+                if x["tail"] is not None:
+                    walk(x["tail"], b, loops)
+                return
+            if k == "let":
+                walk(x["init"], bound, loops)
+                return
+            if k == "for":
+                walk(x["iter"], bound, loops)
+                walk(x["body"], bound | pat_names(x["pat"]),
+                     loops + 1)
+                return
+            if k in ("while", "loop"):
+                for v in x.values():
+                    walk(v, bound, loops + 1)
+                return
+            if k == "match":
+                walk(x["scrut"], bound, loops)
+                for arm in x["arms"]:
+                    b = set(bound)
+                    for pat in arm["pats"]:
+                        b |= pat_names(pat)
+                    walk(arm["body"], b, loops)
+                return
+            if k == "iflet":
+                walk(x["scrut"], bound, loops)
+                walk(x["then"], bound | pat_names(x["pat"]),
+                     loops)
+                if x["els"] is not None:
+                    walk(x["els"], bound, loops)
+                return
+            if k == "return":
+                bad.append("return")
+            if k in ("break", "continue") and loops == 0:
+                bad.append(k)
+            if k == "assign" and captured(root_of(x["lhs"]),
+                                           bound):
+                bad.append("assign-captured")
+            if k == "method":
+                nm = root_of(x["obj"])
+                if captured(nm, bound):
+                    ty = free[nm][0]
+                    m = self.methods.get((ty, x["name"]))
+                    if x["name"] in mut_methods or \
+                            (m and m["self_kind"] == "mut"):
+                        bad.append("mutate-captured")
+            for key, v in x.items():
+                if key in ("kind", "line"):
+                    continue
+                walk(v, bound, loops)
+        walk(body, set(), 0)
         if bad:
             self.diag(arm["line"], "unsupported",
                       "match arm with %s is not converted; "
@@ -3288,10 +3872,11 @@ class Converter:
     def emit_match_stmt(self, e, env, indent):
         # statement match: dest is a dummy temp if arms have
         # values; unit arms go through dest chain / helpers
+        outer = self.hoist
         self.hoist = []
         self.indent = indent
         scrut_code, scrut_ty = self.emit_expr(e["scrut"], env)
-        self.hoist = []
+        self.hoist = outer
         if scrut_ty in self.enums:
             tmp = self.fresh()
             # result type from first arm
@@ -3351,6 +3936,11 @@ class Converter:
             code, ty, root = self.place_code(lhs["obj"], env)
             idx_code, _ = self.emit_expr(lhs["idx"], env)
             if ty.startswith("vec["):
+                idx_code = self.temp_if_needed(idx_code)
+                self.panic_guard(
+                    "%s >= 0 && %s < len(%s)"
+                    % (idx_code, idx_code, code),
+                    "index out of bounds")
                 return "%s[%s]" % (code, idx_code), ty[4:-1], root
             if ty == "map[string]int":
                 self.diag(lhs["line"], "unsupported",
@@ -3367,6 +3957,43 @@ class Converter:
         self.diag(lhs["line"], "unsupported",
                   "assignment target is not converted")
 
+    def place_type(self, lhs, env):
+        """Type of a place without emitting anything."""
+        if lhs["kind"] == "path" and len(lhs["parts"]) == 1:
+            nm = lhs["parts"][0]
+            return env[nm][0] if nm in env else None
+        if lhs["kind"] == "field":
+            ty = self.place_type(lhs["obj"], env)
+            if ty in self.structs:
+                return dict(self.structs[ty]).get(lhs["name"])
+            return None
+        if lhs["kind"] == "index":
+            ty = self.place_type(lhs["obj"], env)
+            if ty and ty.startswith("vec["):
+                return ty[4:-1]
+            if ty == "map[string]int":
+                return "int"
+            return None
+        return None
+
+    def try_place(self, obj, env):
+        """place_code, or None if obj is not a place (rolling
+        back any diagnostics/hoist from the attempt)."""
+        if obj["kind"] not in ("path", "field", "index"):
+            return None
+        saved_hoist = self.hoist
+        saved_diags = len(self.diags)
+        self.hoist = []
+        try:
+            place, ty, root = self.place_code(obj, env)
+        except Refuse:
+            self.hoist = saved_hoist
+            del self.diags[saved_diags:]
+            return None
+        hoist = self.hoist
+        self.hoist = saved_hoist + hoist
+        return place, ty, root
+
     def emit_assign(self, e, env, indent):
         pad = "    " * indent
         lhs = e["lhs"]
@@ -3381,11 +4008,18 @@ class Converter:
             self.diag(e["line"], "unsupported",
                       "assignment through a reference is not "
                       "converted")
+        outer = self.hoist
         self.hoist = []
         self.indent = indent
+        # Rust evaluates the RHS before the place.
+        want = self.place_type(lhs, env)
+        rhs_code, rhs_ty = self.emit_expr(e["rhs"], env,
+                                          want=want)
+        if e["op"] != "=" or lhs["kind"] == "index":
+            rhs_code = self.temp_if_needed(rhs_code)
         place, ty, root = self.place_code(lhs, env)
-        rhs_code, rhs_ty = self.emit_expr(e["rhs"], env, want=ty)
         lines = self.flush_hoist()
+        self.hoist = outer
         op = e["op"]
         if op == "=":
             rhs_code = self.coerce(rhs_code, rhs_ty, ty,
@@ -3420,17 +4054,33 @@ class Converter:
     def emit_entry_assign(self, e, inner, env, indent):
         pad = "    " * indent
         entry = inner["obj"]
+        if e["op"] not in ("=", "+="):
+            self.diag(e["line"], "unsupported",
+                      "entry assignment operator %s is not "
+                      "converted" % e["op"])
+        outer = self.hoist
         self.hoist = []
         self.indent = indent
-        map_code, map_ty = self.emit_expr(entry["obj"], env)
-        key_code, _ = self.emit_expr(entry["args"][0], env)
-        def_code, _ = self.emit_expr(inner["args"][0], env)
+        # Rust order: RHS, then entry key, then the
+        # or_insert default (evaluated eagerly).
         rhs_code, _ = self.emit_expr(e["rhs"], env)
-        lines = self.flush_hoist()
+        rhs_code = self.temp_if_needed(rhs_code)
+        placed = self.try_place(entry["obj"], env)
+        if placed is None:
+            self.diag(e["line"], "unsupported",
+                      "entry API only converts on a HashMap "
+                      "place")
+        map_code, map_ty, _ = placed
         if map_ty != "map[string]int":
             self.diag(e["line"], "unsupported",
                       "entry API only converts for "
                       "HashMap<String, i64>")
+        key_code = self.arg_str(entry["args"][0], env)
+        key_code = self.temp_if_needed(key_code)
+        def_code, _ = self.emit_expr(inner["args"][0], env)
+        def_code = self.temp_if_needed(def_code)
+        lines = self.flush_hoist()
+        self.hoist = outer
         lines.append(pad + "if !map_has(%s, %s) {"
                      % (map_code, key_code))
         lines.append(pad + "    map_set(%s, %s, %s)"
@@ -3439,46 +4089,48 @@ class Converter:
         if e["op"] == "=":
             lines.append(pad + "map_set(%s, %s, %s)"
                          % (map_code, key_code, rhs_code))
-        elif e["op"] == "+=":
+        else:
             lines.append(
                 pad + "map_set(%s, %s, map_get(%s, %s) + %s)"
                 % (map_code, key_code, map_code, key_code,
                    rhs_code))
-        else:
-            self.diag(e["line"], "unsupported",
-                      "entry assignment operator %s is not "
-                      "converted" % e["op"])
         return lines
 
     def try_mut_method_stmt(self, e, env, indent):
         """&mut self method call as statement -> writeback.
         Returns lines or None if not a mut method."""
         obj = e["obj"]
-        # receiver type
-        save = self.hoist
-        self.hoist = []
-        try:
-            obj_code, obj_ty = self.emit_expr(obj, env)
-        except Refuse:
-            self.hoist = save
-            raise
-        hoist = self.flush_hoist()
-        self.hoist = save
-        if obj_ty not in self.structs and obj_ty not in self.enums:
-            return None
-        m = self.methods.get((obj_ty, e["name"]))
-        if m is None or m["self_kind"] != "mut":
-            return None
         pad = "    " * indent
-        # receiver must be a place
+        outer = self.hoist
         self.hoist = []
         self.indent = indent
-        place, pty, root = self.place_code(obj, env)
-        arg_codes = []
-        for a in e["args"]:
-            code, _ = self.emit_expr(a, env)
-            arg_codes.append(code)
-        lines = hoist + self.flush_hoist()
+        placed = self.try_place(obj, env)
+        if placed is not None:
+            place, obj_ty, root = placed
+        else:
+            obj_code, obj_ty = self.emit_expr(obj, env)
+            place = None
+        m = self.methods.get((obj_ty, e["name"])) \
+            if obj_ty in self.structs or \
+            obj_ty in self.enums else None
+        if m is None or m["self_kind"] != "mut":
+            # Not ours: roll back and let emit_expr handle it
+            # (it will re-emit the receiver exactly once).
+            self.hoist = outer
+            return None
+        if place is None:
+            # Temporary receiver: mutate a temp, discard it,
+            # exactly like Rust.
+            place = self.temp(obj_code, mut=True)
+        arg_codes = [code for code, _ in self.emit_seq(
+            [(a, pty) for a, (_, pty) in
+             zip(e["args"], m["params"])], env)] \
+            if len(e["args"]) == len(m["params"]) else \
+            self.diag(e["line"], "type-mismatch",
+                      "expected %d arguments, got %d"
+                      % (len(m["params"]), len(e["args"])))
+        lines = self.flush_hoist()
+        self.hoist = outer
         call = "%s_%s(%s%s)" % (
             obj_ty, e["name"], place,
             "".join(", " + c for c in arg_codes))
@@ -3529,11 +4181,13 @@ class Converter:
         if kind == "str":
             return ache_str(e["value"]), "string"
         if kind == "char":
-            if len(e["value"]) != 1 or ord(e["value"]) > 127:
-                self.diag(e["line"], "unsupported",
-                          "non-ASCII char literals are not "
-                          "converted; char type is not converted")
-            return str(ord(e["value"])), "int"
+            # char has no Ache equivalent; converting it to
+            # its codepoint would print/compare wrong. It is
+            # only accepted where a one-char string is meant
+            # (push/split/contains arguments, patterns).
+            self.diag(e["line"], "unsupported-type",
+                      "char values are not converted; use a "
+                      "one-character string or a byte literal")
         if kind == "byte":
             return str(e["value"]), "int"
         if kind == "bool":
@@ -3578,10 +4232,18 @@ class Converter:
                       "field access on non-struct %s" % ty)
         if kind == "index":
             code, ty = self.emit_expr(e["obj"], env)
+            code = self.temp_if_needed(code, mut=True)
             idx, _ = self.emit_expr(e["idx"], env)
+            idx = self.temp_if_needed(idx)
             if ty.startswith("vec["):
+                self.panic_guard(
+                    "%s >= 0 && %s < len(%s)" % (idx, idx, code),
+                    "index out of bounds")
                 return "%s[%s]" % (code, idx), ty[4:-1]
             if ty == "map[string]int":
+                self.panic_guard(
+                    "map_has(%s, %s)" % (code, idx),
+                    "no entry found for key")
                 return "map_get(%s, %s)" % (code, idx), "int"
             if ty == "string":
                 self.diag(e["line"], "unsupported",
@@ -3631,6 +4293,8 @@ class Converter:
             self.diag(e["line"], "container-boundary",
                       "slice values are not converted; keep "
                       "containers inside one function")
+        if e["hi"] is None:
+            code = self.temp_if_needed(code)
         lo = "0"
         if e["lo"] is not None:
             lo, _ = self.emit_expr(e["lo"], env)
@@ -3725,13 +4389,39 @@ class Converter:
 
     def emit_bin(self, e, env):
         op = e["op"]
-        lc, lt = self.emit_expr(e["left"], env)
-        rc, rt = self.emit_expr(e["right"], env)
         if op in ("&&", "||"):
+            outer = self.hoist
+            self.hoist = []
+            lc, lt = self.emit_expr(e["left"], env)
+            left_hoist = self.hoist
+            self.hoist = []
+            rc, rt = self.emit_expr(e["right"], env)
+            right_hoist = self.hoist
+            self.hoist = outer
             if lt != "bool" or rt != "bool":
                 self.diag(e["line"], "type-mismatch",
                           "%s needs bool operands" % op)
-            return "(%s %s %s)" % (lc, op, rc), "bool"
+            self.hoist += left_hoist
+            if not right_hoist:
+                # Ache && / || short-circuit the same way.
+                return "(%s %s %s)" % (lc, op, rc), "bool"
+            # The RHS hoisted lines must run only when Rust
+            # would evaluate the RHS.
+            lc = self.temp_if_needed(lc)
+            tmp = self.fresh()
+            self.hoist_line(self.indent, "let mut %s = %s"
+                            % (tmp, "false" if op == "&&"
+                               else "true"))
+            cond = lc if op == "&&" else "!(%s)" % lc
+            self.hoist_line(self.indent, "if %s {" % cond)
+            for ln in right_hoist:
+                self.hoist.append("    " + ln)
+            self.hoist_line(self.indent + 1,
+                            "%s = %s" % (tmp, rc))
+            self.hoist_line(self.indent, "}")
+            return tmp, "bool"
+        (lc, lt), (rc, rt) = self.emit_seq(
+            [(e["left"], None), (e["right"], None)], env)
         if op in ("&", "|", "^") and lt == "bool" and rt == "bool":
             joiner = {"&": "&&", "|": "||", "^": "!="}[op]
             # eager: hoist both sides already evaluated in
@@ -3819,6 +4509,17 @@ class Converter:
 
     def emit_cast(self, e, env):
         ty = e["ty"]
+        if e["expr"]["kind"] == "char":
+            if ty[0] == "named" and ty[1] in (["i64"],
+                                              ["usize"],
+                                              ["isize"]):
+                v = e["expr"]["value"]
+                if len(v) != 1:
+                    self.diag(e["line"], "syntax",
+                              "bad char literal")
+                return str(ord(v)), "int"
+            self.diag(e["line"], "unsupported-type",
+                      "char cast is not converted")
         code, from_ty = self.emit_expr(e["expr"], env)
         if ty[0] == "named" and ty[1] == ["usize"]:
             if from_ty == "int":
@@ -3858,8 +4559,8 @@ class Converter:
                       "empty Vec needs a type annotation")
         codes = []
         elem_ty = None
-        for el in elems:
-            code, ty = self.emit_expr(el, env)
+        for code, ty in self.emit_seq(
+                [(el, None) for el in elems], env):
             if elem_ty is None:
                 elem_ty = ty
             elif ty != elem_ty:
@@ -3873,11 +4574,16 @@ class Converter:
         return "[%s]" % ", ".join(codes), "vec[%s]" % elem_ty
 
     def emit_vec_repeat(self, elem, count, env, want, line):
+        # The element is evaluated once, then the count.
         code, ty = self.emit_expr(elem, env)
+        code = self.temp_if_needed(code)
         cnt, _ = self.emit_expr(count, env)
+        cnt = self.temp_if_needed(cnt)
         if ty not in ("int", "string"):
             self.diag(line, "unsupported-type",
                       "Vec of %s is not converted" % ty)
+        self.panic_guard("%s >= 0" % cnt,
+                         "capacity overflow")
         tmp = self.fresh()
         seed = "[0]" if ty == "int" else '[""]'
         self.hoist_line(self.indent, "let mut %s = %s"
@@ -3906,6 +4612,27 @@ class Converter:
                 self.diag(fline, "syntax",
                           "duplicate field %s" % fname)
             given[fname] = val
+        for fname in given:
+            if fname not in dict(fields):
+                self.diag(e["line"], "unknown-field",
+                          "struct %s has no field %s"
+                          % (name, fname))
+        # Fields evaluate in source order, the update base
+        # last; the base is temped so it evaluates once.
+        field_ty = dict(fields)
+        given_codes = {}
+        seq = self.emit_seq(
+            [(val, field_ty[fname])
+             for fname, val, _ in e["fields"]], env)
+        for (fname, val, _), (code, ty) in zip(e["fields"],
+                                               seq):
+            code = self.coerce(code, ty, field_ty[fname],
+                               e["line"])
+            if e["base"] is not None:
+                # The base hoists after the fields; field
+                # values must be evaluated before it.
+                code = self.temp_if_needed(code)
+            given_codes[fname] = code
         base_code = None
         if e["base"] is not None:
             base = e["base"]
@@ -3919,13 +4646,11 @@ class Converter:
                     self.diag(e["line"], "type-mismatch",
                               "struct update base must be %s"
                               % name)
+                base_code = self.temp_if_needed(base_code)
         codes = []
         for fname, fty in fields:
-            if fname in given:
-                code, ty = self.emit_expr(given[fname], env,
-                                          want=fty)
-                code = self.coerce(code, ty, fty, e["line"])
-                codes.append(code)
+            if fname in given_codes:
+                codes.append(given_codes[fname])
             elif base_code is not None:
                 codes.append("%s.%s" % (base_code, fname))
             elif e["base"] is not None:
@@ -3934,11 +4659,6 @@ class Converter:
                 self.diag(e["line"], "syntax",
                           "missing field %s in %s literal"
                           % (fname, name))
-        for fname in given:
-            if fname not in dict(fields):
-                self.diag(e["line"], "unknown-field",
-                          "struct %s has no field %s"
-                          % (name, fname))
         return "%s(%s)" % (name, ", ".join(codes)), name
 
     def emit_call(self, e, env, want=None):
@@ -3962,9 +4682,11 @@ class Converter:
                                   "%s takes %d fields"
                                   % (name, len(fields)))
                     codes = []
-                    for a, (_, fty) in zip(e["args"], fields):
-                        code, ty = self.emit_expr(a, env,
-                                                  want=fty)
+                    seq = self.emit_seq(
+                        [(a, fty) for a, (_, fty) in
+                         zip(e["args"], fields)], env)
+                    for (code, ty), (_, fty) in zip(seq,
+                                                    fields):
                         codes.append(self.coerce(code, ty, fty,
                                                  e["line"]))
                     return "%s(%s)" % (name, ", ".join(codes)), name
@@ -4011,7 +4733,14 @@ class Converter:
                                            ", ".join(codes)), ret
                 if type_name == "String" and member == "new":
                     return '""', "string"
+                if type_name == "String" and \
+                        member == "with_capacity":
+                    self.capacity_arg(e, env)
+                    return '""', "string"
                 if type_name == "String" and member == "from":
+                    if e["args"][0]["kind"] == "char":
+                        return ache_str(
+                            e["args"][0]["value"]), "string"
                     code, ty = self.emit_expr(e["args"][0], env)
                     if ty != "string":
                         self.diag(e["line"], "type-mismatch",
@@ -4027,7 +4756,7 @@ class Converter:
                 if type_name == "Vec" and member == "with_capacity":
                     if want is not None \
                             and want.startswith("vec["):
-                        self.emit_expr(e["args"][0], env)
+                        self.capacity_arg(e, env)
                         return self.emit_arraylit([], env, want,
                                                   e["line"])
                     self.diag(e["line"], "ambiguous-type",
@@ -4036,24 +4765,34 @@ class Converter:
                 if type_name == "HashMap" and member in (
                         "new", "with_capacity"):
                     if member == "with_capacity":
-                        self.emit_expr(e["args"][0], env)
+                        self.capacity_arg(e, env)
                     return "map_new()", "map[string]int"
                 if type_name in self.structs \
                         and member == "default":
                     return self.zero_code(type_name, e["line"]), \
                         type_name
             if parts[-2:] == ["cmp", "min"] or parts == ["min"]:
-                a, _ = self.emit_expr(e["args"][0], env)
-                b, _ = self.emit_expr(e["args"][1], env)
+                (a, _), (b, _) = self.emit_seq(
+                    [(e["args"][0], None),
+                     (e["args"][1], None)], env)
                 return "min(%s, %s)" % (a, b), "int"
             if parts[-2:] == ["cmp", "max"] or parts == ["max"]:
-                a, _ = self.emit_expr(e["args"][0], env)
-                b, _ = self.emit_expr(e["args"][1], env)
+                (a, _), (b, _) = self.emit_seq(
+                    [(e["args"][0], None),
+                     (e["args"][1], None)], env)
                 return "max(%s, %s)" % (a, b), "int"
             self.diag(e["line"], "unknown-call",
                       "unknown function %s" % "::".join(parts))
         self.diag(e["line"], "unsupported",
                   "calling a non-function value is not converted")
+
+    def capacity_arg(self, e, env):
+        """with_capacity(n): n is evaluated (and a negative
+        usize cast panics in Rust) even though the capacity
+        itself is not modelled."""
+        code, _ = self.emit_expr(e["args"][0], env)
+        code = self.temp_if_needed(code)
+        self.panic_guard("%s >= 0" % code, "capacity overflow")
 
     def emit_args(self, args, params, env, line):
         if len(args) != len(params):
@@ -4061,8 +4800,10 @@ class Converter:
                       "expected %d arguments, got %d"
                       % (len(params), len(args)))
         codes = []
-        for a, (_, pty) in zip(args, params):
-            code, ty = self.emit_expr(a, env, want=pty)
+        seq = self.emit_seq(
+            [(a, pty) for a, (_, pty) in zip(args, params)],
+            env)
+        for (code, ty), (_, pty) in zip(seq, params):
             codes.append(self.coerce(code, ty, pty, line))
         return codes
 
@@ -4073,7 +4814,18 @@ class Converter:
         handled = self.try_iter_idiom(e, env, want)
         if handled is not None:
             return handled
-        code, ty = self.emit_expr(obj, env)
+        if obj["kind"] == "char" and name == "to_string":
+            return ache_str(obj["value"]), "string"
+        # A place receiver is evaluated once, through
+        # place_code (index temp + bounds guard); mutating
+        # handlers reuse that place instead of re-emitting.
+        placed = self.try_place(obj, env)
+        if placed is not None:
+            code, ty, _ = placed
+            e["_place"] = code
+        else:
+            code, ty = self.emit_expr(obj, env)
+            e.pop("_place", None)
         args = e["args"]
         # struct/enum methods
         if ty in self.structs or ty in self.enums:
@@ -4084,9 +4836,10 @@ class Converter:
                 self.diag(e["line"], "unknown-call",
                           "method %s is not converted" % name)
             if m["self_kind"] == "mut":
-                # value position: only via temp place if obj is
-                # a place; hoist writeback
-                place, pty, root = self.place_code(obj, env)
+                # value position: writeback to the place, or
+                # to a temp for a temporary receiver
+                place = e.get("_place") or \
+                    self.temp(code, mut=True)
                 arg_codes = self.emit_args(args, m["params"], env,
                                            e["line"])
                 call = "%s_%s(%s%s)" % (
@@ -4125,6 +4878,89 @@ class Converter:
         self.diag(e["line"], "unknown-call",
                   "method %s on %s is not converted" % (name, ty))
 
+    def method_place(self, e, code, env):
+        place = e.get("_place")
+        if place is not None:
+            return place
+        return self.temp(code, mut=True)
+
+    def split_build(self, s_code, sep_code):
+        """Hoist construction of a vec[string] for
+        split(sep) (sep_code given) or split_whitespace
+        (sep_code None), with exact Rust semantics: empty
+        separator yields ["", chars..., ""], empty input
+        split by a separator yields [""], whitespace runs
+        yield no empty pieces. Arrays cannot cross Ache
+        function boundaries, so this is inline."""
+        self.helper("rs_utf8")
+        ind = self.indent
+        s_tmp = self.temp_if_needed(s_code)
+        out = self.fresh()
+        self.hoist_line(ind, "let mut %s = [\"\"]" % out)
+        self.hoist_line(ind, "truncate(%s, 0)" % out)
+        if sep_code is None:
+            i = self.fresh()
+            start = self.fresh()
+            d = self.fresh()
+            self.hoist_line(ind, "let mut %s = 0" % i)
+            self.hoist_line(ind, "let mut %s = 0 - 1" % start)
+            self.hoist_line(ind, "while %s < len(%s) {"
+                            % (i, s_tmp))
+            self.hoist_line(ind + 1, "let %s = rs_decode(%s, %s)"
+                            % (d, s_tmp, i))
+            self.hoist_line(ind + 1, "if rs_is_ws(%s / 8) {" % d)
+            self.hoist_line(
+                ind + 2,
+                "if %s >= 0 { push(%s, slice(%s, %s, %s)) "
+                "%s = 0 - 1 }" % (start, out, s_tmp, start, i,
+                                   start))
+            self.hoist_line(ind + 1, "} else if %s < 0 { %s = %s }"
+                            % (start, start, i))
+            self.hoist_line(ind + 1, "%s += %s %% 8" % (i, d))
+            self.hoist_line(ind, "}")
+            self.hoist_line(
+                ind, "if %s >= 0 { push(%s, slice(%s, %s, "
+                "len(%s))) }" % (start, out, s_tmp, start, s_tmp))
+            return out
+        sep_tmp = self.temp_if_needed(sep_code)
+        i = self.fresh()
+        d = self.fresh()
+        rest = self.fresh()
+        at = self.fresh()
+        searching = self.fresh()
+        self.hoist_line(ind, "if %s == \"\" {" % sep_tmp)
+        self.hoist_line(ind + 1, "push(%s, \"\")" % out)
+        self.hoist_line(ind + 1, "let mut %s = 0" % i)
+        self.hoist_line(ind + 1, "while %s < len(%s) {"
+                        % (i, s_tmp))
+        self.hoist_line(ind + 2, "let %s = rs_decode(%s, %s)"
+                        % (d, s_tmp, i))
+        self.hoist_line(ind + 2,
+                        "push(%s, slice(%s, %s, %s + %s %% 8))"
+                        % (out, s_tmp, i, i, d))
+        self.hoist_line(ind + 2, "%s += %s %% 8" % (i, d))
+        self.hoist_line(ind + 1, "}")
+        self.hoist_line(ind + 1, "push(%s, \"\")" % out)
+        self.hoist_line(ind, "} else {")
+        self.hoist_line(ind + 1, "let mut %s = %s" % (rest, s_tmp))
+        self.hoist_line(ind + 1, "let mut %s = true" % searching)
+        self.hoist_line(ind + 1, "while %s {" % searching)
+        self.hoist_line(ind + 2, "let %s = index_of(%s, %s)"
+                        % (at, rest, sep_tmp))
+        self.hoist_line(ind + 2, "if %s < 0 {" % at)
+        self.hoist_line(ind + 3, "push(%s, %s)" % (out, rest))
+        self.hoist_line(ind + 3, "%s = false" % searching)
+        self.hoist_line(ind + 2, "} else {")
+        self.hoist_line(ind + 3, "push(%s, slice(%s, 0, %s))"
+                        % (out, rest, at))
+        self.hoist_line(
+            ind + 3, "%s = slice(%s, %s + len(%s), len(%s))"
+            % (rest, rest, at, sep_tmp, rest))
+        self.hoist_line(ind + 2, "}")
+        self.hoist_line(ind + 1, "}")
+        self.hoist_line(ind, "}")
+        return out
+
     def try_iter_idiom(self, e, env, want):
         name = e["name"]
         obj = e["obj"]
@@ -4148,13 +4984,10 @@ class Converter:
                     self.diag(e["line"], "type-mismatch",
                               "split needs a string")
                 if inner["name"] == "split_whitespace":
-                    return "fields(%s)" % s_code, "vec[string]"
-                sep_code, _ = self.emit_expr(inner["args"][0], env)
-                # split with char literal arg: emit_expr gives
-                # int code for char; fix by checking node kind
-                if inner["args"][0]["kind"] == "char":
-                    sep_code = ache_str(inner["args"][0]["value"])
-                return "split(%s, %s)" % (s_code, sep_code), \
+                    return self.split_build(s_code, None), \
+                        "vec[string]"
+                sep_code = self.arg_str(inner["args"][0], env)
+                return self.split_build(s_code, sep_code), \
                     "vec[string]"
             self.diag(e["line"], "unsupported",
                       "iterator collect is not converted except "
@@ -4166,13 +4999,11 @@ class Converter:
                 and obj["obj"]["kind"] == "method" \
                 and obj["obj"]["name"] == "split_whitespace":
             s_code, _ = self.emit_expr(obj["obj"]["obj"], env)
+            parts = self.split_build(s_code, None)
             def_code, _ = self.emit_expr(e["args"][0], env)
             tmp = self.fresh()
             self.hoist_line(self.indent,
                             "let mut %s = %s" % (tmp, def_code))
-            parts = self.fresh()
-            self.hoist_line(self.indent,
-                            "let %s = fields(%s)" % (parts, s_code))
             self.hoist_line(self.indent,
                             "if len(%s) > 0 { %s = %s[0] }"
                             % (parts, tmp, parts))
@@ -4183,7 +5014,8 @@ class Converter:
                 and obj["name"] in ("copied", "cloned"):
             inner = obj["obj"]
             if inner["kind"] == "method" \
-                    and inner["name"] == "get":
+                    and inner["name"] in ("get", "first",
+                                          "last", "pop"):
                 return self.option_get(e, inner, env)
         if name in ("unwrap_or", "unwrap", "is_some", "is_none",
                     "expect") and obj["kind"] == "method" \
@@ -4200,13 +5032,29 @@ class Converter:
 
     def option_get(self, e, get_node, env):
         name = e["name"]
-        obj_code, obj_ty = self.emit_expr(get_node["obj"], env)
+        placed = self.try_place(get_node["obj"], env)
+        if placed is not None:
+            obj_code, obj_ty, _ = placed
+        else:
+            obj_code, obj_ty = self.emit_expr(get_node["obj"],
+                                              env)
+            obj_code = self.temp_if_needed(obj_code, mut=True)
         if get_node["name"] == "pop":
             if not obj_ty.startswith("vec["):
                 self.diag(e["line"], "unsupported",
                           "pop().%s only converts for Vec" % name)
             elem = obj_ty[4:-1]
-            if name == "unwrap":
+            if name in ("unwrap", "expect"):
+                if name == "expect":
+                    msg, _ = self.emit_expr(e["args"][0], env)
+                    msg = self.temp_if_needed(msg)
+                    self.panic_guard_code(
+                        "len(%s) > 0" % obj_code, msg)
+                else:
+                    self.panic_guard(
+                        "len(%s) > 0" % obj_code,
+                        "called `Option::unwrap()` on a "
+                        "`None` value")
                 return "pop(%s)" % obj_code, elem
             if name == "unwrap_or":
                 def_code, _ = self.emit_expr(e["args"][0], env)
@@ -4219,10 +5067,34 @@ class Converter:
                     % (obj_code, tmp, obj_code))
                 return tmp, elem
             if name in ("is_some", "is_none"):
-                self.diag(e["line"], "unsupported",
-                          "pop().%s is not converted" % name)
-        arg_code, _ = self.emit_expr(get_node["args"][0], env) \
-            if get_node["args"] else (None, None)
+                # pop() consumes the element either way.
+                tmp = self.fresh()
+                dropped = self.fresh()
+                self.hoist_line(
+                    self.indent, "let mut %s = %s"
+                    % (tmp, "false" if name == "is_some"
+                       else "true"))
+                self.hoist_line(self.indent,
+                                "if len(%s) > 0 {" % obj_code)
+                self.hoist_line(self.indent + 1,
+                                "let %s = pop(%s)"
+                                % (dropped, obj_code))
+                self.hoist_line(self.indent + 1, "%s = %s"
+                                % (tmp, "true"
+                                   if name == "is_some"
+                                   else "false"))
+                self.hoist_line(self.indent, "}")
+                return tmp, "bool"
+            self.diag(e["line"], "unsupported",
+                      "Option method %s is not converted" % name)
+        arg_code = None
+        if get_node["args"]:
+            if obj_ty == "map[string]int":
+                arg_code = self.arg_str(get_node["args"][0], env)
+            else:
+                arg_code, _ = self.emit_expr(
+                    get_node["args"][0], env)
+            arg_code = self.temp_if_needed(arg_code)
         if obj_ty == "map[string]int":
             cond = "map_has(%s, %s)" % (obj_code, arg_code)
             val = "map_get(%s, %s)" % (obj_code, arg_code)
@@ -4243,9 +5115,15 @@ class Converter:
             self.diag(e["line"], "unsupported",
                       "get().%s only converts for HashMap/Vec"
                       % name)
-        if name == "unwrap" or name == "expect":
+        if name in ("unwrap", "expect"):
             if name == "expect":
-                self.emit_expr(e["args"][0], env)
+                msg, _ = self.emit_expr(e["args"][0], env)
+                msg = self.temp_if_needed(msg)
+                self.panic_guard_code(cond, msg)
+            else:
+                self.panic_guard(
+                    cond, "called `Option::unwrap()` on a "
+                    "`None` value")
             return val, val_ty
         if name == "is_some":
             return "(%s)" % cond, "bool"
@@ -4287,39 +5165,52 @@ class Converter:
         if name == "ends_with":
             return "ends_with(%s, %s)" % (
                 code, self.arg_str(args[0], env)), "bool"
-        if name == "trim":
-            return "trim(%s)" % code, "string"
-        if name == "trim_start":
-            return "trim_chars(%s, \" \\t\\n\\r\")" % code, "string"
-        if name == "trim_end":
-            return "trim_chars(%s, \" \\t\\n\\r\")" % code, "string"
-        if name in ("to_uppercase", "to_ascii_uppercase"):
+        if name in ("trim", "trim_start", "trim_end"):
+            self.helper("rs_trim")
+            mode = {"trim": 0, "trim_start": 1,
+                    "trim_end": 2}[name]
+            return "rs_trim(%s, %d)" % (code, mode), "string"
+        if name == "to_ascii_uppercase":
             return "upper(%s)" % code, "string"
-        if name in ("to_lowercase", "to_ascii_lowercase"):
+        if name == "to_ascii_lowercase":
             return "lower(%s)" % code, "string"
+        if name in ("to_uppercase", "to_lowercase"):
+            self.helper("rs_case")
+            return "rs_case(%s, %s)" % (
+                code, "true" if name == "to_uppercase"
+                else "false"), "string"
         if name == "replace":
-            return "replace(%s, %s, %s)" % (
-                code, self.arg_str(args[0], env),
-                self.arg_str(args[1], env)), "string"
+            self.helper("rs_replace_n")
+            old = self.arg_str(args[0], env)
+            new = self.arg_str(args[1], env)
+            return "rs_replace_n(%s, %s, %s, 0 - 1)" % (
+                code, old, new), "string"
         if name == "replacen":
             self.helper("rs_replace_n")
+            old = self.arg_str(args[0], env)
+            new = self.arg_str(args[1], env)
             n_code, _ = self.emit_expr(args[2], env)
+            n_code = self.temp_if_needed(n_code)
+            self.panic_guard("%s >= 0" % n_code,
+                             "replacen count out of range")
             return "rs_replace_n(%s, %s, %s, %s)" % (
-                code, self.arg_str(args[0], env),
-                self.arg_str(args[1], env), n_code), "string"
+                code, old, new, n_code), "string"
         if name == "repeat":
             n_code, _ = self.emit_expr(args[0], env)
+            n_code = self.temp_if_needed(n_code)
+            self.panic_guard("%s >= 0" % n_code,
+                             "capacity overflow")
             return "repeat(%s, %s)" % (code, n_code), "string"
         if name in ("clone", "to_string", "to_owned", "as_str"):
             return code, "string"
         if name == "push_str":
-            place, ty, root = self.place_code(e["obj"], env)
+            place = self.method_place(e, code, env)
             self.hoist_line(self.indent, "%s = %s + %s"
                             % (place, place,
                                self.arg_str(args[0], env)))
             return "", "unit"
         if name == "push":
-            place, ty, root = self.place_code(e["obj"], env)
+            place = self.method_place(e, code, env)
             if args[0]["kind"] != "char":
                 self.diag(e["line"], "unsupported",
                           "push(char) only converts for char "
@@ -4329,7 +5220,7 @@ class Converter:
                                ache_str(args[0]["value"])))
             return "", "unit"
         if name == "clear":
-            place, ty, root = self.place_code(e["obj"], env)
+            place = self.method_place(e, code, env)
             self.hoist_line(self.indent, "%s = \"\"" % place)
             return "", "unit"
         if name == "parse":
@@ -4348,7 +5239,7 @@ class Converter:
         if name == "is_empty":
             return "(len(%s) == 0)" % code, "bool"
         if name == "push":
-            place, _, _ = self.place_code(e["obj"], env)
+            place = self.method_place(e, code, env)
             val, vty = self.emit_expr(args[0], env, want=elem)
             val = self.coerce(val, vty, elem, e["line"])
             self.hoist_line(self.indent, "push(%s, %s)"
@@ -4359,35 +5250,49 @@ class Converter:
                       "pop() returns Option; use "
                       "pop().unwrap() or pop().unwrap_or(d)")
         if name == "insert":
-            place, _, _ = self.place_code(e["obj"], env)
+            place = self.method_place(e, code, env)
             idx, _ = self.emit_expr(args[0], env)
+            idx = self.temp_if_needed(idx)
             val, vty = self.emit_expr(args[1], env, want=elem)
             val = self.coerce(val, vty, elem, e["line"])
+            val = self.temp_if_needed(val)
+            self.panic_guard(
+                "%s >= 0 && %s <= len(%s)" % (idx, idx, place),
+                "insertion index out of bounds")
             self.hoist_line(self.indent, "insert(%s, %s, %s)"
                             % (place, idx, val))
             return "", "unit"
         if name == "remove":
+            place = self.method_place(e, code, env)
             idx, _ = self.emit_expr(args[0], env)
-            return "remove_at(%s, %s)" % (code, idx), elem
+            idx = self.temp_if_needed(idx)
+            self.panic_guard(
+                "%s >= 0 && %s < len(%s)" % (idx, idx, place),
+                "removal index out of bounds")
+            return "remove_at(%s, %s)" % (place, idx), elem
         if name == "clear":
-            place, _, _ = self.place_code(e["obj"], env)
+            place = self.method_place(e, code, env)
             self.hoist_line(self.indent, "clear(%s)" % place)
             return "", "unit"
         if name == "truncate":
-            place, _, _ = self.place_code(e["obj"], env)
+            place = self.method_place(e, code, env)
             n_code, _ = self.emit_expr(args[0], env)
             tmp = self.fresh()
             self.hoist_line(self.indent, "let %s = %s"
                             % (tmp, n_code))
-            self.hoist_line(self.indent,
-                            "if %s < len(%s) { truncate(%s, %s) }"
-                            % (tmp, place, place, tmp))
+            # A negative count is a huge usize: no-op.
+            self.hoist_line(
+                self.indent,
+                "if %s >= 0 && %s < len(%s) { "
+                "truncate(%s, %s) }"
+                % (tmp, tmp, place, place, tmp))
             return "", "unit"
         if name == "contains":
             arg = args[0]
             if arg["kind"] == "ref":
                 arg = arg["expr"]
             val, vty = self.emit_expr(arg, env)
+            val = self.temp_if_needed(val)
             tmp = self.fresh()
             idx = self.fresh()
             self.hoist_line(self.indent, "let mut %s = false"
@@ -4400,18 +5305,24 @@ class Converter:
             self.hoist_line(self.indent, "}")
             return tmp, "bool"
         if name in ("sort", "sort_unstable"):
-            place, _, _ = self.place_code(e["obj"], env)
+            place = self.method_place(e, code, env)
             fn = "sort" if elem == "int" else "sort_strings"
             self.hoist_line(self.indent, "%s(%s)" % (fn, place))
             return "", "unit"
         if name == "reverse":
-            place, _, _ = self.place_code(e["obj"], env)
+            place = self.method_place(e, code, env)
             self.hoist_line(self.indent, "reverse(%s)" % place)
             return "", "unit"
         if name == "swap":
-            place, _, _ = self.place_code(e["obj"], env)
+            place = self.method_place(e, code, env)
             a, _ = self.emit_expr(args[0], env)
+            a = self.temp_if_needed(a)
             b, _ = self.emit_expr(args[1], env)
+            b = self.temp_if_needed(b)
+            self.panic_guard(
+                "%s >= 0 && %s < len(%s) && %s >= 0 && "
+                "%s < len(%s)" % (a, a, place, b, b, place),
+                "swap index out of bounds")
             self.hoist_line(self.indent, "swap(%s, %s, %s)"
                             % (place, a, b))
             return "", "unit"
@@ -4459,7 +5370,7 @@ class Converter:
             key = self.arg_str(args[0], env)
             return "map_has(%s, %s)" % (code, key), "bool"
         if name == "insert":
-            place, _, _ = self.place_code(e["obj"], env)
+            place = self.method_place(e, code, env)
             key = self.arg_str(args[0], env)
             val, vty = self.emit_expr(args[1], env)
             val = self.coerce(val, vty, "int", e["line"])
@@ -4471,8 +5382,9 @@ class Converter:
                       "get() returns Option; use "
                       "get(k).copied().unwrap_or(d) or m[k]")
         if name == "remove":
-            place, _, _ = self.place_code(e["obj"], env)
-            key = self.arg_str(args[0], env)
+            place = self.method_place(e, code, env)
+            key = self.temp_if_needed(
+                self.arg_str(args[0], env))
             tmp = self.fresh()
             k = self.fresh()
             self.hoist_line(self.indent, "let mut %s = map_new()"
@@ -4487,7 +5399,7 @@ class Converter:
             self.hoist_line(self.indent, "%s = %s" % (place, tmp))
             return "", "unit"
         if name == "clear":
-            place, _, _ = self.place_code(e["obj"], env)
+            place = self.method_place(e, code, env)
             self.hoist_line(self.indent, "%s = map_new()" % place)
             return "", "unit"
         if name == "clone":
@@ -4547,18 +5459,12 @@ class Converter:
             if name == "wrapping_neg":
                 return "(-%s)" % code, "int"
             if name == "wrapping_div":
+                code = self.temp_if_needed(code)
                 other, _ = self.emit_expr(args[0], env)
+                other = self.temp_if_needed(other)
                 tmp = self.fresh()
                 self.hoist_line(self.indent, "let mut %s = 0"
                                 % tmp)
-                self.hoist_line(
-                    self.indent,
-                    "if %s == 0 - 9223372036854775807 - 1 && "
-                    "%s == 0 - 1 { %s = %s } else { "
-                    "eprint(\"attempt to divide by zero\") }"
-                    % (code, other, tmp, code))
-                # simpler: use rs_div except MIN/-1 case above
-                self.hoist.pop()
                 self.helper("rs_div")
                 self.hoist_line(
                     self.indent,
@@ -4568,7 +5474,9 @@ class Converter:
                     % (code, other, tmp, code, tmp, code, other))
                 return tmp, "int"
             if name == "wrapping_rem":
+                code = self.temp_if_needed(code)
                 other, _ = self.emit_expr(args[0], env)
+                other = self.temp_if_needed(other)
                 tmp = self.fresh()
                 self.hoist_line(self.indent, "let mut %s = 0"
                                 % tmp)
@@ -4597,9 +5505,12 @@ class Converter:
                 tmp = self.fresh()
                 self.hoist_line(self.indent, "let mut %s = %s"
                                 % (tmp, code))
-                self.hoist_line(self.indent,
-                                "if %s < 0.0 { %s = 0.0 - %s }"
-                                % (tmp, tmp, tmp))
+                # -0.0 abs is 0.0, and -0.0 < 0.0 is false.
+                self.hoist_line(
+                    self.indent,
+                    "if %s < 0.0 || (%s == 0.0 && "
+                    "1.0 / %s < 0.0) { %s = 0.0 - %s }"
+                    % (tmp, tmp, tmp, tmp, tmp))
                 return tmp, "float"
             if name == "is_nan":
                 return "is_nan(%s)" % code, "bool"
@@ -4608,16 +5519,29 @@ class Converter:
             if name == "is_finite":
                 return "is_finite(%s)" % code, "bool"
             if name == "powi":
+                # Repeated multiplication (matching how a
+                # constant exponent is expanded), reciprocal
+                # for negative exponents.
+                base = self.temp(code)
                 exp, _ = self.emit_expr(args[0], env)
+                exp = self.temp(exp, mut=True)
                 tmp = self.fresh()
+                neg = self.fresh()
                 idx = self.fresh()
-                self.hoist_line(self.indent, "let mut %s = 1.0"
-                                % tmp)
-                self.hoist_line(self.indent,
-                                "for %s in 0..%s {" % (idx, exp))
-                self.hoist_line(self.indent + 1,
-                                "%s = %s * %s" % (tmp, tmp, code))
-                self.hoist_line(self.indent, "}")
+                ind = self.indent
+                self.hoist_line(ind, "let mut %s = 1.0" % tmp)
+                self.hoist_line(ind, "let mut %s = %s < 0"
+                                % (neg, exp))
+                self.hoist_line(ind, "if %s { %s = 0 - %s }"
+                                % (neg, exp, exp))
+                self.hoist_line(ind, "for %s in 0..%s {"
+                                % (idx, exp))
+                self.hoist_line(ind + 1, "%s = %s * %s"
+                                % (tmp, tmp, base))
+                self.hoist_line(ind, "}")
+                self.hoist_line(ind,
+                                "if %s { %s = 1.0 / %s }"
+                                % (neg, tmp, tmp))
                 return tmp, "float"
         self.diag(e["line"], "unknown-call",
                   "method %s is not converted" % name)
@@ -4641,17 +5565,20 @@ class Converter:
                       "Debug formatting of %s is not converted; "
                       "print the fields" % ty)
         if spec is not None and spec.startswith("."):
-            places = spec[1:]
+            places = spec[1:].rstrip("?")
             if not places.isdigit() or int(places) > 60:
                 self.diag(line, "unsupported",
                           "format specifier %r is not converted"
                           % (":" + spec))
-            if ty != "float":
-                self.diag(line, "unsupported",
-                          "precision formatting of %s is not "
-                          "converted" % ty)
-            self.helper("rs_fixed")
-            return "rs_fixed(%s, %s)" % (code, places)
+            if ty == "float":
+                self.helper("rs_fixed")
+                return "rs_fixed(%s, %s)" % (code, places)
+            if ty == "string" and not spec.endswith("?"):
+                self.helper("rs_pad")
+                return "rs_trunc_chars(%s, %s)" % (code, places)
+            self.diag(line, "unsupported",
+                      "precision formatting of %s is not "
+                      "converted" % ty)
         if spec:
             self.diag(line, "unsupported",
                       "format specifier %r is not converted; "
@@ -4680,20 +5607,29 @@ class Converter:
             self.diag(e["line"], "syntax",
                       "format string must be a literal")
         fmt = fmt_node["value"]
-        positional = []
-        named = {}
+        # Arguments in source order: (key, node). Positional
+        # keys are assigned among positional args only.
+        arg_list = []
+        pos = 0
+        seen_named = set()
         for a in args[1:]:
             if a["kind"] == "namedarg":
-                named[a["name"]] = a["expr"]
+                if a["name"] in seen_named:
+                    self.diag(e["line"], "syntax",
+                              "duplicate format argument %s"
+                              % a["name"])
+                seen_named.add(a["name"])
+                arg_list.append((a["name"], a["expr"]))
             else:
-                positional.append(a)
+                arg_list.append((str(pos), a))
+                pos += 1
         # parse format string
-        pieces = []  # ("lit", text) or ("arg", key, spec, width,
-        #              align)
+        pieces = []  # ("lit", text) or
+        # ("arg", key, spec, width, align, fill, sign, zero)
         i = 0
         lit = []
         auto_idx = 0
-        used_pos = set()
+        used = {}
         while i < len(fmt):
             c = fmt[i]
             if c == "{":
@@ -4709,34 +5645,44 @@ class Converter:
                 if lit:
                     pieces.append(("lit", "".join(lit)))
                     lit = []
-                # inner: [name|index][:spec]
                 if ":" in inner:
                     key, spec = inner.split(":", 1)
                 else:
                     key, spec = inner, None
-                width = None
-                align = None
+                width = align = fill = sign = None
+                zero = False
                 if spec:
-                    m = re.match(r"^([<>^])?([0-9]+)$", spec)
-                    if m:
-                        align = {"<": 0, ">": 1, "^": 2}.get(
-                            m.group(1), None)
-                        width = int(m.group(2))
-                        spec = None
-                    else:
-                        m2 = re.match(r"^([<>^])([0-9]+)"
-                                      r"(\.[0-9]+|\?)$", spec)
-                        if m2:
-                            align = {"<": 0, ">": 1, "^": 2}[
-                                m2.group(1)]
-                            width = int(m2.group(2))
-                            spec = m2.group(3)
+                    m = re.fullmatch(
+                        r"(?:(.)?([<>^]))?([+-])?(0)?"
+                        r"([0-9]+)?(?:\.([0-9]+))?(\?)?",
+                        spec)
+                    if not m:
+                        self.diag(
+                            e["line"], "unsupported",
+                            "format specifier %r is not "
+                            "converted" % (":" + spec))
+                    fill, align_s, sign, zero_s, width_s, \
+                        prec, debug = m.groups()
+                    if align_s:
+                        align = {"<": 0, ">": 1, "^": 2}[align_s]
+                    zero = zero_s is not None
+                    if width_s:
+                        width = int(width_s)
+                        if width > 100000:
+                            self.diag(
+                                e["line"], "unsupported",
+                                "format width is too large")
+                    spec = None
+                    if prec is not None:
+                        spec = "." + prec + (debug or "")
+                    elif debug:
+                        spec = "?"
                 if key == "":
                     key = str(auto_idx)
                     auto_idx += 1
-                if key.isdigit():
-                    used_pos.add(int(key))
-                pieces.append(("arg", key, spec, width, align))
+                used[key] = used.get(key, 0) + 1
+                pieces.append(("arg", key, spec, width, align,
+                               fill, sign, zero))
                 i = j + 1
                 continue
             if c == "}":
@@ -4750,22 +5696,26 @@ class Converter:
             i += 1
         if lit:
             pieces.append(("lit", "".join(lit)))
-        # evaluate args once, in source order, into temps if
-        # reused or effectful-looking
+        for key, _ in arg_list:
+            if key not in used:
+                self.diag(e["line"], "syntax",
+                          "unused format argument %s" % key)
+        # Evaluate each argument once, in source order, and
+        # temp it: placeholders may reuse or reorder them.
         arg_vals = {}
-        for idx, a in enumerate(positional):
-            code, ty = self.emit_expr(a, env)
-            arg_vals[str(idx)] = (code, ty)
-        for nm, a in named.items():
-            code, ty = self.emit_expr(a, env)
-            arg_vals[nm] = (code, ty)
+        seq = self.emit_seq([(node_, None)
+                             for _, node_ in arg_list], env)
+        for (key, _), (code, ty) in zip(arg_list, seq):
+            if not self.is_simple(code):
+                code = self.temp(code)
+            arg_vals[key] = (code, ty)
         out = []
         for piece in pieces:
             if piece[0] == "lit":
                 if piece[1]:
                     out.append(ache_str(piece[1]))
                 continue
-            _, key, spec, width, align = piece
+            _, key, spec, width, align, fill, sign, zero = piece
             if key in arg_vals:
                 code, ty = arg_vals[key]
             elif key in env:
@@ -4777,11 +5727,20 @@ class Converter:
                 self.diag(e["line"], "syntax",
                           "format argument %r not found" % key)
             text = self.format_value(code, ty, spec, e["line"])
-            if width is not None:
-                if align is None:
-                    align = 1 if ty in ("int", "float") else 0
+            numeric = ty in ("int", "float")
+            if sign == "+" and numeric:
                 self.helper("rs_pad")
-                text = "rs_pad(%s, %d, %d)" % (text, width, align)
+                text = "rs_plus(%s)" % text
+            if width is not None:
+                self.helper("rs_pad")
+                if zero and numeric and fill is None:
+                    text = "rs_zero_pad(%s, %d)" % (text, width)
+                else:
+                    if align is None:
+                        align = 1 if numeric else 0
+                    text = "rs_pad(%s, %d, %d, %s)" % (
+                        text, width, align,
+                        ache_str(fill or " "))
             out.append(text)
         if not out:
             return '""'
@@ -4823,6 +5782,9 @@ class Converter:
             if args:
                 text = self.emit_format(e, env)
                 self.hoist_line(self.indent, "eprint(%s)" % text)
+            else:
+                self.hoist_line(self.indent,
+                                "eprint(\"explicit panic\")")
             self.hoist_line(self.indent, "exit(101)")
             return "", "unit"
         if name == "assert":
@@ -4839,19 +5801,34 @@ class Converter:
             return "", "unit"
         if name in ("assert_eq", "assert_ne"):
             args = e["args"] or []
-            lc, lt = self.emit_expr(args[0], env)
-            rc, rt = self.emit_expr(args[1], env)
+            (lc, lt), (rc, rt) = self.emit_seq(
+                [(args[0], None), (args[1], None)], env)
             op = "!=" if name == "assert_eq" else "=="
             self.hoist_line(self.indent,
                             "if %s %s %s {" % (lc, op, rc))
-            self.hoist_line(self.indent + 1,
-                            "eprint(\"assertion failed\")")
+            if len(args) > 2:
+                e2 = dict(e, args=args[2:])
+                text = self.emit_format(e2, env)
+                self.hoist_line(self.indent + 1,
+                                "eprint(%s)" % text)
+            else:
+                self.hoist_line(self.indent + 1,
+                                "eprint(\"assertion failed\")")
             self.hoist_line(self.indent + 1, "exit(101)")
             self.hoist_line(self.indent, "}")
             return "", "unit"
         if name in ("todo", "unimplemented", "unreachable"):
-            self.hoist_line(self.indent,
-                            "eprint(\"%s\")" % name)
+            args = e["args"] or []
+            if args:
+                text = self.emit_format(e, env)
+                self.hoist_line(self.indent, "eprint(%s)" % text)
+            else:
+                msg = {"todo": "not yet implemented",
+                       "unimplemented": "not implemented",
+                       "unreachable": "internal error: "
+                       "entered unreachable code"}[name]
+                self.hoist_line(self.indent,
+                                "eprint(%s)" % ache_str(msg))
             self.hoist_line(self.indent, "exit(101)")
             return "", "unit"
         self.diag(e["line"], "unsupported",
@@ -4859,4 +5836,18 @@ class Converter:
 
 
 def convert_rust(source, name="library"):
-    return Converter(source, name).run()
+    try:
+        return Converter(source, name).run()
+    except RecursionError:
+        return {"ok": False, "ache_code": None,
+                "diagnostics": [{
+                    "line": 0, "code": "unsupported",
+                    "message": "input is nested too deeply"}]}
+    except (IndexError, KeyError, TypeError, ValueError):
+        # Malformed input reaching a converter assumption is
+        # a clean refusal, never a crash or wrong code.
+        return {"ok": False, "ache_code": None,
+                "diagnostics": [{
+                    "line": 0, "code": "syntax",
+                    "message": "could not parse this Rust "
+                    "input"}]}

@@ -415,6 +415,24 @@ def main():
         ("fn main() {\n    let x: i64 = 1;\n"
          "    println!(\"{:?}\", x.checked_add(1));\n}\n",
          "unsupported", 3),
+        # cfg on a statement must not be swallowed
+        ("fn main() {\n    #[cfg(any())]\n"
+         "    println!(\"no\");\n}\n", "unsupported", 2),
+        # char values have no Ache equivalent
+        ("fn main() { println!(\"{}\", 'a'); }\n",
+         "unsupported-type", 1),
+        # generated helper name collision
+        ("fn rs_div(a: i64, b: i64) -> i64 { 99 }\n"
+         "fn main() { println!(\"{}\", 10 / 2); }\n",
+         "reserved-name", 1),
+        # enum arm mutating a captured variable
+        ("enum E { A(i64), B }\nfn main() {\n"
+         "    let mut s = String::from(\"x\");\n"
+         "    match E::A(2) {\n"
+         "        E::A(n) => { s.push_str(\"y\"); }\n"
+         "        E::B => {}\n    }\n}\n", "unsupported", 5),
+        # byte strings are not &str
+        ("fn main() { let x = b\"hi\"; }\n", "unsupported", 1),
     ]
     for code, want_code, want_line in rust_bad:
         r = tool("convert_library",
@@ -426,6 +444,147 @@ def main():
             (want_code, want_line, r)
     print("PASS rust refusal diagnostics")
 
+    # Rust silent-mistranslation regressions: each case was
+    # verified against rustc -O overflow-checks=off; the
+    # converted program must produce the same stdout and
+    # exit code (101 for Rust panics).
+    rust_cases = [
+        # bare-block shadowing must not leak
+        ("fn main() { let x = 1; { let x = 2; "
+         "println!(\"{}\", x); } println!(\"{}\", x); }",
+         "2\n1\n", 0),
+        # user variable colliding with converter temporaries
+        ("fn main() { let rs_t1 = 99; let v = vec![1, 2]; "
+         "println!(\"{} {}\", rs_t1, v.contains(&2)); }",
+         "99 true\n", 0),
+        # bool &= / |= are eager, not short-circuit
+        ("fn s() -> bool { println!(\"s\"); true }\n"
+         "fn main() { let mut b = false; b &= s(); "
+         "println!(\"{}\", b); let mut c = true; c |= s(); "
+         "println!(\"{}\", c); }",
+         "s\nfalse\ns\ntrue\n", 0),
+        # hoisted RHS of && / || runs only when reached
+        ("fn main() { let v = vec![1]; "
+         "println!(\"{}\", false && v.contains(&1)); "
+         "println!(\"{}\", true || v.contains(&1)); }",
+         "false\ntrue\n", 0),
+        # nested control expression keeps earlier hoists
+        ("fn main() { let v = vec![1, 2]; "
+         "let y = v.contains(&2) as i64 + "
+         "(if true { 5 } else { 6 }); println!(\"{}\", y); }",
+         "6\n", 0),
+        # powi negative exponent; abs of -0.0
+        ("fn main() { println!(\"{}\", 2.0_f64.powi(-2)); "
+         "println!(\"{}\", (-0.0_f64).abs()); }",
+         "0.25\n0\n", 0),
+        # zero-padded / signed format, reused positional arg
+        ("fn f() -> i64 { println!(\"f\"); 7 }\n"
+         "fn main() { println!(\"{:05} {:05} {:+05}\", "
+         "42, -42, 42); println!(\"{1} {0} {1}\", 10, f()); }",
+         "00042 -0042 +0042\nf\n7 10 7\n", 0),
+        # scalar match with unit arms as a statement
+        ("fn main() { match 1 { 1 => println!(\"one\"), "
+         "_ => println!(\"other\"), } println!(\"after\"); }",
+         "one\nafter\n", 0),
+        # &mut self method ending in a unit if
+        ("struct C { v: i64 }\nimpl C {\n"
+         "    fn f(&mut self) { self.v += 1; "
+         "if self.v > 0 { println!(\"pos\"); } }\n}\n"
+         "fn main() { let mut c = C { v: 0 }; c.f(); "
+         "println!(\"{}\", c.v); }",
+         "pos\n1\n", 0),
+        # with_capacity argument is evaluated
+        ("fn f() -> i64 { println!(\"cap\"); 3 }\n"
+         "fn main() { let v: Vec<i64> = "
+         "Vec::with_capacity(f() as usize); "
+         "println!(\"{}\", v.len()); }",
+         "cap\n0\n", 0),
+        # expect panics with its message
+        ("use std::collections::HashMap;\n"
+         "fn main() { let m: HashMap<String, i64> = "
+         "HashMap::new(); "
+         "println!(\"{}\", m.get(\"x\").copied()"
+         ".expect(\"missing!\")); }",
+         "", 101),
+        # rev/step_by in both orders
+        ("fn main() { for i in (0..10).step_by(3).rev() "
+         "{ println!(\"{}\", i); } "
+         "for i in (0..10).rev().step_by(3) "
+         "{ println!(\"{}\", i); } }",
+         "9\n6\n3\n0\n9\n6\n3\n0\n", 0),
+        # range endpoints at i64 extremes
+        ("fn main() { for i in (i64::MIN..=i64::MIN + 2).rev() "
+         "{ println!(\"{}\", i); } }",
+         "-9223372036854775806\n-9223372036854775807\n"
+         "-9223372036854775808\n", 0),
+        # empty split separator / empty replace pattern
+        ("fn main() { let v: Vec<&str> = "
+         "\"abc\".split(\"\").collect(); "
+         "println!(\"{} {}\", v.len(), v.join(\"|\")); "
+         "println!(\"{}\", \"abc\".replace(\"\", \"-\")); "
+         "let w: Vec<&str> = \"\".split(\",\").collect(); "
+         "println!(\"{}\", w.len()); }",
+         "5 |a|b|c|\n-a-b-c-\n1\n", 0),
+        # unicode case mapping and whitespace trim
+        ("fn main() { println!(\"{}\", "
+         "\"ßé\".to_uppercase()); "
+         "println!(\"{}\", \"İ\".to_lowercase()); "
+         "println!(\"[{}]\", \"\\u{a0}hi\\u{a0}\".trim()); }",
+         "SSÉ\ni̇\n[hi]\n", 0),
+        # entry: RHS, key, default order; each evaluated once
+        ("use std::collections::HashMap;\n"
+         "fn k() -> String { println!(\"k\"); "
+         "\"a\".to_string() }\n"
+         "fn v() -> i64 { println!(\"v\"); 1 }\n"
+         "fn g() -> i64 { println!(\"g\"); 5 }\n"
+         "fn main() { let mut m: HashMap<String, i64> = "
+         "HashMap::new(); *m.entry(k()).or_insert(v()) += g(); "
+         "println!(\"{}\", m[\"a\"]); }",
+         "g\nk\nv\n6\n", 0),
+        # get/contains arguments evaluated once
+        ("fn i() -> i64 { println!(\"i\"); 0 }\n"
+         "fn main() { let v = vec![10, 20]; "
+         "println!(\"{}\", v.get(i() as usize).copied()"
+         ".unwrap_or(99)); "
+         "println!(\"{}\", v.contains(&i())); }",
+         "i\n10\ni\nfalse\n", 0),
+        # struct update base evaluated once, after fields
+        ("struct P { a: i64, b: i64, c: i64 }\n"
+         "fn base() -> P { println!(\"base\"); "
+         "P { a: 1, b: 2, c: 3 } }\n"
+         "fn f() -> i64 { println!(\"f\"); 9 }\n"
+         "fn main() { let p = P { a: f(), ..base() }; "
+         "println!(\"{} {} {}\", p.a, p.b, p.c); }",
+         "f\nbase\n9 2 3\n", 0),
+        # assignment RHS before place index
+        ("fn i() -> i64 { println!(\"i\"); 0 }\n"
+         "fn g() -> i64 { println!(\"g\"); 5 }\n"
+         "fn main() { let mut v = vec![1, 2]; "
+         "v[i() as usize] += g(); println!(\"{}\", v[0]); }",
+         "g\ni\n6\n", 0),
+        # vec repeat element evaluated once
+        ("fn f() -> i64 { println!(\"f\"); 7 }\n"
+         "fn main() { let v = vec![f(); 3]; "
+         "println!(\"{} {}\", v.len(), v[0]); }",
+         "f\n3 7\n", 0),
+        # match binder does not clobber the outer binding
+        ("fn main() { let x = 9; "
+         "let y = match 5 { x => x + 1 }; "
+         "println!(\"{} {}\", x, y); }",
+         "9 6\n", 0),
+        # index out of bounds panics with exit 101
+        ("fn main() { let v = vec![1, 2]; "
+         "println!(\"{}\", v[5]); }",
+         "", 101),
+    ]
+    for code, want_out, want_rc in rust_cases:
+        conv = tool("convert_library",
+                    {"language": "rust", "code": code})
+        assert conv["ok"], (code, conv)
+        ran = tool("run_ache", {"code": conv["ache_code"]})
+        assert ran["rc"] == want_rc and \
+            ran["stdout"] == want_out, (code, ran)
+    print("PASS rust mistranslation regressions")
 
     # C samples: convert + run against pinned expected output,
     # then differential-test against cc. cc is a hard
