@@ -2964,24 +2964,34 @@ fn check_diff_init_assign() {
             wants[i], rc)
         i += 1
     }
-    let mut chain = ""
+    // Generated with join over parts, not a concat loop:
+    // the quadratic arena growth of the loop left this
+    // runner with hundreds of MiB resident, and every
+    // later proc_run fork paid for it.
+    let mut chain_parts = split("", ",")
     for j in 0..199 {
-        chain = chain + "fn f" + str(j) + "() -> int { return f" + str(j + 1) + "() }\n"
+        push(chain_parts, "fn f" + str(j)
+            + "() -> int { return f" + str(j + 1)
+            + "() }\n")
     }
-    chain = chain + "fn f199() -> int { return 42 }\nlet a = f0()\nfn main() { print(a) }\n"
-    expect_rc("chain", 0,
-        check_diff_source("chain", chain))
-    let mut cubic = ""
+    push(chain_parts, "fn f199() -> int { return 42 }\n"
+        + "let a = f0()\nfn main() { print(a) }\n")
+    expect_rc("chain", 0, check_diff_source("chain",
+        join(chain_parts, "")))
+    let mut cubic_parts = split("", ",")
     for j in 0..299 {
-        cubic = cubic + "fn g" + str(j) + "() -> int { return g" + str(j + 1) + "() }\n"
+        push(cubic_parts, "fn g" + str(j)
+            + "() -> int { return g" + str(j + 1)
+            + "() }\n")
     }
-    cubic = cubic + "fn g299() -> int { return 42 }\n"
+    push(cubic_parts, "fn g299() -> int { return 42 }\n")
     for j in 0..300 {
-        cubic = cubic + "let v" + str(j) + " = g0()\n"
+        push(cubic_parts, "let v" + str(j) + " = g0()\n")
     }
-    cubic = cubic + "fn main() { print(v0) }\n"
+    push(cubic_parts, "fn main() { print(v0) }\n")
     expect_rc("initcubic", 0,
-        check_diff_source("initcubic", cubic))
+        check_diff_source("initcubic",
+            join(cubic_parts, "")))
     let dups = [
         "fn main() { print(match 1 { 01 => \"a\", 1 => \"b\", _ => \"c\" }) }\n",
         "fn main() { print(match 10 { 1_0 => \"a\", 10 => \"b\", _ => \"c\" }) }\n",
@@ -2994,10 +3004,11 @@ fn check_diff_init_assign() {
             check_diff_source("duppat " + str(d + 1), dups[d]))
         d += 1
     }
-    let mut big = "fn main() { print(match 1 { "
+    let mut big_parts = ["fn main() { print(match 1 { "]
     for j in 0..8000 {
-        big = big + str(j) + " => " + str(j) + ", "
+        push(big_parts, str(j) + " => " + str(j) + ", ")
     }
+    let big = join(big_parts, "")
     expect_rc("bigmatch", 0,
         check_diff_source("bigmatch",
             big + "_ => 0 }) }\n"))
