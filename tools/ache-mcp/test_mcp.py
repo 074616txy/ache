@@ -919,6 +919,42 @@ def main():
         ("fn main() { let v = vec![1, 2]; "
          "println!(\"{}\", v[5]); }",
          "", 101),
+        # fixed arrays are Copy: binding/assigning copies,
+        # it does not alias like a Vec move
+        ("fn main() { let a = [1, 2, 3]; let mut b = a; "
+         "b[0] = 9; println!(\"{} {}\", a[0], b[0]); }",
+         "1 9\n", 0),
+        ("fn main() { let a = [1, 2, 3]; "
+         "let mut b = [0, 0, 0]; b = a; b[0] = 9; "
+         "println!(\"{} {}\", a[0], b[0]); }",
+         "1 9\n", 0),
+        # dereferencing a reference to an array copies;
+        # binding the reference itself aliases
+        ("fn main() { let a = [1, 2, 3]; let r = &a; "
+         "let mut b = *r; b[0] = 9; "
+         "println!(\"{} {}\", a[0], b[0]); }",
+         "1 9\n", 0),
+        ("fn main() { let a = [1, 2, 3]; let r = &a; "
+         "let s = r; let mut b = *s; b[0] = 9; "
+         "println!(\"{} {}\", a[0], b[0]); }",
+         "1 9\n", 0),
+        ("fn main() { let a = [1, 2, 3]; let mut b = *&a; "
+         "b[0] = 9; println!(\"{} {}\", a[0], b[0]); }",
+         "1 9\n", 0),
+        ("fn main() { let a = [1, 2, 3]; let r = &a; "
+         "let mut b = if true { *r } else { a }; "
+         "b[0] = 9; println!(\"{} {}\", a[0], b[0]); }",
+         "1 9\n", 0),
+        ("fn main() { let a = [\"x\", \"y\"]; let mut b = a; "
+         "b[0] = \"z\"; println!(\"{} {}\", a[0], b[0]); }",
+         "x z\n", 0),
+        ("fn main() { let a = [7; 3]; let mut b = a; "
+         "b[0] = 9; println!(\"{} {}\", a[0], b[0]); }",
+         "7 9\n", 0),
+        # sort() still mutates the array itself
+        ("fn main() { let mut a = [3, 1, 2]; a.sort(); "
+         "println!(\"{} {} {}\", a[0], a[1], a[2]); }",
+         "1 2 3\n", 0),
     ]
     for code, want_out, want_rc in rust_cases:
         conv = tool("convert_library",
@@ -935,6 +971,11 @@ def main():
     # blocks, HashMap key order, huge capacities, and
     # unicode identifiers.
     rust_bad2 = [
+        # Vec-only methods on a fixed array refuse
+        ("fn main() { let mut a = [1, 2, 3]; a.push(4); }\n",
+         "unsupported"),
+        ("fn main() { let a = [1, 2, 3]; let r = &a; "
+         "r.push(4); }\n", "unsupported"),
         # usize copied to another name is still usize
         ("fn main() { let xs = [1, 2, 3]; let n = xs.len(); "
          "let m = n; println!(\"{}\", m - 5); }\n",
