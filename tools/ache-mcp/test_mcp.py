@@ -101,6 +101,83 @@ def main():
     assert amb["diagnostics"][0]["code"] == "ambiguous-type", amb
     print("PASS js refusal diagnostics")
 
+    # JS adversarial differential: scope shadowing, ** assoc,
+    # signed zero, side effects, live for-of, builtin shadowing.
+    js_diff = [
+        "let x = 1;\n{ let x = 2; console.log(x); }\n"
+        "console.log(x);\n",
+        "let i = 99;\nfor (let i = 0; i < 2; i++) {\n"
+        "  console.log(i);\n}\nconsole.log(i);\n",
+        "console.log(2 ** 3 ** 2, (-2) ** 2);\n",
+        "console.log(-0, 0 / -1, Math.round(-0.5));\n"
+        "let z = 0;\nconsole.log(-z, 1 / -z);\n",
+        "let c = 0;\nfunction f() { c += 1; return 2.5; }\n"
+        "console.log(Number.isInteger(f()), c);\n",
+        "const xs = [1, 2];\nconst ys = xs;\n"
+        "for (const x of xs) {\n  ys.push(9);\n"
+        "  console.log(x);\n  if (xs.length > 4) { break; }\n}\n"
+        "console.log(xs.length);\n",
+        "let xs = [1, 2, 3];\nfor (const x of xs) {\n"
+        "  xs = [9];\n  console.log(x);\n}\n"
+        "console.log(xs.length);\n",
+        "const xs = [];\nfunction f() { return xs.length; }\n"
+        "console.log(f());\nxs.push(1);\nconsole.log(f());\n",
+        "function parseInt(s) { return 99; }\n"
+        "console.log(parseInt(\"42\"));\n",
+        "console.log(\"abc\".charCodeAt(9), "
+        "parseFloat(\"Infinity\"));\n",
+        "console.log(Math.min(0 / 0, 1), Math.min(3, 1.5), "
+        "Math.max(-0, 0));\n",
+        "function f() {\n  return\n  5;\n}\nf();\n"
+        "console.log(1);\n",
+        "let x = 1.0;\nconsole.log(x === 1, x !== 2);\n",
+        "function get() { return 1; }\nconsole.log(get());\n",
+    ]
+    for code in js_diff:
+        diff = tool("differential_test",
+                    {"language": "javascript", "code": code})
+        assert diff["identical"], (code, diff)
+    print("PASS js adversarial differential")
+
+    # JS refusals for the silent-mistranslation classes above:
+    # folding/dropping side effects, printf formats, const
+    # reassignment through a function, duplicate declarations,
+    # nested split, float indices, heterogeneous pushes.
+    js_bad = [
+        ("console.log(\"%s %d\", \"a\", 3);\n", "unsupported"),
+        ("let c = 0;\nfunction f() { c += 1; return 1; }\n"
+         "console.log(f() === \"a\", c);\n", "unsupported"),
+        ("let c = 0;\nfunction f() { c += 1; return 0; }\n"
+         "const xs = [10];\nxs[f()] += 5;\n", "unsupported"),
+        ("const xs = [1];\nfunction f() { xs = [3]; "
+         "return xs[0]; }\nconsole.log(f());\n", "const-reassign"),
+        ("function f() { let x = 1; let x = 2; return x; }\n"
+         "console.log(f());\n", "syntax"),
+        ("return 5;\n", "syntax"),
+        ("break;\n", "syntax"),
+        ("const a = \"\".split(\",\")[0].split(\",\");\n"
+         "console.log(a.length);\n", "unsupported"),
+        ("let console = 5;\nconsole.log(console);\n",
+         "unsupported-method"),
+        ("console.log(\"\\u00e9\".length);\n", "unsupported"),
+        ("const xs = [1, 2];\nconsole.log(xs[1.5]);\n",
+         "ambiguous-type"),
+        ("const xs = [1];\nxs.push(\"a\");\n", "ambiguous-type"),
+        ("const p = \"\".split(\",\");\nlet n = p.length;\n"
+         "console.log(n);\n", "unsupported"),
+        ("console.log(-2 ** 2);\n", "syntax"),
+        ("if (true) let x = 1;\n", "syntax"),
+        ("let c = 0;\nfunction f() { c += 1; return 3; }\n"
+         "console.log(f() ** 3, c);\n", "unsupported"),
+    ]
+    for code, want_code in js_bad:
+        r = tool("convert_library",
+                 {"language": "javascript", "code": code})
+        assert not r["ok"], (code, r)
+        codes = [d["code"] for d in r["diagnostics"]]
+        assert want_code in codes, (code, want_code, r)
+    print("PASS js adversarial refusals")
+
     # Go samples: convert + run against pinned expected output.
     # No Go toolchain is assumed; differential_test must then
     # report runtime-unavailable instead of faking a pass.
