@@ -18,6 +18,7 @@ let mut nline = [0]
 let mut ncol = [0]
 
 let mut parse_depth = 0
+let mut bracket_depth = 0
 
 // Name of the source being lexed, for diagnostics. A driver
 // whose first argument is not the file (the native CLI's
@@ -148,36 +149,140 @@ fn is_single_op(c: int) -> bool {
 // diagnostics quoting a token) may carry raw control bytes --
 // a string literal can hold ESC, BEL, CR and friends, which a
 // terminal would obey (OSC 52 clipboard writes included).
-// Escape C0 controls and DEL as \xNN at display time only,
-// exactly like the seed's print_escaped; bytes >= 0x80 pass
-// through so UTF-8 string contents stay readable.
+// Escape at display time only with the same \xNN scheme
+// as esc_path below (controls, DEL, backslash, C1, bidi
+// and invalid UTF-8 escaped; ordinary UTF-8 readable).
 fn esc(s: string) -> string {
-    // Most text has nothing to escape; hand it back as-is
-    // instead of rebuilding it byte by byte.
+    return esc_path(s)
+}
+
+// Paths shown to the user come from argv or program strings and
+// may carry terminal escapes, newlines, C1 controls, bidi
+// overrides, or invalid UTF-8. Render them display-safe: plain
+// printable ASCII and valid UTF-8 for ordinary codepoints pass
+// through byte for byte; everything else (controls, DEL,
+// backslash, invalid bytes, format/bidi/noncharacter codepoints)
+// becomes \xNN per byte, so the output is one line, injective,
+// and identical in the seed, the mirrors, and the runtime.
+fn path_cp_denied(cp: int) -> bool {
+    if cp % 65536 >= 65534 { return true }
+    if cp >= 128 && cp <= 159 { return true }
+    if cp == 173 { return true }
+    if cp == 847 { return true }
+    if cp == 1564 { return true }
+    if cp >= 4447 && cp <= 4448 { return true }
+    if cp >= 6068 && cp <= 6069 { return true }
+    if cp >= 6155 && cp <= 6159 { return true }
+    if cp >= 8203 && cp <= 8207 { return true }
+    if cp >= 8232 && cp <= 8238 { return true }
+    if cp >= 8288 && cp <= 8303 { return true }
+    if cp == 10240 { return true }
+    if cp == 12644 { return true }
+    if cp == 65440 { return true }
+    if cp == 65279 { return true }
+    if cp >= 64976 && cp <= 65007 { return true }
+    if cp >= 65529 && cp <= 65531 { return true }
+    if cp >= 113824 && cp <= 113827 { return true }
+    if cp >= 119155 && cp <= 119162 { return true }
+    if cp == 917505 { return true }
+    if cp >= 917536 && cp <= 917631 { return true }
+    return false
+}
+fn hex_byte(c: int) -> string {
+    let hex = "0123456789abcdef"
+    return "\\x" + slice(hex, c / 16, c / 16 + 1) +
+           slice(hex, c % 16, c % 16 + 1)
+}
+
+fn esc_path(s: string) -> string {
+    let mut parts = split("", ",")
     let n = len(s)
     let mut i = 0
-    while i < n {
-        let c = byte_at(s, i)
-        if c < 32 || c == 127 { break }
-        i += 1
-    }
-    if i == n { return s }
-    // Keep the clean runs as slices and join once at the end.
-    // Appending a byte at a time copies the whole prefix on
-    // every step, which turned a long literal into an OOM.
-    let hex = "0123456789abcdef"
-    let mut parts = split("", ",")
     let mut start = 0
     while i < n {
         let c = byte_at(s, i)
-        if c < 32 || c == 127 {
+        if c >= 32 && c <= 126 && c != 92 {
+            i += 1
+            continue
+        }
+        if c < 128 {
             if i > start { push(parts, slice(s, start, i)) }
-            push(parts, "\\x" + slice(hex, c / 16, c / 16 + 1) +
-                        slice(hex, c % 16, c % 16 + 1))
+            push(parts, hex_byte(c))
             i += 1
             start = i
-        } else {
+            continue
+        }
+        let mut seq = 0
+        let mut lo2 = 128
+        let mut hi2 = 191
+        let mut cp = 0
+        if c >= 194 && c <= 223 {
+            seq = 2
+            cp = c % 32
+        } else if c == 224 {
+            seq = 3
+            lo2 = 160
+            cp = c % 16
+        } else if c >= 225 && c <= 236 {
+            seq = 3
+            cp = c % 16
+        } else if c == 237 {
+            seq = 3
+            hi2 = 159
+            cp = c % 16
+        } else if c >= 238 && c <= 239 {
+            seq = 3
+            cp = c % 16
+        } else if c == 240 {
+            seq = 4
+            lo2 = 144
+            cp = c % 8
+        } else if c >= 241 && c <= 243 {
+            seq = 4
+            cp = c % 8
+        } else if c == 244 {
+            seq = 4
+            hi2 = 143
+            cp = c % 8
+        }
+        if seq == 0 {
+            if i > start { push(parts, slice(s, start, i)) }
+            push(parts, hex_byte(c))
             i += 1
+            start = i
+            continue
+        }
+        let mut ok = i + seq <= n && byte_at(s, i + 1) >= lo2 &&
+                     byte_at(s, i + 1) <= hi2
+        let mut k = 2
+        while ok && k < seq {
+            let b = byte_at(s, i + k)
+            if b < 128 || b > 191 { ok = false }
+            k += 1
+        }
+        if !ok {
+            if i > start { push(parts, slice(s, start, i)) }
+            push(parts, hex_byte(c))
+            i += 1
+            start = i
+            continue
+        }
+        k = 1
+        while k < seq {
+            cp = cp * 64 + byte_at(s, i + k) % 64
+            k += 1
+        }
+        if path_cp_denied(cp) {
+            if i > start { push(parts, slice(s, start, i)) }
+            k = 0
+            while k < seq {
+                push(parts, hex_byte(byte_at(s, i + k)))
+                k += 1
+            }
+            i += seq
+            start = i
+        } else {
+            i += seq
         }
     }
     if start < n { push(parts, slice(s, start, n)) }
@@ -207,11 +312,7 @@ fn lex_all(src: string) {
     while i < n {
         let c = byte_at(src, i)
         if c == 0 {
-            if src_name != "" {
-                eprint("error: NUL byte in " + esc(src_name))
-            } else {
-                eprint("error: NUL byte in " + esc(arg(1)))
-            }
+            eprint("error: NUL byte in " + esc_path(arg(1)))
             exit(1)
         } else if c == 10 {
             i += 1
@@ -413,6 +514,61 @@ fn die(what: string) {
     exit(1)
 }
 
+// Separator discipline: between two items (statements in a
+// block, top-level declarations) a line break or one ';' is
+// required, unless the previous item ends in '}', which
+// delimits itself. Match arms, struct fields and enum
+// variants take ',' or a line break instead. No token spans
+// a counted line (a raw CR inside a string is data), so
+// comparing start lines of the last consumed token and the
+// current token detects a line break exactly.
+fn require_sep() {
+    if is_op(";") {
+        tp += 1
+        return
+    }
+    if is_op("}") || cur_kind() == "EOF" {
+        return
+    }
+    if tline[tp] != tline[tp - 1] {
+        return
+    }
+    if tkind[tp - 1] == "OP" && ttext[tp - 1] == "}" {
+        return
+    }
+    die("newline or ';'")
+}
+
+fn require_comma_sep() {
+    if is_op(",") {
+        tp += 1
+        return
+    }
+    if is_op("}") {
+        return
+    }
+    if tline[tp] != tline[tp - 1] {
+        return
+    }
+    die("',' or newline")
+}
+
+// Greediness guard: at bracket depth 0 a line break ends an
+// expression. A continuation token starting the next line
+// (postfix '(' '[' '.' '?.' '?', a binary operator, an
+// assignment operator) never merges into the expression
+// before it, so 'let x = 1' then '-2' is a binding and a
+// unary statement, 'a' then '(b)' is two statements, and a
+// match arm value stops before a negative-pattern arm.
+// Continuation stays legal where it is unambiguous: after a
+// trailing operator, inside brackets, and in if/while/for
+// conditions and a match scrutinee, which are followed by
+// '{'. Match arm values and lambda bodies reset the depth,
+// so an enclosing bracket cannot re-enable the merge.
+fn continuation_blocked() -> bool {
+    return bracket_depth == 0 && tline[tp] != tline[tp - 1]
+}
+
 fn expect_op(op: string) {
     if !is_op(op) {
         die(op)
@@ -481,15 +637,90 @@ fn dump_check(idx: int, depth: int) {
     }
 }
 
-fn dump(idx: int, depth: int) {
-    if depth == 0 {
-        dump_check(idx, 0)
+// Dump output is budgeted exactly as in the seed: the whole
+// dump stays within dump_budget bytes (ACHE_MAX_DUMP_BYTES,
+// parsed in main), eliding whole subtrees that no longer fit
+// and ending with one marker line. Line lengths are exact, so
+// seed parse, module dump and this mirror agree byte for byte.
+let mut dump_budget = 4194304
+let mut dump_emitted = 0
+let mut dump_elided_nodes = 0
+let mut dump_marker_reserve = 0
+let mut dump_eliding = 0
+let mut dump_bytes_acc = 0
+let mut dump_spaces = ""
+
+fn dump_line_len(idx: int, depth: int) -> int {
+    let mut n = depth * 2 + 1 + len(nkind[idx])
+    if ntext[idx] != "" {
+        n += 1 + len(esc(ntext[idx]))
     }
-    let indent = repeat("  ", depth)
+    if nchild[idx] < 0 {
+        return n + 2
+    }
+    return n + 1
+}
+
+fn dump_count_nodes(idx: int) -> int {
+    let mut n = 1
+    let mut c = nchild[idx]
+    while c >= 0 {
+        n += dump_count_nodes(c)
+        c = nnext[c]
+    }
+    return n
+}
+
+fn dump_measure(idx: int, depth: int) {
+    if dump_bytes_acc > dump_budget {
+        return
+    }
+    dump_bytes_acc += dump_line_len(idx, depth)
+    if nchild[idx] >= 0 {
+        let mut c = nchild[idx]
+        while c >= 0 {
+            dump_measure(c, depth + 1)
+            c = nnext[c]
+        }
+        dump_bytes_acc += depth * 2 + 2
+    }
+}
+
+fn dump_node(idx: int, depth: int, close_reserve: int) {
+    let mut future_close = close_reserve
+    if nchild[idx] >= 0 {
+        future_close += depth * 2 + 2
+    }
+    // Lower-bound check first, as in the seed: exact line
+    // length escapes the text, which elided nodes must not pay.
+    let mut line_lb = depth * 2 + 1 + len(nkind[idx])
+    if ntext[idx] != "" {
+        line_lb += 1 + len(ntext[idx])
+    }
+    if nchild[idx] < 0 {
+        line_lb += 2
+    } else {
+        line_lb += 1
+    }
+    if dump_eliding == 1 &&
+       dump_emitted + line_lb + future_close + dump_marker_reserve >
+           dump_budget {
+        dump_elided_nodes += dump_count_nodes(idx)
+        return
+    }
+    let line = dump_line_len(idx, depth)
+    if dump_eliding == 1 &&
+       dump_emitted + line + future_close + dump_marker_reserve >
+           dump_budget {
+        dump_elided_nodes += dump_count_nodes(idx)
+        return
+    }
+    let indent = slice(dump_spaces, 0, depth * 2)
     let mut head = indent + "(" + nkind[idx]
     if ntext[idx] != "" {
         head += " " + esc(ntext[idx])
     }
+    dump_emitted += line
     if nchild[idx] < 0 {
         print(head + ")")
         return
@@ -497,10 +728,40 @@ fn dump(idx: int, depth: int) {
     print(head)
     let mut c = nchild[idx]
     while c >= 0 {
-        dump(c, depth + 1)
+        dump_node(c, depth + 1, future_close)
         c = nnext[c]
     }
     print(indent + ")")
+    dump_emitted += depth * 2 + 2
+}
+
+fn dump(idx: int, depth: int) {
+    dump_check(idx, depth)
+    if len(dump_spaces) < 1024 {
+        dump_spaces = ""
+        for i in 0..512 {
+            dump_spaces += "  "
+        }
+    }
+    let total = dump_count_nodes(idx)
+    dump_bytes_acc = 0
+    dump_measure(idx, depth)
+    if dump_bytes_acc > dump_budget {
+        dump_eliding = 1
+    } else {
+        dump_eliding = 0
+    }
+    dump_marker_reserve = len("... (dump truncated: " + str(total) +
+        " of " + str(total) + " nodes elided; output budget " +
+        str(dump_budget) + " bytes, raise ACHE_MAX_DUMP_BYTES)") + 1
+    dump_emitted = 0
+    dump_elided_nodes = 0
+    dump_node(idx, depth, 0)
+    if dump_elided_nodes > 0 {
+        print("... (dump truncated: " + str(dump_elided_nodes) +
+            " of " + str(total) + " nodes elided; output budget " +
+            str(dump_budget) + " bytes, raise ACHE_MAX_DUMP_BYTES)")
+    }
 }
 
 // Every recursive parse path counts against one nesting budget,
@@ -544,14 +805,17 @@ fn parse_primary() -> int {
     if is_op("(") {
         depth_enter()
         tp += 1
+        bracket_depth += 1
         let e = parse_expr()
         expect_op(")")
+        bracket_depth -= 1
         parse_depth -= 1
         return e
     }
     if is_op("[") {
         depth_enter()
         tp += 1
+        bracket_depth += 1
         let arr = new_node("array", "")
         if !is_op("]") {
             add_child(arr, parse_expr())
@@ -561,6 +825,7 @@ fn parse_primary() -> int {
             }
         }
         expect_op("]")
+        bracket_depth -= 1
         parse_depth -= 1
         return arr
     }
@@ -568,7 +833,9 @@ fn parse_primary() -> int {
         depth_enter()
         tp += 1
         let node = new_node("match", "")
+        bracket_depth += 1
         add_child(node, parse_expr())
+        bracket_depth -= 1
         expect_op("{")
         while !is_op("}") {
             let arm = new_node("arm", "")
@@ -583,11 +850,12 @@ fn parse_primary() -> int {
                 add_child(arm, parse_postfix())
             }
             expect_op("=>")
+            let saved_depth = bracket_depth
+            bracket_depth = 0
             add_child(arm, parse_expr())
+            bracket_depth = saved_depth
             add_child(node, arm)
-            if is_op(",") {
-                tp += 1
-            }
+            require_comma_sep()
         }
         tp += 1
         parse_depth -= 1
@@ -605,7 +873,10 @@ fn parse_primary() -> int {
             }
         }
         expect_op("|")
+        let saved_depth = bracket_depth
+        bracket_depth = 0
         add_child(lam, parse_expr())
+        bracket_depth = saved_depth
         parse_depth -= 1
         return lam
     }
@@ -616,10 +887,11 @@ fn parse_primary() -> int {
 fn parse_postfix() -> int {
     let mut e = parse_primary()
     let mut done = false
-    while !done {
+    while !done && !continuation_blocked() {
         if is_op("(") {
             depth_enter()
             tp += 1
+            bracket_depth += 1
             let call = new_node("call", "")
             add_child(call, e)
             if !is_op(")") {
@@ -630,6 +902,7 @@ fn parse_postfix() -> int {
                 }
             }
             expect_op(")")
+            bracket_depth -= 1
             parse_depth -= 1
             e = call
         } else if is_op(".") || is_op("?.") {
@@ -649,10 +922,12 @@ fn parse_postfix() -> int {
         } else if is_op("[") {
             depth_enter()
             tp += 1
+            bracket_depth += 1
             let node = new_node("index", "")
             add_child(node, e)
             add_child(node, parse_expr())
             expect_op("]")
+            bracket_depth -= 1
             parse_depth -= 1
             e = node
         } else if is_op("?") {
@@ -773,7 +1048,8 @@ fn parse_level(level: int) -> int {
         return parse_unary()
     }
     let mut e = parse_level(level - 1)
-    while cur_kind() == "OP" && is_bin_op(level, cur_text()) {
+    while cur_kind() == "OP" && is_bin_op(level, cur_text()) &&
+          !continuation_blocked() {
         let op = cur_text()
         tp += 1
         let node = new_node("bin", op)
@@ -787,9 +1063,10 @@ fn parse_level(level: int) -> int {
 
 fn parse_expr() -> int {
     let e = parse_level(10)
-    if is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") ||
-       is_op("%=") || is_op("&=") || is_op("|=") || is_op("^=") || is_op("<<=") ||
-       is_op(">>=") {
+    if !continuation_blocked() &&
+       (is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") ||
+        is_op("%=") || is_op("&=") || is_op("|=") || is_op("^=") || is_op("<<=") ||
+        is_op(">>=")) {
         depth_enter()
         let op = cur_text()
         tp += 1
@@ -873,9 +1150,6 @@ fn parse_let() -> int {
     if annot >= 0 {
         add_child(node, annot)
     }
-    if is_op(";") {
-        tp += 1
-    }
     return node
 }
 
@@ -886,7 +1160,9 @@ fn parse_stmt() -> int {
     if is_kw("if") {
         tp += 1
         let node = new_node("if", "")
+        bracket_depth += 1
         add_child(node, parse_expr())
+        bracket_depth -= 1
         add_child(node, parse_block())
         if is_kw("else") {
             tp += 1
@@ -903,7 +1179,9 @@ fn parse_stmt() -> int {
     if is_kw("while") {
         tp += 1
         let node = new_node("while", "")
+        bracket_depth += 1
         add_child(node, parse_expr())
+        bracket_depth -= 1
         add_child(node, parse_block())
         return node
     }
@@ -917,34 +1195,28 @@ fn parse_stmt() -> int {
         let node = new_node("for", name)
         nline[node] = tline[tp - 2]
         ncol[node] = tcol[tp - 2]
+        bracket_depth += 1
         add_child(node, parse_expr())
+        bracket_depth -= 1
         add_child(node, parse_block())
         return node
     }
     if is_kw("break") {
         tp += 1
-        let node = new_node("break", "")
-        if is_op(";") {
-            tp += 1
-        }
-        return node
+        return new_node("break", "")
     }
     if is_kw("continue") {
         tp += 1
-        let node = new_node("continue", "")
-        if is_op(";") {
-            tp += 1
-        }
-        return node
+        return new_node("continue", "")
     }
     if is_kw("return") {
+        let ret_line = tline[tp]
         tp += 1
         let node = new_node("return", "")
-        if !is_op("}") && !is_op(";") {
+        // the operand must start on the return line: a return
+        // at end of line is bare, never greedy over the break
+        if !is_op("}") && !is_op(";") && cur_kind() != "EOF" && tline[tp] == ret_line {
             add_child(node, parse_expr())
-        }
-        if is_op(";") {
-            tp += 1
         }
         return node
     }
@@ -952,9 +1224,6 @@ fn parse_stmt() -> int {
     nline[node] = tline[tp]
     ncol[node] = tcol[tp]
     add_child(node, parse_expr())
-    if is_op(";") {
-        tp += 1
-    }
     return node
 }
 
@@ -967,6 +1236,7 @@ fn parse_block() -> int {
             die("}")
         }
         add_child(node, parse_stmt())
+        require_sep()
     }
     tp += 1
     parse_depth -= 1
@@ -983,9 +1253,6 @@ fn parse_program() -> int {
             while is_op(",") {
                 tp += 1
                 add_child(node, new_node("ident", expect_ident()))
-            }
-            if is_op(";") {
-                tp += 1
             }
             add_child(prog, node)
         } else if is_kw("fn") {
@@ -1028,9 +1295,7 @@ fn parse_program() -> int {
                 expect_op(":")
                 add_child(field, parse_type_node())
                 add_child(node, field)
-                if is_op(",") {
-                    tp += 1
-                }
+                require_comma_sep()
             }
             tp += 1
             add_child(prog, node)
@@ -1047,9 +1312,7 @@ fn parse_program() -> int {
                     expect_op(")")
                 }
                 add_child(node, variant)
-                if is_op(",") {
-                    tp += 1
-                }
+                require_comma_sep()
             }
             tp += 1
             add_child(prog, node)
@@ -1058,6 +1321,7 @@ fn parse_program() -> int {
         } else {
             die("use, fn, struct, enum or let")
         }
+        require_sep()
     }
     return prog
 }
@@ -1067,6 +1331,61 @@ fn main() {
         eprint("usage: parse <file>")
         exit(2)
     }
-    lex_all(read_file(arg(1)))
+    // Source budget, same as the seed: 4 MiB by default,
+    // ACHE_MAX_SOURCE_BYTES overrides (decimal bytes, at
+    // least 1024, clamped to 16 MiB; malformed is usage).
+    let mut cap = 4194304
+    if env_has("ACHE_MAX_SOURCE_BYTES") {
+        let e = env_get("ACHE_MAX_SOURCE_BYTES")
+        let mut i = 0
+        while i < len(e) && (byte_at(e, i) == 32 || byte_at(e, i) == 9 || byte_at(e, i) == 10 || byte_at(e, i) == 13) { i += 1 }
+        if i < len(e) && byte_at(e, i) == 43 { i += 1 }
+        let mut v = 0
+        let mut digits = 0
+        while i < len(e) && byte_at(e, i) >= 48 && byte_at(e, i) <= 57 {
+            if v < 16777216 {
+                v = v * 10 + byte_at(e, i) - 48
+                if v > 16777216 { v = 16777216 }
+            }
+            digits += 1
+            i += 1
+        }
+        while i < len(e) && (byte_at(e, i) == 32 || byte_at(e, i) == 9 || byte_at(e, i) == 10 || byte_at(e, i) == 13) { i += 1 }
+        if digits == 0 || i != len(e) || v < 1024 {
+            eprint("error: invalid ACHE_MAX_SOURCE_BYTES (want decimal bytes from 1024 to 16777216)")
+            exit(2)
+        }
+        cap = v
+    }
+    // Dump output budget, same grammar and range as the seed:
+    // ACHE_MAX_DUMP_BYTES, at least 1024, clamped to 16 MiB.
+    if env_has("ACHE_MAX_DUMP_BYTES") {
+        let e = env_get("ACHE_MAX_DUMP_BYTES")
+        let mut i = 0
+        while i < len(e) && (byte_at(e, i) == 32 || byte_at(e, i) == 9 || byte_at(e, i) == 10 || byte_at(e, i) == 13) { i += 1 }
+        if i < len(e) && byte_at(e, i) == 43 { i += 1 }
+        let mut v = 0
+        let mut digits = 0
+        while i < len(e) && byte_at(e, i) >= 48 && byte_at(e, i) <= 57 {
+            if v < 16777216 {
+                v = v * 10 + byte_at(e, i) - 48
+                if v > 16777216 { v = 16777216 }
+            }
+            digits += 1
+            i += 1
+        }
+        while i < len(e) && (byte_at(e, i) == 32 || byte_at(e, i) == 9 || byte_at(e, i) == 10 || byte_at(e, i) == 13) { i += 1 }
+        if digits == 0 || i != len(e) || v < 1024 {
+            eprint("error: invalid ACHE_MAX_DUMP_BYTES (want decimal bytes from 1024 to 16777216)")
+            exit(2)
+        }
+        dump_budget = v
+    }
+    let src = read_file(arg(1))
+    if len(src) > cap {
+        eprint(esc_path(arg(1)) + ": source too large (limit " + str(cap) + " bytes)")
+        exit(2)
+    }
+    lex_all(src)
     dump(parse_program(), 0)
 }

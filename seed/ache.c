@@ -42,26 +42,95 @@ static void *xrealloc(void *p, size_t n) {
    diagnostics quoting a token) may carry raw control bytes --
    a string literal can hold ESC, BEL, CR and friends, which a
    terminal would obey (OSC 52 clipboard writes included).
-   Escape C0 controls and DEL as \xNN at display time only;
-   the token text itself is untouched. Bytes >= 0x80 pass
-   through so UTF-8 string contents stay readable. */
-static void print_escaped(FILE *f, const char *s, size_t n) {
-    for (size_t i = 0; i < n; i++) {
+   Escaped at display time only with the path \xNN scheme
+   below; the token text itself is untouched. */
+
+/* Paths shown to the user come from argv or program strings and
+   may carry terminal escapes, newlines, C1 controls, bidi
+   overrides, or invalid UTF-8. Render them display-safe: plain
+   printable ASCII and valid UTF-8 for ordinary codepoints pass
+   through byte for byte; everything else (controls, DEL,
+   backslash, invalid bytes, format/bidi/noncharacter codepoints)
+   becomes \xNN per byte, so the output is one line, injective,
+   and identical in the seed, the mirrors, and the runtime. */
+static int path_cp_denied(long cp) {
+  if ((cp & 0xffff) >= 0xfffe) return 1;
+  if (cp >= 0x80 && cp <= 0x9f) return 1;
+  if (cp == 0xad) return 1;
+  if (cp == 0x34f) return 1;
+  if (cp == 0x61c) return 1;
+  if (cp >= 0x115f && cp <= 0x1160) return 1;
+  if (cp >= 0x17b4 && cp <= 0x17b5) return 1;
+  if (cp >= 0x180b && cp <= 0x180f) return 1;
+  if (cp >= 0x200b && cp <= 0x200f) return 1;
+  if (cp >= 0x2028 && cp <= 0x202e) return 1;
+  if (cp >= 0x2060 && cp <= 0x206f) return 1;
+  if (cp == 0x2800) return 1;
+  if (cp == 0x3164) return 1;
+  if (cp == 0xffa0) return 1;
+  if (cp == 0xfeff) return 1;
+  if (cp >= 0xfdd0 && cp <= 0xfdef) return 1;
+  if (cp >= 0xfff9 && cp <= 0xfffb) return 1;
+  if (cp >= 0x1bca0 && cp <= 0x1bca3) return 1;
+  if (cp >= 0x1d173 && cp <= 0x1d17a) return 1;
+  if (cp == 0xe0001) return 1;
+  if (cp >= 0xe0020 && cp <= 0xe007f) return 1;
+  return 0;
+}
+static void print_escaped_path_n(FILE *f, const char *s, size_t n) {
+    size_t i = 0;
+    while (i < n) {
         unsigned char c = (unsigned char)s[i];
-        if (c < 0x20 || c == 0x7f) fprintf(f, "\\x%02x", c);
-        else fputc(c, f);
+        if (c >= 0x20 && c <= 0x7e && c != 0x5c) {
+            /* Plain runs go out in one fwrite, not a call per
+               byte: dump prints long literals in full. */
+            size_t j = i + 1;
+            while (j < n) {
+                unsigned char d = (unsigned char)s[j];
+                if (d < 0x20 || d > 0x7e || d == 0x5c) break;
+                j++;
+            }
+            fwrite(s + i, 1, j - i, f);
+            i = j;
+            continue;
+        }
+        if (c < 0x80) { fprintf(f, "\\x%02x", c); i++; continue; }
+        int len, lo2, hi2; long cp;
+        if (c >= 0xc2 && c <= 0xdf) { len = 2; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x1f; }
+        else if (c == 0xe0) { len = 3; lo2 = 0xa0; hi2 = 0xbf; cp = c & 0x0f; }
+        else if (c >= 0xe1 && c <= 0xec) { len = 3; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x0f; }
+        else if (c == 0xed) { len = 3; lo2 = 0x80; hi2 = 0x9f; cp = c & 0x0f; }
+        else if (c >= 0xee && c <= 0xef) { len = 3; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x0f; }
+        else if (c == 0xf0) { len = 4; lo2 = 0x90; hi2 = 0xbf; cp = c & 0x07; }
+        else if (c >= 0xf1 && c <= 0xf3) { len = 4; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x07; }
+        else if (c == 0xf4) { len = 4; lo2 = 0x80; hi2 = 0x8f; cp = c & 0x07; }
+        else { fprintf(f, "\\x%02x", c); i++; continue; }
+    int ok = 0;
+    if (i + (size_t)len <= n) {
+      ok = (unsigned char)s[i+1] >= lo2 && (unsigned char)s[i+1] <= hi2;
+      for (int k = 2; ok && k < len; k++)
+        ok = ((unsigned char)s[i+k] & 0xc0) == 0x80;
+    }
+        if (!ok) { fprintf(f, "\\x%02x", c); i++; continue; }
+        for (int k = 1; k < len; k++) cp = (cp << 6) | ((unsigned char)s[i+k] & 0x3f);
+        if (path_cp_denied(cp)) {
+            for (int k = 0; k < len; k++) fprintf(f, "\\x%02x", (unsigned char)s[i+k]);
+        } else {
+            fwrite(s + i, 1, (size_t)len, f);
+        }
+        i += (size_t)len;
     }
 }
-/* Paths from argv get the same treatment wherever an error or the
-   pack summary quotes one: a file name can carry ESC/BEL/CR just
-   like a string literal can. perror would print it raw, so spell
-   out its "<path>: <strerror>" shape with the path escaped. */
-static void print_escaped_str(FILE *f, const char *s) {
-    print_escaped(f, s, strlen(s));
+static void print_escaped_path(FILE *f, const char *s) {
+    print_escaped_path_n(f, s, strlen(s));
 }
-static void perror_escaped(const char *path) {
+/* Token/name text uses the same scheme as paths. */
+static void print_escaped(FILE *f, const char *s, size_t n) {
+    print_escaped_path_n(f, s, n);
+}
+static void report_path_error(const char *path) {
     int e = errno;
-    print_escaped_str(stderr, path);
+    print_escaped_path(stderr, path);
     fprintf(stderr, ": %s\n", strerror(e));
 }
 
@@ -187,7 +256,7 @@ static void lex_all(void) {
     if (srclen >= 3 && (unsigned char)src[0]==0xEF &&
         (unsigned char)src[1]==0xBB && (unsigned char)src[2]==0xBF) pos = 3;
     if (memchr(src + pos, 0, srclen - pos)) {
-        fprintf(stderr, "error: NUL byte in "); print_escaped_str(stderr, src_path); fprintf(stderr, "\n"); exit(1);
+        fprintf(stderr, "error: NUL byte in "); print_escaped_path(stderr, src_path); fprintf(stderr, "\n"); exit(1);
     }
     if (!toks) {
         size_t est = srclen / 4 + 256;
@@ -416,17 +485,154 @@ static void dump_check(int idx, int depth) {
     for (int c = nodes[idx].child; c >= 0; c = nodes[c].next)
         dump_check(c, depth + 1);
 }
-static void dump(int idx, int depth) {
-    if (depth == 0) dump_check(idx, 0);
+/* Dump output is budgeted: indent at depth 512 and interned
+   text reprinted per referencing node amplify a small input
+   into gigabytes (a crafted module, far worse). The whole
+   dump -- indent, escaped text, closing lines and the elision
+   marker -- stays within dump_budget bytes (ACHE_MAX_DUMP_BYTES,
+   parsed in main for the parse and dump commands only). A tree
+   whose dump fits prints in full, byte for byte as before; a
+   larger one elides whole subtrees that no longer fit and ends
+   with one marker line naming the elided count. Elision is
+   decided from exact line lengths, so the seed, the parse
+   mirror and module dump agree byte for byte. */
+static size_t dump_budget = 4194304;
+static uint64_t dump_emitted;
+static int dump_elided_nodes;
+static size_t dump_marker_reserve;
+static int dump_eliding;
+/* Escaped length under the print_escaped scheme, counted
+   without printing. Must agree with print_escaped_path_n. */
+static uint64_t escaped_len(const char *s, size_t n) {
+    uint64_t out = 0;
+    size_t i = 0;
+    while (i < n) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 0x20 && c <= 0x7e && c != 0x5c) { out++; i++; continue; }
+        if (c < 0x80) { out += 4; i++; continue; }
+        int len, lo2, hi2; long cp;
+        if (c >= 0xc2 && c <= 0xdf) { len = 2; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x1f; }
+        else if (c == 0xe0) { len = 3; lo2 = 0xa0; hi2 = 0xbf; cp = c & 0x0f; }
+        else if (c >= 0xe1 && c <= 0xec) { len = 3; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x0f; }
+        else if (c == 0xed) { len = 3; lo2 = 0x80; hi2 = 0x9f; cp = c & 0x0f; }
+        else if (c >= 0xee && c <= 0xef) { len = 3; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x0f; }
+        else if (c == 0xf0) { len = 4; lo2 = 0x90; hi2 = 0xbf; cp = c & 0x07; }
+        else if (c >= 0xf1 && c <= 0xf3) { len = 4; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x07; }
+        else if (c == 0xf4) { len = 4; lo2 = 0x80; hi2 = 0x8f; cp = c & 0x07; }
+        else { out += 4; i++; continue; }
+    int ok = 0;
+    if (i + (size_t)len <= n) {
+      ok = (unsigned char)s[i+1] >= lo2 && (unsigned char)s[i+1] <= hi2;
+      for (int k = 2; ok && k < len; k++)
+        ok = ((unsigned char)s[i+k] & 0xc0) == 0x80;
+    }
+        if (!ok) { out += 4; i++; continue; }
+        for (int k = 1; k < len; k++) cp = (cp << 6) | ((unsigned char)s[i+k] & 0x3f);
+        out += path_cp_denied(cp) ? (uint64_t)4 * (uint64_t)len
+                                   : (uint64_t)len;
+        i += (size_t)len;
+    }
+    return out;
+}
+static uint64_t dump_line_len(int idx, int depth) {
     Node *nd = &nodes[idx];
-    for (int i=0;i<depth;i++) printf("  ");
+    uint64_t n = (uint64_t)depth * 2 + 1 + strlen(node_names[nd->kind]);
+    if (nd->n) n += 1 + escaped_len(nd->s, nd->n);
+    return n + (nd->child < 0 ? 2 : 1);
+}
+static int dump_count_nodes(int idx) {
+    int n = 1;
+    for (int c = nodes[idx].child; c >= 0; c = nodes[c].next)
+        n += dump_count_nodes(c);
+    return n;
+}
+/* Exact dump size, saturating just past the budget: counting
+   stops once the tree is known not to fit, so a repeated long
+   literal is scanned only until the budget is crossed. */
+static uint64_t dump_bytes_acc;
+static void dump_measure(int idx, int depth) {
+    if (dump_bytes_acc > dump_budget) return;
+    dump_bytes_acc += dump_line_len(idx, depth);
+    if (nodes[idx].child >= 0) {
+        for (int c = nodes[idx].child; c >= 0; c = nodes[c].next)
+            dump_measure(c, depth + 1);
+        dump_bytes_acc += (uint64_t)depth * 2 + 2;
+    }
+}
+static void dump_indent(int depth) {
+    /* One fwrite per indent, not one printf per level: a broad
+       tree at the depth cap otherwise spends billions of calls
+       printing spaces. */
+    static const char spaces[] =
+        "                                                                "
+        "                                                                "
+        "                                                                "
+        "                                                                ";
+    for (int i = depth * 2; i > 0; i -= (int)sizeof(spaces) - 1)
+        fwrite(spaces, 1,
+               i < (int)sizeof(spaces) - 1 ? (size_t)i
+                                           : sizeof(spaces) - 1,
+               stdout);
+}
+/* close_reserve is the bytes the ancestors' closing lines
+   still owe; a node prints only if its line, those closings
+   and the elision marker all fit the budget. */
+static void dump_node(int idx, int depth, uint64_t close_reserve) {
+    if (ferror(stdout)) return;
+    Node *nd = &nodes[idx];
+    uint64_t future_close = close_reserve +
+        (nd->child >= 0 ? (uint64_t)depth * 2 + 2 : 0);
+    /* Lower-bound check first: exact line length scans the
+       escaped text, and doing that for every elided reference
+       to one long interned literal is the quadratic cost the
+       budget exists to stop. */
+    uint64_t line_lb = (uint64_t)depth * 2 + 1 +
+        strlen(node_names[nd->kind]) + (nd->n ? 1 + nd->n : 0) +
+        (nd->child < 0 ? 2 : 1);
+    if (dump_eliding &&
+        dump_emitted + line_lb + future_close + dump_marker_reserve >
+            dump_budget) {
+        dump_elided_nodes += dump_count_nodes(idx);
+        return;
+    }
+    uint64_t line = dump_line_len(idx, depth);
+    if (dump_eliding &&
+        dump_emitted + line + future_close + dump_marker_reserve >
+            dump_budget) {
+        dump_elided_nodes += dump_count_nodes(idx);
+        return;
+    }
+    dump_indent(depth);
     printf("(%s", node_names[nd->kind]);
     if (nd->n) { printf(" "); print_escaped(stdout, nd->s, nd->n); }
+    dump_emitted += line;
     if (nd->child < 0) { printf(")\n"); return; }
     printf("\n");
-    for (int c = nd->child; c >= 0; c = nodes[c].next) dump(c, depth+1);
-    for (int i=0;i<depth;i++) printf("  ");
+    for (int c = nodes[idx].child; c >= 0; c = nodes[c].next)
+        dump_node(c, depth + 1, future_close);
+    dump_indent(depth);
     printf(")\n");
+    dump_emitted += (uint64_t)depth * 2 + 2;
+}
+static void dump(int idx, int depth) {
+    dump_check(idx, depth);
+    int total = dump_count_nodes(idx);
+    dump_bytes_acc = 0;
+    dump_measure(idx, depth);
+    dump_eliding = dump_bytes_acc > dump_budget;
+    /* Reserve the marker at its widest (elided = total), so
+       the printed marker never pushes past the budget. */
+    dump_marker_reserve = (size_t)snprintf(0, 0,
+        "... (dump truncated: %d of %d nodes elided; "
+        "output budget %zu bytes, raise ACHE_MAX_DUMP_BYTES)\n",
+        total, total, dump_budget);
+    dump_emitted = 0;
+    dump_elided_nodes = 0;
+    dump_node(idx, depth, 0);
+    if (dump_elided_nodes > 0 && !ferror(stdout))
+        printf("... (dump truncated: %d of %d nodes elided; "
+               "output budget %zu bytes, raise ACHE_MAX_DUMP_BYTES)\n",
+               dump_elided_nodes, total, dump_budget);
 }
 
 /* ---------- parser: recursive descent ---------- */
@@ -449,6 +655,26 @@ static void die(const char *what) {
     exit(1);
 }
 static void expect_op(const char *op) { if (!is_op(op)) die(op); tp++; }
+/* Separator discipline: between two items (statements in a block,
+   top-level declarations) a line break or one ';' is required,
+   unless the previous item ends in '}', which delimits itself.
+   Match arms, struct fields and enum variants take ',' or a line
+   break instead. No token spans a counted line (a raw CR inside a
+   string is data), so comparing start lines of the last consumed
+   token and the current token detects a line break exactly. */
+static void require_sep(void) {
+    if (is_op(";")) { tp++; return; }
+    if (is_op("}") || cur()->kind == T_EOF) return;
+    if (cur()->line != toks[tp-1].line) return;
+    if (toks[tp-1].kind == T_OP && toks[tp-1].n == 1 && toks[tp-1].s[0] == '}') return;
+    die("newline or ';'");
+}
+static void require_comma_sep(void) {
+    if (is_op(",")) { tp++; return; }
+    if (is_op("}")) return;
+    if (cur()->line != toks[tp-1].line) return;
+    die("',' or newline");
+}
 static Token *expect_ident(void) { if (cur()->kind != T_IDENT) die("identifier"); return &toks[tp++]; }
 
 static int parse_expr(void);
@@ -456,6 +682,7 @@ static int parse_block(void);
 static int parse_postfix(void);
 
 static int parse_depth;
+static int bracket_depth;
 /* Every recursive parse path counts against one nesting budget:
    an unguarded construct (call arguments, array literals, match,
    lambda, index, assignment, else-if) recurses until the C stack
@@ -463,6 +690,21 @@ static int parse_depth;
    decrement again, so only true nesting is bounded. */
 static void depth_enter(void) {
     if (++parse_depth > 256) { fprintf(stderr, "error: nesting too deep\n"); exit(1); }
+}
+/* Greediness guard: at bracket depth 0 a line break ends an
+   expression. A continuation token starting the next line
+   (postfix '(' '[' '.' '?.' '?', a binary operator, an
+   assignment operator) never merges into the expression
+   before it, so 'let x = 1' then '-2' is a binding and a
+   unary statement, 'a' then '(b)' is two statements, and a
+   match arm value stops before a negative-pattern arm.
+   Continuation stays legal where it is unambiguous: after a
+   trailing operator, inside brackets, and in if/while/for
+   conditions and a match scrutinee, which are followed by
+   '{'. Match arm values and lambda bodies reset the depth,
+   so an enclosing bracket cannot re-enable the merge. */
+static int continuation_blocked(void) {
+    return bracket_depth == 0 && tp > 0 && cur()->line != toks[tp-1].line;
 }
 static int parse_primary(void) {
     Token *t = cur();
@@ -474,19 +716,20 @@ static int parse_primary(void) {
     if (is_kw("nil")) { tp++; return new_node(N_NIL, t->s, t->n); }
     if (is_op("(")) {
         depth_enter();
-        tp++; int e = parse_expr(); expect_op(")"); parse_depth--; return e;
+        tp++; bracket_depth++; int e = parse_expr(); expect_op(")");
+        bracket_depth--; parse_depth--; return e;
     }
     if (is_op("[")) {
         depth_enter();
-        tp++; int arr = new_node(N_ARRAY, 0, 0);
+        tp++; bracket_depth++; int arr = new_node(N_ARRAY, 0, 0);
         if (!is_op("]")) { add_child(arr, parse_expr());
             while (is_op(",")) { tp++; add_child(arr, parse_expr()); } }
-        expect_op("]"); parse_depth--; return arr;
+        expect_op("]"); bracket_depth--; parse_depth--; return arr;
     }
     if (is_kw("match")) {
         depth_enter();
         tp++; int node = new_node(N_MATCH, 0, 0);
-        add_child(node, parse_expr());
+        bracket_depth++; add_child(node, parse_expr()); bracket_depth--;
         expect_op("{");
         while (!is_op("}")) {
             int arm = new_node(N_ARM, 0, 0);
@@ -498,9 +741,10 @@ static int parse_primary(void) {
                 add_child(arm, pat);
             } else add_child(arm, parse_postfix()); /* pattern */
             expect_op("=>");
-            add_child(arm, parse_expr());
+            { int saved_depth = bracket_depth; bracket_depth = 0;
+              add_child(arm, parse_expr()); bracket_depth = saved_depth; }
             add_child(node, arm);
-            if (is_op(",")) tp++;
+            require_comma_sep();
         }
         tp++; parse_depth--; return node;
     }
@@ -512,7 +756,8 @@ static int parse_primary(void) {
             while (is_op(",")) { tp++; p = expect_ident();
                 add_child(lam, new_node(N_PARAM, p->s, p->n)); } }
         expect_op("|");
-        add_child(lam, parse_expr());
+        { int saved_depth = bracket_depth; bracket_depth = 0;
+          add_child(lam, parse_expr()); bracket_depth = saved_depth; }
         parse_depth--; return lam;
     }
     die("expression"); return -1;
@@ -520,12 +765,13 @@ static int parse_primary(void) {
 static int parse_postfix(void) {
     int e = parse_primary();
     for (;;) {
+        if (continuation_blocked()) break;
         if (is_op("(")) {
             depth_enter();
-            tp++; int call = new_node(N_CALL, 0, 0); add_child(call, e);
+            tp++; bracket_depth++; int call = new_node(N_CALL, 0, 0); add_child(call, e);
             if (!is_op(")")) { add_child(call, parse_expr());
                 while (is_op(",")) { tp++; add_child(call, parse_expr()); } }
-            expect_op(")"); parse_depth--; e = call;
+            expect_op(")"); bracket_depth--; parse_depth--; e = call;
         } else if (is_op(".") || is_op("?.")) {
             int opt = is_op("?."); tp++;
             Token *f = expect_ident();
@@ -536,9 +782,9 @@ static int parse_postfix(void) {
             add_child(node, e); e = node;
         } else if (is_op("[")) {
             depth_enter();
-            tp++; int node = new_node(N_INDEX, 0, 0);
+            tp++; bracket_depth++; int node = new_node(N_INDEX, 0, 0);
             add_child(node, e); add_child(node, parse_expr());
-            expect_op("]"); parse_depth--; e = node;
+            expect_op("]"); bracket_depth--; parse_depth--; e = node;
         } else if (is_op("?")) {
             tp++; int node = new_node(N_TRY, "?", 1); add_child(node, e); e = node;
         } else break;
@@ -557,6 +803,7 @@ static int parse_unary(void) {
 static int bin_level(int (*next)(void), const char **ops) {
     int e = next();
     for (;;) {
+        if (continuation_blocked()) return e;
         int hit = 0;
         for (int i=0; ops[i]; i++) if (is_op(ops[i])) {
             Token *t = cur(); tp++;
@@ -580,8 +827,10 @@ static int parse_and(void)   { const char *o[]={"&&",0}; return bin_level(parse_
 static int parse_or(void)    { const char *o[]={"||",0}; return bin_level(parse_and, o); }
 static int parse_expr(void) {
     int e = parse_or();
-    if (is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") ||
-        is_op("%=") || is_op("&=") || is_op("|=") || is_op("^=") || is_op("<<=") || is_op(">>=")) {
+    if (!continuation_blocked() &&
+        (is_op("=") || is_op("+=") || is_op("-=") || is_op("*=") || is_op("/=") ||
+         is_op("%=") || is_op("&=") || is_op("|=") || is_op("^=") || is_op("<<=") ||
+         is_op(">>="))) {
         depth_enter();
         Token *t = cur(); tp++;
         int node = new_node(N_BIN, t->s, t->n);
@@ -648,14 +897,14 @@ static int parse_let(void) {
     int annot = parse_annotation();
     expect_op("="); add_child(node, parse_expr());
     if (annot >= 0) add_child(node, annot);
-    if (is_op(";")) tp++;
     return node;
 }
 static int parse_stmt(void) {
     if (is_kw("let")) return parse_let();
     if (is_kw("if")) {
         tp++; int node = new_node(N_IF, 0, 0);
-        add_child(node, parse_expr()); add_child(node, parse_block());
+        bracket_depth++; add_child(node, parse_expr()); bracket_depth--;
+        add_child(node, parse_block());
         if (is_kw("else")) { tp++;
             if (is_kw("if")) { depth_enter(); add_child(node, parse_stmt()); parse_depth--; }
             else add_child(node, parse_block()); }
@@ -663,7 +912,8 @@ static int parse_stmt(void) {
     }
     if (is_kw("while")) {
         tp++; int node = new_node(N_WHILE, 0, 0);
-        add_child(node, parse_expr()); add_child(node, parse_block());
+        bracket_depth++; add_child(node, parse_expr()); bracket_depth--;
+        add_child(node, parse_block());
         return node;
     }
     if (is_kw("for")) {
@@ -672,29 +922,25 @@ static int parse_stmt(void) {
         tp++;
         int node = new_node(N_FOR, name->s, name->n);
         nodes[node].line = name->line; nodes[node].col = name->col;
-        add_child(node, parse_expr()); add_child(node, parse_block());
+        bracket_depth++; add_child(node, parse_expr()); bracket_depth--;
+        add_child(node, parse_block());
         return node;
     }
-    if (is_kw("break")) {
-        tp++; int node = new_node(N_BREAK, 0, 0);
-        if (is_op(";")) tp++;
-        return node;
-    }
-    if (is_kw("continue")) {
-        tp++; int node = new_node(N_CONTINUE, 0, 0);
-        if (is_op(";")) tp++;
-        return node;
-    }
+    if (is_kw("break")) { tp++; return new_node(N_BREAK, 0, 0); }
+    if (is_kw("continue")) { tp++; return new_node(N_CONTINUE, 0, 0); }
     if (is_kw("return")) {
+        int ret_line = cur()->line;
         tp++; int node = new_node(N_RETURN, 0, 0);
-        if (!is_op("}") && !is_op(";")) add_child(node, parse_expr());
-        if (is_op(";")) tp++;
+        /* the operand must start on the return line: a return at
+           end of line is bare, never greedy over the break */
+        if (!is_op("}") && !is_op(";") && cur()->kind != T_EOF &&
+            cur()->line == ret_line)
+            add_child(node, parse_expr());
         return node;
     }
     int node = new_node(N_EXPR, 0, 0);
     nodes[node].line = cur()->line; nodes[node].col = cur()->col;
     add_child(node, parse_expr());
-    if (is_op(";")) tp++;
     return node;
 }
 static int parse_block(void) {
@@ -704,6 +950,7 @@ static int parse_block(void) {
     while (!is_op("}")) {
         if (cur()->kind == T_EOF) die("}");
         add_child(node, parse_stmt());
+        require_sep();
     }
     tp++; parse_depth--; return node;
 }
@@ -715,7 +962,6 @@ static int parse_program(void) {
             Token *m = expect_ident(); add_child(node, new_node(N_IDENT, m->s, m->n));
             while (is_op(",")) { tp++; m = expect_ident();
                 add_child(node, new_node(N_IDENT, m->s, m->n)); }
-            if (is_op(";")) tp++;
             add_child(prog, node);
         } else if (is_kw("fn")) {
             tp++; Token *name = expect_ident();
@@ -751,7 +997,7 @@ static int parse_program(void) {
                 expect_op(":");
                 add_child(field, parse_type_node());
                 add_child(node, field);
-                if (is_op(",")) tp++;
+                require_comma_sep();
             }
             tp++; add_child(prog, node);
         } else if (is_kw("enum")) {
@@ -765,12 +1011,13 @@ static int parse_program(void) {
                     add_child(var, parse_type_node());
                     expect_op(")"); }
                 add_child(node, var);
-                if (is_op(",")) tp++;
+                require_comma_sep();
             }
             tp++; add_child(prog, node);
         } else if (is_kw("let")) {
             add_child(prog, parse_let());
         } else die("use, fn, struct, enum or let");
+        require_sep();
     }
     return prog;
 }
@@ -1291,7 +1538,11 @@ static int infer_compute(int idx) {
             /* Owner type from the base expression as a whole (variable,
                constructor, function call, nested field, match): picking
                the first same-named field of any struct miscompiles. A
-               local may shadow an enum name. */
+               local may shadow an enum name: in value position
+               (bare name, field access) the local wins, while
+               qualified-variant position (payload constructor,
+               match pattern) can only denote a variant, so the
+               enum name wins there. */
             if (nodes[nd->child].kind == N_IDENT &&
                 is_enum(nodes[nd->child].s, nodes[nd->child].n) &&
                 lookup_mutable(nodes[nd->child].s, nodes[nd->child].n) < 0)
@@ -1476,6 +1727,10 @@ static void check_same_type_name(int expr, const char *want, size_t want_n,
 static int gen_name_seq;
 static int gen_in_main;
 static int gen_snap_depth;
+/* Set for a non-void function body: gen_block ends it with a
+   trap, so falling off the end can never return garbage even
+   if the definite-return analysis and codegen drift apart. */
+static int gen_trap_end;
 static int shadow_id(const char *name, size_t n) {
     if (local_find(name, n) >= 0 || global_lookup(name, n) >= 0)
         return ++gen_name_seq;
@@ -2055,6 +2310,23 @@ static void gen_bin(int idx, const char *lt, const char *rt) {
             printf("ache_%s(", nd->s[0]=='<' ? "shl" : "shr");
             gen_operand(a, lt); printf(", "); gen_operand(b, rt); printf(")");
         }
+    } else if (nd->n==1 && nd->s[0]=='=') {
+        /* Simple ident/field assignment stages the right side
+           into a typed temporary before storing: the bare C
+           form (x = (x = 42)) is two unsequenced stores to the
+           same object, which gcc rejects as undefined. */
+        int ty = infer(a);
+        printf("({ ");
+        if (ty == TY_STRUCT || ty == TY_ENUM) {
+            size_t tnn = 0;
+            const char *tn = expr_type_name(a, &tnn);
+            if (!tn) cg_die("assignment target without known type", idx);
+            printf("ache_u_%.*s _v = ", (int)tnn, tn);
+        } else {
+            printf("%s _v = ", c_type(ty));
+        }
+        gen_operand(b, rt);
+        printf("; "); gen_operand(a, lt); printf(" = _v; _v; })");
     } else {
         printf("("); gen_operand(a, lt);
         printf(" %.*s ", (int)nd->n, nd->s); gen_operand(b, rt); printf(")");
@@ -2135,12 +2407,22 @@ static void gen_expr(int idx) {
                bytes in Ache but C would rewrite it, or warn it
                into a -Werror failure; break it with the \?
                escape between the two question marks, which
-               keeps the value byte for byte. Escape sequences
+               keeps the value byte for byte. Bytes outside
+               printable ASCII (controls, DEL, and every byte
+               of a UTF-8 or invalid sequence) go out as
+               three-digit octal escapes: raw, they trip
+               -Werror=bidi-chars for bidi controls and make
+               the C source encoding-dependent; three digits
+               always, so a following digit character can
+               never be absorbed into the escape. Escape
+               sequences
                in the token are two ordinary bytes here and pass
                through untouched. */
             size_t i;
             for (i = 0; i < nd->n; i++) {
-                if (nd->s[i] == '\r') printf("\\r");
+                unsigned char b = (unsigned char)nd->s[i];
+                if (b == '\r') printf("\\r");
+                else if (b < 0x20 || b >= 0x7f) printf("\\%03o", b);
                 else if (nd->s[i] == '?' && i + 2 < nd->n &&
                          nd->s[i+1] == '?' &&
                          strchr("=/'()!<>-", nd->s[i+2])) {
@@ -2824,8 +3106,12 @@ static void gen_stmt(int idx) {
 }
 static void gen_block(int idx) {
     int saved = nsyms;
+    int trap_end = gen_trap_end;
+    gen_trap_end = 0;
     printf("{\n");
     for (int c = nodes[idx].child; c >= 0; c = nodes[c].next) gen_stmt(c);
+    if (trap_end)
+        printf("fflush(stdout); fprintf(stderr, \"function finished without returning a value\\n\"); ache_exit(1);\n");
     printf("}\n");
     locals_truncate(saved);
 }
@@ -3066,6 +3352,16 @@ static int expr_aliases_immutable(int idx, const ShadowName *shadow) {
         return 1;
     }
     return 0;
+}
+/* A name that is a global declared at or after the initializer
+   being checked is defined, just not initialized yet; say so
+   instead of calling it undefined. */
+static void die_undefined(const char *s, size_t n) {
+    int gi = sym_index_find(&global_idx, global_syms, nglobal_syms,
+                            0, 0, s, n);
+    if (gi >= globals_visible && gi >= 0)
+        check_die("global used before initialization", s, n);
+    check_die("undefined name", s, n);
 }
 /* Let annotation types: the scalars and the four array types the
    checker actually has. Struct/enum/map annotations wait for the
@@ -3563,8 +3859,8 @@ static char *pattern_key(int pat) {
 }
 /* Open-addressing string set for duplicate match arms: checking
    each arm against every previous arm is quadratic (8000 arms took
-   ~3s), and pattern_key was recomputed for every pair. Keys are
-   kept, not freed: the set owns them for the life of the match. */
+   ~3s), and pattern_key was recomputed for every pair. The set
+   owns its keys; strset_free releases them with the slots. */
 typedef struct { char **slots; int cap, count; } StrSet;
 static uint64_t str_hash(const char *s) {
     return hash_bytes(s, strlen(s));
@@ -3572,7 +3868,7 @@ static uint64_t str_hash(const char *s) {
 /* Returns 1 if key was already present; otherwise inserts it. */
 static int strset_add(StrSet *set, char *key) {
     if ((set->count + 1) * 2 >= set->cap) {
-        int cap = set->cap ? set->cap * 2 : 64;
+        int cap = set->cap ? set->cap * 2 : 8;
         char **slots = calloc(cap, sizeof(char *));
         if (!slots) { fprintf(stderr, "error: out of memory\n"); exit(1); }
         for (int i = 0; i < set->cap; i++) if (set->slots[i]) {
@@ -3589,6 +3885,97 @@ static int strset_add(StrSet *set, char *key) {
     }
     set->slots[j] = key; set->count++;
     return 0;
+}
+static void strset_free(StrSet *set) {
+    for (int i = 0; i < set->cap; i++) free(set->slots[i]);
+    free(set->slots);
+    set->slots = 0; set->cap = set->count = 0;
+}
+/* Identity set over borrowed pointers, for loader validation.
+   Every loaded node text points at its one interned table entry
+   (duplicates in the table are rejected while loading), so equal
+   text is the identical pointer and a duplicate check needs no
+   copy of the text at all. Copying instead let a small module
+   amplify without bound: one long interned name referenced by
+   thousands of declarations was copied and retained per
+   reference. Keys are pairs so a variant arm keys by its two
+   interned names; single names pass b as NULL. Nothing here is
+   owned: idset_free releases only the slots. This set is exact
+   only where pointer identity means text identity -- the loader.
+   Source text must keep using StrSet. */
+typedef struct { const void *a, *b; } IdKey;
+typedef struct { IdKey *slots; int cap, count; } IdSet;
+static uint64_t id_hash(const void *a, const void *b) {
+    uint64_t h = (uint64_t)(uintptr_t)a * 0x9E3779B97F4A7C15ULL;
+    h ^= (uint64_t)(uintptr_t)b * 0xC2B2AE3D27D4EB4FULL;
+    return hash_finish(h ^ hash_seed());
+}
+/* Returns 1 if the pair was already present; otherwise inserts. */
+static int idset_add(IdSet *set, const void *a, const void *b) {
+    if ((set->count + 1) * 2 >= set->cap) {
+        int cap = set->cap ? set->cap * 2 : 8;
+        IdKey *slots = calloc(cap, sizeof(IdKey));
+        if (!slots) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+        for (int i = 0; i < set->cap; i++) if (set->slots[i].a) {
+            size_t j = id_hash(set->slots[i].a, set->slots[i].b) & (cap - 1);
+            while (slots[j].a) j = (j + 1) & (cap - 1);
+            slots[j] = set->slots[i];
+        }
+        free(set->slots); set->slots = slots; set->cap = cap;
+    }
+    size_t j = id_hash(a, b) & (set->cap - 1);
+    while (set->slots[j].a) {
+        if (set->slots[j].a == a && set->slots[j].b == b) return 1;
+        j = (j + 1) & (set->cap - 1);
+    }
+    set->slots[j] = (IdKey){a, b}; set->count++;
+    return 0;
+}
+static int idset_has(IdSet *set, const void *a, const void *b) {
+    if (!set->cap) return 0;
+    size_t j = id_hash(a, b) & (set->cap - 1);
+    while (set->slots[j].a) {
+        if (set->slots[j].a == a && set->slots[j].b == b) return 1;
+        j = (j + 1) & (set->cap - 1);
+    }
+    return 0;
+}
+static void idset_free(IdSet *set) {
+    free(set->slots);
+    set->slots = 0; set->cap = set->count = 0;
+}
+/* Borrowed-key string set with caller-supplied hashes: keys are
+   owned elsewhere (the pattern-key cache below), and a long key
+   is hashed once when cached, not once per match that uses it.
+   Only the slots are freed. */
+typedef struct { char **slots; uint64_t *hashes; int cap, count; } BStrSet;
+static int bstrset_add(BStrSet *set, char *key, uint64_t hash) {
+    if ((set->count + 1) * 2 >= set->cap) {
+        int cap = set->cap ? set->cap * 2 : 8;
+        char **slots = calloc(cap, sizeof(char *));
+        uint64_t *hashes = malloc(cap * sizeof(uint64_t));
+        if (!slots || !hashes) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+        for (int i = 0; i < set->cap; i++) if (set->slots[i]) {
+            size_t j = set->hashes[i] & (cap - 1);
+            while (slots[j]) j = (j + 1) & (cap - 1);
+            slots[j] = set->slots[i]; hashes[j] = set->hashes[i];
+        }
+        free(set->slots); free(set->hashes);
+        set->slots = slots; set->hashes = hashes; set->cap = cap;
+    }
+    size_t j = hash & (set->cap - 1);
+    while (set->slots[j]) {
+        if (set->slots[j] == key ||
+            (set->hashes[j] == hash && !strcmp(set->slots[j], key)))
+            return 1;
+        j = (j + 1) & (set->cap - 1);
+    }
+    set->slots[j] = key; set->hashes[j] = hash; set->count++;
+    return 0;
+}
+static void bstrset_free(BStrSet *set) {
+    free(set->slots); free(set->hashes);
+    set->slots = 0; set->hashes = 0; set->cap = set->count = 0;
 }
 static int check_depth;
 /* An int literal's magnitude must fit lim: INT64_MAX normally,
@@ -3655,8 +4042,10 @@ static void check_expr(int idx) {
                 is_ctor_name(nd->s, nd->n, "Ok") ||
                 is_ctor_name(nd->s, nd->n, "Err"))
                 check_die("constructor needs a payload argument:", nd->s, nd->n);
-            if (lookup_mutable(nd->s, nd->n) < 0)
-                check_die("undefined name", nd->s, nd->n);
+            if (lookup_mutable(nd->s, nd->n) < 0) {
+                check_node = idx;
+                die_undefined(nd->s, nd->n);
+            }
             break;
         case N_UN: {
             if (nd->n == 1 && nd->s[0] == '-' &&
@@ -3732,13 +4121,30 @@ static void check_expr(int idx) {
                 check_expr(nd->child);
                 check_node = idx;
                 int bt = infer(nd->child);
-                if (bt != TY_STRUCT && bt != TY_UNKNOWN)
+                /* A bare variant under a shadowing local is field
+                   access; when that fails, name the shadow instead
+                   of leaving the user to guess why E.A(x) worked. */
+                int shadow_variant =
+                    nodes[nd->child].kind == N_IDENT &&
+                    is_enum(nodes[nd->child].s, nodes[nd->child].n) &&
+                    lookup_mutable(nodes[nd->child].s, nodes[nd->child].n) >= 0 &&
+                    variant_tag(nodes[nd->child].s, nodes[nd->child].n,
+                                nd->s, nd->n) >= 0;
+                if (bt != TY_STRUCT && bt != TY_UNKNOWN) {
+                    if (shadow_variant)
+                        check_die("variant hidden by the local variable named",
+                                  nodes[nd->child].s, nodes[nd->child].n);
                     check_die("field access on non-struct value:", nd->s, nd->n);
+                }
                 size_t on; const char *owner = expr_type_name(nd->child, &on);
                 if (owner &&
                     sym_index_find(&field_idx, field_syms, nfield_syms,
-                                   owner, on, nd->s, nd->n) < 0)
+                                   owner, on, nd->s, nd->n) < 0) {
+                    if (shadow_variant)
+                        check_die("variant hidden by the local variable named",
+                                  nodes[nd->child].s, nodes[nd->child].n);
                     check_die("struct has no field", nd->s, nd->n);
+                }
             }
             break;
         case N_MATCH: {
@@ -3893,6 +4299,7 @@ static void check_expr(int idx) {
                 }
                 locals_truncate(saved);
             }
+            strset_free(&seen);
             check_node = idx;
             if (!narms) check_die("match needs at least one arm in", "match", 5);
             if (!has_wild) {
@@ -3946,7 +4353,7 @@ static void check_expr(int idx) {
                 check_node = a;
                 if (nodes[a].kind == N_IDENT) {
                     int m = lookup_mutable(nodes[a].s, nodes[a].n);
-                    if (m < 0) check_die("undefined name", nodes[a].s, nodes[a].n);
+                    if (m < 0) { check_node = a; die_undefined(nodes[a].s, nodes[a].n); }
                     if (!m) check_die("cannot assign to immutable", nodes[a].s, nodes[a].n);
                 } else if (nodes[a].kind == N_FIELD || nodes[a].kind == N_INDEX) {
                     int base = nodes[a].child;
@@ -3956,7 +4363,7 @@ static void check_expr(int idx) {
                         check_die("invalid assignment target", nd->s, nd->n);
                     check_node = base;
                     int m = lookup_mutable(nodes[base].s, nodes[base].n);
-                    if (m < 0) check_die("undefined name", nodes[base].s, nodes[base].n);
+                    if (m < 0) { check_node = base; die_undefined(nodes[base].s, nodes[base].n); }
                     if (m == 0) check_die("cannot assign through immutable",
                                           nodes[base].s, nodes[base].n);
                     check_expr(a);
@@ -4490,8 +4897,7 @@ static void register_structs(int prog) {
                 exit(1);
             }
         }
-        for (int i = 0; i < members.cap; i++) free(members.slots[i]);
-        free(members.slots);
+        strset_free(&members);
         sym_add(&struct_syms, &nstruct_syms, &struct_syms_cap,
                 nodes[c].s, nodes[c].n,
                 nodes[c].kind == N_STRUCT ? nmembers : -2);
@@ -4631,15 +5037,35 @@ static int is_lit_bool(int idx, const char *want) {
     return idx >= 0 && nodes[idx].kind == N_BOOL &&
            nodes[idx].n == n && !strncmp(nodes[idx].s, want, n);
 }
-/* Does this subtree hold a break aimed at the loop around it?
-   A nested loop or lambda shields its own breaks. */
+static int stmt_returns(int idx);
+/* Does a reachable break aimed at the loop around this subtree
+   exist? A nested loop or lambda shields its own breaks, a
+   literal if condition prunes the dead branch, and statements
+   after one that never falls through are unreachable, so a
+   break there cannot escape either. */
 static int has_own_break(int idx) {
-    for (int c = nodes[idx].child; c >= 0; c = nodes[c].next) {
-        if (nodes[c].kind == N_BREAK) return 1;
-        if (nodes[c].kind == N_WHILE || nodes[c].kind == N_FOR ||
-            nodes[c].kind == N_LAMBDA) continue;
-        if (has_own_break(c)) return 1;
+    if (idx < 0) return 0;
+    if (nodes[idx].kind == N_BREAK) return 1;
+    if (nodes[idx].kind == N_WHILE || nodes[idx].kind == N_FOR ||
+        nodes[idx].kind == N_LAMBDA) return 0;
+    if (nodes[idx].kind == N_IF) {
+        int els = child_at(idx, 2);
+        if (is_lit_bool(child_at(idx, 0), "true"))
+            return has_own_break(child_at(idx, 1));
+        if (is_lit_bool(child_at(idx, 0), "false"))
+            return els >= 0 && has_own_break(els);
+        return has_own_break(child_at(idx, 1)) ||
+               (els >= 0 && has_own_break(els));
     }
+    if (nodes[idx].kind == N_BLOCK) {
+        for (int c = nodes[idx].child; c >= 0; c = nodes[c].next) {
+            if (has_own_break(c)) return 1;
+            if (stmt_returns(c)) return 0;
+        }
+        return 0;
+    }
+    for (int c = nodes[idx].child; c >= 0; c = nodes[c].next)
+        if (has_own_break(c)) return 1;
     return 0;
 }
 /* Statements that never fall through count as returning: a
@@ -5486,6 +5912,7 @@ static void check_program(int prog) {
     sym_index_reset(&global_idx);
     locals_truncate(0);
     set_globals_visible(0);
+    globals_visible = 0;
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_LET) continue;
         if (sym_index_find(&global_idx, global_syms, nglobal_syms,
@@ -5592,8 +6019,8 @@ static void check_program(int prog) {
            parameters took ~0.12s, quadrupling per doubling). Names
            are inserted in source order, so the first duplicate
            reported is the same one the scan found. The set owns
-           the name copies for the life of the program, like the
-           match-arm set. */
+           the name copies and is freed once the function is
+           registered, like the match-arm set. */
         StrSet seen_params = {0, 0, 0};
         for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
             if (nodes[p].kind != N_PARAM) continue;
@@ -5626,6 +6053,7 @@ static void check_program(int prog) {
                 ar++;
             }
         }
+        strset_free(&seen_params);
         if (nodes[c].n==4 && !strncmp(nodes[c].s,"main",4) &&
             fn_ret_tys[ncheck_fns] != TY_VOID && fn_ret_tys[ncheck_fns] != TY_INT) {
             check_node = c;
@@ -5796,17 +6224,17 @@ static void gen_program(int prog) {
            "   keeps the old buffer, and mkdir_all returns false. */\n"
            "static void* ache_xmalloc(size_t n) {\n"
            "  void* p = malloc(n ? n : 1);\n"
-           "  if (!p) { fprintf(stderr, \"out of memory\\n\"); exit(1); }\n"
+           "  if (!p) { fflush(stdout); fprintf(stderr, \"out of memory\\n\"); exit(1); }\n"
            "  return p;\n"
            "}\n"
            "static void* ache_xcalloc(size_t n, size_t sz) {\n"
            "  void* p = calloc(n ? n : 1, sz ? sz : 1);\n"
-           "  if (!p) { fprintf(stderr, \"out of memory\\n\"); exit(1); }\n"
+           "  if (!p) { fflush(stdout); fprintf(stderr, \"out of memory\\n\"); exit(1); }\n"
            "  return p;\n"
            "}\n"
            "static void* ache_xrealloc(void* p, size_t n) {\n"
            "  void* r = realloc(p, n ? n : 1);\n"
-           "  if (!r) { fprintf(stderr, \"out of memory\\n\"); exit(1); }\n"
+           "  if (!r) { fflush(stdout); fprintf(stderr, \"out of memory\\n\"); exit(1); }\n"
            "  return r;\n"
            "}\n"
            "static void* ache_try_malloc(size_t n) {\n"
@@ -5850,7 +6278,20 @@ static void gen_program(int prog) {
            "   as \\xNN at display time only, like the compiler's own\n"
            "   diagnostics; bytes >= 0x80 pass through so UTF-8 names\n"
            "   stay readable. The value itself is untouched. */\n"
-           "static void ache_fprint_escaped(FILE* f, const char* s) {\n"
+           "/* Trap messages flush stdout first, so print output and\n"
+           "   the trap keep program order when both streams land in\n"
+           "   one file. The stack-overflow handler cannot flush\n"
+           "   (not async-signal-safe), so when stdout and stderr\n"
+           "   are the same file, stdout is line-buffered instead:\n"
+           "   every print line is already out before any trap.\n"
+           "   Separate destinations keep full buffering. */\n"
+           "static __attribute__((unused)) void ache_order_streams(void) {\n"
+           "  struct stat so, se;\n"
+           "  if (fstat(1, &so) == 0 && fstat(2, &se) == 0 &&\n"
+           "      so.st_dev == se.st_dev && so.st_ino == se.st_ino)\n"
+           "    setvbuf(stdout, NULL, _IOLBF, 0);\n"
+           "}\n"
+           "static __attribute__((unused)) void ache_fprint_escaped(FILE* f, const char* s) {\n"
            "  for (const unsigned char* p = (const unsigned char*)s; *p; p++) {\n"
            "    if (*p < 0x20 || *p == 0x7f) fprintf(f, \"\\\\x%%02x\", *p);\n"
            "    else fputc(*p, f);\n"
@@ -5859,8 +6300,69 @@ static void gen_program(int prog) {
            "static int ache_argc; static char **ache_argv;\n"
            "static __attribute__((unused)) int64_t ache_arg_count(void) { return ache_argc; }\n"
            "static __attribute__((unused)) const char* ache_arg(int64_t i) {\n"
-           "  if (i < 0 || i >= ache_argc) { fprintf(stderr, \"arg index out of bounds\\n\"); exit(1); }\n"
+           "  if (i < 0 || i >= ache_argc) { fflush(stdout); fprintf(stderr, \"arg index out of bounds\\n\"); exit(1); }\n"
            "  return ache_argv[i];\n"
+           "}\n"
+           "/* Paths in diagnostics may carry terminal escapes, newlines,\n"
+           "   C1 controls, bidi overrides, or invalid UTF-8. Render them\n"
+           "   display-safe: printable ASCII and valid UTF-8 for ordinary\n"
+           "   codepoints pass through; everything else becomes \\xNN per\n"
+           "   byte. Same scheme as the seed and the compiler mirrors. */\n"
+           "static int ache_path_cp_denied(long cp) {\n"
+           "  if ((cp & 0xffff) >= 0xfffe) return 1;\n"
+           "  if (cp >= 0x80 && cp <= 0x9f) return 1;\n"
+           "  if (cp == 0xad) return 1;\n"
+           "  if (cp == 0x34f) return 1;\n"
+           "  if (cp == 0x61c) return 1;\n"
+           "  if (cp >= 0x115f && cp <= 0x1160) return 1;\n"
+           "  if (cp >= 0x17b4 && cp <= 0x17b5) return 1;\n"
+           "  if (cp >= 0x180b && cp <= 0x180f) return 1;\n"
+           "  if (cp >= 0x200b && cp <= 0x200f) return 1;\n"
+           "  if (cp >= 0x2028 && cp <= 0x202e) return 1;\n"
+           "  if (cp >= 0x2060 && cp <= 0x206f) return 1;\n"
+           "  if (cp == 0x2800) return 1;\n"
+           "  if (cp == 0x3164) return 1;\n"
+           "  if (cp == 0xffa0) return 1;\n"
+           "  if (cp == 0xfeff) return 1;\n"
+           "  if (cp >= 0xfdd0 && cp <= 0xfdef) return 1;\n"
+           "  if (cp >= 0xfff9 && cp <= 0xfffb) return 1;\n"
+           "  if (cp >= 0x1bca0 && cp <= 0x1bca3) return 1;\n"
+           "  if (cp >= 0x1d173 && cp <= 0x1d17a) return 1;\n"
+           "  if (cp == 0xe0001) return 1;\n"
+           "  if (cp >= 0xe0020 && cp <= 0xe007f) return 1;\n"
+           "  return 0;\n"
+           "}\n"
+           "static void ache_print_escaped_path(const char* s) {\n"
+           "  size_t n = strlen(s), i = 0;\n"
+           "  while (i < n) {\n"
+           "    unsigned char c = (unsigned char)s[i];\n"
+           "    if (c >= 0x20 && c <= 0x7e && c != 0x5c) { fputc(c, stderr); i++; continue; }\n"
+           "    if (c < 0x80) { fflush(stdout); fprintf(stderr, \"\\\\x%%02x\", c); i++; continue; }\n"
+           "    int len, lo2, hi2; long cp;\n"
+           "    if (c >= 0xc2 && c <= 0xdf) { len = 2; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x1f; }\n"
+           "    else if (c == 0xe0) { len = 3; lo2 = 0xa0; hi2 = 0xbf; cp = c & 0x0f; }\n"
+           "    else if (c >= 0xe1 && c <= 0xec) { len = 3; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x0f; }\n"
+           "    else if (c == 0xed) { len = 3; lo2 = 0x80; hi2 = 0x9f; cp = c & 0x0f; }\n"
+           "    else if (c >= 0xee && c <= 0xef) { len = 3; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x0f; }\n"
+           "    else if (c == 0xf0) { len = 4; lo2 = 0x90; hi2 = 0xbf; cp = c & 0x07; }\n"
+           "    else if (c >= 0xf1 && c <= 0xf3) { len = 4; lo2 = 0x80; hi2 = 0xbf; cp = c & 0x07; }\n"
+           "    else if (c == 0xf4) { len = 4; lo2 = 0x80; hi2 = 0x8f; cp = c & 0x07; }\n"
+           "    else { fflush(stdout); fprintf(stderr, \"\\\\x%%02x\", c); i++; continue; }\n"
+           "    int ok = 0;\n"
+           "    if (i + (size_t)len <= n) {\n"
+           "      ok = (unsigned char)s[i+1] >= lo2 && (unsigned char)s[i+1] <= hi2;\n"
+           "      for (int k = 2; ok && k < len; k++)\n"
+           "        ok = ((unsigned char)s[i+k] & 0xc0) == 0x80;\n"
+           "    }\n"
+           "    if (!ok) { fflush(stdout); fprintf(stderr, \"\\\\x%%02x\", c); i++; continue; }\n"
+           "    for (int k = 1; k < len; k++) cp = (cp << 6) | ((unsigned char)s[i+k] & 0x3f);\n"
+           "    if (ache_path_cp_denied(cp)) {\n"
+           "      for (int k = 0; k < len; k++) fprintf(stderr, \"\\\\x%%02x\", (unsigned char)s[i+k]);\n"
+           "    } else {\n"
+           "      fwrite(s + i, 1, (size_t)len, stderr);\n"
+           "    }\n"
+           "    i += (size_t)len;\n"
+           "  }\n"
            "}\n"
            "/* /dev/stdin, /dev/stdout and /dev/stderr name the standard\n"
            "   streams themselves, not new files: reopening /dev/stdin skips\n"
@@ -5870,15 +6372,34 @@ static void gen_program(int prog) {
            "   input file or rereading the output one. Writing stderr\n"
            "   flushes stdout first, like eprint, so the two keep program\n"
            "   order when both are redirected to one file. */\n"
+           "/* Aliases count too: /proc/self/fd/1, /dev/./stdout, a symlink\n"
+           "   or the redirected file's own name all name the same file as\n"
+           "   a standard stream, so identity is dev+inode, not spelling. */\n"
+           "static int ache_std_fd(const char* path) {\n"
+           "  if (!strcmp(path, \"/dev/stdin\")) return 0;\n"
+           "  if (!strcmp(path, \"/dev/stdout\")) return 1;\n"
+           "  if (!strcmp(path, \"/dev/stderr\")) return 2;\n"
+           "  if (strncmp(path, \"/dev/\", 5) && strncmp(path, \"/proc/\", 6)) return -1;\n"
+           "  struct stat st;\n"
+           "  if (stat(path, &st) != 0) return -1;\n"
+           "  for (int fd = 0; fd < 3; fd++) {\n"
+           "    struct stat fs;\n"
+           "    if (fstat(fd, &fs) == 0 && fs.st_dev == st.st_dev &&\n"
+           "        fs.st_ino == st.st_ino) return fd;\n"
+           "  }\n"
+           "  return -1;\n"
+           "}\n"
            "static FILE* ache_open_read(const char* path) {\n"
-           "  if (!strcmp(path, \"/dev/stdin\")) { fflush(stdout); return stdin; }\n"
-           "  if (!strcmp(path, \"/dev/stdout\") || !strcmp(path, \"/dev/stderr\")) return NULL;\n"
+           "  int fd = ache_std_fd(path);\n"
+           "  if (fd == 0) { fflush(stdout); return stdin; }\n"
+           "  if (fd > 0) return NULL;\n"
            "  return fopen(path, \"rb\");\n"
            "}\n"
            "static FILE* ache_open_write(const char* path, const char* mode) {\n"
-           "  if (!strcmp(path, \"/dev/stdout\")) return stdout;\n"
-           "  if (!strcmp(path, \"/dev/stderr\")) { fflush(stdout); return stderr; }\n"
-           "  if (!strcmp(path, \"/dev/stdin\")) return NULL;\n"
+           "  int fd = ache_std_fd(path);\n"
+           "  if (fd == 1) return stdout;\n"
+           "  if (fd == 2) { fflush(stdout); return stderr; }\n"
+           "  if (fd == 0) return NULL;\n"
            "  return fopen(path, mode);\n"
            "}\n"
            "static int ache_close_stream(FILE* f) {\n"
@@ -5886,9 +6407,16 @@ static void gen_program(int prog) {
            "  if (f == stdout || f == stderr) return fflush(f);\n"
            "  return fclose(f);\n"
            "}\n"
+           "/* One read operation returns at most 64 MiB. Readers stop\n"
+           "   after the first byte past the limit instead of draining\n"
+           "   an unbounded pipe or file into memory; over-limit input\n"
+           "   is an I/O error (exit 2), never a truncated string. The\n"
+           "   chunk size shrinks near the limit so at most limit + 1\n"
+           "   bytes are ever read, and buffer growth is clamped to\n"
+           "   match. read_line applies the same cap per line. */\n"
            "static __attribute__((unused)) const char* ache_read_file(const char* path) {\n"
            "  FILE* f = ache_open_read(path);\n"
-           "  if (!f) { fprintf(stderr, \"cannot open \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); exit(2); }\n"
+           "  if (!f) { fflush(stdout); fprintf(stderr, \"cannot open \"); ache_print_escaped_path(path); fflush(stdout); fprintf(stderr, \"\\n\"); exit(2); }\n"
            "  size_t cap = 8192, n = 0;\n"
            "  char* buf = malloc(cap);\n"
            "  /* Reading in 4KB chunks made a large file pay a fread per\n"
@@ -5904,28 +6432,17 @@ static void gen_program(int prog) {
            "     fread does not trigger one last doubling copy, and an\n"
            "     over-grown buffer is shrunk back, since strings are\n"
            "     never freed and the slack would stay retained. */\n"
-           "  int sized = 0;\n"
+           ""
            "  for (;;) {\n"
-           "    if (cap - n < 4097) {\n"
-           "      size_t ncap = cap * 2;\n"
-           "      if (!sized) {\n"
-           "        sized = 1;\n"
-           "        struct stat st;\n"
-           "        if (stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {\n"
-           "          size_t want = st.st_size > 67108864 ? 67108865 : (size_t)st.st_size + 4097;\n"
-           "          if (want > ncap) ncap = want;\n"
-           "        }\n"
-           "      }\n"
-           "      while (ncap - n < 65537) ncap *= 2;\n"
-           "      cap = ncap; buf = realloc(buf, cap);\n"
-           "    }\n"
+           "    if (n + 4097 > cap) { cap *= 2; if (cap > 67108864 + 2) cap = 67108864 + 2; buf = realloc(buf, cap); }\n"
            "    if (!buf) { ache_close_stream(f); exit(1); }\n"
-           "    size_t want = cap - n - 1;\n"
-           "    if (want > 65536) want = 65536;\n"
+           "    size_t want = 67108864 + 1 - n;\n"
+           "    if (want > 4096) want = 4096;\n"
            "    size_t r = fread(buf + n, 1, want, f);\n"
            "    n += r;\n"
+           "    if (n > 67108864) { fflush(stdout); fprintf(stderr, \"read_file: input too large (limit 67108864 bytes): \"); ache_print_escaped_path(path); fflush(stdout); fprintf(stderr, \"\\n\"); ache_close_stream(f); exit(2); }\n"
            "    if (r < want) {\n"
-           "      if (ferror(f)) { fprintf(stderr, \"cannot read \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); ache_close_stream(f); exit(2); }\n"
+           "      if (ferror(f)) { fflush(stdout); fprintf(stderr, \"cannot read \"); ache_print_escaped_path(path); fflush(stdout); fprintf(stderr, \"\\n\"); ache_close_stream(f); exit(2); }\n"
            "      break;\n"
            "    }\n"
            "  }\n"
@@ -5933,7 +6450,7 @@ static void gen_program(int prog) {
            /* strings cannot hold NUL: fail like the seed lexer
               instead of silently truncating at the first NUL */
            "  ache_close_stream(f);\n"
-           "  if (memchr(buf, 0, n)) { fprintf(stderr, \"error: NUL byte in \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); exit(1); }\n"
+           "  if (memchr(buf, 0, n)) { fflush(stdout); fprintf(stderr, \"error: NUL byte in \"); ache_print_escaped_path(path); fflush(stdout); fprintf(stderr, \"\\n\"); exit(1); }\n"
            "  buf[n] = 0; return buf;\n"
            "}\n"
            "static __attribute__((unused)) bool ache_write_file(const char* path, const char* data) {\n"
@@ -6036,7 +6553,7 @@ static void gen_program(int prog) {
            "   the barrier only stops the compiler pre-empting it. */\n"
            "static __attribute__((unused)) int64_t ache_byte_at(const char* s, int64_t i) {\n"
            "  __asm__ volatile(\"\" : \"+r\"(i));\n"
-           "  if (i < 0 || i >= ache_str_len(s)) { fprintf(stderr, \"byte index out of bounds\\n\"); exit(1); }\n"
+           "  if (i < 0 || i >= ache_str_len(s)) { fflush(stdout); fprintf(stderr, \"byte index out of bounds\\n\"); exit(1); }\n"
            "  return (unsigned char)s[i];\n"
            "}\n"
            "/* A no-op string operation hands its input back instead of\n"
@@ -6048,7 +6565,7 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) const char* ache_slice(const char* s, int64_t a, int64_t b) {\n"
            "  __asm__ volatile(\"\" : \"+r\"(a), \"+r\"(b));\n"
            "  int64_t n = ache_str_len(s);\n"
-           "  if (a < 0 || b < a || b > n) { fprintf(stderr, \"slice out of bounds\\n\"); exit(1); }\n"
+           "  if (a < 0 || b < a || b > n) { fflush(stdout); fprintf(stderr, \"slice out of bounds\\n\"); exit(1); }\n"
            "  if (a == 0 && b == n) return s;\n"
            "  if (a == b) return \"\";\n"
            "  char* r = malloc(b - a + 1); memcpy(r, s + a, b - a); r[b - a] = 0;\n"
@@ -6069,7 +6586,7 @@ static void gen_program(int prog) {
            "  int rc = 0;\n"
            "  errno = 0;\n"
            "  if (fflush(stdout) != 0 || ferror(stdout)) {\n"
-           "    fprintf(stderr, \"stdout: write failed: %%s\\n\", strerror(errno ? errno : EIO));\n"
+           "    fflush(stdout); fprintf(stderr, \"stdout: write failed: %%s\\n\", strerror(errno ? errno : EIO));\n"
            "    rc = 2;\n"
            "  }\n"
            "  if (fflush(stderr) != 0 || ferror(stderr)) rc = 2;\n"
@@ -6088,21 +6605,21 @@ static void gen_program(int prog) {
            "  exit(ache_finish_code(code));\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_div(int64_t a, int64_t b) {\n"
-           "  if (!b) { fprintf(stderr, \"division by zero\\n\"); exit(1); }\n"
-           "  if (a == INT64_MIN && b == -1) { fprintf(stderr, \"division overflow\\n\"); exit(1); }\n"
+           "  if (!b) { fflush(stdout); fprintf(stderr, \"division by zero\\n\"); exit(1); }\n"
+           "  if (a == INT64_MIN && b == -1) { fflush(stdout); fprintf(stderr, \"division overflow\\n\"); exit(1); }\n"
            "  return a / b;\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_mod(int64_t a, int64_t b) {\n"
-           "  if (!b) { fprintf(stderr, \"division by zero\\n\"); exit(1); }\n"
+           "  if (!b) { fflush(stdout); fprintf(stderr, \"division by zero\\n\"); exit(1); }\n"
            "  if (a == INT64_MIN && b == -1) return 0;\n"
            "  return a %% b;\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_shl(int64_t a, int64_t b) {\n"
-           "  if (b < 0 || b > 63) { fprintf(stderr, \"shift count out of range\\n\"); exit(1); }\n"
+           "  if (b < 0 || b > 63) { fflush(stdout); fprintf(stderr, \"shift count out of range\\n\"); exit(1); }\n"
            "  return (int64_t)((uint64_t)a << b);\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_shr(int64_t a, int64_t b) {\n"
-           "  if (b < 0 || b > 63) { fprintf(stderr, \"shift count out of range\\n\"); exit(1); }\n"
+           "  if (b < 0 || b > 63) { fflush(stdout); fprintf(stderr, \"shift count out of range\\n\"); exit(1); }\n"
            "  return a >> b;\n"
            "}\n"
            "typedef struct { const char** keys; uint64_t* hashes; int64_t* vals; int64_t len, cap; } AcheMap;\n"
@@ -6183,7 +6700,7 @@ static void gen_program(int prog) {
            "  uint64_t hash = ache_hash(k);\n"
            "  uint64_t h = hash & (uint64_t)(m->cap - 1);\n"
            "  while (m->keys[h]) { if (m->keys[h] == k || (m->hashes[h] == hash && !strcmp(m->keys[h], k))) return m->vals[h]; h = (h + 1) & (uint64_t)(m->cap - 1); }\n"
-           "  fprintf(stderr, \"key not found: \"); ache_fprint_escaped(stderr, k); fprintf(stderr, \"\\n\"); exit(1);\n"
+           "  fflush(stdout); fputs(\"key not found: \", stderr); ache_print_escaped_path(k); fputc(10, stderr); exit(1);\n"
            "}\n"
            "/* map_get_or is map_get with a fallback instead of the\n"
            "   missing-key trap, in one probe: counting is\n"
@@ -6230,7 +6747,7 @@ static void gen_program(int prog) {
            "  size_t total = 1, sl = strlen(sep);\n"
            "  for (int64_t i = 0; i < a->len; i++) {\n"
            "    size_t n = strlen((const char*)(uintptr_t)a->data[i]);\n"
-           "    if (sl > SIZE_MAX - total || n > SIZE_MAX - total - sl) { fprintf(stderr, \"join: result too large\\n\"); exit(1); }\n"
+           "    if (sl > SIZE_MAX - total || n > SIZE_MAX - total - sl) { fflush(stdout); fprintf(stderr, \"join: result too large\\n\"); exit(1); }\n"
            "    total += n + sl;\n"
            "  }\n"
            "  char* r = malloc(total); size_t off = 0;\n"
@@ -6468,7 +6985,7 @@ static void gen_program(int prog) {
            "  return a;\n"
            "}\n"
            "static __attribute__((unused)) const char* ache_chr(int64_t c) {\n"
-           "  if (c < 1 || c > 255) { fprintf(stderr, \"chr out of range\\n\"); exit(1); }\n"
+           "  if (c < 1 || c > 255) { fflush(stdout); fprintf(stderr, \"chr out of range\\n\"); exit(1); }\n"
            "  /* One-byte strings are interned: chr in a scan (the\n"
            "     self-hosted lexer makes one per punctuation token)\n"
            "     otherwise mallocs a fresh 2-byte string per call, and\n"
@@ -6562,7 +7079,7 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) int64_t ache_parse_int(const char* s) {\n"
            "  int64_t v; int range;\n"
            "  if (!ache_try_parse_int(s, &v, &range)) {\n"
-           "    fprintf(stderr, range ? \"parse_int: integer out of range\\n\" : \"parse_int: invalid integer\\n\");\n"
+           "    fflush(stdout); fprintf(stderr, range ? \"parse_int: integer out of range\\n\" : \"parse_int: invalid integer\\n\");\n"
            "    exit(1);\n"
            "  }\n"
            "  return v;\n"
@@ -7014,8 +7531,8 @@ static void gen_program(int prog) {
            "  size_t sl = strlen(s);\n"
            "  if (w <= (int64_t)sl) return s;\n"
            "  size_t pl = strlen(pad);\n"
-           "  if (!pl) { fprintf(stderr, \"%%s: empty pad\\n\", who); exit(1); }\n"
-           "  if ((uint64_t)w > SIZE_MAX / 4) { fprintf(stderr, \"%%s: result too large\\n\", who); exit(1); }\n"
+           "  if (!pl) { fflush(stdout); fprintf(stderr, \"%%s: empty pad\\n\", who); exit(1); }\n"
+           "  if ((uint64_t)w > SIZE_MAX / 4) { fflush(stdout); fprintf(stderr, \"%%s: result too large\\n\", who); exit(1); }\n"
            "  size_t need = (size_t)w - sl;\n"
            "  char* r = malloc(need + sl + 1);\n"
            "  if (!r) { fprintf(stderr, \"%%s: result too large\\n\", who); exit(1); }\n"
@@ -7177,7 +7694,7 @@ static void gen_program(int prog) {
            "  size_t bn = strlen(b);\n"
            "  int slash = a[an-1] != '/';\n"
            "  size_t need = an + (size_t)slash;\n"
-           "  if (need < an || bn >= SIZE_MAX - need) { fprintf(stderr, \"path_join: result too large\\n\"); exit(1); }\n"
+           "  if (need < an || bn >= SIZE_MAX - need) { fflush(stdout); fprintf(stderr, \"path_join: result too large\\n\"); exit(1); }\n"
            "  char* r = malloc(need + bn + 1);\n"
            "  memcpy(r, a, an);\n"
            "  if (slash) r[an] = '/';\n"
@@ -7264,7 +7781,7 @@ static void gen_program(int prog) {
            "   the body cannot change what the loop still visits. Shallow:\n"
            "   string elements share their text, as everywhere else. */\n"
            "static __attribute__((unused)) AcheArray* ache_arr_snapshot(AcheArray* a) {\n"
-           "  if (a->len < 0 || (uint64_t)a->len > SIZE_MAX / sizeof(int64_t)) { fprintf(stderr, \"array snapshot: result too large\\n\"); exit(1); }\n"
+           "  if (a->len < 0 || (uint64_t)a->len > SIZE_MAX / sizeof(int64_t)) { fflush(stdout); fprintf(stderr, \"array snapshot: result too large\\n\"); exit(1); }\n"
            "  AcheArray* r = malloc(sizeof(AcheArray));\n"
            "  r->len = a->len; r->cap = a->len > 4 ? a->len : 4;\n"
            "  r->data = malloc(sizeof(int64_t) * (size_t)r->cap);\n"
@@ -7272,7 +7789,7 @@ static void gen_program(int prog) {
            "  return r;\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_arr_get(AcheArray* a, int64_t i) {\n"
-           "  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
+           "  if (i < 0 || i >= a->len) { fflush(stdout); fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
            "  return a->data[i];\n"
            "}\n"
            "static __attribute__((unused)) void ache_arr_push(AcheArray* a, int64_t v) {\n"
@@ -7282,13 +7799,13 @@ static void gen_program(int prog) {
            "/* pop removes and returns the last element; an empty\n"
            "   array traps, like an out-of-bounds index. */\n"
            "static __attribute__((unused)) int64_t ache_arr_pop(AcheArray* a) {\n"
-           "  if (a->len == 0) { fprintf(stderr, \"pop from empty array\\n\"); exit(1); }\n"
+           "  if (a->len == 0) { fflush(stdout); fprintf(stderr, \"pop from empty array\\n\"); exit(1); }\n"
            "  return a->data[--a->len];\n"
            "}\n"
            "/* remove_at removes and returns element i, shifting the\n"
            "   tail left; out of bounds traps like an index. */\n"
            "static __attribute__((unused)) int64_t ache_arr_remove_at(AcheArray* a, int64_t i) {\n"
-           "  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
+           "  if (i < 0 || i >= a->len) { fflush(stdout); fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
            "  int64_t v = a->data[i];\n"
            "  memmove(a->data + i, a->data + i + 1, sizeof(int64_t) * (size_t)(a->len - i - 1));\n"
            "  a->len--; return v;\n"
@@ -7298,7 +7815,7 @@ static void gen_program(int prog) {
            "   upper bounds test is unsigned, so a\n"
            "   huge constant index stays -Werror clean in the C. */\n"
            "static __attribute__((unused)) void ache_arr_insert(AcheArray* a, int64_t i, int64_t v) {\n"
-           "  if (i < 0 || (uint64_t)i > (uint64_t)a->len) { fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
+           "  if (i < 0 || (uint64_t)i > (uint64_t)a->len) { fflush(stdout); fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
            "  if (a->len == a->cap) ache_arr_grow(a);\n"
            "  memmove(a->data + i + 1, a->data + i, sizeof(int64_t) * (size_t)(a->len - i));\n"
            "  a->data[i] = v; a->len++;\n"
@@ -7309,14 +7826,14 @@ static void gen_program(int prog) {
            "/* truncate drops the tail past n, keeping capacity; n\n"
            "   outside 0..len traps, like every other bound here. */\n"
            "static __attribute__((unused)) void ache_arr_truncate(AcheArray* a, int64_t n) {\n"
-           "  if (n < 0 || n > a->len) { fprintf(stderr, \"truncate out of bounds: %%lld (len %%lld)\\n\", (long long)n, (long long)a->len); exit(1); }\n"
+           "  if (n < 0 || n > a->len) { fflush(stdout); fprintf(stderr, \"truncate out of bounds: %%lld (len %%lld)\\n\", (long long)n, (long long)a->len); exit(1); }\n"
            "  a->len = n;\n"
            "}\n"
            "/* swap exchanges two elements; either index outside\n"
            "   0..len traps, i == j is a no-op. */\n"
            "static __attribute__((unused)) void ache_arr_swap(AcheArray* a, int64_t i, int64_t j) {\n"
-           "  if (i < 0 || i >= a->len) { fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
-           "  if (j < 0 || j >= a->len) { fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)j, (long long)a->len); exit(1); }\n"
+           "  if (i < 0 || i >= a->len) { fflush(stdout); fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
+           "  if (j < 0 || j >= a->len) { fflush(stdout); fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)j, (long long)a->len); exit(1); }\n"
            "  int64_t v = a->data[i]; a->data[i] = a->data[j]; a->data[j] = v;\n"
            "}\n"
            "/* Array search shares the string search names: contains,\n"
@@ -7429,7 +7946,7 @@ static void gen_program(int prog) {
            "   like read_file, instead of looking like an empty one. */\n"
            "static __attribute__((unused)) AcheArray* ache_list_dir(const char* path) {\n"
            "  DIR* d = opendir(path);\n"
-           "  if (!d) { fprintf(stderr, \"cannot open directory \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); exit(2); }\n"
+           "  if (!d) { fflush(stdout); fprintf(stderr, \"cannot open directory \"); ache_print_escaped_path(path); fflush(stdout); fprintf(stderr, \"\\n\"); exit(2); }\n"
            "  AcheArray* a = malloc(sizeof(AcheArray)); a->len = 0; a->cap = 8; a->data = malloc(sizeof(int64_t) * a->cap);\n"
            "  struct dirent* e;\n"
            "  errno = 0;\n"
@@ -7442,7 +7959,7 @@ static void gen_program(int prog) {
            "    }\n"
            "    errno = 0;\n"
            "  }\n"
-           "  if (errno != 0) { fprintf(stderr, \"cannot read directory \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); closedir(d); exit(2); }\n"
+           "  if (errno != 0) { fflush(stdout); fprintf(stderr, \"cannot read directory \"); ache_print_escaped_path(path); fflush(stdout); fprintf(stderr, \"\\n\"); closedir(d); exit(2); }\n"
            "  closedir(d);\n"
            "  ache_sort_str_array(a);\n"
            "  return a;\n"
@@ -7468,7 +7985,7 @@ static void gen_program(int prog) {
            "    }\n"
            "    for (size_t i = 0; i < r; i++) a->data[a->len++] = buf[i];\n"
            "    if (r < sizeof(buf)) {\n"
-           "      if (ferror(f)) { fprintf(stderr, \"cannot read \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); ache_close_stream(f); exit(2); }\n"
+           "      if (ferror(f)) { fflush(stdout); fprintf(stderr, \"cannot read \"); ache_print_escaped_path(path); fprintf(stderr, \"\\n\"); ache_close_stream(f); exit(2); }\n"
            "      break;\n"
            "    }\n"
            "  }\n"
@@ -7528,7 +8045,7 @@ static void gen_program(int prog) {
               keeping the rest of the mode. */
            "static __attribute__((unused)) bool ache_write_bytes(const char* path, AcheArray* bytes) {\n"
            "  for (int64_t i = 0; i < bytes->len; i++)\n"
-           "    if (bytes->data[i] < 0 || bytes->data[i] > 255) { fprintf(stderr, \"write_bytes: byte out of range\\n\"); exit(1); }\n"
+           "    if (bytes->data[i] < 0 || bytes->data[i] > 255) { fflush(stdout); fprintf(stderr, \"write_bytes: byte out of range\\n\"); exit(1); }\n"
            "  if (!strcmp(path, \"/dev/stdin\")) return false;\n"
            "  int is_std = !strcmp(path, \"/dev/stdout\") || !strcmp(path, \"/dev/stderr\");\n"
            "  FILE* f = NULL; int fd = -1;\n"
@@ -7563,7 +8080,7 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) const char* ache_from_bytes(AcheArray* bytes) {\n"
            "  for (int64_t i = 0; i < bytes->len; i++)\n"
-           "    if (bytes->data[i] < 1 || bytes->data[i] > 255) { fprintf(stderr, \"from_bytes: byte out of range\\n\"); exit(1); }\n"
+           "    if (bytes->data[i] < 1 || bytes->data[i] > 255) { fflush(stdout); fprintf(stderr, \"from_bytes: byte out of range\\n\"); exit(1); }\n"
            "  char* r = malloc((size_t)bytes->len + 1);\n"
            "  for (int64_t i = 0; i < bytes->len; i++) r[i] = (char)bytes->data[i];\n"
            "  r[bytes->len] = 0;\n"
@@ -7739,15 +8256,16 @@ static void gen_program(int prog) {
            "  fflush(stdout);\n"
            "  size_t cap = 64, len = 0;\n"
            "  char* buf = malloc(cap);\n"
-           "  if (!buf) { fprintf(stderr, \"read_line: out of memory\\n\"); exit(1); }\n"
+           "  if (!buf) { fflush(stdout); fprintf(stderr, \"read_line: out of memory\\n\"); exit(1); }\n"
            "  int c;\n"
            "  while ((c = getchar()) != EOF) {\n"
-           "    if (c == 0) { fprintf(stderr, \"read_line: NUL byte in input\\n\"); exit(1); }\n"
-           "    if (len + 2 > cap) { cap *= 2; char* nb = realloc(buf, cap); if (!nb) { fprintf(stderr, \"read_line: out of memory\\n\"); exit(1); } buf = nb; }\n"
+           "    if (len >= 67108864) { fflush(stdout); fprintf(stderr, \"read_line: input too large (limit 67108864 bytes)\\n\"); exit(2); }\n"
+           "    if (c == 0) { fflush(stdout); fprintf(stderr, \"read_line: NUL byte in input\\n\"); exit(1); }\n"
+           "    if (len + 2 > cap) { cap *= 2; if (cap > 67108864 + 1) cap = 67108864 + 1; char* nb = realloc(buf, cap); if (!nb) { fflush(stdout); fprintf(stderr, \"read_line: out of memory\\n\"); exit(1); } buf = nb; }\n"
            "    buf[len++] = (char)c;\n"
            "    if (c == '\\n') break;\n"
            "  }\n"
-           "  if (c == EOF && ferror(stdin)) { fprintf(stderr, \"read_line: cannot read stdin\\n\"); exit(2); }\n"
+           "  if (c == EOF && ferror(stdin)) { fflush(stdout); fprintf(stderr, \"read_line: cannot read stdin\\n\"); exit(2); }\n"
            "  if (c == EOF) clearerr(stdin);\n"
            "  buf[len] = 0;\n"
            "  return buf;\n"
@@ -7760,12 +8278,13 @@ static void gen_program(int prog) {
            "  /* 64KB chunks, like read_file; the buffer doubles only when\n"
            "     it fills, and an over-grown one shrinks back at the end. */\n"
            "  for (;;) {\n"
-           "    if (cap - len < 4097) { while (cap - len < 65537) cap *= 2; char* nb = realloc(buf, cap); if (!nb) { fprintf(stderr, \"read_stdin: out of memory\\n\"); exit(1); } buf = nb; }\n"
-           "    size_t want = cap - len - 1;\n"
-           "    if (want > 65536) want = 65536;\n"
+           "    if (len + 4097 > cap) { while (len + 4097 > cap) cap *= 2; if (cap > 67108864 + 2) cap = 67108864 + 2; char* nb = realloc(buf, cap); if (!nb) { fflush(stdout); fprintf(stderr, \"read_stdin: out of memory\\n\"); exit(1); } buf = nb; }\n"
+           "    size_t want = 67108864 + 1 - len;\n"
+           "    if (want > 4096) want = 4096;\n"
            "    size_t n = fread(buf + len, 1, want, stdin);\n"
-           "    if (memchr(buf + len, 0, n)) { fprintf(stderr, \"read_stdin: NUL byte in input\\n\"); exit(1); }\n"
            "    len += n;\n"
+           "    if (len > 67108864) { fflush(stdout); fprintf(stderr, \"read_stdin: input too large (limit 67108864 bytes)\\n\"); exit(2); }\n"
+           "    if (memchr(buf + len - n, 0, n)) { fflush(stdout); fprintf(stderr, \"read_stdin: NUL byte in input\\n\"); exit(1); }\n"
            "    if (n < want) break;\n"
            "  }\n"
             "  if (cap - len > 65537) { char* nb = ache_try_realloc(buf, len + 1); if (nb) buf = nb; }\n"
@@ -7776,26 +8295,26 @@ static void gen_program(int prog) {
            "}\n"
            "static __attribute__((unused)) int64_t ache_now_ms(void) {\n"
            "  struct timespec ts;\n"
-           "  if (clock_gettime(CLOCK_REALTIME, &ts) != 0) { fprintf(stderr, \"now_ms: clock failed\\n\"); exit(1); }\n"
-           "  if (ts.tv_sec > (INT64_MAX - 999) / 1000 || ts.tv_sec < (INT64_MIN + 999) / 1000) { fprintf(stderr, \"now_ms: out of range\\n\"); exit(1); }\n"
+           "  if (clock_gettime(CLOCK_REALTIME, &ts) != 0) { fflush(stdout); fprintf(stderr, \"now_ms: clock failed\\n\"); exit(1); }\n"
+           "  if (ts.tv_sec > (INT64_MAX - 999) / 1000 || ts.tv_sec < (INT64_MIN + 999) / 1000) { fflush(stdout); fprintf(stderr, \"now_ms: out of range\\n\"); exit(1); }\n"
            "  return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_monotonic_ms(void) {\n"
            "  struct timespec ts;\n"
-           "  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) { fprintf(stderr, \"monotonic_ms: clock failed\\n\"); exit(1); }\n"
-           "  if (ts.tv_sec > (INT64_MAX - 999) / 1000) { fprintf(stderr, \"monotonic_ms: out of range\\n\"); exit(1); }\n"
+           "  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) { fflush(stdout); fprintf(stderr, \"monotonic_ms: clock failed\\n\"); exit(1); }\n"
+           "  if (ts.tv_sec > (INT64_MAX - 999) / 1000) { fflush(stdout); fprintf(stderr, \"monotonic_ms: out of range\\n\"); exit(1); }\n"
            "  return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;\n"
            "}\n"
            "static __attribute__((unused)) void ache_sleep_ms(int64_t ms) {\n"
-           "  if (ms < 0) { fprintf(stderr, \"sleep_ms: negative duration\\n\"); exit(1); }\n"
+           "  if (ms < 0) { fflush(stdout); fprintf(stderr, \"sleep_ms: negative duration\\n\"); exit(1); }\n"
            "  struct timespec req;\n"
            "  req.tv_sec = (time_t)(ms / 1000); req.tv_nsec = (long)(ms %% 1000) * 1000000L;\n"
            "  while (nanosleep(&req, &req) != 0) {\n"
-           "    if (errno != EINTR) { fprintf(stderr, \"sleep_ms: sleep failed\\n\"); exit(1); }\n"
+           "    if (errno != EINTR) { fflush(stdout); fprintf(stderr, \"sleep_ms: sleep failed\\n\"); exit(1); }\n"
            "  }\n"
            "}\n"
            "static __attribute__((unused)) int64_t ache_abs_int(int64_t x) {\n"
-           "  if (x == INT64_MIN) { fprintf(stderr, \"abs: overflow\\n\"); exit(1); }\n"
+           "  if (x == INT64_MIN) { fflush(stdout); fprintf(stderr, \"abs: overflow\\n\"); exit(1); }\n"
            "  return x < 0 ? -x : x;\n"
            "}\n"
            "static __attribute__((unused)) double ache_abs_float(double x) {\n"
@@ -7889,7 +8408,7 @@ static void gen_program(int prog) {
            "  size_t la = strlen(a), lb = strlen(b);\n"
            "  if (!la) return b;\n"
            "  if (!lb) return a;\n"
-           "  if (lb >= SIZE_MAX - la) { fprintf(stderr, \"strcat: result too large\\n\"); exit(1); }\n"
+           "  if (lb >= SIZE_MAX - la) { fflush(stdout); fprintf(stderr, \"strcat: result too large\\n\"); exit(1); }\n"
            "  char* r = malloc(la + lb + 1);\n"
            "  memcpy(r, a, la); memcpy(r + la, b, lb + 1);\n"
            "  ache_len_remember(r, (int64_t)(la + lb)); return r;\n"
@@ -7944,7 +8463,7 @@ static void gen_program(int prog) {
         int *order = malloc(sizeof(int) * cap);
         int *pos = calloc(cap + 1, sizeof(int));
         if (!tnodes || !indeg || !round || !head || !queue || !order || !pos) {
-            fprintf(stderr, "error: out of memory\n"); exit(1);
+            fflush(stdout); fprintf(stderr, "error: out of memory\n"); exit(1);
         }
         for (int i = 0; i < total; i++) head[i] = -1;
         int ti = 0, nedges = 0;
@@ -7961,7 +8480,7 @@ static void gen_program(int prog) {
         int *eto = malloc(sizeof(int) * (nedges ? nedges : 1));
         int *enext = malloc(sizeof(int) * (nedges ? nedges : 1));
         if (!eto || !enext) {
-            fprintf(stderr, "error: out of memory\n"); exit(1);
+            fflush(stdout); fprintf(stderr, "error: out of memory\n"); exit(1);
         }
         int ei = 0;
         for (int i = 0; i < total; i++) {
@@ -7992,7 +8511,7 @@ static void gen_program(int prog) {
             }
         }
         if (done < total) {
-            fprintf(stderr, "error: cyclic type definition (a struct cannot contain itself by value)\n");
+            fflush(stdout); fprintf(stderr, "error: cyclic type definition (a struct cannot contain itself by value)\n");
             exit(1);
         }
         /* counting sort by round, stable in source order */
@@ -8145,7 +8664,7 @@ static void gen_program(int prog) {
         }
         printf(") ");
         if (is_main) {
-            printf("{ signal(SIGPIPE, SIG_IGN); signal(SIGXFSZ, SIG_IGN); ache_install_stack_guard(); ache_argc = argc; ache_argv = argv;\n");
+            printf("{ signal(SIGPIPE, SIG_IGN); signal(SIGXFSZ, SIG_IGN); ache_install_stack_guard(); ache_order_streams(); ache_argc = argc; ache_argv = argv;\n");
             for (int g = nodes[prog].child; g >= 0; g = nodes[g].next) {
                 if (nodes[g].kind != N_LET) continue;
                 printf("ache_v_%.*s = ", (int)nodes[g].n, nodes[g].s);
@@ -8154,7 +8673,9 @@ static void gen_program(int prog) {
             }
         }
         gen_in_main = is_main;
+        gen_trap_end = !is_main && ret != TY_VOID;
         gen_block(block);
+        gen_trap_end = 0;
         gen_in_main = 0;
         if (is_main) printf("return ache_finish(); }\n");
     }
@@ -8173,10 +8694,15 @@ static void gen_program(int prog) {
    in first-appearance order. Meta: source FNV-1a 64 hash (u64),
    node count varint. No file paths: same source produces identical
    bytes on any machine. Reader limits, enforced on pack too so a
-   packed module is never one the reader calls corrupt: AST depth
-   at most 512, at most 1,000,000 interned strings. */
+   packed module is never one the reader calls corrupt: at most
+   16 MiB in total, AST depth at most 512, at most 1,000,000
+   interned strings, at most 1,000,000 AST nodes. The node cap
+   bounds loader memory: at six section bytes a node the size
+   limit alone would admit about 2.8 million nodes. */
+#define ACHE_MODULE_MAX_BYTES (16*1024*1024)
 #define ACHE_MODULE_MAX_AST_DEPTH 512
 #define ACHE_MODULE_MAX_STRINGS 1000000
+#define ACHE_MODULE_MAX_NODES 1000000
 static uint32_t crc32_of(const unsigned char *p, size_t n) {
     uint32_t crc = 0xFFFFFFFFu;
     for (size_t i = 0; i < n; i++) {
@@ -8208,6 +8734,11 @@ static void bvarint(Bytes *b, uint64_t v) {
         if (v) c |= 0x80;
         bput(b, &c, 1);
     } while (v);
+}
+static size_t varint_len(uint64_t v) {
+    size_t n = 1;
+    while (v >= 0x80) { v >>= 7; n++; }
+    return n;
 }
 /* string interning */
 typedef struct { const char *s; size_t n; uint64_t h; } StrEnt;
@@ -8301,9 +8832,31 @@ static int pack_module(int prog, const char *out_path) {
     }
     write_ast(&ast, prog);
     bu64(&meta, fnv1a64((const unsigned char*)src, srclen));
-    bvarint(&meta, (uint64_t)count_nodes(prog));
+    int nn = count_nodes(prog);
+    bvarint(&meta, (uint64_t)nn);
     Bytes *secs[3] = {&strs, &ast, &meta};
     uint32_t types[3] = {2, 1, 3};
+    /* The reader size limit is on packed bytes, not source bytes:
+       dense source packs several times larger than itself, so a
+       source inside its own limit can still exceed this one.
+       Refuse here, before any output file is touched, rather than
+       write a module the reader would reject. */
+    size_t total = 11; /* magic, version, flags, section count */
+    for (int i = 0; i < 3; i++)
+        total += 1 + varint_len(secs[i]->len) + 4 + secs[i]->len;
+    if (total > ACHE_MODULE_MAX_BYTES) {
+        fprintf(stderr,
+                "pack: module too large for .acheb (%zu bytes, limit %d)\n",
+                total, ACHE_MODULE_MAX_BYTES);
+        free(strs.buf); free(ast.buf); free(meta.buf);
+        return 1;
+    }
+    if (nn > ACHE_MODULE_MAX_NODES) {
+        fprintf(stderr, "pack: too many nodes for .acheb (limit %d)\n",
+                ACHE_MODULE_MAX_NODES);
+        free(strs.buf); free(ast.buf); free(meta.buf);
+        return 1;
+    }
     Bytes out = {0};
     static const unsigned char magic[8] = {0x89,'A','C','H','E',0x0D,0x0A,0x1A};
     bput(&out, magic, 8);
@@ -8321,10 +8874,16 @@ static int pack_module(int prog, const char *out_path) {
     char tmp_path[4096];
     if (snprintf(tmp_path, sizeof(tmp_path), "%s.tmpXXXXXX", out_path)
             >= (int)sizeof(tmp_path)) {
-        print_escaped_str(stderr, out_path); fprintf(stderr, ": path too long\n"); return 2;
+        print_escaped_path(stderr, out_path); fprintf(stderr, ": path too long\n");
+        free(strs.buf); free(ast.buf); free(meta.buf); free(out.buf);
+        return 2;
     }
     int fd = mkstemp(tmp_path);
-    if (fd < 0) { perror_escaped(tmp_path); return 2; }
+    if (fd < 0) {
+        report_path_error(tmp_path);
+        free(strs.buf); free(ast.buf); free(meta.buf); free(out.buf);
+        return 2;
+    }
     /* Replacing an existing file keeps its permissions: widening a
        private 0600 output to the umask default would expose it. */
     struct stat old_st;
@@ -8335,17 +8894,27 @@ static int pack_module(int prog, const char *out_path) {
         if (fchmod(fd, 0666 & ~mask) != 0) { /* keep mkstemp's 0600 */ }
     }
     FILE *f = fdopen(fd, "wb");
-    if (!f) { close(fd); remove(tmp_path); perror_escaped(tmp_path); return 2; }
+    if (!f) {
+        int e = errno; close(fd); remove(tmp_path); errno = e;
+        report_path_error(tmp_path);
+        free(strs.buf); free(ast.buf); free(meta.buf); free(out.buf);
+        return 2;
+    }
     if (fwrite(out.buf, 1, out.len, f) != out.len) {
         fclose(f); remove(tmp_path);
-        print_escaped_str(stderr, out_path); fprintf(stderr, ": write failed\n"); return 2;
+        print_escaped_path(stderr, out_path); fprintf(stderr, ": write failed\n");
+        free(strs.buf); free(ast.buf); free(meta.buf); free(out.buf);
+        return 2;
     }
     if (fclose(f) != 0 || rename(tmp_path, out_path) != 0) {
-        remove(tmp_path); perror_escaped(out_path); return 2;
+        int e = errno; remove(tmp_path); errno = e; report_path_error(out_path);
+        free(strs.buf); free(ast.buf); free(meta.buf); free(out.buf);
+        return 2;
     }
-    print_escaped_str(stdout, out_path);
+    print_escaped_path(stdout, out_path);
     printf(": %zu bytes (source %zu), %d strings, crc32 %08x\n",
            out.len, srclen, nstrtab, crc32_of(ast.buf, ast.len));
+    free(strs.buf); free(ast.buf); free(meta.buf); free(out.buf);
     return 0;
 }
 typedef struct { const unsigned char *p; size_t len, at; } Reader;
@@ -8373,6 +8942,14 @@ static uint64_t rvarint(Reader *r) {
     }
 }
 static StrEnt *loaded_strs; static int nloaded_strs, nseen_strs;
+/* Text validation is a pure function of the interned string and
+   the kind class asking, so each distinct string is scanned once
+   per class, not once per referencing node: one long literal
+   referenced by many nodes must not multiply loader time or
+   arena use past the module size cap. Slots per string id:
+   0 name, 1 string literal, 2 float, 3 int (INT64_MAX limit),
+   4 int (2^63 limit). */
+static char *text_ok_cache;
 
 /* A type node shape pack can write: a scalar/struct/enum ident,
    [scalar], Option[scalar] or Result[scalar,scalar]. The generic
@@ -8410,6 +8987,10 @@ static int loader_type_shape(int c, int annotation_only) {
 }
 static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
     if (depth > ACHE_MODULE_MAX_AST_DEPTH) { fprintf(stderr, "corrupt .acheb: nesting too deep\n"); exit(1); }
+    /* The node cap is enforced as nodes are read, not from the
+       meta count alone: meta can claim one node while the AST
+       section carries millions. */
+    if (nnodes >= ACHE_MODULE_MAX_NODES) { fprintf(stderr, "corrupt .acheb: too many nodes (limit %d)\n", ACHE_MODULE_MAX_NODES); exit(1); }
     if (r->at >= r->len) { fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1); }
     int kind = r->p[r->at++];
     if (kind > N_CONTINUE) { fprintf(stderr, "corrupt .acheb: bad node kind %d\n", kind); exit(1); }
@@ -8514,9 +9095,10 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
        marker; where that may sit is checked with the parent
        shape below. A fn named "else" or "ab d" is not pack
        output, however good the CRCs are. */
-    if (kind == N_FN || kind == N_PARAM || kind == N_LET ||
+    if ((kind == N_FN || kind == N_PARAM || kind == N_LET ||
         kind == N_FOR || kind == N_FIELD || kind == N_IDENT ||
-        kind == N_STRUCT || kind == N_ENUM) {
+        kind == N_STRUCT || kind == N_ENUM) &&
+        !(text_ok_cache && text_ok_cache[tid * 5])) {
         int arrow = kind == N_PARAM && n == 2 &&
                     text[0] == '-' && text[1] == '>';
         if (!arrow) {
@@ -8545,6 +9127,13 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
             }
         }
     }
+    /* The param "->" marker is not a name and is never cached:
+       the same string in an ident would have to fail. */
+    if (text_ok_cache && tid && !(n == 2 && text[0] == '-' && text[1] == '>') &&
+        (kind == N_FN || kind == N_PARAM || kind == N_LET ||
+        kind == N_FOR || kind == N_FIELD || kind == N_IDENT ||
+        kind == N_STRUCT || kind == N_ENUM))
+        text_ok_cache[tid * 5] = 1;
     /* Literal texts are the lexer's token spellings: an int is
        decimal digits/underscores or 0x hex with at least one hex
        digit, a float adds a fraction (digits only, no
@@ -8557,7 +9146,10 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
        direct child of a unary minus, where it spells INT64_MIN),
        and a float that neither overflows to inf nor underflows
        a nonzero literal to zero. */
-    if (kind == N_INT || kind == N_FLOAT || kind == N_STRING) {
+    if ((kind == N_INT || kind == N_FLOAT || kind == N_STRING) &&
+        !(text_ok_cache && text_ok_cache[tid * 5 +
+            (kind == N_STRING ? 1 : kind == N_FLOAT ? 2 :
+             int_lim > (uint64_t)INT64_MAX ? 4 : 3)])) {
         int ok = 0;
         if (kind == N_STRING) {
             ok = n >= 2 && text[0] == '"' && text[n-1] == '"';
@@ -8647,12 +9239,23 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
                     node_names[kind]);
             exit(1);
         }
+        if (text_ok_cache && tid)
+            text_ok_cache[tid * 5 + (kind == N_STRING ? 1 :
+                kind == N_FLOAT ? 2 :
+                int_lim > (uint64_t)INT64_MAX ? 4 : 3)] = 1;
     }
     int node = new_node(kind, text, n);
     nodes[node].flag = (int)flag;
     nodes[node].line = (int)line;
     nodes[node].col = (int)col;
     uint64_t kids = rvarint(r);
+    /* Every child node record is at least six section bytes
+       (kind, flag, line, col, text_id, child_count), so a child
+       count the remaining section cannot hold is corrupt before
+       any child is read. */
+    if (kids > (r->len - r->at) / 6) {
+        fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1);
+    }
     /* Only a unary minus hands its child the wider int limit,
        exactly as the checker grants it. */
     uint64_t child_lim = kind == N_UN && n == 1 && text[0] == '-'
@@ -8833,29 +9436,334 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
     }
     return node;
 }
+/* Context the shape check cannot see: pack runs the checker
+   first, so a module holding a break outside a loop, a reserved
+   name in a binding position, a duplicate declaration or
+   member, or a match arm the checker would refuse is not a
+   tree pack could have written, however good the CRCs are.
+   Only rules that need no types are mirrored here; undefined
+   names and type mismatches stay the checker's business. */
+static void corrupt_ctx(const char *what) {
+    fprintf(stderr, "corrupt .acheb: %s\n", what);
+    exit(1);
+}
+/* Duplicate checks below key by interned-text identity (IdSet),
+   never by a copy of the text: one long name referenced by many
+   declarations must cost one table entry, not one retained copy
+   per reference. */
+static int ctx_is_arrow(int p) {
+    return nodes[p].n == 2 && !strncmp(nodes[p].s, "->", 2);
+}
+/* Canonical pattern keys cached by literal identity for one
+   module validation: the same long literal heading thousands of
+   matches is decoded and hashed once, not once per match. The
+   cache owns the keys; match validation borrows them. */
+typedef struct { const void *a, *b; char *key; uint64_t hash; } PatEnt;
+static PatEnt *pat_cache; static int pat_cache_cap, pat_cache_count;
+static char *pattern_key_cached(int pat, int lit, uint64_t *hash_out) {
+    const void *a = nodes[lit].s;
+    const void *b = (const void *)(uintptr_t)
+        (nodes[lit].kind * 2 + (lit != pat) + 1);
+    if ((pat_cache_count + 1) * 2 >= pat_cache_cap) {
+        int cap = pat_cache_cap ? pat_cache_cap * 2 : 8;
+        PatEnt *slots = calloc(cap, sizeof(PatEnt));
+        if (!slots) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+        for (int i = 0; i < pat_cache_cap; i++) if (pat_cache[i].a) {
+            size_t j = id_hash(pat_cache[i].a, pat_cache[i].b) & (cap - 1);
+            while (slots[j].a) j = (j + 1) & (cap - 1);
+            slots[j] = pat_cache[i];
+        }
+        free(pat_cache); pat_cache = slots; pat_cache_cap = cap;
+    }
+    size_t j = id_hash(a, b) & (pat_cache_cap - 1);
+    while (pat_cache[j].a) {
+        if (pat_cache[j].a == a && pat_cache[j].b == b) {
+            *hash_out = pat_cache[j].hash;
+            return pat_cache[j].key;
+        }
+        j = (j + 1) & (pat_cache_cap - 1);
+    }
+    char *key = pattern_key(pat);
+    /* A long spelling's canonical key is usually tiny; retain
+       only the key, not the spelling-sized chunk. */
+    key = realloc(key, strlen(key) + 1);
+    pat_cache[j] = (PatEnt){a, b, key, str_hash(key)};
+    pat_cache_count++;
+    *hash_out = pat_cache[j].hash;
+    return key;
+}
+static void pattern_key_cache_free(void) {
+    for (int i = 0; i < pat_cache_cap; i++) free(pat_cache[i].key);
+    free(pat_cache);
+    pat_cache = 0; pat_cache_cap = pat_cache_count = 0;
+}
+static void validate_match_arms(int idx) {
+    /* Literal arms duplicate by value, so distinct spellings of
+       one value still meet in the canonical-key set; but the same
+       interned literal seen again is a duplicate by identity,
+       caught before pattern_key copies and hashes its whole text
+       again. Variant arms are exact by identity of both names. */
+    BStrSet seen = {0, 0, 0, 0};
+    IdSet seen_variants = {0, 0, 0};
+    int narms = 0;
+    for (int arm = nodes[nodes[idx].child].next; arm >= 0;
+         arm = nodes[arm].next) {
+        narms++;
+        int pat = nodes[arm].child;
+        int wild = nodes[pat].kind == N_IDENT && nodes[pat].n == 1 &&
+                   nodes[pat].s[0] == '_';
+        int lit = pat;
+        if (nodes[lit].kind == N_UN && nodes[lit].n == 1 &&
+            nodes[lit].s[0] == '-')
+            lit = nodes[lit].child;
+        if (wild) continue; /* last-arm shape checked while reading */
+        if (nodes[lit].kind == N_INT || nodes[lit].kind == N_FLOAT ||
+            nodes[lit].kind == N_STRING || nodes[lit].kind == N_BOOL) {
+            if (lit != pat && nodes[lit].kind != N_INT &&
+                nodes[lit].kind != N_FLOAT)
+                corrupt_ctx("bad match pattern");
+            uint64_t hash;
+            char *key = pattern_key_cached(pat, lit, &hash);
+            if (bstrset_add(&seen, key, hash))
+                corrupt_ctx("duplicate match arm");
+            continue;
+        }
+        /* A constructor pattern is None or Some/Ok/Err(binder). */
+        if (nodes[pat].kind == N_IDENT &&
+            is_ctor_name(nodes[pat].s, nodes[pat].n, "None")) {
+            if (idset_add(&seen_variants, nodes[pat].s, nodes[pat].s))
+                corrupt_ctx("duplicate match arm");
+            continue;
+        }
+        if (nodes[pat].kind == N_CALL &&
+            nodes[nodes[pat].child].kind == N_IDENT &&
+            (is_ctor_name(nodes[nodes[pat].child].s,
+                          nodes[nodes[pat].child].n, "Some") ||
+             is_ctor_name(nodes[nodes[pat].child].s,
+                          nodes[nodes[pat].child].n, "Ok") ||
+             is_ctor_name(nodes[nodes[pat].child].s,
+                          nodes[nodes[pat].child].n, "Err"))) {
+            int bind = nodes[nodes[pat].child].next;
+            if (bind < 0 || nodes[bind].next >= 0 ||
+                nodes[bind].kind != N_IDENT)
+                corrupt_ctx("bad match pattern");
+            if (!(nodes[bind].n == 1 && nodes[bind].s[0] == '_') &&
+                is_builtin_name(nodes[bind].s, nodes[bind].n))
+                corrupt_ctx("reserved builtin name");
+            if (idset_add(&seen_variants, nodes[nodes[pat].child].s,
+                          nodes[nodes[pat].child].s))
+                corrupt_ctx("duplicate match arm");
+            continue;
+        }
+        /* A variant pattern is E.A or E.A(binder), one binder. */
+        int pf = nodes[pat].kind == N_CALL ? nodes[pat].child : pat;
+        if (nodes[pf].kind != N_FIELD ||
+            nodes[nodes[pf].child].kind != N_IDENT)
+            corrupt_ctx("bad match pattern");
+        if (nodes[pat].kind == N_CALL) {
+            int bind = nodes[pf].next;
+            if (bind < 0 || nodes[bind].next >= 0 ||
+                nodes[bind].kind != N_IDENT)
+                corrupt_ctx("bad match pattern");
+            if (!(nodes[bind].n == 1 && nodes[bind].s[0] == '_') &&
+                is_builtin_name(nodes[bind].s, nodes[bind].n))
+                corrupt_ctx("reserved builtin name");
+        }
+        int base = nodes[pf].child;
+        if (idset_add(&seen_variants, nodes[base].s, nodes[pf].s))
+            corrupt_ctx("duplicate match arm");
+    }
+    bstrset_free(&seen);
+    idset_free(&seen_variants);
+    if (!narms) corrupt_ctx("match needs at least one arm");
+}
+static void validate_context(int idx, int loop_depth) {
+    Node *nd = &nodes[idx];
+    if (nd->kind == N_BREAK && !loop_depth)
+        corrupt_ctx("break outside loop");
+    if (nd->kind == N_CONTINUE && !loop_depth)
+        corrupt_ctx("continue outside loop");
+    if ((nd->kind == N_LET || nd->kind == N_FOR) &&
+        is_builtin_name(nd->s, nd->n))
+        corrupt_ctx("reserved builtin name");
+    if (nd->kind == N_MATCH) validate_match_arms(idx);
+    if (nd->kind == N_FN) {
+        IdSet params = {0, 0, 0};
+        for (int p = nd->child; p >= 0; p = nodes[p].next) {
+            if (nodes[p].kind != N_PARAM || ctx_is_arrow(p)) continue;
+            if (is_builtin_name(nodes[p].s, nodes[p].n))
+                corrupt_ctx("reserved builtin name");
+            if (idset_add(&params, nodes[p].s, 0))
+                corrupt_ctx("duplicate parameter");
+        }
+        idset_free(&params);
+    }
+    for (int c = nd->child; c >= 0; c = nodes[c].next) {
+        int depth = loop_depth;
+        if ((nd->kind == N_WHILE || nd->kind == N_FOR) &&
+            nodes[c].kind == N_BLOCK)
+            depth++;
+        if (nd->kind == N_FN || nd->kind == N_LAMBDA) depth = 0;
+        validate_context(c, depth);
+    }
+}
+static void validate_module_context(int prog) {
+    IdSet types = {0, 0, 0}, fns = {0, 0, 0}, globals = {0, 0, 0};
+    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
+        if (nodes[c].kind != N_STRUCT && nodes[c].kind != N_ENUM) continue;
+        if ((nodes[c].n == 3 && !strncmp(nodes[c].s, "int", 3)) ||
+            (nodes[c].n == 5 && !strncmp(nodes[c].s, "float", 5)) ||
+            (nodes[c].n == 4 && !strncmp(nodes[c].s, "bool", 4)) ||
+            (nodes[c].n == 6 && !strncmp(nodes[c].s, "string", 6)))
+            corrupt_ctx("reserved type name");
+        /* A struct is constructed by calling its name, so it may
+           not take a builtin name; an enum is reached through
+           field access and may. Same rule as the checker. */
+        if (nodes[c].kind == N_STRUCT &&
+            is_builtin_name(nodes[c].s, nodes[c].n))
+            corrupt_ctx("reserved builtin name");
+        if (idset_add(&types, nodes[c].s, 0))
+            corrupt_ctx("duplicate type");
+        IdSet members = {0, 0, 0};
+        for (int p = nodes[c].child; p >= 0; p = nodes[p].next)
+            if (idset_add(&members, nodes[p].s, 0))
+                corrupt_ctx(nodes[c].kind == N_STRUCT
+                                ? "duplicate field" : "duplicate variant");
+        idset_free(&members);
+    }
+    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
+        if (nodes[c].kind == N_FN) {
+            if (is_builtin_name(nodes[c].s, nodes[c].n))
+                corrupt_ctx("reserved builtin name");
+            if (idset_add(&fns, nodes[c].s, 0))
+                corrupt_ctx("duplicate function");
+        } else if (nodes[c].kind == N_LET) {
+            if (idset_add(&globals, nodes[c].s, 0))
+                corrupt_ctx("duplicate global");
+        }
+    }
+    /* Collisions across declaration kinds, checked after every
+       name is known so declaration order cannot hide one. */
+    for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
+        if (nodes[c].kind == N_FN && idset_has(&types, nodes[c].s, 0))
+            corrupt_ctx("function name collides with type");
+        if (nodes[c].kind == N_LET && idset_has(&types, nodes[c].s, 0))
+            corrupt_ctx("global name collides with type");
+        if (nodes[c].kind == N_LET && idset_has(&fns, nodes[c].s, 0))
+            corrupt_ctx("global name collides with function");
+    }
+    idset_free(&types);
+    idset_free(&fns);
+    idset_free(&globals);
+    validate_context(prog, 0);
+    pattern_key_cache_free();
+}
+/* Input budgets: a source file is at most 4 MiB by default and a
+   module at most 16 MiB (four times the default source cap).
+   Without a cap an endless input (/dev/zero, a pipe that never
+   closes) grows the buffer until the machine runs out of memory
+   instead of failing with a diagnostic. ACHE_MAX_SOURCE_BYTES
+   raises or lowers the source cap: a decimal byte count (the
+   parse_int grammar -- surrounding space/tab/CR/LF and one
+   leading '+' allowed), at least 1024, clamped to at most
+   16 MiB so the override cannot remove the protection. A
+   malformed or below-floor value is a usage error, never a
+   silent fall back to the default: an operator who wrote a
+   stricter cap must not quietly get a looser one. The raw value
+   is not echoed (it could carry terminal escapes). The mirror
+   mains in the compiler mirrors parse the same grammar and
+   must agree byte for byte; the module cap is fixed.
+   ACHE_MAX_DUMP_BYTES is the same grammar and range for the
+   dump output budget, parsed only by the parse and dump
+   commands (and the parse mirror main). */
+#define ACHE_SOURCE_MAX_DEFAULT ((size_t)4 * 1024 * 1024)
+#define ACHE_SOURCE_MAX_MIN ((size_t)1024)
+#define ACHE_SOURCE_MAX_CEILING ((size_t)16 * 1024 * 1024)
+static size_t env_byte_budget(const char *name) {
+    const char *e = getenv(name);
+    if (!e) return ACHE_SOURCE_MAX_DEFAULT;
+    const char *p = e;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (*p == '+') p++;
+    size_t v = 0;
+    int digits = 0;
+    while (*p >= '0' && *p <= '9') {
+        if (v < ACHE_SOURCE_MAX_CEILING) {
+            v = v * 10 + (size_t)(*p - '0');
+            if (v > ACHE_SOURCE_MAX_CEILING) v = ACHE_SOURCE_MAX_CEILING;
+        }
+        digits++;
+        p++;
+    }
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (!digits || *p || v < ACHE_SOURCE_MAX_MIN) {
+        fprintf(stderr, "error: invalid %s "
+                        "(want decimal bytes from 1024 to 16777216)\n",
+                name);
+        exit(2);
+    }
+    return v;
+}
+static size_t source_limit(void) {
+    return env_byte_budget("ACHE_MAX_SOURCE_BYTES");
+}
+static size_t dump_limit(void) {
+    return env_byte_budget("ACHE_MAX_DUMP_BYTES");
+}
+/* Report a read_whole_file failure: over the budget is its own
+   diagnostic naming the limit, anything else keeps the usual
+   perror form. Both are IO errors: exit 2, like every command. */
+static int report_read_error(const char *path, const char *kind,
+                             size_t limit) {
+    int e = errno;
+    if (e == EFBIG) {
+        print_escaped_path(stderr, path);
+        fprintf(stderr, ": %s too large (limit %zu bytes)\n", kind, limit);
+    } else { errno = e; report_path_error(path); }
+    return 2;
+}
 /* Read a whole file by looping, so pipes, /proc and other
    non-seekable inputs work; a directory is a read error, not an
-   empty file. Returns NULL with errno set on failure, so it uses
-   the raw allocators, not the checked wrappers: undef the
-   routing macros for this one function, restore them after. */
+   empty file. At most limit bytes are accepted: the loop counts
+   as it streams and reads at most limit + 1 bytes in total, so an
+   over-limit input is rejected the moment the extra byte arrives
+   instead of being drained (an endless pipe is closed, not read
+   to exhaustion). The buffer never grows past limit + 2 (the
+   extra byte plus the terminating NUL). Returns NULL with errno
+   set on failure -- EFBIG when over the limit, distinct from IO
+   errors -- so it uses the raw allocators, not the checked
+   wrappers: undef the routing macros for this one function,
+   restore them after. */
 #undef malloc
 #undef realloc
-static unsigned char *read_whole_file(const char *path, size_t *out_len) {
+static unsigned char *read_whole_file(const char *path, size_t *out_len,
+                                      size_t limit) {
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
     size_t cap = 65536, n = 0;
+    if (cap > limit + 2) cap = limit + 2;
     unsigned char *buf = malloc(cap);
     if (!buf) { fclose(f); errno = ENOMEM; return 0; }
     for (;;) {
-        if (n + 32769 > cap) {
-            cap *= 2;
-            unsigned char *nb = realloc(buf, cap);
+        /* Room for one more chunk, but never past limit + 1 data
+           bytes: reading that one extra byte is how an exactly-
+           at-limit file (EOF next) is told from an over-limit
+           one, without reading any further. */
+        size_t want = limit + 1 - n;
+        if (want > 32768) want = 32768;
+        if (n + want + 1 > cap) {
+            size_t ncap = cap * 2;
+            if (ncap > limit + 2) ncap = limit + 2;
+            unsigned char *nb = realloc(buf, ncap);
             if (!nb) { free(buf); fclose(f); errno = ENOMEM; return 0; }
-            buf = nb;
+            buf = nb; cap = ncap;
         }
-        size_t r = fread(buf + n, 1, 32768, f);
+        size_t r = fread(buf + n, 1, want, f);
         n += r;
-        if (r < 32768) {
+        if (n > limit) {
+            free(buf); fclose(f); errno = EFBIG; return 0;
+        }
+        if (r < want) {
             if (ferror(f)) {
                 int e = errno ? errno : EIO;
                 free(buf); fclose(f); errno = e; return 0;
@@ -8872,18 +9780,18 @@ static unsigned char *read_whole_file(const char *path, size_t *out_len) {
 #define realloc xrealloc
 static int load_module(const char *path, int dump_ast) {
     size_t sz;
-    unsigned char *buf = read_whole_file(path, &sz);
-    if (!buf) { perror_escaped(path); return 2; } /* IO errors are 2, like every command */
+    unsigned char *buf = read_whole_file(path, &sz, ACHE_MODULE_MAX_BYTES);
+    if (!buf) return report_read_error(path, "module", ACHE_MODULE_MAX_BYTES);
     static const unsigned char magic[8] = {0x89,'A','C','H','E',0x0D,0x0A,0x1A};
     if (sz < 16 || memcmp(buf, magic, 8)) {
-        print_escaped_str(stderr, path); fprintf(stderr, ": not an ache module (bad magic)\n"); return 1;
+        print_escaped_path(stderr, path); fprintf(stderr, ": not an ache module (bad magic)\n"); return 1;
     }
     int version = buf[8];
     if (buf[9] != 0) {
-        print_escaped_str(stderr, path); fprintf(stderr, ": unknown module flags %d\n", buf[9]); return 1;
+        print_escaped_path(stderr, path); fprintf(stderr, ": unknown module flags %d\n", buf[9]); return 1;
     }
     if (version != 5) {
-        print_escaped_str(stderr, path); fprintf(stderr, ": unsupported module version %d\n", version); return 1;
+        print_escaped_path(stderr, path); fprintf(stderr, ": unsupported module version %d\n", version); return 1;
     }
     Reader hr = {buf, sz, 10};
     uint64_t nsec64 = rvarint(&hr);
@@ -9009,6 +9917,21 @@ static int load_module(const char *path, int dump_ast) {
        anything: a module whose AST is corrupt, or whose meta node
        count disagrees with the tree, is corrupt however good its
        CRCs are. */
+    if (meta_nodes > ACHE_MODULE_MAX_NODES) {
+        fprintf(stderr, "corrupt .acheb: too many nodes (limit %d)\n",
+                ACHE_MODULE_MAX_NODES);
+        return 1;
+    }
+    /* Same six-byte floor for the whole tree: a meta node count
+       the AST section cannot hold is corrupt before parsing. */
+    if (meta_nodes > secs[1].len / 6) {
+        fprintf(stderr, "corrupt .acheb: node count mismatch "
+                        "(meta %llu, section too short)\n",
+                (unsigned long long)meta_nodes);
+        return 1;
+    }
+    text_ok_cache = calloc((size_t)nloaded_strs + 1, 5);
+    if (!text_ok_cache) { fprintf(stderr, "out of memory\n"); return 1; }
     int root;
     {
         Reader r = {buf + secs[1].off, (size_t)secs[1].len, 0};
@@ -9029,6 +9952,7 @@ static int load_module(const char *path, int dump_ast) {
                 (unsigned long long)meta_nodes, count_nodes(root));
         return 1;
     }
+    validate_module_context(root);
     if (!dump_ast) {
         printf("  module version: %d\n", version);
         for (uint32_t i = 0; i < nsec; i++)
@@ -9104,8 +10028,7 @@ int main(int argc, char **argv) {
         if (!is_pack && !is_file) {
             if (argc < 2) { fprintf(stderr, "%s", usage); return 2; }
             fprintf(stderr, "unknown command ");
-            for (const char *p = argv[1]; *p; p++)
-                fputc(*p >= 32 && *p < 127 ? *p : '?', stderr);
+            print_escaped_path(stderr, argv[1]);
             fprintf(stderr, "\n%s", usage);
             return 2;
         }
@@ -9121,22 +10044,22 @@ int main(int argc, char **argv) {
         struct stat in_st, out_st;
         if (lstat(argv[3], &out_st) == 0) {
             if (S_ISLNK(out_st.st_mode)) {
-                fprintf(stderr, "pack: "); print_escaped_str(stderr, argv[3]); fprintf(stderr, " is a symlink; refusing to replace it\n");
+                fprintf(stderr, "pack: "); print_escaped_path(stderr, argv[3]); fprintf(stderr, " is a symlink; refusing to replace it\n");
                 return 2;
             }
             if (!S_ISREG(out_st.st_mode)) {
-                fprintf(stderr, "pack: "); print_escaped_str(stderr, argv[3]); fprintf(stderr, " is not a regular file\n");
+                fprintf(stderr, "pack: "); print_escaped_path(stderr, argv[3]); fprintf(stderr, " is not a regular file\n");
                 return 2;
             }
             if (stat(argv[2], &in_st) == 0 &&
                 in_st.st_dev == out_st.st_dev && in_st.st_ino == out_st.st_ino) {
-                fprintf(stderr, "pack: output "); print_escaped_str(stderr, argv[3]); fprintf(stderr, " is the input file\n");
+                fprintf(stderr, "pack: output "); print_escaped_path(stderr, argv[3]); fprintf(stderr, " is the input file\n");
                 return 2;
             }
         }
-        size_t sz;
-        char *buf = (char *)read_whole_file(argv[2], &sz);
-        if (!buf) { perror_escaped(argv[2]); return 2; }
+        size_t sz, limit = source_limit();
+        char *buf = (char *)read_whole_file(argv[2], &sz, limit);
+        if (!buf) return report_read_error(argv[2], "source", limit);
         src = buf; srclen = sz; src_path = argv[2];
         lex_all();
         int prog = parse_program();
@@ -9145,10 +10068,11 @@ int main(int argc, char **argv) {
         { int rc = pack_module(prog, argv[3]); return rc ? rc : finish_stdout(); }
     }
     if (argc == 3 && !strcmp(argv[1], "info")) { int rc = load_module(argv[2], 0); return rc ? rc : finish_stdout(); }
-    if (argc == 3 && !strcmp(argv[1], "dump")) { int rc = load_module(argv[2], 1); return rc ? rc : finish_stdout(); }
-    size_t sz;
-    char *buf = (char *)read_whole_file(argv[2], &sz);
-    if (!buf) { perror_escaped(argv[2]); return 2; }
+    if (argc == 3 && !strcmp(argv[1], "dump")) { dump_budget = dump_limit(); int rc = load_module(argv[2], 1); return rc ? rc : finish_stdout(); }
+    size_t sz, limit = source_limit();
+    if (!strcmp(argv[1], "parse")) dump_budget = dump_limit();
+    char *buf = (char *)read_whole_file(argv[2], &sz, limit);
+    if (!buf) return report_read_error(argv[2], "source", limit);
     src = buf; srclen = sz; src_path = argv[2];
     lex_all();
     if (!strcmp(argv[1], "lex")) {
@@ -9183,5 +10107,5 @@ int main(int argc, char **argv) {
         free(out);
         return finish_stdout();
     }
-    fprintf(stderr, "unknown command %s\n", argv[1]); return 2;
+    fprintf(stderr, "unknown command "); print_escaped_path(stderr, argv[1]); fprintf(stderr, "\n"); return 2;
 }
