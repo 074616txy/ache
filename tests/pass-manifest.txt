@@ -131,7 +131,7 @@ pass	tests/native.ache	PASS native many-symbols compile is not quadratic (proc_r
 pass	tests/native.ache	PASS native long-literal compile is not quadratic (proc_run)
 pass	tests/native.ache	PASS native long-number compile is not quadratic (proc_run)
 pass	tests/native.ache	PASS native split runtime is not quadratic (
-pass	tests/native.ache	PASS native arena loop RSS 
+pass	tests/native.ache	PASS native arena loop RSS
 pass	tests/native.ache	PASS native read_file matches stage0 reference (proc_run)
 pass	tests/native.ache	PASS native source budget and env (proc_run)
 pass	tests/native.ache	PASS native path escaping (proc_run)
