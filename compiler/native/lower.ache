@@ -27,7 +27,7 @@
 // return, global initializer, match binding -- deep-copies it
 // first, so no two bindings ever alias the same object.
 let mut rt = []
-let mut rt_count = 154
+let mut rt_count = 159
 let mut rt_used = []
 let mut globals_native = [""]
 let mut global_k = [0]
@@ -1545,14 +1545,13 @@ let mut float_runtime_chunks = [
 
 // 1 int, 2 string, 3 int array, 4 string array, 5 map, 6 bool,
 // 7 void, 8 float (raw binary64 bits in the word), 100+sid
-// struct, 100000+eid enum. There is no float array kind yet:
-// float and bool arrays reject in lower, so an element of kind 8
-// rejects below too. Annotations only name 1, 2, 6, 8 and the
-// declared struct/enum kinds: no array or map annotation exists,
-// and a missing annotation means void, not int. Bool and void
-// used to share kind 1 with int, so map_set(m, "a", true),
-// print(void_call()) and if map_len(m) all compiled; bool fields,
-// payloads and patterns keep kind 6 here for the same reason.
+// struct, 100000+eid enum, 9 float array, 10 bool array.
+// Annotations name 1, 2, 6, 8, the array kinds, and declared
+// struct/enum kinds. A missing annotation means void, not int.
+// Bool and void used to share kind 1 with int, so
+// map_set(m, "a", true), print(void_call()) and if map_len(m)
+// all compiled; bool fields, payloads and patterns keep kind 6
+// here for the same reason.
 fn find_struct(s: string) -> int {
     if map_has(struct_idx, s) {
         return map_get(struct_idx, s) }
@@ -1585,8 +1584,7 @@ fn native_type(s: string) -> int {
 }
 
 // A declaration type node: an ident scalar/struct/enum type, or
-// [T] for an array parameter/return. [float] and [bool] reject
-// cleanly: lower has no float or bool array kind yet.
+// [T] for an array parameter/return.
 fn native_type_node(tnode: int) -> int {
     if nkind[tnode] == "ident" {
         return native_type(ntext[tnode])
@@ -1599,10 +1597,19 @@ fn native_type_node(tnode: int) -> int {
         if inner == "string" {
             return 4
         }
+        if inner == "float" {
+            return 9
+        }
+        if inner == "bool" {
+            return 10
+        }
         fail_native("type [" + inner + "]")
     }
     if nkind[tnode] == "call" {
-        fail_native("type " + ntext[nchild[tnode]])
+        if nkind[nchild[tnode]] == "ident" && ntext[nchild[tnode]] == "map" {
+            return native_map_type(tnode)
+        }
+        return native_opt_type(tnode)
     }
     if nkind[tnode] == "fntype" {
         fail_native("type fn")
@@ -1614,8 +1621,113 @@ fn native_type_node(tnode: int) -> int {
     return 0
 }
 
+fn native_map_type(tnode: int) -> int {
+    let key = nnext[nchild[tnode]]
+    if key < 0 || nnext[key] < 0 || nnext[nnext[key]] >= 0 ||
+       nkind[key] != "ident" || nkind[nnext[key]] != "ident" ||
+       ntext[key] != "string" || ntext[nnext[key]] != "int" {
+        fail_native("type map")
+    }
+    return 5
+}
+
+fn native_scalar_kind(s: string) -> int {
+    if s == "int" { return 1 }
+    if s == "string" { return 2 }
+    if s == "bool" { return 6 }
+    if s == "float" { return 8 }
+    fail_native("type " + s)
+    return 0
+}
+
+// Option kinds are 200000 + payload (0 = unknown). Result kinds
+// are 210000 + 10*ok + err. Payloads are scalars, so each piece
+// fits in one decimal digit.
+fn native_opt_type(tnode: int) -> int {
+    let callee = nchild[tnode]
+    if callee < 0 || nkind[callee] != "ident" {
+        fail_native("type " + ntext[callee])
+    }
+    let a = nnext[callee]
+    if ntext[callee] == "Option" {
+        if a < 0 || nnext[a] >= 0 || nkind[a] != "ident" {
+            fail_native("type Option")
+        }
+        return 200000 + native_scalar_kind(ntext[a])
+    }
+    if ntext[callee] == "Result" {
+        if a < 0 || nkind[a] != "ident" {
+            fail_native("type Result")
+        }
+        let b = nnext[a]
+        if b < 0 || nnext[b] >= 0 || nkind[b] != "ident" {
+            fail_native("type Result")
+        }
+        return 210000 + native_scalar_kind(ntext[a]) * 10 + native_scalar_kind(ntext[b])
+    }
+    fail_native("type " + ntext[callee])
+    return 0
+}
+
+fn is_opt_kind(k: int) -> bool {
+    return k >= 200000 && k < 210000
+}
+
+fn is_res_kind(k: int) -> bool {
+    return k >= 210000 && k < 220000
+}
+
+fn is_optres_kind(k: int) -> bool {
+    return is_opt_kind(k) || is_res_kind(k)
+}
+
+fn opt_payload_kind(k: int) -> int {
+    if is_opt_kind(k) { return k - 200000 }
+    if is_res_kind(k) { return ((k - 210000) / 10) }
+    return 0
+}
+
+fn res_err_kind(k: int) -> int {
+    if is_res_kind(k) { return (k - 210000) - opt_payload_kind(k) * 10 }
+    return 0
+}
+
+fn kinds_fit(got: int, want: int) -> bool {
+    if got == want { return true }
+    if is_opt_kind(want) && is_opt_kind(got) {
+        let gp = opt_payload_kind(got)
+        let wp = opt_payload_kind(want)
+        return gp == 0 || wp == 0 || gp == wp
+    }
+    if is_res_kind(want) && is_res_kind(got) {
+        let gok = opt_payload_kind(got)
+        let wok = opt_payload_kind(want)
+        let ger = res_err_kind(got)
+        let wer = res_err_kind(want)
+        return (gok == 0 || wok == 0 || gok == wok) &&
+               (ger == 0 || wer == 0 || ger == wer)
+    }
+    return false
+}
+
 fn is_array_kind(k: int) -> bool {
-    return k == 3 || k == 4
+    return k == 3 || k == 4 || k == 9 || k == 10
+}
+
+fn array_elem_kind(k: int) -> int {
+    if k == 3 { return 1 }
+    if k == 4 { return 2 }
+    if k == 9 { return 8 }
+    if k == 10 { return 6 }
+    return 0
+}
+
+fn array_kind_of(elem: int) -> int {
+    if elem == 1 { return 3 }
+    if elem == 2 { return 4 }
+    if elem == 8 { return 9 }
+    if elem == 6 { return 10 }
+    return 0
 }
 
 fn field_index(sid: int, name: string) -> int {
@@ -1646,6 +1758,18 @@ fn variant_index(eid: int, name: string) -> int {
 // much copy code; a shared copy helper is the known fix and is
 // deliberately not part of this port.
 fn emit_copy_value(k: int) {
+    if is_optres_kind(k) {
+        let src = save_result()
+        emit_mov_imm32(rdi, 16)
+        call_rt(2)
+        let dst = save_result()
+        emit_mov_rr(rdi, rax)
+        emit_mov_load_rbp(rsi, src)
+        emit_mov_imm32(rdx, 16)
+        call_rt(3)
+        emit_mov_load_rbp(rax, dst)
+        return
+    }
     if k < 100 {
         return }
     let mut i = 0
@@ -2187,6 +2311,7 @@ fn close_rt() {
         rt_dep(20, 4); rt_dep(20, 5); rt_dep(20, 8)
         rt_dep(127, 20)
         rt_dep(21, 2); rt_dep(21, 3); rt_dep(21, 4); rt_dep(21, 5); rt_dep(21, 7)
+        rt_dep(21, 157)
         rt_dep(22, 2); rt_dep(22, 5); rt_dep(22, 7)
         rt_dep(24, 1); rt_dep(24, 4); rt_dep(24, 5)
         rt_dep(25, 2); rt_dep(25, 3); rt_dep(25, 4); rt_dep(25, 5)
@@ -2250,7 +2375,8 @@ fn close_rt() {
         rt_dep(103, 106)
         rt_dep(104, 107)
         rt_dep(105, 107)
-        rt_dep(107, 4); rt_dep(107, 5); rt_dep(107, 7)
+        rt_dep(107, 4); rt_dep(107, 5); rt_dep(107, 157)
+        rt_dep(157, 7)
         rt_dep(110, 2); rt_dep(110, 3); rt_dep(110, 7); rt_dep(110, 18); rt_dep(110, 19); rt_dep(110, 116)
         rt_dep(113, 4); rt_dep(113, 18); rt_dep(113, 19)
         rt_dep(114, 2); rt_dep(114, 115)
@@ -2286,18 +2412,86 @@ fn close_rt() {
         rt_dep(144, 19); rt_dep(144, 26); rt_dep(145, 2); rt_dep(145, 3); rt_dep(145, 4)
         rt_dep(145, 18); rt_dep(145, 19); rt_dep(145, 26); rt_dep(146, 2)
         rt_dep(140, 5); rt_dep(140, 7); rt_dep(140, 18)
-        rt_dep(140, 19)
+        rt_dep(140, 19); rt_dep(140, 157)
         rt_dep(152, 2); rt_dep(152, 18); rt_dep(152, 19)
         rt_dep(149, 7); rt_dep(149, 27)
         rt_dep(150, 2); rt_dep(150, 3); rt_dep(150, 4)
-        rt_dep(15, 1); rt_dep(77, 3); rt_dep(77, 4); rt_dep(77, 153)
-        rt_dep(153, 1); rt_dep(121, 153)
+        rt_dep(155, 5)
+        rt_dep(156, 2); rt_dep(156, 5); rt_dep(156, 18)
+        rt_dep(156, 19)
+        rt_dep(15, 1); rt_dep(77, 3); rt_dep(77, 4); rt_dep(77, 158)
+        rt_dep(158, 1); rt_dep(121, 158)
         pass += 1
     }
 }
 
+// rdi and rsi are array headers. rax = 1 when the arrays have
+// the same length and equal elements of elem_kind, else 0.
+fn emit_array_eq(elem: int) {
+    let same = label_new()
+    let diff = label_new()
+    let done = label_new()
+    let loop = label_new()
+    emit_mov_load_mem(rax, rdi, 0)
+    emit_mov_load_mem(rcx, rsi, 0)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(5, diff)
+    let left = storage()
+    let right = storage()
+    let nslot = storage()
+    let islot = storage()
+    emit_mov_store_rbp(left, rdi)
+    emit_mov_store_rbp(right, rsi)
+    emit_mov_store_rbp(nslot, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(islot, rax)
+    label_define(loop)
+    emit_mov_load_rbp(rax, islot)
+    emit_mov_load_rbp(rcx, nslot)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, same)
+    emit_mov_load_rbp(rdi, left)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_rbp(rcx, islot)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_mov_load_rbp(rsi, right)
+    emit_mov_load_mem(rsi, rsi, 16)
+    emit_mov_load_indexed(rcx, rsi, rcx, 3, 0)
+    if elem == 2 {
+        emit_mov_rr(rdi, rax)
+        emit_mov_rr(rsi, rcx)
+        call_rt(7)
+        emit_test_rr(rax, rax)
+        emit_jcc(5, diff)
+    } else if elem == 8 {
+        load_float_operand(0, rax, 8)
+        load_float_operand(1, rcx, 8)
+        emit_ucomisd(0, 1)
+        emit_mov_imm32(rax, 0)
+        emit_mov_imm32(rcx, 0)
+        emit_setcc(4, rax)
+        emit_setcc(11, rcx)
+        emit_and_rr(rax, rcx)
+        emit_test_rr(rax, rax)
+        emit_jcc(4, diff)
+    } else {
+        emit_cmp_rr(rax, rcx)
+        emit_jcc(5, diff)
+    }
+    emit_mov_load_rbp(rax, islot)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(islot, rax)
+    emit_jmp(loop)
+    label_define(same)
+    emit_mov_imm32(rax, 1)
+    emit_jmp(done)
+    label_define(diff)
+    emit_xor_rr(rax, rax)
+    label_define(done)
+}
+
 fn combine(s: string, lk: int, rk: int) -> int {
-    if lk >= 100000 || rk >= 100000 {
+    if (lk >= 100000 && lk < 200000) || (rk >= 100000 && rk < 200000) {
         // Enum equality, as in the C backend: equal tags, then
         // equal payloads for that variant (word compare for
         // int/bool, strcmp for string, float equality for a
@@ -2354,6 +2548,14 @@ fn combine(s: string, lk: int, rk: int) -> int {
                     emit_setcc(4, rax)
                     emit_setcc(11, rcx)
                     emit_and_rr(rax, rcx)
+                    emit_test_rr(rax, rax)
+                    emit_jcc(5, equal)
+                } else if is_array_kind(vk) {
+                    emit_mov_load_rbp(rcx, lslot)
+                    emit_mov_load_mem(rdi, rcx, 8)
+                    emit_mov_load_rbp(rcx, rslot)
+                    emit_mov_load_mem(rsi, rcx, 8)
+                    emit_array_eq(array_elem_kind(vk))
                     emit_test_rr(rax, rax)
                     emit_jcc(5, equal)
                 } else {
@@ -2496,13 +2698,13 @@ fn emit_index_addr() {
 fn array_address(i: int) -> int {
     let a = nchild[i]
     let k = expr_native(a)
-    if k != 3 && k != 4 { fail_native("index on non-array") }
+    if !is_array_kind(k) { fail_native("index on non-array") }
     let slot = save_result()
     if expr_native(nnext[a]) != 1 { fail_native("index type") }
     emit_mov_load_rbp(rcx, slot)
     emit_mov_rr(rdi, rax)
     emit_index_addr_maybe(i, rt[127])
-    return k - 2
+    return array_elem_kind(k)
 }
 
 // Kind of an ident-rooted field chain, validating every step.
@@ -2673,8 +2875,8 @@ fn bin_native(i: int) -> int {
                 fail_native("assignment target")
             }
             let t = expr_native(base)
-            if t != 3 && t != 4 { fail_native("index on non-array") }
-            k = t - 2
+            if !is_array_kind(t) { fail_native("index on non-array") }
+            k = array_elem_kind(t)
             arr = save_result()
             if expr_native(nnext[base]) != 1 { fail_native("index type") }
             idx = save_result()
@@ -2790,7 +2992,8 @@ fn bin_native(i: int) -> int {
                     emit_cvtsi2sd(0, rdi)
                     emit_movq_gp_xmm(rax, 0)
                 } else if !(op == "=" && is_array_kind(k) &&
-                            nkind[b] == "array" && nchild[b] < 0) {
+                            expr_empty_array_native(b)) &&
+                          !(op == "=" && kinds_fit(rhs_k, k)) {
                     fail_native("assignment type")
                 }
             }
@@ -2881,7 +3084,7 @@ fn bin_native(i: int) -> int {
         }
     }
     let left = expr_native(a)
-    if left >= 100000 && (op == "==" || op == "!=") {
+    if left >= 100000 && left < 200000 && (op == "==" || op == "!=") {
         // Snapshot the left enum before the right side runs:
         // it may reassign the variable the left side came from.
         emit_copy_value(left)
@@ -2944,10 +3147,10 @@ fn native_aliases_immutable(idx: int, shadow: string) -> bool {
         return yes > no }
         let id = native_find(ntext[idx])
         if id > 0 {
-            return (local_k[id] == 3 || local_k[id] == 4 ||
+            return (is_array_kind(local_k[id]) ||
                     local_k[id] == 5) && local_mut[id] == 0
         }
-        return (global_k[-id] == 3 || global_k[-id] == 4 ||
+        return (is_array_kind(global_k[-id]) ||
                 global_k[-id] == 5) && global_mut[-id] == 0
     }
     if kind == "match" {
@@ -2997,7 +3200,8 @@ fn native_aliases_immutable(idx: int, shadow: string) -> bool {
             let fresh = ["copy", "split", "split_once",
                          "rsplit_once", "map_keys", "map_values",
                          "fields", "lines", "list_dir", "to_bytes",
-                         "read_bytes", "random_bytes", "slice", "map_new"]
+                         "read_bytes", "random_bytes", "slice", "map_new",
+                         "Some", "Ok", "Err"]
             for name in fresh {
                 if ntext[f] == name {
                     return false
@@ -3103,14 +3307,14 @@ fn native_arity(name: string) -> int {
        name == "is_digit" || name == "is_hex_digit" || name == "arg" || name == "read_file" ||
        name == "make_executable" || name == "exit" || name == "print" ||
        name == "file_exists" || name == "is_dir" || name == "is_file" ||
-       name == "file_size" ||
+       name == "file_size" || name == "is_symlink" || name == "file_mode" ||
        name == "eprint" || name == "lower" ||
        name == "parse_float" || name == "str_float" ||
        name == "is_nan" || name == "is_inf" || name == "is_finite" ||
        name == "floor" || name == "ceil" || name == "sqrt" ||
        name == "abs" || name == "copy" ||
        name == "remove_file" ||
-       name == "file_readable" ||
+       name == "file_readable" || name == "is_symlink" || name == "file_mode" ||
        name == "pop" || name == "clear" || name == "parse_int" ||
        name == "is_alpha" || name == "is_space" || name == "upper" ||
        name == "trim" || name == "fields" || name == "path_dir" ||
@@ -3136,7 +3340,7 @@ fn native_arity(name: string) -> int {
     if name == "push" || name == "byte_at" || name == "contains" ||
        name == "index_of" || name == "write_bytes" || name == "split" ||
        name == "join" || name == "map_get" || name == "min" ||
-       name == "max" || name == "rename_file" ||
+       name == "max" || name == "rename_file" || name == "set_file_mode" ||
        name == "remove_at" || name == "truncate" ||
        name == "starts_with" || name == "ends_with" ||
        name == "last_index_of" || name == "count" ||
@@ -3218,6 +3422,46 @@ fn construct_enum(eid: int, vidx: int, arg_slot: int) -> int {
     return 100000 + eid
 }
 
+fn construct_opt(tag: int, kind: int, arg_slot: int, has_payload: int) -> int {
+    emit_mov_imm32(rdi, 16)
+    call_rt(2)
+    let dst = save_result()
+    emit_mov_imm32(rcx, tag)
+    emit_mov_store_mem(rax, 0, rcx)
+    if has_payload == 0 {
+        emit_xor_rr(rcx, rcx)
+        emit_mov_load_rbp(rax, dst)
+        emit_mov_store_mem(rax, 8, rcx)
+    } else {
+        emit_mov_load_rbp(rax, arg_slot)
+        emit_mov_load_rbp(rcx, dst)
+        emit_mov_store_mem(rcx, 8, rax)
+    }
+    emit_mov_load_rbp(rax, dst)
+    return kind
+}
+
+fn opt_ctor_native(i: int) -> int {
+    let f = nchild[i]
+    let name = ntext[f]
+    let parg = nnext[f]
+    if parg < 0 || nnext[parg] >= 0 {
+        fail_native("constructor arity " + name)
+    }
+    let pk = expr_native(parg)
+    if pk != 1 && pk != 2 && pk != 6 && pk != 8 {
+        fail_native("constructor payload type")
+    }
+    let slot = save_result()
+    if name == "Some" {
+        return construct_opt(1, 200000 + pk, slot, 1)
+    }
+    if name == "Ok" {
+        return construct_opt(1, 210000 + pk * 10, slot, 1)
+    }
+    return construct_opt(0, 210000 + pk, slot, 1)
+}
+
 fn enum_ctor_native(i: int) -> int {
     let f = nchild[i]
     if nkind[f] == "typeapp" {
@@ -3237,7 +3481,10 @@ fn enum_ctor_native(i: int) -> int {
     if parg < 0 || nnext[parg] >= 0 {
         fail_native("variant payload arity " + ntext[f])
     }
-    if expr_native(parg) != pk { fail_native("variant payload type") }
+    let got = expr_native(parg)
+    if got != pk && !(is_array_kind(pk) && expr_empty_array_native(parg)) {
+        fail_native("variant payload type")
+    }
     return construct_enum(eid, vidx, save_result())
 }
 
@@ -3249,7 +3496,8 @@ fn struct_ctor_native(i: int, sid: int) -> int {
     while p >= 0 {
         if j >= words { fail_native("field count " + struct_names[sid]) }
         let fk = field_kinds[struct_field_at[sid] + j]
-        if expr_native(p) != fk {
+        let got = expr_native(p)
+        if got != fk && !(is_array_kind(fk) && expr_empty_array_native(p)) {
             fail_native("field type in construction of " + struct_names[sid])
         }
         emit_copy_value(fk)
@@ -3406,7 +3654,7 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     if nkind[f] != "ident" { fail_native("indirect call") }
     let name = ntext[f]
     if name == "Some" || name == "Ok" || name == "Err" {
-        fail_native("constructor " + name)
+        return opt_ctor_native(i)
     }
     let sid = find_struct(name)
     if sid > 0 && !name_is_var(name) {
@@ -3416,6 +3664,7 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     let mut nargs = 0
     let mut q = p
     while q >= 0 { nargs += 1; q = nnext[q] }
+    if nargs > 64 { fail_native("more than 64 arguments") }
     let want = native_arity(name)
     if want >= 0 && want != nargs { fail_native("arity " + name) }
     let inl = inline_leaf(i, name, nargs)
@@ -3470,7 +3719,7 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     if name == "len" {
         check_arity(name, nargs, 1)
         if k == 2 { call_rt(4) }
-        else if k == 3 || k == 4 { emit_mov_load_mem(rax, rdi, 0) }
+        else if is_array_kind(k) { emit_mov_load_mem(rax, rdi, 0) }
         else { fail_native("len type") }
     } else if name == "map_new" {
         check_arity(name, nargs, 0)
@@ -3532,7 +3781,7 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
             call_rt(35)
             return 5
         }
-        if k != 3 && k != 4 { fail_native("copy type") }
+        if !is_array_kind(k) { fail_native("copy type") }
         call_rt(18)
         let dst = save_result()
         let idx_slot = storage()
@@ -3563,7 +3812,7 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     } else if name == "push" {
         check_arity(name, nargs, 2)
         check_stmt_call(name, stmt_pos)
-        if (k != 3 && k != 4) || kinds[1] != k - 2 {
+        if !is_array_kind(k) || kinds[1] != array_elem_kind(k) {
             fail_native("push type")
         }
         // Args are already staged: rdi header, rsi value, both
@@ -3681,23 +3930,23 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     } else if name == "pop" {
         check_arity(name, nargs, 1)
         check_target(name, f)
-        if k != 3 && k != 4 { fail_native("pop type") }
+        if !is_array_kind(k) { fail_native("pop type") }
         call_rt(86)
-        return k - 2
+        return array_elem_kind(k)
     } else if name == "remove_at" {
         check_arity(name, nargs, 2)
         check_target(name, f)
-        if (k != 3 && k != 4) || kinds[1] != 1 {
+        if !is_array_kind(k) || kinds[1] != 1 {
             fail_native("remove_at type")
         }
         call_rt(87)
-        return k - 2
+        return array_elem_kind(k)
     } else if name == "insert" {
         check_arity(name, nargs, 3)
         check_stmt_call(name, stmt_pos)
         check_target(name, f)
-        if (k != 3 && k != 4) || kinds[1] != 1 ||
-           kinds[2] != k - 2 {
+        if !is_array_kind(k) || kinds[1] != 1 ||
+           kinds[2] != array_elem_kind(k) {
             fail_native("insert type")
         }
         call_rt(88)
@@ -3706,14 +3955,14 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         check_arity(name, nargs, 1)
         check_stmt_call(name, stmt_pos)
         check_target(name, f)
-        if k != 3 && k != 4 { fail_native("clear type") }
+        if !is_array_kind(k) { fail_native("clear type") }
         call_rt(89)
         return 7
     } else if name == "truncate" {
         check_arity(name, nargs, 2)
         check_stmt_call(name, stmt_pos)
         check_target(name, f)
-        if (k != 3 && k != 4) || kinds[1] != 1 {
+        if !is_array_kind(k) || kinds[1] != 1 {
             fail_native("truncate type")
         }
         call_rt(90)
@@ -3722,7 +3971,7 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         check_arity(name, nargs, 3)
         check_stmt_call(name, stmt_pos)
         check_target(name, f)
-        if (k != 3 && k != 4) || kinds[1] != 1 ||
+        if !is_array_kind(k) || kinds[1] != 1 ||
            kinds[2] != 1 {
             fail_native("swap type")
         }
@@ -3738,9 +3987,9 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         if kinds[1] != 1 || kinds[2] != 1 {
             fail_native("slice type")
         }
-        if k == 3 || k == 4 {
-            call_rt(142);
-        return k
+        if is_array_kind(k) {
+            call_rt(142)
+            return k
         }
         if k != 2 {
             fail_native("slice type")
@@ -3768,10 +4017,11 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         return 6
     } else if name == "contains" {
         check_arity(name, nargs, 2)
-        if k == 2 && kinds[1] == 2 { call_rt(17);
-        return 6 }
-        if (k == 3 || k == 4) && kinds[1] == k - 2 {
-            emit_mov_imm32(rdx, k - 3)
+        if k == 2 && kinds[1] == 2 { call_rt(17); return 6 }
+        if is_array_kind(k) && kinds[1] == array_elem_kind(k) {
+            let mut flag = 0
+            if k == 4 { flag = 1 }
+            emit_mov_imm32(rdx, flag)
             emit_mov_imm32(rcx, 0)
             call_rt(126)
             return 6
@@ -3780,8 +4030,10 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     } else if name == "index_of" {
         check_arity(name, nargs, 2)
         if k == 2 && kinds[1] == 2 { call_rt(26) }
-        else if (k == 3 || k == 4) && kinds[1] == k - 2 {
-            emit_mov_imm32(rdx, k - 3)
+        else if is_array_kind(k) && kinds[1] == array_elem_kind(k) {
+            let mut flag = 0
+            if k == 4 { flag = 1 }
+            emit_mov_imm32(rdx, flag)
             emit_mov_imm32(rcx, 1)
             call_rt(126)
         } else { fail_native("index_of type") }
@@ -3853,6 +4105,21 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         if k != 2 { fail_native("file_readable type") }
         call_rt(41)
         return 6
+    } else if name == "is_symlink" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("is_symlink type") }
+        call_rt(152)
+        return 6
+    } else if name == "file_mode" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("file_mode type") }
+        call_rt(153)
+        return 1
+    } else if name == "set_file_mode" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 1 { fail_native("set_file_mode type") }
+        call_rt(154)
+        return 6
     } else if name == "parse_int" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("parse_int type") }
@@ -3885,8 +4152,10 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     } else if name == "last_index_of" {
         check_arity(name, nargs, 2)
         if k == 2 && kinds[1] == 2 { call_rt(52) }
-        else if (k == 3 || k == 4) && kinds[1] == k - 2 {
-            emit_mov_imm32(rdx, k - 3)
+        else if is_array_kind(k) && kinds[1] == array_elem_kind(k) {
+            let mut flag = 0
+            if k == 4 { flag = 1 }
+            emit_mov_imm32(rdx, flag)
             emit_mov_imm32(rcx, 2)
             call_rt(126)
         } else { fail_native("last_index_of type") }
@@ -3899,8 +4168,10 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     } else if name == "count" {
         check_arity(name, nargs, 2)
         if k == 2 && kinds[1] == 2 { call_rt(55) }
-        else if (k == 3 || k == 4) && kinds[1] == k - 2 {
-            emit_mov_imm32(rdx, k - 3)
+        else if is_array_kind(k) && kinds[1] == array_elem_kind(k) {
+            let mut flag = 0
+            if k == 4 { flag = 1 }
+            emit_mov_imm32(rdx, flag)
             emit_mov_imm32(rcx, 3)
             call_rt(126)
         } else { fail_native("count type") }
@@ -3977,7 +4248,11 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         check_arity(name, nargs, 1)
         check_stmt_call(name, stmt_pos)
         check_target(name, f)
-        if k != 3 { fail_native("sort type") }
+        if k == 9 {
+            call_rt(151)
+            return 7
+        }
+        if k != 3 && k != 10 { fail_native("sort type") }
         call_rt(96)
         return 7
     } else if name == "sort_strings" {
@@ -3991,7 +4266,7 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         check_arity(name, nargs, 1)
         check_stmt_call(name, stmt_pos)
         check_target(name, f)
-        if k != 3 && k != 4 { fail_native("reverse type") }
+        if !is_array_kind(k) { fail_native("reverse type") }
         call_rt(98)
         return 7
     } else if name == "env_get" {
@@ -4076,7 +4351,7 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         if k != 1 { fail_native("exit type") }
         // Through finish, as in C: a code whose low byte is 0
         // still reports a failed print as exit 2.
-        call_rt(151)
+        call_rt(155)
         emit_mov_rr(rdi, rax)
         emit_mov_imm32(rax, 60); emit_syscall()
         return 7
@@ -4417,7 +4692,7 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     } else if name == "random_bytes" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("random_bytes type") }
-        call_rt(152);
+        call_rt(156)
         return 3
     } else if name == "remove_dir" {
         check_arity(name, nargs, 1)
@@ -4454,8 +4729,8 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         while j < nargs {
             let want = param_kinds[fn_param_at[id] + j]
             if kinds[j] != want &&
-               !(is_array_kind(want) && nkind[argn] == "array" &&
-                 nchild[argn] < 0) {
+               !(is_array_kind(want) && expr_empty_array_native(argn)) &&
+               !kinds_fit(kinds[j], want) {
                 fail_native("argument type " + name)
             }
             j += 1
@@ -4551,12 +4826,14 @@ fn match_native(i: int) -> int {
     // float, bool, string and enum. A lone wildcard arm does
     // not bypass this: match on a struct, map, array or void
     // value rejects even when no pattern is ever tested.
-    if sk != 1 && sk != 2 && sk != 6 && sk != 8 && sk < 100000 {
+    if sk != 1 && sk != 2 && sk != 6 && sk != 8 && sk < 100000 &&
+       !is_optres_kind(sk) {
         fail_native("match scrutinee type")
     }
     let slot = save_result()
     let end = label_new()
     let mut rk = -1
+    let mut rk_empty = 0
     let mut wild = 0
     let mut seen_true = 0
     let mut seen_false = 0
@@ -4564,7 +4841,7 @@ fn match_native(i: int) -> int {
     let mut seen_floats = map_new()
     let mut seen_strs = map_new()
     let mut covered = [0]
-    if sk >= 100000 {
+    if sk >= 100000 && sk < 200000 {
         let mut ci = 0
         while ci < enum_var_count[sk - 100000] { push(covered, 0); ci += 1 }
     }
@@ -4685,11 +4962,69 @@ fn match_native(i: int) -> int {
                 seen_false = 1; emit_cmp_imm8(rax, 0)
             }
             emit_jcc(5, next)
+        } else if is_optres_kind(sk) &&
+                  (nkind[pat] == "ident" || nkind[pat] == "call") {
+            let mut cname = ntext[pat]
+            if nkind[pat] == "call" {
+                if nkind[nchild[pat]] != "ident" { fail_native("match pattern") }
+                cname = ntext[nchild[pat]]
+            }
+            let mut want_tag = -1
+            if is_opt_kind(sk) {
+                if cname == "None" { want_tag = 0 }
+                else if cname == "Some" { want_tag = 1 }
+            } else {
+                if cname == "Err" { want_tag = 0 }
+                else if cname == "Ok" { want_tag = 1 }
+            }
+            if want_tag < 0 { fail_native("match pattern type") }
+            if map_has(seen_ints, cname) { fail_native("duplicate match arm") }
+            map_set(seen_ints, cname, 1)
+            emit_mov_load_rbp(rax, slot)
+            emit_mov_load_mem(rax, rax, 0)
+            emit_alu_imm32(7, rax, want_tag)
+            emit_jcc(5, next)
+            if want_tag == 1 || (is_res_kind(sk) && want_tag == 0) {
+                if nkind[pat] != "call" { fail_native("match binding") }
+                let bind = nnext[nchild[pat]]
+                if bind < 0 || nnext[bind] >= 0 || nkind[bind] != "ident" {
+                    fail_native("match binding")
+                }
+                if ntext[bind] != "_" {
+                    check_decl_name(ntext[bind])
+                    let mut pk = opt_payload_kind(sk)
+                    if is_res_kind(sk) && want_tag == 0 { pk = res_err_kind(sk) }
+                    if pk == 0 { fail_native("match payload type") }
+                    emit_mov_load_rbp(rax, slot)
+                    emit_mov_load_mem(rax, rax, 8)
+                    native_local(ntext[bind], pk, save_result(), 0)
+                }
+            } else if nkind[pat] == "call" {
+                fail_native("match binding")
+            }
         } else { fail_native("match pattern " + nkind[pat]) }
         let bk = expr_native(body)
+        let b_empty = nkind[body] == "array" && nchild[body] < 0
         if bk == 7 { fail_native("match arm type") }
-        if rk < 0 { rk = bk }
-        else if bk != rk { fail_native("match arm type") }
+        if rk < 0 {
+            rk = bk
+            if b_empty { rk_empty = 1 }
+        }
+        else if b_empty && (is_array_kind(rk) || rk_empty == 1) { }
+        else if rk_empty == 1 && is_array_kind(bk) {
+            rk = bk
+            rk_empty = 0
+        }
+        else if kinds_fit(bk, rk) {
+            if (is_opt_kind(rk) && opt_payload_kind(rk) == 0 &&
+                opt_payload_kind(bk) != 0) ||
+               (is_res_kind(rk) &&
+                (opt_payload_kind(rk) == 0 || res_err_kind(rk) == 0)) {
+                rk = bk
+            }
+        } else if kinds_fit(rk, bk) {
+            rk = bk
+        } else { fail_native("match arm type") }
         locals_truncate_native(saved)
         next_slot = saved_slot
         emit_jmp(end)
@@ -4697,13 +5032,21 @@ fn match_native(i: int) -> int {
         arm = nnext[arm]
     }
     if wild == 0 {
-        if sk >= 100000 {
+        if sk >= 100000 && sk < 200000 {
             let mut ci = 0
             while ci < enum_var_count[sk - 100000] {
                 if covered[ci + 1] == 0 {
                     fail_native("match is not exhaustive")
                 }
                 ci += 1
+            }
+        } else if is_opt_kind(sk) {
+            if !map_has(seen_ints, "Some") || !map_has(seen_ints, "None") {
+                fail_native("match is not exhaustive")
+            }
+        } else if is_res_kind(sk) {
+            if !map_has(seen_ints, "Ok") || !map_has(seen_ints, "Err") {
+                fail_native("match is not exhaustive")
             }
         } else if sk != 6 || seen_true == 0 || seen_false == 0 {
             fail_native("match is not exhaustive")
@@ -5041,7 +5384,7 @@ fn expr_native(i: int) -> int {
         return 6
     } else if k == "ident" {
         if s == "None" {
-            fail_native("constructor None")
+            return construct_opt(0, 200000, 0, 0)
         }
         let id = native_find(s)
         if id > 0 {
@@ -5121,7 +5464,9 @@ fn expr_native(i: int) -> int {
         let mut at = 0
         while c >= 0 {
             let e = expr_native(c)
-            if e != 1 && e != 2 { fail_native("array element type") }
+            if e != 1 && e != 2 && e != 6 && e != 8 {
+                fail_native("array element type")
+            }
             if seen && e != t { fail_native("array element type") }
             seen = true
             t = e
@@ -5133,7 +5478,7 @@ fn expr_native(i: int) -> int {
             c = nnext[c]
         }
         emit_mov_load_rbp(rax, home)
-        return t + 2
+        return array_kind_of(t)
     } else if k == "un" {
         // A negated int literal may carry the one-past magnitude
         // as the smallest int; match_int_value range-checks it.
@@ -5159,9 +5504,24 @@ fn expr_native(i: int) -> int {
         else if s == "~" { emit_not_rr(rax) }
         else { fail_native("unary " + s) }
     } else if k == "try" {
-        // Option/Result have no native representation yet, so ?
-        // has nothing to unwrap; name it like the constructors
-        fail_native("operator " + s)
+        if s != "?" { fail_native("operator " + s) }
+        let t = expr_native(a)
+        if !is_optres_kind(t) { fail_native("operator ?") }
+        let q = save_result()
+        let ok = label_new()
+        emit_mov_load_rbp(rax, q)
+        emit_mov_load_mem(rax, rax, 0)
+        emit_test_rr(rax, rax)
+        emit_jcc(5, ok)
+        emit_mov_load_rbp(rax, q)
+        emit_copy_value(cur_ret)
+        emit_return_epilogue()
+        label_define(ok)
+        emit_mov_load_rbp(rax, q)
+        emit_mov_load_mem(rax, rax, 8)
+        let pk = opt_payload_kind(t)
+        if pk == 0 { fail_native("operator ?") }
+        return pk
     } else { fail_native("expression " + k + " at line " + str(nline[i])) }
     return 1
 }
@@ -5293,7 +5653,7 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
                 }
             }
             let left = expr_native(a)
-            if left >= 100000 && (op == "==" || op == "!=") {
+            if left >= 100000 && left < 200000 && (op == "==" || op == "!=") {
                 // Snapshot the left enum before the right side
                 // runs, as bin_native does.
                 emit_copy_value(left)
@@ -5320,7 +5680,7 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
             let right = expr_native(b)
             emit_mov_rr(rsi, rax)
             emit_mov_load_rbp(rdi, slot)
-            if left >= 100000 || right >= 100000 {
+            if (left >= 100000 && left < 200000) || (right >= 100000 && right < 200000) {
                 combine(op, left, right)
                 emit_test_rr(rax, rax)
                 if sense == 1 { emit_jcc(5, label) }
@@ -6040,8 +6400,8 @@ fn loop_native(i: int) {
             if index_reg != 0 { locals_truncate_native(live - 1) }
         } else {
             let t = expr_native(a)
-            if t != 3 && t != 4 { fail_native("for iterable") }
-            kind = t - 2
+            if !is_array_kind(t) { fail_native("for iterable") }
+            kind = array_elem_kind(t)
             arr = save_result()
             emit_mov_imm32(rax, 0)
             index_slot = save_result()
@@ -6124,7 +6484,7 @@ fn loop_native(i: int) {
 // 3 int array, 4 string array, 6 bool, 8 float. An annotation
 // is never silently ignored: a kind mismatch fails, an unknown
 // spelling fails like an unknown parameter type, and [float] /
-// [bool] fail because lower has no float or bool array kind yet.
+// [float] and [bool] lower like the other array kinds.
 // An empty array literal takes the annotation's array kind,
 // matching the checker.
 fn expr_empty_array_native(expr: int) -> bool {
@@ -6166,7 +6526,13 @@ fn check_annotation_native(let_node: int, init_kind: int) -> int {
             want = 6
         }
     } else if nkind[annot] == "call" {
-        fail_native("type " + ntext[nchild[annot]])
+        if nkind[nchild[annot]] == "ident" && ntext[nchild[annot]] == "map" {
+            want = native_map_type(annot)
+            spelling = "map[string,int]"
+        } else {
+            want = native_opt_type(annot)
+            spelling = ntext[nchild[annot]]
+        }
     } else if nkind[annot] == "fntype" {
         fail_native("type fn")
     } else if nkind[annot] == "typeapp" {
@@ -6179,16 +6545,23 @@ fn check_annotation_native(let_node: int, init_kind: int) -> int {
             want = 3
         } else if ntext[nchild[annot]] == "string" {
             want = 4
+        } else if ntext[nchild[annot]] == "float" {
+            want = 9
+        } else if ntext[nchild[annot]] == "bool" {
+            want = 10
         }
     }
     if want < 0 {
         fail_native("type " + spelling)
     }
     let init = nchild[let_node]
-    if (want == 3 || want == 4) && expr_empty_array_native(init) {
+    if is_array_kind(want) && expr_empty_array_native(init) {
         return want
     }
-    if init_kind != want {
+    if is_array_kind(want) && init_kind == 0 {
+        return want
+    }
+    if init_kind != want && !kinds_fit(init_kind, want) {
         fail_native("annotation type " + spelling)
     }
     return want
@@ -6297,8 +6670,8 @@ fn stmt_native(i: int) {
             void_ok = 0
             tail_ok = 0
             if t != cur_ret &&
-               !(is_array_kind(cur_ret) && nkind[a] == "array" &&
-                 nchild[a] < 0) {
+               !(is_array_kind(cur_ret) && expr_empty_array_native(a)) &&
+               !kinds_fit(t, cur_ret) {
                 fail_native("return type")
             }
             if tail_done == 1 {
@@ -6390,6 +6763,58 @@ fn native_time() {
     }
 }
 
+// Float sift-down: same frame as the int sift, but element
+// order is a total order: IEEE compare with NaN greatest, so
+// NaNs sort last instead of wherever the heap leaves them.
+fn emit_float_ge_jump(label: int) {
+    emit_movq_xmm_gp(0, rax)
+    emit_movq_xmm_gp(1, rcx)
+    emit_ucomisd(0, 0)
+    emit_jcc(10, label)
+    emit_ucomisd(0, 1)
+    emit_jcc(3, label)
+}
+
+fn emit_sift_down_float() {
+    let loop_top = label_new()
+    let chosen = label_new()
+    let done = label_new()
+    label_define(loop_top)
+    emit_mov_load_rbp(rax, -32)
+    emit_add_rr(rax, rax)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-48, rax)
+    emit_mov_load_rbp(rcx, -40)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, done)
+    emit_inc_rr(rax)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, chosen)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_rbp(rcx, -48)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_inc_rr(rcx)
+    emit_mov_load_indexed(rcx, rdi, rcx, 3, 0)
+    emit_float_ge_jump(chosen)
+    emit_mov_load_rbp(rax, -48)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-48, rax)
+    label_define(chosen)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_load_mem(rdi, rdi, 16)
+    emit_mov_load_rbp(rcx, -32)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_mov_load_rbp(rcx, -48)
+    emit_mov_load_indexed(rcx, rdi, rcx, 3, 0)
+    emit_float_ge_jump(done)
+    emit_elem_swap(-16, -32, -48)
+    emit_mov_load_rbp(rax, -48)
+    emit_mov_store_rbp(-32, rax)
+    emit_jmp(loop_top)
+    label_define(done)
+}
+
 // Iterative sift-down for the int heapsort, emitted inline at
 // each use. Same frame slots as the string sift-down in
 // native_maps: -16 array, -32 root, -40 limit (the heap is
@@ -6467,7 +6892,9 @@ fn emit_heapsort(is_string: int) {
     emit_mov_load_rbp(rax, -16)
     emit_mov_load_mem(rax, rax, 0)
     emit_mov_store_rbp(-40, rax)
-    if is_string == 1 { emit_sift_down() } else { emit_sift_down_int() }
+    if is_string == 1 { emit_sift_down() }
+    else if is_string == 2 { emit_sift_down_float() }
+    else { emit_sift_down_int() }
     emit_mov_load_rbp(rax, -24)
     emit_dec_rr(rax)
     emit_mov_store_rbp(-24, rax)
@@ -6489,7 +6916,9 @@ fn emit_heapsort(is_string: int) {
     emit_mov_store_rbp(-32, rax)
     emit_mov_load_rbp(rax, -24)
     emit_mov_store_rbp(-40, rax)
-    if is_string == 1 { emit_sift_down() } else { emit_sift_down_int() }
+    if is_string == 1 { emit_sift_down() }
+    else if is_string == 2 { emit_sift_down_float() }
+    else { emit_sift_down_int() }
     emit_mov_load_rbp(rax, -24)
     emit_dec_rr(rax)
     emit_mov_store_rbp(-24, rax)
@@ -6504,6 +6933,12 @@ fn native_sort() {
     if rt_used[96] == 1 {
     label_define(rt[96])
     emit_heapsort(0)
+    }
+    // sort on [float]: ascending IEEE order, NaN last-or-unordered
+    // comparisons leave the pair unswapped only when not greater.
+    if rt_used[151] == 1 {
+    label_define(rt[151])
+    emit_heapsort(2)
     }
     // sort_strings(array): ascending strcmp order, in place.
     if rt_used[97] == 1 {
@@ -6593,10 +7028,10 @@ fn native_stdin() {
     emit_test_rr(rax, rax)
     emit_jcc(5, have_state)
     emit_mov_imm32(rdi, 32)
-    emit_call(rt[153])
+    emit_call(rt[158])
     emit_mov_store_rbp(-16, rax)
     emit_mov_imm32(rdi, 8192)
-    emit_call(rt[153])
+    emit_call(rt[158])
     emit_mov_load_rbp(rcx, -16)
     emit_mov_store_mem(rcx, 0, rax)
     emit_mov_imm32(rax, 8192)
@@ -6712,6 +7147,29 @@ fn native_stdin() {
     emit_mov_load_rbp(rcx, -56)
     emit_add_rr(rax, rcx)
     emit_mov_store_rbp(-32, rax)
+    emit_mov_imm32(rcx, 67108864)
+    emit_cmp_rr(rax, rcx)
+    let stdin_under = label_new()
+    let stdin_all_big = label_new()
+    let stdin_big_write = label_new()
+    emit_jcc(14, stdin_under)
+    emit_mov_load_rbp(rax, -8)
+    emit_test_rr(rax, rax)
+    emit_jcc(5, stdin_all_big)
+    emit_lea_rip(rsi, pool("read_line: input too large (limit 67108864 bytes)\n"))
+    emit_mov_imm32(rdx, 50)
+    emit_jmp(stdin_big_write)
+    label_define(stdin_all_big)
+    emit_lea_rip(rsi, pool("read_stdin: input too large (limit 67108864 bytes)\n"))
+    emit_mov_imm32(rdx, 51)
+    label_define(stdin_big_write)
+    emit_mov_imm32(rdi, 2)
+    emit_mov_imm32(rax, 1)
+    emit_syscall()
+    emit_mov_imm32(rdi, 2)
+    emit_mov_imm32(rax, 60)
+    emit_syscall()
+    label_define(stdin_under)
     emit_mov_load_rbp(rcx, -16)
     emit_mov_load_rbp(rax, -48)
     emit_mov_store_mem(rcx, 16, rax)
@@ -7611,6 +8069,272 @@ fn emit_exit(status: int) {
 // controls and DEL escaped as \xNN, like the C backend: a path
 // or key can carry raw ESC/BEL a terminal would obey. Bytes
 // >= 0x80 pass through so UTF-8 names stay readable.
+fn emit_err_hex(byte_reg_is_r13: int) {
+    emit_err_text("\\x")
+    emit_mov_rr(rax, r13)
+    emit_shift_imm8(5, rax, 4)
+    emit_lea_rip(rsi, pool("0123456789abcdef"))
+    emit_add_rr(rsi, rax)
+    emit_mov_imm32(rdi, 2)
+    emit_mov_imm32(rdx, 1)
+    emit_call(rt[5])
+    emit_mov_rr(rax, r13)
+    emit_alu_imm32(4, rax, 15)
+    emit_lea_rip(rsi, pool("0123456789abcdef"))
+    emit_add_rr(rsi, rax)
+    emit_mov_imm32(rdi, 2)
+    emit_mov_imm32(rdx, 1)
+    emit_call(rt[5])
+}
+
+// Escape one UTF-8 sequence or its bytes, matching the seed.
+// rbx is the string, r12 the index. Leaves r12 on the last byte
+// of the consumed sequence.
+fn emit_err_utf8() {
+    emit_mov_rr(rcx, rbx)
+    emit_add_rr(rcx, r12)
+    emit_movzx_byte_mem(rax, rcx, 0)
+    emit_mov_rr(r13, rax)
+    let bad = label_new()
+    let have = label_new()
+    let two = label_new()
+    let three = label_new()
+    let four = label_new()
+    let cp_done_lead = label_new()
+    let cp_ready = label_new()
+    // defaults: invalid lead
+    emit_xor_rr(r8, r8)
+    emit_alu_imm32(7, rax, 194)
+    emit_jcc(2, bad)
+    emit_alu_imm32(7, rax, 224)
+    emit_jcc(2, two)
+    emit_alu_imm32(7, rax, 240)
+    emit_jcc(2, three)
+    emit_alu_imm32(7, rax, 245)
+    emit_jcc(2, four)
+    emit_jmp(bad)
+    label_define(two)
+    emit_mov_imm32(r8, 2)
+    emit_mov_imm32(r9, 128)
+    emit_mov_imm32(r10, 191)
+    emit_jmp(have)
+    label_define(three)
+    emit_mov_imm32(r8, 3)
+    emit_mov_imm32(r9, 128)
+    emit_mov_imm32(r10, 191)
+    emit_cmp_imm8(r13, 224)
+    let not_e0 = label_new()
+    emit_jcc(5, not_e0)
+    emit_mov_imm32(r9, 160)
+    label_define(not_e0)
+    emit_cmp_imm8(r13, 237)
+    let not_ed = label_new()
+    emit_jcc(5, not_ed)
+    emit_mov_imm32(r10, 159)
+    label_define(not_ed)
+    emit_jmp(have)
+    label_define(four)
+    emit_mov_imm32(r8, 4)
+    emit_mov_imm32(r9, 128)
+    emit_mov_imm32(r10, 191)
+    emit_cmp_imm8(r13, 240)
+    let not_f0 = label_new()
+    emit_jcc(5, not_f0)
+    emit_mov_imm32(r9, 144)
+    label_define(not_f0)
+    emit_cmp_imm8(r13, 244)
+    let not_f4 = label_new()
+    emit_jcc(5, not_f4)
+    emit_mov_imm32(r10, 143)
+    label_define(not_f4)
+    label_define(have)
+    // need r8 bytes starting at r12; check first continuation
+    emit_mov_rr(rcx, rbx)
+    emit_add_rr(rcx, r12)
+    emit_movzx_byte_mem(rax, rcx, 1)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, bad)
+    emit_cmp_rr(rax, r9)
+    emit_jcc(2, bad)
+    emit_cmp_rr(rax, r10)
+    let hi_ok = label_new()
+    emit_jcc(14, hi_ok)
+    emit_jmp(bad)
+    label_define(hi_ok)
+    emit_cmp_imm8(r8, 3)
+    let seq_ok = label_new()
+    emit_jcc(2, seq_ok)
+    emit_movzx_byte_mem(rax, rcx, 2)
+    emit_alu_imm32(4, rax, 192)
+    emit_cmp_imm8(rax, 128)
+    emit_jcc(5, bad)
+    emit_cmp_imm8(r8, 4)
+    emit_jcc(2, seq_ok)
+    emit_movzx_byte_mem(rax, rcx, 3)
+    emit_alu_imm32(4, rax, 192)
+    emit_cmp_imm8(rax, 128)
+    emit_jcc(5, bad)
+    label_define(seq_ok)
+    // code point in rax
+    emit_mov_rr(rax, r13)
+    emit_cmp_imm8(r8, 2)
+    let cp2 = label_new()
+    emit_jcc(4, cp2)
+    emit_cmp_imm8(r8, 3)
+    let cp3 = label_new()
+    emit_jcc(4, cp3)
+    emit_alu_imm32(4, rax, 7)
+    emit_jmp(cp_done_lead)
+    label_define(cp2)
+    emit_alu_imm32(4, rax, 31)
+    emit_jmp(cp_done_lead)
+    label_define(cp3)
+    emit_alu_imm32(4, rax, 15)
+    label_define(cp_done_lead)
+    emit_movzx_byte_mem(rcx, rcx, 1)
+    emit_alu_imm32(4, rcx, 63)
+    emit_shift_imm8(4, rax, 6)
+    emit_or_rr(rax, rcx)
+    emit_cmp_imm8(r8, 3)
+    emit_jcc(2, cp_ready)
+    emit_mov_rr(rcx, rbx)
+    emit_add_rr(rcx, r12)
+    emit_movzx_byte_mem(rcx, rcx, 2)
+    emit_alu_imm32(4, rcx, 63)
+    emit_shift_imm8(4, rax, 6)
+    emit_or_rr(rax, rcx)
+    emit_cmp_imm8(r8, 4)
+    emit_jcc(2, cp_ready)
+    emit_mov_rr(rcx, rbx)
+    emit_add_rr(rcx, r12)
+    emit_movzx_byte_mem(rcx, rcx, 3)
+    emit_alu_imm32(4, rcx, 63)
+    emit_shift_imm8(4, rax, 6)
+    emit_or_rr(rax, rcx)
+    label_define(cp_ready)
+    // Same denied code points as path_cp_denied: C1, format,
+    // bidi, and noncharacters. rax holds the decoded scalar.
+    let deny = label_new()
+    let allow = label_new()
+    let deny_ranges = label_new()
+    let deny_6068 = label_new()
+    let deny_6155 = label_new()
+    let deny_8203 = label_new()
+    let deny_8232 = label_new()
+    let deny_8288 = label_new()
+    let deny_64976 = label_new()
+    let deny_65529 = label_new()
+    let deny_113824 = label_new()
+    let deny_119155 = label_new()
+    emit_mov_rr(rcx, rax)
+    emit_alu_imm32(4, rcx, 65535)
+    emit_alu_imm32(7, rcx, 65534)
+    emit_jcc(13, deny)
+    emit_alu_imm32(7, rax, 128)
+    emit_jcc(2, allow)
+    emit_alu_imm32(7, rax, 160)
+    emit_jcc(2, deny)
+    emit_alu_imm32(7, rax, 173)
+    emit_jcc(4, deny)
+    emit_alu_imm32(7, rax, 847)
+    emit_jcc(4, deny)
+    emit_alu_imm32(7, rax, 1564)
+    emit_jcc(4, deny)
+    emit_alu_imm32(7, rax, 4447)
+    emit_jcc(2, deny_ranges)
+    emit_alu_imm32(7, rax, 4449)
+    emit_jcc(2, deny)
+    label_define(deny_ranges)
+    emit_alu_imm32(7, rax, 6068)
+    emit_jcc(2, deny_6068)
+    emit_alu_imm32(7, rax, 6070)
+    emit_jcc(2, deny)
+    label_define(deny_6068)
+    emit_alu_imm32(7, rax, 6155)
+    emit_jcc(2, deny_6155)
+    emit_alu_imm32(7, rax, 6160)
+    emit_jcc(2, deny)
+    label_define(deny_6155)
+    emit_alu_imm32(7, rax, 8203)
+    emit_jcc(2, deny_8203)
+    emit_alu_imm32(7, rax, 8208)
+    emit_jcc(2, deny)
+    label_define(deny_8203)
+    emit_alu_imm32(7, rax, 8232)
+    emit_jcc(2, deny_8232)
+    emit_alu_imm32(7, rax, 8239)
+    emit_jcc(2, deny)
+    label_define(deny_8232)
+    emit_alu_imm32(7, rax, 8288)
+    emit_jcc(2, deny_8288)
+    emit_alu_imm32(7, rax, 8304)
+    emit_jcc(2, deny)
+    label_define(deny_8288)
+    emit_alu_imm32(7, rax, 10240)
+    emit_jcc(4, deny)
+    emit_alu_imm32(7, rax, 12644)
+    emit_jcc(4, deny)
+    emit_alu_imm32(7, rax, 64976)
+    emit_jcc(2, deny_64976)
+    emit_alu_imm32(7, rax, 65008)
+    emit_jcc(2, deny)
+    label_define(deny_64976)
+    emit_alu_imm32(7, rax, 65279)
+    emit_jcc(4, deny)
+    emit_alu_imm32(7, rax, 65440)
+    emit_jcc(4, deny)
+    emit_alu_imm32(7, rax, 65529)
+    emit_jcc(2, deny_65529)
+    emit_alu_imm32(7, rax, 65532)
+    emit_jcc(2, deny)
+    label_define(deny_65529)
+    emit_alu_imm32(7, rax, 113824)
+    emit_jcc(2, deny_113824)
+    emit_alu_imm32(7, rax, 113828)
+    emit_jcc(2, deny)
+    label_define(deny_113824)
+    emit_alu_imm32(7, rax, 119155)
+    emit_jcc(2, deny_119155)
+    emit_alu_imm32(7, rax, 119163)
+    emit_jcc(2, deny)
+    label_define(deny_119155)
+    emit_alu_imm32(7, rax, 917505)
+    emit_jcc(4, deny)
+    emit_alu_imm32(7, rax, 917536)
+    emit_jcc(2, allow)
+    emit_alu_imm32(7, rax, 917632)
+    emit_jcc(2, deny)
+    label_define(allow)
+    // write raw sequence
+    emit_mov_rr(rsi, rbx)
+    emit_add_rr(rsi, r12)
+    emit_mov_imm32(rdi, 2)
+    emit_mov_rr(rdx, r8)
+    emit_call(rt[5])
+    emit_add_rr(r12, r8)
+    emit_dec_rr(r12)
+    let utf_done = label_new()
+    emit_jmp(utf_done)
+    label_define(deny)
+    emit_xor_rr(r9, r9)
+    let deny_loop = label_new()
+    label_define(deny_loop)
+    emit_mov_rr(rcx, rbx)
+    emit_add_rr(rcx, r12)
+    emit_add_rr(rcx, r9)
+    emit_movzx_byte_mem(r13, rcx, 0)
+    emit_err_hex(1)
+    emit_inc_rr(r9)
+    emit_cmp_rr(r9, r8)
+    emit_jcc(2, deny_loop)
+    emit_add_rr(r12, r8)
+    emit_dec_rr(r12)
+    emit_jmp(utf_done)
+    label_define(bad)
+    emit_err_hex(1)
+    label_define(utf_done)
+}
+
 fn emit_err_escaped(slot: int) {
     emit_push(rbx)
     emit_push(r12)
@@ -7629,8 +8353,16 @@ fn emit_err_escaped(slot: int) {
     emit_jcc(4, done)
     emit_alu_imm32(7, rax, 32)
     emit_jcc(2, escape)
+    emit_cmp_imm8(rax, 92)
+    emit_jcc(4, escape)
     emit_alu_imm32(7, rax, 127)
     emit_jcc(4, escape)
+    emit_alu_imm32(7, rax, 128)
+    let raw = label_new()
+    emit_jcc(2, raw)
+    emit_err_utf8()
+    emit_jmp(next)
+    label_define(raw)
     emit_mov_rr(rsi, rbx)
     emit_add_rr(rsi, r12)
     emit_mov_imm32(rdi, 2)
@@ -7671,10 +8403,113 @@ fn emit_exit_naming(msg: string, slot: int, status: int) {
     emit_exit(status)
 }
 
+// True when the path in rdi starts with prefix. Miss jumps
+// to miss; a match falls through. Strings are NUL-terminated,
+// so a short path fails on the first differing byte.
+fn emit_path_prefix(prefix: string, miss: int) {
+    let mut i = 0
+    while i < len(prefix) {
+        emit_movzx_byte_mem(rax, rdi, i)
+        emit_cmp_imm8(rax, byte_at(prefix, i))
+        emit_jcc(5, miss)
+        i += 1
+    }
+}
+
 fn native_io() {
+    // ache_std_fd: path in rdi. Returns 0, 1 or 2 when the
+    // path names stdin, stdout or stderr -- the exact
+    // /dev/stdin|stdout|stderr names, or a /dev/ or /proc/
+    // alias whose st_dev and st_ino match that fd -- else -1.
+    // Identity is the inode, not the spelling, so
+    // /dev/./stdout and /proc/self/fd/1 are the stream
+    // itself. Slots: -8 path, -16 fd cursor; the path stat
+    // buffer sits at rbp-176 and the fd stat buffer at
+    // rbp-320.
+    if rt_used[157] == 1 {
+    label_define(rt[157])
+    emit_prologue(40)
+    emit_spill_args(1)
+    let std_in = label_new()
+    let std_out = label_new()
+    let std_err = label_new()
+    let try_proc = label_new()
+    let do_stat = label_new()
+    let std_miss = label_new()
+    let fd_loop = label_new()
+    let fd_next = label_new()
+    emit_mov_load_rbp(rdi, -8)
+    emit_lea_rip(rsi, pool("/dev/stdin"))
+    emit_call(rt[7])
+    emit_test_rr(rax, rax)
+    emit_jcc(4, std_in)
+    emit_mov_load_rbp(rdi, -8)
+    emit_lea_rip(rsi, pool("/dev/stdout"))
+    emit_call(rt[7])
+    emit_test_rr(rax, rax)
+    emit_jcc(4, std_out)
+    emit_mov_load_rbp(rdi, -8)
+    emit_lea_rip(rsi, pool("/dev/stderr"))
+    emit_call(rt[7])
+    emit_test_rr(rax, rax)
+    emit_jcc(4, std_err)
+    emit_mov_load_rbp(rdi, -8)
+    emit_path_prefix("/dev/", try_proc)
+    emit_jmp(do_stat)
+    label_define(try_proc)
+    emit_mov_load_rbp(rdi, -8)
+    emit_path_prefix("/proc/", std_miss)
+    label_define(do_stat)
+    emit_mov_load_rbp(rdi, -8)
+    emit_lea_mem(rsi, rbp, -176)
+    emit_mov_imm32(rax, 4)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(5, std_miss)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-16, rax)
+    label_define(fd_loop)
+    emit_mov_load_rbp(rax, -16)
+    emit_cmp_imm8(rax, 3)
+    emit_jcc(13, std_miss)
+    emit_mov_rr(rdi, rax)
+    emit_lea_mem(rsi, rbp, -320)
+    emit_mov_imm32(rax, 5)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(5, fd_next)
+    emit_mov_load_mem(rax, rbp, -320)
+    emit_mov_load_mem(rcx, rbp, -176)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(5, fd_next)
+    emit_mov_load_mem(rax, rbp, -312)
+    emit_mov_load_mem(rcx, rbp, -168)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(5, fd_next)
+    emit_mov_load_rbp(rax, -16)
+    emit_epilogue()
+    label_define(fd_next)
+    emit_mov_load_rbp(rax, -16)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-16, rax)
+    emit_jmp(fd_loop)
+    label_define(std_in)
+    emit_xor_rr(rax, rax)
+    emit_epilogue()
+    label_define(std_out)
+    emit_mov_imm32(rax, 1)
+    emit_epilogue()
+    label_define(std_err)
+    emit_mov_imm32(rax, 2)
+    emit_epilogue()
+    label_define(std_miss)
+    emit_mov_imm32_sext(rax, -1)
+    emit_epilogue()
+    }
+
     // read_file, with the C backend's contract: any size (the
-    // buffer doubles as needed), /dev/stdin reads stdin,
-    // /dev/stdout and /dev/stderr cannot open, an open failure
+    // buffer doubles as needed), stdin aliases read stdin,
+    // stdout and stderr aliases cannot open, an open failure
     // is "cannot open <path>" and a read failure (a directory,
     // say) is "cannot read <path>", both exit 2, and a NUL
     // byte is "error: NUL byte in <path>", exit 1. Slots:
@@ -7690,18 +8525,11 @@ fn native_io() {
     let nul_byte = label_new()
     let use_stdin = label_new()
     let have_fd = label_new()
-    emit_lea_rip(rsi, pool("/dev/stdout"))
-    emit_call(rt[7])
-    emit_test_rr(rax, rax)
+    emit_call(rt[157])
+    emit_cmp_imm8(rax, 1)
     emit_jcc(4, cannot_open)
-    emit_mov_load_rbp(rdi, -40)
-    emit_lea_rip(rsi, pool("/dev/stderr"))
-    emit_call(rt[7])
-    emit_test_rr(rax, rax)
+    emit_cmp_imm8(rax, 2)
     emit_jcc(4, cannot_open)
-    emit_mov_load_rbp(rdi, -40)
-    emit_lea_rip(rsi, pool("/dev/stdin"))
-    emit_call(rt[7])
     emit_test_rr(rax, rax)
     emit_jcc(4, use_stdin)
     emit_mov_load_rbp(rdi, -40)
@@ -7726,6 +8554,51 @@ fn native_io() {
     emit_mov_store_rbp(-24, rax)
     emit_mov_imm32(rax, 8192)
     emit_mov_store_rbp(-32, rax)
+    // /dev/stdin continues the shared read_line buffer, as the
+    // C backend's stdio buffer did. Bytes already read past a
+    // newline are copied out and the buffer position advances.
+    let no_drain = label_new()
+    emit_mov_load_rbp(rax, -8)
+    emit_test_rr(rax, rax)
+    emit_jcc(5, no_drain)
+    emit_mov_load_rip_add(rax, rt[0], 64)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, no_drain)
+    emit_mov_load_mem(rcx, rax, 8)
+    emit_mov_load_mem(rdx, rax, 16)
+    emit_sub_rr(rcx, rdx)
+    emit_test_rr(rcx, rcx)
+    emit_jcc(14, no_drain)
+    emit_mov_store_rbp(-56, rax)
+    emit_mov_store_rbp(-24, rcx)
+    // Grow until the unread bytes plus a NUL fit.
+    let drain_room = label_new()
+    let drain_copy = label_new()
+    label_define(drain_room)
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_load_rbp(rdx, -24)
+    emit_inc_rr(rdx)
+    emit_cmp_rr(rdx, rax)
+    emit_jcc(14, drain_copy)
+    emit_add_rr(rax, rax)
+    emit_mov_store_rbp(-32, rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-16, rax)
+    emit_jmp(drain_room)
+    label_define(drain_copy)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_load_rbp(rax, -56)
+    emit_mov_load_mem(rsi, rax, 0)
+    emit_mov_load_mem(rdx, rax, 16)
+    emit_add_rr(rsi, rdx)
+    emit_mov_load_rbp(rdx, -24)
+    emit_call(rt[3])
+    emit_mov_load_rbp(rcx, -24)
+    emit_mov_load_rbp(rax, -56)
+    emit_mov_load_mem(rdx, rax, 8)
+    emit_mov_store_mem(rax, 16, rdx)
+    label_define(no_drain)
     let rd = label_new()
     let room = label_new()
     let done = label_new()
@@ -7764,6 +8637,9 @@ fn native_io() {
     emit_mov_load_rbp(rcx, -24)
     emit_add_rr(rcx, rax)
     emit_mov_store_rbp(-24, rcx)
+    emit_mov_imm32(rax, 67108864)
+    emit_cmp_rr(rcx, rax)
+    emit_jcc(15, done)
     emit_jmp(rd)
     label_define(done)
     emit_mov_load_rbp(rax, -48)
@@ -7774,6 +8650,15 @@ fn native_io() {
     emit_mov_imm32(rax, 3)
     emit_syscall()
     label_define(keep_open)
+    // Runtime read cap, same 64 MiB as the former seed. The
+    // oversized read stops here so /dev/zero cannot grow forever.
+    let under_cap = label_new()
+    emit_mov_load_rbp(rcx, -24)
+    emit_mov_imm32(rax, 67108864)
+    emit_cmp_rr(rcx, rax)
+    emit_jcc(14, under_cap)
+    emit_exit_naming("read_file: input too large (limit 67108864 bytes): ", -40, 2)
+    label_define(under_cap)
     // Strings may not contain NUL: the C backend rejects the
     // file instead of silently truncating at the first NUL,
     // and borrowed C-string map keys would conflate "a\0b"
@@ -7980,11 +8865,24 @@ fn native_io() {
     emit_ret()
     }
 
+    if rt_used[152] == 1 {
+    label_define(rt[152])
+    emit_is_symlink()
+    }
+    if rt_used[153] == 1 {
+    label_define(rt[153])
+    emit_file_mode()
+    }
+    if rt_used[154] == 1 {
+    label_define(rt[154])
+    emit_set_file_mode()
+    }
+
     // read_bytes(path) -> [int]: the whole file as byte
     // values, NUL included, read_file's failure contract
-    // (cannot open/read, exit 2), /dev/stdin is fd 0 itself
-    // and /dev/stdout|stderr are refused, as in C. Slots:
-    // -8 path, -16 fd, -24 array, -32 buffer, -40 count,
+    // (cannot open/read, exit 2), stdin aliases are fd 0
+    // itself and stdout/stderr aliases are refused, as in C.
+    // Slots: -8 path, -16 fd, -24 array, -32 buffer, -40 count,
     // -48 index, -56 close flag.
     if rt_used[140] == 1 {
     label_define(rt[140])
@@ -7995,18 +8893,11 @@ fn native_io() {
     emit_mov_imm32(rax, 1)
     emit_mov_store_rbp(-56, rax)
     emit_mov_load_rbp(rdi, -8)
-    emit_lea_rip(rsi, pool("/dev/stdout"))
-    emit_call(rt[7])
-    emit_test_rr(rax, rax)
+    emit_call(rt[157])
+    emit_cmp_imm8(rax, 1)
     emit_jcc(4, rb_unopened)
-    emit_mov_load_rbp(rdi, -8)
-    emit_lea_rip(rsi, pool("/dev/stderr"))
-    emit_call(rt[7])
-    emit_test_rr(rax, rax)
+    emit_cmp_imm8(rax, 2)
     emit_jcc(4, rb_unopened)
-    emit_mov_load_rbp(rdi, -8)
-    emit_lea_rip(rsi, pool("/dev/stdin"))
-    emit_call(rt[7])
     emit_test_rr(rax, rax)
     let rb_open = label_new()
     emit_jcc(5, rb_open)
@@ -8031,6 +8922,7 @@ fn native_io() {
     emit_mov_store_rbp(-32, rax)
     let rb_read = label_new()
     let rb_done = label_new()
+    let rb_too_large = label_new()
     label_define(rb_read)
     emit_mov_load_rbp(rdi, -16)
     emit_mov_load_rbp(rsi, -32)
@@ -8061,6 +8953,11 @@ fn native_io() {
     emit_mov_store_rbp(-48, rax)
     emit_jmp(rb_push)
     label_define(rb_pushed)
+    emit_mov_load_rbp(rax, -24)
+    emit_mov_load_mem(rcx, rax, 0)
+    emit_mov_imm32(rax, 16777216)
+    emit_cmp_rr(rcx, rax)
+    emit_jcc(15, rb_too_large)
     emit_jmp(rb_read)
     label_define(rb_done)
     emit_mov_load_rbp(rax, -56)
@@ -8073,6 +8970,8 @@ fn native_io() {
     label_define(rb_ret)
     emit_mov_load_rbp(rax, -24)
     emit_epilogue()
+    label_define(rb_too_large)
+    emit_exit_naming("read_bytes: input too large (limit 16777216 bytes): ", -8, 2)
     label_define(rb_unopened)
     emit_exit_naming("cannot open ", -8, 2)
     label_define(rb_unreadable)
@@ -9679,7 +10578,8 @@ fn native_str3() {
 // second argument to path_join replaces the first, trailing
 // slashes trim before path_dir/path_base/path_ext/path_stem
 // scan, and leading dots of the base name are not an
-// extension. The emitters live in elf.ache; rt[77] is spare.
+// extension. The emitters live in elf.ache; rt[77] is
+// arena_promote.
 // trim_start/trim_end, strip_prefix/strip_suffix,
 // split_once/rsplit_once, lines and map_values, seed
 // semantics: trim sides strip only their own end (space, tab,
@@ -10301,8 +11201,8 @@ fn native_env() {
     // random_bytes(n) -> [int]: getrandom(2) into a fresh
     // array, fail-closed like the C backend. Slots: -8 n,
     // -16 array, -24 buffer, -32 filled, -40 chunk, -48 index.
-    if rt_used[152] == 1 {
-    label_define(rt[152])
+    if rt_used[156] == 1 {
+    label_define(rt[156])
     emit_prologue(6)
     emit_spill_args(1)
     let rnd_bad_len = label_new()
@@ -10395,10 +11295,10 @@ fn native_env() {
 
     // Slots: -8 path, -16 data, -24 flags, -32 fd, -40 owned
     // (close it when done), -48 write_all result. As in C,
-    // /dev/stdout and /dev/stderr name the standard streams
+    // stdout and stderr aliases name the standard streams
     // themselves -- written directly, never closed, and no
     // stdout flush is needed before stderr because print is
-    // unbuffered here -- while /dev/stdin is refused. Any
+    // unbuffered here -- while stdin aliases are refused. Any
     // open, write or close failure is false, never a trap; a
     // failed write still closes an owned fd.
     if rt_used[107] == 1 {
@@ -10411,9 +11311,8 @@ fn native_env() {
     let do_write = label_new()
     let finish = label_new()
     emit_mov_load_rbp(rdi, -8)
-    emit_lea_rip(rsi, pool("/dev/stdout"))
-    emit_call(rt[7])
-    emit_test_rr(rax, rax)
+    emit_call(rt[157])
+    emit_cmp_imm8(rax, 1)
     emit_jcc(5, not_stdout)
     emit_mov_imm32(rax, 1)
     emit_mov_store_rbp(-32, rax)
@@ -10422,9 +11321,8 @@ fn native_env() {
     emit_jmp(do_write)
     label_define(not_stdout)
     emit_mov_load_rbp(rdi, -8)
-    emit_lea_rip(rsi, pool("/dev/stderr"))
-    emit_call(rt[7])
-    emit_test_rr(rax, rax)
+    emit_call(rt[157])
+    emit_cmp_imm8(rax, 2)
     emit_jcc(5, not_stderr)
     emit_mov_imm32(rax, 2)
     emit_mov_store_rbp(-32, rax)
@@ -10433,8 +11331,7 @@ fn native_env() {
     emit_jmp(do_write)
     label_define(not_stderr)
     emit_mov_load_rbp(rdi, -8)
-    emit_lea_rip(rsi, pool("/dev/stdin"))
-    emit_call(rt[7])
+    emit_call(rt[157])
     emit_test_rr(rax, rax)
     emit_jcc(4, fail)
     emit_mov_load_rbp(rdi, -8)
@@ -10667,15 +11564,9 @@ fn native_dir() {
     emit_mov_load_rbp(rax, -16)
     emit_epilogue()
     label_define(open_fail)
-    emit_mov_load_rbp(rdi, -8)
-    emit_lea_rip(rsi, pool("cannot open directory "))
-    emit_mov_imm32(rdx, 22)
-    emit_jmp(rt[116])
+    emit_exit_naming("cannot open directory ", -8, 2)
     label_define(read_fail)
-    emit_mov_load_rbp(rdi, -8)
-    emit_lea_rip(rsi, pool("cannot read directory "))
-    emit_mov_imm32(rdx, 22)
-    emit_jmp(rt[116])
+    emit_exit_naming("cannot read directory ", -8, 2)
     }
 
     if rt_used[111] == 1 {
@@ -10843,7 +11734,7 @@ fn native_dir() {
 // str/strlen helper. Slots: -8 code, -16 errno, -24 digit
 // cursor, -32..-64 digit buffer.
 fn native_finish() {
-    label_define(rt[151])
+    label_define(rt[155])
     if rt_used[24] != 1 {
         emit_mov_rr(rax, rdi)
         emit_ret()
@@ -11416,7 +12307,7 @@ fn native_simd_dot() {
 // what keep such pointers from outliving a reset, and the
 // runtime pieces that must survive one (the stdin buffer,
 // promoted strings) allocate from the permanent arena at
-// rt[153] instead.
+// rt[158] instead.
 
 fn emit_scoped_alloc() {
     let slow = label_new()
@@ -11499,8 +12390,8 @@ fn native_arena() {
     emit_mov_load_rip_add(rax, rt[0], 0)
     emit_ret()
     }
-    if rt_used[153] == 1 {
-    label_define(rt[153])
+    if rt_used[158] == 1 {
+    label_define(rt[158])
     emit_arena_alloc(rt[0], arena_state_off() + 8,
                      trap("out of memory"))
     }
@@ -11515,7 +12406,7 @@ fn native_arena() {
     emit_mov_store_rbp(-16, rax)
     emit_mov_rr(rdi, rax)
     emit_inc_rr(rdi)
-    emit_call(rt[153])
+    emit_call(rt[158])
     emit_mov_rr(rdi, rax)
     emit_mov_load_rbp(rsi, -8)
     emit_mov_load_rbp(rdx, -16)
@@ -11781,7 +12672,7 @@ fn native_runtime() {
     emit_mod_checked(trap("division by zero"))
     }
     // rt[14] arena_mark, rt[15] arena_reset, rt[77]
-    // arena_promote and rt[153] permanent alloc are emitted
+    // arena_promote and rt[158] permanent alloc are emitted
     // by native_arena below.
     if rt_used[16] == 1 {
     label_define(rt[16])
@@ -11955,6 +12846,27 @@ fn native_runtime() {
     emit_mov_imm32(rax, 0x0C000000)
     emit_mov_store_rbp(-24, rax)
     emit_mov_imm32(rdi, 11)
+    emit_lea_rbp(rsi, -32)
+    emit_xor_rr(rdx, rdx)
+    emit_mov_imm32(r10, 8)
+    emit_mov_imm32(rax, 13)
+    emit_syscall()
+    // Match the C backend: a closed pipe or a file-size limit
+    // returns an error from the write instead of killing the
+    // process before it can report anything.
+    emit_mov_imm32(rax, 1)
+    emit_mov_store_rbp(-32, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-24, rax)
+    emit_mov_store_rbp(-16, rax)
+    emit_mov_store_rbp(-8, rax)
+    emit_mov_imm32(rdi, 13)
+    emit_lea_rbp(rsi, -32)
+    emit_xor_rr(rdx, rdx)
+    emit_mov_imm32(r10, 8)
+    emit_mov_imm32(rax, 13)
+    emit_syscall()
+    emit_mov_imm32(rdi, 25)
     emit_lea_rbp(rsi, -32)
     emit_xor_rr(rdx, rdx)
     emit_mov_imm32(r10, 8)
@@ -12204,6 +13116,7 @@ fn collect_native(prog: int) {
                 }
                 p = nnext[p]
             }
+            if ar > 64 { fail_native("more than 64 parameters") }
             push(fn_types, ret)
             push(fn_counts, ar)
             push(fn_param_at, len(param_kinds) - ar)
@@ -12237,7 +13150,7 @@ fn collect_native(prog: int) {
                 }
                 map_set(field_idx, key, struct_field_count[sid] + 1)
                 push(field_names, ntext[p])
-                push(field_kinds, native_type(ntext[nchild[p]]))
+                push(field_kinds, native_type_node(nchild[p]))
                 struct_field_count[sid] += 1
                 p = nnext[p]
             }
@@ -12253,7 +13166,7 @@ fn collect_native(prog: int) {
                 map_set(variant_idx, key, enum_var_count[eid] + 1)
                 push(var_names, ntext[p])
                 if nchild[p] >= 0 {
-                    let pk = native_type(ntext[nchild[p]])
+                    let pk = native_type_node(nchild[p])
                     if pk >= 100 {
                         fail_native("enum payload type " + ntext[nchild[p]])
                     }
@@ -12499,7 +13412,7 @@ fn lower_program(prog: int) {
     emit_call(init)
     emit_call(fn_labels[entry])
     emit_mov_rr(rdi, rax)
-    call_rt(151)
+    call_rt(155)
     emit_mov_rr(rdi, rax)
     emit_mov_imm32(rax, 60)
     emit_syscall()

@@ -1977,6 +1977,33 @@ let mut rw_exports = [""]
 let mut rw_privates = [""]
 let mut rw_locals = "\n"
 
+fn mod_source_cap() -> int {
+    let mut cap = 4194304
+    if env_has("ACHE_MAX_SOURCE_BYTES") {
+        let e = env_get("ACHE_MAX_SOURCE_BYTES")
+        let mut i = 0
+        while i < len(e) && (byte_at(e, i) == 32 || byte_at(e, i) == 9 || byte_at(e, i) == 10 || byte_at(e, i) == 13) { i += 1 }
+        if i < len(e) && byte_at(e, i) == 43 { i += 1 }
+        let mut v = 0
+        let mut digits = 0
+        while i < len(e) && byte_at(e, i) >= 48 && byte_at(e, i) <= 57 {
+            if v < 16777216 {
+                v = v * 10 + byte_at(e, i) - 48
+                if v > 16777216 { v = 16777216 }
+            }
+            digits += 1
+            i += 1
+        }
+        while i < len(e) && (byte_at(e, i) == 32 || byte_at(e, i) == 9 || byte_at(e, i) == 10 || byte_at(e, i) == 13) { i += 1 }
+        if digits == 0 || i != len(e) || v < 1024 {
+            eprint("error: invalid ACHE_MAX_SOURCE_BYTES (want decimal bytes from 1024 to 16777216)")
+            exit(2)
+        }
+        cap = v
+    }
+    return cap
+}
+
 fn mod_die(node: int, msg: string, name: string) {
     let mut where = ""
     if nfile[node] > 0 {
@@ -2485,6 +2512,14 @@ fn expand_module(prog: int, path: string, prefix: string,
                 tp = 1
                 push(file_paths, resolved)
                 cur_file = len(file_paths) - 1
+                if !is_file(resolved) {
+                    eprint(esc_path(resolved) + ": not a regular file")
+                    exit(2)
+                }
+                if file_size(resolved) > mod_source_cap() {
+                    eprint(esc_path(resolved) + ": source too large (limit " + str(mod_source_cap()) + " bytes)")
+                    exit(2)
+                }
                 lex_all(read_file(resolved))
                 let sub = parse_program()
                 let expanded = expand_module(sub, resolved,

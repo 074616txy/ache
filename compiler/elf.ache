@@ -3151,6 +3151,60 @@ fn emit_path_ext_stem(strlen_fn: int, slice_fn: int, stem: bool) {
 // drops) and st_size the qword at +48. No calls, so stack
 // alignment does not matter; the syscall clobbers rcx/r11
 // as always, and rsi is spent on the buffer address.
+// is_symlink: lstat, true only for a symlink. Missing path is false.
+fn emit_is_symlink() {
+    let fail = label_new()
+    let done = label_new()
+    emit_sub_rsp(144)
+    emit_lea_mem(rsi, rsp, 0)
+    emit_mov_imm32(rax, 6)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(5, fail)
+    emit_mov_load_mem(rax, rsp, 24)
+    emit_alu_imm32(4, rax, 0xF000)
+    emit_alu_imm32(7, rax, 0xA000)
+    emit_mov_imm32(rax, 0)
+    emit_setcc(4, rax)
+    emit_jmp(done)
+    label_define(fail)
+    emit_mov_imm32(rax, 0)
+    label_define(done)
+    emit_add_rsp(144)
+    emit_ret()
+}
+
+// file_mode: permission bits of the path (stat, following
+// symlinks like chmod), or -1 if it cannot be stated.
+fn emit_file_mode() {
+    let fail = label_new()
+    let done = label_new()
+    emit_sub_rsp(144)
+    emit_lea_mem(rsi, rsp, 0)
+    emit_mov_imm32(rax, 4)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(5, fail)
+    emit_mov_load_mem(rax, rsp, 24)
+    emit_alu_imm32(4, rax, 511)
+    emit_jmp(done)
+    label_define(fail)
+    emit_mov_imm(rax, -1)
+    label_define(done)
+    emit_add_rsp(144)
+    emit_ret()
+}
+
+// set_file_mode(path, mode): chmod, false on failure.
+fn emit_set_file_mode() {
+    emit_mov_imm32(rax, 90)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_mov_imm32(rax, 0)
+    emit_setcc(4, rax)
+    emit_ret()
+}
+
 fn emit_stat_probe(kind: int) {
     let fail = label_new()
     let done = label_new()

@@ -22,11 +22,7 @@ tree exactly as fetched.
 
 ## Quickstart
 
-Build the seed checker first (from the repository root), or
-point `ACHE_BIN` at an existing `ache` binary:
-
 ```sh
-cc -O2 -Wall -Wextra -Werror -o seed/ache seed/ache.c seed/native_build.c
 tools/ache-pkg init myapp
 cd myapp
 # edit ache.toml to add dependencies, then:
@@ -98,8 +94,7 @@ libi = { git = "file:///srv/libi", rev = "9f2c1ab..." }
   tree against the lock, then concatenates dependency entries
   in topological
   order with the root entry last into `target/<name>.ache`,
-  run the checker, emit C to `target/<name>.c`, compile with
-  `$CC` (default `cc`) to `target/<name>` or `OUT`.
+  run the checker, then `ache build` to `target/<name>` or `OUT`.
 - `ache-pkg verify` — offline; re-hash every vendored
   dependency and compare with `ache.lock`; flag missing,
   tampered, or extra entries. Read-only.
@@ -109,8 +104,8 @@ Exit codes follow the seed: 0 ok, 1 manifest/integrity/source
 error, 2 usage/IO error.
 
 Environment: `ACHE_BIN` points at the ache checker binary
-(default `<repo>/seed/ache`, then `ache` on `PATH`); `CC`
-selects the C compiler.
+(default `<repo>/bootstrap/ache-linux-x86_64`, then `./ache`,
+then `ache` on `PATH`).
 
 ## Lockfile
 
@@ -166,5 +161,5 @@ manifest, build fails and tells you to run `fetch`.
 - Submodules are not fetched. Git `rev` fetch falls back to a
   full clone; very large histories are slow.
 - The tool is Python 3.11+ (for `tomllib`) and shells out to
-  `git` and a C compiler. A self-hosted version waits on the
+  `git` and the Ache compiler. A self-hosted version waits on the
   native compiler growing process and SHA-256 support.
