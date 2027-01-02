@@ -100,6 +100,22 @@ echo "PASS native fixed point: three identical generations"
 # proc_run postdates the stage0 seed, so the shadow is
 # built with the just-proven N3 binary. The timeout
 # covers its six extra compiler builds.
+# Native suite in Ache: tests/native.ache is authoritative
+# for the groups whose shell originals were deleted once
+# fully shadowed: seed native backend behind a cc shim,
+# compiler size and cold self-compile, the CLI contract,
+# check against the seed, plain builds, default output
+# naming, recursion/arrays/hello, selective-runtime sizes
+# and the closure probes. It also re-proves the fixed
+# point and seed output contract, whose shell forms above
+# and below stay as scaffolding (the manifest hash gates
+# trusting the seed, the fixed point gates trusting N3 to
+# build this runner, and the umask variants have no Ache
+# equivalent). The no-toolchain cc-shim/strace group below
+# likewise stays shell-only. A failure here fails the
+# suite. proc_run postdates the stage0 seed, so the
+# runner is built with the just-proven N3 binary. The
+# timeout covers its extra compiler builds.
 mkdir -p "$tmp/native-proc"
 "$w/N3" build "$root/tests/native.ache" -o "$tmp/native-runner" \
     || { echo "FAIL tests/native.ache build"; exit 1; }
@@ -121,29 +137,6 @@ elif [[ ${ACHE_Z3:-} == 1 ]]; then
 else
     echo "SKIP z3 proof: python3 not found"
 fi
-# The seed's build command is the native backend: it needs no
-# cc, never falls back to one, and emits the same compiler.
-timeout 30 env -i PATH=/none "$tmp/seed" build native.ache -o seed-N1
-cmp seed-N1 N1
-shim=$tmp/seed-cc-shim
-mkdir "$shim"
-for tool in cc gcc clang tcc as ld; do
-    cat >"$shim/$tool" <<EOF
-#!/bin/sh
-echo "cc shim invoked" >&2
-exit 99
-EOF
-    chmod +x "$shim/$tool"
-done
-timeout 30 env -i PATH="$shim" "$tmp/seed" build hello.ache -o seed-hello.bin
-[[ -x seed-hello.bin ]]
-timeout 30 env -i PATH=/none ./seed-hello.bin >"$tmp/actual.out"
-cmp "$tmp/actual.out" "$root/tests/hello.expected"
-status=0
-timeout 30 env -i PATH="$shim" "$tmp/seed" build no-such.ache -o seed-missing.bin \
-    >"$tmp/cli.out" 2>"$tmp/cli.err" || status=$?
-[[ $status == 2 && ! -e seed-missing.bin && ! -s "$tmp/cli.out" ]]
-echo "PASS seed build uses native backend with no C toolchain"
 # The seed path gets the same output contract as the native
 # binary: mode 711 regardless of umask, and a broken symlink
 # squatting on the tmp name is skipped, never followed.
@@ -157,24 +150,14 @@ timeout 30 env -i PATH=/none "$tmp/seed" build hello.ache -o seed-squat.bin
 [[ -L seed-squat.bin.ache-tmp && ! -e seed-no-such-target ]]
 [[ ! -e seed-squat.bin.ache-tmp1 ]]
 echo "PASS seed build output mode and tmp symlink contract"
-# Compiler size and a cold self-compile of the native sources.
-[[ $(stat -c %s N1) -le 5242880 ]]
-[[ $(stat -c %s "$tmp/seed") -le 5242880 ]]
-start=$(date +%s%N)
-if command -v taskset >/dev/null; then
-    timeout 10 taskset -c 0,1 env -i PATH=/none ./N1 build native.ache -o cold-N.bin
-else
-    timeout 10 env -i PATH=/none ./N1 build native.ache -o cold-N.bin
-fi
-end=$(date +%s%N)
-elapsed_ms=$(( (end - start) / 1000000 ))
-[[ $elapsed_ms -lt 10000 ]]
-echo "PASS native compiler size and cold self-compile under 10s (${elapsed_ms}ms)"
-# CLI contract: the assembled binary is the ache CLI. Usage errors
-# print exactly the usage text to stderr and exit 2; --help prints
-# it to stdout and exits 0. Builds write <output>.ache-tmp and
-# rename it over the output, so a failed build never touches an
-# existing output and never leaves the temp file behind.
+# CLI groups that stay in shell (unreadable input, bad
+# source, output-onto-input, temp-symlink, rebuild and
+# unwritable output, no-toolchain shim/strace). The CLI
+# contract, check, plain builds and default naming groups
+# live in tests/native.ache, run above. Builds write
+# <output>.ache-tmp and rename it over the output, so a
+# failed build never touches an existing output and never
+# leaves the temp file behind.
 mkdir cli
 cd cli
 cp ../arrays.ache .
@@ -192,8 +175,6 @@ fn main() {
     print(fib(20))
 }
 EOF
-printf '%s\n' \
-    'usage: ache lex|parse|check <file> | build <file.ache> [-o <output>] | pack <in> <out.acheb> | info|dump <file.acheb>' >"$tmp/cli-usage.expected"
 : >"$tmp/cli-empty.expected"
 cli_status=0
 run_cli() {
@@ -207,116 +188,6 @@ expect_cli() {
     cmp "$2" "$tmp/cli.out"
     cmp "$3" "$tmp/cli.err"
 }
-expect_usage_error() {
-    run_cli "$@"
-    expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-usage.expected"
-}
-# --version/-V and --help/-h: exact stdout, empty stderr, rc 0.
-printf 'ache 0.1.0-dev\n' >"$tmp/cli-version.expected"
-for flag in --version -V; do
-    run_cli "$flag"
-    expect_cli 0 "$tmp/cli-version.expected" "$tmp/cli-empty.expected"
-done
-for flag in --help -h; do
-    run_cli "$flag"
-    expect_cli 0 "$tmp/cli-usage.expected" "$tmp/cli-empty.expected"
-done
-# Usage errors: no args, unknown command, unknown flag, build
-# with no input, -o without a value, extra positional, and an
-# unknown flag after build.
-expect_usage_error
-expect_usage_error build
-expect_usage_error build hello.ache -o
-expect_usage_error build hello.ache recur.ache
-# Unknown command/flag: one naming line, then the usage text.
-printf 'unknown command frobnicate\n' >"$tmp/cli-err.expected"
-cat "$tmp/cli-usage.expected" >>"$tmp/cli-err.expected"
-run_cli frobnicate
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-printf 'unknown flag --bogus\n' >"$tmp/cli-err.expected"
-cat "$tmp/cli-usage.expected" >>"$tmp/cli-err.expected"
-run_cli --bogus
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-run_cli build hello.ache --bogus
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-echo "PASS native CLI version, help and usage errors"
-# check: a good file prints ok and exits 0; a type error exits 1
-# with the same stdout and stderr as the stage0 checker; a missing
-# file is a read error; arity misuse is a usage error.
-printf 'ok\n' >"$tmp/cli-ok.expected"
-run_cli check hello.ache
-expect_cli 0 "$tmp/cli-ok.expected" "$tmp/cli-empty.expected"
-"$tmp/seed" check hello.ache >"$tmp/cli-seed.out" 2>"$tmp/cli-seed.err"
-cmp "$tmp/cli-seed.out" "$tmp/cli.out"
-cmp "$tmp/cli-seed.err" "$tmp/cli.err"
-cat >typeerr.ache <<'EOF'
-fn main() {
-    let x: int = "s"
-    print(x)
-}
-EOF
-seed_status=0
-"$tmp/seed" check typeerr.ache \
-    >"$tmp/cli-seed.out" 2>"$tmp/cli-seed.err" || seed_status=$?
-run_cli check typeerr.ache
-[[ $seed_status == 1 ]]
-expect_cli 1 "$tmp/cli-seed.out" "$tmp/cli-seed.err"
-printf 'nope.ache: No such file or directory\n' >"$tmp/cli-err.expected"
-run_cli check nope.ache
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-expect_usage_error check
-expect_usage_error check hello.ache recur.ache
-echo "PASS native CLI check against seed"
-# Plain builds through the CLI, then run what was built.
-run_cli build hello.ache -o hello.bin
-expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
-[[ -x hello.bin && ! -e hello.bin.ache-tmp ]]
-timeout 30 env -i PATH=/none ./hello.bin >"$tmp/actual.out"
-printf 'hello\n' | cmp - "$tmp/actual.out"
-run_cli build recur.ache -o recur.bin
-expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
-timeout 30 env -i PATH=/none ./recur.bin >"$tmp/actual.out"
-printf '6765\n' | cmp - "$tmp/actual.out"
-run_cli build arrays.ache -o arrays.bin
-expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
-timeout 30 env -i PATH=/none ./arrays.bin >"$tmp/actual.out"
-cmp "$tmp/actual.out" "$root/tests/arrays.expected"
-echo "PASS native CLI builds hello, recursion and arrays"
-# Default output naming: foo.ache builds ./foo, an input in a
-# subdirectory builds into the current directory, and an input
-# without the .ache suffix gets .out appended.
-cat >foo.ache <<'EOF'
-fn main() {
-    print(1)
-}
-EOF
-run_cli build foo.ache
-expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
-[[ -x foo && ! -e foo.ache-tmp ]]
-timeout 30 env -i PATH=/none ./foo >"$tmp/actual.out"
-printf '1\n' | cmp - "$tmp/actual.out"
-mkdir sub
-cat >sub/bar.ache <<'EOF'
-fn main() {
-    print(2)
-}
-EOF
-run_cli build sub/bar.ache
-expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
-[[ -x bar && ! -e sub/bar && ! -e bar.ache-tmp ]]
-timeout 30 env -i PATH=/none ./bar >"$tmp/actual.out"
-printf '2\n' | cmp - "$tmp/actual.out"
-cat >prog <<'EOF'
-fn main() {
-    print(3)
-}
-EOF
-run_cli build prog
-expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
-[[ -x prog.out && ! -e prog.out.ache-tmp ]]
-timeout 30 env -i PATH=/none ./prog.out >"$tmp/actual.out"
-printf '3\n' | cmp - "$tmp/actual.out"
-echo "PASS native CLI default output naming"
 # Missing input and a directory as input: rc 2, exact stderr,
 # and no output or temp file created.
 printf 'ache: cannot read nope.ache\n' >"$tmp/cli-err.expected"
@@ -887,68 +758,19 @@ for op in lex parse; do
     done
 done
 echo "PASS native lex/parse differential against seed"
-cat >recur.ache <<'EOF'
-fn fib(n: int) -> int {
-    if n < 2 { return n }
-    return fib(n - 1) + fib(n - 2)
-}
-fn main() -> int {
-    print(fib(20))
-    return 0
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build recur.ache -o recur.bin
-timeout 30 env -i PATH=/none ./recur.bin >"$tmp/actual.out"
-printf '6765\n' | cmp - "$tmp/actual.out"
-timeout 30 env -i PATH=/none ./N3 build arrays.ache -o arrays.bin
-timeout 30 env -i PATH=/none ./arrays.bin >"$tmp/actual.out"
-cmp "$tmp/actual.out" "$root/tests/arrays.expected"
-timeout 30 env -i PATH=/none ./N3 build hello.ache -o hello.bin
-timeout 30 env -i PATH=/none ./hello.bin >"$tmp/actual.out"
-cmp "$tmp/actual.out" "$root/tests/hello.expected"
-echo "PASS native recursion, arrays and hello"
-# Selective runtime emission: a product carries only the rt
-# helpers it reaches, closed over helper-to-helper references.
-# File size cannot show this for small programs (the data page
-# pads every product to 4104 bytes), so assert on the RX
-# segment's p_filesz, the first program header's size field.
-# Before selective emission recur's RX segment was about
-# 21.5 KB and hello's about 21.2 KB (the full 114-helper
-# runtime); the bounds below sit far under those and above
-# the selective sizes (recur about 4.0 KB, hello about
-# 3.7 KB after the word-at-a-time memory runtime, print
-# carrying the finish check and the stdio
-# buffer model) with margin on both sides.
+# RX segment size (first program header p_filesz), for
+# the everything-program probe below. The selective-
+# runtime size probes themselves live in tests/native.ache.
 rx_size() {
     local phoff
     phoff=$(od -An -tu8 -j 32 -N 8 "$1" | tr -d ' ')
     od -An -tu8 -j $((phoff + 32)) -N 8 "$1" | tr -d ' '
 }
-cat >hello-small.ache <<'EOF'
-fn main() -> int { print("hi"); return 0 }
-EOF
-timeout 30 env -i PATH=/none ./N3 build hello-small.ache -o hello-small.bin
-timeout 30 env -i PATH=/none ./hello-small.bin >"$tmp/actual.out"
-printf 'hi\n' | cmp - "$tmp/actual.out"
-[[ $(rx_size recur.bin) -lt 4500 ]]
-[[ $(rx_size hello-small.bin) -lt 4000 ]]
-# File size only moves at page crossings: a 350-byte literal
-# plus the full runtime spills past one page; with only print
-# retained it fits one page again.
-awk 'BEGIN { printf "fn main() -> int { print(\""; for (i = 0; i < 350; i++) printf "a"; print "\"); return 0 }" }' >biglit.ache
-timeout 30 env -i PATH=/none ./N3 build biglit.ache -o biglit.bin
-timeout 30 env -i PATH=/none ./biglit.bin >"$tmp/actual.out"
-[[ $(wc -c <"$tmp/actual.out") == 351 ]]
-[[ $(wc -c <biglit.bin) == 4104 ]]
-echo "PASS native selective runtime sizes"
-# Closure probes: each program reaches a helper only through
-# another helper, so a missing dependency edge either fails
-# the compile (undefined label) or breaks the run. contains
-# delegates to index_of, join walks the array and
-# concatenates, copy(map) clones through alloc and memcpy,
-# sort_strings compares through strcmp, env_has shares the
-# env lookup helper, and the float print path runs through
-# the registered float runtime into the string helpers.
+# Closure probe source, staged for the closure/trap group
+# below; the closure probes themselves live in
+# tests/native.ache. Each call reaches a helper only
+# through another helper, so a missing dependency edge
+# either fails the compile or breaks the run.
 cat >closure.ache <<'EOF'
 fn main() -> int {
     if contains("hello", "ell") { print("contains") }
@@ -968,18 +790,6 @@ fn main() -> int {
     return 0
 }
 EOF
-timeout 30 env -i PATH=/none ./N3 build closure.ache -o closure.bin
-timeout 30 env -i PATH=/none ./closure.bin >"$tmp/actual.out"
-printf 'contains\nab\n1\n2\napplefigpear\n3.75\n0.1\n' | cmp - "$tmp/actual.out"
-printf 'fn main() -> int { print(read_line()); return 0 }\n' >stdin-line.ache
-timeout 30 env -i PATH=/none ./N3 build stdin-line.ache -o stdin-line.bin
-printf 'only line\n' | timeout 30 env -i PATH=/none ./stdin-line.bin >"$tmp/actual.out"
-printf 'only line\n\n' | cmp - "$tmp/actual.out"
-printf 'fn main() -> int { print(read_stdin()); return 0 }\n' >stdin-all.ache
-timeout 30 env -i PATH=/none ./N3 build stdin-all.ache -o stdin-all.bin
-printf 'only stdin\n' | timeout 30 env -i PATH=/none ./stdin-all.bin >"$tmp/actual.out"
-printf 'only stdin\n\n' | cmp - "$tmp/actual.out"
-echo "PASS native recursion and arrays"
 # Deep recursion fails with a diagnostic, not a bare SIGSEGV:
 # the native runtime installs the seed C runtime's SIGSEGV
 # handler on a 64KiB alternate stack, so infinite self- and
