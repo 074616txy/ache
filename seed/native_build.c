@@ -4373,9 +4373,6 @@ int64_t ache_v_annot = ache_u_parse_annotation(); (void)ache_v_annot;
 if ((ache_v_annot >= 0LL)) {
 (void)(ache_u_add_child(ache_v_node, ache_v_annot));
 }
-if (ache_u_is_op(";")) {
-(void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
-}
 (void)(ache_u_add_child(ache_v_prog, ache_v_node));
 }
 else {

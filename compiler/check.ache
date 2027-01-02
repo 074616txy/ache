@@ -1376,9 +1376,6 @@ fn parse_program() -> int {
             if annot >= 0 {
                 add_child(node, annot)
             }
-            if is_op(";") {
-                tp += 1
-            }
             add_child(prog, node)
         } else {
             die("pub, use, fn, struct, enum or let")
