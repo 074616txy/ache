@@ -2265,8 +2265,13 @@ fn arena_clear_alias(sym: int) {
 // checks follow it. A call or match result that mentions an
 // older container is recorded as unknown provenance.
 fn arena_expr_mentions_old(idx: int, depth: int) -> bool {
-    if idx < 0 || depth > 64 {
+    if idx < 0 {
         return false
+    }
+    if depth > 64 {
+        // Too deep to prove clean: answer as if an older
+        // container were mentioned, never as if none were.
+        return true
     }
     if nkind[idx] == "ident" && arena_alias_old(ntext[idx]) {
         return true
@@ -2285,8 +2290,11 @@ fn arena_expr_mentions_old(idx: int, depth: int) -> bool {
 // or call wrapping copy still hands back a value whose nested
 // containers alias the copied storage.
 fn arena_expr_has_copy(idx: int, depth: int) -> bool {
-    if idx < 0 || depth > 64 {
+    if idx < 0 {
         return false
+    }
+    if depth > 64 {
+        return true
     }
     if arena_is_call(idx, "copy") {
         return true
@@ -2294,6 +2302,32 @@ fn arena_expr_has_copy(idx: int, depth: int) -> bool {
     let mut c = nchild[idx]
     while c >= 0 {
         if arena_expr_has_copy(c, depth + 1) {
+            return true
+        }
+        c = nnext[c]
+    }
+    return false
+}
+
+// Whether an expression mentions a binding already recorded
+// as shallow-copy provenance (-3): aliasing, wrapping or
+// storing such a binding carries the same nested-storage
+// aliasing as the copy itself, so the taint must propagate
+// instead of only matching a literal copy(...) initializer.
+fn arena_expr_mentions_copy(idx: int, depth: int) -> bool {
+    if idx < 0 {
+        return false
+    }
+    if depth > 64 {
+        return true
+    }
+    if nkind[idx] == "ident" &&
+       arena_alias_target(local_find(ntext[idx])) == -3 {
+        return true
+    }
+    let mut c = nchild[idx]
+    while c >= 0 {
+        if arena_expr_mentions_copy(c, depth + 1) {
             return true
         }
         c = nnext[c]
@@ -2326,6 +2360,14 @@ fn arena_record_alias(sym: int, init: int) {
             push(arena_alias_sym, sym)
             push(arena_alias_of, -3)
         }
+        return
+    }
+    if arena_ptr_ty(sym_ty[sym]) &&
+       arena_expr_mentions_copy(init, 0) {
+        // Aliasing or wrapping a shallow-copy binding keeps
+        // its nested-storage provenance.
+        push(arena_alias_sym, sym)
+        push(arena_alias_of, -3)
         return
     }
     if arena_depth == 0 {
@@ -2404,6 +2446,20 @@ fn arena_check_store(root: int, ty: int, rhs: int,
     if place && arena_alias_old(name) {
         check_node = root
         check_die("value may escape the arena into", name)
+    }
+    if place && rhs >= 0 &&
+       (arena_expr_mentions_copy(rhs, 0) ||
+        (arena_depth == 0 && arena_expr_has_copy(rhs, 0))) {
+        // o.inner = copy(g) (or a tainted binding) inside a
+        // helper: later mutation through o.inner writes into
+        // the copied storage, so the root carries the same
+        // shallow-copy provenance as a direct copy binding.
+        let sym = local_find(name)
+        if sym > 0 {
+            arena_clear_alias(sym)
+            push(arena_alias_sym, sym)
+            push(arena_alias_of, -3)
+        }
     }
     if place && arena_depth > 0 && rhs >= 0 &&
        arena_expr_mentions_old(rhs, 0) {
