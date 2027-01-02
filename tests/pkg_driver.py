@@ -226,6 +226,70 @@ def main():
           r.stdout)
     pkg("init", fresh, cwd=ROOT, want=1)
 
+    # --- symlink fences ---
+    # target/ as a symlink: build must not write outside.
+    app_t = os.path.join(ROOT, "apptarget")
+    write(os.path.join(app_t, "ache.toml"),
+          manifest("apptarget", "0.1.0", "src/main.ache"))
+    write(os.path.join(app_t, "src/main.ache"),
+          "fn main() -> int { return 0 }\n")
+    outside = os.path.join(ROOT, "outside")
+    os.makedirs(outside, exist_ok=True)
+    write(os.path.join(outside, "apptarget.ache"), "VICTIM")
+    os.symlink(outside, os.path.join(app_t, "target"))
+    pkg("build", cwd=app_t, want=1)
+    check(open(os.path.join(outside, "apptarget.ache")).read()
+          == "VICTIM", "target symlink not written through")
+
+    # Entry through a symlinked directory escapes the package.
+    app_e = os.path.join(ROOT, "appentry")
+    write(os.path.join(app_e, "ache.toml"),
+          manifest("appentry", "0.1.0", "src/main.ache"))
+    write(os.path.join(ROOT, "elsewhere/main.ache"),
+          "fn main() -> int { return 0 }\n")
+    os.symlink(os.path.join(ROOT, "elsewhere"),
+               os.path.join(app_e, "src"))
+    pkg("build", cwd=app_e, want=1)
+
+    # init over a dangling ache.toml symlink writes nothing.
+    app_i = os.path.join(ROOT, "appinit")
+    os.makedirs(app_i, exist_ok=True)
+    victim = os.path.join(ROOT, "victim.toml")
+    os.symlink(victim, os.path.join(app_i, "ache.toml"))
+    pkg("init", app_i, cwd=ROOT, want=1)
+    check(not os.path.exists(victim),
+          "init dangling symlink not followed")
+
+    # Vendored name squatted by a regular file: clean error,
+    # no traceback, file intact.
+    app_v = os.path.join(ROOT, "appvendor")
+    write(os.path.join(app_v, "ache.toml"),
+          manifest("appvendor", "0.1.0", "src/main.ache",
+                   'liba = { path = "../liba" }\n'))
+    write(os.path.join(app_v, "src/main.ache"),
+          "fn main() -> int { return 0 }\n")
+    write(os.path.join(app_v, ".ache-deps/liba"), "squatter")
+    r = pkg("fetch", cwd=app_v, want=1)
+    check("Traceback" not in r.stderr, "vendor squat clean",
+          r.stderr)
+    check(open(os.path.join(app_v, ".ache-deps/liba")).read()
+          == "squatter", "vendor squat intact")
+
+    # Malformed lock entry (missing version): tree refuses
+    # cleanly instead of a KeyError traceback.
+    app_l = os.path.join(ROOT, "applock")
+    write(os.path.join(app_l, "ache.toml"),
+          manifest("applock", "0.1.0", "src/main.ache",
+                   'liba = { path = "../liba" }\n'))
+    write(os.path.join(app_l, "src/main.ache"),
+          "fn main() -> int { return 0 }\n")
+    write(os.path.join(app_l, "ache.lock"),
+          '{"lock_version": 1, "packages": [{"name": "liba",'
+          ' "checksum": "sha256:' + "0" * 64 + '"}]}\n')
+    r = pkg("tree", cwd=app_l, want=1)
+    check("Traceback" not in r.stderr, "lock malformed clean",
+          r.stderr)
+
     print("PASS pkg manifest, vendor, lockfile, git, verify, "
           "cycle/conflict/injection rejection")
 

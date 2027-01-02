@@ -2803,6 +2803,9 @@ fn stmt_linux(i: int) {
         return
     }
     if k == "let" {
+        if is_reserved(ntext[i]) {
+            fail_linux("reserved name " + ntext[i])
+        }
         if nnext[a] >= 0 { fail_linux("let annotation") }
         if nflag[i] == 1 {
             check_alias_linux(a)
@@ -3540,7 +3543,7 @@ fn main() {
     }
     let rc = compile_to(input, tmp)
     if rc == 1 {
-        eprint("error: undefined or duplicate label")
+        eprint("error: label fixup failed (undefined or duplicate label, or branch out of range)")
         exit(1)
     }    if file_exists(output) && !force {
         remove_file(tmp)

@@ -117,7 +117,7 @@ fn trap(msg: string) -> int {
 // already fail as unsupported.
 fn check_reserved_word(name: string) {
     let names = ["map", "Option", "Result", "Ok", "Err",
-                 "void", "never", "array"]
+                 "Some", "None", "void", "never", "array"]
     for n in names {
         if n == name {
             fail_native("reserved name " + name)
@@ -1203,6 +1203,9 @@ fn native_type_node(tnode: int) -> int {
         }
         fail_native("type [" + inner + "]")
     }
+    if nkind[tnode] == "call" {
+        fail_native("type " + ntext[nchild[tnode]])
+    }
     fail_native("type " + ntext[tnode])
     return 0
 }
@@ -2267,6 +2270,9 @@ fn call_native(i: int, stmt_pos: int) -> int {
     if nkind[f] == "field" { return enum_ctor_native(i) }
     if nkind[f] != "ident" { fail_native("indirect call") }
     let name = ntext[f]
+    if name == "Some" || name == "Ok" || name == "Err" {
+        fail_native("constructor " + name)
+    }
     let sid = find_struct(name)
     if sid > 0 && !name_is_var(name) {
         return struct_ctor_native(i, sid)
@@ -3439,6 +3445,9 @@ fn expr_native(i: int) -> int {
         if s == "true" { emit_mov_imm32(rax, 1) } else { emit_mov_imm32(rax, 0) }
         return 6
     } else if k == "ident" {
+        if s == "None" {
+            fail_native("constructor None")
+        }
         let id = native_find(s)
         if id > 0 {
             emit_mov_load_rbp(rax, local_slots[id])
@@ -3516,6 +3525,10 @@ fn expr_native(i: int) -> int {
         if s == "-" { emit_neg_rr(rax) }
         else if s == "~" { emit_not_rr(rax) }
         else { fail_native("unary " + s) }
+    } else if k == "try" {
+        // Option/Result have no native representation yet, so ?
+        // has nothing to unwrap; name it like the constructors
+        fail_native("operator " + s)
     } else { fail_native("expression " + k + " at line " + str(nline[i])) }
     return 1
 }
@@ -3626,6 +3639,8 @@ fn check_annotation_native(let_node: int, init_kind: int) -> int {
         } else if spelling == "bool" {
             want = 6
         }
+    } else if nkind[annot] == "call" {
+        fail_native("type " + ntext[nchild[annot]])
     } else {
         spelling = "[" + ntext[nchild[annot]] + "]"
         if ntext[nchild[annot]] == "int" {
@@ -6983,6 +6998,12 @@ fn native_env() {
     let ov_value = label_new()
     emit_jcc(4, ov_value)
     emit_cmp_imm8(rax, 1)
+    emit_jcc(5, ov_next)
+    // The unset marker is name + \x01 + NUL: a \x01 with more
+    // name bytes after it belongs to a longer name, not to an
+    // unset of this prefix.
+    emit_movzx_byte_indexed(rax, rsi, rcx, 0, 1)
+    emit_test_rr(rax, rax)
     emit_jcc(4, absent)
     emit_jmp(ov_next)
     label_define(ov_value)
@@ -7680,12 +7701,31 @@ fn native_runtime() {
     }
     if rt_used[4] == 1 {
     label_define(rt[4])
-    // The lexer reads the source bytewise. Cache its immutable size.
+    // The lexer reads the source bytewise. Cache its immutable
+    // size in the BSS pair at +32/+40 (read_file is the only
+    // writer). Like the C backend's ache_str_len, trust the
+    // cached length only while the bytes still agree with it:
+    // s[cn] must be the terminator and, for a nonempty string,
+    // s[cn - 1] must not be one, so a stale entry can never
+    // report a length the scan would not.
     let slow = label_new()
+    let hit = label_new()
     emit_mov_load_rip_add(rax, rt[0], 32)
     emit_cmp_rr(rdi, rax)
     emit_jcc(5, slow)
-    emit_mov_load_rip_add(rax, rt[0], 40)
+    emit_mov_load_rip_add(rcx, rt[0], 40)
+    emit_movzx_byte_indexed(rax, rdi, rcx, 0, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(5, slow)
+    emit_test_rr(rcx, rcx)
+    emit_jcc(4, hit)
+    emit_mov_rr(rax, rcx)
+    emit_dec_rr(rax)
+    emit_movzx_byte_indexed(rax, rdi, rax, 0, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, slow)
+    label_define(hit)
+    emit_mov_rr(rax, rcx)
     emit_ret()
     label_define(slow)
     // Strings are immutable and never freed, so lengths are cached

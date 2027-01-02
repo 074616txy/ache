@@ -565,6 +565,20 @@ static int parse_expr(void) {
    type is the checker's call; the parser only fixes the shape.
    Anchored at the type token (the '[' for an array type). */
 static int parse_type_node(void) {
+    if (cur()->kind == T_IDENT &&
+        ((cur()->n == 6 && !strncmp(cur()->s, "Option", 6)) ||
+         (cur()->n == 6 && !strncmp(cur()->s, "Result", 6)))) {
+        Token *t = cur(); tp++;
+        if (!is_op("[")) return new_node(N_IDENT, t->s, t->n);
+        tp++;
+        int node = new_node(N_CALL, 0, 0);
+        nodes[node].line = t->line; nodes[node].col = t->col;
+        add_child(node, new_node(N_IDENT, t->s, t->n));
+        add_child(node, parse_type_node());
+        if (is_op(",")) { tp++; add_child(node, parse_type_node()); }
+        expect_op("]");
+        return node;
+    }
     if (is_op("[")) {
         Token *lb = cur(); tp++;
         Token *t = expect_ident();
@@ -723,7 +737,7 @@ static int parse_program(void) {
 /* ---------- codegen: Ache core subset -> C ----------
    Types: int (int64), float (double), bool, string (const char*).
    Anything outside the subset is a hard error, never silent bad code. */
-enum { TY_INT, TY_FLOAT, TY_BOOL, TY_STR, TY_VOID, TY_UNKNOWN, TY_ARR, TY_STRUCT, TY_MAP, TY_ARR_STR, TY_ENUM, TY_NIL, TY_ARR_FLOAT, TY_ARR_BOOL };
+enum { TY_INT, TY_FLOAT, TY_BOOL, TY_STR, TY_VOID, TY_UNKNOWN, TY_ARR, TY_STRUCT, TY_MAP, TY_ARR_STR, TY_ENUM, TY_NIL, TY_ARR_FLOAT, TY_ARR_BOOL, TY_OPTION, TY_RESULT };
 static const char *c_type(int ty) {
     switch (ty) {
         case TY_FLOAT: return "double";
@@ -733,6 +747,7 @@ static const char *c_type(int ty) {
         case TY_ARR: case TY_ARR_STR: case TY_ARR_FLOAT: case TY_ARR_BOOL:
             return "AcheArray*";
         case TY_MAP: return "AcheMap*";
+        case TY_OPTION: case TY_RESULT: return "AcheOpt";
         default: return "int64_t";
     }
 }
@@ -1011,6 +1026,71 @@ static int type_of_name(const char *s, size_t n) {
       if (arity == -2) return TY_ENUM; }
     return TY_UNKNOWN;
 }
+
+/* Option[T] / Result[T,E] over scalar payloads. The identity of
+   an instantiation is its canonical spelling ("Option[int]",
+   "Result[int,string]") carried in the tname slots, like a
+   struct/enum name. A constructor that does not determine every
+   parameter spells the unknown part "?" ("Option[?]" for None,
+   "Result[int,?]" for Ok): it fits any instantiation whose known
+   parts agree, and only a typed boundary (annotation, parameter,
+   return, assignment) can pin it down. */
+static int is_scalar_ty(int ty) {
+    return ty == TY_INT || ty == TY_FLOAT || ty == TY_BOOL || ty == TY_STR;
+}
+static const char *scalar_ty_name(int ty) {
+    switch (ty) {
+        case TY_INT: return "int";
+        case TY_FLOAT: return "float";
+        case TY_BOOL: return "bool";
+        case TY_STR: return "string";
+        default: return "?";
+    }
+}
+static int is_ctor_name(const char *s, size_t n, const char *want) {
+    return strlen(want) == n && !strncmp(s, want, n);
+}
+static char *opt_spelling(int is_result, const char *a, const char *b) {
+    char *buf = malloc(strlen(a) + (b ? strlen(b) : 0) + 16);
+    if (!buf) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+    if (is_result) sprintf(buf, "Result[%s,%s]", a, b);
+    else sprintf(buf, "Option[%s]", a);
+    return buf;
+}
+/* Payload type of an Option/Result spelling: which 0 is the
+   Option payload or the Ok type, which 1 the Err type. TY_UNKNOWN
+   for a "?" part or a spelling that is not one of these. */
+static int opt_payload_ty(const char *sp, size_t n, int which) {
+    const char *open = 0, *close = 0, *comma = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (sp[i] == '[' && !open) open = sp + i;
+        if (sp[i] == ',') comma = sp + i;
+        if (sp[i] == ']') close = sp + i;
+    }
+    if (!open || !close || close < open) return TY_UNKNOWN;
+    const char *a = open + 1, *b = comma ? comma + 1 : 0;
+    size_t an = (comma ? (size_t)(comma - a) : (size_t)(close - a));
+    if (which == 0) return type_of_name(a, an);
+    if (!b) return TY_UNKNOWN;
+    return type_of_name(b, (size_t)(close - b));
+}
+/* Do two Option/Result spellings agree, treating "?" as fitting
+   anything? Both must name the same constructor family. */
+static int opt_spelling_fits(const char *got, size_t gn,
+                             const char *want, size_t wn) {
+    if (gn == wn && !strncmp(got, want, gn)) return 1;
+    int gr = gn > 6 && !strncmp(got, "Result", 6);
+    int wr = wn > 6 && !strncmp(want, "Result", 6);
+    int go = gn > 6 && !strncmp(got, "Option", 6);
+    int wo = wn > 6 && !strncmp(want, "Option", 6);
+    if (gr != wr || go != wo || (!gr && !go)) return 0;
+    for (int which = 0; which < (gr ? 2 : 1); which++) {
+        int g = opt_payload_ty(got, gn, which);
+        int w = opt_payload_ty(want, wn, which);
+        if (g != TY_UNKNOWN && w != TY_UNKNOWN && g != w) return 0;
+    }
+    return 1;
+}
 static int child_at(int idx, int k) {
     int c = nodes[idx].child;
     while (c >= 0 && k--) c = nodes[c].next;
@@ -1043,6 +1123,7 @@ static int infer_compute(int idx) {
         case N_BOOL: return TY_BOOL;
         case N_NIL: return TY_NIL;
         case N_IDENT: {
+            if (is_ctor_name(nd->s, nd->n, "None")) return TY_OPTION;
             int li = local_find(nd->s, nd->n);
             if (li >= 0) return syms[li].ty;
             int gi = global_lookup(nd->s, nd->n);
@@ -1070,6 +1151,12 @@ static int infer_compute(int idx) {
             return et == TY_STR ? TY_ARR_STR : et == TY_FLOAT ? TY_ARR_FLOAT :
                    et == TY_BOOL ? TY_ARR_BOOL : TY_ARR;
         }
+        case N_TRY: {
+            if (nd->n != 1) return TY_UNKNOWN;
+            size_t snn = 0;
+            const char *sn = expr_type_name(nd->child, &snn);
+            return sn ? opt_payload_ty(sn, snn, 0) : TY_UNKNOWN;
+        }
         case N_MATCH: {
             int arm = nodes[nd->child].next;
             if (arm < 0) return TY_UNKNOWN;
@@ -1085,6 +1172,19 @@ static int infer_compute(int idx) {
                     local_add(nodes[bind].s, nodes[bind].n,
                             variant_payload(nodes[base].s, nodes[base].n,
                                             nodes[pf].s, nodes[pf].n));
+                    bound = 1;
+                } else if (bind >= 0 && nodes[bind].kind == N_IDENT &&
+                    !(nodes[bind].n==1 && nodes[bind].s[0]=='_') &&
+                    nodes[pf].kind == N_IDENT &&
+                    (is_ctor_name(nodes[pf].s, nodes[pf].n, "Some") ||
+                     is_ctor_name(nodes[pf].s, nodes[pf].n, "Ok") ||
+                     is_ctor_name(nodes[pf].s, nodes[pf].n, "Err"))) {
+                    size_t snn = 0;
+                    const char *sn = expr_type_name(nd->child, &snn);
+                    int pt = sn ? opt_payload_ty(sn, snn,
+                        is_ctor_name(nodes[pf].s, nodes[pf].n, "Err") ? 1 : 0)
+                                : TY_UNKNOWN;
+                    local_add(nodes[bind].s, nodes[bind].n, pt);
                     bound = 1;
                 }
             }
@@ -1114,6 +1214,9 @@ static int infer_compute(int idx) {
         case N_CALL: {
             int f = nd->child;
             if (nodes[f].kind == N_IDENT) {
+                if (is_ctor_name(nodes[f].s, nodes[f].n, "Some")) return TY_OPTION;
+                if (is_ctor_name(nodes[f].s, nodes[f].n, "Ok") ||
+                    is_ctor_name(nodes[f].s, nodes[f].n, "Err")) return TY_RESULT;
                 if (nodes[f].n==5 && !strncmp(nodes[f].s,"print",5)) return TY_VOID;
                 if (nodes[f].n==3 && !strncmp(nodes[f].s,"len",3)) return TY_INT;
                 if (nodes[f].n==4 && !strncmp(nodes[f].s,"copy",4) && nodes[f].next >= 0)
@@ -1304,6 +1407,10 @@ static int expr_has_effect(int idx); /* memoizing wrapper below */
 static int expr_has_effect_compute(int idx) {
     Node *nd = &nodes[idx];
     if (nd->kind == N_CALL || nd->kind == N_INDEX) return 1;
+    /* a ? may return from the function: which side of a neighbour
+       runs first is observable even when the operand is a plain
+       variable */
+    if (nd->kind == N_TRY && nd->n == 1) return 1;
     if (nd->kind == N_BIN &&
         ((nd->n == 1 && strchr("=/%", nd->s[0])) ||
          is_compound_op(nd->s, nd->n) ||
@@ -1949,6 +2056,9 @@ static void gen_expr(int idx) {
         case N_BOOL:
             printf("%.*s", (int)nd->n, nd->s); break;
         case N_IDENT: {
+            if (is_ctor_name(nd->s, nd->n, "None")) {
+                printf("((AcheOpt){0, 0})"); break;
+            }
             int li = local_find(nd->s, nd->n);
             print_sym_name(nd->s, nd->n, li >= 0 ? syms[li].id : 0);
             break;
@@ -1967,7 +2077,18 @@ static void gen_expr(int idx) {
         case N_BIN: gen_bin(idx, 0, 0); break;
         case N_CALL: {
             int f = nd->child;
-            if (nodes[f].kind == N_IDENT && nodes[f].n==5 && !strncmp(nodes[f].s,"print",5)) {
+            if (nodes[f].kind == N_IDENT &&
+                (is_ctor_name(nodes[f].s, nodes[f].n, "Some") ||
+                 is_ctor_name(nodes[f].s, nodes[f].n, "Ok") ||
+                 is_ctor_name(nodes[f].s, nodes[f].n, "Err"))) {
+                int arg = nodes[f].next;
+                int tag = is_ctor_name(nodes[f].s, nodes[f].n, "Err") ? 0 : 1;
+                printf("((AcheOpt){%d, ", tag);
+                if (infer(arg) == TY_FLOAT) { printf("ache_f2i("); gen_expr(arg); printf(")"); }
+                else if (infer(arg) == TY_STR) { printf("(int64_t)(uintptr_t)("); gen_expr(arg); printf(")"); }
+                else { printf("(int64_t)("); gen_expr(arg); printf(")"); }
+                printf("})");
+            } else if (nodes[f].kind == N_IDENT && nodes[f].n==5 && !strncmp(nodes[f].s,"print",5)) {
                 int arg = nodes[f].next;
                 if (arg < 0 || nodes[arg].next >= 0) cg_die("print takes exactly one argument", idx);
                 int ty = infer(arg);
@@ -2274,6 +2395,22 @@ static void gen_expr(int idx) {
             if (seq) printf("; })");
             break;
         }
+        case N_TRY: {
+            /* The operand runs once into _q; tag 0 is exactly the
+               value to propagate (None, or Err with its payload
+               already packed), so the early return forwards it
+               bit for bit. Nested ?s shadow _q inside themselves,
+               after the outer operand is already stored. */
+            if (nd->n != 1) cg_die("try operator", idx);
+            printf("({ AcheOpt _q = "); gen_expr(nd->child);
+            printf("; if (_q.tag == 0) return _q; ");
+            int pt = infer(idx);
+            if (pt == TY_FLOAT) printf("ache_i2f(_q.v); })");
+            else if (pt == TY_STR) printf("(const char*)(uintptr_t)_q.v; })");
+            else if (pt == TY_BOOL) printf("(bool)_q.v; })");
+            else printf("_q.v; })");
+            break;
+        }
         case N_FIELD: {
             if (nodes[nd->child].kind == N_IDENT &&
                 is_enum(nodes[nd->child].s, nodes[nd->child].n) &&
@@ -2296,6 +2433,7 @@ static void gen_expr(int idx) {
             else if (ty == TY_BOOL) printf("bool _r = false; ");
             else if (is_array_ty(ty)) printf("AcheArray* _r = 0; ");
             else if (ty == TY_MAP) printf("AcheMap* _r = 0; ");
+            else if (ty == TY_OPTION || ty == TY_RESULT) printf("AcheOpt _r = {0}; ");
             else if (ty == TY_STRUCT || ty == TY_ENUM) {
                 size_t rn; const char *rt = expr_type_name(idx, &rn);
                 if (!rt) cg_die("match result without known type", idx);
@@ -2307,6 +2445,8 @@ static void gen_expr(int idx) {
                 size_t enn; const char *en = expr_type_name(subj, &enn);
                 if (!en) cg_die("match on enum without known type", idx);
                 printf("ache_u_%.*s _m = ", (int)enn, en); gen_expr(subj); printf("; ");
+            } else if (sty == TY_OPTION || sty == TY_RESULT) {
+                printf("AcheOpt _m = "); gen_expr(subj); printf("; ");
             } else if (sty == TY_STR) {
                 printf("const char* _m = "); gen_expr(subj); printf("; ");
             } else if (sty == TY_FLOAT) {
@@ -2324,7 +2464,18 @@ static void gen_expr(int idx) {
                 if (!first) printf("else ");
                 if (!wild) {
                     printf("if (");
-                    if (nodes[pat].kind == N_FIELD || nodes[pat].kind == N_CALL) {
+                    if (nodes[pat].kind == N_IDENT &&
+                        is_ctor_name(nodes[pat].s, nodes[pat].n, "None")) {
+                        printf("_m.tag == 0");
+                    } else if (nodes[pat].kind == N_CALL &&
+                        nodes[nodes[pat].child].kind == N_IDENT &&
+                        (is_ctor_name(nodes[nodes[pat].child].s, nodes[nodes[pat].child].n, "Some") ||
+                         is_ctor_name(nodes[nodes[pat].child].s, nodes[nodes[pat].child].n, "Ok") ||
+                         is_ctor_name(nodes[nodes[pat].child].s, nodes[nodes[pat].child].n, "Err"))) {
+                        int pf = nodes[pat].child;
+                        printf("_m.tag == %d",
+                               is_ctor_name(nodes[pf].s, nodes[pf].n, "Err") ? 0 : 1);
+                    } else if (nodes[pat].kind == N_FIELD || nodes[pat].kind == N_CALL) {
                         int pf = nodes[pat].kind == N_CALL ? nodes[pat].child : pat;
                         printf("_m.tag == %d", variant_tag(nodes[nodes[pf].child].s, nodes[nodes[pf].child].n, nodes[pf].s, nodes[pf].n));
                     } else if (sty == TY_STR) {
@@ -2341,7 +2492,18 @@ static void gen_expr(int idx) {
                     int bind = nodes[pf].next;
                     if (bind >= 0 && nodes[bind].kind == N_IDENT &&
                         !(nodes[bind].n==1 && nodes[bind].s[0]=='_')) {
-                        int pt = variant_payload(nodes[nodes[pf].child].s, nodes[nodes[pf].child].n, nodes[pf].s, nodes[pf].n);
+                        int pt;
+                        int ctor_pat = nodes[pf].kind == N_IDENT &&
+                            (is_ctor_name(nodes[pf].s, nodes[pf].n, "Some") ||
+                             is_ctor_name(nodes[pf].s, nodes[pf].n, "Ok") ||
+                             is_ctor_name(nodes[pf].s, nodes[pf].n, "Err"));
+                        if (ctor_pat) {
+                            size_t snn = 0;
+                            const char *sn = expr_type_name(subj, &snn);
+                            pt = sn ? opt_payload_ty(sn, snn,
+                                is_ctor_name(nodes[pf].s, nodes[pf].n, "Err") ? 1 : 0)
+                                    : TY_UNKNOWN;
+                        } else pt = variant_payload(nodes[nodes[pf].child].s, nodes[nodes[pf].child].n, nodes[pf].s, nodes[pf].n);
                         int id = shadow_id(nodes[bind].s, nodes[bind].n);
                         local_add(nodes[bind].s, nodes[bind].n, pt);
                         syms[nsyms-1].id = id;
@@ -2352,7 +2514,13 @@ static void gen_expr(int idx) {
                         else if (is_array_ty(pt)) printf("AcheArray* ");
                         else printf("int64_t ");
                         print_sym_name(nodes[bind].s, nodes[bind].n, id);
-                        if (pt == TY_FLOAT) printf(" = _m.v.f; ");
+                        if (ctor_pat) {
+                            if (pt == TY_FLOAT) printf(" = ache_i2f(_m.v); ");
+                            else if (pt == TY_STR) printf(" = (const char*)(uintptr_t)_m.v; ");
+                            else if (pt == TY_BOOL) printf(" = (bool)_m.v; ");
+                            else printf(" = _m.v; ");
+                        }
+                        else if (pt == TY_FLOAT) printf(" = _m.v.f; ");
                         else if (pt == TY_STR) printf(" = _m.v.s; ");
                         else if (is_array_ty(pt)) printf(" = _m.v.a; ");
                         else printf(" = _m.v.i; ");
@@ -2394,6 +2562,7 @@ static void gen_free_snaps(void) {
         printf("free(_a%d->data); free(_a%d); ", d, d);
 }
 static int let_annotation_ty(int let_node);
+static void annotation_spelling(int annot, const char **out_s, size_t *out_n);
 static void gen_stmt(int idx) {
     Node *nd = &nodes[idx];
     switch (nd->kind) {
@@ -2407,6 +2576,10 @@ static void gen_stmt(int idx) {
             if (annot_ty >= 0) ty = annot_ty;
             if (ty == TY_UNKNOWN) ty = TY_INT;
             size_t tnn = 0; const char *tn = expr_type_name(nd->child, &tnn);
+            if (annot_ty == TY_OPTION || annot_ty == TY_RESULT) {
+                int annot = nodes[nd->child].next;
+                annotation_spelling(annot, &tn, &tnn);
+            }
             int id = shadow_id(nd->s, nd->n);
             if (ty == TY_STRUCT || ty == TY_ENUM) {
                 if (!tn) cg_die("struct value without known type", idx);
@@ -2601,6 +2774,24 @@ static void annotation_spelling(int annot, const char **out_s, size_t *out_n);
    TY_UNKNOWN for any other spelling, which the caller reports as
    an unknown type at the node. */
 static int decl_type_ty(int tnode) {
+    if (nodes[tnode].kind == N_CALL) {
+        int f = nodes[tnode].child;
+        if (f < 0 || nodes[f].kind != N_IDENT) return TY_UNKNOWN;
+        int a = nodes[f].next;
+        if (a < 0 || nodes[a].kind != N_IDENT ||
+            !is_scalar_ty(type_of_name(nodes[a].s, nodes[a].n)))
+            return TY_UNKNOWN;
+        if (is_ctor_name(nodes[f].s, nodes[f].n, "Option"))
+            return nodes[a].next < 0 ? TY_OPTION : TY_UNKNOWN;
+        if (is_ctor_name(nodes[f].s, nodes[f].n, "Result")) {
+            int b = nodes[a].next;
+            if (b < 0 || nodes[b].next >= 0 || nodes[b].kind != N_IDENT ||
+                !is_scalar_ty(type_of_name(nodes[b].s, nodes[b].n)))
+                return TY_UNKNOWN;
+            return TY_RESULT;
+        }
+        return TY_UNKNOWN;
+    }
     if (nodes[tnode].kind == N_IDENT)
         return type_of_name(nodes[tnode].s, nodes[tnode].n);
     if (nodes[tnode].kind == N_ARRAY) {
@@ -2777,6 +2968,33 @@ static void annotation_spelling(int annot, const char **out_s, size_t *out_n) {
     if (nodes[annot].kind == N_IDENT) {
         *out_s = nodes[annot].s; *out_n = nodes[annot].n; return;
     }
+    if (nodes[annot].kind == N_CALL) {
+        int f = nodes[annot].child;
+        int a = f >= 0 ? nodes[f].next : -1;
+        int b = a >= 0 ? nodes[a].next : -1;
+        /* spell as written, even when the checker will reject it:
+           Option[int,string] and Result[int] keep their shape */
+        size_t cap = 32 + (f >= 0 ? nodes[f].n : 0) +
+                     (a >= 0 ? nodes[a].n + 8 : 0) +
+                     (b >= 0 ? nodes[b].n + 8 : 0);
+        char *buf = malloc(cap);
+        if (!buf) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+        char *o = buf;
+        if (f >= 0) { memcpy(o, nodes[f].s, nodes[f].n); o += nodes[f].n; }
+        *o++ = '[';
+        for (int c = a; c >= 0; c = nodes[c].next) {
+            if (c != a) *o++ = ',';
+            if (nodes[c].kind == N_IDENT) {
+                memcpy(o, nodes[c].s, nodes[c].n); o += nodes[c].n;
+            } else {
+                const char *sp; size_t sn;
+                annotation_spelling(c, &sp, &sn);
+                memcpy(o, sp, sn); o += sn;
+            }
+        }
+        *o++ = ']'; *o = 0;
+        *out_s = buf; *out_n = (size_t)(o - buf); return;
+    }
     int inner = nodes[annot].child;
     char *buf = malloc(nodes[inner].n + 3);
     if (!buf) { fprintf(stderr, "error: out of memory\n"); exit(1); }
@@ -2792,7 +3010,9 @@ static int let_annotation_ty(int let_node) {
     int annot = nodes[nodes[let_node].child].next;
     if (annot < 0) return -1;
     int ty = TY_UNKNOWN;
-    if (nodes[annot].kind == N_IDENT) {
+    if (nodes[annot].kind == N_CALL) {
+        ty = decl_type_ty(annot);
+    } else if (nodes[annot].kind == N_IDENT) {
         const char *t = nodes[annot].s; size_t n = nodes[annot].n;
         if (n == 3 && !strncmp(t, "int", 3)) ty = TY_INT;
         else if (n == 5 && !strncmp(t, "float", 5)) ty = TY_FLOAT;
@@ -2822,13 +3042,24 @@ static int let_annotation_ty(int let_node) {
 static int check_annotation_match(int let_node, int annot_ty, int init_ty) {
     if (annot_ty < 0) return init_ty;
     int init = nodes[let_node].child;
-    int empty_array = nodes[init].kind == N_ARRAY && nodes[init].child < 0;
+    int empty_array = is_array_ty(annot_ty) &&
+        nodes[init].kind == N_ARRAY && nodes[init].child < 0;
     if (!empty_array && init_ty != TY_UNKNOWN && init_ty != annot_ty) {
         int annot = nodes[init].next;
         const char *sp; size_t sn;
         annotation_spelling(annot, &sp, &sn);
         check_node = annot;
         check_die("let annotation type mismatch:", sp, sn);
+    }
+    if ((annot_ty == TY_OPTION || annot_ty == TY_RESULT) && !empty_array) {
+        int annot = nodes[init].next;
+        const char *sp; size_t sn;
+        annotation_spelling(annot, &sp, &sn);
+        size_t gn; const char *got = expr_type_name(init, &gn);
+        if (got && !opt_spelling_fits(got, gn, sp, sn)) {
+            check_node = annot;
+            check_die("let annotation type mismatch:", sp, sn);
+        }
     }
     return annot_ty;
 }
@@ -2853,12 +3084,23 @@ static void check_stmt(int idx) {
                   check_node = idx;
                   check_die("cannot bind a void value to", nd->s, nd->n);
               }
+              if (annot_ty < 0 &&
+                  (infer(nd->child) == TY_OPTION ||
+                   infer(nd->child) == TY_RESULT)) {
+                  size_t gn; const char *got = expr_type_name(nd->child, &gn);
+                  if (got && memchr(got, '?', gn))
+                      check_die("cannot infer the full type, annotate the binding:", nd->s, nd->n);
+              }
               if (nd->flag && expr_aliases_immutable(nd->child, 0)) {
                   check_node = idx;
                   check_die("cannot bind a mutable alias of an immutable value to",
                             nd->s, nd->n);
               }
               size_t tnn; const char *tn = expr_type_name(nd->child, &tnn);
+              if (annot_ty == TY_OPTION || annot_ty == TY_RESULT) {
+                  int annot = nodes[nd->child].next;
+                  annotation_spelling(annot, &tn, &tnn);
+              }
               local_add(nd->s, nd->n,
                         check_annotation_match(idx, annot_ty, infer(nd->child)));
               syms[nsyms-1].mut = nd->flag ? 1 : 0;
@@ -2927,7 +3169,7 @@ static void check_stmt(int idx) {
                 check_node = idx;
                 if (!type_accepts(cur_ret_ty, nd->child))
                     check_die("return type mismatch in", "return", 6);
-                if (cur_ret_ty == TY_STRUCT || cur_ret_ty == TY_ENUM)
+                if (cur_ret_ty == TY_STRUCT || cur_ret_ty == TY_ENUM || cur_ret_ty == TY_OPTION || cur_ret_ty == TY_RESULT)
                     check_same_type_name(nd->child, cur_ret_tname, cur_ret_tn,
                                          "return type mismatch in", "return", 6);
             } else if (cur_ret_ty != TY_VOID && cur_ret_ty != TY_UNKNOWN)
@@ -2954,6 +3196,9 @@ static const char *expr_type_name_compute(int idx, size_t *out_n) {
     Node *nd = &nodes[idx];
     *out_n = 0;
     if (nd->kind == N_IDENT) {
+        if (is_ctor_name(nd->s, nd->n, "None")) {
+            *out_n = 9; return "Option[?]";
+        }
         int li = local_find(nd->s, nd->n);
         if (li >= 0) { *out_n = syms[li].tn; return syms[li].tname; }
         int gi = global_lookup(nd->s, nd->n);
@@ -2981,6 +3226,18 @@ static const char *expr_type_name_compute(int idx, size_t *out_n) {
             return 0;
         }
         if (nodes[f].kind == N_IDENT) {
+            if (is_ctor_name(nodes[f].s, nodes[f].n, "Some") ||
+                is_ctor_name(nodes[f].s, nodes[f].n, "Ok") ||
+                is_ctor_name(nodes[f].s, nodes[f].n, "Err")) {
+                int a = nodes[f].next;
+                const char *pn = a >= 0 ? scalar_ty_name(infer(a)) : "?";
+                char *sp = is_ctor_name(nodes[f].s, nodes[f].n, "Some")
+                    ? opt_spelling(0, pn, 0)
+                    : is_ctor_name(nodes[f].s, nodes[f].n, "Ok")
+                    ? opt_spelling(1, pn, "?")
+                    : opt_spelling(1, "?", pn);
+                *out_n = strlen(sp); return sp;
+            }
             if (is_struct(nodes[f].s, nodes[f].n)) { *out_n = nodes[f].n; return nodes[f].s; }
             int fi = sym_index_find(&check_fn_idx, check_fns, ncheck_fns,
                                     0, 0, nodes[f].s, nodes[f].n);
@@ -3024,7 +3281,7 @@ static void check_same_type_name(int expr, const char *want, size_t want_n,
                                  const char *what, const char *ctx, size_t ctx_n) {
     if (!want) return;
     size_t gn; const char *got = expr_type_name(expr, &gn);
-    if (got && (gn != want_n || strncmp(got, want, want_n)))
+    if (got && !opt_spelling_fits(got, gn, want, want_n))
         check_die(what, ctx, ctx_n);
 }
 /* push/map_set/sort mutate through their first argument, so it must be a
@@ -3246,6 +3503,11 @@ static void check_expr(int idx) {
             check_die("nil is not a usable value yet:", "nil", 3);
             break;
         case N_IDENT:
+            if (is_ctor_name(nd->s, nd->n, "None")) break;
+            if (is_ctor_name(nd->s, nd->n, "Some") ||
+                is_ctor_name(nd->s, nd->n, "Ok") ||
+                is_ctor_name(nd->s, nd->n, "Err"))
+                check_die("constructor needs a payload argument:", nd->s, nd->n);
             if (lookup_mutable(nd->s, nd->n) < 0)
                 check_die("undefined name", nd->s, nd->n);
             break;
@@ -3268,15 +3530,42 @@ static void check_expr(int idx) {
             }
             break;
         }
-        case N_TRY: /* parsed, but Option/Result are not in yet: fail
-                    here with a directed message, not later in
-                    codegen as an unsupported expression. The child
-                    is checked first so errors inside it win. */
+        case N_TRY: {
+            /* ? unwraps Some/Ok and returns None/Err from the
+               enclosing function. Only the error channel is
+               constrained: the payload type is independent of the
+               function's own payload, but a Result's Err type must
+               agree. ?. stays rejected. The child is checked
+               first so errors inside it win. */
             check_expr(nd->child);
             check_node = idx;
-            check_die("operator not supported yet:",
-                      nd->n ? nd->s : "?", nd->n ? nd->n : 1);
+            if (nd->n != 1)
+                check_die("operator not supported yet:", nd->s, nd->n);
+            int t = infer(nd->child);
+            if (t != TY_OPTION && t != TY_RESULT)
+                check_die("? needs an Option or Result operand, not",
+                          "?", 1);
+            if (cur_ret_ty != t)
+                check_die(t == TY_OPTION
+                    ? "? on Option needs a function returning Option in"
+                    : "? on Result needs a function returning Result in",
+                    "?", 1);
+            size_t gn = 0;
+            const char *got = expr_type_name(nd->child, &gn);
+            if (t == TY_RESULT && got) {
+                int e_got = opt_payload_ty(got, gn, 1);
+                int e_want = cur_ret_tname
+                    ? opt_payload_ty(cur_ret_tname, cur_ret_tn, 1)
+                    : TY_UNKNOWN;
+                if (e_got != TY_UNKNOWN && e_want != TY_UNKNOWN &&
+                    e_got != e_want)
+                    check_die("? error type mismatch in", got, gn);
+            }
+            if (!got || opt_payload_ty(got, gn, 0) == TY_UNKNOWN)
+                check_die("? needs a fully known Option or Result type, not",
+                          "?", 1);
             break;
+        }
         case N_LAMBDA: /* parsed, but function values are not in
                     yet: fail here with a directed message, not
                     later in codegen. The body is not checked: its
@@ -3310,10 +3599,12 @@ static void check_expr(int idx) {
             check_node = idx;
             int sty = infer(nd->child);
             if (sty != TY_INT && sty != TY_FLOAT && sty != TY_BOOL &&
-                sty != TY_STR && sty != TY_ENUM && sty != TY_UNKNOWN)
+                sty != TY_STR && sty != TY_ENUM && sty != TY_OPTION &&
+                sty != TY_RESULT && sty != TY_UNKNOWN)
                 check_die("cannot match on this type:", "match", 5);
             size_t enn = 0; const char *en = 0;
-            if (sty == TY_ENUM) en = expr_type_name(nd->child, &enn);
+            if (sty == TY_ENUM || sty == TY_OPTION || sty == TY_RESULT)
+                en = expr_type_name(nd->child, &enn);
             int narms = 0, has_wild = 0, arm_ty = TY_UNKNOWN;
             StrSet seen = {0, 0, 0};
             size_t arm_tn_n = 0; const char *arm_tn = 0;
@@ -3369,6 +3660,47 @@ static void check_expr(int idx) {
                             local_add(nodes[bind].s, nodes[bind].n, pt);
                         }
                     }
+                } else if (sty == TY_OPTION || sty == TY_RESULT) {
+                    const char *cname = 0; size_t cn = 0; int which = 0;
+                    int pf = nodes[pat].kind == N_CALL ? nodes[pat].child : pat;
+                    if (nodes[pf].kind == N_IDENT) { cname = nodes[pf].s; cn = nodes[pf].n; }
+                    int is_some = cname && is_ctor_name(cname, cn, "Some");
+                    int is_none = cname && is_ctor_name(cname, cn, "None");
+                    int is_ok = cname && is_ctor_name(cname, cn, "Ok");
+                    int is_err = cname && is_ctor_name(cname, cn, "Err");
+                    if (sty == TY_OPTION && !is_some && !is_none)
+                        check_die("Option match pattern must be Some or None in", "match", 5);
+                    if (sty == TY_RESULT && !is_ok && !is_err)
+                        check_die("Result match pattern must be Ok or Err in", "match", 5);
+                    char *vkey = malloc(cn + 3);
+                    if (!vkey) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+                    sprintf(vkey, "c:%.*s", (int)cn, cname);
+                    if (strset_add(&seen, vkey))
+                        check_die("duplicate match arm for constructor", cname, cn);
+                    which = is_err ? 1 : 0;
+                    if (is_none) {
+                        if (nodes[pat].kind == N_CALL)
+                            check_die("None takes no payload, match it without parentheses:", cname, cn);
+                    } else {
+                        if (nodes[pat].kind != N_CALL)
+                            check_die("constructor takes a payload, match it with parentheses, (_) to ignore it:", cname, cn);
+                        int bind = nodes[pf].next;
+                        if (bind < 0 || nodes[bind].next >= 0 ||
+                            nodes[bind].kind != N_IDENT)
+                            check_die("constructor pattern binds exactly one name:", cname, cn);
+                        if (!(nodes[bind].n==1 && nodes[bind].s[0]=='_')) {
+                            if (is_builtin_name(nodes[bind].s, nodes[bind].n)) {
+                                check_node = bind;
+                                check_die("reserved builtin name", nodes[bind].s, nodes[bind].n);
+                            }
+                            if (is_reserved_word(nodes[bind].s, nodes[bind].n)) {
+                                check_node = bind;
+                                check_die("reserved name", nodes[bind].s, nodes[bind].n);
+                            }
+                            int pt = en ? opt_payload_ty(en, enn, which) : TY_UNKNOWN;
+                            local_add(nodes[bind].s, nodes[bind].n, pt);
+                        }
+                    }
                 } else {
                     if (nodes[pat].kind == N_IDENT)
                         check_die("variable patterns are not supported, use _ instead of", nodes[pat].s, nodes[pat].n);
@@ -3396,7 +3728,7 @@ static void check_expr(int idx) {
                     arm_tn = expr_type_name(body, &arm_tn_n);
                 } else if (bt != TY_UNKNOWN && bt != arm_ty)
                     check_die("match arms have different types in", "match", 5);
-                else if (bt == TY_STRUCT || bt == TY_ENUM)
+                else if (bt == TY_STRUCT || bt == TY_ENUM || bt == TY_OPTION || bt == TY_RESULT)
                     check_same_type_name(body, arm_tn, arm_tn_n,
                                          "match arms have different types in",
                                          "match", 5);
@@ -3411,8 +3743,11 @@ static void check_expr(int idx) {
                     int total = si >= 0 ? struct_syms[si].mut : 0;
                     if (narms < total)
                         check_die("match is not exhaustive, missing variants of", en, enn);
-                } else if (sty != TY_UNKNOWN &&
-                           !(sty == TY_BOOL && narms == 2))
+                } else if ((sty == TY_OPTION || sty == TY_RESULT) && narms < 2)
+                    check_die("match is not exhaustive, missing constructors of", en ? en : "match", en ? enn : 5);
+                else if (sty != TY_UNKNOWN &&
+                           !(sty == TY_BOOL && narms == 2) &&
+                           sty != TY_OPTION && sty != TY_RESULT)
                     /* bool has two values; duplicate arms are
                        already rejected, so two arms cover both */
                     check_die("match is not exhaustive, add a _ arm in", "match", 5);
@@ -3501,7 +3836,7 @@ static void check_expr(int idx) {
                               nodes[a].s,
                               nodes[a].n);
                 }
-                if (ta == TY_STRUCT || ta == TY_ENUM) {
+                if (ta == TY_STRUCT || ta == TY_ENUM || ta == TY_OPTION || ta == TY_RESULT) {
                     size_t wn; const char *want = expr_type_name(a, &wn);
                     check_same_type_name(b, want, wn,
                                          "assignment type mismatch with",
@@ -3527,7 +3862,7 @@ static void check_expr(int idx) {
                     if (ta != tb)
                         check_die("comparing different types with", nd->s, nd->n);
                     if (ta==TY_STRUCT || is_array_ty(ta) ||
-                        ta==TY_MAP || ta==TY_VOID)
+                        ta==TY_MAP || ta==TY_OPTION || ta==TY_RESULT || ta==TY_VOID)
                         check_die("values of this type cannot be compared with", nd->s, nd->n);
                     if (ta == TY_ENUM) {
                         check_node = b;
@@ -3590,19 +3925,27 @@ static void check_expr(int idx) {
                 check_node = idx;
                 check_die("call target must be a function name in", "call", 4);
             }
-            if (lookup_mutable(nodes[f].s, nodes[f].n) >= 0 &&
-                !is_builtin_name(nodes[f].s, nodes[f].n)) {
-                check_node = f;
-                check_die("variable shadows the function or type", nodes[f].s, nodes[f].n);
-            }
             int nargs = 0;
             for (int a = nodes[f].next; a >= 0; a = nodes[a].next) { check_expr(a); nargs++; }
             check_node = f;
             const char *name = nodes[f].s; size_t n = nodes[f].n;
+            if (is_ctor_name(name, n, "Some") || is_ctor_name(name, n, "Ok") ||
+                is_ctor_name(name, n, "Err")) {
+                if (nargs != 1)
+                    check_die("constructor takes exactly one payload argument:", name, n);
+                if (!is_scalar_ty(infer(nodes[f].next)))
+                    check_die("constructor payload must be a scalar type in", name, n);
+                break;
+            }
+            if (is_ctor_name(name, n, "None"))
+                check_die("None takes no payload, write it without parentheses:", name, n);
+            if (lookup_mutable(nodes[f].s, nodes[f].n) >= 0 &&
+                !is_builtin_name(nodes[f].s, nodes[f].n))
+                check_die("variable shadows the function or type", nodes[f].s, nodes[f].n);
             if (n==5 && !strncmp(name,"print",5)) {
                 if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
                 int t = infer(nodes[f].next);
-                if (is_array_ty(t) || t==TY_MAP || t==TY_STRUCT || t==TY_ENUM || t==TY_VOID)
+                if (is_array_ty(t) || t==TY_MAP || t==TY_STRUCT || t==TY_ENUM || t==TY_OPTION || t==TY_RESULT || t==TY_VOID)
                     check_die("cannot print this type with", name, n);
             } else if (n==3 && !strncmp(name,"len",3)) {
                 if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
@@ -3868,7 +4211,7 @@ static void check_expr(int idx) {
                     int want = builtins[bi].tys[ai], t = infer(a);
                     if (want == -1) { /* eprint: any scalar */
                         if (is_array_ty(t) || t==TY_MAP ||
-                            t==TY_STRUCT || t==TY_ENUM || t==TY_VOID)
+                            t==TY_STRUCT || t==TY_ENUM || t==TY_OPTION || t==TY_RESULT || t==TY_VOID)
                             check_die("cannot print this type with", name, n);
                     } else if (t != TY_UNKNOWN && t != want)
                         check_die("argument type mismatch in call to", name, n);
@@ -3917,7 +4260,7 @@ static void check_expr(int idx) {
                     int pt = fn_param_tys[fi][ai];
                     if (!type_accepts(pt, a))
                         check_die("argument type mismatch in call to", name, n);
-                    if (pt == TY_STRUCT || pt == TY_ENUM)
+                    if (pt == TY_STRUCT || pt == TY_ENUM || pt == TY_OPTION || pt == TY_RESULT)
                         check_same_type_name(a, fn_param_names[fi][ai],
                                              fn_param_nlens[fi][ai],
                                              "argument type mismatch in call to",
@@ -4100,7 +4443,7 @@ static int is_builtin_name(const char *s, size_t n) {
    unknown field/function checks until the types exist. */
 static int is_reserved_word(const char *s, size_t n) {
     static const char *names[] = {
-        "map","Option","Result","Ok","Err","void","never","array",0
+        "map","Option","Result","Ok","Err","Some","None","void","never","array",0
     };
     for (int i = 0; names[i]; i++)
         if (strlen(names[i]) == n && !strncmp(s, names[i], n)) return 1;
@@ -4369,7 +4712,9 @@ static void check_program(int prog) {
             for (int p = nodes[c].child; p >= 0; p = nodes[p].next) {
                 int t = nodes[p].child;
                 check_node = t;
-                if (decl_type_ty(t) == TY_UNKNOWN) {
+                if (decl_type_ty(t) == TY_UNKNOWN ||
+                    decl_type_ty(t) == TY_OPTION ||
+                    decl_type_ty(t) == TY_RESULT) {
                     size_t tn; const char *ts = type_node_name(t, &tn);
                     check_die("unknown type", ts, tn);
                 }
@@ -4384,9 +4729,11 @@ static void check_program(int prog) {
                     size_t tn; const char *ts = type_node_name(t, &tn);
                     check_die("unknown type", ts, tn);
                 }
-                if (pt == TY_STRUCT || pt == TY_ENUM)
-                    { size_t tn; const char *ts = type_node_name(t, &tn);
-                    check_die("enum payload must be a scalar or array type, not", ts, tn); }
+                if (pt == TY_STRUCT || pt == TY_ENUM ||
+                    pt == TY_OPTION || pt == TY_RESULT) {
+                    size_t tn; const char *ts = type_node_name(t, &tn);
+                    check_die("enum payload must be a scalar or array type, not", ts, tn);
+                }
             }
     }
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
@@ -4492,6 +4839,7 @@ static void check_program(int prog) {
     /* Global initializers run in source order at the top of main, so
        each may reference earlier globals (already initialized) but not
        later ones. Check them in that order and record the real type. */
+    cur_ret_ty = TY_UNKNOWN; cur_ret_tname = 0; cur_ret_tn = 0;
     {
         int gi = 0;
         for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
@@ -4517,6 +4865,13 @@ static void check_program(int prog) {
                 check_node = c;
                 check_die("cannot bind a void value to", nodes[c].s, nodes[c].n);
             }
+            if (annot_ty < 0 &&
+                (infer(nodes[c].child) == TY_OPTION ||
+                 infer(nodes[c].child) == TY_RESULT)) {
+                size_t gn; const char *got = expr_type_name(nodes[c].child, &gn);
+                if (got && memchr(got, '?', gn))
+                    check_die("cannot infer the full type, annotate the binding:", nodes[c].s, nodes[c].n);
+            }
             if (nodes[c].flag && expr_aliases_immutable(nodes[c].child, 0)) {
                 check_node = c;
                 check_die("cannot bind a mutable alias of an immutable value to",
@@ -4526,6 +4881,10 @@ static void check_program(int prog) {
             global_syms[gi].ty =
                 check_annotation_match(c, annot_ty, infer(nodes[c].child));
             size_t tnn; const char *tn = expr_type_name(nodes[c].child, &tnn);
+            if (annot_ty == TY_OPTION || annot_ty == TY_RESULT) {
+                int annot = nodes[nodes[c].child].next;
+                annotation_spelling(annot, &tn, &tnn);
+            }
             if (tn) { global_syms[gi].tname = tn; global_syms[gi].tn = tnn; }
             infer_generation_bump(); /* existing entry mutated in place */
             gi++;
@@ -5043,6 +5402,7 @@ static void gen_program(int prog) {
            "  }\n"
            "}\n"
            "typedef struct { int64_t *data; int64_t len, cap; } AcheArray;\n"
+           "typedef struct { int64_t tag; int64_t v; } AcheOpt;\n"
            "static __attribute__((unused)) const char* ache_join(AcheArray* a, const char* sep) {\n"
            "  size_t total = 1, sl = strlen(sep);\n"
            "  for (int64_t i = 0; i < a->len; i++) {\n"
@@ -6262,7 +6622,7 @@ static void gen_program(int prog) {
            "   reads the standard stream itself, like read_file. */\n"
            "static __attribute__((unused)) AcheArray* ache_read_bytes(const char* path) {\n"
            "  FILE* f = ache_open_read(path);\n"
-           "  if (!f) { fprintf(stderr, \"cannot open %%s\\n\", path); exit(2); }\n"
+           "  if (!f) { fprintf(stderr, \"cannot open \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); exit(2); }\n"
            "  AcheArray* a = malloc(sizeof(AcheArray));\n"
            "  a->len = 0; a->cap = 64; a->data = malloc(sizeof(int64_t) * a->cap);\n"
            "  unsigned char buf[4096];\n"
@@ -6274,7 +6634,7 @@ static void gen_program(int prog) {
            "    }\n"
            "    for (size_t i = 0; i < r; i++) a->data[a->len++] = buf[i];\n"
            "    if (r < sizeof(buf)) {\n"
-           "      if (ferror(f)) { fprintf(stderr, \"cannot read %%s\\n\", path); ache_close_stream(f); exit(2); }\n"
+           "      if (ferror(f)) { fprintf(stderr, \"cannot read \"); ache_fprint_escaped(stderr, path); fprintf(stderr, \"\\n\"); ache_close_stream(f); exit(2); }\n"
            "      break;\n"
            "    }\n"
            "  }\n"
@@ -6897,6 +7257,9 @@ static void gen_program(int prog) {
                 syms[nsyms-1].tname = nodes[nodes[p].child].s;
                 syms[nsyms-1].tn = nodes[nodes[p].child].n;
             }
+            if ((ty == TY_OPTION || ty == TY_RESULT) && nodes[p].child >= 0)
+                syms[nsyms-1].tname =
+                    type_node_name(nodes[p].child, &syms[nsyms-1].tn);
             if (!first) printf(", ");
             printf("__attribute__((unused)) ");
             if (ty == TY_STRUCT || ty == TY_ENUM)
@@ -7134,6 +7497,41 @@ static uint64_t rvarint(Reader *r) {
     }
 }
 static StrEnt *loaded_strs; static int nloaded_strs, nseen_strs;
+
+/* A type node shape pack can write: a scalar/struct/enum ident,
+   [scalar], Option[scalar] or Result[scalar,scalar]. The generic
+   form is a call node whose callee ident is Option or Result and
+   whose arguments are scalar idents. */
+static int loader_scalar_ident(int c) {
+    return c >= 0 && nodes[c].kind == N_IDENT &&
+        ((nodes[c].n == 3 && !strncmp(nodes[c].s, "int", 3)) ||
+         (nodes[c].n == 6 && !strncmp(nodes[c].s, "string", 6)) ||
+         (nodes[c].n == 5 && !strncmp(nodes[c].s, "float", 5)) ||
+         (nodes[c].n == 4 && !strncmp(nodes[c].s, "bool", 4)));
+}
+static int loader_type_shape(int c, int annotation_only) {
+    if (c < 0) return 0;
+    if (nodes[c].kind == N_IDENT)
+        return annotation_only ? loader_scalar_ident(c) : 1;
+    if (nodes[c].kind == N_ARRAY) {
+        int inner = nodes[c].child;
+        return inner >= 0 && nodes[inner].next < 0 &&
+               loader_scalar_ident(inner);
+    }
+    if (nodes[c].kind == N_CALL) {
+        int f = nodes[c].child;
+        if (f < 0 || nodes[f].kind != N_IDENT) return 0;
+        int a = nodes[f].next;
+        if (!loader_scalar_ident(a)) return 0;
+        if (is_ctor_name(nodes[f].s, nodes[f].n, "Option"))
+            return nodes[a].next < 0;
+        if (is_ctor_name(nodes[f].s, nodes[f].n, "Result")) {
+            int b = nodes[a].next;
+            return loader_scalar_ident(b) && nodes[b].next < 0;
+        }
+    }
+    return 0;
+}
 static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
     if (depth > ACHE_MODULE_MAX_AST_DEPTH) { fprintf(stderr, "corrupt .acheb: nesting too deep\n"); exit(1); }
     if (r->at >= r->len) { fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1); }
@@ -7441,25 +7839,10 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
                         ck == N_ENUM || ck == N_LET); break;
             case N_USE: bad = ck != N_IDENT; break;
             case N_PARAM:
-                /* A param's one child is its type: an ident, or
-                   an array node holding one ident naming a
-                   scalar element type, the annotation shape.
-                   Pack runs the checker first, so an array of
-                   anything else is not pack output. */
-                if (ck == N_IDENT) bad = 0;
-                else if (ck == N_ARRAY) {
-                    int inner = nodes[c].child;
-                    bad = inner < 0 || nodes[inner].next >= 0 ||
-                          nodes[inner].kind != N_IDENT ||
-                          !((nodes[inner].n == 3 &&
-                             !strncmp(nodes[inner].s, "int", 3)) ||
-                            (nodes[inner].n == 6 &&
-                             !strncmp(nodes[inner].s, "string", 6)) ||
-                            (nodes[inner].n == 5 &&
-                             !strncmp(nodes[inner].s, "float", 5)) ||
-                            (nodes[inner].n == 4 &&
-                             !strncmp(nodes[inner].s, "bool", 4)));
-                } else bad = 1;
+                /* A param's one child is its type, in the shapes
+                   loader_type_shape names. Pack runs the checker
+                   first, so anything else is not pack output. */
+                bad = !loader_type_shape(c, 0);
                 break;
             case N_FN:
                 /* parameters always carry their type ident, and
@@ -7524,27 +7907,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop) {
                    Pack runs the checker first, so no other
                    spelling is pack output. */
                 if (i == 0) bad = !expr;
-                else if (ck == N_IDENT) {
-                    static const char *const scalars[] = {
-                        "int", "float", "bool", "string", 0 };
-                    bad = 1;
-                    for (int j = 0; scalars[j]; j++)
-                        if (strlen(scalars[j]) == nodes[c].n &&
-                            !strncmp(scalars[j], nodes[c].s, nodes[c].n))
-                            bad = 0;
-                } else if (ck == N_ARRAY) {
-                    int inner = nodes[c].child;
-                    bad = inner < 0 || nodes[inner].next >= 0 ||
-                          nodes[inner].kind != N_IDENT ||
-                          !((nodes[inner].n == 3 &&
-                             !strncmp(nodes[inner].s, "int", 3)) ||
-                            (nodes[inner].n == 6 &&
-                             !strncmp(nodes[inner].s, "string", 6)) ||
-                            (nodes[inner].n == 5 &&
-                             !strncmp(nodes[inner].s, "float", 5)) ||
-                            (nodes[inner].n == 4 &&
-                             !strncmp(nodes[inner].s, "bool", 4)));
-                } else bad = 1;
+                else bad = !loader_type_shape(c, 1);
                 break;
             default: bad = !expr; break; /* let/return/expr/call/field/
                                             index/bin/un/try/array/arm */

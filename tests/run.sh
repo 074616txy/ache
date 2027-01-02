@@ -1580,6 +1580,12 @@ printf 'use nosuch\nfn main() {}\n' > "$T/ache-diag-module.ache"
 diag_golden module 1:5 "$T/ache-diag-module.ache"
 printf 'fn main() {\n    for print in 0..3 {\n        print(1)\n    }\n}\n' > "$T/ache-diag-forreserved.ache"
 diag_golden forreserved 2:9 "$T/ache-diag-forreserved.ache"
+printf 'fn f(o: Option[int]) -> Result[int,string] {\n    let x = o?\n    return Ok(x)\n}\nfn main() { print(0) }\n' > "$T/ache-diag-trycross.ache"
+diag_golden trycross 2:14 "$T/ache-diag-trycross.ache"
+printf 'fn f(r: Result[int,string]) -> Result[int,int] {\n    let x = r?\n    return Ok(x)\n}\nfn main() { print(0) }\n' > "$T/ache-diag-tryerr.ache"
+diag_golden tryerr 2:14 "$T/ache-diag-tryerr.ache"
+printf 'fn f() -> Option[int] {\n    return Some(None?)\n}\nfn main() { print(0) }\n' > "$T/ache-diag-trynone.ache"
+diag_golden trynone 2:21 "$T/ache-diag-trynone.ache"
 # Reserved words held for the type foundation (map, Option,
 # Result, Ok, Err, void, never, array) are rejected in every
 # declaration position, anchored at the name; the type names
@@ -1631,6 +1637,13 @@ printf 'struct P { x: int }\nfn main() {\n    let p: P = P(1)\n    print(p.x)\n}
 diag_golden annotstruct 3:12 "$T/ache-diag-annotstruct.ache"
 printf 'fn main() {\n    let x: Nope = 1\n    print(x)\n}\n' > "$T/ache-diag-annotunknown.ache"
 diag_golden annotunknown 2:12 "$T/ache-diag-annotunknown.ache"
+# The [] exemption belongs to array annotations only: a scalar
+# annotation over [] is a mismatch, not a licence to bind an
+# array value under a scalar type.
+printf 'fn main() {\n    let x: string = []\n    print(len(x))\n}\n' > "$T/ache-diag-annotemptystr.ache"
+diag_golden annotemptystr 2:12 "$T/ache-diag-annotemptystr.ache"
+printf 'let g: int = []\nfn main() {\n    print(g)\n}\n' > "$T/ache-diag-annotemptyglobal.ache"
+diag_golden annotemptyglobal 1:8 "$T/ache-diag-annotemptyglobal.ache"
 # Annotated bindings that check: every included type, mut, a
 # global, and [] binding as a string array under its annotation.
 printf 'let mut g: [string] = []\nlet mut gf: [float] = []\nfn main() {\n    let a: int = 40\n    let b: float = 1.5\n    let c: bool = true\n    let d: string = "s"\n    let e: [int] = [1, 2]\n    let mut f: [string] = []\n    push(f, d)\n    push(g, f[0])\n    print(a + e[1])\n    print(f[0])\n    print(len(f[0]))\n    print(g[0])\n    let mut h: [float] = [2.5, 1.5]\n    push(h, 0.5)\n    sort(h)\n    print(h[0])\n    print(pop(h))\n    let mut bs: [bool] = []\n    push(bs, true)\n    push(bs, false)\n    sort(bs)\n    print(bs[0])\n    print(bs[1])\n    push(gf, b)\n    print(gf[0])\n    for x in h { print(x) }\n    for q in bs { print(q) }\n}\n' > "$T/ache-annot-ok.ache"
@@ -1756,6 +1769,99 @@ for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
     "$SEED" parse "$f" > "$T/ache-seed.ast"
     "$T/ache-parse" "$f" > "$T/ache-self.ast"
     diff "$T/ache-seed.ast" "$T/ache-self.ast"
+done
+# Option and Result over scalar payloads: constructors, match
+# exhaustiveness, annotations, parameters and returns. None, Ok
+# and Err carry only half their type, so they fit a typed
+# boundary that agrees with the half they carry and are refused
+# where nothing pins the other half down.
+printf 'fn pick(flag: bool) -> Option[int] { if flag { return Some(41) } return None }\nfn div(a: int, b: int) -> Result[int,string] { if b == 0 { return Err("zero") } return Ok(a / b) }\nfn half() -> Option[float] { return Some(1.5) }\nfn take(o: Option[string]) -> string { return match o { Some(v) => v None => "empty" } }\nlet g: Option[int] = None\nfn main() {\n    let x: Option[int] = pick(true)\n    print(match x { Some(v) => v + 1 None => 0 })\n    print(match div(1, 0) { Ok(v) => str(v) Err(e) => e })\n    print(match half() { Some(v) => v None => 0.0 })\n    print(take(None))\n    print(match g { Some(v) => v _ => 7 })\n    let mut r: Result[string,int] = Err(3)\n    r = Ok("hi")\n    print(match r { Ok(v) => v _ => "bad" })\n}\n' > "$T/ache-option.ache"
+check_diff "$T/ache-option.ache"
+emit_diff "$T/ache-option.ache"
+"$SEED" parse "$T/ache-option.ache" > "$T/ache-seed.ast"
+"$T/ache-parse" "$T/ache-option.ache" > "$T/ache-self.ast"
+diff "$T/ache-seed.ast" "$T/ache-self.ast"
+"$SEED" emit-c "$T/ache-option.ache" > "$T/ache-option.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-option" "$T/ache-option.c"
+[ "$("$T/ache-option")" = "42
+zero
+1.5
+empty
+7
+hi" ] || { echo "FAIL option output"; "$T/ache-option"; exit 1; }
+"$SEED" pack "$T/ache-option.ache" "$T/ache-option.acheb" > /dev/null
+"$SEED" info "$T/ache-option.acheb" > /dev/null
+"$SEED" dump "$T/ache-option.acheb" > "$T/ache-option.dump"
+grep -q '(ident Option)' "$T/ache-option.dump" || { echo "FAIL option type lost in pack"; exit 1; }
+grep -q '(ident Result)' "$T/ache-option.dump" || { echo "FAIL result type lost in pack"; exit 1; }
+for src in \
+  'fn main() { let x = None print(0) }' \
+  'fn main() { let x = Ok(1) print(0) }' \
+  'fn main() { let x: Option[int] = Some("s") print(0) }' \
+  'fn main() { let x: Option[int] = None print(match x { Some(v) => v }) }' \
+  'fn main() { let x: Option[int] = None print(match x { Some(v) => v Some(w) => w None => 0 }) }' \
+  'fn main() { let x = Some print(0) }' \
+  'fn main() { let x: Option[int] = None(1) print(0) }' \
+  'fn main() { let x = Some([1]) print(0) }' \
+  'fn main() { let x: Option[[int]] = None print(0) }' \
+  'fn f() -> Result[int] { return Ok(1) } fn main() { print(0) }' \
+  'struct S { x: Option[int] } fn main() { print(0) }' \
+  'enum E { A(Option[int]), B } fn main() { print(0) }' \
+  'fn main() { let x: Option[int] = Some(1) print(x) }' \
+  'fn main() { let x: Option[int] = Some(1) print(x == x) }' \
+  'fn f() -> Option[int] { return Some(1) } fn main() { let x = f()? print(x) }' \
+  'fn main() { let Some = 1 print(Some) }' \
+  'fn None() -> int { return 0 } fn main() { print(0) }' \
+  'fn main() { let x: Option[int] = None print(match x { Ok(v) => v Err(e) => 0 }) }'; do
+    printf '%s\n' "$src" > "$T/ache-option-bad.ache"
+    expect_fail 1 "bad option program accepted: $src" "$SEED" check "$T/ache-option-bad.ache" 2>/dev/null
+    check_diff "$T/ache-option-bad.ache"
+    emit_diff "$T/ache-option-bad.ache"
+done
+# ? unwraps Some/Ok and returns None/Err from the enclosing
+# function: the payload type is independent of the function's
+# own, a Result's Err type must agree, and a half-known operand
+# (None, Err) is refused because its yield type is unknown.
+printf 'let mut calls = 0\nfn div(a: int, b: int) -> Result[int,string] {\n    if b == 0 { return Err("zero") }\n    return Ok(a / b)\n}\nfn calc() -> Result[string,string] {\n    let x = div(84, 2)?\n    let y = div(x, 2)?\n    return Ok(str(y))\n}\nfn calc_bad() -> Result[string,string] {\n    let x = div(1, 0)?\n    calls = calls + 1\n    return Ok(str(x))\n}\nfn maybe(n: int) -> Option[int] {\n    calls = calls + 1\n    if n < 0 { return None }\n    return Some(n)\n}\nfn use_maybe() -> Option[string] {\n    let v = maybe(20)? + maybe(1)?\n    return Some(str(v))\n}\nfn use_none() -> Option[string] {\n    let v = maybe(0 - 1)? + maybe(99)?\n    return Some(str(v))\n}\nfn spin() -> Option[int] {\n    while true {\n        let v = maybe(0 - 2)?\n        print(v)\n    }\n    return Some(0)\n}\nfn half() -> Option[float] { return Some(1.5) }\nfn flag() -> Option[bool] { return Some(true) }\nfn word() -> Result[string,int] { return Ok("ache") }\nfn mixed() -> Result[int,int] {\n    let n = Ok(40)?\n    let w = word()?\n    return Ok(n + len(w))\n}\nfn kinds() -> Option[float] {\n    let f = half()?\n    if flag()? {\n        return Some(f + 0.5)\n    }\n    return None\n}\nfn main() {\n    print(match calc() { Ok(v) => v Err(e) => e })\n    print(match calc_bad() { Ok(v) => v Err(e) => e })\n    print(calls)\n    print(match use_maybe() { Some(v) => v None => "none" })\n    print(match use_none() { Some(v) => v None => "none" })\n    print(calls)\n    print(match spin() { Some(v) => str(v) None => "spun" })\n    print(match mixed() { Ok(v) => str(v) Err(e) => "err" })\n    print(match kinds() { Some(v) => v None => 0.0 })\n}\n' > "$T/ache-try.ache"
+check_diff "$T/ache-try.ache"
+emit_diff "$T/ache-try.ache"
+"$SEED" parse "$T/ache-try.ache" > "$T/ache-seed.ast"
+"$T/ache-parse" "$T/ache-try.ache" > "$T/ache-self.ast"
+diff "$T/ache-seed.ast" "$T/ache-self.ast"
+"$SEED" emit-c "$T/ache-try.ache" > "$T/ache-try.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-try" "$T/ache-try.c"
+[ "$($TO "$T/ache-try")" = "21
+zero
+0
+21
+none
+3
+spun
+44
+2.0" ] || { echo "FAIL try output"; $TO "$T/ache-try"; exit 1; }
+"$SEED" pack "$T/ache-try.ache" "$T/ache-try.acheb" > /dev/null
+"$SEED" dump "$T/ache-try.acheb" > "$T/ache-try.dump"
+diff "$T/ache-seed.ast" "$T/ache-try.dump"
+grep -qF '(try ?' "$T/ache-try.dump" || { echo "FAIL try node lost in pack"; exit 1; }
+for src in \
+  'fn main() { let x = 1? print(x) }' \
+  'fn main() { let x = "s"? print(x) }' \
+  'fn f(o: Option[int]) -> Result[int,string] { let x = o? return Ok(x) } fn main() { print(0) }' \
+  'fn f(r: Result[int,string]) -> Option[int] { let x = r? return Some(x) } fn main() { print(0) }' \
+  'fn f(r: Result[int,string]) -> Result[int,int] { let x = r? return Ok(x) } fn main() { print(0) }' \
+  'fn f() -> Option[int] { return Some(None?) } fn main() { print(0) }' \
+  'fn f() -> Result[int,string] { let x = Err("e")? return Ok(x) } fn main() { print(0) }' \
+  'let g = Some(1)? fn main() { print(g) }' \
+  'fn f(o: Option[int]) -> Option[int] { let x = o?? return Some(x) } fn main() { print(0) }' \
+  'fn f(o: Option[int]) -> Option[int] { let x = o? return x } fn main() { print(0) }' \
+  'fn f(o: Option[int]) -> Option[int] { let x: string = o? return Some(1) } fn main() { print(0) }' \
+  'fn f() -> Option[int] { let x = nope? return Some(x) } fn main() { print(0) }' \
+  'fn f() -> int { let x = Some(1)? return x } fn main() { print(0) }' \
+  'fn f(o: Option[int]) -> Option[int] { let x = o? } fn main() { print(0) }'; do
+    printf '%s\n' "$src" > "$T/ache-try-bad.ache"
+    expect_fail 1 "bad try program accepted: $src" "$SEED" check "$T/ache-try-bad.ache" 2>/dev/null
+    check_diff "$T/ache-try-bad.ache"
+    emit_diff "$T/ache-try-bad.ache"
 done
 # a long call chain from a global initializer is not deep nesting
 { i=0; while [ $i -lt 199 ]; do echo "fn f$i() -> int { return f$((i+1))() }"; i=$((i+1)); done
@@ -3732,6 +3838,13 @@ printf 'fn main() { print(len(read_bytes("'"$T"'/ache-fsbytes"))) }\n' > "$T/ach
 "$SEED" emit-c "$T/ache-readbytes-dir.ache" > "$T/ache-readbytes-dir.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-readbytes-dir" "$T/ache-readbytes-dir.c"
 expect_fail 2 "read_bytes directory" "$T/ache-readbytes-dir" 2>/dev/null
+# the failure message escapes the path like read_file's, so a tab
+# or newline in it cannot forge extra log lines
+printf 'fn main() { print(len(read_bytes("no\\tsuch\\nfile"))) }\n' > "$T/ache-readbytes-escape.ache"
+"$SEED" emit-c "$T/ache-readbytes-escape.ache" > "$T/ache-readbytes-escape.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-readbytes-escape" "$T/ache-readbytes-escape.c"
+rc=0; "$T/ache-readbytes-escape" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
+[ $rc -eq 2 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = 'cannot open no\x09such\x0afile' ] || { echo "FAIL read_bytes escaped path rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
 emit_diff "$T/ache-readbytes-missing.ache"
 reject "read_bytes type" 'fn main() { print(len(read_bytes(1))) }'
 check_diff "$T/ache-reject.ache"
@@ -11626,7 +11739,6 @@ for src in \
     'fn main() { print(1.5 % 2.0) }' \
     'fn main() { print(1 == 1.0) }' \
     'fn main() { let mut f = 1.5 f %= 2.0 }' \
-    'fn main() { let mut f = 1.5 f += 1 }' \
     'fn main() { print(1e999) }' \
     'fn main() { print(floor(1)) }' \
     'fn main() { print(min(1, 1.5)) }' \
@@ -12252,7 +12364,6 @@ for src in \
     'fn main() { print(1.5 % 2.0) }' \
     'fn main() { print(1 == 1.0) }' \
     'fn main() { let mut f = 1.5 f %= 2.0 }' \
-    'fn main() { let mut f = 1.5 f += 1 }' \
     'fn main() { print(1e999) }' \
     'fn main() { print(floor(1)) }' \
     'fn main() { print(min(1, 1.5)) }' \
@@ -13293,6 +13404,19 @@ EOF
     [ "$(cat "$T/ache-wasm.out")" = "20000
 19999
 120000" ] || { echo "FAIL wasm grow output"; cat "$T/ache-wasm.out"; exit 1; }
+    # Byte-exact trap stderr: command substitution would
+    # swallow a stray NUL in the composed index message.
+    printf 'fn main() -> int { let xs = [1, 2] print(xs[-1]) return 0 }\n' \
+        > "$T/ache-wasm-trap.ache"
+    $TO "$T/ache-wasi" build --target wasm32-wasi \
+        "$T/ache-wasm-trap.ache" -o "$T/ache-wasm-trap.wasm" --force
+    rc=0; $TO node --no-warnings "$T/ache-wasm-run.mjs" \
+        "$T/ache-wasm-trap.wasm" > "$T/ache-wasm.out" \
+        2> "$T/ache-wasm.err" || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL wasm index trap rc=$rc"; exit 1; }
+    printf 'index out of bounds: -1 (len 2)\n' | \
+        cmp - "$T/ache-wasm.err" || {
+        echo "FAIL wasm index trap bytes"; od -c "$T/ache-wasm.err"; exit 1; }
     echo "PASS wasm node execution"
 else
     echo "SKIP wasm node execution (node not found)"
@@ -14196,6 +14320,41 @@ $TO "$T/ache" build --target linux-x86_64 \
 printf '0.30000000000000004\n3.0\n1.4142135623730951\n' | \
     cmp - "$T/ache-uni-float.txt" || {
     echo "FAIL unified float x64 output"; exit 1; }
+# A reserved name as a local let is rejected by every
+# target driver, like the checker rejects it; the subset
+# drivers once checked fn/param/global/for binders only.
+printf 'fn main() -> int { let len = 3 print(len) return 0 }\n' \
+    > "$T/ache-uni-reserved.ache"
+for t in windows-x86_64 macos-arm64 linux-x86_64 linux-arm64 \
+         wasm32-wasi linux-riscv64 freebsd-x86_64 \
+         android-arm64; do
+    rc=0; $TO "$T/ache" build --target "$t" \
+        "$T/ache-uni-reserved.ache" \
+        -o "$T/ache-uni-reserved.out" --force \
+        > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -ne 0 ] || {
+        echo "FAIL unified $t accepted reserved let"; exit 1; }
+done
+# Float compound assignment promotes an int right side
+# on windows/macOS too, locals and struct fields alike.
+cat > "$T/ache-uni-fcompound.ache" <<'EOF'
+struct P { x: float }
+fn main() -> int {
+    let mut f = 1.5
+    f += 2
+    f *= 3
+    let mut p = P(0.5)
+    p.x -= 1
+    print(f + p.x)
+    return 0
+}
+EOF
+for t in windows-x86_64 macos-arm64 linux-x86_64; do
+    $TO "$T/ache" build --target "$t" \
+        "$T/ache-uni-fcompound.ache" \
+        -o "$T/ache-uni-fcompound.out" --force || {
+        echo "FAIL unified $t float compound promotion"; exit 1; }
+done
 # Help and version name every target.
 for flag in --help -h; do
     "$T/ache" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err" || {
@@ -14314,6 +14473,39 @@ printf 'squatter' > "$T/ache-uni-squat.out.ache-tmp"
     echo "FAIL unified squatted tmp removed"; exit 1; }
 [ -x "$T/ache-uni-squat.out" ] || {
     echo "FAIL unified squatted tmp output"; exit 1; }
+# A broken symlink squatting on the tmp name is
+# invisible to file_exists; the dispatcher must skip
+# to the next candidate and leave the link alone, for
+# the x64 driver and a subset driver alike.
+ln -s no-such-target "$T/ache-uni-bsquat.out.ache-tmp"
+"$T/ache" build --target linux-x86_64 "$T/ache-uni.ache" \
+    -o "$T/ache-uni-bsquat.out" || {
+    echo "FAIL unified broken-symlink tmp build"; exit 1; }
+[ -L "$T/ache-uni-bsquat.out.ache-tmp" ] && \
+    [ ! -e "$T/no-such-target" ] && \
+    [ -x "$T/ache-uni-bsquat.out" ] || {
+    echo "FAIL unified broken-symlink tmp disturbed"; exit 1; }
+ln -s no-such-target "$T/ache-uni-bsquat2.out.ache-tmp"
+"$T/ache" build --target windows-x86_64 "$T/ache-uni.ache" \
+    -o "$T/ache-uni-bsquat2.out" || {
+    echo "FAIL unified broken-symlink tmp win build"; exit 1; }
+[ -L "$T/ache-uni-bsquat2.out.ache-tmp" ] && \
+    [ -f "$T/ache-uni-bsquat2.out" ] || {
+    echo "FAIL unified broken-symlink tmp win disturbed"; exit 1; }
+# A broken symlink as the output counts as existing:
+# refused without --force, link intact.
+ln -s no-such-target "$T/ache-uni-broken.out"
+rc=0; "$T/ache" build --target linux-x86_64 \
+    "$T/ache-uni.ache" -o "$T/ache-uni-broken.out" \
+    > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] && [ -L "$T/ache-uni-broken.out" ] || {
+    echo "FAIL unified broken-symlink output rc=$rc"; exit 1; }
+"$T/ache" build --target linux-x86_64 "$T/ache-uni.ache" \
+    -o "$T/ache-uni-broken.out" --force || {
+    echo "FAIL unified broken-symlink output force"; exit 1; }
+[ -x "$T/ache-uni-broken.out" ] && \
+    [ ! -L "$T/ache-uni-broken.out" ] || {
+    echo "FAIL unified broken-symlink output not replaced"; exit 1; }
 rm -f "$T/ache-uni-fifo"; mkfifo "$T/ache-uni-fifo"
 rc=0; $TO "$T/ache" build --target linux-x86_64 \
     "$T/ache-uni-fifo" -o "$T/ache-uni-fifo.out" \
@@ -14720,6 +14912,13 @@ expect_fail 2 "fmt usage" "$T/ache-fmt" 2>/dev/null
 printf 'fn main() {\n    let mut x = 1\n    x <<= 2\n    x &= 3\n    x |= 4\n    x ^= 5\n    x >>= 1\n    print(x)\n}\n' > "$T/ache-fmt-ops.ache"
 "$T/ache-fmt" "$T/ache-fmt-ops.ache" | diff - "$T/ache-fmt-ops.ache" \
     || { echo "FAIL fmt compound bitwise assignment"; exit 1; }
+printf '   \n\n' > "$T/ache-fmt-empty.ache"
+printf '\n' | cmp - <("$T/ache-fmt" "$T/ache-fmt-empty.ache") \
+    || { echo "FAIL fmt empty file final newline"; exit 1; }
+expect_fail 1 "fmt --check empty file" "$T/ache-fmt" --check "$T/ache-fmt-empty.ache" 2>/dev/null
+printf '\n' > "$T/ache-fmt-newline.ache"
+"$T/ache-fmt" --check "$T/ache-fmt-newline.ache" \
+    || { echo "FAIL fmt --check single newline"; exit 1; }
 echo "PASS fmt fixtures"
 # LSP server: real Content-Length framing against tools/ache-lsp,
 # diagnostics from the seed checker, hover, symbols, formatting

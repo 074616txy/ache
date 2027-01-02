@@ -444,6 +444,13 @@ fn new_node(kind: string, text: string) -> int {
     return len(nkind) - 1
 }
 
+fn new_node_at(kind: string, text: string, line: int, col: int) -> int {
+    let node = new_node(kind, text)
+    nline[node] = line
+    ncol[node] = col
+    return node
+}
+
 fn add_child(parent: int, child: int) {
     if nchild[parent] < 0 {
         nchild[parent] = child
@@ -705,6 +712,26 @@ fn parse_expr() -> int {
 // type is the checker's call; the parser only fixes the shape.
 // Anchored at the type token (the '[' for an array type).
 fn parse_type_node() -> int {
+    if tkind[tp] == "IDENT" &&
+       (ttext[tp] == "Option" || ttext[tp] == "Result") {
+        let name = ttext[tp]
+        let line = tline[tp]
+        let col = tcol[tp]
+        tp += 1
+        if !is_op("[") {
+            return new_node_at("ident", name, line, col)
+        }
+        tp += 1
+        let node = new_node_at("call", "", line, col)
+        add_child(node, new_node_at("ident", name, line, col))
+        add_child(node, parse_type_node())
+        if is_op(",") {
+            tp += 1
+            add_child(node, parse_type_node())
+        }
+        expect_op("]")
+        return node
+    }
     if is_op("[") {
         let line = tline[tp]
         let col = tcol[tp]
@@ -1228,6 +1255,32 @@ fn lookup_mutable(name: string) -> int {
 // Tag 5 (unknown) for any other spelling, which the caller
 // reports as an unknown type at the node.
 fn decl_type_ty(tnode: int) -> int {
+    if nkind[tnode] == "call" {
+        let f = nchild[tnode]
+        if f < 0 || nkind[f] != "ident" {
+            return 5
+        }
+        let a = nnext[f]
+        if a < 0 || nkind[a] != "ident" ||
+           !is_scalar_ty(type_of_name(ntext[a])) {
+            return 5
+        }
+        if ntext[f] == "Option" {
+            if nnext[a] < 0 {
+                return 14
+            }
+            return 5
+        }
+        if ntext[f] == "Result" {
+            let b = nnext[a]
+            if b < 0 || nnext[b] >= 0 || nkind[b] != "ident" ||
+               !is_scalar_ty(type_of_name(ntext[b])) {
+                return 5
+            }
+            return 15
+        }
+        return 5
+    }
     if nkind[tnode] == "ident" {
         return type_of_name(ntext[tnode])
     }
@@ -1258,6 +1311,21 @@ fn decl_type_ty(tnode: int) -> int {
 fn type_node_name(tnode: int) -> string {
     if nkind[tnode] == "ident" {
         return ntext[tnode]
+    }
+    if nkind[tnode] == "call" {
+        let f = nchild[tnode]
+        let mut out = ntext[f] + "["
+        let mut c = nnext[f]
+        let mut first = true
+        while c >= 0 {
+            if !first {
+                out += ","
+            }
+            out += type_node_name(c)
+            first = false
+            c = nnext[c]
+        }
+        return out + "]"
     }
     return "[" + ntext[nchild[tnode]] + "]"
 }
@@ -1480,6 +1548,72 @@ fn type_of_name(name: string) -> int {
     return 5
 }
 
+
+// Option[T] / Result[T,E] over scalar payloads, tags 14 and 15.
+// Identity is the canonical spelling ("Option[int]") in the
+// type-name slots; a constructor that does not determine every
+// parameter spells the unknown part "?" and fits any
+// instantiation whose known parts agree.
+fn is_scalar_ty(ty: int) -> bool {
+    return ty == 0 || ty == 1 || ty == 2 || ty == 3
+}
+
+fn scalar_ty_name(ty: int) -> string {
+    if ty == 0 {
+        return "int"
+    }
+    if ty == 1 {
+        return "float"
+    }
+    if ty == 2 {
+        return "bool"
+    }
+    if ty == 3 {
+        return "string"
+    }
+    return "?"
+}
+
+fn opt_payload_ty(sp: string, which: int) -> int {
+    let parts = split(sp, "[")
+    if len(parts) < 2 {
+        return 5
+    }
+    let inner = slice(parts[1], 0, len(parts[1]) - 1)
+    let args = split(inner, ",")
+    if which >= len(args) {
+        return 5
+    }
+    return type_of_name(args[which])
+}
+
+fn opt_spelling_fits(got: string, want: string) -> bool {
+    if got == want {
+        return true
+    }
+    let gr = starts_with(got, "Result[")
+    let wr = starts_with(want, "Result[")
+    let go = starts_with(got, "Option[")
+    let wo = starts_with(want, "Option[")
+    if gr != wr || go != wo || (!gr && !go) {
+        return false
+    }
+    let mut n = 1
+    if gr {
+        n = 2
+    }
+    let mut i = 0
+    while i < n {
+        let g = opt_payload_ty(got, i)
+        let w = opt_payload_ty(want, i)
+        if g != 5 && w != 5 && g != w {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
 fn child_at(idx: int, k: int) -> int {
     let mut c = nchild[idx]
     let mut i = k
@@ -1590,6 +1724,9 @@ fn infer_compute(idx: int) -> int {
         return 11
     }
     if kind == "ident" {
+        if ntext[idx] == "None" {
+            return 14
+        }
         return sym_find_ty(ntext[idx])
     }
     if kind == "un" {
@@ -1597,6 +1734,12 @@ fn infer_compute(idx: int) -> int {
             return 2
         }
         return infer(nchild[idx])
+    }
+    if kind == "try" {
+        if ntext[idx] != "?" {
+            return 5
+        }
+        return opt_payload_ty(expr_type_name(nchild[idx]), 0)
     }
     if kind == "bin" {
         let op = ntext[idx]
@@ -1657,6 +1800,18 @@ fn infer_compute(idx: int) -> int {
                 sym_add(ntext[bind],
                         variant_payload(ntext[nchild[pf]], ntext[pf]), "", 0)
                 bound = true
+            } else if bind >= 0 && nkind[bind] == "ident" &&
+                      ntext[bind] != "_" && nkind[pf] == "ident" &&
+                      (ntext[pf] == "Some" || ntext[pf] == "Ok" ||
+                       ntext[pf] == "Err") {
+                let mut which = 0
+                if ntext[pf] == "Err" {
+                    which = 1
+                }
+                sym_add(ntext[bind],
+                        opt_payload_ty(expr_type_name(nchild[idx]), which),
+                        "", 0)
+                bound = true
             }
         }
         let t = infer(body)
@@ -1695,6 +1850,12 @@ fn infer_compute(idx: int) -> int {
     if kind == "call" {
         let f = nchild[idx]
         if nkind[f] == "ident" {
+            if ntext[f] == "Some" {
+                return 14
+            }
+            if ntext[f] == "Ok" || ntext[f] == "Err" {
+                return 15
+            }
             if ntext[f] == "copy" && nnext[f] >= 0 {
                 return infer(nnext[f])
             }
@@ -1957,8 +2118,8 @@ fn is_reserved(name: string) -> bool {
 // or a call using one of these names fails the usual unknown
 // field/function checks until the types exist.
 fn is_reserved_word(name: string) -> bool {
-    let names = ["map", "Option", "Result", "Ok", "Err",
-                 "void", "never", "array"]
+    let names = ["map", "Option", "Result", "Ok", "Err", "Some",
+                 "None", "void", "never", "array"]
     for n in names {
         if n == name {
             return true
@@ -2004,6 +2165,9 @@ fn expr_type_name(idx: int) -> string {
 fn expr_type_name_compute(idx: int) -> string {
     let kind = nkind[idx]
     if kind == "ident" {
+        if ntext[idx] == "None" {
+            return "Option[?]"
+        }
         let li = local_find(ntext[idx])
         if li > 0 {
             return sym_tname[li]
@@ -2040,6 +2204,21 @@ fn expr_type_name_compute(idx: int) -> string {
             return ""
         }
         if nkind[f] == "ident" {
+            if ntext[f] == "Some" || ntext[f] == "Ok" ||
+               ntext[f] == "Err" {
+                let a = nnext[f]
+                let mut pn = "?"
+                if a >= 0 {
+                    pn = scalar_ty_name(infer(a))
+                }
+                if ntext[f] == "Some" {
+                    return "Option[" + pn + "]"
+                }
+                if ntext[f] == "Ok" {
+                    return "Result[" + pn + ",?]"
+                }
+                return "Result[?," + pn + "]"
+            }
             if is_struct(ntext[f]) {
                 return ntext[f]
             }
@@ -2074,7 +2253,7 @@ fn check_same_type_name(expr: int, want: string, what: string,
         return
     }
     let got = expr_type_name(expr)
-    if got != "" && got != want {
+    if got != "" && !opt_spelling_fits(got, want) {
         check_die(what, ctx)
     }
 }
@@ -2103,10 +2282,7 @@ fn check_mutable_place(a0: int, immut_msg: string, place_msg: string,
 // type foundation, so those are unknown types here, spelled as
 // written.
 fn annotation_spelling(annot: int) -> string {
-    if nkind[annot] == "ident" {
-        return ntext[annot]
-    }
-    return "[" + ntext[nchild[annot]] + "]"
+    return type_node_name(annot)
 }
 
 // The annotation's type tag, or -1 for no annotation. An unknown
@@ -2118,7 +2294,9 @@ fn let_annotation_ty(let_node: int) -> int {
         return -1
     }
     let mut ty = 5
-    if nkind[annot] == "ident" {
+    if nkind[annot] == "call" {
+        ty = decl_type_ty(annot)
+    } else if nkind[annot] == "ident" {
         if ntext[annot] == "int" {
             ty = 0
         } else if ntext[annot] == "float" {
@@ -2128,7 +2306,7 @@ fn let_annotation_ty(let_node: int) -> int {
         } else if ntext[annot] == "string" {
             ty = 3
         }
-    } else if ntext[nchild[annot]] == "int" {
+    } else if nkind[annot] == "array" && ntext[nchild[annot]] == "int" {
         ty = 6
     } else if ntext[nchild[annot]] == "string" {
         ty = 9
@@ -2155,12 +2333,23 @@ fn check_annotation_match(let_node: int, annot_ty: int,
         return init_ty
     }
     let init = nchild[let_node]
-    let empty_array = nkind[init] == "array" && nchild[init] < 0
+    let empty_array = is_array_ty(annot_ty) &&
+        nkind[init] == "array" && nchild[init] < 0
     if !empty_array && init_ty != 5 && init_ty != annot_ty {
         let annot = nnext[init]
         check_node = annot
         check_die("let annotation type mismatch:",
                   annotation_spelling(annot))
+    }
+    if (annot_ty == 14 || annot_ty == 15) && !empty_array {
+        let annot = nnext[init]
+        let got = expr_type_name(init)
+        if got != "" &&
+           !opt_spelling_fits(got, annotation_spelling(annot)) {
+            check_node = annot
+            check_die("let annotation type mismatch:",
+                      annotation_spelling(annot))
+        }
     }
     return annot_ty
 }
@@ -2183,13 +2372,22 @@ fn check_stmt(idx: int) {
             check_node = idx
             check_die("cannot bind a void value to", ntext[idx])
         }
+        if annot_ty < 0 && (infer(nchild[idx]) == 14 ||
+                            infer(nchild[idx]) == 15) &&
+           contains(expr_type_name(nchild[idx]), "?") {
+            check_die("cannot infer the full type, annotate the binding:",
+                      ntext[idx])
+        }
         if nflag[idx] == 1 && expr_aliases_immutable(nchild[idx], " ") {
             check_node = idx
             check_die("cannot bind a mutable alias of an immutable value to",
                       ntext[idx])
         }
         let ty = check_annotation_match(idx, annot_ty, infer(nchild[idx]))
-        let tname = expr_type_name(nchild[idx])
+        let mut tname = expr_type_name(nchild[idx])
+        if annot_ty == 14 || annot_ty == 15 {
+            tname = annotation_spelling(nnext[nchild[idx]])
+        }
         sym_add(ntext[idx], ty, tname, nflag[idx])
     } else if kind == "if" {
         check_expr(child_at(idx, 0))
@@ -2267,7 +2465,7 @@ fn check_stmt(idx: int) {
             if !type_accepts(cur_ret_ty, nchild[idx]) {
                 check_die("return type mismatch in", "return")
             }
-            if cur_ret_ty == 7 || cur_ret_ty == 10 {
+            if cur_ret_ty == 7 || cur_ret_ty == 10 || cur_ret_ty == 14 || cur_ret_ty == 15 {
                 check_same_type_name(nchild[idx], cur_ret_name,
                                      "return type mismatch in", "return")
             }
@@ -2516,10 +2714,6 @@ fn check_call(idx: int) {
         check_die("call target must be a function name in", "call")
         return
     }
-    if lookup_mutable(ntext[f]) >= 0 && !is_reserved(ntext[f]) {
-        check_node = f
-        check_die("variable shadows the function or type", ntext[f])
-    }
     let mut nargs = 0
     let mut a = nnext[f]
     while a >= 0 {
@@ -2529,13 +2723,30 @@ fn check_call(idx: int) {
     }
     check_node = f
     let name = ntext[f]
+    if name == "Some" || name == "Ok" || name == "Err" {
+        if nargs != 1 {
+            check_die("constructor takes exactly one payload argument:",
+                      name)
+        }
+        if !is_scalar_ty(infer(nnext[f])) {
+            check_die("constructor payload must be a scalar type in", name)
+        }
+        return
+    }
+    if name == "None" {
+        check_die("None takes no payload, write it without parentheses:",
+                  name)
+    }
+    if lookup_mutable(ntext[f]) >= 0 && !is_reserved(ntext[f]) {
+        check_die("variable shadows the function or type", ntext[f])
+    }
     if name == "print" {
         if nargs != 1 {
             check_node = f
             check_die("wrong argument count for", name)
         }
         let t = infer(nnext[f])
-        if is_array_ty(t) || t == 8 || t == 7 || t == 10 || t == 4 {
+        if is_array_ty(t) || t == 8 || t == 7 || t == 10 || t == 14 || t == 15 || t == 4 {
             check_die("cannot print this type with", name)
         }
     } else if name == "len" {
@@ -2820,7 +3031,7 @@ fn check_call(idx: int) {
             let t = infer(a)
             if want == -1 {
                 if is_array_ty(t) || t == 8 || t == 7 || t == 10 ||
-                   t == 4 {
+                   t == 14 || t == 15 || t == 4 {
                     check_die("cannot print this type with", name)
                 }
             } else if t != 5 && t != want {
@@ -2892,7 +3103,7 @@ fn check_call(idx: int) {
             if !type_accepts(pt, a) {
                 check_die("argument type mismatch in call to", name)
             }
-            if pt == 7 || pt == 10 {
+            if pt == 7 || pt == 10 || pt == 14 || pt == 15 {
                 check_same_type_name(a, fn_param_tnames[fn_param_start[fi] + ai],
                                      "argument type mismatch in call to",
                                      name)
@@ -3168,6 +3379,13 @@ fn check_expr_inner(idx: int) {
         return
     }
     if kind == "ident" {
+        if ntext[idx] == "None" {
+            return
+        }
+        if ntext[idx] == "Some" || ntext[idx] == "Ok" ||
+           ntext[idx] == "Err" {
+            check_die("constructor needs a payload argument:", ntext[idx])
+        }
         if lookup_mutable(ntext[idx]) < 0 {
             check_die("undefined name", ntext[idx])
         }
@@ -3197,12 +3415,38 @@ fn check_expr_inner(idx: int) {
         return
     }
     if kind == "try" {
-        // parsed, but Option/Result are not in yet: fail here with
-        // a directed message, not later in codegen; the child is
-        // checked first so errors inside it win
+        // ? unwraps Some/Ok and returns None/Err from the
+        // enclosing function. Only the error channel is
+        // constrained: the payload type is independent of the
+        // function's own payload, but a Result's Err type must
+        // agree. ?. stays rejected. The child is checked
+        // first so errors inside it win.
         check_expr(nchild[idx])
         check_node = idx
-        check_die("operator not supported yet:", ntext[idx])
+        if ntext[idx] != "?" {
+            check_die("operator not supported yet:", ntext[idx])
+        }
+        let t = infer(nchild[idx])
+        if t != 14 && t != 15 {
+            check_die("? needs an Option or Result operand, not", "?")
+        }
+        if cur_ret_ty != t {
+            if t == 14 {
+                check_die("? on Option needs a function returning Option in", "?")
+            }
+            check_die("? on Result needs a function returning Result in", "?")
+        }
+        let got = expr_type_name(nchild[idx])
+        if t == 15 {
+            let e_got = opt_payload_ty(got, 1)
+            let e_want = opt_payload_ty(cur_ret_name, 1)
+            if e_got != 5 && e_want != 5 && e_got != e_want {
+                check_die("? error type mismatch in", got)
+            }
+        }
+        if opt_payload_ty(got, 0) == 5 {
+            check_die("? needs a fully known Option or Result type, not", "?")
+        }
         return
     }
     if kind == "field" {
@@ -3234,11 +3478,11 @@ fn check_expr_inner(idx: int) {
         check_node = idx
         let sty = infer(nchild[idx])
         if sty != 0 && sty != 1 && sty != 2 && sty != 3 && sty != 10 &&
-           sty != 5 {
+           sty != 14 && sty != 15 && sty != 5 {
             check_die("cannot match on this type:", "match")
         }
         let mut en = ""
-        if sty == 10 {
+        if sty == 10 || sty == 14 || sty == 15 {
             en = expr_type_name(nchild[idx])
         }
         let mut narms = 0
@@ -3315,6 +3559,64 @@ fn check_expr_inner(idx: int) {
                         sym_add(ntext[bind], pt, "", 0)
                     }
                 }
+            } else if sty == 14 || sty == 15 {
+                let mut pf = pat
+                if nkind[pat] == "call" {
+                    pf = nchild[pat]
+                }
+                let mut cname = ""
+                if nkind[pf] == "ident" {
+                    cname = ntext[pf]
+                }
+                let is_some = cname == "Some"
+                let is_none = cname == "None"
+                let is_ok = cname == "Ok"
+                let is_err = cname == "Err"
+                if sty == 14 && !is_some && !is_none {
+                    check_die("Option match pattern must be Some or None in",
+                              "match")
+                }
+                if sty == 15 && !is_ok && !is_err {
+                    check_die("Result match pattern must be Ok or Err in",
+                              "match")
+                }
+                if map_has(seen, "c:" + cname) {
+                    check_die("duplicate match arm for constructor", cname)
+                }
+                map_set(seen, "c:" + cname, 1)
+                if is_none {
+                    if nkind[pat] == "call" {
+                        check_die("None takes no payload, match it without parentheses:",
+                                  cname)
+                    }
+                } else {
+                    if nkind[pat] != "call" {
+                        check_die("constructor takes a payload, match it with parentheses, (_) to ignore it:",
+                                  cname)
+                    }
+                    let bind = nnext[pf]
+                    if bind < 0 || nnext[bind] >= 0 ||
+                       nkind[bind] != "ident" {
+                        check_die("constructor pattern binds exactly one name:",
+                                  cname)
+                    }
+                    if ntext[bind] != "_" {
+                        if is_reserved(ntext[bind]) {
+                            check_node = bind
+                            check_die("reserved builtin name", ntext[bind])
+                        }
+                        if is_reserved_word(ntext[bind]) {
+                            check_node = bind
+                            check_die("reserved name", ntext[bind])
+                        }
+                        let mut which = 0
+                        if is_err {
+                            which = 1
+                        }
+                        sym_add(ntext[bind], opt_payload_ty(en, which),
+                                "", 0)
+                    }
+                }
             } else {
                 if nkind[pat] == "ident" {
                     check_die("variable patterns are not supported, use _ instead of",
@@ -3353,7 +3655,7 @@ fn check_expr_inner(idx: int) {
                 arm_tn = expr_type_name(body)
             } else if bt != 5 && bt != arm_ty {
                 check_die("match arms have different types in", "match")
-            } else if bt == 7 || bt == 10 {
+            } else if bt == 7 || bt == 10 || bt == 14 || bt == 15 {
                 check_same_type_name(body, arm_tn,
                                      "match arms have different types in",
                                      "match")
@@ -3376,7 +3678,15 @@ fn check_expr_inner(idx: int) {
                     check_die("match is not exhaustive, missing variants of",
                               en)
                 }
-            } else if sty != 5 && !(sty == 2 && narms == 2) {
+            } else if (sty == 14 || sty == 15) && narms < 2 {
+                let mut missing = en
+                if missing == "" {
+                    missing = "match"
+                }
+                check_die("match is not exhaustive, missing constructors of",
+                          missing)
+            } else if sty != 5 && !(sty == 2 && narms == 2) &&
+                      sty != 14 && sty != 15 {
                 // bool has two values; duplicate arms are already
                 // rejected, so two arms cover both
                 check_die("match is not exhaustive, add a _ arm in", "match")
@@ -3483,7 +3793,7 @@ fn check_expr_inner(idx: int) {
                 check_die("cannot assign a mutable alias of an immutable value to",
                           ntext[a])
             }
-            if ta == 7 || ta == 10 {
+            if ta == 7 || ta == 10 || ta == 14 || ta == 15 {
                 check_same_type_name(b, expr_type_name(a),
                                      "assignment type mismatch with", op)
             }
@@ -3511,7 +3821,7 @@ fn check_expr_inner(idx: int) {
                         check_die("comparing different types with", op)
                     }
                     if ta == 7 || is_array_ty(ta) ||
-                       ta == 8 || ta == 4 {
+                       ta == 8 || ta == 14 || ta == 15 || ta == 4 {
                         check_die("values of this type cannot be compared with",
                                   op)
                     }
@@ -3852,7 +4162,9 @@ fn check_program(prog: int) {
         if nkind[c] == "struct" {
             let mut p = nchild[c]
             while p >= 0 {
-                if decl_type_ty(nchild[p]) == 5 {
+                if decl_type_ty(nchild[p]) == 5 ||
+                   decl_type_ty(nchild[p]) == 14 ||
+                   decl_type_ty(nchild[p]) == 15 {
                     check_node = nchild[p]
                     check_die("unknown type", type_node_name(nchild[p]))
                 }
@@ -3868,10 +4180,10 @@ fn check_program(prog: int) {
                         check_node = nchild[p]
                         check_die("unknown type", type_node_name(nchild[p]))
                     }
-                    if pt == 7 || pt == 10 {
+                    if pt == 7 || pt == 10 || pt == 14 || pt == 15 {
                         check_node = nchild[p]
                         check_die("enum payload must be a scalar or array type, not",
-                                  ntext[nchild[p]])
+                                  type_node_name(nchild[p]))
                     }
                 }
                 p = nnext[p]
@@ -3965,6 +4277,11 @@ fn check_program(prog: int) {
         eprint("error: program needs exactly one main")
         exit(1)
     }
+    // Global and function tables are complete; invalidate any
+    // infer entries from before registration.
+    infer_gen_bump()
+    cur_ret_ty = 5
+    cur_ret_name = ""
     // Global initializers run in source order at the top of main, so
     // each may reference earlier globals but not later ones.
     let mut gi = 1
@@ -3995,6 +4312,12 @@ fn check_program(prog: int) {
                 check_node = c
                 check_die("cannot bind a void value to", ntext[c])
             }
+            if annot_ty < 0 && (infer(nchild[c]) == 14 ||
+                                infer(nchild[c]) == 15) &&
+               contains(expr_type_name(nchild[c]), "?") {
+                check_die("cannot infer the full type, annotate the binding:",
+                          ntext[c])
+            }
             if nflag[c] == 1 && expr_aliases_immutable(nchild[c], " ") {
                 check_node = c
                 check_die("cannot bind a mutable alias of an immutable value to",
@@ -4002,7 +4325,10 @@ fn check_program(prog: int) {
             }
             check_global_init_reach(nchild[c], gi)
             g_ty[gi] = check_annotation_match(c, annot_ty, infer(nchild[c]))
-            let tn = expr_type_name(nchild[c])
+            let mut tn = expr_type_name(nchild[c])
+            if annot_ty == 14 || annot_ty == 15 {
+                tn = annotation_spelling(nnext[nchild[c]])
+            }
             if tn != "" {
                 g_tname[gi] = tn
             }
