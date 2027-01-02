@@ -808,8 +808,9 @@ echo "PASS native recursion, arrays and hello"
 # Before selective emission recur's RX segment was about
 # 21.5 KB and hello's about 21.2 KB (the full 114-helper
 # runtime); the bounds below sit far under those and above
-# the selective sizes (recur about 3.7 KB, hello about
-# 3.3 KB, print carrying the finish check and the stdio
+# the selective sizes (recur about 4.0 KB, hello about
+# 3.7 KB after the word-at-a-time memory runtime, print
+# carrying the finish check and the stdio
 # buffer model) with margin on both sides.
 rx_size() {
     local phoff
@@ -824,13 +825,13 @@ timeout 30 env -i PATH=/none ./hello-small.bin >"$tmp/actual.out"
 printf 'hi\n' | cmp - "$tmp/actual.out"
 [[ $(rx_size recur.bin) -lt 4500 ]]
 [[ $(rx_size hello-small.bin) -lt 4000 ]]
-# File size only moves at page crossings: a 500-byte literal
+# File size only moves at page crossings: a 350-byte literal
 # plus the full runtime spills past one page; with only print
 # retained it fits one page again.
-awk 'BEGIN { printf "fn main() -> int { print(\""; for (i = 0; i < 500; i++) printf "a"; print "\"); return 0 }" }' >biglit.ache
+awk 'BEGIN { printf "fn main() -> int { print(\""; for (i = 0; i < 350; i++) printf "a"; print "\"); return 0 }" }' >biglit.ache
 timeout 30 env -i PATH=/none ./N3 build biglit.ache -o biglit.bin
 timeout 30 env -i PATH=/none ./biglit.bin >"$tmp/actual.out"
-[[ $(wc -c <"$tmp/actual.out") == 501 ]]
+[[ $(wc -c <"$tmp/actual.out") == 351 ]]
 [[ $(wc -c <biglit.bin) == 4104 ]]
 echo "PASS native selective runtime sizes"
 # Closure probes: each program reaches a helper only through
@@ -8011,6 +8012,43 @@ compile_budget longnum.ache longnum.bin 3
 timeout 30 env -i PATH=/none ./longnum.bin >"$tmp/actual.out"
 printf '7\n7\n1.0\n' | cmp - "$tmp/actual.out"
 echo "PASS native long-number compile is not quadratic"
+# Runtime split: 80000 pieces over a 480000-byte string, twenty
+# rounds. Re-running index_of on the remaining suffix per piece
+# (re-measuring it and rebuilding a KMP table each time) took
+# about 88s CPU; the single-scan split is well under a second,
+# so the same 3s CPU budget separates them.
+cat >splitmany.ache <<'EOF'
+fn main() {
+    let s = repeat("alpha,beta,gamma,delta,", 20000)
+    let mut total = 0
+    let mut r = 0
+    while r < 20 {
+        let parts = split(s, ",")
+        total += len(parts) + len(join(parts, ";"))
+        r += 1
+    }
+    print(total)
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build splitmany.ache -o splitmany.bin
+status=0
+TIMEFORMAT='%U %S'
+{ time timeout 120 env -i PATH=/none ./splitmany.bin \
+    >"$tmp/actual.out" 2>"$tmp/cpu.err"; } \
+    2>"$tmp/cpu.time" || status=$?
+cpu=$(awk 'NF == 2 && $1 ~ /^[0-9]+\.[0-9]+$/ && $2 ~ /^[0-9]+\.[0-9]+$/ \
+           { print $1 + $2 }' "$tmp/cpu.time")
+if [[ $status != 0 || -z $cpu ]]; then
+    echo "FAIL native split runtime status $status (CPU '${cpu:-unparsed}')"
+    cat "$tmp/cpu.err"
+    exit 1
+fi
+if ! awk -v cpu="$cpu" 'BEGIN { exit !(cpu < 3) }'; then
+    echo "FAIL native split runtime took ${cpu}s CPU, budget 3s"
+    exit 1
+fi
+printf '10800020\n' | cmp - "$tmp/actual.out"
+echo "PASS native split runtime is not quadratic (${cpu}s CPU, budget 3s)"
 # read_file matches the C backend at any size and on failure:
 # a 3 MiB file (past the old 2 MiB native cap) reads whole,
 # a missing path and /dev/stdout are "cannot open <path>"
