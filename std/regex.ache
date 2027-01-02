@@ -669,6 +669,13 @@ fn regex_p_repeat() -> int {
     if next == 42 || next == 43 || next == 63 {
         return regex_p_fail(regex_p_pos, "multiple repeat")
     }
+    if next == 123 {
+        let save = regex_p_pos
+        if regex_p_counted() == 1 {
+            return regex_p_fail(save, "multiple repeat")
+        }
+        regex_p_pos = save
+    }
     if kind == 12 {
         return regex_node(12, atom, rmin, rmax, lazy)
     }
@@ -1045,7 +1052,8 @@ fn regex_add_thread(list: int, pc: int, pos: int, caps: int) {
         } else if op == 10 {
             let boundary = regex_word_at(pos - 1) !=
                 regex_word_at(pos)
-            if boundary != (regex_ia[cur_pc] == 1) {
+            if regex_vm_len > 0 &&
+                    boundary != (regex_ia[cur_pc] == 1) {
                 push(regex_stk_pc, cur_pc + 1)
                 push(regex_stk_caps, cur_caps)
             }
@@ -1379,8 +1387,56 @@ fn regex_expand(repl: string) -> string {
     return join(parts, "")
 }
 
+fn regex_validate_repl(repl: string) {
+    // Same checks regex_expand makes, without needing a match:
+    // a malformed template traps even when nothing matches.
+    let mut i = 0
+    while i < len(repl) {
+        if byte_at(repl, i) != 92 {
+            i = i + 1
+            continue
+        }
+        if i + 1 >= len(repl) {
+            regex_trap("regex: trailing backslash in replacement")
+        }
+        let e = byte_at(repl, i + 1)
+        if e >= 49 && e <= 57 {
+            if e - 48 > regex_ngroups {
+                regex_trap("regex: replacement group out of range")
+            }
+            i = i + 2
+        } else if e == 103 {
+            if i + 2 >= len(repl) || byte_at(repl, i + 2) != 60 {
+                regex_trap("regex: malformed \\g in replacement")
+            }
+            let mut j = i + 3
+            let mut g = 0
+            let mut digits = 0
+            while j < len(repl) &&
+                    regex_is_digit(byte_at(repl, j)) {
+                g = g * 10 + byte_at(repl, j) - 48
+                digits = digits + 1
+                j = j + 1
+            }
+            if digits == 0 || j >= len(repl) ||
+                    byte_at(repl, j) != 62 {
+                regex_trap("regex: malformed \\g in replacement")
+            }
+            if g > regex_ngroups {
+                regex_trap("regex: replacement group out of range")
+            }
+            i = j + 1
+        } else if e == 92 || e == 110 || e == 116 || e == 114 {
+            i = i + 2
+        } else {
+            regex_trap("regex: bad escape in replacement")
+        }
+    }
+}
+
 fn regex_replace_n(s: string, repl: string, limit: int) -> string {
     regex_need_compiled()
+    regex_validate_repl(repl)
     regex_sub_count = 0
     let mut parts = split("", ",")
     let mut pos = 0
