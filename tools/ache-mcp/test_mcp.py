@@ -2050,9 +2050,9 @@ def main():
     # must trap, not print inf.
     r = tool("convert_library", {"language": "python", "code":
              "def f(x: float) -> float:\n"
-             "    return x ** 2\n"
+             "    return x ** 8\n"
              "if __name__ == \"__main__\":\n"
-             "    print(f(1e308))\n"})
+             "    print(f(f(f(100.0))))\n"})
     assert r["ok"], r
     ran = tool("run_ache", {"code": r["ache_code"]})
     assert ran["rc"] != 0, ran
