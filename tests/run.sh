@@ -14157,7 +14157,9 @@ start=$(date +%s%N)
 "$T/ache-self" build "$T/ache-self.ache" -o "$T/ache-self2"
 end=$(date +%s%N)
 case "$start" in
-    *N) echo "SKIP cold self-compile timing (date +%N unavailable)" ;;
+    *N)
+        echo "SKIP cold self-compile timing (date +%N unavailable)"
+        ;;
     *)
         ms=$(( (end - start) / 1000000 ))
         [ "$ms" -lt 10000 ] || { echo "FAIL cold self-compile ${ms}ms >= 10s"; exit 1; }

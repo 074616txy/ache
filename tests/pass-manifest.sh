@@ -23,6 +23,24 @@
 # write_file/append_file/write_bytes statement in an
 # .ache wrapper fails too: an unchecked fixture write
 # leaves stale input in place for the checks that follow.
+# Each listed PASS line must occur exactly once in its
+# source: a second copy printed unconditionally would
+# keep the runtime check green after the group's own
+# checks were deleted. SKIP lines are inventoried the
+# same way (skip entries plus conditional SKIP prefixes):
+# a stray SKIP echo could otherwise satisfy a conditional
+# group whose checks were stubbed out, and deleting a
+# sub-check's SKIP line would shrink coverage silently.
+# Shell sources are read with heredoc bodies removed, so
+# a PASS, SKIP or corpus line inside a fixture heredoc
+# counts for nothing. The manifest's hash is pinned by
+# the static check and re-verified at runtime, so a
+# mid-run write that shrinks the manifest cannot turn
+# the runtime check green. A PASS/SKIP echo ending in a
+# line continuation fails too: the pipe or redirection
+# it hides on the next line is exactly what the ban
+# above exists to catch, and without /proc the echo
+# override cannot tell the line never reached stdout.
 
 # Identity of the suite's stdout when this file is
 # sourced. The echo override records a PASS/SKIP line
@@ -85,6 +103,60 @@ _pm_present() {
         END { exit !found }' "$1"
 }
 
+# Hash of the manifest as the static check saw it. The
+# runtime check re-reads the file, so without this pin a
+# write during the run (a buggy fixture, a stray redirect)
+# could delete the very lines the runtime check is about
+# to require. Empty when runtime runs without static.
+_PASS_MANIFEST_HASH=
+_pm_hash() {
+    if command -v sha256sum > /dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    elif command -v shasum > /dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    else
+        cksum "$1" | awk '{print $1 "-" $2}'
+    fi
+}
+
+# Print a shell source with heredoc bodies removed. A
+# fixture heredoc is data the suite writes, not code it
+# runs: a PASS echo, SKIP echo or corpus call spelled
+# inside one must not satisfy the checks below. Delimiters
+# in these wrappers are uppercase words (EOF, PYEOF);
+# requiring that shape keeps shift expressions in fixture
+# strings (1 << bits) from opening a phantom heredoc.
+_pm_strip_heredocs() {
+    awk '
+        heredoc != "" {
+            line = $0
+            sub(/^[ \t]+/, "", line)
+            if (line == heredoc) heredoc = ""
+            next
+        }
+        {
+            print
+            if (match($0, /<<-?'"'"'?[A-Z][A-Z0-9_]*'"'"'?/)) {
+                d = substr($0, RSTART, RLENGTH)
+                gsub(/<<-?|'"'"'/, "", d)
+                heredoc = d
+            }
+        }' "$1"
+}
+
+# _pm_src <root> <tmp> <file>: the path static lookups read
+# for <file> -- the heredoc-stripped copy for shell wrappers,
+# the file itself otherwise.
+_pm_src() {
+    case "$3" in
+        tests/run.sh|tests/native.sh)
+            printf '%s/%s\n' "$2" \
+                "$(printf '%s' "$3" | tr / _)" ;;
+        *)
+            printf '%s/%s\n' "$1" "$3" ;;
+    esac
+}
+
 # pass_manifest_static <repo-root>
 pass_manifest_static() {
     _pm_root=$1
@@ -94,6 +166,18 @@ pass_manifest_static() {
         builtin echo "FAIL pass manifest missing: $_pm_manifest"
         return 1
     fi
+    _PASS_MANIFEST_HASH=$(_pm_hash "$_pm_manifest")
+    # Filtered copies of the shell wrappers, heredoc bodies
+    # removed, so every lookup below reads code, not fixture
+    # data. _pm_src names the file to read for a wrapper.
+    _pm_tmp=$(mktemp -d "${TMPDIR:-/tmp}/ache-manifest.XXXXXXXX") || {
+        builtin echo "FAIL pass manifest: cannot create scratch dir"
+        return 1
+    }
+    for _pm_file in tests/run.sh tests/native.sh; do
+        _pm_strip_heredocs "$_pm_root/$_pm_file" \
+            > "$_pm_tmp/$(printf '%s' "$_pm_file" | tr / _)"
+    done
     # The || clause keeps a final line with no trailing
     # newline from being silently skipped by read.
     while IFS="$(printf '\t')" read -r _pm_kind _pm_file _pm_a _pm_b \
@@ -109,17 +193,80 @@ pass_manifest_static() {
                     *)
                         _pm_needle="^[[:space:]]*echo \"$_pm_esc" ;;
                 esac
-                if ! grep -Eq -- "$_pm_needle" "$_pm_root/$_pm_file"; then
+                _pm_src_file=$(_pm_src "$_pm_root" "$_pm_tmp" \
+                    "$_pm_file")
+                _pm_n=$(grep -cE -- "$_pm_needle" \
+                    "$_pm_src_file" || true)
+                if [ "$_pm_n" -eq 0 ]; then
                     builtin echo "FAIL pass manifest: '$_pm_a' no longer in $_pm_file (group deleted? update tests/pass-manifest.txt in the same commit)"
                     _pm_fail=1
+                elif [ "$_pm_n" -ne 1 ]; then
+                    builtin echo "FAIL pass manifest: '$_pm_a' occurs $_pm_n times in $_pm_file, want exactly once (a second copy would stay green after the group is deleted)"
+                    _pm_fail=1
                 fi
-                if [ "$_pm_kind" = conditional ] && [ -z "${_pm_b:-}" ]; then
-                    builtin echo "FAIL pass manifest: conditional '$_pm_a' lists no SKIP prefix"
+                if [ "$_pm_kind" = conditional ]; then
+                    if [ -z "${_pm_b:-}" ]; then
+                        builtin echo "FAIL pass manifest: conditional '$_pm_a' lists no SKIP prefix"
+                        _pm_fail=1
+                    fi
+                    # In a shell wrapper each listed SKIP
+                    # prefix must be spelled by exactly one
+                    # echo: deleting the SKIP branch would
+                    # otherwise only fail on a host missing
+                    # the tool, and a second copy printed
+                    # unconditionally would forge the skip
+                    # for a stubbed group. Two skip reasons
+                    # list two prefixes. (.ache wrappers
+                    # build SKIP lines dynamically; the
+                    # runtime check covers those.)
+                    case "$_pm_file" in
+                        *.sh)
+                            _pm_rest=${_pm_b:-}
+                            while [ -n "$_pm_rest" ]; do
+                                case "$_pm_rest" in
+                                    *'|'*)
+                                        _pm_skip=${_pm_rest%%'|'*}
+                                        _pm_rest=${_pm_rest#*'|'}
+                                        ;;
+                                    *)
+                                        _pm_skip=$_pm_rest
+                                        _pm_rest=
+                                        ;;
+                                esac
+                                _pm_esc=$(printf '%s' "$_pm_skip" \
+                                    | sed -E 's/[][\\.^$*+?(){}|]/\\&/g')
+                                _pm_n=$(grep -cE -- \
+                                    "^[[:space:]]*echo \"$_pm_esc" \
+                                    "$_pm_src_file" || true)
+                                if [ -n "$_pm_skip" ] && \
+                                   [ "$_pm_n" -ne 1 ]; then
+                                    builtin echo "FAIL pass manifest: SKIP prefix '$_pm_skip' for '$_pm_a' occurs $_pm_n times in $_pm_file, want exactly once (SKIP branch deleted, or a copy added?)"
+                                    _pm_fail=1
+                                fi
+                            done
+                            ;;
+                    esac
+                fi
+                ;;
+            skip)
+                # A SKIP line with no PASS counterpart (a
+                # sub-check, an unconditional skip): pin its
+                # exact occurrence count so deleting it, or
+                # adding a copy, fails here.
+                _pm_esc=$(printf '%s' "$_pm_b" \
+                    | sed -E 's/[][\\.^$*+?(){}|]/\\&/g')
+                _pm_n=$(grep -cE -- \
+                    "^[[:space:]]*(echo|print\(|pass\() ?\"$_pm_esc" \
+                    "$(_pm_src "$_pm_root" "$_pm_tmp" "$_pm_file")" \
+                    || true)
+                if [ "$_pm_n" != "$_pm_a" ]; then
+                    builtin echo "FAIL pass manifest: SKIP line '$_pm_b' occurs $_pm_n times in $_pm_file, manifest says $_pm_a (update tests/pass-manifest.txt in the same commit)"
                     _pm_fail=1
                 fi
                 ;;
             count)
-                _pm_got=$(grep -E -- "$_pm_b" "$_pm_root/$_pm_file" \
+                _pm_got=$(grep -E -- "$_pm_b" \
+                    "$(_pm_src "$_pm_root" "$_pm_tmp" "$_pm_file")" \
                     | grep -cvE '^[[:space:]]*(//|#)|^[[:space:]]*fn ' \
                     || true)
                 if [ "$_pm_got" != "$_pm_a" ]; then
@@ -141,18 +288,27 @@ pass_manifest_static() {
     for _pm_file in tests/run.sh tests/native.sh \
             tests/run.ache tests/native.ache \
             tests/platform-real.ache; do
+        _pm_src_file=$(_pm_src "$_pm_root" "$_pm_tmp" "$_pm_file")
         _pm_found=$(grep -hoE '^[[:space:]]*(echo|print\(|pass\() ?"(PASS|ALL) [^"]*' \
-            "$_pm_root/$_pm_file" \
+            "$_pm_src_file" \
             | sed -E 's/^[[:space:]]*(echo|print\(|pass\() ?"//; s/\$.*//; s/ +$//' \
             | sort -u)
         case "$_pm_file" in
             *.sh)
                 _pm_redir=$(grep -nE \
                     '^[[:space:]]*echo "(PASS|ALL|SKIP) [^"]*".*[>|]' \
-                    "$_pm_root/$_pm_file" || true)
+                    "$_pm_src_file" || true)
                 if [ -n "$_pm_redir" ]; then
                     builtin echo "FAIL pass manifest: PASS/SKIP echo with redirection or pipe in $_pm_file (PASS/SKIP lines must reach stdout):"
                     printf '%s\n' "$_pm_redir"
+                    _pm_fail=1
+                fi
+                _pm_cont=$(grep -nE \
+                    '^[[:space:]]*echo "(PASS|ALL|SKIP) .*\\$' \
+                    "$_pm_src_file" || true)
+                if [ -n "$_pm_cont" ]; then
+                    builtin echo "FAIL pass manifest: PASS/SKIP echo with line continuation in $_pm_file (a pipe or redirection could hide on the next line):"
+                    printf '%s\n' "$_pm_cont"
                     _pm_fail=1
                 fi
                 ;;
@@ -176,7 +332,48 @@ pass_manifest_static() {
                  <(printf '%s\n' "$_pm_found") || true
             _pm_fail=1
         fi
+        # SKIP inventory, reverse direction: every SKIP line
+        # spelled in the source must be covered by a listed
+        # prefix (a conditional SKIP prefix or a skip entry)
+        # at a word boundary. An unlisted SKIP echo is how a
+        # stubbed conditional group would forge its skip.
+        _pm_skip_prefixes=$(awk -F '\t' -v f="$_pm_file" '
+            $2 == f && $1 == "conditional" {
+                n = split($4, parts, "|")
+                for (i = 1; i <= n; i++) print parts[i]
+            }
+            $2 == f && $1 == "skip" { print $4 }' \
+            "$_pm_manifest")
+        _pm_skip_found=$(grep -hoE \
+            '^[[:space:]]*(echo|print\(|pass\() ?"SKIP [^"]*' \
+            "$_pm_src_file" \
+            | sed -E 's/^[[:space:]]*(echo|print\(|pass\() ?"//; s/\$.*//; s/ +$//' \
+            | sort -u)
+        if [ -n "$_pm_skip_found" ]; then
+            while IFS= read -r _pm_line; do
+                _pm_covered=0
+                while IFS= read -r _pm_prefix; do
+                    case "$_pm_line" in
+                        "$_pm_prefix"|"$_pm_prefix"[!A-Za-z0-9_-]*)
+                            _pm_covered=1 ;;
+                    esac
+                done <<EOF
+$_pm_skip_prefixes
+EOF
+                if [ "$_pm_covered" -eq 0 ]; then
+                    builtin echo "FAIL pass manifest: unlisted SKIP line '$_pm_line' in $_pm_file (list it in tests/pass-manifest.txt in the same commit)"
+                    _pm_fail=1
+                fi
+            done <<EOF
+$_pm_skip_found
+EOF
+        fi
     done
+    rm -rf -- "$_pm_tmp"
+    if [ "$(_pm_hash "$_pm_manifest")" != "$_PASS_MANIFEST_HASH" ]; then
+        builtin echo "FAIL pass manifest: tests/pass-manifest.txt changed during the static check"
+        _pm_fail=1
+    fi
     [ "$_pm_fail" -eq 0 ] || return 1
     builtin echo "PASS pass manifest static check"
 }
@@ -194,6 +391,12 @@ pass_manifest_runtime() {
     _pm_want_file=$2
     _pm_log=$3
     _pm_fail=0
+    if [ -n "${_PASS_MANIFEST_HASH:-}" ] && \
+       [ "$(_pm_hash "$_pm_root/tests/pass-manifest.txt")" \
+         != "$_PASS_MANIFEST_HASH" ]; then
+        builtin echo "FAIL pass manifest: tests/pass-manifest.txt changed since the static check (a mid-run write must not shrink the required lines)"
+        return 1
+    fi
     while IFS="$(printf '\t')" read -r _pm_kind _pm_file _pm_a _pm_b \
             || [ -n "${_pm_kind:-}" ]; do
         if [ "$_pm_file" = "$_pm_want_file" ]; then

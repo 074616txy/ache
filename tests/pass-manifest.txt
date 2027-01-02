@@ -18,6 +18,10 @@
 #                       runtime the PASS or one SKIP must
 #                       actually print>
 #   count       <file> <expected lines> <grep -E pattern>
+#   skip        <file> <expected occurrences> <SKIP line
+#                       prefix with no PASS counterpart: a
+#                       sub-check or unconditional skip,
+#                       pinned so deleting it fails too>
 conditional	tests/run.sh	PASS format constants	SKIP format constants
 conditional	tests/run.sh	PASS differential fuzz	SKIP differential fuzz
 conditional	tests/run.sh	PASS read_line tty EOF cleared	SKIP read_line tty
@@ -60,7 +64,7 @@ conditional	tests/run.sh	PASS mcp server	SKIP mcp server
 pass	tests/run.sh	PASS compiler size
 conditional	tests/run.sh	PASS cold self-compile	SKIP cold self-compile
 pass	tests/run.sh	ALL TESTS PASS
-conditional	tests/native.sh	PASS z3 proof	SKIP z3 proof
+conditional	tests/native.sh	PASS z3 proof	SKIP z3 proof: python3 not found|SKIP z3 proof (libz3 not found)
 conditional	tests/native.sh	PASS native differential fuzz	SKIP native differential fuzz
 pass	tests/native.sh	PASS native fixed point: three identical generations
 pass	tests/native.sh	PASS native struct probes against stage0 reference
@@ -304,6 +308,17 @@ conditional	tests/platform-real.ache	PASS macos-arm64 ad-hoc signature verifies	
 conditional	tests/platform-real.ache	PASS platform-real execution (proc_run PATH, exit, env, redirect, timeout)	SKIP windows-x86_64 execution|SKIP platform-real: no requested target
 conditional	tests/platform-real.ache	PASS platform-real execution (arg/arg_count via proc_run round trip)	SKIP windows-x86_64 execution|SKIP platform-real: no requested target
 pass	tests/platform-real.ache	PASS tests/platform-real.ache checks
+skip	tests/run.sh	1	SKIP win objdump
+skip	tests/run.sh	1	SKIP mac objdump
+skip	tests/run.sh	1	SKIP linux objdump
+skip	tests/run.sh	1	SKIP riscv objdump
+skip	tests/run.sh	1	SKIP freebsd objdump
+skip	tests/run.sh	1	SKIP android objdump
+skip	tests/run.sh	1	SKIP android execution
+skip	tests/run.sh	1	SKIP native suite
+skip	tests/run.sh	1	SKIP sanitizer
+skip	tests/native.sh	1	SKIP native: Linux x86-64 required
+skip	tests/platform-real.ache	3	SKIP
 count	tests/run.ache	396	^[[:space:]]*add_reject\(
 count	tests/run.ache	34	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )?check_diff_source\(
 count	tests/run.ache	22	^[[:space:]]*expect_seed\(
