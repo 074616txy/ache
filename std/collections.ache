@@ -6,7 +6,7 @@
 // put its contents above your own code in one .ache file. It defines
 // no main of its own. The deque_, heap_, dsu_, lru_ and bitset_
 // prefixes are reserved by this file, along with collections_reset
-// and the HeapEntry and LruResult structs.
+// and the HeapEntry, LruResult and LruEntries structs.
 //
 // Arrays cannot be parameters or return values in Ache today, so
 // every collection here is a bare int handle into a global arena,
@@ -82,8 +82,12 @@
 //   lru_peek / lru_has look without promoting or counting,
 //   lru_remove, lru_clear (keeps capacity, zeroes stats),
 //   lru_len, lru_capacity, lru_hits, lru_misses, lru_evictions,
-//   and lru_key_at / lru_value_at in LRU-to-MRU order for tests
-//   and dumps. get/peek return an LruResult {found, value}
+//   and lru_entries / lru_key_at / lru_value_at in LRU-to-MRU
+//   order for tests and dumps. lru_entries is the linear way to
+//   walk the whole cache (one pass, parallel keys/values
+//   arrays); indexing with key_at/value_at instead walks from
+//   the LRU end per call, so a full dump that way is quadratic.
+//   get/peek return an LruResult {found, value}
 //   because every int is a legitimate value. This is a manual
 //   cache: there are no function values to decorate, so a miss
 //   never computes or inserts by itself. get/put/remove are O(1)
@@ -129,6 +133,7 @@
 //   probes check range and kind, nothing more.
 // - Snapshot-style reads (lru_key_at in a loop, bitset_to_string)
 //   are O(n) or worse; do not call them per element in a hot loop.
+//   Walk a whole cache with lru_entries instead.
 //
 // Errors: programmer errors trap like a builtin trap -- a message
 // on stderr and exit 1, uncatchable. That covers popping or
@@ -1375,6 +1380,11 @@ struct LruResult {
     value: int
 }
 
+struct LruEntries {
+    keys: [string],
+    values: [int]
+}
+
 let mut lru_cap = [0]
 let mut lru_size = [0]
 let mut lru_head = [-1]
@@ -1674,6 +1684,23 @@ fn lru_value_at(h: int, i: int) -> int {
         return 0
     }
     return lru_slot_val[slot]
+}
+
+// Every entry in LRU-to-MRU order as parallel arrays, one pass
+// over the list. This is the linear dump; key_at/value_at in a
+// loop rewalks from the head per index and is quadratic.
+fn lru_entries(h: int) -> LruEntries {
+    lru_check(h)
+    let mut keys = split("", ",")
+    let mut values = [0]
+    truncate(values, 0)
+    let mut slot = lru_head[h]
+    while slot >= 0 {
+        push(keys, lru_slot_key[slot])
+        push(values, lru_slot_val[slot])
+        slot = lru_slot_next[slot]
+    }
+    return LruEntries(keys, values)
 }
 
 // ----------------------------------------------------------------

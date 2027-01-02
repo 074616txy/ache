@@ -8399,9 +8399,10 @@ fn snap_deque_str(d: int) -> string {
 
 fn snap_lru(c: int) -> string {
     let mut parts = split("", ",")
+    let e = lru_entries(c)
     let mut i = 0
-    while i < lru_len(c) {
-        push(parts, lru_key_at(c, i) + "=" + str(lru_value_at(c, i)))
+    while i < len(e.keys) {
+        push(parts, e.keys[i] + "=" + str(e.values[i]))
         i += 1
     }
     return "[" + join(parts, " ") + "] h=" + str(lru_hits(c)) +
@@ -8942,6 +8943,49 @@ EOF
 $TO "$T/ache-collectionsoracle" "$T/ache-collections-driver" "$T" \
     || { echo "FAIL collections differential"; exit 1; }
 echo "PASS collections differential"
+# Dumping a whole cache goes through lru_entries, one pass.
+# Indexing with key_at/value_at instead rewalks from the LRU
+# end per call (and twice per entry): quadratic in cache size.
+cat std/collections.ache > "$T/ache-lru-many.ache"
+cat >> "$T/ache-lru-many.ache" <<'LRUMANY'
+
+fn main() {
+    let empty = lru_new(-1)
+    print(len(lru_entries(empty).keys))
+    let c = lru_new(3)
+    lru_put(c, "a", 1)
+    lru_put(c, "b", 2)
+    lru_put(c, "c", 3)
+    lru_get(c, "a")
+    let e = lru_entries(c)
+    print(len(e.keys))
+    print(e.keys[0] + "=" + str(e.values[0]))
+    print(e.keys[2] + "=" + str(e.values[2]))
+    let big = lru_new(-1)
+    let mut i = 0
+    while i < 20000 {
+        lru_put(big, "k" + str(i), i)
+        i += 1
+    }
+    let all = lru_entries(big)
+    let mut total = 0
+    let mut j = 0
+    while j < len(all.keys) {
+        total += all.values[j]
+        j += 1
+    }
+    print(len(all.keys))
+    print(all.keys[19999] + "=" + str(all.values[19999]))
+    print(total)
+}
+LRUMANY
+"$SEED" build "$T/ache-lru-many.ache" -o "$T/ache-lru-many"
+"$T/ache-lru-many" > "$T/ache-lru-many.out" \
+    || { echo "FAIL lru many run"; exit 1; }
+printf '0\n3\nb=2\na=1\n20000\nk19999=19999\n199990000\n' \
+    > "$T/ache-lru-many.want"
+diff "$T/ache-lru-many.want" "$T/ache-lru-many.out" \
+    || { echo "FAIL lru many output"; exit 1; }
 # std/encoding.ache is pure Ache with no main of its own; use is
 # by concatenation, so the driver below is the library plus a main
 # taking a mode and one argument. Byte-string inputs travel as hex
