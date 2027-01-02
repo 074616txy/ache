@@ -14,13 +14,35 @@
 // split(result, "\n").
 //
 // Byte semantics, like the builtins: strings are NUL-free byte
-// strings, widths and lengths are bytes, no UTF-8 validation is
-// done, and case folding is ASCII only. A CJK character is three
-// bytes here, not two columns; nothing in this file knows display
-// width. The one UTF-8 courtesy is in text_wrap: a hard cut never
-// splits a multi-byte sequence, backing off over continuation
-// bytes instead, so wrapped output stays valid where the input
-// was.
+// strings, widths and lengths are bytes, and case folding is
+// ASCII only. A string is not guaranteed valid UTF-8: chr(200),
+// from_bytes([255]) and a slice through a multi-byte sequence
+// all produce invalid bytes without trapping, and only NUL is
+// excluded (chr(0) and from_bytes with a 0 trap). A CJK
+// character is three bytes here, not two columns; nothing in
+// this file knows display width. The one UTF-8 courtesy in the
+// byte functions is in text_wrap: a hard cut never splits a
+// multi-byte sequence, backing off over continuation bytes
+// instead, so wrapped output stays valid where the input was.
+//
+// The text_utf8_* functions are the strict layer on top, for
+// code that needs real text: text_utf8_valid and
+// text_utf8_count check and count codepoints (strict RFC 3629:
+// overlong forms, UTF-16 surrogates, codepoints above U+10FFFF,
+// stray continuation bytes and truncated sequences are all
+// invalid, matching std/encoding.ache's enc_utf8_*),
+// text_utf8_boundary tests a byte offset, text_utf8_slice cuts
+// by codepoint index, text_utf8_byte_slice cuts by byte index
+// but refuses to split a sequence, and text_utf8_truncate
+// keeps the longest whole-codepoint prefix within a byte
+// budget. The cutting functions validate the whole input and
+// trap on invalid UTF-8 rather than guessing, so valid input
+// always yields valid output; validate first with
+// text_utf8_valid when the input is untrusted and a trap is not
+// acceptable. Indices follow the slice builtin: half-open, no
+// negative indices, no clamping, out of range traps. Codepoints
+// are the unit, not grapheme clusters: a flag or a combining
+// sequence can still be cut between its codepoints.
 //
 // Semantics follow Python where a reference exists, quirks
 // included, with the divergences listed under Limits:
@@ -69,7 +91,11 @@
 // Errors: programmer errors trap like builtin traps, a message on
 // stderr and exit 1, uncatchable. text_wrap with width below 1
 // and text_pad_center with an empty pad when padding is actually
-// needed are the two cases. Everything else always succeeds.
+// needed are the byte-layer cases; the text_utf8_* cutting
+// functions trap on invalid UTF-8 and on out-of-range or
+// sequence-splitting indices. text_utf8_valid,
+// text_utf8_count (which returns -1 on invalid input) and
+// text_utf8_boundary never trap.
 
 fn text_trap(message: string) -> string {
     eprint(message)
@@ -276,4 +302,188 @@ fn text_count_overlapping(s: string, sub: string) -> int {
         pos = hit + 1
     }
     return total
+}
+
+// Width in bytes of the strictly valid UTF-8 sequence starting
+// at byte offset i, or -1 when there is none: a stray
+// continuation byte, an overlong start (192, 193), a start above
+// 244, a second byte outside the range its start byte allows
+// (overlong, surrogate, or past U+10FFFF), a missing
+// continuation byte, or a sequence truncated by the end of s.
+// Unlike text_seq_len above, which is lenient so text_wrap can
+// cut arbitrary bytes, this never guesses a width for invalid
+// input.
+fn text_utf8_step(s: string, i: int) -> int {
+    let n = len(s)
+    if i < 0 || i >= n {
+        return -1
+    }
+    let b0 = byte_at(s, i)
+    if b0 < 128 {
+        return 1
+    }
+    let mut width = 0
+    let mut lo2 = 128
+    let mut hi2 = 191
+    if b0 >= 194 && b0 <= 223 {
+        width = 2
+    } else if b0 >= 224 && b0 <= 239 {
+        width = 3
+        if b0 == 224 {
+            lo2 = 160
+        }
+        if b0 == 237 {
+            hi2 = 159
+        }
+    } else if b0 >= 240 && b0 <= 244 {
+        width = 4
+        if b0 == 240 {
+            lo2 = 144
+        }
+        if b0 == 244 {
+            hi2 = 143
+        }
+    } else {
+        return -1
+    }
+    if i + width > n {
+        return -1
+    }
+    let b1 = byte_at(s, i + 1)
+    if b1 < lo2 || b1 > hi2 {
+        return -1
+    }
+    let mut j = 2
+    while j < width {
+        let bj = byte_at(s, i + j)
+        if bj < 128 || bj > 191 {
+            return -1
+        }
+        j += 1
+    }
+    return width
+}
+
+fn text_utf8_valid(s: string) -> bool {
+    let mut i = 0
+    while i < len(s) {
+        let step = text_utf8_step(s, i)
+        if step < 0 {
+            return false
+        }
+        i += step
+    }
+    return true
+}
+
+// Codepoints in s, or -1 when s is not valid UTF-8.
+fn text_utf8_count(s: string) -> int {
+    let mut i = 0
+    let mut total = 0
+    while i < len(s) {
+        let step = text_utf8_step(s, i)
+        if step < 0 {
+            return -1
+        }
+        i += step
+        total += 1
+    }
+    return total
+}
+
+// True when byte offset i falls between codepoints of a valid
+// prefix of s; 0 and len(s) count when s is valid that far.
+// False for out-of-range offsets and when invalid bytes come
+// before i, so a true result means slice(s, 0, i) is valid.
+fn text_utf8_boundary(s: string, i: int) -> bool {
+    if i < 0 || i > len(s) {
+        return false
+    }
+    let mut at = 0
+    while at < i {
+        let step = text_utf8_step(s, at)
+        if step < 0 {
+            return false
+        }
+        at += step
+    }
+    return at == i
+}
+
+// The codepoints of s in the half-open range [lo, hi), the
+// safe counterpart of slice: it never splits a sequence.
+// Traps when s is not valid UTF-8 or the range is out of
+// bounds, like the slice builtin traps on byte ranges.
+fn text_utf8_slice(s: string, lo: int, hi: int) -> string {
+    if lo < 0 || hi < lo {
+        return text_trap("text_utf8_slice: out of bounds")
+    }
+    let mut i = 0
+    let mut cp = 0
+    let mut start = -1
+    let mut stop = -1
+    while i < len(s) {
+        if cp == lo {
+            start = i
+        }
+        if cp == hi {
+            stop = i
+        }
+        let step = text_utf8_step(s, i)
+        if step < 0 {
+            return text_trap("text_utf8_slice: invalid UTF-8")
+        }
+        i += step
+        cp += 1
+    }
+    if cp == lo {
+        start = i
+    }
+    if cp == hi {
+        stop = i
+    }
+    if start < 0 || stop < 0 {
+        return text_trap("text_utf8_slice: out of bounds")
+    }
+    return slice(s, start, stop)
+}
+
+// slice(s, lo, hi) by byte index, but trapping instead of
+// splitting a sequence: both offsets must be codepoint
+// boundaries and s must be valid UTF-8 throughout.
+fn text_utf8_byte_slice(s: string, lo: int, hi: int) -> string {
+    if lo < 0 || hi < lo || hi > len(s) {
+        return text_trap("text_utf8_byte_slice: out of bounds")
+    }
+    if !text_utf8_valid(s) {
+        return text_trap("text_utf8_byte_slice: invalid UTF-8")
+    }
+    if !text_utf8_boundary(s, lo) ||
+            !text_utf8_boundary(s, hi) {
+        return text_trap(
+            "text_utf8_byte_slice: splits a UTF-8 sequence")
+    }
+    return slice(s, lo, hi)
+}
+
+// Longest prefix of s within max_bytes bytes that does not
+// split a sequence; s itself when it fits. Traps on invalid
+// UTF-8 or a negative budget.
+fn text_utf8_truncate(s: string, max_bytes: int) -> string {
+    if max_bytes < 0 {
+        return text_trap("text_utf8_truncate: negative budget")
+    }
+    let mut i = 0
+    let mut cut = 0
+    while i < len(s) {
+        let step = text_utf8_step(s, i)
+        if step < 0 {
+            return text_trap("text_utf8_truncate: invalid UTF-8")
+        }
+        i += step
+        if i <= max_bytes {
+            cut = i
+        }
+    }
+    return slice(s, 0, cut)
 }

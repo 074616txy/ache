@@ -7513,6 +7513,32 @@ fn main() -> int {
         print(text_count_overlapping(input, arg(2)))
         return 0
     }
+    if mode == "utf8valid" {
+        print(text_utf8_valid(input))
+        return 0
+    }
+    if mode == "utf8count" {
+        print(text_utf8_count(input))
+        return 0
+    }
+    if mode == "utf8slice" {
+        print(text_utf8_slice(input, parse_int(arg(2)),
+            parse_int(arg(3))))
+        return 0
+    }
+    if mode == "utf8byteslice" {
+        print(text_utf8_byte_slice(input, parse_int(arg(2)),
+            parse_int(arg(3))))
+        return 0
+    }
+    if mode == "utf8truncate" {
+        print(text_utf8_truncate(input, parse_int(arg(2))))
+        return 0
+    }
+    if mode == "utf8boundary" {
+        print(text_utf8_boundary(input, parse_int(arg(2))))
+        return 0
+    }
     return 2
 }
 EOF

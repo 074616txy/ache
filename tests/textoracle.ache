@@ -200,6 +200,52 @@ fn cases0() {
     run_case(["wrap", "0"], "hello", "", 1)
     run_case(["wrap", "-1"], "hello", "", 1)
     run_case(["center", "5", ""], "hi", "", 1)
+    // Strict UTF-8 layer: valid inputs cut on codepoint
+    // boundaries only; invalid inputs (overlong, surrogate,
+    // past U+10FFFF, stray continuation, truncated) are
+    // reported by valid/count and trap the cutting functions
+    // instead of producing more invalid bytes.
+    run_case(["utf8valid"], "aé中b", "1\n", 0)
+    run_case(["utf8valid"], "", "1\n", 0)
+    run_case(["utf8valid"], chr(200), "0\n", 0)
+    run_case(["utf8valid"], chr(192) + chr(175), "0\n", 0)
+    run_case(["utf8valid"], chr(237) + chr(160) + chr(128),
+        "0\n", 0)
+    run_case(["utf8valid"], chr(244) + chr(144) + chr(128) +
+        chr(128), "0\n", 0)
+    run_case(["utf8valid"], chr(240) + chr(159) + chr(142) +
+        chr(158), "1\n", 0)
+    run_case(["utf8valid"], "a" + chr(169), "0\n", 0)
+    run_case(["utf8valid"], chr(228) + chr(184), "0\n", 0)
+    run_case(["utf8count"], "aé中b", "4\n", 0)
+    run_case(["utf8count"], "", "0\n", 0)
+    run_case(["utf8count"], chr(255), "-1\n", 0)
+    run_case(["utf8slice", "1", "3"], "aé中b", "é中\n", 0)
+    run_case(["utf8slice", "0", "4"], "aé中b", "aé中b\n", 0)
+    run_case(["utf8slice", "4", "4"], "aé中b", "\n", 0)
+    run_case(["utf8slice", "0", "0"], "", "\n", 0)
+    run_case(["utf8slice", "0", "5"], "aé中b", "", 1)
+    run_case(["utf8slice", "3", "2"], "aé中b", "", 1)
+    run_case(["utf8slice", "-1", "2"], "aé中b", "", 1)
+    run_case(["utf8slice", "0", "1"], chr(200), "", 1)
+    run_case(["utf8byteslice", "1", "6"], "aé中b", "é中\n", 0)
+    run_case(["utf8byteslice", "0", "2"], "aé中b", "", 1)
+    run_case(["utf8byteslice", "2", "3"], "aé中b", "", 1)
+    run_case(["utf8byteslice", "0", "8"], "aé中b", "", 1)
+    run_case(["utf8byteslice", "0", "1"], chr(200), "", 1)
+    run_case(["utf8truncate", "5"], "aé中b", "aé\n", 0)
+    run_case(["utf8truncate", "6"], "aé中b", "aé中\n", 0)
+    run_case(["utf8truncate", "0"], "aé中b", "\n", 0)
+    run_case(["utf8truncate", "99"], "aé中b", "aé中b\n", 0)
+    run_case(["utf8truncate", "-1"], "aé中b", "", 1)
+    run_case(["utf8truncate", "5"], chr(200), "", 1)
+    run_case(["utf8boundary", "0"], "aé中b", "1\n", 0)
+    run_case(["utf8boundary", "2"], "aé中b", "0\n", 0)
+    run_case(["utf8boundary", "3"], "aé中b", "1\n", 0)
+    run_case(["utf8boundary", "7"], "aé中b", "1\n", 0)
+    run_case(["utf8boundary", "8"], "aé中b", "0\n", 0)
+    run_case(["utf8boundary", "-1"], "aé中b", "0\n", 0)
+    run_case(["utf8boundary", "1"], chr(200) + "a", "0\n", 0)
 }
 
 fn main() {

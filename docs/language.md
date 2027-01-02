@@ -104,7 +104,14 @@ ache is here
 String literals support exactly the escapes `\n`, `\t`, `\r`,
 `\\`, and `\"`; there are no char literals. Lengths and
 `slice`/`byte_at` indices are bytes, not characters, so they
-can split a multi-byte UTF-8 sequence.
+can split a multi-byte UTF-8 sequence. A string is a NUL-free
+byte string, not guaranteed valid UTF-8: `chr(200)` and
+`from_bytes([255])` produce invalid bytes without trapping
+(only NUL is excluded -- `chr(0)` and a 0 in `from_bytes`
+trap). Code that needs real text validates and cuts with the
+`text_utf8_*` functions in `std/text.ache` or the `enc_utf8_*`
+functions in `std/encoding.ache`; raw bytes with NULs belong
+in `[int]` byte arrays (`to_bytes`/`read_bytes`/`write_bytes`).
 
 Building a long string with `s += chunk` in a loop copies the
 whole string every time. Use the builder in `std/builder.ache`
@@ -767,7 +774,14 @@ limits in detail; the short version:
   `pad_right` and `count` builtins: `text_pad_center`,
   `text_wrap`, `text_title`, `text_dedupe_lines` and
   `text_count_overlapping`, all stateless string-to-string.
-  Widths are bytes, not columns.
+  Widths are bytes, not columns. Its `text_utf8_*` functions
+  are the strict UTF-8 layer over the byte string:
+  `text_utf8_valid`, `text_utf8_count` (-1 when invalid),
+  `text_utf8_boundary`, `text_utf8_slice` by codepoint index,
+  `text_utf8_byte_slice` by byte index without splitting a
+  sequence, and `text_utf8_truncate` to a byte budget; the
+  cutting functions trap on invalid UTF-8, so valid input
+  always yields valid output.
 - `std/time.ache` -- civil dates, ISO 8601 and durations beside
   the `now_ms` builtin: proleptic Gregorian years 1..9999, epoch
   microseconds, UTC only, weekday Monday 0, `time_parse_iso`
