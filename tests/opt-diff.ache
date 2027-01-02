@@ -1,0 +1,213 @@
+// Adversarial optimizer differential corpus: each embedded
+// program is built with the stage0 seed and with the unified
+// current compiler, run under both, and stdout, stderr and
+// exit code must match byte for byte. The probes aim at the
+// transforms that can silently change meaning: evaluation
+// order against side effects, wrapping overflow, constant
+// division/modulo strength reduction and its traps, bounds
+// traps, defer / ? / early-return exits, array aliasing
+// mutation inside loops (hoisting, strength reduction,
+// bounds-check elimination, SIMD sum/dot), leaf inlining,
+// deferred identifier loads, recursion depth and tail calls,
+// and float comparison (NaN, signed zero, infinities).
+// Agreement alone is not enough: every case must build
+// under both compilers, so a subset or checker drift that
+// rejects the corpus fails here instead of passing vacuously.
+//
+// Usage: opt-diff SEED UNIFIED SCRATCH-DIR
+// Building this file needs a current compiler (proc_run
+// postdates the stage0 seed): the suites build it with the
+// unified binary, like tests/run.ache.
+
+let mut seed = ""
+let mut unified = ""
+let mut scratch = ""
+let mut total = 0
+let mut fails = 0
+
+fn run_one(argv: [string], tag: string) -> int {
+    write_file(scratch + "/opt-diff.in", "")
+    let rc = proc_run(argv, scratch + "/opt-diff.in",
+        scratch + "/opt-diff." + tag + ".out",
+        scratch + "/opt-diff." + tag + ".err", "", [], 30000, 0)
+    return rc
+}
+
+fn probe(label: string, source: string) {
+    total += 1
+    let src = scratch + "/opt-diff.ache"
+    write_file(src, source)
+    remove_file(scratch + "/opt-diff.seed")
+    remove_file(scratch + "/opt-diff.uni")
+    let brc1 = run_one([seed, "build", src, "-o",
+        scratch + "/opt-diff.seed"], "bseed")
+    let brc2 = run_one([unified, "build", "--target",
+        "linux-x86_64", src, "-o", scratch + "/opt-diff.uni"],
+        "buni")
+    if brc1 != 0 || brc2 != 0 {
+        fails += 1
+        eprint("FAIL opt-diff " + label + " build rc seed=" +
+            str(brc1) + " unified=" + str(brc2))
+        eprint(read_file(scratch + "/opt-diff.bseed.err"))
+        eprint(read_file(scratch + "/opt-diff.buni.err"))
+        return
+    }
+    let rc1 = run_one([scratch + "/opt-diff.seed"], "seed")
+    let rc2 = run_one([scratch + "/opt-diff.uni"], "uni")
+    let out1 = read_file(scratch + "/opt-diff.seed.out")
+    let out2 = read_file(scratch + "/opt-diff.uni.out")
+    let err1 = read_file(scratch + "/opt-diff.seed.err")
+    let err2 = read_file(scratch + "/opt-diff.uni.err")
+    if rc1 != rc2 || out1 != out2 || err1 != err2 {
+        fails += 1
+        eprint("FAIL opt-diff " + label + " rc seed=" +
+            str(rc1) + " unified=" + str(rc2))
+        eprint("seed stdout: " + out1)
+        eprint("unified stdout: " + out2)
+        eprint("seed stderr: " + err1)
+        eprint("unified stderr: " + err2)
+    }
+}
+
+fn cases() {
+
+    probe("sr_defer", "fn main() {\n    for i in 0..4 {\n        defer print(i * 3)\n        print(i)\n    }\n    print(\"end\")\n}\n")
+    probe("bce_defer", "fn main() {\n    let mut xs = [10, 20, 30]\n    for i in 0..len(xs) {\n        defer print(xs[i])\n        xs[i] = xs[i] + 1\n    }\n    print(xs[0])\n}\n")
+    probe("hoist_defer", "fn main() {\n    let a = 5\n    let b = 6\n    for i in 0..3 {\n        defer print(a * b)\n        print(i)\n    }\n}\n")
+    probe("sr_continue", "fn main() {\n    let mut s = 0\n    for i in 0..10 {\n        if i % 2 == 0 { continue }\n        if i > 7 { break }\n        s += i * 3\n    }\n    print(s)\n}\n")
+    probe("sr_nested", "fn main() {\n    let mut s = 0\n    for i in 0..5 {\n        for j in 0..5 {\n            s += i * 3 + j * 7\n        }\n    }\n    print(s)\n}\n")
+    probe("sr_neg_big", "fn main() {\n    let mut s = 0\n    for i in 0..6 {\n        s += i * -3\n        s += i * 5000000000\n        s += 1234567890123 * i\n    }\n    print(s)\n}\n")
+    probe("bce_alias", "fn main() {\n    let mut xs = [1, 2, 3, 4]\n    let mut ys = xs\n    let mut s = 0\n    for i in 0..len(xs) {\n        ys[i] = ys[i] * 10\n        s += xs[i]\n    }\n    print(s)\n    print(xs[3])\n}\n")
+    probe("forin_snapshot", "fn main() {\n    let mut xs = [1, 2, 3]\n    let mut s = 0\n    for x in xs {\n        push(xs, 99)\n        xs[0] = 1000\n        s += x\n    }\n    print(s)\n    print(len(xs))\n    print(xs[0])\n}\n")
+    probe("range_push", "fn main() {\n    let mut xs = [1, 2, 3]\n    let mut s = 0\n    for i in 0..len(xs) {\n        push(xs, 9)\n        s += xs[i]\n    }\n    print(s)\n    print(len(xs))\n}\n")
+    probe("sr_defer_continue", "fn main() {\n    for i in 0..5 {\n        defer print(i * 3)\n        if i == 2 { continue }\n        print(i)\n    }\n}\n")
+    probe("hoist_mut_call", "fn main() {\n    let mut a = 5\n    let b = 6\n    let mut s = 0\n    for i in 0..4 {\n        s += a * b\n        a += 1\n    }\n    print(s)\n}\n")
+    probe("hoist_shadow", "fn main() {\n    let a = 5\n    let b = 6\n    let mut s = 0\n    for i in 0..4 {\n        s += a * b\n        let a = 100\n        s += a\n    }\n    print(s)\n}\n")
+    probe("sr_shadow", "fn main() {\n    let mut s = 0\n    for i in 0..4 {\n        s += i * 3\n        let i = 100\n        s += i * 3\n    }\n    print(s)\n}\n")
+    probe("bce_shadow", "fn main() {\n    let mut xs = [1, 2, 3]\n    let mut s = 0\n    for i in 0..len(xs) {\n        s += xs[i]\n        let xs = [9]\n        s += xs[0]\n    }\n    print(s)\n}\n")
+    probe("bce_nested", "fn main() {\n    let mut xs = [10, 20, 30]\n    let mut s = 0\n    for i in 0..len(xs) {\n        for j in 0..3 {\n            s += xs[i] + j\n        }\n    }\n    print(s)\n}\n")
+    probe("bce_while_alias", "fn main() {\n    let mut xs = [1, 2, 3, 4]\n    let mut ys = xs\n    let mut s = 0\n    for i in 0..len(xs) {\n        let mut k = 0\n        while k < 2 {\n            ys[i] += 1\n            s += xs[i]\n            k += 1\n        }\n    }\n    print(s)\n}\n")
+    probe("trap_div0_const", "fn main() {\n print(\"before\")\n let x = 5; print(x / 0)\n print(\"after\")\n}\n")
+    probe("trap_mod0_const", "fn main() {\n print(\"before\")\n let x = 5; print(x % 0)\n print(\"after\")\n}\n")
+    probe("trap_div0_fold", "fn main() {\n print(\"before\")\n print(5 / 0)\n print(\"after\")\n}\n")
+    probe("trap_intmin_div_neg1_const", "fn main() {\n print(\"before\")\n let x = -9223372036854775807 - 1; print(x / -1)\n print(\"after\")\n}\n")
+    probe("trap_intmin_mod_neg1_const", "fn main() {\n print(\"before\")\n let x = -9223372036854775807 - 1; print(x % -1)\n print(\"after\")\n}\n")
+    probe("trap_shift64_const", "fn main() {\n print(\"before\")\n let x = 5; print(x << 64)\n print(\"after\")\n}\n")
+    probe("trap_shift_runtime", "fn main() {\n print(\"before\")\n let mut k = 63; k += 1; print(5 << k)\n print(\"after\")\n}\n")
+    probe("trap_bounds_len", "fn main() {\n print(\"before\")\n let xs = [1,2,3]; print(xs[3])\n print(\"after\")\n}\n")
+    probe("trap_bounds_neg", "fn main() {\n print(\"before\")\n let xs = [1,2,3]; print(xs[-1])\n print(\"after\")\n}\n")
+    probe("trap_bounds_write", "fn main() {\n print(\"before\")\n let mut xs = [1,2,3]; xs[3] = 9; print(xs[0])\n print(\"after\")\n}\n")
+    probe("trap_pop_empty", "fn main() {\n print(\"before\")\n let mut xs: [int] = []; print(pop(xs))\n print(\"after\")\n}\n")
+    probe("trap_byte_at", "fn main() {\n print(\"before\")\n print(byte_at(\"abc\", 3))\n print(\"after\")\n}\n")
+    probe("trap_slice_oob", "fn main() {\n print(\"before\")\n print(slice(\"abc\", 0, 4))\n print(\"after\")\n}\n")
+    probe("trap_map_missing", "fn main() {\n print(\"before\")\n let mut m = map_new(); print(map_get(m, \"x\"))\n print(\"after\")\n}\n")
+    probe("trap_eval_order", "fn side(v: int) -> int { print(v); return v }\nfn main() {\n    print(side(1) + side(2) / side(0))\n    print(\"after\")\n}\n")
+    probe("zero_mul_trap", "fn main() {\n print(\"before\")\n print(0 * (1 / 0))\n print(\"after\")\n}\n")
+    probe("false_and_trap", "fn main() {\n print(\"before\")\n print(false && (1 / 0 == 0))\n print(\"after\")\n}\n")
+    probe("true_or_trap", "fn main() {\n print(\"before\")\n print(true || (1 / 0 == 0))\n print(\"after\")\n}\n")
+    probe("zero_mul_side", "fn side(v: int) -> int { print(v); return v }\nfn main() { print(0 * side(7)); print(side(7) * 0); print(1 * side(8)); print(side(8) * 1) }\n")
+    probe("eval_args", "let mut g = 0\nfn bump(v: int) -> int { g = g * 10 + v; return g }\nfn f3(a: int, b: int, c: int) -> int { return a * 10000 + b * 100 + c }\nfn main() { print(f3(bump(1), bump(2), bump(3))); print(g) }\n")
+    probe("eval_binop", "let mut g = 0\nfn bump(v: int) -> int { g = g * 10 + v; return v }\nfn main() {\n    print(bump(1) + bump(2) * bump(3) - bump(4))\n    print(g)\n    print(bump(5) < bump(6))\n    print(g)\n    print(bump(7) == bump(7))\n    print(g)\n}\n")
+    probe("eval_index_assign", "let mut g = 0\nfn bump(v: int) -> int { g = g * 10 + v; return v }\nfn main() {\n    let mut xs = [0, 0, 0]\n    xs[bump(1)] = bump(2)\n    print(xs[0]); print(xs[1]); print(xs[2]); print(g)\n}\n")
+    probe("eval_compound_index", "let mut xs = [10, 20, 30]\nfn mutate() -> int { xs[1] = 999; return 5 }\nfn main() {\n    xs[1] += mutate()\n    print(xs[1])\n}\n")
+    probe("eval_compound_index2", "let mut i = 1\nlet mut xs = [10, 20, 30]\nfn mutate() -> int { i = 2; return 5 }\nfn main() {\n    xs[i] += mutate()\n    print(xs[1]); print(xs[2]); print(i)\n}\n")
+    probe("eval_compound_var", "let mut x = 10\nfn mutate() -> int { x = 999; return 5 }\nfn main() { x += mutate(); print(x) }\n")
+    probe("eval_array_lit", "let mut g = 0\nfn bump(v: int) -> int { g = g * 10 + v; return v }\nfn main() {\n    let xs = [bump(1), bump(2), bump(3)]\n    print(xs[0] + xs[1] * 10 + xs[2] * 100); print(g)\n}\n")
+    probe("eval_short_circuit", "fn side(v: bool) -> bool { print(v); return v }\nfn main() {\n    print(side(false) && side(true))\n    print(side(true) || side(false))\n    print(side(true) && side(false))\n    print(side(false) || side(true))\n}\n")
+    probe("eval_match_scrut", "let mut g = 0\nfn bump(v: int) -> int { g = g * 10 + v; return v }\nfn main() {\n    print(match bump(2) { 1 => bump(10), 2 => bump(20), _ => bump(30) })\n    print(g)\n}\n")
+    probe("defer_return_value", "fn f() -> int {\n    let mut x = 1\n    defer { x = 99 }\n    return x\n}\nfn main() { print(f()) }\n")
+    probe("defer_order_nested", "fn f(n: int) -> int {\n    defer print(1)\n    defer print(2)\n    if n > 0 {\n        defer print(3)\n        defer print(4)\n        return n\n    }\n    defer print(5)\n    return 0\n}\nfn main() { print(f(7)); print(f(0)) }\n")
+    probe("defer_break_continue", "fn main() {\n    for i in 0..6 {\n        defer print(i * 10)\n        if i == 1 { continue }\n        if i == 3 { break }\n        print(i)\n    }\n    print(\"done\")\n}\n")
+    probe("defer_while", "fn main() {\n    let mut i = 0\n    while i < 5 {\n        defer print(i)\n        i += 1\n        if i == 3 { continue }\n        print(i * 100)\n    }\n}\n")
+    probe("defer_mutate_loop_var", "fn main() {\n    let mut s = 0\n    for i in 0..5 {\n        defer { s += i }\n        s += i * 3\n    }\n    print(s)\n}\n")
+    probe("defer_trap_no_run", "fn main() {\n    defer print(\"deferred\")\n    print(1 / 0)\n}\n")
+    probe("try_ok_err", "fn div(a: int, b: int) -> Result[int, string] {\n    if b == 0 { return Err(\"zero\") }\n    return Ok(a / b)\n}\nfn run(a: int, b: int) -> Result[int, string] {\n    defer print(\"run defer\")\n    let q = div(a, b)?\n    print(q)\n    return Ok(q + 1)\n}\nfn main() {\n    print(match run(10, 2) { Ok(v) => v, Err(e) => -1 })\n    print(match run(10, 0) { Ok(v) => v, Err(e) => -2 })\n}\n")
+    probe("try_in_loop_defer", "fn step(i: int) -> Result[int, string] {\n    if i == 3 { return Err(\"three\") }\n    return Ok(i * 2)\n}\nfn run() -> Result[int, string] {\n    let mut s = 0\n    for i in 0..6 {\n        defer print(i)\n        let v = step(i)?\n        s += v\n    }\n    return Ok(s)\n}\nfn main() { print(match run() { Ok(v) => v, Err(e) => -9 }) }\n")
+    probe("try_expr_position", "fn f(ok: bool) -> Result[int, string] {\n    if ok { return Ok(5) }\n    return Err(\"no\")\n}\nfn run() -> Result[int, string] {\n    defer print(\"d1\")\n    let x = f(true)? + f(false)? + f(true)?\n    return Ok(x)\n}\nfn main() { print(match run() { Ok(v) => v, Err(e) => -3 }) }\n")
+    probe("try_option", "fn find(xs: [int], t: int) -> Option[int] {\n    for x in xs { if x == t { return Some(x) } }\n    return None\n}\nfn run() -> Option[int] {\n    defer print(\"d\")\n    let v = find([1,2,3], 9)?\n    return Some(v + 1)\n}\nfn main() { print(match run() { Some(v) => v, None => -1 }) }\n")
+    probe("sr_early_return", "fn f() -> int {\n    let a = 6\n    let b = 7\n    let mut s = 0\n    for i in 0..100 {\n        s += i * 3 + a * b\n        if i == 4 { return s }\n    }\n    return -1\n}\nfn main() { print(f()) }\n")
+    probe("try_early_exit_sr", "fn step(i: int) -> Result[int, string] {\n    if i == 4 { return Err(\"x\") }\n    return Ok(i)\n}\nfn run() -> Result[int, string] {\n    let mut s = 0\n    for i in 0..100 {\n        defer print(i * 3)\n        let v = step(i)?\n        s += i * 3 + v\n    }\n    return Ok(s)\n}\nfn main() { print(match run() { Ok(v) => v, Err(e) => -1 }) }\n")
+    probe("alias_push_loop", "fn main() {\n    let mut xs = [1, 2, 3]\n    let mut ys = xs\n    let mut s = 0\n    for x in xs {\n        push(ys, x * 10)\n        s += x\n    }\n    print(s); print(len(xs)); print(xs[5])\n}\n")
+    probe("alias_sort_loop", "fn main() {\n    let mut xs = [3, 1, 2]\n    let mut ys = xs\n    for i in 0..len(xs) {\n        sort(ys)\n        print(xs[i])\n    }\n}\n")
+    probe("alias_clear_bce", "fn main() {\n    let mut xs = [1, 2, 3, 4]\n    let mut ys = xs\n    let mut s = 0\n    for i in 0..len(xs) {\n        if i == 2 { clear(ys) }\n        s += xs[i]\n        print(s)\n    }\n    print(\"done\")\n}\n")
+    probe("alias_truncate_bce", "fn main() {\n    let mut xs = [1, 2, 3, 4]\n    let mut ys = xs\n    for i in 0..len(xs) {\n        if i == 1 { truncate(ys, 2) }\n        print(xs[i])\n    }\n    print(\"done\")\n}\n")
+    probe("simd_alias", "fn main() {\n    let mut xs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]\n    let mut s = 0\n    for i in 0..len(xs) { s += xs[i] * xs[i] }\n    print(s)\n    let mut t = 0\n    for x in xs { t += x }\n    print(t)\n}\n")
+    probe("simd_dot_short", "fn main() {\n    let mut xs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]\n    let mut ys = [1, 2, 3]\n    let mut s = 0\n    for i in 0..len(xs) { s += xs[i] * ys[i] }\n    print(s)\n}\n")
+    probe("simd_overflow", "fn main() {\n    let mut xs: [int] = []\n    for i in 0..100 { push(xs, 9223372036854775807) }\n    let mut s = 0\n    for x in xs { s += x }\n    print(s)\n    let mut t = 0\n    for i in 0..len(xs) { t += xs[i] * xs[i] }\n    print(t)\n}\n")
+    probe("recursion_deep_nontail", "fn f(n: int) -> int {\n    if n == 0 { return 0 }\n    return f(n - 1) + 1\n}\nfn main() { print(f(100000)) }\n")
+    probe("recursion_deep_tail", "fn f(n: int, acc: int) -> int {\n    if n == 0 { return acc }\n    return f(n - 1, acc + 1)\n}\nfn main() { print(f(1000000, 0)) }\n")
+    probe("recursion_mutual", "fn even(n: int) -> bool { if n == 0 { return true } return odd(n - 1) }\nfn odd(n: int) -> bool { if n == 0 { return false } return even(n - 1) }\nfn main() { print(even(100001)); print(odd(100001)) }\n")
+    probe("tail_defer", "fn f(n: int) -> int {\n    defer print(n)\n    if n == 0 { return 0 }\n    return f(n - 1)\n}\nfn main() { print(f(5)) }\n")
+    probe("float_cmp", "fn main() {\n    let nan = 0.0 / 0.0\n    let inf = 1.0 / 0.0\n    let ninf = -1.0 / 0.0\n    print(nan); print(inf); print(ninf)\n    print(nan == nan); print(nan != nan); print(nan < 1.0); print(nan > 1.0)\n    print(nan <= nan); print(nan >= nan)\n    print(0.0 == -0.0); print(0.0 < -0.0); print(1.0 / 0.0 == inf)\n    print(min(nan, 1.0)); print(min(1.0, nan)); print(max(nan, 1.0)); print(max(1.0, nan))\n    print(min(0.0, -0.0)); print(max(0.0, -0.0))\n    print(is_nan(nan)); print(is_inf(inf)); print(is_finite(1.5))\n}\n")
+    probe("float_int_mix", "fn main() {\n    print(1 + 2.5)\n    print(2.5 + 1)\n    print(3 * 1.5)\n    print(7 / 2.0)\n    print(7.0 / 2)\n    print(1 < 2.5)\n    print(2.5 > 1)\n    let x = 9223372036854775807\n    print(x + 0.0)\n    print(x * 1.0)\n}\n")
+    probe("float_sort_nan", "fn main() {\n    let mut xs = [3.0, 1.0, 0.0 / 0.0, 2.0, -0.0, 0.0]\n    sort(xs)\n    for x in xs { print(x) }\n}\n")
+    probe("float_loop_accum", "fn main() {\n    let mut s = 0.0\n    for i in 0..1000 { s += 0.1 }\n    print(s)\n    let mut t = 1.0\n    for i in 0..60 { t *= 1.5 }\n    print(t)\n}\n")
+    probe("index_assign_shrink_rhs", "let mut xs = [1, 2, 3]\nfn shrink() -> int { truncate(xs, 1); print(\"shrunk\"); return 99 }\nfn main() { xs[2] = shrink(); print(xs[2]) }\n")
+    probe("index_assign_grow_rhs", "let mut xs = [1, 2, 3]\nfn grow() -> int { for i in 0..100 { push(xs, i) } return 99 }\nfn main() { xs[0] = grow(); print(xs[0]); print(len(xs)) }\n")
+    probe("compound_index_grow_rhs", "let mut xs = [1, 2, 3]\nfn grow() -> int { for i in 0..100 { push(xs, i) } return 10 }\nfn main() { xs[1] += grow(); print(xs[1]); print(len(xs)) }\n")
+    probe("enum_snapshot_rhs", "enum E { A(int), B(int) }\nlet mut e = E.A(5)\nfn change() -> E { e = E.B(5); return E.A(5) }\nfn main() { print(e == change()) }\n")
+    probe("deferred_load_match_binder", "fn main() {\n    let mut x = 10\n    let o = Some(99)\n    print(x + match o { Some(x) => x, None => 0 })\n    print(x)\n}\n")
+    probe("deferred_load_call", "let mut x = 10\nfn bump() -> int { x = 99; return 1 }\nfn main() {\n    let mut y = 10\n    print(y + bump())\n    print(x + bump())\n    print(x)\n}\n")
+    probe("compound_try_exit", "fn f(ok: bool) -> Result[int, string] {\n    if ok { return Ok(5) }\n    return Err(\"no\")\n}\nfn run() -> Result[int, string] {\n    let mut x = 10\n    x += f(false)?\n    print(x)\n    return Ok(x)\n}\nfn main() { print(match run() { Ok(v) => v, Err(e) => -1 }) }\n")
+    probe("inline_shadow_args", "fn leaf(a: int, b: int) -> int { return a - b }\nfn main() {\n    let a = 100\n    let b = 1\n    print(leaf(a, b))\n    print(leaf(b, a))\n    print(leaf(a + b, a - b))\n}\n")
+    probe("inline_side_effect_args", "let mut g = 0\nfn bump(v: int) -> int { g = g * 10 + v; return v }\nfn leaf(a: int, b: int) -> int { return a * 10 + b }\nfn main() { print(leaf(bump(1), bump(2))); print(g) }\n")
+    probe("inline_trap_body", "fn leaf(a: int, b: int) -> int { return a / b }\nfn main() { print(leaf(10, 2)); print(leaf(1, 0)); print(\"after\") }\n")
+    probe("inline_shift_trap", "fn leaf(a: int, b: int) -> int { return a << b }\nfn main() { print(leaf(1, 63)); print(leaf(1, 64)) }\n")
+    probe("inline_in_loop_sr", "fn leaf(a: int) -> int { return a * 3 }\nfn main() {\n    let mut s = 0\n    for i in 0..10 { s += leaf(i) + i * 3 }\n    print(s)\n}\n")
+    probe("inline_defer_return", "fn leaf(a: int) -> int { return a * 2 }\nfn f() -> int {\n    defer print(\"defer\")\n    return leaf(21)\n}\nfn main() { print(f()) }\n")
+    probe("compound_const_ops", "fn main() {\n    let mut x = 100\n    x /= 7; print(x)\n    x %= 7; print(x)\n    x <<= 10; print(x)\n    x >>= 3; print(x)\n    x *= -3; print(x)\n    x += 9223372036854775807; print(x)\n    x -= -1; print(x)\n    x &= 255; print(x)\n    x |= 256; print(x)\n    x ^= 511; print(x)\n}\n")
+    probe("compound_self", "fn main() {\n    let mut x = 5\n    x += x; print(x)\n    x -= x; print(x)\n    x = 7; x *= x; print(x)\n    x /= x; print(x)\n    x %= x; print(x)\n    x = 12; x &= x; print(x)\n    x |= x; print(x)\n    x ^= x; print(x)\n    x = 1; x <<= x; print(x)\n    x >>= x; print(x)\n}\n")
+    probe("compound_loop_hot", "fn main() {\n    let mut s = 0\n    let mut t = 1\n    for i in 0..1000 {\n        s += i\n        t *= 3\n        s -= 1\n        t %= 1000003\n    }\n    print(s); print(t)\n}\n")
+    probe("match_binder_shadow_loop", "fn main() {\n    let mut xs = [10, 20, 30]\n    let mut s = 0\n    for i in 0..len(xs) {\n        s += xs[i] + i * 3\n        let o = Some(100)\n        s += match o { Some(i) => i * 3, None => 0 }\n        s += match o { Some(xs) => xs, None => 0 }\n    }\n    print(s)\n}\n")
+    probe("many_sr_consts", "fn main() {\n    let mut s = 0\n    for i in 0..20 {\n        s += i * 3 + i * 5 + i * 7 + i * 11 + i * 13 + i * 17 + i * 19 + i * 23\n    }\n    print(s)\n}\n")
+    probe("many_hoists", "fn main() {\n    let a = 2\n    let b = 3\n    let c = 5\n    let d = 7\n    let mut s = 0\n    for i in 0..50 {\n        s += a * b + a * c + a * d + b * c + b * d + c * d + a * b * c + b * c * d + a * c * d + i\n    }\n    print(s)\n}\n")
+    probe("global_hoist_defer_mutate", "let mut g = 5\nfn main() {\n    let b = 6\n    let mut s = 0\n    for i in 0..4 {\n        defer { g += 1 }\n        s += g * b\n    }\n    print(s); print(g)\n}\n")
+    probe("global_hoist_call_mutate", "let mut g = 5\nfn bump() -> int { g += 1; return 0 }\nfn main() {\n    let b = 6\n    let mut s = 0\n    for i in 0..4 {\n        s += g * b + bump()\n    }\n    print(s); print(g)\n}\n")
+    probe("nested_invariant_mutate", "fn main() {\n    let mut a = 5\n    let b = 6\n    let mut s = 0\n    for i in 0..4 {\n        for j in 0..3 {\n            s += a * b\n            a += 1\n        }\n    }\n    print(s); print(a)\n}\n")
+    probe("while_invariant_zero_iter", "fn main() {\n    let a = 5\n    let b = 6\n    let mut i = 0\n    let mut s = 0\n    while i < 0 {\n        s += a * b\n        i += 1\n    }\n    print(s)\n    while i < 3 {\n        s += a * b + i * 3\n        i += 1\n    }\n    print(s)\n}\n")
+    probe("sr_range_negative_lo", "fn main() {\n    let mut s = 0\n    for i in -5..5 { s += i * 3 }\n    print(s)\n    let mut t = 0\n    for i in 5..-5 { t += i * 3 }\n    print(t)\n}\n")
+    probe("sr_range_overflow_edge", "fn main() {\n    let mut s = 0\n    let hi = 9223372036854775807\n    for i in hi - 3..hi { s += i * 3; print(i) }\n    print(s)\n}\n")
+    probe("bce_lo_nonzero", "fn main() {\n    let mut xs = [10, 20, 30, 40]\n    let mut s = 0\n    for i in 2..len(xs) { s += xs[i] }\n    print(s)\n    let mut t = 0\n    for i in 1..len(xs) { t += xs[i] * 3 }\n    print(t)\n}\n")
+    probe("forin_mutate_alias", "fn main() {\n    let mut xs = [1, 2, 3, 4]\n    let mut ys = xs\n    let mut s = 0\n    for x in xs {\n        ys[0] = 999\n        truncate(ys, 2)\n        s += x\n        print(s)\n    }\n    print(len(xs))\n}\n")
+    probe("field_assign_replace2", "struct P { x: int, y: int }\nlet mut p = P(1, 2)\nfn swap_p() -> int { p = P(100, 200); return 99 }\nfn main() { p.x = swap_p(); print(p.x); print(p.y) }\n")
+    probe("field_compound_replace2", "struct P { x: int, y: int }\nlet mut p = P(1, 2)\nfn swap_p() -> int { p = P(100, 200); return 10 }\nfn main() { p.x += swap_p(); print(p.x); print(p.y) }\n")
+    probe("recursion_big_frame", "fn f(n: int) -> int {\n    let a = n + 1\n    let b = n + 2\n    let c = n + 3\n    let d = n + 4\n    let e = n + 5\n    let g = n + 6\n    let h = n + 7\n    let i = n + 8\n    if n == 0 { return a + b + c + d + e + g + h + i }\n    return f(n - 1) + a - n\n}\nfn main() { print(f(50000)) }\n")
+    probe("string_fold", "fn main() {\n    print(\"ab\" + \"cd\" + \"ef\")\n    print(len(\"hello\" + \"world\"))\n    print(\"abc\" == \"abc\")\n    print(\"abc\" != \"abd\")\n    print(\"a\\n\" == \"a\\n\")\n    let s = \"xy\"\n    print(s + \"z\" == \"xyz\")\n    print(len(\"\"))\n}\n")
+    probe("bool_fold_cmp", "fn main() {\n    print(true == true)\n    print(true != false)\n    print(!true)\n    print(!(1 < 2))\n    let b = true\n    print(b == true)\n    print(b != false)\n    if b == true { print(\"yes\") }\n}\n")
+    probe("branch_cmp", "fn main() {\n    let mut s = 0\n    for i in 0..100 {\n        if i < 10 { s += 1 }\n        if i >= 90 { s += 2 }\n        if i == 50 { s += 4 }\n        if i != 50 { s += 8 }\n        let j = i * 2\n        if i < j { s += 16 }\n        if j <= i { s += 32 }\n    }\n    print(s)\n    let x = -9223372036854775807 - 1\n    if x < 0 { print(\"neg\") }\n    if x == -9223372036854775807 - 1 { print(\"min\") }\n    if x > 9223372036854775807 { print(\"bad\") } else { print(\"ok\") }\n}\n")
+    probe("branch_float_nan", "fn main() {\n    let nan = 0.0 / 0.0\n    if nan < 1.0 { print(\"lt\") } else { print(\"not lt\") }\n    if nan > 1.0 { print(\"gt\") } else { print(\"not gt\") }\n    if nan == nan { print(\"eq\") } else { print(\"not eq\") }\n    if nan != nan { print(\"ne\") } else { print(\"not ne\") }\n    let mut s = 0.0\n    for i in 0..10 { if s < 5.0 { s += 1.5 } }\n    print(s)\n}\n")
+    probe("float_compound", "fn main() {\n    let mut f = 1.5\n    f += 1; print(f)\n    f *= 2; print(f)\n    f -= 0.5; print(f)\n    f /= 2; print(f)\n    let mut xs = [1.5, 2.5]\n    xs[0] += 1; print(xs[0])\n    xs[1] *= 2.0; print(xs[1])\n}\n")
+    probe("defer_exit_code", "fn main() -> int {\n    defer print(\"defer\")\n    return 3\n}\n")
+    probe("exit_no_defer", "fn main() {\n    defer print(\"defer\")\n    print(\"before\")\n    exit(7)\n}\n")
+    probe("simd_sum_start_beyond", "fn main() {\n    let mut xs = [1, 2, 3]\n    let mut s = 100\n    for i in 5..len(xs) { s += xs[i] }\n    print(s)\n    let mut t = 100\n    for i in 3..len(xs) { t += xs[i] }\n    print(t)\n    let mut u = 100\n    for i in 268435455..len(xs) { u += xs[i] }\n    print(u)\n    let mut v = 100\n    for i in 2..len(xs) { v += xs[i] }\n    print(v)\n}\n")
+    probe("simd_sum_empty", "fn main() {\n    let mut xs: [int] = []\n    let mut s = 7\n    for i in 0..len(xs) { s += xs[i] }\n    print(s)\n    let mut t = 7\n    for x in xs { t += x }\n    print(t)\n    let mut ys = [1, 2]\n    let mut u = 7\n    for i in 0..len(xs) { u += xs[i] * ys[i] }\n    print(u)\n}\n")
+    probe("simd_dot_ys_longer", "fn main() {\n    let mut xs = [1, 2, 3]\n    let mut ys: [int] = []\n    for i in 0..100 { push(ys, i) }\n    let mut s = 0\n    for i in 0..len(xs) { s += xs[i] * ys[i] }\n    print(s)\n    let mut t = 0\n    for i in 0..len(ys) { t += ys[i] * xs[i] }\n    print(t)\n}\n")
+    probe("simd_assign_form", "fn main() {\n    let mut xs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]\n    let mut s = 100\n    for i in 0..len(xs) { s = s + xs[i] }\n    print(s)\n    let mut t = 0\n    for x in xs { t = t + x }\n    print(t)\n}\n")
+    probe("simd_global_accum", "let mut s = 0\nlet mut xs = [5, 6, 7]\nfn main() {\n    for i in 0..len(xs) { s += xs[i] }\n    print(s)\n    for x in xs { s += x }\n    print(s)\n}\n")
+    probe("bce_wrong_array", "fn main() {\n    let mut xs = [1, 2]\n    let mut ys = [1, 2, 3, 4]\n    let mut s = 0\n    for i in 0..len(ys) {\n        s += xs[i]\n        print(s)\n    }\n    print(\"done\")\n}\n")
+    probe("bce_rebind_body", "fn main() {\n    let mut xs = [1, 2, 3, 4]\n    let mut s = 0\n    for i in 0..len(xs) {\n        s += xs[i]\n        if i == 1 { xs = [9] }\n        print(s)\n    }\n    print(\"done\")\n}\n")
+    probe("sr_nested_break", "fn main() {\n    let mut s = 0\n    for i in 0..5 {\n        for j in 0..5 {\n            if j == 2 { break }\n            s += i * 3 + j * 7\n        }\n        s += i * 3\n    }\n    print(s)\n}\n")
+    probe("while_cond_side", "let mut g = 0\nfn cond() -> bool { g += 1; return g <= 4 }\nfn main() {\n    let a = 5\n    let b = 6\n    let mut s = 0\n    while cond() {\n        s += a * b + g * 3\n    }\n    print(s); print(g)\n}\n")
+    probe("range_bounds_side", "let mut g = 0\nfn lo() -> int { g += 1; print(g); return 0 }\nfn hi() -> int { g += 10; print(g); return 3 }\nfn main() {\n    let mut s = 0\n    for i in lo()..hi() { s += i * 3 }\n    print(s); print(g)\n}\n")
+    probe("forin_expr_side", "let mut g = 0\nfn get_xs() -> [int] { g += 1; print(g); return [10, 20, 30] }\nfn main() {\n    let mut s = 0\n    for x in get_xs() { s += x }\n    print(s); print(g)\n}\n")
+    probe("const_divmod_mul", "fn main() {\n    let xs = [0,1,-1,7,-7,127,128,1000,-1000,2147483647,-2147483648,4294967296,9223372036854775807,-9223372036854775807]\n    for x in xs { print(x / (3)); print(x % (3)); print(x * (3)) }\n    for x in xs { print(x / (-3)); print(x % (-3)); print(x * (-3)) }\n    for x in xs { print(x / (7)); print(x % (7)); print(x * (7)) }\n    for x in xs { print(x / (-7)); print(x % (-7)); print(x * (-7)) }\n    for x in xs { print(x / (10)); print(x % (10)); print(x * (10)) }\n    for x in xs { print(x / (100)); print(x % (100)); print(x * (100)) }\n    for x in xs { print(x / (65536)); print(x % (65536)); print(x * (65536)) }\n    for x in xs { print(x / (2147483648)); print(x % (2147483648)); print(x * (2147483648)) }\n    for x in xs { print(x / (1000000007)); print(x % (1000000007)); print(x * (1000000007)) }\n    for x in xs { print(x / (-1000000007)); print(x % (-1000000007)); print(x * (-1000000007)) }\n    for x in xs { print(x / (4611686018427387904)); print(x % (4611686018427387904)); print(x * (4611686018427387904)) }\n    for x in xs { print(x / (9223372036854775807)); print(x % (9223372036854775807)); print(x * (9223372036854775807)) }\n}\n")
+    probe("fold_arith", "fn main() {\n    print((0) + (1)); print((0) * (1)); print((0) < (1))\n    print((0) / (1)); print((0) % (1))\n    print((0) + (-7)); print((0) * (-7)); print((0) < (-7))\n    print((0) / (-7)); print((0) % (-7))\n    print((0) + (1000)); print((0) * (1000)); print((0) < (1000))\n    print((0) / (1000)); print((0) % (1000))\n    print((0) + (-2147483648)); print((0) * (-2147483648)); print((0) < (-2147483648))\n    print((0) / (-2147483648)); print((0) % (-2147483648))\n    print((0) + (-9223372036854775807)); print((0) * (-9223372036854775807)); print((0) < (-9223372036854775807))\n    print((0) / (-9223372036854775807)); print((0) % (-9223372036854775807))\n    print((-1) + (1)); print((-1) * (1)); print((-1) < (1))\n    print((-1) / (1)); print((-1) % (1))\n    print((-1) + (-7)); print((-1) * (-7)); print((-1) < (-7))\n    print((-1) / (-7)); print((-1) % (-7))\n    print((-1) + (1000)); print((-1) * (1000)); print((-1) < (1000))\n    print((-1) / (1000)); print((-1) % (1000))\n    print((-1) + (-2147483648)); print((-1) * (-2147483648)); print((-1) < (-2147483648))\n    print((-1) / (-2147483648)); print((-1) % (-2147483648))\n    print((-1) + (-9223372036854775807)); print((-1) * (-9223372036854775807)); print((-1) < (-9223372036854775807))\n    print((-1) / (-9223372036854775807)); print((-1) % (-9223372036854775807))\n    print((-7) + (1)); print((-7) * (1)); print((-7) < (1))\n    print((-7) / (1)); print((-7) % (1))\n    print((-7) + (-7)); print((-7) * (-7)); print((-7) < (-7))\n    print((-7) / (-7)); print((-7) % (-7))\n    print((-7) + (1000)); print((-7) * (1000)); print((-7) < (1000))\n    print((-7) / (1000)); print((-7) % (1000))\n    print((-7) + (-2147483648)); print((-7) * (-2147483648)); print((-7) < (-2147483648))\n    print((-7) / (-2147483648)); print((-7) % (-2147483648))\n    print((-7) + (-9223372036854775807)); print((-7) * (-9223372036854775807)); print((-7) < (-9223372036854775807))\n    print((-7) / (-9223372036854775807)); print((-7) % (-9223372036854775807))\n    print((128) + (1)); print((128) * (1)); print((128) < (1))\n    print((128) / (1)); print((128) % (1))\n    print((128) + (-7)); print((128) * (-7)); print((128) < (-7))\n    print((128) / (-7)); print((128) % (-7))\n    print((128) + (1000)); print((128) * (1000)); print((128) < (1000))\n    print((128) / (1000)); print((128) % (1000))\n    print((128) + (-2147483648)); print((128) * (-2147483648)); print((128) < (-2147483648))\n    print((128) / (-2147483648)); print((128) % (-2147483648))\n    print((128) + (-9223372036854775807)); print((128) * (-9223372036854775807)); print((128) < (-9223372036854775807))\n    print((128) / (-9223372036854775807)); print((128) % (-9223372036854775807))\n    print((-1000) + (1)); print((-1000) * (1)); print((-1000) < (1))\n    print((-1000) / (1)); print((-1000) % (1))\n    print((-1000) + (-7)); print((-1000) * (-7)); print((-1000) < (-7))\n    print((-1000) / (-7)); print((-1000) % (-7))\n    print((-1000) + (1000)); print((-1000) * (1000)); print((-1000) < (1000))\n    print((-1000) / (1000)); print((-1000) % (1000))\n    print((-1000) + (-2147483648)); print((-1000) * (-2147483648)); print((-1000) < (-2147483648))\n    print((-1000) / (-2147483648)); print((-1000) % (-2147483648))\n    print((-1000) + (-9223372036854775807)); print((-1000) * (-9223372036854775807)); print((-1000) < (-9223372036854775807))\n    print((-1000) / (-9223372036854775807)); print((-1000) % (-9223372036854775807))\n    print((-2147483648) + (1)); print((-2147483648) * (1)); print((-2147483648) < (1))\n    print((-2147483648) / (1)); print((-2147483648) % (1))\n    print((-2147483648) + (-7)); print((-2147483648) * (-7)); print((-2147483648) < (-7))\n    print((-2147483648) / (-7)); print((-2147483648) % (-7))\n    print((-2147483648) + (1000)); print((-2147483648) * (1000)); print((-2147483648) < (1000))\n    print((-2147483648) / (1000)); print((-2147483648) % (1000))\n    print((-2147483648) + (-2147483648)); print((-2147483648) * (-2147483648)); print((-2147483648) < (-2147483648))\n    print((-2147483648) / (-2147483648)); print((-2147483648) % (-2147483648))\n    print((-2147483648) + (-9223372036854775807)); print((-2147483648) * (-9223372036854775807)); print((-2147483648) < (-9223372036854775807))\n    print((-2147483648) / (-9223372036854775807)); print((-2147483648) % (-9223372036854775807))\n    print((9223372036854775807) + (1)); print((9223372036854775807) * (1)); print((9223372036854775807) < (1))\n    print((9223372036854775807) / (1)); print((9223372036854775807) % (1))\n    print((9223372036854775807) + (-7)); print((9223372036854775807) * (-7)); print((9223372036854775807) < (-7))\n    print((9223372036854775807) / (-7)); print((9223372036854775807) % (-7))\n    print((9223372036854775807) + (1000)); print((9223372036854775807) * (1000)); print((9223372036854775807) < (1000))\n    print((9223372036854775807) / (1000)); print((9223372036854775807) % (1000))\n    print((9223372036854775807) + (-2147483648)); print((9223372036854775807) * (-2147483648)); print((9223372036854775807) < (-2147483648))\n    print((9223372036854775807) / (-2147483648)); print((9223372036854775807) % (-2147483648))\n    print((9223372036854775807) + (-9223372036854775807)); print((9223372036854775807) * (-9223372036854775807)); print((9223372036854775807) < (-9223372036854775807))\n    print((9223372036854775807) / (-9223372036854775807)); print((9223372036854775807) % (-9223372036854775807))\n}\n")
+}
+
+fn main() {
+    if arg_count() != 4 {
+        eprint("usage: opt-diff SEED UNIFIED SCRATCH-DIR")
+        exit(2)
+    }
+    seed = arg(1)
+    unified = arg(2)
+    scratch = arg(3)
+    cases()
+    if fails != 0 {
+        eprint("opt-diff: " + str(fails) + " of " +
+            str(total) + " cases differ")
+        exit(1)
+    }
+    print("PASS optimizer differential (" + str(total) +
+        " cases)")
+}

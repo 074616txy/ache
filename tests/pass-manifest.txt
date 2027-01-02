@@ -24,6 +24,7 @@
 #                       pinned so deleting it fails too>
 pass	tests/run.sh	PASS format constants
 pass	tests/run.sh	PASS differential fuzz
+pass	tests/run.sh	PASS optimizer differential
 pass	tests/run.sh	PASS read_line tty EOF cleared
 pass	tests/run.sh	PASS acheb fuzz
 pass	tests/run.sh	PASS lsp driver
@@ -349,6 +350,8 @@ count	tests/native-reject.cases	271	^===[[:space:]]
 count	tests/platform-real.ache	11	^[[:space:]]*build_one\(target, "probe
 count	tests/platform-real.ache	11	^[[:space:]]*check_probe_run\(target, "probe
 pass	tests/diff-fuzz.ache	PASS differential fuzz (
+pass	tests/opt-diff.ache	PASS optimizer differential (
+count	tests/opt-diff.ache	121	^    probe\(
 pass	tests/diff-fuzz.ache	PASS native differential fuzz (
 pass	tests/diff-fuzz.ache	PASS differential fuzz selftest (
 pass	tests/acheb-fuzz.ache	PASS acheb fuzz (

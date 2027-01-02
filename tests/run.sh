@@ -1600,6 +1600,20 @@ mkdir -p $T/ache-difffuzz
 $TO "$T/ache-diff-fuzz" --selftest
 "$T/ache-diff-fuzz" "$SEED" $T/ache-lex $T/ache-parse $T/ache-check $T/ache-emit $T/ache-difffuzz
 echo "PASS differential fuzz"
+# adversarial optimizer differential corpus: embedded probes
+# (evaluation order, wrapping overflow, constant div/mod traps,
+# bounds traps, defer/? exits, aliasing mutation in loops,
+# inlining, recursion, float compare) built and run under both
+# the seed and the unified compiler, byte-compared. The driver
+# is Ache (tests/opt-diff.ache, built with the unified compiler
+# like tests/run.ache).
+"$T/ache-unified" build --target linux-x86_64 tests/opt-diff.ache \
+    -o "$T/ache-opt-diff" \
+    || { echo "FAIL tests/opt-diff.ache build"; exit 1; }
+mkdir -p $T/ache-optdiff
+$TO_LONG "$T/ache-opt-diff" "$SEED" "$T/ache-unified" $T/ache-optdiff \
+    || { echo "FAIL optimizer differential"; exit 1; }
+echo "PASS optimizer differential"
 printf 'struct A { b: B }\nstruct B { a: A }\nfn main() {}\n' > "$T/ache-diag-cyclic.ache"
 rc=0; "$SEED" check "$T/ache-diag-cyclic.ache" 2> "$T/ache-diag-cyclic.err" || rc=$?
 [ $rc -eq 1 ] && grep -qF "error: cyclic type definition" "$T/ache-diag-cyclic.err" || { echo "FAIL diag cyclic"; exit 1; }
