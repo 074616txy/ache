@@ -151,6 +151,8 @@ fn mod_kind_id(k: string) -> int {
     if k == "await" { return 39 }
     if k == "spawn" { return 40 }
     if k == "yield" { return 41 }
+    if k == "select" { return 42 }
+    if k == "selarm" { return 43 }
     return -1
 }
 
@@ -197,6 +199,8 @@ fn mod_kind_name(id: int) -> string {
     if id == 39 { return "await" }
     if id == 40 { return "spawn" }
     if id == 41 { return "yield" }
+    if id == 42 { return "select" }
+    if id == 43 { return "selarm" }
     return ""
 }
 
@@ -782,7 +786,7 @@ fn mod_shape(node: int, generic_ctx: int) {
             if i == 0 { bad = ck != "ident" }
             else { bad = ck != "fn" || !mod_fn_has_block(c) }
         } else if kind == "block" {
-            bad = !(ck == "let" || ck == "if" || ck == "for" || ck == "while" || ck == "return" || ck == "expr" || ck == "break" || ck == "continue" || ck == "defer" || ck == "spawn" || ck == "yield")
+            bad = !(ck == "let" || ck == "if" || ck == "for" || ck == "while" || ck == "return" || ck == "expr" || ck == "break" || ck == "continue" || ck == "defer" || ck == "spawn" || ck == "yield" || ck == "select")
         } else if kind == "if" {
             if i == 0 { bad = !expr }
             else if i == 1 { bad = ck != "block" }
@@ -822,6 +826,10 @@ fn mod_shape(node: int, generic_ctx: int) {
             bad = !(expr || ck == "block")
         } else if kind == "await" || kind == "spawn" {
             bad = ck != "call"
+        } else if kind == "select" {
+            bad = ck != "selarm"
+        } else if kind == "selarm" {
+            if i == 0 { bad = !expr } else { bad = ck != "block" }
         } else {
             bad = !expr
         }
@@ -873,6 +881,8 @@ fn mod_shape(node: int, generic_ctx: int) {
     if kind == "interp" && kids != 1 { bad = true }
     if (kind == "defer" || kind == "await" || kind == "spawn") && kids != 1 { bad = true }
     if kind == "yield" && kids != 0 { bad = true }
+    if kind == "select" && kids < 1 { bad = true }
+    if kind == "selarm" && kids != 2 { bad = true }
     if !bad && (kind == "fn" || kind == "struct") {
         let mut seen_other = false
         let mut t = nchild[node]
@@ -888,7 +898,7 @@ fn mod_shape(node: int, generic_ctx: int) {
 fn mod_read_ast(depth: int, wide: int, in_loop: int, generic_ctx: int) -> int {
     if depth > 512 { mod_fail("corrupt .acheb: nesting too deep") }
     let kind_id = mod_read_u8()
-    if kind_id > 41 { mod_fail("corrupt .acheb: bad node kind " + str(kind_id)) }
+    if kind_id > 43 { mod_fail("corrupt .acheb: bad node kind " + str(kind_id)) }
     let kind = mod_kind_name(kind_id)
     if depth == 0 && kind != "program" {
         mod_fail("corrupt .acheb: root node is not a program")
