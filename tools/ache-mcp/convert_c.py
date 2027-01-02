@@ -1792,6 +1792,10 @@ def ache_type(ty):
         return "string"
     if ty.startswith("struct:"):
         return ty.split(":", 1)[1]
+    if ty.startswith("array:"):
+        return "[int]"
+    if ty.startswith("strarray:"):
+        return "[string]"
     return None
 
 
@@ -2325,9 +2329,7 @@ class Converter:
                               "constant")
             if ptr == 1 and base == "i8s":
                 if param:
-                    self.diag(line, "container-boundary",
-                              "array parameters are not "
-                              "converted")
+                    return "strarray:0"
                 if boundary:
                     self.diag(line, "container-boundary",
                               "arrays cannot be struct fields")
@@ -2344,14 +2346,11 @@ class Converter:
                 if param:
                     return "string"
                 return "charbuf:%s" % (size or 0)
-            if param:
-                self.diag(line, "container-boundary",
-                          "array parameters are not converted; "
-                          "arrays stay inside one function")
             if base == "string":
-                return "strarray:%s" % (size or 0)
+                return "strarray:%s" % (0 if param else size or 0)
             if base in INT_TYPES:
-                return "array:%s:%s" % (base, size or 0)
+                return "array:%s:%s" % (base,
+                                        0 if param else size or 0)
             self.diag(line, "unsupported-type",
                       "arrays of %s are not converted (Ache "
                       "arrays hold int or string)" % base)
@@ -2363,9 +2362,12 @@ class Converter:
             self.diag(line, "unsupported-type",
                       "pointers are not converted except "
                       "char * strings")
-        if boundary and base.startswith("array"):
-            self.diag(line, "container-boundary",
-                      "arrays cannot cross a function boundary")
+        if base.startswith(("array:", "strarray:")):
+            if param:
+                return base.rsplit(":", 1)[0] + ":0"
+            if boundary:
+                self.diag(line, "container-boundary",
+                          "arrays cannot cross a function boundary")
         if base == "file":
             self.diag(line, "unsupported-type",
                       "FILE values are not converted; only "
@@ -2636,6 +2638,9 @@ class Converter:
         ret = self.resolve_decl_type(spec, {"ptr": decl["ptr"],
                                             "suffix": None,
                                             "name": name}, line)
+        if ret.startswith(("array:", "strarray:", "charbuf")):
+            self.diag(line, "container-boundary",
+                      "array return types are not converted")
         plist = []
         param_const = set()
         seen_params = set()
@@ -2664,6 +2669,8 @@ class Converter:
                 continue
             ty = self.resolve_decl_type(pspec, pdecl, line,
                                         param=True)
+            if ty.startswith(("array:", "strarray:")):
+                param_const.add(pdecl["name"])
             if ty == "void":
                 self.diag(line, "unsupported-type",
                           "void parameter is not converted")
@@ -3799,6 +3806,12 @@ class Converter:
             if e["operand"]["kind"] == "strlit":
                 return str(byte_len(e["operand"]["text"]) + 1), \
                     "i64s"
+            if e["operand"]["kind"] == "ident":
+                found = self.lookup(e["operand"]["name"])
+                if found is not None and found[0].startswith(
+                        ("array:", "strarray:")) and \
+                        found[0].endswith(":0"):
+                    return "8", "i64s"
             ty = self.expr_type(e["operand"])
             if ty is None:
                 self.diag(e["line"], "unsupported",
@@ -4508,6 +4521,20 @@ class Converter:
                       % (name, len(params), len(args)))
         codes = []
         for arg, (_pname, pty) in zip(args, params):
+            if pty.startswith(("array:", "strarray:")) and \
+                    arg["kind"] == "ident":
+                found = self.lookup(arg["name"])
+                if found is not None and found[0].startswith(
+                        ("array:", "strarray:")):
+                    want = pty.split(":")[0]
+                    got = found[0].split(":")[0]
+                    elem_w = pty.split(":")[1] if want == "array" else None
+                    elem_g = found[0].split(":")[1] if got == "array" else None
+                    if want != got or elem_w != elem_g:
+                        self.diag(e["line"], "type-mismatch",
+                                  "array element type mismatch")
+                    codes.append(found[1])
+                    continue
             code, aty = self.emit_expr(arg, indent)
             self._record_alias_escape(arg, pty, e["line"])
             code = self.convert(code, aty, pty, e["line"])
