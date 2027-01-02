@@ -59,7 +59,9 @@ let mut hot_regs = [0]
 let mut cur_hot = 0
 let mut used_mask = 0
 let mut ra_calls = 0
+let mut ra_for = 0
 let mut ra_visits = 0
+let mut defer_visits = 0
 let mut void_ok = 0
 let mut tail_ok = 0
 let mut tail_done = 0
@@ -147,6 +149,7 @@ let mut snap_fix = 0
 let mut snap_pool = 0
 let mut snap_traps = 0
 let mut snap_runtime = false
+let mut snap_simd = 0
 let mut rt_used_snap = []
 
 fn fail_native(msg: string) {
@@ -398,13 +401,16 @@ fn native_local(name: string, k: int, slot: int, mut_flag: int) {
 }
 
 
-// Register allocation, first slice: the hottest int/bool locals
-// of a function live in callee-saved registers (rbx, r12-r15)
+// Register allocation: the hottest single-word locals of a
+// function live in callee-saved registers (rbx, r12-r15)
 // instead of frame slots, so they survive calls without a spill
 // and reload. A pre-scan scores identifier references by loop
 // depth and reserves registers for the top five names; the
 // reservation is only a profitability hint. Safety comes from
-// the binding-time check in alloc_reg: kind 1 only, and no other
+// the binding-time check in alloc_reg: single-word kinds only
+// (int, string, arrays, map, bool, float bits -- every local
+// access goes through the register-aware load/store_ident),
+// and no other
 // live binding may already hold the register, so shadowing a
 // hot name spills the inner binding instead of aliasing the
 // outer one, and sibling scopes reuse the register once the
@@ -459,6 +465,7 @@ fn scan_hot(i: int, depth: int) {
     else if depth >= 3 { w = 1000 }
     if k == "ident" { scan_add(ntext[i], w)
         return }
+    if k == "for" { ra_for = 1 }
     if k == "call" {
         ra_calls += 1
         let mut a = nnext[nchild[i]]
@@ -467,7 +474,9 @@ fn scan_hot(i: int, depth: int) {
         return
     }
     if k == "bin" && (ntext[i] == "+=" || ntext[i] == "-=" ||
-       ntext[i] == "*=" || ntext[i] == "/=" || ntext[i] == "%=") &&
+       ntext[i] == "*=" || ntext[i] == "/=" || ntext[i] == "%=" ||
+       ntext[i] == "&=" || ntext[i] == "|=" || ntext[i] == "^=" ||
+       ntext[i] == "<<=" || ntext[i] == ">>=") &&
        nkind[nchild[i]] == "ident" {
         scan_add(ntext[nchild[i]], w)
     }
@@ -488,10 +497,11 @@ fn prepare_regs(fnode: int) {
     cur_hot = 0
     used_mask = 0
     ra_calls = 0
+    ra_for = 0
     ra_visits = 0
     let mut p = nchild[fnode]
     while p >= 0 && nkind[p] == "param" {
-        if ntext[p] != "->" { scan_add(ntext[p], 4) }
+        if ntext[p] != "->" { scan_add(ntext[p], 0) }
         p = nnext[p]
     }
     if p >= 0 { scan_hot(p, 0) }
@@ -507,7 +517,7 @@ fn prepare_regs(fnode: int) {
         let mut best = 0
         let mut i = 1
         while i < len(hot_names) {
-            if hot_regs[i] == 0 && hot_scores[i] >= 8 &&
+            if hot_regs[i] == 0 && hot_scores[i] >= 4 &&
                (best == 0 || hot_scores[i] > hot_scores[best]) {
                 best = i
             }
@@ -518,16 +528,63 @@ fn prepare_regs(fnode: int) {
         picked += 1
     }
     if picked > 0 { cur_hot = 1 }
+    if ra_for == 1 { cur_hot = 1 }
+    // Dynamic candidates need the push placeholder too.
+    let mut j = 1
+    while j < len(hot_names) {
+        if hot_scores[j] >= 10 { cur_hot = 1 }
+        j += 1
+    }
+}
+
+fn alloc_free_reg_except(except: int) -> int {
+    let mut cand = 0
+    while cand < 5 {
+        let r = reg_of_idx(cand)
+        let mut taken = 0
+        if r == except { taken = 1 }
+        let mut i = 1
+        while i <= live {
+            if local_regs[i] == r { taken = 1 }
+            i += 1
+        }
+        if taken == 0 {
+            cur_hot = 1
+            let mut bit = 1
+            i = 0
+            while i < 5 {
+                if reg_of_idx(i) == r {
+                    used_mask = used_mask | bit }
+                bit = bit * 2
+                i += 1
+            }
+            return r
+        }
+        cand += 1
+    }
+    return 0
 }
 
 fn alloc_reg(name: string, k: int) -> int {
-    if cur_hot == 0 || k != 1 {
+    if k != 1 && k != 2 && k != 3 && k != 4 && k != 5 &&
+       k != 6 && k != 8 {
         return 0 }
     let mut i = 1
     let mut reg = 0
+    let mut score = 0
     while i < len(hot_names) {
-        if hot_names[i] == name { reg = hot_regs[i] }
+        if hot_names[i] == name {
+            reg = hot_regs[i]
+            score = hot_scores[i]
+        }
         i += 1
+    }
+    // Dynamic candidates: a loop-hot binding may borrow any
+    // register no live binding holds, even without a top-five
+    // reservation, so disjoint scopes reuse registers. A later
+    // reservation holder that finds its register taken spills.
+    if reg == 0 && score >= 10 {
+        reg = alloc_free_reg_except(0)
     }
     if reg == 0 {
         return 0 }
@@ -537,6 +594,7 @@ fn alloc_reg(name: string, k: int) -> int {
         return 0 }
         i += 1
     }
+    cur_hot = 1
     let mut bit = 1
     i = 0
     while i < 5 {
@@ -1773,13 +1831,69 @@ fn compound_base(op: string) -> string {
 // the same operation combine would emit from registers, without
 // saving the left side to a slot or loading v. Returns 0
 // without emitting anything when it does not apply, so the
-// caller falls back with rax intact. Division and modulo are
-// never strength-reduced: their traps (by zero, and the
-// smallest int over -1) stay on the runtime path. Shifts apply
+// caller falls back with rax intact. Division and modulo by a
+// nonzero constant strength-reduce to reciprocal multiplication
+// with a multiply-back correction (see recip64); division by
+// zero falls back to the runtime trap, and the smallest int
+// over -1 traps here with the same message. Shifts apply
 // only for counts 0..63, where the runtime range check cannot
 // trap; outside that the runtime path traps as before.
 // Multiplication by a power of two becomes a shift: both keep
 // the low 64 bits, so overflow wraps identically.
+
+// ceil(2^64 / d) as raw bits, d read unsigned and at least 2,
+// by 32-bit-limb long division at compile time. This is the
+// reciprocal for constant division: with R = ceil(2^64 / d),
+// mulhi(|x|, R) overshoots |x| / d by at most one for
+// |x| <= 2^63, so one multiply-back correction makes it exact
+// and no idiv runs at runtime.
+fn recip64(d: int) -> int {
+    let dlo = d & 4294967295
+    let dhi = (d >> 32) & 4294967295
+    let mut rem = [0, 0, 0]
+    let mut quo = [0, 0, 0]
+    let mut bit = 64
+    while bit >= 0 {
+        let mut carry = 0
+        if bit == 64 { carry = 1 }
+        let mut i = 0
+        while i < 3 {
+            let next = rem[i] >> 31
+            rem[i] = ((rem[i] << 1) & 4294967295) | carry
+            carry = next
+            i += 1
+        }
+        let mut ge = false
+        if rem[2] > 0 { ge = true }
+        else if rem[1] > dhi { ge = true }
+        else if rem[1] == dhi && rem[0] >= dlo { ge = true }
+        if ge {
+            let mut borrow = 0
+            let mut lo = rem[0] - dlo
+            if lo < 0 { lo += 4294967296; borrow = 1 }
+            rem[0] = lo
+            let mut hi = rem[1] - dhi - borrow
+            borrow = 0
+            if hi < 0 { hi += 4294967296; borrow = 1 }
+            rem[1] = hi
+            rem[2] = rem[2] - borrow
+            quo[bit / 32] = quo[bit / 32] | (1 << (bit % 32))
+        }
+        bit -= 1
+    }
+    if rem[0] != 0 || rem[1] != 0 || rem[2] != 0 {
+        let mut i = 0
+        let mut carry = 1
+        while i < 3 && carry == 1 {
+            quo[i] = quo[i] + 1
+            if quo[i] == 4294967296 { quo[i] = 0 }
+            else { carry = 0 }
+            i += 1
+        }
+    }
+    return quo[0] | (quo[1] << 32)
+}
+
 fn const_binop(op: string, v: int) -> int {
     if is_compare_op(op) == 1 {
         if fits_imm32(v) == 0 {
@@ -1847,6 +1961,67 @@ fn const_binop(op: string, v: int) -> int {
         return 1 }
         if op == "<<" { emit_shift_imm8(4, rax, v) }
         else { emit_shift_imm8(7, rax, v) }
+        return 1
+    }
+    if op == "/" || op == "%" {
+        if v == 0 {
+        return 0 }
+        if v == 1 {
+            if op == "%" { emit_xor_rr(rax, rax) }
+            return 1
+        }
+        if v == -1 {
+            if op == "%" {
+                emit_xor_rr(rax, rax)
+                return 1
+            }
+            emit_mov_imm64(rcx, 0, 0x80000000)
+            emit_cmp_rr(rax, rcx)
+            emit_jcc(4, trap("division overflow"))
+            emit_neg_rr(rax)
+            return 1
+        }
+        let mut d = v
+        if d < 0 { d = 0 - d }
+        // r8 = sign mask of x, rax = |x| as unsigned bits,
+        // r9 = |x| kept for the correction, r10 = |v|.
+        emit_mov_rr(r8, rax)
+        emit_shift_imm8(7, r8, 63)
+        emit_xor_rr(rax, r8)
+        emit_sub_rr(rax, r8)
+        emit_mov_rr(r9, rax)
+        emit_mov_imm(rcx, recip64(d))
+        emit_mul_rr(rcx)
+        emit_mov_rr(rax, rdx)
+        emit_mov_imm(r10, d)
+        emit_mov_rr(rdx, rax)
+        emit_imul_rr(rdx, r10)
+        emit_mov_rr(rcx, r9)
+        emit_sub_rr(rcx, rdx)
+        let fix_down = label_new()
+        let fix_up = label_new()
+        let corrected = label_new()
+        emit_test_rr(rcx, rcx)
+        emit_jcc(13, fix_up)
+        label_define(fix_down)
+        emit_dec_rr(rax)
+        emit_add_rr(rcx, r10)
+        label_define(fix_up)
+        emit_cmp_rr(rcx, r10)
+        emit_jcc(12, corrected)
+        emit_inc_rr(rax)
+        emit_sub_rr(rcx, r10)
+        emit_jmp(fix_up)
+        label_define(corrected)
+        if op == "%" {
+            emit_mov_rr(rax, rcx)
+            emit_xor_rr(rax, r8)
+            emit_sub_rr(rax, r8)
+            return 1
+        }
+        if v < 0 { emit_not_rr(r8) }
+        emit_xor_rr(rax, r8)
+        emit_sub_rr(rax, r8)
         return 1
     }
     return 0
@@ -1939,8 +2114,6 @@ fn close_rt() {
         rt_dep(11, 1); rt_dep(11, 2)
         rt_dep(12, 1)
         rt_dep(13, 1)
-        rt_dep(14, 1)
-        rt_dep(15, 1)
         rt_dep(17, 26)
         rt_dep(18, 2)
         rt_dep(19, 1); rt_dep(19, 2); rt_dep(19, 3)
@@ -2040,7 +2213,8 @@ fn close_rt() {
         rt_dep(139, 32)
         rt_dep(142, 2); rt_dep(142, 3)
         rt_dep(143, 2); rt_dep(143, 3); rt_dep(143, 4); rt_dep(143, 18)
-        rt_dep(143, 19); rt_dep(143, 26)
+        rt_dep(143, 19)
+        
         rt_dep(144, 2); rt_dep(144, 3); rt_dep(144, 4); rt_dep(144, 18)
         rt_dep(144, 19); rt_dep(144, 26); rt_dep(145, 2); rt_dep(145, 3); rt_dep(145, 4)
         rt_dep(145, 18); rt_dep(145, 19); rt_dep(145, 26); rt_dep(146, 2)
@@ -2212,8 +2386,16 @@ fn combine(s: string, lk: int, rk: int) -> int {
     else if s == "*" { emit_mov_rr(rax, rdi); emit_imul_rr(rax, rsi) }
     else if s == "/" { call_rt(12) }
     else if s == "%" { call_rt(13) }
-    else if s == "<<" { call_rt(14) }
-    else if s == ">>" { call_rt(15) }
+    else if s == "<<" || s == ">>" {
+        // Inline checked shift: trap outside 0..63 instead of
+        // masking the count, exactly as the old rt helper did.
+        emit_cmp_imm8(rsi, 63)
+        emit_jcc(7, trap("shift count out of range"))
+        emit_mov_rr(rcx, rsi)
+        emit_mov_rr(rax, rdi)
+        if s == "<<" { emit_shift_cl(4, rax) }
+        else { emit_shift_cl(7, rax) }
+    }
     else if s == "&" { emit_mov_rr(rax, rdi); emit_and_rr(rax, rsi) }
     else if s == "|" { emit_mov_rr(rax, rdi); emit_or_rr(rax, rsi) }
     else if s == "^" { emit_mov_rr(rax, rdi); emit_xor_rr(rax, rsi) }
@@ -2330,6 +2512,44 @@ fn pure_expr(i: int) -> int {
     return 0
 }
 
+// A scalar local cannot be written by a callee, so its load may
+// defer past any sibling that contains no assignment to (or
+// binder of) that name. The scan is budgeted; over budget the
+// load keeps the spill-and-reload order.
+fn assigns_name(i: int, name: string) -> int {
+    if i < 0 { return 0 }
+    defer_visits += 1
+    if defer_visits > 512 { return 1 }
+    let k = nkind[i]
+    if k == "bin" {
+        let op = ntext[i]
+        if op == "=" || op == "+=" || op == "-=" || op == "*=" ||
+           op == "/=" || op == "%=" || op == "&=" || op == "|=" ||
+           op == "^=" || op == "<<=" || op == ">>=" {
+            let lhs = nchild[i]
+            if nkind[lhs] == "ident" && ntext[lhs] == name {
+                return 1 }
+        }
+    }
+    if (k == "let" || k == "for" || k == "param") &&
+       ntext[i] == name {
+        return 1 }
+    let mut c = nchild[i]
+    while c >= 0 {
+        if assigns_name(c, name) == 1 { return 1 }
+        c = nnext[c]
+    }
+    return 0
+}
+
+fn deferrable_local(id: int, sibling: int) -> int {
+    if id <= 0 { return 0 }
+    if scalar_kind(local_k[id]) == false { return 0 }
+    defer_visits = 0
+    if assigns_name(sibling, local_names[id]) == 1 { return 0 }
+    return 1
+}
+
 // The kinds combine() takes in registers without a snapshot
 // copy: int, string, bool and float. Arrays, maps, structs and
 // enums keep the general path.
@@ -2423,7 +2643,7 @@ fn bin_native(i: int) -> int {
                 // still leaves the binding untouched either way.
                 // Any other right side snapshots the old value
                 // first, as before.
-                if pure_expr(b) == 1 { defer_old = 1 }
+                if pure_expr(b) == 1 || deferrable_local(dest_id, b) == 1 { defer_old = 1 }
                 else {
                     load_ident(rax, dest_id)
                     old = save_result()
@@ -2447,6 +2667,40 @@ fn bin_native(i: int) -> int {
                            local_regs[dest_id]) == 1 {
             emit_mov_rr(rax, local_regs[dest_id])
             return k
+        }
+        // Two-address compound assignment: a register-resident
+        // int destination and a plain int identifier right side
+        // operate in place, no round trip through rax/rdi/rsi
+        // and no spill. The right side is a pure load, so
+        // evaluation order and trap behavior are unchanged;
+        // division, modulo and shifts keep the checked path.
+        if op != "=" && k == 1 && dest_id > 0 &&
+           local_regs[dest_id] != 0 && nkind[b] == "ident" &&
+           name_is_var(ntext[b]) &&
+           (op == "+=" || op == "-=" || op == "*=" ||
+            op == "&=" || op == "|=" || op == "^=") {
+            let rid = native_find(ntext[b])
+            if ident_kind(rid) == 1 {
+                let dreg = local_regs[dest_id]
+                if rid == dest_id {
+                    if op == "+=" { emit_add_rr(dreg, dreg) }
+                    else if op == "-=" { emit_xor_rr(dreg, dreg) }
+                    else if op == "*=" { emit_imul_rr(dreg, dreg) }
+                    else if op == "&=" { emit_and_rr(dreg, dreg) }
+                    else if op == "|=" { emit_or_rr(dreg, dreg) }
+                    else { emit_xor_rr(dreg, dreg) }
+                } else {
+                    load_ident(rcx, rid)
+                    if op == "+=" { emit_add_rr(dreg, rcx) }
+                    else if op == "-=" { emit_sub_rr(dreg, rcx) }
+                    else if op == "*=" { emit_imul_rr(dreg, rcx) }
+                    else if op == "&=" { emit_and_rr(dreg, rcx) }
+                    else if op == "|=" { emit_or_rr(dreg, rcx) }
+                    else { emit_xor_rr(dreg, rcx) }
+                }
+                emit_mov_rr(rax, dreg)
+                return k
+            }
         }
         let mut done_op = 0
         if op != "=" && k == 1 && const_kind(b) == 1 {
@@ -2479,19 +2733,19 @@ fn bin_native(i: int) -> int {
             } else { emit_copy_value(k) }
         }
         if nkind[a] == "field" {
-            let val = save_result()
+            // The value rides in r8 across the address
+            // computation, which touches rax/rcx/rdx only.
+            emit_mov_rr(r8, rax)
             emit_field_address(a)
-            emit_mov_load_rbp(rcx, val)
-            emit_mov_store_mem(rax, 0, rcx)
-            emit_mov_rr(rax, rcx)
+            emit_mov_store_mem(rax, 0, r8)
+            emit_mov_rr(rax, r8)
         } else if nkind[a] == "index" {
-            let val = save_result()
+            emit_mov_rr(r8, rax)
             emit_mov_load_rbp(rcx, arr)
             emit_mov_load_rbp(rdi, idx)
             emit_index_addr_maybe(a, rt[127])
-            emit_mov_load_rbp(rcx, val)
-            emit_mov_store_mem(rax, 0, rcx)
-            emit_mov_rr(rax, rcx)
+            emit_mov_store_mem(rax, 0, r8)
+            emit_mov_rr(rax, r8)
         } else {
             store_ident(dest_id)
         }
@@ -2549,7 +2803,7 @@ fn bin_native(i: int) -> int {
                     return combine(op, lk, rk)
                 }
             }
-            if pure_expr(b) == 1 {
+            if pure_expr(b) == 1 || deferrable_local(lid, b) == 1 {
                 let rk = expr_native(b)
                 emit_mov_rr(rsi, rax)
                 load_ident(rdi, lid)
@@ -2964,6 +3218,103 @@ fn emit_gcd_loop() {
     label_define(done)
 }
 
+// Small leaf inlining: a user function whose whole body is
+// one return of a small pure int expression over its int
+// parameters (no calls, no globals, no indexing) expands at
+// the call site. Arguments evaluate left to right into fresh
+// slots exactly as a call would snapshot them, parameters
+// bind only after every argument ran (so an argument naming
+// a caller local the parameter shadows still reads the
+// caller binding), and the body expression then lowers with
+// the ordinary machinery, traps included. Anything outside
+// the shape returns -1 before emitting a byte and the call
+// proceeds as before.
+fn inline_expr_ok(node: int, names: [string], budget: int) -> int {
+    if budget <= 0 {
+        return 0 }
+    let k = nkind[node]
+    if k == "int" {
+        return 1 }
+    if k == "ident" {
+        let mut j = 0
+        while j < len(names) {
+            if names[j] == ntext[node] {
+                return 1 }
+            j += 1
+        }
+        return 0
+    }
+    if k == "un" {
+        return inline_expr_ok(nchild[node], names, budget - 1) }
+    if k == "bin" {
+        let op = ntext[node]
+        if op != "+" && op != "-" && op != "*" && op != "/" &&
+           op != "%" && op != "<<" && op != ">>" && op != "&" &&
+           op != "|" && op != "^" {
+            return 0 }
+        if inline_expr_ok(nchild[node], names, budget - 1) == 0 {
+            return 0 }
+        return inline_expr_ok(nnext[nchild[node]], names,
+                              budget - 1)
+    }
+    return 0
+}
+
+fn inline_leaf(i: int, name: string, nargs: int) -> int {
+    if nargs < 1 || nargs > 3 || name_is_var(name) {
+        return -1 }
+    let mut id = 0
+    let mut j = 1
+    while j < len(functions_native) {
+        if functions_native[j] == name { id = j }
+        j += 1
+    }
+    if id == 0 || fn_nodes[id] < 0 || fn_counts[id] != nargs ||
+       fn_types[id] != 1 {
+        return -1 }
+    j = 0
+    while j < nargs {
+        if param_kinds[fn_param_at[id] + j] != 1 {
+            return -1 }
+        j += 1
+    }
+    let mut names: [string] = []
+    let mut p = nchild[fn_nodes[id]]
+    while p >= 0 && nkind[p] == "param" {
+        if ntext[p] != "->" { push(names, ntext[p]) }
+        p = nnext[p]
+    }
+    if p < 0 || nkind[p] != "block" {
+        return -1 }
+    let stmt = nchild[p]
+    if stmt < 0 || nnext[stmt] >= 0 || nkind[stmt] != "return" {
+        return -1 }
+    let body = nchild[stmt]
+    if body < 0 || inline_expr_ok(body, names, 21) == 0 {
+        return -1 }
+    let saved_live = live
+    let saved_slot = next_slot
+    let mut slots: [int] = []
+    let mut argn = nnext[nchild[i]]
+    while argn >= 0 {
+        if expr_native(argn) != 1 {
+            fail_native("argument type " + name) }
+        push(slots, save_result())
+        argn = nnext[argn]
+    }
+    j = 0
+    while j < nargs {
+        native_local(names[j], 1, slots[j], 0)
+        j += 1
+    }
+    let k = expr_native(body)
+    locals_truncate_native(saved_live)
+    next_slot = saved_slot
+    if k != 1 {
+        fail_native("return type " + name) }
+    return 1
+}
+
 fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     let f = nchild[i]
     if nkind[f] == "field" {
@@ -2983,6 +3334,9 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     while q >= 0 { nargs += 1; q = nnext[q] }
     let want = native_arity(name)
     if want >= 0 && want != nargs { fail_native("arity " + name) }
+    let inl = inline_leaf(i, name, nargs)
+    if inl >= 0 {
+        return inl }
     // Arguments before the last are snapshotted in slots, since
     // evaluating a later argument clobbers every register. The
     // last argument is already in rax with nothing left to
@@ -4117,6 +4471,7 @@ fn match_native(i: int) -> int {
         let body = nnext[pat]
         let next = label_new()
         let saved = live
+        let saved_slot = next_slot
         if nkind[pat] == "ident" && ntext[pat] == "_" {
             wild = 1
             if nnext[arm] >= 0 { fail_native("wildcard arm comes last") }
@@ -4229,6 +4584,7 @@ fn match_native(i: int) -> int {
         if rk < 0 { rk = bk }
         else if bk != rk { fail_native("match arm type") }
         locals_truncate_native(saved)
+        next_slot = saved_slot
         emit_jmp(end)
         label_define(next)
         arm = nnext[arm]
@@ -4807,7 +5163,8 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
                const_kind(b) == 1 &&
                fits_imm32(const_value(b)) == 1 {
                 let cid = native_find(ntext[a])
-                if cid > 0 && local_regs[cid] != 0 {
+                if cid > 0 && local_regs[cid] != 0 &&
+                   ident_kind(cid) == 1 {
                     let v = const_value(b)
                     if v >= -128 && v <= 127 {
                         emit_cmp_imm8(local_regs[cid], v)
@@ -5416,7 +5773,11 @@ fn simd_try(i: int) -> int {
         return 0 }
         let one = simd_index_array(rhs, var)
         if one >= 0 && ntext[one] == ntext[argn] {
-            if const_kind(lo) != 1 || const_value(lo) < 0 {
+            // The start rides an imm32 subtraction and a
+            // disp32 lea (start * 8); past 2^28 either would
+            // truncate, so huge starts keep the scalar loop.
+            if const_kind(lo) != 1 || const_value(lo) < 0 ||
+               const_value(lo) > 268435455 {
                 return 0
             }
             let start = const_value(lo)
@@ -5458,6 +5819,7 @@ fn simd_try(i: int) -> int {
             emit_mov_load_mem(rdi, rax, 16)
             emit_mov_load_mem(rdx, rax, 0)
             load_ident(rax, ys_id)
+            emit_mov_rr(r9, rax)
             emit_mov_load_mem(rsi, rax, 16)
             emit_mov_load_mem(rcx, rax, 0)
             load_ident(r8, s_id)
@@ -5495,6 +5857,7 @@ fn loop_native(i: int) {
     if nkind[i] == "for" && simd_try(i) == 1 {
         return }
     let saved = live
+    let saved_slot = next_slot
     let end_saved = loop_end
     let next_saved = loop_next
     let lo_saved = lo_count
@@ -5534,7 +5897,7 @@ fn loop_native(i: int) {
             if expr_native(nnext[nchild[a]]) != 1 {
                 fail_native("range bound type")
             }
-            if index_reg != 0 { live -= 1 }
+            if index_reg != 0 { locals_truncate_native(live - 1) }
         } else {
             let t = expr_native(a)
             if t != 3 && t != 4 { fail_native("for iterable") }
@@ -5546,6 +5909,15 @@ fn loop_native(i: int) {
             emit_mov_load_mem(rax, rax, 0)
         }
         let limit = save_result()
+        let mut limit_reg = 0
+        if range {
+            limit_reg = alloc_free_reg_except(index_reg)
+            if limit_reg != 0 {
+                emit_mov_load_rbp(limit_reg, limit)
+                native_local("", 1, 0, 0)
+                local_regs[live] = limit_reg
+            }
+        }
         if !range {
             // Walk a snapshot of the elements taken at entry,
             // like the C backend: mutating or growing the array
@@ -5567,7 +5939,8 @@ fn loop_native(i: int) {
         label_define(top)
         if index_reg != 0 { emit_mov_rr(rsi, index_reg) }
         else { emit_mov_load_rbp(rsi, index_slot) }
-        emit_mov_load_rbp(rcx, limit)
+        if limit_reg != 0 { emit_mov_rr(rcx, limit_reg) }
+        else { emit_mov_load_rbp(rcx, limit) }
         emit_cmp_rr(rsi, rcx)
         emit_jcc(13, loop_end)
         if range {
@@ -5598,6 +5971,7 @@ fn loop_native(i: int) {
     loop_next = next_saved
     loop_depth -= 1
     locals_truncate_native(saved)
+    next_slot = saved_slot
     lo_count = lo_saved
     bc_count = bc_saved
     sr_count = sr_saved
@@ -5676,12 +6050,14 @@ fn stmt_native(i: int) {
     let a = nchild[i]
     if k == "block" {
         let saved = live
+        let saved_slot = next_slot
         let mut c = a
         while c >= 0 {
             stmt_native(c)
             c = nnext[c]
         }
         locals_truncate_native(saved)
+        next_slot = saved_slot
     } else if k == "let" {
         check_decl_name(ntext[i])
         check_reserved_word(ntext[i])
@@ -6213,64 +6589,197 @@ fn native_split() {
     // split(s, sep) -> string array: an empty s is the empty
     // array whatever the separator, an empty separator yields
     // [s], otherwise the pieces between non-overlapping
-    // separator hits, empty pieces included. The search reuses
-    // index_of on the remaining suffix. Slots: -8 string,
-    // -16 separator, -24 array, -32 pos, -40 separator length,
-    // -48 hit, -56 piece source, -64 piece length, -72 piece.
+    // separator hits, empty pieces included. One scan counts
+    // the pieces, the input is copied once, and the pieces
+    // point into that copy with terminators written over the
+    // separator starts -- the C backend's shape. The old form
+    // re-ran index_of on the remaining suffix per piece, which
+    // re-measured the suffix and rebuilt a KMP table every
+    // time: quadratic on many-piece input. Slots: -8 string,
+    // -16 separator, -24 array, -32 start, -40 separator
+    // length, -48 string length, -56 buffer, -64 count/index,
+    // -72 scan position, -80 compare cursor, -88 elements.
     if rt_used[143] == 1 {
     label_define(rt[143])
-    emit_prologue(9)
+    emit_prologue(11)
     emit_spill_args(2)
-    emit_call(rt[18])
-    emit_mov_store_rbp(-24, rax)
     emit_mov_load_rbp(r8, -8)
     emit_movzx_byte_mem(rax, r8, 0)
     emit_test_rr(rax, rax)
-    let split_done = label_new()
-    emit_jcc(4, split_done)
+    let split_empty = label_new()
+    emit_jcc(4, split_empty)
     emit_mov_load_rbp(rdi, -16)
     emit_call(rt[4])
     emit_mov_store_rbp(-40, rax)
-    emit_xor_rr(rax, rax)
-    emit_mov_store_rbp(-32, rax)
+    emit_mov_load_rbp(rdi, -8)
+    emit_call(rt[4])
+    emit_mov_store_rbp(-48, rax)
     emit_mov_load_rbp(rax, -40)
     emit_test_rr(rax, rax)
-    let split_loop = label_new()
-    emit_jcc(5, split_loop)
+    let split_scan = label_new()
+    emit_jcc(5, split_scan)
+    // Empty separator: one piece, a fresh copy of s.
+    emit_call(rt[18])
+    emit_mov_store_rbp(-24, rax)
     emit_mov_load_rbp(rax, -8)
     emit_mov_store_rbp(-56, rax)
-    emit_mov_rr(rdi, rax)
-    emit_call(rt[4])
+    emit_mov_load_rbp(rax, -48)
     emit_mov_store_rbp(-64, rax)
     emit_push_piece(-24, -56, -64, -72)
-    emit_jmp(split_done)
-    label_define(split_loop)
-    emit_mov_load_rbp(rax, -8)
-    emit_mov_load_rbp(rcx, -32)
-    emit_add_rr(rax, rcx)
-    emit_mov_store_rbp(-56, rax)
-    emit_mov_rr(rdi, rax)
-    emit_mov_load_rbp(rsi, -16)
-    emit_call(rt[26])
-    emit_mov_store_rbp(-48, rax)
-    emit_test_rr(rax, rax)
-    let split_last = label_new()
-    emit_jcc(12, split_last)
+    emit_mov_load_rbp(rax, -24)
+    emit_epilogue()
+    label_define(split_empty)
+    emit_call(rt[18])
+    emit_epilogue()
+    label_define(split_scan)
+    // Count pieces: scan positions where the separator fits,
+    // comparing it bytewise; a hit jumps past the separator.
+    emit_mov_imm32(rax, 1)
     emit_mov_store_rbp(-64, rax)
-    emit_push_piece(-24, -56, -64, -72)
-    emit_mov_load_rbp(rax, -32)
-    emit_mov_load_rbp(rcx, -48)
-    emit_add_rr(rax, rcx)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-72, rax)
+    let count_loop = label_new()
+    let count_cmp = label_new()
+    let count_next = label_new()
+    let count_hit = label_new()
+    let counted = label_new()
+    label_define(count_loop)
+    emit_mov_load_rbp(rax, -72)
     emit_mov_load_rbp(rcx, -40)
     emit_add_rr(rax, rcx)
-    emit_mov_store_rbp(-32, rax)
-    emit_jmp(split_loop)
-    label_define(split_last)
-    emit_mov_load_rbp(rdi, -56)
-    emit_call(rt[4])
+    emit_mov_load_rbp(rcx, -48)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(15, counted)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-80, rax)
+    label_define(count_cmp)
+    emit_mov_load_rbp(rax, -80)
+    emit_mov_load_rbp(rcx, -40)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, count_hit)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_rbp(rcx, -72)
+    emit_add_rr(rcx, rax)
+    emit_movzx_byte_indexed(rax, rdi, rcx, 0, 0)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_load_rbp(rcx, -80)
+    emit_movzx_byte_indexed(rcx, rdi, rcx, 0, 0)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(5, count_next)
+    emit_mov_load_rbp(rax, -80)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-80, rax)
+    emit_jmp(count_cmp)
+    label_define(count_next)
+    emit_mov_load_rbp(rax, -72)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-72, rax)
+    emit_jmp(count_loop)
+    label_define(count_hit)
+    emit_mov_load_rbp(rax, -64)
+    emit_inc_rr(rax)
     emit_mov_store_rbp(-64, rax)
-    emit_push_piece(-24, -56, -64, -72)
-    label_define(split_done)
+    emit_mov_load_rbp(rax, -72)
+    emit_mov_load_rbp(rcx, -40)
+    emit_add_rr(rax, rcx)
+    emit_mov_store_rbp(-72, rax)
+    emit_jmp(count_loop)
+    label_define(counted)
+    // Copy the input once; pieces point into the copy.
+    emit_mov_load_rbp(rdi, -48)
+    emit_inc_rr(rdi)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-56, rax)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_rbp(rsi, -8)
+    emit_mov_load_rbp(rdx, -48)
+    emit_call(rt[3])
+    emit_mov_load_rbp(rcx, -56)
+    emit_mov_load_rbp(rax, -48)
+    emit_add_rr(rcx, rax)
+    emit_mov_byte_mem_imm(rcx, 0)
+    // Exact-size array header and element buffer.
+    emit_mov_imm32(rdi, 24)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-24, rax)
+    emit_mov_load_rbp(rcx, -64)
+    emit_mov_store_mem(rax, 0, rcx)
+    emit_mov_store_mem(rax, 8, rcx)
+    emit_mov_load_rbp(rdi, -64)
+    emit_imul_imm8(rdi, rdi, 8)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-88, rax)
+    emit_mov_load_rbp(rcx, -24)
+    emit_mov_store_mem(rcx, 16, rax)
+    // Fill: the same scan, writing terminators over hits.
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-64, rax)
+    emit_mov_store_rbp(-32, rax)
+    emit_mov_store_rbp(-72, rax)
+    let fill_loop = label_new()
+    let fill_cmp = label_new()
+    let fill_next = label_new()
+    let fill_hit = label_new()
+    let filled = label_new()
+    label_define(fill_loop)
+    emit_mov_load_rbp(rax, -72)
+    emit_mov_load_rbp(rcx, -40)
+    emit_add_rr(rax, rcx)
+    emit_mov_load_rbp(rcx, -48)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(15, filled)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-80, rax)
+    label_define(fill_cmp)
+    emit_mov_load_rbp(rax, -80)
+    emit_mov_load_rbp(rcx, -40)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, fill_hit)
+    emit_mov_load_rbp(rdi, -56)
+    emit_mov_load_rbp(rcx, -72)
+    emit_add_rr(rcx, rax)
+    emit_movzx_byte_indexed(rax, rdi, rcx, 0, 0)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_load_rbp(rcx, -80)
+    emit_movzx_byte_indexed(rcx, rdi, rcx, 0, 0)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(5, fill_next)
+    emit_mov_load_rbp(rax, -80)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-80, rax)
+    emit_jmp(fill_cmp)
+    label_define(fill_next)
+    emit_mov_load_rbp(rax, -72)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-72, rax)
+    emit_jmp(fill_loop)
+    label_define(fill_hit)
+    emit_mov_load_rbp(rcx, -56)
+    emit_mov_load_rbp(rax, -72)
+    emit_add_rr(rcx, rax)
+    emit_mov_byte_mem_imm(rcx, 0)
+    emit_mov_load_rbp(rax, -56)
+    emit_mov_load_rbp(rcx, -32)
+    emit_add_rr(rax, rcx)
+    emit_mov_load_rbp(rdi, -88)
+    emit_mov_load_rbp(rcx, -64)
+    emit_mov_store_indexed(rdi, rcx, 3, 0, rax)
+    emit_mov_load_rbp(rax, -64)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-64, rax)
+    emit_mov_load_rbp(rax, -72)
+    emit_mov_load_rbp(rcx, -40)
+    emit_add_rr(rax, rcx)
+    emit_mov_store_rbp(-72, rax)
+    emit_mov_store_rbp(-32, rax)
+    emit_jmp(fill_loop)
+    label_define(filled)
+    emit_mov_load_rbp(rax, -56)
+    emit_mov_load_rbp(rcx, -32)
+    emit_add_rr(rax, rcx)
+    emit_mov_load_rbp(rdi, -88)
+    emit_mov_load_rbp(rcx, -64)
+    emit_mov_store_indexed(rdi, rcx, 3, 0, rax)
     emit_mov_load_rbp(rax, -24)
     emit_epilogue()
     }
@@ -7733,7 +8242,7 @@ fn native_io() {
     }
 }
 
-// Map header [length, capacity, keys, values], capacity a power of
+// Map header [length, capacity, keys, values, hashes], capacity a power of
 // two from 16, open addressing with linear probing, grow x2 before
 // inserting a new key once (length + 1) * 10 > capacity * 7: the C
 // backend's table. The header itself never moves; growth replaces
@@ -7744,7 +8253,9 @@ fn native_io() {
 // and never freed or moved (pool literals, arena allocations,
 // argv), and every string operation allocates its result. No
 // bucket index is cached across user code; each operation hashes
-// afresh, scanning the key to its null byte. The hash is the C
+// afresh, scanning the key to its null byte, and the stored hash
+// per slot (the C backend's layout) keeps probes from strcmp-ing
+// keys whose hashes differ and growth from rehashing. The hash is the C
 // backend's seeded FNV-1a with the murmur3 finalizer; the seed
 // lives at BSS +48 with its ready flag at +56 and is drawn per
 // process from getrandom, then the AT_RANDOM auxv bytes, then a
@@ -7756,11 +8267,12 @@ fn emit_xorshift33() {
     emit_xor_rr(rax, rcx)
 }
 
-// Slots -8 map, -16 key, -24 index. Leaves the index in rax, or
-// jumps to miss. Clobbers caller-saved registers only.
+// Slots -8 map, -16 key, -24 index, -32 hash. Leaves the index
+// in rax, or jumps to miss. Clobbers caller-saved registers only.
 fn emit_map_lookup(miss: int) {
     emit_mov_load_rbp(rdi, -16)
     emit_call(rt[27])
+    emit_mov_store_rbp(-32, rax)
     emit_mov_load_rbp(rcx, -8)
     emit_mov_load_mem(rcx, rcx, 8)
     emit_dec_rr(rcx)
@@ -7775,11 +8287,22 @@ fn emit_map_lookup(miss: int) {
     emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
     emit_test_rr(rax, rax)
     emit_jcc(4, miss)
-    emit_mov_rr(rdi, rax)
     emit_mov_load_rbp(rsi, -16)
+    emit_cmp_rr(rax, rsi)
+    emit_jcc(4, found)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 32)
+    emit_mov_load_rbp(rcx, -24)
+    emit_mov_load_indexed(rcx, rdi, rcx, 3, 0)
+    emit_mov_load_rbp(rdx, -32)
+    emit_cmp_rr(rcx, rdx)
+    let probe_step = label_new()
+    emit_jcc(5, probe_step)
+    emit_mov_rr(rdi, rax)
     emit_call(rt[7])
     emit_test_rr(rax, rax)
     emit_jcc(4, found)
+    label_define(probe_step)
     emit_mov_load_rbp(rax, -24)
     emit_inc_rr(rax)
     emit_mov_load_rbp(rcx, -8)
@@ -8007,7 +8530,7 @@ fn native_maps() {
     if rt_used[28] == 1 {
     label_define(rt[28])
     emit_prologue(2)
-    emit_mov_imm32(rdi, 32)
+    emit_mov_imm32(rdi, 40)
     emit_call(rt[2])
     emit_mov_store_rbp(-8, rax)
     emit_xor_rr(rcx, rcx)
@@ -8022,19 +8545,25 @@ fn native_maps() {
     emit_call(rt[2])
     emit_mov_load_rbp(rcx, -8)
     emit_mov_store_mem(rcx, 24, rax)
+    emit_mov_imm32(rdi, 128)
+    emit_call(rt[2])
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_store_mem(rcx, 32, rax)
     emit_mov_load_rbp(rax, -8)
     emit_epilogue()
     }
 
     // map_set(map, key, value). Slots: -8 map, -16 key, -24 value,
     // -32 index, -40 new capacity, -48 rehash cursor, -56 new keys,
-    // -64 new values, -72 old key, -80 old value.
+    // -64 new values, -72 old key, -80 old value, -88 hash,
+    // -96 new hashes, -104 old hash.
     if rt_used[29] == 1 {
     label_define(rt[29])
-    emit_prologue(10)
+    emit_prologue(13)
     emit_spill_args(3)
     emit_mov_load_rbp(rdi, -16)
     emit_call(rt[27])
+    emit_mov_store_rbp(-88, rax)
     emit_mov_load_rbp(rcx, -8)
     emit_mov_load_mem(rcx, rcx, 8)
     emit_dec_rr(rcx)
@@ -8051,11 +8580,22 @@ fn native_maps() {
     emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
     emit_test_rr(rax, rax)
     emit_jcc(4, empty)
-    emit_mov_rr(rdi, rax)
     emit_mov_load_rbp(rsi, -16)
+    emit_cmp_rr(rax, rsi)
+    let probe_found = label_new()
+    emit_jcc(4, probe_found)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 32)
+    emit_mov_load_rbp(rcx, -32)
+    emit_mov_load_indexed(rcx, rdi, rcx, 3, 0)
+    emit_mov_load_rbp(rdx, -88)
+    emit_cmp_rr(rcx, rdx)
+    emit_jcc(5, probe_step)
+    emit_mov_rr(rdi, rax)
     emit_call(rt[7])
     emit_test_rr(rax, rax)
     emit_jcc(5, probe_step)
+    label_define(probe_found)
     emit_mov_load_rbp(rdi, -8)
     emit_mov_load_mem(rdi, rdi, 24)
     emit_mov_load_rbp(rcx, -32)
@@ -8095,6 +8635,10 @@ fn native_maps() {
     emit_imul_imm8(rdi, rdi, 8)
     emit_call(rt[2])
     emit_mov_store_rbp(-64, rax)
+    emit_mov_load_rbp(rdi, -40)
+    emit_imul_imm8(rdi, rdi, 8)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-96, rax)
     emit_xor_rr(rax, rax)
     emit_mov_store_rbp(-48, rax)
     let rehash = label_new()
@@ -8120,8 +8664,11 @@ fn native_maps() {
     emit_mov_load_rbp(rcx, -48)
     emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
     emit_mov_store_rbp(-80, rax)
-    emit_mov_load_rbp(rdi, -72)
-    emit_call(rt[27])
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 32)
+    emit_mov_load_rbp(rcx, -48)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_mov_store_rbp(-104, rax)
     emit_mov_load_rbp(rcx, -40)
     emit_dec_rr(rcx)
     emit_and_rr(rax, rcx)
@@ -8147,6 +8694,9 @@ fn native_maps() {
     emit_mov_load_rbp(rdi, -64)
     emit_mov_load_rbp(rsi, -80)
     emit_mov_store_indexed(rdi, rcx, 3, 0, rsi)
+    emit_mov_load_rbp(rdi, -96)
+    emit_mov_load_rbp(rsi, -104)
+    emit_mov_store_indexed(rdi, rcx, 3, 0, rsi)
     emit_jmp(next_old)
     label_define(next_old)
     emit_mov_load_rbp(rax, -48)
@@ -8161,8 +8711,9 @@ fn native_maps() {
     emit_mov_store_mem(rdi, 16, rax)
     emit_mov_load_rbp(rax, -64)
     emit_mov_store_mem(rdi, 24, rax)
-    emit_mov_load_rbp(rdi, -16)
-    emit_call(rt[27])
+    emit_mov_load_rbp(rax, -96)
+    emit_mov_store_mem(rdi, 32, rax)
+    emit_mov_load_rbp(rax, -88)
     emit_mov_load_rbp(rcx, -8)
     emit_mov_load_mem(rcx, rcx, 8)
     emit_dec_rr(rcx)
@@ -8193,6 +8744,10 @@ fn native_maps() {
     emit_mov_load_rbp(rdi, -8)
     emit_mov_load_mem(rdi, rdi, 24)
     emit_mov_load_rbp(rsi, -24)
+    emit_mov_store_indexed(rdi, rcx, 3, 0, rsi)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 32)
+    emit_mov_load_rbp(rsi, -88)
     emit_mov_store_indexed(rdi, rcx, 3, 0, rsi)
     emit_mov_load_rbp(rdi, -8)
     emit_mov_load_mem(rax, rdi, 0)
@@ -8234,13 +8789,13 @@ fn native_maps() {
     }
 
     // map_remove(map, key) -> bool: backward-shift deletion
-    // (Knuth 6.4R), as in the C backend, except the home slot
-    // is recomputed by hashing because this table stores no
-    // cached hashes. Slots: -8 map, -16 key, -24 hole,
-    // -32 scan index, -40 mask, -48 candidate key.
+    // (Knuth 6.4R), as in the C backend, reading home slots
+    // from the stored hashes. Slots: -8 map, -16 key, -24
+    // hole, -32 scan index, -40 mask, -48 candidate key,
+    // -56 hash, -64 candidate hash.
     if rt_used[149] == 1 {
     label_define(rt[149])
-    emit_prologue(6)
+    emit_prologue(8)
     emit_spill_args(2)
     emit_mov_load_rbp(rcx, -8)
     emit_mov_load_mem(rcx, rcx, 8)
@@ -8248,6 +8803,7 @@ fn native_maps() {
     emit_mov_store_rbp(-40, rcx)
     emit_mov_load_rbp(rdi, -16)
     emit_call(rt[27])
+    emit_mov_store_rbp(-56, rax)
     emit_mov_load_rbp(rcx, -40)
     emit_and_rr(rax, rcx)
     emit_mov_store_rbp(-24, rax)
@@ -8265,11 +8821,22 @@ fn native_maps() {
     emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
     emit_test_rr(rax, rax)
     emit_jcc(4, rm_absent)
-    emit_mov_rr(rdi, rax)
     emit_mov_load_rbp(rsi, -16)
+    emit_cmp_rr(rax, rsi)
+    emit_jcc(4, rm_found)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 32)
+    emit_mov_load_rbp(rcx, -24)
+    emit_mov_load_indexed(rcx, rdi, rcx, 3, 0)
+    emit_mov_load_rbp(rdx, -56)
+    emit_cmp_rr(rcx, rdx)
+    let rm_step = label_new()
+    emit_jcc(5, rm_step)
+    emit_mov_rr(rdi, rax)
     emit_call(rt[7])
     emit_test_rr(rax, rax)
     emit_jcc(4, rm_found)
+    label_define(rm_step)
     emit_mov_load_rbp(rax, -24)
     emit_inc_rr(rax)
     emit_mov_load_rbp(rcx, -40)
@@ -8289,6 +8856,9 @@ fn native_maps() {
     emit_mov_load_rbp(rdi, -8)
     emit_mov_load_mem(rdi, rdi, 24)
     emit_mov_store_indexed(rdi, rcx, 3, 0, rsi)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 32)
+    emit_mov_store_indexed(rdi, rcx, 3, 0, rsi)
     emit_mov_load_rbp(rax, -24)
     emit_mov_store_rbp(-32, rax)
     label_define(rm_inner)
@@ -8304,8 +8874,11 @@ fn native_maps() {
     emit_test_rr(rax, rax)
     emit_jcc(4, rm_done)
     emit_mov_store_rbp(-48, rax)
-    emit_mov_rr(rdi, rax)
-    emit_call(rt[27])
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 32)
+    emit_mov_load_rbp(rcx, -32)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_mov_store_rbp(-64, rax)
     emit_mov_load_rbp(rcx, -40)
     emit_and_rr(rax, rcx)
     emit_mov_load_rbp(rcx, -24)
@@ -8334,6 +8907,11 @@ fn native_maps() {
     emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
     emit_mov_load_rbp(rcx, -24)
     emit_mov_rr(rsi, rax)
+    emit_mov_store_indexed(rdi, rcx, 3, 0, rsi)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 32)
+    emit_mov_load_rbp(rcx, -24)
+    emit_mov_load_rbp(rsi, -64)
     emit_mov_store_indexed(rdi, rcx, 3, 0, rsi)
     emit_mov_load_rbp(rax, -32)
     emit_mov_store_rbp(-24, rax)
@@ -8383,14 +8961,14 @@ fn native_maps() {
 
     // map_get_or(map, key, d): map_get with d on a miss
     // instead of the trap. Slots: -8 map, -16 key, -24 the
-    // lookup index, -32 the default (moved out of the index
-    // slot emit_map_lookup owns).
+    // lookup index, -32 the lookup hash, -40 the default
+    // (moved out of the slots emit_map_lookup owns).
     if rt_used[128] == 1 {
     label_define(rt[128])
-    emit_prologue(4)
+    emit_prologue(5)
     emit_spill_args(3)
     emit_mov_load_rbp(rax, -24)
-    emit_mov_store_rbp(-32, rax)
+    emit_mov_store_rbp(-40, rax)
     let miss_or = label_new()
     emit_map_lookup(miss_or)
     emit_mov_rr(rcx, rax)
@@ -8399,7 +8977,7 @@ fn native_maps() {
     emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
     emit_epilogue()
     label_define(miss_or)
-    emit_mov_load_rbp(rax, -32)
+    emit_mov_load_rbp(rax, -40)
     emit_epilogue()
     }
 
@@ -8491,8 +9069,8 @@ fn native_maps() {
 
     // rt[35]: copy(map) clone, mirroring the C backend's
     // ache_copy_map. A fresh header [length, capacity, keys,
-    // values] with the same length and capacity, and fresh key
-    // and value buffers holding a word-for-word copy of the
+    // values, hashes] with the same length and capacity, and
+    // fresh key, value and hash buffers holding a copy of the
     // whole table (empty slots included, so probing and growth
     // behave exactly as on the original). Key pointers are
     // borrowed, as everywhere here: strings are immutable and
@@ -8502,7 +9080,7 @@ fn native_maps() {
     label_define(rt[35])
     emit_prologue(3)
     emit_spill_args(1)
-    emit_mov_imm32(rdi, 32)
+    emit_mov_imm32(rdi, 40)
     emit_call(rt[2])
     emit_mov_store_rbp(-16, rax)
     emit_mov_load_rbp(rcx, -8)
@@ -8531,6 +9109,15 @@ fn native_maps() {
     emit_mov_rr(rdi, rax)
     emit_mov_load_rbp(rcx, -8)
     emit_mov_load_mem(rsi, rcx, 24)
+    emit_mov_load_rbp(rdx, -24)
+    emit_call(rt[3])
+    emit_mov_load_rbp(rdi, -24)
+    emit_call(rt[2])
+    emit_mov_load_rbp(rcx, -16)
+    emit_mov_store_mem(rcx, 32, rax)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rsi, rcx, 32)
     emit_mov_load_rbp(rdx, -24)
     emit_call(rt[3])
     emit_mov_load_rbp(rax, -16)
@@ -10394,7 +10981,9 @@ fn native_simd_dot() {
     emit_cmp_rr(rcx, rdx)
     let ok = label_new()
     emit_jcc(13, ok)
-    emit_mov_rr(rdi, rcx)
+    // rt[127] wants the array header in rdi and the index in
+    // rsi; the header arrives in r9 for exactly this trap.
+    emit_mov_rr(rdi, r9)
     emit_mov_rr(rsi, rcx)
     emit_jmp(rt[127])
     label_define(ok)
@@ -10604,14 +11193,7 @@ fn native_runtime() {
     label_define(rt[13])
     emit_mod_checked(trap("division by zero"))
     }
-    if rt_used[14] == 1 {
-    label_define(rt[14])
-    emit_shift_checked(4, trap("shift count out of range"))
-    }
-    if rt_used[15] == 1 {
-    label_define(rt[15])
-    emit_shift_checked(7, trap("shift count out of range"))
-    }
+    // rt[14] and rt[15] are spare: checked shifts inline.
     if rt_used[16] == 1 {
     label_define(rt[16])
     emit_is_digit()
@@ -11154,6 +11736,7 @@ fn snapshot_emission() {
     snap_pool = len(pool_ids)
     snap_traps = len(trap_texts)
     snap_runtime = runtime_needed
+    snap_simd = simd_needed
     truncate(rt_used_snap, 0)
     let mut i = 0
     while i < len(rt_used) {
@@ -11186,38 +11769,67 @@ fn discard_dead(fn_label: int) {
         i += 1
     }
     runtime_needed = snap_runtime
+    simd_needed = snap_simd
 }
 
 fn lower_fn_body(i: int) {
     let id = native_fn(ntext[i])
     label_define(fn_labels[id])
     prepare_regs(i)
-    let patch = reserve_frame()
-    emit_spill_args(fn_counts[id])
-    // Parameters past the sixth arrived on the stack; move
-    // each into the home slot its local binding below takes
-    // (slots are handed out in parameter order).
-    let mut argi = 6
-    while argi < fn_counts[id] {
-        emit_mov_load_rbp(rax, stack_arg_disp(argi))
-        emit_mov_store_rbp(slot_disp(argi), rax)
-        argi += 1
-    }
+    // Decide parameter homes before emitting anything: a
+    // register parameter moves straight from its argument
+    // register and takes no frame slot and no spill store;
+    // only slot parameters are stored, in parameter order, so
+    // the frame shrinks by every register parameter. A
+    // parameter past the sixth never takes a register (its
+    // value arrives on the stack), so it cannot waste a
+    // reservation or a callee-saved push.
+    let mut p_kinds = []
+    let mut p_regs = []
     let mut p = nchild[i]
     let mut argi = 0
     while p >= 0 && nkind[p] == "param" {
         if ntext[p] != "->" {
             if nchild[p] < 0 { fail_native("untyped parameter") }
             let pk = native_type_node(nchild[p])
-            let slot = storage()
-            let reg = alloc_reg(ntext[p], pk)
-            if reg != 0 && argi < 6 {
-                emit_mov_rr(reg, arg_reg(argi))
-                native_local(ntext[p], pk, 0, 0)
-                local_regs[live] = reg
-            } else {
-                native_local(ntext[p], pk, slot, 0)
+            let mut reg = 0
+            if argi < 6 { reg = alloc_reg(ntext[p], pk) }
+            let mut j = 0
+            while j < len(p_regs) {
+                if reg != 0 && p_regs[j] == reg { reg = 0 }
+                j += 1
             }
+            push(p_kinds, pk)
+            push(p_regs, reg)
+            argi += 1
+        }
+        p = nnext[p]
+    }
+    let patch = reserve_frame()
+    let mut p_slots = []
+    argi = 0
+    while argi < len(p_regs) {
+        if p_regs[argi] != 0 {
+            emit_mov_rr(p_regs[argi], arg_reg(argi))
+            push(p_slots, 0)
+        } else {
+            let slot = storage()
+            push(p_slots, slot)
+            if argi < 6 {
+                emit_mov_store_rbp(slot, arg_reg(argi))
+            } else {
+                emit_mov_load_rbp(rax, stack_arg_disp(argi))
+                emit_mov_store_rbp(slot, rax)
+            }
+        }
+        argi += 1
+    }
+    p = nchild[i]
+    argi = 0
+    while p >= 0 && nkind[p] == "param" {
+        if ntext[p] != "->" {
+            native_local(ntext[p], p_kinds[argi], p_slots[argi], 0)
+            if p_regs[argi] != 0 { local_regs[live] = p_regs[argi] }
             argi += 1
         }
         p = nnext[p]
