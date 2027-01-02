@@ -6192,6 +6192,29 @@ printf 'fn main() { let p = repeat("a", 200000); let mut t = 0; let mut i = 0; w
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-lencache-search" "$T/ache-lencache-search.c"
 [ "$($TO "$T/ache-lencache-search")" = "8000000000" ] || { echo "FAIL length cache search loop"; exit 1; }
 emit_diff "$T/ache-lencache-search.ache"
+# emitted C: pad/trim/join measure through the length cache
+# too. Already-wide pad and nothing-to-trim are no-op answers
+# that must not rescan a long string per call; trim measures
+# before advancing (the interior pointer is not a cache key);
+# join keeps part lengths instead of measuring twice. The
+# literal probes pin the -Werror shape for inlined calls.
+for probe in 'fn main() { print(pad_left("ab", 5, " ")) }' \
+             'fn main() { print(pad_right("", 3, " ")) }' \
+             'fn main() { print(trim(" x ")) }' \
+             'fn main() { print(join(["ab", "cd"], "")) }'; do
+    printf '%s\n' "$probe" > "$T/ache-lencache-probe.ache"
+    "$T/ache-emit" "$T/ache-lencache-probe.ache" > "$T/ache-lencache-probe.c"
+    cc -O2 -Wall -Wextra -Werror -o "$T/ache-lencache-probe" "$T/ache-lencache-probe.c" \
+        || { echo "FAIL length cache literal probe: $probe"; exit 1; }
+done
+printf 'fn main() { let p = repeat("a", 200000); let q = " " + p; let mut t = 0; let mut i = 0; while i < 20000 { t += len(pad_right(p, 8, " ")) + len(trim(p)) + len(trim_start(q)); i += 1 } print(t); print(join(["ab", "cd", "ef"], "-")) }\n' > "$T/ache-lencache-padtrim.ache"
+"$T/ache-emit" "$T/ache-lencache-padtrim.ache" > "$T/ache-lencache-padtrim.c"
+grep -qxF '  size_t total = 1, sl = (size_t)ache_str_len(sep);' "$T/ache-lencache-padtrim.c" || { echo "FAIL join length cache"; exit 1; }
+grep -qxF '  size_t sl = (size_t)ache_str_len(s);' "$T/ache-lencache-padtrim.c" || { echo "FAIL pad length cache"; exit 1; }
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-lencache-padtrim" "$T/ache-lencache-padtrim.c"
+[ "$($TO "$T/ache-lencache-padtrim")" = "12000000000
+ab-cd-ef" ] || { echo "FAIL length cache pad/trim loop"; exit 1; }
+emit_diff "$T/ache-lencache-padtrim.ache"
 # pad_left/pad_right: byte width, pad string cycles and truncates;
 # already-wide and negative widths pass through, an empty pad traps
 # only when padding is needed, huge widths trap instead of wrapping
