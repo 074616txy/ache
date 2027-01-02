@@ -148,13 +148,21 @@ Compiler sources (`compiler/check.ache`,
 `compiler/native/cli.ache`, as assembled by the
 marker recipe in `tests/native.sh`) may only use
 language features the `minimum_direct_rev` compiler
-accepts. Today that subset includes, among the rest
-of the core language: `int`, `bool`, and `string`
-values; `[int]` and `[string]` arrays, including
-array-typed parameters; string-to-int maps through
-the map builtins; structs and enums; `match`; `let`
-annotations for scalar and array types; and compound
-assignment.
+accepts. Today that subset is small, because the
+compiler is written with parallel arrays and maps
+rather than the richer types it implements: `int`,
+`bool`, and `string` values, with `float` only as an
+inferred local; `[int]` and `[string]` arrays,
+including one array-typed parameter; string-to-int
+maps through the map builtins; `let` annotations
+only to type empty array literals; functions of at
+most six parameters, with forward references and
+recursion; `if`/`while`/`for`-in over string arrays;
+and compound assignment (`+=`, `-=`, `*=`). The
+assembled compiler uses no structs, enums, `match`,
+lambdas, generics, or imports, and calls only about
+forty of the builtins. Growing any of that is a
+subset change and follows the two-stage rule below.
 The operational definition is the pinned compiler
 itself: if it rejects the assembled compiler
 sources, the subset was exceeded, whatever this list

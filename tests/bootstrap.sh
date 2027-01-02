@@ -70,6 +70,10 @@ assemble_dir() {
     local d=$1 out=$2
     [[ $(grep -cx '// ---- native compiler entry' \
           "$d/compiler/native/lower.ache") == 1 ]]
+    [[ $(grep -c '^let mut bytes' "$d/compiler/elf.ache") == 1 ]]
+    [[ $(grep -c '^// ---- the demo program' \
+          "$d/compiler/elf.ache") == 1 ]]
+    [[ $(grep -c '^// ---- ELF writer' "$d/compiler/elf.ache") == 1 ]]
     {
         awk '/^fn main\(\)/{exit} {print}' "$d/compiler/check.ache"
         awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' \
@@ -146,7 +150,9 @@ echo "PASS bootstrap fixed point: generations $gen and $((gen + 1)) identical"
 cc -O2 "$root/seed/ache.c" "$root/seed/native_build.c" -o "$tmp/seed"
 timeout 60 env -i PATH=/none "$tmp/seed" build native-current.ache \
     -o daily.bin
+[[ ! daily.bin -ef "gen-$gen.bin" ]]
 cmp daily.bin "gen-$gen.bin"
+sha256sum "gen-$gen.bin" daily.bin
 echo "PASS bootstrap historical rebuild: frozen seed chain" \
      "reaches the current compiler byte for byte"
 # The rebuilt compiler actually works.
