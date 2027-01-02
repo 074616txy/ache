@@ -17401,6 +17401,16 @@ printf 'fn main() { let bs: [bool] = [true]; print(contains(bs, 1)) }\n' > "$T/a
 expect_fail 1 "contains bool array int value" "$T/ache-check" "$T/ache-boolsearch-bad.ache" 2>/dev/null
 printf 'fn main() { let xs: [float] = [1.5]; print(contains(xs, 1.5)) }\n' > "$T/ache-floatsearch.ache"
 expect_fail 1 "contains float array still rejected" "$T/ache-check" "$T/ache-floatsearch.ache" 2>/dev/null
+# Calling a plain variable is not shadowing: the shadow
+# diagnostic is reserved for a variable that hides a real
+# function or type of the same name. Self-hosted checker only;
+# stage0 still prints the old wording for both.
+printf 'fn main() { let x = 1; print(x()) }\n' > "$T/ache-callvar.ache"
+"$T/ache-check" "$T/ache-callvar.ache" 2> "$T/ache-callvar.err" && { echo "FAIL call non-function variable accepted"; exit 1; }
+grep -q "cannot call non-function variable 'x'" "$T/ache-callvar.err" || { echo "FAIL call non-function variable diagnostic"; cat "$T/ache-callvar.err"; exit 1; }
+printf 'fn f() -> int { return 1 } fn main() { let f = 2; print(f()) }\n' > "$T/ache-callshadow.ache"
+"$T/ache-check" "$T/ache-callshadow.ache" 2> "$T/ache-callshadow.err" && { echo "FAIL call shadowed function accepted"; exit 1; }
+grep -q "variable shadows the function or type 'f'" "$T/ache-callshadow.err" || { echo "FAIL call shadowed function diagnostic"; cat "$T/ache-callshadow.err"; exit 1; }
 # --- stdlib-str-math regression block (rebased onto 1bd0201) ---
 # clamp/signum are polymorphic like abs/min/max: clamp is
 # min(max(x, lo), hi) (NaN propagates, signed zeros follow min/max)
