@@ -2381,8 +2381,8 @@ printf '%s\n' 'fn show[T: Area](v: T) -> int { return v.area() }' \
   'impl Marker for Square { }' \
   'fn mark[T: Marker](v: T) -> int { return 9 }' \
   'enum Kind { Box(int), Dot }' \
-  'fn get_point() -> Point { print(1) return Point(2, 3) }' \
-  'fn next_k() -> int { print(2) return 10 }' \
+  'fn get_point() -> Point { print(1); return Point(2, 3) }' \
+  'fn next_k() -> int { print(2); return 10 }' \
   'fn main() {' \
   '    print(show(Point(3, 4)))' \
   '    print(Point(3, 4).bigger(Point(2, 9)))' \
