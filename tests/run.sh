@@ -9143,10 +9143,9 @@ echo "PASS math differential"
 # under $T, diffs driver output and the resulting on-disk state
 # against pinned vectors, and pins the divergences explicitly:
 # listings are newline-joined strings (arrays cannot be
-# returned), a broken symlink is "missing", walk follows
-# symlinked directories and is stopped only by its depth cap,
-# and there is no recursive delete to test because the module
-# deliberately does not offer one.
+# returned), a broken symlink is "missing", walk lists but
+# never descends a symlinked directory, and fs_remove_tree
+# unlinks symlinks instead of deleting through them.
 cat std/fs.ache > "$T/ache-fs-driver.ache"
 cat >> "$T/ache-fs-driver.ache" <<'EOF'
 
@@ -9230,6 +9229,10 @@ fn main() -> int {
     }
     if mode == "dir_size" {
         print(fs_dir_size(arg(2), parse_int(arg(3))))
+        return 0
+    }
+    if mode == "remove_tree" {
+        print(bool_int(fs_remove_tree(arg(2))))
         return 0
     }
     if mode == "empty_dir" {

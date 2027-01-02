@@ -14,11 +14,11 @@
 // fixture tree built in main, frozen at port time, and
 // the divergences the heredoc pinned by hand stay pinned:
 // listings are newline-joined strings (arrays cannot be
-// returned), a broken symlink is "missing", walk follows
-// symlinked directories and is stopped only by its depth
-// cap, glob character classes are literal bytes, and
-// there is no recursive delete to test because the module
-// deliberately does not offer one. The oracle never calls
+// returned), a broken symlink is "missing", walk lists
+// but never descends a symlinked directory, glob
+// character classes are literal bytes, and
+// fs_remove_tree unlinks symlinks instead of deleting
+// through them. The oracle never calls
 // std/fs itself, so it cannot agree with the library by
 // construction; a behavior change in the library fails
 // here until the pin is updated on purpose.
@@ -273,10 +273,9 @@ fn main() {
     check(["move", work + "/nope", moved], "0")
 
     // Listing, walking, sizing against the pinned tree.
-    // The walk pins follow the symlinked directory
-    // exactly as the module does and stop at the same
-    // depth cap; depth 9 reaches no deeper than depth 3
-    // in this tree.
+    // The walk pins list the symlinked directory but
+    // never descend it; depth 9 reaches no deeper than
+    // depth 3 in this tree.
     let top = [".hidden", "a.txt", "b.md", "broken",
         "empty_dir", "link_dir", "link_file", "pipe",
         "sub"]
@@ -292,19 +291,15 @@ fn main() {
     check(["list_files", tree, "md"],
         paths(tree, ["b.md"]))
     check(["list_files", tree, ""],
-        paths(tree, [".hidden", "a.txt", "b.md",
-            "link_file"]))
+        paths(tree, [".hidden", "a.txt", "b.md"]))
     check(["list_files", tree, "log"], "[]")
     check(["list_files", tree, "TXT"], "[]")
     let walk2 = [".hidden", "a.txt", "b.md", "broken",
-        "empty_dir", "link_dir", "link_dir/c.txt",
-        "link_dir/d.log", "link_dir/deep", "link_file",
+        "empty_dir", "link_dir", "link_file",
         "pipe", "sub", "sub/c.txt", "sub/d.log",
         "sub/deep"]
     let walk3 = [".hidden", "a.txt", "b.md", "broken",
-        "empty_dir", "link_dir", "link_dir/c.txt",
-        "link_dir/d.log", "link_dir/deep",
-        "link_dir/deep/e.txt", "link_file", "pipe",
+        "empty_dir", "link_dir", "link_file", "pipe",
         "sub", "sub/c.txt", "sub/d.log", "sub/deep",
         "sub/deep/e.txt"]
     check(["walk", tree, "0"], "[]")
@@ -314,22 +309,73 @@ fn main() {
     check(["walk", tree, "9"], paths(tree, walk3))
     check(["walk", tree + "/a.txt", "3"], "[]")
     check(["find_ext", tree, "txt", "9"],
-        paths(tree, ["a.txt", "link_dir/c.txt",
-            "link_dir/deep/e.txt", "sub/c.txt",
+        paths(tree, ["a.txt", "sub/c.txt",
             "sub/deep/e.txt"]))
     check(["find_ext", tree, "log", "2"],
-        paths(tree, ["link_dir/d.log", "sub/d.log"]))
+        paths(tree, ["sub/d.log"]))
     check(["find_ext", tree, "", "1"],
-        paths(tree, [".hidden", "a.txt", "b.md",
-            "link_file"]))
+        paths(tree, [".hidden", "a.txt", "b.md"]))
     check(["dir_size", tree, "0"], "0")
-    check(["dir_size", tree, "1"], "21")
-    check(["dir_size", tree, "2"], "45")
-    check(["dir_size", tree, "9"], "55")
+    check(["dir_size", tree, "1"], "15")
+    check(["dir_size", tree, "2"], "27")
+    check(["dir_size", tree, "9"], "32")
     check(["dir_size", tree + "/a.txt", "3"], "-1")
     check(["empty_dir", tree + "/empty_dir"], "1")
     check(["empty_dir", tree], "0")
     check(["empty_dir", tree + "/a.txt"], "0")
+
+    // A symlink cycle neither loops the walk nor the
+    // sizing, at any depth.
+    setup(symlink_create(tree, tree + "/sub/cycle"),
+        "cycle")
+    check(["walk", tree, "3"],
+        paths(tree, [".hidden", "a.txt", "b.md",
+            "broken", "empty_dir", "link_dir",
+            "link_file", "pipe", "sub", "sub/c.txt",
+            "sub/cycle", "sub/d.log", "sub/deep",
+            "sub/deep/e.txt"]))
+    check(["walk", tree, "9"],
+        paths(tree, [".hidden", "a.txt", "b.md",
+            "broken", "empty_dir", "link_dir",
+            "link_file", "pipe", "sub", "sub/c.txt",
+            "sub/cycle", "sub/d.log", "sub/deep",
+            "sub/deep/e.txt"]))
+    check(["dir_size", tree, "9"], "32")
+    setup(remove_file(tree + "/sub/cycle"), "uncycle")
+
+    // fs_remove_tree: a tree containing symlinks to
+    // outside it deletes the links, never their targets;
+    // the root itself being a symlink unlinks only the
+    // link; missing is false.
+    let victim = root + "/victim"
+    setup(mkdir(victim), "victim")
+    setup(write_file(victim + "/keep.txt", "keep"),
+        "keep")
+    let doomed = root + "/doomed"
+    setup(mkdir_all(doomed + "/inner"), "doomed")
+    setup(write_file(doomed + "/inner/x.txt", "x"), "x")
+    setup(symlink_create(victim, doomed + "/link_out"),
+        "link_out")
+    setup(symlink_create(victim + "/keep.txt",
+        doomed + "/link_file_out"), "link_file_out")
+    setup(symlink_create("nope", doomed + "/broken"),
+        "doomed broken")
+    check(["remove_tree", doomed], "1")
+    check_state("remove_tree",
+        !file_exists(doomed) && !is_symlink(doomed) &&
+        read_or_empty(victim + "/keep.txt") == "keep")
+    let root_link = root + "/root_link"
+    setup(symlink_create(victim, root_link), "root_link")
+    check(["remove_tree", root_link], "1")
+    check_state("remove_tree root symlink",
+        !is_symlink(root_link) && is_dir(victim) &&
+        read_or_empty(victim + "/keep.txt") == "keep")
+    check(["remove_tree", root + "/nope"], "0")
+    let single = root + "/single.txt"
+    setup(write_file(single, "s"), "single")
+    check(["remove_tree", single], "1")
+    check_state("remove_tree single",
+        !file_exists(single))
 
     // Glob matching against the pinned fnmatch values,
     // minus its character classes, which the module
