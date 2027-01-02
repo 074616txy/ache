@@ -7896,6 +7896,286 @@ total = len(CASES) + len(TRAPS)
 print("hash differential: %d cases, %d failures" % (total, fails))
 sys.exit(1 if fails else 0)
 PYEOF
+# std/crypto.ache is pure Ache with no main of its own; use is by
+# concatenation, so the driver below is the library plus a main
+# taking hex inputs from argv (binary data is [int] byte arrays;
+# hex is the transport). The python block diffs HMAC/HKDF/SHA-256
+# against hashlib/hmac, and ChaCha20-Poly1305 against an
+# independent pure-Python implementation of RFC 8439 written
+# from the RFC pseudocode, plus the RFC's own pinned vectors.
+# Seal/open and random_bytes are checked by round-trip, shape,
+# tamper rejection, and nonce uniqueness across calls.
+cat std/crypto.ache > "$T/ache-crypto-driver.ache"
+cat >> "$T/ache-crypto-driver.ache" <<'EOF'
+
+fn main() -> int {
+    let mode = arg(1)
+    if mode == "sha256" {
+        print(crypto_hex_encode(crypto_sha256(
+            crypto_hex_decode(arg(2)))))
+        return 0
+    }
+    if mode == "hmac" {
+        print(crypto_hex_encode(crypto_hmac_sha256(
+            crypto_hex_decode(arg(2)),
+            crypto_hex_decode(arg(3)))))
+        return 0
+    }
+    if mode == "hkdf" {
+        print(crypto_hex_encode(crypto_hkdf_sha256(
+            crypto_hex_decode(arg(2)),
+            crypto_hex_decode(arg(3)),
+            crypto_hex_decode(arg(4)), parse_int(arg(5)))))
+        return 0
+    }
+    if mode == "aead" {
+        print(crypto_hex_encode(crypto_chacha20poly1305_encrypt(
+            crypto_hex_decode(arg(2)), crypto_hex_decode(arg(3)),
+            crypto_hex_decode(arg(4)), crypto_hex_decode(arg(5)))))
+        return 0
+    }
+    if mode == "aead-open" {
+        print(crypto_hex_encode(crypto_chacha20poly1305_decrypt(
+            crypto_hex_decode(arg(2)), crypto_hex_decode(arg(3)),
+            crypto_hex_decode(arg(4)), crypto_hex_decode(arg(5)))))
+        return 0
+    }
+    if mode == "seal" {
+        let key = crypto_generate_key()
+        print(crypto_hex_encode(key))
+        let blob = crypto_seal(key, crypto_hex_decode(arg(2)),
+            crypto_hex_decode(arg(3)))
+        print(crypto_hex_encode(blob))
+        print(crypto_hex_encode(crypto_open(key, blob,
+            crypto_hex_decode(arg(3)))))
+        let blob2 = crypto_seal(key, crypto_hex_decode(arg(2)),
+            crypto_hex_decode(arg(3)))
+        print(crypto_equal(blob, blob2))
+        return 0
+    }
+    if mode == "open" {
+        print(crypto_hex_encode(crypto_open(
+            crypto_hex_decode(arg(2)), crypto_hex_decode(arg(3)),
+            crypto_hex_decode(arg(4)))))
+        return 0
+    }
+    if mode == "random" {
+        let xs = random_bytes(parse_int(arg(2)))
+        print(len(xs))
+        let mut bad = 0
+        let mut i = 0
+        while i < len(xs) {
+            if xs[i] < 0 || xs[i] > 255 {
+                bad += 1
+            }
+            i += 1
+        }
+        print(bad)
+        return 0
+    }
+    if mode == "equal" {
+        print(crypto_equal(crypto_hex_decode(arg(2)),
+            crypto_hex_decode(arg(3))))
+        return 0
+    }
+    return 2
+}
+EOF
+check_diff "$T/ache-crypto-driver.ache"
+emit_diff "$T/ache-crypto-driver.ache"
+"$SEED" emit-c "$T/ache-crypto-driver.ache" > "$T/ache-crypto-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-crypto-driver" "$T/ache-crypto-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL crypto differential needs python3"; exit 1; }
+python3 - "$T/ache-crypto-driver" <<'PYEOF' || { echo "FAIL crypto differential"; exit 1; }
+import hashlib, hmac as hmac_mod, subprocess, sys
+DRIVER = sys.argv[1]
+def run(*args):
+    return subprocess.run([DRIVER] + list(args),
+                          capture_output=True, timeout=30)
+# Independent RFC 8439 ChaCha20-Poly1305 oracle.
+def rotl(v, n):
+    return ((v << n) | (v >> (32 - n))) & 0xffffffff
+def quarter(st, a, b, c, d):
+    st[a] = (st[a] + st[b]) & 0xffffffff
+    st[d] = rotl(st[d] ^ st[a], 16)
+    st[c] = (st[c] + st[d]) & 0xffffffff
+    st[b] = rotl(st[b] ^ st[c], 12)
+    st[a] = (st[a] + st[b]) & 0xffffffff
+    st[d] = rotl(st[d] ^ st[a], 8)
+    st[c] = (st[c] + st[d]) & 0xffffffff
+    st[b] = rotl(st[b] ^ st[c], 7)
+def chacha_block(key, nonce, counter):
+    consts = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]
+    st = consts + [int.from_bytes(key[i:i+4], "little")
+                   for i in range(0, 32, 4)]
+    st.append(counter)
+    st += [int.from_bytes(nonce[i:i+4], "little")
+           for i in range(0, 12, 4)]
+    work = list(st)
+    for _ in range(10):
+        quarter(work, 0, 4, 8, 12); quarter(work, 1, 5, 9, 13)
+        quarter(work, 2, 6, 10, 14); quarter(work, 3, 7, 11, 15)
+        quarter(work, 0, 5, 10, 15); quarter(work, 1, 6, 11, 12)
+        quarter(work, 2, 7, 8, 13); quarter(work, 3, 4, 9, 14)
+    return b"".join(((w + s) & 0xffffffff).to_bytes(4, "little")
+                    for w, s in zip(work, st))
+def chacha_xor(key, nonce, counter, data):
+    out = bytearray()
+    for off in range(0, len(data), 64):
+        stream = chacha_block(key, nonce, counter)
+        counter += 1
+        out += bytes(x ^ y for x, y in
+                     zip(data[off:off+64], stream))
+    return bytes(out)
+def poly1305(key, msg):
+    r = int.from_bytes(key[:16], "little") & 0x0ffffffc0ffffffc0ffffffc0fffffff
+    s = int.from_bytes(key[16:], "little")
+    acc = 0
+    p = (1 << 130) - 5
+    for off in range(0, len(msg), 16):
+        chunk = msg[off:off+16]
+        acc = ((acc + int.from_bytes(chunk, "little")
+                + (1 << (8 * len(chunk)))) * r) % p
+    return ((acc + s) % (1 << 128)).to_bytes(16, "little")
+def pad16(data):
+    return b"" if len(data) % 16 == 0 else b"\x00" * (16 - len(data) % 16)
+def aead_encrypt(key, nonce, pt, aad):
+    ct = chacha_xor(key, nonce, 1, pt)
+    poly_key = chacha_block(key, nonce, 0)[:32]
+    mac_data = (aad + pad16(aad) + ct + pad16(ct)
+                + len(aad).to_bytes(8, "little")
+                + len(ct).to_bytes(8, "little"))
+    return ct + poly1305(poly_key, mac_data)
+fails = 0
+total = 0
+def expect(args, want):
+    global fails, total
+    total += 1
+    r = run(*args)
+    got = r.stdout.decode()
+    if r.returncode != 0 or got != want or r.stderr:
+        fails += 1
+        print("FAIL crypto %r rc=%d want %r got %r err %r"
+              % (args, r.returncode, want[:80], got[:80], r.stderr))
+def expect_trap(args):
+    global fails, total
+    total += 1
+    r = run(*args)
+    if r.returncode != 1 or r.stdout or not r.stderr:
+        fails += 1
+        print("FAIL crypto trap %r rc=%d out %r err %r"
+              % (args, r.returncode, r.stdout, r.stderr))
+# RFC 8439 section 2.8.2 pinned vector.
+key = bytes.fromhex("808182838485868788898a8b8c8d8e8f"
+                    "909192939495969798999a9b9c9d9e9f")
+nonce = bytes.fromhex("070000004041424344454647")
+pt = (b"Ladies and Gentlemen of the class of '99: If I could "
+      b"offer you only one tip for the future, sunscreen would "
+      b"be it.")
+aad = bytes.fromhex("50515253c0c1c2c3c4c5c6c7")
+want = ("d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5"
+        "a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060"
+        "b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab"
+        "324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d265"
+        "86cec64b61161ae10b594f09e26a7e902ecbd0600691")
+expect(["aead", key.hex(), nonce.hex(), pt.hex(), aad.hex()],
+       want + "\n")
+assert aead_encrypt(key, nonce, pt, aad).hex() == want
+# Differential AEAD across lengths incl. block/padding edges.
+import os
+for n in [0, 1, 15, 16, 17, 31, 32, 63, 64, 65, 100, 255, 1000]:
+    for aad_n in [0, 1, 16, 17]:
+        k = os.urandom(32); nn = os.urandom(12)
+        data = os.urandom(n); ad = os.urandom(aad_n)
+        sealed = aead_encrypt(k, nn, data, ad)
+        expect(["aead", k.hex(), nn.hex(), data.hex(), ad.hex()],
+               sealed.hex() + "\n")
+        expect(["aead-open", k.hex(), nn.hex(), sealed.hex(),
+                ad.hex()], data.hex() + "\n")
+        bad = bytearray(sealed); bad[-1] ^= 1
+        expect_trap(["aead-open", k.hex(), nn.hex(),
+                     bytes(bad).hex(), ad.hex()])
+# SHA-256 / HMAC / HKDF differentials and RFC vectors.
+for n in [0, 1, 55, 56, 64, 65, 1000]:
+    data = os.urandom(n)
+    expect(["sha256", data.hex()],
+           hashlib.sha256(data).hexdigest() + "\n")
+for key_n in [0, 1, 20, 32, 64, 65, 100, 131]:
+    for msg_n in [0, 8, 50, 1000]:
+        k = os.urandom(key_n); m = os.urandom(msg_n)
+        expect(["hmac", k.hex(), m.hex()],
+               hmac_mod.new(k, m, hashlib.sha256).hexdigest()
+               + "\n")
+expect(["hmac", "0b" * 20, b"Hi There".hex()],
+       "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376"
+       "c2e32cff7\n")
+def hkdf(ikm, salt, info, length):
+    if not salt:
+        salt = b"\x00" * 32
+    prk = hmac_mod.new(salt, ikm, hashlib.sha256).digest()
+    out = b""; prev = b""; counter = 1
+    while len(out) < length:
+        prev = hmac_mod.new(prk, prev + info + bytes([counter]),
+                            hashlib.sha256).digest()
+        out += prev; counter += 1
+    return out[:length]
+for length in [0, 1, 32, 42, 100, 255]:
+    ikm = os.urandom(22); salt = os.urandom(13)
+    info = os.urandom(10)
+    expect(["hkdf", ikm.hex(), salt.hex(), info.hex(),
+            str(length)], hkdf(ikm, salt, info, length).hex()
+           + "\n")
+    expect(["hkdf", ikm.hex(), "", info.hex(), str(length)],
+           hkdf(ikm, b"", info, length).hex() + "\n")
+expect(["hkdf", "0b" * 22, "000102030405060708090a0b0c",
+        "f0f1f2f3f4f5f6f7f8f9", "42"],
+       "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d5"
+       "6ecc4c5bf34007208d5b887185865\n")
+expect_trap(["hkdf", "0b", "", "", "8161"])
+expect_trap(["hkdf", "0b", "", "", "-1"])
+# Validation traps: wrong key/nonce lengths, short sealed.
+expect_trap(["aead", "00" * 31, nonce.hex(), "", ""])
+expect_trap(["aead", key.hex(), "00" * 11, "", ""])
+expect_trap(["aead-open", key.hex(), nonce.hex(), "00" * 15, ""])
+expect_trap(["sha256", "zz"])
+expect_trap(["sha256", "abc"])
+# crypto_equal.
+expect(["equal", "0102", "0102"], "1\n")
+expect(["equal", "0102", "0103"], "0\n")
+expect(["equal", "0102", "010203"], "0\n")
+expect(["equal", "", ""], "1\n")
+# random_bytes shape and traps.
+for n in [0, 1, 32, 1000, 1048576]:
+    expect(["random", str(n)], "%d\n0\n" % n)
+expect_trap(["random", "-1"])
+expect_trap(["random", "1048577"])
+# Seal/open round-trip, shape, uniqueness, tamper rejection.
+total += 1
+r = run("seal", b"hello ache".hex(), b"ctx".hex())
+lines = r.stdout.decode().splitlines()
+if (r.returncode != 0 or len(lines) != 4 or len(lines[0]) != 64
+        or not lines[1].startswith("01")
+        or len(lines[1]) != 2 * (1 + 24 + 10 + 16)
+        or lines[2] != b"hello ache".hex() or lines[3] != "0"):
+    fails += 1
+    print("FAIL crypto seal rc=%d out %r err %r"
+          % (r.returncode, r.stdout, r.stderr))
+else:
+    sealed_key, blob = lines[0], bytearray.fromhex(lines[1])
+    for i in [0, 1, 25, len(blob) - 1]:
+        bad = bytearray(blob); bad[i] ^= 1
+        expect_trap(["open", sealed_key, bytes(bad).hex(),
+                     b"ctx".hex()])
+    expect_trap(["open", sealed_key, bytes(blob).hex(),
+                 b"other".hex()])
+    expect_trap(["open", "00" * 32, bytes(blob).hex(),
+                 b"ctx".hex()])
+    expect_trap(["open", sealed_key, bytes(blob[:40]).hex(),
+                 b"ctx".hex()])
+print("crypto differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+echo "PASS crypto"
 # std/regex.ache is pure Ache with no main of its own; use is by
 # concatenation, so the driver below is the library plus a main
 # taking the mode and pattern from argv and the subject from stdin

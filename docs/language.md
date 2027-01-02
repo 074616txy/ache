@@ -362,7 +362,7 @@ ache
 
 ## Builtins
 
-There are 123 builtin functions. Their names are reserved: you
+There are 124 builtin functions. Their names are reserved: you
 cannot declare a function, variable, field, or variant with one
 of these names. Signatures below use `[int]` and `[string]` for
 the two array types and `map` for the string-to-int map.
@@ -462,6 +462,10 @@ Files, paths, environment, time:
 - `env_get(name) -> string`, `env_has(name) -> bool`,
   `env_set(name, value) -> bool`, `env_unset(name) -> bool`
 - `cwd() -> string`, `chdir(path) -> bool`, `pid() -> int`
+- `random_bytes(n: int) -> [int]` -- n bytes (0..1048576) from
+  the operating system CSPRNG, fail-closed: a bad length traps
+  with exit 1 and a randomness failure exits 2; there is no
+  weaker fallback
 - `now_ms() -> int`, `monotonic_ms() -> int`,
   `sleep_ms(n: int)`
 
@@ -546,6 +550,17 @@ limits in detail; the short version:
   (`hash_hex_encode`, `hash_base64_decode`, URL-safe variants).
   Byte-string input, so no NUL bytes; decoders trap on invalid
   input and on a result that would contain NUL.
+- `std/crypto.ache` -- unaudited cryptography, experimental:
+  ChaCha20-Poly1305 AEAD (`crypto_chacha20poly1305_encrypt` /
+  `crypto_chacha20poly1305_decrypt`, explicit nonce), the
+  misuse-resistant `crypto_seal` / `crypto_open` pair (random
+  24-byte nonce, XChaCha20-Poly1305, no nonce parameter),
+  `crypto_generate_key`, HMAC-SHA256, HKDF-SHA256, byte-array
+  SHA-256, and best-effort constant-time `crypto_equal`. Binary
+  data is `[int]` byte arrays; authentication failure traps with
+  one generic message. No password-based encryption, signatures,
+  replay protection, or side-channel guarantee; the file header
+  states the limits.
 - `std/regex.ache` -- regular expressions compiled to a Thompson
   NFA and run with a Pike VM, so matching is linear-time with no
   backtracking blow-up: `regex_compile`, `regex_search`,

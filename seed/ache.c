@@ -1379,6 +1379,7 @@ static int infer_compute(int idx) {
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"path_stem",9)) return TY_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"to_bytes",8)) return TY_ARR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"read_bytes",10)) return TY_ARR;
+                if (nodes[f].n==12 && !strncmp(nodes[f].s,"random_bytes",12)) return TY_ARR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"from_bytes",10)) return TY_STR;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"file_exists",11)) return TY_BOOL;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"is_dir",6)) return TY_BOOL;
@@ -2423,6 +2424,7 @@ static void gen_expr(int idx) {
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"copy_file",9)) ||
                         (nodes[f].n==10 && !strncmp(nodes[f].s,"read_bytes",10)) ||
+                        (nodes[f].n==12 && !strncmp(nodes[f].s,"random_bytes",12)) ||
                         (nodes[f].n==10 && !strncmp(nodes[f].s,"remove_dir",10)))) {
                 int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
@@ -3105,7 +3107,7 @@ static int expr_aliases_immutable(int idx, const ShadowName *shadow) {
             static const char *fresh[] = {
                 "copy", "split", "split_once", "rsplit_once",
                 "map_keys", "map_values", "fields", "lines",
-                "list_dir", "to_bytes", "read_bytes", "slice", "map_new", 0
+                "list_dir", "to_bytes", "read_bytes", "random_bytes", "slice", "map_new", 0
             };
             for (int i = 0; fresh[i]; i++)
                 if (strlen(fresh[i]) == nodes[f].n &&
@@ -4794,6 +4796,7 @@ static void check_expr(int idx) {
                     {"mkdir_all",1,{TY_STR,0,0}},
                     {"remove_file",1,{TY_STR,0,0}},
                     {"read_bytes",1,{TY_STR,0,0}},
+                    {"random_bytes",1,{TY_INT,0,0}},
                     {"remove_dir",1,{TY_STR,0,0}},
                     {"rename_file",2,{TY_STR,TY_STR,0}},
                     {"copy_file",2,{TY_STR,TY_STR,0}},
@@ -5025,7 +5028,7 @@ static int is_builtin_name(const char *s, size_t n) {
         case 9: return !memcmp(s, "remove_at", 9) || !memcmp(s, "read_file", 9) || !memcmp(s, "arg_count", 9) || !memcmp(s, "parse_int", 9) || !memcmp(s, "is_finite", 9) || !memcmp(s, "ends_with", 9) || !memcmp(s, "pad_right", 9) || !memcmp(s, "str_float", 9) || !memcmp(s, "read_line", 9) || !memcmp(s, "path_join", 9) || !memcmp(s, "path_base", 9) || !memcmp(s, "path_stem", 9) || !memcmp(s, "file_size", 9) || !memcmp(s, "mkdir_all", 9) || !memcmp(s, "copy_file", 9) || !memcmp(s, "env_unset", 9);
         case 10: return !memcmp(s, "write_file", 10) || !memcmp(s, "map_get_or", 10) || !memcmp(s, "trim_chars", 10) || !memcmp(s, "trim_start", 10) || !memcmp(s, "split_once", 10) || !memcmp(s, "read_stdin", 10) || !memcmp(s, "from_bytes", 10) || !memcmp(s, "map_values", 10) || !memcmp(s, "read_bytes", 10) || !memcmp(s, "remove_dir", 10) || !memcmp(s, "map_remove", 10) || !memcmp(s, "capitalize", 10);
         case 11: return !memcmp(s, "starts_with", 11) || !memcmp(s, "parse_float", 11) || !memcmp(s, "rsplit_once", 11) || !memcmp(s, "append_file", 11) || !memcmp(s, "write_bytes", 11) || !memcmp(s, "file_exists", 11) || !memcmp(s, "remove_file", 11) || !memcmp(s, "rename_file", 11);
-        case 12: return !memcmp(s, "is_hex_digit", 12) || !memcmp(s, "parse_int_or", 12) || !memcmp(s, "strip_prefix", 12) || !memcmp(s, "strip_suffix", 12) || !memcmp(s, "monotonic_ms", 12) || !memcmp(s, "sort_strings", 12);
+        case 12: return !memcmp(s, "random_bytes", 12) || !memcmp(s, "is_hex_digit", 12) || !memcmp(s, "parse_int_or", 12) || !memcmp(s, "strip_prefix", 12) || !memcmp(s, "strip_suffix", 12) || !memcmp(s, "monotonic_ms", 12) || !memcmp(s, "sort_strings", 12);
         case 13: return !memcmp(s, "last_index_of", 13) || !memcmp(s, "index_of_from", 13) || !memcmp(s, "file_readable", 13);
         case 14: return !memcmp(s, "parse_float_or", 14);
         case 15: return !memcmp(s, "make_executable", 15);
@@ -5534,11 +5537,13 @@ static void gen_program(int prog) {
        unless the feature-test macro asks for POSIX 2008
        with XSI first (sigaltstack/SA_ONSTACK are XSI). */
     printf("#ifndef _XOPEN_SOURCE\n#define _XOPEN_SOURCE 700\n#endif\n"
+           "#if defined(__linux__) && !defined(_GNU_SOURCE)\n#define _GNU_SOURCE\n#endif\n"
            "#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdarg.h>\n"
            "#include <string.h>\n#include <stdlib.h>\n#include <sys/stat.h>\n"
            "#include <time.h>\n#include <errno.h>\n"
            "#include <signal.h>\n"
            "#include <unistd.h>\n#include <dirent.h>\n#include <fcntl.h>\n"
+           "#if defined(__linux__)\n#include <sys/random.h>\n#endif\n"
            "/* Legal Ache can look like a C bug: x == x is a valid\n"
            "   comparison, a baseless recursive function is dead\n"
            "   code until called, and an equality condition is\n"
@@ -7238,6 +7243,46 @@ static void gen_program(int prog) {
            "    }\n"
            "  }\n"
            "  ache_close_stream(f);\n"
+           "  return a;\n"
+           "}\n"
+           "/* random_bytes(n) -> [int]: n bytes from the operating\n"
+           "   system CSPRNG, values 0..255. On Linux this is the\n"
+           "   getrandom(2) syscall with flags 0, which waits for the\n"
+           "   kernel pool to initialize; elsewhere /dev/urandom.\n"
+           "   Fail-closed: a length outside 0..1048576 is a programmer\n"
+           "   error (exit 1) and any failure to read randomness exits\n"
+           "   2; there is no fallback to time, pid, or a PRNG, because\n"
+           "   a caller asking for random bytes is usually minting a\n"
+           "   key or nonce. */\n"
+           "#if defined(__linux__)\n"
+           "ssize_t getrandom(void* buf, size_t len, unsigned int flags);\n"
+           "#endif\n"
+           "static __attribute__((unused)) AcheArray* ache_random_bytes(int64_t n) {\n"
+           "  if (n < 0 || n > 1048576) { fprintf(stderr, \"random_bytes: length out of range\\n\"); exit(1); }\n"
+           "  AcheArray* a = malloc(sizeof(AcheArray));\n"
+           "  a->len = n; a->cap = n > 0 ? n : 1;\n"
+           "  a->data = malloc(sizeof(int64_t) * (size_t)a->cap);\n"
+           "  if (n == 0) return a;\n"
+           "#if defined(__linux__)\n"
+           "  int fd = -1;\n"
+           "#else\n"
+           "  int fd = open(\"/dev/urandom\", O_RDONLY);\n"
+           "  if (fd < 0) { fprintf(stderr, \"random_bytes: cannot read randomness\\n\"); exit(2); }\n"
+           "#endif\n"
+           "  unsigned char buf[4096]; int64_t done = 0;\n"
+           "  while (done < n) {\n"
+           "    int64_t want = n - done;\n"
+           "    if (want > 4096) want = 4096;\n"
+           "#if defined(__linux__)\n"
+           "    ssize_t r = getrandom(buf, (size_t)want, 0u);\n"
+           "#else\n"
+           "    ssize_t r = read(fd, buf, (size_t)want);\n"
+           "#endif\n"
+           "    if (r < 0 && errno == EINTR) continue;\n"
+           "    if (r <= 0 || r > want) { fprintf(stderr, \"random_bytes: cannot read randomness\\n\"); exit(2); }\n"
+           "    for (ssize_t i = 0; i < r; i++) a->data[done++] = buf[i];\n"
+           "  }\n"
+           "  if (fd >= 0) close(fd);\n"
            "  return a;\n"
            "}\n"
            /* write_bytes is how a program emits binary output (an ELF

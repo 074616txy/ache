@@ -133,6 +133,7 @@ BUILTINS = {
     "parse_float_or": ("parse_float_or(s: string, d: float) -> float", "parse float or default"),
     "parse_int_or": ("parse_int_or(s: string, d: int) -> int", "parse int or default"),
     "pid": ("pid() -> int", "process id"),
+    "random_bytes": ("random_bytes(n: int) -> [int]", "n bytes from the OS CSPRNG, fail-closed"),
     "pow_int": ("pow_int(a: int, b: int) -> int", "integer power"),
     "read_bytes": ("read_bytes(path: string) -> [int]", "read file as bytes"),
     "remove_dir": ("remove_dir(path: string) -> bool", "delete an empty directory"),
