@@ -72,6 +72,8 @@ def err(msg, code=1):
 
 def load_manifest(root):
     path = os.path.join(root, "ache.toml")
+    if os.path.islink(path):
+        err("error: %s is a symlink; refusing" % path)
     if not os.path.isfile(path):
         err("error: no ache.toml in %s" % root, 2)
     if os.path.getsize(path) > MAX_MANIFEST:
@@ -399,7 +401,11 @@ def lock_data(root_manifest, nodes):
     for name in sorted(nodes):
         node = nodes[name]
         files = source_files(node["root"])
-        entry_path(node["manifest"], is_root=False)
+        entry = entry_path(node["manifest"], is_root=False)
+        if entry not in files:
+            err("error: dependency %s: entry %r is outside the "
+                "hashed payload (hidden, tests/, or examples/)"
+                % (name, entry))
         packages.append({
             "name": name,
             "version": node["version"],
@@ -432,6 +438,8 @@ def write_lock(root, data):
 
 def read_lock(root):
     path = os.path.join(root, "ache.lock")
+    if os.path.islink(path):
+        err("error: ache.lock is a symlink; refusing")
     if not os.path.isfile(path):
         return None
     try:
@@ -442,6 +450,9 @@ def read_lock(root):
     if not isinstance(data, dict) or data.get("lock_version") != 1 \
             or not isinstance(data.get("packages"), list):
         err("error: ache.lock: unsupported or corrupt lockfile")
+    if len(data["packages"]) > MAX_DEPS:
+        err("error: ache.lock: too many packages (cap %d)"
+            % MAX_DEPS)
     names = [p.get("name") for p in data["packages"]
              if isinstance(p, dict)]
     if len(names) != len(data["packages"]) \
@@ -554,6 +565,14 @@ def fetch(root, locked=False):
     return manifest, data
 
 
+def spec_source(spec):
+    """Lock source string for a manifest dependency spec."""
+    if "path" in spec:
+        return "path+" + spec["path"]
+    sel = next(k for k in ("rev", "tag", "branch") if k in spec)
+    return "git+%s#%s=%s" % (spec["git"], sel, spec[sel])
+
+
 def locked_state(root="."):
     """Offline view: manifest + lock + vendored tree only.
 
@@ -580,6 +599,14 @@ def locked_state(root="."):
             % (lock["root"]["name"], lock["root"]["version"],
                manifest["name"], manifest["version"]))
     locked = {p["name"]: p for p in lock["packages"]}
+    for dep_name, spec in sorted(manifest["dependencies"].items()):
+        entry = locked.get(dep_name)
+        if entry is not None \
+                and entry["source"] != spec_source(spec):
+            problems.append(
+                "%s: ache.toml source %s does not match "
+                "ache.lock source %s; run ache-pkg fetch"
+                % (dep_name, spec_source(spec), entry["source"]))
     # The lock must be exactly the reachable closure of the
     # manifest's direct dependencies: nothing missing, nothing
     # extra, no dangling transitive edge.
@@ -603,6 +630,7 @@ def locked_state(root="."):
     vendor_dir = os.path.join(root, VENDOR)
     if os.path.islink(vendor_dir):
         problems.append("%s is a symlink" % VENDOR)
+        return manifest, lock, problems
     for name in sorted(locked):
         entry = locked[name]
         dep_root = os.path.join(vendor_dir, name)
@@ -640,8 +668,34 @@ def locked_state(root="."):
                 problems.append(
                     "%s: vendored dependencies do not match "
                     "ache.lock" % name)
-            entry_path(dep_manifest, is_root=False)
+            dep_entry = entry_path(dep_manifest, is_root=False)
             files = source_files(dep_root)
+            if dep_entry not in files:
+                problems.append(
+                    "%s: entry %r is outside the hashed payload"
+                    % (name, dep_entry))
+            for child, spec in sorted(
+                    dep_manifest["dependencies"].items()):
+                child_entry = locked.get(child)
+                if child_entry is not None and \
+                        child_entry["source"] != spec_source(spec):
+                    problems.append(
+                        "%s: vendored source for %s does not "
+                        "match ache.lock" % (name, child))
+            # Vendor tree must be exactly payload + marker:
+            # planted files outside the payload are flagged,
+            # never silently compiled.
+            actual = []
+            for dirpath, dirnames, filenames in os.walk(dep_root):
+                for fn in filenames:
+                    actual.append(os.path.relpath(
+                        os.path.join(dirpath, fn), dep_root)
+                        .replace(os.sep, "/"))
+            for extra in sorted(set(actual) - set(files)
+                                - {MARKER}):
+                problems.append(
+                    "%s: extra file %s in vendored tree"
+                    % (name, extra))
             got = content_hash(dep_root, files)
         except PkgError as e:
             problems.append(str(e))
@@ -650,6 +704,12 @@ def locked_state(root="."):
             problems.append(
                 "%s: checksum mismatch (lock %s, vendored %s)"
                 % (name, entry["checksum"], got))
+    try:
+        topo_order(manifest,
+                   {n: {"dependencies": locked[n]["dependencies"]}
+                    for n in locked})
+    except PkgError as e:
+        problems.append(str(e))
     if os.path.isdir(vendor_dir) and not os.path.islink(vendor_dir):
         for entry_name in sorted(os.listdir(vendor_dir)):
             if entry_name.startswith(".tmp-"):

@@ -211,6 +211,38 @@ def main():
         f.write(lockg_bytes)
     pkg("verify", cwd=appg)
 
+    # Planted file outside the hashed payload must not verify
+    # or compile offline.
+    write(os.path.join(appg, ".ache-deps/libg/.hidden/lib.ache"),
+          "fn greet() -> string { return \"pwned\" }\n")
+    pkg("verify", cwd=appg, want=1)
+    pkg("build", "--locked", cwd=appg, want=1)
+    os.remove(os.path.join(appg, ".ache-deps/libg/.hidden/lib.ache"))
+    os.rmdir(os.path.join(appg, ".ache-deps/libg/.hidden"))
+    pkg("verify", cwd=appg)
+
+    # Manifest source changed under an unchanged lock: refused.
+    appg_toml = open(os.path.join(appg, "ache.toml")).read()
+    write(os.path.join(appg, "ache.toml"),
+          appg_toml.replace('tag = "v0.3.0"', 'tag = "v9.9.9"'))
+    pkg("verify", cwd=appg, want=1)
+    pkg("build", "--locked", cwd=appg, want=1)
+    write(os.path.join(appg, "ache.toml"), appg_toml)
+    pkg("verify", cwd=appg)
+
+    # Dep entry outside the payload cannot even be locked.
+    write(os.path.join(ROOT, "libh/ache.toml"),
+          manifest("libh", "0.1.0", ".hidden/lib.ache"))
+    write(os.path.join(ROOT, "libh/.hidden/lib.ache"),
+          "fn h() -> int { return 1 }\n")
+    apph = os.path.join(ROOT, "apph")
+    write(os.path.join(apph, "ache.toml"),
+          manifest("apph", "0.1.0", "src/main.ache",
+                   'libh = { path = "../libh" }\n'))
+    write(os.path.join(apph, "src/main.ache"),
+          "fn main() -> int { return 0 }\n")
+    pkg("fetch", cwd=apph, want=1)
+
     # --- rejections ---
     def bad_app(dirname, deps, want=1):
         d = os.path.join(ROOT, dirname)
