@@ -7604,7 +7604,7 @@ echo "PASS native global initializers stay roots"
 # ill-typed, or undeclared code past the compiler by never
 # calling it. The checker runs before lowering, so most faults
 # carry its message; the subset limits only the lowerer knows
-# (more than six parameters, Option and [bool]/[float] types)
+# (Option and [bool]/[float] types)
 # still reject from collect, dead or not. Declaration-level
 # faults reject whether the function is dead or not, a global
 # initializer may not read a global whose initializer has not
@@ -7639,7 +7639,6 @@ deadfn-rej-dup-main|error 1:27: duplicate function 'main'|fn main() { print(1) }
 deadfn-rej-main-params|error 1:4: main takes no arguments 'main'|fn main(x: int) { print(x) }
 deadfn-rej-main-type|error 1:4: main must return int or nothing, not 'main'|fn main() -> string { return "x" }
 # Subset limits in a dead body (lowerer, after the checker).
-deadfn-rej-many-params|native subset: more than six parameters|fn dead(a: int, b: int, c: int, d: int, e: int, f: int, g: int) -> int { return a } fn main() { print(1) }
 deadfn-rej-option|native subset: type Option|fn dead() -> Option[int] { return Some(1) } fn main() { print(1) }
 deadfn-rej-bool-array|native subset: type [bool]|fn dead(xs: [bool]) -> int { return len(xs) } fn main() { print(1) }
 deadfn-rej-float-array|native subset: type [float]|fn dead(xs: [float]) -> int { return len(xs) } fn main() { print(1) }
