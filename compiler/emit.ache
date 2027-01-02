@@ -9495,7 +9495,12 @@ fn sum_walk(idx: int) -> int {
 }
 
 fn init_summaries_compute() {
-    if init_sum_gen == init_gen {
+    // Instances created while checking earlier initializers join
+    // the fn table after registration, so a summary table computed
+    // for a smaller fn table does not cover them: recompute
+    // whenever the table has grown since the last compute.
+    if init_sum_gen == init_gen &&
+       len(fn_name) - 1 <= len(init_sum_max) - 1 {
         return
     }
     let n = len(fn_name) - 1
@@ -9845,28 +9850,33 @@ fn init_walk(idx: int) {
             init_walk(a)
             a = nnext[a]
         }
+        // Instance calls (generic instantiations, trait methods)
+        // resolve through call_inst_of to a fn-table entry just
+        // like a plain call, so they take the same summary-pruned
+        // path; walking the body exactly for every global made a
+        // generic hub quadratic in globals x body size.
+        let mut fi = 0
         if call_inst_of(idx) != "" {
-            let fi = fn_find(call_inst_of(idx))
-            if fi > 0 {
-                init_walk_fn(fi)
-            }
+            fi = fn_find(call_inst_of(idx))
         } else if nkind[f] == "ident" && !is_reserved(ntext[f]) &&
            !is_struct(ntext[f]) {
-            let fi = fn_find(ntext[f])
+            fi = fn_find(ntext[f])
+        } else if nkind[f] != "ident" && nkind[f] != "field" &&
+                  nkind[f] != "typeapp" {
+            init_walk(f)
+        }
+        if fi > 0 {
             // Skip the body only when the summary proves no
             // reference can violate and the depth bound (or a
             // proven height) fits; anything else takes the exact
             // walk. A pruned call stamps visited and records a
             // pruned root, so a covered callee stays visited too
             // (init_covered).
-            let mut eff = 100000
-            if fi > 0 {
-                eff = init_sum_bound[fi]
-                if init_proven[fi] < eff {
-                    eff = init_proven[fi]
-                }
+            let mut eff = init_sum_bound[fi]
+            if init_proven[fi] < eff {
+                eff = init_proven[fi]
             }
-            if fi > 0 && fn_node[fi] < len(init_stamp) &&
+            if fn_node[fi] < len(init_stamp) &&
                init_stamp[fn_node[fi]] == init_stamp_gen {
                 if init_nframes > 0 &&
                    init_stamp_seq[fn_node[fi]] <
@@ -9874,7 +9884,7 @@ fn init_walk(idx: int) {
                     frame_min_skip_seq[init_nframes] =
                         init_stamp_seq[fn_node[fi]]
                 }
-            } else if fi > 0 && init_sum_max[fi] < init_current &&
+            } else if init_sum_max[fi] < init_current &&
                       init_depth + eff <= 4096 {
                 init_stamp_mark(fn_node[fi])
                 init_root_stamp[fi] = init_stamp_gen
@@ -9889,7 +9899,7 @@ fn init_walk(idx: int) {
                         frame_peak[init_nframes] = via
                     }
                 }
-            } else if fi > 0 && init_sum_max[fi] < init_current {
+            } else if init_sum_max[fi] < init_current {
                 let cover_seq = init_covered(fi)
                 if cover_seq > 0 {
                     init_stamp_mark(fn_node[fi])
@@ -9900,12 +9910,9 @@ fn init_walk(idx: int) {
                 } else {
                     init_walk_fn(fi)
                 }
-            } else if fi > 0 {
+            } else {
                 init_walk_fn(fi)
             }
-        } else if nkind[f] != "ident" && nkind[f] != "field" &&
-                  nkind[f] != "typeapp" {
-            init_walk(f)
         }
     } else if kind == "field" {
         init_walk(nchild[idx])
