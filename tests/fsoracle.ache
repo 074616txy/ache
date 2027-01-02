@@ -400,6 +400,12 @@ fn main() {
         xi += 1
     }
     check_env(["expand_user", "~/x"], "[~/x]", ["HOME"])
+    // A long slash run must collapse in one scan, not
+    // one copied tail per slash.
+    check_env(["expand_user", "~/" + repeat("/", 50000) + "x"],
+        "[/home/tester/x]", ["HOME=/home/tester"])
+    check_env(["expand_user", "~/" + repeat("/", 50000)],
+        "[/home/tester]", ["HOME=/home/tester"])
     check(["program_name"],
         bracket(path_base(driver)))
     check(["arg_or", "0", "none"], "[arg_or]")
