@@ -8127,8 +8127,8 @@ $TO "$T/ache-pathoracle" "$T/ache-path-driver" "$T" \
 # that reads the input from stdin (argv cannot carry arbitrary
 # bytes, and Ache strings cannot hold NUL, so the corpus is bytes
 # 1..255, UTF-8 text, and the padding-boundary lengths). The
-# python block diffs against hashlib, binascii.crc32, a hand-rolled
-# FNV, and base64 with validate=True; the divergences are pinned
+# pinned oracle diffs against hashlib, binascii.crc32, a hand-rolled
+# FNV, and base64 values; the divergences are pinned
 # explicitly: decoders here also reject nonzero trailing bits and
 # the other alphabet's characters, where Python accepts both, and
 # a decode that would produce a NUL byte traps.
@@ -8185,97 +8185,16 @@ fn main() -> int {
 EOF
 emit_diff "$T/ache-hash-driver.ache"
 "$SEED" build "$T/ache-hash-driver.ache" -o "$T/ache-hash-driver"
-command -v python3 > /dev/null 2>&1 || { echo "FAIL hash differential needs python3"; exit 1; }
-python3 - "$T/ache-hash-driver" <<'PYEOF' || { echo "FAIL hash differential"; exit 1; }
-import base64, binascii, hashlib, subprocess, sys
-DRIVER = sys.argv[1]
-def run(mode, data):
-    return subprocess.run([DRIVER, mode], input=data,
-                          capture_output=True, timeout=30)
-def fnv(data, bits, a):
-    h = 2166136261 if bits == 32 else 14695981039346656037
-    p = 16777619 if bits == 32 else 1099511628211
-    m = (1 << bits) - 1
-    for c in data:
-        if a:
-            h = ((h ^ c) * p) & m
-        else:
-            h = ((h * p) & m) ^ c
-    if bits == 64 and h >> 63:
-        h -= 1 << 64
-    return h
-INPUTS = [b"", b"a", b"abc", b"hello world",
-          b"The quick brown fox jumps over the lazy dog",
-          "héllo wörld".encode(),
-          bytes(range(1, 256)),
-          b"\xff\x80\x01\x7f"]
-for n in [54, 55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 129,
-          1000]:
-    INPUTS.append(b"a" * n)
-CASES = []
-for data in INPUTS:
-    CASES.append(("sha256", data,
-                  hashlib.sha256(data).hexdigest() + "\n"))
-    CASES.append(("sha1", data,
-                  hashlib.sha1(data).hexdigest() + "\n"))
-    CASES.append(("crc32", data,
-                  "%d\n" % (binascii.crc32(data) & 0xffffffff)))
-    CASES.append(("fnv", data, "%d %d %d %d\n" % (
-        fnv(data, 32, False), fnv(data, 32, True),
-        fnv(data, 64, False), fnv(data, 64, True))))
-    CASES.append(("hexenc", data,
-                  "[" + data.hex() + "]\n"))
-    CASES.append(("b64enc", data, "[" +
-                  base64.b64encode(data).decode() + "]\n"))
-    CASES.append(("b64uenc", data, "[" +
-                  base64.urlsafe_b64encode(data).decode() + "]\n"))
-    if b"\x00" not in data:
-        CASES.append(("hexdec", data.hex().encode(),
-                      "[" + data.decode("latin1") + "]\n"))
-        CASES.append(("hexdec", data.hex().upper().encode(),
-                      "[" + data.decode("latin1") + "]\n"))
-        CASES.append(("b64dec", base64.b64encode(data),
-                      "[" + data.decode("latin1") + "]\n"))
-        CASES.append(("b64udec", base64.urlsafe_b64encode(data),
-                      "[" + data.decode("latin1") + "]\n"))
-# RFC 4648 vectors, hand-pinned.
-for raw, enc in [(b"", ""), (b"f", "Zg=="), (b"fo", "Zm8="),
-                 (b"foo", "Zm9v"), (b"foob", "Zm9vYg=="),
-                 (b"fooba", "Zm9vYmE="), (b"foobar", "Zm9vYmFy")]:
-    CASES.append(("b64enc", raw, "[" + enc + "]\n"))
-    CASES.append(("b64dec", enc.encode(),
-                  "[" + raw.decode() + "]\n"))
-fails = 0
-for mode, data, want in CASES:
-    r = run(mode, data)
-    got = r.stdout.decode("latin1")
-    if r.returncode != 0 or got != want or r.stderr:
-        fails += 1
-        print("FAIL hash %s %r rc=%d want %r got %r err %r"
-              % (mode, data[:40], r.returncode, want[:80],
-                 got[:80], r.stderr))
-# Traps: strict decoding. Python accepts Zh== and Zm9= (nonzero
-# trailing bits) and urlsafe_b64decode accepts +/; here both trap.
-TRAPS = [("hexdec", b"0"), ("hexdec", b"zz"), ("hexdec", b"0x41"),
-         ("hexdec", b"41 "), ("hexdec", b"00"),
-         ("hexdec", b"4100"),
-         ("b64dec", b"Zg"), ("b64dec", b"Zg==="),
-         ("b64dec", b"===="), ("b64dec", b"Zg==Zg=="),
-         ("b64dec", b"Zh=="), ("b64dec", b"Zm9="),
-         ("b64dec", b"Zm 9v"), ("b64dec", b"Zm9-"),
-         ("b64dec", b"AA=="), ("b64dec", b"AAA="),
-         ("b64udec", b"+/8="), ("b64udec", b"Zg"),
-         ("b64udec", b"Zh==")]
-for mode, data in TRAPS:
-    r = run(mode, data)
-    if r.returncode != 1 or not r.stderr or r.stdout:
-        fails += 1
-        print("FAIL hash trap %s %r rc=%d out %r err %r"
-              % (mode, data, r.returncode, r.stdout, r.stderr))
-total = len(CASES) + len(TRAPS)
-print("hash differential: %d cases, %d failures" % (total, fails))
-sys.exit(1 if fails else 0)
-PYEOF
+# The oracle is tests/hashoracle.ache: pinned vectors
+# frozen from the old python3 differential, compared
+# against the driver above case by case. proc_run
+# postdates the seed, so it is built with the unified
+# compiler, like tests/run.ache.
+"$T/ache-unified" build --target linux-x86_64 \
+    tests/hashoracle.ache -o "$T/ache-hashoracle" \
+    || { echo "FAIL tests/hashoracle.ache build"; exit 1; }
+$TO "$T/ache-hashoracle" "$T/ache-hash-driver" "$T" \
+    || { echo "FAIL hash differential"; exit 1; }
 # std/crypto.ache is pure Ache with no main of its own; use is by
 # concatenation, so the driver below is the library plus a main
 # taking hex inputs from argv (binary data is [int] byte arrays;
