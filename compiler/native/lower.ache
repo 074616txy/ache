@@ -1709,6 +1709,7 @@ fn close_rt() {
         rt_dep(145, 18); rt_dep(145, 19); rt_dep(145, 26); rt_dep(146, 2)
         rt_dep(140, 5); rt_dep(140, 7); rt_dep(140, 18)
         rt_dep(140, 19)
+        rt_dep(152, 2); rt_dep(152, 18); rt_dep(152, 19)
         rt_dep(149, 7); rt_dep(149, 27)
         rt_dep(150, 2); rt_dep(150, 3); rt_dep(150, 4)
         pass += 1
@@ -3527,6 +3528,10 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("read_bytes type") }
         call_rt(140); return 3
+    } else if name == "random_bytes" {
+        check_arity(name, nargs, 1)
+        if k != 1 { fail_native("random_bytes type") }
+        call_rt(152); return 3
     } else if name == "remove_dir" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("remove_dir type") }

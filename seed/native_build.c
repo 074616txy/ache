@@ -11043,6 +11043,9 @@ while ((ache_v_pass < ache_v_rt_count)) {
 (void)(ache_u_rt_dep(140LL, 7LL));
 (void)(ache_u_rt_dep(140LL, 18LL));
 (void)(ache_u_rt_dep(140LL, 19LL));
+(void)(ache_u_rt_dep(152LL, 2LL));
+(void)(ache_u_rt_dep(152LL, 18LL));
+(void)(ache_u_rt_dep(152LL, 19LL));
 (void)(ache_u_rt_dep(149LL, 7LL));
 (void)(ache_u_rt_dep(149LL, 27LL));
 (void)(ache_u_rt_dep(150LL, 2LL));
@@ -13128,6 +13131,14 @@ if ((ache_v_k != 2LL)) {
 (void)(ache_u_fail_native("read_bytes type"));
 }
 (void)(ache_u_call_rt(140LL));
+return 3LL;
+}
+else if ((strcmp(ache_v_name, "random_bytes") == 0)) {
+(void)(ache_u_check_arity(ache_v_name, ache_v_nargs, 1LL));
+if ((ache_v_k != 1LL)) {
+(void)(ache_u_fail_native("random_bytes type"));
+}
+(void)(ache_u_call_rt(152LL));
 return 3LL;
 }
 else if ((strcmp(ache_v_name, "remove_dir") == 0)) {
