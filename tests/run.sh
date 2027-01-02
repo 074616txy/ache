@@ -1610,7 +1610,7 @@ printf 'fn main() { if false { print(1) }; else { print(2) } }\n' > $T/ache-sep1
 printf 'fn main() {\n if false { print(1) }\n else { print(2) }\n}\n' > $T/ache-sep11.ache
 printf 'let x = 1 fn main() { print(x) }\n' > $T/ache-sep12.ache
 printf 'let x = 1; fn main() { print(x) }\n' > $T/ache-sep13.ache
-printf 'fn main() { let x = match 1 { 1 => 10 2 => 20 _ => 30 }\n print(x) }\n' > $T/ache-sep14.ache
+printf 'fn main() { let x = match 1 { 1 => 10 2 => 20, _ => 30 }\n print(x) }\n' > $T/ache-sep14.ache
 printf 'fn main() { let x = match 1 { 1 => 10, 2 => 20, _ => 30 }\n print(x) }\n' > $T/ache-sep15.ache
 printf 'struct P { x: int y: int }\nfn main() { print(1) }\n' > $T/ache-sep16.ache
 printf 'enum E { A(int) B }\nfn main() { print(1) }\n' > $T/ache-sep17.ache
@@ -1647,16 +1647,16 @@ printf '2\n' | diff - <($T/ache-sep2)
 # negative-pattern arm is not eaten as subtraction. All four
 # parsers must agree byte for byte.
 printf 'fn main() {\n let x = 1\n -2\n print(x)\n}\n' > $T/ache-greedy1.ache
-printf 'fn main() {\n let x = match 0 - 1 {\n  1 => 10\n  -1 => 20\n  _ => 30\n }\n print(x)\n}\n' > $T/ache-greedy2.ache
-printf 'fn main() {\n let x = match 2 {\n  1 => 10\n  (2) => 20\n  _ => 30\n }\n print(x)\n}\n' > $T/ache-greedy3.ache
+printf 'fn main() {\n let x = match 0 - 1 {\n  1 => 10\n  -1 => 20\n , _ => 30\n }\n print(x)\n}\n' > $T/ache-greedy2.ache
+printf 'fn main() {\n let x = match 2 {\n  1 => 10\n  (2) => 20\n , _ => 30\n }\n print(x)\n}\n' > $T/ache-greedy3.ache
 printf 'fn main() {\n let xs = [1, 2]\n let y = xs\n [0]\n print(xs[1])\n}\n' > $T/ache-greedy4.ache
 printf 'fn main() {\n let x = 1 +\n 2\n print(x)\n}\n' > $T/ache-greedy5.ache
 printf 'fn main() {\n let x = (1\n -2)\n print(x)\n}\n' > $T/ache-greedy6.ache
 printf 'fn main() {\n print(1\n -2)\n}\n' > $T/ache-greedy7.ache
 printf 'fn main() {\n if true\n  && false {\n  print(1)\n } else {\n  print(2)\n }\n}\n' > $T/ache-greedy8.ache
-printf 'fn main() {\n let x = match 1\n  + 1 {\n  2 => 20\n  _ => 30\n }\n print(x)\n}\n' > $T/ache-greedy9.ache
-printf 'fn main() {\n print(match 0 - 1 {\n  1 => 10\n  -1 => 20\n  _ => 30\n })\n}\n' > $T/ache-greedy10.ache
-printf 'fn main() {\n let x = match 1 {\n  1 => 10 +\n   5\n  _ => 30\n }\n print(x)\n}\n' > $T/ache-greedy11.ache
+printf 'fn main() {\n let x = match 1\n  + 1 {\n  2 => 20\n , _ => 30\n }\n print(x)\n}\n' > $T/ache-greedy9.ache
+printf 'fn main() {\n print(match 0 - 1 {\n  1 => 10\n  -1 => 20\n , _ => 30\n })\n}\n' > $T/ache-greedy10.ache
+printf 'fn main() {\n let x = match 1 {\n  1 => 10 +\n   5\n , _ => 30\n }\n print(x)\n}\n' > $T/ache-greedy11.ache
 printf 'fn f() -> int {\n return 1\n -2\n}\nfn main() { print(f()) }\n' > $T/ache-greedy12.ache
 printf 'fn main() {\n if false { print(1) }\n else { print(2) }\n}\n' > $T/ache-greedy13.ache
 printf 'fn main() {\n for i in 0\n  ..3 {\n  print(i)\n }\n}\n' > $T/ache-greedy14.ache
@@ -1666,7 +1666,7 @@ printf 'fn main() { let x = 1 - 2; print(x) }\n' > $T/ache-greedy17.ache
 printf 'struct P { x: int }\nfn main() {\n let p = P(1)\n let y = p\n .x\n print(y)\n}\n' > $T/ache-greedy18.ache
 printf 'fn main() {\n let x = 1\n +2\n print(x)\n}\n' > $T/ache-greedy19.ache
 printf 'fn main() {\n let mut x = 1\n x\n = 2\n print(x)\n}\n' > $T/ache-greedy20.ache
-printf 'fn main() {\n let x = match 1 {\n  1 => 10\n  + 5\n  _ => 30\n }\n print(x)\n}\n' > $T/ache-greedy21.ache
+printf 'fn main() {\n let x = match 1 {\n  1 => 10\n  + 5\n , _ => 30\n }\n print(x)\n}\n' > $T/ache-greedy21.ache
 printf 'fn main() {\n let xs = 0\n ..3\n print(1)\n}\n' > $T/ache-greedy22.ache
 printf 'fn main() {\n let x = 1\n ?\n print(x)\n}\n' > $T/ache-greedy23.ache
 printf 'let x = 1\n-2\nfn main() { print(x) }\n' > $T/ache-greedy24.ache
@@ -2023,7 +2023,7 @@ done
 # and Err carry only half their type, so they fit a typed
 # boundary that agrees with the half they carry and are refused
 # where nothing pins the other half down.
-printf 'fn pick(flag: bool) -> Option[int] { if flag { return Some(41) } return None }\nfn div(a: int, b: int) -> Result[int,string] { if b == 0 { return Err("zero") } return Ok(a / b) }\nfn half() -> Option[float] { return Some(1.5) }\nfn take(o: Option[string]) -> string { return match o { Some(v) => v None => "empty" } }\nlet g: Option[int] = None\nfn main() {\n    let x: Option[int] = pick(true)\n    print(match x { Some(v) => v + 1 None => 0 })\n    print(match div(1, 0) { Ok(v) => str(v) Err(e) => e })\n    print(match half() { Some(v) => v None => 0.0 })\n    print(take(None))\n    print(match g { Some(v) => v _ => 7 })\n    let mut r: Result[string,int] = Err(3)\n    r = Ok("hi")\n    print(match r { Ok(v) => v _ => "bad" })\n}\n' > "$T/ache-option.ache"
+printf 'fn pick(flag: bool) -> Option[int] { if flag { return Some(41) } return None }\nfn div(a: int, b: int) -> Result[int,string] { if b == 0 { return Err("zero") } return Ok(a / b) }\nfn half() -> Option[float] { return Some(1.5) }\nfn take(o: Option[string]) -> string { return match o { Some(v) => v, None => "empty" } }\nlet g: Option[int] = None\nfn main() {\n    let x: Option[int] = pick(true)\n    print(match x { Some(v) => v + 1, None => 0 })\n    print(match div(1, 0) { Ok(v) => str(v) Err(e) => e })\n    print(match half() { Some(v) => v, None => 0.0 })\n    print(take(None))\n    print(match g { Some(v) => v, _ => 7 })\n    let mut r: Result[string,int] = Err(3)\n    r = Ok("hi")\n    print(match r { Ok(v) => v, _ => "bad" })\n}\n' > "$T/ache-option.ache"
 check_diff "$T/ache-option.ache"
 emit_diff "$T/ache-option.ache"
 "$SEED" parse "$T/ache-option.ache" > "$T/ache-seed.ast"
@@ -2047,7 +2047,7 @@ for src in \
   'fn main() { let x = Ok(1) print(0) }' \
   'fn main() { let x: Option[int] = Some("s") print(0) }' \
   'fn main() { let x: Option[int] = None print(match x { Some(v) => v }) }' \
-  'fn main() { let x: Option[int] = None print(match x { Some(v) => v Some(w) => w None => 0 }) }' \
+  'fn main() { let x: Option[int] = None print(match x { Some(v) => v Some(w) => w, None => 0 }) }' \
   'fn main() { let x = Some print(0) }' \
   'fn main() { let x: Option[int] = None(1) print(0) }' \
   'fn main() { let x = Some([1]) print(0) }' \
@@ -2070,7 +2070,7 @@ done
 # function: the payload type is independent of the function's
 # own, a Result's Err type must agree, and a half-known operand
 # (None, Err) is refused because its yield type is unknown.
-printf 'let mut calls = 0\nfn div(a: int, b: int) -> Result[int,string] {\n    if b == 0 { return Err("zero") }\n    return Ok(a / b)\n}\nfn calc() -> Result[string,string] {\n    let x = div(84, 2)?\n    let y = div(x, 2)?\n    return Ok(str(y))\n}\nfn calc_bad() -> Result[string,string] {\n    let x = div(1, 0)?\n    calls = calls + 1\n    return Ok(str(x))\n}\nfn maybe(n: int) -> Option[int] {\n    calls = calls + 1\n    if n < 0 { return None }\n    return Some(n)\n}\nfn use_maybe() -> Option[string] {\n    let v = maybe(20)? + maybe(1)?\n    return Some(str(v))\n}\nfn use_none() -> Option[string] {\n    let v = maybe(0 - 1)? + maybe(99)?\n    return Some(str(v))\n}\nfn spin() -> Option[int] {\n    while true {\n        let v = maybe(0 - 2)?\n        print(v)\n    }\n    return Some(0)\n}\nfn half() -> Option[float] { return Some(1.5) }\nfn flag() -> Option[bool] { return Some(true) }\nfn word() -> Result[string,int] { return Ok("ache") }\nfn mixed() -> Result[int,int] {\n    let n = Ok(40)?\n    let w = word()?\n    return Ok(n + len(w))\n}\nfn kinds() -> Option[float] {\n    let f = half()?\n    if flag()? {\n        return Some(f + 0.5)\n    }\n    return None\n}\nfn main() {\n    print(match calc() { Ok(v) => v Err(e) => e })\n    print(match calc_bad() { Ok(v) => v Err(e) => e })\n    print(calls)\n    print(match use_maybe() { Some(v) => v None => "none" })\n    print(match use_none() { Some(v) => v None => "none" })\n    print(calls)\n    print(match spin() { Some(v) => str(v) None => "spun" })\n    print(match mixed() { Ok(v) => str(v) Err(e) => "err" })\n    print(match kinds() { Some(v) => v None => 0.0 })\n}\n' > "$T/ache-try.ache"
+printf 'let mut calls = 0\nfn div(a: int, b: int) -> Result[int,string] {\n    if b == 0 { return Err("zero") }\n    return Ok(a / b)\n}\nfn calc() -> Result[string,string] {\n    let x = div(84, 2)?\n    let y = div(x, 2)?\n    return Ok(str(y))\n}\nfn calc_bad() -> Result[string,string] {\n    let x = div(1, 0)?\n    calls = calls + 1\n    return Ok(str(x))\n}\nfn maybe(n: int) -> Option[int] {\n    calls = calls + 1\n    if n < 0 { return None }\n    return Some(n)\n}\nfn use_maybe() -> Option[string] {\n    let v = maybe(20)? + maybe(1)?\n    return Some(str(v))\n}\nfn use_none() -> Option[string] {\n    let v = maybe(0 - 1)? + maybe(99)?\n    return Some(str(v))\n}\nfn spin() -> Option[int] {\n    while true {\n        let v = maybe(0 - 2)?\n        print(v)\n    }\n    return Some(0)\n}\nfn half() -> Option[float] { return Some(1.5) }\nfn flag() -> Option[bool] { return Some(true) }\nfn word() -> Result[string,int] { return Ok("ache") }\nfn mixed() -> Result[int,int] {\n    let n = Ok(40)?\n    let w = word()?\n    return Ok(n + len(w))\n}\nfn kinds() -> Option[float] {\n    let f = half()?\n    if flag()? {\n        return Some(f + 0.5)\n    }\n    return None\n}\nfn main() {\n    print(match calc() { Ok(v) => v Err(e) => e })\n    print(match calc_bad() { Ok(v) => v Err(e) => e })\n    print(calls)\n    print(match use_maybe() { Some(v) => v, None => "none" })\n    print(match use_none() { Some(v) => v, None => "none" })\n    print(calls)\n    print(match spin() { Some(v) => str(v), None => "spun" })\n    print(match mixed() { Ok(v) => str(v) Err(e) => "err" })\n    print(match kinds() { Some(v) => v, None => 0.0 })\n}\n' > "$T/ache-try.ache"
 check_diff "$T/ache-try.ache"
 emit_diff "$T/ache-try.ache"
 "$SEED" parse "$T/ache-try.ache" > "$T/ache-seed.ast"
