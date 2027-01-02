@@ -366,7 +366,7 @@ ache
 
 ## Builtins
 
-There are 137 builtin functions. Their names are reserved: you
+There are 139 builtin functions. Their names are reserved: you
 cannot declare a function, variable, field, or variant with one
 of these names. Signatures below use `[int]` and `[string]` for
 the two array types and `map[string,int]` for the string-to-int
@@ -559,6 +559,16 @@ Files, paths, environment, time:
   weaker fallback
 - `now_ms() -> int`, `monotonic_ms() -> int`,
   `sleep_ms(n: int)`
+- `peak_rss_bytes() -> int` -- this process's peak resident
+  set size in bytes so far, a high-water mark: it never
+  goes down when memory is freed, and it is not the
+  current RSS. Linux x86-64 native and the C backend;
+  the other native targets reject it as outside their
+  subset
+- `cpu_time_ms() -> int` -- user plus system CPU time
+  this process has consumed, in whole milliseconds.
+  Waited-for children (`proc_run`) are not counted.
+  Same target coverage as `peak_rss_bytes`
 - `send(c, v)`, `recv(c) -> Option[T]`, `close(c)` -- channel
   operations on a `chan[T]`; they block cooperatively on the
   async scheduler, `recv` yields `None` once the channel is

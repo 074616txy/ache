@@ -27,7 +27,7 @@
 // return, global initializer, match binding -- deep-copies it
 // first, so no two bindings ever alias the same object.
 let mut rt = []
-let mut rt_count = 163
+let mut rt_count = 165
 let mut rt_used = []
 let mut globals_native = [""]
 let mut global_k = [0]
@@ -2423,7 +2423,7 @@ fn close_rt() {
         rt_dep(159, 2); rt_dep(159, 3); rt_dep(159, 4); rt_dep(159, 5)
         rt_dep(159, 7); rt_dep(159, 18); rt_dep(159, 19)
         rt_dep(158, 1); rt_dep(121, 158)
-        rt_dep(160, 5)
+        rt_dep(160, 5); rt_dep(163, 5); rt_dep(164, 5)
         pass += 1
     }
 }
@@ -3309,7 +3309,8 @@ fn native_arity(name: string) -> int {
     if name == "arg_count" || name == "map_new" ||
        name == "now_ms" || name == "monotonic_ms" ||
        name == "read_line" || name == "read_stdin" ||
-       name == "cwd" || name == "pid" || name == "arena_mark" {
+       name == "cwd" || name == "pid" || name == "arena_mark" ||
+       name == "peak_rss_bytes" || name == "cpu_time_ms" {
         return 0 }
     if name == "len" || name == "str" || name == "chr" ||
        name == "is_digit" || name == "is_hex_digit" || name == "arg" || name == "read_file" ||
@@ -4343,6 +4344,14 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("umask_set type") }
         call_rt(160)
+        return 1
+    } else if name == "peak_rss_bytes" {
+        check_arity(name, nargs, 0)
+        call_rt(163);
+        return 1
+    } else if name == "cpu_time_ms" {
+        check_arity(name, nargs, 0)
+        call_rt(164);
         return 1
     } else if name == "write_file" {
         check_arity(name, nargs, 2)
@@ -11299,6 +11308,62 @@ fn native_env() {
     emit_mov_imm32(rax, 39)
     emit_syscall()
     emit_ret()
+    }
+
+    // peak_rss_bytes() and cpu_time_ms(): getrusage(98) on
+    // RUSAGE_SELF into a 144-byte stack struct rusage. The
+    // peak is ru_maxrss at offset 32, in KiB on Linux, so
+    // shifted to bytes; it is a high-water mark and never
+    // goes down. CPU time is ru_utime plus ru_stime
+    // (timevals at offsets 0 and 16), in whole
+    // milliseconds; waited-for children are not counted.
+    // A failed call traps with the C backend's message.
+    if rt_used[163] == 1 {
+    label_define(rt[163])
+    emit_sub_rsp(144)
+    emit_xor_rr(rdi, rdi)
+    emit_lea_mem(rsi, rsp, 0)
+    emit_mov_imm32(rax, 98)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    let rss_fail = label_new()
+    emit_jcc(5, rss_fail)
+    emit_mov_load_mem(rax, rsp, 32)
+    emit_shift_imm8(4, rax, 10)
+    emit_add_rsp(144)
+    emit_ret()
+    label_define(rss_fail)
+    emit_err_text("peak_rss_bytes: resource usage failed\n")
+    emit_exit(1)
+    }
+    if rt_used[164] == 1 {
+    label_define(rt[164])
+    emit_sub_rsp(144)
+    emit_xor_rr(rdi, rdi)
+    emit_lea_mem(rsi, rsp, 0)
+    emit_mov_imm32(rax, 98)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    let cpu_fail = label_new()
+    emit_jcc(5, cpu_fail)
+    emit_mov_load_mem(rax, rsp, 0)
+    emit_mov_load_mem(rcx, rsp, 16)
+    emit_add_rr(rax, rcx)
+    emit_imul_imm32(rax, rax, 1000)
+    emit_mov_load_mem(rcx, rsp, 8)
+    emit_mov_load_mem(rdx, rsp, 24)
+    emit_add_rr(rcx, rdx)
+    emit_mov_rr(r8, rax)
+    emit_mov_rr(rax, rcx)
+    emit_xor_rr(rdx, rdx)
+    emit_mov_imm32(rcx, 1000)
+    emit_div_rr(rcx)
+    emit_add_rr(rax, r8)
+    emit_add_rsp(144)
+    emit_ret()
+    label_define(cpu_fail)
+    emit_err_text("cpu_time_ms: resource usage failed\n")
+    emit_exit(1)
     }
 
     // random_bytes(n) -> [int]: getrandom(2) into a fresh

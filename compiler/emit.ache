@@ -3295,8 +3295,9 @@ fn child_at(idx: int, k: int) -> int {
 fn builtin_ret(name: string) -> int {
     if name == "len" || name == "arg_count" || name == "byte_at" || name == "pid" ||
        name == "map_len" || name == "map_get" || name == "map_get_or" || name == "parse_int" || name == "parse_int_or" ||
-       name == "now_ms" || name == "monotonic_ms" || name == "file_size" ||
-       name == "file_mode" || name == "umask_set" || name == "rlimit_get" ||
+       name == "now_ms" || name == "monotonic_ms" || name == "peak_rss_bytes" ||
+       name == "cpu_time_ms" || name == "file_size" || name == "file_mode" ||
+       name == "umask_set" || name == "rlimit_get" ||
        name == "index_of" || name == "last_index_of" ||
        name == "index_of_from" || name == "count" ||
        name == "to_int" || name == "gcd" || name == "lcm" ||
@@ -5279,7 +5280,8 @@ fn is_reserved(name: string) -> bool {
                  "rename_file", "copy_file", "copy", "map_values",
                  "read_bytes", "remove_dir", "random_bytes", "arena_mark",
                  "arena_reset", "arena_promote", "send", "recv", "close", "proc_run",
-                 "umask_set", "rlimit_get", "rlimit_set"]
+                 "umask_set", "rlimit_get", "rlimit_set",
+                 "peak_rss_bytes", "cpu_time_ms"]
     for n in names {
         if n == name {
             return true
@@ -6077,6 +6079,7 @@ fn builtin_arity(name: string) -> int {
     if name == "arg_count" || name == "map_new" ||
        name == "read_line" || name == "read_stdin" || name == "now_ms" ||
        name == "monotonic_ms" || name == "cwd" || name == "pid" ||
+       name == "peak_rss_bytes" || name == "cpu_time_ms" ||
        name == "arena_mark" {
         return 0
     }
@@ -11844,7 +11847,8 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "lines" ||
            name == "env_get" || name == "env_has" || name == "env_set" ||
            name == "env_unset" || name == "cwd" || name == "chdir" ||
-           name == "pid" || name == "append_file" ||
+           name == "pid" || name == "peak_rss_bytes" ||
+           name == "cpu_time_ms" || name == "append_file" ||
            name == "sort" || name == "read_line" || name == "read_stdin" ||
            name == "now_ms" || name == "monotonic_ms" || name == "sleep_ms" ||
            name == "write_bytes" || name == "make_executable" ||
@@ -13937,6 +13941,7 @@ fn emit_prelude() {
     w("#include <time.h>\n#include <errno.h>\n")
     w("#include <signal.h>\n")
     w("#include <sys/wait.h>\n")
+    w("#include <sys/resource.h>\n")
     w("#include <unistd.h>\n")
     w("#include <dirent.h>\n")
     w("#include <fcntl.h>\n")
@@ -14369,6 +14374,28 @@ fn emit_prelude() {
     w("    rl.rlim_cur = (rlim_t)value;\n")
     w("  }\n")
     w("  return setrlimit(res, &rl) == 0;\n")
+    w("}\n")
+    w("/* peak_rss_bytes is the process high-water resident set\n")
+    w("   size in bytes (getrusage ru_maxrss: KiB on Linux and\n")
+    w("   the BSDs, bytes on macOS), never the current RSS: it\n")
+    w("   does not go down when memory is freed. cpu_time_ms is\n")
+    w("   user plus system CPU this process has consumed, in\n")
+    w("   whole milliseconds; waited-for children are not\n")
+    w("   counted. Both trap like the clocks if getrusage\n")
+    w("   fails, which RUSAGE_SELF does not do in practice. */\n")
+    w("static __attribute__((unused)) int64_t ache_peak_rss_bytes(void) {\n")
+    w("  struct rusage ru;\n")
+    w("  if (getrusage(RUSAGE_SELF, &ru) != 0) { fflush(stdout); fprintf(stderr, \"peak_rss_bytes: resource usage failed\\n\"); exit(1); }\n")
+    w("#if defined(__APPLE__)\n")
+    w("  return (int64_t)ru.ru_maxrss;\n")
+    w("#else\n")
+    w("  return (int64_t)ru.ru_maxrss * 1024;\n")
+    w("#endif\n")
+    w("}\n")
+    w("static __attribute__((unused)) int64_t ache_cpu_time_ms(void) {\n")
+    w("  struct rusage ru;\n")
+    w("  if (getrusage(RUSAGE_SELF, &ru) != 0) { fflush(stdout); fprintf(stderr, \"cpu_time_ms: resource usage failed\\n\"); exit(1); }\n")
+    w("  return ((int64_t)ru.ru_utime.tv_sec + (int64_t)ru.ru_stime.tv_sec) * 1000 + ((int64_t)ru.ru_utime.tv_usec + (int64_t)ru.ru_stime.tv_usec) / 1000;\n")
     w("}\n")
     w("/* Strings are immutable, and arena_reset clears this\n")
     w("   cache when it frees, so a length cache is sound; the\n")
