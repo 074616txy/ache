@@ -23,7 +23,9 @@ string; it cannot contain a NUL byte). Locals get their type
 from their initializer; function parameters and return types are
 written out. A `let` may carry a type annotation
 (`let x: int = 41`); it must match the initializer exactly,
-it never converts.
+it never converts. Declared struct and enum names annotate
+the same way (`let p: Point = Point(1, 2)`), and a different
+struct or enum is a mismatch.
 
 ```ache
 fn main() {
@@ -479,7 +481,7 @@ Files, paths, environment, time:
   are `false`, never a trap, when the path already exists
   (file, directory, link or fifo), the parent is missing or
   not writable, or either string is empty; neither replaces
-  anything. Linux x86-64 native and the C backend only: the
+  anything. Linux x86-64 native only: the
   other native targets reserve both names and reject them as
   outside their subset
 - `path_join(a, b) -> string`, `path_dir(p) -> string`,
@@ -579,8 +581,8 @@ Files, paths, environment, time:
   period. Bit 6
   without bit 5, or setting any flag bit past 6,
   returns -1 with no child started and nothing opened.
-  Bits 3, 4, 5 and 6 are Linux x86-64 native and the C
-  backend only: the other `proc_run` targets return -1
+  Bits 3, 4, 5 and 6 are Linux x86-64 native only:
+  the other `proc_run` targets return -1
   for any flag bit past 2. `timeout_ms` 0 waits forever;
   otherwise the child runs in its own session and on expiry its process
   group gets SIGTERM, about a second of grace, then SIGKILL.
@@ -599,8 +601,8 @@ Files, paths, environment, time:
   arm64 and Windows x86-64: the other targets reject
   it as outside their subset. The macOS timeout clock is wall time
   (there is no raw monotonic clock syscall), so a clock
-  step can shorten or lengthen a timeout there.
-  contract maps onto `CreateProcessA`: `argv[0]`
+  step can shorten or lengthen a timeout there. On
+  Windows the contract maps onto `CreateProcessA`: `argv[0]`
   containing `/`, `\`, or `:` is a direct path, otherwise
   the child `PATH` is searched with `;` separators and an
   extensionless candidate is retried with `.exe` appended
@@ -625,7 +627,7 @@ Files, paths, environment, time:
 - `peak_rss_bytes() -> int` -- this process's peak resident
   set size in bytes so far, a high-water mark: it never
   goes down when memory is freed, and it is not the
-  current RSS. Linux x86-64 native and the C backend;
+  current RSS. Linux x86-64 native only;
   the other native targets reject it as outside their
   subset
 - `cpu_time_ms() -> int` -- user plus system CPU time
