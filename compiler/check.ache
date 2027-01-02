@@ -4275,14 +4275,14 @@ fn init_in_scope(name: string) -> bool {
     return false
 }
 
-fn init_stamp_mark(fn_idx: int) {
-    while len(init_stamp) <= fn_idx {
+fn init_stamp_mark(node_idx: int) {
+    while len(init_stamp) <= node_idx {
         push(init_stamp, 0)
         push(init_stamp_seq, 0)
     }
-    init_stamp[fn_idx] = init_stamp_gen
+    init_stamp[node_idx] = init_stamp_gen
     init_visit_seq += 1
-    init_stamp_seq[fn_idx] = init_visit_seq
+    init_stamp_seq[node_idx] = init_visit_seq
 }
 
 fn init_walk_fn(fi: int) {
