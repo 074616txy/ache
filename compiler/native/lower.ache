@@ -2873,8 +2873,13 @@ fn bin_native(i: int) -> int {
             // assignment bounds-checks after the right side too.
             // A compound assignment reads the old value first.
             let base = nchild[a]
-            if nkind[base] != "ident" {
+            let mut root = base
+            while nkind[root] == "field" { root = nchild[root] }
+            if nkind[root] != "ident" {
                 fail_native("assignment target")
+            }
+            if root != base {
+                check_mutable(ntext[root], "assignment through")
             }
             let t = expr_native(base)
             if !is_array_kind(t) { fail_native("index on non-array") }
@@ -3379,12 +3384,18 @@ fn check_stmt_call(name: string, stmt_pos: int) {
     if stmt_pos == 0 { fail_native(name + " returns void") }
 }
 
-// The mutating builtins (push, map_set, pop, remove_at, insert,
-// clear, truncate, swap, sort, sort_strings, reverse) mutate
-// through their first argument, which the checker requires to be
-// a mutable identifier binding.
+// The mutating builtins (pop, remove_at, insert, clear,
+// truncate, swap, sort, sort_strings, reverse, map_remove)
+// mutate through the header pointer their first argument
+// evaluates to, so an identifier or a field chain rooted at a
+// mutable identifier both work: the header never moves, growth
+// only replaces its element buffer, and no writeback into the
+// field is needed (or correct -- a later argument may replace
+// the containing struct, and the mutation belongs to the header
+// captured before it ran, exactly as push and map_set behave).
 fn check_target(name: string, f: int) {
-    let a = nnext[f]
+    let mut a = nnext[f]
+    while nkind[a] == "field" { a = nchild[a] }
     if nkind[a] != "ident" { fail_native(name + " target") }
     check_mutable(ntext[a], name + " on")
 }

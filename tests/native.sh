@@ -8570,6 +8570,62 @@ for src in 'fn main() { print(proc_run(["/bin/true"])) }' \
     [[ $status == 1 && ! -e proc-reject.bin ]]
 done
 echo "PASS native proc_run"
+# Mutating builtins and index assignment through a field chain:
+# the checker accepts a mutable root with fields between it and
+# the array or map, and mutation goes through the stable header
+# pointer, so no writeback into the field is needed. The last
+# case pins capture semantics: the header is taken before the
+# right side runs, so a right side that replaces the field keeps
+# its replacement and the store lands in the detached header,
+# matching plain identifier index assignment.
+cat >field-mut.ache <<'EOF'
+struct Bag { xs: [int], ss: [string], m: map[string,int] }
+struct Outer { bag: Bag }
+let mut g = Bag([3, 1], ["b"], map_new())
+fn swap_in() -> int {
+    g.xs = [7, 7]
+    return 9
+}
+fn main() {
+    let mut p = Outer(Bag([3, 1, 2], ["b", "a"], map_new()))
+    p.bag.xs[0] = 9
+    print(p.bag.xs[0])
+    p.bag.xs[1] += 10
+    print(p.bag.xs[1])
+    sort(p.bag.xs)
+    print(p.bag.xs[0])
+    print(p.bag.xs[2])
+    sort_strings(p.bag.ss)
+    print(p.bag.ss[0])
+    reverse(p.bag.xs)
+    print(p.bag.xs[0])
+    print(pop(p.bag.xs))
+    insert(p.bag.xs, 0, 7)
+    print(p.bag.xs[0])
+    print(remove_at(p.bag.xs, 0))
+    swap(p.bag.xs, 0, 1)
+    print(p.bag.xs[0])
+    truncate(p.bag.xs, 1)
+    print(len(p.bag.xs))
+    clear(p.bag.xs)
+    print(len(p.bag.xs))
+    map_set(p.bag.m, "k", 5)
+    print(map_remove(p.bag.m, "k"))
+    print(map_len(p.bag.m))
+    g.xs[0] = 8
+    sort(g.xs)
+    print(g.xs[0])
+    print(g.xs[1])
+    g.xs[0] = swap_in()
+    print(g.xs[0])
+    print(g.xs[1])
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build field-mut.ache -o field-mut.bin
+timeout 30 env -i PATH=/none ./field-mut.bin >"$tmp/actual.out"
+printf '9\n11\n2\n11\na\n11\n2\n7\n7\n9\n1\n0\n1\n0\n1\n8\n7\n7\n' \
+    | cmp - "$tmp/actual.out"
+echo "PASS native field-chain mutation"
 # Full compiler sources: each standalone tool builds natively
 # and matches the C seed on stdout, stderr and exit status.
 # lower.ache and cli.ache are not complete programs; they are
