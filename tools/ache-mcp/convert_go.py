@@ -4616,6 +4616,12 @@ class Converter:
             finally:
                 self._hoist = saved_hoist
                 self._no_hoist_reason = saved_reason
+            if saved_hoist is not None and \
+                    self._may_call(e["right"], env):
+                # An inline call on the right runs in place;
+                # a hoisted construct later in the statement
+                # would jump ahead of it and reverse order.
+                self._inline_call = True
         else:
             rcode, rty = self.expr(e["right"], env)
         if op in ("&&", "||"):

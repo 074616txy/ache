@@ -160,6 +160,10 @@ def main():
         "let xs = [\"b\", \"a\", \"c\"];\nxs.sort();\n"
         "console.log(xs[0] + xs[2]);\nxs.reverse();\n"
         "console.log(xs[0]);\n",
+        # JS string sort is UTF-16 code-unit order: an
+        # astral character sorts before U+FFFD.
+        "let a = [\"\\uFFFD\", \"\\u{10000}\"];\n"
+        "a.sort();\nconsole.log(a[0] === \"\\u{10000}\");\n",
     ]
     for code in js_diff:
         diff = tool("differential_test",
@@ -204,6 +208,7 @@ def main():
          "let ys = xs.sort();\n", "unsupported"),
         ("let xs = [\"b\", \"a\"];\n"
          "console.log(xs.reverse()[0]);\n", "unsupported"),
+        ("[\"b\"].push(\"a\");\n", "unsupported"),
         # Negative index assignment is a property write in JS.
         ("let xs = [1, 2];\nxs[-1] = 3;\n", "unsupported"),
         # A huge integer literal reports int-range, it must not
@@ -590,6 +595,15 @@ def main():
          "func v() int { a = []int{9, 9}; return 2 }\n"
          "func main() { a[0] = v(); fmt.Println(a[0]) }\n",
          "unsupported"),
+        # A hoisted construct after an inline short-circuit
+        # call would jump ahead of it and reverse order.
+        ("package main\nimport \"fmt\"\n"
+         "var g int\n"
+         "func inc() bool { g++; return true }\n"
+         "func inc2() int { g += 10; return g }\n"
+         "func main() { fmt.Println(true && inc(), "
+         "len(make([]int, inc2())), g) }\n",
+         "evaluation-order"),
         # A nil map write panics in Go; map_new() would
         # silently accept it.
         ("package main\nimport \"fmt\"\n"

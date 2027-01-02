@@ -1197,12 +1197,29 @@ fn mod_validate_context(idx: int, loop_depth: int) {
     if kind == "match" { mod_validate_match(idx) }
     if kind == "fn" || kind == "lambda" {
         let mut seen = [""]
+        let mut tparams = [""]
         let mut p = nchild[idx]
         while p >= 0 {
-            if nkind[p] == "param" && ntext[p] != "->" {
+            if nkind[p] == "tparam" {
+                if mod_seen(tparams, ntext[p]) {
+                    mod_ctx("duplicate type parameter")
+                }
+                push(tparams, ntext[p])
+            } else if nkind[p] == "param" && ntext[p] != "->" {
                 if is_reserved(ntext[p]) { mod_ctx("reserved builtin name") }
                 if mod_seen(seen, ntext[p]) { mod_ctx("duplicate parameter") }
                 push(seen, ntext[p])
+            }
+            p = nnext[p]
+        }
+    }
+    if kind == "trait" || kind == "impl" {
+        let mut methods = [""]
+        let mut p = nchild[idx]
+        while p >= 0 {
+            if nkind[p] == "fn" {
+                if mod_seen(methods, ntext[p]) { mod_ctx("duplicate method") }
+                push(methods, ntext[p])
             }
             p = nnext[p]
         }
@@ -1225,6 +1242,8 @@ fn mod_validate_module(prog: int) {
     let mut types = [""]
     let mut fns = [""]
     let mut globals = [""]
+    let mut traits = [""]
+    let mut impls = [""]
     let mut c = nchild[prog]
     while c >= 0 {
         if nkind[c] == "struct" || nkind[c] == "enum" {
@@ -1255,9 +1274,41 @@ fn mod_validate_module(prog: int) {
             if is_reserved(ntext[c]) { mod_ctx("reserved builtin name") }
             if mod_seen(fns, ntext[c]) { mod_ctx("duplicate function") }
             push(fns, ntext[c])
+            if ntext[c] == "main" {
+                let mut p = nchild[c]
+                while p >= 0 {
+                    if nkind[p] == "tparam" {
+                        mod_ctx("main cannot be generic")
+                    }
+                    if nkind[p] == "param" {
+                        if ntext[p] != "->" {
+                            mod_ctx("main takes no arguments")
+                        } else {
+                            let ret = nchild[p]
+                            if ret < 0 || nkind[ret] != "ident" ||
+                               ntext[ret] != "int" {
+                                mod_ctx("main must return int or nothing")
+                            }
+                        }
+                    }
+                    p = nnext[p]
+                }
+            }
         } else if nkind[c] == "let" {
             if mod_seen(globals, ntext[c]) { mod_ctx("duplicate global") }
             push(globals, ntext[c])
+        } else if nkind[c] == "trait" {
+            if mod_seen(traits, ntext[c]) { mod_ctx("duplicate trait") }
+            push(traits, ntext[c])
+        } else if nkind[c] == "impl" {
+            let target = nchild[c]
+            if target >= 0 && nkind[target] == "ident" {
+                let key = ntext[c] + "#" + ntext[target]
+                if mod_seen(impls, key) {
+                    mod_ctx("duplicate implementation")
+                }
+                push(impls, key)
+            }
         }
         c = nnext[c]
     }
@@ -1271,6 +1322,16 @@ fn mod_validate_module(prog: int) {
         }
         if nkind[c] == "let" && mod_seen(fns, ntext[c]) {
             mod_ctx("global name collides with function")
+        }
+        if nkind[c] == "fn" && mod_seen(traits, ntext[c]) {
+            mod_ctx("function name collides with trait")
+        }
+        if nkind[c] == "let" && mod_seen(traits, ntext[c]) {
+            mod_ctx("global name collides with trait")
+        }
+        if (nkind[c] == "struct" || nkind[c] == "enum") &&
+           mod_seen(traits, ntext[c]) {
+            mod_ctx("type name collides with trait")
         }
         c = nnext[c]
     }
