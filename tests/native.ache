@@ -11298,11 +11298,11 @@ fn check_w14_middle_groups() {
     w14_dead_reject("w14-deadfn-rej-undefined-var", "fn dead() -> int { return nosuchvar } fn main() { print(1) }\n",
         "error 1:27: undefined name 'nosuchvar'")
     w14_dead_reject("w14-deadfn-rej-arity-user", "fn f(x: int) -> int { return x } fn dead() -> int { return f() } fn main() { print(1) }\n",
-        "error 1:60: wrong argument count for 'f'")
+        "error 1:60: wrong argument count for 'f' (expected 1, got 0)")
     w14_dead_reject("w14-deadfn-rej-arity-builtin", "fn dead() -> int { return len() } fn main() { print(1) }\n",
-        "error 1:27: wrong argument count for 'len'")
+        "error 1:27: wrong argument count for 'len' (expected 1, got 0)")
     w14_dead_reject("w14-deadfn-rej-return-type", "fn dead() -> int { return \"hi\" } fn main() { print(1) }\n",
-        "error 1:20: return type mismatch in 'return'")
+        "error 1:20: return type mismatch in 'return' (expected int, got string)")
     w14_dead_reject("w14-deadfn-rej-void-value", "fn g() { print(9) } fn dead() { let x = g(); print(x) } fn main() { print(1) }\n",
         "error 1:37: cannot bind a void value to 'x'")
     w14_dead_reject("w14-deadfn-rej-immutable", "fn dead() { let x = 1; x = 2; print(x) } fn main() { print(1) }\n",

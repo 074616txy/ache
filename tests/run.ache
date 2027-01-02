@@ -22,8 +22,9 @@
 //   exits 1. Usage errors exit 2.
 //
 // Checks, mirroring run.sh:
-//   - builtin name sync: the quoted names in is_reserved in
-//     compiler/check.ache and compiler/emit.ache, plus each
+//   - builtin name sync: the quoted names in the
+//     builtin_names table in compiler/check.ache and
+//     compiler/emit.ache, plus each
 //     subset driver in compiler/native (win, mac, linux,
 //     wasi, riscv, freebsd, android), whose copies also hold
 //     the reserved type words, filtered out below. The check
@@ -355,10 +356,13 @@ fn init_depth_values(rel: string) -> [int] {
 }
 
 fn check_builtin_names() -> [string] {
+    // The table sits right before die_at, whose strings hold
+    // no quoted identifier, so the extraction region (up to
+    // the next closing brace at column 0) is the table alone.
     let check = extract_names("compiler/check.ache",
-        "fn is_reserved(name: string)", true)
+        "let builtin_names", true)
     let emit = extract_names("compiler/emit.ache",
-        "fn is_reserved(name: string)", true)
+        "let builtin_names", true)
     check_same("builtin names drift", "check", check,
         "emit.ache", emit)
     check_no_duplicates(check)
@@ -2537,12 +2541,12 @@ fn check_diff_type_names() {
         ("fn main() { let s = match 1 { 1 => A(1),"
             + " _ => B(2) }\n    print(s.x) }\n")]
     let wants = [
-        "error 7:19: argument type mismatch in call to 'take'",
-        "error 7:21: field type mismatch for field 'a' in construction of 'Holder'",
-        "error 7:18: return type mismatch in 'return'",
-        "error 8:7: assignment type mismatch with '='",
-        "error 7:28: comparing different enum types with '=='",
-        "error 7:48: match arms have different types in 'B'"]
+        "error 7:19: argument type mismatch in call to 'take' (expected A, got B)",
+        "error 7:21: field type mismatch for field 'a' in construction of 'Holder' (expected A, got B)",
+        "error 7:18: return type mismatch in 'return' (expected A, got B)",
+        "error 8:7: assignment type mismatch with '=' (expected A, got B)",
+        "error 7:28: comparing different enum types with '==' (expected E, got F)",
+        "error 7:48: match arms have different types in 'match' (expected A, got B)"]
     if len(tails) != len(wants) {
         fail("FAIL type-name corpus length drift")
     }
@@ -2673,16 +2677,16 @@ fn check_diff_positions() {
         "error 2:12: undefined name 'nope'",
         "error 2:9: reserved builtin name 'print'",
         "error 2:9: cannot bind a void value to 'v'",
-        "error 2:5: if condition must be bool in 'if'",
-        "error 6:1: struct has no field 'nosuch' in 'P'",
+        "error 2:5: if condition must be bool in 'if' (got int)",
+        "error 6:1: struct has no field 'nosuch'",
         "error 2:3: undefined name 'nosuchfn'",
-        "error 3:9: wrong argument count for 'f'",
+        "error 3:9: wrong argument count for 'f' (expected 1, got 2)",
         "error 5:1: for needs a range or array in 'for'",
         "error 4:1 expected expression, got '='",
         "error 2:1: cannot add these types with '+'",
-        "error 3:3: push value type mismatch: 'push'",
+        "error 3:3: push value type mismatch: 'push' (expected int, got string)",
         "error 4:3 expected expression, got '='",
-        "error 3:9: argument type mismatch in call to 'take'",
+        "error 3:9: argument type mismatch in call to 'take' (expected int, got string)",
         "error 2:3: missing return value in 'return'",
         "error 1:5: cannot bind a void value to 'g'",
         "error 4:5 expected expression, got '.'",
@@ -2691,7 +2695,7 @@ fn check_diff_positions() {
         "error 2:6: reserved builtin name 'print'",
         "error 1:4: function may finish without returning a value: 'f'",
         "error 2:3: duplicate field 'x' in 'S'",
-        "error 3:3: cannot print this type with 'print'"]
+        "error 3:3: cannot print this type with 'print' (got void)"]
     if len(sources) != len(wants) {
         fail("FAIL position corpus length drift")
     }
@@ -2702,6 +2706,53 @@ fn check_diff_positions() {
         i += 1
     }
     pass("PASS check_diff position corpus (proc_run)")
+}
+
+// Diagnostics name what the checker knows: a close name is
+// suggested for a typo, a count or type mismatch names both
+// sides, and a non-exhaustive match lists the missing
+// variants. Exact stderr, held to both checkers; the shell
+// mirror in run.sh pins the same wording on the seed.
+fn check_diff_diagnostics() {
+    let sources = [
+        "fn main() { let total = 1; print(totla) }\n",
+        "fn main() { print(proc_rum()) }\n",
+        "fn main() { let x: itn = 1; print(x) }\n",
+        ("struct P { total: int } fn main() { let p = P(1);"
+            + " print(p.totla) }\n"),
+        ("enum E { Alpha(int), Beta } fn main() {"
+            + " let e = E.Alpa(1); print(1) }\n"),
+        ("fn add(a: int, b: int) -> int { return a + b }"
+            + " fn main() { print(add(1)) }\n"),
+        ("struct P { x: int } struct Q { x: int }"
+            + " fn f(a: P) -> int { return a.x }"
+            + " fn main() { print(f(Q(1))) }\n"),
+        ("enum E { A, B, C } fn main() { let e = E.A;"
+            + " print(match e { E.A => 1 }) }\n"),
+        ("async fn f() { let c = chan[int](1);"
+            + " send(c, \"hi\") } fn main() { print(1) }\n"),
+        "fn main() { print(zzzzqq) }\n"]
+    let wants = [
+        "error 1:34: undefined name 'totla' (did you mean 'total'?)",
+        "error 1:19: undefined function 'proc_rum' (did you mean 'proc_run'?)",
+        "error 1:20: unknown type 'itn' (did you mean 'int'?)",
+        "error 1:59: struct has no field 'totla' (did you mean 'total'?)",
+        "error 1:51: unknown variant 'Alpa' (did you mean 'Alpha'?)",
+        "error 1:66: wrong argument count for 'add' (expected 2, got 1)",
+        "error 1:92: argument type mismatch in call to 'f' (expected P, got Q)",
+        "error 1:51: match is not exhaustive, missing variants of 'E' (missing: B, C)",
+        "error 1:38: send value type mismatch: 'send' (expected int, got string)",
+        "error 1:19: undefined name 'zzzzqq'"]
+    if len(sources) != len(wants) {
+        fail("FAIL diagnostics corpus length drift")
+    }
+    let mut i = 0
+    while i < len(sources) {
+        expect_check_diag("diagnostic wording "
+            + str(i + 1), sources[i], wants[i])
+        i += 1
+    }
+    pass("PASS check_diff diagnostics corpus (proc_run)")
 }
 
 // Diverging bodies satisfy definite return: while-true
@@ -3935,6 +3986,7 @@ fn check_check_diff_corpus() {
     check_diff_type_names()
     check_diff_defined_names()
     check_diff_positions()
+    check_diff_diagnostics()
     check_diff_diverging()
     check_diff_minint_neg()
     check_diff_map_eval()
@@ -6998,11 +7050,11 @@ fn check_proc_corpus() {
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
-    if check_diff_count != 842
+    if check_diff_count != 852
     || emit_diff_count != 713 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 842/713")
+            + str(emit_diff_count) + " want 852/713")
     }
 }
 
@@ -7047,9 +7099,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 58 {
+    if pass_count != 59 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 58")
+            + " want 59")
     }
     print("PASS tests/run.ache shadow checks")
 }
