@@ -487,6 +487,8 @@ Files, paths, environment, time:
   -1 for any other start failure (including over-cap
   argv/env: at most 1024 entries and 1 MiB of strings each).
   Rejected while an arena mark is live, like `env_set`.
+  Linux x86-64 only: the other targets reject it as outside
+  their subset.
 - `random_bytes(n: int) -> [int]` -- n bytes (0..1048576) from
   the operating system CSPRNG, fail-closed: a bad length traps
   with exit 1 and a randomness failure exits 2; there is no
