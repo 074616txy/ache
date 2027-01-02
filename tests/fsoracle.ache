@@ -221,6 +221,44 @@ fn main() {
     check_state("write_atomic",
         read_or_empty(atomic) == "v2" && leftovers == 0)
     check(["write_atomic", work + "/no/f.txt", "v"], "0")
+    // A dangling symlink squatting on the predictable
+    // temporary name must not be followed: file_exists
+    // cannot see it, so a write_file-based temporary would
+    // create the link target and rename the link over the
+    // destination. Plant the next few seconds of names
+    // (now_ms and monotonic_ms advance together); whether
+    // the call lands on a planted name and fails or misses
+    // the range and succeeds, the outside target must not
+    // be created and the destination must stay a regular
+    // file holding the old or the new text.
+    let atomic2 = work + "/atomic2.txt"
+    check(["write_atomic", atomic2, "v2"], "1")
+    let atomic_outside = work + "/atomic-outside.txt"
+    let now0 = now_ms()
+    let mono0 = monotonic_ms()
+    // The two clocks are read one after the other, so
+    // the monotonic half can skew a millisecond or two
+    // from the wall half; plant the diagonal and its
+    // immediate neighbours.
+    let mut plant_i = 0
+    while plant_i < 5000 {
+        let mut plant_j = 0 - 2
+        while plant_j <= 2 {
+            symlink_create(atomic_outside,
+                atomic2 + ".tmp" + str(now0 + plant_i) +
+                "-" + str(mono0 + plant_i + plant_j))
+            plant_j += 1
+        }
+        plant_i += 1
+    }
+    let atomic_rc = run_driver(
+        ["write_atomic", atomic2, "v3"], [])
+    check_state("write_atomic dangling tmp symlink",
+        atomic_rc == 0 && !file_exists(atomic_outside) &&
+        !is_symlink(atomic_outside) &&
+        !is_symlink(atomic2) &&
+        (read_or_empty(atomic2) == "v2" ||
+         read_or_empty(atomic2) == "v3"))
     let copied = work + "/copied.txt"
     check(["copy", atomic, copied], "1")
     check(["copy", atomic, atomic], "1")
@@ -340,6 +378,18 @@ fn main() {
         bracket("../a/b"))
     check(["join_under", "a//b/", "./c"],
         bracket("a/b/c"))
+    // A root that is itself leading ".." components: the
+    // prefix test alone would accept climbing above it,
+    // because "../../c" starts with "../".
+    check(["join_under", "..", "c"], bracket("../c"))
+    check(["join_under", "..", "../c"], bracket(""))
+    check(["join_under", "..", ".."], bracket(""))
+    check(["join_under", "../..", "c"],
+        bracket("../../c"))
+    check(["join_under", "../..", "../c"], bracket(""))
+    check(["join_under", "../a", "../../c"], bracket(""))
+    check(["join_under", "../a", "../a/b"],
+        bracket("../a/b"))
 
     // Environment and process helpers, env controlled
     // per case: a bare name unsets, name=value sets.

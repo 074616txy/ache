@@ -186,7 +186,7 @@ fn is_reserved(name: string) -> bool {
         "map_remove", "map_values", "mkdir_all", "parse_float_or",
         "parse_int_or", "pid", "proc_run", "pow_int", "random_bytes", "arena_mark", "arena_reset",
         "rlimit_get", "rlimit_set", "peak_rss_bytes", "cpu_time_ms",
-        "arena_promote", "send", "recv", "close", "read_bytes", "umask_set", "symlink_create", "fifo_create",
+        "arena_promote", "send", "recv", "close", "read_bytes", "umask_set", "symlink_create", "fifo_create", "map_get_opt",
         "remove_dir", "round", "rsplit_once", "signum",
         "split_once", "strip_prefix", "strip_suffix", "to_float",
         "to_int", "trim_end", "trim_start", "trunc",
@@ -508,6 +508,10 @@ fn emit_rt_print_int() {
     // (value, which) -> (). Digits backwards into the
     // scratch buffer with the LF pre-placed at 63;
     // magnitude is unsigned so INT64_MIN spells right.
+    // The loop test compares the full i64 against zero:
+    // wrapping to i32 would stop early whenever the
+    // remaining magnitude is a multiple of 2^32 (the
+    // same test in write_int and str_int).
     // Locals: 2 negative flag, 3 position.
     begin_body(2)
     emit_local_get(0)
@@ -545,7 +549,8 @@ fn emit_rt_print_int() {
     emit_op(0x80)
     emit_local_set(0)
     emit_local_get(0)
-    emit_op(0xA7)
+    emit_i64_const(0)
+    emit_op(0x52)
     emit_op_uleb(0x0D, 0)
     emit_op(0x0B)
     emit_local_get(2)
@@ -829,7 +834,8 @@ fn emit_rt_write_int() {
     emit_op(0x80)
     emit_local_set(0)
     emit_local_get(0)
-    emit_op(0xa7)
+    emit_i64_const(0)
+    emit_op(0x52)
     emit_op_uleb(0x0D, 0)
     emit_op(0x0B)
     emit_local_get(1)
@@ -1188,7 +1194,8 @@ fn emit_rt_str_int() {
     emit_op(0x80)
     emit_local_set(0)
     emit_local_get(0)
-    emit_op(0xa7)
+    emit_i64_const(0)
+    emit_op(0x52)
     emit_op_uleb(0x0D, 0)
     emit_op(0x0B)
     emit_local_get(1)
@@ -3132,6 +3139,9 @@ fn call_wasm(i: int, stmt_pos: bool) -> int {
     }
     if find_local(name) >= 0 {
         fail_wasm("variable shadows function " + name)
+    }
+    if name == "main" {
+        fail_wasm("cannot call main")
     }
     let id = find_fn(name)
     if id < 0 {

@@ -681,6 +681,18 @@ fn mod_scalar(s: string) -> bool {
     return s == "int" || s == "float" || s == "bool" || s == "string"
 }
 
+// An Option/Result payload in an imported declaration: a
+// scalar (or generic parameter), or an array of scalars.
+fn mod_payload_ok(idx: int, generic_ctx: int) -> bool {
+    if idx < 0 { return false }
+    if nkind[idx] == "array" {
+        let inner = nchild[idx]
+        return inner >= 0 && nnext[inner] < 0 &&
+               mod_scalar_or_param(inner, generic_ctx)
+    }
+    return mod_scalar_or_param(idx, generic_ctx)
+}
+
 fn mod_scalar_or_param(idx: int, generic_ctx: int) -> bool {
     if idx < 0 || nkind[idx] != "ident" { return false }
     if mod_scalar(ntext[idx]) { return true }
@@ -699,12 +711,12 @@ fn mod_opt_type_ok(idx: int, generic_ctx: int) -> bool {
         return a >= 0 && nnext[a] < 0 && mod_scalar_or_param(a, generic_ctx)
     }
     if ntext[callee] == "Option" {
-        return a >= 0 && nnext[a] < 0 && mod_scalar_or_param(a, generic_ctx)
+        return a >= 0 && nnext[a] < 0 && mod_payload_ok(a, generic_ctx)
     }
     if ntext[callee] == "Result" {
-        if a < 0 || !mod_scalar_or_param(a, generic_ctx) { return false }
+        if a < 0 || !mod_payload_ok(a, generic_ctx) { return false }
         let b = nnext[a]
-        return b >= 0 && nnext[b] < 0 && mod_scalar_or_param(b, generic_ctx)
+        return b >= 0 && nnext[b] < 0 && mod_payload_ok(b, generic_ctx)
     }
     if ntext[callee] == "map" {
         if a < 0 || nkind[a] != "ident" || ntext[a] != "string" { return false }

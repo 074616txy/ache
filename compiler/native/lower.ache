@@ -27,7 +27,7 @@
 // return, global initializer, match binding -- deep-copies it
 // first, so no two bindings ever alias the same object.
 let mut rt = []
-let mut rt_count = 167
+let mut rt_count = 168
 let mut rt_used = []
 let mut globals_native = [""]
 let mut global_k = [0]
@@ -53,9 +53,29 @@ let mut local_k = [0]
 let mut local_mut = [0]
 let mut local_slots = [0]
 let mut local_regs = [0]
+let mut local_last = [0]
 let mut hot_names = [""]
 let mut hot_scores = [0]
 let mut hot_regs = [0]
+let mut hot_first = [0]
+let mut hot_last = [0]
+// Liveness positions are scan visit numbers in depth-first
+// order. ra_block_pos maps a block-child statement node to the
+// position its scan starts at, stamped per function by
+// ra_gen so node ids from a reparsed chunk never alias.
+let mut ra_block_pos = [0]
+let mut ra_block_gen = [0]
+let mut ra_gen = 0
+let mut ra_pos = 0
+let mut ra_truncated = 0
+let mut alloc_last = -1
+let mut cur_stmt_pos = -1
+let mut cur_block_saved = 0
+let mut cur_block_depth = 0
+let mut expire_ok = 0
+let mut borrow_first = 0
+let mut borrow_last = 0
+let mut borrow_score = 0
 let mut cur_hot = 0
 // hot_allowed is prepare_regs' final word on whether this
 // frame reserved callee-saved placeholders; frame_hot is
@@ -71,6 +91,8 @@ let mut ra_calls = 0
 let mut ra_for = 0
 let mut ra_visits = 0
 let mut defer_visits = 0
+let mut tree_visits = 0
+let mut tree_const_val = 0
 let mut void_ok = 0
 let mut tail_ok = 0
 let mut tail_done = 0
@@ -102,7 +124,21 @@ let mut lo_nodes = [0]
 let mut lo_slots = [0]
 let mut lo_count = 0
 let mut bc_nodes = [0]
+let mut bc_slots = [0]
+let mut bc_disps = [0]
+let mut bc_kinds = [0]
+let mut bc_vars = [""]
 let mut bc_count = 0
+let mut lo_while_init_name = ""
+let mut lo_while_init_val = 0
+let mut lo_while_init_ok = 0
+let mut lo_bound_xs = ""
+let mut lo_bound_h = 0
+let mut lo_len_names = [""]
+let mut lo_len_nodes = [0]
+let mut lo_len_n = 0
+let mut lo_len_added = 0
+let mut lo_disp = 0
 let mut sr_slots = [0]
 let mut sr_consts = [0]
 let mut sr_count = 0
@@ -134,6 +170,20 @@ let mut fold_val = [0]
 let mut fold_str = [""]
 let mut fold_out_val = 0
 let mut fold_out_str = ""
+// Accumulator-recursion transform state (see ar_transform_fn
+// near lower_fn_body). The tables are 1-based with a sentinel
+// at index 0 and are reset for every candidate function, so a
+// rejected candidate leaves nothing behind for the next one.
+let mut ar_name = ""
+let mut ar_op = ""
+let mut ar_call = -1
+let mut ar_rec_cond = -1
+let mut ar_last_base = -1
+let mut ar_params = [""]
+let mut ar_terms = [0]
+let mut ar_conds = [0]
+let mut ar_bases = [0]
+let mut ar_nexts = [0]
 // Name indexes over the type tables above, in the same spirit as
 // the function/global indexes: the dense tables keep declaration
 // order and kinds, these only map a name to its table position,
@@ -148,6 +198,8 @@ let mut trap_texts = [""]
 let mut trap_labels = [0]
 let mut simd_needed = 0
 let mut simd_cache_off = 0
+let mut simd_while_fallback = 0
+let mut simd_while_done = 0
 // Snapshot of every piece of emission state a user function
 // body can move, taken before lowering it so a dead body can
 // be rolled back whole: code, labels, fixups, the string
@@ -171,6 +223,23 @@ let mut defer_live = [0]
 let mut ndefers = 0
 let mut loop_defer_base = 0
 let mut defer_expand_depth = 0
+// Bounded recursive inlining state (see inline_call below):
+// the current expansion nesting depth, the end label each
+// nesting level's returns jump to, and the expansion-node
+// budget left for the function being lowered. The scope
+// arrays are validator scratch, rebuilt per candidate.
+let mut inl_depth = 0
+let mut inl_ends = [0]
+let mut inl_budget = 900
+let mut inl_scope_names = [""]
+let mut inl_scope_kinds = [0]
+let mut inl_scope_muts = [0]
+let mut inl_scope_n = 0
+let mut inl_nodes = 0
+let mut inl_self_calls = 0
+let mut inl_tail_calls = 0
+let mut inl_self_name = ""
+let mut inl_self_arity = 0
 
 fn fail_native(msg: string) {
     eprint("native subset: " + esc_path(msg))
@@ -418,12 +487,14 @@ fn native_local(name: string, k: int, slot: int, mut_flag: int) {
         push(local_slots, slot)
         push(local_next, 0)
         push(local_regs, 0)
+        push(local_last, -1)
     } else {
         local_names[live] = name
         local_k[live] = k
         local_mut[live] = mut_flag
         local_slots[live] = slot
         local_regs[live] = 0
+        local_last[live] = -1
     }
     let b = bucket_of(name, len(local_buckets))
     local_next[live] = local_buckets[b]
@@ -435,7 +506,9 @@ fn native_local(name: string, k: int, slot: int, mut_flag: int) {
 // function live in callee-saved registers (rbx, r12-r15)
 // instead of frame slots, so they survive calls without a spill
 // and reload. A pre-scan scores identifier references by loop
-// depth and reserves registers for the top five names; the
+// depth and reserves registers by linear scan over each
+// name's first-to-last reference interval, so names whose
+// intervals are disjoint may share one register; the
 // reservation is only a profitability hint. Safety comes from
 // the binding-time check in alloc_reg: single-word kinds only
 // (int, string, arrays, map, bool, float bits -- every local
@@ -444,7 +517,19 @@ fn native_local(name: string, k: int, slot: int, mut_flag: int) {
 // live binding may already hold the register, so shadowing a
 // hot name spills the inner binding instead of aliasing the
 // outer one, and sibling scopes reuse the register once the
-// first binding leaves scope. Everything else keeps its slot.
+// first binding leaves scope. A binding still in scope whose
+// interval has ended may also be expired on demand at a
+// straight-line let or for-range allocation (expire_dead):
+// it spills to a fresh frame slot first, so a deferred body
+// that still reads it stays correct, and its register is
+// freed for the binding that asked. Expiry only runs at a
+// direct statement of the block that declared the binding
+// (parameters and body locals in the outermost block), so
+// the spill dominates every later use in that block
+// instance -- including loop-body and branch blocks, whose
+// bindings are redeclared or truncated with the block --
+// and never in a defer expansion or when the scan budget
+// truncated the intervals. Everything else keeps its slot.
 // Only functions with a reservation emit save/restore code:
 // reserve_frame leaves a ten-byte placeholder after the frame
 // subtraction and each return leaves one before its leave, and
@@ -473,6 +558,7 @@ fn scan_add(name: string, w: int) {
         if hot_names[i] == name {
             hot_scores[i] += w
             if hot_scores[i] > 1000000 { hot_scores[i] = 1000000 }
+            hot_last[i] = ra_pos
             return
         }
         i += 1
@@ -481,13 +567,19 @@ fn scan_add(name: string, w: int) {
         push(hot_names, name)
         push(hot_scores, w)
         push(hot_regs, 0)
+        push(hot_first, ra_pos)
+        push(hot_last, ra_pos)
     }
 }
 
 fn scan_hot(i: int, depth: int) {
-    if i < 0 || ra_visits > 20000 {
+    if i < 0 {
+        return }
+    if ra_visits > 20000 {
+        ra_truncated = 1
         return }
     ra_visits += 1
+    ra_pos += 1
     let k = nkind[i]
     let mut w = 1
     if depth == 1 { w = 10 }
@@ -513,7 +605,12 @@ fn scan_hot(i: int, depth: int) {
     let mut d = depth
     if k == "while" || k == "for" { d = depth + 1 }
     let mut c = nchild[i]
-    while c >= 0 { scan_hot(c, d)
+    while c >= 0 {
+        if k == "block" && c < len(ra_block_pos) {
+            ra_block_pos[c] = ra_pos + 1
+            ra_block_gen[c] = ra_gen
+        }
+        scan_hot(c, d)
         c = nnext[c] }
 }
 
@@ -521,15 +618,33 @@ fn scan_hot(i: int, depth: int) {
 // names. Deterministic: arrays in first-seen order, ties by
 // that order, budgets charged in visited nodes, never time.
 fn prepare_regs(fnode: int) {
+    // The previous function's parameters are still live
+    // here (its body block truncated to them); they must
+    // not hold registers against this function's own
+    // parameter allocation below.
+    locals_truncate_native(0)
     hot_names = [""]
     hot_scores = [0]
     hot_regs = [0]
+    hot_first = [0]
+    hot_last = [0]
     cur_hot = 0
     hot_allowed = 0
     used_mask = 0
     ra_calls = 0
     ra_for = 0
     ra_visits = 0
+    ra_pos = 0
+    ra_truncated = 0
+    ra_gen += 1
+    cur_stmt_pos = -1
+    cur_block_saved = 0
+    cur_block_depth = 0
+    expire_ok = 0
+    while len(ra_block_pos) < len(nkind) {
+        push(ra_block_pos, 0)
+        push(ra_block_gen, 0)
+    }
     let mut p = nchild[fnode]
     while p >= 0 && nkind[p] == "param" {
         if ntext[p] != "->" { scan_add(ntext[p], 0) }
@@ -543,8 +658,16 @@ fn prepare_regs(fnode: int) {
             i += 1
         }
     }
+    // Linear scan in score order: a name takes the first
+    // register no already-reserved interval overlaps, so
+    // sequential phases share registers instead of the
+    // first five names owning them for the whole function.
+    // A name that fits nowhere is marked -1; it may still
+    // borrow dynamically at binding time. The candidate
+    // cap bounds compile time on huge functions.
     let mut picked = 0
-    while picked < 5 {
+    let mut tried = 0
+    while tried < 32 {
         let mut best = 0
         let mut i = 1
         while i < len(hot_names) {
@@ -555,8 +678,25 @@ fn prepare_regs(fnode: int) {
             i += 1
         }
         if best == 0 { break }
-        hot_regs[best] = reg_of_idx(picked)
-        picked += 1
+        tried += 1
+        hot_regs[best] = -1
+        let mut cand = 0
+        while cand < 5 && hot_regs[best] < 0 {
+            let r = reg_of_idx(cand)
+            let mut clash = 0
+            i = 1
+            while i < len(hot_names) {
+                if hot_regs[i] == r &&
+                   hot_first[best] <= hot_last[i] &&
+                   hot_first[i] <= hot_last[best] {
+                    clash = 1
+                }
+                i += 1
+            }
+            if clash == 0 { hot_regs[best] = r }
+            cand += 1
+        }
+        if hot_regs[best] > 0 { picked += 1 }
     }
     if picked > 0 { cur_hot = 1 }
     if ra_for == 1 { cur_hot = 1 }
@@ -567,6 +707,28 @@ fn prepare_regs(fnode: int) {
         j += 1
     }
     hot_allowed = cur_hot
+}
+
+// Expire register bindings whose interval ended before
+// position pos: spill each to a fresh slot and free its
+// register. Only bindings declared in the current block
+// (or parameters and body locals in the outermost block)
+// expire, so the spill slot outlives every deferred read
+// of the binding. Callers arm expire_ok only at a
+// straight-line allocation point the spill dominates.
+fn expire_dead(pos: int) {
+    let mut id = 1
+    while id <= live {
+        if local_regs[id] != 0 && local_last[id] >= 0 &&
+           local_last[id] < pos &&
+           (id > cur_block_saved || cur_block_depth == 1) {
+            let slot = storage()
+            emit_mov_store_rbp(slot, local_regs[id])
+            local_slots[id] = slot
+            local_regs[id] = 0
+        }
+        id += 1
+    }
 }
 
 fn alloc_free_reg_except(except: int) -> int {
@@ -586,6 +748,23 @@ fn alloc_free_reg_except(except: int) -> int {
             if local_regs[i] == r { taken = 1 }
             i += 1
         }
+        // A dynamic borrow must not steal a register
+        // reserved for a hotter interval that overlaps the
+        // borrower's and has not bound yet: the borrower
+        // binds first only by declaration order, and the
+        // reservation holder would spill for its whole
+        // interval. The loop limit borrows with the
+        // highest score and may steal.
+        i = 1
+        while i < len(hot_names) {
+            if hot_regs[i] == r &&
+               hot_first[i] <= borrow_last &&
+               borrow_first <= hot_last[i] &&
+               hot_scores[i] >= borrow_score {
+                taken = 1
+            }
+            i += 1
+        }
         if taken == 0 {
             let mut bit = 1
             i = 0
@@ -599,48 +778,91 @@ fn alloc_free_reg_except(except: int) -> int {
         }
         cand += 1
     }
+    if expire_ok == 1 && cur_stmt_pos > 0 &&
+       ra_truncated == 0 {
+        expire_ok = 0
+        expire_dead(cur_stmt_pos)
+        let r = alloc_free_reg_except(except)
+        expire_ok = 1
+        return r
+    }
     return 0
 }
 
 fn alloc_reg(name: string, k: int) -> int {
+    alloc_last = -1
     if hot_allowed == 0 {
         return 0 }
     if k != 1 && k != 2 && k != 3 && k != 4 && k != 5 &&
        k != 6 && k != 8 {
         return 0 }
     let mut i = 1
-    let mut reg = 0
+    let mut reserved = 0
     let mut score = 0
+    borrow_first = 0
+    borrow_last = 0
+    borrow_score = 0
     while i < len(hot_names) {
         if hot_names[i] == name {
-            reg = hot_regs[i]
+            reserved = hot_regs[i]
             score = hot_scores[i]
+            alloc_last = hot_last[i]
+            borrow_first = hot_first[i]
+            borrow_last = hot_last[i]
+            borrow_score = score
         }
         i += 1
     }
-    // Dynamic candidates: a loop-hot binding may borrow any
-    // register no live binding holds, even without a top-five
-    // reservation, so disjoint scopes reuse registers. A later
-    // reservation holder that finds its register taken spills.
-    if reg == 0 && score >= 10 {
-        reg = alloc_free_reg_except(0)
+    let mut tries = 0
+    while tries < 2 {
+        let mut reg = reserved
+        // Dynamic candidates: a loop-hot binding may borrow
+        // any register no live binding holds, even without
+        // a reservation, so disjoint scopes reuse registers.
+        if reg <= 0 && score >= 10 {
+            reg = alloc_free_reg_except(0)
+        }
+        if reg > 0 {
+            let mut taken = 0
+            i = 1
+            while i <= live {
+                if local_regs[i] == reg { taken = 1 }
+                i += 1
+            }
+            if taken == 1 && score >= 10 {
+                // The reservation is held by a live binding
+                // (a shadow or an interval the scan merged);
+                // borrow a different free register instead
+                // of spilling for the whole interval.
+                reg = alloc_free_reg_except(reg)
+                taken = 0
+                if reg == 0 { taken = 1 }
+            }
+            if taken == 0 {
+                let mut bit = 1
+                i = 0
+                while i < 5 {
+                    if reg_of_idx(i) == reg {
+                        used_mask = used_mask | bit }
+                    bit = bit * 2
+                    i += 1
+                }
+                return reg
+            }
+        }
+        // Register pressure at a straight-line binding:
+        // expire intervals that already ended and retry
+        // once, instead of spilling this binding for the
+        // rest of its scope.
+        if tries == 0 && expire_ok == 1 && score >= 4 &&
+           cur_stmt_pos > 0 && ra_truncated == 0 {
+            expire_dead(cur_stmt_pos)
+            tries += 1
+        } else {
+            return 0
+        }
     }
-    if reg == 0 {
-        return 0 }
-    i = 1
-    while i <= live {
-        if local_regs[i] == reg {
-        return 0 }
-        i += 1
-    }
-    let mut bit = 1
-    i = 0
-    while i < 5 {
-        if reg_of_idx(i) == reg { used_mask = used_mask | bit }
-        bit = bit * 2
-        i += 1
-    }
-    return reg
+    return 0
 }
 
 // Bind a local whose value is in rax: register if allocated,
@@ -651,6 +873,7 @@ fn bind_local(name: string, k: int, mut_flag: int) {
         emit_mov_rr(reg, rax)
         native_local(name, k, 0, mut_flag)
         local_regs[live] = reg
+        local_last[live] = alloc_last
     } else {
         native_local(name, k, save_result(), mut_flag)
     }
@@ -1640,9 +1863,22 @@ fn native_scalar_kind(s: string) -> int {
     return 0
 }
 
+// An Option/Result payload kind: a scalar ident, or an array
+// type node ([int] and friends, kinds 3/4/9/10).
+fn native_payload_kind(tnode: int) -> int {
+    if nkind[tnode] == "array" {
+        return native_type_node(tnode)
+    }
+    if nkind[tnode] == "ident" {
+        return native_scalar_kind(ntext[tnode])
+    }
+    fail_native("type payload")
+    return 0
+}
+
 // Option kinds are 200000 + payload (0 = unknown). Result kinds
-// are 210000 + 10*ok + err. Payloads are scalars, so each piece
-// fits in one decimal digit.
+// are 210000 + 100*ok + err: payloads are scalars or arrays,
+// whose kinds reach 10, so each piece needs two decimal digits.
 fn native_opt_type(tnode: int) -> int {
     let callee = nchild[tnode]
     if callee < 0 || nkind[callee] != "ident" {
@@ -1650,20 +1886,20 @@ fn native_opt_type(tnode: int) -> int {
     }
     let a = nnext[callee]
     if ntext[callee] == "Option" {
-        if a < 0 || nnext[a] >= 0 || nkind[a] != "ident" {
+        if a < 0 || nnext[a] >= 0 {
             fail_native("type Option")
         }
-        return 200000 + native_scalar_kind(ntext[a])
+        return 200000 + native_payload_kind(a)
     }
     if ntext[callee] == "Result" {
-        if a < 0 || nkind[a] != "ident" {
+        if a < 0 {
             fail_native("type Result")
         }
         let b = nnext[a]
-        if b < 0 || nnext[b] >= 0 || nkind[b] != "ident" {
+        if b < 0 || nnext[b] >= 0 {
             fail_native("type Result")
         }
-        return 210000 + native_scalar_kind(ntext[a]) * 10 + native_scalar_kind(ntext[b])
+        return 210000 + native_payload_kind(a) * 100 + native_payload_kind(b)
     }
     fail_native("type " + ntext[callee])
     return 0
@@ -1683,12 +1919,12 @@ fn is_optres_kind(k: int) -> bool {
 
 fn opt_payload_kind(k: int) -> int {
     if is_opt_kind(k) { return k - 200000 }
-    if is_res_kind(k) { return ((k - 210000) / 10) }
+    if is_res_kind(k) { return ((k - 210000) / 100) }
     return 0
 }
 
 fn res_err_kind(k: int) -> int {
-    if is_res_kind(k) { return (k - 210000) - opt_payload_kind(k) * 10 }
+    if is_res_kind(k) { return (k - 210000) - opt_payload_kind(k) * 100 }
     return 0
 }
 
@@ -1708,6 +1944,26 @@ fn kinds_fit(got: int, want: int) -> bool {
                (ger == 0 || wer == 0 || ger == wer)
     }
     return false
+}
+
+// Merge two arm kinds that kinds_fit each other: an unknown
+// (0) payload half takes the other side's known half, so a
+// match of Err(["e"]) then Ok(3) is Result[int,[string]],
+// not whichever half came last.
+fn merge_kinds(a: int, b: int) -> int {
+    if is_opt_kind(a) && is_opt_kind(b) {
+        let mut pk = opt_payload_kind(a)
+        if pk == 0 { pk = opt_payload_kind(b) }
+        return 200000 + pk
+    }
+    if is_res_kind(a) && is_res_kind(b) {
+        let mut ok = opt_payload_kind(a)
+        if ok == 0 { ok = opt_payload_kind(b) }
+        let mut er = res_err_kind(a)
+        if er == 0 { er = res_err_kind(b) }
+        return 210000 + ok * 100 + er
+    }
+    return a
 }
 
 fn is_array_kind(k: int) -> bool {
@@ -2260,6 +2516,465 @@ fn const_binop_reg(op: string, v: int, reg: int) -> int {
     return 0
 }
 
+// Target-register combine for the operations that need no
+// runtime help and cannot trap: int + - * & | ^ and int or
+// bool comparisons. The operands arrive in the two registers
+// the caller names (rdi and rsi for combine_into) and the
+// result lands directly in dst, so a nested tree no longer
+// round-trips every intermediate through rax, and an operand
+// already in dst combines in place. Returns the result kind,
+// or 0 without emitting anything when the shape is not one of
+// these: division, modulo and shifts keep their trap paths in
+// combine, and float, string, enum and every other kind
+// pairing computes or rejects there exactly as before.
+// Overflow wraps, as the rax path wrapped: the same
+// two-operand instructions run, only the destination differs.
+// dst and the operand registers must be caller-saved scratch;
+// callee-saved registers hold hot locals and are refused, as
+// are rsp and rbp. The operand registers are consumed: a
+// subtraction into the right register negates it in place.
+fn scratch_reg(reg: int) -> int {
+    if reg == rax || reg == rcx || reg == rdx || reg == rsi ||
+       reg == rdi || (reg >= r8 && reg <= r11) {
+        return 1 }
+    return 0
+}
+
+fn emit_alu_rr(op: string, dst: int, src: int) {
+    if op == "+" { emit_add_rr(dst, src) }
+    else if op == "-" { emit_sub_rr(dst, src) }
+    else if op == "*" { emit_imul_rr(dst, src) }
+    else if op == "&" { emit_and_rr(dst, src) }
+    else if op == "|" { emit_or_rr(dst, src) }
+    else { emit_xor_rr(dst, src) }
+}
+
+fn combine_regs(op: string, lk: int, rk: int, lreg: int,
+                rreg: int, dst: int) -> int {
+    if scratch_reg(dst) == 0 || scratch_reg(lreg) == 0 ||
+       scratch_reg(rreg) == 0 || lreg == rreg {
+        return 0 }
+    if lk != rk { return 0 }
+    if lk == 6 {
+        if op != "==" && op != "!=" { return 0 }
+    } else if lk != 1 { return 0 }
+    if is_compare_op(op) == 1 {
+        emit_cmp_rr(lreg, rreg)
+        // mov, not xor: the zeroing must preserve the cmp flags
+        emit_mov_imm32(dst, 0)
+        emit_setcc(compare_code(op), dst)
+        return 6
+    }
+    if lk != 1 { return 0 }
+    if op != "+" && op != "-" && op != "*" && op != "&" &&
+       op != "|" && op != "^" {
+        return 0 }
+    if dst == lreg {
+        emit_alu_rr(op, dst, rreg)
+    } else if dst == rreg {
+        if op == "-" {
+            // dst = lreg - dst, wrapping like sub does
+            emit_neg_rr(dst)
+            emit_add_rr(dst, lreg)
+        } else {
+            emit_alu_rr(op, dst, lreg)
+        }
+    } else {
+        emit_mov_rr(dst, lreg)
+        emit_alu_rr(op, dst, rreg)
+    }
+    return 1
+}
+
+fn combine_into(op: string, lk: int, rk: int, dst: int) -> int {
+    return combine_regs(op, lk, rk, rdi, rsi, dst)
+}
+
+// dst = dst op v for a compile-time constant v, the
+// target-register form of the arith and compare cases of
+// const_binop: the same immediates, only the destination
+// differs. Returns 0 without emitting when v does not fit
+// the immediate forms, so the caller can load it into a
+// scratch register and combine_regs instead. Division,
+// modulo and shifts are not here; their trap and strength
+// reduction paths stay in const_binop.
+fn const_binop_into(op: string, v: int, dst: int) -> int {
+    if scratch_reg(dst) == 0 { return 0 }
+    if is_compare_op(op) == 1 {
+        if fits_imm32(v) == 0 {
+        return 0 }
+        if v >= -128 && v <= 127 { emit_cmp_imm8(dst, v) }
+        else { emit_alu_imm32(7, dst, v) }
+        emit_mov_imm32(dst, 0)
+        emit_setcc(compare_code(op), dst)
+        return 1
+    }
+    if op == "+" {
+        if v == 0 {
+        return 1 }
+        if fits_imm32(v) == 0 {
+        return 0 }
+        if v >= -128 && v <= 127 { emit_add_imm8(dst, v) }
+        else { emit_alu_imm32(0, dst, v) }
+        return 1
+    }
+    if op == "-" {
+        if v == 0 {
+        return 1 }
+        if fits_imm32(v) == 0 {
+        return 0 }
+        emit_alu_imm32(5, dst, v)
+        return 1
+    }
+    if op == "*" {
+        if v == 0 { emit_xor_rr(dst, dst);
+        return 1 }
+        if v == 1 {
+        return 1 }
+        if v == -1 { emit_neg_rr(dst);
+        return 1 }
+        if v > 0 && (v & (v - 1)) == 0 {
+            let mut n = 0
+            let mut p = v
+            while p > 1 { p = p >> 1; n += 1 }
+            emit_shift_imm8(4, dst, n)
+            return 1
+        }
+        if v >= -128 && v <= 127 {
+            emit_imul_imm8(dst, dst, v)
+            return 1
+        }
+        if fits_imm32(v) == 1 {
+            emit_imul_imm32(dst, dst, v)
+            return 1
+        }
+        return 0
+    }
+    if op == "&" || op == "|" || op == "^" {
+        if fits_imm32(v) == 0 {
+        return 0 }
+        let mut kind = 6
+        if op == "&" { kind = 4 }
+        if op == "|" { kind = 1 }
+        emit_alu_imm32(kind, dst, v)
+        return 1
+    }
+    return 0
+}
+
+// The comparison that says the same thing with the operands
+// swapped, for a constant on the left: v < x is x > v.
+fn swapped_compare(op: string) -> string {
+    if op == "<" { return ">" }
+    if op == "<=" { return ">=" }
+    if op == ">" { return "<" }
+    if op == ">=" { return "<=" }
+    return op
+}
+
+// A bounded int/bool tree: int and bool literals, int and
+// bool identifiers, unary - and ~, and int arith/bitwise or
+// int/bool compare nodes over those, plus the constant trees
+// fold_expr already folds and the loop-invariant products
+// lo_lookup already computed into a slot. Nothing in the tree
+// calls, assigns, indexes, reads a field, divides, shifts or
+// touches a string or float, so evaluating it cannot trap,
+// cannot write anything and cannot observe the order its
+// subtrees run in: loads read bindings the tree itself cannot
+// change, and the arithmetic wraps. That is what lets
+// emit_tree_into run a complex right side before a simple
+// left load instead of spilling the left value. Every other
+// shape refuses here and keeps the general rax path, with its
+// evaluation order, traps and diagnostics untouched. The
+// depth and node budgets keep the validation walk itself
+// bounded; over budget refuses, never truncates.
+fn int_tree_kind(i: int, depth: int) -> int {
+    tree_visits += 1
+    if depth > 32 || tree_visits > 512 { return 0 }
+    let k = nkind[i]
+    let a = nchild[i]
+    if k == "int" { return 1 }
+    if k == "bool" { return 6 }
+    if k == "ident" {
+        if ntext[i] == "None" || !name_is_var(ntext[i]) {
+            return 0 }
+        let id = native_find(ntext[i])
+        let ik = ident_kind(id)
+        if ik == 1 || ik == 6 { return ik }
+        return 0
+    }
+    if k == "bin" && lo_count > 0 && lo_lookup(i) != 0 {
+        return 1 }
+    if k == "bin" || k == "un" {
+        let fk = fold_expr(i)
+        if fk == 1 || fk == 6 { return fk }
+        if fk != 0 { return 0 }
+    }
+    if k == "un" {
+        if ntext[i] != "-" && ntext[i] != "~" { return 0 }
+        if int_tree_kind(a, depth + 1) != 1 { return 0 }
+        return 1
+    }
+    if k != "bin" { return 0 }
+    let op = ntext[i]
+    // Refuse a fallback operator before walking its operands,
+    // so a long division or shift chain costs one node here
+    // and the general path below it stays linear.
+    if op != "+" && op != "-" && op != "*" && op != "&" &&
+       op != "|" && op != "^" && is_compare_op(op) == 0 {
+        return 0 }
+    let lk = int_tree_kind(a, depth + 1)
+    if lk == 0 { return 0 }
+    let rk = int_tree_kind(nnext[a], depth + 1)
+    if rk == 0 { return 0 }
+    if op == "+" || op == "-" || op == "*" || op == "&" ||
+       op == "|" || op == "^" {
+        if lk == 1 && rk == 1 { return 1 }
+        return 0
+    }
+    if is_compare_op(op) == 1 {
+        if lk != rk { return 0 }
+        if lk == 1 { return 6 }
+        if lk == 6 && (op == "==" || op == "!=") { return 6 }
+        return 0
+    }
+    return 0
+}
+
+// The compile-time value of a subtree, when it has one: a
+// literal const_kind knows, or a tree fold_expr folds. Sets
+// tree_const_val and returns the kind, or returns 0. A folded
+// division or shift is here only when fold_expr proved it
+// cannot trap, exactly as expr_native materializes it.
+fn tree_const(i: int) -> int {
+    let ck = const_kind(i)
+    if ck != 0 {
+        tree_const_val = const_value(i)
+        return ck
+    }
+    if nkind[i] == "bin" || nkind[i] == "un" {
+        let fk = fold_expr(i)
+        if fk == 1 || fk == 6 {
+            tree_const_val = fold_out_val
+            return fk
+        }
+    }
+    return 0
+}
+
+// A subtree whose emission writes only its destination
+// register: a leaf, a folded constant, a loop-invariant slot
+// load, or unary - and ~ over one of those. Only called on
+// subtrees int_tree_kind already accepted, so an identifier
+// here is a known int or bool binding.
+fn simple_tree(i: int, depth: int) -> int {
+    if depth > 32 { return 0 }
+    let k = nkind[i]
+    if k == "int" || k == "bool" || k == "ident" { return 1 }
+    if k == "bin" && lo_count > 0 && lo_lookup(i) != 0 {
+        return 1 }
+    if k == "bin" || k == "un" {
+        let fk = fold_expr(i)
+        if fk == 1 || fk == 6 { return 1 }
+        if fk != 0 { return 0 }
+    }
+    if k == "un" && (ntext[i] == "-" || ntext[i] == "~") {
+        return simple_tree(nchild[i], depth + 1)
+    }
+    return 0
+}
+
+// How many operand registers stay live across a right subtree
+// at the deepest point of the tree: only a both-complex node
+// holds its left operand while the right side runs, and the
+// constant and simple-side paths hold nothing. emit_expr_into
+// refuses a tree whose pressure leaves fewer than two scratch
+// registers free for an operand pair; the general path then
+// spills as it always did.
+fn tree_pressure(i: int, depth: int) -> int {
+    if depth > 40 { return 99 }
+    if tree_const(i) != 0 { return 0 }
+    let k = nkind[i]
+    if k == "un" {
+        return tree_pressure(nchild[i], depth + 1) }
+    if k != "bin" { return 0 }
+    if k == "bin" && lo_count > 0 && lo_lookup(i) != 0 {
+        return 0 }
+    let a = nchild[i]
+    let b = nnext[a]
+    if tree_const(b) != 0 {
+        return tree_pressure(a, depth + 1) }
+    if tree_const(a) != 0 {
+        return tree_pressure(b, depth + 1) }
+    if simple_tree(b, 0) == 1 {
+        return tree_pressure(a, depth + 1) }
+    if simple_tree(a, 0) == 1 {
+        return tree_pressure(b, depth + 1) }
+    let lp = tree_pressure(a, depth + 1)
+    let rp = tree_pressure(b, depth + 1) + 1
+    if lp > rp { return lp }
+    return rp
+}
+
+// The first scratch register outside the avoid mask and not
+// the excluded register, in operand order rdi, rsi, rcx, rdx,
+// r8-r11, or -1 when the mask covers them all. The mask holds
+// one bit per register number, the left operands an enclosing
+// both-complex node is keeping live.
+fn pick_reg(avoid: int, exclude: int) -> int {
+    let mut idx = 0
+    while idx < 8 {
+        let mut reg = r11
+        if idx == 0 { reg = rdi }
+        else if idx == 1 { reg = rsi }
+        else if idx == 2 { reg = rcx }
+        else if idx == 3 { reg = rdx }
+        else if idx == 4 { reg = r8 }
+        else if idx == 5 { reg = r9 }
+        else if idx == 6 { reg = r10 }
+        if reg != exclude && (avoid & (1 << reg)) == 0 {
+            return reg }
+        idx += 1
+    }
+    return -1
+}
+
+// An operand pair outside the avoid mask, packed as
+// left * 16 + right, or -1 when fewer than two scratch
+// registers are free.
+fn pick_pair(avoid: int) -> int {
+    let lreg = pick_reg(avoid, -1)
+    if lreg < 0 { return -1 }
+    let rreg = pick_reg(avoid | (1 << lreg), -1)
+    if rreg < 0 { return -1 }
+    return lreg * 16 + rreg
+}
+
+// Emit a tree int_tree_kind accepted into dst and return its
+// kind. avoid masks the registers an enclosing node holds
+// live; dst is never one of them, and nothing here writes a
+// masked register: leaves and constants write dst alone, a
+// constant side combines in place in dst, and a general node
+// takes its operand pair outside the mask, holding the left
+// operand in the mask while a complex right side runs.
+fn emit_tree_into(i: int, dst: int, avoid: int,
+                  depth: int) -> int {
+    let k = nkind[i]
+    let s = ntext[i]
+    let a = nchild[i]
+    if k == "bin" && lo_count > 0 && lo_lookup(i) != 0 {
+        emit_mov_load_rbp(dst, lo_lookup(i))
+        return 1
+    }
+    if k == "bin" || k == "un" {
+        let fk = fold_expr(i)
+        if fk == 1 || fk == 6 {
+            emit_mov_imm(dst, fold_out_val)
+            return fk
+        }
+    }
+    if k == "int" {
+        emit_mov_imm(dst, as_int(s))
+        return 1
+    }
+    if k == "bool" {
+        if s == "true" { emit_mov_imm32(dst, 1) }
+        else { emit_mov_imm32(dst, 0) }
+        return 6
+    }
+    if k == "ident" {
+        let id = native_find(s)
+        load_ident(dst, id)
+        return ident_kind(id)
+    }
+    if k == "un" {
+        if s == "-" && nkind[a] == "int" {
+            emit_mov_imm(dst, match_int_value(i))
+            return 1
+        }
+        emit_tree_into(a, dst, avoid, depth + 1)
+        if s == "-" { emit_neg_rr(dst) }
+        else { emit_not_rr(dst) }
+        return 1
+    }
+    let b = nnext[a]
+    let rck = tree_const(b)
+    let rv = tree_const_val
+    if rck != 0 {
+        let lk = emit_tree_into(a, dst, avoid, depth + 1)
+        if const_binop_into(s, rv, dst) == 1 {
+            if is_compare_op(s) == 1 { return 6 }
+            return lk
+        }
+        // A constant too wide for the immediate forms loads
+        // into a free scratch register and combines in place.
+        let rreg = pick_reg(avoid, dst)
+        if rreg < 0 { fail_native("int tree register pressure") }
+        emit_mov_imm(rreg, rv)
+        return combine_regs(s, lk, rck, dst, rreg, dst)
+    }
+    let lck = tree_const(a)
+    let lv = tree_const_val
+    if lck != 0 {
+        let rk = emit_tree_into(b, dst, avoid, depth + 1)
+        if s == "-" {
+            if fits_imm32(lv) == 1 {
+                emit_neg_rr(dst)
+                const_binop_into("+", lv, dst)
+                return rk
+            }
+        } else if is_compare_op(s) == 1 {
+            if const_binop_into(swapped_compare(s), lv, dst) == 1 {
+                return 6 }
+        } else if const_binop_into(s, lv, dst) == 1 {
+            return rk
+        }
+        let lreg = pick_reg(avoid, dst)
+        if lreg < 0 { fail_native("int tree register pressure") }
+        emit_mov_imm(lreg, lv)
+        return combine_regs(s, lck, rk, lreg, dst, dst)
+    }
+    let pair = pick_pair(avoid)
+    if pair < 0 { fail_native("int tree register pressure") }
+    let lreg = pair / 16
+    let rreg = pair % 16
+    let mut lk = 0
+    let mut rk = 0
+    if simple_tree(b, 0) == 1 {
+        lk = emit_tree_into(a, lreg, avoid, depth + 1)
+        rk = emit_tree_into(b, rreg, avoid | (1 << lreg),
+                            depth + 1)
+    } else if simple_tree(a, 0) == 1 {
+        // The tree cannot observe subtree order (see
+        // int_tree_kind), so the complex right side runs
+        // first and the simple left load lands after it,
+        // instead of spilling the left value to a slot.
+        rk = emit_tree_into(b, rreg, avoid, depth + 1)
+        lk = emit_tree_into(a, lreg, avoid | (1 << rreg),
+                            depth + 1)
+    } else {
+        lk = emit_tree_into(a, lreg, avoid, depth + 1)
+        rk = emit_tree_into(b, rreg, avoid | (1 << lreg),
+                            depth + 1)
+    }
+    return combine_regs(s, lk, rk, lreg, rreg, dst)
+}
+
+// Emit a bounded int/bool tree into dst and return its kind,
+// or return 0 without emitting anything when the tree is not
+// one int_tree_kind accepts within budget and register
+// pressure. The caller then falls back to the general path
+// with every register and slot as it was.
+fn emit_expr_into(i: int, dst: int) -> int {
+    if scratch_reg(dst) == 0 { return 0 }
+    tree_visits = 0
+    let k = int_tree_kind(i, 0)
+    if k == 0 { return 0 }
+    if tree_pressure(i, 0) > 6 { return 0 }
+    emit_tree_into(i, dst, 0, 0)
+    return k
+}
+
 // Left operand rdi, right operand rsi. ABI calls preserve our frame.
 // Both operand kinds are known here: a float operation converts an
 // int side like the C backend, and every other kind pairing that
@@ -2390,6 +3105,7 @@ fn close_rt() {
         rt_dep(125, 5)
         rt_dep(126, 7)
         rt_dep(128, 7); rt_dep(128, 27)
+        rt_dep(167, 2); rt_dep(167, 7); rt_dep(167, 27)
         rt_dep(130, 2); rt_dep(130, 3); rt_dep(130, 4)
         rt_dep(131, 2); rt_dep(131, 7)
         rt_dep(132, 2); rt_dep(132, 3); rt_dep(132, 4)
@@ -2648,13 +3364,25 @@ fn combine(s: string, lk: int, rk: int) -> int {
     }
     if s == "+" && k == 2 { call_rt(6);
         return 2 }
-    if k == 2 && s != "==" && s != "!=" && s != "<" && s != ">=" &&
-       s != "<=" && s != ">" {
+    // Strings concatenate and compare for equality only: the
+    // checker rejects ordering on strings, so <, <=, > and >=
+    // reject here too instead of silently ordering by strcmp
+    // when lower runs on unchecked source. Every platform
+    // driver already rejects them the same way.
+    if k == 2 && s != "==" && s != "!=" {
         fail_native("operator " + s + " on string")
     }
-    // Only the register arithmetic below reads rax as the left
-    // operand; the runtime calls take rdi/rsi and a comparison
-    // compares rdi/rsi, so no mov rax, rdi on those paths.
+    // Int arith/bitwise and int/bool comparisons combine
+    // straight into rax through combine_into, byte for byte
+    // the mov-and-operate sequence this path always emitted;
+    // division, modulo and shifts decline there and keep the
+    // trap paths below. Only the register arithmetic below
+    // reads rax as the left operand; the runtime calls take
+    // rdi/rsi, so no mov rax, rdi on those paths.
+    if k == 1 || k == 6 {
+        let ck = combine_into(s, k, k, rax)
+        if ck != 0 { return ck }
+    }
     if s == "+" { emit_mov_rr(rax, rdi); emit_add_rr(rax, rsi) }
     else if s == "-" { emit_mov_rr(rax, rdi); emit_sub_rr(rax, rsi) }
     else if s == "*" { emit_mov_rr(rax, rdi); emit_imul_rr(rax, rsi) }
@@ -2699,6 +3427,20 @@ fn emit_index_addr() {
 }
 
 fn array_address(i: int) -> int {
+    // A bounds-proven access (see the loop optimizations
+    // below) also carries the element buffer the loop
+    // hoisted and the constant displacement of its index,
+    // so neither the header nor the index arithmetic is
+    // re-evaluated: both are pure loads the proof already
+    // validated, and the buffer cannot move while the
+    // proof holds.
+    let bci = bc_lookup(i)
+    if bci > 0 && bc_slots[bci - 1] != 0 {
+        load_ident(rdi, native_find(bc_vars[bci - 1]))
+        emit_mov_load_rbp(rdx, bc_slots[bci - 1])
+        emit_lea_indexed(rax, rdx, rdi, 3, bc_disps[bci - 1] * 8)
+        return bc_kinds[bci - 1]
+    }
     let a = nchild[i]
     let k = expr_native(a)
     if !is_array_kind(k) { fail_native("index on non-array") }
@@ -2969,13 +3711,19 @@ fn bin_native(i: int) -> int {
                     else if op == "|=" { emit_or_rr(dreg, dreg) }
                     else { emit_xor_rr(dreg, dreg) }
                 } else {
-                    load_ident(rcx, rid)
-                    if op == "+=" { emit_add_rr(dreg, rcx) }
-                    else if op == "-=" { emit_sub_rr(dreg, rcx) }
-                    else if op == "*=" { emit_imul_rr(dreg, rcx) }
-                    else if op == "&=" { emit_and_rr(dreg, rcx) }
-                    else if op == "|=" { emit_or_rr(dreg, rcx) }
-                    else { emit_xor_rr(dreg, rcx) }
+                    // A register-resident right side is already
+                    // the operand; only a slot or global loads
+                    // through rcx.
+                    let mut sreg = rcx
+                    if rid > 0 && local_regs[rid] != 0 {
+                        sreg = local_regs[rid]
+                    } else { load_ident(rcx, rid) }
+                    if op == "+=" { emit_add_rr(dreg, sreg) }
+                    else if op == "-=" { emit_sub_rr(dreg, sreg) }
+                    else if op == "*=" { emit_imul_rr(dreg, sreg) }
+                    else if op == "&=" { emit_and_rr(dreg, sreg) }
+                    else if op == "|=" { emit_or_rr(dreg, sreg) }
+                    else { emit_xor_rr(dreg, sreg) }
                 }
                 emit_mov_rr(rax, dreg)
                 return k
@@ -3006,6 +3754,41 @@ fn bin_native(i: int) -> int {
                 }
             }
             if op != "=" {
+                // Two-address form for a general right side:
+                // a register-resident int destination operates
+                // on the right value in rax in place, with no
+                // rsi/rdi staging and no store back. The
+                // destination register is callee-saved, so it
+                // still holds the old value after the right
+                // side runs, provided the right side neither
+                // assigns nor rebinds the name (assigns_name
+                // is budgeted and conservative, so an
+                // over-budget or shadowing right side keeps
+                // the snapshot path). A trap on the right
+                // leaves the binding untouched either way,
+                // and division, modulo and shifts keep the
+                // checked combine path.
+                let mut two_addr = 0
+                if k == 1 && dest_id > 0 &&
+                   local_regs[dest_id] != 0 &&
+                   (op == "+=" || op == "-=" || op == "*=" ||
+                    op == "&=" || op == "|=" || op == "^=") {
+                    defer_visits = 0
+                    if assigns_name(b, ntext[a]) == 0 {
+                        two_addr = 1
+                    }
+                }
+                if two_addr == 1 {
+                    let dreg = local_regs[dest_id]
+                    if op == "+=" { emit_add_rr(dreg, rax) }
+                    else if op == "-=" { emit_sub_rr(dreg, rax) }
+                    else if op == "*=" { emit_imul_rr(dreg, rax) }
+                    else if op == "&=" { emit_and_rr(dreg, rax) }
+                    else if op == "|=" { emit_or_rr(dreg, rax) }
+                    else { emit_xor_rr(dreg, rax) }
+                    emit_mov_rr(rax, dreg)
+                    return k
+                }
                 emit_mov_rr(rsi, rax)
                 if defer_old == 1 { load_ident(rdi, dest_id) }
                 else { emit_mov_load_rbp(rdi, old) }
@@ -3041,6 +3824,15 @@ fn bin_native(i: int) -> int {
         label_define(end)
         return 6
     }
+    // A bounded int/bool tree emits straight into rax with
+    // target-register combines, no slot round trip for nested
+    // operands. It refuses without emitting anything when the
+    // tree holds a call, division, shift, float, string,
+    // assignment or any other shape outside int_tree_kind, and
+    // the shortcuts and general path below then run exactly as
+    // before, evaluation order and diagnostics included.
+    let tk = emit_expr_into(i, rax)
+    if tk != 0 { return tk }
     // Scalar and string operands that are plain identifiers load
     // straight into the combine registers instead of spilling
     // the left value to a fresh slot and reloading it. A left
@@ -3127,6 +3919,24 @@ fn bin_native(i: int) -> int {
     }
     let slot = save_result()
     let right = expr_native(b)
+    // A commutative int operator folds the spilled left
+    // value straight into the right value in rax as a
+    // memory operand, instead of staging both sides
+    // through rsi and rdi for combine. Kinds are checked
+    // here exactly as combine would: both int, and the
+    // operator is one int arithmetic accepts, so no
+    // rejection moves or disappears. Non-commutative and
+    // checked operators keep the combine path.
+    if left == 1 && right == 1 &&
+       (op == "+" || op == "*" || op == "&" || op == "|" ||
+        op == "^") {
+        if op == "+" { emit_add_mem(rax, rbp, slot) }
+        else if op == "*" { emit_imul_mem(rax, rbp, slot) }
+        else if op == "&" { emit_alu_mem(0x23, rax, rbp, slot) }
+        else if op == "|" { emit_alu_mem(0x0B, rax, rbp, slot) }
+        else { emit_alu_mem(0x33, rax, rbp, slot) }
+        return 1
+    }
     emit_mov_rr(rsi, rax)
     emit_mov_load_rbp(rdi, slot)
     return combine(op, left, right)
@@ -3348,7 +4158,7 @@ fn native_arity(name: string) -> int {
         return 1 }
     if name == "push" || name == "byte_at" || name == "contains" ||
        name == "index_of" || name == "write_bytes" || name == "split" ||
-       name == "join" || name == "map_get" || name == "min" ||
+       name == "join" || name == "map_get" || name == "map_get_opt" || name == "min" ||
        name == "max" || name == "rename_file" || name == "set_file_mode" ||
        name == "remove_at" || name == "truncate" ||
        name == "starts_with" || name == "ends_with" ||
@@ -3468,7 +4278,8 @@ fn opt_ctor_native(i: int) -> int {
         fail_native("constructor arity " + name)
     }
     let pk = expr_native(parg)
-    if pk != 1 && pk != 2 && pk != 6 && pk != 8 {
+    if pk != 1 && pk != 2 && pk != 6 && pk != 8 &&
+       !is_array_kind(pk) {
         fail_native("constructor payload type")
     }
     let slot = save_result()
@@ -3476,7 +4287,7 @@ fn opt_ctor_native(i: int) -> int {
         return construct_opt(1, 200000 + pk, slot, 1)
     }
     if name == "Ok" {
-        return construct_opt(1, 210000 + pk * 10, slot, 1)
+        return construct_opt(1, 210000 + pk * 100, slot, 1)
     }
     return construct_opt(0, 210000 + pk, slot, 1)
 }
@@ -3569,17 +4380,49 @@ fn emit_gcd_loop() {
     label_define(done)
 }
 
-// Small leaf inlining: a user function whose whole body is
-// one return of a small pure int expression over its int
-// parameters (no calls, no globals, no indexing) expands at
-// the call site. Arguments evaluate left to right into fresh
-// slots exactly as a call would snapshot them, parameters
-// bind only after every argument ran (so an argument naming
-// a caller local the parameter shadows still reads the
-// caller binding), and the body expression then lowers with
-// the ordinary machinery, traps included. Anything outside
-// the shape returns -1 before emitting a byte and the call
-// proceeds as before.
+// Small-function inlining, two shapes. A leaf function whose
+// whole body is one return of a small pure int expression
+// over its int parameters (no calls, no globals, no
+// indexing) expands at the call site. A small self-recursive
+// int function expands too, but only a bounded number of
+// levels deep: each expansion's self calls may expand again
+// until the depth cap, where they become ordinary calls, so
+// the recursion itself is never unrolled without limit and
+// the deepest frame is the real function. A per-function
+// expansion budget (in body nodes, reset by reserve_frame)
+// caps the total growth one enclosing function can take on,
+// however many call sites it has, and a body-node cap keeps
+// any single candidate small. Arguments evaluate left to
+// right into fresh slots exactly as a call would snapshot
+// them, parameters bind only after every argument ran (so
+// an argument naming a caller local the parameter shadows
+// still reads the caller binding), and the body then lowers
+// with the ordinary machinery, traps and evaluation order
+// included. Anything outside the shapes returns -1 before
+// emitting a byte and the call proceeds as before.
+//
+// The recursive shape is deliberately narrow so that
+// lowering the body in place cannot change semantics:
+// int parameters and return, int/bool locals, if/else,
+// let, assignment to a mutable local, and return; int and
+// bool expressions over parameters and locals, with the
+// only calls being self calls. No loops, defer, match, ?,
+// globals, indexing, or other calls: a body using any of
+// those is simply not inlined, which preserves their
+// semantics exactly. The body must return on every path,
+// so an expansion never falls through with a stale rax.
+// Returns inside an expansion jump to that expansion's end
+// label (see stmt_native): they run no defers (the body
+// has none, and the caller's belong to the caller's own
+// return) and never take the tail-call jump. A self call
+// in tail position of the real function is not inlined at
+// all, so tail recursion keeps its constant stack; inside
+// an expansion the depth cap ends in an ordinary call to
+// the real function, whose own tail calls then jump as
+// before. A purely tail-recursive function (every self
+// call is the whole returned expression) is not inlined
+// anywhere: its real body already jumps, and an expansion
+// would only move one iteration's work into the caller.
 fn inline_expr_ok(node: int, names: [string], budget: int) -> int {
     if budget <= 0 {
         return 0 }
@@ -3611,7 +4454,204 @@ fn inline_expr_ok(node: int, names: [string], budget: int) -> int {
     return 0
 }
 
-fn inline_leaf(i: int, name: string, nargs: int) -> int {
+// Validator scope lookup, innermost first; 0 when absent.
+fn inl_scope_find(name: string) -> int {
+    let mut j = inl_scope_n
+    while j >= 1 {
+        if inl_scope_names[j] == name {
+            return j }
+        j -= 1
+    }
+    return 0
+}
+
+fn inl_scope_push(name: string, kind: int, mut_flag: int) {
+    inl_scope_n += 1
+    if inl_scope_n == len(inl_scope_names) {
+        push(inl_scope_names, name)
+        push(inl_scope_kinds, kind)
+        push(inl_scope_muts, mut_flag)
+    } else {
+        inl_scope_names[inl_scope_n] = name
+        inl_scope_kinds[inl_scope_n] = kind
+        inl_scope_muts[inl_scope_n] = mut_flag
+    }
+}
+
+// Kind of an expression in the recursive shape (1 int,
+// 6 bool), or 0 when the expression is outside it. Every
+// node charges the body-node cap, so validation itself is
+// bounded however the body is written.
+fn inl_expr_kind(node: int) -> int {
+    inl_nodes += 1
+    if inl_nodes > 64 || node < 0 {
+        return 0 }
+    let k = nkind[node]
+    let a = nchild[node]
+    if k == "int" {
+        return 1 }
+    if k == "bool" {
+        return 6 }
+    if k == "ident" {
+        let at = inl_scope_find(ntext[node])
+        if at == 0 {
+            return 0 }
+        return inl_scope_kinds[at]
+    }
+    if k == "un" {
+        let t = inl_expr_kind(a)
+        if ntext[node] == "!" && t == 6 {
+            return 6 }
+        if (ntext[node] == "-" || ntext[node] == "~") && t == 1 {
+            return 1 }
+        return 0
+    }
+    if k == "call" {
+        if a < 0 || nkind[a] != "ident" ||
+           ntext[a] != inl_self_name ||
+           inl_scope_find(inl_self_name) != 0 {
+            return 0 }
+        let mut seen_args = 0
+        let mut argn = nnext[a]
+        while argn >= 0 {
+            if inl_expr_kind(argn) != 1 {
+                return 0 }
+            seen_args += 1
+            argn = nnext[argn]
+        }
+        if seen_args != inl_self_arity {
+            return 0 }
+        inl_self_calls += 1
+        return 1
+    }
+    if k == "bin" {
+        let op = ntext[node]
+        let b = nnext[a]
+        if op == "=" || op == "+=" || op == "-=" || op == "*=" ||
+           op == "/=" || op == "%=" || op == "&=" || op == "|=" ||
+           op == "^=" || op == "<<=" || op == ">>=" {
+            if nkind[a] != "ident" {
+                return 0 }
+            let at = inl_scope_find(ntext[a])
+            if at == 0 || inl_scope_muts[at] == 0 {
+                return 0 }
+            let want = inl_scope_kinds[at]
+            if op != "=" && want != 1 {
+                return 0 }
+            if inl_expr_kind(b) != want {
+                return 0 }
+            return want
+        }
+        let lk = inl_expr_kind(a)
+        if lk == 0 {
+            return 0 }
+        let rk = inl_expr_kind(b)
+        if rk == 0 {
+            return 0 }
+        if op == "&&" || op == "||" {
+            if lk == 6 && rk == 6 {
+                return 6 }
+            return 0
+        }
+        if op == "==" || op == "!=" {
+            if lk == rk {
+                return 6 }
+            return 0
+        }
+        if op == "<" || op == "<=" || op == ">" || op == ">=" {
+            if lk == 1 && rk == 1 {
+                return 6 }
+            return 0
+        }
+        if op == "+" || op == "-" || op == "*" || op == "/" ||
+           op == "%" || op == "<<" || op == ">>" || op == "&" ||
+           op == "|" || op == "^" {
+            if lk == 1 && rk == 1 {
+                return 1 }
+            return 0
+        }
+        return 0
+    }
+    return 0
+}
+
+// Whether a statement is in the recursive shape and always
+// returns: 1 always returns, 0 may fall through, -1 outside
+// the shape.
+fn inl_stmt_ok(node: int) -> int {
+    inl_nodes += 1
+    if inl_nodes > 64 || node < 0 {
+        return -1 }
+    let k = nkind[node]
+    let a = nchild[node]
+    if k == "block" {
+        let saved = inl_scope_n
+        let mut returns = 0
+        let mut c = a
+        while c >= 0 {
+            let r = inl_stmt_ok(c)
+            if r < 0 {
+                inl_scope_n = saved
+                return -1 }
+            returns = r
+            c = nnext[c]
+        }
+        inl_scope_n = saved
+        return returns
+    }
+    if k == "return" {
+        if a >= 0 && nkind[a] == "call" && nchild[a] >= 0 &&
+           nkind[nchild[a]] == "ident" &&
+           ntext[nchild[a]] == inl_self_name {
+            inl_tail_calls += 1
+        }
+        if a < 0 || inl_expr_kind(a) != 1 {
+            return -1 }
+        return 1
+    }
+    if k == "if" {
+        if inl_expr_kind(a) != 6 {
+            return -1 }
+        let then_r = inl_stmt_ok(nnext[a])
+        if then_r < 0 {
+            return -1 }
+        let else_node = nnext[nnext[a]]
+        if else_node < 0 {
+            return 0 }
+        let else_r = inl_stmt_ok(else_node)
+        if else_r < 0 {
+            return -1 }
+        if then_r == 1 && else_r == 1 {
+            return 1 }
+        return 0
+    }
+    if k == "let" {
+        let t = inl_expr_kind(a)
+        if t != 1 && t != 6 {
+            return -1 }
+        let annot = nnext[a]
+        if annot >= 0 {
+            if nkind[annot] != "ident" {
+                return -1 }
+            if ntext[annot] == "int" && t != 1 {
+                return -1 }
+            if ntext[annot] == "bool" && t != 6 {
+                return -1 }
+            if ntext[annot] != "int" && ntext[annot] != "bool" {
+                return -1 }
+        }
+        inl_scope_push(ntext[node], t, nflag[node])
+        return 0
+    }
+    if k == "expr" {
+        if inl_expr_kind(a) == 0 {
+            return -1 }
+        return 0
+    }
+    return -1
+}
+
+fn inline_call(i: int, name: string, nargs: int, tail: int) -> int {
     if nargs < 1 || nargs > 3 || name_is_var(name) {
         return -1 }
     let mut id = 0
@@ -3635,14 +4675,48 @@ fn inline_leaf(i: int, name: string, nargs: int) -> int {
         if ntext[p] != "->" { push(names, ntext[p]) }
         p = nnext[p]
     }
-    if p < 0 || nkind[p] != "block" {
+    if p < 0 || nkind[p] != "block" || len(names) != nargs {
         return -1 }
     let stmt = nchild[p]
-    if stmt < 0 || nnext[stmt] >= 0 || nkind[stmt] != "return" {
-        return -1 }
-    let body = nchild[stmt]
-    if body < 0 || inline_expr_ok(body, names, 21) == 0 {
-        return -1 }
+    let mut leaf_body = -1
+    if stmt >= 0 && nnext[stmt] < 0 && nkind[stmt] == "return" {
+        let body = nchild[stmt]
+        if body >= 0 && inline_expr_ok(body, names, 21) == 1 {
+            leaf_body = body
+        }
+    }
+    if leaf_body < 0 {
+        // Recursive shape: no tail position (the tail jump
+        // is worth more than the expansion), a depth cap,
+        // and enough of this function's budget left for the
+        // whole body. Validation runs before any byte is
+        // emitted, so a rejection leaves the call untouched.
+        // The cap is three levels for a small body and two
+        // for a larger one: the expansion tree grows with
+        // body size times branching, and past roughly
+        // twenty nodes the third level's code and register
+        // pressure cost more than the calls it saves.
+        if tail == 1 || inl_depth >= 3 {
+            return -1 }
+        inl_scope_n = 0
+        j = 0
+        while j < nargs {
+            inl_scope_push(names[j], 1, 0)
+            j += 1
+        }
+        inl_nodes = 0
+        inl_self_calls = 0
+        inl_tail_calls = 0
+        inl_self_name = name
+        inl_self_arity = nargs
+        if inl_stmt_ok(p) != 1 || inl_self_calls == 0 ||
+           inl_self_calls == inl_tail_calls ||
+           inl_nodes > inl_budget {
+            return -1 }
+        if inl_nodes > 20 && inl_depth >= 2 {
+            return -1 }
+        inl_budget -= inl_nodes
+    }
     let saved_live = live
     let saved_slot = next_slot
     let mut slots: [int] = []
@@ -3655,15 +4729,156 @@ fn inline_leaf(i: int, name: string, nargs: int) -> int {
     }
     j = 0
     while j < nargs {
-        native_local(names[j], 1, slots[j], 0)
+        // A recursive expansion's parameters take a free
+        // callee-saved register when the frame reserved
+        // placeholders for them: the body reads its
+        // parameters several times and they must survive
+        // the ordinary calls at the depth cap, which a
+        // callee-saved register does without a spill. The
+        // allocator only hands out registers no live
+        // binding holds, so nested expansions spill to
+        // their slots once the five are taken. Inside a
+        // defer expansion the caller's locals are
+        // temporarily unbound while their registers still
+        // hold live values, so parameters stay in slots
+        // there.
+        let mut reg = 0
+        if leaf_body < 0 && defer_expand_depth == 0 {
+            reg = alloc_free_reg_except(0)
+        }
+        if reg != 0 {
+            emit_mov_load_rbp(reg, slots[j])
+            native_local(names[j], 1, 0, 0)
+            local_regs[live] = reg
+        } else {
+            native_local(names[j], 1, slots[j], 0)
+        }
         j += 1
     }
-    let k = expr_native(body)
+    if leaf_body >= 0 {
+        let k = expr_native(leaf_body)
+        locals_truncate_native(saved_live)
+        next_slot = saved_slot
+        if k != 1 {
+            fail_native("return type " + name) }
+        return 1
+    }
+    let end = label_new()
+    inl_depth += 1
+    if inl_depth == len(inl_ends) {
+        push(inl_ends, end)
+    } else {
+        inl_ends[inl_depth] = end
+    }
+    stmt_native(p)
+    label_define(end)
+    inl_depth -= 1
     locals_truncate_native(saved_live)
     next_slot = saved_slot
-    if k != 1 {
-        fail_native("return type " + name) }
     return 1
+}
+
+// Direct argument staging: a register argument that is a
+// plain variable load or a literal needs no snapshot slot.
+// Its load is deferred until every other argument has run
+// and then goes straight into its argument register, saving
+// the store and reload the snapshot round trip costs. The
+// parallel move is safe by construction: no source is an
+// argument register -- a variable lives in a callee-saved
+// register, a frame slot or a global slot, and a literal is
+// an immediate or a rip-relative address -- so loading the
+// argument registers in any order, permutations like f(b, a)
+// included, cannot clobber a source a later load still
+// needs. Deferral is the part that needs proof, since the
+// load now happens after arguments that follow it: a
+// literal cannot change, a local binding cannot be written
+// by a callee, and a global can, so a deferred variable
+// load is allowed only when no later argument assigns that
+// name and, for a global, no later argument contains a
+// call. Struct, enum and option/result values keep the
+// snapshot path, where emit_copy_value runs at staging
+// time; everything else is the same single word the
+// snapshot would have carried.
+fn direct_arg_kind(node: int) -> int {
+    let k = nkind[node]
+    if k == "int" {
+        return 1 }
+    if k == "float" {
+        return 8 }
+    if k == "string" {
+        return 2 }
+    if k == "bool" {
+        return 6 }
+    if k == "un" && ntext[node] == "-" &&
+       nkind[nchild[node]] == "int" {
+        return 1 }
+    if k == "ident" && name_is_var(ntext[node]) {
+        let kind = ident_kind(native_find(ntext[node]))
+        if kind < 100 && !is_optres_kind(kind) {
+            return kind }
+    }
+    return -1
+}
+
+fn arg_contains_call(node: int) -> int {
+    if node < 0 {
+        return 0 }
+    defer_visits += 1
+    if defer_visits > 512 {
+        return 1 }
+    if nkind[node] == "call" {
+        return 1 }
+    let mut c = nchild[node]
+    while c >= 0 {
+        if arg_contains_call(c) == 1 {
+            return 1 }
+        c = nnext[c]
+    }
+    return 0
+}
+
+// Whether the direct load of argument j may move after the
+// arguments that follow it. Only a variable load can observe
+// a difference, and only through a write to that binding:
+// an assignment to the name in a later argument, or, for a
+// global, any call a later argument makes. The scans are
+// budgeted and answer yes, unsafe, over budget.
+fn direct_arg_safe(nodes: [int], j: int) -> int {
+    let node = nodes[j]
+    if nkind[node] != "ident" {
+        return 1 }
+    let id = native_find(ntext[node])
+    let mut q = j + 1
+    while q < len(nodes) {
+        defer_visits = 0
+        if assigns_name(nodes[q], ntext[node]) == 1 {
+            return 0 }
+        if id < 0 {
+            defer_visits = 0
+            if arg_contains_call(nodes[q]) == 1 {
+                return 0 }
+        }
+        q += 1
+    }
+    return 1
+}
+
+fn emit_direct_arg(node: int, reg: int) {
+    let k = nkind[node]
+    if k == "ident" {
+        load_ident(reg, native_find(ntext[node]))
+    } else if k == "int" {
+        emit_mov_imm(reg, as_int(ntext[node]))
+    } else if k == "float" {
+        emit_mov_imm(reg, float_literal_bits(ntext[node], false))
+    } else if k == "string" {
+        emit_lea_rip(reg, pool(literal_bytes(ntext[node])))
+    } else if k == "bool" {
+        if ntext[node] == "true" { emit_mov_imm32(reg, 1) }
+        else { emit_mov_imm32(reg, 0) }
+    } else {
+        emit_mov_imm(reg, match_int_value(node))
+    }
 }
 
 fn call_native(i: int, stmt_pos: int, tail: int) -> int {
@@ -3688,53 +4903,89 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     if nargs > 64 { fail_native("more than 64 arguments") }
     let want = native_arity(name)
     if want >= 0 && want != nargs { fail_native("arity " + name) }
-    let inl = inline_leaf(i, name, nargs)
+    let inl = inline_call(i, name, nargs, tail)
     if inl >= 0 {
         return inl }
-    // Arguments before the last are snapshotted in slots, since
-    // evaluating a later argument clobbers every register. The
-    // last argument is already in rax with nothing left to
+    // Arguments that are not plain loads are snapshotted in
+    // slots, since evaluating a later argument clobbers every
+    // register. The last such argument, when it has a
+    // register, is already in rax with nothing left to
     // evaluate, so it moves straight to its argument register:
-    // no slot, no store, no reload. Loading the earlier
-    // arguments afterwards touches neither rax nor that
-    // register, so dispatch sees the same registers as before.
+    // no slot, no store, no reload. A plain load or literal
+    // among the first six arguments skips the slot entirely
+    // and loads straight into its register once every other
+    // argument has run (see direct_arg_kind); its slot is not
+    // reserved either, so a call staging nothing but direct
+    // arguments leaves the frame as it found it. Snapshot
+    // slots are handed out compactly in argument order, and
+    // slot_at records each argument's slot or -1.
     // Two dispatches still read the snapshot slots after calls
     // have clobbered the registers -- copy reloads its source
     // array each element, float clamp reloads its bounds -- so
-    // those keep the last argument's slot as well. A call with
-    // more than six arguments keeps every slot too: the first
-    // six reload into registers below, the rest are pushed
-    // onto the stack at the user-call dispatch, and the last
-    // argument has no register to move straight into.
-    let snapshot = name == "copy" || name == "clamp"
-    let first = next_slot
-    if nargs > 6 { next_slot += nargs }
-    else if snapshot { next_slot += nargs }
-    else if nargs > 0 { next_slot += nargs - 1 }
-    if next_slot > frame_slots { frame_slots = next_slot }
-    let mut j = 0
+    // those keep every argument's slot, and proc_run reads its
+    // seventh and eighth arguments from their slots, so it
+    // stages the old way too. A call with more than six
+    // arguments keeps a slot for every argument past the
+    // sixth: those are pushed onto the stack at the user-call
+    // dispatch, and none of them has a register to move
+    // straight into.
+    let snapshot = name == "copy" || name == "clamp" ||
+                   name == "proc_run"
+    let mut nodes: [int] = []
+    q = p
+    while q >= 0 { push(nodes, q); q = nnext[q] }
     let mut kinds = [0, 0, 0, 0, 0, 0]
     while len(kinds) < nargs { push(kinds, 0) }
-    while p >= 0 {
-        kinds[j] = expr_native(p)
-        // Copy a struct/enum argument now, before later
-        // arguments run and can mutate the source object.
-        emit_copy_value(kinds[j])
-        if j == nargs - 1 && j < 6 && !snapshot {
-            emit_mov_rr(arg_reg(j), rax)
+    let mut direct: [int] = []
+    let mut slot_at: [int] = []
+    let mut j = 0
+    let mut nslots = 0
+    while j < nargs {
+        let mut d = 0
+        if !snapshot && j < 6 {
+            let dk = direct_arg_kind(nodes[j])
+            if dk >= 0 && direct_arg_safe(nodes, j) == 1 {
+                d = 1
+                kinds[j] = dk
+            }
+        }
+        push(direct, d)
+        if d == 1 || (j == nargs - 1 && j < 6 && !snapshot) {
+            push(slot_at, -1)
         } else {
-            emit_mov_store_rbp(slot_disp(first + j), rax)
+            push(slot_at, nslots)
+            nslots += 1
         }
         j += 1
-        p = nnext[p]
+    }
+    let first = next_slot
+    next_slot += nslots
+    if next_slot > frame_slots { frame_slots = next_slot }
+    j = 0
+    while j < nargs {
+        if direct[j] == 0 {
+            kinds[j] = expr_native(nodes[j])
+            // Copy a struct/enum argument now, before later
+            // arguments run and can mutate the source object.
+            emit_copy_value(kinds[j])
+            if slot_at[j] < 0 {
+                emit_mov_rr(arg_reg(j), rax)
+            } else {
+                emit_mov_store_rbp(slot_disp(first + slot_at[j]),
+                                   rax)
+            }
+        }
+        j += 1
     }
     let k = kinds[0]
-    let mut loadn = nargs - 1
-    if nargs > 6 { loadn = 6 }
-    else if snapshot { loadn = nargs }
     j = 0
-    while j < loadn {
-        emit_mov_load_rbp(arg_reg(j), slot_disp(first + j))
+    while j < nargs && j < 6 {
+        if direct[j] == 1 {
+            emit_direct_arg(nodes[j], arg_reg(j))
+        } else if slot_at[j] >= 0 {
+            emit_mov_load_rbp(arg_reg(j),
+                              slot_disp(first + slot_at[j]))
+        }
         j += 1
     }
     if name == "len" {
@@ -4681,6 +5932,13 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
             fail_native("map_get_or type")
         }
         call_rt(128)
+    } else if name == "map_get_opt" {
+        check_arity(name, nargs, 2)
+        if k != 5 || kinds[1] != 2 {
+            fail_native("map_get_opt type")
+        }
+        call_rt(167)
+        return 200001
     } else if name == "parse_int_or" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 1 { fail_native("parse_int_or type") }
@@ -4852,12 +6110,11 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
             let mut pad = 0
             if (nargs - 6) % 2 == 1 {
                 pad = 8
-                emit_sub_rsp(8)
+                emit_push(rax)
             }
             j = nargs - 1
             while j >= 6 {
-                emit_mov_load_rbp(rax, slot_disp(first + j))
-                emit_push(rax)
+                emit_push_rbp(slot_disp(first + slot_at[j]))
                 j -= 1
             }
             emit_call(fn_labels[id])
@@ -5106,15 +6363,8 @@ fn match_native(i: int) -> int {
             rk = bk
             rk_empty = 0
         }
-        else if kinds_fit(bk, rk) {
-            if (is_opt_kind(rk) && opt_payload_kind(rk) == 0 &&
-                opt_payload_kind(bk) != 0) ||
-               (is_res_kind(rk) &&
-                (opt_payload_kind(rk) == 0 || res_err_kind(rk) == 0)) {
-                rk = bk
-            }
-        } else if kinds_fit(rk, bk) {
-            rk = bk
+        else if kinds_fit(bk, rk) || kinds_fit(rk, bk) {
+            rk = merge_kinds(rk, bk)
         } else { fail_native("match arm type") }
         locals_truncate_native(saved)
         next_slot = saved_slot
@@ -5392,18 +6642,18 @@ fn fold_expr(i: int) -> int {
                 // longer happens.
                 kind = 2
                 sval = ls + rs
-            } else if is_compare_op(s) == 1 &&
+            } else if (s == "==" || s == "!=") &&
                       len(ls) <= 1024 && len(rs) <= 1024 &&
                       fold_has_nul(ls) == 0 &&
                       fold_has_nul(rs) == 0 {
+                // Equality only: ordering on strings is a
+                // checker rejection, so it refuses here and
+                // combine rejects it on the unfolded path
+                // instead of the fold silently ordering.
                 let c = fold_str_cmp(ls, rs)
                 kind = 6
                 if s == "==" && c == 0 { val = 1 }
                 else if s == "!=" && c != 0 { val = 1 }
-                else if s == "<" && c < 0 { val = 1 }
-                else if s == ">=" && c >= 0 { val = 1 }
-                else if s == "<=" && c <= 0 { val = 1 }
-                else if s == ">" && c > 0 { val = 1 }
             }
         }
     } else if k == "call" && a >= 0 && nkind[a] == "ident" &&
@@ -5442,10 +6692,10 @@ fn expr_native(i: int) -> int {
     let k = nkind[i]
     let s = ntext[i]
     let a = nchild[i]
-    if k == "bin" && lo_count > 0 {
-        // A loop-invariant or strength-reduced product the
-        // enclosing loop already computed into a slot (see
-        // lo_setup_while and lo_setup_for).
+    if (k == "bin" || k == "call") && lo_count > 0 {
+        // A loop-invariant or strength-reduced product, or a
+        // hoisted len, the enclosing loop already computed
+        // into a slot (see lo_setup_while and lo_setup_for).
         let slot = lo_lookup(i)
         if slot != 0 {
             emit_mov_load_rbp(rax, slot)
@@ -5738,12 +6988,29 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
             }
             if nkind[a] == "ident" && nkind[b] == "ident" &&
                name_is_var(ntext[a]) && name_is_var(ntext[b]) {
+                // Two int identifiers compare straight from
+                // their storage, register, slot or global:
+                // loads neither trap nor run user code, so
+                // no spill slot stages the left value while
+                // the right side is materialized. Other
+                // kinds keep the general path and its
+                // validation order.
                 let reg_lid = native_find(ntext[a])
                 let reg_rid = native_find(ntext[b])
-                if reg_lid > 0 && reg_rid > 0 &&
-                   local_regs[reg_lid] != 0 && local_regs[reg_rid] != 0 &&
-                   ident_kind(reg_lid) == 1 && ident_kind(reg_rid) == 1 {
-                    emit_cmp_rr(local_regs[reg_lid], local_regs[reg_rid])
+                if ident_kind(reg_lid) == 1 &&
+                   ident_kind(reg_rid) == 1 {
+                    if reg_lid > 0 && reg_rid > 0 &&
+                       local_regs[reg_lid] != 0 &&
+                       local_regs[reg_rid] != 0 {
+                        emit_cmp_rr(local_regs[reg_lid],
+                                    local_regs[reg_rid])
+                    } else {
+                        load_ident(rdi, reg_lid)
+                        if reg_rid == reg_lid {
+                            emit_mov_rr(rsi, rdi)
+                        } else { load_ident(rsi, reg_rid) }
+                        emit_cmp_rr(rdi, rsi)
+                    }
                     emit_jcc(branch_cc(op, sense), label)
                     return
                 }
@@ -5765,6 +7032,12 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
                 }
             }
             if left == 2 && nkind[b] == "string" {
+                // Equality only, as in combine: ordering on
+                // strings rejects instead of branching on
+                // strcmp when lower runs unchecked.
+                if op != "==" && op != "!=" {
+                    fail_native("operator " + op + " on string")
+                }
                 emit_mov_rr(rdi, rax)
                 emit_lea_rip(rsi, pool(literal_bytes(ntext[b])))
                 call_rt(7)
@@ -5804,6 +7077,9 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
                 fail_native("operand type mismatch")
             }
             if left == 2 {
+                if op != "==" && op != "!=" {
+                    fail_native("operator " + op + " on string")
+                }
                 call_rt(7)
                 emit_test_rr(rax, rax)
                 emit_jcc(branch_cc(op, sense), label)
@@ -5862,14 +7138,29 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
 //    iteration. Wrapping arithmetic makes the accumulator
 //    equal i * C at every iteration, overflow included.
 //    Powers of two already lower to a shift and stay.
-// 3. Bounds-check elimination: in for i in lo..len(xs) with
-//    a constant lo >= 0, an xs[i] access needs no check when
-//    the body contains no call at all and neither xs nor i
-//    is assigned or rebound in it: the length the limit
-//    snapshot took cannot change, and i stays inside it.
-//    Element writes are fine; they change neither length
-//    nor buffer. Any call disqualifies, since a callee
-//    handed the array could resize it.
+// 3. Bounds-check elimination: in for i in lo..len(xs) + h
+//    with constant lo and h, an xs[i + d] access needs no
+//    check when lo + d >= 0 and d <= -h, the body contains
+//    no call but len, and neither xs nor i is assigned or
+//    rebound in it: the length the limit snapshot took
+//    cannot change, and i + d stays inside it. Element
+//    writes are fine; they change neither length nor
+//    buffer. Any other call disqualifies, since a callee
+//    handed the array, or an alias of it, could resize it;
+//    len is reserved and pure, so it alone is exempt. The
+//    element buffer is hoisted beside the proof and the
+//    displacement folds into the address, so a proven
+//    access is one scaled lea off the hoisted buffer.
+//    The same proof covers a canonical while loop whose
+//    counter a constant assignment immediately before the
+//    loop starts at lo >= 0, whose condition is
+//    i < len(xs) + h, and whose only counter write is a
+//    final i += 1: continue rechecks the condition with i
+//    unchanged, so every access still runs under it.
+// 4. Length hoisting: with no call but len in the loop and
+//    xs neither assigned nor rebound, len(xs) is evaluated
+//    once before the loop; nothing in the body can resize
+//    xs, through an alias or otherwise, without a call.
 fn lo_lookup(node: int) -> int {
     let mut i = lo_count - 1
     while i >= 0 {
@@ -5880,21 +7171,34 @@ fn lo_lookup(node: int) -> int {
     return 0
 }
 
+// One past the table position, or 0: the parallel tables
+// carry the hoisted buffer slot, the index displacement,
+// the element kind and the counter name.
 fn bc_lookup(node: int) -> int {
     let mut i = bc_count - 1
     while i >= 0 {
         if bc_nodes[i] == node {
-        return 1 }
+        return i + 1 }
         i -= 1
     }
     return 0
 }
 
-// rcx = array header, rdi = index, as emit_index_addr takes
-// them; a proven node skips the length load and compare.
+// rcx = array header, rdi = the evaluated index, as
+// emit_index_addr takes them; a proven node skips the
+// length load and compare and addresses off the buffer
+// the loop hoisted. The displacement is already inside
+// the evaluated index on this path, so it is not added
+// again; only array_address, which loads the counter
+// itself, folds it into the lea.
 fn emit_index_addr_maybe(node: int, trap_label: int) {
-    if bc_lookup(node) == 1 {
-        emit_mov_load_mem(rdx, rcx, 16)
+    let bci = bc_lookup(node)
+    if bci > 0 {
+        if bc_slots[bci - 1] != 0 {
+            emit_mov_load_rbp(rdx, bc_slots[bci - 1])
+        } else {
+            emit_mov_load_mem(rdx, rcx, 16)
+        }
         emit_lea_indexed(rax, rdx, rdi, 3, 0)
     } else {
         emit_mov_rr(rsi, rdi)
@@ -5914,9 +7218,21 @@ fn lo_table_add(node: int, slot: int) {
     lo_count += 1
 }
 
-fn bc_table_add(node: int) {
-    if bc_count == len(bc_nodes) { push(bc_nodes, node) }
-    else { bc_nodes[bc_count] = node }
+fn bc_table_add(node: int, slot: int, disp: int, kind: int,
+                var: string) {
+    if bc_count == len(bc_nodes) {
+        push(bc_nodes, node)
+        push(bc_slots, slot)
+        push(bc_disps, disp)
+        push(bc_kinds, kind)
+        push(bc_vars, var)
+    } else {
+        bc_nodes[bc_count] = node
+        bc_slots[bc_count] = slot
+        bc_disps[bc_count] = disp
+        bc_kinds[bc_count] = kind
+        bc_vars[bc_count] = var
+    }
     bc_count += 1
 }
 
@@ -5970,7 +7286,15 @@ fn lo_scan(i: int) {
     if k == "let" || k == "for" || k == "param" {
         lo_name_add(ntext[i])
     } else if k == "call" {
-        lo_has_call = 1
+        // len is a reserved, pure builtin: it cannot resize
+        // an array or write a global, so it does not count
+        // as a call here. A call nested in its argument is
+        // a separate node and still counts.
+        let callee = nchild[i]
+        if callee < 0 || nkind[callee] != "ident" ||
+           ntext[callee] != "len" {
+            lo_has_call = 1
+        }
     } else if k == "arm" {
         lo_scan_pattern(nchild[i])
     } else if k == "bin" {
@@ -6092,6 +7416,8 @@ fn lo_emit_hoists() {
 fn lo_collect_sr(i: int, var: string) {
     if i < 0 || lo_sr_n >= 64 || lo_visits > 4000 {
         return }
+    if nkind[i] == "lambda" || nkind[i] == "fn" {
+        return }
     lo_visits += 1
     if nkind[i] == "bin" && ntext[i] == "*" &&
        lo_lookup(i) == 0 {
@@ -6189,21 +7515,333 @@ fn lo_step_sr(from: int) {
     }
 }
 
-fn lo_collect_bc(i: int, xs: string, var: string) {
+// A constant small enough that the proof arithmetic
+// around it (lo + d, d <= -h, a lea displacement) cannot
+// overflow or truncate.
+fn lo_small_const(i: int) -> int {
+    if const_kind(i) != 1 {
+        return 0 }
+    let v = const_value(i)
+    if v < -1000000 || v > 1000000 {
+        return 0 }
+    return 1
+}
+
+// The array name of a len(xs) call, or "" for any other
+// shape. len is reserved, so the callee name is the
+// builtin, never a user function.
+fn lo_len_call_xs(i: int) -> string {
+    if nkind[i] != "call" {
+        return "" }
+    let callee = nchild[i]
+    if callee < 0 || nkind[callee] != "ident" ||
+       ntext[callee] != "len" {
+        return "" }
+    let argn = nnext[callee]
+    if argn < 0 || nnext[argn] >= 0 ||
+       nkind[argn] != "ident" {
+        return "" }
+    return ntext[argn]
+}
+
+// len(xs), len(xs) + h, h + len(xs) and len(xs) - h for a
+// small constant h: sets lo_bound_xs and lo_bound_h so
+// the bound reads len(xs) + lo_bound_h.
+fn lo_parse_len_bound(i: int) -> int {
+    let mut xs = lo_len_call_xs(i)
+    if xs != "" {
+        lo_bound_xs = xs
+        lo_bound_h = 0
+        return 1
+    }
+    if nkind[i] != "bin" {
+        return 0 }
+    let a = nchild[i]
+    let b = nnext[a]
+    if ntext[i] == "+" {
+        xs = lo_len_call_xs(a)
+        if xs != "" && lo_small_const(b) == 1 {
+            lo_bound_xs = xs
+            lo_bound_h = const_value(b)
+            return 1
+        }
+        xs = lo_len_call_xs(b)
+        if xs != "" && lo_small_const(a) == 1 {
+            lo_bound_xs = xs
+            lo_bound_h = const_value(a)
+            return 1
+        }
+    } else if ntext[i] == "-" {
+        xs = lo_len_call_xs(a)
+        if xs != "" && lo_small_const(b) == 1 {
+            lo_bound_xs = xs
+            lo_bound_h = -const_value(b)
+            return 1
+        }
+    }
+    return 0
+}
+
+// var, var + d, d + var and var - d for a small constant
+// d: sets lo_disp.
+fn lo_parse_index_disp(i: int, var: string) -> int {
+    if nkind[i] == "ident" && ntext[i] == var {
+        lo_disp = 0
+        return 1
+    }
+    if nkind[i] != "bin" {
+        return 0 }
+    let a = nchild[i]
+    let b = nnext[a]
+    if ntext[i] == "+" {
+        if nkind[a] == "ident" && ntext[a] == var &&
+           lo_small_const(b) == 1 {
+            lo_disp = const_value(b)
+            return 1
+        }
+        if nkind[b] == "ident" && ntext[b] == var &&
+           lo_small_const(a) == 1 {
+            lo_disp = const_value(a)
+            return 1
+        }
+    } else if ntext[i] == "-" {
+        if nkind[a] == "ident" && ntext[a] == var &&
+           lo_small_const(b) == 1 {
+            lo_disp = -const_value(b)
+            return 1
+        }
+    }
+    return 0
+}
+
+// Every xs[var + d] the range proof covers: the counter
+// runs from lo to below len(xs) + h, so lo + d >= 0 keeps
+// the index non-negative and d <= -h keeps it below the
+// length. A node an enclosing loop already proved keeps
+// that entry; its buffer slot stays valid inside.
+fn lo_collect_bc(i: int, xs: string, var: string,
+                  lo: int, h: int, kind: int) {
     if i < 0 || bc_count >= 64 || lo_visits > 4000 {
+        return }
+    if nkind[i] == "lambda" || nkind[i] == "fn" {
         return }
     lo_visits += 1
     if nkind[i] == "index" {
         let a = nchild[i]
         if nkind[a] == "ident" && ntext[a] == xs &&
-           nkind[nnext[a]] == "ident" &&
-           ntext[nnext[a]] == var {
-            bc_table_add(i)
+           lo_parse_index_disp(nnext[a], var) == 1 &&
+           lo + lo_disp >= 0 && lo_disp <= -h &&
+           bc_lookup(i) == 0 {
+            bc_table_add(i, 0, lo_disp, kind, var)
         }
     }
     let mut c = nchild[i]
-    while c >= 0 { lo_collect_bc(c, xs, var)
+    while c >= 0 { lo_collect_bc(c, xs, var, lo, h, kind)
         c = nnext[c] }
+}
+
+// Prove and collect the accesses, then hoist the element
+// buffer once and point the new entries at it. Nothing
+// is emitted when no access qualifies. The caller has
+// established the counter range; this checks the array
+// side: no call but len, xs neither assigned nor rebound,
+// so neither the length nor the buffer can change, even
+// through an alias, which only a call could resize.
+fn lo_try_bc(body: int, xs: string, var: string,
+             lo: int, h: int) -> int {
+    if lo_has_call != 0 || xs == var ||
+       lo_name_seen(xs) != 0 {
+        return 0 }
+    let id = lo_safe_id(xs)
+    if id == 0 || is_array_kind(ident_kind(id)) == false {
+        return 0 }
+    let saved = bc_count
+    lo_visits = 0
+    lo_collect_bc(body, xs, var, lo, h,
+                  array_elem_kind(ident_kind(id)))
+    if bc_count == saved {
+        return 0 }
+    load_ident(rax, id)
+    emit_mov_load_mem(rax, rax, 16)
+    let slot = save_result()
+    let mut i = saved
+    while i < bc_count {
+        bc_slots[i] = slot
+        i += 1
+    }
+    return 1
+}
+
+fn lo_collect_len_names(i: int) {
+    if i < 0 || lo_len_n >= 4 || lo_visits > 4000 {
+        return }
+    if nkind[i] == "lambda" || nkind[i] == "fn" {
+        return }
+    lo_visits += 1
+    let xs = lo_len_call_xs(i)
+    if xs != "" {
+        let mut seen = 0
+        let mut j = 0
+        while j < lo_len_n {
+            if lo_len_names[j] == xs { seen = 1 }
+            j += 1
+        }
+        if seen == 0 {
+            if lo_len_n == len(lo_len_names) {
+                push(lo_len_names, xs)
+                push(lo_len_nodes, i)
+            } else {
+                lo_len_names[lo_len_n] = xs
+                lo_len_nodes[lo_len_n] = i
+            }
+            lo_len_n += 1
+        }
+    }
+    let mut c = nchild[i]
+    while c >= 0 { lo_collect_len_names(c)
+        c = nnext[c] }
+}
+
+fn lo_collect_len_nodes(i: int, xs: string, slot: int) {
+    if i < 0 || lo_len_added >= 32 || lo_visits > 4000 {
+        return }
+    if nkind[i] == "lambda" || nkind[i] == "fn" {
+        return }
+    lo_visits += 1
+    if lo_len_call_xs(i) == xs && lo_lookup(i) == 0 {
+        lo_table_add(i, slot)
+        lo_len_added += 1
+    }
+    let mut c = nchild[i]
+    while c >= 0 { lo_collect_len_nodes(c, xs, slot)
+        c = nnext[c] }
+}
+
+// Hoist len(xs) for up to four arrays or strings the loop
+// neither assigns nor rebinds, when it contains no call
+// but len: nothing can resize them, so the length is the
+// one the preheader reads, on a zero-trip loop too.
+// Returns the slot for focus, or 0.
+fn lo_hoist_lens(cond: int, body: int, focus: string) -> int {
+    if lo_has_call != 0 {
+        return 0 }
+    lo_len_n = 0
+    lo_visits = 0
+    if cond >= 0 { lo_collect_len_names(cond) }
+    lo_collect_len_names(body)
+    let mut focus_slot = 0
+    let mut i = 0
+    while i < lo_len_n {
+        let xs = lo_len_names[i]
+        let id = lo_safe_id(xs)
+        if id != 0 && lo_name_seen(xs) == 0 &&
+           (ident_kind(id) == 2 ||
+            is_array_kind(ident_kind(id))) {
+            if expr_native(lo_len_nodes[i]) != 1 {
+                fail_native("len type")
+            }
+            let slot = save_result()
+            if xs == focus { focus_slot = slot }
+            lo_visits = 0
+            lo_len_added = 0
+            if cond >= 0 {
+                lo_collect_len_nodes(cond, xs, slot)
+            }
+            lo_collect_len_nodes(body, xs, slot)
+        }
+        i += 1
+    }
+    return focus_slot
+}
+
+fn lo_count_pattern_writes(i: int, var: string) -> int {
+    if i < 0 {
+        return 0 }
+    let mut n = 0
+    if nkind[i] == "ident" && ntext[i] == var {
+        n = 1 }
+    let mut c = nchild[i]
+    while c >= 0 {
+        n += lo_count_pattern_writes(c, var)
+        c = nnext[c]
+    }
+    return n
+}
+
+// Every write or binding of var in the subtree, budgeted
+// like the other scans; over budget the count is past
+// any threshold the caller accepts.
+fn lo_count_var_writes(i: int, var: string) -> int {
+    if i < 0 {
+        return 0 }
+    lo_visits += 1
+    if lo_visits > 4000 {
+        return 100 }
+    let k = nkind[i]
+    let mut n = 0
+    if (k == "let" || k == "for" || k == "param") &&
+       ntext[i] == var {
+        n += 1
+    } else if k == "arm" {
+        n += lo_count_pattern_writes(nchild[i], var)
+    } else if k == "bin" {
+        let op = ntext[i]
+        if (op == "=" || op == "+=" || op == "-=" ||
+            op == "*=" || op == "/=" || op == "%=" ||
+            op == "&=" || op == "|=" || op == "^=" ||
+            op == "<<=" || op == ">>=") &&
+           nkind[nchild[i]] == "ident" &&
+           ntext[nchild[i]] == var {
+            n += 1
+        }
+    }
+    let mut c = nchild[i]
+    while c >= 0 {
+        n += lo_count_var_writes(c, var)
+        c = nnext[c]
+    }
+    return n
+}
+
+// The body's last statement is var += 1 or var = var + 1,
+// so every access above it runs with the counter the
+// condition admitted, and continue, which skips it,
+// rechecks the condition with the counter unchanged.
+fn lo_final_increment(body: int, var: string) -> int {
+    if nkind[body] != "block" {
+        return 0 }
+    let mut stmt = nchild[body]
+    if stmt < 0 {
+        return 0 }
+    while nnext[stmt] >= 0 { stmt = nnext[stmt] }
+    if nkind[stmt] != "expr" {
+        return 0 }
+    let e = nchild[stmt]
+    if nkind[e] != "bin" {
+        return 0 }
+    let a = nchild[e]
+    let b = nnext[a]
+    if nkind[a] != "ident" || ntext[a] != var {
+        return 0 }
+    if ntext[e] == "+=" {
+        if const_kind(b) == 1 && const_value(b) == 1 {
+            return 1 }
+        return 0
+    }
+    if ntext[e] != "=" || nkind[b] != "bin" ||
+       ntext[b] != "+" {
+        return 0 }
+    let x = nchild[b]
+    let y = nnext[x]
+    if nkind[x] == "ident" && ntext[x] == var &&
+       const_kind(y) == 1 && const_value(y) == 1 {
+        return 1
+    }
+    if nkind[y] == "ident" && ntext[y] == var &&
+       const_kind(x) == 1 && const_value(x) == 1 {
+        return 1
+    }
+    return 0
 }
 
 fn lo_scan_reset() {
@@ -6215,12 +7853,121 @@ fn lo_scan_reset() {
     lo_sr_n = 0
 }
 
+// A continue that targets this loop, not a nested one:
+// strength reduction steps its accumulators at loop_next,
+// which a continue also reaches, while the counter's own
+// final increment is skipped by that same continue, so
+// the two would drift apart. Nested loops own their
+// continues and do not count.
+fn lo_has_continue(i: int) -> int {
+    if i < 0 {
+        return 0 }
+    let k = nkind[i]
+    if k == "continue" {
+        return 1 }
+    if k == "for" || k == "while" || k == "lambda" ||
+       k == "fn" {
+        return 0 }
+    let mut c = nchild[i]
+    while c >= 0 {
+        if lo_has_continue(c) == 1 {
+            return 1 }
+        c = nnext[c]
+    }
+    return 0
+}
+
 fn lo_setup_while(cond: int, body: int) {
+    let init_ok = lo_while_init_ok
+    let init_name = lo_while_init_name
+    let init_val = lo_while_init_val
+    lo_while_init_ok = 0
     lo_scan_reset()
     lo_scan(cond)
     lo_scan(body)
     if lo_visits > 4000 || lo_names_full == 1 {
         return }
+    // Canonical counter loop: a constant start the block
+    // lowering recorded, i < len(xs) + h (or the <= and
+    // reversed spellings, folded into h), and the final
+    // increment as the counter's only write.
+    let mut bc_xs = ""
+    let mut bc_h = 0
+    let mut bound_node = -1
+    let mut bound_h = 0
+    if init_ok == 1 && lo_has_call == 0 &&
+       nkind[cond] == "bin" {
+        let a = nchild[cond]
+        let b = nnext[a]
+        let op = ntext[cond]
+        let mut ok = 0
+        if (op == "<" || op == "<=") &&
+           nkind[a] == "ident" && ntext[a] == init_name &&
+           lo_parse_len_bound(b) == 1 {
+            bound_node = b
+            bound_h = lo_bound_h
+            bc_h = lo_bound_h
+            if op == "<=" { bc_h += 1 }
+            ok = 1
+        } else if (op == ">" || op == ">=") &&
+                  nkind[b] == "ident" &&
+                  ntext[b] == init_name &&
+                  lo_parse_len_bound(a) == 1 {
+            bound_node = a
+            bound_h = lo_bound_h
+            bc_h = lo_bound_h
+            if op == ">=" { bc_h += 1 }
+            ok = 1
+        }
+        if ok == 1 {
+            let var_id = lo_safe_id(init_name)
+            lo_visits = 0
+            if var_id == 0 || ident_kind(var_id) != 1 ||
+               lo_final_increment(body, init_name) == 0 ||
+               lo_count_var_writes(body, init_name) != 1 {
+                bc_xs = ""
+            } else {
+                bc_xs = lo_bound_xs
+            }
+        }
+    }
+    let len_slot = lo_hoist_lens(cond, body, bc_xs)
+    if bc_xs != "" {
+        lo_try_bc(body, bc_xs, init_name, init_val, bc_h)
+        // The condition's bound is the hoisted length plus
+        // its constant; map the whole bound node to that
+        // slot so the condition is one load and compare.
+        if len_slot != 0 && bound_h != 0 &&
+           lo_lookup(bound_node) == 0 {
+            emit_mov_load_rbp(rax, len_slot)
+            emit_alu_imm32(0, rax, bound_h)
+            lo_table_add(bound_node, save_result())
+        }
+    }
+    // Strength reduction for a canonical counter loop:
+    // a constant start, the final increment as the
+    // counter's only write, and no continue of this loop
+    // (see lo_has_continue), so stepping the i * C
+    // accumulators at loop_next tracks the counter
+    // exactly, break included: a break above the final
+    // increment skips both. A global counter plus a call
+    // could be rewritten by the callee, so that pairing
+    // keeps the ordinary multiply.
+    if init_ok == 1 && lo_final_increment(body, init_name) == 1 {
+        let var_id = lo_safe_id(init_name)
+        lo_visits = 0
+        if var_id != 0 && ident_kind(var_id) == 1 &&
+           !(var_id < 0 && lo_has_call == 1) &&
+           lo_count_var_writes(body, init_name) == 1 &&
+           lo_has_continue(body) == 0 {
+            lo_visits = 0
+            lo_collect_sr(body, init_name)
+            if lo_sr_n > 0 {
+                load_ident(rax, var_id)
+                lo_emit_sr(0, save_result())
+            }
+        }
+    }
     lo_visits = 0
     lo_collect(body)
     lo_emit_hoists()
@@ -6239,25 +7986,15 @@ fn lo_setup_for(i: int, a: int, range: int,
         lo_visits = 0
         lo_collect_sr(body, var)
         lo_emit_sr(index_reg, index_slot)
-        // Bounds-check elimination for lo..len(xs).
+        // Bounds-check elimination for lo..len(xs) + h.
         let lo = nchild[a]
         let hi = nnext[lo]
-        if const_kind(lo) == 1 && const_value(lo) >= 0 &&
-           nkind[hi] == "call" && lo_has_call == 0 {
-            let callee = nchild[hi]
-            let argn = nnext[callee]
-            if nkind[callee] == "ident" &&
-               ntext[callee] == "len" && argn >= 0 &&
-               nnext[argn] < 0 && nkind[argn] == "ident" &&
-               lo_name_seen(ntext[argn]) == 0 {
-                let id = lo_safe_id(ntext[argn])
-                if id != 0 &&
-                   (ident_kind(id) == 3 ||
-                    ident_kind(id) == 4) {
-                    lo_visits = 0
-                    lo_collect_bc(body, ntext[argn], var)
-                }
-            }
+        if const_kind(lo) == 1 &&
+           const_value(lo) >= -1000000 &&
+           const_value(lo) <= 1000000000 &&
+           lo_parse_len_bound(hi) == 1 {
+            lo_try_bc(body, lo_bound_xs, var,
+                      const_value(lo), lo_bound_h)
         }
     }
     // Adding the loop variable can itself overflow a table
@@ -6268,6 +8005,7 @@ fn lo_setup_for(i: int, a: int, range: int,
     lo_name_add(var)
     if lo_names_full == 1 {
         return }
+    lo_hoist_lens(-1, body, "")
     lo_visits = 0
     lo_collect(body)
     lo_emit_hoists()
@@ -6449,11 +8187,266 @@ fn simd_try(i: int) -> int {
     return 0
 }
 
+// The while spelling of the same reductions:
+//   let mut j = 0
+//   while j < bound { s += xs[j]; j += 1 }
+// and the dot form, with <= and the reversed comparisons
+// folded in. The bound is a pure expression (a constant, an
+// int binding other than the counter and accumulator, a
+// len, or one of those plus or minus a small constant), so
+// evaluating it once cannot be observed, and nothing in the
+// two-statement body can resize an array, through an alias
+// or otherwise: there is no call and no other write. The
+// end of the walk is not provably inside the arrays the
+// way len(xs) is, so a runtime guard compares it against
+// each length first; past either length the ordinary loop
+// runs instead, traps and partial accumulation included,
+// exactly as written. Inside the guard the helper walks
+// start..end and the counter is left where the scalar loop
+// would leave it: the end when it ran, the start when the
+// condition was false at entry. Returns the fallback label
+// when the guard and helper were emitted, else 0 with
+// nothing emitted; loop_native lays the scalar loop down
+// at that label and the join at simd_while_done.
+
+fn simd_mutable(id: int) -> int {
+    if id > 0 && local_mut[id] == 0 {
+        return 0 }
+    if id < 0 && global_mut[-id] == 0 {
+        return 0 }
+    return 1
+}
+
+fn simd_bound_atom(i: int, var: string, acc: string) -> int {
+    if const_kind(i) == 1 {
+        return 1 }
+    if nkind[i] == "ident" {
+        if ntext[i] == var || ntext[i] == acc {
+            return 0 }
+        let id = lo_safe_id(ntext[i])
+        if id == 0 || ident_kind(id) != 1 {
+            return 0 }
+        return 1
+    }
+    let xs = lo_len_call_xs(i)
+    if xs != "" && xs != var && xs != acc {
+        let id = lo_safe_id(xs)
+        if id != 0 && (ident_kind(id) == 2 ||
+                       is_array_kind(ident_kind(id))) {
+            return 1
+        }
+    }
+    return 0
+}
+
+fn simd_bound_ok(i: int, var: string, acc: string) -> int {
+    if simd_bound_atom(i, var, acc) == 1 {
+        return 1 }
+    if nkind[i] != "bin" {
+        return 0 }
+    let a = nchild[i]
+    let b = nnext[a]
+    if ntext[i] == "+" {
+        if simd_bound_atom(a, var, acc) == 1 &&
+           lo_small_const(b) == 1 {
+            return 1 }
+        if simd_bound_atom(b, var, acc) == 1 &&
+           lo_small_const(a) == 1 {
+            return 1 }
+    } else if ntext[i] == "-" {
+        if simd_bound_atom(a, var, acc) == 1 &&
+           lo_small_const(b) == 1 {
+            return 1 }
+    }
+    return 0
+}
+
+fn simd_try_while(i: int) -> int {
+    if lo_while_init_ok == 0 {
+        return 0 }
+    let var = lo_while_init_name
+    let start = lo_while_init_val
+    if start > 268435455 {
+        return 0 }
+    let var_id = lo_safe_id(var)
+    if var_id == 0 || ident_kind(var_id) != 1 ||
+       simd_mutable(var_id) == 0 {
+        return 0
+    }
+    let cond = nchild[i]
+    let body = nnext[cond]
+    if nkind[cond] != "bin" || nkind[body] != "block" {
+        return 0 }
+    let ca = nchild[cond]
+    let cb = nnext[ca]
+    let op = ntext[cond]
+    let mut bound = -1
+    let mut incl = 0
+    if (op == "<" || op == "<=") &&
+       nkind[ca] == "ident" && ntext[ca] == var {
+        bound = cb
+        if op == "<=" { incl = 1 }
+    } else if (op == ">" || op == ">=") &&
+              nkind[cb] == "ident" && ntext[cb] == var {
+        bound = ca
+        if op == ">=" { incl = 1 }
+    } else {
+        return 0
+    }
+    let stmt = nchild[body]
+    if stmt < 0 || nkind[stmt] != "expr" {
+        return 0 }
+    let inc_stmt = nnext[stmt]
+    if inc_stmt < 0 || nnext[inc_stmt] >= 0 ||
+       lo_final_increment(body, var) == 0 {
+        return 0
+    }
+    let e = nchild[stmt]
+    if nkind[e] != "bin" {
+        return 0 }
+    let lhs = nchild[e]
+    if nkind[lhs] != "ident" || ntext[lhs] == var {
+        return 0 }
+    let acc = ntext[lhs]
+    let s_id = lo_safe_id(acc)
+    if s_id == 0 || ident_kind(s_id) != 1 ||
+       simd_mutable(s_id) == 0 {
+        return 0
+    }
+    let mut rhs = nnext[lhs]
+    if ntext[e] == "=" {
+        if nkind[rhs] != "bin" || ntext[rhs] != "+" {
+            return 0 }
+        let first = nchild[rhs]
+        let second = nnext[first]
+        if nkind[first] == "ident" &&
+           ntext[first] == acc {
+            rhs = second
+        } else if nkind[second] == "ident" &&
+                  ntext[second] == acc {
+            rhs = first
+        } else {
+            return 0
+        }
+    } else if ntext[e] != "+=" {
+        return 0
+    }
+    let mut xs_node = simd_index_array(rhs, var)
+    let mut ys_node = -1
+    if xs_node < 0 {
+        if nkind[rhs] != "bin" || ntext[rhs] != "*" {
+            return 0 }
+        xs_node = simd_index_array(nchild[rhs], var)
+        ys_node = simd_index_array(nnext[nchild[rhs]], var)
+        if xs_node < 0 || ys_node < 0 {
+            return 0 }
+    }
+    if ntext[xs_node] == acc || ntext[xs_node] == var {
+        return 0 }
+    let xs_id = simd_array_id(xs_node)
+    if xs_id == 0 {
+        return 0 }
+    let mut ys_id = 0
+    if ys_node >= 0 {
+        if ntext[ys_node] == acc || ntext[ys_node] == var {
+            return 0 }
+        ys_id = simd_array_id(ys_node)
+        if ys_id == 0 {
+            return 0 }
+    }
+    if simd_bound_ok(bound, var, acc) == 0 {
+        return 0 }
+    // Everything validated; emit the guard, the helper
+    // call and the counter's final value, then jump over
+    // the scalar fallback loop_native emits next.
+    let saved_slot = next_slot
+    if expr_native(bound) != 1 {
+        fail_native("while bound type") }
+    let bound_slot = save_result()
+    let fallback = label_new()
+    let done = label_new()
+    simd_while_done = done
+    // Guard: the end (bound, plus one when inclusive)
+    // must not pass either length. The inclusive form
+    // compares bound < len so bound + 1 is never formed
+    // at the largest int, where the scalar loop traps
+    // or wraps instead of finishing.
+    emit_mov_load_rbp(rax, bound_slot)
+    load_ident(rcx, xs_id)
+    emit_mov_load_mem(rcx, rcx, 0)
+    emit_cmp_rr(rax, rcx)
+    if incl == 1 { emit_jcc(13, fallback) }
+    else { emit_jcc(15, fallback) }
+    if ys_id != 0 {
+        emit_mov_load_rbp(rax, bound_slot)
+        load_ident(rcx, ys_id)
+        emit_mov_load_mem(rcx, rcx, 0)
+        emit_cmp_rr(rax, rcx)
+        if incl == 1 { emit_jcc(13, fallback) }
+        else { emit_jcc(15, fallback) }
+    }
+    if ys_id == 0 {
+        load_ident(rax, xs_id)
+        emit_mov_load_mem(rdi, rax, 16)
+        if start > 0 {
+            emit_lea_mem(rdi, rdi, start * 8) }
+        emit_mov_load_rbp(rsi, bound_slot)
+        if incl == 1 { emit_alu_imm32(0, rsi, 1) }
+        if start > 0 { emit_alu_imm32(5, rsi, start) }
+        load_ident(rdx, s_id)
+        emit_call(rt[133])
+    } else {
+        load_ident(rax, xs_id)
+        emit_mov_load_mem(rdi, rax, 16)
+        if start > 0 {
+            emit_lea_mem(rdi, rdi, start * 8) }
+        load_ident(rax, ys_id)
+        emit_mov_rr(r9, rax)
+        emit_mov_load_mem(rsi, rax, 16)
+        if start > 0 {
+            emit_lea_mem(rsi, rsi, start * 8) }
+        emit_mov_load_mem(rcx, rax, 0)
+        emit_mov_load_rbp(rdx, bound_slot)
+        if incl == 1 { emit_alu_imm32(0, rdx, 1) }
+        if start > 0 { emit_alu_imm32(5, rdx, start) }
+        load_ident(r8, s_id)
+        emit_call(rt[134])
+    }
+    store_ident(s_id)
+    // The counter ends at the end of the walk when the
+    // loop ran, and stays at the start when it did not.
+    emit_mov_load_rbp(rax, bound_slot)
+    if incl == 1 { emit_alu_imm32(0, rax, 1) }
+    emit_alu_imm32(7, rax, start)
+    let keep = label_new()
+    emit_jcc(15, keep)
+    emit_mov_imm32(rax, start)
+    label_define(keep)
+    store_ident(var_id)
+    emit_jmp(done)
+    simd_needed = 1
+    rt_used[106] = 1
+    rt_used[20] = 1
+    next_slot = saved_slot
+    return fallback
+}
+
 fn loop_native(i: int) {
     if nkind[i] == "for" && simd_try(i) == 1 {
         return }
+    if nkind[i] == "while" && simd_while_fallback == 0 {
+        let fb = simd_try_while(i)
+        if fb > 0 {
+            label_define(fb)
+            simd_while_fallback = 1
+            loop_native(i)
+            simd_while_fallback = 0
+            label_define(simd_while_done)
+            return
+        }
+    }
     let saved = live
-    let saved_slot = next_slot
+    let mut saved_slot = next_slot
     let end_saved = loop_end
     let next_saved = loop_next
     let lo_saved = lo_count
@@ -6478,7 +8471,19 @@ fn loop_native(i: int) {
         let mut arr = 0
         let mut snap = 0
         if range {
+            if defer_expand_depth == 0 && i < len(ra_block_pos) &&
+               ra_block_gen[i] == ra_gen &&
+               ra_block_pos[i] == cur_stmt_pos {
+                expire_ok = 1
+            }
             index_reg = alloc_reg(ntext[i], 1)
+            expire_ok = 0
+            // An expiry spill slot allocated above belongs
+            // to a binding that outlives the loop; the
+            // loop-exit slot restore must not hand it back.
+            if next_slot > saved_slot {
+                saved_slot = next_slot
+            }
             if index_reg != 0 {
                 // Hold the register with a nameless binding
                 // while the bounds run, so a binding inside
@@ -6507,7 +8512,19 @@ fn loop_native(i: int) {
         let limit = save_result()
         let mut limit_reg = 0
         if range {
+            if defer_expand_depth == 0 && i < len(ra_block_pos) &&
+               ra_block_gen[i] == ra_gen &&
+               ra_block_pos[i] == cur_stmt_pos {
+                expire_ok = 1
+            }
+            borrow_first = cur_stmt_pos
+            borrow_last = cur_stmt_pos
+            borrow_score = 1000000
             limit_reg = alloc_free_reg_except(index_reg)
+            expire_ok = 0
+            if next_slot > saved_slot {
+                saved_slot = next_slot
+            }
             if limit_reg != 0 {
                 emit_mov_load_rbp(limit_reg, limit)
                 native_local("", 1, 0, 0)
@@ -6555,6 +8572,9 @@ fn loop_native(i: int) {
     stmt_native(nnext[a])
     loop_defer_base = saved_base
     label_define(loop_next)
+    if nkind[i] == "while" && sr_count > sr_saved {
+        lo_step_sr(sr_saved)
+    }
     if nkind[i] == "for" {
         lo_step_sr(sr_saved)
         if index_reg != 0 { emit_inc_rr(index_reg) }
@@ -6673,6 +8693,7 @@ fn expand_defer_native(node: int, snap: int) {
     let mut save_slot = [0]
     let mut save_mut = [0]
     let mut save_reg = [0]
+    let mut save_last = [0]
     let mut i = snap + 1
     while i <= live {
         push(save_name, local_names[i])
@@ -6680,6 +8701,7 @@ fn expand_defer_native(node: int, snap: int) {
         push(save_slot, local_slots[i])
         push(save_mut, local_mut[i])
         push(save_reg, local_regs[i])
+        push(save_last, local_last[i])
         i += 1
     }
     locals_truncate_native(snap)
@@ -6704,6 +8726,7 @@ fn expand_defer_native(node: int, snap: int) {
     while i < len(save_name) {
         native_local(save_name[i], save_k[i], save_slot[i], save_mut[i])
         local_regs[live] = save_reg[i]
+        local_last[live] = save_last[i]
         i += 1
     }
 }
@@ -6717,6 +8740,39 @@ fn expand_defers_native(base: int) {
     }
 }
 
+// Record a constant counter start immediately before a
+// while loop in the same block, for the canonical-loop
+// bounds proof in lo_setup_while, which consumes and
+// clears it. Anything between the start and the loop, or
+// a start that is not a plain constant, records nothing.
+fn lo_note_while_init(prev: int, cur: int) {
+    lo_while_init_ok = 0
+    if prev < 0 || nkind[cur] != "while" {
+        return }
+    let mut name = ""
+    let mut val_node = -1
+    if nkind[prev] == "let" && nflag[prev] == 1 {
+        name = ntext[prev]
+        val_node = nchild[prev]
+    } else if nkind[prev] == "expr" {
+        let e = nchild[prev]
+        if nkind[e] == "bin" && ntext[e] == "=" &&
+           nkind[nchild[e]] == "ident" {
+            name = ntext[nchild[e]]
+            val_node = nnext[nchild[e]]
+        }
+    }
+    if name == "" || val_node < 0 ||
+       const_kind(val_node) != 1 {
+        return }
+    let v = const_value(val_node)
+    if v < 0 || v > 1000000000 {
+        return }
+    lo_while_init_name = name
+    lo_while_init_val = v
+    lo_while_init_ok = 1
+}
+
 fn stmt_native(i: int) {
     let k = nkind[i]
     let a = nchild[i]
@@ -6724,11 +8780,29 @@ fn stmt_native(i: int) {
         let saved = live
         let saved_slot = next_slot
         let saved_defer = ndefers
+        let saved_block_saved = cur_block_saved
+        let saved_block_depth = cur_block_depth
+        let saved_stmt_pos = cur_stmt_pos
+        cur_block_saved = saved
+        cur_block_depth = saved_block_depth + 1
         let mut c = a
+        let mut prev = -1
         while c >= 0 {
+            if defer_expand_depth == 0 && c < len(ra_block_pos) &&
+               ra_block_gen[c] == ra_gen {
+                cur_stmt_pos = ra_block_pos[c]
+            } else {
+                cur_stmt_pos = -1
+            }
+            lo_note_while_init(prev, c)
             stmt_native(c)
+            lo_while_init_ok = 0
+            prev = c
             c = nnext[c]
         }
+        cur_block_saved = saved_block_saved
+        cur_block_depth = saved_block_depth
+        cur_stmt_pos = saved_stmt_pos
         expand_defers_native(saved_defer)
         ndefers = saved_defer
         locals_truncate_native(saved)
@@ -6744,7 +8818,13 @@ fn stmt_native(i: int) {
         let t = check_annotation_native(i, expr_native(a))
         if t == 7 { fail_native("void value") }
         emit_copy_value(t)
+        if defer_expand_depth == 0 && i < len(ra_block_pos) &&
+           ra_block_gen[i] == ra_gen &&
+           ra_block_pos[i] == cur_stmt_pos {
+            expire_ok = 1
+        }
         bind_local(ntext[i], t, nflag[i])
+        expire_ok = 0
     } else if k == "expr" {
         void_ok = 1
         expr_native(a)
@@ -6760,6 +8840,26 @@ fn stmt_native(i: int) {
         ndefers += 1
     }
     else if k == "return" {
+        if inl_depth > 0 {
+            // A return inside an inlined recursive body: the
+            // value stays in rax and control jumps to the
+            // expansion's end. No defers run (the inlined
+            // body has none; the caller's belong to its own
+            // return), no tail jump, no epilogue, and the
+            // kind is the inlined function's int, never the
+            // enclosing function's cur_ret. This is checked
+            // before the defer rule: an expansion inside a
+            // defer body returns to its own end label, not
+            // out of the defer.
+            if a < 0 {
+                fail_native("return type") }
+            void_ok = 0
+            tail_ok = 0
+            if expr_native(a) != 1 {
+                fail_native("return type") }
+            emit_jmp(inl_ends[inl_depth])
+            return
+        }
         if defer_expand_depth > 0 {
             fail_native("return in defer")
         }
@@ -10352,6 +12452,41 @@ fn native_maps() {
     emit_epilogue()
     }
 
+    // map_get_opt(map, key) -> Option[int]: the recoverable
+    // map_get, Some(value) on a hit and None on a miss in one
+    // probe, never the missing-key trap; a stored 0 is
+    // Some(0). Slots: -8 map, -16 key, -24 the lookup index,
+    // -32 the lookup hash, -40 the value, -48 the result.
+    if rt_used[167] == 1 {
+    label_define(rt[167])
+    emit_prologue(6)
+    emit_spill_args(2)
+    let miss_opt = label_new()
+    emit_map_lookup(miss_opt)
+    emit_mov_rr(rcx, rax)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 24)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_mov_store_rbp(-40, rax)
+    emit_mov_imm32(rdi, 16)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-48, rax)
+    emit_mov_imm32(rcx, 1)
+    emit_mov_store_mem(rax, 0, rcx)
+    emit_mov_load_rbp(rcx, -40)
+    emit_mov_load_rbp(rax, -48)
+    emit_mov_store_mem(rax, 8, rcx)
+    emit_mov_load_rbp(rax, -48)
+    emit_epilogue()
+    label_define(miss_opt)
+    emit_mov_imm32(rdi, 16)
+    emit_call(rt[2])
+    emit_xor_rr(rcx, rcx)
+    emit_mov_store_mem(rax, 0, rcx)
+    emit_mov_store_mem(rax, 8, rcx)
+    emit_epilogue()
+    }
+
     // map_keys(map) -> sorted string array, strcmp order as in C.
     // The keys are copied into a fresh array and heapsorted in
     // place there, iterative, no auxiliary storage: O(n log n)
@@ -12130,6 +14265,16 @@ fn emit_psllq_imm(dst: int, imm: int) {
 fn emit_add_mem(reg: int, ptr: int, disp: int) {
     emit_rex(true, reg >= 8, false, ptr >= 8)
     emit_u8(0x03)
+    emit_modrm(disp_mod(ptr, disp), reg, ptr)
+    if (ptr & 7) == 4 { emit_u8(0x24) }
+    emit_disp(ptr, disp)
+}
+
+// alu reg, [ptr + disp] for the reg, r/m opcode forms
+// (add 0x03, or 0x0B, and 0x23, xor 0x33).
+fn emit_alu_mem(op: int, reg: int, ptr: int, disp: int) {
+    emit_rex(true, reg >= 8, false, ptr >= 8)
+    emit_u8(op)
     emit_modrm(disp_mod(ptr, disp), reg, ptr)
     if (ptr & 7) == 4 { emit_u8(0x24) }
     emit_disp(ptr, disp)
@@ -15008,6 +17153,8 @@ fn reserve_frame() -> int {
         ndefers = 0
         loop_defer_base = 0
         defer_expand_depth = 0
+        inl_depth = 0
+        inl_budget = 900
     emit_prologue(1)
     let pos = len(code) - 4
     frame_hot = cur_hot
@@ -15399,6 +17546,532 @@ fn discard_dead(fn_label: int) {
     simd_needed = snap_simd
 }
 
+// Accumulator recursion: a linear self-recursive int function
+// whose one recursive result is combined with pure terms by a
+// single associative, commutative operator becomes a loop
+// carrying an accumulator, instead of one call frame per level:
+//
+//   fn f(n: int) -> int {          fn f(n: int) -> int {
+//       if n <= 1 { return 1 }         let mut @acc = 1
+//       return n * f(n - 1)            while !(n <= 1) {
+//   }                                      @acc *= n
+//                                          n = n - 1
+//                                      }
+//                                      if n <= 1 {
+//                                          return @acc * 1
+//                                      }
+//                                      return @acc
+//                                  }
+//
+// The rewrite is an AST rewrite run after checking, so every
+// diagnostic has already fired on the source as written, and
+// the loop then goes through the ordinary statement lowering,
+// register allocation included. It fires only when the whole
+// function is provably in the shape above; anything else is
+// left exactly as it was. The proof obligations, all checked
+// below before any node is touched:
+//
+// - Every parameter and the result are int. Float addition and
+//   multiplication are not associative, and string, bool and
+//   aggregate results have no wrapping algebra to lean on.
+// - The operator is one of + * & | ^, which are associative
+//   and commutative on wrapping int64 values (add and imul in
+//   combine() do not trap on overflow), so folding the terms
+//   into an accumulator on the way down, in any grouping,
+//   gives the value the nested returns would have combined on
+//   the way up. -, /, %, shifts and comparisons are not, and
+//   a recursive result under any other operator, a unary
+//   operator, or a second recursive call rejects the function:
+//   branching recursion keeps its calls.
+// - The body is only base guards and the one recursive return:
+//   if cond { return base } guards (else-if chains and an
+//   if/else whose branches are the base and recursive returns,
+//   either way round, included), then the recursive return.
+//   No let, defer, loop, assignment or other statement, so
+//   nothing runs per level besides the expressions below.
+// - Every guard condition, base, combined term and recursive
+//   argument is a pure, trap-free int or bool expression over
+//   the parameters alone (ar_pure_kind): literals, parameter
+//   reads, wrapping + - * & | ^, comparisons, &&, ||, !, unary
+//   - and ~. A call (side effects, or a second recursion), a
+//   global read (a callee could have written it, and the loop
+//   reads at a different point), an index, field, match or
+//   aggregate (traps, allocation), and /, % and shifts (they
+//   trap: zero divisor, INT_MIN / -1, count outside 0..63) all
+//   reject. With no traps and no side effects anywhere, the
+//   changed evaluation order -- terms fold on the way down
+//   instead of combining on the way up, guard conditions are
+//   re-read once after the loop to pick the base -- is
+//   unobservable, and the guard sequence each iteration is the
+//   one the recursive call would have tested, in order, with
+//   the same short-circuiting.
+// - Recursive arguments are evaluated into temporaries before
+//   any parameter is overwritten (a single parameter needs
+//   none: the assignment reads it before storing), so a step
+//   like f(m, n) swaps exactly as the call would have.
+//
+// What does change, as with the existing tail calls, is the
+// stack: a recursion that would have trapped on stack overflow
+// now loops, and a terminating deep recursion returns its
+// value instead of trapping. That is the point of the
+// transform. Caps on parameters, guards, terms and expression
+// depth keep the analysis itself bounded; past them the
+// function simply keeps its recursive lowering. The
+// accumulator and temporaries take @-names no source identifier
+// can spell, and the parameters are bound mutable in
+// lower_fn_body (nflag bit 4, set only here, after checking)
+// so the loop can step them in place, register homes included.
+
+fn ar_is_param(name: string) -> int {
+    let mut i = 1
+    while i < len(ar_params) {
+        if ar_params[i] == name {
+            return 1 }
+        i += 1
+    }
+    return 0
+}
+
+// The kind of a pure, trap-free expression over the parameters
+// alone: 1 int, 6 bool, 0 anything else. This is stricter
+// than pure_expr above, which still allows the trapping
+// operators and global reads; here either one rejects.
+fn ar_pure_kind(i: int, depth: int) -> int {
+    if i < 0 || depth > 128 {
+        return 0 }
+    let k = nkind[i]
+    if k == "int" {
+        return 1 }
+    if k == "bool" {
+        return 6 }
+    if k == "ident" {
+        return ar_is_param(ntext[i]) }
+    if k == "un" {
+        let ck = ar_pure_kind(nchild[i], depth + 1)
+        if (ntext[i] == "-" || ntext[i] == "~") && ck == 1 {
+            return 1 }
+        if ntext[i] == "!" && ck == 6 {
+            return 6 }
+        return 0
+    }
+    if k == "bin" {
+        let a = nchild[i]
+        if a < 0 || nnext[a] < 0 || nnext[nnext[a]] >= 0 {
+            return 0 }
+        let lk = ar_pure_kind(a, depth + 1)
+        let rk = ar_pure_kind(nnext[a], depth + 1)
+        let op = ntext[i]
+        if lk == 1 && rk == 1 {
+            if op == "+" || op == "-" || op == "*" ||
+               op == "&" || op == "|" || op == "^" {
+                return 1 }
+            if op == "==" || op == "!=" || op == "<" ||
+               op == "<=" || op == ">" || op == ">=" {
+                return 6 }
+            return 0
+        }
+        if lk == 6 && rk == 6 {
+            if op == "&&" || op == "||" ||
+               op == "==" || op == "!=" {
+                return 6 }
+        }
+        return 0
+    }
+    return 0
+}
+
+// One self call with the right arity and pure, trap-free int
+// arguments. The callee is the function's own name and no
+// parameter shadows it (checked in ar_transform_fn), so the
+// call cannot be a builtin, constructor or local instead.
+fn ar_is_self_call(i: int) -> int {
+    if nkind[i] != "call" {
+        return 0 }
+    let callee = nchild[i]
+    if callee < 0 || nkind[callee] != "ident" ||
+       ntext[callee] != ar_name {
+        return 0 }
+    let mut arg_node = nnext[callee]
+    let mut nargs_seen = 0
+    while arg_node >= 0 {
+        if ar_pure_kind(arg_node, 0) != 1 {
+            return 0 }
+        nargs_seen += 1
+        arg_node = nnext[arg_node]
+    }
+    if nargs_seen != len(ar_params) - 1 {
+        return 0 }
+    return 1
+}
+
+// Flatten one associative operator tree: exactly one leaf is
+// the self call, every other leaf is a pure int term. A leaf
+// under any other operator is judged by ar_pure_kind, which
+// rejects it if the self call hides inside it.
+fn ar_collect(i: int, depth: int) -> int {
+    if i < 0 || depth > 64 {
+        return 0 }
+    if nkind[i] == "bin" && ntext[i] == ar_op {
+        let a = nchild[i]
+        if a < 0 || nnext[a] < 0 || nnext[nnext[a]] >= 0 {
+            return 0 }
+        if ar_collect(a, depth + 1) == 0 {
+            return 0 }
+        return ar_collect(nnext[a], depth + 1)
+    }
+    if ar_is_self_call(i) == 1 {
+        if ar_call >= 0 {
+            return 0 }
+        ar_call = i
+        return 1
+    }
+    if ar_pure_kind(i, 0) != 1 {
+        return 0 }
+    if len(ar_terms) > 32 {
+        return 0 }
+    push(ar_terms, i)
+    return 1
+}
+
+// A return of the recursive form: one associative operator
+// over the self call and at least one pure term. On failure
+// the collected state is cleared, so the caller may still
+// judge the same return as a base.
+fn ar_try_rec(stmt: int) -> int {
+    truncate(ar_terms, 1)
+    ar_call = -1
+    ar_op = ""
+    if nkind[stmt] != "return" {
+        return 0 }
+    let e = nchild[stmt]
+    if e < 0 || nkind[e] != "bin" {
+        return 0 }
+    let op = ntext[e]
+    if op != "+" && op != "*" && op != "&" &&
+       op != "|" && op != "^" {
+        return 0 }
+    ar_op = op
+    if ar_collect(e, 0) == 0 || ar_call < 0 ||
+       len(ar_terms) < 2 {
+        truncate(ar_terms, 1)
+        ar_call = -1
+        ar_op = ""
+        return 0
+    }
+    return 1
+}
+
+fn ar_try_base(stmt: int) -> int {
+    if nkind[stmt] != "return" {
+        return 0 }
+    let e = nchild[stmt]
+    if e < 0 || ar_pure_kind(e, 0) != 1 {
+        return 0 }
+    ar_last_base = e
+    return 1
+}
+
+fn ar_single_return(block: int) -> int {
+    if block < 0 || nkind[block] != "block" {
+        return -1 }
+    let stmt = nchild[block]
+    if stmt < 0 || nnext[stmt] >= 0 ||
+       nkind[stmt] != "return" {
+        return -1 }
+    return stmt
+}
+
+fn ar_push_guard(cond: int, base: int) -> int {
+    if len(ar_conds) > 16 {
+        return 0 }
+    push(ar_conds, cond)
+    push(ar_bases, base)
+    return 1
+}
+
+fn ar_node(kind: string, text: string, src: int) -> int {
+    let node = new_node_at(kind, text, nline[src], ncol[src])
+    nfile[node] = nfile[src]
+    return node
+}
+
+fn ar_ident(name: string, src: int) -> int {
+    return ar_node("ident", name, src)
+}
+
+fn ar_bin(op: string, a: int, b: int, src: int) -> int {
+    let node = ar_node("bin", op, src)
+    add_child(node, a)
+    add_child(node, b)
+    nnext[b] = -1
+    return node
+}
+
+fn ar_un(op: string, a: int, src: int) -> int {
+    let node = ar_node("un", op, src)
+    add_child(node, a)
+    nnext[a] = -1
+    return node
+}
+
+// Judge one if statement (an else-if chain is one statement
+// whose else branch is the next if). Returns 1 when it is
+// only base guards and control falls through to the next
+// statement, 2 when it also contains the recursive return and
+// the function is fully described, 3 when the recursive return
+// sits under its condition with no else, so the caller owes
+// one final base return, and 0 to leave the function alone.
+fn ar_walk_if(stmt: int) -> int {
+    let cond = nchild[stmt]
+    if cond < 0 {
+        return 0 }
+    let then_block = nnext[cond]
+    if then_block < 0 {
+        return 0 }
+    let else_node = nnext[then_block]
+    if ar_pure_kind(cond, 0) != 6 {
+        return 0 }
+    let then_ret = ar_single_return(then_block)
+    if then_ret < 0 {
+        return 0 }
+    if ar_try_rec(then_ret) == 1 {
+        if else_node < 0 {
+            ar_rec_cond = cond
+            return 3
+        }
+        let else_ret = ar_single_return(else_node)
+        if else_ret >= 0 && ar_try_base(else_ret) == 1 {
+            if ar_push_guard(ar_un("!", cond, stmt),
+                             ar_last_base) == 1 {
+                return 2 }
+        }
+        return 0
+    }
+    if ar_try_base(then_ret) == 0 {
+        return 0 }
+    if ar_push_guard(cond, ar_last_base) == 0 {
+        return 0 }
+    if else_node < 0 {
+        return 1 }
+    if nkind[else_node] == "if" {
+        return ar_walk_if(else_node) }
+    let else_ret = ar_single_return(else_node)
+    if else_ret >= 0 && ar_try_rec(else_ret) == 1 {
+        return 2 }
+    return 0
+}
+
+// A fresh copy of a pure expression, for the loop condition:
+// the guard conditions are read again after the loop to pick
+// the base, and one node cannot sit in both places, because
+// its nnext link belongs to whichever parent holds it.
+fn ar_clone(i: int, depth: int) -> int {
+    let node = ar_node(nkind[i], ntext[i], i)
+    nflag[node] = nflag[i]
+    if depth <= 128 {
+        let mut child = nchild[i]
+        let mut last = -1
+        while child >= 0 {
+            let copy_node = ar_clone(child, depth + 1)
+            add_child(node, copy_node)
+            last = copy_node
+            child = nnext[child]
+        }
+        if last >= 0 {
+            nnext[last] = -1 }
+    }
+    return node
+}
+
+fn ar_let_mut(name: string, init: int, src: int) -> int {
+    let node = ar_node("let", name, src)
+    nflag[node] = 1
+    add_child(node, init)
+    nnext[init] = -1
+    return node
+}
+
+fn ar_expr_stmt(e: int, src: int) -> int {
+    let node = ar_node("expr", "", src)
+    add_child(node, e)
+    nnext[e] = -1
+    return node
+}
+
+fn ar_return_stmt(e: int, src: int) -> int {
+    let node = ar_node("return", "", src)
+    add_child(node, e)
+    nnext[e] = -1
+    return node
+}
+
+// Build the loop body in place of the old one. The guard,
+// base, term and argument subtrees are reused where they now
+// belong; everything else of the old body is orphaned. Each
+// reused node's nnext is reset by the constructor that adopts
+// it, since it still points at its old sibling.
+fn ar_rewrite(body: int) {
+    truncate(ar_nexts, 1)
+    let mut arg_node = nnext[nchild[ar_call]]
+    while arg_node >= 0 {
+        push(ar_nexts, arg_node)
+        arg_node = nnext[arg_node]
+    }
+    nchild[body] = -1
+    nlast[body] = -1
+    let mut identity = ar_node("int", "0", body)
+    if ar_op == "*" {
+        identity = ar_node("int", "1", body)
+    } else if ar_op == "&" {
+        identity = ar_un("~", ar_node("int", "0", body), body)
+    }
+    add_child(body, ar_let_mut("@acc", identity, body))
+    let loop_block = ar_node("block", "", body)
+    let mut t = 1
+    while t < len(ar_terms) {
+        let step = ar_bin(ar_op + "=", ar_ident("@acc", body),
+                          ar_terms[t], body)
+        add_child(loop_block, ar_expr_stmt(step, body))
+        t += 1
+    }
+    if len(ar_params) == 2 {
+        let step = ar_bin("=", ar_ident(ar_params[1], body),
+                          ar_nexts[1], body)
+        add_child(loop_block, ar_expr_stmt(step, body))
+    } else {
+        let mut j = 1
+        while j < len(ar_params) {
+            let temp = "@next" + str(j)
+            add_child(loop_block,
+                      ar_let_mut(temp, ar_nexts[j], body))
+            j += 1
+        }
+        j = 1
+        while j < len(ar_params) {
+            let temp = "@next" + str(j)
+            let step = ar_bin("=",
+                              ar_ident(ar_params[j], body),
+                              ar_ident(temp, body), body)
+            add_child(loop_block, ar_expr_stmt(step, body))
+            j += 1
+        }
+    }
+    nnext[nlast[loop_block]] = -1
+    // Continue while no guard fires, testing the guards in
+    // their original order with the same short-circuiting:
+    // !(g1) && !(g2) reads g2 only when g1 did not fire.
+    let mut loop_cond = ar_un("!", ar_clone(ar_conds[1], 0),
+                              body)
+    let mut g = 2
+    while g < len(ar_conds) {
+        let neg = ar_un("!", ar_clone(ar_conds[g], 0), body)
+        loop_cond = ar_bin("&&", loop_cond, neg, body)
+        g += 1
+    }
+    let loop_node = ar_node("while", "", body)
+    add_child(loop_node, loop_cond)
+    add_child(loop_node, loop_block)
+    nnext[loop_block] = -1
+    add_child(body, loop_node)
+    g = 1
+    while g < len(ar_conds) {
+        let result = ar_bin(ar_op, ar_ident("@acc", body),
+                            ar_bases[g], body)
+        let then_block = ar_node("block", "", body)
+        add_child(then_block, ar_return_stmt(result, body))
+        nnext[nlast[then_block]] = -1
+        let if_node = ar_node("if", "", body)
+        add_child(if_node, ar_conds[g])
+        add_child(if_node, then_block)
+        nnext[then_block] = -1
+        add_child(body, if_node)
+        g += 1
+    }
+    // Unreachable: the loop only exits through a guard above.
+    // It keeps a return on every path through the body.
+    add_child(body,
+              ar_return_stmt(ar_ident("@acc", body), body))
+    nnext[nlast[body]] = -1
+}
+
+fn ar_transform_fn(i: int) {
+    if nflag[i] % 2 == 1 || has_rt_prefix(ntext[i]) {
+        return }
+    truncate(ar_params, 1)
+    truncate(ar_terms, 1)
+    truncate(ar_conds, 1)
+    truncate(ar_bases, 1)
+    ar_name = ntext[i]
+    ar_op = ""
+    ar_call = -1
+    ar_rec_cond = -1
+    let mut p = nchild[i]
+    let mut ret_int = 0
+    while p >= 0 && nkind[p] == "param" {
+        let type_node = nchild[p]
+        if type_node < 0 || nkind[type_node] != "ident" ||
+           ntext[type_node] != "int" {
+            return }
+        if ntext[p] == "->" {
+            ret_int = 1
+        } else {
+            if ntext[p] == ar_name || len(ar_params) > 16 {
+                return }
+            push(ar_params, ntext[p])
+        }
+        p = nnext[p]
+    }
+    if ret_int == 0 || len(ar_params) < 2 || p < 0 ||
+       nkind[p] != "block" || nnext[p] >= 0 {
+        return }
+    let body = p
+    let mut stmt = nchild[body]
+    let mut done = 0
+    while stmt >= 0 {
+        if done == 1 {
+            return }
+        if nkind[stmt] == "if" {
+            let status = ar_walk_if(stmt)
+            if status == 1 || status == 2 {
+                if status == 2 {
+                    done = 1 }
+                stmt = nnext[stmt]
+            } else if status == 3 {
+                let next_stmt = nnext[stmt]
+                if next_stmt < 0 ||
+                   nkind[next_stmt] != "return" ||
+                   ar_try_base(next_stmt) == 0 {
+                    return }
+                let guard = ar_un("!", ar_rec_cond, stmt)
+                if ar_push_guard(guard, ar_last_base) == 0 {
+                    return }
+                done = 1
+                stmt = nnext[next_stmt]
+            } else {
+                return }
+        } else if nkind[stmt] == "return" {
+            if ar_try_rec(stmt) == 0 {
+                return }
+            done = 1
+            stmt = nnext[stmt]
+        } else {
+            return }
+    }
+    if done == 0 || len(ar_conds) < 2 {
+        return }
+    ar_rewrite(body)
+    nflag[i] += 4
+}
+
+fn ar_transform_program(prog: int) {
+    let mut i = nchild[prog]
+    while i >= 0 {
+        if nkind[i] == "fn" {
+            ar_transform_fn(i) }
+        i = nnext[i]
+    }
+}
+
 fn lower_fn_body(i: int) {
     let id = native_fn(ntext[i])
     label_define(fn_labels[id])
@@ -15407,20 +18080,21 @@ fn lower_fn_body(i: int) {
     // register parameter moves straight from its argument
     // register and takes no frame slot and no spill store;
     // only slot parameters are stored, in parameter order, so
-    // the frame shrinks by every register parameter. A
-    // parameter past the sixth never takes a register (its
-    // value arrives on the stack), so it cannot waste a
-    // reservation or a callee-saved push.
+    // the frame shrinks by every register parameter. A hot
+    // parameter past the sixth loads straight from its stack
+    // argument slot into its register instead of spilling to
+    // a frame slot and reloading at every use; a cold one
+    // keeps the slot and wastes no reservation or push.
     let mut p_kinds = []
     let mut p_regs = []
+    let mut p_lasts = []
     let mut p = nchild[i]
     let mut argi = 0
     while p >= 0 && nkind[p] == "param" {
         if ntext[p] != "->" {
             if nchild[p] < 0 { fail_native("untyped parameter") }
             let pk = native_type_node(nchild[p])
-            let mut reg = 0
-            if argi < 6 { reg = alloc_reg(ntext[p], pk) }
+            let mut reg = alloc_reg(ntext[p], pk)
             let mut j = 0
             while j < len(p_regs) {
                 if reg != 0 && p_regs[j] == reg { reg = 0 }
@@ -15428,6 +18102,7 @@ fn lower_fn_body(i: int) {
             }
             push(p_kinds, pk)
             push(p_regs, reg)
+            push(p_lasts, alloc_last)
             argi += 1
         }
         p = nnext[p]
@@ -15437,7 +18112,12 @@ fn lower_fn_body(i: int) {
     argi = 0
     while argi < len(p_regs) {
         if p_regs[argi] != 0 {
-            emit_mov_rr(p_regs[argi], arg_reg(argi))
+            if argi < 6 {
+                emit_mov_rr(p_regs[argi], arg_reg(argi))
+            } else {
+                emit_mov_load_rbp(p_regs[argi],
+                                  stack_arg_disp(argi))
+            }
             push(p_slots, 0)
         } else {
             let slot = storage()
@@ -15453,10 +18133,20 @@ fn lower_fn_body(i: int) {
     }
     p = nchild[i]
     argi = 0
+    // nflag bit 4 marks an accumulator-recursion rewrite: its
+    // loop steps the parameters in place, so they bind mutable
+    // here. Checking already ran on the source, where they were
+    // immutable as written; no other function sets the bit.
+    let mut param_mut = 0
+    if nflag[i] >= 4 { param_mut = 1 }
     while p >= 0 && nkind[p] == "param" {
         if ntext[p] != "->" {
-            native_local(ntext[p], p_kinds[argi], p_slots[argi], 0)
-            if p_regs[argi] != 0 { local_regs[live] = p_regs[argi] }
+            native_local(ntext[p], p_kinds[argi], p_slots[argi],
+                         param_mut)
+            if p_regs[argi] != 0 {
+                local_regs[live] = p_regs[argi]
+                local_last[live] = p_lasts[argi]
+            }
             argi += 1
         }
         p = nnext[p]
@@ -15486,6 +18176,10 @@ fn lower_program(prog: int) {
     build_name_indexes()
     let entry = native_fn("main")
     mark_reachable(prog)
+    // After collection and reachability, so function tables and
+    // liveness describe the source as written; the rewrite only
+    // replaces bodies with loops over the same parameters.
+    ar_transform_program(prog)
     let init = label_new()
     emit_mov_load_mem(rax, rsp, 0)
     emit_mov_store_rip_add(rax, rt[0], 16)

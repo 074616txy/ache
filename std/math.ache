@@ -2,7 +2,8 @@
 // exp/log/pow, trig and inverse trig, hyperbolics, gamma, erf,
 // and rounding helpers beside the round/trunc builtins.
 //
-// There is no module system yet, so use this file by concatenation:
+// This file is not an importable module (it has no pub
+// exports), so use it by concatenation:
 // put its contents above your own code in one .ache file. It defines
 // no main of its own. The math_ prefix is reserved by this file.
 // Everything is stateless and reentrant; there are no globals and

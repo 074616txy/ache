@@ -247,6 +247,51 @@ def run_limited(argv, stdin="", timeout=10, cwd=None,
     return r
 
 
+
+def find_string_import(code):
+    """True if code has a `use "path"` import. Code arrives as
+    a string, so an import can only name a host file: the
+    checker would read it at check/build time on the host
+    (outside the run sandbox) and bake its constants into the
+    binary the sandbox then runs. That is a host-file read
+    dressed as a compile, so imports are refused here; a
+    library is one self-contained source string. The scan
+    skips comments and string literals so the word use inside
+    either does not count."""
+    i, n = 0, len(code)
+    prev = ""
+    while i < n:
+        c = code[i]
+        if code.startswith("//", i):
+            j = code.find("\n", i)
+            i = n if j < 0 else j + 1
+        elif c == '"' or (c == "f" and i + 1 < n
+                          and code[i + 1] == '"'
+                          and not (prev.isalnum() or prev == "_")):
+            if prev == "use":
+                return True
+            i += 2 if c == "f" else 1
+            while i < n and code[i] != '"':
+                i += 2 if code[i] == "\\" else 1
+            i += 1
+            prev = '""'
+        elif c.isalpha() or c == "_":
+            j = i
+            while j < n and (code[j].isalnum() or code[j] == "_"):
+                j += 1
+            prev = code[i:j]
+            i = j
+        else:
+            if not c.isspace():
+                prev = c
+            i += 1
+    return False
+
+
+IMPORT_REFUSAL = ("imports are not accepted in code strings: "
+                  "use \"path\" would read a host file at "
+                  "compile time; inline the library instead")
+
 def with_source(code, fn):
     with tempfile.TemporaryDirectory(prefix="ache-mcp-") as d:
         src = os.path.join(d, "prog.ache")
@@ -278,7 +323,7 @@ def tool_convert_library(a):
         convert = convert_python
     try:
         r = convert(code, a.get("name") or "library")
-    except (UnicodeEncodeError, RecursionError) as e:
+    except Exception as e:  # converters refuse, never crash
         return {"ok": False, "ache_code": None, "diagnostics": [{
             "line": 0, "code": "unconvertible-source",
             "message": "%s: %s" % (type(e).__name__, e)}]}
@@ -298,6 +343,9 @@ def tool_convert_library(a):
 
 def tool_check_ache(a):
     code = a.get("code") or ""
+    if find_string_import(code):
+        return {"ok": False, "rc": None, "stdout": "",
+                "stderr": IMPORT_REFUSAL, "ms": 0}
 
     def go(d, src):
         r = run_limited([seed_binary(), "check", src], timeout=30)
@@ -311,6 +359,11 @@ def build(code, d, src):
     """Native backend only: ache build, never cc. The C seed
     and emit-c are gone, so a native-subset miss is a build
     failure rather than a fallback."""
+    if find_string_import(code):
+        return None, {"ok": False, "stage": "build",
+                      "backend": "native", "rc": None,
+                      "stdout": "", "stderr": IMPORT_REFUSAL,
+                      "ms": 0}
     exe = os.path.join(d, "prog")
     t0 = time.perf_counter()
     r = run_limited([seed_binary(), "build", src, "-o", exe],
@@ -461,8 +514,10 @@ REFERENCE = {
                "starts_with/ends_with/contains, index_of, repeat, "
                "str(int), str_float(float), parse_int/parse_float.",
     "maps": "let mut m = map_new(); map_set(m, k, v); "
-            "map_get(m, k) traps on missing key; map_has, "
-            "map_len, map_keys (sorted). Values are int.",
+            "map_get(m, k) traps on missing key; "
+            "map_get_opt(m, k) -> Option[int] is Some(value) "
+            "or None; map_has, map_len, map_keys (sorted). "
+            "Values are int.",
     "arrays": "let mut xs = [1, 2]; push/pop/insert/remove_at/"
               "clear/sort/reverse; xs[i] bounds-checked; len(xs).",
     "memory": "Allocation is never freed except by the scoped "
@@ -770,6 +825,7 @@ TOOLS = [
      tool_estimate_footprint),
 ]
 TOOL_MAP = {t[0]: t[4] for t in TOOLS}
+TOOL_PROPS = {t[0]: t[2] for t in TOOLS}
 
 
 def handle(msg):
@@ -805,6 +861,23 @@ def handle(msg):
         if fn is None:
             return {"jsonrpc": "2.0", "id": mid, "error": {
                 "code": -32602, "message": "unknown tool %r" % name}}
+        for prop, spec in TOOL_PROPS[name].items():
+            if prop not in args or args[prop] is None:
+                continue
+            want = spec.get("type")
+            got = args[prop]
+            ok_type = (isinstance(got, str) if want == "string"
+                       else isinstance(got, (int, float))
+                       and not isinstance(got, bool)
+                       if want == "integer" else True)
+            if not ok_type:
+                result = {"ok": False,
+                          "error": "%s must be a %s" % (prop, want)}
+                return {"jsonrpc": "2.0", "id": mid, "result": {
+                    "content": [{"type": "text",
+                                 "text": json.dumps(result,
+                                                    indent=2)}],
+                    "isError": True}}
         try:
             result = fn(args)
             is_error = result.get("ok") is False and \

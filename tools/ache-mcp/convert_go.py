@@ -36,7 +36,7 @@ RESERVED = {
     "max", "floor", "ceil", "sqrt", "parse_int", "parse_float",
     "str_float", "byte_at", "exit", "arg", "arg_count",
 }
-RESERVED |= {"remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "eprint", "map_remove", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "map_get_or", "to_int", "to_float", "parse_int_or", "parse_float_or", "round", "trunc", "strip_prefix", "strip_suffix", "split_once", "rsplit_once", "trim_chars", "pad_left", "pad_right", "trim_start", "trim_end", "lines", "env_get", "env_has", "env_set", "env_unset", "cwd", "chdir", "pid", "append_file", "read_line", "read_stdin", "write_bytes", "make_executable", "now_ms", "monotonic_ms", "sleep_ms", "gcd", "lcm", "clamp", "signum", "pow_int", "capitalize", "is_alnum", "list_dir", "path_join", "path_dir", "path_base", "path_ext", "path_stem", "to_bytes", "from_bytes", "file_exists", "is_dir", "is_file", "file_size", "file_readable", "mkdir", "mkdir_all", "remove_file", "rename_file", "copy_file", "copy", "map_values", "read_bytes", "random_bytes", "remove_dir", "arena_mark", "arena_reset", "arena_promote", "file_mode", "is_symlink", "set_file_mode", "umask_set", "proc_run", "send", "recv", "close", "map", "Option", "Result", "Ok", "Err", "void", "never", "array", "and", "or", "not", "rlimit_get", "rlimit_set", "peak_rss_bytes", "cpu_time_ms", "symlink_create", "fifo_create"}
+RESERVED |= {"remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "eprint", "map_remove", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "map_get_or", "to_int", "to_float", "parse_int_or", "parse_float_or", "round", "trunc", "strip_prefix", "strip_suffix", "split_once", "rsplit_once", "trim_chars", "pad_left", "pad_right", "trim_start", "trim_end", "lines", "env_get", "env_has", "env_set", "env_unset", "cwd", "chdir", "pid", "append_file", "read_line", "read_stdin", "write_bytes", "make_executable", "now_ms", "monotonic_ms", "sleep_ms", "gcd", "lcm", "clamp", "signum", "pow_int", "capitalize", "is_alnum", "list_dir", "path_join", "path_dir", "path_base", "path_ext", "path_stem", "to_bytes", "from_bytes", "file_exists", "is_dir", "is_file", "file_size", "file_readable", "mkdir", "mkdir_all", "remove_file", "rename_file", "copy_file", "copy", "map_values", "read_bytes", "random_bytes", "remove_dir", "arena_mark", "arena_reset", "arena_promote", "file_mode", "is_symlink", "set_file_mode", "umask_set", "proc_run", "send", "recv", "close", "map", "Option", "Result", "Ok", "Err", "void", "never", "array", "and", "or", "not", "rlimit_get", "rlimit_set", "peak_rss_bytes", "cpu_time_ms", "symlink_create", "fifo_create", "map_get_opt"}
 SUPPORTED_IMPORTS = {"fmt", "strings", "strconv", "sort", "math"}
 SCALARS = {"int": "int", "int64": "int", "float64": "float",
            "bool": "bool", "string": "string", "byte": "byte",
@@ -420,12 +420,12 @@ class Parser:
                 self.fail(t, "unsupported-type",
                           "%s has no exact Ache equivalent "
                           "(Ache int is int64, float is float64); "
-                          "use int/int64/float64" % t.val)
+                          "use int/int64/float64" % (t.val,))
             if t.val == "error" or t.val == "any":
                 self.fail(t, "unsupported-type",
-                          "%s is not converted" % t.val)
+                          "%s is not converted" % (t.val,))
             return "struct:" + t.val
-        self.fail(t, "syntax", "expected a type, got %r" % t.val)
+        self.fail(t, "syntax", "expected a type, got %r" % (t.val,))
 
     def parse_params(self):
         """Inside ( ... ) already consumed '('. Returns
@@ -537,7 +537,7 @@ class Parser:
             self.next()
             if self.peek().kind == "id":
                 self.fail(t, "unsupported",
-                          "labeled %s is not converted" % t.val)
+                          "labeled %s is not converted" % (t.val,))
             return node(t.val, t.line)
         if t.val == "var" or t.val == "const":
             decls = self.parse_var_decl(top=False)
@@ -1718,7 +1718,7 @@ class Converter:
                 else:
                     self.diag(t.line, "unsupported",
                               "top-level %r is not converted"
-                              % t.val)
+                              % (t.val,))
             except Refuse:
                 # Resync at the next top-level keyword.
                 while p.peek().kind != "eof" and p.peek().val not in (

@@ -867,12 +867,56 @@ fn build_and_run(label: string, src: string,
 
 fn check_builds() {
     build_and_run("hello", "hello.ache", "hello\n")
+    // Small self-recursive functions expand a bounded
+    // number of levels at call sites; the shapes here pin
+    // the semantics that expansion must preserve: nested
+    // self calls in arguments, a shadowed parameter name,
+    // a mutable local assigned from a self call, constant
+    // stack for a tail-recursive function, and a caller
+    // defer running at the caller's return, not at an
+    // expanded return.
     write_or_fail(scratch + "/recur.ache",
         "fn fib(n: int) -> int {\n"
         + "    if n < 2 { return n }\n"
         + "    return fib(n - 1) + fib(n - 2)\n}\n"
-        + "fn main() {\n    print(fib(20))\n}\n")
-    build_and_run("recur", "recur.ache", "6765\n")
+        + "fn ack(m: int, n: int) -> int {\n"
+        + "    if m == 0 { return n + 1 }\n"
+        + "    if n == 0 { return ack(m - 1, 1) }\n"
+        + "    return ack(m - 1, ack(m, n - 1))\n}\n"
+        + "fn tak(x: int, y: int, z: int) -> int {\n"
+        + "    if y < x {\n"
+        + "        return tak(tak(x - 1, y, z),\n"
+        + "            tak(y - 1, z, x), tak(z - 1, x, y))\n"
+        + "    }\n"
+        + "    return z\n}\n"
+        + "fn shadow(n: int) -> int {\n"
+        + "    if n <= 0 { return 1 }\n"
+        + "    let n = n - 1\n"
+        + "    return shadow(n) + n\n}\n"
+        + "fn assigner(n: int) -> int {\n"
+        + "    if n <= 0 { return 0 }\n"
+        + "    let mut x = 0\n"
+        + "    x = assigner(n - 1) + n\n"
+        + "    return x\n}\n"
+        + "fn sum_tail(n: int, acc: int) -> int {\n"
+        + "    if n == 0 { return acc }\n"
+        + "    return sum_tail(n - 1, acc + n)\n}\n"
+        + "fn caller_defer(n: int) -> int {\n"
+        + "    defer print(777)\n"
+        + "    return fib(n) + 1\n}\n"
+        + "fn main() {\n"
+        + "    print(fib(20))\n"
+        + "    print(ack(3, 7))\n"
+        + "    print(tak(18, 12, 6))\n"
+        + "    print(shadow(10))\n"
+        + "    print(assigner(100))\n"
+        + "    print(sum_tail(100000, 0))\n"
+        + "    let n = 10\n"
+        + "    print(caller_defer(n) + n)\n"
+        + "    defer print(fib(12))\n"
+        + "    print(n)\n}\n")
+    build_and_run("recur", "recur.ache",
+        "6765\n1021\n7\n46\n5050\n5000050000\n777\n66\n10\n144\n")
     let arrays = read_file(join_path("examples/arrays.ache"))
     write_or_fail(scratch + "/arrays.ache", arrays)
     let want = read_file(join_path("tests/arrays.expected"))
@@ -1536,7 +1580,11 @@ fn check_selective_runtime_sizes() {
     // reaches. Before selective emission recur's RX
     // segment was about 21.5 KB and hello's about
     // 21.2 KB (the full runtime); the bounds sit far
-    // under those and above the selective sizes.
+    // under those and above the selective sizes. The
+    // recur bound also leaves room for bounded recursive
+    // inlining, which expands fib's body a few levels at
+    // its call sites (about 5.8 KB of RX in total, still
+    // far under the full-runtime size).
     write_or_fail(scratch + "/sel-recur.ache",
         "fn fib(n: int) -> int {\n"
         + "    if n < 2 { return n }\n"
@@ -1545,7 +1593,7 @@ fn check_selective_runtime_sizes() {
         + "    print(fib(20))\n    return 0\n}\n")
     build_and_run("selrecur", "sel-recur.ache", "6765\n")
     if elf_rx_size("recur", scratch + "/selrecur.bin")
-        >= 4500 {
+        >= 6500 {
         fail("FAIL native selective runtime recur size")
     }
     write_or_fail(scratch + "/hello-small.ache",
@@ -4384,6 +4432,57 @@ fn check_early_probe_groups() {
     probe_out("regcmp", "4999950000\n1\n2\n3\n4\n6\n7\n5\n")
     probe_err("regcmp", "")
     pass("PASS native register compare (proc_run)")
+    // Two-address compound assignment, commutative
+    // memory-operand folds and identifier compares from
+    // any storage, pinned exactly: a call right side
+    // updates a register destination in place, a right
+    // side that assigns the destination keeps the
+    // snapshot semantics, spilled left operands fold
+    // into rax for + * & | ^ with evaluation order
+    // intact, and slot/global identifiers compare
+    // without a staging slot.
+    native_probe("twoaddr", "let mut g = 7\n" +
+        "fn mix(a: int, b: int) -> int {\n" +
+        "    if a > b { return a - b }\n" +
+        "    if a == b { return 100 }\n" +
+        "    return b - a\n" +
+        "}\n" +
+        "fn side(v: int) -> int { print(v); return v }\n" +
+        "fn main() {\n" +
+        "    let mut total = 0\n" +
+        "    let mut i = 0\n" +
+        "    while i < 1000 {\n" +
+        "        total += mix(i, 37)\n" +
+        "        total ^= i & 15\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(total)\n" +
+        "    let mut x = 10\n" +
+        "    x += (x = 3)\n" +
+        "    print(x)\n" +
+        "    let mut y = 20\n" +
+        "    y -= side(5)\n" +
+        "    print(y)\n" +
+        "    y *= side(2) + 1\n" +
+        "    print(y)\n" +
+        "    print(side(6) + side(7))\n" +
+        "    print(side(6) * side(7))\n" +
+        "    print(side(12) & side(10))\n" +
+        "    print(side(12) | side(3))\n" +
+        "    print(side(12) ^ side(10))\n" +
+        "    print(mix(5, 5))\n" +
+        "    print(mix(9, 4))\n" +
+        "    if g > x { print(1) } else { print(2) }\n" +
+        "    if x < g { print(3) } else { print(4) }\n" +
+        "    g = 100\n" +
+        "    if g >= x { print(5) }\n" +
+        "    if g == g { print(6) }\n" +
+        "}\n", 0)
+    probe_out("twoaddr", "461458\n13\n5\n15\n2\n45\n" +
+        "6\n7\n13\n6\n7\n42\n12\n10\n8\n12\n3\n15\n" +
+        "12\n10\n6\n100\n5\n2\n4\n5\n6\n")
+    probe_err("twoaddr", "")
+    pass("PASS native two-address compound and folds (proc_run)")
 }
 
 // Mirror of the shell arity_reject: the native build
@@ -4508,6 +4607,55 @@ fn check_late_probe_groups() {
         1, ["PATH=/none"])
     probe_out("evaltrap-plain", "7\n")
     probe_err("evaltrap-plain", "index out of bounds: 5 (len 2)\n")
+    // Bounded int/bool trees combine into target
+    // registers with no slot round trip; overflow
+    // wraps, constant-left compares swap, and the
+    // fallback shapes around them (calls, division,
+    // shifts, assignments, floats, strings) keep
+    // their order and results.
+    diff_probe("inttree",
+        "let mut log = 0\n" +
+        "fn mark(v: int) -> int { log = log * 10 + v; return v }\n" +
+        "fn calc(a: int, b: int, c: int, d: int) -> int {\n" +
+        "    let mut s = (a * b + c * d) - (a ^ b) * (c & d)\n" +
+        "    s = s + ((a + b) * (c - d) - (a | b) ^ (c * d))\n" +
+        "    s = s + (1000000 - a * b) + (a - 9223372036854775807)\n" +
+        "    s = s + (9223372036854775807 - a) + (-a + ~b - -(c * d))\n" +
+        "    if (a * b + c > d - a) == (b < c + d) { s = s + 1 }\n" +
+        "    if 5 < a + b { s = s + 2 }\n" +
+        "    if a + b < 5 { s = s + 4 }\n" +
+        "    let flag = a < b\n" +
+        "    if flag == true { s = s + 8 }\n" +
+        "    if true != flag { s = s + 16 }\n" +
+        "    return s\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(calc(3, 5, 7, 11))\n" +
+        "    print(calc(-3, 5, -7, 11))\n" +
+        "    let big = 9223372036854775807\n" +
+        "    let small = -9223372036854775807 - 1\n" +
+        "    print(big + 1)\n" +
+        "    print(small - 1)\n" +
+        "    print(small * -1)\n" +
+        "    print(-small)\n" +
+        "    print((big + big) - (small + small))\n" +
+        "    print(mark(1) + mark(2) * mark(3))\n" +
+        "    print(log)\n" +
+        "    log = 0\n" +
+        "    print(mark(4) / mark(2) + mark(5))\n" +
+        "    print(log)\n" +
+        "    log = 0\n" +
+        "    print((mark(1) << mark(2)) + mark(3))\n" +
+        "    print(log)\n" +
+        "    let mut x = 10\n" +
+        "    print((x += 5) + x)\n" +
+        "    print(x)\n" +
+        "    print(1.5 + 2.5)\n" +
+        "    print(\"ab\" + \"cd\")\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    probe_out("inttree", "1000030\n1000036\n-9223372036854775808\n9223372036854775807\n-9223372036854775808\n-9223372036854775808\n-2\n7\n123\n7\n425\n7\n123\n30\n15\n4.0\nabcd\n")
+    probe_err("inttree", "")
     pass("PASS native evaluation order (proc_run)")
     // Wrong-arity builtin calls reject at compile
     // time instead of staging garbage registers or
@@ -4699,6 +4847,126 @@ fn check_late_probe_groups() {
     probe_out("simddead", "9\n")
     probe_err("simddead", "")
     pass("PASS native simd dead function and huge start (proc_run)")
+    // The while spelling of the reductions fires too:
+    // a bound that is not len(xs) is guarded against the
+    // length at runtime, the counter ends where the
+    // scalar loop leaves it, and a bound past either
+    // array falls back to the scalar loop with its trap
+    // and partial output intact. A resize in the body is
+    // not the two-statement shape and keeps its trap.
+    diff_probe("simdwhile",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30, 40, 50, 60, 70, 80, 90]\n" +
+        "    let size = 7\n" +
+        "    let mut s = 5\n" +
+        "    let mut j = 0\n" +
+        "    while j < size { s += xs[j]; j += 1 }\n" +
+        "    print(s)\n" +
+        "    print(j)\n" +
+        "    let mut k = 3\n" +
+        "    s = 0\n" +
+        "    while k <= size { s = xs[k] + s; k += 1 }\n" +
+        "    print(s)\n" +
+        "    print(k)\n" +
+        "    let mut ys = [9, 8, 7, 6, 5, 4, 3, 2, 1]\n" +
+        "    let mut d = 7\n" +
+        "    let mut m = 2\n" +
+        "    while m < 8 { d += xs[m] * ys[m]; m += 1 }\n" +
+        "    print(d)\n" +
+        "    print(m)\n" +
+        "    let mut n = 20\n" +
+        "    s = 99\n" +
+        "    while n < size { s += xs[n]; n += 1 }\n" +
+        "    print(s)\n" +
+        "    print(n)\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("simdwhile", "285\n" + "7\n" + "300\n" +
+        "8\n" + "1317\n" + "8\n" + "99\n" + "20\n")
+    probe_err("simdwhile", "")
+    diff_probe("simdwhiletrap",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30]\n" +
+        "    let size = 5\n" +
+        "    let mut s = 0\n" +
+        "    print(\"before\")\n" +
+        "    let mut j = 0\n" +
+        "    while j < size {\n" +
+        "        s += xs[j]\n" +
+        "        print(s)\n" +
+        "        j += 1\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("simdwhiletrap", "before\n10\n30\n60\n")
+    probe_err("simdwhiletrap",
+        "index out of bounds: 3 (len 3)\n")
+    diff_probe("simdwhiledottrap",
+        "fn main() {\n" +
+        "    let mut a = [1, 2, 3, 4, 5, 6, 7, 8]\n" +
+        "    let mut b = [10, 20, 30]\n" +
+        "    let n = 8\n" +
+        "    let mut s = 0\n" +
+        "    print(\"before\")\n" +
+        "    let mut j = 0\n" +
+        "    while j < n { s += a[j] * b[j]; j += 1 }\n" +
+        "    print(s)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("simdwhiledottrap", "before\n")
+    probe_err("simdwhiledottrap",
+        "index out of bounds: 3 (len 3)\n")
+    diff_probe("simdwhileresize",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30, 40]\n" +
+        "    let mut ys = xs\n" +
+        "    let mut s = 0\n" +
+        "    let mut j = 0\n" +
+        "    while j < 4 {\n" +
+        "        s += xs[j]\n" +
+        "        if j == 1 { truncate(ys, 2) }\n" +
+        "        print(s)\n" +
+        "        j += 1\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("simdwhileresize", "10\n30\n")
+    probe_err("simdwhileresize",
+        "index out of bounds: 2 (len 2)\n")
+    pass("PASS native simd while reductions and guarded fallback (proc_run)")
+    // Strength reduction over a canonical while counter:
+    // break above the final increment steps neither the
+    // counter nor the accumulator, a continue keeps the
+    // ordinary multiply, and a nonzero start seeds i * C
+    // at the start value.
+    diff_probe("loopsrwhile",
+        "fn main() {\n" +
+        "    let mut s = 0\n" +
+        "    let mut i = 0\n" +
+        "    while i < 10 {\n" +
+        "        s += i * 7 + i * 100\n" +
+        "        if i == 3 { break }\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "    print(i)\n" +
+        "    let mut t = 0\n" +
+        "    let mut j = 0\n" +
+        "    while j < 10 {\n" +
+        "        j += 1\n" +
+        "        if j == 3 { continue }\n" +
+        "        t += j * 7\n" +
+        "    }\n" +
+        "    print(t)\n" +
+        "    print(j)\n" +
+        "    let mut u = 0\n" +
+        "    let mut k = 2\n" +
+        "    while k < 9 { u += k * 13; k += 1 }\n" +
+        "    print(u)\n" +
+        "    print(k)\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("loopsrwhile", "642\n" + "3\n" + "364\n" +
+        "10\n" + "455\n" + "9\n")
+    probe_err("loopsrwhile", "")
+    pass("PASS native loop strength reduction while counters (proc_run)")
 }
 
 // ---- early native groups ----
@@ -7484,6 +7752,116 @@ fn check_mid_native_groups() {
     probe_out("loopnamesvar", "39\n")
     probe_err("loopnamesvar", "")
     pass("PASS native loop optimizer name table overflow abandons transform (proc_run)")
+    // Bounds-check elimination over offset indices and
+    // canonical while counters, with the length hoisted:
+    // xs[i + 1] under len(xs) - 1, xs[i - 1] from 1,
+    // float and bool arrays, and a while counter whose
+    // only write is the final increment. The negatives
+    // keep their traps: a resize through an alias is a
+    // call and disqualifies the proof, an offset past the
+    // bound is not proven, and incrementing before the
+    // access is not the canonical shape.
+    diff_probe("loopbce",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30, 40]\n" +
+        "    let mut s = 0\n" +
+        "    for i in 0..len(xs) - 1 {\n" +
+        "        s += xs[i] + xs[i + 1] + len(xs)\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "    for i in 1..len(xs) { s += xs[i - 1] }\n" +
+        "    print(s)\n" +
+        "    let mut fs = [1.5, 2.5, 3.5]\n" +
+        "    let mut f = 0.0\n" +
+        "    for i in 0..len(fs) { f += fs[i] }\n" +
+        "    print(str_float(f))\n" +
+        "    let mut bs = [true, false, true]\n" +
+        "    let mut c = 0\n" +
+        "    for i in 0..len(bs) {\n" +
+        "        if bs[i] { c += 1 }\n" +
+        "    }\n" +
+        "    print(c)\n" +
+        "    let mut j = 0\n" +
+        "    let mut t = 0\n" +
+        "    while j < len(xs) - 1 {\n" +
+        "        t += xs[j] + xs[j + 1]\n" +
+        "        j += 1\n" +
+        "    }\n" +
+        "    print(t)\n" +
+        "    let mut k = 0\n" +
+        "    let mut u = 0\n" +
+        "    while k <= len(xs) - 1 {\n" +
+        "        if k == 1 { k += 1; continue }\n" +
+        "        u += xs[k]\n" +
+        "        k += 1\n" +
+        "    }\n" +
+        "    print(u)\n" +
+        "    print(k)\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("loopbce", "162\n" + "222\n" + "7.5\n" +
+        "2\n" + "150\n" + "80\n" + "4\n")
+    probe_err("loopbce", "")
+    diff_probe("loopbcealias",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30]\n" +
+        "    let mut ys = xs\n" +
+        "    let mut s = 0\n" +
+        "    for i in 0..len(xs) {\n" +
+        "        if i == 1 { truncate(ys, 1) }\n" +
+        "        s += xs[i]\n" +
+        "        print(s)\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("loopbcealias", "10\n")
+    probe_err("loopbcealias",
+        "index out of bounds: 1 (len 1)\n")
+    diff_probe("loopbcewhilealias",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30]\n" +
+        "    let mut ys = xs\n" +
+        "    let mut s = 0\n" +
+        "    let mut j = 0\n" +
+        "    while j < len(xs) {\n" +
+        "        if j == 2 { truncate(ys, 2) }\n" +
+        "        s += xs[j]\n" +
+        "        print(s)\n" +
+        "        j += 1\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("loopbcewhilealias", "10\n" + "30\n")
+    probe_err("loopbcewhilealias",
+        "index out of bounds: 2 (len 2)\n")
+    diff_probe("loopbceoffset",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30]\n" +
+        "    let mut s = 0\n" +
+        "    for i in 0..len(xs) {\n" +
+        "        s += xs[i + 1]\n" +
+        "        print(s)\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("loopbceoffset", "20\n" + "50\n")
+    probe_err("loopbceoffset",
+        "index out of bounds: 3 (len 3)\n")
+    diff_probe("loopbceearlyinc",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30]\n" +
+        "    let mut s = 0\n" +
+        "    let mut j = 0\n" +
+        "    while j < len(xs) {\n" +
+        "        j += 1\n" +
+        "        s += xs[j]\n" +
+        "        print(s)\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("loopbceearlyinc", "20\n" + "50\n")
+    probe_err("loopbceearlyinc",
+        "index out of bounds: 3 (len 3)\n")
+    pass("PASS native loop bounds elimination offsets and while counters (proc_run)")
     // Split scans with Knuth-Morris-Pratt: hits never
     // overlap and a separator-prefix run stays linear.
     diff_probe("splitkmp",
@@ -8730,6 +9108,103 @@ fn check_late_finish_groups() {
     probe_out("bigfor", "111\n")
     probe_err("bigfor", "")
     pass("PASS native for-range past scan budget keeps slot limit (proc_run)")
+    // Liveness expiry: sequential phases of five hot
+    // accumulators share the callee-saved registers, a
+    // defer still reads the expired first phase from its
+    // spill slot, hot stack parameters past the sixth take
+    // registers, and a later function's hot parameter is
+    // not blocked by the previous function's parameters.
+    // Branch and loop-body phases and a ? exit with a
+    // defer cover the expiry guards.
+    diff_probe("regalloc-liveness",
+        "fn phases(n: int) -> int {\n" +
+        "    let mut a0 = 0\n" +
+        "    let mut a1 = 0\n" +
+        "    let mut a2 = 0\n" +
+        "    let mut a3 = 0\n" +
+        "    let mut a4 = 0\n" +
+        "    defer print(a0 + a1)\n" +
+        "    for i in 0..n {\n" +
+        "        a0 += i\n" +
+        "        a1 += i * 2\n" +
+        "        a2 += i * 3\n" +
+        "        a3 += i * 5\n" +
+        "        a4 += i * 7\n" +
+        "    }\n" +
+        "    print(a0 + a1 + a2 + a3 + a4)\n" +
+        "    let mut b0 = 0\n" +
+        "    let mut b1 = 0\n" +
+        "    let mut b2 = 0\n" +
+        "    let mut b3 = 0\n" +
+        "    let mut b4 = 0\n" +
+        "    for i in 0..n {\n" +
+        "        b0 += i\n" +
+        "        b1 += i * 2\n" +
+        "        b2 += i * 3\n" +
+        "        b3 += i * 5\n" +
+        "        b4 += i * 7\n" +
+        "    }\n" +
+        "    if n > 0 {\n" +
+        "        let mut c0 = 0\n" +
+        "        let mut c1 = 0\n" +
+        "        let mut c2 = 0\n" +
+        "        let mut c3 = 0\n" +
+        "        let mut c4 = 0\n" +
+        "        for i in 0..n { c0 += i; c1 += i * 2; c2 += i * 3; c3 += i * 5; c4 += i * 7 }\n" +
+        "        print(c0 + c1 + c2 + c3 + c4)\n" +
+        "        let mut d0 = 0\n" +
+        "        let mut d1 = 0\n" +
+        "        let mut d2 = 0\n" +
+        "        let mut d3 = 0\n" +
+        "        let mut d4 = 0\n" +
+        "        for i in 0..n { d0 += i; d1 += i * 2; d2 += i * 3; d3 += i * 5; d4 += i * 7 }\n" +
+        "        print(d0 + d1 + d2 + d3 + d4)\n" +
+        "    }\n" +
+        "    return b0 + b1 + b2 + b3 + b4\n" +
+        "}\n" +
+        "fn sink(x: int) -> int { return x + 1 }\n" +
+        "fn wide(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int) -> int {\n" +
+        "    let mut s = 0\n" +
+        "    for i in 0..g { s += h * i + sink(i) }\n" +
+        "    return s + a + b + c + d + e + f\n" +
+        "}\n" +
+        "fn first(a: int) -> int {\n" +
+        "    let mut s = 0\n" +
+        "    for i in 0..a { s += a * i + a }\n" +
+        "    return s\n" +
+        "}\n" +
+        "fn second(b: int) -> int {\n" +
+        "    let mut s = 0\n" +
+        "    for i in 0..b { s += b * i + b }\n" +
+        "    return s\n" +
+        "}\n" +
+        "fn qfail(n: int) -> Option[int] {\n" +
+        "    let mut a0 = 0\n" +
+        "    let mut a1 = 0\n" +
+        "    let mut a2 = 0\n" +
+        "    let mut a3 = 0\n" +
+        "    let mut a4 = 0\n" +
+        "    defer print(a0 + a1 + a2 + a3 + a4)\n" +
+        "    for i in 0..n { a0 += i; a1 += i * 2; a2 += i * 3; a3 += i * 5; a4 += i * 7 }\n" +
+        "    print(a0 + a1 + a2 + a3 + a4)\n" +
+        "    let mut b0 = 0\n" +
+        "    let mut b1 = 0\n" +
+        "    let mut b2 = 0\n" +
+        "    let mut b3 = 0\n" +
+        "    let mut b4 = 0\n" +
+        "    for i in 0..n { b0 += i; b1 += i * 2; b2 += i * 3; b3 += i * 5; b4 += i * 7 }\n" +
+        "    print(b0 + b1 + b2 + b3 + b4)\n" +
+        "    let none: Option[int] = None\n" +
+        "    let v = none?\n" +
+        "    return Some(v)\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(phases(100))\n" +
+        "    print(wide(1, 2, 3, 4, 5, 6, 100, 7))\n" +
+        "    print(first(10) + second(10))\n" +
+        "    print(match qfail(100) { Some(v) => v, None => -7 })\n" +
+        "}\n", 0, ["PATH=/none"])
+    pass("PASS native register liveness expiry and stack parameters (proc_run)")
 }
 
 fn check_late_proc_groups() {
@@ -9033,6 +9508,71 @@ fn check_late_proc_groups() {
         li += 1
     }
     pass("PASS native symlink_create/fifo_create (proc_run)")
+    // map_get_opt: the recoverable map_get, native-only
+    // (it postdates the seed, so no seed reference). A
+    // stored 0 is Some(0), a miss is None with no trap,
+    // and ? propagates the miss. The key expression runs
+    // exactly once.
+    native_probe("map-get-opt",
+        "let mut calls = 0\n"
+        + "fn key() -> string { calls += 1; return \"a\" }\n"
+        + "fn plus_one(m: map[string,int], k: string)"
+        + " -> Option[int] {\n"
+        + "    let v = map_get_opt(m, k)?\n"
+        + "    return Some(v + 1)\n"
+        + "}\n"
+        + "fn main() {\n"
+        + "    let mut m = map_new()\n"
+        + "    map_set(m, \"a\", 0)\n"
+        + "    map_set(m, \"neg\", -42)\n"
+        + "    map_set(m, \"\", 7)\n"
+        + "    print(match map_get_opt(m, \"a\")"
+        + " { Some(v) => v, None => -1 })\n"
+        + "    print(match map_get_opt(m, \"b\")"
+        + " { Some(v) => v, None => -1 })\n"
+        + "    print(match map_get_opt(m, \"neg\")"
+        + " { Some(v) => v, None => 1 })\n"
+        + "    print(match map_get_opt(m, \"\")"
+        + " { Some(v) => v, None => -1 })\n"
+        + "    print(match plus_one(m, \"neg\")"
+        + " { Some(v) => v, None => 99 })\n"
+        + "    print(match plus_one(m, \"zz\")"
+        + " { Some(v) => v, None => 99 })\n"
+        + "    print(match map_get_opt(m, key())"
+        + " { Some(v) => v, None => -1 })\n"
+        + "    print(calls)\n"
+        + "    map_remove(m, \"a\")\n"
+        + "    print(match map_get_opt(m, \"a\")"
+        + " { Some(v) => v, None => -7 })\n"
+        + "    print(12345)\n"
+        + "}\n", 0)
+    probe_out("map-get-opt",
+        "0\n-1\n-42\n7\n-41\n99\n0\n1\n-7\n12345\n")
+    probe_err("map-get-opt", "")
+    let opt_rejects = [
+        "fn main() { print(map_get_opt(1, \"k\")) }\n",
+        "fn main() { let m = map_new(); print(map_get_opt(m, 1)) }\n",
+        "fn main() { let m = map_new(); print(map_get_opt(m)) }\n",
+        "fn main() { let m = map_new(); print(map_get_opt(m, \"k\", 0)) }\n",
+        "fn map_get_opt(m: int) -> int { return m } fn main() { print(1) }\n",
+        "fn main() { let map_get_opt = 1; print(map_get_opt) }\n",
+        "fn main() { let m = map_new(); let x: int = map_get_opt(m, \"k\"); print(x) }\n"]
+    if len(opt_rejects) != 7 {
+        fail("FAIL native map_get_opt reject list truncated")
+    }
+    let mut oi = 0
+    while oi < len(opt_rejects) {
+        // The annotation case names the target type, not
+        // the builtin, in its diagnostic.
+        let mut needle = "map_get_opt"
+        if oi == 6 {
+            needle = "let annotation type mismatch"
+        }
+        late_reject("map-get-opt-reject-" + str(oi),
+            opt_rejects[oi], needle)
+        oi += 1
+    }
+    pass("PASS native map_get_opt (proc_run)")
     // Mutating builtins and index assignment through a
     // field chain, including the capture case: the
     // header is taken before the right side runs, so a
@@ -9815,13 +10355,13 @@ fn check_w14_early_groups() {
     }
     let dispatched = w14_quoted_names(slice(lower_src,
         dispatch_at, dispatch_end), "name == ")
-    if len(reserved) != 141 {
+    if len(reserved) != 142 {
         fail("FAIL native coverage reserved count "
-            + str(len(reserved)) + " want 141")
+            + str(len(reserved)) + " want 142")
     }
-    if len(dispatched) != 141 {
+    if len(dispatched) != 142 {
         fail("FAIL native coverage dispatched count "
-            + str(len(dispatched)) + " want 141")
+            + str(len(dispatched)) + " want 142")
     }
     for name in reserved {
         if!w14_name_in(dispatched, name) {
@@ -9835,7 +10375,7 @@ fn check_w14_early_groups() {
                 + name)
         }
     }
-    pass("PASS native builtin coverage: 141 of 141 reserved names dispatched (proc_run)")
+    pass("PASS native builtin coverage: 142 of 142 reserved names dispatched (proc_run)")
     // The final twelve reserved builtins,
     // differentially against the seed: trim sides, strip
     // affixes, split_once pair, lines, map_values,
@@ -10410,6 +10950,61 @@ fn check_w14_middle_groups() {
         "    print(shared.x)\n" +
         "}\n", 0, ["PATH=/none"])
     pass("PASS native stack parameters against stage0 reference (proc_run)")
+    // Direct argument staging: plain loads and literals
+    // among the first six arguments load straight into
+    // their registers after the other arguments run. The
+    // permutation, a global read before a later call that
+    // writes it, a local read across a later call, mixed
+    // kinds, a struct argument beside direct ones, and
+    // wide calls with direct register arguments must all
+    // agree with the stage0 reference.
+    diff_probe("callseq-direct",
+        "let mut g = 100\n" +
+        "struct P { x: int }\n" +
+        "fn pair(a: int, b: int) -> int {\n" +
+        "    if a > b { return a * 100 + b }\n" +
+        "    return a * 1000 + b\n" +
+        "}\n" +
+        "fn fwd(a: int, b: int) -> int { return pair(b, a) }\n" +
+        "fn mix(a: int, b: string, c: float, d: bool,\n" +
+        "       e: [int]) -> int {\n" +
+        "    if d { return a + len(b) + e[0] }\n" +
+        "    return a - len(b) - e[0]\n" +
+        "}\n" +
+        "fn bump() -> int { g += 1; return g }\n" +
+        "fn take_p(p: P, v: int, w: int) -> int {\n" +
+        "    if v > w { return p.x * 10000 + v * 100 + w }\n" +
+        "    return p.x * 10000 + v * 1000 + w\n" +
+        "}\n" +
+        "fn wide(a: int, b: int, c: int, d: int, e: int,\n" +
+        "        f: int, h: int, i: int) -> int {\n" +
+        "    if a > b { return a + b + c + d + e + f + h * 10 + i }\n" +
+        "    return b - a + c + d + e + f + i * 10 + h\n" +
+        "}\n" +
+        "fn with_defer(n: int) -> int {\n" +
+        "    defer print(\"defer ran\")\n" +
+        "    return pair(n, 3)\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let a = 3\n" +
+        "    let b = 9\n" +
+        "    print(fwd(a, b))\n" +
+        "    print(fwd(b, a))\n" +
+        "    let arr = [41, 2]\n" +
+        "    print(mix(a, \"hello\", 1.5, true, arr))\n" +
+        "    print(mix(b, \"hi\", 2.5, false, arr))\n" +
+        "    print(pair(g, bump()))\n" +
+        "    print(pair(bump(), g))\n" +
+        "    let mut x = 5\n" +
+        "    print(pair(x, bump()))\n" +
+        "    print(pair(a, pair(b, a)))\n" +
+        "    print(pair(g, pair(a, b)))\n" +
+        "    print(take_p(P(7), a, bump()))\n" +
+        "    print(wide(a, b, 1, 2, 3, 4, 5, 6))\n" +
+        "    print(wide(g, bump(), a, b, 1, 2, 3, 4))\n" +
+        "    print(with_defer(10))\n" +
+        "    print(pair(-5, 3000000000))\n" +
+        "}\n", 0, ["PATH=/none"])
     // A wrong kind past the sixth argument and a builtin
     // called with more than six arguments reject with
     // the checker's own diagnostic, exactly as the seed
@@ -11167,17 +11762,17 @@ fn main() {
     // Exact size, so a dropped case or group fails
     // here instead of shrinking the corpus. Bump when
     // adding cases.
-    if seed_reject_count != 623 {
+    if seed_reject_count != 626 {
         fail("FAIL seed_reject corpus size "
-            + str(seed_reject_count) + " want 623")
+            + str(seed_reject_count) + " want 626")
     }
     if subset_reject_count != 25 {
         fail("FAIL subset_reject corpus size "
             + str(subset_reject_count) + " want 25")
     }
-    if pass_count != 175 {
+    if pass_count != 181 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 175")
+            + " want 181")
     }
     print("PASS tests/native.ache shadow checks")
 }

@@ -25,7 +25,13 @@ written out. A `let` may carry a type annotation
 (`let x: int = 41`); it must match the initializer exactly,
 it never converts. Declared struct and enum names annotate
 the same way (`let p: Point = Point(1, 2)`), and a different
-struct or enum is a mismatch.
+struct or enum is a mismatch. The names `byte` and `bytes` are
+reserved type names but not types yet: no struct, enum, trait,
+generic, or module alias may take them, and writing one in type
+position is an error naming today's spelling. Binary data is an
+`[int]` whose values are bytes (0..255); see `to_bytes` below.
+Ordinary variables and functions may still be called `byte` or
+`bytes`, exactly as they may be called `int`.
 
 ```ache
 fn main() {
@@ -104,7 +110,14 @@ ache is here
 String literals support exactly the escapes `\n`, `\t`, `\r`,
 `\\`, and `\"`; there are no char literals. Lengths and
 `slice`/`byte_at` indices are bytes, not characters, so they
-can split a multi-byte UTF-8 sequence.
+can split a multi-byte UTF-8 sequence. A string is a NUL-free
+byte string, not guaranteed valid UTF-8: `chr(200)` and
+`from_bytes([255])` produce invalid bytes without trapping
+(only NUL is excluded -- `chr(0)` and a 0 in `from_bytes`
+trap). Code that needs real text validates and cuts with the
+`text_utf8_*` functions in `std/text.ache` or the `enc_utf8_*`
+functions in `std/encoding.ache`; raw bytes with NULs belong
+in `[int]` byte arrays (`to_bytes`/`read_bytes`/`write_bytes`).
 
 Building a long string with `s += chunk` in a loop copies the
 whole string every time. Use the builder in `std/builder.ache`
@@ -159,8 +172,8 @@ sum ok
 Recursion is fine. A function whose return type is declared
 must return on every path; the checker enforces that. Keep a
 return value on the same line as `return`: a bare `return`
-followed by an expression on the next line returns that
-expression.
+in a function with a declared return type is an error, even
+with an expression on the next line.
 
 ## Arrays
 
@@ -204,15 +217,35 @@ A bare `[]` is an int array, but at a typed boundary
 (annotation, argument, return, field, payload) it fits any of
 the four array types, so `let mut xs: [string] = []` is an
 empty string array.
-Iterating an array fixes the length at loop entry (pushing
-inside does not extend the loop), but element writes are seen
-by later iterations.
+Iterating an array walks a snapshot taken at loop entry:
+pushing inside does not extend the loop, and element writes
+are not seen by later iterations (they still land in the
+array itself).
 
 Arrays are reference-like: binding another name to an array
 aliases the same storage, so a `push` through one name is
-visible through the other. Mutating builtins (`push`, `pop`,
-`insert`, `remove_at`, `clear`, `truncate`, `swap`, `sort`,
-`sort_strings`, `reverse`) require a mutable binding.
+visible through the other; assignment, argument passing,
+returns, struct fields, and enum payloads all share the
+storage the same way, and rebinding one name never touches
+the other. There is no copy-on-write. Mutating builtins
+(`push`, `pop`, `insert`, `remove_at`, `clear`, `truncate`,
+`swap`, `sort`, `sort_strings`, `reverse`) and element
+assignment require a mutable binding.
+
+An immutable binding is a view, not a snapshot: it cannot
+mutate, but it observes every later write made through a
+mutable alias. A mutable binding may only receive storage
+that does not alias an immutable value -- a fresh literal, a
+fresh-container builtin (`split`, `slice`, `map_keys`,
+`map_new`, `copy`, and their kin), or an alias of an already
+mutable binding. Binding a mutable alias of an immutable
+array, a parameter (parameters are immutable views), a field
+extraction, or a match binder is rejected; `copy(xs)` is the
+way to get an independent, mutable array. A user function's
+return value counts as possibly aliasing a parameter or a
+global, so it cannot be bound mutably even when the callee
+returns a fresh literal: bind it immutably, or bind
+`copy(...)` of it.
 
 ## Maps
 
@@ -244,14 +277,38 @@ blood
 ```
 
 `map_keys` returns the keys sorted. `map_get` on a missing key
-traps (`key not found: <key>`, exit code 1); test with
-`map_has` first when a key may be absent.
+traps (`key not found: <key>`, exit code 1). When a key may be
+absent, `map_get_opt(m, key) -> Option[int]` is the recoverable
+form: `Some(value)` on a hit (a stored 0 is `Some(0)`), `None`
+on a miss, never a trap, in one probe. `map_get_or(m, key,
+fallback)` returns the fallback on a miss instead, and
+`map_has` tests presence without reading the value.
+
+Maps follow the same aliasing rules as arrays: binding,
+assignment, parameters, and returns share the one map, an
+immutable name observes later `map_set` writes but cannot
+make them, a mutable alias of an immutable map is rejected,
+and `copy(m)` is an independent map. Values are `int`, so
+there is no nested container inside a map value to share.
+`map_keys` and `map_values` return fresh snapshot arrays
+that may be bound mutably; mutating them does not touch the
+map, and later map writes do not extend them.
 
 ## Structs
 
 Structs are plain records with typed fields, constructed
 positionally. They have value semantics: assignment and
-argument passing copy.
+argument passing copy. The copy is shallow: scalar fields
+become independent, but an array or map field still aliases
+the same container, so `push` or `map_set` through the copy's
+field is visible through the original (replacing the field
+itself, `q.xs = [9]`, is not). Extracting a container field
+gives an immutable view that cannot be bound mutably, and a
+mutable struct may not be built from or assigned from a
+container that aliases an immutable value; a struct returned
+from a user function likewise cannot be bound mutably when
+it holds a container. To detach a copied struct's
+containers, copy the fields too: `q.xs = copy(q.xs)`.
 
 ```ache
 struct Point {
@@ -368,7 +425,7 @@ ache
 
 ## Builtins
 
-There are 141 builtin functions. Their names are reserved: you
+There are 142 builtin functions. Their names are reserved: you
 cannot declare a function, variable, field, or variant with one
 of these names. Signatures below use `[int]` and `[string]` for
 the two array types and `map[string,int]` for the string-to-int
@@ -438,6 +495,8 @@ Maps:
 
 - `map_new() -> map[string,int]`, `map_set(m, key, v: int)`,
   `map_get(m, key) -> int`,
+  `map_get_opt(m, key) -> Option[int]` -- `Some(value)` or
+  `None`, never traps,
   `map_get_or(m, key, fallback: int) -> int`,
   `map_has(m, key) -> bool`, `map_remove(m, key) -> bool`,
   `map_len(m) -> int`, `map_keys(m) -> [string]`,
@@ -766,7 +825,17 @@ limits in detail; the short version:
   `pad_right` and `count` builtins: `text_pad_center`,
   `text_wrap`, `text_title`, `text_dedupe_lines` and
   `text_count_overlapping`, all stateless string-to-string.
-  Widths are bytes, not columns.
+  Widths are bytes, not columns. Its `text_utf8_*` functions
+  are the strict UTF-8 layer over the byte string:
+  `text_utf8_valid`, `text_utf8_count` (-1 when invalid),
+  `text_utf8_boundary`, `text_utf8_slice` by codepoint index,
+  `text_utf8_byte_slice` by byte index without splitting a
+  sequence, and `text_utf8_truncate` to a byte budget; the
+  cutting functions trap on invalid UTF-8, so valid input
+  always yields valid output. `text_parse_int_opt` returns a
+  `TextIntOpt {ok, value}`: the recoverable parse that, unlike
+  `parse_int_or`, distinguishes failure from a valid parse of
+  the fallback value.
 - `std/time.ache` -- civil dates, ISO 8601 and durations beside
   the `now_ms` builtin: proleptic Gregorian years 1..9999, epoch
   microseconds, UTC only, weekday Monday 0, `time_parse_iso`
@@ -854,7 +923,8 @@ limits in detail; the short version:
   resolution, netloc accessors (`url_hostname`, `url_port`,
   `url_username`), `url_quote` / `url_unquote` with per-component
   safe sets, and ordered query accessors (`url_query_get`,
-  `url_query_set`). Stateless, errors as values. Semantics follow
+  `url_query_set`, and `url_query_pairs` for a linear walk of
+  a whole query; per-index accessors rescan each call). Stateless, errors as values. Semantics follow
   Python's `urllib.parse`, quirks included; the deliberate
   divergences are strict percent-decoding (a bare `%` is an
   error), query blanks kept, and an invalid port reported as -2
@@ -865,7 +935,9 @@ limits in detail; the short version:
   bodies and message building: `http_parse_request` /
   `http_parse_response` into an `HttpHead` struct with the
   headers as one normalized block, `http_header_get` /
-  `http_header_set` accessors and editors, `http_framing` /
+  `http_header_set` accessors and editors, `http_header_pairs`
+  for a linear walk of a whole block (per-index accessors
+  rescan each call), `http_framing` /
   `http_content_length` / `http_keep_alive` body framing,
   `http_decode_chunked` / `http_encode_chunked`,
   `http_build_request` / `http_build_response`,
@@ -1251,6 +1323,11 @@ builder: nothing is ever freed).
   only (no nested or struct-element arrays). Maps are
   string-to-int only. Enum variants take at most one payload,
   which may be a scalar or a scalar-element array.
+  `Option[T]` and `Result[T,E]` payloads are likewise scalars
+  or scalar-element arrays (`Result[[int],string]`); nested
+  `Option`, struct, and map payloads are refused, and an
+  `Option`/`Result` cannot be a struct field or an enum
+  payload.
 - Nothing is freed except by `arena_reset`: strings, arrays,
   and arena contents otherwise live until the process exits.
   Long-running loops that allocate grow memory unless they

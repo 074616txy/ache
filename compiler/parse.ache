@@ -2146,7 +2146,7 @@ fn mod_alias_reserved(alias: string) -> bool {
     let names = ["map", "Option", "Result", "Ok", "Err", "Some",
                  "None", "void", "never", "array", "int", "float",
                  "bool", "string", "main", "pub", "chan", "select",
-                 "Future"]
+                 "Future", "byte", "bytes"]
     for n in names {
         if n == alias { return true }
     }

@@ -422,6 +422,20 @@ fn check_init_depth() {
     pass("PASS init_depth limit sync")
 }
 
+// The LSP hover table is a fourth copy of the builtin name
+// set; pin it to the same list so a new builtin cannot land
+// without hover text (send/recv/close were missing). The
+// extraction keeps only quoted identifiers, which in that
+// table are exactly the keys: signatures and descriptions
+// all contain spaces or punctuation.
+fn check_lsp_builtins(builtins: [string]) {
+    let names = extract_names("tools/ache-lsp",
+        "BUILTINS = {", true)
+    check_same("builtin names drift", "check", builtins,
+        "ache-lsp", names)
+    pass("PASS lsp builtins sync")
+}
+
 fn check_documented(builtins: [string]) {
     let docs = read_rel("docs/language.md")
     for name in builtins {
@@ -695,8 +709,8 @@ fn accept_one(label: string, src: string, want: string) {
 fn check_examples() {
     let names = ["hello", "fib", "arrays", "structs",
         "maps", "globals", "strings", "enums", "match",
-        "types"]
-    if len(names) != 10 {
+        "types", "defer"]
+    if len(names) != 11 {
         fail("FAIL examples list truncated")
     }
     for name in names {
@@ -708,6 +722,62 @@ fn check_examples() {
         != "ache io works" {
         fail("FAIL io example scratch file")
     }
+    // The modules example is a directory entry, not
+    // examples/<name>.ache; build and run it against its
+    // golden the same way.
+    let mod_bin = scratch_path("ex-modules")
+    expect_seed("build examples/modules",
+        ["build", "examples/modules/main.ache", "-o", mod_bin],
+        "build-modules.log", 0)
+    let mod_out = scratch_path("ex-modules.out")
+    expect_child("run examples/modules", [mod_bin], mod_out,
+        root, 0)
+    expect_file_eq("examples/modules output", mod_out,
+        "tests/modules.expected")
+    // Every tests/*.expected golden is accounted for: either
+    // run above, or listed here as check-only because the
+    // example is outside the native build subset today
+    // (ache build rejects it with a native subset:
+    // diagnostic). A new golden that nobody runs, or a
+    // pending example that starts building, fails here
+    // instead of silently rotting.
+    let pending = ["async", "channels", "generics", "interp",
+        "lambdas", "patterns", "traits"]
+    let mut goldens = split("", ",")
+    for entry in list_dir(join_path("tests")) {
+        if ends_with(entry, ".expected") {
+            push(goldens,
+                slice(entry, 0, len(entry) - len(".expected")))
+        }
+    }
+    sort_strings(goldens)
+    let mut accounted = split("", ",")
+    for name in names {
+        push(accounted, name)
+    }
+    push(accounted, "io")
+    push(accounted, "modules")
+    for name in pending {
+        push(accounted, name)
+        // Pin the reason: still outside the native subset.
+        let bin = scratch_path("ex-pending-" + name)
+        let rc = seed_run("build pending examples/" + name,
+            ["build", "examples/" + name + ".ache", "-o", bin],
+            "build-pending-" + name + ".log")
+        if rc == 0 {
+            fail("FAIL pending example now builds: " + name
+                + " (move it to the runnable list)")
+        }
+        if!contains(read_file(scratch_path(
+                "build-pending-" + name + ".log.err")),
+                "native subset:") {
+            fail("FAIL pending example rejected for a new "
+                + "reason: " + name)
+        }
+    }
+    sort_strings(accounted)
+    check_same("example goldens", "tests/*.expected", goldens,
+        "runnable+pending", accounted)
     pass("PASS examples build and run (proc_run)")
 }
 
@@ -813,9 +883,9 @@ fn check_reject_corpus() {
     // Exact size, so a dropped reject_cases group or
     // case fails here instead of shrinking the corpus.
     // Bump when adding cases.
-    if len(reject_labels) != 409 {
+    if len(reject_labels) != 413 {
         fail("FAIL reject corpus size "
-            + str(len(reject_labels)) + " want 409")
+            + str(len(reject_labels)) + " want 413")
     }
     let mut i = 0
     while i < len(reject_labels) {
@@ -1588,6 +1658,14 @@ fn reject_cases_5() {
         "enum E { V([int]), N } fn main() { let e = E.V([1]); let mut xs = match e { E.V(ys) => ys, E.N => [0] } push(xs, 2) }", true)
     add_reject("mutable alias call assignment",
         "fn make() -> [int] { return [1] } fn main() { let mut xs = [0]; xs = make(); push(xs, 2) }", true)
+    add_reject("mutable alias await result",
+        "let G = [1]; async fn make() -> [int] { return G } fn main() { let mut xs = await make(); push(xs, 2) }", true)
+    add_reject("mutable alias await assignment",
+        "let G = [1]; async fn make() -> [int] { return G } fn main() { let mut xs = [0]; xs = await make(); push(xs, 2) }", true)
+    add_reject("mutable alias await struct result",
+        "struct Bag { xs: [int] } let G = [1]; async fn make() -> Bag { return Bag(G) } fn main() { let mut b = await make(); push(b.xs, 2) }", true)
+    add_reject("mutable alias await map result",
+        "let G = map_new(); async fn make() -> map[string,int] { return G } fn main() { let mut m = await make(); map_set(m, \"k\", 1) }", true)
     add_reject("contains int array string value",
         "fn main() { let xs = [1, 2]; print(contains(xs, \"a\")) }", true)
     add_reject("index_of string array int value",
@@ -1920,7 +1998,7 @@ fn check_diff_type_names() {
         "error 7:18: return type mismatch in 'return'",
         "error 8:7: assignment type mismatch with '='",
         "error 7:28: comparing different enum types with '=='",
-        "error 7:21: match arms have different types in 'B'"]
+        "error 7:48: match arms have different types in 'B'"]
     if len(tails) != len(wants) {
         fail("FAIL type-name corpus length drift")
     }
@@ -1967,7 +2045,8 @@ fn check_diff_defined_names() {
         "fn main() { let x = 1\n print(x.y) }\n",
         "fn main() { let xs = [1]\n"
             + " print(match xs { _ => 1 }) }\n",
-        "fn main() { let m = map_new()\n print(!m) }\n"]
+        "fn main() { let m = map_new()\n print(!m) }\n",
+        "fn side() { print(1) } fn main() { print(!side()) }\n"]
     let wants = [
         "error 1:21: builtin is not a value: 'len'",
         "error 2:21: struct is not a value: 'P'",
@@ -1988,7 +2067,8 @@ fn check_diff_defined_names() {
         "error 2:10: array index must be int 'string'",
         "error 2:10: field access on non-struct value: 'int'",
         "error 2:8: cannot match on this type: '[int]'",
-        "error 2:8: ! needs a bool operand, not 'map[string,int]'"]
+        "error 2:8: ! needs a bool operand, not 'map[string,int]'",
+        "error 1:42: ! needs a bool operand, not 'void'"]
     let mut i = 0
     while i < len(sources) {
         expect_check_diag("defined-name diagnostic "
@@ -3700,9 +3780,9 @@ fn check_diff_named_types() {
     expect_rc("option-bad 7", 1,
         check_emit_diff_source("option-bad 7", "fn main() { let x: Option[int] = None(1) print(0) }\n"))
     expect_rc("option-bad 8", 1,
-        check_emit_diff_source("option-bad 8", "fn main() { let x = Some([1]) print(0) }\n"))
+        check_emit_diff_source("option-bad 8", "fn main() { let x: Option[Option[int]] = None print(0) }\n"))
     expect_rc("option-bad 9", 1,
-        check_emit_diff_source("option-bad 9", "fn main() { let x: Option[[int]] = None print(0) }\n"))
+        check_emit_diff_source("option-bad 9", "fn main() { let x: Option[map[string,int]] = None print(0) }\n"))
     expect_rc("option-bad 10", 1,
         check_emit_diff_source("option-bad 10", "fn f() -> Result[int] { return Ok(1) } fn main() { print(0) }\n"))
     expect_rc("option-bad 11", 1,
@@ -4074,8 +4154,25 @@ fn check_diff_generics() {
             check_emit_diff_source(label, bad[i]))
         i += 1
     }
-    diag_golden("generics", "5:15",
+    diag_golden("generics", "5:11",
         "fn same[T](x: T, y: T) -> T {\n    return x\n}\nfn main() {\n    print(same(1, \"s\"))\n}\n")
+    // First instantiation must not leave the diagnostic
+    // context on the generic definition: the mismatch
+    // reports at the call, not at the return type.
+    diag_golden("generics-explicit", "5:11",
+        "fn id[T](x: T) -> T {\n    return x\n}\nfn main() {\n    print(id[int](\"s\"))\n}\n")
+    // An explicit type argument naming nothing is an
+    // unknown type at the argument, not a non-scalar
+    // type and not a trait-bound failure; a known
+    // struct argument keeps the scalar report.
+    diag_golden("generics-unknown-arg", "5:14",
+        "fn id[T](x: T) -> T {\n    return x\n}\nfn main() {\n    print(id[Nope](2))\n}\n")
+    diag_golden("generics-unknown-bound-arg", "8:16",
+        "trait Show {\n    fn show(self: Self) -> string\n}\nfn show[T: Show](x: T) -> string {\n    return x.show()\n}\nfn main() {\n    print(show[Nope](42))\n}\n")
+    diag_golden("generics-unknown-decl-arg", "5:16",
+        "struct Box[T] {\n    v: T\n}\nfn main() {\n    let b: Box[Nope] = Box(1)\n}\n")
+    diag_golden("generics-known-nonscalar-arg", "8:11",
+        "struct P {\n    x: int\n}\nfn id[T](x: T) -> T {\n    return x\n}\nfn main() {\n    print(id[P](2))\n}\n")
     let nonscalar = [
         "struct P { x: int } struct Box[T] { v: T } fn main() { let b = Box(P(1)); print(b.v.x) }\n",
         "struct Box[T] { v: T } fn main() { let b = Box([1, 2]); print(len(b.v)) }\n",
@@ -4263,6 +4360,15 @@ fn check_diff_patterns() {
         check_emit_diff_source("patterns-bad 13", "fn main() { print(match Some(1) { Some(Some(v)) => v, Some(_) => 1, None => 2 }) }\n"))
     expect_rc("patterns-bad 14", 1,
         check_emit_diff_source("patterns-bad 14", "fn main() { print(match Some(1) { Some(1 | 1) => 0, Some(_) => 1, None => 2 }) }\n"))
+    // A non-variant enum pattern names the pattern
+    // head, and a non-scalar array element names its
+    // own type; mixed scalars keep the old wording.
+    diag_golden("match-nonvariant-pattern", "8:9",
+        "enum Shape {\n    Circle(float),\n    Square\n}\nfn main() -> int {\n    let s = Shape.Square\n    print(match s {\n        Circle(r) => r,\n        Shape.Square => 0.0\n    })\n    return 0\n}\n")
+    diag_golden("array-nonscalar-element", "2:15",
+        "fn main() -> int {\n    let xs = [[1], [2]]\n    return 0\n}\n")
+    diag_golden("array-mixed-elements", "2:18",
+        "fn main() -> int {\n    let xs = [1, \"a\"]\n    return 0\n}\n")
     pass("PASS check_diff/emit_diff patterns corpus (proc_run)")
 }
 fn check_diff_named_defer() {
@@ -4595,8 +4701,24 @@ fn check_diag_golden() {
         "enum Shape {\n    Circle(float),\n    Square(float),\n    Point\n}\nfn area(s: Shape) -> float {\n    return match s {\n        Shape.Circle(r) => 3.0 * r * r,\n        Shape.Point => 0.0\n    }\n}\nfn main() {\n}\n")
     diag_golden("duparm", "8:15",
         "enum Shape {\n    Circle(float),\n    Point\n}\nfn area(s: Shape) -> float {\n    return match s {\n        Shape.Circle(r) => 1.0,\n        Shape.Circle(r) => 2.0,\n        Shape.Point => 0.0\n    }\n}\nfn main() {\n}\n")
-    diag_golden("armtype", "2:12",
+    diag_golden("armtype", "4:14",
         "fn grade(score: int) -> string {\n    return match score {\n        100 => \"perfect\",\n        _ => 42\n    }\n}\nfn main() {\n    print(grade(100))\n}\n")
+    diag_golden("captureassign", "4:9",
+        "fn main() {\n    let mut n = 0\n    let f = |x: int| -> int {\n        n = x\n        return n\n    }\n    print(f(1))\n}\n")
+    diag_golden("baregeneric", "5:12",
+        "struct Box[T] {\n    v: T\n}\nfn main() {\n    let b: Box = Box(1)\n    print(b.v)\n}\n")
+    diag_golden("cannotinfer", "2:9",
+        "fn main() {\n    let o = None\n    print(1)\n}\n")
+    diag_golden("cannotinferglobal", "1:5",
+        "let g = None\nfn main() {\n    print(1)\n}\n")
+    diag_golden("selectduptimeout", "10:9",
+        "fn main() {\n    let c = chan[int](1)\n    select {\n        recv(c) => {\n            print(1)\n        }\n        timeout(5) => {\n            print(2)\n        }\n        timeout(6) => {\n            print(3)\n        }\n    }\n}\n")
+    diag_golden("selectonlydefault", "2:5",
+        "fn main() {\n    select {\n        default => {\n            print(1)\n        }\n    }\n}\n")
+    diag_golden("implparamtype", "8:31",
+        "trait Area {\n    fn scaled(self: Self, k: int) -> int\n}\nstruct Point {\n    x: int\n}\nimpl Area for Point {\n    fn scaled(self: Point, k: string) -> bool {\n        return true\n    }\n}\nfn main() {\n    print(1)\n}\n")
+    diag_golden("implparamcount", "12:8",
+        "trait Area {\n    fn area(self: Self) -> int\n    fn scaled(self: Self, k: int) -> int\n}\nstruct Point {\n    x: int\n}\nimpl Area for Point {\n    fn area(self: Point) -> int {\n        return self.x\n    }\n    fn scaled(self: Point) -> string {\n        return \"s\"\n    }\n}\nfn main() {\n    print(1)\n}\n")
     diag_golden("break", "2:5",
         "fn main() {\n    break\n}\n")
     diag_golden("continue", "2:5",
@@ -4691,7 +4813,7 @@ fn check_diag_golden() {
         "fn main() {\n    let x: string = []\n    print(len(x))\n}\n")
     diag_golden("annotemptyglobal", "1:8",
         "let g: int = []\nfn main() {\n    print(g)\n}\n")
-    diag_golden("traits", "5:15",
+    diag_golden("traits", "5:11",
         "trait Area { fn area(self: Self) -> int }\nstruct Other { x: int }\nfn show[T: Area](v: T) -> int { return v.area() }\nfn main() {\n    print(show(Other(1)))\n}\n")
     diag_golden("defer", "1:21",
         "fn main() { defer { return } }\n")
@@ -4724,6 +4846,16 @@ fn check_diag_golden() {
         "enum E { V([string]), N }\nfn main() { let e = E.V([1]); print(0) }\n")
     diag_golden("arrmain", "1:4",
         "fn main() -> [int] { return [1] }\n")
+    diag_golden("arrelemcall", "3:18",
+        "fn word() -> string { return \"x\" }\nfn main() {\n    let xs = [1, word()]\n    print(len(xs))\n}\n")
+    diag_golden("arrelemfield", "4:18",
+        "struct P { name: string }\nfn main() {\n    let p = P(\"x\")\n    let xs = [1, p.name]\n    print(len(xs))\n}\n")
+    diag_golden("arenamark", "3:13",
+        "fn main() {\n    if true {\n        let m = arena_mark()\n        print(1)\n    }\n}\n")
+    diag_golden("arenaresetinner", "2:9",
+        "fn main() {\n    let m = arena_mark()\n    if true {\n        arena_reset(m)\n    }\n    print(1)\n}\n")
+    diag_golden("futurevoid", "6:11",
+        "async fn side() {\n}\n\nfn main() {\n    let f = spawn side()\n    print(!f)\n}\n")
     pass("PASS diag golden corpus (proc_run)")
 }
 
@@ -5020,8 +5152,8 @@ fn check_diff_late_drivers() {
     let names = ["text", "time", "path", "hash", "crypto",
         "regex", "collections", "encoding", "math", "fs",
         "url", "http"]
-    let main_lens = [569, 1974, 446, 1102, 2677, 1358,
-        22067, 3060, 1913, 3289, 3473, 5383]
+    let main_lens = [1476, 1974, 446, 1102, 2677, 1358,
+        22067, 3060, 1913, 3289, 3985, 5366]
     if len(names) != len(main_lens) {
         fail("FAIL late driver corpus length drift")
     }
@@ -6167,7 +6299,7 @@ fn check_emit_named_drivers() {
         read_rel("std/test.ache") + "\nfn main() -> int {\n    assert_true(true)\n    test_begin(\"broken\")\n    assert_eq_int(5, 2 + 2)\n    assert_eq_str(\"a\\nb\", \"a\\\"b\")\n    assert_eq_bool(true, false)\n    assert_near_float(1.0, 1.5, 0.1)\n    assert_near_float(1.0, 1.0, -0.5)\n    assert_near_float(1.0, 1000000.0, 1.0 / 0.0)\n    assert_eq_float(0.0 / 0.0, 0.0 / 0.0)\n    test_end()\n    test_end()\n    test_begin(\"empty\")\n    test_end()\n    test_begin(\"after\")\n    assert_true(true)\n    return test_summary()\n}\n",
         read_rel("std/test.ache") + read_rel("examples/testing.ache"),
         read_rel("std/args.ache") + "\nfn main() -> int {\n    args_prog(\"demo\", \"demo program\")\n    args_set_version(\"demo 1.0\")\n    args_counter(\"verbose\", \"v\", \"more output\")\n    args_flag(\"quiet\", \"q\", \"less output\")\n    args_string(\"output\", \"o\", \"\", \"write to FILE\")\n    args_int(\"count\", \"n\", 1, \"repeat count\")\n    args_float(\"ratio\", \"\", 0.5, \"scale ratio\")\n    args_list(\"tag\", \"\", \"add a tag\")\n    args_rest(\"files\", \"input files\")\n    let rc = args_parse()\n    if rc == 1 { print(\"HELP\"); return 0 }\n    if rc == 3 { print(\"VERSION\"); return 0 }\n    if rc != 0 {\n        print(\"ERR \" + str(args_error_kind()) + \" \" + args_error())\n        return 2\n    }\n    print(\"verbose=\" + str(args_get_count(\"verbose\")))\n    if args_get_flag(\"quiet\") {\n        print(\"quiet=1\")\n    } else {\n        print(\"quiet=0\")\n    }\n    if args_present(\"output\") {\n        print(\"output=[\" + args_get_string(\"output\") + \"]\")\n    } else {\n        print(\"output=-\")\n    }\n    print(\"count=\" + str(args_get_int(\"count\")))\n    print(\"ratio=\" + str_float(args_get_float(\"ratio\")))\n    let mut i = 0\n    while i < args_list_count(\"tag\") {\n        print(\"tag=[\" + args_list_get(\"tag\", i) + \"]\")\n        i += 1\n    }\n    i = 0\n    while i < args_rest_count() {\n        print(\"file=[\" + args_rest_get(i) + \"]\")\n        i += 1\n    }\n    return 0\n}\n",
-        read_rel("std/text.ache") + "\nfn main() -> int {\n    let mode = arg(1)\n    let input = read_stdin()\n    if mode == \"center\" {\n        print(text_pad_center(input, parse_int(arg(2)), arg(3)))\n        return 0\n    }\n    if mode == \"wrap\" {\n        print(text_wrap(input, parse_int(arg(2))))\n        return 0\n    }\n    if mode == \"title\" {\n        print(text_title(input))\n        return 0\n    }\n    if mode == \"dedupe\" {\n        print(text_dedupe_lines(input))\n        return 0\n    }\n    if mode == \"count\" {\n        print(text_count_overlapping(input, arg(2)))\n        return 0\n    }\n    return 2\n}\n",
+        read_rel("std/text.ache") + "\nfn main() -> int {\n    let mode = arg(1)\n    let input = read_stdin()\n    if mode == \"center\" {\n        print(text_pad_center(input, parse_int(arg(2)), arg(3)))\n        return 0\n    }\n    if mode == \"wrap\" {\n        print(text_wrap(input, parse_int(arg(2))))\n        return 0\n    }\n    if mode == \"title\" {\n        print(text_title(input))\n        return 0\n    }\n    if mode == \"dedupe\" {\n        print(text_dedupe_lines(input))\n        return 0\n    }\n    if mode == \"count\" {\n        print(text_count_overlapping(input, arg(2)))\n        return 0\n    }\n    if mode == \"parse_int_opt\" {\n        let r = text_parse_int_opt(input)\n        if r.ok {\n            print(\"ok \" + str(r.value))\n        } else {\n            print(\"err\")\n        }\n        return 0\n    }\n    return 2\n}\n",
         read_rel("std/time.ache") + "\nfn bool_int(b: bool) -> int {\n    if b {\n        return 1\n    }\n    return 0\n}\n\nfn main() -> int {\n    let mode = arg(1)\n    if mode == \"civil\" {\n        let y = parse_int(arg(2))\n        let m = parse_int(arg(3))\n        let d = parse_int(arg(4))\n        let days = time_days_from_civil(y, m, d)\n        print(str(days) + \" \" + str(time_weekday(y, m, d)) + \" \" +\n              str(time_day_of_year(y, m, d)) + \" \" +\n              str(time_iso_year_from_days(days)) + \" \" +\n              str(time_iso_week_from_days(days)) + \" \" +\n              str(bool_int(time_is_leap(y))) + \" \" +\n              str(time_days_in_month(y, m)) + \" \" +\n              time_format_date(y, m, d))\n        return 0\n    }\n    if mode == \"days\" {\n        let z = parse_int(arg(2))\n        let c = time_civil_from_days(z)\n        print(time_format_date(c.year, c.month, c.day) + \" \" +\n              str(time_weekday_from_days(z)))\n        return 0\n    }\n    if mode == \"epoch\" {\n        let micros = parse_int(arg(2))\n        print(\"[\" + time_format_iso(micros) + \"]\")\n        return 0\n    }\n    if mode == \"parse\" {\n        let p = time_parse_iso(arg(2))\n        if p.ok {\n            print(\"ok \" + str(p.micros) + \" \" +\n                  str(p.offset_minutes) + \" \" + str(bool_int(p.has_offset)) +\n                  \" [\" + time_format_iso(p.micros) + \"]\")\n        } else {\n            print(\"err \" + str(p.error_offset) + \" \" + p.error_message)\n        }\n        return 0\n    }\n    if mode == \"duration\" {\n        let secs = parse_int(arg(2))\n        print(time_format_duration(secs) + \" \" +\n              time_format_duration_clock(secs))\n        return 0\n    }\n    if mode == \"duration_ms\" {\n        print(time_format_duration_ms(parse_int(arg(2))))\n        return 0\n    }\n    if mode == \"valid\" {\n        print(time_is_valid_date(parse_int(arg(2)),\n                                 parse_int(arg(3)),\n                                 parse_int(arg(4))))\n        return 0\n    }\n    return 2\n}\n",
         read_rel("std/path.ache") + "\nfn main() -> int {\n    let mode = arg(1)\n    if mode == \"norm\" {\n        print(\"[\" + path_normalize(arg(2)) + \"]\")\n        return 0\n    }\n    if mode == \"rel\" {\n        print(\"[\" + path_relative(arg(2), arg(3)) + \"]\")\n        return 0\n    }\n    if mode == \"abs\" {\n        print(path_is_absolute(arg(2)))\n        return 0\n    }\n    if mode == \"ext\" {\n        print(\"[\" + path_with_ext(arg(2), arg(3)) + \"]\")\n        return 0\n    }\n    return 2\n}\n",
         read_rel("std/hash.ache") + "\nfn main() -> int {\n    let mode = arg(1)\n    let s = read_stdin()\n    if mode == \"sha256\" {\n        print(hash_sha256(s))\n        return 0\n    }\n    if mode == \"sha1\" {\n        print(hash_sha1(s))\n        return 0\n    }\n    if mode == \"crc32\" {\n        print(hash_crc32(s))\n        return 0\n    }\n    if mode == \"fnv\" {\n        print(str(hash_fnv1_32(s)) + \" \" + str(hash_fnv1a_32(s)) +\n              \" \" + str(hash_fnv1_64(s)) + \" \" +\n              str(hash_fnv1a_64(s)))\n        return 0\n    }\n    if mode == \"hexenc\" {\n        print(\"[\" + hash_hex_encode(s) + \"]\")\n        return 0\n    }\n    if mode == \"hexdec\" {\n        print(\"[\" + hash_hex_decode(s) + \"]\")\n        return 0\n    }\n    if mode == \"b64enc\" {\n        print(\"[\" + hash_base64_encode(s) + \"]\")\n        return 0\n    }\n    if mode == \"b64dec\" {\n        print(\"[\" + hash_base64_decode(s) + \"]\")\n        return 0\n    }\n    if mode == \"b64uenc\" {\n        print(\"[\" + hash_base64url_encode(s) + \"]\")\n        return 0\n    }\n    if mode == \"b64udec\" {\n        print(\"[\" + hash_base64url_decode(s) + \"]\")\n        return 0\n    }\n    return 2\n}\n",
@@ -6287,11 +6419,11 @@ fn check_proc_corpus() {
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
-    if check_diff_count != 836
+    if check_diff_count != 837
     || emit_diff_count != 708 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 836/708")
+            + str(emit_diff_count) + " want 837/708")
     }
 }
 
@@ -6332,12 +6464,13 @@ fn main() {
     check_reserved_type_names()
     check_init_depth()
     check_documented(builtins)
+    check_lsp_builtins(builtins)
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 52 {
+    if pass_count != 53 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 52")
+            + " want 53")
     }
     print("PASS tests/run.ache shadow checks")
 }

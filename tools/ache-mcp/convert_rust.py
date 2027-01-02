@@ -41,7 +41,7 @@ RESERVED = {
     "arg_count", "is_nan", "is_inf", "is_finite", "count",
     "pad_left", "pad_right", "trim_chars",
 }
-RESERVED |= {"read_file", "write_file", "map_remove", "index_of_from", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "map_get_or", "to_int", "to_float", "parse_int_or", "parse_float_or", "round", "trunc", "strip_prefix", "strip_suffix", "split_once", "rsplit_once", "trim_start", "trim_end", "lines", "env_get", "env_has", "env_set", "env_unset", "cwd", "chdir", "pid", "append_file", "read_line", "read_stdin", "write_bytes", "make_executable", "now_ms", "monotonic_ms", "sleep_ms", "gcd", "lcm", "clamp", "signum", "pow_int", "capitalize", "is_alnum", "list_dir", "path_join", "path_dir", "path_base", "path_ext", "path_stem", "to_bytes", "from_bytes", "file_exists", "is_dir", "is_file", "file_size", "file_readable", "mkdir", "mkdir_all", "remove_file", "rename_file", "copy_file", "copy", "map_values", "read_bytes", "random_bytes", "remove_dir", "arena_mark", "arena_reset", "arena_promote", "file_mode", "is_symlink", "set_file_mode", "umask_set", "proc_run", "send", "recv", "close", "map", "Option", "Result", "Ok", "Err", "void", "never", "array", "and", "or", "not", "rlimit_get", "rlimit_set", "peak_rss_bytes", "cpu_time_ms", "symlink_create", "fifo_create"}
+RESERVED |= {"read_file", "write_file", "map_remove", "index_of_from", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "map_get_or", "to_int", "to_float", "parse_int_or", "parse_float_or", "round", "trunc", "strip_prefix", "strip_suffix", "split_once", "rsplit_once", "trim_start", "trim_end", "lines", "env_get", "env_has", "env_set", "env_unset", "cwd", "chdir", "pid", "append_file", "read_line", "read_stdin", "write_bytes", "make_executable", "now_ms", "monotonic_ms", "sleep_ms", "gcd", "lcm", "clamp", "signum", "pow_int", "capitalize", "is_alnum", "list_dir", "path_join", "path_dir", "path_base", "path_ext", "path_stem", "to_bytes", "from_bytes", "file_exists", "is_dir", "is_file", "file_size", "file_readable", "mkdir", "mkdir_all", "remove_file", "rename_file", "copy_file", "copy", "map_values", "read_bytes", "random_bytes", "remove_dir", "arena_mark", "arena_reset", "arena_promote", "file_mode", "is_symlink", "set_file_mode", "umask_set", "proc_run", "send", "recv", "close", "map", "Option", "Result", "Ok", "Err", "void", "never", "array", "and", "or", "not", "rlimit_get", "rlimit_set", "peak_rss_bytes", "cpu_time_ms", "symlink_create", "fifo_create", "map_get_opt"}
 SCALARS = {"i64": "int", "isize": "int", "f64": "float",
            "bool": "bool", "String": "string", "str": "string"}
 NARROW = {"i8", "i16", "i32", "i128", "u8", "u16", "u32", "u64",
@@ -791,7 +791,7 @@ class Parser:
                      "mod", "type", "const", "static", "use"):
             self.fail(t.line, "unsupported",
                       "nested %s items are not converted; move it "
-                      "to the top level" % t.val)
+                      "to the top level" % (t.val,))
         if t.val == ";":
             self.next()
             return node("empty", t.line)
@@ -949,7 +949,7 @@ class Parser:
                       "top-level fn")
         if t.val == "unsafe" or t.val == "async":
             self.fail(t.line, "unsupported",
-                      "%s code is not converted" % t.val)
+                      "%s code is not converted" % (t.val,))
         if t.kind == "id":
             # path: a::b::c, macro name!(...), struct literal
             parts = [self.next().val]
@@ -2354,7 +2354,7 @@ class Converter:
                 self.diags.append(Diag(
                     t.line, "reserved-name",
                     "name %s collides with a converter helper; "
-                    "rename it" % t.val))
+                    "rename it" % (t.val,)))
         if self.diags:
             return self._fail()
         prefix = "rs_t"
@@ -2548,7 +2548,7 @@ class Converter:
                       "static items are not converted; use const")
         if t.val in ("async", "unsafe", "extern"):
             self.diag(t.line, "unsupported",
-                      "%s code is not converted" % t.val)
+                      "%s code is not converted" % (t.val,))
         if t.val == ";":
             p.next()
             return []

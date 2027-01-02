@@ -1,7 +1,8 @@
 // regex.ache -- regular expressions in pure Ache, compiled to a
 // Thompson NFA and run with a Pike VM.
 //
-// There is no module system yet, so use this file by concatenation:
+// This file is not an importable module (it has no pub
+// exports), so use it by concatenation:
 // put its contents above your own code in one .ache file. It defines
 // no main of its own. The regex_ prefix is reserved by this file.
 //
@@ -960,18 +961,51 @@ let mut regex_stk_caps = [0]
 let mut regex_vm_text = ""
 let mut regex_vm_len = 0
 let mut regex_cap_slots = 0
+// Capture blocks are chunked copy-on-write: a block is a header
+// of chunk offsets into regex_caps_pool, one chunk per
+// regex_chunk_size slots. A save copies the header plus the one
+// chunk it writes, so its cost is O(sqrt(slots)) with the chunk
+// size chosen in regex_run, not O(slots). Small slot counts use
+// a single chunk and cost what a flat copy did. Chunk offsets
+// double as identity in the revisit comparison: equal offsets
+// mean equal contents.
+let mut regex_hdr_pool = [0]
+let mut regex_chunk_size = 1
+let mut regex_nchunks = 1
+let mut regex_empty_chunk = 0
 
 fn regex_new_caps(copy_from: int) -> int {
-    let off = len(regex_caps_pool)
+    let off = len(regex_hdr_pool)
     let mut i = 0
-    while i < regex_cap_slots {
+    while i < regex_nchunks {
         if copy_from < 0 {
-            push(regex_caps_pool, -1)
+            push(regex_hdr_pool, regex_empty_chunk)
         } else {
-            push(regex_caps_pool, regex_caps_pool[copy_from + i])
+            push(regex_hdr_pool, regex_hdr_pool[copy_from + i])
         }
         i = i + 1
     }
+    return off
+}
+
+fn regex_caps_get(caps: int, slot: int) -> int {
+    return regex_caps_pool[regex_hdr_pool[caps + slot / regex_chunk_size] +
+        slot % regex_chunk_size]
+}
+
+// Copy caps with slot set to value; the input block is untouched.
+fn regex_caps_write(caps: int, slot: int, value: int) -> int {
+    let chunk = slot / regex_chunk_size
+    let src = regex_hdr_pool[caps + chunk]
+    let dst = len(regex_caps_pool)
+    let mut i = 0
+    while i < regex_chunk_size {
+        push(regex_caps_pool, regex_caps_pool[src + i])
+        i = i + 1
+    }
+    regex_caps_pool[dst + slot % regex_chunk_size] = value
+    let off = regex_new_caps(caps)
+    regex_hdr_pool[off + chunk] = dst
     return off
 }
 
@@ -1010,10 +1044,18 @@ fn regex_add_thread(list: int, pc: int, pos: int, caps: int) {
             let prev = regex_seen_caps[cur_pc]
             let mut same = 1
             let mut ci = 0
-            while ci < regex_cap_slots {
-                if regex_caps_pool[prev + ci] !=
-                        regex_caps_pool[cur_caps + ci] {
-                    same = 0
+            while ci < regex_nchunks && same == 1 {
+                let a_chunk = regex_hdr_pool[prev + ci]
+                let b_chunk = regex_hdr_pool[cur_caps + ci]
+                if a_chunk != b_chunk {
+                    let mut cj = 0
+                    while cj < regex_chunk_size {
+                        if regex_caps_pool[a_chunk + cj] !=
+                                regex_caps_pool[b_chunk + cj] {
+                            same = 0
+                        }
+                        cj = cj + 1
+                    }
                 }
                 ci = ci + 1
             }
@@ -1035,8 +1077,8 @@ fn regex_add_thread(list: int, pc: int, pos: int, caps: int) {
             push(regex_stk_pc, regex_ia[cur_pc])
             push(regex_stk_caps, cur_caps)
         } else if op == 6 {
-            let copied = regex_new_caps(cur_caps)
-            regex_caps_pool[copied + regex_ia[cur_pc]] = pos
+            let copied = regex_caps_write(cur_caps,
+                regex_ia[cur_pc], pos)
             push(regex_stk_pc, cur_pc + 1)
             push(regex_stk_caps, copied)
         } else if op == 7 {
@@ -1061,7 +1103,7 @@ fn regex_add_thread(list: int, pc: int, pos: int, caps: int) {
                 push(regex_stk_caps, cur_caps)
             }
         } else if op == 14 || op == 15 {
-            if regex_caps_pool[cur_caps + regex_ia[cur_pc]] == pos {
+            if regex_caps_get(cur_caps, regex_ia[cur_pc]) == pos {
                 push(regex_stk_pc, cur_pc + 1)
                 push(regex_stk_caps, cur_caps)
             } else if op == 14 {
@@ -1105,7 +1147,25 @@ fn regex_run(text: string, start: int, mode: int,
     regex_vm_text = text
     regex_vm_len = len(text)
     regex_cap_slots = 2 * (regex_ngroups + 1) + regex_nprog
+    if regex_cap_slots <= 32 {
+        regex_chunk_size = regex_cap_slots
+    } else {
+        let mut root = 1
+        while (root + 1) * (root + 1) <= regex_cap_slots {
+            root = root + 1
+        }
+        regex_chunk_size = root
+    }
+    regex_nchunks = (regex_cap_slots + regex_chunk_size - 1) /
+        regex_chunk_size
     regex_caps_pool = [0]
+    regex_hdr_pool = [0]
+    regex_empty_chunk = len(regex_caps_pool)
+    let mut e = 0
+    while e < regex_chunk_size {
+        push(regex_caps_pool, -1)
+        e = e + 1
+    }
     regex_seen = [0]
     regex_seen_caps = [0]
     let mut i = 0
@@ -1147,7 +1207,7 @@ fn regex_run(text: string, start: int, mode: int,
             let caps = regex_cur_caps[t]
             let op = regex_op[pc]
             if op == 9 {
-                let mstart = regex_caps_pool[caps]
+                let mstart = regex_caps_get(caps, 0)
                 if mode == 2 && pos != regex_vm_len {
                     t = t + 1
                     continue
@@ -1203,7 +1263,7 @@ fn regex_run(text: string, start: int, mode: int,
     regex_m_caps = [0]
     let mut s = 0
     while s < regex_cap_slots {
-        push(regex_m_caps, regex_caps_pool[matched_caps + s])
+        push(regex_m_caps, regex_caps_get(matched_caps, s))
         s = s + 1
     }
     regex_m_found = 1

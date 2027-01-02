@@ -2089,11 +2089,12 @@ def main():
                {"message": "error: unknown type 'map'"})
     assert exp["matched"] == "unknown type", exp
     blt = tool("list_builtins", {})
-    assert blt["count"] == 141 and "gcd" in blt["builtins"], blt
+    assert blt["count"] == 142 and "gcd" in blt["builtins"], blt
     assert "is_symlink" in blt["builtins"] and "file_mode" in blt["builtins"] and "set_file_mode" in blt["builtins"] and "umask_set" in blt["builtins"], blt
     assert "rlimit_get" in blt["builtins"] and "rlimit_set" in blt["builtins"], blt
     assert "peak_rss_bytes" in blt["builtins"] and "cpu_time_ms" in blt["builtins"], blt
     assert "symlink_create" in blt["builtins"] and "fifo_create" in blt["builtins"], blt
+    assert "map_get_opt" in blt["builtins"], blt
     assert "arena_mark" in blt["builtins"] and "arena_reset" in blt["builtins"] and "arena_promote" in blt["builtins"], blt
     ref = tool("language_reference", {"topic": "maps"})
     assert "map_get" in ref["text"], ref
@@ -2139,6 +2140,33 @@ def main():
              {"language": "python", "code": "# \ud800\nx = 1\n"})
     assert not r["ok"], r
     assert r["diagnostics"][0]["code"] == "unconvertible-source", r
+    # Code strings may not import host files: check/build/run
+    # refuse use "path" instead of reading it at compile time
+    # outside the run sandbox. The word use in a string or
+    # comment is not an import.
+    for name in ("check_ache", "build_ache", "run_ache"):
+        r = tool(name, {"code": "use \"/etc/passwd.ache\" as s\n"
+                                "fn main() { print(1) }\n"})
+        assert not r["ok"] and "imports are not accepted" in \
+            r["stderr"], (name, r)
+    r = tool("check_ache",
+             {"code": "// use \"x.ache\" as x\n"
+                      "fn main() { print(\"use \\\"y.ache\\\"\") }\n"})
+    assert r["ok"], r
+    # Wrong-typed tool arguments are errors, not internal errors.
+    r = tool("check_ache", {"code": [1, 2]})
+    assert not r["ok"] and "must be a string" in r["error"], r
+    # Malformed radix literals and enum members are conversion
+    # diagnostics, never converter crashes.
+    for lang, code in (
+            ("javascript", "function f() { return 0x; }"),
+            ("javascript", "function f() { return 0b2; }"),
+            ("javascript", "function f() { return 0o8; }"),
+            ("c", "enum C { A = 1, 6B = 2 };\n"
+                  "int f() { return A; }")):
+        r = tool("convert_library", {"language": lang, "code": code})
+        assert not r["ok"] and r["diagnostics"], (lang, code, r)
+    print("PASS host-import refusal and converter diagnostics")
     print("PASS malformed request handling")
     proc.stdin.close()
     proc.wait(timeout=10)

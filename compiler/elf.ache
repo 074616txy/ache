@@ -425,6 +425,15 @@ fn emit_pop(reg: int) {
     emit_u8(0x58 + (reg & 7))
 }
 
+// push qword [rbp + disp] (FF /6): a stack argument already
+// snapshotted in a frame slot goes straight onto the stack,
+// with no load through rax first.
+fn emit_push_rbp(disp: int) {
+    emit_u8(0xFF)
+    emit_modrm(disp_mod(rbp, disp), 6, rbp)
+    emit_disp(rbp, disp)
+}
+
 // mov r64, r64
 fn emit_mov_rr(dst: int, src: int) {
     emit_rex(true, src >= 8, false, dst >= 8)

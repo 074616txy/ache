@@ -27,6 +27,12 @@ fn main() -> int { print(1.0 == 1) return 0 }
 fn main() { let a = [1] let b = [1] print(a == b) }
 === type/order-strings
 fn main() { print("a" < "b") }
+=== type/order-strings-le
+fn main() { let a = "a" print(a <= "b") }
+=== type/order-strings-gt
+fn main() { print("b" > "a") }
+=== type/order-strings-ge
+fn main() { if "a" >= "b" { print(1) } }
 === type/logical-int
 fn main() { print(1 && true) }
 === type/not-int

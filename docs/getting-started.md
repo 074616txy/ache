@@ -1,7 +1,7 @@
 # Getting started with Ache
 
-Ache is pre-1.0. There is no package manager yet. A new
-checkout starts from the checked-in stage0 compiler,
+Ache is pre-1.0. A new checkout starts from the checked-in
+stage0 compiler,
 `bootstrap/ache-linux-x86_64`, and that compiler builds
 programs and rebuilds itself with no C toolchain. This
 page shows exactly that path, as it works today. Every
@@ -12,8 +12,9 @@ compiler does.
 ## Prerequisites
 
 - Linux x86-64. The stage0 binary is that platform's
-  compiler; its SHA-256 is pinned in `tests/run.sh` and
-  `tests/native.sh`.
+  compiler; its SHA-256 is pinned in
+  `bootstrap/manifest.toml` and verified by the test
+  suites before they run it.
 - `bash` and the usual Unix tools if you want to run the
   test suite (`./tests/run.sh` from the repository root;
   a green run ends with `ALL TESTS PASS`). The suite also
@@ -128,6 +129,16 @@ hello.acheb: 340 bytes (source 208), 16 strings, crc32 971d6c86
   library files in `std/`.
 - `examples/` holds small runnable programs (`fib`, `arrays`,
   `maps`, `structs`, `enums`, `match`, `strings`, `globals`,
-  `types`, `io`), each with its expected output in `tests/`.
+  `types`, `io`, `defer`, and `modules/main.ache` for
+  `use` imports), each with its expected output in `tests/`.
+  A few examples (`async`, `channels`, `generics`, `interp`,
+  `lambdas`, `patterns`, `traits`) check today but are
+  outside the native build subset, so `ache build` rejects
+  them with a `native subset:` diagnostic for now; their
+  `tests/*.expected` goldens pin the intended output.
+- `tools/ache-pkg` is the package manager for path/git
+  dependencies; see [pkg.md](pkg.md). Editor support is in
+  [lsp.md](lsp.md), and the agent-facing conversion server
+  in [mcp.md](mcp.md).
 - `CONTRIBUTING.md` describes building, testing, and the
   differential-testing rules changes are held to.

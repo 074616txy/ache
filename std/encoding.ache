@@ -1,7 +1,8 @@
 // encoding.ache -- hex, base64, percent/form, UTF-8 and LEB128
 // varint codecs in pure Ache, with errors as values.
 //
-// There is no module system yet, so use this file by concatenation:
+// This file is not an importable module (it has no pub
+// exports), so use it by concatenation:
 // put its contents above your own code in one .ache file. It defines
 // no main of its own. The enc_ prefix is reserved by this file,
 // along with the EncResult, EncIntResult and EncCodepoint structs.

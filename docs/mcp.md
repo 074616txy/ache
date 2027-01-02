@@ -174,7 +174,10 @@ expressions are refused (rewrite as if/else).
 
 Builtins and methods: `print` (single argument), `len`, `str`,
 `int`, `float`, `abs`, `min`/`max` (two args), `chr`, `ord`;
-`.append`, `.pop()`, `.keys()`, `.split()` / `.split(sep)` (variable initializer only, empty-receiver fixup),
+`.append`, `.pop()`, `.get(k, default)` (lowered to
+`map_get_or`, default evaluated eagerly as in Python;
+`.get(k)` without a default is refused, since it returns
+`None` on a miss), `.keys()`, `.split()` / `.split(sep)` (variable initializer only, empty-receiver fixup),
 `.join`, `.upper`, `.lower`, `.strip`, `.startswith`, `.endswith`,
 `.replace`, `.find`, `.count`, `.sort()`.
 
@@ -305,8 +308,9 @@ Functions and module structure:
 Types: `int`/`int64` → `int`, `float64` → `float`, `bool`,
 `string`, `byte`/`rune` → `int` (code points / bytes), `[]int` and
 `[]string` slices (read-only parameters convert; mutation
-refused) and `map[string]int` **inside one function**,
-struct types across boundaries. Untyped numeric constants adapt
+refused), `[]byte`/`[]rune` and `map[string]int` **inside
+one function** (`[]byte` does not cross a function
+boundary), struct types across boundaries. Untyped numeric constants adapt
 (`ratio(7, 2)` for `float64` parameters). Zero values are emitted
 explicitly (`var n int` → `let mut n = 0`, struct zero values field
 by field).
@@ -598,7 +602,7 @@ Every refusal is `{line, code, message}`. Common codes:
 | `unsupported-import` | `import` / `from` | Inline the dependency, or convert it as its own library first |
 | `ambiguous-type` | Type cannot be proven | Add an annotation |
 | `unsupported-type` | `list[...]` return, `dict[...]` parameter or return | Read-only `list[int]`/`list[str]` parameters convert; returns and dicts do not |
-| `container-boundary` | `dict.get(k, d)`, `x in list` | Rewrite with `map_has`/`map_get` or an explicit loop |
+| `container-boundary` | `x in list`, container crossing a function boundary | Rewrite with an explicit loop, or keep the container inside one function |
 | `empty-list` | `xs = []` with no element evidence | Annotate: `xs: list[int] = []` |
 | `unsupported` | Generators, exceptions, decorators, `*args`, kwargs, comprehensions, lambda, async, `with`, tuple targets, slice steps, list slicing/repetition, `sum()` | Rewrite the construct in the supported subset |
 | `unknown-call` | Call to a function not in the module | Convert or inline it first |
@@ -643,6 +647,25 @@ Every refusal is `{line, code, message}`. Common codes:
   `print(float)`.
 - **Dict values are int** (Ache maps are string → int). Dicts with
   other value types are refused at check time.
+- **Bytes have no dedicated converter type.** Ache strings are
+  byte strings and `to_bytes`/`from_bytes` bridge to `[int]`,
+  but no converter emits them for a source bytes type: Python
+  `bytes` literals, `bytes(...)`/`bytearray(...)` and
+  `.encode()`,
+  JavaScript `Uint8Array`/`Map`, Rust `Vec<u8>` and
+  `.as_bytes()`, and C `unsigned char` buffers are refused.
+  The sanctioned byte paths are Go `[]byte` inside one
+  function, Rust `for b in s.bytes()`, and C `char` buffers
+  (an Ache string value, signed reads).
+- **No converter emits `Option`/`Result`.** Rust
+  `Option`/`Result` types, `Ok`/`Err`/`Some` values and `?`,
+  and Go `(T, error)` returns are refused, apart from the
+  sanctioned shapes above (Rust `get`/`pop`/`first`/`last`
+  with `unwrap_or`, Go comma-ok map reads and blank-error
+  `strconv.Atoi`, Python `dict.get(k, default)`), which lower
+  to `map_has`/`map_get_or` guards or traps — never to an
+  Ache `Option`/`Result` value. Handle the missing/error
+  case explicitly in the source before converting.
 - Conversion speed is milliseconds for small libraries (the
   samples convert in ~1 ms); the expensive part is verification,
   which is also fast (check is tens of milliseconds).
@@ -671,7 +694,12 @@ message}`.
 
 ### check_ache
 
-Type-check Ache code with the stage0 compiler.
+Type-check Ache code with the stage0 compiler. Code strings
+are self-contained: `use "path"` imports are refused, since
+they would read a host file at compile time, outside the run
+sandbox. Inline the library instead. The same refusal
+applies to `build_ache`, `run_ache`, and
+`estimate_footprint`.
 
 Parameters: `code` (required).
 Returns: `{ok, rc, stdout, stderr, ms}`. Exit codes: 0 ok, 1

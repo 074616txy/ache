@@ -1010,7 +1010,7 @@ for spec in "1 error 7:19: argument type mismatch in call to 'take'" \
             "3 error 7:18: return type mismatch in 'return'" \
             "4 error 8:7: assignment type mismatch with '='" \
             "5 error 7:28: comparing different enum types with '=='" \
-            "6 error 7:21: match arms have different types in 'B'"; do
+            "6 error 7:48: match arms have different types in 'B'"; do
     set -- $spec; n=$1; shift
     rc=0; "$SEED" check "$T/ache-tn$n.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
     [ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "$*" ] || { echo "FAIL type-name diagnostic $n rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
@@ -1600,6 +1600,20 @@ mkdir -p $T/ache-difffuzz
 $TO "$T/ache-diff-fuzz" --selftest
 "$T/ache-diff-fuzz" "$SEED" $T/ache-lex $T/ache-parse $T/ache-check $T/ache-emit $T/ache-difffuzz
 echo "PASS differential fuzz"
+# adversarial optimizer differential corpus: embedded probes
+# (evaluation order, wrapping overflow, constant div/mod traps,
+# bounds traps, defer/? exits, aliasing mutation in loops,
+# inlining, recursion, float compare) built and run under both
+# the seed and the unified compiler, byte-compared. The driver
+# is Ache (tests/opt-diff.ache, built with the unified compiler
+# like tests/run.ache).
+"$T/ache-unified" build --target linux-x86_64 tests/opt-diff.ache \
+    -o "$T/ache-opt-diff" \
+    || { echo "FAIL tests/opt-diff.ache build"; exit 1; }
+mkdir -p $T/ache-optdiff
+$TO_LONG "$T/ache-opt-diff" "$SEED" "$T/ache-unified" $T/ache-optdiff \
+    || { echo "FAIL optimizer differential"; exit 1; }
+echo "PASS optimizer differential"
 printf 'struct A { b: B }\nstruct B { a: A }\nfn main() {}\n' > "$T/ache-diag-cyclic.ache"
 rc=0; "$SEED" check "$T/ache-diag-cyclic.ache" 2> "$T/ache-diag-cyclic.err" || rc=$?
 [ $rc -eq 1 ] && grep -qF "error: cyclic type definition" "$T/ache-diag-cyclic.err" || { echo "FAIL diag cyclic"; exit 1; }
@@ -1756,8 +1770,8 @@ for src in \
   'fn main() { let x: Option[int] = None print(match x { Some(v) => v, Some(w) => w, None => 0 }) }' \
   'fn main() { let x = Some print(0) }' \
   'fn main() { let x: Option[int] = None(1) print(0) }' \
-  'fn main() { let x = Some([1]) print(0) }' \
-  'fn main() { let x: Option[[int]] = None print(0) }' \
+  'fn main() { let x: Option[Option[int]] = None print(0) }' \
+  'fn main() { let x: Option[map[string,int]] = None print(0) }' \
   'fn f() -> Result[int] { return Ok(1) } fn main() { print(0) }' \
   'struct S { x: Option[int] } fn main() { print(0) }' \
   'enum E { A(Option[int]), B } fn main() { print(0) }' \
@@ -1769,6 +1783,84 @@ for src in \
   'fn main() { let x: Option[int] = None print(match x { Ok(v) => v, Err(e) => 0 }) }'; do
     printf '%s\n' "$src" > "$T/ache-option-bad.ache"
     expect_fail 1 "bad option program accepted: $src" "$SEED" check "$T/ache-option-bad.ache" 2>/dev/null
+done
+# Array payloads: Option[[int]] / Result[[int],string] and
+# friends. This postdates the seed, so the new checker, the C
+# emitter and the unified native compiler are the judges, not
+# $SEED. Constructors, annotations, parameters, returns,
+# globals, match binders, arm unification (None/Err halves
+# merge with the array half) and ? all carry the array type;
+# nested Option, struct and map payloads stay refused, and a
+# bare Some([]) is Option[[int]], so it does not fit an
+# Option[[string]] annotation.
+cat > "$T/ache-option-array.ache" <<'EOF'
+fn load(ok: bool) -> Result[[int], string] {
+    if ok { return Ok([10, 20, 30]) }
+    return Err("nope")
+}
+fn load2(ok: bool) -> Result[int, [string]] {
+    if ok { return Ok(9) }
+    return Err(["e1", "e2"])
+}
+fn names() -> Option[[string]] { return Some(["a", "bb"]) }
+fn take(o: Option[[bool]]) -> int {
+    return match o { Some(bs) => len(bs), None => 0 }
+}
+fn use_q() -> Result[[float], string] {
+    let xs = load(true)?
+    return Ok([1.5, 2.5])
+}
+fn bad_q() -> Result[[int], [string]] {
+    let v = load2(false)?
+    return Ok([v])
+}
+let g: Option[[int]] = Some([7])
+fn main() {
+    print(match load(true) { Ok(xs) => xs[0] + xs[2], Err(e) => 0 })
+    print(match load(false) { Ok(xs) => len(xs), Err(e) => len(e) })
+    print(match names() { Some(ns) => ns[1], None => "none" })
+    print(take(Some([true, false, true])))
+    print(take(None))
+    let inferred = Some([1, 2])
+    print(match inferred { Some(xs) => len(xs), None => 0 })
+    let merged = match 1 { 0 => None, _ => Some(["x", "y"]) }
+    print(match merged { Some(ns) => len(ns), None => 0 })
+    let rmerged = match 1 { 0 => Err(["e1", "e2"]), _ => Ok(3) }
+    print(match rmerged { Ok(v) => v, Err(es) => len(es) })
+    print(match use_q() { Ok(fs) => fs[1], Err(e) => 0.0 })
+    print(match bad_q() { Ok(xs) => xs[0], Err(es) => len(es) })
+    print(match g { Some(xs) => xs[0], None => 0 })
+    let mut r: Result[[int], [string]] = Err(["x"])
+    r = Ok([5, 6])
+    print(match r { Ok(xs) => xs[1], Err(es) => 0 })
+}
+EOF
+"$T/ache-check" "$T/ache-option-array.ache" > /dev/null
+"$T/ache-emit" "$T/ache-option-array.ache" > "$T/ache-option-array.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-option-array" "$T/ache-option-array.c"
+[ "$("$T/ache-option-array")" = "40
+4
+bb
+3
+0
+2
+2
+3
+2.5
+2
+7
+6" ] || { echo "FAIL option array payload output"; "$T/ache-option-array"; exit 1; }
+"$T/ache-unified" build --target linux-x86_64 "$T/ache-option-array.ache" -o "$T/ache-option-array-native"
+[ "$("$T/ache-option-array-native")" = "$("$T/ache-option-array")" ] || { echo "FAIL option array payload native output"; "$T/ache-option-array-native"; exit 1; }
+for src in \
+  'fn main() { let x: Option[[int]] = Some(["a"]); print(0) }' \
+  'fn main() { let x: Result[[int],string] = Err([1]); print(0) }' \
+  'fn main() { let x: Option[[string]] = Some([]); print(0) }' \
+  'struct P { x: int } fn main() { let x = Some(P(1)); print(0) }' \
+  'fn main() { let x = Some(map_new()); print(0) }' \
+  'fn main() { let x: Option[[int]] = Some([1]); let mut y = x; print(0) }'; do
+    printf '%s\n' "$src" > "$T/ache-option-array-bad.ache"
+    expect_fail 1 "bad option array program accepted: $src" "$T/ache-check" "$T/ache-option-array-bad.ache" 2>/dev/null
 done
 # Match arms unify with each other before any typed boundary:
 # a leading None or [] must not spell the whole match with a
@@ -1853,7 +1945,8 @@ for spec in \
   "error 1:9: Option needs a payload type, write 'Option[int]'|fn f(x: Option) -> int { return 1 } fn main() { print(1) }" \
   "error 1:9: Result needs value and error types, write 'Result[int,string]'|fn f(x: Result) -> int { return 1 } fn main() { print(1) }" \
   "error 1:9: chan needs an element type, write 'chan[int]'|fn f(x: chan) -> int { return 1 } fn main() { print(1) }" \
-  "error 1:9: Future needs a result type, write 'Future[int]'|fn f(x: Future) -> int { return 1 } fn main() { print(1) }"; do
+  "error 1:9: Future needs a result type, write 'Future[int]'|fn f(x: Future) -> int { return 1 } fn main() { print(1) }" \
+  "error 1:43: Box needs type arguments, write 'Box[int]'|struct Box[T] { v: T } fn main() { let b: Box = Box(1); print(b.v) }"; do
     want=${spec%%|*}; src=${spec#*|}
     printf '%s\n' "$src" > "$T/ache-barehead-bad.ache"
     rc=0; "$SEED" check "$T/ache-barehead-bad.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
@@ -2115,10 +2208,10 @@ done
 # explicit spelling does; a genuinely undetermined argument
 # (None) keeps the cannot-infer report.
 for spec in \
-  "error 1:67: type argument must be a scalar type in 'Box'|struct P { x: int } struct Box[T] { v: T } fn main() { let b = Box(P(1)); print(b.v.x) }" \
-  "error 1:47: type argument must be a scalar type in 'Box'|struct Box[T] { v: T } fn main() { let b = Box([1, 2]); print(len(b.v)) }" \
-  "error 1:74: type argument must be a scalar type in 'id'|fn id[T](x: T) -> T { return x } struct P { x: int } fn main() { print(id(P(1)).x) }" \
-  "error 1:66: cannot infer type argument for 'get'|fn get[T](o: Option[T]) -> int { return 0 } fn main() { print(get(None)) }"; do
+  "error 1:64: type argument must be a scalar type in 'Box'|struct P { x: int } struct Box[T] { v: T } fn main() { let b = Box(P(1)); print(b.v.x) }" \
+  "error 1:44: type argument must be a scalar type in 'Box'|struct Box[T] { v: T } fn main() { let b = Box([1, 2]); print(len(b.v)) }" \
+  "error 1:72: type argument must be a scalar type in 'id'|fn id[T](x: T) -> T { return x } struct P { x: int } fn main() { print(id(P(1)).x) }" \
+  "error 1:63: cannot infer type argument for 'get'|fn get[T](o: Option[T]) -> int { return 0 } fn main() { print(get(None)) }"; do
     want=${spec%%|*}; src=${spec#*|}
     printf '%s\n' "$src" > "$T/ache-gennonscalar-bad.ache"
     rc=0; "$SEED" check "$T/ache-gennonscalar-bad.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
@@ -6413,6 +6506,48 @@ reject "mutable alias payload construction" 'enum E { V([int]), N } fn main() { 
 reject "mutable alias field extraction" 'struct Bag { xs: [int] } fn main() { let mut b = Bag([1]); let mut xs = b.xs; push(xs, 2) }'
 reject "mutable alias match binder" 'enum E { V([int]), N } fn main() { let e = E.V([1]); let mut xs = match e { E.V(ys) => ys, E.N => [0] } push(xs, 2) }'
 reject "mutable alias call assignment" 'fn make() -> [int] { return [1] } fn main() { let mut xs = [0]; xs = make(); push(xs, 2) }'
+# A map field aliases exactly like an array field: a struct
+# holding only a map used to slip past the provenance check, so
+# an immutable struct, a parameter, a global, or a call result
+# could be rebound mutably and map_set through the alias wrote
+# into the original. The stage0 seed still accepts these, so
+# this runs the self-hosted checker directly, like the
+# copy-aggregate cases above.
+for spec in \
+    'struct Bag { m: map[string,int] } fn main() { let mut mm = map_new(); let b = Bag(mm); let mut c = b; map_set(c.m, "k", 1) }' \
+    'struct Bag { m: map[string,int] } fn main() { let mut mm = map_new(); let b = Bag(mm); let mut c = Bag(map_new()); c = b; map_set(c.m, "k", 1) }' \
+    'struct Bag { m: map[string,int] } fn f(b: Bag) -> int { let mut c = b; map_set(c.m, "k", 1); return map_len(c.m) } fn main() { print(f(Bag(map_new()))) }' \
+    'struct Bag { m: map[string,int] } fn make() -> Bag { return Bag(map_new()) } fn main() { let mut b = make(); map_set(b.m, "k", 1) }' \
+    'struct Inner { m: map[string,int] } struct Outer { inner: Inner } fn main() { let o = Outer(Inner(map_new())); let mut c = o; map_set(c.inner.m, "k", 1) }' \
+    'struct Bag { m: map[string,int] } let B = Bag(map_new()); fn main() { let mut c = B; map_set(c.m, "k", 1) }' \
+    'struct Bag { m: map[string,int] } fn main() { let m = map_new(); let mut b = Bag(m); map_set(b.m, "k", 1) }' \
+; do
+    printf '%s\n' "$spec" > "$T/ache-mapfield-alias.ache"
+    expect_fail 1 "mutable alias of map-field struct accepted: $spec" \
+        "$T/ache-check" "$T/ache-mapfield-alias.ache" 2>/dev/null
+done
+# The shared-reference ruling the docs pin: an immutable name is
+# a view that observes the owner's writes (array and map), a
+# user call result is bound immutably and copy() detaches it,
+# struct assignment is shallow (scalar fields split, container
+# fields share), and copying the fields detaches a copied
+# struct's containers.
+printf 'struct Bag { x: int, xs: [int], m: map[string,int] }\nfn make() -> [int] { return [1, 2] }\nfn main() {\n    let mut a = [1]\n    let view = a\n    push(a, 2)\n    a[0] = 9\n    print(len(view))\n    print(view[0])\n    let got = make()\n    let mut own = copy(got)\n    push(own, 3)\n    print(len(got))\n    print(len(own))\n    let mut mm = map_new()\n    map_set(mm, "k", 1)\n    let mview = mm\n    map_set(mm, "k", 7)\n    print(map_get(mview, "k"))\n    let mut b = Bag(1, a, mm)\n    let mut c = b\n    c.x = 9\n    push(c.xs, 3)\n    map_set(c.m, "j", 2)\n    print(b.x)\n    print(len(a))\n    print(map_len(mm))\n    let mut d = copy(b)\n    d.xs = copy(d.xs)\n    d.m = copy(d.m)\n    push(d.xs, 4)\n    map_set(d.m, "z", 3)\n    print(len(a))\n    print(map_len(mm))\n    print(len(d.xs))\n    print(map_len(d.m))\n}\n' > "$T/ache-alias-ruling.ache"
+"$SEED" build "$T/ache-alias-ruling.ache" -o "$T/ache-alias-ruling"
+[ "$("$T/ache-alias-ruling")" = "2
+9
+2
+3
+7
+1
+3
+2
+3
+2
+4
+3" ] || { echo "FAIL alias ruling output"; "$T/ache-alias-ruling"; exit 1; }
+"$T/ache-check" "$T/ache-alias-ruling.ache" > /dev/null \
+    || { echo "FAIL alias ruling rejected by checker"; exit 1; }
 # native backend: compiler/elf.ache encodes x86-64 itself (labels
 # with rel32 fixups), lays out an ELF64 executable around the code
 # (no cc/as/ld) and writes it with write_bytes. The demo program
@@ -6940,6 +7075,25 @@ fn main() {
     print(json_parse("nope"))
     print(json_error_offset())
     print(json_error_message())
+    let walk = json_parse("{\"x\":[10,20,30],\"y\":\"s\"}")
+    let mut cur = json_first_child(json_get(walk, "x"))
+    let mut total = 0
+    while cur != -1 {
+        total = total + json_int(cur)
+        cur = json_next_sibling(cur)
+    }
+    print(total)
+    print(json_first_child(json_get(walk, "y")))
+    print(json_first_child(-1))
+    print(json_next_sibling(-1))
+    print(json_first_child(json_parse("[]")))
+    let mut keys = ""
+    let mut member = json_first_child(walk)
+    while member != -1 {
+        keys = keys + json_key(member)
+        member = json_next_sibling(member)
+    }
+    print(keys)
 }
 EOF
 "$SEED" build "$T/ache-json-api.ache" -o "$T/ache-json-api"
@@ -6973,8 +7127,67 @@ null
 -1
 1
 invalid literal
+60
+-1
+-1
+-1
+-1
+xy
 EOF
 diff "$T/ache-json-api.expected" "$T/ache-json-api.out" || { echo "FAIL json api"; exit 1; }
+# Building a deep chain downward must stay near-linear: the
+# cycle check in json_attachable is a union-find root lookup,
+# not a walk over every ancestor (which made this quadratic in
+# depth). The orphan half pins overwrite invalidation: a subtree
+# orphaned by json_set overwrite can be re-attached legally,
+# and cycle attempts through it are still refused.
+cat std/json.ache > "$T/ache-json-deepchain.ache"
+cat >> "$T/ache-json-deepchain.ache" <<'DEEPCHAIN'
+
+fn main() {
+    let root = json_new_array()
+    let mut tip = root
+    let mut i = 0
+    while i < 20000 {
+        let next = json_new_array()
+        json_push(tip, next)
+        tip = next
+        i = i + 1
+    }
+    print(json_push(tip, root))
+    print(json_push(tip, tip))
+    let mut depth = 0
+    let mut cur = root
+    while json_first_child(cur) != -1 {
+        cur = json_first_child(cur)
+        depth = depth + 1
+    }
+    print(depth)
+    json_push(tip, json_new_int(7))
+    print(json_int(json_first_child(tip)))
+    let holder = json_new_object()
+    let inner = json_new_array()
+    let leaf = json_new_array()
+    json_push(leaf, json_new_int(1))
+    json_push(inner, leaf)
+    json_set(holder, "a", inner)
+    let orphan = json_first_child(json_get(holder, "a"))
+    json_set(holder, "a", json_new_int(2))
+    print(json_stringify(holder))
+    let wrap = json_new_array()
+    print(json_push(wrap, orphan))
+    print(json_stringify(wrap))
+    print(json_push(json_first_child(orphan), wrap))
+    print(json_push(json_first_child(orphan), orphan))
+}
+DEEPCHAIN
+"$SEED" build "$T/ache-json-deepchain.ache" -o "$T/ache-json-deepchain"
+"$T/ache-json-deepchain" > "$T/ache-json-deepchain.out" \
+    || { echo "FAIL json deepchain run"; exit 1; }
+printf '0\n0\n20000\n7\n{"a":2}\n1\n[[1]]\n0\n0\n' \
+    > "$T/ache-json-deepchain.want"
+diff "$T/ache-json-deepchain.want" "$T/ache-json-deepchain.out" \
+    || { echo "FAIL json deepchain output"; exit 1; }
 # The oracle is tests/jsonoracle.ache: pinned json.dumps
 # vectors plus the hand-pinned divergences and error
 # offsets, compared against the driver above case by
@@ -7436,6 +7649,90 @@ cat > "$T/ache-args-errkeep.expected" <<'EOF'
 0
 EOF
 diff "$T/ache-args-errkeep.expected" "$T/ache-args-errkeep.out" || { echo "FAIL args errkeep"; exit 1; }
+# List reads walk a per-spec linked list with a forward
+# cursor, so the canonical count/get loop is linear even
+# with interleaved lists. Pin the semantics the cursor
+# must preserve: interleaving, backward gets, get-then-
+# feed, reset/re-register, non-list and unknown names.
+cat std/args.ache > "$T/ache-args-list.ache"
+cat >> "$T/ache-args-list.ache" <<'EOF'
+
+fn expect(cond: bool, label: string) {
+    if !cond {
+        print("FAIL " + label)
+        exit(1)
+    }
+}
+fn main() -> int {
+    args_list("tag", "", "tags")
+    args_list("inc", "", "includes")
+    args_string("output", "o", "", "out")
+    expect(args_feed("--tag") == 0, "feed1")
+    expect(args_feed("a") == 0, "feed2")
+    expect(args_feed("--inc=x") == 0, "feed3")
+    expect(args_feed("--tag=b") == 0, "feed4")
+    expect(args_feed("--inc") == 0, "feed5")
+    expect(args_feed("y") == 0, "feed6")
+    expect(args_feed("--tag=c") == 0, "feed7")
+    expect(args_list_count("tag") == 3, "count tag")
+    expect(args_list_count("inc") == 2, "count inc")
+    expect(args_list_count("output") == 0, "count non-list")
+    expect(args_list_count("nope") == 0, "count unknown")
+    expect(args_list_get("tag", 0) == "a", "tag0")
+    expect(args_list_get("tag", 2) == "c", "tag2 fwd")
+    expect(args_list_get("tag", 1) == "b", "tag1 back")
+    expect(args_list_get("inc", 1) == "y", "inc1")
+    expect(args_list_get("inc", 0) == "x", "inc0 back")
+    expect(args_list_get("tag", 3) == "", "tag oob")
+    expect(args_list_get("tag", -1) == "", "tag neg")
+    expect(args_list_get("output", 0) == "", "non-list get")
+    expect(args_feed("--tag=d") == 0, "feed8")
+    expect(args_list_count("tag") == 4, "count tag 4")
+    expect(args_list_get("tag", 3) == "d", "tag3 after feed")
+    expect(args_list_get("tag", 0) == "a", "tag0 again")
+    expect(args_list_get("tag", 50) == "", "tag far oob")
+    expect(args_feed("--tag=") == 0, "feed empty")
+    expect(args_list_count("tag") == 5, "count tag 5")
+    expect(args_list_get("tag", 4) == "", "tag4 empty value")
+    expect(args_list_get("tag", 3) == "d", "tag3 after empty")
+    args_reset()
+    args_string("tag", "", "", "now a string")
+    expect(args_list_count("tag") == 0, "count re-registered")
+    expect(args_list_get("tag", 0) == "", "get re-registered")
+    args_reset()
+    args_list("tag", "", "tags")
+    expect(args_list_count("tag") == 0, "count after reset")
+    expect(args_list_get("tag", 0) == "", "get after reset")
+    expect(args_feed("--tag=z") == 0, "feed after reset")
+    expect(args_list_count("tag") == 1, "count 1 after reset")
+    expect(args_list_get("tag", 0) == "z", "get z")
+    args_reset()
+    args_list("tag", "", "tags")
+    let mut i = 0
+    while i < 40000 {
+        if args_feed("--tag=v" + str(i)) != 0 {
+            print("FAIL big feed")
+            return 1
+        }
+        i += 1
+    }
+    expect(args_list_count("tag") == 40000, "big count")
+    let mut sum = 0
+    i = 0
+    while i < args_list_count("tag") {
+        sum += len(args_list_get("tag", i))
+        i += 1
+    }
+    expect(sum == 228890, "big sum")
+    print("args list ok")
+    return 0
+}
+EOF
+"$SEED" build "$T/ache-args-list.ache" -o "$T/ache-args-list"
+$TO "$T/ache-args-list" > "$T/ache-args-list.out" \
+    || { echo "FAIL args list"; cat "$T/ache-args-list.out"; exit 1; }
+grep -qx "args list ok" "$T/ache-args-list.out" \
+    || { echo "FAIL args list output"; cat "$T/ache-args-list.out"; exit 1; }
 # The oracle is tests/argsoracle.ache: pinned vectors
 # for the documented grammar plus the hand-pinned error
 # kinds and suggestion wording, compared against the
@@ -7471,6 +7768,41 @@ fn main() -> int {
     }
     if mode == "count" {
         print(text_count_overlapping(input, arg(2)))
+        return 0
+    }
+    if mode == "utf8valid" {
+        print(text_utf8_valid(input))
+        return 0
+    }
+    if mode == "utf8count" {
+        print(text_utf8_count(input))
+        return 0
+    }
+    if mode == "utf8slice" {
+        print(text_utf8_slice(input, parse_int(arg(2)),
+            parse_int(arg(3))))
+        return 0
+    }
+    if mode == "utf8byteslice" {
+        print(text_utf8_byte_slice(input, parse_int(arg(2)),
+            parse_int(arg(3))))
+        return 0
+    }
+    if mode == "utf8truncate" {
+        print(text_utf8_truncate(input, parse_int(arg(2))))
+        return 0
+    }
+    if mode == "utf8boundary" {
+        print(text_utf8_boundary(input, parse_int(arg(2))))
+        return 0
+    }
+    if mode == "parse_int_opt" {
+        let r = text_parse_int_opt(input)
+        if r.ok {
+            print("ok " + str(r.value))
+        } else {
+            print("err")
+        }
         return 0
     }
     return 2
@@ -7991,6 +8323,35 @@ WIDEALT
 printf '1\n1\n1\n2\n1\n1\n1\n' > "$T/ache-regex-widealt.want"
 diff "$T/ache-regex-widealt.want" "$T/ache-regex-widealt.out" \
     || { echo "FAIL regex widealt output"; exit 1; }
+# Thousands of capture groups must match, not blow up: capture
+# blocks are chunked copy-on-write, so a save copies the header
+# plus one chunk instead of every slot. A flat copy made this
+# quadratic in group count and hard-failed at 4000 groups with
+# "array too large"; the alternation half pins the same path
+# through branch saves.
+cat std/regex.ache > "$T/ache-regex-manygroups.ache"
+cat >> "$T/ache-regex-manygroups.ache" <<'MANYGROUPS'
+
+fn main() {
+    print(regex_compile(repeat("(a)", 4000)))
+    print(regex_fullmatch(repeat("a", 4000)))
+    print(regex_group_count())
+    print(regex_span_start(4000))
+    print(regex_span_end(4000))
+    print(regex_compile(repeat("(a)|", 999) + "(a)"))
+    print(regex_search("a"))
+    print(regex_span_start(0))
+    print(regex_span_end(0))
+}
+MANYGROUPS
+"$SEED" build "$T/ache-regex-manygroups.ache" -o "$T/ache-regex-manygroups"
+"$T/ache-regex-manygroups" > "$T/ache-regex-manygroups.out" \
+    2> "$T/ache-regex-manygroups.err" \
+    || { echo "FAIL regex manygroups run"; \
+        cat "$T/ache-regex-manygroups.err"; exit 1; }
+printf '1\n1\n4000\n3999\n4000\n1\n1\n0\n1\n' > "$T/ache-regex-manygroups.want"
+diff "$T/ache-regex-manygroups.want" "$T/ache-regex-manygroups.out" \
+    || { echo "FAIL regex manygroups output"; exit 1; }
 # std/collections.ache is pure Ache with no main of its own; use
 # is by concatenation, so the driver below is the library plus a
 # main interpreting an op script from stdin (arg(1) picks the
@@ -9062,6 +9423,24 @@ fn main() -> int {
         }
         return 0
     }
+    if mode == "query_pairs" {
+        let pairs = url_query_pairs(arg(2))
+        print(len(pairs.keys))
+        let mut i = 0
+        while i < len(pairs.keys) {
+            print(hex_of(pairs.keys[i]) + "=" +
+                hex_of(pairs.values[i]))
+            i += 1
+        }
+        return 0
+    }
+    if mode == "query_at" {
+        let q = arg(2)
+        let i = parse_int(arg(3))
+        print(hex_of(url_query_key_at(q, i)) + "=" +
+            hex_of(url_query_value_at(q, i)))
+        return 0
+    }
     if mode == "query_get" {
         let r = url_query_get(arg(2), arg(3))
         print(bool_int(r.found))
@@ -9160,10 +9539,10 @@ fn show_head(h: HttpHead) {
     print(show(h.reason))
     print(h.body_offset)
     print(http_header_count(h.headers))
+    let pairs = http_header_pairs(h.headers)
     let mut i = 0
-    while i < http_header_count(h.headers) {
-        print(show(http_header_name_at(h.headers, i)) + "=" +
-            show(http_header_value_at(h.headers, i)))
+    while i < len(pairs.names) {
+        print(show(pairs.names[i]) + "=" + show(pairs.values[i]))
         i += 1
     }
     print(http_framing(h.headers))
@@ -9330,6 +9709,46 @@ EOF
 $TO_LONG "$T/ache-httporacle" "$T/ache-http-driver" "$T" \
     || { echo "FAIL http differential"; exit 1; }
 echo "PASS http differential"
+# Walking a whole header block goes through http_header_pairs,
+# one split and one pass. Indexing with name_at/value_at
+# instead rescans from the top per call: quadratic time and
+# allocated bytes (10000 headers took seconds and gigabytes).
+cat std/http.ache > "$T/ache-http-manyheaders.ache"
+cat >> "$T/ache-http-manyheaders.ache" <<'MANYHEADERS'
+
+fn main() {
+    let p = http_header_pairs("")
+    print(len(p.names))
+    let q = http_header_pairs("Host: a\nX-Empty:\nX-Dup: 1\nX-Dup:  2 ")
+    print(len(q.names))
+    print(q.names[0] + "=" + q.values[0])
+    print(q.names[1] + "=" + q.values[1])
+    print(q.names[3] + "=" + q.values[3])
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < 10000 {
+        push(parts, "X-H" + str(i) + ": v" + str(i))
+        i += 1
+    }
+    let all = http_header_pairs(join(parts, "\n"))
+    let mut total = 0
+    let mut j = 0
+    while j < len(all.names) {
+        total += len(all.names[j]) + len(all.values[j])
+        j += 1
+    }
+    print(len(all.names))
+    print(all.names[9999] + "=" + all.values[9999])
+    print(total)
+}
+MANYHEADERS
+"$SEED" build "$T/ache-http-manyheaders.ache" -o "$T/ache-http-manyheaders"
+"$T/ache-http-manyheaders" > "$T/ache-http-manyheaders.out" \
+    || { echo "FAIL http manyheaders run"; exit 1; }
+printf '0\n4\nHost=a\nX-Empty=\nX-Dup=2\n10000\nX-H9999=v9999\n117780\n' \
+    > "$T/ache-http-manyheaders.want"
+diff "$T/ache-http-manyheaders.want" "$T/ache-http-manyheaders.out" \
+    || { echo "FAIL http manyheaders output"; exit 1; }
 # Runnable example programs that do real work: examples/wc.ache is
 # standalone; examples/json-pretty.ache and examples/csv-sum.ache
 # are main-only files built by concatenation over std/json.ache
@@ -11127,6 +11546,9 @@ fn main() -> int {
     print(map_get(m, "apple"))
     print(map_get(cloned, "apple"))
     print(len(map_keys(map_new())))
+    print(21990232555520)
+    print(str(5629499534213120))
+    print(-7036874417766400)
     return 7
 }
 EOF
@@ -11284,6 +11706,9 @@ cherry=1
 7
 99
 0
+21990232555520
+5629499534213120
+-7036874417766400
 EOF
     diff "$T/ache-wasm.expected" "$T/ache-wasm.out" || { echo "FAIL wasm node output"; exit 1; }
     [ "$(cat "$T/ache-wasm.err")" = "to stderr" ] || { echo "FAIL wasm node stderr"; exit 1; }
@@ -11301,6 +11726,7 @@ EOF
     for spec in \
         'fn main() -> int { let xs = [1, 2]; print(xs[5]); return 0 }|index out of bounds: 5 (len 2)' \
         'fn main() -> int { let xs = [1, 2]; print(xs[-1]); return 0 }|index out of bounds: -1 (len 2)' \
+        'fn main() -> int { let xs = [1, 2]; print(xs[21990232555520]); return 0 }|index out of bounds: 21990232555520 (len 2)' \
         'fn main() -> int { let mut xs = [1]; xs[1] = 2; return 0 }|index out of bounds' \
         'fn main() -> int { let mut xs = [1]; xs[3] += 2; return 0 }|index out of bounds: 3 (len 1)' \
         'fn main() -> int { print(slice("abc", 2, 9)); return 0 }|slice out of bounds' \
@@ -12085,6 +12511,21 @@ for t in windows-x86_64 macos-arm64 linux-x86_64 linux-arm64 \
     [ $rc -ne 0 ] || {
         echo "FAIL unified $t accepted reserved let"; exit 1; }
 done
+# Calling main is rejected by every target driver, like
+# the checker rejects it; the subset drivers once
+# resolved it as an ordinary user function.
+printf 'fn f() { main() }\nfn main() { f() }\n' \
+    > "$T/ache-uni-callmain.ache"
+for t in windows-x86_64 macos-arm64 linux-x86_64 linux-arm64 \
+         wasm32-wasi linux-riscv64 freebsd-x86_64 \
+         android-arm64; do
+    rc=0; $TO "$T/ache" build --target "$t" \
+        "$T/ache-uni-callmain.ache" \
+        -o "$T/ache-uni-callmain.out" --force \
+        > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 1 ] || {
+        echo "FAIL unified $t accepted call to main rc=$rc"; exit 1; }
+done
 # join of an empty array literal fits [string] on every
 # target, as it does in the checker, the C emitter, and
 # the linux-x86_64 lowerer; an int array still rejects
@@ -12334,6 +12775,156 @@ rc=0; "$T/ache" build --target linux-x86_64 \
     "$T/ache-cli.err" || {
     echo "FAIL unified annotation checker rc=$rc"; exit 1; }
 echo "PASS unified build dispatch"
+
+# Accumulator recursion (linux-x86_64 lowering): a linear
+# self-recursive int function whose one recursive result is
+# combined by +, *, &, | or ^ with pure, trap-free terms
+# becomes an accumulator loop, so a million levels return
+# instead of trapping on stack overflow. Every shape that
+# could observe the changed evaluation order -- a side-effect
+# or trapping term, a global read, a non-associative operator,
+# float arithmetic, branching recursion -- keeps its calls and
+# its exact seed semantics, order and traps included.
+cat > "$T/ache-accum.ache" <<'EOF'
+fn fact(n: int) -> int {
+    if n <= 1 { return 1 }
+    return n * fact(n - 1)
+}
+fn sumr(n: int) -> int {
+    if n <= 0 { return 0 }
+    return sumr(n - 1) + n
+}
+fn chain(n: int) -> int {
+    if n <= 0 {
+        return 0
+    } else if n == 1 {
+        return 10
+    } else {
+        return n + chain(n - 1)
+    }
+}
+fn inverted(n: int) -> int {
+    if n > 0 {
+        return n + inverted(n - 1)
+    }
+    return 0
+}
+fn swap_step(n: int, m: int) -> int {
+    if n <= 0 { return m }
+    return swap_step(m - 1, n) + 1
+}
+fn bits(n: int) -> int {
+    if n <= 0 { return 255 }
+    return bits(n - 1) & (n | 16)
+}
+fn main() {
+    print(fact(20))
+    print(sumr(100))
+    print(chain(5))
+    print(inverted(100))
+    print(swap_step(3, 2))
+    print(bits(6))
+    print(sumr(1000000))
+    print(fact(1000000))
+}
+EOF
+$TO "$T/ache" build --target linux-x86_64 \
+    "$T/ache-accum.ache" -o "$T/ache-accum"
+out=$($TO "$T/ache-accum") || {
+    echo "FAIL accumulator recursion run"; exit 1; }
+[ "$out" = "2432902008176640000
+5050
+24
+5050
+5
+16
+500000500000
+0" ] || { echo "FAIL accumulator recursion: $out"; exit 1; }
+cat > "$T/ache-accum-neg.ache" <<'EOF'
+let mut g = 100
+fn note(n: int) -> int {
+    print(n)
+    return n
+}
+fn side_term(n: int) -> int {
+    if n <= 0 { return 0 }
+    return side_term(n - 1) + note(n)
+}
+fn global_term(n: int) -> int {
+    if n <= 0 { return 0 }
+    return global_term(n - 1) + g
+}
+fn subr(n: int) -> int {
+    if n <= 0 { return 0 }
+    return n - subr(n - 1)
+}
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+fn floatr(n: int) -> float {
+    if n <= 0 { return 0.5 }
+    return floatr(n - 1) + 0.25
+}
+fn main() {
+    print(side_term(4))
+    print(global_term(3))
+    print(subr(5))
+    print(fib(20))
+    print(floatr(4))
+}
+EOF
+$TO "$T/ache" build --target linux-x86_64 \
+    "$T/ache-accum-neg.ache" -o "$T/ache-accum-neg"
+out=$($TO "$T/ache-accum-neg") || {
+    echo "FAIL accumulator negative run"; exit 1; }
+[ "$out" = "1
+2
+3
+4
+10
+300
+3
+6765
+1.5" ] || { echo "FAIL accumulator negative: $out"; exit 1; }
+# A trapping term keeps its trap, at the same point: the
+# division is reached on the way back up, after "start".
+cat > "$T/ache-accum-trap.ache" <<'EOF'
+fn f(n: int) -> int {
+    if n <= 0 { return 0 }
+    return f(n - 1) + 60 / (n - 2)
+}
+fn main() {
+    print("start")
+    print(f(4))
+    print("end")
+}
+EOF
+$TO "$T/ache" build --target linux-x86_64 \
+    "$T/ache-accum-trap.ache" -o "$T/ache-accum-trap"
+rc=0; out=$($TO "$T/ache-accum-trap" 2> "$T/ache-accum.err") \
+    || rc=$?
+[ $rc -eq 1 ] && [ "$out" = "start" ] && \
+    grep -Fxq "division by zero" "$T/ache-accum.err" || {
+    echo "FAIL accumulator trap rc=$rc out=$out"; exit 1; }
+# And a non-associative recursion a million deep still traps
+# on the stack, proving it was not turned into a loop.
+cat > "$T/ache-accum-deep.ache" <<'EOF'
+fn subr(n: int) -> int {
+    if n <= 0 { return 0 }
+    return n - subr(n - 1)
+}
+fn main() { print(subr(1000000)) }
+EOF
+$TO "$T/ache" build --target linux-x86_64 \
+    "$T/ache-accum-deep.ache" -o "$T/ache-accum-deep"
+rc=0; $TO "$T/ache-accum-deep" > /dev/null \
+    2> "$T/ache-accum.err" || rc=$?
+[ $rc -eq 1 ] && \
+    grep -Fxq "stack overflow" "$T/ache-accum.err" || {
+    echo "FAIL accumulator deep negative rc=$rc"; exit 1; }
+echo "PASS accumulator recursion"
+
 
 # Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
 # Linux x86-64, so the default suite stays portable. Opting in

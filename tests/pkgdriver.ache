@@ -279,6 +279,68 @@ fn main() {
     check(read_file(appg + "/ache.lock") == lockg_bytes,
         "update to same resolution is stable", appg)
 
+    // Diamond through a local parent must not launder a
+    // git dependency's reach into the local filesystem:
+    // liblocal (path) and libremote (git) both require
+    // libshared by file://. liblocal sorts first, so
+    // libshared is resolved from the local parent before
+    // the git parent is visited; the git parent's
+    // requirement must still be rejected, exactly as it
+    // is when the git parent is visited first.
+    let libshared = root + "/libshared"
+    write(libshared + "/ache.toml",
+        manifest("libshared", "0.1.0", "src/lib.ache", ""))
+    write(libshared + "/src/lib.ache", "let shared = 1\n")
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "init", "-q", "-b", "main",
+        libshared], root, 0)
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "-C", libshared, "add", "-A"],
+        root, 0)
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "-C", libshared, "commit", "-qm",
+        "v0.1.0"], root, 0)
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "-C", libshared, "tag", "v0.1.0"],
+        root, 0)
+    let shared_dep = "libshared = { git = \"file://" +
+        libshared + "\", tag = \"v0.1.0\" }\n"
+    write(root + "/liblocal/ache.toml",
+        manifest("liblocal", "0.1.0", "src/lib.ache",
+        shared_dep))
+    write(root + "/liblocal/src/lib.ache",
+        "let local = 1\n")
+    let libremote = root + "/libremote"
+    write(libremote + "/ache.toml",
+        manifest("libremote", "0.1.0", "src/lib.ache",
+        shared_dep))
+    write(libremote + "/src/lib.ache", "let remote = 1\n")
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "init", "-q", "-b", "main",
+        libremote], root, 0)
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "-C", libremote, "add", "-A"],
+        root, 0)
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "-C", libremote, "commit", "-qm",
+        "v0.1.0"], root, 0)
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "-C", libremote, "tag", "v0.1.0"],
+        root, 0)
+    let appdia2 = root + "/appdia2"
+    write(appdia2 + "/ache.toml",
+        manifest("appdia2", "0.1.0", "src/main.ache",
+        "liblocal = { path = \"../liblocal\" }\n" +
+        "libremote = { git = \"file://" + libremote +
+        "\", tag = \"v0.1.0\" }\n"))
+    write(appdia2 + "/src/main.ache",
+        "fn main() -> int { return 0 }\n")
+    pkg(["fetch"], appdia2, 1)
+    check(contains(last_err,
+        "may not reach the local filesystem"),
+        "diamond file dep via git parent rejected",
+        last_err)
+
     // Path origins removed likewise (drop the stray dir
     // first).
     check(remove_file(app + "/.ache-deps/stray/x.ache"),
@@ -543,6 +605,49 @@ fn main() {
         "liba = { path = \"../liba\", " +
         "path = \"../evil\" }\n"))
     pkg(["tree"], app_d, 1)
+
+    // A dependency entry carrying a `use` import must not
+    // build: the concatenated unit lives in target/, so the
+    // checker would expand the import against the host
+    // filesystem (here an absolute path outside every
+    // package), compiling code that is in neither the
+    // lockfile nor the hashed vendored payload while
+    // verify still passes. Fetch and verify are integrity
+    // operations and stay green; build refuses.
+    write(root + "/outside/secret.ache",
+        "pub fn secret() -> string {\n" +
+        "    return \"host-secret\"\n}\n")
+    write(root + "/libu/ache.toml",
+        manifest("libu", "0.1.0", "src/lib.ache", ""))
+    write(root + "/libu/src/lib.ache",
+        "use \"" + root + "/outside/secret.ache\" as s\n" +
+        "fn value() -> string { return s.secret() }\n")
+    let app_u = root + "/appuse"
+    write(app_u + "/ache.toml",
+        manifest("appuse", "0.1.0", "src/main.ache",
+        "libu = { path = \"../libu\" }\n"))
+    write(app_u + "/src/main.ache",
+        "fn main() {\n    print(value())\n}\n")
+    pkg(["fetch"], app_u, 0)
+    pkg(["verify"], app_u, 0)
+    pkg(["build"], app_u, 1)
+    check(contains(last_err, "may not use"),
+        "build import escape named", last_err)
+    check(!file_exists(app_u + "/target/appuse"),
+        "build import escape produced no binary", app_u)
+    // The same fence covers the root entry importing a
+    // sibling file by a path out of target/.
+    let app_u2 = root + "/appuse2"
+    write(app_u2 + "/ache.toml",
+        manifest("appuse2", "0.1.0", "src/main.ache", ""))
+    write(app_u2 + "/src/main.ache",
+        "use \"../src/helper.ache\" as h\n" +
+        "fn main() {\n    print(h.value())\n}\n")
+    write(app_u2 + "/src/helper.ache",
+        "pub fn value() -> string { return \"x\" }\n")
+    pkg(["build"], app_u2, 1)
+    check(contains(last_err, "may not use"),
+        "root import named", last_err)
 
     print("PASS pkg manifest, vendor, lockfile, git, verify, cycle/conflict/injection rejection")
 }

@@ -352,7 +352,7 @@ fn is_reserved(name: string) -> bool {
         "map_remove", "map_values", "mkdir_all", "parse_float_or",
         "parse_int_or", "pid", "proc_run", "pow_int", "random_bytes", "arena_mark", "arena_reset",
         "rlimit_get", "rlimit_set", "peak_rss_bytes", "cpu_time_ms",
-        "arena_promote", "send", "recv", "close", "read_bytes", "umask_set", "symlink_create", "fifo_create",
+        "arena_promote", "send", "recv", "close", "read_bytes", "umask_set", "symlink_create", "fifo_create", "map_get_opt",
         "remove_dir", "round", "rsplit_once", "signum",
         "split_once", "strip_prefix", "strip_suffix", "to_float",
         "to_int", "trim_end", "trim_start", "trunc",
@@ -5864,6 +5864,9 @@ fn call_mac(i: int, stmt_pos: bool) -> int {
     if find_local(name) >= 0 {
         fail_mac("variable shadows function " + name)
     }
+    if name == "main" {
+        fail_mac("cannot call main")
+    }
     let id = find_fn(name)
     if id < 0 {
         fail_mac("unsupported function " + name)
@@ -6313,7 +6316,7 @@ fn collect_types_mac(prog: int) {
             while fi < struct_nfield[cur] {
                 let fk = field_kinds[
                     struct_field_at[cur] + fi]
-                if fk >= 100 && fk < 200 {
+                if fk >= 100 && fk < 100000 {
                     if fk - 100 == sid {
                         fail_mac("cyclic struct " +
                             struct_names[sid])

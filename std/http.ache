@@ -1,11 +1,12 @@
 // http.ache -- HTTP/1.x message heads, headers, chunked bodies
 // and message building in pure Ache, with errors as values.
 //
-// There is no module system yet, so use this file by concatenation:
+// This file is not an importable module (it has no pub
+// exports), so use it by concatenation:
 // put its contents above your own code in one .ache file. It defines
 // no main of its own. The http_ prefix is reserved by this file,
-// along with the HttpHead, HttpHeaders, HttpHeaderValue, HttpResult
-// and HttpChunked structs. Everything is stateless and reentrant;
+// along with the HttpHead, HttpHeaders, HttpHeaderValue,
+// HttpHeaderPairs, HttpResult and HttpChunked structs. Everything is stateless and reentrant;
 // there are no globals and nothing to reset. Inputs are byte
 // strings. This file is parse and build only: there is no socket
 // builtin to wrap, so moving bytes is the caller's job, and a head
@@ -27,7 +28,10 @@
 // the http_header_* accessors, which rescan the block each call;
 // split(block, "\n") also works, and a value can never contain a
 // newline, so the encoding is unambiguous. Order and duplicates
-// survive, exactly as sent.
+// survive, exactly as sent. To walk every header use
+// http_header_pairs, which splits the block once; indexing with
+// http_header_name_at/value_at instead rescans from the top per
+// call, so walking N headers that way is quadratic.
 //
 // What is here:
 // - http_parse_request(s) -> HttpHead and
@@ -52,7 +56,10 @@
 // - Header accessors over a normalized block:
 //   http_header_count(headers) -> int;
 //   http_header_name_at(headers, i) and
-//   http_header_value_at(headers, i) -> string, "" out of range;
+//   http_header_value_at(headers, i) -> string, "" out of range,
+//   for single lookups; http_header_pairs(headers) ->
+//   HttpHeaderPairs, every name and value in order as parallel
+//   arrays, the linear way to walk the whole block;
 //   http_header_get(headers, name) -> HttpHeaderValue, the first
 //   match, found telling absent from empty, name matched case
 //   insensitively; http_header_get_all(headers, name) -> string,
@@ -242,6 +249,11 @@ struct HttpHeaders {
 struct HttpHeaderValue {
     found: bool,
     value: string
+}
+
+struct HttpHeaderPairs {
+    names: [string],
+    values: [string]
 }
 
 struct HttpResult {
@@ -661,9 +673,9 @@ fn http_parse_response(s: string) -> HttpHead {
 
 // --- header block accessors ---
 
-// The i-th line of a normalized block, "" out of range. The
-// accessors rescan from the top each call; arrays cannot be
-// returned, so there is no line list to hand back.
+// The i-th line of a normalized block, "" out of range. This
+// rescans from the top each call, so it serves single lookups;
+// http_header_pairs below is the whole-block walk.
 fn http_header_line_at(headers: string, want: int) -> string {
     if headers == "" || want < 0 {
         return ""
@@ -720,6 +732,28 @@ fn http_header_name_at(headers: string, i: int) -> string {
 
 fn http_header_value_at(headers: string, i: int) -> string {
     return http_header_line_value(http_header_line_at(headers, i))
+}
+
+// Every header, in order, duplicates kept, as parallel name and
+// value arrays. One split, one pass: this is the linear way to
+// walk a whole block. Indexing with http_header_name_at and
+// http_header_value_at instead rescans from the top per call,
+// so walking N headers that way is quadratic in time and in
+// allocated bytes.
+fn http_header_pairs(headers: string) -> HttpHeaderPairs {
+    let mut names = split("", ",")
+    let mut values = split("", ",")
+    if headers == "" {
+        return HttpHeaderPairs(names, values)
+    }
+    let hlines = split(headers, "\n")
+    let mut i = 0
+    while i < len(hlines) {
+        push(names, http_header_line_name(hlines[i]))
+        push(values, http_header_line_value(hlines[i]))
+        i += 1
+    }
+    return HttpHeaderPairs(names, values)
 }
 
 fn http_header_get(headers: string,
