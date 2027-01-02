@@ -5145,8 +5145,12 @@ fn validate_generics() {
         }
         check_no_tp_shadow(c, decl)
         if gen_nbound[decl] > 0 {
-            if gen_kind[decl] != "fn" || gen_tp_count[decl] != 1 ||
-               gen_nbound[decl] != 1 {
+            if gen_kind[decl] != "fn" {
+                check_node = gen_bound_node[decl]
+                check_die("trait bound is only allowed on a generic function, not in",
+                          ntext[c])
+            }
+            if gen_tp_count[decl] != 1 || gen_nbound[decl] != 1 {
                 check_node = gen_bound_node[decl]
                 check_die("trait bound needs one type parameter and one trait in",
                           ntext[c])

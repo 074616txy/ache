@@ -350,7 +350,7 @@ count	tests/native.ache	207	^[[:space:]]*probe_err\(
 count	tests/run.sh	401	^reject[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
-count	tests/run.ache	100	^[[:space:]]*diag_golden\(
+count	tests/run.ache	101	^[[:space:]]*diag_golden\(
 count	tests/native.sh	0	^run_probe[[:space:]]
 count	tests/native.sh	0	^[a-z_]+_(probe|reject|trap)[[:space:]]
 count	tests/native.sh	0	^[[:space:]]*seed_reject[[:space:]]

@@ -183,53 +183,79 @@ fn text_wrap(s: string, width: int) -> string {
     if width < 1 {
         return text_trap("text_wrap: invalid width")
     }
-    let words = fields(s)
+    // Scan words by byte offset instead of fields(s): the
+    // fields builtin slices each word out of the remaining
+    // string, which rescans that remainder, so splitting a
+    // long input is quadratic. The whitespace set matches
+    // fields exactly: space, tab, LF, CR. The current line is
+    // a parts array joined once per row; appending word by
+    // word with + copies the line per word and retains every
+    // intermediate in the arena, quadratic in line length.
     let mut rows = split("", ",")
-    let mut cur = ""
-    let mut wi = 0
-    while wi < len(words) {
-        // Walk the word by offset: slicing off the remainder at
-        // every hard cut copies it, which makes wrapping one long
-        // word quadratic in its length.
-        let word = words[wi]
-        let mut off = 0
-        while true {
-            let rest = len(word) - off
-            if cur == "" {
-                if rest <= width {
-                    cur = slice(word, off, len(word))
+    let mut parts = split("", ",")
+    let mut cur_len = 0
+    let n = len(s)
+    let mut i = 0
+    while i < n {
+        let b = byte_at(s, i)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            i += 1
+        } else {
+            let start = i
+            while i < n {
+                let c = byte_at(s, i)
+                if c == 32 || c == 9 || c == 10 || c == 13 {
                     break
                 }
-                let cut = text_cut_at(word, off, width)
-                push(rows, slice(word, off, off + cut))
-                off += cut
-            } else {
-                if len(cur) + 1 + rest <= width {
-                    cur = cur + " " + slice(word, off, len(word))
-                    break
-                }
-                let room = width - len(cur) - 1
-                if rest > width && room >= 1 {
-                    let cut = text_cut_at(word, off, room)
-                    if cut <= room {
-                        push(rows, cur + " " +
-                             slice(word, off, off + cut))
-                        off += cut
-                        cur = ""
-                    } else {
-                        push(rows, cur)
-                        cur = ""
+                i += 1
+            }
+            // Walk the word by offset: slicing off the remainder
+            // at every hard cut copies it, which makes wrapping
+            // one long word quadratic in its length.
+            let word = slice(s, start, i)
+            let mut off = 0
+            while true {
+                let rest = len(word) - off
+                if cur_len == 0 {
+                    if rest <= width {
+                        push(parts, slice(word, off, len(word)))
+                        cur_len = rest
+                        break
                     }
+                    let cut = text_cut_at(word, off, width)
+                    push(rows, slice(word, off, off + cut))
+                    off += cut
                 } else {
-                    push(rows, cur)
-                    cur = ""
+                    if cur_len + 1 + rest <= width {
+                        push(parts, slice(word, off, len(word)))
+                        cur_len += 1 + rest
+                        break
+                    }
+                    let room = width - cur_len - 1
+                    if rest > width && room >= 1 {
+                        let cut = text_cut_at(word, off, room)
+                        if cut <= room {
+                            push(parts, slice(word, off, off + cut))
+                            push(rows, join(parts, " "))
+                            truncate(parts, 0)
+                            cur_len = 0
+                            off += cut
+                        } else {
+                            push(rows, join(parts, " "))
+                            truncate(parts, 0)
+                            cur_len = 0
+                        }
+                    } else {
+                        push(rows, join(parts, " "))
+                        truncate(parts, 0)
+                        cur_len = 0
+                    }
                 }
             }
         }
-        wi += 1
     }
-    if cur != "" {
-        push(rows, cur)
+    if cur_len > 0 {
+        push(rows, join(parts, " "))
     }
     return join(rows, "\n")
 }
