@@ -2645,8 +2645,12 @@ fn combine(s: string, lk: int, rk: int) -> int {
     }
     if s == "+" && k == 2 { call_rt(6);
         return 2 }
-    if k == 2 && s != "==" && s != "!=" && s != "<" && s != ">=" &&
-       s != "<=" && s != ">" {
+    // Strings concatenate and compare for equality only: the
+    // checker rejects ordering on strings, so <, <=, > and >=
+    // reject here too instead of silently ordering by strcmp
+    // when lower runs on unchecked source. Every platform
+    // driver already rejects them the same way.
+    if k == 2 && s != "==" && s != "!=" {
         fail_native("operator " + s + " on string")
     }
     // Only the register arithmetic below reads rax as the left
@@ -5295,18 +5299,18 @@ fn fold_expr(i: int) -> int {
                 // longer happens.
                 kind = 2
                 sval = ls + rs
-            } else if is_compare_op(s) == 1 &&
+            } else if (s == "==" || s == "!=") &&
                       len(ls) <= 1024 && len(rs) <= 1024 &&
                       fold_has_nul(ls) == 0 &&
                       fold_has_nul(rs) == 0 {
+                // Equality only: ordering on strings is a
+                // checker rejection, so it refuses here and
+                // combine rejects it on the unfolded path
+                // instead of the fold silently ordering.
                 let c = fold_str_cmp(ls, rs)
                 kind = 6
                 if s == "==" && c == 0 { val = 1 }
                 else if s == "!=" && c != 0 { val = 1 }
-                else if s == "<" && c < 0 { val = 1 }
-                else if s == ">=" && c >= 0 { val = 1 }
-                else if s == "<=" && c <= 0 { val = 1 }
-                else if s == ">" && c > 0 { val = 1 }
             }
         }
     } else if k == "call" && a >= 0 && nkind[a] == "ident" &&
@@ -5663,6 +5667,12 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
                 }
             }
             if left == 2 && nkind[b] == "string" {
+                // Equality only, as in combine: ordering on
+                // strings rejects instead of branching on
+                // strcmp when lower runs unchecked.
+                if op != "==" && op != "!=" {
+                    fail_native("operator " + op + " on string")
+                }
                 emit_mov_rr(rdi, rax)
                 emit_lea_rip(rsi, pool(literal_bytes(ntext[b])))
                 call_rt(7)
@@ -5702,6 +5712,9 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
                 fail_native("operand type mismatch")
             }
             if left == 2 {
+                if op != "==" && op != "!=" {
+                    fail_native("operator " + op + " on string")
+                }
                 call_rt(7)
                 emit_test_rr(rax, rax)
                 emit_jcc(branch_cc(op, sense), label)
