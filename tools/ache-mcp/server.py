@@ -721,9 +721,12 @@ def main():
                 msg = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            except RecursionError:
+            except (RecursionError, ValueError):
                 # Deeply nested JSON exhausts the decoder's
-                # recursion; report a parse error, stay alive.
+                # recursion and huge integers hit the int
+                # digit limit; report a parse error, stay
+                # alive. (JSONDecodeError, a ValueError,
+                # is handled above.)
                 resp = {"jsonrpc": "2.0", "id": None, "error": {
                     "code": -32700, "message": "parse error"}}
             else:

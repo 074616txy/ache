@@ -1427,6 +1427,14 @@ def main():
     resp = json.loads(proc.stdout.readline())
     assert resp["error"]["code"] == -32700, resp
     assert call("ping")["result"] == {}
+    # A huge integer id hits Python's int digit limit in
+    # json.loads (plain ValueError); parse error, lives.
+    proc.stdin.write('{"jsonrpc":"2.0","id":' + "9" * 5000 +
+                     ',"method":"ping"}\n')
+    proc.stdin.flush()
+    resp = json.loads(proc.stdout.readline())
+    assert resp["error"]["code"] == -32700, resp
+    assert call("ping")["result"] == {}
     # An overlong line is refused and drained; the next
     # request still parses.
     proc.stdin.write("x" * (16 * 1024 * 1024 + 1) + "\n")
