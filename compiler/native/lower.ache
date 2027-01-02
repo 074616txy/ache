@@ -53,9 +53,29 @@ let mut local_k = [0]
 let mut local_mut = [0]
 let mut local_slots = [0]
 let mut local_regs = [0]
+let mut local_last = [0]
 let mut hot_names = [""]
 let mut hot_scores = [0]
 let mut hot_regs = [0]
+let mut hot_first = [0]
+let mut hot_last = [0]
+// Liveness positions are scan visit numbers in depth-first
+// order. ra_block_pos maps a block-child statement node to the
+// position its scan starts at, stamped per function by
+// ra_gen so node ids from a reparsed chunk never alias.
+let mut ra_block_pos = [0]
+let mut ra_block_gen = [0]
+let mut ra_gen = 0
+let mut ra_pos = 0
+let mut ra_truncated = 0
+let mut alloc_last = -1
+let mut cur_stmt_pos = -1
+let mut cur_block_saved = 0
+let mut cur_block_depth = 0
+let mut expire_ok = 0
+let mut borrow_first = 0
+let mut borrow_last = 0
+let mut borrow_score = 0
 let mut cur_hot = 0
 // hot_allowed is prepare_regs' final word on whether this
 // frame reserved callee-saved placeholders; frame_hot is
@@ -420,12 +440,14 @@ fn native_local(name: string, k: int, slot: int, mut_flag: int) {
         push(local_slots, slot)
         push(local_next, 0)
         push(local_regs, 0)
+        push(local_last, -1)
     } else {
         local_names[live] = name
         local_k[live] = k
         local_mut[live] = mut_flag
         local_slots[live] = slot
         local_regs[live] = 0
+        local_last[live] = -1
     }
     let b = bucket_of(name, len(local_buckets))
     local_next[live] = local_buckets[b]
@@ -437,7 +459,9 @@ fn native_local(name: string, k: int, slot: int, mut_flag: int) {
 // function live in callee-saved registers (rbx, r12-r15)
 // instead of frame slots, so they survive calls without a spill
 // and reload. A pre-scan scores identifier references by loop
-// depth and reserves registers for the top five names; the
+// depth and reserves registers by linear scan over each
+// name's first-to-last reference interval, so names whose
+// intervals are disjoint may share one register; the
 // reservation is only a profitability hint. Safety comes from
 // the binding-time check in alloc_reg: single-word kinds only
 // (int, string, arrays, map, bool, float bits -- every local
@@ -446,7 +470,19 @@ fn native_local(name: string, k: int, slot: int, mut_flag: int) {
 // live binding may already hold the register, so shadowing a
 // hot name spills the inner binding instead of aliasing the
 // outer one, and sibling scopes reuse the register once the
-// first binding leaves scope. Everything else keeps its slot.
+// first binding leaves scope. A binding still in scope whose
+// interval has ended may also be expired on demand at a
+// straight-line let or for-range allocation (expire_dead):
+// it spills to a fresh frame slot first, so a deferred body
+// that still reads it stays correct, and its register is
+// freed for the binding that asked. Expiry only runs at a
+// direct statement of the block that declared the binding
+// (parameters and body locals in the outermost block), so
+// the spill dominates every later use in that block
+// instance -- including loop-body and branch blocks, whose
+// bindings are redeclared or truncated with the block --
+// and never in a defer expansion or when the scan budget
+// truncated the intervals. Everything else keeps its slot.
 // Only functions with a reservation emit save/restore code:
 // reserve_frame leaves a ten-byte placeholder after the frame
 // subtraction and each return leaves one before its leave, and
@@ -475,6 +511,7 @@ fn scan_add(name: string, w: int) {
         if hot_names[i] == name {
             hot_scores[i] += w
             if hot_scores[i] > 1000000 { hot_scores[i] = 1000000 }
+            hot_last[i] = ra_pos
             return
         }
         i += 1
@@ -483,13 +520,19 @@ fn scan_add(name: string, w: int) {
         push(hot_names, name)
         push(hot_scores, w)
         push(hot_regs, 0)
+        push(hot_first, ra_pos)
+        push(hot_last, ra_pos)
     }
 }
 
 fn scan_hot(i: int, depth: int) {
-    if i < 0 || ra_visits > 20000 {
+    if i < 0 {
+        return }
+    if ra_visits > 20000 {
+        ra_truncated = 1
         return }
     ra_visits += 1
+    ra_pos += 1
     let k = nkind[i]
     let mut w = 1
     if depth == 1 { w = 10 }
@@ -515,7 +558,12 @@ fn scan_hot(i: int, depth: int) {
     let mut d = depth
     if k == "while" || k == "for" { d = depth + 1 }
     let mut c = nchild[i]
-    while c >= 0 { scan_hot(c, d)
+    while c >= 0 {
+        if k == "block" && c < len(ra_block_pos) {
+            ra_block_pos[c] = ra_pos + 1
+            ra_block_gen[c] = ra_gen
+        }
+        scan_hot(c, d)
         c = nnext[c] }
 }
 
@@ -523,15 +571,33 @@ fn scan_hot(i: int, depth: int) {
 // names. Deterministic: arrays in first-seen order, ties by
 // that order, budgets charged in visited nodes, never time.
 fn prepare_regs(fnode: int) {
+    // The previous function's parameters are still live
+    // here (its body block truncated to them); they must
+    // not hold registers against this function's own
+    // parameter allocation below.
+    locals_truncate_native(0)
     hot_names = [""]
     hot_scores = [0]
     hot_regs = [0]
+    hot_first = [0]
+    hot_last = [0]
     cur_hot = 0
     hot_allowed = 0
     used_mask = 0
     ra_calls = 0
     ra_for = 0
     ra_visits = 0
+    ra_pos = 0
+    ra_truncated = 0
+    ra_gen += 1
+    cur_stmt_pos = -1
+    cur_block_saved = 0
+    cur_block_depth = 0
+    expire_ok = 0
+    while len(ra_block_pos) < len(nkind) {
+        push(ra_block_pos, 0)
+        push(ra_block_gen, 0)
+    }
     let mut p = nchild[fnode]
     while p >= 0 && nkind[p] == "param" {
         if ntext[p] != "->" { scan_add(ntext[p], 0) }
@@ -545,8 +611,16 @@ fn prepare_regs(fnode: int) {
             i += 1
         }
     }
+    // Linear scan in score order: a name takes the first
+    // register no already-reserved interval overlaps, so
+    // sequential phases share registers instead of the
+    // first five names owning them for the whole function.
+    // A name that fits nowhere is marked -1; it may still
+    // borrow dynamically at binding time. The candidate
+    // cap bounds compile time on huge functions.
     let mut picked = 0
-    while picked < 5 {
+    let mut tried = 0
+    while tried < 32 {
         let mut best = 0
         let mut i = 1
         while i < len(hot_names) {
@@ -557,8 +631,25 @@ fn prepare_regs(fnode: int) {
             i += 1
         }
         if best == 0 { break }
-        hot_regs[best] = reg_of_idx(picked)
-        picked += 1
+        tried += 1
+        hot_regs[best] = -1
+        let mut cand = 0
+        while cand < 5 && hot_regs[best] < 0 {
+            let r = reg_of_idx(cand)
+            let mut clash = 0
+            i = 1
+            while i < len(hot_names) {
+                if hot_regs[i] == r &&
+                   hot_first[best] <= hot_last[i] &&
+                   hot_first[i] <= hot_last[best] {
+                    clash = 1
+                }
+                i += 1
+            }
+            if clash == 0 { hot_regs[best] = r }
+            cand += 1
+        }
+        if hot_regs[best] > 0 { picked += 1 }
     }
     if picked > 0 { cur_hot = 1 }
     if ra_for == 1 { cur_hot = 1 }
@@ -569,6 +660,28 @@ fn prepare_regs(fnode: int) {
         j += 1
     }
     hot_allowed = cur_hot
+}
+
+// Expire register bindings whose interval ended before
+// position pos: spill each to a fresh slot and free its
+// register. Only bindings declared in the current block
+// (or parameters and body locals in the outermost block)
+// expire, so the spill slot outlives every deferred read
+// of the binding. Callers arm expire_ok only at a
+// straight-line allocation point the spill dominates.
+fn expire_dead(pos: int) {
+    let mut id = 1
+    while id <= live {
+        if local_regs[id] != 0 && local_last[id] >= 0 &&
+           local_last[id] < pos &&
+           (id > cur_block_saved || cur_block_depth == 1) {
+            let slot = storage()
+            emit_mov_store_rbp(slot, local_regs[id])
+            local_slots[id] = slot
+            local_regs[id] = 0
+        }
+        id += 1
+    }
 }
 
 fn alloc_free_reg_except(except: int) -> int {
@@ -588,6 +701,23 @@ fn alloc_free_reg_except(except: int) -> int {
             if local_regs[i] == r { taken = 1 }
             i += 1
         }
+        // A dynamic borrow must not steal a register
+        // reserved for a hotter interval that overlaps the
+        // borrower's and has not bound yet: the borrower
+        // binds first only by declaration order, and the
+        // reservation holder would spill for its whole
+        // interval. The loop limit borrows with the
+        // highest score and may steal.
+        i = 1
+        while i < len(hot_names) {
+            if hot_regs[i] == r &&
+               hot_first[i] <= borrow_last &&
+               borrow_first <= hot_last[i] &&
+               hot_scores[i] >= borrow_score {
+                taken = 1
+            }
+            i += 1
+        }
         if taken == 0 {
             let mut bit = 1
             i = 0
@@ -601,48 +731,91 @@ fn alloc_free_reg_except(except: int) -> int {
         }
         cand += 1
     }
+    if expire_ok == 1 && cur_stmt_pos > 0 &&
+       ra_truncated == 0 {
+        expire_ok = 0
+        expire_dead(cur_stmt_pos)
+        let r = alloc_free_reg_except(except)
+        expire_ok = 1
+        return r
+    }
     return 0
 }
 
 fn alloc_reg(name: string, k: int) -> int {
+    alloc_last = -1
     if hot_allowed == 0 {
         return 0 }
     if k != 1 && k != 2 && k != 3 && k != 4 && k != 5 &&
        k != 6 && k != 8 {
         return 0 }
     let mut i = 1
-    let mut reg = 0
+    let mut reserved = 0
     let mut score = 0
+    borrow_first = 0
+    borrow_last = 0
+    borrow_score = 0
     while i < len(hot_names) {
         if hot_names[i] == name {
-            reg = hot_regs[i]
+            reserved = hot_regs[i]
             score = hot_scores[i]
+            alloc_last = hot_last[i]
+            borrow_first = hot_first[i]
+            borrow_last = hot_last[i]
+            borrow_score = score
         }
         i += 1
     }
-    // Dynamic candidates: a loop-hot binding may borrow any
-    // register no live binding holds, even without a top-five
-    // reservation, so disjoint scopes reuse registers. A later
-    // reservation holder that finds its register taken spills.
-    if reg == 0 && score >= 10 {
-        reg = alloc_free_reg_except(0)
+    let mut tries = 0
+    while tries < 2 {
+        let mut reg = reserved
+        // Dynamic candidates: a loop-hot binding may borrow
+        // any register no live binding holds, even without
+        // a reservation, so disjoint scopes reuse registers.
+        if reg <= 0 && score >= 10 {
+            reg = alloc_free_reg_except(0)
+        }
+        if reg > 0 {
+            let mut taken = 0
+            i = 1
+            while i <= live {
+                if local_regs[i] == reg { taken = 1 }
+                i += 1
+            }
+            if taken == 1 && score >= 10 {
+                // The reservation is held by a live binding
+                // (a shadow or an interval the scan merged);
+                // borrow a different free register instead
+                // of spilling for the whole interval.
+                reg = alloc_free_reg_except(reg)
+                taken = 0
+                if reg == 0 { taken = 1 }
+            }
+            if taken == 0 {
+                let mut bit = 1
+                i = 0
+                while i < 5 {
+                    if reg_of_idx(i) == reg {
+                        used_mask = used_mask | bit }
+                    bit = bit * 2
+                    i += 1
+                }
+                return reg
+            }
+        }
+        // Register pressure at a straight-line binding:
+        // expire intervals that already ended and retry
+        // once, instead of spilling this binding for the
+        // rest of its scope.
+        if tries == 0 && expire_ok == 1 && score >= 4 &&
+           cur_stmt_pos > 0 && ra_truncated == 0 {
+            expire_dead(cur_stmt_pos)
+            tries += 1
+        } else {
+            return 0
+        }
     }
-    if reg == 0 {
-        return 0 }
-    i = 1
-    while i <= live {
-        if local_regs[i] == reg {
-        return 0 }
-        i += 1
-    }
-    let mut bit = 1
-    i = 0
-    while i < 5 {
-        if reg_of_idx(i) == reg { used_mask = used_mask | bit }
-        bit = bit * 2
-        i += 1
-    }
-    return reg
+    return 0
 }
 
 // Bind a local whose value is in rax: register if allocated,
@@ -653,6 +826,7 @@ fn bind_local(name: string, k: int, mut_flag: int) {
         emit_mov_rr(reg, rax)
         native_local(name, k, 0, mut_flag)
         local_regs[live] = reg
+        local_last[live] = alloc_last
     } else {
         native_local(name, k, save_result(), mut_flag)
     }
@@ -4183,6 +4357,109 @@ fn inline_leaf(i: int, name: string, nargs: int) -> int {
     return 1
 }
 
+// Direct argument staging: a register argument that is a
+// plain variable load or a literal needs no snapshot slot.
+// Its load is deferred until every other argument has run
+// and then goes straight into its argument register, saving
+// the store and reload the snapshot round trip costs. The
+// parallel move is safe by construction: no source is an
+// argument register -- a variable lives in a callee-saved
+// register, a frame slot or a global slot, and a literal is
+// an immediate or a rip-relative address -- so loading the
+// argument registers in any order, permutations like f(b, a)
+// included, cannot clobber a source a later load still
+// needs. Deferral is the part that needs proof, since the
+// load now happens after arguments that follow it: a
+// literal cannot change, a local binding cannot be written
+// by a callee, and a global can, so a deferred variable
+// load is allowed only when no later argument assigns that
+// name and, for a global, no later argument contains a
+// call. Struct, enum and option/result values keep the
+// snapshot path, where emit_copy_value runs at staging
+// time; everything else is the same single word the
+// snapshot would have carried.
+fn direct_arg_kind(node: int) -> int {
+    let k = nkind[node]
+    if k == "int" {
+        return 1 }
+    if k == "float" {
+        return 8 }
+    if k == "string" {
+        return 2 }
+    if k == "bool" {
+        return 6 }
+    if k == "un" && ntext[node] == "-" &&
+       nkind[nchild[node]] == "int" {
+        return 1 }
+    if k == "ident" && name_is_var(ntext[node]) {
+        let kind = ident_kind(native_find(ntext[node]))
+        if kind < 100 && !is_optres_kind(kind) {
+            return kind }
+    }
+    return -1
+}
+
+fn arg_contains_call(node: int) -> int {
+    if node < 0 {
+        return 0 }
+    defer_visits += 1
+    if defer_visits > 512 {
+        return 1 }
+    if nkind[node] == "call" {
+        return 1 }
+    let mut c = nchild[node]
+    while c >= 0 {
+        if arg_contains_call(c) == 1 {
+            return 1 }
+        c = nnext[c]
+    }
+    return 0
+}
+
+// Whether the direct load of argument j may move after the
+// arguments that follow it. Only a variable load can observe
+// a difference, and only through a write to that binding:
+// an assignment to the name in a later argument, or, for a
+// global, any call a later argument makes. The scans are
+// budgeted and answer yes, unsafe, over budget.
+fn direct_arg_safe(nodes: [int], j: int) -> int {
+    let node = nodes[j]
+    if nkind[node] != "ident" {
+        return 1 }
+    let id = native_find(ntext[node])
+    let mut q = j + 1
+    while q < len(nodes) {
+        defer_visits = 0
+        if assigns_name(nodes[q], ntext[node]) == 1 {
+            return 0 }
+        if id < 0 {
+            defer_visits = 0
+            if arg_contains_call(nodes[q]) == 1 {
+                return 0 }
+        }
+        q += 1
+    }
+    return 1
+}
+
+fn emit_direct_arg(node: int, reg: int) {
+    let k = nkind[node]
+    if k == "ident" {
+        load_ident(reg, native_find(ntext[node]))
+    } else if k == "int" {
+        emit_mov_imm(reg, as_int(ntext[node]))
+    } else if k == "float" {
+        emit_mov_imm(reg, float_literal_bits(ntext[node], false))
+    } else if k == "string" {
+        emit_lea_rip(reg, pool(literal_bytes(ntext[node])))
+    } else if k == "bool" {
+        if ntext[node] == "true" { emit_mov_imm32(reg, 1) }
+        else { emit_mov_imm32(reg, 0) }
+    } else {
+        emit_mov_imm(reg, match_int_value(node))
+    }
+}
+
 fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     let f = nchild[i]
     if nkind[f] == "field" {
@@ -4208,50 +4485,86 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     let inl = inline_leaf(i, name, nargs)
     if inl >= 0 {
         return inl }
-    // Arguments before the last are snapshotted in slots, since
-    // evaluating a later argument clobbers every register. The
-    // last argument is already in rax with nothing left to
+    // Arguments that are not plain loads are snapshotted in
+    // slots, since evaluating a later argument clobbers every
+    // register. The last such argument, when it has a
+    // register, is already in rax with nothing left to
     // evaluate, so it moves straight to its argument register:
-    // no slot, no store, no reload. Loading the earlier
-    // arguments afterwards touches neither rax nor that
-    // register, so dispatch sees the same registers as before.
+    // no slot, no store, no reload. A plain load or literal
+    // among the first six arguments skips the slot entirely
+    // and loads straight into its register once every other
+    // argument has run (see direct_arg_kind); its slot is not
+    // reserved either, so a call staging nothing but direct
+    // arguments leaves the frame as it found it. Snapshot
+    // slots are handed out compactly in argument order, and
+    // slot_at records each argument's slot or -1.
     // Two dispatches still read the snapshot slots after calls
     // have clobbered the registers -- copy reloads its source
     // array each element, float clamp reloads its bounds -- so
-    // those keep the last argument's slot as well. A call with
-    // more than six arguments keeps every slot too: the first
-    // six reload into registers below, the rest are pushed
-    // onto the stack at the user-call dispatch, and the last
-    // argument has no register to move straight into.
-    let snapshot = name == "copy" || name == "clamp"
-    let first = next_slot
-    if nargs > 6 { next_slot += nargs }
-    else if snapshot { next_slot += nargs }
-    else if nargs > 0 { next_slot += nargs - 1 }
-    if next_slot > frame_slots { frame_slots = next_slot }
-    let mut j = 0
+    // those keep every argument's slot, and proc_run reads its
+    // seventh and eighth arguments from their slots, so it
+    // stages the old way too. A call with more than six
+    // arguments keeps a slot for every argument past the
+    // sixth: those are pushed onto the stack at the user-call
+    // dispatch, and none of them has a register to move
+    // straight into.
+    let snapshot = name == "copy" || name == "clamp" ||
+                   name == "proc_run"
+    let mut nodes: [int] = []
+    q = p
+    while q >= 0 { push(nodes, q); q = nnext[q] }
     let mut kinds = [0, 0, 0, 0, 0, 0]
     while len(kinds) < nargs { push(kinds, 0) }
-    while p >= 0 {
-        kinds[j] = expr_native(p)
-        // Copy a struct/enum argument now, before later
-        // arguments run and can mutate the source object.
-        emit_copy_value(kinds[j])
-        if j == nargs - 1 && j < 6 && !snapshot {
-            emit_mov_rr(arg_reg(j), rax)
+    let mut direct: [int] = []
+    let mut slot_at: [int] = []
+    let mut j = 0
+    let mut nslots = 0
+    while j < nargs {
+        let mut d = 0
+        if !snapshot && j < 6 {
+            let dk = direct_arg_kind(nodes[j])
+            if dk >= 0 && direct_arg_safe(nodes, j) == 1 {
+                d = 1
+                kinds[j] = dk
+            }
+        }
+        push(direct, d)
+        if d == 1 || (j == nargs - 1 && j < 6 && !snapshot) {
+            push(slot_at, -1)
         } else {
-            emit_mov_store_rbp(slot_disp(first + j), rax)
+            push(slot_at, nslots)
+            nslots += 1
         }
         j += 1
-        p = nnext[p]
+    }
+    let first = next_slot
+    next_slot += nslots
+    if next_slot > frame_slots { frame_slots = next_slot }
+    j = 0
+    while j < nargs {
+        if direct[j] == 0 {
+            kinds[j] = expr_native(nodes[j])
+            // Copy a struct/enum argument now, before later
+            // arguments run and can mutate the source object.
+            emit_copy_value(kinds[j])
+            if slot_at[j] < 0 {
+                emit_mov_rr(arg_reg(j), rax)
+            } else {
+                emit_mov_store_rbp(slot_disp(first + slot_at[j]),
+                                   rax)
+            }
+        }
+        j += 1
     }
     let k = kinds[0]
-    let mut loadn = nargs - 1
-    if nargs > 6 { loadn = 6 }
-    else if snapshot { loadn = nargs }
     j = 0
-    while j < loadn {
-        emit_mov_load_rbp(arg_reg(j), slot_disp(first + j))
+    while j < nargs && j < 6 {
+        if direct[j] == 1 {
+            emit_direct_arg(nodes[j], arg_reg(j))
+        } else if slot_at[j] >= 0 {
+            emit_mov_load_rbp(arg_reg(j),
+                              slot_disp(first + slot_at[j]))
+        }
         j += 1
     }
     if name == "len" {
@@ -5376,12 +5689,11 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
             let mut pad = 0
             if (nargs - 6) % 2 == 1 {
                 pad = 8
-                emit_sub_rsp(8)
+                emit_push(rax)
             }
             j = nargs - 1
             while j >= 6 {
-                emit_mov_load_rbp(rax, slot_disp(first + j))
-                emit_push(rax)
+                emit_push_rbp(slot_disp(first + slot_at[j]))
                 j -= 1
             }
             emit_call(fn_labels[id])
@@ -6979,7 +7291,7 @@ fn loop_native(i: int) {
     if nkind[i] == "for" && simd_try(i) == 1 {
         return }
     let saved = live
-    let saved_slot = next_slot
+    let mut saved_slot = next_slot
     let end_saved = loop_end
     let next_saved = loop_next
     let lo_saved = lo_count
@@ -7004,7 +7316,19 @@ fn loop_native(i: int) {
         let mut arr = 0
         let mut snap = 0
         if range {
+            if defer_expand_depth == 0 && i < len(ra_block_pos) &&
+               ra_block_gen[i] == ra_gen &&
+               ra_block_pos[i] == cur_stmt_pos {
+                expire_ok = 1
+            }
             index_reg = alloc_reg(ntext[i], 1)
+            expire_ok = 0
+            // An expiry spill slot allocated above belongs
+            // to a binding that outlives the loop; the
+            // loop-exit slot restore must not hand it back.
+            if next_slot > saved_slot {
+                saved_slot = next_slot
+            }
             if index_reg != 0 {
                 // Hold the register with a nameless binding
                 // while the bounds run, so a binding inside
@@ -7033,7 +7357,19 @@ fn loop_native(i: int) {
         let limit = save_result()
         let mut limit_reg = 0
         if range {
+            if defer_expand_depth == 0 && i < len(ra_block_pos) &&
+               ra_block_gen[i] == ra_gen &&
+               ra_block_pos[i] == cur_stmt_pos {
+                expire_ok = 1
+            }
+            borrow_first = cur_stmt_pos
+            borrow_last = cur_stmt_pos
+            borrow_score = 1000000
             limit_reg = alloc_free_reg_except(index_reg)
+            expire_ok = 0
+            if next_slot > saved_slot {
+                saved_slot = next_slot
+            }
             if limit_reg != 0 {
                 emit_mov_load_rbp(limit_reg, limit)
                 native_local("", 1, 0, 0)
@@ -7199,6 +7535,7 @@ fn expand_defer_native(node: int, snap: int) {
     let mut save_slot = [0]
     let mut save_mut = [0]
     let mut save_reg = [0]
+    let mut save_last = [0]
     let mut i = snap + 1
     while i <= live {
         push(save_name, local_names[i])
@@ -7206,6 +7543,7 @@ fn expand_defer_native(node: int, snap: int) {
         push(save_slot, local_slots[i])
         push(save_mut, local_mut[i])
         push(save_reg, local_regs[i])
+        push(save_last, local_last[i])
         i += 1
     }
     locals_truncate_native(snap)
@@ -7230,6 +7568,7 @@ fn expand_defer_native(node: int, snap: int) {
     while i < len(save_name) {
         native_local(save_name[i], save_k[i], save_slot[i], save_mut[i])
         local_regs[live] = save_reg[i]
+        local_last[live] = save_last[i]
         i += 1
     }
 }
@@ -7250,11 +7589,25 @@ fn stmt_native(i: int) {
         let saved = live
         let saved_slot = next_slot
         let saved_defer = ndefers
+        let saved_block_saved = cur_block_saved
+        let saved_block_depth = cur_block_depth
+        let saved_stmt_pos = cur_stmt_pos
+        cur_block_saved = saved
+        cur_block_depth = saved_block_depth + 1
         let mut c = a
         while c >= 0 {
+            if defer_expand_depth == 0 && c < len(ra_block_pos) &&
+               ra_block_gen[c] == ra_gen {
+                cur_stmt_pos = ra_block_pos[c]
+            } else {
+                cur_stmt_pos = -1
+            }
             stmt_native(c)
             c = nnext[c]
         }
+        cur_block_saved = saved_block_saved
+        cur_block_depth = saved_block_depth
+        cur_stmt_pos = saved_stmt_pos
         expand_defers_native(saved_defer)
         ndefers = saved_defer
         locals_truncate_native(saved)
@@ -7270,7 +7623,13 @@ fn stmt_native(i: int) {
         let t = check_annotation_native(i, expr_native(a))
         if t == 7 { fail_native("void value") }
         emit_copy_value(t)
+        if defer_expand_depth == 0 && i < len(ra_block_pos) &&
+           ra_block_gen[i] == ra_gen &&
+           ra_block_pos[i] == cur_stmt_pos {
+            expire_ok = 1
+        }
         bind_local(ntext[i], t, nflag[i])
+        expire_ok = 0
     } else if k == "expr" {
         void_ok = 1
         expr_native(a)
@@ -15968,20 +16327,21 @@ fn lower_fn_body(i: int) {
     // register parameter moves straight from its argument
     // register and takes no frame slot and no spill store;
     // only slot parameters are stored, in parameter order, so
-    // the frame shrinks by every register parameter. A
-    // parameter past the sixth never takes a register (its
-    // value arrives on the stack), so it cannot waste a
-    // reservation or a callee-saved push.
+    // the frame shrinks by every register parameter. A hot
+    // parameter past the sixth loads straight from its stack
+    // argument slot into its register instead of spilling to
+    // a frame slot and reloading at every use; a cold one
+    // keeps the slot and wastes no reservation or push.
     let mut p_kinds = []
     let mut p_regs = []
+    let mut p_lasts = []
     let mut p = nchild[i]
     let mut argi = 0
     while p >= 0 && nkind[p] == "param" {
         if ntext[p] != "->" {
             if nchild[p] < 0 { fail_native("untyped parameter") }
             let pk = native_type_node(nchild[p])
-            let mut reg = 0
-            if argi < 6 { reg = alloc_reg(ntext[p], pk) }
+            let mut reg = alloc_reg(ntext[p], pk)
             let mut j = 0
             while j < len(p_regs) {
                 if reg != 0 && p_regs[j] == reg { reg = 0 }
@@ -15989,6 +16349,7 @@ fn lower_fn_body(i: int) {
             }
             push(p_kinds, pk)
             push(p_regs, reg)
+            push(p_lasts, alloc_last)
             argi += 1
         }
         p = nnext[p]
@@ -15998,7 +16359,12 @@ fn lower_fn_body(i: int) {
     argi = 0
     while argi < len(p_regs) {
         if p_regs[argi] != 0 {
-            emit_mov_rr(p_regs[argi], arg_reg(argi))
+            if argi < 6 {
+                emit_mov_rr(p_regs[argi], arg_reg(argi))
+            } else {
+                emit_mov_load_rbp(p_regs[argi],
+                                  stack_arg_disp(argi))
+            }
             push(p_slots, 0)
         } else {
             let slot = storage()
@@ -16017,7 +16383,10 @@ fn lower_fn_body(i: int) {
     while p >= 0 && nkind[p] == "param" {
         if ntext[p] != "->" {
             native_local(ntext[p], p_kinds[argi], p_slots[argi], 0)
-            if p_regs[argi] != 0 { local_regs[live] = p_regs[argi] }
+            if p_regs[argi] != 0 {
+                local_regs[live] = p_regs[argi]
+                local_last[live] = p_lasts[argi]
+            }
             argi += 1
         }
         p = nnext[p]

@@ -8779,6 +8779,103 @@ fn check_late_finish_groups() {
     probe_out("bigfor", "111\n")
     probe_err("bigfor", "")
     pass("PASS native for-range past scan budget keeps slot limit (proc_run)")
+    // Liveness expiry: sequential phases of five hot
+    // accumulators share the callee-saved registers, a
+    // defer still reads the expired first phase from its
+    // spill slot, hot stack parameters past the sixth take
+    // registers, and a later function's hot parameter is
+    // not blocked by the previous function's parameters.
+    // Branch and loop-body phases and a ? exit with a
+    // defer cover the expiry guards.
+    diff_probe("regalloc-liveness",
+        "fn phases(n: int) -> int {\n" +
+        "    let mut a0 = 0\n" +
+        "    let mut a1 = 0\n" +
+        "    let mut a2 = 0\n" +
+        "    let mut a3 = 0\n" +
+        "    let mut a4 = 0\n" +
+        "    defer print(a0 + a1)\n" +
+        "    for i in 0..n {\n" +
+        "        a0 += i\n" +
+        "        a1 += i * 2\n" +
+        "        a2 += i * 3\n" +
+        "        a3 += i * 5\n" +
+        "        a4 += i * 7\n" +
+        "    }\n" +
+        "    print(a0 + a1 + a2 + a3 + a4)\n" +
+        "    let mut b0 = 0\n" +
+        "    let mut b1 = 0\n" +
+        "    let mut b2 = 0\n" +
+        "    let mut b3 = 0\n" +
+        "    let mut b4 = 0\n" +
+        "    for i in 0..n {\n" +
+        "        b0 += i\n" +
+        "        b1 += i * 2\n" +
+        "        b2 += i * 3\n" +
+        "        b3 += i * 5\n" +
+        "        b4 += i * 7\n" +
+        "    }\n" +
+        "    if n > 0 {\n" +
+        "        let mut c0 = 0\n" +
+        "        let mut c1 = 0\n" +
+        "        let mut c2 = 0\n" +
+        "        let mut c3 = 0\n" +
+        "        let mut c4 = 0\n" +
+        "        for i in 0..n { c0 += i; c1 += i * 2; c2 += i * 3; c3 += i * 5; c4 += i * 7 }\n" +
+        "        print(c0 + c1 + c2 + c3 + c4)\n" +
+        "        let mut d0 = 0\n" +
+        "        let mut d1 = 0\n" +
+        "        let mut d2 = 0\n" +
+        "        let mut d3 = 0\n" +
+        "        let mut d4 = 0\n" +
+        "        for i in 0..n { d0 += i; d1 += i * 2; d2 += i * 3; d3 += i * 5; d4 += i * 7 }\n" +
+        "        print(d0 + d1 + d2 + d3 + d4)\n" +
+        "    }\n" +
+        "    return b0 + b1 + b2 + b3 + b4\n" +
+        "}\n" +
+        "fn sink(x: int) -> int { return x + 1 }\n" +
+        "fn wide(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int) -> int {\n" +
+        "    let mut s = 0\n" +
+        "    for i in 0..g { s += h * i + sink(i) }\n" +
+        "    return s + a + b + c + d + e + f\n" +
+        "}\n" +
+        "fn first(a: int) -> int {\n" +
+        "    let mut s = 0\n" +
+        "    for i in 0..a { s += a * i + a }\n" +
+        "    return s\n" +
+        "}\n" +
+        "fn second(b: int) -> int {\n" +
+        "    let mut s = 0\n" +
+        "    for i in 0..b { s += b * i + b }\n" +
+        "    return s\n" +
+        "}\n" +
+        "fn qfail(n: int) -> Option[int] {\n" +
+        "    let mut a0 = 0\n" +
+        "    let mut a1 = 0\n" +
+        "    let mut a2 = 0\n" +
+        "    let mut a3 = 0\n" +
+        "    let mut a4 = 0\n" +
+        "    defer print(a0 + a1 + a2 + a3 + a4)\n" +
+        "    for i in 0..n { a0 += i; a1 += i * 2; a2 += i * 3; a3 += i * 5; a4 += i * 7 }\n" +
+        "    print(a0 + a1 + a2 + a3 + a4)\n" +
+        "    let mut b0 = 0\n" +
+        "    let mut b1 = 0\n" +
+        "    let mut b2 = 0\n" +
+        "    let mut b3 = 0\n" +
+        "    let mut b4 = 0\n" +
+        "    for i in 0..n { b0 += i; b1 += i * 2; b2 += i * 3; b3 += i * 5; b4 += i * 7 }\n" +
+        "    print(b0 + b1 + b2 + b3 + b4)\n" +
+        "    let none: Option[int] = None\n" +
+        "    let v = none?\n" +
+        "    return Some(v)\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(phases(100))\n" +
+        "    print(wide(1, 2, 3, 4, 5, 6, 100, 7))\n" +
+        "    print(first(10) + second(10))\n" +
+        "    print(match qfail(100) { Some(v) => v, None => -7 })\n" +
+        "}\n", 0, ["PATH=/none"])
+    pass("PASS native register liveness expiry and stack parameters (proc_run)")
 }
 
 fn check_late_proc_groups() {
@@ -11289,9 +11386,9 @@ fn main() {
         fail("FAIL subset_reject corpus size "
             + str(subset_reject_count) + " want 25")
     }
-    if pass_count != 176 {
+    if pass_count != 177 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 176")
+            + " want 177")
     }
     print("PASS tests/native.ache shadow checks")
 }
