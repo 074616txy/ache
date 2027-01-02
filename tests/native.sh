@@ -6519,7 +6519,7 @@ EOF
 while IFS='@' read -r name src; do
     printf '%s\n' "$src" >lambdabad.ache
     status=0
-    timeout 30 env -i PATH=/none ./N3 lambdabad.ache lambdabad.unsupported \
+    timeout 30 env -i PATH=/none ./N3 build lambdabad.ache -o lambdabad.unsupported \
         </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
     [[ $status == 1 && ! -e lambdabad.unsupported && ! -s "$tmp/out" ]]
     grep -Fxq "native subset: $name" "$tmp/err"

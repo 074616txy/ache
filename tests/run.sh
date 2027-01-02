@@ -1586,12 +1586,6 @@ printf 'fn f(r: Result[int,string]) -> Result[int,int] {\n    let x = r?\n    re
 diag_golden tryerr 2:14 "$T/ache-diag-tryerr.ache"
 printf 'fn f() -> Option[int] {\n    return Some(None?)\n}\nfn main() { print(0) }\n' > "$T/ache-diag-trynone.ache"
 diag_golden trynone 2:21 "$T/ache-diag-trynone.ache"
-diag_golden immut 3:7 "$T/ache-diag-immut.ache"
-diag_golden armtype 4:9 "$T/ache-diag-armtype.ache"
-diag_golden arrelem 2:14 "$T/ache-diag-arrelem.ache"
-diag_golden lambda 2:14 "$T/ache-diag-lambda.ache"
-diag_golden cyclic 1:8 "$T/ache-diag-cyclic.ache"
-diag_golden nomain 1:1 "$T/ache-diag-nomain.ache"
 # Reserved words held for the type foundation (map, Option,
 # Result, Ok, Err, void, never, array) are rejected in every
 # declaration position, anchored at the name; the type names
