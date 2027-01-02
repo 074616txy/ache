@@ -104,6 +104,12 @@ def main():
     # JS adversarial differential: scope shadowing, ** assoc,
     # signed zero, side effects, live for-of, builtin shadowing.
     js_diff = [
+        # read-only array params inferred from call sites
+        "function sum(xs) { let s = 0; for (const x of xs) "
+        "{ s += x; } return s + xs.length; }\n"
+        "console.log(sum([1, 2, 3]), sum([]));\n",
+        "function j(xs) { return xs.join(\"-\"); }\n"
+        "console.log(j([\"a\", \"b\"]));\n",
         "let x = 1;\n{ let x = 2; console.log(x); }\n"
         "console.log(x);\n",
         "let i = 99;\nfor (let i = 0; i < 2; i++) {\n"
@@ -144,6 +150,11 @@ def main():
     # reassignment through a function, duplicate declarations,
     # nested split, float indices, heterogeneous pushes.
     js_bad = [
+        ("function f(xs) { xs.push(1); return xs.length; }\n"
+         "console.log(f([1]));\n", "container-boundary"),
+        ("function f(xs) { const ys = xs; ys.push(1); "
+         "return 0; }\nconsole.log(f([1]));\n",
+         "container-boundary"),
         ("console.log(\"%s %d\", \"a\", 3);\n", "unsupported"),
         ("let c = 0;\nfunction f() { c += 1; return 1; }\n"
          "console.log(f() === \"a\", c);\n", "unsupported"),
@@ -214,6 +225,9 @@ def main():
     # Go refusals: goroutines, multiple returns, map order,
     # pointers, interfaces.
     go_bad = [
+        ("package main\nfunc f(xs []int) int { xs[0]++; "
+         "return xs[0] }\nfunc main() {}\n",
+         "container-boundary"),
         ("package main\nfunc main() { go f() }\n"
          "func f() {}\n", "unsupported"),
         ("package main\nfunc f() (int, int) { return 1, 2 }\n"
@@ -240,6 +254,13 @@ def main():
     # width, evaluation order, range snapshot, printf
     # rounding, string edge cases) to its Go output.
     go_regressions = [
+        ("readonly-slice-param",
+         "package main\nimport \"fmt\"\n"
+         "func sum(xs []int) int { s := 0; "
+         "for _, x := range xs { s += x }; return s }\n"
+         "func first(xs []string) string { return xs[0] }\n"
+         "func main() { fmt.Println(sum([]int{1, 2, 3}), "
+         "first([]string{\"a\"})) }\n", "6 a\n"),
         ("init-scope-order",
          "package main\nimport \"fmt\"\n"
          "func init() { fmt.Println(\"init1\") }\n"
@@ -459,6 +480,10 @@ def main():
     # closures, map order, match guards, Debug format, threads,
     # print! without a newline, checked arithmetic.
     rust_bad = [
+        ("fn f(xs: &mut [i64]) -> i64 { xs[0] }\n"
+         "fn main() {}\n", "container-boundary", 1),
+        ("fn f(xs: &[i64]) -> i64 { xs.sort(); xs[0] }\n"
+         "fn main() {}\n", "container-boundary", 1),
         ("fn main() { let mut x: usize = 5; x += 1; }\n",
          "unsupported", 1),
         ("fn main() { let xs = [1, 2, 3]; let n = xs.len();\n"
@@ -534,6 +559,13 @@ def main():
     # converted program must produce the same stdout and
     # exit code (101 for Rust panics).
     rust_cases = [
+        ("fn sum(xs: &[i64]) -> i64 { let mut s = 0; "
+         "for x in xs { s += x; } s }\n"
+         "fn main() { let v = vec![1, 2, 3]; "
+         "println!(\"{}\", sum(&v)); }", "6\n", 0),
+        ("fn first(xs: &[String]) -> i64 { xs.len() as i64 }\n"
+         "fn main() { let v = vec![String::from(\"a\")]; "
+         "println!(\"{}\", first(&v)); }", "1\n", 0),
         # bare-block shadowing must not leak
         ("fn main() { let x = 1; { let x = 2; "
          "println!(\"{}\", x); } println!(\"{}\", x); }",
@@ -724,6 +756,9 @@ def main():
     # union, float, unsigned 64-bit, function-like macro,
     # array decay, double arrays, printf %p.
     c_bad = [
+        ("int f(int xs[]) { xs[0] = 9; return xs[0]; }\n"
+         "int main(void) { int a[1] = {1}; return f(a); }\n",
+         "const-reassign", 1),
         ("#include <pthread.h>\nint main(void) { return 0; }\n",
          "unsupported-import", 1),
         ("#include <stdlib.h>\nint main(void) {\n"
@@ -768,6 +803,12 @@ def main():
     # alias/hoist/double-eval/pointer-equality/high-byte/
     # unsigned-64/buffer/designator/macro/struct audit.
     c_adv = [
+        ("readonly-array-param",
+         "#include <stdio.h>\n"
+         "int sum(int xs[], int n) { int s = 0; "
+         "for (int i = 0; i < n; i++) s += xs[i]; return s; }\n"
+         "int main(void) { int a[3] = {1, 2, 3}; "
+         "printf(\"%d\\n\", sum(a, 3)); return 0; }\n", "6\n"),
         ("macro-redefine",
          "#include <stdio.h>\n#define X 1\n"
          "int main(void) { printf(\"%d \", X);\n"
@@ -999,6 +1040,18 @@ def main():
     # drops an optional argument, snapshots a live list, sorts
     # dict keys, or traps on a negative index fails here.
     py_regressions = [
+        # read-only list[int]/list[str] parameters
+        "def total(xs: list[int]) -> int:\n"
+        "    s = 0\n"
+        "    for x in xs:\n"
+        "        s += x\n"
+        "    return s + len(xs)\n"
+        "def nwords(xs: list[str]) -> int:\n"
+        "    return len(xs)\n"
+        "if __name__ == \"__main__\":\n"
+        "    print(total([1, 2, 3]))\n"
+        "    print(total([]))\n"
+        "    print(nwords([\"a\", \"b\"]))\n",
         # optional method arguments + empty split/replace
         "if __name__ == \"__main__\":\n"
         "    print(\"xxhixx\".strip(\"x\"))\n"
@@ -1077,6 +1130,13 @@ def main():
     # Python refusals for the classes with no exact bridge:
     # never emit silently-wrong code for these.
     py_bad = [
+        ("def f(xs: list[int]) -> int:\n"
+         "    xs.append(1)\n"
+         "    return len(xs)\n", "list-mutation"),
+        ("def f(xs: list[int]) -> int:\n"
+         "    ys = xs\n"
+         "    ys.append(1)\n"
+         "    return 0\n", "list-mutation"),
         ("if __name__ == \"__main__\":\n"
          "    x = \"hi\"\n"
          "    print(f\"{x!r}\")\n", "unsupported"),
