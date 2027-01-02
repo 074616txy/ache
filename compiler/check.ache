@@ -4286,11 +4286,11 @@ fn init_stamp_mark(node_idx: int) {
 }
 
 fn init_walk_fn(fi: int) {
-    let fn_idx = fn_node[fi]
-    if fn_idx < len(init_stamp) && init_stamp[fn_idx] == init_stamp_gen {
+    let node_idx = fn_node[fi]
+    if node_idx < len(init_stamp) && init_stamp[node_idx] == init_stamp_gen {
         return
     }
-    init_stamp_mark(fn_idx)
+    init_stamp_mark(node_idx)
     init_nframes += 1
     let frame_idx = init_nframes
     while len(frame_entry_depth) <= frame_idx {
@@ -4308,14 +4308,14 @@ fn init_walk_fn(fi: int) {
     let saved = init_nscope
     let saved_base = init_frame_base
     init_frame_base = saved
-    let mut p = nchild[fn_idx]
+    let mut p = nchild[node_idx]
     while p >= 0 {
         if nkind[p] == "param" && ntext[p] != "->" {
             init_scope_push(ntext[p])
         }
         p = nnext[p]
     }
-    p = nchild[fn_idx]
+    p = nchild[node_idx]
     while p >= 0 {
         if nkind[p] == "block" {
             init_walk(p)
@@ -4620,13 +4620,13 @@ fn init_summaries_compute() {
     }
     fi = 1
     while fi <= n {
-        let fn_idx = fn_node[fi]
+        let node_idx = fn_node[fi]
         sum_cur = fi
         sum_direct = 0
         sum_unknown = 0
         sum_depth = 0
         sum_nscope = 0
-        let mut p = nchild[fn_idx]
+        let mut p = nchild[node_idx]
         while p >= 0 {
             if nkind[p] == "param" && ntext[p] != "->" {
                 sum_scope_push(ntext[p])
@@ -4634,7 +4634,7 @@ fn init_summaries_compute() {
             p = nnext[p]
         }
         let mut h = 0
-        p = nchild[fn_idx]
+        p = nchild[node_idx]
         while p >= 0 {
             if nkind[p] == "block" {
                 let bh = sum_walk(p)
