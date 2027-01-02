@@ -60,11 +60,11 @@ let mut hot_regs = [0]
 let mut hot_first = [0]
 let mut hot_last = [0]
 // Liveness positions are scan visit numbers in depth-first
-// order. stmt_pos maps a block-child statement node to the
+// order. ra_block_pos maps a block-child statement node to the
 // position its scan starts at, stamped per function by
 // ra_gen so node ids from a reparsed chunk never alias.
-let mut stmt_pos = [0]
-let mut stmt_gen = [0]
+let mut ra_block_pos = [0]
+let mut ra_block_gen = [0]
 let mut ra_gen = 0
 let mut ra_pos = 0
 let mut ra_truncated = 0
@@ -556,9 +556,9 @@ fn scan_hot(i: int, depth: int) {
     if k == "while" || k == "for" { d = depth + 1 }
     let mut c = nchild[i]
     while c >= 0 {
-        if k == "block" && c < len(stmt_pos) {
-            stmt_pos[c] = ra_pos + 1
-            stmt_gen[c] = ra_gen
+        if k == "block" && c < len(ra_block_pos) {
+            ra_block_pos[c] = ra_pos + 1
+            ra_block_gen[c] = ra_gen
         }
         scan_hot(c, d)
         c = nnext[c] }
@@ -591,9 +591,9 @@ fn prepare_regs(fnode: int) {
     cur_block_saved = 0
     cur_block_depth = 0
     expire_ok = 0
-    while len(stmt_pos) < len(nkind) {
-        push(stmt_pos, 0)
-        push(stmt_gen, 0)
+    while len(ra_block_pos) < len(nkind) {
+        push(ra_block_pos, 0)
+        push(ra_block_gen, 0)
     }
     let mut p = nchild[fnode]
     while p >= 0 && nkind[p] == "param" {
@@ -7130,9 +7130,9 @@ fn loop_native(i: int) {
         let mut arr = 0
         let mut snap = 0
         if range {
-            if defer_expand_depth == 0 && i < len(stmt_pos) &&
-               stmt_gen[i] == ra_gen &&
-               stmt_pos[i] == cur_stmt_pos {
+            if defer_expand_depth == 0 && i < len(ra_block_pos) &&
+               ra_block_gen[i] == ra_gen &&
+               ra_block_pos[i] == cur_stmt_pos {
                 expire_ok = 1
             }
             index_reg = alloc_reg(ntext[i], 1)
@@ -7171,9 +7171,9 @@ fn loop_native(i: int) {
         let limit = save_result()
         let mut limit_reg = 0
         if range {
-            if defer_expand_depth == 0 && i < len(stmt_pos) &&
-               stmt_gen[i] == ra_gen &&
-               stmt_pos[i] == cur_stmt_pos {
+            if defer_expand_depth == 0 && i < len(ra_block_pos) &&
+               ra_block_gen[i] == ra_gen &&
+               ra_block_pos[i] == cur_stmt_pos {
                 expire_ok = 1
             }
             limit_reg = alloc_free_reg_except(index_reg)
@@ -7407,9 +7407,9 @@ fn stmt_native(i: int) {
         cur_block_depth = saved_block_depth + 1
         let mut c = a
         while c >= 0 {
-            if defer_expand_depth == 0 && c < len(stmt_pos) &&
-               stmt_gen[c] == ra_gen {
-                cur_stmt_pos = stmt_pos[c]
+            if defer_expand_depth == 0 && c < len(ra_block_pos) &&
+               ra_block_gen[c] == ra_gen {
+                cur_stmt_pos = ra_block_pos[c]
             } else {
                 cur_stmt_pos = -1
             }
@@ -7434,9 +7434,9 @@ fn stmt_native(i: int) {
         let t = check_annotation_native(i, expr_native(a))
         if t == 7 { fail_native("void value") }
         emit_copy_value(t)
-        if defer_expand_depth == 0 && i < len(stmt_pos) &&
-           stmt_gen[i] == ra_gen &&
-           stmt_pos[i] == cur_stmt_pos {
+        if defer_expand_depth == 0 && i < len(ra_block_pos) &&
+           ra_block_gen[i] == ra_gen &&
+           ra_block_pos[i] == cur_stmt_pos {
             expire_ok = 1
         }
         bind_local(ntext[i], t, nflag[i])
