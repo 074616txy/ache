@@ -22,7 +22,7 @@
 #                       prefix with no PASS counterpart: a
 #                       sub-check or unconditional skip,
 #                       pinned so deleting it fails too>
-conditional	tests/run.sh	PASS format constants	SKIP format constants
+pass	tests/run.sh	PASS format constants
 pass	tests/run.sh	PASS differential fuzz
 pass	tests/run.sh	PASS read_line tty EOF cleared
 pass	tests/run.sh	PASS acheb fuzz

@@ -140,16 +140,16 @@ pass_manifest_runtime . tests/platform-real.ache \
 # Same drift guard for the .acheb format constants: FORMAT.md is
 # the specification independent readers are written from, so its
 # kind table, magic, version, CRC/FNV parameters and caps must
-# match the seed exactly. python3 is optional in this suite, so
-# absence skips loudly (ACHE_REQUIRE_PYTHON3=1 makes it fatal).
-if command -v python3 > /dev/null 2>&1; then
-    $TO python3 tests/format_constants.py compiler/module.ache FORMAT.md
-    echo "PASS format constants"
-elif [ -n "${ACHE_REQUIRE_PYTHON3:-}" ]; then
-    echo "FAIL format constants: python3 required but not found"; exit 1
-else
-    echo "SKIP format constants: python3 not found"
-fi
+# match the packer exactly. The guard is Ache
+# (tests/format_constants.ache, built with the unified compiler
+# like tests/run.ache), so it runs unconditionally: no python3
+# presence guard, no skip.
+"$T/ache-unified" build --target linux-x86_64 \
+    tests/format_constants.ache -o "$T/format-constants" \
+    || { echo "FAIL tests/format_constants.ache build"; exit 1; }
+$TO "$T/format-constants" compiler/module.ache FORMAT.md \
+    || { echo "FAIL format constants"; exit 1; }
+echo "PASS format constants"
 # examples/vision/hello.ache is a lex/parse fixture only:
 # check rejects it, and it must stay out of the runnable
 # examples set. examples/hello.ache actually runs and is
