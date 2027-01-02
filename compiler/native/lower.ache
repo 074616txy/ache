@@ -3119,6 +3119,103 @@ fn emit_gcd_loop() {
     label_define(done)
 }
 
+// Small leaf inlining: a user function whose whole body is
+// one return of a small pure int expression over its int
+// parameters (no calls, no globals, no indexing) expands at
+// the call site. Arguments evaluate left to right into fresh
+// slots exactly as a call would snapshot them, parameters
+// bind only after every argument ran (so an argument naming
+// a caller local the parameter shadows still reads the
+// caller binding), and the body expression then lowers with
+// the ordinary machinery, traps included. Anything outside
+// the shape returns -1 before emitting a byte and the call
+// proceeds as before.
+fn inline_expr_ok(node: int, names: [string], budget: int) -> int {
+    if budget <= 0 {
+        return 0 }
+    let k = nkind[node]
+    if k == "int" {
+        return 1 }
+    if k == "ident" {
+        let mut j = 0
+        while j < len(names) {
+            if names[j] == ntext[node] {
+                return 1 }
+            j += 1
+        }
+        return 0
+    }
+    if k == "un" {
+        return inline_expr_ok(nchild[node], names, budget - 1) }
+    if k == "bin" {
+        let op = ntext[node]
+        if op != "+" && op != "-" && op != "*" && op != "/" &&
+           op != "%" && op != "<<" && op != ">>" && op != "&" &&
+           op != "|" && op != "^" {
+            return 0 }
+        if inline_expr_ok(nchild[node], names, budget - 1) == 0 {
+            return 0 }
+        return inline_expr_ok(nnext[nchild[node]], names,
+                              budget - 1)
+    }
+    return 0
+}
+
+fn inline_leaf(i: int, name: string, nargs: int) -> int {
+    if nargs < 1 || nargs > 3 || name_is_var(name) {
+        return -1 }
+    let mut id = 0
+    let mut j = 1
+    while j < len(functions_native) {
+        if functions_native[j] == name { id = j }
+        j += 1
+    }
+    if id == 0 || fn_nodes[id] < 0 || fn_counts[id] != nargs ||
+       fn_types[id] != 1 {
+        return -1 }
+    j = 0
+    while j < nargs {
+        if param_kinds[fn_param_at[id] + j] != 1 {
+            return -1 }
+        j += 1
+    }
+    let mut names: [string] = []
+    let mut p = nchild[fn_nodes[id]]
+    while p >= 0 && nkind[p] == "param" {
+        if ntext[p] != "->" { push(names, ntext[p]) }
+        p = nnext[p]
+    }
+    if p < 0 || nkind[p] != "block" {
+        return -1 }
+    let stmt = nchild[p]
+    if stmt < 0 || nnext[stmt] >= 0 || nkind[stmt] != "return" {
+        return -1 }
+    let body = nchild[stmt]
+    if body < 0 || inline_expr_ok(body, names, 21) == 0 {
+        return -1 }
+    let saved_live = live
+    let saved_slot = next_slot
+    let mut slots: [int] = []
+    let mut argn = nnext[nchild[i]]
+    while argn >= 0 {
+        if expr_native(argn) != 1 {
+            fail_native("argument type " + name) }
+        push(slots, save_result())
+        argn = nnext[argn]
+    }
+    j = 0
+    while j < nargs {
+        native_local(names[j], 1, slots[j], 0)
+        j += 1
+    }
+    let k = expr_native(body)
+    locals_truncate_native(saved_live)
+    next_slot = saved_slot
+    if k != 1 {
+        fail_native("return type " + name) }
+    return 1
+}
+
 fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     let f = nchild[i]
     if nkind[f] == "field" {
@@ -3138,6 +3235,9 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     while q >= 0 { nargs += 1; q = nnext[q] }
     let want = native_arity(name)
     if want >= 0 && want != nargs { fail_native("arity " + name) }
+    let inl = inline_leaf(i, name, nargs)
+    if inl >= 0 {
+        return inl }
     // Arguments before the last are snapshotted in slots, since
     // evaluating a later argument clobbers every register. The
     // last argument is already in rax with nothing left to
