@@ -98,6 +98,7 @@ let mut sr_slots = [0]
 let mut sr_consts = [0]
 let mut sr_count = 0
 let mut lo_names = [""]
+let mut lo_names_full = 0
 let mut lo_has_call = 0
 let mut lo_visits = 0
 let mut lo_pending = [0]
@@ -1985,6 +1986,29 @@ fn const_binop(op: string, v: int) -> int {
             emit_cmp_rr(rax, rcx)
             emit_jcc(4, trap("division overflow"))
             emit_neg_rr(rax)
+            return 1
+        }
+        if v == -9223372036854775807 - 1 {
+            // The smallest int as divisor: |v| is 2^63, which
+            // no signed value holds, so 0 - v wraps back to v
+            // and the correction loop below would compare
+            // against a negative bound and never exit. The
+            // quotient is 1 only for x == v and 0 otherwise;
+            // the remainder is 0 for x == v and x otherwise.
+            emit_mov_imm64(rcx, 0, 0x80000000)
+            emit_cmp_rr(rax, rcx)
+            let is_min = label_new()
+            let done_min = label_new()
+            emit_jcc(4, is_min)
+            if op == "/" { emit_xor_rr(rax, rax) }
+            emit_jmp(done_min)
+            label_define(is_min)
+            if op == "/" {
+                emit_mov_imm32(rax, 1)
+            } else {
+                emit_xor_rr(rax, rax)
+            }
+            label_define(done_min)
             return 1
         }
         let mut d = v
@@ -5376,9 +5400,20 @@ fn lo_name_seen(name: string) -> int {
     return 0
 }
 
+// The table holds at most 512 names. A name that does not
+// fit sets lo_names_full instead of being silently dropped:
+// a dropped name would read as "not assigned in the loop"
+// and license hoisting, strength reduction, or bounds-check
+// elimination over a binding the body actually writes, so
+// the caller abandons the transform for this loop, exactly
+// as it does over the visit budget.
 fn lo_name_add(name: string) {
-    if lo_name_seen(name) == 0 && len(lo_names) < 513 {
-        push(lo_names, name)
+    if lo_name_seen(name) == 0 {
+        if len(lo_names) < 513 {
+            push(lo_names, name)
+        } else {
+            lo_names_full = 1
+        }
     }
 }
 
@@ -5411,7 +5446,9 @@ fn lo_scan(i: int) {
     } else if k == "bin" {
         let op = ntext[i]
         if (op == "=" || op == "+=" || op == "-=" ||
-            op == "*=" || op == "/=" || op == "%=") &&
+            op == "*=" || op == "/=" || op == "%=" ||
+            op == "&=" || op == "|=" || op == "^=" ||
+            op == "<<=" || op == ">>=") &&
            nkind[nchild[i]] == "ident" {
             lo_name_add(ntext[nchild[i]])
         }
@@ -5641,6 +5678,7 @@ fn lo_collect_bc(i: int, xs: string, var: string) {
 
 fn lo_scan_reset() {
     lo_names = [""]
+    lo_names_full = 0
     lo_has_call = 0
     lo_visits = 0
     lo_pending_n = 0
@@ -5651,7 +5689,7 @@ fn lo_setup_while(cond: int, body: int) {
     lo_scan_reset()
     lo_scan(cond)
     lo_scan(body)
-    if lo_visits > 4000 {
+    if lo_visits > 4000 || lo_names_full == 1 {
         return }
     lo_visits = 0
     lo_collect(body)
@@ -5663,7 +5701,7 @@ fn lo_setup_for(i: int, a: int, range: int,
     let body = nnext[a]
     lo_scan_reset()
     lo_scan(body)
-    if lo_visits > 4000 {
+    if lo_visits > 4000 || lo_names_full == 1 {
         return }
     let var = ntext[i]
     let var_bound = lo_name_seen(var)
@@ -5692,7 +5730,14 @@ fn lo_setup_for(i: int, a: int, range: int,
             }
         }
     }
+    // Adding the loop variable can itself overflow a table
+    // the scan filled exactly; strength reduction and
+    // bounds-check elimination above already ran on complete
+    // information, but hoisting must not treat the variable
+    // as invariant, so it is skipped then.
     lo_name_add(var)
+    if lo_names_full == 1 {
+        return }
     lo_visits = 0
     lo_collect(body)
     lo_emit_hoists()

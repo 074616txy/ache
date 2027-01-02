@@ -6684,6 +6684,190 @@ for spec in \
     run_probe foldtrap 1
 done
 echo "PASS native constant folding keeps trap order"
+# Loop-invariant hoisting must see every compound assignment
+# as a write: a leaf updated with &=, |=, ^=, <<= or >>= in
+# the body is not invariant, however invariant it looks.
+cat >loopbitwise.ache <<'EOF'
+fn main() {
+    let b = 10
+    let mut a = 6
+    let mut s = 0
+    let mut i = 0
+    while i < 4 {
+        s += a + b
+        a &= 3
+        i += 1
+    }
+    print(s)
+    print(a)
+    let mut c = 1
+    let mut s2 = 0
+    let mut j = 0
+    while j < 4 {
+        s2 += c + b
+        c <<= 1
+        j += 1
+    }
+    print(s2)
+    print(c)
+    let mut d = 5
+    let mut s3 = 0
+    let mut k = 0
+    while k < 3 {
+        s3 += d + b
+        d ^= 3
+        k += 1
+    }
+    print(s3)
+    print(d)
+    let mut e = 8
+    let mut s4 = 0
+    let mut m = 0
+    while m < 3 {
+        s4 += e + b
+        e >>= 1
+        m += 1
+    }
+    print(s4)
+    print(e)
+    let mut f = 1
+    let mut s5 = 0
+    let mut n = 0
+    while n < 3 {
+        s5 += f + b
+        f |= 4
+        n += 1
+    }
+    print(s5)
+    print(f)
+    let mut g = 6
+    let mut s6 = 0
+    for t in 0..4 {
+        s6 += g + b
+        g &= 3
+    }
+    print(s6)
+    print(g)
+}
+EOF
+run_probe loopbitwise
+echo "PASS native loop hoisting sees bitwise compound assignment"
+# Division and modulo by the smallest int as a constant: the
+# quotient is 1 only for the smallest int itself, the
+# remainder is the dividend except there. The reciprocal
+# strength reduction cannot represent |divisor| = 2^63, so
+# this divisor is special-cased instead of looping forever
+# in its correction step.
+cat >intmindiv.ache <<'EOF'
+fn q(x: int) -> int { return x / -9223372036854775808 }
+fn r(x: int) -> int { return x % -9223372036854775808 }
+fn main() {
+    let lo = -9223372036854775807 - 1
+    print(q(lo))
+    print(q(7))
+    print(q(-5))
+    print(r(lo))
+    print(r(5))
+    print(r(-5))
+    print(r(-9223372036854775807))
+    let mut z = lo
+    z /= -9223372036854775808
+    print(z)
+    let mut w = 9
+    w %= -9223372036854775808
+    print(w)
+    let mut i = 0
+    let mut s = 0
+    while i < 3 {
+        s += (i - 1) % -9223372036854775808
+        i += 1
+    }
+    print(s)
+}
+EOF
+run_probe intmindiv
+echo "PASS native constant division by the smallest int"
+# The loop optimizer's name table holds 512 names. A body
+# binding more than that abandons hoisting, strength
+# reduction and bounds-check elimination for the loop
+# instead of silently dropping the excess names, which
+# would read a shadowed loop variable as unbound and drop
+# the bounds check on xs[i], or hoist over a written leaf.
+{
+    printf '%s\n' 'fn main() {' \
+        '    let xs = [10, 20, 30]' \
+        '    let mut s = 0' \
+        '    for i in 0..len(xs) {'
+    ln_i=0
+    while [[ $ln_i -lt 520 ]]; do
+        printf '        let d%s = %s\n' "$ln_i" "$ln_i"
+        ln_i=$((ln_i + 1))
+    done
+    printf '%s\n' '        let i = 100' \
+        '        s = xs[i]' \
+        '    }' \
+        '    print(s)' \
+        '}'
+} >loopnames.ache
+run_probe loopnames 1
+{
+    printf '%s\n' 'fn main() {' \
+        '    let mut a = 1' \
+        '    let b = 10' \
+        '    let mut s = 0' \
+        '    let mut i = 0' \
+        '    while i < 4 {'
+    ln_i=0
+    while [[ $ln_i -lt 520 ]]; do
+        printf '        let d%s = %s\n' "$ln_i" "$ln_i"
+        ln_i=$((ln_i + 1))
+    done
+    printf '%s\n' '        s += a + b' \
+        '        a += 1' \
+        '        i += 1' \
+        '    }' \
+        '    print(s)' \
+        '    print(a)' \
+        '}'
+} >loopnameslicm.ache
+run_probe loopnameslicm
+{
+    printf '%s\n' 'fn main() {' \
+        '    let xs = [10, 20, 30]' \
+        '    let mut s = 0' \
+        '    for i in 0..len(xs) {'
+    ln_i=0
+    while [[ $ln_i -lt 520 ]]; do
+        printf '        let d%s = %s\n' "$ln_i" "$ln_i"
+        ln_i=$((ln_i + 1))
+    done
+    printf '%s\n' '        let i = 100' \
+        '        s += i * 3' \
+        '    }' \
+        '    print(s)' \
+        '}'
+} >loopnamessr.ache
+run_probe loopnamessr
+# A scan that fills the table exactly (511 dummies plus s)
+# leaves no room for the loop variable itself; hoisting
+# must still not treat the variable as invariant.
+{
+    printf '%s\n' 'fn main() {' \
+        '    let b = 10' \
+        '    let mut s = 0' \
+        '    for i in 0..3 {'
+    ln_i=0
+    while [[ $ln_i -lt 511 ]]; do
+        printf '        let d%s = %s\n' "$ln_i" "$ln_i"
+        ln_i=$((ln_i + 1))
+    done
+    printf '%s\n' '        s += i * 3 + b' \
+        '    }' \
+        '    print(s)' \
+        '}'
+} >loopnamesvar.ache
+run_probe loopnamesvar
+echo "PASS native loop optimizer name table overflow abandons transform"
 # A refused fold lowers as before, rejection included: folding
 # never turns a rejection into a program, and a bool/int or
 # float/int constant comparison keeps rejecting.
