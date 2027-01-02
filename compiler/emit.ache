@@ -6522,7 +6522,7 @@ fn mangle_sym(name: string, id: int) -> string {
     if id != 0 {
         return "ache_v_" + str(id) + "_" + name
     }
-    return "ache_v_" + name
+    return sym_c_name(name)
 }
 
 fn sym_add_gen(name: string, ty: int, tname: string, id: int,
@@ -7306,7 +7306,7 @@ fn gen_expr(idx: int) {
         } else if li > 0 {
             w_sym_name(text, sym_id[li])
         } else {
-            w2("ache_v_", text)
+            w(sym_c_name(text))
         }
         return
     }

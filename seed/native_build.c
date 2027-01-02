@@ -20698,7 +20698,7 @@ return ache_read_file(ache_v_input);
 void ache_u_cli_check(__attribute__((unused)) const char* ache_v_input) {
 const char* ache_v_src = ache_u_cli_read_source(ache_v_input); (void)ache_v_src;
 (void)(ache_u_lex_all(ache_v_src));
-int64_t ache_v_prog = ache_u_parse_program(); (void)ache_v_prog;
+int64_t ache_v_prog = ({ int64_t _a0 = ache_u_parse_program(); const char* _a1 = ache_v_input; ache_u_expand_imports(_a0, _a1); }); (void)ache_v_prog;
 (void)(ache_u_register_structs(ache_v_prog));
 (void)(ache_u_check_program(ache_v_prog));
 (void)(puts("ok"));
@@ -20715,7 +20715,7 @@ if ((((((strcmp(ache_v_output, "") == 0) || (strcmp(ache_v_output, "/dev/stdin")
 const char* ache_v_src = ache_u_cli_read_source(ache_v_input); (void)ache_v_src;
 int64_t ache_v_src_len = ache_str_len(ache_v_src); (void)ache_v_src_len;
 (void)(ache_u_lex_all(ache_v_src));
-int64_t ache_v_prog = ache_u_parse_program(); (void)ache_v_prog;
+int64_t ache_v_prog = ({ int64_t _a0 = ache_u_parse_program(); const char* _a1 = ache_v_input; ache_u_expand_imports(_a0, _a1); }); (void)ache_v_prog;
 (void)(ache_u_register_structs(ache_v_prog));
 (void)(ache_u_check_program(ache_v_prog));
 (void)(ache_u_lower_program(ache_v_prog));
