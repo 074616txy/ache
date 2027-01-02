@@ -12063,6 +12063,25 @@ fn main() -> int {
         print(show(http_header_get_all(arg(2), arg(3))))
         return 0
     }
+    if mode == "hbig" {
+        // 50000-line block built in-process (argv cannot carry
+        // it): the accessors must stay linear in the block, so
+        // this finishes at once; a per-line rescan would scan
+        // gigabytes and hit the harness timeout instead.
+        let block = repeat("X-A: v\n", 49999) +
+            "Authorization: Bearer x\nX-Target: last"
+        let miss = http_header_get(block, "x-nope")
+        print(bool_int(miss.found))
+        let hit = http_header_get(block, "x-target")
+        print(bool_int(hit.found))
+        print(show(hit.value))
+        print(len(http_header_get_all(block, "x-a")))
+        print(len(http_header_remove(block, "x-a")))
+        print(len(http_redacted_headers(block)))
+        print(http_content_length(block))
+        print(bool_int(http_has_token(block, "x-a", "v")))
+        return 0
+    }
     if mode == "htoken" {
         print(bool_int(http_has_token(arg(2), arg(3), arg(4))))
         return 0
@@ -12435,6 +12454,12 @@ check("hremove", ["hremove", "Accept: a\nHost: h", "ACCEPT"],
 check("hget", ["hget", "Host: h\nX-Empty:", "x-empty"],
       "1\n[]\n[]\n")
 check("hget-missing", ["hget", "Host: h", "x-nope"], "0\n[]\n[]\n")
+check("hbig", ["hbig"],
+      "0\n1\n[last]\n%d\n%d\n%d\n-1\n1\n" % (
+          len("\n".join(["v"] * 49999)),
+          len("Authorization: Bearer x\nX-Target: last"),
+          len("X-A: v\n" * 49999 +
+              "Authorization: ***\nX-Target: last")))
 check("htoken", ["htoken", "Connection: keep-alive, Upgrade",
                  "connection", "upgrade"], "1\n")
 check("htoken-no", ["htoken", "Connection: close",

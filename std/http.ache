@@ -695,16 +695,18 @@ fn http_header_count(headers: string) -> int {
     return count(headers, "\n") + 1
 }
 
-fn http_header_name_at(headers: string, i: int) -> string {
-    let line = http_header_line_at(headers, i)
+// Name and value of one already-extracted line. The block
+// accessors below split once and walk the lines with these,
+// instead of re-counting and re-scanning the block per line,
+// which made every lookup quadratic in the header count.
+fn http_header_line_name(line: string) -> string {
     if line == "" {
         return ""
     }
     return slice(line, 0, index_of(line, ":"))
 }
 
-fn http_header_value_at(headers: string, i: int) -> string {
-    let line = http_header_line_at(headers, i)
+fn http_header_line_value(line: string) -> string {
     if line == "" {
         return ""
     }
@@ -712,14 +714,23 @@ fn http_header_value_at(headers: string, i: int) -> string {
     return http_trim_ows(slice(line, colon + 1, len(line)))
 }
 
+fn http_header_name_at(headers: string, i: int) -> string {
+    return http_header_line_name(http_header_line_at(headers, i))
+}
+
+fn http_header_value_at(headers: string, i: int) -> string {
+    return http_header_line_value(http_header_line_at(headers, i))
+}
+
 fn http_header_get(headers: string,
         name: string) -> HttpHeaderValue {
     let want = lower(name)
+    let hlines = split(headers, "\n")
     let mut i = 0
-    while i < http_header_count(headers) {
-        if lower(http_header_name_at(headers, i)) == want {
+    while i < len(hlines) {
+        if lower(http_header_line_name(hlines[i])) == want {
             return HttpHeaderValue(true,
-                http_header_value_at(headers, i))
+                http_header_line_value(hlines[i]))
         }
         i += 1
     }
@@ -729,10 +740,11 @@ fn http_header_get(headers: string,
 fn http_header_get_all(headers: string, name: string) -> string {
     let want = lower(name)
     let mut parts = split("", ",")
+    let hlines = split(headers, "\n")
     let mut i = 0
-    while i < http_header_count(headers) {
-        if lower(http_header_name_at(headers, i)) == want {
-            push(parts, http_header_value_at(headers, i))
+    while i < len(hlines) {
+        if lower(http_header_line_name(hlines[i])) == want {
+            push(parts, http_header_line_value(hlines[i]))
         }
         i += 1
     }
@@ -746,11 +758,13 @@ fn http_header_has(headers: string, name: string) -> bool {
 // Comma-separated list tokens of one header, lowercased and
 // trimmed, across every matching line, joined by "\n".
 fn http_header_tokens(headers: string, name: string) -> string {
+    let want = lower(name)
     let mut parts = split("", ",")
+    let hlines = split(headers, "\n")
     let mut i = 0
-    while i < http_header_count(headers) {
-        if lower(http_header_name_at(headers, i)) == lower(name) {
-            let value = http_header_value_at(headers, i)
+    while i < len(hlines) {
+        if lower(http_header_line_name(hlines[i])) == want {
+            let value = http_header_line_value(hlines[i])
             let items = split(value, ",")
             let mut j = 0
             while j < len(items) {
@@ -786,10 +800,11 @@ fn http_has_token(headers: string, name: string,
 fn http_header_remove(headers: string, name: string) -> string {
     let want = lower(name)
     let mut parts = split("", ",")
+    let hlines = split(headers, "\n")
     let mut i = 0
-    while i < http_header_count(headers) {
-        if lower(http_header_name_at(headers, i)) != want {
-            push(parts, http_header_line_at(headers, i))
+    while i < len(hlines) {
+        if lower(http_header_line_name(hlines[i])) != want {
+            push(parts, hlines[i])
         }
         i += 1
     }
@@ -849,16 +864,17 @@ fn http_header_canonical_name(name: string) -> string {
 
 fn http_redacted_headers(headers: string) -> string {
     let mut parts = split("", ",")
+    let hlines = split(headers, "\n")
     let mut i = 0
-    while i < http_header_count(headers) {
-        let name = http_header_name_at(headers, i)
+    while i < len(hlines) {
+        let name = http_header_line_name(hlines[i])
         let lname = lower(name)
         if lname == "authorization" ||
                 lname == "proxy-authorization" ||
                 lname == "cookie" || lname == "set-cookie" {
             push(parts, name + ": ***")
         } else {
-            push(parts, http_header_line_at(headers, i))
+            push(parts, hlines[i])
         }
         i += 1
     }
@@ -869,11 +885,12 @@ fn http_redacted_headers(headers: string) -> string {
 
 fn http_content_length(headers: string) -> int {
     let mut result = -1
+    let hlines = split(headers, "\n")
     let mut i = 0
-    while i < http_header_count(headers) {
-        if lower(http_header_name_at(headers, i)) ==
+    while i < len(hlines) {
+        if lower(http_header_line_name(hlines[i])) ==
                 "content-length" {
-            let value = http_header_value_at(headers, i)
+            let value = http_header_line_value(hlines[i])
             if value == "" {
                 return -2
             }
