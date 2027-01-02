@@ -567,7 +567,7 @@ fn main() {
     print(hot(10))
 }
 EOF
-timeout 30 env -i PATH=/none ./N3 build tryepilogue.ache -o tryepilogue.bin
+timeout 30 env -i PATH=/none "$w/N3" build tryepilogue.ache -o tryepilogue.bin
 printf '0\n916\n' >"$tmp/tryepilogue.expected"
 timeout 30 env -i PATH=/none ./tryepilogue.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
 cmp "$tmp/tryepilogue.expected" "$tmp/actual.out"
@@ -586,7 +586,7 @@ print("    let o: Option[int] = Some(4)")
 print("    print(match o { Some(v) => v, None => 0 })")
 print("}")
 PYEOF
-timeout 30 env -i PATH=/none ./N3 build kindcollision.ache -o kindcollision.bin
+timeout 30 env -i PATH=/none "$w/N3" build kindcollision.ache -o kindcollision.bin
 printf '6\n4\n' >"$tmp/kindcollision.expected"
 timeout 30 env -i PATH=/none ./kindcollision.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
 cmp "$tmp/kindcollision.expected" "$tmp/actual.out"
@@ -603,7 +603,7 @@ fn main() {
     print(file_mode("nope"))
 }
 EOF
-timeout 30 env -i PATH=/none ./N3 build linkprobe.ache -o linkprobe.bin
+timeout 30 env -i PATH=/none "$w/N3" build linkprobe.ache -o linkprobe.bin
 mkdir linknative
 printf 'x\n' >linknative/link-a
 ln -s link-a linknative/link-b
