@@ -5857,6 +5857,9 @@ fn call_mac(i: int, stmt_pos: bool) -> int {
     if find_local(name) >= 0 {
         fail_mac("variable shadows function " + name)
     }
+    if name == "main" {
+        fail_mac("cannot call main")
+    }
     let id = find_fn(name)
     if id < 0 {
         fail_mac("unsupported function " + name)
