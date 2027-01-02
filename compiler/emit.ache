@@ -17151,7 +17151,7 @@ fn emit_prelude() {
     w("   (file, directory, link or fifo), the parent is missing\n")
     w("   or not writable, or either string is empty; neither\n")
     w("   replaces anything, so a false leaves the tree as it was.\n")
-    w("   Linux x86-64 native and the C backend only: the other\n")
+    w("   Linux x86-64 native only: the other\n")
     w("   native targets reserve both names and reject them as\n")
     w("   outside their subset. */\n")
     w("static __attribute__((unused)) bool ache_symlink_create(const char* target, const char* path) {\n")

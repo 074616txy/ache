@@ -342,7 +342,7 @@ fn main() {
 ## Enums and match
 
 Enums are tagged unions. A variant carries at most one payload,
-and the payload type is one of the scalar types.
+and the payload type is a scalar or a scalar-element array.
 `match` is an expression; arms are patterns, a payload binder,
 or the wildcard `_`, which must come last. Matching an enum
 must be exhaustive unless a wildcard arm is present.
