@@ -1519,13 +1519,13 @@ fn const_binop(op: string, v: int) -> int {
         return 1
     }
     if op == "*" {
-        if v == 0 { emit_xor_rr(rax, rax) return 1 }
+        if v == 0 { emit_xor_rr(rax, rax); return 1 }
         if v == 1 { return 1 }
-        if v == -1 { emit_neg_rr(rax) return 1 }
+        if v == -1 { emit_neg_rr(rax); return 1 }
         if v > 0 && (v & (v - 1)) == 0 {
             let mut n = 0
             let mut p = v
-            while p > 1 { p = p >> 1 n += 1 }
+            while p > 1 { p = p >> 1; n += 1 }
             emit_shift_imm8(4, rax, n)
             return 1
         }
@@ -1868,16 +1868,16 @@ fn combine(s: string, lk: int, rk: int) -> int {
     // Only the register arithmetic below reads rax as the left
     // operand; the runtime calls take rdi/rsi and a comparison
     // compares rdi/rsi, so no mov rax, rdi on those paths.
-    if s == "+" { emit_mov_rr(rax, rdi) emit_add_rr(rax, rsi) }
-    else if s == "-" { emit_mov_rr(rax, rdi) emit_sub_rr(rax, rsi) }
-    else if s == "*" { emit_mov_rr(rax, rdi) emit_imul_rr(rax, rsi) }
+    if s == "+" { emit_mov_rr(rax, rdi); emit_add_rr(rax, rsi) }
+    else if s == "-" { emit_mov_rr(rax, rdi); emit_sub_rr(rax, rsi) }
+    else if s == "*" { emit_mov_rr(rax, rdi); emit_imul_rr(rax, rsi) }
     else if s == "/" { call_rt(12) }
     else if s == "%" { call_rt(13) }
     else if s == "<<" { call_rt(14) }
     else if s == ">>" { call_rt(15) }
-    else if s == "&" { emit_mov_rr(rax, rdi) emit_and_rr(rax, rsi) }
-    else if s == "|" { emit_mov_rr(rax, rdi) emit_or_rr(rax, rsi) }
-    else if s == "^" { emit_mov_rr(rax, rdi) emit_xor_rr(rax, rsi) }
+    else if s == "&" { emit_mov_rr(rax, rdi); emit_and_rr(rax, rsi) }
+    else if s == "|" { emit_mov_rr(rax, rdi); emit_or_rr(rax, rsi) }
+    else if s == "^" { emit_mov_rr(rax, rdi); emit_xor_rr(rax, rsi) }
     else {
         if k == 2 {
             call_rt(7)
@@ -3199,7 +3199,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
         // still reports a failed print as exit 2.
         call_rt(151)
         emit_mov_rr(rdi, rax)
-        emit_mov_imm32(rax, 60) emit_syscall()
+        emit_mov_imm32(rax, 60); emit_syscall()
         return 7
     } else if name == "print" || name == "eprint" {
         check_arity(name, nargs, 1)
@@ -3828,7 +3828,7 @@ fn fold_add(a: int, b: int) -> int {
 fn fold_sub(a: int, b: int) -> int {
     let mut lo = fold_lo(a) - fold_lo(b)
     let mut borrow = 0
-    if lo < 0 { lo += 4294967296 borrow = 1 }
+    if lo < 0 { lo += 4294967296; borrow = 1 }
     let hi = fold_hi(a) - fold_hi(b) - borrow
     return fold_join(lo, hi & 4294967295)
 }
@@ -3936,8 +3936,8 @@ fn fold_expr(i: int) -> int {
             val = parse_int_literal(ntext[a], true)
         } else if fold_expr(a) == 1 {
             let v = fold_out_val
-            if s == "-" { kind = 1 val = fold_sub(0, v) }
-            else if s == "~" { kind = 1 val = ~v }
+            if s == "-" { kind = 1; val = fold_sub(0, v) }
+            else if s == "~" { kind = 1; val = ~v }
         } else if fold_expr(a) == 6 && s == "!" {
             kind = 6
             if fold_out_val == 0 { val = 1 }
@@ -3957,9 +3957,9 @@ fn fold_expr(i: int) -> int {
         if lk == 1 && rk == 1 {
             // The smallest int, spelled without overflow.
             let lo_int = -9223372036854775807 - 1
-            if s == "+" { kind = 1 val = fold_add(lv, rv) }
-            else if s == "-" { kind = 1 val = fold_sub(lv, rv) }
-            else if s == "*" { kind = 1 val = fold_mul(lv, rv) }
+            if s == "+" { kind = 1; val = fold_add(lv, rv) }
+            else if s == "-" { kind = 1; val = fold_sub(lv, rv) }
+            else if s == "*" { kind = 1; val = fold_mul(lv, rv) }
             else if s == "/" {
                 if rv != 0 && (lv != lo_int || rv != -1) {
                     kind = 1
@@ -3980,18 +3980,18 @@ fn fold_expr(i: int) -> int {
                     kind = 1
                     val = lv >> rv
                 }
-            } else if s == "&" { kind = 1 val = lv & rv }
-            else if s == "|" { kind = 1 val = lv | rv }
-            else if s == "^" { kind = 1 val = lv ^ rv }
-            else if s == "==" { kind = 6 if lv == rv { val = 1 } }
-            else if s == "!=" { kind = 6 if lv != rv { val = 1 } }
-            else if s == "<" { kind = 6 if lv < rv { val = 1 } }
-            else if s == ">=" { kind = 6 if lv >= rv { val = 1 } }
-            else if s == "<=" { kind = 6 if lv <= rv { val = 1 } }
-            else if s == ">" { kind = 6 if lv > rv { val = 1 } }
+            } else if s == "&" { kind = 1; val = lv & rv }
+            else if s == "|" { kind = 1; val = lv | rv }
+            else if s == "^" { kind = 1; val = lv ^ rv }
+            else if s == "==" { kind = 6; if lv == rv { val = 1 } }
+            else if s == "!=" { kind = 6; if lv != rv { val = 1 } }
+            else if s == "<" { kind = 6; if lv < rv { val = 1 } }
+            else if s == ">=" { kind = 6; if lv >= rv { val = 1 } }
+            else if s == "<=" { kind = 6; if lv <= rv { val = 1 } }
+            else if s == ">" { kind = 6; if lv > rv { val = 1 } }
         } else if lk == 6 && rk == 6 {
-            if s == "==" { kind = 6 if lv == rv { val = 1 } }
-            else if s == "!=" { kind = 6 if lv != rv { val = 1 } }
+            if s == "==" { kind = 6; if lv == rv { val = 1 } }
+            else if s == "!=" { kind = 6; if lv != rv { val = 1 } }
             else if s == "&&" {
                 kind = 6
                 if lv != 0 && rv != 0 { val = 1 }
