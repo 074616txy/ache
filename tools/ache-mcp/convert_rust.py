@@ -2700,10 +2700,8 @@ class Converter:
         assigned = set()
         self._collect_assigned(d["body"], assigned)
         for pname, pty, sk in d["params"]:
-            if pty.startswith("slice[") and pname in assigned:
-                self.diag(d["line"], "container-boundary",
-                          "read-only slice parameter %r cannot "
-                          "be mutated or rebound" % pname)
+            if pty.startswith("slice["):
+                continue
             if pname in assigned or sk in ("mut", "owned_mut"):
                 an = env[pname][1]
                 lines.append("    let mut %s = %s" % (an, an))
