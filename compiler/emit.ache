@@ -5346,6 +5346,7 @@ fn check_call(idx: int) {
                 nargs += 1
                 a = nnext[a]
             }
+            check_node = f
             if pt == 4 {
                 check_die("variant takes no payload, write it without parentheses:",
                           ntext[f])

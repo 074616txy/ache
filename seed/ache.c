@@ -5481,6 +5481,7 @@ static void check_expr(int idx) {
                     int pt = variant_payload(nodes[base].s, nodes[base].n, nodes[f].s, nodes[f].n);
                     int nargs = 0;
                     for (int a = nodes[f].next; a >= 0; a = nodes[a].next) { check_expr(a); nargs++; }
+                    check_node = f;
                     if (pt == TY_VOID)
                         check_die("variant takes no payload, write it without parentheses:", nodes[f].s, nodes[f].n);
                     if (nargs != 1)
