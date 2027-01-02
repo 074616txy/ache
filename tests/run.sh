@@ -3065,6 +3065,37 @@ rc=0; "$SEED" check $T/ache-initfwdassign.ache 2> $T/ache-initfwdassign.err || r
   i=0; while [ $i -lt 300 ]; do echo "let v$i = g0()"; i=$((i+1)); done
   echo 'fn main() { print(v0) }'; } > $T/ache-initcubic.ache
 $TO "$SEED" check $T/ache-initcubic.ache > /dev/null || { echo "FAIL init walk cubic"; exit 1; }
+# instance calls (generic instantiations, trait methods) take the
+# same summary-pruned path as plain calls in the initializer
+# walk: a generic hub called from many globals was quadratic in
+# globals x body size, and an instance created after the first
+# summary compute (the leading plain global below) trapped
+# index-out-of-bounds because the summary table did not cover it
+awk 'BEGIN { for (i = 0; i < 2000; i++)
+                 printf "fn h%d() -> int { return %d }\n", i, i;
+             printf "fn hub[T](x: T) -> int { let mut s = 0;";
+             for (i = 0; i < 2000; i++) printf " s += h%d();", i;
+             print " return s }";
+             print "let z = 0";
+             for (i = 0; i < 2000; i++)
+                 printf "let g%d = hub(1)\n", i;
+             print "fn main() { print(g0) }" }' > "$T/ache-init-generic-hub.ache"
+$TO "$SEED" check "$T/ache-init-generic-hub.ache" > /dev/null || { echo "FAIL init generic hub seed check"; exit 1; }
+$TO "$T/ache-check" "$T/ache-init-generic-hub.ache" > /dev/null || { echo "FAIL init generic hub self check"; exit 1; }
+$TO "$T/ache-emit" "$T/ache-init-generic-hub.ache" > /dev/null || { echo "FAIL init generic hub self emit"; exit 1; }
+# several instances created across globals, each joining the fn
+# table after an earlier summary compute
+printf 'fn a[T](x: T) -> int { return 1 }\nfn b[T](x: T) -> int { return 2 }\nfn c[T](x: T) -> int { return 3 }\nfn d[T](x: T) -> int { return 4 }\nlet g0 = 0\nlet g1 = a[int](1)\nlet g2 = b[string]("s")\nlet g3 = c[bool](true)\nlet g4 = d[float](1.5)\nfn main() { print(g1 + g2 + g3 + g4) }\n' > "$T/ache-init-instances.ache"
+"$SEED" check "$T/ache-init-instances.ache" > /dev/null || { echo "FAIL init instances seed check"; exit 1; }
+"$T/ache-check" "$T/ache-init-instances.ache" > /dev/null || { echo "FAIL init instances self check"; exit 1; }
+"$T/ache-emit" "$T/ache-init-instances.ache" > /dev/null || { echo "FAIL init instances self emit"; exit 1; }
+# pruning must not hide a real use: a generic touching a later
+# global is still rejected, with the same diagnostic
+printf 'fn get[T](x: T) -> int { return later }\nlet a = get[int](1)\nlet later = 10\nfn main() { print(a) }\n' > "$T/ache-init-generic-late.ache"
+rc=0; "$SEED" check "$T/ache-init-generic-late.ache" 2> "$T/ache-init-generic-late.err" || rc=$?
+[ $rc -eq 1 ] && grep -q "global used before initialization 'later'" "$T/ache-init-generic-late.err" || { echo "FAIL init generic later-global rc=$rc"; cat "$T/ache-init-generic-late.err"; exit 1; }
+expect_fail 1 "init generic later-global self check" "$T/ache-check" "$T/ache-init-generic-late.ache" 2>/dev/null
+expect_fail 1 "init generic later-global self emit" "$T/ache-emit" "$T/ache-init-generic-late.ache" 2>/dev/null
 # pack must not write a module the reader calls corrupt: a left-deep
 # chain in the window past the reader's AST depth limit (but under
 # the checker's) is refused, and an existing output is left alone
