@@ -1316,8 +1316,8 @@ fn decl_type_ty(tnode: int) -> int {
         if nkind[ret] == "ident" && ntext[ret] == "void" {
             return 16
         }
-        let rt = decl_type_ty(ret)
-        if is_scalar_ty(rt) || rt == 16 {
+        let rety = decl_type_ty(ret)
+        if is_scalar_ty(rety) || rety == 16 {
             return 16
         }
         return 5
@@ -2935,18 +2935,18 @@ fn lambda_spelling(idx: int) -> string {
     if r >= 0 {
         out += annotation_spelling(r)
     } else {
-        let rt = lambda_ret_ty(idx)
-        if rt == 16 {
+        let rety = lambda_ret_ty(idx)
+        if rety == 16 {
             let sp = expr_type_name(lambda_body_node(idx))
             if sp == "" {
                 out += "fn(?)->?"
             } else {
                 out += sp
             }
-        } else if rt == 4 {
+        } else if rety == 4 {
             out += "void"
         } else {
-            out += scalar_ty_name(rt)
+            out += scalar_ty_name(rety)
         }
     }
     return out
@@ -3185,8 +3185,8 @@ fn check_lambda(idx: int) {
                     check_node = nchild[c]
                     check_die("unknown type", type_node_name(nchild[c]))
                 }
-                let rt = lambda_ret_ty(idx)
-                if !is_scalar_ty(rt) && rt != 4 && rt != 16 {
+                let rety = lambda_ret_ty(idx)
+                if !is_scalar_ty(rety) && rety != 4 && rety != 16 {
                     check_node = nchild[c]
                     check_die("lambda return must be a scalar or fn type, not",
                               type_node_name(nchild[c]))
@@ -5982,11 +5982,11 @@ fn gen_match(idx: int) {
     } else if ty == 16 {
         w("AcheFn _r = {0}; ")
     } else if ty == 7 || ty == 10 {
-        let rt = expr_type_name(idx)
-        if rt == "" {
+        let rety = expr_type_name(idx)
+        if rety == "" {
             cg_die("match result without known type", idx)
         }
-        w("ache_u_" + rt + " _r = {0}; ")
+        w("ache_u_" + rety + " _r = {0}; ")
     } else {
         w("int64_t _r = 0; ")
     }
@@ -6241,7 +6241,7 @@ fn gen_concat_chain(idx: int) -> bool {
     return true
 }
 
-fn gen_bin(idx: int, lt: string, rt: string) {
+fn gen_bin(idx: int, lt: string, rety: string) {
     let op = ntext[idx]
     let a = nchild[idx]
     let b = nnext[a]
@@ -6270,7 +6270,7 @@ fn gen_bin(idx: int, lt: string, rt: string) {
         w("ache_strcat(")
         gen_operand(a, lt)
         w(", ")
-        gen_operand(b, rt)
+        gen_operand(b, rety)
         w(")")
         return
     }
@@ -6278,7 +6278,7 @@ fn gen_bin(idx: int, lt: string, rt: string) {
         w("(strcmp(")
         gen_operand(a, lt)
         w(", ")
-        gen_operand(b, rt)
+        gen_operand(b, rety)
         w(") == 0)")
         return
     }
@@ -6286,7 +6286,7 @@ fn gen_bin(idx: int, lt: string, rt: string) {
         w("(strcmp(")
         gen_operand(a, lt)
         w(", ")
-        gen_operand(b, rt)
+        gen_operand(b, rety)
         w(") != 0)")
         return
     }
@@ -6302,7 +6302,7 @@ fn gen_bin(idx: int, lt: string, rt: string) {
         }
         gen_operand(a, lt)
         w(", ")
-        gen_operand(b, rt)
+        gen_operand(b, rety)
         w("))")
         return
     }
@@ -6313,7 +6313,7 @@ fn gen_bin(idx: int, lt: string, rt: string) {
         w("({ const char* _v = ")
         gen_operand(a, lt)
         w("; _v = ache_strcat(_v, ")
-        gen_operand(b, rt)
+        gen_operand(b, rety)
         w("); ")
         gen_operand(a, lt)
         w(" = _v; _v; })")
@@ -6330,15 +6330,15 @@ fn gen_bin(idx: int, lt: string, rt: string) {
         // as raw bits in the int64 slot, bool as 0/1
         if infer(a) == 1 {
             w("; double _v = (")
-            gen_operand(b, rt)
+            gen_operand(b, rety)
             w("); ache_arr_set(_a, _i, ache_f2i(_v)); _v; })")
         } else if infer(a) == 2 {
             w("; bool _v = (")
-            gen_operand(b, rt)
+            gen_operand(b, rety)
             w("); ache_arr_set(_a, _i, _v); _v; })")
         } else {
             w("; int64_t _v = (int64_t)(uintptr_t)(")
-            gen_operand(b, rt)
+            gen_operand(b, rety)
             if infer(a) == 3 {
                 w("); ache_arr_set(_a, _i, _v); " +
                   "(const char*)(uintptr_t)_v; })")
@@ -6365,23 +6365,23 @@ fn gen_bin(idx: int, lt: string, rt: string) {
             w("const char* _o = " +
               "(const char*)(uintptr_t)ache_arr_get(_a, _i); " +
               "const char* _v = ache_strcat(_o, ")
-            gen_operand(b, rt)
+            gen_operand(b, rety)
             w("); ache_arr_set(_a, _i, (int64_t)(uintptr_t)_v); _v; })")
         } else if infer(a) == 1 && op != "%=" {
             w("double _o = ache_i2f(ache_arr_get(_a, _i)); " +
               "double _v = _o " + slice(op, 0, 1) + " ")
-            gen_operand(b, rt)
+            gen_operand(b, rety)
             w("; ache_arr_set(_a, _i, ache_f2i(_v)); _v; })")
         } else if infer(a) == 0 && op != "/=" && op != "%=" && op != "<<=" &&
                   op != ">>=" {
             w("int64_t _o = ache_arr_get(_a, _i); " +
               "int64_t _v = (int64_t)((uint64_t)(_o) " + slice(op, 0, 1) +
               " (uint64_t)(")
-            gen_operand(b, rt)
+            gen_operand(b, rety)
             w(")); ache_arr_set(_a, _i, _v); _v; })")
         } else if infer(a) == 0 &&
                   (op == "/=" || op == "%=" || op == "<<=" || op == ">>=") {
-            if (op == "/=" || op == "%=") && rt == "" && const_int(b) &&
+            if (op == "/=" || op == "%=") && rety == "" && const_int(b) &&
                const_val != 0 && const_val != -1 {
                 // a constant divisor other than 0/-1 can neither
                 // divide by zero nor overflow, so the trap check
@@ -6404,13 +6404,13 @@ fn gen_bin(idx: int, lt: string, rt: string) {
                     w("int64_t _o = ache_arr_get(_a, _i); " +
                       "int64_t _v = ache_shr(_o, ")
                 }
-                gen_operand(b, rt)
+                gen_operand(b, rety)
                 w("); ache_arr_set(_a, _i, _v); _v; })")
             }
         } else {
             w("int64_t _o = ache_arr_get(_a, _i); " +
               "int64_t _v = (_o " + slice(op, 0, 1) + " ")
-            gen_operand(b, rt)
+            gen_operand(b, rety)
             w("); ache_arr_set(_a, _i, _v); _v; })")
         }
         return
@@ -6421,7 +6421,7 @@ fn gen_bin(idx: int, lt: string, rt: string) {
         gen_operand(a, lt)
         w("; _v = (int64_t)((uint64_t)(_v) " + slice(op, 0, 1) +
           " (uint64_t)(")
-        gen_operand(b, rt)
+        gen_operand(b, rety)
         w(")); ")
         gen_operand(a, lt)
         w(" = _v; _v; })")
@@ -6430,7 +6430,7 @@ fn gen_bin(idx: int, lt: string, rt: string) {
     if (op == "/=" || op == "%=" || op == "<<=" || op == ">>=") && infer(a) == 0 {
         w("({ int64_t _v = ")
         gen_operand(a, lt)
-        if (op == "/=" || op == "%=") && rt == "" && const_int(b) &&
+        if (op == "/=" || op == "%=") && rety == "" && const_int(b) &&
            const_val != 0 && const_val != -1 {
             w("; _v = (_v " + slice(op, 0, 1) + " ")
             gen_const_int(const_val)
@@ -6445,7 +6445,7 @@ fn gen_bin(idx: int, lt: string, rt: string) {
             } else {
                 w("; _v = ache_shr(_v, ")
             }
-            gen_operand(b, rt)
+            gen_operand(b, rety)
             w("); ")
         }
         gen_operand(a, lt)
@@ -6460,7 +6460,7 @@ fn gen_bin(idx: int, lt: string, rt: string) {
         if infer(b) == 0 {
             w("(double)(")
         }
-        gen_operand(b, rt)
+        gen_operand(b, rety)
         if infer(b) == 0 {
             w(")")
         }
@@ -6476,7 +6476,7 @@ fn gen_bin(idx: int, lt: string, rt: string) {
         w("((int64_t)((uint64_t)(")
         gen_operand(a, lt)
         w(") " + op + " (uint64_t)(")
-        gen_operand(b, rt)
+        gen_operand(b, rety)
         w(")))")
         return
     }
@@ -6500,7 +6500,7 @@ fn gen_bin(idx: int, lt: string, rt: string) {
             }
             gen_operand(a, lt)
             w(", ")
-            gen_operand(b, rt)
+            gen_operand(b, rety)
             w(")")
         }
         return
@@ -6532,7 +6532,7 @@ fn gen_bin(idx: int, lt: string, rt: string) {
             }
             gen_operand(a, lt)
             w(", ")
-            gen_operand(b, rt)
+            gen_operand(b, rety)
             w(")")
         }
         return
@@ -6540,7 +6540,7 @@ fn gen_bin(idx: int, lt: string, rt: string) {
     w("(")
     gen_operand(a, lt)
     w(" " + op + " ")
-    gen_operand(b, rt)
+    gen_operand(b, rety)
     w(")")
 }
 
@@ -6967,10 +6967,10 @@ fn gen_call(idx: int) {
     }
     if infer(f) == 16 {
         let sp = expr_type_name(f)
-        let rt = fn_spelling_ty(sp, -1)
+        let rety = fn_spelling_ty(sp, -1)
         w("({ AcheFn _f = ")
         gen_expr(f)
-        w("; ((" + c_type(rt) + "(*)(void*")
+        w("; ((" + c_type(rety) + "(*)(void*")
         let mut ai = 0
         let mut a = nnext[f]
         while a >= 0 {

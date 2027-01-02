@@ -1318,8 +1318,8 @@ fn decl_type_ty(tnode: int) -> int {
         if nkind[ret] == "ident" && ntext[ret] == "void" {
             return 16
         }
-        let rt = decl_type_ty(ret)
-        if is_scalar_ty(rt) || rt == 16 {
+        let rety = decl_type_ty(ret)
+        if is_scalar_ty(rety) || rety == 16 {
             return 16
         }
         return 5
@@ -2936,18 +2936,18 @@ fn lambda_spelling(idx: int) -> string {
     if r >= 0 {
         out += annotation_spelling(r)
     } else {
-        let rt = lambda_ret_ty(idx)
-        if rt == 16 {
+        let rety = lambda_ret_ty(idx)
+        if rety == 16 {
             let sp = expr_type_name(lambda_body_node(idx))
             if sp == "" {
                 out += "fn(?)->?"
             } else {
                 out += sp
             }
-        } else if rt == 4 {
+        } else if rety == 4 {
             out += "void"
         } else {
-            out += scalar_ty_name(rt)
+            out += scalar_ty_name(rety)
         }
     }
     return out
@@ -3186,8 +3186,8 @@ fn check_lambda(idx: int) {
                     check_node = nchild[c]
                     check_die("unknown type", type_node_name(nchild[c]))
                 }
-                let rt = lambda_ret_ty(idx)
-                if !is_scalar_ty(rt) && rt != 4 && rt != 16 {
+                let rety = lambda_ret_ty(idx)
+                if !is_scalar_ty(rety) && rety != 4 && rety != 16 {
                     check_node = nchild[c]
                     check_die("lambda return must be a scalar or fn type, not",
                               type_node_name(nchild[c]))
