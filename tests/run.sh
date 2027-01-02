@@ -3066,16 +3066,16 @@ emit_diff "$T/ache-timers-yield.ache"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-timers-yield" "$T/ache-timers-yield.c"
 printf 'main\nsetter woke\nyielder done\n' | diff - <($TO "$T/ache-timers-yield")
 for src in \
-  'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } timeout(5) => { print(2) } timeout(6) => { print(3) } } }' \
-  'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } timeout(5) => { print(2) } default => { print(3) } } }' \
-  'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } default => { print(3) } timeout(5) => { print(2) } } }' \
-  'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } timeout() => { print(2) } } }' \
-  'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } timeout(5, 6) => { print(2) } } }' \
-  'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } timeout("x") => { print(2) } } }' \
-  'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } timeout(1.5) => { print(2) } } }' \
-  'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } x = timeout(5) => { print(2) } } }' \
+  'fn main() { let c = chan[int](1); select { recv(c) => { print(1) } timeout(5) => { print(2) } timeout(6) => { print(3) } } }' \
+  'fn main() { let c = chan[int](1); select { recv(c) => { print(1) } timeout(5) => { print(2) } default => { print(3) } } }' \
+  'fn main() { let c = chan[int](1); select { recv(c) => { print(1) } default => { print(3) } timeout(5) => { print(2) } } }' \
+  'fn main() { let c = chan[int](1); select { recv(c) => { print(1) } timeout() => { print(2) } } }' \
+  'fn main() { let c = chan[int](1); select { recv(c) => { print(1) } timeout(5, 6) => { print(2) } } }' \
+  'fn main() { let c = chan[int](1); select { recv(c) => { print(1) } timeout("x") => { print(2) } } }' \
+  'fn main() { let c = chan[int](1); select { recv(c) => { print(1) } timeout(1.5) => { print(2) } } }' \
+  'fn main() { let c = chan[int](1); select { recv(c) => { print(1) } x = timeout(5) => { print(2) } } }' \
   'fn main() { select { timeout(5) => { print(2) } } }' \
-  'fn main() { let c = chan[int](1) select { recv(c) => { print(1) } timeout(match recv(c) { Some(n) => n, None => 0 }) => { print(2) } } }' \
+  'fn main() { let c = chan[int](1); select { recv(c) => { print(1) } timeout(match recv(c) { Some(n) => n, None => 0 }) => { print(2) } } }' \
   'async fn f(c: chan[int]) { select { recv(c) => { print(1) } timeout(await g()) => { print(2) } } }; async fn g() -> int { return 5 }; fn main() { print(1) }' \
   'fn main() { let c = chan[int](1); select { send(c, sleep_ms(1)) => { print(1) } timeout(5) => { print(2) } } }' \
   'fn main() { let c = chan[int](1); select { recv(c) => { print(1) } timeout(sleep_ms(1)) => { print(2) } } }'; do
