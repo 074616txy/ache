@@ -48,7 +48,7 @@ fn main() {
         }
         if c == 32 || (c >= 9 && c <= 13) {
             in_word = false
-        } else if!in_word {
+        } else if !in_word {
             in_word = true
             words += 1
         }
