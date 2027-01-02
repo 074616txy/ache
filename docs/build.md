@@ -88,7 +88,11 @@ FreeBSD amd64. `windows-x86_64`, `macos-arm64`, and
 `android-arm64` output is validated structurally
 only (format parsing, signature-hash recomputation
 for macOS, disassembly spot-checks, determinism,
-subset rejection): no Windows machine, Mac, or
+subset rejection; for Windows that includes the
+`.pdata` unwind tables and page probing of large
+stack frames, and for the ARM64 targets the entry
+stub's `rt_sigaction` sequence ignoring SIGPIPE and
+SIGXFSZ): no Windows machine, Mac, or
 Android device/emulator has run these binaries yet,
 and loader acceptance is unproven. The macOS binary
 is ad-hoc signed by the compiler itself; the Android
