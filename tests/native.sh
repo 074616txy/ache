@@ -64,7 +64,7 @@ cp examples/vision/hello.ache "$w/vision-hello.ache"
 # stage0 is the checked-in bootstrap compiler. Its hash is the
 # trust root: tests refuse a different binary, and stage0 must
 # rebuild the compiler sources to a byte-identical generation.
-stage0_hash=2cbc87faf55651b0f55e95618c31e9469926b9d1446486d076d535fc32f69555
+stage0_hash=2fea1f76738c63d3ceedc4b74878bb73522499b543c6adc6262872491ce8a4de
 [[ $(sha256sum bootstrap/ache-linux-x86_64 | awk '{print $1}') == "$stage0_hash" ]]
 cp bootstrap/ache-linux-x86_64 "$tmp/seed"
 chmod 755 "$tmp/seed"
