@@ -2557,6 +2557,32 @@ fn check_modules() {
     expect_text_eq("missing module stderr",
         read_file(dir + "/miss-self.out.err"),
         read_file(scratch + "/modtest-miss-seed.log.err"))
+    // The depth limit is nesting depth, not a count of every
+    // import ever expanded: 100 flat imports check clean in
+    // both front ends, and a reserved-word alias is rejected
+    // the same way by both.
+    let mut flat = ""
+    for i in 0..100 {
+        write_file(dir + "/flat" + str(i) + ".ache",
+            "pub fn f() -> int { return " + str(i) + " }\n")
+        flat += "use \"flat" + str(i) + ".ache\" as flat" +
+            str(i) + "\n"
+    }
+    write_file(dir + "/flat-main.ache",
+        flat + "fn main() { print(flat0.f() + flat99.f()) }\n")
+    expect_rc("modtest flat100 check", 0,
+        check_diff("modtest-flat100", dir + "/flat-main.ache"))
+    expect_rc("modtest flat100 emit", 0,
+        emit_diff("modtest-flat100", dir + "/flat-main.ache"))
+    write_file(dir + "/bad-chan-alias.ache",
+        "use \"math.ache\" as chan\n" +
+        "fn main() { print(chan.base) }\n")
+    expect_rc("modtest bad-chan-alias check", 1,
+        check_diff("modtest-bad-chan-alias",
+            dir + "/bad-chan-alias.ache"))
+    expect_rc("modtest bad-chan-alias emit", 1,
+        emit_diff("modtest-bad-chan-alias",
+            dir + "/bad-chan-alias.ache"))
     pass("PASS source modules (proc_run)")
 }
 
@@ -4394,11 +4420,11 @@ fn check_proc_corpus() {
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
-    if check_diff_count != 628
-    || emit_diff_count != 372 {
+    if check_diff_count != 630
+    || emit_diff_count != 374 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 628/372")
+            + str(emit_diff_count) + " want 630/374")
     }
 }
 
