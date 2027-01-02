@@ -3523,7 +3523,7 @@ fn main() {
     }
     let rc = compile_to(input, tmp)
     if rc == 1 {
-        eprint("error: undefined or duplicate label")
+        eprint("error: label fixup failed (undefined or duplicate label, or branch out of range)")
         exit(1)
     }    if file_exists(output) && !force {
         remove_file(tmp)

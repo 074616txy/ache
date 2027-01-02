@@ -2908,7 +2908,7 @@ fn field_assign_win(a: int, b: int, cop: string) -> int {
         emit_mov_load_mem(rax, rax, 8 * fi)
         lower_push(rax)
         let vt = expr_win(b)
-        if vt != fk {
+        if vt != fk && !(fk == 8 && vt == 1) {
             fail_win("assignment type")
         }
         if fk == 2 {
@@ -2918,7 +2918,7 @@ fn field_assign_win(a: int, b: int, cop: string) -> int {
         } else if fk == 8 {
             emit_mov_rr(rcx, rax)
             lower_pop(rax)
-            combine_float_win(cop, 8, 8)
+            combine_float_win(cop, 8, vt)
         } else {
             emit_mov_rr(rcx, rax)
             lower_pop(rax)
@@ -3254,12 +3254,14 @@ fn bin_win(i: int) -> int {
             }
             lower_push(rax)
             let rt = expr_win(b)
-            if rt != 8 {
+            // An int right side promotes, as the checker
+            // rules f += 1; combine_float converts it.
+            if rt != 8 && rt != 1 {
                 fail_win("assignment type")
             }
             emit_mov_rr(rcx, rax)
             lower_pop(rax)
-            combine_float_win(slice(op, 0, 1), 8, 8)
+            combine_float_win(slice(op, 0, 1), 8, rt)
             store_ident(ntext[a], 8)
             return 8
         }
@@ -5048,7 +5050,7 @@ fn main() {
     }
     let rc = compile_to(input, tmp)
     if rc == 1 {
-        eprint("error: undefined or duplicate label")
+        eprint("error: label fixup failed (undefined or duplicate label, or branch out of range)")
         exit(1)
     }    if file_exists(output) && !force {
         remove_file(tmp)
