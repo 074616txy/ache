@@ -42,10 +42,11 @@
 // no libc, no
 // interpreter. Output bytes match the other backends:
 // print adds one LF. Write failures exit 2 after a
-// stderr message, never silently succeed. Known gaps
-// vs the seed: no SIGPIPE ignore is installed, so a
-// closed pipe kills the process instead of reaching the
-// write-failure path, and deep recursion dies with
+// stderr message, never silently succeed. The entry
+// stub ignores SIGPIPE and SIGXFSZ via rt_sigaction,
+// as the seed does, so a closed pipe reaches the
+// write-failure path instead of killing the process.
+// Known gap vs the seed: deep recursion dies with
 // SIGSEGV instead of the seed's "stack overflow" trap.
 // Execution is
 // proven only where qemu-aarch64 or arm64 hardware runs
@@ -317,6 +318,34 @@ fn emit_load_sp(rt: int, off: int) {
 // is the BSD svc #0x80 and is not used here.
 fn emit_svc_linux() {
     emit_word(0xD4000001)
+}
+
+// Ignore SIGPIPE (13) and SIGXFSZ (25) before anything
+// runs, as the seed's main does, so a closed pipe or a
+// file-size limit arrives as a write error the runtime
+// reports with exit 2 instead of killing the process.
+// rt_sigaction is syscall 134; the kernel sigaction is
+// [handler, flags, restorer, mask] with handler SIG_IGN
+// (1) and the rest zero -- flags/restorer are never
+// consulted for an ignored signal. sigsetsize is the
+// kernel sigset size, 8. Only x0 is clobbered by svc,
+// so the second call reuses x1-x3 and x8.
+fn emit_ignore_signals() {
+    emit_sub_sp(32)
+    emit_mov_imm(0, 1)
+    emit_store_sp(0, 0)
+    emit_store_sp(31, 8)
+    emit_store_sp(31, 16)
+    emit_store_sp(31, 24)
+    emit_mov_imm(0, 13)
+    emit_add_imm(1, 31, 0)
+    emit_mov_imm(2, 0)
+    emit_mov_imm(3, 8)
+    emit_mov_imm(8, 134)
+    emit_svc_linux()
+    emit_mov_imm(0, 25)
+    emit_svc_linux()
+    emit_add_sp(32)
 }
 
 fn emit_rt_write() {
@@ -3275,6 +3304,7 @@ fn lower_program_linux(prog: int) {
     // Entry stub: _start. The kernel leaves argc, argv,
     // envp and auxv on the stack at sp (16-byte aligned);
     // this subset ignores them.
+    emit_ignore_signals()
     gi = 1
     while gi < len(glob_names) {
         if glob_kinds[gi] == 2 {
