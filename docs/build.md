@@ -185,7 +185,11 @@ See the bootstrap contract below.)
   three-generation fixed point, seed output
   mode/symlink contract, size and cold self-compile,
   the CLI contract, `check` against the seed, plain
-  builds, default output naming, building with no C
+  builds, default output naming, the CLI output
+  contract (unreadable input, bad source keeping an
+  existing output, refusing output onto the input,
+  broken-symlink temp with long-name and mode, rebuild
+  and unwritable output), building with no C
   toolchain on `PATH`, and the selective-runtime ELF
   format and runtime closure probes. The
   builtin-by-builtin native corpus is still shell
