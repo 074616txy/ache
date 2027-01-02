@@ -8941,7 +8941,7 @@ fn check_program(prog: int) {
                         check_node = nchild[p]
                         check_die("unknown type", type_node_name(nchild[p]))
                     }
-                    if pt == 7 || pt == 10 || pt == 14 || pt == 15 || pt == 16 {
+                    if pt == 7 || pt == 8 || pt == 10 || pt == 14 || pt == 15 || pt == 16 {
                         check_node = nchild[p]
                         check_die("enum payload must be a scalar or array type, not",
                                   type_node_name(nchild[p]))
