@@ -16,6 +16,7 @@ instead of silently applying ASCII-only rules.
 """
 
 import re
+from fractions import Fraction
 
 KEYWORDS = {
     "break", "case", "chan", "const", "continue", "default", "defer",
@@ -1535,7 +1536,9 @@ class Converter:
         self.methods = {}      # (struct, method) -> (params, ret)
         self.globals = {}      # name -> type
         self.consts = {}
-        self.const_values = {}
+        self.const_exact_global = {}
+        self.const_exact_local = {}
+        self.const_names_local = set()
         self.imports = set()
         self.import_lines = {}
         self.used_imports = set()
@@ -1954,6 +1957,9 @@ class Converter:
                           "statement; move it into init code "
                           "in main")
             self.hoist = None
+            exacts = [self._decl_const_exact(
+                e, decl["type"], env) for e in exprs] \
+                if d["kind"] == "constdecl" else []
             if len(names) > 1:
                 temps = []
                 for code, ty in codes:
@@ -2001,11 +2007,9 @@ class Converter:
                     self.diag(decl["line"], "ambiguous-type",
                               "cannot infer the type of %s"
                               % name)
-                if d["kind"] == "constdecl" and \
-                        ty in INTLIKE and \
-                        self.const_int(expr) is not None:
-                    self.adapt_value(expr, code, ty, ty,
-                                     decl["line"], env)
+                if expr is not None and decl["type"] is None:
+                    self._check_default_const(
+                        expr, env, decl["line"])
                 if name in self.globals:
                     self.diag(decl["line"], "syntax",
                               "%s redeclared at package level"
@@ -2022,9 +2026,10 @@ class Converter:
                         (("global", name), source))
                 if d["kind"] == "constdecl":
                     self.consts[name] = ty
-                    v = self.const_int(expr)
-                    if v is not None:
-                        self.const_values[name] = v
+                    self._register_const(
+                        env, name,
+                        exacts[idx] if idx < len(exacts)
+                        else None, global_=True)
                     lines.append("let %s = %s"
                                  % (self.ache_name(name), code))
                 else:
@@ -2387,70 +2392,439 @@ class Converter:
         self.diag(s["line"], "unsupported",
                   "statement %s is not converted" % k)
 
-    # ----- value adaptation / wrapping -----
-    def const_int(self, e):
-        """Integer value of a literal constant expression."""
+    # ----- exact constant evaluation -----
+    # A numeric constant value is (Fraction, kind, typed,
+    # neg_zero): kind is int/rune/float, typed is None for an
+    # untyped constant or its Go type for a typed one. Go
+    # evaluates untyped constant arithmetic at arbitrary
+    # precision (1.0/3.0 is not 0, 0.1+0.2 == 0.3), so folding
+    # through int64/float64 would silently change values.
+    # An invalid constant operation is ("invalid", code, msg).
+    _INT_RANGES = {"byte": (0, 255),
+                   "rune": (-2147483648, 2147483647),
+                   "int": (-9223372036854775808,
+                           9223372036854775807)}
+
+    def _exact_invalid(self, code, message):
+        return ("invalid", code, message)
+
+    def _exact_ok(self, x):
+        return x is not None and isinstance(x[0], Fraction)
+
+    def _exact_sized(self, frac, kind, typed, neg_zero=False):
+        if frac.numerator.bit_length() > 262144 or \
+                frac.denominator.bit_length() > 262144:
+            return self._exact_invalid(
+                "unsupported",
+                "constant is too large to evaluate exactly")
+        return (frac, kind, typed, bool(neg_zero and frac == 0))
+
+    def _const_record(self, env, name):
+        """Exact value of a const name, or None. The innermost
+        scope containing the name decides: a variable there
+        shadows any outer/global const."""
+        if env is not None:
+            for scope in reversed(env[1:]):
+                if name in scope:
+                    return self.const_exact_local.get(
+                        (id(scope), name))
+        return self.const_exact_global.get(name)
+
+    def _is_const_name(self, env, name):
+        if env is not None:
+            for scope in reversed(env[1:]):
+                if name in scope:
+                    return (id(scope), name) in \
+                        self.const_names_local
+        return name in self.consts
+
+    def _register_const(self, env, name, exact, global_):
+        if global_:
+            if exact is not None:
+                self.const_exact_global[name] = exact
+            return
+        scope = env[-1]
+        self._scope_keepalive.append(scope)
+        self.const_names_local.add((id(scope), name))
+        if exact is not None:
+            self.const_exact_local[(id(scope), name)] = exact
+
+    def _round_float(self, frac, neg_zero=False):
+        try:
+            v = float(frac)
+        except OverflowError:
+            return None
+        if v in (float("inf"), float("-inf")):
+            return None
+        return Fraction(v), (neg_zero and v == 0)
+
+    def _typed_exact(self, exact, ty):
+        """exact converted to typed const ty, or invalid."""
+        frac, kind, typed, neg_zero = exact
+        if ty == "float":
+            got = self._round_float(frac, neg_zero)
+            if got is None:
+                return self._exact_invalid(
+                    "const-overflow",
+                    "constant overflows float64")
+            return (got[0], "float", "float", got[1])
+        if ty in INTLIKE:
+            lo, hi = self._INT_RANGES[ty]
+            if frac.denominator != 1:
+                return self._exact_invalid(
+                    "type-mismatch",
+                    "constant is truncated to integer")
+            if not lo <= frac <= hi:
+                return self._exact_invalid(
+                    "const-overflow",
+                    "constant overflows %s" % ty)
+            return (frac, ty, ty, False)
+        return self._exact_invalid(
+            "type-mismatch", "constant cannot be %s" % ty)
+
+    def _num_exact(self, e):
+        text = e["text"].replace("_", "")
+        low = text.lower()
+        try:
+            if low.startswith("0x"):
+                return self._exact_sized(
+                    Fraction(int(text, 16)), "int", None)
+            if low.startswith("0b"):
+                return self._exact_sized(
+                    Fraction(int(text, 2)), "int", None)
+            if low.startswith("0o"):
+                return self._exact_sized(
+                    Fraction(int(text, 8)), "int", None)
+            if any(c in text for c in ".eE"):
+                mant, exp = text, 0
+                for sep in ("e", "E"):
+                    if sep in text:
+                        mant, _, exps = text.partition(sep)
+                        if len(exps.lstrip("+-")) > 6:
+                            return self._exact_invalid(
+                                "unsupported",
+                                "constant exponent is too large "
+                                "to evaluate exactly")
+                        exp = int(exps)
+                        break
+                whole, _, fracpart = mant.partition(".")
+                digits = (whole or "0") + fracpart
+                scale = exp - len(fracpart)
+                if abs(scale) > 70000 or len(digits) > 70000:
+                    return self._exact_invalid(
+                        "unsupported",
+                        "constant is too large to evaluate "
+                        "exactly")
+                value = Fraction(int(digits))
+                if scale >= 0:
+                    value *= 10 ** scale
+                else:
+                    value /= 10 ** (-scale)
+                return self._exact_sized(value, "float", None)
+            if len(text) > 1 and text[0] == "0":
+                if any(c in text for c in "89"):
+                    return self._exact_invalid(
+                        "syntax",
+                        "invalid octal literal %s" % text)
+                return self._exact_sized(
+                    Fraction(int(text, 8)), "int", None)
+            return self._exact_sized(
+                Fraction(int(text)), "int", None)
+        except ValueError:
+            return self._exact_invalid(
+                "unsupported",
+                "constant is too large to evaluate exactly")
+
+    def const_exact(self, e, env=None):
+        """Exact numeric constant value of e, None if e is not
+        a numeric constant, or an invalid marker if it is a
+        constant operation Go rejects."""
         if e is None:
             return None
-        if e["kind"] == "rune":
-            return e["code"]
-        if e["kind"] == "num":
-            text = e["text"].replace("_", "")
-            low = text.lower()
-            try:
-                if low.startswith("0x"):
-                    return int(text, 16)
-                if low.startswith("0b"):
-                    return int(text, 2)
-                if low.startswith("0o"):
-                    return int(text, 8)
-                if any(c in text for c in ".eE"):
-                    v = float(text)
-                    return int(v) if v == int(v) else None
-                if len(text) > 1 and text[0] == "0":
-                    return int(text, 8)
-                return int(text)
-            except (ValueError, OverflowError):
+        k = e["kind"]
+        if k == "num":
+            return self._num_exact(e)
+        if k == "rune":
+            return (Fraction(e["code"]), "rune", None, False)
+        if k == "ident":
+            return self._const_record(env, e["name"])
+        if k == "selector":
+            base = e["expr"]
+            if base["kind"] == "ident" and \
+                    base["name"] == "math" and \
+                    (env is None or
+                     self.lookup(env, "math") is None):
+                # math.Pi / math.E are untyped constants.
+                if e["name"] in ("Pi", "E"):
+                    if "math" not in self.imports:
+                        return self._exact_invalid(
+                            "unsupported-import",
+                            "math is used but not imported")
+                    self.used_imports.add("math")
+                if e["name"] == "Pi":
+                    return self._num_exact(
+                        {"text": "3.141592653589793238462643"
+                                 "383279502884197169399375105"
+                                 "82097494459"})
+                if e["name"] == "E":
+                    return self._num_exact(
+                        {"text": "2.718281828459045235360287"
+                                 "471352662497757247093699959"
+                                 "57496696763"})
+            return None
+        if k == "unary":
+            x = self.const_exact(e["expr"], env)
+            if x is None or x[0] == "compare":
                 return None
-        if e["kind"] == "unary" and e["op"] in ("-", "+"):
-            v = self.const_int(e["expr"])
-            if v is None:
+            if not self._exact_ok(x):
+                return x
+            frac, kind, typed, neg_zero = x
+            if e["op"] == "+":
+                return x
+            if e["op"] == "-":
+                return self._exact_sized(
+                    -frac, kind, typed,
+                    frac == 0 and not neg_zero)
+            if e["op"] == "^":
+                if kind == "float":
+                    return self._exact_invalid(
+                        "type-mismatch",
+                        "^ complement needs an integer")
+                result = self._exact_sized(
+                    Fraction(~int(frac)), kind, typed)
+                if typed in INTLIKE and self._exact_ok(result):
+                    return self._typed_exact(result, typed)
+                return result
+            return None
+        if k == "call":
+            f = e["func"]
+            if f["kind"] != "ident" or len(e["args"]) != 1 or \
+                    e.get("spread"):
                 return None
-            return -v if e["op"] == "-" else v
-        if e["kind"] == "binary":
-            a = self.const_int(e["left"])
-            b = self.const_int(e["right"])
-            if a is None or b is None:
+            name = f["name"]
+            if name not in ("int", "int64", "byte", "rune",
+                            "float64"):
                 return None
-            op = e["op"]
-            try:
-                if op == "+":
-                    return a + b
-                if op == "-":
-                    return a - b
-                if op == "*":
-                    return a * b
-                if op == "/" and b != 0:
-                    q = abs(a) // abs(b)
-                    return q if (a < 0) == (b < 0) else -q
-                if op == "%" and b != 0:
-                    q = abs(a) // abs(b)
-                    q = q if (a < 0) == (b < 0) else -q
-                    return a - q * b
-                if op == "<<":
-                    return a << b if 0 <= b < 128 else None
-                if op == ">>":
-                    return a >> b if 0 <= b < 128 else None
-                if op == "&":
-                    return a & b
-                if op == "|":
-                    return a | b
-                if op == "^":
-                    return a ^ b
-                if op == "&^":
-                    return a & ~b
-            except (ValueError, OverflowError):
+            if env is not None and \
+                    self.lookup(env, name) is not None:
                 return None
+            if name in self.funcs:
+                return None
+            x = self.const_exact(e["args"][0], env)
+            if x is None or x[0] == "compare":
+                return None
+            if not self._exact_ok(x):
+                return x
+            want = {"int64": "int", "float64": "float"}.get(
+                name, name)
+            return self._typed_exact(x, want)
+        if k == "binary":
+            return self._binary_exact(e, env)
+        return None
+
+    def _binary_exact(self, e, env):
+        op = e["op"]
+        if op in ("&&", "||"):
+            return None
+        left = self.const_exact(e["left"], env)
+        right = self.const_exact(e["right"], env)
+        if left is None or right is None:
+            # A shift count that is a bad constant is a
+            # compile error even when the left side is not.
+            if op in ("<<", ">>") and right is not None and \
+                    not self._exact_ok(right):
+                return right
+            return None
+        if left[0] == "compare" or right[0] == "compare":
+            return None
+        if not self._exact_ok(left):
+            return left
+        if not self._exact_ok(right):
+            return right
+        lf, lk, lt, lnz = left
+        rf, rk, rt, rnz = right
+        if op in ("<<", ">>"):
+            if rf.denominator != 1 or rf < 0:
+                return self._exact_invalid(
+                    "syntax", "shift count must be a "
+                    "non-negative integer constant")
+            if rf > 262144:
+                return self._exact_invalid(
+                    "unsupported",
+                    "shift count is too large to evaluate "
+                    "exactly")
+            if lk == "float":
+                return self._exact_invalid(
+                    "type-mismatch",
+                    "shift of a floating-point constant")
+            n = int(rf)
+            value = int(lf) << n if op == "<<" else int(lf) >> n
+            result = self._exact_sized(
+                Fraction(value), lk, lt)
+            if lt in INTLIKE and self._exact_ok(result):
+                return self._typed_exact(result, lt)
+            return result
+        # Resolve typed/untyped mixing as Go does: an untyped
+        # operand converts to the typed operand's type first.
+        typed = lt or rt
+        if lt and rt and lt != rt:
+            return self._exact_invalid(
+                "type-mismatch",
+                "mismatched types %s and %s" % (lt, rt))
+        if typed is not None:
+            conv = []
+            for x in (left, right):
+                if x[2] is None:
+                    x = self._typed_exact(x, typed)
+                    if not self._exact_ok(x):
+                        return x
+                conv.append(x)
+            (lf, lk, lt, lnz), (rf, rk, rt, rnz) = conv
+            kind = typed
+        elif lk == "float" or rk == "float":
+            kind = "float"
+        elif lk == "rune" or rk == "rune":
+            kind = "rune"
+        else:
+            kind = "int"
+        if op in ("==", "!=", "<", "<=", ">", ">="):
+            return ("compare", op, lf, rf)
+        if op in ("%", "&", "|", "^", "&^") and kind == "float":
+            return self._exact_invalid(
+                "type-mismatch",
+                "operator %s needs integer operands" % op)
+        neg_zero = False
+        if op == "+":
+            value = lf + rf
+            neg_zero = lnz and rnz
+        elif op == "-":
+            value = lf - rf
+            neg_zero = lnz and rf == 0 and not rnz
+        elif op == "*":
+            value = lf * rf
+            neg_zero = lnz != rnz
+        elif op == "/":
+            if rf == 0:
+                return self._exact_invalid(
+                    "syntax", "division by constant zero")
+            if kind == "float":
+                value = lf / rf
+                neg_zero = lnz != rnz
+            else:
+                q = abs(int(lf)) // abs(int(rf))
+                value = Fraction(
+                    q if (lf < 0) == (rf < 0) else -q)
+        elif op == "%":
+            if rf == 0:
+                return self._exact_invalid(
+                    "syntax", "division by constant zero")
+            q = abs(int(lf)) // abs(int(rf))
+            q = q if (lf < 0) == (rf < 0) else -q
+            value = Fraction(int(lf) - q * int(rf))
+        elif op == "&":
+            value = Fraction(int(lf) & int(rf))
+        elif op == "|":
+            value = Fraction(int(lf) | int(rf))
+        elif op == "^":
+            value = Fraction(int(lf) ^ int(rf))
+        elif op == "&^":
+            value = Fraction(int(lf) & ~int(rf))
+        else:
+            return None
+        result = self._exact_sized(value, kind, typed,
+                                   neg_zero)
+        if typed is not None and self._exact_ok(result):
+            # Typed constant arithmetic rounds (float) or
+            # range-checks (int) at the typed width.
+            return self._typed_exact(result, typed)
+        return result
+
+    def _exact_compare(self, exact):
+        _, op, lf, rf = exact
+        return {"==": lf == rf, "!=": lf != rf, "<": lf < rf,
+                "<=": lf <= rf, ">": lf > rf,
+                ">=": lf >= rf}[op]
+
+    def _int_code(self, v):
+        if v == -9223372036854775808:
+            return "(0 - 9223372036854775807 - 1)"
+        return str(v)
+
+    def _float_code(self, frac, neg_zero=False):
+        got = self._round_float(frac, neg_zero)
+        if got is None:
+            return None
+        if got[1]:
+            return "(-1.0 * 0.0)"
+        return repr(float(got[0]))
+
+    def _materialize_exact(self, exact):
+        """(code, type) for an exact constant at its default
+        (or typed) type. Out-of-default-range untyped values
+        get placeholder code; adapt_value and the default-type
+        checks refuse them wherever Go would."""
+        frac, kind, typed, neg_zero = exact
+        ty = typed or kind
+        if ty == "float":
+            code = self._float_code(frac, neg_zero)
+            return (code if code is not None else "0.0"), "float"
+        v = int(frac)
+        lo, hi = self._INT_RANGES["int"]
+        if not lo <= v <= hi:
+            return "0", ty
+        return self._int_code(v), ty
+
+    def _check_default_const(self, e, env, line):
+        """Refuse an untyped constant that does not fit its
+        default type (x := 1<<70, fmt.Println(1e999))."""
+        exact = self.const_exact(e, env)
+        if exact is None:
+            return
+        if not self._exact_ok(exact):
+            if exact[0] == "invalid":
+                self.diag(line, exact[1], exact[2])
+            return
+        frac, kind, typed, neg_zero = exact
+        if typed is not None:
+            return
+        if kind == "float":
+            if self._float_code(frac, neg_zero) is None:
+                self.diag(line, "const-overflow",
+                          "constant overflows float64")
+        else:
+            lo, hi = self._INT_RANGES[kind]
+            if not lo <= frac <= hi:
+                self.diag(line, "const-overflow",
+                          "constant overflows %s" % kind)
+
+    def _check_const_int(self, e, code, ty, env, line):
+        """Code for an integer context (index, slice bound,
+        make size): an untyped constant must be an integer
+        that fits int64; a typed float constant is refused."""
+        exact = self.const_exact(e, env)
+        if exact is not None and not self._exact_ok(exact):
+            if exact[0] == "invalid":
+                self.diag(line, exact[1], exact[2])
+            return code
+        if self._exact_ok(exact):
+            frac, kind, typed, neg_zero = exact
+            if typed == "float":
+                self.diag(line, "type-mismatch",
+                          "float64 constant used as an integer")
+            lo, hi = self._INT_RANGES["int"]
+            if frac.denominator != 1 or not lo <= frac <= hi:
+                self.diag(line, "const-overflow",
+                          "constant overflows int")
+            return self._int_code(int(frac))
+        return code
+
+    def const_int(self, e, env=None):
+        """Integer value of an integer-kind constant, else
+        None (a float constant is not an integer constant,
+        even when its value is integral)."""
+        exact = self.const_exact(e, env)
+        if self._exact_ok(exact) and exact[1] != "float":
+            return int(exact[0])
         return None
 
     def is_const_expr(self, e, env):
@@ -2458,15 +2832,23 @@ class Converter:
         if k in ("num", "str", "bool", "rune"):
             return True
         if k == "ident":
-            return e["name"] in self.consts and \
-                not any(e["name"] in scope for scope in env[1:])
+            return self._is_const_name(env, e["name"])
         if k == "unary":
             return self.is_const_expr(e["expr"], env)
         if k == "binary":
             return self.is_const_expr(e["left"], env) and \
                 self.is_const_expr(e["right"], env)
+        if k == "call":
+            f = e["func"]
+            return f["kind"] == "ident" and f["name"] in (
+                "int", "int64", "byte", "rune", "float64",
+                "string", "bool") and len(e["args"]) == 1 and \
+                self.is_const_expr(e["args"][0], env)
+        if k == "selector":
+            return self.const_exact(e, env) is not None
         return False
 
+    # ----- value adaptation / wrapping -----
     def wrap_code(self, code, ty):
         if ty == "byte":
             return "((%s) & 255)" % code
@@ -2475,40 +2857,58 @@ class Converter:
         return code
 
     def adapt_or_none(self, e, code, ty, want, env=None):
-        v = self.const_int(e)
-        if v is None and e is not None and e["kind"] == "ident" \
-                and e["name"] in self.const_values \
-                and env is not None and not any(
-                    e["name"] in scope for scope in env[1:]):
-            v = self.const_values[e["name"]]
-        if v is not None and want in INTLIKE:
-            lo, hi = {"byte": (0, 255),
-                      "rune": (-2147483648, 2147483647),
-                      "int": (-9223372036854775808,
-                              9223372036854775807)}[want]
-            if not lo <= v <= hi:
-                return None
-        if want is None or ty == want:
+        if want is None:
             return code, ty
-        if v is not None and ty in INTLIKE:
+        exact = self.const_exact(e, env) \
+            if e is not None else None
+        if exact is not None and not self._exact_ok(exact):
+            if exact[0] == "compare" and want == "bool" \
+                    and ty == "bool":
+                return code, ty
+            return None
+        if self._exact_ok(exact):
+            frac, kind, typed, neg_zero = exact
+            if typed is not None:
+                # A typed constant assigns only to its own
+                # type; it does not adapt like an untyped one.
+                if typed == want:
+                    return self._materialize_exact(exact)
+                return None
             if want in INTLIKE:
-                return str(v), want
+                lo, hi = self._INT_RANGES[want]
+                if frac.denominator == 1 and lo <= frac <= hi:
+                    return self._int_code(int(frac)), want
+                return None
             if want == "float":
-                return repr(float(v)), "float"
+                fcode = self._float_code(frac, neg_zero)
+                if fcode is not None:
+                    return fcode, "float"
+                return None
+            return None
+        if ty == want:
+            return code, ty
         return None
 
     def adapt_value(self, e, code, ty, want, line, env=None):
         """(code, want) if a value of type ty may be assigned
         to want in Go, else refuse. Untyped constants adapt
-        to byte/rune/float (with range checks); typed values
-        never convert implicitly."""
+        to byte/rune/float (with exact range checks); typed
+        values never convert implicitly."""
         got = self.adapt_or_none(e, code, ty, want, env)
         if got is not None:
             return got
-        v = self.const_int(e)
-        if v is not None and want in INTLIKE + ("float",):
+        exact = self.const_exact(e, env) \
+            if e is not None else None
+        if exact is not None and not self._exact_ok(exact) \
+                and exact[0] == "invalid":
+            self.diag(line, exact[1], exact[2])
+        if self._exact_ok(exact) and exact[2] is None and \
+                want in INTLIKE + ("float",):
+            if exact[0].denominator != 1 and want in INTLIKE:
+                self.diag(line, "type-mismatch",
+                          "constant is truncated to integer")
             self.diag(line, "const-overflow",
-                      "constant %d overflows %s" % (v, want))
+                      "constant overflows %s" % want)
         self.diag(line, "type-mismatch",
                   "cannot use %s as %s (Go does not implicitly "
                   "convert)" % (ty, want))
@@ -2533,6 +2933,15 @@ class Converter:
             return True
         return any(self.contains_call(v) for v in e.values())
 
+    def _decl_const_exact(self, expr, decl_ty, env):
+        exact = self.const_exact(expr, env)
+        if not self._exact_ok(exact):
+            return None
+        if decl_ty is not None:
+            typed = self._typed_exact(exact, decl_ty)
+            return typed if self._exact_ok(typed) else None
+        return exact
+
     def decl_stmt(self, decl, const, env, indent):
         pad = "    " * indent
         names = decl["names"]
@@ -2549,6 +2958,8 @@ class Converter:
         codes = [self.expr(e, env) for e in exprs]
         lines = [pad + h for h in self.hoist]
         self.hoist = None
+        exacts = [self._decl_const_exact(e, decl["type"], env)
+                  for e in exprs] if const else []
         if len(names) > 1:
             temps = []
             for code, ty in codes:
@@ -2611,19 +3022,18 @@ class Converter:
             if ty is None:
                 self.diag(decl["line"], "ambiguous-type",
                           "cannot infer the type of %s" % name)
-            if const and ty in INTLIKE and \
-                    self.const_int(expr) is not None:
-                self.adapt_value(expr, code, ty, ty,
-                                 decl["line"], env)
+            if expr is not None and decl["type"] is None:
+                self._check_default_const(
+                    expr, env, decl["line"])
             if name in env[-1]:
                 self.diag(decl["line"], "syntax",
                           "%s redeclared in this block" % name)
             env[-1][name] = ty
             if const:
-                self.consts[name] = ty
-                v = self.const_int(expr)
-                if v is not None:
-                    self.const_values[name] = v
+                self._register_const(
+                    env, name,
+                    exacts[idx] if idx < len(exacts) else None,
+                    global_=False)
             kw = "let" if const else "let mut"
             if not const:
                 code = self.bind_code(expr, code, ty)
@@ -2697,11 +3107,15 @@ class Converter:
                                  % (pad, tmp, code))
                 continue
             if name not in env[-1]:
+                self._check_default_const(expr, env, s["line"])
                 env[-1][name] = ty
                 lines.append("%slet mut %s = %s"
                              % (pad, self.ache_name(name),
                                 self.bind_code(expr, code, ty)))
             else:
+                if self._is_const_name(env, name):
+                    self.diag(s["line"], "unsupported",
+                              "assignment to const %s" % name)
                 code, ty = self.adapt_value(
                     expr, code, ty, env[-1][name], s["line"],
                     env)
@@ -2871,9 +3285,12 @@ class Converter:
                 hcode, hty = self.expr(hi, env)
                 lines = [pad + h for h in self.hoist]
                 self.hoist = None
-                if hty not in INTLIKE:
+                if hty not in INTLIKE and not self._exact_ok(
+                        self.const_exact(hi, env)):
                     self.diag(s["line"], "type-mismatch",
                               "slice bound must be an integer")
+                hcode = self._check_const_int(
+                    hi, hcode, hty, env, s["line"])
                 lines.append("%struncate(%s, %s)"
                              % (pad,
                                 self.ache_name(lhs[0]["name"]),
@@ -2948,6 +3365,11 @@ class Converter:
             tmp = self.fresh()
             lines.append("%slet %s = %s" % (pad, tmp, ccode))
             ccode = tmp
+        if cty and cty.startswith("[]"):
+            icode = self._check_const_int(
+                target["index"], icode, ity, env, line)
+            ity = "int" if self._exact_ok(self.const_exact(
+                target["index"], env)) else ity
         itmp = self.fresh()
         lines.append("%slet %s = %s" % (pad, itmp, icode))
         return lines, {"cty": cty, "ccode": ccode,
@@ -2965,8 +3387,7 @@ class Converter:
             if known is None:
                 self.diag(line, "unknown-name",
                           "assignment to undeclared %s" % name)
-            if name in self.consts and not any(
-                    name in scope for scope in env[1:]):
+            if self._is_const_name(env, name):
                 self.diag(line, "unsupported",
                           "assignment to const %s" % name)
             code, ty = self.adapt_value(expr, code, ty, known,
@@ -3041,9 +3462,14 @@ class Converter:
             self.helpers.add(helper)
             return self.wrap_code(
                 "%s(%s, %s)" % (helper, lcode, rcode), lty), lty
-        if lty != rty:
+        rexact = self.const_exact(rexpr, env) \
+            if rexpr is not None else None
+        if lty != rty or (self._exact_ok(rexact)
+                          and rexact[2] is None):
             # Untyped constant on the right adapts to the left
-            # type (compound assignment, byte + 200, ...).
+            # type (compound assignment, byte + 200, ...),
+            # with exact range checks even when the emitted
+            # types already match (float += 1e999).
             rcode, rty = self.adapt_value(
                 rexpr, rcode, rty, lty, line, env)
         if lty not in ("int", "byte", "rune", "float"):
@@ -3111,6 +3537,11 @@ class Converter:
         rcode, rty = self.expr(s["rhs"], env)
         lines += [pad + h for h in self.hoist]
         self.hoist = None
+        if s["op"] in ("<<", ">>") and self._exact_ok(
+                self.const_exact(s["rhs"], env)):
+            rcode = self._check_const_int(
+                s["rhs"], rcode, rty, env, s["line"])
+            rty = "int"
         combined, _ = self._binary_code(
             s["op"], old, lty, rcode, rty, s["line"],
             rexpr=s["rhs"], env=env)
@@ -3295,6 +3726,9 @@ class Converter:
                     self.diag(s["line"], "unknown-name",
                               "range assignment to undeclared "
                               "%s" % name)
+                if self._is_const_name(env, name):
+                    self.diag(s["line"], "unsupported",
+                              "assignment to const %s" % name)
                 if known != ty:
                     self.diag(s["line"], "type-mismatch",
                               "range variable %s is %s, not %s"
@@ -3484,6 +3918,7 @@ class Converter:
         if ety in INTLIKE:
             if len(vars_) > 1:
                 self.diag(s["line"], "syntax", "bad range vars")
+            self._check_default_const(s["expr"], env, s["line"])
             self.hoist = []
             ecode, _ = self.expr(s["expr"], env)
             lines += [pad + h for h in self.hoist]
@@ -3541,6 +3976,7 @@ class Converter:
                                         "float"):
                 self.diag(s["line"], "unsupported",
                           "switch on %s is not converted" % tag_ty)
+            self._check_default_const(s["tag"], env, s["line"])
             if tag_ty == "string":
                 self.helpers.add("go_strcmp")
             tmp = self.fresh()
@@ -3742,34 +4178,15 @@ class Converter:
         return handler(e, env, stmt)
 
     def e_num(self, e, env, stmt=False):
-        text = e["text"].replace("_", "")
-        low = text.lower()
-        if low.startswith("0x"):
-            val = int(text, 16)
-            return self._int_literal(val, e)
-        if low.startswith("0b"):
-            return self._int_literal(int(text, 2), e)
-        if low.startswith("0o"):
-            return self._int_literal(int(text, 8), e)
-        if any(c in text for c in ".eE"):
-            val = float(text)
-            if val in (float("inf"), float("-inf")):
-                self.diag(e["line"], "const-overflow",
-                          "float literal overflows float64")
-            return repr(val), "float"
-        if len(text) > 1 and text[0] == "0":
-            # Go legacy octal.
-            if any(c in text for c in "89"):
-                self.diag(e["line"], "syntax",
-                          "invalid octal literal %s" % text)
-            return self._int_literal(int(text, 8), e)
-        return self._int_literal(int(text), e)
-
-    def _int_literal(self, val, e):
-        if val > 9223372036854775807:
-            self.diag(e["line"], "int-range",
-                      "integer literal exceeds int64")
-        return str(val), "int"
+        exact = self.const_exact(e, env)
+        if not self._exact_ok(exact):
+            self.diag(e["line"], exact[1], exact[2])
+        # A literal outside its default type gets placeholder
+        # code from _materialize_exact; adapt_value and the
+        # default-type checks refuse it where Go would, and
+        # exact contexts (comparison, larger constant
+        # arithmetic) never emit it.
+        return self._materialize_exact(exact)
 
     def e_str(self, e, env, stmt=False):
         if "\x00" in e["text"]:
@@ -3806,9 +4223,12 @@ class Converter:
 
     def e_unary(self, e, env, stmt=False):
         op = e["op"]
-        if op == "-" and self.const_int(e) == \
-                -9223372036854775808:
-            return "(0 - 9223372036854775807 - 1)", "int"
+        exact = self.const_exact(e, env)
+        if exact is not None and not self._exact_ok(exact) \
+                and exact[0] == "invalid":
+            self.diag(e["line"], exact[1], exact[2])
+        if self._exact_ok(exact):
+            return self._materialize_exact(exact)
         code, ty = self.expr(e["expr"], env)
         if op == "!":
             if ty != "bool":
@@ -3819,6 +4239,12 @@ class Converter:
             if ty not in INTLIKE and ty != "float":
                 self.diag(e["line"], "type-mismatch",
                           "unary - needs a number")
+            if ty == "float":
+                # 0 - x turns +0.0 into +0.0; Go negation
+                # gives -0.0. Multiplication by -1.0 is
+                # exact and flips the sign of zero, finite
+                # values, infinities and NaNs alike.
+                return "(-1.0 * (%s))" % code, ty
             return self.wrap_code("(0 - %s)" % code, ty), ty
         if op == "+":
             if ty not in INTLIKE and ty != "float":
@@ -3834,34 +4260,43 @@ class Converter:
 
     def e_binary(self, e, env, stmt=False):
         op = e["op"]
+        exact = self.const_exact(e, env)
+        if exact is not None and not self._exact_ok(exact):
+            if exact[0] == "invalid":
+                self.diag(e["line"], exact[1], exact[2])
+            if exact[0] == "compare":
+                return ("true" if self._exact_compare(exact)
+                        else "false"), "bool"
+        if self._exact_ok(exact):
+            # Fold constant arithmetic exactly; emitting it as
+            # int64/float64 operations would wrap or round
+            # where Go keeps arbitrary precision until the
+            # value is typed.
+            return self._materialize_exact(exact)
         if op in ("/", "%"):
-            if self.const_int(e["right"]) == 0 and \
+            rexact = self.const_exact(e["right"], env)
+            if self._exact_ok(rexact) and rexact[0] == 0 and \
                     self.type_of(e["left"], env) in INTLIKE:
                 self.diag(e["line"], "syntax",
                           "division by constant zero")
         if op in ("<<", ">>"):
-            rv = self.const_int(e["right"])
-            if rv is not None and rv < 0:
-                self.diag(e["line"], "syntax",
-                          "negative shift count")
-        cv = self.const_int(e)
-        if cv is not None and op not in (
-                "&&", "||", "==", "!=", "<", "<=", ">", ">="):
-            if -9223372036854775808 <= cv \
-                    <= 9223372036854775807:
-                # Fold untyped constant arithmetic exactly;
-                # emitting it as int64 operations would wrap
-                # where Go keeps arbitrary precision until
-                # the value is typed.
-                if cv == -9223372036854775808:
-                    return "(0 - 9223372036854775807 - 1)", \
-                        "int"
-                return str(cv), "int"
-            # Out of int64: placeholder code. adapt_value
-            # refuses it for integer targets and replaces it
-            # for float targets; other uses are refused
-            # below and in format arguments.
-            return "0", "int"
+            rexact = self.const_exact(e["right"], env)
+            if self._exact_ok(rexact):
+                if rexact[0].denominator != 1 or rexact[0] < 0:
+                    self.diag(e["line"], "syntax",
+                              "shift count must be a "
+                              "non-negative integer constant")
+                if rexact[0] > 9223372036854775807:
+                    self.diag(e["line"], "const-overflow",
+                              "shift count overflows int")
+            lexact = self.const_exact(e["left"], env)
+            if self._exact_ok(lexact) and lexact[2] is None:
+                if lexact[1] == "float":
+                    self.diag(e["line"], "type-mismatch",
+                              "shift of a floating-point "
+                              "constant")
+                self._check_default_const(
+                    e["left"], env, e["line"])
         lcode, lty = self.expr(e["left"], env)
         rcode, rty = self.expr(e["right"], env)
         if op in ("&&", "||"):
@@ -3869,17 +4304,44 @@ class Converter:
                 self.diag(e["line"], "type-mismatch",
                           "%s needs bool operands" % op)
             return "(%s %s %s)" % (lcode, op, rcode), "bool"
-        if op in ("==", "!=", "<", "<=", ">", ">="):
-            if lty != rty:
+        if op in ("<<", ">>"):
+            rexact = self.const_exact(e["right"], env)
+            if self._exact_ok(rexact):
+                rcode = self._check_const_int(
+                    e["right"], rcode, rty, env, e["line"])
+                rty = "int"
+            return self._binary_code(
+                op, lcode, lty, rcode, rty, e["line"],
+                rexpr=e["right"], env=env)
+        # An untyped constant operand adapts to the other
+        # operand's type, even when the emitted types already
+        # match: a float variable plus 1e999 and an int
+        # variable plus 1<<70 overflow in Go, and placeholder
+        # code must not slip through as 0.
+        if lty != rty:
+            got = self.adapt_or_none(
+                e["left"], lcode, lty, rty, env)
+            if got is not None:
+                lcode, lty = got
+            else:
                 got = self.adapt_or_none(
-                    e["left"], lcode, lty, rty, env)
+                    e["right"], rcode, rty, lty, env)
                 if got is not None:
-                    lcode, lty = got
-                else:
-                    got = self.adapt_or_none(
-                        e["right"], rcode, rty, lty, env)
-                    if got is not None:
-                        rcode, rty = got
+                    rcode, rty = got
+        if lty == rty and lty in INTLIKE + ("float",):
+            for side, code, ty in (
+                    (e["left"], lcode, lty),
+                    (e["right"], rcode, rty)):
+                sexact = self.const_exact(side, env)
+                if self._exact_ok(sexact) and \
+                        sexact[2] is None:
+                    code, ty = self.adapt_value(
+                        side, code, ty, lty, e["line"], env)
+                    if side is e["left"]:
+                        lcode = code
+                    else:
+                        rcode = code
+        if op in ("==", "!=", "<", "<=", ">", ">="):
             if lty != rty:
                 self.diag(e["line"], "type-mismatch",
                           "comparing %s with %s" % (lty, rty))
@@ -3895,39 +4357,13 @@ class Converter:
             elif lty not in INTLIKE + ("float",):
                 self.diag(e["line"], "type-mismatch",
                           "ordering needs numbers or strings")
-            for side in (e["left"], e["right"]):
-                sv = self.const_int(side)
-                if sv is not None and lty in INTLIKE and not \
-                        -9223372036854775808 <= sv \
-                        <= 9223372036854775807:
-                    self.diag(e["line"], "const-overflow",
-                              "constant %d overflows %s"
-                              % (sv, lty))
             return "(%s %s %s)" % (lcode, op, rcode), "bool"
         if op == "+" and lty == "string" and rty == "string":
             return "(%s + %s)" % (lcode, rcode), "string"
-        if lty != rty and op not in ("<<", ">>"):
-            got = self.adapt_or_none(
-                e["left"], lcode, lty, rty, env)
-            if got is not None:
-                lcode, lty = got
-            else:
-                got = self.adapt_or_none(
-                    e["right"], rcode, rty, lty, env)
-                if got is not None:
-                    rcode, rty = got
-        if op not in ("<<", ">>") and lty != rty:
+        if lty != rty:
             self.diag(e["line"], "type-mismatch",
                       "operator %s on %s and %s (Go does not "
                       "implicitly convert)" % (op, lty, rty))
-        for side in (e["left"], e["right"]):
-            sv = self.const_int(side)
-            if sv is not None and lty in INTLIKE and not \
-                    -9223372036854775808 <= sv \
-                    <= 9223372036854775807:
-                self.diag(e["line"], "const-overflow",
-                          "constant %d overflows %s"
-                          % (sv, lty))
         return self._binary_code(
             op, lcode, lty, rcode, rty, e["line"],
             rexpr=e["right"], env=env)
@@ -3946,14 +4382,20 @@ class Converter:
             return "map_get_or(%s, %s, 0)" % (ccode, icode), \
                 "int"
         if cty and cty.startswith("[]"):
-            if ity not in INTLIKE:
+            if ity not in INTLIKE and not self._exact_ok(
+                    self.const_exact(e["index"], env)):
                 self.diag(e["line"], "type-mismatch",
                           "slice index must be an integer")
+            icode = self._check_const_int(
+                e["index"], icode, ity, env, e["line"])
             return "%s[%s]" % (ccode, icode), cty[2:]
         if cty == "string":
-            if ity not in INTLIKE:
+            if ity not in INTLIKE and not self._exact_ok(
+                    self.const_exact(e["index"], env)):
                 self.diag(e["line"], "type-mismatch",
                           "string index must be an integer")
+            icode = self._check_const_int(
+                e["index"], icode, ity, env, e["line"])
             return "byte_at(%s, %s)" % (ccode, icode), "byte"
         self.diag(e["line"], "unsupported",
                   "indexing %s is not converted" % cty)
@@ -3978,15 +4420,21 @@ class Converter:
             lo = "0"
             if e["lo"] is not None:
                 lo, lty = self.expr(e["lo"], env)
-                if lty not in INTLIKE:
+                if lty not in INTLIKE and not self._exact_ok(
+                        self.const_exact(e["lo"], env)):
                     self.diag(e["line"], "type-mismatch",
                               "slice bound must be an integer")
+                lo = self._check_const_int(
+                    e["lo"], lo, lty, env, e["line"])
             hi = "len(%s)" % ccode
             if e["hi"] is not None:
                 hi, hty = self.expr(e["hi"], env)
-                if hty not in INTLIKE:
+                if hty not in INTLIKE and not self._exact_ok(
+                        self.const_exact(e["hi"], env)):
                     self.diag(e["line"], "type-mismatch",
                               "slice bound must be an integer")
+                hi = self._check_const_int(
+                    e["hi"], hi, hty, env, e["line"])
             return "slice(%s, %s, %s)" % (ccode, lo, hi), "string"
         self.diag(e["line"], "unsupported",
                   "slice expressions are not converted "
@@ -4276,14 +4724,23 @@ class Converter:
                       "conversion takes one argument")
         arg = e["args"][0]
         code, ty = self.expr(arg, env)
+        exact = self.const_exact(arg, env)
+        if exact is not None and not self._exact_ok(exact) \
+                and exact[0] == "invalid":
+            self.diag(e["line"], exact[1], exact[2])
+        if name in ("int", "int64", "byte", "rune",
+                    "float64") and self._exact_ok(exact):
+            # Constant conversion must fit exactly, as in Go:
+            # byte(300) and int(3.5) are compile errors, and
+            # float64(1<<70) rounds the exact value.
+            want = {"int64": "int",
+                    "float64": "float"}.get(name, name)
+            typed = self._typed_exact(exact, want)
+            if not self._exact_ok(typed):
+                self.diag(e["line"], typed[1], typed[2])
+            return self._materialize_exact(typed)
         if name in ("int", "int64", "byte", "rune"):
             want = "int" if name in ("int", "int64") else name
-            v = self.const_int(arg)
-            if v is not None and ty in INTLIKE:
-                # Constant conversion must fit, as in Go:
-                # byte(300) is a compile error, not 44.
-                return self.adapt_value(arg, code, ty, want,
-                                        e["line"], env)
             if ty in INTLIKE:
                 return self.wrap_code(code, want), want
             if ty == "float":
@@ -4300,14 +4757,21 @@ class Converter:
             if ty == "float":
                 return code, "float"
             if ty in INTLIKE:
-                v = self.const_int(arg)
-                if v is not None:
-                    return repr(float(v)), "float"
                 return "to_float(%s)" % code, "float"
             self.diag(e["line"], "unsupported",
                       "converting %s to float64 is not converted"
                       % ty)
         if name == "string":
+            if self._exact_ok(exact):
+                if exact[2] == "float" or \
+                        exact[0].denominator != 1:
+                    self.diag(e["line"], "type-mismatch",
+                              "constant is truncated to "
+                              "integer")
+                code = self._check_const_int(
+                    arg, code, ty, env, e["line"])
+                self.helpers.add("go_rune_str")
+                return "go_rune_str(%s)" % code, "string"
             if ty in INTLIKE:
                 # string(rune) UTF-8-encodes the code point;
                 # chr() is a single raw byte.
@@ -4385,12 +4849,18 @@ class Converter:
                 codes.append(c)
                 tys.append(t)
             want = None
-            for t in tys:
-                if t in INTLIKE + ("float",) and \
-                        self.const_int(args[tys.index(t)]) is None:
+            for a, t in zip(args, tys):
+                exact = self.const_exact(a, env)
+                if t in INTLIKE + ("float",) and not (
+                        self._exact_ok(exact)
+                        and exact[2] is None):
                     want = t
                     break
-            want = want or tys[0]
+            if want is None:
+                kinds = [self.const_exact(a, env)[1]
+                         for a in args]
+                want = "float" if "float" in kinds else \
+                    "rune" if "rune" in kinds else "int"
             if want not in INTLIKE + ("float",):
                 self.diag(e["line"], "unsupported",
                           "%s on %s is not converted"
@@ -4513,9 +4983,12 @@ class Converter:
                 self._in_hoist += 1
                 code, nty = self.expr(e["args"][0], env)
                 self._in_hoist -= 1
-                if nty not in INTLIKE:
+                if nty not in INTLIKE and not self._exact_ok(
+                        self.const_exact(e["args"][0], env)):
                     self.diag(e["line"], "type-mismatch",
                               "make size must be an integer")
+                code = self._check_const_int(
+                    e["args"][0], code, nty, env, e["line"])
                 tmp = self.fresh()
                 self.add_hoist("let %s = %s" % (tmp, code),
                                e["line"])
@@ -4543,14 +5016,23 @@ class Converter:
                 ccode = None
                 if len(e["args"]) == 2:
                     ccode, cty = self.expr(e["args"][1], env)
-                    if cty not in INTLIKE:
+                    if cty not in INTLIKE and \
+                            not self._exact_ok(
+                                self.const_exact(
+                                    e["args"][1], env)):
                         self.diag(e["line"], "type-mismatch",
                                   "make capacity must be an "
                                   "integer")
+                    ccode = self._check_const_int(
+                        e["args"][1], ccode, cty, env,
+                        e["line"])
                 self._in_hoist -= 1
-                if nty not in INTLIKE:
+                if nty not in INTLIKE and not self._exact_ok(
+                        self.const_exact(e["args"][0], env)):
                     self.diag(e["line"], "type-mismatch",
                               "make length must be an integer")
+                ncode = self._check_const_int(
+                    e["args"][0], ncode, nty, env, e["line"])
                 nt = self.fresh()
                 self.add_hoist("let %s = %s" % (nt, ncode),
                                e["line"])
@@ -4697,13 +5179,8 @@ class Converter:
     def pkg_fmt(self, name, e, env, stmt):
         if name in ("Println", "Print", "Sprint", "Sprintln"):
             codes = self.arg_codes(e, env)
-            for a, (_, ty) in zip(e["args"], codes):
-                v = self.const_int(a)
-                if v is not None and ty in INTLIKE and not \
-                        -9223372036854775808 <= v \
-                        <= 9223372036854775807:
-                    self.diag(e["line"], "const-overflow",
-                              "constant %d overflows int" % v)
+            for a in e["args"]:
+                self._check_default_const(a, env, e["line"])
             parts = []
             for i, (code, ty) in enumerate(codes):
                 if i > 0:
@@ -4772,6 +5249,8 @@ class Converter:
         fmt = e["args"][0]["text"]
         args = self.arg_codes(
             {"args": e["args"][1:], "line": e["line"]}, env)
+        for a in e["args"][1:]:
+            self._check_default_const(a, env, e["line"])
         parts = []
         buf = ""
         ai = 0
@@ -4928,13 +5407,15 @@ class Converter:
                 self.diag(e["line"], "syntax",
                           "strings.Repeat takes 2 arguments")
             codes = self.arg_codes(e, env)
-            if codes[0][1] != "string" or \
-                    codes[1][1] not in INTLIKE:
+            if codes[0][1] != "string":
                 self.diag(e["line"], "type-mismatch",
                           "strings.Repeat needs (string, int)")
+            count, _ = self.adapt_value(
+                args[1], codes[1][0], codes[1][1], "int",
+                e["line"], env)
             self.helpers.add("go_repeat")
             return "go_repeat(%s, %s)" % (codes[0][0],
-                                          codes[1][0]), "string"
+                                          count), "string"
         if name == "Split":
             if len(args) != 2:
                 self.diag(e["line"], "syntax",
@@ -4965,14 +5446,16 @@ class Converter:
                 self.diag(e["line"], "syntax",
                           "strings.Replace takes 4 arguments")
             codes = self.arg_codes(e, env)
-            if [t for _, t in codes[:3]] != ["string"] * 3 or \
-                    codes[3][1] not in INTLIKE:
+            if [t for _, t in codes[:3]] != ["string"] * 3:
                 self.diag(e["line"], "type-mismatch",
                           "strings.Replace needs (string, "
                           "string, string, int)")
+            count, _ = self.adapt_value(
+                args[3], codes[3][0], codes[3][1], "int",
+                e["line"], env)
             self.helpers.add("go_replace_n")
             return "go_replace_n(%s)" % ", ".join(
-                c for c, _ in codes), "string"
+                [c for c, _ in codes[:3]] + [count]), "string"
         if name == "Compare":
             if len(args) != 2:
                 self.diag(e["line"], "syntax",
@@ -5002,10 +5485,10 @@ class Converter:
                 self.diag(e["line"], "syntax",
                           "strconv.Itoa takes one argument")
             codes = self.arg_codes(e, env)
-            if codes[0][1] != "int":
-                self.diag(e["line"], "type-mismatch",
-                          "strconv.Itoa needs int")
-            return "str(%s)" % codes[0][0], "string"
+            code, _ = self.adapt_value(
+                e["args"][0], codes[0][0], codes[0][1], "int",
+                e["line"], env)
+            return "str(%s)" % code, "string"
         if name == "Quote":
             if len(e["args"]) != 1:
                 self.diag(e["line"], "syntax",

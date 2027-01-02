@@ -394,6 +394,27 @@ def main():
          " fmt.Println(len(a))\n"
          "}\n",
          "9 2\n3 1\n3\n1\n"),
+        # Untyped constant arithmetic is exact in Go, not
+        # int64/float64 arithmetic; typed constants adapt
+        # from the exact value; unary minus flips signed
+        # zero.
+        ("const-exact-negzero",
+         "package main\nimport \"fmt\"\n"
+         "const d int = 3.0\n"
+         "const e float64 = 0.1 + 0.2\n"
+         "func main() {\n"
+         " x := 0.0\n"
+         " fmt.Println(1.0/3.0, 0.1+0.2 == 0.3, d, e == 0.3)\n"
+         " fmt.Println(1.0/(-x))\n"
+         " y := -0.0\n"
+         " fmt.Println(1.0/y)\n"
+         " var f float64 = 1 << 70\n"
+         " fmt.Println(f > 0)\n"
+         " const c = 0.1\n"
+         " fmt.Println(c + 0.2 == 0.3)\n"
+         "}\n",
+         "0.3333333333333333 true 3 true\n-Inf\n-Inf\n"
+         "true\ntrue\n"),
     ]
     for name, src, want_out in go_regressions:
         conv = tool("convert_library",
@@ -464,6 +485,19 @@ def main():
          " if len(a) > 9 { b = []int{7} }\n"
          " a = append(a, 3); fmt.Println(len(b)) }\n",
          "unsupported"),
+        # A constant that overflows its inferred/default
+        # type is a compile error in Go, not a silent 0.
+        ("package main\nimport \"fmt\"\n"
+         "func main() { x := 1 << 70; fmt.Println(x) }\n",
+         "const-overflow"),
+        ("package main\nimport \"fmt\"\n"
+         "func main() { var f float64 = 1e999\n"
+         " fmt.Println(f) }\n",
+         "const-overflow"),
+        ("package main\nimport \"fmt\"\n"
+         "func main() { x := 1.0; x += 1e999\n"
+         " fmt.Println(x) }\n",
+         "const-overflow"),
     ]
     for code, want_code in go_bad2:
         r = tool("convert_library",
