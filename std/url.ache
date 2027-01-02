@@ -1014,7 +1014,7 @@ fn url_params_of(path: string) -> string {
 
 fn url_join(base: string, ref: string) -> string {
     if base == "" {
-        return ref
+        return url_sanitize(ref)
     }
     if ref == "" {
         return base
@@ -1025,7 +1025,7 @@ fn url_join(base: string, ref: string) -> string {
         return ref
     }
     if r.scheme != b.scheme || !url_uses_relative(r.scheme) {
-        return ref
+        return url_sanitize(ref)
     }
     let mut netloc = r.netloc
     if url_uses_netloc(r.scheme) {
