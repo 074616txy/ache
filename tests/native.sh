@@ -1654,6 +1654,24 @@ status=0
 cmp "$tmp/reference.out" "$tmp/actual.out"
 cmp "$tmp/reference.err" "$tmp/actual.err"
 echo "PASS native bitwise compound assignment differential"
+cat >deferload.ache <<'EOF'
+fn side() -> int { print(9); return 1 }
+fn main() {
+    let mut x = 10
+    print(x + side())
+    x += side()
+    print(x)
+    print(x + (x &= 3))
+    print(x)
+    let mut y = 5
+    print(y + (y <<= 1))
+    print(y)
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build deferload.ache -o deferload.bin
+timeout 30 env -i PATH=/none ./deferload.bin >"$tmp/actual.out"
+printf '9\n11\n9\n11\n14\n3\n15\n10\n' | cmp - "$tmp/actual.out"
+echo "PASS native deferred local loads"
 # Wrong-arity calls reject cleanly (rc 1, no output), as the
 # checker rejects them, instead of reading unset registers.
 while IFS='|' read -r name src; do
