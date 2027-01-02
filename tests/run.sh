@@ -61,12 +61,24 @@ cp "$stage0_file" "$SEED"
 chmod 755 "$SEED"
 # Shadow test runner: tests/run.ache reimplements the pure
 # checks below and later in this file (sync guards, builtin
-# documentation, VS Code files, no C sources) in Ache. It runs
-# in addition to the shell originals, which stay authoritative
-# until the shadow has proven itself; delete nothing yet.
-"$SEED" build tests/run.ache -o "$T/ache-test-runner" \
+# documentation, VS Code files, no C sources) plus a proc_run
+# helper corpus (examples, fixtures, pack/dump) in Ache. It
+# runs in addition to the shell originals, which stay
+# authoritative until the shadow has proven itself; delete
+# nothing yet. proc_run postdates the stage0 seed, so the
+# runner is built with the unified current compiler.
+"$SEED" build tools/assemble-build.ache -o "$T/assemble-build" \
+    || { echo "FAIL assemble-build build"; exit 1; }
+$TO "$T/assemble-build" > "$T/ache-build.ache" \
+    || { echo "FAIL assemble-build run"; exit 1; }
+"$SEED" build "$T/ache-build.ache" -o "$T/ache-unified" \
+    || { echo "FAIL unified ache build"; exit 1; }
+"$T/ache-unified" build --target linux-x86_64 tests/run.ache \
+    -o "$T/ache-test-runner" \
     || { echo "FAIL tests/run.ache build"; exit 1; }
-$TO "$T/ache-test-runner" . > "$T/ache-test-runner.out" \
+mkdir -p "$T/run-proc"
+$TO "$T/ache-test-runner" . "$SEED" "$T/run-proc" \
+    > "$T/ache-test-runner.out" \
     || { cat "$T/ache-test-runner.out"; echo "FAIL tests/run.ache shadow checks"; exit 1; }
 cat "$T/ache-test-runner.out"
 grep -Fxq 'PASS tests/run.ache shadow checks' "$T/ache-test-runner.out" \
