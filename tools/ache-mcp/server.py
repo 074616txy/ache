@@ -265,6 +265,17 @@ def tool_convert_library(a):
             "message": "language %r is not supported yet; "
                        "supported: python, javascript, go, rust, c"
                        % lang}]}
+    try:
+        source_bytes = len(code.encode())
+    except UnicodeEncodeError as e:
+        # A lone surrogate (JSON "\ud800") in a comment
+        # converts fine in the JS/Go/Rust/C tokenizers and
+        # then crashed the byte count below as an internal
+        # error; refuse it as unconvertible up front, the
+        # way the Python converter already does.
+        return {"ok": False, "ache_code": None, "diagnostics": [{
+            "line": 0, "code": "unconvertible-source",
+            "message": "%s: %s" % (type(e).__name__, e)}]}
     t0 = time.perf_counter()
     if lang in ("javascript", "js"):
         convert = convert_javascript
@@ -283,7 +294,7 @@ def tool_convert_library(a):
             "line": 0, "code": "unconvertible-source",
             "message": "%s: %s" % (type(e).__name__, e)}]}
     r["convert_ms"] = round((time.perf_counter() - t0) * 1000, 1)
-    r["source_bytes"] = len(code.encode())
+    r["source_bytes"] = source_bytes
     r["ache_bytes"] = len((r["ache_code"] or "").encode())
     if r["ok"]:
         chk = tool_check_ache({"code": r["ache_code"]})
@@ -718,9 +729,14 @@ def tool_differential_test(a):
 
 def tool_estimate_footprint(a):
     code = a.get("code") or ""
+    try:
+        source_bytes = len(code.encode())
+    except UnicodeEncodeError as e:
+        return {"ok": False,
+                "error": "%s: %s" % (type(e).__name__, e)}
     chk = tool_check_ache({"code": code})
     built = tool_build_ache({"code": code})
-    return {"source_bytes": len(code.encode()),
+    return {"source_bytes": source_bytes,
             "check_ms": chk["ms"], "check_ok": chk["ok"],
             "binary_bytes": built.get("binary_bytes"),
             "backend": built.get("backend"),
@@ -778,6 +794,18 @@ def handle(msg):
             "code": -32600, "message": "invalid request"}}
     method = msg.get("method")
     mid = msg.get("id")
+    if ("id" in msg
+            and not isinstance(mid, (str, int))) \
+            or isinstance(mid, bool):
+        # MCP request ids are strings or integers, never
+        # null. Echoing anything else is worse than
+        # refusing: a float id that overflowed (1e999)
+        # serializes back as the invalid JSON token
+        # Infinity, desyncing every later reply.
+        return {"jsonrpc": "2.0", "id": None, "error": {
+            "code": -32600,
+            "message": "invalid request id of type %s"
+                       % type(mid).__name__}}
     if method == "initialize":
         return {"jsonrpc": "2.0", "id": mid, "result": {
             "protocolVersion": PROTOCOL,
@@ -826,45 +854,63 @@ def handle(msg):
 MAX_LINE = 16 * 1024 * 1024
 
 
+def _reject_constant(name):
+    # json.loads accepts NaN/Infinity/-Infinity by
+    # default; none of them is JSON, and echoing one
+    # back (as a request id) emits invalid JSON.
+    raise ValueError("invalid constant %s" % name)
+
+
 def main():
+    stream = sys.stdin.buffer
     while True:
         # Bound the read itself so one huge line cannot grow
         # memory without limit; drain an overlong line to its
-        # newline so the next request stays in sync.
-        line = sys.stdin.readline(MAX_LINE + 2)
-        if not line:
+        # newline so the next request stays in sync. Read
+        # bytes and decode strictly: the text stream's
+        # surrogateescape decoding turned invalid UTF-8
+        # into a line that then failed JSON parsing and
+        # was silently swallowed, leaving the client
+        # waiting for a reply that never comes.
+        raw = stream.readline(MAX_LINE + 2)
+        if not raw:
             break
-        oversize = len(line) > MAX_LINE + 1
-        if oversize and not line.endswith("\n"):
+        oversize = len(raw) > MAX_LINE + 1
+        if oversize and not raw.endswith(b"\n"):
             while True:
-                chunk = sys.stdin.readline(65536)
-                if not chunk or chunk.endswith("\n"):
+                chunk = stream.readline(65536)
+                if not chunk or chunk.endswith(b"\n"):
                     break
-        line = line.strip()
-        if not line:
+        raw = raw.strip()
+        if not raw:
             continue
-        if oversize or len(line) > MAX_LINE:
+        if oversize or len(raw) > MAX_LINE:
             resp = {"jsonrpc": "2.0", "id": None, "error": {
                 "code": -32700,
                 "message": "request line exceeds %d bytes"
                            % MAX_LINE}}
         else:
             try:
-                msg = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            except (RecursionError, ValueError):
-                # Deeply nested JSON exhausts the decoder's
-                # recursion and huge integers hit the int
-                # digit limit; report a parse error, stay
-                # alive. (JSONDecodeError, a ValueError,
-                # is handled above.)
+                line = raw.decode("utf-8")
+                msg = json.loads(
+                    line, parse_constant=_reject_constant)
+            except (UnicodeDecodeError, RecursionError,
+                    ValueError):
+                # Invalid UTF-8, malformed JSON, a NaN/
+                # Infinity literal, deeply nested JSON
+                # exhausting the decoder's recursion, and
+                # huge integers hitting the int digit
+                # limit are all parse errors: answer
+                # -32700 and stay alive, never swallow
+                # the line (the client is blocked on a
+                # reply) and never crash.
                 resp = {"jsonrpc": "2.0", "id": None, "error": {
                     "code": -32700, "message": "parse error"}}
             else:
                 resp = handle(msg)
         if resp is not None:
-            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.write(
+                json.dumps(resp, allow_nan=False) + "\n")
             sys.stdout.flush()
 
 
