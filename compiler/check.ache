@@ -6391,6 +6391,11 @@ fn expr_type_name_compute(idx: int) -> string {
     if kind == "spawn" {
         let ret = expr_type_name(nchild[idx])
         if ret == "" {
+            // A void async fn has no return spelling; the
+            // future still has a name worth quoting.
+            if infer(nchild[idx]) == 4 {
+                return "Future[void]"
+            }
             return ""
         }
         return "Future[" + ret + "]"

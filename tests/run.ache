@@ -4770,6 +4770,8 @@ fn check_diag_golden() {
         "fn main() {\n    if true {\n        let m = arena_mark()\n        print(1)\n    }\n}\n")
     diag_golden("arenaresetinner", "2:9",
         "fn main() {\n    let m = arena_mark()\n    if true {\n        arena_reset(m)\n    }\n    print(1)\n}\n")
+    diag_golden("futurevoid", "6:11",
+        "async fn side() {\n}\n\nfn main() {\n    let f = spawn side()\n    print(!f)\n}\n")
     pass("PASS diag golden corpus (proc_run)")
 }
 
