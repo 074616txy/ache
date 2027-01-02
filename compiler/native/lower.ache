@@ -71,6 +71,8 @@ let mut ra_calls = 0
 let mut ra_for = 0
 let mut ra_visits = 0
 let mut defer_visits = 0
+let mut tree_visits = 0
+let mut tree_const_val = 0
 let mut void_ok = 0
 let mut tail_ok = 0
 let mut tail_done = 0
@@ -2293,6 +2295,465 @@ fn const_binop_reg(op: string, v: int, reg: int) -> int {
     return 0
 }
 
+// Target-register combine for the operations that need no
+// runtime help and cannot trap: int + - * & | ^ and int or
+// bool comparisons. The operands arrive in the two registers
+// the caller names (rdi and rsi for combine_into) and the
+// result lands directly in dst, so a nested tree no longer
+// round-trips every intermediate through rax, and an operand
+// already in dst combines in place. Returns the result kind,
+// or 0 without emitting anything when the shape is not one of
+// these: division, modulo and shifts keep their trap paths in
+// combine, and float, string, enum and every other kind
+// pairing computes or rejects there exactly as before.
+// Overflow wraps, as the rax path wrapped: the same
+// two-operand instructions run, only the destination differs.
+// dst and the operand registers must be caller-saved scratch;
+// callee-saved registers hold hot locals and are refused, as
+// are rsp and rbp. The operand registers are consumed: a
+// subtraction into the right register negates it in place.
+fn scratch_reg(reg: int) -> int {
+    if reg == rax || reg == rcx || reg == rdx || reg == rsi ||
+       reg == rdi || (reg >= r8 && reg <= r11) {
+        return 1 }
+    return 0
+}
+
+fn emit_alu_rr(op: string, dst: int, src: int) {
+    if op == "+" { emit_add_rr(dst, src) }
+    else if op == "-" { emit_sub_rr(dst, src) }
+    else if op == "*" { emit_imul_rr(dst, src) }
+    else if op == "&" { emit_and_rr(dst, src) }
+    else if op == "|" { emit_or_rr(dst, src) }
+    else { emit_xor_rr(dst, src) }
+}
+
+fn combine_regs(op: string, lk: int, rk: int, lreg: int,
+                rreg: int, dst: int) -> int {
+    if scratch_reg(dst) == 0 || scratch_reg(lreg) == 0 ||
+       scratch_reg(rreg) == 0 || lreg == rreg {
+        return 0 }
+    if lk != rk { return 0 }
+    if lk == 6 {
+        if op != "==" && op != "!=" { return 0 }
+    } else if lk != 1 { return 0 }
+    if is_compare_op(op) == 1 {
+        emit_cmp_rr(lreg, rreg)
+        // mov, not xor: the zeroing must preserve the cmp flags
+        emit_mov_imm32(dst, 0)
+        emit_setcc(compare_code(op), dst)
+        return 6
+    }
+    if lk != 1 { return 0 }
+    if op != "+" && op != "-" && op != "*" && op != "&" &&
+       op != "|" && op != "^" {
+        return 0 }
+    if dst == lreg {
+        emit_alu_rr(op, dst, rreg)
+    } else if dst == rreg {
+        if op == "-" {
+            // dst = lreg - dst, wrapping like sub does
+            emit_neg_rr(dst)
+            emit_add_rr(dst, lreg)
+        } else {
+            emit_alu_rr(op, dst, lreg)
+        }
+    } else {
+        emit_mov_rr(dst, lreg)
+        emit_alu_rr(op, dst, rreg)
+    }
+    return 1
+}
+
+fn combine_into(op: string, lk: int, rk: int, dst: int) -> int {
+    return combine_regs(op, lk, rk, rdi, rsi, dst)
+}
+
+// dst = dst op v for a compile-time constant v, the
+// target-register form of the arith and compare cases of
+// const_binop: the same immediates, only the destination
+// differs. Returns 0 without emitting when v does not fit
+// the immediate forms, so the caller can load it into a
+// scratch register and combine_regs instead. Division,
+// modulo and shifts are not here; their trap and strength
+// reduction paths stay in const_binop.
+fn const_binop_into(op: string, v: int, dst: int) -> int {
+    if scratch_reg(dst) == 0 { return 0 }
+    if is_compare_op(op) == 1 {
+        if fits_imm32(v) == 0 {
+        return 0 }
+        if v >= -128 && v <= 127 { emit_cmp_imm8(dst, v) }
+        else { emit_alu_imm32(7, dst, v) }
+        emit_mov_imm32(dst, 0)
+        emit_setcc(compare_code(op), dst)
+        return 1
+    }
+    if op == "+" {
+        if v == 0 {
+        return 1 }
+        if fits_imm32(v) == 0 {
+        return 0 }
+        if v >= -128 && v <= 127 { emit_add_imm8(dst, v) }
+        else { emit_alu_imm32(0, dst, v) }
+        return 1
+    }
+    if op == "-" {
+        if v == 0 {
+        return 1 }
+        if fits_imm32(v) == 0 {
+        return 0 }
+        emit_alu_imm32(5, dst, v)
+        return 1
+    }
+    if op == "*" {
+        if v == 0 { emit_xor_rr(dst, dst);
+        return 1 }
+        if v == 1 {
+        return 1 }
+        if v == -1 { emit_neg_rr(dst);
+        return 1 }
+        if v > 0 && (v & (v - 1)) == 0 {
+            let mut n = 0
+            let mut p = v
+            while p > 1 { p = p >> 1; n += 1 }
+            emit_shift_imm8(4, dst, n)
+            return 1
+        }
+        if v >= -128 && v <= 127 {
+            emit_imul_imm8(dst, dst, v)
+            return 1
+        }
+        if fits_imm32(v) == 1 {
+            emit_imul_imm32(dst, dst, v)
+            return 1
+        }
+        return 0
+    }
+    if op == "&" || op == "|" || op == "^" {
+        if fits_imm32(v) == 0 {
+        return 0 }
+        let mut kind = 6
+        if op == "&" { kind = 4 }
+        if op == "|" { kind = 1 }
+        emit_alu_imm32(kind, dst, v)
+        return 1
+    }
+    return 0
+}
+
+// The comparison that says the same thing with the operands
+// swapped, for a constant on the left: v < x is x > v.
+fn swapped_compare(op: string) -> string {
+    if op == "<" { return ">" }
+    if op == "<=" { return ">=" }
+    if op == ">" { return "<" }
+    if op == ">=" { return "<=" }
+    return op
+}
+
+// A bounded int/bool tree: int and bool literals, int and
+// bool identifiers, unary - and ~, and int arith/bitwise or
+// int/bool compare nodes over those, plus the constant trees
+// fold_expr already folds and the loop-invariant products
+// lo_lookup already computed into a slot. Nothing in the tree
+// calls, assigns, indexes, reads a field, divides, shifts or
+// touches a string or float, so evaluating it cannot trap,
+// cannot write anything and cannot observe the order its
+// subtrees run in: loads read bindings the tree itself cannot
+// change, and the arithmetic wraps. That is what lets
+// emit_tree_into run a complex right side before a simple
+// left load instead of spilling the left value. Every other
+// shape refuses here and keeps the general rax path, with its
+// evaluation order, traps and diagnostics untouched. The
+// depth and node budgets keep the validation walk itself
+// bounded; over budget refuses, never truncates.
+fn int_tree_kind(i: int, depth: int) -> int {
+    tree_visits += 1
+    if depth > 32 || tree_visits > 512 { return 0 }
+    let k = nkind[i]
+    let a = nchild[i]
+    if k == "int" { return 1 }
+    if k == "bool" { return 6 }
+    if k == "ident" {
+        if ntext[i] == "None" || !name_is_var(ntext[i]) {
+            return 0 }
+        let id = native_find(ntext[i])
+        let ik = ident_kind(id)
+        if ik == 1 || ik == 6 { return ik }
+        return 0
+    }
+    if k == "bin" && lo_count > 0 && lo_lookup(i) != 0 {
+        return 1 }
+    if k == "bin" || k == "un" {
+        let fk = fold_expr(i)
+        if fk == 1 || fk == 6 { return fk }
+        if fk != 0 { return 0 }
+    }
+    if k == "un" {
+        if ntext[i] != "-" && ntext[i] != "~" { return 0 }
+        if int_tree_kind(a, depth + 1) != 1 { return 0 }
+        return 1
+    }
+    if k != "bin" { return 0 }
+    let op = ntext[i]
+    // Refuse a fallback operator before walking its operands,
+    // so a long division or shift chain costs one node here
+    // and the general path below it stays linear.
+    if op != "+" && op != "-" && op != "*" && op != "&" &&
+       op != "|" && op != "^" && is_compare_op(op) == 0 {
+        return 0 }
+    let lk = int_tree_kind(a, depth + 1)
+    if lk == 0 { return 0 }
+    let rk = int_tree_kind(nnext[a], depth + 1)
+    if rk == 0 { return 0 }
+    if op == "+" || op == "-" || op == "*" || op == "&" ||
+       op == "|" || op == "^" {
+        if lk == 1 && rk == 1 { return 1 }
+        return 0
+    }
+    if is_compare_op(op) == 1 {
+        if lk != rk { return 0 }
+        if lk == 1 { return 6 }
+        if lk == 6 && (op == "==" || op == "!=") { return 6 }
+        return 0
+    }
+    return 0
+}
+
+// The compile-time value of a subtree, when it has one: a
+// literal const_kind knows, or a tree fold_expr folds. Sets
+// tree_const_val and returns the kind, or returns 0. A folded
+// division or shift is here only when fold_expr proved it
+// cannot trap, exactly as expr_native materializes it.
+fn tree_const(i: int) -> int {
+    let ck = const_kind(i)
+    if ck != 0 {
+        tree_const_val = const_value(i)
+        return ck
+    }
+    if nkind[i] == "bin" || nkind[i] == "un" {
+        let fk = fold_expr(i)
+        if fk == 1 || fk == 6 {
+            tree_const_val = fold_out_val
+            return fk
+        }
+    }
+    return 0
+}
+
+// A subtree whose emission writes only its destination
+// register: a leaf, a folded constant, a loop-invariant slot
+// load, or unary - and ~ over one of those. Only called on
+// subtrees int_tree_kind already accepted, so an identifier
+// here is a known int or bool binding.
+fn simple_tree(i: int, depth: int) -> int {
+    if depth > 32 { return 0 }
+    let k = nkind[i]
+    if k == "int" || k == "bool" || k == "ident" { return 1 }
+    if k == "bin" && lo_count > 0 && lo_lookup(i) != 0 {
+        return 1 }
+    if k == "bin" || k == "un" {
+        let fk = fold_expr(i)
+        if fk == 1 || fk == 6 { return 1 }
+        if fk != 0 { return 0 }
+    }
+    if k == "un" && (ntext[i] == "-" || ntext[i] == "~") {
+        return simple_tree(nchild[i], depth + 1)
+    }
+    return 0
+}
+
+// How many operand registers stay live across a right subtree
+// at the deepest point of the tree: only a both-complex node
+// holds its left operand while the right side runs, and the
+// constant and simple-side paths hold nothing. emit_expr_into
+// refuses a tree whose pressure leaves fewer than two scratch
+// registers free for an operand pair; the general path then
+// spills as it always did.
+fn tree_pressure(i: int, depth: int) -> int {
+    if depth > 40 { return 99 }
+    if tree_const(i) != 0 { return 0 }
+    let k = nkind[i]
+    if k == "un" {
+        return tree_pressure(nchild[i], depth + 1) }
+    if k != "bin" { return 0 }
+    if k == "bin" && lo_count > 0 && lo_lookup(i) != 0 {
+        return 0 }
+    let a = nchild[i]
+    let b = nnext[a]
+    if tree_const(b) != 0 {
+        return tree_pressure(a, depth + 1) }
+    if tree_const(a) != 0 {
+        return tree_pressure(b, depth + 1) }
+    if simple_tree(b, 0) == 1 {
+        return tree_pressure(a, depth + 1) }
+    if simple_tree(a, 0) == 1 {
+        return tree_pressure(b, depth + 1) }
+    let lp = tree_pressure(a, depth + 1)
+    let rp = tree_pressure(b, depth + 1) + 1
+    if lp > rp { return lp }
+    return rp
+}
+
+// The first scratch register outside the avoid mask and not
+// the excluded register, in operand order rdi, rsi, rcx, rdx,
+// r8-r11, or -1 when the mask covers them all. The mask holds
+// one bit per register number, the left operands an enclosing
+// both-complex node is keeping live.
+fn pick_reg(avoid: int, exclude: int) -> int {
+    let mut idx = 0
+    while idx < 8 {
+        let mut reg = r11
+        if idx == 0 { reg = rdi }
+        else if idx == 1 { reg = rsi }
+        else if idx == 2 { reg = rcx }
+        else if idx == 3 { reg = rdx }
+        else if idx == 4 { reg = r8 }
+        else if idx == 5 { reg = r9 }
+        else if idx == 6 { reg = r10 }
+        if reg != exclude && (avoid & (1 << reg)) == 0 {
+            return reg }
+        idx += 1
+    }
+    return -1
+}
+
+// An operand pair outside the avoid mask, packed as
+// left * 16 + right, or -1 when fewer than two scratch
+// registers are free.
+fn pick_pair(avoid: int) -> int {
+    let lreg = pick_reg(avoid, -1)
+    if lreg < 0 { return -1 }
+    let rreg = pick_reg(avoid | (1 << lreg), -1)
+    if rreg < 0 { return -1 }
+    return lreg * 16 + rreg
+}
+
+// Emit a tree int_tree_kind accepted into dst and return its
+// kind. avoid masks the registers an enclosing node holds
+// live; dst is never one of them, and nothing here writes a
+// masked register: leaves and constants write dst alone, a
+// constant side combines in place in dst, and a general node
+// takes its operand pair outside the mask, holding the left
+// operand in the mask while a complex right side runs.
+fn emit_tree_into(i: int, dst: int, avoid: int,
+                  depth: int) -> int {
+    let k = nkind[i]
+    let s = ntext[i]
+    let a = nchild[i]
+    if k == "bin" && lo_count > 0 && lo_lookup(i) != 0 {
+        emit_mov_load_rbp(dst, lo_lookup(i))
+        return 1
+    }
+    if k == "bin" || k == "un" {
+        let fk = fold_expr(i)
+        if fk == 1 || fk == 6 {
+            emit_mov_imm(dst, fold_out_val)
+            return fk
+        }
+    }
+    if k == "int" {
+        emit_mov_imm(dst, as_int(s))
+        return 1
+    }
+    if k == "bool" {
+        if s == "true" { emit_mov_imm32(dst, 1) }
+        else { emit_mov_imm32(dst, 0) }
+        return 6
+    }
+    if k == "ident" {
+        let id = native_find(s)
+        load_ident(dst, id)
+        return ident_kind(id)
+    }
+    if k == "un" {
+        if s == "-" && nkind[a] == "int" {
+            emit_mov_imm(dst, match_int_value(i))
+            return 1
+        }
+        emit_tree_into(a, dst, avoid, depth + 1)
+        if s == "-" { emit_neg_rr(dst) }
+        else { emit_not_rr(dst) }
+        return 1
+    }
+    let b = nnext[a]
+    let rck = tree_const(b)
+    let rv = tree_const_val
+    if rck != 0 {
+        let lk = emit_tree_into(a, dst, avoid, depth + 1)
+        if const_binop_into(s, rv, dst) == 1 {
+            if is_compare_op(s) == 1 { return 6 }
+            return lk
+        }
+        // A constant too wide for the immediate forms loads
+        // into a free scratch register and combines in place.
+        let rreg = pick_reg(avoid, dst)
+        if rreg < 0 { fail_native("int tree register pressure") }
+        emit_mov_imm(rreg, rv)
+        return combine_regs(s, lk, rck, dst, rreg, dst)
+    }
+    let lck = tree_const(a)
+    let lv = tree_const_val
+    if lck != 0 {
+        let rk = emit_tree_into(b, dst, avoid, depth + 1)
+        if s == "-" {
+            if fits_imm32(lv) == 1 {
+                emit_neg_rr(dst)
+                const_binop_into("+", lv, dst)
+                return rk
+            }
+        } else if is_compare_op(s) == 1 {
+            if const_binop_into(swapped_compare(s), lv, dst) == 1 {
+                return 6 }
+        } else if const_binop_into(s, lv, dst) == 1 {
+            return rk
+        }
+        let lreg = pick_reg(avoid, dst)
+        if lreg < 0 { fail_native("int tree register pressure") }
+        emit_mov_imm(lreg, lv)
+        return combine_regs(s, lck, rk, lreg, dst, dst)
+    }
+    let pair = pick_pair(avoid)
+    if pair < 0 { fail_native("int tree register pressure") }
+    let lreg = pair / 16
+    let rreg = pair % 16
+    let mut lk = 0
+    let mut rk = 0
+    if simple_tree(b, 0) == 1 {
+        lk = emit_tree_into(a, lreg, avoid, depth + 1)
+        rk = emit_tree_into(b, rreg, avoid | (1 << lreg),
+                            depth + 1)
+    } else if simple_tree(a, 0) == 1 {
+        // The tree cannot observe subtree order (see
+        // int_tree_kind), so the complex right side runs
+        // first and the simple left load lands after it,
+        // instead of spilling the left value to a slot.
+        rk = emit_tree_into(b, rreg, avoid, depth + 1)
+        lk = emit_tree_into(a, lreg, avoid | (1 << rreg),
+                            depth + 1)
+    } else {
+        lk = emit_tree_into(a, lreg, avoid, depth + 1)
+        rk = emit_tree_into(b, rreg, avoid | (1 << lreg),
+                            depth + 1)
+    }
+    return combine_regs(s, lk, rk, lreg, rreg, dst)
+}
+
+// Emit a bounded int/bool tree into dst and return its kind,
+// or return 0 without emitting anything when the tree is not
+// one int_tree_kind accepts within budget and register
+// pressure. The caller then falls back to the general path
+// with every register and slot as it was.
+fn emit_expr_into(i: int, dst: int) -> int {
+    if scratch_reg(dst) == 0 { return 0 }
+    tree_visits = 0
+    let k = int_tree_kind(i, 0)
+    if k == 0 { return 0 }
+    if tree_pressure(i, 0) > 6 { return 0 }
+    emit_tree_into(i, dst, 0, 0)
+    return k
+}
+
 // Left operand rdi, right operand rsi. ABI calls preserve our frame.
 // Both operand kinds are known here: a float operation converts an
 // int side like the C backend, and every other kind pairing that
@@ -2686,9 +3147,17 @@ fn combine(s: string, lk: int, rk: int) -> int {
        s != "<=" && s != ">" {
         fail_native("operator " + s + " on string")
     }
-    // Only the register arithmetic below reads rax as the left
-    // operand; the runtime calls take rdi/rsi and a comparison
-    // compares rdi/rsi, so no mov rax, rdi on those paths.
+    // Int arith/bitwise and int/bool comparisons combine
+    // straight into rax through combine_into, byte for byte
+    // the mov-and-operate sequence this path always emitted;
+    // division, modulo and shifts decline there and keep the
+    // trap paths below. Only the register arithmetic below
+    // reads rax as the left operand; the runtime calls take
+    // rdi/rsi, so no mov rax, rdi on those paths.
+    if k == 1 || k == 6 {
+        let ck = combine_into(s, k, k, rax)
+        if ck != 0 { return ck }
+    }
     if s == "+" { emit_mov_rr(rax, rdi); emit_add_rr(rax, rsi) }
     else if s == "-" { emit_mov_rr(rax, rdi); emit_sub_rr(rax, rsi) }
     else if s == "*" { emit_mov_rr(rax, rdi); emit_imul_rr(rax, rsi) }
@@ -3075,6 +3544,15 @@ fn bin_native(i: int) -> int {
         label_define(end)
         return 6
     }
+    // A bounded int/bool tree emits straight into rax with
+    // target-register combines, no slot round trip for nested
+    // operands. It refuses without emitting anything when the
+    // tree holds a call, division, shift, float, string,
+    // assignment or any other shape outside int_tree_kind, and
+    // the shortcuts and general path below then run exactly as
+    // before, evaluation order and diagnostics included.
+    let tk = emit_expr_into(i, rax)
+    if tk != 0 { return tk }
     // Scalar and string operands that are plain identifiers load
     // straight into the combine registers instead of spilling
     // the left value to a fresh slot and reloading it. A left
