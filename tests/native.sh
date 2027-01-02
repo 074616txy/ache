@@ -106,7 +106,8 @@ echo "PASS native fixed point: three identical generations"
 # directory/byte, stdin-arity and bool/void rejection
 # groups, plus fib, float rejection, defer, join
 # empty, int literal range, string match dedupe,
-# copy/alias, array slice and split/join, and the
+# copy/alias, array slice and split/join, the early
+# file/try/kind/link/stat probe groups, and the
 # no-toolchain cc-shim/strace group (the shim is an
 # Ache program on PATH, strace runs through proc_run).
 # It also re-proves the fixed point, whose shell
@@ -195,133 +196,6 @@ umask "$old_umask"
 expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
 [[ $(stat -c %a mode.bin) == 711 ]]
 echo "PASS native CLI output mode under umask"
-# The file builtins the CLI relies on, differentially
-# against the stage0 compiler: probe kinds must not be swapped.
-cat >fsprobe.ache <<'EOF'
-fn main() {
-    print(file_exists("nope"))
-    print(is_file("nope"))
-    print(file_size("nope"))
-    print(remove_file("nope"))
-    print(rename_file("nope", "x"))
-    print(write_bytes("fs-a", [104, 105]))
-    print(file_exists("fs-a"))
-    print(is_file("fs-a"))
-    print(file_size("fs-a"))
-    print(file_readable("nope"))
-    print(file_readable("fs-a"))
-    print(file_readable("sub"))
-    print(make_executable("fs-a"))
-    print(file_exists("sub"))
-    print(is_file("sub"))
-    print(file_size("sub"))
-    print(remove_file("sub"))
-    print(rename_file("sub", "fs-b"))
-    print(write_bytes("fs-b", [120]))
-    print(rename_file("fs-a", "fs-b"))
-    print(file_size("fs-b"))
-    print(file_exists("fs-a"))
-    print(remove_file("fs-b"))
-    print(file_exists("fs-b"))
-}
-EOF
-run_cli build fsprobe.ache -o fsprobe.bin
-expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
-"$tmp/seed" build fsprobe.ache -o fsprobe.ref
-mkdir fsnative fsref
-cp fsprobe.bin fsnative/
-cp fsprobe.ref fsref/
-mkdir fsnative/sub fsref/sub
-(cd fsnative && timeout 30 env -i PATH=/none ./fsprobe.bin) \
-    >"$tmp/actual.out" 2>"$tmp/actual.err"
-(cd fsref && timeout 30 env -i PATH=/none ./fsprobe.ref) \
-    >"$tmp/reference.out" 2>"$tmp/reference.err"
-cmp "$tmp/reference.out" "$tmp/actual.out"
-cmp "$tmp/reference.err" "$tmp/actual.err"
-echo "PASS native file builtins against stage0 reference"
-# The ? early return must restore callee-saved registers like
-# any return; a raw epilogue clobbered caller register locals.
-cat >tryepilogue.ache <<'EOF'
-fn fail() -> Result[int, string] {
-    let x: Result[int, string] = Err("no")
-    let y = x?
-    return Ok(y)
-}
-fn hot(n: int) -> int {
-    let mut a = n + 1
-    let mut b = n + 2
-    let mut c = n + 3
-    let mut d = n + 4
-    let mut e = n + 5
-    let mut f = n + 6
-    let mut g = n + 7
-    let mut h = n + 8
-    let mut i = 0
-    while i < 100 {
-        a += 1
-        b += 1
-        c += 1
-        d += 1
-        e += 1
-        f += 1
-        g += 1
-        h += 1
-        i += 1
-    }
-    let r = fail()
-    print(match r { Ok(v) => v, Err(m) => 0 })
-    return a + b + c + d + e + f + g + h
-}
-fn main() {
-    print(hot(10))
-}
-EOF
-timeout 30 env -i PATH=/none "$w/N3" build tryepilogue.ache -o tryepilogue.bin
-printf '0\n916\n' >"$tmp/tryepilogue.expected"
-timeout 30 env -i PATH=/none ./tryepilogue.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
-cmp "$tmp/tryepilogue.expected" "$tmp/actual.out"
-[[ ! -s "$tmp/actual.err" ]]
-echo "PASS native try epilogue restores callee-saved registers"
-# Struct kinds must not collide with Option/Result kinds:
-# 1301 structs put the last struct kind inside the old
-# Option/Result range, where its fields summed wrong.
-python3 - >kindcollision.ache <<'PYEOF'
-for i in range(1301):
-    print("struct S%d { x: int, y: int }" % i)
-print("fn main() {")
-print("    let s = S1300(3, 3)")
-print("    print(s.x + s.y)")
-print("    let o: Option[int] = Some(4)")
-print("    print(match o { Some(v) => v, None => 0 })")
-print("}")
-PYEOF
-timeout 30 env -i PATH=/none "$w/N3" build kindcollision.ache -o kindcollision.bin
-printf '6\n4\n' >"$tmp/kindcollision.expected"
-timeout 30 env -i PATH=/none ./kindcollision.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
-cmp "$tmp/kindcollision.expected" "$tmp/actual.out"
-[[ ! -s "$tmp/actual.err" ]]
-echo "PASS native struct kinds do not collide with Option/Result"
-# is_symlink/file_mode/set_file_mode, the newest file builtins.
-cat >linkprobe.ache <<'EOF'
-fn main() {
-    print(is_symlink("link-a"))
-    print(is_symlink("link-b"))
-    print(is_symlink("nope"))
-    print(set_file_mode("link-a", 384))
-    print(file_mode("link-a"))
-    print(file_mode("nope"))
-}
-EOF
-timeout 30 env -i PATH=/none "$w/N3" build linkprobe.ache -o linkprobe.bin
-mkdir linknative
-printf 'x\n' >linknative/link-a
-ln -s link-a linknative/link-b
-cp linkprobe.bin linknative/
-(cd linknative && timeout 30 env -i PATH=/none ./linkprobe.bin) >"$tmp/actual.out" 2>"$tmp/actual.err"
-printf '0\n1\n0\n1\n384\n-1\n' >"$tmp/linkprobe.expected"
-cmp "$tmp/linkprobe.expected" "$tmp/actual.out"
-[[ ! -s "$tmp/actual.err" ]]
-echo "PASS native is_symlink/file_mode/set_file_mode"
 # rlimit_get/rlimit_set postdate the stage0 seed, so this
 # probe is native-only (no seed reference). It pins the
 # allowlist (cpu/fsize/nofile/as only), the -1 unlimited
@@ -410,47 +284,6 @@ seed_reject() {
         exit 1
     fi
 }
-# The stat probes the guard uses are native builtins now, with
-# the C backend's contract: follow symlinks, a missing path or
-# broken symlink is false (or -1 for size), never a trap.
-printf 'abcde' >statprobe.txt
-mkdir statprobe.dir
-mkfifo statprobe.fifo
-ln -s statprobe.txt statprobe.link
-ln -s no-such-target statprobe.broken
-cat >statprobe.ache <<'EOF'
-fn main() -> int {
-    print(file_exists("statprobe.txt"))
-    print(is_file("statprobe.txt"))
-    print(is_dir("statprobe.txt"))
-    print(file_size("statprobe.txt"))
-    print(file_exists("statprobe.dir"))
-    print(is_dir("statprobe.dir"))
-    print(is_file("statprobe.dir"))
-    print(file_size("statprobe.dir"))
-    print(file_exists("statprobe.fifo"))
-    print(is_file("statprobe.fifo"))
-    print(is_dir("statprobe.fifo"))
-    print(file_size("statprobe.fifo"))
-    print(file_exists("statprobe.link"))
-    print(is_file("statprobe.link"))
-    print(file_size("statprobe.link"))
-    print(file_exists("statprobe.broken"))
-    print(is_file("statprobe.broken"))
-    print(file_size("statprobe.broken"))
-    print(file_exists("statprobe.missing"))
-    print(file_size("statprobe.missing"))
-    return 0
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build statprobe.ache -o statprobe.bin
-"$tmp/seed" build statprobe.ache -o statprobe.ref
-timeout 30 env -i PATH=/none ./statprobe.bin >"$tmp/actual.out"
-timeout 30 env -i PATH=/none ./statprobe.ref >"$tmp/reference.out"
-cmp "$tmp/reference.out" "$tmp/actual.out"
-printf '1\n1\n0\n5\n1\n1\n0\n-1\n1\n0\n0\n-1\n1\n1\n5\n0\n0\n-1\n0\n-1\n' \
-    | cmp - "$tmp/actual.out"
-echo "PASS native stat probes against stage0 reference"
 # write_bytes and make_executable: an IO failure is false
 # (never a trap), a byte outside 0..255 traps before the file
 # is touched, and make_executable adds the execute bits to the

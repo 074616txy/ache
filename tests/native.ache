@@ -14,6 +14,7 @@
 // groups, plus fib, float rejection, defer, join
 // empty, int literal range, string match dedupe,
 // copy/alias, array slice and split/join groups, the
+// early file/try/kind/link/stat probe groups, the
 // no-toolchain cc-shim/strace group and the
 // closed-pipe finish group); the
 // fixed-point group also remains in shell
@@ -3701,6 +3702,269 @@ fn check_closed_pipe() {
     pass("PASS native finish semantics on closed pipes (proc_run)")
 }
 
+// Early native probe groups moved from native.sh: the
+// file builtins, the ? epilogue, struct-kind collision
+// and is_symlink/file_mode groups, plus the stat probes
+// with their seed differential kept through diff_probe.
+// Exact stdout, stderr and exit status are pinned for
+// every probe; paired native/seed runs in their own
+// directories must also match byte for byte, as the
+// shell originals required.
+
+fn build_native_probe(label: string, source: string) {
+    write_or_fail(scratch + "/" + label + ".ache", source)
+    let rc = bin_run(["build", label + ".ache", "-o",
+        scratch + "/" + label + ".bin"], label + ".log")
+    expect_rc("native build " + label, 0, rc)
+    expect_empty("native build " + label + " stdout",
+        scratch + "/" + label + ".log")
+    expect_empty("native build " + label + " stderr",
+        scratch + "/" + label + ".log.err")
+    expect_absent("native build " + label + " tmp",
+        scratch + "/" + label + ".bin.ache-tmp")
+}
+
+fn build_seed_probe(label: string) {
+    let rc = cli_run(seed, ["build", label + ".ache",
+        "-o", scratch + "/" + label + ".ref"],
+        label + "-seedbuild.log")
+    expect_rc("native seed build " + label, 0, rc)
+    expect_empty("native seed build " + label + " stdout",
+        scratch + "/" + label + "-seedbuild.log")
+    expect_empty("native seed build " + label + " stderr",
+        scratch + "/" + label + "-seedbuild.log.err")
+    expect_absent("native seed build " + label + " tmp",
+        scratch + "/" + label + ".ref.ache-tmp")
+}
+
+fn probe_run_dir(label: string, bin: string,
+    dir: string, want_rc: int) {
+    let out = scratch + "/" + label + ".out"
+    let rc = run_child([bin], out, out + ".err", dir,
+        ["PATH=/none"], 1)
+    expect_rc("native run " + label, want_rc, rc)
+}
+
+fn probe_run_stdin_dir(label: string, bin: string,
+    dir: string, stdin_path: string, want_rc: int) {
+    let out = scratch + "/" + label + ".out"
+    let rc = proc_run([bin], stdin_path, out,
+        out + ".err", dir, ["PATH=/none"], 60000, 1)
+    expect_rc("native run " + label, want_rc, rc)
+}
+
+fn expect_probe_same(label: string) {
+    if read_file(scratch + "/" + label + ".out")
+        != read_file(scratch + "/" + label + "-ref.out") {
+        fail("FAIL native " + label + " stdout differs")
+    }
+    if read_file(scratch + "/" + label + ".out.err")
+        != read_file(scratch + "/" + label
+            + "-ref.out.err") {
+        fail("FAIL native " + label + " stderr differs")
+    }
+}
+
+fn native_probe(label: string, source: string,
+    want_rc: int) {
+    build_native_probe(label, source)
+    probe_run_dir(label, scratch + "/" + label + ".bin",
+        scratch, want_rc)
+}
+
+fn make_probe_dir(label: string) -> string {
+    let dir = scratch + "/" + label
+    if!mkdir_all(dir) {
+        fail("FAIL cannot create scratch " + dir)
+    }
+    return dir
+}
+
+fn check_early_probe_groups() {
+    // The file builtins the CLI relies on, differentially
+    // against the stage0 compiler: probe kinds must not
+    // be swapped. Each binary runs in its own directory
+    // holding a sub directory, as in the shell original,
+    // because the probe creates, renames and removes
+    // files.
+    let fs_native = make_probe_dir("fsnative")
+    let fs_ref = make_probe_dir("fsref")
+    if!mkdir_all(fs_native + "/sub") {
+        fail("FAIL cannot create scratch fsnative/sub")
+    }
+    if!mkdir_all(fs_ref + "/sub") {
+        fail("FAIL cannot create scratch fsref/sub")
+    }
+    build_native_probe("fsprobe", "fn main() {\n" +
+        "    print(file_exists(\"nope\"))\n" +
+        "    print(is_file(\"nope\"))\n" +
+        "    print(file_size(\"nope\"))\n" +
+        "    print(remove_file(\"nope\"))\n" +
+        "    print(rename_file(\"nope\", \"x\"))\n" +
+        "    print(write_bytes(\"fs-a\", [104, 105]))\n" +
+        "    print(file_exists(\"fs-a\"))\n" +
+        "    print(is_file(\"fs-a\"))\n" +
+        "    print(file_size(\"fs-a\"))\n" +
+        "    print(file_readable(\"nope\"))\n" +
+        "    print(file_readable(\"fs-a\"))\n" +
+        "    print(file_readable(\"sub\"))\n" +
+        "    print(make_executable(\"fs-a\"))\n" +
+        "    print(file_exists(\"sub\"))\n" +
+        "    print(is_file(\"sub\"))\n" +
+        "    print(file_size(\"sub\"))\n" +
+        "    print(remove_file(\"sub\"))\n" +
+        "    print(rename_file(\"sub\", \"fs-b\"))\n" +
+        "    print(write_bytes(\"fs-b\", [120]))\n" +
+        "    print(rename_file(\"fs-a\", \"fs-b\"))\n" +
+        "    print(file_size(\"fs-b\"))\n" +
+        "    print(file_exists(\"fs-a\"))\n" +
+        "    print(remove_file(\"fs-b\"))\n" +
+        "    print(file_exists(\"fs-b\"))\n" +
+        "}\n")
+    build_seed_probe("fsprobe")
+    probe_run_dir("fsprobe", scratch + "/fsprobe.bin",
+        fs_native, 0)
+    probe_run_dir("fsprobe-ref", scratch + "/fsprobe.ref",
+        fs_ref, 0)
+    expect_probe_same("fsprobe")
+    probe_out("fsprobe", "0\n0\n-1\n0\n0\n1\n1\n1\n2\n0\n" +
+        "1\n1\n1\n1\n0\n-1\n0\n0\n1\n1\n2\n0\n1\n0\n")
+    probe_err("fsprobe", "")
+    pass("PASS native file builtins against stage0 reference (proc_run)")
+    // The ? early return must restore callee-saved
+    // registers like any return; a raw epilogue clobbered
+    // caller register locals.
+    native_probe("tryepilogue", "fn fail() -> Result[int, string] {\n" +
+        "    let x: Result[int, string] = Err(\"no\")\n" +
+        "    let y = x?\n" +
+        "    return Ok(y)\n" +
+        "}\n" +
+        "fn hot(n: int) -> int {\n" +
+        "    let mut a = n + 1\n" +
+        "    let mut b = n + 2\n" +
+        "    let mut c = n + 3\n" +
+        "    let mut d = n + 4\n" +
+        "    let mut e = n + 5\n" +
+        "    let mut f = n + 6\n" +
+        "    let mut g = n + 7\n" +
+        "    let mut h = n + 8\n" +
+        "    let mut i = 0\n" +
+        "    while i < 100 {\n" +
+        "        a += 1\n" +
+        "        b += 1\n" +
+        "        c += 1\n" +
+        "        d += 1\n" +
+        "        e += 1\n" +
+        "        f += 1\n" +
+        "        g += 1\n" +
+        "        h += 1\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    let r = fail()\n" +
+        "    print(match r { Ok(v) => v, Err(m) => 0 })\n" +
+        "    return a + b + c + d + e + f + g + h\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(hot(10))\n" +
+        "}\n", 0)
+    probe_out("tryepilogue", "0\n916\n")
+    probe_err("tryepilogue", "")
+    pass("PASS native try epilogue restores callee-saved registers (proc_run)")
+    // Struct kinds must not collide with Option/Result
+    // kinds: 1301 structs put the last struct kind inside
+    // the old Option/Result range, where its fields
+    // summed wrong.
+    let mut kind_parts = split("", ",")
+    let mut kind_i = 0
+    while kind_i < 1301 {
+        push(kind_parts, "struct S" + str(kind_i)
+            + " { x: int, y: int }\n")
+        kind_i += 1
+    }
+    push(kind_parts, "fn main() {\n"
+        + "    let s = S1300(3, 3)\n"
+        + "    print(s.x + s.y)\n"
+        + "    let o: Option[int] = Some(4)\n"
+        + "    print(match o { Some(v) => v, None => 0 })\n"
+        + "}\n")
+    native_probe("kindcollision", join(kind_parts, ""), 0)
+    probe_out("kindcollision", "6\n4\n")
+    probe_err("kindcollision", "")
+    pass("PASS native struct kinds do not collide with Option/Result (proc_run)")
+    // is_symlink/file_mode/set_file_mode, the newest file
+    // builtins. The symlink fixture is made with the host
+    // ln, as the CLI output groups make theirs.
+    build_native_probe("linkprobe", "fn main() {\n" +
+        "    print(is_symlink(\"link-a\"))\n" +
+        "    print(is_symlink(\"link-b\"))\n" +
+        "    print(is_symlink(\"nope\"))\n" +
+        "    print(set_file_mode(\"link-a\", 384))\n" +
+        "    print(file_mode(\"link-a\"))\n" +
+        "    print(file_mode(\"nope\"))\n" +
+        "}\n")
+    let link_dir = make_probe_dir("linknative")
+    write_or_fail(link_dir + "/link-a", "x\n")
+    let link_rc = run_child(["ln", "-s", "link-a",
+        "link-b"], scratch + "/host.log",
+        scratch + "/host.log.err", link_dir, [], 0)
+    expect_rc("native linkprobe ln", 0, link_rc)
+    probe_run_dir("linkprobe",
+        scratch + "/linkprobe.bin", link_dir, 0)
+    probe_out("linkprobe", "0\n1\n0\n1\n384\n-1\n")
+    probe_err("linkprobe", "")
+    pass("PASS native is_symlink/file_mode/set_file_mode (proc_run)")
+    // The stat probes the guard uses are native builtins
+    // now, with the C backend's contract: follow
+    // symlinks, a missing path or broken symlink is
+    // false (or -1 for size), never a trap. The fifo and
+    // symlinks are host fixtures, as in the shell.
+    write_or_fail(scratch + "/statprobe.txt", "abcde")
+    if!mkdir_all(scratch + "/statprobe.dir") {
+        fail("FAIL cannot create scratch statprobe.dir")
+    }
+    let fifo_rc = run_child(["mkfifo", "statprobe.fifo"],
+        scratch + "/host.log", scratch + "/host.log.err",
+        scratch, [], 0)
+    expect_rc("native statprobe mkfifo", 0, fifo_rc)
+    let slink_rc = run_child(["ln", "-s",
+        "statprobe.txt", "statprobe.link"],
+        scratch + "/host.log", scratch + "/host.log.err",
+        scratch, [], 0)
+    expect_rc("native statprobe ln", 0, slink_rc)
+    let blink_rc = run_child(["ln", "-s",
+        "no-such-target", "statprobe.broken"],
+        scratch + "/host.log", scratch + "/host.log.err",
+        scratch, [], 0)
+    expect_rc("native statprobe ln broken", 0, blink_rc)
+    diff_probe("statprobe", "fn main() -> int {\n" +
+        "    print(file_exists(\"statprobe.txt\"))\n" +
+        "    print(is_file(\"statprobe.txt\"))\n" +
+        "    print(is_dir(\"statprobe.txt\"))\n" +
+        "    print(file_size(\"statprobe.txt\"))\n" +
+        "    print(file_exists(\"statprobe.dir\"))\n" +
+        "    print(is_dir(\"statprobe.dir\"))\n" +
+        "    print(is_file(\"statprobe.dir\"))\n" +
+        "    print(file_size(\"statprobe.dir\"))\n" +
+        "    print(file_exists(\"statprobe.fifo\"))\n" +
+        "    print(is_file(\"statprobe.fifo\"))\n" +
+        "    print(is_dir(\"statprobe.fifo\"))\n" +
+        "    print(file_size(\"statprobe.fifo\"))\n" +
+        "    print(file_exists(\"statprobe.link\"))\n" +
+        "    print(is_file(\"statprobe.link\"))\n" +
+        "    print(file_size(\"statprobe.link\"))\n" +
+        "    print(file_exists(\"statprobe.broken\"))\n" +
+        "    print(is_file(\"statprobe.broken\"))\n" +
+        "    print(file_size(\"statprobe.broken\"))\n" +
+        "    print(file_exists(\"statprobe.missing\"))\n" +
+        "    print(file_size(\"statprobe.missing\"))\n" +
+        "    return 0\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("statprobe", "1\n1\n0\n5\n1\n1\n0\n-1\n" +
+        "1\n0\n0\n-1\n1\n1\n5\n0\n0\n-1\n0\n-1\n")
+    probe_err("statprobe", "")
+    pass("PASS native stat probes against stage0 reference (proc_run)")
+}
+
 fn main() {
     if arg_count() > 4 {
         eprint("usage: native [repo-root] [seed] [scratch]")
@@ -3769,6 +4033,7 @@ fn main() {
     check_seed_reject_groups()
     check_moved_probe_groups()
     check_closed_pipe()
+    check_early_probe_groups()
     // Exact size, so a dropped case or group fails
     // here instead of shrinking the corpus. Bump when
     // adding cases.
@@ -3776,9 +4041,9 @@ fn main() {
         fail("FAIL seed_reject corpus size "
             + str(seed_reject_count) + " want 295")
     }
-    if pass_count != 47 {
+    if pass_count != 52 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 47")
+            + " want 52")
     }
     print("PASS tests/native.ache shadow checks")
 }
