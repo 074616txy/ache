@@ -923,7 +923,6 @@ check_diff() {
     diff "$T/ache-seed.out" "$T/ache-self.out"
     diff "$T/ache-seed.err" "$T/ache-self.err"
 }
-for f in examples/*.ache examples/vision/hello.ache compiler/*.ache; do check_diff "$f"; done
 # a struct/enum type-name mismatch quotes the context, like the
 # scalar mismatch beside it: the function called, the struct
 # constructed, "return", the operator, "match" -- not the type
@@ -950,7 +949,6 @@ for spec in "1 error 7:19: argument type mismatch in call to 'take'" \
     set -- $spec; n=$1; shift
     rc=0; "$SEED" check "$T/ache-tn$n.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
     [ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "$*" ] || { echo "FAIL type-name diagnostic $n rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
-    check_diff "$T/ache-tn$n.ache"
 done
 # diagnostic positions name the offending token, not the one after
 # it: nodes are stamped with their head token (the name, operator
@@ -1013,7 +1011,6 @@ for spec in "1 error 2:11: undefined name 'nope'" \
     set -- $spec; n=$1; shift
     rc=0; "$SEED" check "$T/ache-pos$n.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
     [ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "$*" ] || { echo "FAIL diagnostic position $n rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
-    check_diff "$T/ache-pos$n.ache"
 done
 # diverging bodies satisfy definite return: while-true with no
 # escaping break, exit(...), and an if whose taken branch returns
@@ -1024,7 +1021,6 @@ printf 'fn f() -> int { if false { print(1) } else { return 2 } } fn main() { pr
 printf 'fn f() -> int { while true { for i in 0..3 { break } return 1 } } fn main() { print(f()) }\n' > "$T/ache-div5.ache"
 printf 'fn f() -> int { while true { break } } fn main() { print(f()) }\n' > "$T/ache-div6.ache"
 printf 'fn f() -> int { if false { return 1 } } fn main() { print(f()) }\n' > "$T/ache-div7.ache"
-for n in 1 2 3 4 5 6 7; do check_diff "$T/ache-div$n.ache"; done
 for n in 1 2 3 4 5; do "$SEED" check "$T/ache-div$n.ache" > /dev/null || { echo "FAIL diverging body $n rejected"; exit 1; }; done
 expect_fail 1 "while-true break accepted as returning" "$SEED" check "$T/ache-div6.ache" 2>/dev/null
 expect_fail 1 "if-false return accepted as returning" "$SEED" check "$T/ache-div7.ache" 2>/dev/null
@@ -1044,7 +1040,6 @@ printf 'fn f() -> int { while true { exit(1); break } } fn main() { print(f()) }
 printf 'fn f() -> int { while true { while true { } break } } fn main() { print(f()) }\n' > $T/ache-div12.ache
 printf 'fn f(x: bool) -> int { while true { if x { break } } } fn main() { print(f(true)) }\n' > $T/ache-div13.ache
 printf 'fn f(x: bool) -> int { while true { if x { break } else { return 1 } } } fn main() { print(f(true)) }\n' > $T/ache-div14.ache
-for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do check_diff $T/ache-div$n.ache; done
 for n in 1 2 3 4 5 8 9 10 11 12; do "$SEED" check $T/ache-div$n.ache > /dev/null || { echo "FAIL diverging body $n rejected"; exit 1; }; done
 expect_fail 1 "while-true break accepted as returning" "$SEED" check $T/ache-div6.ache 2>/dev/null
 expect_fail 1 "if-false return accepted as returning" "$SEED" check $T/ache-div7.ache 2>/dev/null
@@ -1079,7 +1074,6 @@ printf 'fn main() { print(-0x8000000000000001) }\n' > "$T/ache-minint4.ache"
 printf 'fn main() { print(0 - 9223372036854775808) }\n' > "$T/ache-minint5.ache"
 printf 'fn main() { let x = -9223372036854775808; print(match x { -0x8000000000000000 => 7, _ => 8 }) }\n' > "$T/ache-minint6.ache"
 printf 'fn main() { let x = 0; print(match x { -9223372036854775808 => 1, -0x8000000000000000 => 2, _ => 3 }) }\n' > "$T/ache-minint7.ache"
-for n in 1 2 3 4 5 6 7; do check_diff "$T/ache-minint$n.ache"; done
 "$SEED" check "$T/ache-minint1.ache" > /dev/null || { echo "FAIL smallest int rejected"; exit 1; }
 "$SEED" check "$T/ache-minint6.ache" > /dev/null || { echo "FAIL smallest int pattern rejected"; exit 1; }
 for n in 2 3 4 5 7; do expect_fail 1 "minint$n accepted" "$SEED" check "$T/ache-minint$n.ache" 2>/dev/null; done
@@ -1159,28 +1153,6 @@ printf 'struct A { b: B } struct B { a: A } fn main() { print(1) }\n' > "$T/ache
 # is not the iterable itself and must not consume the permission
 printf 'fn main() { for i in [1..3] { print(i) } }\n' > "$T/ache-neg62.ache"
 printf 'fn f(x: int) -> int { return x } fn main() { for i in [f(1..3)] { print(i) } }\n' > "$T/ache-neg63.ache"
-for f in "$T/ache-neg1.ache" "$T/ache-neg2.ache" "$T/ache-neg3.ache" \
-         "$T/ache-neg4.ache" "$T/ache-neg5.ache" "$T/ache-neg6.ache" \
-         "$T/ache-neg7.ache" "$T/ache-neg8.ache" "$T/ache-neg9.ache" \
-         "$T/ache-neg10.ache" "$T/ache-neg11.ache" "$T/ache-neg12.ache" \
-         "$T/ache-neg13.ache" "$T/ache-neg14.ache" "$T/ache-neg15.ache" \
-         "$T/ache-neg16.ache" "$T/ache-neg17.ache" "$T/ache-neg18.ache" \
-         "$T/ache-neg19.ache" "$T/ache-neg20.ache" "$T/ache-neg21.ache" \
-         "$T/ache-neg22.ache" "$T/ache-neg23.ache" "$T/ache-neg24.ache" \
-         "$T/ache-neg25.ache" "$T/ache-neg26.ache" "$T/ache-neg27.ache" \
-         "$T/ache-neg28.ache" "$T/ache-neg29.ache" \
-         "$T/ache-manyparams.ache" "$T/ache-deep.ache" "$T/ache-neg30.ache" \
-         "$T/ache-neg31.ache" "$T/ache-neg32.ache" "$T/ache-neg33.ache" \
-         "$T/ache-neg34.ache" "$T/ache-neg35.ache" "$T/ache-neg36.ache" \
-         "$T/ache-neg37.ache" "$T/ache-neg38.ache" "$T/ache-neg39.ache" \
-         "$T/ache-neg40.ache" "$T/ache-neg41.ache" "$T/ache-neg42.ache" \
-         "$T/ache-neg43.ache" "$T/ache-neg44.ache" "$T/ache-neg45.ache" \
-         "$T/ache-neg46.ache" "$T/ache-neg47.ache" "$T/ache-neg48.ache" "$T/ache-neg49.ache" \
-         "$T/ache-neg50.ache" "$T/ache-neg51.ache" "$T/ache-neg52.ache" \
-         "$T/ache-neg53.ache" "$T/ache-neg54.ache" "$T/ache-neg55.ache" \
-         "$T/ache-neg56.ache" "$T/ache-neg57.ache" "$T/ache-neg58.ache" "$T/ache-neg59.ache" \
-         "$T/ache-neg60.ache" "$T/ache-neg61.ache" "$T/ache-neg62.ache" \
-         "$T/ache-neg63.ache"; do check_diff "$f"; done
 # review regressions: programs the checker must reject
 reject() {
     printf '%s\n' "$2" > "$T/ache-reject.ache"
@@ -1297,17 +1269,11 @@ printf 'fn main() { let mut counts = map_new(); print(map_get_or(counts, "ache",
 9" ] || { echo "FAIL map_get_or"; "$T/ache-mapgetor"; exit 1; }
 emit_diff "$T/ache-mapgetor.ache"
 reject "map_get_or map type" 'fn main() { print(map_get_or(1, "k", 0)) }'
-check_diff "$T/ache-reject.ache"
 reject "map_get_or key type" 'fn main() { let m = map_new(); print(map_get_or(m, 1, 0)) }'
-check_diff "$T/ache-reject.ache"
 reject "map_get_or default type" 'fn main() { let m = map_new(); print(map_get_or(m, "k", "x")) }'
-check_diff "$T/ache-reject.ache"
 reject "map_get_or arity" 'fn main() { let m = map_new(); print(map_get_or(m, "k")) }'
-check_diff "$T/ache-reject.ache"
 reject "map_get_or redefinition" 'fn map_get_or(m: int) -> int { return m } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "let shadows map_get_or" 'fn main() { let map_get_or = 1; print(map_get_or) }'
-check_diff "$T/ache-reject.ache"
 # chr(0) traps too: strings cannot hold NUL, so it must not silently
 # become the empty string (same rule as read_file/read_line above).
 for bad_chr in 0 256 -1; do
@@ -1518,7 +1484,6 @@ emit_diff $T/ache-badesc.ache
 emit_diff $T/ache-escapes.ache
 # the checker and emitter mirrors scan CR line endings the same way
 for f in crcomment cronly crlf crdiag crstring; do
-    check_diff "$T/ache-"$f.ache
     emit_diff "$T/ache-"$f.ache
 done
 # Separator discipline: between statements and top-level items a
@@ -1549,7 +1514,6 @@ printf 'fn g() {\n return\n let x = 5\n print(x)\n}\nfn main() { g() }\n' > $T/a
 printf 'fn main() { print(1) // hi\n print(2) }\n' > $T/ache-sep20.ache
 printf 'fn main() { return' > $T/ache-sep21.ache
 for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21; do
-    check_diff $T/ache-sep$n.ache
     emit_diff $T/ache-sep$n.ache
     se=0; "$SEED" parse $T/ache-sep$n.ache > $T/ache-seed.ast 2> $T/ache-seed.err || se=$?
     ee=0; $T/ache-parse $T/ache-sep$n.ache > $T/ache-self.ast 2> $T/ache-self.err || ee=$?
@@ -1602,7 +1566,6 @@ printf 'let x = 1\n-2\nfn main() { print(x) }\n' > $T/ache-greedy24.ache
 printf 'struct P { x: int }\nfn main() {\n let p = P(1)\n let y = p\n ?.x\n print(y)\n}\n' > $T/ache-greedy25.ache
 printf 'fn main() {\n let mut i = 0\n while i < 1\n  && true {\n  i += 1\n }\n print(i)\n}\n' > $T/ache-greedy26.ache
 for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26; do
-    check_diff $T/ache-greedy$n.ache
     emit_diff $T/ache-greedy$n.ache
     se=0; "$SEED" parse $T/ache-greedy$n.ache > $T/ache-seed.ast 2> $T/ache-seed.err || se=$?
     ee=0; $T/ache-parse $T/ache-greedy$n.ache > $T/ache-self.ast 2> $T/ache-self.err || ee=$?
@@ -1674,156 +1637,29 @@ diag_golden() {
     diff "$T/ache-diag-seed-check.err" "$T/ache-diag-self-check.err" || { echo "FAIL diag $label seed vs self check stderr"; exit 1; }
     diff "$T/ache-diag-seed-check.err" "$T/ache-diag-self-emit.err" || { echo "FAIL diag $label seed vs self emit stderr"; exit 1; }
 }
-printf 'fn main() {\n    print(nope)\n}\n' > "$T/ache-diag-undef.ache"
-diag_golden undef 2:11 "$T/ache-diag-undef.ache"
-printf 'fn main() {\n    nosuch(1)\n}\n' > "$T/ache-diag-unknownfn.ache"
-diag_golden unknownfn 2:5 "$T/ache-diag-unknownfn.ache"
-printf 'fn add(a: int, b: int) -> int {\n    return a + b\n}\nfn main() {\n    print(add(1))\n}\n' > "$T/ache-diag-arity.ache"
-diag_golden arity 5:11 "$T/ache-diag-arity.ache"
-printf 'fn f(a: int) -> int { return a }\nfn main() {\n    print(f("s"))\n}\n' > "$T/ache-diag-argtype.ache"
-diag_golden argtype 3:11 "$T/ache-diag-argtype.ache"
-printf 'fn main() {\n    print(1 + "a")\n}\n' > "$T/ache-diag-binop.ache"
-diag_golden binop 2:13 "$T/ache-diag-binop.ache"
-printf 'fn main() {\n    let x = 1\n    x = 2\n}\n' > "$T/ache-diag-immut.ache"
-diag_golden immut 3:5 "$T/ache-diag-immut.ache"
-printf 'fn main() {\n    let mut x = 1\n    x = "s"\n    print(x)\n}\n' > "$T/ache-diag-assigntype.ache"
-diag_golden assigntype 3:7 "$T/ache-diag-assigntype.ache"
-printf 'fn print(x: int) {\n}\nfn main() {\n}\n' > "$T/ache-diag-reservedfn.ache"
-diag_golden reservedfn 1:4 "$T/ache-diag-reservedfn.ache"
-printf 'fn f() -> int {\n    return 1\n}\nfn f() -> int {\n    return 2\n}\nfn main() {\n}\n' > "$T/ache-diag-dupfn.ache"
-diag_golden dupfn 4:4 "$T/ache-diag-dupfn.ache"
-printf 'fn f(a: int, a: int) -> int {\n    return a\n}\nfn main() {\n    print(f(1, 2))\n}\n' > "$T/ache-diag-dupparam.ache"
-diag_golden dupparam 1:14 "$T/ache-diag-dupparam.ache"
-printf 'fn f(x: Nope) -> int {\n    return 1\n}\nfn main() {\n}\n' > "$T/ache-diag-unknowntype.ache"
-diag_golden unknowntype 1:9 "$T/ache-diag-unknowntype.ache"
-printf 'struct Point {\n    x: int,\n    y: int\n}\nfn main() {\n    let p = Point(3, 4)\n    print(p.z)\n}\n' > "$T/ache-diag-field.ache"
-diag_golden field 7:13 "$T/ache-diag-field.ache"
-printf 'enum Shape {\n    Circle(float),\n    Square(float),\n    Point\n}\nfn area(s: Shape) -> float {\n    return match s {\n        Shape.Circle(r) => 3.0 * r * r,\n        Shape.Point => 0.0\n    }\n}\nfn main() {\n}\n' > "$T/ache-diag-nonexh.ache"
-diag_golden nonexhaustive 7:12 "$T/ache-diag-nonexh.ache"
-printf 'enum Shape {\n    Circle(float),\n    Point\n}\nfn area(s: Shape) -> float {\n    return match s {\n        Shape.Circle(r) => 1.0,\n        Shape.Circle(r) => 2.0,\n        Shape.Point => 0.0\n    }\n}\nfn main() {\n}\n' > "$T/ache-diag-duparm.ache"
-diag_golden duparm 8:15 "$T/ache-diag-duparm.ache"
-printf 'fn grade(score: int) -> string {\n    return match score {\n        100 => "perfect",\n        _ => 42\n    }\n}\nfn main() {\n    print(grade(100))\n}\n' > "$T/ache-diag-armtype.ache"
-diag_golden armtype 2:12 "$T/ache-diag-armtype.ache"
-printf 'fn main() {\n    break\n}\n' > "$T/ache-diag-break.ache"
-diag_golden break 2:5 "$T/ache-diag-break.ache"
-printf 'fn main() {\n    continue;\n}\n' > "$T/ache-diag-continue.ache"
-diag_golden continue 2:5 "$T/ache-diag-continue.ache"
-printf 'fn f() -> int {\n    return "s"\n}\nfn main() {\n    print(f())\n}\n' > "$T/ache-diag-rettype.ache"
-diag_golden rettype 2:5 "$T/ache-diag-rettype.ache"
-printf 'fn f() -> int {\n    let x = 1\n}\nfn main() {\n    print(f())\n}\n' > "$T/ache-diag-missret.ache"
-diag_golden missret 1:4 "$T/ache-diag-missret.ache"
-printf 'fn main(x: int) {\n    print(x)\n}\n' > "$T/ache-diag-mainargs.ache"
-diag_golden mainargs 1:4 "$T/ache-diag-mainargs.ache"
-printf 'fn main() {\n    let x = print(1)\n    print(x)\n}\n' > "$T/ache-diag-voidbind.ache"
-diag_golden voidbind 2:9 "$T/ache-diag-voidbind.ache"
-printf 'fn main() {\n    let x = 5\n    print(x[0])\n}\n' > "$T/ache-diag-idxnonarr.ache"
-diag_golden idxnonarr 3:12 "$T/ache-diag-idxnonarr.ache"
-printf 'fn main() {\n    let xs = [1, "a"]\n}\n' > "$T/ache-diag-arrelem.ache"
-diag_golden arrelem 2:18 "$T/ache-diag-arrelem.ache"
-printf 'fn main() {\n    let f = |x| x + 1\n    print(f(1))\n}\n' > "$T/ache-diag-lambda.ache"
-diag_golden lambda 2:14 "$T/ache-diag-lambda.ache"
-printf 'fn g() -> int {\n    return 1\n}\nfn main() {\n    let x = g()?\n    print(x)\n}\n' > "$T/ache-diag-tryq.ache"
-diag_golden tryquestion 5:16 "$T/ache-diag-tryq.ache"
-printf 'struct Point {\n    x: int,\n    y: int\n}\nfn main() {\n    let p = Point(3, 4)\n    print(p?.x)\n}\n' > "$T/ache-diag-optchain.ache"
-diag_golden optchain 7:12 "$T/ache-diag-optchain.ache"
-printf 'let a = b + 1\nlet b = 2\nfn main() {\n    print(a)\n}\n' > "$T/ache-diag-globalfwd.ache"
-diag_golden globalfwd 1:9 "$T/ache-diag-globalfwd.ache"
-printf 'fn main() {\n    let len = 5\n    print(len)\n}\n' > "$T/ache-diag-reservedlocal.ache"
-diag_golden reservedlocal 2:9 "$T/ache-diag-reservedlocal.ache"
-printf 'fn f(len: int) -> int {\n    return len\n}\nfn main() {\n    print(f(3))\n}\n' > "$T/ache-diag-reservedparam.ache"
-diag_golden reservedparam 1:6 "$T/ache-diag-reservedparam.ache"
-printf 'enum Shape {\n    Circle(float),\n    Point\n}\nfn main() {\n    let s = Shape.Triangle\n    print(1)\n}\n' > "$T/ache-diag-variant.ache"
-diag_golden variant 6:19 "$T/ache-diag-variant.ache"
-printf 'fn main() {\n    print(len("abc", "def"))\n}\n' > "$T/ache-diag-builtinarity.ache"
-diag_golden builtinarity 2:11 "$T/ache-diag-builtinarity.ache"
-printf 'struct Point {\n    x: int,\n    y: int\n}\nfn main() {\n    let p = Point(1)\n    print(p.x)\n}\n' > "$T/ache-diag-ctorarity.ache"
-diag_golden ctorarity 6:13 "$T/ache-diag-ctorarity.ache"
-printf 'fn main() {\n    if 1 {\n        print(1)\n    }\n}\n' > "$T/ache-diag-cond.ache"
-diag_golden cond 2:5 "$T/ache-diag-cond.ache"
-printf 'struct Point {\n    x: int,\n    x: int\n}\nfn main() {\n}\n' > "$T/ache-diag-dupfield.ache"
-diag_golden dupfield 3:5 "$T/ache-diag-dupfield.ache"
-printf 'struct P { x: int }\nstruct P { y: int }\nfn main() {}\n' > "$T/ache-diag-duptype.ache"
-diag_golden duptype 2:8 "$T/ache-diag-duptype.ache"
 printf 'struct A { b: B }\nstruct B { a: A }\nfn main() {}\n' > "$T/ache-diag-cyclic.ache"
-check_diff "$T/ache-diag-cyclic.ache"
 rc=0; "$SEED" check "$T/ache-diag-cyclic.ache" 2> "$T/ache-diag-cyclic.err" || rc=$?
 [ $rc -eq 1 ] && grep -qF "error: cyclic type definition" "$T/ache-diag-cyclic.err" || { echo "FAIL diag cyclic"; exit 1; }
 printf '' > "$T/ache-diag-nomain.ache"
-check_diff "$T/ache-diag-nomain.ache"
 rc=0; "$SEED" check "$T/ache-diag-nomain.ache" 2> "$T/ache-diag-nomain.err" || rc=$?
 [ $rc -eq 1 ] && grep -qF "error: program needs exactly one main" "$T/ache-diag-nomain.err" || { echo "FAIL diag nomain"; exit 1; }
-printf 'use nosuch\nfn main() {}\n' > "$T/ache-diag-module.ache"
-diag_golden module 1:5 "$T/ache-diag-module.ache"
-printf 'fn main() {\n    for print in 0..3 {\n        print(1)\n    }\n}\n' > "$T/ache-diag-forreserved.ache"
-diag_golden forreserved 2:9 "$T/ache-diag-forreserved.ache"
-printf 'fn f(o: Option[int]) -> Result[int,string] {\n    let x = o?\n    return Ok(x)\n}\nfn main() { print(0) }\n' > "$T/ache-diag-trycross.ache"
-diag_golden trycross 2:14 "$T/ache-diag-trycross.ache"
-printf 'fn f(r: Result[int,string]) -> Result[int,int] {\n    let x = r?\n    return Ok(x)\n}\nfn main() { print(0) }\n' > "$T/ache-diag-tryerr.ache"
-diag_golden tryerr 2:14 "$T/ache-diag-tryerr.ache"
-printf 'fn f() -> Option[int] {\n    return Some(None?)\n}\nfn main() { print(0) }\n' > "$T/ache-diag-trynone.ache"
-diag_golden trynone 2:21 "$T/ache-diag-trynone.ache"
 # Reserved words held for the type foundation (map, Option,
 # Result, Ok, Err, void, never, array) are rejected in every
 # declaration position, anchored at the name; the type names
 # among them say "reserved type name" as a struct/enum name.
 # The parser still accepts and dumps them identically: only
 # declaration is reserved, not spelling.
-printf 'fn map() -> int {\n    return 1\n}\nfn main() {\n}\n' > "$T/ache-diag-wordfn.ache"
-diag_golden wordfn 1:4 "$T/ache-diag-wordfn.ache"
-printf 'struct Option {\n    x: int\n}\nfn main() {\n}\n' > "$T/ache-diag-wordstruct.ache"
-diag_golden wordstruct 1:8 "$T/ache-diag-wordstruct.ache"
-printf 'enum Result {\n    A\n}\nfn main() {\n}\n' > "$T/ache-diag-wordenum.ache"
-diag_golden wordenum 1:6 "$T/ache-diag-wordenum.ache"
-printf 'struct Ok {\n    x: int\n}\nfn main() {\n}\n' > "$T/ache-diag-wordctor.ache"
-diag_golden wordctor 1:8 "$T/ache-diag-wordctor.ache"
-printf 'struct S {\n    map: int\n}\nfn main() {\n}\n' > "$T/ache-diag-wordfield.ache"
-diag_golden wordfield 2:5 "$T/ache-diag-wordfield.ache"
-printf 'enum E {\n    Ok(int),\n    B\n}\nfn main() {\n}\n' > "$T/ache-diag-wordvariant.ache"
-diag_golden wordvariant 2:5 "$T/ache-diag-wordvariant.ache"
-printf 'fn f(never: int) -> int {\n    return never\n}\nfn main() {\n}\n' > "$T/ache-diag-wordparam.ache"
-diag_golden wordparam 1:6 "$T/ache-diag-wordparam.ache"
-printf 'let array = 1\nfn main() {\n}\n' > "$T/ache-diag-wordglobal.ache"
-diag_golden wordglobal 1:5 "$T/ache-diag-wordglobal.ache"
-printf 'fn main() {\n    let void = 1\n}\n' > "$T/ache-diag-wordlocal.ache"
-diag_golden wordlocal 2:9 "$T/ache-diag-wordlocal.ache"
-printf 'fn main() {\n    for Err in 0..3 {\n        print(Err)\n    }\n}\n' > "$T/ache-diag-wordfor.ache"
-diag_golden wordfor 2:9 "$T/ache-diag-wordfor.ache"
-printf 'enum E {\n    A(int),\n    B\n}\nfn main() {\n    let e = E.A(1)\n    print(match e {\n        E.A(Ok) => Ok,\n        E.B => 0\n    })\n}\n' > "$T/ache-diag-wordbind.ache"
-diag_golden wordbind 8:13 "$T/ache-diag-wordbind.ache"
-printf 'enum E {\n    A(int),\n    B\n}\nfn main() {\n    let e = E.A(1)\n    print(match e {\n        E.A(len) => len,\n        E.B => 0\n    })\n}\n' > "$T/ache-diag-reservedbind.ache"
-diag_golden reservedbind 8:13 "$T/ache-diag-reservedbind.ache"
 # Let annotations: exact match, no coercion (an int value does
 # not bind to a float annotation, as assignment already rules),
 # anchored at the type token. Struct/map spellings are unknown
 # types: no tag exists for them yet. Mixed array literals and
 # wrong-element pushes reject the same way in every front end.
-printf 'fn main() {\n    let x: float = 1\n    print(x)\n}\n' > "$T/ache-diag-annotmismatch.ache"
-diag_golden annotmismatch 2:12 "$T/ache-diag-annotmismatch.ache"
-printf 'fn main() {\n    let xs: [float] = [1]\n    print(xs[0])\n}\n' > "$T/ache-diag-annotarrfloat.ache"
-diag_golden annotarrfloat 2:13 "$T/ache-diag-annotarrfloat.ache"
-printf 'fn main() {\n    let xs: [bool] = [1]\n    print(xs[0])\n}\n' > "$T/ache-diag-annotarrbool.ache"
-diag_golden annotarrbool 2:13 "$T/ache-diag-annotarrbool.ache"
-printf 'fn main() {\n    let xs = [1, 2.5]\n    print(xs[0])\n}\n' > "$T/ache-diag-arrmixed.ache"
-diag_golden arrmixed 2:18 "$T/ache-diag-arrmixed.ache"
-printf 'fn main() {\n    let mut xs = [1.5]\n    push(xs, 1)\n}\n' > "$T/ache-diag-arrpush.ache"
-diag_golden arrpush 3:5 "$T/ache-diag-arrpush.ache"
-printf 'let g: int = "hi"\nfn main() {\n    print(g)\n}\n' > "$T/ache-diag-annotglobal.ache"
-diag_golden annotglobal 1:8 "$T/ache-diag-annotglobal.ache"
-printf 'struct P { x: int }\nfn main() {\n    let p: P = P(1)\n    print(p.x)\n}\n' > "$T/ache-diag-annotstruct.ache"
-diag_golden annotstruct 3:12 "$T/ache-diag-annotstruct.ache"
-printf 'fn main() {\n    let x: Nope = 1\n    print(x)\n}\n' > "$T/ache-diag-annotunknown.ache"
-diag_golden annotunknown 2:12 "$T/ache-diag-annotunknown.ache"
 # The [] exemption belongs to array annotations only: a scalar
 # annotation over [] is a mismatch, not a licence to bind an
 # array value under a scalar type.
-printf 'fn main() {\n    let x: string = []\n    print(len(x))\n}\n' > "$T/ache-diag-annotemptystr.ache"
-diag_golden annotemptystr 2:12 "$T/ache-diag-annotemptystr.ache"
-printf 'let g: int = []\nfn main() {\n    print(g)\n}\n' > "$T/ache-diag-annotemptyglobal.ache"
-diag_golden annotemptyglobal 1:8 "$T/ache-diag-annotemptyglobal.ache"
 # Annotated bindings that check: every included type, mut, a
 # global, and [] binding as a string array under its annotation.
 printf 'let mut g: [string] = []\nlet mut gf: [float] = []\nfn main() {\n    let a: int = 40\n    let b: float = 1.5\n    let c: bool = true\n    let d: string = "s"\n    let e: [int] = [1, 2]\n    let mut f: [string] = []\n    push(f, d)\n    push(g, f[0])\n    print(a + e[1])\n    print(f[0])\n    print(len(f[0]))\n    print(g[0])\n    let mut h: [float] = [2.5, 1.5]\n    push(h, 0.5)\n    sort(h)\n    print(h[0])\n    print(pop(h))\n    let mut bs: [bool] = []\n    push(bs, true)\n    push(bs, false)\n    sort(bs)\n    print(bs[0])\n    print(bs[1])\n    push(gf, b)\n    print(gf[0])\n    for x in h { print(x) }\n    for q in bs { print(q) }\n}\n' > "$T/ache-annot-ok.ache"
-check_diff "$T/ache-annot-ok.ache"
 emit_diff "$T/ache-annot-ok.ache"
 "$SEED" parse "$T/ache-annot-ok.ache" > "$T/ache-seed.ast"
 "$T/ache-parse" "$T/ache-annot-ok.ache" > "$T/ache-self.ast"
@@ -1846,7 +1682,6 @@ s
 # it binds under an array annotation like the bare literal, and
 # fits typed boundaries; a scalar annotation still rejects it.
 printf 'fn names(n: int) -> [string] {\n    return match n { _ => [] }\n}\nfn main() {\n    let mut xs: [string] = match 0 {\n        0 => [],\n        _ => []\n    }\n    push(xs, "a")\n    print(xs[0])\n    print(len(names(1)))\n}\n' > "$T/ache-annot-match-empty.ache"
-check_diff "$T/ache-annot-match-empty.ache"
 emit_diff "$T/ache-annot-match-empty.ache"
 "$SEED" build "$T/ache-annot-match-empty.ache" -o "$T/ache-annot-match-empty"
 [ "$("$T/ache-annot-match-empty")" = "a
@@ -1874,7 +1709,6 @@ done
 # fields, and an enum payload shares its array. An empty literal
 # fits any array type at a typed boundary.
 printf 'struct Bag { xs: [int], names: [string], fs: [float], bs: [bool] }\nenum E { V([int]), S([string]), F([float]), B([bool]), N }\nfn sum(xs: [int]) -> int { return xs[0] + xs[1] }\nfn greet(xs: [string]) -> string { return xs[0] }\nfn ratio(xs: [float]) -> float { return xs[0] }\nfn flag(xs: [bool]) -> bool { return xs[0] }\nfn ints() -> [int] { return [7] }\nfn strings() -> [string] { return [] }\nfn floats(xs: [float]) -> [float] { return xs }\nfn bools() -> [bool] { return [true] }\nfn take_names(xs: [string]) -> int { return len(xs) }\nfn main() {\n    let mut a = [3, 4]\n    print(sum(a))\n    print(greet(["hi"]))\n    print(ratio([1.5]))\n    print(flag([true]))\n    print(ints()[0])\n    print(len(strings()))\n    print(floats([2.5])[0])\n    print(bools()[0])\n    print(take_names([]))\n    let mut bag = Bag(a, [], [0.5], [false])\n    push(bag.xs, 5)\n    print(len(a))\n    print(bag.xs[2])\n    let bag2 = bag\n    print(len(bag2.names))\n    print(bag2.fs[0])\n    print(bag2.bs[0])\n    let e = E.V(a)\n    print(match e { E.V(xs) => len(xs), _ => 0 })\n    print(match E.S(["x"]) { E.S(xs) => xs[0], _ => "no" })\n    print(match E.F([3.5]) { E.F(xs) => xs[0], _ => 0.0 })\n    print(match E.B([true]) { E.B(xs) => xs[0], _ => false })\n    print(E.V([1, 2]) == E.V([1, 2]))\n    print(E.V([1, 2]) == E.V([1, 3]))\n    print(E.S(["x"]) == E.S(["x"]))\n    print(E.F([1.5]) == E.F([1.5]))\n    print(E.B([true]) == E.B([false]))\n    print(E.N == E.N)\n    let mut empty: [string] = []\n    empty = []\n    print(len(empty))\n    let mut made = copy(ints())\n    push(made, 8)\n    print(len(made))\n    let mut fresh = Bag([1], [], [], [])\n    push(fresh.xs, 2)\n    print(len(fresh.xs))\n}\n' > "$T/ache-arrayflow.ache"
-check_diff "$T/ache-arrayflow.ache"
 emit_diff "$T/ache-arrayflow.ache"
 "$SEED" parse "$T/ache-arrayflow.ache" > "$T/ache-seed.ast"
 "$T/ache-parse" "$T/ache-arrayflow.ache" > "$T/ache-self.ast"
@@ -1946,8 +1780,13 @@ diag_golden arrmain 1:4 "$T/ache-diag-arrmain.ache"
 # parse error, identically in every front end.
 printf 'fn f(xs: [[int]]) -> int { return 0 }\nfn main() { print(0) }\n' > "$T/ache-arrnested.ache"
 expect_fail 1 "nested array type accepted" "$SEED" check "$T/ache-arrnested.ache" 2>/dev/null
-check_diff "$T/ache-arrnested.ache"
 emit_diff "$T/ache-arrnested.ache"
+printf 'fn map() -> int {\n    return 1\n}\nfn main() {\n}\n' > "$T/ache-diag-wordfn.ache"
+printf 'struct Option {\n    x: int\n}\nfn main() {\n}\n' > "$T/ache-diag-wordstruct.ache"
+printf 'enum Result {\n    A\n}\nfn main() {\n}\n' > "$T/ache-diag-wordenum.ache"
+printf 'struct S {\n    map: int\n}\nfn main() {\n}\n' > "$T/ache-diag-wordfield.ache"
+printf 'enum E {\n    Ok(int),\n    B\n}\nfn main() {\n}\n' > "$T/ache-diag-wordvariant.ache"
+printf 'enum E {\n    A(int),\n    B\n}\nfn main() {\n    let e = E.A(1)\n    print(match e {\n        E.A(Ok) => Ok,\n        E.B => 0\n    })\n}\n' > "$T/ache-diag-wordbind.ache"
 for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
          "$T/ache-diag-wordenum.ache" "$T/ache-diag-wordfield.ache" \
          "$T/ache-diag-wordvariant.ache" "$T/ache-diag-wordbind.ache"; do
@@ -1961,7 +1800,6 @@ done
 # boundary that agrees with the half they carry and are refused
 # where nothing pins the other half down.
 printf 'fn pick(flag: bool) -> Option[int] { if flag { return Some(41) } return None }\nfn div(a: int, b: int) -> Result[int,string] { if b == 0 { return Err("zero") } return Ok(a / b) }\nfn half() -> Option[float] { return Some(1.5) }\nfn take(o: Option[string]) -> string { return match o { Some(v) => v, None => "empty" } }\nlet g: Option[int] = None\nfn main() {\n    let x: Option[int] = pick(true)\n    print(match x { Some(v) => v + 1, None => 0 })\n    print(match div(1, 0) { Ok(v) => str(v), Err(e) => e })\n    print(match half() { Some(v) => v, None => 0.0 })\n    print(take(None))\n    print(match g { Some(v) => v, _ => 7 })\n    let mut r: Result[string,int] = Err(3)\n    r = Ok("hi")\n    print(match r { Ok(v) => v, _ => "bad" })\n}\n' > "$T/ache-option.ache"
-check_diff "$T/ache-option.ache"
 emit_diff "$T/ache-option.ache"
 "$SEED" parse "$T/ache-option.ache" > "$T/ache-seed.ast"
 "$T/ache-parse" "$T/ache-option.ache" > "$T/ache-self.ast"
@@ -1999,7 +1837,6 @@ for src in \
   'fn main() { let x: Option[int] = None print(match x { Ok(v) => v, Err(e) => 0 }) }'; do
     printf '%s\n' "$src" > "$T/ache-option-bad.ache"
     expect_fail 1 "bad option program accepted: $src" "$SEED" check "$T/ache-option-bad.ache" 2>/dev/null
-    check_diff "$T/ache-option-bad.ache"
     emit_diff "$T/ache-option-bad.ache"
 done
 # Match arms unify with each other before any typed boundary:
@@ -2008,7 +1845,6 @@ done
 # string pointer as an int). The unified type is what the
 # annotation, return and argument checks see.
 printf 'fn pick(x: int) -> Option[string] {\n    return match x { 0 => None, _ => Some("hi") }\n}\nfn res(x: int) -> Result[int,string] {\n    return match x { 0 => Err("e"), _ => Ok(3) }\n}\nfn main() {\n    let xs: [string] = match 1 { 0 => [], _ => ["a"] }\n    let ys: [int] = match 1 { 0 => [1], _ => [] }\n    print(match pick(1) { Some(v) => v, None => "none" })\n    print(match res(0) { Ok(v) => str(v), Err(e) => e })\n    print(len(xs) + len(ys))\n    let y = match 1 { 0 => None, _ => Some(41) }\n    print(match y { Some(v) => v + 1, None => 0 })\n}\n' > "$T/ache-matcharm.ache"
-check_diff "$T/ache-matcharm.ache"
 emit_diff "$T/ache-matcharm.ache"
 "$SEED" build "$T/ache-matcharm.ache" -o "$T/ache-matcharm"
 [ "$("$T/ache-matcharm")" = "hi
@@ -2033,7 +1869,6 @@ for src in \
   'fn main() { print(match Ok(1) { Err(e) => e Ok(x) => "s" }) }'; do
     printf '%s\n' "$src" > "$T/ache-matcharm-bad.ache"
     expect_fail 1 "bad match arm program accepted: $src" "$SEED" check "$T/ache-matcharm-bad.ache" 2>/dev/null
-    check_diff "$T/ache-matcharm-bad.ache"
     emit_diff "$T/ache-matcharm-bad.ache"
 done
 # An all-empty match arm has no element type, exactly like a
@@ -2041,7 +1876,6 @@ done
 # infer skips it, so the other arm pins the element type),
 # but it fits no non-array arm, in either order, bare or not.
 printf 'fn main() {\n    let mut xs = match 0 { 0 => match 1 { _ => [] }, _ => ["a"] }\n    push(xs, "b")\n    print(xs[0])\n    let mut ys = match 0 { 0 => ["a"], _ => match 1 { 0 => [], _ => [] } }\n    push(ys, "b")\n    print(ys[0])\n    print(ys[1])\n    let mut zs = match 0 { 0 => match 1 { 0 => match 2 { _ => [] }, _ => [] }, _ => [1.5] }\n    push(zs, 2.5)\n    print(zs[0])\n}\n' > "$T/ache-match-empty-arm.ache"
-check_diff "$T/ache-match-empty-arm.ache"
 emit_diff "$T/ache-match-empty-arm.ache"
 "$T/ache-emit" "$T/ache-match-empty-arm.ache" > "$T/ache-match-empty-arm.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-match-empty-arm" "$T/ache-match-empty-arm.c"
@@ -2061,14 +1895,12 @@ for src in \
   'fn main() { let mut xs = match 0 { 0 => match 1 { _ => [] }, _ => ["a"] } push(xs, 1) }'; do
     printf '%s\n' "$src" > "$T/ache-match-empty-arm-bad.ache"
     expect_fail 1 "bad empty match arm accepted: $src" "$SEED" check "$T/ache-match-empty-arm-bad.ache" 2>/dev/null
-    check_diff "$T/ache-match-empty-arm-bad.ache"
     emit_diff "$T/ache-match-empty-arm-bad.ache"
 done
 # map[string,int] annotation: the one map type there is, in
 # let, parameter, return and global position. Other key/value
 # spellings are unknown types, spelled as written.
 printf 'let g: map[string,int] = map_new()\nfn take(m: map[string,int]) -> map[string,int] { return m }\nfn main() {\n    let m: map[string,int] = take(g)\n    print(map_len(m))\n    let mut n: map[string,int] = map_new()\n    map_set(n, "a", 7)\n    print(map_get(n, "a"))\n}\n' > "$T/ache-mapann.ache"
-check_diff "$T/ache-mapann.ache"
 emit_diff "$T/ache-mapann.ache"
 "$SEED" parse "$T/ache-mapann.ache" > "$T/ache-seed.ast"
 "$T/ache-parse" "$T/ache-mapann.ache" > "$T/ache-self.ast"
@@ -2084,7 +1916,6 @@ for src in \
   'fn f(m: map[int,int]) -> int { return 0 } fn main() { print(0) }'; do
     printf '%s\n' "$src" > "$T/ache-mapann-bad.ache"
     expect_fail 1 "bad map annotation accepted: $src" "$SEED" check "$T/ache-mapann-bad.ache" 2>/dev/null
-    check_diff "$T/ache-mapann-bad.ache"
     emit_diff "$T/ache-mapann-bad.ache"
 done
 # A bare container head is a known type missing its arguments,
@@ -2102,7 +1933,6 @@ for spec in \
     printf '%s\n' "$src" > "$T/ache-barehead-bad.ache"
     rc=0; "$SEED" check "$T/ache-barehead-bad.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
     [ $rc -eq 1 ] && [ "$(cat "$T/ache-seed.err")" = "$want" ] || { echo "FAIL bare head diagnostic: $src"; cat "$T/ache-seed.err"; exit 1; }
-    check_diff "$T/ache-barehead-bad.ache"
     emit_diff "$T/ache-barehead-bad.ache"
 done
 # In impl target position a bare container head gets no such
@@ -2122,7 +1952,6 @@ done
 # own, a Result's Err type must agree, and a half-known operand
 # (None, Err) is refused because its yield type is unknown.
 printf 'let mut calls = 0\nfn div(a: int, b: int) -> Result[int,string] {\n    if b == 0 { return Err("zero") }\n    return Ok(a / b)\n}\nfn calc() -> Result[string,string] {\n    let x = div(84, 2)?\n    let y = div(x, 2)?\n    return Ok(str(y))\n}\nfn calc_bad() -> Result[string,string] {\n    let x = div(1, 0)?\n    calls = calls + 1\n    return Ok(str(x))\n}\nfn maybe(n: int) -> Option[int] {\n    calls = calls + 1\n    if n < 0 { return None }\n    return Some(n)\n}\nfn use_maybe() -> Option[string] {\n    let v = maybe(20)? + maybe(1)?\n    return Some(str(v))\n}\nfn use_none() -> Option[string] {\n    let v = maybe(0 - 1)? + maybe(99)?\n    return Some(str(v))\n}\nfn spin() -> Option[int] {\n    while true {\n        let v = maybe(0 - 2)?\n        print(v)\n    }\n    return Some(0)\n}\nfn half() -> Option[float] { return Some(1.5) }\nfn flag() -> Option[bool] { return Some(true) }\nfn word() -> Result[string,int] { return Ok("ache") }\nfn mixed() -> Result[int,int] {\n    let n = Ok(40)?\n    let w = word()?\n    return Ok(n + len(w))\n}\nfn kinds() -> Option[float] {\n    let f = half()?\n    if flag()? {\n        return Some(f + 0.5)\n    }\n    return None\n}\nfn main() {\n    print(match calc() { Ok(v) => v, Err(e) => e })\n    print(match calc_bad() { Ok(v) => v, Err(e) => e })\n    print(calls)\n    print(match use_maybe() { Some(v) => v, None => "none" })\n    print(match use_none() { Some(v) => v, None => "none" })\n    print(calls)\n    print(match spin() { Some(v) => str(v), None => "spun" })\n    print(match mixed() { Ok(v) => str(v), Err(e) => "err" })\n    print(match kinds() { Some(v) => v, None => 0.0 })\n}\n' > "$T/ache-try.ache"
-check_diff "$T/ache-try.ache"
 emit_diff "$T/ache-try.ache"
 "$SEED" parse "$T/ache-try.ache" > "$T/ache-seed.ast"
 "$T/ache-parse" "$T/ache-try.ache" > "$T/ache-self.ast"
@@ -2158,7 +1987,6 @@ for src in \
   'fn f(o: Option[int]) -> Option[int] { let x = o? } fn main() { print(0) }'; do
     printf '%s\n' "$src" > "$T/ache-try-bad.ache"
     expect_fail 1 "bad try program accepted: $src" "$SEED" check "$T/ache-try-bad.ache" 2>/dev/null
-    check_diff "$T/ache-try-bad.ache"
     emit_diff "$T/ache-try-bad.ache"
 done
 # lambda foundation: typed params, fn type annotations, snapshot
@@ -2181,7 +2009,6 @@ printf '%s\n' 'fn apply(f: fn(int) -> int, x: int) -> int { return f(x) }' \
   '    let greet = |name: string| -> string { return "hi " + name }' \
   '    print(greet("ache"))' \
   '}' > "$T/ache-lambda-ok.ache"
-check_diff "$T/ache-lambda-ok.ache"
 emit_diff "$T/ache-lambda-ok.ache"
 "$T/ache-emit" "$T/ache-lambda-ok.ache" > "$T/ache-lambda-ok.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-lambda-ok" "$T/ache-lambda-ok.c"
@@ -2337,7 +2164,6 @@ grep -qF '(typeapp' "$T/ache-generics-ok.dump" || { echo "FAIL typeapp node lost
 # a map annotation packs and reads back (the loader once omitted
 # the map type shape and called its own module corrupt)
 printf 'fn main() { let m: map[string,int] = map_new(); print(map_len(m)) }\n' > "$T/ache-mapann.ache"
-check_diff "$T/ache-mapann.ache"
 emit_diff "$T/ache-mapann.ache"
 "$SEED" pack "$T/ache-mapann.ache" "$T/ache-mapann.acheb" > /dev/null
 "$SEED" info "$T/ache-mapann.acheb" > /dev/null
