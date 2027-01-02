@@ -1,0 +1,52 @@
+enum Signal {
+    Click(int),
+    Key(int),
+    Idle
+}
+
+fn grade(score: int) -> string {
+    return match score {
+        100 => "perfect",
+        _ if score >= 90 => "high",
+        0 | 1 => "low",
+        _ if score < 0 => "negative",
+        _ => "middle"
+    }
+}
+
+fn weight(s: Signal) -> int {
+    return match s {
+        Signal.Click(n) | Signal.Key(n) if n > 10 => n * 2,
+        Signal.Click(0) | Signal.Key(0) => 0,
+        Signal.Click(n) | Signal.Key(n) => n,
+        Signal.Idle => 0
+    }
+}
+
+fn describe(o: Option[int]) -> string {
+    return match o {
+        Some(0) => "zero",
+        Some(n) if n >= 10 => "big",
+        Some(1 | 2) => "small",
+        Some(_) => "some",
+        None => "none"
+    }
+}
+
+fn main() {
+    print(grade(100))
+    print(grade(95))
+    print(grade(1))
+    print(grade(-3))
+    print(grade(55))
+    print(weight(Signal.Click(20)))
+    print(weight(Signal.Key(20)))
+    print(weight(Signal.Key(0)))
+    print(weight(Signal.Key(3)))
+    print(weight(Signal.Idle))
+    print(describe(Some(0)))
+    print(describe(Some(12)))
+    print(describe(Some(2)))
+    print(describe(Some(5)))
+    print(describe(None))
+}

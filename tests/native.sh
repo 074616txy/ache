@@ -785,7 +785,7 @@ for op in lex parse; do
     for f in lex.ache parse.ache check.ache emit.ache elf.ache native.ache \
              arrays.ache enums.ache fib.ache globals.ache hello.ache \
              io.ache lambdas.ache maps.ache match.ache strings.ache structs.ache types.ache generics.ache \
-             traits.ache vision-hello.ache; do
+             traits.ache patterns.ache vision-hello.ache; do
         "$tmp/seed" "$op" "$f" >"$tmp/reference.out"
         timeout 30 env -i PATH=/none "./$op.bin" "$f" >"$tmp/actual.out"
         cmp "$tmp/reference.out" "$tmp/actual.out"
@@ -7249,6 +7249,20 @@ declaration impl|impl Area for Point { fn area(self: Point) -> int { return self
 generic function show|fn show[T: Area](v: T) -> int { return v.area() } trait Area { fn area(self: Self) -> int } struct Point { x: int } impl Area for Point { fn area(self: Point) -> int { return self.x } } fn main() -> int { return show(Point(1)) }
 EOF
 echo "PASS native traits rejections"
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >patbad.ache
+    "$tmp/seed" check patbad.ache >/dev/null
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build patbad.ache -o patbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e patbad.unsupported && ! -s "$tmp/out" ]]
+    grep -q "^native subset: expression match" "$tmp/err"
+done <<'EOF'
+guard|fn main() -> int { return match 1 { 1 if true => 1, _ => 0 } }
+or|fn main() -> int { return match 1 { 1 | 2 => 1, _ => 0 } }
+nested|fn main() -> int { return match Some(1) { Some(0) => 0, Some(_) => 1, None => 2 } }
+EOF
+echo "PASS native patterns rejections"
 cat >intmin.ache <<'EOF'
 fn main() -> int {
     print(-9223372036854775808)
