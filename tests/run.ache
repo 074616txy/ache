@@ -610,6 +610,28 @@ fn expect_child(label: string, argv: [string],
         out_path + ".err", workdir))
 }
 
+// Hand-corrupted module: info and dump must both refuse
+// it with rc 1, empty stdout, and the pinned stderr
+// needle, exactly as the shell loader groups asserted.
+fn corrupt_expect(name: string, bytes: [int],
+    needle: string) {
+    let path = scratch_path("ache-" + name + ".acheb")
+    if!write_bytes(path, bytes) {
+        fail("FAIL write corrupt " + name)
+    }
+    for cmd in ["info", "dump"] {
+        let log = name + "-" + cmd + ".log"
+        expect_seed(name + " " + cmd, [cmd, path], log, 1)
+        expect_empty(name + " " + cmd + " stdout",
+            scratch_path(log))
+        let err = read_file(scratch_path(log + ".err"))
+        if!contains(err, needle) {
+            fail("FAIL " + name + " " + cmd
+                + " stderr: " + err)
+        }
+    }
+}
+
 // Build examples/<name>.ache with the seed, run it in
 // workdir, and compare stdout against its golden.
 fn check_example(name: string, workdir: string) {
@@ -1106,6 +1128,67 @@ fn check_std_alias() {
         fail("FAIL std alias write out of order")
     }
     pass("PASS standard stream aliases keep program order")
+}
+
+// Loader name classes, migrated from tests/run.sh: name
+// text validation is per kind class, so a text first seen
+// as a reference (ident Option, ident len) must not vouch
+// for the same text in a declaration position (fn Option,
+// tparam len), and lambda parameters bind like fn
+// parameters (no builtin name, no duplicate). Blob lengths
+// pin against truncation: 95/86/92/96 bytes.
+fn check_loader_name_classes() {
+    corrupt_expect("cachefn", [
+        137, 65, 67, 72, 69, 13, 10, 26, 5, 0, 3, 2,
+        15, 181, 137, 7, 146, 1, 42, 227, 155, 187, 35, 3,
+        9, 13, 129, 109, 120, 3, 1, 97, 6, 79, 112, 116,
+        105, 111, 110, 4, 109, 97, 105, 110, 0, 0, 1, 1,
+        0, 3, 5, 0, 1, 1, 1, 1, 18, 0, 1, 1,
+        2, 0, 2, 0, 1, 1, 2, 1, 4, 0, 1, 1,
+        0, 0, 2, 0, 1, 1, 3, 1, 4, 0, 1, 1,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7],
+        "bad node text (fn)")
+    corrupt_expect("cachetparam", [
+        137, 65, 67, 72, 69, 13, 10, 26, 5, 0, 3, 2,
+        12, 240, 148, 181, 205, 1, 36, 105, 98, 17, 239, 3,
+        9, 155, 177, 106, 15, 3, 1, 97, 3, 108, 101, 110,
+        4, 109, 97, 105, 110, 0, 0, 1, 1, 0, 2, 5,
+        0, 1, 1, 1, 1, 18, 0, 1, 1, 2, 0, 2,
+        0, 1, 1, 3, 2, 32, 0, 1, 1, 2, 0, 4,
+        0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 6],
+        "bad node text (tparam)")
+    corrupt_expect("lambdalen", [
+        137, 65, 67, 72, 69, 13, 10, 26, 5, 0, 3, 2,
+        12, 77, 238, 104, 251, 1, 42, 251, 119, 152, 180, 3,
+        9, 13, 129, 109, 120, 3, 4, 109, 97, 105, 110, 1,
+        102, 3, 108, 101, 110, 0, 0, 1, 1, 0, 1, 2,
+        0, 1, 1, 1, 1, 4, 0, 1, 1, 0, 1, 5,
+        0, 1, 1, 2, 1, 17, 0, 1, 1, 0, 2, 3,
+        0, 1, 1, 3, 0, 18, 0, 1, 1, 3, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 7],
+        "reserved builtin name")
+    corrupt_expect("lambdadup", [
+        137, 65, 67, 72, 69, 13, 10, 26, 5, 0, 3, 2,
+        10, 68, 255, 164, 137, 1, 48, 235, 55, 212, 163, 3,
+        9, 156, 156, 210, 232, 3, 4, 109, 97, 105, 110, 1,
+        102, 1, 120, 0, 0, 1, 1, 0, 1, 2, 0, 1,
+        1, 1, 1, 4, 0, 1, 1, 0, 1, 5, 0, 1,
+        1, 2, 1, 17, 0, 1, 1, 0, 3, 3, 0, 1,
+        1, 3, 0, 3, 0, 1, 1, 3, 0, 18, 0, 1,
+        1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8],
+        "duplicate parameter")
+    let src = write_scratch("ache-nameclassok.ache",
+        "enum len { print }\n"
+        + "struct P { len: int }\n"
+        + "fn main() { let f = |x: int| x + 1; "
+        + "print(f(P(2).len)) }\n")
+    let pack = scratch_path("ache-nameclassok.acheb")
+    expect_seed("pack nameclassok", ["pack", src, pack],
+        "nameclassok-pack.log", 0)
+    expect_seed("info nameclassok", ["info", pack],
+        "nameclassok-info.log", 0)
+    pass("PASS loader name classes")
 }
 
 fn check_pack_roundtrip() {
@@ -6987,6 +7070,7 @@ fn check_proc_corpus() {
     check_fmt_fixtures()
     check_fmt_corpus()
     check_std_alias()
+    check_loader_name_classes()
     check_pack_roundtrip()
     check_pack_meta()
     check_mid_fs_path()
@@ -7047,9 +7131,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 58 {
+    if pass_count != 59 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 58")
+            + " want 59")
     }
     print("PASS tests/run.ache shadow checks")
 }
