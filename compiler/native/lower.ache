@@ -4534,6 +4534,26 @@ fn loop_native(i: int) {
 // [bool] fail because lower has no float or bool array kind yet.
 // An empty array literal takes the annotation's array kind,
 // matching the checker.
+fn expr_empty_array_native(expr: int) -> bool {
+    if nkind[expr] == "array" {
+        return nchild[expr] < 0
+    }
+    if nkind[expr] != "match" {
+        return false
+    }
+    let mut arm = nnext[nchild[expr]]
+    if arm < 0 {
+        return false
+    }
+    while arm >= 0 {
+        if !expr_empty_array_native(nnext[nchild[arm]]) {
+            return false
+        }
+        arm = nnext[arm]
+    }
+    return true
+}
+
 fn check_annotation_native(let_node: int, init_kind: int) -> int {
     let annot = nnext[nchild[let_node]]
     if annot < 0 {
@@ -4566,7 +4586,7 @@ fn check_annotation_native(let_node: int, init_kind: int) -> int {
         fail_native("type " + spelling)
     }
     let init = nchild[let_node]
-    if (want == 3 || want == 4) && nkind[init] == "array" && nchild[init] < 0 {
+    if (want == 3 || want == 4) && expr_empty_array_native(init) {
         return want
     }
     if init_kind != want {
