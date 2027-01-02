@@ -2520,7 +2520,9 @@ diff "$T/ache-seed.ast" "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-patterns.dump"
 grep -qF '(orpat' "$T/ache-patterns.dump" || { echo "FAIL orpat node lost in pack"; exit 1; }
 printf '%s\n' \
-  'let mut log = "" fn mark(s: string, ok: bool) -> bool { log = log + s; return ok } fn main() { print(match Some(2) { Some(v) if mark("A", false) => 1, Some(v) if mark("B", v == 2) => 2, None if mark("C", true) => 3, _ => 4 }); print(log) }' \
+  'let mut log = ""' \
+  'fn mark(s: string, ok: bool) -> bool { log = log + s; return ok }' \
+  'fn main() { print(match Some(2) { Some(v) if mark("A", false) => 1, Some(v) if mark("B", v == 2) => 2, None if mark("C", true) => 3, _ => 4 }); print(log) }' \
   > "$T/ache-patterns-ok.ache"
 check_diff "$T/ache-patterns-ok.ache"
 emit_diff "$T/ache-patterns-ok.ache"
