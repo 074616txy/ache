@@ -7129,14 +7129,20 @@ fn check_call(idx: int) {
             if owner != "" && fld_find(owner, ntext[f]) > 0 {
                 check_die("cannot call non-function field", ntext[f])
             }
-            if owner != "" {
-                check_die("unknown method in '" + owner + "':", ntext[f])
+            // Name the receiver type for every receiver, not
+            // only named ones: operand_ty_name spells scalars,
+            // arrays and maps the way the neighbouring field
+            // report does. It must not feed owner above, which
+            // drives the method and field lookups.
+            let shown = operand_ty_name(base, infer(base))
+            if shown != "?" {
+                check_die("unknown method in '" + shown + "':", ntext[f])
             }
             check_die("unknown method", ntext[f])
         }
         let fi = fn_find(synth)
         if fi == 0 {
-            check_die("unknown method", ntext[f])
+            check_die("unknown method in '" + owner + "':", ntext[f])
         }
         arena_check_callee(synth, f)
         if fn_arity_tab[fi] != nargs + 1 {
@@ -8401,7 +8407,7 @@ fn check_expr_inner(idx: int) {
                     check_die("variant hidden by the local variable named",
                               ntext[base])
                 }
-                check_die("struct has no field", ntext[idx])
+                check_die("struct has no field '" + ntext[idx] + "' in", owner)
             }
         }
         return

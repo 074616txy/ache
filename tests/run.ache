@@ -2478,7 +2478,7 @@ fn check_diff_positions() {
         "error 2:9: reserved builtin name 'print'",
         "error 2:9: cannot bind a void value to 'v'",
         "error 2:5: if condition must be bool in 'if'",
-        "error 6:1: struct has no field 'nosuch'",
+        "error 6:1: struct has no field 'nosuch' in 'P'",
         "error 2:3: undefined name 'nosuchfn'",
         "error 3:9: wrong argument count for 'f'",
         "error 5:1: for needs a range or array in 'for'",

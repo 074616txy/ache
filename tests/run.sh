@@ -1010,7 +1010,7 @@ for spec in "1 error 2:11: undefined name 'nope'" \
             "4 error 2:9: reserved builtin name 'print'" \
             "5 error 2:9: cannot bind a void value to 'v'" \
             "6 error 2:5: if condition must be bool in 'if'" \
-            "7 error 6:1: struct has no field 'nosuch'" \
+            "7 error 6:1: struct has no field 'nosuch' in 'P'" \
             "8 error 2:3: undefined name 'nosuchfn'" \
             "9 error 3:9: wrong argument count for 'f'" \
             "10 error 5:1: for needs a range or array in 'for'" \
@@ -2052,7 +2052,10 @@ for spec in \
   "cannot call non-function field 'n'|struct S { n: int } fn main() { let s = S(3); print(s.n(1)) }" \
   "argument type mismatch in call to 'f'|struct S { f: fn(int) -> int } fn main() { let s = S(|x: int| -> int { return x }); print(s.f(\"hi\")) }" \
   "wrong argument count for 'f'|struct S { f: fn(int) -> int } fn main() { let s = S(|x: int| -> int { return x }); print(s.f(1, 2)) }" \
-  "unknown method in 'S': 'nope'|struct S { f: fn(int) -> int } fn main() { let s = S(|x: int| -> int { return x }); print(s.nope(1)) }"; do
+  "unknown method in 'S': 'nope'|struct S { f: fn(int) -> int } fn main() { let s = S(|x: int| -> int { return x }); print(s.nope(1)) }" \
+  "unknown method in 'string': 'nope'|fn main() { let s = \"hi\"; print(s.nope()) }" \
+  "unknown method in '[int]': 'nope'|fn main() { let xs = [1, 2]; print(xs.nope()) }" \
+  "unknown method in 'map[string,int]': 'nope'|fn main() { let m = map_new(); print(m.nope()) }"; do
     printf '%s\n' "${spec#*|}" > "$T/ache-fnfield-bad.ache"
     expect_fail 1 "bad fn field call accepted: $spec" "$T/ache-check" "$T/ache-fnfield-bad.ache" 2> "$T/ache-fnfield-bad.err"
     grep -qF "${spec%%|*}" "$T/ache-fnfield-bad.err" \
@@ -5247,7 +5250,7 @@ printf 'struct A { f: A2, x: int }\nstruct A2 { x: int }\nstruct B { f: B2, y: i
 "$SEED" check "$T/ache-typename-shadow.ache" > /dev/null
 printf 'struct A { f: A2, x: int }\nstruct A2 { x: int }\nstruct B { f: B2, y: int }\nstruct B2 { y: int }\nfn main() { let v = A(A2(1), 2); print(v.f.x); if true { let v = B(B2(3), 4); print(v.f.x) } }\n' > "$T/ache-typename-shadow-bad.ache"
 expect_fail 1 "typename shadow bad" "$SEED" check "$T/ache-typename-shadow-bad.ache" 2> "$T/ache-typename-shadow-bad.err"
-grep -q "struct has no field 'x'" "$T/ache-typename-shadow-bad.err" || { echo "FAIL typename shadow bad diagnostic"; cat "$T/ache-typename-shadow-bad.err"; exit 1; }
+grep -qF "struct has no field 'x' in 'B2'" "$T/ache-typename-shadow-bad.err" || { echo "FAIL typename shadow bad diagnostic"; cat "$T/ache-typename-shadow-bad.err"; exit 1; }
 # global-initializer reachability is summarized per function, not
 # re-walked per global: 2000 globals each calling the head of a
 # 600-deep chain is quadratic without the summaries (every
