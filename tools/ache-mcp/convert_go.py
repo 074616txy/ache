@@ -1907,11 +1907,13 @@ class Converter:
                 self.diag(line, "unknown-type",
                           "unknown struct type %s" % name)
             return name
+        if boundary == "param" and ty in ("[]int", "[]string"):
+            return "[%s]" % ty[2:]
         if boundary:
             self.diag(line, "container-boundary",
                       "%s cannot cross a function boundary in "
-                      "Ache yet; keep slices/maps inside one "
-                      "function" % ty)
+                      "this converter; only read-only "
+                      "[]int/[]string parameters do" % ty)
         self.diag(line, "unsupported-type",
                   "type %s is not converted here" % ty)
 
@@ -2067,7 +2069,7 @@ class Converter:
         sig = []
         env = [dict(self.globals), {}]
         for pname, pty in params:
-            at = self.ache_type(pty, d["line"], boundary=True)
+            at = self.ache_type(pty, d["line"], boundary="param")
             sig.append("%s: %s" % (self.ache_name(pname), at))
             env[1][pname] = pty
         ret = d["ret"]
@@ -2082,6 +2084,81 @@ class Converter:
         # body assigns to.
         assigned = set()
         self._collect_assigned(d["body"], assigned)
+        slice_params = {p for p, t in params
+                        if t in ("[]int", "[]string")}
+        if slice_params:
+            def walk(x):
+                if isinstance(x, list):
+                    for y in x: walk(y)
+                    return
+                if not isinstance(x, dict):
+                    return
+                k = x.get("kind")
+                line = x.get("line", d["line"])
+                def base_name(node):
+                    while isinstance(node, dict) and node.get(
+                            "kind") in ("selector", "index"):
+                        node = node["expr"]
+                    return node.get("name") if isinstance(
+                        node, dict) and node.get(
+                        "kind") == "ident" else None
+                if k in ("assign", "compound", "incdec"):
+                    lhss = x.get("lhs") or []
+                    if isinstance(lhss, dict): lhss = [lhss]
+                    for lhs in lhss:
+                        if base_name(lhs) in slice_params:
+                            self.diag(line, "container-boundary",
+                                      "slice parameter %r is "
+                                      "read-only; Go mutation "
+                                      "would be visible to the "
+                                      "caller" % base_name(lhs))
+                    # alias binding ys = xs / ys := xs
+                    for rhs in x.get("rhs") or []:
+                        if isinstance(rhs, dict) and rhs.get(
+                                "kind") == "ident" and rhs.get(
+                                "name") in slice_params:
+                            self.diag(line, "container-boundary",
+                                      "aliasing read-only slice "
+                                      "parameter %r is not "
+                                      "converted" % rhs["name"])
+                if k == "shortdecl":
+                    for rhs in x.get("rhs") or []:
+                        if isinstance(rhs, dict) and rhs.get(
+                                "kind") == "ident" and rhs.get(
+                                "name") in slice_params:
+                            self.diag(line, "container-boundary",
+                                      "aliasing read-only slice "
+                                      "parameter %r is not "
+                                      "converted" % rhs["name"])
+                if k == "call":
+                    f = x.get("func") or {}
+                    fname = f.get("name")
+                    if fname in ("append", "copy", "clear") and \
+                            x.get("args") and isinstance(
+                            x["args"][0], dict) and x["args"][0].get(
+                            "kind") == "ident" and x["args"][0].get(
+                            "name") in slice_params:
+                        self.diag(line, "container-boundary",
+                                  "%s on read-only slice "
+                                  "parameter %r is not converted"
+                                  % (fname, x["args"][0]["name"]))
+                    if f.get("kind") == "selector" and \
+                            (f.get("expr") or {}).get("name") == "sort" \
+                            and x.get("args") and isinstance(
+                            x["args"][0], dict) and x["args"][0].get(
+                            "name") in slice_params:
+                        self.diag(line, "container-boundary",
+                                  "sorting read-only slice "
+                                  "parameter is not converted")
+                if k == "return":
+                    for rhs in x.get("values") or x.get("rhs") or []:
+                        if isinstance(rhs, dict) and rhs.get(
+                                "name") in slice_params:
+                            self.diag(line, "container-boundary",
+                                      "returning a slice parameter "
+                                      "is not converted")
+                for v in x.values(): walk(v)
+            walk(d["body"])
         body_lines = []
         if fname == "main" and not receiver:
             body_lines += ["    %s()" % n for n in self.inits]
