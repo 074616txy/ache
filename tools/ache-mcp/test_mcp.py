@@ -519,6 +519,226 @@ def main():
             (want_code, want_line, r)
     print("PASS c refusal diagnostics")
 
+    # C adversarial differential cases: each of these silently
+    # mistranslated (or crashed the converter) before the
+    # alias/hoist/double-eval/pointer-equality/high-byte/
+    # unsigned-64/buffer/designator/macro/struct audit.
+    c_adv = [
+        ("macro-redefine",
+         "#include <stdio.h>\n#define X 1\n"
+         "int main(void) { printf(\"%d \", X);\n"
+         "#define X 2\n"
+         "printf(\"%d\\n\", X); return 0; }\n", "1 2\n"),
+        ("macro-nested-undef",
+         "#include <stdio.h>\n#define A B\n#define B 3\n"
+         "#undef B\n#define B 4\n"
+         "int main(void) { printf(\"%d\\n\", A); "
+         "return 0; }\n", "4\n"),
+        ("high-byte-string",
+         "#include <stdio.h>\n#include <string.h>\n"
+         "int main(void) { const char *s = \"\\xff\" "
+         "\"\\x80\" \"A\"; printf(\"%zu %d %d\\n\", "
+         "strlen(s), s[0], s[1]); return 0; }\n",
+         "3 -1 -128\n"),
+        ("printf-c-nul",
+         "#include <stdio.h>\n"
+         "int main(void) { int r = printf(\"a%cb\\n\", 0); "
+         "printf(\"r=%d\\n\", r); return 0; }\n",
+         "a\x00b\nr=4\n"),
+        ("printf-lu-negative",
+         "#include <stdio.h>\n"
+         "int main(void) { long x = -1; "
+         "printf(\"%lu %lx\\n\", x, x); return 0; }\n",
+         "18446744073709551615 ffffffffffffffff\n"),
+        ("designator-size",
+         "#include <stdio.h>\n"
+         "int main(void) { int a[] = {[2] = 5, 6, [0] = 1}; "
+         "printf(\"%zu %d %d %d %d\\n\", "
+         "sizeof(a) / sizeof(a[0]), a[0], a[1], a[2], a[3]); "
+         "return 0; }\n", "4 1 0 5 6\n"),
+        ("switch-unsigned-case",
+         "#include <stdio.h>\n"
+         "int main(void) { unsigned u = 4294967295u; "
+         "switch (u) { case -1: printf(\"neg\\n\"); break; "
+         "default: printf(\"def\\n\"); } return 0; }\n",
+         "neg\n"),
+        ("printf-star-negative",
+         "#include <stdio.h>\n"
+         "int main(void) { printf(\"[%*d] %.*f\\n\", -5, 3, "
+         "-1, 1.5); return 0; }\n", "[3    ] 1.500000\n"),
+        ("enum-overflow",
+         "#include <stdio.h>\n"
+         "enum E { A = 2147483647, B };\n"
+         "int main(void) { printf(\"%d\\n\", B); "
+         "return 0; }\n", "-2147483648\n"),
+        ("sizeof-struct",
+         "#include <stdio.h>\n"
+         "struct S { char c; int x; };\n"
+         "int main(void) { printf(\"%zu\\n\", "
+         "sizeof(struct S)); return 0; }\n", "8\n"),
+        ("buffer-nul-and-append",
+         "#include <stdio.h>\n#include <string.h>\n"
+         "int main(void) { char buf[8] = \"hello\"; "
+         "buf[2] = 0; printf(\"%s %zu\\n\", buf, "
+         "strlen(buf)); char b2[8] = \"hi\"; b2[2] = 33; "
+         "printf(\"%s\\n\", b2); return 0; }\n",
+         "he 2\nhi!\n"),
+        ("snprintf-zero",
+         "#include <stdio.h>\n#include <string.h>\n"
+         "int main(void) { char buf[8] = \"hi\"; "
+         "int r = snprintf(buf, 0, \"bye\"); "
+         "printf(\"%s %d\\n\", buf, r); return 0; }\n",
+         "hi 3\n"),
+        ("alias-after-mutate",
+         "#include <stdio.h>\n#include <string.h>\n"
+         "int main(void) { char buf[16] = \"hi\"; "
+         "buf[0] = 88; char *p = buf; printf(\"%s\\n\", p); "
+         "return 0; }\n", "Xi\n"),
+        ("loop-cond-pure-helpers",
+         "#include <stdio.h>\n#include <string.h>\n"
+         "#include <ctype.h>\n#include <stdlib.h>\n"
+         "int main(void) { const char *s = \"123a\"; "
+         "int i = 0; while (isdigit(s[i])) i++; "
+         "int x = -3; int c = 0; "
+         "while (abs(x) > 0) { c++; x++; } "
+         "printf(\"%d %d\\n\", i, c); return 0; }\n",
+         "3 3\n"),
+        ("double-eval-strchr-plus",
+         "#include <stdio.h>\n#include <string.h>\n"
+         "int calls = 0;\n"
+         "const char *get(void) { calls++; return \"hello\"; }\n"
+         "int main(void) { const char *p = strchr(get(), 101); "
+         "const char *q = get() + 1; "
+         "printf(\"%s %s %d\\n\", p, q, calls); "
+         "return 0; }\n", "ello ello 2\n"),
+        ("name-collisions",
+         "#include <stdio.h>\n"
+         "struct S { int len; int len_v; };\n"
+         "int main(void) { int len = 1; int len_v = 2; "
+         "len = 10; struct S s; s.len = 3; s.len_v = 4; "
+         "printf(\"%d %d %d %d\\n\", len, len_v, s.len, "
+         "s.len_v); return 0; }\n", "10 2 3 4\n"),
+        ("forward-struct",
+         "#include <stdio.h>\n"
+         "struct S; struct S { int x; };\n"
+         "int main(void) { struct S s; s.x = 7; "
+         "printf(\"%d\\n\", s.x); return 0; }\n", "7\n"),
+        ("field-buffer-write",
+         "#include <stdio.h>\n#include <string.h>\n"
+         "struct S { char buf[16]; };\n"
+         "int main(void) { struct S s; strcpy(s.buf, \"hi\"); "
+         "s.buf[0] = 88; printf(\"%s\\n\", s.buf); "
+         "return 0; }\n", "Xi\n"),
+        ("toupper-eof",
+         "#include <stdio.h>\n#include <ctype.h>\n"
+         "int main(void) { printf(\"%d %d\\n\", toupper(-1), "
+         "tolower(-1)); return 0; }\n", "-1 -1\n"),
+    ]
+    for name, src, want_out in c_adv:
+        conv = tool("convert_library",
+                    {"language": "c", "code": src, "name": name})
+        assert conv["ok"], (name, conv)
+        assert conv["check"]["ok"], (name, conv)
+        ran = tool("run_ache", {"code": conv["ache_code"]})
+        assert ran["rc"] == 0 and ran["stdout"] == want_out, \
+            (name, ran)
+        diff = tool("differential_test",
+                    {"language": "c", "code": src})
+        assert diff["identical"], (name, diff)
+    print("PASS c adversarial differential")
+
+    # C adversarial refusals: alias staleness, hoist escapes,
+    # pointer equality, smuggled unsigned-64/long-double,
+    # trailing buffer bytes, struct shadowing, and friends
+    # must refuse with a diagnostic, never emit wrong code.
+    c_adv_bad = [
+        ("#include <stdio.h>\n#include <string.h>\n"
+         "int main(void) {\n"
+         "    char buf[16] = \"hi\";\n"
+         "    char *p = buf;\n"
+         "    buf[0] = 88;\n"
+         "    printf(\"%s\\n\", p); return 0; }\n",
+         "alias-stale", 5),
+        ("#include <stdio.h>\n"
+         "int main(void) { int i = 0; "
+         "while (putchar(65 + i) < 100) i++; return 0; }\n",
+         "unsupported", 2),
+        ("#include <stdio.h>\n"
+         "int main(void) { int x = 0; int y = 0; "
+         "int r = x && (1 + (y = 5)); "
+         "printf(\"%d %d\\n\", r, y); return 0; }\n",
+         "unsupported", 2),
+        ("#include <stdio.h>\n"
+         "int main(void) { int r = 0 ? putchar(65) : 66; "
+         "printf(\"%d\\n\", r); return 0; }\n",
+         "unsupported", 2),
+        ("#include <stdio.h>\n#include <string.h>\n"
+         "int main(void) { char a[4] = \"hi\"; "
+         "char b[4] = \"hi\"; printf(\"%d\\n\", a == b); "
+         "return 0; }\n", "unsupported", 3),
+        ("#include <stdio.h>\n"
+         "int main(void) { unsigned char buf[4] = {200, 0}; "
+         "printf(\"%d\\n\", buf[0]); return 0; }\n",
+         "unsupported-type", 2),
+        ("#include <stdio.h>\n#include <string.h>\n"
+         "int main(void) { size_t n = 0; n = n - 1; "
+         "printf(\"%d\\n\", n > 0); return 0; }\n",
+         "unsupported-type", 3),
+        ("#include <stdio.h>\n"
+         "int main(void) { printf(\"%d\\n\", 0ul - 1 > 0); "
+         "return 0; }\n", "unsupported-type", 2),
+        ("#include <stdio.h>\n"
+         "int main(void) { long double x = 1.5L; "
+         "printf(\"%f\\n\", (double)x); return 0; }\n",
+         "unsupported-type", 2),
+        ("#include <stdio.h>\n"
+         "int main(void) { char buf[8] = "
+         "{'h', 'i', 0, 'x'}; printf(\"%s\\n\", buf); "
+         "return 0; }\n", "unsupported", 2),
+        ("#include <stdio.h>\n"
+         "int f(void) { static int x = 1 ? 10 : 20; "
+         "return x; }\n"
+         "int main(void) { printf(\"%d\\n\", f()); "
+         "return 0; }\n", "unsupported", 2),
+        ("#include <stdio.h>\n"
+         "struct S { int x; };\n"
+         "int main(void) { struct S s = {1, 2}; "
+         "printf(\"%d\\n\", s.x); return 0; }\n",
+         "unsupported", 3),
+        ("#include <stdio.h>\n"
+         "struct S { int x; };\n"
+         "int main(void) { { struct S { double y; }; "
+         "struct S b; b.y = 2.5; printf(\"%f\\n\", b.y); } "
+         "return 0; }\n", "syntax", 3),
+        ("#include <stdio.h>\n"
+         "int f(int x);\n"
+         "int main(void) { printf(\"%d\\n\", f(1)); "
+         "return 0; }\n", "unknown-call", 3),
+        ("#include <stdio.h>\n"
+         "int f(void) { }\n"
+         "int main(void) { printf(\"%d\\n\", f()); "
+         "return 0; }\n", "unsupported", 2),
+        ("#include <stdio.h>\n"
+         "int main(void) { printf(\"%s\\n\", NULL); "
+         "return 0; }\n", "unsupported", 2),
+        ("#include <stdio.h>\n#include <string.h>\n"
+         "int main(void) { char buf[8]; "
+         "sprintf(buf, \"a%cb\", 0); printf(\"%s\\n\", buf); "
+         "return 0; }\n", "unsupported", 3),
+        ("#include <stdio.h>\n"
+         "int main(void) { printf(\"%d\\n\", X); "
+         "return 0; }\n#define X 3\n", "unknown-name", 2),
+    ]
+    for code, want_code, want_line in c_adv_bad:
+        r = tool("convert_library",
+                 {"language": "c", "code": code})
+        assert not r["ok"], r
+        assert any(d["code"] == want_code
+                   and d["line"] == want_line
+                   for d in r["diagnostics"]), \
+            (want_code, want_line, r)
+    print("PASS c adversarial refusal diagnostics")
+
     # refusal is a clean diagnostic, not wrong code
     bad = tool("convert_library", {"language": "python", "code":
                "import os\n\ndef f(x):\n    return x + 1\n"})

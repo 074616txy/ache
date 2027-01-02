@@ -8,7 +8,8 @@ Contract: convert what is provably equivalent, refuse the rest with
 per-line diagnostics. Never emit silently-wrong code.
 
 Pinned target profile: LP64 (char 8 signed, short 16, int 32,
-long/long long/size_t 64), IEEE double. Narrow integer types are
+long/long long 64; unsigned 64-bit, including size_t, is
+refused), IEEE double. Narrow integer types are
 carried in the converter and normalized to their C width after
 every operation, so ``int`` overflow wraps at 32 bits exactly like
 the differential runtime compiled with ``cc -std=c11 -O2 -fwrapv``.
@@ -48,7 +49,8 @@ RESERVED = {
     "index_of_from", "ends_with", "starts_with", "env_get",
     "env_has", "read_line", "read_stdin", "sort_strings",
 }
-RESERVED |= {"map_remove", "is_upper", "is_lower", "is_hex_digit", "map_get_or", "to_int", "to_float", "parse_int_or", "parse_float_or", "round", "trunc", "strip_prefix", "strip_suffix", "split_once", "rsplit_once", "trim_start", "trim_end", "lines", "env_set", "env_unset", "cwd", "chdir", "pid", "make_executable", "now_ms", "monotonic_ms", "sleep_ms", "gcd", "lcm", "clamp", "signum", "pow_int", "capitalize", "is_alnum", "list_dir", "path_join", "path_dir", "path_base", "path_ext", "path_stem", "file_exists", "is_dir", "is_file", "file_size", "file_readable", "mkdir", "mkdir_all", "remove_file", "rename_file", "copy_file", "map_values", "read_bytes", "remove_dir", "map", "Option", "Result", "Ok", "Err", "void", "never", "array"}
+RESERVED |= {"map_remove", "is_upper", "is_lower", "is_hex_digit", "map_get_or", "to_int", "to_float", "parse_int_or", "parse_float_or", "round", "trunc", "strip_prefix", "strip_suffix", "split_once", "rsplit_once", "trim_start", "trim_end", "lines", "env_set", "env_unset", "cwd", "chdir", "pid", "make_executable", "now_ms", "monotonic_ms", "sleep_ms", "gcd", "lcm", "clamp", "signum", "pow_int", "capitalize", "is_alnum", "list_dir", "path_join", "path_dir", "path_base", "path_ext", "path_stem", "file_exists", "is_dir", "is_file", "file_size", "file_readable", "mkdir", "mkdir_all", "remove_file", "rename_file", "copy_file", "map_values", "read_bytes", "remove_dir", "map", "Option", "Result", "Ok", "Err", "void", "never", "array",
+    "int", "float", "bool", "string"}
 INCLUDES = {
     "stdio.h", "stdlib.h", "string.h", "math.h", "stdbool.h",
     "stdint.h", "stddef.h", "limits.h", "ctype.h", "assert.h",
@@ -94,22 +96,72 @@ class Refuse(Exception):
     pass
 
 
-def ache_str(s):
-    out = []
+def _is_byte_marker(ch):
+    # Escape-decoded bytes >= 0x80 are carried as lone surrogates
+    # U+DC80..U+DCFF so they are not confused with a source
+    # character whose UTF-8 encoding is two bytes.
+    return 0xDC80 <= ord(ch) <= 0xDCFF
+
+
+def byte_len(s):
+    n = 0
     for ch in s:
-        if ch == '"':
-            out.append('\\"')
-        elif ch == "\\":
-            out.append("\\\\")
-        elif ch == "\n":
-            out.append("\\n")
-        elif ch == "\t":
-            out.append("\\t")
-        elif ch == "\r":
-            out.append("\\r")
+        if _is_byte_marker(ch):
+            n += 1
         else:
-            out.append(ch)
-    return '"' + "".join(out) + '"'
+            n += len(ch.encode("utf-8", "surrogatepass"))
+    return n
+
+
+def ache_str(s):
+    """Ache expression for a C string value. Plain text stays a
+    literal; bytes that a literal cannot spell (control bytes,
+    escape-decoded high bytes) become from_bytes([...]) segments
+    joined with +. NUL never reaches here (refused earlier)."""
+    parts = []
+    out = []
+    raw = []
+
+    def flush_text():
+        if out:
+            parts.append('"' + "".join(out) + '"')
+            out.clear()
+
+    def flush_raw():
+        if raw:
+            parts.append("from_bytes([%s])"
+                         % ", ".join(str(b) for b in raw))
+            raw.clear()
+
+    for ch in s:
+        if _is_byte_marker(ch):
+            flush_text()
+            raw.append(ord(ch) - 0xDC00)
+        elif ord(ch) < 0x20 and ch not in "\n\t\r" \
+                or ord(ch) == 0x7F:
+            flush_text()
+            raw.append(ord(ch))
+        else:
+            flush_raw()
+            if ch == '"':
+                out.append('\\"')
+            elif ch == "\\":
+                out.append("\\\\")
+            elif ch == "\n":
+                out.append("\\n")
+            elif ch == "\t":
+                out.append("\\t")
+            elif ch == "\r":
+                out.append("\\r")
+            else:
+                out.append(ch)
+    flush_text()
+    flush_raw()
+    if not parts:
+        return '""'
+    if len(parts) == 1:
+        return parts[0]
+    return "(" + " + ".join(parts) + ")"
 
 
 class Tok:
@@ -150,21 +202,54 @@ def _decode_escape(src, i, line, diags):
         if j == i + 1:
             diags.append(Diag(line, "syntax", "bad \\x escape"))
             return "?", i + 1
-        return chr(int(src[i + 1:j], 16) & 0xFF), j
+        v = int(src[i + 1:j], 16) & 0xFF
+        return (chr(0xDC00 + v) if v >= 0x80 else chr(v)), j
     if e in "01234567":
         j = i
         while j < len(src) and j < i + 3 and src[j] in "01234567":
             j += 1
-        return chr(int(src[i:j], 8) & 0xFF), j
+        v = int(src[i:j], 8) & 0xFF
+        return (chr(0xDC00 + v) if v >= 0x80 else chr(v)), j
+    if e in ("u", "U"):
+        ndig = 4 if e == "u" else 8
+        digits = src[i + 1:i + 1 + ndig]
+        if len(digits) == ndig and all(
+                c in "0123456789abcdefABCDEF" for c in digits):
+            v = int(digits, 16)
+            if v > 0x10FFFF or 0xD800 <= v <= 0xDFFF:
+                diags.append(Diag(line, "syntax",
+                                  "bad universal character name"))
+                return "?", i + 1 + ndig
+            return chr(v), i + 1 + ndig
+        diags.append(Diag(line, "syntax",
+                          "bad universal character name"))
+        return "?", i + 1
     diags.append(Diag(line, "syntax",
                       "unknown escape \\%s" % e))
     return e, i + 1
 
 
-def tokenize(src, diags):
+def _expand_macro(name, macros, line, hidden):
+    out = []
+    for bt in macros[name]:
+        if bt.kind == "id" and bt.val in macros \
+                and bt.val not in hidden:
+            out.extend(_expand_macro(bt.val, macros, line,
+                                     hidden | {bt.val}))
+        else:
+            out.append(Tok(bt.kind, bt.val, line))
+    return out
+
+
+def tokenize(src, diags, expand=True):
     """Returns (tokens, includes, macros). Preprocessor lines are
-    consumed here; object-like #define bodies are kept as token
-    lists for expansion in the parser's token stream."""
+    consumed here and object-like macros expand in place, at the
+    point of use: a use before its #define stays an identifier
+    (and is refused downstream as undeclared), a redefinition
+    only affects later uses, and a macro body is rescanned with
+    the macros in force at the use, with self-reference hidden
+    exactly like C's blue paint. Macro bodies themselves are
+    tokenized with expand=False."""
     toks = []
     includes = []
     macros = {}
@@ -196,12 +281,28 @@ def tokenize(src, diags):
             i = j + 2
             continue
         if c == "#" and line_start:
-            j = src.find("\n", i)
-            if j < 0:
-                j = n
-            directive = src[i + 1:j].strip()
+            j = i
+            parts = []
+            while True:
+                k = src.find("\n", j)
+                if k < 0:
+                    k = n
+                seg = src[j:k]
+                if seg.endswith("\\") and k < n:
+                    parts.append(seg[:-1])
+                    line += 1
+                    j = k + 1
+                    continue
+                parts.append(seg)
+                j = k
+                break
+            directive = "".join(parts)[1:].strip()
             _preproc(directive, line, diags, includes, macros)
             i = j
+            continue
+        if c == "\\" and i + 1 < n and src[i + 1] == "\n":
+            line += 1
+            i += 2
             continue
         line_start = False
         if c == '"':
@@ -213,7 +314,11 @@ def tokenize(src, diags):
                     diags.append(Diag(start, "syntax",
                                       "unterminated string literal"))
                     break
-                if src[i] == "\\":
+                if src[i] == "\\" and i + 1 < n \
+                        and src[i + 1] == "\n":
+                    line += 1
+                    i += 2
+                elif src[i] == "\\":
                     text, i = _decode_escape(src, i + 1, line, diags)
                     out.append(text)
                 else:
@@ -233,7 +338,10 @@ def tokenize(src, diags):
             i += 1
             if i < n and src[i] == "\\":
                 text, i = _decode_escape(src, i + 1, line, diags)
-                val = ord(text[0]) if text else 0
+                if text and _is_byte_marker(text[0]):
+                    val = ord(text[0]) - 0xDC00
+                else:
+                    val = ord(text[0]) if text else 0
             elif i < n:
                 val = ord(src[i])
                 i += 1
@@ -290,11 +398,18 @@ def tokenize(src, diags):
                             (src[i:j - len(suffix)], suffix), start))
             i = j
             continue
-        if c.isalpha() or c == "_":
+        if c == "_" or (c.isascii() and c.isalpha()):
             j = i
-            while j < n and (src[j].isalnum() or src[j] == "_"):
+            while j < n and (src[j] == "_"
+                             or (src[j].isascii()
+                                 and src[j].isalnum())):
                 j += 1
-            toks.append(Tok("id", src[i:j], line))
+            name = src[i:j]
+            if expand and name in macros:
+                toks.extend(_expand_macro(name, macros, line,
+                                          {name}))
+            else:
+                toks.append(Tok("id", name, line))
             i = j
             continue
         matched = False
@@ -341,12 +456,20 @@ def _preproc(directive, line, diags, includes, macros):
                 "a function" % name))
             return
         sub_diags = []
-        body_toks, _, _ = tokenize(body, sub_diags)
+        body_toks, _, _ = tokenize(body, sub_diags, expand=False)
+        for d in sub_diags:
+            diags.append(Diag(line, d.code, d.message))
         macros[name] = [t for t in body_toks if t.kind != "eof"]
         for t in macros[name]:
             t.line = line
+    elif word == "undef":
+        m = re.match(r"([A-Za-z_]\w*)", rest)
+        if m:
+            macros.pop(m.group(1), None)
+        else:
+            diags.append(Diag(line, "syntax", "bad #undef"))
     elif word in ("ifdef", "ifndef", "if", "elif", "else", "endif",
-                  "undef", "pragma", "error"):
+                  "pragma", "error"):
         diags.append(Diag(
             line, "unsupported",
             "#%s is not converted; resolve the configuration "
@@ -357,16 +480,8 @@ def _preproc(directive, line, diags, includes, macros):
 
 
 def expand_macros(toks, macros):
-    if not macros:
-        return toks
-    out = []
-    for t in toks:
-        if t.kind == "id" and t.val in macros:
-            for bt in macros[t.val]:
-                out.append(Tok(bt.kind, bt.val, t.line))
-        else:
-            out.append(t)
-    return out
+    # Expansion happens in tokenize, at the point of use.
+    return toks
 
 
 def node(kind, line, **kw):
@@ -523,9 +638,25 @@ class Parser:
     def _words_to_type(self, words, line):
         if not words:
             self.fail(line, "syntax", "expected a type")
+        if "size_t" in words:
+            self.fail(line, "unsupported-type",
+                      "size_t is unsigned 64-bit and is not "
+                      "converted; hold strlen/sizeof results "
+                      "in a long")
         unsigned = "unsigned" in words
         core = [w for w in words
                 if w not in ("signed", "unsigned")]
+        if len(set(words)) != len(words) and \
+                words.count("long") != 2:
+            self.fail(line, "syntax",
+                      "duplicate type specifier in %s"
+                      % " ".join(words))
+        if unsigned and core not in (
+                [], ["char"], ["short"], ["short", "int"],
+                ["int"], ["long"], ["long", "int"],
+                ["long", "long"], ["long", "long", "int"]):
+            self.fail(line, "syntax",
+                      "bad type %s" % " ".join(words))
         table = {
             ("void",): "void", ("bool",): "bool",
             ("_Bool",): "bool", ("double",): "double",
@@ -537,7 +668,7 @@ class Parser:
             ("long",): "i64s", ("long", "int"): "i64s",
             ("long", "long"): "i64s",
             ("long", "long", "int"): "i64s",
-            ("size_t",): "i64s", ("ssize_t",): "i64s",
+            ("ssize_t",): "i64s",
             ("ptrdiff_t",): "i64s", ("int64_t",): "i64s",
             ("int32_t",): "i32s", ("int16_t",): "i16s",
             ("int8_t",): "i8s", ("uint32_t",): "i32u",
@@ -582,9 +713,12 @@ class Parser:
         or ('func', params) or None."""
         line = self.peek().line
         ptr = 0
+        ptr_const = False
         while self.accept("*"):
             ptr += 1
             while self.at_id("const") or self.at_id("restrict"):
+                if self.at_id("const"):
+                    ptr_const = True
                 self.next()
         name = None
         if self.at("("):
@@ -616,7 +750,7 @@ class Parser:
         elif self.at("("):
             suffix = ("func", self.parse_params())
         return {"name": name, "ptr": ptr, "suffix": suffix,
-                "line": line}
+                "ptr_const": ptr_const, "line": line}
 
     def parse_params(self):
         self.expect("(")
@@ -762,6 +896,22 @@ class Parser:
                 and t.val not in self.typedef_names:
             return False
         i = self.pos + 1
+        if self.toks[i].val in ("struct", "enum", "union"):
+            i += 1
+            if i < len(self.toks) \
+                    and self.toks[i].kind == "id":
+                i += 1
+            if i < len(self.toks) and self.toks[i].val == "{":
+                depth = 0
+                while i < len(self.toks):
+                    if self.toks[i].val == "{":
+                        depth += 1
+                    elif self.toks[i].val == "}":
+                        depth -= 1
+                        if depth == 0:
+                            i += 1
+                            break
+                    i += 1
         while i < len(self.toks) and self.toks[i].kind == "id" \
                 and (self.toks[i].val in TYPE_WORDS
                      or self.toks[i].val in self.typedef_names):
@@ -1127,6 +1277,37 @@ HELPERS = {
         "}",
         "",
     ],
+    "c_setbyte": [
+        "fn c_setbyte(s: string, i: int, v: int, cap: int)"
+        " -> string {",
+        "    if i < 0 || (cap > 0 && i >= cap) {",
+        "        eprint(\"c: char buffer index out of range\")",
+        "        exit(1)",
+        "    }",
+        "    if i > len(s) {",
+        "        eprint(\"c: write past the terminating NUL is"
+        " not converted\")",
+        "        exit(1)",
+        "    }",
+        "    let b = v & 255",
+        "    if b == 0 { return slice(s, 0, i) }",
+        "    if i == len(s) { return s + chr(b) }",
+        "    return slice(s, 0, i) + chr(b)"
+        " + slice(s, i + 1, len(s))",
+        "}",
+        "fn c_checkcap(s: string, cap: int) -> string {",
+        "    if cap > 0 && len(s) >= cap {",
+        "        eprint(\"c: char buffer overflow\")",
+        "        exit(1)",
+        "    }",
+        "    return s",
+        "}",
+        "fn c_strfrom(s: string, i: int) -> string {",
+        "    if i < 0 { return \"\" }",
+        "    return slice(s, i, len(s))",
+        "}",
+        "",
+    ],
     "c_strcmp": [
         "fn c_strcmp(a: string, b: string) -> int {",
         "    let mut i = 0",
@@ -1254,16 +1435,19 @@ HELPERS = {
         "fn c_fmt_uint(v: int, width: int, prec: int, "
         "flags: int, base: int, up: bool) -> string {",
         "    let mut digits = \"\"",
-        "    let mut x = v",
-        "    if x == 0 { digits = \"0\" }",
-        "    while x > 0 {",
-        "        let d = x % base",
+        "    let mut hi = (v >> 32) & 4294967295",
+        "    let mut lo = v & 4294967295",
+        "    if v == 0 { digits = \"0\" }",
+        "    while hi > 0 || lo > 0 {",
+        "        let cur = (hi % base) * 4294967296 + lo",
+        "        let d = cur % base",
+        "        lo = cur / base",
+        "        hi = hi / base",
         "        let mut ch = \"\"",
         "        if d < 10 { ch = chr(48 + d) }",
         "        if d >= 10 && up { ch = chr(55 + d) }",
         "        if d >= 10 && !up { ch = chr(87 + d) }",
         "        digits = ch + digits",
-        "        x = x / base",
         "    }",
         "    let mut prefix = \"\"",
         "    if (flags & 16) != 0 && base == 16 && v != 0 {",
@@ -1617,6 +1801,40 @@ class Converter:
         self.cur_params = set()
         self.has_main = False
         self.static_locals = []
+        # Ache name allocation: C namespaces (struct tag vs
+        # ordinary identifier, field vs variable) collapse in
+        # Ache, and reserved-name mangling (len -> len_v) can
+        # collide with a real len_v. Allocate every emitted
+        # name through ache_name so distinct C names that share
+        # an Ache namespace never share an Ache name.
+        self._names = {}       # (kind, scope, c name) -> ache
+        self._used_names = {
+            "main", "c_write", "c_ewrite", "c_bool", "c_b2i",
+            "c_s8", "c_s16", "c_s32", "c_u8", "c_u16", "c_u32",
+            "c_div", "c_rem", "c_div32", "c_shl", "c_shr",
+            "c_f2i", "c_byte", "c_ubyte", "c_setbyte",
+            "c_checkcap", "c_strfrom", "c_strcmp", "c_atoi",
+            "c_atof", "c_pad", "c_fmt_int", "c_fmt_uint",
+            "c_fmt_str", "c_fmt_chr", "c_digits", "c_round_sig",
+            "c_strip_frac", "c_fixed_body", "c_sci_body",
+            "c_fmt_float",
+        }
+        self._used_fields = {}  # struct c name -> set of ache
+        # Hoist guard: while >0, emitting a hoisted statement
+        # would escape a conditional/repeated context (right of
+        # &&/||, ternary branch, loop condition, constant
+        # initializer) and run at the wrong time. Refuse instead.
+        self.no_hoist = 0
+        self.no_hoist_ctx = []  # (line, message)
+        # Alias tracking: (buffer identity, seq, line, func,
+        # in_loop) for escapes and mutations of char buffers.
+        self.alias_escapes = []
+        self.buffer_mutations = []
+        self.event_seq = 0
+        self.loop_depth = 0
+        self._enum_defs = set()   # id(items) already seen
+        self._enum_tags = set()
+        self._struct_defs = set()  # id(fields) already seen
 
     def diag(self, line, code, message):
         self.diags.append(Diag(line, code, message))
@@ -1634,18 +1852,160 @@ class Converter:
         for d in deps.get(h, []):
             self.helpers.add(d)
 
-    def ache_name(self, name):
-        if name in RESERVED or name.startswith("c_"):
-            return name + "_v"
-        return name
+    def ache_name(self, name, kind="value", scope=None):
+        if kind == "function" and name == "main":
+            return "main"
+        key = (kind, scope, name)
+        if key in self._names:
+            return self._names[key]
+        if kind == "static":
+            base = "%s_%s" % (scope, name)
+        else:
+            base = name
+        if base in RESERVED or base.startswith("c_"):
+            base = base + "_v"
+        if kind == "field":
+            used = self._used_fields.setdefault(scope, set())
+        else:
+            used = self._used_names
+        cand = base
+        n = 2
+        while cand in used:
+            cand = "%s_%d" % (base, n)
+            n += 1
+        used.add(cand)
+        self._names[key] = cand
+        return cand
+
+    def _guard_hoist(self):
+        if self.no_hoist:
+            line, message = self.no_hoist_ctx[-1]
+            self.diag(line, "unsupported", message)
+
+    def _conditional(self, line, message):
+        """Context manager-ish pair: returns a restore callable
+        is awkward in this codebase, so callers use
+        _enter_conditional/_leave_conditional."""
+        self.no_hoist += 1
+        self.no_hoist_ctx.append((line, message))
+
+    def _leave_conditional(self):
+        self.no_hoist -= 1
+        self.no_hoist_ctx.pop()
+
+    # ----- char-buffer alias tracking -----
+    # A char * alias of a char buffer is an Ache string
+    # snapshot. If the buffer is mutated after the alias is
+    # taken (or in another function / another loop iteration),
+    # the snapshot silently goes stale, so refuse. Direct
+    # reads (printf, strlen, strcmp, an immediately-consumed
+    # strchr result) are not escapes and stay allowed.
+    def _buffer_identities(self, node):
+        if not isinstance(node, dict):
+            return set()
+        k = node["kind"]
+        if k == "ident":
+            found = self.lookup(node["name"])
+            if found is not None and found[0].startswith(
+                    "charbuf"):
+                if any(node["name"] in sc
+                       for sc in self.scopes):
+                    if any(nm == node["name"]
+                           for nm, _t, _a, _c, _l
+                           in self.static_locals):
+                        return {("static", self.cur_func,
+                                 node["name"])}
+                    return {("local", self.cur_func,
+                             node["name"])}
+                return {("global", node["name"])}
+            return set()
+        if k == "field" and node["base"]["kind"] == "ident":
+            found = self.lookup(node["base"]["name"])
+            if found is not None and found[0].startswith(
+                    "struct:"):
+                entry = self.struct_entry(found[0])
+                for cname, _a, fty in entry["fields"]:
+                    if cname == node["name"] and \
+                            fty.startswith("charbuf"):
+                        bname = node["base"]["name"]
+                        if any(bname in sc
+                               for sc in self.scopes):
+                            return {("local", self.cur_func,
+                                     bname + "." + cname)}
+                        return {("global",
+                                 bname + "." + cname)}
+            return set()
+        if k == "bin" and node["op"] == "+":
+            return self._buffer_identities(node["left"])
+        if k == "call" and node["func"].get("name") in (
+                "strchr", "strrchr", "strstr", "strdup") \
+                and node["args"]:
+            return self._buffer_identities(node["args"][0])
+        if k == "ternary":
+            return (self._buffer_identities(node["then"])
+                    | self._buffer_identities(node["els"]))
+        if k == "cast":
+            return self._buffer_identities(node["operand"])
+        if k == "comma":
+            return self._buffer_identities(node["right"])
+        if k == "assign":
+            return self._buffer_identities(node["value"])
+        return set()
+
+    def _record_alias_escape(self, node, target_ty, line):
+        if node is None or target_ty != "string":
+            return
+        for ident in self._buffer_identities(node):
+            self.event_seq += 1
+            self.alias_escapes.append(
+                (ident, self.event_seq, line, self.cur_func,
+                 self.loop_depth > 0))
+
+    def _record_buffer_mutation(self, node, line):
+        for ident in self._buffer_identities(node):
+            self.event_seq += 1
+            self.buffer_mutations.append(
+                (ident, self.event_seq, line, self.cur_func,
+                 self.loop_depth > 0))
+
+    def _check_aliases(self):
+        for ident, seq, line, func, in_loop in \
+                self.alias_escapes:
+            for m_ident, m_seq, _m_line, m_func, m_loop in \
+                    self.buffer_mutations:
+                if m_ident != ident:
+                    continue
+                if ident[0] in ("global", "static"):
+                    # Only a mutation in main before the alias
+                    # is provably finished: a helper that
+                    # mutates then returns/stores an alias can
+                    # be called again and stale the first one.
+                    dangerous = not (
+                        func == "main" and m_func == "main"
+                        and m_seq < seq
+                        and not in_loop and not m_loop)
+                else:
+                    dangerous = m_func == func and (
+                        m_seq > seq or in_loop or m_loop)
+                if dangerous:
+                    self.diags.append(Diag(
+                        line, "alias-stale",
+                        "char buffer %s is aliased here and "
+                        "mutated afterwards; the Ache string "
+                        "snapshot would go stale. Mutate before "
+                        "taking the alias, or read the buffer "
+                        "directly" % ident[-1]))
+                    break
 
     def emit_line(self, indent, text):
+        self._guard_hoist()
         while self.pending:
             ind, txt = self.pending.pop(0)
             self.out.append("    " * ind + txt)
         self.out.append("    " * indent + text)
 
     def hoist(self, indent, text):
+        self._guard_hoist()
         self.pending.append((indent, text))
 
     # ----- type resolution -----
@@ -1661,9 +2021,22 @@ class Converter:
             return self.typedefs[base[1]]
         if kind == "enum":
             _k, name, items = base
-            if items is not None:
+            if items is not None and id(items) not in \
+                    self._enum_defs:
+                self._enum_defs.add(id(items))
+                if name is not None:
+                    if name in self._enum_tags:
+                        self.diag(line, "syntax",
+                                  "redefinition of enum %s; "
+                                  "shadowing an enum tag is not "
+                                  "converted" % name)
+                    self._enum_tags.add(name)
                 val = -1
                 for iname, ival, iline in items:
+                    if iname in self.enum_consts:
+                        self.diag(iline, "syntax",
+                                  "duplicate enumerator %s"
+                                  % iname)
                     if ival is not None:
                         v = self.const_eval(ival)
                         if v is None:
@@ -1673,6 +2046,11 @@ class Converter:
                         val = v
                     else:
                         val += 1
+                    # Enumerators are int; wrap at 32 bits like
+                    # the pinned runtime instead of carrying a
+                    # wider Python int into comparisons.
+                    val = ((val + 2147483648) % 4294967296) \
+                        - 2147483648
                     self.enum_consts[iname] = val
             return "i32s"
         if kind == "struct":
@@ -1680,52 +2058,98 @@ class Converter:
             if fields is not None:
                 if name is None:
                     name = self.fresh("Anon")
+                    while name in self.structs:
+                        name = self.fresh("Anon")
                 self.register_struct(name, fields, line)
-            if name not in self.structs:
-                self.diag(line, "unknown-type",
-                          "unknown struct %s" % name)
+            elif name not in self.structs:
+                # Forward declaration; a later definition fills
+                # it in. Using it as a value type before then is
+                # refused in resolve_decl_type.
+                self.structs[name] = {
+                    "ache": self.ache_name(name, "type"),
+                    "fields": [], "defined": False}
             return "struct:" + self.structs[name]["ache"]
         self.diag(line, "unsupported-type", "bad type")
 
     def register_struct(self, name, fields, line):
-        if name in self.structs:
+        if id(fields) in self._struct_defs:
             return
-        ache = self.ache_name(name)
-        entry = {"ache": ache, "fields": []}
-        self.structs[name] = entry
+        self._struct_defs.add(id(fields))
+        existing = self.structs.get(name)
+        if existing is not None and existing.get("defined"):
+            self.diag(line, "syntax",
+                      "redefinition of struct %s; shadowing a "
+                      "struct tag is not converted" % name)
+        if existing is None:
+            existing = {"ache": self.ache_name(name, "type"),
+                        "fields": [], "defined": False}
+            self.structs[name] = existing
+        entry = existing
+        entry["defined"] = True
+        seen = set()
         for spec, decl in fields:
             ty = self.resolve_decl_type(spec, decl, line,
                                         boundary=True)
             fname = decl["name"]
+            if fname in seen:
+                self.diag(line, "syntax",
+                          "duplicate field %s" % fname)
+            seen.add(fname)
+            if ty == "struct:" + entry["ache"]:
+                self.diag(line, "unsupported-type",
+                          "recursive struct field is not "
+                          "converted")
+            if ache_type(ty) is None:
+                self.diag(line, "unsupported-type",
+                          "struct field of type %s is not "
+                          "converted" % ty)
             entry["fields"].append(
-                (fname, self.ache_name(fname), ty))
+                (fname, self.ache_name(fname, "field", name),
+                 ty))
 
     def resolve_decl_type(self, spec, decl, line, boundary=False,
                           param=False):
         base = self.resolve_base(spec, line)
         ptr = decl["ptr"]
         suffix = decl["suffix"]
+        if base == "i8u" and (ptr or suffix):
+            self.diag(line, "unsupported-type",
+                      "unsigned char buffers/pointers are not "
+                      "converted (indexing would need unsigned "
+                      "bytes); use char, or an unsigned char "
+                      "scalar")
+        if base.startswith("struct:") and ptr == 0:
+            entry = self.struct_entry(base)
+            if not entry.get("defined"):
+                self.diag(line, "unsupported-type",
+                          "incomplete struct type is not "
+                          "converted")
         if suffix and suffix[0] == "array":
-            if ptr == 1 and base in ("i8s", "i8u"):
-                size = None
-                if suffix[1] is not None:
-                    size = self.const_eval(suffix[1])
+            size = None
+            if suffix[1] is not None:
+                size = self.const_eval(suffix[1])
+                if size is None or size <= 0 or size > 1000000:
+                    self.diag(line, "unsupported",
+                              "array size must be a positive "
+                              "constant")
+            if ptr == 1 and base == "i8s":
                 if param:
                     self.diag(line, "container-boundary",
                               "array parameters are not "
                               "converted")
+                if boundary:
+                    self.diag(line, "container-boundary",
+                              "arrays cannot be struct fields")
                 return "strarray:%s" % (size or 0)
             if ptr:
                 self.diag(line, "unsupported-type",
                           "array of pointers is not converted")
-            size = None
-            if suffix[1] is not None:
-                size = self.const_eval(suffix[1])
-                if size is None or size <= 0:
-                    self.diag(line, "unsupported",
-                              "array size must be a positive "
-                              "constant")
-            if base in ("i8s", "i8u"):
+            if boundary and base != "i8s":
+                self.diag(line, "container-boundary",
+                          "arrays cannot be struct fields "
+                          "(Ache arrays hold int or string and "
+                          "cannot be fields)")
+            if base == "i8s":
                 if param:
                     return "string"
                 return "charbuf:%s" % (size or 0)
@@ -1741,7 +2165,7 @@ class Converter:
                       "arrays of %s are not converted (Ache "
                       "arrays hold int or string)" % base)
         if ptr:
-            if base in ("i8s", "i8u") and ptr == 1:
+            if base == "i8s" and ptr == 1:
                 return "string"
             if base == "file" and ptr == 1:
                 return "file"
@@ -1751,6 +2175,10 @@ class Converter:
         if boundary and base.startswith("array"):
             self.diag(line, "container-boundary",
                       "arrays cannot cross a function boundary")
+        if base == "file":
+            self.diag(line, "unsupported-type",
+                      "FILE values are not converted; only "
+                      "stdout/stderr in fprintf/fputs")
         return base
 
     def const_eval(self, e):
@@ -1780,16 +2208,24 @@ class Converter:
             if a is None or b is None:
                 return None
             op = e["op"]
+            if op in ("/", "%"):
+                if b == 0:
+                    return None
+                q = abs(a) // abs(b)
+                if (a < 0) != (b < 0):
+                    q = -q
+                return q if op == "/" else a - q * b
+            if op in ("<<", ">>"):
+                if b < 0 or b >= 64:
+                    return None
+                return a << b if op == "<<" else a >> b
             try:
                 return {"+": a + b, "-": a - b, "*": a * b,
-                        "/": int(a / b) if b else None,
-                        "%": a % b if b else None,
-                        "<<": a << b, ">>": a >> b, "&": a & b,
-                        "|": a | b, "^": a ^ b,
+                        "&": a & b, "|": a | b, "^": a ^ b,
                         "==": int(a == b), "!=": int(a != b),
                         "<": int(a < b), ">": int(a > b),
                         "<=": int(a <= b), ">=": int(a >= b)}[op]
-            except (KeyError, ZeroDivisionError, OverflowError):
+            except KeyError:
                 return None
         if k == "cast":
             return self.const_eval(e["operand"])
@@ -1810,11 +2246,41 @@ class Converter:
             return 8
         if ty.startswith("charbuf:"):
             return int(ty.split(":")[1])
+        if ty.startswith("strarray:"):
+            return 8 * int(ty.split(":")[1])
         if ty.startswith("array:"):
             _a, elem, size = ty.split(":")
             return self.sizeof_ty(elem, line) * int(size)
+        if ty.startswith("struct:"):
+            entry = self.struct_entry(ty)
+            if not entry.get("defined"):
+                self.diag(line, "unsupported",
+                          "sizeof an incomplete struct is not "
+                          "converted")
+            offset = 0
+            align = 1
+            for _c, _a, fty in entry["fields"]:
+                fa = self._align_of(fty, line)
+                align = max(align, fa)
+                offset = (offset + fa - 1) // fa * fa
+                offset += self.sizeof_ty(fty, line)
+            return (offset + align - 1) // align * align
         self.diag(line, "unsupported",
                   "sizeof this type is not converted")
+
+    def _align_of(self, ty, line):
+        if ty in ("i8s", "i8u", "bool") \
+                or ty.startswith("charbuf:"):
+            return 1
+        if ty in ("i16s", "i16u"):
+            return 2
+        if ty in ("i32s", "i32u"):
+            return 4
+        if ty.startswith("struct:"):
+            entry = self.struct_entry(ty)
+            return max([self._align_of(f[2], line)
+                        for f in entry["fields"]] or [1])
+        return 8
 
     def int_literal(self, e):
         text, suffix = e["text"], e["suffix"]
@@ -1835,13 +2301,26 @@ class Converter:
         except ValueError:
             self.diag(e["line"], "syntax",
                       "bad integer literal %s" % text)
+        if suffix not in ("", "u", "l", "ll", "ul", "lu",
+                          "ull", "llu"):
+            self.diag(e["line"], "syntax",
+                      "bad integer suffix %s" % suffix)
+        if "u" in suffix and "l" in suffix:
+            self.diag(e["line"], "unsupported-type",
+                      "unsigned long literals are unsigned "
+                      "64-bit and are not converted")
         if v > 9223372036854775807:
             self.diag(e["line"], "int-range",
                       "integer literal outside int64")
-        if "ll" in suffix or "l" in suffix:
+        if "l" in suffix:
             ty = "i64s"
         elif "u" in suffix:
-            ty = "i32u" if v <= 4294967295 else "i64s"
+            if v > 4294967295:
+                self.diag(e["line"], "unsupported-type",
+                          "unsigned literal wider than 32 bits "
+                          "is unsigned 64-bit and is not "
+                          "converted")
+            ty = "i32u"
         elif v <= 2147483647:
             ty = "i32s"
         elif base != 10 and v <= 4294967295:
@@ -1946,6 +2425,11 @@ class Converter:
         if "typedef" in spec["flags"]:
             for d, _init in decls:
                 ty = self.resolve_decl_type(spec, d, line)
+                if d["name"] in self.typedefs \
+                        and self.typedefs[d["name"]] != ty:
+                    self.diag(line, "syntax",
+                              "redefinition of typedef %s"
+                              % d["name"])
                 self.typedefs[d["name"]] = ty
             return
         for d, init in decls:
@@ -1962,12 +2446,29 @@ class Converter:
                                             "suffix": None,
                                             "name": name}, line)
         plist = []
+        param_const = set()
+        seen_params = set()
         for pspec, pdecl in params:
             if pdecl["name"] is None:
                 self.diag(line, "unsupported",
                           "unnamed parameters are not converted")
-            # char **argv special case
-            if name == "main" and pdecl["ptr"] == 2:
+            if pdecl["name"] in seen_params:
+                self.diag(line, "syntax",
+                          "duplicate parameter %s"
+                          % pdecl["name"])
+            seen_params.add(pdecl["name"])
+            if ("const" in pspec["flags"]
+                    and pdecl["ptr"] == 0) \
+                    or pdecl.get("ptr_const"):
+                param_const.add(pdecl["name"])
+            # char **argv / char *argv[] special case
+            if name == "main" and len(plist) == 1 and (
+                    pdecl["ptr"] == 2
+                    or (pdecl["ptr"] == 1 and pdecl["suffix"]
+                        and pdecl["suffix"][0] == "array")):
+                if self.resolve_base(pspec, line) != "i8s":
+                    self.diag(line, "unsupported",
+                              "main argv must be char **")
                 plist.append((pdecl["name"], "argv"))
                 continue
             ty = self.resolve_decl_type(pspec, pdecl, line,
@@ -1981,15 +2482,27 @@ class Converter:
             if ret not in ("i32s", "void"):
                 self.diag(line, "unsupported",
                           "main must return int or void")
+            if plist and not (len(plist) == 2
+                              and plist[0][1] == "i32s"
+                              and plist[1][1] == "argv"):
+                self.diag(line, "unsupported",
+                          "main must take no parameters or "
+                          "(int argc, char **argv)")
         existing = self.funcs.get(name)
-        entry = {"ache": self.ache_name(name), "params": plist,
+        entry = {"ache": self.ache_name(name, "function"),
+                 "params": plist, "param_const": param_const,
                  "ret": ret, "body": body, "line": line}
-        if existing and existing["body"] is not None \
-                and body is not None:
-            self.diag(line, "syntax",
-                      "duplicate definition of %s" % name)
-        if existing and body is None:
-            return
+        if existing is not None:
+            if [t for _n, t in existing["params"]] != \
+                    [t for _n, t in plist] \
+                    or existing["ret"] != ret:
+                self.diag(line, "syntax",
+                          "conflicting declaration of %s" % name)
+            if existing["body"] is not None and body is not None:
+                self.diag(line, "syntax",
+                          "duplicate definition of %s" % name)
+            if body is None:
+                return
         self.funcs[name] = entry
         if body is not None and (not existing
                                  or existing["body"] is None):
@@ -1999,8 +2512,36 @@ class Converter:
         if "extern" in spec["flags"] and init is None:
             return
         ty = self.resolve_decl_type(spec, decl, line)
+        if ty == "void":
+            self.diag(line, "unsupported-type",
+                      "void variable is not converted")
         name = decl["name"]
-        const = "const" in spec["flags"] and decl["ptr"] == 0
+        const = ("const" in spec["flags"]
+                 and decl["ptr"] == 0) \
+            or decl.get("ptr_const", False)
+        if name in self.globals:
+            # Tentative definitions merge; two initializers or
+            # conflicting types are a redefinition.
+            for idx, (kind, payload) in enumerate(self.items):
+                if kind == "global" and payload[0] == name:
+                    _n, old_ty, old_init, _c, _l = payload
+                    def shape(t):
+                        return t.rsplit(":", 1)[0] \
+                            if t.endswith(":0") else t
+                    if shape(old_ty) != shape(ty):
+                        self.diag(line, "syntax",
+                                  "conflicting declaration "
+                                  "of %s" % name)
+                    if old_init is not None and init is not None:
+                        self.diag(line, "syntax",
+                                  "redefinition of %s" % name)
+                    if init is None:
+                        return
+                    self.items[idx] = (
+                        "global", (name, ty, init, const, line))
+                    self.globals[name] = (
+                        ty, self.globals[name][1], const)
+                    return
         self.globals[name] = (ty, self.ache_name(name), const)
         self.items.append(("global", (name, ty, init, const, line)))
 
@@ -2009,6 +2550,8 @@ class Converter:
         body_out = self.out
         # structs
         for name, entry in self.structs.items():
+            if not entry.get("defined"):
+                continue
             fields = ", ".join(
                 "%s: %s" % (ache, ache_type(ty))
                 for _c, ache, ty in entry["fields"])
@@ -2033,6 +2576,7 @@ class Converter:
             self.out.append("fn main() {")
             self.out.append("}")
             self.out.append("")
+        self._check_aliases()
         helpers = []
         for h in sorted(self.helpers):
             helpers += HELPERS[h]
@@ -2043,10 +2587,16 @@ class Converter:
         if init is None:
             if ty.startswith("array:"):
                 _a, elem, size = ty.split(":")
+                if int(size) > 100000:
+                    self.diag(line, "unsupported",
+                              "array too large to convert")
                 return "[" + ", ".join(
                     [zero_code(elem)] * int(size)) + "]"
             if ty.startswith("strarray:"):
                 size = int(ty.split(":")[1])
+                if size > 100000:
+                    self.diag(line, "unsupported",
+                              "array too large to convert")
                 return "[" + ", ".join(['""'] * size) + "]"
             if ty.startswith("charbuf:"):
                 return '""'
@@ -2059,11 +2609,14 @@ class Converter:
             return zero_code(ty)
         if init["kind"] == "initlist":
             return self.init_list_code(ty, init, line, indent)
+        self._record_alias_escape(init, ty, line)
         if ty.startswith("charbuf:") and init["kind"] == "strlit":
             size = int(ty.split(":")[1])
-            if size and len(init["text"]) > size:
+            if size and byte_len(init["text"]) >= size:
                 self.diag(line, "unsupported",
-                          "string initializer longer than buffer")
+                          "string initializer leaves no room "
+                          "for the terminating NUL in the "
+                          "buffer")
             return ache_str(init["text"])
         code, ety = self.emit_expr(init, indent)
         return self.convert(code, ety, ty, line)
@@ -2085,6 +2638,17 @@ class Converter:
                         self.diag(line, "unsupported",
                                   "array designator must be "
                                   "constant")
+                elif desig:
+                    self.diag(line, "unsupported",
+                              "field designator in an array "
+                              "initializer is not converted")
+                if pos < 0 or pos > 100000:
+                    self.diag(line, "unsupported",
+                              "array designator out of range")
+                if size and pos >= size:
+                    self.diag(line, "unsupported",
+                              "excess elements in array "
+                              "initializer")
                 values[pos] = self.init_code(elem, sub, line,
                                              indent)
                 pos += 1
@@ -2094,17 +2658,54 @@ class Converter:
                 values.get(i, zero_code(elem))
                 for i in range(size)) + "]"
         if ty.startswith("charbuf:"):
-            chars = []
+            cap = int(ty.split(":")[1])
+            by_pos = {}
+            pos = 0
             for desig, sub in items:
+                if desig and desig[0] == "index":
+                    pos = self.const_eval(desig[1])
+                    if pos is None or pos < 0:
+                        self.diag(line, "unsupported",
+                                  "array designator must be a "
+                                  "non-negative constant")
+                elif desig:
+                    self.diag(line, "unsupported",
+                              "field designator in a char "
+                              "array initializer is not "
+                              "converted")
                 v = self.const_eval(sub)
                 if v is None:
                     self.diag(line, "unsupported",
                               "char array initializer must be "
                               "constant")
-                if v == 0:
-                    break
-                chars.append(chr(v & 0xFF))
-            return ache_str("".join(chars))
+                if cap and pos >= cap:
+                    self.diag(line, "unsupported",
+                              "excess elements in char array "
+                              "initializer")
+                by_pos[pos] = v & 0xFF
+                pos += 1
+            # Bytes after the first NUL (or after a gap, which
+            # zero-fills) are trailing buffer contents the
+            # string representation cannot carry.
+            text = []
+            i = 0
+            while by_pos.get(i, 0) != 0:
+                b = by_pos[i]
+                text.append(chr(0xDC00 + b) if b >= 0x80
+                            else chr(b))
+                i += 1
+            if any(b != 0 for p2, b in by_pos.items()
+                   if p2 > i):
+                self.diag(line, "unsupported",
+                          "char array initializer has nonzero "
+                          "bytes after the terminating NUL; "
+                          "trailing buffer contents are not "
+                          "converted")
+            if cap and i >= cap:
+                self.diag(line, "unsupported",
+                          "char array initializer leaves no "
+                          "room for the terminating NUL")
+            return ache_str("".join(text))
         if ty.startswith("struct:"):
             entry = self.struct_entry(ty)
             values = {}
@@ -2117,6 +2718,14 @@ class Converter:
                                   "struct has no field %s"
                                   % desig[1])
                     pos = names.index(desig[1])
+                elif desig:
+                    self.diag(line, "unsupported",
+                              "index designator in a struct "
+                              "initializer is not converted")
+                if pos >= len(entry["fields"]):
+                    self.diag(line, "unsupported",
+                              "excess elements in struct "
+                              "initializer")
                 fty = entry["fields"][pos][2]
                 values[pos] = self.init_code(fty, sub, line,
                                              indent)
@@ -2137,8 +2746,52 @@ class Converter:
                 return entry
         self.diag(0, "unknown-type", "unknown struct %s" % ache)
 
+    def _init_list_size(self, init, line):
+        pos = 0
+        size = 0
+        for desig, _sub in init["items"]:
+            if desig and desig[0] == "index":
+                pos = self.const_eval(desig[1])
+                if pos is None or pos < 0 or pos > 100000:
+                    self.diag(line, "unsupported",
+                              "array designator out of range")
+            size = max(size, pos + 1)
+            pos += 1
+        return size
+
+    def _infer_size_ty(self, ty, init, line):
+        """Fill in a zero (unspecified) array/buffer size from
+        its initializer, honoring designators."""
+        if init is None:
+            return ty
+        if ty.startswith(("array:", "strarray:")) \
+                and ty.rsplit(":", 1)[1] == "0" \
+                and init["kind"] == "initlist":
+            return ty.rsplit(":", 1)[0] + ":" + str(
+                self._init_list_size(init, line))
+        if ty.startswith("charbuf:") \
+                and ty.split(":")[1] == "0":
+            if init["kind"] == "strlit":
+                return "charbuf:%d" % (byte_len(init["text"]) + 1)
+            if init["kind"] == "initlist":
+                return "charbuf:%d" % max(
+                    1, self._init_list_size(init, line))
+        return ty
+
+    def _is_const_init(self, e):
+        if e is None:
+            return True
+        k = e["kind"]
+        if k in ("intlit", "floatlit", "charlit", "strlit"):
+            return True
+        if k == "initlist":
+            return all(self._is_const_init(sub)
+                       for _d, sub in e["items"])
+        return self.const_eval(e) is not None
+
     def _prescan_statics(self):
         self.scopes = [{}]
+        seen_statics = set()
         for kind, payload in self.items:
             if kind != "func":
                 continue
@@ -2153,10 +2806,33 @@ class Converter:
                         for decl, init in e["decls"]:
                             ty = self.resolve_decl_type(
                                 e["spec"], decl, decl["line"])
-                            ache = self.ache_name(
-                                "%s_%s" % (payload, decl["name"]))
-                            code = self.init_code(
+                            ty = self._infer_size_ty(
                                 ty, init, decl["line"])
+                            if (payload, decl["name"]) in \
+                                    seen_statics:
+                                self.diag(
+                                    decl["line"], "syntax",
+                                    "duplicate static local %s; "
+                                    "shadowing a static is not "
+                                    "converted" % decl["name"])
+                            seen_statics.add(
+                                (payload, decl["name"]))
+                            ache = self.ache_name(
+                                decl["name"], "static", payload)
+                            if not self._is_const_init(init):
+                                self.diag(
+                                    decl["line"], "unsupported",
+                                    "static initializer must "
+                                    "be constant")
+                            self._conditional(
+                                decl["line"],
+                                "static initializer must be "
+                                "constant")
+                            try:
+                                code = self.init_code(
+                                    ty, init, decl["line"])
+                            finally:
+                                self._leave_conditional()
                             self.static_locals.append(
                                 (decl["name"], ty, ache, code,
                                  decl["line"]))
@@ -2167,25 +2843,17 @@ class Converter:
 
     def emit_global(self, name, ty, init, const, line):
         self.scopes = [{}]
-        if ty.startswith(("array:", "strarray:")) \
-                and ty.rsplit(":", 1)[1] == "0" and init \
-                and init["kind"] == "initlist":
-            size = len(init["items"])
-            ty = ty.rsplit(":", 1)[0] + ":" + str(size)
-            self.globals[name] = (ty, self.globals[name][1],
-                                  const)
-        if init is not None and init["kind"] not in (
-                "initlist", "strlit") \
-                and self.const_eval(init) is None \
-                and not (ty == "string"
-                         and init["kind"] == "strlit"):
-            # allow negative literals / const exprs via const_eval;
-            # anything else is a non-constant global initializer
-            if init["kind"] not in ("intlit", "floatlit",
-                                    "charlit"):
-                self.diag(line, "unsupported",
+        ty = self._infer_size_ty(ty, init, line)
+        self.globals[name] = (ty, self.globals[name][1], const)
+        if not self._is_const_init(init):
+            self.diag(line, "unsupported",
+                      "global initializer must be constant")
+        self._conditional(line,
                           "global initializer must be constant")
-        code = self.init_code(ty, init, line)
+        try:
+            code = self.init_code(ty, init, line)
+        finally:
+            self._leave_conditional()
         ache = self.globals[name][1]
         mut = "" if const else "mut "
         self.out.append("let %s%s = %s" % (mut, ache, code))
@@ -2199,6 +2867,77 @@ class Converter:
             return self.globals[name]
         return None
 
+    def _stmt_falls_through(self, stmt):
+        """May execution entering stmt exit it normally (not via
+        return/break/continue)? Conservative: True unless
+        provably not."""
+        k = stmt["kind"]
+        if k in ("return", "break", "continue"):
+            return False
+        if k == "block":
+            return all(self._stmt_falls_through(x)
+                       for x in stmt["stmts"])
+        if k == "if":
+            if stmt["els"] is None:
+                return True
+            return self._stmt_falls_through(stmt["then"]) \
+                or self._stmt_falls_through(stmt["els"])
+        if k in ("while", "for"):
+            cond = stmt["cond"]
+            if cond is not None:
+                v = self.const_eval(cond)
+                if v is None or v == 0:
+                    return True
+            # Infinite loop: falls through only via break.
+            return self._has_own_break(stmt["body"])
+        if k == "dowhile":
+            if self._has_own_break(stmt["body"]):
+                return True
+            if not self._stmt_falls_through(stmt["body"]):
+                return False
+            v = self.const_eval(stmt["cond"])
+            return v is None or v == 0
+        if k == "switch":
+            groups = stmt["groups"]
+            if not any(kind == "default"
+                       for labels, _st in groups
+                       for kind, _v in labels):
+                return True
+            # Entry at group i falls out the end if every
+            # group from i on may fall through its statements.
+            suffix_falls = True
+            for _labels, stmts in reversed(groups):
+                group_falls = all(
+                    self._stmt_falls_through(x) for x in stmts)
+                if group_falls and suffix_falls:
+                    return True
+                suffix_falls = group_falls and suffix_falls
+            return False
+        return True
+
+    def _has_own_break(self, stmt):
+        k = stmt["kind"]
+        if k == "break":
+            return True
+        if k in ("while", "for", "dowhile", "switch"):
+            return False
+        for v in stmt.values():
+            if isinstance(v, dict) and "kind" in v:
+                if self._has_own_break(v):
+                    return True
+            elif isinstance(v, (list, tuple)):
+                for item in v:
+                    if isinstance(item, dict) and "kind" in item:
+                        if self._has_own_break(item):
+                            return True
+                    elif isinstance(item, (list, tuple)):
+                        for sub in item:
+                            if isinstance(sub, dict) \
+                                    and "kind" in sub \
+                                    and self._has_own_break(sub):
+                                return True
+        return False
+
     def emit_func(self, name):
         entry = self.funcs[name]
         self.cur_func = name
@@ -2209,7 +2948,9 @@ class Converter:
         params = []
         for pname, ty in entry["params"]:
             ache = self.ache_name(pname)
-            self.scopes[0][pname] = (ty, ache, False)
+            self.scopes[0][pname] = (
+                ty, ache,
+                pname in entry.get("param_const", ()))
             if ty == "argv":
                 continue
             if name == "main" and len(entry["params"]) == 2:
@@ -2244,6 +2985,11 @@ class Converter:
         for line in prelude:
             self.out.append("    " + line)
         self.emit_block(entry["body"], 1, new_scope=False)
+        if name != "main" and ret != "void" \
+                and self._stmt_falls_through(entry["body"]):
+            self.diag(entry["line"], "unsupported",
+                      "function %s may return without a value; "
+                      "add an explicit return" % name)
         if name == "main":
             self.out.append("    return 0")
         elif ret != "void":
@@ -2304,22 +3050,45 @@ class Converter:
             self.emit_line(indent, "}")
         elif k == "while":
             self._check_loop_cond(stmt["cond"], stmt["line"])
-            cond = self.cond_code(stmt["cond"], indent)
+            self._conditional(
+                stmt["line"],
+                "this loop condition needs a hoisted "
+                "statement (assignment, putchar, abs of a call, "
+                "...), which would run once before the loop "
+                "instead of each iteration; restructure with "
+                "an explicit loop variable")
+            try:
+                cond = self.cond_code(stmt["cond"], indent)
+            finally:
+                self._leave_conditional()
             self.emit_line(indent, "while %s {" % cond)
             self.ctx.append({"type": "loop", "inc": None})
+            self.loop_depth += 1
             self.emit_stmt_scoped(stmt["body"], indent + 1)
+            self.loop_depth -= 1
             self.ctx.pop()
             self.emit_line(indent, "}")
         elif k == "dowhile":
             self._check_loop_cond(stmt["cond"], stmt["line"])
             flag = self.fresh("c_first")
             self.emit_line(indent, "let mut %s = true" % flag)
-            cond = self.cond_code(stmt["cond"], indent)
+            self._conditional(
+                stmt["line"],
+                "this loop condition needs a hoisted "
+                "statement, which would run once before the "
+                "loop instead of each iteration; restructure "
+                "with an explicit loop variable")
+            try:
+                cond = self.cond_code(stmt["cond"], indent)
+            finally:
+                self._leave_conditional()
             self.emit_line(indent,
                            "while %s || %s {" % (flag, cond))
             self.emit_line(indent + 1, "%s = false" % flag)
             self.ctx.append({"type": "loop", "inc": None})
+            self.loop_depth += 1
             self.emit_stmt_scoped(stmt["body"], indent + 1)
+            self.loop_depth -= 1
             self.ctx.pop()
             self.emit_line(indent, "}")
         elif k == "for":
@@ -2328,12 +3097,24 @@ class Converter:
                 self.emit_stmt(stmt["init"], indent)
             if stmt["cond"] is not None:
                 self._check_loop_cond(stmt["cond"], stmt["line"])
-                cond = self.cond_code(stmt["cond"], indent)
+                self._conditional(
+                    stmt["line"],
+                    "this loop condition needs a hoisted "
+                    "statement, which would run once before "
+                    "the loop instead of each iteration; "
+                    "restructure with an explicit loop "
+                    "variable")
+                try:
+                    cond = self.cond_code(stmt["cond"], indent)
+                finally:
+                    self._leave_conditional()
             else:
                 cond = "true"
             self.emit_line(indent, "while %s {" % cond)
             self.ctx.append({"type": "loop", "inc": stmt["inc"]})
+            self.loop_depth += 1
             self.emit_stmt_scoped(stmt["body"], indent + 1)
+            self.loop_depth -= 1
             self.ctx.pop()
             if stmt["inc"] is not None:
                 self.emit_expr_stmt(stmt["inc"], indent + 1)
@@ -2380,6 +3161,8 @@ class Converter:
                 code, ty = self.emit_expr(stmt["expr"], indent)
                 target = "i32s" if self.cur_func == "main" \
                     else self.cur_ret
+                self._record_alias_escape(stmt["expr"], target,
+                                          stmt["line"])
                 code = self.convert(code, ty, target,
                                     stmt["line"])
                 self.emit_line(indent, "return %s" % code)
@@ -2431,28 +3214,49 @@ class Converter:
                     for decl, _init in s["decls"]:
                         ty2 = self.resolve_decl_type(
                             s["spec"], decl, s["line"])
+                        ty2 = self._infer_size_ty(
+                            ty2, _init, s["line"])
                         ache = self.ache_name(decl["name"])
                         hoisted[decl["name"]] = ache
+                        const2 = ("const" in s["spec"]["flags"]
+                                  and decl["ptr"] == 0) \
+                            or decl.get("ptr_const", False)
                         self.scopes[-1][decl["name"]] = (
-                            ty2, ache, False)
+                            ty2, ache, const2)
                         self.emit_line(
                             indent, "let mut %s = %s" % (
                                 ache, self.init_code(
                                     ty2, None, s["line"])))
+        # Case values convert to the promoted switch type:
+        # switch (unsigned u) case -1: matches UINT_MAX.
+        promoted = "i32s" if bits_of(ty) < 32 else ty
+
+        def norm_case(val):
+            v = self.const_eval(val)
+            if v is None:
+                self.diag(stmt["line"], "unsupported",
+                          "case label must be constant")
+            bits = bits_of(promoted)
+            v = v % (1 << bits)
+            if not is_unsigned(promoted) \
+                    and v >= (1 << (bits - 1)):
+                v -= 1 << bits
+            return v
+
         case_values = []
         has_default = False
         for labels, _stmts in stmt["groups"]:
             for kind, val in labels:
                 if kind == "case":
-                    v = self.const_eval(val)
-                    if v is None:
-                        self.diag(stmt["line"], "unsupported",
-                                  "case label must be constant")
+                    v = norm_case(val)
                     if v in case_values:
                         self.diag(stmt["line"], "syntax",
                                   "duplicate case value")
                     case_values.append(v)
                 else:
+                    if has_default:
+                        self.diag(stmt["line"], "syntax",
+                                  "duplicate default label")
                     has_default = True
         if has_default and case_values:
             any_match = " || ".join(
@@ -2477,7 +3281,7 @@ class Converter:
             for kind, val in labels:
                 if kind == "case":
                     conds.append("%s == %d" % (
-                        sw, self.const_eval(val)))
+                        sw, norm_case(val)))
                 else:
                     is_default = True
             if started is not None:
@@ -2519,43 +3323,50 @@ class Converter:
 
     def emit_decl(self, stmt, indent, hoisted=None):
         spec = stmt["spec"]
+        if not stmt["decls"]:
+            self.resolve_base(spec, stmt["line"])
+            return
         for decl, init in stmt["decls"]:
             line = decl["line"]
             ty = self.resolve_decl_type(spec, decl, line)
             name = decl["name"]
+            if ty == "void":
+                self.diag(line, "unsupported-type",
+                          "void variable is not converted")
+            ty = self._infer_size_ty(ty, init, line)
             if ty.startswith(("array:", "strarray:")) \
                     and ty.rsplit(":", 1)[1] == "0":
-                if init is not None \
-                        and init["kind"] == "initlist":
-                    size = len(init["items"])
-                    ty = ty.rsplit(":", 1)[0] + ":" + str(size)
-                else:
-                    self.diag(line, "unsupported",
-                              "array size must be known")
+                self.diag(line, "unsupported",
+                          "array size must be known")
             if ty.startswith("charbuf:") \
                     and ty.split(":")[1] == "0":
-                if init is not None and init["kind"] == "strlit":
-                    ty = "charbuf:%d" % (len(init["text"]) + 1)
-                else:
-                    self.diag(line, "unsupported",
-                              "char array size must be known")
-            const = "const" in spec["flags"] \
-                and not ty.startswith("strarray:") \
-                and decl["ptr"] == 0
+                self.diag(line, "unsupported",
+                          "char array size must be known")
+            if name in self.scopes[-1] \
+                    and not (hoisted and name in hoisted):
+                self.diag(line, "syntax",
+                          "redefinition of %s" % name)
+            const = (("const" in spec["flags"]
+                      and decl["ptr"] == 0)
+                     or decl.get("ptr_const", False)) \
+                and not ty.startswith("strarray:")
             if "static" in spec["flags"]:
-                ache = self.ache_name(
-                    "%s_%s" % (self.cur_func, name))
+                ache = self.ache_name(name, "static",
+                                      self.cur_func)
                 self.scopes[-1][name] = (ty, ache, const)
                 continue
             ache = self.ache_name(name)
+            # The declarator is in scope in its initializer.
+            self.scopes[-1][name] = (ty, ache, const)
             if hoisted and name in hoisted:
                 if init is not None:
                     code = self.init_code(ty, init, line, indent)
+                    self._record_alias_escape(init, ty, line)
                     self.emit_line(indent, "%s = %s" % (ache,
                                                         code))
                 continue
             code = self.init_code(ty, init, line, indent)
-            self.scopes[-1][name] = (ty, ache, const)
+            self._record_alias_escape(init, ty, line)
             mut = "" if const else "mut "
             self.emit_line(indent,
                            "let %s%s = %s" % (mut, ache, code))
@@ -2690,15 +3501,20 @@ class Converter:
         if k == "charlit":
             return str(e["value"]), "i32s"
         if k == "floatlit":
-            if "f" in e["suffix"]:
+            if e["suffix"]:
                 self.diag(e["line"], "unsupported-type",
-                          "float literals are not converted; "
-                          "use double")
+                          "float/long double literals are not "
+                          "converted; use a plain double "
+                          "literal")
             text = e["text"]
             if text.lower().startswith("0x"):
                 self.diag(e["line"], "unsupported",
                           "hex float literals are not converted")
             v = float(text)
+            if v != v or v in (float("inf"), float("-inf")):
+                self.diag(e["line"], "unsupported",
+                          "floating literal outside double "
+                          "range is not converted")
             return repr(v), "double"
         if k == "strlit":
             return ache_str(e["text"]), "string"
@@ -2734,7 +3550,8 @@ class Converter:
             return str(self.sizeof_ty(ty, e["line"])), "i64s"
         if k == "sizeof_expr":
             if e["operand"]["kind"] == "strlit":
-                return str(len(e["operand"]["text"]) + 1), "i64s"
+                return str(byte_len(e["operand"]["text"]) + 1), \
+                    "i64s"
             ty = self.expr_type(e["operand"])
             if ty is None:
                 self.diag(e["line"], "unsupported",
@@ -2905,14 +3722,18 @@ class Converter:
         op = e["op"]
         line = e["line"]
         if op in ("&&", "||"):
-            if self.has_side_effect(e["right"]) and \
-                    e["right"]["kind"] in ("ternary", "comma",
-                                           "assign"):
-                self.diag(line, "unsupported",
-                          "assignment/ternary on the right of "
-                          "%s is not converted" % op)
             lc = self.cond_code(e["left"], indent)
-            rc = self.cond_code(e["right"], indent)
+            self._conditional(
+                line,
+                "the right side of %s needs a hoisted "
+                "statement (assignment, ternary, putchar, "
+                "abs of a call, ...), which would run "
+                "unconditionally instead of short-circuiting; "
+                "restructure with an if" % op)
+            try:
+                rc = self.cond_code(e["right"], indent)
+            finally:
+                self._leave_conditional()
             self.helper("c_bool")
             ache_op = "&&" if op == "&&" else "||"
             return "c_b2i(%s %s %s)" % (lc, ache_op, rc), "i32s"
@@ -2924,7 +3745,7 @@ class Converter:
                     and side["kind"] == "call" \
                     and side["func"].get("name") in (
                         "strchr", "strrchr", "strstr"):
-                idx = self._str_search_index(side, indent)
+                idx, _s = self._str_search_index(side, indent)
                 self.helper("c_bool")
                 cmp_op = "< 0" if op == "==" else ">= 0"
                 if op in ("==", "!="):
@@ -2936,7 +3757,7 @@ class Converter:
                 or rty.startswith("charbuf") \
                 or lty == "null" or rty == "null":
             return self._string_bin(op, lcode, lty, rcode, rty,
-                                    line)
+                                    line, indent, e)
         if lty not in INT_TYPES and lty != "double" \
                 and lty != "bool":
             self.diag(line, "type-mismatch",
@@ -2981,18 +3802,55 @@ class Converter:
         return self.norm("(%s %s %s)" % (lc, op, rc),
                          common), common
 
-    def _string_bin(self, op, lcode, lty, rcode, rty, line):
+    def _string_bin(self, op, lcode, lty, rcode, rty, line,
+                    indent, node=None):
         lstr = lty == "string" or lty.startswith("charbuf") \
             or lty == "null"
         rstr = rty == "string" or rty.startswith("charbuf") \
             or rty == "null"
         if op in ("==", "!=") and lstr and rstr:
-            self.helper("c_bool")
-            return "c_b2i(%s %s %s)" % (lcode, op, rcode), "i32s"
+            # C compares pointers, Ache would compare contents:
+            # distinct buffers with equal text, an empty string
+            # vs NULL, and a strchr result at the terminator vs
+            # NULL would all silently flip. Only the direct
+            # strchr/strstr-vs-NULL form (handled in emit_bin)
+            # is converted.
+            self.diag(line, "unsupported",
+                      "string pointer equality is not "
+                      "converted (it would compare contents, "
+                      "not pointers); use strcmp for content, "
+                      "or compare a strchr/strstr call "
+                      "directly against NULL")
         if op == "+" and lstr and rty in INT_TYPES:
+            if lty == "null":
+                self.diag(line, "unsupported",
+                          "pointer arithmetic on NULL is not "
+                          "converted")
+            base = lcode
+            if node is not None and self.has_side_effect(
+                    node["left"]):
+                tmp = self.fresh()
+                self.hoist(indent, "let %s = %s"
+                           % (tmp, lcode))
+                base = tmp
             return "slice(%s, %s, len(%s))" % (
-                lcode, self.convert(rcode, rty, "i64s", line),
-                lcode), "string"
+                base, self.convert(rcode, rty, "i64s", line),
+                base), "string"
+        if op == "+" and rstr and lty in INT_TYPES:
+            if rty == "null":
+                self.diag(line, "unsupported",
+                          "pointer arithmetic on NULL is not "
+                          "converted")
+            base = rcode
+            if node is not None and self.has_side_effect(
+                    node["right"]):
+                tmp = self.fresh()
+                self.hoist(indent, "let %s = %s"
+                           % (tmp, rcode))
+                base = tmp
+            return "slice(%s, %s, len(%s))" % (
+                base, self.convert(lcode, lty, "i64s", line),
+                base), "string"
         if op in ("<", ">", "<=", ">=") and lstr and rstr:
             self.diag(line, "unsupported",
                       "string pointer comparison is not "
@@ -3027,28 +3885,54 @@ class Converter:
                               "nested ternary/assignment inside "
                               "a ternary branch is not converted")
         cond = self.cond_code(e["cond"], indent)
-        tcode, tty = self.emit_expr(e["then"], indent)
-        ecode, ety = self.emit_expr(e["els"], indent)
-        if tty == "string" or ety == "string":
+        self._conditional(
+            e["line"],
+            "a ternary branch needs a hoisted statement "
+            "(putchar, exit, abs of a call, ...), which would "
+            "run whichever branch is chosen; restructure with "
+            "an if statement")
+        try:
+            tcode, tty = self.emit_expr(e["then"], indent)
+            ecode, ety = self.emit_expr(e["els"], indent)
+        finally:
+            self._leave_conditional()
+        strish = ("string", "null")
+        if (tty in strish or tty.startswith("charbuf")) \
+                and (ety in strish
+                     or ety.startswith("charbuf")):
             common = "string"
         elif tty.startswith("struct:") and tty == ety:
             common = tty
+        elif tty.startswith("struct:") \
+                or ety.startswith("struct:"):
+            self.diag(e["line"], "type-mismatch",
+                      "ternary branches have different types")
         else:
             common = self.common_type(tty, ety)
+        # Conversions that hoist (double -> bool) would also
+        # escape the branch; guard them the same way.
+        self._conditional(
+            e["line"],
+            "a ternary branch conversion needs a hoisted "
+            "statement, which would run whichever branch is "
+            "chosen; restructure with an if statement")
+        try:
+            tconv = self.convert(tcode, tty, common, e["line"])
+            econv = self.convert(ecode, ety, common, e["line"])
+        finally:
+            self._leave_conditional()
         tmp = self.fresh()
         zero = self.init_code(common, None, e["line"])
         self.hoist(indent, "let mut %s = %s" % (tmp, zero))
         self.hoist(indent, "if %s {" % cond)
-        self.hoist(indent + 1, "%s = %s" % (
-            tmp, self.convert(tcode, tty, common, e["line"])))
+        self.hoist(indent + 1, "%s = %s" % (tmp, tconv))
         self.hoist(indent, "} else {")
-        self.hoist(indent + 1, "%s = %s" % (
-            tmp, self.convert(ecode, ety, common, e["line"])))
+        self.hoist(indent + 1, "%s = %s" % (tmp, econv))
         self.hoist(indent, "}")
         return tmp, common
 
 
-    def place(self, target, indent):
+    def place(self, target, indent, allow_buffer=False):
         """Returns (read_code, ty, write_fn) where write_fn(code)
         returns a statement string assigning code to the place."""
         k = target["kind"]
@@ -3062,19 +3946,39 @@ class Converter:
                 self.diag(target["line"], "const-reassign",
                           "assignment to const %s"
                           % target["name"])
-            if ty.startswith(("array:", "strarray:")):
+            if ty.startswith(("array:", "strarray:",
+                              "charbuf")) \
+                    and not (allow_buffer
+                             and ty.startswith("charbuf")):
                 self.diag(target["line"], "unsupported",
                           "array assignment is not converted")
             return ache, ty, lambda code: "%s = %s" % (ache, code)
         if k == "field":
-            base_code, base_ty = self.emit_expr(target["base"],
-                                                indent)
             if target["base"]["kind"] != "ident":
                 self.diag(target["line"], "unsupported",
                           "field assignment needs a variable")
+            found = self.lookup(target["base"]["name"])
+            if found is not None and found[2]:
+                self.diag(target["line"], "const-reassign",
+                          "assignment to a field of const %s"
+                          % target["base"]["name"])
+            base_code, base_ty = self.emit_expr(target["base"],
+                                                indent)
+            if not base_ty.startswith("struct:"):
+                self.diag(target["line"], "type-mismatch",
+                          "field assignment on a non-struct")
             entry = self.struct_entry(base_ty)
             for cname, ache, fty in entry["fields"]:
                 if cname == target["name"]:
+                    if fty.startswith(("array:", "strarray:",
+                                       "charbuf")) \
+                            and not (allow_buffer
+                                     and fty.startswith(
+                                         "charbuf")):
+                        self.diag(
+                            target["line"], "unsupported",
+                            "array field assignment is not "
+                            "converted")
                     place = "%s.%s" % (base_code, ache)
                     return place, fty, \
                         lambda code, p=place: "%s = %s" % (p, code)
@@ -3123,14 +4027,60 @@ class Converter:
                                 "parameter is not converted; "
                                 "return the string instead")
                         self.helper("c_byte")
+                        self.helper("c_setbyte")
                         read = "c_byte(%s, %s)" % (ache, icode)
+                        cap = int(ty.split(":")[1])
 
-                        def write(code, ache=ache, icode=icode):
-                            return ("%s = slice(%s, 0, %s) + "
-                                    "chr(%s & 255) + slice(%s, "
-                                    "%s + 1, len(%s))") % (
+                        def write(code, ache=ache, icode=icode,
+                                  cap=cap):
+                            return ("%s = c_setbyte(%s, %s, "
+                                    "%s, %d)") % (
                                         ache, ache, icode, code,
-                                        ache, icode, ache)
+                                        cap)
+                        return read, "i8s", write
+            if base["kind"] == "field" \
+                    and base["base"]["kind"] == "ident":
+                # s.buf[i] = c for a char-buffer struct field
+                found = self.lookup(base["base"]["name"])
+                if found is not None \
+                        and found[0].startswith("struct:"):
+                    if found[2]:
+                        self.diag(target["line"],
+                                  "const-reassign",
+                                  "assignment through const")
+                    entry = self.struct_entry(found[0])
+                    for cname, ache_f, fty in entry["fields"]:
+                        if cname != base["name"]:
+                            continue
+                        if fty == "string":
+                            self.diag(
+                                target["line"], "unsupported",
+                                "writing through a char * "
+                                "alias is not converted")
+                        if not fty.startswith("charbuf"):
+                            break
+                        icode, ity = self.emit_expr(
+                            target["index"], indent)
+                        icode = self.convert(
+                            icode, ity, "i64s", target["line"])
+                        if self.has_side_effect(
+                                target["index"]):
+                            tmp = self.fresh()
+                            self.hoist(indent, "let %s = %s"
+                                       % (tmp, icode))
+                            icode = tmp
+                        self.helper("c_byte")
+                        self.helper("c_setbyte")
+                        place = "%s.%s" % (found[1], ache_f)
+                        read = "c_byte(%s, %s)" % (place, icode)
+                        cap = int(fty.split(":")[1])
+
+                        def write(code, place=place,
+                                  icode=icode, cap=cap):
+                            return ("%s = c_setbyte(%s, %s, "
+                                    "%s, %d)") % (
+                                        place, place, icode,
+                                        code, cap)
                         return read, "i8s", write
             self.diag(target["line"], "unsupported",
                       "index assignment here is not converted")
@@ -3140,8 +4090,12 @@ class Converter:
     def emit_assign(self, e, indent, want_value):
         op = e["op"]
         read, ty, write = self.place(e["target"], indent)
+        if e["target"]["kind"] == "index":
+            self._record_buffer_mutation(e["target"]["base"],
+                                         e["line"])
         if op == "=":
             code, ety = self.emit_expr(e["value"], indent)
+            self._record_alias_escape(e["value"], ty, e["line"])
             code = self.convert(code, ety, ty, e["line"])
         else:
             base_op = op[:-1]
@@ -3186,6 +4140,9 @@ class Converter:
 
     def emit_incdec(self, e, indent):
         read, ty, write = self.place(e["operand"], indent)
+        if e["operand"]["kind"] == "index":
+            self._record_buffer_mutation(e["operand"]["base"],
+                                         e["line"])
         delta = "1" if e["op"] == "++" else "-1"
         if ty == "string" or ty.startswith("charbuf"):
             if e["op"] == "++":
@@ -3218,6 +4175,13 @@ class Converter:
                       "call to %s, which is not defined in "
                       "this file" % name)
         entry = self.funcs[name]
+        if entry["body"] is None:
+            self.diag(e["line"], "unknown-call",
+                      "call to %s, which is declared but not "
+                      "defined in this file" % name)
+        if name == "main":
+            self.diag(e["line"], "unsupported",
+                      "calling main is not converted")
         args = e["args"]
         params = [p for p in entry["params"] if p[1] != "argv"]
         if len(args) != len(params):
@@ -3227,6 +4191,7 @@ class Converter:
         codes = []
         for arg, (_pname, pty) in zip(args, params):
             code, aty = self.emit_expr(arg, indent)
+            self._record_alias_escape(arg, pty, e["line"])
             code = self.convert(code, aty, pty, e["line"])
             if self.has_side_effect(arg) and len(args) > 1:
                 tmp = self.fresh()
@@ -3250,25 +4215,30 @@ class Converter:
             out.append((code, ty))
         return out
 
+    def _str_arg(self, code, ty, line):
+        if ty == "null":
+            self.diag(line, "unsupported",
+                      "passing NULL where a string is "
+                      "dereferenced is not converted")
+        return self.convert(code, ty, "string", line)
+
     def _str_search_index(self, e, indent):
+        """(index code, string code); arguments evaluated once
+        (_args hoists side-effecting ones to temporaries)."""
         name = e["func"]["name"]
         args = self._args(e, indent, 2)
-        s = self.convert(args[0][0], args[0][1], "string",
-                         e["line"])
+        s = self._str_arg(args[0][0], args[0][1], e["line"])
         if name == "strstr":
-            needle = self.convert(args[1][0], args[1][1],
-                                  "string", e["line"])
-            return "index_of(%s, %s)" % (s, needle)
+            needle = self._str_arg(args[1][0], args[1][1],
+                                   e["line"])
+            return "index_of(%s, %s)" % (s, needle), s
         c = self.convert(args[1][0], args[1][1], "i64s",
                          e["line"])
         fn = "index_of" if name == "strchr" else "last_index_of"
-        # chr(0) traps; searching for NUL finds the terminator
-        tmp = self.fresh()
-        self.hoist(indent, "let %s = %s" % (tmp, c))
-        return ("c_b2i(%s & 255 == 0) * len(%s) + "
-                "c_b2i(%s & 255 != 0) * %s(%s, chr(%s & 255))"
-                ) % (tmp, s, tmp, fn, s, tmp) \
-            if False else self._strchr_index(s, tmp, fn, indent)
+        # chr(0) traps; searching for NUL finds the terminator.
+        # c is a temporary or a pure expression here, so
+        # repeating it in the formula evaluates nothing twice.
+        return self._strchr_index(s, c, fn, indent), s
 
     def _strchr_index(self, s, ctmp, fn, indent):
         self.helper("c_bool")
@@ -3284,8 +4254,7 @@ class Converter:
             return self.emit_printf(name, e, indent)
         if name == "puts":
             args = self._args(e, indent, 1)
-            s = self.convert(args[0][0], args[0][1], "string",
-                             line)
+            s = self._str_arg(args[0][0], args[0][1], line)
             self.helper("c_write")
             return "c_write(%s + \"\\n\")" % s, "i32s"
         if name == "putchar":
@@ -3301,75 +4270,81 @@ class Converter:
         if name in ("fputs", "fputc"):
             args = self._args(e, indent, 2)
             stream = e["args"][1]
+            if stream.get("name") not in ("stdout", "stderr"):
+                self.diag(line, "unsupported",
+                          "%s to a file stream is not "
+                          "converted; stdout/stderr only" % name)
             err = stream.get("name") == "stderr"
-            self.helper("c_ewrite" if err else "c_write")
-            fn = "c_ewrite" if err else "c_write"
             if name == "fputs":
-                s = self.convert(args[0][0], args[0][1],
-                                 "string", line)
+                self.helper("c_ewrite" if err else "c_write")
+                fn = "c_ewrite" if err else "c_write"
+                s = self._str_arg(args[0][0], args[0][1], line)
                 return "%s(%s)" % (fn, s), "i32s"
             c = self.convert(args[0][0], args[0][1], "i64s",
                              line)
-            return "%s(chr(%s & 255))" % (fn, c), "i32s"
+            tmp = self.fresh()
+            self.hoist(indent, "let %s = %s & 255" % (tmp, c))
+            self.hoist(
+                indent,
+                "let %s_ok = write_bytes(\"/dev/%s\", [%s])"
+                % (tmp, "stderr" if err else "stdout", tmp))
+            return tmp, "i32s"
         if name == "strlen":
             args = self._args(e, indent, 1)
-            s = self.convert(args[0][0], args[0][1], "string",
-                             line)
+            s = self._str_arg(args[0][0], args[0][1], line)
             return "len(%s)" % s, "i64s"
         if name in ("strcmp", "strncmp"):
             args = self._args(e, indent,
                               2 if name == "strcmp" else 3)
-            a = self.convert(args[0][0], args[0][1], "string",
-                             line)
-            b = self.convert(args[1][0], args[1][1], "string",
-                             line)
+            a = self._str_arg(args[0][0], args[0][1], line)
+            b = self._str_arg(args[1][0], args[1][1], line)
             self.helper("c_strcmp")
             if name == "strncmp":
                 n = self.convert(args[2][0], args[2][1], "i64s",
                                  line)
                 tmp = self.fresh()
-                self.hoist(indent, "let %s = %s" % (tmp, n))
+                self.hoist(indent, "let mut %s = %s" % (tmp, n))
+                self.hoist(indent, "if %s < 0 {" % tmp)
+                self.hoist(indent + 1,
+                           "%s = 9223372036854775807" % tmp)
+                self.hoist(indent, "}")
                 a = "slice(%s, 0, min(%s, len(%s)))" % (a, tmp, a)
                 b = "slice(%s, 0, min(%s, len(%s)))" % (b, tmp, b)
             return "c_strcmp(%s, %s)" % (a, b), "i32s"
         if name in ("strcpy", "strcat", "strncpy", "strncat"):
             return self._str_copy(name, e, indent)
         if name in ("strchr", "strrchr", "strstr"):
-            idx = self._str_search_index(e, indent)
-            s_code, s_ty = self.emit_expr(e["args"][0], indent)
-            s = self.convert(s_code, s_ty, "string", line)
-            tmp = self.fresh()
-            self.hoist(indent, "let %s = %s" % (tmp, idx))
-            # NULL becomes "" (documented conflation)
-            return ("slice(%s, max(%s, 0), len(%s))"
-                    % (s, tmp, s)), "string"
+            idx, s = self._str_search_index(e, indent)
+            self.helper("c_setbyte")
+            # Not found (NULL in C) becomes "".
+            return "c_strfrom(%s, %s)" % (s, idx), "string"
         if name == "strdup":
             args = self._args(e, indent, 1)
-            return self.convert(args[0][0], args[0][1],
-                                "string", line), "string"
+            return self._str_arg(args[0][0], args[0][1],
+                                 line), "string"
         if name in ("atoi", "atol", "atoll"):
             args = self._args(e, indent, 1)
-            s = self.convert(args[0][0], args[0][1], "string",
-                             line)
+            s = self._str_arg(args[0][0], args[0][1], line)
             self.helper("c_atoi")
             ty = "i32s" if name == "atoi" else "i64s"
             return self.norm("c_atoi(%s)" % s, ty), ty
         if name == "atof":
             args = self._args(e, indent, 1)
-            s = self.convert(args[0][0], args[0][1], "string",
-                             line)
+            s = self._str_arg(args[0][0], args[0][1], line)
             self.helper("c_atof")
             return "c_atof(%s)" % s, "double"
         if name in ("abs", "labs", "llabs"):
             args = self._args(e, indent, 1)
             ty = "i32s" if name == "abs" else "i64s"
             v = self.convert(args[0][0], args[0][1], ty, line)
-            tmp = self.fresh()
             self.helper("c_bool")
-            self.hoist(indent, "let %s = %s" % (tmp, v))
+            if self.has_side_effect(e["args"][0]):
+                tmp = self.fresh()
+                self.hoist(indent, "let %s = %s" % (tmp, v))
+                v = tmp
             # abs(INT_MIN) wraps instead of trapping
             return ("c_b2i(%s < 0) * (0 - %s) + "
-                    "c_b2i(%s >= 0) * %s") % (tmp, tmp, tmp, tmp), ty
+                    "c_b2i(%s >= 0) * %s") % (v, v, v, v), ty
         if name == "exit":
             args = self._args(e, indent, 1)
             v = self.convert(args[0][0], args[0][1], "i64s",
@@ -3406,9 +4381,19 @@ class Converter:
             args = self._args(e, indent, 1)
             v = self.convert(args[0][0], args[0][1], "i64s",
                              line)
-            tmp = self.fresh()
-            self.hoist(indent, "let %s = %s & 255" % (tmp, v))
             self.helper("c_bool")
+            if self.has_side_effect(e["args"][0]):
+                tmp = self.fresh()
+                self.hoist(indent, "let %s = %s" % (tmp, v))
+                v = tmp
+            if name in ("toupper", "tolower"):
+                # EOF (-1) passes through unchanged.
+                if name == "toupper":
+                    return ("(%s + c_b2i(%s >= 97 && %s <= 122) "
+                            "* -32)") % (v, v, v), "i32s"
+                return ("(%s + c_b2i(%s >= 65 && %s <= 90) "
+                        "* 32)") % (v, v, v), "i32s"
+            tmp = "(%s & 255)" % v
             exprs = {
                 "isdigit": "is_digit(%s)" % tmp,
                 "isalpha": "is_alpha(%s)" % tmp,
@@ -3418,15 +4403,11 @@ class Converter:
                 "isupper": "(%s >= 65 && %s <= 90)" % (tmp, tmp),
                 "islower": "(%s >= 97 && %s <= 122)" % (tmp, tmp),
             }
-            if name in exprs:
-                return "c_b2i(%s)" % exprs[name], "i32s"
-            if name == "toupper":
-                return ("(%s + c_b2i(%s >= 97 && %s <= 122) "
-                        "* -32)") % (tmp, tmp, tmp), "i32s"
-            return ("(%s + c_b2i(%s >= 65 && %s <= 90) * 32)"
-                    ) % (tmp, tmp, tmp), "i32s"
+            return "c_b2i(%s)" % exprs[name], "i32s"
         if name == "assert":
-            args = self._args(e, indent, 1)
+            if len(e["args"]) != 1:
+                self.diag(line, "type-mismatch",
+                          "assert takes one argument")
             cond = self.cond_code(e["args"][0], indent)
             self.hoist(indent, "if !(%s) {" % cond)
             self.hoist(indent + 1,
@@ -3447,14 +4428,16 @@ class Converter:
                       "out-parameter buffer and is not "
                       "converted; return the string instead"
                       % name)
-        read, ty, write = self.place(dst, indent)
+        read, ty, write = self.place(dst, indent,
+                                     allow_buffer=True)
         if not ty.startswith("charbuf"):
             self.diag(line, "unsupported",
                       "%s destination must be a local char "
                       "buffer; writing through a char * alias "
                       "is not converted" % name)
+        self._record_buffer_mutation(dst, line)
         src_code, src_ty = self.emit_expr(e["args"][1], indent)
-        src = self.convert(src_code, src_ty, "string", line)
+        src = self._str_arg(src_code, src_ty, line)
         if name == "strcpy":
             new = src
         elif name == "strcat":
@@ -3463,12 +4446,19 @@ class Converter:
             n_code, n_ty = self.emit_expr(e["args"][2], indent)
             n = self.convert(n_code, n_ty, "i64s", line)
             tmp = self.fresh()
-            self.hoist(indent, "let %s = %s" % (tmp, n))
+            self.hoist(indent, "let mut %s = %s" % (tmp, n))
+            self.hoist(indent, "if %s < 0 {" % tmp)
+            self.hoist(indent + 1,
+                       "%s = 9223372036854775807" % tmp)
+            self.hoist(indent, "}")
             piece = "slice(%s, 0, min(%s, len(%s)))" % (
                 src, tmp, src)
             new = piece if name == "strncpy" else \
                 "(%s + %s)" % (read, piece)
-        self.hoist(indent, write(new))
+        self.helper("c_setbyte")
+        cap = int(ty.split(":")[1])
+        self.hoist(indent, write(
+            "c_checkcap(%s, %d)" % (new, cap)))
         return read, "string"
 
 
@@ -3514,6 +4504,12 @@ class Converter:
             self.diag(line, "type-mismatch",
                       "printf format needs %d arguments, got %d"
                       % (needed, len(fmt_args)))
+        if dst is not None and any(
+                sp["conv"] == "c" for sp in specs):
+            self.diag(line, "unsupported",
+                      "sprintf/snprintf %c is not converted "
+                      "(a NUL byte cannot be stored in the "
+                      "Ache string buffer)")
         arg_iter = iter(fmt_args)
         pieces = []
         pos = 0
@@ -3526,28 +4522,41 @@ class Converter:
                 continue
             width = spec["width"]
             prec = spec["prec"]
-            flags = spec["flags"]
+            flags = str(spec["flags"])
             if width == "*":
                 w_node = next(arg_iter)
                 w_code, w_ty = self.emit_expr(w_node, indent)
+                if w_ty not in INT_TYPES and w_ty != "bool":
+                    self.diag(line, "type-mismatch",
+                              "printf * width needs an int")
                 w_code = self.convert(w_code, w_ty, "i64s", line)
                 tmp = self.fresh()
+                ftmp = self.fresh()
                 self.hoist(indent, "let mut %s = %s"
                            % (tmp, w_code))
+                self.hoist(indent, "let mut %s = %s"
+                           % (ftmp, flags))
                 self.hoist(indent, "if %s < 0 {" % tmp)
                 self.hoist(indent + 1, "%s = 0 - %s" % (tmp, tmp))
+                self.hoist(indent + 1, "%s = %s | 1"
+                           % (ftmp, ftmp))
                 self.hoist(indent, "}")
-                # negative width means left-justify; encode by
-                # choosing flags at runtime is complex, so a
-                # negative literal is handled, runtime negative
-                # keeps right-justify (documented)
                 width = tmp
+                flags = ftmp
             if prec == "*":
                 p_node = next(arg_iter)
                 p_code, p_ty = self.emit_expr(p_node, indent)
+                if p_ty not in INT_TYPES and p_ty != "bool":
+                    self.diag(line, "type-mismatch",
+                              "printf * precision needs an int")
                 p_code = self.convert(p_code, p_ty, "i64s", line)
                 tmp = self.fresh()
-                self.hoist(indent, "let %s = %s" % (tmp, p_code))
+                default = 6 if spec["conv"] in "fFeEgG" else -1
+                self.hoist(indent, "let mut %s = %s"
+                           % (tmp, p_code))
+                self.hoist(indent, "if %s < 0 {" % tmp)
+                self.hoist(indent + 1, "%s = %d" % (tmp, default))
+                self.hoist(indent, "}")
                 prec = tmp
             arg = next(arg_iter)
             code, ty = self.emit_expr(arg, indent)
@@ -3559,6 +4568,49 @@ class Converter:
                 spec, code, ty, width, prec, flags, line))
         if pos < len(fmt):
             pieces.append(ache_str(fmt[pos:]))
+        if dst is None and any(isinstance(pc, tuple)
+                               for pc in pieces):
+            # %c can emit a NUL byte, which no Ache string can
+            # hold: write the pieces sequentially instead of
+            # concatenating them.
+            self.helper("c_ewrite" if stream_err else "c_write")
+            fn = "c_ewrite" if stream_err else "c_write"
+            path = "/dev/stderr" if stream_err else "/dev/stdout"
+            total = self.fresh()
+            self.hoist(indent, "let mut %s = 0" % total)
+            for pc in pieces:
+                if not isinstance(pc, tuple):
+                    if pc != '""':
+                        self.hoist(
+                            indent, "%s = %s + %s(%s)"
+                            % (total, total, fn, pc))
+                    continue
+                _tag, byte_code, width_code, flags_code = pc
+                btmp = self.fresh()
+                self.hoist(indent, "let %s = %s & 255"
+                           % (btmp, byte_code))
+                pad = "max(%s - 1, 0)" % width_code
+                self.hoist(indent, "if (%s & 1) != 0 {"
+                           % flags_code)
+                ok = self.fresh()
+                self.hoist(indent + 1,
+                           "let %s = write_bytes(\"%s\", [%s])"
+                           % (ok, path, btmp))
+                self.hoist(indent + 1,
+                           "%s = %s + 1 + %s(repeat(\" \", %s))"
+                           % (total, total, fn, pad))
+                self.hoist(indent, "} else {")
+                self.hoist(indent + 1,
+                           "%s = %s + %s(repeat(\" \", %s))"
+                           % (total, total, fn, pad))
+                ok = self.fresh()
+                self.hoist(indent + 1,
+                           "let %s = write_bytes(\"%s\", [%s])"
+                           % (ok, path, btmp))
+                self.hoist(indent + 1, "%s = %s + 1"
+                           % (total, total))
+                self.hoist(indent, "}")
+            return total, "i32s"
         if not pieces:
             pieces = ['""']
         text = " + ".join(pieces)
@@ -3569,23 +4621,35 @@ class Converter:
                           "sprintf into a char * parameter is "
                           "an out-parameter buffer and is not "
                           "converted; return the string instead")
-            read, ty, write = self.place(dst, indent)
+            read, ty, write = self.place(dst, indent,
+                                         allow_buffer=True)
             if not ty.startswith("charbuf"):
                 self.diag(line, "unsupported",
                           "sprintf destination must be a local "
                           "char buffer; writing through a char * "
                           "alias is not converted")
+            self._record_buffer_mutation(dst, line)
+            self.helper("c_setbyte")
+            cap = int(ty.split(":")[1])
             tmp = self.fresh()
             self.hoist(indent, "let %s = %s" % (tmp, text))
             if size_code is not None:
                 stmp = self.fresh()
-                self.hoist(indent, "let %s = %s"
+                self.hoist(indent, "let mut %s = %s"
                            % (stmp, size_code))
-                self.hoist(indent, write(
-                    "slice(%s, 0, max(min(%s - 1, len(%s)), 0))"
-                    % (tmp, stmp, tmp)))
+                self.hoist(indent, "if %s < 0 {" % stmp)
+                self.hoist(indent + 1,
+                           "%s = 9223372036854775807" % stmp)
+                self.hoist(indent, "}")
+                self.hoist(indent, "if %s > 0 {" % stmp)
+                self.hoist(indent + 1, write(
+                    "c_checkcap(slice(%s, 0, "
+                    "min(%s - 1, len(%s))), %d)"
+                    % (tmp, stmp, tmp, cap)))
+                self.hoist(indent, "}")
             else:
-                self.hoist(indent, write(tmp))
+                self.hoist(indent, write(
+                    "c_checkcap(%s, %d)" % (tmp, cap)))
             return "len(%s)" % tmp, "i32s"
         self.helper("c_ewrite" if stream_err else "c_write")
         fn = "c_ewrite" if stream_err else "c_write"
@@ -3665,9 +4729,13 @@ class Converter:
                 self.diag(line, "unsupported",
                           "printf length %s is not converted"
                           % length)
+            if ty not in INT_TYPES and ty != "bool":
+                self.diag(line, "type-mismatch",
+                          "printf %%%s needs an integer "
+                          "argument" % conv)
             v = self.convert(code, ty, target, line)
             self.helper("c_fmt_int")
-            return "c_fmt_int(%s, %s, %s, %d)" % (
+            return "c_fmt_int(%s, %s, %s, %s)" % (
                 v, width, prec, flags)
         if conv in "uxXo":
             target = {"": "i32u", "hh": "i8u", "h": "i16u",
@@ -3677,36 +4745,46 @@ class Converter:
                 self.diag(line, "unsupported",
                           "printf length %s is not converted"
                           % length)
+            if ty not in INT_TYPES and ty != "bool":
+                self.diag(line, "type-mismatch",
+                          "printf %%%s needs an integer "
+                          "argument" % conv)
             v = self.convert(code, ty, target, line)
             base = {"u": 10, "x": 16, "X": 16, "o": 8}[conv]
             upper = "true" if conv == "X" else "false"
             self.helper("c_fmt_int")
-            return "c_fmt_uint(%s, %s, %s, %d, %d, %s)" % (
+            return "c_fmt_uint(%s, %s, %s, %s, %d, %s)" % (
                 v, width, prec, flags, base, upper)
         if conv in "fFeEgG":
             if length not in ("", "l"):
                 self.diag(line, "unsupported",
                           "printf length %s is not converted"
                           % length)
-            v = self.convert(code, ty, "double", line)
+            if ty != "double":
+                self.diag(line, "type-mismatch",
+                          "printf %%%s needs a double argument"
+                          % conv)
+            v = code
             mode = 0 if conv in "fF" else 1 if conv in "eE" else 2
             upper = "true" if conv in "FEG" else "false"
             p = prec if prec != -1 else 6
             self.helper("c_fmt_float")
-            return "c_fmt_float(%s, %s, %s, %d, %d, %s)" % (
+            return "c_fmt_float(%s, %s, %s, %s, %d, %s)" % (
                 v, p, width, flags, mode, upper)
         if conv == "s":
             if length:
                 self.diag(line, "unsupported",
                           "printf %%ls is not converted")
-            v = self.convert(code, ty, "string", line)
+            v = self._str_arg(code, ty, line)
             self.helper("c_fmt_str")
-            return "c_fmt_str(%s, %s, %s, %d)" % (
+            return "c_fmt_str(%s, %s, %s, %s)" % (
                 v, width, prec, flags)
         if conv == "c":
+            if ty not in INT_TYPES and ty != "bool":
+                self.diag(line, "type-mismatch",
+                          "printf %%c needs an integer argument")
             v = self.convert(code, ty, "i64s", line)
-            self.helper("c_fmt_str")
-            return "c_fmt_chr(%s, %s, %d)" % (v, width, flags)
+            return ("chr", v, width, flags)
         self.diag(line, "unsupported",
                   "printf %%%s is not converted" % conv)
 
