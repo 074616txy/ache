@@ -1065,13 +1065,49 @@ fn scan_bad_lines(idx: int, is_shell: bool) {
         let at = indent_len(line)
         let tag = str(i + 1) + ":" + line
         if is_shell {
-            if starts_at(line, at, "echo \"") {
-                let rest = slice(line, at + 6, len(line))
+            // Same opener spellings as the extraction in
+            // load_file: echo/printf, any run of spaces or
+            // tabs, -e/-n style flags, single or double
+            // quotes. Matching only the literal echo "
+            // spelling let a redirected PASS hide behind
+            // a respelling on hosts without /proc, where
+            // the runtime recorder cannot tell stdout
+            // from a file.
+            let mut j = -1
+            if starts_at(line, at, "echo") {
+                j = at + 4
+            } else if starts_at(line, at, "printf") {
+                j = at + 6
+            }
+            if j >= 0 {
+                while j < len(line) &&
+                        (byte_at(line, j) == 32 ||
+                         byte_at(line, j) == 9) {
+                    j += 1
+                }
+                if j < len(line) && byte_at(line, j) == 45 {
+                    while j < len(line) &&
+                            byte_at(line, j) != 32 &&
+                            byte_at(line, j) != 9 {
+                        j += 1
+                    }
+                    while j < len(line) &&
+                            (byte_at(line, j) == 32 ||
+                             byte_at(line, j) == 9) {
+                        j += 1
+                    }
+                }
+            }
+            if j >= 0 && j < len(line) &&
+                    (byte_at(line, j) == 34 ||
+                     byte_at(line, j) == 39) {
+                let quote = slice(line, j, j + 1)
+                let rest = slice(line, j + 1, len(line))
                 if starts_with(rest, "PASS ") ||
                         starts_with(rest, "ALL ") ||
                         starts_with(rest, "SKIP ") {
-                    let close_at = index_of_from(line, "\"",
-                        at + 6)
+                    let close_at = index_of_from(line,
+                        quote, j + 1)
                     if close_at >= 0 {
                         let tail = slice(line, close_at + 1,
                             len(line))
