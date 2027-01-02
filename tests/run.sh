@@ -3739,6 +3739,13 @@ printf 'fn main() { print(len(read_bytes("'"$T"'/ache-fsbytes"))) }\n' > "$T/ach
 "$SEED" emit-c "$T/ache-readbytes-dir.ache" > "$T/ache-readbytes-dir.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-readbytes-dir" "$T/ache-readbytes-dir.c"
 expect_fail 2 "read_bytes directory" "$T/ache-readbytes-dir" 2>/dev/null
+# the failure message escapes the path like read_file's, so a tab
+# or newline in it cannot forge extra log lines
+printf 'fn main() { print(len(read_bytes("no\\tsuch\\nfile"))) }\n' > "$T/ache-readbytes-escape.ache"
+"$SEED" emit-c "$T/ache-readbytes-escape.ache" > "$T/ache-readbytes-escape.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-readbytes-escape" "$T/ache-readbytes-escape.c"
+rc=0; "$T/ache-readbytes-escape" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
+[ $rc -eq 2 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = 'cannot open no\x09such\x0afile' ] || { echo "FAIL read_bytes escaped path rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
 emit_diff "$T/ache-readbytes-missing.ache"
 reject "read_bytes type" 'fn main() { print(len(read_bytes(1))) }'
 check_diff "$T/ache-reject.ache"

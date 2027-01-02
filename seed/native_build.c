@@ -1697,7 +1697,7 @@ static __attribute__((unused)) AcheArray* ache_list_dir(const char* path) {
    reads the standard stream itself, like read_file. */
 static __attribute__((unused)) AcheArray* ache_read_bytes(const char* path) {
   FILE* f = ache_open_read(path);
-  if (!f) { fprintf(stderr, "cannot open %s\n", path); exit(2); }
+  if (!f) { fprintf(stderr, "cannot open "); ache_fprint_escaped(stderr, path); fprintf(stderr, "\n"); exit(2); }
   AcheArray* a = malloc(sizeof(AcheArray));
   a->len = 0; a->cap = 64; a->data = malloc(sizeof(int64_t) * a->cap);
   unsigned char buf[4096];
@@ -1709,7 +1709,7 @@ static __attribute__((unused)) AcheArray* ache_read_bytes(const char* path) {
     }
     for (size_t i = 0; i < r; i++) a->data[a->len++] = buf[i];
     if (r < sizeof(buf)) {
-      if (ferror(f)) { fprintf(stderr, "cannot read %s\n", path); ache_close_stream(f); exit(2); }
+      if (ferror(f)) { fprintf(stderr, "cannot read "); ache_fprint_escaped(stderr, path); fprintf(stderr, "\n"); ache_close_stream(f); exit(2); }
       break;
     }
   }
