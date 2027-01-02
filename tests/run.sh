@@ -841,6 +841,29 @@ ee=0; "$T/ache-lex" "$T/ache-bscr.ache" > "$T/ache-self.out" 2> "$T/ache-self.er
 [ ! -s "$T/ache-seed.out" ] && [ ! -s "$T/ache-self.out" ] || { echo "FAIL bscr stdout not empty"; exit 1; }
 printf '%s\n' "error 1:21 invalid escape sequence '\\\\x0d'" | diff - "$T/ache-seed.err"
 diff "$T/ache-seed.err" "$T/ache-self.err"
+# a CR or CRLF inside an f-string hole is a line terminator in
+# code, so it ends the hole exactly like LF: unterminated hole
+# at the '{', in seed and Ache lexer/parser alike. A raw CR in
+# the literal chunk stays data, like in a plain string.
+printf 'fn main() { print(f"{1\r}") }\n' > "$T/ache-fholecr.ache"
+printf 'fn main() { print(f"{1\r\n}") }\n' > "$T/ache-fholecrlf.ache"
+printf 'fn main() { print(f"{f"{1\r}"}") }\n' > "$T/ache-fholenestedcr.ache"
+for spec in 'fholecr 1:21' 'fholecrlf 1:21' 'fholenestedcr 1:24'; do
+    set -- $spec
+    se=0; "$SEED" lex "$T/ache-"$1.ache > "$T/ache-seed.out" 2> "$T/ache-seed.err" || se=$?
+    ee=0; "$T/ache-lex" "$T/ache-"$1.ache > "$T/ache-self.out" 2> "$T/ache-self.err" || ee=$?
+    pe=0; "$T/ache-parse" "$T/ache-"$1.ache > "$T/ache-parse.out" 2> "$T/ache-parse.err" || pe=$?
+    [ $se -eq 1 ] && [ $ee -eq 1 ] && [ $pe -eq 1 ] || { echo "FAIL $1 exit ($se/$ee/$pe)"; exit 1; }
+    [ ! -s "$T/ache-seed.out" ] && [ ! -s "$T/ache-self.out" ] && [ ! -s "$T/ache-parse.out" ] || { echo "FAIL $1 stdout not empty"; exit 1; }
+    printf "error $2 unterminated f-string hole\n" | diff - "$T/ache-seed.err"
+    diff "$T/ache-seed.err" "$T/ache-self.err"
+    diff "$T/ache-seed.err" "$T/ache-parse.err"
+done
+printf 'fn main() { print(f"a\rb") }\n' > "$T/ache-fcrstring.ache"
+"$SEED" check "$T/ache-fcrstring.ache" > /dev/null
+"$SEED" lex "$T/ache-fcrstring.ache" > "$T/ache-seed.tokens"
+"$T/ache-lex" "$T/ache-fcrstring.ache" > "$T/ache-self.tokens"
+diff "$T/ache-seed.tokens" "$T/ache-self.tokens"
 # a UTF-8 BOM is skipped, and characters outside the operator whitelist
 # are lex errors: seed and Ache lexer agree on stdout, stderr and exit
 printf '\357\273\277fn main() { print(1) }\n' > "$T/ache-bom.ache"
@@ -13285,6 +13308,15 @@ reject "float compound shl" 'fn main() { let mut f = 5.5; f <<= 2.5 }'
 reject "string compound shl" 'fn main() { let mut s = "a"; s <<= "b" }'
 reject "bool compound bitor" 'fn main() { let mut b = true; b |= false }'
 reject "compound shl float rhs" 'fn main() { let mut x = 5; x <<= 2.0 }'
+# async only modifies fn: on any other declaration it is a
+# parse error, never silently swallowed
+reject "async let" 'async let x = 1; fn main() { print(x) }'
+reject "pub async let" 'pub async let x = 1; fn main() { print(x) }'
+reject "async struct" 'async struct S { x: int } fn main() { print(S(1).x) }'
+reject "async enum" 'async enum E { A, B } fn main() { print(1) }'
+reject "async trait" 'async trait Area { fn area(self: Self) -> int } fn main() { print(1) }'
+reject "async impl" 'trait Area { fn area(self: Self) -> int } struct S { x: int } async impl Area for S { fn area(self: S) -> int { return self.x } } fn main() { print(1) }'
+reject "async use" 'async use json; fn main() { print(1) }'
 # &= |= ^= <<= >>= complete the compound assignments: int-only like
 # the binary operators, shift forms keep the ache_shl/ache_shr trap,
 # target read before the right side, index evaluated exactly once
