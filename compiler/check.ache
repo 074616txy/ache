@@ -2797,18 +2797,280 @@ fn async_call_target(idx: int) -> bool {
 let mut cur_ret_name = ""
 let mut check_depth = 0
 
-fn check_die(msg: string, name: string) {
+// The builtin name set, written once here and mirrored in the
+// other front end's builtin_names table; tests/run.sh diffs the
+// lists (and each subset driver's is_reserved copy) so adding a
+// builtin to only one side fails there, not silently.
+// is_reserved below and the did-you-mean suggestion both read
+// it, in this order.
+let builtin_names = ["print", "len", "push", "pop", "remove_at", "insert",
+                 "clear", "truncate", "swap", "read_file", "write_file", "arg",
+                 "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
+                 "map_get", "map_has", "map_set", "map_len", "map_remove", "join",
+                 "split", "chr", "str", "parse_int", "starts_with", "contains",
+                 "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha",
+                 "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf",
+                 "is_finite", "floor", "ceil", "sqrt", "ends_with", "map_get_or",
+                 "to_int", "to_float", "parse_int_or", "parse_float_or", "round", "trunc",
+                 "strip_prefix", "strip_suffix", "split_once", "rsplit_once", "replace", "repeat",
+                 "trim", "trim_chars", "pad_left", "pad_right", "trim_start", "trim_end",
+                 "upper", "lower", "map_keys", "parse_float", "str_float", "fields",
+                 "lines", "env_get", "env_has", "env_set", "env_unset", "cwd",
+                 "chdir", "pid", "append_file", "sort", "read_line", "read_stdin",
+                 "write_bytes", "make_executable", "now_ms", "monotonic_ms", "sleep_ms", "abs",
+                 "min", "max", "gcd", "lcm", "sort_strings", "clamp",
+                 "signum", "pow_int", "capitalize", "is_alnum", "reverse", "list_dir",
+                 "path_join", "path_dir", "path_base", "path_ext", "path_stem", "to_bytes",
+                 "from_bytes", "file_exists", "is_dir", "is_file", "file_size", "file_readable",
+                 "is_symlink", "file_mode", "set_file_mode", "mkdir", "mkdir_all", "remove_file", "rename_file", "copy_file", "copy",
+                 "map_values", "read_bytes", "remove_dir", "random_bytes", "arena_mark", "arena_reset",
+                 "arena_promote"]
+
+fn die_at(msg: string, name: string, suffix: string) {
     if check_node >= 0 && nline[check_node] != 0 {
         let mut where = ""
         if nfile[check_node] > 0 {
             where = file_paths[nfile[check_node]] + ":"
         }
         eprint("error " + where + str(nline[check_node]) + ":" + str(ncol[check_node]) +
-               ": " + msg + " '" + esc_path(name) + "'")
+               ": " + msg + " '" + esc_path(name) + "'" + suffix)
     } else {
-        eprint("error: " + msg + " '" + esc_path(name) + "'")
+        eprint("error: " + msg + " '" + esc_path(name) + "'" + suffix)
     }
     exit(1)
+}
+
+// Did-you-mean for a name that resolved to nothing: the closest
+// in-scope candidate within edit distance 2, first one wins ties
+// (candidates are considered in declaration order in both
+// mirrors, so both checkers suggest the same name). Only runs
+// on the error path; the length guards keep a crafted huge
+// identifier or candidate list from turning the diagnostic
+// itself into quadratic work.
+let mut sugg_best = ""
+let mut sugg_dist = 3
+
+fn edit_dist(a: string, b: string) -> int {
+    let la = len(a)
+    let lb = len(b)
+    if la > 64 || lb > 64 {
+        return 3
+    }
+    if la - lb > 2 || lb - la > 2 {
+        return 3
+    }
+    let mut prev = [0]
+    let mut j = 1
+    while j <= lb {
+        push(prev, j)
+        j += 1
+    }
+    let mut i = 1
+    while i <= la {
+        let mut cur = [i]
+        let mut row_min = i
+        j = 1
+        while j <= lb {
+            let mut cost = 1
+            if byte_at(a, i - 1) == byte_at(b, j - 1) {
+                cost = 0
+            }
+            let v = min(prev[j] + 1, min(cur[j - 1] + 1,
+                                         prev[j - 1] + cost))
+            push(cur, v)
+            if v < row_min {
+                row_min = v
+            }
+            j += 1
+        }
+        if row_min > 2 {
+            return 3
+        }
+        prev = cur
+        i += 1
+    }
+    return prev[lb]
+}
+
+fn sugg_consider(name: string, cand: string) {
+    let d = edit_dist(name, cand)
+    if d > 0 && d < sugg_dist {
+        sugg_dist = d
+        sugg_best = cand
+    }
+}
+
+fn sugg_suffix() -> string {
+    if sugg_best != "" {
+        return " (did you mean '" + esc(sugg_best) + "'?)"
+    }
+    return ""
+}
+
+// Fill sugg_best for the three name-resolution failures every
+// caller spells the same way, so no call site can forget the
+// suggestion (or add it where the other mirror does not).
+fn sugg_for(msg: string, name: string) {
+    sugg_best = ""
+    sugg_dist = 3
+    if msg == "undefined name" {
+        let mut i = 1
+        while i <= nsyms {
+            sugg_consider(name, sym_name[i])
+            i += 1
+        }
+        i = 1
+        while i <= globals_visible {
+            sugg_consider(name, g_name[i])
+            i += 1
+        }
+    } else if msg == "undefined function" {
+        let mut i = 1
+        while i < len(fn_name) {
+            sugg_consider(name, fn_name[i])
+            i += 1
+        }
+        i = 1
+        while i < len(st_name) {
+            sugg_consider(name, st_name[i])
+            i += 1
+        }
+        i = 1
+        while i < len(gen_name) {
+            sugg_consider(name, gen_name[i])
+            i += 1
+        }
+        for n in builtin_names {
+            sugg_consider(name, n)
+        }
+    } else if msg == "unknown type" {
+        sugg_consider(name, "int")
+        sugg_consider(name, "float")
+        sugg_consider(name, "bool")
+        sugg_consider(name, "string")
+        sugg_consider(name, "map")
+        sugg_consider(name, "Option")
+        sugg_consider(name, "Result")
+        sugg_consider(name, "void")
+        sugg_consider(name, "never")
+        sugg_consider(name, "array")
+        let mut i = 1
+        while i < len(st_name) {
+            sugg_consider(name, st_name[i])
+            i += 1
+        }
+        i = 1
+        while i < len(gen_name) {
+            sugg_consider(name, gen_name[i])
+            i += 1
+        }
+    }
+}
+
+fn check_die(msg: string, name: string) {
+    sugg_for(msg, name)
+    die_at(msg, name, sugg_suffix())
+}
+
+fn die_unknown_field(owner: string, name: string) {
+    sugg_best = ""
+    sugg_dist = 3
+    let mut i = 1
+    while i < len(fld_name) {
+        if fld_owner[i] == owner {
+            sugg_consider(name, fld_name[i])
+        }
+        i += 1
+    }
+    die_at("struct has no field", name, sugg_suffix())
+}
+
+fn die_unknown_variant(owner: string, name: string) {
+    sugg_best = ""
+    sugg_dist = 3
+    let mut i = 1
+    while i < len(var_name) {
+        if var_owner[i] == owner {
+            sugg_consider(name, var_name[i])
+        }
+        i += 1
+    }
+    die_at("unknown variant", name, sugg_suffix())
+}
+
+// Diagnostics that know both sides say so: the counts or types
+// involved are usually the whole fix, and naming them beats
+// making the reader recount arguments or re-derive types.
+fn check_die_count(msg: string, name: string, expected: int, got: int) {
+    die_at(msg, name, " (expected " + str(expected) + ", got " +
+           str(got) + ")")
+}
+
+fn ty_label(ty: int, tname: string) -> string {
+    if (ty == 7 || ty == 10 || ty == 14 || ty == 15 || ty == 16) &&
+       tname != "" {
+        return tname
+    }
+    if ty == 0 {
+        return "int"
+    }
+    if ty == 1 {
+        return "float"
+    }
+    if ty == 2 {
+        return "bool"
+    }
+    if ty == 3 {
+        return "string"
+    }
+    if ty == 4 {
+        return "void"
+    }
+    if ty == 6 {
+        return "array"
+    }
+    if ty == 9 {
+        return "string array"
+    }
+    if ty == 12 {
+        return "float array"
+    }
+    if ty == 13 {
+        return "bool array"
+    }
+    if ty == 8 {
+        return "map"
+    }
+    if ty == 11 {
+        return "nil"
+    }
+    if ty == 7 {
+        return "struct"
+    }
+    if ty == 10 {
+        return "enum"
+    }
+    if ty == 14 {
+        return "Option"
+    }
+    if ty == 15 {
+        return "Result"
+    }
+    if ty == 16 {
+        return "fn"
+    }
+    return "unknown"
+}
+
+fn check_die_typed(msg: string, name: string, exp_ty: int,
+                   exp_name: string, got_ty: int, got_name: string) {
+    die_at(msg, name, " (expected " + esc(ty_label(exp_ty, exp_name)) +
+           ", got " + esc(ty_label(got_ty, got_name)) + ")")
+}
+
+fn check_die_got(msg: string, name: string, got_ty: int,
+                 got_name: string) {
+    die_at(msg, name, " (got " + esc(ty_label(got_ty, got_name)) + ")")
 }
 
 fn local_find(name: string) -> int {
@@ -4790,9 +5052,9 @@ fn resolve_generic_call(call: int, f: int, nargs: int) -> string {
     check_node = call
     if nargs != want {
         if gen_kind[decl] == "struct" {
-            check_die("wrong field count for", name)
+            check_die_count("wrong field count for", name, want, nargs)
         }
-        check_die("wrong argument count for", name)
+        check_die_count("wrong argument count for", name, want, nargs)
     }
     let mut bound = [""]
     let mut i = 0
@@ -5518,30 +5780,7 @@ let mut reserved_idx = map_new()
 
 fn is_reserved(name: string) -> bool {
     if map_len(reserved_idx) > 0 { return map_has(reserved_idx, name) }
-    let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
-                 "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
-                 "map_get", "map_has", "map_set", "map_len", "map_remove", "join", "split", "chr", "str", "parse_int", "starts_with", "contains", "index_of", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "floor", "ceil", "sqrt", "ends_with", "map_get_or", "to_int", "to_float", "parse_int_or", "parse_float_or",
-                 "round", "trunc",
-                 "strip_prefix", "strip_suffix",
-                 "split_once", "rsplit_once",
-                 "replace", "repeat", "trim", "trim_chars", "pad_left", "pad_right",
-                 "trim_start", "trim_end",
-                 "upper", "lower",
-                 "map_keys", "parse_float", "str_float", "fields", "lines",
-                 "env_get",
-                 "env_has", "env_set", "env_unset", "cwd", "chdir", "pid", "append_file", "sort", "read_line", "read_stdin",
-                 "write_bytes", "make_executable", "now_ms", "monotonic_ms",
-                 "sleep_ms", "abs", "min", "max", "gcd", "lcm", "sort_strings",
-                 "clamp", "signum", "pow_int", "capitalize", "is_alnum",
-                 "reverse", "list_dir", "path_join", "path_dir",
-                 "path_base", "path_ext", "path_stem", "to_bytes",
-                 "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
-                 "file_readable", "is_symlink", "file_mode", "set_file_mode", "mkdir", "mkdir_all",
-                 "remove_file",
-                 "rename_file", "copy_file", "copy", "map_values",
-                 "read_bytes", "remove_dir", "random_bytes", "arena_mark",
-                 "arena_reset", "arena_promote"]
-    for n in names {
+    for n in builtin_names {
         map_set(reserved_idx, n, 1)
     }
     return map_has(reserved_idx, name)
@@ -5753,7 +5992,8 @@ fn check_same_type_name(expr: int, want: string, what: string,
     }
     let got = expr_type_name(expr)
     if got != "" && !opt_spelling_fits(got, want) {
-        check_die(what, ctx)
+        die_at(what, ctx, " (expected " + esc(want) + ", got " +
+               esc(got) + ")")
     }
 }
 
@@ -5933,7 +6173,8 @@ fn check_stmt(idx: int) {
         let ct = infer(child_at(idx, 0))
         if ct != 2 && ct != 5 {
             check_node = idx
-            check_die("if condition must be bool in", "if")
+            check_die_got("if condition must be bool in", "if", ct,
+                          expr_type_name(child_at(idx, 0)))
         }
         check_block(child_at(idx, 1))
         let e = child_at(idx, 2)
@@ -5949,7 +6190,8 @@ fn check_stmt(idx: int) {
         let ct = infer(child_at(idx, 0))
         if ct != 2 && ct != 5 {
             check_node = idx
-            check_die("while condition must be bool in", "while")
+            check_die_got("while condition must be bool in", "while", ct,
+                          expr_type_name(child_at(idx, 0)))
         }
         loop_depth += 1
         check_block(child_at(idx, 1))
@@ -6047,7 +6289,10 @@ fn check_stmt(idx: int) {
             check_expr(nchild[idx])
             check_node = idx
             if !type_accepts(cur_ret_ty, nchild[idx]) {
-                check_die("return type mismatch in", "return")
+                check_die_typed("return type mismatch in", "return",
+                                cur_ret_ty, cur_ret_name,
+                                infer(nchild[idx]),
+                                expr_type_name(nchild[idx]))
             }
             if cur_ret_ty == 7 || cur_ret_ty == 10 || cur_ret_ty == 14 || cur_ret_ty == 15 || cur_ret_ty == 16 {
                 check_same_type_name(nchild[idx], cur_ret_name,
@@ -6700,11 +6945,13 @@ fn check_call(idx: int) {
                           ntext[f])
             }
             if nargs != 1 {
-                check_die("variant takes exactly one payload argument:",
-                          ntext[f])
+                check_die_count("variant takes exactly one payload argument:",
+                                ntext[f], 1, nargs)
             }
             if !type_accepts(pt, nnext[f]) {
-                check_die("variant payload type mismatch:", ntext[f])
+                check_die_typed("variant payload type mismatch:", ntext[f],
+                                pt, "", infer(nnext[f]),
+                                expr_type_name(nnext[f]))
             }
             return
         }
@@ -6725,7 +6972,7 @@ fn check_call(idx: int) {
         if synth == "" {
             if nkind[base] == "ident" && is_enum(ntext[base]) &&
                lookup_mutable(ntext[base]) < 0 {
-                check_die("unknown variant", ntext[f])
+                die_unknown_variant(ntext[base], ntext[f])
             }
             if owner != "" {
                 check_die("unknown method in '" + owner + "':", ntext[f])
@@ -6737,14 +6984,17 @@ fn check_call(idx: int) {
             check_die("unknown method", ntext[f])
         }
         if fn_arity_tab[fi] != nargs + 1 {
-            check_die("wrong argument count for", ntext[f])
+            check_die_count("wrong argument count for", ntext[f],
+                            fn_arity_tab[fi] - 1, nargs)
         }
         let mut ai = 1
         a = nnext[f]
         while a >= 0 {
             let pt = fn_params[fn_param_start[fi] + ai]
             if !type_accepts(pt, a) {
-                check_die("argument type mismatch in call to", ntext[f])
+                check_die_typed("argument type mismatch in call to", ntext[f],
+                                pt, fn_param_tnames[fn_param_start[fi] + ai],
+                                infer(a), expr_type_name(a))
             }
             if pt == 7 || pt == 8 || pt == 10 || pt == 14 || pt == 15 || pt == 16 {
                 check_same_type_name(a,
@@ -6803,8 +7053,8 @@ fn check_call(idx: int) {
     let mut name = ntext[f]
     if name == "Some" || name == "Ok" || name == "Err" {
         if nargs != 1 {
-            check_die("constructor takes exactly one payload argument:",
-                      name)
+            check_die_count("constructor takes exactly one payload argument:",
+                            name, 1, nargs)
         }
         if !is_scalar_ty(infer(nnext[f])) {
             check_die("constructor payload must be a scalar type in", name)
@@ -6852,13 +7102,13 @@ fn check_call(idx: int) {
                       name)
         }
         if nargs != 0 {
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 0, nargs)
         }
         return
     }
     if name == "arena_reset" && is_reserved(name) {
         if nargs != 1 {
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 1, nargs)
         }
         let a0 = nnext[f]
         if arena_depth == 0 || nkind[a0] != "ident" ||
@@ -6909,25 +7159,27 @@ fn check_call(idx: int) {
         }
         if nargs != 1 {
             check_node = f
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 1, nargs)
         }
         let t = infer(nnext[f])
         if is_array_ty(t) || t == 8 || t == 7 || t == 10 || t == 14 || t == 15 || t == 4 || t == 16 {
-            check_die("cannot print this type with", name)
+            check_die_got("cannot print this type with", name, t,
+                          expr_type_name(nnext[f]))
         }
     } else if name == "len" {
         if nargs != 1 {
             check_node = f
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 1, nargs)
         }
         let t = infer(nnext[f])
         if t != 3 && !is_array_ty(t) && t != 5 {
-            check_die("len needs string or array:", name)
+            check_die_got("len needs string or array:", name, t,
+                          expr_type_name(nnext[f]))
         }
     } else if name == "push" {
         if nargs != 2 {
             check_node = f
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 2, nargs)
         }
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot push to immutable",
@@ -6940,12 +7192,13 @@ fn check_call(idx: int) {
         let vt = infer(nnext[a0])
         let want = array_elem_ty(t)
         if vt != want && vt != 5 {
-            check_die("push value type mismatch:", name)
+            check_die_typed("push value type mismatch:", name, want, "",
+                            vt, expr_type_name(nnext[a0]))
         }
     } else if name == "insert" {
         if nargs != 3 {
             check_node = f
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 3, nargs)
         }
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot insert into immutable",
@@ -6962,12 +7215,13 @@ fn check_call(idx: int) {
         let vt = infer(nnext[nnext[a0]])
         let want = array_elem_ty(t)
         if vt != want && vt != 5 {
-            check_die("insert value type mismatch:", name)
+            check_die_typed("insert value type mismatch:", name, want, "",
+                            vt, expr_type_name(nnext[nnext[a0]]))
         }
     } else if name == "clear" {
         if nargs != 1 {
             check_node = f
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 1, nargs)
         }
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot clear immutable",
@@ -6980,7 +7234,7 @@ fn check_call(idx: int) {
     } else if name == "truncate" {
         if nargs != 2 {
             check_node = f
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 2, nargs)
         }
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot truncate immutable",
@@ -6997,7 +7251,7 @@ fn check_call(idx: int) {
     } else if name == "swap" {
         if nargs != 3 {
             check_node = f
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 3, nargs)
         }
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot swap in immutable",
@@ -7018,7 +7272,7 @@ fn check_call(idx: int) {
     } else if name == "sort" {
         if nargs != 1 {
             check_node = f
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 1, nargs)
         }
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot sort immutable",
@@ -7031,7 +7285,7 @@ fn check_call(idx: int) {
     } else if name == "sort_strings" {
         if nargs != 1 {
             check_node = f
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 1, nargs)
         }
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot sort_strings immutable",
@@ -7044,7 +7298,7 @@ fn check_call(idx: int) {
     } else if name == "reverse" {
         if nargs != 1 {
             check_node = f
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 1, nargs)
         }
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot reverse immutable",
@@ -7057,7 +7311,7 @@ fn check_call(idx: int) {
     } else if name == "pop" {
         if nargs != 1 {
             check_node = f
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 1, nargs)
         }
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot pop from immutable",
@@ -7070,7 +7324,7 @@ fn check_call(idx: int) {
     } else if name == "remove_at" {
         if nargs != 2 {
             check_node = f
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 2, nargs)
         }
         let a0 = nnext[f]
         check_mutable_place(a0, "cannot remove_at from immutable",
@@ -7087,7 +7341,7 @@ fn check_call(idx: int) {
     } else if name == "abs" {
         if nargs != 1 {
             check_node = f
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 1, nargs)
         }
         let t = infer(nnext[f])
         if t != 0 && t != 1 && t != 5 {
@@ -7096,7 +7350,7 @@ fn check_call(idx: int) {
     } else if name == "min" || name == "max" {
         if nargs != 2 {
             check_node = f
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 2, nargs)
         }
         let a0 = nnext[f]
         let ta = infer(a0)
@@ -7111,7 +7365,7 @@ fn check_call(idx: int) {
     } else if name == "copy" {
         if nargs != 1 {
             check_node = f
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 1, nargs)
         }
         let t = infer(nnext[f])
         if !is_array_ty(t) && t != 8 && t != 3 && t != 5 {
@@ -7119,7 +7373,7 @@ fn check_call(idx: int) {
         }
     } else if name == "signum" {
         if nargs != 1 {
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 1, nargs)
         }
         let t = infer(nnext[f])
         if t != 0 && t != 1 && t != 5 {
@@ -7132,7 +7386,7 @@ fn check_call(idx: int) {
         // Diagnostics match the old string-only table exactly.
         if nargs != 2 {
             check_node = f
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 2, nargs)
         }
         let a0 = nnext[f]
         let t = infer(a0)
@@ -7147,7 +7401,7 @@ fn check_call(idx: int) {
         }
     } else if name == "clamp" {
         if nargs != 3 {
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 3, nargs)
         }
         let a0 = nnext[f]
         let ta = infer(a0)
@@ -7165,7 +7419,7 @@ fn check_call(idx: int) {
         }
     } else if name == "slice" {
         if nargs != 3 {
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, 3, nargs)
         }
         let a0 = nnext[f]
         let t = infer(a0)
@@ -7188,7 +7442,8 @@ fn check_call(idx: int) {
         }
         if nargs != want_n {
             check_node = f
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name, want_n,
+                            nargs)
         }
         let mut ai = 0
         a = nnext[f]
@@ -7198,10 +7453,12 @@ fn check_call(idx: int) {
             if want == -1 {
                 if is_array_ty(t) || t == 8 || t == 7 || t == 10 ||
                    t == 14 || t == 15 || t == 4 || t == 16 {
-                    check_die("cannot print this type with", name)
+                    check_die_got("cannot print this type with", name, t,
+                                  expr_type_name(a))
                 }
             } else if t != 5 && t != want {
-                check_die("argument type mismatch in call to", name)
+                check_die_typed("argument type mismatch in call to", name,
+                                want, "", t, expr_type_name(a))
             }
             ai += 1
             a = nnext[a]
@@ -7220,7 +7477,8 @@ fn check_call(idx: int) {
     } else if is_struct(name) {
         if struct_arity(name) != nargs {
             check_node = f
-            check_die("wrong field count for", name)
+            check_die_count("wrong field count for", name,
+                            struct_arity(name), nargs)
         }
         // Fields of one struct are registered consecutively, so the
         // owner's first field plus the argument offset is the field.
@@ -7234,7 +7492,9 @@ fn check_call(idx: int) {
             let fi = first_fi + ai
             if first_fi > 0 && fi < len(fld_name) && fld_owner[fi] == name {
                 if !type_accepts(fld_ty[fi], a) {
-                    check_die("field type mismatch in construction of", name)
+                    check_die_typed("field type mismatch in construction of",
+                                    name, fld_ty[fi], fld_aux[fi],
+                                    infer(a), expr_type_name(a))
                 }
                 if fld_ty[fi] == 7 || fld_ty[fi] == 10 || fld_ty[fi] == 16 || fld_ty[fi] == 14 || fld_ty[fi] == 15 {
                     check_same_type_name(a, fld_aux[fi],
@@ -7260,14 +7520,17 @@ fn check_call(idx: int) {
         arena_check_user_args(f)
         if fn_arity_tab[fi] != nargs {
             check_node = f
-            check_die("wrong argument count for", name)
+            check_die_count("wrong argument count for", name,
+                            fn_arity_tab[fi], nargs)
         }
         let mut ai = 0
         a = nnext[f]
         while a >= 0 {
             let pt = fn_params[fn_param_start[fi] + ai]
             if !type_accepts(pt, a) {
-                check_die("argument type mismatch in call to", name)
+                check_die_typed("argument type mismatch in call to", name,
+                                pt, fn_param_tnames[fn_param_start[fi] + ai],
+                                infer(a), expr_type_name(a))
             }
             if pt == 7 || pt == 10 || pt == 14 || pt == 15 || pt == 16 {
                 check_same_type_name(a, fn_param_tnames[fn_param_start[fi] + ai],
@@ -7763,7 +8026,7 @@ fn check_expr_inner(idx: int) {
            lookup_mutable(ntext[base]) < 0 {
             let vi = var_find(ntext[base], ntext[idx])
             if vi == 0 {
-                check_die("unknown variant", ntext[idx])
+                die_unknown_variant(ntext[base], ntext[idx])
             }
             if var_ty[vi] != 4 {
                 check_die("variant needs a payload argument:", ntext[idx])
@@ -7791,7 +8054,7 @@ fn check_expr_inner(idx: int) {
                     check_die("variant hidden by the local variable named",
                               ntext[base])
                 }
-                check_die("struct has no field", ntext[idx])
+                die_unknown_field(owner, ntext[idx])
             }
         }
         return
@@ -7871,7 +8134,7 @@ fn check_expr_inner(idx: int) {
                     }
                     let tag = variant_tag(ntext[base], ntext[pf])
                     if tag < 0 {
-                        check_die("unknown variant", ntext[pf])
+                        die_unknown_variant(ntext[base], ntext[pf])
                     }
                     dup_msg = "duplicate match arm for variant"
                     dup_name = ntext[pf]
@@ -8080,23 +8343,29 @@ fn check_expr_inner(idx: int) {
             if arm_ty == 5 {
                 if !empty_arr {
                     if saw_empty && bt != 5 && !is_array_ty(bt) {
-                        check_die("match arms have different types in",
-                                  "match")
+                        check_die_typed("match arms have different types in",
+                                        "match", 6, "", bt,
+                                        expr_type_name(body))
                     }
                     arm_ty = bt
                 }
                 arm_tn = expr_type_name(body)
             } else if empty_arr {
                 if !is_array_ty(arm_ty) {
-                    check_die("match arms have different types in", "match")
+                    check_die_typed("match arms have different types in",
+                                    "match", arm_ty, arm_tn, bt,
+                                    expr_type_name(body))
                 }
             } else if bt != 5 && bt != arm_ty {
-                check_die("match arms have different types in", "match")
+                check_die_typed("match arms have different types in",
+                                "match", arm_ty, arm_tn, bt,
+                                expr_type_name(body))
             } else if bt == 7 || bt == 10 || bt == 14 || bt == 15 || bt == 16 {
                 let btn = expr_type_name(body)
                 let merged = merge_type_name(arm_tn, btn)
                 if merged == "" && arm_tn != "" && btn != "" {
-                    check_die("match arms have different types in", btn)
+                    check_die_typed("match arms have different types in",
+                                    "match", arm_ty, arm_tn, bt, btn)
                 }
                 arm_tn = merged
             }
@@ -8115,8 +8384,33 @@ fn check_expr_inner(idx: int) {
                     total = st_var_count[si]
                 }
                 if ncovered < total {
-                    check_die("match is not exhaustive, missing variants of",
-                              en)
+                    // Name the missing variants (first eight, so a
+                    // huge enum cannot flood the terminal): "add
+                    // the B and C arms" is the whole fix. A variant
+                    // counts covered only by an unguarded full arm,
+                    // as ncovered does.
+                    let mut suffix = " (missing: "
+                    let mut nmissing = 0
+                    let mut vi = 1
+                    while vi < len(var_name) {
+                        if var_owner[vi] == en &&
+                           !map_has(seen, "v:" + str(var_tag[vi])) {
+                            nmissing += 1
+                            if nmissing <= 8 {
+                                if nmissing > 1 {
+                                    suffix += ", "
+                                }
+                                suffix += esc(var_name[vi])
+                            }
+                        }
+                        vi += 1
+                    }
+                    if nmissing > 8 {
+                        suffix += ", ..."
+                    }
+                    suffix += ")"
+                    die_at("match is not exhaustive, missing variants of",
+                           en, suffix)
                 }
             } else if (sty == 14 || sty == 15) && ncovered < 2 {
                 let mut missing = en
@@ -8212,7 +8506,8 @@ fn check_expr_inner(idx: int) {
                            contains("+-*/", slice(op, 0, 1)) &&
                            ta == 1 && tb == 0
             if !promotes && !type_accepts(ta, b) {
-                check_die("assignment type mismatch with", op)
+                check_die_typed("assignment type mismatch with", op, ta,
+                                expr_type_name(a), tb, expr_type_name(b))
             }
             if len(op) > 1 && ta != 5 && ta != 0 && ta != 1 && ta != 3 {
                 check_die("compound assignment needs a number or string with", op)
@@ -9467,7 +9762,8 @@ fn check_program(prog: int) {
                 mains += 1
                 if ar != 0 {
                     check_node = c
-                    check_die("main takes no arguments", ntext[c])
+                    check_die_count("main takes no arguments", ntext[c],
+                                    0, ar)
                 }
             }
         }
