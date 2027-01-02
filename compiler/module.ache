@@ -136,6 +136,8 @@ fn mod_kind_id(k: string) -> int {
     if k == "fntype" { return 31 }
     if k == "tparam" { return 32 }
     if k == "typeapp" { return 33 }
+    if k == "trait" { return 34 }
+    if k == "impl" { return 35 }
     return -1
 }
 
@@ -174,6 +176,8 @@ fn mod_kind_name(id: int) -> string {
     if id == 31 { return "fntype" }
     if id == 32 { return "tparam" }
     if id == 33 { return "typeapp" }
+    if id == 34 { return "trait" }
+    if id == 35 { return "impl" }
     return ""
 }
 
@@ -466,7 +470,8 @@ fn mod_qual_ok(s: string) -> bool {
 fn mod_name_ok(kind: string, s: string) -> bool {
     if mod_ident_ok(s) { return true }
     if kind == "fn" || kind == "let" || kind == "ident" ||
-       kind == "struct" || kind == "enum" || kind == "typeapp" {
+       kind == "struct" || kind == "enum" || kind == "typeapp" ||
+       kind == "trait" || kind == "impl" {
         return mod_qual_ok(s)
     }
     return false
@@ -697,6 +702,16 @@ fn mod_fntype_ok(idx: int, generic_ctx: int) -> bool {
     return mod_type_ok(ret, 2, generic_ctx) || nkind[ret] == "fntype"
 }
 
+fn mod_fn_has_block(node: int) -> bool {
+    let mut c = nchild[node]
+    let mut last = -1
+    while c >= 0 {
+        last = c
+        c = nnext[c]
+    }
+    return last >= 0 && nkind[last] == "block"
+}
+
 fn mod_shape(node: int, generic_ctx: int) {
     let kind = nkind[node]
     let mut kids = 0
@@ -716,15 +731,23 @@ fn mod_shape(node: int, generic_ctx: int) {
         let trydot = ck == "try" && ntext[c] == "?."
         let range = ck == "bin" && ntext[c] == ".."
         if kind == "program" {
-            bad = !(ck == "use" || ck == "fn" || ck == "struct" || ck == "enum" || ck == "let")
+            bad = !(ck == "use" || ck == "fn" || ck == "struct" || ck == "enum" || ck == "let" || ck == "trait" || ck == "impl")
+            if !bad && ck == "fn" && !mod_fn_has_block(c) {
+                mod_fail("corrupt .acheb: bad node shape (fn)")
+            }
         } else if kind == "use" {
             bad = ck != "ident" && ck != "string"
         } else if kind == "param" {
             bad = !mod_type_ok(c, 0, generic_ctx)
         } else if kind == "fn" {
             if ck == "tparam" { bad = false }
-            else if last { bad = ck != "block" }
-            else { bad = ck != "param" || nchild[c] < 0 || (arrow && i + 2 != kids) }
+            else if ck == "block" { bad = !last }
+            else { bad = ck != "param" || nchild[c] < 0 || (arrow && i + 2 != kids && !last) }
+        } else if kind == "trait" {
+            bad = ck != "fn" || mod_fn_has_block(c)
+        } else if kind == "impl" {
+            if i == 0 { bad = ck != "ident" }
+            else { bad = ck != "fn" || !mod_fn_has_block(c) }
         } else if kind == "block" {
             bad = !(ck == "let" || ck == "if" || ck == "for" || ck == "while" || ck == "return" || ck == "expr" || ck == "break" || ck == "continue")
         } else if kind == "if" {
@@ -742,7 +765,7 @@ fn mod_shape(node: int, generic_ctx: int) {
         } else if kind == "struct" {
             if ck == "tparam" { bad = false }
             else { bad = ck != "param" || arrow || nchild[c] < 0 }
-        } else if kind == "typeapp" {
+        } else if kind == "typeapp" || kind == "tparam" {
             bad = ck != "ident"
         } else if kind == "enum" {
             bad = ck != "param" || arrow
@@ -790,8 +813,8 @@ fn mod_shape(node: int, generic_ctx: int) {
     if kind == "if" && (kids < 2 || kids > 3) { bad = true }
     if (kind == "for" || kind == "while" || kind == "index" || kind == "bin" || kind == "arm") && kids != 2 { bad = true }
     if (kind == "un" || kind == "try" || kind == "expr" || kind == "field") && kids != 1 { bad = true }
-    if (kind == "ident" || kind == "int" || kind == "float" || kind == "string" || kind == "bool" || kind == "nil" || kind == "break" || kind == "continue" || kind == "tparam") && kids != 0 { bad = true }
-    if kind == "fn" && kids < 1 { bad = true }
+    if (kind == "ident" || kind == "int" || kind == "float" || kind == "string" || kind == "bool" || kind == "nil" || kind == "break" || kind == "continue") && kids != 0 { bad = true }
+    if kind == "impl" && kids < 1 { bad = true }
     if kind == "match" && kids < 2 { bad = true }
     if kind == "return" && kids > 1 { bad = true }
     if kind == "fntype" && kids < 1 { bad = true }
@@ -811,7 +834,7 @@ fn mod_shape(node: int, generic_ctx: int) {
 fn mod_read_ast(depth: int, wide: int, in_loop: int, generic_ctx: int) -> int {
     if depth > 512 { mod_fail("corrupt .acheb: nesting too deep") }
     let kind_id = mod_read_u8()
-    if kind_id > 33 { mod_fail("corrupt .acheb: bad node kind " + str(kind_id)) }
+    if kind_id > 35 { mod_fail("corrupt .acheb: bad node kind " + str(kind_id)) }
     let kind = mod_kind_name(kind_id)
     if depth == 0 && kind != "program" {
         mod_fail("corrupt .acheb: root node is not a program")
@@ -846,7 +869,8 @@ fn mod_read_ast(depth: int, wide: int, in_loop: int, generic_ctx: int) -> int {
         kind == "un" || kind == "try" || kind == "ident" ||
         kind == "int" || kind == "float" || kind == "string" ||
         kind == "bool" || kind == "nil" || kind == "struct" ||
-        kind == "enum" || kind == "tparam" || kind == "typeapp"
+        kind == "enum" || kind == "tparam" || kind == "typeapp" ||
+        kind == "trait" || kind == "impl"
     if wants != (tid != 0) {
         mod_fail("corrupt .acheb: bad node text (" + kind + ")")
     }
@@ -885,7 +909,8 @@ fn mod_read_ast(depth: int, wide: int, in_loop: int, generic_ctx: int) -> int {
     }
     if kind == "fn" || kind == "param" || kind == "let" || kind == "for" ||
        kind == "field" || kind == "ident" || kind == "struct" || kind == "enum" ||
-       kind == "tparam" || kind == "typeapp" {
+       kind == "tparam" || kind == "typeapp" || kind == "trait" ||
+       kind == "impl" {
         let arrow = kind == "param" && text == "->"
         if !arrow {
             if tid == 0 || mod_text_ok[tid * 5] == 0 {

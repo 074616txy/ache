@@ -1,0 +1,68 @@
+trait Area {
+    fn area(self: Self) -> int
+    fn scaled(self: Self, k: int) -> int
+    fn grown(self: Self, k: int) -> Self
+}
+
+struct Point {
+    x: int,
+    y: int
+}
+
+struct Square {
+    s: int
+}
+
+impl Area for Point {
+    fn area(self: Point) -> int {
+        return self.x * self.y
+    }
+
+    fn scaled(self: Point, k: int) -> int {
+        return self.area() * k
+    }
+
+    fn grown(self: Point, k: int) -> Point {
+        return Point(self.x + k, self.y + k)
+    }
+}
+
+impl Area for Square {
+    fn area(self: Square) -> int {
+        return self.s * self.s
+    }
+
+    fn scaled(self: Square, k: int) -> int {
+        return self.area() * k
+    }
+
+    fn grown(self: Square, k: int) -> Square {
+        return Square(self.s + k)
+    }
+}
+
+fn show[T: Area](v: T) -> int {
+    return v.area()
+}
+
+fn again[T: Area](v: T) -> int {
+    return show(v)
+}
+
+fn down[T: Area](v: T, n: int) -> int {
+    if n <= 0 {
+        return v.area()
+    }
+    return down(v, n - 1)
+}
+
+fn main() {
+    print(show(Point(3, 4)))
+    print(show[Square](Square(5)))
+    print(Point(2, 3).scaled(10))
+    print(again(Square(4)))
+    print(down(Point(2, 5), 3))
+    print(Point(1, 2).grown(2).area())
+    print(show(Point(1, 2).grown(1)))
+    print(Square(2).grown(3).area())
+}
