@@ -3562,6 +3562,15 @@ fn main() {
             output)
         exit(2)
     }
+    if !is_file(input) || !file_readable(input) {
+        eprint("error: cannot read input " + input)
+        exit(2)
+    }
+    if is_symlink(output) && !file_exists(output) && !force {
+        eprint("error: output exists (use --force) " +
+            output)
+        exit(2)
+    }
     let tmp = output + ".ache-tmp"
     if file_exists(tmp) {
         eprint("error: temporary file exists " + tmp)
@@ -3608,13 +3617,14 @@ fn main() {
         }
         imp_i += 1
     }
+    if !make_executable(tmp) {
+        remove_file(tmp)
+        eprint("error: cannot make executable " + output)
+        exit(2)
+    }
     if !rename_file(tmp, output) {
         remove_file(tmp)
         eprint("error: cannot write " + output)
-        exit(2)
-    }
-    if !make_executable(output) {
-        eprint("error: cannot make executable " + output)
         exit(2)
     }
 }
