@@ -2172,6 +2172,8 @@ fn check_check_diff_corpus() {
     check_diff_minint_neg()
     check_diff_map_eval()
     check_diff_named_early()
+    check_diff_named_types()
+    check_diag_golden()
 }
 fn check_diff_named_early() {
     // Named fixtures from the first check_diff stretch
@@ -2199,6 +2201,361 @@ fn check_diff_named_early() {
     check_diff_source("voidarm", "fn main() { let mut xs = [1]; match 1 { 1 => push(xs, 42), _ => push(xs, 0) } print(xs[0]) }\n")
     check_diff_source("badesc", "fn main() { print(\"a\\qb\") }\n")
     print("PASS check_diff named early corpus (proc_run)")
+}
+
+fn check_diff_named_types() {
+    // Annotation, array-flow, Option/Result, match-arm,
+    // map-annotation, bare-head, try and lambda fixtures
+    // from run.sh, in shell order. Their emit_diff,
+    // build/run, pack and exact-diagnostic assertions
+    // stay in the shell; the check_diff lines move here
+    // and the verdict is pinned as the shell pins it.
+    expect_rc("annot-ok", 0,
+        check_diff_source("annot-ok", "let mut g: [string] = []\nlet mut gf: [float] = []\nfn main() {\n    let a: int = 40\n    let b: float = 1.5\n    let c: bool = true\n    let d: string = \"s\"\n    let e: [int] = [1, 2]\n    let mut f: [string] = []\n    push(f, d)\n    push(g, f[0])\n    print(a + e[1])\n    print(f[0])\n    print(len(f[0]))\n    print(g[0])\n    let mut h: [float] = [2.5, 1.5]\n    push(h, 0.5)\n    sort(h)\n    print(h[0])\n    print(pop(h))\n    let mut bs: [bool] = []\n    push(bs, true)\n    push(bs, false)\n    sort(bs)\n    print(bs[0])\n    print(bs[1])\n    push(gf, b)\n    print(gf[0])\n    for x in h { print(x) }\n    for q in bs { print(q) }\n}\n"))
+    expect_rc("annot-match-empty", 0,
+        check_diff_source("annot-match-empty", "fn names(n: int) -> [string] {\n    return match n { _ => [] }\n}\nfn main() {\n    let mut xs: [string] = match 0 {\n        0 => [],\n        _ => []\n    }\n    push(xs, \"a\")\n    print(xs[0])\n    print(len(names(1)))\n}\n"))
+    expect_rc("arrayflow", 0,
+        check_diff_source("arrayflow", "struct Bag { xs: [int], names: [string], fs: [float], bs: [bool] }\nenum E { V([int]), S([string]), F([float]), B([bool]), N }\nfn sum(xs: [int]) -> int { return xs[0] + xs[1] }\nfn greet(xs: [string]) -> string { return xs[0] }\nfn ratio(xs: [float]) -> float { return xs[0] }\nfn flag(xs: [bool]) -> bool { return xs[0] }\nfn ints() -> [int] { return [7] }\nfn strings() -> [string] { return [] }\nfn floats(xs: [float]) -> [float] { return xs }\nfn bools() -> [bool] { return [true] }\nfn take_names(xs: [string]) -> int { return len(xs) }\nfn main() {\n    let mut a = [3, 4]\n    print(sum(a))\n    print(greet([\"hi\"]))\n    print(ratio([1.5]))\n    print(flag([true]))\n    print(ints()[0])\n    print(len(strings()))\n    print(floats([2.5])[0])\n    print(bools()[0])\n    print(take_names([]))\n    let mut bag = Bag(a, [], [0.5], [false])\n    push(bag.xs, 5)\n    print(len(a))\n    print(bag.xs[2])\n    let bag2 = bag\n    print(len(bag2.names))\n    print(bag2.fs[0])\n    print(bag2.bs[0])\n    let e = E.V(a)\n    print(match e { E.V(xs) => len(xs), _ => 0 })\n    print(match E.S([\"x\"]) { E.S(xs) => xs[0], _ => \"no\" })\n    print(match E.F([3.5]) { E.F(xs) => xs[0], _ => 0.0 })\n    print(match E.B([true]) { E.B(xs) => xs[0], _ => false })\n    print(E.V([1, 2]) == E.V([1, 2]))\n    print(E.V([1, 2]) == E.V([1, 3]))\n    print(E.S([\"x\"]) == E.S([\"x\"]))\n    print(E.F([1.5]) == E.F([1.5]))\n    print(E.B([true]) == E.B([false]))\n    print(E.N == E.N)\n    let mut empty: [string] = []\n    empty = []\n    print(len(empty))\n    let mut made = copy(ints())\n    push(made, 8)\n    print(len(made))\n    let mut fresh = Bag([1], [], [], [])\n    push(fresh.xs, 2)\n    print(len(fresh.xs))\n}\n"))
+    expect_rc("arrnested", 1,
+        check_diff_source("arrnested", "fn f(xs: [[int]]) -> int { return 0 }\nfn main() { print(0) }\n"))
+    expect_rc("option", 0,
+        check_diff_source("option", "fn pick(flag: bool) -> Option[int] { if flag { return Some(41) } return None }\nfn div(a: int, b: int) -> Result[int,string] { if b == 0 { return Err(\"zero\") } return Ok(a / b) }\nfn half() -> Option[float] { return Some(1.5) }\nfn take(o: Option[string]) -> string { return match o { Some(v) => v, None => \"empty\" } }\nlet g: Option[int] = None\nfn main() {\n    let x: Option[int] = pick(true)\n    print(match x { Some(v) => v + 1, None => 0 })\n    print(match div(1, 0) { Ok(v) => str(v), Err(e) => e })\n    print(match half() { Some(v) => v, None => 0.0 })\n    print(take(None))\n    print(match g { Some(v) => v, _ => 7 })\n    let mut r: Result[string,int] = Err(3)\n    r = Ok(\"hi\")\n    print(match r { Ok(v) => v, _ => \"bad\" })\n}\n"))
+    expect_rc("matcharm", 0,
+        check_diff_source("matcharm", "fn pick(x: int) -> Option[string] {\n    return match x { 0 => None, _ => Some(\"hi\") }\n}\nfn res(x: int) -> Result[int,string] {\n    return match x { 0 => Err(\"e\"), _ => Ok(3) }\n}\nfn main() {\n    let xs: [string] = match 1 { 0 => [], _ => [\"a\"] }\n    let ys: [int] = match 1 { 0 => [1], _ => [] }\n    print(match pick(1) { Some(v) => v, None => \"none\" })\n    print(match res(0) { Ok(v) => str(v), Err(e) => e })\n    print(len(xs) + len(ys))\n    let y = match 1 { 0 => None, _ => Some(41) }\n    print(match y { Some(v) => v + 1, None => 0 })\n}\n"))
+    expect_rc("match-empty-arm", 0,
+        check_diff_source("match-empty-arm", "fn main() {\n    let mut xs = match 0 { 0 => match 1 { _ => [] }, _ => [\"a\"] }\n    push(xs, \"b\")\n    print(xs[0])\n    let mut ys = match 0 { 0 => [\"a\"], _ => match 1 { 0 => [], _ => [] } }\n    push(ys, \"b\")\n    print(ys[0])\n    print(ys[1])\n    let mut zs = match 0 { 0 => match 1 { 0 => match 2 { _ => [] }, _ => [] }, _ => [1.5] }\n    push(zs, 2.5)\n    print(zs[0])\n}\n"))
+    expect_rc("mapann", 0,
+        check_diff_source("mapann", "let g: map[string,int] = map_new()\nfn take(m: map[string,int]) -> map[string,int] { return m }\nfn main() {\n    let m: map[string,int] = take(g)\n    print(map_len(m))\n    let mut n: map[string,int] = map_new()\n    map_set(n, \"a\", 7)\n    print(map_get(n, \"a\"))\n}\n"))
+    expect_rc("try", 0,
+        check_diff_source("try", "let mut calls = 0\nfn div(a: int, b: int) -> Result[int,string] {\n    if b == 0 { return Err(\"zero\") }\n    return Ok(a / b)\n}\nfn calc() -> Result[string,string] {\n    let x = div(84, 2)?\n    let y = div(x, 2)?\n    return Ok(str(y))\n}\nfn calc_bad() -> Result[string,string] {\n    let x = div(1, 0)?\n    calls = calls + 1\n    return Ok(str(x))\n}\nfn maybe(n: int) -> Option[int] {\n    calls = calls + 1\n    if n < 0 { return None }\n    return Some(n)\n}\nfn use_maybe() -> Option[string] {\n    let v = maybe(20)? + maybe(1)?\n    return Some(str(v))\n}\nfn use_none() -> Option[string] {\n    let v = maybe(0 - 1)? + maybe(99)?\n    return Some(str(v))\n}\nfn spin() -> Option[int] {\n    while true {\n        let v = maybe(0 - 2)?\n        print(v)\n    }\n    return Some(0)\n}\nfn half() -> Option[float] { return Some(1.5) }\nfn flag() -> Option[bool] { return Some(true) }\nfn word() -> Result[string,int] { return Ok(\"ache\") }\nfn mixed() -> Result[int,int] {\n    let n = Ok(40)?\n    let w = word()?\n    return Ok(n + len(w))\n}\nfn kinds() -> Option[float] {\n    let f = half()?\n    if flag()? {\n        return Some(f + 0.5)\n    }\n    return None\n}\nfn main() {\n    print(match calc() { Ok(v) => v, Err(e) => e })\n    print(match calc_bad() { Ok(v) => v, Err(e) => e })\n    print(calls)\n    print(match use_maybe() { Some(v) => v, None => \"none\" })\n    print(match use_none() { Some(v) => v, None => \"none\" })\n    print(calls)\n    print(match spin() { Some(v) => str(v), None => \"spun\" })\n    print(match mixed() { Ok(v) => str(v), Err(e) => \"err\" })\n    print(match kinds() { Some(v) => v, None => 0.0 })\n}\n"))
+    expect_rc("lambda-ok", 0,
+        check_diff_source("lambda-ok", "fn apply(f: fn(int) -> int, x: int) -> int { return f(x) }\nfn adder(n: int) -> fn(int) -> int { return |x: int| -> int { return x + n } }\nfn main() {\n    let mut base = 10\n    let add: fn(int) -> int = |x: int| -> int { return x + base }\n    base = 99\n    print(add(1))\n    print(apply(add, 2))\n    print(adder(5)(3))\n    let twice = |f: fn(int) -> int| -> fn(int) -> int { return |x: int| -> int { return f(f(x)) } }\n    print(twice(add)(0))\n    print((|x: int| x * 2)(21))\n    let curry = |x: int| |y: int| -> int { return x + y }\n    print(curry(20)(22))\n    let greet = |name: string| -> string { return \"hi \" + name }\n    print(greet(\"ache\"))\n}\n"))
+    expect_rc("option-bad 1", 1,
+        check_diff_source("option-bad 1", "fn main() { let x = None print(0) }\n"))
+    expect_rc("option-bad 2", 1,
+        check_diff_source("option-bad 2", "fn main() { let x = Ok(1) print(0) }\n"))
+    expect_rc("option-bad 3", 1,
+        check_diff_source("option-bad 3", "fn main() { let x: Option[int] = Some(\"s\") print(0) }\n"))
+    expect_rc("option-bad 4", 1,
+        check_diff_source("option-bad 4", "fn main() { let x: Option[int] = None print(match x { Some(v) => v }) }\n"))
+    expect_rc("option-bad 5", 1,
+        check_diff_source("option-bad 5", "fn main() { let x: Option[int] = None print(match x { Some(v) => v, Some(w) => w, None => 0 }) }\n"))
+    expect_rc("option-bad 6", 1,
+        check_diff_source("option-bad 6", "fn main() { let x = Some print(0) }\n"))
+    expect_rc("option-bad 7", 1,
+        check_diff_source("option-bad 7", "fn main() { let x: Option[int] = None(1) print(0) }\n"))
+    expect_rc("option-bad 8", 1,
+        check_diff_source("option-bad 8", "fn main() { let x = Some([1]) print(0) }\n"))
+    expect_rc("option-bad 9", 1,
+        check_diff_source("option-bad 9", "fn main() { let x: Option[[int]] = None print(0) }\n"))
+    expect_rc("option-bad 10", 1,
+        check_diff_source("option-bad 10", "fn f() -> Result[int] { return Ok(1) } fn main() { print(0) }\n"))
+    expect_rc("option-bad 11", 1,
+        check_diff_source("option-bad 11", "struct S { x: Option[int] } fn main() { print(0) }\n"))
+    expect_rc("option-bad 12", 1,
+        check_diff_source("option-bad 12", "enum E { A(Option[int]), B } fn main() { print(0) }\n"))
+    expect_rc("option-bad 13", 1,
+        check_diff_source("option-bad 13", "fn main() { let x: Option[int] = Some(1) print(x) }\n"))
+    expect_rc("option-bad 14", 1,
+        check_diff_source("option-bad 14", "fn main() { let x: Option[int] = Some(1) print(x == x) }\n"))
+    expect_rc("option-bad 15", 1,
+        check_diff_source("option-bad 15", "fn f() -> Option[int] { return Some(1) } fn main() { let x = f()? print(x) }\n"))
+    expect_rc("option-bad 16", 1,
+        check_diff_source("option-bad 16", "fn main() { let Some = 1 print(Some) }\n"))
+    expect_rc("option-bad 17", 1,
+        check_diff_source("option-bad 17", "fn None() -> int { return 0 } fn main() { print(0) }\n"))
+    expect_rc("option-bad 18", 1,
+        check_diff_source("option-bad 18", "fn main() { let x: Option[int] = None print(match x { Ok(v) => v, Err(e) => 0 }) }\n"))
+    expect_rc("option-bad 19", 1,
+        check_diff_source("option-bad 19", "%s\\n\n"))
+    expect_rc("matcharm-bad 1", 1,
+        check_diff_source("matcharm-bad 1", "fn main() { let r: Option[int] = match 1 { 0 => None, _ => Some(\"s\") } print(0) }\n"))
+    expect_rc("matcharm-bad 2", 1,
+        check_diff_source("matcharm-bad 2", "fn main() { let r: Option[int] = match 1 { 0 => Some(\"s\"), _ => None } print(0) }\n"))
+    expect_rc("matcharm-bad 3", 1,
+        check_diff_source("matcharm-bad 3", "fn main() { let r: Result[int,string] = match 1 { 0 => Err(\"e\"), _ => Ok(\"s\") } print(0) }\n"))
+    expect_rc("matcharm-bad 4", 1,
+        check_diff_source("matcharm-bad 4", "fn main() { let r = match 1 { 0 => None 1 => Some(\"s\"), _ => Some(3) } print(0) }\n"))
+    expect_rc("matcharm-bad 5", 1,
+        check_diff_source("matcharm-bad 5", "fn f(x: int) -> Result[int,string] { return match x { 0 => Ok(1) 1 => Err(\"e\"), _ => Ok(\"s\") } } fn main() { print(0) }\n"))
+    expect_rc("matcharm-bad 6", 1,
+        check_diff_source("matcharm-bad 6", "fn take(o: Option[int]) -> int { return 1 } fn main() { print(take(match 1 { 0 => None, _ => Some(\"s\") })) }\n"))
+    expect_rc("matcharm-bad 7", 1,
+        check_diff_source("matcharm-bad 7", "fn main() { let r: Option[int] = match 1 { 0 => match 2 { 0 => None, _ => Some(\"s\") } _ => None } print(0) }\n"))
+    expect_rc("matcharm-bad 8", 1,
+        check_diff_source("matcharm-bad 8", "enum Color { Red, Blue(int) } enum Shape { Dot, Box(int) } fn main() { let c = match 1 { 0 => Color.Red _ => Shape.Dot } print(0) }\n"))
+    expect_rc("matcharm-bad 9", 1,
+        check_diff_source("matcharm-bad 9", "struct P { x: int } struct Q { x: int } fn main() { let c = match 1 { 0 => P(1) _ => Q(2) } print(c.x) }\n"))
+    expect_rc("matcharm-bad 10", 1,
+        check_diff_source("matcharm-bad 10", "fn main() { let c = match 1 { 0 => [1], _ => [\"a\"] } print(len(c)) }\n"))
+    expect_rc("matcharm-bad 11", 1,
+        check_diff_source("matcharm-bad 11", "fn main() { let c = match 1 { 0 => 1, _ => \"s\" } print(0) }\n"))
+    expect_rc("matcharm-bad 12", 1,
+        check_diff_source("matcharm-bad 12", "fn main() { let c = match 1 { 0 => true, _ => 1 } print(0) }\n"))
+    expect_rc("matcharm-bad 13", 1,
+        check_diff_source("matcharm-bad 13", "fn f(o: Option[int]) -> Option[string] { return match o { None => None Some(v) => Some(v) } } fn main() { print(0) }\n"))
+    expect_rc("matcharm-bad 14", 1,
+        check_diff_source("matcharm-bad 14", "fn main() { print(match None { Some(x) => x None => \"s\" }) }\n"))
+    expect_rc("matcharm-bad 15", 1,
+        check_diff_source("matcharm-bad 15", "fn main() { print(match Ok(1) { Err(e) => e Ok(x) => \"s\" }) }\n"))
+    expect_rc("match-empty-arm-bad 1", 1,
+        check_diff_source("match-empty-arm-bad 1", "fn main() { let x = match 0 { 0 => match 1 { _ => [] }, _ => 1 } print(x) }\n"))
+    expect_rc("match-empty-arm-bad 2", 1,
+        check_diff_source("match-empty-arm-bad 2", "fn main() { let x = match 0 { 0 => 1, _ => match 1 { _ => [] } } print(x) }\n"))
+    expect_rc("match-empty-arm-bad 3", 1,
+        check_diff_source("match-empty-arm-bad 3", "fn main() { let x = match 0 { 0 => [], _ => 1 } print(x) }\n"))
+    expect_rc("match-empty-arm-bad 4", 1,
+        check_diff_source("match-empty-arm-bad 4", "fn main() { let x = match 0 { 0 => 1, _ => [] } print(x) }\n"))
+    expect_rc("match-empty-arm-bad 5", 1,
+        check_diff_source("match-empty-arm-bad 5", "fn main() { let x = match 0 { 0 => [], 1 => match 1 { _ => [] }, _ => \"s\" } print(x) }\n"))
+    expect_rc("match-empty-arm-bad 6", 1,
+        check_diff_source("match-empty-arm-bad 6", "struct P { x: int } fn main() { let x = match 0 { 0 => match 1 { _ => [] }, _ => P(1) } print(x.x) }\n"))
+    expect_rc("match-empty-arm-bad 7", 1,
+        check_diff_source("match-empty-arm-bad 7", "fn main() { let x = match 0 { 0 => match 1 { _ => [] }, 1 => [1.5], _ => [\"a\"] } print(len(x)) }\n"))
+    expect_rc("match-empty-arm-bad 8", 1,
+        check_diff_source("match-empty-arm-bad 8", "fn main() { let x = match 0 { 0 => match 1 { 0 => [\"a\"], _ => [] }, _ => [1] } print(len(x)) }\n"))
+    expect_rc("match-empty-arm-bad 9", 1,
+        check_diff_source("match-empty-arm-bad 9", "fn main() { let mut xs = match 0 { 0 => match 1 { _ => [] }, _ => [\"a\"] } push(xs, 1) }\n"))
+    expect_rc("match-empty-arm-bad 10", 1,
+        check_diff_source("match-empty-arm-bad 10", "%s\\n\n"))
+    expect_rc("mapann-bad 1", 1,
+        check_diff_source("mapann-bad 1", "fn main() { let m: map[int,string] = map_new() print(0) }\n"))
+    expect_rc("mapann-bad 2", 1,
+        check_diff_source("mapann-bad 2", "fn main() { let m: map[string,string] = map_new() print(0) }\n"))
+    expect_rc("mapann-bad 3", 1,
+        check_diff_source("mapann-bad 3", "fn main() { let m: map[string] = map_new() print(0) }\n"))
+    expect_rc("mapann-bad 4", 1,
+        check_diff_source("mapann-bad 4", "fn main() { let m: map[string,int] = 3 print(0) }\n"))
+    expect_rc("mapann-bad 5", 1,
+        check_diff_source("mapann-bad 5", "fn f(m: map[int,int]) -> int { return 0 } fn main() { print(0) }\n"))
+    expect_rc("try-bad 1", 1,
+        check_diff_source("try-bad 1", "fn main() { let x = 1? print(x) }\n"))
+    expect_rc("try-bad 2", 1,
+        check_diff_source("try-bad 2", "fn main() { let x = \"s\"? print(x) }\n"))
+    expect_rc("try-bad 3", 1,
+        check_diff_source("try-bad 3", "fn f(o: Option[int]) -> Result[int,string] { let x = o?; return Ok(x) } fn main() { print(0) }\n"))
+    expect_rc("try-bad 4", 1,
+        check_diff_source("try-bad 4", "fn f(r: Result[int,string]) -> Option[int] { let x = r?; return Some(x) } fn main() { print(0) }\n"))
+    expect_rc("try-bad 5", 1,
+        check_diff_source("try-bad 5", "fn f(r: Result[int,string]) -> Result[int,int] { let x = r?; return Ok(x) } fn main() { print(0) }\n"))
+    expect_rc("try-bad 6", 1,
+        check_diff_source("try-bad 6", "fn f() -> Option[int] { return Some(None?) } fn main() { print(0) }\n"))
+    expect_rc("try-bad 7", 1,
+        check_diff_source("try-bad 7", "fn f() -> Result[int,string] { let x = Err(\"e\")?; return Ok(x) } fn main() { print(0) }\n"))
+    expect_rc("try-bad 8", 1,
+        check_diff_source("try-bad 8", "let g = Some(1)? fn main() { print(g) }\n"))
+    expect_rc("try-bad 9", 1,
+        check_diff_source("try-bad 9", "fn f(o: Option[int]) -> Option[int] { let x = o??; return Some(x) } fn main() { print(0) }\n"))
+    expect_rc("try-bad 10", 1,
+        check_diff_source("try-bad 10", "fn f(o: Option[int]) -> Option[int] { let x = o?; return x } fn main() { print(0) }\n"))
+    expect_rc("try-bad 11", 1,
+        check_diff_source("try-bad 11", "fn f(o: Option[int]) -> Option[int] { let x: string = o?; return Some(1) } fn main() { print(0) }\n"))
+    expect_rc("try-bad 12", 1,
+        check_diff_source("try-bad 12", "fn f() -> Option[int] { let x = nope?; return Some(x) } fn main() { print(0) }\n"))
+    expect_rc("try-bad 13", 1,
+        check_diff_source("try-bad 13", "fn f() -> int { let x = Some(1)?; return x } fn main() { print(0) }\n"))
+    expect_rc("try-bad 14", 1,
+        check_diff_source("try-bad 14", "fn f(o: Option[int]) -> Option[int] { let x = o? } fn main() { print(0) }\n"))
+    expect_rc("barehead-bad 1", 1,
+        check_diff_source("barehead-bad 1", "fn main() { let m: map = map_new(); print(map_len(m)) }\n"))
+    expect_rc("barehead-bad 2", 1,
+        check_diff_source("barehead-bad 2", "fn take(m: map) -> int { return map_len(m) } fn main() { print(take(map_new())) }\n"))
+    expect_rc("barehead-bad 3", 1,
+        check_diff_source("barehead-bad 3", "struct S { m: map } fn main() { print(1) }\n"))
+    expect_rc("barehead-bad 4", 1,
+        check_diff_source("barehead-bad 4", "fn f(x: Option) -> int { return 1 } fn main() { print(1) }\n"))
+    expect_rc("barehead-bad 5", 1,
+        check_diff_source("barehead-bad 5", "fn f(x: Result) -> int { return 1 } fn main() { print(1) }\n"))
+    expect_rc("barehead-bad 6", 1,
+        check_diff_source("barehead-bad 6", "fn f(x: chan) -> int { return 1 } fn main() { print(1) }\n"))
+    expect_rc("barehead-bad 7", 1,
+        check_diff_source("barehead-bad 7", "fn f(x: Future) -> int { return 1 } fn main() { print(1) }\n"))
+    expect_rc("diag-cyclic", 1,
+        check_diff_source("diag-cyclic", "struct A { b: B }\nstruct B { a: A }\nfn main() {}\n"))
+    expect_rc("diag-nomain", 1,
+        check_diff_source("diag-nomain", ""))
+    print("PASS check_diff named types corpus (proc_run)")
+}
+
+fn diag_golden(label: string, pos: string,
+    source: string) {
+    // One bad program, four front ends, one position:
+    // seed check, seed build, self-hosted check and
+    // self-hosted emit all exit exactly 1 with empty
+    // stdout and byte-identical one-line stderr anchored
+    // at error <pos>:; the seed build leaves no output.
+    let path = scratch + "/diag.ache"
+    write_file(path, source)
+    let bin = scratch + "/diag-seed.bin"
+    if file_exists(bin) {
+        remove_file(bin)
+    }
+    let rc1 = seed_run("diag " + label + " seed check",
+        ["check", path], "diag-seed-check.log")
+    expect_rc("diag " + label + " seed check", 1, rc1)
+    let rc2 = seed_run("diag " + label + " seed build",
+        ["build", path, "-o", bin], "diag-seed-build.log")
+    expect_rc("diag " + label + " seed build", 1, rc2)
+    if file_exists(bin) || is_symlink(bin) {
+        fail("FAIL diag " + label + " seed build left output")
+    }
+    let rc3 = run_child([ache_check, path],
+        scratch + "/diag-self-check.log",
+        scratch + "/diag-self-check.log.err", root)
+    expect_rc("diag " + label + " self check", 1, rc3)
+    let rc4 = run_child([ache_emit, path],
+        scratch + "/diag-self-emit.log",
+        scratch + "/diag-self-emit.log.err", root)
+    expect_rc("diag " + label + " self emit", 1, rc4)
+    for name in ["diag-seed-check.log",
+        "diag-seed-build.log", "diag-self-check.log",
+        "diag-self-emit.log"] {
+        if read_file(scratch + "/" + name) != "" {
+            fail("FAIL diag " + label + " stdout not empty")
+        }
+    }
+    let err = read_file(scratch + "/diag-seed-check.log.err")
+    if!starts_with(err, "error " + pos + ": ") {
+        fail("FAIL diag " + label + " position: " + err)
+    }
+    if count(err, "\n") != 1 || !ends_with(err, "\n") {
+        fail("FAIL diag " + label + " stderr not one line")
+    }
+    for name in ["diag-seed-build.log.err",
+        "diag-self-check.log.err",
+        "diag-self-emit.log.err"] {
+        if read_file(scratch + "/" + name) != err {
+            fail("FAIL diag " + label + " stderr differs")
+        }
+    }
+}
+
+fn check_diag_golden() {
+    diag_golden("undef", "2:11",
+        "fn main() {\n    print(nope)\n}\n")
+    diag_golden("unknownfn", "2:5",
+        "fn main() {\n    nosuch(1)\n}\n")
+    diag_golden("arity", "5:11",
+        "fn add(a: int, b: int) -> int {\n    return a + b\n}\nfn main() {\n    print(add(1))\n}\n")
+    diag_golden("argtype", "3:11",
+        "fn f(a: int) -> int { return a }\nfn main() {\n    print(f(\"s\"))\n}\n")
+    diag_golden("binop", "2:13",
+        "fn main() {\n    print(1 + \"a\")\n}\n")
+    diag_golden("immut", "3:5",
+        "fn main() {\n    let x = 1\n    x = 2\n}\n")
+    diag_golden("assigntype", "3:7",
+        "fn main() {\n    let mut x = 1\n    x = \"s\"\n    print(x)\n}\n")
+    diag_golden("reservedfn", "1:4",
+        "fn print(x: int) {\n}\nfn main() {\n}\n")
+    diag_golden("dupfn", "4:4",
+        "fn f() -> int {\n    return 1\n}\nfn f() -> int {\n    return 2\n}\nfn main() {\n}\n")
+    diag_golden("dupparam", "1:14",
+        "fn f(a: int, a: int) -> int {\n    return a\n}\nfn main() {\n    print(f(1, 2))\n}\n")
+    diag_golden("unknowntype", "1:9",
+        "fn f(x: Nope) -> int {\n    return 1\n}\nfn main() {\n}\n")
+    diag_golden("field", "7:13",
+        "struct Point {\n    x: int,\n    y: int\n}\nfn main() {\n    let p = Point(3, 4)\n    print(p.z)\n}\n")
+    diag_golden("nonexhaustive", "7:12",
+        "enum Shape {\n    Circle(float),\n    Square(float),\n    Point\n}\nfn area(s: Shape) -> float {\n    return match s {\n        Shape.Circle(r) => 3.0 * r * r,\n        Shape.Point => 0.0\n    }\n}\nfn main() {\n}\n")
+    diag_golden("duparm", "8:15",
+        "enum Shape {\n    Circle(float),\n    Point\n}\nfn area(s: Shape) -> float {\n    return match s {\n        Shape.Circle(r) => 1.0,\n        Shape.Circle(r) => 2.0,\n        Shape.Point => 0.0\n    }\n}\nfn main() {\n}\n")
+    diag_golden("armtype", "2:12",
+        "fn grade(score: int) -> string {\n    return match score {\n        100 => \"perfect\",\n        _ => 42\n    }\n}\nfn main() {\n    print(grade(100))\n}\n")
+    diag_golden("break", "2:5",
+        "fn main() {\n    break\n}\n")
+    diag_golden("continue", "2:5",
+        "fn main() {\n    continue;\n}\n")
+    diag_golden("rettype", "2:5",
+        "fn f() -> int {\n    return \"s\"\n}\nfn main() {\n    print(f())\n}\n")
+    diag_golden("missret", "1:4",
+        "fn f() -> int {\n    let x = 1\n}\nfn main() {\n    print(f())\n}\n")
+    diag_golden("mainargs", "1:4",
+        "fn main(x: int) {\n    print(x)\n}\n")
+    diag_golden("voidbind", "2:9",
+        "fn main() {\n    let x = print(1)\n    print(x)\n}\n")
+    diag_golden("idxnonarr", "3:12",
+        "fn main() {\n    let x = 5\n    print(x[0])\n}\n")
+    diag_golden("arrelem", "2:18",
+        "fn main() {\n    let xs = [1, \"a\"]\n}\n")
+    diag_golden("lambda", "2:14",
+        "fn main() {\n    let f = |x| x + 1\n    print(f(1))\n}\n")
+    diag_golden("tryquestion", "5:16",
+        "fn g() -> int {\n    return 1\n}\nfn main() {\n    let x = g()?\n    print(x)\n}\n")
+    diag_golden("optchain", "7:12",
+        "struct Point {\n    x: int,\n    y: int\n}\nfn main() {\n    let p = Point(3, 4)\n    print(p?.x)\n}\n")
+    diag_golden("globalfwd", "1:9",
+        "let a = b + 1\nlet b = 2\nfn main() {\n    print(a)\n}\n")
+    diag_golden("reservedlocal", "2:9",
+        "fn main() {\n    let len = 5\n    print(len)\n}\n")
+    diag_golden("reservedparam", "1:6",
+        "fn f(len: int) -> int {\n    return len\n}\nfn main() {\n    print(f(3))\n}\n")
+    diag_golden("variant", "6:19",
+        "enum Shape {\n    Circle(float),\n    Point\n}\nfn main() {\n    let s = Shape.Triangle\n    print(1)\n}\n")
+    diag_golden("builtinarity", "2:11",
+        "fn main() {\n    print(len(\"abc\", \"def\"))\n}\n")
+    diag_golden("ctorarity", "6:13",
+        "struct Point {\n    x: int,\n    y: int\n}\nfn main() {\n    let p = Point(1)\n    print(p.x)\n}\n")
+    diag_golden("cond", "2:5",
+        "fn main() {\n    if 1 {\n        print(1)\n    }\n}\n")
+    diag_golden("dupfield", "3:5",
+        "struct Point {\n    x: int,\n    x: int\n}\nfn main() {\n}\n")
+    diag_golden("duptype", "2:8",
+        "struct P { x: int }\nstruct P { y: int }\nfn main() {}\n")
+    diag_golden("module", "1:5",
+        "use nosuch\nfn main() {}\n")
+    diag_golden("forreserved", "2:9",
+        "fn main() {\n    for print in 0..3 {\n        print(1)\n    }\n}\n")
+    diag_golden("trycross", "2:14",
+        "fn f(o: Option[int]) -> Result[int,string] {\n    let x = o?\n    return Ok(x)\n}\nfn main() { print(0) }\n")
+    diag_golden("tryerr", "2:14",
+        "fn f(r: Result[int,string]) -> Result[int,int] {\n    let x = r?\n    return Ok(x)\n}\nfn main() { print(0) }\n")
+    diag_golden("trynone", "2:21",
+        "fn f() -> Option[int] {\n    return Some(None?)\n}\nfn main() { print(0) }\n")
+    diag_golden("wordfn", "1:4",
+        "fn map() -> int {\n    return 1\n}\nfn main() {\n}\n")
+    diag_golden("wordstruct", "1:8",
+        "struct Option {\n    x: int\n}\nfn main() {\n}\n")
+    diag_golden("wordenum", "1:6",
+        "enum Result {\n    A\n}\nfn main() {\n}\n")
+    diag_golden("wordctor", "1:8",
+        "struct Ok {\n    x: int\n}\nfn main() {\n}\n")
+    diag_golden("wordfield", "2:5",
+        "struct S {\n    map: int\n}\nfn main() {\n}\n")
+    diag_golden("wordvariant", "2:5",
+        "enum E {\n    Ok(int),\n    B\n}\nfn main() {\n}\n")
+    diag_golden("wordparam", "1:6",
+        "fn f(never: int) -> int {\n    return never\n}\nfn main() {\n}\n")
+    diag_golden("wordglobal", "1:5",
+        "let array = 1\nfn main() {\n}\n")
+    diag_golden("wordlocal", "2:9",
+        "fn main() {\n    let void = 1\n}\n")
+    diag_golden("wordfor", "2:9",
+        "fn main() {\n    for Err in 0..3 {\n        print(Err)\n    }\n}\n")
+    diag_golden("wordbind", "8:13",
+        "enum E {\n    A(int),\n    B\n}\nfn main() {\n    let e = E.A(1)\n    print(match e {\n        E.A(Ok) => Ok,\n        E.B => 0\n    })\n}\n")
+    diag_golden("reservedbind", "8:13",
+        "enum E {\n    A(int),\n    B\n}\nfn main() {\n    let e = E.A(1)\n    print(match e {\n        E.A(len) => len,\n        E.B => 0\n    })\n}\n")
+    diag_golden("annotmismatch", "2:12",
+        "fn main() {\n    let x: float = 1\n    print(x)\n}\n")
+    diag_golden("annotarrfloat", "2:13",
+        "fn main() {\n    let xs: [float] = [1]\n    print(xs[0])\n}\n")
+    diag_golden("annotarrbool", "2:13",
+        "fn main() {\n    let xs: [bool] = [1]\n    print(xs[0])\n}\n")
+    diag_golden("arrmixed", "2:18",
+        "fn main() {\n    let xs = [1, 2.5]\n    print(xs[0])\n}\n")
+    diag_golden("arrpush", "3:5",
+        "fn main() {\n    let mut xs = [1.5]\n    push(xs, 1)\n}\n")
+    diag_golden("annotglobal", "1:8",
+        "let g: int = \"hi\"\nfn main() {\n    print(g)\n}\n")
+    diag_golden("annotstruct", "3:12",
+        "struct P { x: int }\nfn main() {\n    let p: P = P(1)\n    print(p.x)\n}\n")
+    diag_golden("annotunknown", "2:12",
+        "fn main() {\n    let x: Nope = 1\n    print(x)\n}\n")
+    diag_golden("annotemptystr", "2:12",
+        "fn main() {\n    let x: string = []\n    print(len(x))\n}\n")
+    diag_golden("annotemptyglobal", "1:8",
+        "let g: int = []\nfn main() {\n    print(g)\n}\n")
+    print("PASS diag golden corpus (proc_run)")
 }
 
 // check_diff audit (run.sh at 998600b): 620 call sites.
@@ -2231,7 +2588,7 @@ fn check_checker_agrees(label: string, path: string,
     // exists, so only 0 (accept) and 1 (reject) are
     // clean; reject fixtures must be exactly 1, as the
     // shell reject() already asserted before check_diff.
-    if seed_rc > 1 {
+    if seed_rc < 0 || seed_rc > 1 {
         fail("FAIL check-diff " + label + " seed rc="
             + str(seed_rc))
     }
