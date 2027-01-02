@@ -1191,6 +1191,113 @@ fn check_loader_name_classes() {
     pass("PASS loader name classes")
 }
 
+// Loader declaration context, migrated from tests/run.sh:
+// declaration shapes pack could never write (a duplicate
+// type parameter, trait, method or implementation, a trait
+// name colliding with a function, and a parameterized or
+// wrongly-returning main) are corrupt; two impls of one
+// trait for different types and an int main load fine.
+// Blob lengths pin against truncation:
+// 124/238/77/82/105/80/84 bytes.
+fn check_loader_decl_context() {
+    corrupt_expect("duptparam", [
+        137, 65, 67, 72, 69, 13, 10, 26, 5, 0, 3, 2,
+        20, 153, 175, 167, 176, 1, 66, 126, 2, 189, 138, 3,
+        9, 38, 205, 219, 113, 6, 2, 105, 100, 1, 84, 1,
+        120, 3, 105, 110, 116, 2, 45, 62, 4, 109, 97, 105,
+        110, 0, 0, 1, 1, 0, 2, 2, 0, 1, 1, 1,
+        5, 32, 0, 1, 1, 2, 0, 32, 0, 1, 1, 2,
+        0, 3, 0, 1, 1, 3, 1, 18, 0, 1, 1, 4,
+        0, 3, 0, 1, 1, 5, 1, 18, 0, 1, 1, 4,
+        0, 4, 0, 1, 1, 0, 0, 2, 0, 1, 1, 6,
+        1, 4, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 11],
+        "duplicate type parameter")
+    corrupt_expect("dupimpl", [
+        137, 65, 67, 72, 69, 13, 10, 26, 5, 0, 3, 2,
+        31, 213, 174, 147, 14, 1, 168, 1, 210, 110, 215, 124,
+        3, 9, 225, 72, 8, 242, 9, 1, 84, 1, 109, 4,
+        115, 101, 108, 102, 4, 83, 101, 108, 102, 2, 45, 62,
+        3, 105, 110, 116, 1, 80, 1, 120, 4, 109, 97, 105,
+        110, 0, 0, 1, 1, 0, 5, 34, 0, 1, 1, 1,
+        1, 2, 0, 1, 1, 2, 2, 3, 0, 1, 1, 3,
+        1, 18, 0, 1, 1, 4, 0, 3, 0, 1, 1, 5,
+        1, 18, 0, 1, 1, 6, 0, 25, 0, 1, 1, 7,
+        1, 3, 0, 1, 1, 8, 1, 18, 0, 1, 1, 6,
+        0, 35, 0, 1, 1, 1, 2, 18, 0, 1, 1, 7,
+        0, 2, 0, 1, 1, 2, 3, 3, 0, 1, 1, 3,
+        1, 18, 0, 1, 1, 7, 0, 3, 0, 1, 1, 5,
+        1, 18, 0, 1, 1, 6, 0, 4, 0, 1, 1, 0,
+        0, 35, 0, 1, 1, 1, 2, 18, 0, 1, 1, 7,
+        0, 2, 0, 1, 1, 2, 3, 3, 0, 1, 1, 3,
+        1, 18, 0, 1, 1, 7, 0, 3, 0, 1, 1, 5,
+        1, 18, 0, 1, 1, 6, 0, 4, 0, 1, 1, 0,
+        0, 2, 0, 1, 1, 9, 1, 4, 0, 1, 1, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 28],
+        "duplicate implementation")
+    corrupt_expect("duptrait", [
+        137, 65, 67, 72, 69, 13, 10, 26, 5, 0, 3, 2,
+        9, 131, 238, 70, 112, 1, 30, 4, 90, 153, 144, 3,
+        9, 33, 224, 99, 150, 2, 2, 84, 114, 4, 109, 97,
+        105, 110, 0, 0, 1, 1, 0, 3, 34, 0, 1, 1,
+        1, 0, 34, 0, 1, 1, 1, 0, 2, 0, 1, 1,
+        2, 1, 4, 0, 1, 1, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 5],
+        "duplicate trait")
+    corrupt_expect("traitvsfn", [
+        137, 65, 67, 72, 69, 13, 10, 26, 5, 0, 3, 2,
+        8, 95, 139, 49, 52, 1, 36, 227, 27, 155, 87, 3,
+        9, 155, 177, 106, 15, 2, 1, 102, 4, 109, 97, 105,
+        110, 0, 0, 1, 1, 0, 3, 34, 0, 1, 1, 1,
+        0, 2, 0, 1, 1, 1, 1, 4, 0, 1, 1, 0,
+        0, 2, 0, 1, 1, 2, 1, 4, 0, 1, 1, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 6],
+        "function name collides with trait")
+    corrupt_expect("dupmethod", [
+        137, 65, 67, 72, 69, 13, 10, 26, 5, 0, 3, 2,
+        13, 102, 10, 14, 172, 1, 54, 36, 43, 42, 193, 3,
+        9, 10, 172, 213, 159, 4, 2, 84, 114, 1, 83, 1,
+        109, 4, 109, 97, 105, 110, 0, 0, 1, 1, 0, 2,
+        35, 0, 1, 1, 1, 3, 18, 0, 1, 1, 2, 0,
+        2, 0, 1, 1, 3, 1, 4, 0, 1, 1, 0, 0,
+        2, 0, 1, 1, 3, 1, 4, 0, 1, 1, 0, 0,
+        2, 0, 1, 1, 4, 1, 4, 0, 1, 1, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 9],
+        "duplicate method")
+    corrupt_expect("mainparams", [
+        137, 65, 67, 72, 69, 13, 10, 26, 5, 0, 3, 2,
+        12, 244, 37, 229, 60, 1, 30, 139, 144, 187, 255, 3,
+        9, 33, 224, 99, 150, 3, 4, 109, 97, 105, 110, 1,
+        120, 3, 105, 110, 116, 0, 0, 1, 1, 0, 1, 2,
+        0, 1, 1, 1, 2, 3, 0, 1, 1, 2, 1, 18,
+        0, 1, 1, 3, 0, 4, 0, 1, 1, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 5],
+        "main takes no arguments")
+    corrupt_expect("mainret", [
+        137, 65, 67, 72, 69, 13, 10, 26, 5, 0, 3, 2,
+        16, 124, 95, 180, 187, 1, 30, 139, 144, 187, 255, 3,
+        9, 33, 224, 99, 150, 3, 4, 109, 97, 105, 110, 2,
+        45, 62, 6, 115, 116, 114, 105, 110, 103, 0, 0, 1,
+        1, 0, 1, 2, 0, 1, 1, 1, 2, 3, 0, 1,
+        1, 2, 1, 18, 0, 1, 1, 3, 0, 4, 0, 1,
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5],
+        "main must return int or nothing")
+    let traits_pack = scratch_path("ache-traitsok.acheb")
+    expect_seed("pack examples/traits",
+        ["pack", "examples/traits.ache", traits_pack],
+        "traitsok-pack.log", 0)
+    expect_seed("info traitsok", ["info", traits_pack],
+        "traitsok-info.log", 0)
+    let src = write_scratch("ache-intmain.ache",
+        "fn main() -> int { return 0 }\n")
+    let pack = scratch_path("ache-intmain.acheb")
+    expect_seed("pack intmain", ["pack", src, pack],
+        "intmain-pack.log", 0)
+    expect_seed("info intmain", ["info", pack],
+        "intmain-info.log", 0)
+    pass("PASS loader declaration context")
+}
+
 fn check_pack_roundtrip() {
     let pack = scratch_path("fib.acheb")
     expect_seed("pack examples/fib",
@@ -7071,6 +7178,7 @@ fn check_proc_corpus() {
     check_fmt_corpus()
     check_std_alias()
     check_loader_name_classes()
+    check_loader_decl_context()
     check_pack_roundtrip()
     check_pack_meta()
     check_mid_fs_path()
@@ -7131,9 +7239,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 59 {
+    if pass_count != 60 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 59")
+            + " want 60")
     }
     print("PASS tests/run.ache shadow checks")
 }

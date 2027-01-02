@@ -35,7 +35,7 @@ pass	tests/run.sh	PASS vscode grammar
 conditional	tests/run.sh	PASS vscode extension.js syntax	SKIP vscode extension.js syntax
 pass	tests/run.sh	PASS loader context validation
 pass	tests/run.ache	PASS loader name classes
-pass	tests/run.sh	PASS loader declaration context
+pass	tests/run.ache	PASS loader declaration context
 pass	tests/run.sh	PASS crypto
 pass	tests/run.sh	PASS peak_rss_bytes and cpu_time_ms
 pass	tests/run.sh	PASS collections differential
@@ -342,7 +342,7 @@ skip	tests/native.sh	1	SKIP native: Linux x86-64 required
 skip	tests/platform-real.ache	3	SKIP
 count	tests/run.ache	422	^[[:space:]]*add_reject\(
 count	tests/run.ache	70	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )?check_diff_source\(
-count	tests/run.ache	40	^[[:space:]]*expect_seed\(
+count	tests/run.ache	44	^[[:space:]]*expect_seed\(
 count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	5	^[[:space:]]*check_emit_one\(
 count	tests/native.ache	352	^[[:space:]]*seed_reject\(
