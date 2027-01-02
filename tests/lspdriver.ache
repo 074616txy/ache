@@ -139,6 +139,50 @@ fn main() {
     input += frame("{\"jsonrpc\": \"2.0\", \"id\": 9, " +
         "\"method\": \"textDocument/hover\", " +
         "\"params\": \"x\"}")
+    // Declarations beyond plain fn/struct/enum: pub/async
+    // forms, a global let, trait/impl and their methods, and
+    // an indented top-level fn must all be symbols, and hover
+    // must find them.
+    let decl_uri = "file:///tmp/lsp-decl.ache"
+    let decl = "pub let base = 40\\n" +
+        "pub fn add(x: int) -> int { return x + base }\\n" +
+        "pub struct Point { x: int, y: int }\\n" +
+        "async fn worker() -> int { return 1 }\\n" +
+        "trait Area {\\n" +
+        "    fn area(self: Self) -> int\\n}\\n" +
+        "impl Area for Point {\\n" +
+        "    fn area(self: Point) -> int " +
+        "{ return self.x }\\n}\\n" +
+        "  fn indented() -> int { return 2 }\\n" +
+        "fn main() { print(add(1)) }\\n"
+    input += frame("{\"jsonrpc\": \"2.0\", " +
+        "\"method\": \"textDocument/didOpen\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        decl_uri + "\", \"languageId\": \"ache\", " +
+        "\"version\": 1, \"text\": \"" + decl + "\"}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 10, " +
+        "\"method\": \"textDocument/documentSymbol\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        decl_uri + "\"}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 11, " +
+        "\"method\": \"textDocument/hover\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        decl_uri + "\"}, \"position\": {\"line\": 1, " +
+        "\"character\": 8}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 12, " +
+        "\"method\": \"textDocument/hover\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        decl_uri + "\"}, \"position\": {\"line\": 4, " +
+        "\"character\": 7}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 13, " +
+        "\"method\": \"textDocument/hover\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        decl_uri + "\"}, \"position\": {\"line\": 8, " +
+        "\"character\": 8}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", " +
+        "\"method\": \"textDocument/didClose\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        decl_uri + "\"}}}")
     input += frame("{\"jsonrpc\": \"2.0\", \"id\": 8, " +
         "\"method\": \"shutdown\", \"params\": null}")
     input += frame("{\"jsonrpc\": \"2.0\", " +
@@ -177,7 +221,7 @@ fn main() {
             body_start + n))
         pos = body_start + n
     }
-    check(len(frames) == 15, "reply frame count",
+    check(len(frames) == 21, "reply frame count",
         str(len(frames)))
 
     // initialize: capabilities pinned field by field.
@@ -285,8 +329,46 @@ fn main() {
         contains(r, "\"error\"")),
         "bad params answered", r)
 
-    // Shutdown replies null; exit already proved rc 0.
+    // The declaration buffer is valid and every declaration
+    // in it is a symbol, in order, with its kind.
     r = frames[14]
+    has(r, "\"diagnostics\": []", "decl buffer clean")
+    r = frames[15]
+    has(r, "\"id\": 10", "decl symbols id")
+    check(count(r, "\"name\":") == 10, "ten decl symbols", r)
+    let p_base = index_of(r,
+        "\"name\": \"base\", \"kind\": 13")
+    let p_add = index_of(r,
+        "\"name\": \"add\", \"kind\": 12")
+    let p_worker = index_of(r,
+        "\"name\": \"worker\", \"kind\": 12")
+    let p_area = index_of(r,
+        "\"name\": \"Area\", \"kind\": 11")
+    let p_method = index_of(r,
+        "\"name\": \"area\", \"kind\": 6")
+    let p_impl = index_of(r,
+        "\"name\": \"impl Area for Point\", \"kind\": 5")
+    let p_indented = index_of(r,
+        "\"name\": \"indented\", \"kind\": 12")
+    check(p_base >= 0 && p_base < p_add && p_add < p_worker &&
+        p_worker < p_area && p_area < p_method &&
+        p_method < p_impl && p_impl < p_indented,
+        "decl symbols in order with kinds", r)
+    check(count(r, "\"name\": \"area\", \"kind\": 6") == 2,
+        "trait and impl methods", r)
+
+    // Hover finds the pub fn, the trait, and the impl method.
+    r = frames[16]
+    has(r, "pub fn add", "pub fn hover")
+    r = frames[17]
+    has(r, "trait Area", "trait hover")
+    r = frames[18]
+    has(r, "fn area(self: Point)", "impl method hover")
+    r = frames[19]
+    has(r, "\"diagnostics\": []", "decl close clears")
+
+    // Shutdown replies null; exit already proved rc 0.
+    r = frames[20]
     check(r == "{\"jsonrpc\": \"2.0\", \"id\": 8, " +
         "\"result\": null}", "shutdown null", r)
     print("PASS lsp framing, diagnostics, hover, symbols, formatting")
