@@ -258,9 +258,9 @@ pass	tests/native.ache	PASS native directory/byte rejections (proc_run)
 pass	tests/native.ache	PASS native stdin arity rejections (proc_run)
 pass	tests/native.ache	PASS native bool/void builtin rejections (proc_run)
 pass	tests/native.ache	PASS tests/native.ache shadow checks
-count	tests/run.ache	395	add_reject\(
+count	tests/run.ache	397	add_reject\(
 count	tests/run.ache	160	check_diff_source\(
-count	tests/run.ache	21	expect_seed\(
+count	tests/run.ache	23	expect_seed\(
 count	tests/run.ache	15	expect_seed_cli\(
 count	tests/run.ache	5	check_emit_one\(
 count	tests/native.ache	267	seed_reject\(
