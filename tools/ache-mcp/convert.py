@@ -2387,13 +2387,23 @@ class Converter:
             self.self_type = saved_self
 
     def convert_class(self, node):
+        self.check_name(node, node.name)
         if node.bases or node.keywords or node.decorator_list:
             self.diag(node, "unsupported",
                       "class inheritance/decorators unsupported")
         init = None
         methods = []
+        seen_methods = set()
         for item in node.body:
             if isinstance(item, ast.FunctionDef):
+                if item.name in seen_methods:
+                    self.diag(item, "unsupported",
+                              "method %r is defined twice in "
+                              "class %s; Python keeps the second "
+                              "but the converted program would "
+                              "define it twice"
+                              % (item.name, node.name))
+                seen_methods.add(item.name)
                 if item.name == "__init__":
                     init = item
                 elif item.name.startswith("__"):
@@ -4321,9 +4331,72 @@ class Converter:
                 # converter, and their local annotations are
                 # not evaluated, so they are not scanned here.
 
+        # Generated method functions share the Ache top-level
+        # namespace with user names.
+        method_fn_names = {
+            "%s_%s" % (cls, method)
+            for cls, methods in class_methods.items()
+            for method in methods if method != "__init__"}
+
+        def check_redefinition(node, name, allow_all=False):
+            # Python rebinds a top-level name freely, but the
+            # converted Ache cannot: a second definition is a
+            # duplicate fn/struct/let, and a reassignment is a
+            # bare top-level assignment Ache rejects. Refuse
+            # instead of emitting code that does not compile.
+            # Repeated __all__ assignments are dropped by the
+            # converter, so they alone may repeat.
+            if allow_all and name == "__all__" and \
+                    defined_kinds.get(name) in (None, "var"):
+                return
+            if name in defined_kinds:
+                self.diag(node, "unsupported",
+                          "top-level name %r is defined more "
+                          "than once; Python rebinds it but Ache "
+                          "top level cannot hold a second "
+                          "definition or a bare reassignment, so "
+                          "rename one of them" % name)
+            if name in method_fn_names:
+                self.diag(node, "unsupported",
+                          "top-level name %r collides with the "
+                          "generated function for a method of "
+                          "the same name; rename one of them"
+                          % name)
+
         defined = set()
         defined_kinds = {}   # name -> "fn" / "class" / "var"
+        guard_seen = False
         for idx, node in enumerate(tree.body):
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                check_redefinition(node, node.name)
+            elif isinstance(node, ast.Assign):
+                seen_targets = set()
+                for t in node.targets:
+                    if isinstance(t, ast.Name):
+                        if t.id in seen_targets:
+                            self.diag(node, "unsupported",
+                                      "top-level name %r is "
+                                      "defined more than once; "
+                                      "Python rebinds it but Ache "
+                                      "top level cannot hold a "
+                                      "second definition or a bare "
+                                      "reassignment, so rename one "
+                                      "of them" % t.id)
+                        seen_targets.add(t.id)
+                        check_redefinition(node, t.id,
+                                           allow_all=True)
+            elif isinstance(node, ast.AnnAssign) and \
+                    isinstance(node.target, ast.Name) and \
+                    node.value is not None:
+                check_redefinition(node, node.target.id)
+            elif isinstance(node, ast.If) and \
+                    self._is_main_guard(node):
+                if guard_seen:
+                    self.diag(node, "unsupported",
+                              "more than one main guard; the "
+                              "converted program would define "
+                              "main twice")
+                guard_seen = True
             immediate = []
             if isinstance(node, ast.Assign):
                 immediate = [(node.value, False)]

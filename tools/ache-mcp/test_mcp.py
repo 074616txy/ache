@@ -1562,6 +1562,12 @@ def main():
         "if __name__ == \"__main__\":\n"
         "    z: \"Missing\" = 3\n"
         "    print(x + xs[1] + f() + z)\n",
+        # repeated __all__ assignments are dropped, so they
+        # may repeat without emitting a second definition
+        "__all__ = [\"a\"]\n"
+        "__all__ = [\"b\"]\n"
+        "if __name__ == \"__main__\":\n"
+        "    print(1)\n",
     ]
     for src in py_regressions:
         diff = tool("differential_test",
@@ -1744,6 +1750,44 @@ def main():
         ("if __name__ == \"__main__\":\n"
          "    xs: list[Missing] = [1]\n"
          "    print(xs[0])\n", "unsupported-type"),
+        # top-level redefinition/reassignment converts to a
+        # duplicate definition or a bare assignment Ache
+        # rejects, so it must refuse instead of saying ok
+        ("x = 1\n"
+         "x = 2\n", "unsupported"),
+        ("x: int = 1\n"
+         "x = 2\n", "unsupported"),
+        ("def f() -> int:\n"
+         "    return 1\n"
+         "def f() -> int:\n"
+         "    return 2\n", "unsupported"),
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n", "unsupported"),
+        ("def f() -> int:\n"
+         "    return 1\n"
+         "f = 2\n", "unsupported"),
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "C = 2\n", "unsupported"),
+        ("f = 2\n"
+         "def f() -> int:\n"
+         "    return 1\n", "unsupported"),
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def m(self) -> int:\n"
+         "        return 1\n"
+         "    def m(self) -> int:\n"
+         "        return 2\n", "unsupported"),
+        ("if __name__ == \"__main__\":\n"
+         "    print(1)\n"
+         "if __name__ == \"__main__\":\n"
+         "    print(2)\n", "unsupported"),
     ]
     for code, want_code in py_bad:
         r = tool("convert_library",
