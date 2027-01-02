@@ -318,10 +318,13 @@ fn member_names(text: string) -> map[string, int] {
             byte_at(text, j) == 9) {
             j += 1
         }
-        if j == i && (starts_at(text, i, "struct ") ||
-            starts_at(text, i, "enum ") ||
-            starts_at(text, i, "trait ") ||
-            starts_at(text, i, "impl ")) {
+        if depth == 0 && (starts_at(text, j, "struct ") ||
+            starts_at(text, j, "enum ") ||
+            starts_at(text, j, "trait ") ||
+            starts_at(text, j, "impl ") ||
+            starts_at(text, j, "pub struct ") ||
+            starts_at(text, j, "pub enum ") ||
+            starts_at(text, j, "pub trait ")) {
             in_member = true
         }
         if in_member && depth >= 1 && j > i && j < e &&
@@ -347,18 +350,36 @@ fn member_names(text: string) -> map[string, int] {
                 }
             }
         }
+        // Count braces in code only: a brace inside a
+        // string or comment must not open or close the
+        // member body early (or keep it open forever).
         let mut b = i
         while b < e {
-            if byte_at(text, b) == 123 {
-                depth += 1
-            } else if byte_at(text, b) == 125 {
-                depth -= 1
-                if depth <= 0 {
-                    depth = 0
-                    in_member = false
+            let c = byte_at(text, b)
+            if c == 47 && b + 1 < e &&
+                byte_at(text, b + 1) == 47 {
+                b = e
+            } else if c == 34 {
+                b += 1
+                while b < e && byte_at(text, b) != 34 {
+                    if byte_at(text, b) == 92 {
+                        b += 1
+                    }
+                    b += 1
                 }
+                b += 1
+            } else {
+                if c == 123 {
+                    depth += 1
+                } else if c == 125 {
+                    depth -= 1
+                    if depth <= 0 {
+                        depth = 0
+                        in_member = false
+                    }
+                }
+                b += 1
             }
-            b += 1
         }
         i = e + 1
     }
@@ -378,14 +399,22 @@ fn check_imports_impls(text: string, target: string,
     let mut i = 0
     while i < n {
         let e = line_end(text, i)
-        if starts_at(text, i, "use ") ||
-           starts_at(text, i, "pub use ") {
+        // Indented use/impl is still top-level in Ache;
+        // match after leading blanks so it cannot slip
+        // past the guard by indentation alone.
+        let mut s = i
+        while s < e && (byte_at(text, s) == 32 ||
+            byte_at(text, s) == 9) {
+            s += 1
+        }
+        if starts_at(text, s, "use ") ||
+           starts_at(text, s, "pub use ") {
             die(target + ": use in driver chunk")
         }
-        if starts_at(text, i, "impl ") {
+        if starts_at(text, s, "impl ") {
             // impl Trait for Target {  (Target may be
             // generic: Target[T])
-            let line = slice(text, i, e)
+            let line = slice(text, s, e)
             let at = index_of(line, " for ")
             if at >= 0 {
                 let mut j = at + 5

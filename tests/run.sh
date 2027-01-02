@@ -15385,6 +15385,34 @@ $TO "$T/assemble-build" > "$T/ache-build.ache"
 $TO "$T/assemble-build" > "$T/ache-build-again.ache"
 cmp "$T/ache-build.ache" "$T/ache-build-again.ache" || {
     echo "FAIL assemble-build.ache not deterministic"; exit 1; }
+# Chunk guards must not be evadable by indentation: an
+# indented use or impl is still top-level, and a brace in
+# a comment inside a struct body must not close the body
+# before the member-collision check sees later fields.
+for probe in use impl member; do
+    rm -rf "$T/asm-$probe"
+    mkdir -p "$T/asm-$probe"
+    cp -a compiler "$T/asm-$probe/compiler"
+done
+printf '\n    use std.json\n' \
+    >> "$T/asm-use/compiler/native/win.ache"
+printf '\n    impl Display for Parser {\n        fn show(self) -> string { return "x" }\n    }\n' \
+    >> "$T/asm-impl/compiler/native/win.ache"
+printf '\nfn show() -> int { return 1 }\nstruct Holder {\n    // } closes nothing\n    show: int\n}\n' \
+    >> "$T/asm-member/compiler/native/win.ache"
+for probe in use impl member; do
+    if $TO "$T/assemble-build" "$T/asm-$probe" \
+            > /dev/null 2> "$T/asm-$probe.err"; then
+        echo "FAIL assemble-build accepted $probe probe"
+        exit 1
+    fi
+done
+grep -q "use in driver chunk" "$T/asm-use.err" || {
+    echo "FAIL assemble-build use probe message"; exit 1; }
+grep -q "impl for type not declared" "$T/asm-impl.err" || {
+    echo "FAIL assemble-build impl probe message"; exit 1; }
+grep -q "member name collides" "$T/asm-member.err" || {
+    echo "FAIL assemble-build member probe message"; exit 1; }
 "$SEED" check "$T/ache-build.ache" > /dev/null
 "$SEED" build "$T/ache-build.ache" -o "$T/ache"
 cat > "$T/ache-uni.ache" <<'EOF'
