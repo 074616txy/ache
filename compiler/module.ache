@@ -147,6 +147,10 @@ fn mod_kind_id(k: string) -> int {
     if k == "impl" { return 35 }
     if k == "orpat" { return 36 }
     if k == "interp" { return 37 }
+    if k == "defer" { return 38 }
+    if k == "await" { return 39 }
+    if k == "spawn" { return 40 }
+    if k == "yield" { return 41 }
     return -1
 }
 
@@ -189,6 +193,10 @@ fn mod_kind_name(id: int) -> string {
     if id == 35 { return "impl" }
     if id == 36 { return "orpat" }
     if id == 37 { return "interp" }
+    if id == 38 { return "defer" }
+    if id == 39 { return "await" }
+    if id == 40 { return "spawn" }
+    if id == 41 { return "yield" }
     return ""
 }
 
@@ -505,7 +513,8 @@ fn mod_expr_kind(k: string) -> bool {
     return k == "call" || k == "field" || k == "index" || k == "bin" ||
         k == "un" || k == "try" || k == "lambda" || k == "ident" ||
         k == "int" || k == "float" || k == "string" || k == "bool" ||
-        k == "nil" || k == "array" || k == "match" || k == "interp"
+        k == "nil" || k == "array" || k == "match" || k == "interp" ||
+        k == "await"
 }
 
 fn mod_reset_nodes() {
@@ -773,7 +782,7 @@ fn mod_shape(node: int, generic_ctx: int) {
             if i == 0 { bad = ck != "ident" }
             else { bad = ck != "fn" || !mod_fn_has_block(c) }
         } else if kind == "block" {
-            bad = !(ck == "let" || ck == "if" || ck == "for" || ck == "while" || ck == "return" || ck == "expr" || ck == "break" || ck == "continue")
+            bad = !(ck == "let" || ck == "if" || ck == "for" || ck == "while" || ck == "return" || ck == "expr" || ck == "break" || ck == "continue" || ck == "defer" || ck == "spawn" || ck == "yield")
         } else if kind == "if" {
             if i == 0 { bad = !expr }
             else if i == 1 { bad = ck != "block" }
@@ -809,6 +818,10 @@ fn mod_shape(node: int, generic_ctx: int) {
             else { bad = !expr }
         } else if kind == "orpat" {
             bad = !expr
+        } else if kind == "defer" {
+            bad = !(expr || ck == "block")
+        } else if kind == "await" || kind == "spawn" {
+            bad = ck != "call"
         } else {
             bad = !expr
         }
@@ -858,6 +871,8 @@ fn mod_shape(node: int, generic_ctx: int) {
     if kind == "fntype" && kids < 1 { bad = true }
     if kind == "typeapp" && kids < 1 { bad = true }
     if kind == "interp" && kids != 1 { bad = true }
+    if (kind == "defer" || kind == "await" || kind == "spawn") && kids != 1 { bad = true }
+    if kind == "yield" && kids != 0 { bad = true }
     if !bad && (kind == "fn" || kind == "struct") {
         let mut seen_other = false
         let mut t = nchild[node]
@@ -873,7 +888,7 @@ fn mod_shape(node: int, generic_ctx: int) {
 fn mod_read_ast(depth: int, wide: int, in_loop: int, generic_ctx: int) -> int {
     if depth > 512 { mod_fail("corrupt .acheb: nesting too deep") }
     let kind_id = mod_read_u8()
-    if kind_id > 37 { mod_fail("corrupt .acheb: bad node kind " + str(kind_id)) }
+    if kind_id > 41 { mod_fail("corrupt .acheb: bad node kind " + str(kind_id)) }
     let kind = mod_kind_name(kind_id)
     if depth == 0 && kind != "program" {
         mod_fail("corrupt .acheb: root node is not a program")
@@ -885,7 +900,11 @@ fn mod_read_ast(depth: int, wide: int, in_loop: int, generic_ctx: int) -> int {
         mod_fail("corrupt .acheb: break/continue outside loop (" + kind + ")")
     }
     let flag = mod_read_varint()
-    if flag > 1 || (flag != 0 && kind != "let") {
+    let flag_ok = flag == 0 ||
+        ((kind == "let" || kind == "fn") && flag >= 0 && flag <= 3) ||
+        ((kind == "use" || kind == "struct" || kind == "enum" ||
+          kind == "trait" || kind == "impl") && flag == 2)
+    if !flag_ok {
         mod_fail("corrupt .acheb: bad node flag " + str(flag))
     }
     let line = mod_read_varint()
@@ -990,7 +1009,7 @@ fn mod_read_ast(depth: int, wide: int, in_loop: int, generic_ctx: int) -> int {
     while i < kids {
         let mut child_loop = in_loop
         if (kind == "for" || kind == "while") && i == 1 { child_loop = 1 }
-        if kind == "fn" || kind == "lambda" { child_loop = 0 }
+        if kind == "fn" || kind == "lambda" || kind == "defer" { child_loop = 0 }
         let child = mod_read_ast(depth + 1, child_wide, child_loop, child_ctx)
         add_child(node, child)
         if (kind == "fn" || kind == "struct") && nkind[child] == "tparam" {
