@@ -5,6 +5,13 @@
 # ache build <file.ache> [-o <output>], --help and --version.
 # Linux x86-64 only.
 set -euo pipefail
+# There is no sanitizer leg without the C seed; requiring
+# one is a failure, never a silent skip.
+if [ -n "${ACHE_REQUIRE_SANITIZE:-}" ]; then
+    echo "FAIL ACHE_REQUIRE_SANITIZE set but no sanitizer leg exists"
+    exit 1
+fi
+
 # A relative TMPDIR is relative to the caller's directory, not
 # the repository root we cd to below; pin it absolute first, or
 # mktemp would create the scratch inside the checkout (or fail).
@@ -480,7 +487,7 @@ printf '6765\n' | cmp - "$tmp/actual.out"
 [[ ! -s "$tmp/cli.err" ]]
 echo "PASS native CLI builds and runs with no C toolchain"
 # The file builtins the CLI relies on, differentially
-# against the C backend: probe kinds must not be swapped.
+# against the stage0 compiler: probe kinds must not be swapped.
 cat >fsprobe.ache <<'EOF'
 fn main() {
     print(file_exists("nope"))
@@ -522,7 +529,91 @@ mkdir fsnative/sub fsref/sub
     >"$tmp/reference.out" 2>"$tmp/reference.err"
 cmp "$tmp/reference.out" "$tmp/actual.out"
 cmp "$tmp/reference.err" "$tmp/actual.err"
-echo "PASS native file builtins against C reference"
+echo "PASS native file builtins against stage0 reference"
+# The ? early return must restore callee-saved registers like
+# any return; a raw epilogue clobbered caller register locals.
+cat >tryepilogue.ache <<'EOF'
+fn fail() -> Result[int, string] {
+    let x: Result[int, string] = Err("no")
+    let y = x?
+    return Ok(y)
+}
+fn hot(n: int) -> int {
+    let mut a = n + 1
+    let mut b = n + 2
+    let mut c = n + 3
+    let mut d = n + 4
+    let mut e = n + 5
+    let mut f = n + 6
+    let mut g = n + 7
+    let mut h = n + 8
+    let mut i = 0
+    while i < 100 {
+        a += 1
+        b += 1
+        c += 1
+        d += 1
+        e += 1
+        f += 1
+        g += 1
+        h += 1
+        i += 1
+    }
+    let r = fail()
+    print(match r { Ok(v) => v, Err(m) => 0 })
+    return a + b + c + d + e + f + g + h
+}
+fn main() {
+    print(hot(10))
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build tryepilogue.ache -o tryepilogue.bin
+printf '0\n916\n' >"$tmp/tryepilogue.expected"
+timeout 30 env -i PATH=/none ./tryepilogue.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
+cmp "$tmp/tryepilogue.expected" "$tmp/actual.out"
+[[ ! -s "$tmp/actual.err" ]]
+echo "PASS native try epilogue restores callee-saved registers"
+# Struct kinds must not collide with Option/Result kinds:
+# 1301 structs put the last struct kind inside the old
+# Option/Result range, where its fields summed wrong.
+python3 - >kindcollision.ache <<'PYEOF'
+for i in range(1301):
+    print("struct S%d { x: int, y: int }" % i)
+print("fn main() {")
+print("    let s = S1300(3, 3)")
+print("    print(s.x + s.y)")
+print("    let o: Option[int] = Some(4)")
+print("    print(match o { Some(v) => v, None => 0 })")
+print("}")
+PYEOF
+timeout 30 env -i PATH=/none ./N3 build kindcollision.ache -o kindcollision.bin
+printf '6\n4\n' >"$tmp/kindcollision.expected"
+timeout 30 env -i PATH=/none ./kindcollision.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
+cmp "$tmp/kindcollision.expected" "$tmp/actual.out"
+[[ ! -s "$tmp/actual.err" ]]
+echo "PASS native struct kinds do not collide with Option/Result"
+# is_symlink/file_mode/set_file_mode, the newest file builtins.
+cat >linkprobe.ache <<'EOF'
+fn main() {
+    print(is_symlink("link-a"))
+    print(is_symlink("link-b"))
+    print(is_symlink("nope"))
+    print(set_file_mode("link-a", 384))
+    print(file_mode("link-a"))
+    print(file_mode("nope"))
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build linkprobe.ache -o linkprobe.bin
+mkdir linknative
+printf 'x\n' >linknative/link-a
+ln -s link-a linknative/link-b
+cp linkprobe.bin linknative/
+(cd linknative && timeout 30 env -i PATH=/none ./linkprobe.bin) >"$tmp/actual.out" 2>"$tmp/actual.err"
+printf 'false\ntrue\nfalse\ntrue\n384\n-1\n' >"$tmp/linkprobe.expected"
+cmp "$tmp/linkprobe.expected" "$tmp/actual.out"
+[[ ! -s "$tmp/actual.err" ]]
+echo "PASS native is_symlink/file_mode/set_file_mode"
+
 cd "$w"
 # The checker decides what is legal: a program the seed rejects must
 # come back from the native compiler with the same stdout, stderr
@@ -637,7 +728,7 @@ for src in 'fn main() -> int { print(file_exists()); return 0 }' \
     printf '%s\n' "$src" >statbad.ache
     seed_reject statbad.ache
 done
-echo "PASS native stat probes against C reference"
+echo "PASS native stat probes against stage0 reference"
 # write_bytes and make_executable: an IO failure is false
 # (never a trap), a byte outside 0..255 traps before the file
 # is touched, and make_executable adds the execute bits to the
@@ -750,7 +841,7 @@ cmp "$tmp/reference.err" "$tmp/actual.err"
 printf 'before\nX\n1\n1\n0\nafter\n' | cmp - "$tmp/actual.out"
 printf 'Y\n' | cmp - "$tmp/actual.err"
 printf 'stdin-data\n' | cmp - wb-native/stdin.txt
-echo "PASS native write_bytes and make_executable against C reference"
+echo "PASS native write_bytes and make_executable against stage0 reference"
 # Differential: native lex/parse against the seed.
 for op in lex parse; do
     timeout 30 env -i PATH=/none ./N3 build "$op.ache" -o "$op.bin"
@@ -861,7 +952,7 @@ echo "PASS native recursion and arrays"
 # the native runtime installs the seed C runtime's SIGSEGV
 # handler on a 64KiB alternate stack, so infinite self- and
 # mutual recursion print exactly "stack overflow" to stderr
-# and exit 1, byte-identical to the C reference. The probes
+# and exit 1, byte-identical to the stage0 reference. The probes
 # print nothing before recursing: C stdout is buffered and
 # lost on the handler's _exit when redirected, while native
 # print is an unbuffered write and would be delivered, so
@@ -914,7 +1005,7 @@ EOF
 sg_probe sg-deep
 [[ $probe_status == 0 && ! -s $tmp/actual.err ]]
 printf '50000\n' | cmp - "$tmp/actual.out"
-echo "PASS native stack overflow guard against C reference"
+echo "PASS native stack overflow guard against stage0 reference"
 # for-in iterates a snapshot of the elements taken at loop
 # entry, matching the seed: writes and pushes through the
 # source array inside the body are not visited.
@@ -2034,7 +2125,7 @@ fn main() {
 }
 EOF
 run_probe mapvalues
-echo "PASS native map probes against C reference"
+echo "PASS native map probes against stage0 reference"
 # A map_get miss exits 1 with exactly this stderr, and stdout
 # written before the miss is preserved.
 cat >mapmiss.ache <<'EOF'
@@ -2495,7 +2586,7 @@ fn main() {
 }
 EOF
 struct_probe structshadow
-echo "PASS native struct probes against C reference"
+echo "PASS native struct probes against stage0 reference"
 # Unsupported struct shapes must reject at compile time: rc 1, no
 # output file, and the seed checker's diagnostic byte for byte:
 # the grafted checker decides legality before lowering.
@@ -3082,7 +3173,7 @@ fn main() {
 }
 EOF
 enum_probe enumflip
-echo "PASS native enum/match probes against C reference"
+echo "PASS native enum/match probes against stage0 reference"
 # Unsupported or invalid enum/match shapes must reject at compile
 # time: rc 1, no output file, and the seed checker's
 # diagnostic byte for byte. These are checker rejections.
@@ -3704,7 +3795,7 @@ fn main() {
 }
 EOF
 nb_str1_probe nb1-case
-echo "PASS native string builtin probes against C reference"
+echo "PASS native string builtin probes against stage0 reference"
 # parse_int traps: stdout written before the trap is preserved,
 # the exit status is 1, and stderr is exactly the C message.
 cat >nb1-bad-empty.ache <<'EOF'
@@ -3864,7 +3955,7 @@ fn main() {
 }
 EOF
 nb_str2_probe nb2-shape
-echo "PASS native string search and shaping probes against C reference"
+echo "PASS native string search and shaping probes against stage0 reference"
 # index_of_from outside 0..len(s) traps with the seed message,
 # exit 1, stdout before the trap preserved.
 cat >nb2-from-oob-high.ache <<'EOF'
@@ -4086,7 +4177,7 @@ fn main() {
 }
 EOF
 nb_str3_probe nb3-fields
-echo "PASS native pad/replace/fields probes against C reference"
+echo "PASS native pad/replace/fields probes against stage0 reference"
 # Pad traps: an empty pad traps only when padding is needed, and
 # a width past SIZE_MAX / 4 traps as too large before allocating.
 # (The replace too-large guard needs a hit count and growth whose
@@ -4620,7 +4711,7 @@ for name in nb5-rej-now-arity nb5-rej-sleep-value \
             nb5-rej-abs-type nb5-rej-min-arity; do
     seed_reject "$name.ache"
 done
-echo "PASS native time and abs/min/max probes against C reference"
+echo "PASS native time and abs/min/max probes against stage0 reference"
 # Array mutators: pop, remove_at, insert, clear, truncate and
 # swap on int and string arrays, differentially against the seed
 # C backend (stdout, stderr and exit status byte for byte), traps
@@ -5262,7 +5353,7 @@ fn main() {
 }
 EOF
 nb_sort_probe nb7-large
-echo "PASS native sort/sort_strings/reverse probes against C reference"
+echo "PASS native sort/sort_strings/reverse probes against stage0 reference"
 # Wrong kinds, immutable or temporary targets, wrong arity and
 # void use must reject at compile time: rc 1, no output file,
 # empty stdout, the checker's diagnostic.
@@ -5385,7 +5476,7 @@ for name in nb7-rej-sort-strings nb7-rej-sortstrings-ints \
 done
 echo "PASS native sort/sort_strings/reverse rejections"
 # env_get/env_has and write_file/append_file, differentially
-# against the C backend. The environment is controlled exactly
+# against the stage0 compiler. The environment is controlled exactly
 # (env -i plus named variables) for both binaries: a set value,
 # a present-but-empty value, a missing name, the empty name,
 # and names containing '=', which getenv matches against
@@ -5433,7 +5524,7 @@ for nb8_env in controlled bare; do
     cmp "$tmp/reference.out" "$tmp/actual.out"
     cmp "$tmp/reference.err" "$tmp/actual.err"
 done
-echo "PASS native env_get/env_has against C reference"
+echo "PASS native env_get/env_has against stage0 reference"
 # write_file truncates an existing file (unlike write_bytes'
 # O_EXCL), append_file appends and creates; /dev/stdout and
 # /dev/stderr write the streams, /dev/stdin is refused, and a
@@ -5491,7 +5582,7 @@ cmp "$tmp/reference.err" "$tmp/actual.err"
 diff -r nb8ref nb8native -x 'nb8-file.*'
 [[ $(stat -c %a nb8native/nb8-new.txt) == \
    $(stat -c %a nb8ref/nb8-new.txt) ]]
-echo "PASS native write_file/append_file against C reference"
+echo "PASS native write_file/append_file against stage0 reference"
 # Wrong arity or argument kinds reject at compile time: rc 1,
 # no output file, empty stdout, the checker's diagnostic.
 nb8_reject() {
@@ -5516,7 +5607,7 @@ for name in nb8-rej-env-get-int nb8-rej-env-has-arity \
     nb8_reject "$name"
 done
 echo "PASS native env/write rejections"
-# Directory and byte-array builtins against the C backend.
+# Directory and byte-array builtins against the stage0 compiler.
 # list_dir runs in twin directories (the fsprobe shape):
 # dotfiles, a subdirectory, symlinks to a directory, a file
 # and nothing, a name past "z" in unsigned byte order, and
@@ -5594,7 +5685,7 @@ cmp "$tmp/reference.out" "$tmp/actual.out"
 cmp "$tmp/reference.err" "$tmp/actual.err"
 [[ $(stat -c %a nb9-native/d/newdir) == \
    $(stat -c %a nb9-ref/d/newdir) ]]
-echo "PASS native list_dir/is_dir/mkdir against C reference"
+echo "PASS native list_dir/is_dir/mkdir against stage0 reference"
 # A missing directory, a regular file and the empty path all
 # trap like the C backend: the exact message with the path,
 # exit 2, and output before the trap still delivered.
@@ -5624,7 +5715,7 @@ for nb9_arg in nope d/a.txt ""; do
         cmp - "$tmp/actual.err"
     printf 'before\n' | cmp - "$tmp/actual.out"
 done
-echo "PASS native list_dir open trap against C reference"
+echo "PASS native list_dir open trap against stage0 reference"
 # to_bytes/from_bytes roundtrip, including the empty string,
 # bytes past 127, a mutated array, a global initializer and
 # every value 1..255 in both directions.
@@ -5687,7 +5778,7 @@ fn main() {
 EOF
 nb9_probe nb9-bytes
 [[ $probe_status == 0 ]]
-echo "PASS native to_bytes/from_bytes against C reference"
+echo "PASS native to_bytes/from_bytes against stage0 reference"
 # from_bytes traps on a value outside 1..255, after a valid
 # prefix, with the C backend's exact message and exit 1.
 for nb9_v in 0 256 -1 1000000; do
@@ -5703,7 +5794,7 @@ EOF
     printf 'from_bytes: byte out of range\n' | cmp - "$tmp/actual.err"
     printf 'before\n' | cmp - "$tmp/actual.out"
 done
-echo "PASS native from_bytes range trap against C reference"
+echo "PASS native from_bytes range trap against stage0 reference"
 # Wrong kinds and arities reject at compile time: rc 1, no
 # output file, as do declarations taking a builtin's name.
 nb9_reject() {
@@ -5767,7 +5858,7 @@ done
 echo "PASS native directory/byte rejections"
 # Stdin builtins: read_line and read_stdin share one buffered
 # reader, so identical stdin bytes fed to the native binary and
-# the seed C reference must produce identical stdout, stderr and
+# the seed stage0 reference must produce identical stdout, stderr and
 # exit status, including interleaving the two, a partial final
 # line, empty input, NUL traps, lines far past the reader's
 # chunk size, and allocation churn between reads (the reader
@@ -5907,7 +5998,7 @@ nb10_closed() {
 }
 nb10_closed nb10-line 'read_line: cannot read stdin'
 nb10_closed nb10-all 'read_stdin: cannot read stdin'
-echo "PASS native stdin probes against C reference"
+echo "PASS native stdin probes against stage0 reference"
 # read_line/read_stdin arity rejects before lowering, with no
 # output file, like every other builtin.
 nb_stdin_reject() {
@@ -5922,7 +6013,7 @@ nb_stdin_reject 'fn main() { print(read_stdin("x")) }' \
 echo "PASS native stdin arity rejections"
 # Bool-returning builtins are kind bool, not int: usable as an
 # if condition and a bool return value, and the void builtins
-# reject in value position. Differential against the C backend
+# reject in value position. Differential against the stage0 compiler
 # for the positive shapes.
 cat >nb-boolvoid.ache <<'EOF'
 fn has_env() -> bool {
@@ -5969,7 +6060,7 @@ done
 echo "PASS native bool/void builtin positions"
 # The last eleven reserved builtins: gcd/lcm, is_lower/is_upper,
 # to_int/to_float, parse_int_or/parse_float_or and map_get_or
-# differentially against the C backend, traps included.
+# differentially against the stage0 compiler, traps included.
 cat >nb100-pure.ache <<'EOF'
 fn main() {
     print(gcd(12, 18))
@@ -6098,7 +6189,7 @@ done
 [[ $(stat -c %a nb100-native/exist.txt) == 600 ]]
 [[ -d nb100-native/x/y/z && -d nb100-native/realdir/deep ]]
 [[ ! -e nb100-native/no.txt && ! -e nb100-native/dir-copy.txt ]]
-echo "PASS native mkdir_all/copy_file against C reference"
+echo "PASS native mkdir_all/copy_file against stage0 reference"
 for src in 'fn main() { print(gcd(1)) }' \
            'fn main() { print(lcm(1, 2, 3)) }' \
            'fn main() { print(is_lower("a")) }' \
@@ -7649,7 +7740,7 @@ timeout 30 env -i PATH=/none ./modmain.bin >"$tmp/actual.out"
 printf '43\n' | cmp - "$tmp/actual.out"
 echo "PASS native source modules"
 run_probe stackparams
-echo "PASS native stack parameters against C reference"
+echo "PASS native stack parameters against stage0 reference"
 # A wrong kind past the sixth argument and a builtin called
 # with more than six arguments reject with the checker's own
 # diagnostic, exactly as the seed reports them.
@@ -8208,7 +8299,7 @@ status=0
 timeout 30 env -i PATH=/none ./N3 build big.ache -o big.bin 2>"$tmp/err" || status=$?
 [[ $status == 2 && ! -e big.bin ]]
 printf 'big.ache: source too large (limit 4194304 bytes)\n' | cmp - "$tmp/err"
-echo "PASS native runtime traps match C reference"
+echo "PASS native runtime traps match stage0 reference"
 # join sizes its result once: a prefix copied per part would need
 # gigabytes here. The strings also outnumber the slots of the
 # length cache, so a stale entry would show.
@@ -8448,7 +8539,7 @@ printf 'hello stdin' | timeout 30 env -i PATH=/none ./readstdin.ref \
 cmp "$tmp/reference.out" "$tmp/actual.out"
 cmp "$tmp/reference.err" "$tmp/actual.err"
 printf '11\n' | cmp - "$tmp/actual.out"
-echo "PASS native read_file matches C reference"
+echo "PASS native read_file matches stage0 reference"
 cat >slicearray.ache <<'EOF'
 fn main() -> int {
     let xs = [10, 20, 30, 40]
@@ -9083,7 +9174,7 @@ echo "PASS native simd dead function and huge start"
 # reserved for this frame, so patching one in would overwrite
 # the first body instruction and the early return's leave.
 # The loop keeps its frame-slot limit and both paths agree
-# with the C reference.
+# with the stage0 reference.
 awk 'BEGIN {
     print "fn f() -> int {"
     print "    let mut s = 0"

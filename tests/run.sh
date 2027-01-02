@@ -1,6 +1,12 @@
 #!/bin/bash
 # pipefail: a crashing producer must not hide behind a succeeding diff.
 set -eo pipefail
+# There is no sanitizer leg without the C seed; requiring
+# one is a failure, never a silent skip.
+if [ -n "${ACHE_REQUIRE_SANITIZE:-}" ]; then
+    echo "FAIL ACHE_REQUIRE_SANITIZE set but no sanitizer leg exists"
+    exit 1
+fi
 # Per-run scratch: every test artifact lives under $T, so parallel
 # runs and leftovers from a crashed run can never collide, and a
 # pre-planted symlink at a guessed path is never followed. The
@@ -52,17 +58,14 @@ stage0_hash=dc26399927976479115508dbf7c59bbc8cbe91e6cd2bbb9675a88edb7ecdeb01
     || { echo "FAIL stage0 hash"; exit 1; }
 cp bootstrap/ache-linux-x86_64 "$SEED"
 chmod 755 "$SEED"
-# Sync guard: the builtin name set is written three times (seed
-# is_builtin_name, is_reserved in check.ache and emit.ache). The
-# native compiler runs the checker, so lower.ache keeps no copy.
-# Adding a builtin to fewer than all three must fail here.
-# (Prelude byte-identity is already locked by emit_diff below.)
-awk '/fn is_reserved\(name: string\)/,/^}/' compiler/check.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-seed.txt"
+# Sync guard: the builtin name set is written in is_reserved in
+# check.ache and emit.ache, plus each subset driver. The native
+# compiler runs the checker, so lower.ache keeps no copy. Adding
+# a builtin to fewer than all copies must fail here.
 awk '/fn is_reserved\(name: string\)/,/^}/' compiler/check.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-check.txt"
 awk '/fn is_reserved\(name: string\)/,/^}/' compiler/emit.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-emit.txt"
-diff "$T/ache-names-seed.txt" "$T/ache-names-check.txt" || { echo "FAIL builtin names drift: seed vs check.ache"; exit 1; }
-diff "$T/ache-names-seed.txt" "$T/ache-names-emit.txt" || { echo "FAIL builtin names drift: seed vs emit.ache"; exit 1; }
-out=$(uniq -d "$T/ache-names-seed.txt") || { echo "FAIL duplicate builtin name (rc=$?)"; exit 1; }
+diff "$T/ache-names-check.txt" "$T/ache-names-emit.txt" || { echo "FAIL builtin names drift: check vs emit.ache"; exit 1; }
+out=$(uniq -d "$T/ache-names-check.txt") || { echo "FAIL duplicate builtin name (rc=$?)"; exit 1; }
 [ -z "$out" ] || { echo "FAIL duplicate builtin name"; exit 1; }
 # The subset target drivers each keep their own is_reserved
 # copy (builtin names plus the reserved type words): a name
@@ -70,25 +73,23 @@ out=$(uniq -d "$T/ache-names-seed.txt") || { echo "FAIL duplicate builtin name (
 # where the driver does not dispatch that builtin.
 for d in win mac linux wasi riscv freebsd android; do
     awk '/fn is_reserved/,/^}/' "compiler/native/$d.ache" | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort -u | grep -vx -e array -e bool -e float -e int -e map -e never -e string -e void > "$T/ache-names-$d.txt"
-    diff "$T/ache-names-seed.txt" "$T/ache-names-$d.txt" || { echo "FAIL builtin names drift: seed vs $d.ache"; exit 1; }
+    diff "$T/ache-names-check.txt" "$T/ache-names-$d.txt" || { echo "FAIL builtin names drift: check vs $d.ache"; exit 1; }
 done
 # Same drift guard for the reserved words held for the type
 # foundation (seed, check.ache, emit.ache, native lower) and
 # the reserved type names (seed, check.ache, emit.ache): a
 # name reserved in fewer than all of them is a front end that
 # accepts a declaration the others reject.
-awk '/fn is_reserved_word/,/^}/' compiler/check.ache | grep -o '"[A-Za-z_][A-Za-z0-9_]*"' | tr -d '"' | sort > "$T/ache-words-seed.txt"
 awk '/fn is_reserved_word/,/^}/' compiler/check.ache | grep -o '"[A-Za-z_][A-Za-z0-9_]*"' | tr -d '"' | sort > "$T/ache-words-check.txt"
 awk '/fn is_reserved_word/,/^}/' compiler/emit.ache | grep -o '"[A-Za-z_][A-Za-z0-9_]*"' | tr -d '"' | sort > "$T/ache-words-emit.txt"
 awk '/fn check_reserved_word/,/^}/' compiler/native/lower.ache | grep -o '"[A-Za-z_][A-Za-z0-9_]*"' | tr -d '"' | sort > "$T/ache-words-lower.txt"
 for f in check emit lower; do
-    diff "$T/ache-words-seed.txt" "$T/ache-words-"$f.txt || { echo "FAIL reserved words drift: seed vs $f"; exit 1; }
+    diff "$T/ache-words-check.txt" "$T/ache-words-"$f.txt || { echo "FAIL reserved words drift: check vs $f"; exit 1; }
 done
-awk '/fn is_reserved_type_name/,/^}/' compiler/check.ache | grep -o '"[A-Za-z_][A-Za-z0-9_]*"' | tr -d '"' | sort > "$T/ache-types-seed.txt"
 awk '/fn is_reserved_type_name/,/^}/' compiler/check.ache | grep -o '"[A-Za-z_][A-Za-z0-9_]*"' | tr -d '"' | sort > "$T/ache-types-check.txt"
 awk '/fn is_reserved_type_name/,/^}/' compiler/emit.ache | grep -o '"[A-Za-z_][A-Za-z0-9_]*"' | tr -d '"' | sort > "$T/ache-types-emit.txt"
 for f in check emit; do
-    diff "$T/ache-types-seed.txt" "$T/ache-types-"$f.txt || { echo "FAIL reserved type names drift: seed vs $f"; exit 1; }
+    diff "$T/ache-types-check.txt" "$T/ache-types-"$f.txt || { echo "FAIL reserved type names drift: check vs $f"; exit 1; }
 done
 # Same drift guard for the global-initializer walk depth limit, which
 # is also written three times (seed, check.ache, emit.ache): a long
@@ -1638,8 +1639,8 @@ elif [ -n "$ACHE_REQUIRE_PYTHON3" ]; then
 else
     echo "SKIP differential fuzz: python3 not found"
 fi
-# Golden diagnostics: one bad program, four front ends (seed check,
-# seed emit-c, self-hosted check, self-hosted emit), one position.
+# Golden diagnostics: one bad program, four front ends (stage0 check,
+# stage0 build, self-hosted check, self-hosted emit), one position.
 # Every diagnostic anchors at the token it is about: a name, an
 # operator, a keyword, the callee, the declaration. Registration
 # errors (duplicates, unknown types, reserved names) carry the
@@ -1649,8 +1650,9 @@ diag_golden() {
     label=$1; pos=$2; file=$3
     rc=0; $TO "$SEED" check "$file" > "$T/ache-diag-seed-check.out" 2> "$T/ache-diag-seed-check.err" || rc=$?
     [ $rc -eq 1 ] || { echo "FAIL diag $label seed check rc=$rc"; exit 1; }
-    rc=0; $TO "$SEED" check "$file" > "$T/ache-diag-seed-emit.out" 2> "$T/ache-diag-seed-emit.err" || rc=$?
-    [ $rc -eq 1 ] || { echo "FAIL diag $label seed emit-c rc=$rc"; exit 1; }
+    rc=0; $TO "$SEED" build "$file" -o "$T/ache-diag-seed.bin" > "$T/ache-diag-seed-emit.out" 2> "$T/ache-diag-seed-emit.err" || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL diag $label seed build rc=$rc"; exit 1; }
+    [ ! -e "$T/ache-diag-seed.bin" ] || { echo "FAIL diag $label seed build left output"; exit 1; }
     rc=0; $TO "$T/ache-check" "$file" > "$T/ache-diag-self-check.out" 2> "$T/ache-diag-self-check.err" || rc=$?
     [ $rc -eq 1 ] || { echo "FAIL diag $label self check rc=$rc"; exit 1; }
     rc=0; $TO "$T/ache-emit" "$file" > "$T/ache-diag-self-emit.out" 2> "$T/ache-diag-self-emit.err" || rc=$?
@@ -1664,7 +1666,7 @@ diag_golden() {
         *) echo "FAIL diag $label position, want error $pos:"; cat "$T/ache-diag-seed-check.err"; exit 1 ;;
     esac
     [ "$(wc -l < "$T/ache-diag-seed-check.err")" -eq 1 ] || { echo "FAIL diag $label stderr not one line"; cat "$T/ache-diag-seed-check.err"; exit 1; }
-    diff "$T/ache-diag-seed-check.err" "$T/ache-diag-seed-emit.err" || { echo "FAIL diag $label seed check vs seed emit-c stderr"; exit 1; }
+    diff "$T/ache-diag-seed-check.err" "$T/ache-diag-seed-emit.err" || { echo "FAIL diag $label seed check vs seed build stderr"; exit 1; }
     diff "$T/ache-diag-seed-check.err" "$T/ache-diag-self-check.err" || { echo "FAIL diag $label seed vs self check stderr"; exit 1; }
     diff "$T/ache-diag-seed-check.err" "$T/ache-diag-self-emit.err" || { echo "FAIL diag $label seed vs self emit stderr"; exit 1; }
 }
@@ -3107,6 +3109,17 @@ expect_fail 2 "pack onto symlink accepted" "$SEED" pack examples/fib.ache "$T/ac
 out=$(cat "$T/ache-packtarget.txt") || { echo "FAIL pack symlink target changed (rc=$?)"; exit 1; }
 [ "$out" = "keep me" ] || { echo "FAIL pack symlink target changed"; exit 1; }
 expect_fail 2 "pack onto directory accepted" "$SEED" pack examples/fib.ache /tmp 2>/dev/null
+mkdir -p "$T/ache-packsub"
+cp examples/fib.ache "$T/ache-packself2.ache"
+expect_fail 2 "pack via sub/.. accepted" "$SEED" pack "$T/ache-packself2.ache" "$T/ache-packsub/../ache-packself2.ache" 2>/dev/null
+diff examples/fib.ache "$T/ache-packself2.ache"
+ln "$T/ache-packself2.ache" "$T/ache-packhard.acheb"
+expect_fail 2 "pack onto hardlink accepted" "$SEED" pack "$T/ache-packself2.ache" "$T/ache-packhard.acheb" 2>/dev/null
+diff examples/fib.ache "$T/ache-packself2.ache"
+mkfifo "$T/ache-packfifo.acheb"
+expect_fail 2 "pack onto fifo accepted" "$SEED" pack examples/fib.ache "$T/ache-packfifo.acheb" 2>/dev/null
+[ -p "$T/ache-packfifo.acheb" ] || { echo "FAIL pack replaced fifo"; exit 1; }
+expect_fail 2 "pack onto device accepted" "$SEED" pack examples/fib.ache /dev/null 2>/dev/null
 printf 'not yours\n' > "$T/ache-packtmp.acheb.tmp"
 "$SEED" pack examples/fib.ache "$T/ache-packtmp.acheb" > /dev/null
 out=$(cat "$T/ache-packtmp.acheb.tmp") || { echo "FAIL pack clobbered .tmp file (rc=$?)"; exit 1; }
@@ -12701,7 +12714,7 @@ PYEOF
 while read -r docs_name; do
     grep -q "\`$docs_name(" docs/language.md \
         || { echo "FAIL builtin $docs_name not documented in docs/language.md"; exit 1; }
-done < "$T/ache-names-seed.txt"
+done < "$T/ache-names-check.txt"
 mkdir -p "$T/docs-sh/bootstrap" "$T/docs-sh/examples"
 cp bootstrap/ache-linux-x86_64 "$T/docs-sh/bootstrap/"
 chmod 755 "$T/docs-sh/bootstrap/ache-linux-x86_64"
