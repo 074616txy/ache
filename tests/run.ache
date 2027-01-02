@@ -644,6 +644,7 @@ fn check_reject_corpus() {
     reject_cases_1()
     reject_cases_2()
     reject_cases_3()
+    reject_cases_4()
     let mut i = 0
     while i < len(reject_labels) {
         reject_one(reject_labels[i], reject_sources[i],
@@ -1111,6 +1112,159 @@ fn reject_cases_3() {
         "fn count(a: string, b: string) -> int { return 0 } fn main() { }", true)
     add_reject("is_digit string arg",
         "fn main() { print(is_digit(\"a\")) }", true)
+}
+
+fn reject_cases_4() {
+    add_reject("is_alpha arity",
+        "fn main() { print(is_alpha(65, 66)) }", true)
+    add_reject("is_space redefinition",
+        "fn is_space(c: int) -> bool { return true } fn main() { }", true)
+    add_reject("is_upper string arg",
+        "fn main() { print(is_upper(\"A\")) }", true)
+    add_reject("is_lower arity",
+        "fn main() { print(is_lower(97, 98)) }", true)
+    add_reject("is_hex_digit redefinition",
+        "fn is_hex_digit(c: int) -> bool { return true } fn main() { }", true)
+    add_reject("is_nan int arg",
+        "fn main() { print(is_nan(1)) }", true)
+    add_reject("is_inf arity",
+        "fn main() { print(is_inf(1.0, 2.0)) }", true)
+    add_reject("is_finite redefinition",
+        "fn is_finite(x: float) -> bool { return true } fn main() { }", true)
+    add_reject("floor int arg",
+        "fn main() { print(floor(1)) }", true)
+    add_reject("ceil arity",
+        "fn main() { print(ceil(1.0, 2.0)) }", true)
+    add_reject("floor redefinition",
+        "fn floor(x: float) -> float { return x } fn main() { }", true)
+    add_reject("to_int int arg",
+        "fn main() { print(to_int(1)) }", true)
+    add_reject("to_float float arg",
+        "fn main() { print(to_float(1.0)) }", true)
+    add_reject("to_int arity",
+        "fn main() { print(to_int(1.0, 2.0)) }", true)
+    add_reject("to_float arity",
+        "fn main() { print(to_float()) }", true)
+    add_reject("to_int redefinition",
+        "fn to_int(x: float) -> int { return 0 } fn main() { }", true)
+    add_reject("to_float redefinition",
+        "fn to_float(x: int) -> float { return 0.0 } fn main() { }", true)
+    add_reject("let shadows to_int",
+        "fn main() { let to_int = 1; print(to_int) }", true)
+    add_reject("sqrt int arg",
+        "fn main() { print(sqrt(4)) }", true)
+    add_reject("sqrt redefinition",
+        "fn sqrt(x: float) -> float { return x } fn main() { }", true)
+    add_reject("upper arity",
+        "fn main() { print(upper()) }", true)
+    add_reject("lower int arg",
+        "fn main() { print(lower(1)) }", true)
+    add_reject("upper redefinition",
+        "fn upper(s: string) -> string { return s } fn main() { }", true)
+    add_reject("lower redefinition",
+        "fn lower(s: string) -> string { return s } fn main() { }", true)
+    add_reject("repeat arity",
+        "fn main() { print(repeat(\"a\")) }", true)
+    add_reject("repeat string count",
+        "fn main() { print(repeat(\"a\", \"b\")) }", true)
+    add_reject("repeat redefinition",
+        "fn repeat(s: string, n: int) -> string { return s } fn main() { }", true)
+    add_reject("arena_mark not direct let",
+        "fn main() { print(arena_mark()) }", true)
+    add_reject("arena_mark arity",
+        "fn main() { let m = arena_mark(1); arena_reset(m) }", true)
+    add_reject("arena_reset arity",
+        "fn main() { let m = arena_mark(); arena_reset() }", true)
+    add_reject("arena_reset non-innermost",
+        "fn main() { let m = arena_mark(); let n = arena_mark(); arena_reset(m); arena_reset(n) }", true)
+    add_reject("arena mark not reset",
+        "fn main() { let m = arena_mark(); print(1) }", true)
+    add_reject("arena reset in nested block",
+        "fn main() { let m = arena_mark(); if true { arena_reset(m) } }", true)
+    add_reject("arena break while live",
+        "fn main() { while true { let m = arena_mark(); break } }", true)
+    add_reject("arena return while live",
+        "fn f() -> int { let m = arena_mark(); return 1 } fn main() { print(f()) }", true)
+    add_reject("arena lambda while live",
+        "fn main() { let m = arena_mark(); let f = |x| x + 1; arena_reset(m); print(f(1)) }", true)
+    add_reject("arena escape to older binding",
+        "fn main() { let mut out = \"\"; let m = arena_mark(); out = repeat(\"x\", 3); arena_reset(m); print(out) }", true)
+    add_reject("arena escape to global",
+        "let mut g = \"\"\nfn main() { let m = arena_mark(); g = repeat(\"x\", 3); arena_reset(m); print(g) }", true)
+    add_reject("arena push into older array",
+        "fn main() { let mut xs = [\"a\"]; let m = arena_mark(); push(xs, repeat(\"x\", 2)); arena_reset(m); print(xs[1]) }", true)
+    add_reject("arena map key escape",
+        "fn main() { let mut mp = map_new(); let m = arena_mark(); map_set(mp, repeat(\"k\", 2), 1); arena_reset(m); print(map_len(mp)) }", true)
+    add_reject("arena use after reset",
+        "fn main() { let m = arena_mark(); let s = repeat(\"x\", 3); arena_reset(m); print(s) }", true)
+    add_reject("arena float conversion",
+        "fn main() { let m = arena_mark(); print(parse_float(\"1.5\")); arena_reset(m) }", true)
+    add_reject("arena env mutation",
+        "fn main() { let m = arena_mark(); print(env_set(\"A\", \"b\")); arena_reset(m) }", true)
+    add_reject("arena eprint float",
+        "fn main() { let m = arena_mark(); eprint(1.5); arena_reset(m) }", true)
+    add_reject("arena assign to live mark",
+        "fn main() { let mut m = arena_mark(); m = 3; arena_reset(m) }", true)
+    add_reject("arena_promote type",
+        "fn main() { print(arena_promote(1)) }", true)
+    add_reject("arena_promote arity",
+        "fn main() { print(arena_promote()) }", true)
+    add_reject("arena_mark redefinition",
+        "fn arena_mark() -> int { return 0 } fn main() { }", true)
+    add_reject("let shadows arena_reset",
+        "fn main() { let arena_reset = 1; print(arena_reset) }", true)
+    add_reject("arena_mark in global initializer",
+        "let g = arena_mark()\nfn main() { print(g) }", true)
+    add_reject("trim_chars arity",
+        "fn main() { print(trim_chars(\"a\")) }", true)
+    add_reject("trim_chars int cutset",
+        "fn main() { print(trim_chars(\"a\", 1)) }", true)
+    add_reject("trim_chars redefinition",
+        "fn trim_chars(s: string, c: string) -> string { return s } fn main() { }", true)
+    add_reject("pad_left arity",
+        "fn main() { print(pad_left(\"a\", 5)) }", true)
+    add_reject("pad_right string width",
+        "fn main() { print(pad_right(\"a\", \"5\", \"x\")) }", true)
+    add_reject("pad_left redefinition",
+        "fn pad_left(s: string, w: int, p: string) -> string { return s } fn main() { }", true)
+    add_reject("zerolit out of range",
+        "fn main() { print(0_9223372036854775808) }", true)
+    add_reject("zerolit negative out of range",
+        "fn main() { print(-0_9223372036854775809) }", true)
+    add_reject("hex underscore only",
+        "fn main() { print(0x_) }", true)
+    add_reject("hex out of range",
+        "fn main() { print(0x8000000000000000) }", false)
+    add_reject("float bare exponent",
+        "fn main() { print(1e) }", true)
+    add_reject("float exponent sign only",
+        "fn main() { print(1.5e+) }", true)
+    add_reject("float exponent overflow",
+        "fn main() { print(1e999) }", true)
+    add_reject("float exponent underflow",
+        "fn main() { print(1e-999) }", true)
+    add_reject("exponent duplicate arm",
+        "fn main() { print(match 1000.0 { 1e3 => 1, 1000.0 => 2, _ => 3 }) }", true)
+    add_reject("exponent case duplicate arm",
+        "fn main() { print(match 1000.0 { 1E3 => 1, 1e3 => 2, _ => 3 }) }", true)
+    add_reject("negative zero exponent arm",
+        "fn main() { print(match 0.0 { -0e5 => 1, 0.0 => 2, _ => 3 }) }", true)
+    add_reject("hex duplicate arm",
+        "fn main() { let x = 16; print(match x { 0x10 => 1, 16 => 2, _ => 3 }) }", true)
+    add_reject("hex negative zero arm",
+        "fn main() { let x = 0; print(match x { -0x0 => 1, 0 => 2, _ => 3 }) }", true)
+    add_reject("hex trailing ident",
+        "fn main() { print(0x1g) }", true)
+    add_reject("slice int arg",
+        "fn main() { print(slice(1, 0, 1)) }", true)
+    add_reject("slice map arg",
+        "fn main() { let m = map_new(); print(slice(m, 0, 1)) }", true)
+    add_reject("slice float bound",
+        "fn main() { print(slice([1], 0.0, 1)) }", true)
+    add_reject("slice string bound",
+        "fn main() { print(slice(\"abc\", \"0\", 1)) }", true)
+    add_reject("slice arity",
+        "fn main() { print(slice([1], 0)) }", true)
 }
 
 
