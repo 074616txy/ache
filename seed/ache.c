@@ -6832,7 +6832,8 @@ static void bind_pattern(GenDecl *g, int pattern, int arg,
                 char *copy = malloc(tn + 1);
                 if (!copy) exit(1);
                 memcpy(copy, tnm, tn); copy[tn] = 0;
-                bind_scalar(g, ti, copy, bound, call);
+                bind_scalar(g, ti, spelling_intern(copy),
+                            bound, call);
             } else {
                 const char *sp = 0;
                 switch (infer(arg)) {
@@ -8554,7 +8555,8 @@ static void check_program(int prog) {
                     check_die("unknown type", ts, tn);
                 }
                 if (pt == TY_STRUCT || pt == TY_ENUM ||
-                    pt == TY_OPTION || pt == TY_RESULT || pt == TY_FN) {
+                    pt == TY_MAP || pt == TY_OPTION ||
+                    pt == TY_RESULT || pt == TY_FN) {
                     size_t tn; const char *ts = type_node_name(t, &tn);
                     check_die("enum payload must be a scalar or array type, not", ts, tn);
                 }

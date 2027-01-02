@@ -2398,6 +2398,9 @@ diff "$T/ache-seed.ast" "$T/ache-traits.dump"
 grep -qF '(trait' "$T/ache-traits.dump" || { echo "FAIL trait node lost in pack"; exit 1; }
 grep -qF '(impl' "$T/ache-traits.dump" || { echo "FAIL impl node lost in pack"; exit 1; }
 grep -A2 -F '(tparam T' "$T/ache-traits.dump" | grep -qF '(ident Area)' || { echo "FAIL trait bound lost in pack"; exit 1; }
+printf '%s\n' 'enum W { A(map[string,int]), B }' 'fn main() { print(0) }' > "$T/ache-enum-map.ache"
+expect_fail 1 "enum map payload accepted" "$SEED" check "$T/ache-enum-map.ache" 2>/dev/null
+expect_fail 1 "enum map payload packed" "$SEED" pack "$T/ache-enum-map.ache" "$T/ache-enum-map.acheb" 2>/dev/null
 printf '%s\n' 'fn show[T: Area](v: T) -> int { return v.area() }' \
   'impl Area for Point { fn area(self: Point) -> int { return self.x * self.y } fn scaled(self: Point, k: int) -> int { return self.area() * k } }' \
   'struct Point { x: int, y: int }' \
@@ -16961,6 +16964,8 @@ if printf 'int main(void){return 0;}\n' > $T/ache-san-probe.c && \
                 "emit-c compiler/emit.ache" \
                 "check $T/ache-san-option.ache" \
                 "emit-c $T/ache-san-option.ache" \
+                "check examples/traits.ache" \
+                "emit-c examples/traits.ache" \
                 "pack compiler/emit.ache $T/ache-san-emit.acheb" \
                 "info $T/ache-san-emit.acheb" \
                 "dump $T/ache-san-emit.acheb"; do

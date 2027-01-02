@@ -104,8 +104,12 @@ Section types:
   return types, struct field types and enum variant
   payload types, always with a scalar element. Lambda
   parameters and lambda return markers are narrower:
-  pack writes only a scalar ident or a `fntype` there,
-  never an array type. The enum variant payload is
+  pack writes only a scalar ident or a `fntype` there
+  (plus `void` as a lambda return type), never an array
+  type. Struct fields are narrower too: a non-generic
+  struct field never carries `Option`/`Result`, though a
+  generic struct field may carry `Option[T]` /
+  `Result[T,U]`. The enum variant payload is
   narrower still: only a scalar ident or an array type
   over a scalar, never a struct/enum ident, `Option`,
   `Result`, `map`, `typeapp` or `fntype`. Inside a
@@ -243,8 +247,8 @@ Expression kinds are `call`, `field`, `index`, `bin`, `un`,
 The `"->"` param of a `fn` or `lambda` sits immediately
 before the body and always carries its return type node;
 fn parameters and struct fields always carry a type node,
-enum variant payloads and lambda parameters may omit
-theirs. An `array` node in type position (the `[T]` shape
+enum variant payloads may omit theirs; lambda
+parameters always carry a type in a packed module. An `array` node in type position (the `[T]` shape
 above) is distinguished from an array literal by position
 alone: it holds exactly one ident child and appears only
 where a type node is expected.
