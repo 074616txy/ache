@@ -38,7 +38,7 @@ pass_manifest_static() {
             ''|'#'*) continue ;;
             pass|conditional)
                 case "$_pm_file" in
-                    *.ache) _pm_needle="print(\"$_pm_a" ;;
+                    *.ache) _pm_needle="\"$_pm_a" ;;
                     *) _pm_needle="echo \"$_pm_a" ;;
                 esac
                 if ! grep -Fq -- "$_pm_needle" "$_pm_root/$_pm_file"; then
@@ -65,9 +65,9 @@ pass_manifest_static() {
     # compared by their static prefix, as stored.
     for _pm_file in tests/run.sh tests/native.sh \
             tests/run.ache tests/native.ache; do
-        _pm_found=$(grep -hoE '(echo|print\() ?"(PASS|ALL) [^"]*' \
+        _pm_found=$(grep -hoE '(echo|print\(|pass\() ?"(PASS|ALL) [^"]*' \
             "$_pm_root/$_pm_file" \
-            | sed -E 's/^(echo|print\() ?"//; s/\$.*//; s/ +$//' \
+            | sed -E 's/^(echo|print\(|pass\() ?"//; s/\$.*//; s/ +$//' \
             | sort -u)
         _pm_listed=$(awk -F '\t' -v f="$_pm_file" \
             '($1 == "pass" || $1 == "conditional") && $2 == f { print $3 }' \
