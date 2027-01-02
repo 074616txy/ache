@@ -1074,6 +1074,24 @@ def main():
         "    print(d.get(key(), fill()))\n"
         "    print(d.get(\"a\", fill()))\n"
         "    print(d.get(\"missing\", 3))\n",
+        # signed zero survives unary minus and printing;
+        # float min/max keep the first argument against NaN
+        # (and signed zero), evaluating each argument once
+        "def one() -> float:\n"
+        "    print(\"one\")\n"
+        "    return 1.0\n"
+        "if __name__ == \"__main__\":\n"
+        "    x = 0.0\n"
+        "    print(-x)\n"
+        "    print(str(-x))\n"
+        "    print(min(1.0, float(\"nan\")))\n"
+        "    print(min(float(\"nan\"), 1.0))\n"
+        "    print(max(1.0, float(\"nan\")))\n"
+        "    print(max(float(\"nan\"), 1.0))\n"
+        "    print(min(-x, x))\n"
+        "    print(min(x, -x))\n"
+        "    print(max(-x, x))\n"
+        "    print(min(one(), 2.0))\n",
         # side effects evaluated once, in Python order
         "def idx() -> int:\n"
         "    print(\"idx\")\n"

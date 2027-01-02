@@ -632,7 +632,10 @@ class Converter:
         v = self.expr(node.operand, env)
         if isinstance(node.op, ast.USub):
             if t == "float":
-                return "(0.0 - %s)" % v
+                # 0.0 - x loses the sign of zero: -(0.0) is
+                # -0.0 in Python, but 0.0 - 0.0 is 0.0.
+                # Multiplying by -1.0 flips the sign bit.
+                return "((0.0 - 1.0) * (%s))" % v
             if t in ("int", "bool"):
                 return "(0 - %s)" % self.numeric(
                     node.operand, env, v, t)
@@ -1043,6 +1046,17 @@ class Converter:
                 return "%s(%s, %s)" % (
                     self.helper(name + "_str"),
                     self.expr(args[0], env), self.expr(args[1], env))
+            if ta == "float" and tb == "float":
+                # Python min/max keep the first argument
+                # unless the second compares smaller/greater,
+                # so min(1.0, nan) is 1.0 and min(nan, 1.0)
+                # is nan; the Ache builtin propagates NaN
+                # either way. The helper compares the same
+                # way Python does (signed zero included).
+                return "%s(%s, %s)" % (
+                    self.helper(name + "_float"),
+                    self.expr(args[0], env),
+                    self.expr(args[1], env))
             if ta is not None and ta == tb and ta in NUMERIC:
                 return "%s(%s, %s)" % (
                     name, self.expr(args[0], env),
@@ -2886,6 +2900,24 @@ class Converter:
             "        i += 1",
             "    }",
             "    return len(a) - len(b)",
+            "}",
+            "",
+        ],
+        "min_float": [
+            "fn __py_min_float(a: float, b: float) -> float {",
+            "    if b < a {",
+            "        return b",
+            "    }",
+            "    return a",
+            "}",
+            "",
+        ],
+        "max_float": [
+            "fn __py_max_float(a: float, b: float) -> float {",
+            "    if b > a {",
+            "        return b",
+            "    }",
+            "    return a",
             "}",
             "",
         ],
